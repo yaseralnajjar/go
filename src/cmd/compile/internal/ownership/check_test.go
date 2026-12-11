@@ -209,6 +209,13 @@ func TestRejections(t *testing.T) {
 		{"range_defer_unknown", "func run(n int){for range n {defer println(\"x\")}};func main(){}", "constant bound"},
 		{"range_defer_nested", "func main(){for range 2 {for range 2 {defer println(\"x\")}}}", "constant bound"},
 		{"range_defer_pointer", "func use(p *int){};func main(){for i:=range 3 {defer use(&i)}}", "scalar arguments"},
+		{"range_defer_nil", "func f(p *int)int{return *p};func report(n int){};func main(){for range 2 {defer report(f(nil))}}", "borrow"},
+		{"range_defer_unsafe", "import \"unsafe\";func f(n uintptr){};func main(){var x int;for range 2 {defer f(uintptr(unsafe.Pointer(&x)))}}", "unsafe"},
+		{"range_defer_interface", "func f(n any){};func main(){for i:=range 2 {defer f(i)}}", "ownership:"},
+		{"range_defer_variadic", "func f(n ...int){};func main(){for i:=range 2 {defer f(i,i)}}", "ownership:"},
+		{"range_defer_goexit", "import \"runtime\";func main(){for range 2 {defer runtime.Goexit()}}", "unsupported"},
+		{"range_defer_method", "type T int;func (p *T) write(){};func main(){var v T;for range 2 {defer v.write()}}", "ownership:"},
+		{"range_defer_recursion", "func again(n int){if n>0 {again(n-1)}};func main(){for range 2 {defer again(20)}}", "nosplit stack"},
 		{"range_defer_result", "func cell()*int{return new(int)};func main(){for range 2 {defer cell()}}", "discarded owner"},
 		{"range_defer_division", "func use(x int){};func f(n int){for range 2 {defer use(3/n)}};func main(){f(1)}", "panicdivide"},
 		{"range_defer_budget", "func use(n int){};func main(){for i:=range 8 {" + strings.Repeat("defer use(i);", 14) + "}}", "stack budget"},
@@ -881,18 +888,24 @@ func main() {work(0);work(2);work(7);work(8);side();skip(false);readAfterCall()}
 
 func TestRangeDeferAcrossPackages(t *testing.T) {
 	dir := setup(t)
+	write(t, dir, "shared/work.go", `package shared
+func emit(v int){if v==1 {println("shared")}}
+func Work[T ~int](v T){for range int8(1){defer emit(int(v))}}
+`)
 	for _, pkg := range []string{"first", "second"} {
 		write(t, dir, pkg+"/work.go", fmt.Sprintf(`package %s
+import "example.org/check/shared"
 func emit(n int) { if n==1 {println("%s")} }
-func Work[T ~int](n T) { for range 2 {defer emit(int(n))} }
+func Shared(n int){shared.Work(n)}
+func Work[T ~int](n T) { for range uint8(2) {defer emit(int(n))} }
 `, pkg, pkg))
 	}
 	write(t, dir, "main.go", `package main
 import "example.org/check/first"
 import "example.org/check/second"
-func main(){first.Work(1);second.Work(1)}
+func main(){for range 2 {first.Shared(1);first.Work(1);second.Shared(1);second.Work(1)}}
 `)
-	compareOutputs(t, dir, "first\nfirst\nsecond\nsecond\n")
+	compareOutputs(t, dir, strings.Repeat("shared\nfirst\nfirst\nshared\nsecond\nsecond\n", 2))
 }
 
 func TestRangeDeferExitMatrix(t *testing.T) {
@@ -945,4 +958,41 @@ func main(){for mask:=range 64 {for stop:=range 5 {run(mask,stop)}}}
 	}
 	write(t, dir, "main.go", source.String())
 	compareOutputs(t, dir, want.String())
+}
+
+func TestRangeDeferOwnerReturn(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func page()*[8192]byte{return new([8192]byte)}
+func mark(p *[8192]byte){p[8191]=7}
+func validate(value uintptr, i int8, odd bool) {
+    if value!=uintptr(i) || odd!=(i&1==1) {println("bad")}
+}
+func acquire(stop byte)*[8192]byte {
+    p:=page()
+    defer mark(p)
+    for i:=range uint8(8) {
+        scratch:=page()
+        scratch[0]=i
+        if i==stop {return p}
+        defer validate(uintptr(i),int8(scratch[0]),i&1==1)
+    }
+    return p
+}
+func inc(p *int){*p++}
+func result()(n int){defer inc(&n);for range 2 {defer validate(1,1,true)};return 40}
+func main(){
+    for i:=range 1600 {
+        p:=acquire(byte(i%9))
+        if p[8191]!=7 {return}
+    }
+    if result()==41 {println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+	// compareOutputs leaves the checked executable in place. Leaking the
+	// scratch mapping at each iteration would exceed this address-space limit.
+	cmd := testenv.Command(t, "sh", "-c", `ulimit -v 32768 && exec "$1"`, "sh", filepath.Join(dir, "app"))
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "pass\n" {
+		t.Fatalf("limited execution: %v %q", err, out)
+	}
 }

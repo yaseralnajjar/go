@@ -257,6 +257,7 @@ var runtimeDecls = [...]struct {
 	{"ownershipAlloc", funcTag, 164},
 	{"ownershipFree", funcTag, 165},
 	{"ownershipWrite", funcTag, 31},
+	{"ownershipFatal", funcTag, 9},
 	{"KeepAlive", funcTag, 11},
 }
 

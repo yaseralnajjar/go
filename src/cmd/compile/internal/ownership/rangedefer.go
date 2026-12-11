@@ -124,11 +124,7 @@ func maskBit(pos src.XPos, index ir.Node) ir.Node {
 }
 
 func savedOperand(pos src.XPos, frame ir.Node, field int, index ir.Node) ir.Node {
-	a := ir.NewIndexExpr(pos, typecheck.DotField(pos, frame, field), index)
-	// Registration advances a private ordinal once per entry to a constant
-	// range. Replay visits exactly those same array indices in reverse.
-	a.SetBounded(true)
-	return typecheck.Expr(a)
+	return typecheck.Expr(ir.NewIndexExpr(pos, typecheck.DotField(pos, frame, field), index))
 }
 
 func (g *rangeDefers) register(n *ir.GoDeferStmt, call ir.Node, args ir.Nodes, init ir.Nodes) ir.Node {
@@ -152,7 +148,13 @@ func (g *rangeDefers) finish(n *ir.RangeStmt) {
 	}
 	pos := n.Pos()
 	advance := typecheck.Stmt(ir.NewAssignOpStmt(pos, ir.OADD, g.ordinal, ir.NewInt(pos, 1)))
-	n.Body = append(ir.Nodes{advance}, n.Body...)
+	// Keep a checked index in the lowered program. The private ordinal
+	// cannot leave this interval in a valid integer range, and SSA can
+	// use the explicit guard to eliminate checks on the saved operands.
+	index := typecheck.Conv(g.ordinal, types.Types[types.TUINT])
+	valid := ir.NewBinaryExpr(pos, ir.OLT, index, ir.NewInt(pos, g.trips))
+	fail := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false)
+	n.Body = ir.Nodes{advance, typecheck.Stmt(ir.NewIfStmt(pos, valid, n.Body, ir.Nodes{fail}))}
 
 	typecheck.DeclFunc(g.drain)
 	defer typecheck.FinishFuncBody()

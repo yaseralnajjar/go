@@ -313,6 +313,7 @@ func asanregisterglobals(unsafe.Pointer, uintptr)
 func ownershipAlloc(size uintptr) *any
 func ownershipFree(ptr *any, size uintptr)
 func ownershipWrite(s string)
+func ownershipFatal()
 
 // used by testing.B.Loop
 func KeepAlive(interface{})
