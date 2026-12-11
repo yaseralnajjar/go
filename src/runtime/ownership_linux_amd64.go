@@ -118,6 +118,17 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 		ownershipFatal()
 	}
 
+	// An allocation larger than a pool page always has a private mapping.
+	// All operands have been evaluated and no borrow survives this append,
+	// so Linux may relocate it. On failure the old mapping is still valid.
+	if storage.bytes > unsafe.Sizeof(ownershipPage{}) {
+		if p := ownershipResize(old, storage.bytes, size); p != nil {
+			storage.base = (*notInHeap)(p)
+			storage.bytes = size
+			return slice{p, newLen, int(size >> shift)}
+		}
+	}
+
 	p := ownershipAlloc(size)
 	if oldLen := newLen - num; oldLen != 0 {
 		memmove(p, old, uintptr(oldLen)<<shift)
@@ -129,3 +140,6 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 	storage.bytes = size
 	return slice{p, newLen, int(size >> shift)}
 }
+
+//go:noescape
+func ownershipResize(ptr unsafe.Pointer, oldSize, newSize uintptr) unsafe.Pointer

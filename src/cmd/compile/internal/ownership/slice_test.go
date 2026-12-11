@@ -25,7 +25,7 @@ func TestOwnedAppend(t *testing.T) {
 			write(t, dir, "main.go", fmt.Sprintf(`package main
 type element %s
 func bits(n int) {
-	for i := uint(0); i < 16; i++ {
+	for i := uint(0); i < 24; i++ {
 		if n & (1 << i) == 0 { print("0") } else { print("1") }
 	}
 	println("")
@@ -35,7 +35,7 @@ func main() {
 	if s != nil { println("bad"); return }
 	empty := make([]element, 0)
 	if empty == nil { println("bad"); return }
-	for i := 0; i < 12000; i++ {
+	for i := 0; i < 80000; i++ {
 		old := cap(s)
 		s = append(s, %s)
 		if cap(s) != old { bits(cap(s)) }
@@ -43,20 +43,9 @@ func main() {
 	for i, v := range s { if %s { println("bad"); return } }
 	println("ok")
 }`, elem, value, check))
-			var want string
-			for _, args := range [][]string{nil, {"-ownership"}} {
-				if out, err := build(t, dir, args...); err != nil {
-					t.Fatalf("build %v: %v\n%s", args, err, out)
-				}
-				out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
-				if err != nil || !strings.HasSuffix(string(out), "ok\n") || strings.Count(string(out), "\n") < 5 {
-					t.Fatalf("run %v: %v\n%s", args, err, out)
-				}
-				if args == nil {
-					want = string(out)
-				} else if string(out) != want {
-					t.Fatalf("ordinary:\n%sownership:\n%s", want, out)
-				}
+			out := compareAppendOutput(t, dir)
+			if !strings.HasSuffix(out, "ok\n") || strings.Count(out, "\n") < 5 {
+				t.Fatalf("unexpected capacity trace:\n%s", out)
 			}
 		})
 	}
@@ -81,6 +70,15 @@ func main() {
 func TestOwnedAppendRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code, want string }{
+		{"element_alias", "s:=make([]int,1); p:=&s[0]; s=append(s,2); use(p)", "fresh owner"},
+		{"tuple", "s:=make([]int,1); s[0],s=1,append(s,2)", "unsupported statement"},
+		{"nested", "var s []int; s=append(append(s,1),2)", "local owner"},
+		{"conditional_defer", "var s []int; if len(s)==0 { defer read(s) }; s=append(s,1)", "borrowed by defer"},
+		{"block_defer", "if true { var s []int; s=append(s,1); defer read(s) }", "outlive"},
+		{"for_init", "for s:=make([]int,1); len(s)<3; { s=append(s,1) }", "local owner"},
+		{"label", "L: for { var s []int; s=append(s,1); break L }", "unsupported"},
+		{"goto", "L: var s []int; s=append(s,1); if len(s)>1 {goto L}", "unsupported"},
+		{"large_make", "s:=make([]byte,1<<20); s=append(s,1); if len(s)>0 {print(\"ok\")}", "ownership:"},
 		{"range", "var s []int; for range s { s=append(s,1) }", "borrowed by range"},
 		{"subrange", "var s []int; for range s[:] { for range 2 { s=append(s,1) } }", "borrowed by range"},
 		{"defer", "var s []int; defer read(s); s=append(s,1)", "borrowed by defer"},
@@ -132,4 +130,93 @@ func main() {
 	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "ok\n" {
 		t.Fatalf("limited execution: %v %q", err, out)
 	}
+}
+
+// Consume the result through a checked borrow. Reslicing up to cap exposes
+// the zeroed tail of reused cells, pool pages and kernel mappings.
+func TestOwnedAppendZeroTail(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func fill(s []byte) { for i := range s { s[i] = 0xdd } }
+func tail(s []byte, start int) bool {
+	for i, v := range s { if i >= start && v != 0 { return false } }
+	return true
+}
+func run(n int) int {
+	var s []byte
+	for i := range n {
+		s = append(s, byte(i))
+		if !tail(s[:cap(s)], len(s)) { return -1 }
+	}
+	fill(s[:cap(s)])
+	if len(s) > 0 { return int(s[len(s)-1]) }
+	return 0
+}
+func main() {
+	for range 3 {
+		if run(17) != 221 || run(8193) != 221 { return }
+	}
+	println("ok")
+}`)
+	compareOutputs(t, dir, "ok\n")
+}
+
+func TestOwnedAppendInitialCapacity(t *testing.T) {
+	dir := setup(t)
+	var src strings.Builder
+	src.WriteString(`package main
+func emit(x uint64) {
+	for i := uint(0); i < 64; i++ {
+		if x & (1<<i) == 0 { print("0") } else { print("1") }
+	}
+	println("")
+}
+`)
+	var main strings.Builder
+	for _, capacity := range []int{0, 1, 31, 32, 33, 255, 256, 257} {
+		lengths := []int{0}
+		if capacity > 0 {
+			lengths = append(lengths, capacity)
+		}
+		for _, length := range lengths {
+			name := fmt.Sprintf("cap%dlen%d", capacity, length)
+			fmt.Fprintf(&src, `//go:noinline
+func %s() {
+	s := make([]byte, %d, %d)
+	var h uint64
+	for i := range 8192 {
+		if i%%3 == 0 { s = append(s, byte(i), byte(i+1), byte(i+2)) } else { s = append(s, byte(i)) }
+		h = (h ^ uint64(cap(s))) * 16777619 + uint64(len(s))
+	}
+	for _, b := range s { h = h*31 + uint64(b) }
+	emit(h)
+}
+`, name, length, capacity)
+			fmt.Fprintf(&main, "%s()\n", name)
+		}
+	}
+	write(t, dir, "main.go", src.String()+"func main(){\n"+main.String()+"}\n")
+	if out := compareAppendOutput(t, dir); strings.Count(out, "\n") != 15 {
+		t.Fatalf("unexpected trace:\n%s", out)
+	}
+}
+
+func compareAppendOutput(t *testing.T, dir string) string {
+	t.Helper()
+	run := func(flags ...string) string {
+		t.Helper()
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run %v: %v\n%s", flags, err, out)
+		}
+		return string(out)
+	}
+	want := run()
+	if got := run("-ownership"); got != want {
+		t.Fatalf("ordinary:\n%sownership:\n%s", want, got)
+	}
+	return want
 }

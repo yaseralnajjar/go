@@ -71,3 +71,22 @@ loop:
 	JMP loop
 done:
 	RET
+
+// A failed mremap leaves the original mapping available for copying.
+TEXT runtime·ownershipResize<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $1, R10 // MREMAP_MAYMOVE
+	MOVL $25, AX // mremap
+	SYSCALL
+	CMPQ AX, $-4095
+	JCC unavailable
+	TESTQ AX, AX
+	JEQ unmappedZero
+	RET
+unavailable:
+	XORL AX, AX
+	RET
+unmappedZero:
+	JMP runtime·ownershipFatal<ABIInternal>(SB)
