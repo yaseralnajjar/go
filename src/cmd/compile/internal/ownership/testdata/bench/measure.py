@@ -56,7 +56,7 @@ def main():
                         ("GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOAMD64", "GOFLAGS")},
     }
     for name, count in [("small", 1_000_000), ("large", 16_384), ("mixed", 3 * 4096),
-                        ("deferred", 1_000_000)]:
+                        ("deferred", 1_000_000), ("rangedefer", 90_000)]:
         source = Path(__file__).parent / name / "main.go"
         report[name] = measure(args.go, compiler, source.resolve(), args.samples, count)
     print(json.dumps(report, indent=2))
