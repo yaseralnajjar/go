@@ -103,8 +103,11 @@ func Check(pkg *ir.Package) {
 		})
 		fn.Pragma |= ir.Nosplit
 	}
-	effects.check()
+	writes := effects.check()
 	base.Ctxt.Ownership = base.Errors() == 0
+	if base.Ctxt.Ownership {
+		recordReadOnly(pkg, writes)
+	}
 }
 
 type checker struct {

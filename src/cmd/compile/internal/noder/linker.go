@@ -11,6 +11,7 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/types"
 	"cmd/internal/goobj"
@@ -182,6 +183,9 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 		switch tag {
 		case pkgbits.ObjFunc:
 			l.relocFuncExt(wext, obj)
+			if base.Flag.Ownership {
+				ownership.WriteSummary(&wext.Data, obj.Func)
+			}
 		case pkgbits.ObjType:
 			l.relocTypeExt(wext, obj)
 		case pkgbits.ObjVar:

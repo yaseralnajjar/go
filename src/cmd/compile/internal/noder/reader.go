@@ -18,6 +18,7 @@ import (
 	"cmd/compile/internal/inline"
 	"cmd/compile/internal/inline/interleaved"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/objw"
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/reflectdata"
@@ -837,6 +838,11 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 		}
 
 		rext.funcExt(name, sel)
+		if base.Flag.Ownership && sel == nil && !r.hasTypeParams() && rext.Data.Len() != 0 {
+			if err := ownership.ReadSummary(&rext.Data, fn); err != nil {
+				base.ErrorfAt(fn.Pos(), 0, "ownership: invalid borrow summary for %v: %v", sym, err)
+			}
+		}
 		return name, nil
 
 	case pkgbits.ObjType:

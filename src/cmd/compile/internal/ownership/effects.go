@@ -11,8 +11,13 @@ import "cmd/compile/internal/ir"
 // into packages whose write effects are unavailable.
 type argument struct {
 	loan
-	param *ir.Name
-	at    ir.Node
+	param    *ir.Name
+	at       ir.Node
+	readOnly bool // certified by the defining package
+}
+
+func (a argument) mayWrite(writes map[*ir.Name]bool) bool {
+	return !a.readOnly && writes[a.param]
 }
 
 type effects struct {
@@ -35,7 +40,7 @@ func (c *checker) write(n ir.Node) {
 // Follow write effects back to callers after checking every body. The
 // worklist also handles forward declarations and cycles independently of
 // the order in which the frontend provides functions.
-func (e *effects) check() {
+func (e *effects) check() map[*ir.Name]bool {
 	writes := map[*ir.Name]bool{nil: true}
 	queue := []*ir.Name{nil}
 	for len(queue) > 0 {
@@ -51,11 +56,12 @@ func (e *effects) check() {
 	for _, group := range e.groups {
 		for i, arg := range group {
 			for _, prev := range group[:i] {
-				if (writes[arg.param] || writes[prev.param]) && arg.overlaps(prev.loan) {
+				if (arg.mayWrite(writes) || prev.mayWrite(writes)) && arg.overlaps(prev.loan) {
 					reject(arg.at, "overlapping exclusive borrows in call")
 					break
 				}
 			}
 		}
 	}
+	return writes
 }

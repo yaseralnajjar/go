@@ -7,7 +7,10 @@ package ownership_test
 import (
 	"debug/elf"
 	"fmt"
+	"go/importer"
+	"go/token"
 	"internal/testenv"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -440,17 +443,69 @@ func main() {
 
 func TestImportedBorrowEffects(t *testing.T) {
 	dir := setup(t)
-	write(t, dir, "dep/dep.go", "package dep\nfunc Read(p *int) int { return *p }")
-	write(t, dir, "main.go", `package main
-import "example.org/check/dep"
-func both(p, q *int) int { return *p + dep.Read(q) }
-func main() { var x int; _ = both(&x, &x) }
+	const leaf = `package leaf
+type Ptr *int
+func Read(p Ptr) int { return *p }
+func Mixed(p,q,r *int) int { *r = *p + *q; return *r }
+func Put(p *int) { *p = 1 }
+func Later(p *int) { defer Put(p) }
+func Captured(p *int) { func() { *p = 2 }() }
+func Count(p []int, q ...int) int { return len(p) + len(q) }
+`
+	write(t, dir, "leaf/leaf.go", leaf)
+	write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+func Both(p,q *int) int { return leaf.Read(q) + *p }
+func Put(p,q *int) { leaf.Mixed(q,q,p) }
+func Later(p,q *int) int { leaf.Later(q); return *p }
+func Captured(p,q *int) int { leaf.Captured(q); return *p }
 `)
-	// The importer has no write summary for dep.Read. Its exclusive
-	// requirement must also propagate to callers of the local wrapper.
-	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "overlapping exclusive borrows") {
-		t.Fatalf("imported borrow: %v\n%s", err, out)
+	const imports = `package main
+import "example.org/check/mid"
+import "example.org/check/leaf"
+`
+	const main = imports + `func main() {
+	var a [2]int
+	a[0] = 3
+	if mid.Both(&a[0], &a[0]) == 6 && leaf.Mixed(&a[0], &a[0], &a[1]) == 6 && leaf.Count(a[:], a[:]...) == 4 {
+		println("pass")
 	}
+}
+`
+	write(t, dir, "main.go", main)
+	check := func(flags ...string) {
+		t.Helper()
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("run %v: %v\n%s", flags, err, out)
+		}
+	}
+	reject := func(t *testing.T) {
+		t.Helper()
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "overlapping exclusive borrows") {
+			t.Fatalf("wanted overlapping exclusive borrows: %v\n%s", err, out)
+		}
+	}
+	check()
+	check("-ownership")
+	for _, call := range []string{
+		"leaf.Mixed(&x,&y,&x)", "leaf.Mixed(&y,&x,&x)",
+		"mid.Put(&x,&x)", "mid.Later(&x,&x)", "mid.Captured(&x,&x)",
+	} {
+		t.Run(call, func(t *testing.T) {
+			write(t, dir, "main.go", imports+"func main(){ var x,y int; _ = y; _ = leaf.Read(&x); _ = mid.Both(&x,&y); "+call+" }")
+			reject(t)
+		})
+	}
+	// Keep the wrapper and caller fixed. A changed write effect in the
+	// leaf must invalidate the wrapper's proof in a warm build cache.
+	write(t, dir, "main.go", main)
+	write(t, dir, "leaf/leaf.go", strings.Replace(leaf, "return *p", "*p += 1; return *p", 1))
+	reject(t)
+	write(t, dir, "leaf/leaf.go", leaf)
+	check("-ownership")
 }
 
 func TestRuntimeSelection(t *testing.T) {
@@ -490,12 +545,9 @@ func TestAssemblyRejected(t *testing.T) {
 	}
 }
 
-// Direct linker clients can supply their own archives. Exercise that
-// boundary independently of the build driver's pure-Go source check.
-func TestOwnershipArchiveMembers(t *testing.T) {
-	dir := setup(t)
-	goTool := testenv.GoToolPath(t)
-	run := func(exe string, args ...string) (string, error) {
+func archiveCommands(t *testing.T, dir string) (run func(string, ...string) (string, error), must func(string, ...string) string) {
+	t.Helper()
+	run = func(exe string, args ...string) (string, error) {
 		t.Helper()
 		cmd := testenv.Command(t, exe, args...)
 		cmd.Dir = dir
@@ -503,7 +555,7 @@ func TestOwnershipArchiveMembers(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
-	must := func(exe string, args ...string) string {
+	must = func(exe string, args ...string) string {
 		t.Helper()
 		out, err := run(exe, args...)
 		if err != nil {
@@ -511,6 +563,48 @@ func TestOwnershipArchiveMembers(t *testing.T) {
 		}
 		return out
 	}
+	return run, must
+}
+
+// Compile the importer once. Even when the callee's signature and escape
+// notes stay the same, replacing its read proof must invalidate the link.
+func TestBorrowSummaryArchive(t *testing.T) {
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	run, must := archiveCommands(t, dir)
+	const leaf = "package leaf\n//go:noinline\nfunc Read(p,q *int) int { return *p + *q }"
+	compileLeaf := func(src string) {
+		write(t, dir, "leaf.go", src)
+		must(goTool, "tool", "compile", "-d=syncframes=1", "-ownership", "-complete", "-pack", "-p", "demo/leaf", "-o", "leaf.a", "leaf.go")
+	}
+	compileLeaf(leaf)
+	pkg, err := importer.ForCompiler(token.NewFileSet(), "gc", func(path string) (io.ReadCloser, error) {
+		return os.Open(filepath.Join(dir, "leaf.a"))
+	}).Import("demo/leaf")
+	if err != nil || pkg.Scope().Lookup("Read") == nil {
+		t.Fatalf("public Go importer: %v, %v", pkg, err)
+	}
+	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	write(t, dir, "importcfg", cfg+"packagefile demo/leaf=leaf.a\n")
+	write(t, dir, "main.go", "package main\nimport \"demo/leaf\"\nfunc main() { var x int; if leaf.Read(&x,&x)==0 { println(\"pass\") } }")
+	must(goTool, "tool", "compile", "-ownership", "-complete", "-pack", "-p", "main", "-importcfg", "importcfg", "-o", "main.a", "main.go")
+	link := []string{"tool", "link", "-linkmode=internal", "-importcfg", "importcfg", "-o", "app", "main.a"}
+	must(goTool, link...)
+	if out := must(filepath.Join(dir, "app")); out != "pass\n" {
+		t.Fatalf("control: %q", out)
+	}
+	compileLeaf(strings.Replace(leaf, "return *p", "*p += 1; return *p", 1))
+	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "fingerprint mismatch") {
+		t.Fatalf("stale checked caller linked with writable callee: %v\n%s", err, out)
+	}
+}
+
+// Direct linker clients can supply their own archives. Exercise that
+// boundary independently of the build driver's pure-Go source check.
+func TestOwnershipArchiveMembers(t *testing.T) {
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	run, must := archiveCommands(t, dir)
 	write(t, dir, "main.go", "package main\nfunc main(){println(\"pass\")}\n")
 	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
 	write(t, dir, "importcfg", cfg)

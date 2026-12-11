@@ -7,6 +7,7 @@ package ownership
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 	"cmd/internal/objabi"
 	"go/constant"
 	"math"
@@ -186,7 +187,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) {
 				c.owner(root)
 			}
 			l := whole(root)
-			seen[l.root] = append(seen[l.root], argument{l, nil, f})
+			seen[l.root] = append(seen[l.root], argument{loan: l, at: f})
 			c.effects.pass(l.root, nil)
 		}
 	case *ir.Name:
@@ -225,8 +226,12 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) {
 		if deferred {
 			c.pinDeferred(a, l)
 		}
-		// Only locally checked parameter bodies can establish a shared
-		// borrow. A missing summary requires exclusive access.
+		// A certified imported borrow cannot introduce a write into a
+		// wrapper. Keep it in the overlap check against other arguments.
+		if !c.functions[fn] && readsParam(typecheck.Target.OwnershipReadOnly[fn], i) {
+			seen[l.root] = append(seen[l.root], argument{loan: l, at: a, readOnly: true})
+			continue
+		}
 		var param *ir.Name
 		if c.functions[fn] && i < fn.Type().NumParams() {
 			if p, ok := fn.Type().Param(i).Nname.(*ir.Name); ok && p.Curfn == fn && p.Class == ir.PPARAM {
@@ -234,7 +239,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) {
 			}
 		}
 		c.effects.pass(l.root, param)
-		seen[l.root] = append(seen[l.root], argument{l, param, a})
+		seen[l.root] = append(seen[l.root], argument{loan: l, param: param, at: a})
 	}
 	for _, group := range seen {
 		if len(group) > 1 {
@@ -250,6 +255,13 @@ func (c *checker) borrow(a ir.Node) loan {
 		return loan{}
 	}
 	switch n := a.(type) {
+	case *ir.ConvExpr:
+		// Changing the name of a pointer or slice preserves its storage
+		// and extent when the element type is identical.
+		from, to := n.X.Type(), n.Type()
+		if n.Op() == ir.OCONVNOP && (pointer(from) && pointer(to) || view(from) && view(to)) && types.Identical(from.Elem(), to.Elem()) {
+			return c.borrow(n.X)
+		}
 	case *ir.AddrExpr:
 		return c.place(n.X)
 	case *ir.SliceExpr:

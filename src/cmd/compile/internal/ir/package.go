@@ -11,6 +11,10 @@ type Package struct {
 	// OwnershipAppends associates checked self-appends with their backing allocation records.
 	OwnershipAppends map[*CallExpr]*Name
 
+	// OwnershipReadOnly records checked, call-duration borrows by formal index.
+	// Each bit belongs to a concrete function, independent of its signature type.
+	OwnershipReadOnly map[*Func][]byte
+
 	// Imports, listed in source order.
 	// See golang.org/issue/31636.
 	Imports []*types.Pkg
