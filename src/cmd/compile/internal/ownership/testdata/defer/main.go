@@ -101,8 +101,27 @@ func localSlice(dst *int) {
 	a[0] = 3
 }
 
+func pair(dst *int, a, b int) int {
+	*dst = 100**dst + 10*a + b
+	return *dst
+}
+
+func snapshots(dst *int) {
+	n := 7
+	defer trace(dst, n)
+	n++
+	defer trace(dst, n)
+	var seq int
+	defer pair(dst, inc(&seq), inc(&seq))
+}
+
 func main() {
 	var v int
+	snapshots(&v)
+	if v != 1287 {
+		return
+	}
+	v = 0
 	across(&v, true)
 	if v != 27 {
 		return

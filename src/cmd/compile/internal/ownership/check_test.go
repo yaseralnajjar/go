@@ -206,6 +206,8 @@ func TestRejections(t *testing.T) {
 		{"deferred_move", "func use(p *int){*p=1};func main(){p:=new(int);defer use(p);q:=p;*q=2}", "borrowed by defer"},
 		{"deferred_then_move", "func use(p *int){*p++}; func f(b bool){p:=new(int);if b {defer use(p)};q:=p;*q=2};func main(){}", "borrowed by defer"},
 		{"deferred_else_move", "func use(p *int){*p++}; func f(b bool){p:=new(int);if b {} else {defer use(p)};q:=p;*q=2};func main(){}", "borrowed by defer"},
+		{"deferred_write_alias", "func change(p,q *int){*p=*q};func main(){var x int; defer change(&x,&x)}", "overlapping"},
+		{"deferred_view_move", "func use(s []int){if len(s)>0{s[0]++}};func a()*[2]int{return new([2]int)};func main(){p:=a();defer use((*p)[:]);q:=p;_=q[0]}", "borrowed by defer"},
 		{"deferred_inner_owner", "func cell()*int{return new(int)};func use(p *int){*p=1};func main(){if true {p:=cell();defer use(p)}}", "outlive"},
 		{"deferred_result", "func cell()*int{return new(int)};func main(){defer cell()}", "discarded owner"},
 		{"deferred_closure", "func main(){x:=1;defer func(){println(\"closure\");x++}()}", "named function"},
