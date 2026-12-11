@@ -87,6 +87,15 @@ func runClosure() int {
 	func() { x += *p; *p = 5 }()
 	return add(x,*p)
 }
+func shadow(i int) int {
+	p := data.Fresh(1)
+	if i > 0 {
+		p := data.Fresh(i)
+		q := p
+		if q.X > 10 { return q.X }
+	}
+	return p.X
+}
 func early() int {
 	p := choose(2)
 	return data.Sum(p)
@@ -94,7 +103,7 @@ func early() int {
 func main() {
 	s := make([]int,8)
 	var a [8]int
-	if accumulate(s) == 8 && accumulate(a[:]) == 8 && early() == 7 && s[2] == 7 && a[1] == 0 && runClosure() == 10 && cmp.Or(s...) == 1 { println("pass") }
+	if accumulate(s) == 8 && accumulate(a[:]) == 8 && early() == 7 && s[2] == 7 && a[1] == 0 && runClosure() == 10 && cmp.Or(s...) == 1 && shadow(4)==1 && shadow(11)==11 { println("pass") }
 }
 `)
 	for _, flag := range []string{"-ownership", "", "-ownership"} { // exercise build cache transitions

@@ -59,7 +59,10 @@ in the last two paragraphs. If the named output is an existing directory or
 ends with a slash or backslash, then any resulting executables
 will be written to that directory.
 
-The build flags are shared by the build, clean, get, install, list, run,
+The -ownership flag selects the experimental GC-free linux/amd64 mode.
+It checks the packages being built and their explicit dependencies.
+
+The following build flags are shared by the build, clean, get, install, list, run,
 and test commands:
 
 	-C dir
@@ -75,9 +78,6 @@ and test commands:
 		the number of programs, such as build commands or
 		test binaries, that can be run in parallel.
 		The default is GOMAXPROCS, normally the number of CPUs available.
-	-ownership
-		check ownership and build a GC-free linux/amd64 executable
-		using the experimental, self-contained subset of Go.
 	-race
 		enable data race detection.
 		Supported only on darwin/amd64, darwin/arm64, freebsd/amd64, linux/amd64,

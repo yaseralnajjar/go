@@ -105,6 +105,7 @@ type checker struct {
 	loops     []int // first owner acquired inside each enclosing loop
 	escaping  map[ir.Node]bool
 	live      map[*ir.Name]int // initialized owners and incoming exclusive borrows
+	bindings  []*ir.Name       // declarations to retire when leaving a block
 	heap      []*ir.Name       // owners to release in reverse acquisition order
 }
 
@@ -174,7 +175,12 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) {
 			c.heap = append(c.heap, p)
 		}
 	}
+	c.declare(p)
+}
+
+func (c *checker) declare(p *ir.Name) {
 	c.live[p] = c.depth
+	c.bindings = append(c.bindings, p)
 }
 
 // A literal new that stays in the function uses Go's normal stack placement.

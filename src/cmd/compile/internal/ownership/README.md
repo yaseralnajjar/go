@@ -80,7 +80,7 @@ The Linux benchmark runs two workloads in each mode and verifies their results. 
 
 ### Measured results
 
-This run used Go 1.27.5 on Linux 6.18.64 x86-64 with default Go runtime settings. Each row summarizes 15 process executions. CPU percentage is summed user and system CPU time divided by summed wall time. It can exceed 100% for the ordinary runtime. The reported p95 is the nearest-rank estimate.
+This run used revision `6fa97c06` of the Go 1.27.5 fork on Linux 6.18.64 x86-64 with default Go runtime settings. Each row summarizes 15 process executions. CPU percentage is summed user and system CPU time divided by summed wall time. It can exceed 100% for the ordinary runtime. The reported p95 is the nearest-rank estimate.
 
 | Allocation workload | Mode | Throughput (objects/s) | Process median / p95 (ms) | Median CPU time (ms) | CPU | Median peak RSS (KiB) | Median compile (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |

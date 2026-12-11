@@ -28,6 +28,7 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 func (c *checker) block(list ir.Nodes) ir.Nodes {
 	c.depth++
 	start := len(c.heap)
+	firstBinding := len(c.bindings)
 	for i, n := range list {
 		list[i] = c.stmt(n, true)
 	}
@@ -35,6 +36,12 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 		list = append(list, c.cleanup(list[len(list)-1].Pos(), start, nil)...)
 		c.heap = c.heap[:start]
 	}
+	// Retire stack owners and slice views as well as heap owners. A later
+	// IR node may only borrow a name whose declaring block is still live.
+	for _, p := range c.bindings[firstBinding:] {
+		delete(c.live, p)
+	}
+	c.bindings = c.bindings[:firstBinding]
 	c.depth--
 	return list
 }
@@ -65,7 +72,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				(m.Cap != nil && !ir.IsConst(m.Cap, constant.Int)) {
 				reject(n, "local slice requires a fresh constant-size make")
 			} else {
-				c.live[p] = c.depth
+				c.declare(p)
 			}
 		} else {
 			c.place(n.X)
