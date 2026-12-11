@@ -12,6 +12,8 @@ bin/go build -ownership -o app ./path/to/main
 
 The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. An object-header bit records the mode. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
 
+The linker also enforces the input boundary for direct tool invocations. It rejects native object members anywhere in an ownership link, including unused data-only members. Checked Go packages can contribute compiler-produced text. The runtime contributes only the named routines accepted by the linker. Builds assume a trusted toolchain and intact Go object metadata.
+
 ## What compiles
 
 ```go
@@ -88,6 +90,10 @@ The updated executable passed 192 allocation and loop-exit comparisons with inde
 
 The full Go distribution suite completed on Linux/amd64. Its only failure was `runtime/secret.TestCore` under `GOEXPERIMENT=runtimesecret`. The host does not expose `/proc/sys/kernel/core_pattern`. The same test failed for the same reason with the official Go 1.27.5 binary. The extended ordinary shared-library suite passed 28 tests, including its standard-library build. It skipped two gccgo tests because gccgo was unavailable.
 
+Two review iterations examined archive inputs and symbol origin. The first added a direct-link regression for a data-only native archive member. The second caught a false rejection when a linker edit copied a checked Go symbol into a different internal representation. The linker follows the symbol's originating compilation unit after those edits. The tests cover the original and updated representations, a pure-Go executable, a mixed Go assembly archive, and a dynamic-import directive in a Go source file.
+
+The final code at `08069d7b` bootstrapped from the official release in a separate checkout and passed the ownership and linker-origin tests. The full distribution run again had only the core-dump failure described above. All 28 runnable extended shared-library tests passed. Each of the six benchmark binaries had identical executable instructions before and after the reviews and produced its expected output.
+
 ### Measured results
 
 The code at `09cb6656` and the preceding implementation at `3e1d0f9b` were each measured on the same Linux 6.18.64 x86-64 host with default Go settings. Each row for the updated toolchain summarizes 25 process executions. CPU percentage is summed user and system CPU time divided by summed wall time. The p95 is the nearest-rank estimate.
@@ -110,5 +116,7 @@ The code at `09cb6656` and the preceding implementation at `3e1d0f9b` were each 
 The serial 4 KiB workload went from 16,384 mapping/unmapping pairs to zero. In the mixed workload the count went from 12,288 pairs to 8,192. Its two live page-sized objects compete for one slot, and its third object is larger than the slot. Ordinary Go achieved higher mixed-workload throughput. Process timings include startup and host scheduling. Small timing differences require repeated measurements to distinguish from noise.
 
 ### Remaining runtime work
+
+The review covers this link boundary and the documented single-threaded subset. A general production release still requires defined ownership for concurrent and exceptional control flow, conformance tests for those paths, and GC-free execution of representative standard-library and application workloads.
 
 The current entry cannot start a Go goroutine. A scheduler-enabled implementation must give goroutine stacks, channel buffers and queued values defined owners across blocking calls, wakeups, select cancellation and channel close. The ordinary channel implementation can retain a pointer into a blocked sender's stack. A call-scoped borrow is insufficient to justify that lifetime. Panic unwinding and deferred calls also need cleanup ordering that accounts for captured owners. These are open requirements for a general mode. [Channel implementation](../../../../runtime/chan.go) · [Stack management](../../../../runtime/stack.go) · [Panic and defer](../../../../runtime/panic.go)
