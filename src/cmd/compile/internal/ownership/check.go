@@ -108,24 +108,26 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
-	defers    []deferredCall
-	deferInit ir.Nodes          // initialize registration flags before any branches
-	pinned    map[*ir.Name]bool // owners needed by a pending call
-	effects   *effects
-	fn        *ir.Func
-	functions map[*ir.Func]bool
-	depth     int
-	loops     []loopScope
-	dead      bool              // the current path terminated in return, break, or continue
-	guarded   map[*ir.Name]bool // cleanup slots cleared by a move into a nested scope
-	escaping  map[ir.Node]bool
-	live      map[*ir.Name]int // initialized owners and incoming exclusive borrows
-	bindings  []*ir.Name       // declarations to retire when leaving a block
-	heap      []*ir.Name       // owners to release in reverse acquisition order
+	deferFrameBytes int64 // fixed loop-defer storage reserved in this function
+	defers          []deferredCall
+	deferInit       ir.Nodes          // initialize registration flags before any branches
+	pinned          map[*ir.Name]bool // owners needed by a pending call
+	effects         *effects
+	fn              *ir.Func
+	functions       map[*ir.Func]bool
+	depth           int
+	loops           []loopScope
+	dead            bool              // the current path terminated in return, break, or continue
+	guarded         map[*ir.Name]bool // cleanup slots cleared by a move into a nested scope
+	escaping        map[ir.Node]bool
+	live            map[*ir.Name]int // initialized owners and incoming exclusive borrows
+	bindings        []*ir.Name       // declarations to retire when leaving a block
+	heap            []*ir.Name       // owners to release in reverse acquisition order
 }
 
 type loopScope struct {
 	depth, firstOwner int
+	defers            *rangeDefers
 }
 
 // Follow declaration initializers backwards from pointer returns. Bindings are

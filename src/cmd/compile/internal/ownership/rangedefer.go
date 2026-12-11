@@ -1,0 +1,182 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+	"go/constant"
+	"internal/abi"
+	"strconv"
+)
+
+// A site's registration mask fits in one byte. A larger or unknown trip
+// count needs a different representation. The linker checks the complete
+// nosplit call chain, including the frame and its drain.
+const maxDeferTrips = 8
+
+type rangeDefers struct {
+	trips          int64
+	frame, ordinal *ir.Name
+	drain          *ir.Func
+	sites          []*rangeDeferSite // forward lexical order, within one iteration
+	byStmt         map[*ir.GoDeferStmt]*rangeDeferSite
+}
+
+type rangeDeferSite struct {
+	first, nargs int // mask field followed by one [trips]T per argument
+	call         ir.Node
+}
+
+func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
+	if len(c.loops) != 0 || !ir.IsConst(n.X, constant.Int) {
+		return nil
+	}
+	trips, ok := constant.Int64Val(n.X.Val())
+	if !ok || trips > maxDeferTrips {
+		return nil
+	}
+
+	var stmts []*ir.GoDeferStmt
+	var visit func(ir.Node) bool
+	visit = func(x ir.Node) bool {
+		switch x.Op() {
+		case ir.OCLOSURE, ir.OFOR, ir.ORANGE:
+			return false // separate invocation or another backedge
+		case ir.ODEFER:
+			stmts = append(stmts, x.(*ir.GoDeferStmt))
+		default:
+			ir.DoChildren(x, visit)
+		}
+		return false
+	}
+	for _, x := range n.Body {
+		visit(x)
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+
+	group := &rangeDefers{trips: max(trips, 0), byStmt: make(map[*ir.GoDeferStmt]*rangeDeferSite)}
+	var fields []*types.Field
+	add := func(t *types.Type) {
+		fields = append(fields, types.NewField(n.Pos(), typecheck.LookupNum(".slot", len(fields)), t))
+	}
+	for _, stmt := range stmts {
+		site := &rangeDeferSite{first: len(fields)}
+		group.byStmt[stmt] = site
+		group.sites = append(group.sites, site)
+		add(types.Types[types.TUINT8])
+		call, ok := stmt.Call.(*ir.CallExpr)
+		if !ok || call.Op() != ir.OCALLFUNC {
+			continue
+		}
+		for _, a := range call.Args {
+			if !scalar(a.Type()) {
+				reject(a, "a deferred call in a loop requires scalar arguments")
+				return &rangeDefers{} // diagnosed, suppress storage and replay
+			}
+			add(types.NewArray(a.Type(), group.trips))
+			site.nargs++
+		}
+	}
+	if group.trips == 0 {
+		return group
+	}
+
+	pos := n.Pos()
+	frameType := types.NewStruct(fields)
+	if frameType.Size() > abi.StackNosplitBase-c.deferFrameBytes {
+		reject(n, "loop defer storage exceeds the nosplit stack budget")
+		return &rangeDefers{}
+	}
+	c.deferFrameBytes += frameType.Size()
+	group.frame = typecheck.TempAt(pos, c.fn, frameType)
+	group.frame.SetNonMergeable(true)
+	for _, site := range group.sites {
+		// Only the masks need initializing. A set bit dominates every read
+		// of the corresponding saved operands, all of which are pointer-free.
+		mask := typecheck.DotField(pos, group.frame, site.first)
+		c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(pos, mask, ir.NewInt(pos, 0))))
+	}
+	group.ordinal = typecheck.TempAt(pos, c.fn, types.Types[types.TINT])
+	n.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(pos, group.ordinal, ir.NewInt(pos, -1))))
+
+	param := types.NewField(pos, typecheck.Lookup("frame"), types.NewPtr(frameType))
+	name := typecheck.Lookup(c.fn.Sym().Name + ".ownershipDefer" + strconv.Itoa(len(c.defers)))
+	group.drain = ir.NewFunc(pos, pos, name, types.NewSignature(nil, []*types.Field{param}, nil))
+	group.drain.Pragma |= ir.Nosplit | ir.Noinline
+	// Install the entry before visiting returns in the loop. A return above
+	// a site may still have to run that site from a previous iteration.
+	drain := typecheck.Call(pos, group.drain.Nname, []ir.Node{typecheck.NodAddrAt(pos, group.frame)}, false)
+	c.defers = append(c.defers, deferredCall{call: drain})
+	return group
+}
+
+func maskBit(pos src.XPos, index ir.Node) ir.Node {
+	one := ir.NewBasicLit(pos, types.Types[types.TUINT8], constant.MakeInt64(1))
+	return ir.NewBinaryExpr(pos, ir.OLSH, one, typecheck.Conv(index, types.Types[types.TUINT]))
+}
+
+func savedOperand(pos src.XPos, frame ir.Node, field int, index ir.Node) ir.Node {
+	a := ir.NewIndexExpr(pos, typecheck.DotField(pos, frame, field), index)
+	// Registration advances a private ordinal once per entry to a constant
+	// range. Replay visits exactly those same array indices in reverse.
+	a.SetBounded(true)
+	return typecheck.Expr(a)
+}
+
+func (g *rangeDefers) register(n *ir.GoDeferStmt, call ir.Node, args ir.Nodes, init ir.Nodes) ir.Node {
+	pos := n.Pos()
+	if g.trips != 0 {
+		site := g.byStmt[n]
+		site.call = call
+		for i, a := range args {
+			dst := savedOperand(pos, g.frame, site.first+1+i, g.ordinal)
+			init = append(init, typecheck.Stmt(ir.NewAssignStmt(pos, dst, a)))
+		}
+		mask := typecheck.DotField(pos, g.frame, site.first)
+		init = append(init, typecheck.Stmt(ir.NewAssignOpStmt(pos, ir.OOR, mask, maskBit(pos, g.ordinal))))
+	}
+	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
+}
+
+func (g *rangeDefers) finish(n *ir.RangeStmt) {
+	if g.trips == 0 {
+		return
+	}
+	pos := n.Pos()
+	advance := typecheck.Stmt(ir.NewAssignOpStmt(pos, ir.OADD, g.ordinal, ir.NewInt(pos, 1)))
+	n.Body = append(ir.Nodes{advance}, n.Body...)
+
+	typecheck.DeclFunc(g.drain)
+	defer typecheck.FinishFuncBody()
+	frame := g.drain.Dcl[0]
+	i := typecheck.TempAt(pos, g.drain, types.Types[types.TINT])
+	var body ir.Nodes
+	for k := len(g.sites) - 1; k >= 0; k-- {
+		site := g.sites[k]
+		if site.call == nil {
+			continue // already diagnosed during checking
+		}
+		call := ir.Copy(site.call).(*ir.CallExpr)
+		if site.nargs != 0 {
+			call.Args = nil
+			for a := 0; a < site.nargs; a++ {
+				call.Args = append(call.Args, savedOperand(pos, frame, site.first+1+a, i))
+			}
+		}
+		mask := typecheck.DotField(pos, frame, site.first)
+		armed := ir.NewBinaryExpr(pos, ir.ONE, ir.NewBinaryExpr(pos, ir.OAND, mask, maskBit(pos, i)), ir.NewInt(pos, 0))
+		clear := ir.NewAssignOpStmt(pos, ir.OANDNOT, typecheck.DotField(pos, frame, site.first), maskBit(pos, i))
+		body = append(body, ir.NewIfStmt(pos, armed, ir.Nodes{clear, call}, nil))
+	}
+	start := ir.NewAssignStmt(pos, i, ir.NewInt(pos, g.trips-1))
+	cond := ir.NewBinaryExpr(pos, ir.OGE, i, ir.NewInt(pos, 0))
+	prev := ir.NewAssignOpStmt(pos, ir.OSUB, i, ir.NewInt(pos, 1))
+	g.drain.Body = ir.Nodes{typecheck.Stmt(ir.NewForStmt(pos, start, cond, prev, body, false))}
+}

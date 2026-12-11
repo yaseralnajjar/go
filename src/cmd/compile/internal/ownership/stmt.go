@@ -55,9 +55,9 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 	return list
 }
 
-func (c *checker) loop(body ir.Nodes) ir.Nodes {
+func (c *checker) loop(body ir.Nodes, defers *rangeDefers) ir.Nodes {
 	dead := c.dead
-	c.loops = append(c.loops, loopScope{c.depth, len(c.heap)})
+	c.loops = append(c.loops, loopScope{c.depth, len(c.heap), defers})
 	body = c.block(body)
 	c.loops = c.loops[:len(c.loops)-1]
 	c.dead = dead // the loop may execute zero times
@@ -152,7 +152,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if n.Post != nil {
 			n.Post = c.stmt(n.Post, false)
 		}
-		n.Body = c.loop(n.Body)
+		n.Body = c.loop(n.Body, nil)
 	case *ir.RangeStmt:
 		switch {
 		case view(n.X.Type()):
@@ -173,7 +173,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				c.write(dst)
 			}
 		}
-		n.Body = c.loop(n.Body)
+		defers := c.prepareRangeDefers(n)
+		n.Body = c.loop(n.Body, defers)
+		if defers != nil {
+			defers.finish(n)
+		}
 	case *ir.BranchStmt:
 		c.dead = true
 		if (n.Op() != ir.OBREAK && n.Op() != ir.OCONTINUE) || n.Label != nil || len(c.loops) == 0 {

@@ -204,6 +204,14 @@ func TestRejections(t *testing.T) {
 		{"closure", "func main(){x:=1; f:=func(){x++}; f()}", "ownership:"},
 		{"panic", "func main(){panic(1)}", "ownership:"},
 		{"loop_defer", "func f(){}; func main(){for i:=0;i<2;i++ {defer f()}}", "outside a loop"},
+		{"range_defer_too_large", "func main(){for range 9 {defer println(\"x\")}}", "constant bound"},
+		{"range_defer_wide", "func main(){for range uint64(1<<63+3){defer println(\"x\")}}", "constant bound"},
+		{"range_defer_unknown", "func run(n int){for range n {defer println(\"x\")}};func main(){}", "constant bound"},
+		{"range_defer_nested", "func main(){for range 2 {for range 2 {defer println(\"x\")}}}", "constant bound"},
+		{"range_defer_pointer", "func use(p *int){};func main(){for i:=range 3 {defer use(&i)}}", "scalar arguments"},
+		{"range_defer_result", "func cell()*int{return new(int)};func main(){for range 2 {defer cell()}}", "discarded owner"},
+		{"range_defer_division", "func use(x int){};func f(n int){for range 2 {defer use(3/n)}};func main(){f(1)}", "panicdivide"},
+		{"range_defer_budget", "func use(n int){};func main(){for i:=range 8 {" + strings.Repeat("defer use(i);", 14) + "}}", "stack budget"},
 		{"deferred_move", "func use(p *int){*p=1};func main(){p:=new(int);defer use(p);q:=p;*q=2}", "borrowed by defer"},
 		{"deferred_then_move", "func use(p *int){*p++}; func f(b bool){p:=new(int);if b {defer use(p)};q:=p;*q=2};func main(){}", "borrowed by defer"},
 		{"deferred_else_move", "func use(p *int){*p++}; func f(b bool){p:=new(int);if b {} else {defer use(p)};q:=p;*q=2};func main(){}", "borrowed by defer"},
@@ -825,4 +833,48 @@ func TestDeferredExitMatrix(t *testing.T) {
 	source.WriteString("println(\"pass\")\n}")
 	write(t, dir, "main.go", source.String())
 	compareOutputs(t, dir, "pass\n")
+}
+
+func TestBoundedRangeDefers(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func digit(i int) {
+    if i==0 {println("0")}
+    if i==1 {println("1")}
+    if i==2 {println("2")}
+    if i==3 {println("3")}
+}
+func next(x *int) int { n:=*x; *x++; return n }
+func work(stop int) {
+    defer println("end")
+    for i:=range 4 {
+        if stop==i {return}
+        defer digit(i)
+        i=7
+        if stop==7 {continue}
+        defer println("x")
+        if stop==8 {break}
+        for range 2 { if stop==9 {break} }
+    }
+    defer println("tail")
+}
+func side() {
+    x:=0
+    for range 2 { defer digit(next(&x)); defer digit(next(&x)) }
+    if x==4 {println("saved")}
+}
+func observe(a,b int){ if a==b {println("same")} else {println("different")} }
+func readAfterCall() {
+    var x int
+    defer observe(x,nextValue(&x))
+    for range 2 {defer observe(x,nextValue(&x))}
+}
+func nextValue(p *int)int { *p++;return *p }
+func skip(t bool) {
+    if t {for range 8 {defer println("bad")}}
+    for range 0 {defer digit(1)}
+    for range -2 {defer println("bad")}
+}
+func main() {work(0);work(2);work(7);work(8);side();skip(false);readAfterCall()}`)
+	compareOutputs(t, dir, "end\nx\n1\nx\n0\nend\ntail\n3\n2\n1\n0\nend\ntail\nx\n0\nend\nsaved\n3\n2\n1\n0\nsame\nsame\nsame\n")
 }

@@ -11,16 +11,24 @@ import (
 	"cmd/internal/src"
 )
 
-// Each site runs at most once per invocation. An exit can therefore run the
-// registered calls in reverse source order without allocating a defer chain.
+// Each entry is one static call or the drain for one bounded loop. Entries
+// execute in reverse source order; the loop drain orders its own registrations.
 type deferredCall struct {
 	call   ir.Node
 	active *ir.Name // nil for an unconditional site
 }
 
 func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
+	var group *rangeDefers
+	if len(c.loops) != 0 {
+		group = c.loops[len(c.loops)-1].defers
+		if group == nil {
+			reject(n, "defer requires a direct call outside a loop or a non-nested integer range with a constant bound of at most 8")
+			return n
+		}
+	}
 	call, ok := n.Call.(*ir.CallExpr)
-	if !ok || n.DeferAt != nil || len(c.loops) != 0 {
+	if !ok || n.DeferAt != nil {
 		reject(n, "defer requires a direct call outside a loop")
 		return n
 	}
@@ -39,25 +47,38 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			reject(n, "defer requires a named function")
 			return n
 		}
-		c.call(call, true)
+		c.call(call, group == nil)
 		if call.Type() != nil && call.Type().IsPtr() {
 			reject(call, "discarded owner in deferred call")
 			return n
 		}
+		saved := make(ir.Nodes, len(call.Args))
 		for i, arg := range call.Args {
 			tmp := typecheck.TempAt(arg.Pos(), c.fn, arg.Type())
-			if c.depth != 1 {
+			if group == nil && c.depth != 1 {
 				// SSA liveness does not correlate the guard with the stores
 				// on the registering path. Give every incoming edge a value.
 				c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(arg.Pos(), tmp, nil)))
 			}
-			init = append(init, typecheck.Stmt(ir.NewAssignStmt(arg.Pos(), tmp, arg)))
-			call.Args[i] = tmp
+			saved[i] = tmp
+		}
+		if len(saved) != 0 {
+			// Use the same simultaneous assignment as normalizeGoDeferCall.
+			// Splitting the stores changes when ordinary Go reads a variable
+			// relative to a later argument that calls a function.
+			init = append(init, typecheck.Stmt(ir.NewAssignListStmt(n.Pos(), ir.OAS2, saved, call.Args)))
+			call.Args = saved
+		}
+		if group != nil {
+			return group.register(n, call, saved, init)
 		}
 		delayed = call
 	default:
 		reject(n, "unsupported deferred call")
 		return n
+	}
+	if group != nil {
+		return group.register(n, delayed, nil, init)
 	}
 	d := deferredCall{call: delayed}
 	if c.depth != 1 {
