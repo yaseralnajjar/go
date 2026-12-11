@@ -203,6 +203,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "variadic calls require a checked slice argument")
 		return
 	}
+	var relays relayRoots
 	carrier, relay := typecheck.Target.OwnershipResultParam[fn]
 	for i, a := range n.Args {
 		// Unified IR passes a read-only type dictionary in a hidden first
@@ -227,15 +228,16 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		if deferred {
 			c.pinDeferred(a, l)
 		}
-		if relay && i == carrier {
+		isCarrier := relay && i == carrier
+		if len(n.Args) > 1 && len(typecheck.Target.OwnershipResultParam) != 0 &&
+			(isCarrier || ir.Any(a, func(n ir.Node) bool { return relaySource(n) != nil })) {
+			relays.add(l.root, i)
+		}
+		if isCarrier {
 			result = l
-			checkRelaySiblings(n, i, l.root)
 			c.effects.pass(l.root, nil)
 			seen[l.root] = append(seen[l.root], argument{loan: l, at: a})
 			continue
-		}
-		if len(typecheck.Target.OwnershipResultParam) != 0 && ir.Any(a, func(n ir.Node) bool { return relaySource(n) != nil }) {
-			checkRelaySiblings(n, i, l.root)
 		}
 		// A certified imported borrow cannot introduce a write into a
 		// wrapper. Keep it in the overlap check against other arguments.
@@ -252,6 +254,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		c.effects.pass(l.root, param)
 		seen[l.root] = append(seen[l.root], argument{loan: l, param: param, at: a})
 	}
+	relays.check(n)
 	for _, group := range seen {
 		if len(group) > 1 {
 			c.effects.groups = append(c.effects.groups, group)

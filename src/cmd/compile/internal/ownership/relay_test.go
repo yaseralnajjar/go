@@ -5,9 +5,11 @@
 package ownership_test
 
 import (
+	"fmt"
 	"internal/testenv"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -137,6 +139,8 @@ func fresh()*int{return new(int)}
 		{"discard_fresh", "func main(){id(fresh())}", "borrow"},
 		{"discard_new", "func main(){_=id(new(int))}", "borrow"},
 		{"return_interior", "func f()*int{var x struct{n int};return id(&x.n)};func main(){}", "cannot return"},
+		{"zero_heap", "type Z struct{};func z(p *Z)*Z{return p};func makeZ()*Z{p:=new(Z);q:=z(p);return q};func main(){}", "zero-sized heap"},
+		{"nested_owner_result", "func f()*int{p:=new(int);return id(id(p))};func main(){}", "cannot return"},
 		{"return_borrow", "func F(p *int)*int{return id(p)};func main(){}", "cannot return"},
 		{"return_mixed", "func f(p *int,b bool)*int{if b{return p};return new(int)};func main(){}", "cannot return"},
 		{"different_formals", "func f(p,q *int,b bool)*int{if b{return p};return q};func main(){}", "cannot return"},
@@ -155,6 +159,74 @@ func fresh()*int{return new(int)}
 			}
 			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.diag) {
 				t.Fatalf("want %q: %v\n%s", tc.diag, err, out)
+			}
+		})
+	}
+}
+
+// Wrapping a projected address in a private pointer helper must preserve
+// its byte range. An independently chosen field is writable exactly when
+// it differs from the other field passed at the same call.
+func TestPointerRelayProjections(t *testing.T) {
+	dir := setup(t)
+	var source strings.Builder
+	source.WriteString("package main\ntype Pair struct{x,y int}\nfunc id(p *int)*int{return p}\nfunc set(p,q *int){*p=*q}\nfunc main(){}\n")
+	var places []string
+	for i := range 3 {
+		for _, f := range []string{"x", "y"} {
+			places = append(places, fmt.Sprintf("&a[%d].%s", i, f))
+		}
+	}
+	want := make(map[string]bool)
+	for _, left := range places {
+		for _, right := range places {
+			for _, form := range []string{"id(%s)", "id(id(%s))", "&*id(%s)"} {
+				for _, swap := range []bool{false, true} {
+					p, q := fmt.Sprintf(form, left), right
+					if swap {
+						p, q = q, p
+					}
+					line := 6 + len(want)
+					fmt.Fprintf(&source, "func f%d(){var a [3]Pair; set(%s,%s)}\n", line, p, q)
+					want[fmt.Sprintf("places.go:%d", line)] = left == right
+				}
+			}
+		}
+	}
+	write(t, dir, "places.go", source.String())
+	checkDiagnostics(t, dir, want, "overlapping exclusive borrows")
+}
+
+// BenchmarkPointerRelayChecking measures compilation of calls whose pointer
+// arguments all have independent storage. It includes frontend and backend
+// work and starts a new compiler process for each iteration.
+func BenchmarkPointerRelayChecking(b *testing.B) {
+	testenv.MustHaveGoBuild(b)
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		b.Skip("ownership runtime requires linux/amd64")
+	}
+	goTool := testenv.GoToolPath(b)
+	for _, count := range []int{32, 128, 512, 1024} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			dir := b.TempDir()
+			var params, locals, args []string
+			for i := range count {
+				params = append(params, fmt.Sprintf("p%d", i))
+				locals = append(locals, fmt.Sprintf("x%d", i))
+				args = append(args, fmt.Sprintf("id(&x%d)", i))
+			}
+			source := fmt.Sprintf("package bench\nfunc id(p *int)*int{return p}\nfunc sink(%s *int){}\nfunc Run(){var %s int;sink(%s)}",
+				strings.Join(params, ","), strings.Join(locals, ","), strings.Join(args, ","))
+			if err := os.WriteFile(filepath.Join(dir, "bench.go"), []byte(source), 0666); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				cmd := testenv.Command(b, goTool, "tool", "compile", "-ownership", "-complete", "-c", "1", "-p", "bench", "-o", "bench.a", "bench.go")
+				cmd.Dir = dir
+				cmd.Env = append(cmd.Environ(), "GOMAXPROCS=1", "GOAMD64=v1", "GOFLAGS=")
+				if out, err := cmd.CombinedOutput(); err != nil {
+					b.Fatalf("compile: %v\n%s", err, out)
+				}
 			}
 		})
 	}

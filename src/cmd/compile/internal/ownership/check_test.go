@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"internal/testenv"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -385,8 +386,17 @@ func TestMoveJoins(t *testing.T) {
 						line, use.result, use.init, left.code, right.code, use.use)
 				}
 			}
-			write(t, dir, "joins.go", src.String())
-			checkDiagnostics(t, dir, want, use.diagnostic)
+			for _, variant := range []string{"assignment", "relay"} {
+				t.Run(variant, func(t *testing.T) {
+					code := src.String()
+					if variant == "relay" {
+						code = strings.ReplaceAll(code, "q:=p;", "q:=identity(p);") +
+							"func identity(p *int)*int{return p}\n"
+					}
+					write(t, dir, "joins.go", code)
+					checkDiagnostics(t, dir, maps.Clone(want), use.diagnostic)
+				})
+			}
 		})
 	}
 }

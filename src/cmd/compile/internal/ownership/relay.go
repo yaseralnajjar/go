@@ -71,27 +71,49 @@ func relaySource(n ir.Node) ir.Node {
 	return nil
 }
 
-// A nested call may run while arguments of an enclosing call are being
-// evaluated. Keep an alias result away from sibling computations on its
-// root. Plain borrow arguments are checked by the usual byte-range rules.
-func checkRelaySiblings(call *ir.CallExpr, index int, root *ir.Name) {
+// relayRoots records which argument of one call uses an alias result or
+// supplies the pointer that will be returned. A negative index means that
+// more than one argument uses that root.
+type relayRoots struct {
+	index map[*ir.Name]int
+}
+
+func (roots *relayRoots) add(root *ir.Name, i int) {
+	if roots.index == nil {
+		roots.index = make(map[*ir.Name]int)
+	}
+	if prev, found := roots.index[root]; found && prev != i {
+		i = -1
+	}
+	roots.index[root] = i
+}
+
+// A nested call can run while the enclosing call evaluates its arguments.
+// Keep an alias result away from sibling computations on its root. Plain
+// borrow arguments are checked by the usual byte-range rules. Visit each
+// sibling once, regardless of the number of independent relay arguments.
+func (roots *relayRoots) check(call *ir.CallExpr) {
+	if len(roots.index) == 0 {
+		return
+	}
 	for i, a := range call.Args {
-		if i == index {
-			continue
-		}
 		if (a.Type().IsPtr() || view(a.Type())) && !ir.Any(a, func(n ir.Node) bool {
 			_, ok := n.(*ir.CallExpr)
 			return ok
 		}) {
 			continue
 		}
+		sibling := func(p *ir.Name) bool {
+			idx, found := roots.index[p.Canonical()]
+			return found && idx != i
+		}
 		if ir.Any(a, func(n ir.Node) bool {
 			switch n := n.(type) {
 			case *ir.Name:
-				return n.Canonical() == root
+				return sibling(n)
 			case *ir.ClosureExpr:
 				for _, p := range n.Func.ClosureVars {
-					if p.Canonical() == root {
+					if sibling(p) {
 						return true
 					}
 				}
