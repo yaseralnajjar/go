@@ -99,6 +99,12 @@ func (c *checker) branches(n *ir.IfStmt) {
 }
 
 func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
+	// The initializer and both branches share the lexical scope of an if.
+	// Retire its bindings after the join, including on early exits.
+	if cond, ok := n.(*ir.IfStmt); ok && len(cond.Init()) != 0 {
+		body := append(ir.TakeInit(cond), cond)
+		return typecheck.Stmt(ir.NewBlockStmt(cond.Pos(), c.block(body)))
+	}
 	for i, init := range n.Init() {
 		n.Init()[i] = c.stmt(init, false)
 	}

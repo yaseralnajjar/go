@@ -740,3 +740,47 @@ func main(){
 		}
 	}
 }
+
+func TestIfInitializerCleanup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func page(v byte) *[8192]byte {
+    p := new([8192]byte)
+    p[0] = v
+    return p
+}
+func choose(v byte) *[8192]byte {
+    if p := page(v); p[0] == 1 {
+        return p
+    } else if q := page(2); v == 2 {
+        return q
+    }
+    return page(3)
+}
+func main() {
+    var sum int
+    for i := 0; i < 6000; i++ {
+        if p := choose(byte(i%3)); p[0] == 3 {
+            sum += int(p[0])
+            continue
+        } else {
+            q := p
+            sum += int(q[0])
+        }
+    }
+    if sum == 12000 { println("pass") }
+}`)
+	for _, args := range [][]string{nil, {"-ownership"}} {
+		if out, err := build(t, dir, args...); err != nil {
+			t.Fatalf("build %v: %v\n%s", args, err, out)
+		}
+		app := filepath.Join(dir, "app")
+		cmd := testenv.Command(t, app)
+		if len(args) != 0 {
+			cmd = testenv.Command(t, "sh", "-c", `ulimit -v 32768 && exec "$1"`, "sh", app)
+		}
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("run %v: %v %q", args, err, out)
+		}
+	}
+}
