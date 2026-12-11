@@ -73,31 +73,41 @@ Run from the repository root with the fork's toolchain.
 ```sh
 bin/go test -count=1 cmd/compile/internal/ownership
 bin/go tool dist test -k
-python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py ./bin/go --samples 15
+python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py ./bin/go --samples 25
 ```
 
 The tests execute native programs, inspect their ELF symbols, alternate ordinary and checked builds through the same cache, exercise cross-package mode mismatches and check rejection diagnostics. They cover ownership moves, aliases, zero-initialization, pool overflow, early returns and loop exits. A memory-limited subprocess allocates 128 MiB cumulatively in 8 KiB objects under a 32 MiB virtual address limit.
 
-The Linux benchmark runs three workloads in each mode and verifies their results. One allocates a million eight-byte integers. The other allocates 16,384 four-KiB arrays and reads their first and last elements. The mixed workload keeps two 4 KiB arrays and one 4,104-byte array live together for each of 4,096 iterations. Noinline factories keep the allocations across a call boundary. It measures whole-process latency and throughput, user and system CPU time, sampled peak resident memory, file size and the duration of an uncached invocation of the package compiler. Process timing includes startup, and RSS sampling can miss brief peaks. Each trial alternates execution order. These workloads measure object turnover. Server latency and concurrent applications require separate benchmarks.
+The Linux benchmark runs three workloads in each mode and verifies their results. The first allocates a million eight-byte integers. The second allocates 16,384 four-KiB arrays and reads their first and last elements. The mixed workload keeps two 4 KiB arrays and one 4,104-byte array live together for each of 4,096 iterations. Noinline factories keep the allocations across a call boundary. It measures whole-process latency and throughput, user and system CPU time, sampled peak resident memory, file size and the duration of an uncached invocation of the package compiler. Process timing includes startup, and RSS sampling can miss brief peaks. Each trial alternates execution order. These workloads measure object turnover. Server latency and concurrent applications require separate benchmarks.
 
 ### Regression results
 
-The toolchain at `3e1d0f9b` bootstrapped from the official Go 1.27.5 release in a separate checkout and passed the ownership tests. Ordinary and ownership executables both matched an independent reference in 192 cases covering 16 object sizes, moves, early returns and nested loop exits.
+The toolchain at `09cb6656` bootstrapped from the official Go 1.27.5 release in a separate checkout and passed the ownership tests. The tests on `579b1932` include all 900 pairs of constant slice windows for a three-element array and 135 control-flow joins for reads, borrows and returns. Another 252 generated call chains matched independent read/write expectations, including 126 rejected conflicts.
+
+The updated executable passed 192 allocation and loop-exit comparisons with independent expected results. A separate nested-move workload issued exactly 2,048 successful mappings and 2,048 successful unmaps. A compile-only sweep of 1,036 import-free upstream main-package sources accepted 82 and rejected 954 without a compiler crash or timeout. Ordinary compilation produced objects identical to the official release for four fixtures. Ordinary executables also cross-linked for linux/arm64 and windows/amd64.
 
 The full Go distribution suite completed on Linux/amd64. Its only failure was `runtime/secret.TestCore` under `GOEXPERIMENT=runtimesecret`. The host does not expose `/proc/sys/kernel/core_pattern`. The same test failed for the same reason with the official Go 1.27.5 binary. The extended ordinary shared-library suite passed 28 tests, including its standard-library build. It skipped two gccgo tests because gccgo was unavailable.
 
 ### Measured results
 
-This run used revision `3e1d0f9b` of the Go 1.27.5 fork on Linux 6.18.64 x86-64 with default Go runtime settings. Each row summarizes 15 process executions. CPU percentage is summed user and system CPU time divided by summed wall time. It can exceed 100% for the ordinary runtime. The reported p95 is the nearest-rank estimate.
+The code at `09cb6656` and the preceding implementation at `3e1d0f9b` were each measured on the same Linux 6.18.64 x86-64 host with default Go settings. Each row for the updated toolchain summarizes 25 process executions. CPU percentage is summed user and system CPU time divided by summed wall time. The p95 is the nearest-rank estimate.
 
-| Allocation workload | Mode | Throughput (objects/s) | Process median / p95 (ms) | Median CPU time (ms) | CPU | Median peak RSS (KiB) | Median compile (ms) |
+| Workload | Mode | Throughput (objects/s) | Process median / p95 (ms) | Median CPU time (ms) | CPU | Median peak RSS (KiB) | Median compile (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 8 bytes | Ordinary | 83,496,855 | 11.98 / 20.76 | 12.79 | 107.7% | 6,388 | 6.89 |
-| 8 bytes | Ownership | 173,186,054 | 5.77 / 7.99 | 5.48 | 92.6% | 20 | 6.60 |
-| 4 KiB | Ordinary | 805,329 | 20.34 / 179.30 | 32.46 | 137.3% | 8,052 | 7.29 |
-| 4 KiB | Ownership | 378,318 | 43.31 / 167.26 | 42.45 | 97.4% | 24 | 7.41 |
+| 8 bytes | Ordinary | 85,325,564 | 11.72 / 24.36 | 13.71 | 113.2% | 6,336 | 5.95 |
+| 8 bytes | Ownership | 176,316,529 | 5.67 / 6.39 | 5.18 | 92.6% | 20 | 6.39 |
+| 4 KiB | Ordinary | 1,090,710 | 15.02 / 23.46 | 24.58 | 157.0% | 8,208 | 5.31 |
+| 4 KiB | Ownership | 11,037,441 | 1.48 / 1.60 | 0.85 | 58.9% | 28 | 5.74 |
+| Mixed | Ordinary | 873,579 | 14.07 / 25.01 | 22.09 | 147.9% | 8,260 | 6.15 |
+| Mixed | Ownership | 519,193 | 23.67 / 29.97 | 22.88 | 97.6% | 36 | 6.34 |
 
-At that revision the fixed pool served all the small allocations. The large workload used 16,384 mappings and 16,384 unmaps. Its throughput shows the cost of a system call on both allocation and release. The separate process entry also removes ordinary runtime startup costs. Both effects contribute to the end-to-end measurements.
+| Workload | Previous ownership (objects/s) | Updated ownership (objects/s) |
+| --- | ---: | ---: |
+| 8 bytes | 172,746,360 | 176,316,529 |
+| 4 KiB | 386,415 | 11,037,441 |
+| Mixed | 392,612 | 519,193 |
+
+The serial 4 KiB workload went from 16,384 mapping/unmapping pairs to zero. In the mixed workload the count went from 12,288 pairs to 8,192. Its two live page-sized objects compete for one slot, and its third object is larger than the slot. Ordinary Go achieved higher mixed-workload throughput. Process timings include startup and host scheduling. Small timing differences require repeated measurements to distinguish from noise.
 
 ### Remaining runtime work
 
