@@ -2,7 +2,7 @@
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
-"""Compare the same native heap workload with and without ownership on Linux."""
+"""Compare the same native workloads with and without ownership on Linux."""
 
 import argparse
 import json
@@ -55,7 +55,8 @@ def main():
         "environment": {k: os.environ.get(k) for k in
                         ("GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOAMD64", "GOFLAGS")},
     }
-    for name, count in [("small", 1_000_000), ("large", 16_384), ("mixed", 3 * 4096)]:
+    for name, count in [("small", 1_000_000), ("large", 16_384), ("mixed", 3 * 4096),
+                        ("deferred", 1_000_000)]:
         source = Path(__file__).parent / name / "main.go"
         report[name] = measure(args.go, compiler, source.resolve(), args.samples, count)
     print(json.dumps(report, indent=2))
