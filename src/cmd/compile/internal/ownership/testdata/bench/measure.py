@@ -1,0 +1,103 @@
+# Copyright 2026 The Go Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
+"""Compare the same native heap workload with and without ownership on Linux."""
+
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import platform
+from statistics import median
+import subprocess
+import tempfile
+import time
+
+
+def execute(argv):
+    # Sample the child's Linux RSS high-water mark after exec. A wait4-only
+    # RSS measurement can include the Python parent's pre-exec footprint.
+    args = list(map(str, argv))
+    actions = [(os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)]
+    start = time.perf_counter()
+    pid = os.posix_spawn(args[0], args, os.environ, file_actions=actions)
+    status = Path(f"/proc/{pid}/status")
+    peak = 0
+    while True:
+        for line in status.read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                peak = max(peak, int(line.split()[1]))
+                break
+        done, code, usage = os.wait4(pid, os.WNOHANG)
+        if done:
+            if os.waitstatus_to_exitcode(code):
+                raise RuntimeError(f"{args[0]} failed")
+            break
+        time.sleep(0.0005)
+    return time.perf_counter() - start, peak, usage.ru_utime + usage.ru_stime
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("go", type=lambda x: Path(x).resolve())
+    parser.add_argument("--samples", type=int, default=15)
+    args = parser.parse_args()
+    if args.samples < 2:
+        parser.error("--samples must be at least 2")
+
+    compiler = subprocess.check_output([args.go, "env", "GOTOOLDIR"], text=True).strip()
+    report = {
+        "toolchain": subprocess.check_output([args.go, "version"], text=True).strip(),
+        "host": platform.platform(),
+        "samples": args.samples,
+        "environment": {k: os.environ.get(k) for k in
+                        ("GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOAMD64", "GOFLAGS")},
+    }
+    for name, count in [("small", 1000000), ("large", 16384)]:
+        source = Path(__file__).parent / name / "main.go"
+        report[name] = measure(args.go, compiler, source.resolve(), args.samples, count)
+    print(json.dumps(report, indent=2))
+
+
+def measure(go, compiler, source, samples, count):
+    report = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        runs = {}
+        compiles = {}
+        for mode in ["ordinary", "ownership"]:
+            flags = ["-ownership"] if mode == "ownership" else []
+            app = directory / mode
+            subprocess.run([go, "build", *flags, "-o", app, source], check=True)
+            if subprocess.check_output([app], stderr=subprocess.STDOUT) != b"ok\n":
+                raise RuntimeError(f"{mode} produced an incorrect sum")
+            compiles[mode] = [Path(compiler) / "compile", "-complete", "-p", "main",
+                              *flags, "-o", directory / f"{mode}.o", source]
+            runs[mode] = []
+        for i in range(samples):
+            order = ["ordinary", "ownership"]
+            if i % 2:
+                order.reverse()
+            for mode in order:
+                compile_seconds, _, _ = execute(compiles[mode])
+                seconds, rss, cpu = execute([directory / mode])
+                runs[mode].append((compile_seconds, seconds, rss, cpu))
+        for mode, data in runs.items():
+            compile_time, latency, rss, cpu = zip(*data)
+            report[mode] = {
+                "compiler_ms_median": round(1000 * median(compile_time), 2),
+                "process_ms_median": round(1000 * median(latency), 2),
+                "process_ms_p95": round(1000 * sorted(latency)[math.ceil(.95 * len(data)) - 1], 2),
+                "operations_per_second_median": round(count / median(latency)),
+                "cpu_seconds_median": median(cpu),
+                "cpu_percent_over_all_runs": round(100 * sum(cpu) / sum(latency), 1),
+                "maxrss_kib_median": median(rss),
+                "executable_bytes": os.path.getsize(directory / mode),
+            }
+    return report
+
+
+if __name__ == "__main__":
+    main()

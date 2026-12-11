@@ -19,6 +19,7 @@ import (
 	"cmd/compile/internal/logopt"
 	"cmd/compile/internal/loopvar"
 	"cmd/compile/internal/noder"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/pkginit"
 	"cmd/compile/internal/reflectdata"
@@ -224,6 +225,13 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		base.Ctxt.Pkgpath = "main"
 		types.LocalPkg.Path = "main"
 		types.LocalPkg.Prefix = "main"
+	}
+
+	if base.Flag.Ownership {
+		// The inliner reloads bodies from unified IR, before ownership drops.
+		base.Flag.LowerL = 0
+		ownership.Check(typecheck.Target)
+		base.ExitIfErrors()
 	}
 
 	dwarfgen.RecordPackageName()

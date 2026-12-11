@@ -57,6 +57,9 @@ func WriteObjFile(ctxt *Link, b *bio.Writer) {
 	if w.pkgpath == "" {
 		log.Fatal("empty package path")
 	}
+	if ctxt.Ownership {
+		flags |= goobj.ObjFlagOwnership
+	}
 	if ctxt.IsAsm {
 		flags |= goobj.ObjFlagFromAssembly
 	}

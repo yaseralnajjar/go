@@ -2215,6 +2215,12 @@ func (l *Loader) Preload(localSymVersion int, f *bio.Reader, lib *sym.Library, u
 		log.Fatalf("link: unlinkable object (from package %s) - compiler requires -p flag", lib.Pkg)
 	}
 
+	checked := r.Flags()&goobj.ObjFlagOwnership != 0
+	if len(lib.Units) > 1 && lib.Ownership != checked {
+		log.Fatalf("link: mixed ownership modes in package %s", lib.Pkg)
+	}
+	lib.Ownership = checked
+
 	// Autolib
 	lib.Autolib = append(lib.Autolib, r.Autolib()...)
 

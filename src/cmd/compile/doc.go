@@ -101,6 +101,9 @@ Flags:
 		Disallow local (relative) imports.
 	-o file
 		Write object to file (default file.o or, with -pack, file.a).
+	-ownership
+		Check the experimental ownership subset and emit code for a GC-free
+		linux/amd64 executable. Use go build -ownership to check dependencies.
 	-p path
 		Set expected package import path for the code being compiled,
 		and diagnose imports that would cause a circular dependency.

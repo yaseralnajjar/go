@@ -309,5 +309,10 @@ var riscv64HasZbb bool
 
 func asanregisterglobals(unsafe.Pointer, uintptr)
 
+// Freestanding ownership runtime (linux/amd64).
+func ownershipAlloc(size uintptr) *any
+func ownershipFree(ptr *any, size uintptr)
+func ownershipWrite(s string)
+
 // used by testing.B.Loop
 func KeepAlive(interface{})

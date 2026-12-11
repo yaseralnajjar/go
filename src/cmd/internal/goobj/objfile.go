@@ -286,6 +286,7 @@ const (
 	ObjFlagFromAssembly             // object is from asm src, not go
 	ObjFlagUnlinkable               // unlinkable package (linker will emit an error)
 	ObjFlagStd                      // standard library package
+	ObjFlagOwnership                // compiler checked ownership and lowered drops
 )
 
 // Sym.Flag

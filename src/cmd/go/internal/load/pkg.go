@@ -3273,6 +3273,26 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 		p.Internal.Ldflags = BuildLdflags.For(ld, p)
 		p.Internal.Gccgoflags = BuildGccgoflags.For(ld, p)
 	}
+	if cfg.BuildOwnership {
+		seen := make(map[*Package]bool)
+		var check func(*Package)
+		check = func(p *Package) {
+			if seen[p] {
+				return
+			}
+			seen[p] = true
+			p.Internal.Gcflags = append(slices.Clip(p.Internal.Gcflags), "-ownership")
+			// Internal.Imports also contains implicit toolchain dependencies.
+			for _, dep := range p.Internal.Imports {
+				if dep.ImportPath != "runtime" && dep.ImportPath != "unsafe" && slices.Contains(p.Imports, dep.ImportPath) {
+					check(dep)
+				}
+			}
+		}
+		for _, p := range pkgs {
+			check(p)
+		}
+	}
 }
 
 // GoFilesPackage creates a package for building a collection of Go files

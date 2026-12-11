@@ -1,0 +1,71 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#include "textflag.h"
+
+// Ownership-checked call chains are nosplit. They execute directly on the
+// initial process stack. The linker checks their stack bound and callees.
+TEXT _rt0_amd64_linux_ownership(SB),NOSPLIT|NOFRAME,$0
+	XORPS X15, X15
+	CALL main·main<ABIInternal>(SB)
+	XORL DI, DI
+	MOVL $231, AX // exit_group
+	SYSCALL
+	HLT
+
+// Large objects and overflow from the fixed pool get zeroed OS mappings.
+TEXT runtime·ownershipMap<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, SI
+	XORL DI, DI
+	MOVL $3, DX   // PROT_READ | PROT_WRITE
+	MOVL $34, R10 // MAP_PRIVATE | MAP_ANONYMOUS
+	MOVQ $-1, R8
+	XORL R9, R9
+	MOVL $9, AX // mmap
+	SYSCALL
+	CMPQ AX, $-4095
+	JCC failed
+	TESTQ AX, AX
+	JE failed
+	RET
+failed:
+	JMP runtime·ownershipFatal<ABIInternal>(SB)
+
+TEXT runtime·ownershipUnmap<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVL $11, AX // munmap
+	SYSCALL
+	TESTQ AX, AX
+	JNE failed
+	RET
+failed:
+	JMP runtime·ownershipFatal<ABIInternal>(SB)
+
+TEXT runtime·ownershipFatal<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL $2, DI
+	MOVL $231, AX // exit_group
+	SYSCALL
+	HLT
+
+// print and println of a literal write to standard error. As in runtime.write,
+// an unavailable output descriptor does not preclude program execution.
+TEXT runtime·ownershipWrite<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, SI
+	MOVQ BX, DX
+loop:
+	TESTQ DX, DX
+	JE done
+	MOVL $2, DI
+	MOVL $1, AX // write
+	SYSCALL
+	CMPQ AX, $-4 // EINTR
+	JE loop
+	TESTQ AX, AX
+	JLE done
+	ADDQ AX, SI
+	SUBQ AX, DX
+	JMP loop
+done:
+	RET

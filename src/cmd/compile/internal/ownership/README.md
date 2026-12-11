@@ -1,0 +1,96 @@
+# Experimental Go ownership mode
+
+On linux/amd64 (GOAMD64=v1), the fork can build a statically linked executable whose entry calls checked Go code directly. Its heap allocator reclaims objects when the last owner leaves its checked scope. The executable runs without a tracing collector, a GC heap, or the Go scheduler. This is a single-threaded implementation stage.
+
+Build the release toolchain from the repository root with a suitable Go bootstrap installation, then use its go command.
+
+```sh
+(cd src && ./make.bash)
+bin/go build -ownership -o app ./path/to/main
+./app
+```
+
+The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. An object-header bit records the mode. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
+
+## What compiles
+
+```go
+package main
+
+func cell(n int) *int {
+	p := new(int)
+	*p = n
+	return p
+}
+
+func increment(p *int) { *p++ }
+
+func main() {
+	first := cell(41)
+	next := first
+	increment(next)
+	if *next == 42 {
+		println("ok")
+	}
+}
+```
+
+Here the return transfers ownership to the caller. The assignment moves it from `first` to `next`. The call borrows it until `increment` returns. Using `first` again, returning the argument of `increment`, or passing `next` twice to a function expecting two exclusive borrows produces a diagnostic.
+
+| Construct | Checked behavior |
+| --- | --- |
+| Values | Integer and boolean operations, scalar locals, fields and elements of pointer-free aggregates. Potential bounds, division and shift failures must be eliminated by normal compiler proofs. |
+| Owners | A declaration can acquire a fresh allocation, a pointer returned from a checked call, or another owner from the same block. Returning an owner transfers it. Pointer assignments after initialization and pointer-containing object graphs are rejected. |
+| Borrows | Pointer parameters and slice parameters borrow for one call. Taking a local address or slicing an array for a call needs no annotation. The checker conservatively treats different fields or subslices of one root as overlapping. |
+| Slices | Fixed-size local `make`, array slicing at a call, indexing, `len`, `cap`, and iteration. Escaping slice views, append and dynamic growth are unsupported. |
+| Control flow | Conditionals, supported `for` and `range` loops, returns, and unlabeled break and continue. A move out of an enclosing block into a conditionally executed block is rejected. |
+| Functions | Direct calls in checked packages, simple scalar generic instantiations and immediately invoked function literals with checked captures. The standard library’s generic `cmp.Or` works with a borrowed integer slice passed using `s...`. Stored closures, interface dispatch, and recursive call chains are unsupported. |
+| I/O | `print` and `println` accept a single constant string and write to standard error. |
+
+Goroutines, channels, maps, package variables, package initialization functions, panic/recover, defer, cgo, unsafe, reflection and the usual OS and I/O packages are outside this stage. Only compatible source packages can participate. Unsupported programs can fail in the compiler or when the linker detects an unsupported runtime dependency. The mode provides no general standard-library compatibility or formal safety proof.
+
+## Lifetimes and code generation
+
+The checker runs on typed IR before inlining. It follows single-assignment bindings backwards from pointer returns to identify escaping `new` expressions. A forward walk validates live owners and exclusive borrows. Local allocations can use Go's existing stack placement. A returned allocation uses an explicit allocation call. The caller releases that storage in reverse acquisition order at an exit from the owning IR block, including loop backedges, break, continue and early return. A return expression is evaluated before surrounding owners are released. Moving the returned owner removes it from that exit's cleanup list. This stage uses lexical lifetimes and can retain an object beyond its last read.
+
+Inlining is disabled in this mode because the inliner can reload the original body from unified IR, before cleanup insertion. Normal escape analysis, SSA optimization, bounds-check elimination, machine code generation and the linker's nosplit stack checks still run. An ownership link starts reachability at a dedicated process entry. It rejects reachable executable code outside checked packages and a small list of runtime functions. This catches hidden allocator and panic calls introduced by lowering. The process uses the Linux initial stack, and the linker bounds each supported call chain. The compiler rejects disabled bounds checks.
+
+The single-threaded allocator keeps up to 64 live objects of at most 64 bytes each in a fixed pool. Acquiring a slot zeroes it, and a release clears its allocation bit immediately. The pool retains at most 4 KiB of backing storage plus an eight-byte bitmap. Larger objects and overflow allocations receive individual anonymous mappings and are unmapped on release. The kernel releases all remaining process memory on fatal allocation failure or termination. This allocator depends on the single-thread guarantee. Extending it to concurrent programs requires a synchronized or per-processor design.
+
+## Design sources
+
+- The upstream escape analysis proves when storage can live on a goroutine stack. The slice alias pass proves a narrower property that permits reuse after certain appends. The experimental runtime free operation has object-size and layout restrictions and can decline to reclaim an object. [Escape analysis](../escape/escape.go) · [Alias analysis](../escape/alias.go) · [Runtime allocator](../../../../runtime/malloc.go)
+- The Go arenas proposal groups lifetimes. Its experimental implementation uses quarantine and collection to govern address reuse. This branch instead requires a unique owner at reuse time. [Go proposal 51317](https://github.com/golang/go/issues/51317) · [Arena implementation](../../../../runtime/arena.go)
+- Rust derives move state, borrows and nonlexical lifetimes over MIR. This stage uses the move and exclusive-borrow rules with structured lexical scopes. Conditional moves remain a concrete reason to add a control-flow dataflow analysis. [Rust Compiler Development Guide](https://rustc-dev-guide.rust-lang.org/borrow-check.html)
+- Perceus inserts precise reference-count operations and can reuse dead storage in a functional language. Here a single owner suffices for deterministic releases without counts. The paper's guarantees do not establish correctness for Go aliases or shared mutable state. [Perceus, PLDI 2021](https://www.microsoft.com/en-us/research/publication/perceus-garbage-free-reference-counting-with-reuse/)
+
+## Validation and measurement
+
+Run from the repository root with the fork's toolchain.
+
+```sh
+bin/go test -count=1 cmd/compile/internal/ownership
+bin/go tool dist test -k
+python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py ./bin/go --samples 15
+```
+
+The tests execute native programs, inspect their ELF symbols, alternate ordinary and checked builds through the same cache, exercise cross-package mode mismatches and check rejection diagnostics. They cover ownership moves, aliases, zero-initialization, pool overflow, early returns and loop exits. A memory-limited subprocess allocates 128 MiB cumulatively in page-sized objects under a 32 MiB virtual address limit.
+
+The Linux benchmark runs two workloads in each mode and verifies their results. One allocates a million eight-byte integers. The other allocates 16,384 four-KiB arrays and reads their first and last elements. A noinline factory keeps the allocation across a call boundary. It measures whole-process latency and throughput, user and system CPU time, sampled peak resident memory, file size and the duration of an uncached invocation of the package compiler. Process timing includes startup, and RSS sampling can miss brief peaks. Each trial alternates execution order. These workloads measure object turnover. Server latency and concurrent applications require separate benchmarks.
+
+### Measured results
+
+This run used Go 1.27.5 on Linux 6.18.64 x86-64 with default Go runtime settings. Each row summarizes 15 process executions. CPU percentage is summed user and system CPU time divided by summed wall time. It can exceed 100% for the ordinary runtime. The reported p95 is the nearest-rank estimate.
+
+| Allocation workload | Mode | Throughput (objects/s) | Process median / p95 (ms) | Median CPU time (ms) | CPU | Median peak RSS (KiB) | Median compile (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 bytes | Ordinary | 66,034,226 | 15.14 / 67.17 | 16.70 | 107% | 6,340 | 7.23 |
+| 8 bytes | Ownership | 169,405,961 | 5.90 / 6.69 | 5.65 | 93% | 20 | 10.95 |
+| 4 KiB | Ordinary | 1,022,256 | 16.03 / 39.86 | 27.24 | 147% | 8,136 | 6.56 |
+| 4 KiB | Ownership | 377,477 | 43.40 / 52.48 | 41.93 | 98% | 24 | 5.85 |
+
+The fixed pool served all the small allocations. The large workload used 16,384 mappings and 16,384 unmaps. Its throughput shows the cost of a system call on both allocation and release. The separate process entry also removes ordinary runtime startup costs. Both effects contribute to the end-to-end measurements.
+
+### Remaining runtime work
+
+The current entry cannot start a Go goroutine. A scheduler-enabled implementation must give goroutine stacks, channel buffers and queued values defined owners across blocking calls, wakeups, select cancellation and channel close. The ordinary channel implementation can retain a pointer into a blocked sender's stack. A call-scoped borrow is insufficient to justify that lifetime. Panic unwinding and deferred calls also need cleanup ordering that accounts for captured owners. These are open requirements for a general mode. [Channel implementation](../../../../runtime/chan.go) · [Stack management](../../../../runtime/stack.go) · [Panic and defer](../../../../runtime/panic.go)

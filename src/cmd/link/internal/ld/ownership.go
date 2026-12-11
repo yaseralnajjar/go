@@ -1,0 +1,94 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ld
+
+import (
+	"cmd/internal/objabi"
+	"cmd/link/internal/loader"
+	"internal/buildcfg"
+)
+
+func (ctxt *Link) selectOwnershipEntry() {
+	main := ctxt.LibraryByPkg["main"]
+	for _, lib := range ctxt.Library {
+		if !lib.Ownership {
+			continue
+		}
+		if main == nil || !main.Ownership {
+			Exitf("ownership: checked package %s requires a checked main", lib.Pkg)
+		}
+		for _, dep := range lib.Imports {
+			if !dep.Ownership {
+				Exitf("ownership: %s requires checked import %s", lib.Pkg, dep.Pkg)
+			}
+		}
+	}
+	if main == nil || !main.Ownership {
+		if *flagEntrySymbol == "_rt0_amd64_linux_ownership" {
+			Exitf("ownership entry requires a checked main")
+		}
+		return
+	}
+	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" ||
+		ctxt.LinkMode != LinkInternal || ctxt.BuildMode != BuildModeExe ||
+		ctxt.linkShared || *flagEntrySymbol != "_rt0_amd64_linux" {
+		Exitf("ownership requires an internally linked linux/amd64 executable with the default entry")
+	}
+	ctxt.ownership = true
+	*flagEntrySymbol = "_rt0_amd64_linux_ownership"
+}
+
+// Check the executable code reachable after dead-code elimination. Prefer
+// reporting the edge from checked code that introduced a runtime dependency.
+func (ctxt *Link) checkOwnershipText() {
+	ldr := ctxt.loader
+	var unsupported loader.Sym
+	for i := 1; i < ldr.NDef(); i++ {
+		s := loader.Sym(i)
+		if !ldr.AttrReachable(s) || !ldr.SymType(s).IsText() {
+			continue
+		}
+		if !ctxt.ownershipTextOK(s) {
+			unsupported = s
+			continue
+		}
+		if !ldr.IsNoSplit(s) {
+			Exitf("ownership: reachable function %s requires a split stack", ldr.SymName(s))
+		}
+		relocs := ldr.Relocs(s)
+		for j := 0; j < relocs.Count(); j++ {
+			r := relocs.At(j)
+			if r.Type() == objabi.R_CALLIND {
+				Exitf("ownership: %s requires an indirect call", ldr.SymName(s))
+			}
+			target := r.Sym()
+			if target != 0 && ldr.AttrReachable(target) && ldr.SymType(target).IsText() && !ctxt.ownershipTextOK(target) {
+				Exitf("ownership: %s requires unsupported function %s", ldr.SymName(s), ldr.SymName(target))
+			}
+		}
+	}
+	if unsupported != 0 {
+		Exitf("ownership: generated code requires unsupported function %s", ldr.SymName(unsupported))
+	}
+}
+
+func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
+	ldr := ctxt.loader
+	if lib := ctxt.LibraryByPkg[ldr.SymPkg(s)]; lib != nil && lib.Ownership {
+		return true
+	}
+	if ldr.SymPkg(s) != "runtime" {
+		return false
+	}
+	switch ldr.SymName(s) {
+	// Scalar type dictionaries may retain these leaf equality routines.
+	case "runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
+		return true
+	case *flagEntrySymbol, "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipWrite",
+		"runtime.ownershipMap", "runtime.ownershipUnmap", "runtime.ownershipFatal":
+		return true
+	}
+	return false
+}

@@ -1,0 +1,198 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package ownership checks a closed, single-threaded subset of typed Go IR.
+// Every pointer is either the unique owner of an object or an exclusive
+// borrow held for one direct call. Aggregates cannot contain pointers.
+package ownership
+
+import (
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"internal/buildcfg"
+	"slices"
+)
+
+func reject(n ir.Node, message string) {
+	base.ErrorfAt(n.Pos(), 0, "ownership: %s", message)
+}
+
+func scalar(t *types.Type) bool { return t.IsInteger() || t.IsBoolean() }
+
+func plain(t *types.Type) bool {
+	return scalar(t) || ((t.IsArray() || t.IsStruct()) && !t.HasPointers())
+}
+
+func view(t *types.Type) bool { return t.IsSlice() && plain(t.Elem()) }
+
+func pointer(t *types.Type) bool { return t.IsPtr() && plain(t.Elem()) }
+
+// Check runs before inlining so ownership rules hold at source call boundaries.
+func Check(pkg *ir.Package) {
+	if base.Flag.B != 0 {
+		base.Errorf("ownership: bounds checks must be enabled")
+		return
+	}
+	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 != 1 ||
+		!base.Flag.Complete ||
+		len(pkg.CgoPragmas) != 0 || len(pkg.Embeds) != 0 || base.Flag.Cfg.Instrumenting ||
+		base.Flag.Cfg.CoverageInfo != nil {
+		base.Errorf("ownership: requires linux/amd64 (v1), complete Go sources, and no instrumentation")
+		return
+	}
+	for _, dep := range pkg.Imports {
+		if dep.Path == "unsafe" || dep.Path == "runtime" {
+			base.Errorf("ownership: import of %q is unsupported", dep.Path)
+			return
+		}
+	}
+	for _, n := range pkg.Externs {
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN {
+			reject(n, "package variables are unsupported")
+		}
+	}
+	functions := make(map[*ir.Func]bool)
+	for _, fn := range pkg.Funcs {
+		functions[fn] = true
+	}
+	for _, fn := range pkg.Funcs {
+		if fn.IsPackageInit() && len(fn.Body) == 0 {
+			continue
+		}
+		if fn.IsPackageInit() || slices.Contains(pkg.Inits, fn) || fn.RangeParent != nil || fn.Type().Recv() != nil ||
+			fn.Type().NumResults() > 1 || fn.Sym().Linkname != "" ||
+			fn.Pragma&^ir.Noinline != 0 {
+			reject(fn, "unsupported function declaration or initializer")
+			continue
+		}
+		c := checker{fn: fn, functions: functions, live: make(map[*ir.Name]int), escaping: escapingNews(fn)}
+		for _, f := range fn.Type().ParamsResults() {
+			if !scalar(f.Type) && !pointer(f.Type) && !view(f.Type) {
+				reject(fn, "unsupported parameter or result type")
+			}
+		}
+		for _, f := range fn.Type().Results() {
+			if view(f.Type) {
+				reject(fn, "cannot return a slice borrow")
+			}
+		}
+		for _, n := range fn.Dcl {
+			if n.Class == ir.PPARAM && (pointer(n.Type()) || view(n.Type())) {
+				c.live[n] = -1 // borrowed from caller
+			}
+		}
+		for _, captured := range fn.ClosureVars {
+			switch {
+			case pointer(captured.Type()) || view(captured.Type()):
+				c.live[captured] = -1
+			case !scalar(captured.Type()):
+				reject(captured, "unsupported closure capture")
+			}
+		}
+		ir.WithFunc(fn, func() { fn.Body = c.block(fn.Body) })
+		fn.Pragma |= ir.Nosplit
+	}
+	base.Ctxt.Ownership = base.Errors() == 0
+}
+
+type checker struct {
+	fn        *ir.Func
+	functions map[*ir.Func]bool
+	depth     int
+	loops     []int // first owner acquired inside each enclosing loop
+	escaping  map[ir.Node]bool
+	live      map[*ir.Name]int // initialized owners and incoming exclusive borrows
+	heap      []*ir.Name       // owners to release in reverse acquisition order
+}
+
+// Follow declaration initializers backwards from pointer returns. Bindings are
+// single-assignment, so each chain has one origin. The forward check below
+// validates every move and rules out returns of borrowed storage.
+func escapingNews(fn *ir.Func) map[ir.Node]bool {
+	result := make(map[ir.Node]bool)
+	visited := make(map[*ir.Name]bool)
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok || len(ret.Results) != 1 {
+			return
+		}
+		v := ret.Results[0]
+		if !v.Type().IsPtr() {
+			return
+		}
+		for v.Op() == ir.ONAME {
+			p := v.(*ir.Name)
+			if visited[p] {
+				return
+			}
+			visited[p] = true
+			as, ok := p.Defn.(*ir.AssignStmt)
+			if !ok || as.Y == nil {
+				return
+			}
+			v = as.Y
+		}
+		if v.Op() == ir.ONEW {
+			result[v] = true
+		}
+	})
+	return result
+}
+
+func heapNew(v ir.Node) ir.Node {
+	t := v.Type().Elem()
+	return typecheck.Call(v.Pos(), typecheck.LookupRuntime("ownershipAlloc", t), []ir.Node{ir.NewUintptr(v.Pos(), t.Size())}, false)
+}
+
+func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) {
+	p, ok := n.X.(*ir.Name)
+	if !allowOwner || !ok || p.Class != ir.PAUTO || p.Defn != n || n.Y == nil || !pointer(p.Type()) {
+		reject(n, "pointer binding requires a fresh owner")
+		return
+	}
+	if prev, ok := n.Y.(*ir.Name); ok {
+		if c.live[prev] != c.depth {
+			reject(n, "cannot move a borrow, a moved owner, or an owner from another block")
+			return
+		}
+		delete(c.live, prev)
+		if i := slices.Index(c.heap, prev); i >= 0 {
+			c.heap[i] = p
+		}
+	} else {
+		if !c.acquire(n.Y, c.escaping[n.Y]) {
+			reject(n, "pointer binding requires a fresh owner")
+			return
+		}
+		if c.escaping[n.Y] {
+			n.Y = heapNew(n.Y)
+		}
+		if n.Y.Op() == ir.OCALLFUNC {
+			c.heap = append(c.heap, p)
+		}
+	}
+	c.live[p] = c.depth
+}
+
+// A literal new that stays in the function uses Go's normal stack placement.
+// A pointer returned across a call boundary owns an anonymous mapping.
+func (c *checker) acquire(v ir.Node, returning bool) bool {
+	if !pointer(v.Type()) || len(v.Init()) != 0 {
+		return false
+	}
+	switch v.Op() {
+	case ir.ONEW:
+		if returning && v.Type().Elem().Size() == 0 {
+			reject(v, "zero-sized heap ownership is unsupported")
+			return false
+		}
+		return true
+	case ir.OCALLFUNC:
+		c.call(v.(*ir.CallExpr))
+		return true
+	}
+	return false
+}

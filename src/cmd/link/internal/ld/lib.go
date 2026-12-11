@@ -123,6 +123,7 @@ type ArchSyms struct {
 	DynSym  loader.Sym
 	DynStr  loader.Sym
 
+	ownership         bool // executable uses the freestanding ownership entry point
 	unreachableMethod loader.Sym
 
 	// Symbol containing a list of all the inittasks that need
@@ -152,7 +153,9 @@ func (ctxt *Link) setArchSyms() {
 	ctxt.mkArchSym(".dynamic", 0, &ctxt.Dynamic)
 	ctxt.mkArchSym(".dynsym", 0, &ctxt.DynSym)
 	ctxt.mkArchSym(".dynstr", 0, &ctxt.DynStr)
-	ctxt.mkArchSym("runtime.unreachableMethod", abiInternalVer, &ctxt.unreachableMethod)
+	if !ctxt.ownership {
+		ctxt.mkArchSym("runtime.unreachableMethod", abiInternalVer, &ctxt.unreachableMethod)
+	}
 
 	if ctxt.IsPPC64() {
 		ctxt.mkArchSym("TOC", 0, &ctxt.TOC)

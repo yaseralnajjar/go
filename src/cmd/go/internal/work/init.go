@@ -58,6 +58,10 @@ func BuildInit(ld *modload.Loader) {
 	base.AtExit(closeBuilders)
 
 	modload.Init(ld)
+	if cfg.BuildOwnership && (cfg.BuildContext.Compiler != "gc" || cfg.BuildRace || cfg.BuildCover || cfg.BuildASan || cfg.BuildMSan ||
+		(cfg.BuildBuildmode != "default" && cfg.BuildBuildmode != "exe")) {
+		base.Fatalf("go: -ownership requires the Go compiler and an uninstrumented executable build")
+	}
 	instrumentInit()
 	buildModeInit()
 	initCompilerConcurrencyPool()

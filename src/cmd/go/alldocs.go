@@ -119,6 +119,9 @@
 //		the number of programs, such as build commands or
 //		test binaries, that can be run in parallel.
 //		The default is GOMAXPROCS, normally the number of CPUs available.
+//	-ownership
+//		check ownership and build a GC-free linux/amd64 executable
+//		using the experimental, self-contained subset of Go.
 //	-race
 //		enable data race detection.
 //		Supported only on darwin/amd64, darwin/arm64, freebsd/amd64, linux/amd64,

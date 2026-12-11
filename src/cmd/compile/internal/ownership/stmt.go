@@ -1,0 +1,181 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/internal/src"
+	"go/constant"
+)
+
+func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
+	var list ir.Nodes
+	for i := len(c.heap) - 1; i >= from; i-- {
+		p := c.heap[i]
+		if p == moved {
+			continue
+		}
+		t := p.Type().Elem()
+		list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", t),
+			[]ir.Node{p, ir.NewUintptr(pos, t.Size())}, false))
+	}
+	return list
+}
+
+func (c *checker) block(list ir.Nodes) ir.Nodes {
+	c.depth++
+	start := len(c.heap)
+	for i, n := range list {
+		list[i] = c.stmt(n, true)
+	}
+	if len(c.heap) > start {
+		list = append(list, c.cleanup(list[len(list)-1].Pos(), start, nil)...)
+		c.heap = c.heap[:start]
+	}
+	c.depth--
+	return list
+}
+
+func (c *checker) loop(body ir.Nodes) ir.Nodes {
+	c.loops = append(c.loops, len(c.heap))
+	body = c.block(body)
+	c.loops = c.loops[:len(c.loops)-1]
+	return body
+}
+
+func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
+	for i, init := range n.Init() {
+		n.Init()[i] = c.stmt(init, false)
+	}
+	switch n := n.(type) {
+	case *ir.Decl:
+		if !plain(n.X.Type()) && !pointer(n.X.Type()) && !view(n.X.Type()) {
+			reject(n, "unsupported local type")
+		}
+	case *ir.AssignStmt:
+		if n.X.Type() != nil && n.X.Type().IsPtr() {
+			c.bind(n, allowOwner)
+		} else if n.X.Type() != nil && view(n.X.Type()) {
+			p, ok := n.X.(*ir.Name)
+			m, made := n.Y.(*ir.MakeExpr)
+			if !allowOwner || !ok || p.Defn != n || !made || m.Op() != ir.OMAKESLICE || !ir.IsConst(m.Len, constant.Int) ||
+				(m.Cap != nil && !ir.IsConst(m.Cap, constant.Int)) {
+				reject(n, "local slice requires a fresh constant-size make")
+			} else {
+				c.live[p] = c.depth
+			}
+		} else {
+			c.place(n.X)
+			if n.Y != nil {
+				c.value(n.Y)
+			}
+		}
+	case *ir.AssignOpStmt:
+		if !arithmetic(n.AsOp) {
+			reject(n, "unsupported assignment operator")
+		}
+		c.place(n.X)
+		c.value(n.Y)
+	case *ir.IfStmt:
+		c.value(n.Cond)
+		n.Body = c.block(n.Body)
+		n.Else = c.block(n.Else)
+	case *ir.ForStmt:
+		if n.Cond != nil {
+			c.value(n.Cond)
+		}
+		if n.Post != nil {
+			n.Post = c.stmt(n.Post, false)
+		}
+		n.Body = c.loop(n.Body)
+	case *ir.RangeStmt:
+		switch {
+		case view(n.X.Type()):
+			c.borrow(n.X)
+		case n.X.Type().IsArray():
+			c.place(n.X)
+		case n.X.Type().IsInteger():
+			c.value(n.X)
+		default:
+			reject(n, "unsupported range operand")
+		}
+		for _, dst := range []ir.Node{n.Key, n.Value} {
+			if dst != nil && !ir.IsBlank(dst) {
+				if !scalar(dst.Type()) {
+					reject(dst, "range requires scalar destinations")
+					continue
+				}
+				c.place(dst)
+			}
+		}
+		n.Body = c.loop(n.Body)
+	case *ir.BranchStmt:
+		if (n.Op() != ir.OBREAK && n.Op() != ir.OCONTINUE) || n.Label != nil || len(c.loops) == 0 {
+			reject(n, "unsupported branch")
+		} else if drops := c.cleanup(n.Pos(), c.loops[len(c.loops)-1], nil); len(drops) != 0 {
+			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(append(ir.TakeInit(n), drops...), n)))
+		}
+	case *ir.BlockStmt:
+		n.List = c.block(n.List)
+	case *ir.ReturnStmt:
+		var moved ir.Node
+		var prefix ir.Nodes
+		for i, v := range n.Results {
+			if v.Type().IsPtr() {
+				for _, p := range c.heap {
+					if v == p {
+						moved = p
+						break
+					}
+				}
+				if moved == nil && !c.acquire(v, true) {
+					reject(v, "cannot return a borrow or stack owner")
+					continue
+				}
+				if v.Op() == ir.ONEW {
+					v = heapNew(v)
+					n.Results[i] = v
+				}
+			} else {
+				c.value(v)
+			}
+			if len(c.heap) != 0 {
+				tmp := typecheck.TempAt(v.Pos(), c.fn, v.Type())
+				prefix = append(prefix, typecheck.Stmt(ir.NewAssignStmt(v.Pos(), tmp, v)))
+				n.Results[i] = tmp
+			}
+		}
+		if len(n.Results) == 0 && c.fn.Type().NumResults() != 0 {
+			reject(n, "a result must be returned explicitly")
+		}
+		prefix = append(prefix, c.cleanup(n.Pos(), 0, moved)...)
+		if len(prefix) != 0 {
+			prefix = append(prefix, n)
+			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(ir.TakeInit(n), prefix...)))
+		}
+	case *ir.CallExpr:
+		if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {
+			if len(n.Args) != 1 || !ir.IsConst(n.Args[0], constant.String) {
+				reject(n, "print requires one constant string")
+				break
+			}
+			s := ir.StringVal(n.Args[0])
+			if n.Op() == ir.OPRINTLN {
+				s += "\n"
+			}
+			write := typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipWrite"), []ir.Node{ir.NewString(n.Pos(), s)}, false)
+			write.(ir.InitNode).SetInit(ir.TakeInit(n))
+			return write
+		}
+		c.call(n)
+		if n.Type() != nil && n.Type().IsPtr() {
+			reject(n, "discarded owner")
+		}
+	default:
+		reject(n, "unsupported statement "+n.Op().String())
+	}
+	return n
+}
