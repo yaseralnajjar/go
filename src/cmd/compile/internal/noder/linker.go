@@ -13,6 +13,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/reflectdata"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/goobj"
 	"cmd/internal/obj"
@@ -184,6 +185,10 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 		case pkgbits.ObjFunc:
 			l.relocFuncExt(wext, obj)
 			if base.Flag.Ownership {
+				if _, alias := typecheck.Target.OwnershipResultParam[obj.Func]; alias {
+					base.ErrorfAt(obj.Pos(), 0, "ownership: private pointer relay %v cannot appear in package export data", sym)
+					base.ErrorExit()
+				}
 				ownership.WriteSummary(&wext.Data, obj.Func)
 			}
 		case pkgbits.ObjType:

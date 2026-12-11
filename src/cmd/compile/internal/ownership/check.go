@@ -62,6 +62,7 @@ func Check(pkg *ir.Package) {
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range pkg.Funcs {
 		functions[fn] = true
+		recordResultParam(pkg, fn)
 	}
 	for _, fn := range pkg.Funcs {
 		if fn.IsPackageInit() && len(fn.Body) == 0 {
@@ -120,8 +121,8 @@ type checker struct {
 	functions       map[*ir.Func]bool
 	depth           int
 	loops           []loopScope
-	dead            bool              // the current path terminated in return, break, or continue
-	guarded         map[*ir.Name]bool // cleanup slots cleared by a move into a nested scope
+	dead            bool                  // the current path terminated in return, break, or continue
+	guarded         map[*ir.Name]bool     // cleanup slots cleared by a move into a nested scope
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool
 	live            map[*ir.Name]int // initialized owners and incoming exclusive borrows
@@ -150,8 +151,15 @@ func escapingNews(fn *ir.Func) map[ir.Node]bool {
 		if !v.Type().IsPtr() {
 			return
 		}
-		for v.Op() == ir.ONAME {
-			p := v.(*ir.Name)
+		for {
+			if arg := relaySource(v); arg != nil {
+				v = arg
+				continue
+			}
+			p, ok := v.(*ir.Name)
+			if !ok {
+				break
+			}
 			if visited[p] {
 				return
 			}
@@ -176,11 +184,23 @@ func heapNew(v ir.Node) ir.Node {
 
 func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	p, ok := n.X.(*ir.Name)
+	source := n.Y
+	if arg := relaySource(n.Y); arg != nil {
+		if !ok || len(n.Y.Init()) != 0 {
+			reject(n, "pointer relay requires a named owner destination")
+			return n
+		}
+		c.call(n.Y.(*ir.CallExpr), false)
+		source = arg
+		if arg == p && p.Class == ir.PAUTO && p.Curfn == c.fn && c.live[p] > 0 {
+			return n // the call executes, but the owner and its drop do not move
+		}
+	}
 	if !allowOwner || !ok || p.Class != ir.PAUTO || p.Defn != n || n.Y == nil || !pointer(p.Type()) {
 		reject(n, "pointer binding requires a fresh owner")
 		return n
 	}
-	if prev, ok := n.Y.(*ir.Name); ok {
+	if prev, ok := source.(*ir.Name); ok {
 		if c.pinned[prev] {
 			reject(n, "cannot move an owner borrowed by defer")
 			return n
@@ -248,6 +268,9 @@ func (c *checker) acquire(v ir.Node, returning bool) bool {
 		}
 		return true
 	case ir.OCALLFUNC:
+		if relaySource(v) != nil {
+			return false // an alias never establishes a fresh allocation
+		}
 		c.call(v.(*ir.CallExpr), false)
 		return true
 	}

@@ -30,10 +30,14 @@ func borrowFormal(f *types.Field) bool {
 	return f.Sym != nil && !f.Sym.IsBlank() && (pointer(f.Type) || view(f.Type))
 }
 
+func concreteBody(fn *ir.Func) bool {
+	return fn.Sym().Pkg == types.LocalPkg && fn.OClosure == nil && !fn.Dupok() && !fn.Wrapper() &&
+		!fn.Type().HasShape() && fn.Type().Recv() == nil && len(fn.Body) != 0
+}
+
 func recordReadOnly(pkg *ir.Package, writes map[*ir.Name]bool) {
 	for _, fn := range pkg.Funcs {
-		if fn.Sym().Pkg != types.LocalPkg || fn.OClosure != nil || fn.Dupok() || fn.Wrapper() ||
-			fn.Type().HasShape() || fn.Type().Recv() != nil || len(fn.Body) == 0 {
+		if _, aliases := pkg.OwnershipResultParam[fn]; aliases || !concreteBody(fn) {
 			continue
 		}
 		var bits []byte

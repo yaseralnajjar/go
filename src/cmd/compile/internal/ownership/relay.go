@@ -1,0 +1,104 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// A relay borrows its input and returns the identical pointer. The caller
+// keeps the original storage class. No cleanup obligation is created in
+// the callee. This definition-level fact must never reach an importer
+// that treats a pointer result as a fresh allocation.
+func recordResultParam(pkg *ir.Package, fn *ir.Func) {
+	sig := fn.Type()
+	if !concreteBody(fn) || types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" ||
+		sig.NumParams() == 0 || sig.NumResults() != 1 || sig.Result(0).Sym != nil || !pointer(sig.Result(0).Type) {
+		return
+	}
+	var origin *ir.Name
+	invalid := ir.Any(fn, func(n ir.Node) bool {
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok {
+			return false
+		}
+		if len(ret.Results) != 1 {
+			return true
+		}
+		p, ok := ret.Results[0].(*ir.Name)
+		if !ok || p.Curfn != fn || p.Class != ir.PPARAM || origin != nil && origin != p {
+			return true
+		}
+		origin = p
+		return false
+	})
+	if invalid || origin == nil {
+		return
+	}
+	for i, f := range sig.Params() {
+		if f.Nname == origin && types.Identical(f.Type, sig.Result(0).Type) {
+			if pkg.OwnershipResultParam == nil {
+				pkg.OwnershipResultParam = make(map[*ir.Func]int)
+			}
+			pkg.OwnershipResultParam[fn] = i
+			return
+		}
+	}
+}
+
+func returnsFormal(fn *ir.Func, value ir.Node) bool {
+	i, ok := typecheck.Target.OwnershipResultParam[fn]
+	return ok && fn.Type().Param(i).Nname == value
+}
+
+// relaySource reports which evaluated argument supplies a call's pointer.
+func relaySource(n ir.Node) ir.Node {
+	call, ok := n.(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC {
+		return nil
+	}
+	f, ok := call.Fun.(*ir.Name)
+	if !ok || f.Class != ir.PFUNC {
+		return nil
+	}
+	if i, ok := typecheck.Target.OwnershipResultParam[f.Func]; ok {
+		return call.Args[i]
+	}
+	return nil
+}
+
+// A nested call may run while arguments of an enclosing call are being
+// evaluated. Keep an alias result away from sibling computations on its
+// root. Plain borrow arguments are checked by the usual byte-range rules.
+func checkRelaySiblings(call *ir.CallExpr, index int, root *ir.Name) {
+	for i, a := range call.Args {
+		if i == index {
+			continue
+		}
+		if (a.Type().IsPtr() || view(a.Type())) && !ir.Any(a, func(n ir.Node) bool {
+			_, ok := n.(*ir.CallExpr)
+			return ok
+		}) {
+			continue
+		}
+		if ir.Any(a, func(n ir.Node) bool {
+			switch n := n.(type) {
+			case *ir.Name:
+				return n.Canonical() == root
+			case *ir.ClosureExpr:
+				for _, p := range n.Func.ClosureVars {
+					if p.Canonical() == root {
+						return true
+					}
+				}
+			}
+			return false
+		}) {
+			reject(a, "sibling computation uses the root of a pointer relay")
+		}
+	}
+}

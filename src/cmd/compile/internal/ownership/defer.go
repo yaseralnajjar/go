@@ -48,7 +48,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			return n
 		}
 		c.call(call, group == nil)
-		if call.Type() != nil && call.Type().IsPtr() {
+		if call.Type() != nil && call.Type().IsPtr() && relaySource(call) == nil {
 			reject(call, "discarded owner in deferred call")
 			return n
 		}

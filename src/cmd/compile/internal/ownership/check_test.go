@@ -191,7 +191,7 @@ func TestRejections(t *testing.T) {
 		{"conditional_move_twice", "func f(b bool){ p:=new(int); if b { q:=p; *q=1 }; r:=p; *r=3 }; func main(){}", "cannot move"},
 		{"conditional_return", "func cell()*int{return new(int)};func f(b bool)*int{p:=cell();if b {q:=p;*q=2};return p};func main(){}", "cannot return"},
 		{"loop_move", "func f(n int){p:=new(int);for i:=0;i<n;i++ {q:=p;*q=i}};func main(){f(2)}", "loop backedge"},
-		{"return_borrow", "func f(p *int)*int{return p}; func main(){}", "cannot return"},
+		{"exported_borrow_result", "func F(p *int)*int{return p}; func main(){}", "cannot return"},
 		{"return_stack", "func f()*int{var x int; return &x}; func main(){}", "cannot return"},
 		{"move_borrow", "func f(p *int){q:=p; *q=1}; func main(){}", "cannot move"},
 		{"captured_borrow", "func f(p *int){ func(q *int){*p = *q}(p) }; func main(){}", "overlapping"},

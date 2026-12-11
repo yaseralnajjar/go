@@ -123,6 +123,14 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			reject(n, "unsupported local type")
 		}
 	case *ir.AssignStmt:
+		if ir.IsBlank(n.X) && relaySource(n.Y) != nil {
+			if len(n.Y.Init()) != 0 {
+				reject(n.Y, "unsupported pointer relay initializer")
+				return n
+			}
+			c.call(n.Y.(*ir.CallExpr), false)
+			return n
+		}
 		if n.X.Type() != nil && n.X.Type().IsPtr() {
 			return c.bind(n, allowOwner)
 		} else if n.X.Type() != nil && view(n.X.Type()) {
@@ -191,13 +199,18 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		var prefix ir.Nodes
 		for i, v := range n.Results {
 			if v.Type().IsPtr() {
+				source := v
+				if arg := relaySource(v); arg != nil && len(v.Init()) == 0 {
+					c.call(v.(*ir.CallExpr), false)
+					source = arg
+				}
 				for _, p := range c.heap {
-					if v == p && c.live[p] > 0 {
+					if source == p && c.live[p] > 0 {
 						moved = p
 						break
 					}
 				}
-				if moved == nil && !c.acquire(v, true) {
+				if moved == nil && !returnsFormal(c.fn, v) && !c.acquire(v, true) {
 					reject(v, "cannot return a borrow or stack owner")
 					continue
 				}
@@ -243,7 +256,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return write
 		}
 		c.call(n, false)
-		if n.Type() != nil && n.Type().IsPtr() {
+		if n.Type() != nil && n.Type().IsPtr() && relaySource(n) == nil {
 			reject(n, "discarded owner")
 		}
 	default:

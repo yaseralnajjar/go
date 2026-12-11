@@ -15,6 +15,10 @@ type Package struct {
 	// Each bit belongs to a concrete function, independent of its signature type.
 	OwnershipReadOnly map[*Func][]byte
 
+	// OwnershipResultParam maps private pointer-returning functions to the
+	// argument they return unchanged. These functions cannot be exported.
+	OwnershipResultParam map[*Func]int
+
 	// Imports, listed in source order.
 	// See golang.org/issue/31636.
 	Imports []*types.Pkg

@@ -146,13 +146,13 @@ func (c *checker) place(v ir.Node) loan {
 			return whole(n)
 		}
 	case *ir.StarExpr:
-		return c.owner(n.X)
+		return c.borrow(n.X)
 	case *ir.SelectorExpr:
 		switch n.Op() {
 		case ir.ODOT:
 			return c.place(n.X).field(n)
 		case ir.ODOTPTR:
-			return c.owner(n.X).field(n)
+			return c.borrow(n.X).field(n)
 		}
 	case *ir.IndexExpr:
 		c.value(n.Index)
@@ -171,7 +171,7 @@ func (c *checker) place(v ir.Node) loan {
 	return loan{}
 }
 
-func (c *checker) call(n *ir.CallExpr, deferred bool) {
+func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 	if n.Op() != ir.OCALLFUNC {
 		reject(n, "calls must target a checked function directly")
 		return
@@ -203,6 +203,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) {
 		reject(n, "variadic calls require a checked slice argument")
 		return
 	}
+	carrier, relay := typecheck.Target.OwnershipResultParam[fn]
 	for i, a := range n.Args {
 		// Unified IR passes a read-only type dictionary in a hidden first
 		// argument. Its symbols and formal name cannot be spelled in Go.
@@ -226,6 +227,16 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) {
 		if deferred {
 			c.pinDeferred(a, l)
 		}
+		if relay && i == carrier {
+			result = l
+			checkRelaySiblings(n, i, l.root)
+			c.effects.pass(l.root, nil)
+			seen[l.root] = append(seen[l.root], argument{loan: l, at: a})
+			continue
+		}
+		if len(typecheck.Target.OwnershipResultParam) != 0 && ir.Any(a, func(n ir.Node) bool { return relaySource(n) != nil }) {
+			checkRelaySiblings(n, i, l.root)
+		}
 		// A certified imported borrow cannot introduce a write into a
 		// wrapper. Keep it in the overlap check against other arguments.
 		if !c.functions[fn] && readsParam(typecheck.Target.OwnershipReadOnly[fn], i) {
@@ -246,6 +257,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) {
 			c.effects.groups = append(c.effects.groups, group)
 		}
 	}
+	return result
 }
 
 // A slice borrow includes its capacity because the callee can reslice it.
@@ -255,6 +267,10 @@ func (c *checker) borrow(a ir.Node) loan {
 		return loan{}
 	}
 	switch n := a.(type) {
+	case *ir.CallExpr:
+		if relaySource(n) != nil {
+			return c.call(n, false)
+		}
 	case *ir.ConvExpr:
 		// Changing the name of a pointer or slice preserves its storage
 		// and extent when the element type is identical.
