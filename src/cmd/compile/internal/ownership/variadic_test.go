@@ -40,6 +40,38 @@ func main(){
 	compareOutputs(t, dir, "pass\n")
 }
 
+// Fixed and packed operands use the same Go evaluation order. A step
+// records its digit and returns it; a nested pack does the same recursively.
+func TestVariadicCallOrder(t *testing.T) {
+	dir := setup(t)
+	var src, checks strings.Builder
+	src.WriteString(`package main
+func step(p *int, v int)int{*p=10 * *p+v;return v}
+func digits(first int, tail ...int)int{for _,v:=range tail{first=10*first+v};return first}
+`)
+	for pattern := range 81 {
+		var args []string
+		trace, choices := 0, pattern
+		for digit := 1; digit <= 4; digit++ {
+			arg := fmt.Sprint(digit)
+			switch choices % 3 {
+			case 1, 2:
+				arg = fmt.Sprintf("step(&state,%d)", digit)
+				trace = 10*trace + digit
+				if choices%3 == 2 {
+					arg = "digits(0," + arg + ")"
+				}
+			}
+			choices /= 3
+			args = append(args, arg)
+		}
+		fmt.Fprintf(&src, "func c%d()bool{var state int;return digits(%s)==1234 && state==%d}\n", pattern, strings.Join(args, ","), trace)
+		fmt.Fprintf(&checks, "if !c%d(){return}\n", pattern)
+	}
+	write(t, dir, "main.go", src.String()+"func main(){"+checks.String()+"println(\"pass\")}\n")
+	compareOutputs(t, dir, "pass\n")
+}
+
 func TestVariadicPackRejections(t *testing.T) {
 	dir := setup(t)
 	const decls = `package main
