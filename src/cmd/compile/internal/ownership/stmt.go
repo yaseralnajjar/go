@@ -19,6 +19,10 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 		if p == moved {
 			continue
 		}
+		if record := c.growing[p]; record != nil {
+			list = append(list, dropSlice(pos, record))
+			continue
+		}
 		t := p.Type().Elem()
 		drop := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", t),
 			[]ir.Node{p, ir.NewUintptr(pos, t.Size())}, false)
@@ -55,9 +59,9 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 	return list
 }
 
-func (c *checker) loop(body ir.Nodes, defers *rangeDefers) ir.Nodes {
+func (c *checker) loop(body ir.Nodes, defers *rangeDefers, root *ir.Name) ir.Nodes {
 	dead := c.dead
-	c.loops = append(c.loops, loopScope{c.depth, len(c.heap), defers})
+	c.loops = append(c.loops, loopScope{depth: c.depth, firstOwner: len(c.heap), defers: defers, rangeRoot: root})
 	body = c.block(body)
 	c.loops = c.loops[:len(c.loops)-1]
 	c.dead = dead // the loop may execute zero times
@@ -122,14 +126,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if n.X.Type() != nil && n.X.Type().IsPtr() {
 			return c.bind(n, allowOwner)
 		} else if n.X.Type() != nil && view(n.X.Type()) {
-			p, ok := n.X.(*ir.Name)
-			m, made := n.Y.(*ir.MakeExpr)
-			if !allowOwner || !ok || p.Defn != n || !made || m.Op() != ir.OMAKESLICE || !ir.IsConst(m.Len, constant.Int) ||
-				(m.Cap != nil && !ir.IsConst(m.Cap, constant.Int)) {
-				reject(n, "local slice requires a fresh constant-size make")
-			} else {
-				c.declare(p)
-			}
+			return c.sliceAssign(n, allowOwner)
 		} else {
 			c.write(n.X)
 			if n.Y != nil {
@@ -152,11 +149,12 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if n.Post != nil {
 			n.Post = c.stmt(n.Post, false)
 		}
-		n.Body = c.loop(n.Body, nil)
+		n.Body = c.loop(n.Body, nil, nil)
 	case *ir.RangeStmt:
+		var root *ir.Name
 		switch {
 		case view(n.X.Type()):
-			c.borrow(n.X)
+			root = c.borrow(n.X).root
 		case n.X.Type().IsArray():
 			c.place(n.X)
 		case n.X.Type().IsInteger():
@@ -174,7 +172,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 		}
 		defers := c.prepareRangeDefers(n)
-		n.Body = c.loop(n.Body, defers)
+		n.Body = c.loop(n.Body, defers, root)
 		if defers != nil {
 			defers.finish(n)
 		}

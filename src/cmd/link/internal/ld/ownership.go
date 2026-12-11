@@ -98,6 +98,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
 		return true
 	case *flagEntrySymbol, "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipWrite",
+		"runtime.ownershipGrowSlice", "runtime.memmove",
 		"runtime.ownershipMap", "runtime.ownershipUnmap", "runtime.ownershipFatal":
 		return true
 	}

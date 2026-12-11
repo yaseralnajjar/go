@@ -114,6 +114,7 @@ import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/escape"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/reflectdata"
 )
 
@@ -451,6 +452,11 @@ func analyze(fn *ir.Func) {
 			// Exclusive for its whole lifetime. That means it
 			// didn't escape. We can already handle nonescaping
 			// slices without this pass.
+			continue
+		}
+		// A checked append owns its backing array until lexical cleanup.
+		// An independently inserted move2heap would lose that provenance.
+		if base.Flag.Ownership && len(i.appends) != 0 && typecheck.Target.OwnershipAppends[i.appends[0]] != nil {
 			continue
 		}
 		if i.appendWeight < 2 {

@@ -73,7 +73,7 @@ func Check(pkg *ir.Package) {
 			reject(fn, "unsupported function declaration or initializer")
 			continue
 		}
-		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn)}
+		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
 		for _, f := range fn.Type().ParamsResults() {
 			if !scalar(f.Type) && !pointer(f.Type) && !view(f.Type) {
 				reject(fn, "unsupported parameter or result type")
@@ -119,6 +119,7 @@ type checker struct {
 	loops           []loopScope
 	dead            bool              // the current path terminated in return, break, or continue
 	guarded         map[*ir.Name]bool // cleanup slots cleared by a move into a nested scope
+	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool
 	live            map[*ir.Name]int // initialized owners and incoming exclusive borrows
 	bindings        []*ir.Name       // declarations to retire when leaving a block
@@ -127,6 +128,7 @@ type checker struct {
 
 type loopScope struct {
 	depth, firstOwner int
+	rangeRoot         *ir.Name // backing array borrowed for the entire iteration
 	defers            *rangeDefers
 }
 

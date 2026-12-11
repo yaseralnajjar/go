@@ -50,6 +50,16 @@ func (c *checker) value(v ir.Node) {
 	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE,
 		ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
 		n := v.(*ir.BinaryExpr)
+		if n.Op() == ir.OEQ || n.Op() == ir.ONE {
+			if ir.IsNil(n.Y) && view(n.X.Type()) {
+				c.borrow(n.X)
+				return
+			}
+			if ir.IsNil(n.X) && view(n.Y.Type()) {
+				c.borrow(n.Y)
+				return
+			}
+		}
 		c.value(n.X)
 		c.value(n.Y)
 	default:

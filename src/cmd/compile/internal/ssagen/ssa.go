@@ -124,6 +124,9 @@ func InitConfig() {
 	ir.Syms.GCWriteBarrier[6] = typecheck.LookupRuntimeFunc("gcWriteBarrier7")
 	ir.Syms.GCWriteBarrier[7] = typecheck.LookupRuntimeFunc("gcWriteBarrier8")
 	ir.Syms.Goschedguarded = typecheck.LookupRuntimeFunc("goschedguarded")
+	if base.Flag.Ownership {
+		ir.Syms.OwnershipGrowSlice = typecheck.LookupRuntimeFunc("ownershipGrowSlice")
+	}
 	ir.Syms.Growslice = typecheck.LookupRuntimeFunc("growslice")
 	ir.Syms.GrowsliceBuf = typecheck.LookupRuntimeFunc("growsliceBuf")
 	ir.Syms.GrowsliceBufNoAlias = typecheck.LookupRuntimeFunc("growsliceBufNoAlias")
@@ -4039,7 +4042,10 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 	s.startBlock(grow)
 	taddr := s.expr(n.Fun)
 	var r []*ssa.Value
-	if info != nil && n.UseBuf {
+	if record := typecheck.Target.OwnershipAppends[n]; record != nil {
+		width := s.constInt(types.Types[types.TUINTPTR], et.Size())
+		r = s.rtcall(ir.Syms.OwnershipGrowSlice, true, []*types.Type{n.Type()}, p, l, c, nargs, width, s.addr(record))
+	} else if info != nil && n.UseBuf {
 		// Use stack-allocated buffer as backing store, if we can.
 		if et.HasPointers() && !info.usedStatic {
 			// Initialize in the function header. Not the best place,

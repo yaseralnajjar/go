@@ -8,6 +8,9 @@ import "cmd/compile/internal/types"
 
 // A Package holds information about the package being compiled.
 type Package struct {
+	// OwnershipAppends associates checked self-appends with their backing allocation records.
+	OwnershipAppends map[*CallExpr]*Name
+
 	// Imports, listed in source order.
 	// See golang.org/issue/31636.
 	Imports []*types.Pkg

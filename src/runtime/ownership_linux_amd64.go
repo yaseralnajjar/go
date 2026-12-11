@@ -7,6 +7,7 @@
 package runtime
 
 import (
+	"internal/runtime/gc"
 	"internal/runtime/sys"
 	"unsafe"
 )
@@ -80,3 +81,51 @@ func ownershipMap(size uintptr) unsafe.Pointer
 func ownershipUnmap(ptr unsafe.Pointer, size uintptr)
 
 func ownershipFatal()
+
+// ownershipSliceStorage records the allocation to release when a checked
+// slice grows again or leaves scope. Stack backing arrays have no entry.
+// The compiler constructs the matching two-word record in the owner's frame.
+type ownershipSliceStorage struct {
+	base  *notInHeap
+	bytes uintptr
+}
+
+//go:nosplit
+func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage) slice {
+	if num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap ||
+		width == 0 || width > 8 || width&(width-1) != 0 {
+		ownershipFatal()
+	}
+	shift := uint(sys.TrailingZeros64(uint64(width))) & 63
+	capacity := uintptr(nextslicecap(newLen, oldCap))
+	if capacity > maxAlloc>>shift {
+		ownershipFatal()
+	}
+	size := capacity << shift
+	// Match roundupsize for pointer-free elements. Iterating the small
+	// size classes keeps the freestanding entry independent of bounds panics.
+	if size <= maxSmallSize-gc.MallocHeaderSize {
+		for _, class := range &gc.SizeClassToSize {
+			if uintptr(class) >= size {
+				size = uintptr(class)
+				break
+			}
+		}
+	} else {
+		size = alignUp(size, pageSize)
+	}
+	if size > maxAlloc || storage.base != nil && (unsafe.Pointer(storage.base) != old || storage.bytes != uintptr(oldCap)<<shift) {
+		ownershipFatal()
+	}
+
+	p := ownershipAlloc(size)
+	if oldLen := newLen - num; oldLen != 0 {
+		memmove(p, old, uintptr(oldLen)<<shift)
+	}
+	if storage.base != nil {
+		ownershipFree(unsafe.Pointer(storage.base), storage.bytes)
+	}
+	storage.base = (*notInHeap)(p)
+	storage.bytes = size
+	return slice{p, newLen, int(size >> shift)}
+}
