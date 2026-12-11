@@ -11,7 +11,6 @@ import (
 	"cmd/internal/src"
 	"go/constant"
 	"internal/abi"
-	"strconv"
 )
 
 // A site's registration mask fits in one byte. A larger or unknown trip
@@ -107,7 +106,9 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 	n.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(pos, group.ordinal, ir.NewInt(pos, -1))))
 
 	param := types.NewField(pos, typecheck.Lookup("frame"), types.NewPtr(frameType))
-	name := typecheck.Lookup(c.fn.Sym().Name + ".ownershipDefer" + strconv.Itoa(len(c.defers)))
+	// Imported generic instantiations can have identical unqualified names.
+	// Give each drain its own symbol in this compilation unit.
+	name := typecheck.LookupNum(".ownershipDefer", len(typecheck.Target.Funcs))
 	group.drain = ir.NewFunc(pos, pos, name, types.NewSignature(nil, []*types.Field{param}, nil))
 	group.drain.Pragma |= ir.Nosplit | ir.Noinline
 	// Install the entry before visiting returns in the loop. A return above

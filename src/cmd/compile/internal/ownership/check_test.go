@@ -878,3 +878,71 @@ func skip(t bool) {
 func main() {work(0);work(2);work(7);work(8);side();skip(false);readAfterCall()}`)
 	compareOutputs(t, dir, "end\nx\n1\nx\n0\nend\ntail\n3\n2\n1\n0\nend\ntail\nx\n0\nend\nsaved\n3\n2\n1\n0\nsame\nsame\nsame\n")
 }
+
+func TestRangeDeferAcrossPackages(t *testing.T) {
+	dir := setup(t)
+	for _, pkg := range []string{"first", "second"} {
+		write(t, dir, pkg+"/work.go", fmt.Sprintf(`package %s
+func emit(n int) { if n==1 {println("%s")} }
+func Work[T ~int](n T) { for range 2 {defer emit(int(n))} }
+`, pkg, pkg))
+	}
+	write(t, dir, "main.go", `package main
+import "example.org/check/first"
+import "example.org/check/second"
+func main(){first.Work(1);second.Work(1)}
+`)
+	compareOutputs(t, dir, "first\nfirst\nsecond\nsecond\n")
+}
+
+func TestRangeDeferExitMatrix(t *testing.T) {
+	dir := setup(t)
+	var source, want strings.Builder
+	source.WriteString("package main\nfunc tag(i int){\n")
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&source, "if i==%d {println(%q)}\n", i, fmt.Sprint(i))
+	}
+	source.WriteString(`}
+func run(mask,stop int) {
+    defer println("e")
+    for i:=range 3 {
+        if i==stop {return}
+        if mask & (1 << uint(i)) != 0 {defer tag(i+1)}
+        if mask & (8 << uint(i)) != 0 {continue}
+        defer tag(i+4)
+    }
+    for i:=range 2 {
+        if stop==4 && i==1 {break}
+        defer tag(i+7)
+    }
+    defer println("z")
+}
+func main(){for mask:=range 64 {for stop:=range 5 {run(mask,stop)}}}
+`)
+	for mask := range 64 {
+		for stop := range 5 {
+			var calls []string
+			for i := 0; i < min(stop, 3); i++ {
+				if mask&(1<<i) != 0 {
+					calls = append(calls, fmt.Sprint(i+1))
+				}
+				if mask&(8<<i) == 0 {
+					calls = append(calls, fmt.Sprint(i+4))
+				}
+			}
+			if stop >= 3 {
+				calls = append(calls, "7")
+				if stop == 3 {
+					calls = append(calls, "8")
+				}
+				calls = append(calls, "z")
+			}
+			for _, call := range slices.Backward(calls) {
+				fmt.Fprintln(&want, call)
+			}
+			want.WriteString("e\n")
+		}
+	}
+	write(t, dir, "main.go", source.String())
+	compareOutputs(t, dir, want.String())
+}
