@@ -451,6 +451,11 @@ func Put(p *int) { *p = 1 }
 func Later(p *int) { defer Put(p) }
 func Captured(p *int) { func() { *p = 2 }() }
 func Count(p []int, q ...int) int { return len(p) + len(q) }
+type Slice []int
+func Change(p Ptr, q *int) int { *p = *q; return *p }
+func Fill(p Slice, q []int) int { for i := range p { p[i] = len(q) }; return len(p) }
+func Skip(_ *int, q, r *int) (v int) { *r = *q; return *r }
+func Fresh(p,q *int) *int { v := new(int); *v = *p + *q; return v }
 `
 	write(t, dir, "leaf/leaf.go", leaf)
 	write(t, dir, "mid/mid.go", `package mid
@@ -467,6 +472,8 @@ import "example.org/check/leaf"
 	const main = imports + `func main() {
 	var a [2]int
 	a[0] = 3
+	v := leaf.Fresh(&a[0], &a[0])
+	if *v != 6 || leaf.Skip(&a[0], &a[1], v) != 0 { return }
 	if mid.Both(&a[0], &a[0]) == 6 && leaf.Mixed(&a[0], &a[0], &a[1]) == 6 && leaf.Count(a[:], a[:]...) == 4 {
 		println("pass")
 	}
@@ -493,6 +500,8 @@ import "example.org/check/leaf"
 	for _, call := range []string{
 		"leaf.Mixed(&x,&y,&x)", "leaf.Mixed(&y,&x,&x)",
 		"mid.Put(&x,&x)", "mid.Later(&x,&x)", "mid.Captured(&x,&x)",
+		"leaf.Change(&x,&x)", "leaf.Skip(&y,&x,&x)",
+		"var a [4]int; leaf.Fill(a[:2],a[2:])",
 	} {
 		t.Run(call, func(t *testing.T) {
 			write(t, dir, "main.go", imports+"func main(){ var x,y int; _ = y; _ = leaf.Read(&x); _ = mid.Both(&x,&y); "+call+" }")
@@ -593,9 +602,24 @@ func TestBorrowSummaryArchive(t *testing.T) {
 	if out := must(filepath.Join(dir, "app")); out != "pass\n" {
 		t.Fatalf("control: %q", out)
 	}
+	// A second importer can encounter leaf.Read in an intermediate
+	// package's inline body before reading the direct leaf import.
+	write(t, dir, "mid.go", "package mid\nimport \"demo/leaf\"\nfunc Both(p,q *int) int { return leaf.Read(p,q) }")
+	must(goTool, "tool", "compile", "-ownership", "-complete", "-pack", "-p", "demo/mid", "-importcfg", "importcfg", "-o", "mid.a", "mid.go")
+	write(t, dir, "importcfg", cfg+"packagefile demo/leaf=leaf.a\npackagefile demo/mid=mid.a\n")
 	compileLeaf(strings.Replace(leaf, "return *p", "*p += 1; return *p", 1))
 	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "fingerprint mismatch") {
 		t.Fatalf("stale checked caller linked with writable callee: %v\n%s", err, out)
+	}
+	for _, imports := range []string{`"demo/mid"; "demo/leaf"`, `"demo/leaf"; "demo/mid"`} {
+		write(t, dir, "main.go", "package main\nimport ("+imports+")\nfunc main() { var x,y int; _ = mid.Both(&x,&x); _ = leaf.Read(&x,&y) }")
+		out, err := run(goTool, "tool", "compile", "-ownership", "-complete", "-pack", "-p", "main", "-importcfg", "importcfg", "-o", "main.a", "main.go")
+		if err == nil {
+			out, err = run(goTool, link...)
+		}
+		if err == nil || !strings.Contains(out, "fingerprint mismatch") {
+			t.Fatalf("stale intermediate package, imports %s: %v\n%s", imports, err, out)
+		}
 	}
 }
 

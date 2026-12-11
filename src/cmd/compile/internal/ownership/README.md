@@ -198,7 +198,17 @@ The table shows whole-process median and p95 times for 25 runs per mode on the s
 | Mixed | 13.49 / 15.74 | 14.35 / 19.91 | 13.42 / 38.08 |
 | Append | 9.37 / 10.38 | 9.47 / 10.61 | 16.28 / 25.13 |
 
-### Remaining runtime work
+### Cross-package borrow verification
+
+A separate checkout of `ea90bf07` bootstrapped from official Go 1.27.5 and passed the ownership suite. The compiler's ordinary Linux/amd64 standard-library build with cgo disabled made 375 compile invocations. Given the same source, import configuration, build ID and compiler arguments, the release compiler produced byte-identical archives for all 375.
+
+The archive tests change a non-inlinable function from a reader to a writer without changing its signature. Rebuilding the caller rejects overlapping arguments. Relinking an old caller rejects the new package fingerprint. A stale intermediate package also fails with either source import order. An older checked dependency without the trailer grants no shared access. Both `go/importer` and the release's pinned `golang.org/x/tools/go/gcexportdata` read the checked export data.
+
+A generated three-argument aliasing check covered all eight combinations of writable parameters and all five partitions of actual arguments. It tested local calls, direct imports and wrappers that permute parameters. The compiler rejected exactly the 75 predicted conflicts among 120 calls. A 25-second coverage-guided decoder fuzz run completed 341,902 executions. Checked calls cover named pointer and slice types, variadic slice arguments, a blank leading formal, deferred writes, closure writes and fresh owned results.
+
+Rust stores compiler facts against a definition identity when exporting crate metadata. Here a checked function owns its borrow summary, including when another function has the same signature. The summary records access through each formal of one concrete callee. [Rust compiler metadata encoder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_metadata/src/rmeta/encoder.rs)
+
+## Remaining runtime work
 
 The review covers this link boundary and the documented single-threaded subset. A general production release still requires defined ownership for concurrent and exceptional control flow, conformance tests for those paths, and GC-free execution of representative standard-library and application workloads.
 
