@@ -10,7 +10,7 @@ bin/go build -ownership -o app ./path/to/main
 ./app
 ```
 
-The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. An object-header bit records the mode. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
+The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. An object-header bit records the mode. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
 
 ## What compiles
 

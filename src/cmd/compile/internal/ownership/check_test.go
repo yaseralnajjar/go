@@ -210,6 +210,23 @@ func TestRejections(t *testing.T) {
 	}
 }
 
+func TestRuntimeSelection(t *testing.T) {
+	dir := setup(t)
+	// In shared build mode the linker roots all runtime text symbols.
+	// Even a dormant reference from the freestanding entry to main.main
+	// would stop ordinary shared libraries from linking.
+	list := testenv.Command(t, testenv.GoToolPath(t), "list", "-f", "{{.GoFiles}} {{.SFiles}}", "runtime")
+	list.Dir = dir
+	list.Env = append(list.Environ(), "GOFLAGS=", "GOWORK=off")
+	if out, err := list.CombinedOutput(); err != nil || strings.Contains(string(out), "ownership_linux_amd64") {
+		t.Fatalf("ordinary runtime sources: %v\n%s", err, out)
+	}
+	write(t, dir, "main.go", "package main\nfunc main(){}")
+	if out, err := build(t, dir, "-gcflags=-ownership"); err == nil || !strings.Contains(out, "requires the ownership runtime") {
+		t.Fatalf("checked object with ordinary runtime: %v\n%s", err, out)
+	}
+}
+
 func TestAssemblyRejected(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", "package main\nfunc main(){}")

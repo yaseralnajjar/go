@@ -10,6 +10,8 @@ import (
 	"internal/buildcfg"
 )
 
+const ownershipEntry = "_rt0_amd64_linux_ownership"
+
 func (ctxt *Link) selectOwnershipEntry() {
 	main := ctxt.LibraryByPkg["main"]
 	for _, lib := range ctxt.Library {
@@ -26,7 +28,7 @@ func (ctxt *Link) selectOwnershipEntry() {
 		}
 	}
 	if main == nil || !main.Ownership {
-		if *flagEntrySymbol == "_rt0_amd64_linux_ownership" {
+		if *flagEntrySymbol == ownershipEntry {
 			Exitf("ownership entry requires a checked main")
 		}
 		return
@@ -36,8 +38,11 @@ func (ctxt *Link) selectOwnershipEntry() {
 		ctxt.linkShared || *flagEntrySymbol != "_rt0_amd64_linux" {
 		Exitf("ownership requires an internally linked linux/amd64 executable with the default entry")
 	}
+	if entry := ctxt.loader.Lookup(ownershipEntry, 0); entry == 0 || !ctxt.loader.SymType(entry).IsText() {
+		Exitf("ownership: checked executable requires the ownership runtime; use go build -ownership")
+	}
 	ctxt.ownership = true
-	*flagEntrySymbol = "_rt0_amd64_linux_ownership"
+	*flagEntrySymbol = ownershipEntry
 }
 
 // Check the executable code reachable after dead-code elimination. Prefer

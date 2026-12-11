@@ -58,9 +58,18 @@ func BuildInit(ld *modload.Loader) {
 	base.AtExit(closeBuilders)
 
 	modload.Init(ld)
-	if cfg.BuildOwnership && (cfg.BuildContext.Compiler != "gc" || cfg.BuildRace || cfg.BuildCover || cfg.BuildASan || cfg.BuildMSan ||
-		(cfg.BuildBuildmode != "default" && cfg.BuildBuildmode != "exe")) {
-		base.Fatalf("go: -ownership requires the Go compiler and an uninstrumented executable build")
+	if cfg.BuildOwnership {
+		if cfg.BuildContext.Compiler != "gc" || cfg.BuildRace || cfg.BuildCover || cfg.BuildASan || cfg.BuildMSan ||
+			(cfg.BuildBuildmode != "default" && cfg.BuildBuildmode != "exe") {
+			base.Fatalf("go: -ownership requires the Go compiler and an uninstrumented executable build")
+		}
+		// Shared libraries retain every runtime text symbol. Keep the process
+		// entry and allocator out of ordinary runtime archives altogether.
+		cfg.BuildContext.ToolTags = append(cfg.BuildContext.ToolTags, "goownership")
+		if cfg.BuildContext.InstallSuffix != "" {
+			cfg.BuildContext.InstallSuffix += "_"
+		}
+		cfg.BuildContext.InstallSuffix += "ownership"
 	}
 	instrumentInit()
 	buildModeInit()
