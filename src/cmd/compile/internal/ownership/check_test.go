@@ -209,6 +209,13 @@ func TestRejections(t *testing.T) {
 		{"range_defer_unknown", "func run(n int){for range n {defer println(\"x\")}};func main(){}", "constant bound"},
 		{"range_defer_nested", "func main(){for range 2 {for range 2 {defer println(\"x\")}}}", "constant bound"},
 		{"range_defer_pointer", "func use(p *int){};func main(){for i:=range 3 {defer use(&i)}}", "scalar arguments"},
+		{"defer_goto_back", "func f(i int){}; func main(){i:=0; L: defer f(i);i++;if i<3 {goto L}}", "unsupported branch"},
+		{"range_defer_goto_within", "func f(i int){};func main(){for i:=range 2 {L: defer f(i);if i==1 {goto L}}}", "unsupported branch"},
+		{"range_defer_goto_region", "func f(i int){};func main(){i:=0;L: for j:=range 2 {defer f(j)};i++;if i<2 {goto L}}", "unsupported branch"},
+		{"range_defer_func_value", "func f(i int){};func main(){g:=f;for i:=range 2 {defer g(i)}}", "named function"},
+		{"range_defer_literal", "func main(){for i:=range 2 {defer func(n int){}(i)}}", "named function"},
+		{"range_defer_method_value", "type T int;func (t T) F(){};func main(){var t T;g:=t.F;for range 2 {defer g()}}", "named function"},
+		{"range_defer_indirect_recursion", "var g func();func loop(){g()};func main(){g=loop;for range 2 {defer g()}}", "package variables"},
 		{"range_defer_nil", "func f(p *int)int{return *p};func report(n int){};func main(){for range 2 {defer report(f(nil))}}", "borrow"},
 		{"range_defer_unsafe", "import \"unsafe\";func f(n uintptr){};func main(){var x int;for range 2 {defer f(uintptr(unsafe.Pointer(&x)))}}", "unsafe"},
 		{"range_defer_interface", "func f(n any){};func main(){for i:=range 2 {defer f(i)}}", "ownership:"},
@@ -884,6 +891,20 @@ func skip(t bool) {
 }
 func main() {work(0);work(2);work(7);work(8);side();skip(false);readAfterCall()}`)
 	compareOutputs(t, dir, "end\nx\n1\nx\n0\nend\ntail\n3\n2\n1\n0\nend\ntail\nx\n0\nend\nsaved\n3\n2\n1\n0\nsame\nsame\nsame\n")
+}
+
+func TestRangeDeferHighestBit(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func run(stop int) {
+    for i:=range 8 {
+        if i==stop {return}
+        if i==7 {defer println("seventh")}
+        defer println("registered")
+    }
+}
+func main(){run(1);run(8)}`)
+	compareOutputs(t, dir, "registered\nregistered\nseventh\n"+strings.Repeat("registered\n", 7))
 }
 
 func TestRangeDeferAcrossPackages(t *testing.T) {
