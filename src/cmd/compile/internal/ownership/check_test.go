@@ -685,57 +685,19 @@ func main() {
 
 func TestDeferredCalls(t *testing.T) {
 	dir := setup(t)
-	write(t, dir, "main.go", `package main
-func trace(p *int, n int) { *p = *p*10+n }
-func inc(p *int) int { *p++; return *p }
-func cell()*int{return new(int)}
-func owner()*int { p:=cell(); defer trace(p,4); *p=3; return p }
-func named()(r int) { defer trace(&r,7); return 6 }
-func saved(p *int) int { defer trace(p,8); return *p }
-func work(p *int,b bool,n int) {
-	if n<0 {return}
-	defer trace(p,1)
-	if b {
-		defer trace(p,2)
-		if n==0 {return}
-	} else {defer trace(p,3)}
-	defer trace(p,4)
+	if err := os.CopyFS(dir, os.DirFS("testdata/defer")); err != nil {
+		t.Fatal(err)
+	}
+	compareOutputs(t, dir, "pass\nlast\n")
 }
-func move(b bool) int {
-    p:=cell()
-    if b {defer trace(p,1);return 1}
-    q:=p
-    *q=2
-    return *q
-}
-func other(b bool) int {
-    p:=cell()
-    if b {} else {defer trace(p,1);return 3}
-    q:=p
-    *q=4
-    return *q
-}
-func main(){
-	var v int
-	work(&v,true,0)
-	if v!=21 || move(true)!=1 || move(false)!=2 || other(false)!=3 || other(true)!=4{return}
-	v=0
-	work(&v,false,1)
-	if v!=431{return}
-	work(&v,true,-1)
-	if v!=431{return}
-	p:=owner()
-	if *p!=34 || named()!=67 || saved(p)!=34 || *p!=348{return}
-	x:=0
-	defer println("last")
-	defer trace(&x,inc(&x))
-	if x==1 {println("pass")}
-}`)
+
+func compareOutputs(t *testing.T, dir, want string) {
+	t.Helper()
 	for _, args := range [][]string{nil, {"-ownership"}} {
 		if out, err := build(t, dir, args...); err != nil {
 			t.Fatalf("build %v: %v\n%s", args, err, out)
 		}
-		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\nlast\n" {
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != want {
 			t.Fatalf("run %v: %v %q", args, err, out)
 		}
 	}
@@ -810,12 +772,5 @@ func TestDeferredExitMatrix(t *testing.T) {
 	}
 	source.WriteString("println(\"pass\")\n}")
 	write(t, dir, "main.go", source.String())
-	for _, args := range [][]string{nil, {"-ownership"}} {
-		if out, err := build(t, dir, args...); err != nil {
-			t.Fatalf("build %v: %v\n%s", args, err, out)
-		}
-		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
-			t.Fatalf("run %v: %v %q", args, err, out)
-		}
-	}
+	compareOutputs(t, dir, "pass\n")
 }
