@@ -19,18 +19,23 @@ type ownershipCell [8]uint64
 var ownershipCells [64]ownershipCell
 var ownershipUsed uint64
 
-// A single reusable page avoids a map/unmap pair for serial medium-sized
-// allocations. Concurrently live owners beyond this slot get private mappings.
-var ownershipPage [512]uint64
-var ownershipPageUsed bool
+// Two page slots allow a caller to keep one medium object live while a
+// callee repeatedly acquires and releases another. Overflow uses mmap.
+type ownershipPage [512]uint64
+
+var ownershipPages [2]ownershipPage
+var ownershipPagesUsed uint64
 
 //go:nosplit
 func ownershipAlloc(size uintptr) unsafe.Pointer {
 	if size > unsafe.Sizeof(ownershipCell{}) {
-		if size <= unsafe.Sizeof(ownershipPage) && !ownershipPageUsed {
-			ownershipPageUsed = true
-			ownershipPage = [512]uint64{}
-			return unsafe.Pointer(&ownershipPage)
+		const pageMask = 1<<len(ownershipPages) - 1
+		if free := pageMask &^ ownershipPagesUsed; size <= unsafe.Sizeof(ownershipPage{}) && free != 0 {
+			slot := sys.TrailingZeros64(free) & (len(ownershipPages) - 1)
+			ownershipPagesUsed |= uint64(1) << slot
+			page := &ownershipPages[slot]
+			*page = ownershipPage{}
+			return unsafe.Pointer(page)
 		}
 		return ownershipMap(size)
 	}
@@ -48,11 +53,14 @@ func ownershipAlloc(size uintptr) unsafe.Pointer {
 func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 	offset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipCells[0]))
 	if offset >= unsafe.Sizeof(ownershipCells) {
-		if ptr == unsafe.Pointer(&ownershipPage) {
-			if !ownershipPageUsed {
+		pageOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipPages[0]))
+		if pageOffset < unsafe.Sizeof(ownershipPages) {
+			pageSize := unsafe.Sizeof(ownershipPage{})
+			mask := uint64(1) << (pageOffset / pageSize)
+			if pageOffset%pageSize != 0 || ownershipPagesUsed&mask == 0 {
 				ownershipFatal()
 			}
-			ownershipPageUsed = false
+			ownershipPagesUsed &^= mask
 			return
 		}
 		ownershipUnmap(ptr, size)

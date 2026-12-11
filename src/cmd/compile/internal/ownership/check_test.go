@@ -557,6 +557,23 @@ func TestPageReuse(t *testing.T) {
 
 func page() *[4096]byte { return new([4096]byte) }
 func medium() *[65]byte { return new([65]byte) }
+// Return the second live page, releasing the first slot out of order.
+func second() *[4096]byte {
+    first := page()
+    p := page()
+    first[0] = 13
+    p[0] = 17
+    return p
+}
+func hole() bool {
+    kept := second()
+    next := page()
+    spill := page()
+    if next[0] != 0 || spill[0] != 0 { return false }
+    next[0] = 23
+    spill[0] = 29
+    return kept[0] == 17 && next[0] == 23 && spill[0] == 29
+}
 func test() bool {
 	p := page()
 	for i := 0; i < 4096; i++ {
@@ -587,7 +604,7 @@ func main() {
 			return
 		}
 	}
-	if test() && test() {
+	if test() && hole() && hole() && test() {
 		println("pass")
 	}
 }
