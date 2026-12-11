@@ -147,6 +147,15 @@ At `8d1096b3`, registration first saves all operands with the same simultaneous 
 
 The 320-case matrix compares call order with an independent expected trace and ordinary Go. The cross-package tests exercise identically named generic definitions and a shared instantiation used by two packages. The owner-return test executes cleanup and deferred calls under a 32 MiB address-space limit. A separate generated corpus of 128 functions produced 662 expected call events in both ownership mode and official Go 1.27.5. Ordinary compilation of that corpus produced byte-identical executable instructions to the official release. The range benchmark made no `mmap`, `munmap`, or `brk` calls under system-call tracing.
 
+The compiler at `8d1096b3` bootstrapped from official Go 1.27.5 and ran the full distribution suite. Its only failure was `runtime/secret.TestCore`, which also failed with official Go because the host lacks `/proc/sys/kernel/core_pattern`. All 28 runnable extended shared-library tests passed. The clean toolchain passed the expanded ownership tests and vet checks at `245f2d0d`.
+
+For the bounded range workload, the same Linux/amd64 host ran 25 alternating samples in each mode. Each invocation registered zero to eight calls. These are whole-process measurements, including startup.
+
+| Mode | Invocations/s | Process median / p95 (ms) | Median CPU time (ms) | CPU | Median peak RSS (KiB) | Median compile (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 7,196,261 | 12.51 / 18.76 | 13.04 | 99.4% | 6,256 | 6.58 |
+| Ownership | 42,053,265 | 2.14 / 2.38 | 1.59 | 75.9% | 16 | 7.67 |
+
 ### Remaining runtime work
 
 The review covers this link boundary and the documented single-threaded subset. A general production release still requires defined ownership for concurrent and exceptional control flow, conformance tests for those paths, and GC-free execution of representative standard-library and application workloads.
