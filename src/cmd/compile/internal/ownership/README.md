@@ -78,16 +78,22 @@ The tests execute native programs, inspect their ELF symbols, alternate ordinary
 
 The Linux benchmark runs two workloads in each mode and verifies their results. One allocates a million eight-byte integers. The other allocates 16,384 four-KiB arrays and reads their first and last elements. A noinline factory keeps the allocation across a call boundary. It measures whole-process latency and throughput, user and system CPU time, sampled peak resident memory, file size and the duration of an uncached invocation of the package compiler. Process timing includes startup, and RSS sampling can miss brief peaks. Each trial alternates execution order. These workloads measure object turnover. Server latency and concurrent applications require separate benchmarks.
 
+### Regression results
+
+The toolchain at `3e1d0f9b` bootstrapped from the official Go 1.27.5 release in a separate checkout and passed the ownership tests. Ordinary and ownership executables both matched an independent reference in 192 cases covering 16 object sizes, moves, early returns and nested loop exits.
+
+The full Go distribution suite completed on Linux/amd64. Its only failure was `runtime/secret.TestCore` under `GOEXPERIMENT=runtimesecret`. The host does not expose `/proc/sys/kernel/core_pattern`. The same test failed for the same reason with the official Go 1.27.5 binary. The extended ordinary shared-library suite passed 28 tests, including its standard-library build. It skipped two gccgo tests because gccgo was unavailable.
+
 ### Measured results
 
-This run used revision `6fa97c06` of the Go 1.27.5 fork on Linux 6.18.64 x86-64 with default Go runtime settings. Each row summarizes 15 process executions. CPU percentage is summed user and system CPU time divided by summed wall time. It can exceed 100% for the ordinary runtime. The reported p95 is the nearest-rank estimate.
+This run used revision `3e1d0f9b` of the Go 1.27.5 fork on Linux 6.18.64 x86-64 with default Go runtime settings. Each row summarizes 15 process executions. CPU percentage is summed user and system CPU time divided by summed wall time. It can exceed 100% for the ordinary runtime. The reported p95 is the nearest-rank estimate.
 
 | Allocation workload | Mode | Throughput (objects/s) | Process median / p95 (ms) | Median CPU time (ms) | CPU | Median peak RSS (KiB) | Median compile (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 8 bytes | Ordinary | 66,034,226 | 15.14 / 67.17 | 16.70 | 107% | 6,340 | 7.23 |
-| 8 bytes | Ownership | 169,405,961 | 5.90 / 6.69 | 5.65 | 93% | 20 | 10.95 |
-| 4 KiB | Ordinary | 1,022,256 | 16.03 / 39.86 | 27.24 | 147% | 8,136 | 6.56 |
-| 4 KiB | Ownership | 377,477 | 43.40 / 52.48 | 41.93 | 98% | 24 | 5.85 |
+| 8 bytes | Ordinary | 83,496,855 | 11.98 / 20.76 | 12.79 | 107.7% | 6,388 | 6.89 |
+| 8 bytes | Ownership | 173,186,054 | 5.77 / 7.99 | 5.48 | 92.6% | 20 | 6.60 |
+| 4 KiB | Ordinary | 805,329 | 20.34 / 179.30 | 32.46 | 137.3% | 8,052 | 7.29 |
+| 4 KiB | Ownership | 378,318 | 43.31 / 167.26 | 42.45 | 97.4% | 24 | 7.41 |
 
 The fixed pool served all the small allocations. The large workload used 16,384 mappings and 16,384 unmaps. Its throughput shows the cost of a system call on both allocation and release. The separate process entry also removes ordinary runtime startup costs. Both effects contribute to the end-to-end measurements.
 
