@@ -208,7 +208,7 @@ A generated three-argument aliasing check covered all eight combinations of writ
 
 Rust stores compiler facts against a definition identity when exporting crate metadata. Here a checked function owns its borrow summary, including when another function has the same signature. The summary records access through each formal of one concrete callee. [Rust compiler metadata encoder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_metadata/src/rmeta/encoder.rs)
 
-## Remaining runtime work
+### Remaining runtime work
 
 The review covers this link boundary and the documented single-threaded subset. A general production release still requires defined ownership for concurrent and exceptional control flow, conformance tests for those paths, and GC-free execution of representative standard-library and application workloads.
 

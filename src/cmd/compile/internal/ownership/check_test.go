@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"bytes"
 	"debug/elf"
 	"fmt"
 	"go/importer"
@@ -573,6 +574,91 @@ func archiveCommands(t *testing.T, dir string) (run func(string, ...string) (str
 		return out
 	}
 	return run, must
+}
+
+// Compile ordinary controls first so that a malformed Go fixture cannot
+// satisfy a rejection test. A failure in the leaf must come from checking
+// its body or signature. Other cases must reach the importing call.
+func TestImportedWritePaths(t *testing.T) {
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	run, must := archiveCommands(t, dir)
+	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
+	for _, tc := range []struct {
+		name, decl, call, diag string
+		rejectLeaf             bool
+	}{
+		{"pointer_field", "type T struct{ Q *int }; func F(p,q *T) int { a:=*q.Q; *p.Q=a+1; return a+*q.Q }", "var a leaf.T; _=leaf.F(&a,&a)", "unsupported parameter", true},
+		{"append", "func F(s,t []int) { _=append(s,len(t)) }", "var a [2]int; leaf.F(a[:1],a[1:])", "ownership:", true},
+		{"copy", "func F(s,t []int) { copy(s,t) }", "var a [2]int; leaf.F(a[:],a[:])", "ownership:", true},
+		{"clear", "func F(s,t []int) { clear(s) }", "var a [2]int; leaf.F(a[:],a[:])", "ownership:", true},
+		{"increment", "func F(s,t []int) { s[0]++ }", "var a [2]int; leaf.F(a[:],a[:])", "overlapping exclusive borrows", false},
+		{"range_dest", "func F(s,t []int) { for _,s[0]=range t {} }", "var a [2]int; leaf.F(a[:],a[:])", "overlapping exclusive borrows", false},
+		{"recursive", "func F(a,b,c *int,n int) int { if n==0 { *a=1; return *b+*c }; return F(b,c,a,n-1) }", "var x,y int; _=leaf.F(&x,&y,&y,2)", "overlapping exclusive borrows", false},
+		{"mutually_recursive", "func F(a,b,c *int,n int) int {if n==0 { *a=1; return *b+*c }; return g(b,c,a,n-1) }; func g(a,b,c *int,n int) int {return F(a,b,c,n)}", "var x,y int; _=leaf.F(&x,&y,&y,2)", "overlapping exclusive borrows", false},
+		{"methods", "type A int; type B int; func (A) Peek(p,q *int) int{return *p+*q}; func (B) Peek(p,q *int) int{*q=1;return *p}", "var x int; _=leaf.A(0).Peek(&x,&x); _=leaf.B(0).Peek(&x,&x)", "unsupported function", true},
+		{"receiver", "type N struct{X int}; func (r *N) Bump(p *N) int {r.X++;return p.X}", "var n leaf.N; _=n.Bump(&n)", "unsupported function", true},
+		{"pointer_variadic", "func F(a *int, r ...*int) int { *r[1]=7; return *a }", "var x,y int; _=leaf.F(&x,&y,&x)", "unsupported parameter", true},
+		{"generic_writer", "func F[T ~int](a,b *T) T { *b=*a;return *a }", "var x int; _=leaf.F(&x,&x)", "overlapping exclusive borrows", false},
+		{"named_elements", "type A struct{ X int }; type B A; func F(p *B,q *A) int { p.X=1; return q.X }", "var a leaf.A; _=leaf.F((*leaf.B)(&a),&a)", "expected a borrow", false},
+		{"tagged_elements", "type A struct{ X int `a:\"a\"` };type B struct{ X int `a:\"b\"` }; func F(p *B,q *A) int { p.X=1; return q.X }", "var a leaf.A; _=leaf.F((*leaf.B)(&a),&a)", "expected a borrow", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "leaf.go", "package leaf\n"+tc.decl)
+			write(t, dir, "caller.go", "package caller\nimport \"leaf\"\nfunc Use(){"+tc.call+"}")
+			leaf := []string{"tool", "compile", "-complete", "-p", "leaf", "-pack", "-o", "leaf.a"}
+			caller := []string{"tool", "compile", "-complete", "-p", "caller", "-importcfg", "cfg", "-o", "caller.o"}
+			must(goTool, append(leaf, "leaf.go")...)
+			must(goTool, append(caller, "caller.go")...)
+			out, err := run(goTool, append(leaf, "-ownership", "leaf.go")...)
+			if !tc.rejectLeaf {
+				if err != nil {
+					t.Fatalf("checked leaf: %v\n%s", err, out)
+				}
+				out, err = run(goTool, append(caller, "-ownership", "caller.go")...)
+			}
+			if err == nil || !strings.Contains(out, tc.diag) {
+				t.Fatalf("wanted %q: %v\n%s", tc.diag, err, out)
+			}
+		})
+	}
+}
+
+// Exercise the real import path with fixed-length changes to a compiler
+// fixture. Unknown formats must withhold the proof. V1 must reject bits
+// on ineligible formals before it checks calls.
+func TestBorrowSummaryReader(t *testing.T) {
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	run, must := archiveCommands(t, dir)
+	write(t, dir, "leaf.go", "package leaf\nfunc Read(p,q *int, n int, _ *int) int { return *p + *q + n }")
+	must(goTool, "tool", "compile", "-ownership", "-complete", "-p", "leaf", "-pack", "-o", "leaf.a", "leaf.go")
+	src, err := os.ReadFile(filepath.Join(dir, "leaf.a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte("GoOB\x01\x04\x03")
+	if bytes.Count(src, want) != 1 {
+		t.Fatal("missing unique V1 summary in fixture")
+	}
+	write(t, dir, "importcfg", "packagefile leaf=fixture.a\n")
+	write(t, dir, "caller.go", "package caller\nimport \"leaf\"\nfunc Use(p,q *int) int {return leaf.Read(p,p,0,q)}")
+	for _, tc := range []struct{ name, trailer, diag string }{
+		{"valid", string(want), ""},
+		{"unknown", "GoOB\x02\x04\x03", "overlapping exclusive borrows"},
+		{"unrecognized", "test\x01\x04\x03", "overlapping exclusive borrows"},
+		{"scalar", "GoOB\x01\x04\x07", "ineligible formal"},
+		{"blank", "GoOB\x01\x04\x0b", "ineligible formal"},
+		{"padding", "GoOB\x01\x04\x13", "invalid bitmap"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "fixture.a", string(bytes.Replace(src, want, []byte(tc.trailer), 1)))
+			out, err := run(goTool, "tool", "compile", "-ownership", "-complete", "-p", "caller", "-importcfg", "importcfg", "-o", "caller.a", "caller.go")
+			if (err == nil) != (tc.diag == "") || !strings.Contains(out, tc.diag) {
+				t.Fatalf("compiler: %v\n%s", err, out)
+			}
+		})
+	}
 }
 
 // Compile the importer once. Even when the callee's signature and escape
