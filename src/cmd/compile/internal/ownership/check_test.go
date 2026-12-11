@@ -784,3 +784,38 @@ func main() {
 		}
 	}
 }
+
+func TestDeferredExitMatrix(t *testing.T) {
+	dir := setup(t)
+	// Each set bit registers one call. An early return after any site
+	// observes exactly those earlier registrations, in descending order.
+	const sites = 5
+	var source strings.Builder
+	source.WriteString("package main\nfunc digit(p *int, n int) { *p = 10 * *p + n }\n")
+	source.WriteString("func run(mask, stop int) (result int) {\n")
+	for i := 0; i < sites; i++ {
+		fmt.Fprintf(&source, "if mask & %d != 0 { defer digit(&result, %d) }; if stop == %d { return 1 }\n", 1<<i, i+1, i)
+	}
+	source.WriteString("return 1\n}\nfunc main() {\n")
+	for mask := 0; mask < 1<<sites; mask++ {
+		for stop := 0; stop <= sites; stop++ {
+			want := 1
+			for i := min(stop, sites-1); i >= 0; i-- {
+				if mask&(1<<i) != 0 {
+					want = 10*want + i + 1
+				}
+			}
+			fmt.Fprintf(&source, "if run(%d, %d) != %d { println(\"fail %d %d\"); return }\n", mask, stop, want, mask, stop)
+		}
+	}
+	source.WriteString("println(\"pass\")\n}")
+	write(t, dir, "main.go", source.String())
+	for _, args := range [][]string{nil, {"-ownership"}} {
+		if out, err := build(t, dir, args...); err != nil {
+			t.Fatalf("build %v: %v\n%s", args, err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("run %v: %v %q", args, err, out)
+		}
+	}
+}
