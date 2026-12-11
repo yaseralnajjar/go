@@ -69,17 +69,27 @@ func (c *checker) loop(body ir.Nodes) ir.Nodes {
 // already been retired by block.
 func (c *checker) branches(n *ir.IfStmt) {
 	entry, dead := maps.Clone(c.live), c.dead
+	entryPinned := maps.Clone(c.pinned)
 	n.Body = c.block(n.Body)
 	thenLive, thenDead := c.live, c.dead
+	thenPinned := c.pinned
 
 	c.live, c.dead = entry, dead
+	c.pinned = entryPinned
 	n.Else = c.block(n.Else)
 	switch {
 	case thenDead:
 		// Only the else path can reach the next statement.
 	case c.dead:
 		c.live, c.dead = thenLive, false
+		c.pinned = thenPinned
 	default:
+		// A pending defer on either incoming path can use the owner.
+		if c.pinned == nil {
+			c.pinned = thenPinned
+		} else {
+			maps.Copy(c.pinned, thenPinned)
+		}
 		for p := range c.live {
 			if thenLive[p] == 0 {
 				delete(c.live, p)

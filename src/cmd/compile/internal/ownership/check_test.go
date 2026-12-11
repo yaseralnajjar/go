@@ -204,6 +204,8 @@ func TestRejections(t *testing.T) {
 		{"panic", "func main(){panic(1)}", "ownership:"},
 		{"loop_defer", "func f(){}; func main(){for i:=0;i<2;i++ {defer f()}}", "outside a loop"},
 		{"deferred_move", "func use(p *int){*p=1};func main(){p:=new(int);defer use(p);q:=p;*q=2}", "borrowed by defer"},
+		{"deferred_then_move", "func use(p *int){*p++}; func f(b bool){p:=new(int);if b {defer use(p)};q:=p;*q=2};func main(){}", "borrowed by defer"},
+		{"deferred_else_move", "func use(p *int){*p++}; func f(b bool){p:=new(int);if b {} else {defer use(p)};q:=p;*q=2};func main(){}", "borrowed by defer"},
 		{"deferred_inner_owner", "func cell()*int{return new(int)};func use(p *int){*p=1};func main(){if true {p:=cell();defer use(p)}}", "outlive"},
 		{"deferred_result", "func cell()*int{return new(int)};func main(){defer cell()}", "discarded owner"},
 		{"deferred_closure", "func main(){x:=1;defer func(){println(\"closure\");x++}()}", "named function"},
@@ -699,10 +701,24 @@ func work(p *int,b bool,n int) {
 	} else {defer trace(p,3)}
 	defer trace(p,4)
 }
+func move(b bool) int {
+    p:=cell()
+    if b {defer trace(p,1);return 1}
+    q:=p
+    *q=2
+    return *q
+}
+func other(b bool) int {
+    p:=cell()
+    if b {} else {defer trace(p,1);return 3}
+    q:=p
+    *q=4
+    return *q
+}
 func main(){
 	var v int
 	work(&v,true,0)
-	if v!=21{return}
+	if v!=21 || move(true)!=1 || move(false)!=2 || other(false)!=3 || other(true)!=4{return}
 	v=0
 	work(&v,false,1)
 	if v!=431{return}
