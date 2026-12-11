@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -615,6 +616,35 @@ func main() {
 	if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
 		t.Fatalf("%v %q", err, out)
 	}
+}
+
+// Keep both size classes and several overflow mappings live together. Writing
+// the ends catches overlap, and repeating in reverse order checks clearing when
+// a slot previously held an object of another size.
+func TestAllocatorSizeBoundaries(t *testing.T) {
+	dir := setup(t)
+	sizes := []int{1, 63, 64, 65, 4095, 4096, 4097, 8192}
+	var source strings.Builder
+	source.WriteString("package main\n")
+	for _, size := range sizes {
+		fmt.Fprintf(&source, "func cell%d()*[%d]byte{return new([%d]byte)}\n", size, size, size)
+	}
+	for run := 0; run < 2; run++ {
+		fmt.Fprintf(&source, "func sweep%d()bool{\n", run)
+		for i, size := range sizes {
+			last := size - 1
+			fmt.Fprintf(&source, "p%d:=cell%d(); if p%d[0]!=0 || p%d[%d]!=0{return false}\n", i, size, i, i, last)
+			fmt.Fprintf(&source, "p%d[0]=%d; p%d[%d]=%d\n", i, i+1, i, last, i+1)
+		}
+		for i, size := range sizes {
+			fmt.Fprintf(&source, "if p%d[0]!=%d || p%d[%d]!=%d{return false}\n", i, i+1, i, size-1, i+1)
+		}
+		source.WriteString("return true}\n")
+		slices.Reverse(sizes)
+	}
+	source.WriteString(`func main(){for i:=0;i<100;i++ {if !sweep0() || !sweep1(){return}};println("pass")}`)
+	write(t, dir, "main.go", source.String())
+	compareOutputs(t, dir, "pass\n")
 }
 
 func TestConditionalMoves(t *testing.T) {
