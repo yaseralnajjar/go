@@ -164,15 +164,29 @@ func TestRejections(t *testing.T) {
 	for _, tc := range []struct{ name, code, message string }{
 		{"use_after_move", "func main(){ p:=new(int); q:=p; *q=1; *p=2 }", "live owner"},
 		{"move_twice", "func main(){ p:=new(int); q:=p; r:=p; *q=1; *r=2 }", "cannot move"},
-		{"conditional_move", "func f(b bool){ p:=new(int); if b { q:=p; *q=1 } }; func main(){f(true)}", "cannot move"},
+		{"conditional_use", "func f(b bool){ p:=new(int); if b { q:=p; *q=1 }; *p=2 }; func main(){f(true)}", "live owner"},
+		{"conditional_move_twice", "func f(b bool){ p:=new(int); if b { q:=p; *q=1 }; r:=p; *r=3 }; func main(){}", "cannot move"},
+		{"conditional_return", "func cell()*int{return new(int)};func f(b bool)*int{p:=cell();if b {q:=p;*q=2};return p};func main(){}", "cannot return"},
+		{"loop_move", "func f(n int){p:=new(int);for i:=0;i<n;i++ {q:=p;*q=i}};func main(){f(2)}", "loop backedge"},
 		{"return_borrow", "func f(p *int)*int{return p}; func main(){}", "cannot return"},
 		{"return_stack", "func f()*int{var x int; return &x}; func main(){}", "cannot return"},
 		{"move_borrow", "func f(p *int){q:=p; *q=1}; func main(){}", "cannot move"},
 		{"captured_borrow", "func f(p *int){ func(q *int){*p = *q}(p) }; func main(){}", "overlapping"},
 		{"moved_capture", "func main(){p:=new(int); q:=p; func(){*p=1}(); *q=2}", "live owner"},
-		{"duplicate_borrow", "func f(a,b *int){}; func main(){var x int; f(&x,&x)}", "overlapping"},
-		{"slice_overlap", "func f(a,b []int){}; func main(){var x [8]int; f(x[:4],x[2:])}", "overlapping"},
-		{"field_overlap", "type S struct{a,b int}; func f(a,b *int){}; func main(){p:=new(S); f(&p.a,&p.b)}", "overlapping"},
+		{"duplicate_borrow", "func f(a,b *int){*a=*b}; func main(){var x int; f(&x,&x)}", "overlapping"},
+		{"slice_overlap", "func f(a,b []int){for i:=range a {a[i]++}}; func main(){var x [8]int; f(x[:4],x[2:])}", "overlapping"},
+		{"field_overlap", "type S struct{a,b int}; func f(a,b *int){*a=*b}; func main(){p:=new(S); f(&p.a,&p.a)}", "overlapping"},
+		{"whole_and_field", "type S struct{x int}; func both(p *S,x *int){*x=p.x};func main(){p:=new(S);both(p,&p.x)}", "overlapping"},
+		{"dynamic_projection", "type S struct{x,y int};func set(p,q *int){*p=*q};func f(i int){var a [2]S;set(&a[i].x,&a[0].x)};func main(){f(0)}", "overlapping"},
+		{"zero_size_fields", "type Z struct{};type S struct{x Z;y int};func f(p *Z,q *int){*q=2};func main(){var s S; f(&s.x,&s.y)}", "overlapping"},
+		{"capture_and_field", "type S struct{x,y int};func main(){p:=new(S);func(q *int){p.x=*q}(&p.y)}", "overlapping"},
+		{"partial_slice_capacity", "func f(s []int,p *int){*p=len(s)};func main(){var a [8]int;f(a[2:2:6],&a[5])}", "overlapping"},
+		{"nested_slice", "func f(p,q *int){*p=*q};func main(){var a [8]int;f(&a[2:4:5][1],&a[3])}", "overlapping"},
+		{"slice_unknown_offset", "func f(p,q *int){*p=*q}; func g(s []int,i int){f(&s[i:][0],&s[1])};func main(){}", "overlapping"},
+		{"forwarded_write", "func f(p,q *int){g(q)};func g(x *int){h(x)};func h(x *int){*x=1};func main(){x:=1;f(&x,&x)}", "overlapping"},
+		{"range_target", "func f(p,q *int){for *p=range 1 {}};func main(){x:=1;f(&x,&x)}", "overlapping"},
+		{"captured_write", "func f(p,q *int){func(){*p=3}()};func main(){x:=1;f(&x,&x)}", "overlapping"},
+		{"slice_forwarded_write", "func f(a,b []int){g(b)};func g(s []int){for i:=range s {s[i]=2}};func main(){a:=make([]int,2);f(a,a)}", "overlapping"},
 		{"dropped_result", "func f()*int{return new(int)}; func main(){f()}", "discarded owner"},
 		{"zero_size", "func f()*struct{}{return new(struct{})}; func main(){}", "zero-sized"},
 		{"nil_binding", "func main(){var p *int; *p=3}", "pointer binding"},
@@ -207,6 +221,132 @@ func TestRejections(t *testing.T) {
 		if err == nil || !strings.Contains(out, "ownership") {
 			t.Fatalf("%v: %v\n%s", flags, err, out)
 		}
+	}
+}
+
+// Enumerate every constant two- and three-index slice of a three-element
+// array. Compare compiler diagnostics with the set of writable elements.
+// In particular, equal lengths alone say nothing about borrow overlap.
+func TestSliceBorrowPairs(t *testing.T) {
+	dir := setup(t)
+	type window struct {
+		expr             string
+		low, capacityEnd int
+	}
+	var windows []window
+	const size = 3
+	for low := 0; low <= size; low++ {
+		for high := low; high <= size; high++ {
+			windows = append(windows, window{fmt.Sprintf("a[%d:%d]", low, high), low, size})
+			for max := high; max <= size; max++ {
+				windows = append(windows, window{fmt.Sprintf("a[%d:%d:%d]", low, high, max), low, max})
+			}
+		}
+	}
+	var src strings.Builder
+	src.WriteString("package main\nfunc pair(x,y []byte){for i:=range x {x[i]++}}\nfunc main(){var a [3]byte\n")
+	want := make(map[string]bool)
+	for _, x := range windows {
+		for _, y := range windows {
+			line := len(want) + 4
+			overlap := false
+			for i := 0; i < size; i++ {
+				if x.low <= i && i < x.capacityEnd && y.low <= i && i < y.capacityEnd {
+					overlap = true
+				}
+			}
+			want[fmt.Sprintf("pairs.go:%d", line)] = overlap
+			fmt.Fprintf(&src, "pair(%s,%s)\n", x.expr, y.expr)
+		}
+	}
+	src.WriteString("}\n")
+	write(t, dir, "pairs.go", src.String())
+	out, err := build(t, dir, "-ownership", "-gcflags=-e")
+	if err == nil {
+		t.Fatal("overlapping slice arguments compiled")
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		file, rest, ok := strings.Cut(line, ":")
+		number, _, _ := strings.Cut(rest, ":")
+		key := filepath.Base(file) + ":" + number
+		if !ok || !want[key] || !strings.Contains(line, "overlapping exclusive borrows") {
+			t.Fatalf("unexpected diagnostic: %s", line)
+		}
+		delete(want, key)
+	}
+	for pos, overlap := range want {
+		if overlap {
+			t.Fatalf("missing overlap diagnostic at %s", pos)
+		}
+	}
+}
+
+func TestDisjointBorrows(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+type Pair struct{ left, right int }
+type Box struct {
+	row  [2]Pair
+	tail int
+}
+
+func set(a, b *int) { *a = 11; *b = 23 }
+func fill(a, b []int) {
+	for i := range a {
+		a[i] = 2
+	}
+	for i := range b {
+		b[i] = 3
+	}
+}
+func read(p, q *int) int { return *p + *q }
+func forward(p, q *int) int { return read(q,p) }
+func count(a,b []int) int { return len(a)+len(b) }
+
+func check(p *Box) bool {
+	set(&p.row[0].left, &p.row[0].right)
+	set(&p.row[1].left, &p.tail)
+	return p.row[0].left == 11 && p.row[0].right == 23 && p.row[1].left == 11 && p.tail == 23
+}
+func main() {
+	var box Box
+	var a [8]int
+	fill(a[:4:4], a[4:])
+	set(&a[1:4:4][1], &a[3])
+	s := make([]int, 4)
+	fill(s[:2:2], s[2:])
+	fill(s[1:1:1], s)
+	if check(&box) && forward(&box.tail,&box.tail)==46 && count(s,s)==8 && a[0] == 2 && a[2] == 11 && a[3] == 23 && a[4] == 3 && s[1] == 3 {
+		println("pass")
+	}
+}
+`)
+	for _, args := range [][]string{nil, {"-ownership"}} {
+		if out, err := build(t, dir, args...); err != nil {
+			t.Fatalf("build %v: %v\n%s", args, err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("run %v: %v %q", args, err, out)
+		}
+	}
+}
+
+func TestImportedBorrowEffects(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "dep/dep.go", "package dep\nfunc Read(p *int) int { return *p }")
+	write(t, dir, "main.go", `package main
+import "example.org/check/dep"
+func both(p, q *int) int { return *p + dep.Read(q) }
+func main() { var x int; _ = both(&x, &x) }
+`)
+	// The importer has no write summary for dep.Read. Its exclusive
+	// requirement must also propagate to callers of the local wrapper.
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "overlapping exclusive borrows") {
+		t.Fatalf("imported borrow: %v\n%s", err, out)
 	}
 }
 
@@ -262,14 +402,14 @@ func check() bool {
 	}
 }
 
-// Without any unmapping this loop would require 128 MiB. The checked
-// program has no collector and only needs one page-sized owner at a time.
+// Objects above the reusable page size require mappings. Without unmapping,
+// this loop would require 128 MiB under a 32 MiB address-space limit.
 func TestBoundedLiveMemory(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
-func page()*[4096]byte{return new([4096]byte)}
+func page()*[8192]byte{return new([8192]byte)}
 func main(){
-	for i:=0;i<32768;i++ {
+	for i:=0;i<16384;i++ {
 		p:=page()
 		if p[0]!=0 {println("dirty"); return}
 		p[0]=42
@@ -283,5 +423,142 @@ func main(){
 	cmd := testenv.Command(t, "sh", "-c", `ulimit -v 32768 && exec "$1"`, "sh", filepath.Join(dir, "app"))
 	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "pass\n" {
 		t.Fatalf("limited execution: %v %q", err, out)
+	}
+}
+
+func TestPageReuse(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+func page() *[4096]byte { return new([4096]byte) }
+func medium() *[65]byte { return new([65]byte) }
+func test() bool {
+	p := page()
+	for i := 0; i < 4096; i++ {
+		if p[i] != 0 {
+			return false
+		}
+		p[i] = 7
+	}
+	q := page()
+	for i := 0; i < 4096; i++ {
+		if q[i] != 0 {
+			return false
+		}
+		q[i] = 9
+	}
+	r := medium()
+	r[64] = 11
+	return p[64] == 7 && q[64] == 9 && r[64] == 11
+}
+func main() {
+	for i := 0; i < 20; i++ {
+		p := medium()
+		if p[64] != 0 {
+			return
+		}
+		p[64] = 1
+		if !test() {
+			return
+		}
+	}
+	if test() && test() {
+		println("pass")
+	}
+}
+`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+		t.Fatalf("%v %q", err, out)
+	}
+}
+
+func TestConditionalMoves(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+func page(n byte) *[8192]byte { p := new([8192]byte); p[8191] = n; return p }
+func choose(a, b bool) *[8192]byte {
+	p := page(5)
+	if a {
+		q := p
+		if b {
+			r := q
+			r[0] = 1
+			return r
+		}
+		q[0] = 2
+		return q
+	}
+	q := p
+	q[0] = 3
+	return q
+}
+func use(b bool) int {
+	p := page(3)
+	sum := 0
+	if b {
+		q := p
+		sum += int(q[8191])
+	} else {
+		q := p
+		sum += int(q[8191]) + 1
+	}
+	return sum
+}
+func maybe(b bool) int {
+	p := page(5)
+	if b {
+		q := p
+		q[0] = 1
+	}
+	return 7
+}
+func exits() int {
+	sum := 0
+	for i := 0; i < 5; i++ {
+		p := page(byte(i))
+		if i == 1 {
+			q := p
+			sum += int(q[8191])
+			continue
+		}
+		if i == 3 {
+			q := p
+			sum += int(q[8191])
+			break
+		}
+		sum += int(p[8191])
+	}
+	return sum
+}
+func main() {
+	for i := 0; i < 16384; i++ {
+		b := i%2 == 0
+		p := choose(b, i%4 == 0)
+		want := byte(3)
+		if b {
+			want = 2
+			if i%4 == 0 {
+				want = 1
+			}
+		}
+		if p[8191] != 5 || p[0] != want || use(true) != 3 || use(false) != 4 || maybe(b) != 7 {
+			return
+		}
+	}
+	if exits() == 6 {
+		println("pass")
+	}
+}
+`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	cmd := testenv.Command(t, "sh", "-c", `ulimit -v 32768 && exec "$1"`, "sh", filepath.Join(dir, "app"))
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "pass\n" {
+		t.Fatalf("%v %q", err, out)
 	}
 }

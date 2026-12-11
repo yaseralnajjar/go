@@ -9,6 +9,7 @@ import (
 	"cmd/compile/internal/typecheck"
 	"cmd/internal/src"
 	"go/constant"
+	"maps"
 )
 
 func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
@@ -19,8 +20,13 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 			continue
 		}
 		t := p.Type().Elem()
-		list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", t),
-			[]ir.Node{p, ir.NewUintptr(pos, t.Size())}, false))
+		drop := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", t),
+			[]ir.Node{p, ir.NewUintptr(pos, t.Size())}, false)
+		if c.guarded[p] {
+			live := ir.NewBinaryExpr(pos, ir.ONE, p, ir.NewNilExpr(pos, p.Type()))
+			drop = typecheck.Stmt(ir.NewIfStmt(pos, live, ir.Nodes{drop}, nil))
+		}
+		list = append(list, drop)
 	}
 	return list
 }
@@ -47,10 +53,36 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 }
 
 func (c *checker) loop(body ir.Nodes) ir.Nodes {
-	c.loops = append(c.loops, len(c.heap))
+	dead := c.dead
+	c.loops = append(c.loops, loopScope{c.depth, len(c.heap)})
 	body = c.block(body)
 	c.loops = c.loops[:len(c.loops)-1]
+	c.dead = dead // the loop may execute zero times
 	return body
+}
+
+// A name is definitely live after an if when it is live on every incoming
+// path that can reach the following statement. Inner declarations have
+// already been retired by block.
+func (c *checker) branches(n *ir.IfStmt) {
+	entry, dead := maps.Clone(c.live), c.dead
+	n.Body = c.block(n.Body)
+	thenLive, thenDead := c.live, c.dead
+
+	c.live, c.dead = entry, dead
+	n.Else = c.block(n.Else)
+	switch {
+	case thenDead:
+		// Only the else path can reach the next statement.
+	case c.dead:
+		c.live, c.dead = thenLive, false
+	default:
+		for p := range c.live {
+			if thenLive[p] == 0 {
+				delete(c.live, p)
+			}
+		}
+	}
 }
 
 func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
@@ -64,7 +96,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 	case *ir.AssignStmt:
 		if n.X.Type() != nil && n.X.Type().IsPtr() {
-			c.bind(n, allowOwner)
+			return c.bind(n, allowOwner)
 		} else if n.X.Type() != nil && view(n.X.Type()) {
 			p, ok := n.X.(*ir.Name)
 			m, made := n.Y.(*ir.MakeExpr)
@@ -75,7 +107,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				c.declare(p)
 			}
 		} else {
-			c.place(n.X)
+			c.write(n.X)
 			if n.Y != nil {
 				c.value(n.Y)
 			}
@@ -84,12 +116,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if !arithmetic(n.AsOp) {
 			reject(n, "unsupported assignment operator")
 		}
-		c.place(n.X)
+		c.write(n.X)
 		c.value(n.Y)
 	case *ir.IfStmt:
 		c.value(n.Cond)
-		n.Body = c.block(n.Body)
-		n.Else = c.block(n.Else)
+		c.branches(n)
 	case *ir.ForStmt:
 		if n.Cond != nil {
 			c.value(n.Cond)
@@ -115,25 +146,27 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 					reject(dst, "range requires scalar destinations")
 					continue
 				}
-				c.place(dst)
+				c.write(dst)
 			}
 		}
 		n.Body = c.loop(n.Body)
 	case *ir.BranchStmt:
+		c.dead = true
 		if (n.Op() != ir.OBREAK && n.Op() != ir.OCONTINUE) || n.Label != nil || len(c.loops) == 0 {
 			reject(n, "unsupported branch")
-		} else if drops := c.cleanup(n.Pos(), c.loops[len(c.loops)-1], nil); len(drops) != 0 {
+		} else if drops := c.cleanup(n.Pos(), c.loops[len(c.loops)-1].firstOwner, nil); len(drops) != 0 {
 			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(append(ir.TakeInit(n), drops...), n)))
 		}
 	case *ir.BlockStmt:
 		n.List = c.block(n.List)
 	case *ir.ReturnStmt:
+		c.dead = true
 		var moved ir.Node
 		var prefix ir.Nodes
 		for i, v := range n.Results {
 			if v.Type().IsPtr() {
 				for _, p := range c.heap {
-					if v == p {
+					if v == p && c.live[p] > 0 {
 						moved = p
 						break
 					}

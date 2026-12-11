@@ -1,0 +1,61 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import "cmd/compile/internal/ir"
+
+// A borrow must be exclusive if the callee can write through it, directly
+// or through another call. nil denotes an exclusive access, including calls
+// into packages whose write effects are unavailable.
+type argument struct {
+	loan
+	param *ir.Name
+	at    ir.Node
+}
+
+type effects struct {
+	// callers[p] contains caller parameters passed as p. A write through
+	// p makes all of those parameters writable too.
+	callers map[*ir.Name][]*ir.Name
+	groups  [][]argument // arguments of one call borrowing the same root
+}
+
+func (e *effects) pass(root, param *ir.Name) {
+	if root != nil && root.Class == ir.PPARAM && (pointer(root.Type()) || view(root.Type())) {
+		e.callers[param] = append(e.callers[param], root)
+	}
+}
+
+func (c *checker) write(n ir.Node) {
+	c.effects.pass(c.place(n).root, nil)
+}
+
+// Follow write effects back to callers after checking every body. The
+// worklist also handles forward declarations and cycles independently of
+// the order in which the frontend provides functions.
+func (e *effects) check() {
+	writes := map[*ir.Name]bool{nil: true}
+	queue := []*ir.Name{nil}
+	for len(queue) > 0 {
+		p := queue[0]
+		queue = queue[1:]
+		for _, caller := range e.callers[p] {
+			if !writes[caller] {
+				writes[caller] = true
+				queue = append(queue, caller)
+			}
+		}
+	}
+	for _, group := range e.groups {
+		for i, arg := range group {
+			for _, prev := range group[:i] {
+				if (writes[arg.param] || writes[prev.param]) && arg.overlaps(prev.loan) {
+					reject(arg.at, "overlapping exclusive borrows in call")
+					break
+				}
+			}
+		}
+	}
+}

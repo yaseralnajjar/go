@@ -19,9 +19,22 @@ type ownershipCell [8]uint64
 var ownershipCells [64]ownershipCell
 var ownershipUsed uint64
 
+// A single reusable page avoids a map/unmap pair for serial medium-sized
+// allocations. Concurrently live owners beyond this slot get private mappings.
+var ownershipPage [512]uint64
+var ownershipPageUsed bool
+
 //go:nosplit
 func ownershipAlloc(size uintptr) unsafe.Pointer {
-	if size > unsafe.Sizeof(ownershipCell{}) || ^ownershipUsed == 0 {
+	if size > unsafe.Sizeof(ownershipCell{}) {
+		if size <= unsafe.Sizeof(ownershipPage) && !ownershipPageUsed {
+			ownershipPageUsed = true
+			ownershipPage = [512]uint64{}
+			return unsafe.Pointer(&ownershipPage)
+		}
+		return ownershipMap(size)
+	}
+	if ^ownershipUsed == 0 {
 		return ownershipMap(size)
 	}
 	slot := uint(sys.TrailingZeros64(^ownershipUsed)) & 63
@@ -35,6 +48,13 @@ func ownershipAlloc(size uintptr) unsafe.Pointer {
 func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 	offset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipCells[0]))
 	if offset >= unsafe.Sizeof(ownershipCells) {
+		if ptr == unsafe.Pointer(&ownershipPage) {
+			if !ownershipPageUsed {
+				ownershipFatal()
+			}
+			ownershipPageUsed = false
+			return
+		}
 		ownershipUnmap(ptr, size)
 		return
 	}

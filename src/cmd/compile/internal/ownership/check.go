@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file.
 
 // Package ownership checks a closed, single-threaded subset of typed Go IR.
-// Every pointer is either the unique owner of an object or an exclusive
+// Every pointer is either the unique owner of an object or a
 // borrow held for one direct call. Aggregates cannot contain pointers.
 package ownership
 
@@ -54,6 +54,7 @@ func Check(pkg *ir.Package) {
 			reject(n, "package variables are unsupported")
 		}
 	}
+	effects := effects{callers: make(map[*ir.Name][]*ir.Name)}
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range pkg.Funcs {
 		functions[fn] = true
@@ -68,7 +69,7 @@ func Check(pkg *ir.Package) {
 			reject(fn, "unsupported function declaration or initializer")
 			continue
 		}
-		c := checker{fn: fn, functions: functions, live: make(map[*ir.Name]int), escaping: escapingNews(fn)}
+		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn)}
 		for _, f := range fn.Type().ParamsResults() {
 			if !scalar(f.Type) && !pointer(f.Type) && !view(f.Type) {
 				reject(fn, "unsupported parameter or result type")
@@ -95,18 +96,26 @@ func Check(pkg *ir.Package) {
 		ir.WithFunc(fn, func() { fn.Body = c.block(fn.Body) })
 		fn.Pragma |= ir.Nosplit
 	}
+	effects.check()
 	base.Ctxt.Ownership = base.Errors() == 0
 }
 
 type checker struct {
+	effects   *effects
 	fn        *ir.Func
 	functions map[*ir.Func]bool
 	depth     int
-	loops     []int // first owner acquired inside each enclosing loop
+	loops     []loopScope
+	dead      bool              // the current path terminated in return, break, or continue
+	guarded   map[*ir.Name]bool // cleanup slots cleared by a move into a nested scope
 	escaping  map[ir.Node]bool
 	live      map[*ir.Name]int // initialized owners and incoming exclusive borrows
 	bindings  []*ir.Name       // declarations to retire when leaving a block
 	heap      []*ir.Name       // owners to release in reverse acquisition order
+}
+
+type loopScope struct {
+	depth, firstOwner int
 }
 
 // Follow declaration initializers backwards from pointer returns. Bindings are
@@ -148,34 +157,55 @@ func heapNew(v ir.Node) ir.Node {
 	return typecheck.Call(v.Pos(), typecheck.LookupRuntime("ownershipAlloc", t), []ir.Node{ir.NewUintptr(v.Pos(), t.Size())}, false)
 }
 
-func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) {
+func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	p, ok := n.X.(*ir.Name)
 	if !allowOwner || !ok || p.Class != ir.PAUTO || p.Defn != n || n.Y == nil || !pointer(p.Type()) {
 		reject(n, "pointer binding requires a fresh owner")
-		return
+		return n
 	}
 	if prev, ok := n.Y.(*ir.Name); ok {
-		if c.live[prev] != c.depth {
-			reject(n, "cannot move a borrow, a moved owner, or an owner from another block")
-			return
+		depth := c.live[prev]
+		if depth <= 0 {
+			reject(n, "cannot move a borrow or a moved owner")
+			return n
+		}
+		if len(c.loops) != 0 && depth <= c.loops[len(c.loops)-1].depth {
+			reject(n, "cannot move an enclosing owner across a loop backedge")
+			return n
 		}
 		delete(c.live, prev)
-		if i := slices.Index(c.heap, prev); i >= 0 {
+		c.declare(p)
+		i := slices.Index(c.heap, prev)
+		if i < 0 {
+			return n // stack storage needs no cleanup
+		}
+		if depth == c.depth {
 			c.heap[i] = p
+			return n
 		}
-	} else {
-		if !c.acquire(n.Y, c.escaping[n.Y]) {
-			reject(n, "pointer binding requires a fresh owner")
-			return
+		// The outer cleanup is still needed on paths that bypass this move.
+		// Its pointer doubles as the drop flag. The new owner is released
+		// at the end of the inner scope unless it too is moved or returned.
+		if c.guarded == nil {
+			c.guarded = make(map[*ir.Name]bool)
 		}
-		if c.escaping[n.Y] {
-			n.Y = heapNew(n.Y)
-		}
-		if n.Y.Op() == ir.OCALLFUNC {
-			c.heap = append(c.heap, p)
-		}
+		c.guarded[prev] = true
+		c.heap = append(c.heap, p)
+		clear := ir.NewAssignStmt(n.Pos(), prev, ir.NewNilExpr(n.Pos(), prev.Type()))
+		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), ir.Nodes{n, clear}))
+	}
+	if !c.acquire(n.Y, c.escaping[n.Y]) {
+		reject(n, "pointer binding requires a fresh owner")
+		return n
+	}
+	if c.escaping[n.Y] {
+		n.Y = heapNew(n.Y)
+	}
+	if n.Y.Op() == ir.OCALLFUNC {
+		c.heap = append(c.heap, p)
 	}
 	c.declare(p)
+	return n
 }
 
 func (c *checker) declare(p *ir.Name) {
@@ -184,7 +214,7 @@ func (c *checker) declare(p *ir.Name) {
 }
 
 // A literal new that stays in the function uses Go's normal stack placement.
-// A pointer returned across a call boundary owns an anonymous mapping.
+// A pointer returned across a call boundary owns storage from the ownership allocator.
 func (c *checker) acquire(v ir.Node, returning bool) bool {
 	if !pointer(v.Type()) || len(v.Init()) != 0 {
 		return false

@@ -8,6 +8,8 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/internal/objabi"
+	"go/constant"
+	"math"
 	"strings"
 )
 
@@ -55,49 +57,107 @@ func (c *checker) value(v ir.Node) {
 	}
 }
 
-func (c *checker) owner(v ir.Node) *ir.Name {
+func (c *checker) owner(v ir.Node) loan {
 	if p, ok := v.(*ir.Name); ok && c.live[p] != 0 {
-		return p
+		return whole(p)
 	}
 	reject(v, "expected a live owner or borrowed parameter")
-	return nil
+	return loan{}
 }
 
-// place returns the root storage of a checked location. The linker rejects
-// any remaining bounds-panic calls after SSA optimization.
-func (c *checker) place(v ir.Node) *ir.Name {
+// A loan covers [lo, hi) bytes of one root. When a projection cannot be
+// resolved statically, hi is negative and the loan covers the entire root.
+type loan struct {
+	root   *ir.Name
+	lo, hi int64
+}
+
+func whole(p *ir.Name) loan {
+	t := p.Type()
+	if t.IsPtr() {
+		t = t.Elem()
+	}
+	l := loan{root: p.Canonical()}
+	if t.IsSlice() {
+		// Coordinates are relative to the beginning of this slice. Its
+		// actual capacity is checked by the usual Go bounds checks.
+		l.hi = math.MaxInt64
+	} else {
+		l.hi = t.Size()
+		if l.hi == 0 {
+			return l.unknown()
+		}
+	}
+	return l
+}
+
+func (l loan) unknown() loan { return loan{root: l.root, hi: -1} }
+
+func (l loan) overlaps(r loan) bool {
+	if l.lo == l.hi || r.lo == r.hi {
+		return false // a zero-capacity slice grants no access to storage
+	}
+	return l.hi < 0 || r.hi < 0 || l.lo < r.hi && r.lo < l.hi
+}
+
+// elements narrows a loan to [first, limit) elements. Check the bounds
+// before multiplying so even an oversized constant cannot wrap an offset.
+func (l loan) elements(first, limit, width int64) loan {
+	if l.hi < 0 || width <= 0 || first < 0 || first > limit || limit > (l.hi-l.lo)/width {
+		return l.unknown()
+	}
+	return loan{l.root, l.lo + first*width, l.lo + limit*width}
+}
+
+func (l loan) field(n *ir.SelectorExpr) loan {
+	size := n.Type().Size()
+	if l.hi < 0 || size == 0 {
+		return l.unknown()
+	}
+	start := l.lo + n.Offset()
+	return loan{l.root, start, start + size}
+}
+
+// place checks an addressable expression. The linker rejects any remaining
+// bounds-panic calls after SSA optimization.
+func (c *checker) place(v ir.Node) loan {
 	if len(v.Init()) != 0 {
 		reject(v, "unsupported location initializer")
-		return nil
+		return loan{}
 	}
 	switch n := v.(type) {
 	case *ir.Name:
-		if n.IsClosureVar() && scalar(n.Type()) {
-			return n.Canonical()
+		if ir.IsBlank(n) {
+			return loan{}
 		}
-		if ir.IsBlank(n) || ((n.Class == ir.PAUTO || n.Class == ir.PPARAM || n.Class == ir.PPARAMOUT) && plain(n.Type())) {
-			return n
+		if n.IsClosureVar() && scalar(n.Type()) ||
+			(n.Class == ir.PAUTO || n.Class == ir.PPARAM || n.Class == ir.PPARAMOUT) && plain(n.Type()) {
+			return whole(n)
 		}
 	case *ir.StarExpr:
 		return c.owner(n.X)
 	case *ir.SelectorExpr:
 		switch n.Op() {
 		case ir.ODOT:
-			return c.place(n.X)
+			return c.place(n.X).field(n)
 		case ir.ODOTPTR:
-			return c.owner(n.X)
+			return c.owner(n.X).field(n)
 		}
 	case *ir.IndexExpr:
 		c.value(n.Index)
+		var l loan
 		if n.X.Type().IsArray() {
-			return c.place(n.X)
+			l = c.place(n.X)
+		} else if view(n.X.Type()) {
+			l = c.borrow(n.X)
+		} else {
+			break
 		}
-		if view(n.X.Type()) {
-			return c.borrow(n.X)
-		}
+		i := bound(n.Index, -1)
+		return l.elements(i, i+1, n.Type().Size())
 	}
 	reject(v, "unsupported storage location "+v.Op().String())
-	return nil
+	return loan{}
 }
 
 func (c *checker) call(n *ir.CallExpr) {
@@ -105,7 +165,7 @@ func (c *checker) call(n *ir.CallExpr) {
 		reject(n, "calls must target a checked function directly")
 		return
 	}
-	seen := make(map[*ir.Name]bool)
+	seen := make(map[*ir.Name][]argument)
 	var fn *ir.Func
 	switch f := n.Fun.(type) {
 	case *ir.ClosureExpr:
@@ -115,7 +175,9 @@ func (c *checker) call(n *ir.CallExpr) {
 			if pointer(root.Type()) || view(root.Type()) {
 				c.owner(root)
 			}
-			seen[root.Canonical()] = true
+			l := whole(root)
+			seen[l.root] = append(seen[l.root], argument{l, nil, f})
+			c.effects.pass(l.root, nil)
 		}
 	case *ir.Name:
 		if f.Class == ir.PFUNC && (c.functions[f.Func] || f.Sym().Pkg.Direct) {
@@ -146,23 +208,33 @@ func (c *checker) call(n *ir.CallExpr) {
 			c.value(a)
 			continue
 		}
-		root := c.borrow(a)
-		if root != nil {
-			root = root.Canonical()
+		l := c.borrow(a)
+		if l.root == nil {
+			continue
 		}
-		if root != nil && seen[root] {
-			reject(a, "overlapping exclusive borrows in call")
+		// Only locally checked parameter bodies can establish a shared
+		// borrow. A missing summary requires exclusive access.
+		var param *ir.Name
+		if c.functions[fn] && i < fn.Type().NumParams() {
+			if p, ok := fn.Type().Param(i).Nname.(*ir.Name); ok && p.Curfn == fn && p.Class == ir.PPARAM {
+				param = p
+			}
 		}
-		seen[root] = true
+		c.effects.pass(l.root, param)
+		seen[l.root] = append(seen[l.root], argument{l, param, a})
+	}
+	for _, group := range seen {
+		if len(group) > 1 {
+			c.effects.groups = append(c.effects.groups, group)
+		}
 	}
 }
 
-// borrow identifies the unique root used by a call argument. Treat fields and
-// subslices of the same root as overlapping, even if their ranges are disjoint.
-func (c *checker) borrow(a ir.Node) *ir.Name {
+// A slice borrow includes its capacity because the callee can reslice it.
+func (c *checker) borrow(a ir.Node) loan {
 	if len(a.Init()) != 0 {
 		reject(a, "unsupported borrow initializer")
-		return nil
+		return loan{}
 	}
 	switch n := a.(type) {
 	case *ir.AddrExpr:
@@ -176,13 +248,36 @@ func (c *checker) borrow(a ir.Node) *ir.Name {
 				c.value(bound)
 			}
 		}
+		var l loan
 		if n.X.Type().IsArray() {
-			return c.place(n.X)
+			l = c.place(n.X)
+		} else {
+			l = c.borrow(n.X)
 		}
-		return c.borrow(n.X)
+		width := n.Type().Elem().Size()
+		if width == 0 || l.hi < 0 {
+			return l.unknown()
+		}
+		first := bound(n.Low, 0)
+		limit := bound(n.Max, (l.hi-l.lo)/width)
+		return l.elements(first, limit, width)
 	case *ir.Name:
 		return c.owner(n)
 	}
 	reject(a, "expected a borrow of live storage")
-	return nil
+	return loan{}
+}
+
+// bound returns a constant index, the default for an omitted bound, or -1
+// when the expression cannot establish a statically known offset.
+func bound(n ir.Node, omitted int64) int64 {
+	if n == nil {
+		return omitted
+	}
+	if ir.IsConst(n, constant.Int) {
+		if i, ok := constant.Int64Val(n.Val()); ok {
+			return i
+		}
+	}
+	return -1
 }
