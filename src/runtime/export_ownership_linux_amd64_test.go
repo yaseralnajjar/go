@@ -6,13 +6,11 @@
 
 package runtime
 
-import "internal/runtime/atomic"
-
 var OwnershipAlloc = ownershipAlloc
 var OwnershipFree = ownershipFree
 
 func OwnershipPoolBits() (cells, pages uint64) {
-	return atomic.Load64(&ownershipUsed), atomic.Load64(&ownershipPagesUsed)
+	return ownershipUsed.Load(), ownershipPagesUsed.Load()
 }
 
 func OwnershipTestStackSize() uintptr {

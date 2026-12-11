@@ -20,28 +20,28 @@ import (
 type ownershipCell [8]uint64
 
 var ownershipCells [64]ownershipCell
-var ownershipUsed uint64
+var ownershipUsed atomic.Uint64
 
 // Two page slots allow a caller to keep one medium object live while a
 // callee repeatedly acquires and releases another. Overflow uses mmap.
 type ownershipPage [512]uint64
 
 var ownershipPages [2]ownershipPage
-var ownershipPagesUsed uint64
+var ownershipPagesUsed atomic.Uint64
 
 // ownershipClaim returns a slot in mask, or 64 if all such slots are in use.
 // Only the successful claimant can access the payload until release.
 //
 //go:nosplit
-func ownershipClaim(used *uint64, mask uint64) uint {
+func ownershipClaim(used *atomic.Uint64, mask uint64) uint {
 	for {
-		old := atomic.Load64(used)
+		old := used.Load()
 		free := mask &^ old
 		if free == 0 {
 			return 64
 		}
 		bit := free & -free
-		if atomic.Cas64(used, old, old|bit) {
+		if used.CompareAndSwap(old, old|bit) {
 			return uint(sys.TrailingZeros64(bit))
 		}
 	}
@@ -57,7 +57,7 @@ func ownershipAlloc(size uintptr) unsafe.Pointer {
 		if slot := ownershipClaim(&ownershipUsed, mask); slot < uint(len(ownershipCells)) {
 			cell := &ownershipCells[slot]
 			if raceenabled {
-				raceacquire(unsafe.Pointer(cell))
+				racemalloc(unsafe.Pointer(cell), unsafe.Sizeof(*cell))
 				racewriterangepc(unsafe.Pointer(cell), unsafe.Sizeof(*cell), sys.GetCallerPC(), abi.FuncPCABIInternal(ownershipAlloc))
 			}
 			*cell = ownershipCell{}
@@ -68,7 +68,7 @@ func ownershipAlloc(size uintptr) unsafe.Pointer {
 		if slot := ownershipClaim(&ownershipPagesUsed, mask); slot < uint(len(ownershipPages)) {
 			page := &ownershipPages[slot]
 			if raceenabled {
-				raceacquire(unsafe.Pointer(page))
+				racemalloc(unsafe.Pointer(page), unsafe.Sizeof(*page))
 				racewriterangepc(unsafe.Pointer(page), unsafe.Sizeof(*page), sys.GetCallerPC(), abi.FuncPCABIInternal(ownershipAlloc))
 			}
 			*page = ownershipPage{}
@@ -85,38 +85,40 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 	if ptr == nil || size == 0 {
 		ownershipFatal()
 	}
-	// Clearing the bit publishes the slot for reuse. Do not access the
-	// payload after that point. The compiler supplies the original base
-	// and size and prevents releasing a previous owner after slot reuse.
-	if off := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipCells[0])); off < unsafe.Sizeof(ownershipCells) {
-		bit := uint64(1) << (off / cellSize)
-		if off%cellSize != 0 || size > cellSize {
+	cellOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipCells[0]))
+	pageOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipPages[0]))
+	var used *atomic.Uint64
+	var slot, slotSize uintptr
+	switch {
+	case cellOffset < unsafe.Sizeof(ownershipCells):
+		if cellOffset%cellSize != 0 || size > cellSize {
 			ownershipFatal()
 		}
-		ownershipRelease(&ownershipUsed, ptr, bit)
-		return
-	}
-	if off := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipPages[0])); off < unsafe.Sizeof(ownershipPages) {
-		bit := uint64(1) << (off / pageSize)
-		if off%pageSize != 0 || size <= cellSize || size > pageSize {
+		used, slot, slotSize = &ownershipUsed, cellOffset/cellSize, cellSize
+	case pageOffset < unsafe.Sizeof(ownershipPages):
+		if pageOffset%pageSize != 0 || size <= cellSize || size > pageSize {
 			ownershipFatal()
 		}
-		ownershipRelease(&ownershipPagesUsed, ptr, bit)
+		used, slot, slotSize = &ownershipPagesUsed, pageOffset/pageSize, pageSize
+	default:
+		ownershipUnmap(ptr, size)
 		return
 	}
-	ownershipUnmap(ptr, size)
-}
 
-// The race detector cannot observe runtime atomic operations. Describe the
-// handoff on this particular slot before it becomes available to a claimant.
-//
-//go:nosplit
-func ownershipRelease(used *uint64, ptr unsafe.Pointer, bit uint64) {
+	// End the detector lifetime before releasing the slot. Its next owner
+	// can access the payload immediately after the successful CAS.
 	if raceenabled {
-		racerelease(ptr)
+		racefree(ptr, slotSize)
 	}
-	if atomic.And64(used, ^bit)&bit == 0 {
-		ownershipFatal()
+	bit := uint64(1) << slot
+	for {
+		old := used.Load()
+		if old&bit == 0 {
+			ownershipFatal()
+		}
+		if used.CompareAndSwap(old, old&^bit) {
+			return
+		}
 	}
 }
 

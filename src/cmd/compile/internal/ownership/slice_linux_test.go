@@ -55,6 +55,13 @@ func TestOwnedAppendMappings(t *testing.T) {
 			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || len(out) != 0 {
 				t.Fatalf("expected ownership fatal exit: %v %q", err, out)
 			}
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), op+"(") || !strings.Contains(string(data), "-1 ENOMEM") {
+				t.Fatalf("missing syscall failure: %s", data)
+			}
 		})
 	}
 

@@ -178,23 +178,23 @@ Each benchmark run grew 512 slices to 4,096 integers and read back all values. T
 
 ### Cross-worker allocator validation
 
-Tagged runtime tests exercise the production allocator on the native Go scheduler. They saturate both pools before releasing any slots, check every live address for uniqueness, dirty and reuse slots, pass owners between goroutines and read an allocation after the receiver's stack grows. Mapping failures and invalid pooled releases take the fatal path. Race builds annotate publication and acquisition per slot because the race detector cannot observe the runtime's atomic bit operations. Freestanding ownership programs still run on the single-threaded entry.
+Tagged runtime tests exercise the production allocator on the native Go scheduler. They saturate both pools before releasing any slots, check every live address for uniqueness, dirty and reuse slots, pass owners between goroutines and read an allocation after the receiver's stack grows. Mapping failures and invalid pooled releases take the fatal path. Race builds call the native allocation and free hooks for the entire slot. A regression test requires the detector to report an unrelated data race even when both workers use the same slot in successive lifetimes. Explicit address, payload and syscall checks cover mapped storage. Freestanding ownership programs still run on the single-threaded entry.
 
 ```sh
 bin/go test -tags goownership -count=3 -cpu=1,2,8 -run '^TestOwnershipPool' runtime
 bin/go test -race -tags goownership -count=3 -cpu=1,2,8 -run '^TestOwnershipPool' runtime
 ```
 
-In a separate test overlay, 80 forced interleavings across both pools exercised a stale bitmap read and reuse of the same address before a suspended claimant resumed. An independent negative control confirmed that the race detector reported two concurrent writers to one live allocation. Rust distinguishes transfer between threads from shared access through `Send` and `Sync`. The Go allocator addresses release on another worker. It does not grant permission to send or share a source-level borrow. [Rust marker traits](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/core/src/marker.rs)
+In a separate test overlay, 80 forced interleavings across both pools exercised a stale bitmap read and reuse of the same address before a suspended claimant resumed. An independent negative control confirmed that the race detector reported two concurrent writers to one live allocation. A sequentially consistent model with two workers and three slots checked 8,640 states and 24,880 transitions for overlapping ownership and premature release. A second model allowed three workers to hand off owners. It checked 17,456 states and 68,130 transitions with two slots. The models cover the bitmap protocol. The runtime tests also verify that the fixed pool spans are in the detector’s address range. Detecting stale pointers after release remains the checker’s responsibility. Rust distinguishes transfer between threads from shared access through `Send` and `Sync`. The Go allocator addresses release on another worker. It does not grant permission to send or share a source-level borrow. [Rust marker traits](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/core/src/marker.rs)
 
-The table shows whole-process median times for 25 runs per mode on the same Linux/amd64 host. The million-small-allocation benchmark pays for two atomic read-modify-write operations per object. The larger and mixed workloads spend more time clearing memory or mapping pages.
+The table shows whole-process median and p95 times for 25 runs per mode on the same Linux/amd64 host. The million-small-allocation benchmark pays for two atomic read-modify-write operations per object. The larger and mixed workloads spend more time clearing memory or mapping pages.
 
-| Workload | Previous ownership (ms) | Atomic pools (ms) | Ordinary Go (ms) |
+| Workload | Previous ownership median / p95 (ms) | Atomic pools median / p95 (ms) | Ordinary Go median / p95 (ms) |
 | --- | ---: | ---: | ---: |
-| Small | 5.90 | 10.43 | 11.79 |
-| Large | 1.48 | 1.49 | 15.22 |
-| Mixed | 13.49 | 14.68 | 15.41 |
-| Append | 9.37 | 9.47 | 15.48 |
+| Small | 5.90 / 10.89 | 10.64 / 11.76 | 12.27 / 13.59 |
+| Large | 1.48 / 1.57 | 1.51 / 2.63 | 22.41 / 52.33 |
+| Mixed | 13.49 / 15.74 | 14.35 / 19.91 | 13.42 / 38.08 |
+| Append | 9.37 / 10.38 | 9.47 / 10.61 | 16.28 / 25.13 |
 
 ### Remaining runtime work
 

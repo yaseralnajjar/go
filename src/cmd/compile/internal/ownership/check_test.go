@@ -107,7 +107,7 @@ func main() {
 	if accumulate(s) == 8 && accumulate(a[:]) == 8 && early() == 7 && s[2] == 7 && a[1] == 0 && runClosure() == 10 && cmp.Or(s...) == 1 && shadow(4)==1 && shadow(11)==11 { println("pass") }
 }
 `)
-	for _, flag := range []string{"-ownership", "", "-ownership"} { // exercise build cache transitions
+	for buildIndex, flag := range []string{"-ownership", "", "-ownership"} { // exercise build cache transitions
 		var args []string
 		if flag != "" {
 			args = append(args, flag)
@@ -138,6 +138,24 @@ func main() {
 		for _, name := range []string{"runtime.ownershipAlloc", "runtime.ownershipFree", "_rt0_amd64_linux_ownership"} {
 			if names[name] != (flag != "") {
 				t.Fatalf("build %q: unexpected presence of %s: %v", flag, name, names[name])
+			}
+		}
+		if buildIndex == 0 {
+			dump, err := testenv.Command(t, testenv.GoToolPath(t), "tool", "objdump", "-s", "^runtime.ownership(Alloc|Free)$", app).CombinedOutput()
+			if err != nil {
+				t.Fatalf("disassemble allocator: %v\n%s", err, dump)
+			}
+			for _, sym := range []string{"runtime.ownershipAlloc", "runtime.ownershipFree"} {
+				_, body, found := strings.Cut(string(dump), "TEXT "+sym+"(SB)")
+				body, _, _ = strings.Cut(body, "\nTEXT ")
+				if !found || !strings.Contains(body, "LOCK CMPXCHG") {
+					t.Fatalf("missing atomic bitmap update in %s:\n%s", sym, body)
+				}
+			}
+			for sym := range names {
+				if strings.HasPrefix(sym, "runtime.morestack") || sym == "runtime.newobject" || strings.HasPrefix(sym, "runtime.Ownership") {
+					t.Fatalf("unexpected freestanding symbol %s", sym)
+				}
 			}
 		}
 		cmd := testenv.Command(t, app)
