@@ -1,0 +1,112 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"fmt"
+	"internal/testenv"
+	"strings"
+	"testing"
+)
+
+func TestVariadicArguments(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Digits(a int, rest ...int)int {for _,v:=range rest {a=10*a+v};return a}
+func Touch(s ...int) int {n:=0;for i:=range s{s[i]++;n+=s[i]};return n}
+func Nil(s ...bool)bool{return s==nil && len(s)==0 && cap(s)==0}
+`)
+	write(t, dir, "main.go", `package main
+import ("cmp";"example.org/check/leaf")
+type Digit int16
+func step(p *int,n int)int{*p=10 * *p+n; return n}
+func count(s ...bool)int{n:=0;for _,v:=range s{if v{n++}};return n}
+func main(){
+	var state int
+	if leaf.Digits(step(&state,1),step(&state,2),step(&state,3))!=123 || state!=123{return}
+	if leaf.Digits(1,leaf.Digits(0,2),3)!=123{return}
+	if !leaf.Nil() || !leaf.Nil(nil...) || count(true,false,true)!=2{return}
+	var a [1]bool
+	if leaf.Nil(a[:0]...){return}
+	if cmp.Or(0,7)!=7 || cmp.Or[Digit](0,4)!=4 || cmp.Or[int]()!=0{return}
+	local:=7
+	for range 3{if leaf.Touch(local,local)!=16 || local!=7{return}}
+	if func(xs ...int)int{return len(xs)+cap(xs)}(1,2,3)!=6{return}
+	println("pass")
+}
+`)
+	compareOutputs(t, dir, "pass\n")
+}
+
+func TestVariadicPackRejections(t *testing.T) {
+	dir := setup(t)
+	const decls = `package main
+func f(v ...int){}
+func with(p *int, v ...int){}
+func id(p *int)*int{return p}
+func inc(p *int)int{*p++;return *p}
+`
+	for _, tc := range []struct{ name, code, diag string }{
+		{"defer", "func main(){defer f(1,2)}", "immediate call"},
+		{"range_defer", "func main(){for range 2{defer f(1,2)}}", "scalar arguments"},
+		{"explicit_literal", "func main(){f([]int{1,2}...)}", "borrow of live storage"},
+		{"moved", "func main(){p:=new(int);q:=p;f(*p,*q)}", "live owner"},
+		{"nested_write", "func use(a,b *int){f(inc(a),*b)};func main(){var x int;use(&x,&x)}", "overlapping exclusive borrows"},
+		{"relay_sibling", "func main(){var x int;with(id(&x),inc(&x))}", "sibling computation"},
+		{"escaping_element", "func leak(s ...int)*int{return &s[0]};func main(){p:=leak(1);_=*p}", "cannot return"},
+		{"escaping_slice", "func leak(s ...int)[]int{return s};func main(){_=leak(1)}", "cannot return a slice"},
+		{"pointer_elements", "func ptrs(s ...*int){};func main(){var x int;ptrs(&x)}", "unsupported parameter"},
+		{"indirect", "func main(){g:=f;g(2)}", "ownership:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", decls+tc.code)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v\n%s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.diag) {
+				t.Fatalf("want %q: %v\n%s", tc.diag, err, out)
+			}
+		})
+	}
+}
+
+func TestVariadicPackPlacement(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	// An ordinary archive retaining its parameter makes the backend choose
+	// the heap. Verify rejection in the compiler, before the linker's
+	// independent check of import modes.
+	write(t, dir, "leaf.go", "package leaf\nvar saved []int\nfunc Hold(s ...int){saved=s}")
+	write(t, dir, "caller.go", "package caller\nimport \"leaf\"\nfunc Pass(){leaf.Hold(1,2)}")
+	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
+	must(goTool, "tool", "compile", "-complete", "-p", "leaf", "-pack", "-o", "leaf.a", "leaf.go")
+	args := []string{"tool", "compile", "-complete", "-p", "caller", "-importcfg", "cfg", "-o", "caller.a"}
+	must(goTool, append(args, "caller.go")...)
+	if out, err := run(goTool, append(args, "-ownership", "caller.go")...); err == nil || !strings.Contains(out, "backing array requires heap allocation") {
+		t.Fatalf("expected heap placement rejection: %v\n%s", err, out)
+	}
+}
+
+func TestVariadicPackStackBudget(t *testing.T) {
+	dir := setup(t)
+	const decls = `package main
+func touch(s ...int)int{n:=0;for i:=range s{s[i]++;n+=s[i]};return n}
+`
+	args := func(n int) string { return strings.TrimSuffix(strings.Repeat("1,", n), ",") }
+	write(t, dir, "main.go", fmt.Sprintf(decls+`func main(){for range 3 {if touch(%s)!=82{return}};println("pass")}`, args(41)))
+	compareOutputs(t, dir, "pass\n")
+	nested := "func nested(s ...int)int{n:=touch(" + args(60) + ");for _,v:=range s{n+=v};return n}\n"
+	for _, tc := range []struct{ call, diag string }{
+		{"touch(" + args(101) + ")", "pack exceeds the nosplit stack budget"},
+		{"touch(" + args(100) + ")", "nosplit stack over"},
+		{"nested(" + args(60) + ")", "nosplit stack over"},
+	} {
+		write(t, dir, "main.go", decls+nested+"func main(){_="+tc.call+"}")
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.diag) {
+			t.Fatalf("want %q: %v\n%s", tc.diag, err, out)
+		}
+	}
+}

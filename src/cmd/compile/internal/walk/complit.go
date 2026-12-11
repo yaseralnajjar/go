@@ -309,6 +309,9 @@ func slicelit(n *ir.CompLitExpr, var_ ir.Node, init *ir.Nodes) {
 		a = initStackTemp(init, x, vstat)
 	} else if n.Esc() == ir.EscNone {
 		a = initStackTemp(init, typecheck.TempAt(base.Pos, ir.CurFunc, t), vstat)
+	} else if base.Flag.Ownership {
+		base.ErrorfAt(n.Pos(), 0, "ownership: slice literal backing array requires heap allocation")
+		return
 	} else {
 		a = ir.NewUnaryExpr(base.Pos, ir.ONEW, ir.TypeNode(t))
 	}

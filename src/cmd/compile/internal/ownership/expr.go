@@ -177,6 +177,35 @@ func (c *checker) place(v ir.Node) loan {
 	return loan{}
 }
 
+// variadicPack checks the slice that typecheck.MakeDotArgs creates at a
+// call with individual variadic arguments. Its elements are scalar copies,
+// so writes to this fresh backing array cannot modify the caller's values.
+func (c *checker) variadicPack(a ir.Node, deferred bool) bool {
+	if !view(a.Type()) || !scalar(a.Type().Elem()) {
+		return false
+	}
+	if a.Op() == ir.ONIL && len(a.Init()) == 0 {
+		return true // zero arguments and nil... have the same Go semantics
+	}
+	lit, ok := a.(*ir.CompLitExpr)
+	if !ok || lit.Op() != ir.OSLICELIT || !lit.Implicit() {
+		return false
+	}
+	if deferred || len(lit.Init()) != 0 || lit.Len != int64(len(lit.List)) {
+		reject(lit, "variadic argument pack requires an immediate call with positional scalar values")
+		return true
+	}
+	elem := lit.Type().Elem()
+	if lit.Len > int64(objabi.StackNosplit(false))/elem.Size() {
+		reject(lit, "variadic argument pack exceeds the nosplit stack budget")
+		return true
+	}
+	for _, v := range lit.List {
+		c.value(v)
+	}
+	return true
+}
+
 func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 	if n.Op() != ir.OCALLFUNC {
 		reject(n, "calls must target a checked function directly")
@@ -225,6 +254,9 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		}
 		if !a.Type().IsPtr() && !view(a.Type()) {
 			c.value(a)
+			continue
+		}
+		if fn.Type().IsVariadic() && i == fn.Type().NumParams()-1 && c.variadicPack(a, deferred) {
 			continue
 		}
 		l := c.borrow(a)
