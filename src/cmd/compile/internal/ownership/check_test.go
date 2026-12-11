@@ -661,6 +661,47 @@ func TestBorrowSummaryReader(t *testing.T) {
 	}
 }
 
+// A generic body can require a concrete function from another package.
+// Its private extension must survive relocation intact, including when
+// the input and output use different numbers of debug stack frames.
+func TestForwardedBorrowProof(t *testing.T) {
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	run, must := archiveCommands(t, dir)
+	write(t, dir, "cfg", "packagefile leaf=leaf.a\npackagefile mid=mid.a\n")
+	write(t, dir, "leaf.go", "package leaf\nfunc Sum(p,q *int) int {return *p+*q}")
+	write(t, dir, "mid.go", "package mid\nimport \"leaf\"\nfunc Both[T ~int](p,q *int,n T) int {return leaf.Sum(q,p)}")
+	write(t, dir, "caller.go", "package caller\nimport \"mid\"\nimport _ \"leaf\"\nfunc F(p *int) int {return mid.Both(p,p,0)}")
+	args := func(pkg string, frames int) []string {
+		return []string{"tool", "compile", fmt.Sprintf("-d=syncframes=%d", frames), "-ownership", "-complete", "-p", pkg, "-importcfg", "cfg", "-pack", "-o", pkg + ".a", pkg + ".go"}
+	}
+	for _, frames := range []int{-1, 1} {
+		must(goTool, args("leaf", frames)...)
+		other := -1
+		if frames < 0 {
+			other = 0
+		}
+		if out, err := run(goTool, args("mid", other)...); err == nil || !strings.Contains(out, "export debug markers differ") {
+			t.Fatalf("mixed export data formats: %v\n%s", err, out)
+		}
+		outFrames := frames
+		if frames >= 0 {
+			outFrames = 0
+		}
+		must(goTool, args("mid", outFrames)...)
+		mid, err := os.ReadFile(filepath.Join(dir, "mid.a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The intermediate package declares only a generic function.
+		// The only possible concrete two-formal proof is leaf.Sum's.
+		if bytes.Count(mid, []byte("GoOB\x01\x02\x03")) != 1 {
+			t.Fatal("missing forwarded proof for leaf.Sum")
+		}
+		must(goTool, args("caller", frames)...)
+	}
+}
+
 // Compile the importer once. Even when the callee's signature and escape
 // notes stay the same, replacing its read proof must invalidate the link.
 func TestBorrowSummaryArchive(t *testing.T) {
@@ -682,24 +723,23 @@ func TestBorrowSummaryArchive(t *testing.T) {
 	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
 	write(t, dir, "importcfg", cfg+"packagefile demo/leaf=leaf.a\n")
 	write(t, dir, "main.go", "package main\nimport \"demo/leaf\"\nfunc main() { var x int; if leaf.Read(&x,&x)==0 { println(\"pass\") } }")
-	must(goTool, "tool", "compile", "-ownership", "-complete", "-pack", "-p", "main", "-importcfg", "importcfg", "-o", "main.a", "main.go")
+	must(goTool, "tool", "compile", "-d=syncframes=0", "-ownership", "-complete", "-pack", "-p", "main", "-importcfg", "importcfg", "-o", "main.a", "main.go")
 	link := []string{"tool", "link", "-linkmode=internal", "-importcfg", "importcfg", "-o", "app", "main.a"}
 	must(goTool, link...)
 	if out := must(filepath.Join(dir, "app")); out != "pass\n" {
 		t.Fatalf("control: %q", out)
 	}
-	// A second importer can encounter leaf.Read in an intermediate
-	// package's inline body before reading the direct leaf import.
-	write(t, dir, "mid.go", "package mid\nimport \"demo/leaf\"\nfunc Both(p,q *int) int { return leaf.Read(p,q) }")
-	must(goTool, "tool", "compile", "-ownership", "-complete", "-pack", "-p", "demo/mid", "-importcfg", "importcfg", "-o", "mid.a", "mid.go")
+	// Keep the intermediate package fixed while replacing its dependency.
+	write(t, dir, "mid.go", "package mid\nimport \"demo/leaf\"\nfunc Both(p,q *int) int { return leaf.Read(p,q) }\nfunc Through[T ~int](p,q *int, n T) int { return leaf.Read(q,p) }")
+	must(goTool, "tool", "compile", "-d=syncframes=0", "-ownership", "-complete", "-pack", "-p", "demo/mid", "-importcfg", "importcfg", "-o", "mid.a", "mid.go")
 	write(t, dir, "importcfg", cfg+"packagefile demo/leaf=leaf.a\npackagefile demo/mid=mid.a\n")
 	compileLeaf(strings.Replace(leaf, "return *p", "*p += 1; return *p", 1))
 	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "fingerprint mismatch") {
 		t.Fatalf("stale checked caller linked with writable callee: %v\n%s", err, out)
 	}
 	for _, imports := range []string{`"demo/mid"; "demo/leaf"`, `"demo/leaf"; "demo/mid"`} {
-		write(t, dir, "main.go", "package main\nimport ("+imports+")\nfunc main() { var x,y int; _ = mid.Both(&x,&x); _ = leaf.Read(&x,&y) }")
-		out, err := run(goTool, "tool", "compile", "-ownership", "-complete", "-pack", "-p", "main", "-importcfg", "importcfg", "-o", "main.a", "main.go")
+		write(t, dir, "main.go", "package main\nimport ("+imports+")\nfunc main() { var x,y int; _ = mid.Both(&x,&x); _ = mid.Through(&x,&y,0); _ = leaf.Read(&x,&y) }")
+		out, err := run(goTool, "tool", "compile", "-d=syncframes=0", "-ownership", "-complete", "-pack", "-p", "main", "-importcfg", "importcfg", "-o", "main.a", "main.go")
 		if err == nil {
 			out, err = run(goTool, link...)
 		}

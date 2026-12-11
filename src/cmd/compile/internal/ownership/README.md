@@ -62,7 +62,7 @@ A supported `defer` saves its argument values at the point of registration. Each
 
 Borrow checking uses byte ranges relative to each storage root. A slice grants access up to its capacity, including elements beyond its current length. A zero-capacity slice grants no access. Unknown offsets and zero-sized fields are handled conservatively. Writes through parameters propagate back through the direct call graph. Overlapping arguments can share a root when every overlapping access is read-only. A checked package records which formals of each eligible function can only read borrowed storage during the call. An importing compiler uses that information when checking both the call and its own exported functions. Converting between named pointer or slice types with identical elements preserves the borrowed storage range.
 
-The compiler stores the read-only bitmap with the concrete function's private export data. The ordinary Go importer can read the same package. Methods and generic instantiations do not publish this summary. A missing or unknown version grants no shared access. An invalid version-one summary is a compilation error. The usual Go package fingerprint checks also apply to dependencies built separately.
+The compiler stores the read-only bitmap with the concrete function's private export data. The ordinary Go importer can read the same package. Methods and generic instantiations do not publish this summary. A missing or unknown version grants no shared access. An invalid version-one summary is a compilation error. The usual Go package fingerprint checks also apply to dependencies built separately. The low-level compiler debug setting `-d=syncframes` must be consistently enabled or disabled across checked packages because the export linker copies referenced data verbatim. Different frame counts are supported when markers are enabled.
 
 Inlining is disabled in this mode because the inliner can reload the original body from unified IR, before cleanup insertion. Normal escape analysis, SSA optimization, bounds-check elimination, machine code generation and the linker's nosplit stack checks still run. An ownership link starts reachability at a dedicated process entry. It rejects reachable executable code outside checked packages and a small list of runtime functions. This catches hidden allocator and panic calls introduced by lowering. The process uses the Linux initial stack, and the linker bounds each supported call chain. The compiler rejects disabled bounds checks.
 
@@ -205,6 +205,21 @@ A separate checkout of `ea90bf07` bootstrapped from official Go 1.27.5 and passe
 The archive tests change a non-inlinable function from a reader to a writer without changing its signature. Rebuilding the caller rejects overlapping arguments. Relinking an old caller rejects the new package fingerprint. A stale intermediate package also fails with either source import order. An older checked dependency without the trailer grants no shared access. Both `go/importer` and the release's pinned `golang.org/x/tools/go/gcexportdata` read the checked export data.
 
 A generated three-argument aliasing check covered all eight combinations of writable parameters and all five partitions of actual arguments. It tested local calls, direct imports and wrappers that permute parameters. The compiler rejected exactly the 75 predicted conflicts among 120 calls. A 25-second coverage-guided decoder fuzz run completed 341,902 executions. Checked calls cover named pointer and slice types, variadic slice arguments, a blank leading formal, deferred writes, closure writes and fresh owned results.
+
+The full distribution suite on the clean toolchain completed with one failure in `runtime/secret.TestCore`. Its Linux core-dump test requires `/proc/sys/kernel/core_pattern`, which the test host did not expose. The official Go 1.27.5 toolchain failed the same test on the same host.
+
+A separate-compilation benchmark compiled a leaf package with 256 non-inlinable functions, then a dependent package with 256 forwarders. On this linux/amd64 host, 25 interleaved pairs of each configuration produced the medians below. The baseline was `933ce592` and the updated compiler was `ea90bf07`. Each checked two-formal summary added seven bytes to the archives. Build times varied between samples.
+
+| Mode | Previous / updated wall time (ms) | Previous / updated CPU time (ms) | Previous / updated peak RSS (KiB) | Combined archive size change |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary | 134.2 / 138.0 | 119.0 / 123.3 | 29,860 / 29,608 | 0 bytes |
+| Ownership | 131.8 / 143.1 | 117.7 / 127.2 | 29,896 / 29,800 | +3,584 bytes |
+
+Reproduce the workload with two compiler executables. The script warms each configuration, randomizes execution order and reports the individual measurements.
+
+```sh
+python3 testdata/bench/measure_exports.py /path/to/previous/compile /path/to/updated/compile --samples 25
+```
 
 Rust stores compiler facts against a definition identity when exporting crate metadata. Here a checked function owns its borrow summary, including when another function has the same signature. The summary records access through each formal of one concrete callee. [Rust compiler metadata encoder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_metadata/src/rmeta/encoder.rs)
 

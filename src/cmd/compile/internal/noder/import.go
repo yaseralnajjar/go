@@ -220,6 +220,13 @@ func readImportFile(path string, target *ir.Package, env *types2.Context, packag
 	}
 
 	pr := pkgbits.NewPkgDecoder(pkg1.Path, data)
+	// The export linker copies referenced elements verbatim. The package
+	// header selects one sync-marker format for every element, including
+	// function extensions reached through an imported generic body.
+	if base.Flag.Ownership && pr.SyncMarkers() != (base.Debug.SyncFrames >= 0) {
+		base.Errorf("ownership: export debug markers differ for package %q; enable or disable -d=syncframes consistently", path)
+		base.ErrorExit()
+	}
 
 	// Read package descriptors for both types2 and compiler backend.
 	readPackage(newPkgReader(pr), pkg1, false)
