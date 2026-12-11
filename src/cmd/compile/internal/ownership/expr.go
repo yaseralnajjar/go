@@ -79,8 +79,9 @@ func (c *checker) owner(v ir.Node) loan {
 // A loan covers [lo, hi) bytes of one root. When a projection cannot be
 // resolved statically, hi is negative and the loan covers the entire root.
 type loan struct {
-	root   *ir.Name
-	lo, hi int64
+	root     *ir.Name
+	lo, hi   int64
+	viaRelay bool // the pointer supplying this range was returned by a call
 }
 
 func whole(p *ir.Name) loan {
@@ -102,7 +103,10 @@ func whole(p *ir.Name) loan {
 	return l
 }
 
-func (l loan) unknown() loan { return loan{root: l.root, hi: -1} }
+func (l loan) unknown() loan {
+	l.lo, l.hi = 0, -1
+	return l
+}
 
 func (l loan) overlaps(r loan) bool {
 	if l.lo == l.hi || r.lo == r.hi {
@@ -117,7 +121,8 @@ func (l loan) elements(first, limit, width int64) loan {
 	if l.hi < 0 || width <= 0 || first < 0 || first > limit || limit > (l.hi-l.lo)/width {
 		return l.unknown()
 	}
-	return loan{l.root, l.lo + first*width, l.lo + limit*width}
+	l.lo, l.hi = l.lo+first*width, l.lo+limit*width
+	return l
 }
 
 func (l loan) field(n *ir.SelectorExpr) loan {
@@ -126,7 +131,8 @@ func (l loan) field(n *ir.SelectorExpr) loan {
 		return l.unknown()
 	}
 	start := l.lo + n.Offset()
-	return loan{l.root, start, start + size}
+	l.lo, l.hi = start, start+size
+	return l
 }
 
 // place checks an addressable expression. The linker rejects any remaining
@@ -228,13 +234,12 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		if deferred {
 			c.pinDeferred(a, l)
 		}
-		isCarrier := relay && i == carrier
-		if len(n.Args) > 1 && len(typecheck.Target.OwnershipResultParam) != 0 &&
-			(isCarrier || ir.Any(a, func(n ir.Node) bool { return relaySource(n) != nil })) {
+		if len(n.Args) > 1 && l.viaRelay {
 			relays.add(l.root, i)
 		}
-		if isCarrier {
+		if relay && i == carrier {
 			result = l
+			result.viaRelay = true
 			c.effects.pass(l.root, nil)
 			seen[l.root] = append(seen[l.root], argument{loan: l, at: a})
 			continue
@@ -253,6 +258,9 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		}
 		c.effects.pass(l.root, param)
 		seen[l.root] = append(seen[l.root], argument{loan: l, param: param, at: a})
+	}
+	if relay && result.root == nil {
+		reject(n, "pointer relay requires an argument with live storage")
 	}
 	relays.check(n)
 	for _, group := range seen {

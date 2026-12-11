@@ -71,16 +71,20 @@ func relaySource(n ir.Node) ir.Node {
 	return nil
 }
 
-// relayRoots records which argument of one call uses an alias result or
-// supplies the pointer that will be returned. A negative index means that
-// more than one argument uses that root.
+// relayRoots records which argument keeps a returned pointer live across
+// sibling evaluations. A negative index means several arguments use the
+// same root. A scalar copied from a returned pointer carries no loan.
 type relayRoots struct {
 	index map[*ir.Name]int
+	only  int // sole argument carrying a returned loan, or -1 if several do
 }
 
 func (roots *relayRoots) add(root *ir.Name, i int) {
 	if roots.index == nil {
 		roots.index = make(map[*ir.Name]int)
+		roots.only = i
+	} else if roots.only != i {
+		roots.only = -1
 	}
 	if prev, found := roots.index[root]; found && prev != i {
 		i = -1
@@ -97,6 +101,9 @@ func (roots *relayRoots) check(call *ir.CallExpr) {
 		return
 	}
 	for i, a := range call.Args {
+		if i == roots.only {
+			continue
+		}
 		if (a.Type().IsPtr() || view(a.Type())) && !ir.Any(a, func(n ir.Node) bool {
 			_, ok := n.(*ir.CallExpr)
 			return ok

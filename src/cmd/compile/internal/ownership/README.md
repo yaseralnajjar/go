@@ -64,7 +64,7 @@ Borrow checking uses byte ranges relative to each storage root. A slice grants a
 
 A private concrete function can return a borrowed pointer when every return names the same parameter and the single result is unnamed and has exactly that parameter's type. The caller preserves the identity of the original storage. For a live owner `p`, `q := identity(p)` moves the existing cleanup obligation to `q`. A call used as a temporary borrow, such as `use(identity(&cell.field))`, retains the original field range. Discarding the result or assigning it back to the same live owner preserves the owner and still executes the call. A returned local `new` is placed on the heap when its path to the result passes through one of these functions.
 
-The checker rejects storing the returned address of a borrowed stack slot in an owner, moving a pinned owner, borrowing a temporary allocation this way, and sibling computations that reuse the same root during argument evaluation. The export linker rejects a private function with this return contract if another package could see it through exported generic code. Direct calls inside a compiled package can use the contract without changing the calling convention used by existing importers.
+The checker rejects storing the returned address of a borrowed stack slot in an owner, moving a pinned owner, borrowing a temporary allocation this way, and sibling computations that reuse the root of a returned pointer while another argument still borrows it. A scalar copied from that pointer carries no borrow into the outer call. The export linker rejects a private function with this return contract if another package could see it through exported generic code. Direct calls inside a compiled package can use the contract without changing the calling convention used by existing importers.
 
 The compiler stores the read-only bitmap with the concrete function's private export data. The ordinary Go importer can read the same package. Methods and generic instantiations do not publish this summary. A missing or unknown version grants no shared access. An invalid version-one summary is a compilation error. The usual Go package fingerprint checks also apply to dependencies built separately. The low-level compiler debug setting `-d=syncframes` must be consistently enabled or disabled across checked packages because the export linker copies referenced data verbatim. Different frame counts are supported when markers are enabled.
 
@@ -226,6 +226,20 @@ python3 testdata/bench/measure_exports.py /path/to/previous/compile /path/to/upd
 ```
 
 Rust stores compiler facts against a definition identity when exporting crate metadata. Here a checked function owns its borrow summary, including when another function has the same signature. The summary records access through each formal of one concrete callee. [Rust compiler metadata encoder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_metadata/src/rmeta/encoder.rs)
+
+### Private pointer-return validation
+
+The native tests trace 128 mappings of 8 KiB and require each address to be released once before it is reused. The calls cover direct returns, moves through a local, nested conditional cleanup, and defers. A separately compiled caller and linker from `ca8e87c1` successfully consumed a new public factory that uses a private pointer-returning helper. Its 256 allocations had 256 matching releases.
+
+The same 135 control-flow joins are checked for a direct move and a move through a private helper. A second test checks 216 pairs of projected field arguments against an independent overlap predicate. The compiler rejects exposing the private return contract through an exported generic function, including when a private generic helper sits between them. Ordinary Linux/arm64 and Windows/amd64 controls cross-link, and checked builds diagnose the unsupported targets.
+
+Borrowed storage retains its root and byte range through an immediate call result. Reading a scalar from the pointer ends that temporary borrow. Rust's borrow checker similarly records the place that a borrow refers to and tracks where a loan goes out of scope. The Go implementation handles a smaller set of lifetimes, using the checked call and the owner's existing drop location. [Rust borrow sets](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/borrow_set.rs) · [Rust borrow dataflow](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/dataflow.rs)
+
+The argument checker records which storage roots an enclosing call borrows through returned pointers. This avoids repeatedly searching each sibling for each pointer. With 1,024 independent pointer arguments, median compiler wall time on this host changed from 274.4 ms to 126.0 ms across 15 interleaved samples per compiler. At 32 arguments, the medians were 8.2 ms and 8.0 ms. The measurements used direct single-worker compiler invocations on one CPU. The in-tree benchmark exercises the same generated program for four argument counts.
+
+```sh
+go test -run '^$' -bench BenchmarkPointerRelayChecking -count=15 cmd/compile/internal/ownership
+```
 
 ### Remaining runtime work
 

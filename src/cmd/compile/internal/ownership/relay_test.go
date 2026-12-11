@@ -149,6 +149,17 @@ func fresh()*int{return new(int)}
 		{"arg_timing", "func main(){var x int;_=inspect(id(&x),inc(&x))}", "sibling computation"},
 		{"capture_timing", "func main(){var x int;_=inspect(id(&x),func()int{x++;return x}())}", "sibling computation"},
 		{"loop_backedge", "func main(){p:=fresh();for range 2 {q:=id(p);use(q)}}", "loop backedge"},
+		{"deferred_fresh", "func main(){defer id(fresh())}", "borrow"},
+		{"ordinary_fresh_borrow", "func main(){use(fresh())}", "borrow"},
+		{"nil_actual", "func main(){q:=id(nil);use(q)}", "borrow"},
+		{"tuple_argument", "func pair()(*int,int){return new(int),0};func ix(p *int,n int)*int{return p};func main(){q:=ix(pair());use(q)}", "ownership:"},
+		{"multi_assign", "func main(){p:=fresh();q,n:=id(p),1;use(q);_=n}", "unsupported statement"},
+		{"rebind_formal", "func r(p,q *int)*int{p,_=q,0;return p};func main(){}", "unsupported statement"},
+		{"named_pointer", "type P *int;func main(){var p P=new(int);q:=id(p);use(q)}", "ownership:"},
+		{"carrier_second", "func second(p,q *int)*int{return q};func main(){p:=fresh();second(p,p)}", "overlapping exclusive"},
+		{"two_results", "func two(p *int)(*int,*int){return id(p),id(p)};func main(){}", "unsupported function"},
+		{"moved_selector", "type T struct{n int};func main(){p:=new(T);q:=p;q.n=2;p.n=1}", "live owner"},
+		{"moved_self", "func main(){p:=fresh();q:=p;p=id(p);use(q)}", "live owner"},
 		{"indirect", "func main(){f:=id;var x int;use(f(&x))}", "ownership:"},
 		{"exported_generic", "func private[T ~int](p *int,t T)*int{return id(p)};func Leaks[T ~int](p *int,t T)*int{return private(p,t)};func main(){}", "cannot appear in package export data"},
 	} {
@@ -161,6 +172,40 @@ func fresh()*int{return new(int)}
 				t.Fatalf("want %q: %v\n%s", tc.diag, err, out)
 			}
 		})
+	}
+}
+
+// Scalar argument evaluation can read a parameter before entering a relay,
+// or finish reading through a returned pointer before calling another
+// function. Neither scalar carries a pointer into the surrounding call.
+func TestPointerRelayCallArguments(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type Cell struct{ N int }
+func id(p *Cell) *Cell {return p}
+func before(p *Cell,n int) *Cell {p.N+=n;return p}
+func bump(p *Cell) *Cell {p.N++;return p}
+func add(a,b int)int{return a+b}
+func Bump(p *Cell){id(p).N++}
+func Touch(p,q *Cell)int{bump(p);return q.N}
+func Run(p,q *Cell)int {
+	before(p,p.N)
+	return add(bump(p).N+bump(q).N,q.N)
+}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){var p,q leaf.Cell;p.N=2;q.N=3;leaf.Bump(&p)
+	if leaf.Run(&p,&q)==15 && p.N==7 && q.N==4 {println("pass")}
+}
+`)
+	compareOutputs(t, dir, "pass\n")
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){var v leaf.Cell; _=leaf.Touch(&v,&v)}
+`)
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "overlapping exclusive borrows") {
+		t.Fatalf("hidden write in public function: %v\n%s", err, out)
 	}
 }
 
