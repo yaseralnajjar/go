@@ -38,9 +38,13 @@ func Check(pkg *ir.Package) {
 	}
 	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 != 1 ||
 		!base.Flag.Complete ||
-		len(pkg.CgoPragmas) != 0 || len(pkg.Embeds) != 0 || base.Flag.Cfg.Instrumenting ||
+		len(pkg.Embeds) != 0 || base.Flag.Cfg.Instrumenting ||
 		base.Flag.Cfg.CoverageInfo != nil {
 		base.Errorf("ownership: requires linux/amd64 (v1), complete Go sources, and no instrumentation")
+		return
+	}
+	if len(pkg.CgoPragmas) != 0 {
+		base.Errorf("ownership: cgo directives are unsupported")
 		return
 	}
 	for _, dep := range pkg.Imports {

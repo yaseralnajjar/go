@@ -81,10 +81,16 @@ func (ctxt *Link) checkOwnershipText() {
 
 func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	ldr := ctxt.loader
-	if lib := ctxt.LibraryByPkg[ldr.SymPkg(s)]; lib != nil && lib.Ownership {
-		return !ldr.IsExternal(s) && !ldr.IsFromAssembly(s)
+	// Linker updates can materialize object symbols in external payloads.
+	// SymUnit follows their original object, irrespective of representation.
+	unit := ldr.SymUnit(s)
+	if unit == nil {
+		return false
 	}
-	if ldr.SymPkg(s) != "runtime" {
+	if unit.Lib.Ownership {
+		return !ldr.IsFromAssembly(s)
+	}
+	if unit.Lib.Pkg != "runtime" {
 		return false
 	}
 	switch ldr.SymName(s) {

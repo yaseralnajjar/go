@@ -14,9 +14,43 @@ import (
 
 	"cmd/internal/bio"
 	"cmd/internal/objabi"
+	"cmd/internal/sys"
 	"cmd/link/internal/loader"
 	"cmd/link/internal/sym"
+	"internal/buildcfg"
 )
+
+// A linker edit can materialize checked text in an external payload. Its
+// compilation unit still identifies the compiler object that supplied it.
+func TestOwnershipTextAfterLinkerEdit(t *testing.T) {
+	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 != 1 {
+		t.Skip("ownership requires linux/amd64 v1")
+	}
+	testenv.MustHaveGoBuild(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "fixture.go")
+	if err := os.WriteFile(file, []byte("package fixture\nfunc Value() int {return 1}\n"), 0666); err != nil {
+		t.Fatal(err)
+	}
+	lib := &sym.Library{Pkg: "fixture", File: filepath.Join(dir, "fixture.a")}
+	cmd := testenv.Command(t, testenv.GoToolPath(t), "tool", "compile", "-p", lib.Pkg, "-pack", "-complete", "-ownership", "-o", lib.File, file)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("compile: %v\n%s", err, out)
+	}
+	ctxt := linknew(sys.ArchAMD64)
+	ctxt.loader = loader.NewLoader(0, &ctxt.ErrorReporter.ErrorReporter)
+	ctxt.LibraryByPkg[lib.Pkg] = lib
+	loadobjfile(ctxt, lib)
+	ctxt.loader.LoadSyms(ctxt.Arch)
+	value := ctxt.loader.Lookup("fixture.Value", abiInternalVer)
+	if value == 0 || !ctxt.ownershipTextOK(value) {
+		t.Fatal("checked function has no recognized origin")
+	}
+	ctxt.loader.MakeSymbolUpdater(value)
+	if !ctxt.loader.IsExternal(value) || !ctxt.ownershipTextOK(value) {
+		t.Fatal("linker edit lost the checked function's origin")
+	}
+}
 
 func TestDedupLibraries(t *testing.T) {
 	ctxt := &Link{}

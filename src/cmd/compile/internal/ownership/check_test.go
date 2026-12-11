@@ -418,6 +418,17 @@ func TestRuntimeSelection(t *testing.T) {
 	}
 }
 
+func TestDynamicImportRejected(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", "package main\n//go:cgo_import_dynamic _ _ \"libc.so.6\"\nfunc main(){}\n")
+	if out, err := build(t, dir); err != nil {
+		t.Fatalf("ordinary control: %v\n%s", err, out)
+	}
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership: cgo directives") {
+		t.Fatalf("dynamic import: %v\n%s", err, out)
+	}
+}
+
 func TestAssemblyRejected(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", "package main\nfunc main(){}")
@@ -458,10 +469,21 @@ func TestOwnershipArchiveMembers(t *testing.T) {
 		t.Fatalf("checked control: %q", out)
 	}
 
+	// Go assembly has a Go object header but no ownership-check flag.
+	// Even an unreferenced no-op from a separate object must be rejected.
+	write(t, dir, "nop.s", "#include \"textflag.h\"\nTEXT ·nop(SB),NOSPLIT,$0-0\n\tRET\n")
+	must(goTool, "tool", "asm", "-I", filepath.Join(testenv.GOROOT(t), "pkg", "include"), "-p", "main", "-o", "nop.o", "nop.s")
+	must(goTool, "tool", "pack", "r", "main.a", "nop.o")
+	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "mixed ownership modes") {
+		t.Fatalf("mixed Go assembly archive: %v\n%s", err, out)
+	}
+
 	// Use a data-only member. Its presence is sufficient for rejection.
 	testenv.MustHaveExecPath(t, "cc")
 	write(t, dir, "data.c", "const unsigned char fixture = 1;\n")
 	must("cc", "-c", "data.c", "-o", "data.o")
+	// Restore the clean archive so the two checks are independent.
+	must(goTool, "tool", "compile", "-complete", "-p", "main", "-ownership", "-pack", "-o", "main.a", "main.go")
 	must(goTool, "tool", "pack", "r", "main.a", "data.o")
 	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "ownership: native object") || !strings.Contains(out, "data.o") {
 		t.Fatalf("mixed archive: %v\n%s", err, out)
