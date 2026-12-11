@@ -38,6 +38,9 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 	for i, n := range list {
 		list[i] = c.stmt(n, true)
 	}
+	if c.depth == 1 && !c.dead {
+		list = append(list, c.deferredCalls()...)
+	}
 	if len(c.heap) > start {
 		list = append(list, c.cleanup(list[len(list)-1].Pos(), start, nil)...)
 		c.heap = c.heap[:start]
@@ -90,6 +93,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		n.Init()[i] = c.stmt(init, false)
 	}
 	switch n := n.(type) {
+	case *ir.GoDeferStmt:
+		if n.Op() == ir.ODEFER {
+			return c.deferCall(n)
+		}
+		reject(n, "goroutines are unsupported")
 	case *ir.Decl:
 		if !plain(n.X.Type()) && !pointer(n.X.Type()) && !view(n.X.Type()) {
 			reject(n, "unsupported local type")
@@ -182,7 +190,12 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			} else {
 				c.value(v)
 			}
-			if len(c.heap) != 0 {
+			if len(c.defers) != 0 {
+				// A deferred call may observe or modify a named result.
+				result := c.fn.Type().Result(i).Nname.(*ir.Name)
+				prefix = append(prefix, typecheck.Stmt(ir.NewAssignStmt(v.Pos(), result, v)))
+				n.Results[i] = result
+			} else if len(c.heap) != 0 {
 				tmp := typecheck.TempAt(v.Pos(), c.fn, v.Type())
 				prefix = append(prefix, typecheck.Stmt(ir.NewAssignStmt(v.Pos(), tmp, v)))
 				n.Results[i] = tmp
@@ -191,6 +204,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if len(n.Results) == 0 && c.fn.Type().NumResults() != 0 {
 			reject(n, "a result must be returned explicitly")
 		}
+		prefix = append(prefix, c.deferredCalls()...)
 		prefix = append(prefix, c.cleanup(n.Pos(), 0, moved)...)
 		if len(prefix) != 0 {
 			prefix = append(prefix, n)
@@ -210,7 +224,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			write.(ir.InitNode).SetInit(ir.TakeInit(n))
 			return write
 		}
-		c.call(n)
+		c.call(n, false)
 		if n.Type() != nil && n.Type().IsPtr() {
 			reject(n, "discarded owner")
 		}

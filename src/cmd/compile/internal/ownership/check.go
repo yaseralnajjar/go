@@ -97,7 +97,10 @@ func Check(pkg *ir.Package) {
 				reject(captured, "unsupported closure capture")
 			}
 		}
-		ir.WithFunc(fn, func() { fn.Body = c.block(fn.Body) })
+		ir.WithFunc(fn, func() {
+			fn.Body = c.block(fn.Body)
+			fn.Body = append(c.deferInit, fn.Body...)
+		})
 		fn.Pragma |= ir.Nosplit
 	}
 	effects.check()
@@ -105,6 +108,9 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
+	defers    []deferredCall
+	deferInit ir.Nodes          // initialize registration flags before any branches
+	pinned    map[*ir.Name]bool // owners needed by a pending call
 	effects   *effects
 	fn        *ir.Func
 	functions map[*ir.Func]bool
@@ -168,6 +174,10 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		return n
 	}
 	if prev, ok := n.Y.(*ir.Name); ok {
+		if c.pinned[prev] {
+			reject(n, "cannot move an owner borrowed by defer")
+			return n
+		}
 		depth := c.live[prev]
 		if depth <= 0 {
 			reject(n, "cannot move a borrow or a moved owner")
@@ -231,7 +241,7 @@ func (c *checker) acquire(v ir.Node, returning bool) bool {
 		}
 		return true
 	case ir.OCALLFUNC:
-		c.call(v.(*ir.CallExpr))
+		c.call(v.(*ir.CallExpr), false)
 		return true
 	}
 	return false

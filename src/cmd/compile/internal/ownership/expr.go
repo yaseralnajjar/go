@@ -31,7 +31,7 @@ func (c *checker) value(v ir.Node) {
 	case ir.ONAME, ir.ODEREF, ir.ODOT, ir.ODOTPTR, ir.OINDEX:
 		c.place(v)
 	case ir.OCALLFUNC:
-		c.call(v.(*ir.CallExpr))
+		c.call(v.(*ir.CallExpr), false)
 	case ir.OLEN, ir.OCAP:
 		x := v.(*ir.UnaryExpr).X
 		if view(x.Type()) {
@@ -160,7 +160,7 @@ func (c *checker) place(v ir.Node) loan {
 	return loan{}
 }
 
-func (c *checker) call(n *ir.CallExpr) {
+func (c *checker) call(n *ir.CallExpr, deferred bool) {
 	if n.Op() != ir.OCALLFUNC {
 		reject(n, "calls must target a checked function directly")
 		return
@@ -211,6 +211,9 @@ func (c *checker) call(n *ir.CallExpr) {
 		l := c.borrow(a)
 		if l.root == nil {
 			continue
+		}
+		if deferred {
+			c.pinDeferred(a, l)
 		}
 		// Only locally checked parameter bodies can establish a shared
 		// borrow. A missing summary requires exclusive access.

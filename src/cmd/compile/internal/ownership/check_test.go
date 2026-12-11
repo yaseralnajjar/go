@@ -202,7 +202,11 @@ func TestRejections(t *testing.T) {
 		{"interface", "func f(x any){}; func main(){f(1)}", "ownership:"},
 		{"closure", "func main(){x:=1; f:=func(){x++}; f()}", "ownership:"},
 		{"panic", "func main(){panic(1)}", "ownership:"},
-		{"defer", "func f(){}; func main(){defer f()}", "ownership:"},
+		{"loop_defer", "func f(){}; func main(){for i:=0;i<2;i++ {defer f()}}", "outside a loop"},
+		{"deferred_move", "func use(p *int){*p=1};func main(){p:=new(int);defer use(p);q:=p;*q=2}", "borrowed by defer"},
+		{"deferred_inner_owner", "func cell()*int{return new(int)};func use(p *int){*p=1};func main(){if true {p:=cell();defer use(p)}}", "outlive"},
+		{"deferred_result", "func cell()*int{return new(int)};func main(){defer cell()}", "discarded owner"},
+		{"deferred_closure", "func main(){x:=1;defer func(){println(\"closure\");x++}()}", "named function"},
 		{"unsafe", "import \"unsafe\"; func main(){_=unsafe.Sizeof(1)}", "unsupported"},
 		{"runtime", "import \"runtime\"; func main(){runtime.GC()}", "unsupported"},
 		{"recursion", "func f(x int)int{if x==0{return 0};return x+f(x-1)};func main(){_=f(3)}", "nosplit stack"},
@@ -674,5 +678,49 @@ func main() {
 	cmd := testenv.Command(t, "sh", "-c", `ulimit -v 32768 && exec "$1"`, "sh", filepath.Join(dir, "app"))
 	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "pass\n" {
 		t.Fatalf("%v %q", err, out)
+	}
+}
+
+func TestDeferredCalls(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func trace(p *int, n int) { *p = *p*10+n }
+func inc(p *int) int { *p++; return *p }
+func cell()*int{return new(int)}
+func owner()*int { p:=cell(); defer trace(p,4); *p=3; return p }
+func named()(r int) { defer trace(&r,7); return 6 }
+func saved(p *int) int { defer trace(p,8); return *p }
+func work(p *int,b bool,n int) {
+	if n<0 {return}
+	defer trace(p,1)
+	if b {
+		defer trace(p,2)
+		if n==0 {return}
+	} else {defer trace(p,3)}
+	defer trace(p,4)
+}
+func main(){
+	var v int
+	work(&v,true,0)
+	if v!=21{return}
+	v=0
+	work(&v,false,1)
+	if v!=431{return}
+	work(&v,true,-1)
+	if v!=431{return}
+	p:=owner()
+	if *p!=34 || named()!=67 || saved(p)!=34 || *p!=348{return}
+	x:=0
+	defer println("last")
+	defer trace(&x,inc(&x))
+	if x==1 {println("pass")}
+}`)
+	for _, args := range [][]string{nil, {"-ownership"}} {
+		if out, err := build(t, dir, args...); err != nil {
+			t.Fatalf("build %v: %v\n%s", args, err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\nlast\n" {
+			t.Fatalf("run %v: %v %q", args, err, out)
+		}
 	}
 }

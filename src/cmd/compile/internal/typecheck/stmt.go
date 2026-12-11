@@ -197,6 +197,11 @@ func tcFor(n *ir.ForStmt) ir.Node {
 
 // tcGoDefer typechecks (normalizes) an OGO/ODEFER statement.
 func tcGoDefer(n *ir.GoDeferStmt) {
+	if base.Flag.Ownership && n.Op() == ir.ODEFER {
+		// The ownership pass checks the original arguments and spills them
+		// directly into locals. It does not need a runtime closure.
+		return
+	}
 	call := normalizeGoDeferCall(n.Pos(), n.Op(), n.Call, n.PtrInit())
 	call.GoDefer = true
 	n.Call = call
