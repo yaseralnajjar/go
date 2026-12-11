@@ -427,6 +427,47 @@ func TestAssemblyRejected(t *testing.T) {
 	}
 }
 
+// Direct linker clients can supply their own archives. Exercise that
+// boundary independently of the build driver's pure-Go source check.
+func TestOwnershipArchiveMembers(t *testing.T) {
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	run := func(exe string, args ...string) (string, error) {
+		t.Helper()
+		cmd := testenv.Command(t, exe, args...)
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(), "GOAMD64=v1", "GOFLAGS=", "CGO_ENABLED=0", "GOWORK=off")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	must := func(exe string, args ...string) string {
+		t.Helper()
+		out, err := run(exe, args...)
+		if err != nil {
+			t.Fatalf("%s %v: %v\n%s", exe, args, err, out)
+		}
+		return out
+	}
+	write(t, dir, "main.go", "package main\nfunc main(){println(\"pass\")}\n")
+	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	write(t, dir, "importcfg", cfg)
+	must(goTool, "tool", "compile", "-complete", "-p", "main", "-ownership", "-pack", "-o", "main.a", "main.go")
+	link := []string{"tool", "link", "-linkmode=internal", "-importcfg", "importcfg", "-o", "app", "main.a"}
+	must(goTool, link...)
+	if out := must(filepath.Join(dir, "app")); out != "pass\n" {
+		t.Fatalf("checked control: %q", out)
+	}
+
+	// Use a data-only member. Its presence is sufficient for rejection.
+	testenv.MustHaveExecPath(t, "cc")
+	write(t, dir, "data.c", "const unsigned char fixture = 1;\n")
+	must("cc", "-c", "data.c", "-o", "data.o")
+	must(goTool, "tool", "pack", "r", "main.a", "data.o")
+	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "ownership: native object") || !strings.Contains(out, "data.o") {
+		t.Fatalf("mixed archive: %v\n%s", err, out)
+	}
+}
+
 // Keep more small allocations live than fit in the pool. Each value must
 // retain its contents independently and be zero on the next acquisition.
 func TestPoolOverflow(t *testing.T) {

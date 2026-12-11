@@ -82,7 +82,7 @@ func (ctxt *Link) checkOwnershipText() {
 func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	ldr := ctxt.loader
 	if lib := ctxt.LibraryByPkg[ldr.SymPkg(s)]; lib != nil && lib.Ownership {
-		return true
+		return !ldr.IsExternal(s) && !ldr.IsFromAssembly(s)
 	}
 	if ldr.SymPkg(s) != "runtime" {
 		return false

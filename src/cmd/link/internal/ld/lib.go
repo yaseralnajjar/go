@@ -584,6 +584,13 @@ func (ctxt *Link) loadlib() {
 	ctxt.canUsePlugins = ctxt.LibraryByPkg["plugin"] != nil && iscgo &&
 		platform.BuildModeSupported("gc", "plugin", buildcfg.GOOS, buildcfg.GOARCH)
 
+	// Native archive members bypass the Go object reader and carry no
+	// ownership metadata. Reject them before choosing a linker or loading
+	// their sections, even if they only contain data or are unreachable.
+	if main := ctxt.LibraryByPkg["main"]; main != nil && main.Ownership && len(hostobj) != 0 {
+		Exitf("ownership: native object %s is unsupported", hostobj[0].pn)
+	}
+
 	// We now have enough information to determine the link mode.
 	determineLinkMode(ctxt)
 
