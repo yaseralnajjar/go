@@ -71,6 +71,24 @@ func relaySource(n ir.Node) ir.Node {
 	return nil
 }
 
+// identityArgument recognizes a private function whose entire body returns
+// its sole argument unchanged. Evaluating this call only evaluates the
+// argument. Other pointer-returning helpers can read or mutate its storage.
+func identityArgument(call *ir.CallExpr) ir.Node {
+	if len(call.Args) != 1 || len(call.Init()) != 0 || relaySource(call) == nil {
+		return nil
+	}
+	fn := call.Fun.(*ir.Name).Func
+	if len(fn.Body) != 1 {
+		return nil
+	}
+	ret, ok := fn.Body[0].(*ir.ReturnStmt)
+	if !ok || len(ret.Init()) != 0 || len(ret.Results) != 1 || !returnsFormal(fn, ret.Results[0]) {
+		return nil
+	}
+	return call.Args[0]
+}
+
 // relayRoots records which argument keeps a returned pointer live across
 // sibling evaluations. A negative index means several arguments use the
 // same root. A scalar copied from a returned pointer carries no loan.
@@ -138,6 +156,12 @@ func siblingUses(a ir.Node, usesRoot func(ir.Node) bool) bool {
 		switch n := a.(type) {
 		case *ir.Name:
 			return false
+		case *ir.CallExpr:
+			arg := identityArgument(n)
+			if arg == nil {
+				return ir.Any(n, usesRoot)
+			}
+			a = arg
 		case *ir.AddrExpr:
 			a = n.X
 		case *ir.StarExpr:

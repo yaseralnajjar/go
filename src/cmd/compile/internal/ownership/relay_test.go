@@ -42,6 +42,13 @@ func sum(p,q *int) int {return *p+*q}
 func id(p *int) *int { *p+=1; return p }
 func readonly(p *int) *int { return p }
 func add(p *int) { *p+=1 }
+func copyInt(to,from *int) { *to=*from }
+func projected() bool {
+	var a [2]struct{x,y int}
+	a[1].y=7
+	copyInt(readonly(&a[0].x),readonly(&a[1].y))
+	return a[0].x==7
+}
 func count(p *int) int {
 	defer add(readonly(p))
 	return *p
@@ -65,7 +72,7 @@ func main(){
 		p:=leaf.Make()
 		total+=int(p[0])+leaf.Flip(i%2==0)
 	}
-	if total==1376 && stack() {println("pass")}
+	if total==1376 && stack() && projected() {println("pass")}
 }
 `)
 	for _, flags := range [][]string{nil, {"-ownership"}} {
@@ -135,6 +142,8 @@ func fresh()*int{return new(int)}
 	for _, tc := range []struct{ name, code, diag string }{
 		{"immediate_closure", "func main(){p:=fresh();q:=func(x *int)*int{return x}(p);*q=1}", "cannot return"},
 		{"closure_result_escape", "func leak(p *int)*int{return func(x *int)*int{return x}(p)};func Leak(p *int)*int{return leak(p)};func main(){}", "cannot return"},
+		{"mutating_sibling", "func bump(p *int)*int{*p++;return p};func main(){var a [2]int;set(id(&a[0]),bump(&a[0]))}", "sibling computation"},
+		{"identity_index_evaluation", "func main(){var a [4]int;set(id(&a[0]),id(&a[a[0]&3]))}", "sibling computation"},
 		{"index_evaluation", "func main(){p:=fresh();var a [4]int;set(id(p),&a[*p&3])}", "sibling computation"},
 		{"slice_low_evaluation", "func f(p *int,s []int){};func main(){p:=fresh();var a [4]int;f(id(p),a[*p&3:])}", "sibling computation"},
 		{"slice_high_evaluation", "func f(s []int,p *int){};func main(){p:=fresh();var a [4]int;f(a[:*p&3],id(p))}", "sibling computation"},
@@ -239,14 +248,16 @@ func TestPointerRelayProjections(t *testing.T) {
 	for _, left := range places {
 		for _, right := range places {
 			for _, form := range []string{"id(%s)", "id(id(%s))", "&*id(%s)"} {
-				for _, swap := range []bool{false, true} {
-					p, q := fmt.Sprintf(form, left), right
-					if swap {
-						p, q = q, p
+				for _, other := range []string{right, fmt.Sprintf("id(%s)", right)} {
+					for _, swap := range []bool{false, true} {
+						p, q := fmt.Sprintf(form, left), other
+						if swap {
+							p, q = q, p
+						}
+						line := 6 + len(want)
+						fmt.Fprintf(&source, "func f%d(){var a [3]Pair; set(%s,%s)}\n", line, p, q)
+						want[fmt.Sprintf("places.go:%d", line)] = left == right
 					}
-					line := 6 + len(want)
-					fmt.Fprintf(&source, "func f%d(){var a [3]Pair; set(%s,%s)}\n", line, p, q)
-					want[fmt.Sprintf("places.go:%d", line)] = left == right
 				}
 			}
 		}
