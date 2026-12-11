@@ -86,6 +86,8 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"capture", "var s []int; func(){ s=append(s,1) }()", "local owner"},
 		{"borrow", "func(s []int){ s=append(s,1) }(make([]int,0))", "ownership:"},
 		{"spread", "var s []int; s=append(s,s...)", "individual scalar"},
+		{"spread_view", "var s []int; s=append(s,s[:1]...)", "individual scalar"},
+		{"lower_capacity", "s:=make([]byte,8); s=s[:4:4]; s=append(s,1)", "fresh"},
 		{"alias", "var s []int; t:=s; s=append(s,1); read(t)", "fresh"},
 		{"reset", "var s []int; s=append(s,1); s=nil", "fresh"},
 		{"reslice", "var s []int; s=append(s,1); s=s[:0]", "fresh"},
@@ -219,4 +221,22 @@ func compareAppendOutput(t *testing.T, dir string) string {
 		t.Fatalf("ordinary:\n%sownership:\n%s", want, got)
 	}
 	return want
+}
+
+func TestOwnedAppendFromSelf(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main() {
+	s := make([]int, 2)
+	s[0] = 13
+	s[1] = 17
+	for range 10000 {
+		if len(s) >= 2 { s = append(s, s[0], s[len(s)-1]) }
+	}
+	for i, x := range s {
+		if i%2 == 0 && x != 13 || i%2 == 1 && x != 17 { return }
+	}
+	if len(s) == 20002 { println("ok") }
+}`)
+	compareOutputs(t, dir, "ok\n")
 }

@@ -159,6 +159,21 @@ For the bounded range workload, the same Linux/amd64 host ran 25 alternating sam
 | Ordinary | 7,196,261 | 12.51 / 18.76 | 13.04 | 99.4% | 6,256 | 6.58 |
 | Ownership | 42,053,265 | 2.14 / 2.38 | 1.59 | 75.9% | 16 | 7.67 |
 
+### Local slice growth
+
+At `d2a2932d`, five element types matched ordinary Go for contents and every observed capacity transition through 80,000 elements. Fifteen initial length and capacity combinations covered spare capacity, full slices, stack storage, size classes, and page rounding. A loop-exit workload passed under a 32 MiB address-space limit. Ordinary compilation of all six benchmark sources produced byte-identical objects to official Go 1.27.5.
+
+In a separate 96-program differential run, a test-only runtime overwrote released bytes and checked both pool bitmaps at exit. Every program produced the ordinary Go result. Two additional Linux syscall overlays ran those programs and a scalar self-sourced append workload. One forced 464 moving resizes. The other forced 464 in-place resizes. Their output matched in both configurations. The compiler rejects `s = append(s, s...)`, `s = append(s, s[:1]...)` and capacity-lowering reassignment.
+
+The append benchmark issued 512 fresh mappings, 2,560 successful resizes and 512 final releases. With all resizes forced to fail, it issued 3,072 mappings and released all 3,072 at the original address and size. The Go integration test repeats the accounting using `strace` when the host permits tracing. It covers ENOMEM, EPERM, ENOSYS, EFAULT and EINVAL.
+
+Each benchmark run grew 512 slices to 4,096 integers and read back all values. The table summarizes 25 alternating process executions per mode on Linux/amd64. The compiler timing covers the benchmark package. RSS is the sampled process high-water mark.
+
+| Mode | Appended elements/s | Process median / p95 (ms) | Median CPU time (ms) | CPU | Median peak RSS (KiB) | Median compile (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 114,763,987 | 18.27 / 81.59 | 25.26 | 126.3% | 7,352 | 6.70 |
+| Ownership | 212,903,559 | 9.85 / 15.31 | 9.08 | 91.5% | 64 | 7.09 |
+
 ### Remaining runtime work
 
 The review covers this link boundary and the documented single-threaded subset. A general production release still requires defined ownership for concurrent and exceptional control flow, conformance tests for those paths, and GC-free execution of representative standard-library and application workloads.
