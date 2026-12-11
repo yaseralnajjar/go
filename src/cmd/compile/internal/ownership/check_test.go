@@ -261,9 +261,16 @@ func TestSliceBorrowPairs(t *testing.T) {
 	}
 	src.WriteString("}\n")
 	write(t, dir, "pairs.go", src.String())
+	checkDiagnostics(t, dir, want, "overlapping exclusive borrows")
+}
+
+// Compare the compiler's diagnostics against an independent expectation for
+// each generated source line. A crash or an unrelated diagnostic fails too.
+func checkDiagnostics(t *testing.T, dir string, want map[string]bool, message string) {
+	t.Helper()
 	out, err := build(t, dir, "-ownership", "-gcflags=-e")
 	if err == nil {
-		t.Fatal("overlapping slice arguments compiled")
+		t.Fatal("expected compiler diagnostics")
 	}
 	for _, line := range strings.Split(out, "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -272,15 +279,59 @@ func TestSliceBorrowPairs(t *testing.T) {
 		file, rest, ok := strings.Cut(line, ":")
 		number, _, _ := strings.Cut(rest, ":")
 		key := filepath.Base(file) + ":" + number
-		if !ok || !want[key] || !strings.Contains(line, "overlapping exclusive borrows") {
+		if !ok || !want[key] || !strings.Contains(line, message) {
 			t.Fatalf("unexpected diagnostic: %s", line)
 		}
 		delete(want, key)
 	}
-	for pos, overlap := range want {
-		if overlap {
-			t.Fatalf("missing overlap diagnostic at %s", pos)
+	for pos, rejected := range want {
+		if rejected {
+			t.Fatalf("missing diagnostic at %s", pos)
 		}
+	}
+}
+
+// Each branch either retains the owner, consumes it, or exits the function.
+// Test the join of every pair against the set of paths reaching the use.
+func TestMoveJoins(t *testing.T) {
+	for _, use := range []struct {
+		name, init, result, use, exit, diagnostic string
+	}{
+		{"stack_read", "new(int)", "int", "return *p", "return 0", "live owner"},
+		{"heap_borrow", "cell()", "int", "return read(p)", "return 0", "live owner"},
+		{"heap_return", "cell()", "*int", "return p", "return new(int)", "cannot return"},
+	} {
+		t.Run(use.name, func(t *testing.T) {
+			dir := setup(t)
+			arms := []struct {
+				code             string
+				reaches, retains bool
+			}{
+				{"", true, true},
+				{"q:=p; *q=1", true, false},
+				{use.exit, false, false},
+				{"q:=p; *q=1; " + use.exit, false, false},
+				{"if c {q:=p; *q=1}", true, false},
+				{"if c {q:=p; *q=1; " + use.exit + "}", true, true},
+				{"if c {" + use.exit + "}; q:=p; *q=1", true, false},
+			}
+			var src strings.Builder
+			src.WriteString("package main\nfunc cell()*int{return new(int)}\nfunc read(p *int)int{return *p}\nfunc main(){}\n")
+			want := make(map[string]bool)
+			for _, left := range arms {
+				for _, right := range arms {
+					if !left.reaches && !right.reaches {
+						continue
+					}
+					line := len(want) + 5
+					want[fmt.Sprintf("joins.go:%d", line)] = left.reaches && !left.retains || right.reaches && !right.retains
+					fmt.Fprintf(&src, "func f%d(b,c bool)%s {p:=%s; if b {%s} else {%s}; %s}\n",
+						line, use.result, use.init, left.code, right.code, use.use)
+				}
+			}
+			write(t, dir, "joins.go", src.String())
+			checkDiagnostics(t, dir, want, use.diagnostic)
+		})
 	}
 }
 
