@@ -118,6 +118,27 @@ The code at `09cb6656` and the preceding implementation at `3e1d0f9b` were each 
 
 The serial 4 KiB workload went from 16,384 mapping/unmapping pairs to zero. In the mixed workload the count went from 12,288 pairs to 8,192. Its two live page-sized objects compete for one slot, and its third object is larger than the slot. Ordinary Go achieved higher mixed-workload throughput. Process timings include startup and host scheduling. Small timing differences require repeated measurements to distinguish from noise.
 
+### Deferred calls and overlapping allocations
+
+The compiler changes at `bc5ae311` bootstrapped from official Go 1.27.5 in a clean checkout. The resulting toolchain passed the expanded ownership tests. The suite checks 192 combinations of conditional defer registration and early return against ordinary Go and an independent expected result. It also covers argument evaluation order, named results, slice borrows, an imported function, a generic function, and moves along paths with pending calls. A separate compile-only sweep of 119 import-free upstream main-package test sources containing defer or an if initializer accepted 7 and rejected 112 without a compiler crash.
+
+The scoped-initializer test executes 6,000 iterations under a 32 MiB virtual address limit. It transfers owners across nested branches and exercises cleanup on return and continue. The allocator tests retain the second of two page-sized owners while reusing the first slot, spill into a private mapping, and check data isolation and zeroing.
+
+The following measurements are from `55b88cc6` on the Linux 6.18.64 x86-64 host, with 25 alternating samples per workload and mode. Each process produced the expected result. Throughput counts allocated objects for the first three workloads and completed calls for the fourth.
+
+| Workload | Mode | Operations/s | Process median / p95 (ms) | Median CPU time (ms) | CPU | Median peak RSS (KiB) | Median compile (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 bytes | Ordinary | 82,517,429 | 12.12 / 16.20 | 13.49 | 111.2% | 6,332 | 6.66 |
+| 8 bytes | Ownership | 171,796,009 | 5.82 / 8.33 | 5.53 | 93.1% | 20 | 6.70 |
+| 4 KiB | Ordinary | 667,558 | 24.54 / 53.79 | 32.16 | 138.1% | 8,148 | 7.66 |
+| 4 KiB | Ownership | 10,418,336 | 1.57 / 1.86 | 0.94 | 61.7% | 28 | 8.38 |
+| Mixed | Ordinary | 759,744 | 16.17 / 29.33 | 25.17 | 141.8% | 8,196 | 7.92 |
+| Mixed | Ownership | 824,267 | 14.91 / 19.13 | 14.11 | 94.8% | 36 | 8.04 |
+| Deferred calls | Ordinary | 122,983,894 | 8.13 / 11.25 | 8.18 | 102.7% | 1,788 | 7.81 |
+| Deferred calls | Ownership | 219,568,325 | 4.55 / 5.71 | 3.98 | 90.5% | 16 | 6.75 |
+
+On the same host, the one-page allocator at `484153dd` processed 482,989 mixed objects/s. Giving this size class a second slot raised that figure to 824,267 objects/s and increased fixed backing storage by 4 KiB. System-call traces counted 8,192 successful map/unmap pairs before the change and 4,096 afterward. The 4,104-byte object still uses a mapping on each iteration.
+
 ### Remaining runtime work
 
 The review covers this link boundary and the documented single-threaded subset. A general production release still requires defined ownership for concurrent and exceptional control flow, conformance tests for those paths, and GC-free execution of representative standard-library and application workloads.
