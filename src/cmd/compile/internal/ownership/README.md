@@ -241,6 +241,12 @@ The argument checker records which storage roots an enclosing call borrows throu
 go test -run '^$' -bench BenchmarkPointerRelayChecking -count=15 cmd/compile/internal/ownership
 ```
 
+The checker also examines scalar expressions used as indices and slice bounds while evaluating sibling arguments. Tests cover both orders of evaluation, all three slice bounds and independent roots. Returning an argument from an immediately invoked closure is rejected at the closure's return statement.
+
+A native Linux/amd64 pressure test completed 262,144 allocations of 8 KiB each (2 GiB cumulatively) under a 32 MiB virtual memory limit. The executable produced the expected checksum and contained the ownership allocation and release functions. In a separate compatibility check, `cmp.Or` ran in both build modes. Checked builds of examples using `math/bits`, `bytes`, and `sync` stopped on unsupported dependencies using unsafe operations or assembly.
+
+In a 15-sample run of the six native benchmarks on this host, the ordinary and ownership median process times were 13.32 and 11.25 ms for small allocations, 19.90 and 1.49 ms for large allocations, and 18.21 and 14.38 ms for mixed sizes. Earlier runs recorded the opposite ordering for mixed sizes. The benchmark script reports CPU, throughput, latency, compilation time and sampled peak RSS for each workload.
+
 ### Remaining runtime work
 
 The review covers this link boundary and the documented single-threaded subset. A general production release still requires defined ownership for concurrent and exceptional control flow, conformance tests for those paths, and GC-free execution of representative standard-library and application workloads.

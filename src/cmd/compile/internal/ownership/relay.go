@@ -104,17 +104,11 @@ func (roots *relayRoots) check(call *ir.CallExpr) {
 		if i == roots.only {
 			continue
 		}
-		if (a.Type().IsPtr() || view(a.Type())) && !ir.Any(a, func(n ir.Node) bool {
-			_, ok := n.(*ir.CallExpr)
-			return ok
-		}) {
-			continue
-		}
 		sibling := func(p *ir.Name) bool {
 			idx, found := roots.index[p.Canonical()]
 			return found && idx != i
 		}
-		if ir.Any(a, func(n ir.Node) bool {
+		usesRoot := func(n ir.Node) bool {
 			switch n := n.(type) {
 			case *ir.Name:
 				return sibling(n)
@@ -126,8 +120,46 @@ func (roots *relayRoots) check(call *ir.CallExpr) {
 				}
 			}
 			return false
-		}) {
+		}
+		if siblingUses(a, usesRoot) {
 			reject(a, "sibling computation uses the root of a pointer relay")
+		}
+	}
+}
+
+// A plain borrow gets its alias check from the byte range it carries. Its
+// indices and slice bounds are separate scalar evaluations, as are arguments
+// evaluated by a call that supplies the base of the borrow.
+func siblingUses(a ir.Node, usesRoot func(ir.Node) bool) bool {
+	if !a.Type().IsPtr() && !view(a.Type()) {
+		return ir.Any(a, usesRoot)
+	}
+	for {
+		switch n := a.(type) {
+		case *ir.Name:
+			return false
+		case *ir.AddrExpr:
+			a = n.X
+		case *ir.StarExpr:
+			a = n.X
+		case *ir.SelectorExpr:
+			a = n.X
+		case *ir.ConvExpr:
+			a = n.X
+		case *ir.IndexExpr:
+			if ir.Any(n.Index, usesRoot) {
+				return true
+			}
+			a = n.X
+		case *ir.SliceExpr:
+			for _, bound := range []ir.Node{n.Low, n.High, n.Max} {
+				if bound != nil && ir.Any(bound, usesRoot) {
+					return true
+				}
+			}
+			a = n.X
+		default:
+			return ir.Any(n, usesRoot)
 		}
 	}
 }

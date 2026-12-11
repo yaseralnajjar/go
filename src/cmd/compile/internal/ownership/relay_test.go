@@ -133,6 +133,12 @@ func inspect(p *int, n int)int{return *p+n}
 func fresh()*int{return new(int)}
 `
 	for _, tc := range []struct{ name, code, diag string }{
+		{"immediate_closure", "func main(){p:=fresh();q:=func(x *int)*int{return x}(p);*q=1}", "cannot return"},
+		{"closure_result_escape", "func leak(p *int)*int{return func(x *int)*int{return x}(p)};func Leak(p *int)*int{return leak(p)};func main(){}", "cannot return"},
+		{"index_evaluation", "func main(){p:=fresh();var a [4]int;set(id(p),&a[*p&3])}", "sibling computation"},
+		{"slice_low_evaluation", "func f(p *int,s []int){};func main(){p:=fresh();var a [4]int;f(id(p),a[*p&3:])}", "sibling computation"},
+		{"slice_high_evaluation", "func f(s []int,p *int){};func main(){p:=fresh();var a [4]int;f(a[:*p&3],id(p))}", "sibling computation"},
+		{"slice_max_evaluation", "func f(p *int,s []int){};func main(){p:=fresh();var a [4]int;f(id(p),a[:0:*p&3])}", "sibling computation"},
 		{"source_moved", "func main(){p:=new(int);q:=id(p);use(q);use(p)}", "live owner"},
 		{"bind_stack_address", "func main(){var x int;q:=id(&x);use(q)}", "fresh owner"},
 		{"bind_formal", "func f(p *int){q:=id(p);use(q)};func main(){}", "cannot move"},
@@ -187,6 +193,13 @@ func before(p *Cell,n int) *Cell {p.N+=n;return p}
 func bump(p *Cell) *Cell {p.N++;return p}
 func add(a,b int)int{return a+b}
 func Bump(p *Cell){id(p).N++}
+func at(p *Cell, v *int) int {return p.N+*v}
+func count(s []int, p *Cell) int {return len(s)+p.N}
+func IndexAndBound(p,q *Cell) int {
+	var a [4]int
+	a[q.N&3]=9
+	return at(bump(p),&a[q.N&3])+count(a[:q.N&3],bump(p))
+}
 func Touch(p,q *Cell)int{bump(p);return q.N}
 func Run(p,q *Cell)int {
 	before(p,p.N)
@@ -196,7 +209,7 @@ func Run(p,q *Cell)int {
 	write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
 func main(){var p,q leaf.Cell;p.N=2;q.N=3;leaf.Bump(&p)
-	if leaf.Run(&p,&q)==15 && p.N==7 && q.N==4 {println("pass")}
+	if leaf.Run(&p,&q)==15 && p.N==7 && q.N==4 && leaf.IndexAndBound(&p,&q)==26 {println("pass")}
 }
 `)
 	compareOutputs(t, dir, "pass\n")
