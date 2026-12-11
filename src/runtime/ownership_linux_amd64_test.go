@@ -1,0 +1,192 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership
+
+package runtime_test
+
+import (
+	"fmt"
+	"internal/testenv"
+	"os"
+	"os/exec"
+	"runtime"
+	"sync"
+	"testing"
+	"unsafe"
+)
+
+type ownedBlock struct {
+	ptr  unsafe.Pointer
+	size uintptr
+	tag  byte
+}
+
+func (b ownedBlock) bytes() []byte { return unsafe.Slice((*byte)(b.ptr), b.size) }
+
+// Allocate both pools to exhaustion before any worker may release a slot.
+// The controller checks uniqueness before writing to the payloads. Other
+// goroutines release the allocations, and the next round checks zeroing.
+func TestOwnershipPoolSaturation(t *testing.T) {
+	sizes := []uintptr{65, 4095, 4096, 4097}
+	for i := range 66 {
+		sizes = append(sizes, uintptr(1+i%64))
+	}
+	for range 16 {
+		start := make(chan struct{})
+		result := make(chan ownedBlock, len(sizes))
+		for i, size := range sizes {
+			go func() {
+				<-start
+				result <- ownedBlock{runtime.OwnershipAlloc(size), size, byte(i + 1)}
+			}()
+		}
+		close(start)
+		blocks := make(map[unsafe.Pointer]ownedBlock)
+		for range sizes {
+			b := <-result
+			if _, exists := blocks[b.ptr]; exists {
+				t.Fatalf("two live owners at %p", b.ptr)
+			}
+			blocks[b.ptr] = b
+		}
+		if cells, pages := runtime.OwnershipPoolBits(); cells != ^uint64(0) || pages != 3 {
+			t.Fatalf("saturated pool bitmaps = %#x, %#x", cells, pages)
+		}
+		var drops sync.WaitGroup
+		for _, b := range blocks {
+			for i, v := range b.bytes() {
+				if v != 0 {
+					t.Fatalf("reused allocation at %p contains %#x at %d", b.ptr, v, i)
+				}
+				b.bytes()[i] = b.tag
+			}
+			drops.Go(func() {
+				for i, v := range b.bytes() {
+					if v != b.tag {
+						t.Errorf("owner at %p: byte %d = %#x, want %#x", b.ptr, i, v, b.tag)
+						break
+					}
+				}
+				runtime.OwnershipFree(b.ptr, b.size)
+			})
+		}
+		drops.Wait()
+		if cells, pages := runtime.OwnershipPoolBits(); cells != 0 || pages != 0 {
+			t.Fatalf("released pool bitmaps = %#x, %#x", cells, pages)
+		}
+	}
+}
+
+// Exercise reuse while other workers are still acquiring slots. A producer
+// relinquishes the allocation on send. Only the receiver may then release it.
+func TestOwnershipPoolHandoff(t *testing.T) {
+	const workers, rounds = 8, 2048
+	jobs := make(chan ownedBlock, workers)
+	var producers, consumers sync.WaitGroup
+	for id := range workers {
+		producers.Go(func() {
+			for i := range rounds {
+				size := [...]uintptr{1, 64, 65, 4096, 4097}[(id+i)%5]
+				b := ownedBlock{runtime.OwnershipAlloc(size), size, byte(1 + (i+id)%255)}
+				data := b.bytes()
+				if data[0] != 0 || data[size-1] != 0 {
+					t.Errorf("dirty allocation at %p", b.ptr)
+				}
+				data[0], data[size-1] = b.tag, b.tag
+				jobs <- b
+			}
+		})
+		consumers.Go(func() {
+			for b := range jobs {
+				data := b.bytes()
+				if data[0] != b.tag || data[b.size-1] != b.tag {
+					t.Errorf("changed payload at %p", b.ptr)
+				}
+				runtime.OwnershipFree(b.ptr, b.size)
+			}
+		})
+	}
+	producers.Wait()
+	close(jobs)
+	consumers.Wait()
+	if cells, pages := runtime.OwnershipPoolBits(); cells != 0 || pages != 0 {
+		t.Fatalf("handoff left live slots: %#x, %#x", cells, pages)
+	}
+}
+
+func TestOwnershipPoolInvalid(t *testing.T) {
+	const key = "GO_TEST_OWNERSHIP_INVALID"
+	if op := os.Getenv(key); op != "" {
+		fmt.Fprintln(os.Stderr, "armed")
+		switch op {
+		case "empty":
+			runtime.OwnershipAlloc(0)
+		case "nil":
+			runtime.OwnershipFree(nil, 1)
+		case "cell-size":
+			runtime.OwnershipFree(runtime.OwnershipAlloc(1), 65)
+		case "page-size":
+			runtime.OwnershipFree(runtime.OwnershipAlloc(65), 64)
+		case "cell-interior":
+			runtime.OwnershipFree(unsafe.Add(runtime.OwnershipAlloc(64), 1), 1)
+		case "page-interior":
+			runtime.OwnershipFree(unsafe.Add(runtime.OwnershipAlloc(4096), 1), 65)
+		case "cell-twice", "page-twice":
+			size := uintptr(64)
+			if op == "page-twice" {
+				size++
+			}
+			p := runtime.OwnershipAlloc(size)
+			runtime.OwnershipFree(p, size)
+			runtime.OwnershipFree(p, size)
+		}
+		t.Fatal("invalid allocation operation returned")
+	}
+	for _, op := range []string{"empty", "nil", "cell-size", "page-size", "cell-interior", "page-interior", "cell-twice", "page-twice"} {
+		t.Run(op, func(t *testing.T) {
+			cmd := testenv.Command(t, os.Args[0], "-test.run=^TestOwnershipPoolInvalid$")
+			cmd.Env = append(cmd.Environ(), key+"="+op)
+			out, err := cmd.CombinedOutput()
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || string(out) != "armed\n" {
+				t.Fatalf("expected ownership fatal exit: %v, %q", err, out)
+			}
+		})
+	}
+}
+
+// A native goroutine keeps a stack-local slice header across stack growth.
+// Only pointer-free bytes live in the ownership allocation.
+func TestOwnershipPoolStackTransfer(t *testing.T) {
+	handoff := make(chan ownedBlock)
+	done := make(chan bool)
+	go func() {
+		b := <-handoff
+		data := b.bytes()
+		before := runtime.OwnershipTestStackSize()
+		value := readAfterStackGrowth(data, before, 0)
+		runtime.OwnershipFree(b.ptr, b.size)
+		done <- value == b.tag
+	}()
+	b := ownedBlock{runtime.OwnershipAlloc(4097), 4097, 0xa5}
+	b.bytes()[b.size-1] = b.tag
+	handoff <- b
+	if !<-done {
+		t.Fatal("stack growth or payload check failed")
+	}
+}
+
+//go:noinline
+func readAfterStackGrowth(data []byte, before uintptr, depth int) byte {
+	if runtime.OwnershipTestStackSize() > before {
+		return data[len(data)-1]
+	}
+	if depth == 1024 {
+		return 0
+	}
+	var frame [1024]byte
+	i := depth % len(frame)
+	frame[i] = readAfterStackGrowth(data, before, depth+1)
+	return frame[i]
+}

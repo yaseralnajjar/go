@@ -64,7 +64,7 @@ Borrow checking uses byte ranges relative to each storage root. A slice grants a
 
 Inlining is disabled in this mode because the inliner can reload the original body from unified IR, before cleanup insertion. Normal escape analysis, SSA optimization, bounds-check elimination, machine code generation and the linker's nosplit stack checks still run. An ownership link starts reachability at a dedicated process entry. It rejects reachable executable code outside checked packages and a small list of runtime functions. This catches hidden allocator and panic calls introduced by lowering. The process uses the Linux initial stack, and the linker bounds each supported call chain. The compiler rejects disabled bounds checks.
 
-The single-threaded allocator uses 64 slots of 64 bytes and two 4 KiB slots for objects from 65 bytes through 4 KiB. It zeroes a slot on acquisition and releases it as soon as its owner leaves scope. The fixed backing storage totals 12 KiB plus occupancy metadata. Oversize objects and allocations that overflow their size class receive private anonymous mappings that are unmapped on release. This design depends on the single-thread guarantee. A concurrent runtime would need synchronization or per-processor storage.
+The ownership allocator uses 64 slots of 64 bytes and two 4 KiB slots for objects from 65 bytes through 4 KiB. It zeroes a slot on acquisition and releases it as soon as its owner leaves scope. The fixed backing storage totals 12 KiB plus occupancy metadata. Oversize objects and allocations that overflow their size class receive private anonymous mappings that are unmapped on release. Each pool uses a 64-bit occupancy bitmap. Acquiring a slot atomically claims its bit before zeroing the payload. Releasing the bit is the last operation on the slot. A receiver can release an allocation on a different worker. The compiler must still prove a unique owner, including after an address is reused. An overflow mapping is released using its original base and byte count.
 
 ## Design sources
 
@@ -176,6 +176,26 @@ Each benchmark run grew 512 slices to 4,096 integers and read back all values. T
 | Ordinary | 114,763,987 | 18.27 / 81.59 | 25.26 | 126.3% | 7,352 | 6.70 |
 | Ownership | 212,903,559 | 9.85 / 15.31 | 9.08 | 91.5% | 64 | 7.09 |
 
+### Cross-worker allocator validation
+
+Tagged runtime tests exercise the production allocator on the native Go scheduler. They saturate both pools before releasing any slots, check every live address for uniqueness, dirty and reuse slots, pass owners between goroutines and read an allocation after the receiver's stack grows. Mapping failures and invalid pooled releases take the fatal path. Race builds annotate publication and acquisition per slot because the race detector cannot observe the runtime's atomic bit operations. Freestanding ownership programs still run on the single-threaded entry.
+
+```sh
+bin/go test -tags goownership -count=3 -cpu=1,2,8 -run '^TestOwnershipPool' runtime
+bin/go test -race -tags goownership -count=3 -cpu=1,2,8 -run '^TestOwnershipPool' runtime
+```
+
+In a separate test overlay, 80 forced interleavings across both pools exercised a stale bitmap read and reuse of the same address before a suspended claimant resumed. An independent negative control confirmed that the race detector reported two concurrent writers to one live allocation. Rust distinguishes transfer between threads from shared access through `Send` and `Sync`. The Go allocator addresses release on another worker. It does not grant permission to send or share a source-level borrow. [Rust marker traits](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/core/src/marker.rs)
+
+The table shows whole-process median times for 25 runs per mode on the same Linux/amd64 host. The million-small-allocation benchmark pays for two atomic read-modify-write operations per object. The larger and mixed workloads spend more time clearing memory or mapping pages.
+
+| Workload | Previous ownership (ms) | Atomic pools (ms) | Ordinary Go (ms) |
+| --- | ---: | ---: | ---: |
+| Small | 5.90 | 10.43 | 11.79 |
+| Large | 1.48 | 1.49 | 15.22 |
+| Mixed | 13.49 | 14.68 | 15.41 |
+| Append | 9.37 | 9.47 | 15.48 |
+
 ### Remaining runtime work
 
 The review covers this link boundary and the documented single-threaded subset. A general production release still requires defined ownership for concurrent and exceptional control flow, conformance tests for those paths, and GC-free execution of representative standard-library and application workloads.
@@ -188,6 +208,6 @@ The following requirements describe future compiler and runtime work. The curren
 
 - **Ownership at control-flow joins.** Track definitely and possibly initialized storage on each incoming edge, including loop backedges and unwinding edges. Emit a conditional release only where those states differ. A borrow of a field or a slice also needs the identity and lifetime of its backing owner. Cross-package summaries would need to express moves, borrows, writes and unwinding, with matching object and linker checks. Rust's move paths and drop flags provide a model for initialization. Go's slice capacity and assignable places determine which accesses actually overlap. [Rust drop elaboration](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/elaborate_drops.rs)
 - **Containers and indirect calls.** Define typed operations for transferring and dropping pointer-containing values before admitting containers of owners. Deleting or overwriting a map entry needs a release. Moving an entry during map growth needs a transfer. An interface or closure holding an owner needs the concrete payload's drop operation. Slice growth must account for aliases that still refer to the old backing array. Test these operations with nested containers and partially initialized values. Unrestricted cycles require an additional design.
-- **Goroutines and channels.** A spawned call can outlive its parent. Its arguments and captures therefore need transferable owners or borrows with a proven lifetime. A blocked send can leave a pointer to the sender's stack in a wait record. Stack relocation must update every such pointer before execution resumes. Rust tracks storage live across suspension in a coroutine frame. Go needs the corresponding lifetime information for its own stack and scheduler. The allocator also needs synchronization before two goroutines can use it concurrently. [Rust coroutine lowering](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/coroutine/mod.rs) · [Go stack copying](../../../../runtime/stack.go)
+- **Goroutines and channels.** A spawned call can outlive its parent. Its arguments and captures therefore need transferable owners or borrows with a proven lifetime. A blocked send can leave a pointer to the sender's stack in a wait record. Stack relocation must update every such pointer before execution resumes. Rust tracks storage live across suspension in a coroutine frame. Go needs the corresponding lifetime information for its own stack and scheduler. The allocator supports cross-worker release. Scheduler metadata, blocked channel operations and the lifetime of a channel itself still require ownership rules. [Rust coroutine lowering](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/coroutine/mod.rs) · [Go stack copying](../../../../runtime/stack.go)
 - **Channel transfer and selection.** Distinguish evaluating a send operand from committing the send. In a select, send operands are evaluated even when their cases lose. The chosen operation must transfer ownership once, and cleanup must account for temporaries of unchosen cases. A buffered value remains receivable after close. Exercise direct handoff, buffer refill, close while blocked, select cancellation, nil channels and goroutine exit with independently counted transfers and releases. [Go channels](../../../../runtime/chan.go) · [Go select](../../../../runtime/select.go)
 - **Exceptional exits.** A general implementation needs a per-frame cleanup path shared by normal return, panic unwinding and goroutine exit where their semantics agree. Save return results before running defers. Remove each registration before invoking its callee, so a second panic cannot invoke it twice. Validate recovery, a panic during argument evaluation, a panic in a deferred callee, and partial owner transfers across calls against ordinary Go. [Go unwinding](../../../../runtime/panic.go)

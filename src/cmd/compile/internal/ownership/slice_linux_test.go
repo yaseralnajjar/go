@@ -7,6 +7,7 @@ package ownership_test
 import (
 	"internal/testenv"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,6 +48,16 @@ func TestOwnedAppendMappings(t *testing.T) {
 			checkSliceMappings(t, string(data), errno)
 		})
 	}
+	for _, op := range []string{"mmap", "munmap"} {
+		t.Run(op+"_failure", func(t *testing.T) {
+			args := []string{"-qq", "-o", trace, "-e", "trace=" + op, "-e", "inject=" + op + ":error=ENOMEM:when=1", filepath.Join(dir, "app")}
+			out, err := testenv.Command(t, "strace", args...).CombinedOutput()
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || len(out) != 0 {
+				t.Fatalf("expected ownership fatal exit: %v %q", err, out)
+			}
+		})
+	}
+
 }
 
 func checkSliceMappings(t *testing.T, trace, errno string) {

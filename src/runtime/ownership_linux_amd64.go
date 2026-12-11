@@ -7,14 +7,16 @@
 package runtime
 
 import (
+	"internal/abi"
+	"internal/runtime/atomic"
 	"internal/runtime/gc"
 	"internal/runtime/sys"
 	"unsafe"
 )
 
-// Only the freestanding, single-threaded entry can reach this allocator.
-// Each set bit denotes one live owner. Freed slots need no tracing and the
-// unused backing store is bounded regardless of the number of allocations.
+// Each set bit denotes a slot with one owner. The owner may transfer the
+// allocation to another worker before release. Slot contents never hold Go
+// pointers, and the pool backing arrays have fixed addresses.
 type ownershipCell [8]uint64
 
 var ownershipCells [64]ownershipCell
@@ -27,52 +29,95 @@ type ownershipPage [512]uint64
 var ownershipPages [2]ownershipPage
 var ownershipPagesUsed uint64
 
+// ownershipClaim returns a slot in mask, or 64 if all such slots are in use.
+// Only the successful claimant can access the payload until release.
+//
+//go:nosplit
+func ownershipClaim(used *uint64, mask uint64) uint {
+	for {
+		old := atomic.Load64(used)
+		free := mask &^ old
+		if free == 0 {
+			return 64
+		}
+		bit := free & -free
+		if atomic.Cas64(used, old, old|bit) {
+			return uint(sys.TrailingZeros64(bit))
+		}
+	}
+}
+
 //go:nosplit
 func ownershipAlloc(size uintptr) unsafe.Pointer {
-	if size > unsafe.Sizeof(ownershipCell{}) {
-		const pageMask = 1<<len(ownershipPages) - 1
-		if free := pageMask &^ ownershipPagesUsed; size <= unsafe.Sizeof(ownershipPage{}) && free != 0 {
-			slot := sys.TrailingZeros64(free) & (len(ownershipPages) - 1)
-			ownershipPagesUsed |= uint64(1) << slot
+	switch {
+	case size == 0:
+		ownershipFatal()
+	case size <= unsafe.Sizeof(ownershipCell{}):
+		const mask = 1<<len(ownershipCells) - 1
+		if slot := ownershipClaim(&ownershipUsed, mask); slot < uint(len(ownershipCells)) {
+			cell := &ownershipCells[slot]
+			if raceenabled {
+				raceacquire(unsafe.Pointer(cell))
+				racewriterangepc(unsafe.Pointer(cell), unsafe.Sizeof(*cell), sys.GetCallerPC(), abi.FuncPCABIInternal(ownershipAlloc))
+			}
+			*cell = ownershipCell{}
+			return unsafe.Pointer(cell)
+		}
+	case size <= unsafe.Sizeof(ownershipPage{}):
+		const mask = 1<<len(ownershipPages) - 1
+		if slot := ownershipClaim(&ownershipPagesUsed, mask); slot < uint(len(ownershipPages)) {
 			page := &ownershipPages[slot]
+			if raceenabled {
+				raceacquire(unsafe.Pointer(page))
+				racewriterangepc(unsafe.Pointer(page), unsafe.Sizeof(*page), sys.GetCallerPC(), abi.FuncPCABIInternal(ownershipAlloc))
+			}
 			*page = ownershipPage{}
 			return unsafe.Pointer(page)
 		}
-		return ownershipMap(size)
 	}
-	if ^ownershipUsed == 0 {
-		return ownershipMap(size)
-	}
-	slot := uint(sys.TrailingZeros64(^ownershipUsed)) & 63
-	ownershipUsed |= uint64(1) << slot
-	cell := &ownershipCells[slot]
-	*cell = ownershipCell{}
-	return unsafe.Pointer(cell)
+	return ownershipMap(size)
 }
 
 //go:nosplit
 func ownershipFree(ptr unsafe.Pointer, size uintptr) {
-	offset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipCells[0]))
-	if offset >= unsafe.Sizeof(ownershipCells) {
-		pageOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipPages[0]))
-		if pageOffset < unsafe.Sizeof(ownershipPages) {
-			pageSize := unsafe.Sizeof(ownershipPage{})
-			mask := uint64(1) << (pageOffset / pageSize)
-			if pageOffset%pageSize != 0 || ownershipPagesUsed&mask == 0 {
-				ownershipFatal()
-			}
-			ownershipPagesUsed &^= mask
-			return
-		}
-		ownershipUnmap(ptr, size)
-		return
-	}
-	cellSize := unsafe.Sizeof(ownershipCell{})
-	mask := uint64(1) << (offset / cellSize)
-	if offset%cellSize != 0 || ownershipUsed&mask == 0 {
+	const cellSize = unsafe.Sizeof(ownershipCell{})
+	const pageSize = unsafe.Sizeof(ownershipPage{})
+	if ptr == nil || size == 0 {
 		ownershipFatal()
 	}
-	ownershipUsed &^= mask
+	// Clearing the bit publishes the slot for reuse. Do not access the
+	// payload after that point. The compiler supplies the original base
+	// and size and prevents releasing a previous owner after slot reuse.
+	if off := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipCells[0])); off < unsafe.Sizeof(ownershipCells) {
+		bit := uint64(1) << (off / cellSize)
+		if off%cellSize != 0 || size > cellSize {
+			ownershipFatal()
+		}
+		ownershipRelease(&ownershipUsed, ptr, bit)
+		return
+	}
+	if off := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipPages[0])); off < unsafe.Sizeof(ownershipPages) {
+		bit := uint64(1) << (off / pageSize)
+		if off%pageSize != 0 || size <= cellSize || size > pageSize {
+			ownershipFatal()
+		}
+		ownershipRelease(&ownershipPagesUsed, ptr, bit)
+		return
+	}
+	ownershipUnmap(ptr, size)
+}
+
+// The race detector cannot observe runtime atomic operations. Describe the
+// handoff on this particular slot before it becomes available to a claimant.
+//
+//go:nosplit
+func ownershipRelease(used *uint64, ptr unsafe.Pointer, bit uint64) {
+	if raceenabled {
+		racerelease(ptr)
+	}
+	if atomic.And64(used, ^bit)&bit == 0 {
+		ownershipFatal()
+	}
 }
 
 func ownershipMap(size uintptr) unsafe.Pointer
