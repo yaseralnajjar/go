@@ -419,6 +419,12 @@ There is a cost to making worker cancellation observable at every exchange. On t
 
 Preserving the compiler-visible bound on deferred-call replay also affects single-goroutine programs. On the range-defer workload, 101 alternating runs of the checked binaries from `87ce8010` and `32a6f770` on one pinned CPU gave median process CPU times of 1.60 ms and 1.75 ms respectively. Median process wall times were 2.09 ms and 2.57 ms. Each process invokes the test function 90,000 times. [Range-defer workload](testdata/bench/rangedefer/main.go) · [Replay change](https://github.com/yaseralnajjar/go/commit/32a6f770)
 
+### Local scalar interface dispatch
+
+A single call site can select between concrete types with different widths and method bodies. The compiler gives each local binding its own typed slots. A zero tag or an out-of-range tag terminates the process. A 4,096-history test checks six successive assignments and calls, including calls on the previous receiver when a branch leaves the binding unchanged. It compares results with an independent calculation and with ordinary Go under three optimization settings. [Differential tests](interface_test.go)
+
+The four-type benchmark makes one million calls per process. On this shared linux/amd64 host, 31 alternating runs used median process CPU times of 5.95 ms in ownership mode and 25.22 ms in ordinary mode. Median elapsed times were 17.90 ms and 63.44 ms, respectively. Elapsed and compiler timings include contention from other builds. Run `GOMAXPROCS=1 python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py bin/go --workload interface --samples 31` from the repository root. [Workload](testdata/bench/interface/main.go) · [CPU, latency, throughput, RSS and compiler measurements](testdata/bench/results/linux-amd64-44c07053-interface.json)
+
 ### Integer-key maps
 
 A fresh local integer-key map grows on demand. Reads return a scalar copy. An absent key yields the zero value and a false presence bit. Arithmetic uses the declared value width. The compiler preserves Go's ordering of key and value expressions before lowering map operations. The map must stay in its declaring function. Checked scalar-map operations use the instantiated key and value representations. Their generic dictionaries omit the ordinary map descriptor, which also limits debugger access to these locals. Copies, captured headers, parameters, returns, map iteration, a type parameter for the whole map, maps declared in a for initializer and nonzero capacity hints are outside this stage.
