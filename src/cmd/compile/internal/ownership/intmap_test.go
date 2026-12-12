@@ -264,6 +264,15 @@ func Count[K ~int8|~uint8, V ~int16|~uint16](k, other K, v V) V {
 	m:=make(map[K]V);m[k]=v;m[other]++;stored,ok:=m[k];delete(m,other)
 	if ok && len(m)==1{clear(m);return stored};return 0
 }
+type Lookup[K comparable,V any] = map[K]V
+func Mixed[K ~int,V ~uint16](k K,v V)bool{
+	m:=make(map[K]int);m[k]++;m[k]+=14;m[k]/=3;m[k]%=3
+	b:=make(map[int]V);b[2]=v
+	d:=make(map[K]K);d[k]=k
+	z:=make(Lookup[K,bool]);z[k]=false;w,p:=z[k];_,q:=z[k+1];delete(z,k);_,r:=z[k]
+	return m[k]==2 && b[2]==v && d[k]==k && !w && p && !q && !r && len(z)==0
+}
+func Truth[K ~bool,V ~bool](k K,v V)bool{m:=make(map[K]V);m[k]=v;w,p:=m[k];return p&&bool(w)}
 func Empty[K ~bool]()int{m:=make(map[K]int);return len(m)}
 func Bits[K ~bool,V ~int](k K, v V)V{
 	m:=make(map[K]V);m[k]=v;m[!k]=2;delete(m,!k)
@@ -285,6 +294,7 @@ func main(){
 	if table.Count(Key(-5),Key(3),int16(-7))!=-7{return}
 	if table.Count(uint8(251),uint8(3),Word(65529))!=65529{return}
 	if table.Sign(Key(-128),int8(-7))!=-4{return}
+	if !table.Mixed(4,uint16(8)) || !table.Truth(false,Flag(true)){return}
 	if table.Empty[bool]()==0 && table.Empty[Flag]()==0 && table.Bits(Flag(true),7)==7{println("ok")}
 }`)
 	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
@@ -370,6 +380,14 @@ func TestGenericMapDescriptorBoundaries(t *testing.T) {
 	for _, action := range []string{"go", "defer"} {
 		for op, call := range map[string]string{"clear": "clear(m)", "delete": "delete(m,k)"} {
 			cases[action+"_"+op] = "func f[K comparable,V any](k K,v V)int{m:=make(map[K]V);m[k]=v;" + action + " " + call + ";return len(m)};func main(){_=f(1,true)}"
+		}
+	}
+	for _, key := range []string{"float64", "complex128", "*int"} {
+		cases[key] = "func f[K comparable](k K)int{m:=make(map[K]int);m[k]=1;return len(m)};func main(){var k " + key + ";_=f(k)}"
+	}
+	for _, op := range []string{"/=", "%="} {
+		for _, init := range []string{"", "m[k]=4;"} {
+			cases[op+init] = "func f[K ~int](k K,d int)int{m:=make(map[K]int);" + init + "m[k]" + op + "d;return len(m)};func main(){_=f(1,0)}"
 		}
 	}
 	for name, body := range cases {
