@@ -328,6 +328,24 @@ The scheduler allocates the worker stack when main first needs the worker to run
 
 The linker checks the entire worker call graph, including separately compiled packages. A worker can hold stack-local owners and take local borrows. Calls that could acquire a heap owner are rejected because cancellation would have to drop that owner from a suspended frame. With a worker, both goroutines can use checked integer, array and slice range loops. The linker rejects general `for` loops anywhere in either call graph because a spinning goroutine could starve its runnable peer. A long finite computation can delay the peer until the next rendezvous. Recursive call chains exceed the static stack bound. The linker independently checks the stack bound for both trampolines and verifies the direct calls that publish and enter the worker. Rust's coroutine layout and drop passes illustrate the suspension-liveness information needed to support heap-owning workers. [Linker checks](../../../link/internal/ld/ownership.go) · [Rust coroutine layout](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/coroutine/layout.rs) · [Rust coroutine drop](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/coroutine/drop.rs)
 
+The handoff benchmark exchanges 200,000 scalar values in 100,000 round trips and verifies their sum. On one pinned AMD EPYC 9V74 CPU at `1b57ae0d`, 51 alternating samples per mode gave the following results. Latency includes process startup, and peak RSS is sampled. [Workload](testdata/bench/handoff/main.go) · [Full measurement](testdata/bench/results/linux-amd64-1b57ae0d-handoff.json)
+
+| Metric | Ordinary Go | Ownership |
+| --- | ---: | ---: |
+| Median process time | 30.53 ms | 5.09 ms |
+| p95 process time | 41.42 ms | 7.68 ms |
+| Median transfers per second | 6.55 million | 39.32 million |
+| Median process CPU time | 27.96 ms | 4.39 ms |
+| Median sampled peak RSS | 1,660 KiB | 32 KiB |
+| Median package compilation | 10.64 ms | 9.76 ms |
+| Executable size | 1,896,600 bytes | 46,595 bytes |
+
+Use a CPU available to the process for the affinity argument.
+
+```sh
+GOMAXPROCS=1 GOAMD64=v1 taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py ./bin/go --samples 51 --workload handoff
+```
+
 ### Private buffered channels
 
 A defining `make(chan T, N)` creates a fresh local channel in each execution of its block. The checker tracks the head, number of queued values and closed state. Sends, receives and close must occur in the same control-flow body as the make. An unconditional brace block within that body can use the channel. Moving an operation into a conditional branch or a loop with an outer make requires another proof. A send requires space in an open channel. A receive requires a queued value or a closed channel. Closing preserves FIFO order. After the queue drains, receives return the zero value and a false status. The checker rejects aliases, captures, channel parameters and results, and operations whose readiness it cannot establish.
