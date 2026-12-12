@@ -42,7 +42,9 @@ func (v *interfaceLocal) add(t *types.Type) {
 // scalar slots. The ordinary ownership pass then checks every receiver,
 // argument, assignment and concrete method, including the new dispatchers.
 func lowerScalarInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node) {
-	if fn.Type().HasShape() || fn.IsClosure() {
+	// Imported instantiations and their nested literals can share a linker
+	// identity across compilation units even when their signatures are scalar.
+	if fn.Type().HasShape() || fn.Dupok() || fn.IsClosure() {
 		return
 	}
 	locals := make(map[*ir.Name]*interfaceLocal)

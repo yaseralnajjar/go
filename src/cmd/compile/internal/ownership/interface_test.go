@@ -7,6 +7,7 @@ package ownership_test
 import (
 	"internal/testenv"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -68,6 +69,7 @@ func TestLocalScalarInterfaceRejections(t *testing.T) {
 		{"moved_payload", "func main(){p:=new(N);q:=p;var x I=*p;_=x.M();_=*q}"},
 		{"fifth_type", "type A int;type B int;type C int;type D int;func(A)M()int{return 1};func(B)M()int{return 2};func(C)M()int{return 3};func(D)M()int{return 4};func main(){var x I=N(0);x=A(0);x=B(0);x=C(0);x=D(0);_=x.M()}"},
 		{"capture_after_join", "type A int;func(A)M()int{return 2};func main(){var x I=N(0);x=A(0);_=func()int{return x.M()}()}"},
+		{"generic_nested_literal", "func f[T ~int](k T)int{return func(v int)int{var x I=N(v);return x.M()}(int(k))};func main(){_=f(1)}"},
 		{"generic_host", "func f[T ~int](k T)int{var x I=N(k);return x.M()};func main(){_=f(1)}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,6 +150,62 @@ func main(){for i:=range 4096{if apply(i,i==0||i==1||i==2||i==3)!=want(i){return
 			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != want {
 				t.Fatalf("run %v %v: %v %q", mode, flags, err, out)
 			}
+		}
+	}
+}
+
+// Inspect relocations before dead-code elimination. Type definitions can
+// contain ordinary metadata, but dispatching code must only call the two
+// concrete methods and the invalid-tag trap.
+func TestLocalScalarInterfaceRelocations(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type I interface{value()int}
+type A int
+type B int
+func(a A)value()int{return int(a)+1}
+func(b B)value()int{return int(b)-1}
+func pick(k int)int{var x I=A(k);if k>7{x=B(k)};return x.value()}
+func main(){_=pick(4);_=pick(9)}
+`)
+	for _, flags := range [][]string{nil, {"-N", "-l"}} {
+		args := []string{"tool", "compile", "-complete", "-ownership", "-p", "main", "-S", "-o", filepath.Join(dir, "main.o")}
+		args = append(args, flags...)
+		args = append(args, filepath.Join(dir, "main.go"))
+		out, err := testenv.Command(t, testenv.GoToolPath(t), args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("compile: %v %s", err, out)
+		}
+		var host, helper []string
+		var relocs *[]string
+		for line := range strings.SplitSeq(string(out), "\n") {
+			if line != "" && line[0] != '\t' {
+				relocs = nil
+				fields := strings.Fields(line)
+				if len(fields) > 1 && fields[1] == "STEXT" {
+					switch {
+					case fields[0] == "main.pick":
+						relocs = &host
+					case strings.HasPrefix(fields[0], "main..ownershipDispatch.pick.value."):
+						relocs = &helper
+					}
+				}
+			}
+			if relocs != nil && strings.HasPrefix(line, "\trel ") {
+				if strings.Contains(line, "R_CALLIND") || strings.Contains(line, "R_USEIFACE") || strings.Contains(line, "go:itab.") {
+					t.Fatalf("interface relocation: %s", line)
+				}
+				if before, after, ok := strings.Cut(line, "t=R_CALL "); ok && before != "" {
+					*relocs = append(*relocs, strings.TrimSuffix(after, "+0"))
+				}
+			}
+		}
+		if len(host) != 1 || !strings.HasPrefix(host[0], "main..ownershipDispatch.pick.value.") {
+			t.Fatalf("host targets: %v", host)
+		}
+		slices.Sort(helper)
+		if !slices.Equal(helper, []string{"main.A.value", "main.B.value", "runtime.ownershipFatal"}) {
+			t.Fatalf("dispatcher targets: %v", helper)
 		}
 	}
 }
