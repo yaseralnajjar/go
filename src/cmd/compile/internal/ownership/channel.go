@@ -1,0 +1,169 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+	"go/constant"
+	"internal/abi"
+)
+
+// A private channel can advance only in its defining block. Its head and
+// occupancy are consequently known at every operation, even when the block
+// itself runs repeatedly. Only the queued scalar values need runtime storage.
+type localChannel struct {
+	slots                 *ir.Name
+	capacity, head, count int64
+	closed                bool
+}
+
+func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
+	p, named := n.X.(*ir.Name)
+	mk, made := n.Y.(*ir.MakeExpr)
+	if !direct || !named || p.Class != ir.PAUTO || p.Curfn != c.fn || p.Defn != n ||
+		p.Addrtaken() || p.IsClosureVar() || c.channels[p] != nil ||
+		!made || mk.Op() != ir.OMAKECHAN || len(mk.Init()) != 0 ||
+		mk.Len == nil || len(mk.Len.Init()) != 0 || !scalar(p.Type().Elem()) {
+		reject(n, "channel requires a fresh private buffered make with scalar elements")
+		return n
+	}
+	capacity := bound(mk.Len, -1)
+	elem := p.Type().Elem()
+	if capacity <= 0 || capacity > abi.OwnershipMainStackSize/elem.Size() {
+		reject(n, "channel capacity must be a positive constant within the checked stack limit")
+		return n
+	}
+	if c.channels == nil {
+		c.channels = make(map[*ir.Name]*localChannel)
+	}
+	ch := &localChannel{capacity: capacity, slots: typecheck.TempAt(n.Pos(), c.fn, types.NewArray(elem, capacity))}
+	c.channels[p] = ch
+	c.declare(p)
+	// No slot is read before a send in this execution of the block.
+	return ir.InitExpr(ir.TakeInit(n), ir.NewBlockStmt(n.Pos(), nil))
+}
+
+func (c *checker) localChannelOp(x ir.Node, direct bool) *localChannel {
+	p, ok := x.(*ir.Name)
+	if !ok || !direct || c.channels[p] == nil || c.live[p] != c.depth {
+		reject(x, "channel operation must be a direct statement in the defining block")
+		return nil
+	}
+	return c.channels[p]
+}
+
+func (ch *localChannel) slot(pos src.XPos, index int64) ir.Node {
+	return typecheck.Expr(ir.NewIndexExpr(pos, ch.slots, ir.NewInt(pos, index)))
+}
+
+func (c *checker) sendLocal(n *ir.SendStmt, direct bool) ir.Node {
+	ch := c.localChannelOp(n.Chan, direct)
+	if ch == nil {
+		return n
+	}
+	if ch.closed || ch.count == ch.capacity {
+		reject(n, "channel send may block or send on a closed channel")
+		return n
+	}
+	// The send value, including len(ch), is evaluated before enqueue.
+	c.value(n.Value)
+	slot := ch.slot(n.Pos(), (ch.head+ch.count)%ch.capacity)
+	ch.count++
+	return ir.InitExpr(ir.TakeInit(n), typecheck.Stmt(ir.NewAssignStmt(n.Pos(), slot, n.Value)))
+}
+
+func (c *checker) closeLocal(n *ir.UnaryExpr, direct bool) ir.Node {
+	ch := c.localChannelOp(n.X, direct)
+	if ch == nil {
+		return n
+	}
+	if ch.closed {
+		reject(n, "channel is already closed")
+		return n
+	}
+	ch.closed = true
+	return ir.InitExpr(ir.TakeInit(n), ir.NewBlockStmt(n.Pos(), nil))
+}
+
+func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
+	ch := c.localChannelOp(recv.X, direct)
+	if ch == nil {
+		return n
+	}
+	if n != recv && len(recv.Init()) != 0 {
+		reject(recv, "unsupported channel receive initializer")
+		return n
+	}
+	for _, d := range dst {
+		p, ok := d.(*ir.Name)
+		if !ok || !ir.IsBlank(p) && !scalar(p.Type()) {
+			reject(d, "channel receive requires named scalar destinations")
+			return n
+		}
+		c.write(p)
+	}
+	ready := ch.count != 0
+	if !ready && !ch.closed {
+		reject(recv, "channel receive may block")
+		return n
+	}
+	var body ir.Nodes
+	if len(dst) != 0 {
+		value := ir.NewZero(n.Pos(), recv.Type())
+		if ready {
+			value = ch.slot(n.Pos(), ch.head)
+		}
+		body = append(body, typecheck.Stmt(ir.NewAssignStmt(n.Pos(), dst[0], value)))
+		if len(dst) == 2 {
+			body = append(body, typecheck.Stmt(ir.NewAssignStmt(n.Pos(), dst[1], ir.NewBool(n.Pos(), ready))))
+		}
+	}
+	if ready {
+		ch.head = (ch.head + 1) % ch.capacity
+		ch.count--
+	}
+	return ir.InitExpr(ir.TakeInit(n), ir.NewBlockStmt(n.Pos(), body))
+}
+
+func (c *checker) channelQuery(n, x ir.Node) {
+	p, ok := x.(*ir.Name)
+	if !ok || c.channels[p] == nil || c.live[p] == 0 {
+		reject(x, "channel query requires an initialized private channel")
+		return
+	}
+	if c.channelQueries == nil {
+		c.channelQueries = make(map[ir.Node]int64)
+	}
+	ch := c.channels[p]
+	value := ch.count
+	if n.Op() == ir.OCAP {
+		value = ch.capacity
+	}
+	c.channelQueries[n] = value
+}
+
+func (c *checker) finishChannels() {
+	if len(c.channels) == 0 {
+		return
+	}
+	var replace func(ir.Node) ir.Node
+	replace = func(n ir.Node) ir.Node {
+		if v, ok := c.channelQueries[n]; ok {
+			return ir.NewBasicLit(n.Pos(), n.Type(), constant.MakeInt64(v))
+		}
+		if n.Type() != nil && n.Type().IsChan() {
+			reject(n, "unsupported use of a private channel")
+			return n
+		}
+		ir.EditChildren(n, replace)
+		return n
+	}
+	for i, n := range c.fn.Body {
+		c.fn.Body[i] = replace(n)
+	}
+}

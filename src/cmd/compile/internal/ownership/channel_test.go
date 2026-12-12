@@ -1,0 +1,129 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"fmt"
+	"internal/testenv"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPrivateChannels(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type parcel uint16
+func next(p *parcel) parcel { *p += 3; return *p }
+func record(out *int, n int) { *out = n }
+func work(out *int) bool {
+	ch := make(chan parcel, 2)
+	var p parcel
+	ch <- next(&p)
+	defer record(out, len(ch))
+	ch <- next(&p)
+	full := len(ch)
+	a := <-ch
+	ch <- next(&p)
+	close(ch)
+	b, ok := <-ch
+	c := <-ch
+	d, end := <-ch
+	<-ch
+	return full == 2 && cap(ch) == 2 && len(ch) == 0 && ok && !end && a == 3 && b == 6 && c == 9 && d == 0
+}
+func main() {
+	sum := 0
+	for i := range 7 {
+		var out int
+		if work(&out) && out == 1 { sum++ }
+		c := make(chan int, 1)
+		c <- i + len(c)
+		if cap(c) == 1 { sum++ }
+		v := <-c
+		if v == i { sum++ }
+	}
+	if sum == 21 { println("pass") }
+}`)
+	compareOutputs(t, dir, "pass\n")
+	cmd := testenv.Command(t, testenv.GoToolPath(t), "tool", "nm", filepath.Join(dir, "app"))
+	symbols, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"runtime.makechan", "runtime.chansend", "runtime.chanrecv", "runtime.closechan", "runtime.gopark", "runtime.mallocgc"} {
+		if strings.Contains(string(symbols), name) {
+			t.Errorf("private channel retained %s", name)
+		}
+	}
+}
+
+func TestPrivateChannelHistories(t *testing.T) {
+	dir := setup(t)
+	var src strings.Builder
+	src.WriteString("package main\nfunc main(){var digest uint32\n")
+	var digest uint32
+	for capacity := 1; capacity <= 4; capacity++ {
+		for history := range 32 {
+			fmt.Fprintf(&src, "{ c:=make(chan uint32,%d)\n", capacity)
+			var queue []uint32
+			for step := range 5 {
+				if len(queue) == 0 || history>>step&1 != 0 && len(queue) < capacity {
+					v := uint32(7*history + step)
+					fmt.Fprintf(&src, "c<-%d\n", v)
+					queue = append(queue, v)
+				} else {
+					src.WriteString("{ v:=<-c; digest=digest*31+v }\n")
+					digest = digest*31 + queue[0]
+					queue = queue[1:]
+				}
+				src.WriteString("digest=digest*31+uint32(len(c))\n")
+				digest = digest*31 + uint32(len(queue))
+			}
+			src.WriteString("close(c)\n")
+			for _, v := range queue {
+				src.WriteString("{ v,ok:=<-c; if ok { digest=digest*31+v } }\n")
+				digest = digest*31 + v
+			}
+			src.WriteString("{ v,ok:=<-c; if ok || v!=0 {return} }\n}\n")
+		}
+	}
+	fmt.Fprintf(&src, "if digest==%d{println(\"pass\")}}", digest)
+	write(t, dir, "main.go", src.String())
+	compareOutputs(t, dir, "pass\n")
+}
+
+func TestPrivateChannelRejections(t *testing.T) {
+	dir := setup(t)
+	for _, tc := range []struct{ name, body, want string }{
+		{"empty", "c:=make(chan int,1); <-c", "may block"},
+		{"zero", "c:=make(chan int);close(c)", "channel"},
+		{"large", "c:=make(chan int,1<<30);close(c)", "stack limit"},
+		{"variable", "n:=2;c:=make(chan int,n);close(c)", "positive constant"},
+		{"element", "c:=make(chan *int,1);close(c)", "scalar elements"},
+		{"double_close", "c:=make(chan bool,1);close(c);close(c)", "already closed"},
+		{"closed_send", "c:=make(chan int,2);close(c);c<-1", "closed channel"},
+		{"alias", "c:=make(chan int,1);d:=c;close(d)", "fresh private"},
+		{"branch_send", "c:=make(chan int,1);if flag(){c<-1}", "defining block"},
+		{"loop_receive", "c:=make(chan int,1);c<-1;for range 2{<-c}", "defining block"},
+		{"post", "c:=make(chan int,1);for ;flag();c<-1{}", "defining block"},
+		{"short_circuit", "c:=make(chan bool,1);c<-true;_=false&&<-c", "ownership:"},
+		{"capture", "c:=make(chan int,1);f:=func(){close(c)};f()", "ownership:"},
+		{"select", "c:=make(chan int,1);select{case c<-1:default:}", "ownership:"},
+		{"spawn", "c:=make(chan int,1);go func(){c<-1}()", "ownership:"},
+		{"reassign", "c:=make(chan int,1);c=make(chan int,2);close(c)", "fresh private"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", "package main\nfunc flag() bool { return false };func main(){"+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v\n%s", err, out)
+			}
+			out, err := build(t, dir, "-ownership")
+			if err == nil || !strings.Contains(out, tc.want) || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected %q: %v\n%s", tc.want, err, out)
+			}
+		})
+	}
+}

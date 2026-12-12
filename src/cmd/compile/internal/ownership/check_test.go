@@ -222,7 +222,7 @@ func TestRejections(t *testing.T) {
 		{"global", "var p *int; func main(){p=new(int)}", "package variables"},
 		{"init", "func init(){println(\"init\")}; func main(){}", "initializer"},
 		{"go", "func f(){}; func main(){go f()}", "ownership:"},
-		{"channel", "func main(){c:=make(chan int,1); c<-1}", "ownership:"},
+		{"blocking_channel", "func main(){c:=make(chan int,1); c<-1;c<-2}", "channel send may block"},
 		{"map", "func main(){m:=make(map[int]int); m[1]=2}", "ownership:"},
 		{"interface", "func f(x any){}; func main(){f(1)}", "ownership:"},
 		{"closure", "func main(){x:=1; f:=func(){x++}; f()}", "ownership:"},

@@ -51,7 +51,7 @@ func (c *checker) boolMapIndex(idx *ir.IndexExpr) {
 
 // The frontend attaches the comma-ok read to the first result of a
 // parallel assignment. Check its operands where the frontend put them.
-func (c *checker) boolMapRead(n *ir.AssignListStmt) {
+func (c *checker) pairRead(n *ir.AssignListStmt, direct bool) {
 	if len(n.Lhs) != 2 {
 		reject(n, "unsupported statement "+n.Op().String())
 		return
@@ -73,8 +73,8 @@ func (c *checker) boolMapRead(n *ir.AssignListStmt) {
 		// scalar result may already have an implicit conversion.
 		first, ok := n.Rhs[0].(*ir.ConvExpr)
 		if ok && (first.Op() == ir.OCONVNOP || first.Op() == ir.OCONV) && scalar(first.Type()) {
-			if init := first.Init(); len(init) == 1 && init[0].Op() == ir.OAS2MAPR {
-				c.stmt(init[0], false)
+			if init := first.Init(); len(init) == 1 && (init[0].Op() == ir.OAS2MAPR || init[0].Op() == ir.OAS2RECV) {
+				init[0] = c.stmt(init[0], direct)
 				c.value(first.X)
 				c.value(n.Rhs[1])
 				return

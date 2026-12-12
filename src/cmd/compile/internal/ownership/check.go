@@ -101,6 +101,7 @@ func Check(pkg *ir.Package) {
 		ir.WithFunc(fn, func() {
 			fn.Body = c.block(fn.Body)
 			fn.Body = append(c.deferInit, fn.Body...)
+			c.finishChannels()
 		})
 		fn.Pragma |= ir.Nosplit
 	}
@@ -112,6 +113,8 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
+	channels        map[*ir.Name]*localChannel
+	channelQueries  map[ir.Node]int64
 	deferFrameBytes int64 // fixed loop-defer storage reserved in this function
 	defers          []deferredCall
 	deferInit       ir.Nodes          // initialize registration flags before any branches

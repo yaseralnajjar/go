@@ -119,10 +119,21 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		reject(n, "goroutines are unsupported")
 	case *ir.Decl:
+		if n.X.Type().IsChan() {
+			return ir.InitExpr(ir.TakeInit(n), ir.NewBlockStmt(n.Pos(), nil))
+		}
 		if !plain(n.X.Type()) && !pointer(n.X.Type()) && !view(n.X.Type()) && !boolMap(n.X.Type()) {
 			reject(n, "unsupported local type")
 		}
+	case *ir.SendStmt:
+		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
+		if n.X.Type() != nil && n.X.Type().IsChan() {
+			return c.makeLocalChannel(n, allowOwner)
+		}
+		if recv, ok := n.Y.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV {
+			return c.receiveLocal(n, recv, ir.Nodes{n.X}, allowOwner)
+		}
 		if n.X.Type() != nil && n.X.Type().IsMap() {
 			c.makeBoolMap(n, allowOwner)
 			return n
@@ -151,8 +162,17 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 		}
 	case *ir.AssignListStmt:
-		c.boolMapRead(n)
+		if n.Op() == ir.OAS2RECV {
+			return c.receiveLocal(n, n.Rhs[0].(*ir.UnaryExpr), n.Lhs, allowOwner)
+		}
+		c.pairRead(n, allowOwner)
 	case *ir.UnaryExpr:
+		switch n.Op() {
+		case ir.OCLOSE:
+			return c.closeLocal(n, allowOwner)
+		case ir.ORECV:
+			return c.receiveLocal(n, n, nil, allowOwner)
+		}
 		if n.Op() == ir.OCLEAR {
 			c.localBoolMap(n.X)
 		} else {

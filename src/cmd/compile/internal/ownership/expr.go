@@ -37,7 +37,9 @@ func (c *checker) value(v ir.Node) {
 		c.call(v.(*ir.CallExpr), false)
 	case ir.OLEN, ir.OCAP:
 		x := v.(*ir.UnaryExpr).X
-		if v.Op() == ir.OLEN && x.Type().IsMap() {
+		if x.Type().IsChan() {
+			c.channelQuery(v, x)
+		} else if v.Op() == ir.OLEN && x.Type().IsMap() {
 			c.localBoolMap(x)
 		} else if view(x.Type()) {
 			c.borrow(x)
