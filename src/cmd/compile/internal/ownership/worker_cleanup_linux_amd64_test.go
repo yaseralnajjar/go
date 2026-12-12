@@ -126,8 +126,8 @@ func workerMappingEvents(t *testing.T, trace string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mapping := regexp.MustCompile(`^mmap\(NULL, (4096|16384|32768),.* = (0x[0-9a-f]+)$`)
-	release := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), (4096|16384|32768)\)\s+= 0$`)
+	mapping := regexp.MustCompile(`^mmap\(NULL, (4096|8192|16384|32768),.* = (0x[0-9a-f]+)$`)
+	release := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), (4096|8192|16384|32768)\)\s+= 0$`)
 	type region struct{ name, size string }
 	live := map[string]region{}
 	var events []string

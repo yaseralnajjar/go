@@ -10,41 +10,44 @@ import (
 	"cmd/compile/internal/types"
 )
 
-func boolMap(t *types.Type) bool {
-	return t.IsMap() && t.Key().IsBoolean() && scalar(t.Elem()) && !t.HasShape()
+func localMapType(t *types.Type) bool {
+	return t.IsMap() && scalar(t.Key()) && scalar(t.Elem()) && !t.HasShape()
 }
 
 // A defining make creates a distinct map on every entry to its block.
 // Only direct operations on its name are permitted; no map header escapes.
-func (c *checker) makeBoolMap(as *ir.AssignStmt, allowOwner bool) {
+func (c *checker) makeLocalMap(as *ir.AssignStmt, allowOwner bool) {
 	p, ok := as.X.(*ir.Name)
 	mk, made := as.Y.(*ir.MakeExpr)
-	if !ok || !allowOwner || !boolMap(p.Type()) || p.Class != ir.PAUTO || p.Curfn != c.fn ||
+	if !ok || !allowOwner || !localMapType(p.Type()) || p.Class != ir.PAUTO || p.Curfn != c.fn ||
 		p.IsClosureVar() || p.Addrtaken() || p.Defn != as || c.live[p] != 0 ||
 		!made || mk.Op() != ir.OMAKEMAP || len(mk.Init()) != 0 || mk.Len == nil || len(mk.Len.Init()) != 0 || !ir.IsZero(mk.Len) {
-		reject(as, "map requires a fresh local make with boolean keys, scalar values, and no capacity hint")
+		reject(as, "map requires a fresh local make with scalar keys and values, and no capacity hint")
 		return
 	}
 	c.declare(p)
+	if p.Type().Key().IsInteger() {
+		c.heap = append(c.heap, p)
+	}
 	pkg := typecheck.Target
-	if pkg.OwnershipBoolMaps == nil {
-		pkg.OwnershipBoolMaps = make(map[*ir.Func][]*ir.Name)
+	if pkg.OwnershipMaps == nil {
+		pkg.OwnershipMaps = make(map[*ir.Func][]*ir.Name)
 	}
-	pkg.OwnershipBoolMaps[c.fn] = append(pkg.OwnershipBoolMaps[c.fn], p)
+	pkg.OwnershipMaps[c.fn] = append(pkg.OwnershipMaps[c.fn], p)
 }
 
-func (c *checker) localBoolMap(v ir.Node) {
+func (c *checker) localMap(v ir.Node) {
 	p, ok := v.(*ir.Name)
-	if !ok || !boolMap(p.Type()) || p.Curfn != c.fn || p.IsClosureVar() || c.live[p] <= 0 {
-		reject(v, "expected an initialized local boolean-key map")
+	if !ok || !localMapType(p.Type()) || p.Curfn != c.fn || p.IsClosureVar() || c.live[p] <= 0 {
+		reject(v, "expected an initialized local map")
 	}
 }
 
-func (c *checker) boolMapIndex(idx *ir.IndexExpr) {
+func (c *checker) mapIndex(idx *ir.IndexExpr) {
 	if len(idx.Init()) != 0 {
 		reject(idx, "unsupported map index initializer")
 		return
 	}
-	c.localBoolMap(idx.X)
+	c.localMap(idx.X)
 	c.value(idx.Index)
 }

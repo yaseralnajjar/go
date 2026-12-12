@@ -256,19 +256,23 @@ var runtimeDecls = [...]struct {
 	{"asanregisterglobals", funcTag, 136},
 	{"ownershipAlloc", funcTag, 164},
 	{"ownershipFree", funcTag, 165},
+	{"ownershipIntMapLoad", funcTag, 166},
+	{"ownershipIntMapStore", funcTag, 167},
+	{"ownershipIntMapDelete", funcTag, 168},
+	{"ownershipIntMapClear", funcTag, 102},
 	{"ownershipWrite", funcTag, 31},
 	{"ownershipFatal", funcTag, 9},
-	{"ownershipSharedChan", funcTag, 166},
+	{"ownershipSharedChan", funcTag, 169},
 	{"ownershipSpawn", funcTag, 9},
-	{"ownershipExchange", funcTag, 167},
-	{"ownershipWorkerExchange", funcTag, 168},
-	{"ownershipExchangePointer", funcTag, 169},
-	{"ownershipWorkerExchangePointer", funcTag, 170},
+	{"ownershipExchange", funcTag, 170},
+	{"ownershipWorkerExchange", funcTag, 171},
+	{"ownershipExchangePointer", funcTag, 172},
+	{"ownershipWorkerExchangePointer", funcTag, 173},
 	{"KeepAlive", funcTag, 11},
 }
 
 func runtimeTypes() []*types.Type {
-	var typs [171]*types.Type
+	var typs [174]*types.Type
 	typs[0] = types.ByteType
 	typs[1] = types.NewPtr(typs[0])
 	typs[2] = types.Types[types.TANY]
@@ -435,11 +439,14 @@ func runtimeTypes() []*types.Type {
 	typs[163] = newSig(params(typs[7], typs[67], typs[162], typs[30], typs[13], typs[71], typs[71]), params(typs[67]))
 	typs[164] = newSig(params(typs[5]), params(typs[3]))
 	typs[165] = newSig(params(typs[3], typs[5]), nil)
-	typs[166] = newSig(nil, params(typs[7]))
-	typs[167] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24]))
-	typs[168] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
-	typs[169] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3]))
-	typs[170] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
+	typs[166] = newSig(params(typs[3], typs[24]), params(typs[24], typs[6]))
+	typs[167] = newSig(params(typs[3], typs[24], typs[24]), nil)
+	typs[168] = newSig(params(typs[3], typs[24]), nil)
+	typs[169] = newSig(nil, params(typs[7]))
+	typs[170] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24]))
+	typs[171] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
+	typs[172] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3]))
+	typs[173] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
 	return typs[:]
 }
 

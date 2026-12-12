@@ -32,7 +32,7 @@ func (c *checker) value(v ir.Node) {
 	case ir.ONAME, ir.ODEREF, ir.ODOT, ir.ODOTPTR, ir.OINDEX:
 		c.place(v)
 	case ir.OINDEXMAP:
-		c.boolMapIndex(v.(*ir.IndexExpr))
+		c.mapIndex(v.(*ir.IndexExpr))
 	case ir.OCALLFUNC:
 		c.call(v.(*ir.CallExpr), false)
 	case ir.OLEN, ir.OCAP:
@@ -40,7 +40,7 @@ func (c *checker) value(v ir.Node) {
 		if x.Type().IsChan() {
 			c.channelQuery(v, x)
 		} else if v.Op() == ir.OLEN && x.Type().IsMap() {
-			c.localBoolMap(x)
+			c.localMap(x)
 		} else if view(x.Type()) {
 			c.borrow(x)
 		} else {

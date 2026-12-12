@@ -19,6 +19,10 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 		if p == moved {
 			continue
 		}
+		if p.Type().IsMap() {
+			list = append(list, typecheck.Stmt(ir.NewUnaryExpr(pos, ir.OCLEAR, p)))
+			continue
+		}
 		if record := c.growing[p]; record != nil {
 			list = append(list, dropSlice(pos, record))
 			continue
@@ -118,7 +122,7 @@ func (c *checker) pairRead(n *ir.AssignListStmt, direct bool) {
 		c.write(p)
 	}
 	if n.Op() == ir.OAS2MAPR {
-		c.boolMapIndex(n.Rhs[0].(*ir.IndexExpr))
+		c.mapIndex(n.Rhs[0].(*ir.IndexExpr))
 		return
 	}
 	if n.Op() == ir.OAS2 && len(n.Rhs) == 2 {
@@ -162,7 +166,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 			return n
 		}
-		if !plain(n.X.Type()) && !pointer(n.X.Type()) && !view(n.X.Type()) && !boolMap(n.X.Type()) {
+		if !plain(n.X.Type()) && !pointer(n.X.Type()) && !view(n.X.Type()) && !localMapType(n.X.Type()) {
 			reject(n, "unsupported local type")
 		}
 	case *ir.SendStmt:
@@ -195,11 +199,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return c.receiveLocal(n, recv, ir.Nodes{n.X}, allowOwner)
 		}
 		if n.X.Type() != nil && n.X.Type().IsMap() {
-			c.makeBoolMap(n, allowOwner)
+			c.makeLocalMap(n, allowOwner)
 			return n
 		}
 		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
-			c.boolMapIndex(idx)
+			c.mapIndex(idx)
 			c.value(n.Y)
 			return n
 		}
@@ -234,7 +238,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return c.receiveLocal(n, n, nil, allowOwner)
 		}
 		if n.Op() == ir.OCLEAR {
-			c.localBoolMap(n.X)
+			c.localMap(n.X)
 		} else {
 			reject(n, "unsupported statement "+n.Op().String())
 		}
@@ -243,7 +247,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			reject(n, "unsupported assignment operator")
 		}
 		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
-			c.boolMapIndex(idx)
+			c.mapIndex(idx)
 		} else {
 			c.write(n.X)
 		}
@@ -344,7 +348,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 	case *ir.CallExpr:
 		if n.Op() == ir.ODELETE {
-			c.localBoolMap(n.Args[0])
+			c.localMap(n.Args[0])
 			c.value(n.Args[1])
 			return n
 		}

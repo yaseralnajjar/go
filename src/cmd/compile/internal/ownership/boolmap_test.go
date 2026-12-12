@@ -263,7 +263,7 @@ func TestBoolMapRejections(t *testing.T) {
 		{"hint", "func main(){n:=2;m:=make(map[bool]int,n);_=len(m)}", "map requires a fresh local make"},
 		{"literal", "func main(){m:=map[bool]int{true:1};_=len(m)}", "map requires a fresh local make"},
 		{"ptr", "func main(){m:=make(map[bool]*int);m[true]=new(int)}", "unsupported local type"},
-		{"key", "func main(){m:=make(map[int]int);m[0]=1}", "unsupported local type"},
+		{"key", "func main(){m:=make(map[float64]int);m[0]=1}", "unsupported local type"},
 		{"parallel_target", "func main(){m:=make(map[bool]int);m[true],m[false]=1,2}", "unsupported statement AS2"},
 		{"read_target", "func main(){m:=make(map[bool]int);var ok bool;m[true],ok=m[false];_=ok}", "unsupported statement AS2"},
 		{"range_target", "func main(){m:=make(map[bool]int);var a [2]int;for _,m[true]=range a{}}", "unsupported storage location INDEXMAP"},

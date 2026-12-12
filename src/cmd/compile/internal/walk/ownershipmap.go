@@ -12,16 +12,28 @@ import (
 	"cmd/internal/src"
 )
 
-// localBoolMaps associates a checked source map with two private slots.
-// The value in an absent slot is always zero. No map header is materialized.
-type localBoolMaps map[*ir.Name]*ir.Name
+// localMaps associates each checked source map with its private storage.
+type localMaps map[*ir.Name]*ir.Name
 
-func lowerBoolMaps(fn *ir.Func, names []*ir.Name) {
-	maps := make(localBoolMaps, len(names))
+func lowerLocalMaps(fn *ir.Func, names []*ir.Name) {
+	maps := make(localMaps, len(names))
 	for _, p := range names {
 		if p.Class != ir.PAUTO || p.Addrtaken() || p.Esc() == ir.EscHeap {
 			base.ErrorfAt(p.Pos(), 0, "ownership: map storage must stay local")
 			return
+		}
+		if p.Type().Key().IsInteger() {
+			// Layout shared with runtime.ownershipIntMap.
+			t := types.NewStruct([]*types.Field{
+				types.NewField(p.Pos(), typecheck.Lookup(".base"), types.NewPtr(types.Types[types.TUINT8])),
+				types.NewField(p.Pos(), typecheck.Lookup(".used"), types.Types[types.TUINTPTR]),
+				types.NewField(p.Pos(), typecheck.Lookup(".capacity"), types.Types[types.TUINTPTR]),
+			})
+			record := typecheck.TempAt(p.Pos(), fn, t)
+			record.SetAddrtaken(true)
+			record.SetNonMergeable(true)
+			maps[p] = record
+			continue
 		}
 		slot := types.NewStruct([]*types.Field{
 			types.NewField(p.Pos(), typecheck.Lookup(".value"), p.Type().Elem()),
@@ -41,19 +53,19 @@ func lowerBoolMaps(fn *ir.Func, names []*ir.Name) {
 
 // order has sequenced all map operands, including calls in keys and values.
 // Preserve conditional initializers at the node on which order placed them.
-func (m localBoolMaps) editList(list ir.Nodes) {
+func (m localMaps) editList(list ir.Nodes) {
 	for i, n := range list {
 		list[i] = m.edit(n)
 	}
 }
 
-func (m localBoolMaps) edit(n ir.Node) ir.Node {
+func (m localMaps) edit(n ir.Node) ir.Node {
 	init := ir.TakeInit(n)
 	m.editList(init)
 	return ir.InitExpr(init, m.replace(n))
 }
 
-func (m localBoolMaps) storage(n ir.Node) *ir.Name {
+func (m localMaps) storage(n ir.Node) *ir.Name {
 	p, _ := n.(*ir.Name)
 	return m[p]
 }
@@ -64,7 +76,7 @@ func boolMapSlot(pos src.XPos, storage *ir.Name, index ir.Node) ir.Node {
 	return typecheck.Expr(slot)
 }
 
-func (m localBoolMaps) replace(n ir.Node) ir.Node {
+func (m localMaps) replace(n ir.Node) ir.Node {
 	pos := n.Pos()
 	switch n := n.(type) {
 	case *ir.Decl:
@@ -90,7 +102,13 @@ func (m localBoolMaps) replace(n ir.Node) ir.Node {
 		if n.Op() == ir.OAS2MAPR {
 			idx := n.Rhs[0].(*ir.IndexExpr)
 			if storage := m.storage(idx.X); storage != nil {
-				slot := boolMapSlot(pos, storage, m.key(idx))
+				if storage.Type().IsStruct() {
+					word, ok, read := readIntMap(pos, storage, mapWord(m.key(idx)))
+					n.SetOp(ir.OAS2)
+					n.Rhs = ir.Nodes{mapScalar(word, idx.Type()), ok}
+					return ir.NewBlockStmt(pos, ir.Nodes{read, n})
+				}
+				slot := boolMapSlot(pos, storage, byteindex(m.key(idx)))
 				tmp := typecheck.TempAt(pos, ir.CurFunc, slot.Type())
 				save := typecheck.Stmt(ir.NewAssignStmt(pos, tmp, slot))
 				n.SetOp(ir.OAS2)
@@ -101,6 +119,10 @@ func (m localBoolMaps) replace(n ir.Node) ir.Node {
 	case *ir.IndexExpr:
 		if n.Op() == ir.OINDEXMAP && !n.Assigned {
 			if storage := m.storage(n.X); storage != nil {
+				if storage.Type().IsStruct() {
+					word, _, read := readIntMap(pos, storage, mapWord(m.edit(n.Index)))
+					return ir.InitExpr(ir.Nodes{read}, mapScalar(word, n.Type()))
+				}
 				slot := boolMapSlot(pos, storage, byteindex(m.edit(n.Index)))
 				return typecheck.DotField(pos, slot, 0)
 			}
@@ -108,6 +130,9 @@ func (m localBoolMaps) replace(n ir.Node) ir.Node {
 	case *ir.CallExpr:
 		if n.Op() == ir.ODELETE {
 			if storage := m.storage(n.Args[0]); storage != nil {
+				if storage.Type().IsStruct() {
+					return intMapCall(pos, "ownershipIntMapDelete", storage, mapWord(m.edit(n.Args[1])))
+				}
 				slot := boolMapSlot(pos, storage, byteindex(m.edit(n.Args[1])))
 				return typecheck.Stmt(ir.NewAssignStmt(pos, slot, nil))
 			}
@@ -116,8 +141,14 @@ func (m localBoolMaps) replace(n ir.Node) ir.Node {
 		if storage := m.storage(n.X); storage != nil {
 			switch n.Op() {
 			case ir.OCLEAR:
+				if storage.Type().IsStruct() {
+					return intMapCall(pos, "ownershipIntMapClear", storage)
+				}
 				return typecheck.Stmt(ir.NewAssignStmt(pos, storage, nil))
 			case ir.OLEN:
+				if storage.Type().IsStruct() {
+					return typecheck.Conv(typecheck.DotField(pos, storage, 1), types.Types[types.TINT])
+				}
 				present := func(i int64) ir.Node {
 					slot := boolMapSlot(pos, storage, ir.NewInt(pos, i))
 					return byteindex(typecheck.DotField(pos, slot, 1))
@@ -132,17 +163,20 @@ func (m localBoolMaps) replace(n ir.Node) ir.Node {
 
 // A map index used as an assignment operand does not pass through edit
 // directly. Retain any initializer that order attached to that operand.
-func (m localBoolMaps) key(idx *ir.IndexExpr) ir.Node {
+func (m localMaps) key(idx *ir.IndexExpr) ir.Node {
 	init := ir.TakeInit(idx)
 	m.editList(init)
-	return ir.InitExpr(init, byteindex(m.edit(idx.Index)))
+	return ir.InitExpr(init, m.edit(idx.Index))
 }
 
-func (m localBoolMaps) store(as ir.Node, idx *ir.IndexExpr, rhs ir.Node) ir.Node {
+func (m localMaps) store(as ir.Node, idx *ir.IndexExpr, rhs ir.Node) ir.Node {
 	pos := as.Pos()
 	storage := m.storage(idx.X)
+	if storage.Type().IsStruct() {
+		return m.integerMapStore(as, idx, rhs, storage)
+	}
 	key := typecheck.TempAt(pos, ir.CurFunc, types.Types[types.TINT])
-	save := typecheck.Stmt(ir.NewAssignStmt(pos, key, m.key(idx)))
+	save := typecheck.Stmt(ir.NewAssignStmt(pos, key, byteindex(m.key(idx))))
 	field := func(i int) ir.Node { return typecheck.DotField(pos, boolMapSlot(pos, storage, key), i) }
 	switch n := as.(type) {
 	case *ir.AssignStmt:

@@ -11,8 +11,8 @@ type Package struct {
 	// OwnershipAppends associates checked self-appends with their backing allocation records.
 	OwnershipAppends map[*CallExpr]*Name
 
-	// OwnershipBoolMaps lists the nonescaping local maps lowered after ordering.
-	OwnershipBoolMaps map[*Func][]*Name
+	// OwnershipMaps lists the nonescaping local maps lowered after ordering.
+	OwnershipMaps map[*Func][]*Name
 
 	// OwnershipReadOnly records checked, call-duration borrows by formal index.
 	// Each bit belongs to a concrete function, independent of its signature type.

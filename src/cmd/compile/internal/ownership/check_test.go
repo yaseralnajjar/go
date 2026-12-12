@@ -223,7 +223,7 @@ func TestRejections(t *testing.T) {
 		{"init", "func init(){println(\"init\")}; func main(){}", "initializer"},
 		{"go", "func f(){}; func main(){go f()}", "ownership:"},
 		{"blocking_channel", "func main(){c:=make(chan int,1); c<-1;c<-2}", "channel send may block"},
-		{"map", "func main(){m:=make(map[int]int); m[1]=2}", "ownership:"},
+		{"map", "func main(){m:=make(map[string]int); m[\"a\"]=2}", "ownership:"},
 		{"interface", "func f(x any){}; func main(){f(1)}", "ownership:"},
 		{"closure", "func main(){x:=1; f:=func(){x++}; f()}", "ownership:"},
 		{"panic", "func main(){panic(1)}", "ownership:"},

@@ -91,6 +91,10 @@ func (ctxt *Link) checkOwnershipText() {
 	tramp, shared := lookup("MainTrampoline"), lookup("SharedChan")
 	claim, alloc := lookup("Claim"), lookup("Alloc")
 	grow, resize := lookup("GrowSlice"), lookup("Resize")
+	mapLoad, mapStore := lookup("IntMapLoad"), lookup("IntMapStore")
+	mapDelete, mapClear := lookup("IntMapDelete"), lookup("IntMapClear")
+	mapFind := ldr.Lookup("runtime.(*ownershipIntMap).find", sym.SymVerABIInternal)
+	mapEntry := ldr.Lookup("runtime.(*ownershipIntMap).entry", sym.SymVerABIInternal)
 	nextCap := ldr.Lookup("runtime.nextslicecap", sym.SymVerABIInternal)
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
@@ -171,11 +175,15 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == 0 {
 				continue
 			}
-			if target == grow {
+			if target == grow || target == mapLoad || target == mapStore || target == mapDelete || target == mapClear {
 				unit := ldr.SymUnit(s)
 				if !isText || unit == nil || !unit.Lib.Ownership || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
 					Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
 				}
+			}
+			if target == mapFind && (s != mapLoad && s != mapStore && s != mapDelete || !ctxt.ownershipCall(s, r)) ||
+				target == mapEntry && (s != mapFind && s != mapLoad && s != mapStore && s != mapDelete || !ctxt.ownershipCall(s, r)) {
+				Exitf("ownership: %s requires private map operation %s", ldr.SymName(s), ldr.SymName(target))
 			}
 			if target == claim && (s != alloc || !ctxt.ownershipCall(s, r)) ||
 				(target == resize || target == nextCap) && (s != grow || !ctxt.ownershipCall(s, r)) {
@@ -308,7 +316,8 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 				continue
 			}
 			switch name {
-			case "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipGrowSlice":
+			case "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipGrowSlice",
+				"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear":
 				// Compiler-generated operations on the worker's own storage.
 			default:
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
@@ -356,7 +365,9 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return false
 	}
 	switch ldr.SymName(s) {
-	case "runtime.ownershipClaim", "runtime.ownershipGrowSlice", "runtime.nextslicecap":
+	case "runtime.ownershipClaim", "runtime.ownershipGrowSlice", "runtime.nextslicecap",
+		"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear",
+		"runtime.(*ownershipIntMap).find", "runtime.(*ownershipIntMap).entry":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
