@@ -39,7 +39,7 @@ func TestRuntimeInventory(t *testing.T) {
 		switch f.Name {
 		case "runtime.makechan":
 			have[f.Name] = slices.ContainsFunc(f.Relocations, func(r reloc) bool {
-				return r.Target == "runtime.mallocgc" && r.Type == "R_CALL" && r.Size != 0
+				return r.Target == "runtime.mallocgc" && r.Type == "R_CALL" && r.Size != 0 && r.Instruction != nil && strings.HasPrefix(r.Instruction.Instruction, "CALL ")
 			})
 		case "runtime.park_m":
 			have[f.Name] = len(f.Indirect) > 0 && slices.ContainsFunc(f.Relocations, func(r reloc) bool { return r.Type == "R_CALLIND" })
@@ -59,5 +59,31 @@ func TestRuntimeInventory(t *testing.T) {
 	}
 	if err := run(path, []string{"runtime.nonexistentSchedulerEntry"}, &b); err == nil {
 		t.Fatal("missing text symbol was accepted")
+	}
+}
+
+// A REX prefix can precede a zero-width call marker, and a tail jump through
+// memory need not have any relocation. Both transfers must still be recorded.
+func TestInstructionEvidence(t *testing.T) {
+	fn := function{Relocations: []reloc{{Offset: 1, Type: "R_CALLIND"}}}
+	if err := fn.decode([]byte{0x41, 0xff, 0xd4, 0xff, 0x23, 0xc3}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fn.Indirect) != 2 || fn.Indirect[0].Offset != 0 || fn.Indirect[1].Offset != 3 ||
+		fn.Relocations[0].Instruction == nil || fn.Relocations[0].Instruction.Offset != 0 {
+		t.Fatalf("%+v", fn)
+	}
+	code := []byte{0xe8, 0, 0, 0, 0, 0xc3}
+	for _, r := range []reloc{
+		{Offset: 0, Size: 4, Type: "R_CALL"},
+		{Offset: 2, Size: 4, Type: "R_CALL"},
+		{Offset: 1, Type: "R_CALLIND"},
+		{Offset: 6, Size: 4, Type: "R_PCREL"},
+		{Offset: 0, Type: "RelocType(10000)"},
+	} {
+		bad := function{Relocations: []reloc{r}}
+		if err := bad.decode(code); err == nil {
+			t.Errorf("accepted %+v", r)
+		}
 	}
 }

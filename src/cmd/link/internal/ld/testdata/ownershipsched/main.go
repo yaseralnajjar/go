@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 
 	"cmd/internal/archive"
 	"cmd/internal/goobj"
@@ -23,23 +24,33 @@ import (
 )
 
 type function struct {
-	Member      string
-	Name        string
-	ABI         uint16
-	TextSHA256  string
-	Locals      uint32
-	NoSplit     bool
-	Relocations []reloc
-	Indirect    []transfer
+	Member       string
+	ObjectHeader string
+	Inlined      []inlined
+	Name         string
+	ABI          uint16
+	TextSHA256   string
+	Locals       uint32
+	NoSplit      bool
+	Relocations  []reloc
+	Indirect     []transfer
+}
+
+type inlined struct {
+	Parent   int32
+	ParentPC int32
+	Callee   string
+	Ref      goobj.SymRef
 }
 
 type reloc struct {
-	Offset int32
-	Size   uint8
-	Type   string
-	Addend int64
-	Target string
-	Ref    goobj.SymRef
+	Offset      int32
+	Size        uint8
+	Type        string
+	Addend      int64
+	Target      string
+	Ref         goobj.SymRef
+	Instruction *transfer `json:",omitempty"`
 }
 
 type transfer struct {
@@ -74,6 +85,9 @@ func run(path string, names []string, out io.Writer) error {
 	}
 	var result []function
 	for _, entry := range a.Entries {
+		if entry.Type == archive.EntryNativeObj {
+			return fmt.Errorf("%s: native object cannot be inventoried as Go text", entry.Name)
+		}
 		if entry.Type != archive.EntryGoObj {
 			continue
 		}
@@ -108,6 +122,7 @@ func run(path string, names []string, out io.Writer) error {
 				return fmt.Errorf("%s(%s) %s: %w", path, entry.Name, name, err)
 			}
 			fn.Member = entry.Name
+			fn.ObjectHeader, _, _ = strings.Cut(string(entry.Obj.TextHeader), "\n")
 			result = append(result, fn)
 			found[name] = true
 		}
@@ -136,7 +151,14 @@ func describe(r *goobj.Reader, i uint32, refs map[goobj.SymRef]string) (function
 			if !ok {
 				return fn, fmt.Errorf("nonlocal funcinfo %v", a.Sym())
 			}
-			fn.Locals = new(goobj.FuncInfo).ReadLocals(r.Data(j))
+			var info goobj.FuncInfo
+			data := r.Data(j)
+			fn.Locals = info.ReadLocals(data)
+			lengths := info.ReadFuncInfoLengths(data)
+			for k := range lengths.NumInlTree {
+				node := info.ReadInlTree(data, lengths.InlTreeOff, k)
+				fn.Inlined = append(fn.Inlined, inlined{node.Parent, node.ParentPC, targetName(r, node.Func, refs), node.Func})
+			}
 			haveInfo = true
 		}
 	}
@@ -150,10 +172,28 @@ func describe(r *goobj.Reader, i uint32, refs map[goobj.SymRef]string) (function
 			Addend: rel.Add(), Target: targetName(r, ref, refs), Ref: ref,
 		})
 	}
+	if err := fn.decode(code); err != nil {
+		return fn, err
+	}
+	return fn, nil
+}
+
+func (fn *function) decode(code []byte) error {
+	// A zero-width use marker carries no instruction field. Code and
+	// R_CALLIND markers are matched below to the containing instruction.
+	var positions []int
+	for i, r := range fn.Relocations {
+		if strings.HasPrefix(r.Type, "RelocType(") {
+			return fmt.Errorf("unknown relocation %s", r.Type)
+		}
+		if r.Size != 0 || r.Type == "R_CALLIND" {
+			positions = append(positions, i)
+		}
+	}
 	for offset := 0; offset < len(code); {
 		inst, err := x86asm.Decode(code[offset:], 64)
 		if err != nil || inst.Op == 0 || inst.Len <= 0 {
-			return fn, fmt.Errorf("cannot decode instruction at +%#x", offset)
+			return fmt.Errorf("cannot decode instruction at +%#x", offset)
 		}
 		switch inst.Op {
 		case x86asm.CALL, x86asm.JMP, x86asm.LCALL, x86asm.LJMP:
@@ -161,9 +201,38 @@ func describe(r *goobj.Reader, i uint32, refs map[goobj.SymRef]string) (function
 				fn.Indirect = append(fn.Indirect, transfer{offset, inst.String()})
 			}
 		}
-		offset += inst.Len
+		end := offset + inst.Len
+		for len(positions) > 0 {
+			rel := &fn.Relocations[positions[0]]
+			start := int(rel.Offset)
+			if start >= end {
+				break
+			}
+			if start < offset || start+int(rel.Size) > end {
+				return fmt.Errorf("%s at +%#x crosses an instruction boundary", rel.Type, start)
+			}
+			switch rel.Type {
+			case "R_CALL", "R_PCREL":
+				if rel.Type == "R_CALL" && inst.Op != x86asm.CALL && inst.Op != x86asm.JMP {
+					return fmt.Errorf("call relocation at +%#x on %s", start, inst)
+				}
+				if inst.PCRel != int(rel.Size) || offset+inst.PCRelOff != start {
+					return fmt.Errorf("%s at +%#x does not match the displacement of %s", rel.Type, start, inst)
+				}
+			case "R_CALLIND":
+				if _, direct := inst.Args[0].(x86asm.Rel); inst.Op != x86asm.CALL || direct {
+					return fmt.Errorf("indirect call marker at +%#x on %s", start, inst)
+				}
+			}
+			rel.Instruction = &transfer{offset, inst.String()}
+			positions = positions[1:]
+		}
+		offset = end
 	}
-	return fn, nil
+	if len(positions) > 0 {
+		return fmt.Errorf("relocation outside instruction bytes")
+	}
+	return nil
 }
 
 // The Go object format numbers definitions in four consecutive blocks.
