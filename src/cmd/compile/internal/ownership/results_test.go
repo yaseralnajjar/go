@@ -14,31 +14,64 @@ import (
 )
 
 const resultLeaf = `package leaf
-func Read(p, q *int) (int, bool) { return *p + 1, *q == 4 }
-func Write(p, q *int) (int, bool) { *p++; return *p, *q == 4 }
-func Count[T ~int](x T) (T, bool) { return x+1, x == 2 }
-func Three(x int) (int, byte, int) { return x, 255, x+2 }
-func Add(x, y uint64) (sum, carry uint64) { sum=x+y; if sum<x {carry=1}; return }`
+
+func Read(p, q *int) (int, bool)   { return *p + 1, *q == 4 }
+func Write(p, q *int) (int, bool)  { *p++; return *p, *q == 4 }
+func Bump(p *int) (int, bool)      { *p++; return *p, true }
+func Count[T ~int](x T) (T, bool)  { return x + 1, x == 2 }
+func Three(x int) (int, byte, int) { return x, 255, x + 2 }
+func Add(x, y uint64) (sum, carry uint64) {
+	sum = x + y
+	if sum < x {
+		carry = 1
+	}
+	return
+}`
 
 func TestScalarCallResults(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", resultLeaf)
 	write(t, dir, "main.go", `package main
+
 import "example.org/check/leaf"
+
 type N int
-func triple(x int) (int,byte,int) { a,b,c:=leaf.Three(x); return a,b,c }
+
+func triple(x int) (int, byte, int) { a, b, c := leaf.Three(x); return a, b, c }
+func named() (x, y int)             { x, _, y = leaf.Three(3); return }
 func main() {
 	var a int
 	var b byte
-	a,b,a=triple(3)
-	if a!=5 || b!=255 { return }
-	_,_,_=triple(7)
-	x:=4
-	p:=&x
-	if v,ok:=leaf.Read(p,&x); !ok || v!=5 {return}
-	if v,ok:=leaf.Count(2); !ok || v!=3 {return}
-	if v,ok:=leaf.Count(N(4)); ok || v!=5 {return}
-	if s,c:=leaf.Add(^uint64(0),1); s!=0 || c!=1{return}
+	a, b, a = triple(3)
+	if a != 5 || b != 255 {
+		return
+	}
+	_, _, _ = triple(7)
+	x := 4
+	p := &x
+	if v, ok := leaf.Read(p, &x); !ok || v != 5 {
+		return
+	}
+	if v, ok := leaf.Count(2); !ok || v != 3 {
+		return
+	}
+	if v, ok := leaf.Count(N(4)); ok || v != 5 {
+		return
+	}
+	if s, c := leaf.Add(^uint64(0), 1); s != 0 || c != 1 {
+		return
+	}
+	if a, c := named(); a != 3 || c != 5 {
+		return
+	}
+	_, _ = leaf.Bump(p)
+	if x != 5 {
+		return
+	}
+	func() { a, _, a = leaf.Three(a) }()
+	if a != 7 {
+		return
+	}
 	println("pass")
 }`)
 	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
