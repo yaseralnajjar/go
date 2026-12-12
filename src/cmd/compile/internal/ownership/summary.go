@@ -15,11 +15,11 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
 )
 
 const (
 	summaryMagic     = "GoOB"
-	summaryVersion   = 2
 	freshResult      = 1
 	firstParamResult = 2
 )
@@ -93,7 +93,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorExit()
 	}
 	w.WriteString(summaryMagic)
-	w.WriteByte(summaryVersion)
+	w.WriteByte(objabi.OwnershipVersion)
 	var header [2 * binary.MaxVarintLen64]byte
 	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
 	data = binary.AppendUvarint(data, fact.Result)
@@ -109,8 +109,12 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if err != nil || fact == nil {
 		return err
 	}
-	ptr := sig.NumResults() == 1 && pointer(sig.Result(0).Type)
-	if (fact.Result != 0) != ptr {
+	validResult := sig.NumResults() == 0 && fact.Result == 0
+	if sig.NumResults() == 1 {
+		t := sig.Result(0).Type
+		validResult = fact.Result == 0 && scalar(t) || fact.Result != 0 && pointer(t)
+	}
+	if !validResult {
 		return errors.New("result kind does not match signature")
 	}
 	if fact.Result >= firstParamResult {
@@ -146,7 +150,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	if version != summaryVersion {
+	if version != objabi.OwnershipVersion {
 		return nil, nil
 	}
 	count, ok := summaryUint(r)

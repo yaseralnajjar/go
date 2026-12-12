@@ -29,13 +29,19 @@ func value(n int) int {
 	r[0]+=x
 	return q[0]+r[0]
 }
-func main(){ if value(19)==43 {println("pass")} }`)
+func promoted(n int) *leaf.Page {
+	p:=new(leaf.Page)
+	p[0]=n
+	return leaf.Keep(p)
+}
+func check() int { p:=promoted(9); return p[0] }
+func main(){ if value(19)==43 && check()==9 {println("pass")} }`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=example.org/check/leaf=-N -l"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		t.Run(strings.Join(flags, " "), func(t *testing.T) {
 			if out, err := build(t, dir, flags...); err != nil {
 				t.Fatalf("build: %v\n%s", err, out)
 			}
-			checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 -1 write")
+			checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 -1 3 -3 write")
 		})
 	}
 }

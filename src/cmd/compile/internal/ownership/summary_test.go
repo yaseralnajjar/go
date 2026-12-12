@@ -12,11 +12,12 @@ import (
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
 	"cmd/internal/src"
 )
 
 func trailer(arity int, result uint64, mask []byte) string {
-	data := append([]byte(summaryMagic), summaryVersion)
+	data := append([]byte(summaryMagic), objabi.OwnershipVersion)
 	data = binary.AppendUvarint(data, uint64(arity))
 	data = binary.AppendUvarint(data, result)
 	return string(append(data, mask...))
@@ -87,6 +88,23 @@ func TestSummary(t *testing.T) {
 	for _, wire := range []string{"", "other", summaryMagic + "\x03\x01\xff"} {
 		if got, err := readSummary(strings.NewReader(wire), 1); got != nil || err != nil {
 			t.Errorf("unknown %x: got %v, %v", wire, got, err)
+		}
+	}
+}
+
+// A scalar/void tag cannot certify an owning slice or one part of a tuple.
+func TestUnsupportedSummaryResults(t *testing.T) {
+	pos := src.NoXPos
+	plain := types.NewStruct(nil)
+	field := func(typ *types.Type) *types.Field { return types.NewField(pos, nil, typ) }
+	for _, results := range [][]*types.Field{
+		{field(types.NewSlice(plain))},
+		{field(types.NewPtr(plain)), field(plain)},
+	} {
+		fn := ir.NewFunc(pos, pos, &types.Sym{Name: "F", Pkg: types.LocalPkg}, types.NewSignature(nil, nil, results))
+		wire := strings.NewReader(trailer(0, 0, nil))
+		if err := ReadSummary(wire, fn); err == nil || err.Error() != "result kind does not match signature" {
+			t.Fatalf("unexpected summary validation: %v", err)
 		}
 	}
 }

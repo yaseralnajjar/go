@@ -69,7 +69,7 @@ func relaySource(n ir.Node) ir.Node {
 	return nil
 }
 
-// identityArgument recognizes a private function whose entire body returns
+// identityArgument recognizes a local function whose entire body returns
 // its sole argument unchanged. Evaluating this call only evaluates the
 // argument. Other pointer-returning helpers can read or mutate its storage.
 func identityArgument(call *ir.CallExpr) ir.Node {

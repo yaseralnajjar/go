@@ -27,6 +27,7 @@ func TestPointerChannelHandoff(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main, events string }{
 		{"round trip", "q:=<-c;q[2047]=q[0]+1;c<-q", "p:=batch.New(40);c<-p;r:=<-c;if r[0]+r[2047]!=81{println(\"bad\")}", "A 1 B write -1 -B -A"},
 		{"imported returned owner", "q:=<-c;q[0]++;c<-q", "p:=batch.New(1);q:=batch.Keep(p);c<-q;r:=<-c;if r[0]!=2{println(\"bad\")}", "A 1 B write -1 -B -A"},
+		{"promoted imported relay", "q:=<-c;q[0]++;c<-q", "p:=new(batch.Batch);p[0]=8;q:=batch.Keep(p);c<-q;r:=<-c;if r[0]!=9{println(\"bad\")}", "A 1 B write -1 -B -A"},
 		{"promoted replacement", "q:=<-c;r:=new(Batch);r[0]=q[0]+1;b:=relay(r);c<-b", "a:=new(batch.Batch);a[0]=7;p:=a;c<-p;r:=<-c;if r[0]!=8{println(\"bad\")}", "A 1 B 2 write -2 -1 -B -A"},
 		{"cancel promoted send", "q:=<-c;r:=new(Batch);r[0]=q[0]+1;c<-r", "p:=new(batch.Batch);c<-p", "A 1 B 2 write -2 -1 -B -A"},
 		{"promoted across cancellation", "r:=new(Batch);r[0]=8;p:=<-c;q:=<-c;_=p[0]+q[0];c<-r", "p:=new(batch.Batch);c<-p", "A 1 B 2 write -1 -2 -B -A"},
