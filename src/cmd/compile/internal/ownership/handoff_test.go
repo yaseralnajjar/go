@@ -102,7 +102,8 @@ func checkHandoffSymbols(t *testing.T, path, wantCore string) {
 			}
 		case "_rt0_amd64_linux_ownership_handoff":
 			entry = sym.Value == f.Entry
-		case "runtime.mallocgc", "runtime.gcStart", "runtime.newproc", "runtime.chansend1", "runtime.chanrecv1", "runtime.makechan", "runtime.newobject":
+		case "runtime.mallocgc", "runtime.gcStart", "runtime.newproc", "runtime.chansend1", "runtime.chanrecv1", "runtime.makechan", "runtime.newobject",
+			"runtime.growslice", "runtime.growsliceBuf", "runtime.moveSliceNoScan", "runtime.morestack_noctxt":
 			t.Errorf("unexpected dependency %s", sym.Name)
 		}
 	}

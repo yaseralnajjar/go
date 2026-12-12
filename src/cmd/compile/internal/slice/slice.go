@@ -118,15 +118,12 @@ import (
 	"cmd/compile/internal/typecheck"
 )
 
-func Funcs(all []*ir.Func, checkBorrowInlining bool) {
+func Funcs(all []*ir.Func) {
 	if base.Flag.N != 0 {
 		return
 	}
 	for _, fn := range all {
-		analyze(fn, checkBorrowInlining)
-		if checkBorrowInlining && len(typecheck.Target.OwnershipAppends) != 0 {
-			checkOwnershipFrame(fn)
-		}
+		analyze(fn)
 	}
 	for _, fn := range all {
 		if ir.MatchAstDump(fn, "slice") {
@@ -135,7 +132,7 @@ func Funcs(all []*ir.Func, checkBorrowInlining bool) {
 	}
 }
 
-func analyze(fn *ir.Func, checkBorrowInlining bool) {
+func analyze(fn *ir.Func) {
 	type sliceInfo struct {
 		// Slice variable.
 		s *ir.Name
@@ -170,10 +167,6 @@ func analyze(fn *ir.Func, checkBorrowInlining bool) {
 		// (possibly implicitly), like s[i:j].
 		capUsed bool
 	}
-
-	// Only checked compilation needs to remember calls whose inlining could
-	// change an owned slice's observable small-buffer capacity.
-	var borrowers map[*ir.Name]*ir.CallExpr
 
 	// Every variable (*ir.Name) that we are tracking will have
 	// a non-nil *sliceInfo in its Opt field.
@@ -394,15 +387,6 @@ func analyze(fn *ir.Func, checkBorrowInlining bool) {
 			n := n.(*ir.CallExpr)
 			for idx, arg := range n.Args {
 				if i := tracking(arg); i != nil {
-					if checkBorrowInlining {
-						callee := ir.StaticCalleeName(ir.StaticValue(n.Fun))
-						if callee == nil || callee.Func == nil || callee.Func.Pragma&ir.Noinline == 0 {
-							if borrowers == nil {
-								borrowers = make(map[*ir.Name]*ir.CallExpr)
-							}
-							borrowers[i.s] = n
-						}
-					}
 					if !argLeak(n, idx) {
 						// Passing s to a nonescaping arg is ok.
 						i.okUses++
@@ -480,9 +464,7 @@ func analyze(fn *ir.Func, checkBorrowInlining bool) {
 			if record != nil {
 				// The checked frame owns the backing storage until its lexical
 				// drop. Keep its escape verdict and never insert a move2heap.
-				if call := borrowers[i.s]; call != nil {
-					base.ErrorfAt(call.Pos(), 0, "ownership: slice capacity depends on inlining this borrow")
-				} else if i.transition != nil && i.capUsed {
+				if i.transition != nil && i.capUsed {
 					for _, a := range i.appends {
 						if a.Esc() != ir.EscNone {
 							base.ErrorfAt(a.Pos(), 0, "ownership: capacity-preserving append requires frame-local storage")

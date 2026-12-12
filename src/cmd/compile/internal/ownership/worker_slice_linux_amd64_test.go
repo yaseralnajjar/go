@@ -40,8 +40,8 @@ func main(){c:=make(chan uint64);go worker.Run(c,40000)
 	y:=<-c;emit(y)
 	emit(data.Digest(40000))
 }`)
-			write(t, dir, "data/data.go", "package data\ntype Word "+typ+"\nfunc Digest(n int)uint64{"+grow+";return h}")
-			write(t, dir, "worker/worker.go", "package worker\nimport \"example.org/check/data\"\ntype Word "+typ+"\nfunc Run(c chan uint64,n int){"+grow+";c<-h;c<-data.Digest(n);<-c}")
+			write(t, dir, "data/data.go", "package data\ntype Word "+typ+"\n//go:noinline\nfunc Digest(n int)uint64{"+grow+";return h}")
+			write(t, dir, "worker/worker.go", "package worker\nimport \"example.org/check/data\"\ntype Word "+typ+"\n//go:noinline\nfunc Run(c chan uint64,n int){"+grow+";c<-h;c<-data.Digest(n);<-c}")
 			for _, flag := range []string{"", "example.org/check=-N -l", "example.org/check/worker=-N -l", "example.org/check/data=-N -l", "all=-l", "all=-N -l"} {
 				var flags []string
 				if flag != "" {
@@ -52,7 +52,11 @@ func main(){c:=make(chan uint64);go worker.Run(c,40000)
 					if out, err := build(t, dir, flags...); err != nil {
 						t.Fatalf("build %v: %v\n%s", flags, err, out)
 					}
-					out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+					app := filepath.Join(dir, "app")
+					if len(flags) > 0 && flags[0] == "-ownership" {
+						checkHandoffSymbols(t, app, "runtime.ownershipExchangeCore")
+					}
+					out, err := testenv.Command(t, app).CombinedOutput()
 					if err != nil || len(out) != 3*65 {
 						t.Fatalf("run %v: %v %q", flags, err, out)
 					}
@@ -82,6 +86,7 @@ func TestWorkerSliceMappings(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			write(t, dir, "main.go", fmt.Sprintf(`package main
+//go:noinline
 func w(c chan int){var s []int;for i:=range 4096 {s=append(s,i)};sum:=0;for _,v:=range s{sum+=v};c<-sum;%s;println("late")}
 func main(){c:=make(chan int);go w(c);x:=<-c;%sif x==4096*4095/2 {println("pass")}}`, scenario.wop, scenario.mop))
 			if out, err := build(t, dir, "-ownership"); err != nil {
@@ -171,6 +176,7 @@ func TestWorkerSliceStackBuffer(t *testing.T) {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", fmt.Sprintf(`package main
+//go:noinline
 func worker(c chan int,n int) {
 	var s []int
 	total:=0
@@ -205,6 +211,7 @@ func TestOwnedAppendBorrowCapacity(t *testing.T) {
 		write(t, dir, "capacity/capacity.go", "package capacity\n"+pragma+"func Read(s []int)int{return cap(s)}")
 		write(t, dir, "main.go", `package main
 import "example.org/check/capacity"
+//go:noinline
 func f(n int)int{
 	var s []int
 	total:=0
@@ -248,6 +255,7 @@ func TestOwnershipSlicePolicyFlags(t *testing.T) {
 import "example.org/check/data"
 func main(){if data.F(4)>0{println("ok")}}`)
 	write(t, dir, "data/data.go", `package data
+//go:noinline
 func F(n int)int{var s []int;v:=0;for i:=range n{s=append(s,i);v+=cap(s)};for _,x:=range s{v+=x};return v}`)
 	for _, tc := range []struct{ flag, want string }{
 		{"example.org/check=-N", "use -N -l together"},

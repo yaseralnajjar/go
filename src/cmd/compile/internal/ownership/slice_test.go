@@ -141,7 +141,9 @@ func main() {
 func TestOwnedAppendZeroTail(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
+//go:noinline
 func fill(s []byte) { for i := range s { s[i] = 0xdd } }
+//go:noinline
 func tail(s []byte, start int) bool {
 	for i, v := range s { if i >= start && v != 0 { return false } }
 	return true
@@ -252,6 +254,7 @@ func tail(s []byte) bool {
 	for _,v:=range s[len(s):cap(s)] {if v!=0 {return false}}
 	return true
 }
+//go:noinline
 func check(n int) bool {
 	for round:=range 4 {
 		var s []byte
@@ -304,6 +307,48 @@ func TestOwnedAppendRepeatedInline(t *testing.T) {
 			}
 			if got, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(got) != string(want) {
 				t.Fatalf("checked %v: %v %q, want %q", flags, err, got, want)
+			}
+		}
+	}
+}
+
+// Each owner has its own backing store even though their element types
+// match. The third owner uses the one-shot buffer rather than the ladder.
+func TestOwnedAppendDistinctBuffers(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func f(n int) int {
+	var a,b,d []uint64
+	for i:=range n {
+		a=append(a,uint64(i+1))
+		b=append(b,uint64(i+11))
+		d=append(d,uint64(i+21))
+	}
+	for i,v:=range a {if v!=uint64(i+1){return 0}}
+	for i,v:=range b {if v!=uint64(i+11){return 0}}
+	for range d{}
+	for i,v:=range d {if v!=uint64(i+21){return 0}}
+	return cap(a)*100+cap(b)*10+cap(d)
+}
+func main(){
+	v:=f(3)
+	if v==334 {println("334")}else if v==444 {println("444")}else{println("bad")}
+}`)
+	for _, tc := range []struct{ flag, want string }{{"", "334\n"}, {"all=-l", "334\n"}, {"all=-N -l", "444\n"}} {
+		for _, checked := range []bool{false, true} {
+			var flags []string
+			if checked {
+				flags = append(flags, "-ownership")
+			}
+			if tc.flag != "" {
+				flags = append(flags, "-gcflags="+tc.flag)
+			}
+			if out, err := build(t, dir, flags...); err != nil {
+				t.Fatalf("build %v: %v %s", flags, err, out)
+			}
+			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != tc.want {
+				t.Fatalf("run %v: %v %q, want %q", flags, err, out, tc.want)
 			}
 		}
 	}

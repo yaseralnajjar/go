@@ -227,7 +227,6 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		types.LocalPkg.Prefix = "main"
 	}
 
-	checkBorrowInlining := base.Flag.Ownership && base.Flag.LowerL != 0
 	if base.Flag.Ownership {
 		// The inliner reloads bodies from unified IR, before ownership drops.
 		ownership.Check(typecheck.Target)
@@ -302,7 +301,8 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	base.Timer.Start("fe", "escapes")
 	escape.Funcs(typecheck.Target.Funcs)
 
-	slice.Funcs(typecheck.Target.Funcs, checkBorrowInlining)
+	slice.Funcs(typecheck.Target.Funcs)
+	base.ExitIfErrors()
 
 	loopvar.LogTransformations(transformed)
 

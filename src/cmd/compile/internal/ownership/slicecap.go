@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package slice
+package ownership
 
 import (
 	"cmd/compile/internal/base"
@@ -10,18 +10,17 @@ import (
 	"cmd/compile/internal/typecheck"
 )
 
-// Ordinary append can use the full small buffer once per stack frame.
+// Ordinary append can use its full small buffer once per stack frame.
 // Inlining an owner into a loop shares that one use between iterations.
 // A checked call keeps its own frame, so its cap can agree on the first
-// invocation and differ on the next one. The size-class buffer (UseBuf)
-// can be reused on every invocation and does not have this ambiguity.
-func checkOwnershipFrame(fn *ir.Func) {
-	if fn.Pragma&ir.Noinline != 0 || fn.Sym().Name == "main" && fn.Sym().Pkg.Name == "main" {
-		return
-	}
+// invocation and differ on the next one. Inlining a borrower can also
+// change which growth strategy the ordinary slice optimizer selects.
+func checkAppendCapacity(fn *ir.Func) {
+	stableFrame := fn.Pragma&ir.Noinline != 0 || fn.Sym().Name == "main" && fn.Sym().Pkg.Name == "main"
 	var candidates []*ir.CallExpr
 	exposed := make(map[*ir.Name]bool)
-	expose := func(n ir.Node) {
+	borrower := make(map[*ir.Name]ir.Node)
+	expose := func(n ir.Node, call ir.Node) {
 		for {
 			switch x := n.(type) {
 			case *ir.SliceExpr:
@@ -30,6 +29,9 @@ func checkOwnershipFrame(fn *ir.Func) {
 				n = x.X
 			case *ir.Name:
 				exposed[x] = true
+				if call != nil {
+					borrower[x] = call
+				}
 				return
 			default:
 				return
@@ -38,37 +40,52 @@ func checkOwnershipFrame(fn *ir.Func) {
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		switch x := n.(type) {
+		case *ir.ClosureExpr:
+			for _, v := range x.Func.ClosureVars {
+				if v.Type().IsSlice() {
+					expose(v.Outer, x)
+				}
+			}
 		case *ir.UnaryExpr:
 			if x.Op() == ir.OCAP && x.X.Type().IsSlice() {
-				expose(x.X)
+				expose(x.X, nil)
 			}
 		case *ir.SliceExpr:
-			expose(x.X)
+			expose(x.X, nil)
 		case *ir.CallExpr:
 			if x.Op() == ir.OCALLFUNC {
+				var call ir.Node
+				callee := ir.StaticCalleeName(ir.StaticValue(x.Fun))
+				if callee == nil || callee.Func == nil || callee.Func.Pragma&ir.Noinline == 0 {
+					call = x
+				}
 				for _, arg := range x.Args {
 					if arg.Type().IsSlice() {
-						expose(arg)
+						expose(arg, call)
 					}
 				}
-			} else if x.Op() == ir.OAPPEND && typecheck.Target.OwnershipAppends[x] != nil &&
-				!x.UseBuf && x.Esc() == ir.EscNone && oncePerFrame(x) {
+			} else if x.Op() == ir.OAPPEND && typecheck.Target.OwnershipAppends[x] != nil && canUseAppendBuffer(x) {
 				candidates = append(candidates, x)
 			}
 		}
 	})
 	for _, a := range candidates {
 		p := a.Args[0].(*ir.Name)
-		if exposed[p] {
-			base.ErrorfAt(a.Pos(), 0, "ownership: slice capacity may change if %v is inlined into a loop", fn.Sym())
-			delete(exposed, p)
+		if !exposed[p] {
+			continue
 		}
+		if call := borrower[p]; call != nil {
+			base.ErrorfAt(call.Pos(), 0, "ownership: slice capacity depends on inlining this borrow (use -l or a //go:noinline borrower)")
+		} else if !stableFrame {
+			base.ErrorfAt(a.Pos(), 0, "ownership: slice capacity may change if %v is inlined into a loop (use -l or //go:noinline)", fn.Sym())
+		}
+		delete(exposed, p)
 	}
 }
 
 // The full-buffer path requires an empty slice, an insufficient old cap,
 // and a requested length no larger than the full buffer.
-func oncePerFrame(a *ir.CallExpr) bool {
+func canUseAppendBuffer(a *ir.CallExpr) bool {
 	p := a.Args[0].(*ir.Name)
 	width := p.Type().Elem().Size()
 	count := int64(len(a.Args) - 1)

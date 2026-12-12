@@ -128,6 +128,11 @@ func Check(pkg *ir.Package) {
 		base.Errorf("ownership: use -N -l together to preserve slice capacities across package boundaries")
 	}
 	writes := effects.check()
+	if base.Errors() == 0 && base.Flag.LowerL != 0 && len(pkg.OwnershipAppends) != 0 {
+		for _, fn := range pkg.Funcs {
+			checkAppendCapacity(fn)
+		}
+	}
 	base.Ctxt.Ownership = base.Errors() == 0
 	if base.Ctxt.Ownership {
 		recordReadOnly(pkg, writes)
