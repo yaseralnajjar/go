@@ -14,6 +14,15 @@ import (
 	"unsafe"
 )
 
+// The larger entry owns one mapping until main returns. The goroutine
+// descriptor has a stable address across both gogo transitions.
+var ownershipMainG g
+
+const (
+	ownershipStackSize = abi.OwnershipMainStackSize
+	ownershipGuardPage = 4096 // Linux/amd64 base page size
+)
+
 // Each set bit denotes a slot with one owner. The owner may transfer the
 // allocation to another worker before release. Slot contents never hold Go
 // pointers, and the pool backing arrays have fixed addresses.

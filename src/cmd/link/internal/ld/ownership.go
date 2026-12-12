@@ -8,10 +8,14 @@ import (
 	"cmd/internal/objabi"
 	"cmd/link/internal/loader"
 	"cmd/link/internal/sym"
+	"internal/abi"
 	"internal/buildcfg"
 )
 
-const ownershipEntry = "_rt0_amd64_linux_ownership"
+const (
+	ownershipEntry      = "_rt0_amd64_linux_ownership"
+	ownershipStackEntry = "_rt0_amd64_linux_ownership_stack"
+)
 
 func (ctxt *Link) selectOwnershipEntry() {
 	main := ctxt.LibraryByPkg["main"]
@@ -29,7 +33,7 @@ func (ctxt *Link) selectOwnershipEntry() {
 		}
 	}
 	if main == nil || !main.Ownership {
-		if *flagEntrySymbol == ownershipEntry {
+		if *flagEntrySymbol == ownershipEntry || *flagEntrySymbol == ownershipStackEntry {
 			Exitf("ownership entry requires a checked main")
 		}
 		return
@@ -39,24 +43,41 @@ func (ctxt *Link) selectOwnershipEntry() {
 		ctxt.linkShared || *flagEntrySymbol != "_rt0_amd64_linux" {
 		Exitf("ownership requires an internally linked linux/amd64 (v1) executable with the default entry")
 	}
+	entry := ctxt.ownershipBootstrap(ownershipEntry)
+	sc := newStackCheck(ctxt, false)
+	name := ownershipEntry
+	if sc.check(entry) > objabi.StackNosplit(false)-sc.callSize {
+		name = ownershipStackEntry
+		ctxt.ownershipBootstrap(name)
+	}
+	ctxt.ownership = true
+	*flagEntrySymbol = name
+}
+
+func (ctxt *Link) ownershipBootstrap(name string) loader.Sym {
 	ldr := ctxt.loader
-	entry := ldr.Lookup(ownershipEntry, sym.SymVerABI0)
+	entry := ldr.Lookup(name, sym.SymVerABI0)
 	if entry == 0 || !ldr.SymType(entry).IsText() || !ldr.IsFromAssembly(entry) ||
 		ldr.SymUnit(entry) == nil || ldr.SymUnit(entry).Lib.Pkg != "runtime" {
 		Exitf("ownership: checked executable requires the ownership runtime; use go build -ownership")
 	}
-	ctxt.ownership = true
-	*flagEntrySymbol = ownershipEntry
+	return entry
 }
 
 // Check the executable code reachable after dead-code elimination. Prefer
 // reporting the edge from checked code that introduced a runtime dependency.
 func (ctxt *Link) checkOwnershipText() {
 	ldr := ctxt.loader
-	entry := ldr.Lookup(ownershipEntry, sym.SymVerABI0)
+	entry := ldr.Lookup(*flagEntrySymbol, sym.SymVerABI0)
 	settls := ldr.Lookup("runtime.settls", sym.SymVerABI0)
 	g0 := ldr.Lookup("runtime.g0", 0)
 	m0 := ldr.Lookup("runtime.m0", 0)
+	large := *flagEntrySymbol == ownershipStackEntry
+	run := ldr.Lookup("runtime.ownershipRunMain", sym.SymVerABIInternal)
+	enter := ldr.Lookup("runtime.ownershipEnterMain", sym.SymVerABIInternal)
+	tramp := ldr.Lookup("runtime.ownershipMainTrampoline", sym.SymVerABIInternal)
+	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
+	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
@@ -70,6 +91,13 @@ func (ctxt *Link) checkOwnershipText() {
 			if !ctxt.ownershipTextOK(s) {
 				unsupported = s
 				continue
+			}
+			if large {
+				info := ldr.FuncInfo(s)
+				if ldr.AttrExternal(s) || !info.Valid() || ldr.Pcsp(s) == 0 ||
+					(info.FuncFlag()&abi.FuncFlagSPWrite != 0 && !ctxt.ownershipGogoBody(s)) {
+					Exitf("ownership: cannot establish stack usage of %s", ldr.SymName(s))
+				}
 			}
 			if !ldr.IsNoSplit(s) {
 				Exitf("ownership: reachable function %s requires a split stack", ldr.SymName(s))
@@ -87,6 +115,12 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if s != entry && (target == settls || target == g0 || target == m0) {
 				Exitf("ownership: %s requires bootstrap-only symbol %s", ldr.SymName(s), ldr.SymName(target))
+			}
+			if large && ((target == gogo && s != enter && s != tramp) ||
+				(target == run && s != entry) ||
+				((target == mainG || target == enter || target == tramp) && s != run) ||
+				(ctxt.ownershipGogoBody(target) && s != gogo)) {
+				Exitf("ownership: %s requires a private stack transition", ldr.SymName(s))
 			}
 			if isText && ldr.AttrReachable(target) && ldr.SymType(target).IsText() && !ctxt.ownershipTextOK(target) {
 				Exitf("ownership: %s requires unsupported function %s", ldr.SymName(s), ldr.SymName(target))
@@ -113,6 +147,12 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return false
 	}
 	switch ldr.SymName(s) {
+	case "runtime.ownershipRunMain", "runtime.ownershipEnterMain", "runtime.ownershipMainTrampoline":
+		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.gogo":
+		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0
+	case "gogo":
+		return *flagEntrySymbol == ownershipStackEntry && ctxt.ownershipGogoBody(s)
 	case "runtime.settls":
 		// The bootstrap uses the assembly ABI0 leaf directly, before TLS
 		// is available. An ABI wrapper cannot be used at this point.
@@ -127,4 +167,48 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return true
 	}
 	return false
+}
+
+// gogo's private assembly body is the only code permitted to restore SP.
+// Only runtime.gogo can branch to it.
+func (ctxt *Link) ownershipGogoBody(s loader.Sym) bool {
+	ldr := ctxt.loader
+	if !ldr.IsFileLocal(s) || ldr.SymName(s) != "gogo" || !ldr.IsFromAssembly(s) {
+		return false
+	}
+	unit := ldr.SymUnit(s)
+	return unit != nil && unit.Lib.Pkg == "runtime"
+}
+
+// All checked Go functions in the larger executable run below the main
+// trampoline. Every runtime helper still has the ordinary nosplit bound.
+func (ctxt *Link) ownershipMainStackText(s loader.Sym) bool {
+	ldr := ctxt.loader
+	unit := ldr.SymUnit(s)
+	return unit != nil && (unit.Lib.Ownership ||
+		unit.Lib.Pkg == "runtime" && ldr.SymName(s) == "runtime.ownershipMainTrampoline")
+}
+
+// gogo switches stacks without a normal call edge. Account for the
+// trampoline as a separate root and for the zero return PC below stack.hi.
+// Bounds use the final object code and stay below stackCheckCycle, the
+// sentinel shared by cycles and heights too large for the ordinary check.
+func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
+	small := ctxt.loader.Lookup(ownershipEntry, sym.SymVerABI0)
+	if sc.check(small) <= systemLimit {
+		ctxt.Errorf(small, "ownership: stack entry selection changed during linking")
+		return
+	}
+	for _, s := range ctxt.Textp {
+		height := sc.check(s)
+		if ctxt.ownershipMainStackText(s) {
+			if height > abi.OwnershipMainStackSize-sc.callSize {
+				ctxt.Errorf(s, "ownership: call chain exceeds the %d-byte main stack or is recursive", abi.OwnershipMainStackSize)
+				return
+			}
+		} else if height > systemLimit {
+			ctxt.Errorf(s, "ownership: runtime call chain exceeds the %d-byte nosplit stack budget", systemLimit)
+			return
+		}
+	}
 }

@@ -67,6 +67,11 @@ func (ctxt *Link) doStackCheck() {
 		limit -= 8
 	}
 
+	if ctxt.ownership && *flagEntrySymbol == ownershipStackEntry {
+		ctxt.checkOwnershipStackHeights(sc, limit)
+		return
+	}
+
 	// Compute stack heights without any back-tracking information.
 	// This will almost certainly succeed and we can simply
 	// return. If it fails, we do a second pass with back-tracking

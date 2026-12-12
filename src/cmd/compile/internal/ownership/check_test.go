@@ -246,7 +246,7 @@ func TestRejections(t *testing.T) {
 		{"range_defer_variadic", "func f(n ...int){};func main(){for i:=range 2 {defer f(i,i)}}", "ownership:"},
 		{"range_defer_goexit", "import \"runtime\";func main(){for range 2 {defer runtime.Goexit()}}", "unsupported"},
 		{"range_defer_method", "type T int;func (p *T) write(){};func main(){var v T;for range 2 {defer v.write()}}", "ownership:"},
-		{"range_defer_recursion", "func again(n int){if n>0 {again(n-1)}};func main(){for range 2 {defer again(20)}}", "nosplit stack"},
+		{"range_defer_recursion", "func again(n int){if n>0 {again(n-1)}};func main(){for range 2 {defer again(20)}}", "recursive"},
 		{"range_defer_result", "func cell()*int{return new(int)};func main(){for range 2 {defer cell()}}", "discarded owner"},
 		{"range_defer_division", "func use(x int){};func f(n int){for range 2 {defer use(3/n)}};func main(){f(1)}", "panicdivide"},
 		{"range_defer_budget", "func use(n int){};func main(){for i:=range 8 {" + strings.Repeat("defer use(i);", 14) + "}}", "stack budget"},
@@ -263,7 +263,7 @@ func TestRejections(t *testing.T) {
 		{"deferred_closure", "func main(){x:=1;defer func(){println(\"closure\");x++}()}", "named function"},
 		{"unsafe", "import \"unsafe\"; func main(){_=unsafe.Sizeof(1)}", "unsupported"},
 		{"runtime", "import \"runtime\"; func main(){runtime.GC()}", "unsupported"},
-		{"recursion", "func f(x int)int{if x==0{return 0};return x+f(x-1)};func main(){_=f(3)}", "nosplit stack"},
+		{"recursion", "func f(x int)int{if x==0{return 0};return x+f(x-1)};func main(){_=f(3)}", "recursive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\n"+tc.code+"\n")

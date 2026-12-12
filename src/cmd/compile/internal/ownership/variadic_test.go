@@ -149,14 +149,15 @@ func touch(s ...int)int{n:=0;for i:=range s{s[i]++;n+=s[i]};return n}
 	write(t, dir, "main.go", fmt.Sprintf(decls+`func main(){for range 3 {if touch(%s)!=82{return}};println("pass")}`, args(41)))
 	compareOutputs(t, dir, "pass\n")
 	nested := "func nested(s ...int)int{n:=touch(" + args(60) + ");for _,v:=range s{n+=v};return n}\n"
-	for _, tc := range []struct{ call, diag string }{
-		{"touch(" + args(101) + ")", "pack exceeds the nosplit stack budget"},
-		{"touch(" + args(100) + ")", "nosplit stack over"},
-		{"nested(" + args(60) + ")", "nosplit stack over"},
+	for _, tc := range []struct{ call, want string }{
+		{"touch(" + args(100) + ")", "200"},
+		{"nested(" + args(60) + ")", "180"},
 	} {
-		write(t, dir, "main.go", decls+nested+"func main(){_="+tc.call+"}")
-		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.diag) {
-			t.Fatalf("want %q: %v\n%s", tc.diag, err, out)
-		}
+		write(t, dir, "main.go", decls+nested+"func main(){if "+tc.call+"=="+tc.want+"{println(\"pass\")}}")
+		compareOutputs(t, dir, "pass\n")
+	}
+	write(t, dir, "main.go", decls+"func main(){_=touch("+args(101)+")}")
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "pack exceeds the nosplit stack budget") {
+		t.Fatalf("oversized argument pack: %v\n%s", err, out)
 	}
 }

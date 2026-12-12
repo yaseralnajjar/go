@@ -274,7 +274,7 @@ The current entry cannot start a Go goroutine. A scheduler-enabled implementatio
 
 #### Bootstrap for native scheduling
 
-On Linux/amd64 the ownership entry sets up Go’s bootstrap goroutine (`g0`) and initial OS thread (`m0`) before calling checked `main`. The runtime stores their mutual references, puts `g0` in R14 and thread-local storage, and records the initial stack window and guards. Checked call chains still run on the process stack under the linker’s nosplit budget. Starting another goroutine or moving this stack requires further scheduler and lifetime support. [Ownership entry](../../../../runtime/ownership_linux_amd64.s) · [Upstream bootstrap](../../../../runtime/asm_amd64.s)
+On Linux/amd64 the ownership entry sets up Go’s bootstrap goroutine (`g0`) and initial OS thread (`m0`) before calling checked `main`. The runtime stores their mutual references, puts `g0` in R14 and thread-local storage, and records the initial stack window and guards. Checked call chains that fit the ordinary nosplit budget run on the process stack. Larger statically bounded chains use the owned main stack described below. Starting another goroutine or moving this stack requires further scheduler and lifetime support. [Ownership entry](../../../../runtime/ownership_linux_amd64.s) · [Upstream bootstrap](../../../../runtime/asm_amd64.s)
 
 Startup now requires Linux syscall filters to allow `arch_prctl(ARCH_SET_FS)`, as in ordinary Go on this target. Only the runtime entry can reference the TLS setup routine and the two bootstrap globals from executable code or mapped data. A native test single-steps the unmodified executable to `main`, reads the registers and memory, and checks the links and stack bounds using Go’s DWARF type descriptions. [Linux TLS setup](../../../../runtime/sys_linux_amd64.s) · [Link checks](../../../link/internal/ld/ownership.go) · [Bootstrap test](bootstrap_linux_amd64_test.go)
 
@@ -283,6 +283,12 @@ On one Linux/amd64 CPU, 101 alternating batches of 25 empty checked processes ha
 ```sh
 bin/go test -run '^$' -bench '^BenchmarkBootstrap$' -count=15 cmd/compile/internal/ownership
 ```
+
+#### Owned main stack
+
+A checked program whose direct calls exceed the initial nosplit budget can use one fixed 16 KiB main stack on Linux/amd64. The linker selects the entry from the machine-code call depth, then checks the final call graph. The main trampoline and checked functions must fit in 16 KiB including the terminal return slot. Runtime helpers keep the ordinary nosplit budget. Recursion, missing stack metadata and unverified stack-pointer changes cause a link error. The compiler still limits the size of each temporary variadic pack.
+
+The larger entry maps five 4 KiB pages and protects the low page against access. Go’s native `gogo` restores TLS, R14 and SP from a `gobuf` for each transition. A fixed trampoline calls checked `main` on the four usable pages. After return, the initial thread clears the retired goroutine’s stack pointers and unmaps all five pages on `g0`. Failing to protect the low page releases the mapping before exit. Programs within the original budget use their original entry and make no stack-mapping syscall. This stack does not move. Starting another user goroutine still requires a scheduler. [Stack bounds](../../../link/internal/ld/ownership.go) · [Runtime entry](../../../../runtime/ownership_linux_amd64.s) · [Native stack switch](../../../../runtime/asm_amd64.s)
 
 ### Design requirements for extending the checked subset
 

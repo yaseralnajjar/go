@@ -11,25 +11,7 @@
 // Checked code runs on the initial thread and process stack. Establish
 // its g0/m0 identity as rt0_go does, before entering the internal ABI.
 TEXT _rt0_amd64_linux_ownership(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
-	CLD
-	XORQ BP, BP
-	LEAQ runtime·g0(SB), CX
-	MOVQ SP, (g_stack+stack_hi)(CX)
-	LEAQ (-64*1024)(SP), AX // same initial stack window as rt0_go
-	MOVQ AX, (g_stack+stack_lo)(CX)
-	ADDQ $const_stackGuard, AX
-	MOVQ AX, g_stackguard0(CX)
-	MOVQ AX, g_stackguard1(CX)
-
-	LEAQ runtime·m0+m_tls(SB), DI
-	CALL runtime·settls(SB)
-	LEAQ runtime·g0(SB), R14
-	LEAQ runtime·m0(SB), AX
-	MOVQ AX, g_m(R14)
-	MOVQ R14, m_g0(AX)
-	get_tls(CX)
-	MOVQ R14, g(CX)
-	XORPS X15, X15
+#include "ownership_g0_amd64.h"
 	CALL main·main<ABIInternal>(SB)
 	XORL DI, DI
 	MOVL $231, AX // exit_group
@@ -110,3 +92,93 @@ unavailable:
 	RET
 unmappedZero:
 	JMP runtime·ownershipFatal<ABIInternal>(SB)
+
+// For larger, bounded call chains, main runs on a private nonmoving stack.
+// The g0 frame owns the mapping, including its low guard page.
+TEXT _rt0_amd64_linux_ownership_stack(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
+#include "ownership_g0_amd64.h"
+	CALL runtime·ownershipRunMain<ABIInternal>(SB)
+	XORL DI, DI
+	MOVL $231, AX // exit_group
+	SYSCALL
+	HLT
+
+TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$8-0
+	MOVL $(const_ownershipGuardPage+const_ownershipStackSize), AX
+	CALL runtime·ownershipMap<ABIInternal>(SB)
+	MOVQ AX, base-8(SP)
+	MOVQ AX, DI
+	MOVL $const_ownershipGuardPage, SI
+	XORL DX, DX // PROT_NONE
+	MOVL $10, AX // mprotect
+	SYSCALL
+	TESTQ AX, AX
+	JNE guardFailed
+
+	MOVQ base-8(SP), AX
+	LEAQ const_ownershipGuardPage(AX), BX
+	LEAQ const_ownershipStackSize(BX), DX
+	LEAQ runtime·ownershipMainG(SB), DI
+	MOVQ BX, (g_stack+stack_lo)(DI)
+	MOVQ DX, (g_stack+stack_hi)(DI)
+	ADDQ $const_stackGuard, BX
+	MOVQ BX, g_stackguard0(DI)
+	MOVQ BX, g_stackguard1(DI)
+	SUBQ $8, DX
+	MOVQ $0, 0(DX) // end of the frame chain
+	MOVQ DX, g_stktopsp(DI)
+	MOVQ DX, (g_sched+gobuf_sp)(DI)
+	MOVQ DI, (g_sched+gobuf_g)(DI)
+	LEAQ runtime·ownershipMainTrampoline<ABIInternal>(SB), BX
+	MOVQ BX, (g_sched+gobuf_pc)(DI)
+	MOVQ g_m(R14), AX
+	MOVQ AX, g_m(DI)
+	MOVQ DI, m_curg(AX)
+	LEAQ g_sched(DI), AX
+	CALL runtime·ownershipEnterMain<ABIInternal>(SB)
+
+	// gogo resumed this frame on g0. Remove every stack reference before
+	// unmapping it; gogo already cleared both saved SPs and BPs.
+	MOVQ g_m(R14), AX
+	MOVQ m_curg(AX), DI
+	MOVQ $0, m_curg(AX)
+	MOVQ $0, g_m(DI)
+	MOVQ $0, (g_stack+stack_lo)(DI)
+	MOVQ $0, (g_stack+stack_hi)(DI)
+	MOVQ $0, g_stackguard0(DI)
+	MOVQ $0, g_stackguard1(DI)
+	MOVQ $0, g_stktopsp(DI)
+	MOVQ base-8(SP), AX
+	MOVL $(const_ownershipGuardPage+const_ownershipStackSize), BX
+	CALL runtime·ownershipUnmap<ABIInternal>(SB)
+	RET
+guardFailed:
+	// No user code ran; the failed protection never becomes a stack.
+	MOVQ base-8(SP), AX
+	MOVL $(const_ownershipGuardPage+const_ownershipStackSize), BX
+	CALL runtime·ownershipUnmap<ABIInternal>(SB)
+	JMP runtime·ownershipFatal<ABIInternal>(SB)
+
+// Save the continuation exactly as if we had returned to our caller.
+// gogo takes its gobuf address on the ABI0 argument stack.
+TEXT runtime·ownershipEnterMain<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ 0(SP), BX
+	MOVQ BX, (g_sched+gobuf_pc)(R14)
+	LEAQ 8(SP), BX
+	MOVQ BX, (g_sched+gobuf_sp)(R14)
+	MOVQ BP, (g_sched+gobuf_bp)(R14)
+	MOVQ R14, (g_sched+gobuf_g)(R14)
+	PUSHQ AX // incoming &ownershipMainG.sched
+	CALL runtime·gogo(SB)
+	POPQ AX
+	HLT
+
+TEXT runtime·ownershipMainTrampoline<ABIInternal>(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
+	CALL main·main<ABIInternal>(SB)
+	MOVQ g_m(R14), AX
+	MOVQ m_g0(AX), AX
+	LEAQ g_sched(AX), AX
+	PUSHQ AX
+	CALL runtime·gogo(SB)
+	POPQ AX
+	HLT

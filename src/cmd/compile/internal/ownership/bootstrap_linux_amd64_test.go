@@ -23,8 +23,19 @@ import (
 // Inspect the unmodified executable at the first instruction of main. No
 // user-callable runtime hook or special build of the runtime is needed.
 func TestBootstrapThread(t *testing.T) {
+	t.Run("process_stack", func(t *testing.T) { checkBootstrapThread(t, false) })
+	t.Run("owned_stack", func(t *testing.T) { checkBootstrapThread(t, true) })
+}
+
+func checkBootstrapThread(t *testing.T, owned bool) {
 	dir := setup(t)
-	write(t, dir, "main.go", "package main\nfunc main() {}\n")
+	src := "package main\nfunc main() {}\n"
+	entry := "_rt0_amd64_linux_ownership"
+	if owned {
+		src = ownedStackFixture(1, 1024)
+		entry += "_stack"
+	}
+	write(t, dir, "main.go", src)
 	if out, err := build(t, dir, "-ownership"); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -42,7 +53,7 @@ func TestBootstrapThread(t *testing.T) {
 	for _, s := range syms {
 		addr[s.Name] = s.Value
 	}
-	for _, name := range []string{"_rt0_amd64_linux_ownership", "main.main", "runtime.g0", "runtime.m0", "runtime.settls.abi0"} {
+	for _, name := range []string{entry, "main.main", "runtime.g0", "runtime.m0", "runtime.settls.abi0"} {
 		if addr[name] == 0 {
 			t.Fatalf("missing symbol %s", name)
 		}
@@ -66,8 +77,8 @@ func TestBootstrapThread(t *testing.T) {
 	}()
 	pid := cmd.Process.Pid
 	var regs syscall.PtraceRegs
-	var initialSP uint64
-	for steps := 0; ; steps++ {
+	wait := func() {
+		t.Helper()
 		var status syscall.WaitStatus
 		_, err := syscall.Wait4(pid, &status, 0, nil)
 		for err == syscall.EINTR {
@@ -79,22 +90,26 @@ func TestBootstrapThread(t *testing.T) {
 		if err := syscall.PtraceGetRegs(pid, &regs); err != nil {
 			t.Fatal(err)
 		}
-		if steps == 0 {
-			if regs.Rip != f.Entry || f.Entry != addr["_rt0_amd64_linux_ownership"] {
-				t.Fatalf("initial PC %#x, ELF entry %#x, ownership entry %#x", regs.Rip, f.Entry, addr["_rt0_amd64_linux_ownership"])
+	}
+	wait()
+	if regs.Rip != f.Entry || f.Entry != addr[entry] {
+		t.Fatalf("initial PC %#x, ELF entry %#x, %s %#x", regs.Rip, f.Entry, entry, addr[entry])
+	}
+	initialSP := regs.Rsp
+	stepTo := func(name string) {
+		t.Helper()
+		pc := addr[name]
+		for steps := 0; regs.Rip != pc; steps++ {
+			if pc == 0 || steps == 256 {
+				t.Fatalf("did not reach %s", name)
 			}
-			initialSP = regs.Rsp
-		}
-		if regs.Rip == addr["main.main"] {
-			break
-		}
-		if steps == 128 {
-			t.Fatal("bootstrap did not reach main")
-		}
-		if err := syscall.PtraceSingleStep(pid); err != nil {
-			t.Fatal(err)
+			if err := syscall.PtraceSingleStep(pid); err != nil {
+				t.Fatal(err)
+			}
+			wait()
 		}
 	}
+	stepTo("main.main")
 	word := func(addr uint64) uint64 {
 		t.Helper()
 		var b [8]byte
@@ -103,23 +118,52 @@ func TestBootstrapThread(t *testing.T) {
 		}
 		return binary.LittleEndian.Uint64(b[:])
 	}
-	g, m := addr["runtime.g0"], addr["runtime.m0"]
+	g0, m := addr["runtime.g0"], addr["runtime.m0"]
+	g := g0
+	if owned {
+		g = addr["runtime.ownershipMainG"]
+		if g == 0 || word(m+offset("runtime.m", "curg")) != g {
+			t.Fatal("main is not the current user goroutine")
+		}
+	}
 	if regs.Fs_base != m+offset("runtime.m", "tls")+8 || regs.R14 != g || word(regs.Fs_base-8) != g {
-		t.Fatalf("incorrect thread identity: FS base %#x, R14 %#x, g0 %#x, m0 %#x", regs.Fs_base, regs.R14, g, m)
+		t.Fatalf("incorrect identity: FS base %#x, R14 %#x, g %#x, m0 %#x", regs.Fs_base, regs.R14, g, m)
 	}
-	if word(g+offset("runtime.g", "m")) != m || word(m+offset("runtime.m", "g0")) != g {
-		t.Fatal("g0 and m0 do not refer to each other")
+	if word(g+offset("runtime.g", "m")) != m || word(m+offset("runtime.m", "g0")) != g0 {
+		t.Fatal("incorrect goroutine/thread links")
 	}
-	stack := g + offset("runtime.g", "stack")
-	lo := word(stack + offset("runtime.stack", "lo"))
-	hi := word(stack + offset("runtime.stack", "hi"))
+	bounds := func(g uint64) (lo, hi uint64) {
+		stack := g + offset("runtime.g", "stack")
+		return word(stack + offset("runtime.stack", "lo")), word(stack + offset("runtime.stack", "hi"))
+	}
+	lo, hi := bounds(g0)
+	if hi != initialSP || hi-lo != 64<<10 {
+		t.Fatalf("g0 stack [%#x,%#x), initial SP %#x", lo, hi, initialSP)
+	}
+	if owned {
+		lo, hi = bounds(g)
+		if hi-lo != abi.OwnershipMainStackSize || regs.Rsp != hi-16 || word(hi-8) != 0 {
+			t.Fatalf("main stack [%#x,%#x), SP %#x", lo, hi, regs.Rsp)
+		}
+	} else if regs.Rsp != hi-8 {
+		t.Fatalf("main SP %#x, initial SP %#x", regs.Rsp, initialSP)
+	}
 	guard := word(g + offset("runtime.g", "stackguard0"))
-	if hi != initialSP || regs.Rsp != hi-8 || hi-lo != 64<<10 || guard != lo+abi.StackNosplitBase+abi.StackSmall ||
-		guard != word(g+offset("runtime.g", "stackguard1")) {
-		t.Fatalf("stack [%#x,%#x), guard %#x, SP %#x, initial SP %#x", lo, hi, guard, regs.Rsp, initialSP)
+	if guard != lo+abi.StackNosplitBase+abi.StackSmall || guard != word(g+offset("runtime.g", "stackguard1")) {
+		t.Fatalf("stack [%#x,%#x), guard %#x", lo, hi, guard)
 	}
 	if regs.Rbp != 0 || regs.Eflags&(1<<10) != 0 {
 		t.Fatalf("entry frame pointer %#x, flags %#x", regs.Rbp, regs.Eflags)
+	}
+	if owned {
+		stepTo("runtime.ownershipUnmap")
+		if regs.R14 != g0 || word(regs.Fs_base-8) != g0 || regs.Rsp < initialSP-1024 || regs.Rsp >= initialSP ||
+			regs.Rax != lo-4096 || regs.Rbx != hi-lo+4096 || word(m+offset("runtime.m", "curg")) != 0 {
+			t.Fatalf("unexpected thread or mapping at release: R14 %#x, SP %#x, base %#x, size %d", regs.R14, regs.Rsp, regs.Rax, regs.Rbx)
+		}
+		if l, h := bounds(g); l != 0 || h != 0 || word(g+offset("runtime.g", "stktopsp")) != 0 {
+			t.Fatal("retired goroutine still refers to its stack")
+		}
 	}
 	if err := syscall.PtraceDetach(pid); err != nil {
 		t.Fatal(err)
@@ -197,6 +241,68 @@ func TestBootstrapSyscalls(t *testing.T) {
 		!strings.HasPrefix(lines[1], "arch_prctl(ARCH_SET_FS, ") || !strings.HasSuffix(lines[1], "= 0") ||
 		!strings.HasPrefix(lines[2], "exit_group(0)") {
 		t.Fatalf("unexpected syscalls for empty checked main:\n%s", data)
+	}
+}
+
+func TestOwnedMainStackMappings(t *testing.T) {
+	dir := setup(t)
+	testenv.MustHaveExecPath(t, "strace")
+	trace := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-e", "inject=mprotect:error=ENOMEM:when=100", "-o", trace, "true").CombinedOutput(); err != nil {
+		t.Skipf("requires strace fault injection: %v\n%s", err, out)
+	}
+	write(t, dir, "main.go", ownedStackFixture(4, 256))
+	if out, err := build(t, dir, "-ownership", "-ldflags=-s -w"); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	for _, fault := range []string{"none", "mmap", "mprotect", "munmap"} {
+		t.Run(fault, func(t *testing.T) {
+			args := []string{"-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace}
+			if fault != "none" {
+				args = append(args, "-e", "inject="+fault+":error=ENOMEM")
+			}
+			out, err := testenv.Command(t, "strace", append(args, filepath.Join(dir, "app"))...).CombinedOutput()
+			if fault == "none" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
+				t.Fatalf("want fatal exit, got %v", err)
+			}
+			want := ""
+			if fault == "none" || fault == "munmap" {
+				want = "pass\n"
+			}
+			if string(out) != want {
+				t.Fatalf("output %q, want %q", out, want)
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			if !strings.HasPrefix(lines[0], "mmap(NULL, 20480, ") {
+				t.Fatalf("mapping:\n%s", data)
+			}
+			if fault == "mmap" {
+				if len(lines) != 1 || !strings.Contains(lines[0], "= -1 ENOMEM") {
+					t.Fatalf("failed mapping:\n%s", data)
+				}
+				return
+			}
+			_, base, ok := strings.Cut(lines[0], "= ")
+			if !ok || !strings.HasPrefix(base, "0x") || len(lines) != 3 ||
+				!strings.HasPrefix(lines[1], "mprotect("+base+", 4096, PROT_NONE)") ||
+				!strings.HasPrefix(lines[2], "munmap("+base+", 20480)") {
+				t.Fatalf("guard and release must refer to the original mapping:\n%s", data)
+			}
+			for i, name := range []string{"mprotect", "munmap"} {
+				line := lines[i+1]
+				if name == fault && !strings.Contains(line, "= -1 ENOMEM") || name != fault && !strings.HasSuffix(line, "= 0") {
+					t.Fatal(line)
+				}
+			}
+		})
 	}
 }
 
