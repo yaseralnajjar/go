@@ -69,6 +69,12 @@ func main(){
 
 func TestStoredBorrowRejects(t *testing.T) {
 	for _, tc := range []struct{ name, code, want string }{
+		{"defer_capture", "p:=cell();f:=func(){_=*p};defer f()", "stored local closure cannot be launched or deferred"},
+		{"go_capture", "p:=cell();f:=func(){_=*p};go f()", "stored local closure cannot be launched or deferred"},
+		{"sibling_capture", "p:=cell();g:=func(){*p++};f:=func()int{g();return *p};_=f()", "ownership:"},
+		{"labeled_continue", "p:=cell();f:=func()int{return *p};L: for range 2{_=f();continue L}", "unsupported branch"},
+		{"labeled_break", "p:=cell();f:=func()int{return *p};L: for range 2{_=f();break L}", "unsupported branch"},
+		{"goto_move", "p:=cell();f:=func()int{return *p};L: _=f();q:=p;if *q==0{goto L}", "unsupported branch"},
 		{"uninitialized", "var p *int;f:=func()int{return *p};_=f()", "stored local closure requires"},
 		{"nil_argument", "var p *int;_=peek(p)", "pointer binding requires a fresh owner"},
 		{"borrow_to_owner", "p:=cell();_=rebind(p)", "cannot move a borrow"},
@@ -281,4 +287,77 @@ func main(){p:=new(int);*p=7;v:=wrap.Pair(p,p);if v==14{println("read")}else if 
 			t.Fatalf("checked: %v %q", err, out)
 		}
 	}
+}
+
+func TestStoredBorrowRegisterBoundary(t *testing.T) {
+	for _, n := range []int{1, 9, 10, 16, 17} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			dir := setup(t)
+			var decls strings.Builder
+			var loads []string
+			for i := range n {
+				fmt.Fprintf(&decls, "p%d:=new(int);*p%d=%d;", i, i, i+1)
+				loads = append(loads, fmt.Sprintf("*p%d", i))
+			}
+			src := fmt.Sprintf("package main\nfunc main(){%sread:=func()int{return %s};if ((read))()==%d{println(\"ok\")}}",
+				decls.String(), strings.Join(loads, "+"), n*(n+1)/2)
+			write(t, dir, "main.go", src)
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, append([]string{"-ownership"}, flags...)...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+					t.Fatalf("run %v: %v %q", flags, err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestStoredBorrowNilArgument(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "packet/packet.go", borrowedProjectionPackage)
+	write(t, dir, "main.go", "package main\nimport \"example.org/check/packet\"\nfunc main(){_=packet.Peek(nil)}")
+	if out, err := build(t, dir); err != nil {
+		t.Fatalf("ordinary: %v %s", err, out)
+	}
+	out, err := build(t, dir, "-ownership")
+	if err == nil || !strings.Contains(out, "expected a borrow of live storage") {
+		t.Fatalf("nil borrow: %v %s", err, out)
+	}
+}
+
+func TestStoredBorrowStack(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){p:=new(int);*p=9;read:=func()int{return *p};if read()==9{println("ok")}}
+`)
+	compareOutputs(t, dir, "ok\n")
+	out, err := testenv.Command(t, testenv.GoToolPath(t), "tool", "nm", filepath.Join(dir, "app")).CombinedOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"runtime.mallocgc", "runtime.gcStart", "runtime.ownershipAlloc", "runtime.ownershipFree"} {
+		if strings.Contains(string(out), " "+name+"\n") {
+			t.Errorf("stack-only closure references %s", name)
+		}
+	}
+}
+
+func TestStoredBorrowLoopCleanup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func cell(i int)*int{p:=new(int);*p=i;return p}
+func main(){
+	sum:=0
+	for i:=range 300 {
+		p:=cell(i); read:=func()int{return *p}; v:=read()
+		if v%2==0 {q:=p;sum+=*q;continue}
+		if v==251 {q:=p;sum+=*q;break}
+		sum+=v
+	}
+	if sum==31626 {println("ok")}
+}
+`)
+	compareOutputs(t, dir, "ok\n")
 }

@@ -390,7 +390,8 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		// Backend workers have joined. Report failures before writing any object.
 		for _, fn := range typecheck.Target.Funcs {
 			for _, p := range typecheck.Target.OwnershipClosures[fn] {
-				if len(p.Calls) != 0 && p.BorrowSSAError != "" {
+				entry := p.Literal.Func.LSym
+				if p.BorrowSSAError != "" && (len(p.Calls) != 0 || entry != nil && entry.Size != 0) {
 					base.ErrorfAt(p.Literal.Pos(), 0, "ownership: unverified pointer use in stored closure: %s", p.BorrowSSAError)
 				}
 			}

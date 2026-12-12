@@ -140,6 +140,9 @@ func Check(pkg *ir.Package) {
 					pkg.OwnershipBorrowDrops = make(map[*ir.Func]map[*ir.Name]*ir.Name)
 				}
 				pkg.OwnershipBorrowDrops[fn] = c.captureDrops
+				if base.Errors() == 0 {
+					checkCaptureBindings(fn, c.captureDrops)
+				}
 			}
 			if base.Errors() == 0 {
 				c.finishChannels()
