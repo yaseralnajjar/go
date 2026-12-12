@@ -121,14 +121,23 @@ func CheckLocalBorrows(pkg *ir.Package) {
 		if o := oracles[fn]; o != nil {
 			return o
 		}
-		var o *ir.ReassignOracle
-		if fn.ClosureParent != nil {
-			o = oracleFor(fn.ClosureParent)
-		} else {
-			o = new(ir.ReassignOracle)
-			o.Init(fn)
+		if parent := fn.ClosureParent; parent != nil {
+			oracleFor(parent)
+			if o := oracles[fn]; o != nil {
+				return o
+			}
 		}
+		// Dead-local elimination can remove a literal without removing its
+		// function from the package. Share only with literals this oracle
+		// actually visits. A detached function starts its own tree.
+		o := new(ir.ReassignOracle)
+		o.Init(fn)
 		oracles[fn] = o
+		ir.VisitFuncAndClosures(fn, func(n ir.Node) {
+			if lit, ok := n.(*ir.ClosureExpr); ok {
+				oracles[lit.Func] = o
+			}
+		})
 		return o
 	}
 	for _, fn := range pkg.Funcs {

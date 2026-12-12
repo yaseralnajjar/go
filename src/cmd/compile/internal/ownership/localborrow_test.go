@@ -103,6 +103,27 @@ func TestNestedLocalScalarBorrows(t *testing.T) {
 	compareOutputs(t, dir, "pass\n")
 }
 
+// The optimized compiler removes the assignment to f. Its literal and the
+// nested immediately called literal can still have package function entries.
+func TestDiscardedClosureLocalBorrows(t *testing.T) {
+	dir := setup(t)
+	const head = "package main\nconst debug = false\nfunc main(){\n"
+	for _, body := range []string{
+		"f:=func()int{x:=1;p:=&x;return *p}",
+		"f:=func()int{x:=1;p:=&x;return *p+func()int{y:=2;q:=&y;return *q}()}",
+	} {
+		write(t, dir, "main.go", head+body+"\nif debug { println(f()) };println(\"pass\")}")
+		for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+			if out, err := build(t, dir, flags...); err != nil {
+				t.Fatalf("build %v: %v\n%s", flags, err, out)
+			}
+			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+				t.Fatalf("run %v: %v %q", flags, err, out)
+			}
+		}
+	}
+}
+
 func TestLocalScalarBorrowCaptureDiagnostics(t *testing.T) {
 	dir := setup(t)
 	run, _ := archiveCommands(t, dir)
