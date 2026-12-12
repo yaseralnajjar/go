@@ -279,7 +279,6 @@ func TestBoolMapRejections(t *testing.T) {
 		{"moved_cond_key", "func main(){p:=new(bool);q:=p;m:=make(map[bool]int);for m[*p]<0{};_=*q}", "expected a live owner or borrowed parameter"},
 		{"constant_hint", "func main(){m:=make(map[bool]int,2);_=len(m)}", "map requires a fresh local make"},
 		{"nil_compare", "func main(){m:=make(map[bool]int);if m==nil{return}}", "expected a scalar value"},
-		{"shaped_key", "func f[K ~bool]()int{m:=make(map[K]int);return len(m)};func main(){_=f[bool]()}", "unsupported local type"},
 		{"moved_hint", "func main(){p:=new(int);q:=p;m:=make(map[bool]int,*p);_=*q;_=len(m)}", "map requires a fresh local make"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

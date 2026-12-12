@@ -264,6 +264,7 @@ func Count[K ~int8|~uint8, V ~int16|~uint16](k, other K, v V) V {
 	m:=make(map[K]V);m[k]=v;m[other]++;stored,ok:=m[k];delete(m,other)
 	if ok && len(m)==1{clear(m);return stored};return 0
 }
+func Empty[K ~bool]()int{m:=make(map[K]int);return len(m)}
 func Bits[K ~bool,V ~int](k K, v V)V{
 	m:=make(map[K]V);m[k]=v;m[!k]=2;delete(m,!k)
 	value,ok:=m[k];if ok && len(m)==1{clear(m);return value};return 0
@@ -284,7 +285,7 @@ func main(){
 	if table.Count(Key(-5),Key(3),int16(-7))!=-7{return}
 	if table.Count(uint8(251),uint8(3),Word(65529))!=65529{return}
 	if table.Sign(Key(-128),int8(-7))!=-4{return}
-	if table.Bits(Flag(true),7)==7{println("ok")}
+	if table.Empty[bool]()==0 && table.Empty[Flag]()==0 && table.Bits(Flag(true),7)==7{println("ok")}
 }`)
 	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
 		for _, mode := range [][]string{nil, {"-ownership"}} {
