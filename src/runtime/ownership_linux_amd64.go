@@ -30,12 +30,13 @@ const (
 	_ = uint(-(ownershipGuardSize % goarch.DefaultPhysPageSize))
 )
 
-// ownershipStackAlloc publishes a guarded mapping to a detached G. Its
-// caller on g0 has exclusive access to the descriptor until publication.
+// ownershipStackAlloc gives a detached G a guarded mapping and returns
+// the usable base for initializing its launch frame. The caller on g0
+// has exclusive access to the descriptor.
 //
 //go:nosplit
 //go:nowritebarrierrec
-func ownershipStackAlloc(gp *g) {
+func ownershipStackAlloc(gp *g) unsafe.Pointer {
 	if getg() != getg().m.g0 || gp.m != nil || gp.stack.lo != 0 || gp.stack.hi != 0 ||
 		gp.sched.sp != 0 || gp.sched.pc != 0 || gp.sched.g != 0 || gp.sched.ctxt != nil ||
 		gp.sched.lr != 0 || gp.sched.bp != 0 {
@@ -43,13 +44,15 @@ func ownershipStackAlloc(gp *g) {
 	}
 	base := ownershipMap(ownershipStackMappingSize)
 	if !ownershipProtectStack(base) {
-		ownershipUnmap(base, ownershipStackMappingSize)
+		ownershipUnmap(uintptr(base), ownershipStackMappingSize)
 		ownershipFatal()
 	}
-	lo := uintptr(base) + ownershipGuardSize
+	usable := unsafe.Add(base, ownershipGuardSize)
+	lo := uintptr(usable)
 	gp.stack = stack{lo: lo, hi: lo + ownershipStackSize}
 	gp.stackguard0 = lo + stackGuard
 	gp.stackguard1 = gp.stackguard0
+	return usable
 }
 
 // ownershipStackFree runs on g0 after the caller has withdrawn gp from
@@ -74,7 +77,7 @@ func ownershipStackFree(gp *g) {
 	gp.stackguard0 = 0
 	gp.stackguard1 = 0
 	gp.stack = stack{}
-	ownershipUnmap(unsafe.Pointer(stk.lo-ownershipGuardSize), ownershipStackMappingSize)
+	ownershipUnmap(stk.lo-ownershipGuardSize, ownershipStackMappingSize)
 }
 
 // ownershipProtectStack protects only the lower half of a fresh mapping.
@@ -169,7 +172,7 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 		}
 		used, slot, slotSize = &ownershipPagesUsed, pageOffset/pageSize, pageSize
 	default:
-		ownershipUnmap(ptr, size)
+		ownershipUnmap(uintptr(ptr), size)
 		return
 	}
 
@@ -192,8 +195,9 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 
 func ownershipMap(size uintptr) unsafe.Pointer
 
-//go:noescape
-func ownershipUnmap(ptr unsafe.Pointer, size uintptr)
+// Both arguments are kernel mmap coordinates. The mapping is outside
+// the Go heap and has already been detached from its owner.
+func ownershipUnmap(addr, size uintptr)
 
 func ownershipFatal()
 

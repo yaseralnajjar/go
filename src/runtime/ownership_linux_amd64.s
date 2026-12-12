@@ -117,8 +117,7 @@ TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$0-0
 	LEAQ runtime·ownershipMainG(SB), AX
 	CALL runtime·ownershipStackAlloc<ABIInternal>(SB)
 	LEAQ runtime·ownershipMainG(SB), DI
-	MOVQ (g_stack+stack_hi)(DI), DX
-	SUBQ $8, DX
+	LEAQ (const_ownershipStackSize-8)(AX), DX
 	MOVQ $0, 0(DX) // end of the frame chain
 	MOVQ DX, g_stktopsp(DI)
 	MOVQ DX, (g_sched+gobuf_sp)(DI)

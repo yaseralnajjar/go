@@ -24,8 +24,9 @@ func OwnershipTestStackSize() uintptr {
 type OwnershipTestStack struct{ gp g }
 
 func (s *OwnershipTestStack) Alloc() []byte {
-	systemstack(func() { ownershipStackAlloc(&s.gp) })
-	return unsafe.Slice((*byte)(unsafe.Pointer(s.gp.stack.lo)), s.gp.stack.hi-s.gp.stack.lo)
+	var base unsafe.Pointer
+	systemstack(func() { base = ownershipStackAlloc(&s.gp) })
+	return unsafe.Slice((*byte)(base), s.gp.stack.hi-s.gp.stack.lo)
 }
 
 func (s *OwnershipTestStack) Free() {
