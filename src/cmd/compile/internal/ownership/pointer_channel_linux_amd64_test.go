@@ -34,6 +34,8 @@ func TestPointerChannelHandoff(t *testing.T) {
 		{"worker finishes", "q:=New(9);c<-q", "r:=<-c;if r[0]!=9{println(\"bad\")}", "A B 1 -B write -1 -A"},
 		{"blocked receive", "q:=<-c;r:=<-c;_=q[0]+r[0]", "p:=batch.New(4);c<-p", "A 1 B write -1 -B -A"},
 		{"matched receive", "q:=<-c;r:=<-c;_=q[0]+r[0]", "a:=batch.New(4);b:=batch.New(5);c<-a;c<-b", "A 1 2 B write -2 -1 -B -A"},
+		{"matched receive with retained owner", "first:=<-c;keep:=New(11);r:=<-c;if first[0]+keep[0]+r[0]==20{println(\"late\")}", "a:=batch.New(4);b:=batch.New(5);c<-a;c<-b", "A 1 2 B 3 write -2 -3 -1 -B -A"},
+		{"matched send with retained owner", "keep:=New(11);p:=New(4);c<-p;q:=New(5);c<-q;if keep[0]==11{println(\"late\")}", "a:=<-c;b:=<-c;if a[0]+b[0]!=9{println(\"bad\")}", "A B 1 2 3 write -3 -2 -1 -B -A"},
 		{"captured matched receive", "q:=<-c;first:=func()int{return q[0]};if first()!=4{println(\"bad\")};r:=<-c;second:=func()int{return r[0]};if second()==5{println(\"late\")}", "a:=batch.New(4);b:=batch.New(5);c<-a;c<-b", "A 1 2 B write -2 -1 -B -A"},
 		{"captured nested move", "q:=<-c;read:=func()int{return q[0]};if read()==4{r:=q;c<-r}", "p:=batch.New(4);get:=func()int{return p[0]};if get()!=4{println(\"bad\")};c<-p", "A 1 B write -1 -B -A"},
 		{"blocked send", "p:=<-c;defer println(\"late\");c<-p", "p:=batch.New(5);c<-p", "A 1 B write -1 -B -A"},
@@ -162,6 +164,39 @@ func main(){c:=make(chan *T);go worker(c);a:=fresh(7);c<-a;p:=<-c;if TARGET==8 {
 				checkWorkerPools(t, filepath.Join(dir, "app"), tc.cells, tc.pages)
 			}
 		})
+	}
+}
+
+// Each call through acquire returns a distinct heap owner. Main holds the
+// reply at its marker while the suspended worker still owns the request.
+func TestNestedGenericHandoff(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "cell/cell.go", `package cell
+func fresh[T ~int](v T) *T { p:=new(T); *p=v; return p }
+func Acquire[T ~int](v T) *T { return fresh(v) }
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/cell"
+func worker(c chan *int) {
+	p:=<-c
+	q:=cell.Acquire(*p+1)
+	c<-q
+	println("late")
+}
+func main() {
+	c:=make(chan *int)
+	go worker(c)
+	p:=cell.Acquire(41)
+	c<-p
+	q:=<-c
+	if *q==42 {println("pass")}
+}
+`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		checkWorkerPools(t, filepath.Join(dir, "app"), 2, 0)
 	}
 }
 

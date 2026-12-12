@@ -156,3 +156,75 @@ func TestNestedGenericEffects(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedGenericMethodDispatch(t *testing.T) {
+	const types = `package main
+type A int
+type B int
+func (A) Score(v int) int { return v+1 }
+func (B) Score(v int) int { return v+2 }
+`
+	dir := setup(t)
+	write(t, dir, "main.go", types+`func main(){
+		if A(0).Score(40) == 41 && B(0).Score(40) == 42 { println("pass") }
+	}`)
+	compareOutputs(t, dir, "pass\n")
+
+	for _, tc := range []struct{ name, methods, constraint, args, body, main string }{
+		{"scalar", "", "Score(int) int", "v int", "return x.Score(v)", "leaf(A(0),40)==41 && leaf(B(0),40)==42"},
+		{"write", `func (A) ScorePtr(p *int) int { *p += 1; return *p }
+func (B) ScorePtr(p *int) int { return *p }`, "ScorePtr(*int) int", "v *int", "return x.ScorePtr(v)", "leaf(B(0),&v)==40 && leaf(A(0),&v)==41 && v==41"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			src := fmt.Sprintf(`%s
+%s
+type C interface { ~int; %s }
+//line dispatch.go:100
+func call[T C](x T, %s) int { %s }
+func leaf[T C](x T, %s) int { return call(x, v) }
+func main(){v:=40; _=v; if %s {println("pass")}}
+`, types, tc.methods, tc.constraint, tc.args, tc.body, tc.args, tc.main)
+			write(t, dir, "main.go", src)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v\n%s", err, out)
+			}
+			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+				t.Fatalf("ordinary dispatch: %v %q", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "dispatch.go:100: ownership: calls must target a checked function directly") {
+					t.Fatalf("want rejection at method dispatch %v: %v\n%s", flags, err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestNestedGenericEffectPositions(t *testing.T) {
+	for _, writer := range []string{"p", "q", "r"} {
+		for _, repeated := range []string{"pq", "pr", "qr"} {
+			t.Run(writer+"/"+repeated, func(t *testing.T) {
+				dir := setup(t)
+				args := []string{"&y", "&y", "&y"}
+				for i, param := range "pqr" {
+					if strings.ContainsRune(repeated, param) {
+						args[i] = "&x"
+					}
+				}
+				write(t, dir, "main.go", fmt.Sprintf(`package main
+func leaf[T ~int](p,q,r *T) T { *%s += 1; return *p + *q + *r }
+func relay[T ~int](p,q,r *T) T { return leaf(p,q,r) }
+func main(){ x:=2; y:=4; if relay(%s)==9 && x==2 && y==5 {println("pass")} }
+`, writer, strings.Join(args, ",")))
+				if strings.Contains(repeated, writer) {
+					if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "overlapping exclusive borrows") {
+						t.Fatalf("want overlapping borrow diagnostic: %v\n%s", err, out)
+					}
+					return
+				}
+				compareOutputs(t, dir, "pass\n")
+			})
+		}
+	}
+}
