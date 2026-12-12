@@ -53,6 +53,7 @@ func TestLocalScalarInterfaceRejections(t *testing.T) {
 	const decl = "type N int;type I interface{M()int};func(n N) M()int{return int(n)}\n"
 	for _, tc := range []struct{ name, code string }{
 		{"zero", "func main(){var x I;x=N(1);_=x.M()}"},
+		{"sometimes_unset", "func f(b bool)int{var x I;if b{x=N(1)};return x.M()};func main(){_=f(false)}"},
 		{"nil", "func main(){var x I=N(1);x=nil;_=x.M()}"},
 		{"copy", "func main(){var x I=N(1);y:=x;_=y.M()}"},
 		{"addr", "func main(){var x I=N(1);p:=&x;_=(*p).M()}"},
@@ -250,9 +251,17 @@ func Flow()int{
 func step(n *int)t.A{*n++;return t.A(*n)}
 func Dead()int{n:=0;var x t.I=step(&n);x=t.B(step(&n));if false{return x.Value()};return n}
 `)
-	write(t, dir, "main.go", `package main
+	write(t, dir, "left/left.go", `package left
 import "example.org/check/host"
-func main(){if host.F(false)==2 && host.F(true)==70 && host.Host(0).F(false)==10 && host.Host(0).F(true)==8 && host.Flow()==45 && host.Dead()==2{println("ok")}}
+func Score()int{return host.F(true)+host.Host(0).F(false)}
+`)
+	write(t, dir, "right/right.go", `package right
+import "example.org/check/host"
+func Score()int{return host.F(false)+host.Host(0).F(true)}
+`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/host";"example.org/check/left";"example.org/check/right")
+func main(){if left.Score()==80 && right.Score()==10 && host.F(false)==2 && host.F(true)==70 && host.Host(0).F(false)==10 && host.Host(0).F(true)==8 && host.Flow()==45 && host.Dead()==2{println("ok")}}
 `)
 	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
 		for _, mode := range [][]string{nil, {"-ownership"}} {
