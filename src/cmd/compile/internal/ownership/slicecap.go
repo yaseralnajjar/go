@@ -16,7 +16,7 @@ import (
 // invocation and differ on the next one. Inlining a borrower can also
 // change which growth strategy the ordinary slice optimizer selects.
 func checkAppendCapacity(fn *ir.Func) {
-	stableFrame := fn.Pragma&ir.Noinline != 0 || fn.Sym().Name == "main" && fn.Sym().Pkg.Name == "main"
+	stableFrame := fn.Pragma&ir.Noinline != 0 || entryFrame(fn)
 	var candidates []*ir.CallExpr
 	exposed := make(map[*ir.Name]bool)
 	borrower := make(map[*ir.Name]ir.Node)
@@ -95,6 +95,22 @@ func canUseAppendBuffer(a *ir.CallExpr) bool {
 	if as, ok := p.Defn.(*ir.AssignStmt); ok {
 		if m, ok := as.Y.(*ir.MakeExpr); ok && m.Op() == ir.OMAKESLICE {
 			if ir.Int64Val(m.Len) != 0 || m.Cap != nil && ir.Int64Val(m.Cap) >= count {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Go may also inline main into an explicit caller. Only the program entry
+// itself is guaranteed a fresh frame without a noinline directive.
+func entryFrame(fn *ir.Func) bool {
+	if fn.Sym().Name != "main" || fn.Sym().Pkg.Name != "main" {
+		return false
+	}
+	for _, caller := range typecheck.Target.Funcs {
+		for _, stmt := range caller.Body {
+			if ir.Any(stmt, func(n ir.Node) bool { return n == fn.Nname }) {
 				return false
 			}
 		}

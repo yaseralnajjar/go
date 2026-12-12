@@ -4187,6 +4187,10 @@ func (s *state) move2heap(n *ir.MoveToHeapExpr) *ssa.Value {
 	et := slice.Type.Elem()
 	pt := types.NewPtr(et)
 
+	if n.BorrowFrame {
+		return s.ownershipBorrowFrame(n.Slice, slice)
+	}
+
 	info := s.getBackingStoreInfo(n)
 	if info == nil {
 		// Backing store will never be stack allocated, so

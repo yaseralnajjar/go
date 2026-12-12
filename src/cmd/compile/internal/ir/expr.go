@@ -1310,6 +1310,9 @@ type MoveToHeapExpr struct {
 	// slice may have any capacity >= len, with any
 	// elements in the resulting [len:cap] range zeroed.
 	PreserveCapacity bool
+	// BorrowFrame keeps a checked owner's storage in its frame and gives
+	// the borrower the capacity that a non-preserving move would expose.
+	BorrowFrame bool
 }
 
 func NewMoveToHeapExpr(pos src.XPos, slice Node) *MoveToHeapExpr {

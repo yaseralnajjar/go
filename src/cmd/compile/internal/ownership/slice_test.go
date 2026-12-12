@@ -312,6 +312,62 @@ func TestOwnedAppendRepeatedInline(t *testing.T) {
 	}
 }
 
+// The ordinary compiler trims a small frame allocation to a size class
+// when saving the header for defer. A heap-backed slice keeps its capacity.
+func TestOwnedAppendDeferredCapacity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func show(s []int) {
+	switchCap(cap(s))
+}
+func switchCap(n int) {
+	if n==2 {print("2")} else if n==3 {print("3")} else if n==4 {print("4")} else if n==8 {print("8")} else {print("?")}
+}
+//go:noinline
+func two(){ var s []int; s=append(s,1); s=append(s,2); defer show(s) }
+//go:noinline
+func three(){ var s []int; s=append(s,1); s=append(s,2); s=append(s,3); defer show(s) }
+//go:noinline
+func direct(){ var s []int; s=append(s,1); s=append(s,2); s=append(s,3); switchCap(cap(s)); defer show(s) }
+//go:noinline
+func heap(){ var s []int; for i:=range 7 {s=append(s,i)}; defer show(s) }
+func main(){two();three();direct();heap();println("")}
+`)
+	for _, tc := range []struct{ flags, want string }{
+		{"", "23338\n"}, {"-l", "23338\n"}, {"-N -l", "24448\n"},
+	} {
+		var flags []string
+		if tc.flags != "" {
+			flags = []string{"-gcflags=all=" + tc.flags}
+		}
+		for _, mode := range [][]string{nil, {"-ownership"}} {
+			if out, err := build(t, dir, append(mode, flags...)...); err != nil {
+				t.Fatalf("build %v %v: %v %s", mode, flags, err, out)
+			}
+			if got, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(got) != tc.want {
+				t.Fatalf("%v %v: %v %q, want %q", mode, flags, err, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestOwnedAppendExplicitMainCall(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func again(){main()}
+func main(){var s []int;s=append(s,1);if cap(s)>0{println("ok")}}`)
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "inlined into a loop") {
+		t.Fatalf("explicit caller: %v %s", err, out)
+	}
+	if out, err := build(t, dir, "-ownership", "-gcflags=all=-l"); err != nil {
+		t.Fatalf("noinline: %v %s", err, out)
+	}
+	if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+		t.Fatalf("noinline executable: %v %q", err, out)
+	}
+}
+
 // Each owner has its own backing store even though their element types
 // match. The third owner uses the one-shot buffer rather than the ladder.
 func TestOwnedAppendDistinctBuffers(t *testing.T) {

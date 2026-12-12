@@ -454,6 +454,7 @@ func analyze(fn *ir.Func) {
 			continue
 		}
 
+		borrowFrame := false
 		if base.Flag.Ownership && len(i.appends) != 0 {
 			record := typecheck.Target.OwnershipAppends[i.appends[0]]
 			for _, a := range i.appends {
@@ -463,7 +464,7 @@ func analyze(fn *ir.Func) {
 			}
 			if record != nil {
 				// The checked frame owns the backing storage until its lexical
-				// drop. Keep its escape verdict and never insert a move2heap.
+				// drop, including when a deferred call saves the slice header.
 				if i.transition != nil && i.capUsed {
 					for _, a := range i.appends {
 						if a.Esc() != ir.EscNone {
@@ -472,7 +473,13 @@ func analyze(fn *ir.Func) {
 						a.UseBuf = true
 					}
 				}
-				continue
+				// A borrowed copy of the slice header can expose the smaller
+				// capacity of an ordinary move even if this function never
+				// reads cap. A range only copies the pointer and length.
+				if i.capUsed || i.transition == nil || i.transition.Op() == ir.ORANGE {
+					continue
+				}
+				borrowFrame = true
 			}
 		}
 		if i.transition == nil {
@@ -488,6 +495,7 @@ func analyze(fn *ir.Func) {
 		// Insert a move2heap operation before the exclusive->nonexclusive
 		// transition.
 		move := ir.NewMoveToHeapExpr(i.transition.Pos(), i.s)
+		move.BorrowFrame = borrowFrame
 		if i.capUsed {
 			move.PreserveCapacity = true
 		}

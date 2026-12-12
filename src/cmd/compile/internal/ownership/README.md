@@ -378,6 +378,8 @@ The fresh-owner workload allocates a new 4 KiB page in each of 50,000 iterations
 
 A worker can grow a local slice of integers or booleans and retain it across channel operations. When main exits, the worker releases the current backing allocation before its stack is unmapped. The native tests inspect actual pool occupancy and mapping lifetimes for a worker suspended during either a send or a receive. They also force mapping relocation to fail and verify the allocate-copy-release path. [Tests](worker_slice_linux_amd64_test.go)
 
+A deferred call can observe the capacity of its saved slice header. When ordinary Go would copy a small frame buffer to the heap and round its capacity, the checked compiler gives the borrow the same rounded capacity. The backing storage stays live through the deferred call. Heap-backed slices keep their existing capacity. [Capacity regression tests](slice_test.go)
+
 The worker-append workload collects 100,000 integers, reports the growing length after each append, then sends a checksum. On one pinned CPU at `7ed5b14c`, 51 alternating runs per mode gave the following results. Process times include startup and 200,001 channel transfers. Reproduce the comparison with `--workload workerappend`. [Source](testdata/bench/workerappend/main.go) · [Measurements](testdata/bench/results/linux-amd64-7ed5b14c-workerappend.json)
 
 | Metric | Ordinary Go | Ownership |
