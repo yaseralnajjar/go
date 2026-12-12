@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"internal/abi"
+	"internal/abi/ownershipabi"
 	"internal/testenv"
 	"os"
 	"os/exec"
@@ -154,7 +155,7 @@ func checkBootstrapThread(t *testing.T, owned bool, flags ...string) {
 			t.Fatalf("g0 launcher's saved frame pointer overwritten during allocation (frame at %#x)", launcherBP)
 		}
 		lo, hi = bounds(g)
-		if hi-lo != abi.OwnershipMainStackSize || regs.Rsp != hi-16 || word(hi-8) != 0 {
+		if hi-lo != ownershipabi.StackSize || regs.Rsp != hi-16 || word(hi-8) != 0 {
 			t.Fatalf("main stack [%#x,%#x), SP %#x", lo, hi, regs.Rsp)
 		}
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
@@ -166,7 +167,7 @@ func checkBootstrapThread(t *testing.T, owned bool, flags ...string) {
 			var start, end uint64
 			var perms string
 			if _, err := fmt.Sscanf(line, "%x-%x %s", &start, &end, &perms); err == nil {
-				guarded = guarded || start <= lo-abi.OwnershipMainStackSize && end >= lo && perms == "---p"
+				guarded = guarded || start <= lo-ownershipabi.StackSize && end >= lo && perms == "---p"
 				writable = writable || start <= lo && end >= hi && perms == "rw-p"
 			}
 		}
@@ -189,7 +190,7 @@ func checkBootstrapThread(t *testing.T, owned bool, flags ...string) {
 			t.Fatal("g0 launcher's saved frame pointer overwritten during release")
 		}
 		if regs.R14 != g0 || word(regs.Fs_base-8) != g0 || regs.Rsp < initialSP-1024 || regs.Rsp >= initialSP ||
-			regs.Rax != lo-abi.OwnershipMainStackSize || regs.Rbx != 2*(hi-lo) || word(m+offset("runtime.m", "curg")) != 0 {
+			regs.Rax != lo-ownershipabi.StackSize || regs.Rbx != 2*(hi-lo) || word(m+offset("runtime.m", "curg")) != 0 {
 			t.Fatalf("unexpected thread or mapping at release: R14 %#x, SP %#x, base %#x, size %d", regs.R14, regs.Rsp, regs.Rax, regs.Rbx)
 		}
 		if l, h := bounds(g); l != 0 || h != 0 || word(g+offset("runtime.g", "stktopsp")) != 0 {
@@ -209,7 +210,7 @@ func checkBootstrapThread(t *testing.T, owned bool, flags ...string) {
 		}
 		for line := range strings.SplitSeq(string(data), "\n") {
 			var start, end uint64
-			if n, _ := fmt.Sscanf(line, "%x-%x", &start, &end); n == 2 && start < hi && end > lo-abi.OwnershipMainStackSize {
+			if n, _ := fmt.Sscanf(line, "%x-%x", &start, &end); n == 2 && start < hi && end > lo-ownershipabi.StackSize {
 				t.Fatalf("retired stack mapping still present: %s", line)
 			}
 		}

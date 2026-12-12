@@ -3271,6 +3271,7 @@ func (e *mainPackageError) ImportPath() string {
 }
 
 func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
+	normalizedRuntime := false
 	for _, p := range PackageList(pkgs) {
 		p.Internal.Asmflags = BuildAsmflags.For(ld, p)
 		gc := BuildGcflags.forPackage(ld, p)
@@ -3284,6 +3285,7 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 					base.Fatalf("go: -ownership requires optimized runtime code; apply -N and -l to application packages")
 				}
 				p.Internal.Gcflags = slices.DeleteFunc(slices.Clone(gc.flags), disablesOptimization)
+				normalizedRuntime = true
 			}
 		}
 		p.Internal.Ownership = false
@@ -3308,6 +3310,14 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 			}
 		}
 		for _, p := range pkgs {
+			if info := p.Internal.BuildInfo; normalizedRuntime && info != nil {
+				// The -gcflags setting records the user's request. Record when
+				// the implicit runtime used different optimization settings.
+				setting := debug.BuildSetting{Key: "OwnershipRuntimeOptimized", Value: "true"}
+				if !slices.Contains(info.Settings, setting) {
+					info.Settings = append(info.Settings, setting)
+				}
+			}
 			check(p)
 		}
 	}

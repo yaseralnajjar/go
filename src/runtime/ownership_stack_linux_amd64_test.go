@@ -8,7 +8,7 @@ package runtime_test
 
 import (
 	"fmt"
-	"internal/abi"
+	"internal/abi/ownershipabi"
 	"internal/testenv"
 	"os"
 	"os/exec"
@@ -33,7 +33,7 @@ func TestOwnershipGuardedStacks(t *testing.T) {
 	defer runtime.UnlockOSThread()
 	for i := range stacks {
 		b := stacks[i].Alloc()
-		if len(b) != abi.OwnershipMainStackSize {
+		if len(b) != ownershipabi.StackSize {
 			t.Fatalf("stack %d has %d usable bytes", i, len(b))
 		}
 		lo := uintptr(unsafe.Pointer(&b[0]))

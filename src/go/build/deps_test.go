@@ -68,14 +68,14 @@ var depsRules = `
 	  unicode/utf8,
 	  unicode/utf16;
 
-	internal/goarch < internal/abi;
+	internal/goarch < internal/abi < internal/abi/ownershipabi;
 	internal/byteorder, internal/cpu, internal/goarch < internal/chacha8rand;
 	internal/goarch, math/bits < internal/strconv;
 
 	internal/cpu, internal/strconv < simd/archsimd;
 
 	# RUNTIME is the core runtime group of packages, all of them very light-weight.
-	internal/abi,
+	internal/abi/ownershipabi,
 	internal/chacha8rand,
 	internal/coverage/rtcov,
 	internal/cpu,

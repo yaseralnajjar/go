@@ -31,7 +31,3 @@ const (
 	// size of the unmapped space at zero.
 	StackBig = 4096
 )
-
-// OwnershipMainStackSize is the usable space in the fixed Linux/amd64
-// main stack for statically bounded ownership call chains.
-const OwnershipMainStackSize = 16 << 10

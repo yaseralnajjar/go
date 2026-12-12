@@ -10,7 +10,7 @@ import (
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 	"go/constant"
-	"internal/abi"
+	"internal/abi/ownershipabi"
 )
 
 // A private channel can advance only in its defining control-flow body. Its head and
@@ -43,7 +43,7 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	}
 	capacity := bound(mk.Len, -1) // accepts only an exact integer literal
 	elem := p.Type().Elem()
-	if size := elem.Size(); size <= 0 || capacity <= 0 || capacity > abi.OwnershipMainStackSize/size {
+	if size := elem.Size(); size <= 0 || capacity <= 0 || capacity > ownershipabi.StackSize/size {
 		reject(n, "channel capacity must be a positive constant within the checked stack limit")
 		return n
 	}

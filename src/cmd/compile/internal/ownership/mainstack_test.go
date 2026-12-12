@@ -6,7 +6,7 @@ package ownership_test
 
 import (
 	"fmt"
-	"internal/abi"
+	"internal/abi/ownershipabi"
 	"strings"
 	"testing"
 )
@@ -32,7 +32,7 @@ func TestOwnedMainStackDepth(t *testing.T) {
 	dir := setup(t)
 	// Measure the toolchain's frame overhead, including the trampoline,
 	// the accessors and their return addresses.
-	const size = abi.OwnershipMainStackSize
+	const size = ownershipabi.StackSize
 	write(t, dir, "main.go", ownedStackFixture(1, size))
 	out, err := build(t, dir, "-ownership")
 	_, message, _ := strings.Cut(out, "ownership: ")

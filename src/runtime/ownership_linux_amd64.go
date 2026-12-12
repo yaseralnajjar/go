@@ -8,6 +8,7 @@ package runtime
 
 import (
 	"internal/abi"
+	"internal/abi/ownershipabi"
 	"internal/goarch"
 	"internal/runtime/atomic"
 	"internal/runtime/gc"
@@ -31,7 +32,7 @@ var _ [6 * goarch.PtrSize]byte = [unsafe.Sizeof(gobuf{})]byte{}
 var _ [4]byte = [unsafe.Sizeof(atomic.Uint32{})]byte{}
 
 const (
-	ownershipStackSize        = abi.OwnershipMainStackSize
+	ownershipStackSize        = ownershipabi.StackSize
 	ownershipGuardSize        = ownershipStackSize // cover the largest admitted frame
 	ownershipStackMappingSize = ownershipGuardSize + ownershipStackSize
 	// mprotect rounds its length up. The guard must end exactly at stack.lo.

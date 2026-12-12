@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"internal/abi"
+	"internal/abi/ownershipabi"
 	"internal/buildcfg"
 	"slices"
 )
@@ -162,6 +163,18 @@ func (ctxt *Link) checkOwnershipText() {
 				unsupported = s
 				continue
 			}
+			if handoff {
+				info := ldr.FuncInfo(s)
+				if info.Valid() {
+					info.Preload()
+					for k := range int(info.NumInlTree()) {
+						switch name := ldr.SymName(info.InlTree(k).Func); name {
+						case "runtime.runqget", "runtime.runqputbatch", "runtime.runqempty":
+							Exitf("ownership: %s inlines private native queue operation %s", ldr.SymName(s), name)
+						}
+					}
+				}
+			}
 			if !ldr.IsNoSplit(s) {
 				Exitf("ownership: reachable function %s requires a split stack", ldr.SymName(s))
 			}
@@ -311,7 +324,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 		fn := todo[len(todo)-1]
 		todo = todo[:len(todo)-1]
 		info := ldr.FuncInfo(fn)
-		if !info.Valid() || info.FuncFlag()&abi.FuncFlagOwnershipUnbounded != 0 {
+		if !info.Valid() || info.FuncFlag()&ownershipabi.FuncFlagUnbounded != 0 {
 			Exitf("ownership: %s reaches potentially unbounded function %s", role, ldr.SymName(fn))
 		}
 		rs := ldr.Relocs(fn)
@@ -495,8 +508,8 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 		return
 	}
 	// A cycle or saturated height must never be mistaken for a fit.
-	const _ = uint(int(stackCheckCycle) - 1 - abi.OwnershipMainStackSize)
-	userLimit := abi.OwnershipMainStackSize - sc.callSize
+	const _ = uint(int(stackCheckCycle) - 1 - ownershipabi.StackSize)
+	userLimit := ownershipabi.StackSize - sc.callSize
 	for _, root := range [...]struct{ role, trampoline string }{{"main", "runtime.ownershipMainTrampoline"}, {"worker", "runtime.ownershipWorkerTrampoline"}} {
 		if root.role == "worker" && *flagEntrySymbol != ownershipHandoffEntry {
 			continue
@@ -504,9 +517,9 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 		tramp := ldr.Lookup(root.trampoline, sym.SymVerABIInternal)
 		if height := sc.check(tramp); height > userLimit {
 			if height < int(stackCheckCycle) {
-				ctxt.Errorf(tramp, "ownership: %d-byte call chain exceeds the %d-byte %s stack", height+sc.callSize, abi.OwnershipMainStackSize, root.role)
+				ctxt.Errorf(tramp, "ownership: %d-byte call chain exceeds the %d-byte %s stack", height+sc.callSize, ownershipabi.StackSize, root.role)
 			} else {
-				ctxt.Errorf(tramp, "ownership: call chain exceeds the %d-byte %s stack", abi.OwnershipMainStackSize, root.role)
+				ctxt.Errorf(tramp, "ownership: call chain exceeds the %d-byte %s stack", ownershipabi.StackSize, root.role)
 			}
 			sc.reportOwnershipChain(tramp, userLimit)
 			return

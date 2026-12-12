@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"internal/abi"
+	"internal/abi/ownershipabi"
 	"internal/testenv"
 	"os"
 	"os/exec"
@@ -137,7 +137,7 @@ func TestOwnershipDispatch(t *testing.T) {
 				write(t, dir, "main.go", body)
 				return build(t, dir, append([]string{"-ownership", "-overlay=" + filepath.Join(dir, "overlay.json")}, flags...)...)
 			}
-			const limit = abi.OwnershipMainStackSize
+			const limit = ownershipabi.StackSize
 			out, err := compile(limit)
 			_, msg, _ := strings.Cut(out, "ownership: ")
 			var height int

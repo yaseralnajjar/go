@@ -6,7 +6,7 @@ package gc
 
 import (
 	"cmp"
-	"internal/abi"
+	"internal/abi/ownershipabi"
 	"internal/race"
 	"math/rand"
 	"slices"
@@ -109,7 +109,7 @@ func prepareFunc(fn *ir.Func) {
 		ir.Visit(fn, func(n ir.Node) {
 			switch n.Op() {
 			case ir.OFOR, ir.OGOTO:
-				fn.LSym.Func().FuncFlag |= abi.FuncFlagOwnershipUnbounded
+				fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagUnbounded
 			case ir.OGO, ir.ODEFER:
 				base.FatalfAt(n.Pos(), "unlowered %v in ownership mode", n.Op())
 			}

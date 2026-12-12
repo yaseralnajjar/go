@@ -198,13 +198,16 @@ func ownershipStatus(gp *g) *uint32 { return (*uint32)(unsafe.Pointer(&gp.atomic
 //go:noinline
 //go:nowritebarrierrec
 func ownershipPublish(gp *g) {
-	if gp.schedlink != 0 || atomic.Load(ownershipStatus(gp)) != _Grunnable {
+	tail := ownershipP.runqtail
+	if gp == nil || gp.schedlink != 0 || atomic.Load(ownershipStatus(gp)) != _Grunnable ||
+		ownershipP.runqhead != tail || ownershipP.runnext != 0 {
 		ownershipFatal()
 	}
 	u := gp.guintptr()
 	q := gQueue{head: u, tail: u, size: 1}
 	runqputbatch(&ownershipP, &q)
-	if q.size != 0 || q.head != 0 || q.tail != 0 {
+	if q.size != 0 || q.head != 0 || q.tail != 0 || ownershipP.runqtail != tail+1 ||
+		ownershipP.runq[tail%uint32(len(ownershipP.runq))] != u {
 		ownershipFatal()
 	}
 }
@@ -221,6 +224,12 @@ func ownershipSchedule() {
 	for {
 		gp := ownershipTake()
 		if gp == nil {
+			// An empty queue is a program deadlock only if no wake was lost.
+			if atomic.Load(ownershipStatus(&ownershipMainG)) == _Grunnable ||
+				atomic.Load(ownershipStatus(&ownershipWorkerG)) == _Grunnable ||
+				ownershipHandoff.main.state == ownershipMatched || ownershipHandoff.worker.state == ownershipMatched {
+				ownershipFatal()
+			}
 			ownershipWrite("fatal error: all goroutines are asleep - deadlock!\n")
 			ownershipFatal()
 		}

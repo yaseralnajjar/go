@@ -6,6 +6,7 @@ package ownership_test
 
 import (
 	"crypto/sha256"
+	"debug/buildinfo"
 	"debug/elf"
 	"encoding/binary"
 	"encoding/json"
@@ -40,6 +41,19 @@ func main(){
 			t.Fatalf("build %v: %v\n%s", flags, err, out)
 		}
 		app := filepath.Join(dir, "app")
+		info, err := buildinfo.ReadFile(app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var normalized bool
+		for _, setting := range info.Settings {
+			if setting.Key == "OwnershipRuntimeOptimized" {
+				normalized = setting.Value == "true"
+			}
+		}
+		if normalized != (len(flags) != 0) {
+			t.Fatalf("%v: runtime flag normalization recorded as %t", flags, normalized)
+		}
 		obj, err := testenv.Command(t, testenv.GoToolPath(t), "tool", "objdump", "-s", "^runtime.ownership(Publish|Take)$", app).CombinedOutput()
 		if err != nil {
 			t.Fatal(err)
@@ -55,23 +69,7 @@ func main(){
 			for _, s := range syms {
 				table[s.Name] = s
 			}
-			p := table["runtime.ownershipP"]
-			if p.Value == 0 {
-				t.Fatal("missing native P")
-			}
-			for _, field := range []string{"runqhead", "runqtail", "runnext"} {
-				var data [8]byte
-				if n, err := syscall.PtracePeekData(pid, uintptr(p.Value+offset("runtime.p", field)), data[:]); err != nil || n != len(data) {
-					t.Fatalf("read %s: %d %v", field, n, err)
-				}
-				if field == "runnext" {
-					if binary.LittleEndian.Uint64(data[:]) != 0 {
-						t.Fatal("runnext occupied")
-					}
-				} else if count := binary.LittleEndian.Uint32(data[:]); count != 602 {
-					t.Errorf("%s = %d, want 602", field, count)
-				}
-			}
+			checkQueueCounters(t, table["runtime.ownershipP"], pid, offset, 602)
 			// Both symbols are relocation-free, so the linked bytes must be
 			// identical to the upstream 1.27.5 linux/amd64 v1 archive.
 			for name, want := range map[string]string{
@@ -93,8 +91,62 @@ func main(){
 			}
 		})
 	}
-	if out, err := build(t, dir, "-ownership", "-gcflags=runtime=-l"); err == nil || !strings.Contains(out, "requires optimized runtime code") {
-		t.Fatalf("explicit runtime flags: %v %s", err, out)
+	if out, err := build(t, dir, "-ownership", "-gcflags=runtime=-l", "-gcflags=all=-l"); err != nil {
+		t.Fatalf("last matching wildcard: %v %s", err, out)
+	}
+	if out, err := build(t, dir, "-ownership", "-gcflags=all=-l", "-gcflags=runtime=-l"); err == nil || !strings.Contains(out, "requires optimized runtime code") {
+		t.Fatalf("last matching runtime flags: %v %s", err, out)
+	}
+	// This counted compiler flag bypasses the driver's normalization.
+	// The raw archive still has to pass the independent link-time check.
+	if out, err := build(t, dir, "-ownership", "-gcflags=runtime=-l=1"); err == nil || !strings.Contains(out, "unverified native run queue entry") {
+		t.Fatalf("unoptimized runtime archive: %v %s", err, out)
+	}
+}
+
+func checkQueueCounters(t *testing.T, p elf.Symbol, pid int, offset func(string, string) uint64, want uint32) {
+	t.Helper()
+	if p.Value == 0 {
+		t.Fatal("missing native P")
+	}
+	for _, field := range []string{"runqhead", "runqtail", "runnext"} {
+		var data [8]byte
+		if n, err := syscall.PtracePeekData(pid, uintptr(p.Value+offset("runtime.p", field)), data[:]); err != nil || n != len(data) {
+			t.Fatalf("read %s: %d %v", field, n, err)
+		}
+		if field == "runnext" {
+			if binary.LittleEndian.Uint64(data[:]) != 0 {
+				t.Fatal("runnext occupied")
+			}
+		} else if count := binary.LittleEndian.Uint32(data[:]); count != want {
+			t.Errorf("%s = %d, want %d", field, count, want)
+		}
+	}
+}
+
+// The first exchange starts the worker. The second matches it immediately
+// before main returns. Only main, worker, main and the drop continuation run.
+func TestNativeQueueMatchedOwner(t *testing.T) {
+	for _, tc := range []struct{ name, worker, main string }{
+		{"sender", "a:=cell(); c<-a; b:=cell(); c<-b", "a:=<-c; println(\"pass\"); b:=<-c; _=*a+*b"},
+		{"receiver", "a:=<-c; b:=<-c; _=*a+*b", "a:=cell(); c<-a; b:=cell(); println(\"pass\"); c<-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc cell()*int{return new(int)}\nfunc worker(c chan *int){"+tc.worker+";println(\"late\")}\nfunc main(){c:=make(chan *int);go worker(c);"+tc.main+"}")
+			if out, err := build(t, dir, "-ownership"); err != nil {
+				t.Fatalf("build: %v %s", err, out)
+			}
+			checkWorkerExit(t, filepath.Join(dir, "app"), 2, 0, func(f *elf.File, syms []elf.Symbol, pid int) {
+				for _, s := range syms {
+					if s.Name == "runtime.ownershipP" {
+						checkQueueCounters(t, s, pid, bootstrapOffsets(t, f), 4)
+						return
+					}
+				}
+				t.Fatal("missing native P")
+			})
+		})
 	}
 }
 
@@ -104,8 +156,11 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
-		{"unpublished worker", handoff, start, "ownershipStartWorker()", "", "fatal error: all goroutines are asleep - deadlock!\n"},
+		{"unpublished worker", handoff, start, "ownershipStartWorker()", "", ""},
+		{"empty publication", handoff, "gQueue{head: u, tail: u, size: 1}", "gQueue{}", "", ""},
+		{"foreign slot", handoff, put, put + "\n\townershipP.runq[tail%uint32(len(ownershipP.runq))] = 0", "", ""},
 		{"full ring", handoff, put, "ownershipP.runqtail = ownershipP.runqhead + uint32(len(ownershipP.runq))\n" + put, "", ""},
+		{"inlined queue read", handoff, put, "if !runqempty(&ownershipP) { ownershipFatal() }\n\t" + put, "inlines private native queue operation runtime.runqempty", ""},
 		{"changed leaf", "proc.go", get, get + "\n\tif pp == nil { return nil, false }", "unverified native run queue entry runtime.runqget", ""},
 		{"slow path", handoff, put, "runqput(&ownershipP, gp, false)\n" + put, "unsupported function runtime.runqput", ""},
 	} {
