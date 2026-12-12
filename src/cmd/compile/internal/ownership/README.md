@@ -421,7 +421,17 @@ A fresh local integer-key map grows on demand. Reads return a scalar copy. An ab
 
 The first implementation stores key/value pairs in a contiguous allocation and searches it linearly. Deleting an entry moves the last pair into its place. Clearing the map releases the allocation immediately. Returning, breaking, continuing and cancelling a suspended worker release each live allocation at the corresponding scope exit. Native tests count live pool slots and private mappings before and after cancellation and exercise kernel allocation failures. [Compiler tests](intmap_test.go) · [Native lifetime tests](intmap_linux_amd64_test.go) · [Runtime](../../../../runtime/ownership_intmap_linux_amd64.go)
 
-The `intmap` benchmark increments 256 distinct keys 131,072 times, checks every count and deletes all entries. Linear search costs CPU as the number of keys grows. On one pinned CPU with 51 alternating runs, median process CPU time was 4.85 ms for ordinary Go and 22.37 ms with ownership. Median sampled peak RSS was 1,644 KiB and 32 KiB. Both measurements include process startup. [Workload](testdata/bench/intmap/main.go)
+The `intmap` benchmark increments counters 131,072 times, checks every count and deletes every entry. With 31 alternating runs per mode on one pinned CPU, linear search exceeded ordinary Go's CPU time at 128 keys and above. These whole-process measurements include startup. To reproduce a row, pass `--workload intmap --map-keys N --samples 31` to the benchmark command above. [Workload](testdata/bench/intmap/main.go) · [Full measurements](testdata/bench/results/linux-amd64-781c66b2-intmap-sizes.json)
+
+| Distinct keys | Ordinary CPU | Ownership CPU | Ordinary peak RSS | Ownership peak RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4.51 ms | 0.98 ms | 1,668 KiB | 20 KiB |
+| 8 | 4.14 ms | 1.07 ms | 1,668 KiB | 28 KiB |
+| 32 | 4.51 ms | 2.67 ms | 1,688 KiB | 32 KiB |
+| 128 | 5.14 ms | 11.43 ms | 1,696 KiB | 32 KiB |
+| 256 | 5.02 ms | 28.00 ms | 1,704 KiB | 32 KiB |
+| 1024 | 5.32 ms | 89.95 ms | 1,732 KiB | 48 KiB |
+| 4096 | 6.47 ms | 371.87 ms | 1,852 KiB | 96 KiB |
 
 ### Private buffered channels
 

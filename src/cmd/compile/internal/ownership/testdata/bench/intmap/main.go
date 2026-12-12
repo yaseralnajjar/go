@@ -4,22 +4,25 @@
 
 package main
 
+const keys = 256
+const updates = 131072
+
 func main() {
 	counts := make(map[uint16]uint32)
-	for i := range 131072 {
-		k := uint16((i * 37) & 255)
+	for i := range updates {
+		k := uint16((i * 37) & (keys - 1))
 		counts[k]++
 	}
 	var sum uint32
-	for i := range 256 {
+	for i := range keys {
 		v, ok := counts[uint16(i)]
-		if !ok || v != 512 {
+		if !ok || v != updates/keys {
 			return
 		}
 		sum += v
 		delete(counts, uint16(i))
 	}
-	if sum == 131072 && len(counts) == 0 {
+	if sum == updates && len(counts) == 0 {
 		println("ok")
 	}
 }

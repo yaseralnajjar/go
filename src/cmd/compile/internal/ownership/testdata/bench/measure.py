@@ -50,7 +50,11 @@ def main():
     parser.add_argument("go", type=lambda x: Path(x).resolve())
     parser.add_argument("--samples", type=int, default=15)
     parser.add_argument("--workload", choices=[name for name, _ in workloads])
+    parser.add_argument("--map-keys", type=int, choices=(1, 8, 32, 128, 256, 1024, 4096),
+                        help="distinct keys for the intmap workload")
     args = parser.parse_args()
+    if args.map_keys is not None and args.workload != "intmap":
+        parser.error("--map-keys requires --workload intmap")
     if args.samples < 2:
         parser.error("--samples must be at least 2")
 
@@ -66,7 +70,17 @@ def main():
         if args.workload and args.workload != name:
             continue
         source = Path(__file__).parent / name / "main.go"
-        report[name] = measure(args.go, compiler, source.resolve(), args.samples, count)
+        if args.map_keys is None:
+            report[name] = measure(args.go, compiler, source.resolve(), args.samples, count)
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            generated = Path(tmp) / "main.go"
+            text = source.read_text()
+            if text.count("const keys = 256") != 1:
+                raise ValueError("intmap workload is missing its key count")
+            generated.write_text(text.replace("const keys = 256", f"const keys = {args.map_keys}"))
+            report["map_keys"] = args.map_keys
+            report[name] = measure(args.go, compiler, generated, args.samples, 131072 + 2 * args.map_keys)
     print(json.dumps(report, indent=2))
 
 
