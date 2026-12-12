@@ -11,16 +11,41 @@ import (
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
 	"slices"
+	"strconv"
 )
 
-// lowerScalarInterfaces replaces a nonescaping interface binding with a local
-// copy of its concrete receiver. The regular checker sees every payload,
-// argument and concrete method call after the rewrite.
-func lowerScalarInterfaces(fn *ir.Func) {
+// A local interface stores the concrete scalar copies inline. The tag is
+// needed only when assignments to this binding use distinct receiver types.
+type interfaceLocal struct {
+	name    *ir.Name
+	index   int
+	slots   []*ir.Name // in order of first assignment
+	tag     *ir.Name
+	methods map[*types.Sym]*ir.Func
+}
+
+func (v *interfaceLocal) slot(t *types.Type) int {
+	return slices.IndexFunc(v.slots, func(n *ir.Name) bool { return types.Identical(n.Type(), t) })
+}
+
+func (v *interfaceLocal) add(t *types.Type) {
+	fn := v.name.Curfn
+	prefix := ".ownershipRecv" + strconv.Itoa(v.index) + "."
+	v.slots = append(v.slots, fn.NewLocal(v.name.Pos(), typecheck.Lookup(prefix+strconv.Itoa(len(v.slots))), t))
+	if len(v.slots) == 2 {
+		v.tag = fn.NewLocal(v.name.Pos(), typecheck.LookupNum(".ownershipTag", v.index), types.Types[types.TUINT8])
+		v.methods = make(map[*types.Sym]*ir.Func)
+	}
+}
+
+// lowerScalarInterfaces replaces nonescaping interface bindings with private
+// scalar slots. The ordinary ownership pass then checks every receiver,
+// argument, assignment and concrete method, including the new dispatchers.
+func lowerScalarInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node) {
 	if fn.Type().HasShape() || fn.IsClosure() {
 		return
 	}
-	slots := make(map[*ir.Name]*ir.Name)
+	locals := make(map[*ir.Name]*interfaceLocal)
 	for i, name := range fn.Dcl {
 		if !name.Type().IsInterface() || name.Class != ir.PAUTO || name.Curfn != fn ||
 			name.AutoTemp() || name.Addrtaken() || !scalarInterface(name.Type()) {
@@ -31,45 +56,61 @@ func lowerScalarInterfaces(fn *ir.Func) {
 			continue
 		}
 		if src := interfaceSource(as.Y, name.Type()); src != nil {
-			slots[name] = fn.NewLocal(name.Pos(), typecheck.LookupNum(".ownershipRecv", i), src.Type())
+			v := &interfaceLocal{name: name, index: i}
+			v.add(src.Type())
+			locals[name] = v
 		}
 	}
-	if len(slots) == 0 {
+	if len(locals) == 0 {
 		return
 	}
-
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok {
+			return
+		}
+		name, _ := as.X.(*ir.Name)
+		v := locals[name]
+		if v == nil {
+			return
+		}
+		src := interfaceSource(as.Y, name.Type())
+		if src == nil {
+			reject(as, "interface assignment requires a concrete scalar value")
+			return
+		}
+		if v.slot(src.Type()) < 0 {
+			if len(v.slots) == 4 {
+				reject(as, "local scalar interface has more than four concrete types")
+				return
+			}
+			v.add(src.Type())
+		}
+	})
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		switch n := n.(type) {
 		case *ir.GoDeferStmt:
-			// A direct call here would move the receiver evaluation across
-			// a call boundary. Leave the entire statement to the verifier.
-			return n
+			return n // the receiver must not be evaluated at a different call boundary
 		case *ir.Decl:
-			if slot := slots[n.X]; slot != nil {
-				n.X = slot
+			if v := locals[n.X]; v != nil {
+				// The first slot inherits the source declaration. The remaining
+				// private frame slots are initialized at the defining assignment.
+				n.X = v.slots[0]
 			}
 		case *ir.AssignStmt:
 			name, _ := n.X.(*ir.Name)
-			if slot := slots[name]; slot != nil {
-				src := interfaceSource(n.Y, name.Type())
-				if src == nil || !types.Identical(src.Type(), slot.Type()) {
-					reject(n, "interface assignment requires the same concrete scalar type")
-					return n
-				}
-				n.X, n.Y = slot, src
-				if n == name.Defn {
-					slot.Defn = n
-				}
+			if v := locals[name]; v != nil {
+				result := v.assign(n)
+				ir.EditChildren(result, edit)
+				return result
 			}
 		case *ir.CallExpr:
 			if n.Op() == ir.OCALLINTER {
 				sel := n.Fun.(*ir.SelectorExpr)
 				name, _ := sel.X.(*ir.Name)
-				if slot := slots[name]; slot != nil && len(sel.Init()) == 0 {
-					n.SetOp(ir.OCALLFUNC)
-					n.Fun = typecheck.NewMethodExpr(sel.Pos(), slot.Type(), sel.Selection.Sym)
-					n.Args = append(ir.Nodes{slot}, n.Args...)
+				if v := locals[name]; v != nil && len(sel.Init()) == 0 {
+					v.call(n, sel, traps)
 				}
 			}
 		}
@@ -79,20 +120,19 @@ func lowerScalarInterfaces(fn *ir.Func) {
 	for i, s := range fn.Body {
 		fn.Body[i] = edit(s)
 	}
-
 	// Hidden runtime metadata and closure capture lists are not visited by
 	// EditChildren. Reject any remaining occurrence before retiring the name.
 	var check func(ir.Node) bool
 	check = func(n ir.Node) bool {
 		switch n := n.(type) {
 		case *ir.Name:
-			if slots[n] != nil {
+			if locals[n] != nil {
 				reject(n, "local scalar interface may only be assigned or called directly")
 				return true
 			}
 		case *ir.ClosureExpr:
 			for _, v := range n.Func.ClosureVars {
-				if slots[v.Canonical()] != nil {
+				if locals[v.Canonical()] != nil {
 					reject(n, "local scalar interface cannot be captured")
 					return true
 				}
@@ -105,7 +145,101 @@ func lowerScalarInterfaces(fn *ir.Func) {
 			return
 		}
 	}
-	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(n *ir.Name) bool { return slots[n] != nil })
+	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(n *ir.Name) bool { return locals[n] != nil })
+}
+
+func (v *interfaceLocal) assign(as *ir.AssignStmt) ir.Node {
+	src := interfaceSource(as.Y, v.name.Type())
+	if src == nil {
+		return as
+	} // already diagnosed while collecting receiver types
+	i := v.slot(src.Type())
+	if i < 0 {
+		return as
+	}
+	as.X, as.Y = v.slots[i], src
+	def := as == v.name.Defn
+	if def {
+		v.slots[i].Defn = as
+	}
+	if v.tag == nil {
+		return as
+	}
+	pos := as.Pos()
+	list := ir.TakeInit(as)
+	if def {
+		// Every slot is copied into the dispatcher, including inactive ones.
+		for _, slot := range v.slots {
+			list.Append(typecheck.Stmt(ir.NewAssignStmt(pos, slot, ir.NewZero(pos, slot.Type()))))
+		}
+		list.Append(typecheck.Stmt(ir.NewAssignStmt(pos, v.tag, ir.NewInt(pos, 0))))
+	}
+	list.Append(as, typecheck.Stmt(ir.NewAssignStmt(pos, v.tag, ir.NewInt(pos, int64(i+1)))))
+	return typecheck.Stmt(ir.NewBlockStmt(pos, list))
+}
+
+func (v *interfaceLocal) call(call *ir.CallExpr, sel *ir.SelectorExpr, traps map[*ir.Func]ir.Node) {
+	call.SetOp(ir.OCALLFUNC)
+	if v.tag == nil {
+		call.Fun = typecheck.NewMethodExpr(sel.Pos(), v.slots[0].Type(), sel.Selection.Sym)
+		call.Args = append(ir.Nodes{v.slots[0]}, call.Args...)
+		return
+	}
+	call.Fun = v.dispatch(sel, traps).Nname
+	args := ir.Nodes{v.tag}
+	for _, slot := range v.slots {
+		args = append(args, slot)
+	}
+	call.Args = append(args, call.Args...)
+}
+
+// dispatch builds a direct call for each possible tag. Its scalar parameters
+// preserve the enclosing expression's ordinary Go evaluation order.
+func (v *interfaceLocal) dispatch(sel *ir.SelectorExpr, traps map[*ir.Func]ir.Node) *ir.Func {
+	m := sel.Selection
+	if fn := v.methods[m.Sym]; fn != nil {
+		return fn
+	}
+	pos := sel.Pos()
+	params := []*types.Field{types.NewField(pos, nil, v.tag.Type())}
+	for _, slot := range v.slots {
+		params = append(params, types.NewField(pos, nil, slot.Type()))
+	}
+	for _, p := range m.Type.Params() {
+		params = append(params, types.NewField(pos, nil, p.Type))
+	}
+	var results []*types.Field
+	for _, r := range m.Type.Results() {
+		results = append(results, types.NewField(pos, nil, r.Type))
+	}
+	sym := typecheck.Lookup(".ownershipDispatch." + v.name.Curfn.Sym().Name + "." + m.Sym.Name + "." + strconv.Itoa(v.index))
+	fn := ir.NewFunc(pos, pos, sym, types.NewSignature(nil, params, results))
+	typecheck.DeclFunc(fn)
+	defer typecheck.FinishFuncBody()
+	v.methods[m.Sym] = fn
+	var args ir.Nodes
+	for _, n := range fn.Dcl[1+len(v.slots) : len(params)] {
+		args = append(args, n)
+	}
+	for i, slot := range v.slots {
+		cond := ir.NewBinaryExpr(pos, ir.OEQ, fn.Dcl[0], ir.NewInt(pos, int64(i+1)))
+		target := typecheck.NewMethodExpr(pos, slot.Type(), m.Sym)
+		call := typecheck.Call(pos, target, append(ir.Nodes{fn.Dcl[i+1]}, args...), false)
+		var body ir.Nodes
+		if len(results) == 0 {
+			body = ir.Nodes{call, ir.NewReturnStmt(pos, nil)}
+		} else {
+			body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{call})}
+		}
+		fn.Body = append(fn.Body, typecheck.Stmt(ir.NewIfStmt(pos, cond, body, nil)))
+	}
+	var zero ir.Nodes
+	if len(results) != 0 {
+		zero = ir.Nodes{ir.NewZero(pos, results[0].Type)}
+	}
+	fn.Body = append(fn.Body, typecheck.Stmt(ir.NewReturnStmt(pos, zero)))
+	traps[fn] = typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false)
+	return fn
 }
 
 func scalarInterface(t *types.Type) bool {

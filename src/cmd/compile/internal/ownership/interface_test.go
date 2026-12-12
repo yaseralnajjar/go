@@ -66,6 +66,8 @@ func TestLocalScalarInterfaceRejections(t *testing.T) {
 		{"multi_assign", "func main(){var x I=N(1);n:=2;x,n=N(3),n;_=x.M()}"},
 		{"pointer_payload", "func main(){n:=N(2);var x I=&n;_=x.M()}"},
 		{"moved_payload", "func main(){p:=new(N);q:=p;var x I=*p;_=x.M();_=*q}"},
+		{"fifth_type", "type A int;type B int;type C int;type D int;func(A)M()int{return 1};func(B)M()int{return 2};func(C)M()int{return 3};func(D)M()int{return 4};func main(){var x I=N(0);x=A(0);x=B(0);x=C(0);x=D(0);_=x.M()}"},
+		{"capture_after_join", "type A int;func(A)M()int{return 2};func main(){var x I=N(0);x=A(0);_=func()int{return x.M()}()}"},
 		{"generic_host", "func f[T ~int](k T)int{var x I=N(k);return x.M()};func main(){_=f(1)}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,5 +81,73 @@ func TestLocalScalarInterfaceRejections(t *testing.T) {
 				t.Fatalf("checked: %v %s", err, out)
 			}
 		})
+	}
+}
+
+// Compare the result for every six-step sequence of four possible assignments.
+// A and B have identical representation but different methods. Keeping the
+// binding unchanged on one branch exercises the tag across loop backedges.
+func TestLocalScalarInterfaceDispatch(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "a/a.go", `package a
+type N int64
+func(n N) Val(k int)int{return int(n)*3+k}
+func(n N) Yes()bool{return n>0}
+func(n N) Mark(){println("a")}
+`)
+	write(t, dir, "b/b.go", `package b
+type N int64
+func(n N) Val(k int)int{return int(n)*5-k}
+func(n N) Yes()bool{return n<0}
+func(n N) Mark(){println("b")}
+`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/a";"example.org/check/b")
+type I interface{Val(int)int;Yes()bool;Mark()}
+type C uint8
+type D bool
+type Alias=a.N
+func(c C)Val(k int)int{return int(c)+1000+k}
+func(c C)Yes()bool{return c!=0}
+func(c C)Mark(){println("c")}
+func(d D)Val(k int)int{if d{return 7+k};return -7+k}
+func(d D)Yes()bool{return bool(d)}
+func(d D)Mark(){println("d")}
+func next(p *int,d int)int{*p=*p*10+d;return d}
+//go:noinline
+func apply(code int,mark bool)int{
+	var x I=Alias(2);sum:=0
+	for i:=range 6 {
+		k:=code&3;code>>=2
+		if k==1{x=b.N(-3)}else if k==2{x=C(255)}else if k==3{x=D(i%2==0)}
+		sum=sum*3+x.Val(i)
+		if i%2==1&&x.Yes(){sum++}
+	}
+	if mark{x.Mark()}
+	return sum
+}
+func want(code int)int{
+	v:=0;d:=false;sum:=0
+	for i:=range 6{k:=code&3;code>>=2;if k!=0{v=k;if k==3{d=i%2==0}}
+		sum*=3
+		if v==0{sum+=6+i}else if v==1{sum+=-15-i}else if v==2{sum+=1255+i}else if d{sum+=7+i}else{sum+=-7+i}
+		if i%2==1&&(v!=3 || d){sum++}
+	};return sum
+}
+func ordered(p bool)int{s:=0;var x I=a.N(next(&s,1));if p{x=b.N(next(&s,2))};r:=next(&s,3)+x.Val(next(&s,4))+next(&s,5);return r*100000+s}
+func main(){for i:=range 4096{if apply(i,i==0||i==1||i==2||i==3)!=want(i){return}}
+	if ordered(false)==1500000+1345 && ordered(true)==1400000+12345{println("ok")}
+}
+`)
+	const want = "a\nb\nc\nd\nok\n"
+	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+		for _, mode := range [][]string{nil, {"-ownership"}} {
+			if out, err := build(t, dir, append(mode, flags...)...); err != nil {
+				t.Fatalf("build %v %v: %v %s", mode, flags, err, out)
+			}
+			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != want {
+				t.Fatalf("run %v %v: %v %q", mode, flags, err, out)
+			}
+		}
 	}
 }

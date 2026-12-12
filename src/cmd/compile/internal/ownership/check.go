@@ -64,6 +64,11 @@ func Check(pkg *ir.Package) {
 			reject(n, "package variables are unsupported")
 		}
 	}
+	// Enroll synthesized dispatchers before collecting the checked call graph.
+	traps := make(map[*ir.Func]ir.Node)
+	for _, fn := range pkg.Funcs {
+		ir.WithFunc(fn, func() { lowerScalarInterfaces(fn, traps) })
+	}
 	effects := effects{callers: make(map[*ir.Name][]*ir.Name)}
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range pkg.Funcs {
@@ -112,8 +117,12 @@ func Check(pkg *ir.Package) {
 			}
 		}
 		ir.WithFunc(fn, func() {
-			lowerScalarInterfaces(fn)
 			fn.Body = c.block(fn.Body)
+			if trap := traps[fn]; trap != nil {
+				// The final (unreachable) return provides the declared result.
+				// Every invalid tag terminates first, including zero.
+				fn.Body = slices.Insert(fn.Body, len(fn.Body)-1, trap)
+			}
 			fn.Body = append(c.deferInit, fn.Body...)
 			if base.Errors() == 0 {
 				c.finishChannels()
