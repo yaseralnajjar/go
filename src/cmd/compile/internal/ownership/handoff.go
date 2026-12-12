@@ -16,6 +16,18 @@ func handoffElement(t *types.Type) bool {
 	return scalar(t) || pointer(t) && t.Elem().Size() > 0
 }
 
+// The named slot supplies the payload and takes it back if shutdown cancels
+// the transfer. Only an owner in the sending frame can serve as that slot.
+func sentOwner(fn *ir.Func, send *ir.SendStmt) *ir.Name {
+	p, ok := send.Value.(*ir.Name)
+	elem := send.Chan.Type().Elem()
+	if !ok || !pointer(elem) || elem.Elem().Size() == 0 || !types.Identical(p.Type(), elem) ||
+		p.Class != ir.PAUTO || p.Curfn != fn || p.IsClosureVar() {
+		return nil
+	}
+	return p
+}
+
 // The worker takes the shared channel followed by scalar snapshots.
 // Channel results, indirect calls and pointer captures have no transfer
 // contract in this mode.

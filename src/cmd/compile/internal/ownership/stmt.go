@@ -7,7 +7,6 @@ package ownership
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
-	"cmd/compile/internal/types"
 	"cmd/internal/src"
 	"go/constant"
 	"maps"
@@ -169,8 +168,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	case *ir.SendStmt:
 		if c.shared != nil && n.Chan == c.shared {
 			if n.Chan.Type().Elem().IsPtr() {
-				p, ok := n.Value.(*ir.Name)
-				if !allowOwner || !ok || p.Class != ir.PAUTO || p.IsClosureVar() || p.Curfn != c.fn || !types.Identical(p.Type(), n.Chan.Type().Elem()) {
+				p := sentOwner(c.fn, n)
+				if !allowOwner || p == nil {
 					reject(n, "pointer send requires a named heap owner")
 					return n
 				}

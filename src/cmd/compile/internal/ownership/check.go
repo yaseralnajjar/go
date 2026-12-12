@@ -169,19 +169,27 @@ type loopScope struct {
 	defers            *rangeDefers
 }
 
-// Follow declaration initializers backwards from pointer returns. Bindings are
-// single-assignment, so each chain has one origin. The forward check below
-// validates every move and rules out returns of borrowed storage.
+// Follow pointer returns and sends back to the allocation that supplies the
+// owner. Bindings are single-assignment. The forward check still validates
+// every move and prevents borrowed storage from changing owners.
 func escapingNews(fn *ir.Func) map[ir.Node]bool {
 	result := make(map[ir.Node]bool)
 	visited := make(map[*ir.Name]bool)
 	ir.VisitList(fn.Body, func(n ir.Node) {
-		ret, ok := n.(*ir.ReturnStmt)
-		if !ok || len(ret.Results) != 1 {
-			return
-		}
-		v := ret.Results[0]
-		if !v.Type().IsPtr() {
+		var v ir.Node
+		switch n := n.(type) {
+		case *ir.ReturnStmt:
+			if len(n.Results) != 1 || !n.Results[0].Type().IsPtr() {
+				return
+			}
+			v = n.Results[0]
+		case *ir.SendStmt:
+			p := sentOwner(fn, n)
+			if p == nil {
+				return
+			}
+			v = p
+		default:
 			return
 		}
 		for {
@@ -301,14 +309,14 @@ func (c *checker) declare(p *ir.Name) {
 }
 
 // A literal new that stays in the function uses Go's normal stack placement.
-// A pointer returned across a call boundary owns storage from the ownership allocator.
-func (c *checker) acquire(v ir.Node, returning bool) bool {
+// Returning or sending that owner requires storage from the ownership allocator.
+func (c *checker) acquire(v ir.Node, heap bool) bool {
 	if !pointer(v.Type()) || len(v.Init()) != 0 {
 		return false
 	}
 	switch v.Op() {
 	case ir.ONEW:
-		if returning && v.Type().Elem().Size() == 0 {
+		if heap && v.Type().Elem().Size() == 0 {
 			reject(v, "zero-sized heap ownership is unsupported")
 			return false
 		}
