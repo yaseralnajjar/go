@@ -48,11 +48,12 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 					reject(n, "stored local closure requires scalar parameters and at most one scalar result")
 					continue
 				}
-				if !scalarCaptures(fn, lit.Func, loopVars) {
-					reject(n, "stored local closure requires frame-local scalar captures")
+				p := &ir.OwnershipClosure{Name: name, Definition: n, Literal: lit}
+				if message := planCaptures(fn, p, loopVars); message != "" {
+					reject(n, message)
 					continue
 				}
-				plans = append(plans, &ir.OwnershipClosure{Name: name, Definition: n, Literal: lit})
+				plans = append(plans, p)
 			}
 		}
 	}
@@ -87,23 +88,39 @@ func callbackSignature(fn *ir.Func) bool {
 	return true
 }
 
-// Scalar captures cannot own or transfer heap storage. At a call they
-// refer to the same frame as at the definition. Loop-header variables can
-// be rewritten after checking, so leave those bindings to a later stage.
-func scalarCaptures(host, fn *ir.Func, loopVars map[*ir.Name]bool) bool {
+// Freeze pointer captures before escape or loop rewriting can change their ABI.
+func planCaptures(host *ir.Func, plan *ir.OwnershipClosure, loopVars map[*ir.Name]bool) string {
+	const invalid = "stored local closure requires frame-local scalar captures or stable read-only pointers"
+	fn := plan.Literal.Func
 	if len(fn.ClosureVars) == 0 {
-		return true
+		return ""
 	}
 	caps := make(map[*ir.Name]bool)
+	borrowed := make(map[*ir.Name]bool)
 	for _, v := range fn.ClosureVars {
 		outer := v.Outer
 		if outer == nil || loopVars[outer] || outer.Curfn != host || outer.Class != ir.PAUTO && outer.Class != ir.PPARAM ||
-			outer.AutoTemp() || !scalar(outer.Type()) {
-			return false
+			outer.AutoTemp() {
+			return invalid
+		}
+		switch {
+		case scalar(outer.Type()):
+		case pointer(outer.Type()) && stablePointer(outer):
+			borrowed[v] = true
+		default:
+			return invalid
 		}
 		caps[outer] = true
 	}
-	return !ir.Any(fn, func(n ir.Node) bool {
+	if len(borrowed) != 0 {
+		if !readOnlyCaptures(fn, borrowed) {
+			return "stored pointer capture requires a read-only scalar projection"
+		}
+		for _, v := range fn.ClosureVars {
+			plan.Captures = append(plan.Captures, ir.OwnershipCapture{Inner: v, Outer: v.Outer, Type: v.Type()})
+		}
+	}
+	if ir.Any(fn, func(n ir.Node) bool {
 		switch n := n.(type) {
 		case *ir.GoDeferStmt, *ir.ClosureExpr:
 			return true
@@ -112,7 +129,10 @@ func scalarCaptures(host, fn *ir.Func, loopVars map[*ir.Name]bool) bool {
 			return v != nil && caps[v.Canonical()]
 		}
 		return false
-	})
+	}) {
+		return invalid
+	}
+	return ""
 }
 
 func closureLoopVars(fn *ir.Func) map[*ir.Name]bool {

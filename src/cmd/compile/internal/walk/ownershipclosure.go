@@ -15,6 +15,11 @@ import (
 
 // order must see ordinary direct calls to the original function body.
 func lowerStoredClosures(fn *ir.Func, plans []*ir.OwnershipClosure) bool {
+	if slices.ContainsFunc(plans, func(p *ir.OwnershipClosure) bool { return p.Captures != nil }) &&
+		ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OINLCALL }) {
+		base.ErrorfAt(fn.Pos(), 0, "ownership: cannot verify an inlined host with stored pointer captures")
+		return false
+	}
 	if !ownership.CheckClosureUses(fn, plans) {
 		return false
 	}
@@ -23,11 +28,15 @@ func lowerStoredClosures(fn *ir.Func, plans []*ir.OwnershipClosure) bool {
 			base.ErrorfAt(p.Name.Pos(), 0, "ownership: stored closure must remain local")
 			return false
 		}
+		if !ownership.CheckBorrowCaptures(p) {
+			base.ErrorfAt(p.Literal.Pos(), 0, "ownership: cannot verify read-only pointer capture after escape")
+			return false
+		}
 		for _, captured := range p.Literal.Func.ClosureVars {
 			outer := captured.Outer
 			if outer == nil || outer.Curfn != fn || outer.Esc() == ir.EscHeap ||
 				outer.Class != ir.PAUTO && outer.Class != ir.PPARAM ||
-				!outer.Type().IsInteger() && !outer.Type().IsBoolean() {
+				!outer.Type().IsInteger() && !outer.Type().IsBoolean() && !(p.Captures != nil && outer.Type().IsPtr()) {
 				base.ErrorfAt(captured.Pos(), 0, "ownership: stored closure capture must remain in the enclosing frame")
 				return false
 			}
@@ -51,6 +60,12 @@ func lowerStoredClosures(fn *ir.Func, plans []*ir.OwnershipClosure) bool {
 		}
 		for _, call := range p.Calls {
 			bindClosureCall(call, p.Literal)
+			for i, cap := range p.Captures {
+				if cap.Type.IsPtr() && (call.Fun != p.Literal.Func.Nname || call.Args[i] != cap.Outer || call.Fun.Type().Param(i).Nname != cap.Inner) {
+					base.ErrorfAt(call.Pos(), 0, "ownership: unverified hidden pointer argument")
+					return false
+				}
+			}
 		}
 		// The binding and its declaration no longer have storage. Preserve
 		// the evaluation of any other initializer on the statement.

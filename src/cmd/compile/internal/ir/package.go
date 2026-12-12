@@ -13,6 +13,13 @@ type OwnershipClosure struct {
 	Definition *AssignStmt
 	Literal    *ClosureExpr
 	Calls      []*CallExpr
+	// Captures freezes the ABI order for closures with a borrowed pointer.
+	Captures []OwnershipCapture
+}
+
+type OwnershipCapture struct {
+	Inner, Outer *Name
+	Type         *types.Type
 }
 
 // A Package holds information about the package being compiled.

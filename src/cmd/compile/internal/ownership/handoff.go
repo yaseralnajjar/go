@@ -177,6 +177,10 @@ func (c *checker) workerExchange(pos src.XPos, dst, call ir.Node) ir.Nodes {
 func (c *checker) exchangePointer(n ir.Node, p *ir.Name, sending bool) ir.Node {
 	pos := n.Pos()
 	c.guardDrop(p)
+	if !sending {
+		c.newCaptureDrop(p)
+	}
+	slot := c.dropSlot(p)
 	var value ir.Node = ir.NewNilExpr(pos, p.Type())
 	if sending {
 		value = p
@@ -186,10 +190,16 @@ func (c *checker) exchangePointer(n ir.Node, p *ir.Name, sending bool) ir.Node {
 	elem := p.Type().Elem()
 	if c.shared.Class == ir.PPARAM {
 		call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipWorkerExchangePointer", elem, elem), args, false)
-		init = append(init, c.workerExchange(pos, p, call)...)
+		init = append(init, c.workerExchange(pos, slot, call)...)
 	} else {
 		call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipExchangePointer", elem, elem), args, false)
-		init = append(init, typecheck.Stmt(ir.NewAssignStmt(pos, p, call)))
+		init = append(init, typecheck.Stmt(ir.NewAssignStmt(pos, slot, call)))
+	}
+	if !sending && slot != p {
+		// Preserve the original declaration as the unique definition of p.
+		as := n.(*ir.AssignStmt)
+		as.Y = slot
+		init = append(init, as)
 	}
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
 }

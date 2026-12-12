@@ -1,0 +1,105 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"internal/testenv"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const borrowedProjectionPackage = `package packet
+type Packet struct { N int; Record struct{ Slots [4]int } }
+func Fresh()*Packet{return new(Packet)}
+func Peek(p *Packet) int { f:=func()int{return p.N+p.Record.Slots[3]};return f() }
+func Bump(p *Packet) int { p.N++;return p.N }
+func Both(p,q *Packet) int { f:=func()int{return p.N}; q.N++; return f() }
+func ReadBoth(p,q *Packet) int { return Peek(p)+Peek(q) }
+`
+
+func TestStoredBorrowProjections(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "packet/packet.go", borrowedProjectionPackage)
+	write(t, dir, "main.go", `package main
+import "example.org/check/packet"
+func pressure(p *packet.Packet)int {
+	read:=func()int{return p.Record.Slots[3]}
+	var sum int
+	for i:=range 200 {q:=packet.Fresh();q.N=i;sum+=q.N}
+	return sum+read()
+}
+func main(){
+	p:=packet.Fresh();p.N=40;p.Record.Slots[3]=3
+	add:=1; f:=func()int{add++;return p.N+add}
+	a:=f(); p.N=42; b:=f()
+	first:=packet.Peek(p)+packet.Bump(p)
+	second:=packet.Bump(p)+packet.Peek(p)
+	if a==42 && b==45 && first==88 && second==91 && packet.ReadBoth(p,p)==94 && pressure(p)==19903 {println("ok")}
+}
+`)
+	compareOutputs(t, dir, "ok\n")
+	for _, flags := range []string{"all=-l", "all=-N -l"} {
+		if out, err := build(t, dir, "-ownership", "-gcflags="+flags); err != nil {
+			t.Fatalf("%s: %v %s", flags, err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+			t.Fatalf("%s: %v %s", flags, err, out)
+		}
+	}
+}
+
+func TestStoredBorrowTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type packet struct{ n int; a [4]int }
+func cell()*packet{return new(packet)}
+func worker(c chan *packet){p:=<-c;g:=func()int{return p.n};if g()==42{p.n++};c<-p}
+func main(){
+	p:=cell();p.n=40;f:=func()int{return p.n};a:=f();p.n=42;b:=f()
+	c:=make(chan *packet);go worker(c);c<-p;r:=<-c;g:=func()int{return r.n}
+	if a==40 && b==42 && g()==43 {println("ok")}
+}
+`)
+	compareOutputs(t, dir, "ok\n")
+}
+
+func TestStoredBorrowRejects(t *testing.T) {
+	for _, tc := range []struct{ name, code, want string }{
+		{"moved", "p:=cell();f:=func()int{return *p};q:=p;_=*q;_=f()", "expected a live owner"},
+		{"conditional_move", "p:=cell();f:=func()int{return *p};if *p==0{q:=p;_=*q};_=f()", "expected a live owner"},
+		{"sent", "p:=cell();f:=func()int{return *p};c:=make(chan *int);go worker(c);c<-p;_=f()", "expected a live owner"},
+		{"returned_same_object", "p:=cell();f:=func()int{return *p};c:=make(chan *int);go worker(c);c<-p;q:=<-c;_=*q;_=f()", "expected a live owner"},
+		{"forward", "p:=cell();f:=func()int{return peek(p)};_=f()", "read-only scalar projection"},
+		{"address", "p:=cell();f:=func()int{return peek(&*p)};_=f()", "read-only scalar projection"},
+		{"copy", "p:=cell();f:=func()int{q:=p;return *q};_=f()", "read-only scalar projection"},
+		{"increment", "p:=cell();f:=func(){*p++};f()", "read-only scalar projection"},
+		{"rebind", "p:=cell();f:=func()int{return *p};p=cell();_=f()", "stored local closure requires"},
+		{"pointer_test", "p:=cell();f:=func()bool{return p==nil};_=f()", "read-only scalar projection"},
+		{"variable_index", "p:=new([4]int);i:=1;f:=func()int{return p[i]};_=f()", "read-only scalar projection"},
+		{"aggregate_copy", "p:=new([4]int);f:=func()int{q:=*p;return q[0]};_=f()", "read-only scalar projection"},
+		{"address_field", "p:=new(struct{n int});f:=func()int{return peek(&p.n)};_=f()", "read-only scalar projection"},
+		{"alias_at_import", "p:=packet.Fresh();_=packet.Both(p,p)", "overlapping exclusive borrows"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			source := "package main\n"
+			if tc.name == "alias_at_import" {
+				write(t, dir, "packet/packet.go", borrowedProjectionPackage)
+				source += "import \"example.org/check/packet\"\n"
+			}
+			write(t, dir, "main.go", source+"func cell()*int{return new(int)}\nfunc peek(p *int)int{return *p}\nfunc worker(c chan *int){p:=<-c;c<-p}\nfunc main(){"+tc.code+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				out, err := build(t, dir, append([]string{"-ownership"}, flags...)...)
+				if err == nil || !strings.Contains(out, tc.want) || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("want %q: %v %s", tc.want, err, out)
+				}
+			}
+		})
+	}
+}

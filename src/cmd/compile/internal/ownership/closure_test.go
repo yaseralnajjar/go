@@ -70,7 +70,7 @@ func TestStoredLocalFunctionRejections(t *testing.T) {
 		{"for_header_capture", "func main(){for i:=0;i<2;i++{f:=func()int{return i};_=f()}}", "requires frame-local scalar captures"},
 		{"range_capture", "func main(){for i:=range 2{f:=func()int{i++;return i};_=f()}}", "requires frame-local scalar captures"},
 		{"nested_literal", "func main(){x:=1;f:=func()int{return func()int{return x}()};_=f()}", "requires frame-local scalar captures"},
-		{"pointer_capture", "func main(){p:=new(int);f:=func()int{return *p};_=f()}", "requires frame-local scalar captures"},
+		{"pointer_write", "func main(){p:=new(int);f:=func(){*p=2};f()}", "requires a read-only scalar projection"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

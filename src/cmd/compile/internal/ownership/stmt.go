@@ -27,11 +27,12 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 			list = append(list, dropSlice(pos, record))
 			continue
 		}
+		slot := c.dropSlot(p)
 		t := p.Type().Elem()
 		drop := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", t),
-			[]ir.Node{p, ir.NewUintptr(pos, t.Size())}, false)
+			[]ir.Node{slot, ir.NewUintptr(pos, t.Size())}, false)
 		if c.guarded[p] {
-			live := ir.NewBinaryExpr(pos, ir.ONE, p, ir.NewNilExpr(pos, p.Type()))
+			live := ir.NewBinaryExpr(pos, ir.ONE, slot, ir.NewNilExpr(pos, p.Type()))
 			drop = typecheck.Stmt(ir.NewIfStmt(pos, live, ir.Nodes{drop}, nil))
 		}
 		list = append(list, drop)
@@ -224,7 +225,14 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return n
 		}
 		if n.X.Type() != nil && n.X.Type().IsPtr() {
-			return c.bind(n, allowOwner)
+			bound := c.bind(n, allowOwner)
+			if p, ok := n.X.(*ir.Name); ok {
+				if slot := c.newCaptureDrop(p); slot != nil {
+					save := typecheck.Stmt(ir.NewAssignStmt(n.Pos(), slot, p))
+					return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), ir.Nodes{bound, save}))
+				}
+			}
+			return bound
 		} else if n.X.Type() != nil && view(n.X.Type()) {
 			return c.sliceAssign(n, allowOwner)
 		} else {

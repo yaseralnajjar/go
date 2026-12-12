@@ -87,6 +87,16 @@ func Check(pkg *ir.Package) {
 		}
 		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
 		c.stored = planClosures(fn)
+		for _, plan := range c.stored {
+			for _, cap := range plan.Captures {
+				if pointer(cap.Type) && cap.Outer.Class == ir.PAUTO {
+					if c.captureDrops == nil {
+						c.captureDrops = make(map[*ir.Name]*ir.Name)
+					}
+					c.captureDrops[cap.Outer] = nil
+				}
+			}
+		}
 		c.initHandoff()
 		for _, f := range fn.Type().ParamsResults() {
 			if c.shared != nil && f.Nname == c.shared {
@@ -151,7 +161,8 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
-	stored map[*ir.Name]*ir.OwnershipClosure
+	stored       map[*ir.Name]*ir.OwnershipClosure
+	captureDrops map[*ir.Name]*ir.Name
 
 	sharedMake      *ir.AssignStmt // validated definition of the shared channel
 	spawnSite       *ir.GoDeferStmt
@@ -272,7 +283,7 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		// at the end of the inner scope unless it too is moved or returned.
 		c.guardDrop(prev)
 		c.heap = append(c.heap, p)
-		clear := ir.NewAssignStmt(n.Pos(), prev, ir.NewNilExpr(n.Pos(), prev.Type()))
+		clear := ir.NewAssignStmt(n.Pos(), c.dropSlot(prev), ir.NewNilExpr(n.Pos(), prev.Type()))
 		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), ir.Nodes{n, clear}))
 	}
 	if !c.acquire(n.Y, c.escaping[n.Y]) {

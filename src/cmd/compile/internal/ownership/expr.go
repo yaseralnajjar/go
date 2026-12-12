@@ -223,6 +223,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 	}
 	seen := make(map[*ir.Name][]argument)
 	var fn *ir.Func
+	var stored *ir.OwnershipClosure
 	target := n.Fun
 	if name, ok := target.(*ir.Name); ok {
 		if p := c.stored[name]; p != nil {
@@ -231,6 +232,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 				return
 			}
 			target = p.Literal
+			stored = p
 		}
 	}
 	switch f := target.(type) {
@@ -242,6 +244,10 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 				c.owner(root)
 			}
 			l := whole(root)
+			if stored != nil && stored.Captures != nil && pointer(root.Type()) {
+				seen[l.root] = append(seen[l.root], argument{loan: l, at: f, readOnly: true})
+				continue
+			}
 			seen[l.root] = append(seen[l.root], argument{loan: l, at: f})
 			c.effects.pass(l.root, nil)
 		}

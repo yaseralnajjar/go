@@ -33,3 +33,26 @@ func main(){c:=make(chan int);go worker(c);a:=<-c;c<-4;b:=<-c;if a==132 && b==27
 		checkWorkerPools(t, filepath.Join(dir, "app"), 1, 0)
 	}
 }
+
+// Cancellation can deliver the second pointer directly to the worker's
+// drop path. It must release that delivery even if its source variable
+// and its read-only closure are never initialized.
+func TestStoredBorrowCancellation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func cell(n int)*int{p:=new(int);*p=n;return p}
+func worker(c chan *int){
+	p:=<-c;first:=func()int{return *p}
+	if first()!=1{println("wrong first")}
+	q:=<-c;second:=func()int{return *q}
+	if second()==2{println("late")}
+}
+func main(){c:=make(chan *int);go worker(c);a:=cell(1);b:=cell(2);c<-a;println("pass");c<-b}
+`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, append([]string{"-ownership"}, flags...)...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkWorkerExit(t, filepath.Join(dir, "app"), 2, 0, nil)
+	}
+}
