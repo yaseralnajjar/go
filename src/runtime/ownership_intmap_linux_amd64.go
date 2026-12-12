@@ -117,6 +117,9 @@ func (t *ownershipMapTree) take() uintptr {
 		return i
 	}
 	i := t.next
+	if i == 0 || i >= 2*t.capacity {
+		ownershipFatal()
+	}
 	t.next++
 	return i
 }

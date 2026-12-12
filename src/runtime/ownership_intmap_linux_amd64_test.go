@@ -38,6 +38,9 @@ func checkOwnershipMap(t *testing.T, m *runtime.OwnershipTestIntMap, want map[ui
 	if slots == nil {
 		return
 	}
+	if length == 0 && len(slots) != 1 {
+		t.Fatalf("empty directory retains %d initialized slots", len(slots)-1)
+	}
 	seen := make([]bool, len(slots))
 	claim := func(i uintptr) [3]uint64 {
 		t.Helper()
@@ -229,4 +232,61 @@ func FuzzOwnershipMap(f *testing.F) {
 			checkOwnershipMap(t, &m, ref)
 		}
 	})
+}
+
+// One occupied bucket uses every available node when the map is full.
+// Grow it with and without promoting its root. The old final slot must
+// survive the copy, even when a value is overwritten at full capacity.
+func TestOwnershipMapFullBucket(t *testing.T) {
+	for capacity := 16; capacity <= 4096; capacity *= 2 {
+		for _, promote := range []bool{false, true} {
+			var m runtime.OwnershipTestIntMap
+			ref := make(map[uint64]uint64)
+			nextBit := uint64(1) << uint(63-bits.TrailingZeros(uint(capacity)))
+			for i := range capacity {
+				mixed := uint64(i)
+				if promote && i%2 != 0 {
+					mixed |= nextBit
+				}
+				k := ownershipOriginalKey(mixed)
+				runtime.OwnershipIntMapStore(&m, k, uint64(i))
+				ref[k] = uint64(i)
+			}
+			runtime.OwnershipIntMapStore(&m, 0, 11)
+			ref[0] = 11
+			runtime.OwnershipIntMapDelete(&m, ownershipOriginalKey(uint64(capacity+1)))
+			runtime.OwnershipIntMapDelete(&m, ownershipOriginalKey(^uint64(0)))
+			_, gotCap, roots, _, slots := m.Snapshot()
+			if gotCap != uintptr(capacity) || len(slots) != 2*capacity || roots[0] == 0 {
+				t.Fatalf("capacity %d: populated directory uses %d slots at capacity %d", capacity, len(slots), gotCap)
+			}
+			k := ownershipOriginalKey(^uint64(0))
+			runtime.OwnershipIntMapStore(&m, k, 17)
+			ref[k] = 17
+			checkOwnershipMap(t, &m, ref)
+			runtime.OwnershipIntMapClear(&m)
+		}
+	}
+}
+
+func TestOwnershipMapRefill(t *testing.T) {
+	var m runtime.OwnershipTestIntMap
+	defer runtime.OwnershipIntMapClear(&m)
+	for i := range uint64(64) {
+		runtime.OwnershipIntMapStore(&m, i, i)
+	}
+	for i := range uint64(64) {
+		runtime.OwnershipIntMapDelete(&m, i)
+	}
+	ref := make(map[uint64]uint64)
+	checkOwnershipMap(t, &m, ref)
+	for i := range uint64(129) {
+		runtime.OwnershipIntMapStore(&m, ^i, i)
+		ref[^i] = i
+	}
+	checkOwnershipMap(t, &m, ref)
+	// SplitMix64's known output for its first nonzero Weyl increment.
+	if ownershipOriginalKey(0xe220a8397b1dcdaf) != 0x9e3779b97f4a7c15 {
+		t.Fatal("incorrect inverse key permutation")
+	}
 }
