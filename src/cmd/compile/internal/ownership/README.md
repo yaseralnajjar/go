@@ -154,6 +154,8 @@ The separate native wait queue measurements at `1607099c` include a comparison t
 
 ### Regression results
 
+At `7595284e`, all 19 benchmark programs built in ordinary mode produced byte-identical Linux/amd64 executables with this fork and the official Go 1.27.5 toolchain. All 38 executables produced the expected output. To repeat the binary comparison, build each `testdata/bench/*/main.go` with both toolchains using `GOAMD64=v1 go build -trimpath -ldflags=-buildid=` and compare the files with `cmp`. The flags remove build paths and build IDs so the comparison includes program code, data and debug information.
+
 The toolchain at `09cb6656` bootstrapped from the official Go 1.27.5 release in a separate checkout and passed the ownership tests. The tests on `579b1932` include all 900 pairs of constant slice windows for a three-element array and 135 control-flow joins for reads, borrows and returns. Another 252 generated call chains matched independent read/write expectations, including 126 rejected conflicts.
 
 The updated executable passed 192 allocation and loop-exit comparisons with independent expected results. A separate nested-move workload issued exactly 2,048 successful mappings and 2,048 successful unmaps. A compile-only sweep of 1,036 import-free upstream main-package sources accepted 82 and rejected 954 without a compiler crash or timeout. Ordinary compilation produced objects identical to the official release for four fixtures. Ordinary executables also cross-linked for linux/arm64 and windows/amd64.
