@@ -129,7 +129,7 @@ Across 51 alternating runs of each 200,000-handoff benchmark on one pinned CPU, 
 
 The linker checks the instructions and inline tree for the three native wait queue operations. Write-barrier analysis verifies that every pointer store in each private specialization comes from the expected upstream method and can only link static nodes through the native queue fields. All other runtime functions retain their ordinary barrier policy. The debug build keeps the required CAS inline body in the implicit runtime dependency. [SSA proof](../ssa/ownershipwait.go) · [Archive tests](../../../link/internal/ld/testdata/ownershipsched/main_test.go)
 
-For 200,000 scalar handoffs on Linux/amd64 v1, 31 alternating samples gave the following results. Both modes ran with `GOMAXPROCS=1`. Wall and CPU times include process startup. Resident memory is the harness's sampled peak.
+The native wait-queue implementation in `1607099c` reported the following results for 200,000 scalar handoffs on Linux/amd64 v1 across 31 alternating samples. Both modes ran with `GOMAXPROCS=1`. Wall and CPU times include process startup. Resident memory is the harness's sampled peak.
 
 | Mode | Median CPU | p95 wall time | Median transfers/s | Median sampled RSS | Median compile time |
 | --- | ---: | ---: | ---: | ---: | ---: |

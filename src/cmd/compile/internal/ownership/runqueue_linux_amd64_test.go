@@ -209,13 +209,13 @@ func TestNativeLostWake(t *testing.T) {
 	const twoSend = "p:=cell(); c<-p; q:=cell(); c<-q; println(\"late\")"
 	const twoRecv = "a:=<-c; b:=<-c; println(\"pass\"); _=*a+*b"
 	for _, tc := range []struct {
-		name, worker, main, symbol, typ, field string
-		value                                  uint32
-		cells                                  int
+		name, worker, main, waiter, symbol, typ, field string
+		value                                          uint32
+		cells                                          int
 	}{
-		{"main entry", workerSend, mainRecv, "runtime.ownershipP", "runtime.p", "runqtail", 2, 1},
-		{"worker entry", twoSend, twoRecv, "runtime.ownershipP", "runtime.p", "runqtail", 3, 2},
-		{"worker status", twoSend, twoRecv, "runtime.ownershipWorkerG", "runtime.g", "atomicstatus", 4, 2},
+		{"main entry", workerSend, mainRecv, "main", "runtime.ownershipP", "runtime.p", "runqtail", 2, 1},
+		{"worker entry", twoSend, twoRecv, "worker", "runtime.ownershipP", "runtime.p", "runqtail", 3, 2},
+		{"worker status", twoSend, twoRecv, "worker", "runtime.ownershipWorkerG", "runtime.g", "atomicstatus", 4, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -224,6 +224,10 @@ func TestNativeLostWake(t *testing.T) {
 				t.Fatalf("build: %v %s", err, out)
 			}
 			traceWorkerSnapshots(t, filepath.Join(dir, "app"), tc.cells, 0, 2, func(f *elf.File, syms []elf.Symbol, pid int) {
+				checkNativeWaitSnapshot(t, f, syms, pid, tc.waiter, 3, tc.waiter == "main")
+				if t.Failed() {
+					return
+				}
 				for _, sym := range syms {
 					if sym.Name != tc.symbol {
 						continue
@@ -305,10 +309,14 @@ func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid i
 				}
 			}
 		}
-		got := byte(word(mailbox + off("runtime.ownershipMailbox", "ownershipWait") + off("runtime.ownershipWait", "state")))
-		payload := word(mailbox + off("runtime.ownershipMailbox", "payload"))
-		if got != state || (payload != 0) != (role == waiter && waiterPayload) {
-			t.Errorf("%s mailbox state=%d payload=%#x, want state %d", role, got, payload, state)
+		// The runtime clears ownershipHandoff before exit. Only the
+		// pre-resumption marker can witness ownership in a mailbox.
+		if waiter != "" {
+			got := byte(word(mailbox + off("runtime.ownershipMailbox", "ownershipWait") + off("runtime.ownershipWait", "state")))
+			payload := word(mailbox + off("runtime.ownershipMailbox", "payload"))
+			if got != state || (payload != 0) != (role == waiter && waiterPayload) {
+				t.Errorf("%s mailbox state=%d payload=%#x, want state %d", role, got, payload, state)
+			}
 		}
 		if word(node+off("runtime.sudog", "g")) != gp || word(node+off("runtime.sudog", "next")) != 0 ||
 			word(node+off("runtime.sudog", "prev")) != 0 || byte(word(node+off("runtime.sudog", "isSelect"))) != 0 {
