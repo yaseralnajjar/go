@@ -1,0 +1,263 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"fmt"
+	"internal/testenv"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Compare every visible capacity and element with ordinary Go, including
+// growth in an imported worker and in a helper shared between both Gs.
+func TestWorkerSliceCapacities(t *testing.T) {
+	const grow = `var s []Word
+	var h uint64
+	for i:=range n {
+		s=append(s,Word(i))
+		h=h*16777619^uint64(cap(s))
+	}
+	for _,x:=range s {h=h*16777619^uint64(x)}
+`
+	for _, typ := range []string{"uint8", "uint16", "uint32", "uint64"} {
+		t.Run(typ, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "example.org/check/data"
+import "example.org/check/worker"
+func emit(v uint64){
+	for i:=range 64 {if v&(1<<uint(i))!=0 {print("1")}else{print("0")}}
+	println("")
+}
+func main(){c:=make(chan uint64);go worker.Run(c,40000)
+	x:=<-c;emit(x)
+	y:=<-c;emit(y)
+	emit(data.Digest(40000))
+}`)
+			write(t, dir, "data/data.go", "package data\ntype Word "+typ+"\nfunc Digest(n int)uint64{"+grow+";return h}")
+			write(t, dir, "worker/worker.go", "package worker\nimport \"example.org/check/data\"\ntype Word "+typ+"\nfunc Run(c chan uint64,n int){"+grow+";c<-h;c<-data.Digest(n);<-c}")
+			for _, flag := range []string{"", "example.org/check=-N -l", "example.org/check/worker=-N -l", "example.org/check/data=-N -l", "all=-l", "all=-N -l"} {
+				var flags []string
+				if flag != "" {
+					flags = []string{"-gcflags=" + flag}
+				}
+				run := func(flags []string) string {
+					t.Helper()
+					if out, err := build(t, dir, flags...); err != nil {
+						t.Fatalf("build %v: %v\n%s", flags, err, out)
+					}
+					out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+					if err != nil || len(out) != 3*65 {
+						t.Fatalf("run %v: %v %q", flags, err, out)
+					}
+					return string(out)
+				}
+				want := run(flags)
+				if got := run(append([]string{"-ownership"}, flags...)); got != want {
+					t.Fatalf("capacity/content checksum %s: got %q, want %q", flag, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkerSliceMappings(t *testing.T) {
+	dir := setup(t)
+	testenv.MustHaveExecPath(t, "strace")
+	path := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-e", "inject=mremap:error=ENOMEM", "-o", path, "true").CombinedOutput(); err != nil {
+		t.Skipf("requires ptrace and strace fault injection: %v %s", err, out)
+	}
+	for _, scenario := range []struct{ name, wop, mop string }{
+		{"parked sender", "c<-cap(s)", ""},
+		{"matched sender", "c<-cap(s)", "<-c;"},
+		{"parked receiver", "<-c", ""},
+		{"matched receiver", "<-c", "c<-1;"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+func w(c chan int){var s []int;for i:=range 4096 {s=append(s,i)};sum:=0;for _,v:=range s{sum+=v};c<-sum;%s;println("late")}
+func main(){c:=make(chan int);go w(c);x:=<-c;%sif x==4096*4095/2 {println("pass")}}`, scenario.wop, scenario.mop))
+			if out, err := build(t, dir, "-ownership"); err != nil {
+				t.Fatalf("build: %v\n%s", err, out)
+			}
+			for _, errno := range []string{"native", "ENOMEM", "EPERM", "ENOSYS", "EFAULT", "EINVAL"} {
+				args := []string{"-qq", "-o", path, "-e", "trace=mmap,mremap,munmap,write"}
+				if errno != "native" {
+					args = append(args, "-e", "inject=mremap:error="+errno)
+				}
+				out, err := testenv.Command(t, "strace", append(args, filepath.Join(dir, "app"))...).CombinedOutput()
+				if err != nil || string(out) != "pass\n" {
+					t.Fatalf("%s: %v %q", errno, err, out)
+				}
+				b, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+				last := len(lines) - 1
+				if last < 6 || !strings.HasPrefix(lines[last-3], `write(2, "pass\n", 5)`) {
+					t.Fatalf("missing shutdown marker: %s", b)
+				}
+				for i := range 2 {
+					_, addr, ok := strings.Cut(lines[i], "= ")
+					if !ok || !strings.HasPrefix(lines[i], "mmap(NULL, 32768,") || !strings.HasPrefix(lines[last-i], "munmap("+addr+", 32768)") {
+						t.Fatalf("stack release order: %s", b)
+					}
+				}
+				if !strings.HasPrefix(lines[last-2], "munmap(") {
+					t.Fatalf("slice still live: %s", b)
+				}
+				ledger := append(lines[:last-3], lines[last-2:]...)
+				checkSliceMappings(t, strings.Join(ledger, "\n"), errno)
+			}
+			if scenario.name == "parked sender" {
+				// The two stacks are the first two mmaps. Fail acquisition
+				// of the first private slice mapping, then its final release.
+				for _, fault := range []string{"mmap:error=ENOMEM:when=3", "munmap:error=ENOMEM:when=1"} {
+					out, err := testenv.Command(t, "strace", "-qq", "-o", path, "-e", "inject="+fault, filepath.Join(dir, "app")).CombinedOutput()
+					if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 {
+						t.Fatalf("%s: %v %q", fault, err, out)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Both slice records remain on the worker stack while main owns the sent
+// pointer. Cancellation must release all three allocations exactly once.
+func TestWorkerSlicePools(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func fresh(v int) *int { p:=new(int); *p=v; return p }
+func worker(c chan *int) {
+	var small, large []int
+	for i:=range 6 {small=append(small,i)}
+	for i:=range 100 {large=append(large,i)}
+	sum:=0
+	for _,x:=range small {sum+=x}
+	for _,x:=range large {sum+=x}
+	p:=fresh(sum)
+	c<-p
+	q:=<-c
+	_=*q
+}
+func main() {
+	c:=make(chan *int)
+	go worker(c)
+	q:=<-c
+	if *q==15+4950 {println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		checkWorkerPools(t, filepath.Join(dir, "app"), 2, 1)
+	}
+}
+
+// A growing slice uses no private allocation while it fits the compiler's
+// stack buffer. With optimizations off the first append allocates a cell.
+func TestWorkerSliceStackBuffer(t *testing.T) {
+	for _, n := range []int{0, 3, 4, 5} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+func worker(c chan int,n int) {
+	var s []int
+	total:=0
+	for i:=range n {s=append(s,i);total+=cap(s)}
+	for _,v:=range s {total+=v}
+	c<-total
+	<-c
+}
+func main(){
+	c:=make(chan int)
+	go worker(c,%d)
+	x:=<-c
+	if x>=0 {println("pass")}
+}`, n))
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v\n%s", flags, err, out)
+				}
+				cells := 0
+				if n > 4 || n > 0 && len(flags) > 1 {
+					cells = 1
+				}
+				checkWorkerPools(t, filepath.Join(dir, "app"), cells, 0)
+			}
+		})
+	}
+}
+
+func TestOwnedAppendBorrowCapacity(t *testing.T) {
+	for _, pragma := range []string{"", "//go:noinline\n"} {
+		dir := setup(t)
+		write(t, dir, "capacity/capacity.go", "package capacity\n"+pragma+"func Read(s []int)int{return cap(s)}")
+		write(t, dir, "main.go", `package main
+import "example.org/check/capacity"
+func f(n int)int{
+	var s []int
+	total:=0
+	for i:=range n{s=append(s,i);total=31*total+capacity.Read(s)}
+	for _,v:=range s{total+=v}
+	return total
+}
+func main(){v:=f(3);for i:=range 16{if v&(1<<uint(i))==0{print("0")}else{print("1")}};println("")}`)
+		for _, flag := range []string{"", "example.org/check=-l", "example.org/check/capacity=-l", "all=-N -l"} {
+			var args []string
+			if flag != "" {
+				args = []string{"-gcflags=" + flag}
+			}
+			if out, err := build(t, dir, args...); err != nil {
+				t.Fatalf("ordinary %q: %v\n%s", flag, err, out)
+			}
+			want, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+			if err != nil || len(want) != 17 {
+				t.Fatalf("ordinary %q: %v %q", flag, err, want)
+			}
+			out, err := build(t, dir, append([]string{"-ownership"}, args...)...)
+			if pragma == "" && (flag == "" || flag == "example.org/check/capacity=-l") {
+				if err == nil || !strings.Contains(out, "ownership: slice capacity depends on inlining this borrow") {
+					t.Fatalf("ambiguous borrow %q: %v\n%s", flag, err, out)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("checked %q: %v\n%s", flag, err, out)
+			}
+			if got, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(got) != string(want) {
+				t.Fatalf("checked %q: %v %q, want %q", flag, err, got, want)
+			}
+		}
+	}
+}
+
+func TestOwnershipSlicePolicyFlags(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "example.org/check/data"
+func main(){if data.F(4)>0{println("ok")}}`)
+	write(t, dir, "data/data.go", `package data
+func F(n int)int{var s []int;v:=0;for i:=range n{s=append(s,i);v+=cap(s)};for _,x:=range s{v+=x};return v}`)
+	for _, tc := range []struct{ flag, want string }{
+		{"example.org/check=-N", "use -N -l together"},
+		{"example.org/check/data=-N", "use -N -l together"},
+		{"example.org/check=-d=variablemakethreshold=64", "default stack-buffer policy"},
+		{"example.org/check/data=-d=variablemakethreshold=0", "default stack-buffer policy"},
+		{"example.org/check/data=-d=variablemakehash=n", "default stack-buffer policy"},
+	} {
+		if out, err := build(t, dir, "-ownership", "-gcflags="+tc.flag); err == nil || !strings.Contains(out, tc.want) {
+			t.Fatalf("%s: expected %q, got %v\n%s", tc.flag, tc.want, err, out)
+		}
+	}
+}

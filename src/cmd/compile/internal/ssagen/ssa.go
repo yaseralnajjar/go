@@ -4038,14 +4038,18 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 		grow = growSlice
 	}
 
+	var record *ir.Name
+	if base.Flag.Ownership {
+		record = typecheck.Target.OwnershipAppends[n]
+		if record != nil && info != nil && n.UseBuf {
+			grow = s.ownershipAppendBuffer(grow, assign, info, p, l, c, et)
+		}
+	}
+
 	// Call growslice
 	s.startBlock(grow)
 	taddr := s.expr(n.Fun)
 	var r []*ssa.Value
-	var record *ir.Name
-	if base.Flag.Ownership {
-		record = typecheck.Target.OwnershipAppends[n]
-	}
 	if record != nil {
 		width := s.constInt(types.Types[types.TUINTPTR], et.Size())
 		r = s.rtcall(ir.Syms.OwnershipGrowSlice, true, []*types.Type{n.Type()}, p, l, c, nargs, width, s.addr(record))

@@ -227,11 +227,12 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		types.LocalPkg.Prefix = "main"
 	}
 
+	checkBorrowInlining := base.Flag.Ownership && base.Flag.LowerL != 0
 	if base.Flag.Ownership {
 		// The inliner reloads bodies from unified IR, before ownership drops.
-		base.Flag.LowerL = 0
 		ownership.Check(typecheck.Target)
 		base.ExitIfErrors()
+		base.Flag.LowerL = 0
 	}
 
 	dwarfgen.RecordPackageName()
@@ -301,7 +302,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	base.Timer.Start("fe", "escapes")
 	escape.Funcs(typecheck.Target.Funcs)
 
-	slice.Funcs(typecheck.Target.Funcs)
+	slice.Funcs(typecheck.Target.Funcs, checkBorrowInlining)
 
 	loopvar.LogTransformations(transformed)
 

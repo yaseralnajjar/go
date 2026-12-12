@@ -95,9 +95,11 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"aggregate", "var s [][2]int; var a [2]int; s=append(s,a)", "individual scalar"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			write(t, dir, "main.go", "package main\nfunc read([]int){}\nfunc use(*int){}\nfunc main(){"+tc.code+"}")
-			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) || strings.Contains(out, "internal compiler error") {
-				t.Fatalf("expected %q: %v\n%s", tc.want, err, out)
+			for _, body := range []string{"func main(){" + tc.code + "}", "func w(c chan int){" + tc.code + "};func main(){c:=make(chan int);go w(c)}"} {
+				write(t, dir, "main.go", "package main\nfunc read([]int){}\nfunc use(*int){}\n"+body)
+				if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("expected %q: %v\n%s", tc.want, err, out)
+				}
 			}
 		})
 	}
@@ -239,4 +241,29 @@ func main() {
 	if len(s) == 20002 { println("ok") }
 }`)
 	compareOutputs(t, dir, "ok\n")
+}
+
+func TestOwnedAppendBufferReuse(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func tail(s []byte) bool {
+	for _,v:=range s[len(s):cap(s)] {if v!=0 {return false}}
+	return true
+}
+func check(n int) bool {
+	for round:=range 4 {
+		var s []byte
+		for i:=range n+round {
+			s=append(s,byte(i+1),0xee,0xff)
+			if !tail(s) {return false}
+		}
+		for i,v:=range s {
+			if i%3==0 && v!=byte(i/3+1) {return false}
+		}
+	}
+	return true
+}
+func main(){if check(7) && check(20) && check(2000) {println("pass")}}`)
+	compareOutputs(t, dir, "pass\n")
 }

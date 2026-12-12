@@ -90,6 +90,8 @@ func (ctxt *Link) checkOwnershipText() {
 	allocStack, freeStack, protectStack := lookup("StackAlloc"), lookup("StackFree"), lookup("ProtectStack")
 	tramp, shared := lookup("MainTrampoline"), lookup("SharedChan")
 	claim, alloc := lookup("Claim"), lookup("Alloc")
+	grow, resize := lookup("GrowSlice"), lookup("Resize")
+	nextCap := ldr.Lookup("runtime.nextslicecap", sym.SymVerABIInternal)
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
 	schedule, startMain, startWorker := lookup("Schedule"), lookup("StartMain"), lookup("StartWorker")
@@ -161,10 +163,22 @@ func (ctxt *Link) checkOwnershipText() {
 				Exitf("ownership: %s requires an indirect call", ldr.SymName(s))
 			}
 			target := r.Sym()
+			// The growth policy may survive as an out-of-line arithmetic
+			// leaf in debug builds. It needs no executable or data dependency.
+			if s == nextCap && (r.Siz() != 0 || target != 0 && ldr.SymType(target).IsText()) {
+				Exitf("ownership: %s requires a leaf growth policy", ldr.SymName(s))
+			}
 			if target == 0 {
 				continue
 			}
-			if target == claim && (s != alloc || !ctxt.ownershipCall(s, r)) {
+			if target == grow {
+				unit := ldr.SymUnit(s)
+				if !isText || unit == nil || !unit.Lib.Ownership || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
+					Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
+				}
+			}
+			if target == claim && (s != alloc || !ctxt.ownershipCall(s, r)) ||
+				(target == resize || target == nextCap) && (s != grow || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
 			}
 			if s != entry && (target == settls || target == g0 || target == m0) {
@@ -290,7 +304,13 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 				continue
 			}
 			name := ldr.SymName(target)
-			if role == "worker" && name != "runtime.ownershipWorkerExchange" && name != "runtime.ownershipWorkerExchangePointer" && name != "runtime.ownershipAlloc" && name != "runtime.ownershipFree" && !ownershipWorkerLeaf(name) {
+			if role != "worker" || ownershipWorkerLeaf(name) {
+				continue
+			}
+			switch name {
+			case "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipGrowSlice":
+				// Compiler-generated operations on the worker's own storage.
+			default:
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
 			}
 		}
@@ -336,7 +356,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return false
 	}
 	switch ldr.SymName(s) {
-	case "runtime.ownershipClaim":
+	case "runtime.ownershipClaim", "runtime.ownershipGrowSlice", "runtime.nextslicecap":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
@@ -359,7 +379,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		relocs := ldr.Relocs(s)
 		return ldr.SymVersion(s) == sym.SymVerABI0 && ldr.IsFromAssembly(s) && relocs.Count() == 0
 	case *flagEntrySymbol, "runtime.ownershipAlloc", "runtime.ownershipFree",
-		"runtime.ownershipGrowSlice", "runtime.ownershipResize", "runtime.ownershipMap", "runtime.ownershipUnmap":
+		"runtime.ownershipResize", "runtime.ownershipMap", "runtime.ownershipUnmap":
 		return true
 	}
 	return ownershipWorkerLeaf(ldr.SymName(s))

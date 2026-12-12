@@ -243,7 +243,8 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 			}
 		}
 	} else {
-		size = alignUp(size, pageSize)
+		// Round large pointer-free objects to Go heap pages.
+		size = (size + pageSize - 1) &^ (pageSize - 1)
 	}
 	if size > maxAlloc || storage.base != nil && (unsafe.Pointer(storage.base) != old || storage.bytes != uintptr(oldCap)<<shift) {
 		ownershipFatal()

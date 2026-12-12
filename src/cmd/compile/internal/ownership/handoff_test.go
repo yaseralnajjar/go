@@ -257,7 +257,6 @@ func main(){c:=make(chan int);go leaf.Send(c); <-c}`)
 import "example.org/check/value"
 func Send(c chan<- int){c<-value.Int()}`)
 	for _, tc := range []struct{ name, source, want string }{
-		{"slice growth", `func Int()int{var s []int;for i:=range 32 {s=append(s,i)};return len(s)}`, "worker reaches unsupported operation runtime.ownershipGrowSlice"},
 		{"loop", `func Int()int{for {}}`, "worker reaches potentially unbounded function example.org/check/value.Int"},
 		{"nested spawn", `func f(){}; func Int()int{if false { go f() };return 1}`, "single direct worker"},
 	} {

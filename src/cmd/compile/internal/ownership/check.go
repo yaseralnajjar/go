@@ -32,6 +32,12 @@ func pointer(t *types.Type) bool { return t.IsPtr() && plain(t.Elem()) }
 
 // Check runs before inlining so ownership rules hold at source call boundaries.
 func Check(pkg *ir.Package) {
+	// A checked body must use the same small-buffer policy as every ordinary
+	// inlining of its source, including in a package built with other flags.
+	if base.Debug.VariableMakeThreshold != 32 || base.VariableMakeHash != nil {
+		base.Errorf("ownership: requires the default stack-buffer policy")
+		return
+	}
 	if base.Flag.B != 0 {
 		base.Errorf("ownership: bounds checks must be enabled")
 		return
@@ -113,6 +119,13 @@ func Check(pkg *ir.Package) {
 			}
 		})
 		fn.Pragma |= ir.Nosplit
+	}
+	// An ordinary compiler can inline even with -N. An importing caller
+	// could then select a different buffer policy from the callee, or
+	// another package could inline this package's unoptimized append.
+	if base.Flag.N != 0 && base.Flag.LowerL != 0 &&
+		(len(pkg.Imports) != 0 || types.LocalPkg.Name != "main" && len(pkg.OwnershipAppends) != 0) {
+		base.Errorf("ownership: use -N -l together to preserve slice capacities across package boundaries")
 	}
 	writes := effects.check()
 	base.Ctxt.Ownership = base.Errors() == 0

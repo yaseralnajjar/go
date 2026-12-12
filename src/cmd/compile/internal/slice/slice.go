@@ -114,16 +114,16 @@ import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/escape"
 	"cmd/compile/internal/ir"
-	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/reflectdata"
+	"cmd/compile/internal/typecheck"
 )
 
-func Funcs(all []*ir.Func) {
+func Funcs(all []*ir.Func, checkBorrowInlining bool) {
 	if base.Flag.N != 0 {
 		return
 	}
 	for _, fn := range all {
-		analyze(fn)
+		analyze(fn, checkBorrowInlining)
 	}
 	for _, fn := range all {
 		if ir.MatchAstDump(fn, "slice") {
@@ -132,7 +132,7 @@ func Funcs(all []*ir.Func) {
 	}
 }
 
-func analyze(fn *ir.Func) {
+func analyze(fn *ir.Func, checkBorrowInlining bool) {
 	type sliceInfo struct {
 		// Slice variable.
 		s *ir.Name
@@ -167,6 +167,10 @@ func analyze(fn *ir.Func) {
 		// (possibly implicitly), like s[i:j].
 		capUsed bool
 	}
+
+	// Only checked compilation needs to remember calls whose inlining could
+	// change an owned slice's observable small-buffer capacity.
+	var borrowers map[*ir.Name]*ir.CallExpr
 
 	// Every variable (*ir.Name) that we are tracking will have
 	// a non-nil *sliceInfo in its Opt field.
@@ -387,6 +391,15 @@ func analyze(fn *ir.Func) {
 			n := n.(*ir.CallExpr)
 			for idx, arg := range n.Args {
 				if i := tracking(arg); i != nil {
+					if checkBorrowInlining {
+						callee := ir.StaticCalleeName(ir.StaticValue(n.Fun))
+						if callee == nil || callee.Func == nil || callee.Func.Pragma&ir.Noinline == 0 {
+							if borrowers == nil {
+								borrowers = make(map[*ir.Name]*ir.CallExpr)
+							}
+							borrowers[i.s] = n
+						}
+					}
 					if !argLeak(n, idx) {
 						// Passing s to a nonescaping arg is ok.
 						i.okUses++
@@ -448,20 +461,39 @@ func analyze(fn *ir.Func) {
 		// At this point, we've decided that we *can* do
 		// the optimization.
 
+		if i.appendWeight < 2 {
+			// This optimization only really helps if there is
+			// (dynamically) more than one append.
+			continue
+		}
+
+		if base.Flag.Ownership && len(i.appends) != 0 {
+			record := typecheck.Target.OwnershipAppends[i.appends[0]]
+			for _, a := range i.appends {
+				if typecheck.Target.OwnershipAppends[a] != record {
+					base.FatalfAt(a.Pos(), "inconsistent ownership of append backing store")
+				}
+			}
+			if record != nil {
+				// The checked frame owns the backing storage until its lexical
+				// drop. Keep its escape verdict and never insert a move2heap.
+				if call := borrowers[i.s]; call != nil {
+					base.ErrorfAt(call.Pos(), 0, "ownership: slice capacity depends on inlining this borrow")
+				} else if i.transition != nil && i.capUsed {
+					for _, a := range i.appends {
+						if a.Esc() != ir.EscNone {
+							base.ErrorfAt(a.Pos(), 0, "ownership: capacity-preserving append requires frame-local storage")
+						}
+						a.UseBuf = true
+					}
+				}
+				continue
+			}
+		}
 		if i.transition == nil {
 			// Exclusive for its whole lifetime. That means it
 			// didn't escape. We can already handle nonescaping
 			// slices without this pass.
-			continue
-		}
-		// A checked append owns its backing array until lexical cleanup.
-		// An independently inserted move2heap would lose that provenance.
-		if base.Flag.Ownership && len(i.appends) != 0 && typecheck.Target.OwnershipAppends[i.appends[0]] != nil {
-			continue
-		}
-		if i.appendWeight < 2 {
-			// This optimization only really helps if there is
-			// (dynamically) more than one append.
 			continue
 		}
 
