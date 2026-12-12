@@ -24,8 +24,18 @@ type OwnershipCapture struct {
 	Type         *types.Type
 }
 
+// OwnershipSubdict identifies a direct generic call's hidden argument as a
+// load from the caller's subdictionary section. The unified reader resolves
+// the target and slot together while it still has the dictionary layout.
+type OwnershipSubdict struct {
+	Argument       Node
+	Formal, Target *Name
+	Slot           int64
+}
+
 // A Package holds information about the package being compiled.
 type Package struct {
+	OwnershipSubdicts      map[*CallExpr]OwnershipSubdict
 	OwnershipClosures      map[*Func][]*OwnershipClosure
 	OwnershipBorrowEntries map[*Func]*OwnershipClosure
 	OwnershipBorrowDrops   map[*Func]map[*Name]*Name

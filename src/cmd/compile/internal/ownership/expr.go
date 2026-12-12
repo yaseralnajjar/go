@@ -11,7 +11,6 @@ import (
 	"cmd/internal/objabi"
 	"go/constant"
 	"math"
-	"strings"
 )
 
 func arithmetic(op ir.Op) bool {
@@ -273,12 +272,10 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		// argument. Its symbols and formal name cannot be spelled in Go.
 		if i == 0 && fn.Type().HasShape() && fn.Type().NumParams() > 0 &&
 			fn.Type().Param(0).Sym != nil && fn.Type().Param(0).Sym.Name == typecheck.LocalDictName {
-			if addr, ok := a.(*ir.AddrExpr); ok {
-				if sym, ok := addr.X.(*ir.Name); ok && sym.Class == ir.PEXTERN &&
-					strings.HasPrefix(sym.Sym().Name, objabi.GlobalDictPrefix+".") {
-					continue
-				}
+			if !c.dictionaryArg(n, fn, a) {
+				reject(a, "invalid hidden generic dictionary argument")
 			}
+			continue
 		}
 		if !a.Type().IsPtr() && !view(a.Type()) {
 			c.value(a)

@@ -1,0 +1,118 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"debug/elf"
+	"internal/testenv"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestNestedGenericCalls(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "cmp"
+func Order[T ~int](a, b T) int { return cmp.Compare(a, b) }
+func Add[T ~int](dst *T, by T) T { *dst += by; return *dst }
+`)
+	write(t, dir, "outer/outer.go", `package outer
+import "example.org/check/leaf"
+func Orders[T, U ~int](a, b T, c, d U) int {
+	return leaf.Order(a,b)*3 + leaf.Order(c,d)
+}
+func Bump[T ~int](p *T, v T) T { return leaf.Add(p, v) }
+`)
+	write(t, dir, "main.go", `package main
+import ("cmp"; "example.org/check/outer")
+type A int
+type B int
+func main() {
+	const low, high = A(-1<<63), A(1<<63-1)
+	x := A(40)
+	if outer.Orders(low,high,B(3),B(1)) != -2 || outer.Orders(B(4),B(4),A(1),A(2)) != -1 {return}
+	if outer.Bump(&x, 2) != 42 || x != 42 {return}
+	if !cmp.Less(uint64(0), ^uint64(0)) || cmp.Compare(high, high) != 0 {return}
+	println("pass")
+}
+`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		if len(flags) != 0 {
+			checkNestedDictionaries(t, filepath.Join(dir, "app"))
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("run %v: %v %q", flags, err, out)
+		}
+	}
+}
+
+// A and B have the same shape. Reading the linked words independently checks
+// that each compiler-generated slot relocated to the right concrete dictionary.
+func checkNestedDictionaries(t *testing.T, app string) {
+	t.Helper()
+	f, err := elf.Open(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	syms, err := f.Symbols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := make(map[string]elf.Symbol)
+	for _, sym := range syms {
+		table[sym.Name] = sym
+	}
+	for _, args := range [][2]string{{"main.A", "main.B"}, {"main.B", "main.A"}} {
+		root := table["example.org/check/outer..dict.Orders["+args[0]+","+args[1]+"]"]
+		if root.Size < 16 || int(root.Section) >= len(f.Sections) {
+			t.Fatalf("missing dictionary for %v", args)
+		}
+		section := f.Sections[root.Section]
+		if section.Flags&elf.SHF_WRITE != 0 {
+			t.Fatalf("writable dictionary for %v", args)
+		}
+		var words [16]byte
+		if _, err := section.ReadAt(words[:], int64(root.Value-section.Addr)); err != nil {
+			t.Fatal(err)
+		}
+		for i, arg := range args {
+			leaf := table["example.org/check/leaf..dict.Order["+arg+"]"]
+			if got := f.ByteOrder.Uint64(words[8*i:]); leaf.Value == 0 || got != leaf.Value {
+				t.Fatalf("dictionary %v word %d = %#x, want %s at %#x", args, i, got, arg, leaf.Value)
+			}
+		}
+	}
+}
+
+func TestNestedGenericBorrowChecks(t *testing.T) {
+	for _, tc := range []struct{ name, program, want string }{
+		{"overlap", `func use[T ~int](x,y *T){*x+=*y}
+func outer[T ~int](p *T){use(p,p)}
+func main(){x:=1;outer(&x)}`, "overlapping exclusive borrows"},
+		{"user dictionary-shaped arguments", `func use[T ~int](a,b *[1]uintptr,v T){a[0] = b[0]+uintptr(v)}
+func outer[T ~int](p *[1]uintptr, v T){use(p,p,v)}
+func main(){var p [1]uintptr;outer(&p,1)}`, "overlapping exclusive borrows"},
+		{"moved argument", `func cell()*int{return new(int)}
+func use[T ~int](p *T) T{return *p}
+func outer[T ~int](p *T) T{return use(p)}
+func main(){p:=cell();q:=p;_=outer(p);_=*q}`, "expected a live owner"},
+		{"function value", `func value[T ~int](x T) T{return x}
+func indirect[T ~int](x T) T {f:=value[T];return f(x)}
+func main(){_=indirect(2)}`, "ownership:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.program)
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) {
+				t.Fatalf("want %q: %v\n%s", tc.want, err, out)
+			}
+		})
+	}
+}

@@ -51,19 +51,7 @@ func (c *checker) mapDictSlot(rt ir.Node, slot int64) bool {
 	if !ok || !conv.OwnershipMapRType() {
 		return false
 	}
-	idx, ok := conv.X.(*ir.IndexExpr)
-	if !ok || idx.Op() != ir.OINDEX || idx.Type() != types.Types[types.TUINTPTR] ||
-		!ir.IsSmallIntConst(idx.Index) || ir.Int64Val(idx.Index) != slot {
-		return false
-	}
-	deref, ok := idx.X.(*ir.StarExpr)
-	if !ok || !deref.Implicit() || !deref.Type().IsArray() || slot >= deref.Type().NumElem() {
-		return false
-	}
-	dict, ok := deref.X.(*ir.Name)
-	return ok && dict.Curfn == c.fn && dict.Class == ir.PPARAM && !dict.IsClosureVar() &&
-		dict.Sym().Name == typecheck.LocalDictName && c.fn.Type().NumParams() != 0 &&
-		c.fn.Type().Param(0).Nname == dict
+	return c.dictionaryBase(conv.X, slot) != nil
 }
 
 // A defining make creates a distinct map on every entry to its block.

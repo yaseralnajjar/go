@@ -2237,7 +2237,7 @@ func (r *reader) expr() (res ir.Node) {
 
 	case exprFuncInst:
 		origPos, pos := r.origPos()
-		wrapperFn, baseFn, dictPtr := r.funcInst(pos)
+		wrapperFn, baseFn, dictPtr, _ := r.funcInst(pos)
 		if wrapperFn != nil {
 			return wrapperFn
 		}
@@ -2456,6 +2456,7 @@ func (r *reader) expr() (res ir.Node) {
 		return x
 
 	case exprCall:
+		subdictSlot := -1
 		var fun ir.Node
 		var args ir.Nodes
 		if r.Bool() { // method call
@@ -2491,7 +2492,8 @@ func (r *reader) expr() (res ir.Node) {
 			}
 		} else if r.Bool() { // call to instanced function
 			pos := r.pos()
-			_, shapedFn, dictPtr := r.funcInst(pos)
+			_, shapedFn, dictPtr, slot := r.funcInst(pos)
+			subdictSlot = slot
 			fun = shapedFn
 			args.Append(dictPtr)
 		} else {
@@ -2501,6 +2503,15 @@ func (r *reader) expr() (res ir.Node) {
 		args.Append(r.multiExpr()...)
 		dots := r.Bool()
 		n := typecheck.Call(pos, fun, args, dots)
+		if base.Flag.Ownership && subdictSlot >= 0 && r.dictParam.Class == ir.PPARAM && !r.dictParam.IsClosureVar() {
+			pkg := typecheck.Target
+			if pkg.OwnershipSubdicts == nil {
+				pkg.OwnershipSubdicts = make(map[*ir.CallExpr]ir.OwnershipSubdict)
+			}
+			pkg.OwnershipSubdicts[n.(*ir.CallExpr)] = ir.OwnershipSubdict{
+				Argument: args[0], Formal: r.dictParam, Target: fun.(*ir.Name), Slot: int64(subdictSlot),
+			}
+		}
 		switch n.Op() {
 		case ir.OAPPEND:
 			n := n.(*ir.CallExpr)
@@ -2686,6 +2697,8 @@ func (r *reader) expr() (res ir.Node) {
 // to pass dictPtr. (wrapperFn is nil when dictPtr is an expression
 // that needs to be computed dynamically.)
 //
+// subdictSlot is the word index in the caller's dictionary, or -1 for a static dictionary.
+//
 // For callers that are creating a call to the returned function, it's
 // best to emit a call to baseFn, and include dictPtr in the arguments
 // list as appropriate.
@@ -2693,7 +2706,7 @@ func (r *reader) expr() (res ir.Node) {
 // For callers that want to return the function without invoking it,
 // they may return wrapperFn if it's non-nil; but otherwise, they need
 // to create their own wrapper.
-func (r *reader) funcInst(pos src.XPos) (wrapperFn, baseFn, dictPtr ir.Node) {
+func (r *reader) funcInst(pos src.XPos) (wrapperFn, baseFn, dictPtr ir.Node, subdictSlot int) {
 	// Like in methodExpr, I'm pretty sure this isn't needed.
 	var implicits []*types.Type
 	if r.dict != nil {
@@ -2710,7 +2723,8 @@ func (r *reader) funcInst(pos src.XPos) (wrapperFn, baseFn, dictPtr ir.Node) {
 		// TODO(mdempsky): Is there a more robust way to get the
 		// dictionary pointer type here?
 		dictPtrType := baseFn.Type().Param(0).Type
-		dictPtr = typecheck.Expr(ir.NewConvExpr(pos, ir.OCONVNOP, dictPtrType, r.dictWord(pos, r.dict.subdictsOffset()+idx)))
+		subdictSlot = r.dict.subdictsOffset() + idx
+		dictPtr = typecheck.Expr(ir.NewConvExpr(pos, ir.OCONVNOP, dictPtrType, r.dictWord(pos, subdictSlot)))
 
 		return
 	}
@@ -2723,6 +2737,7 @@ func (r *reader) funcInst(pos src.XPos) (wrapperFn, baseFn, dictPtr ir.Node) {
 
 	dictName := r.p.objDictName(info.idx, implicits, explicits)
 	dictPtr = typecheck.Expr(ir.NewAddrExpr(pos, dictName))
+	subdictSlot = -1
 
 	return
 }
