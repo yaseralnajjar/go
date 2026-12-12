@@ -18,8 +18,8 @@ import (
 	"cmd/compile/internal/inline"
 	"cmd/compile/internal/inline/interleaved"
 	"cmd/compile/internal/ir"
-	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/objw"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/staticinit"
@@ -1565,6 +1565,13 @@ func (pr *pkgReader) dictNameOf(dict *readerDict) *ir.Name {
 	assertOffset("rtypes", dict.rtypesOffset())
 	for _, info := range dict.rtypes {
 		typ := pr.typIdx(info, dict, true)
+		if base.Flag.Ownership && ownership.ScalarMapType(typ) {
+			// Checked map operations use their owner's native record. An
+			// ordinary map descriptor would retain the GC runtime hasher.
+			// Keep slot offsets identical in every instantiating package.
+			ot += types.PtrSize
+			continue
+		}
 		ot = objw.SymPtr(lsym, ot, reflectdata.TypeLinksym(typ), 0)
 
 		// TODO(mdempsky): Double check this.
@@ -3419,6 +3426,9 @@ func (r *reader) rtype0(pos src.XPos) (typ *types.Type, rtype ir.Node) {
 		info := r.dict.rtypes[idx]
 		typ = r.p.typIdx(info, r.dict, true)
 		rtype = r.rttiWord(pos, r.dict.rtypesOffset()+idx)
+		if base.Flag.Ownership && ownership.ScalarMapType(typ) {
+			rtype.(*ir.ConvExpr).SetOwnershipMapRType()
+		}
 		return
 	}
 

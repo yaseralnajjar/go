@@ -38,6 +38,7 @@ const (
 	miniExprBounded
 	miniExprImplicit // for use by implementations; not supported by every Expr
 	miniExprCheckPtr
+	miniExprOwnershipMapRType
 )
 
 func (*miniExpr) isExpr() {}
@@ -307,6 +308,11 @@ func (n *ConvExpr) Implicit() bool     { return n.flags&miniExprImplicit != 0 }
 func (n *ConvExpr) SetImplicit(b bool) { n.flags.set(miniExprImplicit, b) }
 func (n *ConvExpr) CheckPtr() bool     { return n.flags&miniExprCheckPtr != 0 }
 func (n *ConvExpr) SetCheckPtr(b bool) { n.flags.set(miniExprCheckPtr, b) }
+
+// OwnershipMapRType marks a read of an unpopulated scalar-map dictionary
+// slot. Only the checked local-map pass may consume it.
+func (n *ConvExpr) OwnershipMapRType() bool { return n.flags&miniExprOwnershipMapRType != 0 }
+func (n *ConvExpr) SetOwnershipMapRType()   { n.flags |= miniExprOwnershipMapRType }
 
 func (n *ConvExpr) SetOp(op Op) {
 	switch op {

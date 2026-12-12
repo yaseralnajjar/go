@@ -12,6 +12,27 @@ import (
 	"cmd/internal/src"
 )
 
+// Check every function, including wrappers created after the ownership pass.
+// Runtime type operands are hidden IR children. A dictionary slot omitted
+// from this mode must never turn into a native load of a nil descriptor.
+func survivingMapRType(fn *ir.Func) ir.Node {
+	var found ir.Node
+	var visit func(ir.Node) bool
+	visit = func(n ir.Node) bool {
+		if conv, ok := n.(*ir.ConvExpr); ok && conv.OwnershipMapRType() {
+			found = n
+			return true
+		}
+		return ir.DoChildrenWithHidden(n, visit)
+	}
+	for _, stmt := range fn.Body {
+		if visit(stmt) {
+			break
+		}
+	}
+	return found
+}
+
 // localMaps associates each checked source map with its private storage.
 type localMaps map[*ir.Name]*ir.Name
 

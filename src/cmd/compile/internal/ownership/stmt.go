@@ -349,6 +349,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	case *ir.CallExpr:
 		if n.Op() == ir.ODELETE {
 			c.localMap(n.Args[0])
+			c.mapMetadata(n.Args[0], &n.RType)
 			c.value(n.Args[1])
 			return n
 		}

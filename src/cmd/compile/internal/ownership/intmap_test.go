@@ -121,7 +121,9 @@ func TestIntegerMapRejections(t *testing.T) {
 		{"made map compared with nil", "func main(){m:=make(map[int]int);if m==nil{return}}"},
 		{"for initializer", "func main(){for m:=make(map[int]int);m[0]<3;m[0]++{continue}}"},
 		{"multiple assignment replacement", "func main(){m:=make(map[int]int);m[0]=1;m,k:=make(map[int]int),1;m[k]=2}"},
-		{"type parameter key", "func get[T ~int8|~uint8](k T)int{m:=make(map[T]int);m[k]=7;return m[k]};func main(){_=get(int8(-1));_=get(uint8(255))}"},
+		{"map type parameter", "func size[M ~map[int]int]()int{m:=make(M);m[7]=1;return len(m)};func main(){_=size[map[int]int]()}"},
+		{"instantiated string key", "func get[K comparable](k K)int{m:=make(map[K]int);m[k]=4;return m[k]};func main(){_=get(1);_=get(\"x\")}"},
+		{"instantiated pointer value", "func get[V any](v V)V{m:=make(map[int]V);m[0]=v;return m[0]};func main(){_=get(1);_=get(new(int))}"},
 		{"replacement", "func main(){m:=make(map[int]int);m[1]=1;m=make(map[int]int)}"},
 		{"swap", "func main(){m:=make(map[int]int);n:=make(map[int]int);m,n=n,m}"},
 		{"address", "func main(){m:=make(map[int]int);p:=&m;(*p)[3]=1}"},
@@ -250,5 +252,106 @@ func check[T ~int](n T) int {
 	return int(u[0])+len(m)
 }
 func main(){if check(-1)==4{println("ok")}}`)
+	compareOutputs(t, dir, "ok\n")
+}
+
+// The importing packages instantiate the same generic body. All reachable
+// definitions must use the checked layout, even with inlining disabled.
+func TestIntegerMapGenericShapes(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "table/table.go", `package table
+func Count[K ~int8|~uint8, V ~int16|~uint16](k, other K, v V) V {
+	m:=make(map[K]V);m[k]=v;m[other]++;stored,ok:=m[k];delete(m,other)
+	if ok && len(m)==1{clear(m);return stored};return 0
+}
+func Bits[K ~bool,V ~int](k K, v V)V{
+	m:=make(map[K]V);m[k]=v;m[!k]=2;delete(m,!k)
+	value,ok:=m[k];if ok && len(m)==1{clear(m);return value};return 0
+}
+func Sign[K ~int8,V ~int8](k K,v V)V{
+	m:=make(map[K]V);m[k]=v;m[k]>>=1;return m[k]
+}`)
+	write(t, dir, "again/again.go", `package again
+import "example.org/check/table"
+func Count() int16{return table.Count(int8(-5),int8(3),int16(-7))}`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/table";"example.org/check/again")
+type Key int8
+type Word uint16
+type Flag bool
+func main(){
+	if again.Count()!=-7 || table.Count(int8(-5),int8(3),int16(-7))!=-7{return}
+	if table.Count(Key(-5),Key(3),int16(-7))!=-7{return}
+	if table.Count(uint8(251),uint8(3),Word(65529))!=65529{return}
+	if table.Sign(Key(-128),int8(-7))!=-4{return}
+	if table.Bits(Flag(true),7)==7{println("ok")}
+}`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+		for _, mode := range [][]string{nil, {"-ownership"}} {
+			if out, err := build(t, dir, append(mode, flags...)...); err != nil {
+				t.Fatalf("build %v %v: %v %s", mode, flags, err, out)
+			}
+			app := filepath.Join(dir, "app")
+			if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "ok\n" {
+				t.Fatalf("run %v %v: %v %q", mode, flags, err, out)
+			}
+			if len(mode) == 0 {
+				continue
+			}
+			out, err := testenv.Command(t, testenv.GoToolPath(t), "tool", "nm", app).CombinedOutput()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{" T runtime.mallocgc", " T runtime.memhash", " T internal/chacha8rand.block", " T runtime.mapassign", " T internal/runtime/maps."} {
+				if strings.Contains(string(out), name) {
+					t.Fatalf("unwanted dependency %s in %v", name, flags)
+				}
+			}
+		}
+	}
+}
+
+// Instantiate every pair of integer kinds. Signed right shifts, widening
+// to uint64 and the two distinct keys contribute to the expected digest.
+func TestGenericMapIntegerWidths(t *testing.T) {
+	dir := setup(t)
+	types := []string{"int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "int", "uint", "uintptr"}
+	var s strings.Builder
+	fmt.Fprintf(&s, "package main\ntype Integer interface{~%s}\n", strings.Join(types, "|~"))
+	s.WriteString(`func check[K,V Integer](k K,v V) uint64 {
+		m:=make(map[K]V);m[k]=v;m[0]++;m[k]>>=1;a,p:=m[k];b,q:=m[0]
+		if !p||!q||len(m)!=2{return 0};delete(m,k);clear(m);return uint64(a)*7+uint64(b)
+	}
+`)
+	var want uint64
+	for _, k := range types {
+		fmt.Fprintf(&s, "func key%s()uint64{var h uint64\n", k)
+		var h uint64
+		for _, v := range types {
+			fmt.Fprintf(&s, "h=h*131+check(^%s(0),^%s(0))\n", k, v)
+			// A signed -1 shifted right stays -1. Unsigned shifts clear
+			// the most significant bit of the declared value width.
+			var shifted uint64 = ^uint64(0)
+			switch v {
+			case "uint8":
+				shifted = 1<<7 - 1
+			case "uint16":
+				shifted = 1<<15 - 1
+			case "uint32":
+				shifted = 1<<31 - 1
+			case "uint64", "uint", "uintptr":
+				shifted = 1<<63 - 1
+			}
+			h = h*131 + shifted*7 + 1
+		}
+		s.WriteString("return h}\n")
+		want = want*31 + h
+	}
+	s.WriteString("func main(){var h uint64\n")
+	for _, k := range types {
+		fmt.Fprintf(&s, "h=h*31+key%s()\n", k)
+	}
+	fmt.Fprintf(&s, "if h==%d{println(\"ok\")}}", want)
+	write(t, dir, "main.go", s.String())
 	compareOutputs(t, dir, "ok\n")
 }
