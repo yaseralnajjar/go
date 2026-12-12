@@ -33,28 +33,43 @@ func main(){if example(3)==59 && example(-1)==7{println("ok")}}
 }
 
 func TestStoredLocalFunctionRejections(t *testing.T) {
-	for _, tc := range []struct{ name, src string }{
-		{"reassigned", "func main(){f:=func()int{return 1};f=func()int{return 2};_=f()}"},
-		{"copied", "func main(){f:=func()int{return 1};q:=f;_=q()}"},
-		{"address", "func main(){f:=func()int{return 1};p:=&f;_=(*p)()}"},
-		{"nil_compare", "func main(){f:=func()int{return 1};_=f!=nil}"},
-		{"returned", "func g()func()int{f:=func()int{return 1};return f};func main(){_=g()()}"},
-		{"captured", "func main(){f:=func()int{return 1};_=func()int{return f()}()}"},
-		{"defer", "func main(){f:=func(){};defer f()}"},
-		{"go", "func main(){f:=func(){};go f()}"},
-		{"nil_binding", "func main(){var f func()int;f=func()int{return 1};_=f()}"},
-		{"if_init", "func main(){if f:=func()int{return 1};f()>0{_=f()}}"},
-		{"generic_host", "func g[T ~int](x T)int{f:=func()int{return 1};return f()};func main(){_=g(1)}"},
-		{"read_and_write", "func main(){x:=0;f:=func()int{x++;return x};_=x+f()}"},
-		{"index_and_write", "func main(){var arr [4]int;x:=0;f:=func()int{x++;return x};arr[x]=f()}"},
-		{"compound_and_write", "func main(){x:=0;f:=func()int{x++;return x};x+=f()}"},
-		{"closure_argument_and_write", "func main(){x:=0;f:=func(k int)int{x+=k;return x};_=f(1)+f(x)}"},
-		{"address_of_capture", "func change(x *int){*x++};func main(){x:=1;f:=func()int{change(&x);return x};_=f()}"},
-		{"captured_result", "func g()(v int){f:=func(){v++};f();return};func main(){_=g()}"},
-		{"for_header_capture", "func main(){for i:=0;i<2;i++{f:=func()int{return i};_=f()}}"},
-		{"range_capture", "func main(){for i:=range 2{f:=func()int{i++;return i};_=f()}}"},
-		{"nested_literal", "func main(){x:=1;f:=func()int{return func()int{return x}()};_=f()}"},
-		{"pointer_capture", "func main(){p:=new(int);f:=func()int{return *p};_=f()}"},
+	for _, tc := range []struct{ name, src, diagnostic string }{
+		{"reassigned", "func main(){f:=func()int{return 1};f=func()int{return 2};_=f()}", "stored local closure may only be called directly"},
+		{"copied", "func main(){f:=func()int{return 1};q:=f;_=q()}", "stored local closure may only be called directly"},
+		{"address", "func main(){f:=func()int{return 1};p:=&f;_=(*p)()}", "cannot take the address of a stored local closure"},
+		{"nil_compare", "func main(){f:=func()int{return 1};_=f!=nil}", "stored local closure may only be called directly"},
+		{"returned", "func g()func()int{f:=func()int{return 1};return f};func main(){_=g()()}", "stored local closure may only be called directly"},
+		{"captured", "func main(){f:=func()int{return 1};_=func()int{return f()}()}", "stored local closure cannot be captured"},
+		{"defer", "func main(){f:=func(){};defer f()}", "stored local closure cannot be launched or deferred"},
+		{"go", "func main(){f:=func(){};go f()}", "stored local closure cannot be launched or deferred"},
+		{"nil_binding", "func main(){var f func()int;f=func()int{return 1};_=f()}", "calls must target a checked function directly"},
+		{"if_init", "func main(){if f:=func()int{return 1};f()>0{_=f()}}", "calls must target a checked function directly"},
+		{"generic_host", "func g[T ~int](x T)int{f:=func()int{return 1};return f()};func main(){_=g(1)}", "calls must target a checked function directly"},
+		{"read_and_write", "func main(){x:=0;f:=func()int{x++;return x};_=x+f()}", "read of a closure capture is unordered with a call that writes it"},
+		{"index_and_write", "func main(){var arr [4]int;x:=0;f:=func()int{x++;return x};arr[x]=f()}", "read of a closure capture is unordered with a call that writes it"},
+		{"compound_and_write", "func main(){x:=0;f:=func()int{x++;return x};x+=f()}", "read of a closure capture is unordered with a call that writes it"},
+		{"closure_argument_and_write", "func main(){x:=0;f:=func(k int)int{x+=k;return x};_=f(1)+f(x)}", "read of a closure capture is unordered with a call that writes it"},
+		{"later_argument", "func id(x int)int{return x};func main(){x:=1;f:=func()int{x++;return x};_=f()+id(x)}", "read of a closure capture is unordered with a call that writes it"},
+		{"nested_index", "func main(){var a [8]bool;x:=1;f:=func()int{x++;return x};a[x]=x>0 && f()>0}", "read of a closure capture is unordered with a call that writes it"},
+		{"condition", "func main(){x:=0;f:=func()int{x++;return x};for x<f(){break}}", "read of a closure capture is unordered with a call that writes it"},
+		{"multiple_assignment", "func main(){x:=1;f:=func()int{x++;return x};var a,b int;a,b=x,f();_=a+b}", "read of a closure capture is unordered with a call that writes it"},
+		{"multiple_results", "func main(){x:=1;f:=func()(int,bool){return x,true};_,_=f()}", "requires scalar parameters and at most one scalar result"},
+		{"defer_argument", "func use(int){};func main(){f:=func()int{return 1};defer use(f())}", "stored local closure cannot be launched or deferred"},
+		{"range_result", "func main(){f:=func(yield func(int)bool){yield(1)};for v:=range f{_=v}}", "requires scalar parameters and at most one scalar result"},
+		{"range_body_call", "func seq(yield func(int)bool){yield(1)};func main(){f:=func()int{return 2};for range seq{_=f()}}", "calls must target a checked function directly"},
+		{"range_body_definition", "func seq(yield func(int)bool){yield(1)};func main(){for range seq{f:=func()int{return 2};_=f()}}", "calls must target a checked function directly"},
+		{"generic_receiver", "type G[T ~int] int;func(g G[T])M()int{x:=1;f:=func()int{return x};return f()};func main(){_=G[int](1).M()}", "method call requires a direct checked scalar value receiver"},
+		{"implicit_list", "func main(){f:=func()int{return 0};f,b:=func()int{return 2},2;_=f()+b}", "stored local closure may only be called directly"},
+		{"implicit_receive", "func main(){c:=make(chan func()int,1);f:=func()int{return 0};f=<-c;_=f()}", "stored local closure may only be called directly"},
+		{"implicit_map", "func main(){m:=make(map[int]func()int);f:=func()int{return 0};f,ok:=m[0];if ok{_=f()}}", "stored local closure may only be called directly"},
+		{"implicit_range", "func main(){fs:=[1]func()int{func()int{return 2}};f:=func()int{return 0};for _,f=range fs{_=f()}}", "stored local closure may only be called directly"},
+		{"implicit_select", "func main(){c:=make(chan func()int,1);f:=func()int{return 0};select{case f=<-c:default:};_=f()}", "stored local closure may only be called directly"},
+		{"address_of_capture", "func change(x *int){*x++};func main(){x:=1;f:=func()int{change(&x);return x};_=f()}", "requires frame-local scalar captures"},
+		{"captured_result", "func g()(v int){f:=func(){v++};f();return};func main(){_=g()}", "requires frame-local scalar captures"},
+		{"for_header_capture", "func main(){for i:=0;i<2;i++{f:=func()int{return i};_=f()}}", "requires frame-local scalar captures"},
+		{"range_capture", "func main(){for i:=range 2{f:=func()int{i++;return i};_=f()}}", "requires frame-local scalar captures"},
+		{"nested_literal", "func main(){x:=1;f:=func()int{return func()int{return x}()};_=f()}", "requires frame-local scalar captures"},
+		{"pointer_capture", "func main(){p:=new(int);f:=func()int{return *p};_=f()}", "requires frame-local scalar captures"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -62,9 +77,11 @@ func TestStoredLocalFunctionRejections(t *testing.T) {
 			if out, err := build(t, dir); err != nil {
 				t.Fatalf("ordinary: %v %s", err, out)
 			}
-			out, err := build(t, dir, "-ownership")
-			if err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
-				t.Fatalf("checked: %v %s", err, out)
+			for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+				out, err := build(t, dir, append([]string{"-ownership"}, flags...)...)
+				if err == nil || !strings.Contains(out, tc.diagnostic) || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("checked %v: expected %q, got %v %s", flags, tc.diagnostic, err, out)
+				}
 			}
 		})
 	}
@@ -211,6 +228,46 @@ func main(){if run(17,3)==1444{println("ok")}}
 		out, err := build(t, dir, "-ownership")
 		if err == nil || !strings.Contains(out, "exceeds the 16384-byte main stack") || !strings.Contains(out, "main.run.func1") {
 			t.Fatalf("oversized callback: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestStoredClosureImportedHost(t *testing.T) {
+	dir := setup(t)
+	const pkg = `package accum
+NOINLINE
+func Sum(enabled bool, narrow int8, wide int64) int64 {
+	add:=func(a,b,c,d,e,f,g,h,i,j,k int64)int64{
+		if enabled{narrow+=int8(k)}
+		wide+=a+2*b+3*c+4*d+5*e+6*f+7*g+8*h+9*i+10*j+11*k
+		return wide+int64(narrow)
+	}
+	first:=add(1,2,3,4,5,6,7,8,9,10,11)
+	narrow-=5
+	return first+add(11,10,9,8,7,6,5,4,3,2,1)
+}
+func A()int64{return Sum(true,120,10000000000)}
+func B()int64{return Sum(false,-120,-10000000000)}
+`
+	write(t, dir, "main.go", `package main
+import "example.org/check/accum"
+func main(){if accum.A()==20000001300 && accum.B()==-19999998947 && accum.Sum(true,2,0)==1320{println("ok")}}
+`)
+	for _, directive := range []string{"", "//go:noinline"} {
+		write(t, dir, "accum/accum.go", strings.Replace(pkg, "NOINLINE", directive, 1))
+		for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+			for _, mode := range [][]string{nil, {"-ownership"}} {
+				if out, err := build(t, dir, append(mode, flags...)...); err != nil {
+					t.Fatalf("build %s %v %v: %v %s", directive, flags, mode, err, out)
+				}
+				if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+					t.Fatalf("run %s %v %v: %v %q", directive, flags, mode, err, out)
+				}
+			}
+			out, err := testenv.Command(t, testenv.GoToolPath(t), "tool", "objdump", "-s", "^example.org/check/accum.Sum$", filepath.Join(dir, "app")).CombinedOutput()
+			if err != nil || strings.Count(string(out), "CALL example.org/check/accum.Sum.func1(SB)") != 2 {
+				t.Fatalf("checked host %s %v: %v\n%s", directive, flags, err, out)
+			}
 		}
 	}
 }

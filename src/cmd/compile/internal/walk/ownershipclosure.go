@@ -43,9 +43,9 @@ func lowerStoredClosures(fn *ir.Func, plans []*ir.OwnershipClosure) bool {
 			}
 		}
 	}
-	locals := make(map[*ir.Name]bool, len(plans))
+	erased := make(map[ir.Node]bool, 2*len(plans))
 	for _, p := range plans {
-		locals[p.Name] = true
+		erased[p.Name], erased[p.Literal] = true, true
 		if len(p.Calls) > 0 && p.Literal.Func.IsClosure() {
 			hoistClosureCaptures(p.Literal.Func)
 		}
@@ -61,6 +61,34 @@ func lowerStoredClosures(fn *ir.Func, plans []*ir.OwnershipClosure) bool {
 		p.Definition.X, p.Definition.Y = ir.BlankNode, ir.NewZero(p.Name.Pos(), types.Types[types.TINT])
 		p.Name.Defn = nil
 	}
-	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(n *ir.Name) bool { return locals[n] })
+	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(n *ir.Name) bool { return erased[n] })
+	// A prepared direct entry has a new signature. Materializing its old
+	// function value would let an indirect call use the wrong argument layout.
+	var survived func(ir.Node) bool
+	survived = func(n ir.Node) bool {
+		if erased[n] {
+			base.ErrorfAt(n.Pos(), 0, "ownership: stored closure binding survived direct-call lowering")
+			return true
+		}
+		return ir.DoChildrenWithHidden(n, survived)
+	}
+	if slices.ContainsFunc(fn.Body, survived) {
+		return false
+	}
+	enrolled := make(map[*ir.Func]int, len(fn.Closures))
+	for _, f := range fn.Closures {
+		enrolled[f]++
+	}
+	for _, p := range plans {
+		f := p.Literal.Func
+		want := 0
+		if len(p.Calls) != 0 && f.IsClosure() {
+			want = 1
+		}
+		if f.Needctxt() || enrolled[f] != want {
+			base.ErrorfAt(f.Pos(), 0, "ownership: inconsistent stored closure entry")
+			return false
+		}
+	}
 	return true
 }

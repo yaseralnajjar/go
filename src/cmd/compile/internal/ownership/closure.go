@@ -37,8 +37,19 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 				name, ok := n.X.(*ir.Name)
 				lit, yes := n.Y.(*ir.ClosureExpr)
 				if !ok || !yes || !n.Def || name.Defn != n || name.Curfn != fn || name.Class != ir.PAUTO ||
-					name.AutoTemp() || name.Addrtaken() || name.Type().Sym() != nil || lit.Func.ClosureParent != fn ||
-					len(lit.Init()) != 0 || !callbackSignature(lit.Func) || !scalarCaptures(fn, lit.Func, loopVars) {
+					name.AutoTemp() || name.Type().Sym() != nil || lit.Func.ClosureParent != fn || len(lit.Init()) != 0 {
+					continue
+				}
+				if name.Addrtaken() {
+					reject(n, "cannot take the address of a stored local closure")
+					continue
+				}
+				if !callbackSignature(lit.Func) {
+					reject(n, "stored local closure requires scalar parameters and at most one scalar result")
+					continue
+				}
+				if !scalarCaptures(fn, lit.Func, loopVars) {
+					reject(n, "stored local closure requires frame-local scalar captures")
 					continue
 				}
 				plans = append(plans, &ir.OwnershipClosure{Name: name, Definition: n, Literal: lit})
