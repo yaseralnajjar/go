@@ -19,7 +19,6 @@ func Int(p *int) *int { return p }
 //go:noinline
 func Keep(p *Page) *Page { return p }
 func At(n int, p *Page) *Page { return p }
-//go:noinline
 func New(n int) *Page { p:=new(Page); p[0]=n; return p }
 //go:noinline
 func Clone(p *Page) *Page { q:=new(Page); q[0]=p[0]; return q }
@@ -29,6 +28,8 @@ func TestImportedPointerResultRejections(t *testing.T) {
 	for _, tc := range []struct{ name, body, diagnostic string }{
 		{"move", "p:=leaf.New(1); q:=leaf.Keep(p); p[0]=q[0]", "live owner"},
 		{"stack return", "_=leak()", "cannot return a borrow"},
+		{"bound stack borrow", "x:=2; q:=leaf.Int(&x); *q=3", "pointer binding requires a fresh owner"},
+		{"bound stack field", "var o struct{pg leaf.Page}; q:=leaf.Keep(&o.pg); q[0]=3", "pointer binding requires a fresh owner"},
 		{"exclusive arguments", "p:=leaf.New(2); pair(leaf.Keep(p),p)", "overlapping exclusive"},
 		{"pending defer", "p:=leaf.New(2); defer use(p); q:=leaf.Keep(p); use(q)", "borrowed by defer"},
 	} {
@@ -141,7 +142,7 @@ func TestUncertifiedBorrowCall(t *testing.T) {
 	dir := setup(t)
 	run, must := archiveCommands(t, dir)
 	goTool := testenv.GoToolPath(t)
-	write(t, dir, "leaf.go", "package leaf\nvar retained *int\nfunc Stash(p *int){retained=p}\nfunc Inc(n int)int{return n+1}")
+	write(t, dir, "leaf.go", "package leaf\nvar retained *int\nfunc Stash(p *int){retained=p}\nfunc Inc(n int)int{return n+1}\ntype Cell int\nfunc (p *Cell) Stash(){retained=(*int)(p)}")
 	must(goTool, "tool", "compile", "-complete", "-pack", "-p", "leaf", "-o", "leaf.a", "leaf.go")
 	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
 	args := []string{"tool", "compile", "-ownership", "-complete", "-p", "use", "-importcfg", "cfg", "-o", "use.a", "use.go"}
@@ -150,6 +151,10 @@ func TestUncertifiedBorrowCall(t *testing.T) {
 	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int){leaf.Stash(&n)}")
 	if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "missing ownership summary for Stash") {
 		t.Fatalf("uncertified call: %v\n%s", err, out)
+	}
+	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(){var n leaf.Cell; n.Stash()}")
+	if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "checked scalar value receiver") {
+		t.Fatalf("uncertified pointer method: %v\n%s", err, out)
 	}
 }
 

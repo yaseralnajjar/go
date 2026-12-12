@@ -264,7 +264,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 	summary, certified := typecheck.Target.OwnershipSummaries[fn]
 	if !c.functions[fn] && !certified {
 		for _, f := range fn.Type().ParamsResults() {
-			if pointer(f.Type) || view(f.Type) {
+			if !scalar(f.Type) {
 				reject(n, "missing ownership summary for "+fn.Sym().Name)
 				return
 			}

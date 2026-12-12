@@ -80,8 +80,14 @@ func saveSummary(pkg *ir.Package, fn *ir.Func, fact ir.OwnershipSummary) {
 func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	fact, ok := typecheck.Target.OwnershipSummaries[fn]
 	if !ok {
+		if concreteBody(fn) {
+			base.FatalfAt(fn.Pos(), "missing ownership export summary for %v", fn)
+		}
 		return
-	} // e.g. a synthesized helper outside the checked source set
+	}
+	if len(fact.ReadOnly) != (fn.Type().NumParams()+7)/8 {
+		base.FatalfAt(fn.Pos(), "invalid ownership export bitmap length for %v", fn)
+	}
 	if fact.Result >= firstParamResult && !types.IsExported(fn.Sym().Name) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: private pointer relay %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()

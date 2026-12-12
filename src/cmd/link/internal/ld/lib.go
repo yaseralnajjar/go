@@ -2550,7 +2550,7 @@ func ldobj(ctxt *Link, f *bio.Reader, lib *sym.Library, length int64, pn string,
 	// First, check that the basic GOOS, GOARCH, and Version match.
 	ownershipHeader := line == ownershipHdr
 	if line != wantHdr && !ownershipHeader {
-		if strings.HasPrefix(line, strings.TrimSuffix(wantHdr, "\n")+" ownership-v") {
+		if i := strings.LastIndexByte(line, ' '); strings.HasPrefix(line[i+1:], "ownership-v") {
 			Exitf("%s: incompatible ownership object version; rebuild the package with this toolchain", pn)
 		}
 		if !*flagF {
