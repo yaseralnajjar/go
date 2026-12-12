@@ -167,13 +167,6 @@ func (c *checker) finishChannels() {
 	if len(c.channels) == 0 {
 		return
 	}
-	for _, closure := range c.fn.Closures {
-		for _, capture := range closure.ClosureVars {
-			if c.channels[capture.Canonical()] != nil {
-				reject(capture, "private channel cannot be captured")
-			}
-		}
-	}
 	var replace func(ir.Node) ir.Node
 	replace = func(n ir.Node) ir.Node {
 		if decl, ok := n.(*ir.Decl); ok {

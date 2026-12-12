@@ -94,6 +94,9 @@ func Check(pkg *ir.Package) {
 			switch {
 			case pointer(captured.Type()) || view(captured.Type()):
 				c.live[captured] = -1
+			case captured.Type().IsChan():
+				// ClosureVars is available before walk constructs fn.Closures.
+				reject(captured, "private channel cannot be captured")
 			case !scalar(captured.Type()):
 				reject(captured, "unsupported closure capture")
 			}

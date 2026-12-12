@@ -194,6 +194,57 @@ func TestPrivateChannelStackBudget(t *testing.T) {
 	}
 }
 
+// Compare acceptance against a queue model for every four-operation trace.
+// Closed-empty receives succeed, and closing preserves buffered values.
+func TestPrivateChannelTransitions(t *testing.T) {
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	for capacity := 1; capacity <= 2; capacity++ {
+		for history := range 81 { // 3^4 sends, receives and closes
+			var src strings.Builder
+			fmt.Fprintf(&src, "package main\nfunc main(){c:=make(chan int,%d)\n", capacity)
+			count, closed, want := 0, false, ""
+			n := history
+			for range 4 {
+				op := n % 3
+				n /= 3
+				src.WriteString([]string{"c<-1\n", "<-c\n", "close(c)\n"}[op])
+				if want != "" {
+					continue
+				}
+				switch op {
+				case 0:
+					if closed || count == capacity {
+						want = "channel send may block"
+					} else {
+						count++
+					}
+				case 1:
+					if count > 0 {
+						count--
+					} else if !closed {
+						want = "channel receive may block"
+					}
+				case 2:
+					if closed {
+						want = "channel is already closed"
+					}
+					closed = true
+				}
+			}
+			src.WriteString("}")
+			write(t, dir, "main.go", src.String())
+			cmd := testenv.Command(t, goTool, "tool", "compile", "-complete", "-ownership", "-p", "main", "-o", "main.o", "main.go")
+			cmd.Dir = dir
+			cmd.Env = append(cmd.Environ(), "GOAMD64=v1")
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != (want != "") || want != "" && !strings.Contains(string(out), want) || strings.Contains(string(out), "internal compiler error") {
+				t.Fatalf("capacity %d, history %d, want %q: %v\n%s\n%s", capacity, history, want, err, src.String(), out)
+			}
+		}
+	}
+}
+
 func TestPrivateChannelRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, body, want string }{
@@ -209,15 +260,15 @@ func TestPrivateChannelRejections(t *testing.T) {
 		{"branch_send", "c:=make(chan int,1);if flag(){c<-1}", "defining block"},
 		{"loop_receive", "c:=make(chan int,1);c<-1;for range 2{<-c}", "defining block"},
 		{"post", "c:=make(chan int,1);for ;flag();c<-1{}", "defining block"},
-		{"short_circuit", "c:=make(chan bool,1);c<-true;_=false&&<-c", "ownership:"},
-		{"capture", "c:=make(chan int,1);f:=func(){close(c)};f()", "ownership:"},
-		{"capture_query", "c:=make(chan int,1);f:=func()bool{return c==nil};_=f()", "captur"},
+		{"short_circuit", "c:=make(chan bool,1);c<-true;_=false&&<-c", "unsupported expression RECV"},
+		{"capture", "c:=make(chan int,1);f:=func(){close(c)};f()", "private channel cannot be captured"},
+		{"capture_query", "c:=make(chan int,1);f:=func()bool{return c==nil};_=f()", "private channel cannot be captured"},
 		{"range", "c:=make(chan int,1);close(c);for range c{}", "unsupported range operand"},
 		{"if_init", "c:=make(chan bool,1);c<-true;if x:=<-c;x{}", "defining block"},
-		{"return", "c:=make(chan int,1);_ = func()chan int{return c}", "ownership:"},
-		{"pass", "c:=make(chan int,1);func(x chan int){close(x)}(c)", "ownership:"},
-		{"select", "c:=make(chan int,1);select{case c<-1:default:}", "ownership:"},
-		{"spawn", "c:=make(chan int,1);go func(){c<-1}()", "ownership:"},
+		{"return", "c:=make(chan int,1);_ = func()chan int{return c}", "unsupported parameter or result type"},
+		{"pass", "c:=make(chan int,1);func(x chan int){close(x)}(c)", "unsupported parameter or result type"},
+		{"select", "c:=make(chan int,1);select{case c<-1:default:}", "unsupported statement SELECT"},
+		{"spawn", "c:=make(chan int,1);go func(){c<-1}()", "goroutines are unsupported"},
 		{"reassign", "c:=make(chan int,1);c=make(chan int,2);close(c)", "fresh private"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
