@@ -73,7 +73,7 @@ A single receive can supply the right operand of `+=`, `-=`, `*=`, `&=`, `|=`, `
 
 At `cadb8bfd`, 10 small programs exercised published standard-library and third-party APIs. All 10 produced the expected output and byte-identical executables in ordinary mode with the fork and official Go 1.27.5. In ownership mode, `cmp.Or` ran, as did a generic integer function using the public `golang.org/x/exp/constraints` constraint. The latter exercises a type-only dependency. The checked builds of integer `cmp.Compare` and `cmp.Less` failed while checking their nested generic helper. The examples using `slices.Contains`, `math/bits`, `encoding/binary`, `strings`, `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse` also failed to build. [Results and diagnostics](testdata/compat/linux-amd64-cadb8bfd.json)
 
-On Linux/amd64, run the following from the repository root. The script uses pinned module versions and checks each successful program's output. A populated module cache allows `GOPROXY=off` for offline repetitions. [Compatibility workloads](testdata/compat/measure.py) · [Module versions](testdata/compat/go.mod)
+On Linux/amd64, run the following from the repository root. The script uses pinned module versions and checks each successful program's output. For successful checked builds it also checks the ownership startup symbol and the absence of the GC allocator, starter and background mark worker. A populated module cache allows `GOPROXY=off` for offline repetitions. [Compatibility workloads](testdata/compat/measure.py) · [Module versions](testdata/compat/go.mod)
 
 ```sh
 python3 src/cmd/compile/internal/ownership/testdata/compat/measure.py ./bin/go /path/to/official/go/bin/go

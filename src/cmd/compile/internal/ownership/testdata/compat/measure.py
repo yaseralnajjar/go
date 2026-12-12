@@ -51,7 +51,16 @@ def check(go, source, app, env, ownership=False):
     run = subprocess.run([app], env=env, capture_output=True, timeout=30, check=True)
     if run.stdout or run.stderr != b"ok\n":
         raise RuntimeError(f"{app.name} produced {run.stdout!r} on stdout and {run.stderr!r} on stderr")
-    return {"status": "passed", "sha256": hashlib.sha256(app.read_bytes()).hexdigest()}
+    evidence = {"status": "passed", "sha256": hashlib.sha256(app.read_bytes()).hexdigest()}
+    if ownership:
+        nm = subprocess.check_output([go, "tool", "nm", app], env=env, text=True)
+        symbols = {line.split()[-1] for line in nm.splitlines() if line.split()}
+        gc = symbols.intersection({"runtime.gcStart", "runtime.mallocgc", "runtime.gcBgMarkWorker"})
+        entry = sorted(sym for sym in symbols if sym.startswith("_rt0_amd64_linux_ownership"))
+        if gc or len(entry) != 1:
+            raise RuntimeError(f"unexpected runtime symbols in {source}: GC={sorted(gc)}, entry={entry}")
+        evidence["startup_symbol"] = entry[0]
+    return evidence
 
 
 def main():
