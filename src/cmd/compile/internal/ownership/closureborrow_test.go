@@ -225,3 +225,48 @@ func TestStoredBorrowHistories(t *testing.T) {
 		}
 	}
 }
+
+// A body-only edit must invalidate read-only facts in both importers.
+// Restore the original source using the same Go build cache.
+func TestStoredBorrowSummaryChange(t *testing.T) {
+	dir := setup(t)
+	const reader = `package reader
+func Get(p *int)int{read:=func()int{return *p};return read()}
+`
+	write(t, dir, "wrap/wrap.go", `package wrap
+import "example.org/check/reader"
+func Pair(p,q *int)int{return reader.Get(p)+reader.Get(q)}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/wrap"
+func main(){p:=new(int);*p=7;v:=wrap.Pair(p,p);if v==14{println("read")}else if v==17{println("write")}}
+`)
+	for _, change := range []bool{false, true, false} {
+		body := reader
+		want := "read\n"
+		if change {
+			body = strings.Replace(reader, "return read()", "*p++;return read()", 1)
+			want = "write\n"
+		}
+		write(t, dir, "reader/reader.go", body)
+		if out, err := build(t, dir); err != nil {
+			t.Fatal(err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != want {
+			t.Fatalf("ordinary: %v %q", err, out)
+		}
+		out, err := build(t, dir, "-ownership")
+		if change {
+			if err == nil || !strings.Contains(out, "overlapping exclusive borrows") {
+				t.Fatalf("changed writer: %v %s", err, out)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("checked reader: %v %s", err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != want {
+			t.Fatalf("checked: %v %q", err, out)
+		}
+	}
+}
