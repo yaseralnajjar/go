@@ -262,7 +262,7 @@ func TestOwnershipStackHelperEdges(t *testing.T) {
 		})
 	}
 	t.Run("helper address", func(t *testing.T) {
-		check(t, "ownership_linux_amd64.s", "CALL runtime·ownershipStackAlloc<ABIInternal>(SB)", "LEAQ runtime·ownershipStackFree<ABIInternal>(SB), AX", "runtime.ownershipRunMain", "ownershipStackFree")
+		check(t, "ownership_main_linux_amd64.s", "CALL runtime·ownershipStackAlloc<ABIInternal>(SB)", "LEAQ runtime·ownershipStackFree<ABIInternal>(SB), AX", "runtime.ownershipRunMain", "ownershipStackFree")
 	})
 	t.Run("Go caller", func(t *testing.T) {
 		check(t, "ownership_linux_amd64.go", "func ownershipStackFree(gp *g) {", "ownershipStackAlloc(gp)", "runtime.ownershipStackFree", "ownershipStackAlloc")

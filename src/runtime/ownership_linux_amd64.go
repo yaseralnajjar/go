@@ -26,6 +26,10 @@ func ownershipRunMain()
 // must already have been dropped by the caller. Revisit this on ABI changes.
 var _ [6 * goarch.PtrSize]byte = [unsafe.Sizeof(gobuf{})]byte{}
 
+// The detached G is exclusively owned. The switch assembly and these
+// Go checks access its native status as one word, including under -N -l.
+var _ [4]byte = [unsafe.Sizeof(atomic.Uint32{})]byte{}
+
 const (
 	ownershipStackSize        = abi.OwnershipMainStackSize
 	ownershipGuardSize        = ownershipStackSize // cover the largest admitted frame
@@ -41,7 +45,8 @@ const (
 //go:nosplit
 //go:nowritebarrierrec
 func ownershipStackAlloc(gp *g) unsafe.Pointer {
-	if getg() != getg().m.g0 || gp.m != nil || gp.stack.lo != 0 || gp.stack.hi != 0 ||
+	status := *(*uint32)(unsafe.Pointer(&gp.atomicstatus))
+	if getg() != getg().m.g0 || gp.m != nil || status != _Gidle || gp.stack.lo != 0 || gp.stack.hi != 0 ||
 		gp.sched.sp != 0 || gp.sched.pc != 0 || gp.sched.g != 0 || gp.sched.ctxt != nil ||
 		gp.sched.lr != 0 || gp.sched.bp != 0 {
 		ownershipFatal()
@@ -67,8 +72,9 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 //go:nowritebarrierrec
 func ownershipStackFree(gp *g) {
 	stk := gp.stack
+	status := (*uint32)(unsafe.Pointer(&gp.atomicstatus))
 	if getg() != getg().m.g0 || gp.m != nil || getg().m.curg == gp ||
-		gp.waiting != nil || gp.schedlink != 0 || gp.sched.ctxt != nil ||
+		(*status != _Gidle && *status != _Gdead) || gp.waiting != nil || gp.schedlink != 0 || gp.sched.ctxt != nil ||
 		gp._defer != nil || gp._panic != nil || gp.param != nil || gp.syscallsp != 0 || gp.syscallbp != 0 ||
 		stk.lo < ownershipGuardSize || stk.hi-stk.lo != ownershipStackSize {
 		ownershipFatal()
@@ -82,6 +88,7 @@ func ownershipStackFree(gp *g) {
 	gp.stackguard0 = 0
 	gp.stackguard1 = 0
 	gp.stack = stack{}
+	*status = _Gidle
 	ownershipUnmap(stk.lo-ownershipGuardSize, ownershipStackMappingSize)
 }
 

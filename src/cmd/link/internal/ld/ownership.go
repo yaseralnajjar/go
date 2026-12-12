@@ -78,7 +78,8 @@ func (ctxt *Link) checkOwnershipText() {
 	allocStack := ldr.Lookup("runtime.ownershipStackAlloc", sym.SymVerABIInternal)
 	freeStack := ldr.Lookup("runtime.ownershipStackFree", sym.SymVerABIInternal)
 	protectStack := ldr.Lookup("runtime.ownershipProtectStack", sym.SymVerABIInternal)
-	enter := ldr.Lookup("runtime.ownershipEnterMain", sym.SymVerABIInternal)
+	dispatch := ldr.Lookup("runtime.ownershipDispatch", sym.SymVerABIInternal)
+	park := ldr.Lookup("runtime.ownershipPark", sym.SymVerABIInternal)
 	tramp := ldr.Lookup("runtime.ownershipMainTrampoline", sym.SymVerABIInternal)
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
@@ -113,12 +114,14 @@ func (ctxt *Link) checkOwnershipText() {
 			if s != entry && (target == settls || target == g0 || target == m0) {
 				Exitf("ownership: %s requires bootstrap-only symbol %s", ldr.SymName(s), ldr.SymName(target))
 			}
-			directCall := r.Type() == objabi.R_CALL && r.Add() == 0
-			if large && ((target == gogo && s != enter && s != tramp) ||
-				(target == run && s != entry) ||
-				((target == mainG || target == enter || target == tramp) && s != run) ||
-				((target == allocStack || target == freeStack) && (s != run || !directCall)) ||
-				(target == protectStack && (s != allocStack || !directCall)) ||
+			if large && ((target == gogo && (s != dispatch && s != park || !ctxt.ownershipCall(s, r))) ||
+				(target == run && (s != entry || !ctxt.ownershipCall(s, r))) ||
+				(target == mainG && s != run) ||
+				(target == tramp && (s != run || r.Type() != objabi.R_PCREL || r.Add() != 0)) ||
+				(target == dispatch && (s != run || !ctxt.ownershipCall(s, r))) ||
+				(target == park && (s != tramp || !ctxt.ownershipCall(s, r))) ||
+				((target == allocStack || target == freeStack) && (s != run || !ctxt.ownershipCall(s, r))) ||
+				(target == protectStack && (s != allocStack || !ctxt.ownershipCall(s, r))) ||
 				(ctxt.ownershipGogoBody(target) && s != gogo)) {
 				Exitf("ownership: %s requires a private stack transition via %s", ldr.SymName(s), ldr.SymName(target))
 			}
@@ -130,6 +133,15 @@ func (ctxt *Link) checkOwnershipText() {
 	if unsupported != 0 {
 		Exitf("ownership: generated code requires unsupported function %s", ldr.SymName(unsupported))
 	}
+}
+
+// A saved continuation needs a hardware-pushed return PC. On amd64 both
+// CALL rel32 and JMP rel32 may carry R_CALL; only E8 is a near CALL.
+func (ctxt *Link) ownershipCall(s loader.Sym, r loader.Reloc) bool {
+	off := int(r.Off())
+	code := ctxt.loader.Data(s)
+	return r.Type() == objabi.R_CALL && r.Add() == 0 && r.Siz() == 4 &&
+		off >= 1 && off <= len(code)-4 && code[off-1] == 0xe8
 }
 
 func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
@@ -147,7 +159,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return false
 	}
 	switch ldr.SymName(s) {
-	case "runtime.ownershipRunMain", "runtime.ownershipEnterMain", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack":
+	case "runtime.ownershipRunMain", "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack":
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStackAlloc", "runtime.ownershipStackFree":
 		return *flagEntrySymbol == ownershipStackEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
