@@ -5,8 +5,11 @@
 package ownership_test
 
 import (
+	"bytes"
 	"fmt"
 	"internal/testenv"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -124,9 +127,8 @@ func TestVariadicPackPlacement(t *testing.T) {
 	dir := setup(t)
 	run, must := archiveCommands(t, dir)
 	goTool := testenv.GoToolPath(t)
-	// An ordinary archive retaining its parameter makes the backend choose
-	// the heap. Verify rejection in the compiler, before the linker's
-	// independent check of import modes.
+	// A checked caller needs both the callee’s ownership proof and stack
+	// placement for the implicit backing array.
 	write(t, dir, "caller.go", "package caller\nimport \"leaf\"\nfunc Pass(){leaf.Hold(1,2)}")
 	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
 	args := []string{"tool", "compile", "-complete", "-p", "caller", "-importcfg", "cfg", "-o", "caller.a"}
@@ -134,7 +136,25 @@ func TestVariadicPackPlacement(t *testing.T) {
 		write(t, dir, "leaf.go", "package leaf\nvar saved []int\n"+pragma+"func Hold(s ...int){saved=s}")
 		must(goTool, "tool", "compile", "-complete", "-p", "leaf", "-pack", "-o", "leaf.a", "leaf.go")
 		must(goTool, append(args, "caller.go")...)
-		if out, err := run(goTool, append(args, "-ownership", "caller.go")...); err == nil || !strings.Contains(out, "backing array requires heap allocation") {
+		checked := append(args, "-ownership", "caller.go")
+		if out, err := run(goTool, checked...); err == nil || !strings.Contains(out, "missing ownership summary for Hold") {
+			t.Fatalf("expected uncertified call rejection with pragma %q: %v\n%s", pragma, err, out)
+		}
+		write(t, dir, "leaf.go", "package leaf\n"+pragma+"func Hold(s ...int){}")
+		must(goTool, "tool", "compile", "-ownership", "-complete", "-p", "leaf", "-pack", "-o", "leaf.a", "leaf.go")
+		must(goTool, checked...)
+
+		// Leave ownership export data intact, but give escape analysis an
+		// unknown parameter tag. It must conservatively choose the heap.
+		archive, err := os.ReadFile(filepath.Join(dir, "leaf.a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Count(archive, []byte("esc:")) != 1 {
+			t.Fatal("expected a unique escape tag")
+		}
+		write(t, dir, "leaf.a", string(bytes.Replace(archive, []byte("esc:"), []byte("xxxx"), 1)))
+		if out, err := run(goTool, checked...); err == nil || !strings.Contains(out, "backing array requires heap allocation") {
 			t.Fatalf("expected heap placement rejection with pragma %q: %v\n%s", pragma, err, out)
 		}
 	}
