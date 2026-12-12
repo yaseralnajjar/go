@@ -6,6 +6,8 @@ package ownership_test
 
 import (
 	"bytes"
+	"cmd/internal/goobj"
+	"encoding/binary"
 	"internal/testenv"
 	"os"
 	"path/filepath"
@@ -65,7 +67,13 @@ compile)
 	for arg do
 		if test "$prev" = -p; then echo "compile $arg" >> "$OWN_LOG"; break; fi
 		prev=$arg
-	done;;
+	done
+	if test "$OWN_COMPILE" = strip; then
+		for arg do
+			shift
+			if test "$arg" != -ownership; then set -- "$@" "$arg"; fi
+		done
+	fi;;
 link) echo link >> "$OWN_LOG";;
 esac
 exec "$tool" "$@"
@@ -141,6 +149,12 @@ exec "$tool" "$@"
 	if r := run("e", "a", "-ownership", "-gcflags=-D", "."); r.err == nil || !strings.Contains(r.output, "would prevent -ownership from checking") {
 		t.Fatalf("missing -D argument consumed the driver's flag: %v %s", r.err, r.output)
 	}
+	for range 2 {
+		r := run("strip", "a", "-ownership", "./data")
+		if r.err == nil || !strings.Contains(r.output, "compiler object is missing its ownership mark") || !strings.Contains(r.calls, "\ncompile example.org/check/data\n") {
+			t.Fatalf("wrapper dropped the mandatory flag: %v %s %s", r.err, r.calls, r.output)
+		}
+	}
 	write(t, dir, "compiler.args", "-ownership\n")
 	if r := run("e", "a", dataFlags+"@"+filepath.Join(dir, "compiler.args"), "./data"); r.err == nil || !strings.Contains(r.output, "invalid command-line argument @") {
 		t.Fatalf("user response file: %v %s", r.err, r.output)
@@ -151,6 +165,74 @@ exec "$tool" "$@"
 		}
 		if r := run("b", id, "-ownership", "."); r.err == nil || !strings.Contains(r.output, "go tool link -V=ownership") {
 			t.Fatalf("linker ID %q: %v %s", id, r.err, r.output)
+		}
+	}
+}
+
+// Exercise the read side independently of how an archive entered the cache.
+func TestOwnershipCachedObjectMark(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "lib.go", "package data\nfunc Value() int { return 42 }\n")
+	cache := t.TempDir()
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		cmd := testenv.Command(t, testenv.GoToolPath(t), args...)
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=", "GOAMD64=v1", "GOCACHE="+cache)
+		out, err := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	list := []string{"list", "-export", "-f", "{{.Export}}", "-gcflags=-ownership", "."}
+	path, err := run(list...)
+	if err != nil || !strings.HasPrefix(path, cache+string(filepath.Separator)) {
+		t.Fatalf("checked archive: %v %s", err, path)
+	}
+	// Keep the cached file size and build ID intact so this exercises an
+	// actual cache hit, rather than a miss followed by a successful rebuild.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := bytes.Index(data, []byte(goobj.Magic))
+	if i < 0 {
+		t.Fatal("missing Go object in test archive")
+	}
+	i += len(goobj.Magic) + len(goobj.Header{}.Fingerprint)
+	flags := binary.LittleEndian.Uint32(data[i:])
+	if flags&goobj.ObjFlagOwnership == 0 {
+		t.Fatal("compiler did not mark the original object")
+	}
+	binary.LittleEndian.PutUint32(data[i:], flags&^goobj.ObjFlagOwnership)
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(list...); err == nil || !strings.Contains(out, "cached package example.org/check: compiler object is missing its ownership mark") {
+		t.Fatalf("unchecked archive on cache hit: %v %s", err, out)
+	}
+}
+
+func TestOwnershipMixedGenericImports(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", "package leaf\nfunc Twice[T ~int](n T) T { return n+n }")
+	write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+func Twice(n int) int { return leaf.Twice(n) }`)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/leaf"; "example.org/check/mid")
+func main(){if leaf.Twice(5)+mid.Twice(16)==42{println("ok")}}`)
+	compareOutputs(t, dir, "ok\n")
+	for _, tc := range []struct {
+		flags []string
+		want  string
+	}{
+		{[]string{"-gcflags=example.org/check/leaf=-ownership"}, "requires a checked main"},
+		{[]string{"-gcflags=example.org/check=-ownership", "-gcflags=example.org/check/leaf=-ownership"}, "requires checked import example.org/check/mid"},
+	} {
+		if out, err := build(t, dir, tc.flags...); err == nil || !strings.Contains(out, tc.want) {
+			t.Fatalf("%v: %v %s", tc.flags, err, out)
 		}
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"sync"
 
@@ -187,37 +186,6 @@ func queryToolVersion(path, desc, flag string) string {
 		base.Fatalf("go: error obtaining buildID for %s: %v", desc, err)
 	}
 	return stdout.String()
-}
-
-// Consult the compiler only for raw options mixed with an ownership flag.
-// The surrounding spaces keep names such as -I and -importcfg distinct.
-func (b *Builder) compilerFlagTakesValue(name string) bool {
-	flags := b.toolIDCache.Do("compile -V=ownershipflags", func() string {
-		line := queryToolVersion(base.Tool("compile"), "go tool compile", "-V=ownershipflags")
-		flags, ok := strings.CutPrefix(strings.TrimSpace(line), "compile value flags ")
-		if !ok {
-			base.Fatalf("go: parsing go tool compile -V=ownershipflags: unexpected output %q", strings.TrimSpace(line))
-		}
-		return " " + flags + " "
-	})
-	return strings.Contains(flags, " -"+name+" ")
-}
-
-// Ownership builds use a release version but evolve independently of that
-// release. Include the compiler and linker's content IDs in their actions.
-func (b *Builder) ownershipToolID(name string) string {
-	return b.toolIDCache.Do(name+" -V=ownership", func() string {
-		line := queryToolVersion(base.Tool(name), "go tool "+name, "-V=ownership")
-		f := strings.Fields(line)
-		if len(f) >= 4 && f[0] == name && f[1] == "version" {
-			id, ok := strings.CutPrefix(f[len(f)-1], "buildID=")
-			if parts := strings.Split(id, buildIDSeparator); ok && len(parts) == 4 && !slices.Contains(parts, "") {
-				return parts[3]
-			}
-		}
-		base.Fatalf("go: ownership: go tool %s -V=ownership did not report a tool build ID: %q", name, strings.TrimSpace(line))
-		return ""
-	})
 }
 
 // gccToolID returns the unique ID to use for a tool that is invoked
@@ -535,7 +503,7 @@ func (b *Builder) useCache(a *Action, actionHash cache.ActionID, target string, 
 		// already up-to-date, then to avoid a rebuild, report the package
 		// as up-to-date as well. See "Build IDs" comment above.
 		// TODO(rsc): Rewrite this code to use a TryCache func on the link action.
-		if !b.NeedExport && a.Mode == "build" && len(a.triggers) == 1 && a.triggers[0].Mode == "link" {
+		if !b.NeedExport && a.Mode == "build" && len(a.triggers) == 1 && a.triggers[0].Mode == "link" && !b.checkedPackage(a.Package) {
 			if id := strings.Split(buildID, buildIDSeparator); len(id) == 4 && id[1] == actionID {
 				// Temporarily assume a.buildID is the package build ID
 				// stored in the installed binary, and see if that makes
@@ -583,7 +551,7 @@ func (b *Builder) useCache(a *Action, actionHash cache.ActionID, target string, 
 	// then to avoid the link step, report the link as up-to-date.
 	// We avoid the nested build ID problem in the previous special case
 	// by recording the test results in the cache under the action ID half.
-	if ra := testRunAction(a); ra != nil && ra.TryCache != nil && ra.TryCache(b, ra, a) {
+	if ra := testRunAction(a); ra != nil && ra.TryCache != nil && !b.checkedPackage(a.Package) && ra.TryCache(b, ra, a) {
 		// Best effort attempt to display output from the compile and link steps.
 		// If it doesn't work, it doesn't work: reusing the test result is more
 		// important than reprinting diagnostic information.

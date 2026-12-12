@@ -95,7 +95,7 @@ bin/go tool dist test -k
 python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py ./bin/go --samples 25
 ```
 
-Checked builds include the compiler and linker content identities in their cache keys. Reinstalling either tool on the same Go release invalidates the affected actions. A `-toolexec` wrapper must forward the version queries to the tool it will execute. The content identities are specific to the host tool binaries. [Build cache tests](cache_test.go)
+Checked builds include the compiler and linker content identities in their cache keys. Reinstalling either tool on the same Go release invalidates the affected actions. The driver reads the ownership mark in each checked compiler object before caching it and again when reusing its archive. A `-toolexec` wrapper must forward version queries and the compiler flags to the tool it will execute. The content identities are specific to the host tool binaries. [Build cache tests](cache_test.go)
 
 The tests execute native programs, inspect their ELF symbols, alternate ordinary and checked builds through the same cache, exercise cross-package mode mismatches and check rejection diagnostics. They cover ownership moves, aliases, zero-initialization, pool overflow, early returns and loop exits. A memory-limited subprocess allocates 128 MiB cumulatively in 8 KiB objects under a 32 MiB virtual address limit.
 

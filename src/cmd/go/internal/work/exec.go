@@ -370,7 +370,7 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 			base.Fatalf("go: %s: compiler flags would prevent -ownership from checking this package", p.ImportPath)
 		}
 		if cfg.BuildOwnership || checked {
-			fmt.Fprintf(h, "ownership compile %s\n", b.ownershipToolID("compile"))
+			fmt.Fprintf(h, "ownership verified archive %s\n", b.ownershipToolID("compile"))
 		}
 		if len(p.SFiles) > 0 {
 			fmt.Fprintf(h, "asm %q %q %q\n", b.toolID("asm"), forcedAsmflags, p.Internal.Asmflags)
@@ -554,6 +554,11 @@ func (b *Builder) checkCacheForBuild(a, buildAction *Action, covMetaFileName str
 			// Otherwise, we need to write files to a.Objdir (needVet, needCgoHdr).
 			// Remember that we might have them in cache
 			// and check again after we create a.Objdir.
+			if b.checkedPackage(p) {
+				if err := verifyOwnershipArchive(buildAction.built); err != nil {
+					return nil, fmt.Errorf("ownership: cached package %s: %w", p.ImportPath, err)
+				}
+			}
 			cachedBuild = true
 			buildAction.output = []byte{} // start saving output in case we miss any cache results
 			need &^= needBuild
@@ -1047,6 +1052,11 @@ func (b *Builder) build(ctx context.Context, a *Action) (err error) {
 		}
 	}
 
+	if !cfg.BuildN && b.checkedPackage(p) {
+		if err := verifyOwnershipArchive(objpkg); err != nil {
+			return fmt.Errorf("ownership: compiler output for %s: %w", p.ImportPath, err)
+		}
+	}
 	if err := b.updateBuildID(a, objpkg); err != nil {
 		return err
 	}
@@ -1547,46 +1557,6 @@ func copyToStdout(r io.Reader) error {
 		return fmt.Errorf("copying vet tool stdout: %w", err)
 	}
 	return nil
-}
-
-// Compiler flags may opt an individual package into ownership checking,
-// including when producing a library without the driver's -ownership flag.
-func (b *Builder) ownershipGCFlag(flags []string) bool {
-	if !slices.ContainsFunc(flags, func(arg string) bool {
-		key, _, _ := strings.Cut(arg, "=")
-		return key == "-ownership" || key == "--ownership"
-	}) {
-		return false
-	}
-	var checked bool
-	for i := 0; i < len(flags); i++ {
-		arg := flags[i]
-		if !strings.HasPrefix(arg, "-") || arg == "-" || arg == "--" {
-			break
-		}
-		key, value, set := strings.Cut(strings.TrimPrefix(arg, "-"), "=")
-		key = strings.TrimPrefix(key, "-")
-		if key == "ownership" {
-			checked = !set
-			if set {
-				checked, _ = strconv.ParseBool(value)
-			}
-		} else if !set && i+1 < len(flags) && b.compilerFlagTakesValue(key) {
-			i++
-		}
-	}
-	return checked
-}
-
-func (b *Builder) hashOwnershipLink(h io.Writer, a *Action) {
-	if cfg.BuildToolchainName != "gc" || !cfg.BuildOwnership && !load.BuildGcflags.Present() {
-		return
-	}
-	if cfg.BuildOwnership || slices.ContainsFunc(a.Deps, func(dep *Action) bool {
-		return dep.Package != nil && b.ownershipGCFlag(dep.Package.Internal.Gcflags)
-	}) {
-		fmt.Fprintf(h, "ownership link %s\n", b.ownershipToolID("link"))
-	}
 }
 
 // linkActionID computes the action ID for a link action.
