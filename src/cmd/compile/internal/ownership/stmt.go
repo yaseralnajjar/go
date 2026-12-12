@@ -176,6 +176,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				if _, slot, ok := c.move(n, p); !ok {
 					return n
 				} else if slot < 0 {
+					// Placement must have established the drop slot that the
+					// exchange transfers or restores on cancellation.
 					reject(n, "pointer send requires a heap owner")
 					return n
 				}
