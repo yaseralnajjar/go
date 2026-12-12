@@ -19,6 +19,10 @@ import (
 // descriptor has a stable address across both gogo transitions.
 var ownershipMainG g
 
+// Called from the large-stack entry on g0. The assembly frame owns the
+// mapping until checked main returns.
+func ownershipRunMain()
+
 const (
 	ownershipStackSize = abi.OwnershipMainStackSize
 	ownershipGuardSize = ownershipStackSize // cover the largest admitted frame
