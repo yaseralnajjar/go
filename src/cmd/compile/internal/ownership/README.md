@@ -324,7 +324,7 @@ GOMAXPROCS=1 taskset -c 2 bin/go test -run='^$' -bench='^BenchmarkOwnershipDispa
 
 Main can make a single shared channel and start a named worker with a statement such as `go leaf.Worker(c, next(&seed), next(&seed))`. The compiler evaluates both calls in the parent, stores their results in typed static fields and emits a direct call to publish the worker. A compiler-generated function passes the saved scalars and the shared channel to the original Go function on the worker’s stack. Either direction of channel narrowing is supported. The worker receives no references to parent storage. [Compiler lowering](handoff.go) · [Cross-package example](testdata/handoff/main.go)
 
-The scheduler allocates the worker stack when main first needs the worker to run. Each goroutine has a separate wait record holding a scalar. When a receiver is parked, a matching send writes to the receiver’s record. A second send can then park with its own word while the receiver still holds the first one. Same-direction waits or a wait with no remaining peer cause a deadlock diagnostic and exit status 2. When main returns with a suspended worker, the scheduler marks its exchange cancelled and resumes it once. The compiler-generated cancellation branch drops live owners in reverse declaration order before returning directly to the worker trampoline. The scheduler then releases both stacks. User defers run on normal worker return and are skipped on cancellation. A worker that finishes first releases its stack on return to the scheduler. [Runtime protocol](../../../../runtime/ownership_handoff_linux_amd64.go) · [Execution tests](handoff_test.go)
+The scheduler allocates the worker stack when main first needs the worker to run. Each goroutine has a separate wait record holding a scalar. When a receiver is parked, a matching send writes to the receiver’s record. A second send can then park with its own word while the receiver still holds the first one. Same-direction waits or a wait with no remaining peer cause a deadlock diagnostic and exit status 2. When main returns with a suspended worker, the scheduler marks its exchange cancelled and resumes it once. The compiler-generated cancellation branch drops live owners in the order used for lexical scope exit before returning directly to the worker trampoline. The scheduler then releases both stacks. User defers run on normal worker return and are skipped on cancellation. A worker that finishes first releases its stack on return to the scheduler. [Runtime protocol](../../../../runtime/ownership_handoff_linux_amd64.go) · [Execution tests](handoff_test.go)
 
 The linker checks the entire worker call graph, including separately compiled packages. The named worker can hold local borrows and heap owners across an exchange, including allocations returned by helpers in other packages. Only the named worker may call the worker exchange entry. Helpers must return before it can park. Each exchange therefore has access to all live worker bindings through the existing scope cleanup. The linker verifies the entry used at each call site and rejects an older worker that lacks this cancellation path. Worker slice growth and cross-goroutine pointer transfer remain unsupported. With a worker, both goroutines can use checked integer, array and slice range loops. The linker rejects general `for` loops anywhere in either call graph because a spinning goroutine could starve its runnable peer. A long finite computation can delay the peer until the next rendezvous. Recursive call chains exceed the static stack bound. The linker independently checks the stack bound for both trampolines and verifies the direct calls that publish and enter the worker. Rust records locals live at suspension and elaborates drops when a coroutine is destroyed. The checked Go worker already retains its stack at each exchange, so its cancellation branch can reuse the same conditional drops as a lexical scope exit. Native tests trace the order and addresses of mapped releases and inspect both allocator bitmaps at process exit. [Heap cleanup tests](worker_cleanup_linux_amd64_test.go) [Linker checks](../../../link/internal/ld/ownership.go) · [Rust coroutine layout](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/coroutine/layout.rs) · [Rust coroutine drop](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/coroutine/drop.rs)
 
@@ -345,6 +345,22 @@ Use a CPU available to the process for the affinity argument.
 ```sh
 GOMAXPROCS=1 GOAMD64=v1 taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py ./bin/go --samples 51 --workload handoff
 ```
+
+### Worker heap reclamation
+
+The worker-heap benchmark keeps two independently allocated 16 KiB arrays live during 200,000 scalar transfers and checks the result before main returns. On the same pinned CPU at `67319f19`, 51 alternating runs per mode yielded the following measurements. Use `--workload workerheap` with the command above to repeat them. [Workload](testdata/bench/workerheap/main.go) · [Measurement](testdata/bench/results/linux-amd64-67319f19-workerheap.json)
+
+| Metric | Ordinary Go | Ownership |
+| --- | ---: | ---: |
+| Median process time | 28.36 ms | 6.69 ms |
+| p95 process time | 29.15 ms | 6.85 ms |
+| Median transfers per second | 7.05 million | 29.90 million |
+| Median process CPU time | 26.32 ms | 5.81 ms |
+| Median sampled peak RSS | 1,676 KiB | 40 KiB |
+| Median package compilation | 9.39 ms | 9.33 ms |
+| Executable size | 1,897,098 bytes | 48,591 bytes |
+
+There is a cost to making worker cancellation observable at every exchange. On the scalar-only handoff workload, median checked process time increased from 5.09 ms to 6.71 ms across the two revisions. The ordinary median in the later run was 28.38 ms. Both measurements include startup. Native tests independently verify the release of both mappings and stacks and the occupancy of both allocator pools before and after shutdown. [Scalar measurement](testdata/bench/results/linux-amd64-67319f19-handoff.json) · [Lifetime tests](worker_cleanup_linux_amd64_test.go)
 
 ### Private buffered channels
 
