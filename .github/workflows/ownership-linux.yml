@@ -1,0 +1,41 @@
+name: Ownership on Linux
+
+on:
+  push:
+    branches: [dev/ownership]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ownership-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Bootstrap the branch toolchain
+        working-directory: src
+        run: GOROOT_BOOTSTRAP="$(go env GOROOT)" ./make.bash
+      - name: Test the runtime and toolchain
+        shell: bash
+        run: |
+          # The upstream secret test reads a core file in its own temporary
+          # directory. Hosted runners may normally send cores to a crash handler.
+          original_pattern=$(sysctl -n kernel.core_pattern)
+          trap 'sudo sysctl -q -w "kernel.core_pattern=$original_pattern"' EXIT
+          sudo sysctl -q -w kernel.core_pattern=core
+          GOEXPERIMENT=runtimesecret bin/go test -v -count=1 -run '^TestCore$' runtime/secret | tee "$RUNNER_TEMP/ownership-core.log"
+          grep -q '^--- PASS: TestCore ' "$RUNNER_TEMP/ownership-core.log"
+          bin/go test -tags=goownership -count=1 -run '^TestOwnershipMap|^FuzzOwnershipMap$' runtime
+          bin/go tool dist test -k
