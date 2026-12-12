@@ -370,6 +370,21 @@ These timings include process startup. The ordinary binary uses the standard run
 
 For this pointer workload, ordinary builds using `-trimpath -buildvcs=false` produced byte-identical ELF text sections with this fork and the official Go 1.27.5 toolchain on linux/amd64, linux/386 and linux/arm64. The 386 and arm64 results were cross-compilation checks. In 31 alternating single-CPU compilations of a separate 512-function ordinary package on linux/amd64, median compiler wall time was 173.85 ms upstream and 172.77 ms on the fork. These comparisons cover ordinary code generation and compilation of the measured inputs.
 
+### Growing a slice in a worker
+
+A worker can grow a local slice of integers or booleans and retain it across channel operations. When main exits, the worker releases the current backing allocation before its stack is unmapped. The native tests inspect actual pool occupancy and mapping lifetimes for a worker suspended during either a send or a receive. They also force mapping relocation to fail and verify the allocate-copy-release path. [Tests](worker_slice_linux_amd64_test.go)
+
+The worker-append workload collects 100,000 integers, reports the growing length after each append, then sends a checksum. On one pinned CPU at `7ed5b14c`, 51 alternating runs per mode gave the following results. Process times include startup and 200,001 channel transfers. Reproduce the comparison with `--workload workerappend`. [Source](testdata/bench/workerappend/main.go) · [Measurements](testdata/bench/results/linux-amd64-7ed5b14c-workerappend.json)
+
+| Metric | Ordinary Go | Ownership |
+| --- | ---: | ---: |
+| Median process time | 32.48 ms | 7.49 ms |
+| p95 process time | 46.86 ms | 10.70 ms |
+| Median transfers per second | 6.16 million | 26.70 million |
+| Median process CPU time | 29.63 ms | 6.41 ms |
+| Median sampled peak RSS | 5,904 KiB | 804 KiB |
+| Median package compiler time | 12.80 ms | 11.05 ms |
+
 ### Worker heap reclamation
 
 The worker-heap benchmark keeps two independently allocated 16 KiB arrays live during 200,000 scalar transfers and checks the result before main returns. On the same pinned CPU at `67319f19`, 51 alternating runs per mode yielded the following measurements. Use `--workload workerheap` with the command above to repeat them. [Workload](testdata/bench/workerheap/main.go) · [Measurement](testdata/bench/results/linux-amd64-67319f19-workerheap.json)
