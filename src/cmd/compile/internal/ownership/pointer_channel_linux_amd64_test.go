@@ -95,6 +95,8 @@ func TestPointerChannelRejections(t *testing.T) {
 		{"new retained view", "q:=<-c;_=q[0]", "p:=new(batch.Batch);s:=p[:];c<-p;_=s[0]", "local slice requires a fresh constant-size make or nil declaration"},
 		{"new moved twice", "q:=<-c;_=q[0]", "p:=new(batch.Batch);c<-p;c<-p", "cannot move a borrow or a moved owner"},
 		{"new retained by defer", "q:=<-c;_=q[0]", "p:=new(batch.Batch);defer note(p);c<-p", "cannot move an owner borrowed by defer"},
+		{"deferred read after send", "q:=<-c;_=q[0]", "p:=new(batch.Batch);defer func(){_=p[0]}();c<-p", "defer requires a named function"},
+		{"deferred write after move and send", "q:=<-c;_=q[0]", "p:=new(batch.Batch);defer func(){p[0]=1}();q:=p;c<-q", "defer requires a named function"},
 		{"new with initializer", "q:=<-c;_=q[0]", "var v batch.Batch;p:=new(v);c<-p", "pointer binding requires a fresh owner"},
 		{"factory", "q:=<-c;_=q[0]", "c<-batch.New(1)", "pointer send requires a named heap owner"},
 		{"nil", "q:=<-c;_=q[0]", "c<-nil", "pointer send requires a named heap owner"},
