@@ -27,9 +27,10 @@ import (
 func TestBootstrapThread(t *testing.T) {
 	t.Run("process_stack", func(t *testing.T) { checkBootstrapThread(t, false) })
 	t.Run("owned_stack", func(t *testing.T) { checkBootstrapThread(t, true) })
+	t.Run("unoptimized_owned_stack", func(t *testing.T) { checkBootstrapThread(t, true, "-gcflags=all=-N -l") })
 }
 
-func checkBootstrapThread(t *testing.T, owned bool) {
+func checkBootstrapThread(t *testing.T, owned bool, flags ...string) {
 	dir := setup(t)
 	src := "package main\nfunc main() {}\n"
 	entry := "_rt0_amd64_linux_ownership"
@@ -38,7 +39,7 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 		entry += "_stack"
 	}
 	write(t, dir, "main.go", src)
-	if out, err := build(t, dir, "-ownership"); err != nil {
+	if out, err := build(t, dir, append([]string{"-ownership"}, flags...)...); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	path := filepath.Join(dir, "app")
@@ -106,8 +107,8 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 	stepTo := func(pc uint64, name string) {
 		t.Helper()
 		for steps := 0; regs.Rip != pc; steps++ {
-			if pc == 0 || steps == 256 {
-				t.Fatalf("did not reach %s", name)
+			if pc == 0 || steps == 1024 {
+				t.Fatalf("did not reach %s (current PC %#x)", name, regs.Rip)
 			}
 			if err := syscall.PtraceSingleStep(pid); err != nil {
 				t.Fatal(err)
@@ -146,7 +147,12 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 	if hi != initialSP || hi-lo != 64<<10 {
 		t.Fatalf("g0 stack [%#x,%#x), initial SP %#x", lo, hi, initialSP)
 	}
+	var launcherBP uint64
 	if owned {
+		launcherBP = word(g0 + offset("runtime.g", "sched") + offset("runtime.gobuf", "bp"))
+		if launcherBP < initialSP-1024 || launcherBP >= initialSP || word(launcherBP) != 0 {
+			t.Fatalf("g0 launcher's saved frame pointer overwritten during allocation (frame at %#x)", launcherBP)
+		}
 		lo, hi = bounds(g)
 		if hi-lo != abi.OwnershipMainStackSize || regs.Rsp != hi-16 || word(hi-8) != 0 {
 			t.Fatalf("main stack [%#x,%#x), SP %#x", lo, hi, regs.Rsp)
@@ -179,6 +185,9 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 	}
 	if owned {
 		stepTo(addr["runtime.ownershipUnmap"], "runtime.ownershipUnmap")
+		if word(launcherBP) != 0 {
+			t.Fatal("g0 launcher's saved frame pointer overwritten during release")
+		}
 		if regs.R14 != g0 || word(regs.Fs_base-8) != g0 || regs.Rsp < initialSP-1024 || regs.Rsp >= initialSP ||
 			regs.Rax != lo-abi.OwnershipMainStackSize || regs.Rbx != 2*(hi-lo) || word(m+offset("runtime.m", "curg")) != 0 {
 			t.Fatalf("unexpected thread or mapping at release: R14 %#x, SP %#x, base %#x, size %d", regs.R14, regs.Rsp, regs.Rax, regs.Rbx)

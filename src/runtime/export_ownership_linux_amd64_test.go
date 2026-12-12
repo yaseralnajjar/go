@@ -47,18 +47,46 @@ func (s *OwnershipTestStack) SaveContext() {
 	gp.sched = gobuf{sp: gp.stktopsp, bp: gp.stktopsp, pc: 1, lr: 1, g: gp.guintptr()}
 }
 
-func (s *OwnershipTestStack) FreeWithContext() {
-	s.gp.sched.ctxt = unsafe.Pointer(s)
+// Exercise invalid transitions in a subprocess. The descriptor stays
+// private to the test and never becomes runnable.
+func (s *OwnershipTestStack) InvalidLifetime(kind string) {
+	gp := &s.gp
+	switch kind {
+	case "allocate twice":
+		s.Alloc()
+		return
+	case "release twice":
+		s.Free()
+	case "saved launch context":
+		s.Free()
+		gp.sched.pc = 1
+		s.Alloc()
+		return
+	case "live context":
+		gp.sched.ctxt = unsafe.Pointer(s)
+	case "attached":
+		systemstack(func() {
+			gp.m = getg().m
+			ownershipStackFree(gp)
+		})
+		return
+	case "user stack":
+		ownershipStackFree(gp)
+		return
+	case "waiting":
+		gp.waiting = new(sudog)
+	case "linked":
+		gp.schedlink = gp.guintptr()
+	case "deferred call":
+		gp._defer = new(_defer)
+	case "pending value":
+		gp.param = unsafe.Pointer(s)
+	case "syscall stack":
+		gp.syscallsp = gp.stack.lo
+	case "wrong extent":
+		gp.stack.hi--
+	default:
+		panic("unknown ownership stack test")
+	}
 	s.Free()
-}
-
-func (s *OwnershipTestStack) FreeWhileAttached() {
-	systemstack(func() {
-		s.gp.m = getg().m
-		ownershipStackFree(&s.gp)
-	})
-}
-
-func (s *OwnershipTestStack) FreeOnUserStack() {
-	ownershipStackFree(&s.gp)
 }

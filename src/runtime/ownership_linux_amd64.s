@@ -113,7 +113,8 @@ TEXT runtime·ownershipProtectStack<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	SETEQ AL
 	RET
 
-TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$0-0
+// The Go callees may spill their register argument to the caller's frame.
+TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$8-0
 	LEAQ runtime·ownershipMainG(SB), AX
 	CALL runtime·ownershipStackAlloc<ABIInternal>(SB)
 	LEAQ runtime·ownershipMainG(SB), DI

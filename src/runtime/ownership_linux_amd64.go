@@ -22,6 +22,10 @@ var ownershipMainG g
 // Called from the large-stack entry on g0.
 func ownershipRunMain()
 
+// Retirement clears the scalar register words individually because ctxt
+// must already have been dropped by the caller. Revisit this on ABI changes.
+var _ [6 * goarch.PtrSize]byte = [unsafe.Sizeof(gobuf{})]byte{}
+
 const (
 	ownershipStackSize        = abi.OwnershipMainStackSize
 	ownershipGuardSize        = ownershipStackSize // cover the largest admitted frame
@@ -65,6 +69,7 @@ func ownershipStackFree(gp *g) {
 	stk := gp.stack
 	if getg() != getg().m.g0 || gp.m != nil || getg().m.curg == gp ||
 		gp.waiting != nil || gp.schedlink != 0 || gp.sched.ctxt != nil ||
+		gp._defer != nil || gp._panic != nil || gp.param != nil || gp.syscallsp != 0 || gp.syscallbp != 0 ||
 		stk.lo < ownershipGuardSize || stk.hi-stk.lo != ownershipStackSize {
 		ownershipFatal()
 	}

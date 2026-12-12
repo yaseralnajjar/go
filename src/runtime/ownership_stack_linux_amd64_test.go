@@ -124,22 +124,14 @@ func TestOwnershipStackInvalidLifetime(t *testing.T) {
 		var s runtime.OwnershipTestStack
 		s.Alloc()
 		fmt.Fprintln(os.Stderr, "armed")
-		switch kind {
-		case "allocate twice":
-			s.Alloc()
-		case "release twice":
-			s.Free()
-			s.Free()
-		case "live context":
-			s.FreeWithContext()
-		case "attached":
-			s.FreeWhileAttached()
-		case "user stack":
-			s.FreeOnUserStack()
-		}
+		s.InvalidLifetime(kind)
 		return
 	}
-	for _, kind := range []string{"allocate twice", "release twice", "live context", "attached", "user stack"} {
+	for _, kind := range []string{
+		"allocate twice", "release twice", "saved launch context", "live context",
+		"attached", "user stack", "waiting", "linked", "deferred call",
+		"pending value", "syscall stack", "wrong extent",
+	} {
 		t.Run(kind, func(t *testing.T) {
 			cmd := testenv.Command(t, os.Args[0], "-test.run=^TestOwnershipStackInvalidLifetime$")
 			cmd.Env = append(os.Environ(), key+"="+kind)
