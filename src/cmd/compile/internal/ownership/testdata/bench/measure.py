@@ -48,6 +48,8 @@ def main():
                         ("newhandoff", 100_000), ("interface", 1_000_000), ("closure", 1_000_000)]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("go", type=lambda x: Path(x).resolve())
+    parser.add_argument("--baseline-ownership-go", type=lambda x: Path(x).resolve(),
+                        help="compare against -ownership using a second Go toolchain")
     parser.add_argument("--samples", type=int, default=15)
     parser.add_argument("--workload", choices=[name for name, _ in workloads])
     parser.add_argument("--map-keys", type=int, choices=(1, 8, 9, 16, 32, 128, 256, 1024, 2048, 4096, 8192),
@@ -58,7 +60,13 @@ def main():
     if args.samples < 2:
         parser.error("--samples must be at least 2")
 
-    compiler = subprocess.check_output([args.go, "env", "GOTOOLDIR"], text=True).strip()
+    baseline = args.baseline_ownership_go
+    modes = {"baseline_ownership": (baseline, ["-ownership"])} if baseline else {"ordinary": (args.go, [])}
+    modes["ownership"] = (args.go, ["-ownership"])
+    tools = {}
+    for mode, (go, flags) in modes.items():
+        compiler = Path(subprocess.check_output([go, "env", "GOTOOLDIR"], text=True).strip()) / "compile"
+        tools[mode] = (go, compiler, flags)
     report = {
         "toolchain": subprocess.check_output([args.go, "version"], text=True).strip(),
         "host": platform.platform(),
@@ -66,12 +74,14 @@ def main():
         "environment": {k: os.environ.get(k) for k in
                         ("GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOAMD64", "GOFLAGS")},
     }
+    if baseline:
+        report["baseline_toolchain"] = subprocess.check_output([baseline, "version"], text=True).strip()
     for name, count in workloads:
         if args.workload and args.workload != name:
             continue
         source = Path(__file__).parent / name / "main.go"
         if args.map_keys is None:
-            report[name] = measure(args.go, compiler, source.resolve(), args.samples, count)
+            report[name] = measure(tools, source.resolve(), args.samples, count)
             continue
         with tempfile.TemporaryDirectory() as tmp:
             generated = Path(tmp) / "main.go"
@@ -82,27 +92,26 @@ def main():
             report["map_keys"] = args.map_keys
             updates = math.ceil(131072 / args.map_keys) * args.map_keys
             report["updates"] = updates
-            report[name] = measure(args.go, compiler, generated, args.samples, updates + 2 * args.map_keys)
+            report[name] = measure(tools, generated, args.samples, updates + 2 * args.map_keys)
     print(json.dumps(report, indent=2))
 
 
-def measure(go, compiler, source, samples, count):
+def measure(tools, source, samples, count):
     report = {}
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         runs = {}
         compiles = {}
-        for mode in ["ordinary", "ownership"]:
-            flags = ["-ownership"] if mode == "ownership" else []
+        for mode, (go, compiler, flags) in tools.items():
             app = directory / mode
             subprocess.run([go, "build", *flags, "-o", app, source], check=True)
             if subprocess.check_output([app], stderr=subprocess.STDOUT) != b"ok\n":
                 raise RuntimeError(f"{mode} produced an incorrect sum")
-            compiles[mode] = [Path(compiler) / "compile", "-complete", "-p", "main",
+            compiles[mode] = [compiler, "-complete", "-p", "main",
                               *flags, "-o", directory / f"{mode}.o", source]
             runs[mode] = []
         for i in range(samples):
-            order = ["ordinary", "ownership"]
+            order = list(tools)
             if i % 2:
                 order.reverse()
             for mode in order:

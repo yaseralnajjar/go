@@ -8,8 +8,11 @@ import (
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"internal/testenv"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -92,5 +95,55 @@ func main(){
 	}
 	if out, err := build(t, dir, "-ownership", "-gcflags=runtime=-l"); err == nil || !strings.Contains(out, "requires optimized runtime code") {
 		t.Fatalf("explicit runtime flags: %v %s", err, out)
+	}
+}
+
+func TestNativeHandoffQueueFailures(t *testing.T) {
+	const handoff = "ownership_handoff_linux_amd64.go"
+	const start = "ownershipStartWorker()\n\t\t\townershipPublish(&ownershipWorkerG)"
+	const put = "runqputbatch(&ownershipP, &q)"
+	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
+	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
+		{"unpublished worker", handoff, start, "ownershipStartWorker()", "", "fatal error: all goroutines are asleep - deadlock!\n"},
+		{"full ring", handoff, put, "ownershipP.runqtail = ownershipP.runqhead + uint32(len(ownershipP.runq))\n" + put, "", ""},
+		{"changed leaf", "proc.go", get, get + "\n\tif pp == nil { return nil, false }", "unverified native run queue entry runtime.runqget", ""},
+		{"slow path", handoff, put, "runqput(&ownershipP, gp, false)\n" + put, "unsupported function runtime.runqput", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func worker(c chan int){c<-47}
+func main(){c:=make(chan int);go worker(c);v:=<-c;if v==47{println("pass")}}
+`)
+			original := filepath.Join(testenv.GOROOT(t), "src", "runtime", tc.file)
+			source, err := os.ReadFile(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(string(source), tc.old) != 1 {
+				t.Fatalf("cannot identify %q", tc.old)
+			}
+			write(t, dir, "replacement.txt", strings.Replace(string(source), tc.old, tc.replacement, 1))
+			overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(dir, "replacement.txt")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, dir, "overlay.json", string(overlay))
+			out, err := build(t, dir, "-ownership", "-overlay="+filepath.Join(dir, "overlay.json"))
+			if tc.diagnostic != "" {
+				if err == nil || !strings.Contains(out, tc.diagnostic) {
+					t.Fatalf("link: %v %s", err, out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("build: %v %s", err, out)
+			}
+			trace, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 2 || string(trace) != tc.output {
+				t.Fatalf("run: %v %q", err, trace)
+			}
+		})
 	}
 }
