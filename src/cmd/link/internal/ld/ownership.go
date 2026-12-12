@@ -195,16 +195,17 @@ func (ctxt *Link) checkOwnershipText() {
 		if spawnCalls != 1 || adapterCalls != 1 || workerCalls != 1 {
 			Exitf("ownership: requires one live spawn and one direct worker target")
 		}
-		ctxt.checkOwnershipWorker(adapter)
+		ctxt.checkOwnershipGoroutine(adapter, "worker")
+		ctxt.checkOwnershipGoroutine(main, "main")
 	}
 }
 
-// A suspended worker may be discarded when main returns. Every
-// reachable checked frame must therefore have bounded execution between
-// rendezvous and be free of heap payloads that would require unwinding.
+// Each G must return or reach a rendezvous in finite time so that it
+// cannot starve a runnable peer. A suspended worker can also be
+// discarded when main returns: its frames must require no heap drops.
 // The checker rejects package variables and unsafe imports. The only
 // mutable capture record contains scalar fields and has pinned callers.
-func (ctxt *Link) checkOwnershipWorker(root loader.Sym) {
+func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 	ldr := ctxt.loader
 	seen := map[loader.Sym]bool{root: true}
 	todo := []loader.Sym{root}
@@ -213,7 +214,7 @@ func (ctxt *Link) checkOwnershipWorker(root loader.Sym) {
 		todo = todo[:len(todo)-1]
 		info := ldr.FuncInfo(fn)
 		if !info.Valid() || info.FuncFlag()&abi.FuncFlagOwnershipUnbounded != 0 {
-			Exitf("ownership: worker reaches potentially unbounded function %s", ldr.SymName(fn))
+			Exitf("ownership: %s reaches potentially unbounded function %s", role, ldr.SymName(fn))
 		}
 		rs := ldr.Relocs(fn)
 		for i := 0; i < rs.Count(); i++ {
@@ -228,7 +229,7 @@ func (ctxt *Link) checkOwnershipWorker(root loader.Sym) {
 				continue
 			}
 			name := ldr.SymName(target)
-			if name != "runtime.ownershipExchange" && name != "runtime.ownershipSharedChan" && !ownershipWorkerLeaf(name) {
+			if role == "worker" && name != "runtime.ownershipExchange" && name != "runtime.ownershipSharedChan" && !ownershipWorkerLeaf(name) {
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
 			}
 		}
