@@ -290,3 +290,42 @@ func TestOwnershipMapRefill(t *testing.T) {
 		t.Fatal("incorrect inverse key permutation")
 	}
 }
+
+// Alternate deletions, insertions and updates without clearing the table.
+// Half the keys share a prefix, so the same history exercises both a long
+// collision tree and reuse of slots across different directory buckets.
+func TestOwnershipMapResidentChurn(t *testing.T) {
+	var m runtime.OwnershipTestIntMap
+	defer runtime.OwnershipIntMapClear(&m)
+	ref := make(map[uint64]uint64)
+	key := func(i uint64) uint64 {
+		if i%2 == 0 {
+			return ownershipOriginalKey(i)
+		}
+		return ownershipOriginalKey(i<<48 | i)
+	}
+	for i := range uint64(4096) {
+		k := key(i)
+		ref[k] = i
+		runtime.OwnershipIntMapStore(&m, k, i)
+	}
+	rng := rand.New(rand.NewPCG(37, 11))
+	for step := range 1 << 16 {
+		k := key(rng.Uint64N(8192))
+		if rng.Uint32N(2) == 0 {
+			delete(ref, k)
+			runtime.OwnershipIntMapDelete(&m, k)
+		} else {
+			v := rng.Uint64()
+			ref[k] = v
+			runtime.OwnershipIntMapStore(&m, k, v)
+		}
+		got, ok := runtime.OwnershipIntMapLoad(&m, k)
+		if want, found := ref[k]; got != want || ok != found {
+			t.Fatalf("step %d: lookup %#x = %#x, %v; want %#x, %v", step, k, got, ok, want, found)
+		}
+		if (step+1)%1024 == 0 {
+			checkOwnershipMap(t, &m, ref)
+		}
+	}
+}
