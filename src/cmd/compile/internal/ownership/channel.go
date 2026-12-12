@@ -103,6 +103,32 @@ func (c *checker) closeLocal(n *ir.UnaryExpr, direct bool) ir.Node {
 	return ir.InitExpr(ir.TakeInit(n), typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil)))
 }
 
+// compoundReceive uses the same receive and cancellation edge as t = <-ch.
+// A named integer has no address computation to evaluate before the receive.
+// Shared workers receive only scalar arguments or a unique heap owner through
+// their channel, so they cannot modify the local destination while it waits.
+func (c *checker) compoundReceive(n *ir.AssignOpStmt, recv *ir.UnaryExpr, direct bool) ir.Node {
+	x, ok := n.X.(*ir.Name)
+	if !ok || x.Curfn != c.fn || (x.Class != ir.PAUTO && x.Class != ir.PPARAM && x.Class != ir.PPARAMOUT) ||
+		!x.Type().IsInteger() || !types.Identical(x.Type(), recv.Type()) {
+		reject(n, "compound receive requires a named local integer of the channel element type")
+		return n
+	}
+	switch n.AsOp {
+	case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
+	default:
+		reject(n, "unsupported compound receive operator; receive into a local first")
+		return n
+	}
+	c.write(x)
+	value := typecheck.TempAt(recv.Pos(), c.fn, recv.Type())
+	as := typecheck.Stmt(ir.NewAssignStmt(recv.Pos(), value, recv))
+	body := ir.TakeInit(n)
+	body = append(body, c.receiveLocal(as, recv, ir.Nodes{value}, direct))
+	n.Y = value
+	return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(body, n)))
+}
+
 func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
 	if c.shared != nil && recv.X == c.shared {
 		return c.receiveShared(n, recv, dst, direct)

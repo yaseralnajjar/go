@@ -49,6 +49,8 @@ func testWorkerHeapCleanup(t *testing.T, trace bool) {
 		{"receiver", pinned + "c<-a[2047]+b[2047];<-c", "x:=<-c;if x==41{println(\"pass\")}", "pass\n", 2, 2},
 		{"matched sender", pinned + "c<-a[2047];c<-b[2047];println(\"late\")", "x:=<-c;y:=<-c;if x+y==41{println(\"pass\")}", "pass\n", 2, 2},
 		{"matched receiver", pinned + "c<-a[2047]+b[2047];<-c;println(\"late\")", "x:=<-c;c<-1;if x==41{println(\"pass\")}", "pass\n", 2, 2},
+		{"compound receive", pinned + "x:=a[2047]+b[2047];c<-x;x*=<-c;if x==0{println(\"late\")}", "<-c;println(\"pass\")", "pass\n", 2, 2},
+		{"matched compound receive", pinned + "x:=a[2047]+b[2047];c<-x;x*=<-c;if x==0{println(\"late\")}", "<-c;c<-0;println(\"pass\")", "pass\n", 2, 2},
 		{"normal", pinned + "c<-a[2047]+b[2047]", "x:=<-c;if x==41{println(\"pass\")}", "deferred\npass\n", 2, 0},
 		{"move", acquire + "if flag {q:=a;c<-q[2047]+b[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 2},
 		{"unmoved", acquire + "if !flag {q:=a;c<-q[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 2},

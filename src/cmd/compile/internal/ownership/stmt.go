@@ -259,6 +259,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			reject(n, "unsupported statement "+n.Op().String())
 		}
 	case *ir.AssignOpStmt:
+		if recv, ok := n.Y.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV {
+			return c.compoundReceive(n, recv, allowOwner)
+		}
 		if !arithmetic(n.AsOp) {
 			reject(n, "unsupported assignment operator")
 		}
