@@ -49,7 +49,7 @@ func (s *OwnershipTestStack) SaveContext() {
 
 // Exercise invalid transitions in a subprocess. The descriptor stays
 // private to the test and never becomes runnable.
-func (s *OwnershipTestStack) InvalidLifetime(kind string) {
+func (s *OwnershipTestStack) InvalidLifetime(kind string, data []byte) {
 	gp := &s.gp
 	switch kind {
 	case "allocate twice":
@@ -57,10 +57,34 @@ func (s *OwnershipTestStack) InvalidLifetime(kind string) {
 		return
 	case "release twice":
 		s.Free()
-	case "saved launch context":
+	case "stale sp", "stale pc", "stale g", "stale ctxt", "stale lr", "stale bp":
 		s.Free()
-		gp.sched.pc = 1
+		switch kind {
+		case "stale sp":
+			gp.sched.sp = 1
+		case "stale pc":
+			gp.sched.pc = 1
+		case "stale g":
+			gp.sched.g = gp.guintptr()
+		case "stale ctxt":
+			gp.sched.ctxt = unsafe.Pointer(s)
+		case "stale lr":
+			gp.sched.lr = 1
+		case "stale bp":
+			gp.sched.bp = 1
+		}
 		s.Alloc()
+		return
+	case "allocate on user stack":
+		s.Free()
+		ownershipStackAlloc(gp)
+		return
+	case "allocate attached":
+		s.Free()
+		systemstack(func() {
+			gp.m = getg().m
+			ownershipStackAlloc(gp)
+		})
 		return
 	case "live context":
 		gp.sched.ctxt = unsafe.Pointer(s)
@@ -79,10 +103,15 @@ func (s *OwnershipTestStack) InvalidLifetime(kind string) {
 		gp.schedlink = gp.guintptr()
 	case "deferred call":
 		gp._defer = new(_defer)
+	case "panic frame":
+		// Panic records live on the goroutine's own stack.
+		gp._panic = (*_panic)(unsafe.Pointer(unsafe.SliceData(data)))
 	case "pending value":
 		gp.param = unsafe.Pointer(s)
 	case "syscall stack":
 		gp.syscallsp = gp.stack.lo
+	case "syscall frame":
+		gp.syscallbp = gp.stack.lo
 	case "wrong extent":
 		gp.stack.hi--
 	default:

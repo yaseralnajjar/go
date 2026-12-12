@@ -234,19 +234,19 @@ func TestOwnershipStackHelperEdges(t *testing.T) {
 	if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
 		t.Fatalf("unoptimized main: %v %q", err, out)
 	}
-	original := filepath.Join(testenv.GOROOT(t), "src", "runtime", "ownership_linux_amd64.s")
-	data, err := os.ReadFile(original)
-	if err != nil {
-		t.Fatal(err)
-	}
-	check := func(t *testing.T, call, extra, caller, target string) {
+	check := func(t *testing.T, file, call, extra, caller, target string) {
 		t.Helper()
+		original := filepath.Join(testenv.GOROOT(t), "src", "runtime", file)
+		data, err := os.ReadFile(original)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if strings.Count(string(data), call) != 1 {
 			t.Fatalf("cannot locate %q", call)
 		}
 		overlayDir := t.TempDir()
-		write(t, overlayDir, "runtime.s", strings.Replace(string(data), call, call+"\n\t"+extra, 1))
-		overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(overlayDir, "runtime.s")}})
+		write(t, overlayDir, file, strings.Replace(string(data), call, call+"\n\t"+extra, 1))
+		overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(overlayDir, file)}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -258,11 +258,14 @@ func TestOwnershipStackHelperEdges(t *testing.T) {
 	}
 	for _, helper := range []string{"ownershipStackAlloc", "ownershipStackFree", "ownershipProtectStack"} {
 		t.Run(helper, func(t *testing.T) {
-			check(t, "CALL runtime·ownershipRunMain<ABIInternal>(SB)", "CALL runtime·"+helper+"<ABIInternal>(SB)", "_rt0_amd64_linux_ownership_stack", helper)
+			check(t, "ownership_linux_amd64.s", "CALL runtime·ownershipRunMain<ABIInternal>(SB)", "CALL runtime·"+helper+"<ABIInternal>(SB)", "_rt0_amd64_linux_ownership_stack", helper)
 		})
 	}
 	t.Run("helper address", func(t *testing.T) {
-		check(t, "CALL runtime·ownershipStackAlloc<ABIInternal>(SB)", "LEAQ runtime·ownershipStackFree<ABIInternal>(SB), AX", "runtime.ownershipRunMain", "ownershipStackFree")
+		check(t, "ownership_linux_amd64.s", "CALL runtime·ownershipStackAlloc<ABIInternal>(SB)", "LEAQ runtime·ownershipStackFree<ABIInternal>(SB), AX", "runtime.ownershipRunMain", "ownershipStackFree")
+	})
+	t.Run("Go caller", func(t *testing.T) {
+		check(t, "ownership_linux_amd64.go", "func ownershipStackFree(gp *g) {", "ownershipStackAlloc(gp)", "runtime.ownershipStackFree", "ownershipStackAlloc")
 	})
 }
 
