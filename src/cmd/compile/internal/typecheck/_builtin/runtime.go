@@ -318,6 +318,8 @@ func ownershipSharedChan() unsafe.Pointer
 func ownershipSpawn()
 func ownershipExchange(c unsafe.Pointer, value uint64, sending bool) uint64
 func ownershipWorkerExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)
+func ownershipExchangePointer(channel unsafe.Pointer, value *any, sending bool) *any
+func ownershipWorkerExchangePointer(channel unsafe.Pointer, value *any, sending bool) (*any, bool)
 
 // used by testing.B.Loop
 func KeepAlive(interface{})

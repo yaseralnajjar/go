@@ -28,7 +28,7 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	if c.spawnSite != nil && c.depth == 1 && direct && c.shared == nil && named && made &&
 		p.Defn == n && p.Class == ir.PAUTO && !p.Addrtaken() && !p.IsClosureVar() &&
 		mk.Op() == ir.OMAKECHAN && bound(mk.Len, 0) == 0 && len(mk.Init()) == 0 &&
-		(mk.Len == nil || len(mk.Len.Init()) == 0) && scalar(p.Type().Elem()) {
+		(mk.Len == nil || len(mk.Len.Init()) == 0) && handoffElement(p.Type().Elem()) {
 		c.shared = p
 		n.Y = sharedChan(n.Pos(), p.Type())
 		c.sharedMake = n
@@ -105,7 +105,7 @@ func (c *checker) closeLocal(n *ir.UnaryExpr, direct bool) ir.Node {
 
 func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
 	if c.shared != nil && recv.X == c.shared {
-		return c.receiveShared(n, recv, dst)
+		return c.receiveShared(n, recv, dst, direct)
 	}
 	ch := c.localChannelOp(recv, recv.X, direct)
 	if ch == nil {

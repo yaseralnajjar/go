@@ -378,7 +378,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 			}
 		})
 	}
-	for _, typ := range []string{"float64", "complex128", "string", "*int"} {
+	for _, typ := range []string{"float64", "complex128", "string", "**int"} {
 		t.Run(typ, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", fmt.Sprintf("package main\nfunc w(c chan %s){<-c}\nfunc main(){c:=make(chan %s);go w(c)}", typ, typ))

@@ -212,7 +212,7 @@ func main(){
 		if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
 			t.Fatalf("run %v: %v %q", flags, err, out)
 		}
-		checkWorkerPools(t, app)
+		checkWorkerPools(t, app, 2, 2)
 		t.Run("overflow mappings", func(t *testing.T) {
 			testenv.MustHaveExecPath(t, "strace")
 			trace := filepath.Join(dir, "overflow.trace")
@@ -225,7 +225,7 @@ func main(){
 	}
 }
 
-func checkWorkerPools(t *testing.T, path string) {
+func checkWorkerPools(t *testing.T, path string, cells, pages int) {
 	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
@@ -259,11 +259,17 @@ func checkWorkerPools(t *testing.T, path string) {
 	if _, err = syscall.Wait4(pid, &status, 0, nil); err != nil || !status.Stopped() {
 		t.Fatalf("exec stop: %v %v", status, err)
 	}
-	checkPools := func(want int) {
+	checkPools := func(cells, pages int) {
 		t.Helper()
 		pools := 0
 		for _, sym := range syms {
-			if sym.Name != "runtime.ownershipUsed" && sym.Name != "runtime.ownershipPagesUsed" {
+			var want int
+			switch sym.Name {
+			case "runtime.ownershipUsed":
+				want = cells
+			case "runtime.ownershipPagesUsed":
+				want = pages
+			default:
 				continue
 			}
 			if sym.Value%8 != 0 {
@@ -301,14 +307,14 @@ func checkWorkerPools(t *testing.T, path string) {
 			break
 		}
 	}
-	checkPools(2)
+	checkPools(cells, pages)
 	if err = syscall.PtraceCont(pid, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = syscall.Wait4(pid, &status, 0, nil); err != nil || status.TrapCause() != syscall.PTRACE_EVENT_EXIT {
 		t.Fatalf("exit stop: %v %v", status, err)
 	}
-	checkPools(0)
+	checkPools(0, 0)
 	if err = syscall.PtraceCont(pid, 0); err != nil {
 		t.Fatal(err)
 	}

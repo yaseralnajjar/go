@@ -4,7 +4,7 @@
 
 // Package ownership checks a closed subset of typed Go IR.
 // Every pointer is either the unique owner of an object or a
-// borrow held for one direct call. Channel handoffs copy scalar values.
+// borrow held for one direct call. A shared channel can transfer a unique heap owner.
 package ownership
 
 import (
@@ -216,22 +216,11 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		return n
 	}
 	if prev, ok := source.(*ir.Name); ok {
-		if c.pinned[prev] {
-			reject(n, "cannot move an owner borrowed by defer")
+		depth, i, ok := c.move(n, prev)
+		if !ok {
 			return n
 		}
-		depth := c.live[prev]
-		if depth <= 0 {
-			reject(n, "cannot move a borrow or a moved owner")
-			return n
-		}
-		if len(c.loops) != 0 && depth <= c.loops[len(c.loops)-1].depth {
-			reject(n, "cannot move an enclosing owner across a loop backedge")
-			return n
-		}
-		delete(c.live, prev)
 		c.declare(p)
-		i := slices.Index(c.heap, prev)
 		if i < 0 {
 			return n // stack storage needs no cleanup
 		}
@@ -242,10 +231,7 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		// The outer cleanup is still needed on paths that bypass this move.
 		// Its pointer doubles as the drop flag. The new owner is released
 		// at the end of the inner scope unless it too is moved or returned.
-		if c.guarded == nil {
-			c.guarded = make(map[*ir.Name]bool)
-		}
-		c.guarded[prev] = true
+		c.guardDrop(prev)
 		c.heap = append(c.heap, p)
 		clear := ir.NewAssignStmt(n.Pos(), prev, ir.NewNilExpr(n.Pos(), prev.Type()))
 		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), ir.Nodes{n, clear}))
@@ -262,6 +248,33 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	}
 	c.declare(p)
 	return n
+}
+
+// move removes a name from the set of usable owners. Its destination
+// determines what happens to the corresponding lexical drop slot.
+func (c *checker) move(at ir.Node, p *ir.Name) (depth, slot int, ok bool) {
+	if c.pinned[p] {
+		reject(at, "cannot move an owner borrowed by defer")
+		return 0, -1, false
+	}
+	depth = c.live[p]
+	if depth <= 0 {
+		reject(at, "cannot move a borrow or a moved owner")
+		return 0, -1, false
+	}
+	if len(c.loops) != 0 && depth <= c.loops[len(c.loops)-1].depth {
+		reject(at, "cannot move an enclosing owner across a loop backedge")
+		return 0, -1, false
+	}
+	delete(c.live, p)
+	return depth, slices.Index(c.heap, p), true
+}
+
+func (c *checker) guardDrop(p *ir.Name) {
+	if c.guarded == nil {
+		c.guarded = make(map[*ir.Name]bool)
+	}
+	c.guarded[p] = true
 }
 
 func (c *checker) declare(p *ir.Name) {

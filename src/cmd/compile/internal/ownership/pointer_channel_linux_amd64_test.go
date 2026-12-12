@@ -1,0 +1,181 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"fmt"
+	"internal/testenv"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+const batchFactory = `package batch
+type Batch [2048]int
+//go:noinline
+func New(v int)*Batch{p:=new(Batch);p[0]=v;return p}
+func relay(p *Batch)*Batch{return p}
+func note(p *Batch){if p[0]==0{println("deferred")}}
+`
+
+// A and B are the parent and worker stacks. Numbered mappings are payloads
+// in allocation order. A minus denotes a release at the original address.
+func TestPointerChannelHandoff(t *testing.T) {
+	for _, tc := range []struct{ name, worker, main, events string }{
+		{"round trip", "q:=<-c;q[2047]=q[0]+1;c<-q", "p:=batch.New(40);c<-p;r:=<-c;if r[0]+r[2047]!=81{println(\"bad\")}", "A 1 B write -1 -B -A"},
+		{"replace", "q:=<-c;r:=New(q[0]+1);c<-r", "p:=batch.New(7);c<-p;r:=<-c;if r[0]!=8{println(\"bad\")}", "A 1 B 2 write -2 -1 -B -A"},
+		{"worker finishes", "q:=New(9);c<-q", "r:=<-c;if r[0]!=9{println(\"bad\")}", "A B 1 -B write -1 -A"},
+		{"blocked receive", "q:=<-c;r:=<-c;_=q[0]+r[0]", "p:=batch.New(4);c<-p", "A 1 B write -1 -B -A"},
+		{"matched receive", "q:=<-c;r:=<-c;_=q[0]+r[0]", "a:=batch.New(4);b:=batch.New(5);c<-a;c<-b", "A 1 2 B write -2 -1 -B -A"},
+		{"blocked send", "p:=<-c;defer println(\"late\");c<-p", "p:=batch.New(5);c<-p", "A 1 B write -1 -B -A"},
+		{"never started", "p:=New(9);c<-p", "p:=batch.New(4);_=p[0]", "A 1 write -1 -A"},
+		{"two deliveries", "p:=New(4);q:=New(5);c<-p;c<-q", "p:=<-c;q:=<-c;if p[0]+q[0]!=9{println(\"bad\")}", "A B 1 2 write -2 -1 -B -A"},
+		{"branch send", "p:=<-c;_=p[0]", "for i:=range 2 {p:=batch.New(i);if i==1 {c<-p}}", "A 1 -1 2 B -2 -B write -A"},
+		{"opposite defer arm", "q:=<-c;if q[0]==0 {defer note(q)} else {c<-q}", "p:=batch.New(1);c<-p;r:=<-c;if r[0]!=1 {println(\"bad\")}", "A 1 B write -1 -B -A"},
+		{"move through relay", "p:=<-c;q:=relay(p);c<-q", "p:=batch.New(1);c<-p;r:=<-c;if r[0]!=1 {println(\"bad\")}", "A 1 B write -1 -B -A"},
+		{"finished closure borrow", "q:=<-c;c<-q", "p:=batch.New(1);func(){p[0]++}();c<-p;r:=<-c;if r[0]!=2 {println(\"bad\")}", "A 1 B write -1 -B -A"},
+		{"finished range borrow", "q:=<-c;c<-q", "p:=batch.New(1);for range p[:1] {p[0]++};c<-p;r:=<-c;if r[0]!=2 {println(\"bad\")}", "A 1 B write -1 -B -A"},
+		{"loop local", "for range 4 {p:=<-c;p[0]++;c<-p}", "p:=batch.New(8);c<-p;for range 3 {q:=<-c;c<-q};r:=<-c;if r[0]!=12{println(\"bad\")}", "A 1 B write -1 -B -A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "batch/batch.go", batchFactory+"func Worker(c chan *Batch){"+tc.worker+"}")
+			write(t, dir, "main.go", "package main\nimport \"example.org/check/batch\"\nfunc main(){c:=make(chan *batch.Batch);go batch.Worker(c);"+tc.main+";println(\"pass\")}")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=example.org/check/batch=-N -l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v\n%s", flags, err, out)
+				}
+				app := filepath.Join(dir, "app")
+				if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
+					t.Fatalf("run %v: %v %q", flags, err, out)
+				}
+				t.Run("mappings", func(t *testing.T) { checkPointerChannelTrace(t, app, tc.events) })
+			}
+		})
+	}
+}
+
+func checkPointerChannelTrace(t *testing.T, app, want string) {
+	t.Helper()
+	testenv.MustHaveExecPath(t, "strace")
+	trace := filepath.Join(t.TempDir(), "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "true").CombinedOutput(); err != nil {
+		t.Skipf("ptrace unavailable: %v %s", err, out)
+	}
+	out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,munmap,write", "-o", trace, app).CombinedOutput()
+	if err != nil || string(out) != "pass\n" {
+		t.Fatalf("trace: %v %q", err, out)
+	}
+	data, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := regexp.MustCompile(`^mmap\(NULL, (16384|32768),.* = (0x[0-9a-f]+)$`)
+	release := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), (16384|32768)\)\s+= 0$`)
+	type region struct{ name, size string }
+	live := map[string]region{}
+	var events []string
+	var payloads, stacks int
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		switch {
+		case strings.HasPrefix(line, "mmap"):
+			m := mapping.FindStringSubmatch(line)
+			if m == nil || live[m[2]].name != "" {
+				t.Fatalf("unexpected acquisition: %s", line)
+			}
+			r := region{size: m[1]}
+			if r.size == "32768" {
+				stacks++
+				if stacks > 2 {
+					t.Fatalf("unexpected third stack: %s", line)
+				}
+				r.name = string("AB"[stacks-1])
+			} else {
+				payloads++
+				r.name = fmt.Sprint(payloads)
+			}
+			live[m[2]] = r
+			events = append(events, r.name)
+		case strings.HasPrefix(line, "munmap"):
+			m := release.FindStringSubmatch(line)
+			if m == nil || live[m[1]].size != m[2] {
+				t.Fatalf("unexpected release: %s", line)
+			}
+			events = append(events, "-"+live[m[1]].name)
+			delete(live, m[1])
+		case strings.HasPrefix(line, `write(2, "pass\n", 5)`):
+			events = append(events, "write")
+		default:
+			t.Fatalf("unexpected trace: %s", line)
+		}
+	}
+	if got := strings.Join(events, " "); got != want || len(live) != 0 {
+		t.Fatalf("events %q, want %q\n%s", got, want, data)
+	}
+}
+
+func TestPointerChannelRejections(t *testing.T) {
+	for _, tc := range []struct{ name, worker, main, want string }{
+		{"stack", "q:=<-c;_=q[0]", "p:=new(batch.Batch);c<-p", "pointer send requires a heap owner"},
+		{"factory", "q:=<-c;_=q[0]", "c<-batch.New(1)", "pointer send requires a named heap owner"},
+		{"nil", "q:=<-c;_=q[0]", "c<-nil", "pointer send requires a named heap owner"},
+		{"read after send", "q:=<-c;_=q[0]", "p:=batch.New(1);c<-p;_=p[0]", "expected a live owner"},
+		{"double send", "q:=<-c;_=q[0]", "p:=batch.New(1);c<-p;c<-p", "cannot move a borrow or a moved owner"},
+		{"conditional send", "q:=<-c;_=q[0]", "p:=batch.New(1);if p[0]==1 {c<-p};_=p[0]", "expected a live owner"},
+		{"deferred borrow", "q:=<-c;_=q[0]", "p:=batch.New(1);defer note(p);c<-p", "cannot move an owner borrowed by defer"},
+		{"loop backedge", "q:=<-c;_=q[0]", "p:=batch.New(1);for range 2 {c<-p}", "cannot move an enclosing owner across a loop backedge"},
+		{"range borrow still live", "q:=<-c;_=q[0]", "p:=batch.New(1);for range p[:1] {c<-p}", "cannot move an enclosing owner across a loop backedge"},
+		{"loop post", "q:=<-c;_=q[0]", "p:=batch.New(1);for i:=0;i<2;c<-p {i++}", "pointer send requires a named heap owner"},
+		{"discard", "<-c", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
+		{"blank", "_=<-c", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
+		{"overwrite", "p:=New(1);p=<-c;_=p[0]", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
+		{"comma ok", "p,ok:=<-c;if ok{_=p[0]}", "p:=batch.New(1);c<-p", "unsupported statement AS2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "batch/batch.go", batchFactory+"func Worker(c chan *Batch){"+tc.worker+"}")
+			write(t, dir, "main.go", "package main\nimport \"example.org/check/batch\"\nfunc note(p *batch.Batch){_=p[0]}\nfunc main(){c:=make(chan *batch.Batch);go batch.Worker(c);"+tc.main+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v\n%s", err, out)
+			}
+			out, err := build(t, dir, "-ownership")
+			if err == nil || !strings.Contains(out, ": ownership: "+tc.want) {
+				t.Fatalf("expected %q: %v\n%s", tc.want, err, out)
+			}
+		})
+	}
+}
+
+// At main's marker it holds the reply while the worker still owns the request.
+// Inspect the real occupancy to distinguish a duplicated drop from a leak.
+func TestPointerChannelPools(t *testing.T) {
+	for _, tc := range []struct {
+		name, typ, place string
+		cells, pages     int
+	}{
+		{"cell", "int", "*p", 2, 0},
+		{"page", "[512]int", "p[511]", 0, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			src := `package main
+//go:noinline
+func fresh(v int) *T { p:=new(T);TARGET=v;return p }
+func worker(c chan *T){p:=<-c;q:=fresh(TARGET+1);c<-q}
+func main(){c:=make(chan *T);go worker(c);a:=fresh(7);c<-a;p:=<-c;if TARGET==8 {println("pass")}}
+`
+			src = strings.ReplaceAll(src, "TARGET", tc.place)
+			write(t, dir, "main.go", strings.NewReplacer("*T", "*"+tc.typ, "new(T)", "new("+tc.typ+")").Replace(src))
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v\n%s", flags, err, out)
+				}
+				checkWorkerPools(t, filepath.Join(dir, "app"), tc.cells, tc.pages)
+			}
+		})
+	}
+}

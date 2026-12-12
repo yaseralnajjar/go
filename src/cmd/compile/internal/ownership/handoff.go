@@ -12,6 +12,10 @@ import (
 	"cmd/internal/src"
 )
 
+func handoffElement(t *types.Type) bool {
+	return scalar(t) || pointer(t) && t.Elem().Size() > 0
+}
+
 // The worker takes the shared channel followed by scalar snapshots.
 // Channel results, indirect calls and pointer captures have no transfer
 // contract in this mode.
@@ -21,7 +25,7 @@ func handoffWorker(fn *ir.Func) bool {
 		return false
 	}
 	params := fn.Type().Params()
-	if t := params[0].Type; !t.IsChan() || !scalar(t.Elem()) {
+	if t := params[0].Type; !t.IsChan() || !handoffElement(t.Elem()) {
 		return false
 	}
 	for _, f := range params[1:] {
@@ -125,11 +129,8 @@ func (c *checker) exchange(n ir.Node, value ir.Node, dst *ir.AssignStmt) ir.Node
 		if dst != nil {
 			word = typecheck.TempAt(pos, c.fn, types.Types[types.TUINT64])
 		}
-		cancelled := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
 		call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipWorkerExchange"), args, false)
-		stmts = append(stmts, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{word, cancelled}, ir.Nodes{call})))
-		cleanup := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, nil))
-		stmts = append(stmts, typecheck.Stmt(ir.NewIfStmt(pos, cancelled, cleanup, nil)))
+		stmts = append(stmts, c.workerExchange(pos, word, call)...)
 		result = word
 	} else {
 		result = typecheck.Call(pos, typecheck.LookupRuntime("ownershipExchange"), args, false)
@@ -149,10 +150,56 @@ func (c *checker) exchange(n ir.Node, value ir.Node, dst *ir.AssignStmt) ir.Node
 	return typecheck.Stmt(ir.NewBlockStmt(pos, stmts))
 }
 
-func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes) ir.Node {
+// The runtime can resume a worker solely to drop its owners. Establish
+// the result slot's final ownership before taking the cancellation exit.
+func (c *checker) workerExchange(pos src.XPos, dst, call ir.Node) ir.Nodes {
+	cancelled := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
+	assign := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{dst, cancelled}, ir.Nodes{call})
+	drops := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, nil))
+	return ir.Nodes{typecheck.Stmt(assign), typecheck.Stmt(ir.NewIfStmt(pos, cancelled, drops, nil))}
+}
+
+// exchangePointer writes back exactly what the frame still owns. A
+// completed send leaves nil. On cancellation the mailbox can return an
+// undelivered send or a delivery that the worker never consumed.
+func (c *checker) exchangePointer(n ir.Node, p *ir.Name, sending bool) ir.Node {
+	pos := n.Pos()
+	c.guardDrop(p)
+	var value ir.Node = ir.NewNilExpr(pos, p.Type())
+	if sending {
+		value = p
+	}
+	args := ir.Nodes{typecheck.ConvNop(c.shared, types.Types[types.TUNSAFEPTR]), value, ir.NewBool(pos, sending)}
+	init := ir.TakeInit(n)
+	elem := p.Type().Elem()
+	if c.shared.Class == ir.PPARAM {
+		call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipWorkerExchangePointer", elem, elem), args, false)
+		init = append(init, c.workerExchange(pos, p, call)...)
+	} else {
+		call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipExchangePointer", elem, elem), args, false)
+		init = append(init, typecheck.Stmt(ir.NewAssignStmt(pos, p, call)))
+	}
+	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
+}
+
+func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
 	if len(recv.Init()) != 0 || len(dst) > 1 {
 		reject(n, "shared channel requires a single-value receive")
 		return n
+	}
+	if recv.Type().IsPtr() {
+		if !direct || len(dst) != 1 {
+			reject(n, "pointer receive requires a fresh local owner")
+			return n
+		}
+		p, ok := dst[0].(*ir.Name)
+		if !ok || ir.IsBlank(p) || p.Class != ir.PAUTO || p.Curfn != c.fn || p.IsClosureVar() || p.Defn != n || !types.Identical(p.Type(), recv.Type()) || c.live[p] != 0 {
+			reject(n, "pointer receive requires a fresh local owner")
+			return n
+		}
+		c.declare(p)
+		c.heap = append(c.heap, p)
+		return c.exchangePointer(n, p, false)
 	}
 	if len(dst) == 0 {
 		return c.exchange(n, nil, nil)

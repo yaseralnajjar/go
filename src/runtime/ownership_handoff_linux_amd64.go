@@ -23,8 +23,15 @@ const (
 	ownershipCancelled
 )
 
+// A non-nil payload is an allocator object owned by this mailbox.
+// Scalar exchanges only access the embedded wait record.
+type ownershipMailbox struct {
+	ownershipWait
+	payload *notInHeap
+}
+
 type ownershipChannel struct {
-	main, worker ownershipWait
+	main, worker ownershipMailbox
 	pending      bool
 }
 
@@ -57,7 +64,7 @@ func ownershipExchange(channel unsafe.Pointer, value uint64, sending bool) uint6
 	if getg() != &ownershipMainG || channel != unsafe.Pointer(&ownershipHandoff) {
 		ownershipFatal()
 	}
-	result, cancelled := ownershipExchangeCore(&ownershipHandoff.main, &ownershipHandoff.worker, value, sending)
+	result, cancelled := ownershipExchangeCore(&ownershipHandoff.main.ownershipWait, &ownershipHandoff.worker.ownershipWait, value, sending)
 	if cancelled {
 		ownershipFatal()
 	}
@@ -71,7 +78,7 @@ func ownershipWorkerExchange(channel unsafe.Pointer, value uint64, sending bool)
 	if getg() != &ownershipWorkerG || channel != unsafe.Pointer(&ownershipHandoff) {
 		ownershipFatal()
 	}
-	return ownershipExchangeCore(&ownershipHandoff.worker, &ownershipHandoff.main, value, sending)
+	return ownershipExchangeCore(&ownershipHandoff.worker.ownershipWait, &ownershipHandoff.main.ownershipWait, value, sending)
 }
 
 //go:nosplit
@@ -106,12 +113,79 @@ func ownershipExchangeCore(own, peer *ownershipWait, value uint64, sending bool)
 	return result, false
 }
 
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipExchangePointer(channel unsafe.Pointer, value *notInHeap, sending bool) *notInHeap {
+	if getg() != &ownershipMainG || channel != unsafe.Pointer(&ownershipHandoff) {
+		ownershipFatal()
+	}
+	result, cancelled := ownershipExchangePointerCore(&ownershipHandoff.main, &ownershipHandoff.worker, value, sending)
+	if cancelled {
+		ownershipFatal()
+	}
+	return result
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipWorkerExchangePointer(channel unsafe.Pointer, value *notInHeap, sending bool) (*notInHeap, bool) {
+	if getg() != &ownershipWorkerG || channel != unsafe.Pointer(&ownershipHandoff) {
+		ownershipFatal()
+	}
+	return ownershipExchangePointerCore(&ownershipHandoff.worker, &ownershipHandoff.main, value, sending)
+}
+
+// Transfer each payload by taking and clearing the same slot. A matched
+// sender can still be suspended while its receiver has already freed or
+// forwarded the object. Its mailbox must then hold nil.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipExchangePointerCore(own, peer *ownershipMailbox, value *notInHeap, sending bool) (*notInHeap, bool) {
+	if own.state != ownershipIdle || own.payload != nil || sending != (value != nil) {
+		ownershipFatal()
+	}
+	if sending && peer.state == ownershipReceiving {
+		if peer.payload != nil {
+			ownershipFatal()
+		}
+		peer.payload, peer.state = value, ownershipMatched
+		return nil, false
+	}
+	if !sending && peer.state == ownershipSending {
+		result := peer.payload
+		if result == nil {
+			ownershipFatal()
+		}
+		peer.payload, peer.state = nil, ownershipMatched
+		return result, false
+	}
+	own.state = ownershipReceiving
+	if sending {
+		own.payload, own.state = value, ownershipSending
+	}
+	ownershipPark(_Grunnable)
+	result := own.payload
+	own.payload = nil
+	if own.state == ownershipCancelled {
+		return result, true
+	}
+	if own.state != ownershipMatched || sending != (result == nil) {
+		ownershipFatal()
+	}
+	own.state = ownershipIdle
+	return result, false
+}
+
 // Only g0 changes another G's status. A matched peer may resume even if the
 // matching G has since posted a second operation on the same channel.
 //
 //go:nosplit
 //go:nowritebarrierrec
-func ownershipUpdateStatus(gp *g, w *ownershipWait) uint32 {
+func ownershipUpdateStatus(gp *g, w *ownershipMailbox) uint32 {
 	status := (*uint32)(unsafe.Pointer(&gp.atomicstatus))
 	switch w.state {
 	case ownershipSending, ownershipReceiving:
@@ -167,6 +241,9 @@ func ownershipSchedule() {
 			ownershipFatal()
 		}
 		ownershipStackFree(&ownershipWorkerG)
+	}
+	if ownershipHandoff.main.payload != nil || ownershipHandoff.worker.payload != nil {
+		ownershipFatal()
 	}
 	ownershipHandoff = ownershipChannel{}
 	ownershipStackFree(&ownershipMainG)

@@ -95,6 +95,7 @@ func (ctxt *Link) checkOwnershipText() {
 	schedule, startMain, startWorker := lookup("Schedule"), lookup("StartMain"), lookup("StartWorker")
 	workerTramp, spawn, exchange := lookup("WorkerTrampoline"), lookup("Spawn"), lookup("Exchange")
 	workerExchange, core := lookup("WorkerExchange"), lookup("ExchangeCore")
+	ptrExchange, ptrWorker, ptrCore := lookup("ExchangePointer"), lookup("WorkerExchangePointer"), lookup("ExchangePointerCore")
 	adapter := ldr.Lookup("main.ownership.worker", sym.SymVerABIInternal)
 	main := ldr.Lookup("main.main", sym.SymVerABIInternal)
 	workerG := ldr.Lookup("runtime.ownershipWorkerG", 0)
@@ -114,18 +115,25 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[workerExchange] = []loader.Sym{worker}
 		callers[exchange] = []loader.Sym{main}
 		callers[core] = []loader.Sym{exchange, workerExchange}
+		callers[ptrExchange] = []loader.Sym{main}
+		callers[ptrWorker] = []loader.Sym{worker}
+		callers[ptrCore] = []loader.Sym{ptrExchange, ptrWorker}
+		reachable := func(s loader.Sym) bool { return s != 0 && ldr.AttrReachable(s) }
+		if (reachable(exchange) || reachable(workerExchange)) && (reachable(ptrExchange) || reachable(ptrWorker)) {
+			Exitf("ownership: cannot mix scalar and pointer exchanges on the shared channel")
+		}
 		callers[schedule] = []loader.Sym{entry}
 		callers[startMain] = []loader.Sym{schedule}
 		callers[startWorker] = []loader.Sym{schedule}
 		callers[dispatch] = []loader.Sym{schedule}
-		callers[park] = []loader.Sym{tramp, workerTramp, core}
+		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore}
 		callers[allocStack] = []loader.Sym{startMain, startWorker}
 		callers[freeStack] = []loader.Sym{schedule}
 		callers[adapter] = []loader.Sym{workerTramp}
 		callers[spawn] = []loader.Sym{main}
 		callers[shared] = []loader.Sym{main, adapter}
 		callers[lookup("UpdateStatus")] = []loader.Sym{schedule}
-		mainGUsers = []loader.Sym{schedule, startMain, spawn, exchange}
+		mainGUsers = []loader.Sym{schedule, startMain, spawn, exchange, ptrExchange}
 	}
 	var spawnCalls, adapterCalls int
 	var unsupported loader.Sym
@@ -170,8 +178,8 @@ func (ctxt *Link) checkOwnershipText() {
 					adapterCalls++
 				}
 				if target == record && s != main && s != adapter ||
-					target == workerG && s != schedule && s != startWorker && s != spawn && s != workerExchange ||
-					target == state && s != schedule && s != spawn && s != exchange && s != workerExchange && s != shared {
+					target == workerG && s != schedule && s != startWorker && s != spawn && s != workerExchange && s != ptrWorker ||
+					target == state && s != schedule && s != spawn && s != exchange && s != workerExchange && s != ptrExchange && s != ptrWorker && s != shared {
 					Exitf("ownership: %s references private worker state %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
@@ -282,7 +290,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 				continue
 			}
 			name := ldr.SymName(target)
-			if role == "worker" && name != "runtime.ownershipWorkerExchange" && name != "runtime.ownershipAlloc" && name != "runtime.ownershipFree" && !ownershipWorkerLeaf(name) {
+			if role == "worker" && name != "runtime.ownershipWorkerExchange" && name != "runtime.ownershipWorkerExchangePointer" && name != "runtime.ownershipAlloc" && name != "runtime.ownershipFree" && !ownershipWorkerLeaf(name) {
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
 			}
 		}
@@ -332,7 +340,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipSchedule", "runtime.ownershipSpawn", "runtime.ownershipUpdateStatus", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore":
+	case "runtime.ownershipSchedule", "runtime.ownershipSpawn", "runtime.ownershipUpdateStatus", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
+		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipExchangePointerCore":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipRunMain":
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
