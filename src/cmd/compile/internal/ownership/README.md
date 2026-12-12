@@ -69,6 +69,16 @@ Additional workers, shared buffered channels, shared pointer borrows across goro
 
 A single receive can supply the right operand of `+=`, `-=`, `*=`, `&=`, `|=`, `^=` or `&^=` on a local integer, including a parameter or named result. For example, `sum += <-ch` receives once and updates `sum` after the receive completes. It uses the same channel checks as a standalone receive. A closed and drained private channel supplies zero. When main exits with the worker parked, the worker releases its owners without executing the pending update. Projected destinations, nested receive expressions and operators that can panic require a separate receive statement. [Differential tests](compoundreceive_test.go) · [Worker lifetime tests](worker_cleanup_linux_amd64_test.go)
 
+### Dependency compatibility
+
+At `cadb8bfd`, 10 small programs exercised published standard-library and third-party APIs. All 10 produced the expected output and byte-identical executables in ordinary mode with the fork and official Go 1.27.5. In ownership mode, `cmp.Or` ran, as did a generic integer function using the public `golang.org/x/exp/constraints` constraint. The latter exercises a type-only dependency. The checked builds of integer `cmp.Compare` and `cmp.Less` failed while checking their nested generic helper. The examples using `slices.Contains`, `math/bits`, `encoding/binary`, `strings`, `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse` also failed to build. [Results and diagnostics](testdata/compat/linux-amd64-cadb8bfd.json)
+
+On Linux/amd64, run the following from the repository root. The script uses pinned module versions and checks each successful program's output. A populated module cache allows `GOPROXY=off` for offline repetitions. [Compatibility workloads](testdata/compat/measure.py) · [Module versions](testdata/compat/go.mod)
+
+```sh
+python3 src/cmd/compile/internal/ownership/testdata/compat/measure.py ./bin/go /path/to/official/go/bin/go
+```
+
 ## Lifetimes and code generation
 
 The checker runs on typed IR before inlining. It follows single-assignment bindings backwards from pointer returns to identify escaping `new` expressions. A forward walk tracks definitely live owners. At an `if`, the checker intersects the live sets from branches that can continue. A heap move into an inner scope transfers cleanup to the new binding and clears the original pointer. The outer cleanup tests that pointer only at sites that may need a conditional release. Stack moves and same-scope heap moves need no runtime flag. Local allocations can use Go's existing stack placement. A returned allocation uses an explicit allocation call. The caller releases that storage in reverse acquisition order at an exit from the owning IR block, including loop backedges, break, continue and early return. A return expression is evaluated before surrounding owners are released. Moving the returned owner removes it from that exit's cleanup list. This stage uses lexical lifetimes and can retain an object beyond its last read.
