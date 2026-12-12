@@ -36,15 +36,16 @@ func (s *OwnershipTestStack) Free() {
 func (s *OwnershipTestStack) Retired() bool {
 	gp := &s.gp
 	return gp.stack == (stack{}) && gp.stackguard0 == 0 && gp.stackguard1 == 0 &&
-		gp.stktopsp == 0 && gp.sched == (gobuf{})
+		gp.stktopsp == 0 && gp.sched == (gobuf{}) && gp.atomicstatus.Load() == _Gidle
 }
 
-// Model a withdrawn saved context. None of its registers may survive
-// retirement and be restored on the next use of the descriptor.
+// Model a completed G after gogo has consumed SP and BP. Its PC and
+// identity still refer to the old launch and must be cleared at retirement.
 func (s *OwnershipTestStack) SaveContext() {
 	gp := &s.gp
+	gp.atomicstatus.Store(_Gdead)
 	gp.stktopsp = gp.stack.hi - unsafe.Sizeof(uintptr(0))
-	gp.sched = gobuf{sp: gp.stktopsp, bp: gp.stktopsp, pc: 1, lr: 1, g: gp.guintptr()}
+	gp.sched = gobuf{pc: 1, g: gp.guintptr()}
 }
 
 // Exercise invalid transitions in a subprocess. The descriptor stays
@@ -86,6 +87,24 @@ func (s *OwnershipTestStack) InvalidLifetime(kind string, data []byte) {
 			ownershipStackAlloc(gp)
 		})
 		return
+	case "allocate dead":
+		s.Free()
+		gp.atomicstatus.Store(_Gdead)
+		s.Alloc()
+		return
+	case "runnable":
+		gp.atomicstatus.Store(_Grunnable)
+	case "running":
+		gp.atomicstatus.Store(_Grunning)
+	case "dead with resume SP":
+		gp.atomicstatus.Store(_Gdead)
+		gp.sched.sp = gp.stack.hi - 8
+	case "idle with saved BP":
+		gp.sched.bp = gp.stack.hi - 8
+	case "parked":
+		gp.atomicstatus.Store(_Gwaiting)
+	case "scan":
+		gp.atomicstatus.Store(_Gscanwaiting)
 	case "live context":
 		gp.sched.ctxt = unsafe.Pointer(s)
 	case "attached":

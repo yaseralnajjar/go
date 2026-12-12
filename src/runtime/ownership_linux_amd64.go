@@ -22,8 +22,8 @@ var ownershipMainG g
 // Called from the large-stack entry on g0.
 func ownershipRunMain()
 
-// Retirement clears the scalar register words individually because ctxt
-// must already have been dropped by the caller. Revisit this on ABI changes.
+// gogo consumes SP, BP and ctxt. Retirement clears the remaining words.
+// Revisit the context-switch protocol if the native gobuf layout changes.
 var _ [6 * goarch.PtrSize]byte = [unsafe.Sizeof(gobuf{})]byte{}
 
 // The detached G is exclusively owned. The switch assembly and these
@@ -74,16 +74,15 @@ func ownershipStackFree(gp *g) {
 	stk := gp.stack
 	status := (*uint32)(unsafe.Pointer(&gp.atomicstatus))
 	if getg() != getg().m.g0 || gp.m != nil || getg().m.curg == gp ||
-		(*status != _Gidle && *status != _Gdead) || gp.waiting != nil || gp.schedlink != 0 || gp.sched.ctxt != nil ||
+		(*status != _Gidle && *status != _Gdead) || gp.waiting != nil || gp.schedlink != 0 ||
+		gp.sched.sp != 0 || gp.sched.bp != 0 || gp.sched.ctxt != nil ||
 		gp._defer != nil || gp._panic != nil || gp.param != nil || gp.syscallsp != 0 || gp.syscallbp != 0 ||
 		stk.lo < ownershipGuardSize || stk.hi-stk.lo != ownershipStackSize {
 		ownershipFatal()
 	}
-	gp.sched.sp = 0
 	gp.sched.pc = 0
 	gp.sched.g = 0
 	gp.sched.lr = 0
-	gp.sched.bp = 0
 	gp.stktopsp = 0
 	gp.stackguard0 = 0
 	gp.stackguard1 = 0

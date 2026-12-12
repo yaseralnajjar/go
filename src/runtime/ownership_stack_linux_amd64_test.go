@@ -130,6 +130,7 @@ func TestOwnershipStackInvalidLifetime(t *testing.T) {
 	for _, kind := range []string{
 		"allocate twice", "release twice", "allocate attached", "allocate on user stack",
 		"stale sp", "stale pc", "stale g", "stale ctxt", "stale lr", "stale bp",
+		"allocate dead", "runnable", "running", "parked", "scan", "dead with resume SP", "idle with saved BP",
 		"live context", "attached", "user stack", "waiting", "linked", "deferred call",
 		"panic frame", "pending value", "syscall stack", "syscall frame", "wrong extent",
 	} {
