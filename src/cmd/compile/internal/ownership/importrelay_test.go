@@ -1,0 +1,153 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"bytes"
+	"internal/testenv"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const relayLibrary = `package leaf
+type Page [2048]int
+func Int(p *int) *int { return p }
+//go:noinline
+func Keep(p *Page) *Page { return p }
+func At(n int, p *Page) *Page { return p }
+//go:noinline
+func New(n int) *Page { p:=new(Page); p[0]=n; return p }
+//go:noinline
+func Clone(p *Page) *Page { q:=new(Page); q[0]=p[0]; return q }
+`
+
+func TestImportedPointerResultRejections(t *testing.T) {
+	for _, tc := range []struct{ name, body, diagnostic string }{
+		{"move", "p:=leaf.New(1); q:=leaf.Keep(p); p[0]=q[0]", "live owner"},
+		{"stack return", "_=leak()", "cannot return a borrow"},
+		{"exclusive arguments", "p:=leaf.New(2); pair(leaf.Keep(p),p)", "overlapping exclusive"},
+		{"pending defer", "p:=leaf.New(2); defer use(p); q:=leaf.Keep(p); use(q)", "borrowed by defer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			src := "package main\nimport \"example.org/check/leaf\"\nfunc use(p *leaf.Page){p[0]++}\nfunc pair(p,q *leaf.Page){p[0]+=q[0]}\n"
+			if tc.name == "stack return" {
+				src += "func leak()*int{x:=1;return leaf.Int(&x)}\n"
+			}
+			write(t, dir, "main.go", src+"func main(){"+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v\n%s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.diagnostic) {
+				t.Fatalf("want %q: %v\n%s", tc.diagnostic, err, out)
+			}
+		})
+	}
+}
+
+func TestImportedResultRecord(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", "package leaf\n//go:noinline\nfunc Pick(n int,p *int)*int{return p}")
+	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int)int{p:=new(int);q:=leaf.Pick(n,p);return *q}")
+	write(t, dir, "cfg", "packagefile leaf=fixture.a\n")
+	must(goTool, "tool", "compile", "-ownership", "-complete", "-pack", "-p", "leaf", "-o", "leaf.a", "leaf.go")
+	archive, err := os.ReadFile(filepath.Join(dir, "leaf.a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const proof = "GoOB\x02\x02\x03\x00" // result is formal 1, no read-only formals
+	if bytes.Count(archive, []byte(proof)) != 1 {
+		t.Fatal("missing unique proof in exported leaf")
+	}
+	for _, tc := range []struct{ name, wire, diagnostic string }{
+		{"valid", proof, ""},
+		{"absent", "xxxx\x02\x02\x03\x00", "missing ownership summary"},
+		{"unknown version", "GoOB\x7f\x02\x03\x00", "missing ownership summary"},
+		{"old version", "GoOB\x01\x02\x03\x00", "missing ownership summary"},
+		{"arity", "GoOB\x02\x03\x03\x00", "invalid formal count"},
+		{"no pointer", "GoOB\x02\x02\x00\x00", "result kind does not match signature"},
+		{"scalar formal", "GoOB\x02\x02\x02\x00", "invalid returned formal"},
+		{"past last formal", "GoOB\x02\x02\x04\x00", "invalid result ordinal"},
+		{"returned formal marked read-only", "GoOB\x02\x02\x03\x02", "invalid returned formal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "fixture.a", string(bytes.Replace(archive, []byte(proof), []byte(tc.wire), 1)))
+			out, err := run(goTool, "tool", "compile", "-complete", "-ownership", "-p", "use", "-importcfg", "cfg", "-o", "use.a", "use.go")
+			if (err == nil) != (tc.diagnostic == "") || !strings.Contains(out, tc.diagnostic) {
+				t.Fatalf("want %q: %v\n%s", tc.diagnostic, err, out)
+			}
+		})
+	}
+}
+
+// Both implementations have the same public signature and stay out of line.
+// Changing who owns the result invalidates the old caller and intermediate,
+// including a copy of the leaf declaration forwarded in a generic body.
+func TestStaleResultOrigin(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	write(t, dir, "cfg", cfg+"packagefile example/leaf=leaf.a\npackagefile example/mid=mid.a\n")
+	compile := func(pkg, out, file string) {
+		must(goTool, "tool", "compile", "-d=syncframes=0", "-ownership", "-complete", "-pack", "-p", pkg, "-importcfg", "cfg", "-o", out, file)
+	}
+	leaf := func(body string) {
+		write(t, dir, "leaf.go", "package leaf\n//go:noinline\nfunc Result(p *int)*int{"+body+"}")
+		compile("example/leaf", "leaf.a", "leaf.go")
+	}
+	leaf("q:=new(int);*q=*p;return q")
+	write(t, dir, "mid.go", "package mid\nimport \"example/leaf\"\nfunc Read[T ~int](p *int,n T)int{own:=new(int);*own=*p;q:=leaf.Result(own);return *q+int(n)}")
+	compile("example/mid", "mid.a", "mid.go")
+	main := func(imports string) {
+		write(t, dir, "main.go", "package main\nimport ("+imports+")\nfunc main(){v:=2;q:=leaf.Result(&v);if *q==2 && mid.Read(&v,3)==5{println(\"pass\")}}")
+	}
+	main("\"example/leaf\"; \"example/mid\"")
+	compile("main", "main.a", "main.go")
+	link := []string{"tool", "link", "-importcfg", "cfg", "-o", "app", "main.a"}
+	must(goTool, link...)
+	if out := must(filepath.Join(dir, "app")); out != "pass\n" {
+		t.Fatal(out)
+	}
+	leaf("return p")
+	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "fingerprint mismatch") {
+		t.Fatalf("stale caller: %v\n%s", err, out)
+	}
+	// Keep main's own use valid with either contract. The generic body was
+	// compiled against the previous leaf and still carries its fingerprint.
+	for _, imports := range []string{"\"example/leaf\"; \"example/mid\"", "\"example/mid\"; \"example/leaf\""} {
+		write(t, dir, "main.go", "package main\nimport ("+imports+")\nfunc main(){p:=new(int);q:=leaf.Result(p);if mid.Read(q,0)==0{println(\"pass\")}}")
+		out, err := run(goTool, "tool", "compile", "-d=syncframes=0", "-ownership", "-complete", "-pack", "-p", "main", "-importcfg", "cfg", "-o", "main.a", "main.go")
+		if err == nil {
+			out, err = run(goTool, link...)
+		}
+		if err == nil || !strings.Contains(out, "fingerprint mismatch") {
+			t.Fatalf("stale intermediate: %v\n%s", err, out)
+		}
+	}
+}
+
+// A missing summary cannot certify that a pointer will be borrowed only for
+// the duration of a call, even when the callee returns no pointer at all.
+func TestUncertifiedBorrowCall(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", "package leaf\nvar retained *int\nfunc Stash(p *int){retained=p}\nfunc Inc(n int)int{return n+1}")
+	must(goTool, "tool", "compile", "-complete", "-pack", "-p", "leaf", "-o", "leaf.a", "leaf.go")
+	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
+	args := []string{"tool", "compile", "-ownership", "-complete", "-p", "use", "-importcfg", "cfg", "-o", "use.a", "use.go"}
+	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int)int{return leaf.Inc(n)}")
+	must(goTool, args...)
+	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int){leaf.Stash(&n)}")
+	if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "missing ownership summary for Stash") {
+		t.Fatalf("uncertified call: %v\n%s", err, out)
+	}
+}

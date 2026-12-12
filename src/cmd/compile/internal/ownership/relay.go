@@ -6,18 +6,19 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
-	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
 // A relay borrows its input and returns the identical pointer. The caller
 // keeps the original storage class. No cleanup obligation is created in
-// the callee. This definition-level fact must never reach an importer
-// that treats a pointer result as a fresh allocation.
+// the callee. An exported relay must consist of the return alone.
 func recordResultParam(pkg *ir.Package, fn *ir.Func) {
 	sig := fn.Type()
-	if !concreteBody(fn) || types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" ||
+	if !concreteBody(fn) || fn.Sym().Linkname != "" ||
 		sig.NumParams() == 0 || sig.NumResults() != 1 || sig.Result(0).Sym != nil || !pointer(sig.Result(0).Type) {
+		return
+	}
+	if types.IsExported(fn.Sym().Name) && (len(fn.Body) != 1 || fn.Body[0].Op() != ir.ORETURN || len(fn.Body[0].Init()) != 0) {
 		return
 	}
 	var origin *ir.Name
@@ -41,17 +42,14 @@ func recordResultParam(pkg *ir.Package, fn *ir.Func) {
 	}
 	for i, f := range sig.Params() {
 		if f.Nname == origin && types.Identical(f.Type, sig.Result(0).Type) {
-			if pkg.OwnershipResultParam == nil {
-				pkg.OwnershipResultParam = make(map[*ir.Func]int)
-			}
-			pkg.OwnershipResultParam[fn] = i
+			saveSummary(pkg, fn, ir.OwnershipSummary{Result: firstParamResult + uint64(i)})
 			return
 		}
 	}
 }
 
 func returnsFormal(fn *ir.Func, value ir.Node) bool {
-	i, ok := typecheck.Target.OwnershipResultParam[fn]
+	i, ok := resultParam(fn)
 	return ok && fn.Type().Param(i).Nname == value
 }
 
@@ -65,7 +63,7 @@ func relaySource(n ir.Node) ir.Node {
 	if !ok || f.Class != ir.PFUNC {
 		return nil
 	}
-	if i, ok := typecheck.Target.OwnershipResultParam[f.Func]; ok {
+	if i, ok := resultParam(f.Func); ok {
 		return call.Args[i]
 	}
 	return nil
@@ -79,7 +77,7 @@ func identityArgument(call *ir.CallExpr) ir.Node {
 		return nil
 	}
 	fn := call.Fun.(*ir.Name).Func
-	if len(fn.Body) != 1 {
+	if !concreteBody(fn) || len(fn.Body) != 1 {
 		return nil
 	}
 	ret, ok := fn.Body[0].(*ir.ReturnStmt)

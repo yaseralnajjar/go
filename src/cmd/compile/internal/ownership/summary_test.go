@@ -15,9 +15,10 @@ import (
 	"cmd/internal/src"
 )
 
-func trailer(arity int, mask []byte) string {
+func trailer(arity int, result uint64, mask []byte) string {
 	data := append([]byte(summaryMagic), summaryVersion)
 	data = binary.AppendUvarint(data, uint64(arity))
+	data = binary.AppendUvarint(data, result)
 	return string(append(data, mask...))
 }
 
@@ -35,8 +36,8 @@ func TestSummaryCheckedBodies(t *testing.T) {
 	reader, writer, drain := makeFunc("read"), makeFunc("write"), makeFunc(".ownershipDefer2")
 	checked := []*ir.Func{reader, writer}
 	pkg := &ir.Package{Funcs: append(checked, drain)}
-	recordReadOnly(pkg, checked, map[*ir.Name]bool{writer.Dcl[0]: true})
-	if len(pkg.OwnershipReadOnly) != 1 || !readsParam(pkg.OwnershipReadOnly[reader], 0) {
+	recordSummaries(pkg, checked, map[*ir.Name]bool{writer.Dcl[0]: true})
+	if len(pkg.OwnershipSummaries) != 2 || !readsParam(pkg.OwnershipSummaries[reader].ReadOnly, 0) || readsParam(pkg.OwnershipSummaries[writer].ReadOnly, 0) {
 		t.Fatalf("want a read-only summary for the checked reader alone")
 	}
 }
@@ -46,43 +47,47 @@ func TestSummary(t *testing.T) {
 		mask := make([]byte, (arity+7)/8)
 		mask[0] = 1
 		mask[(arity-1)/8] |= 1 << ((arity - 1) % 8)
-		wire := trailer(arity, mask)
-		bits, err := readSummary(strings.NewReader(wire), arity)
+		wire := trailer(arity, 0, mask)
+		fact, err := readSummary(strings.NewReader(wire), arity)
+		if err != nil || fact == nil {
+			t.Fatalf("missing summary for arity %d: %v", arity, err)
+		}
+		bits := fact.ReadOnly
 		if err != nil || !bytes.Equal(bits, mask) || !readsParam(bits, 0) || !readsParam(bits, arity-1) || readsParam(bits, arity) {
 			t.Errorf("arity %d: got %x, %v", arity, bits, err)
 		}
 		for i := range len(wire) {
 			got, err := readSummary(strings.NewReader(wire[:i]), arity)
 			if got != nil || i >= len(summaryMagic) && err == nil {
-				t.Errorf("arity %d truncated to %d: got %x, %v", arity, i, got, err)
+				t.Errorf("arity %d truncated to %d: got %v, %v", arity, i, got, err)
 			}
 		}
 	}
 	for _, wire := range []string{
-		trailer(0, nil), trailer(1, nil), trailer(1, []byte{0}),
-		trailer(2, []byte{1}), trailer(1, []byte{2}), trailer(1, []byte{1, 0}),
-		summaryMagic + "\x01\x81\x00\x01", summaryMagic + "\x01" + strings.Repeat("\xff", 10),
+		trailer(0, 0, nil), trailer(1, 0, nil), trailer(2, 0, []byte{1}), trailer(1, 0, []byte{2}), trailer(1, 0, []byte{1, 0}),
+		trailer(1, 3, []byte{0}), summaryMagic + "\x02\x81\x00\x00\x01", summaryMagic + "\x02\x01\x80\x00\x01",
+		summaryMagic + "\x02" + strings.Repeat("\xff", 10),
 	} {
 		if got, err := readSummary(strings.NewReader(wire), 1); got != nil || err == nil {
-			t.Errorf("invalid %x: got %x, %v", wire, got, err)
+			t.Errorf("invalid %x: got %v, %v", wire, got, err)
 		}
 	}
-	for _, wire := range []string{"", "other", summaryMagic + "\x02\x01\xff"} {
+	for _, wire := range []string{"", "other", summaryMagic + "\x03\x01\xff"} {
 		if got, err := readSummary(strings.NewReader(wire), 1); got != nil || err != nil {
-			t.Errorf("unknown %x: got %x, %v", wire, got, err)
+			t.Errorf("unknown %x: got %v, %v", wire, got, err)
 		}
 	}
 }
 
 func FuzzReadSummary(f *testing.F) {
-	f.Add(uint16(1), trailer(1, []byte{1}))
-	f.Add(uint16(8), trailer(8, []byte{0xff}))
-	f.Add(uint16(9), trailer(9, []byte{0, 1}))
+	f.Add(uint16(1), trailer(1, 0, []byte{1}))
+	f.Add(uint16(8), trailer(8, 1, []byte{0xff}))
+	f.Add(uint16(9), trailer(9, 3, []byte{0, 1}))
 	f.Add(uint16(0), summaryMagic)
 	f.Fuzz(func(t *testing.T, count uint16, data string) {
-		bits, err := readSummary(strings.NewReader(data), int(count))
-		if bits != nil && (err != nil || len(bits) != (int(count)+7)/8 || trailer(int(count), bits) != data) {
-			t.Fatalf("noncanonical result for %d formals: %x, %v", count, bits, err)
+		fact, err := readSummary(strings.NewReader(data), int(count))
+		if fact != nil && (err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || trailer(int(count), fact.Result, fact.ReadOnly) != data) {
+			t.Fatalf("noncanonical result for %d formals: %v, %v", count, fact, err)
 		}
 	})
 }

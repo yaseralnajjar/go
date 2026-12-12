@@ -261,12 +261,21 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "calls must target a checked function directly")
 		return
 	}
+	summary, certified := typecheck.Target.OwnershipSummaries[fn]
+	if !c.functions[fn] && !certified {
+		for _, f := range fn.Type().ParamsResults() {
+			if pointer(f.Type) || view(f.Type) {
+				reject(n, "missing ownership summary for "+fn.Sym().Name)
+				return
+			}
+		}
+	}
 	if fn.Type().IsVariadic() && !n.IsDDD {
 		reject(n, "variadic calls require a checked slice argument")
 		return
 	}
 	var relays relayRoots
-	carrier, relay := typecheck.Target.OwnershipResultParam[fn]
+	carrier, relay := resultParam(fn)
 	for i, a := range n.Args {
 		// Unified IR passes a read-only type dictionary in a hidden first
 		// argument. Its symbols and formal name cannot be spelled in Go.
@@ -303,7 +312,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		}
 		// A certified imported borrow cannot introduce a write into a
 		// wrapper. Keep it in the overlap check against other arguments.
-		if !c.functions[fn] && readsParam(typecheck.Target.OwnershipReadOnly[fn], i) {
+		if !c.functions[fn] && readsParam(summary.ReadOnly, i) {
 			seen[l.root] = append(seen[l.root], argument{loan: l, at: a, readOnly: true})
 			continue
 		}

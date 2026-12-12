@@ -179,7 +179,7 @@ func Check(pkg *ir.Package) {
 	}
 	base.Ctxt.Ownership = base.Errors() == 0
 	if base.Ctxt.Ownership {
-		recordReadOnly(pkg, checked, writes)
+		recordSummaries(pkg, checked, writes)
 	}
 }
 

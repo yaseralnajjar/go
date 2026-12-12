@@ -6,24 +6,34 @@ package ownership
 
 import (
 	"bytes"
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/typecheck"
-	"cmd/compile/internal/types"
 	"encoding/binary"
 	"errors"
 	"io"
 	"strings"
+
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
-// A V1 bit certifies that this formal borrows pointer-free storage for the
-// duration of a direct call. The function neither writes through the borrow
-// nor retains or returns it. Ownership checking enforces the latter two
-// properties for every accepted borrow. The write proof is per formal.
-const summaryMagic = "GoOB"
-const summaryVersion = 1
+const (
+	summaryMagic     = "GoOB"
+	summaryVersion   = 2
+	freshResult      = 1
+	firstParamResult = 2
+)
 
 func readsParam(bits []byte, i int) bool {
 	return i/8 < len(bits) && bits[i/8]&(1<<uint(i%8)) != 0
+}
+
+func resultParam(fn *ir.Func) (int, bool) {
+	r := typecheck.Target.OwnershipSummaries[fn].Result
+	if r < firstParamResult {
+		return 0, false
+	}
+	return int(r - firstParamResult), true
 }
 
 func borrowFormal(f *types.Field) bool {
@@ -35,69 +45,93 @@ func concreteBody(fn *ir.Func) bool {
 		!fn.Type().HasShape() && fn.Type().Recv() == nil && len(fn.Body) != 0
 }
 
-func recordReadOnly(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
+func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
 	for _, fn := range checked {
-		if _, aliases := pkg.OwnershipResultParam[fn]; aliases || !concreteBody(fn) {
+		if !concreteBody(fn) {
 			continue
 		}
-		var bits []byte
-		for i, f := range fn.Type().Params() {
-			p, ok := f.Nname.(*ir.Name)
-			if !borrowFormal(f) || !ok || p == nil || p.Curfn != fn || p.Class != ir.PPARAM || writes[p] {
-				continue
+		fact := pkg.OwnershipSummaries[fn]
+		sig := fn.Type()
+		fact.ReadOnly = make([]byte, (sig.NumParams()+7)/8)
+		if fact.Result < firstParamResult {
+			if sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
+				fact.Result = freshResult
 			}
-			if bits == nil {
-				bits = make([]byte, (fn.Type().NumParams()+7)/8)
+			for i, f := range sig.Params() {
+				p, ok := f.Nname.(*ir.Name)
+				if borrowFormal(f) && ok && p != nil && p.Curfn == fn && p.Class == ir.PPARAM && !writes[p] {
+					fact.ReadOnly[i/8] |= 1 << uint(i%8)
+				}
 			}
-			bits[i/8] |= 1 << uint(i%8)
 		}
-		saveSummary(pkg, fn, bits)
+		saveSummary(pkg, fn, fact)
 	}
 }
 
-func saveSummary(pkg *ir.Package, fn *ir.Func, bits []byte) {
-	if len(bits) == 0 {
-		return
+func saveSummary(pkg *ir.Package, fn *ir.Func, fact ir.OwnershipSummary) {
+	if pkg.OwnershipSummaries == nil {
+		pkg.OwnershipSummaries = make(map[*ir.Func]ir.OwnershipSummary)
 	}
-	if pkg.OwnershipReadOnly == nil {
-		pkg.OwnershipReadOnly = make(map[*ir.Func][]byte)
-	}
-	pkg.OwnershipReadOnly[fn] = bits
+	pkg.OwnershipSummaries[fn] = fact
 }
 
-// WriteSummary appends to a length-delimited, standalone ObjFunc extension
-// after its SyncEOF. Ordinary readers finish at that marker. Imported
-// extensions are copied intact by the export linker.
+// WriteSummary appends to the standalone ObjFunc extension after SyncEOF.
+// The export linker copies imported extensions and fingerprints their bytes.
 func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
-	bits := typecheck.Target.OwnershipReadOnly[fn]
-	if len(bits) == 0 {
+	fact, ok := typecheck.Target.OwnershipSummaries[fn]
+	if !ok {
 		return
+	} // e.g. a synthesized helper outside the checked source set
+	if fact.Result >= firstParamResult && !types.IsExported(fn.Sym().Name) {
+		base.ErrorfAt(fn.Pos(), 0, "ownership: private pointer relay %v cannot appear in package export data", fn.Sym())
+		base.ErrorExit()
 	}
 	w.WriteString(summaryMagic)
 	w.WriteByte(summaryVersion)
-	var count [binary.MaxVarintLen64]byte
-	n := binary.PutUvarint(count[:], uint64(fn.Type().NumParams()))
-	w.Write(count[:n])
-	w.Write(bits)
+	var header [2 * binary.MaxVarintLen64]byte
+	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
+	data = binary.AppendUvarint(data, fact.Result)
+	w.Write(data)
+	w.Write(fact.ReadOnly)
 }
 
-// ReadSummary installs a recognised proof only after validating the whole
-// trailer. Missing and unknown formats leave imported formals exclusive.
+// ReadSummary installs a proof only after validating the entire record. A
+// caller passing borrowed storage or receiving a pointer requires a proof.
 func ReadSummary(r *strings.Reader, fn *ir.Func) error {
-	bits, err := readSummary(r, fn.Type().NumParams())
-	if err != nil || bits == nil {
+	sig := fn.Type()
+	fact, err := readSummary(r, sig.NumParams())
+	if err != nil || fact == nil {
 		return err
 	}
-	for i, f := range fn.Type().Params() {
-		if readsParam(bits, i) && !borrowFormal(f) {
+	ptr := sig.NumResults() == 1 && pointer(sig.Result(0).Type)
+	if (fact.Result != 0) != ptr {
+		return errors.New("result kind does not match signature")
+	}
+	if fact.Result >= firstParamResult {
+		i := int(fact.Result - firstParamResult)
+		f := sig.Param(i)
+		if !types.IsExported(fn.Sym().Name) || sig.Result(0).Sym != nil || !borrowFormal(f) ||
+			!types.Identical(f.Type, sig.Result(0).Type) || readsParam(fact.ReadOnly, i) {
+			return errors.New("invalid returned formal")
+		}
+	}
+	for i, f := range sig.Params() {
+		if readsParam(fact.ReadOnly, i) && !borrowFormal(f) {
 			return errors.New("ineligible formal")
 		}
 	}
-	saveSummary(typecheck.Target, fn, bits)
+	saveSummary(typecheck.Target, fn, *fact)
 	return nil
 }
 
-func readSummary(r *strings.Reader, arity int) ([]byte, error) {
+func summaryUint(r *strings.Reader) (uint64, bool) {
+	before := r.Len()
+	v, err := binary.ReadUvarint(r)
+	var buf [binary.MaxVarintLen64]byte
+	return v, err == nil && binary.PutUvarint(buf[:], v) == before-r.Len()
+}
+
+func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	var magic [len(summaryMagic)]byte
 	if _, err := io.ReadFull(r, magic[:]); err != nil || string(magic[:]) != summaryMagic {
 		return nil, nil
@@ -109,28 +143,24 @@ func readSummary(r *strings.Reader, arity int) ([]byte, error) {
 	if version != summaryVersion {
 		return nil, nil
 	}
-	before := r.Len()
-	count, err := binary.ReadUvarint(r)
-	if err != nil || count != uint64(arity) {
+	count, ok := summaryUint(r)
+	if !ok || count != uint64(arity) {
 		return nil, errors.New("invalid formal count")
 	}
-	var canonical [binary.MaxVarintLen64]byte
-	if binary.PutUvarint(canonical[:], count) != before-r.Len() {
-		return nil, errors.New("noncanonical formal count")
+	result, ok := summaryUint(r)
+	if !ok || result >= firstParamResult && result-firstParamResult >= count {
+		return nil, errors.New("invalid result ordinal")
 	}
-	n := arity / 8
-	if arity%8 != 0 {
-		n++
-	}
-	if n == 0 || r.Len() != n {
+	n := (arity + 7) / 8
+	if r.Len() != n {
 		return nil, errors.New("invalid bitmap length")
 	}
 	bits := make([]byte, n)
 	if _, err := io.ReadFull(r, bits); err != nil {
 		return nil, err
 	}
-	if bytes.Count(bits, []byte{0}) == len(bits) || arity%8 != 0 && bits[n-1]>>uint(arity%8) != 0 {
+	if arity%8 != 0 && bits[n-1]>>uint(arity%8) != 0 {
 		return nil, errors.New("invalid bitmap")
 	}
-	return bits, nil
+	return &ir.OwnershipSummary{Result: result, ReadOnly: bits}, nil
 }

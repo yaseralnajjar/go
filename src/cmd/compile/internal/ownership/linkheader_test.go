@@ -54,6 +54,16 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	if got := must(filepath.Join(dir, "app")); got != "ok\n" {
 		t.Fatalf("checked executable: %q", got)
 	}
+	// An old checked importer can read the ordinary export header but
+	// interprets every imported pointer result as a fresh allocation.
+	oldHeader := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v1\n")
+	write(t, dir, "v1.a", string(bytes.Replace(machine, header, oldHeader, 1)))
+	for _, flags := range [][]string{nil, {"-f"}} {
+		args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)
+		if out, err := run(goTool, append(args, "v1.a")...); err == nil || !strings.Contains(out, "incompatible ownership object version") {
+			t.Fatalf("linked stale ownership ABI %v: %v\n%s", flags, err, out)
+		}
+	}
 	// Release CI supplies the stock linker of this exact Go version. An
 	// ordinary control must link against the identical runtime archive.
 	if stock := os.Getenv("GO_TEST_OWNERSHIP_STOCK_LINK"); stock != "" {
@@ -97,14 +107,14 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	}{
 		{"without_mode", "inconsistent ownership object header", goobj.ObjFlagOwnership},
 		{"without_guard", "inconsistent ownership object header", goobj.ObjFlagUnlinkable},
-		{"unknown_variant", "unlinkable object", 0},
+		{"unknown_variant", "incompatible ownership object version", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := bytes.Clone(machine)
 			binary.LittleEndian.PutUint32(b[i:], flags&^tc.clear)
 			if tc.clear == 0 {
 				j := bytes.Index(b, header)
-				b[j+len(header)-2] = '2'
+				b[j+len(header)-2] = '9'
 			}
 			if err := os.WriteFile(filepath.Join(dir, "machine.a"), b, 0600); err != nil {
 				t.Fatal(err)

@@ -192,7 +192,7 @@ func TestRejections(t *testing.T) {
 		{"conditional_move_twice", "func f(b bool){ p:=new(int); if b { q:=p; *q=1 }; r:=p; *r=3 }; func main(){}", "cannot move"},
 		{"conditional_return", "func cell()*int{return new(int)};func f(b bool)*int{p:=cell();if b {q:=p;*q=2};return p};func main(){}", "cannot return"},
 		{"loop_move", "func f(n int){p:=new(int);for i:=0;i<n;i++ {q:=p;*q=i}};func main(){f(2)}", "loop backedge"},
-		{"exported_borrow_result", "func F(p *int)*int{return p}; func main(){}", "cannot return"},
+		{"exported_mutating_borrow_result", "func F(p *int)*int{*p++;return p}; func main(){}", "cannot return"},
 		{"return_stack", "func f()*int{var x int; return &x}; func main(){}", "cannot return"},
 		{"move_borrow", "func f(p *int){q:=p; *q=1}; func main(){}", "cannot move"},
 		{"captured_borrow", "func f(p *int){ func(q *int){*p = *q}(p) }; func main(){}", "overlapping"},
@@ -636,7 +636,7 @@ func TestImportedWritePaths(t *testing.T) {
 }
 
 // Exercise the real import path with fixed-length changes to a compiler
-// fixture. Unknown formats must withhold the proof. V1 must reject bits
+// fixture. Unknown formats must withhold the proof. V2 must reject bits
 // on ineligible formals before it checks calls.
 func TestBorrowSummaryReader(t *testing.T) {
 	dir := setup(t)
@@ -648,19 +648,19 @@ func TestBorrowSummaryReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []byte("GoOB\x01\x04\x03")
+	want := []byte("GoOB\x02\x04\x00\x03")
 	if bytes.Count(src, want) != 1 {
-		t.Fatal("missing unique V1 summary in fixture")
+		t.Fatal("missing unique V2 summary in fixture")
 	}
 	write(t, dir, "importcfg", "packagefile leaf=fixture.a\n")
 	write(t, dir, "caller.go", "package caller\nimport \"leaf\"\nfunc Use(p,q *int) int {return leaf.Read(p,p,0,q)}")
 	for _, tc := range []struct{ name, trailer, diag string }{
 		{"valid", string(want), ""},
-		{"unknown", "GoOB\x02\x04\x03", "overlapping exclusive borrows"},
-		{"unrecognized", "test\x01\x04\x03", "overlapping exclusive borrows"},
-		{"scalar", "GoOB\x01\x04\x07", "ineligible formal"},
-		{"blank", "GoOB\x01\x04\x0b", "ineligible formal"},
-		{"padding", "GoOB\x01\x04\x13", "invalid bitmap"},
+		{"unknown", "GoOB\x03\x04\x00\x03", "missing ownership summary"},
+		{"unrecognized", "test\x02\x04\x00\x03", "missing ownership summary"},
+		{"scalar", "GoOB\x02\x04\x00\x07", "ineligible formal"},
+		{"blank", "GoOB\x02\x04\x00\x0b", "ineligible formal"},
+		{"padding", "GoOB\x02\x04\x00\x13", "invalid bitmap"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "fixture.a", string(bytes.Replace(src, want, []byte(tc.trailer), 1)))
@@ -706,7 +706,7 @@ func TestForwardedBorrowProof(t *testing.T) {
 		}
 		// The intermediate package declares only a generic function.
 		// The only possible concrete two-formal proof is leaf.Sum's.
-		if bytes.Count(mid, []byte("GoOB\x01\x02\x03")) != 1 {
+		if bytes.Count(mid, []byte("GoOB\x02\x02\x00\x03")) != 1 {
 			t.Fatal("missing forwarded proof for leaf.Sum")
 		}
 		must(goTool, args("caller", frames)...)

@@ -46,13 +46,10 @@ type Package struct {
 	// OwnershipMaps lists the nonescaping local maps lowered after ordering.
 	OwnershipMaps map[*Func][]*Name
 
-	// OwnershipReadOnly records checked, call-duration borrows by formal index.
-	// Each bit belongs to a concrete function, independent of its signature type.
-	OwnershipReadOnly map[*Func][]byte
-
-	// OwnershipResultParam maps private pointer-returning functions to the
-	// argument they return unchanged. These functions cannot be exported.
-	OwnershipResultParam map[*Func]int
+	// OwnershipSummaries records the pointer result and borrow effects of
+	// checked functions. The compiler also uses the inferred result while
+	// checking local calls, before computing read-only effects.
+	OwnershipSummaries map[*Func]OwnershipSummary
 
 	// Imports, listed in source order.
 	// See golang.org/issue/31636.
@@ -85,4 +82,13 @@ type Package struct {
 	// for -buildmode=plugin (i.e., compiling package main and -dynlink
 	// is set).
 	PluginExports []*Name
+}
+
+// OwnershipSummary describes a direct call. Result is zero for a non-pointer
+// result, one for fresh ownership, and two plus the index of a returned
+// pointer formal otherwise. Each ReadOnly bit certifies a call-duration
+// borrow that is neither written through nor returned.
+type OwnershipSummary struct {
+	Result   uint64
+	ReadOnly []byte
 }

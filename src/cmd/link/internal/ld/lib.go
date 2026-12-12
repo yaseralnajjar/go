@@ -2549,8 +2549,13 @@ func ldobj(ctxt *Link, f *bio.Reader, lib *sym.Library, length int64, pn string,
 
 	// First, check that the basic GOOS, GOARCH, and Version match.
 	ownershipHeader := line == ownershipHdr
-	if line != wantHdr && !ownershipHeader && !*flagF {
-		Errorf("%s: linked object header mismatch:\nhave %q\nwant %q\n", pn, line, wantHdr)
+	if line != wantHdr && !ownershipHeader {
+		if strings.HasPrefix(line, strings.TrimSuffix(wantHdr, "\n")+" ownership-v") {
+			Exitf("%s: incompatible ownership object version; rebuild the package with this toolchain", pn)
+		}
+		if !*flagF {
+			Errorf("%s: linked object header mismatch:\nhave %q\nwant %q\n", pn, line, wantHdr)
+		}
 	}
 
 	// Skip over exports and other info -- ends with \n!\n.
