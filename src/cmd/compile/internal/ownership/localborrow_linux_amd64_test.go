@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"debug/elf"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +20,22 @@ func TestLocalScalarBorrowPlacement(t *testing.T) {
 		if err != nil || !strings.Contains(out, "verified local borrow p of x") {
 			t.Fatalf("%v: %v\n%s", flags, err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "write")
+		app := filepath.Join(dir, "app")
+		f, err := elf.Open(app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		syms, err := f.Symbols()
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sym := range syms {
+			switch sym.Name {
+			case "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.mallocgc", "runtime.gcStart":
+				t.Errorf("stack-only program contains %s", sym.Name)
+			}
+		}
+		checkOwnershipMappingTrace(t, app, "write")
 	}
 }

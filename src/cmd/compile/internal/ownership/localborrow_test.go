@@ -47,6 +47,45 @@ func TestLocalScalarBorrows(t *testing.T) {
 	compareOutputs(t, dir, "pass\n")
 }
 
+func TestNamedLocalScalarBorrows(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Gate bool
+type Delta int16
+func invert(p *Gate){*p=!*p}
+func step(p *Delta){*p+=3}
+func main(){
+	var g Gate
+	var b *Gate = &g
+	invert(b)
+	d:=Delta(7)
+	var p = &d
+	step(p)
+	if *b && *p==10 {println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+}
+
+func TestLocalScalarBorrowPositions(t *testing.T) {
+	dir := setup(t)
+	const prefix = `package main
+func use(p *int,n int){*p=n}
+func relay(p *int)*int{return p}
+func main(){
+	x:=21
+	p:=&x
+`
+	for _, tc := range []struct{ stmt, want string }{
+		{"\tuse(relay(&x), *p)", "main.go:7:17: ownership: sibling computation"},
+		{"\tdefer use(p, 0)", "main.go:7:11: ownership: local pointer borrow"},
+	} {
+		write(t, dir, "main.go", prefix+tc.stmt+"\n}")
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) {
+			t.Fatalf("want %q: %v\n%s", tc.want, err, out)
+		}
+	}
+}
+
 func TestLocalScalarBorrowLoops(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ version, body string }{
