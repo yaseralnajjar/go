@@ -50,7 +50,7 @@ func main(){if leaf.Read(3)==35 && score(30)==30{println("ok")}}
 }
 
 func TestLocalScalarInterfaceRejections(t *testing.T) {
-	const decl = "package main\ntype N int;type I interface{M()int};func(n N) M()int{return int(n)}\n"
+	const decl = "type N int;type I interface{M()int};func(n N) M()int{return int(n)}\n"
 	for _, tc := range []struct{ name, code string }{
 		{"zero", "func main(){var x I;x=N(1);_=x.M()}"},
 		{"nil", "func main(){var x I=N(1);x=nil;_=x.M()}"},
@@ -70,11 +70,22 @@ func TestLocalScalarInterfaceRejections(t *testing.T) {
 		{"fifth_type", "type A int;type B int;type C int;type D int;func(A)M()int{return 1};func(B)M()int{return 2};func(C)M()int{return 3};func(D)M()int{return 4};func main(){var x I=N(0);x=A(0);x=B(0);x=C(0);x=D(0);_=x.M()}"},
 		{"capture_after_join", "type A int;func(A)M()int{return 2};func main(){var x I=N(0);x=A(0);_=func()int{return x.M()}()}"},
 		{"generic_nested_literal", "func f[T ~int](k T)int{return func(v int)int{var x I=N(v);return x.M()}(int(k))};func main(){_=f(1)}"},
+		{"range_assign", "func main(){var v I=N(0);var arr [2]N;for _,v=range arr{_=v.M()}}"},
+		{"map_range_assign", "func main(){var v I=N(0);m:=make(map[N]int);for v=range m{_=v.M()}}"},
+		{"channel_range_assign", "func main(){var v I=N(0);c:=make(chan N);for v=range c{_=v.M()}}"},
+		{"select_assign", "func main(){var v I=N(0);c:=make(chan N);select{case v=<-c:_=v.M();default:}}"},
+		{"transitive_capture", "func main(){var v I=N(0);_=func()int{return func()int{return v.M()}()}()}"},
+		{"range_func_capture", "func seq(y func(N)bool){y(2)};func main(){var v I=N(0);for k:=range seq{v=k;_=v.M()}}"},
+		{"runtime_caller", "import \"runtime\"\ntype T int;func(T)M()int{_,_,n,_:=runtime.Caller(1);return n};func main(){var x I=T(1);_=x.M()}"},
+		{"generic_variant", "type G[T ~int] int;func(n G[T])M()int{return int(n)};type Word int;func main(){var x I=G[int](1);x=G[Word](2);_=x.M()}"},
+		{"float", "type T float64;func(T)M()int{return 1};func main(){var x I=T(0);_=x.M()}"},
+		{"complex", "type T complex128;func(T)M()int{return 1};func main(){var x I=T(0);_=x.M()}"},
+		{"string", "type T string;func(T)M()int{return 1};func main(){var x I=T(\"tag\");_=x.M()}"},
 		{"generic_host", "func f[T ~int](k T)int{var x I=N(k);return x.M()};func main(){_=f(1)}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "main.go", decl+tc.code)
+			write(t, dir, "main.go", "package main\n"+tc.code+"\n"+decl)
 			if out, err := build(t, dir); err != nil {
 				t.Fatalf("ordinary: %v %s", err, out)
 			}
@@ -208,4 +219,64 @@ func main(){_=pick(4);_=pick(9)}
 			t.Fatalf("dispatcher targets: %v", helper)
 		}
 	}
+}
+
+func TestLocalScalarInterfaceFlow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "types/types.go", `package types
+type A uintptr
+type B uintptr
+type I interface{Value()int}
+func(a A)Value()int{a++;return int(a)}
+func(b B)Value()int{return 10*int(b)}
+`)
+	write(t, dir, "host/host.go", `package host
+import t "example.org/check/types"
+type Host int
+func Fetch()t.A{return t.A(1)}
+func F(b bool)int{var x t.I=t.A(1);if b{x=t.B(7)};return x.Value()}
+func(Host) F(b bool)int{var x t.I=t.B(1);if b{x=t.A(7)};return x.Value()}
+func Flow()int{
+	var x t.I=t.A(1)
+	x=t.B(x.Value())
+	{var x t.I=t.B(x.Value());x=t.A(x.Value());if x.Value()!=201 || x.Value()!=201{return -1}}
+	if x.Value()!=20{return -2}
+	sum:=0
+	for i:=range 3{sum+=x.Value();x=t.A(i)}
+	i:=0
+	for x=t.A(1);i<3;x=t.B(i){i++;if i==2{continue};sum+=x.Value()}
+	return sum
+}
+func step(n *int)t.A{*n++;return t.A(*n)}
+func Dead()int{n:=0;var x t.I=step(&n);x=t.B(step(&n));if false{return x.Value()};return n}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/host"
+func main(){if host.F(false)==2 && host.F(true)==70 && host.Host(0).F(false)==10 && host.Host(0).F(true)==8 && host.Flow()==45 && host.Dead()==2{println("ok")}}
+`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+		for _, mode := range [][]string{nil, {"-ownership"}} {
+			if out, err := build(t, dir, append(mode, flags...)...); err != nil {
+				t.Fatalf("build %v %v: %v %s", mode, flags, err, out)
+			}
+			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+				t.Fatalf("run %v %v: %v %q", mode, flags, err, out)
+			}
+		}
+	}
+	write(t, dir, "main.go", `package main
+import "example.org/check/host"
+type Local int
+func(Local)Value()int{return 2}
+type I interface{Value()int}
+func pick(b bool)int{var x I=Local(0);if b{x=host.Fetch()};return x.Value()}
+func main(){_=pick(true)}
+`)
+	if out, err := build(t, dir); err != nil {
+		t.Fatalf("ordinary indirect import: %v %s", err, out)
+	}
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "direct checked scalar value receiver") {
+		t.Fatalf("indirect method: %v %s", err, out)
+	}
+
 }
