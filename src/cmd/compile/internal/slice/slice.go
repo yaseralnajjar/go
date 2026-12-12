@@ -124,6 +124,9 @@ func Funcs(all []*ir.Func, checkBorrowInlining bool) {
 	}
 	for _, fn := range all {
 		analyze(fn, checkBorrowInlining)
+		if checkBorrowInlining && len(typecheck.Target.OwnershipAppends) != 0 {
+			checkOwnershipFrame(fn)
+		}
 	}
 	for _, fn := range all {
 		if ir.MatchAstDump(fn, "slice") {

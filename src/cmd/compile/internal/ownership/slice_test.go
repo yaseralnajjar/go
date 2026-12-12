@@ -146,6 +146,7 @@ func tail(s []byte, start int) bool {
 	for i, v := range s { if i >= start && v != 0 { return false } }
 	return true
 }
+//go:noinline
 func run(n int) int {
 	var s []byte
 	for i := range n {
@@ -266,4 +267,44 @@ func check(n int) bool {
 }
 func main(){if check(7) && check(20) && check(2000) {println("pass")}}`)
 	compareOutputs(t, dir, "pass\n")
+}
+
+// An ordinary inlined invocation may already have consumed its caller's
+// stack buffer. Repeated calls reveal that through cap even with no borrows.
+func TestOwnedAppendRepeatedInline(t *testing.T) {
+	for _, pragma := range []string{"", "//go:noinline\n"} {
+		dir := setup(t)
+		write(t, dir, "main.go", "package main\n"+pragma+`func capacity(n int)int{
+			var s []byte
+			h:=0
+			for i:=range n{s=append(s,byte(i));h=h*31+cap(s)}
+			for range s{h++}
+			for _,v:=range s{h+=int(v)}
+			return h
+		}
+		func main(){total:=0;for i:=range 8{total+=capacity(i)};for i:=range 24{if total&(1<<uint(i))!=0{print("1")}else{print("0")}};println("")}`)
+		for _, flags := range [][]string{nil, {"-gcflags=all=-l"}} {
+			if out, err := build(t, dir, flags...); err != nil {
+				t.Fatalf("ordinary %v: %v %s", flags, err, out)
+			}
+			app := filepath.Join(dir, "app")
+			want, err := testenv.Command(t, app).CombinedOutput()
+			if err != nil || len(want) != 25 {
+				t.Fatalf("ordinary %v: %v %q", flags, err, want)
+			}
+			out, err := build(t, dir, append([]string{"-ownership"}, flags...)...)
+			if pragma == "" && len(flags) == 0 {
+				if err == nil || !strings.Contains(out, "inlined into a loop") {
+					t.Fatalf("missing capacity diagnostic: %v %s", err, out)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("checked %v: %v %s", flags, err, out)
+			}
+			if got, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(got) != string(want) {
+				t.Fatalf("checked %v: %v %q, want %q", flags, err, got, want)
+			}
+		}
+	}
 }
