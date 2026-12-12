@@ -29,11 +29,11 @@ func ownedStackFixture(frames, width int) string {
 
 func TestOwnedMainStackDepth(t *testing.T) {
 	dir := setup(t)
-	for _, tc := range []struct{ frames, width int }{{1, 256}, {4, 256}, {24, 256}, {1, 15000}} {
+	for _, tc := range []struct{ frames, width int }{{1, 256}, {4, 256}, {24, 256}, {1, 15000}, {1, 16304}} {
 		write(t, dir, "main.go", ownedStackFixture(tc.frames, tc.width))
 		compareOutputs(t, dir, "pass\n")
 	}
-	for _, tc := range []struct{ frames, width int }{{80, 256}, {1, 32768}} {
+	for _, tc := range []struct{ frames, width int }{{80, 256}, {1, 16312}, {1, 32768}} {
 		write(t, dir, "main.go", ownedStackFixture(tc.frames, tc.width))
 		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "exceeds the 16384-byte main stack") {
 			t.Fatalf("%d frames of %d bytes: %v\n%s", tc.frames, tc.width, err, out)
