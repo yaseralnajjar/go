@@ -302,7 +302,9 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	escape.Funcs(typecheck.Target.Funcs)
 
 	slice.Funcs(typecheck.Target.Funcs)
-	base.ExitIfErrors()
+	if base.Flag.Ownership {
+		base.ExitIfErrors()
+	}
 
 	loopvar.LogTransformations(transformed)
 
