@@ -31,11 +31,15 @@ func (c *checker) value(v ir.Node) {
 	case ir.OLITERAL:
 	case ir.ONAME, ir.ODEREF, ir.ODOT, ir.ODOTPTR, ir.OINDEX:
 		c.place(v)
+	case ir.OINDEXMAP:
+		c.boolMapIndex(v.(*ir.IndexExpr))
 	case ir.OCALLFUNC:
 		c.call(v.(*ir.CallExpr), false)
 	case ir.OLEN, ir.OCAP:
 		x := v.(*ir.UnaryExpr).X
-		if view(x.Type()) {
+		if v.Op() == ir.OLEN && x.Type().IsMap() {
+			c.localBoolMap(x)
+		} else if view(x.Type()) {
 			c.borrow(x)
 		} else {
 			reject(v, "unsupported length operand")

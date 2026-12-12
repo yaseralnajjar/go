@@ -35,6 +35,15 @@ func Walk(fn *ir.Func) {
 		return
 	}
 
+	if base.Flag.Ownership {
+		if names := typecheck.Target.OwnershipBoolMaps[fn]; len(names) != 0 {
+			lowerBoolMaps(fn, names)
+			if base.Errors() > errorsBefore {
+				return
+			}
+		}
+	}
+
 	if base.Flag.W != 0 {
 		s := fmt.Sprintf("\nbefore walk %v", ir.CurFunc.Sym())
 		ir.DumpList(s, ir.CurFunc.Body)

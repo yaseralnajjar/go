@@ -1,0 +1,145 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"fmt"
+	"internal/testenv"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Enumerate length-four histories. The operations distinguish absent,
+// present with zero, overwrite, read-modify-write and deletion. Each
+// prefix contributes its two values, presence bits and length.
+func TestBoolMapHistories(t *testing.T) {
+	dir := setup(t)
+	var digest uint32
+	for sequence := range 6561 { // 9^4
+		type slot struct{ value, present int }
+		var slots [2]slot
+		n := sequence
+		for step := range 4 {
+			op := n % 9
+			n /= 9
+			s := &slots[op%2]
+			switch op / 2 {
+			case 0:
+				*s = slot{0, 1}
+			case 1:
+				*s = slot{step + 3, 1}
+			case 2:
+				s.value++
+				s.present = 1
+			case 3:
+				*s = slot{}
+			case 4:
+				slots = [2]slot{}
+			}
+			left, right := slots[0], slots[1]
+			value := left.value + 8*right.value + 64*left.present + 128*right.present + 256*(left.present+right.present)
+			digest = digest*16777619 + uint32(value)
+		}
+	}
+	src := `package main
+type Key bool
+type Value int16
+func main(){
+	var digest uint32
+	for n:=range 6561 {
+		m:=make(map[Key]Value)
+		for step:=range 4 {
+			op:=n%9;n/=9;k:=Key(op%2!=0)
+			if op<2 {m[k]=0} else if op<4 {m[k]=Value(step+3)} else if op<6 {m[k]++} else if op<8 {delete(m,k)} else {clear(m)}
+			left,l:=m[false];right,r:=m[true]
+			v:=int(left)+8*int(right)+256*len(m)
+			if l{v+=64};if r{v+=128}
+			digest=16777619*digest+uint32(v)
+		}
+	}
+	if digest==WANT{println("pass")}
+}`
+	write(t, dir, "main.go", strings.Replace(src, "WANT", fmt.Sprint(digest), 1))
+	compareOutputs(t, dir, "pass\n")
+	mustTool := testenv.Command(t, testenv.GoToolPath(t), "tool", "nm", filepath.Join(dir, "app"))
+	out, err := mustTool.CombinedOutput()
+	if err != nil {
+		t.Fatalf("nm: %v\n%s", err, out)
+	}
+	for _, sym := range []string{" T runtime.makemap", " T runtime.mapaccess", " T runtime.mapassign", " T internal/runtime/maps.", " T runtime.mallocgc", " T runtime.ownershipAlloc"} {
+		if strings.Contains(string(out), sym) {
+			t.Fatalf("unexpected map or allocation routine %s", sym)
+		}
+	}
+}
+
+func TestBoolMapEvaluation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+//go:noinline
+func Flip(p *bool)int{*p=!*p;return 7}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type Bits map[bool]bool
+func save(p *int,n int){*p=n}
+func deferred()(out int){m:=make(map[bool]int);m[true]=3;defer save(&out,m[true]);m[true]=4;return 0}
+func main(){
+	m:=make(map[bool]int);b:=false
+	m[b]=leaf.Flip(&b)
+	if m[true]!=7{return}
+	clear(m);b=false;m[!b]=leaf.Flip(&b)
+	if m[true]!=7{return}
+	m[false]=m[!b]+1
+	if m[false]!=1 || len(m)!=2{return}
+	t:=make(Bits,0)
+	t[false]=false
+	b,ok:=t[b];if ok || b{return}
+	b,ok=t[b];if !ok || b{return}
+	if a,ok:=t[true];ok || a{return}
+	if false && leaf.Flip(&b)==7{return}
+	if false && t[leaf.Flip(&b)==7]{return}
+	if b || deferred()!=3{return}
+	if true {m:=make(map[bool]int);m[true]=9;if m[true]!=9{return}}
+	if m[true]==7{println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+}
+
+func TestBoolMapRejections(t *testing.T) {
+	dir := setup(t)
+	for _, tc := range []struct{ name, code string }{
+		{"nil", "func main(){var m map[bool]int;_=len(m)}"},
+		{"copy", "func main(){m:=make(map[bool]int);n:=m;_=len(n)}"},
+		{"reinitialize", "func main(){m:=make(map[bool]int);m=make(map[bool]int);_=len(m)}"},
+		{"capture", "func main(){m:=make(map[bool]int);func(){m[true]=1}()}"},
+		{"param", "func f(m map[bool]int){};func main(){m:=make(map[bool]int);f(m)}"},
+		{"return", "func f() map[bool]int{m:=make(map[bool]int);return m};func main(){}"},
+		{"range", "func main(){m:=make(map[bool]int);for k:=range m{_=k}}"},
+		{"hint", "func main(){n:=2;m:=make(map[bool]int,n);_=len(m)}"},
+		{"literal", "func main(){m:=map[bool]int{true:1};_=len(m)}"},
+		{"ptr", "func main(){m:=make(map[bool]*int);m[true]=new(int)}"},
+		{"key", "func main(){m:=make(map[int]int);m[0]=1}"},
+		{"parallel_target", "func main(){m:=make(map[bool]int);m[true],m[false]=1,2}"},
+		{"read_target", "func main(){m:=make(map[bool]int);var ok bool;m[true],ok=m[false];_=ok}"},
+		{"range_target", "func main(){m:=make(map[bool]int);var a [2]int;for _,m[true]=range a{}}"},
+		{"address", "func main(){m:=make(map[bool]int);p:=&m;_=len(*p)}"},
+		{"deferred_delete", "func main(){m:=make(map[bool]int);defer delete(m,true)}"},
+		{"moved_key", "func main(){p:=new(bool);q:=p;m:=make(map[bool]int);m[*p]=1;_=*q}"},
+		{"moved_value", "func main(){p:=new(int);q:=p;m:=make(map[bool]int);m[true]=*p;_=*q}"},
+		{"moved_hint", "func main(){p:=new(int);q:=p;m:=make(map[bool]int,*p);_=*q;_=len(m)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", "package main\n"+tc.code)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary fixture: %v\n%s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") {
+				t.Fatalf("expected ownership rejection: %v\n%s", err, out)
+			}
+		})
+	}
+}

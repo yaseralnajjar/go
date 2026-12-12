@@ -119,10 +119,19 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		reject(n, "goroutines are unsupported")
 	case *ir.Decl:
-		if !plain(n.X.Type()) && !pointer(n.X.Type()) && !view(n.X.Type()) {
+		if !plain(n.X.Type()) && !pointer(n.X.Type()) && !view(n.X.Type()) && !boolMap(n.X.Type()) {
 			reject(n, "unsupported local type")
 		}
 	case *ir.AssignStmt:
+		if n.X.Type() != nil && n.X.Type().IsMap() {
+			c.makeBoolMap(n, allowOwner)
+			return n
+		}
+		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
+			c.boolMapIndex(idx)
+			c.value(n.Y)
+			return n
+		}
 		if ir.IsBlank(n.X) && relaySource(n.Y) != nil {
 			if len(n.Y.Init()) != 0 {
 				reject(n.Y, "unsupported pointer relay initializer")
@@ -141,11 +150,23 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				c.value(n.Y)
 			}
 		}
+	case *ir.AssignListStmt:
+		c.boolMapRead(n)
+	case *ir.UnaryExpr:
+		if n.Op() == ir.OCLEAR {
+			c.localBoolMap(n.X)
+		} else {
+			reject(n, "unsupported statement "+n.Op().String())
+		}
 	case *ir.AssignOpStmt:
 		if !arithmetic(n.AsOp) {
 			reject(n, "unsupported assignment operator")
 		}
-		c.write(n.X)
+		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
+			c.boolMapIndex(idx)
+		} else {
+			c.write(n.X)
+		}
 		c.value(n.Y)
 	case *ir.IfStmt:
 		c.value(n.Cond)
@@ -242,6 +263,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(ir.TakeInit(n), prefix...)))
 		}
 	case *ir.CallExpr:
+		if n.Op() == ir.ODELETE {
+			c.localBoolMap(n.Args[0])
+			c.value(n.Args[1])
+			return n
+		}
 		if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {
 			if len(n.Args) != 1 || !ir.IsConst(n.Args[0], constant.String) {
 				reject(n, "print requires one constant string")
