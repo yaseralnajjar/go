@@ -217,6 +217,10 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "calls must target a checked function directly")
 		return
 	}
+	if sel, ok := n.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR {
+		c.methodCall(n, sel, deferred)
+		return
+	}
 	seen := make(map[*ir.Name][]argument)
 	var fn *ir.Func
 	switch f := n.Fun.(type) {

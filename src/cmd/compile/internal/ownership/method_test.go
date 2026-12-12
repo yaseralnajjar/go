@@ -1,0 +1,135 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"internal/testenv"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Build the actual vendored upstream package as a separately imported
+// module. No network connection or changes to the dependency are needed.
+func TestScalarMethodASN1(t *testing.T) {
+	dir := setup(t)
+	const pkg = "golang.org/x/crypto/cryptobyte/asn1"
+	source := filepath.Join(testenv.GOROOT(t), "src", "vendor", pkg)
+	files, err := os.ReadDir(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".go") || strings.HasSuffix(f.Name(), "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(source, f.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, filepath.Join("crypto", "cryptobyte", "asn1", f.Name()), string(data))
+	}
+	write(t, dir, "crypto/go.mod", "module golang.org/x/crypto\ngo 1.27\n")
+	write(t, dir, "go.mod", "module example.org/check\ngo 1.27\nrequire golang.org/x/crypto v0.0.0\nreplace golang.org/x/crypto => ./crypto\n")
+	write(t, dir, "main.go", `package main
+import tag "golang.org/x/crypto/cryptobyte/asn1"
+func main(){
+	for i:=range 256{
+		v:=tag.Tag(i)
+		if byte(v.Constructed())!=byte(i)|32 || byte(v.ContextSpecific())!=byte(i)|128 ||
+			byte(v.ContextSpecific().Constructed())!=byte(i)|160 || tag.Tag.Constructed(v)!=v.Constructed() {return}
+	}
+	println("ok")
+}`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+		for _, mode := range [][]string{nil, {"-ownership"}} {
+			if out, err := build(t, dir, append(mode, flags...)...); err != nil {
+				t.Fatalf("%v %v: %v %s", mode, flags, err, out)
+			}
+			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+				t.Fatalf("%v %v: %v %q", mode, flags, err, out)
+			}
+		}
+	}
+}
+
+func TestScalarMethodCopyAndOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type N int8
+type Flag bool
+func(n N) Add(x N) N{n+=x;return n}
+func(Flag) Yes() bool{return true}
+func(_ N) Zero() N{return 0}
+func recv(s *int) N { *s=*s*10+1;return 100 }
+func arg(s *int) N { *s=*s*10+2;return 40 }
+func main(){
+	var s int
+	if recv(&s).Add(arg(&s)).Add(arg(&s))!=-76 || s!=122{return}
+	n:=N(100);if N.Add(n,40)!=-116 || n!=100{return}
+	if N.Zero(n)!=0 || !Flag(false).Yes(){return}
+	println("ok")
+}`)
+	compareOutputs(t, dir, "ok\n")
+}
+
+func TestScalarMethodRejections(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"pointer receiver", "func(n *N) M(){*n=8};func main(){n:=N(0);n.M()}"},
+		{"owner argument", "func(n N) M(p *int) int{return *p};func main(){x:=1;_=N(0).M(&x)}"},
+		{"generic receiver", "type G[T ~int] int;func(v G[T]) M()int{return int(v)};func main(){_=G[int](0).M()}"},
+		{"method value", "func(n N) M()N{return n};func main(){n:=N(3);f:=n.M;_=f()}"},
+		{"stored method expression", "func(n N) M()N{return n};func main(){f:=N.M;_=f(3)}"},
+		{"pointer method expression", "func(n N) M()N{return n};func main(){n:=N(3);_=(*N).M(&n)}"},
+		{"implicit dereference", "func(n N) M()N{return n};func main(){n:=N(3);p:=&n;_=p.M()}"},
+		{"promoted wrapper", "func(n N) M()N{return n};type S struct{N};func main(){var s S;_=S.M(s)}"},
+		{"interface call", "func(n N) M()N{return n};type I interface{M()N};func main(){var x I=N(3);_=x.M()}"},
+		{"deferred method", "func(n N) M(){};func main(){n:=N(3);defer n.M()}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\ntype N int\n"+tc.body)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("ownership: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestScalarMethodPackageIdentity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "a/a.go", `package a
+type T uint8
+func(t T) Value()uint8{return uint8(t)+1}
+func Value()uint8{return 41}
+`)
+	write(t, dir, "b/b.go", `package b
+type T uint8
+func(t T) Value()uint8{return uint8(t)+2}
+`)
+	write(t, dir, "bridge/bridge.go", `package bridge
+import "example.org/check/a"
+func Get()a.T{return 8}
+`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/a";"example.org/check/b";"example.org/check/bridge")
+func main(){if a.Value()+bridge.Get().Value()+b.T(1).Value()==53{println("ok")}}
+`)
+	compareOutputs(t, dir, "ok\n")
+	write(t, dir, "main.go", `package main
+import "example.org/check/bridge"
+func main(){if bridge.Get().Value()==9{println("ok")}}
+`)
+	if out, err := build(t, dir); err != nil {
+		t.Fatalf("ordinary: %v %s", err, out)
+	}
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "direct checked scalar value receiver") {
+		t.Fatalf("transitive method: %v %s", err, out)
+	}
+}

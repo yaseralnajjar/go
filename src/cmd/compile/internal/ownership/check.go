@@ -74,7 +74,7 @@ func Check(pkg *ir.Package) {
 		if fn.IsPackageInit() && len(fn.Body) == 0 {
 			continue
 		}
-		if fn.IsPackageInit() || slices.Contains(pkg.Inits, fn) || fn.RangeParent != nil || fn.Type().Recv() != nil ||
+		if fn.IsPackageInit() || slices.Contains(pkg.Inits, fn) || fn.RangeParent != nil || fn.Type().Recv() != nil && !scalarMethod(fn) ||
 			fn.Type().NumResults() > 1 || fn.Sym().Linkname != "" ||
 			fn.Pragma&^ir.Noinline != 0 {
 			reject(fn, "unsupported function declaration or initializer")
