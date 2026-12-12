@@ -22,6 +22,19 @@ cases = {
     "binary.BigEndian": ("encoding/binary", "", "binary.BigEndian.Uint32([]byte{0, 0, 1, 2}) == 258"),
     "strings.Index": ("strings", "", 'strings.Index("ownership", "ship") == 5'),
     "sync.Mutex": ("sync", "func run() int {var m sync.Mutex; m.Lock(); x:=5; m.Unlock(); return x}", "run() == 5"),
+    "list.Len": ("container/list", "", "new(list.List).Len() == 0"),
+    "ring.Len": ("container/ring", "func length() int {var r ring.Ring; return r.Len()}", "length() == 1"),
+    "color.Gray.RGBA": (
+        "image/color",
+        """func grayOK() bool {
+            r, g, b, a := (color.Gray{Y: 17}).RGBA()
+            return r == 0x1111 && g == r && b == r && a == 0xffff
+        }""",
+        "grayOK()",
+    ),
+    "unicode.IsDigit": ("unicode", "", "unicode.IsDigit('7') && !unicode.IsDigit('x')"),
+    "utf16.IsSurrogate": ("unicode/utf16", "", "utf16.IsSurrogate(0xd801) && !utf16.IsSurrogate(127)"),
+    "utf8.ValidRune": ("unicode/utf8", "", "utf8.ValidRune(0x1f336) && !utf8.ValidRune(0xd800)"),
     "constraints.Integer": (
         "golang.org/x/exp/constraints",
         "func maxValue[T constraints.Integer](a, b T) T {if a>b {return a};return b}",
@@ -45,7 +58,7 @@ def check(go, source, app, env, ownership=False):
     if result.returncode:
         diagnostics = sorted({line.split("ownership: ", 1)[1] for line in result.stderr.splitlines()
                               if "ownership: " in line})
-        if ownership and diagnostics:
+        if ownership and diagnostics and "internal compiler error" not in result.stderr:
             return {"status": "rejected", "diagnostics": diagnostics}
         raise RuntimeError(result.stderr)
     run = subprocess.run([app], env=env, capture_output=True, timeout=30, check=True)
@@ -85,6 +98,9 @@ def main():
             report[name] = {"ordinary_matches_official": ordinary == stock,
                             "ownership": check(fork, source, app, env, ownership=True)}
     print(json.dumps(report, indent=2))
+    mismatches = [name for name, row in report.items() if not row["ordinary_matches_official"]]
+    if mismatches:
+        raise SystemExit("ordinary executables differ from official Go for " + ", ".join(mismatches))
 
 
 if __name__ == "__main__":

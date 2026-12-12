@@ -77,6 +77,8 @@ At `cadb8bfd`, 10 small programs exercised published standard-library and third-
 
 Integer `cmp.Compare` and `cmp.Less` now work, including calls through generic functions in other packages. When a generic function calls another, the compiler can load the callee's type dictionary from its own. The reader records the direct target, hidden formal, argument expression and exact dictionary word for that call. The checker verifies all four before compiling the load. Ordinary pointer arguments at the same call still need a valid borrow. The tests read the linked dictionary words for two distinct integer types that share a machine representation. [Compiler checks](dictionary.go) · [Cross-package and borrow tests](subdict_test.go) · [Dependency comparison](testdata/compat/linux-amd64-nested-generics.json)
 
+At `1b2322dc`, the comparison also exercised six standard-library packages with no imports on Linux/amd64. These cover linked containers, color conversion, Unicode tables and UTF validation. Ownership mode rejected all six packages during compilation. Across the 16 programs, three ran in ownership mode and all 16 produced byte-identical ordinary executables with both toolchains. [Results and diagnostics](testdata/compat/linux-amd64-1b2322dc.json)
+
 On Linux/amd64, run the following from the repository root. The script uses pinned module versions and checks each successful program's output. For successful checked builds it also checks the ownership startup symbol and the absence of the GC allocator, starter and background mark worker. A populated module cache allows `GOPROXY=off` for offline repetitions. [Compatibility workloads](testdata/compat/measure.py) · [Module versions](testdata/compat/go.mod)
 
 ```sh
