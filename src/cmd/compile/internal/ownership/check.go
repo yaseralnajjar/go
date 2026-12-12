@@ -135,6 +135,12 @@ func Check(pkg *ir.Package) {
 				fn.Body = slices.Insert(fn.Body, len(fn.Body)-1, trap)
 			}
 			fn.Body = append(c.deferInit, fn.Body...)
+			if len(c.captureDrops) != 0 {
+				if pkg.OwnershipBorrowDrops == nil {
+					pkg.OwnershipBorrowDrops = make(map[*ir.Func]map[*ir.Name]*ir.Name)
+				}
+				pkg.OwnershipBorrowDrops[fn] = c.captureDrops
+			}
 			if base.Errors() == 0 {
 				c.finishChannels()
 			}
@@ -276,6 +282,10 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		}
 		if depth == c.depth {
 			c.heap[i] = p
+			if slot := c.captureDrops[prev]; slot != nil {
+				clear := ir.NewAssignStmt(n.Pos(), slot, ir.NewNilExpr(n.Pos(), prev.Type()))
+				return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), ir.Nodes{n, clear}))
+			}
 			return n
 		}
 		// The outer cleanup is still needed on paths that bypass this move.

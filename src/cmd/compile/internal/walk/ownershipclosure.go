@@ -20,7 +20,7 @@ func lowerStoredClosures(fn *ir.Func, plans []*ir.OwnershipClosure) bool {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: cannot verify an inlined host with stored pointer captures")
 		return false
 	}
-	if !ownership.CheckClosureUses(fn, plans) {
+	if !ownership.CheckClosureUses(fn, plans) || !ownership.CheckBorrowDrops(fn) {
 		return false
 	}
 	for _, p := range plans {

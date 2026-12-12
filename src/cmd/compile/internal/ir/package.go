@@ -15,6 +15,8 @@ type OwnershipClosure struct {
 	Calls      []*CallExpr
 	// Captures freezes the ABI order for closures with a borrowed pointer.
 	Captures []OwnershipCapture
+	// The backend records its result here before the serial object writer runs.
+	BorrowSSAError string
 }
 
 type OwnershipCapture struct {
@@ -24,7 +26,9 @@ type OwnershipCapture struct {
 
 // A Package holds information about the package being compiled.
 type Package struct {
-	OwnershipClosures map[*Func][]*OwnershipClosure
+	OwnershipClosures      map[*Func][]*OwnershipClosure
+	OwnershipBorrowEntries map[*Func]*OwnershipClosure
+	OwnershipBorrowDrops   map[*Func]map[*Name]*Name
 
 	// OwnershipAppends associates checked self-appends with their backing allocation records.
 	OwnershipAppends map[*CallExpr]*Name

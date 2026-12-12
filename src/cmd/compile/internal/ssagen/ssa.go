@@ -591,6 +591,11 @@ func buildssa(fn *ir.Func, worker int, isPgoHot bool) *ssa.Func {
 	s.f.HTMLWriter.WritePhase("before insert phis", "before insert phis")
 
 	s.insertPhis()
+	if base.Flag.Ownership {
+		if plan := typecheck.Target.OwnershipBorrowEntries[fn]; plan != nil {
+			plan.BorrowSSAError = verifyBorrowUses(s.f, plan)
+		}
+	}
 
 	// Main call to ssa package to compile function
 	ssa.Compile(s.f)

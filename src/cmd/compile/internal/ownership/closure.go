@@ -80,6 +80,16 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 		typecheck.Target.OwnershipClosures = make(map[*ir.Func][]*ir.OwnershipClosure)
 	}
 	typecheck.Target.OwnershipClosures[fn] = plans
+	for _, plan := range plans {
+		if plan.Captures == nil {
+			continue
+		}
+		if typecheck.Target.OwnershipBorrowEntries == nil {
+			typecheck.Target.OwnershipBorrowEntries = make(map[*ir.Func]*ir.OwnershipClosure)
+		}
+		plan.BorrowSSAError = "entry was not verified"
+		typecheck.Target.OwnershipBorrowEntries[plan.Literal.Func] = plan
+	}
 	return bindings
 }
 

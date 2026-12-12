@@ -126,7 +126,7 @@ func CheckBorrowCaptures(p *ir.OwnershipClosure) bool {
 // This preserves escape's Byval proof. Only the private drop slot may own
 // the payload returned by a partially completed channel exchange.
 func (c *checker) newCaptureDrop(v *ir.Name) *ir.Name {
-	if _, captured := c.captureDrops[v]; !captured {
+	if _, captured := c.captureDrops[v]; !captured || !slices.Contains(c.heap, v) {
 		return nil
 	}
 	slot := typecheck.TempAt(v.Pos(), c.fn, v.Type())
@@ -139,4 +139,97 @@ func (c *checker) dropSlot(v *ir.Name) *ir.Name {
 		return slot
 	}
 	return v
+}
+
+// CheckBorrowDrops validates the generated cleanup bookkeeping before order.
+// A source name remains stable and cannot free storage through its stale bits.
+// Its private slot can be copied, cleared, freed or filled by a single exchange.
+func CheckBorrowDrops(fn *ir.Func) bool {
+	drops := typecheck.Target.OwnershipBorrowDrops[fn]
+	if len(drops) == 0 {
+		return true
+	}
+	owners := make(map[*ir.Name]*ir.Name)
+	for owner, slot := range drops {
+		if slot != nil {
+			if !slot.AutoTemp() || slot.Curfn != fn || slot.Addrtaken() || slot.Esc() == ir.EscHeap ||
+				slot.Type() != owner.Type() || owners[slot] != nil {
+				reject(owner, "invalid captured owner cleanup slot")
+				return false
+			}
+			owners[slot] = owner
+		}
+	}
+	runtimeCall := func(n ir.Node) string {
+		call, ok := n.(*ir.CallExpr)
+		if !ok || call.Op() != ir.OCALLFUNC {
+			return ""
+		}
+		name, _ := call.Fun.(*ir.Name)
+		if name == nil || name.Class != ir.PFUNC || name.Sym().Pkg != ir.Pkgs.Runtime {
+			return ""
+		}
+		return name.Sym().Name
+	}
+	exchange := func(n ir.Node, owner *ir.Name, target string) bool {
+		if runtimeCall(n) != target {
+			return false
+		}
+		args := n.(*ir.CallExpr).Args
+		return len(args) == 3 && (args[1] == owner || ir.IsNil(args[1]))
+	}
+	slotUse := func(slot, owner *ir.Name, parent ir.Node) bool {
+		switch x := parent.(type) {
+		case *ir.Decl:
+			return x.X == slot
+		case *ir.AssignStmt:
+			return x.X == slot && (x.Y == owner || ir.IsNil(x.Y) || exchange(x.Y, owner, "ownershipExchangePointer")) ||
+				x.Y == slot && x.X == owner && owner.Defn == x
+		case *ir.AssignListStmt:
+			return len(x.Lhs) == 2 && x.Lhs[0] == slot && len(x.Rhs) == 1 && exchange(x.Rhs[0], owner, "ownershipWorkerExchangePointer")
+		case *ir.BinaryExpr:
+			return x.Op() == ir.ONE && x.X == slot && ir.IsNil(x.Y)
+		case *ir.CallExpr:
+			return runtimeCall(x) == "ownershipFree" && len(x.Args) == 2 && x.Args[0] == slot
+		}
+		return false
+	}
+	var invalid func(ir.Node, ir.Node) bool
+	invalid = func(n, parent ir.Node) bool {
+		if v, ok := n.(*ir.Name); ok {
+			if owner := owners[v]; owner != nil && !slotUse(v, owner, parent) {
+				reject(v, "invalid use of captured owner cleanup slot")
+				return true
+			}
+		}
+		if x, ok := n.(*ir.AssignStmt); ok {
+			v, _ := x.X.(*ir.Name)
+			if drops[v] != nil && v.Defn != x {
+				reject(x, "captured source pointer changed after initialization")
+				return true
+			}
+		}
+		if call, ok := n.(*ir.CallExpr); ok {
+			switch runtimeCall(call) {
+			case "ownershipFree":
+				if len(call.Args) == 2 {
+					v, _ := call.Args[0].(*ir.Name)
+					if drops[v] != nil {
+						reject(call, "captured owner freed outside its cleanup slot")
+						return true
+					}
+				}
+			case "ownershipExchangePointer", "ownershipWorkerExchangePointer":
+				if len(call.Args) == 3 {
+					v, _ := call.Args[1].(*ir.Name)
+					if slot := drops[v]; slot != nil && !slotUse(slot, v, parent) {
+						reject(call, "pointer exchange bypasses captured owner cleanup slot")
+						return true
+					}
+				}
+			}
+		}
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return invalid(child, n) })
+	}
+	return !slices.ContainsFunc(fn.Body, func(n ir.Node) bool { return invalid(n, nil) })
 }

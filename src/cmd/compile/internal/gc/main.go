@@ -386,6 +386,17 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	}
 
 	// Write object data to disk.
+	if base.Flag.Ownership {
+		// Backend workers have joined. Report failures before writing any object.
+		for _, fn := range typecheck.Target.Funcs {
+			for _, p := range typecheck.Target.OwnershipClosures[fn] {
+				if len(p.Calls) != 0 && p.BorrowSSAError != "" {
+					base.ErrorfAt(p.Literal.Pos(), 0, "ownership: unverified pointer use in stored closure: %s", p.BorrowSSAError)
+				}
+			}
+		}
+		base.ExitIfErrors()
+	}
 	base.Timer.Start("be", "dumpobj")
 	dumpdata()
 	base.Ctxt.NumberSyms()

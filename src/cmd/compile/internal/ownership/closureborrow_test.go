@@ -69,6 +69,15 @@ func main(){
 
 func TestStoredBorrowRejects(t *testing.T) {
 	for _, tc := range []struct{ name, code, want string }{
+		{"uninitialized", "var p *int;f:=func()int{return *p};_=f()", "stored local closure requires"},
+		{"nil_argument", "var p *int;_=peek(p)", "pointer binding requires a fresh owner"},
+		{"borrow_to_owner", "p:=cell();_=rebind(p)", "cannot move a borrow"},
+		{"channel_capture", "ch:=make(chan int,1);p:=cell();f:=func(){ch<-*p};f()", "stored local closure requires"},
+		{"field_slice", "p:=new(struct{a [4]int});f:=func()int{s:=p.a[:];return s[0]};_=f()", "read-only scalar projection"},
+		{"range_address", "p:=new(struct{a [4]int});f:=func()int{s:=0;for _,x:=range &p.a{s+=x};return s};_=f()", "read-only scalar projection"},
+		{"array_compare", "p:=new(struct{a,b [4]int});f:=func()bool{return p.a==p.b};_=f()", "read-only scalar projection"},
+		{"interface_box", "p:=new(struct{x complex128});f:=func()bool{a:=any(p.x);return a!=nil};_=f()", "read-only scalar projection"},
+		{"map_key_address", "p:=new(struct{x float64});f:=func()int{m:=make(map[float64]int);return m[p.x]};_=f()", "read-only scalar projection"},
 		{"moved", "p:=cell();f:=func()int{return *p};q:=p;_=*q;_=f()", "expected a live owner"},
 		{"conditional_move", "p:=cell();f:=func()int{return *p};if *p==0{q:=p;_=*q};_=f()", "expected a live owner"},
 		{"sent", "p:=cell();f:=func()int{return *p};c:=make(chan *int);go worker(c);c<-p;_=f()", "expected a live owner"},
@@ -90,6 +99,9 @@ func TestStoredBorrowRejects(t *testing.T) {
 			if tc.name == "alias_at_import" {
 				write(t, dir, "packet/packet.go", borrowedProjectionPackage)
 				source += "import \"example.org/check/packet\"\n"
+			}
+			if tc.name == "borrow_to_owner" {
+				source += "func rebind(p *int)int{q:=p;f:=func()int{return *q};return f()}\n"
 			}
 			write(t, dir, "main.go", source+"func cell()*int{return new(int)}\nfunc peek(p *int)int{return *p}\nfunc worker(c chan *int){p:=<-c;c<-p}\nfunc main(){"+tc.code+"}")
 			if out, err := build(t, dir); err != nil {
