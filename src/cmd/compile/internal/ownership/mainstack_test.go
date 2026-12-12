@@ -40,3 +40,28 @@ func TestOwnedMainStackDepth(t *testing.T) {
 		}
 	}
 }
+
+// The returned heap owner survives the allocating frame on the main stack.
+// The deferred scalar update must execute before the caller reads the owner.
+func TestOwnedMainStackDeferredOwner(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func use(a *[2048]byte, v byte){a[2047]=v}
+func mark(p *[8192]byte,v byte){p[8191]=v}
+func allocate(v byte)*[8192]byte {
+	var a [2048]byte
+	use(&a,v)
+	p:=new([8192]byte)
+	defer mark(p,a[2047])
+	return p
+}
+func main(){
+	sum:=0
+	for i:=range 256{
+		p:=allocate(byte(i))
+		sum+=int(p[8191])
+	}
+	if sum==32640{println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+}

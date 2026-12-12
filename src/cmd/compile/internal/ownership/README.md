@@ -290,6 +290,10 @@ A checked program whose direct calls exceed the initial nosplit budget can use o
 
 The larger entry maps five 4 KiB pages and protects the low page against access. Go’s native `gogo` restores TLS, R14 and SP from a `gobuf` for each transition. A fixed trampoline calls checked `main` on the four usable pages. After return, the initial thread clears the retired goroutine’s stack pointers and unmaps all five pages on `g0`. Failing to protect the low page releases the mapping before exit. Programs within the original budget use their original entry and make no stack-mapping syscall. This stack does not move. Starting another user goroutine still requires a scheduler. [Stack bounds](../../../link/internal/ld/ownership.go) · [Runtime entry](../../../../runtime/ownership_linux_amd64.s) · [Native stack switch](../../../../runtime/asm_amd64.s)
 
+The native test reads the process memory map while checked `main` is running and verifies the inaccessible guard and writable stack. It then observes TLS, R14, SP and the retired descriptor immediately before unmapping. A separate test runs 256 heap-owner returns with deferred writes on the owned stack.
+
+The million-replacement benchmark uses a 2 KiB local array. Across 25 alternating samples, median whole-process time was 3.23 ms for ordinary Go and 2.15 ms for ownership mode. The corresponding p95 times were 4.28 and 2.28 ms, and median compilation took 6.02 and 6.11 ms. The checked binary used one stack mapping for the whole run.
+
 ### Design requirements for extending the checked subset
 
 The following requirements describe future compiler and runtime work. The current bounded loop implementation uses scalar snapshots in a fixed frame and runs only on normal exits.

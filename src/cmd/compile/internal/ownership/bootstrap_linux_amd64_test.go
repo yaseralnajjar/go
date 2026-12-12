@@ -9,6 +9,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"internal/abi"
 	"internal/testenv"
 	"os"
@@ -144,6 +145,22 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 		lo, hi = bounds(g)
 		if hi-lo != abi.OwnershipMainStackSize || regs.Rsp != hi-16 || word(hi-8) != 0 {
 			t.Fatalf("main stack [%#x,%#x), SP %#x", lo, hi, regs.Rsp)
+		}
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var guarded, writable bool
+		for line := range strings.SplitSeq(string(data), "\n") {
+			var start, end uint64
+			var perms string
+			if _, err := fmt.Sscanf(line, "%x-%x %s", &start, &end, &perms); err == nil {
+				guarded = guarded || start <= lo-4096 && end >= lo && perms == "---p"
+				writable = writable || start <= lo && end >= hi && perms == "rw-p"
+			}
+		}
+		if !guarded || !writable {
+			t.Fatalf("expected a protected low page and writable stack [%#x,%#x):\n%s", lo, hi, data)
 		}
 	} else if regs.Rsp != hi-8 {
 		t.Fatalf("main SP %#x, initial SP %#x", regs.Rsp, initialSP)
