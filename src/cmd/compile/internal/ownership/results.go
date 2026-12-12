@@ -1,0 +1,110 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
+
+func scalarResults(sig *types.Type) bool {
+	for _, result := range sig.Results() {
+		if !scalar(result.Type) {
+			return false
+		}
+	}
+	return true
+}
+
+// multiExpr in noder assigns the call to temporaries in the initializer
+// of its first result. Keep that assignment at its original evaluation point.
+func resultCallInit(v ir.Node) *ir.AssignListStmt {
+	if init := v.Init(); len(init) == 1 && init[0].Op() == ir.OAS2FUNC {
+		return init[0].(*ir.AssignListStmt)
+	}
+	return nil
+}
+
+func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
+	if len(n.Rhs) != len(n.Lhs) || !inner.Def {
+		reject(n, "invalid multiple-result assignment")
+		return
+	}
+	holder, ok := n.Rhs[0].(*ir.ConvExpr)
+	if !ok || holder.Op() != ir.OCONVNOP || holder.Type() != holder.X.Type() {
+		reject(n, "unsupported multiple-result conversion")
+		return
+	}
+	if !c.checkResultTemps(inner, n.Rhs, holder.X) {
+		return
+	}
+	for i, dst := range n.Lhs {
+		if ir.IsBlank(dst) {
+			continue
+		}
+		name, ok := dst.(*ir.Name)
+		if !ok || !scalar(name.Type()) || !types.Identical(name.Type(), inner.Lhs[i].Type()) {
+			reject(dst, "multiple results require scalar variable destinations")
+			return
+		}
+		c.write(name)
+	}
+}
+
+// A concrete instantiation wrapper returns its shaped function's results.
+// RewriteMultiValueCall puts the assignment on the return, rather than on
+// the first operand. It declares its temporaries without setting Defn.
+func (c *checker) resultWrapper(ret *ir.ReturnStmt) bool {
+	if !c.fn.Wrapper() || !c.fn.Dupok() || c.fn.Type().NumResults() < 2 {
+		return false
+	}
+	inner := resultCallInit(ret)
+	if len(c.fn.Body) != 1 || c.fn.Body[0] != ret || inner == nil || inner.Def || len(ret.Results) != c.fn.Type().NumResults() {
+		reject(ret, "invalid multiple-result instantiation wrapper")
+		return true
+	}
+	c.checkResultTemps(inner, ret.Results, ret.Results[0])
+	return true
+}
+
+// first is the first temporary without the InitExpr holder. Both frontend
+// forms preserve the call and the simultaneous assignment in the original IR.
+func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, first ir.Node) bool {
+	count := len(values)
+	if count < 2 || len(inner.Lhs) != count || len(inner.Init()) != count || len(inner.Rhs) != 1 {
+		reject(inner, "invalid multiple-result assignment")
+		return false
+	}
+	call, ok := inner.Rhs[0].(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 {
+		reject(inner, "multiple results require a direct function call")
+		return false
+	}
+	fn, ok := call.Fun.(*ir.Name)
+	if !ok || fn.Class != ir.PFUNC || fn.Func == nil || fn.Type().Recv() != nil ||
+		fn.Type().NumResults() != count || !scalarResults(fn.Type()) ||
+		!inner.Def && !fn.Type().HasShape() {
+		reject(call, "multiple results require a direct function with scalar results")
+		return false
+	}
+	seen := make(map[*ir.Name]bool, count)
+	for i, src := range values {
+		if i == 0 {
+			src = first
+		}
+		tmp, ok := src.(*ir.Name)
+		decl, declared := inner.Init()[i].(*ir.Decl)
+		if !ok || !declared || decl.X != tmp || len(decl.Init()) != 0 || seen[tmp] ||
+			tmp != inner.Lhs[i] || tmp.Curfn != c.fn || !tmp.AutoTemp() || tmp.Class != ir.PAUTO ||
+			tmp.Addrtaken() || inner.Def && tmp.Defn != inner || !inner.Def && tmp.Defn != nil ||
+			!types.Identical(tmp.Type(), fn.Type().Result(i).Type) {
+			reject(src, "invalid temporary for multiple-result assignment")
+			return false
+		}
+		seen[tmp] = true
+	}
+	c.checkedCall(call, false)
+	return true
+}

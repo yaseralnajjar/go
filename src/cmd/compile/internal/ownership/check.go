@@ -83,9 +83,13 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		if fn.IsPackageInit() || slices.Contains(pkg.Inits, fn) || fn.RangeParent != nil || fn.Type().Recv() != nil && !scalarMethod(fn) ||
-			fn.Type().NumResults() > 1 || fn.Sym().Linkname != "" ||
+			fn.Sym().Linkname != "" ||
 			fn.Pragma&^ir.Noinline != 0 {
 			reject(fn, "unsupported function declaration or initializer")
+			continue
+		}
+		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || fn.Type().Recv() != nil || !scalarResults(fn.Type())) {
+			reject(fn, "multiple results require a named function returning integers or booleans")
 			continue
 		}
 		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}

@@ -219,6 +219,8 @@ func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 		}
 		a.expr(n.X, state)
 		a.expr(n.Y, state)
+	case *ir.AssignListStmt:
+		a.resultAssignment(n, state)
 	case *ir.AssignOpStmt:
 		a.expr(n.X, state)
 		a.expr(n.Y, state)
@@ -247,6 +249,42 @@ func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 		a.fail(n, "unsupported control flow")
 	}
 	return state
+}
+
+// A multiple-result assignment can read through the owner in call arguments.
+// The call must finish before the results are copied to scalar variables.
+func (a *releaseAudit) resultAssignment(n *ir.AssignListStmt, state releaseState) {
+	if n.Op() != ir.OAS2 || len(n.Rhs) < 2 || len(n.Lhs) != len(n.Rhs) {
+		a.fail(n, "unsupported assignment")
+		return
+	}
+	inner := resultCallInit(n.Rhs[0])
+	holder, ok := n.Rhs[0].(*ir.ConvExpr)
+	if inner == nil || !ok || holder.Op() != ir.OCONVNOP ||
+		len(inner.Lhs) != len(n.Lhs) || len(inner.Init()) != len(n.Lhs) || len(inner.Rhs) != 1 {
+		a.fail(n, "unsupported multiple-result initializer")
+		return
+	}
+	call, ok := inner.Rhs[0].(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.Type() == nil || !call.Type().IsFuncArgStruct() {
+		a.fail(n, "unexpected multiple-result call")
+		return
+	}
+	for i, src := range n.Rhs {
+		if i == 0 {
+			src = holder.X
+		}
+		tmp, ok := src.(*ir.Name)
+		decl, declared := inner.Init()[i].(*ir.Decl)
+		dst, named := n.Lhs[i].(*ir.Name)
+		if !ok || !tmp.AutoTemp() || !scalar(tmp.Type()) || tmp != inner.Lhs[i] ||
+			!declared || decl.X != tmp || len(decl.Init()) != 0 ||
+			!named || !ir.IsBlank(dst) && !scalar(dst.Type()) {
+			a.fail(n, "unsupported multiple-result storage")
+			return
+		}
+	}
+	a.call(call, state)
 }
 
 // Only scalar computations and pointer-free projections enter this proof.
@@ -290,7 +328,7 @@ func (a *releaseAudit) call(n *ir.CallExpr, state releaseState) {
 	}
 	f, ok := n.Fun.(*ir.Name)
 	if n.Op() != ir.OCALLFUNC || !ok || f.Class != ir.PFUNC || f.Sym().Pkg == ir.Pkgs.Runtime ||
-		n.Type() != nil && !scalar(n.Type()) {
+		n.Type() != nil && !scalar(n.Type()) && !(n.Type().IsFuncArgStruct() && scalarResults(f.Type())) {
 		a.fail(n, "unexpected call")
 		return
 	}

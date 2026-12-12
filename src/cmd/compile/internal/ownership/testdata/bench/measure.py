@@ -46,7 +46,8 @@ def main():
                         ("channel", 1_000_000), ("handoff", 200_000), ("workerheap", 200_000),
                         ("pointerhandoff", 200_000), ("workerappend", 200_001),
                         ("newhandoff", 100_000), ("interface", 1_000_000), ("closure", 1_000_000), ("borrowclosure", 1_000_000),
-                        ("release", 1_000_000), ("returned", 1_000_000), ("localborrow", 1_000_000)]
+                        ("release", 1_000_000), ("returned", 1_000_000), ("localborrow", 1_000_000),
+                        ("scalarresults", 1_000_000)]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("go", type=lambda x: Path(x).resolve())
     parser.add_argument("--baseline-ownership-go", type=lambda x: Path(x).resolve(),

@@ -150,6 +150,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		body := append(ir.TakeInit(cond), cond)
 		return typecheck.Stmt(ir.NewBlockStmt(cond.Pos(), c.block(body)))
 	}
+	if ret, ok := n.(*ir.ReturnStmt); ok && c.resultWrapper(ret) {
+		c.dead = true
+		return n
+	}
 	for i, init := range n.Init() {
 		n.Init()[i] = c.stmt(init, false)
 	}
@@ -246,6 +250,12 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if n.Op() == ir.OAS2RECV {
 			return c.receiveLocal(n, n.Rhs[0].(*ir.UnaryExpr), n.Lhs, allowOwner)
 		}
+		if n.Op() == ir.OAS2 && len(n.Rhs) != 0 {
+			if inner := resultCallInit(n.Rhs[0]); inner != nil {
+				c.assignCallResults(n, inner)
+				return n
+			}
+		}
 		c.pairRead(n, allowOwner)
 	case *ir.UnaryExpr:
 		switch n.Op() {
@@ -320,6 +330,23 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		n.List = c.block(n.List)
 	case *ir.ReturnStmt:
 		c.dead = true
+		if c.fn.Type().NumResults() > 1 {
+			// Let ordinary return lowering assign all result slots together.
+			// Staging individual operands before a defer or drop can change
+			// the values observed by later operands and named results.
+			if len(c.defers) != 0 || len(c.heap) != 0 {
+				reject(n, "multiple-result return requires an exit without cleanup or defer")
+				return n
+			}
+			for _, v := range n.Results {
+				if ir.Any(v, func(x ir.Node) bool { return x.Op() == ir.OCALLFUNC || x.Op() == ir.OCALLINTER }) {
+					reject(v, "assign call results before a multiple-result return")
+					return n
+				}
+				c.value(v)
+			}
+			return n
+		}
 		var moved ir.Node
 		var prefix ir.Nodes
 		for i, v := range n.Results {

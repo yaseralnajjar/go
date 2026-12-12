@@ -22,6 +22,10 @@ func arithmetic(op ir.Op) bool {
 }
 
 func (c *checker) value(v ir.Node) {
+	if len(v.Init()) != 0 && resultCallInit(v) != nil {
+		reject(v, "multiple results must be assigned before use")
+		return
+	}
 	if len(v.Init()) != 0 || v.Type() == nil || !scalar(v.Type()) {
 		reject(v, "expected a scalar value")
 		return
@@ -213,7 +217,15 @@ func (c *checker) variadicPack(a ir.Node, deferred bool) bool {
 	return true
 }
 
-func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
+func (c *checker) call(n *ir.CallExpr, deferred bool) loan {
+	if n.Type() != nil && n.Type().IsFuncArgStruct() {
+		reject(n, "multiple results must be assigned to scalar variables")
+		return loan{}
+	}
+	return c.checkedCall(n, deferred)
+}
+
+func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	if n.Op() != ir.OCALLFUNC {
 		reject(n, "calls must target a checked function directly")
 		return

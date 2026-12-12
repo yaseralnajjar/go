@@ -109,10 +109,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if err != nil || fact == nil {
 		return err
 	}
-	validResult := sig.NumResults() == 0 && fact.Result == 0
-	if sig.NumResults() == 1 {
-		t := sig.Result(0).Type
-		validResult = fact.Result == 0 && scalar(t) || fact.Result != 0 && pointer(t)
+	validResult := fact.Result == 0 && scalarResults(sig)
+	if fact.Result != 0 {
+		validResult = sig.NumResults() == 1 && pointer(sig.Result(0).Type)
 	}
 	if !validResult {
 		return errors.New("result kind does not match signature")

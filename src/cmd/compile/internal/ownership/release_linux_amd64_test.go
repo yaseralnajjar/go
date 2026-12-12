@@ -46,6 +46,14 @@ func report(n int) {
 	if p.value != 1 { println("wrong") }
 }
 
+func pair(n int) (int, bool) { return n + 1, n == 3 }
+func consume(n int) int {
+	p := acquire(n)
+	v, ok := pair(p.value)
+	if ok { return v }
+	return 0
+}
+
 func read(p *page) int { return p.value }
 func readInt(p *int) int { return *p }
 func borrow(n int) int { p := acquire(n); return read(p) }
@@ -57,7 +65,7 @@ func main() {
 	if choose(-1) == 1 && choose(-2) == 2 && choose(-3) == 4 && choose(0) == 3 && choose(2) == 4 {
 		report(0)
 		report(1)
-		println("pass")
+		if consume(3) == 4 && consume(0) == 0 { println("pass") }
 	}
 }`)
 	for _, flags := range [][]string{{"-ownership", "-gcflags=example.org/check=-m=2"}, {"-ownership", "-gcflags=all=-N -l", "-gcflags=example.org/check=-N -l -m=2"}} {
@@ -67,11 +75,11 @@ func main() {
 				t.Fatalf("build: %v\n%s", err, out)
 			}
 			const verified = "ownership: verified release of "
-			if strings.Count(out, verified) != 2 || !strings.Contains(out, verified+"p in choose on 4 exits") ||
-				!strings.Contains(out, verified+"p in report on 2 exits") {
+			if strings.Count(out, verified) != 3 || !strings.Contains(out, verified+"p in choose on 4 exits") ||
+				!strings.Contains(out, verified+"p in report on 2 exits") || !strings.Contains(out, verified+"p in consume on 2 exits") {
 				t.Fatalf("unexpected release verification coverage:\n%s", out)
 			}
-			checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 3 -3 4 -4 5 -5 6 -6 write")
+			checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 3 -3 4 -4 5 -5 6 -6 7 -7 8 -8 write")
 		})
 	}
 }
