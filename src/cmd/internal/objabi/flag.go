@@ -215,6 +215,20 @@ func (versionFlag) Set(s string) error {
 	name = name[strings.LastIndex(name, `\`)+1:]
 	name = strings.TrimSuffix(name, ".exe")
 
+	// A raw compiler option may consume the next argument even when it
+	// begins with a dash. Report arity from the same registered flags that
+	// will parse the compilation, without evaluating any of their values.
+	if s == "ownershipflags" && name == "compile" {
+		fmt.Print("compile value flags")
+		flag.VisitAll(func(f *flag.Flag) {
+			if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !b.IsBoolFlag() {
+				fmt.Print(" -", f.Name)
+			}
+		})
+		fmt.Println()
+		os.Exit(0)
+	}
+
 	p := ""
 
 	// If the enabled experiments differ from the baseline,

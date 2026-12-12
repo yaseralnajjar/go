@@ -126,6 +126,25 @@ exec "$tool" "$@"
 	verify(run("c", "missing", raw, "./data"), []string{"probe compile", "compile example.org/check/data"}, []string{"probe link"})
 	verify(run("c", "missing", raw, "./data"), []string{"probe compile"}, []string{"compile example.org/check/data", "probe link"})
 	verify(run("d", "missing", raw, "./data"), []string{"compile example.org/check/data"}, []string{"probe link"})
+	// A flag-shaped argument to -D is a string, including when it looks
+	// like it would disable a preceding -ownership.
+	const dataFlags = "-gcflags=example.org/check/data="
+	on := dataFlags + "-ownership -D --ownership=false"
+	verify(run("d", "missing", on, "./data"), []string{"probe compile", "compile example.org/check/data"}, nil)
+	verify(run("e", "missing", on, "./data"), []string{"probe compile", "compile example.org/check/data"}, nil)
+	for _, flags := range []string{"-D -ownership", "-ownership --ownership=false", "--ownership=0", "-D -N -ownership=false"} {
+		verify(run("missing", "missing", dataFlags+flags, "./data"), []string{"compile example.org/check/data"}, probes)
+	}
+	if r := run("e", "a", on, "."); r.err == nil || !strings.Contains(r.calls, "\nprobe link\n") || !strings.Contains(r.output, "requires a checked main") {
+		t.Fatalf("ordinary main importing a raw checked library: %v %s %s", r.err, r.calls, r.output)
+	}
+	if r := run("e", "a", "-ownership", "-gcflags=-D", "."); r.err == nil || !strings.Contains(r.output, "would prevent -ownership from checking") {
+		t.Fatalf("missing -D argument consumed the driver's flag: %v %s", r.err, r.output)
+	}
+	write(t, dir, "compiler.args", "-ownership\n")
+	if r := run("e", "a", dataFlags+"@"+filepath.Join(dir, "compiler.args"), "./data"); r.err == nil || !strings.Contains(r.output, "invalid command-line argument @") {
+		t.Fatalf("user response file: %v %s", r.err, r.output)
+	}
 	for _, id := range []string{"missing", "malformed"} {
 		if r := run(id, "b", "-ownership", "."); r.err == nil || !strings.Contains(r.output, "go tool compile -V=ownership") {
 			t.Fatalf("compiler ID %q: %v %s", id, r.err, r.output)

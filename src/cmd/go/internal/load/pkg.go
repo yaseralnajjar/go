@@ -230,6 +230,7 @@ type PackageInternal struct {
 	Local             bool                // imported via local path (./ or ../)
 	LocalPrefix       string              // interpret ./ and ../ imports relative to this prefix
 	ExeName           string              // desired name for temporary executable
+	Ownership         bool                // the driver requires a checked object for this package
 	FuzzInstrument    bool                // package should be instrumented for fuzzing
 	Cover             CoverSetup          // coverage mode and other setup info of -cover is being applied to this package
 	OmitDebug         bool                // tell linker not to write debug information
@@ -3270,6 +3271,7 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 	for _, p := range PackageList(pkgs) {
 		p.Internal.Asmflags = BuildAsmflags.For(ld, p)
 		p.Internal.Gcflags = BuildGcflags.For(ld, p)
+		p.Internal.Ownership = false
 		p.Internal.Ldflags = BuildLdflags.For(ld, p)
 		p.Internal.Gccgoflags = BuildGccgoflags.For(ld, p)
 	}
@@ -3281,6 +3283,7 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 				return
 			}
 			seen[p] = true
+			p.Internal.Ownership = true
 			p.Internal.Gcflags = append(slices.Clip(p.Internal.Gcflags), "-ownership")
 			// Internal.Imports also contains implicit toolchain dependencies.
 			for _, dep := range p.Internal.Imports {

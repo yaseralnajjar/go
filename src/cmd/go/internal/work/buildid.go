@@ -189,6 +189,20 @@ func queryToolVersion(path, desc, flag string) string {
 	return stdout.String()
 }
 
+// Consult the compiler only for raw options mixed with an ownership flag.
+// The surrounding spaces keep names such as -I and -importcfg distinct.
+func (b *Builder) compilerFlagTakesValue(name string) bool {
+	flags := b.toolIDCache.Do("compile -V=ownershipflags", func() string {
+		line := queryToolVersion(base.Tool("compile"), "go tool compile", "-V=ownershipflags")
+		flags, ok := strings.CutPrefix(strings.TrimSpace(line), "compile value flags ")
+		if !ok {
+			base.Fatalf("go: parsing go tool compile -V=ownershipflags: unexpected output %q", strings.TrimSpace(line))
+		}
+		return " " + flags + " "
+	})
+	return strings.Contains(flags, " -"+name+" ")
+}
+
 // Ownership builds use a release version but evolve independently of that
 // release. Include the compiler and linker's content IDs in their actions.
 func (b *Builder) ownershipToolID(name string) string {

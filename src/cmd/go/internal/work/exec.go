@@ -365,7 +365,11 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 		base.Fatalf("buildActionID: unknown build toolchain %q", cfg.BuildToolchainName)
 	case "gc":
 		fmt.Fprintf(h, "compile %s %q %q\n", b.toolID("compile"), forcedGcflags, p.Internal.Gcflags)
-		if cfg.BuildOwnership || ownershipGCFlag(p.Internal.Gcflags) {
+		checked := b.ownershipGCFlag(p.Internal.Gcflags)
+		if p.Internal.Ownership && !checked {
+			base.Fatalf("go: %s: compiler flags would prevent -ownership from checking this package", p.ImportPath)
+		}
+		if cfg.BuildOwnership || checked {
 			fmt.Fprintf(h, "ownership compile %s\n", b.ownershipToolID("compile"))
 		}
 		if len(p.SFiles) > 0 {
@@ -1547,16 +1551,28 @@ func copyToStdout(r io.Reader) error {
 
 // Compiler flags may opt an individual package into ownership checking,
 // including when producing a library without the driver's -ownership flag.
-func ownershipGCFlag(flags []string) bool {
+func (b *Builder) ownershipGCFlag(flags []string) bool {
+	if !slices.ContainsFunc(flags, func(arg string) bool {
+		key, _, _ := strings.Cut(arg, "=")
+		return key == "-ownership" || key == "--ownership"
+	}) {
+		return false
+	}
 	var checked bool
-	for _, f := range flags {
-		key, value, set := strings.Cut(f, "=")
-		if key == "-ownership" || key == "--ownership" {
-			if !set {
-				checked = true
-			} else {
+	for i := 0; i < len(flags); i++ {
+		arg := flags[i]
+		if !strings.HasPrefix(arg, "-") || arg == "-" || arg == "--" {
+			break
+		}
+		key, value, set := strings.Cut(strings.TrimPrefix(arg, "-"), "=")
+		key = strings.TrimPrefix(key, "-")
+		if key == "ownership" {
+			checked = !set
+			if set {
 				checked, _ = strconv.ParseBool(value)
 			}
+		} else if !set && i+1 < len(flags) && b.compilerFlagTakesValue(key) {
+			i++
 		}
 	}
 	return checked
@@ -1567,7 +1583,7 @@ func (b *Builder) hashOwnershipLink(h io.Writer, a *Action) {
 		return
 	}
 	if cfg.BuildOwnership || slices.ContainsFunc(a.Deps, func(dep *Action) bool {
-		return dep.Package != nil && ownershipGCFlag(dep.Package.Internal.Gcflags)
+		return dep.Package != nil && b.ownershipGCFlag(dep.Package.Internal.Gcflags)
 	}) {
 		fmt.Fprintf(h, "ownership link %s\n", b.ownershipToolID("link"))
 	}
