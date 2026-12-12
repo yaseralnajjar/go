@@ -272,6 +272,12 @@ The review covers this link boundary and the documented single-threaded subset. 
 
 The current entry cannot start a Go goroutine. A scheduler-enabled implementation must give goroutine stacks, channel buffers and queued values defined owners across blocking calls, wakeups, select cancellation and channel close. The ordinary channel implementation can retain a pointer into a blocked sender's stack. A call-scoped borrow is insufficient to justify that lifetime. Panic unwinding, deferred closures, retaining borrows from a loop, and unbounded defer registration still require support. These are open requirements for a general mode. [Channel implementation](../../../../runtime/chan.go) · [Stack management](../../../../runtime/stack.go) · [Panic and defer](../../../../runtime/panic.go)
 
+#### Bootstrap for native scheduling
+
+The current Linux/amd64 entry calls checked `main` on the initial process stack. It has no current goroutine in TLS or R14. Upstream startup establishes the bootstrap goroutine (`g0`), its OS thread (`m0`), their mutual references, and the bootstrap stack bounds before it calls the scheduler. These identities are prerequisites for upstream stack switching. Initializing them alone would leave user goroutines, growable stacks and channels unsupported. [Ownership entry](../../../../runtime/ownership_linux_amd64.s) · [Upstream bootstrap](../../../../runtime/asm_amd64.s)
+
+The bootstrap design needs an executable test that inspects TLS, R14, the actual stack pointer and the mutual references at entry to checked code. The linker must continue to check call targets and the stack budget. On Linux/amd64 the upstream TLS setup makes an `arch_prctl(ARCH_SET_FS)` syscall. Existing ownership binaries run without it. Enabling bootstrap for those binaries therefore requires measuring startup cost and deciding how to preserve compatibility with syscall filters. Moving a goroutine stack introduces a separate obligation to prove that every outstanding borrow remains valid after relocation. [Linux TLS setup](../../../../runtime/sys_linux_amd64.s) · [Link checks](../../../link/internal/ld/ownership.go) · [Stack relocation](../../../../runtime/stack.go)
+
 ### Design requirements for extending the checked subset
 
 The following requirements describe future compiler and runtime work. The current bounded loop implementation uses scalar snapshots in a fixed frame and runs only on normal exits.
