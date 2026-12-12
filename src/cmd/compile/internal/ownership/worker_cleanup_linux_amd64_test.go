@@ -279,6 +279,11 @@ func checkWorkerExit(t *testing.T, path string, cells, pages int, atExit func(*e
 
 func checkWorkerSnapshots(t *testing.T, path string, cells, pages int, atWrite, atExit func(*elf.File, []elf.Symbol, int)) {
 	t.Helper()
+	traceWorkerSnapshots(t, path, cells, pages, 0, atWrite, atExit)
+}
+
+func traceWorkerSnapshots(t *testing.T, path string, cells, pages, exitCode int, atWrite, atExit func(*elf.File, []elf.Symbol, int)) {
+	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -372,14 +377,16 @@ func checkWorkerSnapshots(t *testing.T, path string, cells, pages int, atWrite, 
 	if _, err = syscall.Wait4(pid, &status, 0, nil); err != nil || status.TrapCause() != syscall.PTRACE_EVENT_EXIT {
 		t.Fatalf("exit stop: %v %v", status, err)
 	}
-	checkPools(0, 0)
+	if exitCode == 0 {
+		checkPools(0, 0)
+	}
 	if atExit != nil {
 		atExit(f, syms, pid)
 	}
 	if err = syscall.PtraceCont(pid, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err = cmd.Wait(); err != nil || out.String() != "pass\n" {
-		t.Fatalf("exit: %v %q", err, out.String())
+	if err = cmd.Wait(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exitCode || out.String() != "pass\n" {
+		t.Fatalf("exit: %v %q, want status %d and pass", err, out.String(), exitCode)
 	}
 }

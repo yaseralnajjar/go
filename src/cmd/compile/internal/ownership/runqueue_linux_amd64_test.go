@@ -187,6 +187,56 @@ func TestNativeQueueMatchedMain(t *testing.T) {
 			}
 			checkWorkerSnapshots(t, filepath.Join(dir, "app"), 1, 0, func(f *elf.File, syms []elf.Symbol, pid int) {
 				checkNativeWaitSnapshot(t, f, syms, pid, "main", 3, tc.delivered)
+			}, func(f *elf.File, syms []elf.Symbol, pid int) {
+				checkNativeWaitSnapshot(t, f, syms, pid, "", 0, false)
+				for _, sym := range syms {
+					if sym.Name == "runtime.ownershipP" {
+						checkQueueCounters(t, sym, pid, bootstrapOffsets(t, f), 3)
+						return
+					}
+				}
+				t.Fatal("missing native P")
+			})
+		})
+	}
+}
+
+// Remove one entry or change one status after observing the completed
+// match. A missing wake must terminate before the peer resumes user code.
+func TestNativeLostWake(t *testing.T) {
+	const mainRecv = "p:=<-c; _=*p"
+	const workerSend = "p:=cell(); c<-p; println(\"pass\")"
+	const twoSend = "p:=cell(); c<-p; q:=cell(); c<-q; println(\"late\")"
+	const twoRecv = "a:=<-c; b:=<-c; println(\"pass\"); _=*a+*b"
+	for _, tc := range []struct {
+		name, worker, main, symbol, typ, field string
+		value                                  uint32
+		cells                                  int
+	}{
+		{"main entry", workerSend, mainRecv, "runtime.ownershipP", "runtime.p", "runqtail", 2, 1},
+		{"worker entry", twoSend, twoRecv, "runtime.ownershipP", "runtime.p", "runqtail", 3, 2},
+		{"worker status", twoSend, twoRecv, "runtime.ownershipWorkerG", "runtime.g", "atomicstatus", 4, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc cell()*int {return new(int)}\nfunc worker(c chan *int){"+tc.worker+"}\nfunc main(){c:=make(chan *int); go worker(c);"+tc.main+"}")
+			if out, err := build(t, dir, "-ownership"); err != nil {
+				t.Fatalf("build: %v %s", err, out)
+			}
+			traceWorkerSnapshots(t, filepath.Join(dir, "app"), tc.cells, 0, 2, func(f *elf.File, syms []elf.Symbol, pid int) {
+				for _, sym := range syms {
+					if sym.Name != tc.symbol {
+						continue
+					}
+					var b [4]byte
+					binary.LittleEndian.PutUint32(b[:], tc.value)
+					at := sym.Value + bootstrapOffsets(t, f)(tc.typ, tc.field)
+					if n, err := syscall.PtracePokeData(pid, uintptr(at), b[:]); err != nil || n != len(b) {
+						t.Fatalf("write %s: %d %v", tc.field, n, err)
+					}
+					return
+				}
+				t.Fatalf("missing %s", tc.symbol)
 			}, nil)
 		})
 	}
@@ -295,6 +345,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"waiter stack address", handoff, "if getg() != gp || !ownershipWaitNodeOK", "self.link.elem.vu = 1; if getg() != gp || !ownershipWaitNodeOK", "", ""},
 		{"wrong cancel queue", handoff, "ownershipWaitRemove(&n.channel, send, w)", "ownershipWaitRemove(&n.channel, !send, w)", "", "pass\n"},
 		{"changed channel leaf", "chan.go", "sgp.next = nil\n\tx := q.last", "if sgp.isSelect { return }; sgp.next = nil\n\tx := q.last", "unverified native channel wait queue entry runtime.ownershipWaitPut", ""},
+		{"wake inferred by scheduler", handoff, "ownershipDispatch(gp)", "ownershipDispatch(gp)\n\t\tif ownershipHandoff.main.state == ownershipMatched { ownershipPublish(&ownershipMainG) }", "incomplete or duplicate runnable publication", ""},
 		{"unpublished worker", handoff, start, "ownershipStartWorker()", "incomplete or duplicate runnable publication", ""},
 		{"missing match wake", handoff, "ownershipReady(gp)\n\t\treturn value, false", "_ = gp; return value, false", "incomplete or duplicate runnable publication", ""},
 		{"duplicate match wake", handoff, "ownershipReady(gp)\n\t\treturn value, false", "ownershipReady(gp); ownershipReady(gp)\n\t\treturn value, false", "incomplete or duplicate runnable publication", ""},
