@@ -6,6 +6,7 @@ package ownership_test
 
 import (
 	"debug/elf"
+	"fmt"
 	"internal/testenv"
 	"path/filepath"
 	"strings"
@@ -114,5 +115,44 @@ func main(){_=indirect(2)}`, "ownership:"},
 				t.Fatalf("want %q: %v\n%s", tc.want, err, out)
 			}
 		})
+	}
+}
+
+func TestNestedGenericEffects(t *testing.T) {
+	for _, depth := range []int{1, 3, 5} {
+		for _, effect := range []struct {
+			name, body string
+			added      int
+		}{
+			{"read", "", 0}, {"write-left", "*p += 1;", 1},
+			{"write-right", "*q += 2;", 2}, {"write-both", "*p += 1; *q += 2;", 3},
+		} {
+			for _, alias := range []bool{false, true} {
+				t.Run(fmt.Sprintf("depth%d/%s/alias%t", depth, effect.name, alias), func(t *testing.T) {
+					dir := setup(t)
+					var source strings.Builder
+					fmt.Fprintf(&source, "package main\nfunc leaf[T ~int](p,q *T) T {%s return *p+*q}\n", effect.body)
+					target := "leaf"
+					for i := range depth {
+						next := fmt.Sprintf("relay%d", i)
+						fmt.Fprintf(&source, "func %s[T ~int](p,q *T) T {return %s(p,q)}\n", next, target)
+						target = next
+					}
+					arg, sum := "&y", 12+effect.added
+					if alias {
+						arg, sum = "&x", 8+2*effect.added
+					}
+					fmt.Fprintf(&source, "func main(){x:=4;y:=8;_=y;if %s(&x,%s)==%d{println(\"pass\")}}", target, arg, sum)
+					write(t, dir, "main.go", source.String())
+					if alias && effect.added != 0 {
+						if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "overlapping exclusive borrows") {
+							t.Fatalf("want overlapping borrow diagnostic: %v\n%s", err, out)
+						}
+						return
+					}
+					compareOutputs(t, dir, "pass\n")
+				})
+			}
+		}
 	}
 }
