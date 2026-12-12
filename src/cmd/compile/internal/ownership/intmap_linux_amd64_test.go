@@ -125,3 +125,29 @@ func main(){m:=make(map[int]int);for i:=range 513{m[i]=i};if len(m)==513{println
 		})
 	}
 }
+
+func TestIntegerMapSuspendedOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name, worker string
+		cells        int
+	}{
+		{"both live", "m:=make(map[int]int);m[7]=3;c<-m[7];<-c;if m[7]!=3{println(\"bad\")}", 2},
+		{"worker cleared", "m:=make(map[int]int);m[7]=3;v:=m[7];clear(m);c<-v;<-c", 1},
+		{"before worker make", "c<-3;<-c;m:=make(map[int]int);m[7]=3", 1},
+		{"after worker scope", "v:=0;if true{m:=make(map[int]int);m[7]=3;v=m[7]};c<-v;<-c", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc worker(c chan int){"+tc.worker+"}\n"+`func main(){
+				c:=make(chan int);go worker(c);m:=make(map[int]int);m[7]=4
+				r:=<-c;if r+m[7]==7{println("pass")}
+			}`)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build: %v %s", err, out)
+				}
+				checkWorkerPools(t, filepath.Join(dir, "app"), tc.cells, 0)
+			}
+		})
+	}
+}

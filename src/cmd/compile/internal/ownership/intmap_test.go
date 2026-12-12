@@ -118,6 +118,13 @@ func TestIntegerMapRejections(t *testing.T) {
 		{"iteration", "func main(){m:=make(map[int]int);for k:=range m{_=k}}"},
 		{"moved key", "func main(){p:=new(int);q:=p;m:=make(map[int]int);m[*p]=*q}"},
 		{"send", "func main(){m:=make(map[int]int);c:=make(chan map[int]int,1);c<-m}"},
+		{"made map compared with nil", "func main(){m:=make(map[int]int);if m==nil{return}}"},
+		{"replacement", "func main(){m:=make(map[int]int);m[1]=1;m=make(map[int]int)}"},
+		{"swap", "func main(){m:=make(map[int]int);n:=make(map[int]int);m,n=n,m}"},
+		{"address", "func main(){m:=make(map[int]int);p:=&m;(*p)[3]=1}"},
+		{"aggregate", "func main(){m:=make(map[int]int);var a [1]map[int]int;a[0]=m}"},
+		{"interface", "func main(){m:=make(map[int]int);var x any=m;_=x}"},
+		{"hidden receive", "func main(){m:=make(map[int]int);c:=make(chan int,1);c<-5;m[1]=<-c}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -207,4 +214,34 @@ func test%[1]s()uint64{
 			}
 		}
 	}
+}
+
+func TestIntegerMapArithmetic(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Key int8
+type Table map[Key]int8
+//go:noinline
+func narrow(x int64) Key { return Key(x) }
+func check[T ~int](n T) int {
+	m:=make(Table)
+	k:=Key(-1)
+	m[k]=-7
+	m[narrow(int64(n))]/=2
+	if len(m)!=1 || m[k]!=-3{return 0}
+	m[k]=-7;m[k]%=3;if m[k]!=-1{return 0}
+	m[k]=-7;m[k]>>=1;if m[k]!=-4{return 0}
+	m[k]=-128;m[k]/=-1;if m[k]!=-128{return 0}
+	m[k]%=-1;if m[k]!=0{return 0}
+	m[2]+=0;m[3]|=0;m[4]=m[4]
+	_,p:=m[2];_,q:=m[3];_,r:=m[4]
+	if !p||!q||!r||len(m)!=4{return 0}
+	u:=make(map[uint64]uint8)
+	u[1<<63]=255;u[1<<63]<<=4;u[1<<63]>>=4
+	if u[1<<63]!=15{return 0}
+	u[0]=255;u[0]>>=uint8(255)
+	return int(u[0])+len(m)
+}
+func main(){if check(-1)==4{println("ok")}}`)
+	compareOutputs(t, dir, "ok\n")
 }
