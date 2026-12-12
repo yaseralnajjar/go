@@ -109,6 +109,43 @@ func main(){
 	compareOutputs(t, dir, "pass\n")
 }
 
+func TestBoolMapCompoundAndBlankResults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type B bool
+type U uint8
+func toggle(p *B) B {*p=!*p;return *p}
+func main(){
+ m:=make(map[B]U)
+ n:=make(map[B]B)
+ var k B
+ m[toggle(&k)]--
+ if m[true]!=255 || !k{return}
+ m[k] /= 3
+ m[k] %= 10
+ if m[true]!=5{return}
+ m[n[k]]=m[k]
+ n[n[k]]=true
+ _,ok:=n[k]
+ if ok{return}
+ var v B;v,_=n[!k]
+ if !v{return}
+ var b B
+ b,b=n[b]
+ if !b{return}
+ m[n[k]] <<= 1
+ if m[false]!=10{return}
+ delete(m,n[k])
+ if _,ok:=m[false];ok{return}
+ for i:=range 4{
+  if a:=make(map[B]uint8); i&1==1 {a[k]--;if a[k]!=255{return}} else if len(a)!=0{return}
+ }
+ println("ok")
+}
+`)
+	compareOutputs(t, dir, "ok\n")
+}
+
 func TestBoolMapRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code string }{
