@@ -323,6 +323,9 @@ func writePkgStub(m posMap, noders []*noder) string {
 
 	pw := newPkgWriter(m, pkg, info, otherInfo)
 
+	if base.Flag.Ownership {
+		pw.checkOwnershipSpawns(noders)
+	}
 	pw.collectDecls(noders)
 
 	publicRootWriter := pw.newWriter(pkgbits.SectionMeta, pkgbits.SyncPublic)

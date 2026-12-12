@@ -116,7 +116,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[adapter] = []loader.Sym{workerTramp}
 		callers[spawn] = []loader.Sym{main}
 		callers[shared] = []loader.Sym{main, adapter}
-		callers[lookup("Ready")] = []loader.Sym{schedule}
+		callers[lookup("UpdateStatus")] = []loader.Sym{schedule}
 		mainGUsers = []loader.Sym{schedule, startMain, spawn, exchange}
 	}
 	var spawnCalls, adapterCalls, workerCalls int
@@ -202,6 +202,8 @@ func (ctxt *Link) checkOwnershipText() {
 // A suspended worker may be discarded when main returns. Every
 // reachable checked frame must therefore have bounded execution between
 // rendezvous and be free of heap payloads that would require unwinding.
+// The checker rejects package variables and unsafe imports. The only
+// mutable capture record contains scalar fields and has pinned callers.
 func (ctxt *Link) checkOwnershipWorker(root loader.Sym) {
 	ldr := ctxt.loader
 	seen := map[loader.Sym]bool{root: true}
@@ -225,14 +227,23 @@ func (ctxt *Link) checkOwnershipWorker(root loader.Sym) {
 				todo = append(todo, target)
 				continue
 			}
-			switch ldr.SymName(target) {
-			case "runtime.ownershipExchange", "runtime.ownershipWrite", "runtime.ownershipSharedChan", "runtime.memmove", "runtime.ownershipFatal",
-				"runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
-			default:
-				Exitf("ownership: worker reaches unsupported operation %s from %s", ldr.SymName(target), ldr.SymName(fn))
+			name := ldr.SymName(target)
+			if name != "runtime.ownershipExchange" && name != "runtime.ownershipSharedChan" && !ownershipWorkerLeaf(name) {
+				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
 			}
 		}
 	}
+}
+
+// These runtime leaves retain no checked storage. Type dictionaries may
+// introduce an equality leaf even when the function handles only scalars.
+func ownershipWorkerLeaf(name string) bool {
+	switch name {
+	case "runtime.ownershipWrite", "runtime.ownershipFatal", "runtime.memmove",
+		"runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
+		return true
+	}
+	return false
 }
 
 func ownershipUserStacks() bool {
@@ -265,7 +276,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	switch ldr.SymName(s) {
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipSchedule", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange":
+	case "runtime.ownershipSchedule", "runtime.ownershipSpawn", "runtime.ownershipUpdateStatus", "runtime.ownershipSharedChan", "runtime.ownershipExchange":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipRunMain":
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
@@ -282,15 +293,11 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		// is available. An ABI wrapper cannot be used at this point.
 		relocs := ldr.Relocs(s)
 		return ldr.SymVersion(s) == sym.SymVerABI0 && ldr.IsFromAssembly(s) && relocs.Count() == 0
-	// Scalar type dictionaries may retain these leaf equality routines.
-	case "runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
-		return true
-	case *flagEntrySymbol, "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipWrite",
-		"runtime.ownershipGrowSlice", "runtime.ownershipResize", "runtime.memmove",
-		"runtime.ownershipMap", "runtime.ownershipUnmap", "runtime.ownershipFatal":
+	case *flagEntrySymbol, "runtime.ownershipAlloc", "runtime.ownershipFree",
+		"runtime.ownershipGrowSlice", "runtime.ownershipResize", "runtime.ownershipMap", "runtime.ownershipUnmap":
 		return true
 	}
-	return false
+	return ownershipWorkerLeaf(ldr.SymName(s))
 }
 
 // gogo's private assembly body is the only code permitted to restore SP.

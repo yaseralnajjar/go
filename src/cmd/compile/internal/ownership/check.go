@@ -122,7 +122,7 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
-	sharedMake      ir.Node // compiler-generated channel initializer
+	sharedMake      *ir.AssignStmt // validated definition of the shared channel
 	spawnSite       *ir.GoDeferStmt
 	shared          *ir.Name // the sole shared channel local or formal
 	channels        map[*ir.Name]*localChannel

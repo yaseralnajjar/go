@@ -19,7 +19,6 @@ import (
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/ssagen"
 	"cmd/compile/internal/staticinit"
-	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/walk"
 	"cmd/internal/obj"
@@ -104,8 +103,17 @@ func prepareFunc(fn *ir.Func) {
 	// Do this before walk, as walk needs the LSym to set attributes/relocations
 	// (e.g. in MarkTypeUsedInInterface).
 	ir.InitLSym(fn, true)
-	if base.Flag.Ownership && typecheck.Target.OwnershipUnbounded[fn] {
-		fn.LSym.Func().FuncFlag |= abi.FuncFlagOwnershipUnbounded
+	// Check each final IR body, including generated functions, before walk
+	// lowers bounded range loops to general for loops.
+	if base.Flag.Ownership {
+		ir.Visit(fn, func(n ir.Node) {
+			switch n.Op() {
+			case ir.OFOR, ir.OGOTO:
+				fn.LSym.Func().FuncFlag |= abi.FuncFlagOwnershipUnbounded
+			case ir.OGO:
+				base.FatalfAt(n.Pos(), "unlowered go statement in ownership mode")
+			}
+		})
 	}
 
 	// If this function is a compiler-generated outlined global map

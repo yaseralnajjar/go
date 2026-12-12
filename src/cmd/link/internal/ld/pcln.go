@@ -886,7 +886,7 @@ func writeFuncs(ctxt *Link, sb *loader.SymbolBuilder, funcs []loader.Sym, inlSym
 		// flag uint8
 		var flag abi.FuncFlag
 		if fi.Valid() {
-			flag = fi.FuncFlag()
+			flag = fi.FuncFlag() &^ abi.FuncFlagOwnershipUnbounded // object-only proof metadata
 		}
 		off = sb.SetUint8(ctxt.Arch, off, uint8(flag))
 

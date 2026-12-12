@@ -36,12 +36,6 @@ func (c *checker) initHandoff() {
 	if handoffWorker(c.fn) {
 		c.shared, _ = c.fn.Type().Param(0).Nname.(*ir.Name)
 	}
-	if ir.Any(c.fn, func(n ir.Node) bool { return n.Op() == ir.OFOR || n.Op() == ir.OGOTO }) {
-		if typecheck.Target.OwnershipUnbounded == nil {
-			typecheck.Target.OwnershipUnbounded = make(map[*ir.Func]bool)
-		}
-		typecheck.Target.OwnershipUnbounded[c.fn] = true
-	}
 	if base.Ctxt.Pkgpath != "main" || c.fn.Sym().Name != "main" {
 		return
 	}
@@ -103,7 +97,9 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	adapter := ir.NewFunc(pos, pos, typecheck.Lookup("ownership.worker"), types.NewSignature(nil, nil, nil))
 	adapter.Pragma = ir.Nosplit | ir.Noinline
 	typecheck.DeclFunc(adapter)
-	adapter.Body = ir.Nodes{typecheck.Call(pos, target, args, false)}
+	invoke := typecheck.Call(pos, target, args, false).(*ir.CallExpr)
+	invoke.NoInline = true // the linker verifies this exact edge
+	adapter.Body = ir.Nodes{invoke}
 	typecheck.FinishFuncBody()
 	init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), nil, false))
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))

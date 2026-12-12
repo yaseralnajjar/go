@@ -93,7 +93,7 @@ func ownershipExchange(channel unsafe.Pointer, value uint64, sending bool) uint6
 //
 //go:nosplit
 //go:nowritebarrierrec
-func ownershipReady(gp *g, w *ownershipWait) bool {
+func ownershipUpdateStatus(gp *g, w *ownershipWait) uint32 {
 	status := (*uint32)(unsafe.Pointer(&gp.atomicstatus))
 	switch w.state {
 	case ownershipSending, ownershipReceiving:
@@ -101,7 +101,7 @@ func ownershipReady(gp *g, w *ownershipWait) bool {
 	case ownershipMatched:
 		*status = _Grunnable
 	}
-	return *status == _Grunnable
+	return *status
 }
 
 //go:nosplit
@@ -109,7 +109,7 @@ func ownershipReady(gp *g, w *ownershipWait) bool {
 func ownershipSchedule() {
 	ownershipStartMain()
 	for {
-		if ownershipReady(&ownershipMainG, &ownershipHandoff.main) {
+		if ownershipUpdateStatus(&ownershipMainG, &ownershipHandoff.main) == _Grunnable {
 			ownershipDispatch(&ownershipMainG)
 			continue
 		}
@@ -120,7 +120,7 @@ func ownershipSchedule() {
 			ownershipHandoff.pending = false
 			ownershipStartWorker()
 		}
-		if ownershipReady(&ownershipWorkerG, &ownershipHandoff.worker) {
+		if ownershipUpdateStatus(&ownershipWorkerG, &ownershipHandoff.worker) == _Grunnable {
 			ownershipDispatch(&ownershipWorkerG)
 			if *(*uint32)(unsafe.Pointer(&ownershipWorkerG.atomicstatus)) == _Gdead {
 				ownershipStackFree(&ownershipWorkerG)

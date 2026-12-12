@@ -148,6 +148,8 @@ func TestSharedChannelLifetime(t *testing.T) {
 		{"parked send", `defer println("worker returned"); c<-1; c<-2; println("late")`, `<-c; println("pass")`, "pass\n", 0},
 		{"parked receive", `c<-1; <-c; println("late")`, `<-c; println("pass")`, "pass\n", 0},
 		{"worker done", `<-c; println("done")`, `c<-1; println("pass")`, "done\npass\n", 0},
+		{"runnable", `c<-1; <-c; println("late")`, `<-c;c<-2;println("pass")`, "pass\n", 0},
+		{"empty worker", ``, `<-c`, "", 2},
 		{"both send", `c<-1`, `c<-2`, "", 2},
 		{"both receive", `<-c`, `<-c`, "", 2},
 		{"worker exits", `println("done")`, `<-c`, "done\n", 2},
@@ -293,6 +295,106 @@ func main(){c:=make(chan int);go worker(c);v:=<-c; if v==6{println("pass")}}`)
 		out, err := build(t, dir, "-ownership")
 		if err == nil || !strings.Contains(out, "16384-byte worker stack") || !strings.Contains(out, "main.worker") {
 			t.Fatalf("want worker stack diagnostic: %v\n%s", err, out)
+		}
+	}
+}
+
+// Repeated sends exercise the two independent mailboxes. Direction changes
+// exercise a G that consumes a reply and immediately becomes the next sender.
+func TestWorkerDirectionChanges(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func next(x uint64) uint64 {
+	x ^= x << 13
+	x ^= x >> 7
+	return x ^ (x << 17)
+}
+func word(x uint64) uint64 {
+	if x&3==0 {return 0}
+	if x&3==1 {return ^uint64(0)}
+	if x&3==2 {return 1<<63}
+	return x
+}
+func worker(c chan uint64, x uint64){
+	for range 16384 {
+		x=next(x)
+		if x&16!=0 { c<-word(x) } else {
+			v:=<-c
+			if v!=word(x){println("worker mismatch");return}
+		}
+	}
+}
+func main(){
+	c:=make(chan uint64)
+	x:=uint64(0xd1b54a32d192ed03)
+	go worker(c,x)
+	for range 16384 {
+		x=next(x)
+		if x&16==0 {c<-word(x)} else {
+			v:=<-c
+			if v!=word(x){println("parent mismatch");return}
+		}
+	}
+	println("pass")
+}`)
+	compareOutputs(t, dir, "pass\n")
+}
+
+func TestWorkerSourceBoundaries(t *testing.T) {
+	const worker = "func w(c chan int){c<-1}\n"
+	for _, tc := range []struct{ name, source string }{
+		{"global borrow", "var shared *int\nfunc w(c chan int){c<-*shared}\nfunc main(){c:=make(chan int); go w(c); <-c}"},
+		{"pointer capture", "func w(c chan int,p *int){c<-*p}\nfunc main(){c:=make(chan int); x:=1;go w(c,&x);<-c}"},
+		{"second channel", worker + "func main(){a:=make(chan int);b:=make(chan int);go w(b);<-a}"},
+		{"backward goto", worker + "func main(){c:=make(chan int); L: println(\"again\");go w(c); <-c;goto L}"},
+		{"function variable", worker + "func main(){c:=make(chan int);f:=w;go f(c);<-c}"},
+		{"method", "type t int\nfunc(t) w(c chan int){c<-1}\nfunc main(){c:=make(chan int);go t(1).w(c);<-c}"},
+		{"generic", "func w[T ~int](c chan T){c<-1}\nfunc main(){c:=make(chan int);go w[int](c);<-c}"},
+		{"non-main spawn", worker + "func f(){c:=make(chan int);go w(c);<-c}\nfunc main(){f()}"},
+		{"init spawn", worker + "func init(){c:=make(chan int);go w(c);<-c}\nfunc main(){}"},
+		{"nested receive", worker + "func main(){c:=make(chan int);go w(c);x:=1 + <-c; _=x}"},
+		{"query", worker + "func main(){c:=make(chan int);go w(c);_=len(c)}"},
+		{"range", worker + "func main(){c:=make(chan int);go w(c);for range c{}}"},
+		{"select", worker + "func main(){c:=make(chan int);go w(c);select{case <-c:default:}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.source)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v\n%s", err, out)
+			}
+			out, err := build(t, dir, "-ownership")
+			if err == nil || !strings.Contains(out, "main.go:") || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected source-level rejection: %v\n%s", err, out)
+			}
+		})
+	}
+	for _, typ := range []string{"float64", "complex128", "string", "*int"} {
+		t.Run(typ, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf("package main\nfunc w(c chan %s){<-c}\nfunc main(){c:=make(chan %s);go w(c)}", typ, typ))
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "unsupported parameter or result type") {
+				t.Fatalf("unexpected result: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+func TestWorkerReceiveOnly(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func worker(c <-chan bool){b:=<-c;if b{println("pass")}}
+func main(){c:=make(chan bool);go worker(c);c<-true;c<-false}`)
+	// The second send forces the worker to finish. With no remaining peer,
+	// main must then deadlock.
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		e, ok := err.(*exec.ExitError)
+		if !ok || e.ExitCode() != 2 || string(out) != "pass\nfatal error: all goroutines are asleep - deadlock!\n" {
+			t.Fatalf("run %v: %v\n%s", flags, err, out)
 		}
 	}
 }

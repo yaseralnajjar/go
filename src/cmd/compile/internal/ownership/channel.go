@@ -31,7 +31,7 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 		(mk.Len == nil || len(mk.Len.Init()) == 0) && scalar(p.Type().Elem()) {
 		c.shared = p
 		n.Y = sharedChan(n.Pos(), p.Type())
-		c.sharedMake = n.Y
+		c.sharedMake = n
 		return n
 	}
 	if !direct || !named || p.Class != ir.PAUTO || p.Curfn != c.fn || p.Defn != n ||
@@ -176,12 +176,15 @@ func (c *checker) channelQuery(n, x ir.Node) {
 }
 
 func (c *checker) finishChannels() {
-	if len(c.channels) == 0 {
+	if len(c.channels) == 0 && c.shared == nil {
 		return
 	}
 	var replace func(ir.Node) ir.Node
 	replace = func(n ir.Node) ir.Node {
 		if decl, ok := n.(*ir.Decl); ok {
+			if c.shared != nil && decl.X == c.shared {
+				return n
+			}
 			if ch := c.channels[decl.X]; ch != nil {
 				decl.X = ch.slots
 			}
@@ -189,11 +192,24 @@ func (c *checker) finishChannels() {
 		if v, ok := c.channelQueries[n]; ok {
 			return ir.NewBasicLit(n.Pos(), n.Type(), constant.MakeInt64(v))
 		}
-		if c.shared != nil && (n == c.shared || n == c.sharedMake) {
+		if n == c.sharedMake {
+			for i, init := range n.Init() {
+				n.Init()[i] = replace(init)
+			}
+			return n
+		}
+		// The unsafe.Pointer conversion is the compiler-generated argument
+		// to ownershipExchange. User code cannot import unsafe.
+		if conv, ok := n.(*ir.ConvExpr); ok && c.shared != nil && conv.Op() == ir.OCONVNOP &&
+			conv.Type().Kind() == types.TUNSAFEPTR && conv.X == c.shared && len(conv.Init()) == 0 {
 			return n
 		}
 		if n.Type() != nil && n.Type().IsChan() {
-			reject(n, "unsupported use of a private channel")
+			if n == c.shared {
+				reject(n, "unsupported use of the shared channel")
+			} else {
+				reject(n, "unsupported use of a private channel")
+			}
 			return n
 		}
 		ir.EditChildren(n, replace)
