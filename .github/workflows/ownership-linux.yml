@@ -15,7 +15,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,4 +38,5 @@ jobs:
           GOEXPERIMENT=runtimesecret bin/go test -v -count=1 -run '^TestCore$' runtime/secret | tee "$RUNNER_TEMP/ownership-core.log"
           grep -q '^--- PASS: TestCore ' "$RUNNER_TEMP/ownership-core.log"
           bin/go test -tags=goownership -count=1 -run '^TestOwnershipMap|^FuzzOwnershipMap$' runtime
-          bin/go tool dist test -k
+          # The ownership integration suite builds and executes many small programs.
+          GO_TEST_TIMEOUT_SCALE=4 bin/go tool dist test -k
