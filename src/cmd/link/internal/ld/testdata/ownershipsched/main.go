@@ -24,6 +24,7 @@ import (
 )
 
 type function struct {
+	Index        uint32
 	Member       string
 	ObjectHeader string
 	Inlined      []inlined
@@ -37,6 +38,7 @@ type function struct {
 }
 
 type inlined struct {
+	Package  string `json:",omitempty"`
 	Parent   int32
 	ParentPC int32
 	Callee   string
@@ -143,7 +145,7 @@ func run(path string, names []string, out io.Writer) error {
 func describe(r *goobj.Reader, i uint32, refs map[goobj.SymRef]string) (function, error) {
 	s := r.Sym(i)
 	code := r.Data(i)
-	fn := function{Name: s.Name(r), ABI: s.ABI(), NoSplit: s.NoSplit(), TextSHA256: fmt.Sprintf("%x", sha256.Sum256(code))}
+	fn := function{Index: i, Name: s.Name(r), ABI: s.ABI(), NoSplit: s.NoSplit(), TextSHA256: fmt.Sprintf("%x", sha256.Sum256(code))}
 	var haveInfo bool
 	for _, a := range r.Auxs(i) {
 		if a.Type() == goobj.AuxFuncInfo {
@@ -157,7 +159,11 @@ func describe(r *goobj.Reader, i uint32, refs map[goobj.SymRef]string) (function
 			lengths := info.ReadFuncInfoLengths(data)
 			for k := range lengths.NumInlTree {
 				node := info.ReadInlTree(data, lengths.InlTreeOff, k)
-				fn.Inlined = append(fn.Inlined, inlined{node.Parent, node.ParentPC, targetName(r, node.Func, refs), node.Func})
+				call := inlined{Parent: node.Parent, ParentPC: node.ParentPC, Callee: targetName(r, node.Func, refs), Ref: node.Func}
+				if idx := node.Func.PkgIdx; idx > 0 && idx < uint32(r.NPkg()) {
+					call.Package = r.Pkg(int(idx))
+				}
+				fn.Inlined = append(fn.Inlined, call)
 			}
 			haveInfo = true
 		}

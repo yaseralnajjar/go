@@ -297,3 +297,41 @@ func ownershipSchedule() {
 	ownershipHandoff = ownershipChannel{}
 	ownershipStackFree(&ownershipMainG)
 }
+
+// Every node linked into these two queues belongs to the checked runtime.
+// The channel and node fields give the upstream channel methods their native layout.
+// The wrappers keep a managed channel or sudog from entering this API.
+type ownershipNativeChannel struct {
+	_       notInHeap
+	channel hchan
+}
+
+type ownershipWaitNode struct {
+	_    notInHeap
+	link sudog
+}
+
+func ownershipWaitQueue(c *ownershipNativeChannel, send bool) *waitq {
+	if send {
+		return &c.channel.sendq
+	}
+	return &c.channel.recvq
+}
+
+//go:nosplit
+//go:noinline
+func ownershipWaitPut(c *ownershipNativeChannel, send bool, s *ownershipWaitNode) {
+	ownershipWaitQueue(c, send).enqueue(&s.link)
+}
+
+//go:nosplit
+//go:noinline
+func ownershipWaitTake(c *ownershipNativeChannel, send bool) *sudog {
+	return ownershipWaitQueue(c, send).dequeue()
+}
+
+//go:nosplit
+//go:noinline
+func ownershipWaitRemove(c *ownershipNativeChannel, send bool, s *ownershipWaitNode) {
+	ownershipWaitQueue(c, send).dequeueSudoG(&s.link)
+}
