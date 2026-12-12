@@ -6,6 +6,7 @@ package ownership_test
 
 import (
 	"internal/testenv"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -100,6 +101,28 @@ func main(){c:=make(chan *T);go worker(c);a:=fresh(7);c<-a;p:=<-c;if TARGET==8 {
 					t.Fatalf("build %v: %v\n%s", flags, err, out)
 				}
 				checkWorkerPools(t, filepath.Join(dir, "app"), tc.cells, tc.pages)
+			}
+		})
+	}
+}
+
+func TestPointerChannelDeadlock(t *testing.T) {
+	const send = "p:=newCell();c<-p"
+	const receive = "p:=<-c;_=*p"
+	for _, tc := range []struct{ name, worker, main string }{
+		{"send send", send, send},
+		{"receive receive", receive, receive},
+		{"send after worker returns", "", send},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc newCell()*int{return new(int)}\nfunc w(c chan *int){"+tc.worker+"}\nfunc main(){c:=make(chan *int);go w(c);"+tc.main+"}")
+			if out, err := build(t, dir, "-ownership"); err != nil {
+				t.Fatalf("build: %v\n%s", err, out)
+			}
+			out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+			if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 || string(out) != "fatal error: all goroutines are asleep - deadlock!\n" {
+				t.Fatalf("run: %v %q", err, out)
 			}
 		})
 	}
