@@ -134,6 +134,9 @@ func prepareFunc(fn *ir.Func) {
 
 	ir.CurFunc = fn
 	walk.Walk(fn)
+	if base.Flag.Ownership && fn.HasDefer() {
+		base.FatalfAt(fn.Pos(), "ownership function retains runtime defer state after walk")
+	}
 	if ir.MatchAstDump(fn, "walk") {
 		ir.AstDump(fn, "walk, "+ir.FuncName(fn))
 	}

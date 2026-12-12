@@ -6,16 +6,15 @@
 
 package runtime
 
-import (
-	"internal/runtime/atomic"
-	"unsafe"
-)
+import "unsafe"
 
 var OwnershipAlloc = ownershipAlloc
 var OwnershipFree = ownershipFree
 
+// OwnershipPoolBits is called after all concurrent allocators and releasers
+// have synchronized with the test goroutine.
 func OwnershipPoolBits() (cells, pages uint64) {
-	return atomic.Load64(&ownershipUsed), atomic.Load64(&ownershipPagesUsed)
+	return ownershipUsed, ownershipPagesUsed
 }
 
 func OwnershipTestStackSize() uintptr {

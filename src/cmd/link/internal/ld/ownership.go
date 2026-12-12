@@ -206,6 +206,9 @@ func (ctxt *Link) ownershipWorkerTarget(adapter, main, shared, record loader.Sym
 	ldr := ctxt.loader
 	var worker loader.Sym
 	var handles int
+	if adapter == 0 || !ldr.AttrReachable(adapter) || !ldr.SymType(adapter).IsText() {
+		Exitf("ownership: missing live worker adapter")
+	}
 	rs := ldr.Relocs(adapter)
 	for i := 0; i < rs.Count(); i++ {
 		r := rs.At(i)

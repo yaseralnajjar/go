@@ -12,6 +12,7 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
@@ -24,35 +25,107 @@ func page(v int) *[2048]int {p:=new([2048]int);p[2047]=v;return p}
 func note(p *[2048]int){if p[2047]==17 {println("deferred")}}
 `
 
-// The first send matches main's waiting receive. The worker may then be
-// parked, or matched by main without having resumed when main returns.
-func TestWorkerHeapCleanup(t *testing.T) {
+func TestWorkerHeapCleanup(t *testing.T)   { testWorkerHeapCleanup(t, false) }
+func TestWorkerHeapLifetimes(t *testing.T) { testWorkerHeapCleanup(t, true) }
+
+// A match need not have resumed when main prints its result. Check the
+// owners still mapped at that point, including either side of a move.
+func testWorkerHeapCleanup(t *testing.T, trace bool) {
+	if trace {
+		testenv.MustHaveExecPath(t, "strace")
+		if out, err := testenv.Command(t, "strace", "-qq", "-o", os.DevNull, "true").CombinedOutput(); err != nil {
+			t.Skipf("ptrace unavailable: %v %s", err, out)
+		}
+	}
 	const acquire = "a:=page(17);b:=page(24);"
 	const pinned = acquire + "defer note(a);"
-	for _, tc := range []struct{ name, worker, main, want string }{
-		{"sender", pinned + "c<-a[2047]+b[2047];c<-b[2047]", "x:=<-c;if x==41{println(\"pass\")}", "pass\n"},
-		{"receiver", pinned + "c<-a[2047]+b[2047];<-c", "x:=<-c;if x==41{println(\"pass\")}", "pass\n"},
-		{"matched sender", pinned + "c<-a[2047];c<-b[2047];println(\"late\")", "x:=<-c;y:=<-c;if x+y==41{println(\"pass\")}", "pass\n"},
-		{"matched receiver", pinned + "c<-a[2047]+b[2047];<-c;println(\"late\")", "x:=<-c;c<-1;if x==41{println(\"pass\")}", "pass\n"},
-		{"normal", pinned + "c<-a[2047]+b[2047]", "x:=<-c;if x==41{println(\"pass\")}", "deferred\npass\n"},
-		{"move", acquire + "if flag {q:=a;c<-q[2047]+b[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n"},
-		{"unmoved", acquire + "if !flag {q:=a;c<-q[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n"},
-		{"loop", "for i:=range 8 {p:=page(i);if i==0{continue};c<-p[2047];c<-p[2047]}", "x:=<-c;y:=<-c;z:=<-c;if x+y+z==4{println(\"pass\")}", "pass\n"},
-		{"branch initializer", pinned + "if v:=<-c;v==1 {c<-a[2047]+b[2047];<-c}", "c<-1;x:=<-c;if x==41{println(\"pass\")}", "pass\n"},
+	for _, tc := range []struct {
+		name, worker, main, want string
+		maps, live               int
+	}{
+		{"sender", pinned + "c<-a[2047]+b[2047];c<-b[2047]", "x:=<-c;if x==41{println(\"pass\")}", "pass\n", 2, 2},
+		{"receiver", pinned + "c<-a[2047]+b[2047];<-c", "x:=<-c;if x==41{println(\"pass\")}", "pass\n", 2, 2},
+		{"matched sender", pinned + "c<-a[2047];c<-b[2047];println(\"late\")", "x:=<-c;y:=<-c;if x+y==41{println(\"pass\")}", "pass\n", 2, 2},
+		{"matched receiver", pinned + "c<-a[2047]+b[2047];<-c;println(\"late\")", "x:=<-c;c<-1;if x==41{println(\"pass\")}", "pass\n", 2, 2},
+		{"normal", pinned + "c<-a[2047]+b[2047]", "x:=<-c;if x==41{println(\"pass\")}", "deferred\npass\n", 2, 0},
+		{"move", acquire + "if flag {q:=a;c<-q[2047]+b[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 2},
+		{"unmoved", acquire + "if !flag {q:=a;c<-q[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 2},
+		{"loop", "for i:=range 8 {p:=page(i);if i==0{continue};c<-p[2047];c<-p[2047]}", "x:=<-c;y:=<-c;z:=<-c;if x+y+z==4{println(\"pass\")}", "pass\n", 3, 1},
+		{"branch initializer", pinned + "if v:=<-c;v==1 {c<-a[2047]+b[2047];<-c}", "c<-1;x:=<-c;if x==41{println(\"pass\")}", "pass\n", 2, 2},
+		{"join moved", acquire + "if flag {q:=a;_=q[0]};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 1},
+		{"join retained", acquire + "if !flag {q:=a;_=q[0]};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", workerHeapPrelude+"func w(c chan int,flag bool){"+tc.worker+"}\nfunc main(){c:=make(chan int);go w(c,true);"+tc.main+"}")
-			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=example.org/check=-N -l"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("build %v: %v\n%s", flags, err, out)
 				}
-				out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+				app := filepath.Join(dir, "app")
+				cmd := testenv.Command(t, app)
+				path := filepath.Join(dir, "trace")
+				if trace {
+					cmd = testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,munmap,write", "-o", path, app)
+				}
+				out, err := cmd.CombinedOutput()
 				if err != nil || string(out) != tc.want {
 					t.Fatalf("run %v: %v %q", flags, err, out)
 				}
+				if trace {
+					checkWorkerMappings(t, path, tc.maps, tc.live)
+				}
 			}
 		})
+	}
+}
+
+// Count lifetimes by base and size. The kernel can reuse an address after
+// release and may return success for a duplicate munmap of the same region.
+func checkWorkerMappings(t *testing.T, path string, wantMaps, wantAtWrite int) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alloc := regexp.MustCompile(`^mmap\(NULL, (16384|32768),.* = (0x[0-9a-f]+)$`)
+	free := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), (16384|32768)\)\s+= 0$`)
+	live := make(map[string]string)
+	var maps, payloads, stacks, markers int
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		switch {
+		case strings.HasPrefix(line, "mmap("):
+			m := alloc.FindStringSubmatch(line)
+			if m == nil || live[m[2]] != "" {
+				t.Fatalf("unexpected acquisition: %s", line)
+			}
+			live[m[2]] = m[1]
+			if m[1] == "16384" {
+				maps++
+				payloads++
+			} else {
+				stacks++
+			}
+		case strings.HasPrefix(line, "munmap("):
+			m := free.FindStringSubmatch(line)
+			if m == nil || live[m[1]] != m[2] {
+				t.Fatalf("unexpected release: %s", line)
+			}
+			delete(live, m[1])
+			if m[2] == "16384" {
+				payloads--
+			} else if payloads != 0 {
+				t.Fatalf("stack released with %d worker payloads live", payloads)
+			}
+		case strings.HasPrefix(line, `write(2, "pass\n", 5)`):
+			markers++
+			if payloads != wantAtWrite {
+				t.Fatalf("at main's write: %d live payloads, want %d\n%s", payloads, wantAtWrite, data)
+			}
+		}
+	}
+	if maps != wantMaps || stacks != 2 || markers != 1 || len(live) != 0 {
+		t.Fatalf("unexpected mapping lifetimes:\n%s", data)
 	}
 }
 
@@ -111,7 +184,9 @@ func Page(v int)*[2048]int{p:=new([2048]int);p[2047]=v;return p}`)
 func TestWorkerHeapPoolRelease(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
+//go:noinline
 func cell(v int)*int{p:=new(int);*p=v;return p}
+//go:noinline
 func page(v int)*[512]int{p:=new([512]int);p[511]=v;return p}
 func w(c chan int){
 	a:=cell(1);b:=page(2);d:=page(3);e:=page(4)
@@ -123,10 +198,16 @@ func main(){
 	c:=make(chan int);go w(c);x:=<-c
 	if x+*a+b[511]==15{println("pass")}
 }`)
-	if out, err := build(t, dir, "-ownership"); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		checkWorkerPools(t, filepath.Join(dir, "app"))
 	}
-	path := filepath.Join(dir, "app")
+}
+
+func checkWorkerPools(t *testing.T, path string) {
+	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +246,9 @@ func main(){
 		for _, sym := range syms {
 			if sym.Name != "runtime.ownershipUsed" && sym.Name != "runtime.ownershipPagesUsed" {
 				continue
+			}
+			if sym.Value%8 != 0 {
+				t.Fatalf("%s at %#x is not 64-bit aligned", sym.Name, sym.Value)
 			}
 			var data [8]byte
 			if n, err := syscall.PtracePeekData(pid, uintptr(sym.Value), data[:]); err != nil || n != len(data) {
