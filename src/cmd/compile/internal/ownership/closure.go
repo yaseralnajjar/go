@@ -151,6 +151,7 @@ func closureUses(fn *ir.Func, bindings map[*ir.Name]*ir.OwnershipClosure, sites 
 	for _, p := range bindings {
 		literals[p.Literal] = true
 	}
+	defined := make(map[*ir.OwnershipClosure]bool)
 	var visit func(ir.Node) bool
 	visit = func(n ir.Node) bool {
 		switch n := n.(type) {
@@ -166,6 +167,11 @@ func closureUses(fn *ir.Func, bindings map[*ir.Name]*ir.OwnershipClosure, sites 
 		case *ir.AssignStmt:
 			name, _ := n.X.(*ir.Name)
 			if p := bindings[name]; p != nil && p.Definition == n && n.Y == p.Literal && len(p.Literal.Init()) == 0 {
+				if defined[p] {
+					reject(n, "duplicate stored local closure definition")
+					return true
+				}
+				defined[p] = true
 				for _, init := range n.Init() {
 					if visit(init) {
 						return true
@@ -192,6 +198,10 @@ func closureUses(fn *ir.Func, bindings map[*ir.Name]*ir.OwnershipClosure, sites 
 		case *ir.CallExpr:
 			name, _ := n.Fun.(*ir.Name)
 			if p := bindings[name]; p != nil && n.Op() == ir.OCALLFUNC && n.RType == nil {
+				if !defined[p] {
+					reject(n, "stored local closure call precedes its verified definition")
+					return true
+				}
 				if sites == nil {
 					p.Calls = append(p.Calls, n)
 				} else if sites[n] != p {

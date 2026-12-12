@@ -7,6 +7,7 @@ package ownership_test
 import (
 	"internal/testenv"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -123,6 +124,91 @@ func main(){if coupled(2)==28 && epoch(8)==116 && nested()==506 && param(2)==27 
 		obj, err := testenv.Command(t, testenv.GoToolPath(t), "tool", "objdump", "-s", "^main.param$", app).CombinedOutput()
 		if err != nil || strings.Count(string(obj), "CALL main.param.func1(SB)") != 2 {
 			t.Fatalf("direct calls %v: %v\n%s", flags, err, obj)
+		}
+	}
+}
+
+// The two closures in Run share their receiver’s frame-local accumulator.
+// Compare repeated writes, reads and parameter changes with a scalar oracle.
+func TestStoredClosureHistories(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Runner interface { Run(int) int }
+type Add int
+type Other int
+func (n Add) Run(history int)int{
+	state:=int(n)
+	add:=func(x int)int{state+=x;return state}
+	read:=func()int{return state}
+	score:=0
+	for j:=0;j<6;j++{
+		op:=(history>>(2*j))&3
+		if op==0{score+=add(j+1)}else if op==1{score+=read()}else if op==2{state=j;score+=state}else{score+=add(add(1))}
+	}
+	return score+state
+}
+func(n Other)Run(history int)int{return int(n)-history}
+func check(h int)int{var r Runner=Add(9);if h<0{r=Other(5)};return r.Run(h)}
+func main(){sum:=0;for h:=0;h<4096;h++{sum+=check(h)};if sum==`+strconv.Itoa(historySum())+` && check(-4)==9{println("ok")}}
+`)
+	for _, version := range []string{"1.21", "1.22"} {
+		t.Run(version, func(t *testing.T) {
+			write(t, dir, "go.mod", "module example.org/check\ngo "+version+"\n")
+			compareOutputs(t, dir, "ok\n")
+		})
+	}
+}
+
+func historySum() int {
+	total := 0
+	for h := range 4096 {
+		value := 9
+		for step := range 6 {
+			switch h >> (2 * step) & 3 {
+			case 0:
+				value += step + 1
+			case 2:
+				value = step
+			case 3:
+				value = 2 * (value + 1)
+			}
+			total += value
+		}
+		total += value
+	}
+	return total
+}
+
+// Captured parameters precede the explicit ones in the direct entry ABI.
+// Keep a real array live across the write so the linker must count the frame.
+func TestStoredClosureFrame(t *testing.T) {
+	dir := setup(t)
+	const program = `package main
+type pad [WIDTH]byte
+func set(p *pad,i int,v byte){p[i&7]=v}
+func get(p *pad,i int)int{return int(p[i&7])}
+func run(state int8, offset int)int{
+	call:=func(a,b,c,d,e,f,g,h,i,j,k int)int{
+		var p pad
+		set(&p,k,byte(offset))
+		state+=int8(a+2*b+3*c+4*d+5*e+6*f+7*g+8*h+9*i+10*j+11*k)
+		return int(state)+get(&p,k)
+	}
+	v:=call(1,2,3,4,5,6,7,8,9,10,11)
+	return 100*v+call(11,10,9,8,7,6,5,4,3,2,1)
+}
+func main(){if run(17,3)==1444{println("ok")}}
+`
+	// 506 and 286 are the two weighted sums. Accumulation takes place in int8.
+	for _, width := range []int{8192, 32768} {
+		write(t, dir, "main.go", strings.ReplaceAll(program, "WIDTH", strconv.Itoa(width)))
+		if width == 8192 {
+			compareOutputs(t, dir, "ok\n")
+			continue
+		}
+		out, err := build(t, dir, "-ownership")
+		if err == nil || !strings.Contains(out, "exceeds the 16384-byte main stack") || !strings.Contains(out, "main.run.func1") {
+			t.Fatalf("oversized callback: %v\n%s", err, out)
 		}
 	}
 }
