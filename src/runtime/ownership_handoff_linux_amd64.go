@@ -95,13 +95,12 @@ func ownershipExchangeCore(own, peer *ownershipWait, value uint64, sending bool)
 	if own.state != ownershipIdle {
 		ownershipFatal()
 	}
-	if sending && peer.state == ownershipReceiving {
-		peer.word = value
+	if ownershipWaitMatch(own, peer, sending) {
 		peer.state = ownershipMatched
-		return 0, false
-	}
-	if !sending && peer.state == ownershipSending {
-		peer.state = ownershipMatched
+		if sending {
+			peer.word = value
+			return 0, false
+		}
 		return peer.word, false
 	}
 	own.state = ownershipReceiving
@@ -155,19 +154,20 @@ func ownershipExchangePointerCore(own, peer *ownershipMailbox, value *notInHeap,
 	if own.state != ownershipIdle || own.payload != nil || sending != (value != nil) {
 		ownershipFatal()
 	}
-	if sending && peer.state == ownershipReceiving {
-		if peer.payload != nil {
-			ownershipFatal()
+	if ownershipWaitMatch(&own.ownershipWait, &peer.ownershipWait, sending) {
+		peer.state = ownershipMatched
+		if sending {
+			if peer.payload != nil {
+				ownershipFatal()
+			}
+			peer.payload = value
+			return nil, false
 		}
-		peer.payload, peer.state = value, ownershipMatched
-		return nil, false
-	}
-	if !sending && peer.state == ownershipSending {
 		result := peer.payload
 		if result == nil {
 			ownershipFatal()
 		}
-		peer.payload, peer.state = nil, ownershipMatched
+		peer.payload = nil
 		return result, false
 	}
 	own.state = ownershipReceiving
@@ -274,6 +274,7 @@ func ownershipSchedule() {
 		if ownershipHandoff.main.state != ownershipIdle || (state != ownershipSending && state != ownershipReceiving && state != ownershipMatched) {
 			ownershipFatal()
 		}
+		ownershipWaitCancel(state)
 		ownershipHandoff.worker.state = ownershipCancelled
 		status := atomic.Load(ownershipStatus(&ownershipWorkerG))
 		if status == _Gwaiting {
@@ -291,7 +292,11 @@ func ownershipSchedule() {
 		}
 		ownershipStackFree(&ownershipWorkerG)
 	}
-	if ownershipTake() != nil || ownershipHandoff.main.payload != nil || ownershipHandoff.worker.payload != nil {
+	n := &ownershipNativeWait
+	if ownershipTake() != nil || ownershipHandoff.main.payload != nil || ownershipHandoff.worker.payload != nil ||
+		!ownershipWaitLinks(&n.channel.channel.sendq, nil, nil) || !ownershipWaitLinks(&n.channel.channel.recvq, nil, nil) ||
+		!ownershipWaitNodeOK(&n.main.link, nil) || !ownershipWaitNodeOK(&n.worker.link, nil) ||
+		n.main.link.next != nil || n.main.link.prev != nil || n.worker.link.next != nil || n.worker.link.prev != nil {
 		ownershipFatal()
 	}
 	ownershipHandoff = ownershipChannel{}
@@ -318,20 +323,147 @@ func ownershipWaitQueue(c *ownershipNativeChannel, send bool) *waitq {
 	return &c.channel.recvq
 }
 
+// A raw tagged runtime may contain ordinary barriered wrappers when its
+// dependencies were built without inline bodies. The ownership linker
+// admits only the exact relocation-free specialization of each wrapper.
+//
 //go:nosplit
 //go:noinline
+//go:yeswritebarrierrec
 func ownershipWaitPut(c *ownershipNativeChannel, send bool, s *ownershipWaitNode) {
 	ownershipWaitQueue(c, send).enqueue(&s.link)
 }
 
 //go:nosplit
 //go:noinline
+//go:yeswritebarrierrec
 func ownershipWaitTake(c *ownershipNativeChannel, send bool) *sudog {
 	return ownershipWaitQueue(c, send).dequeue()
 }
 
 //go:nosplit
 //go:noinline
+//go:yeswritebarrierrec
 func ownershipWaitRemove(c *ownershipNativeChannel, send bool, s *ownershipWaitNode) {
 	ownershipWaitQueue(c, send).dequeueSudoG(&s.link)
+}
+
+// The two mailboxes hold data and cancellation state. The native channel
+// queues hold the corresponding waiters, one static sudog per goroutine.
+type ownershipWaitState struct {
+	channel      ownershipNativeChannel
+	main, worker ownershipWaitNode
+}
+
+var ownershipNativeWait ownershipWaitState
+
+// Validate the links before passing a queue to the upstream method. A
+// checked handoff has at most two waiters. Only dereference known nodes.
+func ownershipWaitLinks(q *waitq, first, last *sudog) bool {
+	if q.first != first || q.last != last {
+		return false
+	}
+	if first == nil || last == nil {
+		return first == last
+	}
+	if first.prev != nil || last.next != nil {
+		return false
+	}
+	return first == last || first.next == last && last.prev == first
+}
+
+// No user value or stack address is stored in a sudog. Only the two static
+// G descriptors may occupy its g field while it is linked.
+func ownershipWaitNodeOK(n *sudog, gp *g) bool {
+	return n.g == gp && !n.isSelect && n.elem.vp == nil && n.elem.vu == 0 && n.c.vp == nil && n.c.vu == 0
+}
+
+//go:noinline
+//go:nosplit
+//go:nowritebarrierrec
+func ownershipWaitMatch(own, peer *ownershipWait, sending bool) bool {
+	n := &ownershipNativeWait
+	self, other := &n.main, &n.worker
+	gp, otherG := &ownershipMainG, &ownershipWorkerG
+	if own == &ownershipHandoff.worker.ownershipWait && peer == &ownershipHandoff.main.ownershipWait {
+		self, other = other, self
+		gp, otherG = otherG, gp
+	} else if own != &ownershipHandoff.main.ownershipWait || peer != &ownershipHandoff.worker.ownershipWait {
+		ownershipFatal()
+	}
+	if getg() != gp || !ownershipWaitNodeOK(&self.link, nil) || self.link.next != nil || self.link.prev != nil {
+		ownershipFatal()
+	}
+	var opposite, same *sudog
+	switch peer.state {
+	case ownershipSending, ownershipReceiving:
+		if !ownershipWaitNodeOK(&other.link, otherG) {
+			ownershipFatal()
+		}
+		if sending == (peer.state == ownershipSending) {
+			same = &other.link
+		} else {
+			opposite = &other.link
+		}
+	case ownershipIdle, ownershipMatched:
+		if !ownershipWaitNodeOK(&other.link, nil) || other.link.next != nil || other.link.prev != nil {
+			ownershipFatal()
+		}
+	default:
+		ownershipFatal()
+	}
+	match := ownershipWaitQueue(&n.channel, !sending)
+	block := ownershipWaitQueue(&n.channel, sending)
+	if !ownershipWaitLinks(match, opposite, opposite) || !ownershipWaitLinks(block, same, same) {
+		ownershipFatal()
+	}
+	if match.first != nil {
+		sg := ownershipWaitTake(&n.channel, !sending)
+		if sg != opposite || !ownershipWaitLinks(match, nil, nil) {
+			ownershipFatal()
+		}
+		setGNoWB(&other.link.g, nil)
+		return true
+	}
+	setGNoWB(&self.link.g, gp)
+	ownershipWaitPut(&n.channel, sending, self)
+	first := &self.link
+	if same != nil {
+		first = same
+	}
+	if !ownershipWaitLinks(block, first, &self.link) {
+		ownershipFatal()
+	}
+	return false
+}
+
+// A matched worker was unlinked by its peer. An unmatched worker has to
+// leave the native queue before cancellation can reclaim its payload.
+//
+//go:noinline
+//go:nosplit
+//go:nowritebarrierrec
+func ownershipWaitCancel(state uint8) {
+	n := &ownershipNativeWait
+	send := state == ownershipSending
+	q := ownershipWaitQueue(&n.channel, send)
+	if !ownershipWaitLinks(ownershipWaitQueue(&n.channel, !send), nil, nil) {
+		ownershipFatal()
+	}
+	if state == ownershipMatched {
+		if !ownershipWaitLinks(q, nil, nil) || !ownershipWaitNodeOK(&n.worker.link, nil) {
+			ownershipFatal()
+		}
+		return
+	}
+	w := &n.worker
+	if state != ownershipReceiving && !send || !ownershipWaitNodeOK(&w.link, &ownershipWorkerG) ||
+		!ownershipWaitLinks(q, &w.link, &w.link) {
+		ownershipFatal()
+	}
+	ownershipWaitRemove(&n.channel, send, w)
+	if !ownershipWaitLinks(q, nil, nil) || w.link.prev != nil || w.link.next != nil {
+		ownershipFatal()
+	}
+	setGNoWB(&w.link.g, nil)
 }

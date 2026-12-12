@@ -3276,13 +3276,16 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 		p.Internal.Asmflags = BuildAsmflags.For(ld, p)
 		gc := BuildGcflags.forPackage(ld, p)
 		p.Internal.Gcflags = gc.flags
-		if cfg.BuildOwnership && p.Standard && p.ImportPath == "runtime" {
+		if cfg.BuildOwnership && p.Standard && (p.ImportPath == "runtime" || p.ImportPath == "internal/runtime/atomic") {
 			// Native queue admission checks the optimized upstream machine code.
 			// Keep ordinary debug settings on all checked application packages.
-			disablesOptimization := func(flag string) bool { return flag == "-N" || flag == "-l" }
+			// The channel dequeue also needs the atomic CAS inline body.
+			disablesOptimization := func(flag string) bool {
+				return flag == "-l" || flag == "-N" && p.ImportPath == "runtime"
+			}
 			if slices.ContainsFunc(gc.flags, disablesOptimization) {
-				if gc.pattern == "runtime" {
-					base.Fatalf("go: -ownership requires optimized runtime code; apply -N and -l to application packages")
+				if gc.pattern == p.ImportPath {
+					base.Fatalf("go: -ownership requires optimized runtime code in %s; apply -N and -l to application packages", p.ImportPath)
 				}
 				p.Internal.Gcflags = slices.DeleteFunc(slices.Clone(gc.flags), disablesOptimization)
 				normalizedRuntime = true

@@ -272,6 +272,11 @@ func checkWorkerPools(t *testing.T, path string, cells, pages int) {
 
 func checkWorkerExit(t *testing.T, path string, cells, pages int, atExit func(*elf.File, []elf.Symbol, int)) {
 	t.Helper()
+	checkWorkerSnapshots(t, path, cells, pages, nil, atExit)
+}
+
+func checkWorkerSnapshots(t *testing.T, path string, cells, pages int, atWrite, atExit func(*elf.File, []elf.Symbol, int)) {
+	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -353,6 +358,9 @@ func checkWorkerExit(t *testing.T, path string, cells, pages int, atExit func(*e
 		}
 	}
 	checkPools(cells, pages)
+	if atWrite != nil {
+		atWrite(f, syms, pid)
+	}
 	if err = syscall.PtraceCont(pid, 0); err != nil {
 		t.Fatal(err)
 	}

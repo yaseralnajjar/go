@@ -97,6 +97,9 @@ func main(){
 	if out, err := build(t, dir, "-ownership", "-gcflags=all=-l", "-gcflags=runtime=-l"); err == nil || !strings.Contains(out, "requires optimized runtime code") {
 		t.Fatalf("last matching runtime flags: %v %s", err, out)
 	}
+	if out, err := build(t, dir, "-ownership", "-gcflags=internal/runtime/atomic=-l"); err == nil || !strings.Contains(out, "requires optimized runtime code in internal/runtime/atomic") {
+		t.Fatalf("explicitly disabled CAS inlining: %v %s", err, out)
+	}
 	// This counted compiler flag bypasses the driver's normalization.
 	// The raw archive still has to pass the independent link-time check.
 	if out, err := build(t, dir, "-ownership", "-gcflags=runtime=-l=1"); err == nil || !strings.Contains(out, "unverified native run queue entry") {
@@ -124,12 +127,24 @@ func checkQueueCounters(t *testing.T, p elf.Symbol, pid int, offset func(string,
 	}
 }
 
-// The first exchange starts the worker. The second matches it immediately
-// before main returns. Only main, worker, main and the drop continuation run.
+// The first exchange starts the worker. Main either matches the worker
+// again or returns while its peer is still waiting. Observe the queues
+// on both sides of a match and after the drop continuation retires.
 func TestNativeQueueMatchedOwner(t *testing.T) {
-	for _, tc := range []struct{ name, worker, main string }{
-		{"sender", "a:=cell(); c<-a; b:=cell(); c<-b", "a:=<-c; println(\"pass\"); b:=<-c; _=*a+*b"},
-		{"receiver", "a:=<-c; b:=<-c; _=*a+*b", "a:=cell(); c<-a; b:=cell(); println(\"pass\"); c<-b"},
+	const sender = "a:=cell(); c<-a; b:=cell(); c<-b"
+	const receiver = "a:=<-c; b:=<-c; _=*a+*b"
+	const sending, receiving, matched = 1, 2, 3
+	for _, tc := range []struct {
+		name, worker, main string
+		state              byte
+		payload            bool
+	}{
+		{"sender/before_match", sender, "a:=<-c; println(\"pass\"); b:=<-c; _=*a+*b", sending, true},
+		{"sender/after_match", sender, "a:=<-c; b:=<-c; println(\"pass\"); _=*a+*b", matched, false},
+		{"sender/unmatched", sender, "a:=<-c; println(\"pass\"); _=*a", sending, true},
+		{"receiver/before_match", receiver, "a:=cell(); c<-a; b:=cell(); println(\"pass\"); c<-b", receiving, false},
+		{"receiver/after_match", receiver, "a:=cell(); c<-a; b:=cell(); c<-b; println(\"pass\")", matched, true},
+		{"receiver/unmatched", receiver, "a:=cell(); c<-a; b:=cell(); println(\"pass\"); _=*b", receiving, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -137,7 +152,10 @@ func TestNativeQueueMatchedOwner(t *testing.T) {
 			if out, err := build(t, dir, "-ownership"); err != nil {
 				t.Fatalf("build: %v %s", err, out)
 			}
-			checkWorkerExit(t, filepath.Join(dir, "app"), 2, 0, func(f *elf.File, syms []elf.Symbol, pid int) {
+			checkWorkerSnapshots(t, filepath.Join(dir, "app"), 2, 0, func(f *elf.File, syms []elf.Symbol, pid int) {
+				checkNativeWaitSnapshot(t, f, syms, pid, tc.state, tc.payload)
+			}, func(f *elf.File, syms []elf.Symbol, pid int) {
+				checkNativeWaitSnapshot(t, f, syms, pid, 0, false)
 				for _, s := range syms {
 					if s.Name == "runtime.ownershipP" {
 						checkQueueCounters(t, s, pid, bootstrapOffsets(t, f), 4)
@@ -150,12 +168,82 @@ func TestNativeQueueMatchedOwner(t *testing.T) {
 	}
 }
 
+// Read native memory at the user-visible write and at process exit. The
+// ELF supplies the layout so this check observes the queues the code uses.
+func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid int, workerState byte, workerPayload bool) {
+	t.Helper()
+	off := bootstrapOffsets(t, f)
+	addr := func(name string) uint64 {
+		t.Helper()
+		for _, s := range syms {
+			if s.Name == "runtime."+name {
+				return s.Value
+			}
+		}
+		t.Fatalf("missing runtime.%s", name)
+		return 0
+	}
+	word := func(at uint64) uint64 {
+		t.Helper()
+		var b [8]byte
+		if n, err := syscall.PtracePeekData(pid, uintptr(at), b[:]); n != len(b) || err != nil {
+			t.Fatalf("read at %#x: %d %v", at, n, err)
+		}
+		return binary.LittleEndian.Uint64(b[:])
+	}
+	native, boxes := addr("ownershipNativeWait"), addr("ownershipHandoff")
+	channel := native + off("runtime.ownershipWaitState", "channel") + off("runtime.ownershipNativeChannel", "channel")
+	for _, role := range []string{"main", "worker"} {
+		node := native + off("runtime.ownershipWaitState", role) + off("runtime.ownershipWaitNode", "link")
+		mailbox := boxes + off("runtime.ownershipChannel", role)
+		var state byte
+		var gp uint64
+		if role == "worker" {
+			state = workerState
+			if state == 1 || state == 2 {
+				gp = addr("ownershipWorkerG")
+			}
+		}
+		got := byte(word(mailbox + off("runtime.ownershipMailbox", "ownershipWait") + off("runtime.ownershipWait", "state")))
+		payload := word(mailbox + off("runtime.ownershipMailbox", "payload"))
+		if got != state || (payload != 0) != (role == "worker" && workerPayload) {
+			t.Errorf("%s mailbox state=%d payload=%#x, want state %d", role, got, payload, state)
+		}
+		if word(node+off("runtime.sudog", "g")) != gp || word(node+off("runtime.sudog", "next")) != 0 ||
+			word(node+off("runtime.sudog", "prev")) != 0 || byte(word(node+off("runtime.sudog", "isSelect"))) != 0 {
+			t.Errorf("%s has invalid sudog links or identity", role)
+		}
+		for _, base := range []uint64{node + off("runtime.sudog", "elem"), node + off("runtime.sudog", "c") + off("runtime.maybeTraceableChan", "maybeTraceablePtr")} {
+			if word(base+off("runtime.maybeTraceablePtr", "vp")) != 0 || word(base+off("runtime.maybeTraceablePtr", "vu")) != 0 {
+				t.Errorf("%s retains a stack or channel address", role)
+			}
+		}
+	}
+	for i, name := range []string{"sendq", "recvq"} {
+		var want uint64
+		if workerState == byte(i+1) {
+			want = native + off("runtime.ownershipWaitState", "worker") + off("runtime.ownershipWaitNode", "link")
+		}
+		q := channel + off("runtime.hchan", name)
+		if first, last := word(q+off("runtime.waitq", "first")), word(q+off("runtime.waitq", "last")); first != want || last != want {
+			t.Errorf("%s=[%#x,%#x], want %#x", name, first, last, want)
+		}
+	}
+}
+
 func TestNativeHandoffQueueFailures(t *testing.T) {
 	const handoff = "ownership_handoff_linux_amd64.go"
 	const start = "ownershipStartWorker()\n\t\t\townershipPublish(&ownershipWorkerG)"
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
+		{"skipped native dequeue", handoff, "sg := ownershipWaitTake(&n.channel, !sending)", "sg := opposite; if other.link.ticket != 0 { sg = ownershipWaitTake(&n.channel, !sending) }", "", ""},
+		{"crossed native queues", handoff, "sg := ownershipWaitTake(&n.channel, !sending)", "sg := ownershipWaitTake(&n.channel, sending)", "", ""},
+		{"wrong waiter", handoff, "ownershipWaitPut(&n.channel, sending, self)", "ownershipWaitPut(&n.channel, sending, other)", "", ""},
+		{"select waiter", handoff, "if getg() != gp || !ownershipWaitNodeOK", "self.link.isSelect = true; if getg() != gp || !ownershipWaitNodeOK", "", ""},
+		{"waiter stack address", handoff, "if getg() != gp || !ownershipWaitNodeOK", "self.link.elem.vu = 1; if getg() != gp || !ownershipWaitNodeOK", "", ""},
+		{"wrong cancel queue", handoff, "ownershipWaitRemove(&n.channel, send, w)", "ownershipWaitRemove(&n.channel, !send, w)", "", "pass\n"},
+		{"changed channel leaf", "chan.go", "sgp.next = nil\n\tx := q.last", "if sgp.isSelect { return }; sgp.next = nil\n\tx := q.last", "unverified native channel wait queue entry runtime.ownershipWaitPut", ""},
 		{"unpublished worker", handoff, start, "ownershipStartWorker()", "", ""},
 		{"empty publication", handoff, "gQueue{head: u, tail: u, size: 1}", "gQueue{}", "", ""},
 		{"foreign slot", handoff, put, put + "\n\townershipP.runq[tail%uint32(len(ownershipP.runq))] = 0", "", ""},
@@ -167,7 +255,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", `package main
-func worker(c chan int){c<-47}
+func worker(c chan int){c<-47;c<-99}
 func main(){c:=make(chan int);go worker(c);v:=<-c;if v==47{println("pass")}}
 `)
 			original := filepath.Join(testenv.GOROOT(t), "src", "runtime", tc.file)

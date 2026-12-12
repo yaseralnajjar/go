@@ -107,6 +107,10 @@ func (ctxt *Link) checkOwnershipText() {
 	workerG := ldr.Lookup("runtime.ownershipWorkerG", 0)
 	state := ldr.Lookup("runtime.ownershipHandoff", 0)
 	queue := ldr.Lookup("runtime.ownershipP", 0)
+	waitState := ldr.Lookup("runtime.ownershipNativeWait", 0)
+	waitMatch, waitCancel := lookup("WaitMatch"), lookup("WaitCancel")
+	waitPut, waitTake, waitRemove := lookup("WaitPut"), lookup("WaitTake"), lookup("WaitRemove")
+	var wantWaitCalls int
 	publish, take := lookup("Publish"), lookup("Take")
 	put := ldr.Lookup("runtime.runqputbatch", sym.SymVerABIInternal)
 	get := ldr.Lookup("runtime.runqget", sym.SymVerABIInternal)
@@ -144,11 +148,19 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[shared] = []loader.Sym{main, adapter}
 		callers[publish], callers[take] = []loader.Sym{schedule}, []loader.Sym{schedule}
 		callers[put], callers[get] = []loader.Sym{publish}, []loader.Sym{take}
-		ctxt.checkOwnershipQueueLeaf(get, "67e45102cb6231610ca12a909a05bae313c774fa79728fc735ac4d891e3c91c3")
-		ctxt.checkOwnershipQueueLeaf(put, "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941")
-		mainGUsers = []loader.Sym{schedule, startMain, spawn, exchange, ptrExchange}
+		ctxt.checkOwnershipQueueLeaf(get, "run", "67e45102cb6231610ca12a909a05bae313c774fa79728fc735ac4d891e3c91c3")
+		ctxt.checkOwnershipQueueLeaf(put, "run", "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941")
+		callers[waitMatch], callers[waitCancel] = []loader.Sym{core, ptrCore}, []loader.Sym{schedule}
+		callers[waitPut], callers[waitTake], callers[waitRemove] = []loader.Sym{waitMatch}, []loader.Sym{waitMatch}, []loader.Sym{waitCancel}
+		if reachable(core) || reachable(ptrCore) {
+			wantWaitCalls = 1
+			ctxt.checkOwnershipWaitLeaf(waitPut, "enqueue", "b21dcba44442e2426080f8db68825df53aa20de44028218794ae71bbe990cd7e")
+			ctxt.checkOwnershipWaitLeaf(waitTake, "dequeue", "3cd8f63726b448f775e57dc850234b3cbd69dc508edc280a87bc43d891bc3f3b")
+		}
+		ctxt.checkOwnershipWaitLeaf(waitRemove, "dequeueSudoG", "da1745ee3f2e120c53c65b445ef933934fa914c1646e382d13c67e2cbc06d1a5")
+		mainGUsers = []loader.Sym{schedule, startMain, spawn, exchange, ptrExchange, waitMatch}
 	}
-	var spawnCalls, adapterCalls, puts, gets int
+	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
@@ -171,6 +183,10 @@ func (ctxt *Link) checkOwnershipText() {
 						switch name := ldr.SymName(info.InlTree(k).Func); name {
 						case "runtime.runqget", "runtime.runqputbatch", "runtime.runqempty":
 							Exitf("ownership: %s inlines private native queue operation %s", ldr.SymName(s), name)
+						case "runtime.(*waitq).enqueue", "runtime.(*waitq).dequeue", "runtime.(*waitq).dequeueSudoG":
+							if s != waitPut && s != waitTake && s != waitRemove {
+								Exitf("ownership: %s inlines private channel wait queue operation %s", ldr.SymName(s), name)
+							}
 						}
 					}
 				}
@@ -221,15 +237,22 @@ func (ctxt *Link) checkOwnershipText() {
 					puts++
 				case get:
 					gets++
+				case waitPut:
+					waitPuts++
+				case waitTake:
+					waitTakes++
+				case waitRemove:
+					waitRemoves++
 				case spawn:
 					spawnCalls++
 				case adapter:
 					adapterCalls++
 				}
 				if target == queue && s != publish && s != take ||
+					target == waitState && s != waitMatch && s != waitCancel && s != schedule ||
 					target == record && s != main && s != adapter ||
-					target == workerG && s != schedule && s != startWorker && s != spawn && s != workerExchange && s != ptrWorker ||
-					target == state && s != schedule && s != spawn && s != exchange && s != workerExchange && s != ptrExchange && s != ptrWorker && s != shared {
+					target == workerG && s != schedule && s != startWorker && s != spawn && s != workerExchange && s != ptrWorker && s != waitMatch && s != waitCancel ||
+					target == state && s != schedule && s != spawn && s != exchange && s != workerExchange && s != ptrExchange && s != ptrWorker && s != shared && s != waitMatch {
 					Exitf("ownership: %s references private worker state %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
@@ -248,6 +271,9 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 	if handoff && (puts != 1 || gets != 1) {
 		Exitf("ownership: native run queue requires one direct publisher and consumer")
+	}
+	if handoff && (waitRemoves != 1 || waitPuts != wantWaitCalls || waitTakes != wantWaitCalls) {
+		Exitf("ownership: incomplete native channel wait queue calls")
 	}
 	if unsupported != 0 {
 		Exitf("ownership: generated code requires unsupported function %s", ldr.SymName(unsupported))
@@ -421,6 +447,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipSchedule", "runtime.ownershipSpawn", "runtime.ownershipUpdateStatus", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipExchangePointerCore":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":
+		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipTake":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipPublish", "runtime.runqget", "runtime.runqputbatch":
@@ -449,10 +477,10 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 
 // The admitted upstream 1.27.5 amd64/v1 leaves have no relocations, so
 // the checked text bytes also identify every memory access and branch.
-func (ctxt *Link) checkOwnershipQueueLeaf(s loader.Sym, hash string) {
+func (ctxt *Link) checkOwnershipQueueLeaf(s loader.Sym, kind, hash string) {
 	ldr := ctxt.loader
 	if s == 0 || !ldr.AttrReachable(s) {
-		Exitf("ownership: missing native run queue entry")
+		Exitf("ownership: missing native %s queue entry", kind)
 	}
 	info := ldr.FuncInfo(s)
 	relocs := ldr.Relocs(s)
@@ -460,7 +488,33 @@ func (ctxt *Link) checkOwnershipQueueLeaf(s loader.Sym, hash string) {
 	if unit == nil || unit.Lib.Pkg != "runtime" || ldr.IsFromAssembly(s) || !info.Valid() ||
 		info.Locals() != 0 || !ldr.IsNoSplit(s) || relocs.Count() != 0 ||
 		fmt.Sprintf("%x", sha256.Sum256(ldr.Data(s))) != hash {
-		Exitf("ownership: unverified native run queue entry %s", ldr.SymName(s))
+		Exitf("ownership: unverified native %s queue entry %s", kind, ldr.SymName(s))
+	}
+}
+
+// Check the compiled specialization and the stock methods whose inlined
+// field accesses it contains. Only dequeue may include the select CAS.
+func (ctxt *Link) checkOwnershipWaitLeaf(s loader.Sym, method, hash string) {
+	ctxt.checkOwnershipQueueLeaf(s, "channel wait", hash)
+	ldr := ctxt.loader
+	info := ldr.FuncInfo(s)
+	info.Preload()
+	want := []string{"runtime.ownershipWaitQueue", "runtime.(*waitq)." + method}
+	if method == "dequeue" {
+		want = append(want, "internal/runtime/atomic.(*Uint32).CompareAndSwap")
+	}
+	if int(info.NumInlTree()) != len(want) {
+		Exitf("ownership: unverified native wait queue inline tree in %s", ldr.SymName(s))
+	}
+	for i, name := range want {
+		call := info.InlTree(i)
+		parent := int32(-1)
+		if i == 2 {
+			parent = 1
+		}
+		if call.Parent != parent || ldr.SymName(call.Func) != name {
+			Exitf("ownership: unverified native wait queue inline call in %s", ldr.SymName(s))
+		}
 	}
 }
 

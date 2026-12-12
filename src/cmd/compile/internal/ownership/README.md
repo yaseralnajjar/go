@@ -107,7 +107,19 @@ For each requested text symbol and ABI, the report includes the object member, r
 
 For the Go 1.27.5 Linux/amd64 runtime, the channel constructor has three calls to `runtime.mallocgc`. The local run-queue reader is a zero-local nosplit leaf. The private `gogo` assembly has a register jump without a call relocation, and `systemstack` includes an indirect jump as well as two indirect calls. These findings rule out admitting the stock scheduler through a package-wide runtime exception. The inventory runs as a standalone regression test and has no effect on accepted programs. [Archive reader](../../../../cmd/link/internal/ld/testdata/ownershipsched/main.go) · [Checks against the runtime](../../../../cmd/link/internal/ld/testdata/ownershipsched/main_test.go)
 
-The tagged runtime also exercises the stock channel wait queues with statically allocated channel and waiter descriptors. Its test checks FIFO order, both endpoints and every forward and backward link after each of 10,000 operations. The application handoff still uses its existing mailbox. An archive test checks the three private queue routines against their reviewed amd64 instructions, including their inlined callees. The compiler retains normal barriers when a store cannot be traced to the native queue fields and their static nodes. [Queue tests](../../../../runtime/ownership_waitq_linux_amd64_test.go) · [Archive tests](../../../link/internal/ld/testdata/ownershipsched/main_test.go)
+Unbuffered handoffs use the stock channel's send and receive wait queues. Each goroutine has a static waiter descriptor. The native dequeue chooses the peer. The mailbox holds the scalar or owned pointer until delivery or cancellation. An unmatched worker is removed from its queue before it resumes to release its payload. A matched worker has already been removed. No waiter holds a pointer into a user stack. A tagged runtime test compares every link against a FIFO model over 10,000 operations. Executable tests read the actual links, G identities and payloads before a match, after a match and at exit. [Runtime](../../../../runtime/ownership_handoff_linux_amd64.go) · [Queue model](../../../../runtime/ownership_waitq_linux_amd64_test.go) · [Executable tests](runqueue_linux_amd64_test.go)
+
+The linker checks the instructions and inline tree for the three native wait queue operations. Write-barrier analysis verifies that every pointer store in each private specialization comes from the expected upstream method and can only link static nodes through the native queue fields. All other runtime functions retain their ordinary barrier policy. The debug build keeps the required CAS inline body in the implicit runtime dependency. [SSA proof](../ssa/ownershipwait.go) · [Archive tests](../../../link/internal/ld/testdata/ownershipsched/main_test.go)
+
+For 200,000 scalar handoffs on Linux/amd64 v1, 31 alternating samples gave the following results. Both modes ran with `GOMAXPROCS=1`. Wall and CPU times include process startup. Resident memory is the harness's sampled peak.
+
+| Mode | Median CPU | p95 wall time | Median transfers/s | Median sampled RSS | Median compile time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary Go | 29.81 ms | 58.39 ms | 6.61 million | 1,668 KiB | 10.93 ms |
+| Ownership with native wait queues | 11.11 ms | 13.76 ms | 17.05 million | 40 KiB | 10.51 ms |
+
+A separate paired comparison against checked commit `555282b1` measured the cost of adding native waiter registration and validation. Median CPU rose from 8.65 to 11.90 ms for scalars and from 8.46 to 11.73 ms for pointers. Run `python3 testdata/bench/measure.py /path/to/bin/go --workload handoff --samples 31` from this directory. Supply `--baseline-ownership-go /path/to/previous/bin/go` to compare checked revisions, and use `--workload pointerhandoff` for owned pointers. [Benchmark harness](testdata/bench/measure.py)
+
 
 ## Design sources
 
