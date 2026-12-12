@@ -60,6 +60,36 @@ func main() {
 	}
 }
 
+func TestPrivateChannelAcrossPackages(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "queue/queue.go", `package queue
+func Sum[T ~int | ~uint64](a,b T) T {
+	c:=make(chan T,2)
+	c<-a
+	c<-b
+	close(c)
+	x:=<-c
+	y:=<-c
+	return x+y
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/queue"
+type number uint64
+type flag bool
+func main() {
+	c:=make(chan flag,1)
+	c<-false
+	var f flag
+	f,f=<-c
+	if !f{return}
+	close(c)
+	f,f=<-c
+	if f{return}
+	if queue.Sum(-3,8)==5 && queue.Sum(number(1<<60),number(7))==(1<<60)+7 {println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+}
+
 func TestPrivateChannelHistories(t *testing.T) {
 	dir := setup(t)
 	var src strings.Builder

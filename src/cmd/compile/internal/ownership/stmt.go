@@ -102,6 +102,41 @@ func (c *checker) branches(n *ir.IfStmt) {
 	}
 }
 
+// The frontend attaches the comma-ok read to the first result of a
+// parallel assignment. Check its operands where the frontend put them.
+func (c *checker) pairRead(n *ir.AssignListStmt, direct bool) {
+	if len(n.Lhs) != 2 {
+		reject(n, "unsupported statement "+n.Op().String())
+		return
+	}
+	for _, v := range n.Lhs {
+		p, ok := v.(*ir.Name)
+		if !ok || !ir.IsBlank(p) && !scalar(p.Type()) {
+			reject(n, "unsupported statement "+n.Op().String())
+			return
+		}
+		c.write(p)
+	}
+	if n.Op() == ir.OAS2MAPR {
+		c.boolMapIndex(n.Rhs[0].(*ir.IndexExpr))
+		return
+	}
+	if n.Op() == ir.OAS2 && len(n.Rhs) == 2 {
+		// InitExpr wraps a bare result in a no-op conversion. A named
+		// scalar result may already have an implicit conversion.
+		first, ok := n.Rhs[0].(*ir.ConvExpr)
+		if ok && (first.Op() == ir.OCONVNOP || first.Op() == ir.OCONV) && scalar(first.Type()) {
+			if init := first.Init(); len(init) == 1 && (init[0].Op() == ir.OAS2MAPR || init[0].Op() == ir.OAS2RECV) {
+				init[0] = c.stmt(init[0], direct)
+				c.value(first.X)
+				c.value(n.Rhs[1])
+				return
+			}
+		}
+	}
+	reject(n, "unsupported statement "+n.Op().String())
+}
+
 func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	// The initializer and both branches share the lexical scope of an if.
 	// Retire its bindings after the join, including on early exits.
