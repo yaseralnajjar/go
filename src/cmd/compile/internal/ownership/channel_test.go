@@ -96,11 +96,27 @@ func TestPrivateChannelHistories(t *testing.T) {
 	src.WriteString("package main\nfunc main(){var digest uint32\n")
 	var digest uint32
 	for capacity := 1; capacity <= 4; capacity++ {
-		for history := range 32 {
+		steps := 2*capacity + 2
+		for history := range 1 << steps {
+			// Enumerate distinct legal schedules, including wraparound.
+			depth := 0
+			for step := range steps {
+				if history>>step&1 != 0 {
+					depth++
+				} else {
+					depth--
+				}
+				if depth < 0 || depth > capacity {
+					break
+				}
+			}
+			if depth < 0 || depth > capacity {
+				continue
+			}
 			fmt.Fprintf(&src, "{ c:=make(chan uint32,%d)\n", capacity)
 			var queue []uint32
-			for step := range 5 {
-				if len(queue) == 0 || history>>step&1 != 0 && len(queue) < capacity {
+			for step := range steps {
+				if history>>step&1 != 0 {
 					v := uint32(7*history + step)
 					fmt.Fprintf(&src, "c<-%d\n", v)
 					queue = append(queue, v)
@@ -125,12 +141,66 @@ func TestPrivateChannelHistories(t *testing.T) {
 	compareOutputs(t, dir, "pass\n")
 }
 
+func TestPrivateChannelControlFlow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func save(out *int, v int){*out=v}
+func choose(out *int, stop bool) int {
+	c:=make(chan int,2)
+	c<-7
+	defer save(out,len(c))
+	if stop {return len(c)}
+	c<-8
+	return len(c)
+}
+func main(){
+	var out, sum int
+	if choose(&out,false)!=2 || out!=1 || choose(&out,true)!=1 || out!=1 {return}
+	for i:=range 8 {
+		if i==6 {break}
+		if i&1==0 {
+			c:=make(chan int,2)
+			c<-i
+			if i==2 {continue}
+			for j:=0; j<len(c); j++ {sum++}
+			_=<-c
+			close(c)
+			if len(c)!=0 {return}
+		}
+	}
+	if sum==2 {println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+}
+
+func TestPrivateChannelStackBudget(t *testing.T) {
+	dir := setup(t)
+	for _, count := range []int{1, 2} {
+		var src strings.Builder
+		src.WriteString("package main\nfunc run(x uint64) uint64 {\n")
+		for i := range count {
+			fmt.Fprintf(&src, "c%d:=make(chan uint64,1500); c%d<-x+%d\n", i, i, i)
+		}
+		src.WriteString("var sum uint64\n")
+		for i := range count {
+			fmt.Fprintf(&src, "v%d:=<-c%d;sum+=v%d\n", i, i, i)
+		}
+		src.WriteString("return sum};func main(){if run(3)==3{println(\"pass\")}}")
+		write(t, dir, "main.go", src.String())
+		out, err := build(t, dir, "-ownership", "-gcflags=-N -l")
+		if count == 1 && err != nil || count == 2 && (err == nil || !strings.Contains(out, "exceeds the 16384-byte main stack")) {
+			t.Fatalf("%d live channels: %v\n%s", count, err, out)
+		}
+	}
+}
+
 func TestPrivateChannelRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, body, want string }{
 		{"empty", "c:=make(chan int,1); <-c", "may block"},
 		{"zero", "c:=make(chan int);close(c)", "channel"},
 		{"large", "c:=make(chan int,1<<30);close(c)", "stack limit"},
+		{"zero_divisor", "c:=make(chan int,2); x:=2; if x/len(c)==1{println(\"pass\")}", "panicdivide"},
 		{"variable", "n:=2;c:=make(chan int,n);close(c)", "positive constant"},
 		{"element", "c:=make(chan *int,1);close(c)", "scalar elements"},
 		{"double_close", "c:=make(chan bool,1);close(c);close(c)", "already closed"},
@@ -141,6 +211,11 @@ func TestPrivateChannelRejections(t *testing.T) {
 		{"post", "c:=make(chan int,1);for ;flag();c<-1{}", "defining block"},
 		{"short_circuit", "c:=make(chan bool,1);c<-true;_=false&&<-c", "ownership:"},
 		{"capture", "c:=make(chan int,1);f:=func(){close(c)};f()", "ownership:"},
+		{"capture_query", "c:=make(chan int,1);f:=func()bool{return c==nil};_=f()", "captur"},
+		{"range", "c:=make(chan int,1);close(c);for range c{}", "unsupported range operand"},
+		{"if_init", "c:=make(chan bool,1);c<-true;if x:=<-c;x{}", "defining block"},
+		{"return", "c:=make(chan int,1);_ = func()chan int{return c}", "ownership:"},
+		{"pass", "c:=make(chan int,1);func(x chan int){close(x)}(c)", "ownership:"},
 		{"select", "c:=make(chan int,1);select{case c<-1:default:}", "ownership:"},
 		{"spawn", "c:=make(chan int,1);go func(){c<-1}()", "ownership:"},
 		{"reassign", "c:=make(chan int,1);c=make(chan int,2);close(c)", "fresh private"},

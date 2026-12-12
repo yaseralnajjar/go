@@ -13,7 +13,7 @@ import (
 	"internal/abi"
 )
 
-// A private channel can advance only in its defining block. Its head and
+// A private channel can advance only in its defining control-flow body. Its head and
 // occupancy are consequently known at every operation, even when the block
 // itself runs repeatedly. Only the queued scalar values need runtime storage.
 type localChannel struct {
@@ -32,9 +32,9 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 		reject(n, "channel requires a fresh private buffered make with scalar elements")
 		return n
 	}
-	capacity := bound(mk.Len, -1)
+	capacity := bound(mk.Len, -1) // accepts only an exact integer literal
 	elem := p.Type().Elem()
-	if capacity <= 0 || capacity > abi.OwnershipMainStackSize/elem.Size() {
+	if size := elem.Size(); size <= 0 || capacity <= 0 || capacity > abi.OwnershipMainStackSize/size {
 		reject(n, "channel capacity must be a positive constant within the checked stack limit")
 		return n
 	}
@@ -45,12 +45,16 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	c.channels[p] = ch
 	c.declare(p)
 	// No slot is read before a send in this execution of the block.
-	return ir.InitExpr(ir.TakeInit(n), ir.NewBlockStmt(n.Pos(), nil))
+	return ir.InitExpr(ir.TakeInit(n), typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil)))
 }
 
 func (c *checker) localChannelOp(x ir.Node, direct bool) *localChannel {
 	p, ok := x.(*ir.Name)
-	if !ok || !direct || c.channels[p] == nil || c.live[p] != c.depth {
+	if !ok || c.channels[p] == nil || c.live[p] == 0 {
+		reject(x, "channel operation requires an initialized private channel")
+		return nil
+	}
+	if !direct || c.live[p] != c.depth {
 		reject(x, "channel operation must be a direct statement in the defining block")
 		return nil
 	}
@@ -87,7 +91,7 @@ func (c *checker) closeLocal(n *ir.UnaryExpr, direct bool) ir.Node {
 		return n
 	}
 	ch.closed = true
-	return ir.InitExpr(ir.TakeInit(n), ir.NewBlockStmt(n.Pos(), nil))
+	return ir.InitExpr(ir.TakeInit(n), typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil)))
 }
 
 func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
@@ -112,22 +116,30 @@ func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dire
 		reject(recv, "channel receive may block")
 		return n
 	}
-	var body ir.Nodes
-	if len(dst) != 0 {
-		value := ir.NewZero(n.Pos(), recv.Type())
-		if ready {
-			value = ch.slot(n.Pos(), ch.head)
-		}
-		body = append(body, typecheck.Stmt(ir.NewAssignStmt(n.Pos(), dst[0], value)))
-		if len(dst) == 2 {
-			body = append(body, typecheck.Stmt(ir.NewAssignStmt(n.Pos(), dst[1], ir.NewBool(n.Pos(), ready))))
-		}
-	}
+	head := ch.head
 	if ready {
-		ch.head = (ch.head + 1) % ch.capacity
+		ch.head = (head + 1) % ch.capacity
 		ch.count--
 	}
-	return ir.InitExpr(ir.TakeInit(n), ir.NewBlockStmt(n.Pos(), body))
+	if n == recv { // discarded receive
+		return ir.InitExpr(ir.TakeInit(n), typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil)))
+	}
+	// Keep the original assignment so names declared by a receive still
+	// refer to their defining statement. The frontend's parallel assignment
+	// also preserves repeated targets and conversions to named booleans.
+	value := ir.NewZero(n.Pos(), recv.Type())
+	if ready {
+		value = ch.slot(n.Pos(), head)
+	}
+	if as, ok := n.(*ir.AssignStmt); ok {
+		as.Y = value
+	} else {
+		as := n.(*ir.AssignListStmt)
+		as.SetOp(ir.OAS2)
+		as.Rhs = ir.Nodes{value, ir.NewBool(n.Pos(), ready)}
+	}
+	n.SetTypecheck(0)
+	return typecheck.Stmt(n)
 }
 
 func (c *checker) channelQuery(n, x ir.Node) {
@@ -144,6 +156,10 @@ func (c *checker) channelQuery(n, x ir.Node) {
 	if n.Op() == ir.OCAP {
 		value = ch.capacity
 	}
+	if prior, found := c.channelQueries[n]; found && prior != value {
+		reject(n, "channel query has inconsistent queue state")
+		return
+	}
 	c.channelQueries[n] = value
 }
 
@@ -151,8 +167,20 @@ func (c *checker) finishChannels() {
 	if len(c.channels) == 0 {
 		return
 	}
+	for _, closure := range c.fn.Closures {
+		for _, capture := range closure.ClosureVars {
+			if c.channels[capture.Canonical()] != nil {
+				reject(capture, "private channel cannot be captured")
+			}
+		}
+	}
 	var replace func(ir.Node) ir.Node
 	replace = func(n ir.Node) ir.Node {
+		if decl, ok := n.(*ir.Decl); ok {
+			if ch := c.channels[decl.X]; ch != nil {
+				decl.X = ch.slots
+			}
+		}
 		if v, ok := c.channelQueries[n]; ok {
 			return ir.NewBasicLit(n.Pos(), n.Type(), constant.MakeInt64(v))
 		}

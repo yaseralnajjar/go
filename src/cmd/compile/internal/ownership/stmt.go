@@ -155,7 +155,12 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		reject(n, "goroutines are unsupported")
 	case *ir.Decl:
 		if n.X.Type().IsChan() {
-			return ir.InitExpr(ir.TakeInit(n), ir.NewBlockStmt(n.Pos(), nil))
+			// Keep the declaration until its make has been checked.
+			as, ok := n.X.Defn.(*ir.AssignStmt)
+			if !ok || as.Y == nil || as.Y.Op() != ir.OMAKECHAN {
+				reject(n, "channel declaration requires a defining make")
+			}
+			return n
 		}
 		if !plain(n.X.Type()) && !pointer(n.X.Type()) && !view(n.X.Type()) && !boolMap(n.X.Type()) {
 			reject(n, "unsupported local type")
