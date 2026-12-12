@@ -178,21 +178,7 @@ func TestOwnershipDispatchMappings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 6 {
-		t.Fatalf("expected two map/protect/unmap sets:\n%s", data)
-	}
-	var previous string
-	for i := range 2 {
-		mapping, guard, release := lines[2*i], lines[2*i+1], lines[5-i]
-		_, base, ok := strings.Cut(mapping, "= ")
-		if !ok || !strings.HasPrefix(mapping, "mmap(NULL, 32768, ") || !strings.HasPrefix(base, "0x") || base == previous ||
-			!strings.HasPrefix(guard, "mprotect("+base+", 16384, PROT_NONE)") || !strings.HasSuffix(guard, "= 0") ||
-			!strings.HasPrefix(release, "munmap("+base+", 32768)") || !strings.HasSuffix(release, "= 0") {
-			t.Fatalf("incorrect stack lifetime:\n%s", data)
-		}
-		previous = base
-	}
+	checkOwnershipStackMappings(t, data, 2)
 }
 
 // Each dispatch includes a round trip through g0 and the checked fixture

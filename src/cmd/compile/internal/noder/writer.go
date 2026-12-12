@@ -2809,11 +2809,12 @@ type fileImports struct {
 // declaration statement, keeps track of implicit type parameters, and
 // assigns unique type "generation" numbers to local defined types.
 type declCollector struct {
-	pw         *pkgWriter
-	typegen    *int
-	file       *fileImports
-	withinFunc bool
-	implicits  []*types2.TypeParam
+	ownershipSpawn *syntax.CallStmt
+	pw             *pkgWriter
+	typegen        *int
+	file           *fileImports
+	withinFunc     bool
+	implicits      []*types2.TypeParam
 }
 
 func (c *declCollector) withTParams(obj types2.Object) *declCollector {
@@ -2855,8 +2856,21 @@ func (c *declCollector) Visit(n syntax.Node) syntax.Visitor {
 
 		obj := pw.info.Defs[n.Name].(*types2.Func)
 		pw.funDecls[obj] = n
-
+		if base.Flag.Ownership && pw.curpkg.Path() == "main" && n.Name.Value == "main" && n.Recv == nil && n.Body != nil {
+			for _, stmt := range n.Body.List {
+				if call, ok := stmt.(*syntax.CallStmt); ok && call.Tok == syntax.Go {
+					copy := *c
+					copy.ownershipSpawn = call
+					return &copy
+				}
+			}
+		}
 		return c.withTParams(obj)
+	case *syntax.CallStmt:
+		// Do this before constant folding can erase a nested go.
+		if base.Flag.Ownership && n.Tok == syntax.Go && n != c.ownershipSpawn {
+			pw.errorf(n.Pos(), "ownership: goroutines are unsupported outside a single direct worker spawn in main")
+		}
 
 	case *syntax.TypeDecl:
 		obj := pw.info.Defs[n.Name].(*types2.TypeName)

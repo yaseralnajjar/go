@@ -6,6 +6,7 @@ package gc
 
 import (
 	"cmp"
+	"internal/abi"
 	"internal/race"
 	"math/rand"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/ssagen"
 	"cmd/compile/internal/staticinit"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/walk"
 	"cmd/internal/obj"
@@ -102,6 +104,9 @@ func prepareFunc(fn *ir.Func) {
 	// Do this before walk, as walk needs the LSym to set attributes/relocations
 	// (e.g. in MarkTypeUsedInInterface).
 	ir.InitLSym(fn, true)
+	if base.Flag.Ownership && typecheck.Target.OwnershipUnbounded[fn] {
+		fn.LSym.Func().FuncFlag |= abi.FuncFlagOwnershipUnbounded
+	}
 
 	// If this function is a compiler-generated outlined global map
 	// initializer function, register its LSym for later processing.

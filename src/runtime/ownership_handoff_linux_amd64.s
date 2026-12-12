@@ -1,0 +1,43 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership
+
+#include "go_asm.h"
+#include "go_tls.h"
+#include "textflag.h"
+
+TEXT _rt0_amd64_linux_ownership_handoff(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
+#include "ownership_g0_amd64.h"
+	CALL runtime·ownershipSchedule<ABIInternal>(SB)
+	XORL DI, DI
+	MOVL $231, AX // exit_group
+	SYSCALL
+	HLT
+
+TEXT runtime·ownershipStartMain<ABIInternal>(SB),NOSPLIT,$8-0
+	LEAQ runtime·ownershipMainG(SB), AX
+	CALL runtime·ownershipStackAlloc<ABIInternal>(SB)
+#define OWNERSHIP_G runtime·ownershipMainG
+#define OWNERSHIP_TRAMPOLINE runtime·ownershipMainTrampoline
+#include "ownership_initstack_amd64.h"
+#undef OWNERSHIP_G
+#undef OWNERSHIP_TRAMPOLINE
+	RET
+
+TEXT runtime·ownershipStartWorker<ABIInternal>(SB),NOSPLIT,$8-0
+	LEAQ runtime·ownershipWorkerG(SB), AX
+	CALL runtime·ownershipStackAlloc<ABIInternal>(SB)
+#define OWNERSHIP_G runtime·ownershipWorkerG
+#define OWNERSHIP_TRAMPOLINE runtime·ownershipWorkerTrampoline
+#include "ownership_initstack_amd64.h"
+#undef OWNERSHIP_G
+#undef OWNERSHIP_TRAMPOLINE
+	RET
+
+TEXT runtime·ownershipWorkerTrampoline<ABIInternal>(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
+	CALL main·ownership·worker<ABIInternal>(SB)
+	MOVL $const__Gdead, AX
+	CALL runtime·ownershipPark<ABIInternal>(SB)
+	HLT

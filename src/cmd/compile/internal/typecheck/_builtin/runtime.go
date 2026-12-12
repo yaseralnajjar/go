@@ -314,6 +314,9 @@ func ownershipAlloc(size uintptr) *any
 func ownershipFree(ptr *any, size uintptr)
 func ownershipWrite(s string)
 func ownershipFatal()
+func ownershipSharedChan() unsafe.Pointer
+func ownershipSpawn()
+func ownershipExchange(c unsafe.Pointer, value uint64, sending bool) uint64
 
 // used by testing.B.Loop
 func KeepAlive(interface{})

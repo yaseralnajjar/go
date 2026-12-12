@@ -11,15 +11,11 @@
 TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$8-0
 	LEAQ runtime·ownershipMainG(SB), AX
 	CALL runtime·ownershipStackAlloc<ABIInternal>(SB)
-	LEAQ runtime·ownershipMainG(SB), DI
-	LEAQ (const_ownershipStackSize-8)(AX), DX
-	MOVQ $0, 0(DX) // end of the frame chain
-	MOVQ DX, g_stktopsp(DI)
-	MOVQ DX, (g_sched+gobuf_sp)(DI)
-	MOVQ DI, (g_sched+gobuf_g)(DI)
-	LEAQ runtime·ownershipMainTrampoline<ABIInternal>(SB), BX
-	MOVQ BX, (g_sched+gobuf_pc)(DI)
-	MOVL $const__Grunnable, g_atomicstatus(DI)
+#define OWNERSHIP_G runtime·ownershipMainG
+#define OWNERSHIP_TRAMPOLINE runtime·ownershipMainTrampoline
+#include "ownership_initstack_amd64.h"
+#undef OWNERSHIP_G
+#undef OWNERSHIP_TRAMPOLINE
 	MOVQ DI, AX
 	CALL runtime·ownershipDispatch<ABIInternal>(SB)
 	LEAQ runtime·ownershipMainG(SB), AX

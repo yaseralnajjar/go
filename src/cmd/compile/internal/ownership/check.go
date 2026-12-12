@@ -2,9 +2,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package ownership checks a closed, single-threaded subset of typed Go IR.
+// Package ownership checks a closed subset of typed Go IR.
 // Every pointer is either the unique owner of an object or a
-// borrow held for one direct call. Aggregates cannot contain pointers.
+// borrow held for one direct call. Channel handoffs copy scalar values.
 package ownership
 
 import (
@@ -75,7 +75,11 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		c.initHandoff()
 		for _, f := range fn.Type().ParamsResults() {
+			if c.shared != nil && f.Nname == c.shared {
+				continue
+			}
 			if !scalar(f.Type) && !pointer(f.Type) && !view(f.Type) {
 				reject(fn, "unsupported parameter or result type")
 			}
@@ -118,6 +122,9 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
+	sharedMake      ir.Node // compiler-generated channel initializer
+	spawnSite       *ir.GoDeferStmt
+	shared          *ir.Name // the sole shared channel local or formal
 	channels        map[*ir.Name]*localChannel
 	channelQueries  map[ir.Node]int64
 	deferFrameBytes int64 // fixed loop-defer storage reserved in this function

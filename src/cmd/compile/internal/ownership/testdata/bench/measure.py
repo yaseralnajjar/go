@@ -40,9 +40,14 @@ def execute(argv):
 
 
 def main():
+    workloads = [("small", 1_000_000), ("large", 16_384), ("mixed", 3 * 4096),
+                        ("deferred", 1_000_000), ("rangedefer", 90_000), ("append", 512 * 4096),
+                        ("variadic", 1_000_000), ("boolmap", 1_000_000), ("mainstack", 1_000_000),
+                        ("channel", 1_000_000), ("handoff", 200_000)]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("go", type=lambda x: Path(x).resolve())
     parser.add_argument("--samples", type=int, default=15)
+    parser.add_argument("--workload", choices=[name for name, _ in workloads])
     args = parser.parse_args()
     if args.samples < 2:
         parser.error("--samples must be at least 2")
@@ -55,10 +60,9 @@ def main():
         "environment": {k: os.environ.get(k) for k in
                         ("GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOAMD64", "GOFLAGS")},
     }
-    for name, count in [("small", 1_000_000), ("large", 16_384), ("mixed", 3 * 4096),
-                        ("deferred", 1_000_000), ("rangedefer", 90_000), ("append", 512 * 4096),
-                        ("variadic", 1_000_000), ("boolmap", 1_000_000), ("mainstack", 1_000_000),
-                        ("channel", 1_000_000)]:
+    for name, count in workloads:
+        if args.workload and args.workload != name:
+            continue
         source = Path(__file__).parent / name / "main.go"
         report[name] = measure(args.go, compiler, source.resolve(), args.samples, count)
     print(json.dumps(report, indent=2))

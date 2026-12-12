@@ -8,6 +8,9 @@ import "cmd/compile/internal/types"
 
 // A Package holds information about the package being compiled.
 type Package struct {
+	// OwnershipUnbounded records checked functions with a potentially unbounded loop.
+	OwnershipUnbounded map[*Func]bool
+
 	// OwnershipAppends associates checked self-appends with their backing allocation records.
 	OwnershipAppends map[*CallExpr]*Name
 

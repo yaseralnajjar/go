@@ -57,6 +57,10 @@ const (
 
 	// FuncFlagAsm indicates that a function was implemented in assembly.
 	FuncFlagAsm
+
+	// FuncFlagOwnershipUnbounded marks checked code that cannot run on
+	// a cooperatively scheduled worker without a progress guarantee.
+	FuncFlagOwnershipUnbounded
 )
 
 // A FuncID identifies particular functions that need to be treated

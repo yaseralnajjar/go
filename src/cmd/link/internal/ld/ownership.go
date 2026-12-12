@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"internal/abi"
 	"internal/buildcfg"
+	"slices"
 )
 
 const (
-	ownershipEntry      = "_rt0_amd64_linux_ownership"
-	ownershipStackEntry = "_rt0_amd64_linux_ownership_stack"
+	ownershipHandoffEntry = "_rt0_amd64_linux_ownership_handoff"
+	ownershipEntry        = "_rt0_amd64_linux_ownership"
+	ownershipStackEntry   = "_rt0_amd64_linux_ownership_stack"
 )
 
 func (ctxt *Link) selectOwnershipEntry() {
@@ -34,7 +36,7 @@ func (ctxt *Link) selectOwnershipEntry() {
 		}
 	}
 	if main == nil || !main.Ownership {
-		if *flagEntrySymbol == ownershipEntry || *flagEntrySymbol == ownershipStackEntry {
+		if *flagEntrySymbol == ownershipEntry || ownershipUserStacks() {
 			Exitf("ownership entry requires a checked main")
 		}
 		return
@@ -47,7 +49,15 @@ func (ctxt *Link) selectOwnershipEntry() {
 	entry := ctxt.ownershipBootstrap(ownershipEntry)
 	sc := newStackCheck(ctxt, false)
 	name := ownershipEntry
-	if sc.check(entry) > sc.nosplitLimit() {
+	worker := ctxt.loader.Lookup("main.ownership.worker", sym.SymVerABIInternal)
+	if worker != 0 && ctxt.loader.SymType(worker).IsText() {
+		unit := ctxt.loader.SymUnit(worker)
+		if unit == nil || unit.Lib != main || ctxt.loader.IsFromAssembly(worker) {
+			Exitf("ownership: invalid worker adapter")
+		}
+		name = ownershipHandoffEntry
+		ctxt.ownershipBootstrap(name)
+	} else if sc.check(entry) > sc.nosplitLimit() {
 		name = ownershipStackEntry
 		ctxt.ownershipBootstrap(name)
 	}
@@ -73,16 +83,43 @@ func (ctxt *Link) checkOwnershipText() {
 	settls := ldr.Lookup("runtime.settls", sym.SymVerABI0)
 	g0 := ldr.Lookup("runtime.g0", 0)
 	m0 := ldr.Lookup("runtime.m0", 0)
-	large := *flagEntrySymbol == ownershipStackEntry
-	run := ldr.Lookup("runtime.ownershipRunMain", sym.SymVerABIInternal)
-	allocStack := ldr.Lookup("runtime.ownershipStackAlloc", sym.SymVerABIInternal)
-	freeStack := ldr.Lookup("runtime.ownershipStackFree", sym.SymVerABIInternal)
-	protectStack := ldr.Lookup("runtime.ownershipProtectStack", sym.SymVerABIInternal)
-	dispatch := ldr.Lookup("runtime.ownershipDispatch", sym.SymVerABIInternal)
-	park := ldr.Lookup("runtime.ownershipPark", sym.SymVerABIInternal)
-	tramp := ldr.Lookup("runtime.ownershipMainTrampoline", sym.SymVerABIInternal)
+	large := ownershipUserStacks()
+	handoff := *flagEntrySymbol == ownershipHandoffEntry
+	lookup := func(name string) loader.Sym { return ldr.Lookup("runtime.ownership"+name, sym.SymVerABIInternal) }
+	run, dispatch, park := lookup("RunMain"), lookup("Dispatch"), lookup("Park")
+	allocStack, freeStack, protectStack := lookup("StackAlloc"), lookup("StackFree"), lookup("ProtectStack")
+	tramp, shared := lookup("MainTrampoline"), lookup("SharedChan")
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
+	schedule, startMain, startWorker := lookup("Schedule"), lookup("StartMain"), lookup("StartWorker")
+	workerTramp, spawn, exchange := lookup("WorkerTrampoline"), lookup("Spawn"), lookup("Exchange")
+	adapter := ldr.Lookup("main.ownership.worker", sym.SymVerABIInternal)
+	main := ldr.Lookup("main.main", sym.SymVerABIInternal)
+	workerG := ldr.Lookup("runtime.ownershipWorkerG", 0)
+	state := ldr.Lookup("runtime.ownershipHandoff", 0)
+	record := ldr.Lookup("main.ownership.args", 0)
+	// Privileged operations must be actual calls. Data and launch PCs
+	// have separate rules because they are necessarily taken by address.
+	callers := map[loader.Sym][]loader.Sym{
+		gogo: {dispatch, park}, run: {entry}, dispatch: {run},
+		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack},
+	}
+	mainGUsers := []loader.Sym{run}
+	if handoff {
+		callers[schedule] = []loader.Sym{entry}
+		callers[startMain] = []loader.Sym{schedule}
+		callers[startWorker] = []loader.Sym{schedule}
+		callers[dispatch] = []loader.Sym{schedule}
+		callers[park] = []loader.Sym{tramp, workerTramp, exchange}
+		callers[allocStack] = []loader.Sym{startMain, startWorker}
+		callers[freeStack] = []loader.Sym{schedule}
+		callers[adapter] = []loader.Sym{workerTramp}
+		callers[spawn] = []loader.Sym{main}
+		callers[shared] = []loader.Sym{main, adapter}
+		callers[lookup("Ready")] = []loader.Sym{schedule}
+		mainGUsers = []loader.Sym{schedule, startMain, spawn, exchange}
+	}
+	var spawnCalls, adapterCalls, workerCalls int
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
@@ -114,15 +151,36 @@ func (ctxt *Link) checkOwnershipText() {
 			if s != entry && (target == settls || target == g0 || target == m0) {
 				Exitf("ownership: %s requires bootstrap-only symbol %s", ldr.SymName(s), ldr.SymName(target))
 			}
-			if large && ((target == gogo && (s != dispatch && s != park || !ctxt.ownershipCall(s, r))) ||
-				(target == run && (s != entry || !ctxt.ownershipCall(s, r))) ||
-				(target == mainG && s != run) ||
-				(target == tramp && (s != run || r.Type() != objabi.R_PCREL || r.Add() != 0)) ||
-				(target == dispatch && (s != run || !ctxt.ownershipCall(s, r))) ||
-				(target == park && (s != tramp || !ctxt.ownershipCall(s, r))) ||
-				((target == allocStack || target == freeStack) && (s != run || !ctxt.ownershipCall(s, r))) ||
-				(target == protectStack && (s != allocStack || !ctxt.ownershipCall(s, r))) ||
-				(ctxt.ownershipGogoBody(target) && s != gogo)) {
+			if handoff {
+				switch target {
+				case spawn:
+					spawnCalls++
+				case adapter:
+					adapterCalls++
+				case exchange:
+					unit := ldr.SymUnit(s)
+					if unit == nil || !unit.Lib.Ownership || !ctxt.ownershipCall(s, r) {
+						Exitf("ownership: %s requires a checked direct channel operation", ldr.SymName(s))
+					}
+				}
+				if s == adapter && ldr.SymType(target).IsText() && ldr.SymUnit(target) != nil && ldr.SymUnit(target).Lib.Ownership {
+					if !ctxt.ownershipCall(s, r) {
+						Exitf("ownership: worker adapter requires a direct call")
+					}
+					workerCalls++
+				}
+				if target == record && s != main && s != adapter ||
+					target == workerG && s != schedule && s != startWorker && s != spawn && s != exchange ||
+					target == state && s != schedule && s != spawn && s != exchange && s != shared {
+					Exitf("ownership: %s references private worker state %s", ldr.SymName(s), ldr.SymName(target))
+				}
+			}
+			allowed, privateCall := callers[target]
+			if large && (privateCall && (!slices.Contains(allowed, s) || !ctxt.ownershipCall(s, r)) ||
+				target == mainG && !slices.Contains(mainGUsers, s) ||
+				target == tramp && (s != run && (!handoff || s != startMain) || r.Type() != objabi.R_PCREL || r.Add() != 0) ||
+				handoff && target == workerTramp && (s != startWorker || r.Type() != objabi.R_PCREL || r.Add() != 0) ||
+				ctxt.ownershipGogoBody(target) && s != gogo) {
 				Exitf("ownership: %s requires a private stack transition via %s", ldr.SymName(s), ldr.SymName(target))
 			}
 			if isText && ldr.AttrReachable(target) && ldr.SymType(target).IsText() && !ctxt.ownershipTextOK(target) {
@@ -133,6 +191,52 @@ func (ctxt *Link) checkOwnershipText() {
 	if unsupported != 0 {
 		Exitf("ownership: generated code requires unsupported function %s", ldr.SymName(unsupported))
 	}
+	if handoff {
+		if spawnCalls != 1 || adapterCalls != 1 || workerCalls != 1 {
+			Exitf("ownership: requires one live spawn and one direct worker target")
+		}
+		ctxt.checkOwnershipWorker(adapter)
+	}
+}
+
+// A suspended worker may be discarded when main returns. Every
+// reachable checked frame must therefore have bounded execution between
+// rendezvous and be free of heap payloads that would require unwinding.
+func (ctxt *Link) checkOwnershipWorker(root loader.Sym) {
+	ldr := ctxt.loader
+	seen := map[loader.Sym]bool{root: true}
+	todo := []loader.Sym{root}
+	for len(todo) != 0 {
+		fn := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		info := ldr.FuncInfo(fn)
+		if !info.Valid() || info.FuncFlag()&abi.FuncFlagOwnershipUnbounded != 0 {
+			Exitf("ownership: worker reaches potentially unbounded function %s", ldr.SymName(fn))
+		}
+		rs := ldr.Relocs(fn)
+		for i := 0; i < rs.Count(); i++ {
+			target := rs.At(i).Sym()
+			if target == 0 || seen[target] || !ldr.SymType(target).IsText() {
+				continue
+			}
+			seen[target] = true
+			unit := ldr.SymUnit(target)
+			if unit != nil && unit.Lib.Ownership {
+				todo = append(todo, target)
+				continue
+			}
+			switch ldr.SymName(target) {
+			case "runtime.ownershipExchange", "runtime.ownershipWrite", "runtime.ownershipSharedChan", "runtime.memmove", "runtime.ownershipFatal",
+				"runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
+			default:
+				Exitf("ownership: worker reaches unsupported operation %s from %s", ldr.SymName(target), ldr.SymName(fn))
+			}
+		}
+	}
+}
+
+func ownershipUserStacks() bool {
+	return *flagEntrySymbol == ownershipStackEntry || *flagEntrySymbol == ownershipHandoffEntry
 }
 
 // A saved continuation needs a hardware-pushed return PC. On amd64 both
@@ -159,14 +263,20 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return false
 	}
 	switch ldr.SymName(s) {
-	case "runtime.ownershipRunMain", "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack":
+	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline":
+		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipSchedule", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange":
+		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipRunMain":
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack":
+		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStackAlloc", "runtime.ownershipStackFree":
-		return *flagEntrySymbol == ownershipStackEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+		return ownershipUserStacks() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.gogo":
-		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0
+		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0
 	case "gogo":
-		return *flagEntrySymbol == ownershipStackEntry && ctxt.ownershipGogoBody(s)
+		return ownershipUserStacks() && ctxt.ownershipGogoBody(s)
 	case "runtime.settls":
 		// The bootstrap uses the assembly ABI0 leaf directly, before TLS
 		// is available. An ABI wrapper cannot be used at this point.
@@ -200,7 +310,7 @@ func (ctxt *Link) ownershipMainStackText(s loader.Sym) bool {
 	ldr := ctxt.loader
 	unit := ldr.SymUnit(s)
 	return unit != nil && (unit.Lib.Ownership ||
-		unit.Lib.Pkg == "runtime" && ldr.SymName(s) == "runtime.ownershipMainTrampoline")
+		unit.Lib.Pkg == "runtime" && (ldr.SymName(s) == "runtime.ownershipMainTrampoline" || ldr.SymName(s) == "runtime.ownershipWorkerTrampoline"))
 }
 
 // gogo switches stacks without a normal call edge. Account for the
@@ -222,22 +332,27 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 		}
 	}
 	small := ctxt.loader.Lookup(ownershipEntry, sym.SymVerABI0)
-	if sc.check(small) <= systemLimit {
+	if *flagEntrySymbol == ownershipStackEntry && sc.check(small) <= systemLimit {
 		ctxt.Errorf(small, "ownership: stack entry selection changed during linking")
 		return
 	}
 	// A cycle or saturated height must never be mistaken for a fit.
 	const _ = uint(int(stackCheckCycle) - 1 - abi.OwnershipMainStackSize)
 	userLimit := abi.OwnershipMainStackSize - sc.callSize
-	tramp := ctxt.loader.Lookup("runtime.ownershipMainTrampoline", sym.SymVerABIInternal)
-	if height := sc.check(tramp); height > userLimit {
-		if height < int(stackCheckCycle) {
-			ctxt.Errorf(tramp, "ownership: %d-byte call chain exceeds the %d-byte main stack", height+sc.callSize, abi.OwnershipMainStackSize)
-		} else {
-			ctxt.Errorf(tramp, "ownership: call chain exceeds the %d-byte main stack", abi.OwnershipMainStackSize)
+	for _, root := range [...]struct{ role, trampoline string }{{"main", "runtime.ownershipMainTrampoline"}, {"worker", "runtime.ownershipWorkerTrampoline"}} {
+		if root.role == "worker" && *flagEntrySymbol != ownershipHandoffEntry {
+			continue
 		}
-		sc.reportOwnershipChain(tramp, userLimit)
-		return
+		tramp := ldr.Lookup(root.trampoline, sym.SymVerABIInternal)
+		if height := sc.check(tramp); height > userLimit {
+			if height < int(stackCheckCycle) {
+				ctxt.Errorf(tramp, "ownership: %d-byte call chain exceeds the %d-byte %s stack", height+sc.callSize, abi.OwnershipMainStackSize, root.role)
+			} else {
+				ctxt.Errorf(tramp, "ownership: call chain exceeds the %d-byte %s stack", abi.OwnershipMainStackSize, root.role)
+			}
+			sc.reportOwnershipChain(tramp, userLimit)
+			return
+		}
 	}
 	for _, s := range ctxt.Textp {
 		limit := systemLimit

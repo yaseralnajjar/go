@@ -152,7 +152,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if n.Op() == ir.ODEFER {
 			return c.deferCall(n)
 		}
-		reject(n, "goroutines are unsupported")
+		return c.spawn(n)
 	case *ir.Decl:
 		if n.X.Type().IsChan() {
 			// Keep the declaration until its make has been checked.
@@ -166,6 +166,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			reject(n, "unsupported local type")
 		}
 	case *ir.SendStmt:
+		if c.shared != nil && n.Chan == c.shared {
+			c.value(n.Value)
+			return ir.InitExpr(ir.TakeInit(n), c.exchange(n.Pos(), n.Value))
+		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
 		if n.X.Type() != nil && n.X.Type().IsChan() {

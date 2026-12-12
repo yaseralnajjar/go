@@ -5,8 +5,11 @@
 package ownership_test
 
 import (
+	"debug/elf"
+	"fmt"
 	"internal/testenv"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,9 +50,6 @@ func checkHandoffTrace(t *testing.T, data []byte) {
 	}
 }
 
-// Run the ordinary toolchain as a control for the first shared-channel
-// program. The same oracle can be used for ownership builds when the
-// compiler admits the direct go statement and the worker's channel.
 func TestWorkerHandoffReference(t *testing.T) {
 	dir := setup(t)
 	for _, file := range []string{"go.mod", "main.go", "leaf/worker.go"} {
@@ -59,18 +59,240 @@ func TestWorkerHandoffReference(t *testing.T) {
 		}
 		write(t, dir, file, string(data))
 	}
-	if out, err := build(t, dir); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
-	for _, cpu := range []string{"1", "2", "4"} {
-		for range 8 {
-			cmd := testenv.Command(t, filepath.Join(dir, "app"))
-			cmd.Env = append(cmd.Environ(), "GOMAXPROCS="+cpu)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("GOMAXPROCS=%s: %v\n%s", cpu, err, out)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		if len(flags) != 0 {
+			checkHandoffSymbols(t, filepath.Join(dir, "app"))
+		}
+		for _, cpu := range []string{"1", "2", "4"} {
+			for range 8 {
+				cmd := testenv.Command(t, filepath.Join(dir, "app"))
+				cmd.Env = append(cmd.Environ(), "GOMAXPROCS="+cpu)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("GOMAXPROCS=%s: %v\n%s", cpu, err, out)
+				}
+				checkHandoffTrace(t, out)
 			}
-			checkHandoffTrace(t, out)
+		}
+	}
+}
+
+func checkHandoffSymbols(t *testing.T, path string) {
+	t.Helper()
+	f, err := elf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	syms, err := f.Symbols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := false
+	for _, sym := range syms {
+		switch sym.Name {
+		case "_rt0_amd64_linux_ownership_handoff":
+			entry = sym.Value == f.Entry
+		case "runtime.mallocgc", "runtime.gcStart", "runtime.newproc", "runtime.chansend1", "runtime.chanrecv1", "runtime.makechan", "runtime.newobject":
+			t.Errorf("unexpected dependency %s", sym.Name)
+		}
+	}
+	if !entry {
+		t.Error("missing handoff entry")
+	}
+}
+
+func TestSharedChannelWords(t *testing.T) {
+	dir := setup(t)
+	for _, tc := range []struct{ typ, value string }{
+		{"int8", "int8(i*37)"}, {"uint16", "uint16(i*8191)"}, {"int32", "int32(i<<29)"}, {"uint64", "(uint64(i)<<63) ^ (uint64(i)*0x9e3779b97f4a7c15)"}, {"bool", "i&1 == 0"},
+	} {
+		t.Run(tc.typ, func(t *testing.T) {
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+type word %s
+func value(i int) word {return word(%s)}
+func worker(c chan word) {
+	for i:=range 257 {
+		in:=<-c
+		if in!=value(i+1){return}
+		c<-value(i)
+	}
+}
+func main(){
+	c:=make(chan word)
+	q:=make(chan int, 1)
+	q<-257
+	n:=<-q
+	go worker(c)
+	for i:=range n {
+		c<-value(i+1)
+		in:=<-c
+		if in!=value(i){return}
+	}
+	println("pass")
+}`, tc.typ, tc.value))
+			compareOutputs(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestSharedChannelLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name, worker, main, output string
+		exit                       int
+	}{
+		{"pending", `println("ran")`, `println("pass")`, "pass\n", 0},
+		{"parked send", `defer println("worker returned"); c<-1; c<-2; println("late")`, `<-c; println("pass")`, "pass\n", 0},
+		{"parked receive", `c<-1; <-c; println("late")`, `<-c; println("pass")`, "pass\n", 0},
+		{"worker done", `<-c; println("done")`, `c<-1; println("pass")`, "done\npass\n", 0},
+		{"both send", `c<-1`, `c<-2`, "", 2},
+		{"both receive", `<-c`, `<-c`, "", 2},
+		{"worker exits", `println("done")`, `<-c`, "done\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc worker(c chan int){"+tc.worker+"}\nfunc main(){c:=make(chan int);go worker(c);"+tc.main+"}")
+			if out, err := build(t, dir, "-ownership"); err != nil {
+				t.Fatalf("build: %v\n%s", err, out)
+			}
+			out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+			want := tc.output
+			if tc.exit != 0 {
+				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != tc.exit {
+					t.Fatalf("want exit %d, got %v\n%s", tc.exit, err, out)
+				}
+				want += "fatal error: all goroutines are asleep - deadlock!\n"
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if string(out) != want {
+				t.Fatalf("got %q, want %q", out, want)
+			}
+			if tc.exit == 0 {
+				t.Run("stack release", func(t *testing.T) {
+					testenv.MustHaveExecPath(t, "strace")
+					trace := filepath.Join(dir, "trace")
+					if out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "true").CombinedOutput(); err != nil {
+						t.Skipf("ptrace unavailable: %v %s", err, out)
+					}
+					out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "-e", "trace=mmap,mprotect,munmap", filepath.Join(dir, "app")).CombinedOutput()
+					if err != nil || string(out) != want {
+						t.Fatalf("trace: %v %q", err, out)
+					}
+					data, err := os.ReadFile(trace)
+					if err != nil {
+						t.Fatal(err)
+					}
+					count := 2
+					if tc.name == "pending" {
+						count = 1
+					}
+					checkOwnershipStackMappings(t, data, count)
+				})
+			}
+
+		})
+	}
+}
+
+func TestSharedChannelReject(t *testing.T) {
+	for _, tc := range []struct{ name, worker, main, want string }{
+		{"duplicate", "c<-1", "go w(c); go w(c)", "single direct worker"},
+		{"dead site", "c<-1", "go w(c); if false {go w(c)}", "single direct worker"},
+		{"nested", "c<-1", "for range 2 {go w(c)}", "single direct worker"},
+		{"unbounded", "c<-1; for {}", "go w(c); <-c", "potentially unbounded"},
+		{"heap", "p:=fresh(); c<-*p", "go w(c); <-c", "worker reaches unsupported operation"},
+		{"transitive heap", "c<-indirect()", "go w(c); <-c", "worker reaches unsupported operation"},
+		{"comma ok", "c<-1", "go w(c); _,ok:=<-c; if ok {return}", "single-value receive"},
+		{"close", "close(c)", "go w(c); <-c", "initialized private channel"},
+		{"closure", "c<-1", "go func(){w(c)}()", "goroutines are unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc fresh()*int{return new(int)}\nfunc indirect()int{p:=fresh(); return *p}\nfunc w(c chan int){"+tc.worker+"}\nfunc main(){c:=make(chan int);"+tc.main+"}")
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) {
+				t.Fatalf("want %q: %v\n%s", tc.want, err, out)
+			}
+		})
+	}
+}
+
+func checkOwnershipStackMappings(t *testing.T, data []byte, count int) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3*count {
+		t.Fatalf("expected %d map/protect/unmap sets:\n%s", count, data)
+	}
+	var previous string
+	for i := range count {
+		mapping, guard, release := lines[2*i], lines[2*i+1], lines[len(lines)-1-i]
+		_, base, ok := strings.Cut(mapping, "= ")
+		if !ok || !strings.HasPrefix(mapping, "mmap(NULL, 32768, ") || !strings.HasPrefix(base, "0x") || base == previous ||
+			!strings.HasPrefix(guard, "mprotect("+base+", 16384, PROT_NONE)") || !strings.HasSuffix(guard, "= 0") ||
+			!strings.HasPrefix(release, "munmap("+base+", 32768)") || !strings.HasSuffix(release, "= 0") {
+			t.Fatalf("incorrect stack lifetime:\n%s", data)
+		}
+		previous = base
+	}
+}
+
+func TestWorkerImportedFootprint(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){c:=make(chan int);go leaf.Send(c); <-c}`)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "example.org/check/value"
+func Send(c chan<- int){c<-value.Int()}`)
+	for _, tc := range []struct{ name, source, want string }{
+		{"allocation", `func cell()*int{return new(int)}; func Int()int{p:=cell();return *p}`, "worker reaches unsupported operation"},
+		{"loop", `func Int()int{for {}}`, "worker reaches potentially unbounded function example.org/check/value.Int"},
+		{"nested spawn", `func f(){}; func Int()int{if false { go f() };return 1}`, "single direct worker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "value/value.go", "package value\n"+tc.source)
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) {
+				t.Fatalf("want %q: %v\n%s", tc.want, err, out)
+			}
+		})
+	}
+}
+
+func TestWorkerArgumentLayout(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type mask uint64
+type signal bool
+type pipe chan signal
+func check(c chan<- signal, a int8,b bool,d uint16,e int32,f mask,g uint8,h int,i uint,j int16,k int64,m bool){
+	c<-signal(a == -128 && b && d == 65535 && e == -1 && f == 1<<63 && g == 255 && h == 18 && i == 19 && j == -30000 && k == -1<<63 && !m)
+}
+func main(){
+	c:=make(pipe)
+	go check(c,-128,true,65535,-1,1<<63,255,18,19,-30000,-1<<63,false)
+	x:=<-c
+	if x {println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+}
+
+func TestWorkerStackBudget(t *testing.T) {
+	dir := setup(t)
+	for _, width := range []int{2048, 8192} {
+		fixture, _, _ := strings.Cut(ownedStackFixture(3, width), "func main()")
+		write(t, dir, "main.go", fixture+`
+func worker(c chan int) { c<-f0(1) }
+func main(){c:=make(chan int);go worker(c);v:=<-c; if v==6{println("pass")}}`)
+		if width == 2048 {
+			compareOutputs(t, dir, "pass\n")
+			continue
+		}
+		out, err := build(t, dir, "-ownership")
+		if err == nil || !strings.Contains(out, "16384-byte worker stack") || !strings.Contains(out, "main.worker") {
+			t.Fatalf("want worker stack diagnostic: %v\n%s", err, out)
 		}
 	}
 }

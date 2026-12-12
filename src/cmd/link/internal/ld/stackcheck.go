@@ -56,7 +56,7 @@ func (ctxt *Link) doStackCheck() {
 
 	limit := sc.nosplitLimit()
 
-	if ctxt.ownership && *flagEntrySymbol == ownershipStackEntry {
+	if ctxt.ownership && ownershipUserStacks() {
 		ctxt.checkOwnershipStackHeights(sc, limit)
 		return
 	}

@@ -25,6 +25,15 @@ type localChannel struct {
 func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	p, named := n.X.(*ir.Name)
 	mk, made := n.Y.(*ir.MakeExpr)
+	if c.spawnSite != nil && c.depth == 1 && direct && c.shared == nil && named && made &&
+		p.Defn == n && p.Class == ir.PAUTO && !p.Addrtaken() && !p.IsClosureVar() &&
+		mk.Op() == ir.OMAKECHAN && bound(mk.Len, 0) == 0 && len(mk.Init()) == 0 &&
+		(mk.Len == nil || len(mk.Len.Init()) == 0) && scalar(p.Type().Elem()) {
+		c.shared = p
+		n.Y = sharedChan(n.Pos(), p.Type())
+		c.sharedMake = n.Y
+		return n
+	}
 	if !direct || !named || p.Class != ir.PAUTO || p.Curfn != c.fn || p.Defn != n ||
 		p.Addrtaken() || p.IsClosureVar() || c.channels[p] != nil ||
 		!made || mk.Op() != ir.OMAKECHAN || len(mk.Init()) != 0 ||
@@ -95,6 +104,9 @@ func (c *checker) closeLocal(n *ir.UnaryExpr, direct bool) ir.Node {
 }
 
 func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
+	if c.shared != nil && recv.X == c.shared {
+		return c.receiveShared(n, recv, dst)
+	}
 	ch := c.localChannelOp(recv, recv.X, direct)
 	if ch == nil {
 		return n
@@ -176,6 +188,9 @@ func (c *checker) finishChannels() {
 		}
 		if v, ok := c.channelQueries[n]; ok {
 			return ir.NewBasicLit(n.Pos(), n.Type(), constant.MakeInt64(v))
+		}
+		if c.shared != nil && (n == c.shared || n == c.sharedMake) {
+			return n
 		}
 		if n.Type() != nil && n.Type().IsChan() {
 			reject(n, "unsupported use of a private channel")
