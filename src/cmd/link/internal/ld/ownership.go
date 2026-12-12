@@ -8,6 +8,7 @@ import (
 	"cmd/internal/objabi"
 	"cmd/link/internal/loader"
 	"cmd/link/internal/sym"
+	"fmt"
 	"internal/abi"
 	"internal/buildcfg"
 )
@@ -91,13 +92,6 @@ func (ctxt *Link) checkOwnershipText() {
 			if !ctxt.ownershipTextOK(s) {
 				unsupported = s
 				continue
-			}
-			if large {
-				info := ldr.FuncInfo(s)
-				if ldr.AttrExternal(s) || !info.Valid() || ldr.Pcsp(s) == 0 ||
-					(info.FuncFlag()&abi.FuncFlagSPWrite != 0 && !ctxt.ownershipGogoBody(s)) {
-					Exitf("ownership: cannot establish stack usage of %s", ldr.SymName(s))
-				}
 			}
 			if !ldr.IsNoSplit(s) {
 				Exitf("ownership: reachable function %s requires a split stack", ldr.SymName(s))
@@ -194,6 +188,19 @@ func (ctxt *Link) ownershipMainStackText(s loader.Sym) bool {
 // Bounds use the final object code and stay below stackCheckCycle, the
 // sentinel shared by cycles and heights too large for the ordinary check.
 func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
+	ldr := ctxt.loader
+	for _, s := range ctxt.Textp {
+		// loadfips puts two one-byte section markers among the functions.
+		switch ldr.SymType(s) {
+		case sym.STEXTFIPSSTART, sym.STEXTFIPSEND:
+			continue
+		}
+		info := ldr.FuncInfo(s)
+		if ldr.AttrExternal(s) || !info.Valid() || ldr.Pcsp(s) == 0 ||
+			(info.FuncFlag()&abi.FuncFlagSPWrite != 0 && !ctxt.ownershipGogoBody(s)) {
+			Exitf("ownership: cannot establish stack usage of %s", ldr.SymName(s))
+		}
+	}
 	small := ctxt.loader.Lookup(ownershipEntry, sym.SymVerABI0)
 	if sc.check(small) <= systemLimit {
 		ctxt.Errorf(small, "ownership: stack entry selection changed during linking")
@@ -203,19 +210,13 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 	const _ = uint(int(stackCheckCycle) - 1 - abi.OwnershipMainStackSize)
 	userLimit := abi.OwnershipMainStackSize - sc.callSize
 	tramp := ctxt.loader.Lookup("runtime.ownershipMainTrampoline", sym.SymVerABIInternal)
-	report := func(root loader.Sym, limit int) {
-		withGraph := newStackCheck(ctxt, true)
-		withGraph.check(root)
-		chain := []stackCheckChain{{stackCheckEdge{0, root}, false}}
-		withGraph.report(root, limit, &chain)
-	}
 	if height := sc.check(tramp); height > userLimit {
 		if height < int(stackCheckCycle) {
 			ctxt.Errorf(tramp, "ownership: %d-byte call chain exceeds the %d-byte main stack", height+sc.callSize, abi.OwnershipMainStackSize)
 		} else {
 			ctxt.Errorf(tramp, "ownership: call chain exceeds the %d-byte main stack", abi.OwnershipMainStackSize)
 		}
-		report(tramp, userLimit)
+		sc.reportOwnershipChain(tramp, userLimit)
 		return
 	}
 	for _, s := range ctxt.Textp {
@@ -224,9 +225,42 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 			limit = userLimit
 		}
 		if sc.check(s) > limit {
-			ctxt.Errorf(s, "ownership: call chain exceeds its %d-byte nosplit budget", limit)
-			report(s, limit)
+			ctxt.Errorf(s, "ownership: call chain exceeds its %d-byte stack budget including the return address", limit+sc.callSize)
+			sc.reportOwnershipChain(s, limit)
 			return
 		}
 	}
+}
+
+// Report one maximum-height chain. Reporting every route to a shared
+// callee can produce exponentially many lines for an acyclic program.
+func (sc *stackCheck) reportOwnershipChain(s loader.Sym, remaining int) {
+	fmt.Println(sc.symName(s))
+	seen := make(map[loader.Sym]bool)
+	for s != 0 {
+		if seen[s] {
+			fmt.Println("    infinite cycle")
+			return
+		}
+		seen[s] = true
+		_, edges := sc.computeHeight(s, true)
+		if len(edges) == 0 {
+			break
+		}
+		var best stackCheckEdge
+		maxHeight := -1
+		for _, edge := range edges {
+			if h := edge.growth + int(sc.height[edge.target]); h > maxHeight {
+				best, maxHeight = edge, h
+			}
+		}
+		remaining -= best.growth
+		s = best.target
+		if s == 0 {
+			fmt.Printf("    grows %d bytes\n", best.growth)
+		} else {
+			fmt.Printf("    grows %d bytes, calls %s\n", best.growth, sc.symName(s))
+		}
+	}
+	fmt.Printf("    %d bytes over limit\n", -remaining)
 }

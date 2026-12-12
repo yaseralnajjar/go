@@ -8,6 +8,7 @@ package runtime
 
 import (
 	"internal/abi"
+	"internal/goarch"
 	"internal/runtime/atomic"
 	"internal/runtime/gc"
 	"internal/runtime/sys"
@@ -21,6 +22,8 @@ var ownershipMainG g
 const (
 	ownershipStackSize = abi.OwnershipMainStackSize
 	ownershipGuardSize = ownershipStackSize // cover the largest admitted frame
+	// mprotect rounds its length up. The guard must end exactly at stack.lo.
+	_ = uint(-(ownershipGuardSize % goarch.DefaultPhysPageSize))
 )
 
 // Each set bit denotes a slot with one owner. The owner may transfer the

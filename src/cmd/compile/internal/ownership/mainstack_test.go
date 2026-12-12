@@ -6,6 +6,7 @@ package ownership_test
 
 import (
 	"fmt"
+	"internal/abi"
 	"strings"
 	"testing"
 )
@@ -29,20 +30,44 @@ func ownedStackFixture(frames, width int) string {
 
 func TestOwnedMainStackDepth(t *testing.T) {
 	dir := setup(t)
-	for _, tc := range []struct{ frames, width int }{{1, 256}, {4, 256}, {24, 256}, {1, 15000}, {1, 16304}} {
+	// Measure the toolchain's frame overhead, including the trampoline,
+	// the accessors and their return addresses.
+	const size = abi.OwnershipMainStackSize
+	write(t, dir, "main.go", ownedStackFixture(1, size))
+	out, err := build(t, dir, "-ownership")
+	_, message, _ := strings.Cut(out, "ownership: ")
+	var height int
+	if n, _ := fmt.Sscanf(message, "%d-byte call chain", &height); err == nil || n != 1 || height <= size || height >= 2*size {
+		t.Fatalf("cannot measure frame overhead: %v\n%s", err, out)
+	}
+	exact := size - (height - size)
+	for _, tc := range []struct{ frames, width int }{{1, 256}, {4, 256}, {24, 256}, {1, 15000}, {1, exact}} {
 		write(t, dir, "main.go", ownedStackFixture(tc.frames, tc.width))
 		compareOutputs(t, dir, "pass\n")
 	}
-	for _, tc := range []struct{ frames, width int }{{80, 256}, {1, 16312}, {1, 32768}} {
+	for _, tc := range []struct{ frames, width int }{{80, 256}, {1, exact + 8}, {1, 32768}} {
 		write(t, dir, "main.go", ownedStackFixture(tc.frames, tc.width))
 		out, err := build(t, dir, "-ownership")
 		if err == nil || !strings.Contains(out, "exceeds the 16384-byte main stack") || !strings.Contains(out, "calls main.f0") {
 			t.Fatalf("%d frames of %d bytes: %v\n%s", tc.frames, tc.width, err, out)
 		}
-		if tc.width == 16312 && !strings.Contains(out, "16392-byte call chain") {
+		if tc.width == exact+8 && !strings.Contains(out, "8 bytes over limit") {
 			t.Fatalf("expected an excess of one AMD64 return address:\n%s", out)
 		}
+	}
+}
 
+func TestOwnedMainStackSharedCallees(t *testing.T) {
+	dir := setup(t)
+	src := ownedStackFixture(5, 4096)
+	for i := 1; i < 5; i++ {
+		call := fmt.Sprintf("f%d(i+1)", i)
+		src = strings.Replace(src, call, call+"+"+call, 1)
+	}
+	write(t, dir, "main.go", src)
+	out, err := build(t, dir, "-ownership")
+	if err == nil || strings.Count(out, "calls main.f4<") != 1 || strings.Count(out, "bytes over limit") != 1 {
+		t.Fatalf("expected one over-budget chain through the shared callees: %v\n%s", err, out)
 	}
 }
 
