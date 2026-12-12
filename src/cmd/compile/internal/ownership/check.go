@@ -131,6 +131,7 @@ func Check(pkg *ir.Package) {
 			}
 		}
 		ir.WithFunc(fn, func() {
+			plan := planRelease(fn)
 			fn.Body = c.block(fn.Body)
 			if trap := traps[fn]; trap != nil {
 				// The final (unreachable) return provides the declared result.
@@ -149,6 +150,13 @@ func Check(pkg *ir.Package) {
 			}
 			if base.Errors() == 0 {
 				c.finishChannels()
+			}
+			if plan != nil && base.Errors() == 0 {
+				a := releaseAudit{releasePlan: plan, lowered: true}
+				a.body(fn.Body)
+				if a.problem != "" {
+					base.FatalfAt(a.at.Pos(), "ownership release verification for %v: %s", plan.owner, a.problem)
+				}
 			}
 		})
 		fn.Pragma |= ir.Nosplit

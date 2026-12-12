@@ -68,13 +68,13 @@ func TestPointerChannelHandoff(t *testing.T) {
 				if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
 					t.Fatalf("run %v: %v %q", flags, err, out)
 				}
-				t.Run(strings.Join(flags, " "), func(t *testing.T) { checkPointerChannelTrace(t, app, tc.events) })
+				t.Run(strings.Join(flags, " "), func(t *testing.T) { checkOwnershipMappingTrace(t, app, tc.events) })
 			}
 		})
 	}
 }
 
-func checkPointerChannelTrace(t *testing.T, app, want string) {
+func checkOwnershipMappingTrace(t *testing.T, app, want string) {
 	t.Helper()
 	testenv.MustHaveExecPath(t, "strace")
 	trace := filepath.Join(t.TempDir(), "trace")
@@ -241,7 +241,7 @@ func main(){p:=batch.New(1);defer report(p);c:=make(chan *batch.Batch);go batch.
 		if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
 			t.Fatalf("run %v: %v %q", flags, err, out)
 		}
-		t.Run(strings.Join(flags, " "), func(t *testing.T) { checkPointerChannelTrace(t, app, "A 1 B 2 -B write -2 -1 -A") })
+		t.Run(strings.Join(flags, " "), func(t *testing.T) { checkOwnershipMappingTrace(t, app, "A 1 B 2 -B write -2 -1 -A") })
 	}
 }
 

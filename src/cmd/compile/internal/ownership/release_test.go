@@ -1,0 +1,142 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"sync"
+	"testing"
+
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/internal/obj"
+	"cmd/internal/src"
+	"cmd/internal/sys"
+)
+
+var initReleaseTestTypes = sync.OnceFunc(func() {
+	types.PtrSize, types.RegSize, types.MaxWidth = 8, 8, 1<<50
+	base.Ctxt = &obj.Link{Arch: &obj.LinkArch{Arch: &sys.Arch{Alignment: 1}}}
+	typecheck.InitUniverse()
+	ir.Pkgs.Runtime = types.NewPkg("runtime", "runtime")
+})
+
+func TestReleaseVerification(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	ptr := types.NewPtr(word)
+	pkg := types.NewPkg("release.test", "release")
+	function := func(name string, pkg *types.Pkg, params, results []*types.Field) *ir.Func {
+		return ir.NewFunc(pos, pos, pkg.Lookup(name), types.NewSignature(nil, params, results))
+	}
+	field := func(typ *types.Type) *types.Field { return types.NewField(pos, nil, typ) }
+	fn := function("check", pkg, nil, nil)
+	fresh := function("fresh", pkg, nil, []*types.Field{field(ptr)})
+	acquire := ir.NewCallExpr(pos, ir.OCALLFUNC, fresh.Nname, nil)
+	acquire.SetType(ptr)
+	p := ir.NewNameAt(pos, pkg.Lookup("p"), ptr)
+	p.Class, p.Curfn = ir.PAUTO, fn
+	birth := ir.NewAssignStmt(pos, p, acquire)
+	p.Defn = birth
+	birth.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, p)})
+	free := function("ownershipFree", ir.Pkgs.Runtime, []*types.Field{field(ptr), field(types.Types[types.TUINTPTR])}, nil)
+	drop := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{p, ir.NewUintptr(pos, 8)})
+	ret := ir.NewReturnStmt(pos, nil)
+	load := ir.NewStarExpr(pos, p)
+	load.SetType(word)
+	load.SetTypecheck(1)
+	read := ir.NewAssignStmt(pos, ir.NewNameAt(pos, pkg.Lookup("v"), word), load)
+	branch := func(yes, no ir.Nodes) *ir.IfStmt { return ir.NewIfStmt(pos, ir.NewBool(pos, true), yes, no) }
+	block := func(list ...ir.Node) ir.Node { return ir.NewBlockStmt(pos, list) }
+
+	for _, tc := range []struct {
+		name            string
+		source, lowered ir.Nodes
+		exits           int
+	}{
+		{"straight return", ir.Nodes{birth, read, ret}, ir.Nodes{birth, read, block(drop, ret)}, 1},
+		{"return before birth", ir.Nodes{branch(ir.Nodes{ret}, nil), birth, ret}, ir.Nodes{branch(ir.Nodes{ret}, nil), birth, block(drop, ret)}, 1},
+		{"void fallthrough", ir.Nodes{birth, branch(ir.Nodes{ret}, nil)}, ir.Nodes{birth, branch(ir.Nodes{block(drop, ret)}, nil), drop}, 2},
+		{"nested returns and dead tail", ir.Nodes{birth, branch(ir.Nodes{branch(ir.Nodes{ret}, nil), ret}, ir.Nodes{ret})},
+			ir.Nodes{birth, branch(ir.Nodes{branch(ir.Nodes{block(drop, ret)}, nil), block(drop, ret)}, ir.Nodes{block(drop, ret)}), drop}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn.Body = tc.source
+			plan := planRelease(fn)
+			if plan == nil {
+				t.Fatal("source owner did not enter verification")
+			}
+			a := releaseAudit{releasePlan: plan, lowered: true}
+			a.body(tc.lowered)
+			if a.problem != "" || a.exits != tc.exits {
+				t.Errorf("verified %d exits, want %d: %s", a.exits, tc.exits, a.problem)
+			}
+		})
+	}
+	fn.Body = ir.Nodes{birth, read, ret}
+	plan := planRelease(fn)
+	if plan == nil {
+		t.Fatal("missing source owner")
+	}
+	badSize := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{p, ir.NewUintptr(pos, 7)})
+	q := ir.NewNameAt(pos, pkg.Lookup("q"), ptr)
+	wrongArg := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{q, ir.NewUintptr(pos, 8)})
+	wrongType := function("ownershipFree", ir.Pkgs.Runtime, []*types.Field{field(types.NewPtr(types.Types[types.TBOOL])), field(types.Types[types.TUINTPTR])}, nil)
+	wrongSig := ir.NewCallExpr(pos, ir.OCALLFUNC, wrongType.Nname, drop.Args)
+	for _, tc := range []struct {
+		name    string
+		body    ir.Nodes
+		problem string
+	}{
+		{"missing", ir.Nodes{birth, ret}, "missing release"},
+		{"missing fallthrough", ir.Nodes{birth, branch(ir.Nodes{block(drop, ret)}, nil)}, "missing release"},
+		{"crossed", ir.Nodes{birth, branch(ir.Nodes{ret}, nil), drop, drop, ret}, "missing release"},
+		{"duplicate", ir.Nodes{birth, drop, drop, ret}, "duplicate release"},
+		{"early", ir.Nodes{birth, drop, read, ret}, "release before exit"},
+		{"before birth", ir.Nodes{branch(ir.Nodes{drop, ret}, nil), birth, drop}, "release without a live owner"},
+		{"guarded", ir.Nodes{birth, branch(ir.Nodes{drop}, nil), ret}, "release before exit"},
+		{"size", ir.Nodes{birth, badSize, ret}, "invalid release call"},
+		{"argument", ir.Nodes{birth, wrongArg, ret}, "invalid release call"},
+		{"signature", ir.Nodes{birth, wrongSig, ret}, "invalid release call"},
+		{"removed birth", ir.Nodes{ret}, "missing or repeated top-level acquisition"},
+		{"duplicate birth", ir.Nodes{birth, birth, drop, ret}, "missing or repeated top-level acquisition"},
+		{"stranded birth", ir.Nodes{ret, birth, drop}, "no reachable exit after acquisition"},
+		{"delayed read", ir.Nodes{birth, drop, ir.NewReturnStmt(pos, ir.Nodes{load})}, "return value evaluated after release"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := releaseAudit{releasePlan: plan, lowered: true}
+			a.body(tc.body)
+			if a.problem != tc.problem {
+				t.Errorf("got %q, want %q", a.problem, tc.problem)
+			}
+		})
+	}
+	birth.Y = ir.NewCallExpr(pos, ir.OCALLFUNC, fresh.Nname, nil)
+	a := releaseAudit{releasePlan: plan, lowered: true}
+	a.body(ir.Nodes{birth, drop, ret})
+	if a.problem != "changed acquisition" {
+		t.Errorf("replaced factory: %q", a.problem)
+	}
+	birth.Y = acquire
+	addr := ir.NewAddrExpr(pos, load)
+	addr.SetType(ptr)
+	for _, tc := range []struct {
+		name string
+		body ir.Nodes
+	}{
+		{"move", ir.Nodes{birth, ir.NewAssignStmt(pos, q, p), ret}},
+		{"borrow projection", ir.Nodes{birth, ir.NewAssignStmt(pos, q, addr), ret}},
+		{"if init owner", ir.Nodes{block(birth, ret)}},
+		{"dead birth", ir.Nodes{ret, birth}},
+		{"loop", ir.Nodes{birth, ir.NewForStmt(pos, nil, nil, nil, nil, false)}},
+	} {
+		fn.Body = tc.body
+		if planRelease(fn) != nil {
+			t.Errorf("%s unexpectedly enrolled", tc.name)
+		}
+	}
+}
