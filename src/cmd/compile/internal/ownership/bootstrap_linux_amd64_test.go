@@ -9,10 +9,13 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"errors"
+	"internal/abi"
 	"internal/testenv"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -39,7 +42,7 @@ func TestBootstrapThread(t *testing.T) {
 	for _, s := range syms {
 		addr[s.Name] = s.Value
 	}
-	for _, name := range []string{"main.main", "runtime.g0", "runtime.m0", "runtime.settls.abi0"} {
+	for _, name := range []string{"_rt0_amd64_linux_ownership", "main.main", "runtime.g0", "runtime.m0", "runtime.settls.abi0"} {
 		if addr[name] == 0 {
 			t.Fatalf("missing symbol %s", name)
 		}
@@ -77,6 +80,9 @@ func TestBootstrapThread(t *testing.T) {
 			t.Fatal(err)
 		}
 		if steps == 0 {
+			if regs.Rip != f.Entry || f.Entry != addr["_rt0_amd64_linux_ownership"] {
+				t.Fatalf("initial PC %#x, ELF entry %#x, ownership entry %#x", regs.Rip, f.Entry, addr["_rt0_amd64_linux_ownership"])
+			}
 			initialSP = regs.Rsp
 		}
 		if regs.Rip == addr["main.main"] {
@@ -108,7 +114,7 @@ func TestBootstrapThread(t *testing.T) {
 	lo := word(stack + offset("runtime.stack", "lo"))
 	hi := word(stack + offset("runtime.stack", "hi"))
 	guard := word(g + offset("runtime.g", "stackguard0"))
-	if hi != initialSP || regs.Rsp != hi-8 || hi-lo != 64<<10 || guard <= lo || guard >= regs.Rsp ||
+	if hi != initialSP || regs.Rsp != hi-8 || hi-lo != 64<<10 || guard != lo+abi.StackNosplitBase+abi.StackSmall ||
 		guard != word(g+offset("runtime.g", "stackguard1")) {
 		t.Fatalf("stack [%#x,%#x), guard %#x, SP %#x, initial SP %#x", lo, hi, guard, regs.Rsp, initialSP)
 	}
@@ -164,6 +170,33 @@ func bootstrapOffsets(t *testing.T, f *elf.File) func(string, string) uint64 {
 			t.Fatalf("missing DWARF member %s.%s", typ, field)
 		}
 		return v
+	}
+}
+
+// Keep startup costs visible even in stripped binaries with no debug info.
+func TestBootstrapSyscalls(t *testing.T) {
+	dir := setup(t)
+	testenv.MustHaveExecPath(t, "strace")
+	trace := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "true").CombinedOutput(); err != nil {
+		t.Skipf("requires strace and ptrace: %v\n%s", err, out)
+	}
+	write(t, dir, "main.go", "package main\nfunc main() {}\n")
+	if out, err := build(t, dir, "-ownership", "-ldflags=-s -w"); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	if out, err := testenv.Command(t, "strace", "-qq", "-e", "signal=none", "-o", trace, filepath.Join(dir, "app")).CombinedOutput(); err != nil {
+		t.Fatalf("strace: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "execve(") ||
+		!strings.HasPrefix(lines[1], "arch_prctl(ARCH_SET_FS, ") || !strings.HasSuffix(lines[1], "= 0") ||
+		!strings.HasPrefix(lines[2], "exit_group(0)") {
+		t.Fatalf("unexpected syscalls for empty checked main:\n%s", data)
 	}
 }
 

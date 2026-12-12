@@ -34,12 +34,15 @@ func (ctxt *Link) selectOwnershipEntry() {
 		}
 		return
 	}
-	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" ||
+	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 != 1 ||
 		ctxt.LinkMode != LinkInternal || ctxt.BuildMode != BuildModeExe ||
 		ctxt.linkShared || *flagEntrySymbol != "_rt0_amd64_linux" {
-		Exitf("ownership requires an internally linked linux/amd64 executable with the default entry")
+		Exitf("ownership requires an internally linked linux/amd64 (v1) executable with the default entry")
 	}
-	if entry := ctxt.loader.Lookup(ownershipEntry, 0); entry == 0 || !ctxt.loader.SymType(entry).IsText() {
+	ldr := ctxt.loader
+	entry := ldr.Lookup(ownershipEntry, sym.SymVerABI0)
+	if entry == 0 || !ldr.SymType(entry).IsText() || !ldr.IsFromAssembly(entry) ||
+		ldr.SymUnit(entry) == nil || ldr.SymUnit(entry).Lib.Pkg != "runtime" {
 		Exitf("ownership: checked executable requires the ownership runtime; use go build -ownership")
 	}
 	ctxt.ownership = true

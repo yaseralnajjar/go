@@ -218,6 +218,7 @@ func TestRejections(t *testing.T) {
 		{"unchecked_shift", "func f(i int)int{return 1<<i}; func main(){_=f(-1)}", "ownership:"},
 		{"implicit_heap", "func use(a *[16<<20]byte){a[1]=2}; func main(){var a [16<<20]byte; use(&a)}", "ownership:"},
 		{"slice_return", "func f(s []int)[]int{return s}; func main(){}", "slice borrow"},
+		{"dynamic_initializer", "func initValue() int {return 5}; var x = initValue(); func main(){_=x}", "package variables"},
 		{"global", "var p *int; func main(){p=new(int)}", "package variables"},
 		{"init", "func init(){println(\"init\")}; func main(){}", "initializer"},
 		{"go", "func f(){}; func main(){go f()}", "ownership:"},
