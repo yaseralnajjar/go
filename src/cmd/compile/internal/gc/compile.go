@@ -110,8 +110,8 @@ func prepareFunc(fn *ir.Func) {
 			switch n.Op() {
 			case ir.OFOR, ir.OGOTO:
 				fn.LSym.Func().FuncFlag |= abi.FuncFlagOwnershipUnbounded
-			case ir.OGO:
-				base.FatalfAt(n.Pos(), "unlowered go statement in ownership mode")
+			case ir.OGO, ir.ODEFER:
+				base.FatalfAt(n.Pos(), "unlowered %v in ownership mode", n.Op())
 			}
 		})
 	}

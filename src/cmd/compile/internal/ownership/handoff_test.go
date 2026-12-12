@@ -206,15 +206,13 @@ func TestSharedChannelReject(t *testing.T) {
 		{"dead site", "c<-1", "go w(c); if false {go w(c)}", "single direct worker"},
 		{"nested", "c<-1", "for range 2 {go w(c)}", "single direct worker"},
 		{"unbounded", "c<-1; for {}", "go w(c); <-c", "potentially unbounded"},
-		{"heap", "p:=fresh(); c<-*p", "go w(c); <-c", "worker reaches unsupported operation"},
-		{"transitive heap", "c<-indirect()", "go w(c); <-c", "worker reaches unsupported operation"},
 		{"comma ok", "c<-1", "go w(c); _,ok:=<-c; if ok {return}", "single-value receive"},
 		{"close", "close(c)", "go w(c); <-c", "initialized private channel"},
 		{"closure", "c<-1", "go func(){w(c)}()", "goroutines are unsupported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "main.go", "package main\nfunc fresh()*int{return new(int)}\nfunc indirect()int{p:=fresh(); return *p}\nfunc w(c chan int){"+tc.worker+"}\nfunc main(){c:=make(chan int);"+tc.main+"}")
+			write(t, dir, "main.go", "package main\nfunc w(c chan int){"+tc.worker+"}\nfunc main(){c:=make(chan int);"+tc.main+"}")
 			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) {
 				t.Fatalf("want %q: %v\n%s", tc.want, err, out)
 			}
@@ -250,7 +248,7 @@ func main(){c:=make(chan int);go leaf.Send(c); <-c}`)
 import "example.org/check/value"
 func Send(c chan<- int){c<-value.Int()}`)
 	for _, tc := range []struct{ name, source, want string }{
-		{"allocation", `func cell()*int{return new(int)}; func Int()int{p:=cell();return *p}`, "worker reaches unsupported operation"},
+		{"slice growth", `func Int()int{var s []int;for i:=range 32 {s=append(s,i)};return len(s)}`, "worker reaches unsupported operation runtime.ownershipGrowSlice"},
 		{"loop", `func Int()int{for {}}`, "worker reaches potentially unbounded function example.org/check/value.Int"},
 		{"nested spawn", `func f(){}; func Int()int{if false { go f() };return 1}`, "single direct worker"},
 	} {
@@ -420,7 +418,7 @@ func TestWorkerCallEdges(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code, want string }{
 		{"nil helper", `func w(c chan int){<-c};func h(){w(nil)};func main(){c:=make(chan int);go w(c);h()}`, "expected a scalar value"},
-		{"reenter main", `func w(c chan int){c<-1;main()};func main(){c:=make(chan int);go w(c);<-c}`, "worker reaches unsupported operation runtime.ownershipSpawn"},
+		{"reenter main", `func w(c chan int){c<-1;main()};func main(){c:=make(chan int);go w(c);<-c}`, "worker may not call main.main"},
 		{"spin in parent", `func w(c chan int){println("worker started")};func spin(){for{}};func main(){c:=make(chan int);go w(c);spin()}`, "main reaches potentially unbounded function main.spin"},
 		{"unused spawn", `func w(c chan int){<-c};func main(){c:=make(chan int);x:=1;if x==1{return};go w(c)}`, "requires one live spawn"},
 	} {

@@ -1,0 +1,215 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"bytes"
+	"debug/elf"
+	"encoding/binary"
+	"internal/testenv"
+	"math/bits"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+const workerHeapPrelude = `package main
+//go:noinline
+func page(v int) *[2048]int {p:=new([2048]int);p[2047]=v;return p}
+func note(p *[2048]int){if p[2047]==17 {println("deferred")}}
+`
+
+// The first send matches main's waiting receive. The worker may then be
+// parked, or matched by main without having resumed when main returns.
+func TestWorkerHeapCleanup(t *testing.T) {
+	const acquire = "a:=page(17);b:=page(24);"
+	const pinned = acquire + "defer note(a);"
+	for _, tc := range []struct{ name, worker, main, want string }{
+		{"sender", pinned + "c<-a[2047]+b[2047];c<-b[2047]", "x:=<-c;if x==41{println(\"pass\")}", "pass\n"},
+		{"receiver", pinned + "c<-a[2047]+b[2047];<-c", "x:=<-c;if x==41{println(\"pass\")}", "pass\n"},
+		{"matched sender", pinned + "c<-a[2047];c<-b[2047];println(\"late\")", "x:=<-c;y:=<-c;if x+y==41{println(\"pass\")}", "pass\n"},
+		{"matched receiver", pinned + "c<-a[2047]+b[2047];<-c;println(\"late\")", "x:=<-c;c<-1;if x==41{println(\"pass\")}", "pass\n"},
+		{"normal", pinned + "c<-a[2047]+b[2047]", "x:=<-c;if x==41{println(\"pass\")}", "deferred\npass\n"},
+		{"move", acquire + "if flag {q:=a;c<-q[2047]+b[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n"},
+		{"unmoved", acquire + "if !flag {q:=a;c<-q[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n"},
+		{"loop", "for i:=range 8 {p:=page(i);if i==0{continue};c<-p[2047];c<-p[2047]}", "x:=<-c;y:=<-c;z:=<-c;if x+y+z==4{println(\"pass\")}", "pass\n"},
+		{"branch initializer", pinned + "if v:=<-c;v==1 {c<-a[2047]+b[2047];<-c}", "c<-1;x:=<-c;if x==41{println(\"pass\")}", "pass\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", workerHeapPrelude+"func w(c chan int,flag bool){"+tc.worker+"}\nfunc main(){c:=make(chan int);go w(c,true);"+tc.main+"}")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v\n%s", flags, err, out)
+				}
+				out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+				if err != nil || string(out) != tc.want {
+					t.Fatalf("run %v: %v %q", flags, err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkerHeapMappings(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){c:=make(chan int);go leaf.Send(c);x:=<-c;if x==41{println("pass")}}`)
+	write(t, dir, "leaf/worker.go", `package leaf
+import "example.org/check/value"
+func Send(c chan<- int){
+	a:=value.Page(17)
+	b:=value.Page(24)
+	defer println("worker returned")
+	c<-a[2047]+b[2047]
+	c<-a[2047]-b[2047]
+}`)
+	write(t, dir, "value/page.go", `package value
+//go:noinline
+func Page(v int)*[2048]int{p:=new([2048]int);p[2047]=v;return p}`)
+	testenv.MustHaveExecPath(t, "strace")
+	trace := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "true").CombinedOutput(); err != nil {
+		t.Skipf("ptrace unavailable: %v %s", err, out)
+	}
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=example.org/check/leaf=-N -l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=write,mmap,munmap", "-o", trace, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || string(out) != "pass\n" {
+			t.Fatalf("trace %v: %v %q", flags, err, out)
+		}
+		data, err := os.ReadFile(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(lines) != 9 || !strings.HasPrefix(lines[4], `write(2, "pass\n", 5)`) {
+			t.Fatalf("unexpected output/lifetime:\n%s", data)
+		}
+		seen := map[string]bool{}
+		for i, size := range []string{"32768", "32768", "16384", "16384"} {
+			_, addr, ok := strings.Cut(lines[i], "= ")
+			if !ok || !strings.HasPrefix(lines[i], "mmap(NULL, "+size+",") || !strings.HasPrefix(addr, "0x") || seen[addr] ||
+				!strings.HasPrefix(lines[8-i], "munmap("+addr+", "+size+")") || !strings.HasSuffix(lines[8-i], "= 0") {
+				t.Fatalf("incorrect release:\n%s", data)
+			}
+			seen[addr] = true
+		}
+	}
+}
+
+// Observe both pools at main's write while the worker is suspended, then
+// again at process exit. No inspection code is linked into the executable.
+func TestWorkerHeapPoolRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func cell(v int)*int{p:=new(int);*p=v;return p}
+func page(v int)*[512]int{p:=new([512]int);p[511]=v;return p}
+func w(c chan int){
+	a:=cell(1);b:=page(2);d:=page(3);e:=page(4)
+	c<-*a+b[511]+d[511]+e[511]
+	<-c
+}
+func main(){
+	a:=cell(3);b:=page(2)
+	c:=make(chan int);go w(c);x:=<-c
+	if x+*a+b[511]==15{println("pass")}
+}`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	path := filepath.Join(dir, "app")
+	f, err := elf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	syms, err := f.Symbols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cmd := testenv.Command(t, path)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Ptrace: true}
+	var out bytes.Buffer
+	cmd.Stderr = &out
+	if err := cmd.Start(); err != nil {
+		if os.IsPermission(err) {
+			t.Skipf("ptrace unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	}()
+	pid := cmd.Process.Pid
+	var status syscall.WaitStatus
+	if _, err = syscall.Wait4(pid, &status, 0, nil); err != nil || !status.Stopped() {
+		t.Fatalf("exec stop: %v %v", status, err)
+	}
+	checkPools := func(want int) {
+		t.Helper()
+		pools := 0
+		for _, sym := range syms {
+			if sym.Name != "runtime.ownershipUsed" && sym.Name != "runtime.ownershipPagesUsed" {
+				continue
+			}
+			var data [8]byte
+			if n, err := syscall.PtracePeekData(pid, uintptr(sym.Value), data[:]); err != nil || n != len(data) {
+				t.Fatalf("read %s: %d %v", sym.Name, n, err)
+			}
+			mask := binary.LittleEndian.Uint64(data[:])
+			if got := bits.OnesCount64(mask); got != want {
+				t.Errorf("%s has %d live slots (%#x), want %d", sym.Name, got, mask, want)
+			}
+			pools++
+		}
+		if pools != 2 {
+			t.Fatal("missing ownership pool bitmaps")
+		}
+	}
+	if err := syscall.PtraceSetOptions(pid, syscall.PTRACE_O_TRACESYSGOOD|syscall.PTRACE_O_TRACEEXIT); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if err := syscall.PtraceSyscall(pid, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := syscall.Wait4(pid, &status, 0, nil); err != nil || status.StopSignal() != syscall.SIGTRAP|0x80 {
+			t.Fatalf("syscall stop: %v %v", status, err)
+		}
+		var regs syscall.PtraceRegs
+		if err := syscall.PtraceGetRegs(pid, &regs); err != nil {
+			t.Fatal(err)
+		}
+		if regs.Orig_rax == syscall.SYS_WRITE && regs.Rdi == 2 {
+			break
+		}
+	}
+	checkPools(2)
+	if err = syscall.PtraceCont(pid, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = syscall.Wait4(pid, &status, 0, nil); err != nil || status.TrapCause() != syscall.PTRACE_EVENT_EXIT {
+		t.Fatalf("exit stop: %v %v", status, err)
+	}
+	checkPools(0)
+	if err = syscall.PtraceCont(pid, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Wait(); err != nil || out.String() != "pass\n" {
+		t.Fatalf("exit: %v %q", err, out.String())
+	}
+}

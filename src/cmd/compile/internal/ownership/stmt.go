@@ -168,7 +168,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	case *ir.SendStmt:
 		if c.shared != nil && n.Chan == c.shared {
 			c.value(n.Value)
-			return ir.InitExpr(ir.TakeInit(n), c.exchange(n.Pos(), n.Value))
+			return c.exchange(n, n.Value, nil)
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:

@@ -317,6 +317,7 @@ func ownershipFatal()
 func ownershipSharedChan() unsafe.Pointer
 func ownershipSpawn()
 func ownershipExchange(c unsafe.Pointer, value uint64, sending bool) uint64
+func ownershipWorkerExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)
 
 // used by testing.B.Loop
 func KeepAlive(interface{})

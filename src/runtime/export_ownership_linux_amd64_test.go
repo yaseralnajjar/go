@@ -6,13 +6,16 @@
 
 package runtime
 
-import "unsafe"
+import (
+	"internal/runtime/atomic"
+	"unsafe"
+)
 
 var OwnershipAlloc = ownershipAlloc
 var OwnershipFree = ownershipFree
 
 func OwnershipPoolBits() (cells, pages uint64) {
-	return ownershipUsed.Load(), ownershipPagesUsed.Load()
+	return atomic.Load64(&ownershipUsed), atomic.Load64(&ownershipPagesUsed)
 }
 
 func OwnershipTestStackSize() uintptr {

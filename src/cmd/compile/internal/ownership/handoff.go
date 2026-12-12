@@ -105,7 +105,8 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
 }
 
-func (c *checker) exchange(pos src.XPos, value ir.Node) ir.Node {
+func (c *checker) exchange(n ir.Node, value ir.Node, dst *ir.AssignStmt) ir.Node {
+	pos := n.Pos()
 	send := value != nil
 	if !send {
 		value = ir.NewInt(pos, 0)
@@ -115,7 +116,37 @@ func (c *checker) exchange(pos src.XPos, value ir.Node) ir.Node {
 		value = conv
 	}
 	args := ir.Nodes{typecheck.ConvNop(c.shared, types.Types[types.TUNSAFEPTR]), typecheck.Conv(value, types.Types[types.TUINT64]), ir.NewBool(pos, send)}
-	return typecheck.Call(pos, typecheck.LookupRuntime("ownershipExchange"), args, false)
+	stmts := ir.TakeInit(n)
+	var result ir.Node
+	if c.shared.Class == ir.PPARAM {
+		// A suspended worker may be resumed solely to release its owners.
+		// This branch precedes the receive assignment and all user code.
+		word := ir.BlankNode
+		if dst != nil {
+			word = typecheck.TempAt(pos, c.fn, types.Types[types.TUINT64])
+		}
+		cancelled := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
+		call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipWorkerExchange"), args, false)
+		stmts = append(stmts, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{word, cancelled}, ir.Nodes{call})))
+		cleanup := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, nil))
+		stmts = append(stmts, typecheck.Stmt(ir.NewIfStmt(pos, cancelled, cleanup, nil)))
+		result = word
+	} else {
+		result = typecheck.Call(pos, typecheck.LookupRuntime("ownershipExchange"), args, false)
+		if dst == nil {
+			stmts = append(stmts, result)
+		}
+	}
+	if dst != nil {
+		typ := dst.Y.Type()
+		if typ.IsBoolean() {
+			result = typecheck.Expr(ir.NewBinaryExpr(pos, ir.ONE, result, ir.NewInt(pos, 0)))
+		}
+		dst.Y = typecheck.Conv(result, typ)
+		dst.SetTypecheck(0)
+		stmts = append(stmts, typecheck.Stmt(dst))
+	}
+	return typecheck.Stmt(ir.NewBlockStmt(pos, stmts))
 }
 
 func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes) ir.Node {
@@ -123,9 +154,8 @@ func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes) ir.
 		reject(n, "shared channel requires a single-value receive")
 		return n
 	}
-	v := c.exchange(n.Pos(), nil)
 	if len(dst) == 0 {
-		return ir.InitExpr(ir.TakeInit(n), v)
+		return c.exchange(n, nil, nil)
 	}
 	p, ok := dst[0].(*ir.Name)
 	if !ok || !ir.IsBlank(p) && !scalar(p.Type()) {
@@ -133,11 +163,5 @@ func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes) ir.
 		return n
 	}
 	c.write(p)
-	if recv.Type().IsBoolean() {
-		v = typecheck.Expr(ir.NewBinaryExpr(n.Pos(), ir.ONE, v, ir.NewInt(n.Pos(), 0)))
-	}
-	as := n.(*ir.AssignStmt)
-	as.Y = typecheck.Conv(v, recv.Type())
-	as.SetTypecheck(0)
-	return typecheck.Stmt(as)
+	return c.exchange(n, nil, n.(*ir.AssignStmt))
 }

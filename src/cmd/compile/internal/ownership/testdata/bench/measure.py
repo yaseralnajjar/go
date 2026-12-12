@@ -43,7 +43,7 @@ def main():
     workloads = [("small", 1_000_000), ("large", 16_384), ("mixed", 3 * 4096),
                         ("deferred", 1_000_000), ("rangedefer", 90_000), ("append", 512 * 4096),
                         ("variadic", 1_000_000), ("boolmap", 1_000_000), ("mainstack", 1_000_000),
-                        ("channel", 1_000_000), ("handoff", 200_000)]
+                        ("channel", 1_000_000), ("handoff", 200_000), ("workerheap", 200_000)]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("go", type=lambda x: Path(x).resolve())
     parser.add_argument("--samples", type=int, default=15)

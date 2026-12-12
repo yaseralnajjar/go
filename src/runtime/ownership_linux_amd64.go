@@ -102,28 +102,30 @@ func ownershipProtectStack(base unsafe.Pointer) bool
 type ownershipCell [8]uint64
 
 var ownershipCells [64]ownershipCell
-var ownershipUsed atomic.Uint64
+
+// Use the native 64-bit atomic intrinsics even when inlining is disabled.
+var ownershipUsed uint64
 
 // Two page slots allow a caller to keep one medium object live while a
 // callee repeatedly acquires and releases another. Overflow uses mmap.
 type ownershipPage [512]uint64
 
 var ownershipPages [2]ownershipPage
-var ownershipPagesUsed atomic.Uint64
+var ownershipPagesUsed uint64
 
 // ownershipClaim returns a slot in mask, or 64 if all such slots are in use.
 // Only the successful claimant can access the payload until release.
 //
 //go:nosplit
-func ownershipClaim(used *atomic.Uint64, mask uint64) uint {
+func ownershipClaim(used *uint64, mask uint64) uint {
 	for {
-		old := used.Load()
+		old := atomic.Load64(used)
 		free := mask &^ old
 		if free == 0 {
 			return 64
 		}
 		bit := free & -free
-		if used.CompareAndSwap(old, old|bit) {
+		if atomic.Cas64(used, old, old|bit) {
 			return uint(sys.TrailingZeros64(bit))
 		}
 	}
@@ -169,7 +171,7 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 	}
 	cellOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipCells[0]))
 	pageOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipPages[0]))
-	var used *atomic.Uint64
+	var used *uint64
 	var slot, slotSize uintptr
 	switch {
 	case cellOffset < unsafe.Sizeof(ownershipCells):
@@ -194,11 +196,11 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 	}
 	bit := uint64(1) << slot
 	for {
-		old := used.Load()
+		old := atomic.Load64(used)
 		if old&bit == 0 {
 			ownershipFatal()
 		}
-		if used.CompareAndSwap(old, old&^bit) {
+		if atomic.Cas64(used, old, old&^bit) {
 			return
 		}
 	}

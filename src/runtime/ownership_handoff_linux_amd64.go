@@ -20,6 +20,7 @@ const (
 	ownershipSending
 	ownershipReceiving
 	ownershipMatched
+	ownershipCancelled
 )
 
 type ownershipChannel struct {
@@ -50,42 +51,59 @@ func ownershipSpawn() {
 }
 
 //go:nosplit
+//go:noinline
 //go:nowritebarrierrec
 func ownershipExchange(channel unsafe.Pointer, value uint64, sending bool) uint64 {
-	if channel != unsafe.Pointer(&ownershipHandoff) {
+	if getg() != &ownershipMainG || channel != unsafe.Pointer(&ownershipHandoff) {
 		ownershipFatal()
 	}
-	own, peer := &ownershipHandoff.main, &ownershipHandoff.worker
-	switch getg() {
-	case &ownershipMainG:
-	case &ownershipWorkerG:
-		own, peer = peer, own
-	default:
+	result, cancelled := ownershipExchangeCore(&ownershipHandoff.main, &ownershipHandoff.worker, value, sending)
+	if cancelled {
 		ownershipFatal()
 	}
+	return result
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipWorkerExchange(channel unsafe.Pointer, value uint64, sending bool) (uint64, bool) {
+	if getg() != &ownershipWorkerG || channel != unsafe.Pointer(&ownershipHandoff) {
+		ownershipFatal()
+	}
+	return ownershipExchangeCore(&ownershipHandoff.worker, &ownershipHandoff.main, value, sending)
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipExchangeCore(own, peer *ownershipWait, value uint64, sending bool) (uint64, bool) {
 	if own.state != ownershipIdle {
 		ownershipFatal()
 	}
 	if sending && peer.state == ownershipReceiving {
 		peer.word = value
 		peer.state = ownershipMatched
-		return 0
+		return 0, false
 	}
 	if !sending && peer.state == ownershipSending {
 		peer.state = ownershipMatched
-		return peer.word
+		return peer.word, false
 	}
 	own.state = ownershipReceiving
 	if sending {
 		own.state, own.word = ownershipSending, value
 	}
 	ownershipPark(_Grunnable)
+	if own.state == ownershipCancelled {
+		return 0, true
+	}
 	if own.state != ownershipMatched {
 		ownershipFatal()
 	}
 	result := own.word
 	*own = ownershipWait{}
-	return result
+	return result, false
 }
 
 // Only g0 changes another G's status. A matched peer may resume even if the
@@ -130,14 +148,26 @@ func ownershipSchedule() {
 		ownershipWrite("fatal error: all goroutines are asleep - deadlock!\n")
 		ownershipFatal()
 	}
-	// Main's return ends the program. Worker stacks contain no owned heap
-	// payloads, as verified across the worker's linked call graph.
-	ownershipHandoff = ownershipChannel{}
+	// Every saved worker continuation is in the exchange core. Resume
+	// once into the compiler's drop path, which returns without running
+	// user code or defers. A match can still be awaiting dispatch.
 	if ownershipWorkerG.stack.lo != 0 {
-		ownershipWorkerG.sched.sp = 0
-		ownershipWorkerG.sched.bp = 0
-		*(*uint32)(unsafe.Pointer(&ownershipWorkerG.atomicstatus)) = _Gdead
+		state := ownershipHandoff.worker.state
+		if ownershipHandoff.main.state != ownershipIdle || (state != ownershipSending && state != ownershipReceiving && state != ownershipMatched) {
+			ownershipFatal()
+		}
+		ownershipHandoff.worker.state = ownershipCancelled
+		status := (*uint32)(unsafe.Pointer(&ownershipWorkerG.atomicstatus))
+		if *status != _Gwaiting && *status != _Grunnable {
+			ownershipFatal()
+		}
+		*status = _Grunnable
+		ownershipDispatch(&ownershipWorkerG)
+		if *status != _Gdead || ownershipHandoff.worker.state != ownershipCancelled {
+			ownershipFatal()
+		}
 		ownershipStackFree(&ownershipWorkerG)
 	}
+	ownershipHandoff = ownershipChannel{}
 	ownershipStackFree(&ownershipMainG)
 }

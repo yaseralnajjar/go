@@ -261,11 +261,12 @@ var runtimeDecls = [...]struct {
 	{"ownershipSharedChan", funcTag, 166},
 	{"ownershipSpawn", funcTag, 9},
 	{"ownershipExchange", funcTag, 167},
+	{"ownershipWorkerExchange", funcTag, 168},
 	{"KeepAlive", funcTag, 11},
 }
 
 func runtimeTypes() []*types.Type {
-	var typs [168]*types.Type
+	var typs [169]*types.Type
 	typs[0] = types.ByteType
 	typs[1] = types.NewPtr(typs[0])
 	typs[2] = types.Types[types.TANY]
@@ -434,6 +435,7 @@ func runtimeTypes() []*types.Type {
 	typs[165] = newSig(params(typs[3], typs[5]), nil)
 	typs[166] = newSig(nil, params(typs[7]))
 	typs[167] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24]))
+	typs[168] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
 	return typs[:]
 }
 
