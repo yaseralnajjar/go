@@ -58,7 +58,8 @@ func WriteObjFile(ctxt *Link, b *bio.Writer) {
 		log.Fatal("empty package path")
 	}
 	if ctxt.Ownership {
-		flags |= goobj.ObjFlagOwnership
+		// Stock linkers must also reject this object when invoked with -f.
+		flags |= goobj.ObjFlagOwnership | goobj.ObjFlagUnlinkable
 	}
 	if ctxt.IsAsm {
 		flags |= goobj.ObjFlagFromAssembly

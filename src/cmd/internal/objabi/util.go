@@ -31,3 +31,10 @@ func HeaderString() string {
 		buildcfg.Version, archExtra,
 		strings.Join(buildcfg.Experiment.Enabled(), ","))
 }
+
+// OwnershipLinkHeader identifies compiler code that requires checked startup
+// and the ownership linker's reachability checks. Export data keeps the
+// ordinary header so imports can be read before checking the link graph.
+func OwnershipLinkHeader() string {
+	return strings.TrimSuffix(HeaderString(), "\n") + " ownership-v1\n"
+}

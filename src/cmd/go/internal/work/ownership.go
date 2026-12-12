@@ -5,6 +5,7 @@
 package work
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"cmd/go/internal/load"
 	"cmd/internal/archive"
 	"cmd/internal/goobj"
+	"cmd/internal/objabi"
 )
 
 // Consult the compiler only for raw options mixed with an ownership flag.
@@ -124,6 +126,9 @@ func verifyOwnershipArchive(path string) error {
 		obj := goobj.NewReaderFromBytes(header, true)
 		if obj == nil || obj.Flags()&goobj.ObjFlagOwnership == 0 {
 			return errors.New("compiler object is missing its ownership mark")
+		}
+		if !obj.Unlinkable() || !bytes.HasPrefix(e.Obj.TextHeader, []byte(objabi.OwnershipLinkHeader())) {
+			return errors.New("compiler object requires an ownership-aware linker header")
 		}
 		found = true
 	}

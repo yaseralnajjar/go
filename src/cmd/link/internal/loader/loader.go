@@ -2183,7 +2183,7 @@ func (l *Loader) FuncInfo(i Sym) FuncInfo {
 // These are done in LoadSyms.
 // Does not read symbol data.
 // Returns the fingerprint of the object.
-func (l *Loader) Preload(localSymVersion int, f *bio.Reader, lib *sym.Library, unit *sym.CompilationUnit, length int64) goobj.FingerprintType {
+func (l *Loader) Preload(localSymVersion int, f *bio.Reader, lib *sym.Library, unit *sym.CompilationUnit, length int64, ownershipHeader bool) goobj.FingerprintType {
 	roObject, readonly, err := f.Slice(uint64(length)) // TODO: no need to map blocks that are for tools only (e.g. RefName)
 	if err != nil {
 		log.Fatal("cannot read object file:", err)
@@ -2211,11 +2211,15 @@ func (l *Loader) Preload(localSymVersion int, f *bio.Reader, lib *sym.Library, u
 		objidx:       uint32(len(l.objs)),
 	}
 
-	if r.Unlinkable() {
+	checked := r.Flags()&goobj.ObjFlagOwnership != 0
+	if ownershipHeader {
+		if !checked || !r.Unlinkable() || r.FromAssembly() {
+			log.Fatalf("link: inconsistent ownership object header in package %s", lib.Pkg)
+		}
+	} else if r.Unlinkable() {
 		log.Fatalf("link: unlinkable object (from package %s) - compiler requires -p flag", lib.Pkg)
 	}
 
-	checked := r.Flags()&goobj.ObjFlagOwnership != 0
 	if len(lib.Units) > 1 && lib.Ownership != checked {
 		log.Fatalf("link: mixed ownership modes in package %s", lib.Pkg)
 	}

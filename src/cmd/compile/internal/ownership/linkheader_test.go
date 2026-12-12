@@ -1,0 +1,86 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"bytes"
+	"cmd/internal/goobj"
+	"cmd/internal/objabi"
+	"encoding/binary"
+	"internal/testenv"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestOwnershipLinkHeader(t *testing.T) {
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	run, must := archiveCommands(t, dir)
+	write(t, dir, "main.go", "package main\nfunc main(){println(\"ok\")}")
+	// Check split output too: public export data remains readable, while
+	// the linker member requires both halves of the mode marker.
+	must(goTool, "tool", "compile", "-p", "main", "-complete", "-ownership", "-linkobj", "machine.a", "-o", "exports.a", "main.go")
+	read := func(name string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	machine, exports := read("machine.a"), read("exports.a")
+	header := []byte(objabi.OwnershipLinkHeader())
+	if !bytes.Contains(exports, []byte(objabi.HeaderString())) || bytes.Contains(exports, header) || bytes.Count(machine, header) != 1 {
+		t.Fatal("expected ownership header only on the machine-code member")
+	}
+	magic := bytes.Index(machine, []byte(goobj.Magic))
+	if magic < 0 {
+		t.Fatal("missing machine-code header")
+	}
+	i := magic + len(goobj.Magic) + len(goobj.Header{}.Fingerprint)
+	flags := binary.LittleEndian.Uint32(machine[i:])
+	if flags&(goobj.ObjFlagOwnership|goobj.ObjFlagUnlinkable) != goobj.ObjFlagOwnership|goobj.ObjFlagUnlinkable {
+		t.Fatalf("missing checked-link guard in flags %#x", flags)
+	}
+	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	write(t, dir, "cfg", cfg)
+	link := []string{"tool", "link", "-importcfg", "cfg", "-o", "app", "machine.a"}
+	must(goTool, link...)
+	if got := must(filepath.Join(dir, "app")); got != "ok\n" {
+		t.Fatalf("checked executable: %q", got)
+	}
+	// The checked-link exception must not make a package compiled
+	// without a package path linkable.
+	write(t, dir, "leaf.go", "package leaf\nfunc Value() int { return 1 }")
+	must(goTool, "tool", "compile", "-complete", "-ownership", "-o", "leaf.a", "leaf.go")
+	if out, err := run(goTool, "tool", "link", "-f", "-importcfg", "cfg", "-o", "missingpath", "leaf.a"); err == nil || !strings.Contains(out, "unlinkable object") {
+		t.Fatalf("missing package path: %v %s", err, out)
+	}
+	for _, tc := range []struct {
+		name, diagnostic string
+		clear            uint32
+	}{
+		{"without_mode", "inconsistent ownership object header", goobj.ObjFlagOwnership},
+		{"without_guard", "inconsistent ownership object header", goobj.ObjFlagUnlinkable},
+		{"unknown_variant", "unlinkable object", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := bytes.Clone(machine)
+			binary.LittleEndian.PutUint32(b[i:], flags&^tc.clear)
+			if tc.clear == 0 {
+				j := bytes.Index(b, header)
+				b[j+len(header)-2] = '2'
+			}
+			if err := os.WriteFile(filepath.Join(dir, "machine.a"), b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := run(goTool, append([]string{"tool", "link", "-f"}, link[2:]...)...); err == nil || !strings.Contains(out, tc.diagnostic) {
+				t.Fatalf("forced link: %v %s", err, out)
+			}
+		})
+	}
+}
