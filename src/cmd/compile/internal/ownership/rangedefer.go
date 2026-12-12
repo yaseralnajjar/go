@@ -124,7 +124,11 @@ func maskBit(pos src.XPos, index ir.Node) ir.Node {
 }
 
 func savedOperand(pos src.XPos, frame ir.Node, field int, index ir.Node) ir.Node {
-	return typecheck.Expr(ir.NewIndexExpr(pos, typecheck.DotField(pos, frame, field), index))
+	// Registration is inside finish's explicit ordinal guard. Replay uses
+	// the reverse index of a range over the same array length.
+	n := ir.NewIndexExpr(pos, typecheck.DotField(pos, frame, field), index)
+	n.SetBounded(true)
+	return typecheck.Expr(n)
 }
 
 func (g *rangeDefers) register(n *ir.GoDeferStmt, call ir.Node, args ir.Nodes, init ir.Nodes) ir.Node {
@@ -178,8 +182,11 @@ func (g *rangeDefers) finish(n *ir.RangeStmt) {
 		clear := ir.NewAssignOpStmt(pos, ir.OANDNOT, typecheck.DotField(pos, frame, site.first), maskBit(pos, i))
 		body = append(body, ir.NewIfStmt(pos, armed, ir.Nodes{clear, call}, nil))
 	}
-	start := ir.NewAssignStmt(pos, i, ir.NewInt(pos, g.trips-1))
-	cond := ir.NewBinaryExpr(pos, ir.OGE, i, ir.NewInt(pos, 0))
-	prev := ir.NewAssignOpStmt(pos, ir.OSUB, i, ir.NewInt(pos, 1))
-	g.drain.Body = ir.Nodes{typecheck.Stmt(ir.NewForStmt(pos, start, cond, prev, body, false))}
+	// Keep the bound visible to the worker call-graph check before walk.
+	// Replay the registered iterations from the last slot to the first.
+	k := typecheck.TempAt(pos, g.drain, types.Types[types.TINT])
+	reverse := ir.NewBinaryExpr(pos, ir.OSUB, ir.NewInt(pos, g.trips-1), k)
+	body = append(ir.Nodes{ir.NewAssignStmt(pos, i, reverse)}, body...)
+	trips := ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(g.trips))
+	g.drain.Body = ir.Nodes{typecheck.Stmt(ir.NewRangeStmt(pos, k, nil, trips, body, false))}
 }

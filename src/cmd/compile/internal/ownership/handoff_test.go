@@ -340,6 +340,7 @@ func main(){
 
 func TestWorkerSourceBoundaries(t *testing.T) {
 	const worker = "func w(c chan int){c<-1}\n"
+	const factory = "func page(v int)*[2048]int{p:=new([2048]int);p[2047]=v;return p}\n"
 	for _, tc := range []struct{ name, source, want string }{
 		{"global borrow", "var shared *int\nfunc w(c chan int){c<-*shared}\nfunc main(){c:=make(chan int); go w(c); <-c}", "package variables are unsupported"},
 		{"pointer capture", "func w(c chan int,p *int){c<-*p}\nfunc main(){c:=make(chan int); x:=1;go w(c,&x);<-c}", "goroutines are unsupported for this worker signature"},
@@ -356,6 +357,9 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"capture worker channel", "func w(c chan int){func(){c<-1}()};func main(){c:=make(chan int);go w(c);<-c}", "private channel cannot be captured"},
 		{"send from receive", "func w(c chan int){c<- <-c};func main(){c:=make(chan int);go w(c);<-c}", "unsupported expression RECV"},
 		{"receive in condition", "func w(c chan int){if <-c==1 {c<-1}};func main(){c:=make(chan int);go w(c);<-c}", "unsupported expression RECV"},
+		{"temporary send operand", factory + "func w(c chan int){c<-1;c<-page(5)[2047]};func main(){c:=make(chan int);go w(c);<-c}", "expected a borrow of live storage"},
+		{"unassigned owner", factory + "func w(c chan int){var p *[2048]int;c<-1;<-c;p=page(1);_=p[0]};func main(){c:=make(chan int);go w(c);<-c}", "pointer binding requires a fresh owner"},
+		{"loop defer borrow", factory + "func note(p *[2048]int){};func w(c chan int){a:=page(17);for range 3 {defer note(a)};c<-a[2047];<-c};func main(){c:=make(chan int);go w(c);<-c}", "a deferred call in a loop requires scalar arguments"},
 		{"move across backedge", "func page()*[8]int{p:=new([8]int);return p};func w(c chan int){a:=page();for i:=range 2 {c<-i;if i==0 {q:=a;_=q[0]}}};func main(){c:=make(chan int);go w(c);<-c}", "cannot move an enclosing owner across a loop backedge"},
 		{"nested receive", worker + "func main(){c:=make(chan int);go w(c);x:=1 + <-c; _=x}", "unsupported expression RECV"},
 		{"query", worker + "func main(){c:=make(chan int);go w(c);_=len(c)}", "channel query requires an initialized private channel"},

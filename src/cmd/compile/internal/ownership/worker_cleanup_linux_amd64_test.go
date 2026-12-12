@@ -23,6 +23,7 @@ const workerHeapPrelude = `package main
 //go:noinline
 func page(v int) *[2048]int {p:=new([2048]int);p[2047]=v;return p}
 func note(p *[2048]int){if p[2047]==17 {println("deferred")}}
+func report(v int){if v==17 {println("deferred")}}
 `
 
 func TestWorkerHeapCleanup(t *testing.T)   { testWorkerHeapCleanup(t, false) }
@@ -52,6 +53,9 @@ func testWorkerHeapCleanup(t *testing.T, trace bool) {
 		{"unmoved", acquire + "if !flag {q:=a;c<-q[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 2},
 		{"loop", "for i:=range 8 {p:=page(i);if i==0{continue};c<-p[2047];c<-p[2047]}", "x:=<-c;y:=<-c;z:=<-c;if x+y+z==4{println(\"pass\")}", "pass\n", 3, 1},
 		{"branch initializer", pinned + "if v:=<-c;v==1 {c<-a[2047]+b[2047];<-c}", "c<-1;x:=<-c;if x==41{println(\"pass\")}", "pass\n", 2, 2},
+		{"conditional defer", "a:=page(17);if flag {defer note(a)};c<-a[2047];<-c", "<-c;println(\"pass\")", "pass\n", 1, 1},
+		{"loop defer", "a:=page(17);for range 3 {defer report(a[2047])};c<-a[2047];<-c", "<-c;println(\"pass\")", "pass\n", 1, 1},
+		{"normal loop defer", "a:=page(17);for range 3 {defer report(a[2047])};c<-a[2047]", "<-c;println(\"pass\")", "deferred\ndeferred\ndeferred\npass\n", 1, 0},
 		{"join moved", acquire + "if flag {q:=a;_=q[0]};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 1},
 		{"join retained", acquire + "if !flag {q:=a;_=q[0]};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 2},
 	} {
@@ -88,8 +92,8 @@ func checkWorkerMappings(t *testing.T, path string, wantMaps, wantAtWrite int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alloc := regexp.MustCompile(`^mmap\(NULL, (16384|32768),.* = (0x[0-9a-f]+)$`)
-	free := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), (16384|32768)\)\s+= 0$`)
+	alloc := regexp.MustCompile(`^mmap\(NULL, (4096|16384|32768),.* = (0x[0-9a-f]+)$`)
+	free := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), (4096|16384|32768)\)\s+= 0$`)
 	live := make(map[string]string)
 	var maps, payloads, stacks, markers int
 	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
@@ -100,7 +104,7 @@ func checkWorkerMappings(t *testing.T, path string, wantMaps, wantAtWrite int) {
 				t.Fatalf("unexpected acquisition: %s", line)
 			}
 			live[m[2]] = m[1]
-			if m[1] == "16384" {
+			if m[1] != "32768" {
 				maps++
 				payloads++
 			} else {
@@ -112,7 +116,7 @@ func checkWorkerMappings(t *testing.T, path string, wantMaps, wantAtWrite int) {
 				t.Fatalf("unexpected release: %s", line)
 			}
 			delete(live, m[1])
-			if m[2] == "16384" {
+			if m[2] != "32768" {
 				payloads--
 			} else if payloads != 0 {
 				t.Fatalf("stack released with %d worker payloads live", payloads)
@@ -188,8 +192,10 @@ func TestWorkerHeapPoolRelease(t *testing.T) {
 func cell(v int)*int{p:=new(int);*p=v;return p}
 //go:noinline
 func page(v int)*[512]int{p:=new([512]int);p[511]=v;return p}
+func report(v int){if v==1 {println("deferred")}}
 func w(c chan int){
 	a:=cell(1);b:=page(2);d:=page(3);e:=page(4)
+	for range 3 {defer report(*a)}
 	c<-*a+b[511]+d[511]+e[511]
 	<-c
 }
@@ -202,7 +208,20 @@ func main(){
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v\n%s", flags, err, out)
 		}
-		checkWorkerPools(t, filepath.Join(dir, "app"))
+		app := filepath.Join(dir, "app")
+		if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("run %v: %v %q", flags, err, out)
+		}
+		checkWorkerPools(t, app)
+		t.Run("overflow mappings", func(t *testing.T) {
+			testenv.MustHaveExecPath(t, "strace")
+			trace := filepath.Join(dir, "overflow.trace")
+			out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,munmap,write", "-o", trace, app).CombinedOutput()
+			if err != nil || string(out) != "pass\n" {
+				t.Fatalf("trace %v: %v %q", flags, err, out)
+			}
+			checkWorkerMappings(t, trace, 2, 2)
+		})
 	}
 }
 
