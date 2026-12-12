@@ -658,6 +658,7 @@ func TestBorrowSummaryReader(t *testing.T) {
 		{"valid", string(want), ""},
 		{"unknown", "GoOB\x03\x04\x00\x03", "missing ownership summary"},
 		{"unrecognized", "test\x02\x04\x00\x03", "missing ownership summary"},
+		{"pointer result on scalar", "GoOB\x02\x04\x01\x03", "result kind does not match signature"},
 		{"scalar", "GoOB\x02\x04\x00\x07", "ineligible formal"},
 		{"blank", "GoOB\x02\x04\x00\x0b", "ineligible formal"},
 		{"padding", "GoOB\x02\x04\x00\x13", "invalid bitmap"},

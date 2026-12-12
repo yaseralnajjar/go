@@ -46,7 +46,7 @@ def main():
                         ("channel", 1_000_000), ("handoff", 200_000), ("workerheap", 200_000),
                         ("pointerhandoff", 200_000), ("workerappend", 200_001),
                         ("newhandoff", 100_000), ("interface", 1_000_000), ("closure", 1_000_000), ("borrowclosure", 1_000_000),
-                        ("release", 1_000_000)]
+                        ("release", 1_000_000), ("returned", 1_000_000)]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("go", type=lambda x: Path(x).resolve())
     parser.add_argument("--baseline-ownership-go", type=lambda x: Path(x).resolve(),
@@ -105,11 +105,20 @@ def measure(tools, source, samples, count):
         compiles = {}
         for mode, (go, compiler, flags) in tools.items():
             app = directory / mode
-            subprocess.run([go, "build", *flags, "-o", app, source], check=True)
+            # Multi-package fixtures have a private module and a leaf package.
+            module = source.parent if (source.parent / "go.mod").is_file() else None
+            subprocess.run([go, "build", *flags, "-o", app, source], cwd=module, check=True)
             if subprocess.check_output([app], stderr=subprocess.STDOUT) != b"ok\n":
                 raise RuntimeError(f"{mode} produced an incorrect sum")
             compiles[mode] = [compiler, "-complete", "-p", "main",
                               *flags, "-o", directory / f"{mode}.o", source]
+            if module:
+                leaf = directory / f"{mode}-leaf.a"
+                path = subprocess.check_output([go, "list", "./leaf"], cwd=module, text=True).strip()
+                subprocess.run([go, "build", *flags, "-o", leaf, "./leaf"], cwd=module, check=True)
+                config = directory / f"{mode}.cfg"
+                config.write_text(f"packagefile {path}={leaf}\n")
+                compiles[mode][1:1] = ["-importcfg", config]
             runs[mode] = []
         for i in range(samples):
             order = list(tools)

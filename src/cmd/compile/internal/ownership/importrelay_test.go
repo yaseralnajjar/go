@@ -54,28 +54,29 @@ func TestImportedResultRecord(t *testing.T) {
 	dir := setup(t)
 	run, must := archiveCommands(t, dir)
 	goTool := testenv.GoToolPath(t)
-	write(t, dir, "leaf.go", "package leaf\n//go:noinline\nfunc Pick(n int,p *int)*int{return p}")
-	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int)int{p:=new(int);q:=leaf.Pick(n,p);return *q}")
+	write(t, dir, "leaf.go", "package leaf\n//go:noinline\nfunc Pick(n int,p *int,other *uint8)*int{return p}")
+	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int)int{p:=new(int);var other uint8;q:=leaf.Pick(n,p,&other);return *q}")
 	write(t, dir, "cfg", "packagefile leaf=fixture.a\n")
 	must(goTool, "tool", "compile", "-ownership", "-complete", "-pack", "-p", "leaf", "-o", "leaf.a", "leaf.go")
 	archive, err := os.ReadFile(filepath.Join(dir, "leaf.a"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	const proof = "GoOB\x02\x02\x03\x00" // result is formal 1, no read-only formals
+	const proof = "GoOB\x02\x03\x03\x00" // result is formal 1, no read-only formals
 	if bytes.Count(archive, []byte(proof)) != 1 {
 		t.Fatal("missing unique proof in exported leaf")
 	}
 	for _, tc := range []struct{ name, wire, diagnostic string }{
 		{"valid", proof, ""},
-		{"absent", "xxxx\x02\x02\x03\x00", "missing ownership summary"},
-		{"unknown version", "GoOB\x7f\x02\x03\x00", "missing ownership summary"},
-		{"old version", "GoOB\x01\x02\x03\x00", "missing ownership summary"},
-		{"arity", "GoOB\x02\x03\x03\x00", "invalid formal count"},
-		{"no pointer", "GoOB\x02\x02\x00\x00", "result kind does not match signature"},
-		{"scalar formal", "GoOB\x02\x02\x02\x00", "invalid returned formal"},
-		{"past last formal", "GoOB\x02\x02\x04\x00", "invalid result ordinal"},
-		{"returned formal marked read-only", "GoOB\x02\x02\x03\x02", "invalid returned formal"},
+		{"absent", "xxxx\x02\x03\x03\x00", "missing ownership summary"},
+		{"unknown version", "GoOB\x7f\x03\x03\x00", "missing ownership summary"},
+		{"old version", "GoOB\x01\x03\x03\x00", "missing ownership summary"},
+		{"arity", "GoOB\x02\x02\x03\x00", "invalid formal count"},
+		{"no pointer", "GoOB\x02\x03\x00\x00", "result kind does not match signature"},
+		{"scalar formal", "GoOB\x02\x03\x02\x00", "invalid returned formal"},
+		{"wrong pointer type", "GoOB\x02\x03\x04\x00", "invalid returned formal"},
+		{"past last formal", "GoOB\x02\x03\x05\x00", "invalid result ordinal"},
+		{"returned formal marked read-only", "GoOB\x02\x03\x03\x02", "invalid returned formal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "fixture.a", string(bytes.Replace(archive, []byte(proof), []byte(tc.wire), 1)))
@@ -149,5 +150,36 @@ func TestUncertifiedBorrowCall(t *testing.T) {
 	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int){leaf.Stash(&n)}")
 	if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "missing ownership summary for Stash") {
 		t.Fatalf("uncertified call: %v\n%s", err, out)
+	}
+}
+
+// Ordinary and checked instantiations may generate different allocation
+// code for the same dupok text symbol. Even when the caller uses only
+// scalar entry points, the explicit imports must form a checked graph.
+func TestMixedGenericResultOrigins(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	write(t, dir, "cfg", cfg+"packagefile example/leaf=leaf.a\npackagefile example/checked=checked.a\npackagefile example/ordinary=ordinary.a\n")
+	write(t, dir, "leaf.go", "package leaf\n//go:noinline\nfunc New[T ~int](n T)*int{p:=new(int);*p=int(n);return p}")
+	must(goTool, "tool", "compile", "-ownership", "-complete", "-pack", "-p", "example/leaf", "-o", "leaf.a", "leaf.go")
+	for _, pkg := range []string{"ordinary", "checked"} {
+		write(t, dir, pkg+".go", "package "+pkg+"\nimport \"example/leaf\"\n//go:noinline\nfunc V(n int)int{p:=leaf.New(n);return *p}")
+		args := []string{"tool", "compile", "-complete", "-pack", "-l", "-p", "example/" + pkg, "-importcfg", "cfg", "-o", pkg + ".a"}
+		if pkg == "checked" {
+			args = append(args, "-ownership")
+		}
+		must(goTool, append(args, pkg+".go")...)
+		if out := must(goTool, "tool", "nm", pkg+".a"); !strings.Contains(out, " T example/leaf.New[go.shape.int]") {
+			t.Fatalf("%s did not emit the duplicate generic text:\n%s", pkg, out)
+		}
+	}
+	for _, imports := range []string{"\"example/ordinary\"; \"example/checked\"", "\"example/checked\"; \"example/ordinary\""} {
+		write(t, dir, "main.go", "package main\nimport ("+imports+")\nfunc main(){if ordinary.V(3)+checked.V(4)==7{println(\"pass\")}}")
+		must(goTool, "tool", "compile", "-complete", "-ownership", "-pack", "-p", "main", "-importcfg", "cfg", "-o", "main.a", "main.go")
+		if out, err := run(goTool, "tool", "link", "-importcfg", "cfg", "-o", "mixed", "main.a"); err == nil || !strings.Contains(out, "requires checked import example/ordinary") {
+			t.Fatalf("mixed dupok definitions with %s: %v\n%s", imports, err, out)
+		}
 	}
 }

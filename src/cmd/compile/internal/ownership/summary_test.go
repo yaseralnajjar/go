@@ -63,6 +63,18 @@ func TestSummary(t *testing.T) {
 			}
 		}
 	}
+	for _, tc := range []struct {
+		arity int
+		tag   uint64
+		mask  []byte
+	}{
+		{0, 0, nil}, {0, freshResult, nil}, {1, 0, []byte{0}}, {2, firstParamResult + 1, []byte{0}},
+	} {
+		fact, err := readSummary(strings.NewReader(trailer(tc.arity, tc.tag, tc.mask)), tc.arity)
+		if err != nil || fact == nil || fact.Result != tc.tag || !bytes.Equal(fact.ReadOnly, tc.mask) {
+			t.Errorf("arity %d tag %d: %v, %v", tc.arity, tc.tag, fact, err)
+		}
+	}
 	for _, wire := range []string{
 		trailer(0, 0, nil), trailer(1, 0, nil), trailer(2, 0, []byte{1}), trailer(1, 0, []byte{2}), trailer(1, 0, []byte{1, 0}),
 		trailer(1, 3, []byte{0}), summaryMagic + "\x02\x81\x00\x00\x01", summaryMagic + "\x02\x01\x80\x00\x01",
