@@ -292,7 +292,7 @@ func bootstrapOffsets(t *testing.T, f *elf.File) func(string, string) uint64 {
 		}
 		name, _ := e.Val(dwarf.AttrName).(string)
 		switch name {
-		case "runtime.g", "runtime.m", "runtime.stack", "runtime.gobuf":
+		case "runtime.g", "runtime.m", "runtime.p", "runtime.stack", "runtime.gobuf":
 			typ, err := d.Type(e.Offset)
 			if err != nil {
 				t.Fatal(err)

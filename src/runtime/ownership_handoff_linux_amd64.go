@@ -6,7 +6,10 @@
 
 package runtime
 
-import "unsafe"
+import (
+	"internal/runtime/atomic"
+	"unsafe"
+)
 
 // One exchange can be outstanding per G. In particular a second send must
 // not overwrite a value matched to a receiver that has yet to resume.
@@ -37,6 +40,10 @@ type ownershipChannel struct {
 
 var ownershipHandoff ownershipChannel
 var ownershipWorkerG g
+
+// g0 has exclusive access to this P's local run queue. No syscall,
+// preemption, background runtime worker or work stealer can publish to it.
+var ownershipP p
 
 func ownershipStartMain()
 func ownershipStartWorker()
@@ -180,47 +187,75 @@ func ownershipExchangePointerCore(own, peer *ownershipMailbox, value *notInHeap,
 	return result, false
 }
 
-// Only g0 changes another G's status. A matched peer may resume even if the
-// matching G has since posted a second operation on the same channel.
+// Use the atomic primitives directly. Their amd64 operations do not
+// depend on inline bodies exported by a separately built atomic package.
+func ownershipStatus(gp *g) *uint32 { return (*uint32)(unsafe.Pointer(&gp.atomicstatus)) }
+
+// Publish a transition to runnable. The native batch operation leaves an
+// unqueued suffix in q if the local ring is full.
 //
 //go:nosplit
+//go:noinline
 //go:nowritebarrierrec
-func ownershipUpdateStatus(gp *g, w *ownershipMailbox) uint32 {
-	status := (*uint32)(unsafe.Pointer(&gp.atomicstatus))
-	switch w.state {
-	case ownershipSending, ownershipReceiving:
-		*status = _Gwaiting
-	case ownershipMatched:
-		*status = _Grunnable
+func ownershipPublish(gp *g) {
+	if gp.schedlink != 0 || atomic.Load(ownershipStatus(gp)) != _Grunnable {
+		ownershipFatal()
 	}
-	return *status
+	u := gp.guintptr()
+	q := gQueue{head: u, tail: u, size: 1}
+	runqputbatch(&ownershipP, &q)
+	if q.size != 0 || q.head != 0 || q.tail != 0 {
+		ownershipFatal()
+	}
 }
+
+// ownershipTake calls the audited upstream entry directly, including in
+// builds where the compiler would inline it into a Go caller.
+func ownershipTake() *g
 
 //go:nosplit
 //go:nowritebarrierrec
 func ownershipSchedule() {
 	ownershipStartMain()
+	ownershipPublish(&ownershipMainG)
 	for {
-		if ownershipUpdateStatus(&ownershipMainG, &ownershipHandoff.main) == _Grunnable {
-			ownershipDispatch(&ownershipMainG)
-			continue
+		gp := ownershipTake()
+		if gp == nil {
+			ownershipWrite("fatal error: all goroutines are asleep - deadlock!\n")
+			ownershipFatal()
 		}
-		if *(*uint32)(unsafe.Pointer(&ownershipMainG.atomicstatus)) == _Gdead {
-			break
+		peer := &ownershipMainG
+		own, wait := &ownershipHandoff.worker, &ownershipHandoff.main
+		if gp == &ownershipMainG {
+			peer = &ownershipWorkerG
+			own, wait = wait, own
+		} else if gp != &ownershipWorkerG {
+			ownershipFatal()
+		}
+		ownershipDispatch(gp)
+		if atomic.Load(ownershipStatus(gp)) == _Gdead {
+			if gp == &ownershipMainG {
+				break
+			}
+			ownershipStackFree(gp)
+		} else {
+			if own.state != ownershipSending && own.state != ownershipReceiving {
+				ownershipFatal()
+			}
+			atomic.Store(ownershipStatus(gp), _Gwaiting)
+		}
+		if wait.state == ownershipMatched {
+			if atomic.Load(ownershipStatus(peer)) != _Gwaiting {
+				ownershipFatal()
+			}
+			atomic.Store(ownershipStatus(peer), _Grunnable)
+			ownershipPublish(peer)
 		}
 		if ownershipHandoff.pending {
 			ownershipHandoff.pending = false
 			ownershipStartWorker()
+			ownershipPublish(&ownershipWorkerG)
 		}
-		if ownershipUpdateStatus(&ownershipWorkerG, &ownershipHandoff.worker) == _Grunnable {
-			ownershipDispatch(&ownershipWorkerG)
-			if *(*uint32)(unsafe.Pointer(&ownershipWorkerG.atomicstatus)) == _Gdead {
-				ownershipStackFree(&ownershipWorkerG)
-			}
-			continue
-		}
-		ownershipWrite("fatal error: all goroutines are asleep - deadlock!\n")
-		ownershipFatal()
 	}
 	// Every saved worker continuation is in the exchange core. Resume
 	// once into the compiler's drop path, which returns without running
@@ -231,18 +266,23 @@ func ownershipSchedule() {
 			ownershipFatal()
 		}
 		ownershipHandoff.worker.state = ownershipCancelled
-		status := (*uint32)(unsafe.Pointer(&ownershipWorkerG.atomicstatus))
-		if *status != _Gwaiting && *status != _Grunnable {
+		status := atomic.Load(ownershipStatus(&ownershipWorkerG))
+		if status == _Gwaiting {
+			atomic.Store(ownershipStatus(&ownershipWorkerG), _Grunnable)
+			ownershipPublish(&ownershipWorkerG)
+		} else if status != _Grunnable {
 			ownershipFatal()
 		}
-		*status = _Grunnable
+		if ownershipTake() != &ownershipWorkerG {
+			ownershipFatal()
+		}
 		ownershipDispatch(&ownershipWorkerG)
-		if *status != _Gdead || ownershipHandoff.worker.state != ownershipCancelled {
+		if atomic.Load(ownershipStatus(&ownershipWorkerG)) != _Gdead || ownershipHandoff.worker.state != ownershipCancelled {
 			ownershipFatal()
 		}
 		ownershipStackFree(&ownershipWorkerG)
 	}
-	if ownershipHandoff.main.payload != nil || ownershipHandoff.worker.payload != nil {
+	if ownershipTake() != nil || ownershipHandoff.main.payload != nil || ownershipHandoff.worker.payload != nil {
 		ownershipFatal()
 	}
 	ownershipHandoff = ownershipChannel{}

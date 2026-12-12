@@ -87,13 +87,15 @@ The ownership allocator uses 64 slots of 64 bytes and two 4 KiB slots for object
 
 ## Native scheduler investigation
 
-The checked handoff runtime currently runs one worker. To evaluate replacing its scheduling loop with upstream G/M/P scheduling, inspect the actual runtime archive produced by the compiler. From the Go tree root on Linux/amd64, run:
+The checked handoff runtime uses the upstream `runqputbatch` and `runqget` machine code to publish and consume runnable goroutines on a dedicated P. Only g0 owns the queue. The runtime supports main and one worker, with its existing checked stack switches and cleanup protocol. To inspect the runtime archive used to verify the queue, examine its instruction bodies and relocations. From the Go tree root on Linux/amd64, run:
 
 ```sh
 archive=$(bin/go list -export -f '{{.Export}}' runtime)
 GO111MODULE=off bin/go run cmd/link/internal/ld/testdata/ownershipsched "$archive" \
     runtime.newproc1 runtime.runqget runtime.park_m runtime.makechan runtime.systemstack gogo
 ```
+
+The linker verifies the Go 1.27.5 Linux/amd64 v1 code hash, nosplit bit, zero frame locals and empty relocation table for both queue operations. It restricts their direct callers to the checked publisher and consumer. The `-ownership` build keeps the implicit runtime optimized when `-gcflags=all=-l` or `-gcflags='all=-N -l'` applies to the program. Explicit `-gcflags=runtime=-l` conflicts with the verified runtime and produces a build error. Application packages retain their requested optimization settings. The executable test reads native head and tail counters after worker cancellation and compares the linked queue functions with the release archive. [Queue implementation](../../../../runtime/ownership_handoff_linux_amd64.go) · [Native queue test](runqueue_linux_amd64_test.go)
 
 For each requested text symbol and ABI, the report includes the object member, raw instruction hash, frame locals, nosplit bit, ordered relocations and decoded indirect call and jump instructions. An unrecognized instruction or missing symbol fails the command. Zero-width marker relocations stay visible. Archive symbol references are meaningful within the reported member and build. The report covers the named bodies. Following data references, proving possible targets and bounding work across goroutines require separate checks.
 

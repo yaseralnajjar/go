@@ -1,0 +1,96 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"crypto/sha256"
+	"debug/elf"
+	"encoding/binary"
+	"fmt"
+	"internal/testenv"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestNativeHandoffQueue(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func cell()*int{return new(int)}
+func worker(c chan int){
+	p:=cell();*p=2
+	for i:=range 600{c<-i+*p}
+	<-c;println("unexpected resume")
+}
+func main(){
+	c:=make(chan int);go worker(c)
+	var sum int
+	for range 600{v:=<-c;sum+=v}
+	if sum==600*599/2+1200{println("pass")}
+}
+`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, append([]string{"-ownership"}, flags...)...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		app := filepath.Join(dir, "app")
+		obj, err := testenv.Command(t, testenv.GoToolPath(t), "tool", "objdump", "-s", "^runtime.ownership(Publish|Take)$", app).CombinedOutput()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dest := range []string{"runtime.runqget", "runtime.runqputbatch"} {
+			if strings.Count(string(obj), "CALL "+dest+"(SB)") != 1 {
+				t.Fatalf("%v: missing direct %s\n%s", flags, dest, obj)
+			}
+		}
+		checkWorkerExit(t, app, 1, 0, func(f *elf.File, syms []elf.Symbol, pid int) {
+			offset := bootstrapOffsets(t, f)
+			table := make(map[string]elf.Symbol)
+			for _, s := range syms {
+				table[s.Name] = s
+			}
+			p := table["runtime.ownershipP"]
+			if p.Value == 0 {
+				t.Fatal("missing native P")
+			}
+			for _, field := range []string{"runqhead", "runqtail", "runnext"} {
+				var data [8]byte
+				if n, err := syscall.PtracePeekData(pid, uintptr(p.Value+offset("runtime.p", field)), data[:]); err != nil || n != len(data) {
+					t.Fatalf("read %s: %d %v", field, n, err)
+				}
+				if field == "runnext" {
+					if binary.LittleEndian.Uint64(data[:]) != 0 {
+						t.Fatal("runnext occupied")
+					}
+				} else if count := binary.LittleEndian.Uint32(data[:]); count != 602 {
+					t.Errorf("%s = %d, want 602", field, count)
+				}
+			}
+			// Both symbols are relocation-free, so the linked bytes must be
+			// identical to the upstream 1.27.5 linux/amd64 v1 archive.
+			for name, want := range map[string]string{
+				"runtime.runqget":      "67e45102cb6231610ca12a909a05bae313c774fa79728fc735ac4d891e3c91c3",
+				"runtime.runqputbatch": "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941",
+			} {
+				s := table[name]
+				if s.Size == 0 {
+					t.Fatalf("missing %s", name)
+				}
+				section := f.Sections[s.Section]
+				code := make([]byte, s.Size)
+				if _, err := section.ReadAt(code, int64(s.Value-section.Addr)); err != nil {
+					t.Fatal(err)
+				}
+				if got := fmt.Sprintf("%x", sha256.Sum256(code)); got != want {
+					t.Fatalf("%s hash %s, want %s", name, got, want)
+				}
+			}
+		})
+	}
+	if out, err := build(t, dir, "-ownership", "-gcflags=runtime=-l"); err == nil || !strings.Contains(out, "requires optimized runtime code") {
+		t.Fatalf("explicit runtime flags: %v %s", err, out)
+	}
+}

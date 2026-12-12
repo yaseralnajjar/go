@@ -2487,6 +2487,9 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 		appendSetting("-msan", "true")
 	}
 	// N.B. -pgo added later by setPGOProfilePath.
+	if cfg.BuildOwnership {
+		appendSetting("-ownership", "true")
+	}
 	if cfg.BuildRace {
 		appendSetting("-race", "true")
 	}
@@ -3270,7 +3273,19 @@ func (e *mainPackageError) ImportPath() string {
 func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 	for _, p := range PackageList(pkgs) {
 		p.Internal.Asmflags = BuildAsmflags.For(ld, p)
-		p.Internal.Gcflags = BuildGcflags.For(ld, p)
+		gc := BuildGcflags.forPackage(ld, p)
+		p.Internal.Gcflags = gc.flags
+		if cfg.BuildOwnership && p.Standard && p.ImportPath == "runtime" {
+			// Native queue admission checks the optimized upstream machine code.
+			// Keep ordinary debug settings on all checked application packages.
+			disablesOptimization := func(flag string) bool { return flag == "-N" || flag == "-l" }
+			if slices.ContainsFunc(gc.flags, disablesOptimization) {
+				if gc.pattern == "runtime" {
+					base.Fatalf("go: -ownership requires optimized runtime code; apply -N and -l to application packages")
+				}
+				p.Internal.Gcflags = slices.DeleteFunc(slices.Clone(gc.flags), disablesOptimization)
+			}
+		}
 		p.Internal.Ownership = false
 		p.Internal.Ldflags = BuildLdflags.For(ld, p)
 		p.Internal.Gccgoflags = BuildGccgoflags.For(ld, p)

@@ -8,6 +8,7 @@ import (
 	"cmd/internal/objabi"
 	"cmd/link/internal/loader"
 	"cmd/link/internal/sym"
+	"crypto/sha256"
 	"fmt"
 	"internal/abi"
 	"internal/buildcfg"
@@ -104,6 +105,10 @@ func (ctxt *Link) checkOwnershipText() {
 	main := ldr.Lookup("main.main", sym.SymVerABIInternal)
 	workerG := ldr.Lookup("runtime.ownershipWorkerG", 0)
 	state := ldr.Lookup("runtime.ownershipHandoff", 0)
+	queue := ldr.Lookup("runtime.ownershipP", 0)
+	publish, take := lookup("Publish"), lookup("Take")
+	put := ldr.Lookup("runtime.runqputbatch", sym.SymVerABIInternal)
+	get := ldr.Lookup("runtime.runqget", sym.SymVerABIInternal)
 	record := ldr.Lookup("main.ownership.args", 0)
 	// Privileged operations must be actual calls. Data and launch PCs
 	// have separate rules because they are necessarily taken by address.
@@ -136,10 +141,13 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[adapter] = []loader.Sym{workerTramp}
 		callers[spawn] = []loader.Sym{main}
 		callers[shared] = []loader.Sym{main, adapter}
-		callers[lookup("UpdateStatus")] = []loader.Sym{schedule}
+		callers[publish], callers[take] = []loader.Sym{schedule}, []loader.Sym{schedule}
+		callers[put], callers[get] = []loader.Sym{publish}, []loader.Sym{take}
+		ctxt.checkOwnershipQueueLeaf(get, "67e45102cb6231610ca12a909a05bae313c774fa79728fc735ac4d891e3c91c3")
+		ctxt.checkOwnershipQueueLeaf(put, "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941")
 		mainGUsers = []loader.Sym{schedule, startMain, spawn, exchange, ptrExchange}
 	}
-	var spawnCalls, adapterCalls int
+	var spawnCalls, adapterCalls, puts, gets int
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
@@ -196,12 +204,17 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if handoff {
 				switch target {
+				case put:
+					puts++
+				case get:
+					gets++
 				case spawn:
 					spawnCalls++
 				case adapter:
 					adapterCalls++
 				}
-				if target == record && s != main && s != adapter ||
+				if target == queue && s != publish && s != take ||
+					target == record && s != main && s != adapter ||
 					target == workerG && s != schedule && s != startWorker && s != spawn && s != workerExchange && s != ptrWorker ||
 					target == state && s != schedule && s != spawn && s != exchange && s != workerExchange && s != ptrExchange && s != ptrWorker && s != shared {
 					Exitf("ownership: %s references private worker state %s", ldr.SymName(s), ldr.SymName(target))
@@ -219,6 +232,9 @@ func (ctxt *Link) checkOwnershipText() {
 				Exitf("ownership: %s requires unsupported function %s", ldr.SymName(s), ldr.SymName(target))
 			}
 		}
+	}
+	if handoff && (puts != 1 || gets != 1) {
+		Exitf("ownership: native run queue requires one direct publisher and consumer")
 	}
 	if unsupported != 0 {
 		Exitf("ownership: generated code requires unsupported function %s", ldr.SymName(unsupported))
@@ -392,6 +408,10 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipSchedule", "runtime.ownershipSpawn", "runtime.ownershipUpdateStatus", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipExchangePointerCore":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipTake":
+		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipPublish", "runtime.runqget", "runtime.runqputbatch":
+		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipRunMain":
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack":
@@ -412,6 +432,23 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return true
 	}
 	return ownershipWorkerLeaf(ldr.SymName(s))
+}
+
+// The admitted upstream 1.27.5 amd64/v1 leaves have no relocations, so
+// the checked text bytes also identify every memory access and branch.
+func (ctxt *Link) checkOwnershipQueueLeaf(s loader.Sym, hash string) {
+	ldr := ctxt.loader
+	if s == 0 || !ldr.AttrReachable(s) {
+		Exitf("ownership: missing native run queue entry")
+	}
+	info := ldr.FuncInfo(s)
+	relocs := ldr.Relocs(s)
+	unit := ldr.SymUnit(s)
+	if unit == nil || unit.Lib.Pkg != "runtime" || ldr.IsFromAssembly(s) || !info.Valid() ||
+		info.Locals() != 0 || !ldr.IsNoSplit(s) || relocs.Count() != 0 ||
+		fmt.Sprintf("%x", sha256.Sum256(ldr.Data(s))) != hash {
+		Exitf("ownership: unverified native run queue entry %s", ldr.SymName(s))
+	}
 }
 
 // gogo's private assembly body is the only code permitted to restore SP.

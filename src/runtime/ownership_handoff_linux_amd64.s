@@ -41,3 +41,14 @@ TEXT runtime·ownershipWorkerTrampoline<ABIInternal>(SB),NOSPLIT|NOFRAME|TOPFRAM
 	MOVL $const__Gdead, AX
 	CALL runtime·ownershipPark<ABIInternal>(SB)
 	HLT
+
+// runqget uses ABIInternal: AX is the P argument and returned G, BL is
+// inheritTime. Only the FIFO ring is populated by the checked publisher.
+TEXT runtime·ownershipTake<ABIInternal>(SB),NOSPLIT,$0
+	LEAQ	runtime·ownershipP(SB), AX
+	CALL	runtime·runqget<ABIInternal>(SB)
+	TESTB	BL, BL
+	JNE	bad
+	RET
+bad:
+	JMP	runtime·ownershipFatal<ABIInternal>(SB)
