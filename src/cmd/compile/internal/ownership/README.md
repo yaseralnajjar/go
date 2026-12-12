@@ -352,6 +352,20 @@ A shared unbuffered `chan *T` can transfer a named owner when the compiler knows
 
 A suspended operation keeps an undelivered object in the waiting goroutine's mailbox. Taking a payload clears that slot. If main returns while the worker is suspended, the exchange returns any still-owned payload to the worker's local variable before the compiler-generated cleanup runs. This covers both a send that never matched and a receive that matched just before shutdown. Deadlock and process-fatal exits terminate the process. [Runtime](../../../../runtime/ownership_handoff_linux_amd64.go) · [Rust zero-capacity channel](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/std/src/sync/mpmc/zero.rs)
 
+The pointer benchmark moves one 16 KiB array back and forth 100,000 times and checks its final element. The two modes run the same source. With one pinned CPU and 51 alternating samples per mode at `ec10062a`, the measurements were as follows. Reproduce them with `--workload pointerhandoff`. [Source](testdata/bench/pointerhandoff/main.go) · [Pointer results](testdata/bench/results/linux-amd64-ec10062a-pointerhandoff.json) · [Scalar control](testdata/bench/results/linux-amd64-ec10062a-handoff.json)
+
+| Metric | Ordinary Go | Ownership |
+| --- | ---: | ---: |
+| Median process time | 30.43 ms | 7.02 ms |
+| p95 process time | 49.25 ms | 8.25 ms |
+| Median transfers per second | 6.57 million | 28.50 million |
+| Median process CPU time | 27.76 ms | 6.08 ms |
+| Median sampled peak RSS | 1,664 KiB | 36 KiB |
+| Median package compilation | 11.20 ms | 11.08 ms |
+| Executable size | 1,897,076 bytes | 48,526 bytes |
+
+These timings include process startup. The ordinary binary uses the standard runtime and scheduler. The ownership binary uses the single-threaded scheduler for two goroutines. The workload allocates one array. Each subsequent transfer measures handoff of that same object.
+
 ### Worker heap reclamation
 
 The worker-heap benchmark keeps two independently allocated 16 KiB arrays live during 200,000 scalar transfers and checks the result before main returns. On the same pinned CPU at `67319f19`, 51 alternating runs per mode yielded the following measurements. Use `--workload workerheap` with the command above to repeat them. [Workload](testdata/bench/workerheap/main.go) · [Measurement](testdata/bench/results/linux-amd64-67319f19-workerheap.json)
