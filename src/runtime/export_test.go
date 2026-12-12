@@ -104,15 +104,17 @@ func RunSchedLocalQueueTest() {
 	pp := new(p)
 	gs := make([]g, len(pp.runq))
 	Escape(gs) // Ensure gs doesn't move, since we use guintptrs
-	for i := 0; i < len(pp.runq); i++ {
+	pp.runqhead = ^uint32(0) - uint32(len(pp.runq)/2)
+	pp.runqtail = pp.runqhead
+	for i := len(pp.runq); i >= 0; i-- {
 		if g, _ := runqget(pp); g != nil {
 			throw("runq is not empty initially")
 		}
 		for j := 0; j < i; j++ {
-			runqput(pp, &gs[i], false)
+			runqput(pp, &gs[j], false)
 		}
 		for j := 0; j < i; j++ {
-			if g, _ := runqget(pp); g != &gs[i] {
+			if g, _ := runqget(pp); g != &gs[j] {
 				print("bad element at iter ", i, "/", j, "\n")
 				throw("bad element")
 			}
@@ -120,6 +122,35 @@ func RunSchedLocalQueueTest() {
 		if g, _ := runqget(pp); g != nil {
 			throw("runq is not empty afterwards")
 		}
+	}
+}
+
+func RunSchedLocalQueueBatchTest() {
+	pp := new(p)
+	pp.runqhead = ^uint32(0) - uint32(len(pp.runq)/2)
+	pp.runqtail = pp.runqhead
+	gs := make([]g, len(pp.runq)+2)
+	Escape(gs) // the queues hold guintptrs
+	for i := range pp.runq {
+		runqput(pp, &gs[i], false)
+	}
+	var pending gQueue
+	for i := len(pp.runq); i < len(gs); i++ {
+		pending.pushBack(&gs[i])
+	}
+	for i := range gs {
+		// The first batch has no room; each subsequent get frees one
+		// slot. Even the randomized scheduler can publish at most one G.
+		runqputbatch(pp, &pending)
+		if pending.size != int32(max(2-i, 0)) {
+			throw("lost or duplicated a pending goroutine")
+		}
+		if gp, inherit := runqget(pp); gp != &gs[i] || inherit {
+			throw("incorrect goroutine from local run queue")
+		}
+	}
+	if !pending.empty() || pending.tail != 0 || pp.runqhead != pp.runqtail {
+		throw("local run queue did not drain")
 	}
 }
 
