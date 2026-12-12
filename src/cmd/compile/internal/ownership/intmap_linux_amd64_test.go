@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"internal/testenv"
 	"os"
@@ -87,7 +88,7 @@ func main(){m:=make(map[int]int);for i:=range 513{m[i]=i};if len(m)==513{println
 	for _, op := range []string{"mmap", "munmap"} {
 		t.Run(op, func(t *testing.T) {
 			path := filepath.Join(dir, op+".trace")
-			args := []string{"-qq", "-o", path, "-e", "trace=" + op}
+			args := []string{"-qq", "-o", path, "-e", "trace=" + op + ",exit_group"}
 			if out, err := testenv.Command(t, "strace", append(args, app)...).CombinedOutput(); err != nil || string(out) != "pass\n" {
 				t.Fatalf("reference: %v %s", err, out)
 			}
@@ -119,7 +120,7 @@ func main(){m:=make(map[int]int);for i:=range 513{m[i]=i};if len(m)==513{println
 				t.Fatalf("injected failure: %v %q", err, out)
 			}
 			data, err = os.ReadFile(path)
-			if err != nil || !strings.Contains(string(data), "ENOMEM") {
+			if err != nil || !strings.Contains(string(data), "ENOMEM") || !strings.Contains(string(data), "exit_group(2)") {
 				t.Fatalf("missing injected failure: %v %s", err, data)
 			}
 		})
@@ -149,5 +150,66 @@ func TestIntegerMapSuspendedOwners(t *testing.T) {
 				checkWorkerPools(t, filepath.Join(dir, "app"), tc.cells, 0)
 			}
 		})
+	}
+}
+
+// The checked programs here never call clear themselves. Poisoning the record
+// on every generated scope exit turns a repeated drop into an observable error,
+// even for a map that never allocated. Each new make must reset the record.
+func TestIntegerMapDropPoison(t *testing.T) {
+	dir := setup(t)
+	const file = "ownership_intmap_linux_amd64.go"
+	original := filepath.Join(testenv.GOROOT(t), "src", "runtime", file)
+	data, err := os.ReadFile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const clear = "func ownershipIntMapClear(m *ownershipIntMap) {"
+	if strings.Count(string(data), clear) != 1 {
+		t.Fatal("missing map clear primitive")
+	}
+	start := strings.Index(string(data), clear)
+	before, body := string(data[:start]), string(data[start:])
+	end := strings.Index(body, "\n}")
+	if end < 0 {
+		t.Fatal("incomplete map clear primitive")
+	}
+	body = strings.Replace(body[:end], clear, clear+"\nif m.capacity == ^uintptr(0) { ownershipFatal() }", 1) +
+		"\nm.capacity = ^uintptr(0)" + body[end:]
+	overlayDir := t.TempDir()
+	write(t, overlayDir, file, before+body)
+	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(overlayDir, file)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, overlayDir, "overlay.json", string(overlay))
+	write(t, dir, "main.go", `package main
+func get(n int)int{
+	h:=0
+	for i:=range 12{
+		m:=make(map[int]int)
+		if i==0 && n<0{return 9}
+		for j:=range 129{m[j]=j+i}
+		if i==1{continue};if i==4{break};if i==n{return m[128]}
+		h+=m[128]
+	}
+	return h
+}
+func worker(c chan int){m:=make(map[int]int);for i:=range 513{m[i]=i};c<-m[512];<-c}
+func main(){
+	c:=make(chan int);go worker(c)
+	m:=make(map[int]int);m[0]=7
+	for j:=range 1024{i:=j+1;if i%2==0{m[i]+=m[0]}else{m[i]=len(m)}}
+	v:=<-c
+	if v==512 && m[512]==7 && m[513]==513 && get(2)==130 && get(10)==389 && get(-1)==9 {println("ok")}
+}`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+		args := append([]string{"-ownership", "-overlay=" + filepath.Join(overlayDir, "overlay.json")}, flags...)
+		if out, err := build(t, dir, args...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+			t.Fatalf("run %v: %v %q", flags, err, out)
+		}
 	}
 }
