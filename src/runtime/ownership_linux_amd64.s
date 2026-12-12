@@ -94,7 +94,7 @@ unmappedZero:
 	JMP runtime·ownershipFatal<ABIInternal>(SB)
 
 // For larger, bounded call chains, main runs on a private nonmoving stack.
-// The g0 frame owns the mapping, including its inaccessible lower half.
+// The user G owns the mapping, including its inaccessible lower half.
 TEXT _rt0_amd64_linux_ownership_stack(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 #include "ownership_g0_amd64.h"
 	CALL runtime·ownershipRunMain<ABIInternal>(SB)
@@ -103,27 +103,21 @@ TEXT _rt0_amd64_linux_ownership_stack(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 	SYSCALL
 	HLT
 
-TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$8-0
-	MOVL $(const_ownershipGuardSize+const_ownershipStackSize), AX
-	CALL runtime·ownershipMap<ABIInternal>(SB)
-	MOVQ AX, base-8(SP)
+TEXT runtime·ownershipProtectStack<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVQ AX, DI
 	MOVL $const_ownershipGuardSize, SI
 	XORL DX, DX // PROT_NONE
 	MOVL $10, AX // mprotect
 	SYSCALL
 	TESTQ AX, AX
-	JNE guardFailed
+	SETEQ AL
+	RET
 
-	MOVQ base-8(SP), AX
-	LEAQ const_ownershipGuardSize(AX), BX
-	LEAQ const_ownershipStackSize(BX), DX
+TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$0-0
+	LEAQ runtime·ownershipMainG(SB), AX
+	CALL runtime·ownershipStackAlloc<ABIInternal>(SB)
 	LEAQ runtime·ownershipMainG(SB), DI
-	MOVQ BX, (g_stack+stack_lo)(DI)
-	MOVQ DX, (g_stack+stack_hi)(DI)
-	ADDQ $const_stackGuard, BX
-	MOVQ BX, g_stackguard0(DI)
-	MOVQ BX, g_stackguard1(DI)
+	MOVQ (g_stack+stack_hi)(DI), DX
 	SUBQ $8, DX
 	MOVQ $0, 0(DX) // end of the frame chain
 	MOVQ DX, g_stktopsp(DI)
@@ -137,27 +131,14 @@ TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$8-0
 	LEAQ g_sched(DI), AX
 	CALL runtime·ownershipEnterMain<ABIInternal>(SB)
 
-	// gogo resumed this frame on g0. Remove every stack reference before
-	// unmapping it; gogo already cleared both saved SPs and BPs.
+	// gogo resumed this frame on g0. Detach the completed user G.
 	MOVQ g_m(R14), AX
 	MOVQ m_curg(AX), DI
 	MOVQ $0, m_curg(AX)
 	MOVQ $0, g_m(DI)
-	MOVQ $0, (g_stack+stack_lo)(DI)
-	MOVQ $0, (g_stack+stack_hi)(DI)
-	MOVQ $0, g_stackguard0(DI)
-	MOVQ $0, g_stackguard1(DI)
-	MOVQ $0, g_stktopsp(DI)
-	MOVQ base-8(SP), AX
-	MOVL $(const_ownershipGuardSize+const_ownershipStackSize), BX
-	CALL runtime·ownershipUnmap<ABIInternal>(SB)
+	MOVQ DI, AX
+	CALL runtime·ownershipStackFree<ABIInternal>(SB)
 	RET
-guardFailed:
-	// No user code ran; the failed protection never becomes a stack.
-	MOVQ base-8(SP), AX
-	MOVL $(const_ownershipGuardSize+const_ownershipStackSize), BX
-	CALL runtime·ownershipUnmap<ABIInternal>(SB)
-	JMP runtime·ownershipFatal<ABIInternal>(SB)
 
 // Save the continuation exactly as if we had returned to our caller.
 // gogo takes its gobuf address on the ABI0 argument stack.

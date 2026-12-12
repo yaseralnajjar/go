@@ -6,6 +6,8 @@
 
 package runtime
 
+import "unsafe"
+
 var OwnershipAlloc = ownershipAlloc
 var OwnershipFree = ownershipFree
 
@@ -16,4 +18,35 @@ func OwnershipPoolBits() (cells, pages uint64) {
 func OwnershipTestStackSize() uintptr {
 	s := getg().stack
 	return s.hi - s.lo
+}
+
+// OwnershipTestStack is a detached G. Tests never put it on a run queue.
+type OwnershipTestStack struct{ gp g }
+
+func (s *OwnershipTestStack) Alloc() []byte {
+	systemstack(func() { ownershipStackAlloc(&s.gp) })
+	return unsafe.Slice((*byte)(unsafe.Pointer(s.gp.stack.lo)), s.gp.stack.hi-s.gp.stack.lo)
+}
+
+func (s *OwnershipTestStack) Free() {
+	systemstack(func() { ownershipStackFree(&s.gp) })
+}
+
+func (s *OwnershipTestStack) Retired() bool {
+	gp := &s.gp
+	return gp.stack == (stack{}) && gp.stackguard0 == 0 && gp.stackguard1 == 0 &&
+		gp.stktopsp == 0 && gp.sched == (gobuf{})
+}
+
+// Model a withdrawn saved context. None of its registers may survive
+// retirement and be restored on the next use of the descriptor.
+func (s *OwnershipTestStack) SaveContext() {
+	gp := &s.gp
+	gp.stktopsp = gp.stack.hi - 8
+	gp.sched = gobuf{sp: gp.stktopsp, bp: gp.stktopsp, pc: 1, lr: 1, g: gp.guintptr()}
+}
+
+func (s *OwnershipTestStack) FreeWithContext() {
+	s.gp.sched.ctxt = unsafe.Pointer(s)
+	s.Free()
 }

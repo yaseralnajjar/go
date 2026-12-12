@@ -8,6 +8,7 @@ import (
 	"debug/dwarf"
 	"debug/elf"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"internal/abi"
@@ -54,6 +55,11 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 	for _, s := range syms {
 		addr[s.Name] = s.Value
 	}
+	for _, name := range []string{"runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipProtectStack"} {
+		if (addr[name] != 0) != owned {
+			t.Fatalf("owned stack = %t, unexpected presence of %s: %#x", owned, name, addr[name])
+		}
+	}
 	for _, name := range []string{entry, "main.main", "runtime.g0", "runtime.m0", "runtime.settls.abi0"} {
 		if addr[name] == 0 {
 			t.Fatalf("missing symbol %s", name)
@@ -97,9 +103,8 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 		t.Fatalf("initial PC %#x, ELF entry %#x, %s %#x", regs.Rip, f.Entry, entry, addr[entry])
 	}
 	initialSP := regs.Rsp
-	stepTo := func(name string) {
+	stepTo := func(pc uint64, name string) {
 		t.Helper()
-		pc := addr[name]
 		for steps := 0; regs.Rip != pc; steps++ {
 			if pc == 0 || steps == 256 {
 				t.Fatalf("did not reach %s", name)
@@ -110,7 +115,7 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 			wait()
 		}
 	}
-	stepTo("main.main")
+	stepTo(addr["main.main"], "main.main")
 	word := func(addr uint64) uint64 {
 		t.Helper()
 		var b [8]byte
@@ -173,7 +178,7 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 		t.Fatalf("entry frame pointer %#x, flags %#x", regs.Rbp, regs.Eflags)
 	}
 	if owned {
-		stepTo("runtime.ownershipUnmap")
+		stepTo(addr["runtime.ownershipUnmap"], "runtime.ownershipUnmap")
 		if regs.R14 != g0 || word(regs.Fs_base-8) != g0 || regs.Rsp < initialSP-1024 || regs.Rsp >= initialSP ||
 			regs.Rax != lo-abi.OwnershipMainStackSize || regs.Rbx != 2*(hi-lo) || word(m+offset("runtime.m", "curg")) != 0 {
 			t.Fatalf("unexpected thread or mapping at release: R14 %#x, SP %#x, base %#x, size %d", regs.R14, regs.Rsp, regs.Rax, regs.Rbx)
@@ -181,12 +186,69 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 		if l, h := bounds(g); l != 0 || h != 0 || word(g+offset("runtime.g", "stktopsp")) != 0 {
 			t.Fatal("retired goroutine still refers to its stack")
 		}
+		for _, field := range []string{"sp", "pc", "g", "ctxt", "lr", "bp"} {
+			if word(g+offset("runtime.g", "sched")+offset("runtime.gobuf", field)) != 0 {
+				t.Fatalf("retired goroutine retains sched.%s", field)
+			}
+		}
+		stepTo(word(regs.Rsp), "return from unmap")
+		// The single-threaded child is stopped before another allocation
+		// can reuse these addresses. Check the guard as well as the stack.
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.SplitSeq(string(data), "\n") {
+			var start, end uint64
+			if n, _ := fmt.Sscanf(line, "%x-%x", &start, &end); n == 2 && start < hi && end > lo-abi.OwnershipMainStackSize {
+				t.Fatalf("retired stack mapping still present: %s", line)
+			}
+		}
 	}
 	if err := syscall.PtraceDetach(pid); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Even the trusted bootstrap may reach the stack helpers only by the
+// designated call edges. Build a runtime with an extra direct edge and
+// require the link to fail before any code runs.
+func TestOwnershipStackHelperEdges(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", ownedStackFixture(4, 256))
+	if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err != nil {
+		t.Fatalf("unoptimized stack helpers: %v\n%s", err, out)
+	}
+	if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+		t.Fatalf("unoptimized main: %v %q", err, out)
+	}
+	original := filepath.Join(testenv.GOROOT(t), "src", "runtime", "ownership_linux_amd64.s")
+	data, err := os.ReadFile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const call = "CALL runtime·ownershipRunMain<ABIInternal>(SB)"
+	if strings.Count(string(data), call) != 1 {
+		t.Fatal("cannot locate the owned-stack bootstrap call")
+	}
+	for _, helper := range []string{"ownershipStackAlloc", "ownershipStackFree", "ownershipProtectStack"} {
+		t.Run(helper, func(t *testing.T) {
+			overlayDir := t.TempDir()
+			write(t, overlayDir, "runtime.s", strings.Replace(string(data), call, call+"\n\tCALL runtime·"+helper+"<ABIInternal>(SB)", 1))
+			overlay, err := json.Marshal(struct{ Replace map[string]string }{map[string]string{original: filepath.Join(overlayDir, "runtime.s")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, overlayDir, "overlay.json", string(overlay))
+			out, err := build(t, dir, "-ownership", "-overlay="+filepath.Join(overlayDir, "overlay.json"))
+			want := "_rt0_amd64_linux_ownership_stack requires a private stack transition"
+			if err == nil || !strings.Contains(out, want) {
+				t.Fatalf("extra call to %s: %v\n%s", helper, err, out)
+			}
+		})
 	}
 }
 
@@ -213,7 +275,7 @@ func bootstrapOffsets(t *testing.T, f *elf.File) func(string, string) uint64 {
 		}
 		name, _ := e.Val(dwarf.AttrName).(string)
 		switch name {
-		case "runtime.g", "runtime.m", "runtime.stack":
+		case "runtime.g", "runtime.m", "runtime.stack", "runtime.gobuf":
 			typ, err := d.Type(e.Offset)
 			if err != nil {
 				t.Fatal(err)

@@ -15,20 +15,72 @@ import (
 	"unsafe"
 )
 
-// The larger entry owns one mapping until main returns. The goroutine
-// descriptor has a stable address across both gogo transitions.
+// The goroutine descriptor owns the larger entry's stack and has a stable
+// address across both gogo transitions.
 var ownershipMainG g
 
-// Called from the large-stack entry on g0. The assembly frame owns the
-// mapping until checked main returns.
+// Called from the large-stack entry on g0.
 func ownershipRunMain()
 
 const (
-	ownershipStackSize = abi.OwnershipMainStackSize
-	ownershipGuardSize = ownershipStackSize // cover the largest admitted frame
+	ownershipStackSize        = abi.OwnershipMainStackSize
+	ownershipGuardSize        = ownershipStackSize // cover the largest admitted frame
+	ownershipStackMappingSize = ownershipGuardSize + ownershipStackSize
 	// mprotect rounds its length up. The guard must end exactly at stack.lo.
 	_ = uint(-(ownershipGuardSize % goarch.DefaultPhysPageSize))
 )
+
+// ownershipStackAlloc publishes a guarded mapping to a detached G. Its
+// caller on g0 has exclusive access to the descriptor until publication.
+//
+//go:nosplit
+//go:nowritebarrierrec
+func ownershipStackAlloc(gp *g) {
+	if getg() != getg().m.g0 || gp.m != nil || gp.stack.lo != 0 || gp.stack.hi != 0 ||
+		gp.sched.sp != 0 || gp.sched.pc != 0 || gp.sched.g != 0 || gp.sched.ctxt != nil ||
+		gp.sched.lr != 0 || gp.sched.bp != 0 {
+		ownershipFatal()
+	}
+	base := ownershipMap(ownershipStackMappingSize)
+	if !ownershipProtectStack(base) {
+		ownershipUnmap(base, ownershipStackMappingSize)
+		ownershipFatal()
+	}
+	lo := uintptr(base) + ownershipGuardSize
+	gp.stack = stack{lo: lo, hi: lo + ownershipStackSize}
+	gp.stackguard0 = lo + stackGuard
+	gp.stackguard1 = gp.stackguard0
+}
+
+// ownershipStackFree runs on g0 after the caller has withdrawn gp from
+// runnable and wait queues and released any owners held by its frames.
+// No other goroutine may still use the stack or resume the descriptor.
+//
+//go:nosplit
+//go:nowritebarrierrec
+func ownershipStackFree(gp *g) {
+	stk := gp.stack
+	if getg() != getg().m.g0 || gp.m != nil || getg().m.curg == gp ||
+		gp.waiting != nil || gp.schedlink != 0 || gp.sched.ctxt != nil ||
+		stk.lo < ownershipGuardSize || stk.hi-stk.lo != ownershipStackSize {
+		ownershipFatal()
+	}
+	gp.sched.sp = 0
+	gp.sched.pc = 0
+	gp.sched.g = 0
+	gp.sched.lr = 0
+	gp.sched.bp = 0
+	gp.stktopsp = 0
+	gp.stackguard0 = 0
+	gp.stackguard1 = 0
+	gp.stack = stack{}
+	ownershipUnmap(unsafe.Pointer(stk.lo-ownershipGuardSize), ownershipStackMappingSize)
+}
+
+// ownershipProtectStack protects only the lower half of a fresh mapping.
+//
+//go:noescape
+func ownershipProtectStack(base unsafe.Pointer) bool
 
 // Each set bit denotes a slot with one owner. The owner may transfer the
 // allocation to another worker before release. Slot contents never hold Go

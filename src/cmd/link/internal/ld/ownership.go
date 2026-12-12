@@ -75,6 +75,9 @@ func (ctxt *Link) checkOwnershipText() {
 	m0 := ldr.Lookup("runtime.m0", 0)
 	large := *flagEntrySymbol == ownershipStackEntry
 	run := ldr.Lookup("runtime.ownershipRunMain", sym.SymVerABIInternal)
+	allocStack := ldr.Lookup("runtime.ownershipStackAlloc", sym.SymVerABIInternal)
+	freeStack := ldr.Lookup("runtime.ownershipStackFree", sym.SymVerABIInternal)
+	protectStack := ldr.Lookup("runtime.ownershipProtectStack", sym.SymVerABIInternal)
 	enter := ldr.Lookup("runtime.ownershipEnterMain", sym.SymVerABIInternal)
 	tramp := ldr.Lookup("runtime.ownershipMainTrampoline", sym.SymVerABIInternal)
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
@@ -113,6 +116,8 @@ func (ctxt *Link) checkOwnershipText() {
 			if large && ((target == gogo && s != enter && s != tramp) ||
 				(target == run && s != entry) ||
 				((target == mainG || target == enter || target == tramp) && s != run) ||
+				((target == allocStack || target == freeStack) && (s != run || r.Type() != objabi.R_CALL)) ||
+				(target == protectStack && (s != allocStack || r.Type() != objabi.R_CALL)) ||
 				(ctxt.ownershipGogoBody(target) && s != gogo)) {
 				Exitf("ownership: %s requires a private stack transition", ldr.SymName(s))
 			}
@@ -141,8 +146,10 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return false
 	}
 	switch ldr.SymName(s) {
-	case "runtime.ownershipRunMain", "runtime.ownershipEnterMain", "runtime.ownershipMainTrampoline":
+	case "runtime.ownershipRunMain", "runtime.ownershipEnterMain", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack":
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipStackAlloc", "runtime.ownershipStackFree":
+		return *flagEntrySymbol == ownershipStackEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.gogo":
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0
 	case "gogo":
