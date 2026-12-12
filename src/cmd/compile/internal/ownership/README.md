@@ -366,6 +366,8 @@ The pointer benchmark moves one 16 KiB array back and forth 100,000 times and ch
 
 These timings include process startup. The ordinary binary uses the standard runtime and scheduler. The ownership binary uses the single-threaded scheduler for two goroutines. The workload allocates one array. Each subsequent transfer measures handoff of that same object.
 
+For this pointer workload, ordinary builds using `-trimpath -buildvcs=false` produced byte-identical ELF text sections with this fork and the official Go 1.27.5 toolchain on linux/amd64, linux/386 and linux/arm64. The 386 and arm64 results were cross-compilation checks. In 31 alternating single-CPU compilations of a separate 512-function ordinary package on linux/amd64, median compiler wall time was 173.85 ms upstream and 172.77 ms on the fork. These comparisons cover ordinary code generation and compilation of the measured inputs.
+
 ### Worker heap reclamation
 
 The worker-heap benchmark keeps two independently allocated 16 KiB arrays live during 200,000 scalar transfers and checks the result before main returns. On the same pinned CPU at `67319f19`, 51 alternating runs per mode yielded the following measurements. Use `--workload workerheap` with the command above to repeat them. [Workload](testdata/bench/workerheap/main.go) · [Measurement](testdata/bench/results/linux-amd64-67319f19-workerheap.json)
