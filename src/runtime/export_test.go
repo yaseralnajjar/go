@@ -127,29 +127,49 @@ func RunSchedLocalQueueTest() {
 
 func RunSchedLocalQueueBatchTest() {
 	pp := new(p)
-	pp.runqhead = ^uint32(0) - uint32(len(pp.runq)/2)
+	n := len(pp.runq)
+	pp.runqhead = ^uint32(0) - uint32(n)
 	pp.runqtail = pp.runqhead
-	gs := make([]g, len(pp.runq)+2)
+	gs := make([]g, n+3)
 	Escape(gs) // the queues hold guintptrs
 	for i := range pp.runq {
 		runqput(pp, &gs[i], false)
 	}
 	var pending gQueue
-	for i := len(pp.runq); i < len(gs); i++ {
+	for i := n; i < len(gs); i++ {
 		pending.pushBack(&gs[i])
 	}
-	for i := range gs {
-		// The first batch has no room; each subsequent get frees one
-		// slot. Even the randomized scheduler can publish at most one G.
-		runqputbatch(pp, &pending)
-		if pending.size != int32(max(2-i, 0)) {
-			throw("lost or duplicated a pending goroutine")
+	get := func() *g {
+		gp, inherit := runqget(pp)
+		if inherit {
+			throw("batch goroutine inherited a time slice")
 		}
-		if gp, inherit := runqget(pp); gp != &gs[i] || inherit {
-			throw("incorrect goroutine from local run queue")
+		return gp
+	}
+	runqputbatch(pp, &pending)
+	if pending.size != 3 || get() != &gs[0] || get() != &gs[1] {
+		throw("batch changed a full local run queue")
+	}
+	// Only two slots are free. Both the counters and the destination
+	// slots wrap on this publication.
+	runqputbatch(pp, &pending)
+	if pp.runqtail != 1 || pending.size != 1 || pending.head.ptr() != &gs[n+2] || pending.tail != pending.head {
+		throw("incorrect partial batch")
+	}
+	for i := 2; i < n; i++ {
+		if get() != &gs[i] {
+			throw("batch overwrote an older goroutine")
 		}
 	}
-	if !pending.empty() || pending.tail != 0 || pp.runqhead != pp.runqtail {
+	first, second := get(), get()
+	if randomizeScheduler && first == &gs[n+1] {
+		first, second = second, first
+	}
+	if first != &gs[n] || second != &gs[n+1] {
+		throw("incorrect goroutines in published batch")
+	}
+	runqputbatch(pp, &pending)
+	if get() != &gs[n+2] || get() != nil || !pending.empty() || pending.tail != 0 || pending.size != 0 {
 		throw("local run queue did not drain")
 	}
 }
