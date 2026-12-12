@@ -38,5 +38,6 @@ jobs:
           GOEXPERIMENT=runtimesecret bin/go test -v -count=1 -run '^TestCore$' runtime/secret | tee "$RUNNER_TEMP/ownership-core.log"
           grep -q '^--- PASS: TestCore ' "$RUNNER_TEMP/ownership-core.log"
           bin/go test -tags=goownership -count=1 -run '^TestOwnershipMap|^FuzzOwnershipMap$' runtime
+          GO111MODULE=off bin/go test -count=1 cmd/link/internal/ld/testdata/ownershipsched
           # The ownership integration suite builds and executes many small programs.
           GO_TEST_TIMEOUT_SCALE=4 bin/go tool dist test -k

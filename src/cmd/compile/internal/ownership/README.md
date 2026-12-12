@@ -85,6 +85,20 @@ Inlining is disabled in this mode because the inliner can reload the original bo
 
 The ownership allocator uses 64 slots of 64 bytes and two 4 KiB slots for objects from 65 bytes through 4 KiB. It zeroes a slot on acquisition and releases it as soon as its owner leaves scope. The fixed backing storage totals 12 KiB plus occupancy metadata. Oversize objects and allocations that overflow their size class receive private anonymous mappings that are unmapped on release. Each pool uses a 64-bit occupancy bitmap. Acquiring a slot atomically claims its bit before zeroing the payload. Releasing the bit is the last operation on the slot. A receiver can release an allocation on a different worker. The compiler must still prove a unique owner, including after an address is reused. An overflow mapping is released using its original base and byte count.
 
+## Native scheduler investigation
+
+The checked handoff runtime currently runs one worker. To evaluate replacing its scheduling loop with upstream G/M/P scheduling, inspect the actual runtime archive produced by the compiler. From the Go tree root on Linux/amd64, run:
+
+```sh
+archive=$(bin/go list -export -f '{{.Export}}' runtime)
+GO111MODULE=off bin/go run cmd/link/internal/ld/testdata/ownershipsched "$archive" \
+    runtime.newproc1 runtime.runqget runtime.park_m runtime.makechan runtime.systemstack gogo
+```
+
+For each requested text symbol and ABI, the report includes the object member, raw instruction hash, frame locals, nosplit bit, ordered relocations and decoded indirect call and jump instructions. An unrecognized instruction or missing symbol fails the command. Zero-width marker relocations stay visible. Archive symbol references are meaningful within the reported member and build. The report covers the named bodies. Following data references, proving possible targets and bounding work across goroutines require separate checks.
+
+For the Go 1.27.5 Linux/amd64 runtime, the channel constructor has three calls to `runtime.mallocgc`. The local run-queue reader is a zero-local nosplit leaf. The private `gogo` assembly has a register jump without a call relocation, and `systemstack` includes an indirect jump as well as two indirect calls. These findings rule out admitting the stock scheduler through a package-wide runtime exception. The inventory runs as a standalone regression test and has no effect on accepted programs. [Archive reader](../../../../cmd/link/internal/ld/testdata/ownershipsched/main.go) · [Checks against the runtime](../../../../cmd/link/internal/ld/testdata/ownershipsched/main_test.go)
+
 ## Design sources
 
 - The upstream escape analysis proves when storage can live on a goroutine stack. The slice alias pass proves a narrower property that permits reuse after certain appends. The experimental runtime free operation has object-size and layout restrictions and can decline to reclaim an object. [Escape analysis](../escape/escape.go) · [Alias analysis](../escape/alias.go) · [Runtime allocator](../../../../runtime/malloc.go)
