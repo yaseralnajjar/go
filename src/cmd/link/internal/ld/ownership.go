@@ -7,6 +7,7 @@ package ld
 import (
 	"cmd/internal/objabi"
 	"cmd/link/internal/loader"
+	"cmd/link/internal/sym"
 	"internal/buildcfg"
 )
 
@@ -49,27 +50,42 @@ func (ctxt *Link) selectOwnershipEntry() {
 // reporting the edge from checked code that introduced a runtime dependency.
 func (ctxt *Link) checkOwnershipText() {
 	ldr := ctxt.loader
+	entry := ldr.Lookup(ownershipEntry, sym.SymVerABI0)
+	settls := ldr.Lookup("runtime.settls", sym.SymVerABI0)
+	g0 := ldr.Lookup("runtime.g0", 0)
+	m0 := ldr.Lookup("runtime.m0", 0)
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
-		if !ldr.AttrReachable(s) || !ldr.SymType(s).IsText() {
+		// Debug descriptions can name bootstrap globals. They are not
+		// mapped into the running program.
+		if !ldr.AttrReachable(s) || ldr.SymType(s).IsDWARF() {
 			continue
 		}
-		if !ctxt.ownershipTextOK(s) {
-			unsupported = s
-			continue
-		}
-		if !ldr.IsNoSplit(s) {
-			Exitf("ownership: reachable function %s requires a split stack", ldr.SymName(s))
+		isText := ldr.SymType(s).IsText()
+		if isText {
+			if !ctxt.ownershipTextOK(s) {
+				unsupported = s
+				continue
+			}
+			if !ldr.IsNoSplit(s) {
+				Exitf("ownership: reachable function %s requires a split stack", ldr.SymName(s))
+			}
 		}
 		relocs := ldr.Relocs(s)
 		for j := 0; j < relocs.Count(); j++ {
 			r := relocs.At(j)
-			if r.Type() == objabi.R_CALLIND {
+			if isText && r.Type() == objabi.R_CALLIND {
 				Exitf("ownership: %s requires an indirect call", ldr.SymName(s))
 			}
 			target := r.Sym()
-			if target != 0 && ldr.AttrReachable(target) && ldr.SymType(target).IsText() && !ctxt.ownershipTextOK(target) {
+			if target == 0 {
+				continue
+			}
+			if s != entry && (target == settls || target == g0 || target == m0) {
+				Exitf("ownership: %s requires bootstrap-only symbol %s", ldr.SymName(s), ldr.SymName(target))
+			}
+			if isText && ldr.AttrReachable(target) && ldr.SymType(target).IsText() && !ctxt.ownershipTextOK(target) {
 				Exitf("ownership: %s requires unsupported function %s", ldr.SymName(s), ldr.SymName(target))
 			}
 		}
@@ -94,6 +110,11 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return false
 	}
 	switch ldr.SymName(s) {
+	case "runtime.settls":
+		// The bootstrap uses the assembly ABI0 leaf directly, before TLS
+		// is available. An ABI wrapper cannot be used at this point.
+		relocs := ldr.Relocs(s)
+		return ldr.SymVersion(s) == sym.SymVerABI0 && ldr.IsFromAssembly(s) && relocs.Count() == 0
 	// Scalar type dictionaries may retain these leaf equality routines.
 	case "runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
 		return true

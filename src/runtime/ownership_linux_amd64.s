@@ -4,11 +4,31 @@
 
 //go:build goownership
 
+#include "go_asm.h"
+#include "go_tls.h"
 #include "textflag.h"
 
-// Ownership-checked call chains are nosplit. They execute directly on the
-// initial process stack. The linker checks their stack bound and callees.
-TEXT _rt0_amd64_linux_ownership(SB),NOSPLIT|NOFRAME,$0
+// Checked code runs on the initial thread and process stack. Establish
+// its g0/m0 identity as rt0_go does, before entering the internal ABI.
+TEXT _rt0_amd64_linux_ownership(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
+	CLD
+	XORQ BP, BP
+	LEAQ runtime·g0(SB), CX
+	MOVQ SP, (g_stack+stack_hi)(CX)
+	LEAQ (-64*1024)(SP), AX // same initial stack window as rt0_go
+	MOVQ AX, (g_stack+stack_lo)(CX)
+	ADDQ $const_stackGuard, AX
+	MOVQ AX, g_stackguard0(CX)
+	MOVQ AX, g_stackguard1(CX)
+
+	LEAQ runtime·m0+m_tls(SB), DI
+	CALL runtime·settls(SB)
+	LEAQ runtime·g0(SB), R14
+	LEAQ runtime·m0(SB), AX
+	MOVQ AX, g_m(R14)
+	MOVQ R14, m_g0(AX)
+	get_tls(CX)
+	MOVQ R14, g(CX)
 	XORPS X15, X15
 	CALL main·main<ABIInternal>(SB)
 	XORL DI, DI

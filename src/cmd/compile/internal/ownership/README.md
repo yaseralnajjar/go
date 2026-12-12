@@ -274,9 +274,15 @@ The current entry cannot start a Go goroutine. A scheduler-enabled implementatio
 
 #### Bootstrap for native scheduling
 
-The current Linux/amd64 entry calls checked `main` on the initial process stack. It has no current goroutine in TLS or R14. Upstream startup establishes the bootstrap goroutine (`g0`), its OS thread (`m0`), their mutual references, and the bootstrap stack bounds before it calls the scheduler. These identities are prerequisites for upstream stack switching. Initializing them alone would leave user goroutines, growable stacks and channels unsupported. [Ownership entry](../../../../runtime/ownership_linux_amd64.s) · [Upstream bootstrap](../../../../runtime/asm_amd64.s)
+On Linux/amd64 the ownership entry sets up Go’s bootstrap goroutine (`g0`) and initial OS thread (`m0`) before calling checked `main`. The runtime stores their mutual references, puts `g0` in R14 and thread-local storage, and records the initial stack window and guards. Checked call chains still run on the process stack under the linker’s nosplit budget. Starting another goroutine or moving this stack requires further scheduler and lifetime support. [Ownership entry](../../../../runtime/ownership_linux_amd64.s) · [Upstream bootstrap](../../../../runtime/asm_amd64.s)
 
-The bootstrap design needs an executable test that inspects TLS, R14, the actual stack pointer and the mutual references at entry to checked code. The linker must continue to check call targets and the stack budget. On Linux/amd64 the upstream TLS setup makes an `arch_prctl(ARCH_SET_FS)` syscall. Existing ownership binaries run without it. Enabling bootstrap for those binaries therefore requires measuring startup cost and deciding how to preserve compatibility with syscall filters. Moving a goroutine stack introduces a separate obligation to prove that every outstanding borrow remains valid after relocation. [Linux TLS setup](../../../../runtime/sys_linux_amd64.s) · [Link checks](../../../link/internal/ld/ownership.go) · [Stack relocation](../../../../runtime/stack.go)
+Startup now requires Linux syscall filters to allow `arch_prctl(ARCH_SET_FS)`, as in ordinary Go on this target. Only the runtime entry can reference the TLS setup routine and the two bootstrap globals from executable code or mapped data. A native test single-steps the unmodified executable to `main`, reads the registers and memory, and checks the links and stack bounds using Go’s DWARF type descriptions. [Linux TLS setup](../../../../runtime/sys_linux_amd64.s) · [Link checks](../../../link/internal/ld/ownership.go) · [Bootstrap test](bootstrap_linux_amd64_test.go)
+
+On one Linux/amd64 CPU, 101 alternating batches of 25 empty checked processes had median times of 120.06 microseconds per process before the change and 120.53 after it. The corresponding p95 batch averages were 220.58 and 260.38 microseconds. These measurements include process creation and exit. Run the native benchmark to compare empty ordinary and checked executables.
+
+```sh
+bin/go test -run '^$' -bench '^BenchmarkBootstrap$' -count=15 cmd/compile/internal/ownership
+```
 
 ### Design requirements for extending the checked subset
 

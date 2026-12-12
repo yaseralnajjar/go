@@ -21,7 +21,7 @@ import (
 	"testing"
 )
 
-func setup(t *testing.T) string {
+func setup(t testing.TB) string {
 	t.Helper()
 	testenv.MustHaveGoBuild(t)
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
@@ -32,7 +32,7 @@ func setup(t *testing.T) string {
 	return dir
 }
 
-func write(t *testing.T, dir, name, data string) {
+func write(t testing.TB, dir, name, data string) {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	if err := os.MkdirAll(filepath.Dir(path), 0777); err != nil {
@@ -43,7 +43,7 @@ func write(t *testing.T, dir, name, data string) {
 	}
 }
 
-func build(t *testing.T, dir string, args ...string) (string, error) {
+func build(t testing.TB, dir string, args ...string) (string, error) {
 	t.Helper()
 	cmd := testenv.Command(t, testenv.GoToolPath(t), append([]string{"build", "-buildvcs=false", "-o", "app"}, args...)...)
 	cmd.Dir = dir
