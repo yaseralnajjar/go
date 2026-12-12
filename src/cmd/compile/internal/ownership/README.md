@@ -307,6 +307,17 @@ python3 testdata/bench/measure_exports.py /path/to/previous/compile /path/to/upd
 
 Rust stores compiler facts against a definition identity when exporting crate metadata. Here a checked function owns its borrow summary, including when another function has the same signature. The summary records access through each formal of one concrete callee. [Rust compiler metadata encoder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_metadata/src/rmeta/encoder.rs)
 
+### Factory release verification
+
+The `release` workload makes one million calls. One quarter return before acquiring an integer from a factory. The others read it and return through one of two cleanup paths. Both revisions produced a byte-identical ownership executable with `-trimpath -ldflags=-buildid=`. With 51 alternating samples pinned to one CPU, median process time was 8.53 ms before verification and 8.54 ms after. Median compilation times were 10.64 ms and 9.84 ms. In a separate 51-sample comparison on the same revision, ordinary Go and ownership mode took 11.55 ms and 8.63 ms per process, with sampled median peak RSS of 5,824 KiB and 20 KiB. The figures apply to this allocation pattern. [Measurements](testdata/bench/results/linux-amd64-f22b1ecb-release.json)
+
+Run both comparisons from the repository root with the baseline toolchain at `$BASELINE_GO`.
+
+```sh
+GOMAXPROCS=1 GOAMD64=v1 python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py bin/go --workload release --samples 51 --baseline-ownership-go "$BASELINE_GO"
+GOMAXPROCS=1 GOAMD64=v1 python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py bin/go --workload release --samples 51
+```
+
 ### Private pointer-return validation
 
 The native tests trace 128 mappings of 8 KiB and require each address to be released once before it is reused. The calls cover direct returns, moves through a local, nested conditional cleanup, and defers. A separately compiled caller and linker from `ca8e87c1` successfully consumed a new public factory that uses a private pointer-returning helper. Its 256 allocations had 256 matching releases.
