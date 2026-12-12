@@ -119,6 +119,9 @@ func TestIntegerMapRejections(t *testing.T) {
 		{"moved key", "func main(){p:=new(int);q:=p;m:=make(map[int]int);m[*p]=*q}"},
 		{"send", "func main(){m:=make(map[int]int);c:=make(chan map[int]int,1);c<-m}"},
 		{"made map compared with nil", "func main(){m:=make(map[int]int);if m==nil{return}}"},
+		{"for initializer", "func main(){for m:=make(map[int]int);m[0]<3;m[0]++{continue}}"},
+		{"multiple assignment replacement", "func main(){m:=make(map[int]int);m[0]=1;m,k:=make(map[int]int),1;m[k]=2}"},
+		{"type parameter key", "func get[T ~int8|~uint8](k T)int{m:=make(map[T]int);m[k]=7;return m[k]};func main(){_=get(int8(-1));_=get(uint8(255))}"},
 		{"replacement", "func main(){m:=make(map[int]int);m[1]=1;m=make(map[int]int)}"},
 		{"swap", "func main(){m:=make(map[int]int);n:=make(map[int]int);m,n=n,m}"},
 		{"address", "func main(){m:=make(map[int]int);p:=&m;(*p)[3]=1}"},
@@ -160,7 +163,11 @@ func choose(n int) int {
 	m[4]++
 	return m[4]+m[2]
 }
-func main(){if choose(0)+choose(1)+choose(2)==77{println("ok")}}
+func fromLoop(n int) int {
+	for i:=range 3{m:=make(map[int]int);m[i]=i+7;if i==n{return m[i]}}
+	return 0
+}
+func main(){if choose(0)+choose(1)+choose(2)==77 && fromLoop(1)+fromLoop(2)==17{println("ok")}}
 `)
 	compareOutputs(t, dir, "defer\ndefer\ndefer\nok\n")
 }

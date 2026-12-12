@@ -93,8 +93,6 @@ func (ctxt *Link) checkOwnershipText() {
 	grow, resize := lookup("GrowSlice"), lookup("Resize")
 	mapLoad, mapStore := lookup("IntMapLoad"), lookup("IntMapStore")
 	mapDelete, mapClear := lookup("IntMapDelete"), lookup("IntMapClear")
-	mapFind := ldr.Lookup("runtime.(*ownershipIntMap).find", sym.SymVerABIInternal)
-	mapEntry := ldr.Lookup("runtime.(*ownershipIntMap).entry", sym.SymVerABIInternal)
 	nextCap := ldr.Lookup("runtime.nextslicecap", sym.SymVerABIInternal)
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
@@ -181,9 +179,13 @@ func (ctxt *Link) checkOwnershipText() {
 					Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
-			if target == mapFind && (s != mapLoad && s != mapStore && s != mapDelete || !ctxt.ownershipCall(s, r)) ||
-				target == mapEntry && (s != mapFind && s != mapLoad && s != mapStore && s != mapDelete || !ctxt.ownershipCall(s, r)) {
-				Exitf("ownership: %s requires private map operation %s", ldr.SymName(s), ldr.SymName(target))
+			if ownershipPrivateMapText(ldr.SymName(target)) {
+				unit := ldr.SymUnit(s)
+				if unit == nil || unit.Lib.Pkg != "runtime" || !isText || ldr.IsFromAssembly(s) ||
+					(s != mapLoad && s != mapStore && s != mapDelete && s != mapClear && !ownershipPrivateMapText(ldr.SymName(s))) ||
+					!ctxt.ownershipCall(s, r) {
+					Exitf("ownership: %s requires private map operation %s", ldr.SymName(s), ldr.SymName(target))
+				}
 			}
 			if target == claim && (s != alloc || !ctxt.ownershipCall(s, r)) ||
 				(target == resize || target == nextCap) && (s != grow || !ctxt.ownershipCall(s, r)) {
@@ -350,6 +352,19 @@ func (ctxt *Link) ownershipCall(s loader.Sym, r loader.Reloc) bool {
 		off >= 1 && off <= len(code)-4 && code[off-1] == 0xe8
 }
 
+// These helpers operate on private map storage. Only the runtime map operations
+// and their own direct calls may reach them, including after partial inlining.
+func ownershipPrivateMapText(name string) bool {
+	switch name {
+	case "runtime.ownershipIntMapBytes", "runtime.(*ownershipIntMap).find", "runtime.(*ownershipIntMap).entry",
+		"runtime.(*ownershipIntMap).grow", "runtime.(*ownershipMapNode).child", "runtime.(*ownershipMapTree).node",
+		"runtime.(*ownershipMapTree).leaf", "runtime.(*ownershipMapTree).insert",
+		"runtime.(*ownershipMapTree).take", "runtime.(*ownershipMapTree).release":
+		return true
+	}
+	return false
+}
+
 func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	ldr := ctxt.loader
 	// Linker updates can materialize object symbols in external payloads.
@@ -364,10 +379,12 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	if unit.Lib.Pkg != "runtime" {
 		return false
 	}
+	if ownershipPrivateMapText(ldr.SymName(s)) {
+		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	}
 	switch ldr.SymName(s) {
 	case "runtime.ownershipClaim", "runtime.ownershipGrowSlice", "runtime.nextslicecap",
-		"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear",
-		"runtime.(*ownershipIntMap).find", "runtime.(*ownershipIntMap).entry":
+		"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

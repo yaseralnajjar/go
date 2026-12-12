@@ -21,7 +21,7 @@ func TestIntegerMapWorkerCleanup(t *testing.T) {
 		name                string
 		count, cells, pages int
 	}{
-		{"cell", 2, 1, 0}, {"page", 65, 0, 1}, {"mapping", 513, 0, 0},
+		{"cell", 2, 1, 0}, {"page", 33, 0, 1}, {"mapping", 513, 0, 0},
 	} {
 		for _, exchange := range []string{"c<-len(m)", "<-c"} {
 			t.Run(fmt.Sprintf("%s/%s", tc.name, exchange), func(t *testing.T) {
@@ -55,8 +55,8 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==%d{println("pass")}}
 						t.Fatalf("trace: %v %s", err, out)
 					}
 					// Four loop-local tables and the suspended table each grow
-					// through an 8 KiB and a 16 KiB private mapping.
-					checkWorkerMappings(t, path, 10, 1)
+					// through four private mappings from 6 KiB to 48 KiB.
+					checkWorkerMappings(t, path, 20, 1)
 				}
 			})
 		}
@@ -95,9 +95,9 @@ func main(){m:=make(map[int]int);for i:=range 513{m[i]=i};if len(m)==513{println
 			if err != nil {
 				t.Fatal(err)
 			}
-			match := ", 8192)"
+			match := ", 24576)"
 			if op == "mmap" {
-				match = "NULL, 16384,"
+				match = "NULL, 49152,"
 			}
 			n := 0
 			found := false
