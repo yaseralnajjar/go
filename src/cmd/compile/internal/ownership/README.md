@@ -309,6 +309,16 @@ The million-replacement benchmark uses a 2 KiB local array. Across 25 alternatin
 
 ### Native goroutine handoff under development
 
+On Linux/amd64, the large-stack launcher now dispatches a runnable G from g0 and receives control again when the G parks or finishes. Dispatch checks the saved SP against the descriptor's fixed stack and binds the G to the thread. Park saves a runnable G's continuation on its descriptor, detaches it, and resumes g0. A completed G must have unwound to its launch frame. The runtime can reclaim the stack of a completed G or a never-started, detached G. A suspended runnable G keeps its mapping. The production launcher currently dispatches only main. [Launcher](../../../../runtime/ownership_main_linux_amd64.s) · [Native switch](../../../../runtime/ownership_switch_linux_amd64.s)
+
+The freestanding regression test substitutes a launcher and trampoline and uses the installed allocator, switch instructions and linker. Two real Gs on independent guarded stacks alternate three times each. Every resume checks thread identity, the frame pointer, and a pointer back into that G's own stack. Both Gs call separately compiled checked functions, including one with a 2 KiB local array. The suspended frames in this test are assembly trampoline frames. Checked programs still reject user `go` statements and shared channel operations. [Dispatch tests](switch_linux_amd64_test.go) · [Fixture](testdata/switch/main_linux_amd64.s)
+
+The dispatch benchmark runs 200,006 dispatches per process. Each includes the return to g0, the fixture's stack checks, and calls into compiled Go. With one pinned AMD EPYC 9V74 CPU, seven samples of 20 processes each gave a median of 39.18 ns per dispatch (range 37.28–40.46 ns). This measures repeated resumption on one OS thread. Channel rendezvous, queueing and parallel execution require separate measurements.
+
+```sh
+GOMAXPROCS=1 taskset -c 2 bin/go test -run='^$' -bench='^BenchmarkOwnershipDispatch$' -cpu=1 -benchtime=20x -count=7 cmd/compile/internal/ownership
+```
+
 The first shared-channel target is a direct `go worker(c, next(&seed))` in main. The worker sends two scalar values on the same unbuffered channel and main receives both. This requires two independent stacks. The parent evaluates the arguments at the `go` statement, and either goroutine can reach a rendezvous first. A differential test must check the received values and the order imposed by the two handoffs. Go permits several orders for prints around those handoffs. Checked builds currently reject this program.
 
 For a direct call such as `go leaf.Worker(c, next(&seed), next(&seed))`, the frontend evaluates the arguments in the parent and generates a wrapper. At entry to the ownership pass, the wrapper's `WrappedFunc` identifies the imported worker by its package and symbol. Each call to `next` has its own temporary in the parent. Calling through a function variable introduces another capture for the callee and leaves `WrappedFunc` unset. A handwritten closure can capture the parent's locals directly. [Go call normalization](../typecheck/stmt.go)

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -55,9 +56,20 @@ func TestOwnershipDispatch(t *testing.T) {
 		name, replace, with string
 		linkError           string
 		exit                int
+		signal              syscall.Signal
 		want                string
 	}{
 		{name: "alternate", want: dispatchOutput},
+		{name: "upper guard byte", replace: before, with: first + "MOVQ (g_stack+stack_lo)(DI), AX\n\tMOVB $1, -1(AX)", signal: syscall.SIGSEGV},
+		{name: "lower guard byte", replace: before, with: "LEAQ SECOND, DI\n\tMOVQ (g_stack+stack_lo)(DI), AX\n\tMOVB $1, -const_ownershipGuardSize(AX)", signal: syscall.SIGSEGV},
+		{name: "finished without continuation", replace: "// first finished", with: first + "MOVL $const__Grunnable, g_atomicstatus(DI)\n\tMOVQ DI, AX\n\tCALL runtime·ownershipDispatch<ABIInternal>(SB)", exit: 2, want: "A0\nB0\nA1\nB1\nA2\n"},
+		{name: "reuse descriptor", replace: "// both freed", with: "LAUNCH(FIRST, 1)\n\tRUN(FIRST, const__Grunnable)\n\tRUN(FIRST, const__Grunnable)\n\tRUN(FIRST, const__Gdead)\n\tLEAQ FIRST, AX\n\tCALL runtime·ownershipStackFree<ABIInternal>(SB)", want: dispatchOutput + "A0\nA1\nA2\n"},
+		{name: "double free", replace: "// both freed", with: "LEAQ FIRST, AX\n\tCALL runtime·ownershipStackFree<ABIInternal>(SB)", exit: 2, want: dispatchOutput},
+		{name: "duplicate launch", replace: before, with: "LAUNCH(FIRST, 1)", exit: 2},
+		{name: "interior entry PC", replace: "LEAQ runtime·ownershipMainTrampoline<ABIInternal>(SB), AX", with: "LEAQ runtime·ownershipMainTrampoline<ABIInternal>+1(SB), AX", linkError: "runtime.ownershipRunMain requires a private stack transition via runtime.ownershipMainTrampoline"},
+		{name: "worker names main G", replace: ready, with: "LEAQ FIRST, DI\n\t" + ready, linkError: "runtime.ownershipMainTrampoline requires a private stack transition via runtime.ownershipMainG"},
+		{name: "worker frees stack", replace: ready, with: "CALL runtime·ownershipStackFree<ABIInternal>(SB)\n\t" + ready, linkError: "runtime.ownershipMainTrampoline requires a private stack transition via runtime.ownershipStackFree"},
+		{name: "tail dispatch", replace: before, with: "LEAQ FIRST, AX\n\tJMP runtime·ownershipDispatch<ABIInternal>(SB)", linkError: "runtime.ownershipRunMain requires a private stack transition via runtime.ownershipDispatch"},
 		{name: "idle", replace: before, with: first + "MOVL $const__Gidle, g_atomicstatus(DI)", exit: 2},
 		{name: "dead", replace: "// first finished", with: "LEAQ FIRST, AX\n\tCALL runtime·ownershipDispatch<ABIInternal>(SB)", exit: 2, want: "A0\nB0\nA1\nB1\nA2\n"},
 		{name: "free suspended", replace: "// first suspended", with: "LEAQ FIRST, AX\n\tCALL runtime·ownershipStackFree<ABIInternal>(SB)", exit: 2, want: "A0\n"},
@@ -101,8 +113,16 @@ func TestOwnershipDispatch(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%v: build: %v\n%s", flags, err, out)
 				}
-				got, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+				cmd := testenv.Command(t, filepath.Join(dir, "app"))
+				cmd.Dir = dir
+				got, err := cmd.CombinedOutput()
 				var exit *exec.ExitError
+				if tc.signal != 0 {
+					if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != tc.signal || string(got) != tc.want {
+						t.Fatalf("%v: want %v and %q, got %v and %q", flags, tc.signal, tc.want, err, got)
+					}
+					continue
+				}
 				if (tc.exit == 0 && err != nil) || (tc.exit != 0 && (!errors.As(err, &exit) || exit.ExitCode() != tc.exit)) || string(got) != tc.want {
 					t.Fatalf("%v: want exit %d and %q, got %v and %q", flags, tc.exit, tc.want, err, got)
 				}
@@ -131,7 +151,7 @@ func TestOwnershipDispatch(t *testing.T) {
 			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != dispatchOutput {
 				t.Fatalf("%v: exact fit: %v %q", flags, err, out)
 			}
-			if out, err := compile(exact + 8); err == nil || !strings.Contains(out, "8 bytes over limit") {
+			if out, err := compile(exact + 8); err == nil || !strings.Contains(out, "calls main.fill<") || !strings.HasSuffix(strings.TrimSpace(out), "\n    8 bytes over limit") {
 				t.Fatalf("%v: one word over: %v\n%s", flags, err, out)
 			}
 		}

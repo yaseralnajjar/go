@@ -27,7 +27,7 @@ func ownershipRunMain()
 var _ [6 * goarch.PtrSize]byte = [unsafe.Sizeof(gobuf{})]byte{}
 
 // The detached G is exclusively owned. The switch assembly and these
-// Go checks access its native status as one word, including under -N -l.
+// Go checks access its native status as one word even with inlining disabled.
 var _ [4]byte = [unsafe.Sizeof(atomic.Uint32{})]byte{}
 
 const (

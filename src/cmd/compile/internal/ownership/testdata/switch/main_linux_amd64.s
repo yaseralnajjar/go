@@ -47,10 +47,13 @@ GLOBL second<>(SB), NOPTR, $g__size
 	CMPQ m_curg(CX), $0; \
 	JNE fail; \
 	CMPQ 8(SP), $12345; \
+	JNE fail; \
+	CMPQ BP, 24(SP); \
 	JNE fail
 
-TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$24-0
+TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$32-0
 	MOVQ $12345, 8(SP)
+	MOVQ BP, 24(SP)
 	LAUNCH(FIRST, 1)
 	LAUNCH(SECOND, 2)
 	// before first dispatch
@@ -75,6 +78,7 @@ last:
 	CALL runtime·ownershipStackFree<ABIInternal>(SB)
 	LEAQ FIRST, AX
 	CALL runtime·ownershipStackFree<ABIInternal>(SB)
+	// both freed
 	RET
 fail:
 	MOVL $99, DI // distinguish a failed fixture assertion from runtime rejection
