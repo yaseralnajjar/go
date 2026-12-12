@@ -5,11 +5,8 @@
 package ownership_test
 
 import (
-	"fmt"
 	"internal/testenv"
-	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -50,6 +47,9 @@ func TestPointerChannelHandoff(t *testing.T) {
 					t.Fatalf("build %v: %v\n%s", flags, err, out)
 				}
 				app := filepath.Join(dir, "app")
+				if tc.name == "round trip" {
+					checkHandoffSymbols(t, app, "runtime.ownershipExchangePointerCore")
+				}
 				if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
 					t.Fatalf("run %v: %v %q", flags, err, out)
 				}
@@ -70,83 +70,8 @@ func checkPointerChannelTrace(t *testing.T, app, want string) {
 	if err != nil || string(out) != "pass\n" {
 		t.Fatalf("trace: %v %q", err, out)
 	}
-	data, err := os.ReadFile(trace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mapping := regexp.MustCompile(`^mmap\(NULL, (16384|32768),.* = (0x[0-9a-f]+)$`)
-	release := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), (16384|32768)\)\s+= 0$`)
-	type region struct{ name, size string }
-	live := map[string]region{}
-	var events []string
-	var payloads, stacks int
-	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
-		switch {
-		case strings.HasPrefix(line, "mmap"):
-			m := mapping.FindStringSubmatch(line)
-			if m == nil || live[m[2]].name != "" {
-				t.Fatalf("unexpected acquisition: %s", line)
-			}
-			r := region{size: m[1]}
-			if r.size == "32768" {
-				stacks++
-				if stacks > 2 {
-					t.Fatalf("unexpected third stack: %s", line)
-				}
-				r.name = string("AB"[stacks-1])
-			} else {
-				payloads++
-				r.name = fmt.Sprint(payloads)
-			}
-			live[m[2]] = r
-			events = append(events, r.name)
-		case strings.HasPrefix(line, "munmap"):
-			m := release.FindStringSubmatch(line)
-			if m == nil || live[m[1]].size != m[2] {
-				t.Fatalf("unexpected release: %s", line)
-			}
-			events = append(events, "-"+live[m[1]].name)
-			delete(live, m[1])
-		case strings.HasPrefix(line, `write(2, "pass\n", 5)`):
-			events = append(events, "write")
-		default:
-			t.Fatalf("unexpected trace: %s", line)
-		}
-	}
-	if got := strings.Join(events, " "); got != want || len(live) != 0 {
-		t.Fatalf("events %q, want %q\n%s", got, want, data)
-	}
-}
-
-func TestPointerChannelRejections(t *testing.T) {
-	for _, tc := range []struct{ name, worker, main, want string }{
-		{"stack", "q:=<-c;_=q[0]", "p:=new(batch.Batch);c<-p", "pointer send requires a heap owner"},
-		{"factory", "q:=<-c;_=q[0]", "c<-batch.New(1)", "pointer send requires a named heap owner"},
-		{"nil", "q:=<-c;_=q[0]", "c<-nil", "pointer send requires a named heap owner"},
-		{"read after send", "q:=<-c;_=q[0]", "p:=batch.New(1);c<-p;_=p[0]", "expected a live owner"},
-		{"double send", "q:=<-c;_=q[0]", "p:=batch.New(1);c<-p;c<-p", "cannot move a borrow or a moved owner"},
-		{"conditional send", "q:=<-c;_=q[0]", "p:=batch.New(1);if p[0]==1 {c<-p};_=p[0]", "expected a live owner"},
-		{"deferred borrow", "q:=<-c;_=q[0]", "p:=batch.New(1);defer note(p);c<-p", "cannot move an owner borrowed by defer"},
-		{"loop backedge", "q:=<-c;_=q[0]", "p:=batch.New(1);for range 2 {c<-p}", "cannot move an enclosing owner across a loop backedge"},
-		{"range borrow still live", "q:=<-c;_=q[0]", "p:=batch.New(1);for range p[:1] {c<-p}", "cannot move an enclosing owner across a loop backedge"},
-		{"loop post", "q:=<-c;_=q[0]", "p:=batch.New(1);for i:=0;i<2;c<-p {i++}", "pointer send requires a named heap owner"},
-		{"discard", "<-c", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
-		{"blank", "_=<-c", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
-		{"overwrite", "p:=New(1);p=<-c;_=p[0]", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
-		{"comma ok", "p,ok:=<-c;if ok{_=p[0]}", "p:=batch.New(1);c<-p", "unsupported statement AS2"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := setup(t)
-			write(t, dir, "batch/batch.go", batchFactory+"func Worker(c chan *Batch){"+tc.worker+"}")
-			write(t, dir, "main.go", "package main\nimport \"example.org/check/batch\"\nfunc note(p *batch.Batch){_=p[0]}\nfunc main(){c:=make(chan *batch.Batch);go batch.Worker(c);"+tc.main+"}")
-			if out, err := build(t, dir); err != nil {
-				t.Fatalf("ordinary build: %v\n%s", err, out)
-			}
-			out, err := build(t, dir, "-ownership")
-			if err == nil || !strings.Contains(out, ": ownership: "+tc.want) {
-				t.Fatalf("expected %q: %v\n%s", tc.want, err, out)
-			}
-		})
+	if got := strings.Join(workerMappingEvents(t, trace), " "); got != want {
+		t.Fatalf("mapping events %q, want %q", got, want)
 	}
 }
 

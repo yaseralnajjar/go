@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"fmt"
 	"internal/testenv"
 	"math/bits"
 	"os"
@@ -88,49 +89,88 @@ func testWorkerHeapCleanup(t *testing.T, trace bool) {
 // release and may return success for a duplicate munmap of the same region.
 func checkWorkerMappings(t *testing.T, path string, wantMaps, wantAtWrite int) {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	alloc := regexp.MustCompile(`^mmap\(NULL, (4096|16384|32768),.* = (0x[0-9a-f]+)$`)
-	free := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), (4096|16384|32768)\)\s+= 0$`)
-	live := make(map[string]string)
+	events := workerMappingEvents(t, path)
 	var maps, payloads, stacks, markers int
-	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
-		switch {
-		case strings.HasPrefix(line, "mmap("):
-			m := alloc.FindStringSubmatch(line)
-			if m == nil || live[m[2]] != "" {
-				t.Fatalf("unexpected acquisition: %s", line)
+	for _, event := range events {
+		switch event {
+		case "A", "B":
+			stacks++
+		case "-A", "-B":
+			if payloads != 0 {
+				t.Fatalf("stack released with %d worker payloads live: %v", payloads, events)
 			}
-			live[m[2]] = m[1]
-			if m[1] != "32768" {
-				maps++
-				payloads++
-			} else {
-				stacks++
-			}
-		case strings.HasPrefix(line, "munmap("):
-			m := free.FindStringSubmatch(line)
-			if m == nil || live[m[1]] != m[2] {
-				t.Fatalf("unexpected release: %s", line)
-			}
-			delete(live, m[1])
-			if m[2] != "32768" {
-				payloads--
-			} else if payloads != 0 {
-				t.Fatalf("stack released with %d worker payloads live", payloads)
-			}
-		case strings.HasPrefix(line, `write(2, "pass\n", 5)`):
+		case "write":
 			markers++
 			if payloads != wantAtWrite {
-				t.Fatalf("at main's write: %d live payloads, want %d\n%s", payloads, wantAtWrite, data)
+				t.Fatalf("at main's write: %d live payloads, want %d: %v", payloads, wantAtWrite, events)
+			}
+		default:
+			if strings.HasPrefix(event, "-") {
+				payloads--
+			} else {
+				payloads++
+				maps++
 			}
 		}
 	}
-	if maps != wantMaps || stacks != 2 || markers != 1 || len(live) != 0 {
-		t.Fatalf("unexpected mapping lifetimes:\n%s", data)
+	if maps != wantMaps || stacks != 2 || markers != 1 {
+		t.Fatalf("unexpected mapping lifetimes: %v", events)
 	}
+}
+
+// Assign a stable label to each lifetime. The kernel may reuse the address
+// of an earlier mapping and accepts an unmap of an already-unmapped range.
+func workerMappingEvents(t *testing.T, trace string) []string {
+	t.Helper()
+	data, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := regexp.MustCompile(`^mmap\(NULL, (4096|16384|32768),.* = (0x[0-9a-f]+)$`)
+	release := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), (4096|16384|32768)\)\s+= 0$`)
+	type region struct{ name, size string }
+	live := map[string]region{}
+	var events []string
+	var payloads, stacks int
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		switch {
+		case strings.HasPrefix(line, "mmap"):
+			m := mapping.FindStringSubmatch(line)
+			if m == nil || live[m[2]].name != "" {
+				t.Fatalf("unexpected acquisition: %s", line)
+			}
+			r := region{size: m[1]}
+			if r.size == "32768" {
+				stacks++
+				if stacks > 2 {
+					t.Fatalf("unexpected third stack: %s", line)
+				}
+				r.name = string("AB"[stacks-1])
+			} else {
+				payloads++
+				r.name = fmt.Sprint(payloads)
+			}
+			live[m[2]] = r
+			events = append(events, r.name)
+		case strings.HasPrefix(line, "munmap"):
+			m := release.FindStringSubmatch(line)
+			if m == nil || live[m[1]].size != m[2] {
+				t.Fatalf("unexpected release: %s", line)
+			}
+			events = append(events, "-"+live[m[1]].name)
+			delete(live, m[1])
+		case strings.HasPrefix(line, "write("):
+			if strings.HasPrefix(line, `write(2, "pass\n", 5)`) {
+				events = append(events, "write")
+			}
+		default:
+			t.Fatalf("unexpected trace: %s", line)
+		}
+	}
+	if len(live) != 0 {
+		t.Fatalf("unreleased mappings: %v", live)
+	}
+	return events
 }
 
 func TestWorkerHeapMappings(t *testing.T) {

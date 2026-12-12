@@ -64,7 +64,7 @@ func TestWorkerHandoffReference(t *testing.T) {
 			t.Fatalf("build %v: %v\n%s", flags, err, out)
 		}
 		if len(flags) != 0 {
-			checkHandoffSymbols(t, filepath.Join(dir, "app"))
+			checkHandoffSymbols(t, filepath.Join(dir, "app"), "runtime.ownershipExchangeCore")
 		}
 		for _, cpu := range []string{"1", "2", "4"} {
 			for range 8 {
@@ -80,7 +80,7 @@ func TestWorkerHandoffReference(t *testing.T) {
 	}
 }
 
-func checkHandoffSymbols(t *testing.T, path string) {
+func checkHandoffSymbols(t *testing.T, path, wantCore string) {
 	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
@@ -91,14 +91,23 @@ func checkHandoffSymbols(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := false
+	entry, core := false, false
 	for _, sym := range syms {
 		switch sym.Name {
+		case "runtime.ownershipExchangeCore", "runtime.ownershipExchangePointerCore":
+			if sym.Name != wantCore {
+				t.Errorf("unexpected exchange core %s", sym.Name)
+			} else {
+				core = true
+			}
 		case "_rt0_amd64_linux_ownership_handoff":
 			entry = sym.Value == f.Entry
 		case "runtime.mallocgc", "runtime.gcStart", "runtime.newproc", "runtime.chansend1", "runtime.chanrecv1", "runtime.makechan", "runtime.newobject":
 			t.Errorf("unexpected dependency %s", sym.Name)
 		}
+	}
+	if !core {
+		t.Errorf("missing exchange core %s", wantCore)
 	}
 	if !entry {
 		t.Error("missing handoff entry")
