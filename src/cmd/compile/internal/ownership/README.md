@@ -258,7 +258,7 @@ The evaluation-order suite compares 81 combinations of literals, calls with side
 
 Across 25 alternating samples, median whole-process time was 4.47 ms for ordinary Go and 3.86 ms for ownership mode. The corresponding p95 values were 7.37 and 4.63 ms. Median package compilation took 5.22 and 4.92 ms. These measurements include process startup. Run the benchmark script above to measure both modes on a different host.
 
-#### Local Boolean-key maps
+### Local Boolean-key maps
 
 A Boolean key has only two possible values. A fresh local map can therefore use two stack slots, each holding a scalar value and a presence bit. Deletion clears the whole slot. An absent key reads as zero, and storing zero still counts as an insertion. Every execution of the defining `make` resets both slots. A literal zero capacity hint is accepted. Map aliases, captures, function arguments and results, iteration, map literals and nonzero or dynamic hints are rejected.
 
@@ -266,7 +266,7 @@ Go's ordering pass sequences key and value evaluation before the compiler substi
 
 The differential suite checks 6,561 four-operation sequences against an independent two-slot model and ordinary Go, including the value, presence and length after each operation. A native benchmark creates a million maps, updates and deletes entries, and checks a sum. Across 25 alternating Linux/amd64 samples, median process time was 94.82 ms for ordinary Go and 7.01 ms for ownership mode. The corresponding p95 times were 101.48 and 7.87 ms, and median package compilation took 7.11 and 6.50 ms. The checked executable issued no `mmap`, `mremap`, `munmap` or `brk` calls in this workload.
 
-## Remaining runtime work
+### Remaining runtime work
 
 The review covers this link boundary and the documented single-threaded subset. A general production release still requires defined ownership for concurrent and exceptional control flow, conformance tests for those paths, and GC-free execution of representative standard-library and application workloads.
 

@@ -146,6 +146,90 @@ func main(){
 	compareOutputs(t, dir, "ok\n")
 }
 
+func TestBoolMapFunctionBoundaries(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Parity(i int) int {
+	m:=make(map[bool]int)
+	m[i&1!=0]=i
+	m[i&1==0]++
+	return m[true]+8*m[false]+64*len(m)
+}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func local[T ~int](i T) int {
+	m:=make(map[bool]int)
+	m[i>2]=int(i)
+	delete(m,i>5)
+	return len(m)
+}
+func mixed(i int) int {
+	m:=make(map[bool]int)
+	m[true]=local(i)
+	return m[true]+leaf.Parity(i)
+}
+func main(){
+	v:=0
+	func(){m:=make(map[bool]int);m[true]=7;var ok bool;v,ok=m[true];if !ok{v=0}}()
+	if v==7 && local(3)==1 && local(9)==0 && mixed(3)==140 && leaf.Parity(2)==145{println("pass")}
+}
+`)
+	compareOutputs(t, dir, "pass\n")
+}
+
+func TestBoolMapLoopOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func show(v int,ok bool){if ok && v==2{println("hit")}else{println("miss")}}
+func main(){
+	m:=make(map[bool]int)
+	m[true]=len(m)
+	m[false]+=len(m)
+	if m[true]!=0 || m[false]!=1{return}
+	i:=0
+	for ;m[i>1]<6;m[i>1]++{i++}
+	if i!=7 || m[true]!=6 || m[false]!=2{return}
+	for j:=range 6 {
+		s:=make(map[bool]int)
+		if j%2==0{s[true]=j+1;continue}
+		if len(s)!=0 || s[true]!=0{return}
+	}
+	for j:=range 4{
+		s:=make(map[bool]int)
+		s[j%2==0]=j
+		v,ok:=s[true]
+		defer show(v,ok)
+	}
+}`)
+	compareOutputs(t, dir, "miss\nhit\nmiss\nmiss\n")
+}
+
+func TestBoolMapIntegerWidths(t *testing.T) {
+	dir := setup(t)
+	var src, calls strings.Builder
+	src.WriteString("package main\n")
+	for _, typ := range strings.Fields("int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 uintptr") {
+		fmt.Fprintf(&src, `func check%s(k bool) bool {
+			m:=make(map[bool]%s)
+			m[k]--
+			m[k]+=2
+			v,ok:=m[k]
+			return ok && v==1 && len(m)==1 && m[!k]==0
+		}
+`, typ, typ)
+		fmt.Fprintf(&calls, "if !check%s(false) || !check%s(true){return}\n", typ, typ)
+	}
+	write(t, dir, "main.go", src.String()+"func main(){"+calls.String()+"println(\"pass\")}\n")
+	compareOutputs(t, dir, "pass\n")
+	if out, err := build(t, dir, "-ownership", "-gcflags=-N"); err != nil {
+		t.Fatalf("unoptimized build: %v\n%s", err, out)
+	}
+	if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+		t.Fatalf("unoptimized run: %v %q", err, out)
+	}
+}
+
 func TestBoolMapRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code string }{
@@ -167,6 +251,15 @@ func TestBoolMapRejections(t *testing.T) {
 		{"deferred_delete", "func main(){m:=make(map[bool]int);defer delete(m,true)}"},
 		{"moved_key", "func main(){p:=new(bool);q:=p;m:=make(map[bool]int);m[*p]=1;_=*q}"},
 		{"moved_value", "func main(){p:=new(int);q:=p;m:=make(map[bool]int);m[true]=*p;_=*q}"},
+		{"moved_delete_key", "func main(){p:=new(bool);q:=p;m:=make(map[bool]int);delete(m,*p);_=*q}"},
+		{"moved_read_key", "func main(){p:=new(bool);q:=p;m:=make(map[bool]int);_=m[*p];_=*q}"},
+		{"moved_commaok_key", "func main(){p:=new(bool);q:=p;m:=make(map[bool]int);_,ok:=m[*p];_=ok;_=*q}"},
+		{"moved_inc_key", "func main(){p:=new(bool);q:=p;m:=make(map[bool]int);m[*p]++;_=*q}"},
+		{"moved_op_value", "func main(){p:=new(int);q:=p;m:=make(map[bool]int);m[true]+=*p;_=*q}"},
+		{"moved_cond_key", "func main(){p:=new(bool);q:=p;m:=make(map[bool]int);for m[*p]<0{};_=*q}"},
+		{"constant_hint", "func main(){m:=make(map[bool]int,2);_=len(m)}"},
+		{"nil_compare", "func main(){m:=make(map[bool]int);if m==nil{return}}"},
+		{"shaped_key", "func f[K ~bool]()int{m:=make(map[K]int);return len(m)};func main(){_=f[bool]()}"},
 		{"moved_hint", "func main(){p:=new(int);q:=p;m:=make(map[bool]int,*p);_=*q;_=len(m)}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

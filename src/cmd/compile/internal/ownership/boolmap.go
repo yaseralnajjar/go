@@ -50,7 +50,7 @@ func (c *checker) boolMapIndex(idx *ir.IndexExpr) {
 }
 
 // The frontend attaches the comma-ok read to the first result of a
-// parallel assignment. Its scalar destinations must have no side effects.
+// parallel assignment. Check its operands where the frontend put them.
 func (c *checker) boolMapRead(n *ir.AssignListStmt) {
 	if len(n.Lhs) != 2 {
 		reject(n, "unsupported statement "+n.Op().String())
@@ -69,13 +69,16 @@ func (c *checker) boolMapRead(n *ir.AssignListStmt) {
 		return
 	}
 	if n.Op() == ir.OAS2 && len(n.Rhs) == 2 {
-		if init := n.Rhs[0].Init(); len(init) == 1 && init[0].Op() == ir.OAS2MAPR {
-			ir.TakeInit(n.Rhs[0])
-			n.PtrInit().Append(c.stmt(init[0], false))
-			for _, v := range n.Rhs {
-				c.value(v)
+		// InitExpr wraps a bare result in a no-op conversion. A named
+		// scalar result may already have an implicit conversion.
+		first, ok := n.Rhs[0].(*ir.ConvExpr)
+		if ok && (first.Op() == ir.OCONVNOP || first.Op() == ir.OCONV) && scalar(first.Type()) {
+			if init := first.Init(); len(init) == 1 && init[0].Op() == ir.OAS2MAPR {
+				c.stmt(init[0], false)
+				c.value(first.X)
+				c.value(n.Rhs[1])
+				return
 			}
-			return
 		}
 	}
 	reject(n, "unsupported statement "+n.Op().String())
