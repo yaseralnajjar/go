@@ -48,12 +48,17 @@ func main() {
 	if sum == 21 { println("pass") }
 }`)
 	compareOutputs(t, dir, "pass\n")
+	checkPrivateChannelSymbols(t, dir)
+}
+
+func checkPrivateChannelSymbols(t *testing.T, dir string) {
+	t.Helper()
 	cmd := testenv.Command(t, testenv.GoToolPath(t), "tool", "nm", filepath.Join(dir, "app"))
 	symbols, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"runtime.makechan", "runtime.chansend", "runtime.chanrecv", "runtime.closechan", "runtime.gopark", "runtime.mallocgc"} {
+	for _, name := range []string{"runtime.makechan", "runtime.chansend", "runtime.chanrecv", "runtime.closechan", "runtime.chanlen", "runtime.chancap", "runtime.gopark", "runtime.mallocgc", "type:chan"} {
 		if strings.Contains(string(symbols), name) {
 			t.Errorf("private channel retained %s", name)
 		}
@@ -63,6 +68,12 @@ func main() {
 func TestPrivateChannelAcrossPackages(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "queue/queue.go", `package queue
+func Echo(a int) int {
+	c:=make(chan int,1)
+	c<-a
+	x:=<-c
+	return x
+}
 func Sum[T ~int | ~uint64](a,b T) T {
 	c:=make(chan T,2)
 	c<-a
@@ -85,9 +96,10 @@ func main() {
 	close(c)
 	f,f=<-c
 	if f{return}
-	if queue.Sum(-3,8)==5 && queue.Sum(number(1<<60),number(7))==(1<<60)+7 {println("pass")}
+	if queue.Echo(19)==19 && queue.Sum(-3,8)==5 && queue.Sum(number(1<<60),number(7))==(1<<60)+7 {println("pass")}
 }`)
 	compareOutputs(t, dir, "pass\n")
+	checkPrivateChannelSymbols(t, dir)
 }
 
 func TestPrivateChannelHistories(t *testing.T) {
@@ -173,6 +185,35 @@ func main(){
 	compareOutputs(t, dir, "pass\n")
 }
 
+func TestPrivateChannelRangeDefer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func show(x int){if x==1{println("one")};if x==2{println("two")};if x==3{println("three")}}
+func main(){for i:=range 3 {
+	c:=make(chan int,1)
+	c<-i
+	defer show(len(c)+i)
+	<-c
+}}`)
+	compareOutputs(t, dir, "three\ntwo\none\n")
+}
+
+func TestPrivateChannelDiagnosticPosition(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func f(b bool){
+	c:=make(chan int,1)
+	if b {
+		c<-1
+	}
+}
+func main(){f(false)}`)
+	out, err := build(t, dir, "-ownership")
+	if err == nil || !strings.Contains(out, "main.go:5:") || !strings.Contains(out, "defining block") || strings.Contains(out, "unsupported use of a private channel") {
+		t.Fatalf("expected an error on the send: %v\n%s", err, out)
+	}
+}
+
 func TestPrivateChannelStackBudget(t *testing.T) {
 	dir := setup(t)
 	for _, count := range []int{1, 2} {
@@ -251,6 +292,7 @@ func TestPrivateChannelRejections(t *testing.T) {
 		{"empty", "c:=make(chan int,1); <-c", "may block"},
 		{"zero", "c:=make(chan int);close(c)", "channel"},
 		{"large", "c:=make(chan int,1<<30);close(c)", "stack limit"},
+		{"late_index", "var a [1]int;c:=make(chan int,1);c<-1;if a[len(c)]==0{println(\"bad\")}", "panicBounds"},
 		{"zero_divisor", "c:=make(chan int,2); x:=2; if x/len(c)==1{println(\"pass\")}", "panicdivide"},
 		{"variable", "n:=2;c:=make(chan int,n);close(c)", "positive constant"},
 		{"element", "c:=make(chan *int,1);close(c)", "scalar elements"},

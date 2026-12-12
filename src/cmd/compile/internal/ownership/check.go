@@ -104,7 +104,9 @@ func Check(pkg *ir.Package) {
 		ir.WithFunc(fn, func() {
 			fn.Body = c.block(fn.Body)
 			fn.Body = append(c.deferInit, fn.Body...)
-			c.finishChannels()
+			if base.Errors() == 0 {
+				c.finishChannels()
+			}
 		})
 		fn.Pragma |= ir.Nosplit
 	}

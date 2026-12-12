@@ -48,14 +48,14 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	return ir.InitExpr(ir.TakeInit(n), typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil)))
 }
 
-func (c *checker) localChannelOp(x ir.Node, direct bool) *localChannel {
+func (c *checker) localChannelOp(op, x ir.Node, direct bool) *localChannel {
 	p, ok := x.(*ir.Name)
 	if !ok || c.channels[p] == nil || c.live[p] == 0 {
-		reject(x, "channel operation requires an initialized private channel")
+		reject(op, "channel operation requires an initialized private channel")
 		return nil
 	}
 	if !direct || c.live[p] != c.depth {
-		reject(x, "channel operation must be a direct statement in the defining block")
+		reject(op, "channel operation must be a direct statement in the defining block")
 		return nil
 	}
 	return c.channels[p]
@@ -66,7 +66,7 @@ func (ch *localChannel) slot(pos src.XPos, index int64) ir.Node {
 }
 
 func (c *checker) sendLocal(n *ir.SendStmt, direct bool) ir.Node {
-	ch := c.localChannelOp(n.Chan, direct)
+	ch := c.localChannelOp(n, n.Chan, direct)
 	if ch == nil {
 		return n
 	}
@@ -82,7 +82,7 @@ func (c *checker) sendLocal(n *ir.SendStmt, direct bool) ir.Node {
 }
 
 func (c *checker) closeLocal(n *ir.UnaryExpr, direct bool) ir.Node {
-	ch := c.localChannelOp(n.X, direct)
+	ch := c.localChannelOp(n, n.X, direct)
 	if ch == nil {
 		return n
 	}
@@ -95,7 +95,7 @@ func (c *checker) closeLocal(n *ir.UnaryExpr, direct bool) ir.Node {
 }
 
 func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
-	ch := c.localChannelOp(recv.X, direct)
+	ch := c.localChannelOp(recv, recv.X, direct)
 	if ch == nil {
 		return n
 	}
@@ -145,7 +145,7 @@ func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dire
 func (c *checker) channelQuery(n, x ir.Node) {
 	p, ok := x.(*ir.Name)
 	if !ok || c.channels[p] == nil || c.live[p] == 0 {
-		reject(x, "channel query requires an initialized private channel")
+		reject(n, "channel query requires an initialized private channel")
 		return
 	}
 	if c.channelQueries == nil {
