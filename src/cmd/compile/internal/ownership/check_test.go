@@ -225,7 +225,7 @@ func TestRejections(t *testing.T) {
 		{"blocking_channel", "func main(){c:=make(chan int,1); c<-1;c<-2}", "channel send may block"},
 		{"map", "func main(){m:=make(map[string]int); m[\"a\"]=2}", "ownership:"},
 		{"interface", "func f(x any){}; func main(){f(1)}", "ownership:"},
-		{"closure", "func main(){x:=1; f:=func(){x++}; f()}", "ownership:"},
+		{"escaping_closure", "func counter()func(){x:=1; return func(){x++}}; func main(){counter()()}", "ownership:"},
 		{"panic", "func main(){panic(1)}", "ownership:"},
 		{"loop_defer", "func f(){}; func main(){for i:=0;i<2;i++ {defer f()}}", "outside a loop"},
 		{"range_defer_too_large", "func main(){for range 9 {defer println(\"x\")}}", "constant bound"},
