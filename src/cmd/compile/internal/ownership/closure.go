@@ -19,6 +19,14 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 		return nil
 	}
 	loopVars := closureLoopVars(fn)
+	var assignments *ir.ReassignOracle
+	reassigned := func(v *ir.Name) bool {
+		if assignments == nil {
+			assignments = new(ir.ReassignOracle)
+			assignments.Init(fn)
+		}
+		return assignments.Reassigned(v)
+	}
 	var plans []*ir.OwnershipClosure
 	var collect func(ir.Nodes)
 	collect = func(list ir.Nodes) {
@@ -49,7 +57,7 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 					continue
 				}
 				p := &ir.OwnershipClosure{Name: name, Definition: n, Literal: lit}
-				if message := planCaptures(fn, p, loopVars); message != "" {
+				if message := planCaptures(fn, p, loopVars, reassigned); message != "" {
 					reject(n, message)
 					continue
 				}
@@ -89,7 +97,7 @@ func callbackSignature(fn *ir.Func) bool {
 }
 
 // Freeze pointer captures before escape or loop rewriting can change their ABI.
-func planCaptures(host *ir.Func, plan *ir.OwnershipClosure, loopVars map[*ir.Name]bool) string {
+func planCaptures(host *ir.Func, plan *ir.OwnershipClosure, loopVars map[*ir.Name]bool, reassigned func(*ir.Name) bool) string {
 	const invalid = "stored local closure requires frame-local scalar captures or stable read-only pointers"
 	fn := plan.Literal.Func
 	if len(fn.ClosureVars) == 0 {
@@ -105,7 +113,7 @@ func planCaptures(host *ir.Func, plan *ir.OwnershipClosure, loopVars map[*ir.Nam
 		}
 		switch {
 		case scalar(outer.Type()):
-		case pointer(outer.Type()) && stablePointer(outer):
+		case pointer(outer.Type()) && initializedPointer(outer) && !reassigned(outer):
 			borrowed[v] = true
 		default:
 			return invalid

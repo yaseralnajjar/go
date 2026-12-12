@@ -13,14 +13,14 @@ import (
 
 // A hidden pointer argument is loaded at each synchronous call. The
 // variable itself must retain its initial value while its owner is live.
-func stablePointer(v *ir.Name) bool {
+func initializedPointer(v *ir.Name) bool {
 	if v.Class == ir.PAUTO {
 		as, ok := v.Defn.(*ir.AssignStmt)
 		if !ok || !as.Def || as.X != v || as.Y == nil {
 			return false
 		}
 	}
-	return !ir.Reassigned(v)
+	return true
 }
 
 // Recognize the complete path to a scalar load. An aggregate encountered

@@ -74,11 +74,13 @@ func (c *checker) value(v ir.Node) {
 	}
 }
 
-func (c *checker) owner(v ir.Node) loan {
+func (c *checker) owner(v ir.Node) loan { return c.ownerAt(v, v) }
+
+func (c *checker) ownerAt(v, at ir.Node) loan {
 	if p, ok := v.(*ir.Name); ok && c.live[p] != 0 {
 		return whole(p)
 	}
-	reject(v, "expected a live owner or borrowed parameter")
+	reject(at, "expected a live owner or borrowed parameter")
 	return loan{}
 }
 
@@ -241,7 +243,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 		for _, captured := range fn.ClosureVars {
 			root := captured.Outer
 			if pointer(root.Type()) || view(root.Type()) {
-				c.owner(root)
+				c.ownerAt(root, n)
 			}
 			l := whole(root)
 			if stored != nil && stored.Captures != nil && pointer(root.Type()) {

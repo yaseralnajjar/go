@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"fmt"
 	"internal/testenv"
 	"path/filepath"
 	"strings"
@@ -101,5 +102,126 @@ func TestStoredBorrowRejects(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStoredBorrowReturns(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type enabled bool
+type level int16
+func fresh(v level)*level{p:=new(level);*p=v;return p}
+func take(branch bool)*level{
+	p:=fresh(3);read:=func()level{return *p}
+	if branch{
+		v:=read();q:=p;*q=v+4;return q
+	}
+	*p=read()+6;return p
+}
+func pair(p *level)level{
+	left:=func()level{return *p}
+	{p:=fresh(2);left:=func()level{return *p};v:=left();if v!=2{return 0}}
+	return left()
+}
+func flag(p *enabled) bool {f:=func()bool{return bool(*p)};return f()}
+func main(){
+	a:=take(true);b:=take(false);check:=func()level{return *a+*b}
+	ok:=new(enabled);*ok=true
+	if check()==16 && pair(a)==7 && flag(ok){println("ok")}
+}
+`)
+	compareOutputs(t, dir, "ok\n")
+}
+
+func TestStoredBorrowDiagnosticPosition(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func cell()*int{return new(int)}
+func main(){
+	p:=cell()
+	read:=func()int{return *p}
+	q:=p
+	_=*q
+	_=read()
+}
+`)
+	out, err := build(t, dir, "-ownership")
+	if err == nil || !strings.Contains(out, "main.go:8:") || !strings.Contains(out, "expected a live owner") {
+		t.Fatalf("missing diagnostic at invocation: %v %s", err, out)
+	}
+}
+
+// Compile the entire five-operation history for a single captured owner.
+// Keep rejected functions on distinct source lines so one failure cannot
+// mask another. The oracle records whether each source name still owns p.
+func TestStoredBorrowHistories(t *testing.T) {
+	const header = "package main\nfunc cell(v int)*int{p:=new(int);*p=v;return p}\n"
+	var accepted, rejected, calls strings.Builder
+	accepted.WriteString(header)
+	rejected.WriteString(header)
+	var rejectedLines int
+	for history := range 1 << 10 {
+		var body strings.Builder
+		fmt.Fprintf(&body, "func f%d()int{p:=cell(13);read:=func()int{return *p};score:=0;_=read();", history)
+		live, valid := true, true
+		value, score := 13, 0
+		for step := range 5 {
+			switch (history >> (2 * step)) & 3 {
+			case 0:
+				body.WriteString("score+=read();")
+				valid = valid && live
+				score += value
+			case 1:
+				body.WriteString("*p+=2;")
+				valid = valid && live
+				value += 2
+			case 2:
+				body.WriteString("{q:=p;score+=*q};")
+				valid = valid && live
+				score += value
+				live = false
+			case 3:
+				body.WriteString("{q:=cell(31);score+=*q};")
+				score += 31
+			}
+		}
+		body.WriteString("return score}\n")
+		if valid {
+			accepted.WriteString(body.String())
+			fmt.Fprintf(&calls, "if f%d()!=%d{println(\"bad %d\")};", history, score, history)
+		} else {
+			rejected.WriteString(body.String())
+			rejectedLines++
+		}
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", accepted.String()+"func main(){"+calls.String()+"println(\"ok\")}")
+	compareOutputs(t, dir, "ok\n")
+	write(t, dir, "main.go", rejected.String()+"func main(){}")
+	if out, err := build(t, dir); err != nil {
+		t.Fatalf("ordinary: %v %s", err, out)
+	}
+	out, err := build(t, dir, "-ownership", "-gcflags=-e")
+	if err == nil || strings.Contains(out, "internal compiler error") {
+		t.Fatalf("checked: %v %s", err, out)
+	}
+	lines := make(map[int]bool)
+	for _, text := range strings.Split(out, "\n") {
+		if !strings.Contains(text, "expected a live owner") && !strings.Contains(text, "cannot move a borrow or a moved owner") {
+			continue
+		}
+		_, loc, ok := strings.Cut(text, "main.go:")
+		if !ok {
+			continue
+		}
+		var n int
+		if _, err := fmt.Sscanf(loc, "%d:", &n); err == nil {
+			lines[n] = true
+		}
+	}
+	for i := range rejectedLines {
+		if !lines[3+i] {
+			t.Errorf("missing ownership diagnostic at line %d", 3+i)
+		}
 	}
 }
