@@ -5,12 +5,12 @@
 package main
 
 const keys = 256
-const updates = 131072
+const updates = (131072 + keys - 1) / keys * keys
 
 func main() {
 	counts := make(map[uint16]uint32)
 	for i := range updates {
-		k := uint16((i * 37) & (keys - 1))
+		k := uint16(uint(i*37) % keys)
 		counts[k]++
 	}
 	var sum uint32
