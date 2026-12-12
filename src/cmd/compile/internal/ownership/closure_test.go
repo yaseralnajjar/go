@@ -6,6 +6,7 @@ package ownership_test
 
 import (
 	"internal/testenv"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -268,6 +269,75 @@ func main(){if accum.A()==20000001300 && accum.B()==-19999998947 && accum.Sum(tr
 			if err != nil || strings.Count(string(out), "CALL example.org/check/accum.Sum.func1(SB)") != 2 {
 				t.Fatalf("checked host %s %v: %v\n%s", directive, flags, err, out)
 			}
+		}
+	}
+}
+
+func TestStoredClosureGenericImports(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "g/g.go", `package g
+//go:noinline
+func Host[T ~int64](v T) T{x:=v;bump:=func()T{x++;return x};return bump()+bump()}
+`)
+	write(t, dir, "client/client.go", `package client
+import "example.org/check/g"
+func Run()int64{return g.Host[int64](1)}`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/g";"example.org/check/client")
+func main(){if client.Run()==5 && g.Host[int64](1)==5{println("ok")}}`)
+	if out, err := build(t, dir); err != nil {
+		t.Fatalf("ordinary build: %v %s", err, out)
+	}
+	app := filepath.Join(dir, "app")
+	if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "ok\n" {
+		t.Fatalf("ordinary run: %v %s", err, out)
+	}
+	if err := os.Remove(app); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		flags      []string
+		diagnostic string
+	}{
+		{[]string{"-ownership"}, "calls must target a checked function directly"},
+		{[]string{"-gcflags=example.org/check/client=-ownership"}, "calls must target a checked function directly"},
+		{[]string{"-gcflags=example.org/check/g=-ownership"}, "requires a checked main"},
+		{[]string{"-gcflags=example.org/check=-ownership", "-gcflags=example.org/check/g=-ownership"}, "calls must target a checked function directly"},
+	} {
+		flags := tc.flags
+		out, err := build(t, dir, flags...)
+		if err == nil || !strings.Contains(out, tc.diagnostic) || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("%v: expected %q, got %v %s", flags, tc.diagnostic, err, out)
+		}
+		if _, err := os.Stat(app); !os.IsNotExist(err) {
+			t.Fatalf("%v left an executable: %v", flags, err)
+		}
+	}
+}
+
+func TestStoredClosureDivide(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func host(d int64)int64{x:=int64(0);div:=func(n int64)int64{x+=n/d;return x};return div(1)+div(2)}
+func main(){if host(1)==4{println("ok")}}
+`)
+	if out, err := build(t, dir); err != nil {
+		t.Fatalf("ordinary build: %v %s", err, out)
+	}
+	app := filepath.Join(dir, "app")
+	if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "ok\n" {
+		t.Fatalf("ordinary run: %v %s", err, out)
+	}
+	if err := os.Remove(app); err != nil {
+		t.Fatal(err)
+	}
+	for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+		out, err := build(t, dir, append([]string{"-ownership"}, flags...)...)
+		if err == nil || !strings.Contains(out, "runtime.panicdivide") {
+			t.Fatalf("unproven divisor %v: %v %s", flags, err, out)
+		}
+		if _, err := os.Stat(app); !os.IsNotExist(err) {
+			t.Fatalf("%v left an executable: %v", flags, err)
 		}
 	}
 }
