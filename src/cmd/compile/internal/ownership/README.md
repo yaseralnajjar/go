@@ -380,6 +380,12 @@ A worker can grow a local slice of integers or booleans and retain it across cha
 
 A deferred call can observe the capacity of its saved slice header. When ordinary Go would copy a small frame buffer to the heap and round its capacity, the checked compiler gives the borrow the same rounded capacity. The backing storage stays live through the deferred call. Heap-backed slices keep their existing capacity. [Capacity regression tests](slice_test.go)
 
+The differential runner compares four element widths, three initial capacities, three append patterns, four ways of scanning the resulting slice, and both inlining settings. It builds each source with default optimization, `-l` and `-N -l`. With Go 1.27.5 as the reference, 696 checked builds matched for all 40 input lengths and 168 hit documented compile-time restrictions. Run the comparison on linux/amd64. [Generator](testdata/appendcapacity/compare.py)
+
+```sh
+python3 src/cmd/compile/internal/ownership/testdata/appendcapacity/compare.py /path/to/go1.27.5/bin/go ./bin/go
+```
+
 The worker-append workload collects 100,000 integers, reports the growing length after each append, then sends a checksum. On one pinned CPU at `7ed5b14c`, 51 alternating runs per mode gave the following results. Process times include startup and 200,001 channel transfers. Reproduce the comparison with `--workload workerappend`. [Source](testdata/bench/workerappend/main.go) · [Measurements](testdata/bench/results/linux-amd64-7ed5b14c-workerappend.json)
 
 | Metric | Ordinary Go | Ownership |
