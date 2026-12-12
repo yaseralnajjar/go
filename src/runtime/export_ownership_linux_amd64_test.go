@@ -43,11 +43,22 @@ func (s *OwnershipTestStack) Retired() bool {
 // retirement and be restored on the next use of the descriptor.
 func (s *OwnershipTestStack) SaveContext() {
 	gp := &s.gp
-	gp.stktopsp = gp.stack.hi - 8
+	gp.stktopsp = gp.stack.hi - unsafe.Sizeof(uintptr(0))
 	gp.sched = gobuf{sp: gp.stktopsp, bp: gp.stktopsp, pc: 1, lr: 1, g: gp.guintptr()}
 }
 
 func (s *OwnershipTestStack) FreeWithContext() {
 	s.gp.sched.ctxt = unsafe.Pointer(s)
 	s.Free()
+}
+
+func (s *OwnershipTestStack) FreeWhileAttached() {
+	systemstack(func() {
+		s.gp.m = getg().m
+		ownershipStackFree(&s.gp)
+	})
+}
+
+func (s *OwnershipTestStack) FreeOnUserStack() {
+	ownershipStackFree(&s.gp)
 }

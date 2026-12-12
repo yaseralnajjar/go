@@ -195,8 +195,7 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 
 func ownershipMap(size uintptr) unsafe.Pointer
 
-// Both arguments are kernel mmap coordinates. The mapping is outside
-// the Go heap and has already been detached from its owner.
+// ownershipUnmap takes the kernel address and size of an off-heap mapping.
 func ownershipUnmap(addr, size uintptr)
 
 func ownershipFatal()

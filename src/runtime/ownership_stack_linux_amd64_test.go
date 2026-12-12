@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sync"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -85,6 +86,38 @@ func TestOwnershipGuardedStacks(t *testing.T) {
 	<-done
 }
 
+// Keep every mapping live until all workers have initialized both ends.
+// Releases may race with each other, but each descriptor has one owner.
+func TestOwnershipConcurrentStackLifetimes(t *testing.T) {
+	const n = 8
+	var stacks [n]runtime.OwnershipTestStack
+	var data [n][]byte
+	start, release := make(chan struct{}), make(chan struct{})
+	var ready, done sync.WaitGroup
+	ready.Add(n)
+	for i := range stacks {
+		done.Go(func() {
+			<-start
+			b := stacks[i].Alloc()
+			b[0], b[len(b)-1] = byte(i+1), byte(n-i)
+			data[i] = b
+			ready.Done()
+			<-release
+			stacks[i].Free()
+		})
+	}
+	close(start)
+	ready.Wait()
+	for i, b := range data {
+		if b[0] != byte(i+1) || b[len(b)-1] != byte(n-i) {
+			t.Errorf("concurrent stack %d lost its contents", i)
+		}
+		data[i] = nil
+	}
+	close(release)
+	done.Wait()
+}
+
 func TestOwnershipStackInvalidLifetime(t *testing.T) {
 	const key = "GO_TEST_OWNERSHIP_STACK_INVALID"
 	if kind := os.Getenv(key); kind != "" {
@@ -99,10 +132,14 @@ func TestOwnershipStackInvalidLifetime(t *testing.T) {
 			s.Free()
 		case "live context":
 			s.FreeWithContext()
+		case "attached":
+			s.FreeWhileAttached()
+		case "user stack":
+			s.FreeOnUserStack()
 		}
 		return
 	}
-	for _, kind := range []string{"allocate twice", "release twice", "live context"} {
+	for _, kind := range []string{"allocate twice", "release twice", "live context", "attached", "user stack"} {
 		t.Run(kind, func(t *testing.T) {
 			cmd := testenv.Command(t, os.Args[0], "-test.run=^TestOwnershipStackInvalidLifetime$")
 			cmd.Env = append(os.Environ(), key+"="+kind)
@@ -111,5 +148,16 @@ func TestOwnershipStackInvalidLifetime(t *testing.T) {
 				t.Fatalf("want ownership fatal exit: %v, %q", err, out)
 			}
 		})
+	}
+}
+
+// Each pair includes entering g0 for allocation and release, and the
+// three kernel calls to map, protect, and unmap the stack.
+func BenchmarkOwnershipGuardedStack(b *testing.B) {
+	var s runtime.OwnershipTestStack
+	b.ReportAllocs()
+	for b.Loop() {
+		s.Alloc()
+		s.Free()
 	}
 }

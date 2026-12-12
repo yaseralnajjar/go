@@ -113,13 +113,14 @@ func (ctxt *Link) checkOwnershipText() {
 			if s != entry && (target == settls || target == g0 || target == m0) {
 				Exitf("ownership: %s requires bootstrap-only symbol %s", ldr.SymName(s), ldr.SymName(target))
 			}
+			directCall := r.Type() == objabi.R_CALL && r.Add() == 0
 			if large && ((target == gogo && s != enter && s != tramp) ||
 				(target == run && s != entry) ||
 				((target == mainG || target == enter || target == tramp) && s != run) ||
-				((target == allocStack || target == freeStack) && (s != run || r.Type() != objabi.R_CALL)) ||
-				(target == protectStack && (s != allocStack || r.Type() != objabi.R_CALL)) ||
+				((target == allocStack || target == freeStack) && (s != run || !directCall)) ||
+				(target == protectStack && (s != allocStack || !directCall)) ||
 				(ctxt.ownershipGogoBody(target) && s != gogo)) {
-				Exitf("ownership: %s requires a private stack transition", ldr.SymName(s))
+				Exitf("ownership: %s requires a private stack transition via %s", ldr.SymName(s), ldr.SymName(target))
 			}
 			if isText && ldr.AttrReachable(target) && ldr.SymType(target).IsText() && !ctxt.ownershipTextOK(target) {
 				Exitf("ownership: %s requires unsupported function %s", ldr.SymName(s), ldr.SymName(target))

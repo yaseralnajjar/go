@@ -230,26 +230,31 @@ func TestOwnershipStackHelperEdges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const call = "CALL runtime·ownershipRunMain<ABIInternal>(SB)"
-	if strings.Count(string(data), call) != 1 {
-		t.Fatal("cannot locate the owned-stack bootstrap call")
+	check := func(t *testing.T, call, extra, caller, target string) {
+		t.Helper()
+		if strings.Count(string(data), call) != 1 {
+			t.Fatalf("cannot locate %q", call)
+		}
+		overlayDir := t.TempDir()
+		write(t, overlayDir, "runtime.s", strings.Replace(string(data), call, call+"\n\t"+extra, 1))
+		overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(overlayDir, "runtime.s")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, overlayDir, "overlay.json", string(overlay))
+		out, err := build(t, dir, "-ownership", "-overlay="+filepath.Join(overlayDir, "overlay.json"))
+		if err == nil || !strings.Contains(out, caller+" requires a private stack transition via runtime."+target) {
+			t.Fatalf("extra reference to %s: %v\n%s", target, err, out)
+		}
 	}
 	for _, helper := range []string{"ownershipStackAlloc", "ownershipStackFree", "ownershipProtectStack"} {
 		t.Run(helper, func(t *testing.T) {
-			overlayDir := t.TempDir()
-			write(t, overlayDir, "runtime.s", strings.Replace(string(data), call, call+"\n\tCALL runtime·"+helper+"<ABIInternal>(SB)", 1))
-			overlay, err := json.Marshal(struct{ Replace map[string]string }{map[string]string{original: filepath.Join(overlayDir, "runtime.s")}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			write(t, overlayDir, "overlay.json", string(overlay))
-			out, err := build(t, dir, "-ownership", "-overlay="+filepath.Join(overlayDir, "overlay.json"))
-			want := "_rt0_amd64_linux_ownership_stack requires a private stack transition"
-			if err == nil || !strings.Contains(out, want) {
-				t.Fatalf("extra call to %s: %v\n%s", helper, err, out)
-			}
+			check(t, "CALL runtime·ownershipRunMain<ABIInternal>(SB)", "CALL runtime·"+helper+"<ABIInternal>(SB)", "_rt0_amd64_linux_ownership_stack", helper)
 		})
 	}
+	t.Run("helper address", func(t *testing.T) {
+		check(t, "CALL runtime·ownershipStackAlloc<ABIInternal>(SB)", "LEAQ runtime·ownershipStackFree<ABIInternal>(SB), AX", "runtime.ownershipRunMain", "ownershipStackFree")
+	})
 }
 
 // Use the Go type descriptions so an assembly offset error cannot also
