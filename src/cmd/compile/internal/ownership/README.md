@@ -319,6 +319,13 @@ Rust stores compiler facts against a definition identity when exporting crate me
 
 A two-package workload made one million non-inlined calls returning a pointer to a caller's stack cell. Each call wrote the cell, and the caller checked the sum. In 51 alternating runs pinned to one CPU, ordinary Go and checked Go took median process times of 3.24 ms and 2.03 ms. Their p95 times were 3.92 ms and 2.74 ms, median process CPU times were 2.49 ms and 1.56 ms, and sampled median peak RSS was 1,664 KiB and 20 KiB. These timings include process startup. [Measurements and compiler samples](testdata/bench/results/linux-amd64-b9fa102e-returned-pointers.json)
 
+The local-borrow benchmark makes one million non-inlined updates through a pointer to a scalar on the caller's stack. In 51 interleaved samples on Linux/amd64, median process time was 3.93 ms in ordinary mode and 2.79 ms in checked mode, including startup. Median process CPU time was 3.63 ms and 2.44 ms respectively. In a separate 21-sample compilation benchmark, the checked compiler took 807 ms for 10,000 direct address arguments and 915 ms for their named local borrows. A scalar-only control took 306 ms before this change and 308 ms after it. For a single call, the bound and direct forms generated identical optimized instructions and a 24-byte frame. With `-N -l`, keeping the pointer name increased the frame from 40 to 48 bytes. [Measurements](testdata/bench/results/linux-amd64-a912110f-local-borrows.json)
+
+```sh
+python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py ./bin/go --workload localborrow --samples 51
+python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py /path/to/before/compile /path/to/after/compile --samples 21
+```
+
 Separate compilation of 256 factories and 256 callers added 512 bytes to the two checked archives when upgrading from version 1 to version 2. In 25 interleaved samples, median compile wall time changed from 171.27 ms to 167.54 ms. The corresponding reader workload changed from 135.90 ms to 136.16 ms. The ordinary archives retained their sizes. Compiling 256 functions returning their pointer argument and 256 callers took 122.35 ms in checked mode and 119.94 ms in ordinary mode.
 
 ```sh
