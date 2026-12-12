@@ -48,7 +48,7 @@ func TestStoredLocalFunctionRejections(t *testing.T) {
 		{"read_and_write", "func main(){x:=0;f:=func()int{x++;return x};_=x+f()}"},
 		{"index_and_write", "func main(){var arr [4]int;x:=0;f:=func()int{x++;return x};arr[x]=f()}"},
 		{"compound_and_write", "func main(){x:=0;f:=func()int{x++;return x};x+=f()}"},
-		{"closure_argument_and_write", "func main(){x:=0;f:=func(k int)int{x+=k;return x};_=f(x)+f(1)}"},
+		{"closure_argument_and_write", "func main(){x:=0;f:=func(k int)int{x+=k;return x};_=f(1)+f(x)}"},
 		{"address_of_capture", "func change(x *int){*x++};func main(){x:=1;f:=func()int{change(&x);return x};_=f()}"},
 		{"captured_result", "func g()(v int){f:=func(){v++};f();return};func main(){_=g()}"},
 		{"for_header_capture", "func main(){for i:=0;i<2;i++{f:=func()int{return i};_=f()}}"},
@@ -106,10 +106,12 @@ func nested()int{
 }
 func param(v int)int{f:=func()int{v++;return v};v=12;return f()+f()}
 func immutable(k int,b bool)int{f:=func(x int)int{return k+x};if b&&f(2)>5{return f(f(1))};return f(-2)}
+func id(x int)int{return x}
+func ordered()int{x:=1;bump:=func(k int)int{x+=k;return x};first:=id(x)+bump(3);return first+bump(x)+bump(1)}
 func short(b bool)int{x:=7;f:=func()bool{x++;return true};if b&&f() && x==8{return x};return x*2}
 func unused()int{x:=11;f:=func()int{x++;return x};if false{return f()};return x}
 func shadow()int{k:=1;f:=func()int{k++;return k};{k:=8;return k+f()}}
-func main(){if coupled(2)==28 && epoch(8)==116 && nested()==506 && param(2)==27 && immutable(4,true)==9 && immutable(4,false)==2 && shadow()==10 && short(true)==8 && short(false)==14 && unused()==11 && helper.N(1).Compute(50)==1289{println("ok")}}
+func main(){if coupled(2)==28 && epoch(8)==116 && nested()==506 && param(2)==27 && immutable(4,true)==9 && immutable(4,false)==2 && shadow()==10 && ordered()==22 && short(true)==8 && short(false)==14 && unused()==11 && helper.N(1).Compute(50)==1289{println("ok")}}
 `)
 	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
 		for _, mode := range [][]string{nil, {"-ownership"}} {

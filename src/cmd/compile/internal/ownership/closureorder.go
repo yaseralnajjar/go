@@ -50,7 +50,9 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 		return true
 	}
 
-	type access struct{ reads, writes map[*ir.Name]bool }
+	// Argument reads finish before the call returns. Go orders that call
+	// before subsequent sibling calls. A plain operand has no such bound.
+	type access struct{ loose, arguments, writes map[*ir.Name]bool }
 	combine := func(dst *map[*ir.Name]bool, src map[*ir.Name]bool) {
 		if len(src) == 0 {
 			return
@@ -75,7 +77,7 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 		var a access
 		if name, ok := n.(*ir.Name); ok {
 			if mutable[name] {
-				a.reads = map[*ir.Name]bool{name: true}
+				a.loose = map[*ir.Name]bool{name: true}
 			}
 			return a
 		}
@@ -94,16 +96,19 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 		ir.DoChildren(n, func(child ir.Node) bool {
 			b := visit(child)
 			if merge {
-				if n.Op() != ir.OANDAND && n.Op() != ir.OOROR && (conflict(a.reads, b.writes) || conflict(b.reads, a.writes)) {
+				if n.Op() != ir.OANDAND && n.Op() != ir.OOROR && (conflict(a.loose, b.writes) || conflict(b.loose, a.writes) || conflict(b.arguments, a.writes)) {
 					reject(n, "read of a closure capture is unordered with a call that writes it")
 					valid = false
 				}
-				combine(&a.reads, b.reads)
+				combine(&a.loose, b.loose)
+				combine(&a.arguments, b.arguments)
 				combine(&a.writes, b.writes)
 			}
 			return false
 		})
 		if c, ok := n.(*ir.CallExpr); ok {
+			combine(&a.arguments, a.loose)
+			a.loose = nil
 			name, _ := c.Fun.(*ir.Name)
 			if w := writers[name]; w != nil {
 				if a.writes == nil {
