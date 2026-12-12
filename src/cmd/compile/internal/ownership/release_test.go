@@ -77,12 +77,41 @@ func TestReleaseVerification(t *testing.T) {
 			}
 		})
 	}
+	t.Run("scalar if initializer and evaluated result", func(t *testing.T) {
+		check := function("value", pkg, nil, []*types.Field{field(word)})
+		p.Curfn = check
+		t.Cleanup(func() { p.Curfn = fn })
+		tmp := ir.NewNameAt(pos, pkg.Lookup("tmp"), word)
+		tmp.SetAutoTemp(true)
+		tmp.Class = ir.PAUTO
+		save := ir.NewAssignStmt(pos, tmp, load)
+		sourceReturn := ir.NewReturnStmt(pos, ir.Nodes{load})
+		loweredReturn := ir.NewReturnStmt(pos, ir.Nodes{tmp})
+		sourceIf := branch(ir.Nodes{sourceReturn}, ir.Nodes{sourceReturn})
+		sourceIf.SetInit(ir.Nodes{read})
+		check.Body = ir.Nodes{birth, sourceIf}
+		plan := planRelease(check)
+		if plan == nil {
+			t.Fatal("source owner did not enter verification")
+		}
+		arm := block(save, drop, loweredReturn)
+		loweredIf := block(read, branch(ir.Nodes{arm}, ir.Nodes{arm}))
+		for _, deadTail := range []ir.Nodes{nil, {drop}, {read, drop, drop}} {
+			a := releaseAudit{releasePlan: plan, lowered: true}
+			a.body(append(ir.Nodes{birth, loweredIf}, deadTail...))
+			if a.problem != "" || a.exits != 2 {
+				t.Errorf("verified %d exits: %s", a.exits, a.problem)
+			}
+		}
+	})
 	fn.Body = ir.Nodes{birth, read, ret}
 	plan := planRelease(fn)
 	if plan == nil {
 		t.Fatal("missing source owner")
 	}
 	badSize := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{p, ir.NewUintptr(pos, 7)})
+	dynamicSize := ir.NewNameAt(pos, pkg.Lookup("size"), types.Types[types.TUINTPTR])
+	dynamicFree := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{p, dynamicSize})
 	q := ir.NewNameAt(pos, pkg.Lookup("q"), ptr)
 	wrongArg := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{q, ir.NewUintptr(pos, 8)})
 	wrongType := function("ownershipFree", ir.Pkgs.Runtime, []*types.Field{field(types.NewPtr(types.Types[types.TBOOL])), field(types.Types[types.TUINTPTR])}, nil)
@@ -100,6 +129,7 @@ func TestReleaseVerification(t *testing.T) {
 		{"before birth", ir.Nodes{branch(ir.Nodes{drop, ret}, nil), birth, drop}, "release without a live owner"},
 		{"guarded", ir.Nodes{birth, branch(ir.Nodes{drop}, nil), ret}, "release before exit"},
 		{"size", ir.Nodes{birth, badSize, ret}, "invalid release call"},
+		{"dynamic size", ir.Nodes{birth, dynamicFree, ret}, "invalid release call"},
 		{"argument", ir.Nodes{birth, wrongArg, ret}, "invalid release call"},
 		{"signature", ir.Nodes{birth, wrongSig, ret}, "invalid release call"},
 		{"removed birth", ir.Nodes{ret}, "missing or repeated top-level acquisition"},
@@ -124,13 +154,25 @@ func TestReleaseVerification(t *testing.T) {
 	birth.Y = acquire
 	addr := ir.NewAddrExpr(pos, load)
 	addr.SetType(ptr)
+	use := function("use", pkg, []*types.Field{field(ptr)}, []*types.Field{field(word)})
+	callUse := func(arg ir.Node) ir.Node {
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, use.Nname, ir.Nodes{arg})
+		call.SetType(word)
+		return ir.NewAssignStmt(pos, read.X, call)
+	}
+	compare := ir.NewBinaryExpr(pos, ir.OEQ, p, ir.NewNilExpr(pos, ptr))
+	compare.SetType(types.Types[types.TBOOL])
+	scoped := branch(ir.Nodes{read}, nil)
+	scoped.SetInit(ir.Nodes{birth})
 	for _, tc := range []struct {
 		name string
 		body ir.Nodes
 	}{
 		{"move", ir.Nodes{birth, ir.NewAssignStmt(pos, q, p), ret}},
-		{"borrow projection", ir.Nodes{birth, ir.NewAssignStmt(pos, q, addr), ret}},
-		{"if init owner", ir.Nodes{block(birth, ret)}},
+		{"borrow", ir.Nodes{birth, callUse(p), ret}},
+		{"borrow projection", ir.Nodes{birth, callUse(addr), ret}},
+		{"nil comparison", ir.Nodes{birth, ir.NewIfStmt(pos, compare, ir.Nodes{ret}, nil)}},
+		{"if init owner", ir.Nodes{scoped, ret}},
 		{"dead birth", ir.Nodes{ret, birth}},
 		{"loop", ir.Nodes{birth, ir.NewForStmt(pos, nil, nil, nil, nil, false)}},
 	} {

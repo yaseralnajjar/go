@@ -157,6 +157,9 @@ func Check(pkg *ir.Package) {
 				if a.problem != "" {
 					base.FatalfAt(a.at.Pos(), "ownership release verification for %v: %s", plan.owner, a.problem)
 				}
+				if base.Flag.LowerM > 1 {
+					base.WarnfAt(plan.def.Pos(), "ownership: verified release of %v in %v on %d exits", plan.owner, fn, a.exits)
+				}
 			}
 		})
 		fn.Pragma |= ir.Nosplit

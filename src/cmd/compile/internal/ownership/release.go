@@ -29,7 +29,7 @@ func planRelease(fn *ir.Func) *releasePlan {
 			continue
 		}
 		p, ok := as.X.(*ir.Name)
-		if !ok || p.Class != ir.PAUTO || p.Defn != as || !pointer(p.Type()) {
+		if !ok || p.Class != ir.PAUTO || p.Curfn != fn || p.Defn != as || !pointer(p.Type()) {
 			continue
 		}
 		call, ok := as.Y.(*ir.CallExpr)
@@ -68,7 +68,6 @@ type releaseState uint8
 const (
 	beforeBirth releaseState = iota
 	owned
-	released
 	terminated
 )
 
@@ -112,8 +111,6 @@ func (a *releaseAudit) exit(n ir.Node, state releaseState) {
 			a.fail(n, "missing release")
 		}
 		a.exits++
-	case released:
-		a.exits++
 	}
 }
 
@@ -139,25 +136,60 @@ func (a *releaseAudit) list(list ir.Nodes, state releaseState, top bool) release
 				a.fail(n, "invalid release call")
 			} else if state != owned {
 				a.fail(n, "release without a live owner")
-			} else if i+1 < len(list) && borrowRuntimeCall(list[i+1]) == "ownershipFree" && a.validFree(list[i+1].(*ir.CallExpr)) {
-				a.fail(list[i+1], "duplicate release")
-			} else if !(top && i+1 == len(list)) && !(i+1 < len(list) && list[i+1].Op() == ir.ORETURN) {
-				a.fail(n, "release before exit")
+			} else {
+				a.releasedExit(n, list[i+1:], top)
 			}
-			state = released
-			continue
+			return terminated
 		}
 		state = a.stmt(n, state)
 	}
 	return state
 }
 
+// A release ends a live path. The only code allowed between it and the
+// caller is a return of values that were evaluated before the release.
+func (a *releaseAudit) releasedExit(drop ir.Node, tail ir.Nodes, top bool) {
+	if top && len(tail) == 0 {
+		a.exits++
+		return
+	}
+	if len(tail) != 0 {
+		if ret, ok := tail[0].(*ir.ReturnStmt); ok {
+			if len(ret.Init()) != 0 {
+				a.fail(ret, "return initializer after release")
+				return
+			}
+			for _, v := range ret.Results {
+				tmp, ok := v.(*ir.Name)
+				if !ok || !tmp.AutoTemp() || !scalar(tmp.Type()) {
+					a.fail(v, "return value evaluated after release")
+					return
+				}
+			}
+			a.exits++
+			return
+		}
+		if borrowRuntimeCall(tail[0]) == "ownershipFree" {
+			a.fail(tail[0], "duplicate release")
+			return
+		}
+	}
+	a.fail(drop, "release before exit")
+}
+
 func (a *releaseAudit) validFree(call *ir.CallExpr) bool {
 	sig := call.Fun.Type()
-	return len(call.Init()) == 0 && len(call.Args) == 2 && call.Args[0] == a.owner &&
-		sig.NumParams() == 2 && sig.NumResults() == 0 && types.Identical(sig.Param(0).Type, a.owner.Type()) &&
-		sig.Param(1).Type.IsUintptr() && call.Args[1].Type().IsUintptr() && len(call.Args[1].Init()) == 0 &&
-		bound(call.Args[1], -1) == a.owner.Type().Elem().Size()
+	if len(call.Init()) != 0 || len(call.Args) != 2 || call.Args[0] != a.owner ||
+		sig.NumParams() != 2 || sig.NumResults() != 0 || !types.Identical(sig.Param(0).Type, a.owner.Type()) ||
+		!sig.Param(1).Type.IsUintptr() {
+		return false
+	}
+	size := call.Args[1]
+	if !ir.IsConst(size, constant.Int) || !size.Type().IsUintptr() || len(size.Init()) != 0 {
+		return false
+	}
+	bytes, ok := constant.Uint64Val(size.Val())
+	return ok && bytes == uint64(a.owner.Type().Elem().Size())
 }
 
 func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
@@ -204,16 +236,7 @@ func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 		}
 		return left
 	case *ir.ReturnStmt:
-		if state == released && len(n.Init()) != 0 {
-			a.fail(n, "return initializer after release")
-		}
 		for _, v := range n.Results {
-			if state == released {
-				tmp, ok := v.(*ir.Name)
-				if !ok || !tmp.AutoTemp() {
-					a.fail(v, "return value evaluated after release")
-				}
-			}
 			a.expr(v, state)
 		}
 		a.exit(n, state)
