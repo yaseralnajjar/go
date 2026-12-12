@@ -213,3 +213,25 @@ func main(){
 		}
 	}
 }
+
+func TestGenericMapIterationRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "table/table.go", `package table
+func Count[K ~int](k K)int{
+	m:=make(map[K]bool);for i:=range 24{m[k+K(i)]=i%2==0}
+	if v,ok:=m[k];v&&ok{return len(m)}
+	return 0
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/table"
+type Key int
+func worker(c chan int){n:=0;for i:=range 1000{n+=table.Count(Key(i))};c<-n;<-c}
+func main(){c:=make(chan int);go worker(c);v:=<-c;if v==24000{println("pass")}}
+`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 0)
+	}
+}

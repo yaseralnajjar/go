@@ -356,3 +356,33 @@ func TestGenericMapIntegerWidths(t *testing.T) {
 	write(t, dir, "main.go", s.String())
 	compareOutputs(t, dir, "ok\n")
 }
+
+// A concrete map can also occur in a dictionary as the argument T of an
+// unrelated generic function. No checked path may inspect that descriptor
+// or retain a copy of a local map in a synthesized go/defer wrapper.
+func TestGenericMapDescriptorBoundaries(t *testing.T) {
+	cases := map[string]string{
+		"box":           "func f[T any]()any{var v T;return v};func main(){_=f[map[int]int]()==nil}",
+		"assert":        "func f[T any](v any)bool{_,ok:=v.(T);return ok};func main(){_=f[map[int]int](nil)}",
+		"nested_box":    "func f[T any]()any{var v T;return v};func g[K comparable,V any]()any{return f[map[K]V]()};func main(){_=g[int,int]()==nil}",
+		"nested_assert": "func f[T any](v any)bool{_,ok:=v.(T);return ok};func g[K comparable,V any]()bool{return f[map[K]V](nil)};func main(){_=g[int,int]()}",
+	}
+	for _, action := range []string{"go", "defer"} {
+		for op, call := range map[string]string{"clear": "clear(m)", "delete": "delete(m,k)"} {
+			cases[action+"_"+op] = "func f[K comparable,V any](k K,v V)int{m:=make(map[K]V);m[k]=v;" + action + " " + call + ";return len(m)};func main(){_=f(1,true)}"
+		}
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+body)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			out, err := build(t, dir, "-ownership")
+			if err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("checked: %v %s", err, out)
+			}
+		})
+	}
+}
