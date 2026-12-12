@@ -56,7 +56,7 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==%d{println("pass")}}
 						t.Fatalf("trace: %v %s", err, out)
 					}
 					// Four loop-local tables and the suspended table each grow
-					// through four private mappings from 6 KiB to 48 KiB.
+					// through four private mappings from 7 KiB to 56 KiB.
 					checkWorkerMappings(t, path, 20, 1)
 				}
 			})
@@ -96,9 +96,9 @@ func main(){m:=make(map[int]int);for i:=range 513{m[i]=i};if len(m)==513{println
 			if err != nil {
 				t.Fatal(err)
 			}
-			match := ", 24576)"
+			match := ", 28672)"
 			if op == "mmap" {
-				match = "NULL, 49152,"
+				match = "NULL, 57344,"
 			}
 			n := 0
 			found := false

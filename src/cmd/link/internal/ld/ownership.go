@@ -356,10 +356,11 @@ func (ctxt *Link) ownershipCall(s loader.Sym, r loader.Reloc) bool {
 // and their own direct calls may reach them, including after partial inlining.
 func ownershipPrivateMapText(name string) bool {
 	switch name {
-	case "runtime.ownershipIntMapBytes", "runtime.(*ownershipIntMap).find", "runtime.(*ownershipIntMap).entry",
+	case "runtime.ownershipIntMapMix", "runtime.ownershipIntMapBytes", "runtime.(*ownershipIntMap).find", "runtime.(*ownershipIntMap).entry",
 		"runtime.(*ownershipIntMap).grow", "runtime.(*ownershipMapNode).child", "runtime.(*ownershipMapTree).node",
 		"runtime.(*ownershipMapTree).leaf", "runtime.(*ownershipMapTree).insert",
-		"runtime.(*ownershipMapTree).take", "runtime.(*ownershipMapTree).release":
+		"runtime.(*ownershipMapTree).take", "runtime.(*ownershipMapTree).release", "runtime.(*ownershipMapTree).split",
+		"runtime.(*ownershipMapTree).bucketAt", "runtime.(*ownershipMapTree).bucket":
 		return true
 	}
 	return false

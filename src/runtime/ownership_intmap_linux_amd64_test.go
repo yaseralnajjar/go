@@ -7,15 +7,26 @@
 package runtime_test
 
 import (
+	"math/bits"
 	"math/rand/v2"
 	"runtime"
 	"slices"
 	"testing"
 )
 
+// Invert the runtime permutation independently to check the original keys.
+// The multipliers are the modular inverses of the odd forward multipliers.
+func ownershipOriginalKey(x uint64) uint64 {
+	x ^= x>>31 ^ x>>62
+	x *= 0x319642b2d24d8ec3
+	x ^= x>>27 ^ x>>54
+	x *= 0x96de1b173f119089
+	return x ^ x>>30 ^ x>>60
+}
+
 func checkOwnershipMap(t *testing.T, m *runtime.OwnershipTestIntMap, want map[uint64]uint64) {
 	t.Helper()
-	length, capacity, root, free, slots := m.Snapshot()
+	length, capacity, roots, free, slots := m.Snapshot()
 	if int(length) != len(want) || length > capacity {
 		t.Fatalf("len=%d cap=%d, want %d keys", length, capacity, len(want))
 	}
@@ -43,7 +54,7 @@ func checkOwnershipMap(t *testing.T, m *runtime.OwnershipTestIntMap, want map[ui
 		mask := n[2]
 		if mask == 0 {
 			key, value := n[0], n[1]
-			if v, ok := want[key]; !ok || v != value || key&path != prefix {
+			if v, ok := want[ownershipOriginalKey(key)]; !ok || v != value || key&path != prefix {
 				t.Fatalf("leaf %#x:%#x violates prefix %#x/%#x or reference map", key, value, prefix, path)
 			}
 			keys = append(keys, key)
@@ -55,8 +66,11 @@ func checkOwnershipMap(t *testing.T, m *runtime.OwnershipTestIntMap, want map[ui
 		walk(uintptr(n[0]), path|mask, prefix)
 		walk(uintptr(n[1]), path|mask, prefix|mask)
 	}
-	if root != 0 {
-		walk(root, 0, 0)
+	shift := uint(64 - bits.Len64(uint64(capacity-1)))
+	for i, root := range roots {
+		if root != 0 {
+			walk(root, ^uint64(0)<<shift, uint64(i)<<shift)
+		}
 	}
 	if len(keys) != len(want) || !slices.IsSorted(keys) {
 		t.Fatalf("unexpected leaf order: %x", keys)
@@ -79,7 +93,7 @@ func TestOwnershipMapBranches(t *testing.T) {
 	ref := make(map[uint64]uint64)
 	keys := []uint64{0}
 	for bit := range 64 {
-		keys = append(keys, uint64(1)<<bit)
+		keys = append(keys, ownershipOriginalKey(uint64(1)<<bit))
 	}
 	keys = append(keys, ^uint64(0))
 	rng := rand.New(rand.NewPCG(1, 2))
@@ -144,4 +158,75 @@ func TestOwnershipMapGrowth(t *testing.T) {
 	if _, cap, _, _, _ := m.Snapshot(); cap != 0 {
 		t.Fatalf("clear retained capacity %d", cap)
 	}
+}
+
+// Place both singletons and nontrivial siblings in selected prefix buckets.
+// Some roots split on doubling, others move intact into the odd or even
+// successor. Delete and refill across both changes in representation.
+func TestOwnershipMapBucketSplit(t *testing.T) {
+	var m runtime.OwnershipTestIntMap
+	defer runtime.OwnershipIntMapClear(&m)
+	ref := make(map[uint64]uint64)
+	var keys []uint64
+	for _, prefix := range []uint64{0x00, 0x08, 0x11, 0x12, 0x28, 0x29, 0xff} {
+		for i := range uint64(38) {
+			key := ownershipOriginalKey(prefix<<56 | i)
+			ref[key] = i + 1
+			keys = append(keys, key)
+			runtime.OwnershipIntMapStore(&m, key, i+1)
+			checkOwnershipMap(t, &m, ref)
+		}
+	}
+	for _, key := range keys {
+		runtime.OwnershipIntMapDelete(&m, key)
+		delete(ref, key)
+		checkOwnershipMap(t, &m, ref)
+	}
+	for _, key := range keys {
+		runtime.OwnershipIntMapStore(&m, ^key, key)
+		ref[^key] = key
+	}
+	checkOwnershipMap(t, &m, ref)
+}
+
+func FuzzOwnershipMap(f *testing.F) {
+	f.Add([]byte{0, 12, 1, 0, 12, 2, 1, 12, 3})
+	var growth []byte
+	for i := range byte(128) {
+		growth = append(growth, 3, i, i*7)
+	}
+	for i := range byte(128) {
+		growth = append(growth, 1, i, 0, 3, 255-i, i)
+	}
+	f.Add(growth)
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 4096 {
+			data = data[:4096]
+		}
+		var m runtime.OwnershipTestIntMap
+		defer runtime.OwnershipIntMapClear(&m)
+		ref := make(map[uint64]uint64)
+		for len(data) >= 3 {
+			op, id, value := data[0], uint64(data[1]), uint64(data[2])
+			data = data[3:]
+			// Bits at both ends, with deliberate collisions in the directory.
+			key := ownershipOriginalKey(id<<60 | id)
+			switch op % 8 {
+			case 0, 1:
+				runtime.OwnershipIntMapDelete(&m, key)
+				delete(ref, key)
+			case 2:
+				runtime.OwnershipIntMapClear(&m)
+				clear(ref)
+			default:
+				runtime.OwnershipIntMapStore(&m, key, value)
+				ref[key] = value
+			}
+			got, ok := runtime.OwnershipIntMapLoad(&m, key)
+			if want, found := ref[key]; got != want || ok != found {
+				t.Fatalf("lookup %#x = %#x, %v; want %#x, %v", key, got, ok, want, found)
+			}
+			checkOwnershipMap(t, &m, ref)
+		}
+	})
 }

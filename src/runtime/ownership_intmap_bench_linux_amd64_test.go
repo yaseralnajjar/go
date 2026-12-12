@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/bits"
 	"runtime"
+	"syscall"
 	"testing"
 )
 
@@ -29,7 +30,7 @@ func BenchmarkOwnershipIntMap(b *testing.B) {
 				}
 				keys[i] = key
 			}
-			for _, op := range []string{"hit", "miss", "update", "churn"} {
+			for _, op := range []string{"hit", "miss", "update", "churn", "build"} {
 				for _, mode := range []string{"ordinary", "ownership"} {
 					b.Run(fmt.Sprintf("%d/%s/%s/%s", size, shape, op, mode), func(b *testing.B) {
 						benchmarkOwnershipIntMap(b, keys, size, op, mode == "ownership")
@@ -41,6 +42,27 @@ func BenchmarkOwnershipIntMap(b *testing.B) {
 }
 
 func benchmarkOwnershipIntMap(b *testing.B, keys []uint64, size int, op string, ownership bool) {
+	if op == "build" {
+		defer reportOwnershipMapCPU(b)()
+		if ownership {
+			for b.Loop() {
+				var m runtime.OwnershipTestIntMap
+				for i, key := range keys[:size] {
+					runtime.OwnershipIntMapStore(&m, key, uint64(i))
+				}
+				runtime.OwnershipIntMapClear(&m)
+			}
+		} else {
+			for b.Loop() {
+				m := make(map[uint64]uint64)
+				for i, key := range keys[:size] {
+					m[key] = uint64(i)
+				}
+				runtime.KeepAlive(m)
+			}
+		}
+		return
+	}
 	var checked runtime.OwnershipTestIntMap
 	defer runtime.OwnershipIntMapClear(&checked)
 	ordinary := make(map[uint64]uint64)
@@ -51,6 +73,7 @@ func benchmarkOwnershipIntMap(b *testing.B, keys []uint64, size int, op string, 
 			ordinary[key] = uint64(i)
 		}
 	}
+	defer reportOwnershipMapCPU(b)()
 	i, mask := 0, size-1
 	var sum uint64
 	switch op {
@@ -109,4 +132,20 @@ func benchmarkOwnershipIntMap(b *testing.B, keys []uint64, size int, op string, 
 		}
 	}
 	runtime.KeepAlive(sum)
+}
+
+// Record process CPU separately from testing.B's elapsed time, so CPU
+// contention on the benchmark host is visible in the recorded samples.
+func reportOwnershipMapCPU(b *testing.B) func() {
+	cpuTime := func() int64 {
+		var usage syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+			b.Fatal(err)
+		}
+		return usage.Utime.Nano() + usage.Stime.Nano()
+	}
+	start := cpuTime()
+	return func() {
+		b.ReportMetric(float64(cpuTime()-start)/float64(b.N), "cpu-ns/op")
+	}
 }

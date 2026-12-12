@@ -21,17 +21,21 @@ type ownershipIntMap struct {
 
 type ownershipIntMapEntry struct{ key, value uint64 }
 
-const ownershipMapSmall = 8
+const (
+	ownershipMapSmall      = 8
+	ownershipMapPairSize   = 2 * unsafe.Sizeof(ownershipMapNode{})
+	ownershipMapBucketSize = unsafe.Sizeof(uintptr(0))
+)
 
 // Capacity determines the representation even when deletion empties the map.
-// For E entries the tree uses one header and at most 2*E-1 nodes of equal size.
+// A large map reserves one header, 2*capacity-1 nodes and capacity roots.
 //
 //go:nosplit
 func ownershipIntMapBytes(capacity uintptr) uintptr {
 	if capacity <= ownershipMapSmall {
 		return capacity * unsafe.Sizeof(ownershipIntMapEntry{})
 	}
-	return capacity * (2 * unsafe.Sizeof(ownershipMapNode{}))
+	return capacity * (ownershipMapPairSize + ownershipMapBucketSize)
 }
 
 //go:nosplit
@@ -52,7 +56,7 @@ func (m *ownershipIntMap) find(key uint64) uintptr {
 // Each branch tests the highest bit at which keys in its two subtrees differ.
 // Masks strictly decrease on a path, so lookup takes at most 64 branches.
 // Children and free slots are indices: copying the allocation preserves them.
-type ownershipMapTree struct{ root, free, next uintptr }
+type ownershipMapTree struct{ capacity, free, next uintptr }
 
 type ownershipMapNode struct {
 	lo, hi uintptr // children in a branch, key and value in a leaf
@@ -72,9 +76,30 @@ func (n *ownershipMapNode) child(key uint64) *uintptr {
 	return &n.lo
 }
 
+// The SplitMix64 finalizer is a permutation: each right-xor shift is
+// invertible, as is each multiplication by an odd integer. Thus equality
+// of mixed words is equality of keys, including signed and named integers.
+//
 //go:nosplit
-func (t *ownershipMapTree) leaf(key uint64) uintptr {
-	i := t.root
+func ownershipIntMapMix(x uint64) uint64 {
+	x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
+	x = (x ^ x>>27) * 0x94d049bb133111eb
+	return x ^ x>>31
+}
+
+//go:nosplit
+func (t *ownershipMapTree) bucketAt(i uintptr) *uintptr {
+	return (*uintptr)(unsafe.Add(unsafe.Pointer(t), t.capacity*ownershipMapPairSize+i*ownershipMapBucketSize))
+}
+
+//go:nosplit
+func (t *ownershipMapTree) bucket(key uint64) *uintptr {
+	// The first directory has sixteen roots and capacity is a power of two.
+	return t.bucketAt(uintptr(key >> uint(64-sys.Len64(uint64(t.capacity-1)))))
+}
+
+//go:nosplit
+func (t *ownershipMapTree) leaf(i uintptr, key uint64) uintptr {
 	for i != 0 {
 		n := t.node(i)
 		if n.mask == 0 {
@@ -106,15 +131,14 @@ func (t *ownershipMapTree) release(i uintptr) {
 // or zero for an empty tree. The caller has reserved space for the new nodes.
 //
 //go:nosplit
-func (t *ownershipMapTree) insert(key, value uint64, candidate uintptr) {
+func (t *ownershipMapTree) insert(link *uintptr, key, value uint64, candidate uintptr) {
 	i := t.take()
 	*t.node(i) = ownershipMapNode{lo: uintptr(key), hi: uintptr(value)}
 	if candidate == 0 {
-		t.root = i
+		*link = i
 		return
 	}
 	mask := uint64(1) << uint(sys.Len64(key^uint64(t.node(candidate).lo))-1)
-	link := &t.root
 	for t.node(*link).mask > mask {
 		link = t.node(*link).child(key)
 	}
@@ -125,9 +149,38 @@ func (t *ownershipMapTree) insert(key, value uint64, candidate uintptr) {
 	*link = b
 }
 
+// Increasing the prefix width by one splits each old bucket into two.
+// When a branch tested that bit it is now redundant. Other subtrees stay
+// intact; any leaf in such a subtree gives the shared prefix bit.
+//
+//go:nosplit
+func (t *ownershipMapTree) split(old *ownershipMapTree) {
+	bit := uint64(1) << uint(64-sys.Len64(uint64(t.capacity-1)))
+	for i := uintptr(0); i < old.capacity; i++ {
+		root := *old.bucketAt(i)
+		if root == 0 {
+			continue
+		}
+		n := t.node(root)
+		if n.mask == bit {
+			*t.bucketAt(2 * i), *t.bucketAt(2*i + 1) = n.lo, n.hi
+			t.release(root)
+			continue
+		}
+		for n.mask != 0 {
+			n = t.node(n.lo)
+		}
+		bucket := 2 * i
+		if uint64(n.lo)&bit != 0 {
+			bucket++
+		}
+		*t.bucketAt(bucket) = root
+	}
+}
+
 //go:nosplit
 func (m *ownershipIntMap) grow() {
-	const limit = maxAlloc / (2 * unsafe.Sizeof(ownershipMapNode{}))
+	const limit = maxAlloc / (ownershipMapPairSize + ownershipMapBucketSize)
 	if m.capacity > limit/2 {
 		ownershipFatal()
 	}
@@ -137,14 +190,22 @@ func (m *ownershipIntMap) grow() {
 	}
 	p := ownershipAlloc(ownershipIntMapBytes(capacity))
 	old, size := m.base, ownershipIntMapBytes(m.capacity)
-	if m.capacity == ownershipMapSmall {
+	switch {
+	case m.capacity > ownershipMapSmall:
+		memmove(p, unsafe.Pointer(old), m.capacity*ownershipMapPairSize)
 		t := (*ownershipMapTree)(p)
-		t.next = 1
+		t.capacity = capacity
+		t.split((*ownershipMapTree)(unsafe.Pointer(old)))
+	case m.capacity == ownershipMapSmall:
+		t := (*ownershipMapTree)(p)
+		t.capacity, t.next = capacity, 1
 		for i := uintptr(0); i < m.used; i++ {
 			e := m.entry(i)
-			t.insert(e.key, e.value, t.leaf(e.key))
+			key := ownershipIntMapMix(e.key)
+			root := t.bucket(key)
+			t.insert(root, key, e.value, t.leaf(*root, key))
 		}
-	} else if old != nil {
+	case old != nil:
 		memmove(p, unsafe.Pointer(old), size)
 	}
 	m.base, m.capacity = (*notInHeap)(p), capacity
@@ -161,7 +222,8 @@ func ownershipIntMapLoad(m *ownershipIntMap, key uint64) (uint64, bool) {
 		}
 	} else {
 		t := (*ownershipMapTree)(unsafe.Pointer(m.base))
-		if i := t.leaf(key); i != 0 {
+		key = ownershipIntMapMix(key)
+		if i := t.leaf(*t.bucket(key), key); i != 0 {
 			if n := t.node(i); uint64(n.lo) == key {
 				return uint64(n.hi), true
 			}
@@ -172,35 +234,37 @@ func ownershipIntMapLoad(m *ownershipIntMap, key uint64) (uint64, bool) {
 
 //go:nosplit
 func ownershipIntMapStore(m *ownershipIntMap, key, value uint64) {
-	var candidate uintptr
 	if m.capacity <= ownershipMapSmall {
 		if i := m.find(key); i < m.used {
 			m.entry(i).value = value
 			return
 		}
-	} else {
-		t := (*ownershipMapTree)(unsafe.Pointer(m.base))
-		candidate = t.leaf(key)
-		if candidate != 0 {
-			if n := t.node(candidate); uint64(n.lo) == key {
-				n.hi = uintptr(value)
-				return
-			}
+		if m.used == m.capacity {
+			m.grow()
+		}
+		if m.capacity <= ownershipMapSmall {
+			*m.entry(m.used) = ownershipIntMapEntry{key, value}
+			m.used++
+			return
+		}
+	}
+	key = ownershipIntMapMix(key)
+	t := (*ownershipMapTree)(unsafe.Pointer(m.base))
+	root := t.bucket(key)
+	candidate := t.leaf(*root, key)
+	if candidate != 0 {
+		if n := t.node(candidate); uint64(n.lo) == key {
+			n.hi = uintptr(value)
+			return
 		}
 	}
 	if m.used == m.capacity {
 		m.grow()
+		t = (*ownershipMapTree)(unsafe.Pointer(m.base))
+		root = t.bucket(key)
+		candidate = t.leaf(*root, key)
 	}
-	if m.capacity <= ownershipMapSmall {
-		*m.entry(m.used) = ownershipIntMapEntry{key, value}
-	} else {
-		t := (*ownershipMapTree)(unsafe.Pointer(m.base))
-		if candidate == 0 && m.used != 0 {
-			// Promotion replaced the vector with a fresh tree.
-			candidate = t.leaf(key)
-		}
-		t.insert(key, value, candidate)
-	}
+	t.insert(root, key, value, candidate)
 	m.used++
 }
 
@@ -214,7 +278,8 @@ func ownershipIntMapDelete(m *ownershipIntMap, key uint64) {
 		return
 	}
 	t := (*ownershipMapTree)(unsafe.Pointer(m.base))
-	link := &t.root
+	key = ownershipIntMapMix(key)
+	link := t.bucket(key)
 	var parent *uintptr
 	for *link != 0 {
 		n := t.node(*link)
@@ -227,7 +292,13 @@ func ownershipIntMapDelete(m *ownershipIntMap, key uint64) {
 		}
 		m.used--
 		if parent == nil {
-			*t = ownershipMapTree{next: 1}
+			leaf := *link
+			*link = 0
+			if m.used == 0 {
+				t.free, t.next = 0, 1
+			} else {
+				t.release(leaf)
+			}
 			return
 		}
 		branch, leaf := *parent, *link
