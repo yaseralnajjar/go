@@ -8,6 +8,10 @@
 #include "go_tls.h"
 #include "textflag.h"
 
+#ifndef EXTRA_ROUNDS
+#define EXTRA_ROUNDS 0
+#endif
+
 // The overlay replaces only the launcher and trampoline. Both Gs run
 // the same trampoline on independent mappings. goid identifies the G
 // to the fixture and is never used by the switch primitives.
@@ -45,7 +49,7 @@ GLOBL second<>(SB), NOPTR, $g__size
 	CMPQ 8(SP), $12345; \
 	JNE fail
 
-TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$16-0
+TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$24-0
 	MOVQ $12345, 8(SP)
 	LAUNCH(FIRST, 1)
 	LAUNCH(SECOND, 2)
@@ -55,6 +59,15 @@ TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$16-0
 	RUN(SECOND, const__Grunnable)
 	RUN(FIRST, const__Grunnable)
 	RUN(SECOND, const__Grunnable)
+	MOVQ $EXTRA_ROUNDS, 16(SP)
+	CMPQ 16(SP), $0
+	JEQ last
+more:
+	RUN(FIRST, const__Grunnable)
+	RUN(SECOND, const__Grunnable)
+	DECQ 16(SP)
+	JNZ more
+last:
 	RUN(FIRST, const__Gdead)
 	// first finished
 	RUN(SECOND, const__Gdead)
@@ -105,7 +118,7 @@ again:
 	JE fail
 	CALL main·main<ABIInternal>(SB)
 	INCQ -24(BP)
-	CMPQ -24(BP), $3
+	CMPQ -24(BP), $(3+EXTRA_ROUNDS)
 	JEQ finished
 	MOVL $const__Grunnable, AX
 	CALL runtime·ownershipPark<ABIInternal>(SB)

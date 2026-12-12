@@ -17,10 +17,13 @@ import (
 	"testing"
 )
 
+const dispatchOutput = "A0\nB0\nA1\nB1\nA2\nB2\n"
+
 // Only the driver and trampoline are replaced. Linker restrictions, the
 // switch instructions and the stack allocator are the installed versions.
-func TestOwnershipDispatch(t *testing.T) {
-	dir := setup(t)
+func setupDispatch(t testing.TB) (dir, main, driver string) {
+	t.Helper()
+	dir = setup(t)
 	source := func(name string) string {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join("testdata", "switch", name))
@@ -29,16 +32,21 @@ func TestOwnershipDispatch(t *testing.T) {
 		}
 		return string(data)
 	}
-	write(t, dir, "main.go", source("main.go"))
-	driver := source("main_linux_amd64.s")
-	const filename = "ownership_main_linux_amd64.s"
-	original := filepath.Join(testenv.GOROOT(t), "src", "runtime", filename)
-	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(dir, filename+".txt")}})
+	main = source("main.go")
+	driver = source("main_linux_amd64.s")
+	write(t, dir, "main.go", main)
+	write(t, dir, "driver.txt", driver)
+	original := filepath.Join(testenv.GOROOT(t), "src", "runtime", "ownership_main_linux_amd64.s")
+	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(dir, "driver.txt")}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, dir, "overlay.json", string(overlay))
-	const unmodified = "A0\nB0\nA1\nB1\nA2\nB2\n"
+	return dir, main, driver
+}
+
+func TestOwnershipDispatch(t *testing.T) {
+	dir, main, driver := setupDispatch(t)
 	const before = "// before first dispatch"
 	const first = "LEAQ FIRST, DI\n\t"
 	const ready = "MOVL $const__Grunnable, AX"
@@ -49,7 +57,7 @@ func TestOwnershipDispatch(t *testing.T) {
 		exit                int
 		want                string
 	}{
-		{name: "alternate", want: unmodified},
+		{name: "alternate", want: dispatchOutput},
 		{name: "idle", replace: before, with: first + "MOVL $const__Gidle, g_atomicstatus(DI)", exit: 2},
 		{name: "dead", replace: "// first finished", with: "LEAQ FIRST, AX\n\tCALL runtime·ownershipDispatch<ABIInternal>(SB)", exit: 2, want: "A0\nB0\nA1\nB1\nA2\n"},
 		{name: "free suspended", replace: "// first suspended", with: "LEAQ FIRST, AX\n\tCALL runtime·ownershipStackFree<ABIInternal>(SB)", exit: 2, want: "A0\n"},
@@ -81,7 +89,7 @@ func TestOwnershipDispatch(t *testing.T) {
 				}
 				body = strings.Replace(body, tc.replace, tc.with, 1)
 			}
-			write(t, dir, filename+".txt", body)
+			write(t, dir, "driver.txt", body)
 			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
 				out, err := build(t, dir, append([]string{"-ownership", "-overlay=" + filepath.Join(dir, "overlay.json")}, flags...)...)
 				if tc.linkError != "" {
@@ -102,11 +110,11 @@ func TestOwnershipDispatch(t *testing.T) {
 		})
 	}
 	t.Run("stack bound", func(t *testing.T) {
-		write(t, dir, filename+".txt", driver)
+		write(t, dir, "driver.txt", driver)
 		for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
 			compile := func(width int) (string, error) {
-				main := strings.Replace(source("main.go"), "const width = 2048", fmt.Sprintf("const width = %d", width), 1)
-				write(t, dir, "main.go", main)
+				body := strings.Replace(main, "const width = 2048", fmt.Sprintf("const width = %d", width), 1)
+				write(t, dir, "main.go", body)
 				return build(t, dir, append([]string{"-ownership", "-overlay=" + filepath.Join(dir, "overlay.json")}, flags...)...)
 			}
 			const limit = abi.OwnershipMainStackSize
@@ -120,7 +128,7 @@ func TestOwnershipDispatch(t *testing.T) {
 			if out, err := compile(exact); err != nil {
 				t.Fatalf("%v: exact fit: %v\n%s", flags, err, out)
 			}
-			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != unmodified {
+			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != dispatchOutput {
 				t.Fatalf("%v: exact fit: %v %q", flags, err, out)
 			}
 			if out, err := compile(exact + 8); err == nil || !strings.Contains(out, "8 bytes over limit") {
@@ -129,4 +137,59 @@ func TestOwnershipDispatch(t *testing.T) {
 		}
 	})
 
+}
+
+// The driver keeps both mappings live until both Gs have finished, then
+// frees them in reverse order. A park or resume must not remap either G.
+func TestOwnershipDispatchMappings(t *testing.T) {
+	dir, _, _ := setupDispatch(t)
+	testenv.MustHaveExecPath(t, "strace")
+	trace := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "true").CombinedOutput(); err != nil {
+		t.Skipf("requires strace and ptrace: %v\n%s", err, out)
+	}
+	if out, err := build(t, dir, "-ownership", "-overlay="+filepath.Join(dir, "overlay.json")); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != dispatchOutput {
+		t.Fatalf("trace: %v %q", err, out)
+	}
+	data, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("expected two map/protect/unmap sets:\n%s", data)
+	}
+	var previous string
+	for i := range 2 {
+		mapping, guard, release := lines[2*i], lines[2*i+1], lines[5-i]
+		_, base, ok := strings.Cut(mapping, "= ")
+		if !ok || !strings.HasPrefix(mapping, "mmap(NULL, 32768, ") || !strings.HasPrefix(base, "0x") || base == previous ||
+			!strings.HasPrefix(guard, "mprotect("+base+", 16384, PROT_NONE)") || !strings.HasSuffix(guard, "= 0") ||
+			!strings.HasPrefix(release, "munmap("+base+", 32768)") || !strings.HasSuffix(release, "= 0") {
+			t.Fatalf("incorrect stack lifetime:\n%s", data)
+		}
+		previous = base
+	}
+}
+
+// Each dispatch includes a round trip through g0 and the checked fixture
+// calls. The fast path does no I/O after the first three rounds per G.
+func BenchmarkOwnershipDispatch(b *testing.B) {
+	dir, _, _ := setupDispatch(b)
+	const extra = 100000
+	const dispatches = 2 * (3 + extra)
+	flags := fmt.Sprintf("-asmflags=runtime=-D=EXTRA_ROUNDS=%d", extra)
+	if out, err := build(b, dir, "-ownership", flags, "-overlay="+filepath.Join(dir, "overlay.json")); err != nil {
+		b.Fatalf("build: %v\n%s", err, out)
+	}
+	app := filepath.Join(dir, "app")
+	for b.Loop() {
+		if out, err := testenv.Command(b, app).CombinedOutput(); err != nil || string(out) != dispatchOutput {
+			b.Fatalf("run: %v %q", err, out)
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/(float64(b.N)*dispatches), "ns/dispatch")
 }
