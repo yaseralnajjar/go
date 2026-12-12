@@ -22,6 +22,20 @@ func Nil(s ...bool)bool{return s==nil && len(s)==0 && cap(s)==0}
 import ("cmp";"example.org/check/leaf")
 type Digit int16
 func step(p *int,n int)int{*p=10 * *p+n; return n}
+//go:noinline
+func id(p *int)*int{return p}
+//go:noinline
+func inc(p *int)int{*p++;return *p}
+//go:noinline
+func pair(i,j int)int{return 10*i+j}
+func copied()bool{
+	var x,y int
+	a:=leaf.Digits(0,*id(&x),inc(&x))
+	b:=pair(*id(&y),inc(&y))
+	return a==b && (a==1 || a==11)
+}
+func check(p *int,s ...bool){if s==nil{*p++}}
+func deferred()(n int){defer check(&n);defer check(&n,nil...);return 0}
 func count(s ...bool)int{n:=0;for _,v:=range s{if v{n++}};return n}
 func main(){
 	var state int
@@ -30,6 +44,7 @@ func main(){
 	if !leaf.Nil() || !leaf.Nil(nil...) || count(true,false,true)!=2{return}
 	var a [1]bool
 	if leaf.Nil(a[:0]...){return}
+	if !copied() || deferred()!=2{return}
 	if cmp.Or(0,7)!=7 || cmp.Or[Digit](0,4)!=4 || cmp.Or[int]()!=0{return}
 	local:=7
 	for range 3{if leaf.Touch(local,local)!=16 || local!=7{return}}
@@ -82,6 +97,7 @@ func inc(p *int)int{*p++;return *p}
 `
 	for _, tc := range []struct{ name, code, diag string }{
 		{"defer", "func main(){defer f(1,2)}", "immediate call"},
+		{"nil_range_defer", "func main(){for range 2{defer f()}}", "scalar arguments"},
 		{"range_defer", "func main(){for range 2{defer f(1,2)}}", "scalar arguments"},
 		{"explicit_literal", "func main(){f([]int{1,2}...)}", "borrow of live storage"},
 		{"moved", "func main(){p:=new(int);q:=p;f(*p,*q)}", "live owner"},
@@ -111,14 +127,16 @@ func TestVariadicPackPlacement(t *testing.T) {
 	// An ordinary archive retaining its parameter makes the backend choose
 	// the heap. Verify rejection in the compiler, before the linker's
 	// independent check of import modes.
-	write(t, dir, "leaf.go", "package leaf\nvar saved []int\nfunc Hold(s ...int){saved=s}")
 	write(t, dir, "caller.go", "package caller\nimport \"leaf\"\nfunc Pass(){leaf.Hold(1,2)}")
 	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
-	must(goTool, "tool", "compile", "-complete", "-p", "leaf", "-pack", "-o", "leaf.a", "leaf.go")
 	args := []string{"tool", "compile", "-complete", "-p", "caller", "-importcfg", "cfg", "-o", "caller.a"}
-	must(goTool, append(args, "caller.go")...)
-	if out, err := run(goTool, append(args, "-ownership", "caller.go")...); err == nil || !strings.Contains(out, "backing array requires heap allocation") {
-		t.Fatalf("expected heap placement rejection: %v\n%s", err, out)
+	for _, pragma := range []string{"", "//go:noinline\n"} {
+		write(t, dir, "leaf.go", "package leaf\nvar saved []int\n"+pragma+"func Hold(s ...int){saved=s}")
+		must(goTool, "tool", "compile", "-complete", "-p", "leaf", "-pack", "-o", "leaf.a", "leaf.go")
+		must(goTool, append(args, "caller.go")...)
+		if out, err := run(goTool, append(args, "-ownership", "caller.go")...); err == nil || !strings.Contains(out, "backing array requires heap allocation") {
+			t.Fatalf("expected heap placement rejection with pragma %q: %v\n%s", pragma, err, out)
+		}
 	}
 }
 
