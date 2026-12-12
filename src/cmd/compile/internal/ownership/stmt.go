@@ -158,6 +158,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.spawn(n)
 	case *ir.Decl:
+		if c.stored[n.X] != nil {
+			return n
+		}
 		if n.X.Type().IsChan() {
 			// Keep the declaration until its make has been checked.
 			as, ok := n.X.Defn.(*ir.AssignStmt)
@@ -192,6 +195,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
+		if name, ok := n.X.(*ir.Name); ok {
+			if p := c.stored[name]; p != nil && n == p.Definition {
+				return n
+			}
+		}
 		if n.X.Type() != nil && n.X.Type().IsChan() {
 			return c.makeLocalChannel(n, allowOwner)
 		}

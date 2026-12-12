@@ -6,8 +6,19 @@ package ir
 
 import "cmd/compile/internal/types"
 
+// OwnershipClosure describes a local function value used only in direct calls.
+// Escape analysis still sees the original literal and all of its uses.
+type OwnershipClosure struct {
+	Name       *Name
+	Definition *AssignStmt
+	Literal    *ClosureExpr
+	Calls      []*CallExpr
+}
+
 // A Package holds information about the package being compiled.
 type Package struct {
+	OwnershipClosures map[*Func][]*OwnershipClosure
+
 	// OwnershipAppends associates checked self-appends with their backing allocation records.
 	OwnershipAppends map[*CallExpr]*Name
 

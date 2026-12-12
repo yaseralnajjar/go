@@ -23,6 +23,9 @@ const tmpstringbufsize = 32
 func Walk(fn *ir.Func) {
 	ir.CurFunc = fn
 	if base.Flag.Ownership {
+		if plans := typecheck.Target.OwnershipClosures[fn]; len(plans) != 0 && !lowerStoredClosures(fn, plans) {
+			return
+		}
 		if rt := survivingMapRType(fn); rt != nil {
 			base.ErrorfAt(rt.Pos(), 0, "ownership: unsupported use of a scalar map type descriptor")
 			return

@@ -86,6 +86,7 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		c.stored = planClosures(fn)
 		c.initHandoff()
 		for _, f := range fn.Type().ParamsResults() {
 			if c.shared != nil && f.Nname == c.shared {
@@ -150,6 +151,8 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
+	stored map[*ir.Name]*ir.OwnershipClosure
+
 	sharedMake      *ir.AssignStmt // validated definition of the shared channel
 	spawnSite       *ir.GoDeferStmt
 	shared          *ir.Name // the sole shared channel local or formal

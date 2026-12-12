@@ -223,7 +223,17 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 	}
 	seen := make(map[*ir.Name][]argument)
 	var fn *ir.Func
-	switch f := n.Fun.(type) {
+	target := n.Fun
+	if name, ok := target.(*ir.Name); ok {
+		if p := c.stored[name]; p != nil {
+			if deferred {
+				reject(n, "stored local closure cannot be deferred")
+				return
+			}
+			target = p.Literal
+		}
+	}
+	switch f := target.(type) {
 	case *ir.ClosureExpr:
 		fn = f.Func
 		for _, captured := range fn.ClosureVars {
