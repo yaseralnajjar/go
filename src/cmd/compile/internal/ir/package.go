@@ -33,8 +33,15 @@ type OwnershipSubdict struct {
 	Slot           int64
 }
 
+// OwnershipLocalBorrow identifies a fixed pointer to a scalar stack slot.
+type OwnershipLocalBorrow struct {
+	Def  *AssignStmt
+	Root *Name
+}
+
 // A Package holds information about the package being compiled.
 type Package struct {
+	OwnershipLocalBorrows  map[*Func]map[*Name]OwnershipLocalBorrow
 	OwnershipSubdicts      map[*CallExpr]OwnershipSubdict
 	OwnershipClosures      map[*Func][]*OwnershipClosure
 	OwnershipBorrowEntries map[*Func]*OwnershipClosure

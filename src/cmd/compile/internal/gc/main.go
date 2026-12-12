@@ -303,6 +303,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 
 	slice.Funcs(typecheck.Target.Funcs)
 	if base.Flag.Ownership {
+		ownership.CheckLocalBorrows(typecheck.Target)
 		base.ExitIfErrors()
 	}
 

@@ -89,6 +89,14 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		c.localBorrows = localBorrows(fn)
+		if c.localBorrows != nil {
+			if pkg.OwnershipLocalBorrows == nil {
+				pkg.OwnershipLocalBorrows = make(map[*ir.Func]map[*ir.Name]ir.OwnershipLocalBorrow)
+			}
+			pkg.OwnershipLocalBorrows[fn] = c.localBorrows
+			c.borrowRoots = make(map[*ir.Name]*ir.Name)
+		}
 		c.stored = planClosures(fn)
 		for _, plan := range c.stored {
 			for _, cap := range plan.Captures {
@@ -184,6 +192,8 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
+	localBorrows map[*ir.Name]ir.OwnershipLocalBorrow
+	borrowRoots  map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
 	stored       map[*ir.Name]*ir.OwnershipClosure
 	captureDrops map[*ir.Name]*ir.Name
 
@@ -272,6 +282,15 @@ func heapNew(v ir.Node) ir.Node {
 
 func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	p, ok := n.X.(*ir.Name)
+	if b, found := c.localBorrows[p]; found && b.Def == n {
+		if !allowOwner {
+			reject(n, "local pointer borrow requires a lexical binding")
+			return n
+		}
+		c.borrowRoots[p] = b.Root
+		c.bindings = append(c.bindings, p)
+		return n
+	}
 	source := n.Y
 	if arg := relaySource(n.Y); arg != nil {
 		if !ok || len(n.Y.Init()) != 0 {

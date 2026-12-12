@@ -328,7 +328,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) (result loan) {
 	if relay && result.root == nil {
 		reject(n, "pointer relay requires an argument with live storage")
 	}
-	relays.check(n)
+	relays.check(n, c.borrowRoots)
 	for _, group := range seen {
 		if len(group) > 1 {
 			c.effects.groups = append(c.effects.groups, group)
@@ -380,6 +380,9 @@ func (c *checker) borrow(a ir.Node) loan {
 		limit := bound(n.Max, (l.hi-l.lo)/width)
 		return l.elements(first, limit, width)
 	case *ir.Name:
+		if x := c.borrowRoots[n]; x != nil {
+			return whole(x)
+		}
 		return c.owner(n)
 	}
 	reject(a, "expected a borrow of live storage")

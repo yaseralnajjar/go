@@ -112,7 +112,7 @@ func (roots *relayRoots) add(root *ir.Name, i int) {
 // Keep an alias result away from sibling computations on its root. Plain
 // borrow arguments are checked by the usual byte-range rules. Visit each
 // sibling once, regardless of the number of independent relay arguments.
-func (roots *relayRoots) check(call *ir.CallExpr) {
+func (roots *relayRoots) check(call *ir.CallExpr, borrowRoots map[*ir.Name]*ir.Name) {
 	if len(roots.index) == 0 {
 		return
 	}
@@ -121,7 +121,11 @@ func (roots *relayRoots) check(call *ir.CallExpr) {
 			continue
 		}
 		sibling := func(p *ir.Name) bool {
-			idx, found := roots.index[p.Canonical()]
+			p = p.Canonical()
+			if x := borrowRoots[p]; x != nil {
+				p = x
+			}
+			idx, found := roots.index[p]
 			return found && idx != i
 		}
 		usesRoot := func(n ir.Node) bool {

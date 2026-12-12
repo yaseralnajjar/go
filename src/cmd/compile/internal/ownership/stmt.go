@@ -58,6 +58,7 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 	// IR node may only borrow a name whose declaring block is still live.
 	for _, p := range c.bindings[firstBinding:] {
 		delete(c.live, p)
+		delete(c.borrowRoots, p)
 	}
 	c.bindings = c.bindings[:firstBinding]
 	c.depth--
