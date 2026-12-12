@@ -69,13 +69,16 @@ func Check(pkg *ir.Package) {
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() { lowerScalarInterfaces(fn, traps) })
 	}
+	// Range-defer lowering appends drain functions while checking these bodies.
+	// Only this original set participates in write-effect inference.
+	checked := pkg.Funcs
 	effects := effects{callers: make(map[*ir.Name][]*ir.Name)}
 	functions := make(map[*ir.Func]bool)
-	for _, fn := range pkg.Funcs {
+	for _, fn := range checked {
 		functions[fn] = true
 		recordResultParam(pkg, fn)
 	}
-	for _, fn := range pkg.Funcs {
+	for _, fn := range checked {
 		if fn.IsPackageInit() && len(fn.Body) == 0 {
 			continue
 		}
@@ -165,7 +168,7 @@ func Check(pkg *ir.Package) {
 	}
 	base.Ctxt.Ownership = base.Errors() == 0
 	if base.Ctxt.Ownership {
-		recordReadOnly(pkg, writes)
+		recordReadOnly(pkg, checked, writes)
 	}
 }
 

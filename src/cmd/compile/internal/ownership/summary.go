@@ -35,8 +35,8 @@ func concreteBody(fn *ir.Func) bool {
 		!fn.Type().HasShape() && fn.Type().Recv() == nil && len(fn.Body) != 0
 }
 
-func recordReadOnly(pkg *ir.Package, writes map[*ir.Name]bool) {
-	for _, fn := range pkg.Funcs {
+func recordReadOnly(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
+	for _, fn := range checked {
 		if _, aliases := pkg.OwnershipResultParam[fn]; aliases || !concreteBody(fn) {
 			continue
 		}

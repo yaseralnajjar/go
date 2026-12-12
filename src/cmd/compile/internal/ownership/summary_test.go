@@ -9,12 +9,36 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 func trailer(arity int, mask []byte) string {
 	data := append([]byte(summaryMagic), summaryVersion)
 	data = binary.AppendUvarint(data, uint64(arity))
 	return string(append(data, mask...))
+}
+
+// Helpers appended during lowering have no entry in the write-effect graph.
+// Absence of a write is evidence for a checked body only.
+func TestSummaryCheckedBodies(t *testing.T) {
+	frame := types.NewPtr(types.NewStruct(nil))
+	makeFunc := func(name string) *ir.Func {
+		param := types.NewField(src.NoXPos, &types.Sym{Name: "frame", Pkg: types.LocalPkg}, frame)
+		fn := ir.NewFunc(src.NoXPos, src.NoXPos, &types.Sym{Name: name, Pkg: types.LocalPkg}, types.NewSignature(nil, []*types.Field{param}, nil))
+		fn.DeclareParams(true)
+		fn.Body = ir.Nodes{ir.NewReturnStmt(src.NoXPos, nil)}
+		return fn
+	}
+	reader, writer, drain := makeFunc("read"), makeFunc("write"), makeFunc(".ownershipDefer2")
+	checked := []*ir.Func{reader, writer}
+	pkg := &ir.Package{Funcs: append(checked, drain)}
+	recordReadOnly(pkg, checked, map[*ir.Name]bool{writer.Dcl[0]: true})
+	if len(pkg.OwnershipReadOnly) != 1 || !readsParam(pkg.OwnershipReadOnly[reader], 0) {
+		t.Fatalf("want a read-only summary for the checked reader alone")
+	}
 }
 
 func TestSummary(t *testing.T) {

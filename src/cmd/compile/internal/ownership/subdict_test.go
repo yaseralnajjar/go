@@ -201,23 +201,27 @@ func main(){v:=40; _=v; if %s {println("pass")}}
 	}
 }
 
+// Exercise all five alias partitions for three parameters. Each actual is
+// a named scalar, so the expected borrow conflicts follow from its name.
 func TestNestedGenericEffectPositions(t *testing.T) {
-	for _, writer := range []string{"p", "q", "r"} {
-		for _, repeated := range []string{"pq", "pr", "qr"} {
-			t.Run(writer+"/"+repeated, func(t *testing.T) {
+	for i, writeStmt := range []string{"", "*p += 1", "*q += 1", "*r += 1"} {
+		for _, actual := range []string{"xyz", "xxy", "xyx", "yxx", "xxx"} {
+			t.Run(fmt.Sprintf("writer%d/%s", i, actual), func(t *testing.T) {
 				dir := setup(t)
-				args := []string{"&y", "&y", "&y"}
-				for i, param := range "pqr" {
-					if strings.ContainsRune(repeated, param) {
-						args[i] = "&x"
-					}
+				values := map[byte]int{'x': 2, 'y': 4, 'z': 8}
+				var conflict bool
+				if i != 0 {
+					dst := actual[i-1]
+					conflict = strings.Count(actual, string(dst)) > 1
+					values[dst]++
 				}
+				sum := values[actual[0]] + values[actual[1]] + values[actual[2]]
 				write(t, dir, "main.go", fmt.Sprintf(`package main
-func leaf[T ~int](p,q,r *T) T { *%s += 1; return *p + *q + *r }
+func leaf[T ~int](p,q,r *T) T { %s; return *p + *q + *r }
 func relay[T ~int](p,q,r *T) T { return leaf(p,q,r) }
-func main(){ x:=2; y:=4; if relay(%s)==9 && x==2 && y==5 {println("pass")} }
-`, writer, strings.Join(args, ",")))
-				if strings.Contains(repeated, writer) {
+func main(){ x:=2; y:=4; z:=8; if relay(&%c,&%c,&%c)==%d && x==%d && y==%d && z==%d {println("pass")} }
+`, writeStmt, actual[0], actual[1], actual[2], sum, values['x'], values['y'], values['z']))
+				if conflict {
 					if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "overlapping exclusive borrows") {
 						t.Fatalf("want overlapping borrow diagnostic: %v\n%s", err, out)
 					}
