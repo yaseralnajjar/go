@@ -370,6 +370,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"unassigned owner", factory + "func w(c chan int){var p *[2048]int;c<-1;<-c;p=page(1);_=p[0]};func main(){c:=make(chan int);go w(c);<-c}", "pointer binding requires a fresh owner"},
 		{"loop defer borrow", factory + "func note(p *[2048]int){};func w(c chan int){a:=page(17);for range 3 {defer note(a)};c<-a[2047];<-c};func main(){c:=make(chan int);go w(c);<-c}", "a deferred call in a loop requires scalar arguments"},
 		{"move across backedge", "func page()*[8]int{p:=new([8]int);return p};func w(c chan int){a:=page();for i:=range 2 {c<-i;if i==0 {q:=a;_=q[0]}}};func main(){c:=make(chan int);go w(c);<-c}", "cannot move an enclosing owner across a loop backedge"},
+		{"buffered pointer handoff", "func cell()*int{return new(int)};func w(c chan *int){p:=<-c;_=*p};func main(){c:=make(chan *int,1);go w(c);p:=cell();c<-p}", "channel requires a fresh private buffered make with scalar elements"},
 		{"nested receive", worker + "func main(){c:=make(chan int);go w(c);x:=1 + <-c; _=x}", "unsupported expression RECV"},
 		{"query", worker + "func main(){c:=make(chan int);go w(c);_=len(c)}", "channel query requires an initialized private channel"},
 		{"range", worker + "func main(){c:=make(chan int);go w(c);for range c{}}", "unsupported range operand"},
