@@ -228,10 +228,9 @@ func (versionFlag) Set(s string) error {
 	// for releases, but during development we include the full
 	// build ID of the binary, so that if the compiler is changed and
 	// rebuilt, we notice and rebuild all packages.
-	if s == "full" {
-		if strings.Contains(buildcfg.Version, "devel") {
-			p += " buildID=" + buildID
-		}
+	// The experimental ownership toolchain also changes between releases.
+	if s == "ownership" || s == "full" && strings.Contains(buildcfg.Version, "devel") {
+		p += " buildID=" + buildID
 	}
 
 	fmt.Printf("%s version %s%s\n", name, buildcfg.Version, p)

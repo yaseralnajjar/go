@@ -365,6 +365,9 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 		base.Fatalf("buildActionID: unknown build toolchain %q", cfg.BuildToolchainName)
 	case "gc":
 		fmt.Fprintf(h, "compile %s %q %q\n", b.toolID("compile"), forcedGcflags, p.Internal.Gcflags)
+		if cfg.BuildOwnership || ownershipGCFlag(p.Internal.Gcflags) {
+			fmt.Fprintf(h, "ownership compile %s\n", b.ownershipToolID("compile"))
+		}
 		if len(p.SFiles) > 0 {
 			fmt.Fprintf(h, "asm %q %q %q\n", b.toolID("asm"), forcedAsmflags, p.Internal.Asmflags)
 		}
@@ -1542,6 +1545,34 @@ func copyToStdout(r io.Reader) error {
 	return nil
 }
 
+// Compiler flags may opt an individual package into ownership checking,
+// including when producing a library without the driver's -ownership flag.
+func ownershipGCFlag(flags []string) bool {
+	var checked bool
+	for _, f := range flags {
+		key, value, set := strings.Cut(f, "=")
+		if key == "-ownership" || key == "--ownership" {
+			if !set {
+				checked = true
+			} else {
+				checked, _ = strconv.ParseBool(value)
+			}
+		}
+	}
+	return checked
+}
+
+func (b *Builder) hashOwnershipLink(h io.Writer, a *Action) {
+	if cfg.BuildToolchainName != "gc" || !cfg.BuildOwnership && !load.BuildGcflags.Present() {
+		return
+	}
+	if cfg.BuildOwnership || slices.ContainsFunc(a.Deps, func(dep *Action) bool {
+		return dep.Package != nil && ownershipGCFlag(dep.Package.Internal.Gcflags)
+	}) {
+		fmt.Fprintf(h, "ownership link %s\n", b.ownershipToolID("link"))
+	}
+}
+
 // linkActionID computes the action ID for a link action.
 func (b *Builder) linkActionID(a *Action) cache.ActionID {
 	p := a.Package
@@ -1559,6 +1590,7 @@ func (b *Builder) linkActionID(a *Action) cache.ActionID {
 
 	// Toolchain-dependent configuration, shared with b.linkSharedActionID.
 	b.printLinkerConfig(h, p)
+	b.hashOwnershipLink(h, a)
 
 	// Input files.
 	for _, a1 := range a.Deps {
@@ -1894,6 +1926,7 @@ func (b *Builder) linkSharedActionID(a *Action) cache.ActionID {
 
 	// Toolchain-dependent configuration, shared with b.linkActionID.
 	b.printLinkerConfig(h, nil)
+	b.hashOwnershipLink(h, a)
 
 	// Input files.
 	for _, a1 := range a.Deps {

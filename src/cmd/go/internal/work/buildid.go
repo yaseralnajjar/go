@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 
@@ -156,19 +157,7 @@ func (b *Builder) toolID(name string) string {
 			desc = VetTool
 		}
 
-		cmdline := str.StringList(cfg.BuildToolexec, path, "-V=full")
-		cmd := exec.Command(cmdline[0], cmdline[1:]...)
-		var stdout, stderr strings.Builder
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			if stderr.Len() > 0 {
-				os.Stderr.WriteString(stderr.String())
-			}
-			base.Fatalf("go: error obtaining buildID for %s: %v", desc, err)
-		}
-
-		line := stdout.String()
+		line := queryToolVersion(path, desc, "-V=full")
 		f := strings.Fields(line)
 		if len(f) < 3 || f[0] != name && path != VetTool || f[1] != "version" || strings.Contains(f[2], "devel") && !strings.HasPrefix(f[len(f)-1], "buildID=") {
 			base.Fatalf("go: parsing buildID from %s -V=full: unexpected output:\n\t%s", desc, line)
@@ -180,6 +169,40 @@ func (b *Builder) toolID(name string) string {
 		// For a release, the output is like: "compile version go1.9.1 X:framepointer".
 		// Use the whole line.
 		return strings.TrimSpace(line)
+	})
+}
+
+// Query through -toolexec so a wrapper that selects a different tool
+// reports the identity of the binary that will actually run.
+func queryToolVersion(path, desc, flag string) string {
+	cmdline := str.StringList(cfg.BuildToolexec, path, flag)
+	cmd := exec.Command(cmdline[0], cmdline[1:]...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if stderr.Len() > 0 {
+			os.Stderr.WriteString(stderr.String())
+		}
+		base.Fatalf("go: error obtaining buildID for %s: %v", desc, err)
+	}
+	return stdout.String()
+}
+
+// Ownership builds use a release version but evolve independently of that
+// release. Include the compiler and linker's content IDs in their actions.
+func (b *Builder) ownershipToolID(name string) string {
+	return b.toolIDCache.Do(name+" -V=ownership", func() string {
+		line := queryToolVersion(base.Tool(name), "go tool "+name, "-V=ownership")
+		f := strings.Fields(line)
+		if len(f) >= 4 && f[0] == name && f[1] == "version" {
+			id, ok := strings.CutPrefix(f[len(f)-1], "buildID=")
+			if parts := strings.Split(id, buildIDSeparator); ok && len(parts) == 4 && !slices.Contains(parts, "") {
+				return parts[3]
+			}
+		}
+		base.Fatalf("go: ownership: go tool %s -V=ownership did not report a tool build ID: %q", name, strings.TrimSpace(line))
+		return ""
 	})
 }
 
