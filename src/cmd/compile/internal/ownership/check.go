@@ -112,6 +112,7 @@ func Check(pkg *ir.Package) {
 			}
 		}
 		ir.WithFunc(fn, func() {
+			lowerScalarInterfaces(fn)
 			fn.Body = c.block(fn.Body)
 			fn.Body = append(c.deferInit, fn.Body...)
 			if base.Errors() == 0 {

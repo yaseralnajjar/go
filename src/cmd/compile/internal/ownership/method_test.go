@@ -86,7 +86,6 @@ func TestScalarMethodRejections(t *testing.T) {
 		{"pointer method expression", "func(n N) M()N{return n};func main(){n:=N(3);_=(*N).M(&n)}"},
 		{"implicit dereference", "func(n N) M()N{return n};func main(){n:=N(3);p:=&n;_=p.M()}"},
 		{"promoted wrapper", "func(n N) M()N{return n};type S struct{N};func main(){var s S;_=S.M(s)}"},
-		{"interface call", "func(n N) M()N{return n};type I interface{M()N};func main(){var x I=N(3);_=x.M()}"},
 		{"moved receiver operand", "func(n N) M()N{return n};func main(){p:=new(N);q:=p;_=(*p).M();_=*q}"},
 		{"moved argument operand", "func(n N) M(x int)int{return x};func main(){p:=new(int);q:=p;_=N(7).M(*p);_=*q}"},
 		{"method initializer", "func(n N) M()N{return n};var x=N(1).M();func main(){_=x}"},
