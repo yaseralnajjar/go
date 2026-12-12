@@ -302,6 +302,9 @@ func checkWorkerSnapshots(t *testing.T, path string, cells, pages int, atWrite, 
 	}
 	defer func() {
 		if cmd.ProcessState == nil {
+			// A failed assertion can leave the tracee stopped with
+			// PTRACE_O_TRACEEXIT enabled. Detach before waiting for its exit.
+			syscall.PtraceDetach(cmd.Process.Pid)
 			cmd.Process.Kill()
 			cmd.Wait()
 		}

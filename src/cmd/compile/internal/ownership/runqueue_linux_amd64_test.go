@@ -154,9 +154,9 @@ func TestNativeQueueMatchedOwner(t *testing.T) {
 				t.Fatalf("build: %v %s", err, out)
 			}
 			checkWorkerSnapshots(t, filepath.Join(dir, "app"), 2, 0, func(f *elf.File, syms []elf.Symbol, pid int) {
-				checkNativeWaitSnapshot(t, f, syms, pid, tc.state, tc.payload)
+				checkNativeWaitSnapshot(t, f, syms, pid, "worker", tc.state, tc.payload)
 			}, func(f *elf.File, syms []elf.Symbol, pid int) {
-				checkNativeWaitSnapshot(t, f, syms, pid, 0, false)
+				checkNativeWaitSnapshot(t, f, syms, pid, "", 0, false)
 				for _, s := range syms {
 					if s.Name == "runtime.ownershipP" {
 						checkQueueCounters(t, s, pid, bootstrapOffsets(t, f), 4)
@@ -169,9 +169,32 @@ func TestNativeQueueMatchedOwner(t *testing.T) {
 	}
 }
 
+// The worker can complete a handoff and continue executing before g0
+// runs again. Observe main's published G and mailbox at that point.
+func TestNativeQueueMatchedMain(t *testing.T) {
+	for _, tc := range []struct {
+		name, worker, main string
+		delivered          bool
+	}{
+		{"sender", "p:=<-c; if *p==7 {println(\"pass\")}", "p:=cell(); c<-p", false},
+		{"receiver", "p:=cell(); c<-p; println(\"pass\")", "p:=<-c; if *p!=7 {println(\"bad\")}", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc cell()*int {p:=new(int); *p=7; return p}\nfunc worker(c chan *int){"+tc.worker+"}\nfunc main(){c:=make(chan *int); go worker(c);"+tc.main+"}")
+			if out, err := build(t, dir, "-ownership"); err != nil {
+				t.Fatalf("build: %v %s", err, out)
+			}
+			checkWorkerSnapshots(t, filepath.Join(dir, "app"), 1, 0, func(f *elf.File, syms []elf.Symbol, pid int) {
+				checkNativeWaitSnapshot(t, f, syms, pid, "main", 3, tc.delivered)
+			}, nil)
+		})
+	}
+}
+
 // Read native memory at the user-visible write and at process exit. The
 // ELF supplies the layout so this check observes the queues the code uses.
-func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid int, workerState byte, workerPayload bool) {
+func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid int, waiter string, waiterState byte, waiterPayload bool) {
 	t.Helper()
 	off := bootstrapOffsets(t, f)
 	addr := func(name string) uint64 {
@@ -192,6 +215,30 @@ func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid i
 		}
 		return binary.LittleEndian.Uint64(b[:])
 	}
+	// At the marker the waiter is either parked on a channel, or already
+	// runnable in the P's FIFO. The matching G has not yielded yet.
+	if waiter != "" {
+		head := uint32(3)
+		target := addr("ownershipWorkerG")
+		if waiter == "main" {
+			head = 2
+			target = addr("ownershipMainG")
+		}
+		p := addr("ownershipP")
+		tail, status := head, uint32(4) // _Gwaiting
+		if waiterState == 3 {
+			tail, status = head+1, 1 // _Grunnable
+			if slot := word(p + off("runtime.p", "runq") + 8*uint64(head)); slot != target {
+				t.Errorf("%s ready slot = %#x, want %#x", waiter, slot, target)
+			}
+		}
+		if got := uint32(word(target + off("runtime.g", "atomicstatus"))); got != status {
+			t.Errorf("%s status = %d, want %d", waiter, got, status)
+		}
+		if uint32(word(p+off("runtime.p", "runqhead"))) != head || uint32(word(p+off("runtime.p", "runqtail"))) != tail || word(p+off("runtime.p", "runnext")) != 0 {
+			t.Errorf("%s ready queue does not cover [%d,%d)", waiter, head, tail)
+		}
+	}
 	native, boxes := addr("ownershipNativeWait"), addr("ownershipHandoff")
 	channel := native + off("runtime.ownershipWaitState", "channel") + off("runtime.ownershipNativeChannel", "channel")
 	for _, role := range []string{"main", "worker"} {
@@ -199,15 +246,18 @@ func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid i
 		mailbox := boxes + off("runtime.ownershipChannel", role)
 		var state byte
 		var gp uint64
-		if role == "worker" {
-			state = workerState
+		if role == waiter {
+			state = waiterState
 			if state == 1 || state == 2 {
 				gp = addr("ownershipWorkerG")
+				if role == "main" {
+					gp = addr("ownershipMainG")
+				}
 			}
 		}
 		got := byte(word(mailbox + off("runtime.ownershipMailbox", "ownershipWait") + off("runtime.ownershipWait", "state")))
 		payload := word(mailbox + off("runtime.ownershipMailbox", "payload"))
-		if got != state || (payload != 0) != (role == "worker" && workerPayload) {
+		if got != state || (payload != 0) != (role == waiter && waiterPayload) {
 			t.Errorf("%s mailbox state=%d payload=%#x, want state %d", role, got, payload, state)
 		}
 		if word(node+off("runtime.sudog", "g")) != gp || word(node+off("runtime.sudog", "next")) != 0 ||
@@ -222,8 +272,8 @@ func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid i
 	}
 	for i, name := range []string{"sendq", "recvq"} {
 		var want uint64
-		if workerState == byte(i+1) {
-			want = native + off("runtime.ownershipWaitState", "worker") + off("runtime.ownershipWaitNode", "link")
+		if waiterState == byte(i+1) {
+			want = native + off("runtime.ownershipWaitState", waiter) + off("runtime.ownershipWaitNode", "link")
 		}
 		q := channel + off("runtime.hchan", name)
 		if first, last := word(q+off("runtime.waitq", "first")), word(q+off("runtime.waitq", "last")); first != want || last != want {
@@ -245,7 +295,10 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"waiter stack address", handoff, "if getg() != gp || !ownershipWaitNodeOK", "self.link.elem.vu = 1; if getg() != gp || !ownershipWaitNodeOK", "", ""},
 		{"wrong cancel queue", handoff, "ownershipWaitRemove(&n.channel, send, w)", "ownershipWaitRemove(&n.channel, !send, w)", "", "pass\n"},
 		{"changed channel leaf", "chan.go", "sgp.next = nil\n\tx := q.last", "if sgp.isSelect { return }; sgp.next = nil\n\tx := q.last", "unverified native channel wait queue entry runtime.ownershipWaitPut", ""},
-		{"unpublished worker", handoff, start, "ownershipStartWorker()", "", ""},
+		{"unpublished worker", handoff, start, "ownershipStartWorker()", "incomplete or duplicate runnable publication", ""},
+		{"missing match wake", handoff, "ownershipReady(gp)\n\t\treturn value, false", "_ = gp; return value, false", "incomplete or duplicate runnable publication", ""},
+		{"duplicate match wake", handoff, "ownershipReady(gp)\n\t\treturn value, false", "ownershipReady(gp); ownershipReady(gp)\n\t\treturn value, false", "incomplete or duplicate runnable publication", ""},
+		{"runnable unmatched worker", handoff, "ownershipWaitCancel(state)", "ownershipWaitCancel(state)\n\t\tatomic.Store(ownershipStatus(&ownershipWorkerG), _Grunnable)", "", "pass\n"},
 		{"empty publication", handoff, "gQueue{head: u, tail: u, size: 1}", "gQueue{}", "", ""},
 		{"foreign slot", handoff, put, put + "\n\townershipP.runq[tail%uint32(len(ownershipP.runq))] = 0", "", ""},
 		{"full ring", handoff, put, "ownershipP.runqtail = ownershipP.runqhead + uint32(len(ownershipP.runq))\n" + put, "", ""},

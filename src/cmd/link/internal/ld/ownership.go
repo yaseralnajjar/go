@@ -111,7 +111,7 @@ func (ctxt *Link) checkOwnershipText() {
 	waitMatch, waitCancel := lookup("WaitMatch"), lookup("WaitCancel")
 	waitPut, waitTake, waitRemove := lookup("WaitPut"), lookup("WaitTake"), lookup("WaitRemove")
 	var wantWaitCalls int
-	publish, take := lookup("Publish"), lookup("Take")
+	ready, publish, take := lookup("Ready"), lookup("Publish"), lookup("Take")
 	put := ldr.Lookup("runtime.runqputbatch", sym.SymVerABIInternal)
 	get := ldr.Lookup("runtime.runqget", sym.SymVerABIInternal)
 	record := ldr.Lookup("main.ownership.args", 0)
@@ -146,7 +146,8 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[adapter] = []loader.Sym{workerTramp}
 		callers[spawn] = []loader.Sym{main}
 		callers[shared] = []loader.Sym{main, adapter}
-		callers[publish], callers[take] = []loader.Sym{schedule}, []loader.Sym{schedule}
+		callers[ready] = []loader.Sym{core, ptrCore, schedule}
+		callers[publish], callers[take] = []loader.Sym{schedule, ready}, []loader.Sym{schedule}
 		callers[put], callers[get] = []loader.Sym{publish}, []loader.Sym{take}
 		ctxt.checkOwnershipQueueLeaf(get, "run", "67e45102cb6231610ca12a909a05bae313c774fa79728fc735ac4d891e3c91c3")
 		ctxt.checkOwnershipQueueLeaf(put, "run", "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941")
@@ -161,6 +162,7 @@ func (ctxt *Link) checkOwnershipText() {
 		mainGUsers = []loader.Sym{schedule, startMain, spawn, exchange, ptrExchange, waitMatch}
 	}
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
+	var matchWakes, cancelWakes, launchPuts, wakePuts int
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
@@ -233,6 +235,18 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if handoff {
 				switch target {
+				case ready:
+					if s == schedule {
+						cancelWakes++
+					} else {
+						matchWakes++
+					}
+				case publish:
+					if s == schedule {
+						launchPuts++
+					} else {
+						wakePuts++
+					}
 				case put:
 					puts++
 				case get:
@@ -268,6 +282,9 @@ func (ctxt *Link) checkOwnershipText() {
 				Exitf("ownership: %s requires unsupported function %s", ldr.SymName(s), ldr.SymName(target))
 			}
 		}
+	}
+	if handoff && (matchWakes != wantWaitCalls || cancelWakes != 1 || launchPuts != 2 || wakePuts != 1) {
+		Exitf("ownership: incomplete or duplicate runnable publication")
 	}
 	if handoff && (puts != 1 || gets != 1) {
 		Exitf("ownership: native run queue requires one direct publisher and consumer")
@@ -444,7 +461,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipSchedule", "runtime.ownershipSpawn", "runtime.ownershipUpdateStatus", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
+	case "runtime.ownershipSchedule", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipExchangePointerCore":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":

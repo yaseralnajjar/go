@@ -41,7 +41,7 @@ type ownershipChannel struct {
 var ownershipHandoff ownershipChannel
 var ownershipWorkerG g
 
-// g0 has exclusive access to this P's local run queue. No syscall,
+// One OS thread has exclusive access to this P's local run queue. No syscall,
 // preemption, background runtime worker or work stealer can publish to it.
 var ownershipP p
 
@@ -95,7 +95,7 @@ func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (u
 	if own.state != ownershipIdle {
 		ownershipFatal()
 	}
-	if peer := ownershipWaitMatch(own, sending); peer != nil {
+	if peer, gp := ownershipWaitMatch(own, sending); peer != nil {
 		if sending {
 			peer.word = value
 			value = 0
@@ -103,6 +103,7 @@ func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (u
 			value = peer.word
 		}
 		peer.state = ownershipMatched
+		ownershipReady(gp)
 		return value, false
 	}
 	own.state = ownershipReceiving
@@ -156,7 +157,7 @@ func ownershipExchangePointerCore(own *ownershipMailbox, value *notInHeap, sendi
 	if own.state != ownershipIdle || own.payload != nil || sending != (value != nil) {
 		ownershipFatal()
 	}
-	if peer := ownershipWaitMatch(own, sending); peer != nil {
+	if peer, gp := ownershipWaitMatch(own, sending); peer != nil {
 		result := peer.payload
 		if sending != (result == nil) {
 			ownershipFatal()
@@ -165,6 +166,7 @@ func ownershipExchangePointerCore(own *ownershipMailbox, value *notInHeap, sendi
 		// the supplied one. Publish the match only after that move.
 		peer.payload = value
 		peer.state = ownershipMatched
+		ownershipReady(gp)
 		return result, false
 	}
 	own.state = ownershipReceiving
@@ -187,6 +189,21 @@ func ownershipExchangePointerCore(own *ownershipMailbox, value *notInHeap, sendi
 // Use the atomic primitives directly. Their amd64 operations do not
 // depend on inline bodies exported by a separately built atomic package.
 func ownershipStatus(gp *g) *uint32 { return (*uint32)(unsafe.Pointer(&gp.atomicstatus)) }
+
+// The waiter cannot be running: g0 marked it waiting after saving the
+// continuation. Publish on this thread before the matching exchange returns.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipReady(gp *g) {
+	if gp == nil || gp == getg() || gp.m != nil || gp.sched.sp == 0 || gp.sched.pc == 0 ||
+		atomic.Load(ownershipStatus(gp)) != _Gwaiting {
+		ownershipFatal()
+	}
+	atomic.Store(ownershipStatus(gp), _Grunnable)
+	ownershipPublish(gp)
+}
 
 // Publish a transition to runnable. The native batch operation leaves an
 // unqueued suffix in q if the local ring is full.
@@ -230,11 +247,9 @@ func ownershipSchedule() {
 			ownershipWrite("fatal error: all goroutines are asleep - deadlock!\n")
 			ownershipFatal()
 		}
-		peer := &ownershipMainG
-		own, wait := &ownershipHandoff.worker, &ownershipHandoff.main
+		own := &ownershipHandoff.worker
 		if gp == &ownershipMainG {
-			peer = &ownershipWorkerG
-			own, wait = wait, own
+			own = &ownershipHandoff.main
 		} else if gp != &ownershipWorkerG {
 			ownershipFatal()
 		}
@@ -249,13 +264,6 @@ func ownershipSchedule() {
 				ownershipFatal()
 			}
 			atomic.Store(ownershipStatus(gp), _Gwaiting)
-		}
-		if wait.state == ownershipMatched {
-			if atomic.Load(ownershipStatus(peer)) != _Gwaiting {
-				ownershipFatal()
-			}
-			atomic.Store(ownershipStatus(peer), _Grunnable)
-			ownershipPublish(peer)
 		}
 		if ownershipHandoff.pending {
 			ownershipHandoff.pending = false
@@ -273,11 +281,9 @@ func ownershipSchedule() {
 		}
 		ownershipWaitCancel(state)
 		ownershipHandoff.worker.state = ownershipCancelled
-		status := atomic.Load(ownershipStatus(&ownershipWorkerG))
-		if status == _Gwaiting {
-			atomic.Store(ownershipStatus(&ownershipWorkerG), _Grunnable)
-			ownershipPublish(&ownershipWorkerG)
-		} else if status != _Grunnable {
+		if state != ownershipMatched {
+			ownershipReady(&ownershipWorkerG)
+		} else if atomic.Load(ownershipStatus(&ownershipWorkerG)) != _Grunnable {
 			ownershipFatal()
 		}
 		if ownershipTake() != &ownershipWorkerG {
@@ -375,13 +381,13 @@ func ownershipWaitNodeOK(n *sudog, gp *g) bool {
 	return n.g == gp && !n.isSelect && n.elem.vp == nil && n.elem.vu == 0 && n.c.vp == nil && n.c.vu == 0
 }
 
-// ownershipWaitMatch returns the mailbox of the waiter removed from the
-// opposite queue. If there is no peer, it registers the caller and returns nil.
+// ownershipWaitMatch returns the mailbox and G of the waiter removed from the
+// opposite queue. If there is no peer, it registers the caller.
 //
 //go:noinline
 //go:nosplit
 //go:nowritebarrierrec
-func ownershipWaitMatch(own *ownershipMailbox, sending bool) *ownershipMailbox {
+func ownershipWaitMatch(own *ownershipMailbox, sending bool) (*ownershipMailbox, *g) {
 	n := &ownershipNativeWait
 	self, other := &n.main, &n.worker
 	gp, otherG := &ownershipMainG, &ownershipWorkerG
@@ -424,8 +430,9 @@ func ownershipWaitMatch(own *ownershipMailbox, sending bool) *ownershipMailbox {
 		if sg != opposite || !ownershipWaitLinks(match, nil, nil) {
 			ownershipFatal()
 		}
+		waiter := sg.g
 		setGNoWB(&sg.g, nil)
-		return peer
+		return peer, waiter
 	}
 	setGNoWB(&self.link.g, gp)
 	ownershipWaitPut(&n.channel, sending, self)
@@ -436,7 +443,7 @@ func ownershipWaitMatch(own *ownershipMailbox, sending bool) *ownershipMailbox {
 	if !ownershipWaitLinks(block, first, &self.link) {
 		ownershipFatal()
 	}
-	return nil
+	return nil, nil
 }
 
 // A matched worker was unlinked by its peer. An unmatched worker has to
