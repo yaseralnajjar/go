@@ -12,6 +12,7 @@ import (
 	"internal/testenv"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,6 +53,36 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	must(goTool, link...)
 	if got := must(filepath.Join(dir, "app")); got != "ok\n" {
 		t.Fatalf("checked executable: %q", got)
+	}
+	// Release CI supplies the stock linker of this exact Go version. An
+	// ordinary control must link against the identical runtime archive.
+	if stock := os.Getenv("GO_TEST_OWNERSHIP_STOCK_LINK"); stock != "" {
+		must(goTool, "tool", "compile", "-complete", "-p", "main", "-o", "ordinary.a", "main.go")
+		must(stock, "-importcfg", "cfg", "-o", "ordinary", "ordinary.a")
+		if got := must(filepath.Join(dir, "ordinary")); got != "ok\n" {
+			t.Fatalf("ordinary control: %q", got)
+		}
+		for _, entry := range []bool{false, true} {
+			args := []string{"-importcfg", "cfg", "-o", "stock"}
+			if entry {
+				args = append(args, "-E", "_rt0_amd64_linux_ownership")
+			}
+			for _, force := range []bool{false, true} {
+				link := slices.Clone(args)
+				want := "linked object header mismatch"
+				if force {
+					link = append(link, "-f")
+					want = "unlinkable object"
+				}
+				out, err := run(stock, append(link, "machine.a")...)
+				if err == nil || !strings.Contains(out, want) {
+					t.Fatalf("stock linker %v: %v %s", link, err, out)
+				}
+				if info, err := os.Stat(filepath.Join(dir, "stock")); err != nil && !os.IsNotExist(err) || err == nil && info.Size() != 0 {
+					t.Fatalf("stock linker output: %v %v", info, err)
+				}
+			}
+		}
 	}
 	// The checked-link exception must not make a package compiled
 	// without a package path linkable.

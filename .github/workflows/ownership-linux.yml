@@ -40,4 +40,5 @@ jobs:
           bin/go test -tags=goownership -count=1 -run '^TestOwnershipMap|^TestOwnershipWaitQueues$|^FuzzOwnershipMap$' runtime
           GO111MODULE=off bin/go test -count=1 cmd/link/internal/ld/testdata/ownershipsched
           # The ownership integration suite builds and executes many small programs.
+          export GO_TEST_OWNERSHIP_STOCK_LINK="$(go env GOTOOLDIR)/link"
           GO_TEST_TIMEOUT_SCALE=4 bin/go tool dist test -k
