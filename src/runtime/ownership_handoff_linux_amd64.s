@@ -46,6 +46,14 @@ TEXT runtime·ownershipWorkerTrampoline<ABIInternal>(SB),NOSPLIT|NOFRAME|TOPFRAM
 // inheritTime. Only the FIFO ring is populated by the checked publisher.
 TEXT runtime·ownershipTake<ABIInternal>(SB),NOSPLIT,$0
 	LEAQ	runtime·ownershipP(SB), AX
+	// At each dispatch only one G can have been made runnable. The
+	// counters wrap modulo 2^32. Check the native ring before consuming it.
+	MOVL	p_runqtail(AX), CX
+	SUBL	p_runqhead(AX), CX
+	CMPL	CX, $1
+	JHI	bad
+	CMPQ	p_runnext(AX), $0
+	JNE	bad
 	CALL	runtime·runqget<ABIInternal>(SB)
 	TESTB	BL, BL
 	JNE	bad

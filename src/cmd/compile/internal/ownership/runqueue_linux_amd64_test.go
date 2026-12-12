@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -287,6 +288,114 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==47{println("pass")}}
 			if !ok || exit.ExitCode() != 2 || string(trace) != tc.output {
 				t.Fatalf("run: %v %q", err, trace)
 			}
+		})
+	}
+}
+
+// Single step the unmodified executable to attribute a rejection to the
+// consumer guard itself. The tracer changes only the private P's counters
+// and runnext. It stops before either the upstream leaf or the fatal path
+// executes an instruction.
+func TestNativeQueueConsumerBounds(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func worker(c chan int){c<-7}
+func main(){c:=make(chan int);go worker(c);v:=<-c;if v==7{println("pass")}}`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	app := filepath.Join(dir, "app")
+	f, err := elf.Open(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	symbols, err := f.Symbols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := make(map[string]uint64)
+	for _, s := range symbols {
+		pc[s.Name] = s.Value
+	}
+	for _, name := range []string{"runtime.ownershipTake", "runtime.runqget", "runtime.ownershipFatal", "runtime.ownershipP"} {
+		if pc[name] == 0 {
+			t.Fatalf("missing %s", name)
+		}
+	}
+	off := bootstrapOffsets(t, f)
+	p := pc["runtime.ownershipP"]
+	head, tail, next := p+off("runtime.p", "runqhead"), p+off("runtime.p", "runqtail"), p+off("runtime.p", "runnext")
+	for _, tc := range []struct {
+		name       string
+		head, tail uint32
+		runnext    uint64
+		valid      bool
+	}{
+		{"empty", 13, 13, 0, true},
+		{"one", 13, 14, 0, true},
+		{"rollover", ^uint32(0), 0, 0, true},
+		{"two", 13, 15, 0, false},
+		{"255", 0, 255, 0, false},
+		{"256", 0, 256, 0, false},
+		{"257", 0, 257, 0, false},
+		{"rewound", 1, 0, 0, false},
+		{"runnext", 0, 1, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			cmd := testenv.Command(t, app)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Ptrace: true}
+			if err := cmd.Start(); err != nil {
+				if os.IsPermission(err) {
+					t.Skipf("ptrace unavailable: %v", err)
+				}
+				t.Fatal(err)
+			}
+			defer func() { cmd.Process.Kill(); cmd.Wait() }()
+			pid := cmd.Process.Pid
+			wait := func() {
+				t.Helper()
+				var status syscall.WaitStatus
+				if _, err := syscall.Wait4(pid, &status, 0, nil); err != nil || !status.Stopped() || status.StopSignal() != syscall.SIGTRAP {
+					t.Fatalf("step: %v %v", status, err)
+				}
+			}
+			wait()
+			poke := func(addr uint64, data []byte) {
+				t.Helper()
+				if n, err := syscall.PtracePokeData(pid, uintptr(addr), data); n != len(data) || err != nil {
+					t.Fatalf("write at %#x: %d %v", addr, n, err)
+				}
+			}
+			entered := false
+			for range 4096 {
+				var regs syscall.PtraceRegs
+				if err := syscall.PtraceGetRegs(pid, &regs); err != nil {
+					t.Fatal(err)
+				}
+				switch regs.Rip {
+				case pc["runtime.ownershipTake"]:
+					if entered {
+						t.Fatal("consumer reentered")
+					}
+					entered = true
+					poke(head, binary.LittleEndian.AppendUint32(nil, tc.head))
+					poke(tail, binary.LittleEndian.AppendUint32(nil, tc.tail))
+					poke(next, binary.LittleEndian.AppendUint64(nil, tc.runnext))
+				case pc["runtime.runqget"], pc["runtime.ownershipFatal"]:
+					if !entered || (regs.Rip == pc["runtime.runqget"]) != tc.valid {
+						t.Fatalf("unexpected entry %#x, entered=%t valid=%t", regs.Rip, entered, tc.valid)
+					}
+					return
+				}
+				if err := syscall.PtraceSingleStep(pid); err != nil {
+					t.Fatal(err)
+				}
+				wait()
+			}
+			t.Fatal("consumer did not reach a verified entry")
 		})
 	}
 }

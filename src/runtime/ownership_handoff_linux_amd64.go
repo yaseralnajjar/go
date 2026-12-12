@@ -206,7 +206,7 @@ func ownershipPublish(gp *g) {
 	u := gp.guintptr()
 	q := gQueue{head: u, tail: u, size: 1}
 	runqputbatch(&ownershipP, &q)
-	if q.size != 0 || q.head != 0 || q.tail != 0 || ownershipP.runqtail != tail+1 ||
+	if q.size != 0 || q.head != 0 || q.tail != 0 || ownershipP.runqhead != tail || ownershipP.runqtail != tail+1 ||
 		ownershipP.runq[tail%uint32(len(ownershipP.runq))] != u {
 		ownershipFatal()
 	}
