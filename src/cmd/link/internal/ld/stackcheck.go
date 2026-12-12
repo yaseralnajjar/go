@@ -54,18 +54,7 @@ const stackCheckIndirect loader.Sym = ^loader.Sym(0)
 func (ctxt *Link) doStackCheck() {
 	sc := newStackCheck(ctxt, false)
 
-	// limit is number of bytes a splittable function ensures are
-	// available on the stack. If any call chain exceeds this
-	// depth, the stack check test fails.
-	//
-	// The call to morestack in every splittable function ensures
-	// that there are at least StackLimit bytes available below SP
-	// when morestack returns.
-	limit := objabi.StackNosplit(*flagRace) - sc.callSize
-	if buildcfg.GOARCH == "arm64" {
-		// Need an extra 8 bytes below SP to save FP.
-		limit -= 8
-	}
+	limit := sc.nosplitLimit()
 
 	if ctxt.ownership && *flagEntrySymbol == ownershipStackEntry {
 		ctxt.checkOwnershipStackHeights(sc, limit)
@@ -111,6 +100,22 @@ func (ctxt *Link) doStackCheck() {
 			sc.report(root, limit, &chain)
 		}
 	}
+}
+
+func (sc *stackCheck) nosplitLimit() int {
+	// limit is number of bytes a splittable function ensures are
+	// available on the stack. If any call chain exceeds this
+	// depth, the stack check test fails.
+	//
+	// The call to morestack in every splittable function ensures
+	// that there are at least StackLimit bytes available below SP
+	// when morestack returns.
+	limit := objabi.StackNosplit(*flagRace) - sc.callSize
+	if buildcfg.GOARCH == "arm64" {
+		// Need an extra 8 bytes below SP to save FP.
+		limit -= 8
+	}
+	return limit
 }
 
 func newStackCheck(ctxt *Link, graph bool) *stackCheck {

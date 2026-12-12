@@ -40,13 +40,13 @@ func (ctxt *Link) selectOwnershipEntry() {
 	}
 	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 != 1 ||
 		ctxt.LinkMode != LinkInternal || ctxt.BuildMode != BuildModeExe ||
-		ctxt.linkShared || *flagEntrySymbol != "_rt0_amd64_linux" {
-		Exitf("ownership requires an internally linked linux/amd64 (v1) executable with the default entry")
+		ctxt.linkShared || *flagRace || *flagMsan || *flagAsan || *flagEntrySymbol != "_rt0_amd64_linux" {
+		Exitf("ownership requires an uninstrumented, internally linked linux/amd64 (v1) executable with the default entry")
 	}
 	entry := ctxt.ownershipBootstrap(ownershipEntry)
 	sc := newStackCheck(ctxt, false)
 	name := ownershipEntry
-	if sc.check(entry) > objabi.StackNosplit(false)-sc.callSize {
+	if sc.check(entry) > sc.nosplitLimit() {
 		name = ownershipStackEntry
 		ctxt.ownershipBootstrap(name)
 	}
@@ -199,15 +199,33 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 		ctxt.Errorf(small, "ownership: stack entry selection changed during linking")
 		return
 	}
+	// A cycle or saturated height must never be mistaken for a fit.
+	const _ = uint(int(stackCheckCycle) - 1 - abi.OwnershipMainStackSize)
+	userLimit := abi.OwnershipMainStackSize - sc.callSize
+	tramp := ctxt.loader.Lookup("runtime.ownershipMainTrampoline", sym.SymVerABIInternal)
+	report := func(root loader.Sym, limit int) {
+		withGraph := newStackCheck(ctxt, true)
+		withGraph.check(root)
+		chain := []stackCheckChain{{stackCheckEdge{0, root}, false}}
+		withGraph.report(root, limit, &chain)
+	}
+	if height := sc.check(tramp); height > userLimit {
+		if height < int(stackCheckCycle) {
+			ctxt.Errorf(tramp, "ownership: %d-byte call chain exceeds the %d-byte main stack", height+sc.callSize, abi.OwnershipMainStackSize)
+		} else {
+			ctxt.Errorf(tramp, "ownership: call chain exceeds the %d-byte main stack", abi.OwnershipMainStackSize)
+		}
+		report(tramp, userLimit)
+		return
+	}
 	for _, s := range ctxt.Textp {
-		height := sc.check(s)
+		limit := systemLimit
 		if ctxt.ownershipMainStackText(s) {
-			if height > abi.OwnershipMainStackSize-sc.callSize {
-				ctxt.Errorf(s, "ownership: call chain exceeds the %d-byte main stack or is recursive", abi.OwnershipMainStackSize)
-				return
-			}
-		} else if height > systemLimit {
-			ctxt.Errorf(s, "ownership: runtime call chain exceeds the %d-byte nosplit stack budget", systemLimit)
+			limit = userLimit
+		}
+		if sc.check(s) > limit {
+			ctxt.Errorf(s, "ownership: call chain exceeds its %d-byte nosplit budget", limit)
+			report(s, limit)
 			return
 		}
 	}

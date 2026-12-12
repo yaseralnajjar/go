@@ -94,7 +94,7 @@ unmappedZero:
 	JMP runtime·ownershipFatal<ABIInternal>(SB)
 
 // For larger, bounded call chains, main runs on a private nonmoving stack.
-// The g0 frame owns the mapping, including its low guard page.
+// The g0 frame owns the mapping, including its inaccessible lower half.
 TEXT _rt0_amd64_linux_ownership_stack(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 #include "ownership_g0_amd64.h"
 	CALL runtime·ownershipRunMain<ABIInternal>(SB)
@@ -104,11 +104,11 @@ TEXT _rt0_amd64_linux_ownership_stack(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 	HLT
 
 TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$8-0
-	MOVL $(const_ownershipGuardPage+const_ownershipStackSize), AX
+	MOVL $(const_ownershipGuardSize+const_ownershipStackSize), AX
 	CALL runtime·ownershipMap<ABIInternal>(SB)
 	MOVQ AX, base-8(SP)
 	MOVQ AX, DI
-	MOVL $const_ownershipGuardPage, SI
+	MOVL $const_ownershipGuardSize, SI
 	XORL DX, DX // PROT_NONE
 	MOVL $10, AX // mprotect
 	SYSCALL
@@ -116,7 +116,7 @@ TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$8-0
 	JNE guardFailed
 
 	MOVQ base-8(SP), AX
-	LEAQ const_ownershipGuardPage(AX), BX
+	LEAQ const_ownershipGuardSize(AX), BX
 	LEAQ const_ownershipStackSize(BX), DX
 	LEAQ runtime·ownershipMainG(SB), DI
 	MOVQ BX, (g_stack+stack_lo)(DI)
@@ -149,13 +149,13 @@ TEXT runtime·ownershipRunMain<ABIInternal>(SB),NOSPLIT,$8-0
 	MOVQ $0, g_stackguard1(DI)
 	MOVQ $0, g_stktopsp(DI)
 	MOVQ base-8(SP), AX
-	MOVL $(const_ownershipGuardPage+const_ownershipStackSize), BX
+	MOVL $(const_ownershipGuardSize+const_ownershipStackSize), BX
 	CALL runtime·ownershipUnmap<ABIInternal>(SB)
 	RET
 guardFailed:
 	// No user code ran; the failed protection never becomes a stack.
 	MOVQ base-8(SP), AX
-	MOVL $(const_ownershipGuardPage+const_ownershipStackSize), BX
+	MOVL $(const_ownershipGuardSize+const_ownershipStackSize), BX
 	CALL runtime·ownershipUnmap<ABIInternal>(SB)
 	JMP runtime·ownershipFatal<ABIInternal>(SB)
 

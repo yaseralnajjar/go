@@ -20,7 +20,7 @@ var ownershipMainG g
 
 const (
 	ownershipStackSize = abi.OwnershipMainStackSize
-	ownershipGuardPage = 4096 // Linux/amd64 base page size
+	ownershipGuardSize = ownershipStackSize // cover the largest admitted frame
 )
 
 // Each set bit denotes a slot with one owner. The owner may transfer the

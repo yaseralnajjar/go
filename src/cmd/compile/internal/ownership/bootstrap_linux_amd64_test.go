@@ -155,7 +155,7 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 			var start, end uint64
 			var perms string
 			if _, err := fmt.Sscanf(line, "%x-%x %s", &start, &end, &perms); err == nil {
-				guarded = guarded || start <= lo-4096 && end >= lo && perms == "---p"
+				guarded = guarded || start <= lo-abi.OwnershipMainStackSize && end >= lo && perms == "---p"
 				writable = writable || start <= lo && end >= hi && perms == "rw-p"
 			}
 		}
@@ -175,7 +175,7 @@ func checkBootstrapThread(t *testing.T, owned bool) {
 	if owned {
 		stepTo("runtime.ownershipUnmap")
 		if regs.R14 != g0 || word(regs.Fs_base-8) != g0 || regs.Rsp < initialSP-1024 || regs.Rsp >= initialSP ||
-			regs.Rax != lo-4096 || regs.Rbx != hi-lo+4096 || word(m+offset("runtime.m", "curg")) != 0 {
+			regs.Rax != lo-abi.OwnershipMainStackSize || regs.Rbx != 2*(hi-lo) || word(m+offset("runtime.m", "curg")) != 0 {
 			t.Fatalf("unexpected thread or mapping at release: R14 %#x, SP %#x, base %#x, size %d", regs.R14, regs.Rsp, regs.Rax, regs.Rbx)
 		}
 		if l, h := bounds(g); l != 0 || h != 0 || word(g+offset("runtime.g", "stktopsp")) != 0 {
@@ -298,7 +298,7 @@ func TestOwnedMainStackMappings(t *testing.T) {
 				t.Fatal(err)
 			}
 			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-			if !strings.HasPrefix(lines[0], "mmap(NULL, 20480, ") {
+			if !strings.HasPrefix(lines[0], "mmap(NULL, 32768, ") {
 				t.Fatalf("mapping:\n%s", data)
 			}
 			if fault == "mmap" {
@@ -309,8 +309,8 @@ func TestOwnedMainStackMappings(t *testing.T) {
 			}
 			_, base, ok := strings.Cut(lines[0], "= ")
 			if !ok || !strings.HasPrefix(base, "0x") || len(lines) != 3 ||
-				!strings.HasPrefix(lines[1], "mprotect("+base+", 4096, PROT_NONE)") ||
-				!strings.HasPrefix(lines[2], "munmap("+base+", 20480)") {
+				!strings.HasPrefix(lines[1], "mprotect("+base+", 16384, PROT_NONE)") ||
+				!strings.HasPrefix(lines[2], "munmap("+base+", 32768)") {
 				t.Fatalf("guard and release must refer to the original mapping:\n%s", data)
 			}
 			for i, name := range []string{"mprotect", "munmap"} {

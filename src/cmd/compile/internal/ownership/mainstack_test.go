@@ -35,9 +35,14 @@ func TestOwnedMainStackDepth(t *testing.T) {
 	}
 	for _, tc := range []struct{ frames, width int }{{80, 256}, {1, 16312}, {1, 32768}} {
 		write(t, dir, "main.go", ownedStackFixture(tc.frames, tc.width))
-		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "exceeds the 16384-byte main stack") {
+		out, err := build(t, dir, "-ownership")
+		if err == nil || !strings.Contains(out, "exceeds the 16384-byte main stack") || !strings.Contains(out, "calls main.f0") {
 			t.Fatalf("%d frames of %d bytes: %v\n%s", tc.frames, tc.width, err, out)
 		}
+		if tc.width == 16312 && !strings.Contains(out, "16392-byte call chain") {
+			t.Fatalf("expected an excess of one AMD64 return address:\n%s", out)
+		}
+
 	}
 }
 
@@ -64,4 +69,16 @@ func main(){
 	if sum==32640{println("pass")}
 }`)
 	compareOutputs(t, dir, "pass\n")
+}
+
+func TestOwnedMainStackMutualRecursion(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func even(n int)bool{if n==0{return true};return odd(n-1)}
+func odd(n int)bool{if n==0{return false};return even(n-1)}
+func main(){if even(6){println("pass")}}`)
+	out, err := build(t, dir, "-ownership")
+	if err == nil || !strings.Contains(out, "calls main.even") || !strings.Contains(out, "calls main.odd") || !strings.Contains(out, "infinite cycle") {
+		t.Fatalf("expected the mutually recursive call chain: %v\n%s", err, out)
+	}
 }
