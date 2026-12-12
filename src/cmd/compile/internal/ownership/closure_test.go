@@ -44,6 +44,15 @@ func TestStoredLocalFunctionRejections(t *testing.T) {
 		{"nil_binding", "func main(){var f func()int;f=func()int{return 1};_=f()}"},
 		{"if_init", "func main(){if f:=func()int{return 1};f()>0{_=f()}}"},
 		{"generic_host", "func g[T ~int](x T)int{f:=func()int{return 1};return f()};func main(){_=g(1)}"},
+		{"read_and_write", "func main(){x:=0;f:=func()int{x++;return x};_=x+f()}"},
+		{"index_and_write", "func main(){var arr [4]int;x:=0;f:=func()int{x++;return x};arr[x]=f()}"},
+		{"compound_and_write", "func main(){x:=0;f:=func()int{x++;return x};x+=f()}"},
+		{"closure_argument_and_write", "func main(){x:=0;f:=func(k int)int{x+=k;return x};_=f(x)+f(1)}"},
+		{"address_of_capture", "func change(x *int){*x++};func main(){x:=1;f:=func()int{change(&x);return x};_=f()}"},
+		{"captured_result", "func g()(v int){f:=func(){v++};f();return};func main(){_=g()}"},
+		{"for_header_capture", "func main(){for i:=0;i<2;i++{f:=func()int{return i};_=f()}}"},
+		{"range_capture", "func main(){for i:=range 2{f:=func()int{i++;return i};_=f()}}"},
+		{"nested_literal", "func main(){x:=1;f:=func()int{return func()int{return x}()};_=f()}"},
 		{"pointer_capture", "func main(){p:=new(int);f:=func()int{return *p};_=f()}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,5 +66,63 @@ func TestStoredLocalFunctionRejections(t *testing.T) {
 				t.Fatalf("checked: %v %s", err, out)
 			}
 		})
+	}
+}
+
+// Multiple local callbacks can refer to the same enclosing variable. A
+// write changes that storage immediately, including before an early return.
+func TestStoredScalarCaptures(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "helper/helper.go", `package helper
+type N int
+func(n N) Compute(limit int)int{
+	a:=int(n);b:=10
+	f:=func(x int)int{a+=x;if a>limit{return -1};b+=a;return b}
+	get:=func()int{return b}
+	first:=f(2);b=0;second:=f(100);a=f(1)
+	return first*100+second*10+a+get()
+}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/helper"
+func coupled(start int)int{
+	total:=start
+	add:=func(k int)int{total+=k;return total}
+	read:=func()int{return total}
+	first:=add(3);total=8;return first+read()+add(7)
+}
+func epoch(n int)int{
+	sum:=0
+	for i:=range n{
+		local:=i;advance:=func()int{local++;return local}
+		sum+=advance();local*=2;sum+=advance()
+	}
+	return sum
+}
+func nested()int{
+	a:=2;next:=func(k int)int{a=a*10+k;return a}
+	r:=next(next(3));return r+a
+}
+func param(v int)int{f:=func()int{v++;return v};v=12;return f()+f()}
+func immutable(k int,b bool)int{f:=func(x int)int{return k+x};if b&&f(2)>5{return f(f(1))};return f(-2)}
+func short(b bool)int{x:=7;f:=func()bool{x++;return true};if b&&f() && x==8{return x};return x*2}
+func unused()int{x:=11;f:=func()int{x++;return x};if false{return f()};return x}
+func shadow()int{k:=1;f:=func()int{k++;return k};{k:=8;return k+f()}}
+func main(){if coupled(2)==28 && epoch(8)==116 && nested()==506 && param(2)==27 && immutable(4,true)==9 && immutable(4,false)==2 && shadow()==10 && short(true)==8 && short(false)==14 && unused()==11 && helper.N(1).Compute(50)==1289{println("ok")}}
+`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+		for _, mode := range [][]string{nil, {"-ownership"}} {
+			if out, err := build(t, dir, append(mode, flags...)...); err != nil {
+				t.Fatalf("build %v %v: %v %s", mode, flags, err, out)
+			}
+			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+				t.Fatalf("run %v %v: %v %q", mode, flags, err, out)
+			}
+		}
+		app := filepath.Join(dir, "app")
+		obj, err := testenv.Command(t, testenv.GoToolPath(t), "tool", "objdump", "-s", "^main.param$", app).CombinedOutput()
+		if err != nil || strings.Count(string(obj), "CALL main.param.func1(SB)") != 2 {
+			t.Fatalf("direct calls %v: %v\n%s", flags, err, obj)
+		}
 	}
 }

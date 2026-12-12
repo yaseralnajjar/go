@@ -1,0 +1,122 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"maps"
+
+	"cmd/compile/internal/ir"
+)
+
+// A call may mutate a captured scalar. Go orders calls, but does not
+// order an ordinary variable read relative to a sibling call. Refuse a
+// read/write conflict in one expression rather than depending on inlining.
+func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
+	writers := make(map[*ir.Name]map[*ir.Name]bool)
+	mutable := make(map[*ir.Name]bool)
+	for name, p := range plans {
+		if len(p.Literal.Func.ClosureVars) == 0 {
+			continue
+		}
+		writes := make(map[*ir.Name]bool)
+		record := func(dst ir.Node) {
+			if v, ok := dst.(*ir.Name); ok && v.Curfn == p.Literal.Func && v.IsClosureVar() {
+				writes[v.Outer] = true
+				mutable[v.Outer] = true
+			}
+		}
+		ir.VisitList(p.Literal.Func.Body, func(n ir.Node) {
+			switch n := n.(type) {
+			case *ir.AssignStmt:
+				record(n.X)
+			case *ir.AssignOpStmt:
+				record(n.X)
+			case *ir.AssignListStmt:
+				for _, v := range n.Lhs {
+					record(v)
+				}
+			case *ir.RangeStmt:
+				record(n.Key)
+				record(n.Value)
+			}
+		})
+		if len(writes) != 0 {
+			writers[name] = writes
+		}
+	}
+	if len(mutable) == 0 {
+		return true
+	}
+
+	type access struct{ reads, writes map[*ir.Name]bool }
+	combine := func(dst *map[*ir.Name]bool, src map[*ir.Name]bool) {
+		if len(src) == 0 {
+			return
+		}
+		if *dst == nil {
+			*dst = src
+		} else {
+			maps.Copy(*dst, src)
+		}
+	}
+	conflict := func(reads, writes map[*ir.Name]bool) bool {
+		for name := range reads {
+			if writes[name] {
+				return true
+			}
+		}
+		return false
+	}
+	valid := true
+	var visit func(ir.Node) access
+	visit = func(n ir.Node) access {
+		var a access
+		if name, ok := n.(*ir.Name); ok {
+			if mutable[name] {
+				a.reads = map[*ir.Name]bool{name: true}
+			}
+			return a
+		}
+		// Distinct statements execute sequentially. An assignment to a
+		// bare name stores the result after its RHS has finished.
+		merge := n.Type() != nil
+		switch n := n.(type) {
+		case *ir.AssignOpStmt:
+			merge = true
+		case *ir.AssignStmt:
+			_, bare := n.X.(*ir.Name)
+			merge = !bare
+		case *ir.AssignListStmt:
+			merge = true
+		}
+		ir.DoChildren(n, func(child ir.Node) bool {
+			b := visit(child)
+			if merge {
+				if n.Op() != ir.OANDAND && n.Op() != ir.OOROR && (conflict(a.reads, b.writes) || conflict(b.reads, a.writes)) {
+					reject(n, "read of a closure capture is unordered with a call that writes it")
+					valid = false
+				}
+				combine(&a.reads, b.reads)
+				combine(&a.writes, b.writes)
+			}
+			return false
+		})
+		if c, ok := n.(*ir.CallExpr); ok {
+			name, _ := c.Fun.(*ir.Name)
+			if w := writers[name]; w != nil {
+				if a.writes == nil {
+					a.writes = maps.Clone(w)
+				} else {
+					maps.Copy(a.writes, w)
+				}
+			}
+		}
+		return a
+	}
+	for _, n := range fn.Body {
+		visit(n)
+	}
+	return valid
+}

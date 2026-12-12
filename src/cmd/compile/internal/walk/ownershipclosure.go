@@ -5,11 +5,12 @@
 package walk
 
 import (
+	"slices"
+
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/types"
-	"slices"
 )
 
 // order must see ordinary direct calls to the original function body.
@@ -22,6 +23,17 @@ func lowerStoredClosures(fn *ir.Func, plans []*ir.OwnershipClosure) bool {
 			base.ErrorfAt(p.Name.Pos(), 0, "ownership: stored closure must remain local")
 			return false
 		}
+		for _, captured := range p.Literal.Func.ClosureVars {
+			outer := captured.Outer
+			if outer.Curfn != fn || outer.Esc() == ir.EscHeap || outer.Class == ir.PAUTOHEAP {
+				base.ErrorfAt(captured.Pos(), 0, "ownership: stored closure capture must remain in the enclosing frame")
+				return false
+			}
+		}
+		if p.Literal.Func.Type() != p.Literal.Type() {
+			base.ErrorfAt(p.Literal.Pos(), 0, "ownership: stored closure entry already transformed")
+			return false
+		}
 		for _, call := range p.Calls {
 			if call.Fun != p.Name || ir.StaticValue(call.Fun) != p.Literal {
 				base.ErrorfAt(call.Pos(), 0, "ownership: cannot verify stored closure target")
@@ -29,22 +41,24 @@ func lowerStoredClosures(fn *ir.Func, plans []*ir.OwnershipClosure) bool {
 			}
 		}
 	}
+	locals := make(map[*ir.Name]bool, len(plans))
 	for _, p := range plans {
-		for _, call := range p.Calls {
-			call.Fun = p.Literal.Func.Nname
+		locals[p.Name] = true
+		if len(p.Calls) > 0 && p.Literal.Func.IsClosure() {
+			hoistClosureCaptures(p.Literal.Func)
 		}
-		// Preserve the statement's initializers, including declarations.
-		// The scalar literal and the capture-free binding have no effects.
+		for _, call := range p.Calls {
+			bindClosureCall(call, p.Literal)
+		}
+		// The binding and its declaration no longer have storage. Preserve
+		// the evaluation of any other initializer on the statement.
+		p.Definition.SetInit(slices.DeleteFunc(p.Definition.Init(), func(n ir.Node) bool {
+			d, ok := n.(*ir.Decl)
+			return ok && d.X == p.Name
+		}))
 		p.Definition.X, p.Definition.Y = ir.BlankNode, ir.NewZero(p.Name.Pos(), types.Types[types.TINT])
 		p.Name.Defn = nil
 	}
-	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(n *ir.Name) bool {
-		for _, p := range plans {
-			if n == p.Name {
-				return true
-			}
-		}
-		return false
-	})
+	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(n *ir.Name) bool { return locals[n] })
 	return true
 }

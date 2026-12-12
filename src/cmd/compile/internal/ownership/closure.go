@@ -5,16 +5,20 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 // Collect plain block definitions. An initializer or for-post statement has
 // different execution and scope rules and cannot define a stored callback.
 func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
-	if fn.OClosure != nil || fn.Type().HasShape() || fn.Dupok() {
+	if fn.OClosure != nil || fn.Type().HasShape() || fn.Dupok() || !slices.ContainsFunc(fn.Dcl, func(n *ir.Name) bool { return n.Class == ir.PAUTO && n.Type().Kind() == types.TFUNC }) {
 		return nil
 	}
+	loopVars := closureLoopVars(fn)
 	var plans []*ir.OwnershipClosure
 	var collect func(ir.Nodes)
 	collect = func(list ir.Nodes) {
@@ -34,7 +38,7 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 				lit, yes := n.Y.(*ir.ClosureExpr)
 				if !ok || !yes || !n.Def || name.Defn != n || name.Curfn != fn || name.Class != ir.PAUTO ||
 					name.AutoTemp() || name.Addrtaken() || name.Type().Sym() != nil || lit.Func.ClosureParent != fn ||
-					len(lit.Init()) != 0 || len(lit.Func.ClosureVars) != 0 || !callbackSignature(lit.Func) {
+					len(lit.Init()) != 0 || !callbackSignature(lit.Func) || !scalarCaptures(fn, lit.Func, loopVars) {
 					continue
 				}
 				plans = append(plans, &ir.OwnershipClosure{Name: name, Definition: n, Literal: lit})
@@ -49,7 +53,7 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 	for _, p := range plans {
 		bindings[p.Name] = p
 	}
-	if !closureUses(fn, bindings, nil) {
+	if !closureUses(fn, bindings, nil) || !closureOrder(fn, bindings) {
 		return nil
 	}
 	if typecheck.Target.OwnershipClosures == nil {
@@ -72,21 +76,81 @@ func callbackSignature(fn *ir.Func) bool {
 	return true
 }
 
+// Scalar captures cannot own or transfer heap storage. At a call they
+// refer to the same frame as at the definition. Loop-header variables can
+// be rewritten after checking, so leave those bindings to a later stage.
+func scalarCaptures(host, fn *ir.Func, loopVars map[*ir.Name]bool) bool {
+	if len(fn.ClosureVars) == 0 {
+		return true
+	}
+	caps := make(map[*ir.Name]bool)
+	for _, v := range fn.ClosureVars {
+		outer := v.Outer
+		if outer == nil || loopVars[outer] || outer.Curfn != host || outer.Class != ir.PAUTO && outer.Class != ir.PPARAM ||
+			outer.AutoTemp() || !scalar(outer.Type()) {
+			return false
+		}
+		caps[outer] = true
+	}
+	return !ir.Any(fn, func(n ir.Node) bool {
+		switch n := n.(type) {
+		case *ir.GoDeferStmt, *ir.ClosureExpr:
+			return true
+		case *ir.AddrExpr:
+			v, _ := n.X.(*ir.Name)
+			return v != nil && caps[v.Canonical()]
+		}
+		return false
+	})
+}
+
+func closureLoopVars(fn *ir.Func) map[*ir.Name]bool {
+	vars := make(map[*ir.Name]bool)
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		switch n := n.(type) {
+		case *ir.RangeStmt:
+			for _, dst := range []ir.Node{n.Key, n.Value} {
+				if v, ok := dst.(*ir.Name); ok {
+					vars[v] = true
+				}
+			}
+		case *ir.ForStmt:
+			ir.VisitList(n.Init(), func(s ir.Node) {
+				if d, ok := s.(*ir.Decl); ok {
+					vars[d.X] = true
+				}
+			})
+		}
+	})
+	return vars
+}
+
 // CheckClosureUses repeats the source-use inventory after escape and loop
 // rewriting. A new indirect use cannot acquire the permission of an old one.
 func CheckClosureUses(fn *ir.Func, plans []*ir.OwnershipClosure) bool {
 	bindings := make(map[*ir.Name]*ir.OwnershipClosure, len(plans))
-	sites := make(map[*ir.CallExpr]bool)
+	sites := make(map[*ir.CallExpr]*ir.OwnershipClosure)
 	for _, p := range plans {
 		bindings[p.Name] = p
 		for _, c := range p.Calls {
-			sites[c] = true
+			sites[c] = p
 		}
 	}
-	return closureUses(fn, bindings, sites)
+	if !closureUses(fn, bindings, sites) {
+		return false
+	}
+	for _, p := range plans {
+		// Dead-code elimination can remove an entire call between inventories.
+		p.Calls = slices.DeleteFunc(p.Calls, func(c *ir.CallExpr) bool { return sites[c] != nil })
+	}
+	return true
 }
 
-func closureUses(fn *ir.Func, bindings map[*ir.Name]*ir.OwnershipClosure, sites map[*ir.CallExpr]bool) bool {
+func closureUses(fn *ir.Func, bindings map[*ir.Name]*ir.OwnershipClosure, sites map[*ir.CallExpr]*ir.OwnershipClosure) bool {
+	literals := make(map[*ir.ClosureExpr]bool, len(bindings))
+	for _, p := range bindings {
+		literals[p.Literal] = true
+	}
 	var visit func(ir.Node) bool
 	visit = func(n ir.Node) bool {
 		switch n := n.(type) {
@@ -101,15 +165,19 @@ func closureUses(fn *ir.Func, bindings map[*ir.Name]*ir.OwnershipClosure, sites 
 			}
 		case *ir.AssignStmt:
 			name, _ := n.X.(*ir.Name)
-			if p := bindings[name]; p != nil && p.Definition == n && n.Y == p.Literal {
+			if p := bindings[name]; p != nil && p.Definition == n && n.Y == p.Literal && len(p.Literal.Init()) == 0 {
 				for _, init := range n.Init() {
 					if visit(init) {
 						return true
 					}
 				}
-				return visit(p.Literal)
+				return false
 			}
 		case *ir.ClosureExpr:
+			if literals[n] {
+				reject(n, "unexpected use of stored local closure literal")
+				return true
+			}
 			for _, v := range n.Func.ClosureVars {
 				if bindings[v.Canonical()] != nil {
 					reject(n, "stored local closure cannot be captured")
@@ -126,9 +194,11 @@ func closureUses(fn *ir.Func, bindings map[*ir.Name]*ir.OwnershipClosure, sites 
 			if p := bindings[name]; p != nil && n.Op() == ir.OCALLFUNC && n.RType == nil {
 				if sites == nil {
 					p.Calls = append(p.Calls, n)
-				} else if !sites[n] {
+				} else if sites[n] != p {
 					reject(n, "unverified stored local closure call")
 					return true
+				} else {
+					delete(sites, n)
 				}
 				for _, init := range n.Init() {
 					if visit(init) {
