@@ -303,6 +303,17 @@ A defining `make(chan T, N)` creates a fresh local channel in each execution of 
 
 The compiler uses typed frame slots for the queue. Each send evaluates its value once before updating the occupancy observed by later statements. Each receive reads its proven slot. Checked receive destinations are scalar names or blanks. Their evaluation cannot call user code. These restrictions allow the checker to emit ordinary Go assignments before expression ordering. The total frame is subject to the existing linker stack bound. Sharing a channel or parking a goroutine still requires scheduler and lifetime support. [Channel checking](channel.go) · [Differential tests](channel_test.go)
 
+The private-channel benchmark creates a two-slot channel, sends three integers, receives all three and closes the channel, one million times. With one CPU and `GOMAXPROCS=1`, 25 alternating samples at `c19957e6` gave the following results. The compiler can reduce the checked local queue to scalar operations. This workload involves one goroutine and measures no communication between workers. [Benchmark source](testdata/bench/channel/main.go) · [Measurement script](testdata/bench/measure.py)
+
+| Metric | Ordinary Go | Ownership |
+| --- | ---: | ---: |
+| Median process time | 177.01 ms | 2.07 ms |
+| p95 process time | 312.59 ms | 5.23 ms |
+| Median CPU time | 124.68 ms | 1.52 ms |
+| Median exchanges per second | 5.65 million | 483.95 million |
+| Median sampled peak RSS | 6,556 KiB | 20 KiB |
+| Median package compilation | 10.21 ms | 10.29 ms |
+
 ### Design requirements for extending the checked subset
 
 The following requirements describe future compiler and runtime work. The current bounded loop implementation uses scalar snapshots in a fixed frame and runs only on normal exits.
