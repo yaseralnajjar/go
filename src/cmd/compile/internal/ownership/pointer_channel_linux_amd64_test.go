@@ -35,6 +35,10 @@ func TestPointerChannelHandoff(t *testing.T) {
 		{"branch send", "p:=<-c;_=p[0]", "for i:=range 2 {p:=batch.New(i);if i==1 {c<-p}}", "A 1 -1 2 B -2 -B write -A"},
 		{"opposite defer arm", "q:=<-c;if q[0]==0 {defer note(q)} else {c<-q}", "p:=batch.New(1);c<-p;r:=<-c;if r[0]!=1 {println(\"bad\")}", "A 1 B write -1 -B -A"},
 		{"move through relay", "p:=<-c;q:=relay(p);c<-q", "p:=batch.New(1);c<-p;r:=<-c;if r[0]!=1 {println(\"bad\")}", "A 1 B write -1 -B -A"},
+		{"reuse receive slot", "for range 2 {p:=<-c;_=p[0]}", "p:=batch.New(1);c<-p", "A 1 B -1 write -B -A"},
+		{"moved before join", "p:=New(0);if p[0]==0 {c<-p};r:=<-c;_=r[0]", "b:=<-c;_=b[0]", "A B 1 write -1 -B -A"},
+		{"retained before join", "p:=New(9);q:=<-c;if q[0]==0 {c<-p};r:=<-c;_=q[0]+r[0]", "a:=batch.New(1);c<-a", "A 1 B 2 write -1 -2 -B -A"},
+		{"nested move cancelled", "q:=<-c;if q[0]==1 {r:=q;c<-r}", "a:=batch.New(1);c<-a", "A 1 B write -1 -B -A"},
 		{"finished closure borrow", "q:=<-c;c<-q", "p:=batch.New(1);func(){p[0]++}();c<-p;r:=<-c;if r[0]!=2 {println(\"bad\")}", "A 1 B write -1 -B -A"},
 		{"finished range borrow", "q:=<-c;c<-q", "p:=batch.New(1);for range p[:1] {p[0]++};c<-p;r:=<-c;if r[0]!=2 {println(\"bad\")}", "A 1 B write -1 -B -A"},
 		{"loop local", "for range 4 {p:=<-c;p[0]++;c<-p}", "p:=batch.New(8);c<-p;for range 3 {q:=<-c;c<-q};r:=<-c;if r[0]!=12{println(\"bad\")}", "A 1 B write -1 -B -A"},
@@ -54,7 +58,7 @@ func TestPointerChannelHandoff(t *testing.T) {
 				if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
 					t.Fatalf("run %v: %v %q", flags, err, out)
 				}
-				t.Run("mappings", func(t *testing.T) { checkPointerChannelTrace(t, app, tc.events) })
+				t.Run(strings.Join(flags, " "), func(t *testing.T) { checkPointerChannelTrace(t, app, tc.events) })
 			}
 		})
 	}
@@ -73,6 +77,40 @@ func checkPointerChannelTrace(t *testing.T, app, want string) {
 	}
 	if got := strings.Join(workerMappingEvents(t, trace), " "); got != want {
 		t.Fatalf("mapping events %q, want %q", got, want)
+	}
+}
+
+func TestPointerChannelRejections(t *testing.T) {
+	for _, tc := range []struct{ name, worker, main, want string }{
+		{"stack", "q:=<-c;_=q[0]", "p:=new(batch.Batch);c<-p", "pointer send requires a heap owner"},
+		{"factory", "q:=<-c;_=q[0]", "c<-batch.New(1)", "pointer send requires a named heap owner"},
+		{"nil", "q:=<-c;_=q[0]", "c<-nil", "pointer send requires a named heap owner"},
+		{"read after send", "q:=<-c;_=q[0]", "p:=batch.New(1);c<-p;_=p[0]", "expected a live owner"},
+		{"double send", "q:=<-c;_=q[0]", "p:=batch.New(1);c<-p;c<-p", "cannot move a borrow or a moved owner"},
+		{"resend after branch", "q:=<-c;_=q[0]", "p:=batch.New(1);if p[0]==1 {c<-p};c<-p", "cannot move a borrow or a moved owner"},
+		{"receive operand", "_=(<-c)[0]", "p:=batch.New(1);c<-p", "expected a borrow of live storage"},
+		{"conditional send", "q:=<-c;_=q[0]", "p:=batch.New(1);if p[0]==1 {c<-p};_=p[0]", "expected a live owner"},
+		{"deferred borrow", "q:=<-c;_=q[0]", "p:=batch.New(1);defer note(p);c<-p", "cannot move an owner borrowed by defer"},
+		{"loop backedge", "q:=<-c;_=q[0]", "p:=batch.New(1);for range 2 {c<-p}", "cannot move an enclosing owner across a loop backedge"},
+		{"range borrow still live", "q:=<-c;_=q[0]", "p:=batch.New(1);for range p[:1] {c<-p}", "cannot move an enclosing owner across a loop backedge"},
+		{"loop post", "q:=<-c;_=q[0]", "p:=batch.New(1);for i:=0;i<2;c<-p {i++}", "pointer send requires a named heap owner"},
+		{"discard", "<-c", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
+		{"blank", "_=<-c", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
+		{"overwrite", "p:=New(1);p=<-c;_=p[0]", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
+		{"comma ok", "p,ok:=<-c;if ok{_=p[0]}", "p:=batch.New(1);c<-p", "unsupported statement AS2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "batch/batch.go", batchFactory+"func Worker(c chan *Batch){"+tc.worker+"}")
+			write(t, dir, "main.go", "package main\nimport \"example.org/check/batch\"\nfunc note(p *batch.Batch){_=p[0]}\nfunc main(){c:=make(chan *batch.Batch);go batch.Worker(c);"+tc.main+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v\n%s", err, out)
+			}
+			out, err := build(t, dir, "-ownership")
+			if err == nil || !strings.Contains(out, ": ownership: "+tc.want) {
+				t.Fatalf("expected %q: %v\n%s", tc.want, err, out)
+			}
+		})
 	}
 }
 
@@ -125,5 +163,28 @@ func TestPointerChannelDeadlock(t *testing.T) {
 				t.Fatalf("run: %v %q", err, out)
 			}
 		})
+	}
+}
+
+// An inlineable factory gives both Gs real heap ownership. The only output
+// is main's deferred borrow, before either caller-owned drop.
+func TestPointerChannelMainDefer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "batch/batch.go", strings.Replace(batchFactory, "//go:noinline\n", "", 1)+
+		"func Worker(c chan<- *Batch){p:=New(2);c<-p}")
+	write(t, dir, "main.go", `package main
+import "example.org/check/batch"
+func report(p *batch.Batch){if p[0]==1{println("pass")}}
+func main(){p:=batch.New(1);defer report(p);c:=make(chan *batch.Batch);go batch.Worker(c);q:=<-c;if q[0]!=2{println("bad")}}
+`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		app := filepath.Join(dir, "app")
+		if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("run %v: %v %q", flags, err, out)
+		}
+		t.Run(strings.Join(flags, " "), func(t *testing.T) { checkPointerChannelTrace(t, app, "A 1 B 2 -B write -2 -1 -A") })
 	}
 }
