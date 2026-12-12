@@ -90,6 +90,14 @@ func TestScalarMethodRejections(t *testing.T) {
 		{"moved argument operand", "func(n N) M(x int)int{return x};func main(){p:=new(int);q:=p;_=N(7).M(*p);_=*q}"},
 		{"method initializer", "func(n N) M()N{return n};var x=N(1).M();func main(){_=x}"},
 		{"interface method expression", "func(n N) M()N{return n};type I interface{M()N};func main(){_=I.M(N(3))}"},
+		{"go method", "func(n N) M(){};func main(){n:=N(3);go n.M()}"},
+		{"move in argument", "func(n N) M(x int)int{return x};func main(){p:=new(N);_=(*p).M(func()int{q:=p;return int(*q)}())}"},
+		{"embedded pointer", "func(n N) M()N{return n};type S struct{*N};func main(){n:=N(1);s:=S{&n};_=s.M()}"},
+		{"alias of generic", "type G[T ~int] int;type A=G[int];func(n G[T]) M()int{return int(n)};func main(){_=A(1).M()}"},
+		{"unsupported sibling", "func(n N) M()N{return n};func(n N) String()string{return \"s\"};func main(){_=N(1).M()}"},
+		{"indirect initializer", "func(n N) M()N{return n};func f()N{return N(1).M()};var x=f();func main(){_=x}"},
+		{"suspend in method", "func(n N) M(c chan int)int{c<-int(n);return int(n)};func main(){c:=make(chan int);_=N(1).M(c)}"},
+		{"recursive method", "func(n N) M()N{if n==0{return 0};return (n-1).M()};func main(){_=N(32).M()}"},
 		{"deferred method", "func(n N) M(){};func main(){n:=N(3);defer n.M()}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,8 +106,10 @@ func TestScalarMethodRejections(t *testing.T) {
 			if out, err := build(t, dir); err != nil {
 				t.Fatalf("ordinary: %v %s", err, out)
 			}
-			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
-				t.Fatalf("ownership: %v %s", err, out)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("ownership %v: %v %s", flags, err, out)
+				}
 			}
 		})
 	}
@@ -134,5 +144,40 @@ func main(){if bridge.Get().Value()==9{println("ok")}}
 	}
 	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "direct checked scalar value receiver") {
 		t.Fatalf("transitive method: %v %s", err, out)
+	}
+}
+
+// Ordinary Go can read a variable receiver after evaluating a call in
+// another operand. Compare the complete result in each optimization mode.
+func TestScalarMethodOperandOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type N int8
+type Alias=N
+func(n N) Pick(v int)int{return int(n)*10+v}
+func bump(n *N)int{*n=7;return 3}
+func(n N) Wide()int64{return int64(n)}
+func(n N) Stack(a int8,b uint16,c int32,d int64,e uint,f int8,g uint32,h int,i int8,j int64,k uint16)int64{
+	return int64(n)+int64(a)+int64(b)+int64(c)+d+int64(e)+int64(f)+int64(g)+int64(h)+int64(i)+j+int64(k)
+}
+func main(){n:=N(2);one:=N(1);if (N(127)+one).Wide()!=-128 || Alias(2).Stack(-1,2,-3,4,5,-6,7,8,-9,10,11)!=30{return}
+	if n.Pick(bump(&n))==73{println("late")}else{println("early")}}
+`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+		var want string
+		for _, mode := range [][]string{nil, {"-ownership"}} {
+			if out, err := build(t, dir, append(mode, flags...)...); err != nil {
+				t.Fatalf("build %v %v: %v %s", mode, flags, err, out)
+			}
+			out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+			if err != nil || string(out) != "late\n" && string(out) != "early\n" {
+				t.Fatalf("run %v %v: %v %s", mode, flags, err, out)
+			}
+			if len(mode) == 0 {
+				want = string(out)
+			} else if string(out) != want {
+				t.Fatalf("order %v: %q, ordinary %q", flags, out, want)
+			}
+		}
 	}
 }
