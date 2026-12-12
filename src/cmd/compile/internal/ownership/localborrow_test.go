@@ -5,6 +5,11 @@
 package ownership_test
 
 import (
+	"bytes"
+	"fmt"
+	"internal/testenv"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -86,6 +91,73 @@ func main(){
 	}
 }
 
+// Every closure has its own borrowed slot. Verification of the outer
+// function's assignment graph also covers these inner declarations.
+func TestNestedLocalScalarBorrows(t *testing.T) {
+	dir := setup(t)
+	body := "return 0"
+	for range 12 {
+		body = "x:=1;p:=&x;return *p+func()int{" + body + "}()"
+	}
+	write(t, dir, "main.go", "package main\nfunc f()int{"+body+"}\nfunc main(){if f()==12{println(\"pass\")}}")
+	compareOutputs(t, dir, "pass\n")
+}
+
+func TestLocalScalarBorrowCaptureDiagnostics(t *testing.T) {
+	dir := setup(t)
+	run, _ := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	var src strings.Builder
+	src.WriteString("package p\nfunc f(){\n")
+	for i := range 16 {
+		fmt.Fprintf(&src, "\tx%d:=1; p%d:=&x%d\n", i, i, i)
+		fmt.Fprintf(&src, "\tf%d:=func()int{return x%d}; _=*p%d+f%d()\n", i, i, i, i)
+	}
+	write(t, dir, "probe.go", src.String()+"}\n")
+	var first string
+	for i := range 4 {
+		out, err := run(goTool, "tool", "compile", "-p", "p", "-complete", "-ownership", "-o", "bad.a", "probe.go")
+		if err == nil || !strings.Contains(out, "probe.go:4:6: ownership: local pointer borrow and its scalar root cannot be captured") {
+			t.Fatalf("missing error at first capturing literal: %v\n%s", err, out)
+		}
+		if i == 0 {
+			first = out
+		} else if first != out {
+			t.Fatalf("capture diagnostics changed between compilations:\n%s\n%s", first, out)
+		}
+	}
+}
+
+func TestLocalScalarBorrowStackBudget(t *testing.T) {
+	dir := setup(t)
+	for _, count := range []int{64, 1024} {
+		var src strings.Builder
+		src.WriteString("package main\n//go:noinline\nfunc read(p *int)int{return *p}\nfunc sum()int{\n")
+		for i := range count {
+			fmt.Fprintf(&src, "x%d:=1;p%d:=&x%d\n", i, i, i)
+		}
+		src.WriteString("total:=0\n")
+		for i := range count {
+			fmt.Fprintf(&src, "total+=read(p%d)\n", i)
+		}
+		fmt.Fprintf(&src, "return total}\nfunc main(){if sum()==%d{println(\"pass\")}}", count)
+		write(t, dir, "main.go", src.String())
+		for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+			out, err := build(t, dir, flags...)
+			if count == 64 {
+				if err != nil {
+					t.Fatalf("guarded stack: %v\n%s", err, out)
+				}
+				if b, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(b) != "pass\n" {
+					t.Fatalf("run: %v %q", err, b)
+				}
+			} else if err == nil || !strings.Contains(out, "call chain exceeds the 16384-byte main stack") {
+				t.Fatalf("over-budget: %v\n%s", err, out)
+			}
+		}
+	}
+}
+
 func TestLocalScalarBorrowLoops(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ version, body string }{
@@ -144,5 +216,39 @@ type Ref *int
 				t.Fatalf("want %q: %v\n%s", tc.want, err, out)
 			}
 		})
+	}
+}
+
+// Escape information and ownership effects are separate parts of the
+// package contract. If escape analysis cannot keep the root on the stack,
+// the caller must stop before producing a checked archive.
+func TestLocalScalarBorrowEscapes(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", "package leaf\nfunc Read(p *int)int{return *p}")
+	must(goTool, "tool", "compile", "-p", "leaf", "-ownership", "-complete", "-pack", "-o", "leaf.a", "leaf.go")
+	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
+	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int)int{x:=n;p:=&x;return leaf.Read(p)}")
+	args := []string{"tool", "compile", "-ownership", "-complete", "-p", "use", "-importcfg", "cfg"}
+	must(goTool, append(args, "-o", "valid.a", "use.go")...)
+	archive, err := os.ReadFile(filepath.Join(dir, "leaf.a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(archive, []byte("esc:")) != 1 {
+		t.Fatal("expected a unique escape tag")
+	}
+	write(t, dir, "leaf.a", string(bytes.Replace(archive, []byte("esc:"), []byte("xxxx"), 1)))
+	for _, mode := range [][]string{nil, {"-N", "-l"}} {
+		flags := append([]string{}, args...)
+		flags = append(flags, mode...)
+		out, err := run(goTool, append(flags, "-o", "bad.a", "use.go")...)
+		if err == nil || !strings.Contains(out, "local pointer borrow requires a fixed stack slot") || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("heap-placed scalar: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "bad.a")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected rejected archive: %v", err)
+		}
 	}
 }

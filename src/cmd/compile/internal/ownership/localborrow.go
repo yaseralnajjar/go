@@ -41,16 +41,18 @@ func localBorrows(fn *ir.Func) map[*ir.Name]ir.OwnershipLocalBorrow {
 
 	// Check before lowering can replace a source use with a saved argument.
 	// Capturing either name would take the borrow outside this proof.
-	captured := make(map[*ir.Name]bool)
+	captured := make(map[*ir.Name]*ir.ClosureExpr)
 	var visit func(n, parent, grand ir.Node)
 	visit = func(n, parent, grand ir.Node) {
 		switch n := n.(type) {
 		case *ir.ClosureExpr:
+			// Unified IR passes a capture through each intervening literal.
+			// Each function checks its own body, including its direct literals.
 			for _, v := range n.Func.ClosureVars {
-				captured[v.Canonical()] = true
-			}
-			for _, stmt := range n.Func.Body {
-				visit(stmt, nil, nil)
+				root := v.Canonical()
+				if captured[root] == nil {
+					captured[root] = n
+				}
 			}
 		case *ir.Name:
 			if b, ok := borrows[n]; ok && !localBorrowUse(n, b.Def, parent, grand) {
@@ -69,9 +71,17 @@ func localBorrows(fn *ir.Func) map[*ir.Name]ir.OwnershipLocalBorrow {
 	for _, stmt := range fn.Body {
 		visit(stmt, nil, nil)
 	}
-	for p, b := range borrows {
-		if captured[p] || captured[b.Root] {
-			reject(b.Def, "local pointer borrow and its scalar root cannot be captured")
+	for _, p := range fn.Dcl {
+		b, ok := borrows[p]
+		if !ok {
+			continue
+		}
+		lit := captured[p]
+		if lit == nil {
+			lit = captured[b.Root]
+		}
+		if lit != nil {
+			reject(lit, "local pointer borrow and its scalar root cannot be captured")
 		}
 	}
 	return borrows
@@ -99,22 +109,55 @@ func localBorrowUse(p *ir.Name, def *ir.AssignStmt, parent, grand ir.Node) bool 
 }
 
 // CheckLocalBorrows verifies the frozen source identities after loop-variable
-// transformation and escape analysis. One reassignment oracle covers the body.
+// transformation and escape analysis. ReassignOracle visits nested closures,
+// so they share their outer function's oracle.
 func CheckLocalBorrows(pkg *ir.Package) {
-	for fn, borrows := range pkg.OwnershipLocalBorrows {
-		var oracle ir.ReassignOracle
-		oracle.Init(fn)
-		for p, b := range borrows {
-			addr, ok := b.Def.Y.(*ir.AddrExpr)
-			if !ok || addr.X != b.Root || b.Def.X != p || p.Defn != b.Def ||
-				oracle.Reassigned(p) || p.Addrtaken() || p.Esc() == ir.EscHeap ||
-				b.Root.Class != ir.PAUTO || b.Root.Esc() == ir.EscHeap {
+	if len(pkg.OwnershipLocalBorrows) == 0 {
+		return
+	}
+	oracles := make(map[*ir.Func]*ir.ReassignOracle)
+	var oracleFor func(*ir.Func) *ir.ReassignOracle
+	oracleFor = func(fn *ir.Func) *ir.ReassignOracle {
+		if o := oracles[fn]; o != nil {
+			return o
+		}
+		var o *ir.ReassignOracle
+		if fn.ClosureParent != nil {
+			o = oracleFor(fn.ClosureParent)
+		} else {
+			o = new(ir.ReassignOracle)
+			o.Init(fn)
+		}
+		oracles[fn] = o
+		return o
+	}
+	for _, fn := range pkg.Funcs {
+		borrows := pkg.OwnershipLocalBorrows[fn]
+		if len(borrows) == 0 {
+			continue
+		}
+		oracle := oracleFor(fn)
+		verified := 0
+		for _, p := range fn.Dcl {
+			b, ok := borrows[p]
+			if !ok {
+				continue
+			}
+			verified++
+			if p.Addrtaken() || p.Esc() == ir.EscHeap || b.Root.Class != ir.PAUTO || b.Root.Esc() == ir.EscHeap {
 				reject(b.Def, "local pointer borrow requires a fixed stack slot")
 				continue
+			}
+			addr, ok := b.Def.Y.(*ir.AddrExpr)
+			if !ok || addr.X != b.Root || b.Def.X != p || p.Defn != b.Def || oracle.Reassigned(p) {
+				base.FatalfAt(b.Def.Pos(), "ownership: local pointer borrow %v lost its defining assignment", p)
 			}
 			if base.Flag.LowerM > 1 {
 				base.WarnfAt(b.Def.Pos(), "ownership: verified local borrow %v of %v", p, b.Root)
 			}
+		}
+		if verified != len(borrows) {
+			base.FatalfAt(fn.Pos(), "ownership: missing local pointer borrow declaration in %v", fn)
 		}
 	}
 }

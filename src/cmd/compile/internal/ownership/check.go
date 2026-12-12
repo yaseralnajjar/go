@@ -89,7 +89,11 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		before := base.Errors()
 		c.localBorrows = localBorrows(fn)
+		if base.Errors() != before {
+			continue
+		}
 		if c.localBorrows != nil {
 			if pkg.OwnershipLocalBorrows == nil {
 				pkg.OwnershipLocalBorrows = make(map[*ir.Func]map[*ir.Name]ir.OwnershipLocalBorrow)
