@@ -153,11 +153,11 @@ func TestScalarResultSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof := []byte("GoOB\x02\x01\x00\x00")
+	proof := []byte("GoOB\x03\x01\x00\x00")
 	if bytes.Count(archive, proof) != 1 {
 		t.Fatal("missing unique multiple-result proof")
 	}
-	for _, tag := range []byte{1, 2} {
+	for _, tag := range []byte{1, 3} {
 		mutated := bytes.Clone(proof)
 		mutated[6] = tag
 		write(t, dir, "leaf.a", string(bytes.Replace(archive, proof, mutated, 1)))

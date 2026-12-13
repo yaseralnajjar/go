@@ -58,6 +58,12 @@ type Package struct {
 	// checking local calls, before computing read-only effects.
 	OwnershipSummaries map[*Func]OwnershipSummary
 
+	// OwnershipFixedCalls identifies source acquisitions to recheck after escape analysis.
+	OwnershipFixedCalls map[*Func]map[*CallExpr]*Name
+
+	// OwnershipFixedLengths holds source lengths until the post-escape factory audit.
+	OwnershipFixedLengths map[*Func]int64
+
 	// Imports, listed in source order.
 	// See golang.org/issue/31636.
 	Imports []*types.Pkg
@@ -91,11 +97,12 @@ type Package struct {
 	PluginExports []*Name
 }
 
-// OwnershipSummary describes a direct call. Result is zero for a non-pointer
-// result, one for fresh ownership, and two plus the index of a returned
-// pointer formal otherwise. Each ReadOnly bit certifies a call-duration
+// OwnershipSummary describes a direct call. Result is zero for scalar results or no result,
+// one for a fresh pointer, two for a fixed slice allocation, and three plus
+// the formal index for a returned pointer parameter. Each ReadOnly bit certifies a call-duration
 // borrow that is neither written through nor returned.
 type OwnershipSummary struct {
-	Result   uint64
-	ReadOnly []byte
+	Result              uint64
+	SliceCap, ElemBytes uint64 // present only for a fixed slice result
+	ReadOnly            []byte
 }

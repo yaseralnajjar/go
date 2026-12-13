@@ -122,7 +122,7 @@ func checkWorkerMappings(t *testing.T, path string, wantMaps, wantAtWrite int) {
 
 // Assign a stable label to each lifetime. The kernel may reuse the address
 // of an earlier mapping and accepts an unmap of an already-unmapped range.
-func workerMappingEvents(t *testing.T, trace string) []string {
+func workerMappingEvents(t *testing.T, trace string, payloadSizes ...int) []string {
 	t.Helper()
 	data, err := os.ReadFile(trace)
 	if err != nil {
@@ -149,6 +149,9 @@ func workerMappingEvents(t *testing.T, trace string) []string {
 				}
 				r.name = string("AB"[stacks-1])
 			} else {
+				if payloadSizes != nil && (payloads >= len(payloadSizes) || r.size != fmt.Sprint(payloadSizes[payloads])) {
+					t.Fatalf("unexpected payload allocation %d: %s", payloads+1, line)
+				}
 				payloads++
 				r.name = fmt.Sprint(payloads)
 			}

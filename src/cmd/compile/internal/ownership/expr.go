@@ -218,6 +218,10 @@ func (c *checker) variadicPack(a ir.Node, deferred bool) bool {
 }
 
 func (c *checker) call(n *ir.CallExpr, deferred bool) loan {
+	if n.Type() != nil && n.Type().IsSlice() {
+		reject(n, "a returned slice needs a defining local assignment")
+		return loan{}
+	}
 	if n.Type() != nil && n.Type().IsFuncArgStruct() {
 		reject(n, "multiple results must be assigned to scalar variables")
 		return loan{}

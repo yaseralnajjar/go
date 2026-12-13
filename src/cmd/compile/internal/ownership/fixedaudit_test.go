@@ -1,0 +1,110 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"testing"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+)
+
+func TestFixedSliceDropAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("fixed.audit", "audit")
+	elem := types.Types[types.TUINT8]
+	slice := types.NewSlice(elem)
+	f := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
+	p := ir.NewNameAt(pos, pkg.Lookup("s"), slice)
+	p.Class, p.Curfn = ir.PAUTO, f
+	define := ir.NewAssignStmt(pos, p, nil)
+	p.Defn = define
+	q := ir.NewNameAt(pos, pkg.Lookup("t"), slice)
+	q.Class, q.Curfn = ir.PAUTO, f
+	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFree"), types.NewSignature(nil, []*types.Field{
+		types.NewField(pos, nil, types.NewPtr(elem)), types.NewField(pos, nil, types.Types[types.TUINTPTR]),
+	}, nil))
+	drop := func(v *ir.Name, size int64) *ir.CallExpr {
+		addr := ir.NewUnaryExpr(pos, ir.OSPTR, v)
+		addr.SetType(types.NewPtr(elem))
+		return ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{addr, ir.NewUintptr(pos, size)})
+	}
+	ret := ir.NewReturnStmt(pos, nil)
+	cond := ir.NewBool(pos, true)
+	nested := ir.NewIfStmt(pos, cond, nil, nil)
+	nested.SetInit(ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{drop(p, 19)})})
+	length := ir.NewUnaryExpr(pos, ir.OLEN, p)
+	length.SetType(types.Types[types.TINT])
+	read := ir.NewAssignStmt(pos, ir.NewNameAt(pos, pkg.Lookup("n"), length.Type()), length)
+	for _, tc := range []struct {
+		name     string
+		body     ir.Nodes
+		wantPass bool
+	}{
+		{"fallthrough", ir.Nodes{define, drop(p, 19)}, true},
+		{"conditional", ir.Nodes{define, ir.NewIfStmt(pos, cond, ir.Nodes{drop(p, 19), ret}, nil), drop(p, 19)}, true},
+		{"early", ir.Nodes{drop(p, 19), define}, false},
+		{"duplicate", ir.Nodes{define, drop(p, 19), drop(p, 19)}, false},
+		{"missing", ir.Nodes{define, ret}, false},
+		{"wrongSize", ir.Nodes{define, drop(p, 1)}, false},
+		{"wrongAddress", ir.Nodes{define, drop(q, 19)}, false},
+		{"hiddenDrop", ir.Nodes{define, nested, drop(p, 19)}, false},
+		{"readAfterDrop", ir.Nodes{define, drop(p, 19), read, ret}, false},
+		{"readBeforeAdoption", ir.Nodes{read, define, drop(p, 19)}, false},
+		{"missingOneArm", ir.Nodes{define, ir.NewIfStmt(pos, cond, ir.Nodes{ret}, nil), drop(p, 19)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.Body = tc.body
+			a := fixedAudit{defs: map[*ir.Name]*ir.AssignStmt{p: define}, sizes: map[*ir.Name]int64{p: 19}, defined: make(map[*ir.Name]bool)}
+			if a.uses(f, nil) {
+				a.flow(f.Body, nil, true)
+			}
+			if (a.problem == "") != tc.wantPass {
+				t.Fatalf("unexpected validation result: %q", a.problem)
+			}
+		})
+	}
+}
+
+func TestFixedFactoryProof(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("fixed.proof", "proof")
+	word := types.Types[types.TUINT16]
+	array := types.NewArray(word, 11)
+	slice := types.NewSlice(word)
+	field := func(t *types.Type) *types.Field { return types.NewField(pos, nil, t) }
+	factory := ir.NewFunc(pos, pos, pkg.Lookup("F"), types.NewSignature(nil, nil, []*types.Field{field(slice)}))
+	makeResult := func(symbol string, backing *types.Type, bytes int64, high ir.Node) *ir.SliceExpr {
+		ptr := types.NewPtr(backing)
+		fn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(symbol), types.NewSignature(nil, []*types.Field{field(types.Types[types.TUINTPTR])}, []*types.Field{field(ptr)}))
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{ir.NewUintptr(pos, bytes)})
+		call.SetType(ptr)
+		s := ir.NewSliceExpr(pos, ir.OSLICEARR, call, nil, high, nil)
+		s.SetType(slice)
+		return s
+	}
+	for _, tc := range []struct {
+		name     string
+		result   *ir.SliceExpr
+		wantPass bool
+	}{
+		{"positive", makeResult("ownershipAlloc", array, 22, ir.NewInt(pos, 7)), true},
+		{"emptyWithCapacity", makeResult("ownershipAlloc", array, 22, ir.NewInt(pos, 0)), true},
+		{"wrongSize", makeResult("ownershipAlloc", array, 2, ir.NewInt(pos, 7)), false},
+		{"wrongSymbol", makeResult("makeslice", array, 22, ir.NewInt(pos, 7)), false},
+		{"wrongArray", makeResult("ownershipAlloc", types.NewArray(types.Types[types.TINT16], 11), 22, ir.NewInt(pos, 7)), false},
+		{"high", makeResult("ownershipAlloc", array, 22, ir.NewInt(pos, 12)), false},
+		{"variable", makeResult("ownershipAlloc", array, 22, ir.NewNameAt(pos, pkg.Lookup("n"), types.Types[types.TINT])), false},
+	} {
+		factory.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{tc.result})}
+		fact, ok := fixedFactorySummary(factory)
+		if ok != tc.wantPass || ok && (fact.Result != fixedSliceResult || fact.SliceCap != 11 || fact.ElemBytes != 2) {
+			t.Errorf("%s: fact=%v, ok=%v", tc.name, fact, ok)
+		}
+	}
+}

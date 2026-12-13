@@ -77,7 +77,7 @@ func TestPointerChannelHandoff(t *testing.T) {
 	}
 }
 
-func checkOwnershipMappingTrace(t *testing.T, app, want string) {
+func checkOwnershipMappingTrace(t *testing.T, app, want string, payloadSizes ...int) {
 	t.Helper()
 	testenv.MustHaveExecPath(t, "strace")
 	trace := filepath.Join(t.TempDir(), "trace")
@@ -88,7 +88,7 @@ func checkOwnershipMappingTrace(t *testing.T, app, want string) {
 	if err != nil || string(out) != "pass\n" {
 		t.Fatalf("trace: %v %q", err, out)
 	}
-	if got := strings.Join(workerMappingEvents(t, trace), " "); got != want {
+	if got := strings.Join(workerMappingEvents(t, trace, payloadSizes...), " "); got != want {
 		t.Fatalf("mapping events %q, want %q", got, want)
 	}
 }

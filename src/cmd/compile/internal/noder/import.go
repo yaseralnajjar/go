@@ -5,6 +5,7 @@
 package noder
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"internal/buildcfg"
@@ -289,6 +290,18 @@ func readExportData(f *os.File) (data string, err error) {
 	return
 }
 
+// A checked caller embeds allocation sizes from its imports. Verify the
+// stored fingerprint before accepting or re-exporting a proof, including
+// a structurally valid record whose size has changed. Keep the ordinary
+// import path and the diagnostics for malformed proof records intact.
+var invalidOwnershipFingerprints []string
+
+func CheckOwnershipFingerprints() {
+	for _, path := range invalidOwnershipFingerprints {
+		base.Errorf("ownership: export data fingerprint mismatch for %q", path)
+	}
+}
+
 // addFingerprint reads the linker fingerprint included at the end of
 // the exportdata.
 func addFingerprint(path string, data string) error {
@@ -297,6 +310,12 @@ func addFingerprint(path string, data string) error {
 	pos := len(data) - len(fingerprint)
 	if pos < 0 {
 		return fmt.Errorf("missing linker fingerprint in exportdata, but found %q", data)
+	}
+	if base.Flag.Ownership {
+		digest := sha256.Sum256([]byte(data[:pos]))
+		if string(digest[:len(fingerprint)]) != data[pos:] {
+			invalidOwnershipFingerprints = append(invalidOwnershipFingerprints, path)
+		}
 	}
 	buf := []byte(data[pos:])
 

@@ -21,7 +21,8 @@ import (
 const (
 	summaryMagic     = "GoOB"
 	freshResult      = 1
-	firstParamResult = 2
+	fixedSliceResult = 2
+	firstParamResult = 3
 )
 
 func readsParam(bits []byte, i int) bool {
@@ -98,6 +99,14 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
 	data = binary.AppendUvarint(data, fact.Result)
 	w.Write(data)
+	if fact.Result == fixedSliceResult {
+		if _, pending := typecheck.Target.OwnershipFixedLengths[fn]; pending || !validFixedSummary(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid verified slice summary for %v", fn)
+		}
+		data = binary.AppendUvarint(header[:0], fact.SliceCap)
+		data = binary.AppendUvarint(data, fact.ElemBytes)
+		w.Write(data)
+	}
 	w.Write(fact.ReadOnly)
 }
 
@@ -110,7 +119,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		return err
 	}
 	validResult := fact.Result == 0 && scalarResults(sig)
-	if fact.Result != 0 {
+	if fact.Result == fixedSliceResult {
+		validResult = validFixedSummary(fn, *fact)
+	} else if fact.Result != 0 {
 		validResult = sig.NumResults() == 1 && pointer(sig.Result(0).Type)
 	}
 	if !validResult {
@@ -160,6 +171,20 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if !ok || result >= firstParamResult && result-firstParamResult >= count {
 		return nil, errors.New("invalid result ordinal")
 	}
+	fact := ir.OwnershipSummary{Result: result}
+	if result == fixedSliceResult {
+		if count != 0 {
+			return nil, errors.New("invalid slice factory arity")
+		}
+		fact.SliceCap, ok = summaryUint(r)
+		if !ok {
+			return nil, errors.New("invalid slice capacity")
+		}
+		fact.ElemBytes, ok = summaryUint(r)
+		if !ok || !validFixedSize(fact.SliceCap, fact.ElemBytes) {
+			return nil, errors.New("invalid slice allocation size")
+		}
+	}
 	n := (arity + 7) / 8
 	if r.Len() != n {
 		return nil, errors.New("invalid bitmap length")
@@ -171,5 +196,6 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if arity%8 != 0 && bits[n-1]>>uint(arity%8) != 0 {
 		return nil, errors.New("invalid bitmap")
 	}
-	return &ir.OwnershipSummary{Result: result, ReadOnly: bits}, nil
+	fact.ReadOnly = bits
+	return &fact, nil
 }

@@ -78,14 +78,14 @@ func TestSummary(t *testing.T) {
 	}
 	for _, wire := range []string{
 		trailer(0, 0, nil), trailer(1, 0, nil), trailer(2, 0, []byte{1}), trailer(1, 0, []byte{2}), trailer(1, 0, []byte{1, 0}),
-		trailer(1, 3, []byte{0}), summaryMagic + "\x02\x81\x00\x00\x01", summaryMagic + "\x02\x01\x80\x00\x01",
-		summaryMagic + "\x02" + strings.Repeat("\xff", 10),
+		trailer(1, firstParamResult+1, []byte{0}), summaryMagic + "\x03\x81\x00\x00\x01", summaryMagic + "\x03\x01\x80\x00\x01",
+		summaryMagic + "\x03" + strings.Repeat("\xff", 10),
 	} {
 		if got, err := readSummary(strings.NewReader(wire), 1); got != nil || err == nil {
 			t.Errorf("invalid %x: got %v, %v", wire, got, err)
 		}
 	}
-	for _, wire := range []string{"", "other", summaryMagic + "\x03\x01\xff"} {
+	for _, wire := range []string{"", "other", summaryMagic + "\x04\x01\xff"} {
 		if got, err := readSummary(strings.NewReader(wire), 1); got != nil || err != nil {
 			t.Errorf("unknown %x: got %v, %v", wire, got, err)
 		}
@@ -113,10 +113,19 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, 0, []byte{1}))
 	f.Add(uint16(8), trailer(8, 1, []byte{0xff}))
 	f.Add(uint16(9), trailer(9, 3, []byte{0, 1}))
+	f.Add(uint16(0), trailer(0, fixedSliceResult, []byte{4, 8}))
 	f.Add(uint16(0), summaryMagic)
 	f.Fuzz(func(t *testing.T, count uint16, data string) {
 		fact, err := readSummary(strings.NewReader(data), int(count))
-		if fact != nil && (err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || trailer(int(count), fact.Result, fact.ReadOnly) != data) {
+		if fact == nil {
+			return
+		}
+		tail := fact.ReadOnly
+		if fact.Result == fixedSliceResult {
+			tail = binary.AppendUvarint(nil, fact.SliceCap)
+			tail = binary.AppendUvarint(tail, fact.ElemBytes)
+		}
+		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || trailer(int(count), fact.Result, tail) != data {
 			t.Fatalf("noncanonical result for %d formals: %v, %v", count, fact, err)
 		}
 	})

@@ -63,7 +63,7 @@ func TestImportedResultRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const proof = "GoOB\x02\x03\x03\x00" // result is formal 1, no read-only formals
+	const proof = "GoOB\x03\x03\x04\x00" // result is formal 1, no read-only formals
 	if bytes.Count(archive, []byte(proof)) != 1 {
 		t.Fatal("missing unique proof in exported leaf")
 	}
@@ -72,12 +72,12 @@ func TestImportedResultRecord(t *testing.T) {
 		{"absent", "xxxx\x02\x03\x03\x00", "missing ownership summary"},
 		{"unknown version", "GoOB\x7f\x03\x03\x00", "missing ownership summary"},
 		{"old version", "GoOB\x01\x03\x03\x00", "missing ownership summary"},
-		{"arity", "GoOB\x02\x02\x03\x00", "invalid formal count"},
-		{"no pointer", "GoOB\x02\x03\x00\x00", "result kind does not match signature"},
-		{"scalar formal", "GoOB\x02\x03\x02\x00", "invalid returned formal"},
-		{"wrong pointer type", "GoOB\x02\x03\x04\x00", "invalid returned formal"},
-		{"past last formal", "GoOB\x02\x03\x05\x00", "invalid result ordinal"},
-		{"returned formal marked read-only", "GoOB\x02\x03\x03\x02", "invalid returned formal"},
+		{"arity", "GoOB\x03\x02\x04\x00", "invalid formal count"},
+		{"no pointer", "GoOB\x03\x03\x00\x00", "result kind does not match signature"},
+		{"scalar formal", "GoOB\x03\x03\x03\x00", "invalid returned formal"},
+		{"wrong pointer type", "GoOB\x03\x03\x05\x00", "invalid returned formal"},
+		{"past last formal", "GoOB\x03\x03\x06\x00", "invalid result ordinal"},
+		{"returned formal marked read-only", "GoOB\x03\x03\x04\x02", "invalid returned formal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "fixture.a", string(bytes.Replace(archive, []byte(proof), []byte(tc.wire), 1)))

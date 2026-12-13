@@ -303,6 +303,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 
 	slice.Funcs(typecheck.Target.Funcs)
 	if base.Flag.Ownership {
+		ownership.CheckFixedSlices(typecheck.Target)
 		ownership.CheckLocalBorrows(typecheck.Target)
 		base.ExitIfErrors()
 	}
@@ -389,6 +390,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	// Write object data to disk.
 	if base.Flag.Ownership {
 		// Backend workers have joined. Report failures before writing any object.
+		noder.CheckOwnershipFingerprints()
 		for _, fn := range typecheck.Target.Funcs {
 			for _, p := range typecheck.Target.OwnershipClosures[fn] {
 				entry := p.Literal.Func.LSym

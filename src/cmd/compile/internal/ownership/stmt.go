@@ -27,6 +27,12 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 			list = append(list, dropSlice(pos, record))
 			continue
 		}
+		if bytes, ok := c.fixed[p]; ok {
+			addr := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OSPTR, p))
+			list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", p.Type().Elem()),
+				[]ir.Node{addr, ir.NewUintptr(pos, bytes)}, false))
+			continue
+		}
 		slot := c.dropSlot(p)
 		t := p.Type().Elem()
 		drop := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", t),

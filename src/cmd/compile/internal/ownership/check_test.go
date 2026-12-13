@@ -636,7 +636,7 @@ func TestImportedWritePaths(t *testing.T) {
 }
 
 // Exercise the real import path with fixed-length changes to a compiler
-// fixture. Unknown formats must withhold the proof. V2 must reject bits
+// fixture. Unknown formats must withhold the proof. V3 must reject bits
 // on ineligible formals before it checks calls.
 func TestBorrowSummaryReader(t *testing.T) {
 	dir := setup(t)
@@ -648,20 +648,20 @@ func TestBorrowSummaryReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []byte("GoOB\x02\x04\x00\x03")
+	want := []byte("GoOB\x03\x04\x00\x03")
 	if bytes.Count(src, want) != 1 {
-		t.Fatal("missing unique V2 summary in fixture")
+		t.Fatal("missing unique V3 summary in fixture")
 	}
 	write(t, dir, "importcfg", "packagefile leaf=fixture.a\n")
 	write(t, dir, "caller.go", "package caller\nimport \"leaf\"\nfunc Use(p,q *int) int {return leaf.Read(p,p,0,q)}")
 	for _, tc := range []struct{ name, trailer, diag string }{
 		{"valid", string(want), ""},
-		{"unknown", "GoOB\x03\x04\x00\x03", "missing ownership summary"},
+		{"unknown", "GoOB\x04\x04\x00\x03", "missing ownership summary"},
 		{"unrecognized", "test\x02\x04\x00\x03", "missing ownership summary"},
-		{"pointer result on scalar", "GoOB\x02\x04\x01\x03", "result kind does not match signature"},
-		{"scalar", "GoOB\x02\x04\x00\x07", "ineligible formal"},
-		{"blank", "GoOB\x02\x04\x00\x0b", "ineligible formal"},
-		{"padding", "GoOB\x02\x04\x00\x13", "invalid bitmap"},
+		{"pointer result on scalar", "GoOB\x03\x04\x01\x03", "result kind does not match signature"},
+		{"scalar", "GoOB\x03\x04\x00\x07", "ineligible formal"},
+		{"blank", "GoOB\x03\x04\x00\x0b", "ineligible formal"},
+		{"padding", "GoOB\x03\x04\x00\x13", "invalid bitmap"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "fixture.a", string(bytes.Replace(src, want, []byte(tc.trailer), 1)))
@@ -707,7 +707,7 @@ func TestForwardedBorrowProof(t *testing.T) {
 		}
 		// The intermediate package declares only a generic function.
 		// The only possible concrete two-formal proof is leaf.Sum's.
-		if bytes.Count(mid, []byte("GoOB\x02\x02\x00\x03")) != 1 {
+		if bytes.Count(mid, []byte("GoOB\x03\x02\x00\x03")) != 1 {
 			t.Fatal("missing forwarded proof for leaf.Sum")
 		}
 		must(goTool, args("caller", frames)...)

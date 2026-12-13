@@ -77,6 +77,18 @@ func Check(pkg *ir.Package) {
 	for _, fn := range checked {
 		functions[fn] = true
 		recordResultParam(pkg, fn)
+		if fn.Sym().Linkname == "" && fn.Pragma&^ir.Noinline == 0 && concreteBody(fn) {
+			ir.WithFunc(fn, func() {
+				if lowerFixedFactory(pkg, fn) {
+					fact, ok := fixedFactorySummary(fn)
+					if !ok {
+						reject(fn, "cannot verify fixed slice factory")
+						return
+					}
+					saveSummary(pkg, fn, fact)
+				}
+			})
+		}
 	}
 	for _, fn := range checked {
 		if fn.IsPackageInit() && len(fn.Body) == 0 {
@@ -91,6 +103,10 @@ func Check(pkg *ir.Package) {
 		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || fn.Type().Recv() != nil || !scalarResults(fn.Type())) {
 			reject(fn, "multiple results require a named function returning integers or booleans")
 			continue
+		}
+		if pkg.OwnershipSummaries[fn].Result == fixedSliceResult {
+			fn.Pragma |= ir.Nosplit
+			continue // the complete body is the verified allocation and return
 		}
 		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
 		before := base.Errors()
@@ -221,6 +237,7 @@ type checker struct {
 	loops           []loopScope
 	dead            bool                  // the current path terminated in return, break, or continue
 	guarded         map[*ir.Name]bool     // cleanup slots cleared by a move into a nested scope
+	fixed           map[*ir.Name]int64    // immutable slice headers with a certified allocation size
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool
 	live            map[*ir.Name]int // initialized owners and incoming exclusive borrows
