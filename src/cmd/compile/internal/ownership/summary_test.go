@@ -132,6 +132,18 @@ func TestFixedSliceSummarySize(t *testing.T) {
 	}
 }
 
+func TestFixedSliceSummaryResultType(t *testing.T) {
+	initReleaseTestTypes()
+	word := types.Types[types.TINT64]
+	for _, typ := range []*types.Type{word, types.NewPtr(word)} {
+		result := types.NewField(src.NoXPos, nil, typ)
+		fn := ir.NewFunc(src.NoXPos, src.NoXPos, &types.Sym{Name: "F", Pkg: types.LocalPkg}, types.NewSignature(nil, nil, []*types.Field{result}))
+		if err := ReadSummary(strings.NewReader(trailer(0, fixedSliceResult, []byte{1, 8})), fn); err == nil || err.Error() != "result kind does not match signature" {
+			t.Errorf("fixed slice record with result %v: %v", typ, err)
+		}
+	}
+}
+
 func FuzzReadSummary(f *testing.F) {
 	initReleaseTestTypes()
 	f.Add(uint16(1), trailer(1, 0, []byte{1}))

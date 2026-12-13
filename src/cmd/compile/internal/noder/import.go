@@ -11,6 +11,7 @@ import (
 	"internal/buildcfg"
 	"internal/exportdata"
 	"internal/pkgbits"
+	"io"
 	"os"
 	pathpkg "path"
 	"runtime"
@@ -312,7 +313,10 @@ func addFingerprint(path string, data string) error {
 		return fmt.Errorf("missing linker fingerprint in exportdata, but found %q", data)
 	}
 	if base.Flag.Ownership {
-		digest := sha256.Sum256([]byte(data[:pos]))
+		h := sha256.New()
+		// Hash the mapped string in bounded chunks, including large imports.
+		io.Copy(h, io.LimitReader(strings.NewReader(data), int64(pos)))
+		digest := h.Sum(nil)
 		if string(digest[:len(fingerprint)]) != data[pos:] {
 			invalidOwnershipFingerprints = append(invalidOwnershipFingerprints, path)
 		}

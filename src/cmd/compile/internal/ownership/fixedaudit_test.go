@@ -52,6 +52,8 @@ func TestFixedSliceDropAudit(t *testing.T) {
 		{"missing", ir.Nodes{define, ret}, false},
 		{"wrongSize", ir.Nodes{define, drop(p, 1)}, false},
 		{"wrongAddress", ir.Nodes{define, drop(q, 19)}, false},
+		{"switchExit", ir.Nodes{define, ir.NewSwitchStmt(pos, nil, []*ir.CaseClause{ir.NewCaseStmt(pos, nil, ir.Nodes{ret})}), drop(p, 19)}, false},
+		{"nestedDefinition", ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{define}), drop(p, 19)}, false},
 		{"hiddenDrop", ir.Nodes{define, nested, drop(p, 19)}, false},
 		{"readAfterDrop", ir.Nodes{define, drop(p, 19), read, ret}, false},
 		{"readBeforeAdoption", ir.Nodes{read, define, drop(p, 19)}, false},
@@ -68,6 +70,27 @@ func TestFixedSliceDropAudit(t *testing.T) {
 			}
 		})
 	}
+	factory := ir.NewFunc(pos, pos, pkg.Lookup("factory"), types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, slice)}))
+	call := ir.NewCallExpr(pos, ir.OCALLFUNC, factory.Nname, nil)
+	call.SetType(slice)
+	define.Y = call
+	call.NoInline = true
+	if !fixedAcquisition(f, define, p, call) {
+		t.Fatal("rejected certified acquisition")
+	}
+	call.NoInline = false
+	if fixedAcquisition(f, define, p, call) {
+		t.Fatal("accepted acquisition after NoInline was cleared")
+	}
+	inline := ir.NewInlinedCallExpr(pos, ir.Nodes{define}, nil)
+	for _, node := range []ir.Node{define, inline, drop(p, 19)} {
+		var a fixedAudit
+		f.Body = ir.Nodes{node}
+		if a.uses(f, nil) || a.problem == "" {
+			t.Errorf("missed untracked acquisition or release in %v", node.Op())
+		}
+	}
+
 }
 
 func TestFixedFactoryProof(t *testing.T) {
@@ -105,6 +128,20 @@ func TestFixedFactoryProof(t *testing.T) {
 		fact, ok := fixedFactorySummary(factory)
 		if ok != tc.wantPass || ok && (fact.Result != fixedSliceResult || fact.SliceCap != 11 || fact.ElemBytes != 2) {
 			t.Errorf("%s: fact=%v, ok=%v", tc.name, fact, ok)
+		}
+	}
+
+	factory.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{makeResult("ownershipAlloc", array, 22, ir.NewInt(pos, 7))})}
+	expected, ok := fixedFactorySummary(factory)
+	if !ok {
+		t.Fatal("missing original fact")
+	}
+	for _, tc := range []struct{ length, capacity, width int64 }{{7, 11, 2}, {6, 11, 2}, {7, 12, 2}, {7, 11, 1}} {
+		fact := expected
+		fact.SliceCap, fact.ElemBytes = uint64(tc.capacity), uint64(tc.width)
+		_, ok := verifiedFixedFactory(factory, fact, tc.length)
+		if ok != (tc.length == 7 && tc.capacity == 11 && tc.width == 2) {
+			t.Errorf("verifiedFixedFactory with %+v returned %t", tc, ok)
 		}
 	}
 }

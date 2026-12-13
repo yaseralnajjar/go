@@ -169,6 +169,14 @@ func CheckFixedSlices(pkg *ir.Package) {
 	checkFixedConsumers(pkg)
 }
 
+// Re-derive the local certificate from the final body and compare it with
+// the promise used to lower callers, including the source result length.
+func verifiedFixedFactory(fn *ir.Func, expected ir.OwnershipSummary, length int64) (ir.OwnershipSummary, bool) {
+	actual, ok := fixedFactorySummary(fn)
+	return actual, ok && actual.SliceCap == expected.SliceCap && actual.ElemBytes == expected.ElemBytes &&
+		expected.Result == fixedSliceResult && bound(fixedReturn(fn).Results[0].(*ir.SliceExpr).High, -1) == length
+}
+
 func checkFixedFactories(pkg *ir.Package) {
 	if len(pkg.OwnershipFixedLengths) == 0 {
 		return
@@ -180,9 +188,8 @@ func checkFixedFactories(pkg *ir.Package) {
 		}
 		expected := pkg.OwnershipSummaries[fn]
 		delete(pkg.OwnershipSummaries, fn)
-		actual, ok := fixedFactorySummary(fn)
-		if !ok || actual.SliceCap != expected.SliceCap || actual.ElemBytes != expected.ElemBytes ||
-			bound(fixedReturn(fn).Results[0].(*ir.SliceExpr).High, -1) != length {
+		actual, ok := verifiedFixedFactory(fn, expected, length)
+		if !ok {
 			reject(fn, "fixed slice allocation proof changed during compilation")
 			continue
 		}

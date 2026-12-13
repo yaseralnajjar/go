@@ -19,19 +19,24 @@ type fixedAudit struct {
 	sizes   map[*ir.Name]int64
 	defined map[*ir.Name]bool
 	exits   int
+	loops   int
 	problem string
 	at      ir.Node
 }
 
 func checkFixedConsumers(pkg *ir.Package) {
-	if len(pkg.OwnershipFixedCalls) == 0 {
-		return
-	}
 	for _, fn := range pkg.Funcs {
 		calls := pkg.OwnershipFixedCalls[fn]
 		if len(calls) == 0 {
+			// Inlining and other rewrites can introduce a call in a function
+			// the source checker never recorded. Check those bodies as well.
+			var a fixedAudit
+			if !a.uses(fn, nil) {
+				reject(a.at, a.problem)
+			}
 			continue
 		}
+		delete(pkg.OwnershipFixedCalls, fn)
 		if !fixedHost(fn) {
 			reject(fn, "invalid fixed slice consumer")
 			continue
@@ -48,8 +53,7 @@ func checkFixedConsumers(pkg *ir.Package) {
 				continue
 			}
 			fact, proven := fixedCallee(call)
-			if !proven || !call.NoInline || calls[call] != p || p.Curfn != fn || p.Class != ir.PAUTO ||
-				p.Defn != as || p.Addrtaken() || p.Esc() == ir.EscHeap || a.defs[p] != nil || !types.Identical(p.Type(), call.Type()) {
+			if !proven || !fixedAcquisition(fn, as, p, call) || calls[call] != p || a.defs[p] != nil {
 				reject(as, "invalid fixed slice acquisition")
 				continue
 			}
@@ -71,6 +75,14 @@ func checkFixedConsumers(pkg *ir.Package) {
 			base.WarnfAt(fn.Pos(), "ownership: verified %d fixed slice acquisitions in %v on %d exits", len(a.defs), fn, a.exits)
 		}
 	}
+	for fn := range pkg.OwnershipFixedCalls {
+		reject(fn, "fixed slice consumer disappeared during compilation")
+	}
+}
+
+func fixedAcquisition(fn *ir.Func, as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr) bool {
+	return call.NoInline && p.Curfn == fn && p.Class == ir.PAUTO && p.Defn == as &&
+		!p.Addrtaken() && p.Esc() != ir.EscHeap && types.Identical(p.Type(), call.Type())
 }
 
 func (a *fixedAudit) fail(n ir.Node, msg string) {
@@ -99,13 +111,35 @@ func fixedStatement(parent, child ir.Node) bool {
 }
 
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
-	if borrowRuntimeCall(n) == "ownershipFree" && !fixedStatement(parent, n) {
-		a.fail(n, "fixed slice release in an expression")
-		return false
+	if borrowRuntimeCall(n) == "ownershipFree" {
+		call := n.(*ir.CallExpr)
+		if len(call.Args) != 0 && call.Args[0].Op() == ir.OSPTR {
+			addr := call.Args[0].(*ir.UnaryExpr)
+			if p, ok := addr.X.(*ir.Name); !ok || a.defs[p] == nil {
+				a.fail(n, "fixed slice release without a verified acquisition")
+				return false
+			}
+		}
+		if len(a.defs) != 0 && !fixedStatement(parent, n) {
+			a.fail(n, "fixed slice release outside an audited statement list")
+			return false
+		}
 	}
-	for _, init := range n.Init() {
-		if ir.Any(init, func(x ir.Node) bool { return borrowRuntimeCall(x) == "ownershipFree" }) {
-			a.fail(init, "fixed slice release in an initializer")
+	if len(a.defs) != 0 {
+		for _, init := range n.Init() {
+			if init.Op() != ir.ODCL && init.Op() != ir.OAS && init.Op() != ir.OAS2 {
+				a.fail(init, "unsupported fixed slice statement initializer")
+				return false
+			}
+		}
+		switch n.Op() {
+		case ir.ORETURN, ir.OBREAK, ir.OCONTINUE, ir.OBLOCK, ir.OIF, ir.OFOR, ir.ORANGE, ir.OSWITCH, ir.OSELECT:
+			if !fixedStatement(parent, n) {
+				a.fail(n, "fixed slice control flow outside an audited statement list")
+				return false
+			}
+		case ir.OINLCALL:
+			a.fail(n, "unsupported inlined control flow in fixed slice consumer")
 			return false
 		}
 	}
@@ -162,9 +196,13 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		a.fail(parent, "unsupported use of a fixed slice owner")
 		return false
 	}
-	if call, ok := n.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC && call.Type() != nil && call.Type().IsSlice() {
+	switch n.Op() {
+	case ir.OCALLFUNC, ir.OCALLMETH, ir.OCALLINTER, ir.OINLCALL:
+		if n.Type() == nil || !n.Type().IsSlice() {
+			break
+		}
 		as, ok := parent.(*ir.AssignStmt)
-		if !ok || as.Y != call {
+		if !ok || as.Y != n {
 			a.fail(n, "unbound fixed slice result")
 			return false
 		}
@@ -261,13 +299,27 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				return false
 			}
 		case *ir.ForStmt:
+			a.loops++
 			a.flow(s.Body, live, false)
+			a.loops--
 		case *ir.RangeStmt:
+			a.loops++
 			a.flow(s.Body, live, false)
+			a.loops--
+		case *ir.Decl, *ir.AssignListStmt, *ir.AssignOpStmt, *ir.CallExpr:
+			// These statements have no control-flow successors of their own.
+		case *ir.BranchStmt:
+			if a.loops == 0 || (s.Op() != ir.OBREAK && s.Op() != ir.OCONTINUE) || s.Label != nil {
+				a.fail(n, "unsupported fixed slice control flow")
+			}
+			return false
 		case *ir.ReturnStmt:
 			if len(live) != 0 {
 				a.fail(n, "return without fixed slice release")
 			}
+			return false
+		default:
+			a.fail(n, "unsupported fixed slice control flow")
 			return false
 		}
 	}

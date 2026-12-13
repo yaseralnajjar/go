@@ -5,7 +5,11 @@
 package ownership_test
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"internal/exportdata"
 	"internal/testenv"
 	"os"
 	"path/filepath"
@@ -61,6 +65,18 @@ func TestFixedSliceRejections(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/factory.go", fixedLeaf)
 	for _, tc := range []struct{ name, decl, body, want string }{
+		{"ifInit", "", "if s:=leaf.New();len(s)>0 {}", "top-level local"},
+		{"forInit", "", "for s:=leaf.New();len(s)>0; {break}", "slice assignment requires a local owner"},
+		{"switchInit", "", "switch s:=leaf.New();len(s){case 1:}", "slice assignment requires a local owner"},
+		{"callArgument", "", "_=leaf.Sum(leaf.New())", "expected a borrow"},
+		{"rangeCall", "", "for range leaf.New(){}", "expected a borrow"},
+		{"spawnFactory", "", "go leaf.New()", "goroutine"},
+		{"indirect", "", "f:=leaf.New;s:=f();_=len(s)", "unsupported local type"},
+		{"gotoHost", "", "s:=leaf.New();goto L;L:_=len(s)", "top-level local"},
+		{"method", "type V int;func (V) F()[]byte{return make([]byte,1)}", "", "unsupported function declaration"},
+		{"extraStatement", "func F()[]byte{println(1);return make([]byte,1)}", "", "cannot return a slice borrow"},
+		{"nonconstant", "func C()int{return 1};func F()[]byte{return make([]byte,C())}", "", "cannot return a slice borrow"},
+		{"pointerElement", "func F()[]*int{return make([]*int,1)}", "", "unsupported parameter or result type"},
 		{"bare", "", "leaf.New()", "defining local assignment"},
 		{"deferred", "", "defer leaf.New()", "defining local assignment"},
 		{"blank", "", "_=leaf.New()", "expected a scalar"},
@@ -80,11 +96,11 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"rebind", "", "s:=leaf.New();s=leaf.New();_=len(s)", "top-level local"},
 		{"append", "", "s:=leaf.New();s=append(s,1);_=len(s)", "cannot grow"},
 		{"copyHeader", "", "s:=leaf.New();t:=s;_=len(t)", "fresh constant-size"},
-		{"mutateHeader", "func reset(p *[]leaf.Word){ *p=nil }", "s:=leaf.New();reset(&s)", "ownership:"},
+		{"mutateHeader", "func reset(p *[]leaf.Word){ *p=nil }", "s:=leaf.New();reset(&s)", "fixed slice result requires a top-level local"},
 		{"closure", "", "s:=leaf.New();func(){_=len(s)}()", "top-level local"},
 		{"global", "var s=leaf.New()", "_=len(s)", "package variables"},
 		{"worker", "func worker(ch chan int){s:=leaf.New();ch<-len(s)}", "c:=make(chan int);go worker(c);_= <-c", "top-level local"},
-		{"genericFactory", "func F[T ~int]()[]T{return make([]T,2)}", "s:=F[int]();_=len(s)", "slice"},
+		{"genericFactory", "func F[T ~int]()[]T{return make([]T,2)}", "s:=F[int]();_=len(s)", "cannot return a slice borrow"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\nvar _ = leaf.New\n"+tc.decl+"\nfunc main(){"+tc.body+"}")
@@ -131,25 +147,44 @@ func TestFixedSliceSummary(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "caller.o")); !os.IsNotExist(err) {
 		t.Fatalf("changed capacity produced an object: %v", err)
 	}
-	for _, bad := range [][]byte{
-		[]byte("GoOB\x02\x00\x02\x09\x02"), []byte("GoOB\x03\x00\x01\x09\x02"),
-		[]byte("GoOB\x03\x00\x02\x00\x02"), []byte("GoOB\x03\x00\x02\x09\x01"),
-		[]byte("GoOB\x03\x00\x02\x09\x00"), []byte("GoOB\x03\x00\x02\x89\x00"),
+	for _, tc := range []struct{ record, diagnostic string }{
+		{"GoOB\x02\x00\x02\x09\x02", "fixed slice result requires a top-level local"},
+		{"GoOB\x03\x00\x01\x09\x02", "invalid bitmap length"},
+		{"GoOB\x03\x00\x02\x00\x02", "invalid slice allocation size"},
+		{"GoOB\x03\x00\x02\x09\x01", "result kind does not match signature"},
+		{"GoOB\x03\x00\x02\x09\x00", "invalid slice allocation size"},
+		{"GoOB\x03\x00\x02\x09\x03", "invalid slice allocation size"},
+		{"GoOB\x03\x00\x02\x89\x00", "invalid slice capacity"},
 	} {
-		write(t, dir, "leaf.a", string(bytes.Replace(obj, want, bad, 1)))
-		if msg, err := run(goTool, args...); err == nil || strings.Contains(msg, "internal compiler error") {
-			t.Fatalf("%x: %v, %s", bad, err, msg)
+		modified := bytes.Replace(obj, want, []byte(tc.record), 1)
+		// Supply a consistent package fingerprint so that only the
+		// independent summary decoder can reject the modified proof.
+		data, err := exportdata.ReadUnified(bufio.NewReader(bytes.NewReader(modified)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		offset := bytes.Index(modified, data)
+		if offset < 0 || len(data) < 8 {
+			t.Fatal("missing unified export data")
+		}
+		end := offset + len(data)
+		digest := sha256.Sum256(modified[offset : end-8])
+		copy(modified[end-8:end], digest[:8])
+		write(t, dir, "leaf.a", string(modified))
+		msg, err := run(goTool, args...)
+		if err == nil || !strings.Contains(msg, tc.diagnostic) || strings.Contains(msg, "fingerprint mismatch") {
+			t.Fatalf("%x: want %q, got %v, %s", tc.record, tc.diagnostic, err, msg)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "caller.o")); !os.IsNotExist(err) {
-			t.Fatalf("%x produced an object: %v", bad, err)
+			t.Fatalf("%x produced an object: %v", tc.record, err)
 		}
 	}
 }
 
 func TestFixedSliceReuse(t *testing.T) {
 	dir := setup(t)
-	write(t, dir, "main.go", `package main
-func factory() []byte {return make([]byte,64)}
+	const program = `package main
+func factory() []byte {return make([]byte,%d)}
 func dirty(s []byte){for i:=range s{s[i]=37}}
 func use() bool {
 	s:=factory()
@@ -158,14 +193,17 @@ func use() bool {
 	dirty(s)
 	return total==0
 }
-func main(){for range 10000 {if !use(){return}}; println("ok")}`)
-	for _, flags := range [][]string{nil, {"-ownership"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("build %v: %v\n%s", flags, err, out)
-		}
-		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
-		if err != nil || string(out) != "ok\n" {
-			t.Fatalf("%v: %v, %q", flags, err, out)
+func main(){for range 10000 {if !use(){return}}; println("ok")}`
+	for _, capacity := range []int{64, 65, 4096} {
+		write(t, dir, "main.go", fmt.Sprintf(program, capacity))
+		for _, flags := range [][]string{nil, {"-ownership"}} {
+			if out, err := build(t, dir, flags...); err != nil {
+				t.Fatalf("build %v: %v\n%s", flags, err, out)
+			}
+			out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+			if err != nil || string(out) != "ok\n" {
+				t.Fatalf("%v: %v, %q", flags, err, out)
+			}
 		}
 	}
 }
