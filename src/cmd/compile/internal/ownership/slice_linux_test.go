@@ -31,6 +31,31 @@ func TestOwnedAppendMappings(t *testing.T) {
 	if out, err := build(t, dir, "-ownership", src); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
+	// This workload fits in one group of pool pages. Repeating it also
+	// detects failure to release an earlier group on scope exit.
+	if out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "-e", "trace=mmap,mremap,munmap", filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+		t.Fatalf("pooled workload: %v %q", err, out)
+	}
+	if data, err := os.ReadFile(trace); err != nil || len(data) != 0 {
+		t.Fatalf("unexpected mappings: %v\n%s", err, data)
+	}
+
+	// Grow beyond the pool and through several private mapping sizes.
+	write(t, dir, "main.go", `package main
+func run() int {
+	var s []int
+	for i:=range 32768{s=append(s,i)}
+	sum:=0
+	for _,v:=range s{sum+=v}
+	return sum
+}
+func main(){
+	for range 128{if run()!=32768*32767/2{return}}
+	println("ok")
+}`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build large workload: %v\n%s", err, out)
+	}
 	for _, errno := range []string{"native", "ENOMEM", "EPERM", "ENOSYS", "EFAULT", "EINVAL"} {
 		t.Run(errno, func(t *testing.T) {
 			args := []string{"-qq", "-o", trace, "-e", "trace=mmap,mremap,munmap"}

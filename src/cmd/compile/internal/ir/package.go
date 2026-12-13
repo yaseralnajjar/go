@@ -62,6 +62,9 @@ type Package struct {
 	OwnershipBorrowEntries map[*Func]*OwnershipClosure
 	OwnershipBorrowDrops   map[*Func]map[*Name]*Name
 
+	// OwnershipDrains marks loops that consume a message or break on every iteration.
+	OwnershipDrains map[*ForStmt]bool
+
 	// OwnershipAppends associates checked self-appends with their backing allocation records.
 	OwnershipAppends map[*CallExpr]*Name
 

@@ -296,9 +296,9 @@ func (c *checker) exchange(n ir.Node, value ir.Node, dst *ir.AssignStmt) ir.Node
 
 // The runtime can resume a goroutine solely to drop its owners. Establish
 // the result slot's final ownership before taking the cancellation exit.
-func (c *checker) checkedExchange(pos src.XPos, dst, call ir.Node) ir.Nodes {
+func (c *checker) checkedExchange(pos src.XPos, dst, call ir.Node, extra ...ir.Node) ir.Nodes {
 	cancelled := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
-	assign := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{dst, cancelled}, ir.Nodes{call})
+	assign := ir.NewAssignListStmt(pos, ir.OAS2, append(ir.Nodes{dst, cancelled}, extra...), ir.Nodes{call})
 	drops := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, nil))
 	return ir.Nodes{typecheck.Stmt(assign), typecheck.Stmt(ir.NewIfStmt(pos, cancelled, drops, nil))}
 }
@@ -336,6 +336,9 @@ func (c *checker) exchangePointer(n ir.Node, p *ir.Name, sending bool) ir.Node {
 }
 
 func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
+	if len(recv.Init()) == 0 && len(dst) == 2 && scalar(recv.Type()) {
+		return c.commaReceive(n.(*ir.AssignListStmt))
+	}
 	if len(recv.Init()) != 0 || len(dst) > 1 {
 		reject(n, "shared channel requires a single-value receive")
 		return n

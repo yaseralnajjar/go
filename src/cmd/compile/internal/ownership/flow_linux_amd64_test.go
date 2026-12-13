@@ -26,6 +26,16 @@ func main(){
 	p=leaf.New(p[0])
 	if p[0]==2{println("pass")}
 }`, "1 2 -1 write -2"},
+		{"division", `
+func report(p *leaf.Page){if p[0]==1{println("pass")}}
+func divide(x,y int){
+	p:=leaf.New(x)
+	defer report(p)
+	defer func(){if recover()!=nil{}}()
+	x/=y
+	println("bad")
+}
+func main(){divide(1,0)}`, "1 write -1"},
 		{"bounds", `
 func report(p *leaf.Page){if p[0]==1{println("pass")}}
 func main(){

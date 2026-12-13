@@ -65,6 +65,10 @@ func Check(pkg *ir.Package) {
 		}
 	}
 	before := base.Errors()
+	lowerClosureResults(pkg)
+	if base.Errors() != before {
+		return
+	}
 	handlers := recoveryHandlers(pkg.Funcs)
 	if base.Errors() != before {
 		return
@@ -87,6 +91,7 @@ func Check(pkg *ir.Package) {
 	// Range-defer lowering appends drain functions while checking these bodies.
 	// Only this original set participates in write-effect inference.
 	checked := pkg.Funcs
+	protocol := planChannel(checked)
 	var replacementCalls []*ir.CallExpr
 	effects := effects{callers: make(map[*ir.Name][]*ir.Name)}
 	functions := make(map[*ir.Func]bool)
@@ -132,6 +137,7 @@ func Check(pkg *ir.Package) {
 			continue // the entire body is a verified allocation or projection
 		}
 		c := checker{fn: fn, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		c.protocol = protocol
 		c.ownedMaps = ownedMaps[fn]
 		c.frame = frameBindings(fn)
 		if c.frame != nil {
@@ -279,6 +285,7 @@ type checker struct {
 	stored           map[*ir.Name]*ir.OwnershipClosure
 	captureDrops     map[*ir.Name]*ir.Name
 
+	protocol        channelProtocol
 	sharedMake      *ir.AssignStmt // validated definition of the shared channel
 	workers         workerPlan
 	shared          *ir.Name // the sole shared channel local or formal

@@ -269,15 +269,17 @@ var runtimeDecls = [...]struct {
 	{"ownershipChanInfo", funcTag, 171},
 	{"ownershipWorkerID", funcTag, 172},
 	{"ownershipSpawn", funcTag, 9},
-	{"ownershipExchange", funcTag, 173},
-	{"ownershipWorkerExchange", funcTag, 173},
-	{"ownershipExchangePointer", funcTag, 174},
-	{"ownershipWorkerExchangePointer", funcTag, 174},
+	{"ownershipClose", funcTag, 173},
+	{"ownershipReceive", funcTag, 174},
+	{"ownershipExchange", funcTag, 175},
+	{"ownershipWorkerExchange", funcTag, 175},
+	{"ownershipExchangePointer", funcTag, 176},
+	{"ownershipWorkerExchangePointer", funcTag, 176},
 	{"KeepAlive", funcTag, 11},
 }
 
 func runtimeTypes() []*types.Type {
-	var typs [175]*types.Type
+	var typs [177]*types.Type
 	typs[0] = types.ByteType
 	typs[1] = types.NewPtr(typs[0])
 	typs[2] = types.Types[types.TANY]
@@ -451,8 +453,10 @@ func runtimeTypes() []*types.Type {
 	typs[170] = newSig(params(typs[6]), params(typs[6]))
 	typs[171] = newSig(params(typs[6]), params(typs[13]))
 	typs[172] = newSig(nil, params(typs[13]))
-	typs[173] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
-	typs[174] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
+	typs[173] = newSig(params(typs[7]), nil)
+	typs[174] = newSig(params(typs[7]), params(typs[24], typs[6], typs[6]))
+	typs[175] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
+	typs[176] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
 	return typs[:]
 }
 

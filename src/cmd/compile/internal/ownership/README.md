@@ -50,12 +50,24 @@ Here the return transfers ownership to the caller. The assignment moves it from 
 | Borrows | Pointer parameters and slice parameters borrow for one call. Taking a local address or slicing an array for a call needs no annotation. Read-only parameters can share a borrow, including those of concrete, directly imported functions with a checked summary. A write requires exclusive access to its field, array element, or slice capacity. Constant projections can prove disjointness. Closure captures and imported formals without a proof require exclusive access. |
 | Slices | Local zero values and constant-size `make`, slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. A local slice of integers or booleans can grow using `s = append(s, x, y)`. A local view can stay live across growth if it refers to the initial compiler-owned backing array. A view of dynamically grown storage must end before another append. |
 | Channels | A private buffered channel has constant positive capacity. Integer and boolean elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive must bind a new owner. The checker rejects operations that could block or panic. |
-| Goroutines | Main can launch up to 64 named workers, including directly imported functions, on a single OS thread. They share one channel of capacity 0 through 256 and take scalar arguments by value. Each message is a scalar or a unique heap owner. A scalar communication with a default case supports nonblocking select. |
+| Goroutines | Main can launch up to 64 named workers, including directly imported functions, on a single OS thread. They share one channel of capacity 0 through 256 and take scalar arguments by value. Each message is a scalar or a unique heap owner. Scalar channels support comma-ok receives and a communication with a default case. A unique producer can close the channel under the rules below. |
 | Maps | Fresh local maps with integer or boolean keys and integer or boolean values support indexing, comma-ok reads into scalar names, assignment, compound assignment, deletion, clearing and length. Named key, value and map types are supported. A private map with constant keys can also own pointers under the restrictions below. An unnamed map in a generic function can use directly instantiated integer or boolean key and value parameters. |
 | Control flow | Conditionals, scalar switches and loops with scoped initializers, supported `for` and `range` loops, returns, and unlabeled break and continue. A conditional move leaves the original name usable only if every path that reaches the next use retains it. Moving a value from outside a repeated loop into its body is rejected. |
 | Deferred calls | A direct named call or string print outside a loop can be deferred. A non-nested integer range over a constant of at most eight can also defer direct calls with integer, boolean or static string arguments and string prints. Arguments are evaluated at registration. On normal return, registered calls execute in reverse order before ownership cleanup. Borrowed storage must live through the call. |
 | Functions | Direct calls in checked packages, methods on named scalar value receivers, simple scalar generic instantiations and immediately invoked function literals with checked captures. Integer instantiations of `cmp.Compare` and `cmp.Less` can call their nested generic helpers. The standard library’s generic `cmp.Or` accepts individual integer arguments as well as a borrowed slice passed using `s...`. A local interface can dispatch directly to up to four inferred scalar receiver types. A stored local function literal can read and update integer or boolean locals and parameters in its enclosing frame and can borrow a stable pointer during a call. Recursive call chains are unsupported. |
 | I/O | `print` and `println` accept a single static string and write to standard error. |
+
+### Returning a closure
+
+A private function can return a single function literal that captures its integer and Boolean parameters. Bind the result directly in the body of a nongeneric named function.
+
+```go
+func counter(n int) func() int {
+	return func() int { n++; return n }
+}
+```
+
+Each call such as `f := counter(3)` initializes independent storage in the caller. The compiler preserves argument evaluation order with one parallel assignment. Calls to `f` borrow those slots. A deferred call saves its explicit arguments when registered and observes the same slots on exit. Copying the function value, taking its address, capturing it again and launching it as a goroutine remain unsupported. [Lowering](closureresult.go) · [Tests](closureresult_test.go)
 
 ### Local borrows and slice views
 
@@ -78,7 +90,7 @@ A local slice view borrows its source. Its capacity determines the overlap check
 
 A [returned view](viewresult.go) can also come from another package. A direct function can return its sole slice argument or a constant projection such as `return s[1:3:3]`. Each caller must establish the required length or capacity before the call. The result must be bound to a local name. The [post-escape audit](fixedaudit.go) checks that the call, source and destination still match the original proof. The result borrows the backing store and has no separate release.
 
-[Recovery](bounds.go) handles a single indexed read or string slice assigned to a name or returned directly under an active recovery handler. The base and indices must be names or constants. The generated guard tests the full-width bounds before committing the result. Other dynamic bounds checks can still prevent a checked link.
+[Recovery](bounds.go) handles a single indexed read or string slice assigned to a name or returned directly under an active recovery handler. A scalar array or slice store can use the same guard when its right side is a name or constant. The base and indices must be names or constants. The generated guard tests the full-width bounds before committing the result. With simple operands, integer division and remainder by zero and negative shifts also unwind. These guards cover a single return, assignment to a name and compound assignment to a name. Other dynamic checks can still prevent a checked link.
 
 #### Borrowing and slice growth measurements
 
@@ -91,7 +103,7 @@ A [returned view](viewresult.go) can also come from another package. A direct fu
 | [Append](testdata/bench/results/linux-amd64-v6-append.json) | Ordinary | 11.29 | 9.65 | 13.43 | 8.19 | 6,632 | 217,232,599 |
 | Append | Ownership | 11.48 | 10.63 | 13.63 | 9.14 | 72 | 197,225,686 |
 
-The checked build took less CPU time for owner replacement and more for slice growth. The harness measures compilation separately from linking. Process measurements include startup and sample Linux VmHWM, which can miss short peaks. The smaller runtime affects both time and memory. These results do not predict performance on other workloads. Run from this directory with an available CPU in place of CPU 4.
+At `8f926c51` the checked build took less CPU time for owner replacement and more for slice growth. The harness measures compilation separately from linking. Process measurements include startup and sample Linux VmHWM, which can miss short peaks. The smaller runtime affects both time and memory. These results do not predict performance on other workloads. Run from this directory with an available CPU in place of CPU 4.
 
 ```sh
 for workload in borrowflow append; do
@@ -99,6 +111,19 @@ for workload in borrowflow append; do
         taskset -c 4 python3 testdata/bench/measure.py /path/to/bin/go --workload "$workload" --samples 101
 done
 ```
+
+#### Reusing adjacent pool pages
+
+Growth beyond a single 8 KiB page can claim an aligned group of eight pages from the existing 512 KiB pool. One atomic update reserves all eight. The runtime zeroes the group, then exposes only the capacity that ordinary Go would have granted. The cleanup record tracks the entire reservation. Single pages and groups compete for the same pool. An occupied group or a larger allocation can require a private mapping.
+
+| Workload | Mode | Compile ms | Elapsed ms | P95 ms | CPU ms | Peak RSS KiB | Operations/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Append](testdata/bench/results/linux-amd64-span-append.json) | Ordinary | 9.92 | 9.59 | 12.68 | 8.24 | 6,612 | 218,667,400 |
+| Append | Ownership | 10.03 | 3.25 | 3.99 | 2.37 | 108 | 645,077,466 |
+| [Worker append](testdata/bench/results/linux-amd64-span-workerappend.json) | Ordinary | 11.42 | 31.97 | 47.83 | 29.27 | 5,920 | 6,256,577 |
+| Worker append | Ownership | 11.75 | 12.97 | 15.86 | 11.61 | 916 | 15,417,483 |
+
+The same harness ran 101 samples of `append` and 51 of `workerappend`. The latter exchanges 100,000 values and their accumulated lengths through a channel. The append workload needed no mappings after this change. Its sampled peak rose from 72 to 108 KiB, and both checked workloads took slightly longer to compile than their ordinary counterparts in this run. [Pool tests](../../../../runtime/ownership_linux_amd64_test.go) · [Mapping and failure tests](slice_linux_test.go)
 
 ### Independent ownership of local fields and entries
 
@@ -236,7 +261,7 @@ A local variable declared as a named nonempty interface can hold a named integer
 
 ### Exceptional exits
 
-A function with no results or only integer and Boolean results can recover an explicit panic. Register an unconditional handler at the top level before the operation it protects.
+A function with no results or only integer, Boolean and static string results can recover an explicit panic. Register an unconditional handler at the top level before the operation it protects.
 
 ```go
 func check(n int) {
@@ -285,7 +310,7 @@ done
 
 ### Limits
 
-Multiple shared channels, shared channel close, selects with competing communications, parallel execution, shared pointer borrows across goroutines, general-purpose maps, exported or addressable package variables, general panic unwinding, arbitrary deferred closures, cgo, unsafe, reflection and the usual OS and I/O packages are outside this stage. Only compatible source packages can participate. Unsupported programs can fail in the compiler or when the linker detects an unsupported runtime dependency. The mode provides no general standard-library compatibility or formal safety proof.
+Multiple shared channels, close with competing senders, close on shared pointer channels, selects with competing communications, parallel execution, shared pointer borrows across goroutines, general-purpose maps, exported or addressable package variables, general panic unwinding, arbitrary deferred closures, cgo, unsafe, reflection and the usual OS and I/O packages are outside this stage. Only compatible source packages can participate. Unsupported programs can fail in the compiler or when the linker detects an unsupported runtime dependency. The mode provides no general standard-library compatibility or formal safety proof.
 
 A single receive can supply the right operand of `+=`, `-=`, `*=`, `&=`, `|=`, `^=` or `&^=` on a local integer, including a parameter or named result. For example, `sum += <-ch` receives once and updates `sum` after the receive completes. It uses the same channel checks as a standalone receive. A closed and drained private channel supplies zero. When main exits with the worker parked, the worker releases its owners without executing the pending update. Projected destinations, nested receive expressions and operators that can panic require a separate receive statement. [Differential tests](compoundreceive_test.go) · [Worker lifetime tests](worker_cleanup_linux_amd64_test.go)
 
@@ -293,7 +318,7 @@ A single receive can supply the right operand of `+=`, `-=`, `*=`, `&=`, `|=`, `
 
 The [version 6 compatibility run](testdata/compat/linux-amd64-v6.json) passed the same three dependency examples as version 5. All 16 ordinary builds matched official Go. Package initialization and borrowed results still leave many standard packages with unsupported types, imports or operations.
 
-The [roadmap corpus](corpus_test.go) runs each [language example](testdata/corpus/language) and [behavior example](testdata/corpus/semantics) in ordinary mode and two checked profiles. Both checked profiles run 19 of 24 language examples and 5 of 10 behavior examples. The other programs require an ownership diagnostic. These counts describe this corpus only.
+The [roadmap corpus](corpus_test.go) runs each [language example](testdata/corpus/language) and [behavior example](testdata/corpus/semantics) in ordinary mode and two checked profiles. Both checked profiles run 21 of 24 language examples and 5 of 10 behavior examples. The other programs require an ownership diagnostic. These counts describe this corpus only.
 
 ```sh
 # Run from src/cmd/compile/internal/ownership with this toolchain on PATH.
@@ -321,7 +346,7 @@ python3 src/cmd/compile/internal/ownership/testdata/compat/measure.py ./bin/go /
 
 The checker runs on typed IR before inlining. It follows declarations backwards from pointer returns, sends and replaceable slots to identify `new` expressions that need heap storage. A forward walk tracks definitely live owners. At an `if` or scalar `switch`, the checker intersects the live sets from branches that can continue. A heap move into an inner scope transfers cleanup to the new binding and clears the original pointer. The outer cleanup tests that pointer only at sites that may need a conditional release. Stack moves and moves into new declarations at the same depth need no runtime flag. Moving into an existing slot clears the source unless the assignment replenishes it. Local allocations can use Go's existing stack placement. A returned allocation uses an explicit allocation call. The caller releases any remaining owners in reverse slot order at an exit from the owning IR block, including loop backedges, break, continue and early return. A return expression is evaluated before surrounding owners are released. Moving the returned owner removes it from that exit's cleanup list. This stage uses lexical lifetimes and can retain an object beyond its last read.
 
-For a self-append, Go evaluates the operands and reuses capacity or its compiler-provided stack buffer as usual. When the slice needs more memory, the runtime uses Go's capacity growth rule and pointer-free size classes. Large private mappings can grow with Linux `mremap`. When resizing is unavailable, the runtime copies the live elements and releases the previous allocation. A two-word stack record holds the allocation address and size for the next growth or scope exit. A zero record covers nil slices and compiler-provided storage. The checker rejects copied slice headers, spread appends, growth of borrowed parameters and growth during a range or pending defer that borrows the backing array. Iteration over `len(s)` holds only the count and permits growth.
+For a self-append, Go evaluates the operands and reuses capacity or its compiler-provided stack buffer as usual. When the slice needs more memory, the runtime uses Go's capacity growth rule and pointer-free size classes. Large private mappings can grow with Linux `mremap`. When resizing is unavailable, the runtime copies the live elements and releases the previous allocation. A two-word stack record holds the allocation address and size for the next growth or scope exit. A zero record covers nil slices and compiler-provided storage. The checker rejects unproven aliases, spread appends, growth of borrowed parameters and growth during a range or pending defer that borrows the backing array. Iteration over `len(s)` holds only the count and permits growth.
 
 A supported `defer` saves its argument values at the point of registration. Each conditional site has a local registration flag. A normal exit replays these sites in reverse source order. For a supported range loop, the caller saves scalar arguments in fixed-size stack arrays and marks the iterations in which each site ran. One generated function per loop drains its registrations in reverse iteration and site order. This preserves the order even when a later iteration returns above an earlier registration. The linker checks the resulting stack bound. An explicit return assigns its result before running the calls, so a deferred write to a named result is visible to the caller. When a saved argument refers to an owner, that owner must stay live until the deferred call. An `if` joins pending borrows from paths that reach the next statement. The checker permits transferring a returned owner to the caller after its pending calls finish.
 
@@ -703,6 +728,31 @@ for i := range 64 {
 ```
 
 The scheduler maps a worker stack on first dispatch. A channel can deliver directly to a waiting receiver or hold an item in its FIFO buffer. A receive from a full buffer takes the oldest item and moves a blocked sender’s payload into the vacated slot. The buffer owns each queued pointer until delivery or teardown. Shared channels support `len` and `cap`. With one scalar send or receive and a default case, `select` evaluates the send expression before testing readiness. Since there is only one thread and no preemption, the following exchange sees the same queue state. A polling loop and a worker cycling messages through its own buffer could starve peers. The linker rejects general loops in either call graph, even if they contain channel operations. A finite range still runs until it finishes or parks, even if a peer is ready. The progress check cannot guarantee fairness. The readiness probe would need synchronization before enabling parallel workers. [Selection](select.go) · [Tests](select_test.go)
+
+A [single producer](drain.go) may close a shared scalar channel. Main can close at the top level if every worker takes a receive-only channel and no send follows the close. Alternatively a single send-capable worker in package main can close as its last statement. That worker must be launched directly once. Main cannot send in this case, and every other worker must take a receive-only channel.
+
+```go
+func produce(out chan<- int) {
+	for i := range 3 {
+		out <- i
+	}
+	close(out)
+}
+
+func main() {
+	c := make(chan int, 1)
+	go produce(c)
+	total := 0
+	for v := range c {
+		total += v
+	}
+	if total == 3 {
+		println("ok")
+	}
+}
+```
+
+Close preserves matched values, wakes blocked receivers and leaves buffered values in FIFO order. A receive on a closed, drained channel is ready and returns the zero value with a false status. The range loop exits before assigning that zero to the destination. A checked channel range requires a receive-only worker or a main receiver with a verified close. The body cannot send on the same channel. Every iteration must consume a message, park or exit. [Behavior tests](drain_test.go) · [Worker cleanup at close](drain_linux_amd64_test.go)
 
 Main returning cancels suspended workers. A deadlock also cancels main. The runtime removes unmatched waiters, resumes each suspended exchange once into its cleanup branch, drains remaining channel owners and releases all stacks. A matched goroutine is already runnable. Queued workers that never started own no stack and execute no user code. Cancellation skips user defers. A deadlock prints the diagnostic and exits with status 2. The checked runtime omits the usual goroutine stack dump. [Runtime protocol](../../../../runtime/ownership_handoff_linux_amd64.go) · [Lifetime tests](multiworker_linux_amd64_test.go)
 

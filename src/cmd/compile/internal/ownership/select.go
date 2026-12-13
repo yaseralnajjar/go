@@ -46,8 +46,8 @@ func (c *checker) trySelect(sel *ir.SelectStmt) ir.Node {
 		comm.Value = saved
 		transfer = comm
 	case *ir.AssignListStmt:
-		if comm.Op() != ir.OSELRECV2 || len(comm.Lhs) != 2 || !ir.IsBlank(comm.Lhs[1]) || len(comm.Rhs) != 1 {
-			reject(comm, "select requires a single-value receive")
+		if comm.Op() != ir.OSELRECV2 || len(comm.Lhs) != 2 || len(comm.Rhs) != 1 {
+			reject(comm, "select requires a scalar receive")
 			return sel
 		}
 		recv, ok := comm.Rhs[0].(*ir.UnaryExpr)
@@ -56,6 +56,11 @@ func (c *checker) trySelect(sel *ir.SelectStmt) ir.Node {
 			!ir.IsBlank(dst) && !types.Identical(dst.Type(), recv.Type()) {
 			reject(comm, "select requires a named destination on the shared channel")
 			return sel
+		}
+		if !ir.IsBlank(comm.Lhs[1]) {
+			comm.SetOp(ir.OAS2RECV)
+			transfer = comm
+			break
 		}
 		as := ir.NewAssignStmt(comm.Pos(), dst, recv)
 		as.SetInit(ir.TakeInit(comm))

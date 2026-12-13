@@ -325,6 +325,8 @@ func ownershipChanReady(sending bool) bool
 func ownershipChanInfo(capacity bool) int
 func ownershipWorkerID() int
 func ownershipSpawn()
+func ownershipClose(c unsafe.Pointer)
+func ownershipReceive(c unsafe.Pointer) (uint64, bool, bool)
 func ownershipExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)
 func ownershipWorkerExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)
 func ownershipExchangePointer(channel unsafe.Pointer, value *any, sending bool) (*any, bool)

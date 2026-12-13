@@ -7,6 +7,7 @@ package ownership
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 	"cmd/internal/src"
 	"maps"
 )
@@ -228,7 +229,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	for i, init := range n.Init() {
 		n.Init()[i] = c.stmt(init, false)
 	}
-	c.guardRead(n)
+	n = c.expandArithmetic(n)
+	c.guardFault(n)
 	switch n := n.(type) {
 	case *ir.GoDeferStmt:
 		if n.Op() == ir.ODEFER {
@@ -345,6 +347,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		case ir.OPANIC:
 			return c.localPanic(n)
 		case ir.OCLOSE:
+			if n == c.protocol.close && n.X == c.shared {
+				ch := typecheck.ConvNop(c.shared, types.Types[types.TUNSAFEPTR])
+				return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipClose"), ir.Nodes{ch}, false)
+			}
 			return c.closeLocal(n, allowOwner)
 		case ir.ORECV:
 			return c.receiveLocal(n, n, nil, allowOwner)
@@ -380,6 +386,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		c.loop(n, nil, nil)
 	case *ir.RangeStmt:
+		if c.shared != nil && n.X == c.shared {
+			return c.drain(n)
+		}
 		var root *ir.Name
 		switch {
 		case view(n.X.Type()):

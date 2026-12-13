@@ -15,8 +15,9 @@ import (
 // One exchange can be outstanding per G. In particular a second send must
 // not overwrite a value matched to a receiver that has yet to resume.
 type ownershipWait struct {
-	word  uint64
-	state uint8
+	word   uint64
+	state  uint8
+	closed bool // a blocked receiver was woken without a value
 }
 
 const (
@@ -46,6 +47,7 @@ type ownershipChannel struct {
 	requested             uint64
 	capacity, head, count uintptr
 	elemBytes             uintptr // zero for a scalar channel
+	closed                bool
 	buffer                [ownershipabi.MaxBuffered]ownershipMailbox
 }
 
@@ -82,7 +84,7 @@ func ownershipChanReady(sending bool) bool {
 	if sending {
 		return h.count < h.capacity || q.recvq.first != nil
 	}
-	return h.count != 0 || q.sendq.first != nil
+	return h.closed || h.count != 0 || q.sendq.first != nil
 }
 
 //go:nosplit
@@ -114,7 +116,8 @@ func ownershipExchange(channel unsafe.Pointer, value uint64, sending bool) (uint
 	if getg() != &ownershipMainG || channel != unsafe.Pointer(&ownershipHandoff) {
 		ownershipFatal()
 	}
-	return ownershipExchangeCore(&ownershipHandoff.main, value, sending)
+	word, cancelled, _ := ownershipExchangeCore(&ownershipHandoff.main, value, sending)
+	return word, cancelled
 }
 
 //go:nosplit
@@ -125,15 +128,72 @@ func ownershipWorkerExchange(channel unsafe.Pointer, value uint64, sending bool)
 	if getg() != &ownershipWorkerG[slot] || channel != unsafe.Pointer(&ownershipHandoff) {
 		ownershipFatal()
 	}
-	return ownershipExchangeCore(&ownershipHandoff.worker[slot], value, sending)
+	word, cancelled, _ := ownershipExchangeCore(&ownershipHandoff.worker[slot], value, sending)
+	return word, cancelled
+}
+
+//go:nosplit
+//go:noinline
+func ownershipCaller(channel unsafe.Pointer) *ownershipMailbox {
+	h := &ownershipHandoff
+	if channel != unsafe.Pointer(h) || h.elemBytes != 0 {
+		ownershipFatal()
+	}
+	gp := getg()
+	if gp == &ownershipMainG {
+		return &h.main
+	}
+	slot := (gp.goid - 1) & ownershipWorkerMask
+	if gp != &ownershipWorkerG[slot] {
+		ownershipFatal()
+	}
+	return &h.worker[slot]
+}
+
+// The checked sender has exclusive close rights. All queued receivers
+// are waiting on an empty channel. Preserve matched values and let later
+// receives drain any buffered messages before observing the closed state.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipClose(channel unsafe.Pointer) {
+	h, q := &ownershipHandoff, &ownershipNativeWait.channel.channel
+	own := ownershipCaller(channel)
+	if h.closed || own.state != ownershipIdle || q.sendq.first != nil || q.recvq.first != nil && h.count != 0 {
+		ownershipFatal()
+	}
+	h.closed = true
+	for q.recvq.first != nil {
+		peer, gp := ownershipWaitMatch(own, true)
+		if gp == nil || peer == nil {
+			ownershipFatal()
+		}
+		peer.word, peer.closed, peer.state = 0, true, ownershipMatched
+		ownershipReady(gp)
+	}
 }
 
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (uint64, bool) {
-	if own.state != ownershipIdle {
+func ownershipReceive(channel unsafe.Pointer) (uint64, bool, bool) {
+	return ownershipExchangeCore(ownershipCaller(channel), 0, false)
+}
+
+// Return the value, cancellation status and receive success separately.
+// A matched receive remains successful even if close precedes resumption.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (uint64, bool, bool) {
+	h := &ownershipHandoff
+	if own.state != ownershipIdle || sending && h.closed {
 		ownershipFatal()
+	}
+	if h.closed && h.count == 0 {
+		return 0, false, false
 	}
 	if peer, gp := ownershipWaitMatch(own, sending); peer != nil {
 		if sending {
@@ -146,7 +206,7 @@ func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (u
 			peer.state = ownershipMatched
 			ownershipReady(gp)
 		}
-		return value, false
+		return value, false, !sending
 	}
 	own.state = ownershipReceiving
 	if sending {
@@ -154,14 +214,14 @@ func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (u
 	}
 	ownershipPark(_Grunnable)
 	if own.state == ownershipCancelled {
-		return 0, true
+		return 0, true, false
 	}
 	if own.state != ownershipMatched {
 		ownershipFatal()
 	}
-	result := own.word
+	result, ok := own.word, !sending && !own.closed
 	own.ownershipWait = ownershipWait{}
-	return result, false
+	return result, false, ok
 }
 
 //go:nosplit

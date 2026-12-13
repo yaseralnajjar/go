@@ -10,6 +10,10 @@ import "unsafe"
 
 var OwnershipAlloc = ownershipAlloc
 var OwnershipFree = ownershipFree
+var OwnershipClaimSpan = ownershipClaimSpan
+
+const OwnershipSpanBytes = unsafe.Sizeof(ownershipSpan{})
+const OwnershipPageBytes = unsafe.Sizeof(ownershipPage{})
 
 // OwnershipPoolBits is called after all concurrent allocators and releasers
 // have synchronized with the test goroutine.

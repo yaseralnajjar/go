@@ -87,8 +87,8 @@ func TestWorkerSliceMappings(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			write(t, dir, "main.go", fmt.Sprintf(`package main
 //go:noinline
-func w(c chan int){var s []int;for i:=range 4096 {s=append(s,i)};sum:=0;for _,v:=range s{sum+=v};c<-sum;%s;println("late")}
-func main(){c:=make(chan int);go w(c);x:=<-c;%sif x==4096*4095/2 {println("pass")}}`, scenario.wop, scenario.mop))
+func w(c chan int){var s []int;for i:=range 32768 {s=append(s,i)};sum:=0;for _,v:=range s{sum+=v};c<-sum;%s;println("late")}
+func main(){c:=make(chan int);go w(c);x:=<-c;%sif x==32768*32767/2 {println("pass")}}`, scenario.wop, scenario.mop))
 			if out, err := build(t, dir, "-ownership"); err != nil {
 				t.Fatalf("build: %v\n%s", err, out)
 			}

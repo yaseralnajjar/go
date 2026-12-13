@@ -5611,8 +5611,10 @@ func (s *state) check(cmp *ssa.Value, fn *obj.LSym) {
 	s.startBlock(bNext)
 }
 
-func (s *state) intDivide(n ir.Node, a, b *ssa.Value) *ssa.Value {
-	needcheck := true
+func (s *state) intDivide(n *ir.BinaryExpr, a, b *ssa.Value) *ssa.Value {
+	// Ownership lowering may already have routed a zero divisor to a
+	// local recovery handler before evaluating this expression.
+	needcheck := !(base.Flag.Ownership && n.Bounded())
 	switch b.Op {
 	case ssa.OpConst8, ssa.OpConst16, ssa.OpConst32, ssa.OpConst64:
 		if b.AuxInt != 0 {

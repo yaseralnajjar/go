@@ -88,13 +88,22 @@ func bindRecoveryCaptures(host *ir.Func, call *ir.CallExpr, lit *ir.ClosureExpr)
 		}
 	}
 
+	for _, v := range fn.ClosureVars {
+		call.Args.Append(ir.NewAddrExpr(call.Pos(), v.Outer))
+	}
+	liftScalarCaptures(fn)
+	lit.SetType(fn.Type())
+	return true
+}
+
+// liftScalarCaptures turns the closure environment into leading pointer
+// arguments. Each invocation borrows the caller's scalar slots.
+func liftScalarCaptures(fn *ir.Func) {
 	params := make([]*types.Field, len(fn.ClosureVars))
 	decls := make([]*ir.Name, len(params))
 	bindings := make(map[*ir.Name]*ir.Name, len(params))
 	for i, v := range fn.ClosureVars {
-		arg := ir.NewAddrExpr(call.Pos(), v.Outer)
-		call.Args.Append(arg)
-		p := ir.NewNameAt(v.Pos(), typecheck.LookupNum(".recover", i), arg.Type())
+		p := ir.NewNameAt(v.Pos(), typecheck.LookupNum(".capture", i), types.NewPtr(v.Type()))
 		p.Class, p.Curfn = ir.PPARAM, fn
 		decls[i] = p
 		params[i] = types.NewField(p.Pos(), p.Sym(), p.Type())
@@ -120,9 +129,8 @@ func bindRecoveryCaptures(host *ir.Func, call *ir.CallExpr, lit *ir.ClosureExpr)
 	}
 	fn.ClosureVars = nil
 	fn.Dcl = append(decls, fn.Dcl...)
-	fn.Nname.SetType(types.NewSignature(nil, params, nil))
-	lit.SetType(fn.Type())
-	return true
+	params = append(params, fn.Type().Params()...)
+	fn.Nname.SetType(types.NewSignature(nil, params, fn.Type().Results()))
 }
 
 // localPanic evaluates the payload exactly once before unwinding.

@@ -71,3 +71,58 @@ func main(){var x,y []int;f(x,y)}`)
 		})
 	}
 }
+
+func TestRecoverStoreAndArithmetic(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Count int8
+func store(s []int,i int64,x int)(ok bool){
+	defer func(){if recover()!=nil{ok=false}}()
+	ok=true
+	s[i]=x
+	return
+}
+func set(i uint64)(v int) {
+	var a [2]int
+	defer func(){if recover()!=nil{v=13}}()
+	a[i]=42
+	return a[0]
+}
+func div(x,y int64)(z int64) {
+	z=11
+	defer func(){if recover()!=nil{z++}}()
+	z=x/y
+	return
+}
+func rem(x,y uint8)(z uint8) {
+	defer func(){if recover()!=nil{z=89}}()
+	return x%y
+}
+func update(x int,n int)(z int) {
+	z=x
+	defer func(){if recover()!=nil{z++}}()
+	z/=n
+	z<<=n
+	return
+}
+func left(n Count)(z int32) {
+	defer func(){if recover()!=nil{z=17}}()
+	return 2<<n
+}
+func right(x int16,n int64)(z int16) {
+	defer func(){if recover()!=nil{z=18}}()
+	return x>>n
+}
+func main(){
+	s:=make([]int,2)
+	if !store(s,1,4)||store(s,-1,5)||store(s,2,6)||s[0]!=0||s[1]!=4{return}
+	if set(0)!=42||set(1)!=0||set(^uint64(0))!=13{return}
+	if div(16,3)!=5||div(9,0)!=12||div(-1<<63,-1)!=-1<<63{return}
+	if rem(8,3)!=2||rem(8,0)!=89{return}
+	if update(8,0)!=9||update(8,2)!=16||update(8,-1)!=-7{return}
+	if left(-128)!=17||left(2)!=8||left(32)!=0||left(127)!=0{return}
+	if right(-100,-1)!=18||right(-100,3)!=-13||right(-100,1<<62)!=-1{return}
+	println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
+}

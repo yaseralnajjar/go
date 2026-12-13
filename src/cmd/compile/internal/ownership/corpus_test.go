@@ -17,7 +17,6 @@ import (
 // change in the corresponding proof and coverage expectations.
 func TestOwnershipCorpus(t *testing.T) {
 	unsupported := map[string]bool{
-		"channel-close": true, "closure-return": true,
 		"recursive-call": true, "two-channels": true, "utf16-import": true,
 		"before-store": true, "defer-slot": true, "losing-send": true, "partial-store": true, "receive-target": true,
 	}

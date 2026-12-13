@@ -19,6 +19,7 @@ import (
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/ssagen"
 	"cmd/compile/internal/staticinit"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/walk"
 	"cmd/internal/obj"
@@ -113,6 +114,10 @@ func prepareFunc(fn *ir.Func) {
 					fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagGlobal
 				}
 			case ir.OFOR, ir.OGOTO:
+				// A drain consumes one message or exits on each iteration.
+				if loop, ok := n.(*ir.ForStmt); ok && typecheck.Target.OwnershipDrains[loop] {
+					break
+				}
 				fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagUnbounded
 			case ir.OGO, ir.ODEFER:
 				base.FatalfAt(n.Pos(), "unlowered %v in ownership mode", n.Op())

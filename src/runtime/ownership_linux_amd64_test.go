@@ -132,6 +132,16 @@ func TestOwnershipPoolInvalid(t *testing.T) {
 			runtime.OwnershipFree(runtime.OwnershipAlloc(65), 64)
 		case "page-overflow":
 			runtime.OwnershipFree(runtime.OwnershipAlloc(8192), 8193)
+		case "span-size":
+			runtime.OwnershipFree(runtime.OwnershipClaimSpan(), runtime.OwnershipPageBytes)
+		case "span-interior":
+			runtime.OwnershipFree(unsafe.Add(runtime.OwnershipClaimSpan(), runtime.OwnershipPageBytes), runtime.OwnershipSpanBytes)
+		case "adjacent-pages":
+			p := runtime.OwnershipAlloc(runtime.OwnershipPageBytes)
+			for i := uintptr(1); i < runtime.OwnershipSpanBytes/runtime.OwnershipPageBytes; i++ {
+				runtime.OwnershipAlloc(runtime.OwnershipPageBytes)
+			}
+			runtime.OwnershipFree(p, runtime.OwnershipSpanBytes)
 		case "cell-interior":
 			runtime.OwnershipFree(unsafe.Add(runtime.OwnershipAlloc(64), 1), 1)
 		case "page-interior":
@@ -147,7 +157,7 @@ func TestOwnershipPoolInvalid(t *testing.T) {
 		}
 		t.Fatal("invalid allocation operation returned")
 	}
-	for _, op := range []string{"empty", "nil", "cell-size", "page-size", "page-overflow", "cell-interior", "page-interior", "cell-twice", "page-twice"} {
+	for _, op := range []string{"empty", "nil", "span-size", "span-interior", "adjacent-pages", "cell-size", "page-size", "page-overflow", "cell-interior", "page-interior", "cell-twice", "page-twice"} {
 		t.Run(op, func(t *testing.T) {
 			cmd := testenv.Command(t, os.Args[0], "-test.run=^TestOwnershipPoolInvalid$")
 			cmd.Env = append(cmd.Environ(), key+"="+op)
@@ -192,4 +202,68 @@ func readAfterStackGrowth(data []byte, before uintptr, depth int) byte {
 	i := depth % len(frame)
 	frame[i] = readAfterStackGrowth(data, before, depth+1)
 	return frame[i]
+}
+
+// Single pages and spans must exclude each other even when different
+// goroutines claim, dirty and release adjacent slots in the pool.
+func TestOwnershipSpanReuse(t *testing.T) {
+	const size = runtime.OwnershipSpanBytes
+	const count = 64 * runtime.OwnershipPageBytes / size
+	var blocks [count]ownedBlock
+	for i := range blocks {
+		p := runtime.OwnershipClaimSpan()
+		if p == nil {
+			t.Fatalf("full at %d", i)
+		}
+		blocks[i] = ownedBlock{p, size, byte(i + 1)}
+		data := blocks[i].bytes()
+		for j := range data {
+			data[j] = blocks[i].tag
+		}
+	}
+	if p := runtime.OwnershipClaimSpan(); p != nil {
+		t.Fatalf("claimed %p from full pool", p)
+	}
+	for _, b := range blocks {
+		for _, v := range b.bytes() {
+			if v != b.tag {
+				t.Fatal("overlapping spans")
+			}
+		}
+		runtime.OwnershipFree(b.ptr, size)
+	}
+	var work sync.WaitGroup
+	for i := range 16 {
+		work.Go(func() {
+			for j := range 32 {
+				b := ownedBlock{size: size, tag: byte(i + 1)}
+				if (j+i)%2 == 0 {
+					b.size = runtime.OwnershipPageBytes
+					b.ptr = runtime.OwnershipAlloc(b.size)
+				} else {
+					b.ptr = runtime.OwnershipClaimSpan()
+					if b.ptr == nil {
+						continue
+					}
+				}
+				data := b.bytes()
+				for k, v := range data {
+					if v != 0 {
+						t.Errorf("dirty byte at %p+%d", b.ptr, k)
+						break
+					}
+					data[k] = b.tag
+				}
+				runtime.Gosched()
+				if data[0] != b.tag || data[len(data)-1] != b.tag {
+					t.Error("payload changed")
+				}
+				runtime.OwnershipFree(b.ptr, b.size)
+			}
+		})
+	}
+	work.Wait()
+	if cells, pages := runtime.OwnershipPoolBits(); cells != 0 || pages != 0 {
+		t.Fatalf("live slots: %#x, %#x", cells, pages)
+	}
 }

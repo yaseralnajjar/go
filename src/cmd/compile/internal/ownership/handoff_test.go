@@ -215,8 +215,13 @@ func TestSharedChannelReject(t *testing.T) {
 		{"dead site", "c<-1", "go w(c); if false {go w(c)}", "direct worker spawns"},
 		{"nested", "c<-1", "for range 2 {go w(c); <-c}", "direct worker spawns"},
 		{"unbounded", "c<-1; for {}", "go w(c); <-c", "potentially unbounded"},
-		{"comma ok", "c<-1", "go w(c); _,ok:=<-c; if ok {return}", "single-value receive"},
-		{"close", "close(c)", "go w(c); <-c", "initialized private channel"},
+		{"two closes", "close(c);close(c)", "go w(c); <-c", "initialized private channel"},
+		{"sender after close", "close(c); c<-1", "go w(c); <-c", "initialized private channel"},
+		{"competing sender", "close(c)", "go w(c); c<-1", "initialized private channel"},
+		{"competing select", "close(c)", "go w(c); select{case c<-1:default:}", "initialized private channel"},
+		{"two producers", "close(c)", "go w(c);go w(c); <-c", "initialized private channel"},
+		{"repeated producer", "close(c)", "for range 2{go w(c)}; <-c", "initialized private channel"},
+		{"conditional close", "if len(c)==0{close(c)}", "go w(c); <-c", "initialized private channel"},
 		{"closure", "c<-1", "go func(){w(c)}()", "goroutines are unsupported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
