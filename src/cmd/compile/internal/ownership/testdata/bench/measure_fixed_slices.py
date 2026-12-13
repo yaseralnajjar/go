@@ -73,12 +73,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("go", type=lambda p: Path(p).resolve())
     parser.add_argument("--samples", type=int, default=31)
+    parser.add_argument("--workload", choices=("fixedslice", "mixed", "separate"), default="fixedslice")
+    parser.add_argument("--debug", action="store_true", help="disable inlining and optimization in both compilers")
     parser.add_argument("--seed", type=int, default=213)
     args = parser.parse_args()
     if args.samples < 2:
         parser.error("--samples must be at least 2")
     compiler = Path(subprocess.check_output([args.go, "env", "GOTOOLDIR"], text=True).strip()) / "compile"
-    template = (Path(__file__).parent / "fixedslice" / "main.go").read_text()
+    fixture = "fixedslice" if args.workload == "fixedslice" else "mixedframe"
+    template = (Path(__file__).parent / fixture / "main.go").read_text()
+    if args.workload == "separate":
+        if template.count("total += mixed(byte(i))") != 1:
+            raise ValueError("missing mixed owner control")
+        template = template.replace("total += mixed(byte(i))", "total += separate(byte(i))")
     for marker in ("const calls = 10000", "const capacity = 184", "func factory()", 'println("ok")'):
         if template.count(marker) != 1:
             raise ValueError(f"missing benchmark control {marker!r}")
@@ -98,11 +105,17 @@ def main():
             text = text.replace("const capacity = 184", f"const capacity = {capacity}")
             if noinline:
                 text = text.replace("func factory()", "//go:noinline\nfunc factory()")
+                if args.workload != "fixedslice":
+                    text = text.replace("func pointer()", "//go:noinline\nfunc pointer()")
             source.write_text(text)
             flags = ["-ownership"] if mode == "ownership" else []
             app = root / "app"
             compile_cmd = [compiler, "-complete", "-p", "main", *flags, "-o", root / "main.o", source]
-            subprocess.run([args.go, "build", *flags, "-o", app, source], check=True)
+            build_flags = list(flags)
+            if args.debug:
+                compile_cmd[1:1] = ["-N", "-l"]
+                build_flags.append("-gcflags=all=-N -l")
+            subprocess.run([args.go, "build", *build_flags, "-o", app, source], check=True)
             if subprocess.check_output([app], stderr=subprocess.STDOUT) != b"ready\nok\n":
                 raise RuntimeError(f"{key} produced an incorrect sum")
             timed(compile_cmd)
@@ -136,7 +149,7 @@ def main():
                 ))
     report = dict(
         toolchain=subprocess.check_output([args.go, "version"], text=True).strip(),
-        host=platform.platform(), samples=args.samples, seed=args.seed,
+        host=platform.platform(), samples=args.samples, seed=args.seed, workload=args.workload, debug=args.debug,
         cpu_affinity=sorted(os.sched_getaffinity(0)),
         environment={k: os.environ.get(k) for k in ("GOMAXPROCS", "GOAMD64", "GOFLAGS", "GOGC", "GOMEMLIMIT")},
         measurements=measurements, paired_median_minus_zero_call_control=deltas,

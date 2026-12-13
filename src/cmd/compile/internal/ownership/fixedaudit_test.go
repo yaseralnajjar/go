@@ -61,7 +61,7 @@ func TestFixedSliceDropAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f.Body = tc.body
-			a := fixedAudit{defs: map[*ir.Name]*ir.AssignStmt{p: define}, sizes: map[*ir.Name]int64{p: 19}, defined: make(map[*ir.Name]bool)}
+			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {define, 19}}, defined: make(map[*ir.Name]bool)}
 			if a.uses(f, nil) {
 				a.flow(f.Body, nil, true)
 			}
@@ -143,5 +143,67 @@ func TestFixedFactoryProof(t *testing.T) {
 		if ok != (tc.length == 7 && tc.capacity == 11 && tc.width == 2) {
 			t.Errorf("verifiedFixedFactory with %+v returned %t", tc, ok)
 		}
+	}
+}
+
+func TestMixedDropAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("mixed.audit", "audit")
+	elem := types.Types[types.TINT64]
+	ptr := types.NewPtr(elem)
+	field := func(t *types.Type) *types.Field { return types.NewField(pos, nil, t) }
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
+	owner := func(name string, typ *types.Type) (*ir.Name, *ir.AssignStmt) {
+		n := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+		n.Class, n.Curfn = ir.PAUTO, fn
+		as := ir.NewAssignStmt(pos, n, nil)
+		n.Defn = as
+		return n, as
+	}
+	p, birthP := owner("p", ptr)
+	s, birthS := owner("s", types.NewSlice(elem))
+	q, _ := owner("q", ptr)
+	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFree"), types.NewSignature(nil, []*types.Field{field(ptr), field(types.Types[types.TUINTPTR])}, nil))
+	drop := func(n ir.Node, size int64) *ir.CallExpr {
+		return ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{n, ir.NewUintptr(pos, size)})
+	}
+	addr := ir.NewUnaryExpr(pos, ir.OSPTR, s)
+	addr.SetType(ptr)
+	pdrop, sdrop := drop(p, 8), drop(addr, 16)
+	ret := ir.NewReturnStmt(pos, nil)
+	conv := ir.NewConvExpr(pos, ir.OCONVNOP, ptr, p)
+	deref := ir.NewStarExpr(pos, p)
+	deref.SetType(elem)
+	seen := ir.NewNameAt(pos, pkg.Lookup("read"), elem)
+	guard := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{pdrop}, nil)
+	init := ir.NewIfStmt(pos, ir.NewBool(pos, true), nil, nil)
+	init.SetInit(ir.Nodes{pdrop})
+	for _, tc := range []struct {
+		name string
+		tail ir.Nodes
+		ok   bool
+	}{
+		{"reverse", ir.Nodes{sdrop, pdrop, ret}, true},
+		{"wrongOrder", ir.Nodes{pdrop, sdrop, ret}, false},
+		{"wrongPointerSize", ir.Nodes{sdrop, drop(p, 16), ret}, false},
+		{"wrongSliceSize", ir.Nodes{drop(addr, 8), pdrop, ret}, false},
+		{"otherSlot", ir.Nodes{sdrop, drop(q, 8), ret}, false},
+		{"convertedPointer", ir.Nodes{sdrop, drop(conv, 8), ret}, false},
+		{"guard", ir.Nodes{sdrop, guard, ret}, false},
+		{"initializer", ir.Nodes{init, sdrop, pdrop, ret}, false},
+		{"readAfter", ir.Nodes{sdrop, pdrop, ir.NewAssignStmt(pos, seen, deref), ret}, false},
+		{"reassign", ir.Nodes{ir.NewAssignStmt(pos, p, q), sdrop, pdrop, ret}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn.Body = append(ir.Nodes{birthP, birthS}, tc.tail...)
+			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {birthP, 8}, s: {birthS, 16}}, defined: make(map[*ir.Name]bool), mixed: true}
+			if a.uses(fn, nil) {
+				a.flow(fn.Body, nil, true)
+			}
+			if (a.problem == "") != tc.ok {
+				t.Fatalf("unexpected audit outcome: %q", a.problem)
+			}
+		})
 	}
 }

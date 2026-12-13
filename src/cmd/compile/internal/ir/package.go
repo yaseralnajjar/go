@@ -58,8 +58,8 @@ type Package struct {
 	// checking local calls, before computing read-only effects.
 	OwnershipSummaries map[*Func]OwnershipSummary
 
-	// OwnershipFixedCalls identifies source acquisitions to recheck after escape analysis.
-	OwnershipFixedCalls map[*Func]map[*CallExpr]*Name
+	// OwnershipFrameCalls identifies source acquisitions to recheck after escape analysis.
+	OwnershipFrameCalls map[*Func]map[*CallExpr]*Name
 
 	// OwnershipFixedLengths holds source lengths until the post-escape factory audit.
 	OwnershipFixedLengths map[*Func]int64

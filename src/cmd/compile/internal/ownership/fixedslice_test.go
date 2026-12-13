@@ -95,8 +95,7 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"loop", "", "for range 2 { x:=leaf.New();_=len(x) }", "top-level local"},
 		{"rebind", "", "s:=leaf.New();s=leaf.New();_=len(s)", "top-level local"},
 		{"append", "", "s:=leaf.New();s=append(s,1);_=len(s)", "cannot grow"},
-		{"mixedOwner", "func makeInt()*int{return new(int)}", "s:=leaf.New();p:=makeInt();_=len(s)+*p", "incorrect fixed slice release address, order or size"},
-		{"reslicedBorrow", "", "s:=leaf.New();_=leaf.Sum(s[:0])", "unsupported use of a fixed slice owner"},
+		{"reslicedBorrow", "", "s:=leaf.New();_=leaf.Sum(s[:0])", "unsupported use of a fixed allocation owner"},
 		{"copyHeader", "", "s:=leaf.New();t:=s;_=len(t)", "fresh constant-size"},
 		{"mutateHeader", "func reset(p *[]leaf.Word){ *p=nil }", "s:=leaf.New();reset(&s)", "fixed slice result requires a top-level local"},
 		{"closure", "", "s:=leaf.New();func(){_=len(s)}()", "top-level local"},
@@ -167,19 +166,7 @@ func TestFixedSliceSummary(t *testing.T) {
 		{"GoOB\x03\x00\x02\x89\x00", "invalid slice capacity"},
 	} {
 		modified := bytes.Replace(obj, want, []byte(tc.record), 1)
-		// Supply a consistent package fingerprint so that only the
-		// independent summary decoder can reject the modified proof.
-		data, err := exportdata.ReadUnified(bufio.NewReader(bytes.NewReader(modified)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		offset := bytes.Index(modified, data)
-		if offset < 0 || len(data) < 8 {
-			t.Fatal("missing unified export data")
-		}
-		end := offset + len(data)
-		digest := sha256.Sum256(modified[offset : end-8])
-		copy(modified[end-8:end], digest[:8])
+		refreshExportFingerprint(t, modified)
 		write(t, dir, "leaf.a", string(modified))
 		msg, err := run(goTool, args...)
 		if err == nil || !strings.Contains(msg, tc.diagnostic) || strings.Contains(msg, "fingerprint mismatch") {
@@ -189,6 +176,23 @@ func TestFixedSliceSummary(t *testing.T) {
 			t.Fatalf("%x produced an object: %v", tc.record, err)
 		}
 	}
+}
+
+func refreshExportFingerprint(t *testing.T, modified []byte) {
+	t.Helper()
+	// Supply a consistent package fingerprint so that only the
+	// independent summary decoder can reject the modified proof.
+	data, err := exportdata.ReadUnified(bufio.NewReader(bytes.NewReader(modified)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset := bytes.Index(modified, data)
+	if offset < 0 || len(data) < 8 {
+		t.Fatal("missing unified export data")
+	}
+	end := offset + len(data)
+	digest := sha256.Sum256(modified[offset : end-8])
+	copy(modified[end-8:end], digest[:8])
 }
 
 func TestFixedSliceReuse(t *testing.T) {

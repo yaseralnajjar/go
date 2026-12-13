@@ -44,6 +44,10 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		c.adoptFixed(n, p, call, allowOwner)
 		return n
 	}
+	if _, grows := c.growing[p]; c.frame != nil && grows {
+		reject(n, "a fixed allocation frame cannot own a growing slice")
+		return n
+	}
 	if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND {
 		record := c.growing[p]
 		if record == nil || c.live[p] <= 0 || call.Args[0] != p || call.IsDDD ||

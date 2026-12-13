@@ -109,13 +109,9 @@ func Check(pkg *ir.Package) {
 			continue // the complete body is the verified allocation and return
 		}
 		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
-		// Only a local slice can adopt a fixed result. Check the original
-		// body once, before statement lowering rewrites it.
-		for _, p := range fn.Dcl {
-			if p.Class == ir.PAUTO && p.Type().IsSlice() {
-				c.fixedHost = fixedHost(fn)
-				break
-			}
+		c.frame = frameBindings(fn)
+		if c.frame != nil {
+			checkFrameUses(fn, c.frame)
 		}
 		before := base.Errors()
 		c.localBorrows = localBorrows(fn)
@@ -171,7 +167,10 @@ func Check(pkg *ir.Package) {
 			}
 		}
 		ir.WithFunc(fn, func() {
-			plan := planRelease(fn)
+			var plan *releasePlan
+			if c.frame == nil {
+				plan = planRelease(fn)
+			}
 			fn.Body = c.block(fn.Body)
 			if trap := traps[fn]; trap != nil {
 				// The final (unreachable) return provides the declared result.
@@ -243,11 +242,11 @@ type checker struct {
 	functions       map[*ir.Func]bool
 	depth           int
 	loops           []loopScope
-	dead            bool                  // the current path terminated in return, break, or continue
-	guarded         map[*ir.Name]bool     // cleanup slots cleared by a move into a nested scope
-	fixedHost       bool                  // source body can adopt fixed slice results
-	fixed           map[*ir.Name]int64    // immutable slice headers with a certified allocation size
-	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
+	dead            bool                        // the current path terminated in return, break, or continue
+	guarded         map[*ir.Name]bool           // cleanup slots cleared by a move into a nested scope
+	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
+	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size
+	growing         map[*ir.Name]*ir.Name       // slice owners and their allocation records
 	escaping        map[ir.Node]bool
 	live            map[*ir.Name]int // initialized owners and incoming exclusive borrows
 	bindings        []*ir.Name       // declarations to retire when leaving a block
@@ -327,6 +326,10 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	}
 	source := n.Y
 	if arg := relaySource(n.Y); arg != nil {
+		if root, ok := arg.(*ir.Name); ok && c.frame[root] != nil {
+			reject(n, "cannot transfer or reassign an owner in a fixed allocation frame")
+			return n
+		}
 		if !ok || len(n.Y.Init()) != 0 {
 			reject(n, "pointer relay requires a named owner destination")
 			return n
@@ -342,6 +345,10 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		return n
 	}
 	if prev, ok := source.(*ir.Name); ok {
+		if c.frame[prev] != nil {
+			reject(n, "cannot transfer or reassign an owner in a fixed allocation frame")
+			return n
+		}
 		depth, i, ok := c.move(n, prev)
 		if !ok {
 			return n
@@ -374,6 +381,14 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		n.Y = heapNew(n.Y)
 	}
 	if n.Y.Op() == ir.OCALLFUNC {
+		if c.frame != nil {
+			call := n.Y.(*ir.CallExpr)
+			if c.frame[p] != n || c.depth != 1 || p.Addrtaken() || !pointerFactory(call, true) {
+				reject(n, "pointer ownership in a fixed allocation frame requires a top-level fresh factory with scalar arguments")
+				return n
+			}
+			recordFrameCall(c.fn, p, call)
+		}
 		c.heap = append(c.heap, p)
 	}
 	c.declare(p)

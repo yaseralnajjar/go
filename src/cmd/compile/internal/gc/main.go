@@ -229,7 +229,9 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 
 	if base.Flag.Ownership {
 		// The inliner reloads bodies from unified IR, before ownership drops.
+		base.Timer.Start("fe", "ownership-check")
 		ownership.Check(typecheck.Target)
+		base.Timer.Stop()
 		base.ExitIfErrors()
 		base.Flag.LowerL = 0
 	}
@@ -303,7 +305,9 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 
 	slice.Funcs(typecheck.Target.Funcs)
 	if base.Flag.Ownership {
+		base.Timer.Start("fe", "ownership-frames")
 		ownership.CheckFixedSlices(typecheck.Target)
+		base.Timer.Stop()
 		ownership.CheckLocalBorrows(typecheck.Target)
 		base.ExitIfErrors()
 	}

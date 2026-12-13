@@ -141,7 +141,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		}
 		return
 	}
-	if !direct || c.depth != 1 || p.Defn != as || c.live[p] != 0 || !c.fixedHost ||
+	if !direct || c.depth != 1 || p.Defn != as || c.live[p] != 0 || c.frame[p] != as ||
 		p.Addrtaken() || !types.Identical(p.Type(), call.Type()) {
 		reject(as, "fixed slice result requires a top-level local in a synchronous scalar function")
 		return
@@ -150,16 +150,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		reject(p, "a returned fixed slice cannot grow")
 		return
 	}
-	if typecheck.Target.OwnershipFixedCalls == nil {
-		typecheck.Target.OwnershipFixedCalls = make(map[*ir.Func]map[*ir.CallExpr]*ir.Name)
-	}
-	calls := typecheck.Target.OwnershipFixedCalls[c.fn]
-	if calls == nil {
-		calls = make(map[*ir.CallExpr]*ir.Name)
-		typecheck.Target.OwnershipFixedCalls[c.fn] = calls
-	}
-	calls[call] = p
-	call.NoInline = true
+	recordFrameCall(c.fn, p, call)
 	c.checkedCall(call, false)
 	c.declare(p)
 	if c.fixed == nil {

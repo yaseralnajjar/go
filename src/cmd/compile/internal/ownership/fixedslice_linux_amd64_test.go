@@ -53,3 +53,31 @@ func main(){
 		checkWorkerPools(t, filepath.Join(dir, "app"), 1, 2)
 	}
 }
+
+func TestMixedAllocationReleasePaths(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/factory.go", mixedLeaf)
+	const prefix = `package main
+import "example.org/check/leaf"
+func host(k int)int{p:=leaf.NewPage();s:=leaf.New();q:=leaf.NewPage()
+	p[0]=1;q[4096]=2;if k==0{return int(p[0])};return len(s)+int(q[4096])}
+`
+	for _, tc := range []struct {
+		name, body, events string
+		sizes              []int
+	}{
+		{"returns", `func main(){if host(0)==1 && host(1)==9{println("pass")}}`, "1 2 3 -3 -2 -1 4 5 6 -6 -5 -4 write", []int{4097, 16402, 4097, 4097, 16402, 4097}},
+		{"worker", `func worker(c chan int){n:=host(1);c<-n;c<-8}
+func main(){c:=make(chan int);go worker(c);n:= <-c;if n==9{println("pass")}}`, "A B 1 2 3 -3 -2 -1 write -B -A", []int{4097, 16402, 4097}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", prefix+tc.body)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if msg, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v\n%s", flags, err, msg)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
+			}
+		})
+	}
+}

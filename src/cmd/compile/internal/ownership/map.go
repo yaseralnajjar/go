@@ -57,6 +57,10 @@ func (c *checker) mapDictSlot(rt ir.Node, slot int64) bool {
 // A defining make creates a distinct map on every entry to its block.
 // Only direct operations on its name are permitted; no map header escapes.
 func (c *checker) makeLocalMap(as *ir.AssignStmt, allowOwner bool) {
+	if c.frame != nil && as.X.Type().Key().IsInteger() {
+		reject(as, "a fixed allocation frame cannot own a map with heap storage")
+		return
+	}
 	p, ok := as.X.(*ir.Name)
 	mk, made := as.Y.(*ir.MakeExpr)
 	if !ok || !allowOwner || !localMapType(p.Type()) || p.Class != ir.PAUTO || p.Curfn != c.fn ||
