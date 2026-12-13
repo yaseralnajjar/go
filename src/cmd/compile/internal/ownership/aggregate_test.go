@@ -49,6 +49,22 @@ func main(){
 	checkProfiles(t, dir, "pass\n")
 }
 
+func TestRecordDeferredGeneration(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", tree+`
+func check(x *int, want int){if *x==want{println("ok")}}
+func main(){
+	p:=new(node)
+	p.data=cell(1)
+	defer check(p.data,2)
+	defer add(p.data)
+	p.data=cell(3)
+	defer check(p.data,3)
+	if *p.data==3{println("replaced")}
+}`)
+	checkProfiles(t, dir, "replaced\nok\nok\n")
+}
+
 func TestRecordReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"cycle", "p.left=p"},
@@ -60,7 +76,7 @@ func TestRecordReject(t *testing.T) {
 		{"conditional", "if condition(){p.data=cell(1)};_=*p.data"},
 		{"replacement", "p.left=new(node);p.left.data=cell(1);p.left=new(node)"},
 		{"transfer", "p.data=cell(1);c:=make(chan *int,1);c<-p.data;_=*p.data"},
-		{"pinned", "p.data=cell(1);defer add(p.data);p.data=cell(2)"},
+		{"conditional pinned replacement", "p.data=cell(1);defer add(p.data);if condition(){p.data=cell(2)}"},
 		{"conflict", "p.data=cell(1);q:=p.data;p.data=cell(2);add(q)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

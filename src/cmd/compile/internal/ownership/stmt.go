@@ -437,7 +437,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		n.List = c.block(n.List)
 	case *ir.ReturnStmt:
 		c.dead = true
-		if c.signals[c.fn] != nil {
+		if c.signals[c.fn] != nil && !c.signals.owner(c.fn) {
 			n.Results = ir.Nodes{ir.NewZero(n.Pos(), c.fn.Type().Result(0).Type)}
 		}
 		if c.fn.Type().NumResults() > 1 {
@@ -501,6 +501,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		c.call(n, false)
 		if fn := directTarget(n); c.signals[fn] != nil {
+			if c.signals.owner(fn) {
+				reject(n, "discarded owner")
+				return n
+			}
 			n.SetType(fn.Type().Result(0).Type)
 			return typecheck.Stmt(ir.NewIfStmt(n.Pos(), n, c.unwind(n), nil))
 		}

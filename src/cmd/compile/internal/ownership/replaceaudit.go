@@ -14,7 +14,7 @@ import (
 // generation and each allocating expression denotes a distinct new one.
 // Copies may temporarily share a generation, but each generation must end
 // in exactly one destination or be released exactly once.
-func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes) string {
+func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Name) string {
 	slots := make(map[*ir.Name]ir.Node)
 	live := make(map[ir.Node]bool)
 	want := make(map[*ir.Name]ir.Node)
@@ -35,6 +35,43 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes) string {
 	for _, stmt := range body {
 		if len(stmt.Init()) != 0 {
 			return "unexpected initializer"
+		}
+		if b, ok := stmt.(*ir.BlockStmt); ok {
+			if !checkedAcquisition(b) {
+				return "missing failure check"
+			}
+			guard := b.List[1].(*ir.IfStmt)
+			k := 0
+			for i := eval - 1; i >= 0; i-- {
+				if rhs[i].Op() == ir.ONAME {
+					continue
+				}
+				if k >= len(guard.Body) {
+					return "missing rollback"
+				}
+				free, ok := guard.Body[k].(*ir.CallExpr)
+				if !ok || len(free.Args) != 2 {
+					return "invalid rollback"
+				}
+				p, ok := free.Args[0].(*ir.Name)
+				if !ok || slots[p] != rhs[i] || !staticFree(free, p, p.Type().Elem().Size()) {
+					return "wrong rollback generation"
+				}
+				k++
+			}
+			// After rollback only the pre-assignment state is live.
+			// Reject another release or any observation of a temporary
+			// holding a failed result or an earlier operand.
+			stmt = b.List[0]
+			failed := stmt.(*ir.AssignStmt).X
+			for _, op := range guard.Body[k:] {
+				if ir.Any(op, func(n ir.Node) bool {
+					x, ok := n.(*ir.Name)
+					return ok && (x == failed || x.AutoTemp() && slots[x] != nil)
+				}) {
+					return "used temporary after rollback"
+				}
+			}
 		}
 		switch n := stmt.(type) {
 		case *ir.AssignStmt:
@@ -89,6 +126,14 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes) string {
 	}
 	if eval != len(rhs) || store != len(lhs) {
 		return "incomplete assignment"
+	}
+	// Only the entry generation of one unconditional store can be
+	// retained. The saved slot must still own it after every release.
+	if retained != nil {
+		if len(lhs) != 1 || source.Op() != ir.OAS || !retained.AutoTemp() || slots[retained] != lhs[0] || !live[lhs[0]] {
+			return "invalid retained generation"
+		}
+		delete(live, lhs[0])
 	}
 	for p, generation := range slots {
 		if p.AutoTemp() {

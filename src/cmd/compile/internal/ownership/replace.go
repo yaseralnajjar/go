@@ -40,7 +40,7 @@ func pointerAssignment(n *ir.AssignListStmt) bool {
 // range may still read the old generation after a store to the variable.
 // A live pointer reborrow forbids the store in inferReborrows. Slice
 // assignments cannot retain a view of a pointer's backing array.
-func (c *checker) replaceable(at ir.Node, p *ir.Name) bool {
+func (c *checker) replaceable(at ir.Node, p *ir.Name, destination bool) bool {
 	_, captured := c.captureDrops[p]
 	switch {
 	case p.Class != ir.PAUTO || p.Curfn != c.fn || p.AutoTemp() || p.Addrtaken() || p.IsClosureVar() || captured:
@@ -51,8 +51,12 @@ func (c *checker) replaceable(at ir.Node, p *ir.Name) bool {
 		return true
 	case c.live[p] <= 0 || !slices.Contains(c.heap, p):
 		reject(at, "pointer replacement requires a live heap owner")
-	case c.pinned[p]:
-		reject(at, "cannot replace an owner borrowed by defer")
+	case !destination && (c.observed[p] || c.pinned[p]):
+		reject(at, "cannot move an owner borrowed by defer")
+	case c.pinned[p] && (at.Op() != ir.OAS || c.depth != 1 || len(c.loops) != 0 || !slices.Contains(c.fn.Body, at)):
+		// A conditional store would need a conditional cleanup record.
+		// A loop could retain an unbounded number of generations.
+		reject(at, "cannot conditionally replace an owner borrowed by defer")
 	default:
 		for _, loop := range c.loops {
 			if loop.rangeRoot == p {
@@ -77,7 +81,7 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 			reject(n, "pointer replacement requires whole local variables")
 			return n
 		}
-		if !c.replaceable(n, p) {
+		if !c.replaceable(n, p, true) {
 			return n
 		}
 		dst[p] = true
@@ -98,7 +102,10 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 				reject(n, "cannot transfer the same owner twice")
 				return n
 			}
-			if !c.replaceable(n, v) {
+			// A late-bound capture follows the slot. A simultaneous
+			// replacement preserves it across a transfer, whereas a
+			// snapshot must keep the old allocation until its defer.
+			if !c.replaceable(n, v, dst[v] && !c.pinned[v]) {
 				return n
 			}
 			moved[v] = true
@@ -137,6 +144,21 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 			v = heapNew(v)
 		}
 		temps[i] = save(v)
+		if c.signals.owner(directTarget(v)) {
+			var rollback ir.Nodes
+			for j := i - 1; j >= 0; j-- {
+				// Names still belong to their original slots. No store has
+				// occurred yet, even for a repeated destination.
+				if rhs[j].Op() != ir.ONAME {
+					rollback.Append(freePointer(pos, temps[j]))
+				}
+			}
+			last := len(body) - 1
+			body[last] = c.guardAcquisition(body[last].(*ir.AssignStmt), rollback)
+		}
+	}
+	if base.Errors() != before {
+		return n
 	}
 	for _, v := range rhs {
 		if p, ok := v.(*ir.Name); ok && !dst[p] {
@@ -150,11 +172,19 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 
 	// A repeated destination displaces the preceding store, even when
 	// the original generation moved into another operand (as in a swap).
+	var retained *ir.Name
 	for i, x := range lhs {
 		p := x.(*ir.Name)
 		if p.Defn == n {
 			c.declare(p)
 			c.heap = append(c.heap, p)
+		} else if c.pinned[p] {
+			// Save this generation exactly once, even if several defers
+			// refer to it. Later stores can release the next generation
+			// normally until another defer takes a snapshot.
+			retained = save(p)
+			c.heap = append(c.heap, retained)
+			delete(c.pinned, p)
 		} else if !moved[p] {
 			drops = append(drops, freePointer(pos, save(p)))
 		}
@@ -162,7 +192,7 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 		assign(p, temps[i])
 	}
 	body = append(body, drops...)
-	if problem := verifyReplacement(n, lhs, rhs, body); problem != "" {
+	if problem := verifyReplacement(n, lhs, rhs, body, retained); problem != "" {
 		base.FatalfAt(pos, "ownership: invalid pointer replacement: %s", problem)
 	}
 	return typecheck.Stmt(ir.NewBlockStmt(pos, append(ir.TakeInit(n), body...)))

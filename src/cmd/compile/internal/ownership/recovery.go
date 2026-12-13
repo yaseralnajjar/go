@@ -42,7 +42,13 @@ func recoveryHandlers(funcs []*ir.Func) recoverySites {
 			if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 {
 				continue
 			}
-			test, ok := guard.Cond.(*ir.BinaryExpr)
+			// Only the leading term executes on a normal exit. A remaining
+			// conjunction still has to run in order during recovery.
+			cond := &guard.Cond
+			for (*cond).Op() == ir.OANDAND && len((*cond).Init()) == 0 {
+				cond = &(*cond).(*ir.LogicalExpr).X
+			}
+			test, ok := (*cond).(*ir.BinaryExpr)
 			if !ok || test.Op() != ir.ONE || len(test.Init()) != 0 || !ir.IsNil(test.Y) ||
 				len(test.Y.Init()) != 0 || test.X.Op() != ir.ORECOVER || len(test.X.Init()) != 0 {
 				continue
@@ -56,7 +62,7 @@ func recoveryHandlers(funcs []*ir.Func) recoverySites {
 			handlers[d], handlers[lit] = true, true
 			// Keep a statement even when the recovery body is empty.
 			// A nil body denotes an external declaration to the backend.
-			guard.Cond = ir.NewBasicLit(test.Pos(), types.Types[types.TBOOL], constant.MakeBool(true))
+			*cond = ir.NewBasicLit(test.Pos(), types.Types[types.TBOOL], constant.MakeBool(true))
 		}
 	}
 	return handlers
@@ -79,31 +85,53 @@ func bindRecoveryCaptures(host *ir.Func, call *ir.CallExpr, lit *ir.ClosureExpr)
 		reject(lit, "capturing recovery handler cannot contain a nested function literal")
 		return false
 	}
+	var owners map[*ir.Name]bool
+	const invalid = "recovery handler may capture only integer or boolean slots or read-only local owners"
 	for _, v := range fn.ClosureVars {
 		x := v.Outer
+		if x != nil && x.Curfn == host && x.Class == ir.PAUTO && !x.AutoTemp() && !x.Addrtaken() && pointer(x.Type()) {
+			if owners == nil {
+				owners = make(map[*ir.Name]bool)
+			}
+			owners[v] = true
+			continue
+		}
 		if x == nil || x.Curfn != host || !scalar(x.Type()) || x.AutoTemp() ||
 			x.Class != ir.PAUTO && x.Class != ir.PPARAM && x.Class != ir.PPARAMOUT {
-			reject(v, "recovery handler may capture only integer or boolean locals, parameters or results of the enclosing function")
+			reject(v, invalid)
 			return false
 		}
 	}
 
-	for _, v := range fn.ClosureVars {
-		call.Args.Append(ir.NewAddrExpr(call.Pos(), v.Outer))
+	if owners != nil && !readOnlyCaptures(fn, owners) {
+		reject(lit, invalid)
+		return false
 	}
-	liftScalarCaptures(fn)
+	for _, v := range fn.ClosureVars {
+		if owners[v] {
+			call.Args.Append(v.Outer)
+		} else {
+			call.Args.Append(ir.NewAddrExpr(call.Pos(), v.Outer))
+		}
+	}
+	liftCaptures(fn)
 	lit.SetType(fn.Type())
 	return true
 }
 
-// liftScalarCaptures turns the closure environment into leading pointer
-// arguments. Each invocation borrows the caller's scalar slots.
-func liftScalarCaptures(fn *ir.Func) {
+// liftCaptures turns the closure environment into leading pointer
+// arguments. A scalar is borrowed by address. A pointer capture
+// borrows the current pointee when the call executes.
+func liftCaptures(fn *ir.Func) {
 	params := make([]*types.Field, len(fn.ClosureVars))
 	decls := make([]*ir.Name, len(params))
 	bindings := make(map[*ir.Name]*ir.Name, len(params))
 	for i, v := range fn.ClosureVars {
-		p := ir.NewNameAt(v.Pos(), typecheck.LookupNum(".capture", i), types.NewPtr(v.Type()))
+		t := v.Type()
+		if !t.IsPtr() {
+			t = types.NewPtr(t)
+		}
+		p := ir.NewNameAt(v.Pos(), typecheck.LookupNum(".capture", i), t)
 		p.Class, p.Curfn = ir.PPARAM, fn
 		decls[i] = p
 		params[i] = types.NewField(p.Pos(), p.Sym(), p.Type())
@@ -114,6 +142,9 @@ func liftScalarCaptures(fn *ir.Func) {
 	rewrite = func(n ir.Node) ir.Node {
 		if v, ok := n.(*ir.Name); ok {
 			if p := bindings[v]; p != nil {
+				if v.Type().IsPtr() {
+					return p
+				}
 				deref := ir.NewStarExpr(n.Pos(), p)
 				deref.SetType(v.Type())
 				deref.SetTypecheck(1)
@@ -155,7 +186,8 @@ func (c *checker) localPanic(n *ir.UnaryExpr) ir.Node {
 // unwind exits one frame. Defers can still access the frame's owners and
 // modify named results. Only read those results after the last defer.
 func (c *checker) unwind(at ir.Node) ir.Nodes {
-	if !c.canRecover && c.signals[c.fn] == nil || !copyResults(c.fn.Type()) {
+	owner := c.signals.owner(c.fn) && !c.canRecover
+	if !owner && (!c.canRecover && c.signals[c.fn] == nil || !copyResults(c.fn.Type())) {
 		reject(at, "panic requires a recovery handler and integer or boolean results")
 		return nil
 	}
@@ -163,7 +195,9 @@ func (c *checker) unwind(at ir.Node) ir.Nodes {
 	body := c.deferredCalls(true)
 	body = append(body, c.cleanup(pos, 0, nil)...)
 	var results ir.Nodes
-	if c.signals[c.fn] != nil {
+	if owner {
+		results = ir.Nodes{ir.NewNilExpr(pos, c.fn.Type().Result(0).Type)}
+	} else if c.signals[c.fn] != nil {
 		results = ir.Nodes{ir.NewBool(pos, !c.canRecover)}
 	} else {
 		for _, field := range c.fn.Type().Results() {

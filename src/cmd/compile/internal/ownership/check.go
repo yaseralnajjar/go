@@ -70,6 +70,7 @@ func Check(pkg *ir.Package) {
 		return
 	}
 	handlers := recoveryHandlers(pkg.Funcs)
+	late := deferredOwners(pkg.Funcs, handlers)
 	if base.Errors() != before {
 		return
 	}
@@ -137,6 +138,7 @@ func Check(pkg *ir.Package) {
 			continue // the entire body is a verified allocation or projection
 		}
 		c := checker{fn: fn, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		c.late = late
 		c.protocol = protocol
 		c.ownedMaps = ownedMaps[fn]
 		c.frame = frameBindings(fn)
@@ -211,7 +213,7 @@ func Check(pkg *ir.Package) {
 				plan = planRelease(fn)
 			}
 			fn.Body = c.block(fn.Body)
-			if signals[fn] != nil && !c.dead {
+			if signals[fn] != nil && !signals.owner(fn) && !c.dead {
 				fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, ir.Nodes{ir.NewBool(fn.Endlineno, false)})))
 			}
 			replacementCalls = append(replacementCalls, c.replacementCalls...)
@@ -296,8 +298,10 @@ type checker struct {
 	handlers        recoverySites
 	signals         unwindPlan
 	canRecover      bool
-	deferInit       ir.Nodes          // initialize registration flags before any branches
-	pinned          map[*ir.Name]bool // owners needed by a pending call
+	deferInit       ir.Nodes             // initialize registration flags before any branches
+	late            map[*ir.CallExpr]int // leading arguments read at exit
+	observed        map[*ir.Name]bool    // slots read by pending defers
+	pinned          map[*ir.Name]bool    // owners needed by a pending call
 	effects         *effects
 	fn              *ir.Func
 	functions       map[*ir.Func]bool
@@ -461,7 +465,15 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	if c.escaping[n.Y] {
 		n.Y = heapNew(n.Y)
 	}
+	var result ir.Node = n
 	if n.Y.Op() == ir.OCALLFUNC {
+		if c.signals.owner(directTarget(n.Y)) {
+			if c.frame != nil {
+				reject(n, "cannot unwind into a fixed allocation frame")
+				return n
+			}
+			result = c.guardAcquisition(n, nil)
+		}
 		if c.frame != nil {
 			call := n.Y.(*ir.CallExpr)
 			if c.frame[p] != n || p.Addrtaken() || !pointerFactory(call, true) {
@@ -473,13 +485,13 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		c.heap = append(c.heap, p)
 	}
 	c.declare(p)
-	return n
+	return result
 }
 
 // move removes a name from the set of usable owners. Its destination
 // determines what happens to the corresponding lexical drop slot.
 func (c *checker) move(at ir.Node, p *ir.Name) (depth, slot int, ok bool) {
-	if c.pinned[p] {
+	if c.pinned[p] || c.observed[p] {
 		reject(at, "cannot move an owner borrowed by defer")
 		return 0, -1, false
 	}

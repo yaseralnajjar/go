@@ -39,13 +39,26 @@ func TestReplacementAudit(t *testing.T) {
 	}
 	set := func(x, y ir.Node) ir.Node { return ir.NewAssignStmt(pos, x, y) }
 
+	// An earlier defer can retain only the displaced generation.
+	store := ir.NewAssignStmt(pos, p, call)
+	keep := ir.Nodes{set(a, call), set(old, p), set(p, a)}
+	check := func(body ir.Nodes, slot *ir.Name) string {
+		return verifyReplacement(store, ir.Nodes{p}, ir.Nodes{call}, body, slot)
+	}
+	if msg := check(keep, old); msg != "" {
+		t.Fatal(msg)
+	}
+	if check(keep, a) == "" || check(keep, nil) == "" || check(append(keep, drop(old, 8)), old) == "" {
+		t.Fatal("retained generation was not independently verified")
+	}
+
 	// p, q = q, fresh(). Only the old generation of p is retired.
 	src := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{p, q}, ir.Nodes{q, call})
 	read, acquire := set(a, q), set(b, call)
 	save, first, second := set(old, p), set(p, a), set(q, b)
 	release := drop(old, 8)
 	valid := ir.Nodes{read, acquire, save, first, second, release}
-	if msg := verifyReplacement(src, src.Lhs, src.Rhs, valid); msg != "" {
+	if msg := verifyReplacement(src, src.Lhs, src.Rhs, valid, nil); msg != "" {
 		t.Fatal(msg)
 	}
 	for _, tc := range []struct {
@@ -66,11 +79,45 @@ func TestReplacementAudit(t *testing.T) {
 		{"free survivor", ir.Nodes{read, acquire, save, first, second, drop(b, 8)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if verifyReplacement(src, src.Lhs, src.Rhs, tc.body) == "" {
+			if verifyReplacement(src, src.Lhs, src.Rhs, tc.body, nil) == "" {
 				t.Fatal("accepted invalid replacement")
 			}
 		})
 	}
+
+	t.Run("failed acquisition", func(t *testing.T) {
+		next := ir.NewCallExpr(pos, ir.OCALLFUNC, fresh.Nname, nil)
+		next.SetType(ptr)
+		src := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{p, q}, ir.Nodes{call, next})
+		p.Defn, q.Defn = src, src
+		defer func() { p.Defn, q.Defn = nil, nil }()
+		verify := func(dst ir.Node, rollback ir.Nodes) string {
+			test := ir.NewBinaryExpr(pos, ir.OEQ, dst, ir.NewNilExpr(pos, ptr))
+			guard := ir.NewIfStmt(pos, test, append(rollback, ir.NewReturnStmt(pos, nil)), nil)
+			check := ir.NewBlockStmt(pos, ir.Nodes{set(b, next), guard})
+			body := ir.Nodes{set(a, call), check, set(p, a), set(q, b)}
+			return verifyReplacement(src, src.Lhs, src.Rhs, body, nil)
+		}
+		if msg := verify(b, ir.Nodes{drop(a, 8)}); msg != "" {
+			t.Fatal(msg)
+		}
+		for _, tc := range []struct {
+			name string
+			dst  ir.Node
+			body ir.Nodes
+		}{
+			{"missing", b, nil},
+			{"wrong guard", a, ir.Nodes{drop(a, 8)}},
+			{"wrong size", b, ir.Nodes{drop(a, 16)}},
+			{"failed result", b, ir.Nodes{drop(b, 8)}},
+			{"release twice", b, ir.Nodes{drop(a, 8), drop(a, 8)}},
+			{"read after rollback", b, ir.Nodes{drop(a, 8), set(p, a)}},
+		} {
+			if verify(tc.dst, tc.body) == "" {
+				t.Errorf("accepted %s", tc.name)
+			}
+		}
+	})
 
 	t.Run("promoted new", func(t *testing.T) {
 		newValue := ir.NewUnaryExpr(pos, ir.ONEW, nil)
@@ -92,10 +139,10 @@ func TestReplacementAudit(t *testing.T) {
 	// p = q must also clear q's independent cleanup slot.
 	move := ir.NewAssignStmt(pos, p, q)
 	clear := set(q, ir.NewNilExpr(pos, ptr))
-	if msg := verifyReplacement(move, ir.Nodes{p}, ir.Nodes{q}, ir.Nodes{read, clear, save, first, release}); msg != "" {
+	if msg := verifyReplacement(move, ir.Nodes{p}, ir.Nodes{q}, ir.Nodes{read, clear, save, first, release}, nil); msg != "" {
 		t.Fatal(msg)
 	}
-	if verifyReplacement(move, ir.Nodes{p}, ir.Nodes{q}, ir.Nodes{read, save, first, release}) == "" {
+	if verifyReplacement(move, ir.Nodes{p}, ir.Nodes{q}, ir.Nodes{read, save, first, release}, nil) == "" {
 		t.Fatal("accepted move without source clear")
 	}
 }

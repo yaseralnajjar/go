@@ -16,6 +16,12 @@ import (
 // non-nil test in recoveryHandlers. A normal return reports false.
 type unwindPlan map[*ir.Func]ir.Node // first uncovered panic or call
 
+// A checked fresh owner is non-nil. A private helper can therefore
+// signal failure with nil without changing the successful call ABI.
+func (signals unwindPlan) owner(fn *ir.Func) bool {
+	return signals[fn] != nil && freshPointerType(fn.Type())
+}
+
 func directTarget(n ir.Node) *ir.Func {
 	if call, ok := n.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
 		if name, ok := call.Fun.(*ir.Name); ok && name.Class == ir.PFUNC {
@@ -69,15 +75,15 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 		if signals[fn] == nil {
 			continue
 		}
-		if !called[fn] || !concreteBody(fn) || fn.Type().NumResults() != 0 ||
+		if !called[fn] || !concreteBody(fn) || fn.Type().NumResults() != 0 && !signals.owner(fn) ||
 			fn.Type().IsVariadic() || types.IsExported(fn.Sym().Name) ||
 			fn.Sym().Linkname != "" || fn.IsPackageInit() || handoffWorker(fn) ||
 			types.LocalPkg.Name == "main" && fn.Sym().Name == "main" {
 			at := signals[fn]
 			if at.Op() == ir.OPANIC {
-				reject(at, "panic requires an earlier unconditional recovery handler here or in a checked caller of a private resultless function")
+				reject(at, "panic requires an earlier unconditional recovery handler here or in a checked caller of a private helper returning no result or a fresh owner")
 			} else {
-				reject(at, "call to panicking helper requires an earlier unconditional recovery handler here or in a checked caller of a private resultless function")
+				reject(at, "call to panicking helper requires an earlier unconditional recovery handler here or in a checked caller of a private helper returning no result or a fresh owner")
 			}
 		}
 	}
@@ -90,6 +96,10 @@ func (signals unwindPlan) declare(pkg *ir.Package) {
 	}
 	for _, fn := range pkg.Funcs {
 		if signals[fn] == nil {
+			continue
+		}
+		if signals.owner(fn) {
+			saveSummary(pkg, fn, ir.OwnershipSummary{Unwinds: true})
 			continue
 		}
 		// Follow ir.Func.DeclareParams without rebuilding parameter names
@@ -107,15 +117,22 @@ func (signals unwindPlan) declare(pkg *ir.Package) {
 }
 
 // verify checks every reference after lowering, including generated calls
-// and hidden operands. The only legal use is as the direct target of the
-// condition of an unwind check. In particular no go, defer or function
-// value can discard the result.
+// and hidden operands. A helper must supply either the condition of an
+// unwind check or the pointer tested by a guarded acquisition. No go,
+// defer or function value can discard the result.
 func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
 	if len(handlers) == 0 {
 		return
 	}
+	guarded := make(map[*ir.AssignStmt]bool)
 	var visit func(n, parent, grandparent ir.Node) bool
 	visit = func(n, parent, grandparent ir.Node) bool {
+		if block, ok := n.(*ir.BlockStmt); ok && len(block.List) == 2 {
+			as, _ := block.List[0].(*ir.AssignStmt)
+			if as != nil && signals.owner(directTarget(as.Y)) && checkedAcquisition(block) {
+				guarded[as] = true
+			}
+		}
 		// Capturing handlers now have explicit pointer parameters. No
 		// reference to their original closure or defer may survive.
 		if handlers[n] {
@@ -123,6 +140,13 @@ func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
 		}
 		if name, ok := n.(*ir.Name); ok && name.Class == ir.PFUNC && signals[name.Func] != nil {
 			call, _ := parent.(*ir.CallExpr)
+			if signals.owner(name.Func) {
+				as, _ := grandparent.(*ir.AssignStmt)
+				if name != name.Func.Nname || call == nil || call.Fun != name || call.GoDefer || as == nil || as.Y != call || !guarded[as] {
+					reject(name, "panicking owner factory requires a checked assignment")
+				}
+				return false
+			}
 			guard, _ := grandparent.(*ir.IfStmt)
 			if name != name.Func.Nname || call == nil || call.Fun != name || call.GoDefer ||
 				call.Op() != ir.OCALLFUNC || call.Type() != types.Types[types.TBOOL] ||

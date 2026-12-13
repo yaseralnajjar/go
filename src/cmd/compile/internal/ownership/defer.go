@@ -75,8 +75,10 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 	}
 	var saved ir.Nodes
 	if saveArgs {
-		saved = make(ir.Nodes, len(call.Args))
-		for i, arg := range call.Args {
+		late := c.late[call]
+		args := call.Args[late:]
+		saved = make(ir.Nodes, len(args))
+		for i, arg := range args {
 			tmp := typecheck.TempAt(arg.Pos(), c.fn, arg.Type())
 			if group == nil && c.depth != 1 {
 				// SSA liveness does not correlate the guard with the stores
@@ -89,8 +91,8 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			// Use the same simultaneous assignment as normalizeGoDeferCall.
 			// Splitting the stores changes when ordinary Go reads a variable
 			// relative to a later argument that calls a function.
-			init = append(init, typecheck.Stmt(ir.NewAssignListStmt(n.Pos(), ir.OAS2, saved, call.Args)))
-			call.Args = saved
+			init = append(init, typecheck.Stmt(ir.NewAssignListStmt(n.Pos(), ir.OAS2, saved, args)))
+			call.Args = append(call.Args[:late:late], saved...)
 		}
 	}
 	if group != nil {

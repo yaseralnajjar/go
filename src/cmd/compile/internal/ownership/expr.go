@@ -338,7 +338,17 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			continue
 		}
 		if deferred {
-			c.pinDeferred(a, l)
+			if i < c.late[n] && a.Op() == ir.ONAME {
+				if l.root != a || c.live[l.root] != 1 {
+					reject(a, "deferred capture requires a function-local owner")
+				}
+				if c.observed == nil {
+					c.observed = make(map[*ir.Name]bool)
+				}
+				c.observed[l.root] = true
+			} else {
+				c.pinDeferred(a, l)
+			}
 		}
 		if len(n.Args) > 1 && l.viaRelay {
 			relays.add(l.root, i)

@@ -18,7 +18,7 @@ import (
 func TestOwnershipCorpus(t *testing.T) {
 	unsupported := map[string]bool{
 		"recursive-call": true, "two-channels": true, "utf16-import": true,
-		"before-store": true, "defer-slot": true, "losing-send": true, "partial-store": true, "receive-target": true,
+		"losing-send": true, "partial-store": true, "receive-target": true,
 	}
 	for _, group := range []struct {
 		name  string

@@ -63,7 +63,7 @@ func lowerClosureResults(pkg *ir.Package) {
 				factories = make(map[*ir.Func]*closureFactory)
 			}
 			factories[fn] = f
-			liftScalarCaptures(f.entry)
+			liftCaptures(f.entry)
 			f.entry.OClosure = nil
 			f.entry.ClosureParent = nil
 		}

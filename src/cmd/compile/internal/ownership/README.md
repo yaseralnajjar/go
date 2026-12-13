@@ -152,6 +152,22 @@ Strings in checked code have program-lifetime storage. Literals, zero values, co
 
 Package variables may be unexported, unaddressed integers or booleans. The [linker](../../../link/internal/ld/ownershipinit.go) uses Go's ordinary initialization task order to construct a closed table of checked functions. It includes every target in the stack analysis. The entry to main runs this table before any user statements. Workers cannot reach package state, including through imported helpers. [Initialization tests](init_test.go) cover a diamond import graph, blank imports, multiple initializers and worker access.
 
+### Deferred arguments and captures
+
+An explicit argument is evaluated at registration. A deferred literal can also observe the current value of a local owner through a read-only capture.
+
+```go
+p := cell(1)
+defer func(saved *int) {
+	if *saved == 1 && *p == 2 {
+		println("ok")
+	}
+}(p)
+p = cell(2)
+```
+
+The replacement saves the original allocation in a cleanup slot shared by any pending reads of that generation. The deferred call borrows the latest value of `p` when it runs. Moving that variable without replacing it is rejected. A store that must preserve a snapshot needs to be a single, unconditional assignment in the outer function body. The verifier checks the identity of the retained allocation and rejects a premature release. [Capture lowering](deferowner.go) · [Deferred reads](deferowner_test.go) · [Allocation trace](deferowner_linux_amd64_test.go)
+
 ### Replacing an owned pointer
 
 A local pointer can receive another allocation while the previous value is still needed to compute the new one. A move into an existing slot also works. A moved source cannot be used again unless the same assignment gives it a new value.
@@ -174,7 +190,7 @@ func count(n int) *int {
 
 Each replacement evaluates the operands once, performs the stores from left to right and then releases the displaced allocations. In `p, q = q, p` both allocations survive. In `p, p = cell(1), cell(2)` the original allocation and the first result are both released. A new allocation can also come from a checked imported function borrowing the current value. The old allocation remains available until that call returns. A simultaneous declaration of pointers cannot introduce an owner captured by a stored closure. Use separate declarations for those bindings.
 
-The destinations must be whole local pointer slots with matching types and independent cleanup. This includes simultaneous declarations and loop updates. A pointer retained by a pending defer, a range over its storage or a stored closure cannot be replaced. A source outside the destinations cannot be consumed across a loop backedge. The checker rejects a duplicate transfer, a moved source, a borrowed result used as a fresh allocation, a projected store and replacement in a fixed allocation frame. It can place an otherwise local `new(T)` on the checked heap to give successive occupants the same cleanup convention.
+The destinations must be whole local pointer slots with matching types and independent cleanup. This includes simultaneous declarations and loop updates. A range over the backing storage and a stored closure capturing the owner prevent replacement. A deferred argument can retain the old allocation across a single unconditional store in the function body. A source outside the destinations cannot be consumed across a loop backedge. The checker rejects a duplicate transfer, a moved source, a borrowed result used as a fresh allocation, a projected store and replacement in a fixed allocation frame. It can place an otherwise local `new(T)` on the checked heap to give successive occupants the same cleanup convention.
 
 After checking all function bodies, the compiler rechecks that each factory used in a replacement returns fresh storage. A [verifier](replaceaudit.go) interprets the generated assignment before optimization. It checks operand and store order and requires each allocation to be retained by one slot or freed once. Its proof covers the assignment block. The enclosing checker still handles control flow, deferred calls, cancellation and scope exit. [Lowering](replace.go) · [Verifier mutations](replaceaudit_test.go) · [Execution and allocation traces](replace_linux_amd64_test.go) · [Channel delivery and cancellation](pointer_channel_linux_amd64_test.go)
 
@@ -284,7 +300,9 @@ func valid(n int) (ok bool) {
 
 The handler can test whether a panic occurred. It can read and write integer and Boolean locals, parameters and named results in the enclosing frame. The compiler borrows their addresses so the handler observes changes made by later defers. It evaluates a scalar or static string panic argument once. During unwinding each frame runs registered defers in reverse order and releases its remaining owners. Only the innermost active recovery guard succeeds. Normal returns skip the guarded body. After recovery the function returns the final named results and zero values for unnamed results.
 
-A panic may pass through direct calls to private, nonrecursive, resultless functions in the same package. Every path out of those calls must lead to a handler. The compiler adds a private Boolean result to the affected helpers and checks it at each call site. A worker can catch a panic from its own helper. A goroutine cannot pass a panic to its parent. The compiler rejects unwinding through a deferred call, an indirect call or an exported signature. It rejects handlers that capture owners or inspect panic payloads. Captures require a nongeneric enclosing frame and a handler without nested function literals. Runtime faults and failed internal invariants can still terminate execution without unwinding.
+A panic may pass through direct calls to private, nonrecursive functions in the same package. Every path out of those calls must lead to a handler. A resultless helper uses a private Boolean result for failure. A fresh pointer result is always non-nil on success, so a private factory can report failure with nil. The checker requires an immediate test before admitting the owner and prevents exporting this calling convention. A failure during a parallel assignment releases earlier fresh results in reverse order. Pending transfers still belong to the original variables. No destination has changed when deferred calls begin. [Result checks](acquire.go) · [Release order tests](acquire_linux_amd64_test.go)
+
+A recovery guard may continue with a short-circuit condition such as `recover() != nil && *p == 1`. The right operand runs only during recovery. A worker can catch a panic from its own helper. A goroutine cannot pass a panic to its parent. The compiler rejects unwinding through a deferred call, an indirect call or an exported signature. It rejects inspection of panic payloads and writes through captured owner pointers. Captures require a nongeneric enclosing frame and a handler without nested function literals. Runtime faults and failed internal invariants can still terminate execution without unwinding.
 
 [Call analysis](unwind.go) · [Recovery lowering](recovery.go) · [Behavior tests](recovery_test.go) · [Release traces](unwind_linux_amd64_test.go)
 
@@ -318,7 +336,7 @@ A single receive can supply the right operand of `+=`, `-=`, `*=`, `&=`, `|=`, `
 
 The [version 6 compatibility run](testdata/compat/linux-amd64-v6.json) passed the same three dependency examples as version 5. All 16 ordinary builds matched official Go. Package initialization and borrowed results still leave many standard packages with unsupported types, imports or operations.
 
-The [roadmap corpus](corpus_test.go) runs each [language example](testdata/corpus/language) and [behavior example](testdata/corpus/semantics) in ordinary mode and two checked profiles. Both checked profiles run 21 of 24 language examples and 5 of 10 behavior examples. The other programs require an ownership diagnostic. These counts describe this corpus only.
+The [roadmap corpus](corpus_test.go) runs each [language example](testdata/corpus/language) and [behavior example](testdata/corpus/semantics) in ordinary mode and two checked profiles. Both checked profiles run 21 of 24 language examples and 7 of 10 behavior examples. The other programs require an ownership diagnostic. These counts describe this corpus only.
 
 ```sh
 # Run from src/cmd/compile/internal/ownership with this toolchain on PATH.
