@@ -1,0 +1,97 @@
+[!GOOS:linux] skip
+[!GOARCH:amd64] skip
+[!compiler:gc] skip
+env GOAMD64=v1
+env CGO_ENABLED=0
+env GOFLAGS=-buildvcs=false
+env GOBIN=$WORK/bin
+
+# Run and install must select both checked packages and the checked runtime.
+go run -ownership .
+stderr '^checked$'
+go run -ownership main.go
+stderr '^checked$'
+go install -ownership .
+exec $GOBIN/demo
+stderr '^checked$'
+go version -m $GOBIN/demo
+stdout 'build\s+-ownership=true'
+go tool nm $GOBIN/demo
+stdout '_rt0_amd64_linux_ownership'
+! stdout 'runtime\.mallocgc$'
+
+# A subsequent ordinary install must not reuse a checked executable.
+go install .
+go version -m $GOBIN/demo
+! stdout 'build\s+-ownership='
+exec $GOBIN/demo
+stderr '^ordinary$'
+
+# The test harness cannot link in checked mode, including packages with
+# no test files. Explicit test binary arguments retain their usual meaning.
+! go test -ownership .
+stderr 'does not yet support the go test harness'
+env GOFLAGS='-buildvcs=false -ownership'
+! go test .
+stderr 'does not yet support the go test harness'
+env GOFLAGS=-buildvcs=false
+cp test.input main_test.go
+! go test . -ownership
+stderr 'does not yet support the go test harness'
+go test -ownership=false .
+go test . -args -ownership
+
+# Rejection in a dependency must prevent execution and installation.
+cp invalid.input leaf/leaf.go
+! go run -ownership .
+stderr 'ownership:'
+! go install -ownership .
+stderr 'ownership:'
+exec $GOBIN/demo
+stderr '^ordinary$'
+
+-- go.mod --
+module example.com/demo
+go 1.27
+-- main.go --
+package main
+
+import "example.com/demo/leaf"
+
+func main() {
+	p := leaf.Cell(5)
+	p = leaf.Cell(*p + 1)
+	if *p == 6 {
+		leaf.Report()
+	}
+}
+-- leaf/leaf.go --
+package leaf
+
+func Cell(n int) *int {
+	p := new(int)
+	*p = n
+	return p
+}
+-- leaf/checked.go --
+//go:build goownership
+
+package leaf
+func Report() { println("checked") }
+-- leaf/ordinary.go --
+//go:build !goownership
+
+package leaf
+func Report() { println("ordinary") }
+-- invalid.input --
+package leaf
+var global int
+func Cell(n int) *int { global = n; return &global }
+-- test.input --
+package main
+import (
+	"flag"
+	"testing"
+)
+var custom = flag.Bool("ownership", false, "")
+func TestMainProgram(t *testing.T) { main() }

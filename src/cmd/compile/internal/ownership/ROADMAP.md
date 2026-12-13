@@ -2,11 +2,13 @@
 
 **Decision proposed for [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9), based on Go 1.27.5.** Keep the single `go build -ownership` entry point. Keep v5 experimental. Each release should define the set of programs for which the compiler and runtime can account for every allocation on every supported exit. General Go compatibility remains an open goal.
 
-The first new capability should be **replacing one owned pointer in a loop** using ordinary Go syntax. This small source change forces the checker to distinguish a variable from the successive allocations it owns, preserve evaluation order, keep an old value alive while computing its replacement and release the right object on each path. The same rules will be needed for container updates, suspended calls and unwinding. Raising worker or pool limits cannot supply those rules.
+**Implementation update.** The [whole-slot assignment path](replace.go) now handles the factory loop below, simultaneous declarations, swaps and repeated destinations. The [local verifier](replaceaudit.go) checks generated transfers and releases. The [driver tests](../../../go/testdata/script/ownership.txt) cover checked run and install and an explicit error for the unsupported test harness. The measurements and capability table below describe the original design baseline. A general control-flow proof, cross-frame unwinding and broad runtime support remain open.
 
-[Evidence](#what-the-branch-supports-today) · [Contract](#contract-to-freeze-before-widening-acceptance) · [First test](#the-first-end-to-end-acceptance-test) · [Compiler](#compiler-architecture) · [Runtime](#where-runtime-semantics-determine-safety) · [Delivery and release gates](#delivery-order-and-stop-conditions)
+The first capability is **replacing one owned pointer in a loop** using ordinary Go syntax. This small source change forces the checker to distinguish a variable from the successive allocations it owns, preserve evaluation order, keep an old value alive while computing its replacement and release the right object on each path. The same rules will be needed for container updates, suspended calls and unwinding. Raising worker or pool limits cannot supply those rules.
 
-## What the branch supports today
+[Evidence](#what-the-audited-revision-supported) · [Contract](#contract-to-freeze-before-widening-acceptance) · [First test](#the-first-end-to-end-acceptance-test) · [Compiler](#compiler-architecture) · [Runtime](#where-runtime-semantics-determine-safety) · [Delivery and release gates](#delivery-order-and-stop-conditions)
+
+## What the audited revision supported
 
 [Current language subset and measurements](README.md) · [Linux workflow for the audited commit](https://github.com/yaseralnajjar/go/actions/runs/49105715889)
 

@@ -30,7 +30,7 @@ import (
 var gotestjsonbuildtext = godebug.New("gotestjsonbuildtext")
 
 func init() {
-	work.AddBuildFlags(CmdTest, work.OmitVFlag|work.OmitJSONFlag)
+	work.AddBuildFlags(CmdTest, work.OmitVFlag|work.OmitJSONFlag|work.WithOwnershipFlag)
 
 	cf := CmdTest.Flag
 	cf.BoolVar(&testC, "c", false, "")

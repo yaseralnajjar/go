@@ -45,17 +45,21 @@ func frameBindings(fn *ir.Func) map[*ir.Name]*ir.AssignStmt {
 	return defs
 }
 
+func pointerFactory(call *ir.CallExpr, checkingSource bool) bool {
+	return freshPointerCall(call, checkingSource) && scalarArguments(call, call.Fun.Type())
+}
+
 // Local fresh pointer summaries are published after all source bodies have
 // been checked. The final audit requires the published fact for both local
 // and imported calls.
-func pointerFactory(call *ir.CallExpr, checkingSource bool) bool {
+func freshPointerCall(call *ir.CallExpr, checkingSource bool) bool {
 	f, ok := call.Fun.(*ir.Name)
 	if call.Op() != ir.OCALLFUNC || !ok || f.Class != ir.PFUNC || f.Func == nil || len(call.Init()) != 0 {
 		return false
 	}
 	fn, sig := f.Func, f.Type()
 	if fn.Inl != nil || fn.Wrapper() || fn.Dupok() || fn.OClosure != nil || sig.HasShape() || sig.Recv() != nil ||
-		!freshPointerType(sig) || !types.Identical(call.Type(), sig.Result(0).Type) || !scalarArguments(call, sig) {
+		!freshPointerType(sig) || !types.Identical(call.Type(), sig.Result(0).Type) {
 		return false
 	}
 	fact := typecheck.Target.OwnershipSummaries[fn]

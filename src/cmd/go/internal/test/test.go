@@ -694,6 +694,11 @@ var defaultVetFlags = []string{
 func runTest(ctx context.Context, cmd *base.Command, args []string) {
 	moduleLoader := modload.NewLoader()
 	pkgArgs, testArgs = testFlags(args)
+	// Never forward the build flag to an ordinary test binary. A package
+	// without test files would otherwise appear to have passed.
+	if cfg.BuildOwnership {
+		base.Fatalf("go: -ownership does not yet support the go test harness")
+	}
 	moduleLoader.InitWorkfile() // The test command does custom flag processing; initialize workspaces after that.
 
 	if cfg.DebugTrace != "" {

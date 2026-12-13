@@ -105,6 +105,8 @@
 //
 // The -ownership flag selects the experimental GC-free linux/amd64 mode.
 // It checks the packages being built and their explicit dependencies.
+// The flag also applies to go run and go install. The go test harness
+// requires runtime features that ownership mode does not yet support.
 //
 // The following build flags are shared by the build, clean, get, install, list, run,
 // and test commands:

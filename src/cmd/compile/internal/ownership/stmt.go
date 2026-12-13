@@ -12,6 +12,12 @@ import (
 	"maps"
 )
 
+func freePointer(pos src.XPos, slot *ir.Name) ir.Node {
+	t := slot.Type().Elem()
+	return typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", t),
+		[]ir.Node{slot, ir.NewUintptr(pos, t.Size())}, false)
+}
+
 func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 	var list ir.Nodes
 	for i := len(c.heap) - 1; i >= from; i-- {
@@ -34,9 +40,7 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 			continue
 		}
 		slot := c.dropSlot(p)
-		t := p.Type().Elem()
-		drop := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", t),
-			[]ir.Node{slot, ir.NewUintptr(pos, t.Size())}, false)
+		drop := freePointer(pos, slot)
 		if c.guarded[p] {
 			live := ir.NewBinaryExpr(pos, ir.ONE, slot, ir.NewNilExpr(pos, p.Type()))
 			drop = typecheck.Stmt(ir.NewIfStmt(pos, live, ir.Nodes{drop}, nil))
@@ -86,13 +90,30 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 	return list
 }
 
-func (c *checker) loop(body ir.Nodes, defers *rangeDefers, root *ir.Name) ir.Nodes {
+func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 	dead := c.dead
 	c.loops = append(c.loops, loopScope{depth: c.depth, firstOwner: len(c.heap), defers: defers, rangeRoot: root})
-	body = c.block(body)
+	switch n := n.(type) {
+	case *ir.ForStmt:
+		// Check the post statement under the same backedge rule as the
+		// body. Replacing a slot preserves it. Consuming a separate
+		// enclosing owner would leave the next iteration without one.
+		if n.Post != nil {
+			var replace bool
+			switch post := n.Post.(type) {
+			case *ir.AssignStmt:
+				replace = replacementSlot(post) != nil
+			case *ir.AssignListStmt:
+				replace = pointerAssignment(post)
+			}
+			n.Post = c.stmt(n.Post, replace)
+		}
+		n.Body = c.block(n.Body)
+	case *ir.RangeStmt:
+		n.Body = c.block(n.Body)
+	}
 	c.loops = c.loops[:len(c.loops)-1]
 	c.dead = dead // the loop may execute zero times
-	return body
 }
 
 // A name is definitely live after an if when it is live on every incoming
@@ -174,14 +195,21 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 
 // Keep scalar loop declarations on the for statement for loopvar's
 // per-iteration capture analysis. Only a resource declaration needs a
-// separate cleanup scope. Those bindings cannot be captured or rebound.
+// separate cleanup scope. Each owner slot lives across iterations.
 func loopOwnerInit(n ir.Node) bool {
 	if n.Op() != ir.OFOR {
 		return false
 	}
 	for _, init := range n.Init() {
-		if as, ok := init.(*ir.AssignStmt); ok && as.Def && !ir.IsBlank(as.X) && !plain(as.X.Type()) {
-			return true
+		switch as := init.(type) {
+		case *ir.AssignStmt:
+			if as.Def && !ir.IsBlank(as.X) && !plain(as.X.Type()) {
+				return true
+			}
+		case *ir.AssignListStmt:
+			if as.Def && pointerAssignment(as) {
+				return true
+			}
 		}
 	}
 	return false
@@ -274,6 +302,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return n
 		}
 		if n.X.Type() != nil && n.X.Type().IsPtr() {
+			if p := replacementSlot(n); allowOwner && p != nil {
+				return c.replace(n, ir.Nodes{p}, ir.Nodes{n.Y})
+			}
 			bound := c.bind(n, allowOwner)
 			if p, ok := n.X.(*ir.Name); ok {
 				if slot := c.newCaptureDrop(p); slot != nil {
@@ -299,6 +330,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				c.assignCallResults(n, inner)
 				return n
 			}
+		}
+		if allowOwner && pointerAssignment(n) {
+			return c.replace(n, n.Lhs, n.Rhs)
 		}
 		c.scalarAssignment(n, allowOwner)
 	case *ir.UnaryExpr:
@@ -339,10 +373,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if n.Cond != nil {
 			c.value(n.Cond)
 		}
-		if n.Post != nil {
-			n.Post = c.stmt(n.Post, false)
-		}
-		n.Body = c.loop(n.Body, nil, nil)
+		c.loop(n, nil, nil)
 	case *ir.RangeStmt:
 		var root *ir.Name
 		switch {
@@ -365,7 +396,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 		}
 		defers := c.prepareRangeDefers(n)
-		n.Body = c.loop(n.Body, defers, root)
+		c.loop(n, defers, root)
 		if defers != nil {
 			defers.finish(n)
 		}

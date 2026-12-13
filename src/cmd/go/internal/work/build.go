@@ -61,6 +61,8 @@ will be written to that directory.
 
 The -ownership flag selects the experimental GC-free linux/amd64 mode.
 It checks the packages being built and their explicit dependencies.
+The flag also applies to go run and go install. The go test harness
+requires runtime features that ownership mode does not yet support.
 
 The following build flags are shared by the build, clean, get, install, list, run,
 and test commands:
@@ -248,11 +250,10 @@ func init() {
 	CmdBuild.Run = runBuild
 	CmdInstall.Run = runInstall
 
-	CmdBuild.Flag.BoolVar(&cfg.BuildOwnership, "ownership", false, "")
 	CmdBuild.Flag.StringVar(&cfg.BuildO, "o", "", "output file or directory")
 
-	AddBuildFlags(CmdBuild, DefaultBuildFlags)
-	AddBuildFlags(CmdInstall, DefaultBuildFlags)
+	AddBuildFlags(CmdBuild, WithOwnershipFlag)
+	AddBuildFlags(CmdInstall, WithOwnershipFlag)
 	AddCoverFlags(CmdBuild, nil)
 	AddCoverFlags(CmdInstall, nil)
 }
@@ -309,6 +310,7 @@ const (
 	OmitVFlag
 	OmitBuildOnlyFlags // Omit flags that only affect building packages
 	OmitJSONFlag
+	WithOwnershipFlag
 )
 
 // AddBuildFlags adds the flags common to the build, clean, get,
@@ -322,6 +324,9 @@ func AddBuildFlags(cmd *base.Command, mask BuildFlagMask) {
 		cmd.Flag.BoolVar(&cfg.BuildV, "v", false, "")
 	}
 
+	if mask&WithOwnershipFlag != 0 {
+		cmd.Flag.BoolVar(&cfg.BuildOwnership, "ownership", false, "")
+	}
 	cmd.Flag.BoolVar(&cfg.BuildASan, "asan", false, "")
 	cmd.Flag.Var(&load.BuildAsmflags, "asmflags", "")
 	cmd.Flag.Var(buildCompiler{}, "compiler", "")

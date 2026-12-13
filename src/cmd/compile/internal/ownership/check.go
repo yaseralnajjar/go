@@ -73,6 +73,7 @@ func Check(pkg *ir.Package) {
 	// Range-defer lowering appends drain functions while checking these bodies.
 	// Only this original set participates in write-effect inference.
 	checked := pkg.Funcs
+	var replacementCalls []*ir.CallExpr
 	effects := effects{callers: make(map[*ir.Name][]*ir.Name)}
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range checked {
@@ -176,6 +177,7 @@ func Check(pkg *ir.Package) {
 				plan = planRelease(fn)
 			}
 			fn.Body = c.block(fn.Body)
+			replacementCalls = append(replacementCalls, c.replacementCalls...)
 			if trap := traps[fn]; trap != nil {
 				// The final (unreachable) return provides the declared result.
 				// Every invalid tag terminates first, including zero.
@@ -224,14 +226,22 @@ func Check(pkg *ir.Package) {
 	base.Ctxt.Ownership = base.Errors() == 0
 	if base.Ctxt.Ownership {
 		recordSummaries(pkg, checked, writes)
+		// Recheck provisional local facts after every body has been
+		// checked. A borrowed result cannot replace its own backing owner.
+		for _, call := range replacementCalls {
+			if !freshPointerCall(call, false) {
+				reject(call, "unverified pointer replacement result")
+			}
+		}
 	}
 }
 
 type checker struct {
-	localBorrows map[*ir.Name]ir.OwnershipLocalBorrow
-	borrowRoots  map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
-	stored       map[*ir.Name]*ir.OwnershipClosure
-	captureDrops map[*ir.Name]*ir.Name
+	replacementCalls []*ir.CallExpr
+	localBorrows     map[*ir.Name]ir.OwnershipLocalBorrow
+	borrowRoots      map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
+	stored           map[*ir.Name]*ir.OwnershipClosure
+	captureDrops     map[*ir.Name]*ir.Name
 
 	sharedMake      *ir.AssignStmt // validated definition of the shared channel
 	workers         workerPlan
@@ -267,29 +277,13 @@ type loopScope struct {
 	defers            *rangeDefers
 }
 
-// Follow pointer returns and sends back to the allocation that supplies the
-// owner. Bindings are single-assignment. The forward check still validates
-// every move and prevents borrowed storage from changing owners.
+// Follow returns, sends, and the original occupants of replaceable slots
+// to their allocations. All generations of a replaceable slot use the same
+// cleanup convention. The forward check validates each transfer.
 func escapingNews(fn *ir.Func) map[ir.Node]bool {
 	result := make(map[ir.Node]bool)
 	visited := make(map[*ir.Name]bool)
-	ir.VisitList(fn.Body, func(n ir.Node) {
-		var v ir.Node
-		switch n := n.(type) {
-		case *ir.ReturnStmt:
-			if len(n.Results) != 1 || !n.Results[0].Type().IsPtr() {
-				return
-			}
-			v = n.Results[0]
-		case *ir.SendStmt:
-			p := sentOwner(fn, n)
-			if p == nil {
-				return
-			}
-			v = p
-		default:
-			return
-		}
+	mark := func(v ir.Node) {
 		for {
 			if arg := relaySource(v); arg != nil {
 				v = arg
@@ -311,6 +305,31 @@ func escapingNews(fn *ir.Func) map[ir.Node]bool {
 		}
 		if v.Op() == ir.ONEW {
 			result[v] = true
+		}
+	}
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		switch n := n.(type) {
+		case *ir.ReturnStmt:
+			if len(n.Results) != 1 || !n.Results[0].Type().IsPtr() {
+				return
+			}
+			mark(n.Results[0])
+		case *ir.SendStmt:
+			if p := sentOwner(fn, n); p != nil {
+				mark(p)
+			}
+		case *ir.AssignStmt:
+			if p := replacementSlot(n); p != nil {
+				mark(p)
+				mark(n.Y)
+			}
+		case *ir.AssignListStmt:
+			if pointerAssignment(n) {
+				for i, dst := range n.Lhs {
+					mark(dst)
+					mark(n.Rhs[i])
+				}
+			}
 		}
 	})
 	return result
