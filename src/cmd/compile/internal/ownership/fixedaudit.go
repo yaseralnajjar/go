@@ -192,7 +192,18 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 				a.fail(n, "repeated or nested allocation acquisition")
 				return false
 			}
+			// The destination does not own the result while the right-hand
+			// side or its statement initializers are still evaluating.
+			for _, init := range as.Init() {
+				if !a.uses(init, as) {
+					return false
+				}
+			}
+			if as.Y != nil && !a.uses(as.Y, as) {
+				return false
+			}
 			a.defined[p] = true
+			return true
 		}
 	}
 	if p, ok := n.(*ir.Name); ok && a.owners[p].def != nil {

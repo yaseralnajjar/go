@@ -206,4 +206,25 @@ func TestMixedDropAudit(t *testing.T) {
 			}
 		})
 	}
+	// Evaluation of an acquisition may read an earlier owner. Its own
+	// destination becomes available only after the assignment completes.
+	for _, tc := range []struct {
+		name string
+		def  *ir.AssignStmt
+		want bool
+	}{
+		{"readDuringAcquisition", birthP, false},
+		{"readEarlierOwner", birthS, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.def.SetInit(ir.Nodes{ir.NewAssignStmt(pos, seen, deref)})
+			defer tc.def.SetInit(nil)
+			fn.Body = ir.Nodes{birthP, birthS, sdrop, pdrop, ret}
+			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {birthP, 8}, s: {birthS, 16}}, defined: make(map[*ir.Name]bool), mixed: true}
+			if got := a.uses(fn, nil); got != tc.want {
+				t.Fatalf("accepted %t, want %t: %s", got, tc.want, a.problem)
+			}
+		})
+	}
+
 }
