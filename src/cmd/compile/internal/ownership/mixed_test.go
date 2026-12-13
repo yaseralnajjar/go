@@ -79,9 +79,11 @@ func second(k int)int {
 	*q=int(leaf.Sum(s))+cap(t);return leaf.Read(leaf.Id(q))+int(c.A)
 }
 func local() *int {return new(int)}
+func withArgument(n int)*int{p:=new(int);*p=n;return p}
+func stackMap(n int)int{m:=make(map[bool]int);m[true]=n;p:=withArgument(n+1);s:=leaf.New();return m[true]+*p+len(s)}
 func normal(k int){p:=local();s:=leaf.New();if k==0{return};*p=len(s)}
 func stack(n int)int {r:=new(int);*r=n;q:=leaf.Id(r);s:=leaf.New();p:=local();*p=len(s);return *q+*p}
-func main(){normal(0);normal(1);if first(-1)==-1 && first(99)==0 && first(1)==15 && second(0)==1 && second(1)==8200 && stack(3)==10{println("pass")}}`)
+func main(){normal(0);normal(1);if first(-1)==-1 && first(99)==0 && first(1)==15 && second(0)==1 && second(1)==8200 && stack(3)==10 && stackMap(2)==12{println("pass")}}`)
 	for _, flags := range [][]string{nil, {"-ownership", "-gcflags=-m=2"}, {"-ownership", "-gcflags=all=-N -l", "-gcflags=-N -l -m=2"}} {
 		msg, err := build(t, dir, flags...)
 		if err != nil {
