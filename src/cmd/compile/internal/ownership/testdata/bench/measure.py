@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import shutil
 from statistics import median
 import subprocess
 import tempfile
@@ -47,7 +48,7 @@ def main():
                         ("pointerhandoff", 200_000), ("workerappend", 200_001),
                         ("newhandoff", 100_000), ("interface", 1_000_000), ("closure", 1_000_000), ("borrowclosure", 1_000_000),
                         ("release", 1_000_000), ("returned", 1_000_000), ("localborrow", 1_000_000),
-                        ("scalarresults", 1_000_000)]
+                        ("scalarresults", 1_000_000), ("resultlookup", 1_000_000)]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("go", type=lambda x: Path(x).resolve())
     parser.add_argument("--baseline-ownership-go", type=lambda x: Path(x).resolve(),
@@ -56,7 +57,11 @@ def main():
     parser.add_argument("--workload", choices=[name for name, _ in workloads])
     parser.add_argument("--map-keys", type=int, choices=(1, 8, 9, 16, 32, 128, 256, 1024, 2048, 4096, 8192),
                         help="distinct keys for the intmap workload")
+    parser.add_argument("--zero-iterations", action="store_true",
+                        help="measure startup of scalarresults or resultlookup without making measured calls")
     args = parser.parse_args()
+    if args.zero_iterations and args.workload not in ("scalarresults", "resultlookup"):
+        parser.error("--zero-iterations requires --workload scalarresults or resultlookup")
     if args.map_keys is not None and args.workload != "intmap":
         parser.error("--map-keys requires --workload intmap")
     if args.samples < 2:
@@ -82,6 +87,18 @@ def main():
         if args.workload and args.workload != name:
             continue
         source = Path(__file__).parent / name / "main.go"
+        if args.zero_iterations:
+            with tempfile.TemporaryDirectory() as tmp:
+                fixture = shutil.copytree(source.parent, Path(tmp) / "fixture")
+                generated = fixture / source.name
+                text = generated.read_text()
+                marker = "func iterations() int { return 1_000_000 }"
+                if text.count(marker) != 1:
+                    raise ValueError(f"missing iteration control in {source}")
+                generated.write_text(text.replace(marker, "func iterations() int { return 0 }"))
+                report["iterations"] = 0
+                report[name] = measure(tools, generated, args.samples, 0)
+            continue
         if args.map_keys is None:
             report[name] = measure(tools, source.resolve(), args.samples, count)
             continue

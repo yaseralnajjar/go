@@ -84,7 +84,7 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 	}
 	fn, ok := call.Fun.(*ir.Name)
 	if !ok || fn.Class != ir.PFUNC || fn.Func == nil || fn.Type().Recv() != nil ||
-		fn.Type().NumResults() != count || !scalarResults(fn.Type()) ||
+		call.Type() != fn.Type().ResultsTuple() || fn.Type().NumResults() != count || !scalarResults(fn.Type()) ||
 		!inner.Def && !fn.Type().HasShape() {
 		reject(call, "multiple results require a direct function with scalar results")
 		return false
@@ -96,7 +96,7 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 		}
 		tmp, ok := src.(*ir.Name)
 		decl, declared := inner.Init()[i].(*ir.Decl)
-		if !ok || !declared || decl.X != tmp || len(decl.Init()) != 0 || seen[tmp] ||
+		if !ok || !declared || decl.Op() != ir.ODCL || decl.X != tmp || len(decl.Init()) != 0 || seen[tmp] ||
 			tmp != inner.Lhs[i] || tmp.Curfn != c.fn || !tmp.AutoTemp() || tmp.Class != ir.PAUTO ||
 			tmp.Addrtaken() || inner.Def && tmp.Defn != inner || !inner.Def && tmp.Defn != nil ||
 			!types.Identical(tmp.Type(), fn.Type().Result(i).Type) {

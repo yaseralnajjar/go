@@ -195,6 +195,11 @@ func (a *releaseAudit) validFree(call *ir.CallExpr) bool {
 func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 	// Declarations attached to := and scalar if initializers run first.
 	for _, init := range n.Init() {
+		// The checker hoists if initializers into a block before lowering.
+		if !a.lowered && n.Op() == ir.OIF && init.Op() == ir.OAS2 {
+			state = a.stmt(init, state)
+			continue
+		}
 		if init.Op() != ir.ODCL && init.Op() != ir.OAS {
 			a.fail(init, "unsupported statement initializer")
 			return state
@@ -266,7 +271,8 @@ func (a *releaseAudit) resultAssignment(n *ir.AssignListStmt, state releaseState
 		return
 	}
 	call, ok := inner.Rhs[0].(*ir.CallExpr)
-	if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.Type() == nil || !call.Type().IsFuncArgStruct() {
+	if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.Type() == nil || !call.Type().IsFuncArgStruct() ||
+		call.Fun.Type().NumResults() != len(n.Rhs) || !scalarResults(call.Fun.Type()) {
 		a.fail(n, "unexpected multiple-result call")
 		return
 	}
@@ -278,13 +284,13 @@ func (a *releaseAudit) resultAssignment(n *ir.AssignListStmt, state releaseState
 		decl, declared := inner.Init()[i].(*ir.Decl)
 		dst, named := n.Lhs[i].(*ir.Name)
 		if !ok || !tmp.AutoTemp() || !scalar(tmp.Type()) || tmp != inner.Lhs[i] ||
-			!declared || decl.X != tmp || len(decl.Init()) != 0 ||
+			!declared || decl.Op() != ir.ODCL || decl.X != tmp || len(decl.Init()) != 0 ||
 			!named || !ir.IsBlank(dst) && !scalar(dst.Type()) {
 			a.fail(n, "unsupported multiple-result storage")
 			return
 		}
 	}
-	a.call(call, state)
+	a.directCall(call, state)
 }
 
 // Only scalar computations and pointer-free projections enter this proof.
@@ -326,9 +332,16 @@ func (a *releaseAudit) call(n *ir.CallExpr, state releaseState) {
 		}
 		return
 	}
+	if n.Type() != nil && !scalar(n.Type()) {
+		a.fail(n, "unexpected call result")
+		return
+	}
+	a.directCall(n, state)
+}
+
+func (a *releaseAudit) directCall(n *ir.CallExpr, state releaseState) {
 	f, ok := n.Fun.(*ir.Name)
-	if n.Op() != ir.OCALLFUNC || !ok || f.Class != ir.PFUNC || f.Sym().Pkg == ir.Pkgs.Runtime ||
-		n.Type() != nil && !scalar(n.Type()) && !(n.Type().IsFuncArgStruct() && scalarResults(f.Type())) {
+	if n.Op() != ir.OCALLFUNC || !ok || f.Class != ir.PFUNC || f.Sym().Pkg == ir.Pkgs.Runtime {
 		a.fail(n, "unexpected call")
 		return
 	}

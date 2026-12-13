@@ -14,13 +14,17 @@ func add64(x, y, carry uint64) (sum, carryOut uint64) {
 	return
 }
 
+//go:noinline
+func iterations() int { return 1_000_000 }
+
 func main() {
+	n := iterations()
 	x := uint64(17)
 	var carry uint64
-	for i := range 1000000 {
+	for i := range n {
 		x, carry = add64(x, 0x9e3779b97f4a7c15+uint64(i), carry)
 	}
-	if x == 18239216763171226722 && carry == 0 {
+	if carry == 0 && (n == 0 && x == 17 || n == 1_000_000 && x == 18239216763171226722) {
 		println("ok")
 	}
 }

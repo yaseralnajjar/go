@@ -19,6 +19,10 @@ func Read(p, q *int) (int, bool)   { return *p + 1, *q == 4 }
 func Write(p, q *int) (int, bool)  { *p++; return *p, *q == 4 }
 func Bump(p *int) (int, bool)      { *p++; return *p, true }
 func Count[T ~int](x T) (T, bool)  { return x + 1, x == 2 }
+func Next[T ~int](x T) (T, bool) {
+	v, ok := Count(x)
+	return v, ok
+}
 func Three(x int) (int, byte, int) { return x, 255, x + 2 }
 func Add(x, y uint64) (sum, carry uint64) {
 	sum = x + y
@@ -55,7 +59,7 @@ func main() {
 	if v, ok := leaf.Count(2); !ok || v != 3 {
 		return
 	}
-	if v, ok := leaf.Count(N(4)); ok || v != 5 {
+	if v, ok := leaf.Next(N(4)); ok || v != 5 {
 		return
 	}
 	if s, c := leaf.Add(^uint64(0), 1); s != 0 || c != 1 {
@@ -102,6 +106,7 @@ func TestScalarCallResultRejections(t *testing.T) {
 		{"spawn", "", "go leaf.Three(0)", "worker"},
 		{"immediate", "", "_,_=func()(int,bool){return 1,true}()", "multiple results require"},
 		{"closure", "", "f:=func()(int,bool){return 1,true};_,_=f()", "multiple results require"},
+		{"interface", "type I interface{ Pair()(int,bool) }; type N int; func(n N) Pair()(int,bool){return int(n),true}", "var i I=N(1);_,_=i.Pair()", "unsupported"},
 		{"method", "type N int;func(n N) Pair()(int,bool){return int(n),true}", "_,_=N(1).Pair()", "unsupported function declaration"},
 		{"pointer", "func pair()(*int,bool){return new(int),true}", "", "returning integers or booleans"},
 		{"slice", "func pair(s []int)([]int,int){return s,0}", "", "returning integers or booleans"},
