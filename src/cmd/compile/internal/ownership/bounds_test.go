@@ -126,3 +126,128 @@ func main(){
 }`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+func TestStringExtent(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func head(s string) byte{
+	if len(s)==0{return 0}
+	return s[0]
+}
+func tail(s string) string{
+	if len(s)<2{return ""}
+	return s[1:2]
+}
+func otherwise(s string)byte{
+	if len(s)<=1{return 0}else{return s[1]}
+}
+func point(s []int)int{
+	if len(s)>=2 {return s[1]}
+	return 0
+}
+func main(){
+	if head("")==0 && head("ab")=='a' && tail("a")=="" && tail("ab")=="b" &&
+		otherwise("a")==0 && otherwise("ab")=='b' && point([]int{1,2})==2 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestStringExtentReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"rebound", `if len(s)!=0{s="";return s[0]};return 0`},
+		{"rebound after guard", `if len(s)==0{return 0};s="";return s[0]`},
+		{"short", `if len(s)<1{return 0};return s[1]`},
+		{"join", `if len(s)>0{_=s[0]};return s[0]`},
+		{"inner guard", `if enabled{if len(s)==0{return 0}};return s[0]`},
+		{"loop", `for enabled{if len(s)==0{return 0};break};return s[0]`},
+		{"else", `if len(s)>=1{return 0}else{return s[0]}`},
+		{"narrow", `if len(s)==0{return 0};return s[1:2][0]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func unsafeRead(s string,enabled bool)byte{`+tc.body+`}
+func main(){if unsafeRead("",false)==0{println("bad")}}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("expected ownership rejection: %v %s", err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestRangeIndex(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func dot(s []int)int{
+	sum:=0
+	for i:=range s {
+		for j:=range len(s) {sum+=s[i]*s[j]}
+	}
+	return sum
+}
+func check(s string) byte {
+	var b byte
+	for i:=range len(s) {b+=s[i]}
+	return b
+}
+func main(){
+	a:=[2]int{1,2}
+	for i:=range a {a[i]++}
+	if a[1]==3 && dot([]int{1,2,3})==36 && check("ab")==195 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRangeIndexReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"excess trip count", "var a [2]int;for i:=range 3{_=a[i]}"},
+		{"short array", "var a [1]int;var b [2]int;for i:=range b{_=a[i]}"},
+		{"increment", "for i:=range s{i++;_=s[i]}"},
+		{"assignment", "for i:=range s{i=len(s);_=s[i]}"},
+		{"address", "for i:=range s{inc(&i);_=s[i]}"},
+		{"parallel", "for i:=range s{_,i=i,len(s);_=s[i]}"},
+		{"nested", "for i:=range s{for i=range 3{};_=s[i]}"},
+		{"different header", "for i:=range s{_=t[i]}"},
+		{"short view", "v:=s[:0];for i:=range s{_=v[i]}"},
+		{"shadow", "for i:=range s{if i:=len(s);i>0{_=s[i]};_=i}"},
+		{"modified string", `for i:=range len(k){k="";_=k[i]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func inc(p *int){*p++}
+//go:noinline
+func f(s,t []int,k string){`+tc.body+`}
+func main(){a:=make([]int,1);var b []int;f(a,b,"x")}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("expected ownership rejection: %v %s", err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestPlainLiterals(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Pair struct{x,y int}
+func next(p *int)int{*p++;return *p}
+func main(){
+	i:=0
+	a:=[4]Pair{3:{y:next(&i),x:next(&i)},0:{next(&i),next(&i)}}
+	if a[3].y!=1 || a[3].x!=2 || a[0].x!=3 || a[0].y!=4 || a[1].x!=0 {return}
+	a[3]=Pair{y:a[0].x,x:a[3].y}
+	if i==4 && a[3].y==3 && a[3].x==1 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

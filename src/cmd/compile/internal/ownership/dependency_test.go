@@ -22,7 +22,7 @@ func Left() int {return helper()}
 func helper() int {return seed}
 func Right() int {return 24}
 func Hidden() int {return bad()}
-func bad() int { m:=make(map[string]int); m["key"]=1; return m["key"] }
+func bad() int { m:=make(map[float64]int); m[0]=1; return m[0] }
 `
 	write(t, dir, "leaf/leaf.go", leaf)
 	write(t, dir, "mid/mid.go", `package mid
@@ -115,5 +115,59 @@ func main(){if leaf.Apply(40)==42{println("ok")}}`)
 	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "leaf/leaf.go:") ||
 		!strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
 		t.Fatalf("unverified helper in generic body: %v\n%s", err, out)
+	}
+}
+
+func TestDependencyBits(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "math/bits"
+//go:noinline
+func count(x uint64) int{return bits.OnesCount64(x)}
+func main(){
+	if count(1<<63|3)==3 && count(0)==0 && count(^uint64(0))==64 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestDependencyUnusedAlias(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	const prefix = `package leaf
+import _ "unsafe"
+//go:linkname local other.Value
+var local int
+`
+	const read = `func Read() int{return local}
+func Kept() int{return 42}
+`
+	write(t, dir, "leaf.go", prefix+read)
+	write(t, dir, "roots", "ownershiproots Kept\n")
+	args := []string{"tool", "compile", "-complete", "-ownership", "-p", "leaf", "-importcfg", "roots", "-o", "leaf.a", "leaf.go"}
+	must(goTool, args...)
+	out := must(goTool, "tool", "nm", "leaf.a")
+	if strings.Contains(out, "other.Value") || strings.Contains(out, "leaf.local") || !strings.Contains(out, "leaf.Kept") {
+		t.Fatalf("unexpected alias in archive:\n%s", out)
+	}
+	for _, tc := range []struct{ name, src, roots string }{
+		{"read", prefix + read, "Kept Read"},
+		{"write", prefix + "func Kept(){local=42}", "Kept"},
+		{"closure", prefix + "func Kept(){func(){_=local}()}", "Kept"},
+		{"initializer", prefix + read + "func init(){local++}", "Kept"},
+		{"generic", prefix + read + "func Get[T any]()int{return local}", "Kept"},
+		{"initialized", strings.Replace(prefix, "var local int", "var local int=17", 1) + read, "Kept"},
+		{"exported", strings.ReplaceAll(prefix+read, "local", "Exported"), "Kept"},
+		{"live sibling", prefix + "//go:linkname other another.Value\nvar other int\n" + read, "Read"},
+		{"named", strings.Replace(prefix, `_ "unsafe"`, `u "unsafe"`, 1) + read + "const size=u.Sizeof(0)", "Kept"},
+		{"dot", strings.Replace(prefix, `_ "unsafe"`, `. "unsafe"`, 1) + read + "const size=Sizeof(0)", "Kept"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "roots", "ownershiproots "+tc.roots+"\n")
+			write(t, dir, "leaf.go", tc.src)
+			if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected ownership diagnostic: %v\n%s", err, out)
+			}
+		})
 	}
 }

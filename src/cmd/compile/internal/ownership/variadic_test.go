@@ -102,7 +102,9 @@ func inc(p *int)int{*p++;return *p}
 		{"defer", "func main(){defer f(1,2)}", "immediate call"},
 		{"nil_range_defer", "func main(){for range 2{defer f()}}", "scalar arguments"},
 		{"range_defer", "func main(){for range 2{defer f(1,2)}}", "scalar arguments"},
-		{"explicit_literal", "func main(){f([]int{1,2}...)}", "borrow of live storage"},
+		{"deferred_literal", "func main(){defer f([]int{1,2}...)}", "immediate call"},
+		{"sparse_literal", "func main(){f([]int{100:2}...)}", "positional scalar"},
+		{"moved_literal", "func main(){p:=new(int);q:=p;f([]int{*p,*q}...)}", "live owner"},
 		{"moved", "func main(){p:=new(int);q:=p;f(*p,*q)}", "live owner"},
 		{"nested_write", "func use(a,b *int){f(inc(a),*b)};func main(){var x int;use(&x,&x)}", "overlapping exclusive borrows"},
 		{"relay_sibling", "func main(){var x int;with(id(&x),inc(&x))}", "sibling computation"},
@@ -180,4 +182,20 @@ func touch(s ...int)int{n:=0;for i:=range s{s[i]++;n+=s[i]};return n}
 	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "pack exceeds the nosplit stack budget") {
 		t.Fatalf("oversized argument pack: %v\n%s", err, out)
 	}
+}
+
+func TestLiteralArguments(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func next(n *int)int{*n++;return *n}
+func touch(s []int)int{n:=0;for i:=range s{s[i]++;n=n*10+s[i]};return n}
+func pack(s ...int)int{return touch(s)}
+func main(){
+	n:=0
+	if touch([]int{next(&n),next(&n)})!=23 || n!=2{return}
+	if pack([]int{3,4}...)!=45 || touch(nil)!=0{return}
+	for range 4 {if touch([]int{4,5})!=56{return}}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

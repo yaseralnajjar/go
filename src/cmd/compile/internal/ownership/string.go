@@ -48,6 +48,7 @@ func (c *checker) stringValue(v ir.Node) {
 			if n.High != nil {
 				c.value(n.High)
 			}
+			c.viewExtent(n)
 			return
 		}
 	case *ir.CallExpr:

@@ -122,13 +122,24 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 func (c *checker) branches(n *ir.IfStmt) {
 	entry, dead := maps.Clone(c.live), c.dead
 	entryPinned := maps.Clone(c.pinned)
-	n.Body = c.then(n)
+	x, yes, no := lengthBounds(n.Cond)
+	n.Body = c.guardedBlock(n.Body, x, yes)
 	thenLive, thenDead := c.live, c.dead
 	thenPinned := c.pinned
 
 	c.live, c.dead = entry, dead
 	c.pinned = entryPinned
-	n.Else = c.block(n.Else)
+	n.Else = c.guardedBlock(n.Else, x, no)
+	// A guard at function scope dominates the rest of the function
+	// when only one arm continues. Do not export facts across a loop
+	// backedge or out of an enclosing conditional.
+	if c.depth == 1 && thenDead != c.dead {
+		if thenDead {
+			c.requireLength(x, no)
+		} else {
+			c.requireLength(x, yes)
+		}
+	}
 	switch {
 	case thenDead:
 		// Only the else path can reach the next statement.
@@ -327,7 +338,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return c.sliceAssign(n, allowOwner)
 		} else {
 			c.write(n.X)
-			if n.Y != nil {
+			if n.Y != nil && !c.plainLiteral(n.Y) {
 				c.value(n.Y)
 			}
 		}

@@ -43,8 +43,8 @@ func lowerLocalMaps(fn *ir.Func, names []*ir.Name) {
 			base.ErrorfAt(p.Pos(), 0, "ownership: map storage must stay local")
 			return
 		}
-		if p.Type().Key().IsInteger() {
-			// Layout shared with runtime.ownershipIntMap.
+		if !p.Type().Key().IsBoolean() {
+			// Layout shared with runtime.ownershipIntMap and runtime.ownershipStringMap.
 			t := types.NewStruct([]*types.Field{
 				types.NewField(p.Pos(), typecheck.Lookup(".base"), types.NewPtr(types.Types[types.TUINT8])),
 				types.NewField(p.Pos(), typecheck.Lookup(".used"), types.Types[types.TUINTPTR]),
@@ -124,7 +124,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 			idx := n.Rhs[0].(*ir.IndexExpr)
 			if storage := m.storage(idx.X); storage != nil {
 				if storage.Type().IsStruct() {
-					word, ok, read := readIntMap(pos, storage, mapWord(m.key(idx)))
+					word, ok, read := readRecord(pos, storage, mapKey(m.key(idx)))
 					n.SetOp(ir.OAS2)
 					n.Rhs = ir.Nodes{mapScalar(word, idx.Type()), ok}
 					return ir.NewBlockStmt(pos, ir.Nodes{read, n})
@@ -141,7 +141,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		if n.Op() == ir.OINDEXMAP && !n.Assigned {
 			if storage := m.storage(n.X); storage != nil {
 				if storage.Type().IsStruct() {
-					word, _, read := readIntMap(pos, storage, mapWord(m.edit(n.Index)))
+					word, _, read := readRecord(pos, storage, mapKey(m.edit(n.Index)))
 					return ir.InitExpr(ir.Nodes{read}, mapScalar(word, n.Type()))
 				}
 				slot := boolMapSlot(pos, storage, byteindex(m.edit(n.Index)))
@@ -152,7 +152,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		if n.Op() == ir.ODELETE {
 			if storage := m.storage(n.Args[0]); storage != nil {
 				if storage.Type().IsStruct() {
-					return intMapCall(pos, "ownershipIntMapDelete", storage, mapWord(m.edit(n.Args[1])))
+					return recordCall(pos, "Delete", storage, n.Args[0].Type().Key(), mapKey(m.edit(n.Args[1])))
 				}
 				slot := boolMapSlot(pos, storage, byteindex(m.edit(n.Args[1])))
 				return typecheck.Stmt(ir.NewAssignStmt(pos, slot, nil))
@@ -163,7 +163,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 			switch n.Op() {
 			case ir.OCLEAR:
 				if storage.Type().IsStruct() {
-					return intMapCall(pos, "ownershipIntMapClear", storage)
+					return recordCall(pos, "Clear", storage, n.X.Type().Key())
 				}
 				return typecheck.Stmt(ir.NewAssignStmt(pos, storage, nil))
 			case ir.OLEN:
@@ -194,7 +194,7 @@ func (m localMaps) store(as ir.Node, idx *ir.IndexExpr, rhs ir.Node) ir.Node {
 	pos := as.Pos()
 	storage := m.storage(idx.X)
 	if storage.Type().IsStruct() {
-		return m.integerMapStore(as, idx, rhs, storage)
+		return m.storeRecord(as, idx, rhs, storage)
 	}
 	key := typecheck.TempAt(pos, ir.CurFunc, types.Types[types.TINT])
 	save := typecheck.Stmt(ir.NewAssignStmt(pos, key, byteindex(m.key(idx))))

@@ -324,7 +324,7 @@ func writePkgStub(m posMap, noders []*noder) string {
 	pw := newPkgWriter(m, pkg, info, otherInfo)
 
 	if base.Flag.Ownership {
-		pw.checkOwnershipSpawns(noders)
+		pw.checkOwnershipSyntax(noders)
 	}
 	pw.collectDecls(noders)
 	if base.Flag.Ownership && base.Flag.Cfg.OwnershipRoots != nil {

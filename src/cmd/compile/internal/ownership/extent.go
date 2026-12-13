@@ -40,7 +40,7 @@ func (c *checker) extend(p *ir.Name, count int) {
 // The upper limit for a two-index slice is cap, not len.
 func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 	x, ok := n.X.(*ir.Name)
-	if !ok || !view(x.Type()) {
+	if !ok || !view(x.Type()) && !x.Type().IsString() {
 		return extent{}
 	}
 	e := c.extents[x]
@@ -56,45 +56,127 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 	return extent{hi - lo, limit - lo}
 }
 
-// minimumLength recognizes conditions whose true branch guarantees
-// a lower bound on the length of a named slice.
-func minimumLength(n ir.Node) (*ir.Name, int64) {
+// lengthBounds returns lower bounds on the true and false edges of a
+// length comparison. Strings have immutable bytes but their header may
+// be rebound. Only use a comparison when the header is stable.
+func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 	cond, ok := n.(*ir.BinaryExpr)
 	if !ok {
-		return nil, 0
+		return nil, 0, 0
 	}
 	length, ok := cond.X.(*ir.UnaryExpr)
 	if !ok || length.Op() != ir.OLEN {
-		return nil, 0
+		return nil, 0, 0
 	}
-	x, ok := length.X.(*ir.Name)
-	if !ok || !view(x.Type()) {
-		return nil, 0
+	x, ok = length.X.(*ir.Name)
+	if !ok || !view(x.Type()) && !(x.Type().IsString() && !x.IsClosureVar() && !ir.Reassigned(x)) {
+		return nil, 0, 0
 	}
 	limit := bound(cond.Y, -1)
+	if limit < 0 {
+		return nil, 0, 0
+	}
 	switch cond.Op() {
 	case ir.OGT:
-		if limit == math.MaxInt64 {
-			return nil, 0
+		if limit < math.MaxInt64 {
+			yes = limit + 1
 		}
-		limit++
-	case ir.OGE, ir.OEQ:
-	default:
-		return nil, 0
+	case ir.OGE:
+		yes = limit
+	case ir.OLT:
+		no = limit
+	case ir.OLE:
+		if limit < math.MaxInt64 {
+			no = limit + 1
+		}
+	case ir.OEQ:
+		yes = limit
+		if limit == 0 {
+			no = 1
+		}
+	case ir.ONE:
+		if limit == 0 {
+			yes = 1
+		}
 	}
-	return x, limit
+	return x, yes, no
 }
 
-// A true length comparison dominates the then block. Restore the
-// previous bound even when that block ends in a break or return.
-func (c *checker) then(n *ir.IfStmt) ir.Nodes {
-	x, limit := minimumLength(n.Cond)
+func (c *checker) requireLength(x *ir.Name, limit int64) {
+	if e := c.extents[x]; limit > e.length {
+		c.setExtent(x, extent{limit, max(limit, e.capacity)})
+	}
+}
+
+// A comparison dominates only its own arm, even when a nested arm
+// breaks or returns. The join handles unconditional early exits.
+func (c *checker) guardedBlock(list ir.Nodes, x *ir.Name, limit int64) ir.Nodes {
 	e := c.extents[x]
 	if limit <= e.length {
-		return c.block(n.Body)
+		return c.block(list)
 	}
-	c.setExtent(x, extent{limit, max(limit, e.capacity)})
-	body := c.block(n.Body)
+	c.requireLength(x, limit)
+	body := c.block(list)
 	c.setExtent(x, e)
 	return body
+}
+
+func (c *checker) proveIndex(n *ir.IndexExpr) {
+	i := bound(n.Index, -1)
+	x, ok := n.X.(*ir.Name)
+	if !ok {
+		return
+	}
+	length := c.extents[x].length
+	if x.Type().IsArray() {
+		length = x.Type().NumElem()
+	}
+	if i >= 0 && i < length {
+		n.SetBounded(true)
+		return
+	}
+	// The frontend rewrites an index-only range over a fixed array
+	// to a range over its constant length. A numeric bound applies
+	// to any array or view with enough proven elements.
+	if key, ok := n.Index.(*ir.Name); ok {
+		source := c.rangeBounds[key]
+		if limit := bound(source, -1); source == x || limit > 0 && limit <= length {
+			n.SetBounded(true)
+		}
+	}
+}
+
+// A range declaration scopes the index to the body. Go's reassignment
+// oracle checks writes including those in closures, multi-assignments
+// and nested ranges. Keep the exact header, not just its backing owner:
+// another view can be shorter. Checked slice bindings cannot shrink.
+func rangeBounds(fn *ir.Func) map[*ir.Name]ir.Node {
+	var bounds map[*ir.Name]ir.Node
+	var writes ir.ReassignOracle
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		r, ok := n.(*ir.RangeStmt)
+		if !ok || !r.Def {
+			return
+		}
+		key, ok := r.Key.(*ir.Name)
+		if !ok || key.Defn != r || key.Curfn != fn || key.Addrtaken() || ir.IsBlank(key) {
+			return
+		}
+		source := r.X
+		if length, ok := source.(*ir.UnaryExpr); ok && length.Op() == ir.OLEN {
+			source = length.X
+		}
+		x, ok := source.(*ir.Name)
+		if bound(source, -1) <= 0 && (!ok || !view(x.Type()) && !x.Type().IsArray() && !x.Type().IsString()) {
+			return
+		}
+		if bounds == nil {
+			writes.Init(fn)
+			bounds = make(map[*ir.Name]ir.Node)
+		}
+		if !writes.Reassigned(key) && (x == nil || !x.Type().IsString() || !x.Addrtaken() && !writes.Reassigned(x)) {
+			bounds[key] = source
+		}
+	})
+	return bounds
 }

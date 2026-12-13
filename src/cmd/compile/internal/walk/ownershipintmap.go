@@ -25,31 +25,58 @@ func mapScalar(word ir.Node, t *types.Type) ir.Node {
 	return typecheck.Conv(word, t)
 }
 
-func intMapCall(pos src.XPos, name string, m *ir.Name, args ...ir.Node) ir.Node {
+// Integer keys use a canonical word. String keys stay intact so a hash
+// collision cannot make distinct keys compare equal.
+func mapKey(n ir.Node) ir.Node {
+	if n.Type().IsString() {
+		return typecheck.Conv(n, types.Types[types.TSTRING])
+	}
+	return mapWord(n)
+}
+
+func recordCall(pos src.XPos, op string, m *ir.Name, keyType *types.Type, args ...ir.Node) ir.Node {
+	name := "ownershipIntMap" + op
+	if keyType.IsString() {
+		name = "ownershipStringMap" + op
+	}
 	fn := typecheck.LookupRuntime(name, m.Type())
 	return typecheck.Call(pos, fn, append([]ir.Node{typecheck.NodAddr(m)}, args...), false)
 }
 
-func readIntMap(pos src.XPos, record *ir.Name, key ir.Node) (word, ok *ir.Name, read ir.Node) {
+func readRecord(pos src.XPos, record *ir.Name, key ir.Node) (word, ok *ir.Name, read ir.Node) {
 	word = typecheck.TempAt(pos, ir.CurFunc, types.Types[types.TUINT64])
 	ok = typecheck.TempAt(pos, ir.CurFunc, types.Types[types.TBOOL])
-	load := intMapCall(pos, "ownershipIntMapLoad", record, key)
+	load := recordCall(pos, "Load", record, key.Type(), key)
 	read = typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{word, ok}, ir.Nodes{load}))
 	return
 }
 
 // order has already sequenced calls and receives in the operands. Keep the
 // key in one temporary for compound assignments. No entry address escapes.
-func (m localMaps) integerMapStore(as ir.Node, idx *ir.IndexExpr, rhs ir.Node, record *ir.Name) ir.Node {
+func (m localMaps) storeRecord(as ir.Node, idx *ir.IndexExpr, rhs ir.Node, record *ir.Name) ir.Node {
 	pos := as.Pos()
-	key := typecheck.TempAt(pos, ir.CurFunc, types.Types[types.TUINT64])
-	list := ir.Nodes{typecheck.Stmt(ir.NewAssignStmt(pos, key, mapWord(m.key(idx))))}
+	operand := mapKey(m.key(idx))
+	key := typecheck.TempAt(pos, ir.CurFunc, operand.Type())
+	list := ir.Nodes{typecheck.Stmt(ir.NewAssignStmt(pos, key, operand))}
 	value := m.edit(rhs)
 	if op, ok := as.(*ir.AssignOpStmt); ok {
-		old, _, read := readIntMap(pos, record, key)
+		// An integer update only needs one search. Addition modulo 2^64
+		// followed by truncation on load is the same as addition in the
+		// narrower element type. Snapshot the delta before taking a slot.
+		if key.Type().IsString() && (op.AsOp == ir.OADD || op.AsOp == ir.OSUB) {
+			delta := typecheck.TempAt(pos, ir.CurFunc, idx.Type())
+			list.Append(typecheck.Stmt(ir.NewAssignStmt(pos, delta, value)))
+			word := mapWord(delta)
+			if op.AsOp == ir.OSUB {
+				word = typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONEG, word))
+			}
+			list.Append(recordCall(pos, "Add", record, key.Type(), key, word))
+			return ir.NewBlockStmt(pos, list)
+		}
+		old, _, read := readRecord(pos, record, key)
 		list = append(list, read)
 		value = typecheck.Expr(ir.NewBinaryExpr(pos, op.AsOp, mapScalar(old, idx.Type()), value))
 	}
-	list = append(list, intMapCall(pos, "ownershipIntMapStore", record, key, mapWord(value)))
+	list = append(list, recordCall(pos, "Store", record, key.Type(), key, mapWord(value)))
 	return ir.NewBlockStmt(pos, list)
 }

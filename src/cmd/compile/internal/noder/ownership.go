@@ -5,17 +5,25 @@
 package noder
 
 import (
+	"strconv"
+
 	"cmd/compile/internal/syntax"
 	"cmd/compile/internal/types2"
 )
 
-// Check direct spawns before constant folding can erase a nested go
-// statement. The ownership pass checks the typed call later.
-func (pw *pkgWriter) checkOwnershipSpawns(noders []*noder) {
+// Check imports and direct spawns before constant folding can erase a
+// reference. The ownership pass checks the typed call later.
+func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	allowed := make(map[*syntax.CallStmt]bool)
 	for _, p := range noders {
 		syntax.Inspect(p.file, func(n syntax.Node) bool {
 			switch n := n.(type) {
+			case *syntax.ImportDecl:
+				// A blank import can accompany unused linkname declarations.
+				// It cannot supply an identifier, including to generic bodies.
+				if path, err := strconv.Unquote(n.Path.Value); err == nil && path == "unsafe" && (n.LocalPkgName == nil || n.LocalPkgName.Value != "_") {
+					pw.errorf(n, "ownership: import of %q is unsupported", path)
+				}
 			case *syntax.FuncDecl:
 				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Name.Value == "main" && n.Body != nil {
 					for _, stmt := range n.Body.List {
@@ -50,8 +58,15 @@ func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) {
 		}
 		syntax.Inspect(decl.Body, func(n syntax.Node) bool {
 			if name, ok := n.(*syntax.Name); ok {
-				if callee, ok := pw.info.Uses[name].(*types2.Func); ok && callee.Pkg() == pw.curpkg {
-					roots[callee.Name()] = true
+				switch obj := pw.info.Uses[name].(type) {
+				case *types2.Func:
+					if obj.Pkg() == pw.curpkg {
+						roots[obj.Name()] = true
+					}
+				case *types2.Var:
+					if obj.Parent() == pw.curpkg.Scope() {
+						roots[obj.Name()] = true
+					}
 				}
 			}
 			return true

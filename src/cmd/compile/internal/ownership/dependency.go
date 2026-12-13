@@ -13,9 +13,24 @@ import (
 // selectFunctions retains the transitive local references of every requested
 // export and every implicit entry point. Methods, instantiations and wrappers
 // may be invoked without naming them at the import site. Keep them all.
-func selectFunctions(pkg *ir.Package, roots map[string]bool) {
+func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	if roots == nil || types.LocalPkg.Name == "main" {
-		return
+		return false
+	}
+	// The blank unsafe import required by a private linkname declaration
+	// need not survive if every reference is in omitted code. An alias
+	// with an initializer, a generic use or an externally visible name
+	// remains subject to the normal rejection. Never emit a definition
+	// of a discarded alias under its target symbol.
+	var unused map[*ir.Name]bool
+	for _, n := range pkg.Externs {
+		if n.Class == ir.PEXTERN && n.Sym().Linkname != "" && n.Defn == nil && n.Embed == nil &&
+			!n.Addrtaken() && !types.IsExported(n.Sym().Name) && !roots[n.Sym().Name] {
+			if unused == nil {
+				unused = make(map[*ir.Name]bool)
+			}
+			unused[n] = true
+		}
 	}
 	live := make(map[*ir.Func]bool)
 	var work []*ir.Func
@@ -41,6 +56,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) {
 	visit = func(n ir.Node) bool {
 		switch n := n.(type) {
 		case *ir.Name:
+			delete(unused, n)
 			if n.Class == ir.PFUNC && n.Sym().Pkg == types.LocalPkg {
 				add(n.Func)
 			}
@@ -65,6 +81,11 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) {
 		fn.Body = nil
 		return true
 	})
+	if len(unused) == 0 {
+		return false
+	}
+	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(n *ir.Name) bool { return unused[n] })
+	return true
 }
 
 // Private lookup tables can be initialized statically even when no selected

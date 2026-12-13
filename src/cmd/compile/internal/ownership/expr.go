@@ -37,6 +37,7 @@ func (c *checker) value(v ir.Node) {
 	if n, ok := v.(*ir.IndexExpr); ok && n.Op() == ir.OINDEX && n.X.Type().IsString() {
 		c.value(n.X)
 		c.value(n.Index)
+		c.proveIndex(n)
 		return
 	}
 	switch v.Op() {
@@ -200,19 +201,17 @@ func (c *checker) place(v ir.Node) loan {
 			break
 		}
 		i := bound(n.Index, -1)
-		if x, ok := n.X.(*ir.Name); ok && i >= 0 && i < c.extents[x].length {
-			n.SetBounded(true)
-		}
+		c.proveIndex(n)
 		return l.elements(i, i+1, n.Type().Size())
 	}
 	reject(v, "unsupported storage location "+v.Op().String())
 	return loan{}
 }
 
-// variadicPack checks the slice that typecheck.MakeDotArgs creates at a
-// call with individual variadic arguments. Its elements are scalar copies,
-// so writes to this fresh backing array cannot modify the caller's values.
-func (c *checker) variadicPack(a ir.Node, deferred bool) bool {
+// A positional literal and a pack built by typecheck.MakeDotArgs both
+// give a synchronous callee an exclusive temporary backing array. Its
+// scalar elements cannot carry an alias. The array must not escape the call.
+func (c *checker) sliceArgument(a ir.Node, deferred bool) bool {
 	if !view(a.Type()) || !scalar(a.Type().Elem()) {
 		return false
 	}
@@ -220,19 +219,23 @@ func (c *checker) variadicPack(a ir.Node, deferred bool) bool {
 		return true // zero arguments and nil... have the same Go semantics
 	}
 	lit, ok := a.(*ir.CompLitExpr)
-	if !ok || lit.Op() != ir.OSLICELIT || !lit.Implicit() {
+	if !ok || lit.Op() != ir.OSLICELIT {
 		return false
 	}
 	if deferred || len(lit.Init()) != 0 || lit.Len != int64(len(lit.List)) {
-		reject(lit, "variadic argument pack requires an immediate call with positional scalar values")
+		reject(lit, "slice argument pack requires an immediate call with positional scalar values")
 		return true
 	}
 	elem := lit.Type().Elem()
 	if lit.Len > int64(objabi.StackNosplit(false))/elem.Size() {
-		reject(lit, "variadic argument pack exceeds the nosplit stack budget")
+		reject(lit, "slice argument pack exceeds the nosplit stack budget")
 		return true
 	}
 	for _, v := range lit.List {
+		if v.Op() == ir.OKEY {
+			reject(v, "slice argument pack requires positional scalar values")
+			return true
+		}
 		c.value(v)
 	}
 	return true
@@ -326,7 +329,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			c.value(a)
 			continue
 		}
-		if fn.Type().IsVariadic() && i == fn.Type().NumParams()-1 && c.variadicPack(a, deferred) {
+		if summary.Result != viewResult && c.sliceArgument(a, deferred) {
 			continue
 		}
 		l := c.borrow(a)

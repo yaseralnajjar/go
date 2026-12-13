@@ -53,18 +53,18 @@ func Check(pkg *ir.Package) {
 		base.Errorf("ownership: cgo directives are unsupported")
 		return
 	}
+	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	for _, dep := range pkg.Imports {
-		if dep.Path == "unsafe" || dep.Path == "runtime" {
+		if dep.Path == "unsafe" && !droppedAliases || dep.Path == "runtime" {
 			base.Errorf("ownership: import of %q is unsupported", dep.Path)
 			return
 		}
 	}
 	for _, n := range pkg.Externs {
-		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && !packageScalar(n) && !privateTable(n) {
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageScalar(n) && !privateTable(n)) {
 			reject(n, "package variables are unsupported")
 		}
 	}
-	selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	before := base.Errors()
 	lowerClosureResults(pkg)
 	if base.Errors() != before {
@@ -144,6 +144,7 @@ func Check(pkg *ir.Package) {
 			continue // the entire body is a verified allocation or projection
 		}
 		c := checker{fn: fn, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		c.rangeBounds = rangeBounds(fn)
 		c.late = late
 		c.protocol = protocol
 		c.ownedMaps = ownedMaps[fn]
@@ -318,6 +319,7 @@ type checker struct {
 	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
 	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size
 	extents         map[*ir.Name]extent
+	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or constant trip count
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool
 	live            map[*ir.Name]int // initialized owners and incoming exclusive borrows

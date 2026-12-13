@@ -26,7 +26,7 @@ type ownerMap struct {
 }
 
 func ownerKey(x ir.Node) (string, bool) {
-	if len(x.Init()) != 0 || !ir.IsConst(x, constant.Int) && !ir.IsConst(x, constant.Bool) {
+	if len(x.Init()) != 0 || !ir.IsConst(x, constant.Int) && !ir.IsConst(x, constant.Bool) && !ir.IsConst(x, constant.String) {
 		return "", false
 	}
 	return x.Val().ExactString(), true
@@ -84,7 +84,7 @@ func lowerOwnerMaps(fn *ir.Func) *ownerMapPlan {
 			continue
 		}
 		t := m.Type()
-		if !t.IsMap() || !scalar(t.Key()) || !pointer(t.Elem()) {
+		if !t.IsMap() || !copyValue(t.Key()) || !pointer(t.Elem()) {
 			continue
 		}
 		mk, ok := as.Y.(*ir.MakeExpr)

@@ -10,10 +10,10 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// ScalarMapType reports whether a checked map stores only integer or boolean
-// words. Neither of its native representations reads a runtime map descriptor.
+// ScalarMapType reports whether the map has copyable keys and scalar
+// values. None of the checked representations reads a runtime descriptor.
 func ScalarMapType(t *types.Type) bool {
-	return t.IsMap() && scalar(t.Key()) && scalar(t.Elem())
+	return t.IsMap() && copyValue(t.Key()) && scalar(t.Elem())
 }
 
 func localMapType(t *types.Type) bool {
@@ -75,7 +75,7 @@ func (c *checker) makeLocalMap(as *ir.AssignStmt, allowOwner bool) {
 	}
 	c.mapMetadata(p, &mk.RType)
 	c.declare(p)
-	if p.Type().Key().IsInteger() {
+	if !p.Type().Key().IsBoolean() {
 		c.heap = append(c.heap, p)
 	}
 	pkg := typecheck.Target

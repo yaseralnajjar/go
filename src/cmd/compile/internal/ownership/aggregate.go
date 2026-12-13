@@ -157,3 +157,33 @@ func lowerLocalRecords(fn *ir.Func) {
 		fn.Body[i] = edit(stmt)
 	}
 }
+
+// A pointer-free composite literal has no independent drop obligation.
+// Check its value expressions in source order, including keyed and nested
+// fields. Array keys are compile-time indices, never runtime expressions.
+func (c *checker) plainLiteral(n ir.Node) bool {
+	lit, ok := n.(*ir.CompLitExpr)
+	if !ok || lit.Op() != ir.OARRAYLIT && lit.Op() != ir.OSTRUCTLIT || len(lit.Init()) != 0 || !plain(lit.Type()) {
+		return false
+	}
+	for _, v := range lit.List {
+		switch kv := v.(type) {
+		case *ir.KeyExpr:
+			if len(kv.Init()) != 0 || kv.Key.Op() != ir.OLITERAL || len(kv.Key.Init()) != 0 {
+				reject(kv, "expected a constant array index")
+				continue
+			}
+			v = kv.Value
+		case *ir.StructKeyExpr:
+			if len(kv.Init()) != 0 {
+				reject(kv, "unsupported field initializer")
+				continue
+			}
+			v = kv.Value
+		}
+		if !c.plainLiteral(v) {
+			c.value(v)
+		}
+	}
+	return true
+}
