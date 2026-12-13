@@ -60,10 +60,11 @@ func Check(pkg *ir.Package) {
 		}
 	}
 	for _, n := range pkg.Externs {
-		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && !packageScalar(n) {
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && !packageScalar(n) && !privateTable(n) {
 			reject(n, "package variables are unsupported")
 		}
 	}
+	selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	before := base.Errors()
 	lowerClosureResults(pkg)
 	if base.Errors() != before {
@@ -79,6 +80,7 @@ func Check(pkg *ir.Package) {
 	ownedMaps := make(map[*ir.Func]*ownerMapPlan)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
+			lowerReduction(pkg, fn)
 			lowerLocalRecords(fn)
 			if plan := lowerOwnerMaps(fn); plan != nil {
 				ownedMaps[fn] = plan

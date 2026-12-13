@@ -136,8 +136,8 @@ func TestStaleResultOrigin(t *testing.T) {
 	}
 }
 
-// A missing summary cannot certify that a pointer will be borrowed only for
-// the duration of a call, even when the callee returns no pointer at all.
+// A checked caller requires a body proof for scalar calls and a borrow
+// contract for pointer arguments, even when no pointer is returned.
 func TestUncertifiedBorrowCall(t *testing.T) {
 	dir := setup(t)
 	run, must := archiveCommands(t, dir)
@@ -147,7 +147,10 @@ func TestUncertifiedBorrowCall(t *testing.T) {
 	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
 	args := []string{"tool", "compile", "-ownership", "-complete", "-p", "use", "-importcfg", "cfg", "-o", "use.a", "use.go"}
 	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int)int{return leaf.Inc(n)}")
-	must(goTool, args...)
+	must(goTool, "tool", "compile", "-complete", "-p", "use", "-importcfg", "cfg", "-o", "ordinary.a", "use.go")
+	if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "missing ownership summary for Inc") {
+		t.Fatalf("uncertified scalar call: %v\n%s", err, out)
+	}
 	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int){leaf.Stash(&n)}")
 	if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "missing ownership summary for Stash") {
 		t.Fatalf("uncertified call: %v\n%s", err, out)
@@ -182,7 +185,15 @@ func TestMixedGenericResultOrigins(t *testing.T) {
 	}
 	for _, imports := range []string{"\"example/ordinary\"; \"example/checked\"", "\"example/checked\"; \"example/ordinary\""} {
 		write(t, dir, "main.go", "package main\nimport ("+imports+")\nfunc main(){if ordinary.V(3)+checked.V(4)==7{println(\"pass\")}}")
-		must(goTool, "tool", "compile", "-complete", "-ownership", "-pack", "-p", "main", "-importcfg", "cfg", "-o", "main.a", "main.go")
+		args := []string{"tool", "compile", "-complete", "-ownership", "-pack", "-p", "main", "-importcfg", "cfg", "-o", "main.a", "main.go"}
+		if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "missing ownership summary for V") {
+			t.Fatalf("unchecked scalar entry point: %v\n%s", err, out)
+		}
+		// A blank import has no call to check. Both copies of New still
+		// reach the linker, which must reject either import order.
+		blank := strings.Replace(imports, "\"example/ordinary\"", "_ \"example/ordinary\"", 1)
+		write(t, dir, "main.go", "package main\nimport ("+blank+")\nfunc main(){if checked.V(4)==4{println(\"pass\")}}")
+		must(goTool, args...)
 		if out, err := run(goTool, "tool", "link", "-importcfg", "cfg", "-o", "mixed", "main.a"); err == nil || !strings.Contains(out, "requires checked import example/ordinary") {
 			t.Fatalf("mixed dupok definitions with %s: %v\n%s", imports, err, out)
 		}

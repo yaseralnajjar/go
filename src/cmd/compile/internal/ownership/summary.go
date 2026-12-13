@@ -139,7 +139,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 }
 
 // ReadSummary installs a proof only after validating the entire record. A
-// caller passing borrowed storage or receiving a pointer requires a proof.
+// direct caller requires a proof even when all values are scalar.
 func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	sig := fn.Type()
 	fact, err := readSummary(r, sig.NumParams())

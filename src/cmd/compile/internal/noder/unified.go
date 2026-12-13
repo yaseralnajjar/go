@@ -327,6 +327,9 @@ func writePkgStub(m posMap, noders []*noder) string {
 		pw.checkOwnershipSpawns(noders)
 	}
 	pw.collectDecls(noders)
+	if base.Flag.Ownership && base.Flag.Cfg.OwnershipRoots != nil {
+		pw.keepOwnershipHelpers(base.Flag.Cfg.OwnershipRoots)
+	}
 
 	publicRootWriter := pw.newWriter(pkgbits.SectionMeta, pkgbits.SyncPublic)
 	privateRootWriter := pw.newWriter(pkgbits.SectionMeta, pkgbits.SyncPrivate)

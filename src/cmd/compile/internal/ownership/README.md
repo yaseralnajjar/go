@@ -334,9 +334,15 @@ A single receive can supply the right operand of `+=`, `-=`, `*=`, `&=`, `|=`, `
 
 ### Dependency compatibility
 
-The [version 6 compatibility run](testdata/compat/linux-amd64-v6.json) passed the same three dependency examples as version 5. All 16 ordinary builds matched official Go. Package initialization and borrowed results still leave many standard packages with unsupported types, imports or operations.
+For executable builds the [driver](../../../go/internal/load/ownership.go) collects possible uses of each dependency across all importers. File-local import names, dot imports and build overlays participate. The sorted requests enter both the build cache key and the compiler import configuration. Standalone libraries keep all their functions.
 
-The [roadmap corpus](corpus_test.go) runs each [language example](testdata/corpus/language) and [behavior example](testdata/corpus/semantics) in ordinary mode and two checked profiles. Both checked profiles run 21 of 24 language examples and 7 of 10 behavior examples. The other programs require an ownership diagnostic. These counts describe this corpus only.
+The [compiler](dependency.go) type-checks the package and follows local function references from requested exports, initializers, methods, wrappers and instantiated functions. It also [retains helpers used by generic bodies](../noder/ownership.go) that can be instantiated later. An omitted function has neither machine code nor an ownership summary. Even a scalar call needs a summary across packages. A private pointer-free array can have a constant initializer. Taking a slice of that package array remains unsupported. See the [archive and cache tests](dependency_test.go).
+
+The [dependency run](testdata/compat/linux-amd64-roots.json) passed five of 16 programs. The two additions since the [earlier run](testdata/compat/linux-amd64-v6.json) are `utf16.IsSurrogate` and `utf8.ValidRune`. All 16 ordinary builds matched official Go 1.27.5. The measured calls cover only part of each package.
+
+A [pure integer reduction](reduction.go) of the form `if n <= 0 { return seed }; return term(n) + f(n-1)` can run in one frame. The seed must be constant. The term may use only the parameter, constants and a restricted set of integer operations without side effects or faults. Addition, multiplication, bitwise AND, OR and XOR preserve the result when regrouped even on overflow. For a signed count and an equality test against zero, every entry must be a known nonnegative call in the main package. Other recursive cycles still require a stack proof.
+
+The [roadmap corpus](corpus_test.go) runs each [language example](testdata/corpus/language) and [behavior example](testdata/corpus/semantics) in ordinary mode and two checked profiles. Both checked profiles run 23 of 24 language examples and 7 of 10 behavior examples. The other programs require an ownership diagnostic. These counts describe this corpus only.
 
 ```sh
 # Run from src/cmd/compile/internal/ownership with this toolchain on PATH.

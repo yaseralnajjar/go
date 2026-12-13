@@ -229,7 +229,7 @@ func main(){if leaf.Twice(5)+mid.Twice(16)==42{println("ok")}}`)
 		want  string
 	}{
 		{[]string{"-gcflags=example.org/check/leaf=-ownership"}, "requires a checked main"},
-		{[]string{"-gcflags=example.org/check=-ownership", "-gcflags=example.org/check/leaf=-ownership"}, "requires checked import example.org/check/mid"},
+		{[]string{"-gcflags=example.org/check=-ownership", "-gcflags=example.org/check/leaf=-ownership"}, "missing ownership summary for Twice"},
 	} {
 		if out, err := build(t, dir, tc.flags...); err == nil || !strings.Contains(out, tc.want) {
 			t.Fatalf("%v: %v %s", tc.flags, err, out)

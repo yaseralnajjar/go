@@ -371,6 +371,7 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 		}
 		if cfg.BuildOwnership || checked {
 			fmt.Fprintf(h, "ownership verified archive %s\n", b.ownershipToolID("compile"))
+			io.WriteString(h, p.Internal.OwnershipRoots)
 		}
 		if len(p.SFiles) > 0 {
 			fmt.Fprintf(h, "asm %q %q %q\n", b.toolID("asm"), forcedAsmflags, p.Internal.Asmflags)
@@ -884,6 +885,7 @@ func (b *Builder) build(ctx context.Context, a *Action) (err error) {
 	// except when it doesn't.
 	var icfg bytes.Buffer
 	fmt.Fprintf(&icfg, "# import config\n")
+	icfg.WriteString(p.Internal.OwnershipRoots)
 	for i, raw := range p.Internal.RawImports {
 		final := p.Imports[i]
 		if final != raw {

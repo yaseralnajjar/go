@@ -1,0 +1,105 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package load
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"cmd/go/internal/fsys"
+)
+
+// ownershipRoots collects the union of possible uses by direct importers.
+// Library builds have unknown future clients and keep the entire package.
+// If we cannot account for all sources, leave every package complete.
+func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
+	for _, p := range pkgs {
+		if p.Name != "main" {
+			return
+		}
+	}
+	uses := make(map[*Package]map[string]bool)
+	for p := range checked {
+		if len(p.CgoFiles)+len(p.SwigFiles)+len(p.SwigCXXFiles) != 0 {
+			return
+		}
+		deps := make(map[string]*Package)
+		for i, path := range p.Internal.RawImports {
+			if i >= len(p.Internal.Imports) {
+				return
+			}
+			dep := p.Internal.Imports[i]
+			if checked[dep] && dep.Name != "main" {
+				deps[path] = dep
+				if uses[dep] == nil {
+					uses[dep] = make(map[string]bool)
+				}
+			}
+		}
+		if len(deps) == 0 {
+			continue
+		}
+		for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
+			src, err := fsys.ReadFile(file)
+			if err != nil {
+				return
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
+			if err != nil {
+				return
+			}
+			ownershipUses(f, deps, uses)
+		}
+	}
+	for p, names := range uses {
+		fields := append([]string{"ownershiproots"}, slices.Sorted(maps.Keys(names))...)
+		p.Internal.OwnershipRoots = strings.Join(fields, " ") + "\n"
+	}
+}
+
+// A reference to an exported function is a selector on a file-local import
+// name or an identifier supplied by a dot import. Overestimate shadowed
+// references. Only the compiler can decide which bodies may be omitted.
+func ownershipUses(f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool) {
+	names := make(map[string]*Package)
+	var dots []*Package
+	for _, spec := range f.Imports {
+		path, _ := strconv.Unquote(spec.Path.Value)
+		dep := deps[path]
+		if dep == nil {
+			continue
+		}
+		name := dep.Name
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		switch name {
+		case "_":
+		case ".":
+			dots = append(dots, dep)
+		default:
+			names[name] = dep
+		}
+	}
+	for n := range ast.Preorder(f) {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if x, ok := n.X.(*ast.Ident); ok && names[x.Name] != nil {
+				uses[names[x.Name]][n.Sel.Name] = true
+			}
+		case *ast.Ident:
+			if len(dots) != 0 && n.IsExported() {
+				for _, dep := range dots {
+					uses[dep][n.Name] = true
+				}
+			}
+		}
+	}
+}

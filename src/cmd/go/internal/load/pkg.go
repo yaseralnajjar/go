@@ -231,6 +231,7 @@ type PackageInternal struct {
 	LocalPrefix       string              // interpret ./ and ../ imports relative to this prefix
 	ExeName           string              // desired name for temporary executable
 	Ownership         bool                // the driver requires a checked object for this package
+	OwnershipRoots    string              // optional importcfg directive for a checked dependency
 	FuzzInstrument    bool                // package should be instrumented for fuzzing
 	Cover             CoverSetup          // coverage mode and other setup info of -cover is being applied to this package
 	OmitDebug         bool                // tell linker not to write debug information
@@ -3292,6 +3293,7 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 			}
 		}
 		p.Internal.Ownership = false
+		p.Internal.OwnershipRoots = ""
 		p.Internal.Ldflags = BuildLdflags.For(ld, p)
 		p.Internal.Gccgoflags = BuildGccgoflags.For(ld, p)
 	}
@@ -3323,6 +3325,7 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 			}
 			check(p)
 		}
+		ownershipRoots(pkgs, seen)
 	}
 }
 

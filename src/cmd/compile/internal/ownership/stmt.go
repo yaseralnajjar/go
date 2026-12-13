@@ -281,6 +281,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 		}
 		if name, ok := n.X.(*ir.Name); ok {
+			if c.fn.IsPackageInit() && privateTable(name) && constantTable(n.Y) {
+				return n
+			}
 			if p := c.stored[name]; p != nil && n == p.Definition {
 				return n
 			}

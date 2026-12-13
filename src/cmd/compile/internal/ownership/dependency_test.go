@@ -1,0 +1,119 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"internal/testenv"
+	"strings"
+	"testing"
+)
+
+func TestDependencyReachability(t *testing.T) {
+	dir := setup(t)
+	const leaf = `package leaf
+var data = [8]struct{ v int }{3: {v:4}}
+var seed = start()
+func start() int { println("seed"); return 17 }
+func init() { bump() }
+func bump() { seed++ }
+func Left() int {return helper()}
+func helper() int {return seed}
+func Right() int {return 24}
+func Hidden() int {return bad()}
+func bad() int { m:=make(map[string]int); m["key"]=1; return m["key"] }
+`
+	write(t, dir, "leaf/leaf.go", leaf)
+	write(t, dir, "mid/mid.go", `package mid
+import . "example.org/check/leaf"
+func Read() int {return Left()}`)
+	const src = `package main
+import alias "example.org/check/leaf"
+import "example.org/check/mid"
+func main(){if alias.Right()+mid.Read()==42{println("ok")}}`
+	write(t, dir, "main.go", src)
+	checkProfiles(t, dir, "seed\nok\n")
+
+	// Reuse the same build cache. Changing an importer must change the
+	// checked leaf even when the sources of the leaf have not changed.
+	reject := func(args ...string) {
+		t.Helper()
+		if out, err := build(t, dir, args...); err == nil || !strings.Contains(out, "leaf/leaf.go:") ||
+			!strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("expected checked rejection in leaf for %v: %v\n%s", args, err, out)
+		}
+	}
+	write(t, dir, "main.go", strings.Replace(src, "Right()", "Hidden()", 1))
+	reject("-ownership")
+	write(t, dir, "main.go", src)
+	reject("-ownership", "./leaf")
+	write(t, dir, "main.go", `package main
+import _ "example.org/check/leaf"
+func main(){println("ok")}`)
+	checkProfiles(t, dir, "seed\nok\n")
+	for _, extra := range []string{
+		"func init(){bad()}",
+		"var z = Hidden()",
+		"var x = [1]int{bad()}",
+		"var table = [2]*int{new(int)}",
+	} {
+		write(t, dir, "leaf/leaf.go", leaf+extra)
+		reject("-ownership")
+	}
+}
+
+func TestDependencyArchive(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", "package leaf\nfunc Kept()int{return 1};func Omitted()int{return 2}")
+	write(t, dir, "roots", "ownershiproots Kept\n")
+	write(t, dir, "imports", "packagefile leaf=leaf.a\n")
+	must(goTool, "tool", "compile", "-complete", "-ownership", "-p", "leaf", "-importcfg", "roots", "-o", "leaf.a", "leaf.go")
+	out := must(goTool, "tool", "nm", "leaf.a")
+	if strings.Contains(out, "leaf.Omitted") || !strings.Contains(out, "leaf.Kept") {
+		t.Fatalf("unexpected code in dependency archive:\n%s", out)
+	}
+	// Even a stale or incomplete request cannot authorize a scalar call
+	// to an omitted function. The compiler must reject it before linking.
+	write(t, dir, "main.go", "package main\nimport \"leaf\"\nfunc main(){_ = leaf.Omitted()}")
+	out, err := run(goTool, "tool", "compile", "-complete", "-ownership", "-p", "main", "-importcfg", "imports", "main.go")
+	if err == nil || !strings.Contains(out, "missing ownership summary for Omitted") {
+		t.Fatalf("omitted function: %v\n%s", err, out)
+	}
+}
+
+func TestDependencyUnicode(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "unicode/utf16"
+import "unicode/utf8"
+func main(){
+	if utf16.IsSurrogate(0xd800) && !utf8.ValidRune(0xd800) &&
+		utf8.ValidRune(0x10ffff) && !utf8.ValidRune(-1) && !utf8.ValidRune(0x110000) &&
+		utf16.DecodeRune(0xd800, 0xdc00)==0x10000 && utf16.DecodeRune(1, 2)==0xfffd {
+		println("ok")
+	}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestDependencyGenericHelper(t *testing.T) {
+	dir := setup(t)
+	const leaf = `package leaf
+func Apply[T ~int](n T) int{return helper(int(n))}
+func helper(n int) int {return step(n)+1}
+func step(n int) int {return n+1}
+func Unused() map[string]bool {return nil}`
+	write(t, dir, "leaf/leaf.go", leaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){if leaf.Apply(40)==42{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+	write(t, dir, "leaf/leaf.go", strings.Replace(leaf, "return step(n)+1", "return len(Unused())", 1))
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "leaf/leaf.go:") ||
+		!strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+		t.Fatalf("unverified helper in generic body: %v\n%s", err, out)
+	}
+}

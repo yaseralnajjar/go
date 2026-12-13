@@ -303,12 +303,8 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		c.checkViewCall(n, summary.View)
 	}
 	if !c.functions[fn] && !certified {
-		for _, f := range fn.Type().ParamsResults() {
-			if !scalar(f.Type) {
-				reject(n, "missing ownership summary for "+fn.Sym().Name)
-				return
-			}
-		}
+		reject(n, "missing ownership summary for "+fn.Sym().Name)
+		return
 	}
 	if fn.Type().IsVariadic() && !n.IsDDD {
 		reject(n, "variadic calls require a checked slice argument")
