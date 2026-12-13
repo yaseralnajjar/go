@@ -2,6 +2,8 @@
 
 On linux/amd64 (GOAMD64=v1), the fork can build a statically linked executable that runs checked Go code. Its heap allocator reclaims objects when the last owner leaves its checked scope. Checked goroutines use one OS thread. A freestanding runtime supplies guarded stacks and channel rendezvous without a tracing collector or GC heap.
 
+See the [architecture roadmap](ROADMAP.md) for the proposed ownership rules, remaining limitations and release criteria.
+
 Build the release toolchain from the repository root with a suitable Go bootstrap installation, then use its go command.
 
 ```sh
@@ -42,7 +44,7 @@ Here the return transfers ownership to the caller. The assignment moves it from 
 | Construct | Checked behavior |
 | --- | --- |
 | Values | Integer and boolean operations, scalar locals, fields and elements of pointer-free aggregates. Parallel stores to scalar names, fields, dereferences and indexed elements preserve Go evaluation order. The compiler must prove bounds, division and shift safety. |
-| Owners | A declaration can acquire a fresh allocation, a pointer returned from a checked call, or another live owner. Returning an owner transfers it. Pointer assignments after initialization and pointer-containing object graphs are rejected. |
+| Owners | A declaration can acquire a fresh allocation, a pointer returned from a checked call, or another live owner. Returning an owner transfers it. A checked call that returns its input pointer can preserve the same owner in place. Replacing an existing owner with a fresh pointer and creating pointer-containing object graphs are rejected. |
 | Borrows | Pointer parameters and slice parameters borrow for one call. Taking a local address or slicing an array for a call needs no annotation. Read-only parameters can share a borrow, including those of concrete, directly imported functions with a checked summary. A write requires exclusive access to its field, array element, or slice capacity. Constant projections can prove disjointness. Closure captures and imported formals without a proof require exclusive access. |
 | Slices | Local zero values and constant-size `make`, slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. A local slice of integers or booleans can grow using `s = append(s, x, y)`. Growth requires exclusive ownership of the backing array. |
 | Channels | A private buffered channel has constant positive capacity. Integer and boolean elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive must bind a new owner. The checker rejects operations that could block or panic. |
@@ -701,7 +703,7 @@ The private-channel benchmark creates a two-slot channel, sends three integers, 
 
 ### Design requirements for extending the checked subset
 
-The following requirements describe future compiler and runtime work. The current bounded loop implementation uses scalar snapshots in a fixed frame and runs only on normal exits.
+The following requirements describe future compiler and runtime work. Bounded loop defers use scalar snapshots in a fixed frame. They run on normal exits and during [supported local recovery](recovery_test.go).
 
 - **Ownership at control-flow joins.** Track definitely and possibly initialized storage on each incoming edge, including loop backedges and unwinding edges. Emit a conditional release only where those states differ. A borrow of a field or a slice also needs the identity and lifetime of its backing owner. Cross-package summaries would need to express moves, borrows, writes and unwinding, with matching object and linker checks. Rust's move paths and drop flags provide a model for initialization. Go's slice capacity and assignable places determine which accesses actually overlap. [Rust drop elaboration](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/elaborate_drops.rs)
 - **Containers and indirect calls.** Define typed operations for transferring and dropping pointer-containing values before admitting containers of owners. Deleting or overwriting a map entry needs a release. Moving an entry during map growth needs a transfer. An interface or closure holding an owner needs the concrete payload's drop operation. Slice growth must account for aliases that still refer to the old backing array. Test these operations with nested containers and partially initialized values. Unrestricted cycles require an additional design.
