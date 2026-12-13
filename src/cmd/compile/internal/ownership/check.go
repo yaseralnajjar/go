@@ -109,6 +109,14 @@ func Check(pkg *ir.Package) {
 			continue // the complete body is the verified allocation and return
 		}
 		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		// Only a local slice can adopt a fixed result. Check the original
+		// body once, before statement lowering rewrites it.
+		for _, p := range fn.Dcl {
+			if p.Class == ir.PAUTO && p.Type().IsSlice() {
+				c.fixedHost = fixedHost(fn)
+				break
+			}
+		}
 		before := base.Errors()
 		c.localBorrows = localBorrows(fn)
 		if base.Errors() != before {
@@ -237,6 +245,7 @@ type checker struct {
 	loops           []loopScope
 	dead            bool                  // the current path terminated in return, break, or continue
 	guarded         map[*ir.Name]bool     // cleanup slots cleared by a move into a nested scope
+	fixedHost       bool                  // source body can adopt fixed slice results
 	fixed           map[*ir.Name]int64    // immutable slice headers with a certified allocation size
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool

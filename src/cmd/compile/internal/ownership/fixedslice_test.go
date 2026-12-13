@@ -95,6 +95,8 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"loop", "", "for range 2 { x:=leaf.New();_=len(x) }", "top-level local"},
 		{"rebind", "", "s:=leaf.New();s=leaf.New();_=len(s)", "top-level local"},
 		{"append", "", "s:=leaf.New();s=append(s,1);_=len(s)", "cannot grow"},
+		{"mixedOwner", "func makeInt()*int{return new(int)}", "s:=leaf.New();p:=makeInt();_=len(s)+*p", "incorrect fixed slice release address, order or size"},
+		{"reslicedBorrow", "", "s:=leaf.New();_=leaf.Sum(s[:0])", "unsupported use of a fixed slice owner"},
 		{"copyHeader", "", "s:=leaf.New();t:=s;_=len(t)", "fresh constant-size"},
 		{"mutateHeader", "func reset(p *[]leaf.Word){ *p=nil }", "s:=leaf.New();reset(&s)", "fixed slice result requires a top-level local"},
 		{"closure", "", "s:=leaf.New();func(){_=len(s)}()", "top-level local"},
@@ -103,13 +105,21 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"genericFactory", "func F[T ~int]()[]T{return make([]T,2)}", "s:=F[int]();_=len(s)", "cannot return a slice borrow"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\nvar _ = leaf.New\n"+tc.decl+"\nfunc main(){"+tc.body+"}")
+			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\ntype word = leaf.Word\n"+tc.decl+"\nfunc main(){"+tc.body+"}")
 			if out, err := build(t, dir); err != nil {
 				t.Fatalf("ordinary: %v\n%s", err, out)
 			}
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				out, err := build(t, dir, flags...)
-				if err == nil || !strings.Contains(out, tc.want) || strings.Contains(out, "internal compiler error") {
+				matched := false
+				for line := range strings.Lines(out) {
+					pos, message, ok := strings.Cut(line, ": ownership: ")
+					if ok && strings.Contains(pos, "main.go:") && strings.Contains(message, tc.want) {
+						matched = true
+						break
+					}
+				}
+				if err == nil || !matched || strings.Contains(out, "internal compiler error") {
 					t.Fatalf("%v: want %q, got %v\n%s", flags, tc.want, err, out)
 				}
 			}
@@ -148,7 +158,7 @@ func TestFixedSliceSummary(t *testing.T) {
 		t.Fatalf("changed capacity produced an object: %v", err)
 	}
 	for _, tc := range []struct{ record, diagnostic string }{
-		{"GoOB\x02\x00\x02\x09\x02", "fixed slice result requires a top-level local"},
+		{"GoOB\x02\x00\x02\x09\x02", "no fixed slice certificate for leaf.F"},
 		{"GoOB\x03\x00\x01\x09\x02", "invalid bitmap length"},
 		{"GoOB\x03\x00\x02\x00\x02", "invalid slice allocation size"},
 		{"GoOB\x03\x00\x02\x09\x01", "result kind does not match signature"},
@@ -184,7 +194,8 @@ func TestFixedSliceSummary(t *testing.T) {
 func TestFixedSliceReuse(t *testing.T) {
 	dir := setup(t)
 	const program = `package main
-func factory() []byte {return make([]byte,%d)}
+const size = %d
+func factory() []byte {return make([]byte,size)}
 func dirty(s []byte){for i:=range s{s[i]=37}}
 func use() bool {
 	s:=factory()
@@ -194,16 +205,74 @@ func use() bool {
 	return total==0
 }
 func main(){for range 10000 {if !use(){return}}; println("ok")}`
+	// Constant indices on a pointer to an array need no dynamic bounds
+	// checks, even with -N. Dirty the same allocation class before the
+	// next fixed slice acquires and reads the entire slot.
+	const arrayWriter = `package main
+const size = %d
+func array() *[size]byte { return new([size]byte) }
+func dirty() { p:=array(); p[0]=37; p[size-1]=91 }
+func factory() []byte {return make([]byte,size)}
+func clean() bool {
+	s:=factory()
+	for _,v:=range s {if v!=0{return false}}
+	return true
+}
+func main(){for range 10000 {dirty();if !clean(){return}}; println("ok")}`
+
 	for _, capacity := range []int{64, 65, 4096} {
-		write(t, dir, "main.go", fmt.Sprintf(program, capacity))
-		for _, flags := range [][]string{nil, {"-ownership"}} {
-			if out, err := build(t, dir, flags...); err != nil {
-				t.Fatalf("build %v: %v\n%s", flags, err, out)
+		for _, tc := range []struct {
+			source string
+			flags  []string
+		}{
+			{program, nil}, {program, []string{"-ownership"}},
+			{arrayWriter, []string{"-gcflags=all=-N -l"}}, {arrayWriter, []string{"-ownership", "-gcflags=all=-N -l"}},
+		} {
+			write(t, dir, "main.go", fmt.Sprintf(tc.source, capacity))
+			if out, err := build(t, dir, tc.flags...); err != nil {
+				t.Fatalf("capacity %d, build %v: %v\n%s", capacity, tc.flags, err, out)
 			}
 			out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
 			if err != nil || string(out) != "ok\n" {
-				t.Fatalf("%v: %v, %q", flags, err, out)
+				t.Fatalf("capacity %d, %v: %v, %q", capacity, tc.flags, err, out)
 			}
+		}
+	}
+}
+
+// BenchmarkFixedSliceAcquisitions includes all compiler passes on a single
+// function. Every slice stays live through the final scalar computation.
+func BenchmarkFixedSliceAcquisitions(b *testing.B) {
+	dir := setup(b)
+	goTool := testenv.GoToolPath(b)
+	for _, count := range []int{1, 128, 512, 1024} {
+		var source strings.Builder
+		source.WriteString("package p\nfunc factory() []byte { return make([]byte, 1, 65) }\nfunc sum() int {\n")
+		for i := range count {
+			fmt.Fprintf(&source, "s%d := factory()\n", i)
+		}
+		source.WriteString("total := 0\n")
+		for i := range count {
+			fmt.Fprintf(&source, "total += len(s%d)\n", i)
+		}
+		source.WriteString("return total\n}\n")
+		write(b, dir, "bench.go", source.String())
+		for _, mode := range []string{"ordinary", "ownership"} {
+			b.Run(fmt.Sprintf("%s/%d", mode, count), func(b *testing.B) {
+				args := []string{"tool", "compile", "-complete", "-c", "1", "-p", "p", "-o", "bench.a"}
+				if mode == "ownership" {
+					args = append(args, "-ownership")
+				}
+				args = append(args, "bench.go")
+				for b.Loop() {
+					cmd := testenv.Command(b, goTool, args...)
+					cmd.Dir = dir
+					cmd.Env = append(cmd.Environ(), "GOMAXPROCS=1", "GOAMD64=v1", "GOFLAGS=")
+					if out, err := cmd.CombinedOutput(); err != nil {
+						b.Fatalf("compile: %v\n%s", err, out)
+					}
+				}
+			})
 		}
 	}
 }

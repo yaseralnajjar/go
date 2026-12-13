@@ -134,7 +134,15 @@ func fixedHost(fn *ir.Func) bool {
 
 func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, direct bool) {
 	fact, ok := fixedCallee(call)
-	if !ok || !direct || c.depth != 1 || p.Defn != as || c.live[p] != 0 || !fixedHost(c.fn) ||
+	if !ok {
+		if f, ok := call.Fun.(*ir.Name); ok && f.Class == ir.PFUNC {
+			reject(call, "no fixed slice certificate for "+f.Sym().String())
+		} else {
+			reject(call, "fixed slice result requires a direct certified factory")
+		}
+		return
+	}
+	if !direct || c.depth != 1 || p.Defn != as || c.live[p] != 0 || !c.fixedHost ||
 		p.Addrtaken() || !types.Identical(p.Type(), call.Type()) {
 		reject(as, "fixed slice result requires a top-level local in a synchronous scalar function")
 		return
