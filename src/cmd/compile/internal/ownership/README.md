@@ -14,7 +14,7 @@ bin/go build -ownership -o app ./path/to/main
 
 The same flag works with `bin/go run -ownership ./path/to/main` and `bin/go install -ownership ./path/to/main`. The test harness depends on unsupported runtime features. `go test -ownership` reports that limitation even if the package has no tests. Use `go test -args -ownership` to pass a custom flag of that name to an ordinary test binary.
 
-The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for version 5. This version changes the shared channel and suspended exchange contracts. Earlier checked archives must be rebuilt. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
+The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for version 6. The new object contract includes package initialization and transitive restrictions on worker access to package state. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
 
 The linker also enforces the input boundary for direct tool invocations. It rejects native object members anywhere in an ownership link, including unused data-only members. Checked Go packages can contribute compiler-produced text. The runtime contributes only the named routines accepted by the linker. Builds assume a trusted toolchain and intact Go object metadata.
 
@@ -41,21 +41,91 @@ func main() {
 }
 ```
 
-Here the return transfers ownership to the caller. The assignment moves it from `first` to `next`. The call borrows it until `increment` returns. Using `first` again, returning the argument of `increment`, or passing `next` twice to a function expecting two exclusive borrows produces a diagnostic.
+Here the return transfers ownership to the caller. The assignment moves it from `first` to `next`. The call borrows it until `increment` returns. A subsequent use of `first` can change the inferred transfer into a temporary borrow. Passing `next` twice to a function expecting two exclusive borrows produces a diagnostic.
 
 | Construct | Checked behavior |
 | --- | --- |
-| Values | Integer and boolean operations, scalar locals, fields and elements of pointer-free aggregates. Parallel stores to scalar names, fields, dereferences and indexed elements preserve Go evaluation order. The compiler must prove bounds, division and shift safety. |
-| Owners | A declaration can acquire a fresh allocation, a pointer returned from a checked call, or another live owner. Returning an owner transfers it. A checked call that returns its input pointer can preserve the same owner in place. Whole local pointers can be replaced or swapped under the rules below. Pointer-containing object graphs remain unsupported. |
+| Values | Integer and boolean operations, scalar locals, fields and elements of pointer-free aggregates. Parallel stores to scalar names, fields, dereferences and indexed elements preserve Go evaluation order. The compiler must prove bounds, division and shift safety or handle a checked exceptional edge. |
+| Owners | A declaration can acquire a fresh allocation, a pointer returned from a checked call, or another live owner. Returning an owner transfers it. A checked call that returns its input pointer can preserve the same owner in place. Whole local pointers can be replaced or swapped under the rules below. Local structs can contain independently owned fields when the compiler can separate the fields and the struct never escapes. |
 | Borrows | Pointer parameters and slice parameters borrow for one call. Taking a local address or slicing an array for a call needs no annotation. Read-only parameters can share a borrow, including those of concrete, directly imported functions with a checked summary. A write requires exclusive access to its field, array element, or slice capacity. Constant projections can prove disjointness. Closure captures and imported formals without a proof require exclusive access. |
-| Slices | Local zero values and constant-size `make`, slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. A local slice of integers or booleans can grow using `s = append(s, x, y)`. Growth requires exclusive ownership of the backing array. |
+| Slices | Local zero values and constant-size `make`, slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. A local slice of integers or booleans can grow using `s = append(s, x, y)`. A local view can stay live across growth if it refers to the initial compiler-owned backing array. A view of dynamically grown storage must end before another append. |
 | Channels | A private buffered channel has constant positive capacity. Integer and boolean elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive must bind a new owner. The checker rejects operations that could block or panic. |
 | Goroutines | Main can launch up to 64 named workers, including directly imported functions, on a single OS thread. They share one channel of capacity 0 through 256 and take scalar arguments by value. Each message is a scalar or a unique heap owner. A scalar communication with a default case supports nonblocking select. |
-| Maps | Fresh local maps with integer or boolean keys and integer or boolean values support indexing, comma-ok reads into scalar names, assignment, compound assignment, deletion, clearing and length. Named key, value and map types are supported. An unnamed map in a generic function can use directly instantiated integer or boolean key and value parameters. |
+| Maps | Fresh local maps with integer or boolean keys and integer or boolean values support indexing, comma-ok reads into scalar names, assignment, compound assignment, deletion, clearing and length. Named key, value and map types are supported. A private map with constant keys can also own pointers under the restrictions below. An unnamed map in a generic function can use directly instantiated integer or boolean key and value parameters. |
 | Control flow | Conditionals, scalar switches and loops with scoped initializers, supported `for` and `range` loops, returns, and unlabeled break and continue. A conditional move leaves the original name usable only if every path that reaches the next use retains it. Moving a value from outside a repeated loop into its body is rejected. |
-| Deferred calls | A direct named call or constant print outside a loop can be deferred. A non-nested integer range over a constant of at most eight can also defer direct calls with integer or boolean arguments and constant prints. Arguments are evaluated at registration. On normal return, registered calls execute in reverse order before ownership cleanup. Borrowed storage must live through the call. |
+| Deferred calls | A direct named call or string print outside a loop can be deferred. A non-nested integer range over a constant of at most eight can also defer direct calls with integer, boolean or static string arguments and string prints. Arguments are evaluated at registration. On normal return, registered calls execute in reverse order before ownership cleanup. Borrowed storage must live through the call. |
 | Functions | Direct calls in checked packages, methods on named scalar value receivers, simple scalar generic instantiations and immediately invoked function literals with checked captures. Integer instantiations of `cmp.Compare` and `cmp.Less` can call their nested generic helpers. The standard library’s generic `cmp.Or` accepts individual integer arguments as well as a borrowed slice passed using `s...`. A local interface can dispatch directly to up to four inferred scalar receiver types. A stored local function literal can read and update integer or boolean locals and parameters in its enclosing frame and can borrow a stable pointer during a call. Recursive call chains are unsupported. |
-| I/O | `print` and `println` accept a single constant string and write to standard error. |
+| I/O | `print` and `println` accept a single static string and write to standard error. |
+
+### Local borrows and slice views
+
+```go
+func sum(p *int) int {
+	q := p
+	return *p + *q
+}
+
+func reset(p *int) {
+	q := p
+	*q = 0
+	*p++ // the borrow through q has ended
+}
+```
+
+[Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. A write through a borrowed pointer requires exclusive access for its live interval. Reads can coexist if all uses through that borrow are scalar reads. Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
+
+A local slice view borrows its source. Its capacity determines the overlap check for a call. The compiler looks for a prior append on any path to the view, including loop backedges. If an append could replace a dynamically allocated buffer while the view is live, compilation fails. The initial stack buffer remains valid across growth. [Length and capacity facts](extent.go) cover constant-size allocations, top-level self-appends, constant slice bounds and the true arm of simple length guards. Unknown bounds keep Go's checks.
+
+A [returned view](viewresult.go) can also come from another package. A direct function can return its sole slice argument or a constant projection such as `return s[1:3:3]`. Each caller must establish the required length or capacity before the call. The result must be bound to a local name. The [post-escape audit](fixedaudit.go) checks that the call, source and destination still match the original proof. The result borrows the backing store and has no separate release.
+
+[Recovery](bounds.go) handles a single indexed read or string slice assigned to a name or returned directly under an active recovery handler. The base and indices must be names or constants. The generated guard tests the full-width bounds before committing the result. Other dynamic bounds checks can still prevent a checked link.
+
+#### Borrowing and slice growth measurements
+
+[Borrowflow](testdata/bench/borrowflow/main.go) replaces an owner one million times. Each step borrows separate fields of a record and checks a static string. [Append](testdata/bench/append/main.go) grows 512 slices to 4,096 elements each and verifies their sums. Results below are medians of 101 alternating samples per mode, except for the 95th percentile of process time.
+
+| Workload | Mode | Compile ms | Elapsed ms | P95 ms | CPU ms | Peak RSS KiB | Operations/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Borrowflow](testdata/bench/results/linux-amd64-v6-borrowflow.json) | Ordinary | 12.06 | 18.23 | 31.85 | 16.11 | 6,480 | 54,849,544 |
+| Borrowflow | Ownership | 11.73 | 11.27 | 16.70 | 10.02 | 24 | 88,725,508 |
+| [Append](testdata/bench/results/linux-amd64-v6-append.json) | Ordinary | 11.29 | 9.65 | 13.43 | 8.19 | 6,632 | 217,232,599 |
+| Append | Ownership | 11.48 | 10.63 | 13.63 | 9.14 | 72 | 197,225,686 |
+
+The checked build took less CPU time for owner replacement and more for slice growth. The harness measures compilation separately from linking. Process measurements include startup and sample Linux VmHWM, which can miss short peaks. The smaller runtime affects both time and memory. These results do not predict performance on other workloads. Run from this directory with an available CPU in place of CPU 4.
+
+```sh
+for workload in borrowflow append; do
+    GOAMD64=v1 CGO_ENABLED=0 GOMAXPROCS=1 GOFLAGS=-buildvcs=false \
+        taskset -c 4 python3 testdata/bench/measure.py /path/to/bin/go --workload "$workload" --samples 101
+done
+```
+
+### Independent ownership of local fields and entries
+
+```go
+type node struct {
+	next *node
+	data *int
+}
+
+func read() int {
+	root := new(node)
+	root.next = new(node)
+	root.next.data = new(int)
+	*root.next.data = 42
+	return *root.next.data
+}
+```
+
+When a struct's address never escapes, [field promotion](aggregate.go) can give each observed field a separate local slot. The compiler follows the finite sequence of allocations in the function. It never recursively expands the type. The first assignment of a child must dominate its uses in the function body. A child can own ordinary pointer-free allocations. Whole-record aliases, cycles, conditional initialization and replacing an entire subtree remain unsupported.
+
+A [map of owners](ownermap.go) uses one slot per known entry. This applies to a fresh local map with constant integer or Boolean keys, no nonzero size hint and unconditional insertions, replacements and removals in the function body. An insertion transfers the pointer. A lookup borrows it for a direct operation. Reading an absent key, copying out the pointer and capturing the map are rejected. The right side of a replacement can observe the old entry and map length. Deletion ends the entry's lifetime, and clear releases all remaining entries. [Trace tests](flow_linux_amd64_test.go) check the release order using mappings large enough to bypass the allocator pools.
+
+### Strings and package startup
+
+Strings in checked code have program-lifetime storage. Literals, zero values, copies, substrings, comparisons, indexing, direct calls, results, printing and deferred arguments are supported. Dynamic concatenation and conversions that allocate string data remain unsupported. A string header contains a pointer and cannot be stored in a checked scalar channel or the pointer-free heap.
+
+Package variables may be unexported, unaddressed integers or booleans. The [linker](../../../link/internal/ld/ownershipinit.go) uses Go's ordinary initialization task order to construct a closed table of checked functions. It includes every target in the stack analysis. The entry to main runs this table before any user statements. Workers cannot reach package state, including through imported helpers. [Initialization tests](init_test.go) cover a diamond import graph, blank imports, multiple initializers and worker access.
 
 ### Replacing an owned pointer
 
@@ -187,7 +257,7 @@ func valid(n int) (ok bool) {
 }
 ```
 
-The handler can test whether a panic occurred. It can read and write integer and Boolean locals, parameters and named results in the enclosing frame. The compiler borrows their addresses so the handler observes changes made by later defers. It evaluates a scalar or constant string panic argument once. During unwinding each frame runs registered defers in reverse order and releases its remaining owners. Only the innermost active recovery guard succeeds. Normal returns skip the guarded body. After recovery the function returns the final named results and zero values for unnamed results.
+The handler can test whether a panic occurred. It can read and write integer and Boolean locals, parameters and named results in the enclosing frame. The compiler borrows their addresses so the handler observes changes made by later defers. It evaluates a scalar or static string panic argument once. During unwinding each frame runs registered defers in reverse order and releases its remaining owners. Only the innermost active recovery guard succeeds. Normal returns skip the guarded body. After recovery the function returns the final named results and zero values for unnamed results.
 
 A panic may pass through direct calls to private, nonrecursive, resultless functions in the same package. Every path out of those calls must lead to a handler. The compiler adds a private Boolean result to the affected helpers and checks it at each call site. A worker can catch a panic from its own helper. A goroutine cannot pass a panic to its parent. The compiler rejects unwinding through a deferred call, an indirect call or an exported signature. It rejects handlers that capture owners or inspect panic payloads. Captures require a nongeneric enclosing frame and a handler without nested function literals. Runtime faults and failed internal invariants can still terminate execution without unwinding.
 
@@ -215,11 +285,23 @@ done
 
 ### Limits
 
-Multiple shared channels, shared channel close, selects with competing communications, parallel execution, shared pointer borrows across goroutines, general-purpose maps, package variables, package initialization functions, general panic unwinding, arbitrary deferred closures, cgo, unsafe, reflection and the usual OS and I/O packages are outside this stage. Only compatible source packages can participate. Unsupported programs can fail in the compiler or when the linker detects an unsupported runtime dependency. The mode provides no general standard-library compatibility or formal safety proof.
+Multiple shared channels, shared channel close, selects with competing communications, parallel execution, shared pointer borrows across goroutines, general-purpose maps, exported or addressable package variables, general panic unwinding, arbitrary deferred closures, cgo, unsafe, reflection and the usual OS and I/O packages are outside this stage. Only compatible source packages can participate. Unsupported programs can fail in the compiler or when the linker detects an unsupported runtime dependency. The mode provides no general standard-library compatibility or formal safety proof.
 
 A single receive can supply the right operand of `+=`, `-=`, `*=`, `&=`, `|=`, `^=` or `&^=` on a local integer, including a parameter or named result. For example, `sum += <-ch` receives once and updates `sum` after the receive completes. It uses the same channel checks as a standalone receive. A closed and drained private channel supplies zero. When main exits with the worker parked, the worker releases its owners without executing the pending update. Projected destinations, nested receive expressions and operators that can panic require a separate receive statement. [Differential tests](compoundreceive_test.go) · [Worker lifetime tests](worker_cleanup_linux_amd64_test.go)
 
 ### Dependency compatibility
+
+The [version 6 compatibility run](testdata/compat/linux-amd64-v6.json) passed the same three dependency examples as version 5. All 16 ordinary builds matched official Go. Package initialization and borrowed results still leave many standard packages with unsupported types, imports or operations.
+
+The [roadmap corpus](corpus_test.go) runs each [language example](testdata/corpus/language) and [behavior example](testdata/corpus/semantics) in ordinary mode and two checked profiles. Both checked profiles run 19 of 24 language examples and 5 of 10 behavior examples. The other programs require an ownership diagnostic. These counts describe this corpus only.
+
+```sh
+# Run from src/cmd/compile/internal/ownership with this toolchain on PATH.
+go test -count=1 -run '^TestOwnershipCorpus$' .
+for target in FuzzFlowLiveness FuzzFlowGrowth FuzzReadSummary; do
+    go test -run '^$' -fuzz "^$target$" -fuzztime 45s .
+done
+```
 
 The [version 5 compatibility run](testdata/compat/linux-amd64-v5.json) compared the final compiler and linker with stock Go 1.27.5. Ordinary builds matched for all 16 programs. Ownership mode passed three, covering `cmp.Or`, integer `cmp.Compare` and `cmp.Less`, and a type-only dependency on `constraints.Integer`. The other 13 failed at build time. The checked subset remains unsuitable for general application builds.
 
@@ -259,7 +341,7 @@ Named functions can return two or more integers or booleans, including named typ
 
 Earlier ownership compilers could compile a bare or deferred call returning several scalars when the declaration came from an ordinary archive. Checked linking still rejected that ordinary dependency. The compiler now diagnoses the discarded results at the call. Use `_, _ = pair(x)` to ignore the values of a synchronous call. For a deferred call, put that assignment in a named zero-result helper and defer the helper instead.
 
-Version 3 checked archives record the formal count, result origin and read-only parameter bitmap. The result tag identifies scalar results, a fresh pointer, a fixed slice allocation or a pointer returned from one of the formal parameters. A fixed slice certificate carries the original capacity and element width. Its caller embeds the exact allocation size in the release. The linker checks package fingerprints across import edges, including re-exports. Rebuild checked archives and their callers together when moving from version 2. Ordinary Go tools retain access to the standard export header.
+Version 6 checked archives record the formal count, result origin and read-only parameter bitmap. The result tag identifies scalar results, a fresh pointer, a fixed slice allocation, a returned slice view or a pointer returned from one of the formal parameters. A fixed slice certificate carries the original capacity and element width. Its caller embeds the exact allocation size in the release. The linker checks package fingerprints across import edges, including re-exports. A view certificate carries the low, high and maximum bounds, including omitted indices. Rebuild checked archives and their callers together when the version changes. Ordinary Go tools retain access to the standard export header.
 
 The checker rejects storing the returned address of a borrowed stack slot in an owner, moving a pinned owner, borrowing a temporary allocation this way, and sibling computations that reuse the root of a returned pointer while another argument still borrows it. A scalar copied from that pointer carries no borrow into the outer call. The export linker rejects a private function with this return contract if another package could see it through exported generic code. The private rule may also accept a function with side effects before it returns its parameter.
 

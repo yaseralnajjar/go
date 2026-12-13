@@ -108,6 +108,10 @@ func prepareFunc(fn *ir.Func) {
 	if base.Flag.Ownership {
 		ir.Visit(fn, func(n ir.Node) {
 			switch n.Op() {
+			case ir.ONAME:
+				if x := n.(*ir.Name); x.Class == ir.PEXTERN && (x.Type().IsInteger() || x.Type().IsBoolean()) {
+					fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagGlobal
+				}
 			case ir.OFOR, ir.OGOTO:
 				fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagUnbounded
 			case ir.OGO, ir.ODEFER:

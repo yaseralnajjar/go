@@ -3,8 +3,8 @@
 // license that can be found in the LICENSE file.
 
 // Package ownership checks a closed subset of typed Go IR.
-// Every pointer is either the unique owner of an object or a
-// borrow held for one direct call. A shared channel can transfer a unique heap owner.
+// A pointer owns an object or borrows from a live root. Checked calls
+// and local projections preserve that root. Channel sends transfer owners.
 package ownership
 
 import (
@@ -60,7 +60,7 @@ func Check(pkg *ir.Package) {
 		}
 	}
 	for _, n := range pkg.Externs {
-		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN {
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && !packageScalar(n) {
 			reject(n, "package variables are unsupported")
 		}
 	}
@@ -71,8 +71,18 @@ func Check(pkg *ir.Package) {
 	}
 	// Enroll synthesized dispatchers before collecting the checked call graph.
 	traps := make(map[*ir.Func]ir.Node)
+	ownedMaps := make(map[*ir.Func]*ownerMapPlan)
 	for _, fn := range pkg.Funcs {
-		ir.WithFunc(fn, func() { lowerScalarInterfaces(fn, traps) })
+		ir.WithFunc(fn, func() {
+			lowerLocalRecords(fn)
+			if plan := lowerOwnerMaps(fn); plan != nil {
+				ownedMaps[fn] = plan
+			}
+			lowerScalarInterfaces(fn, traps)
+		})
+	}
+	if base.Errors() != before {
+		return
 	}
 	// Range-defer lowering appends drain functions while checking these bodies.
 	// Only this original set participates in write-effect inference.
@@ -85,7 +95,7 @@ func Check(pkg *ir.Package) {
 		recordResultParam(pkg, fn)
 		if fn.Sym().Linkname == "" && fn.Pragma&^ir.Noinline == 0 && concreteBody(fn) {
 			ir.WithFunc(fn, func() {
-				if lowerFixedFactory(pkg, fn) {
+				if !recordView(pkg, fn) && lowerFixedFactory(pkg, fn) {
 					fact, _, ok := fixedFactorySummary(fn)
 					if !ok {
 						reject(fn, "cannot verify fixed slice factory")
@@ -106,21 +116,23 @@ func Check(pkg *ir.Package) {
 		if fn.IsPackageInit() && len(fn.Body) == 0 {
 			continue
 		}
-		if fn.IsPackageInit() || slices.Contains(pkg.Inits, fn) || fn.RangeParent != nil || fn.Type().Recv() != nil && !scalarMethod(fn) ||
+		if fn.RangeParent != nil || fn.Type().Recv() != nil && !scalarMethod(fn) ||
 			fn.Sym().Linkname != "" ||
 			fn.Pragma&^ir.Noinline != 0 {
 			reject(fn, "unsupported function declaration or initializer")
 			continue
 		}
-		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || fn.Type().Recv() != nil || !scalarResults(fn.Type())) {
-			reject(fn, "multiple results require a named function returning integers or booleans")
+		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || fn.Type().Recv() != nil || !copyResults(fn.Type())) {
+			reject(fn, "multiple results require a named function returning integers or booleans or static strings")
 			continue
 		}
-		if pkg.OwnershipSummaries[fn].Result == fixedSliceResult {
+		switch pkg.OwnershipSummaries[fn].Result {
+		case fixedSliceResult, viewResult:
 			fn.Pragma |= ir.Nosplit
-			continue // the complete body is the verified allocation and return
+			continue // the entire body is a verified allocation or projection
 		}
 		c := checker{fn: fn, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		c.ownedMaps = ownedMaps[fn]
 		c.frame = frameBindings(fn)
 		if c.frame != nil {
 			checkFrameUses(fn, c.frame)
@@ -136,6 +148,12 @@ func Check(pkg *ir.Package) {
 			}
 			pkg.OwnershipLocalBorrows[fn] = c.localBorrows
 			c.borrowRoots = make(map[*ir.Name]*ir.Name)
+		}
+		if c.frame == nil {
+			c.reborrows = inferReborrows(fn, c.ownedMaps)
+			if len(c.reborrows) != 0 && c.borrowRoots == nil {
+				c.borrowRoots = make(map[*ir.Name]*ir.Name)
+			}
 		}
 		c.stored = planClosures(fn)
 		for _, plan := range c.stored {
@@ -156,7 +174,7 @@ func Check(pkg *ir.Package) {
 			if c.shared != nil && f.Nname == c.shared {
 				continue
 			}
-			if !scalar(f.Type) && !pointer(f.Type) && !view(f.Type) {
+			if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) {
 				reject(fn, "unsupported parameter or result type")
 			}
 		}
@@ -253,8 +271,10 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
+	ownedMaps        *ownerMapPlan
 	replacementCalls []*ir.CallExpr
 	localBorrows     map[*ir.Name]ir.OwnershipLocalBorrow
+	reborrows        map[*ir.Name]loan
 	borrowRoots      map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
 	stored           map[*ir.Name]*ir.OwnershipClosure
 	captureDrops     map[*ir.Name]*ir.Name
@@ -281,7 +301,8 @@ type checker struct {
 	guarded         map[*ir.Name]bool           // cleanup slots cleared by a move into a nested scope
 	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
 	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size
-	growing         map[*ir.Name]*ir.Name       // slice owners and their allocation records
+	extents         map[*ir.Name]extent
+	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool
 	live            map[*ir.Name]int // initialized owners and incoming exclusive borrows
 	bindings        []*ir.Name       // declarations to retire when leaving a block
@@ -359,6 +380,15 @@ func heapNew(v ir.Node) ir.Node {
 
 func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	p, ok := n.X.(*ir.Name)
+	if l, ok := c.reborrows[p]; ok && p.Defn == n && allowOwner {
+		if c.borrow(n.Y) != l {
+			reject(n, "cannot establish the source of this pointer borrow")
+			return n
+		}
+		c.borrowRoots[p] = l.root
+		c.bindings = append(c.bindings, p)
+		return n
+	}
 	if b, found := c.localBorrows[p]; found && b.Def == n {
 		if !allowOwner {
 			reject(n, "local pointer borrow requires a lexical binding")

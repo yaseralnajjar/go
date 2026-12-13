@@ -87,7 +87,7 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"spread", "var s []int; s=append(s,s...)", "individual scalar"},
 		{"spread_view", "var s []int; s=append(s,s[:1]...)", "individual scalar"},
 		{"lower_capacity", "s:=make([]byte,8); s=s[:4:4]; s=append(s,1)", "fresh"},
-		{"alias", "var s []int; t:=s; s=append(s,1); read(t)", "fresh"},
+		{"alias", "var s []int; s=append(s,1); t:=s; s=append(s,1); read(t)", "fresh"},
 		{"reset", "var s []int; s=append(s,1); s=nil", "fresh"},
 		{"reslice", "var s []int; s=append(s,1); s=s[:0]", "fresh"},
 		{"other", "var a,b []int; b=append(a,1); read(b)", "local owner"},
@@ -406,5 +406,69 @@ func main(){
 				t.Fatalf("run %v: %v %q, want %q", flags, err, out, tc.want)
 			}
 		}
+	}
+}
+
+func TestSliceViews(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Fill(a,b []int){if len(a)>0{a[0]=5};if len(b)>0{b[0]=7}}
+func Set(s []int){if len(s)>=2{a:=s[:1:1];b:=s[1:2:2];Fill(a,b)}}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	s:=make([]int,1,2)
+	s[0]=5
+	a:=s[:2]
+	s=append(s,42)
+	if a[1]!=42{return}
+	s=append(s,1)
+	s[0]=1
+	if a[0]!=5||a[1]!=42||len(s)!=3{return}
+	b:=s
+	leaf.Set(b)
+	if s[0]+s[1]!=12{return}
+	s=append(s,b[0])
+	if s[3]!=5{return}
+	var z []int
+	old:=z
+	z=append(z,1)
+	if old!=nil||cap(old)!=0{return}
+	t:=make([]int,2)
+	leaf.Set(t)
+	x:=t[1:]
+	total:=0
+	for _,v:=range x { total+=v }
+	if total==7{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestSliceViewConflicts(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"backedge", "for i:=range 2 { t:=s; s=append(s,i); read(t) }"},
+		{"join", "if yes{s=append(s,1)};t:=s[:];s=append(s,2);read(t)"},
+		{"loop live", "s=append(s,1); t:=s; for i:=range 2 {read(t);s=append(s,i)}"},
+		{"shared capacity", "a:=make([]int,2);b:=a[:1];c:=a[1:];write(b,c)"},
+		{"through root", "a:=make([]int,2);b:=a[1:];write(a,b)"},
+		{"view append", "t:=s;t=append(t,2);read(t)"},
+		{"defer", "s=append(s,1);t:=s;defer read(t);s=append(s,2)"},
+		{"range", "s=append(s,1);t:=s;for range t {s=append(s,2)}"},
+		{"capture", "s=append(s,1);t:=s;f:=func(){read(t)};s=append(s,2);f()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func write(a,b []int){a[0]=b[0]}
+func read(a []int){}
+func test(yes bool){var s []int;read(s);`+tc.body+`}
+func main(){test(true)}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v\n%s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want checked rejection: %v\n%s", err, out)
+			}
+		})
 	}
 }

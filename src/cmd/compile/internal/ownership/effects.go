@@ -34,7 +34,9 @@ func (e *effects) pass(root, param *ir.Name) {
 }
 
 func (c *checker) write(n ir.Node) {
-	c.effects.pass(c.place(n).root, nil)
+	if !c.stringSlot(n) {
+		c.effects.pass(c.place(n).root, nil)
+	}
 }
 
 // Follow write effects back to callers after checking every body. The

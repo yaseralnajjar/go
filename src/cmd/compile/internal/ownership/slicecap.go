@@ -32,6 +32,19 @@ func checkAppendCapacity(fn *ir.Func) {
 				if call != nil {
 					borrower[x] = call
 				}
+				// A view exposes the capacity policy of its source.
+				if def, ok := x.Defn.(*ir.AssignStmt); ok && def.Def && def.X == x && def.Y != nil && x.Type().IsSlice() {
+					switch rhs := def.Y.(type) {
+					case *ir.Name, *ir.SliceExpr:
+						n = rhs
+						continue
+					case *ir.CallExpr:
+						if source := viewSource(rhs); source != nil {
+							n = source
+							continue
+						}
+					}
+				}
 				return
 			default:
 				return

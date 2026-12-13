@@ -272,6 +272,14 @@ func (sc *stackCheck) computeHeight(sym loader.Sym, graph bool) (int, []stackChe
 				growth := height + sc.callSize
 				var target loader.Sym
 				if t == objabi.R_CALLIND {
+					if sym == ctxt.ownershipInitRunner {
+						// The linker constructed this immutable list before stack
+						// selection. Account for every concrete target.
+						for _, fn := range ctxt.ownershipInitTargets {
+							addEdge(growth, fn)
+						}
+						continue
+					}
 					target = stackCheckIndirect
 				} else {
 					target = r.Sym()

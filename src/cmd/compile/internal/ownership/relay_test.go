@@ -173,7 +173,7 @@ func fresh()*int{return new(int)}
 		{"named_pointer", "type P *int;func main(){var p P=new(int);q:=id(p);use(q)}", "ownership:"},
 		{"carrier_second", "func second(p,q *int)*int{return q};func main(){p:=fresh();second(p,p)}", "overlapping exclusive"},
 		{"two_results", "func two(p *int)(*int,*int){return id(p),id(p)};func main(){}", "returning integers or booleans"},
-		{"moved_selector", "type T struct{n int};func main(){p:=new(T);q:=p;q.n=2;p.n=1}", "live owner"},
+		{"moved_selector", "type T struct{n int};func main(){p:=new(T);q:=p;q.n=2;c:=make(chan *T,1);c<-q;p.n=1}", "live owner"},
 		{"moved_self", "func main(){p:=fresh();q:=p;p=id(p);use(q)}", "live owner"},
 		{"indirect", "func main(){f:=id;var x int;use(f(&x))}", "ownership:"},
 		{"exported_generic", "func private[T ~int](p *int,t T)*int{return id(p)};func Leaks[T ~int](p *int,t T)*int{return private(p,t)};func main(){}", "cannot appear in package export data"},

@@ -316,7 +316,9 @@ func ownershipIntMapLoad(m *any, key uint64) (uint64, bool)
 func ownershipIntMapStore(m *any, key, value uint64)
 func ownershipIntMapDelete(m *any, key uint64)
 func ownershipIntMapClear(m *any)
+func ownershipRunInits()
 func ownershipWrite(s string)
+func ownershipWriteln(s string)
 func ownershipFatal()
 func ownershipSharedChan(capacity, elemBytes uintptr) unsafe.Pointer
 func ownershipChanReady(sending bool) bool

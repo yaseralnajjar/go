@@ -49,6 +49,8 @@ func (ctxt *Link) selectOwnershipEntry() {
 		Exitf("ownership requires an uninstrumented, internally linked linux/amd64 (v1) executable with the default entry")
 	}
 	entry := ctxt.ownershipBootstrap(ownershipEntry)
+	ctxt.prepareOwnershipInits()
+	ctxt.ownershipStringEquality()
 	sc := newStackCheck(ctxt, false)
 	name := ownershipEntry
 	worker := ctxt.loader.Lookup("main.ownership.worker", sym.SymVerABIInternal)
@@ -75,6 +77,29 @@ func (ctxt *Link) ownershipBootstrap(name string) loader.Sym {
 		Exitf("ownership: checked executable requires the ownership runtime; use go build -ownership")
 	}
 	return entry
+}
+
+// Generic dictionaries reference type descriptors shared with the runtime.
+// Use the nosplit version for both predeclared and user-defined strings.
+// Only the zero-capture equality descriptor changes, before dead code and
+// stack checks. Direct calls to the ordinary runtime stay unsupported.
+func (ctxt *Link) ownershipStringEquality() {
+	ldr := ctxt.loader
+	desc := ldr.Lookup("runtime.strequal·f", 0)
+	if desc == 0 {
+		return
+	}
+	eq := ldr.Lookup("runtime.strequal", sym.SymVerABIInternal)
+	checked := ldr.Lookup("runtime.ownershipStringEqual", sym.SymVerABIInternal)
+	rs := ldr.Relocs(desc)
+	if eq == 0 || checked == 0 || ldr.SymSize(desc) != int64(ctxt.Arch.PtrSize) || rs.Count() != 1 {
+		Exitf("ownership: missing string equality descriptor")
+	}
+	r := rs.At(0)
+	if r.Type() != objabi.R_ADDR || int(r.Siz()) != ctxt.Arch.PtrSize || r.Off() != 0 || r.Add() != 0 || r.Sym() != eq {
+		Exitf("ownership: invalid string equality descriptor")
+	}
+	ldr.MakeSymbolUpdater(desc).SetRelocSym(0, checked)
 }
 
 // Check the executable code reachable after dead-code elimination. Prefer
@@ -104,6 +129,7 @@ func (ctxt *Link) checkOwnershipText() {
 	ptrExchange, ptrWorker, ptrCore := lookup("ExchangePointer"), lookup("WorkerExchangePointer"), lookup("ExchangePointerCore")
 	adapter := ldr.Lookup("main.ownership.worker", sym.SymVerABIInternal)
 	main := ldr.Lookup("main.main", sym.SymVerABIInternal)
+	inits := ldr.Lookup("runtime.ownershipInits", 0)
 	workerG := ldr.Lookup("runtime.ownershipWorkerG", 0)
 	state := ldr.Lookup("runtime.ownershipHandoff", 0)
 	queue := ldr.Lookup("runtime.ownershipP", 0)
@@ -216,7 +242,7 @@ func (ctxt *Link) checkOwnershipText() {
 		relocs := ldr.Relocs(s)
 		for j := 0; j < relocs.Count(); j++ {
 			r := relocs.At(j)
-			if isText && r.Type() == objabi.R_CALLIND {
+			if isText && r.Type() == objabi.R_CALLIND && s != ctxt.ownershipInitRunner {
 				Exitf("ownership: %s requires an indirect call", ldr.SymName(s))
 			}
 			target := r.Sym()
@@ -227,6 +253,10 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if target == 0 {
 				continue
+			}
+			if target == ctxt.ownershipInitRunner && (s != main || !ctxt.ownershipCall(s, r)) ||
+				target == inits && s != ctxt.ownershipInitRunner {
+				Exitf("ownership: %s references private package initialization state", ldr.SymName(s))
 			}
 			if target == grow || target == mapLoad || target == mapStore || target == mapDelete || target == mapClear {
 				unit := ldr.SymUnit(s)
@@ -381,7 +411,7 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 // cannot starve a runnable peer. A suspended worker can also be
 // cancelled when main returns. Only the worker root can suspend, and
 // its generated return path drops every outstanding owner at that site.
-// The checker rejects package variables and unsafe imports. The only
+// Workers cannot reach scalar package state or unsafe imports. The only
 // mutable capture record contains scalar fields and has pinned callers.
 func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 	ldr := ctxt.loader
@@ -393,6 +423,9 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 		info := ldr.FuncInfo(fn)
 		if !info.Valid() || info.FuncFlag()&ownershipabi.FuncFlagUnbounded != 0 {
 			Exitf("ownership: %s reaches potentially unbounded function %s", role, ldr.SymName(fn))
+		}
+		if role == "worker" && info.FuncFlag()&ownershipabi.FuncFlagGlobal != 0 {
+			Exitf("ownership: worker reaches package state in %s", ldr.SymName(fn))
 		}
 		rs := ldr.Relocs(fn)
 		for i := 0; i < rs.Count(); i++ {
@@ -428,7 +461,8 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 // introduce an equality leaf even when the function handles only scalars.
 func ownershipWorkerLeaf(name string) bool {
 	switch name {
-	case "runtime.ownershipWrite", "runtime.ownershipFatal", "runtime.memmove",
+	case "runtime.ownershipWrite", "runtime.ownershipWriteln", "runtime.ownershipFatal", "runtime.memmove",
+		"runtime.cmpstring", "runtime.memequal", "runtime.ownershipStringEqual",
 		"runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
 		return true
 	}
@@ -473,6 +507,17 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	if unit.Lib.Ownership {
 		return !ldr.IsFromAssembly(s)
 	}
+	// These upstream amd64 leaf routines read the two byte ranges and
+	// retain neither pointer. The CPU feature bits default to zero when
+	// running without runtime initialization, selecting the v1 path.
+	if unit.Lib.Pkg == "internal/bytealg" && ldr.IsFromAssembly(s) {
+		switch ldr.SymName(s) {
+		case "runtime.cmpstring", "runtime.memequal":
+			return ldr.SymVersion(s) == sym.SymVerABIInternal
+		case "cmpbody", "memeqbody":
+			return ldr.IsFileLocal(s)
+		}
+	}
 	if unit.Lib.Pkg != "runtime" {
 		return false
 	}
@@ -480,7 +525,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
 	switch ldr.SymName(s) {
-	case "runtime.ownershipClaim", "runtime.ownershipGrowSlice", "runtime.nextslicecap",
+	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipGrowSlice", "runtime.nextslicecap",
 		"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline":
@@ -571,11 +616,12 @@ func (ctxt *Link) ownershipGogoBody(s loader.Sym) bool {
 }
 
 // All checked Go functions in the larger executable run below the main
-// trampoline. Every runtime helper still has the ordinary nosplit bound.
+// trampoline. The initialization runner calls checked code only on that
+// same stack. Other runtime helpers retain the ordinary nosplit bound.
 func (ctxt *Link) ownershipMainStackText(s loader.Sym) bool {
 	ldr := ctxt.loader
 	unit := ldr.SymUnit(s)
-	return unit != nil && (unit.Lib.Ownership ||
+	return unit != nil && (unit.Lib.Ownership || s == ctxt.ownershipInitRunner ||
 		unit.Lib.Pkg == "runtime" && (ldr.SymName(s) == "runtime.ownershipMainTrampoline" || ldr.SymName(s) == "runtime.ownershipWorkerTrampoline"))
 }
 

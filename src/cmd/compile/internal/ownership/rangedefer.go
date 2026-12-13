@@ -71,11 +71,21 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 		group.sites = append(group.sites, site)
 		add(types.Types[types.TUINT8])
 		call, ok := stmt.Call.(*ir.CallExpr)
-		if !ok || call.Op() != ir.OCALLFUNC {
+		if !ok {
+			continue
+		}
+		if call.Op() == ir.OPRINT || call.Op() == ir.OPRINTLN {
+			if len(call.Args) == 1 && call.Args[0].Type().IsString() && !ir.IsConst(call.Args[0], constant.String) {
+				add(types.NewArray(types.Types[types.TSTRING], group.trips))
+				site.nargs++
+			}
+			continue
+		}
+		if call.Op() != ir.OCALLFUNC {
 			continue
 		}
 		for _, a := range call.Args {
-			if !scalar(a.Type()) {
+			if !copyValue(a.Type()) {
 				reject(a, "a deferred call in a loop requires scalar arguments")
 				return &rangeDefers{} // diagnosed, suppress storage and replay
 			}
@@ -96,11 +106,16 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 	c.deferFrameBytes += frameType.Size()
 	group.frame = typecheck.TempAt(pos, c.fn, frameType)
 	group.frame.SetNonMergeable(true)
-	for _, site := range group.sites {
-		// Only the masks need initializing. A set bit dominates every read
-		// of the corresponding saved operands, all of which are pointer-free.
-		mask := typecheck.DotField(pos, group.frame, site.first)
-		c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(pos, mask, ir.NewInt(pos, 0))))
+	if frameType.HasPointers() {
+		// A string header must be initialized on every incoming path.
+		// Stack liveness does not model the registration masks.
+		c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(pos, group.frame, nil)))
+	} else {
+		// The mask dominates all reads of pointer-free saved operands.
+		for _, site := range group.sites {
+			mask := typecheck.DotField(pos, group.frame, site.first)
+			c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(pos, mask, ir.NewInt(pos, 0))))
+		}
 	}
 	group.ordinal = typecheck.TempAt(pos, c.fn, types.Types[types.TINT])
 	n.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(pos, group.ordinal, ir.NewInt(pos, -1))))

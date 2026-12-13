@@ -40,6 +40,39 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		reject(n, "slice assignment requires a local owner")
 		return n
 	}
+	if source, ok := c.reborrows[p]; ok && p.Defn == n {
+		l := source
+		e := c.extents[l.root]
+		if call, ok := n.Y.(*ir.CallExpr); ok && viewSource(call) == l.root {
+			c.checkedCall(call, false)
+			fn := directTarget(call)
+			bounds := typecheck.Target.OwnershipSummaries[fn].View
+			pkg := typecheck.Target
+			if pkg.OwnershipViews == nil {
+				pkg.OwnershipViews = make(map[*ir.CallExpr]ir.OwnershipViewCall)
+			}
+			pkg.OwnershipViews[call] = ir.OwnershipViewCall{
+				Caller: c.fn, Callee: fn, Def: n, Source: l.root, Destination: p, Bounds: bounds,
+			}
+			l, e = projectView(l, e, bounds)
+		} else {
+			l = c.borrow(n.Y)
+			if slice, ok := n.Y.(*ir.SliceExpr); ok {
+				e = c.viewExtent(slice)
+			}
+		}
+		if l.root != source.root || c.live[l.root] == 0 {
+			reject(n, "slice view requires a live backing owner")
+			return n
+		}
+		// Keep the capacity interval, not just the length. Calls through
+		// this view must conflict with overlapping calls through its root.
+		c.setExtent(p, e)
+		c.reborrows[p] = l
+		c.borrowRoots[p] = l.root
+		c.bindings = append(c.bindings, p)
+		return n
+	}
 	if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
 		c.adoptFixed(n, p, call, allowOwner)
 		return n
@@ -67,6 +100,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		if typecheck.Target.OwnershipAppends == nil {
 			typecheck.Target.OwnershipAppends = make(map[*ir.CallExpr]*ir.Name)
 		}
+		c.extend(p, len(call.Args)-1)
 		typecheck.Target.OwnershipAppends[call] = record
 		return n
 	}
@@ -82,6 +116,10 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		return n
 	}
 	c.declare(p)
+	if m, ok := n.Y.(*ir.MakeExpr); ok {
+		length := bound(m.Len, 0)
+		c.setExtent(p, extent{length, bound(m.Cap, length)})
+	}
 	if _, grows := c.growing[p]; !grows {
 		return n
 	}

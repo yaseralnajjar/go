@@ -104,7 +104,7 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"blank", "", "_=leaf.New()", "expected a scalar"},
 		{"readTemporary", "", "_=len(leaf.New())", "expected a borrow"},
 		{"forward", "func F()[]leaf.Word{return leaf.New()}", "", "cannot return a slice borrow"},
-		{"borrow", "func F(s []byte)[]byte{return s}", "", "cannot return a slice borrow"},
+		{"borrow", "func F(s []byte,i int)[]byte{return s[i:]}", "", "cannot return a slice borrow"},
 		{"shortCap", "func F()[]byte{s:=make([]byte,6);return s[:1:1]}", "", "cannot return a slice borrow"},
 		{"namedSlice", "type S []byte;func F()S{return make(S,1)}", "", "cannot return a slice borrow"},
 		{"namedResult", "func F()(s []byte){return make([]byte,1)}", "", "cannot return a slice borrow"},

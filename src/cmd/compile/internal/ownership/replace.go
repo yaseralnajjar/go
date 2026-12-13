@@ -38,8 +38,8 @@ func pointerAssignment(n *ir.AssignListStmt) bool {
 
 // replaceable requires an independent cleanup slot. A pending defer or
 // range may still read the old generation after a store to the variable.
-// Local borrows can only name scalar stack roots (see localBorrows), and
-// sliceAssign never permits storing a view of a pointer's backing array.
+// A live pointer reborrow forbids the store in inferReborrows. Slice
+// assignments cannot retain a view of a pointer's backing array.
 func (c *checker) replaceable(at ir.Node, p *ir.Name) bool {
 	_, captured := c.captureDrops[p]
 	switch {

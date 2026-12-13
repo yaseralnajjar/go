@@ -21,6 +21,7 @@ type frameOwner struct {
 }
 
 type fixedAudit struct {
+	viewCaller  *ir.Func
 	epilogue    epilogue
 	bounded     []*ir.IndexExpr
 	owners      map[*ir.Name]frameOwner
@@ -44,7 +45,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		if len(calls) == 0 {
 			// Inlining and other rewrites can introduce a call in a function
 			// the source checker never recorded. Check those bodies as well.
-			var a fixedAudit
+			a := fixedAudit{viewCaller: fn}
 			if !a.uses(fn, nil) {
 				report(a.at, "frame audit: "+a.problem)
 			}
@@ -144,6 +145,9 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		if base.Errors() == 0 && base.Flag.LowerM > 1 {
 			base.WarnfAt(fn.Pos(), "ownership: verified %d fixed allocations in %v on %d exits", len(calls), fn, a.exits)
 		}
+	}
+	for call := range pkg.OwnershipViews {
+		report(call, "frame audit: returned slice view disappeared during compilation")
 	}
 	for fn := range pkg.OwnershipFrameCalls {
 		report(fn, "frame audit: allocation consumer disappeared during compilation")
@@ -398,6 +402,16 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			break
 		}
 		needsOwner := n.Type().IsSlice()
+		if call, ok := n.(*ir.CallExpr); ok && needsOwner && a.viewCaller != nil {
+			if proof, ok := typecheck.Target.OwnershipViews[call]; ok {
+				delete(typecheck.Target.OwnershipViews, call)
+				if !validViewCall(proof, a.viewCaller, call, parent) {
+					a.fail(call, "invalid returned view binding")
+					return false
+				}
+				needsOwner = false
+			}
+		}
 		if len(a.owners) != 0 && n.Type().IsPtr() {
 			call, ok := n.(*ir.CallExpr)
 			if !ok {

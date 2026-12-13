@@ -9,6 +9,7 @@ import (
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
+	"go/constant"
 )
 
 // Each entry is one static call or the drain for one bounded loop. Entries
@@ -48,10 +49,15 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 		return n
 	}
 	init := ir.TakeInit(n)
-	var delayed ir.Node
+	saveArgs := true
 	switch call.Op() {
 	case ir.OPRINT, ir.OPRINTLN:
-		delayed = c.stmt(call, false)
+		if len(call.Args) != 1 || !call.Args[0].Type().IsString() {
+			reject(call, "deferred print requires one string")
+			return n
+		}
+		saveArgs = !ir.IsConst(call.Args[0], constant.String)
+		call = c.printString(call).(*ir.CallExpr)
 	case ir.OCALLFUNC:
 		fn, ok := call.Fun.(*ir.Name)
 		if !ok || fn.Class != ir.PFUNC {
@@ -63,7 +69,13 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			reject(call, "discarded owner in deferred call")
 			return n
 		}
-		saved := make(ir.Nodes, len(call.Args))
+	default:
+		reject(n, "unsupported deferred call")
+		return n
+	}
+	var saved ir.Nodes
+	if saveArgs {
+		saved = make(ir.Nodes, len(call.Args))
 		for i, arg := range call.Args {
 			tmp := typecheck.TempAt(arg.Pos(), c.fn, arg.Type())
 			if group == nil && c.depth != 1 {
@@ -80,18 +92,11 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			init = append(init, typecheck.Stmt(ir.NewAssignListStmt(n.Pos(), ir.OAS2, saved, call.Args)))
 			call.Args = saved
 		}
-		if group != nil {
-			return group.register(n, call, saved, init)
-		}
-		delayed = call
-	default:
-		reject(n, "unsupported deferred call")
-		return n
 	}
 	if group != nil {
-		return group.register(n, delayed, nil, init)
+		return group.register(n, call, saved, init)
 	}
-	d := deferredCall{call: delayed}
+	d := deferredCall{call: call}
 	if c.depth != 1 {
 		d.active = typecheck.TempAt(n.Pos(), c.fn, types.Types[types.TBOOL])
 		c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(n.Pos(), d.active, ir.NewBool(n.Pos(), false))))

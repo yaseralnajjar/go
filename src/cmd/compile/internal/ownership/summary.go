@@ -22,7 +22,8 @@ const (
 	summaryMagic     = "GoOB"
 	freshResult      = 1
 	fixedSliceResult = 2
-	firstParamResult = 3
+	viewResult       = 3
+	firstParamResult = 4
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -64,7 +65,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 		fact := pkg.OwnershipSummaries[fn]
 		sig := fn.Type()
 		fact.ReadOnly = make([]byte, (sig.NumParams()+7)/8)
-		if fact.Result < firstParamResult {
+		if fact.Result < viewResult {
 			if sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
 				if !freshPointerType(sig) {
 					reject(fn, "invalid allocation size for a fresh pointer result")
@@ -120,6 +121,12 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
 	data = binary.AppendUvarint(data, fact.Result)
 	w.Write(data)
+	if fact.Result == viewResult {
+		if !viewSignature(fn) || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
+			base.FatalfAt(fn.Pos(), "invalid slice view summary for %v", fn)
+		}
+		w.Write(appendView(nil, fact.View))
+	}
 	if fact.Result == fixedSliceResult {
 		if _, pending := typecheck.Target.OwnershipFixedLengths[fn]; pending || !validFixedSummary(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid verified slice summary for %v", fn)
@@ -139,8 +146,10 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if err != nil || fact == nil {
 		return err
 	}
-	validResult := fact.Result == 0 && scalarResults(sig)
-	if fact.Result == fixedSliceResult {
+	validResult := fact.Result == 0 && copyResults(sig)
+	if fact.Result == viewResult {
+		validResult = viewSignature(fn) && !readsParam(fact.ReadOnly, 0)
+	} else if fact.Result == fixedSliceResult {
 		validResult = validFixedSummary(fn, *fact)
 	} else if fact.Result == freshResult {
 		validResult = freshPointerType(sig)
@@ -165,6 +174,13 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	}
 	saveSummary(typecheck.Target, fn, *fact)
 	return nil
+}
+
+// Shift the optional bounds by one so zero denotes an omitted index.
+func appendView(buf []byte, v ir.OwnershipView) []byte {
+	buf = binary.AppendUvarint(buf, uint64(v.Low))
+	buf = binary.AppendUvarint(buf, uint64(v.High+1))
+	return binary.AppendUvarint(buf, uint64(v.Max+1))
 }
 
 func summaryUint(r *strings.Reader) (uint64, bool) {
@@ -195,6 +211,16 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		return nil, errors.New("invalid result ordinal")
 	}
 	fact := ir.OwnershipSummary{Result: result}
+	if result == viewResult {
+		low, okLow := summaryUint(r)
+		high, okHigh := summaryUint(r)
+		limit, okMax := summaryUint(r)
+		v := ir.OwnershipView{Low: int64(low), High: int64(high) - 1, Max: int64(limit) - 1}
+		if arity != 1 || !okLow || !okHigh || !okMax || !validView(v) {
+			return nil, errors.New("invalid slice view bounds")
+		}
+		fact.View = v
+	}
 	if result == fixedSliceResult {
 		fact.SliceCap, ok = summaryUint(r)
 		if !ok {

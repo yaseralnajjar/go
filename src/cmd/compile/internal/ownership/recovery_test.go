@@ -55,8 +55,8 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"result helper", "func fail()int{panic(1)};func main(){" + guard + "_=fail()}", "panic requires"},
 		{"late", "func main(){panic(1);" + guard + "}", "panic requires"},
 		{"conditional", "func main(){b:=true;if b{" + guard + "};panic(1)}", "panic requires"},
-		{"owner payload", "func main(){" + guard + "p:=new(int); panic(p)}", "scalar or constant string"},
-		{"nil payload", "func main(){" + guard + "panic(nil)}", "scalar or constant string"},
+		{"owner payload", "func main(){" + guard + "p:=new(int); panic(p)}", "scalar or static string"},
+		{"nil payload", "func main(){" + guard + "panic(nil)}", "scalar or static string"},
 		{"owned result", "func f()*int{" + guard + "panic(1)};func main(){_=f()}", "panic requires"},
 		{"handler can panic", "func main(){defer func(){ if recover()!=nil {panic(2)} }();panic(1)}", "panic requires"},
 
@@ -248,7 +248,7 @@ func main(){
 `
 	for _, tc := range []struct{ name, tail, want string }{
 		{"call position", "defer fail()}", "main.go:5:"},
-		{"unrelated error", "fail()}\nvar g int", "package variables are unsupported"},
+		{"unrelated error", "fail()}\nvar g *int", "package variables are unsupported"},
 		{"invalid sibling", "fail()}\nfunc Bad(){panic(2)}", "main.go:6:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

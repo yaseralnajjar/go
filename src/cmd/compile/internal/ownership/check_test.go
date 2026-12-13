@@ -186,15 +186,15 @@ func main() {
 func TestRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code, message string }{
-		{"use_after_move", "func main(){ p:=new(int); q:=p; *q=1; *p=2 }", "live owner"},
+		{"use_after_move", "func main(){ p:=new(int); q:=p; *q=1; c:=make(chan *int,1); c<-q; *p=2 }", "live owner"},
 		{"move_twice", "func main(){ p:=new(int); q:=p; r:=p; *q=1; *r=2 }", "cannot move"},
-		{"conditional_use", "func f(b bool){ p:=new(int); if b { q:=p; *q=1 }; *p=2 }; func main(){f(true)}", "live owner"},
-		{"conditional_move_twice", "func f(b bool){ p:=new(int); if b { q:=p; *q=1 }; r:=p; *r=3 }; func main(){}", "cannot move"},
-		{"conditional_return", "func cell()*int{return new(int)};func f(b bool)*int{p:=cell();if b {q:=p;*q=2};return p};func main(){}", "cannot return"},
-		{"loop_move", "func f(n int){p:=new(int);for i:=0;i<n;i++ {q:=p;*q=i}};func main(){f(2)}", "loop backedge"},
+		{"conditional_use", "func f(b bool){ p:=new(int); if b { q:=p; *q=1; c:=make(chan *int,1); c<-q }; *p=2 }; func main(){f(true)}", "live owner"},
+		{"conditional_move_twice", "func f(b bool){ p:=new(int); if b { q:=p; *q=1; c:=make(chan *int,1); c<-q }; r:=p; *r=3 }; func main(){}", "cannot move"},
+		{"conditional_return", "func cell()*int{return new(int)};func f(b bool)*int{p:=cell();if b {q:=p;*q=2;c:=make(chan *int,1);c<-q};return p};func main(){}", "cannot return"},
+		{"loop_move", "func f(n int){p:=new(int);for i:=0;i<n;i++ {q:=p;*q=i;c:=make(chan *int,1);c<-q}};func main(){f(2)}", "loop backedge"},
 		{"exported_mutating_borrow_result", "func F(p *int)*int{*p++;return p}; func main(){}", "cannot return"},
 		{"return_stack", "func f()*int{var x int; return &x}; func main(){}", "cannot return"},
-		{"move_borrow", "func f(p *int){q:=p; *q=1}; func main(){}", "cannot move"},
+		{"move_borrow", "func f(p *int){q:=p; *q=1;c:=make(chan *int,1);c<-q}; func main(){}", "cannot move"},
 		{"captured_borrow", "func f(p *int){ func(q *int){*p = *q}(p) }; func main(){}", "overlapping"},
 		{"moved_capture", "func main(){p:=new(int); q:=p; func(){*p=1}(); *q=2}", "live owner"},
 		{"duplicate_borrow", "func f(a,b *int){*a=*b}; func main(){var x int; f(&x,&x)}", "overlapping"},
@@ -217,10 +217,10 @@ func TestRejections(t *testing.T) {
 		{"unchecked_index", "func f(i int,s []int)int{return s[i]}; func main(){a:=make([]int,1); _=f(2,a)}", "ownership:"},
 		{"unchecked_shift", "func f(i int)int{return 1<<i}; func main(){_=f(-1)}", "ownership:"},
 		{"implicit_heap", "func use(a *[16<<20]byte){a[1]=2}; func main(){var a [16<<20]byte; use(&a)}", "ownership:"},
-		{"slice_return", "func f(s []int)[]int{return s}; func main(){}", "slice borrow"},
-		{"dynamic_initializer", "func initValue() int {return 5}; var x = initValue(); func main(){_=x}", "package variables"},
+		{"slice_return", "func f(s []int,i int)[]int{return s[:i]}; func main(){}", "slice borrow"},
+		{"dynamic_initializer", "func initValue() int {return 5}; var X = initValue(); func main(){_=X}", "package variables"},
 		{"global", "var p *int; func main(){p=new(int)}", "package variables"},
-		{"init", "func init(){println(\"init\")}; func main(){}", "initializer"},
+		{"init", "func init(){panic(1)}; func main(){}", "ownership:"},
 		{"go", "func f(){}; func main(){go f()}", "ownership:"},
 		{"blocking_channel", "func main(){c:=make(chan int,1); c<-1;c<-2}", "channel send may block"},
 		{"map", "func main(){m:=make(map[string]int); m[\"a\"]=2}", "ownership:"},
@@ -387,14 +387,24 @@ func TestMoveJoins(t *testing.T) {
 						line, use.result, use.init, left.code, right.code, use.use)
 				}
 			}
-			for _, variant := range []string{"assignment", "relay"} {
+			for _, variant := range []string{"borrow", "assignment", "relay"} {
 				t.Run(variant, func(t *testing.T) {
 					code := src.String()
+					if variant == "assignment" {
+						// Sending q consumes it, so the copy is a transfer.
+						code = strings.ReplaceAll(code, "*q=1", "*q=1; ch:=make(chan *int,1); ch<-q")
+					}
 					if variant == "relay" {
 						code = strings.ReplaceAll(code, "q:=p;", "q:=identity(p);") +
 							"func identity(p *int)*int{return p}\n"
 					}
 					write(t, dir, "joins.go", code)
+					if variant == "borrow" {
+						if out, err := build(t, dir, "-ownership"); err != nil {
+							t.Fatalf("reborrow: %v\n%s", err, out)
+						}
+						return
+					}
 					checkDiagnostics(t, dir, maps.Clone(want), use.diagnostic)
 				})
 			}

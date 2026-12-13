@@ -22,3 +22,7 @@ const (
 // FuncFlagUnbounded marks a checked body without a worker progress bound.
 // The linker removes this object-only bit before writing the runtime table.
 const FuncFlagUnbounded abi.FuncFlag = abi.FuncFlagAsm << 1
+
+// FuncFlagGlobal marks access to package state. The linker checks this
+// across the entire worker call graph before discarding the proof bits.
+const FuncFlagGlobal abi.FuncFlag = FuncFlagUnbounded << 1

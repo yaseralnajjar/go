@@ -88,11 +88,11 @@ func main() {
 func TestSwitchRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, body, want string }{
-		{"join", "switch n {case 1:q:=p;_=*q};_=*p", "expected a live owner"},
-		{"break", "switch n {case 1:q:=p;_=*q;if n>0 {break};return;default:return};_=*p", "expected a live owner"},
+		{"join", "switch n {case 1:q:=p;c:=make(chan *int,1);c<-q};_=*p", "expected a live owner"},
+		{"break", "switch n {case 1:q:=p;c:=make(chan *int,1);c<-q;if n>0 {break};return;default:return};_=*p", "expected a live owner"},
 		{"fallthrough", "switch n {case 1:fallthrough;case 2:_=*p}", "unsupported branch"},
 		{"defer", "switch n{case 1:defer inc(p);break};q:=p;_=*q", "borrowed by defer"},
-		{"backedge", "for ;n>0;n--{switch n{case 1:q:=p;_=*q;continue}}", "loop backedge"},
+		{"backedge", "for ;n>0;n--{switch n{case 1:q:=p;c:=make(chan *int,1);c<-q;continue}}", "loop backedge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\nfunc inc(p *int){*p++}\nfunc work(n int){p:=new(int);_=*p;"+tc.body+"}\nfunc main(){work(1)}")

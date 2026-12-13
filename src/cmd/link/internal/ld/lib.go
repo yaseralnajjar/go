@@ -128,7 +128,9 @@ type ArchSyms struct {
 
 	// Symbol containing a list of all the inittasks that need
 	// to be run at startup.
-	mainInittasks loader.Sym
+	mainInittasks        loader.Sym
+	ownershipInitRunner  loader.Sym
+	ownershipInitTargets []loader.Sym
 }
 
 // mkArchSym is a helper for setArchSyms, to set up a special symbol.

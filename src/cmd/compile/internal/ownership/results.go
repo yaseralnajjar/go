@@ -12,6 +12,15 @@ import (
 	"cmd/compile/internal/types"
 )
 
+func copyResults(sig *types.Type) bool {
+	for _, result := range sig.Results() {
+		if !copyValue(result.Type) {
+			return false
+		}
+	}
+	return true
+}
+
 func scalarResults(sig *types.Type) bool {
 	for _, result := range sig.Results() {
 		if !scalar(result.Type) {
@@ -48,7 +57,7 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 			continue
 		}
 		name, ok := dst.(*ir.Name)
-		if !ok || !scalar(name.Type()) || !types.Identical(name.Type(), inner.Lhs[i].Type()) {
+		if !ok || !copyValue(name.Type()) || !types.Identical(name.Type(), inner.Lhs[i].Type()) {
 			reject(dst, "multiple results require scalar variable destinations")
 			return
 		}
@@ -87,7 +96,7 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 	}
 	fn, ok := call.Fun.(*ir.Name)
 	if !ok || fn.Class != ir.PFUNC || fn.Func == nil || fn.Type().Recv() != nil ||
-		call.Type() != fn.Type().ResultsTuple() || fn.Type().NumResults() != count || !scalarResults(fn.Type()) ||
+		call.Type() != fn.Type().ResultsTuple() || fn.Type().NumResults() != count || !copyResults(fn.Type()) ||
 		!inner.Def && !fn.Type().HasShape() {
 		reject(call, "multiple results require a direct function with scalar results")
 		return false

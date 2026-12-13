@@ -8,7 +8,6 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/internal/src"
-	"go/constant"
 	"maps"
 )
 
@@ -122,7 +121,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 func (c *checker) branches(n *ir.IfStmt) {
 	entry, dead := maps.Clone(c.live), c.dead
 	entryPinned := maps.Clone(c.pinned)
-	n.Body = c.block(n.Body)
+	n.Body = c.then(n)
 	thenLive, thenDead := c.live, c.dead
 	thenPinned := c.pinned
 
@@ -161,7 +160,7 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 	// destinations. Keep the assignment intact so order can save indices
 	// and operands before the first store. Map writes have separate lowering.
 	for _, v := range n.Lhs {
-		if !ir.IsBlank(v) && (!scalar(v.Type()) || v.Op() == ir.OINDEXMAP) {
+		if !ir.IsBlank(v) && (!copyValue(v.Type()) || v.Op() == ir.OINDEXMAP) {
 			reject(n, "unsupported statement "+n.Op().String())
 			return
 		}
@@ -229,6 +228,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	for i, init := range n.Init() {
 		n.Init()[i] = c.stmt(init, false)
 	}
+	c.guardRead(n)
 	switch n := n.(type) {
 	case *ir.GoDeferStmt:
 		if n.Op() == ir.ODEFER {
@@ -247,7 +247,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 			return n
 		}
-		if !plain(n.X.Type()) && !pointer(n.X.Type()) && !view(n.X.Type()) && !localMapType(n.X.Type()) {
+		if !plain(n.X.Type()) && !c.stringSlot(n.X) && !pointer(n.X.Type()) && !view(n.X.Type()) && !localMapType(n.X.Type()) {
 			reject(n, "unsupported local type")
 		}
 	case *ir.SendStmt:
@@ -273,6 +273,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
+		if c.ownedMaps != nil {
+			if p := c.ownedMaps.drops[n]; p != nil {
+				return c.dropMapEntry(n, p)
+			}
+		}
 		if name, ok := n.X.(*ir.Name); ok {
 			if p := c.stored[name]; p != nil && n == p.Definition {
 				return n
@@ -353,7 +358,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if recv, ok := n.Y.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV {
 			return c.compoundReceive(n, recv, allowOwner)
 		}
-		if !arithmetic(n.AsOp) {
+		if !arithmetic(n.AsOp) || n.X.Type().IsString() {
 			reject(n, "unsupported assignment operator")
 		}
 		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
@@ -466,7 +471,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				n.Results[i] = tmp
 			}
 		}
-		if len(n.Results) == 0 && !scalarResults(c.fn.Type()) {
+		if len(n.Results) == 0 && !copyResults(c.fn.Type()) {
 			reject(n, "a result must be returned explicitly")
 		}
 		prefix = append(prefix, c.deferredCalls(false)...)
@@ -483,17 +488,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return n
 		}
 		if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {
-			if len(n.Args) != 1 || !ir.IsConst(n.Args[0], constant.String) {
-				reject(n, "print requires one constant string")
-				break
-			}
-			s := ir.StringVal(n.Args[0])
-			if n.Op() == ir.OPRINTLN {
-				s += "\n"
-			}
-			write := typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipWrite"), []ir.Node{ir.NewString(n.Pos(), s)}, false)
-			write.(ir.InitNode).SetInit(ir.TakeInit(n))
-			return write
+			return c.printString(n)
 		}
 		c.call(n, false)
 		if fn := directTarget(n); c.signals[fn] != nil {

@@ -149,9 +149,10 @@ func FuzzReadSummary(f *testing.F) {
 	initReleaseTestTypes()
 	f.Add(uint16(1), trailer(1, 0, []byte{1}))
 	f.Add(uint16(8), trailer(8, 1, []byte{0xff}))
-	f.Add(uint16(9), trailer(9, 3, []byte{0, 1}))
+	f.Add(uint16(9), trailer(9, firstParamResult, []byte{0, 1}))
 	f.Add(uint16(0), trailer(0, fixedSliceResult, []byte{4, 8}))
 	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0}))
+	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
 	f.Add(uint16(0), summaryMagic)
 	f.Fuzz(func(t *testing.T, count uint16, data string) {
 		fact, err := readSummary(strings.NewReader(data), int(count))
@@ -159,6 +160,9 @@ func FuzzReadSummary(f *testing.F) {
 			return
 		}
 		tail := fact.ReadOnly
+		if fact.Result == viewResult {
+			tail = append(appendView(nil, fact.View), tail...)
+		}
 		if fact.Result == fixedSliceResult {
 			tail = binary.AppendUvarint(nil, fact.SliceCap)
 			tail = binary.AppendUvarint(tail, fact.ElemBytes)
@@ -184,6 +188,36 @@ func TestFreshPointerSummarySize(t *testing.T) {
 			err := ReadSummary(strings.NewReader(trailer(0, freshResult, nil)), fn)
 			if err == nil || err.Error() != "result kind does not match signature" {
 				t.Errorf("fresh pointer to %d bytes: %v", size, err)
+			}
+		}
+	}
+}
+
+func TestViewSummary(t *testing.T) {
+	for _, tc := range []struct {
+		v  ir.OwnershipView
+		ok bool
+	}{
+		{ir.OwnershipView{Low: 0, High: -1, Max: -1}, true},
+		{ir.OwnershipView{Low: 7, High: 7, Max: 8}, true},
+		{ir.OwnershipView{Low: 7, High: 8, Max: -1}, true},
+		{ir.OwnershipView{Low: 1, High: 0, Max: 1}, false},
+		{ir.OwnershipView{Low: 0, High: 1, Max: 0}, false},
+		{ir.OwnershipView{Low: 0, High: -1, Max: 0}, false},
+		{ir.OwnershipView{Low: 0, High: 1, Max: maxOwnedBytes + 1}, false},
+		{ir.OwnershipView{Low: -1, High: 0, Max: 0}, false},
+		{ir.OwnershipView{Low: 0, High: -2, Max: 0}, false},
+	} {
+		body := append(appendView(nil, tc.v), 0)
+		for _, arity := range []int{0, 1, 2} {
+			wire := trailer(arity, viewResult, body)
+			fact, err := readSummary(strings.NewReader(wire), arity)
+			if tc.ok && arity == 1 {
+				if err != nil || fact == nil || fact.View != tc.v {
+					t.Fatalf("view %v: got %v, %v", tc.v, fact, err)
+				}
+			} else if err == nil || fact != nil {
+				t.Fatalf("accepted view %v with %d parameters", tc.v, arity)
 			}
 		}
 	}

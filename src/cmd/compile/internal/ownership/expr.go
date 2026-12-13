@@ -26,8 +26,17 @@ func (c *checker) value(v ir.Node) {
 		reject(v, "multiple results must be assigned before use")
 		return
 	}
-	if len(v.Init()) != 0 || v.Type() == nil || !scalar(v.Type()) {
+	if len(v.Init()) != 0 || v.Type() == nil || !copyValue(v.Type()) {
 		reject(v, "expected a scalar value")
+		return
+	}
+	if v.Type().IsString() {
+		c.stringValue(v)
+		return
+	}
+	if n, ok := v.(*ir.IndexExpr); ok && n.Op() == ir.OINDEX && n.X.Type().IsString() {
+		c.value(n.X)
+		c.value(n.Index)
 		return
 	}
 	switch v.Op() {
@@ -40,7 +49,9 @@ func (c *checker) value(v ir.Node) {
 		c.call(v.(*ir.CallExpr), false)
 	case ir.OLEN, ir.OCAP:
 		x := v.(*ir.UnaryExpr).X
-		if x.Type().IsChan() {
+		if x.Type().IsString() && v.Op() == ir.OLEN {
+			c.value(x)
+		} else if x.Type().IsChan() {
 			c.channelQuery(v, x)
 		} else if v.Op() == ir.OLEN && x.Type().IsMap() {
 			c.localMap(x)
@@ -146,6 +157,13 @@ func (l loan) field(n *ir.SelectorExpr) loan {
 	return l
 }
 
+// Keep scalar package state private. A pointer to it could hide an
+// alias from a callee or carry storage to another goroutine.
+func packageScalar(x *ir.Name) bool {
+	return x.Class == ir.PEXTERN && x.Sym().Pkg == types.LocalPkg && !types.IsExported(x.Sym().Name) &&
+		!x.Addrtaken() && scalar(x.Type())
+}
+
 // place checks an addressable expression. The linker rejects any remaining
 // bounds-panic calls after SSA optimization.
 func (c *checker) place(v ir.Node) loan {
@@ -158,7 +176,7 @@ func (c *checker) place(v ir.Node) loan {
 		if ir.IsBlank(n) {
 			return loan{}
 		}
-		if n.IsClosureVar() && scalar(n.Type()) ||
+		if packageScalar(n) || n.IsClosureVar() && scalar(n.Type()) ||
 			(n.Class == ir.PAUTO || n.Class == ir.PPARAM || n.Class == ir.PPARAMOUT) && plain(n.Type()) {
 			return whole(n)
 		}
@@ -182,6 +200,9 @@ func (c *checker) place(v ir.Node) loan {
 			break
 		}
 		i := bound(n.Index, -1)
+		if x, ok := n.X.(*ir.Name); ok && i >= 0 && i < c.extents[x].length {
+			n.SetBounded(true)
+		}
 		return l.elements(i, i+1, n.Type().Size())
 	}
 	reject(v, "unsupported storage location "+v.Op().String())
@@ -278,6 +299,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		return
 	}
 	summary, certified := typecheck.Target.OwnershipSummaries[fn]
+	if summary.Result == viewResult {
+		c.checkViewCall(n, summary.View)
+	}
 	if !c.functions[fn] && !certified {
 		for _, f := range fn.Type().ParamsResults() {
 			if !scalar(f.Type) {
@@ -397,6 +421,10 @@ func (c *checker) borrow(a ir.Node) loan {
 		return l.elements(first, limit, width)
 	case *ir.Name:
 		if x := c.borrowRoots[n]; x != nil {
+			if l, ok := c.reborrows[n]; ok {
+				c.ownerAt(x, n)
+				return l
+			}
 			return whole(x)
 		}
 		return c.owner(n)

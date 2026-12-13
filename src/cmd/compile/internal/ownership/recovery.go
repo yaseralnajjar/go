@@ -129,12 +129,12 @@ func bindRecoveryCaptures(host *ir.Func, call *ir.CallExpr, lit *ir.ClosureExpr)
 func (c *checker) localPanic(n *ir.UnaryExpr) ir.Node {
 	conv, ok := n.X.(*ir.ConvExpr)
 	if !ok || conv.Op() != ir.OCONVIFACE || len(conv.Init()) != 0 || len(conv.X.Init()) != 0 ||
-		!scalar(conv.X.Type()) && !ir.IsConst(conv.X, constant.String) {
-		reject(n, "recovered panic requires a scalar or constant string")
+		!copyValue(conv.X.Type()) {
+		reject(n, "recovered panic requires a scalar or static string")
 		return n
 	}
 	body := ir.TakeInit(n)
-	if scalar(conv.X.Type()) {
+	if !ir.IsConst(conv.X, constant.String) {
 		// The value itself is unobservable, but evaluation can have effects.
 		c.value(conv.X)
 		body = append(body, typecheck.Stmt(ir.NewAssignStmt(n.Pos(), ir.BlankNode, conv.X)))
@@ -147,7 +147,7 @@ func (c *checker) localPanic(n *ir.UnaryExpr) ir.Node {
 // unwind exits one frame. Defers can still access the frame's owners and
 // modify named results. Only read those results after the last defer.
 func (c *checker) unwind(at ir.Node) ir.Nodes {
-	if !c.canRecover && c.signals[c.fn] == nil || !scalarResults(c.fn.Type()) {
+	if !c.canRecover && c.signals[c.fn] == nil || !copyResults(c.fn.Type()) {
 		reject(at, "panic requires a recovery handler and integer or boolean results")
 		return nil
 	}

@@ -289,3 +289,30 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 
 //go:noescape
 func ownershipResize(ptr unsafe.Pointer, oldSize, newSize uintptr) unsafe.Pointer
+
+// Generic dictionaries may retain the string equality descriptor.
+// The checked runtime has no stack-growth entry for ordinary strequal.
+//
+//go:nosplit
+func ownershipStringEqual(p, q unsafe.Pointer) bool {
+	return *(*string)(p) == *(*string)(q)
+}
+
+// The linker supplies one immutable descriptor per checked initializer,
+// in the same dependency and source order as runtime.main.
+var ownershipInits []func()
+
+//go:nosplit
+func ownershipRunInits() {
+	for _, initfn := range ownershipInits {
+		initfn()
+	}
+}
+
+// No checked goroutine can suspend between the two writes.
+//
+//go:nosplit
+func ownershipWriteln(s string) {
+	ownershipWrite(s)
+	ownershipWrite("\n")
+}

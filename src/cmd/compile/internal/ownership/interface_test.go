@@ -67,7 +67,7 @@ func TestLocalScalarInterfaceRejections(t *testing.T) {
 		{"argument", "func f(x I)int{return x.M()};func main(){var x I=N(1);_=f(x)}"},
 		{"multi_assign", "func main(){var x I=N(1);n:=2;x,n=N(3),n;_=x.M()}"},
 		{"pointer_payload", "func main(){n:=N(2);var x I=&n;_=x.M()}"},
-		{"moved_payload", "func main(){p:=new(N);q:=p;var x I=*p;_=x.M();_=*q}"},
+		{"moved_payload", "func main(){p:=new(N);q:=p;c:=make(chan *N,1);c<-q;var x I=*p;_=x.M()}"},
 		{"fifth_type", "type A int;type B int;type C int;type D int;func(A)M()int{return 1};func(B)M()int{return 2};func(C)M()int{return 3};func(D)M()int{return 4};func main(){var x I=N(0);x=A(0);x=B(0);x=C(0);x=D(0);_=x.M()}"},
 		{"capture_after_join", "type A int;func(A)M()int{return 2};func main(){var x I=N(0);x=A(0);_=func()int{return x.M()}()}"},
 		{"generic_nested_literal", "func f[T ~int](k T)int{return func(v int)int{var x I=N(v);return x.M()}(int(k))};func main(){_=f(1)}"},

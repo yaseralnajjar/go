@@ -165,7 +165,8 @@ func TestMixedAllocationArchives(t *testing.T) {
 	}
 	for _, tc := range []struct{ wire, msg string }{
 		{summaryPrefix + "\x00\x00", "result kind does not match signature"},
-		{summaryPrefix + "\x00\x03", "invalid result ordinal"},
+		{summaryPrefix + "\x00\x03", "invalid slice view bounds"},
+		{summaryPrefix + "\x00\x04", "invalid result ordinal"},
 		{"GoOB\x02\x00\x01", "missing ownership summary"},
 	} {
 		bad := bytes.Replace(archive, want, []byte(tc.wire), 1)

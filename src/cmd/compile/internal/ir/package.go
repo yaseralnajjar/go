@@ -76,6 +76,10 @@ type Package struct {
 	// OwnershipFrameCalls identifies source acquisitions to recheck after escape analysis.
 	OwnershipFrameCalls map[*Func]map[*CallExpr]*Name
 
+	// OwnershipViews freezes checked caller-side slice projections until
+	// the post-escape allocation audit.
+	OwnershipViews map[*CallExpr]OwnershipViewCall
+
 	// OwnershipFixedLengths holds source lengths until the post-escape factory audit.
 	OwnershipFixedLengths map[*Func]int64
 
@@ -113,12 +117,27 @@ type Package struct {
 }
 
 // OwnershipSummary describes a direct call. Result is zero for scalar results or no result,
-// one for a fresh pointer, two for a fixed slice allocation, and three plus
+// one for a fresh pointer, two for a fixed slice allocation, three for a returned view, and four plus
 // the formal index for a returned pointer parameter. Each ReadOnly bit certifies a call-duration
 // borrow that is neither written through nor returned.
 type OwnershipSummary struct {
 	Unwinds             bool // private panic result, never exported
 	Result              uint64
-	SliceCap, ElemBytes uint64 // present only for a fixed slice result
+	View                OwnershipView // present only for a returned slice view
+	SliceCap, ElemBytes uint64        // present only for a fixed slice result
 	ReadOnly            []byte
+}
+
+// OwnershipView describes a constant slice of the sole incoming parameter.
+// High and Max are -1 when omitted.
+type OwnershipView struct {
+	Low, High, Max int64
+}
+
+// OwnershipViewCall is a borrow with no independent drop obligation.
+type OwnershipViewCall struct {
+	Caller, Callee      *Func
+	Def                 *AssignStmt
+	Source, Destination *Name
+	Bounds              OwnershipView
 }
