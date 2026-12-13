@@ -105,14 +105,14 @@ type ownershipCell [8]uint64
 var ownershipCells [64]ownershipCell
 
 // Use the native 64-bit atomic intrinsics even when inlining is disabled.
-var ownershipUsed uint64
+var ownershipUsed atomic.Uint64
 
 // Bound medium storage to 512 KiB of zero-initialized static memory.
 // The kernel backs pages on demand. Overflow uses mmap.
 type ownershipPage [pageSize / 8]uint64
 
 var ownershipPages [64]ownershipPage
-var ownershipPagesUsed uint64
+var ownershipPagesUsed atomic.Uint64
 
 // A growing slice can borrow one aligned group of pages from the same
 // pool. The occupancy bitmap interlocks with single-page allocations.
@@ -129,8 +129,8 @@ func ownershipClaimSpan() unsafe.Pointer {
 	for i := range ownershipSpanUsed {
 		slot := uint(i * ownershipSpanPages)
 		mask := uint64(group) << slot
-		old := atomic.Load64(&ownershipPagesUsed)
-		if old&mask != 0 || !atomic.Cas64(&ownershipPagesUsed, old, old|mask) {
+		old := ownershipPagesUsed.Load()
+		if old&mask != 0 || !ownershipPagesUsed.CompareAndSwap(old, old|mask) {
 			continue
 		}
 		atomic.Store(&ownershipSpanUsed[i], 1)
@@ -149,15 +149,15 @@ func ownershipClaimSpan() unsafe.Pointer {
 // Only the successful claimant can access the payload until release.
 //
 //go:nosplit
-func ownershipClaim(used *uint64, mask uint64) uint {
+func ownershipClaim(used *atomic.Uint64, mask uint64) uint {
 	for {
-		old := atomic.Load64(used)
+		old := used.Load()
 		free := mask &^ old
 		if free == 0 {
 			return 64
 		}
 		bit := free & -free
-		if atomic.Cas64(used, old, old|bit) {
+		if used.CompareAndSwap(old, old|bit) {
 			return uint(sys.TrailingZeros64(bit))
 		}
 	}
@@ -216,7 +216,7 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 	}
 	cellOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipCells[0]))
 	pageOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipPages[0]))
-	var used *uint64
+	var used *atomic.Uint64
 	var slot, slotSize uintptr
 	mask := uint64(1)
 	switch {
@@ -253,11 +253,11 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 	}
 	bit := mask << slot
 	for {
-		old := atomic.Load64(used)
+		old := used.Load()
 		if old&bit != bit {
 			ownershipFatal()
 		}
-		if atomic.Cas64(used, old, old&^bit) {
+		if used.CompareAndSwap(old, old&^bit) {
 			return
 		}
 	}
