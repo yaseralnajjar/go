@@ -109,7 +109,31 @@ func TestUnsupportedSummaryResults(t *testing.T) {
 	}
 }
 
+func TestFixedSliceSummarySize(t *testing.T) {
+	initReleaseTestTypes()
+	for _, width := range []uint64{1, 2, 4, 8} {
+		const maxBytes = 1 << 48
+		limit := maxBytes / width
+		for _, capacity := range []uint64{0, 1, limit, limit + 1, ^uint64(0)} {
+			payload := binary.AppendUvarint(nil, capacity)
+			payload = binary.AppendUvarint(payload, width)
+			wire := trailer(0, fixedSliceResult, payload)
+			fact, err := readSummary(strings.NewReader(wire), 0)
+			if capacity == 0 || capacity > limit {
+				if err == nil || fact != nil {
+					t.Errorf("accepted %d elements of width %d", capacity, width)
+				}
+				continue
+			}
+			if err != nil || fact == nil || fact.SliceCap != capacity || fact.ElemBytes != width {
+				t.Errorf("capacity %d, width %d: got %v, %v", capacity, width, fact, err)
+			}
+		}
+	}
+}
+
 func FuzzReadSummary(f *testing.F) {
+	initReleaseTestTypes()
 	f.Add(uint16(1), trailer(1, 0, []byte{1}))
 	f.Add(uint16(8), trailer(8, 1, []byte{0xff}))
 	f.Add(uint16(9), trailer(9, 3, []byte{0, 1}))
