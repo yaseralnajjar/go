@@ -296,7 +296,7 @@ func bootstrapOffsets(t *testing.T, f *elf.File) func(string, string) uint64 {
 		case "runtime.g", "runtime.m", "runtime.p", "runtime.stack", "runtime.gobuf",
 			"runtime.ownershipWaitState", "runtime.ownershipNativeChannel", "runtime.hchan", "runtime.waitq",
 			"runtime.ownershipWaitNode", "runtime.sudog", "runtime.maybeTraceablePtr", "runtime.maybeTraceableChan",
-			"runtime.ownershipChannel", "runtime.ownershipMailbox", "runtime.ownershipWait":
+			"runtime.ownershipScheduler", "runtime.ownershipChannel", "runtime.ownershipMailbox", "runtime.ownershipWait":
 			typ, err := d.Type(e.Offset)
 			if err != nil {
 				t.Fatal(err)

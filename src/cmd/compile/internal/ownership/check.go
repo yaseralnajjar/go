@@ -70,8 +70,9 @@ func Check(pkg *ir.Package) {
 	if base.Errors() != before {
 		return
 	}
-	handlers := recoveryHandlers(pkg.Funcs)
-	late := deferredOwners(pkg.Funcs, handlers)
+	late := make(map[*ir.CallExpr]int)
+	handlers := recoveryHandlers(pkg.Funcs, late)
+	deferredOwners(pkg.Funcs, handlers, late)
 	if base.Errors() != before {
 		return
 	}
@@ -115,6 +116,9 @@ func Check(pkg *ir.Package) {
 		}
 	}
 	before = base.Errors()
+	for _, fn := range checked {
+		ir.WithFunc(fn, func() { lowerPrivateSends(fn) })
+	}
 	signals := planUnwind(pkg, handlers, functions)
 	if base.Errors() != before {
 		return // lowering requires a complete plan
@@ -181,7 +185,7 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		for _, f := range fn.Type().ParamsResults() {
-			if c.shared != nil && f.Nname == c.shared {
+			if x, ok := f.Nname.(*ir.Name); ok && c.shared[x] {
 				continue
 			}
 			if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) {
@@ -290,9 +294,8 @@ type checker struct {
 	captureDrops     map[*ir.Name]*ir.Name
 
 	protocol        channelProtocol
-	sharedMake      *ir.AssignStmt // validated definition of the shared channel
 	workers         workerPlan
-	shared          *ir.Name // the sole shared channel local or formal
+	shared          map[ir.Node]bool // initialized channel locals or worker formals
 	channels        map[*ir.Name]*localChannel
 	channelQueries  map[ir.Node]int64
 	deferFrameBytes int64 // fixed loop-defer storage reserved in this function

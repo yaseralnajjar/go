@@ -16,7 +16,7 @@ import (
 // Use a switch so a break exits the select and the usual ownership join
 // accounts for both paths.
 func (c *checker) trySelect(sel *ir.SelectStmt) ir.Node {
-	if c.shared == nil || sel.Label != nil || len(sel.Cases) != 2 || !scalar(c.shared.Type().Elem()) {
+	if c.shared == nil || sel.Label != nil || len(sel.Cases) != 2 {
 		reject(sel, "unsupported statement SELECT: expected one shared scalar communication and default")
 		return sel
 	}
@@ -30,11 +30,16 @@ func (c *checker) trySelect(sel *ir.SelectStmt) ir.Node {
 	}
 	pos := sel.Pos()
 	body := ir.TakeInit(sel)
-	var transfer ir.Node
+	var transfer, channel ir.Node
 	var sending bool
 	switch comm := active.Comm.(type) {
 	case *ir.SendStmt:
-		if comm.Chan != c.shared || len(comm.Init()) != 0 {
+		channel = comm.Chan
+		if !scalar(channel.Type().Elem()) {
+			reject(comm, "unsupported statement SELECT: expected a scalar send")
+			return sel
+		}
+		if !c.shared[channel] || len(comm.Init()) != 0 {
 			reject(comm, "select requires a direct send on the shared channel")
 			return sel
 		}
@@ -52,11 +57,12 @@ func (c *checker) trySelect(sel *ir.SelectStmt) ir.Node {
 		}
 		recv, ok := comm.Rhs[0].(*ir.UnaryExpr)
 		dst, named := comm.Lhs[0].(*ir.Name)
-		if !ok || recv.Op() != ir.ORECV || recv.X != c.shared || !named ||
+		if !ok || recv.Op() != ir.ORECV || !c.shared[recv.X] || !scalar(recv.Type()) || !named ||
 			!ir.IsBlank(dst) && !types.Identical(dst.Type(), recv.Type()) {
 			reject(comm, "select requires a named destination on the shared channel")
 			return sel
 		}
+		channel = recv.X
 		if !ir.IsBlank(comm.Lhs[1]) {
 			comm.SetOp(ir.OAS2RECV)
 			transfer = comm
@@ -74,7 +80,7 @@ func (c *checker) trySelect(sel *ir.SelectStmt) ir.Node {
 		return sel
 	}
 	ready := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
-	test := typecheck.Call(pos, typecheck.LookupRuntime("ownershipChanReady"), ir.Nodes{ir.NewBool(pos, sending)}, false)
+	test := typecheck.Call(pos, typecheck.LookupRuntime("ownershipChanReady"), ir.Nodes{typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR]), ir.NewBool(pos, sending)}, false)
 	body = append(body, typecheck.Stmt(ir.NewAssignStmt(pos, ready, test)))
 	sw := ir.NewSwitchStmt(pos, ready, []*ir.CaseClause{
 		ir.NewCaseStmt(active.Pos(), ir.Nodes{ir.NewBool(pos, true)}, append(ir.Nodes{transfer}, active.Body...)),

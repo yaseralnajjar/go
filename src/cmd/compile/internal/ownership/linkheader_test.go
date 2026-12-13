@@ -62,11 +62,13 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	// Change the toolchain version without resizing the archive member.
 	version := bytes.Fields(oldHeader)[4]
 	priorToolchain := bytes.Replace(oldHeader, version, bytes.Repeat([]byte("x"), len(version)), 1)
-	for _, stale := range [][]byte{oldHeader, priorToolchain} {
-		write(t, dir, "v1.a", string(bytes.Replace(machine, header, stale, 1)))
+	// The previous worker ABI has no channel index or argument count.
+	singleChannel := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v6\n")
+	for _, stale := range [][]byte{oldHeader, singleChannel, priorToolchain} {
+		write(t, dir, "stale.a", string(bytes.Replace(machine, header, stale, 1)))
 		for _, flags := range [][]string{nil, {"-f"}} {
 			args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)
-			if out, err := run(goTool, append(args, "v1.a")...); err == nil || !strings.Contains(out, "incompatible ownership object version") {
+			if out, err := run(goTool, append(args, "stale.a")...); err == nil || !strings.Contains(out, "incompatible ownership object version") {
 				t.Fatalf("linked stale ownership ABI %v: %v\n%s", flags, err, out)
 			}
 		}

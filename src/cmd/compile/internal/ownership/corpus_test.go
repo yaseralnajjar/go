@@ -16,10 +16,6 @@ import (
 // used in the roadmap. A change in acceptance must be accompanied by a
 // change in the corresponding proof and coverage expectations.
 func TestOwnershipCorpus(t *testing.T) {
-	unsupported := map[string]bool{
-		"two-channels": true,
-		"losing-send":  true, "partial-store": true, "receive-target": true,
-	}
 	for _, group := range []struct {
 		name  string
 		count int
@@ -32,14 +28,14 @@ func TestOwnershipCorpus(t *testing.T) {
 			for _, path := range programs {
 				name := strings.TrimSuffix(filepath.Base(path), ".go")
 				t.Run(name, func(t *testing.T) {
-					checkCorpusProgram(t, path, unsupported[name])
+					checkCorpusProgram(t, path)
 				})
 			}
 		})
 	}
 }
 
-func checkCorpusProgram(t *testing.T, path string, unsupported bool) {
+func checkCorpusProgram(t *testing.T, path string) {
 	t.Helper()
 	dir := setup(t)
 	src, err := os.ReadFile(path)
@@ -49,12 +45,6 @@ func checkCorpusProgram(t *testing.T, path string, unsupported bool) {
 	write(t, dir, "main.go", string(src))
 	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		out, err := build(t, dir, flags...)
-		if len(flags) != 0 && unsupported {
-			if err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
-				t.Fatalf("expected checked rejection %v: %v\n%s", flags, err, out)
-			}
-			continue
-		}
 		if err != nil {
 			t.Fatalf("build %v: %v\n%s", flags, err, out)
 		}

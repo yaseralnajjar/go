@@ -9,15 +9,16 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"internal/abi/ownershipabi"
 )
 
-// Identify one sender with close rights before lowering the launches.
+// Identify a unique closer per channel before lowering the launches.
 // Either main owns the send end and all workers are receive-only, or a
 // single worker closes as its final statement and main never sends.
 // finishChannels rejects aliases and operations through them.
 type channelProtocol struct {
-	close    *ir.UnaryExpr
-	receiver *ir.Func
+	closes map[*ir.UnaryExpr]bool
+	drains map[ir.Node]bool // main may drain these channels
 }
 
 func planChannel(funcs []*ir.Func) channelProtocol {
@@ -39,11 +40,14 @@ func sendsTo(n ir.Node, ch *ir.Name) bool {
 }
 
 func mainProtocol(main *ir.Func) channelProtocol {
-	var sender *ir.GoDeferStmt
-	var ch *ir.Name
-	var end *ir.UnaryExpr
-	// Only a direct launch can own the send end. A launch inside a
-	// range can execute repeatedly, even with just one syntactic site.
+	// Collect all send capabilities before certifying any close. A worker
+	// body can be reached by several launches with different bindings. If
+	// one binding cannot authorize its close, the entire plan is invalid.
+	type uses struct {
+		senders int
+		end     *ir.UnaryExpr
+	}
+	channels := make(map[*ir.Name]*uses)
 	for _, stmt := range main.Body {
 		bad := ir.Any(stmt, func(n ir.Node) bool {
 			launch, ok := n.(*ir.GoDeferStmt)
@@ -54,57 +58,92 @@ func mainProtocol(main *ir.Func) channelProtocol {
 			if !handoffWorker(worker) {
 				return true
 			}
-			first := worker.Type().Param(0)
-			x := workerChannel(launch.Call.(*ir.CallExpr))
-			if x == nil || ch != nil && ch != x || !scalar(first.Type.Elem()) {
+			args := launch.Call.(*ir.CallExpr).Args
+			if len(args) != worker.Type().NumParams() {
 				return true
 			}
-			ch = x
-			if first.Type.ChanDir() == types.Crecv {
-				return false
+			for i, param := range worker.Type().Params() {
+				if !param.Type.IsChan() {
+					break
+				}
+				ch := workerChannel(args[i])
+				if ch == nil {
+					return true
+				}
+				if !scalar(param.Type.Elem()) {
+					continue
+				}
+				u := channels[ch]
+				if u == nil {
+					if len(channels) >= ownershipabi.MaxChannels {
+						return true
+					}
+					u = new(uses)
+					channels[ch] = u
+				}
+				if param.Type.ChanDir() == types.Crecv {
+					continue
+				}
+				u.senders++
+				if !concreteBody(worker) {
+					continue
+				}
+				end, ok := worker.Body[len(worker.Body)-1].(*ir.UnaryExpr)
+				if ok && end.Op() == ir.OCLOSE && end.X == param.Nname {
+					// A range containing one launch can run many times.
+					if launch != stmt || len(end.Init()) != 0 {
+						return true
+					}
+					u.end = end
+				}
 			}
-			if sender != nil || launch != stmt || !concreteBody(worker) {
-				return true
-			}
-			sender = launch
-			end, _ = worker.Body[len(worker.Body)-1].(*ir.UnaryExpr)
-			return end == nil || end.Op() != ir.OCLOSE || end.X != first.Nname || len(end.Init()) != 0
+			return false
 		})
 		if bad {
 			return channelProtocol{}
 		}
 	}
-	if ch == nil {
-		return channelProtocol{}
-	}
-	for _, stmt := range main.Body {
-		if end != nil && sendsTo(stmt, ch) {
+
+	var plan channelProtocol
+	for ch, u := range channels {
+		end := u.end
+		if end != nil && u.senders != 1 {
 			return channelProtocol{}
 		}
-		if close, ok := stmt.(*ir.UnaryExpr); ok && close.Op() == ir.OCLOSE && close.X == ch {
-			if end != nil || len(close.Init()) != 0 {
+		for _, stmt := range main.Body {
+			if end != nil && sendsTo(stmt, ch) {
 				return channelProtocol{}
 			}
-			end = close
+			if close, ok := stmt.(*ir.UnaryExpr); ok && close.Op() == ir.OCLOSE && close.X == ch {
+				if end != nil || u.senders != 0 || len(close.Init()) != 0 {
+					return channelProtocol{}
+				}
+				end = close
+			}
+		}
+		if end != nil {
+			if plan.closes == nil {
+				plan.closes = make(map[*ir.UnaryExpr]bool)
+				plan.drains = make(map[ir.Node]bool)
+			}
+			plan.closes[end] = true
+			plan.drains[ch] = true
 		}
 	}
-	if end == nil {
-		return channelProtocol{}
-	}
-	return channelProtocol{close: end, receiver: main}
+	return plan
 }
 
 // A closed receive and a cancelled goroutine take different exits.
 // Neither is allowed to write a range destination. A normal comma-ok
 // receive commits both results together, even if their targets coincide.
-func (c *checker) receivePair(at ir.Node) (ir.Nodes, ir.Node, *ir.Name) {
+func (c *checker) receivePair(at, channel ir.Node) (ir.Nodes, ir.Node, *ir.Name) {
 	pos := at.Pos()
-	ch := typecheck.ConvNop(c.shared, types.Types[types.TUNSAFEPTR])
+	ch := typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR])
 	call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipReceive"), ir.Nodes{ch}, false)
 	word := typecheck.TempAt(pos, c.fn, types.Types[types.TUINT64])
 	ok := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
 	body := c.checkedExchange(pos, word, call, ok)
-	t := c.shared.Type().Elem()
+	t := channel.Type().Elem()
 	var value ir.Node = word
 	if t.IsBoolean() {
 		value = typecheck.Expr(ir.NewBinaryExpr(pos, ir.ONE, word, ir.NewInt(pos, 0)))
@@ -112,7 +151,7 @@ func (c *checker) receivePair(at ir.Node) (ir.Nodes, ir.Node, *ir.Name) {
 	return body, typecheck.Conv(value, t), ok
 }
 
-func (c *checker) commaReceive(n *ir.AssignListStmt) ir.Node {
+func (c *checker) commaReceive(n *ir.AssignListStmt, channel ir.Node) ir.Node {
 	for _, dst := range n.Lhs {
 		x, ok := dst.(*ir.Name)
 		if !ok || !ir.IsBlank(x) && !scalar(x.Type()) {
@@ -121,7 +160,7 @@ func (c *checker) commaReceive(n *ir.AssignListStmt) ir.Node {
 		}
 		c.write(x)
 	}
-	body, value, ok := c.receivePair(n)
+	body, value, ok := c.receivePair(n, channel)
 	var ready ir.Node = ok
 	if !ir.IsBlank(n.Lhs[1]) {
 		ready = typecheck.Conv(ok, n.Lhs[1].Type())
@@ -136,13 +175,13 @@ func (c *checker) commaReceive(n *ir.AssignListStmt) ir.Node {
 // Each continuation either takes a message or waits. This receiver
 // cannot replenish the queue itself, so no iteration can spin locally.
 func (c *checker) drain(n *ir.RangeStmt) ir.Node {
-	if !scalar(c.shared.Type().Elem()) || n.Label != nil || n.Value != nil || sendsTo(n, c.shared) ||
-		c.fn != c.protocol.receiver && c.shared.Type().ChanDir() != types.Crecv {
+	if !scalar(n.X.Type().Elem()) || n.Label != nil || n.Value != nil || sendsTo(n, n.X.(*ir.Name)) ||
+		!c.protocol.drains[n.X] && n.X.Type().ChanDir() != types.Crecv {
 		reject(n, "unsupported range operand for shared channel")
 		return n
 	}
 	pos := n.Pos()
-	body, value, ok := c.receivePair(n)
+	body, value, ok := c.receivePair(n, n.X)
 	done := ir.NewUnaryExpr(pos, ir.ONOT, ok)
 	body.Append(ir.NewIfStmt(pos, done, ir.Nodes{ir.NewBranchStmt(pos, ir.OBREAK, nil)}, nil))
 	if n.Key != nil && !ir.IsBlank(n.Key) {

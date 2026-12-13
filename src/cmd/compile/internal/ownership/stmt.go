@@ -253,7 +253,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			reject(n, "unsupported local type")
 		}
 	case *ir.SendStmt:
-		if c.shared != nil && n.Chan == c.shared {
+		if c.shared[n.Chan] {
 			if n.Chan.Type().Elem().IsPtr() {
 				p := sentOwner(c.fn, n)
 				if !allowOwner || p == nil {
@@ -268,10 +268,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 					reject(n, "pointer send requires a heap owner")
 					return n
 				}
-				return c.exchangePointer(n, p, true)
+				return c.exchangePointer(n, n.Chan, p, true)
 			}
 			c.value(n.Value)
-			return c.exchange(n, n.Value, nil)
+			return c.exchange(n, n.Chan, n.Value, nil)
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
@@ -350,8 +350,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		case ir.OPANIC:
 			return c.localPanic(n)
 		case ir.OCLOSE:
-			if n == c.protocol.close && n.X == c.shared {
-				ch := typecheck.ConvNop(c.shared, types.Types[types.TUNSAFEPTR])
+			if c.protocol.closes[n] && c.shared[n.X] {
+				ch := typecheck.ConvNop(n.X, types.Types[types.TUNSAFEPTR])
 				return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipClose"), ir.Nodes{ch}, false)
 			}
 			return c.closeLocal(n, allowOwner)
@@ -389,7 +389,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		c.loop(n, nil, nil)
 	case *ir.RangeStmt:
-		if c.shared != nil && n.X == c.shared {
+		if c.shared[n.X] {
 			return c.drain(n)
 		}
 		var root *ir.Name

@@ -320,9 +320,9 @@ func ownershipRunInits()
 func ownershipWrite(s string)
 func ownershipWriteln(s string)
 func ownershipFatal()
-func ownershipSharedChan(capacity, elemBytes uintptr) unsafe.Pointer
-func ownershipChanReady(sending bool) bool
-func ownershipChanInfo(capacity bool) int
+func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer
+func ownershipChanReady(channel unsafe.Pointer, sending bool) bool
+func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int
 func ownershipWorkerID() int
 func ownershipSpawn()
 func ownershipClose(c unsafe.Pointer)

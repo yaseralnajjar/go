@@ -27,7 +27,7 @@ type localChannel struct {
 func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	p, named := n.X.(*ir.Name)
 	mk, made := n.Y.(*ir.MakeExpr)
-	if c.workers.channel != nil && c.workers.channel == p && c.depth == 1 && direct && c.shared == nil && named && made &&
+	if index, shared := c.workers.channels[p]; shared && c.depth == 1 && direct && !c.shared[p] && named && made &&
 		p.Defn == n && p.Class == ir.PAUTO && !p.Addrtaken() && !p.IsClosureVar() &&
 		mk.Op() == ir.OMAKECHAN && len(mk.Init()) == 0 &&
 		(mk.Len == nil || len(mk.Len.Init()) == 0) && handoffElement(p.Type().Elem()) {
@@ -36,13 +36,15 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 			reject(n, "shared channel capacity must be a constant within the checked buffer limit")
 			return n
 		}
-		c.shared = p
+		if c.shared == nil {
+			c.shared = make(map[ir.Node]bool)
+		}
+		c.shared[p] = true
 		var size int64
 		if elem := p.Type().Elem(); elem.IsPtr() {
 			size = elem.Elem().Size()
 		}
-		n.Y = sharedChan(n.Pos(), p.Type(), capacity, size)
-		c.sharedMake = n
+		n.Y = sharedChan(n.Pos(), p.Type(), index, capacity, size)
 		return n
 	}
 	if !direct || !named || p.Class != ir.PAUTO || p.Curfn != c.fn || p.Defn != n ||
@@ -151,7 +153,7 @@ func (c *checker) compoundReceive(n *ir.AssignOpStmt, recv *ir.UnaryExpr, direct
 }
 
 func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
-	if c.shared != nil && recv.X == c.shared {
+	if c.shared[recv.X] {
 		return c.receiveShared(n, recv, dst, direct)
 	}
 	ch := c.localChannelOp(recv, recv.X, direct)
@@ -206,7 +208,7 @@ func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dire
 
 func (c *checker) channelQuery(n, x ir.Node) {
 	p, ok := x.(*ir.Name)
-	if ok && c.shared != nil && p == c.shared {
+	if ok && c.shared[p] {
 		// A worker can change the occupancy while the caller is parked.
 		// Read the channel at the query site, after checking its operand.
 		return
@@ -237,7 +239,7 @@ func (c *checker) finishChannels() {
 	var replace func(ir.Node) ir.Node
 	replace = func(n ir.Node) ir.Node {
 		if decl, ok := n.(*ir.Decl); ok {
-			if c.shared != nil && decl.X == c.shared {
+			if c.shared[decl.X] {
 				return n
 			}
 			if ch := c.channels[decl.X]; ch != nil {
@@ -247,13 +249,14 @@ func (c *checker) finishChannels() {
 				decl.X = ch.slots
 			}
 		}
-		if c.shared != nil && (n.Op() == ir.OLEN || n.Op() == ir.OCAP) && n.(*ir.UnaryExpr).X == c.shared {
-			return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipChanInfo"), ir.Nodes{ir.NewBool(n.Pos(), n.Op() == ir.OCAP)}, false)
+		if (n.Op() == ir.OLEN || n.Op() == ir.OCAP) && c.shared[n.(*ir.UnaryExpr).X] {
+			ch := typecheck.ConvNop(n.(*ir.UnaryExpr).X, types.Types[types.TUNSAFEPTR])
+			return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipChanInfo"), ir.Nodes{ch, ir.NewBool(n.Pos(), n.Op() == ir.OCAP)}, false)
 		}
 		if v, ok := c.channelQueries[n]; ok {
 			return ir.NewBasicLit(n.Pos(), n.Type(), constant.MakeInt64(v))
 		}
-		if n == c.sharedMake {
+		if as, ok := n.(*ir.AssignStmt); ok && c.shared[as.X] && as.X.(*ir.Name).Defn == as {
 			for i, init := range n.Init() {
 				n.Init()[i] = replace(init)
 			}
@@ -262,11 +265,11 @@ func (c *checker) finishChannels() {
 		// The unsafe.Pointer conversion is the compiler-generated argument
 		// to ownershipExchange. User code cannot import unsafe.
 		if conv, ok := n.(*ir.ConvExpr); ok && c.shared != nil && conv.Op() == ir.OCONVNOP &&
-			conv.Type().Kind() == types.TUNSAFEPTR && conv.X == c.shared && len(conv.Init()) == 0 {
+			conv.Type().Kind() == types.TUNSAFEPTR && c.shared[conv.X] && len(conv.Init()) == 0 {
 			return n
 		}
 		if n.Type() != nil && n.Type().IsChan() {
-			if n == c.shared {
+			if c.shared[n] {
 				reject(n, "unsupported use of the shared channel")
 			} else {
 				reject(n, "unsupported use of a private channel")

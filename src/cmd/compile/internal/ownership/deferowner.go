@@ -13,8 +13,7 @@ import (
 // literal instead reads captured variables when the call executes. Lift
 // read-only pointer captures to leading arguments and leave those names
 // unevaluated until each normal or exceptional exit.
-func deferredOwners(funcs []*ir.Func, handlers recoverySites) map[*ir.CallExpr]int {
-	var late map[*ir.CallExpr]int
+func deferredOwners(funcs []*ir.Func, handlers recoverySites, late map[*ir.CallExpr]int) {
 	for _, host := range funcs {
 		if !concreteBody(host) {
 			continue
@@ -29,10 +28,6 @@ func deferredOwners(funcs []*ir.Func, handlers recoverySites) map[*ir.CallExpr]i
 				continue
 			}
 			if handlers[d] {
-				if late == nil {
-					late = make(map[*ir.CallExpr]int)
-				}
-				late[call] = len(call.Args)
 				continue
 			}
 			lit, ok := call.Fun.(*ir.ClosureExpr)
@@ -43,9 +38,6 @@ func deferredOwners(funcs []*ir.Func, handlers recoverySites) map[*ir.CallExpr]i
 			if len(args) == 0 {
 				continue
 			}
-			if late == nil {
-				late = make(map[*ir.CallExpr]int)
-			}
 			late[call] = len(args)
 			liftCaptures(lit.Func)
 			lit.SetType(lit.Func.Type())
@@ -53,7 +45,6 @@ func deferredOwners(funcs []*ir.Func, handlers recoverySites) map[*ir.CallExpr]i
 			call.Args = append(args, call.Args...)
 		}
 	}
-	return late
 }
 
 func ownerCaptures(host, fn *ir.Func) ir.Nodes {

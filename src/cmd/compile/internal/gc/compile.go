@@ -107,6 +107,12 @@ func prepareFunc(fn *ir.Func) {
 	// Check each final IR body, including generated functions, before walk
 	// lowers bounded range loops to general for loops.
 	if base.Flag.Ownership {
+		for _, param := range fn.Type().Params() {
+			if !param.Type.IsChan() {
+				break
+			}
+			fn.LSym.Func().FuncFlag += ownershipabi.WorkerChannelUnit
+		}
 		ir.Visit(fn, func(n ir.Node) {
 			switch n.Op() {
 			case ir.ONAME:

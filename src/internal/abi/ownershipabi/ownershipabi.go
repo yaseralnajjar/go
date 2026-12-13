@@ -16,6 +16,7 @@ const StackSize = 16 << 10
 // without optimization can index the fixed storage without a panic path.
 const (
 	MaxWorkers  = 64
+	MaxChannels = 4
 	MaxBuffered = 256
 )
 
@@ -26,3 +27,10 @@ const FuncFlagUnbounded abi.FuncFlag = abi.FuncFlagAsm << 1
 // FuncFlagGlobal marks access to package state. The linker checks this
 // across the entire worker call graph before discarding the proof bits.
 const FuncFlagGlobal abi.FuncFlag = FuncFlagUnbounded << 1
+
+// The upper bits encode the number of leading channel parameters in a
+// checked object. Zero identifies a function with no shared handles.
+const (
+	WorkerChannelUnit = FuncFlagGlobal << 1
+	WorkerChannelMask = (2*MaxChannels - 1) * WorkerChannelUnit
+)

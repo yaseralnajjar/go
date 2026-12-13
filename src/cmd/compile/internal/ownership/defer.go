@@ -26,10 +26,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 		// Scalar captures are now arguments. Use the direct entry so each
 		// unwind path can copy the call without cloning the literal.
 		call.Fun = call.Fun.(*ir.ClosureExpr).Func.Nname
-		c.call(call, true)
-		c.defers = append(c.defers, deferredCall{call: call, recovers: true})
 		c.canRecover = true
-		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil))
 	}
 	var group *rangeDefers
 	if len(c.loops) != 0 {
@@ -98,7 +95,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 	if group != nil {
 		return group.register(n, call, saved, init)
 	}
-	d := deferredCall{call: call}
+	d := deferredCall{call: call, recovers: c.handlers[n]}
 	if c.depth != 1 {
 		d.active = typecheck.TempAt(n.Pos(), c.fn, types.Types[types.TBOOL])
 		c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(n.Pos(), d.active, ir.NewBool(n.Pos(), false))))

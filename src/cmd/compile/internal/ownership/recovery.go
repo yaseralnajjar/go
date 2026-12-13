@@ -21,7 +21,7 @@ type recoverySites map[ir.Node]bool
 //
 // Simplify the guard before checking any function so the handler body gets
 // the same ownership and call-graph checks as any other function.
-func recoveryHandlers(funcs []*ir.Func) recoverySites {
+func recoveryHandlers(funcs []*ir.Func, late map[*ir.CallExpr]int) recoverySites {
 	var handlers recoverySites
 	for _, fn := range funcs {
 		for _, stmt := range fn.Body {
@@ -53,6 +53,8 @@ func recoveryHandlers(funcs []*ir.Func) recoverySites {
 				len(test.Y.Init()) != 0 || test.X.Op() != ir.ORECOVER || len(test.X.Init()) != 0 {
 				continue
 			}
+			var snapshots int
+			ir.WithFunc(fn, func() { snapshots = lowerFailingStore(fn, d, lit.Func) })
 			if !bindRecoveryCaptures(fn, call, lit) {
 				continue
 			}
@@ -60,6 +62,7 @@ func recoveryHandlers(funcs []*ir.Func) recoverySites {
 				handlers = make(recoverySites)
 			}
 			handlers[d], handlers[lit] = true, true
+			late[call] = len(call.Args) - snapshots
 			// Keep a statement even when the recovery body is empty.
 			// A nil body denotes an external declaration to the backend.
 			*cond = ir.NewBasicLit(test.Pos(), types.Types[types.TBOOL], constant.MakeBool(true))

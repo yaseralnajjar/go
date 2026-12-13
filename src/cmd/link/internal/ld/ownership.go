@@ -125,6 +125,7 @@ func (ctxt *Link) checkOwnershipText() {
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
 	schedule, startMain, startWorker := lookup("Schedule"), lookup("StartMain"), lookup("StartWorker")
 	workerTramp, spawn, exchange := lookup("WorkerTrampoline"), lookup("Spawn"), lookup("Exchange")
+	channelIndex := lookup("ChannelIndex")
 	caller, receive, closeChan := lookup("Caller"), lookup("Receive"), lookup("Close")
 	workerExchange, core := lookup("WorkerExchange"), lookup("ExchangeCore")
 	ptrExchange, ptrWorker, ptrCore := lookup("ExchangePointer"), lookup("WorkerExchangePointer"), lookup("ExchangePointerCore")
@@ -165,14 +166,12 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[core] = []loader.Sym{exchange, workerExchange, receive}
 		callers[receive] = callers[info]
 		callers[closeChan] = callers[info]
-		callers[caller] = []loader.Sym{receive, closeChan}
+		callers[caller] = []loader.Sym{receive, closeChan, exchange, workerExchange, ptrExchange, ptrWorker}
+		callers[channelIndex] = []loader.Sym{caller, probe, info}
 		callers[ptrExchange] = []loader.Sym{main}
 		callers[ptrWorker] = workers
 		callers[ptrCore] = []loader.Sym{ptrExchange, ptrWorker}
 		reachable := func(s loader.Sym) bool { return s != 0 && ldr.AttrReachable(s) }
-		if (reachable(exchange) || reachable(workerExchange) || reachable(receive) || reachable(closeChan)) && (reachable(ptrExchange) || reachable(ptrWorker)) {
-			Exitf("ownership: cannot mix scalar and pointer exchanges on the shared channel")
-		}
 		callers[schedule] = []loader.Sym{entry}
 		callers[startMain] = []loader.Sym{schedule}
 		callers[startWorker] = []loader.Sym{schedule}
@@ -190,7 +189,10 @@ func (ctxt *Link) checkOwnershipText() {
 		ctxt.checkOwnershipQueueLeaf(put, "run", "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941")
 		callers[waitMatch], callers[waitCancel] = []loader.Sym{core, ptrCore, closeChan}, []loader.Sym{schedule}
 		callers[waitPut], callers[waitTake], callers[waitRemove] = []loader.Sym{waitMatch}, []loader.Sym{waitMatch}, []loader.Sym{waitCancel}
-		if reachable(core) || reachable(ptrCore) {
+		if reachable(core) {
+			wantWakes++
+		}
+		if reachable(ptrCore) {
 			wantWakes++
 		}
 		if reachable(closeChan) {
@@ -209,7 +211,7 @@ func (ctxt *Link) checkOwnershipText() {
 			waitState: {probe, waitMatch, waitCancel, schedule, closeChan},
 			record:    {main, adapter},
 			workerG:   {schedule, workerExchange, ptrWorker, waitMatch, caller},
-			state:     {schedule, spawn, exchange, workerExchange, ptrExchange, ptrWorker, shared, probe, info, waitMatch, core, caller, closeChan},
+			state:     {schedule, spawn, channelIndex, shared, probe, info, waitMatch, core, caller, closeChan},
 		}
 		mainGUsers = []loader.Sym{schedule, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller}
 	}
@@ -399,6 +401,14 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 				ldr.IsFromAssembly(target) || ldr.SymVersion(target) != sym.SymVerABIInternal {
 				Exitf("ownership: invalid worker adapter call to %s", ldr.SymName(target))
 			}
+			// The adapter constructs every handle immediately before its
+			// direct call. Require the checked arity at each entry.
+			fi := ldr.FuncInfo(target)
+			if !fi.Valid() || handles == 0 || handles > ownershipabi.MaxChannels ||
+				int((fi.FuncFlag()&ownershipabi.WorkerChannelMask)/ownershipabi.WorkerChannelUnit) != handles {
+				Exitf("ownership: inconsistent shared channel arguments for %s", ldr.SymName(target))
+			}
+			handles = 0
 			workers = append(workers, target)
 		case target == record:
 			if (kind != sym.SNOPTRBSS && !kind.IsNOPTRDATA()) || refs.Count() != 0 {
@@ -410,9 +420,9 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 			Exitf("ownership: worker adapter references unsupported data %s", ldr.SymName(target))
 		}
 	}
-	if len(workers) == 0 || len(workers) > ownershipabi.MaxWorkers || handles != len(workers) ||
+	if len(workers) == 0 || len(workers) > ownershipabi.MaxWorkers || handles != 0 ||
 		(ids > 1 || len(workers) > 1 && ids != 1) {
-		Exitf("ownership: worker adapter requires one shared handle per direct worker entry")
+		Exitf("ownership: inconsistent worker adapter handles or dispatch")
 	}
 	return workers
 }
@@ -540,7 +550,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
+	case "runtime.ownershipChannelIndex", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipExchangePointerCore":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":

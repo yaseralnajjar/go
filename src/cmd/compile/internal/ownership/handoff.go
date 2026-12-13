@@ -11,6 +11,7 @@ import (
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 	"internal/abi/ownershipabi"
+	"slices"
 )
 
 func handoffElement(t *types.Type) bool {
@@ -29,7 +30,7 @@ func sentOwner(fn *ir.Func, send *ir.SendStmt) *ir.Name {
 	return p
 }
 
-// The worker takes the shared channel followed by scalar snapshots.
+// A worker takes one or more shared channels followed by scalar snapshots.
 // Channel results, indirect calls and pointer captures have no transfer
 // contract in this mode.
 func handoffWorker(fn *ir.Func) bool {
@@ -37,23 +38,22 @@ func handoffWorker(fn *ir.Func) bool {
 		fn.Type().IsVariadic() || fn.Type().NumResults() != 0 || fn.Type().NumParams() == 0 {
 		return false
 	}
-	params := fn.Type().Params()
-	if t := params[0].Type; !t.IsChan() || !handoffElement(t.Elem()) {
-		return false
-	}
-	for _, f := range params[1:] {
-		if !scalar(f.Type) {
+	channels := 0
+	for i, f := range fn.Type().Params() {
+		if f.Type.IsChan() && handoffElement(f.Type.Elem()) && i == channels {
+			channels++
+		} else if !scalar(f.Type) {
 			return false
 		}
 	}
-	return true
+	return channels >= 1 && channels <= ownershipabi.MaxChannels
 }
 
 // The launch list is a prefix of the direct sites in main. An integer
 // range with just one spawn contributes a consecutive interval of IDs.
 // Disjoint scalar snapshots keep a worker independent of the caller's stack.
 type workerPlan struct {
-	channel  *ir.Name
+	channels map[*ir.Name]int // stable slot assigned in launch order
 	sites    []workerSite
 	captures *ir.Name
 	next     int
@@ -61,6 +61,7 @@ type workerPlan struct {
 
 type workerSite struct {
 	stmt   *ir.GoDeferStmt
+	slots  []int   // channel arguments before the scalar snapshots
 	index  ir.Node // induction variable for a repeated site
 	count  int64
 	field  int // first argument field in the shared capture record
@@ -79,11 +80,7 @@ func (w *workerPlan) argument(pos src.XPos, field int, index ir.Node) ir.Node {
 	return typecheck.Expr(elem)
 }
 
-func workerChannel(call *ir.CallExpr) *ir.Name {
-	if len(call.Args) == 0 {
-		return nil
-	}
-	first := call.Args[0]
+func workerChannel(first ir.Node) *ir.Name {
 	if conv, ok := first.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVNOP && len(conv.Init()) == 0 {
 		first = conv.X
 	}
@@ -93,12 +90,21 @@ func workerChannel(call *ir.CallExpr) *ir.Name {
 
 func (c *checker) initHandoff() {
 	if handoffWorker(c.fn) {
-		c.shared, _ = c.fn.Type().Param(0).Nname.(*ir.Name)
+		c.shared = make(map[ir.Node]bool)
+		for _, f := range c.fn.Type().Params() {
+			if !f.Type.IsChan() {
+				break
+			}
+			if x, ok := f.Nname.(*ir.Name); ok && x != nil {
+				c.shared[x] = true
+			}
+		}
 	}
 	if base.Ctxt.Pkgpath != "main" || c.fn.Sym().Name != "main" {
 		return
 	}
 	w := &c.workers
+	w.channels = make(map[*ir.Name]int)
 	var fields []*types.Field
 	var total int64
 	for _, n := range c.fn.Body {
@@ -132,15 +138,34 @@ func (c *checker) initHandoff() {
 			return
 		}
 		total += site.count
-		w.sites = append(w.sites, site)
 		call, ok := s.Call.(*ir.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			continue
+		if !ok || !handoffWorker(directTarget(call)) || len(call.Args) != call.Fun.Type().NumParams() {
+			reject(s, "goroutines are unsupported for this worker signature")
+			return
 		}
-		if w.channel == nil {
-			w.channel = workerChannel(call)
-		}
-		for _, arg := range call.Args[1:] {
+		for _, arg := range call.Args {
+			if arg.Type() != nil && arg.Type().IsChan() {
+				ch := workerChannel(arg)
+				if ch == nil {
+					reject(s, "worker requires the channel made by main")
+					return
+				}
+				slot, ok := w.channels[ch]
+				if !ok {
+					slot = len(w.channels)
+					if slot >= ownershipabi.MaxChannels {
+						reject(s, "too many shared channels")
+						return
+					}
+					w.channels[ch] = slot
+				}
+				if slices.Contains(site.slots, slot) {
+					reject(s, "worker channel arguments must be distinct")
+					return
+				}
+				site.slots = append(site.slots, slot)
+				continue
+			}
 			if t := arg.Type(); t != nil && scalar(t) {
 				if site.index != nil {
 					t = types.NewArray(t, site.count)
@@ -148,6 +173,7 @@ func (c *checker) initHandoff() {
 				fields = append(fields, types.NewField(s.Pos(), typecheck.LookupNum("arg", len(fields)), t))
 			}
 		}
+		w.sites = append(w.sites, site)
 	}
 	if len(fields) != 0 {
 		w.captures = ir.NewNameAt(c.fn.Pos(), typecheck.Lookup("ownership.args"), types.NewStruct(fields))
@@ -156,8 +182,8 @@ func (c *checker) initHandoff() {
 	}
 }
 
-func sharedChan(pos src.XPos, typ *types.Type, capacity, size int64) ir.Node {
-	ch := typecheck.Call(pos, typecheck.LookupRuntime("ownershipSharedChan"), ir.Nodes{ir.NewUintptr(pos, capacity), ir.NewUintptr(pos, size)}, false)
+func sharedChan(pos src.XPos, typ *types.Type, index int, capacity, size int64) ir.Node {
+	ch := typecheck.Call(pos, typecheck.LookupRuntime("ownershipSharedChan"), ir.Nodes{ir.NewUintptr(pos, int64(index)), ir.NewUintptr(pos, capacity), ir.NewUintptr(pos, size)}, false)
 	return typecheck.ConvNop(ch, typ)
 }
 
@@ -174,31 +200,35 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 		reject(n, "goroutines are unsupported for this worker signature")
 		return n
 	}
-	if c.shared == nil || workerChannel(call) != c.shared {
-		reject(n, "worker requires the channel made by main")
-		return n
+	site := &w.sites[w.next]
+	for i, slot := range site.slots {
+		ch := workerChannel(call.Args[i])
+		if !c.shared[ch] || w.channels[ch] != slot {
+			reject(n, "worker requires the channel made by main")
+			return n
+		}
 	}
+	args := call.Args[len(site.slots):]
 	pos := n.Pos()
 	init := ir.TakeInit(n)
-	site := &w.sites[w.next]
 	site.target = target
 	w.next++
 	// A scalar argument may change the induction variable through a
 	// closure or a synchronous borrow. Save the proven in-range value
 	// before evaluating any part of the launch.
 	var index ir.Node
-	if site.index != nil && len(call.Args) > 1 {
+	if site.index != nil && len(args) != 0 {
 		index = typecheck.TempAt(pos, c.fn, site.index.Type())
 		save := typecheck.Stmt(ir.NewAssignStmt(pos, index, site.index))
 		init = append(ir.Nodes{save}, init...)
 	}
 	var dst ir.Nodes
-	for i, arg := range call.Args[1:] {
+	for i, arg := range args {
 		c.value(arg)
 		dst = append(dst, w.argument(pos, site.field+i, index))
 	}
 	if len(dst) != 0 {
-		init = append(init, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, call.Args[1:])))
+		init = append(init, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, args)))
 	}
 	init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), nil, false))
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
@@ -234,13 +264,16 @@ func (c *checker) finishWorkers() {
 			index = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OSUB, id, ir.NewInt(pos, base)))
 		}
 		sig := site.target.Type()
-		args := ir.Nodes{sharedChan(pos, sig.Param(0).Type, 0, 0)}
-		for i := 1; i < sig.NumParams(); i++ {
+		var args ir.Nodes
+		for i, slot := range site.slots {
+			args = append(args, sharedChan(pos, sig.Param(i).Type, slot, 0, 0))
+		}
+		for i := len(site.slots); i < sig.NumParams(); i++ {
 			var idx ir.Node
 			if index != nil {
 				idx = ir.DeepCopy(src.NoXPos, index)
 			}
-			args = append(args, w.argument(pos, site.field+i-1, idx))
+			args = append(args, w.argument(pos, site.field+i-len(site.slots), idx))
 		}
 		call := typecheck.Call(pos, site.target, args, false).(*ir.CallExpr)
 		call.NoInline = true
@@ -260,7 +293,7 @@ func (c *checker) finishWorkers() {
 	adapter.Body.Append(typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false))
 }
 
-func (c *checker) exchange(n ir.Node, value ir.Node, dst *ir.AssignStmt) ir.Node {
+func (c *checker) exchange(n, channel, value ir.Node, dst *ir.AssignStmt) ir.Node {
 	pos := n.Pos()
 	send := value != nil
 	if !send {
@@ -270,14 +303,14 @@ func (c *checker) exchange(n ir.Node, value ir.Node, dst *ir.AssignStmt) ir.Node
 		conv.SetTypecheck(1)
 		value = conv
 	}
-	args := ir.Nodes{typecheck.ConvNop(c.shared, types.Types[types.TUNSAFEPTR]), typecheck.Conv(value, types.Types[types.TUINT64]), ir.NewBool(pos, send)}
+	args := ir.Nodes{typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR]), typecheck.Conv(value, types.Types[types.TUINT64]), ir.NewBool(pos, send)}
 	stmts := ir.TakeInit(n)
 	var result ir.Node = ir.BlankNode
 	if dst != nil {
 		result = typecheck.TempAt(pos, c.fn, types.Types[types.TUINT64])
 	}
 	name := "ownershipExchange"
-	if c.shared.Class == ir.PPARAM {
+	if channel.(*ir.Name).Class == ir.PPARAM {
 		name = "ownershipWorkerExchange"
 	}
 	call := typecheck.Call(pos, typecheck.LookupRuntime(name), args, false)
@@ -306,7 +339,7 @@ func (c *checker) checkedExchange(pos src.XPos, dst, call ir.Node, extra ...ir.N
 // exchangePointer writes back exactly what the frame still owns. A
 // completed send leaves nil. On cancellation the mailbox can return an
 // undelivered send or a delivery that the worker never consumed.
-func (c *checker) exchangePointer(n ir.Node, p *ir.Name, sending bool) ir.Node {
+func (c *checker) exchangePointer(n, channel ir.Node, p *ir.Name, sending bool) ir.Node {
 	pos := n.Pos()
 	c.guardDrop(p)
 	if !sending {
@@ -317,11 +350,11 @@ func (c *checker) exchangePointer(n ir.Node, p *ir.Name, sending bool) ir.Node {
 	if sending {
 		value = p
 	}
-	args := ir.Nodes{typecheck.ConvNop(c.shared, types.Types[types.TUNSAFEPTR]), value, ir.NewBool(pos, sending)}
+	args := ir.Nodes{typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR]), value, ir.NewBool(pos, sending)}
 	init := ir.TakeInit(n)
 	elem := p.Type().Elem()
 	name := "ownershipExchangePointer"
-	if c.shared.Class == ir.PPARAM {
+	if channel.(*ir.Name).Class == ir.PPARAM {
 		name = "ownershipWorkerExchangePointer"
 	}
 	call := typecheck.Call(pos, typecheck.LookupRuntime(name, elem, elem), args, false)
@@ -337,7 +370,7 @@ func (c *checker) exchangePointer(n ir.Node, p *ir.Name, sending bool) ir.Node {
 
 func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
 	if len(recv.Init()) == 0 && len(dst) == 2 && scalar(recv.Type()) {
-		return c.commaReceive(n.(*ir.AssignListStmt))
+		return c.commaReceive(n.(*ir.AssignListStmt), recv.X)
 	}
 	if len(recv.Init()) != 0 || len(dst) > 1 {
 		reject(n, "shared channel requires a single-value receive")
@@ -355,10 +388,10 @@ func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dir
 		}
 		c.declare(p)
 		c.heap = append(c.heap, p)
-		return c.exchangePointer(n, p, false)
+		return c.exchangePointer(n, recv.X, p, false)
 	}
 	if len(dst) == 0 {
-		return c.exchange(n, nil, nil)
+		return c.exchange(n, recv.X, nil, nil)
 	}
 	p, ok := dst[0].(*ir.Name)
 	if !ok || !ir.IsBlank(p) && !scalar(p.Type()) {
@@ -366,5 +399,5 @@ func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dir
 		return n
 	}
 	c.write(p)
-	return c.exchange(n, nil, n.(*ir.AssignStmt))
+	return c.exchange(n, recv.X, nil, n.(*ir.AssignStmt))
 }
