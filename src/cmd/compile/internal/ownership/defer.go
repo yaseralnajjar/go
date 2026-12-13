@@ -22,7 +22,7 @@ type deferredCall struct {
 func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 	if c.handlers[n] {
 		call := n.Call.(*ir.CallExpr)
-		// The literal has no captures. Use its direct entry so each
+		// Scalar captures are now arguments. Use the direct entry so each
 		// unwind path can copy the call without cloning the literal.
 		call.Fun = call.Fun.(*ir.ClosureExpr).Func.Nname
 		c.call(call, true)

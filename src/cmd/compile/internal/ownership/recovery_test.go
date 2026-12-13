@@ -5,6 +5,9 @@
 package ownership_test
 
 import (
+	"internal/testenv"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -36,14 +39,27 @@ func main(){ f(0); f(1); f(2) }`)
 func TestLocalRecoveryReject(t *testing.T) {
 	const guard = `defer func(){ if recover()!=nil { println("caught") } }();`
 	for _, tc := range []struct{ name, code, want string }{
-		{"unhandled callee", "func fail(){panic(1)};func main(){" + guard + "fail()}", "panic requires"},
+		{"unprotected caller", "func fail(){panic(1)};func f(){" + guard + "fail()};func main(){f();fail()}", "call to panicking helper requires"},
+		{"late caller", "func fail(){panic(1)};func main(){fail();" + guard + "}", "call to panicking helper requires"},
+		{"exported", "func Fail(){panic(1)};func main(){" + guard + "Fail()}", "panic requires"},
+		{"recursive", "func fail(i int){if i==0{panic(1)};fail(i-1)};func main(){" + guard + "fail(1)}", "cannot be recursive"},
+		{"mutually recursive", "func f(i int){g(i)};func g(i int){if i==0{panic(1)};f(i-1)};func main(){" + guard + "f(1)}", "cannot be recursive"},
+		{"closure boundary", "func fail(){panic(1)};func main(){" + guard + "func(){fail()}()}", "call to panicking helper requires"},
+		{"method boundary", "type I int;func fail(){panic(1)};func (I)f(){fail()};func main(){" + guard + "I(1).f()}", "call to panicking helper requires"},
+		{"conditional defer", "func fail(){panic(1)};func main(){" + guard + "b:=true;if b{defer fail()}}", "direct checked call"},
+		{"goroutine", "func fail(){panic(1)};func main(){" + guard + "go fail()}", "goroutines are unsupported"},
+		{"indirect", "func fail(){panic(1)};func main(){" + guard + "f:=fail;f();fail()}", "ownership:"},
+		{"unused", "func fail(){panic(1)};func main(){}", "panic requires"},
+		{"deferred", "func fail(){panic(1)};func main(){" + guard + "defer fail()}", "direct checked call"},
+		{"worker", "func fail(c chan int){panic(1)};func main(){" + guard + "c:=make(chan int);go fail(c)}", "panic requires"},
+		{"result helper", "func fail()int{panic(1)};func main(){" + guard + "_=fail()}", "panic requires"},
 		{"late", "func main(){panic(1);" + guard + "}", "panic requires"},
 		{"conditional", "func main(){b:=true;if b{" + guard + "};panic(1)}", "panic requires"},
 		{"owner payload", "func main(){" + guard + "p:=new(int); panic(p)}", "scalar or constant string"},
 		{"nil payload", "func main(){" + guard + "panic(nil)}", "scalar or constant string"},
-		{"result", "func f()int{" + guard + "panic(1)};func main(){_=f()}", "panic requires"},
+		{"owned result", "func f()*int{" + guard + "panic(1)};func main(){_=f()}", "panic requires"},
 		{"handler can panic", "func main(){defer func(){ if recover()!=nil {panic(2)} }();panic(1)}", "panic requires"},
-		{"captures", "func main(){x:=0;defer func(){if recover()!=nil{x++}}();panic(1)}", "defer requires a named function"},
+
 		{"else effects", "func main(){defer func(){if recover()!=nil{}else{println(1)}}();panic(1)}", "defer requires a named function"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,4 +96,271 @@ func main() {
 	}
 }`)
 	compareOutputs(t, dir, "one\nzero\ncaught\n")
+}
+
+func TestUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func raise(i int) {
+	defer println("raise")
+	if i == 1 { panic("error") }
+	if i == 2 { return }
+	println("ok")
+}
+func relay(i int) {
+	defer println("relay")
+	raise(i)
+	println("continued")
+}
+func caught(i int) {
+	defer println("outer")
+	defer func(){if recover()!=nil{println("caught")}}()
+	relay(i)
+	println("normal")
+}
+func main(){caught(1);caught(2);caught(0)}`)
+	compareOutputs(t, dir, "raise\nrelay\ncaught\nouter\nraise\ncontinued\nrelay\nnormal\nouter\nok\nraise\ncontinued\nrelay\nnormal\nouter\n")
+}
+
+func TestUnwindResults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func bump(x *int){*x++}
+func raise(i int){if i==1{panic(false)}}
+func Pair(i int)(x int, y bool){
+	defer bump(&x)
+	defer func(){if recover()!=nil{println("pair")}}()
+	x=40
+	y=true
+	raise(i)
+	return 1,false
+}
+func Zero()int{
+	defer func(){if recover()!=nil{println("zero")}}()
+	panic(2)
+}
+func Blank()(_ bool){
+	defer func(){if recover()!=nil{println("blank")}}()
+	raise(1)
+	return true
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	x,y:=leaf.Pair(1)
+	if x!=41||!y{return}
+	x,y=leaf.Pair(0)
+	if x!=2||y{return}
+	if leaf.Zero()==0 && !leaf.Blank(){println("pass")}
+}`)
+	compareOutputs(t, dir, "pair\nzero\nblank\npass\n")
+}
+
+func TestRecoveryCaptures(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func bump(x *int){*x++}
+func raise(i int){if i==1{panic(i)}}
+func f(i int)(x int,failed bool){
+	base:=10
+	defer bump(&x)
+	defer func(){if recover()!=nil{x=base+i;failed=true}}()
+	defer bump(&base)
+	base=20
+	raise(i)
+	if i==2 {panic(true)}
+	return 2,false
+}
+func single(i int)(x int){
+	defer func(){if recover()!=nil{x+=10}}()
+	x=3
+	raise(i)
+	return
+}
+func main(){
+	x,failed:=f(1)
+	if x!=23||!failed{return}
+	x,failed=f(0)
+	if x!=3||failed{return}
+	x,failed=f(2)
+	if x!=24||!failed{return}
+	if single(1)==13&&single(0)==3{println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+}
+
+func TestUnwindControlFlow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func raise(i int){if i==1{panic(true)}}
+func both(i int){
+	raise(i)
+	defer func(){if recover()!=nil{println("inner")}}()
+	raise(1)
+}
+func advance(i *int){*i++;raise(*i)}
+func report(i int){if i==0 {println("first")} else {println("second")}}
+func run(i int){
+	defer func(){if recover()!=nil{println("outer")}}()
+	switch i {
+	case 0: both(0);println("continued")
+	case 1: both(1)
+	case 2: if raise(1);true {println("bad")}
+	case 3: switch raise(1);i{case 3:println("bad")}
+	case 4: for raise(1);i<5;i++{println("bad")}
+	case 5: for j:=0;j<3;advance(&j){continue}
+	case 6: for j:=range 3{defer report(j);raise(j)}
+	}
+}
+func main(){for i:=range 7{run(i)}}`)
+	compareOutputs(t, dir, "inner\ncontinued\nouter\nouter\nouter\nouter\nouter\nsecond\nfirst\nouter\n")
+}
+
+// An importer can instantiate G without seeing the private status result.
+// Reject the exposing package before publishing the archive.
+func TestUnwindExport(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func fail(){panic(1)}
+func use(){defer func(){if recover()!=nil{}}();fail()}
+func G[T any](){defer func(){if recover()!=nil{}}();fail()}`)
+	out, err := build(t, dir, "-ownership", "./leaf")
+	if err == nil || !strings.Contains(out, "fail cannot appear in package export data") || strings.Contains(out, "internal compiler error") {
+		t.Fatalf("export: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "app")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected archive: %v", err)
+	}
+	write(t, dir, "leaf/leaf.go", "package leaf\nfunc F() int { return 1 }")
+	if out, err := build(t, dir, "-ownership", "./leaf"); err != nil {
+		t.Fatalf("control build: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "app")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnwindDiagnostics(t *testing.T) {
+	const prefix = `package main
+func fail(){panic(1)}
+func main(){
+	defer func(){if recover()!=nil{}}()
+`
+	for _, tc := range []struct{ name, tail, want string }{
+		{"call position", "defer fail()}", "main.go:5:"},
+		{"unrelated error", "fail()}\nvar g int", "package variables are unsupported"},
+		{"invalid sibling", "fail()}\nfunc Bad(){panic(2)}", "main.go:6:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", prefix+tc.tail)
+			out, err := build(t, dir, "-ownership")
+			if err == nil || strings.Count(out, "ownership: ") != 1 || !strings.Contains(out, tc.want) || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want one diagnostic containing %q: %v\n%s", tc.want, err, out)
+			}
+		})
+	}
+}
+
+func TestRecoveryClosure(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func fail(){panic(false)}
+func main(){
+	func(){
+		defer func(){if recover()!=nil{println("caught")}}()
+		fail()
+		println("bad")
+	}()
+	println("continued")
+}`)
+	compareOutputs(t, dir, "caught\ncontinued\n")
+}
+
+func TestRecoveryBareReturn(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func fresh(n int)*int{p:=new(int);*p=n;return p}
+func bump(x *int){*x++}
+func read(n int)(out int){
+	p:=fresh(n)
+	out=*p
+	return
+}
+func f()(out int){
+	defer bump(&out)
+	out=read(6)
+	return
+}
+func main(){if f()==7{println("pass")}}`)
+	compareOutputs(t, dir, "pass\n")
+	out, err := build(t, dir, "-ownership", "-gcflags=example.org/check=-m=2")
+	if err != nil || !strings.Contains(out, "verified release of p in read on 1 exits") {
+		t.Fatalf("missing release proof: %v\n%s", err, out)
+	}
+}
+
+func TestRecoveryCaptureBoundaries(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func fail(b bool){if b{panic(1)}}
+func h(a,b bool,i int) {
+	fail(a)
+	defer func(){if recover()!=nil{if i==2{println("inner")}}}()
+	i=2
+	fail(b)
+}
+func run(a,b bool){
+	defer func(){if recover()!=nil{println("outer")}}()
+	h(a,b,0)
+	println("returned")
+}
+type count int
+func (n count) test(){
+	defer func(){if recover()!=nil{if n==6{println("receiver")}}}()
+	n++
+	fail(true)
+}
+func main(){
+	run(false,true)
+	run(true,false)
+	count(5).test()
+	func(){
+		x:=1
+		defer func(){if recover()!=nil{println("bad");x=7}}()
+		defer func(){if recover()!=nil{if x==1{println("captured")}}}()
+		{x:=5;x++;_=x}
+		fail(true)
+	}()
+}`)
+	const want = "inner\nreturned\nouter\nreceiver\ncaptured\n"
+	compareOutputs(t, dir, want)
+	for _, flags := range []string{"-gcflags=all=-l", "-gcflags=all=-N -l"} {
+		if out, err := build(t, dir, "-ownership", flags); err != nil {
+			t.Fatalf("build %q: %v\n%s", flags, err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != want {
+			t.Fatalf("run %q: %v %q", flags, err, out)
+		}
+	}
+}
+
+func TestRecoveryCaptureRejections(t *testing.T) {
+	const scalar = "recovery handler may capture only integer or boolean"
+	for _, tc := range []struct{ name, body, want string }{
+		{"pointer", "x:=new(int);defer func(){if recover()!=nil{*x++}}();panic(1)", scalar},
+		{"array", "var x [2]int;defer func(){if recover()!=nil{x[0]++}}();panic(1)", scalar},
+		{"string", "x:=\"s\";defer func(){if recover()!=nil{println(x)}}();panic(1)", scalar},
+		{"outer frame", "x:=1;func(){defer func(){if recover()!=nil{x++}}();panic(1)}()", scalar},
+		{"nested literal", "x:=1;defer func(){if recover()!=nil{func(){x++}()}}();panic(1)", "cannot contain a nested function literal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc main(){"+tc.body+"}")
+			out, err := build(t, dir, "-ownership")
+			if err == nil || strings.Count(out, "ownership: ") != 1 || !strings.Contains(out, tc.want) || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want one diagnostic containing %q: %v\n%s", tc.want, err, out)
+			}
+		})
+	}
 }

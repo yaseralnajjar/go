@@ -160,6 +160,12 @@ func (a *releaseAudit) releasedExit(drop ir.Node, prefix, tail ir.Nodes, top boo
 				a.fail(ret, "return initializer after release")
 				return
 			}
+			// An unwind status is a literal. It cannot observe the owner
+			// or perform work after the release.
+			if len(ret.Results) == 1 && ir.IsConst(ret.Results[0], constant.Bool) && len(ret.Results[0].Init()) == 0 {
+				a.exits++
+				return
+			}
 			for _, v := range ret.Results {
 				tmp, ok := v.(*ir.Name)
 				if !ok || !tmp.AutoTemp() || !scalar(tmp.Type()) {

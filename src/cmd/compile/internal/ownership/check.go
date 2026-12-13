@@ -64,7 +64,11 @@ func Check(pkg *ir.Package) {
 			reject(n, "package variables are unsupported")
 		}
 	}
+	before := base.Errors()
 	handlers := recoveryHandlers(pkg.Funcs)
+	if base.Errors() != before {
+		return
+	}
 	// Enroll synthesized dispatchers before collecting the checked call graph.
 	traps := make(map[*ir.Func]ir.Node)
 	for _, fn := range pkg.Funcs {
@@ -92,6 +96,12 @@ func Check(pkg *ir.Package) {
 			})
 		}
 	}
+	before = base.Errors()
+	signals := planUnwind(pkg, handlers, functions)
+	if base.Errors() != before {
+		return // lowering requires a complete plan
+	}
+	signals.declare(pkg)
 	for _, fn := range checked {
 		if fn.IsPackageInit() && len(fn.Body) == 0 {
 			continue
@@ -110,7 +120,7 @@ func Check(pkg *ir.Package) {
 			fn.Pragma |= ir.Nosplit
 			continue // the complete body is the verified allocation and return
 		}
-		c := checker{fn: fn, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		c := checker{fn: fn, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
 		c.frame = frameBindings(fn)
 		if c.frame != nil {
 			checkFrameUses(fn, c.frame)
@@ -177,6 +187,9 @@ func Check(pkg *ir.Package) {
 				plan = planRelease(fn)
 			}
 			fn.Body = c.block(fn.Body)
+			if signals[fn] != nil && !c.dead {
+				fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, ir.Nodes{ir.NewBool(fn.Endlineno, false)})))
+			}
 			replacementCalls = append(replacementCalls, c.replacementCalls...)
 			if trap := traps[fn]; trap != nil {
 				// The final (unreachable) return provides the declared result.
@@ -217,6 +230,9 @@ func Check(pkg *ir.Package) {
 		(len(pkg.Imports) != 0 || types.LocalPkg.Name != "main" && len(pkg.OwnershipAppends) != 0) {
 		base.Errorf("ownership: use -N -l together to preserve slice capacities across package boundaries")
 	}
+	if base.Errors() == 0 {
+		signals.verify(pkg.Funcs, handlers)
+	}
 	writes := effects.check()
 	if base.Errors() == 0 && base.Flag.LowerL != 0 && len(pkg.OwnershipAppends) != 0 {
 		for _, fn := range pkg.Funcs {
@@ -250,7 +266,8 @@ type checker struct {
 	channelQueries  map[ir.Node]int64
 	deferFrameBytes int64 // fixed loop-defer storage reserved in this function
 	defers          []deferredCall
-	handlers        map[*ir.GoDeferStmt]bool
+	handlers        recoverySites
+	signals         unwindPlan
 	canRecover      bool
 	deferInit       ir.Nodes          // initialize registration flags before any branches
 	pinned          map[*ir.Name]bool // owners needed by a pending call

@@ -100,6 +100,10 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 		return
 	}
+	if fact.Unwinds {
+		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
+		base.ErrorExit()
+	}
 	if fact.Result == freshResult && !freshPointerType(fn.Type()) {
 		base.FatalfAt(fn.Pos(), "invalid fresh pointer summary for %v", fn)
 	}

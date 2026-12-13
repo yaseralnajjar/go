@@ -423,6 +423,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		n.List = c.block(n.List)
 	case *ir.ReturnStmt:
 		c.dead = true
+		if c.signals[c.fn] != nil {
+			n.Results = ir.Nodes{ir.NewZero(n.Pos(), c.fn.Type().Result(0).Type)}
+		}
 		if c.fn.Type().NumResults() > 1 {
 			return c.scalarReturn(n)
 		}
@@ -463,7 +466,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				n.Results[i] = tmp
 			}
 		}
-		if len(n.Results) == 0 && c.fn.Type().NumResults() != 0 {
+		if len(n.Results) == 0 && !scalarResults(c.fn.Type()) {
 			reject(n, "a result must be returned explicitly")
 		}
 		prefix = append(prefix, c.deferredCalls(false)...)
@@ -493,6 +496,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return write
 		}
 		c.call(n, false)
+		if fn := directTarget(n); c.signals[fn] != nil {
+			n.SetType(fn.Type().Result(0).Type)
+			return typecheck.Stmt(ir.NewIfStmt(n.Pos(), n, c.unwind(n), nil))
+		}
 		if n.Type() != nil && n.Type().IsPtr() && relaySource(n) == nil {
 			reject(n, "discarded owner")
 		}

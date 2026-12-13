@@ -58,6 +58,7 @@ func TestReleaseVerification(t *testing.T) {
 		source, lowered ir.Nodes
 		exits           int
 	}{
+		{"unwind status", ir.Nodes{birth, ret}, ir.Nodes{birth, drop, ir.NewReturnStmt(pos, ir.Nodes{ir.NewBool(pos, true)})}, 1},
 		{"straight return", ir.Nodes{birth, read, ret}, ir.Nodes{birth, read, block(drop, ret)}, 1},
 		{"return before birth", ir.Nodes{branch(ir.Nodes{ret}, nil), birth, ret}, ir.Nodes{branch(ir.Nodes{ret}, nil), birth, block(drop, ret)}, 1},
 		{"void fallthrough", ir.Nodes{birth, branch(ir.Nodes{ret}, nil)}, ir.Nodes{birth, branch(ir.Nodes{block(drop, ret)}, nil), drop}, 2},

@@ -166,17 +166,52 @@ A local variable declared as a named nonempty interface can hold a named integer
 
 ### Exceptional exits
 
-A resultless function can handle an explicit panic after registering an unconditional, noncapturing handler of this form at the top level of its body.
+A function with no results or only integer and Boolean results can recover an explicit panic. Register an unconditional handler at the top level before the operation it protects.
 
 ```go
-defer func() {
-	if recover() != nil {
-		println("recovered")
+func check(n int) {
+	if n < 0 {
+		panic("negative")
 	}
-}()
+}
+
+func valid(n int) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	ok = true
+	check(n)
+	return
+}
 ```
 
-The handler can observe only whether a panic occurred. The compiler evaluates the scalar or constant string argument of `panic` once. It walks registered defers in reverse order, runs the innermost recovery body once, releases the frame’s remaining owners and returns. Normal returns skip the recovery body. An inner function may recover its own panic. A panic cannot propagate across calls. The checker rejects handlers that capture variables or inspect the panic value. A runtime fault or a failed internal invariant can still terminate the process without unwinding. [Lowering](recovery.go) · [Tests](recovery_test.go)
+The handler can test whether a panic occurred. It can read and write integer and Boolean locals, parameters and named results in the enclosing frame. The compiler borrows their addresses so the handler observes changes made by later defers. It evaluates a scalar or constant string panic argument once. During unwinding each frame runs registered defers in reverse order and releases its remaining owners. Only the innermost active recovery guard succeeds. Normal returns skip the guarded body. After recovery the function returns the final named results and zero values for unnamed results.
+
+A panic may pass through direct calls to private, nonrecursive, resultless functions in the same package. Every path out of those calls must lead to a handler. The compiler adds a private Boolean result to the affected helpers and checks it at each call site. A worker can catch a panic from its own helper. A goroutine cannot pass a panic to its parent. The compiler rejects unwinding through a deferred call, an indirect call or an exported signature. It rejects handlers that capture owners or inspect panic payloads. Captures require a nongeneric enclosing frame and a handler without nested function literals. Runtime faults and failed internal invariants can still terminate execution without unwinding.
+
+[Call analysis](unwind.go) · [Recovery lowering](recovery.go) · [Behavior tests](recovery_test.go) · [Release traces](unwind_linux_amd64_test.go)
+
+#### Measuring recovery
+
+The [unwind workload](testdata/bench/unwind/main.go) calls a private helper one million times and recovers once per 64 calls. The [unwindheap workload](testdata/bench/unwindheap/main.go) makes 100,000 calls, with pointer replacement, slice growth, a local map and recovery on every other call. Both verify the final sum. On a shared Linux/amd64 host, 51 alternating samples per mode gave these medians.
+
+| Workload | Mode | Compiler ms | Process ms | Process CPU ms | Peak RSS KiB | Calls/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [unwind](testdata/bench/results/linux-amd64-unwind.json) | Ordinary | 11.16 | 13.69 | 12.09 | 1,664 | 73,049,423 |
+| unwind | Ownership | 10.14 | 3.90 | 3.27 | 20 | 256,204,045 |
+| [unwindheap](testdata/bench/results/linux-amd64-unwindheap.json) | Ordinary | 11.86 | 30.77 | 27.47 | 6,544 | 3,249,736 |
+| unwindheap | Ownership | 11.78 | 9.78 | 8.50 | 28 | 10,229,791 |
+
+Process measurements include startup. The harness samples Linux VmHWM and measures the compiler separately from linking. The checked runtime is much smaller and each panic carries only a status bit across the call. These results do not isolate the cost of collection or predict application performance. Small compiler timing differences varied between runs. Reproduce from this directory with an available CPU in place of CPU 0.
+
+```sh
+for workload in unwind unwindheap; do
+    GOAMD64=v1 CGO_ENABLED=0 GOMAXPROCS=1 GOFLAGS=-buildvcs=false \
+        taskset -c 0 python3 testdata/bench/measure.py /path/to/bin/go --workload "$workload" --samples 51
+done
+```
 
 ### Limits
 
@@ -745,7 +780,7 @@ The private-channel benchmark creates a two-slot channel, sends three integers, 
 
 ### Design requirements for extending the checked subset
 
-The following requirements describe future compiler and runtime work. Bounded loop defers use scalar snapshots in a fixed frame. They run on normal exits and during [supported local recovery](recovery_test.go).
+The following requirements describe future compiler and runtime work. Bounded loop defers use scalar snapshots in a fixed frame. They run on normal exits and during [supported recovery](recovery_test.go).
 
 - **Ownership at control-flow joins.** Track definitely and possibly initialized storage on each incoming edge, including loop backedges and unwinding edges. Emit a conditional release only where those states differ. A borrow of a field or a slice also needs the identity and lifetime of its backing owner. Cross-package summaries would need to express moves, borrows, writes and unwinding, with matching object and linker checks. Rust's move paths and drop flags provide a model for initialization. Go's slice capacity and assignable places determine which accesses actually overlap. [Rust drop elaboration](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/elaborate_drops.rs)
 - **Containers and indirect calls.** Define typed operations for transferring and dropping pointer-containing values before admitting containers of owners. Deleting or overwriting a map entry needs a release. Moving an entry during map growth needs a transfer. An interface or closure holding an owner needs the concrete payload's drop operation. Slice growth must account for aliases that still refer to the old backing array. Test these operations with nested containers and partially initialized values. Unrestricted cycles require an additional design.

@@ -117,6 +117,7 @@ type Package struct {
 // the formal index for a returned pointer parameter. Each ReadOnly bit certifies a call-duration
 // borrow that is neither written through nor returned.
 type OwnershipSummary struct {
+	Unwinds             bool // private panic result, never exported
 	Result              uint64
 	SliceCap, ElemBytes uint64 // present only for a fixed slice result
 	ReadOnly            []byte

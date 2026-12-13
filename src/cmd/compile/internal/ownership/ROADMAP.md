@@ -2,7 +2,7 @@
 
 **Decision proposed for [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9), based on Go 1.27.5.** Keep the single `go build -ownership` entry point. Keep v5 experimental. Each release should define the set of programs for which the compiler and runtime can account for every allocation on every supported exit. General Go compatibility remains an open goal.
 
-**Implementation update.** The [whole-slot assignment path](replace.go) now handles the factory loop below, simultaneous declarations, swaps and repeated destinations. The [local verifier](replaceaudit.go) checks generated transfers and releases. The [driver tests](../../../go/testdata/script/ownership.txt) cover checked run and install and an explicit error for the unsupported test harness. The measurements and capability table below describe the original design baseline. A general control-flow proof, cross-frame unwinding and broad runtime support remain open.
+**Implementation update.** The [whole-slot assignment path](replace.go) now handles the factory loop below, simultaneous declarations, swaps and repeated destinations. The [local verifier](replaceaudit.go) checks generated transfers and releases. The [driver tests](../../../go/testdata/script/ownership.txt) cover checked run and install and an explicit error for the unsupported test harness. The measurements and capability table below describe the original design baseline. A general control-flow proof, runtime fault handling and broad runtime support remain open.
 
 The first capability is **replacing one owned pointer in a loop** using ordinary Go syntax. This small source change forces the checker to distinguish a variable from the successive allocations it owns, preserve evaluation order, keep an old value alive while computing its replacement and release the right object on each path. The same rules will be needed for container updates, suspended calls and unwinding. Raising worker or pool limits cannot supply those rules.
 
@@ -126,6 +126,8 @@ The useful Rust precedents are [place overlap](https://github.com/rust-lang/rust
 ## Where runtime semantics determine safety
 
 ### Unwinding and return
+
+The [checked call path](unwind.go) now handles an explicit panic crossing direct, private, resultless helper calls. The compiler represents the exceptional exit as an ordinary branch in each caller. This keeps owners live through their last defer and makes the release visible to SSA. A helper may report only whether a panic escaped. Its signature is private and cannot enter export data. [Trace tests](unwind_linux_amd64_test.go) check the order of releases across frames and during a worker handoff. This approach requires a proven handler and excludes implicit runtime failures, panic payload inspection and unwinding out of deferred calls.
 
 Keep exceptional edges explicit in the analysis. Prefer PC-indexed owner maps integrated with the [Go unwinder](../../../../runtime/panic.go), separately from pointer maps for relocation. No other goroutine may discard a parked frame. Preemption still needs safe stack and scheduling metadata. Prove the following cases separately.
 
