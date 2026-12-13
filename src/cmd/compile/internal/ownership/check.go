@@ -420,8 +420,12 @@ func (c *checker) acquire(v ir.Node, heap bool) bool {
 	}
 	switch v.Op() {
 	case ir.ONEW:
-		if heap && v.Type().Elem().Size() == 0 {
-			reject(v, "zero-sized heap ownership is unsupported")
+		if heap && !validOwnedBytes(v.Type().Elem().Size()) {
+			if v.Type().Elem().Size() == 0 {
+				reject(v, "zero-sized heap ownership is unsupported")
+			} else {
+				reject(v, "allocation exceeds the ownership runtime size limit")
+			}
 			return false
 		}
 		return true

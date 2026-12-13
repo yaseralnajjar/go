@@ -166,3 +166,22 @@ func FuzzReadSummary(f *testing.F) {
 		}
 	})
 }
+
+func TestFreshPointerSummarySize(t *testing.T) {
+	initReleaseTestTypes()
+	byteType := types.Types[types.TUINT8]
+	for _, size := range []int64{0, 1, maxOwnedBytes, maxOwnedBytes + 1} {
+		ptr := types.NewPtr(types.NewArray(byteType, size))
+		result := types.NewField(src.NoXPos, nil, ptr)
+		fn := ir.NewFunc(src.NoXPos, src.NoXPos, &types.Sym{Name: "F", Pkg: types.LocalPkg}, types.NewSignature(nil, nil, []*types.Field{result}))
+		if valid := freshPointerType(fn.Type()); valid != (size > 0 && size <= maxOwnedBytes) {
+			t.Fatalf("fresh pointer to %d bytes: valid=%t", size, valid)
+		}
+		if !validOwnedBytes(size) {
+			err := ReadSummary(strings.NewReader(trailer(0, freshResult, nil)), fn)
+			if err == nil || err.Error() != "result kind does not match signature" {
+				t.Errorf("fresh pointer to %d bytes: %v", size, err)
+			}
+		}
+	}
+}

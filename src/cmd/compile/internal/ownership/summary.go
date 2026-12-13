@@ -23,6 +23,8 @@ const (
 	freshResult      = 1
 	fixedSliceResult = 2
 	firstParamResult = 3
+	// The maximum allocation size on the checked linux/amd64 runtime.
+	maxOwnedBytes = 1 << 48
 )
 
 func readsParam(bits []byte, i int) bool {
@@ -46,6 +48,14 @@ func concreteBody(fn *ir.Func) bool {
 		!fn.Type().HasShape() && fn.Type().Recv() == nil && len(fn.Body) != 0
 }
 
+// A fresh pointer names one positive-sized allocation. A returned formal
+// is a borrow and need not own any storage, even when its element is empty.
+func validOwnedBytes(n int64) bool { return n > 0 && n <= maxOwnedBytes }
+
+func freshPointerType(sig *types.Type) bool {
+	return sig.NumResults() == 1 && pointer(sig.Result(0).Type) && validOwnedBytes(sig.Result(0).Type.Elem().Size())
+}
+
 func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
 	for _, fn := range checked {
 		if !concreteBody(fn) {
@@ -56,6 +66,10 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 		fact.ReadOnly = make([]byte, (sig.NumParams()+7)/8)
 		if fact.Result < firstParamResult {
 			if sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
+				if !freshPointerType(sig) {
+					reject(fn, "invalid allocation size for a fresh pointer result")
+					continue
+				}
 				fact.Result = freshResult
 			}
 			for i, f := range sig.Params() {
@@ -85,6 +99,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 			base.FatalfAt(fn.Pos(), "missing ownership export summary for %v", fn)
 		}
 		return
+	}
+	if fact.Result == freshResult && !freshPointerType(fn.Type()) {
+		base.FatalfAt(fn.Pos(), "invalid fresh pointer summary for %v", fn)
 	}
 	if len(fact.ReadOnly) != (fn.Type().NumParams()+7)/8 {
 		base.FatalfAt(fn.Pos(), "invalid ownership export bitmap length for %v", fn)
@@ -121,6 +138,8 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	validResult := fact.Result == 0 && scalarResults(sig)
 	if fact.Result == fixedSliceResult {
 		validResult = validFixedSummary(fn, *fact)
+	} else if fact.Result == freshResult {
+		validResult = freshPointerType(sig)
 	} else if fact.Result != 0 {
 		validResult = sig.NumResults() == 1 && pointer(sig.Result(0).Type)
 	}
