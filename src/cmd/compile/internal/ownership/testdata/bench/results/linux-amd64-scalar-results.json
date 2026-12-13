@@ -81,24 +81,24 @@
     },
     "resultlookup": {
       "ordinary": {
-        "compiler_ms_median": 7.27,
-        "process_ms_median": 3.85,
-        "process_ms_p95": 6.35,
-        "operations_per_second_median": 259777371,
-        "cpu_seconds_median": 0.003743,
-        "cpu_percent_over_all_runs": 95.9,
+        "compiler_ms_median": 7.66,
+        "process_ms_median": 3.93,
+        "process_ms_p95": 6.25,
+        "operations_per_second_median": 254236147,
+        "cpu_seconds_median": 0.003862,
+        "cpu_percent_over_all_runs": 97.6,
         "maxrss_kib_median": 1664,
-        "executable_bytes": 1901177
+        "executable_bytes": 1901137
       },
       "ownership": {
-        "compiler_ms_median": 7.08,
-        "process_ms_median": 3.25,
-        "process_ms_p95": 3.78,
-        "operations_per_second_median": 307417240,
-        "cpu_seconds_median": 0.0027559999999999998,
-        "cpu_percent_over_all_runs": 83.7,
+        "compiler_ms_median": 7.62,
+        "process_ms_median": 3.3,
+        "process_ms_p95": 3.89,
+        "operations_per_second_median": 302719419,
+        "cpu_seconds_median": 0.002832,
+        "cpu_percent_over_all_runs": 86.4,
         "maxrss_kib_median": 20,
-        "executable_bytes": 38308
+        "executable_bytes": 38236
       }
     }
   },
@@ -116,24 +116,24 @@
     "iterations": 0,
     "resultlookup": {
       "ordinary": {
-        "compiler_ms_median": 7.57,
-        "process_ms_median": 1.49,
-        "process_ms_p95": 1.72,
+        "compiler_ms_median": 6.49,
+        "process_ms_median": 1.42,
+        "process_ms_p95": 2.65,
         "operations_per_second_median": 0,
-        "cpu_seconds_median": 0.0009119999999999999,
-        "cpu_percent_over_all_runs": 65.3,
-        "maxrss_kib_median": 1644,
-        "executable_bytes": 1901145
+        "cpu_seconds_median": 0.0007599999999999999,
+        "cpu_percent_over_all_runs": 66.4,
+        "maxrss_kib_median": 336,
+        "executable_bytes": 1901113
       },
       "ownership": {
-        "compiler_ms_median": 7.48,
-        "process_ms_median": 0.29,
+        "compiler_ms_median": 6.45,
+        "process_ms_median": 0.24,
         "process_ms_p95": 0.41,
         "operations_per_second_median": 0,
-        "cpu_seconds_median": 0.000135,
-        "cpu_percent_over_all_runs": 46.7,
+        "cpu_seconds_median": 0.000117,
+        "cpu_percent_over_all_runs": 43.8,
         "maxrss_kib_median": 0,
-        "executable_bytes": 38284
+        "executable_bytes": 38212
       }
     }
   }

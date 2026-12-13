@@ -89,6 +89,26 @@ func main() {
 	}
 }
 
+func TestScalarResultLookup(t *testing.T) {
+	dir := setup(t)
+	for _, name := range []string{"go.mod", "main.go", "leaf/leaf.go"} {
+		source, err := os.ReadFile(filepath.Join("testdata", "bench", "resultlookup", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, name, string(source))
+	}
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || string(out) != "ok\n" {
+			t.Fatalf("run %v: %v, %q", flags, err, out)
+		}
+	}
+}
+
 func TestScalarCallResultRejections(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", resultLeaf)

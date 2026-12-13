@@ -11,9 +11,9 @@ func iterations() int { return 1_000_000 }
 
 func main() {
 	var table [4]uint64
-	for i := range table {
-		table[i] = uint64(i)
-	}
+	table[1] = 1
+	table[2] = 2
+	table[3] = 3
 	n := iterations()
 	var sum uint64
 	var hits int
