@@ -1,0 +1,197 @@
+{
+  "cmp.Or": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "bc3e83c4f25d2141ca7dfb5905d4587e58f7891dc35ac45e437868ff19e0e3f2",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "cmp.Compare and Less": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "0a232eb5d1a7b5a78e171d4de903bb2363b134a1252bc2082ee8bb86a1926e09",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "slices.Contains": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "import of \"unsafe\" is unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation"
+      ]
+    }
+  },
+  "bits.OnesCount64": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "import of \"unsafe\" is unsupported"
+      ]
+    }
+  },
+  "binary.BigEndian": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported function declaration or initializer",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported storage location INDEX",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "strings.Index": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported function declaration or initializer",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported storage location INDEX",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "sync.Mutex": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation"
+      ]
+    }
+  },
+  "list.Len": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a borrow or stack owner",
+        "unsupported function declaration or initializer",
+        "unsupported parameter or result type"
+      ]
+    }
+  },
+  "ring.Len": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a borrow or stack owner",
+        "pointer binding requires a fresh owner",
+        "unsupported function declaration or initializer",
+        "unsupported local type",
+        "unsupported parameter or result type"
+      ]
+    }
+  },
+  "color.Gray.RGBA": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "package variables are unsupported"
+      ]
+    }
+  },
+  "unicode.IsDigit": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "package variables are unsupported"
+      ]
+    }
+  },
+  "utf16.IsSurrogate": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a live owner or borrowed parameter",
+        "expected a scalar value",
+        "local slice requires a fresh constant-size make or nil declaration"
+      ]
+    }
+  },
+  "utf8.ValidRune": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "expected a scalar value",
+        "package variables are unsupported",
+        "unsupported function declaration or initializer",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported storage location INDEX",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "constraints.Integer": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "9d750251e320370545af41d5d0a59ea50542abb836f1e2738d6e727fa6e3dddf",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "xxhash.Sum64": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported function declaration or initializer",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported storage location INDEX",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "uuid.MustParse": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a live owner or borrowed parameter",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "local slice requires a fresh constant-size make or nil declaration",
+        "package variables are unsupported",
+        "panic requires an earlier unconditional recovery handler in the same resultless function",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported function declaration or initializer",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported storage location INDEX",
+        "unsupported storage location NAME"
+      ]
+    }
+  }
+}

@@ -26,13 +26,12 @@ TEXT runtime·ownershipStartMain<ABIInternal>(SB),NOSPLIT,$8-0
 #undef OWNERSHIP_TRAMPOLINE
 	RET
 
-TEXT runtime·ownershipStartWorker<ABIInternal>(SB),NOSPLIT,$8-0
-	LEAQ runtime·ownershipWorkerG(SB), AX
+TEXT runtime·ownershipStartWorker<ABIInternal>(SB),NOSPLIT,$16-8
+	MOVQ AX, 8(SP)
 	CALL runtime·ownershipStackAlloc<ABIInternal>(SB)
-#define OWNERSHIP_G runtime·ownershipWorkerG
+	MOVQ 8(SP), DI
 #define OWNERSHIP_TRAMPOLINE runtime·ownershipWorkerTrampoline
 #include "ownership_initstack_amd64.h"
-#undef OWNERSHIP_G
 #undef OWNERSHIP_TRAMPOLINE
 	RET
 
@@ -46,11 +45,11 @@ TEXT runtime·ownershipWorkerTrampoline<ABIInternal>(SB),NOSPLIT|NOFRAME|TOPFRAM
 // inheritTime. Only the FIFO ring is populated by the checked publisher.
 TEXT runtime·ownershipTake<ABIInternal>(SB),NOSPLIT,$0
 	LEAQ	runtime·ownershipP(SB), AX
-	// At each dispatch only one G can have been made runnable. The
+	// Each worker and main can be present at most once. The
 	// counters wrap modulo 2^32. Check the native ring before consuming it.
 	MOVL	p_runqtail(AX), CX
 	SUBL	p_runqhead(AX), CX
-	CMPL	CX, $1
+	CMPL	CX, $const_ownershipQueueLimit
 	JHI	bad
 	CMPQ	p_runnext(AX), $0
 	JNE	bad

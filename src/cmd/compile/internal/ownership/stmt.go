@@ -69,7 +69,7 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 		list = append(expanded, list[startList:]...)
 	}
 	if c.depth == 1 && !c.dead {
-		list = append(list, c.deferredCalls()...)
+		list = append(list, c.deferredCalls(false)...)
 	}
 	if len(c.heap) > start {
 		list = append(list, c.cleanup(list[len(list)-1].Pos(), start, nil)...)
@@ -303,6 +303,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		c.scalarAssignment(n, allowOwner)
 	case *ir.UnaryExpr:
 		switch n.Op() {
+		case ir.OPANIC:
+			return c.localPanic(n)
 		case ir.OCLOSE:
 			return c.closeLocal(n, allowOwner)
 		case ir.ORECV:
@@ -329,6 +331,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	case *ir.IfStmt:
 		c.value(n.Cond)
 		c.branches(n)
+	case *ir.SelectStmt:
+		return c.trySelect(n)
 	case *ir.SwitchStmt:
 		c.switchStmt(n)
 	case *ir.ForStmt:
@@ -431,7 +435,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if len(n.Results) == 0 && c.fn.Type().NumResults() != 0 {
 			reject(n, "a result must be returned explicitly")
 		}
-		prefix = append(prefix, c.deferredCalls()...)
+		prefix = append(prefix, c.deferredCalls(false)...)
 		prefix = append(prefix, c.cleanup(n.Pos(), 0, moved)...)
 		if len(prefix) != 0 {
 			prefix = append(prefix, n)

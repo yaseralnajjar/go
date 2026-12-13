@@ -44,7 +44,7 @@ def main():
     workloads = [("small", 1_000_000), ("large", 16_384), ("mixed", 3 * 4096),
                         ("deferred", 1_000_000), ("rangedefer", 90_000), ("append", 512 * 4096),
                         ("variadic", 1_000_000), ("boolmap", 1_000_000), ("intmap", 131_072 + 512), ("mainstack", 1_000_000),
-                        ("channel", 1_000_000), ("handoff", 200_000), ("workerheap", 200_000),
+                        ("channel", 1_000_000), ("handoff", 200_000), ("fanin", 200_000), ("workerheap", 200_000),
                         ("pointerhandoff", 200_000), ("workerappend", 200_001),
                         ("newhandoff", 100_000), ("interface", 1_000_000), ("closure", 1_000_000), ("borrowclosure", 1_000_000),
                         ("release", 1_000_000), ("returned", 1_000_000), ("localborrow", 1_000_000),

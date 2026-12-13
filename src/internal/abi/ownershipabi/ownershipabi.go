@@ -11,6 +11,14 @@ import "internal/abi"
 // StackSize is the usable space in a checked Linux/amd64 goroutine stack.
 const StackSize = 16 << 10
 
+// The cooperative scheduler uses the local P ring exclusively. Each direct
+// spawn has a unique slot. Keep both limits powers of two so even builds
+// without optimization can index the fixed storage without a panic path.
+const (
+	MaxWorkers  = 64
+	MaxBuffered = 256
+)
+
 // FuncFlagUnbounded marks a checked body without a worker progress bound.
 // The linker removes this object-only bit before writing the runtime table.
 const FuncFlagUnbounded abi.FuncFlag = abi.FuncFlagAsm << 1

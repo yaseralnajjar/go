@@ -223,7 +223,7 @@ func TestNativeLostWake(t *testing.T) {
 			if out, err := build(t, dir, "-ownership"); err != nil {
 				t.Fatalf("build: %v %s", err, out)
 			}
-			traceWorkerSnapshots(t, filepath.Join(dir, "app"), tc.cells, 0, 2, func(f *elf.File, syms []elf.Symbol, pid int) {
+			traceWorkerSnapshots(t, filepath.Join(dir, "app"), tc.cells, 0, 2, "pass\n", func(f *elf.File, syms []elf.Symbol, pid int) {
 				checkNativeWaitSnapshot(t, f, syms, pid, tc.waiter, 3, tc.waiter == "main")
 				if t.Failed() {
 					return
@@ -342,22 +342,26 @@ func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid i
 
 func TestNativeHandoffQueueFailures(t *testing.T) {
 	const handoff = "ownership_handoff_linux_amd64.go"
-	const start = "ownershipStartWorker()\n\t\t\townershipPublish(&ownershipWorkerG)"
+	const start = "ownershipPublish(wp)"
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
-		{"skipped native dequeue", handoff, "sg := ownershipWaitTake(&n.channel, !sending)", "sg := opposite; if other.link.ticket != 0 { sg = ownershipWaitTake(&n.channel, !sending) }", "", ""},
+		{"spawn reads worker", handoff, "ownershipHandoff.requested++", "if ownershipWorkerG[0].goid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipWorkerG", ""},
+		{"cancellation reads worker", handoff, "w := &n.main", "if ownershipWorkerG[0].goid == 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipWorkerG", ""},
+		{"cancellation reads buffer", handoff, "w := &n.main", "if ownershipHandoff.count != 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipHandoff", ""},
+		{"launcher reads worker", "ownership_handoff_linux_amd64.s", "MOVQ 8(SP), DI", "LEAQ runtime·ownershipWorkerG(SB), DI\n\tMOVQ 8(SP), DI", "references private worker state runtime.ownershipWorkerG", ""},
+		{"skipped native dequeue", handoff, "sg := ownershipWaitTake(&n.channel, !sending)", "sg := opposite; if opposite.ticket != 0 { sg = ownershipWaitTake(&n.channel, !sending) }", "", ""},
 		{"crossed native queues", handoff, "sg := ownershipWaitTake(&n.channel, !sending)", "sg := ownershipWaitTake(&n.channel, sending)", "", ""},
-		{"wrong waiter", handoff, "ownershipWaitPut(&n.channel, sending, self)", "ownershipWaitPut(&n.channel, sending, other)", "", ""},
+		{"wrong waiter", handoff, "ownershipWaitPut(&n.channel, sending, self)", "ownershipWaitPut(&n.channel, sending, &n.worker[0])", "", ""},
 		{"select waiter", handoff, "if getg() != gp || !ownershipWaitNodeOK", "self.link.isSelect = true; if getg() != gp || !ownershipWaitNodeOK", "", ""},
 		{"waiter stack address", handoff, "if getg() != gp || !ownershipWaitNodeOK", "self.link.elem.vu = 1; if getg() != gp || !ownershipWaitNodeOK", "", ""},
 		{"wrong cancel queue", handoff, "ownershipWaitRemove(&n.channel, send, w)", "ownershipWaitRemove(&n.channel, !send, w)", "", "pass\n"},
 		{"changed channel leaf", "chan.go", "sgp.next = nil\n\tx := q.last", "if sgp.isSelect { return }; sgp.next = nil\n\tx := q.last", "unverified native channel wait queue entry runtime.ownershipWaitPut", ""},
 		{"wake inferred by scheduler", handoff, "ownershipDispatch(gp)", "ownershipDispatch(gp)\n\t\tif ownershipHandoff.main.state == ownershipMatched { ownershipPublish(&ownershipMainG) }", "incomplete or duplicate runnable publication", ""},
-		{"unpublished worker", handoff, start, "ownershipStartWorker()", "incomplete or duplicate runnable publication", ""},
-		{"missing match wake", handoff, "ownershipReady(gp)\n\t\treturn value, false", "_ = gp; return value, false", "incomplete or duplicate runnable publication", ""},
-		{"duplicate match wake", handoff, "ownershipReady(gp)\n\t\treturn value, false", "ownershipReady(gp); ownershipReady(gp)\n\t\treturn value, false", "incomplete or duplicate runnable publication", ""},
-		{"runnable unmatched worker", handoff, "ownershipWaitCancel(state)", "ownershipWaitCancel(state)\n\t\tatomic.Store(ownershipStatus(&ownershipWorkerG), _Grunnable)", "", "pass\n"},
+		{"unpublished worker", handoff, start, "", "incomplete or duplicate runnable publication", ""},
+		{"missing match wake", handoff, "ownershipReady(gp)\n\t\t}\n\t\treturn value, false", "_ = gp }; return value, false", "incomplete or duplicate runnable publication", ""},
+		{"duplicate match wake", handoff, "ownershipReady(gp)\n\t\t}\n\t\treturn value, false", "ownershipReady(gp); ownershipReady(gp)\n\t\t}\n\t\treturn value, false", "incomplete or duplicate runnable publication", ""},
+		{"runnable unmatched worker", handoff, "ownershipWaitCancel(wp, state)", "ownershipWaitCancel(wp, state)\n\t\tatomic.Store(ownershipStatus(wp), _Grunnable)", "", "pass\n"},
 		{"empty publication", handoff, "gQueue{head: u, tail: u, size: 1}", "gQueue{}", "", ""},
 		{"foreign slot", handoff, put, put + "\n\townershipP.runq[tail%uint32(len(ownershipP.runq))] = 0", "", ""},
 		{"full ring", handoff, put, "ownershipP.runqtail = ownershipP.runqhead + uint32(len(ownershipP.runq))\n" + put, "", ""},
@@ -447,7 +451,9 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==7{println("pass")}}`)
 		{"empty", 13, 13, 0, true},
 		{"one", 13, 14, 0, true},
 		{"rollover", ^uint32(0), 0, 0, true},
-		{"two", 13, 15, 0, false},
+		{"two", 13, 15, 0, true},
+		{"max", 13, 78, 0, true},
+		{"over", 13, 79, 0, false},
 		{"255", 0, 255, 0, false},
 		{"256", 0, 256, 0, false},
 		{"257", 0, 257, 0, false},

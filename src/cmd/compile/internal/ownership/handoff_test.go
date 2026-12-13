@@ -212,9 +212,8 @@ func TestSharedChannelLifetime(t *testing.T) {
 
 func TestSharedChannelReject(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main, want string }{
-		{"duplicate", "c<-1", "go w(c); go w(c)", "single direct worker"},
-		{"dead site", "c<-1", "go w(c); if false {go w(c)}", "single direct worker"},
-		{"nested", "c<-1", "for range 2 {go w(c)}", "single direct worker"},
+		{"dead site", "c<-1", "go w(c); if false {go w(c)}", "direct worker spawns"},
+		{"nested", "c<-1", "for range 2 {go w(c); <-c}", "direct worker spawns"},
 		{"unbounded", "c<-1; for {}", "go w(c); <-c", "potentially unbounded"},
 		{"comma ok", "c<-1", "go w(c); _,ok:=<-c; if ok {return}", "single-value receive"},
 		{"close", "close(c)", "go w(c); <-c", "initialized private channel"},
@@ -259,7 +258,7 @@ import "example.org/check/value"
 func Send(c chan<- int){c<-value.Int()}`)
 	for _, tc := range []struct{ name, source, want string }{
 		{"loop", `func Int()int{for {}}`, "worker reaches potentially unbounded function example.org/check/value.Int"},
-		{"nested spawn", `func f(){}; func Int()int{if false { go f() };return 1}`, "single direct worker"},
+		{"nested spawn", `func f(){}; func Int()int{if false { go f() };return 1}`, "direct worker spawns"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "value/value.go", "package value\n"+tc.source)
@@ -353,13 +352,13 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 	for _, tc := range []struct{ name, source, want string }{
 		{"global borrow", "var shared *int\nfunc w(c chan int){c<-*shared}\nfunc main(){c:=make(chan int); go w(c); <-c}", "package variables are unsupported"},
 		{"pointer capture", "func w(c chan int,p *int){c<-*p}\nfunc main(){c:=make(chan int); x:=1;go w(c,&x);<-c}", "goroutines are unsupported for this worker signature"},
-		{"second channel", worker + "func main(){a:=make(chan int);b:=make(chan int);go w(b);<-a}", "worker requires the channel made by main"},
+		{"second channel", worker + "func main(){a:=make(chan int);b:=make(chan int);go w(b);<-a}", "channel capacity must be a positive constant"},
 		{"backward goto", worker + "func main(){c:=make(chan int); L: println(\"again\");go w(c); <-c;goto L}", "unsupported branch"},
 		{"function variable", worker + "func main(){c:=make(chan int);f:=w;go f(c);<-c}", "goroutines are unsupported for this worker signature"},
 		{"method", "type t int\nfunc(t) w(c chan int){c<-1}\nfunc main(){c:=make(chan int);go t(1).w(c);<-c}", "goroutines are unsupported for this worker signature"},
 		{"generic", "func w[T ~int](c chan T){c<-1}\nfunc main(){c:=make(chan int);go w[int](c);<-c}", "goroutines are unsupported for this worker signature"},
-		{"non-main spawn", worker + "func f(){c:=make(chan int);go w(c);<-c}\nfunc main(){f()}", "goroutines are unsupported outside a single direct worker"},
-		{"init spawn", worker + "func init(){c:=make(chan int);go w(c);<-c}\nfunc main(){}", "goroutines are unsupported outside a single direct worker"},
+		{"non-main spawn", worker + "func f(){c:=make(chan int);go w(c);<-c}\nfunc main(){f()}", "goroutines are unsupported outside direct worker spawns"},
+		{"init spawn", worker + "func init(){c:=make(chan int);go w(c);<-c}\nfunc main(){}", "goroutines are unsupported outside direct worker spawns"},
 		{"call worker twice", worker + "func main(){c:=make(chan int);go w(c);w(c)}", "expected a scalar value"},
 		{"recursive worker", "func w(c chan int){w(c)};func main(){c:=make(chan int);go w(c);<-c}", "expected a scalar value"},
 		{"forward channel", "func h(c chan int){c<-1};func w(c chan int){h(c)};func main(){c:=make(chan int);go w(c);h(c)}", "expected a scalar value"},
@@ -370,11 +369,10 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"unassigned owner", factory + "func w(c chan int){var p *[2048]int;c<-1;<-c;p=page(1);_=p[0]};func main(){c:=make(chan int);go w(c);<-c}", "pointer binding requires a fresh owner"},
 		{"loop defer borrow", factory + "func note(p *[2048]int){};func w(c chan int){a:=page(17);for range 3 {defer note(a)};c<-a[2047];<-c};func main(){c:=make(chan int);go w(c);<-c}", "a deferred call in a loop requires scalar arguments"},
 		{"move across backedge", "func page()*[8]int{p:=new([8]int);return p};func w(c chan int){a:=page();for i:=range 2 {c<-i;if i==0 {q:=a;_=q[0]}}};func main(){c:=make(chan int);go w(c);<-c}", "cannot move an enclosing owner across a loop backedge"},
-		{"buffered pointer handoff", "func cell()*int{return new(int)};func w(c chan *int){p:=<-c;_=*p};func main(){c:=make(chan *int,1);go w(c);p:=cell();c<-p}", "worker requires an unbuffered shared channel"},
+		{"two shared channels", worker + "func main(){a:=make(chan int,1);b:=make(chan int,1);go w(a);go w(b)}", "worker requires the channel made by main"},
 		{"nested receive", worker + "func main(){c:=make(chan int);go w(c);x:=1 + <-c; _=x}", "unsupported expression RECV"},
-		{"query", worker + "func main(){c:=make(chan int);go w(c);_=len(c)}", "channel query requires an initialized private channel"},
 		{"range", worker + "func main(){c:=make(chan int);go w(c);for range c{}}", "unsupported range operand"},
-		{"select", worker + "func main(){c:=make(chan int);go w(c);select{case <-c:default:}}", "unsupported statement SELECT"},
+		{"select", worker + "func main(){c:=make(chan int);go w(c);select{case <-c:case c<-1:}}", "select requires one communication and default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -429,7 +427,7 @@ func main(){c:=make(chan int8,0);go w(c);v:=<-c;if v== -1{println("pass")}}`)
 func hint()int{println("evaluated");return 2}
 func w(c <-chan int){<-c}
 func main(){n:=2;_=n;c:=make(chan int,`+capExpr+`);go w(c);c<-1;c<-2}`)
-		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "channel capacity must be a positive constant") {
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "shared channel capacity must be a constant") {
 			t.Fatalf("dynamic capacity %s: %v\n%s", capExpr, err, out)
 		}
 	}
@@ -441,12 +439,14 @@ func TestWorkerCallEdges(t *testing.T) {
 		{"nil helper", `func w(c chan int){<-c};func h(){w(nil)};func main(){c:=make(chan int);go w(c);h()}`, "expected a scalar value"},
 		{"reenter main", `func w(c chan int){c<-1;main()};func main(){c:=make(chan int);go w(c);<-c}`, "worker may not call main.main"},
 		{"spin in parent", `func w(c chan int){println("worker started")};func spin(){for{}};func main(){c:=make(chan int);go w(c);spin()}`, "main reaches potentially unbounded function main.spin"},
-		{"unused spawn", `func w(c chan int){<-c};func main(){c:=make(chan int);x:=1;if x==1{return};go w(c)}`, "requires one live spawn"},
+		{"unused spawn", `func w(c chan int){<-c};func main(){c:=make(chan int);x:=1;if x==1{return};go w(c)}`, "no reachable worker launch in main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\n"+tc.code)
-			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) {
-				t.Fatalf("want %q: %v\n%s", tc.want, err, out)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, tc.want) {
+					t.Fatalf("%v: want %q: %v\n%s", flags, tc.want, err, out)
+				}
 			}
 		})
 	}

@@ -94,6 +94,9 @@ func checkWorkerMappings(t *testing.T, path string, wantMaps, wantAtWrite int, s
 	events := workerMappingEvents(t, path, sizes...)
 	var maps, payloads, stacks, markers int
 	for _, event := range events {
+		if strings.HasPrefix(strings.TrimPrefix(event, "-"), "stack") {
+			t.Fatalf("unexpected additional stack: %v", events)
+		}
 		switch event {
 		case "A", "B":
 			stacks++
@@ -144,10 +147,11 @@ func workerMappingEvents(t *testing.T, trace string, payloadSizes ...int) []stri
 			r := region{size: m[1]}
 			if r.size == "32768" {
 				stacks++
-				if stacks > 2 {
-					t.Fatalf("unexpected third stack: %s", line)
+				if stacks <= 2 {
+					r.name = string("AB"[stacks-1])
+				} else {
+					r.name = fmt.Sprintf("stack%d", stacks)
 				}
-				r.name = string("AB"[stacks-1])
 			} else {
 				if payloadSizes != nil && (payloads >= len(payloadSizes) || r.size != fmt.Sprint(payloadSizes[payloads])) {
 					t.Fatalf("unexpected payload allocation %d: %s", payloads+1, line)
@@ -258,16 +262,41 @@ func main(){
 		if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
 			t.Fatalf("run %v: %v %q", flags, err, out)
 		}
-		checkWorkerPools(t, app, 2, 8)
-		t.Run("overflow mappings", func(t *testing.T) {
-			testenv.MustHaveExecPath(t, "strace")
-			trace := filepath.Join(dir, "overflow.trace")
-			out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,munmap,write", "-o", trace, app).CombinedOutput()
-			if err != nil || string(out) != "pass\n" {
-				t.Fatalf("trace %v: %v %q", flags, err, out)
-			}
-			checkWorkerMappings(t, trace, 2, 2)
-		})
+		checkWorkerPools(t, app, 2, 10)
+	}
+}
+
+// With every worker holding a page, both subsequent allocations must use
+// overflow mappings. Main exits with one matched and 63 waiting senders.
+func TestWorkerPoolPressure(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func page(v int)*[512]int{p:=new([512]int); p[511]=v; return p}
+func w(c chan int) {
+	p:=page(1)
+	c<-p[511]
+	c<-p[511]
+}
+func main() {
+	c:=make(chan int)
+	for range 64 {go w(c)}
+	x:=<-c
+	a:=page(2); b:=page(3)
+	if x+a[511]+b[511]==6{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		app := filepath.Join(dir, "app")
+		checkWorkerPools(t, app, 0, 64)
+		var events []string
+		for i := 3; i <= 65; i++ {
+			events = append(events, fmt.Sprintf("stack%d", i))
+		}
+		want := "A B " + strings.Join(events, " ") + " 1 2 write -2 -1 -B -" + strings.Join(events, " -") + " -A"
+		checkOwnershipMappingTrace(t, app, want, 4096, 4096)
 	}
 }
 
@@ -283,10 +312,10 @@ func checkWorkerExit(t *testing.T, path string, cells, pages int, atExit func(*e
 
 func checkWorkerSnapshots(t *testing.T, path string, cells, pages int, atWrite, atExit func(*elf.File, []elf.Symbol, int)) {
 	t.Helper()
-	traceWorkerSnapshots(t, path, cells, pages, 0, atWrite, atExit)
+	traceWorkerSnapshots(t, path, cells, pages, 0, "pass\n", atWrite, atExit)
 }
 
-func traceWorkerSnapshots(t *testing.T, path string, cells, pages, exitCode int, atWrite, atExit func(*elf.File, []elf.Symbol, int)) {
+func traceWorkerSnapshots(t *testing.T, path string, cells, pages, exitCode int, wantOutput string, atWrite, atExit func(*elf.File, []elf.Symbol, int)) {
 	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
@@ -390,7 +419,7 @@ func traceWorkerSnapshots(t *testing.T, path string, cells, pages, exitCode int,
 	if err = syscall.PtraceCont(pid, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err = cmd.Wait(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exitCode || out.String() != "pass\n" {
-		t.Fatalf("exit: %v %q, want status %d and pass", err, out.String(), exitCode)
+	if err = cmd.Wait(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exitCode || out.String() != wantOutput {
+		t.Fatalf("exit: %v %q, want status %d and %q", err, out.String(), exitCode, wantOutput)
 	}
 }

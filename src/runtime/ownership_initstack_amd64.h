@@ -2,7 +2,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+#ifdef OWNERSHIP_G
 	LEAQ OWNERSHIP_G(SB), DI
+#endif
 	LEAQ (const_ownershipStackSize-8)(AX), DX
 	MOVQ $0, 0(DX) // end of the frame chain
 	MOVQ DX, g_stktopsp(DI)

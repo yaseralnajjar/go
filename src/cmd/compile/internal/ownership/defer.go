@@ -14,11 +14,22 @@ import (
 // Each entry is one static call or the drain for one bounded loop. Entries
 // execute in reverse source order; the loop drain orders its own registrations.
 type deferredCall struct {
-	call   ir.Node
-	active *ir.Name // nil for an unconditional site
+	call     ir.Node
+	recovers bool
+	active   *ir.Name // nil for an unconditional site
 }
 
 func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
+	if c.handlers[n] {
+		call := n.Call.(*ir.CallExpr)
+		// The literal has no captures. Use its direct entry so each
+		// unwind path can copy the call without cloning the literal.
+		call.Fun = call.Fun.(*ir.ClosureExpr).Func.Nname
+		c.call(call, true)
+		c.defers = append(c.defers, deferredCall{call: call, recovers: true})
+		c.canRecover = true
+		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil))
+	}
 	var group *rangeDefers
 	if len(c.loops) != 0 {
 		group = c.loops[len(c.loops)-1].defers
@@ -107,10 +118,16 @@ func (c *checker) pinDeferred(arg ir.Node, l loan) {
 	}
 }
 
-func (c *checker) deferredCalls() ir.Nodes {
+func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 	var calls ir.Nodes
 	for i := len(c.defers) - 1; i >= 0; i-- {
 		d := c.defers[i]
+		if d.recovers {
+			if !unwinding {
+				continue
+			}
+			unwinding = false
+		}
 		call := ir.DeepCopy(src.NoXPos, d.call)
 		if d.active != nil {
 			call = typecheck.Stmt(ir.NewIfStmt(call.Pos(), d.active, ir.Nodes{call}, nil))

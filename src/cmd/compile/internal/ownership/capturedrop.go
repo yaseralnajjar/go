@@ -24,7 +24,11 @@ func borrowRuntimeCall(n ir.Node) string {
 	return name.Sym().Name
 }
 
-func borrowExchange(n ir.Node, owner *ir.Name, target string) bool {
+func borrowExchange(n ir.Node, owner *ir.Name) bool {
+	target := "ownershipExchangePointer"
+	if handoffWorker(owner.Curfn) {
+		target = "ownershipWorkerExchangePointer"
+	}
 	if borrowRuntimeCall(n) != target {
 		return false
 	}
@@ -84,14 +88,6 @@ func checkCaptureBindings(fn *ir.Func, drops map[*ir.Name]*ir.Name) {
 	if len(owners) == 0 {
 		return
 	}
-	receive := func(dst, value ir.Node, target string) {
-		slot, _ := dst.(*ir.Name)
-		owner := owners[slot]
-		if owner == nil || !borrowExchange(value, owner, target) || !ir.IsNil(value.(*ir.CallExpr).Args[1]) {
-			return
-		}
-		initializers[owner]++
-	}
 	var check func(ir.Node, ir.Node) bool
 	check = func(n, next ir.Node) bool {
 		if b, ok := n.(*ir.BlockStmt); ok {
@@ -124,12 +120,16 @@ func checkCaptureBindings(fn *ir.Func, drops map[*ir.Name]*ir.Name) {
 			}
 			if v, ok := as.Y.(*ir.Name); ok && drops[v] != nil && as.X == drops[v] {
 				initializers[v]++
-			} else {
-				receive(as.X, as.Y, "ownershipExchangePointer")
 			}
 		}
 		if as, ok := n.(*ir.AssignListStmt); ok && len(as.Lhs) == 2 && len(as.Rhs) == 1 {
-			receive(as.Lhs[0], as.Rhs[0], "ownershipWorkerExchangePointer")
+			// Both main and workers receive the payload and a cancellation
+			// flag. Only the receiving direction initializes a new owner.
+			slot, _ := as.Lhs[0].(*ir.Name)
+			value := as.Rhs[0]
+			if owner := owners[slot]; owner != nil && borrowExchange(value, owner) && ir.IsNil(value.(*ir.CallExpr).Args[1]) {
+				initializers[owner]++
+			}
 		}
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return check(child, nil) })
 	}
@@ -179,10 +179,10 @@ func CheckBorrowDrops(fn *ir.Func) bool {
 		case *ir.Decl:
 			return x.X == slot
 		case *ir.AssignStmt:
-			return x.X == slot && (x.Y == owner || ir.IsNil(x.Y) || borrowExchange(x.Y, owner, "ownershipExchangePointer")) ||
+			return x.X == slot && (x.Y == owner || ir.IsNil(x.Y)) ||
 				x.Y == slot && x.X == owner && owner.Defn == x
 		case *ir.AssignListStmt:
-			return len(x.Lhs) == 2 && x.Lhs[0] == slot && len(x.Rhs) == 1 && borrowExchange(x.Rhs[0], owner, "ownershipWorkerExchangePointer")
+			return len(x.Lhs) == 2 && x.Lhs[0] == slot && len(x.Rhs) == 1 && borrowExchange(x.Rhs[0], owner)
 		case *ir.BinaryExpr:
 			return x.Op() == ir.ONE && x.X == slot && ir.IsNil(x.Y)
 		case *ir.CallExpr:

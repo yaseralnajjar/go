@@ -31,7 +31,7 @@ func (b ownedBlock) bytes() []byte { return unsafe.Slice((*byte)(b.ptr), b.size)
 func TestOwnershipPoolSaturation(t *testing.T) {
 	sizes := []uintptr{65, 255, 256, 257, 4095, 4096, 4097, 8191, 8192, 8193}
 	for i := range 66 {
-		sizes = append(sizes, uintptr(1+i%64))
+		sizes = append(sizes, uintptr(1+i%64), uintptr(65+i*123))
 	}
 	for range 16 {
 		start := make(chan struct{})
@@ -51,7 +51,7 @@ func TestOwnershipPoolSaturation(t *testing.T) {
 			}
 			blocks[b.ptr] = b
 		}
-		if cells, pages := runtime.OwnershipPoolBits(); cells != ^uint64(0) || pages != 0xff {
+		if cells, pages := runtime.OwnershipPoolBits(); cells != ^uint64(0) || pages != ^uint64(0) {
 			t.Fatalf("saturated pool bitmaps = %#x, %#x", cells, pages)
 		}
 		var drops sync.WaitGroup

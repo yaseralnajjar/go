@@ -27,12 +27,21 @@ type localChannel struct {
 func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	p, named := n.X.(*ir.Name)
 	mk, made := n.Y.(*ir.MakeExpr)
-	if c.spawnSite != nil && c.depth == 1 && direct && c.shared == nil && named && made &&
+	if c.workers.channel != nil && c.workers.channel == p && c.depth == 1 && direct && c.shared == nil && named && made &&
 		p.Defn == n && p.Class == ir.PAUTO && !p.Addrtaken() && !p.IsClosureVar() &&
-		mk.Op() == ir.OMAKECHAN && bound(mk.Len, 0) == 0 && len(mk.Init()) == 0 &&
+		mk.Op() == ir.OMAKECHAN && len(mk.Init()) == 0 &&
 		(mk.Len == nil || len(mk.Len.Init()) == 0) && handoffElement(p.Type().Elem()) {
+		capacity := bound(mk.Len, 0)
+		if capacity < 0 || capacity > ownershipabi.MaxBuffered {
+			reject(n, "shared channel capacity must be a constant within the checked buffer limit")
+			return n
+		}
 		c.shared = p
-		n.Y = sharedChan(n.Pos(), p.Type())
+		var size int64
+		if elem := p.Type().Elem(); elem.IsPtr() {
+			size = elem.Elem().Size()
+		}
+		n.Y = sharedChan(n.Pos(), p.Type(), capacity, size)
 		c.sharedMake = n
 		return n
 	}
@@ -197,6 +206,11 @@ func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dire
 
 func (c *checker) channelQuery(n, x ir.Node) {
 	p, ok := x.(*ir.Name)
+	if ok && c.shared != nil && p == c.shared {
+		// A worker can change the occupancy while the caller is parked.
+		// Read the channel at the query site, after checking its operand.
+		return
+	}
 	if !ok || c.channels[p] == nil || c.live[p] == 0 {
 		reject(n, "channel query requires an initialized private channel")
 		return
@@ -232,6 +246,9 @@ func (c *checker) finishChannels() {
 				}
 				decl.X = ch.slots
 			}
+		}
+		if c.shared != nil && (n.Op() == ir.OLEN || n.Op() == ir.OCAP) && n.(*ir.UnaryExpr).X == c.shared {
+			return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipChanInfo"), ir.Nodes{ir.NewBool(n.Pos(), n.Op() == ir.OCAP)}, false)
 		}
 		if v, ok := c.channelQueries[n]; ok {
 			return ir.NewBasicLit(n.Pos(), n.Type(), constant.MakeInt64(v))

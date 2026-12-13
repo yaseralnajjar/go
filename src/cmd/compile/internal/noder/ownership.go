@@ -6,25 +6,29 @@ package noder
 
 import "cmd/compile/internal/syntax"
 
-// Check the single-spawn restriction before constant folding can erase
-// a second go statement. The ownership pass checks the typed call later.
+// Check direct spawns before constant folding can erase a nested go
+// statement. The ownership pass checks the typed call later.
 func (pw *pkgWriter) checkOwnershipSpawns(noders []*noder) {
-	var allowed *syntax.CallStmt
+	allowed := make(map[*syntax.CallStmt]bool)
 	for _, p := range noders {
 		syntax.Inspect(p.file, func(n syntax.Node) bool {
 			switch n := n.(type) {
 			case *syntax.FuncDecl:
 				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Name.Value == "main" && n.Body != nil {
 					for _, stmt := range n.Body.List {
+						if loop, ok := stmt.(*syntax.ForStmt); ok && len(loop.Body.List) == 1 {
+							if _, ok := loop.Init.(*syntax.RangeClause); ok {
+								stmt = loop.Body.List[0]
+							}
+						}
 						if call, ok := stmt.(*syntax.CallStmt); ok && call.Tok == syntax.Go {
-							allowed = call
-							break
+							allowed[call] = true
 						}
 					}
 				}
 			case *syntax.CallStmt:
-				if n.Tok == syntax.Go && n != allowed {
-					pw.errorf(n, "ownership: goroutines are unsupported outside a single direct worker spawn in main")
+				if n.Tok == syntax.Go && !allowed[n] {
+					pw.errorf(n, "ownership: goroutines are unsupported outside direct worker spawns in main")
 				}
 			}
 			return true

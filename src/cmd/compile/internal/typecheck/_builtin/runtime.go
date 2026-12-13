@@ -318,11 +318,14 @@ func ownershipIntMapDelete(m *any, key uint64)
 func ownershipIntMapClear(m *any)
 func ownershipWrite(s string)
 func ownershipFatal()
-func ownershipSharedChan() unsafe.Pointer
+func ownershipSharedChan(capacity, elemBytes uintptr) unsafe.Pointer
+func ownershipChanReady(sending bool) bool
+func ownershipChanInfo(capacity bool) int
+func ownershipWorkerID() int
 func ownershipSpawn()
-func ownershipExchange(c unsafe.Pointer, value uint64, sending bool) uint64
+func ownershipExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)
 func ownershipWorkerExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)
-func ownershipExchangePointer(channel unsafe.Pointer, value *any, sending bool) *any
+func ownershipExchangePointer(channel unsafe.Pointer, value *any, sending bool) (*any, bool)
 func ownershipWorkerExchangePointer(channel unsafe.Pointer, value *any, sending bool) (*any, bool)
 
 // used by testing.B.Loop

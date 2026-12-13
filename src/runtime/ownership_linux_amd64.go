@@ -107,11 +107,11 @@ var ownershipCells [64]ownershipCell
 // Use the native 64-bit atomic intrinsics even when inlining is disabled.
 var ownershipUsed uint64
 
-// Bound medium storage to 64 KiB of zero-initialized static memory.
+// Bound medium storage to 512 KiB of zero-initialized static memory.
 // The kernel backs pages on demand. Overflow uses mmap.
 type ownershipPage [pageSize / 8]uint64
 
-var ownershipPages [8]ownershipPage
+var ownershipPages [64]ownershipPage
 var ownershipPagesUsed uint64
 
 // ownershipClaim returns a slot in mask, or 64 if all such slots are in use.

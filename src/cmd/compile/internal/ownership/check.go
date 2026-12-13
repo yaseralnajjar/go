@@ -64,6 +64,7 @@ func Check(pkg *ir.Package) {
 			reject(n, "package variables are unsupported")
 		}
 	}
+	handlers := recoveryHandlers(pkg.Funcs)
 	// Enroll synthesized dispatchers before collecting the checked call graph.
 	traps := make(map[*ir.Func]ir.Node)
 	for _, fn := range pkg.Funcs {
@@ -108,7 +109,7 @@ func Check(pkg *ir.Package) {
 			fn.Pragma |= ir.Nosplit
 			continue // the complete body is the verified allocation and return
 		}
-		c := checker{fn: fn, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		c := checker{fn: fn, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
 		c.frame = frameBindings(fn)
 		if c.frame != nil {
 			checkFrameUses(fn, c.frame)
@@ -137,6 +138,9 @@ func Check(pkg *ir.Package) {
 			}
 		}
 		c.initHandoff()
+		if base.Errors() != before {
+			continue
+		}
 		for _, f := range fn.Type().ParamsResults() {
 			if c.shared != nil && f.Nname == c.shared {
 				continue
@@ -188,6 +192,7 @@ func Check(pkg *ir.Package) {
 				}
 			}
 			if base.Errors() == 0 {
+				c.finishWorkers()
 				c.finishChannels()
 			}
 			if plan != nil && base.Errors() == 0 {
@@ -229,12 +234,14 @@ type checker struct {
 	captureDrops map[*ir.Name]*ir.Name
 
 	sharedMake      *ir.AssignStmt // validated definition of the shared channel
-	spawnSite       *ir.GoDeferStmt
+	workers         workerPlan
 	shared          *ir.Name // the sole shared channel local or formal
 	channels        map[*ir.Name]*localChannel
 	channelQueries  map[ir.Node]int64
 	deferFrameBytes int64 // fixed loop-defer storage reserved in this function
 	defers          []deferredCall
+	handlers        map[*ir.GoDeferStmt]bool
+	canRecover      bool
 	deferInit       ir.Nodes          // initialize registration flags before any branches
 	pinned          map[*ir.Name]bool // owners needed by a pending call
 	effects         *effects
