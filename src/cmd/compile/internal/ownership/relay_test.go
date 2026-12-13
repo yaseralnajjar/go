@@ -17,7 +17,7 @@ import (
 func TestPointerRelay(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", `package leaf
-type Big [8192]byte
+type Big [12288]byte
 func relay(p *Big, short bool) *Big {
 	if short { return p }
 	return p
@@ -103,7 +103,7 @@ func main(){
 			args, result, ok := strings.Cut(args, ")")
 			value := strings.Fields(result)
 			fields := strings.Split(args, ", ")
-			if !ok || len(value) != 2 || value[0] != "=" || len(fields) < 2 || fields[1] != "8192" {
+			if !ok || len(value) != 2 || value[0] != "=" || len(fields) < 2 || fields[1] != "12288" {
 				t.Fatalf("unexpected syscall: %s", line)
 			}
 			addr := value[1]

@@ -10,46 +10,37 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// frameBindings finds straight-line acquisitions in a function containing a
-// fixed slice result. Pointer-only functions retain their usual move rules.
-// A pointer from new on the stack, a lexical borrow and a returned formal
-// have no independently owned allocation to add to this frame.
+// frameBindings collects declarations before rewriting any control flow.
+// Only fresh results have independent storage. A returned formal borrows
+// the caller's existing storage and is checked at the point of use.
 func frameBindings(fn *ir.Func) map[*ir.Name]*ir.AssignStmt {
 	var defs map[*ir.Name]*ir.AssignStmt
-	for _, n := range fn.Body {
+	hasSlice := false
+	ir.VisitList(fn.Body, func(n ir.Node) {
 		as, ok := n.(*ir.AssignStmt)
 		if !ok {
-			continue
+			return
 		}
 		call, ok := as.Y.(*ir.CallExpr)
 		p, local := as.X.(*ir.Name)
-		if !ok || !local || p.Defn != as || call.Type() == nil || !call.Type().IsSlice() {
-			continue
+		if !ok || !local || p.Defn != as || call.Op() != ir.OCALLFUNC || call.Type() == nil {
+			return
 		}
-		if _, ok := fixedCallee(call); !ok {
-			continue
+		if call.Type().IsSlice() {
+			if _, ok := fixedCallee(call); !ok {
+				return
+			}
+			hasSlice = true
+		} else if !p.Type().IsPtr() || relaySource(call) != nil {
+			return
 		}
 		if defs == nil {
-			if !fixedHost(fn) {
-				return nil
-			}
 			defs = make(map[*ir.Name]*ir.AssignStmt)
 		}
 		defs[p] = as
-	}
-	if defs == nil {
+	})
+	if !hasSlice || !fixedHost(fn) {
 		return nil
-	}
-	for _, n := range fn.Body {
-		as, ok := n.(*ir.AssignStmt)
-		if !ok {
-			continue
-		}
-		call, ok := as.Y.(*ir.CallExpr)
-		p, local := as.X.(*ir.Name)
-		if ok && local && p.Defn == as && p.Type().IsPtr() && call.Op() == ir.OCALLFUNC && relaySource(call) == nil {
-			defs[p] = as
-		}
 	}
 	return defs
 }
@@ -64,7 +55,18 @@ func pointerFactory(call *ir.CallExpr, checkingSource bool) bool {
 	}
 	fn, sig := f.Func, f.Type()
 	if fn.Inl != nil || fn.Wrapper() || fn.Dupok() || fn.OClosure != nil || sig.HasShape() || sig.Recv() != nil ||
-		!freshPointerType(sig) || !types.Identical(call.Type(), sig.Result(0).Type) || len(call.Args) != sig.NumParams() {
+		!freshPointerType(sig) || !types.Identical(call.Type(), sig.Result(0).Type) || !scalarArguments(call, sig) {
+		return false
+	}
+	fact := typecheck.Target.OwnershipSummaries[fn]
+	if checkingSource && concreteBody(fn) {
+		return fact.Result == 0 || fact.Result == freshResult
+	}
+	return fact.Result == freshResult
+}
+
+func scalarArguments(call *ir.CallExpr, sig *types.Type) bool {
+	if len(call.Args) != sig.NumParams() {
 		return false
 	}
 	for i, f := range sig.Params() {
@@ -72,11 +74,7 @@ func pointerFactory(call *ir.CallExpr, checkingSource bool) bool {
 			return false
 		}
 	}
-	fact := typecheck.Target.OwnershipSummaries[fn]
-	if checkingSource && concreteBody(fn) {
-		return fact.Result == 0 || fact.Result == freshResult
-	}
-	return fact.Result == freshResult
+	return true
 }
 
 func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr) {
@@ -98,10 +96,13 @@ func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr) {
 func allowedFrameUse(p *ir.Name, parent ir.Node, def *ir.AssignStmt) bool {
 	switch x := parent.(type) {
 	case *ir.AssignStmt:
-		return x == def && x.X == p
+		return x.X == p && (x == def || p.Type().IsSlice() && selfAppend(x, p))
 	case *ir.Decl:
 		return x.X == p
 	case *ir.CallExpr:
+		if x.Op() == ir.OAPPEND {
+			return len(x.Args) > 0 && x.Args[0] == p
+		}
 		if borrowRuntimeCall(x) == "ownershipFree" {
 			return p.Type().IsPtr() && len(x.Args) == 2 && x.Args[0] == p
 		}
@@ -112,6 +113,11 @@ func allowedFrameUse(p *ir.Name, parent ir.Node, def *ir.AssignStmt) bool {
 		return p.Type().IsPtr() && x.Op() == ir.ODEREF && x.X == p
 	case *ir.SelectorExpr:
 		return p.Type().IsPtr() && x.Op() == ir.ODOTPTR && x.X == p
+	case *ir.SliceExpr:
+		return x.X == p && view(x.Type()) && (p.Type().IsSlice() || p.Type().Elem().IsArray())
+	case *ir.ConvExpr:
+		return x.X == p && x.Op() == ir.OCONVNOP && view(p.Type()) && view(x.Type()) &&
+			types.Identical(p.Type().Elem(), x.Type().Elem())
 	case *ir.RangeStmt:
 		return p.Type().IsSlice() && x.X == p
 	case *ir.UnaryExpr:
@@ -164,15 +170,89 @@ func frameBorrowArg(call *ir.CallExpr, arg ir.Node) bool {
 	return false
 }
 
+// movedPointer identifies only a declaration that preserves the exact
+// pointer type. A relay of a local or borrowed pointer has no drop to move.
+func movedPointer(as *ir.AssignStmt) *ir.Name {
+	dst, ok := as.X.(*ir.Name)
+	if !ok || dst.Defn != as || dst.Type() == nil || !dst.Type().IsPtr() {
+		return nil
+	}
+	v := as.Y
+	if arg := relaySource(v); arg != nil {
+		v = arg
+	}
+	src, ok := v.(*ir.Name)
+	if !ok || src == dst || !types.Identical(src.Type(), dst.Type()) {
+		return nil
+	}
+	return src
+}
+
+// A view borrows from its original base. It can be projected again or
+// consumed immediately, but cannot replace an owner or escape the call.
+func frameViewRoot(n ir.Node) *ir.Name {
+	switch n.(type) {
+	case *ir.SliceExpr, *ir.ConvExpr:
+	default:
+		return nil
+	}
+	for {
+		switch x := n.(type) {
+		case *ir.SliceExpr:
+			n = x.X
+		case *ir.ConvExpr:
+			if x.Op() != ir.OCONVNOP || !view(x.Type()) {
+				return nil
+			}
+			n = x.X
+		case *ir.Name:
+			return x
+		default:
+			return nil
+		}
+	}
+}
+
+func frameViewUse(n, parent ir.Node) bool {
+	switch x := parent.(type) {
+	case *ir.SliceExpr:
+		return x.X == n
+	case *ir.ConvExpr:
+		return x.Op() == ir.OCONVNOP && view(x.Type()) && types.Identical(n.Type().Elem(), x.Type().Elem())
+	case *ir.CallExpr:
+		return frameBorrowArg(x, n)
+	case *ir.UnaryExpr:
+		return x.Op() == ir.OLEN || x.Op() == ir.OCAP
+	case *ir.RangeStmt:
+		return x.X == n
+	case *ir.IndexExpr:
+		return x.X == n && x.Op() == ir.OINDEX
+	case *ir.BinaryExpr:
+		return (x.Op() == ir.OEQ || x.Op() == ir.ONE) && (ir.IsNil(x.X) || ir.IsNil(x.Y))
+	}
+	return false
+}
+
 func checkFrameUses(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt) {
 	var visit func(ir.Node, ir.Node)
 	visit = func(n, parent ir.Node) {
+		if as, ok := n.(*ir.AssignStmt); ok {
+			if p, ok := as.X.(*ir.Name); ok && p.Defn == as && p.Type().IsPtr() &&
+				(defs[movedPointer(as)] != nil || as.Y != nil && as.Y.Op() == ir.ORECV) {
+				defs[p] = as
+			}
+		}
 		if call, ok := n.(*ir.CallExpr); ok && call.Type() != nil && call.Type().IsPtr() && defs[relayRoot(call)] != nil && !borrowedRelayUse(call, parent) {
-			reject(call, "cannot transfer or reassign an owner in a fixed allocation frame")
+			if as, ok := parent.(*ir.AssignStmt); !ok || movedPointer(as) != relayRoot(call) {
+				reject(call, "cannot transfer or reassign an owner in a fixed allocation frame")
+			}
+		}
+		if defs[frameViewRoot(n)] != nil && !frameViewUse(n, parent) {
+			reject(n, "a view of an owned allocation must be borrowed immediately")
 		}
 		if p, ok := n.(*ir.Name); ok && defs[p] != nil && !allowedFrameUse(p, parent, defs[p]) {
 			// bind diagnoses moves and reassignments at their source.
-			if _, assignment := parent.(*ir.AssignStmt); !assignment {
+			if parent.Op() != ir.OAS && parent.Op() != ir.OSEND {
 				reject(parent, "unsupported use of a fixed allocation owner")
 			}
 		}

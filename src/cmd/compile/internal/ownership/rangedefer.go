@@ -190,3 +190,38 @@ func (g *rangeDefers) finish(n *ir.RangeStmt) {
 	trips := ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(g.trips))
 	g.drain.Body = ir.Nodes{typecheck.Stmt(ir.NewRangeStmt(pos, k, nil, trips, body, false))}
 }
+
+// rangeDeferFailure recognizes only the failure edge emitted by finish.
+// The ordinal starts at -1 and advances once before each registration.
+// No source statement can name the private ordinal.
+func (a *fixedAudit) rangeDeferFailure(n, parent ir.Node) bool {
+	guard, ok := parent.(*ir.IfStmt)
+	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 1 || guard.Else[0] != n ||
+		len(n.Init()) != 0 || len(n.(*ir.CallExpr).Args) != 0 {
+		return false
+	}
+	loop, ok := a.statements[guard].(*ir.RangeStmt)
+	if !ok || len(loop.Body) != 2 || loop.Body[1] != guard || len(loop.Init()) == 0 {
+		return false
+	}
+	trips := bound(loop.X, -1)
+	check, ok := guard.Cond.(*ir.BinaryExpr)
+	if !ok || check.Op() != ir.OLT || len(check.Init()) != 0 || trips < 1 || trips > maxDeferTrips ||
+		len(check.Y.Init()) != 0 || bound(check.Y, -1) != trips {
+		return false
+	}
+	index, ok := check.X.(*ir.ConvExpr)
+	if !ok || index.Op() != ir.OCONV && index.Op() != ir.OCONVNOP || index.Type().Kind() != types.TUINT || len(index.Init()) != 0 {
+		return false
+	}
+	ordinal, ok := index.X.(*ir.Name)
+	if !ok || !ordinal.AutoTemp() || ordinal.Type().Kind() != types.TINT || ordinal.Addrtaken() {
+		return false
+	}
+	seed, ok := loop.Init()[len(loop.Init())-1].(*ir.AssignStmt)
+	if !ok || seed.X != ordinal || seed.Y == nil || len(seed.Init()) != 0 || len(seed.Y.Init()) != 0 || bound(seed.Y, 0) != -1 || !ir.IsConst(seed.Y, constant.Int) {
+		return false
+	}
+	step, ok := loop.Body[0].(*ir.AssignOpStmt)
+	return ok && step.X == ordinal && step.AsOp == ir.OADD && len(step.Init()) == 0 && len(step.Y.Init()) == 0 && bound(step.Y, 0) == 1
+}

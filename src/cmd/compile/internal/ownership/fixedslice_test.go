@@ -61,18 +61,40 @@ func TestFixedSliceResults(t *testing.T) {
 	}
 }
 
+func TestImportedSliceFactoryParameters(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Sized(n int) []byte {return make([]byte,0,64)}
+func Many(a,b,c,d,e,f,g,h int, last bool) []int {return make([]int,1,4)}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func inc(n *int)int{*n++;return *n}
+func main(){
+	n:=0
+	s:=leaf.Sized(inc(&n))
+	t:=leaf.Many(1,2,3,4,5,6,7,inc(&n),true)
+	if n==2 && len(s)==0 && cap(s)==64 && len(t)==1 && cap(t)==4 {println("pass")}
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, msg)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("run %v: %v, %q", flags, err, out)
+		}
+	}
+}
+
 func TestFixedSliceRejections(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/factory.go", fixedLeaf)
 	for _, tc := range []struct{ name, decl, body, want string }{
-		{"ifInit", "", "if s:=leaf.New();len(s)>0 {}", "top-level local"},
-		{"forInit", "", "for s:=leaf.New();len(s)>0; {break}", "slice assignment requires a local owner"},
-		{"switchInit", "", "switch s:=leaf.New();len(s){case 1:}", "slice assignment requires a local owner"},
 		{"callArgument", "", "_=leaf.Sum(leaf.New())", "expected a borrow"},
 		{"rangeCall", "", "for range leaf.New(){}", "expected a borrow"},
 		{"spawnFactory", "", "go leaf.New()", "goroutine"},
 		{"indirect", "", "f:=leaf.New;s:=f();_=len(s)", "unsupported local type"},
-		{"gotoHost", "", "s:=leaf.New();goto L;L:_=len(s)", "top-level local"},
+		{"gotoHost", "", "s:=leaf.New();goto L;L:_=len(s)", "local declaration"},
 		{"method", "type V int;func (V) F()[]byte{return make([]byte,1)}", "", "unsupported function declaration"},
 		{"extraStatement", "func F()[]byte{println(1);return make([]byte,1)}", "", "cannot return a slice borrow"},
 		{"nonconstant", "func C()int{return 1};func F()[]byte{return make([]byte,C())}", "", "cannot return a slice borrow"},
@@ -86,21 +108,19 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"shortCap", "func F()[]byte{s:=make([]byte,6);return s[:1:1]}", "", "cannot return a slice borrow"},
 		{"namedSlice", "type S []byte;func F()S{return make(S,1)}", "", "cannot return a slice borrow"},
 		{"namedResult", "func F()(s []byte){return make([]byte,1)}", "", "cannot return a slice borrow"},
-		{"parameter", "func F(n int)[]byte{return make([]byte,1)}", "", "cannot return a slice borrow"},
+		{"parameter", "func F(n *int)[]byte{return make([]byte,1)}", "", "cannot return a slice borrow"},
 		{"zero", "func F()[]byte{return make([]byte,0)}", "", "cannot return a slice borrow"},
 		{"tooLarge", "func F()[]uint64{return make([]uint64,1<<46)}", "", "cannot return a slice borrow"},
 		{"element", "func F()[]struct{}{return make([]struct{},2)}", "", "cannot return a slice borrow"},
-		{"deferInHost", "func note(){}", "s:=leaf.New();defer note();_=len(s)", "top-level local"},
-		{"nested", "", "if true { x:=leaf.New();_=len(x) }", "top-level local"},
-		{"loop", "", "for range 2 { x:=leaf.New();_=len(x) }", "top-level local"},
-		{"rebind", "", "s:=leaf.New();s=leaf.New();_=len(s)", "top-level local"},
-		{"append", "", "s:=leaf.New();s=append(s,1);_=len(s)", "cannot grow"},
-		{"reslicedBorrow", "", "s:=leaf.New();_=leaf.Sum(s[:0])", "unsupported use of a fixed allocation owner"},
+		{"deferInHost", "func note(s []leaf.Word){}", "s:=leaf.New();defer note(s);_=len(s)", "local declaration"},
+		{"rebind", "", "s:=leaf.New();s=leaf.New();_=len(s)", "local declaration"},
+		{"appendDuringRange", "", "s:=leaf.New();for range s {s=append(s,1)}", "cannot grow a slice borrowed by range"},
+		{"reslicedBorrow", "", "s:=leaf.New();v:=s[:0];_=leaf.Sum(v)", "must be borrowed immediately"},
 		{"copyHeader", "", "s:=leaf.New();t:=s;_=len(t)", "fresh constant-size"},
-		{"mutateHeader", "func reset(p *[]leaf.Word){ *p=nil }", "s:=leaf.New();reset(&s)", "fixed slice result requires a top-level local"},
-		{"closure", "", "s:=leaf.New();func(){_=len(s)}()", "top-level local"},
+		{"mutateHeader", "func reset(p *[]leaf.Word){ *p=nil }", "s:=leaf.New();reset(&s)", "fixed slice result requires a local declaration"},
+		{"closure", "", "s:=leaf.New();func(){_=len(s)}()", "local declaration"},
 		{"global", "var s=leaf.New()", "_=len(s)", "package variables"},
-		{"worker", "func worker(ch chan int){s:=leaf.New();ch<-len(s)}", "c:=make(chan int);go worker(c);_= <-c", "top-level local"},
+		{"worker", "func worker(ch chan int){s:=leaf.New();ch<-len(s)}", "c:=make(chan int);go worker(c);_= <-c", "local declaration"},
 		{"genericFactory", "func F[T ~int]()[]T{return make([]T,2)}", "s:=F[int]();_=len(s)", "cannot return a slice borrow"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -138,7 +158,7 @@ func TestFixedSliceSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []byte("GoOB\x03\x00\x02\x09\x02")
+	want := []byte(summaryPrefix + "\x00\x02\x09\x02")
 	if bytes.Count(obj, want) != 1 {
 		t.Fatal("missing unique fixed slice summary")
 	}
@@ -158,12 +178,12 @@ func TestFixedSliceSummary(t *testing.T) {
 	}
 	for _, tc := range []struct{ record, diagnostic string }{
 		{"GoOB\x02\x00\x02\x09\x02", "no fixed slice certificate for leaf.F"},
-		{"GoOB\x03\x00\x01\x09\x02", "invalid bitmap length"},
-		{"GoOB\x03\x00\x02\x00\x02", "invalid slice allocation size"},
-		{"GoOB\x03\x00\x02\x09\x01", "result kind does not match signature"},
-		{"GoOB\x03\x00\x02\x09\x00", "invalid slice allocation size"},
-		{"GoOB\x03\x00\x02\x09\x03", "invalid slice allocation size"},
-		{"GoOB\x03\x00\x02\x89\x00", "invalid slice capacity"},
+		{summaryPrefix + "\x00\x01\x09\x02", "invalid bitmap length"},
+		{summaryPrefix + "\x00\x02\x00\x02", "invalid slice allocation size"},
+		{summaryPrefix + "\x00\x02\x09\x01", "result kind does not match signature"},
+		{summaryPrefix + "\x00\x02\x09\x00", "invalid slice allocation size"},
+		{summaryPrefix + "\x00\x02\x09\x03", "invalid slice allocation size"},
+		{summaryPrefix + "\x00\x02\x89\x00", "invalid slice capacity"},
 	} {
 		modified := bytes.Replace(obj, want, []byte(tc.record), 1)
 		refreshExportFingerprint(t, modified)
@@ -224,7 +244,7 @@ func clean() bool {
 }
 func main(){for range 10000 {dirty();if !clean(){return}}; println("ok")}`
 
-	for _, capacity := range []int{64, 65, 4096} {
+	for _, capacity := range []int{64, 65, 256, 257, 4096, 4097, 8192} {
 		for _, tc := range []struct {
 			source string
 			flags  []string
@@ -277,6 +297,104 @@ func BenchmarkFixedSliceAcquisitions(b *testing.B) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestFactoryAppend(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", fixedLeaf+`
+func Small() []uint64 {return make([]uint64,0,1)}
+func Room() []byte {return make([]byte,0,8193)}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func work(k int) int {
+	s:=leaf.Small()
+	if k==0{return cap(s)}
+	for i:=range k {s=append(s,uint64(i))}
+	total:=0
+	for _,v:=range s{total+=int(v)}
+	return total
+}
+func loop(limit int)int{
+	total:=0
+	for i:=range limit{
+		p:=leaf.Room()
+		if i==0 {continue}
+		m:=make(map[int]int)
+		m[i]=i
+		p=append(p,1,2)
+		t:=leaf.New()
+		t=append(t,4)
+		if i==3 {break}
+		total+=len(p)+len(t)+m[i]
+	}
+	return total
+}
+func main(){
+	if work(0)!=1 || work(1)!=0 || work(4096)!=4096*4095/2 || loop(4)!=23 {return}
+	println("pass")
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, msg)
+		}
+		if got, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(got) != "pass\n" {
+			t.Fatalf("run %v: %v, %q", flags, err, got)
+		}
+	}
+}
+
+// Capacity is a storage bound, never evidence of an initialized length.
+// In the absence of a proof, the bounds check must survive to the linker.
+func TestFixedSliceIndexPastLength(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/factory.go", fixedLeaf)
+	for _, tc := range []struct{ name, body string }{
+		{"empty", "s:=empty();s[0]=1"},
+		{"pastEnd", "s:=short();s[1]=1"},
+		{"imported", "s:=leaf.Spare();s[0]=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type word = leaf.Word
+func empty() []byte { return make([]byte,0,100) }
+func short() []byte { return make([]byte,1,100) }
+func main(){`+tc.body+"}")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "runtime.panicBounds") {
+					t.Fatalf("build %v: expected an unproved bounds check, got %v\n%s", flags, err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestRangeDeferWithOwners(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", fixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func note(n int){if n==0{println("zero")}else{println("one")}}
+func work(last int) int{
+	s:=leaf.New()
+	for i:=range 2 {
+		p:=leaf.Spare()
+		defer note(i)
+		if i==last {return cap(p)+len(s)}
+	}
+	return len(s)
+}
+func main(){if work(0)==8200 && work(1)==8200 && work(3)==7 {println("pass")}}
+`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, msg)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "zero\none\nzero\none\nzero\npass\n" {
+			t.Fatalf("run %v: %v, %q", flags, err, out)
 		}
 	}
 }

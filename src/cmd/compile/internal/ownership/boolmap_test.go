@@ -260,7 +260,6 @@ func TestBoolMapRejections(t *testing.T) {
 		{"param", "func f(m map[bool]int){};func main(){m:=make(map[bool]int);f(m)}", "unsupported parameter or result type"},
 		{"return", "func f() map[bool]int{m:=make(map[bool]int);return m};func main(){}", "unsupported parameter or result type"},
 		{"range", "func main(){m:=make(map[bool]int);for k:=range m{_=k}}", "unsupported range operand"},
-		{"hint", "func main(){n:=2;m:=make(map[bool]int,n);_=len(m)}", "map requires a fresh local make"},
 		{"literal", "func main(){m:=map[bool]int{true:1};_=len(m)}", "map requires a fresh local make"},
 		{"ptr", "func main(){m:=make(map[bool]*int);m[true]=new(int)}", "unsupported local type"},
 		{"key", "func main(){m:=make(map[float64]int);m[0]=1}", "unsupported local type"},
@@ -277,9 +276,8 @@ func TestBoolMapRejections(t *testing.T) {
 		{"moved_inc_key", "func main(){p:=new(bool);q:=p;m:=make(map[bool]int);m[*p]++;_=*q}", "expected a live owner or borrowed parameter"},
 		{"moved_op_value", "func main(){p:=new(int);q:=p;m:=make(map[bool]int);m[true]+=*p;_=*q}", "expected a live owner or borrowed parameter"},
 		{"moved_cond_key", "func main(){p:=new(bool);q:=p;m:=make(map[bool]int);for m[*p]<0{};_=*q}", "expected a live owner or borrowed parameter"},
-		{"constant_hint", "func main(){m:=make(map[bool]int,2);_=len(m)}", "map requires a fresh local make"},
 		{"nil_compare", "func main(){m:=make(map[bool]int);if m==nil{return}}", "expected a scalar value"},
-		{"moved_hint", "func main(){p:=new(int);q:=p;m:=make(map[bool]int,*p);_=*q;_=len(m)}", "map requires a fresh local make"},
+		{"moved_hint", "func main(){p:=new(int);q:=p;m:=make(map[bool]int,*p);_=*q;_=len(m)}", "expected a live owner or borrowed parameter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\n"+tc.code)

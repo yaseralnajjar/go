@@ -192,9 +192,6 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	}
 	fact := ir.OwnershipSummary{Result: result}
 	if result == fixedSliceResult {
-		if count != 0 {
-			return nil, errors.New("invalid slice factory arity")
-		}
 		fact.SliceCap, ok = summaryUint(r)
 		if !ok {
 			return nil, errors.New("invalid slice capacity")

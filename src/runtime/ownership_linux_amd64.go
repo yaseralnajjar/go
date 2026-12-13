@@ -107,11 +107,11 @@ var ownershipCells [64]ownershipCell
 // Use the native 64-bit atomic intrinsics even when inlining is disabled.
 var ownershipUsed uint64
 
-// Two page slots allow a caller to keep one medium object live while a
-// callee repeatedly acquires and releases another. Overflow uses mmap.
-type ownershipPage [512]uint64
+// Bound medium storage to 64 KiB of zero-initialized static memory.
+// The kernel backs pages on demand. Overflow uses mmap.
+type ownershipPage [pageSize / 8]uint64
 
-var ownershipPages [2]ownershipPage
+var ownershipPages [8]ownershipPage
 var ownershipPagesUsed uint64
 
 // ownershipClaim returns a slot in mask, or 64 if all such slots are in use.
@@ -132,6 +132,10 @@ func ownershipClaim(used *uint64, mask uint64) uint {
 	}
 }
 
+// ownershipAlloc returns size zeroed bytes. A larger pool slot may have
+// an uncleared suffix. Callers must request all bytes they can expose,
+// including spare slice capacity and the map's entry and bucket arrays.
+//
 //go:nosplit
 func ownershipAlloc(size uintptr) unsafe.Pointer {
 	switch {
@@ -156,7 +160,16 @@ func ownershipAlloc(size uintptr) unsafe.Pointer {
 				racemalloc(unsafe.Pointer(page), unsafe.Sizeof(*page))
 				racewriterangepc(unsafe.Pointer(page), unsafe.Sizeof(*page), sys.GetCallerPC(), abi.FuncPCABIInternal(ownershipAlloc))
 			}
-			*page = ownershipPage{}
+			// Only the requested prefix can be exposed. Clearing a fixed
+			// prefix keeps these stores inline even in unoptimized builds.
+			switch {
+			case size <= 256:
+				*(*[32]uint64)(page[:]) = [32]uint64{}
+			case size <= 4096:
+				*(*[512]uint64)(page[:]) = [512]uint64{}
+			default:
+				*page = ownershipPage{}
+			}
 			return unsafe.Pointer(page)
 		}
 	}

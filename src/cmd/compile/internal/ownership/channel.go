@@ -11,6 +11,7 @@ import (
 	"cmd/internal/src"
 	"go/constant"
 	"internal/abi/ownershipabi"
+	"slices"
 )
 
 // A private channel can advance only in its defining control-flow body. Its head and
@@ -18,6 +19,7 @@ import (
 // itself runs repeatedly. Only the queued scalar values need runtime storage.
 type localChannel struct {
 	slots                 *ir.Name
+	owners                []*ir.Name // pending pointer transfers, in FIFO order
 	capacity, head, count int64
 	closed                bool
 }
@@ -37,8 +39,8 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	if !direct || !named || p.Class != ir.PAUTO || p.Curfn != c.fn || p.Defn != n ||
 		p.Addrtaken() || p.IsClosureVar() || c.channels[p] != nil ||
 		!made || mk.Op() != ir.OMAKECHAN || len(mk.Init()) != 0 ||
-		mk.Len == nil || len(mk.Len.Init()) != 0 || !scalar(p.Type().Elem()) {
-		reject(n, "channel requires a fresh private buffered make with scalar elements")
+		mk.Len == nil || len(mk.Len.Init()) != 0 || !handoffElement(p.Type().Elem()) {
+		reject(n, "channel requires a fresh private buffered make with scalar elements or owned pointers")
 		return n
 	}
 	capacity := bound(mk.Len, -1) // accepts only an exact integer literal
@@ -50,9 +52,16 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	if c.channels == nil {
 		c.channels = make(map[*ir.Name]*localChannel)
 	}
-	ch := &localChannel{capacity: capacity, slots: typecheck.TempAt(n.Pos(), c.fn, types.NewArray(elem, capacity))}
+	ch := &localChannel{capacity: capacity}
+	if !elem.IsPtr() {
+		ch.slots = typecheck.TempAt(n.Pos(), c.fn, types.NewArray(elem, capacity))
+	}
 	c.channels[p] = ch
 	c.declare(p)
+	if ch.slots == nil {
+		// Pointer sends create individual bindings instead of an array.
+		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), ir.TakeInit(n)))
+	}
 	// No slot is read before a send in this execution of the block.
 	return ir.InitExpr(ir.TakeInit(n), typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil)))
 }
@@ -82,6 +91,9 @@ func (c *checker) sendLocal(n *ir.SendStmt, direct bool) ir.Node {
 	if ch.closed || ch.count == ch.capacity {
 		reject(n, "channel send may block or send on a closed channel")
 		return n
+	}
+	if ch.slots == nil {
+		return c.enqueueOwner(ch, n)
 	}
 	// The send value, including len(ch), is evaluated before enqueue.
 	c.value(n.Value)
@@ -140,6 +152,9 @@ func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dire
 	if n != recv && len(recv.Init()) != 0 {
 		reject(recv, "unsupported channel receive initializer")
 		return n
+	}
+	if ch.slots == nil {
+		return c.dequeueOwner(ch, n, recv, dst)
 	}
 	for _, d := range dst {
 		p, ok := d.(*ir.Name)
@@ -212,6 +227,9 @@ func (c *checker) finishChannels() {
 				return n
 			}
 			if ch := c.channels[decl.X]; ch != nil {
+				if ch.slots == nil {
+					return typecheck.Stmt(ir.NewBlockStmt(decl.Pos(), nil))
+				}
 				decl.X = ch.slots
 			}
 		}
@@ -244,4 +262,52 @@ func (c *checker) finishChannels() {
 	for i, n := range c.fn.Body {
 		c.fn.Body[i] = replace(n)
 	}
+}
+
+// A queued pointer owns its allocation even if execution leaves the block
+// before a receive. Use a fresh compiler temporary per send so a subsequent
+// enqueue cannot overwrite an owner that has already left the queue.
+func (c *checker) enqueueOwner(ch *localChannel, send *ir.SendStmt) ir.Node {
+	p := sentOwner(c.fn, send)
+	if p == nil || c.live[p] != c.depth || c.dropSlot(p) != p || !slices.Contains(c.heap, p) {
+		reject(send, "private pointer send requires a live owner in the channel block")
+		return send
+	}
+	slot := typecheck.TempAt(send.Pos(), c.fn, p.Type())
+	as := ir.NewAssignStmt(send.Pos(), slot, p)
+	slot.Defn = as
+	as.Def = true
+	as.SetInit(ir.TakeInit(send))
+	if c.frame[p] != nil {
+		c.frame[slot] = as
+	}
+	ch.owners = append(ch.owners, slot)
+	ch.count++
+	return c.bind(typecheck.Stmt(as).(*ir.AssignStmt), true)
+}
+
+func (c *checker) dequeueOwner(ch *localChannel, n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes) ir.Node {
+	if len(ch.owners) == 0 {
+		reject(n, "private pointer receive requires a queued owner")
+		return n
+	}
+	as, ok := n.(*ir.AssignStmt)
+	if !ok || len(dst) != 1 || len(recv.Init()) != 0 {
+		reject(n, "private pointer receive requires a fresh local owner")
+		return n
+	}
+	p, ok := as.X.(*ir.Name)
+	if !ok || p.Defn != as || p.Class != ir.PAUTO || p.Curfn != c.fn || p.Addrtaken() ||
+		!types.Identical(p.Type(), ch.owners[0].Type()) {
+		reject(n, "private pointer receive requires a fresh local owner")
+		return n
+	}
+	if _, captured := c.captureDrops[p]; captured {
+		reject(n, "cannot capture a private pointer receive")
+		return n
+	}
+	as.Y = ch.owners[0]
+	ch.owners = ch.owners[1:]
+	ch.count--
+	return c.bind(as, true)
 }

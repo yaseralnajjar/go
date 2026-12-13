@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,7 +23,7 @@ func TestIntegerMapWorkerCleanup(t *testing.T) {
 		name                string
 		count, cells, pages int
 	}{
-		{"cell", 2, 1, 0}, {"page", 33, 0, 1}, {"mapping", 513, 0, 0},
+		{"cell", 2, 1, 0}, {"page", 33, 0, 1}, {"page7KiB", 128, 0, 1}, {"mapping", 513, 0, 0},
 	} {
 		for _, exchange := range []string{"c<-len(m)", "<-c"} {
 			t.Run(fmt.Sprintf("%s/%s", tc.name, exchange), func(t *testing.T) {
@@ -55,9 +56,11 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==%d{println("pass")}}
 					if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,munmap,write", "-o", path, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
 						t.Fatalf("trace: %v %s", err, out)
 					}
-					// Four loop-local tables and the suspended table each grow
-					// through four private mappings from 7 KiB to 56 KiB.
-					checkWorkerMappings(t, path, 20, 1)
+					// The 7 KiB table fits in the second pool. Each of four
+					// loop-local tables and the suspended table then uses
+					// three mappings, of 14, 28 and 56 KiB.
+					sizes := slices.Repeat([]int{14 << 10, 28 << 10, 56 << 10}, 5)
+					checkWorkerMappings(t, path, len(sizes), 1, sizes...)
 				}
 			})
 		}

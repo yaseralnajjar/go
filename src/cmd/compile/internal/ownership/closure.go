@@ -37,6 +37,10 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 			case *ir.IfStmt:
 				collect(n.Body)
 				collect(n.Else)
+			case *ir.SwitchStmt:
+				for _, cc := range n.Cases {
+					collect(cc.Body)
+				}
 			case *ir.ForStmt:
 				collect(n.Body)
 			case *ir.RangeStmt:

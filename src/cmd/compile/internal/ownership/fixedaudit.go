@@ -12,25 +12,33 @@ import (
 )
 
 // Reconstruct ownership from the lowered declarations and certified callees.
-// A binding has a single definition at function scope. The ordered list of
-// reached definitions is therefore also the list of outstanding allocations.
+// Each binding has a single definition in its block. A loop reuses a slot
+// only after the previous iteration has discharged all its local owners.
 type frameOwner struct {
-	def   *ir.AssignStmt
-	bytes int64
+	def    *ir.AssignStmt
+	bytes  int64
+	length int64 // confirmed initial slice length, zero if unavailable
 }
 
 type fixedAudit struct {
-	owners     map[*ir.Name]frameOwner
-	statements map[ir.Node]ir.Node
-	mixed      bool
-	defined    map[*ir.Name]bool
-	exits      int
-	loops      int
-	problem    string
-	at         ir.Node
+	epilogue    epilogue
+	bounded     []*ir.IndexExpr
+	owners      map[*ir.Name]frameOwner
+	containers  map[*ir.AssignStmt]*ir.Name // map or growing slice declaration
+	storage     map[*ir.Name]*ir.Name       // growing slice to allocation record
+	records     map[*ir.Name]*ir.AssignStmt // allocation record to initializer
+	statements  map[ir.Node]ir.Node
+	moves       map[*ir.Name]*ir.Name // destination to previous binding
+	slots       map[*ir.Name]int      // cleanup position of a moved allocation
+	defined     map[*ir.Name]bool
+	exits       int
+	loops       []int // live prefix preserved by break and continue
+	switchScope *switchExit
+	problem     string
+	at          ir.Node
 }
 
-func checkFixedConsumers(pkg *ir.Package) {
+func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, string)) {
 	for _, fn := range pkg.Funcs {
 		calls := pkg.OwnershipFrameCalls[fn]
 		if len(calls) == 0 {
@@ -38,77 +46,136 @@ func checkFixedConsumers(pkg *ir.Package) {
 			// the source checker never recorded. Check those bodies as well.
 			var a fixedAudit
 			if !a.uses(fn, nil) {
-				reject(a.at, "frame audit: "+a.problem)
+				report(a.at, "frame audit: "+a.problem)
 			}
 			continue
 		}
 		delete(pkg.OwnershipFrameCalls, fn)
 		if !fixedHost(fn) {
-			reject(fn, "invalid fixed slice consumer")
+			report(fn, "frame audit: invalid allocation consumer")
 			continue
 		}
 		a := fixedAudit{owners: make(map[*ir.Name]frameOwner), defined: make(map[*ir.Name]bool)}
-		var oracle ir.ReassignOracle
-		for _, node := range fn.Body {
+		var oracle *ir.ReassignOracle
+		ir.VisitList(fn.Body, func(node ir.Node) {
 			as, ok := node.(*ir.AssignStmt)
 			if !ok {
-				continue
+				return
 			}
 			call, ok := as.Y.(*ir.CallExpr)
 			p, local := as.X.(*ir.Name)
-			if !ok || !local || calls[call] == nil {
-				continue
+			if !local || !ok || calls[call] == nil {
+				return
 			}
 			if !fixedAcquisition(fn, as, p, call) || calls[call] != p || a.owners[p].def != nil {
-				reject(as, "frame audit: invalid allocation binding")
-				continue
+				report(as, "frame audit: invalid allocation binding")
+				return
 			}
-			var bytes int64
+			var bytes, length int64
 			switch {
 			case p.Type().IsSlice():
 				fact, ok := fixedCallee(call)
 				if !ok {
-					reject(as, "frame audit: missing fixed slice certificate")
-					continue
+					report(as, "frame audit: missing fixed slice certificate")
+					return
 				}
 				bytes = int64(fact.SliceCap * fact.ElemBytes)
+				// Only local factories have a verified length. The import
+				// summary describes the allocation capacity, not its length.
+				if f := call.Fun.(*ir.Name).Func; concreteBody(f) {
+					lengthFact, n, ok := fixedFactorySummary(f)
+					if !ok || lengthFact.SliceCap != fact.SliceCap {
+						report(as, "frame audit: invalid local slice factory")
+						return
+					}
+					length = n
+				}
 			case p.Type().IsPtr():
-				if !a.mixed {
+				if oracle == nil {
+					oracle = new(ir.ReassignOracle)
 					oracle.Init(fn)
-					a.mixed = true
 				}
 				if !pointerFactory(call, false) || oracle.Reassigned(p) {
-					reject(as, "frame audit: invalid fresh pointer acquisition")
-					continue
+					report(as, "frame audit: invalid fresh pointer acquisition")
+					return
 				}
 				bytes = p.Type().Elem().Size()
 			default:
-				reject(as, "frame audit: unsupported allocation kind")
-				continue
+				report(as, "frame audit: unsupported allocation kind")
+				return
 			}
-			a.owners[p] = frameOwner{as, bytes}
+			a.owners[p] = frameOwner{def: as, bytes: bytes, length: length}
 			if base.Flag.LowerM > 1 {
 				base.WarnfAt(as.Pos(), "ownership: verified allocation of %d bytes for %v", bytes, p)
 			}
-		}
+		})
 		if len(a.owners) != len(calls) {
-			reject(fn, "frame audit: acquisition was removed or moved")
+			report(fn, "frame audit: acquisition was removed or moved")
 			continue
 		}
+		if oracle != nil {
+			a.findMoves(fn, oracle)
+		}
+		a.containersIn(pkg, fn)
 		if a.uses(fn, nil) {
+			for as := range a.containers {
+				if a.statements[as] == nil {
+					a.fail(as, "missing container declaration")
+				}
+			}
 			a.flow(fn.Body, nil, true)
 		}
 		if a.problem != "" {
-			reject(a.at, "frame audit: "+a.problem)
+			report(a.at, "frame audit: "+a.problem)
 			continue
 		}
+		if base.Errors() != 0 {
+			continue
+		}
+		for _, idx := range a.bounded {
+			idx.SetBounded(true)
+		}
+		if optimize {
+			ir.WithFunc(fn, func() {
+				a.scalarize(fn)
+				a.shareReturns(fn)
+			})
+		}
 		if base.Errors() == 0 && base.Flag.LowerM > 1 {
-			base.WarnfAt(fn.Pos(), "ownership: verified %d fixed allocations in %v on %d exits", len(a.owners), fn, a.exits)
+			base.WarnfAt(fn.Pos(), "ownership: verified %d fixed allocations in %v on %d exits", len(calls), fn, a.exits)
 		}
 	}
 	for fn := range pkg.OwnershipFrameCalls {
-		reject(fn, "fixed slice consumer disappeared during compilation")
+		report(fn, "frame audit: allocation consumer disappeared during compilation")
 	}
+}
+
+// findMoves follows defining assignments in lexical order. A move has
+// no allocation of its own. Its destination inherits the source's exact
+// storage type and position in the release order.
+func (a *fixedAudit) findMoves(fn *ir.Func, oracle *ir.ReassignOracle) {
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok {
+			return
+		}
+		src := movedPointer(as)
+		if src == nil || a.owners[src].def == nil {
+			return
+		}
+		dst := as.X.(*ir.Name)
+		if dst.Curfn != fn || dst.Class != ir.PAUTO || dst.Addrtaken() || dst.Esc() == ir.EscHeap ||
+			a.owners[dst].def != nil || oracle.Reassigned(dst) {
+			a.fail(as, "invalid pointer move")
+			return
+		}
+		if a.moves == nil {
+			a.moves = make(map[*ir.Name]*ir.Name)
+			a.slots = make(map[*ir.Name]int)
+		}
+		a.moves[dst] = src
+		a.owners[dst] = frameOwner{def: as, bytes: a.owners[src].bytes}
+	})
 }
 
 func fixedAcquisition(fn *ir.Func, as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr) bool {
@@ -123,34 +190,77 @@ func (a *fixedAudit) fail(n ir.Node, msg string) {
 	}
 }
 
-// A release cannot be hidden in an initializer or evaluated as part of
-// another expression. Only statement lists traversed by flow may contain it.
-func (a *fixedAudit) recordStatements(parent ir.Node, list ir.Nodes) {
-	for _, n := range list {
-		a.statements[n] = parent
+// The front end stores map lookups and multiple-result scalar calls in
+// the first result's initializer. Neither may introduce a hidden owner.
+func frameInitializer(n ir.Node) bool {
+	switch n.Op() {
+	case ir.ODCL, ir.OAS, ir.OAS2:
+		return true
+	case ir.OAS2MAPR, ir.OAS2FUNC:
+		as := n.(*ir.AssignListStmt)
+		for _, dst := range as.Lhs {
+			if !ir.IsBlank(dst) && !scalar(dst.Type()) {
+				return false
+			}
+		}
+		return true
 	}
+	return false
+}
+
+// Visit each branch in its own lexical scope. Check non-body operands,
+// including hidden operands, with only the incoming owners in scope.
+func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
+	if a.statements == nil {
+		a.statements = make(map[ir.Node]ir.Node)
+	}
+	for _, list := range lists {
+		for _, stmt := range list {
+			if a.statements[stmt] != nil {
+				a.fail(stmt, "repeated statement in allocation frame")
+				return false
+			}
+			a.statements[stmt] = n
+		}
+	}
+	if ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
+		return a.statements[child] != n && !a.uses(child, n)
+	}) {
+		return false
+	}
+	for _, list := range lists {
+		for i := 0; i < len(list); i++ {
+			stmt := list[i]
+			if !a.uses(stmt, n) {
+				return false
+			}
+			if as, ok := stmt.(*ir.AssignStmt); ok {
+				p, _ := as.X.(*ir.Name)
+				if a.owners[p].def == as && a.storage[p] != nil {
+					i++
+					if i >= len(list) || !a.validAdoption(list[i], p) {
+						a.fail(stmt, "missing or incorrect initial slice allocation record")
+						return false
+					}
+				}
+			}
+		}
+		for _, stmt := range list {
+			if as, ok := stmt.(*ir.AssignStmt); ok {
+				if p, ok := as.X.(*ir.Name); ok && a.owners[p].def == as {
+					a.defined[p] = false
+				}
+			}
+		}
+	}
+	return true
 }
 
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
-	if len(a.owners) != 0 {
-		if a.statements == nil {
-			a.statements = make(map[ir.Node]ir.Node)
+	if name := borrowRuntimeCall(n); len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipWrite" {
+		if name == "ownershipFatal" && a.rangeDeferFailure(n, parent) {
+			return true
 		}
-		switch s := n.(type) {
-		case *ir.Func:
-			a.recordStatements(n, s.Body)
-		case *ir.BlockStmt:
-			a.recordStatements(n, s.List)
-		case *ir.IfStmt:
-			a.recordStatements(n, s.Body)
-			a.recordStatements(n, s.Else)
-		case *ir.ForStmt:
-			a.recordStatements(n, s.Body)
-		case *ir.RangeStmt:
-			a.recordStatements(n, s.Body)
-		}
-	}
-	if name := borrowRuntimeCall(n); a.mixed && name != "" && name != "ownershipFree" && name != "ownershipWrite" {
 		a.fail(n, "unexpected runtime call in allocation frame")
 		return false
 	}
@@ -164,32 +274,60 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			}
 		}
 		if len(a.owners) != 0 && a.statements[n] != parent {
-			a.fail(n, "fixed slice release outside an audited statement list")
+			a.fail(n, "release outside an audited statement list")
 			return false
 		}
 	}
 	if len(a.owners) != 0 {
 		for _, init := range n.Init() {
-			if init.Op() != ir.ODCL && init.Op() != ir.OAS && init.Op() != ir.OAS2 {
-				a.fail(init, "unsupported fixed slice statement initializer")
+			if !frameInitializer(init) {
+				a.fail(init, "unsupported allocation frame initializer")
 				return false
 			}
 		}
 		switch n.Op() {
 		case ir.ORETURN, ir.OBREAK, ir.OCONTINUE, ir.OBLOCK, ir.OIF, ir.OFOR, ir.ORANGE, ir.OSWITCH, ir.OSELECT:
 			if a.statements[n] != parent {
-				a.fail(n, "fixed slice control flow outside an audited statement list")
+				a.fail(n, "allocation frame control flow outside an audited statement list")
 				return false
 			}
-		case ir.OINLCALL:
-			a.fail(n, "unsupported inlined control flow in fixed slice consumer")
+		case ir.OINLCALL, ir.OGO, ir.ODEFER, ir.OSEND, ir.ORECV, ir.OMAKECHAN, ir.OCLOSE:
+			a.fail(n, "unverified control flow in allocation frame")
 			return false
+		}
+	}
+	if len(a.owners) != 0 {
+		switch s := n.(type) {
+		case *ir.Func:
+			return a.children(n, s.Body)
+		case *ir.BlockStmt:
+			return a.children(n, s.List)
+		case *ir.IfStmt:
+			if record := sliceRelease(n); record != nil && a.records[record] != nil {
+				return true // flow matches the entire guarded release at its edge
+			}
+			return a.children(n, s.Body, s.Else)
+		case *ir.SwitchStmt:
+			if s.Label != nil || len(s.Compiled) != 0 || s.Tag != nil && !scalar(s.Tag.Type()) {
+				a.fail(s, "invalid switch in allocation frame")
+				return false
+			}
+		case *ir.CaseClause:
+			if parent.Op() != ir.OSWITCH || s.Var != nil || len(s.Init()) != 0 || len(s.RTypes) != 0 {
+				a.fail(s, "invalid case in allocation frame")
+				return false
+			}
+			return a.children(n, s.Body)
+		case *ir.ForStmt:
+			return a.children(n, s.Body)
+		case *ir.RangeStmt:
+			return a.children(n, s.Body)
 		}
 	}
 	if as, ok := n.(*ir.AssignStmt); ok {
 		if p, ok := as.X.(*ir.Name); ok && a.owners[p].def == as {
-			if _, top := parent.(*ir.Func); !top || a.defined[p] {
-				a.fail(n, "repeated or nested allocation acquisition")
+			if _, seen := a.defined[p]; seen || a.statements[n] != parent {
+				a.fail(n, "repeated or hidden allocation acquisition")
 				return false
 			}
 			// The destination does not own the result while the right-hand
@@ -199,11 +337,41 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 					return false
 				}
 			}
-			if as.Y != nil && !a.uses(as.Y, as) {
+			src := a.moves[p]
+			if src != nil && (!a.defined[src] || a.statements[a.owners[src].def] != parent) {
+				a.fail(as, "pointer move requires a live owner in the same block")
 				return false
+			}
+			if as.Y != nil && as.Y != src && !a.uses(as.Y, as) {
+				return false
+			}
+			if src != nil {
+				a.defined[src] = false
 			}
 			a.defined[p] = true
 			return true
+		}
+	}
+	if len(a.owners) != 0 && a.owners[frameViewRoot(n)].def != nil && !frameViewUse(n, parent) {
+		a.fail(n, "view of owned storage escapes")
+		return false
+	}
+	if p, ok := n.(*ir.Name); ok && a.records[p] != nil {
+		if parent != a.records[p] {
+			a.fail(n, "unexpected access to slice allocation record")
+			return false
+		}
+	}
+	if call, ok := n.(*ir.CallExpr); ok && len(a.owners) > 0 && call.Op() == ir.OAPPEND {
+		as, ok := parent.(*ir.AssignStmt)
+		if len(call.Args) == 0 {
+			a.fail(n, "missing append owner")
+			return false
+		}
+		p, named := call.Args[0].(*ir.Name)
+		if !ok || !named || !selfAppend(as, p) || as.Y != call || a.storage[p] == nil {
+			a.fail(n, "unverified append to owned slice")
+			return false
 		}
 	}
 	if p, ok := n.(*ir.Name); ok && a.owners[p].def != nil {
@@ -212,6 +380,13 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			return false
 		}
 		if allowedFrameUse(p, parent, a.owners[p].def) {
+			// A fixed local slice keeps its length until release. Prove
+			// constant indices even when scalar replacement is disabled.
+			if idx, ok := parent.(*ir.IndexExpr); ok && a.storage[p] == nil {
+				if i := bound(idx.Index, -1); 0 <= i && i < a.owners[p].length {
+					a.bounded = append(a.bounded, idx)
+				}
+			}
 			return true
 		}
 		a.fail(parent, "unsupported use of a fixed allocation owner")
@@ -230,7 +405,10 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 				return false
 			}
 			if relaySource(call) != nil {
-				if a.owners[relayRoot(call)].def != nil && !borrowedRelayUse(n, parent) {
+				if root := relayRoot(call); a.owners[root].def != nil && !borrowedRelayUse(n, parent) {
+					if as, ok := parent.(*ir.AssignStmt); ok && movedPointer(as) == root && a.moves[as.X.(*ir.Name)] == root {
+						break
+					}
 					a.fail(n, "pointer relay transfers a tracked owner")
 					return false
 				}
@@ -248,12 +426,12 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		}
 		as, ok := parent.(*ir.AssignStmt)
 		if !ok || as.Y != n {
-			a.fail(n, "unbound fixed slice result")
+			a.fail(n, "unbound allocation result")
 			return false
 		}
 		p, ok := as.X.(*ir.Name)
 		if !ok || a.owners[p].def != as {
-			a.fail(n, "unverified fixed slice definition")
+			a.fail(n, "unverified allocation definition")
 			return false
 		}
 	}
@@ -271,6 +449,19 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 }
 
 func (a *fixedAudit) free(n ir.Node, p *ir.Name) bool {
+	if p.Type().IsMap() {
+		clear, ok := n.(*ir.UnaryExpr)
+		return ok && clear.Op() == ir.OCLEAR && clear.X == p && len(clear.Init()) == 0
+	}
+	if record := a.storage[p]; record != nil {
+		return sliceRelease(n) == record
+	}
+	return staticFree(n, p, a.owners[p].bytes)
+}
+
+// staticFree checks a direct ownershipFree call against a verified binding.
+// Neither the address nor the size may carry additional evaluation.
+func staticFree(n ir.Node, p *ir.Name, bytes int64) bool {
 	if borrowRuntimeCall(n) != "ownershipFree" {
 		return false
 	}
@@ -280,9 +471,9 @@ func (a *fixedAudit) free(n ir.Node, p *ir.Name) bool {
 	}
 	sig := call.Fun.Type()
 	addr, size := call.Args[0], call.Args[1]
-	if !validOwnedBytes(a.owners[p].bytes) || sig.NumParams() != 2 || sig.NumResults() != 0 || !sig.Param(1).Type.IsUintptr() ||
+	if !validOwnedBytes(bytes) || sig.NumParams() != 2 || sig.NumResults() != 0 || !sig.Param(1).Type.IsUintptr() ||
 		!types.Identical(sig.Param(0).Type, types.NewPtr(p.Type().Elem())) ||
-		len(size.Init()) != 0 || !size.Type().IsUintptr() || bound(size, -1) != a.owners[p].bytes {
+		len(size.Init()) != 0 || !size.Type().IsUintptr() || bound(size, -1) != bytes {
 		return false
 	}
 	if p.Type().IsPtr() {
@@ -292,53 +483,47 @@ func (a *fixedAudit) free(n ir.Node, p *ir.Name) bool {
 	return ok && s.Op() == ir.OSPTR && s.X == p && len(s.Init()) == 0 && types.Identical(s.Type(), sig.Param(0).Type)
 }
 
-// flow reports whether execution can fall through this list. Acquisitions
-// occur only at top level, so no branch join needs a dynamic drop flag.
+// flow reports whether a list can fall through. A branch always leaves
+// the same prefix of live owners as its siblings. A return retains none,
+// and a loop edge retains exactly the prefix live at loop entry.
 func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
-	if a.problem != "" {
-		return false
-	}
+	entry := len(live)
+	// Explicit map clears can precede compiler-generated cleanup. Only
+	// the suffix immediately before an edge discharges live owners.
+	firstFree := -1
 	for i, n := range body {
-		if borrowRuntimeCall(n) == "ownershipFree" {
-			if len(live) == 0 || len(body)-i < len(live) {
-				a.fail(n, "unexpected release")
-				return false
+		if a.problem != "" {
+			return false
+		}
+		if borrowRuntimeCall(n) == "ownershipFree" || sliceRelease(n) != nil {
+			if firstFree < 0 {
+				firstFree = i
 			}
-			for j, p := range live {
-				if !a.free(body[i+len(live)-1-j], p) {
-					a.fail(n, "incorrect release address, order or size")
-					return false
-				}
-			}
-			tail := body[i+len(live):]
-			if top && len(tail) == 0 {
-				a.exits++
-				return false
-			}
-			if len(tail) != 0 {
-				if r, ok := tail[0].(*ir.ReturnStmt); ok && len(r.Init()) == 0 {
-					for _, v := range r.Results {
-						p, ok := v.(*ir.Name)
-						if !ok || !p.AutoTemp() || !scalar(p.Type()) {
-							a.fail(r, "return reads storage after release")
-							return false
-						}
-					}
-					a.exits++
-					return false
-				}
-			}
+			continue
+		}
+		if firstFree >= 0 && n.Op() != ir.OCLEAR && n.Op() != ir.ORETURN && n.Op() != ir.OBREAK && n.Op() != ir.OCONTINUE {
 			a.fail(n, "allocation released before exit")
 			return false
 		}
 		switch s := n.(type) {
 		case *ir.AssignStmt:
-			if p, ok := s.X.(*ir.Name); ok && a.owners[p].def == s {
-				if !top {
-					a.fail(s, "nested allocation acquisition")
-					return false
+			if container := a.containers[s]; container != nil {
+				live = append(live, container)
+			} else if p, ok := s.X.(*ir.Name); ok && a.owners[p].def == s {
+				if src := a.moves[p]; src != nil {
+					slot, ok := a.slots[src]
+					if !ok || slot < entry || slot >= len(live) || live[slot] != src {
+						a.fail(s, "move without a live allocation")
+						return false
+					}
+					live[slot] = p
+					a.slots[p] = slot
+				} else {
+					if a.slots != nil {
+						a.slots[p] = len(live)
+					}
+					live = append(live, p)
 				}
-				live = append(live, p)
 			}
 		case *ir.BlockStmt:
 			if !a.flow(s.List, live, false) {
@@ -350,33 +535,109 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			if !left && !right {
 				return false
 			}
+		case *ir.SwitchStmt:
+			if !a.switchFlow(s, live) {
+				return false
+			}
 		case *ir.ForStmt:
-			a.loops++
-			a.flow(s.Body, live, false)
-			a.loops--
+			a.loop(s.Body, live)
 		case *ir.RangeStmt:
-			a.loops++
-			a.flow(s.Body, live, false)
-			a.loops--
+			a.loop(s.Body, live)
 		case *ir.Decl, *ir.AssignListStmt, *ir.AssignOpStmt, *ir.CallExpr:
 			// These statements have no control-flow successors of their own.
+		case *ir.UnaryExpr:
+			if s.Op() != ir.OCLEAR || !localMapType(s.X.Type()) {
+				a.fail(n, "unsupported unary statement in allocation frame")
+			}
 		case *ir.BranchStmt:
-			if a.loops == 0 || (s.Op() != ir.OBREAK && s.Op() != ir.OCONTINUE) || s.Label != nil {
-				a.fail(n, "unsupported fixed slice control flow")
+			switch {
+			case s.Label != nil || len(s.Init()) != 0 || s.Op() != ir.OBREAK && s.Op() != ir.OCONTINUE:
+				a.fail(n, "invalid branch in allocation frame")
+			case s.Op() == ir.OBREAK && a.switchScope != nil && a.switchScope.loops == len(a.loops):
+				a.switchScope.broke = true
+				a.releases(body[:i], live[a.switchScope.entry:], firstFree, n)
+			case len(a.loops) != 0:
+				a.releases(body[:i], live[a.loops[len(a.loops)-1]:], firstFree, n)
+			default:
+				a.fail(n, "missing branch target in allocation frame")
 			}
 			return false
 		case *ir.ReturnStmt:
+			a.releases(body[:i], live, firstFree, n)
+			if len(live) >= 2 && len(live) == len(a.owners) && len(a.containers) == 0 && len(a.storage) == 0 && len(s.Results) == 1 && i == len(body)-1 {
+				if block, ok := a.statements[s].(*ir.BlockStmt); ok {
+					a.epilogue.consider(block, live)
+				}
+			}
 			if len(live) != 0 {
-				a.fail(n, "return without releasing all owners")
+				if len(s.Init()) != 0 {
+					a.fail(s, "return initializer after release")
+				}
+				for _, v := range s.Results {
+					p, ok := v.(*ir.Name)
+					if !ok || (!p.AutoTemp() && p.Class != ir.PPARAMOUT) || !scalar(p.Type()) {
+						a.fail(s, "return reads storage after release")
+					}
+				}
+				a.exits++
 			}
 			return false
 		default:
-			a.fail(n, "unsupported fixed slice control flow")
+			a.fail(n, "unsupported allocation frame control flow")
 			return false
 		}
 	}
-	if top && len(live) > 0 {
-		a.fail(body[len(body)-1], "missing release at fallthrough")
+	if len(body) > 0 {
+		a.releases(body, live[entry:], firstFree, body[len(body)-1])
+	}
+	if top && len(live) != entry {
+		a.exits++
 	}
 	return true
+}
+
+func (a *fixedAudit) loop(body ir.Nodes, live []*ir.Name) {
+	a.loops = append(a.loops, len(live))
+	a.flow(body, live, false)
+	a.loops = a.loops[:len(a.loops)-1]
+}
+
+// releases matches an edge against the exact reverse order of outstanding
+// obligations. firstFree prevents skipping a duplicate release before the
+// matched suffix. An ordinary clear may be repeated and reused by the user.
+func (a *fixedAudit) releases(body ir.Nodes, live []*ir.Name, firstFree int, at ir.Node) {
+	start := len(body) - len(live)
+	if start < 0 || firstFree >= 0 && firstFree < start {
+		a.fail(at, "incorrect release count at scope exit")
+		return
+	}
+	for i, p := range live {
+		n := body[len(body)-1-i]
+		if !a.free(n, p) {
+			a.fail(n, "incorrect release address, order or size")
+			return
+		}
+	}
+}
+
+// A continue crosses any intervening switch. A break reaches the
+// innermost switch only if no intervening loop shadows it.
+type switchExit struct {
+	loops, entry int
+	broke        bool
+}
+
+func (a *fixedAudit) switchFlow(n *ir.SwitchStmt, live []*ir.Name) bool {
+	outer := a.switchScope
+	s := &switchExit{loops: len(a.loops), entry: len(live)}
+	a.switchScope = s
+	hasDefault, reachesEnd := false, false
+	for _, clause := range n.Cases {
+		hasDefault = hasDefault || len(clause.List) == 0
+		if a.flow(clause.Body, live, false) {
+			reachesEnd = true
+		}
+	}
+	a.switchScope = outer
+	return !hasDefault || reachesEnd || s.broke
 }

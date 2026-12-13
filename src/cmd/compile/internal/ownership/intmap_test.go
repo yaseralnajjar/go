@@ -119,7 +119,6 @@ func TestIntegerMapRejections(t *testing.T) {
 		{"moved key", "func main(){p:=new(int);q:=p;m:=make(map[int]int);m[*p]=*q}"},
 		{"send", "func main(){m:=make(map[int]int);c:=make(chan map[int]int,1);c<-m}"},
 		{"made map compared with nil", "func main(){m:=make(map[int]int);if m==nil{return}}"},
-		{"for initializer", "func main(){for m:=make(map[int]int);m[0]<3;m[0]++{continue}}"},
 		{"multiple assignment replacement", "func main(){m:=make(map[int]int);m[0]=1;m,k:=make(map[int]int),1;m[k]=2}"},
 		{"map type parameter", "func size[M ~map[int]int]()int{m:=make(M);m[7]=1;return len(m)};func main(){_=size[map[int]int]()}"},
 		{"instantiated string key", "func get[K comparable](k K)int{m:=make(map[K]int);m[k]=4;return m[k]};func main(){_=get(1);_=get(\"x\")}"},

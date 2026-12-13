@@ -10,6 +10,7 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/rttype"
 	"cmd/compile/internal/ssagen"
 	"cmd/compile/internal/typecheck"
@@ -23,6 +24,9 @@ const tmpstringbufsize = 32
 func Walk(fn *ir.Func) {
 	ir.CurFunc = fn
 	if base.Flag.Ownership {
+		if plan, ok := typecheck.Target.OwnershipEpilogues[fn]; ok {
+			ownership.LowerReturns(fn, plan)
+		}
 		if plans := typecheck.Target.OwnershipClosures[fn]; len(plans) != 0 && !lowerStoredClosures(fn, plans) {
 			return
 		}

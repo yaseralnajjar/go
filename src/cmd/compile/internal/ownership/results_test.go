@@ -117,12 +117,9 @@ func TestScalarCallResultRejections(t *testing.T) {
 		{"defer", "", "defer leaf.Three(0)", "must be assigned to scalar variables"},
 		{"rangeDefer", "", "for range 2 {defer leaf.Three(0)}", "must be assigned to scalar variables"},
 		{"aliasBlank", "", "x:=3; _,_=leaf.Write(&x,&x)", "overlapping exclusive borrows"},
+		{"overlappingStores", "func update(p,q *int){ *p,*q=1,2 }", "n:=0; update(&n,&n)", "overlapping exclusive borrows"},
 		{"projection", "", "var a [1]int; a[0],_,_=leaf.Three(0)", "scalar variable destinations"},
-		{"forward", "func pair()(int, byte, int){return leaf.Three(1)}", "", "assign call results before"},
 		{"argument", "func use(a int,b byte,c int){}", "use(leaf.Three(0))", "assigned before use"},
-		{"deferredReturn", "func set(p *int){*p=9};func swap()(a,b int){a=1;b=2;defer set(&b);return b,a}", "", "without cleanup or defer"},
-		{"ownerReturn", "func makeInt()*int{return new(int)};func pair()(int,bool){p:=makeInt();*p=7;return *p,true}", "", "without cleanup or defer"},
-		{"order", "func inc(p *int)int{*p++;return *p};func pair()(int,int){x:=3;return x,inc(&x)}", "", "assign call results before"},
 		{"spawn", "", "go leaf.Three(0)", "worker"},
 		{"immediate", "", "_,_=func()(int,bool){return 1,true}()", "multiple results require"},
 		{"closure", "", "f:=func()(int,bool){return 1,true};_,_=f()", "multiple results require"},
@@ -153,7 +150,7 @@ func TestScalarResultSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof := []byte("GoOB\x03\x01\x00\x00")
+	proof := []byte(summaryPrefix + "\x01\x00\x00")
 	if bytes.Count(archive, proof) != 1 {
 		t.Fatal("missing unique multiple-result proof")
 	}
@@ -167,6 +164,96 @@ func TestScalarResultSummary(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(dir, "client.o")); !os.IsNotExist(err) {
 			t.Fatalf("tag %d produced an object: %v", tag, err)
+		}
+	}
+}
+
+func TestParallelResultsAndHints(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", resultLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func inc(p *int) int { *p++;return *p }
+func page() []byte {return make([]byte,1,4097)}
+func scalar() *int {return new(int)}
+func forwarded() (int,byte,int) {
+	s:=page()
+	p:=scalar()
+	*p=len(s)
+	return leaf.Three(*p)
+}
+func order() (int,int) {
+	x:=3
+	return x,inc(&x)
+}
+func swap() (int,int) {
+	s:=page()
+	x,y:=len(s),cap(s)
+	x,y=y,x
+	return x,inc(&y)
+}
+func delayed()(a int, b byte, c int) {
+	defer inc(&a)
+	return leaf.Three(4)
+}
+func main() {
+	a,b,c:=forwarded()
+	if a!=1 || b!=255 || c!=3{return}
+	a,b,c=delayed()
+	if a!=5 || b!=255 || c!=6{return}
+	x,y:=order()
+	if x!=4 || y!=4{return}
+	x,y=swap()
+	if x!=4097 || y!=2{return}
+	i:=0
+	s:=page()
+	m:=make(map[int]int,inc(&i))
+	p:=make(map[bool]int,inc(&i))
+	q:=make(map[bool]int,2)
+	m[i]=len(s)
+	p[true]=m[2]
+	q[false]=p[true]
+	if i==2 && q[false]==1 {println("pass")}
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, msg)
+		}
+		if got, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(got) != "pass\n" {
+			t.Fatalf("run %v: %v, %q", flags, err, got)
+		}
+	}
+}
+
+func TestParallelScalarStores(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func page() *[12289]byte { return new([12289]byte) }
+func buf() []byte { return make([]byte, 15, 8193) }
+func swap(p, q *byte){ *p,*q=*q,*p }
+func main(){
+	for i:= range 500 {
+		p:=page()
+		b:=buf()
+		if len(p)!=12289 || cap(p)!=12289 || cap(b)!=8193 ||len(b)!=15 { return }
+		if p[44]!=0 || b[13]!=0 { return }
+		p[44],b[13]=byte(i),byte(2*i)
+		b[13],p[44]=p[44],b[13]
+		if b[13]!=byte(i)||p[44]!=byte(2*i) { return }
+		p[44],p[44]=1,2
+		if p[44]!=2 { return }
+	}
+	var a [2]byte
+	a[0],a[1]=1,2
+	swap(&a[0], &a[1])
+	if a[0]==2 && a[1]==1 { println("pass") }
+}`)
+	for _, flags := range [][]string{nil, {"-ownership", "-gcflags=-d=ssa/check/on"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, msg)
+		}
+		if got, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(got) != "pass\n" {
+			t.Fatalf("run %v: %v, %q", flags, err, got)
 		}
 	}
 }

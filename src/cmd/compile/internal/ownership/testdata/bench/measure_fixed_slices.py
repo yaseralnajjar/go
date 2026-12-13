@@ -73,12 +73,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("go", type=lambda p: Path(p).resolve())
     parser.add_argument("--samples", type=int, default=31)
+    parser.add_argument("--calls", type=int, default=10000, help="calls per process, paired with a zero-call control")
     parser.add_argument("--workload", choices=("fixedslice", "mixed", "separate"), default="fixedslice")
     parser.add_argument("--debug", action="store_true", help="disable inlining and optimization in both compilers")
+    parser.add_argument("--owners", type=int, help="simultaneous owners for the mixed workload")
     parser.add_argument("--seed", type=int, default=213)
     args = parser.parse_args()
     if args.samples < 2:
         parser.error("--samples must be at least 2")
+    if args.calls <= 0:
+        parser.error("--calls must be positive")
     compiler = Path(subprocess.check_output([args.go, "env", "GOTOOLDIR"], text=True).strip()) / "compile"
     fixture = "fixedslice" if args.workload == "fixedslice" else "mixedframe"
     template = (Path(__file__).parent / fixture / "main.go").read_text()
@@ -86,10 +90,22 @@ def main():
         if template.count("total += mixed(byte(i))") != 1:
             raise ValueError("missing mixed owner control")
         template = template.replace("total += mixed(byte(i))", "total += separate(byte(i))")
+    if args.owners is not None:
+        if args.workload != "mixed" or args.owners < 2:
+            parser.error("--owners requires --workload mixed and at least two owners")
+        marker = "return int(p[capacity-1]) + cap(s)"
+        expected = "expected += capacity + int(byte(i))"
+        if template.count(marker) != 1 or template.count(expected) != 1:
+            raise ValueError("missing mixed result")
+        extra = range(args.owners - 2)
+        setup = "".join(f"q{i} := pointer(); q{i}[capacity-1] = v\n\t" for i in extra)
+        reads = "".join(f" + int(q{i}[capacity-1])" for i in extra)
+        template = template.replace(marker, setup + marker + reads)
+        template = template.replace(expected, f"expected += capacity + {args.owners-1}*int(byte(i))")
     for marker in ("const calls = 10000", "const capacity = 184", "func factory()", 'println("ok")'):
         if template.count(marker) != 1:
             raise ValueError(f"missing benchmark control {marker!r}")
-    configs = list(itertools.product((184, 4097), (False, True), (0, 10000), ("ordinary", "ownership")))
+    configs = list(itertools.product((184, 4097), (False, True), (0, args.calls), ("ordinary", "ownership")))
     rng = random.Random(args.seed)
     measurements = []
     deltas = []
@@ -149,11 +165,13 @@ def main():
                 ))
     report = dict(
         toolchain=subprocess.check_output([args.go, "version"], text=True).strip(),
-        host=platform.platform(), samples=args.samples, seed=args.seed, workload=args.workload, debug=args.debug,
+        host=platform.platform(), samples=args.samples, calls=args.calls, seed=args.seed, workload=args.workload, debug=args.debug,
         cpu_affinity=sorted(os.sched_getaffinity(0)),
         environment={k: os.environ.get(k) for k in ("GOMAXPROCS", "GOAMD64", "GOFLAGS", "GOGC", "GOMEMLIMIT")},
         measurements=measurements, paired_median_minus_zero_call_control=deltas,
     )
+    if args.owners is not None:
+        report["owners"] = args.owners
     print(json.dumps(report, indent=2))
 
 

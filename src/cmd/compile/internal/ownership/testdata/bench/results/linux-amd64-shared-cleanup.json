@@ -1,0 +1,1914 @@
+{
+  "compiler_sha256": "0805072da1a8be70824d7736ec95f3ff380a0e9b35acedaad01f438ae2412350",
+  "cpu_affinity": [
+    0
+  ],
+  "samples": 21,
+  "seed": 9241,
+  "measurements": [
+    {
+      "owners": 128,
+      "exits": 1,
+      "shape": "slice",
+      "mode": "ordinary",
+      "text_bytes": 3094,
+      "samples": [
+        {
+          "wall_ms": 18.163766,
+          "be:subtotal": 6.135396
+        },
+        {
+          "wall_ms": 17.753537,
+          "be:subtotal": 5.359594
+        },
+        {
+          "wall_ms": 14.854184,
+          "be:subtotal": 6.78501
+        },
+        {
+          "wall_ms": 13.607003,
+          "be:subtotal": 4.26573
+        },
+        {
+          "wall_ms": 13.612792,
+          "be:subtotal": 5.758546
+        },
+        {
+          "wall_ms": 18.438885,
+          "be:subtotal": 6.299479
+        },
+        {
+          "wall_ms": 15.174351,
+          "be:subtotal": 5.24866
+        },
+        {
+          "wall_ms": 12.174628,
+          "be:subtotal": 4.153163
+        },
+        {
+          "wall_ms": 14.126015,
+          "be:subtotal": 4.242887
+        },
+        {
+          "wall_ms": 16.726003,
+          "be:subtotal": 6.39399
+        },
+        {
+          "wall_ms": 12.696242,
+          "be:subtotal": 4.447501
+        },
+        {
+          "wall_ms": 15.121882,
+          "be:subtotal": 5.846827
+        },
+        {
+          "wall_ms": 12.477239,
+          "be:subtotal": 4.428553
+        },
+        {
+          "wall_ms": 13.810507,
+          "be:subtotal": 4.647648
+        },
+        {
+          "wall_ms": 17.957833,
+          "be:subtotal": 8.921892
+        },
+        {
+          "wall_ms": 14.14888,
+          "be:subtotal": 4.755648
+        },
+        {
+          "wall_ms": 18.57498,
+          "be:subtotal": 6.201875
+        },
+        {
+          "wall_ms": 13.183275,
+          "be:subtotal": 4.433901
+        },
+        {
+          "wall_ms": 21.443724,
+          "be:subtotal": 4.678333
+        },
+        {
+          "wall_ms": 14.399073,
+          "be:subtotal": 5.942591
+        },
+        {
+          "wall_ms": 13.86383,
+          "be:subtotal": 4.708529
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 14.399073,
+        "be:subtotal": 5.24866
+      }
+    },
+    {
+      "owners": 128,
+      "exits": 1,
+      "shape": "slice",
+      "mode": "ownership",
+      "text_bytes": 6395,
+      "samples": [
+        {
+          "wall_ms": 29.33227,
+          "fe:ownership-check": 1.825209,
+          "fe:ownership-frames": 0.534944,
+          "be:subtotal": 15.328238
+        },
+        {
+          "wall_ms": 18.113701,
+          "fe:ownership-check": 1.214472,
+          "fe:ownership-frames": 0.383959,
+          "be:subtotal": 9.302676
+        },
+        {
+          "wall_ms": 30.612,
+          "fe:ownership-check": 1.974561,
+          "fe:ownership-frames": 0.539931,
+          "be:subtotal": 15.727561
+        },
+        {
+          "wall_ms": 29.496745,
+          "fe:ownership-check": 1.270806,
+          "fe:ownership-frames": 0.503748,
+          "be:subtotal": 13.012371
+        },
+        {
+          "wall_ms": 20.185867,
+          "fe:ownership-check": 1.452435,
+          "fe:ownership-frames": 0.401797,
+          "be:subtotal": 10.806457
+        },
+        {
+          "wall_ms": 29.980203,
+          "fe:ownership-check": 1.980479,
+          "fe:ownership-frames": 0.540653,
+          "be:subtotal": 15.749664
+        },
+        {
+          "wall_ms": 19.453431,
+          "fe:ownership-check": 1.241622,
+          "fe:ownership-frames": 0.352724,
+          "be:subtotal": 9.789659
+        },
+        {
+          "wall_ms": 25.312787,
+          "fe:ownership-check": 1.929474,
+          "fe:ownership-frames": 0.547122,
+          "be:subtotal": 12.239134
+        },
+        {
+          "wall_ms": 18.538052,
+          "fe:ownership-check": 1.212569,
+          "fe:ownership-frames": 0.380084,
+          "be:subtotal": 9.366901
+        },
+        {
+          "wall_ms": 31.59521,
+          "fe:ownership-check": 1.391395,
+          "fe:ownership-frames": 0.746598,
+          "be:subtotal": 18.674224
+        },
+        {
+          "wall_ms": 25.921405,
+          "fe:ownership-check": 2.15634,
+          "fe:ownership-frames": 0.548193,
+          "be:subtotal": 13.478713
+        },
+        {
+          "wall_ms": 22.090464,
+          "fe:ownership-check": 1.620665,
+          "fe:ownership-frames": 0.436989,
+          "be:subtotal": 11.067766
+        },
+        {
+          "wall_ms": 23.2181,
+          "fe:ownership-check": 1.450573,
+          "fe:ownership-frames": 0.463298,
+          "be:subtotal": 11.358077
+        },
+        {
+          "wall_ms": 26.168404,
+          "fe:ownership-check": 2.467532,
+          "fe:ownership-frames": 0.606771,
+          "be:subtotal": 14.491293
+        },
+        {
+          "wall_ms": 25.836597,
+          "fe:ownership-check": 1.23986,
+          "fe:ownership-frames": 0.407365,
+          "be:subtotal": 15.39588
+        },
+        {
+          "wall_ms": 22.201132,
+          "fe:ownership-check": 1.36798,
+          "fe:ownership-frames": 0.324261,
+          "be:subtotal": 11.361113
+        },
+        {
+          "wall_ms": 23.835437,
+          "fe:ownership-check": 1.721164,
+          "fe:ownership-frames": 0.411761,
+          "be:subtotal": 12.223371
+        },
+        {
+          "wall_ms": 305.914639,
+          "fe:ownership-check": 6.637622,
+          "fe:ownership-frames": 25.593543,
+          "be:subtotal": 172.842834
+        },
+        {
+          "wall_ms": 23.13945,
+          "fe:ownership-check": 1.606594,
+          "fe:ownership-frames": 0.584398,
+          "be:subtotal": 12.204513
+        },
+        {
+          "wall_ms": 22.217579,
+          "fe:ownership-check": 1.601256,
+          "fe:ownership-frames": 0.436628,
+          "be:subtotal": 11.710643
+        },
+        {
+          "wall_ms": 26.131037,
+          "fe:ownership-check": 1.465625,
+          "fe:ownership-frames": 0.321968,
+          "be:subtotal": 15.660234
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 25.312787,
+        "fe:ownership-check": 1.601256,
+        "fe:ownership-frames": 0.463298,
+        "be:subtotal": 12.239134
+      }
+    },
+    {
+      "owners": 128,
+      "exits": 1,
+      "shape": "mixed",
+      "mode": "ordinary",
+      "text_bytes": 2854,
+      "samples": [
+        {
+          "wall_ms": 12.610324,
+          "be:subtotal": 4.250568
+        },
+        {
+          "wall_ms": 11.787033,
+          "be:subtotal": 4.453259
+        },
+        {
+          "wall_ms": 12.261206,
+          "be:subtotal": 4.206583
+        },
+        {
+          "wall_ms": 13.093561,
+          "be:subtotal": 4.327943
+        },
+        {
+          "wall_ms": 11.770679,
+          "be:subtotal": 4.29939
+        },
+        {
+          "wall_ms": 17.803632,
+          "be:subtotal": 6.137569
+        },
+        {
+          "wall_ms": 12.461144,
+          "be:subtotal": 4.301725
+        },
+        {
+          "wall_ms": 12.141018,
+          "be:subtotal": 4.103841
+        },
+        {
+          "wall_ms": 11.945288,
+          "be:subtotal": 3.877284
+        },
+        {
+          "wall_ms": 11.673475,
+          "be:subtotal": 3.950302
+        },
+        {
+          "wall_ms": 16.776978,
+          "be:subtotal": 5.582564
+        },
+        {
+          "wall_ms": 12.945202,
+          "be:subtotal": 4.171511
+        },
+        {
+          "wall_ms": 11.858891,
+          "be:subtotal": 4.206794
+        },
+        {
+          "wall_ms": 13.910546,
+          "be:subtotal": 5.366856
+        },
+        {
+          "wall_ms": 14.187672,
+          "be:subtotal": 6.057054
+        },
+        {
+          "wall_ms": 14.390989,
+          "be:subtotal": 5.232086
+        },
+        {
+          "wall_ms": 15.1387,
+          "be:subtotal": 5.412523
+        },
+        {
+          "wall_ms": 15.009136,
+          "be:subtotal": 4.509693
+        },
+        {
+          "wall_ms": 13.005104,
+          "be:subtotal": 4.632216
+        },
+        {
+          "wall_ms": 14.075403,
+          "be:subtotal": 4.780386
+        },
+        {
+          "wall_ms": 13.173124,
+          "be:subtotal": 4.393591
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 13.005104,
+        "be:subtotal": 4.393591
+      }
+    },
+    {
+      "owners": 128,
+      "exits": 1,
+      "shape": "mixed",
+      "mode": "ownership",
+      "text_bytes": 6097,
+      "samples": [
+        {
+          "wall_ms": 19.05599,
+          "fe:ownership-check": 0.68734,
+          "fe:ownership-frames": 0.488855,
+          "be:subtotal": 9.41993
+        },
+        {
+          "wall_ms": 22.644636,
+          "fe:ownership-check": 0.529807,
+          "fe:ownership-frames": 0.65327,
+          "be:subtotal": 11.728175
+        },
+        {
+          "wall_ms": 19.815498,
+          "fe:ownership-check": 0.628974,
+          "fe:ownership-frames": 0.8081,
+          "be:subtotal": 9.790239
+        },
+        {
+          "wall_ms": 19.136429,
+          "fe:ownership-check": 0.528524,
+          "fe:ownership-frames": 0.473553,
+          "be:subtotal": 9.841465
+        },
+        {
+          "wall_ms": 19.065845,
+          "fe:ownership-check": 0.573542,
+          "fe:ownership-frames": 0.50559,
+          "be:subtotal": 9.633477
+        },
+        {
+          "wall_ms": 23.890786,
+          "fe:ownership-check": 0.891834,
+          "fe:ownership-frames": 0.818374,
+          "be:subtotal": 9.762569
+        },
+        {
+          "wall_ms": 19.207495,
+          "fe:ownership-check": 0.616535,
+          "fe:ownership-frames": 0.457129,
+          "be:subtotal": 9.506308
+        },
+        {
+          "wall_ms": 17.902529,
+          "fe:ownership-check": 0.580421,
+          "fe:ownership-frames": 0.620791,
+          "be:subtotal": 9.254204
+        },
+        {
+          "wall_ms": 18.838488,
+          "fe:ownership-check": 0.577297,
+          "fe:ownership-frames": 0.459862,
+          "be:subtotal": 9.598124
+        },
+        {
+          "wall_ms": 23.853542,
+          "fe:ownership-check": 0.908298,
+          "fe:ownership-frames": 0.704566,
+          "be:subtotal": 13.451404
+        },
+        {
+          "wall_ms": 20.412314,
+          "fe:ownership-check": 0.580852,
+          "fe:ownership-frames": 0.464589,
+          "be:subtotal": 10.048513
+        },
+        {
+          "wall_ms": 25.477491,
+          "fe:ownership-check": 0.645368,
+          "fe:ownership-frames": 0.614272,
+          "be:subtotal": 12.894667
+        },
+        {
+          "wall_ms": 18.57541,
+          "fe:ownership-check": 0.590427,
+          "fe:ownership-frames": 0.48516,
+          "be:subtotal": 9.32529
+        },
+        {
+          "wall_ms": 22.381328,
+          "fe:ownership-check": 0.596175,
+          "fe:ownership-frames": 0.496076,
+          "be:subtotal": 10.570439
+        },
+        {
+          "wall_ms": 97.770195,
+          "fe:ownership-check": 1.684771,
+          "fe:ownership-frames": 1.375932,
+          "be:subtotal": 40.525673
+        },
+        {
+          "wall_ms": 19.839736,
+          "fe:ownership-check": 0.658107,
+          "fe:ownership-frames": 0.418511,
+          "be:subtotal": 10.029796
+        },
+        {
+          "wall_ms": 19.662743,
+          "fe:ownership-check": 0.530537,
+          "fe:ownership-frames": 0.52524,
+          "be:subtotal": 10.015134
+        },
+        {
+          "wall_ms": 30.145944,
+          "fe:ownership-check": 0.890221,
+          "fe:ownership-frames": 0.55187,
+          "be:subtotal": 14.036872
+        },
+        {
+          "wall_ms": 22.709819,
+          "fe:ownership-check": 0.892344,
+          "fe:ownership-frames": 0.691106,
+          "be:subtotal": 11.843489
+        },
+        {
+          "wall_ms": 23.992293,
+          "fe:ownership-check": 0.584648,
+          "fe:ownership-frames": 0.671627,
+          "be:subtotal": 11.535784
+        },
+        {
+          "wall_ms": 21.741712,
+          "fe:ownership-check": 0.674772,
+          "fe:ownership-frames": 0.457358,
+          "be:subtotal": 11.102861
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 20.412314,
+        "fe:ownership-check": 0.616535,
+        "fe:ownership-frames": 0.52524,
+        "be:subtotal": 10.029796
+      }
+    },
+    {
+      "owners": 512,
+      "exits": 1,
+      "shape": "slice",
+      "mode": "ordinary",
+      "text_bytes": 12586,
+      "samples": [
+        {
+          "wall_ms": 58.064081,
+          "be:subtotal": 38.222214
+        },
+        {
+          "wall_ms": 43.099602,
+          "be:subtotal": 26.615589
+        },
+        {
+          "wall_ms": 32.802972,
+          "be:subtotal": 19.286283
+        },
+        {
+          "wall_ms": 32.804454,
+          "be:subtotal": 19.012736
+        },
+        {
+          "wall_ms": 31.797459,
+          "be:subtotal": 18.768154
+        },
+        {
+          "wall_ms": 49.452292,
+          "be:subtotal": 27.680821
+        },
+        {
+          "wall_ms": 31.553368,
+          "be:subtotal": 18.590209
+        },
+        {
+          "wall_ms": 34.505781,
+          "be:subtotal": 21.465978
+        },
+        {
+          "wall_ms": 32.995799,
+          "be:subtotal": 19.986021
+        },
+        {
+          "wall_ms": 59.967687,
+          "be:subtotal": 38.132892
+        },
+        {
+          "wall_ms": 49.062744,
+          "be:subtotal": 29.169431
+        },
+        {
+          "wall_ms": 47.659951,
+          "be:subtotal": 29.720878
+        },
+        {
+          "wall_ms": 38.738255,
+          "be:subtotal": 25.084511
+        },
+        {
+          "wall_ms": 36.269832,
+          "be:subtotal": 22.666902
+        },
+        {
+          "wall_ms": 40.235168,
+          "be:subtotal": 25.603271
+        },
+        {
+          "wall_ms": 39.332177,
+          "be:subtotal": 25.581929
+        },
+        {
+          "wall_ms": 42.598865,
+          "be:subtotal": 25.828575
+        },
+        {
+          "wall_ms": 46.25709,
+          "be:subtotal": 32.643124
+        },
+        {
+          "wall_ms": 43.653625,
+          "be:subtotal": 28.222224
+        },
+        {
+          "wall_ms": 41.387022,
+          "be:subtotal": 25.275598
+        },
+        {
+          "wall_ms": 39.774439,
+          "be:subtotal": 24.268083
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 40.235168,
+        "be:subtotal": 25.581929
+      }
+    },
+    {
+      "owners": 512,
+      "exits": 1,
+      "shape": "slice",
+      "mode": "ownership",
+      "text_bytes": 25833,
+      "samples": [
+        {
+          "wall_ms": 112.523502,
+          "fe:ownership-check": 3.65176,
+          "fe:ownership-frames": 3.165228,
+          "be:subtotal": 73.863607
+        },
+        {
+          "wall_ms": 75.221187,
+          "fe:ownership-check": 2.214707,
+          "fe:ownership-frames": 2.107287,
+          "be:subtotal": 50.158448
+        },
+        {
+          "wall_ms": 72.656977,
+          "fe:ownership-check": 2.059937,
+          "fe:ownership-frames": 1.247261,
+          "be:subtotal": 48.105111
+        },
+        {
+          "wall_ms": 69.390249,
+          "fe:ownership-check": 2.294755,
+          "fe:ownership-frames": 2.105434,
+          "be:subtotal": 48.785901
+        },
+        {
+          "wall_ms": 94.126038,
+          "fe:ownership-check": 3.354739,
+          "fe:ownership-frames": 4.709439,
+          "be:subtotal": 61.652887
+        },
+        {
+          "wall_ms": 104.150719,
+          "fe:ownership-check": 3.514776,
+          "fe:ownership-frames": 3.238877,
+          "be:subtotal": 72.845169
+        },
+        {
+          "wall_ms": 66.819887,
+          "fe:ownership-check": 2.182158,
+          "fe:ownership-frames": 1.210126,
+          "be:subtotal": 46.791193
+        },
+        {
+          "wall_ms": 73.132841,
+          "fe:ownership-check": 2.340763,
+          "fe:ownership-frames": 2.54659,
+          "be:subtotal": 48.947243
+        },
+        {
+          "wall_ms": 136.171391,
+          "fe:ownership-check": 4.501,
+          "fe:ownership-frames": 1.465065,
+          "be:subtotal": 58.340573
+        },
+        {
+          "wall_ms": 72.580044,
+          "fe:ownership-check": 2.077714,
+          "fe:ownership-frames": 1.201844,
+          "be:subtotal": 51.510796
+        },
+        {
+          "wall_ms": 86.769584,
+          "fe:ownership-check": 3.252978,
+          "fe:ownership-frames": 1.60344,
+          "be:subtotal": 56.047359
+        },
+        {
+          "wall_ms": 88.527584,
+          "fe:ownership-check": 3.549098,
+          "fe:ownership-frames": 3.246889,
+          "be:subtotal": 61.617907
+        },
+        {
+          "wall_ms": 75.216887,
+          "fe:ownership-check": 2.14969,
+          "fe:ownership-frames": 3.201992,
+          "be:subtotal": 53.225988
+        },
+        {
+          "wall_ms": 71.302878,
+          "fe:ownership-check": 2.815388,
+          "fe:ownership-frames": 1.345407,
+          "be:subtotal": 50.070475
+        },
+        {
+          "wall_ms": 86.097706,
+          "fe:ownership-check": 2.737052,
+          "fe:ownership-frames": 2.598888,
+          "be:subtotal": 61.070652
+        },
+        {
+          "wall_ms": 84.936252,
+          "fe:ownership-check": 2.28445,
+          "fe:ownership-frames": 7.261708,
+          "be:subtotal": 56.507559
+        },
+        {
+          "wall_ms": 89.029993,
+          "fe:ownership-check": 4.620433,
+          "fe:ownership-frames": 2.939783,
+          "be:subtotal": 59.887164
+        },
+        {
+          "wall_ms": 85.259012,
+          "fe:ownership-check": 2.597755,
+          "fe:ownership-frames": 2.360573,
+          "be:subtotal": 58.948804
+        },
+        {
+          "wall_ms": 72.768525,
+          "fe:ownership-check": 2.869188,
+          "fe:ownership-frames": 1.722977,
+          "be:subtotal": 50.291797
+        },
+        {
+          "wall_ms": 73.777492,
+          "fe:ownership-check": 2.360504,
+          "fe:ownership-frames": 2.18235,
+          "be:subtotal": 51.542508
+        },
+        {
+          "wall_ms": 74.444613,
+          "fe:ownership-check": 2.198314,
+          "fe:ownership-frames": 1.235074,
+          "be:subtotal": 53.470469
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 75.221187,
+        "fe:ownership-check": 2.597755,
+        "fe:ownership-frames": 2.18235,
+        "be:subtotal": 53.470469
+      }
+    },
+    {
+      "owners": 512,
+      "exits": 1,
+      "shape": "mixed",
+      "mode": "ordinary",
+      "text_bytes": 11686,
+      "samples": [
+        {
+          "wall_ms": 49.04086,
+          "be:subtotal": 29.206875
+        },
+        {
+          "wall_ms": 48.858539,
+          "be:subtotal": 32.218725
+        },
+        {
+          "wall_ms": 51.860023,
+          "be:subtotal": 31.37366
+        },
+        {
+          "wall_ms": 35.548166,
+          "be:subtotal": 22.102942
+        },
+        {
+          "wall_ms": 33.150337,
+          "be:subtotal": 19.344479
+        },
+        {
+          "wall_ms": 41.075279,
+          "be:subtotal": 23.344646
+        },
+        {
+          "wall_ms": 53.390607,
+          "be:subtotal": 31.252361
+        },
+        {
+          "wall_ms": 34.455205,
+          "be:subtotal": 20.345595
+        },
+        {
+          "wall_ms": 44.238003,
+          "be:subtotal": 23.587587
+        },
+        {
+          "wall_ms": 41.262958,
+          "be:subtotal": 25.84727
+        },
+        {
+          "wall_ms": 40.982923,
+          "be:subtotal": 23.519295
+        },
+        {
+          "wall_ms": 43.432107,
+          "be:subtotal": 23.402381
+        },
+        {
+          "wall_ms": 35.526008,
+          "be:subtotal": 21.476425
+        },
+        {
+          "wall_ms": 37.513788,
+          "be:subtotal": 21.252063
+        },
+        {
+          "wall_ms": 384.732587,
+          "be:subtotal": 328.998406
+        },
+        {
+          "wall_ms": 39.870776,
+          "be:subtotal": 23.74986
+        },
+        {
+          "wall_ms": 58.614011,
+          "be:subtotal": 27.155545
+        },
+        {
+          "wall_ms": 36.456739,
+          "be:subtotal": 22.106971
+        },
+        {
+          "wall_ms": 36.598906,
+          "be:subtotal": 21.715178
+        },
+        {
+          "wall_ms": 37.925035,
+          "be:subtotal": 21.056626
+        },
+        {
+          "wall_ms": 38.149247,
+          "be:subtotal": 23.602584
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 40.982923,
+        "be:subtotal": 23.519295
+      }
+    },
+    {
+      "owners": 512,
+      "exits": 1,
+      "shape": "mixed",
+      "mode": "ownership",
+      "text_bytes": 24585,
+      "samples": [
+        {
+          "wall_ms": 70.858808,
+          "fe:ownership-check": 2.416647,
+          "fe:ownership-frames": 2.703582,
+          "be:subtotal": 49.035722
+        },
+        {
+          "wall_ms": 81.933814,
+          "fe:ownership-check": 2.283569,
+          "fe:ownership-frames": 3.089405,
+          "be:subtotal": 55.168884
+        },
+        {
+          "wall_ms": 105.529552,
+          "fe:ownership-check": 3.694914,
+          "fe:ownership-frames": 4.659866,
+          "be:subtotal": 71.035801
+        },
+        {
+          "wall_ms": 71.827246,
+          "fe:ownership-check": 2.363308,
+          "fe:ownership-frames": 1.907641,
+          "be:subtotal": 51.146874
+        },
+        {
+          "wall_ms": 66.557435,
+          "fe:ownership-check": 2.324891,
+          "fe:ownership-frames": 2.717192,
+          "be:subtotal": 43.824138
+        },
+        {
+          "wall_ms": 86.093691,
+          "fe:ownership-check": 4.895375,
+          "fe:ownership-frames": 5.962318,
+          "be:subtotal": 54.36278
+        },
+        {
+          "wall_ms": 67.082227,
+          "fe:ownership-check": 2.923099,
+          "fe:ownership-frames": 2.7354,
+          "be:subtotal": 45.106132
+        },
+        {
+          "wall_ms": 66.300376,
+          "fe:ownership-check": 2.908667,
+          "fe:ownership-frames": 1.758049,
+          "be:subtotal": 45.122146
+        },
+        {
+          "wall_ms": 67.462641,
+          "fe:ownership-check": 2.408515,
+          "fe:ownership-frames": 2.516835,
+          "be:subtotal": 45.411685
+        },
+        {
+          "wall_ms": 68.413252,
+          "fe:ownership-check": 2.225243,
+          "fe:ownership-frames": 1.945427,
+          "be:subtotal": 46.631826
+        },
+        {
+          "wall_ms": 319.571574,
+          "fe:ownership-check": 2.658916,
+          "fe:ownership-frames": 2.962757,
+          "be:subtotal": 290.590083
+        },
+        {
+          "wall_ms": 75.547219,
+          "fe:ownership-check": 2.837711,
+          "fe:ownership-frames": 1.713032,
+          "be:subtotal": 53.947123
+        },
+        {
+          "wall_ms": 72.843344,
+          "fe:ownership-check": 2.56036,
+          "fe:ownership-frames": 3.181722,
+          "be:subtotal": 46.873189
+        },
+        {
+          "wall_ms": 106.063354,
+          "fe:ownership-check": 4.896378,
+          "fe:ownership-frames": 2.941266,
+          "be:subtotal": 73.642154
+        },
+        {
+          "wall_ms": 117.275652,
+          "fe:ownership-check": 2.354365,
+          "fe:ownership-frames": 6.841735,
+          "be:subtotal": 81.227178
+        },
+        {
+          "wall_ms": 326.331522,
+          "fe:ownership-check": 2.68124,
+          "fe:ownership-frames": 2.978932,
+          "be:subtotal": 293.19429
+        },
+        {
+          "wall_ms": 83.298021,
+          "fe:ownership-check": 2.719567,
+          "fe:ownership-frames": 3.028044,
+          "be:subtotal": 57.294918
+        },
+        {
+          "wall_ms": 107.24096,
+          "fe:ownership-check": 3.352205,
+          "fe:ownership-frames": 3.582626,
+          "be:subtotal": 75.972916
+        },
+        {
+          "wall_ms": 75.66893,
+          "fe:ownership-check": 3.200641,
+          "fe:ownership-frames": 1.822866,
+          "be:subtotal": 52.754987
+        },
+        {
+          "wall_ms": 71.24969,
+          "fe:ownership-check": 2.259734,
+          "fe:ownership-frames": 2.098955,
+          "be:subtotal": 48.00097
+        },
+        {
+          "wall_ms": 79.957044,
+          "fe:ownership-check": 2.901897,
+          "fe:ownership-frames": 3.66496,
+          "be:subtotal": 52.084132
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 75.66893,
+        "fe:ownership-check": 2.68124,
+        "fe:ownership-frames": 2.941266,
+        "be:subtotal": 52.754987
+      }
+    },
+    {
+      "owners": 1024,
+      "exits": 1,
+      "shape": "slice",
+      "mode": "ordinary",
+      "text_bytes": 25238,
+      "samples": [
+        {
+          "wall_ms": 101.334241,
+          "be:subtotal": 78.96224
+        },
+        {
+          "wall_ms": 88.71622,
+          "be:subtotal": 66.866904
+        },
+        {
+          "wall_ms": 94.408447,
+          "be:subtotal": 66.45941
+        },
+        {
+          "wall_ms": 115.28206,
+          "be:subtotal": 78.589411
+        },
+        {
+          "wall_ms": 69.058917,
+          "be:subtotal": 44.718054
+        },
+        {
+          "wall_ms": 98.613171,
+          "be:subtotal": 65.210449
+        },
+        {
+          "wall_ms": 102.611495,
+          "be:subtotal": 73.465534
+        },
+        {
+          "wall_ms": 83.861985,
+          "be:subtotal": 60.541721
+        },
+        {
+          "wall_ms": 63.764613,
+          "be:subtotal": 42.125628
+        },
+        {
+          "wall_ms": 77.937006,
+          "be:subtotal": 52.443421
+        },
+        {
+          "wall_ms": 127.157814,
+          "be:subtotal": 74.178452
+        },
+        {
+          "wall_ms": 76.880397,
+          "be:subtotal": 54.328479
+        },
+        {
+          "wall_ms": 72.704628,
+          "be:subtotal": 51.705402
+        },
+        {
+          "wall_ms": 78.610094,
+          "be:subtotal": 57.069203
+        },
+        {
+          "wall_ms": 87.595945,
+          "be:subtotal": 60.686225
+        },
+        {
+          "wall_ms": 215.084855,
+          "be:subtotal": 110.359146
+        },
+        {
+          "wall_ms": 73.288556,
+          "be:subtotal": 51.786361
+        },
+        {
+          "wall_ms": 79.113291,
+          "be:subtotal": 53.82704
+        },
+        {
+          "wall_ms": 84.143217,
+          "be:subtotal": 62.256975
+        },
+        {
+          "wall_ms": 76.141411,
+          "be:subtotal": 51.452714
+        },
+        {
+          "wall_ms": 70.212255,
+          "be:subtotal": 44.715519
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 83.861985,
+        "be:subtotal": 60.541721
+      }
+    },
+    {
+      "owners": 1024,
+      "exits": 1,
+      "shape": "slice",
+      "mode": "ownership",
+      "text_bytes": 51749,
+      "samples": [
+        {
+          "wall_ms": 611.49789,
+          "fe:ownership-check": 5.211204,
+          "fe:ownership-frames": 4.383646,
+          "be:subtotal": 560.580596
+        },
+        {
+          "wall_ms": 330.98176,
+          "fe:ownership-check": 5.334678,
+          "fe:ownership-frames": 5.320896,
+          "be:subtotal": 291.393799
+        },
+        {
+          "wall_ms": 197.098215,
+          "fe:ownership-check": 5.012679,
+          "fe:ownership-frames": 4.42695,
+          "be:subtotal": 158.583717
+        },
+        {
+          "wall_ms": 193.273158,
+          "fe:ownership-check": 4.989374,
+          "fe:ownership-frames": 5.825726,
+          "be:subtotal": 153.058837
+        },
+        {
+          "wall_ms": 240.654331,
+          "fe:ownership-check": 7.58783,
+          "fe:ownership-frames": 6.445575,
+          "be:subtotal": 189.520575
+        },
+        {
+          "wall_ms": 235.968599,
+          "fe:ownership-check": 4.50756,
+          "fe:ownership-frames": 4.520318,
+          "be:subtotal": 192.505947
+        },
+        {
+          "wall_ms": 198.674322,
+          "fe:ownership-check": 3.823354,
+          "fe:ownership-frames": 3.529999,
+          "be:subtotal": 165.518976
+        },
+        {
+          "wall_ms": 350.038315,
+          "fe:ownership-check": 7.358181,
+          "fe:ownership-frames": 6.412436,
+          "be:subtotal": 296.909637
+        },
+        {
+          "wall_ms": 175.384257,
+          "fe:ownership-check": 4.552296,
+          "fe:ownership-frames": 5.184695,
+          "be:subtotal": 141.402144
+        },
+        {
+          "wall_ms": 280.381497,
+          "fe:ownership-check": 7.26344,
+          "fe:ownership-frames": 5.750555,
+          "be:subtotal": 238.653489
+        },
+        {
+          "wall_ms": 233.287941,
+          "fe:ownership-check": 6.083378,
+          "fe:ownership-frames": 6.938287,
+          "be:subtotal": 184.432254
+        },
+        {
+          "wall_ms": 485.370383,
+          "fe:ownership-check": 5.06708,
+          "fe:ownership-frames": 4.789698,
+          "be:subtotal": 447.988584
+        },
+        {
+          "wall_ms": 213.084631,
+          "fe:ownership-check": 5.365143,
+          "fe:ownership-frames": 5.423049,
+          "be:subtotal": 175.066715
+        },
+        {
+          "wall_ms": 193.311784,
+          "fe:ownership-check": 5.157956,
+          "fe:ownership-frames": 4.882677,
+          "be:subtotal": 156.473138
+        },
+        {
+          "wall_ms": 247.270275,
+          "fe:ownership-check": 5.326345,
+          "fe:ownership-frames": 5.145737,
+          "be:subtotal": 207.960351
+        },
+        {
+          "wall_ms": 188.547283,
+          "fe:ownership-check": 5.017147,
+          "fe:ownership-frames": 4.395224,
+          "be:subtotal": 153.150166
+        },
+        {
+          "wall_ms": 284.594987,
+          "fe:ownership-check": 5.988979,
+          "fe:ownership-frames": 4.306212,
+          "be:subtotal": 243.331163
+        },
+        {
+          "wall_ms": 255.042951,
+          "fe:ownership-check": 7.194248,
+          "fe:ownership-frames": 6.299611,
+          "be:subtotal": 196.43884
+        },
+        {
+          "wall_ms": 224.439023,
+          "fe:ownership-check": 5.345704,
+          "fe:ownership-frames": 4.765162,
+          "be:subtotal": 186.123359
+        },
+        {
+          "wall_ms": 436.276745,
+          "fe:ownership-check": 5.221371,
+          "fe:ownership-frames": 5.484621,
+          "be:subtotal": 398.388365
+        },
+        {
+          "wall_ms": 224.341767,
+          "fe:ownership-check": 5.353657,
+          "fe:ownership-frames": 4.525908,
+          "be:subtotal": 188.330555
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 235.968599,
+        "fe:ownership-check": 5.326345,
+        "fe:ownership-frames": 5.145737,
+        "be:subtotal": 189.520575
+      }
+    },
+    {
+      "owners": 1024,
+      "exits": 1,
+      "shape": "mixed",
+      "mode": "ordinary",
+      "text_bytes": 23462,
+      "samples": [
+        {
+          "wall_ms": 98.095419,
+          "be:subtotal": 64.586289
+        },
+        {
+          "wall_ms": 61.451658,
+          "be:subtotal": 40.594544
+        },
+        {
+          "wall_ms": 63.314272,
+          "be:subtotal": 42.149602
+        },
+        {
+          "wall_ms": 109.776269,
+          "be:subtotal": 73.799172
+        },
+        {
+          "wall_ms": 80.446025,
+          "be:subtotal": 57.668322
+        },
+        {
+          "wall_ms": 333.926318,
+          "be:subtotal": 306.300619
+        },
+        {
+          "wall_ms": 67.48892,
+          "be:subtotal": 42.641944
+        },
+        {
+          "wall_ms": 72.39442,
+          "be:subtotal": 48.7705
+        },
+        {
+          "wall_ms": 62.373297,
+          "be:subtotal": 41.194326
+        },
+        {
+          "wall_ms": 81.906066,
+          "be:subtotal": 54.91912
+        },
+        {
+          "wall_ms": 77.879251,
+          "be:subtotal": 46.965001
+        },
+        {
+          "wall_ms": 82.597963,
+          "be:subtotal": 50.016229
+        },
+        {
+          "wall_ms": 79.782749,
+          "be:subtotal": 54.309291
+        },
+        {
+          "wall_ms": 72.275602,
+          "be:subtotal": 49.04968
+        },
+        {
+          "wall_ms": 72.391523,
+          "be:subtotal": 48.626511
+        },
+        {
+          "wall_ms": 68.387851,
+          "be:subtotal": 43.933747
+        },
+        {
+          "wall_ms": 72.269703,
+          "be:subtotal": 48.065209
+        },
+        {
+          "wall_ms": 71.288358,
+          "be:subtotal": 43.918058
+        },
+        {
+          "wall_ms": 72.703648,
+          "be:subtotal": 46.285394
+        },
+        {
+          "wall_ms": 68.082169,
+          "be:subtotal": 45.692715
+        },
+        {
+          "wall_ms": 68.304908,
+          "be:subtotal": 44.445352
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 72.391523,
+        "be:subtotal": 48.065209
+      }
+    },
+    {
+      "owners": 1024,
+      "exits": 1,
+      "shape": "mixed",
+      "mode": "ownership",
+      "text_bytes": 49237,
+      "samples": [
+        {
+          "wall_ms": 194.424407,
+          "fe:ownership-check": 4.820164,
+          "fe:ownership-frames": 6.131289,
+          "be:subtotal": 159.241383
+        },
+        {
+          "wall_ms": 180.362037,
+          "fe:ownership-check": 6.162115,
+          "fe:ownership-frames": 5.309219,
+          "be:subtotal": 139.198557
+        },
+        {
+          "wall_ms": 232.412012,
+          "fe:ownership-check": 8.489378,
+          "fe:ownership-frames": 8.221932,
+          "be:subtotal": 185.39747
+        },
+        {
+          "wall_ms": 430.373868,
+          "fe:ownership-check": 5.745537,
+          "fe:ownership-frames": 7.300785,
+          "be:subtotal": 387.523856
+        },
+        {
+          "wall_ms": 178.711988,
+          "fe:ownership-check": 4.803449,
+          "fe:ownership-frames": 5.681311,
+          "be:subtotal": 137.266931
+        },
+        {
+          "wall_ms": 184.978045,
+          "fe:ownership-check": 5.447725,
+          "fe:ownership-frames": 6.182396,
+          "be:subtotal": 142.412083
+        },
+        {
+          "wall_ms": 218.486254,
+          "fe:ownership-check": 7.345461,
+          "fe:ownership-frames": 9.308996,
+          "be:subtotal": 164.395889
+        },
+        {
+          "wall_ms": 165.914383,
+          "fe:ownership-check": 4.754076,
+          "fe:ownership-frames": 4.64894,
+          "be:subtotal": 131.02293
+        },
+        {
+          "wall_ms": 191.488187,
+          "fe:ownership-check": 4.693696,
+          "fe:ownership-frames": 3.383592,
+          "be:subtotal": 153.113204
+        },
+        {
+          "wall_ms": 202.700662,
+          "fe:ownership-check": 5.09385,
+          "fe:ownership-frames": 5.514844,
+          "be:subtotal": 167.972333
+        },
+        {
+          "wall_ms": 219.82111,
+          "fe:ownership-check": 6.904177,
+          "fe:ownership-frames": 5.846416,
+          "be:subtotal": 170.625856
+        },
+        {
+          "wall_ms": 203.222171,
+          "fe:ownership-check": 6.724379,
+          "fe:ownership-frames": 8.118829,
+          "be:subtotal": 152.115323
+        },
+        {
+          "wall_ms": 209.617225,
+          "fe:ownership-check": 5.198055,
+          "fe:ownership-frames": 8.274801,
+          "be:subtotal": 166.322656
+        },
+        {
+          "wall_ms": 165.948822,
+          "fe:ownership-check": 5.610767,
+          "fe:ownership-frames": 4.882066,
+          "be:subtotal": 129.15311
+        },
+        {
+          "wall_ms": 250.512596,
+          "fe:ownership-check": 6.572655,
+          "fe:ownership-frames": 6.074305,
+          "be:subtotal": 193.159299
+        },
+        {
+          "wall_ms": 186.522337,
+          "fe:ownership-check": 5.101912,
+          "fe:ownership-frames": 6.863697,
+          "be:subtotal": 145.312323
+        },
+        {
+          "wall_ms": 197.204042,
+          "fe:ownership-check": 5.288119,
+          "fe:ownership-frames": 6.558424,
+          "be:subtotal": 155.780525
+        },
+        {
+          "wall_ms": 215.816056,
+          "fe:ownership-check": 5.284473,
+          "fe:ownership-frames": 6.185291,
+          "be:subtotal": 172.494287
+        },
+        {
+          "wall_ms": 201.754295,
+          "fe:ownership-check": 5.572942,
+          "fe:ownership-frames": 4.034318,
+          "be:subtotal": 163.772697
+        },
+        {
+          "wall_ms": 193.891755,
+          "fe:ownership-check": 5.721963,
+          "fe:ownership-frames": 8.645523,
+          "be:subtotal": 149.611897
+        },
+        {
+          "wall_ms": 175.152398,
+          "fe:ownership-check": 6.123149,
+          "fe:ownership-frames": 5.334438,
+          "be:subtotal": 137.164601
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 197.204042,
+        "fe:ownership-check": 5.572942,
+        "fe:ownership-frames": 6.131289,
+        "be:subtotal": 155.780525
+      }
+    },
+    {
+      "owners": 64,
+      "exits": 64,
+      "shape": "slice",
+      "mode": "ordinary",
+      "text_bytes": 3258,
+      "samples": [
+        {
+          "wall_ms": 21.838339,
+          "be:subtotal": 9.558665
+        },
+        {
+          "wall_ms": 16.868693,
+          "be:subtotal": 9.011383
+        },
+        {
+          "wall_ms": 13.080181,
+          "be:subtotal": 5.938253
+        },
+        {
+          "wall_ms": 12.315397,
+          "be:subtotal": 4.726355
+        },
+        {
+          "wall_ms": 12.155971,
+          "be:subtotal": 4.284208
+        },
+        {
+          "wall_ms": 13.899678,
+          "be:subtotal": 4.919902
+        },
+        {
+          "wall_ms": 12.140248,
+          "be:subtotal": 4.447721
+        },
+        {
+          "wall_ms": 17.816752,
+          "be:subtotal": 6.464665
+        },
+        {
+          "wall_ms": 12.139776,
+          "be:subtotal": 4.355183
+        },
+        {
+          "wall_ms": 18.164859,
+          "be:subtotal": 6.233941
+        },
+        {
+          "wall_ms": 17.119423,
+          "be:subtotal": 5.53174
+        },
+        {
+          "wall_ms": 17.142912,
+          "be:subtotal": 6.25296
+        },
+        {
+          "wall_ms": 12.33013,
+          "be:subtotal": 4.262266
+        },
+        {
+          "wall_ms": 36.403451,
+          "be:subtotal": 12.095833
+        },
+        {
+          "wall_ms": 18.154675,
+          "be:subtotal": 7.299173
+        },
+        {
+          "wall_ms": 17.599962,
+          "be:subtotal": 5.526913
+        },
+        {
+          "wall_ms": 15.294761,
+          "be:subtotal": 5.798797
+        },
+        {
+          "wall_ms": 14.017415,
+          "be:subtotal": 5.243122
+        },
+        {
+          "wall_ms": 14.77457,
+          "be:subtotal": 4.802107
+        },
+        {
+          "wall_ms": 14.649575,
+          "be:subtotal": 4.629602
+        },
+        {
+          "wall_ms": 15.106964,
+          "be:subtotal": 5.567784
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 15.106964,
+        "be:subtotal": 5.53174
+      }
+    },
+    {
+      "owners": 64,
+      "exits": 64,
+      "shape": "slice",
+      "mode": "ownership",
+      "text_bytes": 4354,
+      "samples": [
+        {
+          "wall_ms": 35.605441,
+          "fe:ownership-check": 9.095859,
+          "fe:ownership-frames": 4.365449,
+          "be:subtotal": 8.97535
+        },
+        {
+          "wall_ms": 273.928615,
+          "fe:ownership-check": 21.458667,
+          "fe:ownership-frames": 120.492697,
+          "be:subtotal": 92.403382
+        },
+        {
+          "wall_ms": 50.423602,
+          "fe:ownership-check": 14.478116,
+          "fe:ownership-frames": 5.840447,
+          "be:subtotal": 11.580967
+        },
+        {
+          "wall_ms": 40.102284,
+          "fe:ownership-check": 12.130723,
+          "fe:ownership-frames": 3.643918,
+          "be:subtotal": 9.671293
+        },
+        {
+          "wall_ms": 44.793286,
+          "fe:ownership-check": 10.041722,
+          "fe:ownership-frames": 5.503828,
+          "be:subtotal": 13.291065
+        },
+        {
+          "wall_ms": 37.968679,
+          "fe:ownership-check": 9.335084,
+          "fe:ownership-frames": 4.641338,
+          "be:subtotal": 10.27515
+        },
+        {
+          "wall_ms": 65.59559,
+          "fe:ownership-check": 17.684426,
+          "fe:ownership-frames": 5.898824,
+          "be:subtotal": 22.333004
+        },
+        {
+          "wall_ms": 34.026118,
+          "fe:ownership-check": 9.653196,
+          "fe:ownership-frames": 3.711148,
+          "be:subtotal": 8.767441
+        },
+        {
+          "wall_ms": 33.849346,
+          "fe:ownership-check": 8.959376,
+          "fe:ownership-frames": 3.614555,
+          "be:subtotal": 8.689647
+        },
+        {
+          "wall_ms": 37.773114,
+          "fe:ownership-check": 8.575677,
+          "fe:ownership-frames": 4.178802,
+          "be:subtotal": 9.661118
+        },
+        {
+          "wall_ms": 39.926795,
+          "fe:ownership-check": 10.920407,
+          "fe:ownership-frames": 3.9145,
+          "be:subtotal": 10.832526
+        },
+        {
+          "wall_ms": 45.292398,
+          "fe:ownership-check": 10.895911,
+          "fe:ownership-frames": 5.866767,
+          "be:subtotal": 13.163156
+        },
+        {
+          "wall_ms": 37.011383,
+          "fe:ownership-check": 8.936764,
+          "fe:ownership-frames": 4.356035,
+          "be:subtotal": 10.03192
+        },
+        {
+          "wall_ms": 41.274009,
+          "fe:ownership-check": 10.457241,
+          "fe:ownership-frames": 5.861299,
+          "be:subtotal": 10.67891
+        },
+        {
+          "wall_ms": 45.449501,
+          "fe:ownership-check": 12.07432,
+          "fe:ownership-frames": 4.314624,
+          "be:subtotal": 10.743395
+        },
+        {
+          "wall_ms": 39.029327,
+          "fe:ownership-check": 9.497216,
+          "fe:ownership-frames": 4.110231,
+          "be:subtotal": 10.231406
+        },
+        {
+          "wall_ms": 48.654103,
+          "fe:ownership-check": 12.09335,
+          "fe:ownership-frames": 5.267718,
+          "be:subtotal": 10.384112
+        },
+        {
+          "wall_ms": 43.612439,
+          "fe:ownership-check": 13.843737,
+          "fe:ownership-frames": 4.516323,
+          "be:subtotal": 10.65195
+        },
+        {
+          "wall_ms": 37.32306,
+          "fe:ownership-check": 9.15598,
+          "fe:ownership-frames": 4.242097,
+          "be:subtotal": 9.226936
+        },
+        {
+          "wall_ms": 39.359864,
+          "fe:ownership-check": 10.097298,
+          "fe:ownership-frames": 4.151151,
+          "be:subtotal": 11.38517
+        },
+        {
+          "wall_ms": 42.088444,
+          "fe:ownership-check": 13.988535,
+          "fe:ownership-frames": 4.030262,
+          "be:subtotal": 9.726507
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 40.102284,
+        "fe:ownership-check": 10.457241,
+        "fe:ownership-frames": 4.356035,
+        "be:subtotal": 10.384112
+      }
+    },
+    {
+      "owners": 64,
+      "exits": 64,
+      "shape": "mixed",
+      "mode": "ordinary",
+      "text_bytes": 3130,
+      "samples": [
+        {
+          "wall_ms": 24.023243,
+          "be:subtotal": 10.318443
+        },
+        {
+          "wall_ms": 12.023354,
+          "be:subtotal": 4.306982
+        },
+        {
+          "wall_ms": 15.160709,
+          "be:subtotal": 5.778796
+        },
+        {
+          "wall_ms": 12.343048,
+          "be:subtotal": 5.108542
+        },
+        {
+          "wall_ms": 19.424727,
+          "be:subtotal": 7.759706
+        },
+        {
+          "wall_ms": 13.491513,
+          "be:subtotal": 4.89891
+        },
+        {
+          "wall_ms": 11.685792,
+          "be:subtotal": 4.146003
+        },
+        {
+          "wall_ms": 11.594478,
+          "be:subtotal": 4.048088
+        },
+        {
+          "wall_ms": 12.27653,
+          "be:subtotal": 4.380431
+        },
+        {
+          "wall_ms": 19.393982,
+          "be:subtotal": 6.1116
+        },
+        {
+          "wall_ms": 16.980911,
+          "be:subtotal": 6.013324
+        },
+        {
+          "wall_ms": 14.511056,
+          "be:subtotal": 4.607358
+        },
+        {
+          "wall_ms": 13.238008,
+          "be:subtotal": 4.714257
+        },
+        {
+          "wall_ms": 19.027502,
+          "be:subtotal": 8.644641
+        },
+        {
+          "wall_ms": 23.571165,
+          "be:subtotal": 13.636229
+        },
+        {
+          "wall_ms": 14.439571,
+          "be:subtotal": 4.961845
+        },
+        {
+          "wall_ms": 14.04139,
+          "be:subtotal": 5.134961
+        },
+        {
+          "wall_ms": 17.518108,
+          "be:subtotal": 6.547186
+        },
+        {
+          "wall_ms": 15.32633,
+          "be:subtotal": 4.727618
+        },
+        {
+          "wall_ms": 14.379524,
+          "be:subtotal": 4.870329
+        },
+        {
+          "wall_ms": 13.659125,
+          "be:subtotal": 4.516835
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 14.439571,
+        "be:subtotal": 4.961845
+      }
+    },
+    {
+      "owners": 64,
+      "exits": 64,
+      "shape": "mixed",
+      "mode": "ownership",
+      "text_bytes": 4194,
+      "samples": [
+        {
+          "wall_ms": 34.40546,
+          "fe:ownership-check": 9.077381,
+          "fe:ownership-frames": 3.901479,
+          "be:subtotal": 8.779279
+        },
+        {
+          "wall_ms": 39.107407,
+          "fe:ownership-check": 9.329105,
+          "fe:ownership-frames": 4.839513,
+          "be:subtotal": 10.463048
+        },
+        {
+          "wall_ms": 52.338243,
+          "fe:ownership-check": 14.148728,
+          "fe:ownership-frames": 6.238138,
+          "be:subtotal": 13.061083
+        },
+        {
+          "wall_ms": 34.244311,
+          "fe:ownership-check": 8.858997,
+          "fe:ownership-frames": 3.935571,
+          "be:subtotal": 8.807121
+        },
+        {
+          "wall_ms": 33.765911,
+          "fe:ownership-check": 8.947888,
+          "fe:ownership-frames": 3.810655,
+          "be:subtotal": 8.36865
+        },
+        {
+          "wall_ms": 39.080249,
+          "fe:ownership-check": 10.594423,
+          "fe:ownership-frames": 4.478867,
+          "be:subtotal": 10.117846
+        },
+        {
+          "wall_ms": 43.245621,
+          "fe:ownership-check": 13.537922,
+          "fe:ownership-frames": 4.06344,
+          "be:subtotal": 8.519885
+        },
+        {
+          "wall_ms": 33.756808,
+          "fe:ownership-check": 9.077012,
+          "fe:ownership-frames": 4.161426,
+          "be:subtotal": 8.569217
+        },
+        {
+          "wall_ms": 35.090467,
+          "fe:ownership-check": 8.762304,
+          "fe:ownership-frames": 3.969542,
+          "be:subtotal": 8.827401
+        },
+        {
+          "wall_ms": 41.117518,
+          "fe:ownership-check": 10.647547,
+          "fe:ownership-frames": 4.448071,
+          "be:subtotal": 10.780319
+        },
+        {
+          "wall_ms": 42.403952,
+          "fe:ownership-check": 10.714762,
+          "fe:ownership-frames": 4.051933,
+          "be:subtotal": 12.526381
+        },
+        {
+          "wall_ms": 44.672157,
+          "fe:ownership-check": 13.489489,
+          "fe:ownership-frames": 4.329635,
+          "be:subtotal": 11.260031
+        },
+        {
+          "wall_ms": 40.864671,
+          "fe:ownership-check": 12.251884,
+          "fe:ownership-frames": 5.037186,
+          "be:subtotal": 8.850777
+        },
+        {
+          "wall_ms": 49.674437,
+          "fe:ownership-check": 10.918034,
+          "fe:ownership-frames": 9.00105,
+          "be:subtotal": 12.163883
+        },
+        {
+          "wall_ms": 39.929233,
+          "fe:ownership-check": 9.450807,
+          "fe:ownership-frames": 4.238621,
+          "be:subtotal": 10.899437
+        },
+        {
+          "wall_ms": 35.033777,
+          "fe:ownership-check": 8.863385,
+          "fe:ownership-frames": 4.061067,
+          "be:subtotal": 9.46624
+        },
+        {
+          "wall_ms": 36.664247,
+          "fe:ownership-check": 9.065585,
+          "fe:ownership-frames": 4.609351,
+          "be:subtotal": 9.741588
+        },
+        {
+          "wall_ms": 78.770822,
+          "fe:ownership-check": 15.833188,
+          "fe:ownership-frames": 7.589163,
+          "be:subtotal": 21.354452
+        },
+        {
+          "wall_ms": 41.244041,
+          "fe:ownership-check": 12.353477,
+          "fe:ownership-frames": 4.019596,
+          "be:subtotal": 10.163887
+        },
+        {
+          "wall_ms": 41.880245,
+          "fe:ownership-check": 10.506635,
+          "fe:ownership-frames": 4.251751,
+          "be:subtotal": 12.07297
+        },
+        {
+          "wall_ms": 39.098145,
+          "fe:ownership-check": 10.001346,
+          "fe:ownership-frames": 5.024318,
+          "be:subtotal": 10.363043
+        }
+      ],
+      "medians_ms": {
+        "wall_ms": 39.929233,
+        "fe:ownership-check": 10.506635,
+        "fe:ownership-frames": 4.251751,
+        "be:subtotal": 10.163887
+      }
+    }
+  ]
+}

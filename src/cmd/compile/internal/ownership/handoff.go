@@ -73,7 +73,7 @@ func sharedChan(pos src.XPos, typ *types.Type) ir.Node {
 
 func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	call, ok := n.Call.(*ir.CallExpr)
-	if n != c.spawnSite || c.shared == nil || !ok || call.Op() != ir.OCALLFUNC {
+	if n != c.spawnSite || !ok || call.Op() != ir.OCALLFUNC {
 		reject(n, "goroutines are unsupported outside a direct shared-channel worker call in main")
 		return n
 	}
@@ -86,6 +86,10 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	first := call.Args[0]
 	if conv, ok := first.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVNOP && len(conv.Init()) == 0 {
 		first = conv.X
+	}
+	if c.shared == nil {
+		reject(n, "worker requires an unbuffered shared channel")
+		return n
 	}
 	if first != c.shared {
 		reject(n, "worker requires the channel made by main")

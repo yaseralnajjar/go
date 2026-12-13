@@ -648,7 +648,7 @@ func TestBorrowSummaryReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []byte("GoOB\x03\x04\x00\x03")
+	want := []byte(summaryPrefix + "\x04\x00\x03")
 	if bytes.Count(src, want) != 1 {
 		t.Fatal("missing unique V3 summary in fixture")
 	}
@@ -656,12 +656,12 @@ func TestBorrowSummaryReader(t *testing.T) {
 	write(t, dir, "caller.go", "package caller\nimport \"leaf\"\nfunc Use(p,q *int) int {return leaf.Read(p,p,0,q)}")
 	for _, tc := range []struct{ name, trailer, diag string }{
 		{"valid", string(want), ""},
-		{"unknown", "GoOB\x04\x04\x00\x03", "missing ownership summary"},
+		{"unknown", "GoOB\x7f\x04\x00\x03", "missing ownership summary"},
 		{"unrecognized", "test\x02\x04\x00\x03", "missing ownership summary"},
-		{"pointer result on scalar", "GoOB\x03\x04\x01\x03", "result kind does not match signature"},
-		{"scalar", "GoOB\x03\x04\x00\x07", "ineligible formal"},
-		{"blank", "GoOB\x03\x04\x00\x0b", "ineligible formal"},
-		{"padding", "GoOB\x03\x04\x00\x13", "invalid bitmap"},
+		{"pointer result on scalar", summaryPrefix + "\x04\x01\x03", "result kind does not match signature"},
+		{"scalar", summaryPrefix + "\x04\x00\x07", "ineligible formal"},
+		{"blank", summaryPrefix + "\x04\x00\x0b", "ineligible formal"},
+		{"padding", summaryPrefix + "\x04\x00\x13", "invalid bitmap"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "fixture.a", string(bytes.Replace(src, want, []byte(tc.trailer), 1)))
@@ -707,7 +707,7 @@ func TestForwardedBorrowProof(t *testing.T) {
 		}
 		// The intermediate package declares only a generic function.
 		// The only possible concrete two-formal proof is leaf.Sum's.
-		if bytes.Count(mid, []byte("GoOB\x03\x02\x00\x03")) != 1 {
+		if bytes.Count(mid, []byte(summaryPrefix+"\x02\x00\x03")) != 1 {
 			t.Fatal("missing forwarded proof for leaf.Sum")
 		}
 		must(goTool, args("caller", frames)...)
@@ -825,11 +825,11 @@ func check() bool {
 }
 
 // Objects above the reusable page size require mappings. Without unmapping,
-// this loop would require 128 MiB under a 32 MiB address-space limit.
+// this loop would require 256 MiB under a 32 MiB address-space limit.
 func TestBoundedLiveMemory(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
-func page()*[8192]byte{return new([8192]byte)}
+func page()*[16384]byte{return new([16384]byte)}
 func main(){
 	for i:=0;i<16384;i++ {
 		p:=page()
@@ -919,7 +919,7 @@ func main() {
 // a slot previously held an object of another size.
 func TestAllocatorSizeBoundaries(t *testing.T) {
 	dir := setup(t)
-	sizes := []int{1, 63, 64, 65, 4095, 4096, 4097, 8192}
+	sizes := []int{1, 63, 64, 65, 255, 256, 257, 4095, 4096, 4097, 8191, 8192, 8193}
 	var source strings.Builder
 	source.WriteString("package main\n")
 	for _, size := range sizes {

@@ -5,7 +5,10 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
@@ -107,4 +110,45 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 	}
 	c.checkedCall(call, false)
 	return true
+}
+
+// scalarReturn preserves Go's parallel return assignment. Evaluate the
+// operands together before running any deferred calls or releasing storage.
+// A deferred callee may read or change a named result.
+func (c *checker) scalarReturn(ret *ir.ReturnStmt) ir.Node {
+	if len(ret.Results) > 0 && resultCallInit(ret.Results[0]) != nil {
+		// As in a short declaration, noder attached the call and all
+		// output temporaries to the first value.
+		first, ok := ret.Results[0].(*ir.ConvExpr)
+		inner := resultCallInit(ret.Results[0])
+		if !ok || first.Op() != ir.OCONVNOP || first.Type() != first.X.Type() || !inner.Def {
+			reject(ret, "invalid forwarded call results")
+			return ret
+		}
+		c.checkResultTemps(inner, ret.Results, first.X)
+	} else {
+		for _, v := range ret.Results {
+			c.value(v)
+		}
+	}
+	if len(c.heap) == 0 && len(c.defers) == 0 {
+		return ret
+	}
+	pos := ret.Pos()
+	body := ir.TakeInit(ret)
+	if len(ret.Results) > 0 {
+		dst := make(ir.Nodes, len(ret.Results))
+		for i, result := range c.fn.Type().Results() {
+			if len(c.defers) != 0 {
+				dst[i] = result.Nname.(*ir.Name)
+			} else {
+				dst[i] = typecheck.TempAt(pos, c.fn, result.Type)
+			}
+		}
+		body = append(body, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, ret.Results)))
+		ret.Results = slices.Clone(dst)
+	}
+	body = append(body, c.deferredCalls()...)
+	body = append(body, c.cleanup(pos, 0, nil)...)
+	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, ret)))
 }

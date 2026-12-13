@@ -44,10 +44,6 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		c.adoptFixed(n, p, call, allowOwner)
 		return n
 	}
-	if _, grows := c.growing[p]; c.frame != nil && grows {
-		reject(n, "a fixed allocation frame cannot own a growing slice")
-		return n
-	}
 	if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND {
 		record := c.growing[p]
 		if record == nil || c.live[p] <= 0 || call.Args[0] != p || call.IsDDD ||
@@ -90,9 +86,21 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		return n
 	}
 
-	// Layout shared with runtime.ownershipSliceStorage. A nil base means
-	// that the compiler supplied the initial backing array, if any.
 	pos := n.Pos()
+	record := c.sliceRecord(p)
+	c.heap = append(c.heap, p)
+	if c.frame != nil {
+		// Keep the zeroing attached to the declaration on every loop entry.
+		n.SetInit(append(n.Init(), typecheck.Stmt(ir.NewAssignStmt(pos, record, nil))))
+		return n
+	}
+	return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{n, ir.NewAssignStmt(pos, record, nil)}))
+}
+
+// Layout shared with runtime.ownershipSliceStorage. A nil base means
+// that the compiler supplied the initial backing array, if any.
+func (c *checker) sliceRecord(p *ir.Name) *ir.Name {
+	pos := p.Pos()
 	t := types.NewStruct([]*types.Field{
 		types.NewField(pos, typecheck.Lookup(".base"), types.NewPtr(types.Types[types.TUINT8])),
 		types.NewField(pos, typecheck.Lookup(".bytes"), types.Types[types.TUINTPTR]),
@@ -100,9 +108,19 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	record := typecheck.TempAt(pos, c.fn, t)
 	record.SetAddrtaken(true)
 	record.SetNonMergeable(true)
-	c.heap = append(c.heap, p)
 	c.growing[p] = record
-	return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{n, ir.NewAssignStmt(pos, record, nil)}))
+	return record
+}
+
+// Seed the same record used by subsequent growth with the full allocation
+// obtained from the factory. The slice length may be zero.
+func adoptStorage(p, record *ir.Name, bytes int64) ir.Node {
+	pos := p.Pos()
+	base := typecheck.DotField(pos, record, 0)
+	size := typecheck.DotField(pos, record, 1)
+	addr := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OSPTR, p))
+	return typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{base, size},
+		ir.Nodes{typecheck.ConvNop(addr, base.Type()), ir.NewUintptr(pos, bytes)}))
 }
 
 func dropSlice(pos src.XPos, record *ir.Name) ir.Node {

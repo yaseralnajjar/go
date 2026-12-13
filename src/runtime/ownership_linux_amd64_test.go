@@ -29,7 +29,7 @@ func (b ownedBlock) bytes() []byte { return unsafe.Slice((*byte)(b.ptr), b.size)
 // The controller checks uniqueness before writing to the payloads. Other
 // goroutines release the allocations, and the next round checks zeroing.
 func TestOwnershipPoolSaturation(t *testing.T) {
-	sizes := []uintptr{65, 4095, 4096, 4097}
+	sizes := []uintptr{65, 255, 256, 257, 4095, 4096, 4097, 8191, 8192, 8193}
 	for i := range 66 {
 		sizes = append(sizes, uintptr(1+i%64))
 	}
@@ -51,7 +51,7 @@ func TestOwnershipPoolSaturation(t *testing.T) {
 			}
 			blocks[b.ptr] = b
 		}
-		if cells, pages := runtime.OwnershipPoolBits(); cells != ^uint64(0) || pages != 3 {
+		if cells, pages := runtime.OwnershipPoolBits(); cells != ^uint64(0) || pages != 0xff {
 			t.Fatalf("saturated pool bitmaps = %#x, %#x", cells, pages)
 		}
 		var drops sync.WaitGroup
@@ -88,7 +88,8 @@ func TestOwnershipPoolHandoff(t *testing.T) {
 	for id := range workers {
 		producers.Go(func() {
 			for i := range rounds {
-				size := [...]uintptr{1, 64, 65, 4096, 4097}[(id+i)%5]
+				sizes := [...]uintptr{1, 64, 65, 256, 257, 4096, 4097, 8192, 8193}
+				size := sizes[(id+i)%len(sizes)]
 				b := ownedBlock{runtime.OwnershipAlloc(size), size, byte(1 + (i+id)%255)}
 				data := b.bytes()
 				if data[0] != 0 || data[size-1] != 0 {
@@ -129,6 +130,8 @@ func TestOwnershipPoolInvalid(t *testing.T) {
 			runtime.OwnershipFree(runtime.OwnershipAlloc(1), 65)
 		case "page-size":
 			runtime.OwnershipFree(runtime.OwnershipAlloc(65), 64)
+		case "page-overflow":
+			runtime.OwnershipFree(runtime.OwnershipAlloc(8192), 8193)
 		case "cell-interior":
 			runtime.OwnershipFree(unsafe.Add(runtime.OwnershipAlloc(64), 1), 1)
 		case "page-interior":
@@ -144,7 +147,7 @@ func TestOwnershipPoolInvalid(t *testing.T) {
 		}
 		t.Fatal("invalid allocation operation returned")
 	}
-	for _, op := range []string{"empty", "nil", "cell-size", "page-size", "cell-interior", "page-interior", "cell-twice", "page-twice"} {
+	for _, op := range []string{"empty", "nil", "cell-size", "page-size", "page-overflow", "cell-interior", "page-interior", "cell-twice", "page-twice"} {
 		t.Run(op, func(t *testing.T) {
 			cmd := testenv.Command(t, os.Args[0], "-test.run=^TestOwnershipPoolInvalid$")
 			cmd.Env = append(cmd.Environ(), key+"="+op)
@@ -169,7 +172,7 @@ func TestOwnershipPoolStackTransfer(t *testing.T) {
 		runtime.OwnershipFree(b.ptr, b.size)
 		done <- value == b.tag
 	}()
-	b := ownedBlock{runtime.OwnershipAlloc(4097), 4097, 0xa5}
+	b := ownedBlock{runtime.OwnershipAlloc(8193), 8193, 0xa5}
 	b.bytes()[b.size-1] = b.tag
 	handoff <- b
 	if !<-done {

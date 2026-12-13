@@ -109,6 +109,23 @@ func TestReleaseVerification(t *testing.T) {
 	if plan == nil {
 		t.Fatal("missing source owner")
 	}
+	t.Run("staged tuple", func(t *testing.T) {
+		x := ir.NewNameAt(pos, pkg.Lookup("x"), word)
+		y := ir.NewNameAt(pos, pkg.Lookup("y"), word)
+		for _, tmp := range []*ir.Name{x, y} {
+			tmp.SetAutoTemp(true)
+			tmp.Class = ir.PAUTO
+		}
+		save := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{x, y}, ir.Nodes{load, load})
+		for _, results := range []ir.Nodes{{x, y}, {y, x}, {x, x}, {x}} {
+			a := releaseAudit{releasePlan: plan, lowered: true}
+			a.body(ir.Nodes{birth, save, drop, ir.NewReturnStmt(pos, results)})
+			valid := len(results) == 2 && results[0] == x && results[1] == y
+			if valid && a.problem != "" || !valid && a.problem != "return does not match staged values" {
+				t.Fatalf("results %v: %s", results, a.problem)
+			}
+		}
+	})
 	badSize := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{p, ir.NewUintptr(pos, 7)})
 	dynamicSize := ir.NewNameAt(pos, pkg.Lookup("size"), types.Types[types.TUINTPTR])
 	dynamicFree := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{p, dynamicSize})

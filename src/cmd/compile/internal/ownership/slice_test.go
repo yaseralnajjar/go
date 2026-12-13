@@ -75,7 +75,6 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"nested", "var s []int; s=append(append(s,1),2)", "local owner"},
 		{"conditional_defer", "var s []int; if len(s)==0 { defer read(s) }; s=append(s,1)", "borrowed by defer"},
 		{"block_defer", "if true { var s []int; s=append(s,1); defer read(s) }", "outlive"},
-		{"for_init", "for s:=make([]int,1); len(s)<3; { s=append(s,1) }", "local owner"},
 		{"label", "L: for { var s []int; s=append(s,1); break L }", "unsupported"},
 		{"goto", "L: var s []int; s=append(s,1); if len(s)>1 {goto L}", "unsupported"},
 		{"large_make", "s:=make([]byte,1<<20); s=append(s,1); if len(s)>0 {print(\"ok\")}", "ownership:"},

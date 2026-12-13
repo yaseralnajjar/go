@@ -45,7 +45,8 @@ func TestFreshPointerFactorySize(t *testing.T) {
 
 const mixedLeaf = fixedLeaf + `
 type Cell struct { A int64; B int8 }
-type Page [4097]byte
+const PageSize = 12289
+type Page [PageSize]byte
 func NewCell() *Cell {return new(Cell)}
 func NewPage() *Page {return new(Page)}
 func NewInt() *int {return new(int)}
@@ -106,22 +107,16 @@ func TestMixedAllocationRejections(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", mixedLeaf)
 	for _, tc := range []struct{ name, decl, body, want string }{
-		{"moveBefore", "", "p:=leaf.NewInt();q:=p;s:=leaf.New();_=len(s)+*q", "cannot transfer"},
-		{"moveAfter", "", "s:=leaf.New();p:=leaf.NewInt();q:=p;_=len(s)+*q", "cannot transfer"},
-		{"relayBefore", "", "p:=leaf.NewInt();q:=leaf.Id(p);s:=leaf.New();_=len(s)+*q", "cannot transfer"},
-		{"relayAfter", "", "s:=leaf.New();p:=leaf.NewInt();q:=leaf.Id(p);_=len(s)+*q", "cannot transfer"},
+		{"moveBefore", "", "p:=leaf.NewInt();q:=p;s:=leaf.New();_=len(s)+*q+*p", "expected a live owner"},
+		{"moveAfter", "", "s:=leaf.New();p:=leaf.NewInt();q:=p;_=len(s)+*q+*p", "expected a live owner"},
+		{"relayBefore", "", "p:=leaf.NewInt();q:=leaf.Id(p);s:=leaf.New();_=len(s)+*q+*p", "expected a live owner"},
+		{"relayAfter", "", "s:=leaf.New();p:=leaf.NewInt();q:=leaf.Id(p);_=len(s)+*q+*p", "expected a live owner"},
 		{"selfRelay", "", "p:=leaf.NewInt();p=leaf.Id(p);s:=leaf.New();_=len(s)+*p", "cannot transfer"},
-		{"nested", "", "s:=leaf.New();if len(s)>2{p:=leaf.NewInt();_=*p}", "top-level fresh factory"},
 		{"crossDepth", "", "p:=leaf.NewInt();if n>0{q:=p;_=*q};s:=leaf.New();_=len(s)", "cannot transfer"},
-		{"pointerFormal", "", "p:=leaf.NewInt();q:=leaf.Clone(p);s:=leaf.New();_=len(s)+*q", "top-level fresh factory"},
-		{"generic", "func number[T ~int]() *T{return new(T)}", "s:=leaf.New();p:=number[int]();_=len(s)+*p", "top-level fresh factory"},
-		{"namedSlice", "", "p:=leaf.NewInt();s:=leaf.New();*p=leaf.Count(s)", "unsupported use of a fixed allocation owner"},
-		{"projectedSlice", "", "p:=leaf.NewPage();s:=leaf.New();_=len(p[:])+len(s)", "unsupported use of a fixed allocation owner"},
-		{"mapBefore", "", "m:=make(map[int]int);s:=leaf.New();_=len(s)+len(m)", "cannot own a map"},
-		{"mapAfter", "", "s:=leaf.New();m:=make(map[int]int);_=len(s)+len(m)", "cannot own a map"},
-		{"growthBefore", "", "var a []int; a=append(a,3);s:=leaf.New();_=len(s)+len(a)", "cannot own a growing slice"},
-		{"growthAfter", "", "s:=leaf.New();var a []int;a=append(a,3);_=len(s)+len(a)", "cannot own a growing slice"},
-		{"tuple", "func f()(int,int){p:=leaf.NewInt();s:=leaf.New();return *p,len(s)}", "_,_=f()", "multiple-result return"},
+		{"pointerFormal", "", "p:=leaf.NewInt();q:=leaf.Clone(p);s:=leaf.New();_=len(s)+*q", "fresh factory"},
+		{"generic", "func number[T ~int]() *T{return new(T)}", "s:=leaf.New();p:=number[int]();_=len(s)+*p", "fresh factory"},
+		{"namedSlice", "", "p:=leaf.NewInt();s:=leaf.New();v:=leaf.Words(s);*p=leaf.Count(v)", "must be borrowed immediately"},
+		{"projectedSlice", "", "p:=leaf.NewPage();s:=leaf.New();v:=p[:];_=len(v)+len(s)", "must be borrowed immediately"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\n"+tc.decl+"\nfunc use(n int){"+tc.body+"}\nfunc main(){use(1)}")
@@ -164,13 +159,13 @@ func TestMixedAllocationArchives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []byte("GoOB\x03\x00\x01")
+	want := []byte(summaryPrefix + "\x00\x01")
 	if bytes.Count(archive, want) != 1 {
 		t.Fatal("missing unique fresh pointer summary")
 	}
 	for _, tc := range []struct{ wire, msg string }{
-		{"GoOB\x03\x00\x00", "result kind does not match signature"},
-		{"GoOB\x03\x00\x03", "invalid result ordinal"},
+		{summaryPrefix + "\x00\x00", "result kind does not match signature"},
+		{summaryPrefix + "\x00\x03", "invalid result ordinal"},
 		{"GoOB\x02\x00\x01", "missing ownership summary"},
 	} {
 		bad := bytes.Replace(archive, want, []byte(tc.wire), 1)
@@ -188,5 +183,153 @@ func TestMixedAllocationArchives(t *testing.T) {
 	leaf(16399)
 	if out, err := run(goTool, "tool", "link", "-importcfg", "cfg", "-o", "stale", "main.a"); err == nil || !strings.Contains(out, "fingerprint mismatch") {
 		t.Fatalf("stale pointee size: %v, %s", err, out)
+	}
+}
+
+func TestOwnershipScopes(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", mixedLeaf)
+	write(t, dir, "main.go", `package main
+
+import "example.org/check/leaf"
+
+func lookup(k int) (int, bool) {
+	m := make(map[bool]int)
+	m[true] = k
+	s := leaf.New()
+	m[true]++
+	x, ok := m[true]
+	delete(m, true)
+	m[false] = x
+	clear(m)
+	return x + len(s) + m[false], ok
+}
+func mixed(k int) (int, bool) {
+	p := leaf.NewInt()
+	m := make(map[bool]int)
+	m[true] = k
+	s := leaf.New()
+	q := p
+	r := leaf.Id(q)
+	*r = len(s)
+	m[true]++
+	x, ok := m[true]
+	delete(m, true)
+	m[false] = x
+	clear(m)
+	return x + *r + m[false], ok
+}
+func loop(stop int) (int, bool) {
+	n := 0
+	for i := range 4 {
+		s := leaf.New()
+		p := leaf.NewInt()
+		*p = i + len(s)
+		if i == stop { return *p, true }
+		if i == 0 { continue }
+		if t := leaf.Spare(); cap(t) > 0 {
+			if i == 3 { break }
+			q := p2()
+			n += *q + *p
+		}
+	}
+	return n, false
+}
+func p2() *int { p := new(int); *p=2; return p }
+func nested(flag bool) int {
+	if flag {s:=leaf.New();return len(s)}
+	if s:=leaf.Spare(); len(s)==0 {return cap(s)}
+	return 0
+}
+func swap() (a, b int) {
+	a = 1
+	b = 2
+	defer set(&b)
+	return b, a
+}
+func set(p *int) { *p = 9 }
+func pair() (int,bool) {p:=p2();return *p,true}
+func containers(limit int) (int, bool) {
+	m := make(map[int]int)
+	var a []int
+	s := leaf.New()
+	p := p2()
+	var b []int
+	for i:=range limit {
+		m[i]=i
+		a=append(a, i)
+		b=append(b, i)
+		t:=leaf.Spare()
+		if i==1 {continue}
+		if cap(t) != 8193 {return -1,false}
+	}
+	v, ok := m[limit-1]
+	clear(m)
+	return v + len(a) + len(b) + len(s) + *p + len(m), ok
+}
+func perIteration(limit int) int {
+	s:=leaf.New()
+	total:=0
+	for i:=range limit {
+		m:=make(map[int]int)
+		var x []int
+		for j:=range 100 {m[j]=j; x=append(x,j)}
+		t:=leaf.New()
+		if i==0 {continue}
+		if i==2 {break}
+		total+=len(t)+len(x)+len(m)
+	}
+	return total+len(s)
+}
+type Number int
+type Adder interface { Add(int) int }
+func (n Number) Add(k int) int { return int(n)+k }
+func count(n int) []byte {return make([]byte,2,4)}
+func note(n int){if n!=7{println("bad")}}
+func composite(n int) int {
+	s:=leaf.New()
+	p:=leaf.NewPage()
+	defer note(len(s))
+	t:=count(n)
+	var a Adder=Number(n)
+	v:=a.Add(len(t))
+	f:=func(x int) int{return x+v}
+	return f(leaf.Count(s)+int(leaf.Sum(s[:0]))+len(p[:]))
+}
+func generic[T ~int](n T) T {
+	s:=leaf.New()
+	m:=make(map[T]T)
+	m[n]=T(len(s))
+	return m[n]+n
+}
+func channel() int {
+	s := leaf.New()
+	ch := make(chan int, 1)
+	ch <- len(s)
+	x := <-ch
+	close(ch)
+	return x
+}
+func main() {
+	if x,ok:=lookup(2); x!=10 || !ok { return }
+	if x,ok:=mixed(3); x!=11 || !ok { return }
+	if x,ok:=loop(1); x!=8 || !ok { return }
+	if x,ok:=loop(5); x!=21 || ok { return }
+	if x,y:=swap(); x!=2 || y!=9 { return }
+	if x,ok:=pair(); x!=2 || !ok { return }
+	if x, ok:=containers(100);x!=308 || !ok {return}
+	if x, ok:=containers(0);x!=9 || ok {return}
+	if perIteration(4)!=214 {return}
+	if generic(3)!=10 || composite(4)!=leaf.PageSize+13{return}
+	if nested(true)==7 && nested(false)==8193 && channel()==7 { println("ok") }
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || string(out) != "ok\n" {
+			t.Fatalf("run %v: %v, %q", flags, err, out)
+		}
 	}
 }

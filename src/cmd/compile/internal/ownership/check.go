@@ -80,7 +80,7 @@ func Check(pkg *ir.Package) {
 		if fn.Sym().Linkname == "" && fn.Pragma&^ir.Noinline == 0 && concreteBody(fn) {
 			ir.WithFunc(fn, func() {
 				if lowerFixedFactory(pkg, fn) {
-					fact, ok := fixedFactorySummary(fn)
+					fact, _, ok := fixedFactorySummary(fn)
 					if !ok {
 						reject(fn, "cannot verify fixed slice factory")
 						return
@@ -242,6 +242,7 @@ type checker struct {
 	functions       map[*ir.Func]bool
 	depth           int
 	loops           []loopScope
+	switchScope     *switchScope
 	dead            bool                        // the current path terminated in return, break, or continue
 	guarded         map[*ir.Name]bool           // cleanup slots cleared by a move into a nested scope
 	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
@@ -326,7 +327,7 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	}
 	source := n.Y
 	if arg := relaySource(n.Y); arg != nil {
-		if root, ok := arg.(*ir.Name); ok && c.frame[root] != nil {
+		if root, ok := arg.(*ir.Name); ok && c.frame[root] != nil && movedPointer(n) != root {
 			reject(n, "cannot transfer or reassign an owner in a fixed allocation frame")
 			return n
 		}
@@ -345,7 +346,7 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		return n
 	}
 	if prev, ok := source.(*ir.Name); ok {
-		if c.frame[prev] != nil {
+		if c.frame[prev] != nil && (c.frame[p] != n || c.live[prev] != c.depth || p.Addrtaken()) {
 			reject(n, "cannot transfer or reassign an owner in a fixed allocation frame")
 			return n
 		}
@@ -383,8 +384,8 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	if n.Y.Op() == ir.OCALLFUNC {
 		if c.frame != nil {
 			call := n.Y.(*ir.CallExpr)
-			if c.frame[p] != n || c.depth != 1 || p.Addrtaken() || !pointerFactory(call, true) {
-				reject(n, "pointer ownership in a fixed allocation frame requires a top-level fresh factory with scalar arguments")
+			if c.frame[p] != n || p.Addrtaken() || !pointerFactory(call, true) {
+				reject(n, "pointer ownership in a fixed allocation frame requires a fresh factory with scalar arguments")
 				return n
 			}
 			recordFrameCall(c.fn, p, call)

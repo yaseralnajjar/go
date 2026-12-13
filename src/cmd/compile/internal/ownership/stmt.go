@@ -50,8 +50,23 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 	c.depth++
 	start := len(c.heap)
 	firstBinding := len(c.bindings)
+	var expanded ir.Nodes
+	startList := 0
 	for i, n := range list {
 		list[i] = c.stmt(n, true)
+		if len(c.fixed) == 0 || len(c.growing) == 0 {
+			continue
+		}
+		if as, ok := n.(*ir.AssignStmt); ok {
+			if p, ok := as.X.(*ir.Name); ok && c.frame[p] == as && c.fixed[p] != 0 && c.growing[p] != nil {
+				expanded = append(expanded, list[startList:i+1]...)
+				expanded = append(expanded, adoptStorage(p, c.growing[p], c.fixed[p]))
+				startList = i + 1
+			}
+		}
+	}
+	if expanded != nil {
+		list = append(expanded, list[startList:]...)
 	}
 	if c.depth == 1 && !c.dead {
 		list = append(list, c.deferredCalls()...)
@@ -114,20 +129,22 @@ func (c *checker) branches(n *ir.IfStmt) {
 	}
 }
 
-// The frontend attaches the comma-ok read to the first result of a
+// The frontend attaches a comma-ok read to the first result of a
 // parallel assignment. Check its operands where the frontend put them.
-func (c *checker) pairRead(n *ir.AssignListStmt, direct bool) {
-	if len(n.Lhs) != 2 {
+func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
+	if len(n.Lhs) != 2 && (n.Op() != ir.OAS2 || len(n.Rhs) != len(n.Lhs)) {
 		reject(n, "unsupported statement "+n.Op().String())
 		return
 	}
+	// A parallel scalar store has the same write effects as its individual
+	// destinations. Keep the assignment intact so order can save indices
+	// and operands before the first store. Map writes have separate lowering.
 	for _, v := range n.Lhs {
-		p, ok := v.(*ir.Name)
-		if !ok || !ir.IsBlank(p) && !scalar(p.Type()) {
+		if !ir.IsBlank(v) && (!scalar(v.Type()) || v.Op() == ir.OINDEXMAP) {
 			reject(n, "unsupported statement "+n.Op().String())
 			return
 		}
-		c.write(p)
+		c.write(v)
 	}
 	if n.Op() == ir.OAS2MAPR {
 		c.mapIndex(n.Rhs[0].(*ir.IndexExpr))
@@ -146,15 +163,36 @@ func (c *checker) pairRead(n *ir.AssignListStmt, direct bool) {
 			}
 		}
 	}
+	if n.Op() == ir.OAS2 && len(n.Lhs) == len(n.Rhs) {
+		for _, v := range n.Rhs {
+			c.value(v)
+		}
+		return
+	}
 	reject(n, "unsupported statement "+n.Op().String())
 }
 
+// Keep scalar loop declarations on the for statement for loopvar's
+// per-iteration capture analysis. Only a resource declaration needs a
+// separate cleanup scope. Those bindings cannot be captured or rebound.
+func loopOwnerInit(n ir.Node) bool {
+	if n.Op() != ir.OFOR {
+		return false
+	}
+	for _, init := range n.Init() {
+		if as, ok := init.(*ir.AssignStmt); ok && as.Def && !ir.IsBlank(as.X) && !plain(as.X.Type()) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
-	// The initializer and both branches share the lexical scope of an if.
-	// Retire its bindings after the join, including on early exits.
-	if cond, ok := n.(*ir.IfStmt); ok && len(cond.Init()) != 0 {
-		body := append(ir.TakeInit(cond), cond)
-		return typecheck.Stmt(ir.NewBlockStmt(cond.Pos(), c.block(body)))
+	// Initializer bindings live through the join, including all exits
+	// from a switch or loop. They are acquired once before the body.
+	if len(n.Init()) != 0 && (n.Op() == ir.OIF || n.Op() == ir.OSWITCH || loopOwnerInit(n)) {
+		body := append(ir.TakeInit(n), n)
+		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), c.block(body)))
 	}
 	if ret, ok := n.(*ir.ReturnStmt); ok && c.resultWrapper(ret) {
 		c.dead = true
@@ -262,7 +300,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				return n
 			}
 		}
-		c.pairRead(n, allowOwner)
+		c.scalarAssignment(n, allowOwner)
 	case *ir.UnaryExpr:
 		switch n.Op() {
 		case ir.OCLOSE:
@@ -291,6 +329,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	case *ir.IfStmt:
 		c.value(n.Cond)
 		c.branches(n)
+	case *ir.SwitchStmt:
+		c.switchStmt(n)
 	case *ir.ForStmt:
 		if n.Cond != nil {
 			c.value(n.Cond)
@@ -326,10 +366,22 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			defers.finish(n)
 		}
 	case *ir.BranchStmt:
-		c.dead = true
-		if (n.Op() != ir.OBREAK && n.Op() != ir.OCONTINUE) || n.Label != nil || len(c.loops) == 0 {
+		var first int
+		switch {
+		case n.Label != nil || n.Op() != ir.OBREAK && n.Op() != ir.OCONTINUE:
 			reject(n, "unsupported branch")
-		} else if drops := c.cleanup(n.Pos(), c.loops[len(c.loops)-1].firstOwner, nil); len(drops) != 0 {
+			return n
+		case n.Op() == ir.OBREAK && c.switchScope != nil && c.switchScope.loops == len(c.loops):
+			c.switchScope.join(c)
+			first = c.switchScope.firstOwner
+		case len(c.loops) != 0:
+			first = c.loops[len(c.loops)-1].firstOwner
+		default:
+			reject(n, "unsupported branch")
+			return n
+		}
+		c.dead = true
+		if drops := c.cleanup(n.Pos(), first, nil); len(drops) != 0 {
 			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(append(ir.TakeInit(n), drops...), n)))
 		}
 	case *ir.BlockStmt:
@@ -337,21 +389,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	case *ir.ReturnStmt:
 		c.dead = true
 		if c.fn.Type().NumResults() > 1 {
-			// Let ordinary return lowering assign all result slots together.
-			// Staging individual operands before a defer or drop can change
-			// the values observed by later operands and named results.
-			if len(c.defers) != 0 || len(c.heap) != 0 {
-				reject(n, "multiple-result return requires an exit without cleanup or defer")
-				return n
-			}
-			for _, v := range n.Results {
-				if ir.Any(v, func(x ir.Node) bool { return x.Op() == ir.OCALLFUNC || x.Op() == ir.OCALLINTER }) {
-					reject(v, "assign call results before a multiple-result return")
-					return n
-				}
-				c.value(v)
-			}
-			return n
+			return c.scalarReturn(n)
 		}
 		var moved ir.Node
 		var prefix ir.Nodes

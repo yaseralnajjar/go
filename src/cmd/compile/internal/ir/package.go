@@ -39,8 +39,23 @@ type OwnershipLocalBorrow struct {
 	Root *Name
 }
 
+// OwnershipRelease records one direct ownershipFree obligation.
+// The byte count is independent of the mutable call operands.
+type OwnershipRelease struct {
+	Owner *Name
+	Bytes int64
+}
+
+// OwnershipEpilogue identifies return blocks ending in the same sequence
+// of verified releases. Walk redirects them to one shared exit.
+type OwnershipEpilogue struct {
+	Blocks   []*BlockStmt
+	Releases []OwnershipRelease
+}
+
 // A Package holds information about the package being compiled.
 type Package struct {
+	OwnershipEpilogues     map[*Func]OwnershipEpilogue
 	OwnershipLocalBorrows  map[*Func]map[*Name]OwnershipLocalBorrow
 	OwnershipSubdicts      map[*CallExpr]OwnershipSubdict
 	OwnershipClosures      map[*Func][]*OwnershipClosure

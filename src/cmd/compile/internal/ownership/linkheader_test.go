@@ -17,6 +17,8 @@ import (
 	"testing"
 )
 
+const summaryPrefix = "GoOB" + string(rune(objabi.OwnershipVersion))
+
 func TestOwnershipLinkHeader(t *testing.T) {
 	dir := setup(t)
 	goTool := testenv.GoToolPath(t)

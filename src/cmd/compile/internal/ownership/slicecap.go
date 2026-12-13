@@ -93,6 +93,12 @@ func canUseAppendBuffer(a *ir.CallExpr) bool {
 		return false
 	}
 	if as, ok := p.Defn.(*ir.AssignStmt); ok {
+		if call, ok := as.Y.(*ir.CallExpr); ok {
+			if _, fixed := fixedCallee(call); fixed {
+				// A certified owner always starts with non-zero capacity.
+				return false
+			}
+		}
 		if m, ok := as.Y.(*ir.MakeExpr); ok && m.Op() == ir.OMAKESLICE {
 			if ir.Int64Val(m.Len) != 0 || m.Cap != nil && ir.Int64Val(m.Cap) >= count {
 				return false

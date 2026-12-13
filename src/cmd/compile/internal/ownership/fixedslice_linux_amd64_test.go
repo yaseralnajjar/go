@@ -5,7 +5,10 @@
 package ownership_test
 
 import (
+	"internal/testenv"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -38,13 +41,18 @@ func main(){ c:=make(chan int);go worker(c);n:= <-c;if n==7 {println("pass")} }`
 func TestFixedSlicePools(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
+// Force physical allocations even when only a header is observed.
+//go:noinline
 func cell() []byte { return make([]byte,0,64) }
+//go:noinline
 func page() []byte { return make([]byte,1,65) }
+//go:noinline
 func full() []uint64 { return make([]uint64,512) }
-func mapped() []byte { return make([]byte,0,4097) }
+//go:noinline
+func mapped() []byte { return make([]byte,0,12289) }
 func main(){
 	a:=cell();b:=page();c:=full();d:=mapped()
-	if len(a)==0 && cap(a)==64 && len(b)==1 && cap(b)==65 && len(c)==512 && cap(d)==4097 {println("pass")}
+	if len(a)==0 && cap(a)==64 && len(b)==1 && cap(b)==65 && len(c)==512 && cap(d)==12289 {println("pass")}
 }`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
@@ -60,15 +68,15 @@ func TestMixedAllocationReleasePaths(t *testing.T) {
 	const prefix = `package main
 import "example.org/check/leaf"
 func host(k int)int{p:=leaf.NewPage();s:=leaf.New();q:=leaf.NewPage()
-	p[0]=1;q[4096]=2;if k==0{return int(p[0])};return len(s)+int(q[4096])}
+	p[0]=1;q[12288]=2;if k==0{return int(p[0])};return len(s)+int(q[12288])}
 `
 	for _, tc := range []struct {
 		name, body, events string
 		sizes              []int
 	}{
-		{"returns", `func main(){if host(0)==1 && host(1)==9{println("pass")}}`, "1 2 3 -3 -2 -1 4 5 6 -6 -5 -4 write", []int{4097, 16402, 4097, 4097, 16402, 4097}},
+		{"returns", `func main(){if host(0)==1 && host(1)==9{println("pass")}}`, "1 2 3 -3 -2 -1 4 5 6 -6 -5 -4 write", []int{12289, 16402, 12289, 12289, 16402, 12289}},
 		{"worker", `func worker(c chan int){n:=host(1);c<-n;c<-8}
-func main(){c:=make(chan int);go worker(c);n:= <-c;if n==9{println("pass")}}`, "A B 1 2 3 -3 -2 -1 write -B -A", []int{4097, 16402, 4097}},
+func main(){c:=make(chan int);go worker(c);n:= <-c;if n==9{println("pass")}}`, "A B 1 2 3 -3 -2 -1 write -B -A", []int{12289, 16402, 12289}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", prefix+tc.body)
@@ -79,5 +87,260 @@ func main(){c:=make(chan int);go worker(c);n:= <-c;if n==9{println("pass")}}`, "
 				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
 			}
 		})
+	}
+}
+
+func TestScopedAllocationReleasePaths(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/factory.go", mixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+
+func work(stop int) (int, bool) {
+	outer:=leaf.NewPage()
+	outer[0]=4
+	for i:=range 4 {
+		s:=leaf.New()
+		if i==0 {continue}
+		if t:=leaf.Spare(); cap(t)>0 {
+			p:=leaf.NewPage()
+			q:=p
+			q[0]=byte(len(s))
+			if i==stop {return int(q[0])+int(outer[0]),true}
+			break
+		}
+	}
+	return int(outer[0]),false
+}
+func main(){
+	if v,ok:=work(1); !ok || v!=11 {return}
+	if v,ok:=work(3); ok || v!=4 {return}
+	println("pass")
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v\n%s", flags, err, msg)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"),
+			"1 2 -2 3 4 5 -5 -4 -3 -1 6 7 -7 8 9 10 -10 -9 -8 -6 write",
+			12289, 16402, 16402, 8193, 12289, 12289, 16402, 16402, 8193, 12289)
+	}
+}
+
+func TestScopedContainerPools(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func buffer() []byte {return make([]byte,7)}
+func work(k int) int {
+	m:=make(map[int]int)
+	s:=buffer()
+	var a []int
+	for i:=range 24 {a=append(a,i);m[i]=i}
+	if k==0{return len(m)+len(a)+len(s)}
+	clear(m)
+	m[1]=7
+	return m[1]+len(a)
+}
+func main(){
+	for range 1000 {
+		if work(0)!=55 || work(1)!=31{return}
+	}
+	println("pass")
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v\n%s", flags, err, msg)
+		}
+		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 0)
+	}
+}
+
+func TestPrivatePointerQueue(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", mixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+
+func run(early bool) int {
+	s:=leaf.New()
+	queue:=make(chan *leaf.Page, 2)
+	p:=leaf.NewPage()
+	p[0]=1
+	q:=leaf.NewPage()
+	q[0]=2
+	queue<-p
+	queue<-q
+	if early {return len(s)+len(queue)}
+	a:=<-queue
+	queue<-a
+	close(queue)
+	b:=<-queue
+	c:=<-queue
+	return 10*int(b[0])+int(c[0])+len(queue)
+}
+func take() *int {
+	queue:=make(chan *int,1)
+	p:=new(int)
+	*p=9
+	queue<-p
+	q:=<-queue
+	return q
+}
+func main(){
+	p:=take()
+	if *p==9 && run(true)==9 && run(false)==21 {println("pass")}
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v\n%s", flags, err, msg)
+		}
+		app := filepath.Join(dir, "app")
+		if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("%v: %v, %q", flags, err, out)
+		}
+		if len(flags) != 0 {
+			checkOwnershipMappingTrace(t, app, "1 2 3 -3 -2 -1 4 5 6 -6 -5 -4 write",
+				16402, 12289, 12289, 16402, 12289, 12289)
+		}
+	}
+}
+
+func TestSwitchAllocationReleasePaths(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", mixedLeaf)
+	write(t, dir, "main.go", switchProgram)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, msg)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 -3 -2 4 5 -5 -4 6 7 8 -8 -7 -6 9 -9 -1 write",
+			12289, 16402, 8193, 16402, 12289, 16402, 12289, 8193, 16402)
+	}
+}
+
+func TestFactoryGrowthMappings(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func data() []uint64 {return make([]uint64,0,2048)}
+func use(k int) int {
+	s:=data()
+	for i:=range k {s=append(s,uint64(i))}
+	sum:=0
+	for _,x:=range s{sum+=int(x)}
+	return sum
+}
+func main(){
+	if use(0)==0 && use(2048)==2047*2048/2 && use(16384)==16383*16384/2 {println("ok")}
+}`)
+	testenv.MustHaveExecPath(t, "strace")
+	trace := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-e", "inject=mremap:error=ENOMEM", "-o", trace, "true").CombinedOutput(); err != nil {
+		t.Skipf("requires ptrace and strace fault injection: %v %s", err, out)
+	}
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v\n%s", flags, err, msg)
+		}
+		for _, errno := range []string{"native", "ENOMEM"} {
+			args := []string{"-qq", "-o", trace, "-e", "trace=mmap,mremap,munmap"}
+			if errno != "native" {
+				args = append(args, "-e", "inject=mremap:error="+errno)
+			}
+			if out, err := testenv.Command(t, "strace", append(args, filepath.Join(dir, "app"))...).CombinedOutput(); err != nil || string(out) != "ok\n" {
+				t.Fatalf("%v %s: %v %q", flags, errno, err, out)
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(data), "mmap(NULL, 16384,"); got != 3 {
+				t.Fatalf("got %d initial mappings, want 3\n%s", got, data)
+			}
+			checkSliceMappings(t, string(data), errno)
+		}
+	}
+}
+
+func TestSharedReturnCleanup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", mixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+
+func report(v int) {if v==1 {println("pass")}}
+func work(n int)int {
+	s:=leaf.New()
+	if n<0 {return len(s)}
+	p:=leaf.NewPage()
+	p[0]=byte(n)
+	if n==0 {return len(s)}
+	defer report(n)
+	switch n {
+	case 1:
+		return int(p[0])
+	default:
+		return len(s)+int(p[0])
+	}
+}
+func main(){
+	if work(-1)!=7 || work(0)!=7 || work(1)!=1 || work(3)!=10 { println("bad") }
+}`)
+	for _, flags := range [][]string{nil, {"-ownership", "-gcflags=-m=2"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		msg, err := build(t, dir, flags...)
+		if err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, msg)
+		}
+		if len(flags) == 0 {
+			out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+			if err != nil || string(out) != "pass\n" {
+				t.Fatalf("ordinary: %v %q", err, out)
+			}
+			continue
+		}
+		if flags[1] == "-gcflags=-m=2" && !strings.Contains(msg, "shared cleanup of 2 allocations across 3 returns in work") {
+			t.Fatalf("missing shared return proof:\n%s", msg)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 3 -3 -2 4 5 write -5 -4 6 7 -7 -6", 16402, 16402, 12289, 16402, 12289, 16402, 12289)
+	}
+}
+
+func TestSharedCleanupLoopAndClosure(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", mixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func scan(n int) int {
+	s := leaf.New()
+	for i := range n {
+		p := leaf.NewPage()
+		p[0] = byte(i)
+		if i == 1 { return int(p[0]) + len(s) }
+		if i == 2 { return len(s) }
+	}
+	return -1
+}
+func callback(n int) int {
+	s := leaf.New()
+	p := leaf.NewPage()
+	p[0] = byte(n)
+	add := func(x int) int { return x+n }
+	if n == 0 { return add(len(s)) }
+	return add(int(p[0]))
+}
+func main() {
+	if scan(2)==8 && callback(0)==7 && callback(4)==8 { println("pass") }
+}`)
+	for _, flags := range []string{"-m=2", "-m=2 -d=ssa/check/on"} {
+		msg, err := build(t, dir, "-ownership", "-gcflags="+flags)
+		if err != nil {
+			t.Fatalf("build %s: %v\n%s", flags, err, msg)
+		}
+		for _, fn := range []string{"scan", "callback"} {
+			if !strings.Contains(msg, "shared cleanup of 2 allocations across 2 returns in "+fn) {
+				t.Fatalf("missing shared cleanup in %s:\n%s", fn, msg)
+			}
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 3 -3 -1 4 5 -5 -4 6 7 -7 -6 write",
+			16402, 12289, 12289, 16402, 12289, 16402, 12289)
 	}
 }

@@ -5,9 +5,11 @@
 package ownership
 
 import (
+	"strings"
 	"testing"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 )
@@ -53,6 +55,11 @@ func TestFixedSliceDropAudit(t *testing.T) {
 		{"wrongSize", ir.Nodes{define, drop(p, 1)}, false},
 		{"wrongAddress", ir.Nodes{define, drop(q, 19)}, false},
 		{"switchExit", ir.Nodes{define, ir.NewSwitchStmt(pos, nil, []*ir.CaseClause{ir.NewCaseStmt(pos, nil, ir.Nodes{ret})}), drop(p, 19)}, false},
+		{"nestedValid", ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{define, drop(p, 19)})}, true},
+		{"siblingLeak", ir.Nodes{ir.NewIfStmt(pos, cond, ir.Nodes{define, drop(p, 19)}, ir.Nodes{read})}, false},
+		{"afterInnerScope", ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{define, drop(p, 19)}), read}, false},
+		{"caseBreak", ir.Nodes{ir.NewSwitchStmt(pos, nil, []*ir.CaseClause{ir.NewCaseStmt(pos, nil, ir.Nodes{define, drop(p, 19), ir.NewBranchStmt(pos, ir.OBREAK, nil)})})}, true},
+		{"caseMissingDrop", ir.Nodes{ir.NewSwitchStmt(pos, nil, []*ir.CaseClause{ir.NewCaseStmt(pos, nil, ir.Nodes{define, ir.NewBranchStmt(pos, ir.OBREAK, nil)})})}, false},
 		{"nestedDefinition", ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{define}), drop(p, 19)}, false},
 		{"hiddenDrop", ir.Nodes{define, nested, drop(p, 19)}, false},
 		{"readAfterDrop", ir.Nodes{define, drop(p, 19), read, ret}, false},
@@ -61,7 +68,7 @@ func TestFixedSliceDropAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f.Body = tc.body
-			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {define, 19}}, defined: make(map[*ir.Name]bool)}
+			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {def: define, bytes: 19}}, defined: make(map[*ir.Name]bool)}
 			if a.uses(f, nil) {
 				a.flow(f.Body, nil, true)
 			}
@@ -125,14 +132,14 @@ func TestFixedFactoryProof(t *testing.T) {
 		{"variable", makeResult("ownershipAlloc", array, 22, ir.NewNameAt(pos, pkg.Lookup("n"), types.Types[types.TINT])), false},
 	} {
 		factory.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{tc.result})}
-		fact, ok := fixedFactorySummary(factory)
+		fact, _, ok := fixedFactorySummary(factory)
 		if ok != tc.wantPass || ok && (fact.Result != fixedSliceResult || fact.SliceCap != 11 || fact.ElemBytes != 2) {
 			t.Errorf("%s: fact=%v, ok=%v", tc.name, fact, ok)
 		}
 	}
 
 	factory.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{makeResult("ownershipAlloc", array, 22, ir.NewInt(pos, 7))})}
-	expected, ok := fixedFactorySummary(factory)
+	expected, _, ok := fixedFactorySummary(factory)
 	if !ok {
 		t.Fatal("missing original fact")
 	}
@@ -176,6 +183,36 @@ func TestMixedDropAudit(t *testing.T) {
 	deref := ir.NewStarExpr(pos, p)
 	deref.SetType(elem)
 	seen := ir.NewNameAt(pos, pkg.Lookup("read"), elem)
+	t.Run("recheck before sharing", func(t *testing.T) {
+		host := ir.NewFunc(pos, pos, pkg.Lookup("scalar"), types.NewSignature(nil, nil, []*types.Field{field(elem)}))
+		result := ir.NewNameAt(pos, pkg.Lookup("result"), elem)
+		result.SetAutoTemp(true)
+		end := ir.NewReturnStmt(pos, ir.Nodes{result})
+		first := ir.NewBlockStmt(pos, ir.Nodes{sdrop, pdrop, end})
+		for _, tc := range []struct {
+			name  string
+			tail  ir.Nodes
+			valid bool
+		}{
+			{"unchanged", ir.Nodes{drop(addr, 16), drop(p, 8), end}, true},
+			{"reordered", ir.Nodes{pdrop, sdrop, end}, false},
+			{"wrong owner", ir.Nodes{sdrop, drop(q, 8), end}, false},
+			{"wrong size", ir.Nodes{drop(addr, 8), pdrop, end}, false},
+			{"removed", ir.Nodes{pdrop, end}, false},
+			{"missing result", ir.Nodes{sdrop, pdrop, ret}, false},
+			{"unstaged", ir.Nodes{sdrop, pdrop, ir.NewReturnStmt(pos, ir.Nodes{deref})}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				plan := ir.OwnershipEpilogue{
+					Blocks:   []*ir.BlockStmt{first, ir.NewBlockStmt(pos, tc.tail)},
+					Releases: []ir.OwnershipRelease{{Owner: p, Bytes: 8}, {Owner: s, Bytes: 16}},
+				}
+				if validEpilogue(host, plan) != tc.valid {
+					t.Fatalf("expected valid=%v", tc.valid)
+				}
+			})
+		}
+	})
 	guard := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{pdrop}, nil)
 	init := ir.NewIfStmt(pos, ir.NewBool(pos, true), nil, nil)
 	init.SetInit(ir.Nodes{pdrop})
@@ -197,7 +234,7 @@ func TestMixedDropAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn.Body = append(ir.Nodes{birthP, birthS}, tc.tail...)
-			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {birthP, 8}, s: {birthS, 16}}, defined: make(map[*ir.Name]bool), mixed: true}
+			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {def: birthP, bytes: 8}, s: {def: birthS, bytes: 16}}, defined: make(map[*ir.Name]bool)}
 			if a.uses(fn, nil) {
 				a.flow(fn.Body, nil, true)
 			}
@@ -220,11 +257,235 @@ func TestMixedDropAudit(t *testing.T) {
 			tc.def.SetInit(ir.Nodes{ir.NewAssignStmt(pos, seen, deref)})
 			defer tc.def.SetInit(nil)
 			fn.Body = ir.Nodes{birthP, birthS, sdrop, pdrop, ret}
-			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {birthP, 8}, s: {birthS, 16}}, defined: make(map[*ir.Name]bool), mixed: true}
+			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {def: birthP, bytes: 8}, s: {def: birthS, bytes: 16}}, defined: make(map[*ir.Name]bool)}
 			if got := a.uses(fn, nil); got != tc.want {
 				t.Fatalf("accepted %t, want %t: %s", got, tc.want, a.problem)
 			}
 		})
 	}
 
+}
+
+// Exercise the complete pass with the source claims and post-escape body
+// deliberately out of sync. Equal sizes make address identity essential.
+func TestFrameReconstruction(t *testing.T) {
+	initReleaseTestTypes()
+	oldTarget, oldPkg := typecheck.Target, types.LocalPkg
+	defer func() { typecheck.Target, types.LocalPkg = oldTarget, oldPkg }()
+	types.LocalPkg = types.NewPkg("audit.frames", "frames")
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	ptr := types.NewPtr(word)
+	slice := types.NewSlice(word)
+	field := func(typ *types.Type) *types.Field { return types.NewField(pos, nil, typ) }
+
+	for _, tc := range []struct{ name, want string }{
+		{"valid", ""},
+		{"missingSummary", "invalid fresh pointer acquisition"},
+		{"returnedFormal", "invalid fresh pointer acquisition"},
+		{"zeroSize", "invalid fresh pointer acquisition"},
+		{"inline", "invalid allocation binding"},
+		{"addressTaken", "invalid allocation binding"},
+		{"reassigned", "invalid fresh pointer acquisition"},
+		{"unclaimed", "unverified allocation definition"},
+		{"changedSize", "incorrect release address"},
+		{"doubleRelease", "incorrect release address"},
+		{"swapped", "incorrect release address"},
+		{"missingBinding", "acquisition was removed"},
+		{"missingFunction", "consumer disappeared"},
+		{"wrongBinding", "invalid allocation binding"},
+		{"hiddenRelease", "release outside"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("host"), types.NewSignature(nil, nil, nil))
+			pkg := &ir.Package{Funcs: []*ir.Func{fn}}
+			typecheck.Target = pkg
+			acquire := func(name string, typ *types.Type, fact ir.OwnershipSummary) (*ir.Name, *ir.CallExpr) {
+				f := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("new"+name), types.NewSignature(nil, nil, []*types.Field{field(typ)}))
+				saveSummary(pkg, f, fact)
+				call := ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, nil)
+				call.SetType(typ)
+				p := ir.NewNameAt(pos, types.LocalPkg.Lookup(name), typ)
+				p.Class, p.Curfn = ir.PAUTO, fn
+				as := ir.NewAssignStmt(pos, p, call)
+				p.Defn = as
+				fn.Body = append(fn.Body, as)
+				recordFrameCall(fn, p, call)
+				return p, call
+			}
+			pType := ptr
+			if tc.name == "zeroSize" {
+				pType = types.NewPtr(types.NewStruct(nil))
+			}
+			p, call := acquire("p", pType, ir.OwnershipSummary{Result: freshResult})
+			s, _ := acquire("s", slice, ir.OwnershipSummary{Result: fixedSliceResult, SliceCap: 1, ElemBytes: 8})
+			q, _ := acquire("q", ptr, ir.OwnershipSummary{Result: freshResult})
+			factory := call.Fun.(*ir.Name).Func
+			free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFree"), types.NewSignature(nil, []*types.Field{field(ptr), field(types.Types[types.TUINTPTR])}, nil))
+			drop := func(v ir.Node) *ir.CallExpr {
+				return ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{v, ir.NewUintptr(pos, 8)})
+			}
+			addr := ir.NewUnaryExpr(pos, ir.OSPTR, s)
+			addr.SetType(ptr)
+			first, last := drop(q), drop(p)
+			switch tc.name {
+			case "missingSummary":
+				delete(pkg.OwnershipSummaries, factory)
+			case "returnedFormal":
+				saveSummary(pkg, factory, ir.OwnershipSummary{Result: firstParamResult})
+			case "inline":
+				call.NoInline = false
+			case "addressTaken":
+				p.SetAddrtaken(true)
+			case "reassigned":
+				fn.Body = append(fn.Body, ir.NewAssignStmt(pos, p, q))
+			case "unclaimed":
+				delete(pkg.OwnershipFrameCalls[fn], call)
+			case "changedSize":
+				last.Args[1] = ir.NewUintptr(pos, 7)
+			case "doubleRelease":
+				last = drop(q)
+			case "swapped":
+				first, last = last, first
+			case "missingBinding":
+				fn.Body = fn.Body[1:]
+			case "missingFunction":
+				pkg.Funcs = nil
+			case "wrongBinding":
+				pkg.OwnershipFrameCalls[fn][call] = q
+			case "hiddenRelease":
+				first.SetInit(ir.Nodes{ir.NewAssignStmt(pos, ir.BlankNode, drop(p))})
+			}
+			fn.Body = append(fn.Body, first, drop(addr), last)
+			var msg string
+			checkFixedConsumers(pkg, false, func(at ir.Node, problem string) {
+				if at == nil {
+					t.Fatal("unpositioned diagnostic")
+				}
+				msg += problem + "\n"
+			})
+			if (msg == "") != (tc.want == "") || !strings.Contains(msg, tc.want) {
+				t.Fatalf("want %q, got %q", tc.want, msg)
+			}
+		})
+	}
+}
+
+func TestSliceStorageAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.storage", "storage")
+	elem := types.Types[types.TUINT8]
+	ptr := types.NewPtr(elem)
+	word := types.Types[types.TUINTPTR]
+	base := types.NewField(pos, pkg.Lookup("base"), ptr)
+	size := types.NewField(pos, pkg.Lookup("bytes"), word)
+	recordType := types.NewStruct([]*types.Field{base, size})
+	record := ir.NewNameAt(pos, pkg.Lookup("r"), recordType)
+	record.SetAutoTemp(true)
+	other := ir.NewNameAt(pos, pkg.Lookup("other"), recordType)
+	other.SetAutoTemp(true)
+	field := func(root *ir.Name, f *types.Field) *ir.SelectorExpr {
+		x := ir.NewSelectorExpr(pos, ir.ODOT, root, f.Sym)
+		x.Selection = f
+		x.SetType(f.Type)
+		return x
+	}
+	s := ir.NewNameAt(pos, pkg.Lookup("s"), types.NewSlice(elem))
+	foreign := ir.NewNameAt(pos, pkg.Lookup("t"), s.Type())
+	birth := ir.NewAssignStmt(pos, s, nil)
+	owner := frameOwner{def: birth, bytes: 17}
+	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFree"), types.NewSignature(nil, []*types.Field{types.NewField(pos, nil, ptr), types.NewField(pos, nil, word)}, nil))
+	for _, mutation := range []string{"valid", "wrongOwner", "wrongSize", "wrongBaseRecord", "wrongSizeRecord", "missingSeed", "secondSeed", "clobber", "wrongGuard", "wrongDropSize", "missingRelease"} {
+		t.Run(mutation, func(t *testing.T) {
+			a := fixedAudit{
+				owners:  map[*ir.Name]frameOwner{s: owner},
+				defined: make(map[*ir.Name]bool),
+				storage: map[*ir.Name]*ir.Name{s: record},
+				records: map[*ir.Name]*ir.AssignStmt{record: ir.NewAssignStmt(pos, record, nil)},
+			}
+			addr := ir.NewUnaryExpr(pos, ir.OSPTR, s)
+			addr.SetType(ptr)
+			seed := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{field(record, base), field(record, size)}, ir.Nodes{addr, ir.NewUintptr(pos, 17)})
+			data := field(record, base)
+			release := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{data, field(record, size)})
+			test := ir.NewBinaryExpr(pos, ir.ONE, data, ir.NewNilExpr(pos, ptr))
+			guard := ir.NewIfStmt(pos, test, ir.Nodes{release}, nil)
+			body := ir.Nodes{birth, seed, guard}
+			switch mutation {
+			case "wrongOwner":
+				addr.X = foreign
+			case "wrongSize":
+				seed.Rhs[1] = ir.NewUintptr(pos, 16)
+			case "wrongBaseRecord":
+				seed.Lhs[0] = field(other, base)
+			case "wrongSizeRecord":
+				seed.Lhs[1] = field(other, size)
+			case "missingSeed":
+				body = ir.Nodes{birth, guard}
+			case "secondSeed":
+				body = ir.Nodes{birth, seed, ir.Copy(seed), guard}
+			case "clobber":
+				body = ir.Nodes{birth, seed, ir.NewAssignStmt(pos, record, nil), guard}
+			case "wrongGuard":
+				test.X = field(other, base)
+			case "wrongDropSize":
+				release.Args[1] = field(other, size)
+			case "missingRelease":
+				body = body[:2]
+			}
+			fn := ir.NewFunc(pos, pos, pkg.Lookup(mutation), types.NewSignature(nil, nil, nil))
+			fn.Body = body
+			if a.uses(fn, nil) {
+				a.flow(body, nil, true)
+			}
+			if (a.problem == "") != (mutation == "valid") {
+				t.Fatalf("unexpected audit result: %q", a.problem)
+			}
+		})
+	}
+}
+
+// A runtime termination call is allowed only on the private ordinal
+// guard's impossible edge. Perturb each part of the generated guard.
+func TestRangeDeferGuardAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	fatal := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFatal"), types.NewSignature(nil, nil, nil))
+	for _, mutation := range []string{"valid", "wrongSeed", "wrongStep", "wrongBound", "signed", "notPrivate", "wrongArm", "extraArgument", "otherLoop"} {
+		t.Run(mutation, func(t *testing.T) {
+			ordinal := ir.NewNameAt(pos, types.LocalPkg.Lookup("ordinal"), types.Types[types.TINT])
+			ordinal.SetAutoTemp(true)
+			seed := ir.NewAssignStmt(pos, ordinal, ir.NewInt(pos, -1))
+			step := ir.NewAssignOpStmt(pos, ir.OADD, ordinal, ir.NewInt(pos, 1))
+			index := ir.NewConvExpr(pos, ir.OCONV, types.Types[types.TUINT], ordinal)
+			test := ir.NewBinaryExpr(pos, ir.OLT, index, ir.NewInt(pos, 2))
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, fatal.Nname, nil)
+			guard := ir.NewIfStmt(pos, test, nil, ir.Nodes{call})
+			loop := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 2), ir.Nodes{step, guard}, false)
+			loop.SetInit(ir.Nodes{seed})
+			a := fixedAudit{statements: map[ir.Node]ir.Node{guard: loop}}
+			switch mutation {
+			case "wrongSeed":
+				seed.Y = ir.NewInt(pos, 0)
+			case "wrongStep":
+				step.Y = ir.NewInt(pos, 2)
+			case "wrongBound":
+				test.Y = ir.NewInt(pos, 3)
+			case "signed":
+				test.X = ordinal
+			case "notPrivate":
+				ordinal.SetAutoTemp(false)
+			case "wrongArm":
+				guard.Body, guard.Else = guard.Else, nil
+			case "extraArgument":
+				call.Args = ir.Nodes{ordinal}
+			case "otherLoop":
+				delete(a.statements, guard)
+			}
+			if a.rangeDeferFailure(call, guard) != (mutation == "valid") {
+				t.Fatalf("unexpected verdict for %s", mutation)
+			}
+		})
+	}
 }

@@ -89,9 +89,9 @@ func testWorkerHeapCleanup(t *testing.T, trace bool) {
 
 // Count lifetimes by base and size. The kernel can reuse an address after
 // release and may return success for a duplicate munmap of the same region.
-func checkWorkerMappings(t *testing.T, path string, wantMaps, wantAtWrite int) {
+func checkWorkerMappings(t *testing.T, path string, wantMaps, wantAtWrite int, sizes ...int) {
 	t.Helper()
-	events := workerMappingEvents(t, path)
+	events := workerMappingEvents(t, path, sizes...)
 	var maps, payloads, stacks, markers int
 	for _, event := range events {
 		switch event {
@@ -240,14 +240,15 @@ func page(v int)*[512]int{p:=new([512]int);p[511]=v;return p}
 func report(v int){if v==1 {println("deferred")}}
 func w(c chan int){
 	a:=cell(1);b:=page(2);d:=page(3);e:=page(4)
+	f:=page(1);g:=page(1);h:=page(1);i:=page(1);j:=page(1);k:=page(1)
 	for range 3 {defer report(*a)}
-	c<-*a+b[511]+d[511]+e[511]
+	c<-*a+b[511]+d[511]+e[511]+f[511]+g[511]+h[511]+i[511]+j[511]+k[511]
 	<-c
 }
 func main(){
 	a:=cell(3);b:=page(2)
 	c:=make(chan int);go w(c);x:=<-c
-	if x+*a+b[511]==15{println("pass")}
+	if x+*a+b[511]==21{println("pass")}
 }`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
@@ -257,7 +258,7 @@ func main(){
 		if out, err := testenv.Command(t, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
 			t.Fatalf("run %v: %v %q", flags, err, out)
 		}
-		checkWorkerPools(t, app, 2, 2)
+		checkWorkerPools(t, app, 2, 8)
 		t.Run("overflow mappings", func(t *testing.T) {
 			testenv.MustHaveExecPath(t, "strace")
 			trace := filepath.Join(dir, "overflow.trace")

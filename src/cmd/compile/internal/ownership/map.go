@@ -57,17 +57,21 @@ func (c *checker) mapDictSlot(rt ir.Node, slot int64) bool {
 // A defining make creates a distinct map on every entry to its block.
 // Only direct operations on its name are permitted; no map header escapes.
 func (c *checker) makeLocalMap(as *ir.AssignStmt, allowOwner bool) {
-	if c.frame != nil && as.X.Type().Key().IsInteger() {
-		reject(as, "a fixed allocation frame cannot own a map with heap storage")
-		return
-	}
 	p, ok := as.X.(*ir.Name)
 	mk, made := as.Y.(*ir.MakeExpr)
 	if !ok || !allowOwner || !localMapType(p.Type()) || p.Class != ir.PAUTO || p.Curfn != c.fn ||
 		p.IsClosureVar() || p.Addrtaken() || p.Defn != as || c.live[p] != 0 ||
-		!made || mk.Op() != ir.OMAKEMAP || len(mk.Init()) != 0 || mk.Len == nil || len(mk.Len.Init()) != 0 || !ir.IsZero(mk.Len) {
-		reject(as, "map requires a fresh local make with scalar keys and values, and no capacity hint")
+		!made || mk.Op() != ir.OMAKEMAP || len(mk.Init()) != 0 || mk.Len == nil || len(mk.Len.Init()) != 0 || !mk.Len.Type().IsInteger() {
+		reject(as, "map requires a fresh local make with scalar keys and values")
 		return
+	}
+	// A map hint does not constrain its length. Evaluate it exactly once
+	// before initializing our private storage, including any side effects.
+	if !ir.IsZero(mk.Len) {
+		c.value(mk.Len)
+		eval := typecheck.Stmt(ir.NewAssignStmt(mk.Len.Pos(), ir.BlankNode, mk.Len))
+		as.PtrInit().Append(eval)
+		mk.Len = ir.NewInt(mk.Len.Pos(), 0)
 	}
 	c.mapMetadata(p, &mk.RType)
 	c.declare(p)

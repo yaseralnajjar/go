@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"go/constant"
+	"slices"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
@@ -137,7 +138,7 @@ func (a *releaseAudit) list(list ir.Nodes, state releaseState, top bool) release
 			} else if state != owned {
 				a.fail(n, "release without a live owner")
 			} else {
-				a.releasedExit(n, list[i+1:], top)
+				a.releasedExit(n, list[:i], list[i+1:], top)
 			}
 			return terminated
 		}
@@ -148,7 +149,7 @@ func (a *releaseAudit) list(list ir.Nodes, state releaseState, top bool) release
 
 // A release ends a live path. The only code allowed between it and the
 // caller is a return of values that were evaluated before the release.
-func (a *releaseAudit) releasedExit(drop ir.Node, tail ir.Nodes, top bool) {
+func (a *releaseAudit) releasedExit(drop ir.Node, prefix, tail ir.Nodes, top bool) {
 	if top && len(tail) == 0 {
 		a.exits++
 		return
@@ -166,6 +167,10 @@ func (a *releaseAudit) releasedExit(drop ir.Node, tail ir.Nodes, top bool) {
 					return
 				}
 			}
+			if len(ret.Results) != 0 && !stagedResults(prefix, ret.Results) {
+				a.fail(ret, "return does not match staged values")
+				return
+			}
 			a.exits++
 			return
 		}
@@ -175,6 +180,21 @@ func (a *releaseAudit) releasedExit(drop ir.Node, tail ir.Nodes, top bool) {
 		}
 	}
 	a.fail(drop, "release before exit")
+}
+
+// Release plans exclude deferred calls. The result assignment must
+// immediately precede the drop and supply exactly the returned temporaries.
+func stagedResults(prefix, results ir.Nodes) bool {
+	if len(prefix) == 0 {
+		return false
+	}
+	switch save := prefix[len(prefix)-1].(type) {
+	case *ir.AssignStmt:
+		return len(results) == 1 && save.X == results[0] && save.Y != nil
+	case *ir.AssignListStmt:
+		return save.Op() == ir.OAS2 && slices.Equal(save.Lhs, results)
+	}
+	return false
 }
 
 func (a *releaseAudit) validFree(call *ir.CallExpr) bool {
@@ -261,6 +281,18 @@ func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 func (a *releaseAudit) resultAssignment(n *ir.AssignListStmt, state releaseState) {
 	if n.Op() != ir.OAS2 || len(n.Rhs) < 2 || len(n.Lhs) != len(n.Rhs) {
 		a.fail(n, "unsupported assignment")
+		return
+	}
+	// A scalar tuple is staged in parallel before releasing the owner.
+	if a.lowered && resultCallInit(n.Rhs[0]) == nil {
+		for i, dst := range n.Lhs {
+			tmp, ok := dst.(*ir.Name)
+			if !ok || !tmp.AutoTemp() || !scalar(tmp.Type()) || !types.Identical(tmp.Type(), n.Rhs[i].Type()) {
+				a.fail(dst, "invalid temporary for staged return")
+				return
+			}
+			a.expr(n.Rhs[i], state)
+		}
 		return
 	}
 	inner := resultCallInit(n.Rhs[0])

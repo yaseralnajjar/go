@@ -33,6 +33,8 @@ func TestPointerChannelHandoff(t *testing.T) {
 		{"promoted across cancellation", "r:=new(Batch);r[0]=8;p:=<-c;q:=<-c;_=p[0]+q[0];c<-r", "p:=new(batch.Batch);c<-p", "A 1 B 2 write -1 -2 -B -A"},
 		{"loop local new", "q:=<-c;if q[0]!=4{println(\"bad\")}", "for range 1{p:=new(batch.Batch);p[0]=4;c<-p}", "A 1 B -1 -B write -A"},
 		{"untaken promoted send", "q:=<-c;_=q[0]", "p:=new(batch.Batch);if p[0]!=0{c<-p}", "A 1 write -1 -A"},
+		{"queued then shared", "q:=<-c;q[0]++;c<-q", "d:=make(chan *batch.Batch,1);p:=batch.New(4);d<-p;q:=<-d;c<-q;r:=<-c;if r[0]!=5{println(\"bad\")}", "A 1 B write -1 -B -A"},
+		{"worker queue cancelled", "q:=<-c;d:=make(chan *Batch,1);d<-q;x:=<-c;_=x[0]", "p:=batch.New(4);c<-p", "A 1 B write -1 -B -A"},
 		{"replace", "q:=<-c;r:=New(q[0]+1);c<-r", "p:=batch.New(7);c<-p;r:=<-c;if r[0]!=8{println(\"bad\")}", "A 1 B 2 write -2 -1 -B -A"},
 		{"worker finishes", "q:=New(9);c<-q", "r:=<-c;if r[0]!=9{println(\"bad\")}", "A B 1 -B write -1 -A"},
 		{"blocked receive", "q:=<-c;r:=<-c;_=q[0]+r[0]", "p:=batch.New(4);c<-p", "A 1 B write -1 -B -A"},
@@ -96,7 +98,7 @@ func checkOwnershipMappingTrace(t *testing.T, app, want string, payloadSizes ...
 func TestPointerChannelRejections(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main, want string }{
 		{"unnamed allocation", "q:=<-c;_=q[0]", "c<-new(batch.Batch)", "pointer send requires a named heap owner"},
-		{"new on private channel", "q:=<-c;_=q[0]", "d:=make(chan *batch.Batch,1);p:=new(batch.Batch);d<-p", "channel requires a fresh private buffered make with scalar elements"},
+		{"new on private channel", "q:=<-c;_=q[0]", "d:=make(chan *batch.Batch,1);p:=new(batch.Batch);d<-p;c<-p", "cannot move a borrow or a moved owner"},
 		{"new enclosing loop", "q:=<-c;_=q[0]", "p:=new(batch.Batch);for range 2{c<-p}", "cannot move an enclosing owner across a loop backedge"},
 		{"new conditional use", "q:=<-c;_=q[0]", "p:=new(batch.Batch);if p[0]==0{c<-p};_=p[0]", "expected a live owner or borrowed parameter"},
 		{"new retained view", "q:=<-c;_=q[0]", "p:=new(batch.Batch);s:=p[:];c<-p;_=s[0]", "local slice requires a fresh constant-size make or nil declaration"},
@@ -113,7 +115,7 @@ func TestPointerChannelRejections(t *testing.T) {
 		{"receive operand", "_=(<-c)[0]", "p:=batch.New(1);c<-p", "expected a borrow of live storage"},
 		{"conditional send", "q:=<-c;_=q[0]", "p:=batch.New(1);if p[0]==1 {c<-p};_=p[0]", "expected a live owner"},
 		{"retained slice", "q:=<-c;_=q[0]", "p:=batch.New(1);s:=p[:1];c<-p;s[0]=2", "local slice requires a fresh constant-size make or nil declaration"},
-		{"local pointer queue", "q:=<-c;_=q[0]", "p:=batch.New(1);q:=make(chan *batch.Batch,1);q<-p;r:=<-q;c<-r", "channel requires a fresh private buffered make with scalar elements"},
+		{"local pointer queue", "q:=<-c;_=q[0]", "p:=batch.New(1);q:=make(chan *batch.Batch,1);q<-p;r:=<-q;c<-r;_=r[0]", "expected a live owner"},
 		{"defer before join", "q:=<-c;_=q[0]", "p:=batch.New(1);if p[0]==0 {defer note(p)};c<-p", "cannot move an owner borrowed by defer"},
 		{"closure after join", "q:=<-c;_=q[0]", "p:=batch.New(1);if p[0]==1 {c<-p};func(){p[0]++}()", "expected a live owner"},
 		{"deferred borrow", "q:=<-c;_=q[0]", "p:=batch.New(1);defer note(p);c<-p", "cannot move an owner borrowed by defer"},
