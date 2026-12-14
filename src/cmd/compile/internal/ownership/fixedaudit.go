@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
@@ -533,6 +535,39 @@ func (a *fixedAudit) free(n ir.Node, p *ir.Name) bool {
 }
 
 // staticFree checks a direct ownershipFree call against a verified binding.
+// Reconstruct the full snapshot saved before cleanup. The separate
+// snapshot verifier checks that the result is never overwritten and
+// no alias escapes on any path. Never transfer the source byte slice.
+func (a *fixedAudit) returnedSnapshot(ret *ir.ReturnStmt, body ir.Nodes) *ir.Name {
+	if len(ret.Results) != 1 || len(ret.Init()) != 0 {
+		return nil
+	}
+	result, ok := ret.Results[0].(*ir.Name)
+	if !ok || result.Curfn != a.viewCaller || !result.Type().IsString() || !result.AutoTemp() && result.Class != ir.PPARAMOUT {
+		return nil
+	}
+	for i := len(body) - 1; i >= 0; i-- {
+		as, ok := body[i].(*ir.AssignStmt)
+		if !ok || as.X != result {
+			continue
+		}
+		src, ok := as.Y.(*ir.Name)
+		if !ok || len(as.Init()) != 0 || !types.Identical(src.Type(), result.Type()) {
+			return nil
+		}
+		root := stringOwner(a.viewCaller, src)
+		if root == nil {
+			return nil
+		}
+		def, ok := root.Defn.(*ir.AssignStmt)
+		if !ok || a.containers[def] != root {
+			return nil
+		}
+		return root
+	}
+	return nil
+}
+
 // Neither the address nor the size may carry additional evaluation.
 func staticFree(n ir.Node, p *ir.Name, bytes int64) bool {
 	if borrowRuntimeCall(n) != "ownershipFree" {
@@ -648,6 +683,17 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			}
 			return false
 		case *ir.ReturnStmt:
+			var transferred *ir.Name
+			if ownsString(a.viewCaller) {
+				transferred = a.returnedSnapshot(s, body[:i])
+				index := slices.Index(live, transferred)
+				if transferred == nil || index < 0 {
+					a.fail(s, "unverified snapshot transfer")
+					return false
+				}
+				// Other paths share the live prefix.
+				live = slices.Delete(slices.Clone(live), index, index+1)
+			}
 			a.releases(body[:i], live, firstFree, n)
 			if len(live) >= 2 && len(live) == len(a.owners) && len(a.containers) == 0 && len(a.storage) == 0 && len(s.Results) == 1 && i == len(body)-1 {
 				if block, ok := a.statements[s].(*ir.BlockStmt); ok {
@@ -660,7 +706,7 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				}
 				for _, v := range s.Results {
 					p, ok := v.(*ir.Name)
-					if !ok || (!p.AutoTemp() && p.Class != ir.PPARAMOUT) || !scalar(p.Type()) {
+					if !ok || (!p.AutoTemp() && p.Class != ir.PPARAMOUT) || !scalar(p.Type()) && transferred == nil {
 						a.fail(s, "return reads storage after release")
 					}
 				}

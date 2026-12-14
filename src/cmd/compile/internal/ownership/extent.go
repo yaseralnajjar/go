@@ -107,10 +107,10 @@ func (c *checker) scopedLength(x *ir.Name, limit int64) {
 	}
 }
 
-type boundsMark struct{ lengths, order, indices, windows int }
+type boundsMark struct{ lengths, order, indices, windows, limits int }
 
 func (c *checker) markBounds() boundsMark {
-	return boundsMark{len(c.extentStack), len(c.lengthOrder), len(c.indices), len(c.windows)}
+	return boundsMark{len(c.extentStack), len(c.lengthOrder), len(c.indices), len(c.windows), len(c.limits)}
 }
 
 func (c *checker) restoreBounds(mark boundsMark, mayShorten bool) {
@@ -126,6 +126,7 @@ func (c *checker) restoreBounds(mark boundsMark, mayShorten bool) {
 	c.lengthOrder = c.lengthOrder[:mark.order]
 	c.indices = c.indices[:mark.indices]
 	c.windows = c.windows[:mark.windows]
+	c.limits = c.limits[:mark.limits]
 }
 
 // logical checks a chain of && or || in evaluation order. Reaching the
@@ -276,14 +277,19 @@ func (c *checker) ordered(left, right ir.Node, strict bool) {
 		}
 	}
 	y := c.stableHeader(right)
+	if i := c.stableIndex(left); i != nil {
+		if y != nil {
+			c.limits = append(c.limits, sliceLimit{low: i, header: y})
+			if strict {
+				c.indices = append(c.indices, indexFact{i, y})
+			}
+		}
+		if j := c.stableIndex(right); j != nil {
+			c.limits = append(c.limits, sliceLimit{low: i, high: j})
+		}
+	}
 	if y == nil {
 		return
-	}
-	if strict {
-		if i := c.stableIndex(left); i != nil {
-			c.indices = append(c.indices, indexFact{i, y})
-			return
-		}
 	}
 	if x := c.stableHeader(left); x != nil && x != y {
 		c.lengthOrder = append(c.lengthOrder, lengthPair{x, y})

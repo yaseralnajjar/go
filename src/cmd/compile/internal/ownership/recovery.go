@@ -200,22 +200,10 @@ func (c *checker) unwind(at ir.Node) ir.Nodes {
 	var results ir.Nodes
 	if owner {
 		results = ir.Nodes{ir.NewNilExpr(pos, c.fn.Type().Result(0).Type)}
-	} else if c.signals.value(c.fn) {
-		field := c.fn.Type().Result(0)
-		var value ir.Node = ir.NewZero(pos, field.Type)
-		if c.canRecover && field.Sym != nil && !field.Sym.IsBlank() {
-			value = field.Nname.(*ir.Name)
-		}
-		results = ir.Nodes{value, ir.NewBool(pos, !c.canRecover)}
-	} else if c.signals[c.fn] != nil {
-		results = ir.Nodes{ir.NewBool(pos, !c.canRecover)}
 	} else {
-		for _, field := range c.fn.Type().Results() {
-			if field.Sym == nil || field.Sym.IsBlank() {
-				results = append(results, ir.NewZero(pos, field.Type))
-			} else {
-				results = append(results, field.Nname.(*ir.Name))
-			}
+		results = c.currentResults(pos, c.canRecover)
+		if c.signals[c.fn] != nil {
+			results = append(results, ir.NewBool(pos, !c.canRecover))
 		}
 	}
 	return append(body, typecheck.Stmt(ir.NewReturnStmt(pos, results)))

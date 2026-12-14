@@ -161,20 +161,36 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	// var s []T has an implicit zero assignment with no RHS.
 	fresh := n.Y == nil && p.Defn == nil
 	if n.Y != nil && p.Defn == n && len(n.Y.Init()) == 0 {
-		m, ok := n.Y.(*ir.MakeExpr)
-		_, empty := cloneBase(n.Y)
-		fresh = ir.IsNil(n.Y) || empty || ok && m.Op() == ir.OMAKESLICE && ir.IsConst(m.Len, constant.Int) &&
-			(m.Cap == nil || ir.IsConst(m.Cap, constant.Int))
+		switch rhs := n.Y.(type) {
+		case *ir.MakeExpr:
+			fresh = rhs.Op() == ir.OMAKESLICE && ir.IsConst(rhs.Len, constant.Int) && (rhs.Cap == nil || ir.IsConst(rhs.Cap, constant.Int))
+			if fresh {
+				length := bound(rhs.Len, 0)
+				c.setExtent(p, extent{length, bound(rhs.Cap, length)})
+			}
+		case *ir.CompLitExpr:
+			// Walk builds a private stack array, rejecting a heap escape.
+			// Append only owns storage acquired after outgrowing this array.
+			fresh = rhs.Op() == ir.OSLICELIT && rhs.Prealloc == nil && view(rhs.Type())
+			if fresh {
+				size := rhs.Type().Elem().Size()
+				if rhs.Len < 0 || size > 0 && rhs.Len > ir.MaxImplicitStackVarSize/size {
+					reject(rhs, "slice literal exceeds the implicit stack allocation limit")
+					return n
+				}
+				c.literalElements(rhs)
+				c.setExtent(p, extent{rhs.Len, rhs.Len})
+			}
+		default:
+			nilBase, _ := cloneBase(rhs)
+			fresh = ir.IsNil(rhs) || nilBase
+		}
 	}
 	if !fresh || c.live[p] != 0 {
-		reject(n, "local slice requires a fresh constant-size make or nil declaration")
+		reject(n, "local slice requires a fresh constant-size make or nil declaration or a slice literal")
 		return n
 	}
 	c.declare(p)
-	if m, ok := n.Y.(*ir.MakeExpr); ok {
-		length := bound(m.Len, 0)
-		c.setExtent(p, extent{length, bound(m.Cap, length)})
-	}
 	if _, grows := c.growing[p]; !grows {
 		return n
 	}

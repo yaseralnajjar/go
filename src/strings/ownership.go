@@ -224,3 +224,66 @@ func TrimSuffix(s, suffix string) string {
 	}
 	return s
 }
+
+// Replace returns a copy of s with the first n non-overlapping instances
+// of old replaced by new. A negative n replaces all matches.
+func Replace(s, old, new string, n int) string {
+	if n == 0 || old == new || len(old) > len(s) {
+		return s
+	}
+	b := make([]byte, 0, len(s))
+	start := 0
+	if len(old) == 0 {
+		// Range identifies boundaries, including one per malformed byte.
+		// Copy the original bytes so malformed inputs are never re-encoded.
+		for i := range s {
+			if n == 0 {
+				break
+			}
+			lo := start
+			if 0 <= lo && lo <= i {
+				b = append(b, s[lo:i]...)
+			}
+			b = append(b, new...)
+			start = i
+			if n > 0 {
+				n--
+			}
+		}
+	} else {
+		// Each iteration consumes at least one byte, even if new is empty.
+		for range len(s) {
+			if n == 0 {
+				break
+			}
+			lo := start
+			if 0 <= lo && lo <= len(s) {
+				j := Index(s[lo:], old)
+				if j < 0 {
+					break
+				}
+				hi := lo + j
+				if lo <= hi && hi <= len(s) {
+					b = append(b, s[lo:hi]...)
+				}
+				b = append(b, new...)
+				start = hi + len(old)
+				if n > 0 {
+					n--
+				}
+			}
+		}
+	}
+	lo := start
+	if 0 <= lo && lo <= len(s) {
+		b = append(b, s[lo:]...)
+	}
+	if len(old) == 0 && n != 0 {
+		b = append(b, new...)
+	}
+	return string(b)
+}
+
+// ReplaceAll returns a copy of s with all non-overlapping instances of
+// old replaced by new.
+func ReplaceAll(s, old, new string) string { return Replace(s, old, new, -1) }

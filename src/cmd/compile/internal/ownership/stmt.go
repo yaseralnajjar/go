@@ -597,12 +597,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 	case *ir.ReturnStmt:
 		c.dead = true
-		if c.signals.value(c.fn) {
-			if len(n.Results) == 0 {
-				n.Results = ir.Nodes{c.fn.Type().Result(0).Nname.(*ir.Name)}
-			}
-			n.Results = append(n.Results, ir.NewZero(n.Pos(), types.Types[types.TBOOL]))
-		} else if c.signals[c.fn] != nil && !c.signals.owner(c.fn) {
+		if c.signals[c.fn] != nil && !c.signals.owner(c.fn) && !c.signals.value(c.fn) {
 			n.Results = ir.Nodes{ir.NewZero(n.Pos(), c.fn.Type().Result(0).Type)}
 		}
 		if c.fn.Type().NumResults() > 1 {
@@ -675,6 +670,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {
 			return c.printString(n)
+		}
+		if fn := directTarget(n); fn != nil && !n.GoDefer && len(n.Init()) == 0 && fn.Type().NumResults() > 1 && scalarResults(fn.Type()) {
+			return c.discardValues(n, fn)
 		}
 		c.call(n, false)
 		if fn := directTarget(n); c.signals[fn] != nil {

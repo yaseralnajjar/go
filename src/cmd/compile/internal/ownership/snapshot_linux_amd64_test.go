@@ -255,3 +255,51 @@ func main(){
 	checkProfiles(t, dir, "pass\n")
 	checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 write -1 -A", 8193)
 }
+
+// The result owns its copy, including when a full alias is returned.
+// The source must be released before the caller observes the result,
+// and the caller must release the result after the write.
+func TestSizedSnapshotRelease(t *testing.T) {
+	dir := setup(t)
+	for _, tc := range []struct {
+		name, src, events string
+		sizes             []int
+	}{
+		{"source", `func copyBytes(s string)string{
+ b:=make([]byte,len(s))
+ copy(b,s)
+ x:=string(b)
+ y:=x
+ if len(b)>0{b[0]='b'}
+ return y
+ }`, "1 2 -1 write -2", []int{8193, 8193}},
+		{"branch", `func copyBytes(s string)string{
+ b:=make([]byte,0,len(s))
+ if len(s)==8193{return s}
+ b=append(b,s...)
+ return string(b)
+ }`, "1 2 -1 write -2", []int{8193, 8193}},
+		{"replace", `import "strings"
+ func copyBytes(s string)string{return strings.ReplaceAll(s,"a","b")}`, "1 2 -1 write -2", []int{8193, 8193}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := "a"
+			if tc.name == "replace" {
+				text = "b"
+			}
+			src := "package main\n" + tc.src + "\nfunc main(){x:=copyBytes(\"" + strings.Repeat("a", 8193) + "\");if x==\"" + strings.Repeat(text, 8193) + "\"{println(\"pass\")}}"
+			write(t, dir, "main.go", src)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				events := tc.events
+				// The unoptimized search uses a separate guarded main stack.
+				if tc.name == "replace" && len(flags) > 1 {
+					events = "A " + events + " -A"
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), events, tc.sizes...)
+			}
+		})
+	}
+}

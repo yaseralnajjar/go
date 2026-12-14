@@ -137,6 +137,9 @@ func canUseAppendBuffer(a *ir.CallExpr, shortens bool) bool {
 				return false
 			}
 		}
+		if lit, ok := as.Y.(*ir.CompLitExpr); ok && lit.Op() == ir.OSLICELIT && (!shortens && lit.Len != 0 || lit.Len >= count) {
+			return false
+		}
 		if m, ok := as.Y.(*ir.MakeExpr); ok && m.Op() == ir.OMAKESLICE {
 			if !shortens && ir.Int64Val(m.Len) != 0 || bound(m.Cap, ir.Int64Val(m.Len)) >= count {
 				return false

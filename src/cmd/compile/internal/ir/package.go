@@ -143,6 +143,7 @@ type OwnershipSummary struct {
 	Unwinds             bool // private panic result, never exported
 	ErrorResult         bool // private text and presence results, never exported
 	Result              uint64
+	WordOrder           uint8         // byte order of a checked fixed-width decoder, or zero
 	MinLength           uint64        // required length of the first slice parameter
 	View                OwnershipView // present only for a returned slice view
 	SliceCap, ElemBytes uint64        // present only for a fixed slice result

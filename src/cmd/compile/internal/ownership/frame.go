@@ -124,6 +124,11 @@ func allowedFrameUse(p *ir.Name, parent ir.Node, def *ir.AssignStmt) bool {
 	case *ir.SliceExpr:
 		return x.X == p && view(x.Type()) && (p.Type().IsSlice() || p.Type().Elem().IsArray())
 	case *ir.ConvExpr:
+		// A string conversion copies the bytes into a separate owner.
+		// Walk requires a verified snapshot with exactly this source.
+		if x.Op() == ir.OBYTES2STR {
+			return x.X == p && view(p.Type()) && types.Identical(p.Type().Elem(), types.Types[types.TUINT8]) && len(x.Init()) == 0
+		}
 		return x.X == p && x.Op() == ir.OCONVNOP && view(p.Type()) && view(x.Type()) &&
 			types.Identical(p.Type().Elem(), x.Type().Elem())
 	case *ir.RangeStmt:

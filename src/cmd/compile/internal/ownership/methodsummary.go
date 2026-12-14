@@ -52,6 +52,9 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(count)))
 		if count != 0 && prefixCandidate(fn) {
 			w.Write(binary.AppendUvarint(tmp[:0], fact.MinLength))
+			if fact.MinLength != 0 {
+				w.WriteByte(fact.WordOrder)
+			}
 		}
 		w.Write(fact.ReadOnly)
 		w.Write(fact.ReceiverFields)
@@ -92,8 +95,15 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		var fact ir.OwnershipSummary
 		if prefixCandidate(fn) {
 			fact.MinLength, ok = summaryUint(r)
-			if !ok || !validPrefix(fn, fact) {
+			if !ok {
 				return errors.New("invalid method slice length")
+			}
+			if fact.MinLength != 0 {
+				order, err := r.ReadByte()
+				if err != nil {
+					return errors.New("missing method word order")
+				}
+				fact.WordOrder = order
 			}
 		}
 		bits, err := readBitmap(r, len(params))
@@ -113,6 +123,9 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			return errors.New("empty receiver access set")
 		}
 		fact.ReadOnly, fact.ReceiverFields = bits, fields
+		if fact.MinLength != 0 && !validPrefix(fn, fact) {
+			return errors.New("invalid method slice length or word order")
+		}
 		facts[fn] = fact
 	}
 	if r.Len() != 0 || !seen {

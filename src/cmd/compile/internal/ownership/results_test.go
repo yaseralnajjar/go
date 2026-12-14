@@ -69,7 +69,8 @@ func main() {
 		return
 	}
 	_, _ = leaf.Bump(p)
-	if x != 5 {
+ leaf.Bump(p)
+ if x != 6 {
 		return
 	}
 	func() { a, _, a = leaf.Three(a) }()
@@ -113,7 +114,7 @@ func TestScalarCallResultRejections(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", resultLeaf)
 	for _, tc := range []struct{ name, decl, body, want string }{
-		{"discard", "", "leaf.Three(0)", "must be assigned to scalar variables"},
+		{"discard alias", "", "x:=3;leaf.Write(&x,&x)", "overlapping exclusive borrows"},
 		{"defer", "", "defer leaf.Three(0)", "must be assigned to scalar variables"},
 		{"rangeDefer", "", "for range 2 {defer leaf.Three(0)}", "must be assigned to scalar variables"},
 		{"aliasBlank", "", "x:=3; _,_=leaf.Write(&x,&x)", "overlapping exclusive borrows"},

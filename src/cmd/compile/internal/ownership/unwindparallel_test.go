@@ -129,3 +129,74 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestUnwindTuple(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+var calls int
+func triple(i int) (int,bool,int){
+ calls++
+ if i<0{panic(i)}
+ return i,true,i+1
+}
+func relay(i int)(int,bool,int){return triple(i)}
+func named(i int)(x int,b bool,y int){
+ x,b,y=relay(i)
+ y+=10
+ return
+}
+func store(i int)(x int,b bool,y int){
+ x,b,y=4,false,5
+ defer func(){if recover()!=nil{println("store")}}()
+ x,b,y=named(i)
+ return
+}
+func duplicate(i int)(x int){
+ x=7
+ defer func(){if recover()!=nil{println("duplicate")}}()
+ x,_,x=triple(i)
+ return
+}
+func divide(d int)(int,int){return 6/d,7}
+func try(d int)(x,y int){
+ x,y=8,9
+ defer func(){if recover()!=nil{println("divide")}}()
+ return divide(d)
+}
+func main(){
+ x,b,y:=store(2)
+ if x!=2||!b||y!=13{return}
+ x,b,y=store(-1)
+ if x!=4||b||y!=5{return}
+ if duplicate(1)!=2||duplicate(-1)!=7||calls!=4{return}
+ x,y=try(0)
+ if x!=8||y!=9{return}
+ x,y=try(2)
+ if x!=3||y!=7{return}
+ println("ok")
+}`)
+	checkProfiles(t, dir, "store\nduplicate\ndivide\nok\n")
+}
+
+func TestUnwindTupleReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"after call", "_,_=pair();" + tupleHandler},
+		{"deferred", tupleHandler + "defer pair()"},
+		{"launch", tupleHandler + "go pair()"},
+		{"projected store", tupleHandler + "s:=make([]int,1);s[0],_=pair()"},
+		{"indirect", tupleHandler + "f:=pair;_,_=f()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc pair()(int,int){panic(1)}\nfunc main(){"+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+const tupleHandler = "defer func(){if recover()!=nil{}}();"

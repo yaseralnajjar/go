@@ -404,6 +404,9 @@ func Check(pkg *ir.Package) {
 			}
 		}
 	}
+	if base.Errors() == 0 && base.Flag.N == 0 && base.Flag.LowerL != 0 {
+		prefixes.expandWords(pkg)
+	}
 }
 
 type checker struct {
@@ -455,6 +458,7 @@ type checker struct {
 	resliced        map[*ir.Name]bool
 	advances        map[*ir.AssignStmt]int64
 	indices         []indexFact
+	limits          []sliceLimit
 	windows         []windowBound
 	lengthOrder     []lengthPair          // stable len(short) <= len(long) in the current scope
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or constant trip count

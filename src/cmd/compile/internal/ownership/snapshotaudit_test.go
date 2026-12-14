@@ -52,6 +52,27 @@ func TestSnapshotAudit(t *testing.T) {
 	save := ir.NewAssignStmt(pos, tmp, alias)
 	ret := ir.NewReturnStmt(pos, ir.Nodes{tmp})
 	end := ir.NewReturnStmt(pos, nil)
+	// Reconstruct just the outgoing transfer from the frame epilogue.
+	// Only storage with a known acquisition can leave this frame.
+	t.Run("frame result", func(t *testing.T) {
+		audit := fixedAudit{viewCaller: fn, containers: map[*ir.AssignStmt]*ir.Name{defs[b]: b}}
+		for _, tc := range []struct {
+			name string
+			body ir.Nodes
+			want *ir.Name
+		}{
+			{"whole alias", ir.Nodes{save, drop(a)}, b},
+			{"missing store", nil, nil},
+			{"view", ir.Nodes{ir.NewAssignStmt(pos, tmp, sub)}, nil},
+			{"foreign storage", ir.Nodes{ir.NewAssignStmt(pos, tmp, c)}, nil},
+			{"overwritten", ir.Nodes{save, ir.NewAssignStmt(pos, tmp, ir.NewString(pos, ""))}, nil},
+		} {
+			if got := audit.returnedSnapshot(ret, tc.body); got != tc.want {
+				t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+			}
+		}
+	})
+
 	guarded := func(nested bool, cleanup ...ir.Node) ir.Node {
 		cond := ir.NewBinaryExpr(pos, ir.OEQ, ir.NewInt(pos, 0), ir.NewInt(pos, 0))
 		cond.SetType(types.Types[types.TBOOL])

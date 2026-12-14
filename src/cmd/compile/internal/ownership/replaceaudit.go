@@ -50,7 +50,7 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 			var failed ir.Node
 			value := signals.checkedValue(b)
 			if value != nil {
-				if !scalar(lhs[eval].Type()) || value.Rhs[0] != rhs[eval] || value.Lhs[0].Type() != lhs[eval].Type() ||
+				if len(value.Lhs) != 2 || !scalar(lhs[eval].Type()) || value.Rhs[0] != rhs[eval] || value.Lhs[0].Type() != lhs[eval].Type() ||
 					slots[value.Lhs[0].(*ir.Name)] != nil || slots[value.Lhs[1].(*ir.Name)] != nil {
 					return "changed guarded scalar evaluation"
 				}

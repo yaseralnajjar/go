@@ -120,7 +120,7 @@ func fixedCallee(call *ir.CallExpr) (ir.OwnershipSummary, bool) {
 
 func fixedHost(fn *ir.Func) bool {
 	if fn.OClosure != nil || fn.Wrapper() || fn.IsPackageInit() || fn.RangeParent != nil ||
-		len(fn.Body) == 0 || !scalarResults(fn.Type()) {
+		len(fn.Body) == 0 || !scalarResults(fn.Type()) && !ownsString(fn) {
 		return false
 	}
 	for _, f := range fn.Type().RecvParams() {

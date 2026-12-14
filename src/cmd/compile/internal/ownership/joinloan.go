@@ -43,7 +43,7 @@ func joinedDeclarations(fn *ir.Func) (map[*ir.Name]*joinedLoan, map[*ir.Name]boo
 			owners[x] = true
 			continue
 		}
-		if view(x.Type()) && !x.Addrtaken() && x.Defn == as && as.Y != nil && as.Y.Op() == ir.OMAKESLICE {
+		if view(x.Type()) && !x.Addrtaken() && x.Defn == as && as.Y != nil && (as.Y.Op() == ir.OMAKESLICE || as.Y.Op() == ir.OSLICELIT) {
 			owners[x] = true
 			continue
 		}

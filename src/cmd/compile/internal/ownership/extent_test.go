@@ -104,6 +104,8 @@ func FuzzIndexConditions(f *testing.F) {
 	i, j := name("i", word), name("j", word)
 	x, y := name("x", types.NewSlice(word)), name("y", types.NewSlice(word))
 	f.Add([]byte{0, 4, 2, 0, 2, 0}, int64(1), int64(-1), int64(2), int64(0))
+	// 0 <= i && i <= j && j <= len(x), including an empty suffix.
+	f.Add([]byte{4, 0, 1, 0, 1, 1, 1, 2, 1}, int64(2), int64(2), int64(2), int64(1))
 	f.Add([]byte{4, 0, 3, 2, 0, 65}, int64(0), int64(1), int64(0), int64(3))
 	f.Fuzz(func(t *testing.T, data []byte, a, b, m, n int64) {
 		if len(data) < 3 || m < 0 || n < 0 {
@@ -139,6 +141,22 @@ func FuzzIndexConditions(f *testing.F) {
 				c.proveIndex(index)
 				if index.Bounded() && uint64(values[u]) >= uint64(values[v+2]) {
 					t.Fatalf("%v is %t, marked %v bounded with index %d and length %d", cond, truth, index, values[u], values[v+2])
+				}
+			}
+		}
+		// Unlike an index, either endpoint can equal len. Try both
+		// orders, identical endpoints and the implicit zero and length.
+		for h, header := range []*ir.Name{x, y} {
+			size := values[h+2]
+			endpoints := []ir.Node{i, j, nil}
+			for l, low := range endpoints {
+				for r, high := range endpoints {
+					lo, hi := []int64{a, b, 0}[l], []int64{a, b, size}[r]
+					slice := ir.NewSliceExpr(pos, ir.OSLICE, header, low, high, nil)
+					c.viewExtent(slice)
+					if slice.Bounded() && (lo < 0 || lo > hi || hi > size) {
+						t.Fatalf("%v is %t, marked %v bounded with [%d:%d] and length %d", cond, truth, slice, lo, hi, size)
+					}
 				}
 			}
 		}

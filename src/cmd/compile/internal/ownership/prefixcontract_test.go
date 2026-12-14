@@ -95,17 +95,20 @@ func TestPrefixArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const proof = summaryPrefix + "\x01\x04\x02\x01"
+	const proof = summaryPrefix + "\x01\x04\x02\x00\x01"
 	if bytes.Count(archive, []byte(proof)) != 1 {
 		t.Fatal("missing unique minimum length record")
 	}
 	for _, tc := range []struct{ name, wire, want string }{
 		{"valid", proof, ""},
-		{"longer", summaryPrefix + "\x01\x04\x03\x01", "cannot prove required slice length"},
-		{"zero", summaryPrefix + "\x01\x04\x00\x01", "invalid minimum slice length"},
-		{"overlong", summaryPrefix + "\x01\x04\x82\x00", "invalid minimum slice length"},
-		{"old version", "GoOB\x14\x01\x04\x02\x01", "missing ownership summary"},
-		{"missing length", summaryPrefix + "\x01\x00\x02\x01", "invalid bitmap length"},
+		{"unknown order", summaryPrefix + "\x01\x04\x02\x03\x01", "invalid word order"},
+		{"wrong width", summaryPrefix + "\x01\x04\x04\x02\x01", "result kind does not match signature"},
+		{"writable", summaryPrefix + "\x01\x04\x02\x01\x00", "result kind does not match signature"},
+		{"longer", summaryPrefix + "\x01\x04\x03\x00\x01", "cannot prove required slice length"},
+		{"zero", summaryPrefix + "\x01\x04\x00\x00\x01", "invalid minimum slice length"},
+		{"overlong", summaryPrefix + "\x01\x04\x82\x00\x00", "invalid minimum slice length"},
+		{"old version", "GoOB\x14\x01\x04\x02\x00\x01", "missing ownership summary"},
+		{"missing length", summaryPrefix + "\x01\x00\x02\x00\x01", "invalid bitmap length"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "fixture.a", string(bytes.Replace(archive, []byte(proof), []byte(tc.wire), 1)))

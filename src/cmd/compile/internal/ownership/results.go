@@ -10,6 +10,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 func copyResults(sig *types.Type) bool {
@@ -105,8 +106,16 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 	case *ir.SelectorExpr:
 		direct = fn.Op() == ir.OMETHEXPR && inner.Def
 	}
-	if !direct || call.Type() != sig.ResultsTuple() || sig.NumResults() != count || !copyResults(sig) ||
-		!inner.Def && !sig.HasShape() {
+	fn := directTarget(call)
+	fallible := c.signals.value(fn)
+	matches := call.Type() == sig.ResultsTuple() && sig.NumResults() == count
+	if fallible {
+		// declare appended a bit to the function signature. The call
+		// still carries the tuple of the original result fields.
+		matches = inner.Def && !call.GoDefer && sig.NumResults() == count+1 &&
+			call.Type() != nil && call.Type().IsFuncArgStruct() && slices.Equal(call.Type().Fields(), sig.Results()[:count])
+	}
+	if !direct || !matches || !copyResults(sig) || !inner.Def && !sig.HasShape() {
 		reject(call, "multiple results require a direct function with scalar results")
 		return false
 	}
@@ -127,7 +136,32 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 		seen[tmp] = true
 	}
 	c.checkedCall(call, false)
+	if fallible {
+		// Keep the declarations outside the guard block. The values are
+		// read only after the failure edge has returned.
+		decls := ir.TakeInit(inner)
+		holder := values[0].(*ir.ConvExpr)
+		holder.SetInit(append(decls, c.resultGuard(inner, call, fn, nil)))
+	}
 	return true
+}
+
+// currentResults reads the source-level result slots, excluding any
+// private failure bit. A failed call must not expose a partial result.
+func (c *checker) currentResults(pos src.XPos, success bool) ir.Nodes {
+	fields := c.fn.Type().Results()
+	if c.signals[c.fn] != nil {
+		fields = fields[:len(fields)-1]
+	}
+	values := make(ir.Nodes, len(fields))
+	for i, f := range fields {
+		if !success || f.Sym == nil || f.Sym.IsBlank() {
+			values[i] = ir.NewZero(pos, f.Type)
+		} else {
+			values[i] = f.Nname.(*ir.Name)
+		}
+	}
+	return values
 }
 
 // scalarReturn preserves Go's parallel return assignment. Evaluate the
@@ -148,6 +182,12 @@ func (c *checker) scalarReturn(ret *ir.ReturnStmt) ir.Node {
 		for _, v := range ret.Results {
 			c.value(v)
 		}
+	}
+	if c.signals.value(c.fn) {
+		if len(ret.Results) == 0 {
+			ret.Results = c.currentResults(ret.Pos(), true)
+		}
+		ret.Results = append(ret.Results, ir.NewZero(ret.Pos(), types.Types[types.TBOOL]))
 	}
 	if len(c.heap) == 0 && len(c.defers) == 0 {
 		return ret

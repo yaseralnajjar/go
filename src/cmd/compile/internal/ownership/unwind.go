@@ -112,6 +112,15 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 // A fallible result needs a slot that can be tested before commitment.
 // The lowering and its verifier separately check the actual destination.
 func resultSite(fn *ir.Func, parent ir.Node, call *ir.CallExpr) bool {
+	if len(call.Init()) == 0 && discardedResult(parent, call) {
+		return true
+	}
+	if fn.Type().NumResults() > 1 {
+		// noder stages the tuple in an assignment attached to the first
+		// result. checkResultTemps checks all destinations before lowering.
+		as, ok := parent.(*ir.AssignListStmt)
+		return ok && as.Op() == ir.OAS2FUNC && as.Def && len(as.Rhs) == 1 && as.Rhs[0] == call && len(call.Init()) == 0
+	}
 	if scalar(fn.Type().Result(0).Type) {
 		if as, ok := parent.(*ir.AssignListStmt); ok && pointerAssignment(as) {
 			return slices.Contains(as.Rhs, ir.Node(call)) && len(call.Init()) == 0
@@ -135,7 +144,7 @@ func privateHelper(fn *ir.Func) bool {
 		types.LocalPkg.Name == "main" && fn.Sym().Name == "main" {
 		return false
 	}
-	return t.NumResults() == 0 || freshPointerType(t) || t.NumResults() == 1 && scalar(t.Result(0).Type)
+	return freshPointerType(t) || scalarResults(t)
 }
 
 // planUnwind visits callees first so that a call reports a panic exactly
@@ -144,9 +153,6 @@ func privateHelper(fn *ir.Func) bool {
 func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool) unwindPlan {
 	if len(handlers) == 0 {
 		return nil // localPanic will reject any panic
-	}
-	for _, fn := range pkg.Funcs {
-		ir.WithFunc(fn, func() { explicitDiscards(fn) })
 	}
 	called := make(map[*ir.Func]bool)
 	implicit := protectedHelpers(pkg, handlers, local)
@@ -189,9 +195,9 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 		if !called[fn] || !privateHelper(fn) {
 			at := signals[fn]
 			if at.Op() == ir.OPANIC {
-				reject(at, "panic requires an earlier unconditional recovery handler here or in a checked caller of a private helper returning no result, a scalar or a fresh owner")
+				reject(at, "panic requires an earlier unconditional recovery handler here or in a checked caller of a private helper returning no result, scalar values or a fresh owner")
 			} else {
-				reject(at, "call to panicking helper requires an earlier unconditional recovery handler here or in a checked caller of a private helper returning no result, a scalar or a fresh owner")
+				reject(at, "call to panicking helper requires an earlier unconditional recovery handler here or in a checked caller of a private helper returning no result, scalar values or a fresh owner")
 			}
 		}
 	}

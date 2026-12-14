@@ -6,6 +6,7 @@ package ownership_test
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -114,5 +115,40 @@ func checksum(text string)uint64{
 }
 func main(){if checksum(%q)==%d{println("ok")}}
 `, text, hash))
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestStringsReplace(t *testing.T) {
+	var src strings.Builder
+	src.WriteString(`package main
+import "strings"
+func check(s,old,new string,n int,want,all string)bool{
+ x:=strings.Replace(s,old,new,n)
+ y:=strings.ReplaceAll(s,old,new)
+ return x==want && y==all
+}
+func main(){
+`)
+	for _, tc := range [][3]string{
+		{"", "", "."}, {"a", "b", "c"}, {"xx", "x", "x"}, {"aaaaa", "aa", "b"}, {"ababab", "ab", ""}, {"ababab", "ab", "abab"},
+		{"λ🙂世界", "", "-"}, {"🙂🙂", "🙂", "λ"}, {"a\x00b", "\x00", "\xff"},
+		{"\xf0\x80\xff\xe1�", "", "\x00"}, {"\xc3\xa9", "\xa9", "?"}, {"\x80\xff\xfe", "\xff", ""},
+		{strings.Repeat("a", 127) + "b", strings.Repeat("a", 39) + "b", "!"}, {"aa", "a", strings.Repeat("x", 257)},
+	} {
+		s, old, new := tc[0], tc[1], tc[2]
+		for _, n := range []int{math.MinInt, -1, 0, 1, 2, 4, math.MaxInt} {
+			fmt.Fprintf(&src, "if !check(%q,%q,%q,%d,%q,%q){return}\n", s, old, new, n, strings.Replace(s, old, new, n), strings.ReplaceAll(s, old, new))
+		}
+	}
+	src.WriteString(`
+ b:=[]byte{97,98,97}
+ s:=string(b)
+ sub:=s[:1]
+ r:=strings.Replace(s,sub,s,1)
+ b[1]=0
+ if r=="ababa"&&s=="aba"{println("ok")}
+}`)
+	dir := setup(t)
+	write(t, dir, "main.go", src.String())
 	checkProfiles(t, dir, "ok\n")
 }

@@ -8,6 +8,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 // An exported decoder or encoder often starts with _ = b[k] to ensure
@@ -32,6 +33,7 @@ func recordPrefix(pkg *ir.Package, fn *ir.Func) {
 	}
 	fact := pkg.OwnershipSummaries[fn]
 	fact.MinLength = uint64(k + 1)
+	fact.WordOrder = wordOrder(fn, fact.MinLength)
 	saveSummary(pkg, fn, fact)
 }
 
@@ -68,9 +70,12 @@ func forwardPrefixes(pkg *ir.Package) {
 			if len(call.Args) != i+1 || call.Args[i] != sig.Param(0).Nname {
 				continue
 			}
-			if n := pkg.OwnershipSummaries[name.Func].MinLength; n != 0 {
+			if callee := pkg.OwnershipSummaries[name.Func]; callee.MinLength != 0 {
 				fact := pkg.OwnershipSummaries[fn]
-				fact.MinLength = n
+				fact.MinLength = callee.MinLength
+				if callee.WordOrder != 0 && fn.Pragma == 0 && fn.Sym().Linkname == "" && wordSignature(fn, fact.MinLength) && wordCall(call, name.Func) {
+					fact.WordOrder = callee.WordOrder
+				}
 				saveSummary(pkg, fn, fact)
 			}
 		}
@@ -78,6 +83,9 @@ func forwardPrefixes(pkg *ir.Package) {
 }
 
 func validPrefix(fn *ir.Func, fact ir.OwnershipSummary) bool {
+	if fact.WordOrder != 0 && (fact.WordOrder > bigEndian || !wordSignature(fn, fact.MinLength) || !readsParam(fact.ReadOnly, fn.Type().NumRecvs())) {
+		return false
+	}
 	return prefixCandidate(fn) && fact.MinLength <= uint64(maxOwnedBytes/fn.Type().Param(0).Type.Elem().Size())
 }
 
@@ -106,7 +114,9 @@ func (c *checker) prefixGuard() ir.Node {
 	}
 	p := fn.Type().Param(0).Nname.(*ir.Name)
 	c.requireLength(p, int64(n))
-	pos := fn.Body[0].Pos()
+	return guardPrefix(fn.Body[0].Pos(), p, n)
+}
+func guardPrefix(pos src.XPos, p *ir.Name, n uint64) ir.Node {
 	length := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OLEN, p))
 	short := ir.NewBinaryExpr(pos, ir.OLT, length, ir.NewInt(pos, int64(n)))
 	trap := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false)

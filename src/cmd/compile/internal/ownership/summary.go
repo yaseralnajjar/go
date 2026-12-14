@@ -155,6 +155,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 		data = binary.AppendUvarint(data, prefixResult)
 		data = binary.AppendUvarint(data, fact.MinLength)
+		data = append(data, fact.WordOrder)
 	} else {
 		data = binary.AppendUvarint(data, fact.Result)
 	}
@@ -260,6 +261,11 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.Result = 0
 		fact.MinLength = n
+		order, err := r.ReadByte()
+		if err != nil || order > bigEndian {
+			return nil, errors.New("invalid word order")
+		}
+		fact.WordOrder = order
 	}
 	if result == viewResult {
 		low, okLow := summaryUint(r)

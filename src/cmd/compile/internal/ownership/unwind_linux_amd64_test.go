@@ -193,3 +193,28 @@ import "example.org/check/leaf"
 		})
 	}
 }
+
+func TestUnwindTupleCleanup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func read(i int)(int,int){
+ p:=leaf.New(i)
+ if i==0{panic(1)}
+ return p[0],i
+}
+func relay(i int)(int,int){
+ p:=leaf.New(i)
+ return read(p[0])
+}
+func main(){
+ p:=leaf.New(4)
+ x,y:=p[0],5
+ defer func(){if recover()!=nil{if x==4&&y==5{println("pass")}}}()
+ x,y=relay(0)
+ println("unreachable")
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 2 3 -3 -2 write -1")
+}

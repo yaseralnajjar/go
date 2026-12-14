@@ -37,3 +37,22 @@ func main(){
 }`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+func TestDiscardTupleFailure(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func step(p *int,stop int)(int,bool){
+ *p++
+ if *p==stop{panic(stop)}
+ return *p,true
+}
+func divide(x int)(int,int){return 5/x,4}
+func run(stop int)(n int){
+ defer func(){if recover()!=nil{n+=10}}()
+ for range 4{step(&n,stop)}
+ divide(stop)
+ return n+20
+}
+func main(){if run(2)==12&&run(0)==14&&run(5)==24{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}

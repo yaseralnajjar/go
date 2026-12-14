@@ -12,51 +12,56 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// An integer or boolean has no spare sentinel. A private helper returns
-// its value and a separate failure bit. Only this result form has two
-// components after unwindPlan.declare.
+// Scalar results have no spare sentinel. After unwindPlan.declare a
+// fallible helper with scalar results also returns a final failure bit.
 func (signals unwindPlan) value(fn *ir.Func) bool {
-	return signals[fn] != nil && fn.Type().NumResults() == 2
+	return signals[fn] != nil && fn.Type().NumResults() > 1
 }
 
-// Treat a discarded scalar result just like an assignment to the
-// blank identifier. The helper can still fail, and the failure bit
-// must be consumed before the next statement. Only rewrite calls in
-// statement lists. In particular, leave go and defer calls alone.
-func explicitDiscards(fn *ir.Func) {
-	normalize := func(list ir.Nodes) {
-		for i, n := range list {
-			callee := directTarget(n)
-			if callee == nil || len(n.Init()) != 0 || !privateHelper(callee) || callee.Type().NumResults() != 1 || !scalar(callee.Type().Result(0).Type) {
-				continue
-			}
-			list[i] = typecheck.Stmt(ir.NewAssignStmt(n.Pos(), ir.BlankNode, n))
-		}
+// An expression statement still has to propagate a failure even if
+// every value is discarded. Distinguish the actual body from calls
+// nested in a condition, initializer, deferred call or go statement.
+func discardedResult(parent ir.Node, call *ir.CallExpr) bool {
+	switch n := parent.(type) {
+	case *ir.Func:
+		return slices.Contains(n.Body, ir.Node(call))
+	case *ir.BlockStmt:
+		return slices.Contains(n.List, ir.Node(call))
+	case *ir.IfStmt:
+		return slices.Contains(n.Body, ir.Node(call)) || slices.Contains(n.Else, ir.Node(call))
+	case *ir.ForStmt:
+		return slices.Contains(n.Body, ir.Node(call))
+	case *ir.RangeStmt:
+		return slices.Contains(n.Body, ir.Node(call))
+	case *ir.CaseClause:
+		return slices.Contains(n.Body, ir.Node(call))
+	case *ir.CommClause:
+		return slices.Contains(n.Body, ir.Node(call))
 	}
-	normalize(fn.Body)
-	ir.VisitList(fn.Body, func(n ir.Node) {
-		switch s := n.(type) {
-		case *ir.BlockStmt:
-			normalize(s.List)
-		case *ir.IfStmt:
-			normalize(s.Body)
-			normalize(s.Else)
-		case *ir.ForStmt:
-			normalize(s.Body)
-		case *ir.RangeStmt:
-			normalize(s.Body)
-		case *ir.CaseClause:
-			normalize(s.Body)
-		case *ir.CommClause:
-			normalize(s.Body)
-		}
-	})
+	return false
+}
+
+// A direct call with discarded scalar results has no destination to
+// commit. Still validate argument loans and consume any failure bit.
+func (c *checker) discardValues(call *ir.CallExpr, fn *ir.Func) ir.Node {
+	c.checkedCall(call, false)
+	if !c.signals.value(fn) {
+		return call
+	}
+	pos := call.Pos()
+	results := fn.Type().Results()
+	values := make(ir.Nodes, len(results)-1)
+	for i := range values {
+		values[i] = typecheck.TempAt(pos, c.fn, results[i].Type)
+	}
+	assign := ir.NewAssignListStmt(pos, ir.OAS2, values, ir.Nodes{call})
+	return c.resultGuard(assign, call, fn, nil)
 }
 
 func valueOperand(stmt ir.Node) *ir.Node {
 	switch n := stmt.(type) {
 	case *ir.AssignStmt:
-		if n.X.Op() == ir.ONAME {
+		if n.X != nil && n.X.Op() == ir.ONAME {
 			return &n.Y
 		}
 	case *ir.ReturnStmt:
@@ -159,12 +164,19 @@ func (c *checker) stagedValue(stmt ir.Node, call *ir.CallExpr, fn *ir.Func) ir.N
 func (c *checker) scalarGuard(call *ir.CallExpr, fn *ir.Func, rollback ir.Nodes) (*ir.Name, ir.Node) {
 	pos := call.Pos()
 	value := typecheck.TempAt(pos, c.fn, call.Type())
+	assign := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{value}, ir.Nodes{call})
+	return value, c.resultGuard(assign, call, fn, rollback)
+}
+
+// The existing statement computes every result once into temporary
+// slots. On failure none of the original destinations has been written.
+func (c *checker) resultGuard(assign *ir.AssignListStmt, call *ir.CallExpr, fn *ir.Func, rollback ir.Nodes) ir.Node {
+	pos := call.Pos()
 	failed := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
 	call.SetType(fn.Type().ResultsTuple())
-	assign := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{value, failed}, ir.Nodes{call})
+	assign.Lhs = append(assign.Lhs, failed)
 	guard := ir.NewIfStmt(pos, failed, append(rollback, c.unwind(call)...), nil)
-	check := typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{assign, guard}))
-	return value, check
+	return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{assign, guard}))
 }
 
 // The failure bit must control an immediate exit before any use of the
@@ -174,7 +186,7 @@ func (signals unwindPlan) checkedValue(block *ir.BlockStmt) *ir.AssignListStmt {
 		return nil
 	}
 	as, ok := block.List[0].(*ir.AssignListStmt)
-	if !ok || as.Op() != ir.OAS2FUNC || len(as.Lhs) != 2 || len(as.Rhs) != 1 || len(as.Init()) != 0 {
+	if !ok || as.Op() != ir.OAS2FUNC || len(as.Lhs) < 2 || len(as.Rhs) != 1 || len(as.Init()) != 0 {
 		return nil
 	}
 	call, ok := as.Rhs[0].(*ir.CallExpr)
@@ -182,19 +194,25 @@ func (signals unwindPlan) checkedValue(block *ir.BlockStmt) *ir.AssignListStmt {
 	if !ok || !signals.value(fn) || call.Type() != fn.Type().ResultsTuple() || len(call.Init()) != 0 || call.GoDefer {
 		return nil
 	}
+	last := len(as.Lhs) - 1
+	if fn.Type().NumResults() != len(as.Lhs) || fn.Type().Result(last).Type != types.Types[types.TBOOL] || !scalarResults(fn.Type()) {
+		return nil
+	}
+	slots := make(map[ir.Node]bool, len(as.Lhs))
 	for i, x := range as.Lhs {
 		name, ok := x.(*ir.Name)
-		if !ok || !name.AutoTemp() || name.Class != ir.PAUTO || name.Type() != fn.Type().Result(i).Type || name.Addrtaken() {
+		if !ok || slots[name] || !name.AutoTemp() || name.Class != ir.PAUTO || name.Type() != fn.Type().Result(i).Type || name.Addrtaken() {
 			return nil
 		}
+		slots[name] = true
 	}
 	guard, ok := block.List[1].(*ir.IfStmt)
-	if !ok || as.Lhs[0] == as.Lhs[1] || guard.Cond != as.Lhs[1] || len(guard.Init()) != 0 || len(guard.Else) != 0 ||
+	if !ok || guard.Cond != as.Lhs[last] || len(guard.Init()) != 0 || len(guard.Else) != 0 ||
 		len(guard.Body) == 0 || guard.Body[len(guard.Body)-1].Op() != ir.ORETURN {
 		return nil
 	}
 	for _, stmt := range guard.Body {
-		if ir.Any(stmt, func(n ir.Node) bool { return n == as.Lhs[0] || n == as.Lhs[1] }) {
+		if ir.Any(stmt, func(n ir.Node) bool { return slots[n] }) {
 			return nil
 		}
 	}

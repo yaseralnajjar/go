@@ -54,12 +54,49 @@ func (c *checker) windowStart(n ir.Node, base *ir.Name, end rangeEnd) bool {
 	return w != nil && slices.Contains(c.windows, windowBound{end, w})
 }
 
+// A comparison establishes low <= high or low <= len(header). Keep
+// the inclusive relation separate from strict bounds for indexing.
+type sliceLimit struct {
+	low, high, header *ir.Name
+}
+
+// A dynamic slice needs all three inequalities on the same path:
+// 0 <= low <= high <= len(base). A fresh range variable supplies
+// both outer bounds when iterating over the same header.
+func (c *checker) boundedInterval(n *ir.SliceExpr, base *ir.Name) bool {
+	if len(c.limits) == 0 {
+		return false
+	}
+	lo, _ := n.Low.(*ir.Name)
+	hi, _ := n.High.(*ir.Name)
+	if n.Low != nil && lo == nil || n.High != nil && hi == nil {
+		return false
+	}
+	if lo != nil && c.rangeBounds[lo] == nil && !slices.Contains(c.indices, indexFact{lo, nil}) {
+		return false
+	}
+	if hi == nil {
+		return lo != nil && slices.Contains(c.limits, sliceLimit{low: lo, header: base})
+	}
+	if lo == nil {
+		if c.rangeBounds[hi] == nil && !slices.Contains(c.indices, indexFact{hi, nil}) {
+			return false
+		}
+	} else if lo != hi && !slices.Contains(c.limits, sliceLimit{low: lo, high: hi}) {
+		return false
+	}
+	return c.rangeBounds[hi] == base || slices.Contains(c.limits, sliceLimit{low: hi, header: base})
+}
+
 // Recognize s[end-len(t):end] and slices with a single endpoint.
 // A guarded length or its distance from the end of the base can
 // bound either a prefix or a suffix. No minimum result length follows.
 func (c *checker) boundedWindow(n *ir.SliceExpr, base *ir.Name) bool {
 	if n.Max != nil {
 		return false
+	}
+	if c.boundedInterval(n, base) {
+		return true
 	}
 	if n.Low != nil && n.High != nil {
 		return c.windowStart(n.Low, base, c.rangeEnd(n.High))

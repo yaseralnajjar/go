@@ -72,3 +72,50 @@ func TestWindowReject(t *testing.T) {
 		})
 	}
 }
+
+func TestGuardedInterval(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func check(s string, b []byte,lo,hi int)bool{
+ if 0<=lo && lo<=hi && hi<=len(s) && len(s)==len(b) && hi<=len(b) {
+  if len(s[lo:hi])!=hi-lo||len(b[lo:hi])!=hi-lo{return false}
+ }
+ if hi>=0 && hi<=len(s) && len(s[:hi])!=hi{return false}
+ if lo<0||lo>len(b){return true}
+ return len(b[lo:])==len(b)-lo
+}
+func main(){
+ b:=[]byte{0,1,2,3}
+ for i:=range 8{for j:=range 8{if !check("abcd",b,i-2,j-2){return}}}
+ if check("abcd",b,-1<<63,1<<63-1)&&check("",nil,0,0){println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestGuardedIntervalReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"missing lower", "if lo<=hi&&hi<=len(s){_=s[lo:hi]}"},
+		{"missing order", "if lo>=0&&hi<=len(s){_=s[lo:hi]}"},
+		{"missing upper", "if lo>=0&&lo<=hi{_=s[lo:hi]}"},
+		{"wrong header", "if lo>=0&&lo<=hi&&hi<=len(t){_=s[lo:hi]}"},
+		{"stale lower", "if lo>=0&&lo<=hi&&hi<=len(s){lo--;_=s[lo:hi]}"},
+		{"stale upper", "if lo>=0&&lo<=hi&&hi<=len(s){hi++;_=s[lo:hi]}"},
+		{"stale string", "if lo>=0&&lo<=hi&&hi<=len(s){s=t;_=s[lo:hi]}"},
+		{"other arm", "if lo>=0&&lo<=hi&&hi<=len(s){}else{_=s[lo:hi]}"},
+		{"index at end", "if 0<=hi&&hi<=len(s){_=s[hi]}"},
+		{"negative prefix", "if hi<=len(s){_=s[:hi]}"},
+		{"negative suffix", "if lo<=len(s){_=s[lo:]}"},
+		{"alias", "p:=&lo;if lo>=0&&lo<=hi&&hi<=len(s){*p=-1;_=s[lo:hi]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc f(s,t string,lo,hi int){"+tc.body+"}\nfunc main(){f(\"abc\",\"\",1,2)}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want rejection: %v %s", err, out)
+			}
+		})
+	}
+}

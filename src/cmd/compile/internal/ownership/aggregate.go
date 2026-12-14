@@ -459,6 +459,13 @@ func (c *checker) plainLiteral(n ir.Node) bool {
 	if !ok || lit.Op() != ir.OARRAYLIT && lit.Op() != ir.OSTRUCTLIT || len(lit.Init()) != 0 || !plain(lit.Type()) {
 		return false
 	}
+	c.literalElements(lit)
+	return true
+}
+
+// Keys select storage slots. The expressions computing those slots' values
+// still run in source order, even for a sparse or reordered literal.
+func (c *checker) literalElements(lit *ir.CompLitExpr) {
 	for _, v := range lit.List {
 		switch kv := v.(type) {
 		case *ir.KeyExpr:
@@ -478,5 +485,4 @@ func (c *checker) plainLiteral(n ir.Node) bool {
 			c.value(v)
 		}
 	}
-	return true
 }
