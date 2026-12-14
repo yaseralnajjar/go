@@ -719,11 +719,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v22-search.json) accepted 13 of 16 programs, including `strings.Index` and `unicode.IsDigit`. All 16 ordinary binaries matched the official release. Three programs still fail the ownership checks, covering `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse`.
+The [library qualification run](testdata/compat/linux-amd64-v22-choose.json) accepted 13 of 16 programs, including `strings.Index` and `unicode.IsDigit`. All 16 ordinary binaries matched the official release. Three programs still fail the ownership checks, covering `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse`.
 
-The 65 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 260 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 66 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 264 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v22-search-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v22-search-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v22-search-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v22-search-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v22-choose-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v22-choose-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v22-choose-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v22-choose-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -735,6 +735,17 @@ The [string search workload](testdata/bench/search/main.go) searches a 4,096-byt
 The checked executable used less resident memory on this host. Its portable search loop took 32% longer by median wall time and used more CPU time than the optimized standard library. The p95 values are close enough that more samples would be needed to draw a conclusion about tail latency.
 
 Reproduce with `GOMAXPROCS=1 GOAMD64=v1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --samples 51 --workload search`.
+
+The [branch selection benchmark](testdata/bench/choose/main.go) updates alternating fields and an independent total 16,000,001 times. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-choose.json) ran on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
+
+| Mode | Median compile ms | Median wall ms | p95 wall ms | Median CPU ms | Median peak KiB | Updates/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 10.76 | 22.99 | 41.29 | 20.62 | 1,672 | 695,824,540 |
+| Ownership | 10.84 | 20.69 | 25.23 | 18.32 | 20 | 773,265,292 |
+
+The median wall time fell by 10% in this run. The difference in median compiler time was under 0.1 ms. The program allocates one record and performs no heap allocation in the loop. Startup and runtime footprint contribute to these numbers. The small sampled RSS can miss short peaks.
+
+Reproduce with `GOMAXPROCS=1 GOAMD64=v1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --samples 51 --workload choose`.
 
 The [CRC-32 workload](testdata/bench/checksum/main.go) checks 8 MiB of data against a reference checksum from zlib. The [51 alternating samples](testdata/bench/results/linux-amd64-v14-checksum.json) used one CPU and include startup. Compilation measures the main package without linking. Sampled peak RSS can miss short peaks.
 
@@ -811,7 +822,36 @@ Borrow checking uses byte ranges relative to each storage root. A slice grants a
 
 A local pointer can borrow a non-temporary integer or boolean variable on the same function’s stack. For example, after `p := &x`, both `*p++` and `read(p)` access `x`. Two such pointers to the same variable can be passed to a read-only function. Passing them to a function that can write through either pointer is rejected. Direct accesses to `x` observe writes through `p`. The checker preserves the original Go expressions and verifies after escape analysis that the pointer has a single definition and the scalar stays on the stack.
 
-This form supports block and if-initializer declarations. The pointer can be dereferenced or passed as an immediate argument to a direct function whose result does not alias an argument. The pointer and its scalar root must be uncaptured. Copying, returning, rebinding, sending or deferring the pointer is rejected. An evaluated scalar such as `*p` can still be saved by a defer. Parameters, struct fields, named results and functions compiled over generic shapes are outside this binding rule. Calling a scalar value method through an implicit pointer dereference is also rejected.
+This form supports block and if-initializer declarations. The pointer can be dereferenced or passed as an immediate argument to a direct function whose result does not alias an argument. The pointer and its scalar root must be uncaptured. Copying, returning, sending or deferring this pointer is rejected. Rebinding is checked separately as described below. An evaluated scalar such as `*p` can still be saved by a defer. Parameters, struct fields, named results and functions compiled over generic shapes are outside this binding rule. Calling a scalar value method through an implicit pointer dereference is also rejected.
+
+### Selecting a borrow at a branch
+
+A pointer local can select a live source on each path through a branch, switch or loop. Each source keeps its own cleanup. The selection needs no dynamic tag or reference count.
+
+```go
+type counts struct{ odd, even, all int }
+
+func count(p *counts, n int) {
+	var dst *int
+	for i := range n {
+		if i&1 == 0 {
+			dst = &p.even
+		} else {
+			dst = &p.odd
+		}
+		p.all++
+		*dst++
+	}
+}
+```
+
+Here `all` is disjoint from both possible targets. Writing `p.odd` instead would conflict on odd iterations. A fresh assignment to `dst` ends the previous selection. A path that has never assigned `dst` cannot reach a dereference.
+
+The [forward analysis](joinloan.go) follows possible sources and overlapping accesses through control flow. A [second analysis](joinloanaudit.go) walks backward from uses after lowering. Each route must reach a binding without an intervening conflict. A write through the selection counts as a possible write to every incoming parameter it can designate. Callers, including callers in other packages, must respect the resulting exclusive borrow.
+
+The selected pointer and any local sources must be declared directly in the function body. Sources can include incoming pointers, independent owners, scalar stack slots, scalar projections, directly indexed slice storage and objects held in private pointer slices. Selected scalar slots must have a single borrower and survive escape analysis on the stack. A copied slice header can obscure a conflicting write, so the checker requires a direct header. Growing a slice of values invalidates element addresses. Growing a slice of pointers preserves the objects, but replacing or releasing an object invalidates its borrows. The [element audit](pointersliceaudit.go) tracks this distinction independently. Captures, transfers, multiple assignment and deferred uses of the selected pointer are excluded.
+
+### Returning a parameter
 
 A private concrete function can return a borrowed pointer when every return names the same parameter and the single result is unnamed and has exactly that parameter's type. The caller preserves the identity of the original storage. For a live owner `p`, `q := identity(p)` moves the existing cleanup obligation to `q`. A call used as a temporary borrow, such as `use(identity(&cell.field))`, retains the original field range. Discarding the result or assigning it back to the same live owner preserves the owner and still executes the call. A returned local `new` is placed on the heap when its path to the result passes through one of these functions.
 

@@ -1,0 +1,299 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"strings"
+	"testing"
+)
+
+const loanHelpers = `package main
+//go:noinline
+func cell(v int)*int{p:=new(int);*p=v;return p}
+func add(p *int,v int){*p+=v}
+`
+
+func TestJoinedLoans(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"branch", `
+func read(b bool)int{
+ a:=cell(1);bptr:=cell(2)
+ var q *int
+ if b{q=a}else{q=bptr}
+ add(q,10)
+ return *a*100+*bptr
+}
+func main(){if read(true)==1102&&read(false)==112{println("ok")}}`},
+		{"update", `
+func read(b bool)int{
+ a:=new(int);bptr:=new(int)
+ q:=a
+ if b{q=bptr}
+ *q=3
+ *a++
+ return *a*10+*bptr
+}
+func main(){if read(true)==13&&read(false)==40{println("ok")}}`},
+		{"loop", `
+func main(){
+ a:=cell(1);b:=cell(2)
+ q:=a
+ for i:=range 8{
+  *q++
+  if i%2==0{q=b;continue}
+  q=a
+ }
+ if *q==5&&*a==5&&*b==6{println("ok")}
+}`},
+		{"switch", `
+func read(i int)int{
+ a:=new(int);b:=new(int);c:=new(int)
+ var q *int
+ switch i{case 0:q=a;case 1:q=b;default:q=c}
+ *q=9
+ return *a*100+*b*10+*c
+}
+func main(){if read(0)==900&&read(1)==90&&read(2)==9{println("ok")}}`},
+		{"field", `
+type pair struct{x,y int}
+func f(b bool)int{
+ a:=new(pair);c:=new(pair)
+ q:=a
+ if b{q=c}
+ q.y=4
+ q.x=q.y+1
+ return a.x+c.y
+}
+func main(){if f(true)==4&&f(false)==5{println("ok")}}`},
+		{"rebind", `
+func main(){
+ a:=cell(1);b:=cell(2)
+ q:=a;*q++
+ a=cell(3)
+ q=b;*q++
+ if *a==3&&*b==3{println("ok")}
+}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", loanHelpers+tc.src)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestJoinedLoanReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"uninitialized", "var q *int;if flag{q=a}else if *a==1{q=b};*q++"},
+		{"replace", "q:=a;if flag{q=b};a=cell(3);*q++"},
+		{"overlap", "q:=a;if flag{q=b};add(a,1);add(q,1)"},
+		{"same statement", "q:=a;if flag{q=b};*q+=*a"},
+		{"loop", "q:=a;for i:=range 3{if i==1{q=b};*q++;b=cell(i)}"},
+		{"alias", "q:=a;if flag{q=b};r:=a;add(r,1);*q++"},
+		{"second loan", "q:=a;if flag{q=b};r:=b;if flag{r=a};*q++;*r++"},
+		{"capture", "q:=a;if flag{q=b};f:=func(){*q++};f()"},
+		{"defer", "q:=a;if flag{q=b};defer add(q,1)"},
+		{"go", "q:=a;if flag{q=b};go add(q,1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", loanHelpers+"func read(flag bool)int{a:=cell(1);b:=cell(2);"+tc.body+";return *a+*b}\nfunc main(){_=read(false)}")
+			rejectJoined(t, dir, tc.body, "ownership:")
+		})
+	}
+}
+
+func TestJoinedLoanEffects(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Read(a,b *int,left bool)int{
+ q:=a
+ if !left{q=b}
+ return *q
+}
+func Write(a,b *int,left bool){
+ var q *int
+ if left{q=a}else{q=b}
+ change(q)
+}
+func change(p *int){*p++}
+`)
+	const body = `package main
+import "example.org/check/leaf"
+func wrapper(a,b *int,left bool){leaf.Write(a,b,left)}
+func choose[T ~int](p,q *T,flag bool){
+ a:=p
+ if flag {a=q}
+ *a+=2
+}
+func main(){
+ x:=new(int)
+ y:=new(int)
+`
+	write(t, dir, "main.go", body+`
+ wrapper(x,y,true)
+ wrapper(x,y,false)
+ choose(x,y,false)
+ if leaf.Read(x,x,false)==3&&leaf.Read(y,y,true)==1{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+	for _, call := range []string{"leaf.Write(x,x,false)", "wrapper(y,y,true)", "choose(x,x,false)"} {
+		write(t, dir, "main.go", body+"*x=0;*y=0;"+call+"}")
+		rejectJoined(t, dir, call, "overlapping exclusive borrows")
+	}
+}
+
+func TestJoinedPlaces(t *testing.T) {
+	const header = `package main
+type node struct{a,b,c int}
+func add(v *int){*v++}
+`
+	dir := setup(t)
+	write(t, dir, "main.go", header+`
+func pick(p *node,flag bool)int{
+ q:=&p.a
+ if flag{q=&p.b}
+ p.c=7
+ add(q)
+ return p.a+p.b*2+p.c
+}
+func array(flag bool)int{
+ p:=new([3]int)
+ q:=&p[0]
+ if flag{q=&p[1]}
+ p[2]=10
+ *q=2
+ return p[0]+3*p[1]+p[2]
+}
+func main(){
+ x:=new(node)
+ if pick(x,true)==9&&pick(x,false)==10&&array(true)==16&&array(false)==12{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+	for _, body := range []string{
+		"q:=&p.a;if flag{q=&p.b};p.b++;*q++",
+		"q:=&p.a;if flag{q=&p.b};*q=p.a",
+		"q:=&p.a;if flag{q=&p.b};r:=&p.b;add(q);add(r)",
+		"a:=new([3]int);q:=&a[0];if flag{q=&a[1]};a[1]++;add(q)",
+		"a:=new([3]int);q:=&a[0];if flag{q=&a[1]};a[i]++;add(q)",
+	} {
+		write(t, dir, "main.go", header+"func f(p *node,flag bool,i int){"+body+"}\nfunc main(){p:=new(node);f(p,true,1)}")
+		rejectJoined(t, dir, body, "ownership:")
+	}
+}
+
+func TestJoinedSliceElements(t *testing.T) {
+	const header = `package main
+func add(p *int){*p++}
+`
+	dir := setup(t)
+	write(t, dir, "main.go", header+`
+func update(s []int, second bool){
+ if len(s)<3{return}
+ q:=&s[0]
+ if second{q=&s[1]}
+ s[2]++
+ add(q)
+}
+func run(second bool)int{
+ s:=make([]int,3)
+ var q *int
+ if second{q=&s[1]}else{q=&s[0]}
+ s[2]=4
+ *q=2
+ update(s,!second)
+ return 100*s[2]+10*s[1]+s[0]
+}
+func main(){if run(false)==512&&run(true)==521{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+	for _, body := range []string{
+		"q:=&s[0];if flag{q=&s[1]};s[1]++;add(q)",
+		"q:=&s[0];if flag{q=&s[1]};s[i]++;add(q)",
+		"q:=&s[0];if flag{q=&s[1]};s=append(s,1);add(q)",
+		"v:=s[:];q:=&s[0];if flag{q=&s[1]};v[1]++;add(q)",
+		"r:=&s[0];q:=&s[0];if flag{q=&s[1]};*r++;add(q)",
+		"q:=&s[0];if flag{q=&s[1]};clear(s);add(q)",
+	} {
+		write(t, dir, "main.go", header+"func f(flag bool,i int){s:=make([]int,3);"+body+"}\nfunc main(){f(true,1)}")
+		rejectJoined(t, dir, body, "ownership:")
+	}
+}
+
+func TestJoinedStackSlots(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", loanHelpers+`
+func first(flag bool)int{
+ x:=1;y:=2
+ p:=&x
+ if flag{p=&y}
+ add(p,10)
+ return x*100+y
+}
+func loop()int{
+ var x,y int
+ var p *int
+ for i:=range 9{
+  if i%2==0{p=&x}else{p=&y}
+  *p++
+ }
+ return x*10+y
+}
+func mixed(flag bool)int{
+ x:=1
+ y:=cell(2)
+ p:=&x
+ if flag{p=y}
+ *p++
+ return x+*y
+}
+func main(){
+ x:=1;y:=2;p:=&x;p=&y;*p++
+ if *p==3&&first(true)==112&&first(false)==1102&&loop()==54&&mixed(true)==4&&mixed(false)==4{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestJoinedPointerSlice(t *testing.T) {
+	const start = `
+func f(flag bool)int{
+ var s []*int
+ s=append(s,cell(1))
+ s=append(s,cell(2))
+ s=append(s,cell(3))
+`
+	dir := setup(t)
+	write(t, dir, "main.go", loanHelpers+start+`
+ q:=s[0]
+ if flag{q=s[1]}
+ s=append(s,cell(4))
+ s[2]=cell(9)
+ add(q,5)
+ q=s[2]
+ s[0]=cell(7)
+ *q++
+ return *s[0]*100+*s[1]*10+*s[2]
+}
+func main(){if f(false)==730&&f(true)==780{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+	for _, body := range []string{
+		"q:=s[0];if flag{q=s[1]};s[1]=cell(4);*q++",
+		"q:=s[0];if flag{q=s[1]};s=s[:1];add(q,1)",
+		"var q *int;if flag{q=s[0]}else{q=s[1]};s[0]=new(int);*q++",
+		"q:=s[0];for _,v:=range s{q=s[1];*q+=*v}",
+	} {
+		write(t, dir, "main.go", loanHelpers+start+body+";return *s[0]}\nfunc main(){_=f(true)}")
+		rejectJoined(t, dir, body, "ownership:")
+	}
+}
+
+func rejectJoined(t *testing.T, dir, body, want string) {
+	t.Helper()
+	if out, err := build(t, dir); err != nil {
+		t.Fatalf("ordinary %s: %v %s", body, err, out)
+	}
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, want) || strings.Contains(out, "internal compiler error") {
+		t.Errorf("%s: want %q: %v %s", body, want, err, out)
+	}
+}

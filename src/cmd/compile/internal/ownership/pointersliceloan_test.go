@@ -26,6 +26,9 @@ func main(){
 func TestPointerElementLoans(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", sliceLoanProgram+`
+	p:=s[0]
+	p=s[1]
+	if *p!=2{return}
 	a:=s[0]
 	b:=s[1]
 	both(a,b)
@@ -71,7 +74,7 @@ func TestPointerElementLoanReject(t *testing.T) {
 		{"transfer", "p:=s[0];s=append(s,p)"},
 		{"duplicate", "p:=s[0];both(p,s[0])"},
 		{"relay", "p:=s[0];c:=make(chan *int,1);c<-p"},
-		{"assignment", "p:=s[0];p=s[1];add(p)"},
+		{"replacement after reassignment", "p:=s[0];p=s[1];s[1]=cell(1);add(p)"},
 		{"out of bounds", "p:=s[2];add(p)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

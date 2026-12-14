@@ -103,6 +103,9 @@ func (p *flowPoint) accessedPlace(x *ir.Name, parent ir.Node) loan {
 			l.hi = 0
 		}
 	case *ir.CallExpr:
+		if borrowRuntimeCall(v) == "ownershipReplacePointer" && len(v.Args) == 4 && v.Args[0] == x {
+			return pointerElementLoan(x, v.Args[1])
+		}
 		if v.Op() == ir.OAPPEND && len(v.Args) > 0 && v.Args[0] == x {
 			l.hi = 0
 		}

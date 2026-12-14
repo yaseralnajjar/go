@@ -33,10 +33,12 @@ type OwnershipSubdict struct {
 	Slot           int64
 }
 
-// OwnershipLocalBorrow identifies a fixed pointer to a scalar stack slot.
+// OwnershipLocalBorrow identifies one fixed scalar slot or the assignments
+// that select a stack slot for a rebindable pointer.
 type OwnershipLocalBorrow struct {
-	Def  *AssignStmt
-	Root *Name
+	Def   *AssignStmt
+	Root  *Name
+	Slots map[*AssignStmt]*Name
 }
 
 // OwnershipRelease records one direct ownershipFree obligation.

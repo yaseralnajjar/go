@@ -198,7 +198,7 @@ type Ref *int
 		{"relay sibling call", "func main(){x:=1;p:=&x;use(keep(&x),read(p))}", "sibling computation"},
 		{"copy", "func main(){x:=1;p:=&x;q:=p;_=*q}", use},
 		{"return", "func f()*int{x:=1;p:=&x;return p};func main(){_=f()}", use},
-		{"rebind", "func main(){x:=1;y:=2;p:=&x;p=&y;_=*p}", use},
+		{"rebind overlapping another loan", "func main(){x:=1;y:=2;p:=&x;q:=&y;p=&y;_=write(p,q)}", use},
 		{"address", "func main(){x:=1;p:=&x;_=**(&p)}", use},
 		{"address of dereference", "func main(){x:=1;p:=&x;defer read(&*p)}", use},
 		{"conversion", "func main(){x:=1;p:=&x;_=*Ref(p)}", use},
@@ -237,7 +237,22 @@ func TestLocalScalarBorrowEscapes(t *testing.T) {
 	write(t, dir, "leaf.go", "package leaf\nfunc Read(p *int)int{return *p}")
 	must(goTool, "tool", "compile", "-p", "leaf", "-ownership", "-complete", "-pack", "-o", "leaf.a", "leaf.go")
 	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
-	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(n int)int{x:=n;p:=&x;return leaf.Read(p)}")
+	write(t, dir, "use.go", `package use
+import "leaf"
+func F(n int)int{
+ x:=n
+ p:=&x
+ return leaf.Read(p)
+}
+func G(n int)int{
+ x:=n
+ y:=1
+ p:=&x
+ if n<0{
+  p=&y
+ }
+ return leaf.Read(p)
+}`)
 	args := []string{"tool", "compile", "-ownership", "-complete", "-p", "use", "-importcfg", "cfg"}
 	must(goTool, append(args, "-o", "valid.a", "use.go")...)
 	archive, err := os.ReadFile(filepath.Join(dir, "leaf.a"))
@@ -252,7 +267,7 @@ func TestLocalScalarBorrowEscapes(t *testing.T) {
 		flags := append([]string{}, args...)
 		flags = append(flags, mode...)
 		out, err := run(goTool, append(flags, "-o", "bad.a", "use.go")...)
-		if err == nil || !strings.Contains(out, "local pointer borrow requires a fixed stack slot") || strings.Contains(out, "internal compiler error") {
+		if err == nil || strings.Count(out, "local pointer borrow requires a fixed stack slot") != 3 || strings.Contains(out, "internal compiler error") {
 			t.Fatalf("heap-placed scalar: %v\n%s", err, out)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "bad.a")); !os.IsNotExist(err) {

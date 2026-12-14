@@ -11,10 +11,28 @@ import (
 
 // A local borrow retains the source pointer and its Go evaluation order.
 // Each use borrows the original scalar slot. Neither binding owns storage.
-func localBorrows(fn *ir.Func) map[*ir.Name]ir.OwnershipLocalBorrow {
+func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.OwnershipLocalBorrow {
 	var borrows map[*ir.Name]ir.OwnershipLocalBorrow
 	for _, p := range fn.Dcl {
 		if p.Class != ir.PAUTO || p.Curfn != fn || p.AutoTemp() || !p.Type().IsPtr() {
+			continue
+		}
+		if plan := joined[p]; plan != nil {
+			var slots map[*ir.AssignStmt]*ir.Name
+			for as, src := range plan.sources {
+				if scalar(src.root.Type()) {
+					if slots == nil {
+						slots = make(map[*ir.AssignStmt]*ir.Name)
+					}
+					slots[as] = src.root
+				}
+			}
+			if slots != nil {
+				if borrows == nil {
+					borrows = make(map[*ir.Name]ir.OwnershipLocalBorrow)
+				}
+				borrows[p] = ir.OwnershipLocalBorrow{Def: plan.decl, Slots: slots}
+			}
 			continue
 		}
 		def, ok := p.Defn.(*ir.AssignStmt)
@@ -55,7 +73,7 @@ func localBorrows(fn *ir.Func) map[*ir.Name]ir.OwnershipLocalBorrow {
 				}
 			}
 		case *ir.Name:
-			if b, ok := borrows[n]; ok && !localBorrowUse(n, b.Def, parent, grand) {
+			if b, ok := borrows[n]; ok && b.Slots == nil && !localBorrowUse(n, b.Def, parent, grand) {
 				at := parent
 				if at == nil {
 					at = n
@@ -73,7 +91,7 @@ func localBorrows(fn *ir.Func) map[*ir.Name]ir.OwnershipLocalBorrow {
 	}
 	for _, p := range fn.Dcl {
 		b, ok := borrows[p]
-		if !ok {
+		if !ok || b.Slots != nil {
 			continue
 		}
 		lit := captured[p]
@@ -153,6 +171,19 @@ func CheckLocalBorrows(pkg *ir.Package) {
 				continue
 			}
 			verified++
+			if b.Slots != nil {
+				// Reassignment is intentional. The control-flow audit
+				// checked which binding reaches each use. Escape analysis
+				// must still keep every selected scalar on this stack.
+				for as, root := range b.Slots {
+					addr, ok := as.Y.(*ir.AddrExpr)
+					if !ok || addr.X != root || as.X != p || p.Addrtaken() || p.Esc() == ir.EscHeap ||
+						root.Class != ir.PAUTO || root.Curfn != fn || root.Esc() == ir.EscHeap {
+						reject(as, "local pointer borrow requires a fixed stack slot")
+					}
+				}
+				continue
+			}
 			if p.Addrtaken() || p.Esc() == ir.EscHeap || b.Root.Class != ir.PAUTO || b.Root.Esc() == ir.EscHeap {
 				reject(b.Def, "local pointer borrow requires a fixed stack slot")
 				continue

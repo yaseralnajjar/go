@@ -170,65 +170,27 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 	}
 	// Discover aliases from the actual bindings, independently of
 	// the checker's loan table. Observe their uses after lowering.
-	type element struct {
-		slice *ir.Name
-		index int64
-	}
-	aliases := make(map[*ir.Name]element)
-	for _, q := range fn.Dcl {
-		def, ok := q.Defn.(*ir.AssignStmt)
-		if !ok || !def.Def || def.X != q {
-			continue
+	aliases := make(map[*ir.Name]bool)
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok {
+			return
 		}
-		idx, ok := def.Y.(*ir.IndexExpr)
-		if !ok || idx.Op() != ir.OINDEX {
-			continue
+		q, ok := as.X.(*ir.Name)
+		if !ok || q.AutoTemp() || ir.IsBlank(q) {
+			return
 		}
-		s, ok := idx.X.(*ir.Name)
-		if !ok || storage[s] == nil || !pointerSlice(s.Type()) {
-			continue
+		if root, _ := elementSource(as.Y); storage[root] != nil {
+			aliases[q] = true
+			g.uses[q] = nil
 		}
-		g.uses[q] = nil
-		aliases[q] = element{s, bound(idx.Index, -1)}
-	}
+	})
 	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
 	if !g.valid {
 		return "unknown control flow"
 	}
-	for q, e := range aliases {
-		conflict := false
-		g.liveOut(q, func(p *flowPoint) {
-			n := f.stmt[p]
-			var dst, index ir.Node
-			if borrowRuntimeCall(n) == "ownershipDropPointers" {
-				args := n.(*ir.CallExpr).Args
-				if len(args) == 2 {
-					if tail, ok := args[0].(*ir.SliceExpr); ok && tail.X == e.slice {
-						conflict = true
-					}
-				}
-			} else if borrowRuntimeCall(n) == "ownershipReplacePointer" {
-				args := n.(*ir.CallExpr).Args
-				if len(args) != 4 {
-					conflict = true
-					return
-				}
-				dst, index = args[0], args[1]
-			} else if as, ok := n.(*ir.AssignStmt); ok {
-				if deref, ok := as.X.(*ir.StarExpr); ok {
-					if idx, ok := deref.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX {
-						dst, index = idx.X, idx.Index
-					}
-				}
-			}
-			if dst == e.slice {
-				i := bound(index, -1)
-				if i < 0 || e.index < 0 || i == e.index {
-					conflict = true
-				}
-			}
-		})
-		if conflict {
+	for q := range aliases {
+		if !validElementUses(&g, entry, q) {
 			return "replacement crosses a live element borrow"
 		}
 	}
@@ -269,8 +231,8 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 		}
 		for _, use := range p.uses {
 			root := use.root
-			if e, ok := aliases[root]; ok {
-				root = e.slice
+			if aliases[root] {
+				continue // checked at the source and by validElementUses
 			}
 			for s := live.top; s != root; s = parent[s] {
 				if s == nil {
@@ -323,6 +285,88 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 		}
 	}
 	return ""
+}
+
+func elementSource(n ir.Node) (*ir.Name, int64) {
+	if idx, ok := n.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX {
+		if s, ok := idx.X.(*ir.Name); ok && pointerSlice(s.Type()) {
+			return s, bound(idx.Index, -1)
+		}
+	}
+	return nil, -1
+}
+
+// Follow each initialized element through the lowered graph. A new
+// binding starts a fresh generation, even if it selects the same slot.
+// Losing the element is harmless until a use reaches that invalidation.
+// The separate obligation check requires a live slice at every load.
+func validElementUses(g *flowGraph, entry *flowPoint, q *ir.Name) bool {
+	type state struct {
+		point *flowPoint
+		slice *ir.Name
+		index int64
+	}
+	f := g.forward
+	work := []state{{point: entry}}
+	seen := make(map[state]bool)
+	for len(work) != 0 {
+		v := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		p := v.point
+		n := f.stmt[p]
+		if as, ok := n.(*ir.AssignStmt); ok && as.X == q {
+			v.slice, v.index = elementSource(as.Y)
+		} else if v.slice == nil {
+			for _, use := range p.uses {
+				if use.root == q {
+					return false
+				}
+			}
+		} else if invalidatesElement(n, v.slice, v.index) {
+			v.slice, v.index = nil, -1
+		}
+		for _, next := range f.next[p] {
+			work = append(work, state{next, v.slice, v.index})
+		}
+	}
+	return true
+}
+
+// Appending can move the backing array but leaves its objects intact.
+// A release, replacement or in-place overwrite retires the old value.
+func invalidatesElement(n ir.Node, s *ir.Name, index int64) bool {
+	var dst ir.Node
+	var i int64
+	switch borrowRuntimeCall(n) {
+	case "ownershipDropPointers":
+		args := n.(*ir.CallExpr).Args
+		if len(args) != 2 || args[0] == s {
+			return true
+		}
+		tail, ok := args[0].(*ir.SliceExpr)
+		return ok && tail.X == s
+	case "ownershipReplacePointer":
+		args := n.(*ir.CallExpr).Args
+		if len(args) != 4 {
+			return true
+		}
+		dst, i = args[0], bound(args[1], -1)
+	default:
+		as, ok := n.(*ir.AssignStmt)
+		if !ok {
+			return false
+		}
+		deref, ok := as.X.(*ir.StarExpr)
+		if !ok {
+			return false
+		}
+		dst, i = elementSource(deref.X)
+	}
+	return dst == s && (i < 0 || index < 0 || i == index)
 }
 
 // Check the actual number of initialized slots, independently of the

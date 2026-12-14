@@ -23,6 +23,7 @@ func (a argument) mayWrite(writes map[*ir.Name]bool) bool {
 
 type effects struct {
 	tables frozenTables
+	joined map[*ir.Name][]*ir.Name // incoming parameters selected by a local loan
 	// callers[p] contains caller parameters passed as p. A write through
 	// p makes all of those parameters writable too. For strings the
 	// disqualifying effect is retaining the header beyond the call.
@@ -31,6 +32,10 @@ type effects struct {
 }
 
 func (e *effects) pass(root, param *ir.Name) {
+	if sources := e.joined[root]; len(sources) > 0 {
+		e.callers[param] = append(e.callers[param], sources...)
+		return
+	}
 	if root != nil && (e.tables[root] != nil || root.Class == ir.PPARAM && (pointer(root.Type()) || view(root.Type()) || recordReceiver(root.Type()))) {
 		e.callers[param] = append(e.callers[param], root)
 	}

@@ -191,7 +191,6 @@ func Check(pkg *ir.Package) {
 		}
 		recursive := descendingRecursion(fn)
 		c := checker{fn: fn, tables: tables, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
-		c.planPointerStorage()
 		c.prefixCalls = prefixes
 		c.indexFacts(fn)
 		c.late = late
@@ -210,7 +209,10 @@ func Check(pkg *ir.Package) {
 			checkFrameUses(fn, c.frame)
 		}
 		before := base.Errors()
-		c.localBorrows = localBorrows(fn)
+		if c.frame == nil && c.ownedMaps == nil {
+			c.joined = inferJoinedLoans(fn)
+		}
+		c.localBorrows = localBorrows(fn, c.joined)
 		if base.Errors() != before {
 			continue
 		}
@@ -221,7 +223,8 @@ func Check(pkg *ir.Package) {
 			pkg.OwnershipLocalBorrows[fn] = c.localBorrows
 			c.borrowRoots = make(map[*ir.Name]*ir.Name)
 		}
-		if len(c.reborrows) != 0 && c.borrowRoots == nil {
+		c.planPointerStorage()
+		if (len(c.reborrows) != 0 || len(c.joined) != 0) && c.borrowRoots == nil {
 			c.borrowRoots = make(map[*ir.Name]*ir.Name)
 		}
 		c.stored = planClosures(fn)
@@ -314,6 +317,9 @@ func Check(pkg *ir.Package) {
 					reject(fn, "pointer slice verification failed: "+problem)
 				}
 			}
+			if len(c.joined) != 0 && base.Errors() == 0 && !verifyJoinedLoans(fn, c.joined) {
+				reject(fn, "cannot verify the lifetime of a joined pointer borrow")
+			}
 			if len(c.strings) != 0 && base.Errors() == 0 {
 				if problem := verifySnapshots(fn, c.strings, ownsString(fn)); problem != "" {
 					reject(fn, "string lifetime verification failed: "+problem)
@@ -373,6 +379,7 @@ type checker struct {
 	replacementCalls []*ir.CallExpr
 	localBorrows     map[*ir.Name]ir.OwnershipLocalBorrow
 	reborrows        map[*ir.Name]loan
+	joined           map[*ir.Name]*joinedLoan
 	borrowRoots      map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
 	stored           map[*ir.Name]*ir.OwnershipClosure
 	captureDrops     map[*ir.Name]*ir.Name
@@ -480,6 +487,10 @@ func (c *checker) planPointerStorage() {
 				mark(p)
 			}
 		case *ir.AssignStmt:
+			// A selected loan cannot turn its source into a heap owner.
+			if p, ok := n.X.(*ir.Name); ok && c.joined[p] != nil {
+				return
+			}
 			if n.Y == nil && len(n.Init()) == 1 {
 				if p, ok := n.X.(*ir.Name); ok && p.Type() != nil && pointer(p.Type()) {
 					if c.pending == nil {

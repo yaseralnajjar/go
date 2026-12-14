@@ -370,6 +370,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
+		if x, ok := n.X.(*ir.Name); ok && c.joined[x] != nil {
+			c.bindJoined(n, x, c.joined[x])
+			return n
+		}
 		if x, ok := n.X.(*ir.Name); ok && c.strings[x] == n {
 			if !allowOwner {
 				reject(n, "owned string requires a lexical declaration")

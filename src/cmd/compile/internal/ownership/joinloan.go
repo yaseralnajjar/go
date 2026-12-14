@@ -1,0 +1,326 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import "cmd/compile/internal/ir"
+
+// A mutable pointer can select a borrow from several independent owners.
+// Each assignment starts a new loan. Ownership and cleanup stay with the
+// sources. Require parameters or locals from the outer block, so no
+// selected origin can leave scope sooner than the pointer.
+type joinedLoan struct {
+	decl    *ir.AssignStmt
+	sources map[*ir.AssignStmt]loan
+	roots   map[*ir.Name]bool
+}
+
+// A root must outlive all bindings of the local that selects it. Start
+// with function parameters and direct declarations in the outer block.
+func joinedDeclarations(fn *ir.Func) (map[*ir.Name]*joinedLoan, map[*ir.Name]bool) {
+	var candidates map[*ir.Name]*joinedLoan
+	owners := make(map[*ir.Name]bool)
+	for _, param := range fn.Type().Params() {
+		if x, ok := param.Nname.(*ir.Name); ok && x != nil && x.Curfn == fn && x.Class == ir.PPARAM && !x.Addrtaken() && !ir.IsBlank(x) && (pointer(x.Type()) || view(x.Type())) {
+			owners[x] = true
+		}
+	}
+	for _, n := range fn.Body {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok || len(as.Init()) != 1 {
+			continue
+		}
+		decl, ok := as.Init()[0].(*ir.Decl)
+		if !ok || as.X != decl.X {
+			continue
+		}
+		x := decl.X
+		if x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() {
+			continue
+		}
+		if scalar(x.Type()) && x.Addrtaken() && !x.Type().HasShape() && !fn.Type().HasShape() {
+			owners[x] = true
+			continue
+		}
+		if view(x.Type()) && !x.Addrtaken() && x.Defn == as && as.Y != nil && as.Y.Op() == ir.OMAKESLICE {
+			owners[x] = true
+			continue
+		}
+		if pointerSlice(x.Type()) && !x.Addrtaken() && emptyPointerSlice(as, x) {
+			owners[x] = true
+			continue
+		}
+		if x.Addrtaken() || !pointer(x.Type()) {
+			continue
+		}
+		if as.Y != nil {
+			if x.Defn != as {
+				continue
+			}
+			if as.Y.Op() == ir.ONEW || directTarget(as.Y) != nil && relaySource(as.Y) == nil {
+				owners[x] = true
+				continue
+			}
+			if as.Y.Op() != ir.ONAME && as.Y.Op() != ir.OADDR && as.Y.Op() != ir.OINDEX {
+				continue
+			}
+		}
+		if candidates == nil {
+			candidates = make(map[*ir.Name]*joinedLoan)
+		}
+		candidates[x] = &joinedLoan{decl: as, sources: make(map[*ir.AssignStmt]loan)}
+	}
+	return candidates, owners
+}
+
+func inferJoinedLoans(fn *ir.Func) map[*ir.Name]*joinedLoan {
+	candidates, owners := joinedDeclarations(fn)
+	if len(owners) == 0 || len(candidates) == 0 {
+		return nil
+	}
+	var addresses map[*ir.Name]*ir.Name // sole borrower of each scalar slot
+	var visit func(ir.Node, ir.Node, ir.Node) bool
+	visit = func(n, parent, grand ir.Node) bool {
+		switch x := n.(type) {
+		case *ir.AddrExpr:
+			if slot, ok := x.X.(*ir.Name); ok && owners[slot] && scalar(slot.Type()) {
+				// Unlike an owned pointer, a stack slot can have other
+				// long-lived local aliases. Require a single borrower.
+				var borrower *ir.Name
+				if as, ok := parent.(*ir.AssignStmt); ok && as.Y == x {
+					borrower, _ = as.X.(*ir.Name)
+				}
+				if prev := addresses[slot]; borrower == nil || prev != nil && prev != borrower {
+					delete(owners, slot)
+				} else {
+					if addresses == nil {
+						addresses = make(map[*ir.Name]*ir.Name)
+					}
+					addresses[slot] = borrower
+				}
+			}
+		case *ir.ClosureExpr:
+			for _, v := range x.Func.ClosureVars {
+				delete(owners, v.Canonical())
+				delete(candidates, v.Canonical())
+			}
+		case *ir.Name:
+			if owners[x] && view(x.Type()) && !directSliceUse(x, parent, grand) {
+				delete(owners, x)
+			}
+			plan := candidates[x]
+			if plan == nil {
+				return false
+			}
+			if as, ok := parent.(*ir.AssignStmt); ok && as.X == x {
+				if as.Y == nil && as == plan.decl {
+					return false
+				}
+				origin := joinedSource(as.Y)
+				if !owners[origin.root] || as != plan.decl && len(as.Init()) != 0 {
+					delete(candidates, x)
+				} else {
+					plan.sources[as] = origin
+				}
+				return false
+			}
+			if !joinedUse(x, plan.decl, parent, grand) {
+				delete(candidates, x)
+			}
+			return false
+		}
+		return ir.DoChildrenWithHidden(n, func(v ir.Node) bool { return visit(v, n, parent) })
+	}
+	for _, stmt := range fn.Body {
+		visit(stmt, nil, nil)
+	}
+	for x, plan := range candidates {
+		if len(plan.sources) < 2 {
+			delete(candidates, x)
+			continue
+		}
+		plan.roots = make(map[*ir.Name]bool)
+		for _, source := range plan.sources {
+			plan.roots[source.root] = true
+			if !owners[source.root] {
+				delete(candidates, x)
+				break
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	graph, entry := joinedGraph(fn, candidates)
+	if !graph.valid {
+		return nil
+	}
+	for x, plan := range candidates {
+		if !plan.safe(graph.forward, entry, x) {
+			delete(candidates, x)
+		}
+	}
+	return candidates
+}
+
+func joinedSource(n ir.Node) loan {
+	// A binding kills the previous loan. Keep its evaluation free of
+	// nested calls or dereferences through that previous generation.
+	if idx, ok := n.(*ir.IndexExpr); ok && (len(idx.Index.Init()) != 0 || idx.Index.Op() != ir.ONAME && idx.Index.Op() != ir.OLITERAL) {
+		return loan{}
+	}
+	if addr, ok := n.(*ir.AddrExpr); ok && addr.Op() == ir.OADDR && len(addr.Init()) == 0 {
+		if slot, ok := addr.X.(*ir.Name); ok && slot.Class == ir.PAUTO && scalar(slot.Type()) {
+			return whole(slot)
+		}
+	}
+	return borrowSource(n)
+}
+
+// A copied slice header could hide an overlapping write from the flow
+// graph. Keep one name for the backing array. A checked synchronous
+// call returning only copies cannot retain its argument. Reallocation
+// via append kills the loan, even when the capacity might suffice.
+func directSliceUse(x *ir.Name, parent, grand ir.Node) bool {
+	switch n := parent.(type) {
+	case *ir.Decl:
+		return n.X == x
+	case *ir.AssignStmt:
+		return n.X == x
+	case *ir.IndexExpr:
+		return n.X == x
+	case *ir.UnaryExpr:
+		return n.Op() == ir.OLEN || n.Op() == ir.OCAP || n.Op() == ir.OCLEAR
+	case *ir.BinaryExpr:
+		return n.Op() == ir.OCOPY
+	case *ir.RangeStmt:
+		return n.X == x
+	case *ir.CallExpr:
+		if n.Op() == ir.OAPPEND {
+			as, ok := grand.(*ir.AssignStmt)
+			return ok && as.X == x && as.Y == n
+		}
+		if _, deferred := grand.(*ir.GoDeferStmt); !deferred && !n.GoDefer {
+			fn := directTarget(n)
+			return fn != nil && copyResults(fn.Type())
+		}
+	}
+	return false
+}
+
+func joinedUse(x *ir.Name, decl *ir.AssignStmt, parent, grand ir.Node) bool {
+	switch n := parent.(type) {
+	case *ir.SelectorExpr:
+		return n.Op() == ir.ODOTPTR && n.X == x && scalar(n.Type()) && (grand == nil || grand.Op() != ir.OADDR)
+	case *ir.StarExpr:
+		if !scalar(n.Type()) {
+			return false
+		}
+	case *ir.CallExpr:
+		fn := directTarget(n)
+		if fn == nil || !copyResults(fn.Type()) {
+			return false
+		}
+	}
+	return localBorrowUse(x, decl, parent, grand)
+}
+
+func joinedGraph(fn *ir.Func, plans map[*ir.Name]*joinedLoan) (*flowGraph, *flowPoint) {
+	f := &forwardFlow{stmt: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
+	g := &flowGraph{forward: f, valid: true, uses: make(map[*ir.Name][]*flowPoint)}
+	for x, plan := range plans {
+		g.uses[x] = nil
+		for root := range plan.roots {
+			g.uses[root] = nil
+		}
+	}
+	return g, g.list(fn.Body, new(flowPoint), flowTargets{})
+}
+
+func (p *flowPoint) loanAccess(place loan) (used, exclusive bool) {
+	for _, use := range p.uses {
+		if use.root == place.root && use.intersects(place) {
+			used = true
+			if !use.read {
+				return true, true
+			}
+		}
+	}
+	return used, false
+}
+
+// Propagate the selected source along each edge. A nil source means
+// uninitialized or invalidated by a conflicting access. Keep that path
+// at a join even when another predecessor has a live owner. A conflict
+// after the last use is harmless and rebinding starts a new lifetime.
+func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool {
+	type state struct {
+		point  *flowPoint
+		source loan
+		shared bool
+	}
+	seen := make(map[state]bool)
+	work := []state{{point: entry}}
+	for len(work) != 0 {
+		s := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		p, origin := s.point, s.source
+		as, _ := f.stmt[p].(*ir.AssignStmt)
+		if src := plan.sources[as]; src.root != nil {
+			origin, s.shared = src, false
+		} else if as == plan.decl {
+			origin, s.shared = loan{}, false
+		} else {
+			// A scalar read through the owner leaves a shared loan. Only
+			// reads may use the selected pointer until the next definition.
+			if origin.root != nil {
+				if used, exclusive := p.loanAccess(origin); exclusive {
+					origin, s.shared = loan{}, false
+				} else if used {
+					s.shared = true
+				}
+			}
+			if used, exclusive := p.loanAccess(loan{root: x, hi: -1}); used && (origin.root == nil || s.shared && exclusive) {
+				return false
+			}
+		}
+		for _, next := range f.next[p] {
+			work = append(work, state{next, origin, s.shared})
+		}
+	}
+	return true
+}
+
+func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
+	if as == plan.decl {
+		// The borrow has no independent storage. Calls and writes
+		// through it affect every parameter that it can designate.
+		for root := range plan.roots {
+			if root.Class == ir.PPARAM {
+				if c.effects.joined == nil {
+					c.effects.joined = make(map[*ir.Name][]*ir.Name)
+				}
+				c.effects.joined[x] = append(c.effects.joined[x], root)
+			}
+		}
+		c.borrowRoots[x] = x
+		c.bindings = append(c.bindings, x)
+		if as.Y == nil {
+			return
+		}
+	}
+	origin := plan.sources[as]
+	if origin.root != nil && pointerSlice(origin.root.Type()) && c.rangeBorrows(origin.root) {
+		reject(as, "indexed borrow overlaps a live range value")
+		return
+	}
+	if origin.root == nil || c.borrowRoots[x] != x || c.borrowRoots[origin.root] != nil || c.borrow(as.Y) != origin {
+		reject(as, "invalid source for joined pointer borrow")
+		return
+	}
+}

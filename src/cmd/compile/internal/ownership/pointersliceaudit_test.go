@@ -67,6 +67,8 @@ func TestPointerSliceAudit(t *testing.T) {
 	v.Defn = load
 	fn.Dcl = append(fn.Dcl, v)
 	read := ir.NewAssignStmt(pos, local("dst", ptr), v)
+	rebind := ir.NewAssignStmt(pos, v, idx)
+	optional := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{rebind}, nil)
 	ret := ir.NewReturnStmt(pos, nil)
 	exit := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{ret}, nil)
 	previous := typecheck.Target
@@ -120,6 +122,9 @@ func TestPointerSliceAudit(t *testing.T) {
 		{"conditional temporary", ir.Nodes{birth, seed, ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{acquire(1)}, nil), add, finish, drain, backing}, false},
 		{"borrow ends", ir.Nodes{birth, seed, push, clear, load, read, store, reset, drain, backing}, true},
 		{"stale borrow", ir.Nodes{birth, seed, push, clear, load, store, reset, read, drain, backing}, false},
+		{"new generation", ir.Nodes{birth, seed, push, clear, load, store, reset, rebind, read, drain, backing}, true},
+		{"rebind one path", ir.Nodes{birth, seed, push, clear, load, store, reset, optional, read, drain, backing}, false},
+		{"replace after rebind", ir.Nodes{birth, seed, push, clear, load, rebind, store, reset, read, drain, backing}, false},
 		{"released borrow", ir.Nodes{birth, seed, push, clear, load, drain, backing, read}, false},
 		{"replace", ir.Nodes{birth, seed, push, clear, store, reset, drain, backing}, true},
 		{"wrong replacement width", ir.Nodes{birth, seed, push, clear, wrongSize, reset, drain, backing}, false},
@@ -200,6 +205,73 @@ func FuzzPointerCuts(f *testing.F) {
 		}
 		if got := validPointerCuts(&flow, entry, s, cuts); got != valid {
 			t.Fatalf("validPointerCuts = %t, want %t for %x", got, valid, ops)
+		}
+	})
+}
+
+// Enumerate the reachable slot identities as a bit set. Bit zero denotes
+// an absent or retired value. Each remaining bit represents one of the
+// three initialized objects, including where an unknown index might land.
+func FuzzElementUses(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("element.use.fuzz", "fuzz")
+	ptr := types.NewPtr(types.Types[types.TINT])
+	s := ir.NewNameAt(pos, pkg.Lookup("s"), types.NewSlice(ptr))
+	q := ir.NewNameAt(pos, pkg.Lookup("q"), ptr)
+	i := ir.NewNameAt(pos, pkg.Lookup("i"), types.Types[types.TINT])
+	sig := types.NewSignature(nil, nil, nil)
+	replace := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipReplacePointer"), sig)
+	drop := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipDropPointers"), sig)
+	f.Add([]byte{0, 1, 2})
+	f.Add([]byte{0, 1, 16, 2})
+	f.Add([]byte{4, 1, 18, 12, 5, 2})
+	f.Fuzz(func(t *testing.T, ops []byte) {
+		flow := forwardFlow{stmt: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
+		g := flowGraph{forward: &flow}
+		entry := new(flowPoint)
+		current := entry
+		live := uint8(1)
+		valid := true
+		for _, op := range ops[:min(64, len(ops))] {
+			p, join := new(flowPoint), new(flowPoint)
+			g.edge(current, p)
+			g.edge(p, join)
+			k := op >> 2 & 3
+			mask := uint8(2 << k)
+			var index ir.Node = ir.NewInt(pos, int64(k))
+			if k == 3 {
+				index = i
+				mask = 14
+			}
+			before := live
+			switch op & 3 {
+			case 0:
+				flow.stmt[p] = ir.NewAssignStmt(pos, q, ir.NewIndexExpr(pos, s, index))
+				live = mask
+			case 1:
+				flow.stmt[p] = ir.NewCallExpr(pos, ir.OCALLFUNC, replace.Nname, ir.Nodes{s, index, nil, nil})
+				if live&mask != 0 {
+					live |= 1
+					if k != 3 {
+						live &^= mask
+					}
+				}
+			case 2:
+				p.uses = []flowAccess{{loan: loan{root: q}}}
+				valid = valid && live&1 == 0
+			case 3:
+				flow.stmt[p] = ir.NewCallExpr(pos, ir.OCALLFUNC, drop.Nname, ir.Nodes{s, nil})
+				live = 1
+			}
+			if op&16 != 0 {
+				g.edge(current, join)
+				live |= before
+			}
+			current = join
+		}
+		if got := validElementUses(&g, entry, q); got != valid {
+			t.Fatalf("validElementUses=%t, want %t for %x", got, valid, ops)
 		}
 	})
 }
