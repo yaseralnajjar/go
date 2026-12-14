@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 package strings
 
 import (
@@ -10,10 +12,8 @@ import (
 	"unicode/utf8"
 )
 
-// A Reader implements the [io.Reader], [io.ReaderAt], [io.ByteReader], [io.ByteScanner],
-// [io.RuneReader], [io.RuneScanner], [io.Seeker], and [io.WriterTo] interfaces by reading
-// from a string.
-// The zero value for Reader operates like a Reader of an empty string.
+// A Reader reads a string through [io.Reader], [io.ReaderAt], [io.ByteReader], [io.ByteScanner],
+// [io.RuneReader], [io.RuneScanner], [io.Seeker], and [io.WriterTo]. Its zero value reads an empty string.
 type Reader struct {
 	s        string
 	i        int64 // current reading index

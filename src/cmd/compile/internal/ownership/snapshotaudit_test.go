@@ -52,11 +52,29 @@ func TestSnapshotAudit(t *testing.T) {
 	save := ir.NewAssignStmt(pos, tmp, alias)
 	ret := ir.NewReturnStmt(pos, ir.Nodes{tmp})
 	end := ir.NewReturnStmt(pos, nil)
+	guarded := func(nested bool, cleanup ...ir.Node) ir.Node {
+		cond := ir.NewBinaryExpr(pos, ir.OEQ, ir.NewInt(pos, 0), ir.NewInt(pos, 0))
+		cond.SetType(types.Types[types.TBOOL])
+		stmt := ir.NewAssignStmt(pos, ir.BlankNode, cond)
+		init := ir.Nodes{branch(append(cleanup, end), nil)}
+		if nested {
+			cond.SetInit(init)
+			stmt.Y = ir.NewLogicalExpr(pos, ir.OANDAND, ir.NewBool(pos, true), cond)
+		} else {
+			stmt.SetInit(init)
+		}
+		return stmt
+	}
 	for _, tc := range []struct {
 		name           string
 		body           ir.Nodes
 		returns, valid bool
 	}{
+		{"guard", ir.Nodes{defs[a], guarded(false, drop(a)), drop(a)}, false, true},
+		{"lost in guard", ir.Nodes{defs[a], guarded(false), drop(a)}, false, false},
+		{"nested guard", ir.Nodes{defs[a], guarded(true, drop(a)), drop(a)}, false, true},
+		{"lost in nested guard", ir.Nodes{defs[a], guarded(true), drop(a)}, false, false},
+		{"repeated in guard", ir.Nodes{defs[a], guarded(false, drop(a), drop(a)), drop(a)}, false, false},
 		{"branch", ir.Nodes{defs[a], branch(ir.Nodes{drop(a), end}, nil), drop(a)}, false, true},
 		{"backedge", ir.Nodes{loop(defs[a], drop(a))}, false, true},
 		{"transfer middle", ir.Nodes{defs[a], defs[b], defs[c], defs[alias], save, drop(c), drop(a), ret}, true, true},

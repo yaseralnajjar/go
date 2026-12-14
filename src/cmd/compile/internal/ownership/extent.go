@@ -47,6 +47,10 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 	if !ok || !view(x.Type()) && !x.Type().IsString() {
 		return extent{}
 	}
+	if c.boundedWindow(n, x) {
+		n.SetBounded(true)
+		return extent{}
+	}
 	e := c.extents[x]
 	lo := bound(n.Low, 0)
 	if lo < 0 {
@@ -85,10 +89,10 @@ func (c *checker) scopedLength(x *ir.Name, limit int64) {
 	}
 }
 
-type boundsMark struct{ lengths, order, indices int }
+type boundsMark struct{ lengths, order, indices, windows int }
 
 func (c *checker) markBounds() boundsMark {
-	return boundsMark{len(c.extentStack), len(c.lengthOrder), len(c.indices)}
+	return boundsMark{len(c.extentStack), len(c.lengthOrder), len(c.indices), len(c.windows)}
 }
 
 func (c *checker) restoreBounds(mark boundsMark, mayShorten bool) {
@@ -102,6 +106,7 @@ func (c *checker) restoreBounds(mark boundsMark, mayShorten bool) {
 	c.extentStack = c.extentStack[:mark.lengths]
 	c.lengthOrder = c.lengthOrder[:mark.order]
 	c.indices = c.indices[:mark.indices]
+	c.windows = c.windows[:mark.windows]
 }
 
 // logical checks a chain of && or || in evaluation order. Reaching the
@@ -246,6 +251,11 @@ func (c *checker) ordered(left, right ir.Node, strict bool) {
 		}
 		return
 	}
+	if end := c.rangeEnd(right); end.key != nil {
+		if w := c.stableHeader(left); w != nil {
+			c.windows = append(c.windows, windowBound{end, w})
+		}
+	}
 	y := c.stableHeader(right)
 	if y == nil {
 		return
@@ -256,10 +266,8 @@ func (c *checker) ordered(left, right ir.Node, strict bool) {
 			return
 		}
 	}
-	if c.rangeBounds != nil {
-		if x := c.stableHeader(left); x != nil && x != y {
-			c.lengthOrder = append(c.lengthOrder, lengthPair{x, y})
-		}
+	if x := c.stableHeader(left); x != nil && x != y {
+		c.lengthOrder = append(c.lengthOrder, lengthPair{x, y})
 	}
 }
 
@@ -351,6 +359,16 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	}
 	if x == nil {
 		return
+	}
+	if c.reverseIndex(n.Index, x) {
+		n.SetBounded(true)
+		return
+	}
+	if sub, ok := n.Index.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB {
+		if end := c.rangeEnd(sub.X); !end.next && c.windowStart(sub, x, end) {
+			n.SetBounded(true)
+			return
+		}
 	}
 	i := bound(n.Index, -1)
 	if i >= 0 && i < length || fromEnd(n.Index, x, length) {

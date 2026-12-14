@@ -154,7 +154,7 @@ func TestScalarResultSummary(t *testing.T) {
 	if bytes.Count(archive, proof) != 1 {
 		t.Fatal("missing unique multiple-result proof")
 	}
-	for _, tag := range []byte{1, 4, 5} {
+	for _, tag := range []byte{1, 4, 5, 6} {
 		want := "result kind does not match signature"
 		if tag == 4 {
 			// The next byte is a zero length in a prefix contract.

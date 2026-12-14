@@ -142,6 +142,9 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 	if len(handlers) == 0 {
 		return nil // localPanic will reject any panic
 	}
+	for _, fn := range pkg.Funcs {
+		ir.WithFunc(fn, func() { explicitDiscards(fn) })
+	}
 	called := make(map[*ir.Func]bool)
 	implicit := protectedHelpers(pkg, handlers, local)
 	signals := make(unwindPlan)

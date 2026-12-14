@@ -4,7 +4,11 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"slices"
+
+	"cmd/compile/internal/ir"
+)
 
 // A flowPoint groups accesses that cannot be separated by a lifetime end.
 // In particular, operands of a parallel assignment stay together. A path
@@ -34,8 +38,38 @@ type flowGraph struct {
 // A forward check needs the statement at each point and its successors.
 // Keep these out of the points used only for backward liveness.
 type forwardFlow struct {
-	stmt map[*flowPoint]ir.Node
-	next map[*flowPoint][]*flowPoint
+	stmt         map[*flowPoint]ir.Node
+	next         map[*flowPoint][]*flowPoint
+	initializers map[*flowPoint][]flowInit
+}
+
+type flowInit struct {
+	body     ir.Nodes
+	optional bool
+}
+
+// An initializer can return through an unwind guard before its enclosing
+// statement takes effect. Model it as control flow, including its drops.
+// A nested operand may be skipped (for example on the right of &&).
+// Preserve a bypass edge so it cannot establish an obligation on all
+// paths. Collecting operands together still conservatively keeps loans
+// live to the end of the statement.
+func (g *flowGraph) evaluation(p *flowPoint) *flowPoint {
+	if g.forward == nil {
+		return p
+	}
+	lists := g.forward.initializers[p]
+	for i := len(lists) - 1; i >= 0; i-- {
+		before := g.list(lists[i].body, p, flowTargets{})
+		if lists[i].optional && before != p {
+			gate := new(flowPoint)
+			g.edge(gate, p)
+			g.edge(gate, before)
+			before = gate
+		}
+		p = before
+	}
+	return p
 }
 
 func (g *flowGraph) edge(from, to *flowPoint) {
@@ -91,6 +125,17 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 	}
 	var visit func(n, parent, grand ir.Node) bool
 	visit = func(n, parent, grand ir.Node) bool {
+		if f := g.forward; f != nil {
+			if parent != nil && slices.Contains(parent.Init(), n) {
+				return false
+			}
+			if init := n.Init(); len(init) != 0 {
+				if f.initializers == nil {
+					f.initializers = make(map[*flowPoint][]flowInit)
+				}
+				f.initializers[p] = append(f.initializers[p], flowInit{init, n != f.stmt[p]})
+			}
+		}
 		if x, ok := n.(*ir.Name); ok {
 			if _, tracked := g.uses[x]; tracked {
 				g.access(p, flowAccess{loan: p.accessedPlace(x, parent), fields: receiverAccess(x, parent), read: scalarRead(parent, grand)})
@@ -228,22 +273,33 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		g.forward.stmt[p] = stmt
 	}
 	switch n := stmt.(type) {
+	case *ir.Decl:
+		// The defining assignment starts the lifetime. A declaration
+		// in its initializer does not read the uninitialized slot.
+		if g.forward != nil {
+			return next
+		}
+		g.record(p, n)
+		g.edge(p, next)
+		return p
 	case *ir.BlockStmt:
-		p = g.list(n.List, next, targets)
+		return g.list(stmt.Init(), g.list(n.List, next, targets), targets)
 	case *ir.IfStmt:
 		g.record(p, n.Cond)
 		g.edge(p, g.list(n.Body, next, targets))
 		g.edge(p, g.list(n.Else, next, targets))
 	case *ir.ForStmt:
 		g.record(p, n.Cond)
-		post := p
+		head := g.evaluation(p)
+		post := head
 		if n.Post != nil {
-			post = g.stmt(n.Post, p, targets)
+			post = g.stmt(n.Post, head, targets)
 		}
 		g.edge(p, g.list(n.Body, post, flowTargets{next, post}))
 		if n.Cond != nil {
 			g.edge(p, next)
 		}
+		return g.list(stmt.Init(), head, targets)
 	case *ir.RangeStmt:
 		g.record(p, n.Key)
 		g.record(p, n.Value)
@@ -259,11 +315,12 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 			}
 		}
 		g.edge(p, next)
-		g.edge(p, g.list(n.Body, p, flowTargets{next, p}))
+		head := g.evaluation(p)
+		g.edge(p, g.list(n.Body, head, flowTargets{next, head}))
 		// The range expression runs only once, before the first test.
 		init := new(flowPoint)
 		g.record(init, n.X)
-		g.edge(init, p)
+		g.edge(init, head)
 		p = init
 	case *ir.SwitchStmt:
 		g.record(p, n.Tag)
@@ -313,9 +370,9 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		if n.Op() != ir.ORETURN && n.Op() != ir.OPANIC {
 			g.edge(p, next)
 		}
-		return p
+		return g.evaluation(p)
 	}
-	return g.list(stmt.Init(), p, targets)
+	return g.list(stmt.Init(), g.evaluation(p), targets)
 }
 
 // liveOut visits points with a path to a use of x before its next

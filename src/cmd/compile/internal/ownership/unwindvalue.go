@@ -17,6 +17,40 @@ func (signals unwindPlan) value(fn *ir.Func) bool {
 	return signals[fn] != nil && fn.Type().NumResults() == 2
 }
 
+// Treat a discarded scalar result just like an assignment to the
+// blank identifier. The helper can still fail, and the failure bit
+// must be consumed before the next statement. Only rewrite calls in
+// statement lists. In particular, leave go and defer calls alone.
+func explicitDiscards(fn *ir.Func) {
+	normalize := func(list ir.Nodes) {
+		for i, n := range list {
+			callee := directTarget(n)
+			if callee == nil || len(n.Init()) != 0 || !privateHelper(callee) || callee.Type().NumResults() != 1 || !scalar(callee.Type().Result(0).Type) {
+				continue
+			}
+			list[i] = typecheck.Stmt(ir.NewAssignStmt(n.Pos(), ir.BlankNode, n))
+		}
+	}
+	normalize(fn.Body)
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		switch s := n.(type) {
+		case *ir.BlockStmt:
+			normalize(s.List)
+		case *ir.IfStmt:
+			normalize(s.Body)
+			normalize(s.Else)
+		case *ir.ForStmt:
+			normalize(s.Body)
+		case *ir.RangeStmt:
+			normalize(s.Body)
+		case *ir.CaseClause:
+			normalize(s.Body)
+		case *ir.CommClause:
+			normalize(s.Body)
+		}
+	})
+}
+
 func valueOperand(stmt ir.Node) *ir.Node {
 	switch n := stmt.(type) {
 	case *ir.AssignStmt:

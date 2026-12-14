@@ -116,6 +116,7 @@ func Check(pkg *ir.Package) {
 	checked := pkg.Funcs
 	for _, fn := range checked {
 		recordStringRelay(pkg, fn)
+		recordStringView(pkg, fn)
 	}
 	recordStringResults(pkg, checked)
 	protocol := planChannel(checked)
@@ -411,6 +412,7 @@ type checker struct {
 	extentStack     []savedExtent // bounds valid only in the current block or expression
 	resliced        map[*ir.Name]bool
 	indices         []indexFact
+	windows         []windowBound
 	lengthOrder     []lengthPair          // stable len(short) <= len(long) in the current scope
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or constant trip count
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records

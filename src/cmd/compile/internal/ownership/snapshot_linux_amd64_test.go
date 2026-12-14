@@ -41,6 +41,31 @@ const input="`
 		}
 		func main(){check(input)}`,
 			"1 write -1", []int{16386}},
+		{"view-call", `func tail(s string)string{
+    if len(s)>=8193{return s[8193:]}
+    return s
+   }
+   func main(){
+    x:=input
+    a:=x+x
+    b:=tail(a)
+    if b!=input{return}
+    println("pass")
+   }`, "1 -1 write", []int{16386}},
+		{"view-fault", `func tail(s string)string{
+    if len(s)>=8193{return s[8193:]}
+    return s
+   }
+   func run(i int)int{
+    x:=input
+    a:=x+x
+    b:=tail(a)
+    return int(b[i])
+   }
+   func main(){
+    defer func(){if recover()!=nil{println("pass")}}()
+    run(8193)
+   }`, "1 -1 write", []int{16386}},
 		{"last-use", `func check(s string){
             a:=s+s
             n:=len(a)

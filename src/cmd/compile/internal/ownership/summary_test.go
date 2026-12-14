@@ -153,6 +153,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(0), trailer(0, fixedSliceResult, []byte{4, 8}))
 	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0}))
 	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
+	f.Add(uint16(2), trailer(2, stringViewResult, []byte{2}))
 	f.Add(uint16(0), summaryMagic)
 	f.Add(uint16(1), trailer(1, prefixResult, []byte{4, 1}))
 	f.Fuzz(func(t *testing.T, count uint16, data string) {
@@ -243,6 +244,10 @@ func TestStringResultSummaryReject(t *testing.T) {
 		tag    uint64
 		mask   byte
 	}{
+		{"view returns read only parameter", []*types.Field{x, y}, out, stringViewResult, 1},
+		{"view missing source", []*types.Field{f("_", str)}, out, stringViewResult, 0},
+		{"view wrong source", []*types.Field{f("i", types.Types[types.TINT])}, out, stringViewResult, 0},
+		{"view named result", []*types.Field{x}, f("r", str), stringViewResult, 0},
 		{"named fresh", []*types.Field{x}, f("r", str), freshResult, 0},
 		{"named relay", []*types.Field{x}, f("r", str), firstParamResult, 0},
 		{"ambiguous relay", []*types.Field{x, y}, out, firstParamResult, 0},

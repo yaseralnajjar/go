@@ -1,0 +1,256 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"internal/testenv"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Record each logical allocation, even when the backing page remains
+// mapped across thousands of lifetimes. Keep all instrumentation out of
+// the installed runtime and check the event stream in the parent process.
+// Each write fits in PIPE_BUF, so parallel workers cannot mix records.
+func ledgerOverlay(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{}
+	patch := func(name string, edit func(string) string) {
+		src := filepath.Join(testenv.GOROOT(t), "src", "runtime", name)
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, name, edit(string(data)))
+		files[src] = filepath.Join(dir, name)
+	}
+	replace := func(src, old, new string) string {
+		if strings.Count(src, old) != 1 {
+			t.Fatalf("expected one instrumentation site for %q", old)
+		}
+		return strings.Replace(src, old, new, 1)
+	}
+	// The assembly leaf completes the write before returning.
+	patch("ownership_handoff_linux_amd64.go", func(src string) string {
+		return replace(src, "func ownershipWrite(s string)", "//go:noescape\nfunc ownershipWrite(s string)")
+	})
+	const log = `
+ event := [4]uintptr{operation, uintptr(address), length, detail}
+ header := stringStruct{unsafe.Pointer(&event), int(unsafe.Sizeof(event))}
+ ownershipWrite(*(*string)(unsafe.Pointer(&header)))
+ `
+	patch("ownership_linux_amd64.go", func(src string) string {
+		for _, expr := range []string{"unsafe.Pointer(cell)", "ownershipClaimCell()", "unsafe.Pointer(page)", "ownershipMap(size)"} {
+			src = replace(src, "return "+expr+"\n", `
+    address := `+expr+`
+    operation,length,detail:=uintptr(1),size,uintptr(0)
+    for i:=uintptr(0);i<length;i++{detail|=uintptr(*(*byte)(add(address,i)))}
+    `+log+`
+    return address
+   `+"\n")
+		}
+		src = replace(src, "*(*ownershipSpan)(p) = ownershipSpan{}", `
+   *(*ownershipSpan)(p) = ownershipSpan{}
+   operation,address,length,detail:=uintptr(1),p,unsafe.Sizeof(ownershipSpan{}),uintptr(0)
+   `+log)
+		const resize = "if p := ownershipResize(old, storage.bytes, size); p != nil {"
+		src = replace(src, resize, resize+`
+   operation,address,length,detail:=uintptr(3),p,size,uintptr(old)
+   `+log)
+		const free = "func ownershipFree(ptr unsafe.Pointer, size uintptr) {"
+		return replace(src, free, free+`
+   operation,address,length,detail:=uintptr(2),ptr,size,uintptr(0)
+   if size>=8{detail=*(*uintptr)(ptr)}
+   `+log+`
+   for i:=uintptr(0);i<size;i++{*(*byte)(add(ptr,i))=0xa5}
+  `)
+	})
+	data, err := json.Marshal(map[string]any{"Replace": files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "ledger.json", string(data))
+	return "-overlay=" + filepath.Join(dir, "ledger.json")
+}
+
+type generation struct{ id, size uint64 }
+
+type ledgerStats struct {
+	acquired, released, resizes uint64
+	peakObjects, peakBytes      uint64
+}
+
+// Record numbers are independent of addresses. A successful resize
+// keeps the same generation even if the backing mapping moved.
+func readLedger(input io.Reader, retired func(generation, uint64)) (ledgerStats, error) {
+	var stats ledgerStats
+	r := bufio.NewReader(input)
+	live := make(map[uint64]generation)
+	var liveBytes uint64
+	var completed bool
+	for {
+		tag, err := r.Peek(1)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return stats, err
+		}
+		if tag[0] == 'o' {
+			if line, err := r.ReadString('\n'); err != nil || line != "ok\n" || completed {
+				return stats, fmt.Errorf("unexpected program output")
+			}
+			completed = true
+			continue
+		}
+		var buf [32]byte
+		if _, err := io.ReadFull(r, buf[:]); err != nil {
+			return stats, fmt.Errorf("truncated allocation log: %w", err)
+		}
+		word := binary.LittleEndian.Uint64
+		op, addr, size, detail := word(buf[:]), word(buf[8:]), word(buf[16:]), word(buf[24:])
+		if addr == 0 || size == 0 {
+			return stats, fmt.Errorf("invalid allocation %x/%d", addr, size)
+		}
+		switch op {
+		case 1:
+			if g, ok := live[addr]; ok {
+				return stats, fmt.Errorf("reuse of live generation %d", g.id)
+			}
+			if detail != 0 {
+				return stats, fmt.Errorf("uncleared allocation %x (%x)", addr, detail)
+			}
+			stats.acquired++
+			live[addr] = generation{stats.acquired, size}
+			liveBytes += size
+			stats.peakObjects = max(stats.peakObjects, uint64(len(live)))
+		case 2:
+			g, ok := live[addr]
+			if !ok || g.size != size {
+				return stats, fmt.Errorf("release %x/%d, live generation %+v", addr, size, g)
+			}
+			stats.released++
+			liveBytes -= size
+			delete(live, addr)
+			retired(g, detail)
+		case 3:
+			g, ok := live[detail]
+			if !ok || size <= g.size {
+				return stats, fmt.Errorf("invalid resize of generation %+v to %d", g, size)
+			}
+			delete(live, detail)
+			if prev, ok := live[addr]; ok {
+				return stats, fmt.Errorf("resize overlaps live generation %d", prev.id)
+			}
+			liveBytes += size - g.size
+			g.size = size
+			live[addr] = g
+			stats.resizes++
+		default:
+			return stats, fmt.Errorf("unexpected event %d after %d allocations", op, stats.acquired)
+		}
+		stats.peakBytes = max(stats.peakBytes, liveBytes)
+	}
+	if !completed || stats.acquired == 0 || len(live) != 0 || stats.released != stats.acquired || liveBytes != 0 {
+		return stats, fmt.Errorf("completion %t, %d allocations, %d releases, %d live", completed, stats.acquired, stats.released, len(live))
+	}
+	return stats, nil
+}
+
+func TestLedgerReject(t *testing.T) {
+	type event [4]uint64
+	alloc, free := event{1, 16, 8, 0}, event{2, 16, 8, 0}
+	for name, events := range map[string][]event{
+		"live": {alloc}, "duplicate": {alloc, free, free}, "reuse": {alloc, alloc, free},
+		"dirty": {{1, 16, 8, 42}, free}, "size": {alloc, {2, 16, 4, 0}},
+		"resize": {alloc, {3, 32, 16, 16}, free}, "overlap": {alloc, {1, 32, 8, 0}, {3, 16, 16, 32}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			if err := binary.Write(&log, binary.LittleEndian, events); err != nil {
+				t.Fatal(err)
+			}
+			log.WriteString("ok\n")
+			if _, err := readLedger(&log, func(generation, uint64) {}); err == nil {
+				t.Fatal("accepted invalid lifetime trace")
+			}
+		})
+	}
+}
+
+func TestOwnershipLedger(t *testing.T) {
+	overlay := ledgerOverlay(t)
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "unwindheap", "workerappend", "workerheap", "pointerhandoff"} {
+		t.Run(name, func(t *testing.T) {
+			dir := setup(t)
+			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, dir, "main.go", string(src))
+			if out, err := build(t, dir, "-ownership", overlay); err != nil {
+				t.Fatalf("build: %v %s", err, out)
+			}
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			pipe, err := cmd.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				pipe.Close()
+				if err := cmd.Wait(); err != nil {
+					t.Error(err)
+				}
+			}()
+			// The fixture assigns a distinct payload to each logical owner.
+			// Account separately for the initial zero-filled receive slots.
+			n := map[string]int{"replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072}[name]
+			counts := make([]int, n)
+			stats, err := readLedger(pipe, func(g generation, v uint64) {
+				if n == 0 || g.size != 8 {
+					return
+				}
+				if v >= uint64(n) {
+					t.Fatalf("generation %d, unexpected payload %d", g.id, v)
+				}
+				if name == "replace" && v != g.id-1 {
+					t.Fatalf("generation %d released with payload %d", g.id, v)
+				}
+				counts[v]++
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%d generations, %d resizes, peaks of %d objects and %d bytes", stats.acquired, stats.resizes, stats.peakObjects, stats.peakBytes)
+			if name == "replace" && (stats.peakObjects != 2 || stats.peakBytes != 16) {
+				t.Fatalf("unexpected replacement footprint %+v", stats)
+			}
+			if name == "pointerhandoff" && stats.acquired != 1 {
+				t.Fatalf("transfer allocated extra storage: %+v", stats)
+			}
+			for i, count := range counts {
+				want := 1
+				if name == "ownerfanin" && i == 0 {
+					want += 64
+				}
+				if count != want {
+					t.Fatalf("payload %d released %d times, want %d", i, count, want)
+				}
+			}
+		})
+	}
+}

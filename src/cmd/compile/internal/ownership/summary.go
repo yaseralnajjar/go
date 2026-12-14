@@ -24,7 +24,8 @@ const (
 	fixedSliceResult = 2
 	viewResult       = 3
 	prefixResult     = 4 // scalar or void, with a slice length precondition
-	firstParamResult = 5
+	stringViewResult = 5 // substring borrowed from the first string parameter
+	firstParamResult = 6
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -76,7 +77,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 		sig := fn.Type()
 		params := sig.RecvParams()
 		fact.ReadOnly = make([]byte, (len(params)+7)/8)
-		if fact.Result < viewResult {
+		if fact.Result < viewResult || fact.Result == stringViewResult {
 			if sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
 				if !freshPointerType(sig) {
 					reject(fn, "invalid allocation size for a fresh pointer result")
@@ -86,6 +87,9 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 			}
 			for i, f := range params {
 				p, ok := f.Nname.(*ir.Name)
+				if i == 0 && fact.Result == stringViewResult {
+					continue
+				}
 				if borrowFormal(f) && ok && p != nil && p.Curfn == fn && p.Class == ir.PPARAM && !writes[p] {
 					fact.ReadOnly[i/8] |= 1 << uint(i%8)
 				}
@@ -119,6 +123,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	if fact.Unwinds {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
+	}
+	if fact.Result == stringViewResult && (!stringViewType(fn.Type()) || readsParam(fact.ReadOnly, 0)) {
+		base.FatalfAt(fn.Pos(), "invalid string view summary for %v", fn)
 	}
 	if fact.Result == freshResult && !validFreshResult(fn.Type(), fact.ReadOnly) {
 		base.FatalfAt(fn.Pos(), "invalid fresh ownership summary for %v", fn)
@@ -172,6 +179,8 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	validResult := fact.Result == 0 && copyResults(sig)
 	if fact.Result == viewResult {
 		validResult = viewSignature(fn) && !readsParam(fact.ReadOnly, 0)
+	} else if fact.Result == stringViewResult {
+		validResult = stringViewType(sig) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == fixedSliceResult {
 		validResult = validFixedSummary(fn, *fact)
 	} else if fact.Result == freshResult {

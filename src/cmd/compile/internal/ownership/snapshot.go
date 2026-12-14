@@ -8,6 +8,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"slices"
 )
 
 // An owned string is an immutable snapshot with one drop. Its header
@@ -126,17 +127,23 @@ func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs map[*ir.Name]*ir
 			}
 		}
 	}
+	_, delayed := parent.(*ir.GoDeferStmt)
 	for i, a := range call.Args {
 		x, _ := a.(*ir.Name)
+		// Taking a substring changes the header, but the call still
+		// borrows the original allocation for the same duration.
+		if a.Op() == ir.OSLICESTR {
+			x = stringSource(a)
+		}
 		root := source[x]
 		if root == nil {
 			continue
 		}
-		if fn == nil || len(call.Args) != len(fn.Type().RecvParams()) || !fn.Type().RecvParams()[i].Type.IsString() {
+		if delayed || fn == nil || len(call.Args) != len(fn.Type().RecvParams()) || !fn.Type().RecvParams()[i].Type.IsString() {
 			c.effects.stringUse(root, nil)
 			continue
 		}
-		if stringRelay(call) == x && relayBorrowUse(defs, call, parent) {
+		if i == 0 && a == x && borrowedStringArg(call) == x && relayBorrowUse(defs, call, parent) {
 			continue
 		}
 		if !c.functions[fn] {
@@ -184,7 +191,7 @@ func (e *effects) stringUse(root, param *ir.Name) {
 func stringSource(v ir.Node) *ir.Name {
 	switch n := v.(type) {
 	case *ir.CallExpr:
-		return stringRelay(n)
+		return borrowedStringArg(n)
 	case *ir.SliceExpr:
 		if n.Op() != ir.OSLICESTR {
 			return nil
@@ -222,6 +229,12 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 		return n == owners[x] && n.X == x || copyToLocal(n, x)
 	case *ir.SliceExpr:
 		if n.Op() == ir.OSLICESTR && n.X == x && grand != nil {
+			if call, ok := grand.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
+				// Only the argument list was visited by stringArgs. A
+				// delayed call could use the header after the last read.
+				return !call.GoDefer && call.DeferAt == nil && call.RType == nil &&
+					len(call.KeepAlive) == 0 && len(call.Init()) == 0 && slices.Contains(call.Args, ir.Node(n))
+			}
 			if spreadSource(grand, n) {
 				return true
 			}
@@ -282,6 +295,8 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 		length := c.extents[source].length
 		if view, ok := n.Y.(*ir.SliceExpr); ok {
 			length = c.viewExtent(view).length
+		} else if call, ok := n.Y.(*ir.CallExpr); ok && stringViewCall(call) {
+			length = 0
 		}
 		// A substring cannot be extended back into the original string.
 		c.setExtent(p, extent{length, length})
