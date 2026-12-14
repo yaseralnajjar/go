@@ -450,7 +450,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return c.replacePointerElement(n, idx, allowOwner)
 		}
 		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
-			c.mapMutation(idx.X)
+			c.mapStore(idx.X)
 			c.mapIndex(idx)
 			if pointer(idx.Type()) {
 				return c.storeEntry(n, idx, allowOwner)
@@ -557,7 +557,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			reject(n, "unsupported assignment operator")
 		}
 		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
-			c.mapMutation(idx.X)
+			c.mapStore(idx.X)
 			c.mapIndex(idx)
 		} else {
 			c.write(n.X)
@@ -588,6 +588,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			c.rangeList(n)
 			return n
 		case n.X.Type().IsMap():
+			if clear := c.clearRange(n); clear != nil {
+				return clear
+			}
 			c.rangeMap(n)
 			return n
 		case pointerSlice(n.X.Type()):

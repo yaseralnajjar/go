@@ -61,6 +61,14 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			reject(n, "defer requires a named function")
 			return n
 		}
+		if group != nil {
+			for _, a := range call.Args {
+				if a.Type().IsMap() {
+					reject(n, "deferred map borrow in a loop")
+					return n
+				}
+			}
+		}
 		c.call(call, group == nil)
 		if call.Type() != nil && call.Type().IsPtr() && relaySource(call) == nil {
 			reject(call, "discarded owner in deferred call")
@@ -74,22 +82,30 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 	if saveArgs {
 		late := c.late[call]
 		args := call.Args[late:]
-		saved = make(ir.Nodes, len(args))
+		saved = make(ir.Nodes, 0, len(args))
+		values := make(ir.Nodes, 0, len(args))
 		for i, arg := range args {
+			// A map name always denotes the same descriptor. Keep the
+			// verified name for walk. A later mutation changes the
+			// contents a deferred call sees, just as in ordinary Go.
+			if arg.Type().IsMap() {
+				continue
+			}
 			tmp := typecheck.TempAt(arg.Pos(), c.fn, arg.Type())
 			if group == nil && c.depth != 1 {
 				// SSA liveness does not correlate the guard with the stores
 				// on the registering path. Give every incoming edge a value.
 				c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(arg.Pos(), tmp, nil)))
 			}
-			saved[i] = tmp
+			values.Append(arg)
+			saved.Append(tmp)
+			args[i] = tmp
 		}
 		if len(saved) != 0 {
 			// Use the same simultaneous assignment as normalizeGoDeferCall.
 			// Splitting the stores changes when ordinary Go reads a variable
 			// relative to a later argument that calls a function.
-			init = append(init, typecheck.Stmt(ir.NewAssignListStmt(n.Pos(), ir.OAS2, saved, args)))
-			call.Args = append(call.Args[:late:late], saved...)
+			init = append(init, typecheck.Stmt(ir.NewAssignListStmt(n.Pos(), ir.OAS2, saved, values)))
 		}
 	}
 	if group != nil {
@@ -133,6 +149,14 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 			unwinding = false
 		}
 		call := ir.DeepCopy(src.NoXPos, d.call)
+		if orig, ok := d.call.(*ir.CallExpr); ok {
+			proofs := typecheck.Target.OwnershipMapArgs
+			if args := proofs[orig]; len(args) != 0 {
+				// Each exit has its own direct call. Verify the copied
+				// operands against the original registration at walk.
+				proofs[call.(*ir.CallExpr)] = args
+			}
+		}
 		if d.active != nil {
 			call = typecheck.Stmt(ir.NewIfStmt(call.Pos(), d.active, ir.Nodes{call}, nil))
 		}

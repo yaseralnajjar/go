@@ -249,15 +249,15 @@ func main(){
 func TestBoolMapRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code, diagnostic string }{
-		{"nil", "func main(){var m map[bool]int;_=len(m)}", "map requires a fresh local make"},
-		{"copy", "func main(){m:=make(map[bool]int);n:=m;_=len(n)}", "map requires a fresh local make"},
+		{"nil", "func main(){var m map[bool]int;m[true]=1}", "cannot store into a nil map"},
+		{"copy", "func main(){m:=make(map[bool]int);n:=m;n=m;_=len(n)}", "map requires a fresh local make"},
 		{"reinitialize", "func main(){m:=make(map[bool]int);m=make(map[bool]int);_=len(m)}", "map requires a fresh local make"},
 		{"capture", "func main(){m:=make(map[bool]int);func(){m[true]=1}()}", "unsupported closure capture"},
-		{"parameter_body", "func f(m map[bool]int)int{m[true]=1;return len(m)};func main(){}", "unsupported parameter or result type"},
+		{"parameter_body", "func f(m map[bool]int)int{for range m{m[true]=1};return len(m)};func main(){}", "map mutation during iteration"},
 		{"blank_capture", "func main(){m:=make(map[bool]int);m[true]=1;func(){_=m}()}", "unsupported closure capture"},
 		{"deferred_capture", "func main(){m:=make(map[bool]int);m[true]=1;defer func(){_=m}()}", "unsupported closure capture"},
 		{"blank_copy", "func main(){m:=make(map[bool]int);_=m}", "expected a scalar value"},
-		{"param", "func f(m map[bool]int){};func main(){m:=make(map[bool]int);f(m)}", "unsupported parameter or result type"},
+		{"param", "func f(m map[bool]int){clear(m)};func main(){m:=make(map[bool]int);for range m{f(m)}}", "overlapping exclusive borrows"},
 		{"return", "func f() map[bool]int{m:=make(map[bool]int);return m};func main(){}", "unsupported parameter or result type"},
 		{"range", "func main(){m:=make(map[bool]int);for k:=range m{m[k]++}}", "map mutation during iteration"},
 		{"replace literal", "func main(){m:=make(map[bool]int);m=map[bool]int{true:1};_=len(m)}", "map requires a fresh local make"},
@@ -276,7 +276,7 @@ func TestBoolMapRejections(t *testing.T) {
 		{"moved_inc_key", "func main(){p:=new(bool);q:=p;c:=make(chan *bool,1);c<-q;m:=make(map[bool]int);m[*p]++}", "expected a live owner or borrowed parameter"},
 		{"moved_op_value", "func main(){p:=new(int);q:=p;c:=make(chan *int,1);c<-q;m:=make(map[bool]int);m[true]+=*p}", "expected a live owner or borrowed parameter"},
 		{"moved_cond_key", "func main(){p:=new(bool);q:=p;c:=make(chan *bool,1);c<-q;m:=make(map[bool]int);for m[*p]<0{}}", "expected a live owner or borrowed parameter"},
-		{"nil_compare", "func main(){m:=make(map[bool]int);if m==nil{return}}", "expected a scalar value"},
+		{"nil_compare", "func main(){m:=make(map[bool]int);m=nil;if m==nil{return}}", "map requires a fresh local make"},
 		{"moved_hint", "func main(){p:=new(int);q:=p;c:=make(chan *int,1);c<-q;m:=make(map[bool]int,*p);_=len(m)}", "expected a live owner or borrowed parameter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

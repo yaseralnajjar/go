@@ -11,6 +11,7 @@ import (
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
+	"internal/abi"
 )
 
 // Check every function, including wrappers created after the ownership pass.
@@ -40,45 +41,97 @@ type localMaps map[*ir.Name]*ir.Name
 func lowerLocalMaps(fn *ir.Func, names []*ir.Name) {
 	maps := make(localMaps, len(names))
 	for _, p := range names {
-		if p.Class != ir.PAUTO || p.Addrtaken() || p.Esc() == ir.EscHeap {
+		if p.Class != ir.PAUTO && (p.Class != ir.PPARAM || !ownership.ScalarMapType(p.Type())) || p.Addrtaken() || p.Esc() == ir.EscHeap {
 			base.ErrorfAt(p.Pos(), 0, "ownership: map storage must stay local")
 			return
 		}
-		if !p.Type().Key().IsBoolean() || p.Type().Elem().IsPtr() {
-			// Layout shared with runtime.ownershipIntMap and runtime.ownershipStringMap.
-			fields := []*types.Field{
-				types.NewField(p.Pos(), typecheck.Lookup(".base"), types.NewPtr(types.Types[types.TUINT8])),
-				types.NewField(p.Pos(), typecheck.Lookup(".used"), types.Types[types.TUINTPTR]),
-				types.NewField(p.Pos(), typecheck.Lookup(".capacity"), types.Types[types.TUINTPTR]),
-			}
-			// Pointer maps append a private store whose slot numbers
-			// are the only payloads visible to the scalar index.
-			if p.Type().Elem().IsPtr() {
-				fields = append(fields,
-					types.NewField(p.Pos(), typecheck.Lookup(".slots"), types.NewPtr(types.Types[types.TUINT8])),
-					types.NewField(p.Pos(), typecheck.Lookup(".limit"), types.Types[types.TUINTPTR]),
-					types.NewField(p.Pos(), typecheck.Lookup(".free"), types.Types[types.TUINTPTR]))
-			}
-			record := typecheck.TempAt(p.Pos(), fn, types.NewStruct(fields))
-			record.SetAddrtaken(true)
-			record.SetNonMergeable(true)
-			maps[p] = record
-			continue
+		t := mapStorageType(p)
+		if p.Class == ir.PPARAM {
+			t = types.NewPtr(t)
 		}
-		slot := types.NewStruct([]*types.Field{
-			types.NewField(p.Pos(), typecheck.Lookup(".value"), p.Type().Elem()),
-			types.NewField(p.Pos(), typecheck.Lookup(".present"), types.Types[types.TBOOL]),
-		})
-		maps[p] = typecheck.TempAt(p.Pos(), fn, types.NewArray(slot, 2))
+		local := typecheck.TempAt(p.Pos(), fn, t)
+		if t.IsStruct() {
+			local.SetAddrtaken(true)
+			local.SetNonMergeable(true)
+		}
+		maps[p] = local
 	}
 	maps.editList(fn.Body)
-	// No map header exists. New order or optimization patterns must not
-	// reach native map lowering, even for operations legal on a nil map.
+	maps.lowerBorrows(fn)
+}
+
+func mapStorageType(p *ir.Name) *types.Type {
+	if !p.Type().Key().IsBoolean() || p.Type().Elem().IsPtr() {
+		// Layout shared with runtime.ownershipIntMap and runtime.ownershipStringMap.
+		fields := []*types.Field{
+			types.NewField(p.Pos(), typecheck.Lookup(".base"), types.NewPtr(types.Types[types.TUINT8])),
+			types.NewField(p.Pos(), typecheck.Lookup(".used"), types.Types[types.TUINTPTR]),
+			types.NewField(p.Pos(), typecheck.Lookup(".capacity"), types.Types[types.TUINTPTR]),
+		}
+		// Pointer maps append a private store whose slot numbers
+		// are the only payloads visible to the scalar index.
+		if p.Type().Elem().IsPtr() {
+			fields = append(fields,
+				types.NewField(p.Pos(), typecheck.Lookup(".slots"), types.NewPtr(types.Types[types.TUINT8])),
+				types.NewField(p.Pos(), typecheck.Lookup(".limit"), types.Types[types.TUINTPTR]),
+				types.NewField(p.Pos(), typecheck.Lookup(".free"), types.Types[types.TUINTPTR]))
+		}
+		return types.NewStruct(fields)
+	}
+	slot := types.NewStruct([]*types.Field{
+		types.NewField(p.Pos(), typecheck.Lookup(".value"), p.Type().Elem()),
+		types.NewField(p.Pos(), typecheck.Lookup(".present"), types.Types[types.TBOOL]),
+	})
+	return types.NewArray(slot, 2)
+}
+
+// A map occupies one pointer in the Go ABI. For a checked direct call
+// this pointer addresses the owner's storage so growth and deletion
+// remain visible on every exit.
+func (m localMaps) lowerBorrows(fn *ir.Func) {
+	var entry ir.Nodes
+	for _, p := range typecheck.Target.OwnershipMaps[fn] {
+		if p.Class != ir.PPARAM {
+			continue
+		}
+		local := m[p]
+		ptr := mapPointer(p, local.Type())
+		entry.Append(typecheck.Stmt(ir.NewAssignStmt(p.Pos(), local, ptr)))
+	}
+
+	// No ordinary map header exists. Check every surviving operand,
+	// including calls after order has sequenced the argument list.
+	var allowed map[ir.Node]bool
 	ir.VisitList(fn.Body, func(n ir.Node) {
-		if n.Type() != nil && n.Type().IsMap() {
+		if call, ok := n.(*ir.CallExpr); ok {
+			for _, a := range typecheck.Target.OwnershipMapArgs[call] {
+				storage := m[a.Map]
+				if storage == nil || !ownership.ValidMapArgument(fn, call, a) {
+					base.ErrorfAt(call.Pos(), 0, "ownership: map borrow changed after checking")
+					return
+				}
+				var addr ir.Node = storage
+				if typecheck.Target.OwnershipNilMaps[a.Map] {
+					addr = zeroMapAddr(call.Pos(), storage.Type())
+				} else if a.Map.Class == ir.PAUTO {
+					storage.SetAddrtaken(true)
+					storage.SetNonMergeable(true)
+					addr = typecheck.NodAddr(storage)
+				}
+				t := a.Target.Type().Param(a.Index).Type
+				arg := mapPointer(addr, t)
+				call.Args[a.Index] = arg
+				if allowed == nil {
+					allowed = make(map[ir.Node]bool)
+				}
+				allowed[arg] = true
+			}
+		}
+		if n.Type() != nil && n.Type().IsMap() && !allowed[n] {
 			base.ErrorfAt(n.Pos(), 0, "ownership: unsupported use of local map after ordering")
 		}
 	})
+	fn.Body = append(entry, fn.Body...)
 }
 
 // order has sequenced all map operands, including calls in keys and values.
@@ -95,20 +148,52 @@ func (m localMaps) edit(n ir.Node) ir.Node {
 	return ir.InitExpr(init, m.replace(n))
 }
 
-func (m localMaps) storage(n ir.Node) *ir.Name {
+func (m localMaps) storage(n ir.Node) ir.Node {
 	p, _ := n.(*ir.Name)
-	return m[p]
+	local := m[p]
+	if local == nil {
+		return nil
+	}
+	if p.Class == ir.PPARAM {
+		return typecheck.Expr(ir.NewStarExpr(p.Pos(), local))
+	}
+	return local
 }
 
-func boolMapSlot(pos src.XPos, storage *ir.Name, index ir.Node) ir.Node {
+func boolMapSlot(pos src.XPos, storage ir.Node, index ir.Node) ir.Node {
 	slot := ir.NewIndexExpr(pos, storage, index)
 	slot.SetBounded(true) // index is a converted bool or one of the constants 0 and 1
 	return typecheck.Expr(slot)
 }
 
+// The zero descriptor is read-only. Its address distinguishes a nil
+// argument from an initialized empty table without adding an ABI word.
+func zeroMapAddr(pos src.XPos, t *types.Type) ir.Node {
+	if t.Size() <= 0 || t.Size() > abi.ZeroValSize {
+		base.FatalfAt(pos, "invalid ownership map descriptor size %d", t.Size())
+	}
+	return typecheck.NodAddr(typecheck.Expr(ir.NewLinksymExpr(pos, ir.Syms.ZeroVal, t)))
+}
+
 func (m localMaps) replace(n ir.Node) ir.Node {
 	pos := n.Pos()
 	switch n := n.(type) {
+	case *ir.BinaryExpr:
+		if n.Op() != ir.OEQ && n.Op() != ir.ONE {
+			break
+		}
+		x, y := n.X, n.Y
+		if ir.IsNil(x) {
+			x, y = y, x
+		}
+		if p, ok := x.(*ir.Name); ok && m[p] != nil && ir.IsNil(y) && len(y.Init()) == 0 {
+			if p.Class == ir.PPARAM {
+				ptr := m[p]
+				n.X, n.Y = ptr, zeroMapAddr(pos, ptr.Type().Elem())
+				return n
+			}
+			return typecheck.Conv(ir.NewBool(pos, (n.Op() == ir.OEQ) == typecheck.Target.OwnershipNilMaps[p]), n.Type())
+		}
 	case *ir.RangeStmt:
 		if storage := m.storage(n.X); storage != nil {
 			return m.rangeMap(n, storage)
@@ -120,6 +205,9 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		}
 	case *ir.AssignStmt:
 		if storage := m.storage(n.X); storage != nil {
+			if p, ok := n.X.(*ir.Name); ok && typecheck.Target.OwnershipNilMaps[p] && (n.Y == nil || ir.IsNil(n.Y) && len(n.Y.Init()) == 0) {
+				return typecheck.Stmt(ir.NewAssignStmt(pos, storage, nil))
+			}
 			if mk, ok := n.Y.(*ir.MakeExpr); ok && mk.Op() == ir.OMAKEMAP &&
 				mk.Esc() == ir.EscNone && len(mk.Init()) == 0 && mk.Len != nil && len(mk.Len.Init()) == 0 && ir.IsZero(mk.Len) {
 				return typecheck.Stmt(ir.NewAssignStmt(pos, storage, nil))
@@ -245,7 +333,7 @@ func (m localMaps) store(as ir.Node, idx *ir.IndexExpr, rhs ir.Node) ir.Node {
 
 // The pointee size comes from the map's static element type. No source
 // expression supplies the allocation size or a raw payload address.
-func pointerRecordCall(pos src.XPos, op string, record *ir.Name, t *types.Type, args ...ir.Node) ir.Node {
+func pointerRecordCall(pos src.XPos, op string, record ir.Node, t *types.Type, args ...ir.Node) ir.Node {
 	name := "ownershipIntPointerMap" + op
 	if t.Key().IsString() {
 		name = "ownershipStringPointerMap" + op
@@ -263,4 +351,11 @@ func pointerRecordCall(pos src.XPos, op string, record *ir.Name, t *types.Type, 
 	}
 	fn := typecheck.LookupRuntime(name, typesArgs...)
 	return typecheck.Call(pos, fn, append([]ir.Node{typecheck.NodAddr(record)}, args...), false)
+}
+
+// Convert between a map word and its private representation only at
+// the two ends of a verified call. Both types are pointer-shaped.
+func mapPointer(n ir.Node, t *types.Type) ir.Node {
+	ptr := typecheck.ConvNop(n, types.Types[types.TUNSAFEPTR])
+	return typecheck.ConvNop(ptr, t)
 }

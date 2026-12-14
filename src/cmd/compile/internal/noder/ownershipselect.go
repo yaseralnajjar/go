@@ -91,6 +91,13 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 			case *syntax.ImportDecl:
 				if id := d.LocalPkgName; id != nil && (id.Value == "_" || id.Value == ".") {
 					path, _ := strconv.Unquote(d.Path.Value)
+					// A blank unsafe import in the standard library
+					// may exist only to declare external functions.
+					// Check all their references below, including
+					// references from instantiated generic bodies.
+					if path == "unsafe" && id.Value == "_" && base.Flag.Std && len(pw.linknames) != 0 {
+						continue
+					}
 					delete(remove, path)
 				}
 			case *syntax.FuncDecl:
@@ -102,7 +109,8 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 				link, linked := pw.linknames[fn]
 				// Only an unreferenced, private standard library
 				// declaration can lose its link to a runtime symbol.
-				external := linked && base.Flag.Std && link.std && !fn.Exported() && d.Body == nil
+				external := linked && base.Flag.Std && !fn.Exported() && d.Body == nil &&
+					(link.std || link.remote == pw.curpkg.Path()+"."+fn.Name())
 				key := fn.Name()
 				if d.Recv != nil {
 					key = "." + key

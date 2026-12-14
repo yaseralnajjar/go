@@ -54,3 +54,30 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==%d{println("pass")}}`, s
 		})
 	}
 }
+
+// The range key lent to Copy belongs to the source. Each map must
+// keep an independent copy, including after the source has been cleared.
+func TestMapBorrowCopyKey(t *testing.T) {
+	dir := setup(t)
+	key := strings.Repeat("q", 16384)
+	write(t, dir, "main.go", fmt.Sprintf(`package main
+import "maps"
+const key=%q
+func put(m map[string]int,k string){m[k]=27}
+func copyKey()int{
+    src:=make(map[string]int)
+    dst:=make(map[string]int)
+    put(src,key)
+    maps.Copy(dst,src)
+    clear(src)
+    return dst[key]
+}
+func main(){if copyKey()==27{println("pass")}}
+`, key))
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -1 -2 write", len(key), len(key))
+	}
+}

@@ -130,6 +130,7 @@ func Check(pkg *ir.Package) {
 			lowerReduction(pkg, fn)
 			lowerChains(fn)
 			lowerLocalRecords(fn, promoted)
+			foldMapAliases(fn)
 			lowerMapLiterals(fn)
 			if plan := lowerOwnerMaps(fn); plan != nil {
 				ownedMaps[fn] = plan
@@ -313,6 +314,10 @@ func Check(pkg *ir.Package) {
 				continue
 			}
 			if x, ok := f.Nname.(*ir.Name); ok && tables[x] != nil {
+				continue
+			}
+			if i < fn.Type().NumParams() && ScalarMapType(f.Type) && localMapType(f.Type) {
+				c.mapParameter(f)
 				continue
 			}
 			if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) {

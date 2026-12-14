@@ -74,6 +74,63 @@ cases = {
         }""",
         "xxhash.Sum64(nil) == 0xef46db3751d8e999 && sums() == 3092936375507435022",
     ),
+    "maps.Equal": (
+        "maps",
+        """func same() bool {
+            var z map[int]int
+            m:=make(map[int]int)
+            if !maps.Equal(z,m) {return false}
+            m[0]=0
+            return maps.Equal(m,m) && !maps.Equal(z,m)
+        }""",
+        "same()",
+    ),
+    "maps.Copy": (
+        "maps",
+        """func copyMaps() bool {
+            a:=map[string]int{"x":0,"z":3}
+            b:=map[string]int{"x":1,"y":2}
+            maps.Copy(a,b)
+            delete(b,"y")
+            return len(a)==3 && a["x"]==1 && a["y"]==2 && a["z"]==3
+        }""",
+        "copyMaps()",
+    ),
+    "exp/maps.Equal": (
+        "golang.org/x/exp/maps",
+        """type Counts map[string]uint16
+        func same() bool {
+            m:=Counts{"red":34,"blue":0}
+            n:=map[string]uint16{"red":34,"green":0}
+            if maps.Equal(m,n) {return false}
+            delete(n,"green")
+            n["blue"]=0
+            return maps.Equal(m,n) && maps.Equal(m,m)
+        }""",
+        "same()",
+    ),
+    "exp/maps.Copy": (
+        "golang.org/x/exp/maps",
+        """func copyMaps() bool {
+            a:=map[bool]int8{true:4}
+            b:=map[bool]int8{true:-128,false:7}
+            maps.Copy(a,b)
+            return len(a)==2 && a[true]==-128 && a[false]==7
+        }""",
+        "copyMaps()",
+    ),
+    "exp/maps.Clear": (
+        "golang.org/x/exp/maps",
+        """func empty() bool {
+            m:=make(map[int]int)
+            for i:=range 513 {m[i]=i}
+            maps.Clear(m)
+            if len(m)!=0 || m==nil {return false}
+            m[1]=17
+            return m[1]==17 && len(m)==1
+        }""",
+        "empty()",
+    ),
     "uuid.MustParse": (
         "github.com/google/uuid", "",
         'uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8") == uuid.NameSpaceDNS',

@@ -53,7 +53,7 @@ func TestMapLiteralReject(t *testing.T) {
 		{"moved owner", `k:=1;p:=cell(1);m:=map[int]*int{k:p};_=len(m);_=*p`},
 		{"double move", `k:=1;p:=cell(1);m:=map[int]*int{k:p,2:p};_=len(m)`},
 		{"borrow", `k:=1;x:=42;m:=map[int]*int{k:&x};_=len(m)`},
-		{"aliased header", `m:=Index{"x":1};n:=m;clear(n)`},
+		{"aliased header", `m:=Index{"x":1};n:=m;for range m{clear(n)}`},
 		{"replace", `m:=Index{"x":1};m=Index{"y":m["x"]};_=len(m)`},
 		{"pointer key", `p:=cell(1);m:=map[*int]Empty{p:{}};_=len(m)`},
 		{"read moved key", `p:=cell(1);q:=p;m:=map[int]Empty{*p:{}};_=len(m);_=*q`},

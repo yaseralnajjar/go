@@ -21,7 +21,7 @@ func mapKey(n ir.Node) ir.Node {
 	return ownership.PackScalar(n)
 }
 
-func recordCall(pos src.XPos, op string, m *ir.Name, keyType *types.Type, args ...ir.Node) ir.Node {
+func recordCall(pos src.XPos, op string, m ir.Node, keyType *types.Type, args ...ir.Node) ir.Node {
 	name := "ownershipIntMap" + op
 	if keyType.IsString() {
 		name = "ownershipStringMap" + op
@@ -30,7 +30,7 @@ func recordCall(pos src.XPos, op string, m *ir.Name, keyType *types.Type, args .
 	return typecheck.Call(pos, fn, append([]ir.Node{typecheck.NodAddr(m)}, args...), false)
 }
 
-func readRecord(pos src.XPos, record *ir.Name, key ir.Node) (word, ok *ir.Name, read ir.Node) {
+func readRecord(pos src.XPos, record ir.Node, key ir.Node) (word, ok *ir.Name, read ir.Node) {
 	word = typecheck.TempAt(pos, ir.CurFunc, types.Types[types.TUINT64])
 	ok = typecheck.TempAt(pos, ir.CurFunc, types.Types[types.TBOOL])
 	load := recordCall(pos, "Load", record, key.Type(), key)
@@ -40,7 +40,7 @@ func readRecord(pos src.XPos, record *ir.Name, key ir.Node) (word, ok *ir.Name, 
 
 // order has already sequenced calls and receives in the operands. Keep the
 // key in one temporary for compound assignments. No entry address escapes.
-func (m localMaps) storeRecord(as ir.Node, idx *ir.IndexExpr, rhs ir.Node, record *ir.Name) ir.Node {
+func (m localMaps) storeRecord(as ir.Node, idx *ir.IndexExpr, rhs ir.Node, record ir.Node) ir.Node {
 	pos := as.Pos()
 	operand := mapKey(m.key(idx))
 	key := typecheck.TempAt(pos, ir.CurFunc, operand.Type())

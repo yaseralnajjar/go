@@ -25,7 +25,7 @@ func localMapType(t *types.Type) bool {
 	if !ScalarMapType(t) {
 		return false
 	}
-	return !t.HasShape() || t.Sym() == nil &&
+	return !t.HasShape() || t.IsShape() || t.Sym() == nil &&
 		(!t.Key().HasShape() || t.Key().IsShape()) &&
 		(!t.Elem().HasShape() || t.Elem().IsShape())
 }
@@ -59,14 +59,39 @@ func (c *checker) mapDictSlot(rt ir.Node, slot int64) bool {
 	return c.dictionaryBase(conv.X, slot) != nil
 }
 
+// A typed nil can be wrapped in explicit, representation-preserving
+// conversions. Never discard an initializer while recognizing one.
+func nilMapValue(v ir.Node) bool {
+	for v != nil && len(v.Init()) == 0 {
+		if ir.IsNil(v) {
+			return true
+		}
+		conv, ok := v.(*ir.ConvExpr)
+		if !ok || conv.Op() != ir.OCONVNOP || !conv.Type().IsMap() {
+			break
+		}
+		v = conv.X
+	}
+	return false
+}
+
 // A defining make creates a distinct map on every entry to its block.
-// Only direct operations on its name are permitted; no map header escapes.
+// All operations and borrows use its defining name. The header stays local.
 func (c *checker) makeLocalMap(as *ir.AssignStmt, allowOwner bool) {
 	p, ok := as.X.(*ir.Name)
-	mk, made := as.Y.(*ir.MakeExpr)
 	if !ok || !allowOwner || !localMapType(p.Type()) || p.Class != ir.PAUTO || p.Curfn != c.fn ||
-		p.IsClosureVar() || p.Addrtaken() || p.Defn != as || c.live[p] != 0 ||
-		!made || mk.Op() != ir.OMAKEMAP || len(mk.Init()) != 0 || mk.Len == nil || len(mk.Len.Init()) != 0 || !mk.Len.Type().IsInteger() {
+		p.IsClosureVar() || p.Addrtaken() || c.live[p] != 0 || p.Defn != as && p.Defn != nil {
+		reject(as, "map requires a fresh local make with supported key and value types")
+		return
+	}
+	if ScalarMapType(p.Type()) && (as.Y == nil || nilMapValue(as.Y)) {
+		as.Y = nil
+		c.declare(p)
+		c.registerNilMap(p)
+		return
+	}
+	mk, made := as.Y.(*ir.MakeExpr)
+	if p.Defn != as || !made || mk.Op() != ir.OMAKEMAP || len(mk.Init()) != 0 || mk.Len == nil || len(mk.Len.Init()) != 0 || !mk.Len.Type().IsInteger() {
 		reject(as, "map requires a fresh local make with supported key and value types")
 		return
 	}
@@ -83,6 +108,29 @@ func (c *checker) makeLocalMap(as *ir.AssignStmt, allowOwner bool) {
 	if !p.Type().Key().IsBoolean() || p.Type().Elem().IsPtr() {
 		c.heap = append(c.heap, p)
 	}
+	c.registerMap(p)
+}
+
+func (c *checker) registerNilMap(p *ir.Name) {
+	pkg := typecheck.Target
+	if pkg.OwnershipNilMaps == nil {
+		pkg.OwnershipNilMaps = make(map[*ir.Name]bool)
+	}
+	pkg.OwnershipNilMaps[p] = true
+	c.registerMap(p)
+}
+
+// A nil local can be cleared or have a key deleted. A store would
+// panic, and an indirect write may include an insertion.
+func (c *checker) mapStore(m ir.Node) {
+	if p, ok := m.(*ir.Name); ok && typecheck.Target.OwnershipNilMaps[p] {
+		reject(p, "cannot store into a nil map")
+		return
+	}
+	c.mapMutation(m)
+}
+
+func (c *checker) registerMap(p *ir.Name) {
 	pkg := typecheck.Target
 	if pkg.OwnershipMaps == nil {
 		pkg.OwnershipMaps = make(map[*ir.Func][]*ir.Name)
@@ -92,9 +140,12 @@ func (c *checker) makeLocalMap(as *ir.AssignStmt, allowOwner bool) {
 
 func (c *checker) localMap(v ir.Node) {
 	p, ok := v.(*ir.Name)
-	if !ok || !localMapType(p.Type()) || p.Curfn != c.fn || p.IsClosureVar() || c.live[p] <= 0 {
-		reject(v, "expected an initialized local map")
+	if ok && p.Curfn == c.fn && !p.IsClosureVar() && localMapType(p.Type()) {
+		if p.Class == ir.PAUTO && c.live[p] > 0 || p.Class == ir.PPARAM && c.live[p] == -1 && ScalarMapType(p.Type()) {
+			return
+		}
 	}
+	reject(v, "expected an initialized local map")
 }
 
 func (c *checker) mapIndex(idx *ir.IndexExpr) {
@@ -105,4 +156,67 @@ func (c *checker) mapIndex(idx *ir.IndexExpr) {
 	c.localMap(idx.X)
 	c.mapMetadata(idx.X, &idx.RType)
 	c.value(idx.Index)
+}
+
+// A map parameter lends the table for this call only. A callee never
+// registers the backing storage for cleanup. Write effects determine
+// whether another argument may borrow the same table.
+func (c *checker) mapParameter(f *types.Field) {
+	p, ok := f.Nname.(*ir.Name)
+	if !ok || p == nil || p.Class != ir.PPARAM || p.Curfn != c.fn || p.Addrtaken() ||
+		!borrowFormal(f) || c.fn.Type().Recv() != nil || c.fn.OClosure != nil {
+		reject(c.fn, "expected a named map parameter")
+		return
+	}
+	c.registerMap(p)
+	c.live[p] = -1
+}
+
+func (c *checker) mapArgument(call *ir.CallExpr, fn *ir.Func, i int, deferred bool) loan {
+	arg := call.Args[i]
+	sig := fn.Type()
+	if call.GoDefer || directTarget(call) != fn || sig.Recv() != nil ||
+		i >= sig.NumParams() || !ScalarMapType(sig.Param(i).Type) {
+		reject(arg, "map requires a synchronous direct call")
+		return loan{}
+	}
+	p, ok := arg.(*ir.Name)
+	if nilMapValue(arg) {
+		// Use a separate loan for each nil literal. No storage needs
+		// initialization because walk substitutes the zero descriptor.
+		p = typecheck.TempAt(arg.Pos(), c.fn, arg.Type())
+		call.Args[i] = p
+		c.registerNilMap(p)
+	} else {
+		if !ok || !ScalarMapType(p.Type()) || !types.Identical(p.Type(), sig.Param(i).Type) {
+			reject(arg, "expected a direct map argument")
+			return loan{}
+		}
+		c.localMap(p)
+		if deferred && c.live[p] != 1 && c.live[p] != -1 {
+			reject(arg, "deferred map borrow must outlive the function body")
+			return loan{}
+		}
+	}
+	pkg := typecheck.Target
+	if pkg.OwnershipMapArgs == nil {
+		pkg.OwnershipMapArgs = make(map[*ir.CallExpr][]ir.OwnershipMapArg)
+	}
+	pkg.OwnershipMapArgs[call] = append(pkg.OwnershipMapArgs[call], ir.OwnershipMapArg{Target: fn.Nname, Map: p, Index: i})
+	return whole(p)
+}
+
+// ValidMapArgument checks that ordering preserved the exact call edge
+// used to infer the map's write effects. A map argument must still be
+// the original name, even when another operand has the same layout.
+func ValidMapArgument(fn *ir.Func, call *ir.CallExpr, arg ir.OwnershipMapArg) bool {
+	i, p := arg.Index, arg.Map
+	if p == nil || p.Curfn != fn || p.IsClosureVar() || p.Addrtaken() || p.Class != ir.PAUTO && p.Class != ir.PPARAM ||
+		call.GoDefer || arg.Target == nil || call.Fun != arg.Target || directTarget(call) == nil ||
+		i < 0 || i >= len(call.Args) || call.Args[i] != p {
+		return false
+	}
+	sig := arg.Target.Type()
+	return sig.Recv() == nil && i < sig.NumParams() && ScalarMapType(p.Type()) &&
+		types.Identical(p.Type(), sig.Param(i).Type)
 }

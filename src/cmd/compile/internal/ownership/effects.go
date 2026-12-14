@@ -39,7 +39,7 @@ func (e *effects) pass(root, param *ir.Name) {
 		e.callers[param] = append(e.callers[param], sources...)
 		return
 	}
-	if root != nil && (e.tables[root] != nil || root.Class == ir.PPARAM && (pointer(root.Type()) || view(root.Type()) || recordReceiver(root.Type()))) {
+	if root != nil && (e.tables[root] != nil || root.Class == ir.PPARAM && (pointer(root.Type()) || view(root.Type()) || recordReceiver(root.Type()) || ScalarMapType(root.Type()))) {
 		e.callers[param] = append(e.callers[param], root)
 	}
 }

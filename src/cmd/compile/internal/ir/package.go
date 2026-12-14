@@ -80,7 +80,13 @@ type Package struct {
 	// Their source headers were ineligible for a local append buffer.
 	OwnershipHeapGrowth map[*CallExpr]bool
 
-	// OwnershipMaps lists the nonescaping local maps lowered after ordering.
+	// OwnershipMapArgs tracks synchronous map borrows for validation after ordering.
+	OwnershipMapArgs map[*CallExpr][]OwnershipMapArg
+
+	// OwnershipNilMaps identifies zero maps that can only be lent for reading.
+	OwnershipNilMaps map[*Name]bool
+
+	// OwnershipMaps lists local and borrowed maps lowered after ordering.
 	OwnershipMaps map[*Func][]*Name
 
 	// OwnershipSummaries records the pointer result and borrow effects of
@@ -184,4 +190,12 @@ type OwnershipViewCall struct {
 	Def                 *AssignStmt
 	Source, Destination *Name
 	Bounds              OwnershipView
+}
+
+// OwnershipMapArg binds a synchronous borrow to the exact checked argument
+// and callee. Index includes a possible hidden dictionary.
+type OwnershipMapArg struct {
+	Target *Name
+	Map    *Name
+	Index  int
 }

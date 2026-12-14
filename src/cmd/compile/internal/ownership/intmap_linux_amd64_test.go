@@ -238,3 +238,35 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==24000{println("pass")}}
 		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 0)
 	}
 }
+
+// Growth through a borrower replaces the caller's allocation. A copy of
+// the map header would lose the new mapping or drop the superseded one.
+func TestMapBorrowRelease(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"return", `
+func run()int{m:=make(map[int]int);leaf.Forward(m,257);leaf.Fill(m,513);return m[512]}
+func main(){if run()==1024{println("pass")}}`, "1 2 -1 3 -2 -3 write"},
+		{"recover", `
+func fill(m map[int]int){leaf.Forward(m,513);panic("stop")}
+func run(){m:=make(map[int]int);fill(m)}
+func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 -1 3 -2 -3 write"},
+		{"deferred growth", `
+func run(){m:=make(map[int]int);a:=m;defer leaf.Fill(a,513);leaf.Fill(m,257);panic("stop")}
+func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 -1 3 -2 -3 write"},
+		{"blocked", `
+func worker(c chan int){m:=make(map[int]int);leaf.Forward(m,513);c<-m[512];<-c}
+func main(){c:=make(chan int);go worker(c);if <-c==1024{println("pass")}}`, "A B 1 2 -1 3 -2 write -3 -B -A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", mapWriters)
+			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\n"+tc.body)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.want, 14<<10, 28<<10, 56<<10)
+			}
+		})
+	}
+}

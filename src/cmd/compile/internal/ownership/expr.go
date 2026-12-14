@@ -90,6 +90,14 @@ func (c *checker) value(v ir.Node) {
 				c.copyOperand(n.Y)
 				return
 			}
+			if ir.IsNil(n.Y) && len(n.Y.Init()) == 0 && ScalarMapType(n.X.Type()) {
+				c.localMap(n.X)
+				return
+			}
+			if ir.IsNil(n.X) && len(n.X.Init()) == 0 && ScalarMapType(n.Y.Type()) {
+				c.localMap(n.Y)
+				return
+			}
 			if ir.IsNil(n.Y) && stringList(n.X.Type()) {
 				c.owner(n.X)
 				return
@@ -436,7 +444,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			c.listArgument(n, fn, i, deferred)
 			continue
 		}
-		if !a.Type().IsPtr() && !view(a.Type()) {
+		if !a.Type().IsPtr() && !view(a.Type()) && !a.Type().IsMap() {
 			c.value(a)
 			continue
 		}
@@ -452,7 +460,21 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			continue
 		}
 		var l loan
-		if method && i == 0 && recordReceiver(a.Type()) {
+		if a.Type().IsMap() {
+			l = c.mapArgument(n, fn, i, deferred)
+			if typecheck.Target.OwnershipNilMaps[l.root] {
+				seen[l.root] = append(seen[l.root], argument{loan: l, at: a, readOnly: true})
+			}
+			// Model the cursor as another shared use for the duration of
+			// the call. A write, even through a forwarding helper, would
+			// invalidate the cursor and any borrowed string key.
+			for _, loop := range c.loops {
+				if l.root != nil && loop.rangeRoot == l.root {
+					seen[l.root] = append(seen[l.root], argument{loan: l, at: a, readOnly: true})
+					break
+				}
+			}
+		} else if method && i == 0 && recordReceiver(a.Type()) {
 			l = c.recordLoan(a)
 		} else {
 			l = c.borrow(a)

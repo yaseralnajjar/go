@@ -15,7 +15,7 @@ import (
 // Keep the original loop and its branch targets. A record map iterates
 // over the entry count, advancing one cursor before the user body. A
 // bool map instead checks the presence bit of each of its two slots.
-func (m localMaps) rangeMap(n *ir.RangeStmt, storage *ir.Name) ir.Node {
+func (m localMaps) rangeMap(n *ir.RangeStmt, storage ir.Node) ir.Node {
 	pos := n.Pos()
 	m.editList(n.Body)
 	t := n.X.Type()
