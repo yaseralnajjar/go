@@ -346,7 +346,11 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
-		{"missing join", handoff, "ownershipJoin(i)", "", "incomplete or duplicate parallel worker transitions", ""},
+		{"missing join", "ownership_parallel_linux_amd64.go", "ownershipJoin(uint(i))", "", "incomplete or duplicate parallel worker transitions", ""},
+		{"missing batch wait", handoff, "ownershipWaitThread(&ownershipAux[i%ownershipHelpers], uint32(next.goid))", "0", "incomplete or duplicate parallel worker transitions", ""},
+		{"missing acknowledgment", "ownership_parallel_linux_amd64.go", "ownershipSignalThread(t, id, 0)", "", "incomplete or duplicate parallel worker transitions", ""},
+		{"missing stop", handoff, "ownershipStopThreads()", "", "incomplete or duplicate parallel worker transitions", ""},
+		{"duplicate assignment", "ownership_parallel_linux_amd64.go", "ownershipSignalThread(t, 0, id)", "ownershipSignalThread(t, 0, id); ownershipSignalThread(t, 0, id)", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing channel handoff", handoff, "\t\townershipPark(_Grunnable)\n", "", "incomplete or duplicate parallel worker transitions", ""},
 		{"foreign thread state", handoff, "ownershipHandoff.requested++", "if ownershipAux[0].tid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipAux", ""},
 		{"spawn reads worker", handoff, "ownershipHandoff.requested++", "if ownershipWorkerG[0].goid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipWorkerG", ""},

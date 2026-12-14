@@ -227,7 +227,7 @@ func requireWorkerTrace(t *testing.T) {
 }
 
 // A thread creation failure can leave earlier helpers running. All of
-// them must exit before their stack slots are reused. Pending launches
+// them must complete their jobs before reassignment. Pending launches
 // return to the scheduler in queue order, including the failed one.
 func TestParallelBatch(t *testing.T) {
 	requireWorkerTrace(t)
@@ -256,7 +256,7 @@ func main(){
 		{"all", ""},
 		{"second", "2"},
 		{"third", "3"},
-		{"later", "5"},
+		{"remaining", "2+"},
 		{"every", "1+"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -274,6 +274,7 @@ func main(){
 				t.Fatal(err)
 			}
 			var parent string
+			helperJobs := 0
 			for _, file := range files {
 				b, err := os.ReadFile(file)
 				if err != nil {
@@ -282,14 +283,25 @@ func main(){
 				s := string(b)
 				if strings.Contains(s, "exit_group(") {
 					parent = s
-				} else if strings.Count(s, "mmap(NULL, 16392,") != 1 || strings.Contains(s, "munmap(") || !strings.Contains(s, "exit(0)") {
+					continue
+				}
+				jobs := strings.Count(s, "mmap(NULL, 16392,")
+				if jobs == 0 || tc.inject == "" && jobs != 3 || strings.Contains(s, "munmap(") || !strings.Contains(s, "exit(0)") {
 					t.Fatalf("unexpected helper lifetime: %s", s)
 				}
+				helperJobs += jobs
 			}
 			failed := strings.Count(parent, "EAGAIN")
-			if tc.inject == "" && len(files) != 10 || tc.inject == "1+" && len(files) != 1 || (tc.inject == "") != (failed == 0) ||
+			want := 4
+			switch tc.inject {
+			case "1+":
+				want = 1
+			case "2+":
+				want = 2
+			}
+			if len(files) != want || (tc.inject == "") != (failed == 0) ||
 				strings.Count(parent, "clone(") != len(files)-1+failed ||
-				strings.Count(parent, "mmap(NULL, 16392,")+len(files)-1 != 12 || strings.Count(parent, ", 16392)") != 12 {
+				strings.Count(parent, "mmap(NULL, 16392,")+helperJobs != 12 || strings.Count(parent, ", 16392)") != 12 {
 				t.Fatalf("%d traces, unexpected allocation or thread count: %s", len(files), parent)
 			}
 		})
@@ -328,30 +340,8 @@ func main(){
 			inject  string
 			threads int
 		}{{"", 4}, {"clone:error=EAGAIN", 1}, {"clone:error=EAGAIN:when=2", 2}, {"clone:error=EAGAIN:when=3", 3}} {
-			trace := filepath.Join(t.TempDir(), "trace")
-			args := []string{"-ff", "-qq", "-e", "trace=clone,write", "-o", trace}
-			if tc.inject != "" {
-				args = append(args, "-e", "inject="+tc.inject)
-			}
-			if out, err := testenv.Command(t, "strace", append(args, app)...).CombinedOutput(); err != nil || string(out) != strings.Repeat("worker\n", 4)+"pass\n" {
-				t.Fatalf("%s: %v %q", tc.inject, err, out)
-			}
-			files, err := filepath.Glob(trace + ".*")
-			if err != nil {
-				t.Fatal(err)
-			}
-			writers := 0
-			for _, file := range files {
-				b, err := os.ReadFile(file)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if strings.Contains(string(b), "worker") {
-					writers++
-				}
-			}
-			if writers != tc.threads {
-				t.Fatalf("%s: %d threads did work, want %d", tc.inject, writers, tc.threads)
+			if helpers := traceWorkerBatch(t, app, tc.inject, 4); helpers != tc.threads-1 {
+				t.Fatalf("%s: %d helpers did work, want %d", tc.inject, helpers, tc.threads-1)
 			}
 		}
 	}
@@ -385,5 +375,224 @@ func main(){
 			t.Fatalf("build: %v %s", err, out)
 		}
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 B write -1 -B -A", 16384)
+	}
+}
+
+// A helper may run several jobs before shutdown. The scheduler's thread
+// handles its own jobs and any that could not start on another thread.
+func traceWorkerBatch(t *testing.T, app, inject string, jobs int) int {
+	t.Helper()
+	trace := filepath.Join(t.TempDir(), "trace")
+	args := []string{"-ff", "-qq", "-e", "trace=clone,write,exit,exit_group", "-o", trace}
+	if inject != "" {
+		args = append(args, "-e", "inject="+inject)
+	}
+	if out, err := testenv.Command(t, "strace", append(args, app)...).CombinedOutput(); err != nil || string(out) != strings.Repeat("worker\n", jobs)+"pass\n" {
+		t.Fatalf("%s: %v %q", inject, err, out)
+	}
+	files, err := filepath.Glob(trace + ".*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) > 4 {
+		t.Fatalf("created %d helpers for %d jobs", len(files)-1, jobs)
+	}
+	primary, helpers := 0, 0
+	for _, file := range files {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writes := strings.Count(string(b), "worker")
+		if strings.Contains(string(b), "pass") {
+			primary += writes
+		} else {
+			if writes == 0 || !strings.Contains(string(b), "exit(0)") {
+				t.Fatalf("helper never ran or did not stop cleanly: %s", b)
+			}
+			if inject == "" && jobs == 8 && writes != 2 {
+				t.Fatalf("helper ran %d jobs, want two", writes)
+			}
+			helpers += writes
+		}
+	}
+	if primary == 0 || primary+helpers != jobs {
+		t.Fatalf("%s: primary %d, helpers %d, want %d jobs", inject, primary, helpers, jobs)
+	}
+	return helpers
+}
+
+const computeHelper = `
+func crunch(n int) int {
+	for i:=range iterations{n+=i}
+	return n
+}
+`
+
+// Two consecutive waves reuse the same four Gs. Each worker can own
+// only one input at a time. A second compute dispatch must consume a
+// new message, even when a previous attempt to start a helper failed.
+func TestParallelChannelRange(t *testing.T) {
+	requireWorkerTrace(t)
+	const program = `type block [2048]int
+func work(in <-chan *block, out chan<- int) {
+    sum:=0
+    for p:=range in {
+        n:=p[2047]
+        for i:=range iterations{n+=i}
+        p[0]=n
+        println("worker")
+        sum+=p[0]
+    }
+    out<-sum
+}
+func main(){
+    in:=make(chan *block,8)
+    out:=make(chan int)
+    for range 4 {go work(in,out)}
+    for i:=range 8 {p:=new(block);p[2047]=i;in<-p}
+    close(in)
+    sum:=0
+    for range 4 {v:=<-out;sum+=v}
+    if sum==8*totalWork+28 {println("pass")}
+}`
+	for _, tc := range []struct{ name, source string }{
+		{"loop", program},
+		{"call", strings.Replace(program, "for i:=range iterations{n+=i}", "n=crunch(n)", 1) + computeHelper},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", parallelProgram+tc.source)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build: %v %s", err, out)
+				}
+				app := filepath.Join(dir, "app")
+				for _, inject := range []string{"", "clone:error=EAGAIN", "clone:error=EAGAIN:when=1", "clone:error=EAGAIN:when=3"} {
+					helpers := traceWorkerBatch(t, app, inject, 8)
+					if inject == "" && helpers != 6 || inject == "clone:error=EAGAIN" && helpers != 0 || strings.Contains(inject, "when") && (helpers == 0 || helpers >= 6) {
+						t.Fatalf("%s: got %d helpers", inject, helpers)
+					}
+				}
+			}
+		})
+	}
+}
+
+// At the second dispatch the first message has already been released.
+// Returning from main must cancel the new continuation and release
+// precisely the second message without executing another loop iteration.
+func TestCancelRepeatedCompute(t *testing.T) {
+	requireWorkerTrace(t)
+	const program = `type block [2048]int
+func work(in <-chan *block,out chan<- int){
+    for p:=range in{
+        out<-p[0]
+        n:=p[0]
+        for i:=range iterations{n+=i}
+        if n!=totalWork+1 {println("unexpected")}
+    }
+}
+func main(){
+    in:=make(chan *block,2)
+    out:=make(chan int)
+    for i:=range 2{p:=new(block);p[0]=i+1;in<-p}
+    close(in)
+    go work(in,out)
+    a:=<-out
+    b:=<-out
+    if a==1&&b==2{println("pass")}
+}`
+	for _, tc := range []struct{ name, source string }{
+		{"loop", program},
+		{"call", strings.Replace(program, "for i:=range iterations{n+=i}", "n=crunch(n)", 1) + computeHelper},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", parallelProgram+tc.source)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build: %v %s", err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 2 B -1 write -2 -B -A", 16384, 16384)
+			}
+		})
+	}
+}
+
+func TestParallelHelperLaunch(t *testing.T) {
+	requireWorkerTrace(t)
+	const program = `func work(out chan<- int,n int) {
+	n=crunch(n)
+	println("worker")
+	out<-n
+}
+func main(){
+	out:=make(chan int)
+	for i:=range 4 {go work(out,i)}
+	sum:=0
+	for range 4 {v:=<-out;sum+=v}
+	if sum==4*totalWork+6 {println("pass")}
+}`
+	for _, tc := range []struct {
+		name, source string
+		helpers      int
+	}{
+		{"before", parallelProgram + computeHelper + program, 3},
+		{"after", parallelProgram + program + computeHelper, 3},
+		{"small", strings.Replace(parallelProgram, "1 << 20", "(1 << 20)-1", 1) + program + computeHelper, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", tc.source)
+			if out, err := build(t, dir, "-ownership"); err != nil {
+				t.Fatalf("build: %v %s", err, out)
+			}
+			if got := traceWorkerBatch(t, filepath.Join(dir, "app"), "", 4); got != tc.helpers {
+				t.Fatalf("got %d helpers, want %d", got, tc.helpers)
+			}
+		})
+	}
+}
+
+// Both phases follow explicit exchanges. A call that returns a scalar
+// and a standalone call must resume the same live owner without
+// duplicating either channel transfer.
+func TestParallelWorkerPhases(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+computeHelper+`
+type page [2048]int
+func update(p *page) {
+	n:=p[0]
+	for i:=range iterations {n+=i}
+	p[0]=n
+}
+func work(in chan *page,out chan int) {
+	p:=<-in
+	n:=crunch(p[0])
+	println("worker")
+	out<-n
+	p[0]=n
+	update(p)
+	println("worker")
+	out<-p[0]
+}
+func main(){
+	in:=make(chan *page,4)
+	out:=make(chan int,8)
+	for i:=range 4 {p:=new(page);p[0]=i;in<-p}
+	for range 4 {go work(in,out)}
+	total:=0
+	for range 8 {n:=<-out;total+=n}
+	if total==12*totalWork+12 {println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		if jobs := traceWorkerBatch(t, filepath.Join(dir, "app"), "", 8); jobs != 6 {
+			t.Fatalf("got %d helper jobs, want 6", jobs)
+		}
 	}
 }

@@ -27,6 +27,7 @@ type ownershipThread struct {
 	thread m
 	system g
 	tid    uint32
+	job    uint32 // zero while idle, a worker ID, or ownershipStop
 	stack  [ownershipSystemStack / 8]uint64
 }
 
@@ -38,7 +39,7 @@ func ownershipOnHelper() bool {
 	return offset < unsafe.Sizeof(ownershipAux)
 }
 
-func ownershipFork(gp *g, index uint) bool
+func ownershipFork(index uint) bool
 func ownershipJoin(index uint)
 
 // Only a new launch or a worker parked explicitly at a loop boundary
@@ -71,12 +72,29 @@ func ownershipTryParallel(current, next *g, launched uint64, index uint) bool {
 	} else if own.state != ownershipComputing {
 		return false
 	}
-	return ownershipFork(next, index)
+	if index >= ownershipHelpers {
+		ownershipFatal()
+	}
+	t := &ownershipAux[index%ownershipHelpers]
+	id := uint32(next.goid)
+	if t.tid != 0 {
+		ownershipSignalThread(t, 0, id)
+		return true
+	}
+	// No other thread can observe this slot until clone succeeds.
+	atomic.Store(&t.job, id)
+	if ownershipFork(index) {
+		return true
+	}
+	atomic.Store(&t.job, 0)
+	return false
 }
 
-// ownershipCompute yields at most once per worker, with no channel
-// operation pending. Its stack and all live owners stay with the G.
-// The first subsequent channel operation returns to the scheduler's M.
+// ownershipCompute yields at an independent computation boundary. A
+// dispatch consumes the queued request before a later iteration can
+// publish another. A helper already has its own M and keeps running.
+//
+// Cancellation resumes the worker only to drop its current owners.
 //
 //go:nosplit
 //go:noinline
@@ -101,4 +119,75 @@ func ownershipCompute() bool {
 	}
 	own.state = ownershipIdle
 	return false
+}
+
+// The primary M is the only submitter. Each helper runs at most one
+// G per batch, then returns to its own g0 and acknowledges completion.
+// A worker ID refers to a permanent slot. No pointer into a user stack
+// crosses the thread boundary.
+const ownershipStop = ^uint32(0)
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipServe(t *ownershipThread) {
+	for {
+		id := ownershipWaitThread(t, 0)
+		if id == ownershipStop {
+			return
+		}
+		gp := &ownershipWorkerG[(id-1)&ownershipWorkerMask]
+		if gp.goid != uint64(id) {
+			ownershipFatal()
+		}
+		ownershipDispatch(gp)
+		// The scheduler can take the G back as soon as it observes
+		// zero. Do not touch gp again until another submission.
+		ownershipSignalThread(t, id, 0)
+	}
+}
+
+// The atomic transition publishes the G or its completed state. The
+// futex only avoids spinning. Exactly one peer can be asleep, and its
+// wait checks the same expected value in the kernel.
+//
+//go:nosplit
+//go:noinline
+func ownershipSignalThread(t *ownershipThread, old, next uint32) {
+	if !atomic.Cas(&t.job, old, next) {
+		ownershipFatal()
+	}
+	if futex(unsafe.Pointer(&t.job), _FUTEX_WAKE_PRIVATE, 1, nil, nil, 0) < 0 {
+		ownershipFatal()
+	}
+}
+
+//go:nosplit
+//go:noinline
+func ownershipWaitThread(t *ownershipThread, old uint32) uint32 {
+	for {
+		if job := atomic.Load(&t.job); job != old {
+			return job
+		}
+		r := futex(unsafe.Pointer(&t.job), _FUTEX_WAIT_PRIVATE, old, nil, nil, 0)
+		if r != 0 && r != -_EINTR && r != -_EAGAIN {
+			ownershipFatal()
+		}
+	}
+}
+
+// End the pool only between batches. A completed job gives back the G,
+// but only the kernel's clear_child_tid gives back the M and g0 stack.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipStopThreads() {
+	for i := range ownershipAux {
+		t := &ownershipAux[i]
+		if t.tid != 0 {
+			ownershipSignalThread(t, 0, ownershipStop)
+			ownershipJoin(uint(i))
+		}
+	}
 }

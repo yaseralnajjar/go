@@ -9,18 +9,17 @@
 #include "textflag.h"
 
 // Like runtime.clone, set up TLS in the kernel and start with g0 in
-// R14. The only child entry is the checked dispatcher. PARENT_SETTID
+// R14. The child enters the checked dispatch loop. PARENT_SETTID
 // publishes the join word before the parent can return. CHILD_CLEARTID
 // lets the parent reuse the M and its system stack only after exit.
 TEXT runtime·ownershipFork<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
-	CMPQ BX, $const_ownershipHelpers
+	CMPQ AX, $const_ownershipHelpers
 	JAE bad
-	IMULQ $ownershipThread__size, BX
+	IMULQ $ownershipThread__size, AX
 	LEAQ runtime·ownershipAux(SB), R12
-	ADDQ BX, R12
+	ADDQ AX, R12
 	CMPL ownershipThread_tid(R12), $0
 	JNE bad
-	MOVQ AX, R13
 	MOVL $const_ownershipThreadFlags, DI
 	LEAQ (ownershipThread_stack+const_ownershipSystemStack)(R12), SI
 	ANDQ $-16, SI
@@ -49,8 +48,12 @@ child:
 	MOVQ AX, g_stackguard1(R14)
 	get_tls(CX)
 	MOVQ R14, g(CX)
-	MOVQ R13, AX
-	CALL runtime·ownershipDispatch<ABIInternal>(SB)
+	// Reserve ABIInternal spill space for the thread argument. The
+	// next helper's M can start immediately above this g0 stack.
+	PUSHQ R12
+	MOVQ R12, AX
+	CALL runtime·ownershipServe<ABIInternal>(SB)
+	POPQ R12
 	XORL DI, DI
 	MOVL $60, AX // exit this thread
 	SYSCALL

@@ -196,6 +196,7 @@ func Check(pkg *ir.Package) {
 	if base.Errors() != before {
 		return
 	}
+	phases := planCompute(checked, functions)
 	for _, fn := range checked {
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
 			checkAtomic(pkg, fn)
@@ -296,6 +297,7 @@ func Check(pkg *ir.Package) {
 		c.strings = c.localStrings()
 		c.listRoots = listRoots(fn, c.stringRoots)
 		c.checkRecordReceiver()
+		c.workers.phases = phases
 		c.initHandoff()
 		if ch := tasks.completion[fn]; ch != nil {
 			if !c.shared[ch] {

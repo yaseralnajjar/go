@@ -6,7 +6,9 @@ package ownership_test
 
 import (
 	"bytes"
+	"debug/elf"
 	"encoding/json"
+	"fmt"
 	"internal/testenv"
 	"os"
 	"path/filepath"
@@ -109,6 +111,26 @@ func main(){
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The scheduler also waits on private futexes when reusing a helper.
+	// Count only transfers on the program's single static lock.
+	f, err := elf.Open(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	syms, err := f.Symbols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lock string
+	for _, sym := range syms {
+		if sym.Name == "main.mu" {
+			lock = fmt.Sprintf("futex(%#x,", sym.Value)
+		}
+	}
+	if lock == "" {
+		t.Fatal("missing mutex symbol")
+	}
 	waits, wakes := 0, 0
 	for _, file := range files {
 		b, err := os.ReadFile(file)
@@ -116,6 +138,9 @@ func main(){
 			t.Fatal(err)
 		}
 		for _, line := range strings.Split(string(b), "\n") {
+			if !strings.HasPrefix(line, lock) {
+				continue
+			}
 			if strings.Contains(line, "FUTEX_WAIT_PRIVATE") && strings.HasSuffix(line, "= 0") {
 				waits++
 			}

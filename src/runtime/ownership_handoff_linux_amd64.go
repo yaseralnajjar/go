@@ -565,8 +565,10 @@ func ownershipSchedule() {
 			ownershipDispatch(gp)
 		}
 		for i := uint(0); i < parallel; i++ {
-			ownershipJoin(i)
 			next := pending[i%ownershipBatchSize]
+			if ownershipWaitThread(&ownershipAux[i%ownershipHelpers], uint32(next.goid)) != 0 {
+				ownershipFatal()
+			}
 			status := atomic.Load(ownershipStatus(next))
 			if next.m != nil || status != _Grunnable && status != _Gdead {
 				ownershipFatal()
@@ -584,7 +586,7 @@ func ownershipSchedule() {
 			}
 			ownershipStackFree(gp)
 		} else if own.state == ownershipComputing {
-			// A loop boundary has no wait node or unmatched payload.
+			// A compute boundary has no wait node or unmatched payload.
 			// Requeue once, behind workers that can join this batch.
 			if gp == &ownershipMainG || own.payload != nil {
 				ownershipFatal()
@@ -604,6 +606,8 @@ func ownershipSchedule() {
 			ownershipPublish(wp)
 		}
 	}
+
+	ownershipStopThreads()
 
 	// First detach all waiters. Matched workers are already runnable and
 	// must not be published twice. A queued but unstarted G has no owners.

@@ -87,6 +87,13 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 				continue
 			}
 		}
+		if c.workers.phases.resume[n] {
+			// Cancellation precedes argument evaluation and any new
+			// owners introduced by this statement.
+			expanded = append(expanded, list[startList:i]...)
+			expanded = append(expanded, c.computeGuard(n.Pos()))
+			startList = i
+		}
 		list[i] = c.stmt(n, true)
 		// Expose generated failure edges in the same statement list
 		// as their live allocations. Keep the entire initializer in
@@ -620,9 +627,6 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		c.loop(n, defers, root)
 		if defers != nil {
 			defers.finish(n)
-		}
-		if c.workers.resume == n {
-			return c.resumeWorker(n)
 		}
 	case *ir.BranchStmt:
 		var first int
