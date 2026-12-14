@@ -285,6 +285,11 @@ func (g *flowGraph) invalidatesView(view, root *ir.Name) bool {
 	if binding == nil {
 		return true
 	}
+	// A factory result, including a clone, starts with owned storage.
+	// Its first append can already revoke a loan of that storage.
+	if def, ok := root.Defn.(*ir.AssignStmt); ok && def.Y != nil && def.Y.Op() == ir.OCALLFUNC {
+		return true
+	}
 	// Look backwards for an earlier append, stopping at the source's
 	// definition. Revisit the binding itself on a loop backedge.
 	seen := make(map[*flowPoint]bool)

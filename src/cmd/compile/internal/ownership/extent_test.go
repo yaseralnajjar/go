@@ -22,6 +22,8 @@ func FuzzEdgeLengths(f *testing.F) {
 	typ := types.NewSlice(types.Types[types.TUINT8])
 	x := ir.NewNameAt(pos, pkg.Lookup("x"), typ)
 	y := ir.NewNameAt(pos, pkg.Lookup("y"), typ)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("guard"), types.NewSignature(nil, nil, nil))
+	x.Curfn, y.Curfn = fn, fn
 	f.Add([]byte{0, 1, 0, 2, 1, 0, 3, 1, 128}, int64(0), int64(2))
 	f.Add([]byte{4, 0, 9, 255, 1, 2, 0, 1, 5, 255, 7, 6}, int64(1<<63-1), int64(0))
 	f.Fuzz(func(t *testing.T, buf []byte, a, b int64) {
@@ -45,10 +47,19 @@ func FuzzEdgeLengths(f *testing.F) {
 			case 3:
 				k = 1<<63 - 1
 			}
+			var rhs ir.Node = ir.NewInt(pos, k)
+			if bits&32 != 0 {
+				q := y
+				k = b
+				if p == y {
+					q, k = x, a
+				}
+				rhs = ir.NewUnaryExpr(pos, ir.OLEN, q)
+			}
 			op := (bits >> 1) % 6
 			cmp := [...]ir.Op{ir.OLT, ir.OLE, ir.OGE, ir.OGT, ir.OEQ, ir.ONE}[op]
 			v := [...]bool{n < k, n <= k, n >= k, n > k, n == k, n != k}[op]
-			test := ir.NewBinaryExpr(pos, cmp, ir.NewUnaryExpr(pos, ir.OLEN, p), ir.NewInt(pos, k))
+			test := ir.NewBinaryExpr(pos, cmp, ir.NewUnaryExpr(pos, ir.OLEN, p), rhs)
 			switch {
 			case cond == nil:
 				cond, result = test, v
@@ -61,10 +72,17 @@ func FuzzEdgeLengths(f *testing.F) {
 				cond, result = ir.NewUnaryExpr(pos, ir.ONOT, cond), !result
 			}
 		}
-		edgeLengths(cond, result, func(p *ir.Name, limit int64) {
+		c := checker{fn: fn, rangeBounds: make(map[*ir.Name]ir.Node)}
+		c.edgeLengths(cond, result, func(p *ir.Name, limit int64) {
 			if p != x && p != y || p == x && a < limit || p == y && b < limit {
 				t.Fatalf("x=%d y=%d %v is %t, inferred len(%v) >= %d", a, b, cond, result, p, limit)
 			}
 		})
+		for _, pair := range c.lengthOrder {
+			if pair == (lengthPair{x, y}) && a <= b || pair == (lengthPair{y, x}) && b <= a {
+				continue
+			}
+			t.Fatalf("x=%d y=%d %v is %t, inferred len(%v) <= len(%v)", a, b, cond, result, pair.short, pair.long)
+		}
 	})
 }

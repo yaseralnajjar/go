@@ -118,7 +118,7 @@ func (ctxt *Link) checkOwnershipText() {
 	allocStack, freeStack, protectStack := lookup("StackAlloc"), lookup("StackFree"), lookup("ProtectStack")
 	tramp, shared := lookup("MainTrampoline"), lookup("SharedChan")
 	claim, alloc := lookup("Claim"), lookup("Alloc")
-	spread := lookup("AppendSlice")
+	spread, clone, sliceBytes := lookup("AppendSlice"), lookup("CloneSlice"), lookup("SliceBytes")
 	grow, resize, claimSpan := lookup("GrowSlice"), lookup("Resize"), lookup("ClaimSpan")
 	mapEntry := func(s loader.Sym) bool {
 		return s != 0 && ldr.SymVersion(s) == sym.SymVerABIInternal && ownershipMapEntry(ldr.SymName(s))
@@ -306,7 +306,7 @@ func (ctxt *Link) checkOwnershipText() {
 				target == inits && s != ctxt.ownershipInitRunner {
 				Exitf("ownership: %s references private package initialization state", ldr.SymName(s))
 			}
-			if target == spread || target == grow || mapEntry(target) || ownershipStringEntryPoint(ldr.SymName(target)) {
+			if target == clone || target == spread || target == grow || mapEntry(target) || ownershipStringEntryPoint(ldr.SymName(target)) {
 				unit := ldr.SymUnit(s)
 				internal := unit != nil && unit.Lib.Pkg == "runtime" &&
 					(s == spread && target == grow || ownershipIndexCall(ldr.SymName(s), ldr.SymName(target)))
@@ -322,7 +322,8 @@ func (ctxt *Link) checkOwnershipText() {
 					Exitf("ownership: %s requires private map operation %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
-			if target == claim && (s != alloc || !ctxt.ownershipCall(s, r)) ||
+			if target == sliceBytes && (s != clone && s != grow || !ctxt.ownershipCall(s, r)) ||
+				target == claim && (s != alloc || !ctxt.ownershipCall(s, r)) ||
 				(target == resize || target == nextCap || target == claimSpan) && (s != grow || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
 			}
@@ -526,7 +527,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 				continue
 			}
 			switch name {
-			case "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
+			case "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipCloneSlice", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
 				// Compiler-generated operations on the worker's own storage.
 			default:
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
@@ -662,7 +663,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		// remain a leaf with no references to other code or data.
 		relocs := ldr.Relocs(s)
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
-	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimSpan", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.nextslicecap":
+	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimSpan", "runtime.ownershipCloneSlice", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.ownershipSliceBytes", "runtime.nextslicecap":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

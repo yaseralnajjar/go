@@ -22,7 +22,7 @@ func checkAppendCapacity(fn *ir.Func) {
 	shortens := make(map[*ir.Name]bool)
 	exposed := make(map[*ir.Name]bool)
 	borrower := make(map[*ir.Name]ir.Node)
-	expose := func(n ir.Node, call ir.Node) {
+	expose := func(n ir.Node, call ir.Node, observes bool) {
 		for {
 			switch x := n.(type) {
 			case *ir.SliceExpr:
@@ -30,7 +30,9 @@ func checkAppendCapacity(fn *ir.Func) {
 			case *ir.ConvExpr:
 				n = x.X
 			case *ir.Name:
-				exposed[x] = true
+				if observes {
+					exposed[x] = true
+				}
 				if call != nil {
 					borrower[x] = call
 				}
@@ -67,19 +69,19 @@ func checkAppendCapacity(fn *ir.Func) {
 		case *ir.ClosureExpr:
 			for _, v := range x.Func.ClosureVars {
 				if v.Type().IsSlice() {
-					expose(v.Outer, x)
+					expose(v.Outer, x, true)
 				}
 			}
 		case *ir.UnaryExpr:
 			if x.Op() == ir.OCAP && x.X.Type().IsSlice() {
-				expose(x.X, nil)
+				expose(x.X, nil, true)
 			}
 		case *ir.SliceExpr:
 			// The implicit high bound in s[lo:] is len(s). Any later
 			// operation that observes the capacity of that view follows
 			// the projection back to its owner through expose.
 			if !prefix[x] && (x.High != nil || x.Max != nil) {
-				expose(x.X, nil)
+				expose(x.X, nil, true)
 			}
 		case *ir.CallExpr:
 			if x.Op() == ir.OCALLFUNC {
@@ -88,9 +90,12 @@ func checkAppendCapacity(fn *ir.Func) {
 				if callee == nil || callee.Func == nil || callee.Func.Pragma&ir.Noinline == 0 {
 					call = x
 				}
-				for _, arg := range x.Args {
+				for i, arg := range x.Args {
 					if arg.Type().IsSlice() {
-						expose(arg, call)
+						// Even a length-only borrower can change stack
+						// placement if another use observes capacity.
+						observes := !cloneCallee(x) && !elementsOnly(directTarget(x), i)
+						expose(arg, call, observes)
 					}
 				}
 			} else if x.Op() == ir.OAPPEND && !x.IsDDD && typecheck.Target.OwnershipAppends[x] != nil {
@@ -148,6 +153,45 @@ func entryFrame(fn *ir.Func) bool {
 			if ir.Any(stmt, func(n ir.Node) bool { return n == fn.Nname }) {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+// elementsOnly proves a direct borrower cannot distinguish two slices
+// with identical elements and length but different capacities. Passing
+// the header on, storing it or capturing it requires a separate proof.
+func elementsOnly(fn *ir.Func, i int) bool {
+	if fn == nil || len(fn.Body) == 0 || fn.Type().Recv() != nil || i >= fn.Type().NumParams() {
+		return false
+	}
+	p, ok := fn.Type().Param(i).Nname.(*ir.Name)
+	if !ok || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) {
+		return false
+	}
+	var observes func(ir.Node) bool
+	observes = func(n ir.Node) bool {
+		if n.Op() == ir.OCLOSURE {
+			return true
+		}
+		return ir.DoChildren(n, func(child ir.Node) bool {
+			if child != p {
+				return observes(child)
+			}
+			switch n := n.(type) {
+			case *ir.IndexExpr:
+				return n.X != p
+			case *ir.RangeStmt:
+				return n.X != p
+			case *ir.UnaryExpr:
+				return n.Op() != ir.OLEN
+			}
+			return true
+		})
+	}
+	for _, stmt := range fn.Body {
+		if observes(stmt) {
+			return false
 		}
 	}
 	return true

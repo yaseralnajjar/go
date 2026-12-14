@@ -505,3 +505,49 @@ func TestRangeDeferGuardAudit(t *testing.T) {
 		})
 	}
 }
+
+// A cloned slice may be empty. On every non-empty result the record
+// must cover the entire allocation, including any unused capacity.
+func TestCloneAdoption(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("clone.audit", "audit")
+	slice := types.NewSlice(types.Types[types.TINT64])
+	p := ir.NewNameAt(pos, pkg.Lookup("s"), slice)
+	q := ir.NewNameAt(pos, pkg.Lookup("t"), slice)
+	typ := types.NewStruct([]*types.Field{
+		types.NewField(pos, pkg.Lookup("base"), types.NewPtr(types.Types[types.TUINT8])),
+		types.NewField(pos, pkg.Lookup("bytes"), types.Types[types.TUINTPTR]),
+	})
+	record := ir.NewNameAt(pos, pkg.Lookup("record"), typ)
+	a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {}}, storage: map[*ir.Name]*ir.Name{p: record}}
+	for _, mutation := range []string{"valid", "unguarded", "wrong guard", "wrong extent", "wrong width", "wrong address", "missing store", "both arms", "hidden effect"} {
+		t.Run(mutation, func(t *testing.T) {
+			n := adoptStorage(p, record, 0)
+			g := n.(*ir.IfStmt)
+			stores := g.Body[0].(*ir.AssignListStmt)
+			size := stores.Rhs[1].(*ir.BinaryExpr)
+			switch mutation {
+			case "unguarded":
+				n = stores
+			case "wrong guard":
+				g.Cond.(*ir.BinaryExpr).X.(*ir.UnaryExpr).X = q
+			case "wrong extent":
+				size.X.(*ir.ConvExpr).X = ir.NewUnaryExpr(pos, ir.OLEN, p)
+			case "wrong width":
+				size.Y = ir.NewUintptr(pos, 4)
+			case "wrong address":
+				stores.Rhs[0].(*ir.ConvExpr).X.(*ir.UnaryExpr).X = q
+			case "missing store":
+				stores.Lhs = stores.Lhs[:1]
+			case "both arms":
+				g.Else = g.Body
+			case "hidden effect":
+				size.SetInit(ir.Nodes{stores})
+			}
+			if a.validAdoption(n, p) != (mutation == "valid") {
+				t.Fatal("unexpected audit result")
+			}
+		})
+	}
+}

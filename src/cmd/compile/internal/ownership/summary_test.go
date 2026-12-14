@@ -253,3 +253,30 @@ func TestStringResultSummaryReject(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidCloneSummary(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	buf := types.NewSlice(word)
+	ptrs := types.NewSlice(types.NewPtr(word))
+	for _, tc := range []struct {
+		name    string
+		in, out *types.Type
+		mask    byte
+	}{
+		{"mutable", buf, buf, 0},
+		{"different elements", buf, types.NewSlice(types.Types[types.TUINT8]), 1},
+		{"pointers", ptrs, ptrs, 1},
+		{"not a slice", word, buf, 1},
+	} {
+		in := types.NewField(pos, types.LocalPkg.Lookup("source"), tc.in)
+		out := types.NewField(pos, nil, tc.out)
+		sig := types.NewSignature(nil, []*types.Field{in}, []*types.Field{out})
+		fn := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("Clone"), sig)
+		wire := trailer(1, freshResult, []byte{tc.mask})
+		if err := ReadSummary(strings.NewReader(wire), fn); err == nil || err.Error() != "result kind does not match signature" {
+			t.Errorf("%s: unexpected summary validation: %v", tc.name, err)
+		}
+	}
+}

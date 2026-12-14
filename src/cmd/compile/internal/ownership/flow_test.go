@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/internal/src"
 	"testing"
 )
 
@@ -80,12 +81,18 @@ func FuzzFlowLiveness(f *testing.F) {
 func FuzzFlowGrowth(f *testing.F) {
 	f.Add([]byte{1, 9, 1, 2, 9, 2, 3, 9, 1, 9, 9, 3})
 	f.Add([]byte{1, 9, 2, 2, 9, 1, 0, 9, 3})
+	f.Add([]byte{1, 9, 6, 2, 9, 1, 9, 9, 3})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		n := min(len(data)/3, 64)
 		if n < 2 {
 			return
 		}
-		src, dst := new(ir.Name), new(ir.Name)
+		owner, dst := new(ir.Name), new(ir.Name)
+		// A factory or clone can own a dynamic allocation from birth.
+		factory := data[2]&4 != 0
+		if factory {
+			owner.Defn = ir.NewAssignStmt(src.NoXPos, owner, ir.NewCallExpr(src.NoXPos, ir.OCALLFUNC, nil, nil))
+		}
 		points := make([]flowPoint, n)
 		g := flowGraph{uses: map[*ir.Name][]*flowPoint{}}
 		const (
@@ -104,9 +111,9 @@ func FuzzFlowGrowth(f *testing.F) {
 			}
 			switch data[3*i+2] & 3 {
 			case reset:
-				p.def = src
+				p.def = owner
 			case grow:
-				p.grow = src
+				p.grow = owner
 			case bind:
 				if binding >= 0 {
 					return
@@ -117,7 +124,7 @@ func FuzzFlowGrowth(f *testing.F) {
 				g.uses[dst] = append(g.uses[dst], p)
 			}
 		}
-		if binding < 0 || g.invalidatesView(dst, src) {
+		if binding < 0 || g.invalidatesView(dst, owner) {
 			return
 		}
 		type state struct {
@@ -126,7 +133,7 @@ func FuzzFlowGrowth(f *testing.F) {
 		}
 		var queue []state
 		for i := range points {
-			queue = append(queue, state{at: i})
+			queue = append(queue, state{at: i, dynamic: factory})
 		}
 		seen := map[state]bool{}
 		for len(queue) > 0 {
@@ -139,7 +146,7 @@ func FuzzFlowGrowth(f *testing.F) {
 			i := s.at
 			switch data[3*i+2] & 3 {
 			case reset:
-				s.dynamic, s.borrowed, s.invalid = false, false, false
+				s.dynamic, s.borrowed, s.invalid = factory, false, false
 			case grow:
 				s.dynamic = true
 				s.invalid = s.invalid || s.borrowed

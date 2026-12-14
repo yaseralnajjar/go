@@ -135,7 +135,8 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	fresh := n.Y == nil && p.Defn == nil
 	if n.Y != nil && p.Defn == n && len(n.Y.Init()) == 0 {
 		m, ok := n.Y.(*ir.MakeExpr)
-		fresh = ir.IsNil(n.Y) || ok && m.Op() == ir.OMAKESLICE && ir.IsConst(m.Len, constant.Int) &&
+		_, empty := cloneBase(n.Y)
+		fresh = ir.IsNil(n.Y) || empty || ok && m.Op() == ir.OMAKESLICE && ir.IsConst(m.Len, constant.Int) &&
 			(m.Cap == nil || ir.IsConst(m.Cap, constant.Int))
 	}
 	if !fresh || c.live[p] != 0 {
@@ -184,8 +185,18 @@ func adoptStorage(p, record *ir.Name, bytes int64) ir.Node {
 	base := typecheck.DotField(pos, record, 0)
 	size := typecheck.DotField(pos, record, 1)
 	addr := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OSPTR, p))
-	return typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{base, size},
-		ir.Nodes{typecheck.ConvNop(addr, base.Type()), ir.NewUintptr(pos, bytes)}))
+	var count ir.Node = ir.NewUintptr(pos, bytes)
+	if bytes == 0 {
+		capacity := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OCAP, p))
+		count = ir.NewBinaryExpr(pos, ir.OMUL, typecheck.Conv(capacity, size.Type()), ir.NewUintptr(pos, p.Type().Elem().Size()))
+	}
+	save := typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{base, size},
+		ir.Nodes{typecheck.ConvNop(addr, base.Type()), count}))
+	if bytes == 0 {
+		test := ir.NewBinaryExpr(pos, ir.ONE, ir.NewUnaryExpr(pos, ir.OCAP, p), ir.NewInt(pos, 0))
+		return typecheck.Stmt(ir.NewIfStmt(pos, test, ir.Nodes{save}, nil))
+	}
+	return save
 }
 
 func dropSlice(pos src.XPos, record *ir.Name) ir.Node {
@@ -196,10 +207,9 @@ func dropSlice(pos src.XPos, record *ir.Name) ir.Node {
 	return typecheck.Stmt(ir.NewIfStmt(pos, live, ir.Nodes{free}, nil))
 }
 
-// bulkSlice checks a temporary borrow for copy, clear or append. Neither operation
-// retains the backing array or changes the slice header. Go permits overlap
-// within a single copy, but a caller must still grant exclusive access to a
-// destination passed through a parameter.
+// bulkSlice checks a temporary slice operand. The source may overlap
+// the destination within one operation. A write through a parameter
+// still requires exclusive access from the caller.
 func (c *checker) bulkSlice(x ir.Node, write bool) {
 	if !view(x.Type()) {
 		reject(x, "bulk operation requires pointer-free slice elements")
@@ -213,9 +223,6 @@ func (c *checker) bulkSlice(x ir.Node, write bool) {
 		return
 	}
 	l := c.borrow(x)
-	if s, ok := x.(*ir.SliceExpr); ok {
-		c.viewExtent(s)
-	}
 	if write {
 		c.effects.pass(l.root, nil)
 	}

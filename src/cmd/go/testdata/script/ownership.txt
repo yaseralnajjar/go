@@ -6,6 +6,16 @@ env CGO_ENABLED=0
 env GOFLAGS=-buildvcs=false
 env GOBIN=$WORK/bin
 
+# Checked dependency selection and export files follow the build mode.
+go list -ownership -deps -export -f '{{if eq .ImportPath "example.com/demo/leaf"}}{{.GoFiles}} {{.Export}}{{end}}' .
+stdout '^\[checked.go leaf.go\] .+'
+go list -deps -export -f '{{if eq .ImportPath "example.com/demo/leaf"}}{{.GoFiles}} {{.Export}}{{end}}' .
+stdout '^\[leaf.go ordinary.go\] .+'
+! go list -ownership -m
+stderr 'cannot be used with -m or -test'
+! go list -ownership -test .
+stderr 'cannot be used with -m or -test'
+
 # Run and install must select both checked packages and the checked runtime.
 go run -ownership .
 stderr '^checked$'
@@ -43,6 +53,9 @@ go test . -args -ownership
 
 # Rejection in a dependency must prevent execution and installation.
 cp invalid.input leaf/leaf.go
+! go list -ownership -deps -export .
+stderr 'ownership:'
+go list -deps -export .
 ! go run -ownership .
 stderr 'ownership:'
 ! go install -ownership .

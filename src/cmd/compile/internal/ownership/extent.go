@@ -8,6 +8,7 @@ import (
 	"cmd/compile/internal/ir"
 	"go/constant"
 	"math"
+	"slices"
 )
 
 // Both values are lower bounds. Capacity never decreases. A slice may
@@ -22,10 +23,11 @@ func (c *checker) setExtent(p *ir.Name, e extent) {
 	c.extents[p] = e
 }
 
-// Record only an append that every following statement in this function
-// body must have passed. Nested appends preserve the old lower bound.
+// Only a direct append in the declaring block dominates all later
+// uses of this binding. A loop-local declaration starts a new slice
+// on each iteration. Conditional appends to outer slices may be skipped.
 func (c *checker) extend(p *ir.Name, count int64) {
-	if c.depth != 1 || c.live[p] != 1 {
+	if c.live[p] != c.depth {
 		return
 	}
 	e := c.extents[p]
@@ -82,7 +84,7 @@ func (c *checker) restoreLengths(mark int) {
 // or false for ||. A mixed operator starts its own scope. No checked
 // expression can change a caller's slice or string header.
 func (c *checker) logical(n *ir.LogicalExpr) {
-	mark := len(c.extentStack)
+	mark, order := len(c.extentStack), len(c.lengthOrder)
 	var prefix func(ir.Node)
 	prefix = func(v ir.Node) {
 		if m, ok := v.(*ir.LogicalExpr); ok && m.Op() == n.Op() && len(m.Init()) == 0 {
@@ -91,11 +93,12 @@ func (c *checker) logical(n *ir.LogicalExpr) {
 			return
 		}
 		c.value(v)
-		edgeLengths(v, n.Op() == ir.OANDAND, c.scopedLength)
+		c.edgeLengths(v, n.Op() == ir.OANDAND, c.scopedLength)
 	}
 	prefix(n.X)
 	c.value(n.Y)
 	c.restoreLengths(mark)
+	c.lengthOrder = c.lengthOrder[:order]
 }
 
 // lengthBounds returns lower bounds on the true and false edges of a
@@ -151,22 +154,59 @@ func (c *checker) requireLength(x *ir.Name, limit int64) {
 	}
 }
 
+type lengthPair struct{ short, long *ir.Name }
+
+// A range key is also valid for a second slice if the second slice
+// covers the first. Both headers must be unchanged between comparison,
+// range entry and index use. The elements may still be written.
+func (c *checker) compareLengths(n *ir.BinaryExpr, truth bool) {
+	header := func(v ir.Node) *ir.Name {
+		length, ok := v.(*ir.UnaryExpr)
+		if !ok || length.Op() != ir.OLEN || len(length.Init()) != 0 {
+			return nil
+		}
+		x, ok := length.X.(*ir.Name)
+		if !ok || x.Curfn != c.fn || x.IsClosureVar() || !view(x.Type()) && !x.Type().IsString() {
+			return nil
+		}
+		return x
+	}
+	x, y := header(n.X), header(n.Y)
+	if x == nil || y == nil || x == y || ir.Reassigned(x) || ir.Reassigned(y) {
+		return
+	}
+	switch n.Op() {
+	case ir.OEQ, ir.ONE:
+		if truth == (n.Op() == ir.OEQ) {
+			c.lengthOrder = append(c.lengthOrder, lengthPair{x, y}, lengthPair{y, x})
+		}
+	case ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+		if truth != (n.Op() == ir.OLT || n.Op() == ir.OLE) {
+			x, y = y, x
+		}
+		c.lengthOrder = append(c.lengthOrder, lengthPair{x, y})
+	}
+}
+
 // edgeLengths visits the length comparisons guaranteed by taking
 // one edge of cond. A true conjunction and a false disjunction require
 // both operands. On the opposite edges either operand can decide the
 // result, so neither is sufficient proof.
-func edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64)) {
+func (c *checker) edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64)) {
 	switch n := cond.(type) {
 	case *ir.LogicalExpr:
 		if truth && n.Op() == ir.OANDAND || !truth && n.Op() == ir.OOROR {
-			edgeLengths(n.X, truth, use)
-			edgeLengths(n.Y, truth, use)
+			c.edgeLengths(n.X, truth, use)
+			c.edgeLengths(n.Y, truth, use)
 		}
 	case *ir.UnaryExpr:
 		if n.Op() == ir.ONOT {
-			edgeLengths(n.X, !truth, use)
+			c.edgeLengths(n.X, !truth, use)
 		}
 	case *ir.BinaryExpr:
+		if c.rangeBounds != nil {
+			c.compareLengths(n, truth)
+		}
 		x, yes, no := lengthBounds(n)
 		if !truth {
 			yes = no
@@ -180,8 +220,8 @@ func edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64)) {
 // Comparisons dominate only their own arm. A nested truncation
 // invalidates even an incoming bound, including repeated tests of x.
 func (c *checker) guardedBlock(list ir.Nodes, cond ir.Node, truth bool) ir.Nodes {
-	mark := len(c.extentStack)
-	edgeLengths(cond, truth, c.scopedLength)
+	mark, order := len(c.extentStack), len(c.lengthOrder)
+	c.edgeLengths(cond, truth, c.scopedLength)
 	body := c.block(list)
 	for i := len(c.extentStack) - 1; i >= mark; i-- {
 		s := c.extentStack[i]
@@ -189,6 +229,7 @@ func (c *checker) guardedBlock(list ir.Nodes, cond ir.Node, truth bool) ir.Nodes
 		c.setExtent(s.x, s.old)
 	}
 	c.extentStack = c.extentStack[:mark]
+	c.lengthOrder = c.lengthOrder[:order]
 	return body
 }
 
@@ -250,6 +291,8 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 		source := c.rangeBounds[key]
 		if limit := bound(source, -1); source == x || limit > 0 && limit <= length {
 			n.SetBounded(true)
+		} else if y, ok := source.(*ir.Name); ok && slices.Contains(c.lengthOrder, lengthPair{y, x}) {
+			n.SetBounded(true)
 		}
 	}
 }
@@ -299,6 +342,26 @@ func (c *checker) indexFacts(fn *ir.Func) {
 		if x, ok := source.(*ir.Name); ok && c.resliced[x] &&
 			ir.Any(key.Defn, func(n ir.Node) bool { return prefixTarget(n) == x }) {
 			delete(c.rangeBounds, key)
+		}
+	}
+}
+
+// Entering a range body witnesses at least one element. The index
+// facts already exclude headers that can shorten during the loop.
+// A second header proved at least as long is also nonempty.
+func (c *checker) rangeLengths(loop *ir.RangeStmt) {
+	key, ok := loop.Key.(*ir.Name)
+	if !ok || key.Defn != loop {
+		return
+	}
+	x, ok := c.rangeBounds[key].(*ir.Name)
+	if !ok || x.Type().IsArray() {
+		return
+	}
+	c.scopedLength(x, 1)
+	for _, pair := range c.lengthOrder {
+		if pair.short == x {
+			c.scopedLength(pair.long, 1)
 		}
 	}
 }

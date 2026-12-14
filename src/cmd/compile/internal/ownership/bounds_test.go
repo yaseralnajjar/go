@@ -58,6 +58,8 @@ func TestExtentScope(t *testing.T) {
 		{"other branch", "if len(s)>0{s[0]=1}else{_=s[0]}"},
 		{"not enough", "if len(s)>=1{_=s[1]}"},
 		{"wrong name", "if len(t)>0{_=s[0]}"},
+		{"range may be empty", "for i:=range t{_=t[i]};_=t[0]"},
+		{"shortened in range", "v:=make([]int,1);for i:=range v{v=v[:0];_=v[0];_=i}"},
 		{"conditional append", "var a []int;if len(t)>0{a=append(a,1)};_=a[0]"},
 		{"capacity not length", "a:=make([]int,1,2);b:=a[:1];_=b[1]"},
 		{"reduced capacity", "a:=make([]int,2);b:=a[:1:1];_=b[1]"},
@@ -221,6 +223,15 @@ func TestRangeIndexReject(t *testing.T) {
 		{"address", "for i:=range s{inc(&i);_=s[i]}"},
 		{"parallel", "for i:=range s{_,i=i,len(s);_=s[i]}"},
 		{"nested", "for i:=range s{for i=range 3{};_=s[i]}"},
+		{"wrong direction", "if len(s)<len(t){return};for i:=range s{_=t[i]}"},
+		{"wrong edge", "if len(s)!=len(t){for i:=range s{_=t[i]}}"},
+		{"shorter after test", "v:=make([]int,1);if len(s)!=len(v){return};v=v[:0];for i:=range s{_=v[i]}"},
+		{"longer after test", "var v []int;if len(v)!=len(t){return};v=append(v,1);for i:=range v{_=t[i]}"},
+		{"sibling", "if len(s)==len(t){for i:=range s{_=t[i]}}else{for i:=range s{_=t[i]}}"},
+		{"nested exit", "if len(s)>1{if len(s)!=len(t){return}};for i:=range s{_=t[i]}"},
+		{"range may be empty", "for i:=range t{_=t[i]};_=t[0]"},
+		{"shortened in range", "v:=make([]int,1);for i:=range v{v=v[:0];_=v[0];_=i}"},
+		{"conditional append", "for i:=range 2{var v []int;if i==1{v=append(v,1)};_=v[0]}"},
 		{"different header", "for i:=range s{_=t[i]}"},
 		{"short view", "v:=s[:0];for i:=range s{_=v[i]}"},
 		{"shadow", "for i:=range s{if i:=len(s);i>0{_=s[i]};_=i}"},
@@ -256,6 +267,33 @@ func main(){
 	if a[3].y!=1 || a[3].x!=2 || a[0].x!=3 || a[0].y!=4 || a[1].x!=0 {return}
 	a[3]=Pair{y:a[0].x,x:a[3].y}
 	if i==4 && a[3].y==3 && a[3].x==1 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRangeLengthOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "slices"
+func prefix(a,b []int)bool{
+	if len(a)>len(b){return false}
+	for i:=range a{if a[i]!=b[i]{return false}}
+	return true
+}
+func startsWith(a,b string)bool{
+	if len(b)>=len(a) {
+		for i:=range len(a){if a[i]!=b[i]{return false}}
+		return true
+	}
+	return false
+}
+func main(){
+	a:=make([]int,2)
+	b:=slices.Clone(a)
+	if !slices.Equal(a,b){return}
+	a[1]=3
+	if slices.Equal(a,b)||!prefix(a[:1],b)||prefix(a,b[:1])||!startsWith("hi","hit"){return}
+	println("ok")
 }`)
 	checkProfiles(t, dir, "ok\n")
 }

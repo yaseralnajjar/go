@@ -70,7 +70,7 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 
 func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	c.depth++
-	mark := len(c.extentStack)
+	mark, order := len(c.extentStack), len(c.lengthOrder)
 	start := len(c.heap)
 	firstBinding := len(c.bindings)
 	var expanded ir.Nodes
@@ -100,7 +100,7 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			continue
 		}
 		if as, ok := n.(*ir.AssignStmt); ok {
-			if p, ok := as.X.(*ir.Name); ok && c.frame[p] == as && c.fixed[p] != 0 && c.growing[p] != nil {
+			if p, ok := as.X.(*ir.Name); ok && c.frame[p] == as && view(p.Type()) && c.growing[p] != nil {
 				expanded = append(expanded, list[startList:i+1]...)
 				expanded = append(expanded, adoptStorage(p, c.growing[p], c.fixed[p]))
 				startList = i + 1
@@ -125,6 +125,7 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	}
 	c.bindings = c.bindings[:firstBinding]
 	c.restoreLengths(mark)
+	c.lengthOrder = c.lengthOrder[:order]
 	c.depth--
 	return list
 }
@@ -150,7 +151,10 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 		n.Body = c.guardedBlock(n.Body, n.Cond, true)
 	case *ir.RangeStmt:
 		c.loopLengths(n)
+		mark := len(c.extentStack)
+		c.rangeLengths(n)
 		n.Body = c.block(n.Body)
+		c.restoreLengths(mark)
 	}
 	c.loops = c.loops[:len(c.loops)-1]
 	c.dead = dead // the loop may execute zero times
@@ -175,7 +179,7 @@ func (c *checker) branches(n *ir.IfStmt) {
 		if thenDead {
 			arm = n.Else
 		}
-		edgeLengths(n.Cond, !thenDead, func(x *ir.Name, limit int64) {
+		c.edgeLengths(n.Cond, !thenDead, func(x *ir.Name, limit int64) {
 			c.survivingLength(x, limit, arm)
 		})
 	}

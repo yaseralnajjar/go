@@ -42,6 +42,17 @@ type fixedAudit struct {
 func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, string)) {
 	for _, fn := range pkg.Funcs {
 		calls := pkg.OwnershipFrameCalls[fn]
+		if call := cloneWrapper(fn); call != nil && call.NoInline {
+			continue
+		}
+		if cloneResult(fn) {
+			var valid bool
+			ir.WithFunc(fn, func() { valid = lowerClone(fn) })
+			if !valid {
+				report(fn, "unverified slice clone body")
+			}
+			continue
+		}
 		if len(calls) == 0 {
 			// Inlining and other rewrites can introduce a call in a function
 			// the source checker never recorded. Check those bodies as well.
@@ -74,6 +85,11 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			}
 			var bytes, length int64
 			switch {
+			case p.Type().IsSlice() && cloneCallee(call):
+				if pkg.OwnershipAppends[call] == nil {
+					report(as, "frame audit: clone has no allocation record")
+					return
+				}
 			case p.Type().IsSlice():
 				fact, ok := fixedCallee(call)
 				if !ok {
@@ -106,7 +122,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 				return
 			}
 			a.owners[p] = frameOwner{def: as, bytes: bytes, length: length}
-			if base.Flag.LowerM > 1 {
+			if base.Flag.LowerM > 1 && bytes != 0 {
 				base.WarnfAt(as.Pos(), "ownership: verified allocation of %d bytes for %v", bytes, p)
 			}
 		})
@@ -117,7 +133,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		if oracle != nil {
 			a.findMoves(fn, oracle)
 		}
-		a.containersIn(pkg, fn)
+		a.containersIn(pkg, fn, calls)
 		if a.uses(fn, nil) {
 			for as := range a.containers {
 				if a.statements[as] == nil {

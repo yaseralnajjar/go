@@ -27,7 +27,7 @@ func frameBindings(fn *ir.Func) map[*ir.Name]*ir.AssignStmt {
 			return
 		}
 		if call.Type().IsSlice() {
-			if _, ok := fixedCallee(call); !ok {
+			if _, ok := fixedCallee(call); !ok && !cloneCallee(call) {
 				return
 			}
 			hasSlice = true

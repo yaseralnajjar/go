@@ -12,7 +12,7 @@ bin/go build -ownership -o app ./path/to/main
 ./app
 ```
 
-The same flag works with `bin/go run -ownership ./path/to/main` and `bin/go install -ownership ./path/to/main`. The test harness depends on unsupported runtime features. `go test -ownership` reports that limitation even if the package has no tests. Use `go test -args -ownership` to pass a custom flag of that name to an ordinary test binary.
+The same flag works with `bin/go run -ownership ./path/to/main` and `bin/go install -ownership ./path/to/main`. Use `bin/go list -ownership -deps -export ./path/to/main` to obtain the dependency archives for a checked build. Listing packages does not validate the final link. The module and test variants of `go list` are unavailable in this mode. The test harness depends on unsupported runtime features. `go test -ownership` reports that limitation even if the package has no tests. Use `go test -args -ownership` to pass a custom flag of that name to an ordinary test binary.
 
 The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for version 14, which adds a protocol for competing scalar channel operations. Version 12 was an intermediate build that distinguished fresh strings from strings borrowed from an input. Version 13 also tells the runtime which map keys are literals. Version 11 introduced linker growth budgets for each kind of stack. Version 10 added a scheduling hint to the launch call. Version 9 certified non-retaining string parameters in the call summaries. It keeps the field sets for method receivers and the linker-sized stack reservation table introduced in version 8. Worker calls supply a channel index for each handle. The object records the number of leading channel parameters so the linker can check each generated call. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
 
@@ -86,7 +86,7 @@ func reset(p *int) {
 
 [Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. A write through a borrowed pointer requires exclusive access for its live interval. Reads can coexist if all uses through that borrow are scalar reads. Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
 
-A local slice view borrows its source. Its capacity determines the overlap check for a call. The compiler looks for a prior append on any path to the view, including loop backedges. If an append could replace a dynamically allocated buffer while the view is live, compilation fails. The initial stack buffer remains valid across growth. [Length and capacity facts](extent.go) cover constant-size allocations, top-level self-appends, constant slice bounds and length guards on either edge of a branch. Unknown bounds keep Go's checks.
+A local slice view borrows its source. Its capacity determines the overlap check for a call. The compiler looks for a prior append on any path to the view, including loop backedges. If an append could replace a dynamically allocated buffer while the view is live, compilation fails. The initial stack buffer remains valid across growth. [Length and capacity facts](extent.go) cover constant-size allocations, self-appends in the declaring block, constant slice bounds and length guards on either edge of a branch. Unknown bounds keep Go's checks.
 
 A [returned view](viewresult.go) can also come from another package. A direct function can return its sole slice argument or a constant projection such as `return s[1:3:3]`. Each caller must establish the required length or capacity before the call. The result must be bound to a local name. The [post-escape audit](fixedaudit.go) checks that the call, source and destination still match the original proof. The result borrows the backing store and has no separate release.
 
@@ -97,6 +97,23 @@ A [returned view](viewresult.go) can also come from another package. A direct fu
 A [provably failing pointer store](store.go) can also unwind after a partial assignment. The compiler evaluates all fresh results in order before committing any store. A failure during an acquisition leaves all original destinations intact. A later bounds failure preserves earlier stores, and an already completed receive stays committed. A recovery handler can read both the new value of a local pointer and the original value held by a private array or slice. The old value remains live until the handler finishes.
 
 This lowering requires the final statement immediately after an unconditional recovery handler. The index must be provably out of range. The destination is a private zero array or a positional literal with known read-only projections. A private receive requires a queued owner, a single receiving case or direct assignment, and no competing user. [Ordering and rejection tests](store_test.go) and [allocation traces](store_linux_amd64_test.go) cover both phases. General dynamic pointer stores remain open.
+
+#### Cloning and comparing slices
+
+A local declaration can copy a slice with `b := append([]byte(nil), a...)`, `b := append([]byte{}, a...)` or `b := slices.Clone(a)`. The first form gives nil for empty input. The second gives a non-nil empty slice. The third preserves the distinction. The input and output can subsequently change independently. Slice elements must be integers or booleans. Cloning pointer elements would require a separate decision about ownership of each referent.
+
+The [compiler](clone.go) checks the body of a clone helper, including any nil guard. A fresh result borrows its input just for the call. The summary must match the signature and certify a read-only parameter. The caller acquires the full capacity of a nonempty result and releases it through the same record used for later growth. [Verifier tests](fixedaudit_test.go) vary the guard, base, width and capacity. [Mapping traces](clone_linux_amd64_test.go) check releases after a loop restart and an early return.
+
+A comparison can establish that one stable slice is at least as long as another. A range index for the shorter slice then applies to both. [Equality lowering](sliceequal.go) preserves the length check and uses Go's memory comparison for a complete elementwise equality loop with no other effects. [Tests](clone_test.go) check nil and empty inputs, different element widths, early exits and counters in the loop body.
+
+The [clone workload](testdata/bench/clone/main.go) clones 4,096 bytes, checks equality, changes the first byte and checks inequality, 4,096 times. The table counts source bytes cloned per second. Measurements include process startup, with 51 alternating runs per mode pinned to one CPU on Linux/amd64 v1. Compilation time covers the main package with dependency archives already built.
+
+| Workload | Mode | Median compiler ms | Median wall ms | p95 wall ms | Median CPU ms | Median peak KiB | Bytes/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Clone](testdata/bench/results/linux-amd64-v14-clone.json) | Ordinary | 13.31 | 11.01 | 19.59 | 9.47 | 6,444 | 1,523,434,272 |
+| Clone | Ownership | 12.03 | 1.46 | 1.66 | 0.74 | 52 | 11,484,125,270 |
+
+The comparison loop accounts for much of the difference. Before bulk equality lowering, a separate run measured 11.42 ms checked and 10.36 ms ordinary. These timings cannot isolate the cost of reclamation or predict results for other workloads.
 
 #### Bulk operations on slices
 

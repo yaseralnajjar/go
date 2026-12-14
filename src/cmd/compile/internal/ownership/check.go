@@ -81,6 +81,11 @@ func Check(pkg *ir.Package) {
 	ownedMaps := make(map[*ir.Func]*ownerMapPlan)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
+			if isClone(fn) {
+				saveSummary(pkg, fn, ir.OwnershipSummary{Result: freshResult})
+				return
+			}
+			lowerLocalClones(fn)
 			lowerReduction(pkg, fn)
 			lowerChains(fn)
 			lowerLocalRecords(fn)
@@ -148,7 +153,17 @@ func Check(pkg *ir.Package) {
 			reject(fn, "multiple results require a named function returning integers or booleans or static strings")
 			continue
 		}
+		if call := cloneWrapper(fn); call != nil {
+			call.NoInline = true
+			fn.Pragma |= ir.Nosplit
+			continue
+		}
 		switch pkg.OwnershipSummaries[fn].Result {
+		case freshResult:
+			if cloneResult(fn) {
+				fn.Pragma |= ir.Nosplit
+				continue
+			}
 		case fixedSliceResult, viewResult:
 			fn.Pragma |= ir.Nosplit
 			continue // the entire body is a verified allocation or projection
@@ -347,6 +362,7 @@ type checker struct {
 	extents         map[*ir.Name]extent
 	extentStack     []savedExtent // bounds valid only in the current block or expression
 	resliced        map[*ir.Name]bool
+	lengthOrder     []lengthPair          // stable len(short) <= len(long) in the current scope
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or constant trip count
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool

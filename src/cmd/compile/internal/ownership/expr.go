@@ -477,6 +477,7 @@ func (c *checker) borrow(a ir.Node) loan {
 			l = c.place(n.X)
 		} else {
 			l = c.borrow(n.X)
+			c.viewExtent(n)
 		}
 		width := n.Type().Elem().Size()
 		if width == 0 || l.hi < 0 {

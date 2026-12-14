@@ -157,7 +157,8 @@ func fixedHost(fn *ir.Func) bool {
 
 func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, direct bool) {
 	fact, ok := fixedCallee(call)
-	if !ok {
+	clone := cloneCallee(call)
+	if !ok && !clone {
 		if f, ok := call.Fun.(*ir.Name); ok && f.Class == ir.PFUNC {
 			reject(call, "no fixed slice certificate for "+f.Sym().String())
 		} else {
@@ -170,10 +171,19 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		reject(as, "fixed slice result requires a local declaration in a synchronous scalar function")
 		return
 	}
-	if _, grows := c.growing[p]; grows {
+	if _, grows := c.growing[p]; grows || clone {
+		if c.growing == nil {
+			c.growing = make(map[*ir.Name]*ir.Name)
+		}
 		// A full definition precedes the field stores so the record is
 		// dead on entry even when control returns before the first append.
 		record := c.sliceRecord(p)
+		if clone {
+			if typecheck.Target.OwnershipAppends == nil {
+				typecheck.Target.OwnershipAppends = make(map[*ir.CallExpr]*ir.Name)
+			}
+			typecheck.Target.OwnershipAppends[call] = record
+		}
 		as.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), record, nil)))
 	}
 	recordFrameCall(c.fn, p, call)
@@ -183,7 +193,12 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		c.fixed = make(map[*ir.Name]int64)
 	}
 	c.fixed[p] = int64(fact.SliceCap * fact.ElemBytes)
-	c.setExtent(p, extent{capacity: int64(fact.SliceCap)})
+	if clone {
+		length := c.spreadLength(call.Args[len(call.Args)-1])
+		c.setExtent(p, extent{length, length})
+	} else {
+		c.setExtent(p, extent{capacity: int64(fact.SliceCap)})
+	}
 	c.heap = append(c.heap, p)
 }
 
@@ -192,6 +207,11 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 func CheckFixedSlices(pkg *ir.Package, optimize bool) {
 	checkFixedFactories(pkg)
 	checkFixedConsumers(pkg, optimize, reject)
+	if optimize {
+		for _, fn := range pkg.Funcs {
+			lowerSliceEqual(fn)
+		}
+	}
 }
 
 // Re-derive the local certificate from the final body and compare it with

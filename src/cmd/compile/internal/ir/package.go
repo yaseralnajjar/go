@@ -65,7 +65,7 @@ type Package struct {
 	// OwnershipDrains marks loops that consume a message or break on every iteration.
 	OwnershipDrains map[*ForStmt]bool
 
-	// OwnershipAppends associates checked self-appends with their backing allocation records.
+	// OwnershipAppends associates checked self-appends and slice clones with their backing allocation records.
 	OwnershipAppends map[*CallExpr]*Name
 
 	// OwnershipMaps lists the nonescaping local maps lowered after ordering.

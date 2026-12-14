@@ -348,17 +348,7 @@ func ownershipAppendSlice(dst slice, src unsafe.Pointer, n int, width uintptr, s
 }
 
 //go:nosplit
-func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage) slice {
-	if num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap ||
-		width == 0 || width > 8 || width&(width-1) != 0 {
-		ownershipFatal()
-	}
-	shift := uint(sys.TrailingZeros64(uint64(width))) & 63
-	capacity := uintptr(nextslicecap(newLen, oldCap))
-	if capacity > maxAlloc>>shift {
-		ownershipFatal()
-	}
-	size := capacity << shift
+func ownershipSliceBytes(size uintptr) uintptr {
 	// Match roundupsize for pointer-free elements. Iterating the small
 	// size classes keeps the freestanding entry independent of bounds panics.
 	if size <= maxSmallSize-gc.MallocHeaderSize {
@@ -372,6 +362,47 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 		// Round large pointer-free objects to Go heap pages.
 		size = (size + pageSize - 1) &^ (pageSize - 1)
 	}
+	return size
+}
+
+// ownershipCloneSlice creates the backing array for append([]T{}, s...).
+// A clone crosses the call boundary as a normal slice. Allocate exactly
+// cap*width bytes, without the private reserve used for local growth.
+//
+//go:nosplit
+func ownershipCloneSlice(s slice, width uintptr, nilBase bool) slice {
+	if s.len == 0 {
+		if nilBase {
+			return slice{}
+		}
+		return slice{array: unsafe.Pointer(&zerobase)}
+	}
+	if width == 0 || width > 8 || width&(width-1) != 0 {
+		ownershipFatal()
+	}
+	shift := uint(sys.TrailingZeros64(uint64(width))) & 63
+	if uintptr(s.len) > maxAlloc>>shift {
+		ownershipFatal()
+	}
+	n := uintptr(s.len) << shift
+	size := ownershipSliceBytes(n)
+	p := ownershipAlloc(size)
+	memmove(p, s.array, n)
+	return slice{p, s.len, int(size >> shift)}
+}
+
+//go:nosplit
+func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage) slice {
+	if num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap ||
+		width == 0 || width > 8 || width&(width-1) != 0 {
+		ownershipFatal()
+	}
+	shift := uint(sys.TrailingZeros64(uint64(width))) & 63
+	capacity := uintptr(nextslicecap(newLen, oldCap))
+	if capacity > maxAlloc>>shift {
+		ownershipFatal()
+	}
+	size := ownershipSliceBytes(capacity << shift)
 	const pageBytes = unsafe.Sizeof(ownershipPage{})
 	const spanBytes = unsafe.Sizeof(ownershipSpan{})
 	inSpan := storage.bytes == spanBytes && uintptr(old)-uintptr(unsafe.Pointer(&ownershipPages)) < unsafe.Sizeof(ownershipPages)

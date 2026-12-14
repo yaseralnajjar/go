@@ -61,6 +61,11 @@ func freshPointerType(sig *types.Type) bool {
 	return sig.NumResults() == 1 && pointer(sig.Result(0).Type) && validOwnedBytes(sig.Result(0).Type.Elem().Size())
 }
 
+func validFreshResult(sig *types.Type, readOnly []byte) bool {
+	return freshPointerType(sig) || freshStringType(sig) ||
+		!sig.HasShape() && cloneSignature(sig) && readsParam(readOnly, 0)
+}
+
 func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
 	for _, fn := range checked {
 		if !concreteDeclaration(fn) {
@@ -110,7 +115,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
-	if fact.Result == freshResult && !freshPointerType(fn.Type()) && !freshStringType(fn.Type()) {
+	if fact.Result == freshResult && !validFreshResult(fn.Type(), fact.ReadOnly) {
 		base.FatalfAt(fn.Pos(), "invalid fresh ownership summary for %v", fn)
 	}
 	if len(fact.ReadOnly) != (fn.Type().NumParams()+7)/8 {
@@ -157,7 +162,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	} else if fact.Result == fixedSliceResult {
 		validResult = validFixedSummary(fn, *fact)
 	} else if fact.Result == freshResult {
-		validResult = freshPointerType(sig) || freshStringType(sig)
+		validResult = validFreshResult(sig, fact.ReadOnly)
 	} else if fact.Result != 0 {
 		validResult = sig.NumResults() == 1 && (pointer(sig.Result(0).Type) || stringRelayType(sig))
 	}
