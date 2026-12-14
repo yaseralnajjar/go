@@ -1,0 +1,93 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"strings"
+	"testing"
+)
+
+const readWithError = `package main
+import "errors"
+
+var calls int
+//go:noinline
+func read(i int)(int,error){
+ calls++
+ if i==0{return 1,errors.New("")}
+ if i<0{return 2,errors.New("negative")}
+ return i,nil
+}
+func validate(i int)error{
+ if i<0{return errors.New("invalid")}
+ return nil
+}
+`
+
+func TestPrivateErrorResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", readWithError+`
+func main(){
+ n,e:=read(0)
+ if e==nil||e.Error()!=""||n!=1{return}
+ k,f:=read(-1)
+ if f!=nil{if f.Error()!="negative"||k!=2{return}}else{return}
+ if m,g:=read(4);m!=4||g!=nil{return}
+ if err:=validate(-1);nil!=err{if err.Error()!="invalid"{return}}else{return}
+ if calls!=3{return}
+ for i:=range 10 {
+  v,err:=read(i-5)
+  if nil==err{if v!=i-5{return}}else{if v==2&&err.Error()!="negative"{return}}
+ }
+ _,bad:=read(-1)
+ if bad==nil{return}
+ if bad.Error()=="negative"&&calls==14{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestPrivateNilError(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func read()(int,error){return 7,nil}
+func main(){if n,err:=read();err==nil&&n==7{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestPrivateErrorReject(t *testing.T) {
+	dir := setup(t)
+	for _, tc := range []struct{ name, src string }{
+		{"unchecked", "func main(){_,e:=read(1);println(e.Error())}"},
+		{"escaped arm", "func main(){_,e:=read(1);if e!=nil{println(e.Error())};println(e.Error())}"},
+		{"conditional exit", "func main(){_,e:=read(1);if e==nil{if calls==5{return}};println(e.Error())}"},
+		{"wrong arm", "func main(){_,e:=read(1);if e==nil{println(e.Error())}}"},
+		{"wrong condition", "func main(){_,e:=read(1);if e!=nil||e.Error()==\"\"{println(\"bad\")}}"},
+		{"wrong error", "func main(){_,e:=read(-1);_,f:=read(1);if e!=nil{println(f.Error())}}"},
+		{"reassigned", "func main(){_,e:=read(1);if e!=nil{e=nil;println(e.Error())}}"},
+		{"escape", "func main(){_,e:=read(1);p:=&e;_=p}"},
+		{"copy", "func main(){_,e:=read(1);f:=e;_=f}"},
+		{"defer", "func main(){_,e:=read(-1);if e!=nil{defer e.Error()}}"},
+		{"capture", "func main(){_,e:=read(1);f:=func()bool{return e!=nil};_=f()}"},
+		{"indirect", "func main(){f:=read;_,e:=f(1);_=e}"},
+		{"exported generic", "func Escape[T any](x T)error{return validate(3)};func main(){}"},
+		{"discard", "func main(){read(1)}"},
+		{"forward", "func wrap()(int,error){return read(1)};func main(){_,e:=wrap();_=e}"},
+		{"dynamic", "func wrap(s string)error{return errors.New(s)};func main(){e:=wrap(\"test\");_=e}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", readWithError+tc.src)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			want := "ownership:"
+			if tc.name == "exported generic" {
+				want = "cannot appear in package export data"
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, want) || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("%v %s", err, out)
+			}
+		})
+	}
+}

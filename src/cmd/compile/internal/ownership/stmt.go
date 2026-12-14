@@ -566,6 +566,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if defers != nil {
 			defers.finish(n)
 		}
+		if c.workers.resume == n {
+			return c.resumeWorker(n)
+		}
 	case *ir.BranchStmt:
 		var first int
 		switch {

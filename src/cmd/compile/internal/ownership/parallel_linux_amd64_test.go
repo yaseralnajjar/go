@@ -186,11 +186,11 @@ func main(){
 	}
 }
 
-func TestParallelWorkerAfterWait(t *testing.T) {
+func TestParallelWorkerAfterQuery(t *testing.T) {
 	requireWorkerTrace(t)
 	dir := setup(t)
 	write(t, dir, "main.go", parallelProgram+`func compute(c chan int,n int){
-		if cap(c)!=1{return}
+		if cap(c)!=1{return};println("checked")
 		for i:=range iterations {n+=i}
 		c<-n
 	}
@@ -205,11 +205,16 @@ func TestParallelWorkerAfterWait(t *testing.T) {
 		t.Fatalf("build: %v %s", err, out)
 	}
 	trace := filepath.Join(dir, "trace")
-	if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=clone", "-o", trace, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+	if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=clone,write", "-o", trace, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "checked\nchecked\npass\n" {
 		t.Fatalf("run: %v %q", err, out)
 	}
-	if b, err := os.ReadFile(trace); err != nil || len(b) != 0 {
-		t.Fatalf("unexpected thread start: %v %s", err, b)
+	b, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, after, ok := strings.Cut(string(b), "clone(")
+	if !ok || strings.Count(before, "checked") != 2 || strings.Contains(after, "clone(") {
+		t.Fatalf("want one helper after both queries: %s", b)
 	}
 }
 
@@ -288,5 +293,97 @@ func main(){
 				t.Fatalf("%d traces, unexpected allocation or thread count: %s", len(files), parent)
 			}
 		})
+	}
+}
+
+// A buffered receive need not park. Check the parallel computation using
+// the thread that performs each write, separately from the final sum.
+func TestParallelAfterReceive(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+`type block [2048]int
+func compute(in chan *block,out chan int){
+ p:=<-in
+ n:=p[2047]
+ for i:=range iterations{n+=i}
+ p[2047]=n
+ println("worker")
+ out<-p[2047]
+}
+func main(){
+ in:=make(chan *block,4)
+ out:=make(chan int)
+ for i:=range 4{p:=new(block);p[2047]=i;in<-p}
+ for range 4 {go compute(in,out)}
+ sum:=0
+ for range 4{v:=<-out;sum+=v}
+ if sum==4*totalWork+6{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		app := filepath.Join(dir, "app")
+		for _, tc := range []struct {
+			inject  string
+			threads int
+		}{{"", 4}, {"clone:error=EAGAIN", 1}, {"clone:error=EAGAIN:when=2", 2}, {"clone:error=EAGAIN:when=3", 3}} {
+			trace := filepath.Join(t.TempDir(), "trace")
+			args := []string{"-ff", "-qq", "-e", "trace=clone,write", "-o", trace}
+			if tc.inject != "" {
+				args = append(args, "-e", "inject="+tc.inject)
+			}
+			if out, err := testenv.Command(t, "strace", append(args, app)...).CombinedOutput(); err != nil || string(out) != strings.Repeat("worker\n", 4)+"pass\n" {
+				t.Fatalf("%s: %v %q", tc.inject, err, out)
+			}
+			files, err := filepath.Glob(trace + ".*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writers := 0
+			for _, file := range files {
+				b, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(b), "worker") {
+					writers++
+				}
+			}
+			if writers != tc.threads {
+				t.Fatalf("%s: %d threads did work, want %d", tc.inject, writers, tc.threads)
+			}
+		}
+	}
+}
+
+// The worker has received an owner and made main runnable. Main exits
+// before the loop is dispatched. Only the cancellation edge may run.
+func TestCancelQueuedCompute(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+`type block [2048]int
+func compute(in chan *block,out chan int){
+ p:=<-in
+ out<-p[0]
+ n:=0
+ for i:=range iterations{n+=i}
+ if p[0]+n>0{println("unexpected")}
+}
+func main(){
+ in:=make(chan *block,1)
+ out:=make(chan int)
+ p:=new(block)
+ p[0]=3
+ in<-p
+ go compute(in,out)
+ x:=<-out
+ if x==3{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 B write -1 -B -A", 16384)
 	}
 }

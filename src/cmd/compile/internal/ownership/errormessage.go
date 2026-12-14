@@ -8,6 +8,7 @@ import (
 	"go/constant"
 	"slices"
 
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -100,6 +101,10 @@ func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func) {
 		fn.Body = nil
 		return true
 	})
+	lowerErrorResults(pkg)
+	if base.Errors() != 0 {
+		return
+	}
 	for _, fact := range pkg.OwnershipSummaries {
 		if fact.Result == messageResult {
 			for _, fn := range pkg.Funcs {

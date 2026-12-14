@@ -61,6 +61,7 @@ will be written to that directory.
 
 The -ownership flag selects the experimental GC-free linux/amd64 mode.
 It checks the packages being built and their explicit dependencies.
+It enables the purego build tag to select Go alternatives to assembly.
 The flag also applies to go run and go install. The go test harness
 requires runtime features that ownership mode does not yet support.
 

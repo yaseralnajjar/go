@@ -67,7 +67,9 @@ func BuildInit(ld *modload.Loader) {
 		// entry and allocator out of ordinary runtime archives altogether.
 		// Runtime tests enable goownership alone against the ordinary
 		// library. Select the checked library only for ownership builds.
-		cfg.BuildContext.ToolTags = append(cfg.BuildContext.ToolTags, "goownership", "goownership.std")
+		// Use the conventional portable implementation when a package
+		// supplies one. The compiler still checks every selected body.
+		cfg.BuildContext.ToolTags = append(cfg.BuildContext.ToolTags, "goownership", "goownership.std", "purego")
 		if cfg.BuildContext.InstallSuffix != "" {
 			cfg.BuildContext.InstallSuffix += "_"
 		}

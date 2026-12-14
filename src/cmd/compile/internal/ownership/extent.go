@@ -82,6 +82,10 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 			return extent{capacity: e.capacity}
 		}
 	}
+	if window, ok := c.offsetWindow(n, e.capacity); ok {
+		n.SetBounded(true)
+		return window
+	}
 	if lo < 0 || hi < lo || limit < hi {
 		return extent{}
 	}

@@ -135,10 +135,11 @@ func (ctxt *Link) checkOwnershipText() {
 	stackTarget := lookup("StackTarget")
 	lock, unlock := lookup("MutexLock"), lookup("MutexUnlock")
 	futex := ldr.Lookup("runtime.futex", sym.SymVerABI0)
+	pause := ldr.Lookup("runtime.procyieldAsm", sym.SymVerABI0)
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
 	schedule, startMain, startWorker := lookup("Schedule"), lookup("StartMain"), lookup("StartWorker")
 	workerTramp, spawn, exchange := lookup("WorkerTrampoline"), lookup("Spawn"), lookup("Exchange")
-	channelIndex := lookup("ChannelIndex")
+	channelIndex, compute := lookup("ChannelIndex"), lookup("Compute")
 	caller, receive, closeChan := lookup("Caller"), lookup("Receive"), lookup("Close")
 	workerExchange, core := lookup("WorkerExchange"), lookup("ExchangeCore")
 	drainPointer := lookup("DrainPointer")
@@ -184,6 +185,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[selection] = []loader.Sym{register, await}
 		callers[selectPeer] = []loader.Sym{probe, closeChan, waitMatch}
 		callers[workerID] = []loader.Sym{adapter}
+		callers[compute] = workers
 		callers[workerExchange] = workers
 		callers[exchange] = []loader.Sym{main}
 		callers[core] = []loader.Sym{exchange, workerExchange, receive}
@@ -201,7 +203,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[startWorker] = []loader.Sym{schedule, parallel}
 		callers[fork], callers[join] = []loader.Sym{parallel}, []loader.Sym{schedule}
 		callers[dispatch] = []loader.Sym{schedule, fork}
-		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, channelIndex, await}
+		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, channelIndex, await, compute}
 		callers[allocStack] = []loader.Sym{startMain, startWorker}
 		callers[freeStack] = []loader.Sym{schedule}
 		callers[adapter] = []loader.Sym{workerTramp}
@@ -232,18 +234,18 @@ func (ctxt *Link) checkOwnershipText() {
 		// Keep data references separate from direct calls. Only these
 		// routines may address the scheduler's private storage.
 		dataUsers = map[loader.Sym][]loader.Sym{
-			aux:       {fork, join, channelIndex},
+			aux:       {fork, join, channelIndex, compute},
 			queue:     {publish, take},
 			waitState: {probe, waitMatch, waitCancel, schedule, closeChan},
 			record:    {main, adapter},
-			workerG:   {selection, selectPeer, schedule, parallel, workerExchange, ptrWorker, waitMatch, caller},
-			state:     {entry, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, channelIndex, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
+			workerG:   {selection, selectPeer, schedule, parallel, compute, workerExchange, ptrWorker, waitMatch, caller},
+			state:     {entry, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, compute, channelIndex, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
 		}
 		mainGUsers = []loader.Sym{allocStack, freeStack, stackCheck, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer}
 	}
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var matchWakes, cancelWakes, launchPuts, wakePuts int
-	var forks, joins, childCalls, returns int
+	var forks, joins, childCalls, returns, yields int
 	cpuCheck := lookup("CheckCPU")
 	checkedCPU := false
 	var unsupported loader.Sym
@@ -313,6 +315,9 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == futex && (s != lock && s != unlock || !isText || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: invalid futex call in %s", ldr.SymName(s))
 			}
+			if target == pause && (s != lock || !isText || !ctxt.ownershipCall(s, r)) {
+				Exitf("ownership: invalid spin delay in %s", ldr.SymName(s))
+			}
 			if target == lock || target == unlock {
 				unit := ldr.SymUnit(s)
 				want := "sync.lock"
@@ -375,8 +380,11 @@ func (ctxt *Link) checkOwnershipText() {
 						childCalls++
 					}
 				case park:
-					if s == channelIndex {
+					switch s {
+					case channelIndex:
 						returns++
+					case compute:
+						yields++
 					}
 				case ready:
 					if s == schedule {
@@ -428,10 +436,12 @@ func (ctxt *Link) checkOwnershipText() {
 	// The child can only enter the worker dispatcher. Every channel
 	// operation has to pass the return to the scheduler M. Programs
 	// without any such operations have no channel index helper.
-	if handoff && (forks != 1 || joins != 1 || childCalls != 1 || channelIndex != 0 && ldr.AttrReachable(channelIndex) && returns != 1) {
+	if handoff && (forks != 1 || joins != 1 || childCalls != 1 ||
+		channelIndex != 0 && ldr.AttrReachable(channelIndex) && returns != 1 ||
+		compute != 0 && ldr.AttrReachable(compute) && yields != 1) {
 		Exitf("ownership: incomplete or duplicate parallel worker transitions")
 	}
-	if handoff && (matchWakes != wantWakes || cancelWakes != 1 || launchPuts != 2 || wakePuts != 1) {
+	if handoff && (matchWakes != wantWakes || cancelWakes != 1 || launchPuts != 3 || wakePuts != 1) {
 		Exitf("ownership: incomplete or duplicate runnable publication")
 	}
 	if handoff && (puts != 1 || gets != 1) {
@@ -604,7 +614,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 			switch name {
 			case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
 				// The compiler forbids suspension in a critical section.
-			case "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
+			case "runtime.ownershipCompute", "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
 				// Compiler-generated operations on the worker's own storage.
 			default:
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
@@ -746,7 +756,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipTryParallel", "runtime.ownershipChannelIndex", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
+	case "runtime.ownershipCompute", "runtime.ownershipTryParallel", "runtime.ownershipChannelIndex", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.(*ownershipSelection).clearOffers", "runtime.ownershipSelectPut", "runtime.ownershipUnselect", "runtime.ownershipSelectionSlot", "runtime.ownershipSelectPeer", "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":
@@ -763,7 +773,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return ownershipUserStacks() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.futex":
+	case "runtime.futex", "runtime.procyieldAsm":
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && relocs.Count() == 0
 	case "runtime.gogo":
@@ -962,8 +972,16 @@ func (sc *ownershipHeights) recursiveStep(root loader.Sym) int {
 	for len(work) != 0 {
 		s := work[len(work)-1]
 		work = work[:len(work)-1]
-		if sc.ownershipGuarded[s] {
+		if guard := sc.ownershipGuarded[s]; guard != nil {
 			step = max(step, sc.callSize+sc.checkBound(s))
+			// computeHeight cuts these edges. Their targets may have
+			// larger frames, so include each in this stack's budget.
+			for _, next := range guard.next {
+				if !seen[next] {
+					seen[next] = true
+					work = append(work, next)
+				}
+			}
 		}
 		_, edges := sc.computeHeight(s, true)
 		for _, e := range edges {
@@ -1032,17 +1050,21 @@ func (sc *ownershipHeights) reportOwnershipChain(s loader.Sym, remaining int) {
 	fmt.Printf("    %d bytes over limit\n", -remaining)
 }
 
-// Each function admitted here has a compiler-generated unconditional
-// entry check. Independently require that it is the first call in the
-// function and that every direct self edge is an ordinary call. Indirect
-// calls and recursion through other symbols retain the full cycle check.
-func (ctxt *Link) ownershipStackChecks() map[loader.Sym]bool {
+type ownershipGuard struct {
+	depth int32
+	next  []loader.Sym
+}
+
+// Identify checked entries before deciding which calls to cut. Each
+// compiler-generated unconditional entry check must be the first call.
+// Only direct transitions between checked entries receive a fresh budget.
+func (ctxt *Link) ownershipStackChecks() map[loader.Sym]*ownershipGuard {
 	ldr := ctxt.loader
 	check := ldr.Lookup("runtime.ownershipStackCheck", sym.SymVerABIInternal)
 	if check == 0 || !ldr.AttrReachable(check) {
 		return nil
 	}
-	guarded := make(map[loader.Sym]bool)
+	guarded := make(map[loader.Sym]*ownershipGuard)
 	for _, s := range ctxt.Textp {
 		unit := ldr.SymUnit(s)
 		if unit == nil || !unit.Lib.Ownership {
@@ -1050,31 +1072,43 @@ func (ctxt *Link) ownershipStackChecks() map[loader.Sym]bool {
 		}
 		rs := ldr.Relocs(s)
 		called := false
-		var pcsp *obj.PCIter
-		var checkedSP int32
 		for i := 0; i < rs.Count(); i++ {
 			r := rs.At(i)
 			if !r.Type().IsDirectCall() {
 				continue
 			}
-			switch r.Sym() {
-			case check:
+			if r.Sym() == check {
 				if called || !ctxt.ownershipCall(s, r) {
 					Exitf("ownership: invalid stack check ordering in %s", ldr.SymName(s))
 				}
-				pcsp = obj.NewPCIter(uint32(ctxt.Arch.MinLC))
+				pcsp := obj.NewPCIter(uint32(ctxt.Arch.MinLC))
 				pcsp.Init(ldr.Data(ldr.Pcsp(s)))
-				checkedSP = ownershipCallDepth(pcsp, r)
-				if checkedSP < 0 {
+				depth := ownershipCallDepth(pcsp, r)
+				if depth < 0 {
 					Exitf("ownership: invalid stack check depth in %s", ldr.SymName(s))
 				}
-				guarded[s] = true
-			case s:
-				if guarded[s] && (!ctxt.ownershipCall(s, r) || ownershipCallDepth(pcsp, r) != checkedSP) {
-					Exitf("ownership: invalid recursive call in %s", ldr.SymName(s))
-				}
+				guarded[s] = &ownershipGuard{depth: depth}
 			}
 			called = true
+		}
+	}
+	for _, s := range ctxt.Textp {
+		guard := guarded[s]
+		if guard == nil {
+			continue
+		}
+		pcsp := obj.NewPCIter(uint32(ctxt.Arch.MinLC))
+		pcsp.Init(ldr.Data(ldr.Pcsp(s)))
+		rs := ldr.Relocs(s)
+		for i := 0; i < rs.Count(); i++ {
+			r := rs.At(i)
+			if !r.Type().IsDirectCall() || guarded[r.Sym()] == nil {
+				continue
+			}
+			if !ctxt.ownershipCall(s, r) || ownershipCallDepth(pcsp, r) != guard.depth {
+				Exitf("ownership: invalid recursive call in %s", ldr.SymName(s))
+			}
+			guard.next = append(guard.next, r.Sym())
 		}
 	}
 	return guarded

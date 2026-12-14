@@ -22,7 +22,26 @@ func ownershipMutexLock(state *uint32) {
 	if atomic.Cas(state, 0, 1) {
 		return
 	}
-	for atomic.Xchg(state, 2) != 0 {
+	for first := true; ; first = false {
+		// Give a short critical section a chance to finish without a
+		// syscall. Use the ordinary runtime's spin budget and stop as
+		// soon as another waiter has marked the lock contended.
+		for range mutexActiveSpinCount {
+			if atomic.Load(state) != 1 {
+				break
+			}
+			procyieldAsm(mutexActiveSpinSize)
+		}
+
+		// Only a new arrival may acquire without a wake obligation.
+		// After a wait, even a spurious wake must preserve the chain.
+		// Avoid an exchange if another waiter already marked the lock.
+		if first && atomic.Load(state) == 0 && atomic.Cas(state, 0, 1) {
+			return
+		}
+		if atomic.Load(state) != 2 && atomic.Xchg(state, 2) == 0 {
+			return
+		}
 		r := futex(unsafe.Pointer(state), _FUTEX_WAIT_PRIVATE, 2, nil, nil, 0)
 		if r != 0 && r != -_EINTR && r != -_EAGAIN {
 			ownershipFatal()

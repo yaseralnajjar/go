@@ -40,7 +40,21 @@ cases = {
         "func maxValue[T constraints.Integer](a, b T) T {if a>b {return a};return b}",
         "maxValue(uint64(41), uint64(7)) == 41 && maxValue(-3, -8) == -3",
     ),
-    "xxhash.Sum64": ("github.com/cespare/xxhash/v2", "", "xxhash.Sum64(nil) == 0xef46db3751d8e999"),
+    "xxhash.Sum64": (
+        "github.com/cespare/xxhash/v2",
+        """func sums() uint64 {
+            var total uint64
+            buf := make([]byte, 4104)
+            for i := range buf { buf[i] = byte(i*i + 29*i + 17) }
+            for off := range 8 {
+                for n := range 4097 {
+                    total = total*1099511628211 ^ xxhash.Sum64(buf[off:n+off])
+                }
+            }
+            return total
+        }""",
+        "xxhash.Sum64(nil) == 0xef46db3751d8e999 && sums() == 3092936375507435022",
+    ),
     "uuid.MustParse": (
         "github.com/google/uuid", "",
         'uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8") == uuid.NameSpaceDNS',
@@ -116,8 +130,8 @@ def main():
             for source in sorted((here.parent / "bench").glob("*/main.go")):
                 report[source.parent.name] = compare(fork, official, source, app, env)
             # Compare ordinary code and debug information for APIs outside
-            # the checked subset of sync and sync/atomic.
-            for name in ("typedatomic.go", "typedsync.go"):
+            # the checked subsets of sync, sync/atomic and errors.
+            for name in ("typedatomic.go", "typedsync.go", "joinederrors.go"):
                 source = here / name
                 stock = check(official, source, app, dict(env, GOCACHE=str(root / "stock-cache")))
                 ordinary = check(fork, source, app, dict(env, GOCACHE=str(root / "fork-cache")))

@@ -141,6 +141,7 @@ type Package struct {
 type OwnershipSummary struct {
 	Frozen              bool // specialized to package-local immutable data
 	Unwinds             bool // private panic result, never exported
+	ErrorResult         bool // private text and presence results, never exported
 	Result              uint64
 	MinLength           uint64        // required length of the first slice parameter
 	View                OwnershipView // present only for a returned slice view

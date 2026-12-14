@@ -81,6 +81,10 @@ type pkgWriter struct {
 	typsIdx     map[types2.Type]index
 	objsIdx     map[types2.Object]index
 
+	// In checked builds an unused method can retain its signature
+	// without encoding or exporting its implementation.
+	omittedMethods map[*types2.Func]bool
+
 	// Maps from types2.Objects back to their syntax.Decl.
 
 	funDecls  map[*types2.Func]*syntax.FuncDecl
@@ -1206,6 +1210,9 @@ func (w *writer) funcExt(obj *types2.Func) {
 	}
 
 	sig, block := obj.Type().(*types2.Signature), decl.Body
+	if base.Flag.Ownership && w.p.omittedMethods[obj] {
+		block = nil
+	}
 	body, closureVars := w.p.bodyIdx(sig, block, w.dict)
 	if len(closureVars) > 0 {
 		fmt.Fprintln(os.Stderr, "CLOSURE", closureVars)

@@ -173,6 +173,7 @@ func Check(pkg *ir.Package) {
 		return // lowering requires a complete plan
 	}
 	signals.declare(pkg)
+	recursive := recursiveEntries(checked)
 	for _, fn := range checked {
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
 			checkAtomic(pkg, fn)
@@ -215,7 +216,6 @@ func Check(pkg *ir.Package) {
 			fn.Pragma |= ir.Nosplit
 			continue // the entire body is a verified allocation or projection
 		}
-		recursive := descendingRecursion(fn)
 		c := checker{fn: fn, tables: tables, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
 		c.prefixCalls = prefixes
 		c.indexFacts(fn)
@@ -365,7 +365,7 @@ func Check(pkg *ir.Package) {
 				}
 			}
 		})
-		if recursive && base.Errors() == 0 {
+		if recursive[fn] && base.Errors() == 0 {
 			guardRecursion(fn)
 		}
 		fn.Pragma |= ir.Nosplit

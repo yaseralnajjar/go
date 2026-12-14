@@ -361,6 +361,9 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"wrong cancel queue", handoff, "ownershipWaitRemove(ch, send, w)", "ownershipWaitRemove(ch, !send, w)", "", "pass\n"},
 		{"changed channel leaf", "chan.go", "sgp.next = nil\n\tx := q.last", "if sgp.isSelect { return }; sgp.next = nil\n\tx := q.last", "unverified native channel wait queue entry runtime.ownershipWaitPut", ""},
 		{"wake inferred by scheduler", handoff, "ownershipDispatch(gp)", "ownershipDispatch(gp)\n\t\tif ownershipHandoff.main.state == ownershipMatched { ownershipPublish(&ownershipMainG) }", "incomplete or duplicate runnable publication", ""},
+		{"missing compute yield", "ownership_parallel_linux_amd64.go", "ownershipPark(_Grunnable)", "", "incomplete or duplicate parallel worker transitions", ""},
+		{"duplicate compute yield", "ownership_parallel_linux_amd64.go", "ownershipPark(_Grunnable)", "ownershipPark(_Grunnable);ownershipPark(_Grunnable)", "incomplete or duplicate parallel worker transitions", ""},
+		{"missing compute dispatch", handoff, "\t\t\townershipPublish(gp)", "", "incomplete or duplicate runnable publication", ""},
 		{"unpublished worker", handoff, start, "", "incomplete or duplicate runnable publication", ""},
 		{"missing match wake", handoff, "ownershipReady(gp)\n\t\t}\n\t\treturn value, false", "_ = gp }; return value, false", "incomplete or duplicate runnable publication", ""},
 		{"duplicate match wake", handoff, "ownershipReady(gp)\n\t\t}\n\t\treturn value, false", "ownershipReady(gp); ownershipReady(gp)\n\t\t}\n\t\treturn value, false", "incomplete or duplicate runnable publication", ""},
@@ -374,10 +377,20 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "main.go", `package main
+			program := `package main
 func worker(c chan int){c<-47;c<-99}
 func main(){c:=make(chan int);go worker(c);v:=<-c;if v==47{println("pass")}}
-`)
+`
+			if tc.file == "ownership_parallel_linux_amd64.go" {
+				program = parallelProgram + `func worker(c chan int){
+ if cap(c)!=0{return}
+ n:=0
+ for i:=range iterations{n+=i}
+ c<-n
+}
+func main(){c:=make(chan int);go worker(c);if <-c==totalWork{println("pass")}}`
+			}
+			write(t, dir, "main.go", program)
 			original := filepath.Join(testenv.GOROOT(t), "src", "runtime", tc.file)
 			source, err := os.ReadFile(original)
 			if err != nil {

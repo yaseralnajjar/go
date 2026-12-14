@@ -183,3 +183,79 @@ func main(){
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", 2*ownershipabi.MaxStackSize, page, page, page, page)
 	}
 }
+
+// Enter through the small frame. The larger activation is reachable
+// only across an edge cut by the stack-height pass. The growth step
+// must include it before control can reach its own entry guard.
+func TestMutualStack(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Walk(n int, p *int) int{
+ if n<=0{return *p}
+ x:=n
+ v:=wide(n-1,&x)
+ return v+x+*p
+}
+func wide(n int,p *int) int{
+ if n<=0{return *p}
+ var a [4096]int
+ a[4095]=n
+ v:=Walk(n-1,&a[4095])
+ return v+a[4095]+*p
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func worker(c chan int){ x:=0;c<-leaf.Walk(32,&x) }
+func main(){
+ c:=make(chan int)
+ go worker(c)
+ x:=0
+ a:=leaf.Walk(31,&x)
+ b:=<-c
+ if a==992&&b==1056{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestMutualStackRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func a(n uint)int{if n==0{return 0};p:=leaf.New(int(n));s:=b(n-1);return s+p[0]}
+func b(n uint)int{if n==0{return 0};p:=leaf.New(int(n));s:=c(n-1);return s+p[0]}
+func c(n uint)int{if n==0{return 0};p:=leaf.New(int(n));s:=a(n-1);return s+p[0]}
+func main(){if a(4)==10{println("pass")}}`)
+	const page = 2048 * 8
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", 2*ownershipabi.MaxStackSize, page, page, page, page)
+	}
+}
+
+func TestMutualStackReject(t *testing.T) {
+	dir := setup(t)
+	const src = `package main
+func a(n int)int{if n<=0{return 0};return b(n-1)+1}
+func b(n int)int{if n<=0{return 0};return a(n-1)+1}
+func main(){if a(4)==4{println("pass")}}`
+	for _, tc := range []struct{ name, from, to string }{
+		{"same", "a(n-1)", "a(n)"},
+		{"reset", "return a(n-1)", "n=3;return a(n-1)"},
+		{"base", "return 0", "return b(n-1)"},
+		{"signed", "n<=0", "n==0"},
+		{"hidden", "return b(n-1)", "if n>40{return a(n)};return b(n-1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", strings.Replace(src, tc.from, tc.to, 1))
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "unbounded call chain") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("%v %s", err, out)
+			}
+		})
+	}
+}

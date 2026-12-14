@@ -56,7 +56,10 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 			_, key = types.SplitMethSuffix(key)
 			methods[key] = append(methods[key], fn)
 		}
-		if !concreteDeclaration(fn) || fn.IsPackageInit() || fn.Sym().Linkname != "" ||
+		// With -complete the unified writer requires a source body
+		// before it can omit an ordinary method's implementation.
+		omitted := fn.Type().Recv() != nil && fn.Body == nil && !fn.Dupok() && !fn.Wrapper() && fn.Sym().Pkg == types.LocalPkg
+		if !omitted && !concreteDeclaration(fn) || fn.IsPackageInit() || fn.Sym().Linkname != "" ||
 			fn.Pragma&^ir.Noinline != 0 || key == "" || roots[key] {
 			add(fn)
 		}
@@ -91,8 +94,12 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	}
 	for len(work) != 0 {
 		fn := work[len(work)-1]
-		self.fold(fn)
 		work = work[:len(work)-1]
+		if fn.Type().Recv() != nil && fn.Body == nil {
+			reject(fn, "selected method has no implementation")
+			continue
+		}
+		self.fold(fn)
 		for _, stmt := range fn.Body {
 			// Follow the RHS only if a retained reference makes the
 			// variable live. Never remove a user-written init statement.

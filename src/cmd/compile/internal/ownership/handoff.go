@@ -88,6 +88,7 @@ func workerWrapper(fn *ir.Func, functions map[*ir.Func]bool) *ir.CallExpr {
 // range with just one spawn contributes a consecutive interval of IDs.
 // Disjoint value snapshots keep a worker independent of the caller's stack.
 type workerPlan struct {
+	resume   *ir.RangeStmt    // large compute loop after communication
 	channels map[*ir.Name]int // stable slot assigned in launch order
 	sites    []workerSite
 	captures *ir.Name
@@ -126,6 +127,9 @@ func workerChannel(first ir.Node) *ir.Name {
 
 func (c *checker) initHandoff() {
 	if handoffWorker(c.fn) {
+		if loop, after := workerLoop(c.fn); after {
+			c.workers.resume = loop
+		}
 		c.shared = make(map[ir.Node]bool)
 		for _, f := range WorkerParams(c.fn) {
 			if !f.Type.IsChan() {
@@ -288,28 +292,40 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	if len(dst) != 0 {
 		init = append(init, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, args)))
 	}
-	init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, workerCompute(target.Func))}, false))
+	loop, after := workerLoop(target.Func)
+	init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, loop != nil && !after)}, false))
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
 }
 
-// workerCompute is only a scheduling hint. A sizable bounded loop
-// can amortize native thread startup. A missed opportunity or a false
-// positive cannot change the proof at the first channel operation.
-func workerCompute(fn *ir.Func) bool {
+// workerLoop locates the first large independent loop. If it follows
+// communication, dispatching the launch in parallel would hand it back
+// to the scheduler before the work begins. Request a new dispatch at
+// the loop instead. Both choices are scheduling hints.
+func workerLoop(fn *ir.Func) (loop *ir.RangeStmt, afterChannel bool) {
 	const minIterations = 1 << 20
 	for _, stmt := range fn.Body {
-		// Work after a communication runs on the scheduler's M.
-		// Count only a loop before any use of a channel handle.
 		if ir.Any(stmt, func(n ir.Node) bool {
 			return n.Type() != nil && n.Type().IsChan()
 		}) {
-			return false
+			afterChannel = true
+			continue
 		}
 		if r, ok := stmt.(*ir.RangeStmt); ok && r.X.Type().IsInteger() && bound(r.X, -1) >= minIterations {
-			return true
+			return r, afterChannel
 		}
 	}
-	return false
+	return nil, false
+}
+
+// The scheduler can cancel a queued continuation when main exits.
+// At this edge the preceding communication has committed, so the
+// ordinary scope cleanup includes every owner received by this worker.
+func (c *checker) resumeWorker(loop *ir.RangeStmt) ir.Node {
+	pos := loop.Pos()
+	cancelled := typecheck.Call(pos, typecheck.LookupRuntime("ownershipCompute"), nil, false)
+	drops := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, nil))
+	guard := typecheck.Stmt(ir.NewIfStmt(pos, cancelled, drops, nil))
+	return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{guard, loop}))
 }
 
 // Keep the finite set of possible worker entries visible to the linker.

@@ -31,6 +31,7 @@ const (
 	ownershipSelecting
 	ownershipSelectedSend
 	ownershipSelectedRecv
+	ownershipComputing // queued independently, with no channel operation in flight
 )
 
 // A non-nil payload is an allocator object owned by this mailbox.
@@ -533,6 +534,7 @@ func ownershipSchedule() {
 				ownershipFatal()
 			}
 			own = &h.worker[slot]
+			compute := own.state == ownershipComputing
 			if gp.stack.lo == 0 {
 				// A queued launch owns no stack until its first dispatch.
 				if atomic.Load(ownershipStatus(gp)) != _Grunnable || own.state != ownershipIdle {
@@ -540,24 +542,22 @@ func ownershipSchedule() {
 				}
 				atomic.Store(ownershipStatus(gp), _Gidle)
 				ownershipStartWorker(gp)
-				if h.compute&(uint64(1)<<slot) != 0 {
-					// A pending worker either has a stack already or
-					// ended a batch because it was ineligible.
-					if tail != 0 {
-						ownershipFatal()
+				compute = h.compute&(uint64(1)<<slot) != 0
+			}
+			// Finish an existing batch before dequeuing more work. A
+			// failed clone leaves an initialized continuation in pending.
+			if compute && tail == 0 {
+				for parallel < ownershipHelpers {
+					next := ownershipTake()
+					if next == nil {
+						break
 					}
-					for parallel < ownershipHelpers {
-						next := ownershipTake()
-						if next == nil {
-							break
-						}
-						pending[parallel] = next
-						tail++
-						if !ownershipTryParallel(gp, next, launched, parallel) {
-							break
-						}
-						parallel++
+					pending[parallel] = next
+					tail++
+					if !ownershipTryParallel(gp, next, launched, parallel) {
+						break
 					}
+					parallel++
 				}
 			}
 		}
@@ -583,6 +583,13 @@ func ownershipSchedule() {
 				break
 			}
 			ownershipStackFree(gp)
+		} else if own.state == ownershipComputing {
+			// A loop boundary has no wait node or unmatched payload.
+			// Requeue once, behind workers that can join this batch.
+			if gp == &ownershipMainG || own.payload != nil {
+				ownershipFatal()
+			}
+			ownershipPublish(gp)
 		} else {
 			if own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
 				ownershipFatal()
@@ -617,7 +624,7 @@ func ownershipSchedule() {
 		state := own.state
 		ownershipWaitCancel(wp, state, own.channel)
 		own.state = ownershipCancelled
-		if state != ownershipMatched {
+		if state != ownershipMatched && state != ownershipComputing {
 			ownershipReady(wp)
 		} else if atomic.Load(ownershipStatus(wp)) != _Grunnable {
 			ownershipFatal()
@@ -891,7 +898,7 @@ func ownershipWaitCancel(gp *g, state, channel uint8) {
 	if gp != &ownershipMainG {
 		w = &n.worker[(gp.goid-1)&ownershipWorkerMask]
 	}
-	if state == ownershipMatched || state == ownershipSelecting {
+	if state == ownershipMatched || state == ownershipSelecting || state == ownershipComputing {
 		if !ownershipWaitNodeOK(&w.link, nil) || w.link.next != nil || w.link.prev != nil {
 			ownershipFatal()
 		}

@@ -9,15 +9,49 @@ import (
 	"cmd/compile/internal/typecheck"
 )
 
-// descendingRecursion accepts direct calls that decrease a positive
-// integer argument by one. Preserve the calls themselves, including
-// allocation, evaluation order and the cleanup of each activation.
-func descendingRecursion(fn *ir.Func) bool {
-	if !concreteBody(fn) || len(fn.Body) < 2 || fn.Type().NumParams() == 0 {
+// recursiveEntries proves a single decreasing measure for each recursive
+// component. Require all its entries to check the same argument type. A
+// conversion on a cycle edge could wrap and invalidate the descent proof.
+func recursiveEntries(funcs []*ir.Func) map[*ir.Func]bool {
+	var guarded map[*ir.Func]bool
+	ir.VisitFuncsBottomUp(funcs, func(group []*ir.Func, recursive bool) {
+		if !recursive || group[0].Type().NumParams() == 0 {
+			return
+		}
+		measure := group[0].Type().Param(0).Type
+		if !measure.IsInteger() {
+			return
+		}
+		members := make(map[*ir.Func]bool, len(group))
+		for _, fn := range group {
+			if fn.Type().NumParams() == 0 || fn.Type().Param(0).Type != measure {
+				return
+			}
+			members[fn] = true
+		}
+		for _, fn := range group {
+			if !descendingRecursion(fn, members) {
+				return
+			}
+		}
+		if guarded == nil {
+			guarded = make(map[*ir.Func]bool)
+		}
+		for fn := range members {
+			guarded[fn] = true
+		}
+	})
+	return guarded
+}
+
+// Every call into the group decreases a positive argument by one.
+// Preserve the actual calls and the cleanup of each activation.
+func descendingRecursion(fn *ir.Func, members map[*ir.Func]bool) bool {
+	if !concreteBody(fn) || len(fn.Body) < 2 {
 		return false
 	}
 	p, ok := fn.Type().Param(0).Nname.(*ir.Name)
-	if !ok || !p.Type().IsInteger() {
+	if !ok || p == nil {
 		return false
 	}
 	first, ok := fn.Body[0].(*ir.IfStmt)
@@ -29,13 +63,13 @@ func descendingRecursion(fn *ir.Func) bool {
 		test.Op() != ir.OLE && (test.Op() != ir.OEQ || p.Type().IsSigned()) {
 		return false
 	}
-	if ir.Any(first, func(n ir.Node) bool { return directTarget(n) == fn }) {
+	if ir.Any(first, func(n ir.Node) bool { return members[directTarget(n)] }) {
 		return false
 	}
 	seen := false
 	for _, stmt := range fn.Body[1:] {
 		if ir.Any(stmt, func(n ir.Node) bool {
-			if directTarget(n) != fn {
+			if !members[directTarget(n)] {
 				return false
 			}
 			call := n.(*ir.CallExpr)

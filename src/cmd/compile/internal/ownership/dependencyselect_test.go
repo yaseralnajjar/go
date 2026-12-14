@@ -79,7 +79,10 @@ func main(){if leaf.Add(3)==4{println("pass")}}`
 	for _, tc := range []struct{ name, decl string }{
 		{"init", "func init(){_=next(3)}"},
 		{"var", "var x=next(4)"},
-		{"method", "type S struct{};func(S)Size()int{return next(2)}"},
+		{"method", "type S struct{};func(S)Size()int{return next(2)};func init(){_=S{}.Size()}"},
+		{"method signature", "type S int;func(S)Size(u.Pointer)int{return 1}"},
+		{"method generic", "type S[T any] int;func(S[T])Size()int{return next(1)}"},
+		{"interface", "type S int;func(S)Size()int{return next(2)};func init(){var x interface{Size()int}=S(0);_=x.Size()}"},
 		{"constant", "const n=u.Sizeof(1)"},
 		{"signature", "type S struct{p u.Pointer}"},
 		{"closure", "func init(){f:=func(){_=next(1)};f()}"},
@@ -105,5 +108,60 @@ import "leaf"
 func main(){_=leaf.Omitted(2)}`)
 	if out, err := run(goTool, "tool", "compile", "-complete", "-ownership", "-p", "main", "-importcfg", "imports", "main.go"); err == nil || !strings.Contains(out, "undefined: leaf.Omitted") || strings.Contains(out, "internal compiler error") {
 		t.Fatalf("omitted body was exported: %v %s", err, out)
+	}
+}
+
+const methodImport = `package leaf
+import "unsafe"
+type N int
+func (n N) Sum()int{return size(n)}
+func (n N) Read()int{return int(n)}
+func size[T any](v T)int{return int(unsafe.Sizeof(v))}
+func Sum()int{return 42}
+`
+
+func TestDependencyMethodImport(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", methodImport)
+	const src = `package main
+import lib "example.org/check/leaf"
+type T = lib.N
+func main(){if lib.Sum()==42 && read(4)==4{println("ok")}}`
+	write(t, dir, "main.go", src)
+	const read = "package main; func read(n T)int{return n.Read()}"
+	write(t, dir, "read.go", read)
+	checkProfiles(t, dir, "ok\n")
+	// The selector spelling in main.go is unchanged. A package function
+	// and a method of the same name have different reachability.
+	write(t, dir, "read.go", strings.Replace(read, "n.Read()", "n.Sum()", 1))
+	rejectSelectedImport(t, dir)
+	write(t, dir, "read.go", read)
+	write(t, dir, "main.go", src+"\nfunc shadow(lib T)int{return lib.Sum()}")
+	rejectSelectedImport(t, dir)
+	write(t, dir, "main.go", src)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestOmittedMethodSignature(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", methodImport)
+	write(t, dir, "roots", "ownershiproots .Read Sum\n")
+	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
+	must(goTool, "tool", "compile", "-complete", "-ownership", "-pack", "-p", "leaf", "-importcfg", "roots", "-o", "leaf.a", "leaf.go")
+	args := []string{"tool", "compile", "-complete", "-ownership", "-p", "user", "-importcfg", "cfg", "-o", "user.a", "user.go"}
+	// Preserve the method for type checking, without emitting a body,
+	// a wrapper or evidence that a checked call would be valid.
+	const src = `package user
+import "leaf"
+type I interface{Sum() int}
+func verify[T I]() {}
+func F()int{verify[leaf.N]();return leaf.N(3).Read()}`
+	write(t, dir, "user.go", src)
+	must(goTool, args...)
+	write(t, dir, "user.go", strings.Replace(src, ".Read()", ".Sum()", 1))
+	if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "missing ownership summary") || strings.Contains(out, "internal compiler error") {
+		t.Fatalf("omitted method: %v %s", err, out)
 	}
 }

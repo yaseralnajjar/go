@@ -50,9 +50,9 @@ func h(obj interface{Read()}){obj.Read()}`,
 	ownershipRoots([]*Package{&app}, checked)
 	for p, want := range map[*Package]string{
 		&app:   "",
-		&lib:   "ownershiproots .A .B .Read .Z A B Z\n",
-		&other: "ownershiproots .A .B .Read .Z Z\n",
-		&boot:  "ownershiproots .A .B .Read .Z\n",
+		&lib:   "ownershiproots .Read A B Z\n",
+		&other: "ownershiproots .Read Z\n",
+		&boot:  "ownershiproots .Read\n",
 	} {
 		if got := p.Internal.OwnershipRoots; got != want {
 			t.Errorf("%s roots = %q, want %q", p.Name, got, want)
@@ -79,7 +79,38 @@ func TestOwnershipSharedRoots(t *testing.T) {
 	rt.Internal.RawImports = []string{"bits"}
 	rt.Internal.Imports = []*Package{&lib}
 	ownershipRoots([]*Package{&app}, map[*Package]bool{&app: true, &lib: true})
-	if got, want := lib.Internal.OwnershipRoots, "ownershiproots .Read .Write Read Write\n"; got != want || rt.Internal.OwnershipRoots != "" {
+	if got, want := lib.Internal.OwnershipRoots, "ownershiproots Read Write\n"; got != want || rt.Internal.OwnershipRoots != "" {
 		t.Fatalf("shared roots = %q, want %q, runtime roots = %q", got, want, rt.Internal.OwnershipRoots)
+	}
+}
+
+func TestOwnershipImportShadow(t *testing.T) {
+	for _, tc := range []struct {
+		name, src, want string
+	}{
+		{"package", "func f(){x.Hash(nil)}", "Hash"},
+		{"parameter", "func f(x T){x.Hash(nil)}", ".Hash Hash"},
+		{"short", "func f(){x:=get();x.Hash(nil)}", ".Hash Hash"},
+		{"range", "func f(){for _,x:=range xs{x.Hash(nil)}}", ".Hash Hash"},
+		{"generic", "func f[x T](){x.Hash(nil)}", ".Hash Hash"},
+		{"nested", "func f(){x.New().Hash(nil)}", ".Hash New"},
+		{"other", "func f(){x.Hash(nil);y.Hash(nil)}", ".Hash Hash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := "package main; import x \"lib\"; " + tc.src
+			if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0666); err != nil {
+				t.Fatal(err)
+			}
+			var app, lib Package
+			app.Dir, app.Name, app.GoFiles = dir, "main", []string{"main.go"}
+			lib.Name = "lib"
+			app.Internal.RawImports = []string{"lib"}
+			app.Internal.Imports = []*Package{&lib}
+			ownershipRoots([]*Package{&app}, map[*Package]bool{&app: true, &lib: true})
+			if got, want := lib.Internal.OwnershipRoots, "ownershiproots "+tc.want+"\n"; got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
 	}
 }

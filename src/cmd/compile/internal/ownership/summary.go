@@ -121,6 +121,10 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: table-specific helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
+	if fact.ErrorResult {
+		base.ErrorfAt(fn.Pos(), 0, "ownership: private error result %v cannot appear in package export data", fn.Sym())
+		base.ErrorExit()
+	}
 	if fact.Unwinds {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()

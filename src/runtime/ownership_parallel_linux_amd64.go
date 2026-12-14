@@ -41,8 +41,8 @@ func ownershipOnHelper() bool {
 func ownershipFork(gp *g, index uint) bool
 func ownershipJoin(index uint)
 
-// Only an unstarted worker can run on an auxiliary M. All launch records
-// are already immutable. Main cannot execute again before the join.
+// Only a new launch or a worker parked explicitly at a loop boundary
+// can run on an auxiliary M. Main cannot execute again before the join.
 // If Linux cannot start a thread, the initialized G stays runnable for
 // dispatch on this M. The queue order and ownership effects are unchanged.
 //
@@ -58,14 +58,47 @@ func ownershipTryParallel(current, next *g, launched uint64, index uint) bool {
 		atomic.Load(ownershipStatus(next)) != _Grunnable {
 		ownershipFatal()
 	}
-	if next.stack.lo != 0 || ownershipHandoff.compute&(uint64(1)<<slot) == 0 {
+	own := &ownershipHandoff.worker[slot]
+	if next.stack.lo == 0 {
+		if ownershipHandoff.compute&(uint64(1)<<slot) == 0 {
+			return false
+		}
+		if own.state != ownershipIdle || own.payload != nil {
+			ownershipFatal()
+		}
+		atomic.Store(ownershipStatus(next), _Gidle)
+		ownershipStartWorker(next)
+	} else if own.state != ownershipComputing {
 		return false
 	}
+	return ownershipFork(next, index)
+}
+
+// ownershipCompute yields at most once per worker, with no channel
+// operation pending. Its stack and all live owners stay with the G.
+// The first subsequent channel operation returns to the scheduler's M.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipCompute() bool {
+	gp := getg()
+	slot := (gp.goid - 1) & ownershipWorkerMask
 	own := &ownershipHandoff.worker[slot]
-	if own.state != ownershipIdle || own.payload != nil {
+	if gp != &ownershipWorkerG[slot] || own.state != ownershipIdle || own.payload != nil {
 		ownershipFatal()
 	}
-	atomic.Store(ownershipStatus(next), _Gidle)
-	ownershipStartWorker(next)
-	return ownershipFork(next, index)
+	if ownershipOnHelper() {
+		return false
+	}
+	own.state = ownershipComputing
+	ownershipPark(_Grunnable)
+	if own.state == ownershipCancelled {
+		return true
+	}
+	if own.state != ownershipComputing {
+		ownershipFatal()
+	}
+	own.state = ownershipIdle
+	return false
 }

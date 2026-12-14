@@ -100,14 +100,33 @@ func ownershipUses(f *ast.File, deps map[string]*Package, uses map[*Package]map[
 			names[name] = dep
 		}
 	}
+	// A selector on an unshadowed import cannot be a method call.
+	// A binding would need an identifier outside selectors and imports.
+	// Count any such occurrence as possible shadowing, even when the
+	// declaration would only affect part of the file.
+	unshadowed := maps.Clone(names)
+	ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && unshadowed[id.Name] != nil {
+			switch stack[len(stack)-1].(type) {
+			case *ast.ImportSpec, *ast.SelectorExpr:
+			default:
+				delete(unshadowed, id.Name)
+			}
+		}
+		return len(unshadowed) != 0
+	})
+
 	for n := range ast.Preorder(f) {
 		switch n := n.(type) {
 		case *ast.SelectorExpr:
-			if n.Sel.IsExported() {
-				methods["."+n.Sel.Name] = true
-			}
 			if x, ok := n.X.(*ast.Ident); ok && names[x.Name] != nil {
 				uses[names[x.Name]][n.Sel.Name] = true
+				if unshadowed[x.Name] != nil {
+					continue
+				}
+			}
+			if n.Sel.IsExported() {
+				methods["."+n.Sel.Name] = true
 			}
 		case *ast.Ident:
 			if len(dots) != 0 && n.IsExported() {

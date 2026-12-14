@@ -97,3 +97,35 @@ func (c *checker) reverseIndex(n ir.Node, base *ir.Name) bool {
 	return ok && last.Op() == ir.OSUB && len(last.Init()) == 0 && bound(last.Y, -1) == 1 &&
 		len(last.Y.Init()) == 0 && c.stableHeader(last.X) == base
 }
+
+// offsetWindow proves a two-index slice b[i:i+n] or b[i:n+i] where
+// i is a stable range key and n is a constant or another range key.
+// Compare against the remaining capacity before adding. This proves
+// that the addition fits in int even for very large range bounds.
+func (c *checker) offsetWindow(n *ir.SliceExpr, capacity int64) (extent, bool) {
+	i, ok := n.Low.(*ir.Name)
+	if !ok || n.Max != nil || i.Type() != types.Types[types.TINT] {
+		return extent{}, false
+	}
+	add, ok := n.High.(*ir.BinaryExpr)
+	if !ok || add.Op() != ir.OADD || add.Type() != i.Type() || len(add.Init()) != 0 {
+		return extent{}, false
+	}
+	width := add.Y
+	if add.Y == i {
+		width = add.X
+	} else if add.X != i {
+		return extent{}, false
+	}
+	end := bound(c.rangeBounds[i], -1)
+	if end <= 0 || end-1 > capacity || len(width.Init()) != 0 {
+		return extent{}, false
+	}
+	left := capacity - (end - 1)
+	if key, ok := width.(*ir.Name); ok {
+		limit := bound(c.rangeBounds[key], -1)
+		return extent{capacity: left}, limit > 0 && limit-1 <= left
+	}
+	size := bound(width, -1)
+	return extent{length: size, capacity: left}, size >= 0 && size <= left
+}

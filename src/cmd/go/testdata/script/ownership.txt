@@ -87,12 +87,12 @@ func Cell(n int) *int {
 	return p
 }
 -- leaf/checked.go --
-//go:build goownership
+//go:build goownership && purego
 
 package leaf
 func Report() { println("checked") }
 -- leaf/ordinary.go --
-//go:build !goownership
+//go:build !goownership && !purego
 
 package leaf
 func Report() { println("ordinary") }
