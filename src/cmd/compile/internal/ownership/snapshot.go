@@ -210,6 +210,10 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 		return owners[dst] == a && stringSource(rhs) == x
 	}
 	switch n := parent.(type) {
+	case *ir.RangeStmt:
+		// The iterator borrows the bytes until the loop exits. A rune
+		// or a byte offset cannot carry that borrow out of the loop.
+		return n.X == x
 	case *ir.ReturnStmt:
 		return ownsString(x.Curfn) && len(n.Results) == 1 && n.Results[0] == x && owners[x] != nil
 	case *ir.Decl:
@@ -219,7 +223,7 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 	case *ir.SliceExpr:
 		if n.Op() == ir.OSLICESTR && n.X == x && grand != nil {
 			switch grand.Op() {
-			case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE, ir.OLEN:
+			case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE, ir.OLEN, ir.ORANGE:
 				return true
 			}
 		}

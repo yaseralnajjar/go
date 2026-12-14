@@ -52,7 +52,7 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"unused", "func fail(){panic(1)};func main(){}", "panic requires"},
 		{"deferred", "func fail(){panic(1)};func main(){" + guard + "defer fail()}", "direct checked call"},
 		{"worker", "func fail(c chan int){panic(1)};func main(){" + guard + "c:=make(chan int);go fail(c)}", "panic requires"},
-		{"result helper", "func fail()int{panic(1)};func main(){" + guard + "_=fail()}", "panic requires"},
+		{"nested result", "func fail()int{panic(1)};func main(){" + guard + "_=1+fail()}", "panicking scalar helper"},
 		{"late", "func main(){panic(1);" + guard + "}", "panic requires"},
 		{"conditional", "func main(){b:=true;if b{" + guard + "};panic(1)}", "panic requires"},
 		{"owner payload", "func main(){" + guard + "p:=new(int); panic(p)}", "scalar or static string"},

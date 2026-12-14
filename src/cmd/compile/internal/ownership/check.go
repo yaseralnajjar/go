@@ -234,7 +234,7 @@ func Check(pkg *ir.Package) {
 				plan = planRelease(fn)
 			}
 			fn.Body = c.block(fn.Body)
-			if signals[fn] != nil && !signals.owner(fn) && !c.dead {
+			if signals[fn] != nil && !signals.owner(fn) && !signals.value(fn) && !c.dead {
 				fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, ir.Nodes{ir.NewBool(fn.Endlineno, false)})))
 			}
 			replacementCalls = append(replacementCalls, c.replacementCalls...)

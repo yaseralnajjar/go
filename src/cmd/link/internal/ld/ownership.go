@@ -538,7 +538,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 func ownershipWorkerLeaf(name string) bool {
 	switch name {
 	case "runtime.ownershipWrite", "runtime.ownershipWriteln", "runtime.ownershipFatal", "runtime.memmove",
-		"runtime.cmpstring", "runtime.memequal", "runtime.ownershipStringEqual",
+		"runtime.cmpstring", "runtime.memequal", "runtime.decoderune", "runtime.ownershipStringEqual",
 		"runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
 		return true
 	}
@@ -645,6 +645,11 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
 	switch ldr.SymName(s) {
+	case "runtime.decoderune":
+		// Range lowering calls the stock non-ASCII decoder. It must
+		// remain a leaf with no references to other code or data.
+		relocs := ldr.Relocs(s)
+		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
 	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimSpan", "runtime.ownershipGrowSlice", "runtime.nextslicecap":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":

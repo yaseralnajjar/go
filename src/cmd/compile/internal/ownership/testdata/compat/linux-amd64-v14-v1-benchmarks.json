@@ -103,6 +103,14 @@
       "startup_symbol": "_rt0_amd64_linux_ownership"
     }
   },
+  "guarded": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "036bdec8bf704a11a9ff04641f3ee65ad7a9f904f7e33e8ec363c75f683382cd",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack"
+    }
+  },
   "handoff": {
     "ordinary_matches_official": true,
     "ownership": {
@@ -269,6 +277,14 @@
       "status": "passed",
       "sha256": "fdf0fc398cac0f4aa326d303d0b30f7e7939fc97d8d312bbd109a0b8dd75b8b5",
       "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "runerange": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c29c2a4fdbeb2c2b0c071fb09adf79f60ceff9c235af29bc4a45c05df59d1253",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack"
     }
   },
   "scalarresults": {

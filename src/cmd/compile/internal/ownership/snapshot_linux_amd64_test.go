@@ -126,6 +126,38 @@ const input="`
 			raise(input)
 		}`,
 			"1 -1 write", []int{16386}},
+		{"range", `func check(s string) {
+			a:=s+"€"+s
+			for i,r:=range a{
+				if i<len(s){continue}
+				if r=='€'{break}
+				return
+			}
+			println("pass")
+		}
+		func main(){check(input)}`,
+			"1 -1 write", []int{16389}},
+		{"range-fault", `func check(s string) {
+			a:=s+"€"+s
+			for _,r:=range a{if r=='€'{panic(1)}}
+		}
+		func main(){
+			defer func(){if recover()!=nil{println("pass")}}()
+			check(input)
+		}`,
+			"1 -1 write", []int{16389}},
+		{"range-cancel", `func worker(c chan int){
+			s:=input
+			a:="€"+s+s
+			for _,r:=range a {c<-int(r)}
+		}
+		func main(){
+			c:=make(chan int)
+			go worker(c)
+			x:=<-c
+			if x=='€'{println("pass")}
+		}`,
+			"A B 1 write -1 -B -A", []int{16389}},
 		{"cancel", `func worker(c chan int){ s:=input
 			a:=s+s
 			c<-len(a)

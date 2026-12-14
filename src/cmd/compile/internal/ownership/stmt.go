@@ -282,8 +282,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	for i, init := range n.Init() {
 		n.Init()[i] = c.stmt(init, false)
 	}
-	n = c.expandArithmetic(n)
-	c.guardFault(n)
+	c.guardValue(n)
+	n = c.guardFault(n)
 	switch n := n.(type) {
 	case *ir.GoDeferStmt:
 		if n.Op() == ir.ODEFER {
@@ -473,7 +473,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			if !c.readTable(n.X) {
 				c.place(n.X)
 			}
-		case n.X.Type().IsInteger():
+		case n.X.Type().IsInteger(), n.X.Type().IsString():
 			c.value(n.X)
 		default:
 			reject(n, "unsupported range operand")
@@ -519,7 +519,12 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 	case *ir.ReturnStmt:
 		c.dead = true
-		if c.signals[c.fn] != nil && !c.signals.owner(c.fn) {
+		if c.signals.value(c.fn) {
+			if len(n.Results) == 0 {
+				n.Results = ir.Nodes{c.fn.Type().Result(0).Nname.(*ir.Name)}
+			}
+			n.Results = append(n.Results, ir.NewZero(n.Pos(), types.Types[types.TBOOL]))
+		} else if c.signals[c.fn] != nil && !c.signals.owner(c.fn) {
 			n.Results = ir.Nodes{ir.NewZero(n.Pos(), c.fn.Type().Result(0).Type)}
 		}
 		if c.fn.Type().NumResults() > 1 {
@@ -595,6 +600,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		c.call(n, false)
 		if fn := directTarget(n); c.signals[fn] != nil {
+			if c.signals.value(fn) {
+				reject(n, "panicking scalar helper requires a checked assignment or return")
+				return n
+			}
 			if c.signals.owner(fn) {
 				reject(n, "discarded owner")
 				return n

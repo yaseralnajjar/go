@@ -200,6 +200,13 @@ func (c *checker) unwind(at ir.Node) ir.Nodes {
 	var results ir.Nodes
 	if owner {
 		results = ir.Nodes{ir.NewNilExpr(pos, c.fn.Type().Result(0).Type)}
+	} else if c.signals.value(c.fn) {
+		field := c.fn.Type().Result(0)
+		var value ir.Node = ir.NewZero(pos, field.Type)
+		if c.canRecover && field.Sym != nil && !field.Sym.IsBlank() {
+			value = field.Nname.(*ir.Name)
+		}
+		results = ir.Nodes{value, ir.NewBool(pos, !c.canRecover)}
 	} else if c.signals[c.fn] != nil {
 		results = ir.Nodes{ir.NewBool(pos, !c.canRecover)}
 	} else {

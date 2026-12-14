@@ -200,6 +200,8 @@ The [chain benchmark](testdata/bench/chain/main.go) pushes and removes 1,048,576
 
 ### Strings and package startup
 
+A string range evaluates the header once. Go's existing loop produces byte offsets and runes, including U+FFFD for malformed input. The signed range index can establish a safe byte access only while both index and header remain unchanged. A range over snapshot bytes keeps them live through the loop. Only the scalar offset and rune leave the iterator. The linker accepts the stock `runtime.decoderune` only as a nosplit Go leaf with no relocations. [Decoding and bounds tests](runerange_test.go) · [Break, panic and cancellation traces](snapshot_linux_amd64_test.go)
+
 Literals and zero values have program-lifetime storage. Checked code can copy and slice them, return them from functions, use them as keys and pass them to supported deferred calls. A nonempty [snapshot](snapshot.go) from a named byte slice or a concatenation owns a separate allocation. Define it with a fresh local name. For example, mutating the input after the conversion leaves these bytes unchanged.
 
 ```go
@@ -240,7 +242,7 @@ Package variables may be unexported, unaddressed integers or booleans. The [link
 
 ### Deferred arguments and captures
 
-An explicit argument is evaluated at registration. A deferred literal can also observe the current value of a local owner through a read-only capture.
+An explicit argument is evaluated at registration. A top-level deferred literal can also read and update captured integer or Boolean locals, parameters and named results in its enclosing function. It observes those slots when it runs. It can read the current value of a local owner through a read-only capture. [Tests with both kinds of capture](implicit_test.go)
 
 ```go
 p := cell(1)
@@ -413,11 +415,24 @@ The handler can test whether a panic occurred. It can read and write integer and
 
 A panic may pass through direct calls to private, nonrecursive functions in the same package. Every path out of those calls must lead to a handler. A resultless helper uses a private Boolean result for failure. A fresh pointer result is always non-nil on success, so a private factory can report failure with nil. The checker requires an immediate test before admitting the owner and prevents exporting this calling convention. A failure during a parallel assignment releases earlier fresh results in reverse order. Pending transfers still belong to the original variables. No destination has changed when deferred calls begin. [Result checks](acquire.go) · [Release order tests](acquire_linux_amd64_test.go)
 
+For an integer or Boolean result, the [compiler](unwindvalue.go) adds a separate failure bit to the private helper. Only a direct assignment to a name or an immediate return can consume this pair. The caller checks the bit before writing the original destination. The failure path runs defers with the old value intact. A [second check](unwindvalue_test.go) rejects missing or reversed guards, repeated slots and reads of the failed result.
+
+The [fault checks](bounds.go) also handle selected array, slice and string bounds failures, division or remainder by zero and negative shift counts. The operands must be stable names or constants. A store requires a side-effect-free right operand. An implicit fault can cross private call boundaries if every caller provides a proven path to an active handler. If a guard cannot be emitted, the build still fails when a reachable panic operation remains after optimization. [Failure and success cases](implicit_test.go) · [Rollback and release traces](implicit_linux_amd64_test.go) · [Old-value liveness](guardinit_test.go)
+
 A recovery guard may continue with a short-circuit condition such as `recover() != nil && *p == 1`. The right operand runs only during recovery. A worker can catch a panic from its own helper. A goroutine cannot pass a panic to its parent. The compiler rejects unwinding through a deferred call, an indirect call or an exported signature. It rejects inspection of panic payloads and writes through captured owner pointers. Captures require a nongeneric enclosing frame and a handler without nested function literals. Runtime faults and failed internal invariants can still terminate execution without unwinding.
 
 [Call analysis](unwind.go) · [Recovery lowering](recovery.go) · [Behavior tests](recovery_test.go) · [Release traces](unwind_linux_amd64_test.go)
 
 #### Measuring recovery
+
+The [guarded lookup](testdata/bench/guarded/main.go) reads 4,194,304 elements and recovers 4,096 bounds failures across calls. The [string loop](testdata/bench/runerange/main.go) decodes 16 MiB of mixed ASCII and UTF-8. Each pair uses 51 alternating samples on one CPU. Wall time includes startup. Peak RSS is sampled. The compile time covers the main package without linking.
+
+| Workload | Mode | Median compile ms | Median wall ms | p95 wall ms | Median CPU ms | Median peak KiB | Throughput |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Guarded](testdata/bench/results/linux-amd64-v14-guarded.json) | Ordinary | 11.85 | 32.54 | 46.45 | 29.64 | 1,784 | 128,900,030 calls/s |
+| Guarded | Ownership | 11.54 | 15.72 | 21.93 | 14.02 | 36 | 266,846,978 calls/s |
+| [String loop](testdata/bench/results/linux-amd64-v14-runerange.json) | Ordinary | 10.63 | 19.89 | 28.50 | 18.14 | 1,688 | 843,311,249 bytes/s |
+| String loop | Ownership | 10.49 | 16.40 | 20.82 | 14.76 | 56 | 1,022,934,859 bytes/s |
 
 The [unwind workload](testdata/bench/unwind/main.go) calls a private helper one million times and recovers once per 64 calls. The [unwindheap workload](testdata/bench/unwindheap/main.go) makes 100,000 calls, with pointer replacement, slice growth, a local map and recovery on every other call. Both verify the final sum. On a shared Linux/amd64 host, 51 alternating samples per mode gave these medians.
 
@@ -431,7 +446,7 @@ The [unwind workload](testdata/bench/unwind/main.go) calls a private helper one 
 Process measurements include startup. The harness samples Linux VmHWM and measures the compiler separately from linking. The checked runtime is much smaller and each panic carries only a status bit across the call. These results do not isolate the cost of collection or predict application performance. Small compiler timing differences varied between runs. Reproduce from this directory with an available CPU in place of CPU 0.
 
 ```sh
-for workload in unwind unwindheap; do
+for workload in unwind unwindheap guarded runerange; do
     GOAMD64=v1 CGO_ENABLED=0 GOMAXPROCS=1 GOFLAGS=-buildvcs=false \
         taskset -c 0 python3 testdata/bench/measure.py /path/to/bin/go --workload "$workload" --samples 51
 done
@@ -457,7 +472,7 @@ A [private lookup table](dependency.go) can hold a pointer-free array initialize
 
 The [CPU and library qualification run](testdata/compat/linux-amd64-v14-tables.json) accepted ten of 16 programs, including `ring.Len`. All 16 ordinary binaries matched the official release. Six programs still fail the ownership checks, covering `binary.BigEndian`, `strings.Index`, `sync.Mutex`, `unicode.IsDigit`, `xxhash.Sum64` and `uuid.MustParse`.
 
-The 45 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 180 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 47 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 188 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
 [GOAMD64 v1](testdata/compat/linux-amd64-v14-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v14-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v14-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v14-v4-benchmarks.json)
 

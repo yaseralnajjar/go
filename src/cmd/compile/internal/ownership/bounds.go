@@ -10,61 +10,100 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Expand only local scalar compound assignments. Their destination is
-// stable, so reading it a second time cannot repeat a side effect.
-func (c *checker) expandArithmetic(stmt ir.Node) ir.Node {
-	n, ok := stmt.(*ir.AssignOpStmt)
-	if !ok || !c.canRecover || n.X.Op() != ir.ONAME || !n.X.Type().IsInteger() || n.Y.Op() != ir.ONAME {
-		return stmt
+// A fault can leave this frame only along a proven return edge. A fresh
+// owner uses nil for that edge. It must never recover locally into a nil
+// result, since the caller treats every normal return as non-nil.
+func (c *checker) handlesFault() bool {
+	if c.frame != nil {
+		return false
 	}
-	switch n.AsOp {
-	case ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH:
-		rhs := ir.NewBinaryExpr(n.Pos(), n.AsOp, n.X, n.Y)
-		as := ir.NewAssignStmt(n.Pos(), n.X, rhs)
-		as.SetInit(ir.TakeInit(n))
-		return typecheck.Stmt(as)
+	if c.signals.owner(c.fn) {
+		return !c.canRecover
 	}
-	return stmt
+	return (c.canRecover || c.signals[c.fn] != nil) && copyResults(c.fn.Type())
 }
 
-// guardFault exposes the exceptional edge before committing a single store
-// or result. Only names and constants can occur between the check and the
-// operation. The goroutine cannot yield, change operands or re-evaluate
-// an effectful index in that interval. Leave other checks to Go and the
-// linker's runtime-dependency check.
-func (c *checker) guardFault(stmt ir.Node) {
-	if !c.canRecover || c.frame != nil || !copyResults(c.fn.Type()) {
-		return
+func arithmeticFault(op ir.Op, x, y ir.Node) bool {
+	if !x.Type().IsInteger() || y.Op() != ir.ONAME {
+		return false
 	}
+	switch op {
+	case ir.ODIV, ir.OMOD:
+		return true
+	case ir.OLSH, ir.ORSH:
+		return y.Type().IsSigned()
+	}
+	return false
+}
+
+// faultOperand is shared by call-graph planning and statement lowering.
+// Only names and literals can occur between the check and the operation.
+// No user call, yield or effectful index may intervene.
+func faultOperand(stmt ir.Node) ir.Node {
 	stable := func(x ir.Node) bool {
 		return x != nil && len(x.Init()) == 0 && (x.Op() == ir.ONAME || x.Op() == ir.OLITERAL)
 	}
 	var v ir.Node
 	switch n := stmt.(type) {
+	case *ir.AssignOpStmt:
+		if stable(n.X) && n.X.Op() == ir.ONAME && stable(n.Y) && arithmeticFault(n.AsOp, n.X, n.Y) {
+			return n
+		}
 	case *ir.AssignStmt:
 		switch n.X.Op() {
 		case ir.ONAME:
 			v = n.Y
 		case ir.OINDEX:
-			// The RHS must have no effects, including a possible panic.
-			// A failed store must leave the original element intact.
-			if !stable(n.Y) {
-				return
+			// The store must leave the original element intact on failure.
+			if stable(n.Y) {
+				v = n.X
 			}
-			v = n.X
-		default:
-			return
 		}
 	case *ir.ReturnStmt:
-		if len(n.Results) != 1 {
-			return
+		if len(n.Results) == 1 {
+			v = n.Results[0]
 		}
-		v = n.Results[0]
-	default:
-		return
 	}
 	if v == nil || len(v.Init()) != 0 {
-		return
+		return nil
+	}
+	switch n := v.(type) {
+	case *ir.BinaryExpr:
+		if stable(n.X) && stable(n.Y) && arithmeticFault(n.Op(), n.X, n.Y) {
+			return n
+		}
+	case *ir.IndexExpr:
+		if n.Op() == ir.OINDEX && stable(n.X) && stable(n.Index) && scalar(n.Type()) &&
+			(n.X.Type().IsArray() || n.X.Type().IsString() || view(n.X.Type())) {
+			return n
+		}
+	case *ir.SliceExpr:
+		if n.Op() == ir.OSLICESTR && stable(n.X) && n.Max == nil && (n.High != nil || n.Low != nil) &&
+			(n.Low == nil || stable(n.Low)) && (n.High == nil || stable(n.High)) {
+			return n
+		}
+	}
+	return nil
+}
+
+// guardFault exposes the exceptional edge before committing a single store
+// or result. Leave other checks to Go and the linker's runtime-dependency
+// check. Only expand a compound assignment when reading its destination
+// again cannot repeat an effect.
+func (c *checker) guardFault(stmt ir.Node) ir.Node {
+	if !c.handlesFault() {
+		return stmt
+	}
+	v := faultOperand(stmt)
+	if v == nil {
+		return stmt
+	}
+	if n, ok := v.(*ir.AssignOpStmt); ok {
+		rhs := ir.NewBinaryExpr(n.Pos(), n.AsOp, n.X, n.Y)
+		as := ir.NewAssignStmt(n.Pos(), n.X, rhs)
+		as.SetInit(ir.TakeInit(n))
+		stmt = typecheck.Stmt(as)
+		v = as.Y
 	}
 	pos := v.Pos()
 	// Convert both sides at full width. A negative signed index compares
@@ -76,36 +115,19 @@ func (c *checker) guardFault(stmt ir.Node) {
 	var invalid ir.Node
 	switch n := v.(type) {
 	case *ir.BinaryExpr:
-		if !stable(n.X) || !stable(n.Y) || !n.Type().IsInteger() || n.Y.Op() != ir.ONAME {
-			return
-		}
 		switch n.Op() {
 		case ir.ODIV, ir.OMOD:
 			invalid = ir.NewBinaryExpr(pos, ir.OEQ, n.Y, ir.NewZero(pos, n.Y.Type()))
 			n.SetBounded(true)
 		case ir.OLSH, ir.ORSH:
-			if !n.Y.Type().IsSigned() {
-				return
-			}
 			invalid = ir.NewBinaryExpr(pos, ir.OLT, n.Y, ir.NewZero(pos, n.Y.Type()))
-			// A large nonnegative shift is legal. Do not set Bounded,
-			// which would also assert a bound on the shift width.
+			// Nonnegative counts are legal even above the operand width.
 			n.Y = typecheck.Conv(n.Y, n.Y.Type().ToUnsigned())
-		default:
-			return
 		}
 	case *ir.IndexExpr:
-		if n.Op() != ir.OINDEX || !stable(n.X) || !stable(n.Index) || !scalar(n.Type()) ||
-			!(n.X.Type().IsArray() || n.X.Type().IsString() || view(n.X.Type())) {
-			return
-		}
 		invalid = ir.NewBinaryExpr(pos, ir.OGE, unsigned(n.Index), length(n.X))
 		n.SetBounded(true)
 	case *ir.SliceExpr:
-		if n.Op() != ir.OSLICESTR || !stable(n.X) || n.Max != nil ||
-			n.Low != nil && !stable(n.Low) || n.High != nil && !stable(n.High) {
-			return
-		}
 		if n.High != nil {
 			invalid = ir.NewBinaryExpr(pos, ir.OGT, unsigned(n.High), length(n.X))
 		}
@@ -121,15 +143,11 @@ func (c *checker) guardFault(stmt ir.Node) {
 				invalid = ir.NewLogicalExpr(pos, ir.OOROR, invalid, bad)
 			}
 		}
-		if invalid == nil {
-			return
-		}
 		n.SetBounded(true)
-	default:
-		return
 	}
 	guard := typecheck.Stmt(ir.NewIfStmt(pos, invalid, c.unwind(v), nil))
 	stmt.(ir.InitNode).PtrInit().Append(guard)
+	return stmt
 }
 
 // Range keys recorded by indexFacts are nonnegative and never reassigned.

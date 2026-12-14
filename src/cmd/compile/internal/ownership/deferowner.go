@@ -11,8 +11,8 @@ import (
 
 // The explicit operands of a defer are snapshots. The body of a deferred
 // literal instead reads captured variables when the call executes. Lift
-// read-only pointer captures to leading arguments and leave those names
-// unevaluated until each normal or exceptional exit.
+// scalar slots and read-only pointer captures to leading arguments.
+// Evaluate those arguments at each normal or exceptional exit.
 func deferredOwners(funcs []*ir.Func, handlers recoverySites, late map[*ir.CallExpr]int) {
 	for _, host := range funcs {
 		if !concreteBody(host) {
@@ -55,11 +55,18 @@ func ownerCaptures(host, fn *ir.Func) ir.Nodes {
 	var args ir.Nodes
 	for _, v := range fn.ClosureVars {
 		x := v.Outer
-		if x == nil || x.Curfn != host || x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() || !pointer(x.Type()) || !types.Identical(x.Type(), v.Type()) {
+		if x == nil || x.Curfn != host || x.AutoTemp() || !types.Identical(x.Type(), v.Type()) {
 			return nil
 		}
-		borrowed[v] = true
-		args = append(args, x)
+		switch {
+		case scalar(x.Type()) && (x.Class == ir.PAUTO || x.Class == ir.PPARAM || x.Class == ir.PPARAMOUT):
+			args = append(args, ir.NewAddrExpr(v.Pos(), x))
+		case pointer(x.Type()) && x.Class == ir.PAUTO && !x.Addrtaken():
+			borrowed[v] = true
+			args = append(args, x)
+		default:
+			return nil
+		}
 	}
 	if !readOnlyCaptures(fn, borrowed) {
 		return nil

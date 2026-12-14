@@ -53,8 +53,7 @@
         "expected a scalar value",
         "import of \"unsafe\" is unsupported",
         "package variables are unsupported",
-        "requires linux/amd64, complete Go sources, and no instrumentation",
-        "unsupported range operand"
+        "requires linux/amd64, complete Go sources, and no instrumentation"
       ]
     }
   },

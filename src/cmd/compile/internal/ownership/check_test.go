@@ -265,7 +265,7 @@ func TestRejections(t *testing.T) {
 		{"deferred_bounds_panic", "func at(s []int,i int)int{return s[i]};func main(){var a [3]int;defer at(a[:],1)}", "runtime.panicBounds"},
 		{"deferred_recover", "func main(){defer recover()}", "unsupported deferred call"},
 		{"deferred_result", "func cell()*int{return new(int)};func main(){defer cell()}", "discarded owner"},
-		{"deferred_closure", "func main(){x:=1;defer func(){println(\"closure\");x++}()}", "named function"},
+		{"deferred_nested_closure", "func main(){x:=1;defer func(){func(){x++}()}()}", "named function"},
 		{"unsafe", "import \"unsafe\"; func main(){_=unsafe.Sizeof(1)}", "unsupported"},
 		{"runtime", "import \"runtime\"; func main(){runtime.GC()}", "unsupported"},
 		{"recursion", "func f(x int)int{if x==0{return 0};return x-f(x-1)};func main(){_=f(3)}", "infinite cycle"},
