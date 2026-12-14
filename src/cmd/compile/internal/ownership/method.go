@@ -17,6 +17,9 @@ func supportedMethod(fn *ir.Func) bool {
 	if recv == nil || t.HasShape() || t.IsVariadic() || fn.Wrapper() || fn.ABIWrapper() {
 		return false
 	}
+	if waitMethod(fn) != "" {
+		return true
+	}
 	base := recv.Type
 	if pointer(base) || recordReceiver(base) {
 		base = base.Elem()
@@ -39,7 +42,7 @@ func (c *checker) methodTarget(call *ir.CallExpr, sel *ir.SelectorExpr, deferred
 	// on *T or on an embedding type can point to the same declaration
 	// but require a different wrapper entry point.
 	name := ir.MethodExprName(sel)
-	if name == nil || name.Func == nil || !supportedMethod(name.Func) ||
+	if name == nil || name.Func == nil || !supportedMethod(name.Func) || waitMethod(name.Func) != "" ||
 		!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) ||
 		!c.functions[name.Func] && !name.Sym().Pkg.Direct ||
 		len(call.Args) != 1+name.Func.Type().NumParams() || deferred {

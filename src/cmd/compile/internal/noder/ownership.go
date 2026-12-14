@@ -27,9 +27,15 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 			case *syntax.FuncDecl:
 				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Name.Value == "main" && n.Body != nil {
 					for _, stmt := range n.Body.List {
-						if loop, ok := stmt.(*syntax.ForStmt); ok && len(loop.Body.List) == 1 {
+						if loop, ok := stmt.(*syntax.ForStmt); ok {
 							if _, ok := loop.Init.(*syntax.RangeClause); ok {
-								stmt = loop.Body.List[0]
+								body := loop.Body.List
+								if len(body) == 2 && pw.taskAdd(body[0]) {
+									body = body[1:]
+								}
+								if len(body) == 1 {
+									stmt = body[0]
+								}
 							}
 						}
 						if call, ok := stmt.(*syntax.CallStmt); ok && call.Tok == syntax.Go {
@@ -45,6 +51,25 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 			return true
 		})
 	}
+}
+
+// Permit an Add before a repeated launch. Typed IR must still prove
+// the count, the matching deferred Done and the final Wait.
+func (pw *pkgWriter) taskAdd(stmt syntax.Stmt) bool {
+	expr, ok := stmt.(*syntax.ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := expr.X.(*syntax.CallExpr)
+	if !ok || len(call.ArgList) != 1 {
+		return false
+	}
+	sel, ok := call.Fun.(*syntax.SelectorExpr)
+	if !ok || sel.Sel.Value != "Add" {
+		return false
+	}
+	fn, ok := pw.info.Uses[sel.Sel].(*types2.Func)
+	return ok && fn.Pkg() != nil && fn.Pkg().Path() == "sync"
 }
 
 // A generic body may first be instantiated in a different package. Retain

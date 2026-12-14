@@ -1201,9 +1201,16 @@ func (w *writer) funcExt(obj *types2.Func) {
 			// The ownership pass verifies each declaration and effect.
 			atomic := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync/atomic" &&
 				ir.IsIntrinsicSym(types.LocalPkg.Lookup(decl.Name.Value))
-			mutex := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync" &&
-				(decl.Name.Value == "lock" || decl.Name.Value == "unlock")
-			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !mutex {
+			var syncOp bool
+			if base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync" {
+				switch decl.Name.Value {
+				case "lock", "unlock":
+					syncOp = decl.Recv == nil
+				case "Add", "Done", "Go", "Wait":
+					syncOp = decl.Recv != nil
+				}
+			}
+			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp {
 				w.p.errorf(decl, "missing function body")
 			}
 		}

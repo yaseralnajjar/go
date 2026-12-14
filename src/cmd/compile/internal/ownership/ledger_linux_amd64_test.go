@@ -191,7 +191,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -218,7 +218,7 @@ func TestOwnershipLedger(t *testing.T) {
 			}()
 			// The fixture assigns a distinct payload to each logical owner.
 			// Account separately for the initial zero-filled receive slots.
-			n := map[string]int{"replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4}[name]
+			n := map[string]int{"replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4}[name]
 			counts := make([]int, n)
 			stats, err := readLedger(pipe, func(g generation, v uint64) {
 				// Each attempt acquires i and i+1, even when a later
@@ -226,7 +226,10 @@ func TestOwnershipLedger(t *testing.T) {
 				if name == "commit" && (g.size != 8 || v != g.id/2) {
 					t.Fatalf("generation %d released with payload %d", g.id, v)
 				}
-				if n == 0 || g.size != 8 {
+				if name == "waitgroup" && g.size != 16 {
+					t.Fatalf("unexpected result size %d", g.size)
+				}
+				if n == 0 || name != "waitgroup" && g.size != 8 {
 					return
 				}
 				if v >= uint64(n) {
@@ -249,6 +252,9 @@ func TestOwnershipLedger(t *testing.T) {
 			}
 			if name == "receivework" && (stats.acquired != 4 || stats.peakObjects != 4 || stats.peakBytes != 32) {
 				t.Fatalf("unexpected worker footprint %+v", stats)
+			}
+			if name == "waitgroup" && (stats.acquired != 4 || stats.peakObjects > 4 || stats.peakBytes > 64) {
+				t.Fatalf("unexpected task footprint %+v", stats)
 			}
 			if name == "pointerhandoff" && stats.acquired != 1 {
 				t.Fatalf("transfer allocated extra storage: %+v", stats)

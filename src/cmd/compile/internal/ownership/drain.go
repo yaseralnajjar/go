@@ -14,7 +14,7 @@ import (
 
 // Identify a unique closer per channel before lowering the launches.
 // Either main owns the send end and all workers are receive-only, or a
-// single worker closes as its final statement and main never sends.
+// single worker closes after its last send and main never sends.
 // finishChannels rejects aliases and operations through them.
 type channelProtocol struct {
 	closes map[*ir.UnaryExpr]bool
@@ -37,6 +37,27 @@ func sendsTo(n ir.Node, ch *ir.Name) bool {
 		send, ok := n.(*ir.SendStmt)
 		return ok && send.Chan == ch
 	})
+}
+
+// A bidirectional parameter can still be receive-only in a concrete
+// worker. After a direct close, code using other handles may continue.
+// The checked worker cannot pass the handle on or hide it in an alias.
+func workerEndpoint(fn *ir.Func, ch *ir.Name) (sends bool, end *ir.UnaryExpr, ok bool) {
+	for _, stmt := range fn.Body {
+		if close, ok := stmt.(*ir.UnaryExpr); ok && close.Op() == ir.OCLOSE && close.X == ch {
+			if end != nil || len(close.Init()) != 0 {
+				return false, nil, false
+			}
+			end = close
+		}
+		if sendsTo(stmt, ch) {
+			if end != nil {
+				return false, nil, false
+			}
+			sends = true
+		}
+	}
+	return sends, end, true
 }
 
 func mainProtocol(main *ir.Func) channelProtocol {
@@ -91,16 +112,18 @@ func mainProtocol(main *ir.Func) channelProtocol {
 				if param.Type.ChanDir() == types.Crecv {
 					continue
 				}
-				u.senders++
-				if !concreteBody(worker) {
+				if !concreteBody(worker) || binding == nil {
+					u.senders++ // no proof that the worker only receives
 					continue
 				}
-				end, ok := worker.Body[len(worker.Body)-1].(*ir.UnaryExpr)
-				if ok && end.Op() == ir.OCLOSE && end.X == param.Nname {
-					// A range containing one launch can run many times.
-					if launch != stmt || len(end.Init()) != 0 {
-						return true
-					}
+				sends, end, ok := workerEndpoint(worker, binding)
+				if !ok || end != nil && launch != stmt {
+					return true // A range may run the closing site more than once.
+				}
+				if sends || end != nil {
+					u.senders++
+				}
+				if end != nil {
 					u.end = end
 				}
 			}
@@ -174,13 +197,13 @@ func (c *checker) receivePair(at, channel ir.Node) (ir.Nodes, ir.Node, *ir.Name)
 	word := typecheck.TempAt(pos, c.fn, types.Types[types.TUINT64])
 	ok := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
 	body := c.checkedExchange(pos, word, call, ok)
-	return body, UnpackScalar(word, channel.Type().Elem()), ok
+	return body, receiveWord(word, channel.Type().Elem()), ok
 }
 
 func (c *checker) commaReceive(n *ir.AssignListStmt, channel ir.Node) ir.Node {
 	for _, dst := range n.Lhs {
 		x, ok := dst.(*ir.Name)
-		if !ok || !ir.IsBlank(x) && !scalar(x.Type()) {
+		if !ok || !ir.IsBlank(x) && !channelValue(x.Type()) {
 			reject(n, "shared receive requires named scalar destinations")
 			return n
 		}

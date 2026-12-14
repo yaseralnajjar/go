@@ -95,7 +95,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	for len(work) != 0 {
 		fn := work[len(work)-1]
 		work = work[:len(work)-1]
-		if fn.Type().Recv() != nil && fn.Body == nil {
+		if fn.Type().Recv() != nil && fn.Body == nil && waitMethod(fn) == "" {
 			reject(fn, "selected method has no implementation")
 			continue
 		}

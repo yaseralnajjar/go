@@ -155,7 +155,7 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 			return comm, channel, comm.Value
 		}
 		// Go evaluates the send expression even if default wins.
-		c.value(comm.Value)
+		c.channelOperand(comm.Value)
 		saved := typecheck.TempAt(comm.Pos(), c.fn, comm.Value.Type())
 		body.Append(typecheck.Stmt(ir.NewAssignStmt(comm.Pos(), saved, comm.Value)))
 		comm.Value = saved

@@ -138,5 +138,13 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 		}
 		calls = append(calls, call)
 	}
+	// A WaitGroup completion is registered before user code. Signal
+	// only after all registered calls have run. A task cancelled by
+	// process exit takes the existing cleanup path without signaling.
+	if ch := c.completion; ch != nil {
+		pos := c.fn.Endlineno
+		send := ir.NewSendStmt(pos, ch, ir.NewZero(pos, ch.Type().Elem()))
+		calls = append(calls, c.exchange(send, ch, send.Value, nil))
+	}
 	return calls
 }

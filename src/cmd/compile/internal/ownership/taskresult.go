@@ -1,0 +1,179 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"slices"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+)
+
+// A task may finish by writing a scalar in the parent, or its own
+// element of a private array or slice. Deliver the value with the
+// completion instead. No task holds a pointer to its parent's storage.
+//
+// Require an immediate Wait. No observer can distinguish the original
+// store from the write at receipt. Indexed results can arrive in any
+// order because distinct iterations own distinct elements.
+func (g *taskGroup) result(main, task *ir.Func, site int, count int64) bool {
+	if g.launched != count || g.pending != 0 || len(task.Body) == 0 {
+		return false
+	}
+	as, ok := task.Body[len(task.Body)-1].(*ir.AssignStmt)
+	if !ok || as.Y == nil || as.Def || len(as.Init()) != 0 || !scalar(as.X.Type()) {
+		return false
+	}
+
+	target := as.X
+	var key *ir.Name
+	loop, repeated := main.Body[site].(*ir.RangeStmt)
+	if repeated {
+		idx, ok := target.(*ir.IndexExpr)
+		if !ok || idx.Op() != ir.OINDEX || len(idx.Init()) != 0 || idx.RType != nil || !loop.Def || !loop.DistinctVars {
+			return false
+		}
+		key, ok = idx.Index.(*ir.Name)
+		if !ok || !key.IsClosureVar() || key.Outer != loop.Key || key.Canonical() != loop.Key || key.Type() != types.Types[types.TINT] {
+			return false
+		}
+		target = idx.X
+	}
+	v, ok := target.(*ir.Name)
+	if !ok || !v.IsClosureVar() || v.Outer == nil || v.Outer != v.Canonical() || v.Addrtaken() {
+		return false
+	}
+	dst := v.Outer
+	if !privateOutput(main, task, site, dst, count) {
+		return false
+	}
+
+	// The assignment is the only use. A return or another deferred
+	// call would require a separate proof of the last visible write.
+	uses := 0
+	if ir.Any(task, func(n ir.Node) bool {
+		if n == v {
+			uses++
+		}
+		return n.Op() == ir.ORETURN || n.Op() == ir.ODEFER || n.Op() == ir.OGO || n.Op() == ir.OCLOSURE
+	}) || uses != 1 {
+		return false
+	}
+	task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(x *ir.Name) bool { return x == v })
+	g.output = dst
+	pos := as.Pos()
+	t := as.X.Type()
+	task.Body = task.Body[:len(task.Body)-1]
+	value := as.Y
+	if repeated {
+		// Use the normal move and drop rules for a two-word message.
+		// The receiver releases it before advancing to the next result.
+		row := types.NewStruct([]*types.Field{
+			types.NewField(pos, typecheck.Lookup("index"), key.Type()),
+			types.NewField(pos, typecheck.Lookup("value"), t),
+		})
+		p, bind := taskMessage(task, pos, typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONEW, ir.TypeNode(row))))
+		task.Body = append(task.Body, bind,
+			typecheck.Stmt(ir.NewAssignStmt(pos, typecheck.DotField(pos, p, 0), key)),
+			typecheck.Stmt(ir.NewAssignStmt(pos, typecheck.DotField(pos, p, 1), value)))
+		value = p
+	}
+	g.done.SetType(types.NewChan(value.Type(), types.Cboth))
+	ch := ir.NewClosureVar(pos, task, g.done)
+	task.Body = append(task.Body, typecheck.Stmt(ir.NewSendStmt(pos, ch, value)))
+	return true
+}
+
+// The parent has only declared the destination. A later closure may
+// observe the result, but no earlier capture may overlap this launch.
+func privateOutput(main, task *ir.Func, site int, dst *ir.Name, count int64) bool {
+	if dst.Curfn != main || dst.Class != ir.PAUTO || dst.AutoTemp() || dst.IsClosureVar() || dst.Addrtaken() {
+		return false
+	}
+	declared := false
+	for _, stmt := range main.Body[:site+1] {
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || as.X != dst {
+			if ir.Any(stmt, func(n ir.Node) bool {
+				if lit, ok := n.(*ir.ClosureExpr); ok {
+					return lit.Func != task && capturesLocal(lit.Func, dst)
+				}
+				return n == dst
+			}) {
+				return false
+			}
+			continue
+		}
+		if declared || len(as.Init()) != 1 {
+			return false
+		}
+		d, ok := as.Init()[0].(*ir.Decl)
+		if !ok || d.X != dst {
+			return false
+		}
+		switch t := dst.Type(); {
+		case scalar(t):
+			if count != 1 || as.Y != nil && as.Y.Op() != ir.OLITERAL {
+				return false
+			}
+		case t.IsArray():
+			if as.Y != nil || t.NumElem() < count {
+				return false
+			}
+		case t.IsSlice():
+			mk, ok := as.Y.(*ir.MakeExpr)
+			if !ok || mk.Op() != ir.OMAKESLICE || len(mk.Init()) != 0 || bound(mk.Len, -1) < count || len(mk.Len.Init()) != 0 ||
+				mk.Cap != nil && (bound(mk.Cap, -1) < count || len(mk.Cap.Init()) != 0) {
+				return false
+			}
+		default:
+			return false
+		}
+		declared = true
+	}
+	return declared
+}
+
+func taskMessage(fn *ir.Func, pos src.XPos, value ir.Node) (*ir.Name, ir.Node) {
+	p := fn.NewLocal(pos, typecheck.LookupNum(".taskResult", len(fn.Dcl)), value.Type())
+	as := ir.NewAssignStmt(pos, p, value)
+	as.Def, p.Defn = true, as
+	as.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, p))
+	return p, typecheck.Stmt(as)
+}
+
+func (g *taskGroup) receive(pos src.XPos, checks *taskChecks) ir.Nodes {
+	recv := ir.NewUnaryExpr(pos, ir.ORECV, g.done)
+	if g.output == nil {
+		return ir.Nodes{typecheck.Stmt(recv)}
+	}
+	if scalar(g.output.Type()) {
+		return ir.Nodes{typecheck.Stmt(ir.NewAssignStmt(pos, g.output, recv))}
+	}
+	p, bind := taskMessage(g.output.Curfn, pos, typecheck.Expr(recv))
+	dst := ir.NewIndexExpr(pos, g.output, typecheck.DotField(pos, p, 0))
+	store := ir.NewAssignStmt(pos, dst, typecheck.DotField(pos, p, 1))
+	checks.stores = append(checks.stores, store)
+	return ir.Nodes{bind, typecheck.Stmt(store)}
+}
+
+// The launch proof bounds every index written to a result message.
+// Check it again at the receiving end before trusting the delivered
+// word. As with interface dispatch, install the private runtime trap
+// only after checking the ordinary source operations.
+func (c *taskChecks) guard(fn *ir.Func) {
+	for _, store := range c.stores {
+		dst, ok := store.X.(*ir.IndexExpr)
+		if !ok || len(store.Init()) != 0 || !ir.Any(fn, func(n ir.Node) bool { return n == store }) {
+			reject(store, "cannot verify WaitGroup result delivery")
+			continue
+		}
+		pos := store.Pos()
+		trap := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false)
+		store.PtrInit().Append(typecheck.Stmt(ir.NewIfStmt(pos, guardCondition(dst), ir.Nodes{trap}, nil)))
+	}
+}

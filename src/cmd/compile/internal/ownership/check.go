@@ -85,7 +85,9 @@ func Check(pkg *ir.Package) {
 	if checkAtomics {
 		auditAtomics(pkg)
 	}
+	var tasks taskChecks
 	if checkLocks {
+		tasks.lowerWaitGroups(pkg)
 		for _, fn := range pkg.Funcs {
 			ir.WithFunc(fn, func() { lowerDeferredUnlock(fn) })
 		}
@@ -96,7 +98,7 @@ func Check(pkg *ir.Package) {
 	}
 	before := base.Errors()
 	lowerClosureResults(pkg)
-	lowerWorkerLiterals(pkg)
+	lowerWorkerLiterals(pkg, &tasks)
 	if base.Errors() != before {
 		return
 	}
@@ -177,6 +179,10 @@ func Check(pkg *ir.Package) {
 	for _, fn := range checked {
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
 			checkAtomic(pkg, fn)
+			continue
+		}
+		if base.Ctxt.Pkgpath == "sync" && waitMethod(fn) != "" {
+			checkWaitMethod(pkg, fn)
 			continue
 		}
 		if base.Ctxt.Pkgpath == "sync" && len(fn.Body) == 0 && !fn.IsPackageInit() {
@@ -267,6 +273,12 @@ func Check(pkg *ir.Package) {
 		c.strings = c.localStrings()
 		c.checkRecordReceiver()
 		c.initHandoff()
+		if ch := tasks.completion[fn]; ch != nil {
+			if !c.shared[ch] {
+				reject(fn, "missing WaitGroup completion channel")
+			}
+			c.completion = ch
+		}
 		if base.Errors() != before {
 			continue
 		}
@@ -335,6 +347,9 @@ func Check(pkg *ir.Package) {
 				}
 			}
 			if base.Errors() == 0 {
+				if len(tasks.stores) != 0 && fn.Sym().Name == "main" {
+					tasks.guard(fn)
+				}
 				c.finishWorkers()
 				c.finishChannels()
 			}
@@ -422,6 +437,7 @@ type checker struct {
 	stored           map[*ir.Name]*ir.OwnershipClosure
 	captureDrops     map[*ir.Name]*ir.Name
 
+	completion      *ir.Name // private WaitGroup channel, signaled last
 	protocol        channelProtocol
 	rangeReceive    *ir.AssignStmt // synthetic receive of the innermost pointer drain
 	receiveGuards   map[*ir.IfStmt]receiveGuard

@@ -1,0 +1,355 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"go/constant"
+	"internal/abi/ownershipabi"
+	"slices"
+
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// One slot per launch lets each worker finish even before main starts
+// waiting. The channel is private to the compiler, so a completion cannot
+// be forged, observed by another receiver or lost to a close.
+type taskGroup struct {
+	taskCount
+	decl         *ir.AssignStmt
+	inits        ir.Nodes
+	done, output *ir.Name
+}
+
+type taskChecks struct {
+	completion map[*ir.Func]*ir.Name
+	stores     []*ir.AssignStmt
+	snapshots  map[*ir.Name]bool
+}
+
+func (c *taskChecks) lowerWaitGroups(pkg *ir.Package) {
+	if base.Ctxt.Pkgpath == "main" {
+		for _, fn := range pkg.Funcs {
+			if fn.Sym().Name == "main" && concreteBody(fn) {
+				ir.WithFunc(fn, func() { c.lowerTasks(pkg, fn) })
+				break
+			}
+		}
+	}
+	// No unaccounted read of a group (including copies, pointer aliases,
+	// method values and extra Done calls) may survive the transformation.
+	for _, fn := range pkg.Funcs {
+		var visit func(ir.Node) bool
+		visit = func(n ir.Node) bool {
+			if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && waitGroupType(x.Type()) {
+				reject(x, "WaitGroup requires a local group with a matching launch and wait")
+				return true
+			}
+			return ir.DoChildrenWithHidden(n, visit)
+		}
+		if ir.DoChildrenWithHidden(fn, visit) {
+			return
+		}
+	}
+}
+
+// Each explicit launch consumes one prior Add. Go and Add immediately
+// followed by a launch contribute the same number of starts and finishes.
+// Keeping reservations separate prevents a Go from hiding an extra Done.
+type taskCount struct {
+	pending, launched int64
+}
+
+func (c *taskCount) reserve(n int64) bool {
+	if n <= 0 || n > ownershipabi.MaxWorkers-c.launched-c.pending {
+		return false
+	}
+	c.pending += n
+	return true
+}
+
+func (c *taskCount) launch(n int64, registered bool) bool {
+	if !registered && !c.reserve(n) {
+		return false
+	}
+	if n <= 0 || n > c.pending {
+		return false
+	}
+	c.pending -= n
+	c.launched += n
+	return true
+}
+
+func (c *taskCount) finish() (int64, bool) {
+	if c.pending != 0 {
+		return 0, false
+	}
+	n := c.launched
+	c.launched = 0
+	return n, true
+}
+
+type taskGroups map[*ir.Name]*taskGroup
+
+func (groups taskGroups) declare(fn *ir.Func, n ir.Node) bool {
+	as, ok := n.(*ir.AssignStmt)
+	if !ok || len(as.Init()) != 1 {
+		return false
+	}
+	x, ok := as.X.(*ir.Name)
+	if !ok || !waitGroupType(x.Type()) || x.Class != ir.PAUTO || x.Curfn != fn || x.IsClosureVar() || x.AutoTemp() {
+		return false
+	}
+	d, ok := as.Init()[0].(*ir.Decl)
+	if !ok || d.X != x || d.Op() != ir.ODCL {
+		return false
+	}
+	if as.Y != nil {
+		lit, ok := as.Y.(*ir.CompLitExpr)
+		if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.List) != 0 || len(lit.Init()) != 0 {
+			return false
+		}
+	}
+	groups[x] = &taskGroup{decl: as}
+	return true
+}
+
+// Replace each declaration in source order. Each completed phase has
+// its own channel. An empty Wait needs no storage or synchronization.
+func (groups taskGroups) finish(fn *ir.Func) {
+	if len(groups) == 0 {
+		return
+	}
+	var body ir.Nodes
+	for _, stmt := range fn.Body {
+		if as, ok := stmt.(*ir.AssignStmt); ok {
+			if x, ok := as.X.(*ir.Name); ok {
+				if g := groups[x]; g != nil && as == g.decl {
+					if g.launched != 0 || g.pending != 0 {
+						reject(as, "WaitGroup requires a matching Wait")
+					}
+					body = append(body, g.inits...)
+					continue
+				}
+			}
+		}
+		body = append(body, stmt)
+	}
+	fn.Body = body
+	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return groups[x] != nil })
+}
+
+func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
+	pos := call.Pos()
+	count, ok := g.finish()
+	if !ok {
+		reject(call, "WaitGroup requires one completion for each task")
+		return call
+	}
+	if count == 0 {
+		return typecheck.Stmt(ir.NewBlockStmt(pos, nil))
+	}
+	start := g.decl.Pos()
+	mk := ir.NewMakeExpr(start, ir.OMAKECHAN, ir.NewInt(start, count), nil)
+	mk.SetType(g.done.Type())
+	mk.SetTypecheck(1)
+	as := ir.NewAssignStmt(start, g.done, mk)
+	as.Def, g.done.Defn = true, as
+	as.SetInit(ir.Nodes{ir.NewDecl(start, ir.ODCL, g.done)})
+	g.inits = append(g.inits, typecheck.Stmt(as))
+	n := ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(count))
+	body := g.receive(pos, checks)
+	g.done, g.output = nil, nil
+	return typecheck.Stmt(ir.NewRangeStmt(pos, nil, nil, n, body, false))
+}
+
+// A repeated launch may have a single Add(1) in the loop. Keep the
+// index declaration and source range intact for worker validation.
+func (groups taskGroups) repeated(r *ir.RangeStmt) (int64, *taskGroup) {
+	if len(r.Body) != 1 && len(r.Body) != 2 || len(r.X.Init()) != 0 || !r.X.Type().IsInteger() {
+		return 0, nil
+	}
+	count := bound(r.X, -1)
+	if count < 1 || count > ownershipabi.MaxWorkers {
+		return 0, nil
+	}
+	if len(r.Body) == 1 {
+		return count, nil
+	}
+	x, op := waitCall(r.Body[0])
+	if op != ".Add" || groups[x] == nil {
+		return 0, nil
+	}
+	delta := r.Body[0].(*ir.CallExpr).Args[1]
+	if bound(delta, -1) != 1 || len(delta.Init()) != 0 {
+		return 0, nil
+	}
+	return count, groups[x]
+}
+
+func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
+	groups := make(taskGroups)
+	for i, n := range fn.Body {
+		if groups.declare(fn, n) || len(groups) == 0 {
+			continue
+		}
+		slot := &fn.Body[i]
+		count := int64(1)
+		var paired *taskGroup
+		loop, repeated := n.(*ir.RangeStmt)
+		if repeated {
+			count, paired = groups.repeated(loop)
+			if count == 0 {
+				continue
+			}
+			slot = &loop.Body[len(loop.Body)-1]
+		}
+		x, op := waitCall(*slot)
+		g := groups[x]
+		if !repeated && g != nil {
+			switch op {
+			case ".Wait":
+				*slot = g.wait(n, c)
+				continue
+			case ".Add":
+				delta := n.(*ir.CallExpr).Args[1]
+				if len(delta.Init()) != 0 || !g.reserve(bound(delta, -1)) {
+					reject(n, "WaitGroup.Add requires a positive bounded task count")
+					return
+				}
+				*slot = typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil))
+				continue
+			}
+		}
+		var task *ir.Func
+		if op == ".Go" && g != nil && paired == nil {
+			task = groupTask(pkg, fn, (*slot).(*ir.CallExpr))
+			if task == nil {
+				continue
+			}
+			pos := (*slot).Pos()
+			call := typecheck.Call(pos, task.OClosure, nil, false)
+			spawn := ir.NewGoDeferStmt(pos, ir.OGO, call)
+			spawn.SetTypecheck(1)
+			*slot = spawn
+		} else {
+			task, x = doneTask(*slot, fn)
+			if task == nil {
+				continue
+			}
+			g = groups[x.Outer]
+			if g == nil || paired != nil && g != paired {
+				continue
+			}
+			if paired != nil {
+				loop.Body = loop.Body[1:]
+			}
+			task.Body = task.Body[1:]
+			task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(v *ir.Name) bool { return v == x })
+		}
+		registered := op != ".Go" && paired == nil
+		if !g.launch(count, registered) {
+			reject(n, "WaitGroup requires a bounded launch and a preceding Add for each Done")
+			return
+		}
+		if g.done == nil {
+			g.done = fn.NewLocal(g.decl.Pos(), typecheck.LookupNum(".completion", len(fn.Dcl)), types.NewChan(types.Types[types.TINT], types.Cboth))
+		}
+		joined := g.immediateWait(fn, i)
+		if joined {
+			c.capture(pkg, task)
+		}
+		ir.WithFunc(task, func() {
+			if !joined || !g.result(fn, task, i, count) {
+				if c.completion == nil {
+					c.completion = make(map[*ir.Func]*ir.Name)
+				}
+				c.completion[task] = ir.NewClosureVar(task.Pos(), task, g.done)
+			}
+		})
+	}
+	groups.finish(fn)
+}
+
+func groupTask(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr) *ir.Func {
+	arg := call.Args[1]
+	if len(arg.Init()) != 0 {
+		return nil
+	}
+	switch a := arg.(type) {
+	case *ir.ClosureExpr:
+		if a.Func.ClosureParent == fn && a.Func.OClosure == a {
+			return a.Func
+		}
+	case *ir.Name:
+		if a.Class == ir.PFUNC && a.Func != nil && a.Func.Type().Recv() == nil && !a.Func.Type().HasShape() {
+			pos := arg.Pos()
+			task := ir.NewClosureFunc(pos, pos, ir.OGO, types.NewSignature(nil, nil, nil), fn, pkg, 0)
+			task.DeclareParams(true)
+			task.Endlineno = pos
+			ir.WithFunc(task, func() { task.Body = ir.Nodes{typecheck.Call(pos, arg, nil, false)} })
+			return task
+		}
+	}
+	return nil
+}
+
+// An explicit goroutine must register its Done before any user code.
+func doneTask(n ir.Node, fn *ir.Func) (*ir.Func, *ir.Name) {
+	s, ok := n.(*ir.GoDeferStmt)
+	if !ok || s.Op() != ir.OGO || len(s.Init()) != 0 {
+		return nil, nil
+	}
+	call, ok := s.Call.(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.IsDDD {
+		return nil, nil
+	}
+	lit, ok := call.Fun.(*ir.ClosureExpr)
+	if !ok || len(lit.Init()) != 0 || lit.Func.ClosureParent != fn || lit.Func.OClosure != lit || len(lit.Func.Body) == 0 {
+		return nil, nil
+	}
+	d, ok := lit.Func.Body[0].(*ir.GoDeferStmt)
+	if !ok || d.Op() != ir.ODEFER || d.DeferAt != nil || len(d.Init()) != 0 {
+		return nil, nil
+	}
+	v, op := waitCall(d.Call)
+	if op != ".Done" || !v.IsClosureVar() || v.Outer == nil || v.Canonical() != v.Outer {
+		return nil, nil
+	}
+	return lit.Func, v
+}
+
+func (g *taskGroup) immediateWait(fn *ir.Func, i int) bool {
+	if i+1 >= len(fn.Body) {
+		return false
+	}
+	group, op := waitCall(fn.Body[i+1])
+	return op == ".Wait" && group == g.decl.X
+}
+
+func capturesLocal(fn *ir.Func, x *ir.Name) bool {
+	return slices.ContainsFunc(fn.ClosureVars, func(v *ir.Name) bool { return v.Canonical() == x })
+}
+
+// When main waits immediately, an unaliased scalar need only be
+// immutable for the duration of the task. The lifting pass still checks
+// address taking, capture identity and the range's iteration semantics.
+func (c *taskChecks) capture(pkg *ir.Package, task *ir.Func) {
+	for _, v := range task.ClosureVars {
+		x := v.Outer
+		if x == nil || !scalar(v.Type()) || x.Addrtaken() || v.Addrtaken() || writesIndices(task.Body, v, nil) {
+			continue
+		}
+		if slices.ContainsFunc(pkg.Funcs, func(fn *ir.Func) bool { return fn != task && capturesLocal(fn, x) }) {
+			continue
+		}
+		if c.snapshots == nil {
+			c.snapshots = make(map[*ir.Name]bool)
+		}
+		c.snapshots[v] = true
+	}
+}

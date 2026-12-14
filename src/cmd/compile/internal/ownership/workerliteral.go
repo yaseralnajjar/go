@@ -17,7 +17,7 @@ import (
 // close rights, argument storage, and cancellation. Never retain a
 // pointer into the launching frame. A channel capture becomes a handle
 // and a single-definition value becomes a per-launch snapshot.
-func lowerWorkerLiterals(pkg *ir.Package) {
+func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 	if base.Ctxt.Pkgpath != "main" {
 		return
 	}
@@ -47,7 +47,7 @@ func lowerWorkerLiterals(pkg *ir.Package) {
 				writes = new(ir.ReassignOracle)
 				writes.Init(fn)
 			}
-			if !liftWorker(call, lit.Func, loop, writes) {
+			if !liftWorker(call, lit.Func, loop, writes, tasks) {
 				reject(goStmt, "goroutines are unsupported for this worker signature or capture")
 			}
 		}
@@ -63,7 +63,7 @@ type workerParams struct {
 	args   ir.Nodes
 }
 
-func liftWorker(call *ir.CallExpr, fn *ir.Func, loop *ir.RangeStmt, writes *ir.ReassignOracle) bool {
+func liftWorker(call *ir.CallExpr, fn *ir.Func, loop *ir.RangeStmt, writes *ir.ReassignOracle, tasks *taskChecks) bool {
 	sig := fn.Type()
 	if sig.IsVariadic() || sig.NumResults() != 0 || sig.NumParams() != len(call.Args) || sig.Recv() != nil || sig.HasShape() ||
 		ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
@@ -73,7 +73,7 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop *ir.RangeStmt, writes *ir.R
 	params := make(map[*ir.Name]*ir.Name)
 	for i, v := range fn.ClosureVars {
 		x := v.Outer
-		if x == nil || x.Curfn != fn.ClosureParent || x.Class != ir.PAUTO || x.AutoTemp() || x.IsClosureVar() || v.Canonical() != x || x.Addrtaken() || v.Addrtaken() || writes.Reassigned(x) {
+		if x == nil || x.Curfn != fn.ClosureParent || x.Class != ir.PAUTO || x.AutoTemp() || x.IsClosureVar() || v.Canonical() != x || x.Addrtaken() || v.Addrtaken() || writes.Reassigned(x) && !tasks.snapshots[v] {
 			return false
 		}
 		// Prior to Go 1.22 all iterations could refer to one variable.
@@ -94,6 +94,12 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop *ir.RangeStmt, writes *ir.R
 		g.decls = append(g.decls, p)
 		g.args = append(g.args, x)
 		params[v] = p
+	}
+	if ch := tasks.completion[fn]; ch != nil {
+		if params[ch] == nil {
+			return false
+		}
+		tasks.completion[fn] = params[ch]
 	}
 	var replace func(ir.Node) ir.Node
 	replace = func(n ir.Node) ir.Node {

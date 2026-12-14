@@ -239,7 +239,7 @@ func (c *checker) copyOperand(n ir.Node) {
 		c.place(n)
 		return
 	}
-	c.value(n)
+	c.channelOperand(n)
 }
 
 // The frontend attaches a comma-ok read to the first result of a
@@ -253,7 +253,7 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 	// destinations. Keep the assignment intact so order can save indices
 	// and operands before the first store. Map writes have separate lowering.
 	for _, v := range n.Lhs {
-		if !ir.IsBlank(v) && (!copyValue(v.Type()) && !aggregateArgument(v.Type()) || v.Op() == ir.OINDEXMAP) {
+		if !ir.IsBlank(v) && (!copyValue(v.Type()) && !aggregateArgument(v.Type()) && !emptySignal(v.Type()) || v.Op() == ir.OINDEXMAP) {
 			reject(n, "unsupported statement "+n.Op().String())
 			return
 		}
@@ -267,10 +267,10 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 		// InitExpr wraps a bare result in a no-op conversion. A named
 		// scalar result may already have an implicit conversion.
 		first, ok := n.Rhs[0].(*ir.ConvExpr)
-		if ok && (first.Op() == ir.OCONVNOP || first.Op() == ir.OCONV) && scalar(first.Type()) {
+		if ok && (first.Op() == ir.OCONVNOP || first.Op() == ir.OCONV) && channelValue(first.Type()) {
 			if init := first.Init(); len(init) == 1 && (init[0].Op() == ir.OAS2MAPR || init[0].Op() == ir.OAS2RECV) {
 				init[0] = c.stmt(init[0], direct)
-				c.value(first.X)
+				c.copyOperand(first.X)
 				c.value(n.Rhs[1])
 				return
 			}
@@ -365,7 +365,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				}
 				return c.exchangePointer(n, n.Chan, p, true)
 			}
-			c.value(n.Value)
+			c.channelOperand(n.Value)
 			return c.exchange(n, n.Chan, n.Value, nil)
 		}
 		return c.sendLocal(n, allowOwner)
