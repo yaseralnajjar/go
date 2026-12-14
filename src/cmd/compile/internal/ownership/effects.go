@@ -22,8 +22,11 @@ func (a argument) mayWrite(writes map[*ir.Name]bool) bool {
 }
 
 type effects struct {
-	tables frozenTables
-	joined map[*ir.Name][]*ir.Name // incoming parameters selected by a local loan
+	words   map[*ir.CallExpr]genericRead
+	tables  frozenTables
+	indices indexPlans
+	lookups map[*ir.CallExpr]lookupGuard
+	joined  map[*ir.Name][]*ir.Name // incoming parameters selected by a local loan
 	// callers[p] contains caller parameters passed as p. A write through
 	// p makes all of those parameters writable too. For strings the
 	// disqualifying effect is retaining the header beyond the call.

@@ -586,17 +586,17 @@ func TestSizedSliceAudit(t *testing.T) {
 	for _, mutation := range []string{"valid", "different source", "wrong width", "empty", "capacity", "hidden effect", "different result"} {
 		t.Run(mutation, func(t *testing.T) {
 			length := ir.NewUnaryExpr(pos, ir.OLEN, x)
-			call := ir.NewCallExpr(pos, ir.OCALLFUNC, makeSlice.Nname, ir.Nodes{length, ir.NewUintptr(pos, 2), ir.NewBool(pos, false)})
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, makeSlice.Nname, ir.Nodes{length, ir.NewUnaryExpr(pos, ir.OLEN, x), ir.NewUintptr(pos, 2)})
 			call.SetType(typ)
 			switch mutation {
 			case "different source":
 				length.X = y
 			case "wrong width":
-				call.Args[1] = ir.NewUintptr(pos, 1)
+				call.Args[2] = ir.NewUintptr(pos, 1)
 			case "empty":
-				call.Args[2] = ir.NewBool(pos, true)
+				call.Args[0] = ir.NewInt(pos, 0)
 			case "capacity":
-				call.Args[0] = ir.NewUnaryExpr(pos, ir.OCAP, x)
+				call.Args[1] = ir.NewUnaryExpr(pos, ir.OCAP, x)
 			case "hidden effect":
 				length.SetInit(ir.Nodes{ir.NewAssignStmt(pos, x, y)})
 			case "different result":
@@ -604,6 +604,32 @@ func TestSizedSliceAudit(t *testing.T) {
 			}
 			if verifiedSizedSlice(call, m) != (mutation == "valid") {
 				t.Fatal("unexpected verdict")
+			}
+		})
+	}
+}
+
+func TestLargeSliceAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	typ := types.NewSlice(types.Types[types.TINT16])
+	fn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipMakeSlice"), types.NewSignature(nil, nil, nil))
+	m := ir.NewMakeExpr(pos, ir.OMAKESLICE, ir.NewInt(pos, 3), ir.NewInt(pos, 65537))
+	m.SetType(typ)
+	for _, tc := range []struct {
+		name                    string
+		length, capacity, width int64
+		valid                   bool
+	}{
+		{"partial", 3, 65537, 2, true}, {"short", 2, 65537, 2, false}, {"long", 4, 65537, 2, false},
+		{"reduced capacity", 3, 65536, 2, false}, {"inflated capacity", 3, 65538, 2, false},
+		{"wrong width", 3, 65537, 4, false}, {"swapped", 65537, 3, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{ir.NewInt(pos, tc.length), ir.NewInt(pos, tc.capacity), ir.NewUintptr(pos, tc.width)})
+			call.SetType(typ)
+			if verifiedSizedSlice(call, m) != tc.valid {
+				t.Fatal("unexpected large slice verdict")
 			}
 		})
 	}

@@ -26,7 +26,7 @@ func frameBindings(fn *ir.Func) map[*ir.Name]*ir.AssignStmt {
 			return
 		}
 		call, ok := as.Y.(*ir.CallExpr)
-		if m, sized := as.Y.(*ir.MakeExpr); sized && sizedSource(m) != nil {
+		if m, sized := as.Y.(*ir.MakeExpr); sized && ownedMake(m) {
 			hasSlice = true
 		} else if !ok || call.Op() != ir.OCALLFUNC || call.Type() == nil {
 			return
@@ -88,6 +88,10 @@ func scalarArguments(call *ir.CallExpr, sig *types.Type) bool {
 func frameCall(pkg *ir.Package, p *ir.Name, call *ir.CallExpr) ir.OwnershipFrameCall {
 	fn := directTarget(call)
 	fact := pkg.OwnershipSummaries[fn]
+	if size, large := largeSlice(pkg.OwnershipSliceMakes[call]); large {
+		fact.SliceLen = uint64(size.length)
+		fact.SliceCap = uint64(size.capacity)
+	}
 	return ir.OwnershipFrameCall{
 		Owner: p, Callee: fn, SliceLen: fact.SliceLen, SliceCap: fact.SliceCap, SliceField: fact.SliceField,
 	}

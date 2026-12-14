@@ -144,6 +144,7 @@ type Package struct {
 // written through nor returned.
 type OwnershipSummary struct {
 	Frozen                        bool // specialized to package-local immutable data
+	FrozenRow                     bool // private lookup returning a row or nil
 	Unwinds                       bool // propagates failure, via nil for a fresh pointer
 	ErrorResult                   bool // static error text and presence results
 	Result                        uint64

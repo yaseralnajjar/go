@@ -184,6 +184,8 @@ func Check(pkg *ir.Package) {
 	for _, fn := range checked {
 		ir.WithFunc(fn, func() { lowerPrivateSends(fn) })
 	}
+	tables.recordLookups(pkg)
+	effects.indices = planIndices(pkg)
 	recursive := recursiveEntries(checked)
 	signals := planUnwind(pkg, handlers, functions, recursive)
 	if base.Errors() != before {
@@ -424,6 +426,8 @@ func Check(pkg *ir.Package) {
 	if base.Errors() == 0 {
 		signals.verify(pkg.Funcs, handlers)
 		contracts.verify(pkg)
+		effects.verifyLookups(pkg.Funcs)
+		effects.indices.verify(pkg)
 		if checkLocks {
 			pkg.OwnershipGuards = auditMutexes(pkg)
 		}
@@ -446,6 +450,11 @@ func Check(pkg *ir.Package) {
 			if !freshPointerCall(call, false) {
 				reject(call, "unverified pointer replacement result")
 			}
+		}
+	}
+	if base.Errors() == 0 && len(effects.words) != 0 {
+		for _, fn := range pkg.Funcs {
+			ir.WithFunc(fn, func() { effects.expandGenericReads(fn) })
 		}
 	}
 	if base.Errors() == 0 && base.Flag.N == 0 && base.Flag.LowerL != 0 {
@@ -504,6 +513,7 @@ type checker struct {
 	extents         map[*ir.Name]extent
 	extentStack     []savedExtent // bounds valid only in the current block or expression
 	resliced        map[*ir.Name]bool
+	cursors         map[*ir.Name]bool // mutable strings, true for checked suffix advances
 	advances        map[*ir.AssignStmt]int64
 	indices         []indexFact
 	limits          []sliceLimit
@@ -620,6 +630,9 @@ func heapNew(v ir.Node) ir.Node {
 
 func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	p, ok := n.X.(*ir.Name)
+	if ok && allowOwner && c.bindRow(p, n) {
+		return n
+	}
 	if l, ok := c.reborrows[p]; ok && p.Defn == n && allowOwner {
 		if pointerSlice(l.root.Type()) && c.rangeBorrows(l.root) {
 			reject(n, "indexed borrow overlaps a live range value")

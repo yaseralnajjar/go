@@ -136,8 +136,16 @@ func (c *checker) excludeZero(v ir.Node) {
 // ordered has already normalized the direction of the comparison.
 // Facts expire at the same branch join as the slice bounds.
 func (c *checker) intLimit(v ir.Node, k int64, lower, strict bool) {
+	// A widening conversion with unchanged signedness preserves
+	// order. A narrowed value may satisfy the test after wrapping.
+	if conv, ok := v.(*ir.ConvExpr); ok && (conv.Op() == ir.OCONV || conv.Op() == ir.OCONVNOP) && len(conv.Init()) == 0 {
+		from, to := conv.X.Type(), conv.Type()
+		if from.IsInteger() && to.IsInteger() && from.IsSigned() == to.IsSigned() && from.Size() <= to.Size() {
+			v = conv.X
+		}
+	}
 	x, ok := v.(*ir.Name)
-	if !ok || x.Curfn != c.fn || x.IsClosureVar() || x.Type() != types.Types[types.TINT] || ir.Reassigned(x) {
+	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsInteger() || ir.Reassigned(x) {
 		return
 	}
 	f := intLimit{x: x, low: -1, high: math.MaxInt64}
@@ -162,7 +170,7 @@ func (c *checker) integerBounds(v ir.Node) (low, high int64) {
 		return k, k
 	}
 	x, ok := v.(*ir.Name)
-	if !ok || x.Type() != types.Types[types.TINT] {
+	if !ok || !x.Type().IsInteger() {
 		return -1, math.MaxInt64
 	}
 	low, high = -1, math.MaxInt64

@@ -426,7 +426,7 @@ func (g *flowGraph) invalidatesView(view, root *ir.Name) bool {
 		if def.Y.Op() == ir.OCALLFUNC {
 			return true
 		}
-		if m, ok := def.Y.(*ir.MakeExpr); ok && sizedSource(m) != nil {
+		if m, ok := def.Y.(*ir.MakeExpr); ok && ownedMake(m) {
 			return true
 		}
 	}

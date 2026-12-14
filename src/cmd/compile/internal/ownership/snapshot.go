@@ -86,7 +86,7 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 	visit = func(n, parent, grand ir.Node) bool {
 		switch x := n.(type) {
 		case *ir.Name:
-			if root := source[x]; root != nil && !snapshotUse(defs, x, parent, grand) {
+			if root := source[x]; root != nil && !c.snapshotUse(defs, x, parent, grand) {
 				c.effects.stringUse(root, nil)
 			}
 			return false
@@ -213,7 +213,7 @@ func stringSource(v ir.Node) *ir.Name {
 	return x
 }
 
-func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand ir.Node) bool {
+func (c *checker) snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand ir.Node) bool {
 	copyToLocal := func(n ir.Node, rhs ir.Node) bool {
 		a, ok := n.(*ir.AssignStmt)
 		if !ok || a.Y != rhs {
@@ -245,9 +245,12 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 	case *ir.Decl:
 		return n.X == x
 	case *ir.AssignStmt:
-		return n == owners[x] && n.X == x || copyToLocal(n, x)
+		return n == owners[x] && n.X == x || copyToLocal(n, x) || c.cursors[x] && advanceBy(n, x) > 0
 	case *ir.SliceExpr:
 		if n.Op() == ir.OSLICESTR && n.X == x && grand != nil {
+			if as, ok := grand.(*ir.AssignStmt); ok && as.Y == n && c.cursors[x] && advanceBy(as, x) > 0 {
+				return true
+			}
 			if call, ok := grand.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
 				// Only the argument list was visited by stringArgs. A
 				// delayed call could use the header after the last read.

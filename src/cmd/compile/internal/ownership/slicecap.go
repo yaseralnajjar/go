@@ -132,6 +132,11 @@ func canUseAppendBuffer(a *ir.CallExpr, shortens bool) bool {
 	}
 	if as, ok := p.Defn.(*ir.AssignStmt); ok {
 		if call, ok := as.Y.(*ir.CallExpr); ok {
+			if size, large := largeSlice(typecheck.Target.OwnershipSliceMakes[call]); large && size.capacity >= count {
+				// Even an initially empty slice has room for this many
+				// elements. No growth here can fit in the small buffer.
+				return false
+			}
 			if _, fixed := fixedCallee(call); fixed {
 				// A certified owner always starts with non-zero capacity.
 				return false

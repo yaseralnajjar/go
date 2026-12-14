@@ -46,10 +46,12 @@ func wordOrder(fn *ir.Func, width uint64) uint8 {
 	if !ok || len(ret.Init()) != 0 || len(ret.Results) != 1 {
 		return 0
 	}
-	x := ret.Results[0]
-	param := fn.Type().Param(0).Nname
+	return wordTerms(ret.Results[0], fn.Type().Param(0).Nname, fn.Type().Result(0).Type, int64(width))
+}
+
+func wordTerms(x ir.Node, param types.Object, result *types.Type, width int64) uint8 {
 	var order uint8
-	for i := int64(width) - 1; i >= 0; i-- {
+	for i := width - 1; i >= 0; i-- {
 		term := x
 		if i != 0 {
 			or, ok := x.(*ir.BinaryExpr)
@@ -63,7 +65,7 @@ func wordOrder(fn *ir.Func, width uint64) uint8 {
 			x, term = or.X, shift.X
 		}
 		conv, ok := term.(*ir.ConvExpr)
-		if !ok || conv.Op() != ir.OCONV || len(conv.Init()) != 0 || conv.Type() != fn.Type().Result(0).Type {
+		if !ok || conv.Op() != ir.OCONV || len(conv.Init()) != 0 || conv.Type() != result {
 			return 0
 		}
 		idx, ok := conv.X.(*ir.IndexExpr)
@@ -74,7 +76,7 @@ func wordOrder(fn *ir.Func, width uint64) uint8 {
 		switch {
 		case j == i && order != bigEndian:
 			order = littleEndian
-		case j == int64(width)-1-i && order != littleEndian:
+		case j == width-1-i && order != littleEndian:
 			order = bigEndian
 		default:
 			return 0

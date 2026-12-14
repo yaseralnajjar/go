@@ -122,3 +122,48 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestLargeSlice(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type data []byte
+func full()bool{
+    s:=make([]byte,1<<20)
+    s[0]=3
+    s[1<<20-1]=7
+    s=append(s,9)
+    return s[0]==3&&s[1<<20-1]==7&&s[1<<20]==9&&len(s)==1<<20+1
+}
+func partial()bool{
+    q:=make(data,0,65537)
+    if q==nil||len(q)!=0||cap(q)!=65537{return false}
+    q=append(q,3)
+    if len(q)!=1||q[0]!=3||cap(q)!=65537{return false}
+    for i:=range 4{
+        b:=make([]int32,1,16385)
+        if cap(b)!=16385||len(b)!=1||b[0]!=0{return false}
+        b[0]=int32(i+1)
+        if i==1{continue}
+        if b[0]!=int32(i+1){return false}
+    }
+    return true
+}
+func main(){if full()&&partial(){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestLargeSliceReject(t *testing.T) {
+	for _, code := range []string{
+		"s:=make([]byte,65537);v:=s[:];s=append(s,1);_=v[0]",
+		"s:=make([]byte,65537);p:=&s[0];s=append(s,1);_=*p",
+		"s:=make([]byte,2,65537);s[2]=3",
+		"s:=make([]byte,0,65537);s[0]=1",
+		"s:=make([]byte,65537);s=s[1:];_=len(s)",
+	} {
+		t.Run(code, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc main(){"+code+"}")
+			rejectTable(t, dir)
+		})
+	}
+}

@@ -196,7 +196,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 	}
 	recordFrameCall(c.fn, p, call)
 	if sized != nil {
-		c.value(call.Args[0])
+		c.value(call.Args[1])
 	} else {
 		c.checkedCall(call, false)
 	}
@@ -205,7 +205,9 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		c.fixed = make(map[*ir.Name]int64)
 	}
 	c.fixed[p] = int64(fact.SliceCap * fact.ElemBytes)
-	if dynamic {
+	if size, large := largeSlice(sized); large {
+		c.setExtent(p, size)
+	} else if dynamic {
 		source := call.Args[len(call.Args)-1]
 		empty := false
 		if sized != nil {

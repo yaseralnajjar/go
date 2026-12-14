@@ -11,11 +11,45 @@ func currentLength(n ir.Node, x *ir.Name) bool {
 	return ok && l.Op() == ir.OLEN && l.X == x && len(l.Init()) == 0
 }
 
+// A full slice expression can cap the caller's copied header at its
+// length. The offset and length stay unchanged. The owner still holds
+// the entire allocation, including any unused suffix.
+func clampCapacity(as *ir.AssignStmt, x *ir.Name) bool {
+	if x.Class != ir.PPARAM || x.IsClosureVar() || x.Addrtaken() || as.X != x || as.Def || len(as.Init()) != 0 || !view(x.Type()) {
+		return false
+	}
+	s, ok := as.Y.(*ir.SliceExpr)
+	return ok && s.Op() == ir.OSLICE3 && s.X == x && s.Low == nil && len(s.Init()) == 0 && currentLength(s.High, x) && currentLength(s.Max, x)
+}
+
+// For a string cursor every write must consume a constant prefix.
+// A mix of cursor movement and arbitrary replacement cannot preserve
+// the length facts that dominate reads in a later iteration.
+func stringCursor(x *ir.Name) bool {
+	if x.Class != ir.PPARAM || x.IsClosureVar() || x.Curfn == nil || x.Addrtaken() || !x.Type().IsString() {
+		return false
+	}
+	return !ir.Any(x.Curfn, func(n ir.Node) bool {
+		if cl, ok := n.(*ir.ClosureExpr); ok {
+			for _, v := range cl.Func.ClosureVars {
+				if v.Canonical() == x {
+					return true
+				}
+			}
+		}
+		if !writesIndex(n, x, nil) {
+			return false
+		}
+		as, ok := n.(*ir.AssignStmt)
+		return !ok || advanceBy(as, x) == 0
+	})
+}
+
 // An advancing parameter changes a copy of the caller's header. The
 // caller keeps the allocation base, including for a capacity-limited
 // suffix. No such transformation is valid on a local drop slot.
 func advanceBy(as *ir.AssignStmt, x *ir.Name) int64 {
-	if x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() || as.X != x || as.Def || len(as.Init()) != 0 || !view(x.Type()) {
+	if x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() || as.X != x || as.Def || len(as.Init()) != 0 || !view(x.Type()) && !x.Type().IsString() {
 		return 0
 	}
 	s, ok := as.Y.(*ir.SliceExpr)
@@ -23,7 +57,7 @@ func advanceBy(as *ir.AssignStmt, x *ir.Name) int64 {
 		return 0
 	}
 	switch s.Op() {
-	case ir.OSLICE:
+	case ir.OSLICE, ir.OSLICESTR:
 		if s.Max != nil || s.High != nil && !currentLength(s.High, x) {
 			return 0
 		}
@@ -39,7 +73,7 @@ func advanceBy(as *ir.AssignStmt, x *ir.Name) int64 {
 
 func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
 	step := advanceBy(as, p)
-	if step == 0 || p.Curfn != c.fn || c.live[p] != -1 {
+	if step == 0 || p.Curfn != c.fn || !p.Type().IsString() && c.live[p] != -1 {
 		return false
 	}
 	// Offsets for stored loans refer to the original header. Do not
@@ -96,7 +130,8 @@ func (c *checker) verifyAdvances() bool {
 		return false
 	}
 	for x, moves := range steps {
-		if !validSliceCuts(g.forward, entry, x, nil, moves) {
+		// Recheck the lowered body independently of the source classification.
+		if x.Type().IsString() && !stringCursor(x) || !validSliceCuts(g.forward, entry, x, nil, moves) {
 			return false
 		}
 	}

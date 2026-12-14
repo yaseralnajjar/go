@@ -84,7 +84,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 		params := sig.RecvParams()
 		fact.ReadOnly = make([]byte, (len(params)+7)/8)
 		if fact.Result < viewResult || fact.Result == stringViewResult {
-			if sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
+			if !fact.FrozenRow && sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
 				if !freshPointerType(sig) {
 					reject(fn, "invalid allocation size for a fresh pointer result")
 					continue

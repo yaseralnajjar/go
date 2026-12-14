@@ -168,7 +168,7 @@ func (c *checker) readTable(v ir.Node) bool {
 	case *ir.SelectorExpr:
 		return n.Op() == ir.ODOT && c.readTable(n.X)
 	case *ir.IndexExpr:
-		if n.Op() == ir.OINDEX && n.X.Type().IsArray() && c.readTable(n.X) {
+		if n.Op() == ir.OINDEX && (c.tables.global(n.X) || n.X.Type().IsArray() && c.readTable(n.X)) {
 			c.value(n.Index)
 			c.proveIndex(n)
 			return true

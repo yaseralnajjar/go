@@ -68,7 +68,7 @@ func (c *checker) value(v ir.Node) {
 			c.channelQuery(v, x)
 		} else if v.Op() == ir.OLEN && x.Type().IsMap() {
 			c.localMap(x)
-		} else if c.pointerSliceOwner(x) != nil {
+		} else if c.tables.global(x) || c.pointerSliceOwner(x) != nil {
 			return
 		} else if view(x.Type()) {
 			c.borrow(x)
@@ -359,6 +359,10 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		return
 	}
 	summary, certified := typecheck.Target.OwnershipSummaries[fn]
+	if summary.FrozenRow && c.effects.lookups[n].stmt == nil {
+		reject(n, "frozen table lookup requires a guarded direct call")
+		return
+	}
 	if summary.ErrorResult && (!checkedErrorSignature(fn.Type()) || n.Type() != fn.Type().ResultsTuple()) {
 		reject(n, "missing error result conversion for "+fn.Sym().Name)
 		return
@@ -369,6 +373,12 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	}
 	if summary.MinLength != 0 {
 		c.checkPrefix(n, fn, summary.MinLength, deferred)
+	}
+	if plan := c.effects.indices[fn]; plan != nil && !deferred && plan.interval.Param < len(n.Args) {
+		arg := n.Args[plan.interval.Param]
+		if c.provesRange(arg, &plan.interval) {
+			plan.calls[n] = arg
+		}
 	}
 	if r := summary.IntRange; r != nil {
 		c.checkRange(n, fn, r, deferred)
@@ -499,6 +509,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		c.effects.pass(l.root, param)
 		arg.param = param
 		seen[l.root] = append(seen[l.root], arg)
+	}
+	if !deferred && fn.Type().HasShape() && c.functions[fn] {
+		c.recordGenericRead(n, fn)
 	}
 	if relay && result.root == nil {
 		reject(n, "pointer relay requires an argument with live storage")

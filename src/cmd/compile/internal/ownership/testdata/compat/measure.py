@@ -34,6 +34,25 @@ cases = {
     ),
     "unicode.IsDigit": ("unicode", "", "unicode.IsDigit('7') && unicode.IsDigit('١') && unicode.IsDigit('𝟘') && !unicode.IsDigit('x') && !unicode.IsDigit(-1)"),
     "utf16.IsSurrogate": ("unicode/utf16", "", "utf16.IsSurrogate(0xd801) && !utf16.IsSurrogate(127)"),
+    "strings.EqualFold": ("strings", "", 'strings.EqualFold("ΣK", "ςk") && !strings.EqualFold("ß", "SS")'),
+    "unicode.SimpleFold": ("unicode", "", "unicode.SimpleFold('k') == 'K' && unicode.ToLower('Σ') == 'σ' && unicode.ToTitle('ǆ') == 'ǅ'"),
+    "utf8.DecodeRune": (
+        "unicode/utf8",
+        """func decode() bool {
+            a, n := utf8.DecodeRune([]byte{0xf0,0x9f,0x95,0x93})
+            b, k := utf8.DecodeRuneInString("🕓")
+            return a == b && a == 0x1f553 && n == 4 && k == 4
+        }""",
+        "decode()",
+    ),
+    "utf8.Valid": (
+        "unicode/utf8",
+        """func valid() bool {
+            p := []byte{0x61,0xf0,0x9f,0x95,0x93}
+            return utf8.Valid(p) && !utf8.Valid(p[:4]) && utf8.ValidString("a🕓") && !utf8.FullRune(p[1:4])
+        }""",
+        "valid()",
+    ),
     "utf8.ValidRune": ("unicode/utf8", "", "utf8.ValidRune(0x1f336) && !utf8.ValidRune(0xd800)"),
     "constraints.Integer": (
         "golang.org/x/exp/constraints",

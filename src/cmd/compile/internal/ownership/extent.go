@@ -160,8 +160,8 @@ func (c *checker) logical(n *ir.LogicalExpr) {
 }
 
 // lengthBounds returns lower bounds on the true and false edges of a
-// length comparison. Strings have immutable bytes but their header may
-// be rebound. Only use a comparison when the header is stable.
+// length comparison. The caller must account for every change to the
+// header between this test and a use of the bound.
 func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 	cond, ok := n.(*ir.BinaryExpr)
 	if !ok {
@@ -172,14 +172,18 @@ func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 		return nil, 0, 0
 	}
 	x, ok = length.X.(*ir.Name)
-	if !ok || !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !(x.Type().IsString() && !x.IsClosureVar() && !ir.Reassigned(x)) {
+	if !ok || !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !(x.Type().IsString() && !x.IsClosureVar()) {
 		return nil, 0, 0
 	}
-	limit := bound(cond.Y, -1)
+	return lengthLimit(x, cond.Op(), bound(cond.Y, -1))
+}
+
+func lengthLimit(header *ir.Name, op ir.Op, limit int64) (x *ir.Name, yes, no int64) {
 	if limit < 0 {
 		return nil, 0, 0
 	}
-	switch cond.Op() {
+	x = header
+	switch op {
 	case ir.OGT:
 		if limit < math.MaxInt64 {
 			yes = limit + 1
@@ -238,6 +242,11 @@ func (c *checker) boundExpr(v ir.Node, op ir.Op) ir.Node {
 	return v
 }
 
+func (c *checker) stableString(x *ir.Name) bool {
+	_, changed := c.cursors[x]
+	return !changed && !x.IsClosureVar() && !ir.Reassigned(x)
+}
+
 func (c *checker) stableHeader(v ir.Node) *ir.Name {
 	v = c.boundExpr(v, ir.OLEN)
 	length, ok := v.(*ir.UnaryExpr)
@@ -245,7 +254,19 @@ func (c *checker) stableHeader(v ir.Node) *ir.Name {
 		return nil
 	}
 	x, ok := length.X.(*ir.Name)
-	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !view(x.Type()) && !stringList(x.Type()) && !x.Type().IsString() || ir.Reassigned(x) {
+	if !ok {
+		return nil
+	}
+	if c.tables.global(x) {
+		return x
+	}
+	if x.Type().IsString() {
+		if x.Curfn == c.fn && c.stableString(x) {
+			return x
+		}
+		return nil
+	}
+	if x.Curfn != c.fn || x.IsClosureVar() || !view(x.Type()) && !stringList(x.Type()) || ir.Reassigned(x) {
 		return nil
 	}
 	return x
@@ -335,6 +356,16 @@ func (c *checker) edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64
 	edgeComparisons(cond, truth, func(n *ir.BinaryExpr, truth bool) {
 		c.compareBounds(n, truth)
 		x, yes, no := lengthBounds(n)
+		if x != nil && x.Type().IsString() && !c.cursors[x] && !c.stableString(x) {
+			return
+		}
+		if x == nil {
+			if header := c.stableHeader(n.X); header != nil {
+				x, yes, no = lengthLimit(header, n.Op(), bound(n.Y, -1))
+			} else if name, ok := n.X.(*ir.Name); ok && name.Curfn == c.fn && name.Type().IsString() && ir.IsConst(n.Y, constant.String) && ir.StringVal(n.Y) == "" && c.stableString(name) {
+				x, yes, no = lengthLimit(name, n.Op(), 0)
+			}
+		}
 		if !truth {
 			yes = no
 		}
@@ -390,8 +421,19 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 		length = n.X.Type().NumElem()
 	case ir.IsConst(n.X, constant.String):
 		length = int64(len(constant.StringVal(n.X.Val())))
+	case c.tables.global(n.X):
+		length = rowCount(c.tables[x][0])
 	case x != nil:
 		length = c.extents[x].length
+		if i := bound(n.Index, -1); i >= length {
+			length = max(length, c.impliedLength(x))
+		}
+	}
+	if n.X.Type().IsArray() {
+		if low, high := c.integerBounds(n.Index); low >= 0 && low <= high && high < length {
+			n.SetBounded(true)
+			return
+		}
 	}
 	if indexFits(n.Index, length) {
 		n.SetBounded(true)
@@ -439,6 +481,25 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 // so an index does not by itself prove a bound on a resliced header.
 func (c *checker) indexFacts(fn *ir.Func) {
 	var writes ir.ReassignOracle
+	ready := false
+	// Snapshot mutable string headers before taking apart if and
+	// loop initializers. A header assignment can temporarily be absent
+	// from fn.Body while we check a later condition.
+	for _, x := range fn.Dcl {
+		if x.IsClosureVar() || !x.Type().IsString() {
+			continue
+		}
+		if !ready {
+			writes.Init(fn)
+			ready = true
+		}
+		if writes.Reassigned(x) {
+			if c.cursors == nil {
+				c.cursors = make(map[*ir.Name]bool)
+			}
+			c.cursors[x] = stringCursor(x)
+		}
+	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		if x := prefixTarget(n); x != nil {
 			if c.resliced == nil {
@@ -464,7 +525,9 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			return
 		}
 		if c.rangeBounds == nil {
-			writes.Init(fn)
+			if !ready {
+				writes.Init(fn)
+			}
 			c.rangeBounds = make(map[*ir.Name]ir.Node)
 		}
 		if !writes.Reassigned(key) && (x == nil || !x.Type().IsString() || !x.Addrtaken() && !writes.Reassigned(x)) {
@@ -524,7 +587,7 @@ func prefixTarget(n ir.Node) *ir.Name {
 		return nil
 	}
 	x, ok := a.X.(*ir.Name)
-	if v, slice := a.Y.(*ir.SliceExpr); slice && ok && v.X == x && (view(x.Type()) || pointerSlice(x.Type())) {
+	if v, slice := a.Y.(*ir.SliceExpr); slice && ok && v.X == x && (view(x.Type()) || pointerSlice(x.Type()) || x.Type().IsString()) {
 		return x
 	}
 	return nil

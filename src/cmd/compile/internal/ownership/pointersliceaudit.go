@@ -407,7 +407,7 @@ func validSliceCuts(f *forwardFlow, entry *flowPoint, s *ir.Name, cuts map[*flow
 		case *ir.AssignStmt:
 			if n.X == s {
 				if advances != nil {
-					if advances[p] == 0 {
+					if advances[p] == 0 && !clampCapacity(n, s) {
 						return false
 					}
 				} else if emptyPointerSlice(n, s) {

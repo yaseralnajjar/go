@@ -77,7 +77,7 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"block_defer", "if true { var s []int; s=append(s,1); defer read(s) }", "outlive"},
 		{"label", "L: for { var s []int; s=append(s,1); break L }", "unsupported"},
 		{"goto", "L: var s []int; s=append(s,1); if len(s)>1 {goto L}", "unsupported"},
-		{"large_make", "s:=make([]byte,1<<20); s=append(s,1); if len(s)>0 {print(\"ok\")}", "ownership:"},
+		{"oversize_make", "s:=make([]byte,1<<49); s=append(s,1); if len(s)>0 {print(\"ok\")}", "ownership:"},
 		{"range", "var s []int; for range s { s=append(s,1) }", "borrowed by range"},
 		{"subrange", "var s []int; for range s[:] { for range 2 { s=append(s,1) } }", "borrowed by range"},
 		{"defer", "var s []int; defer read(s); s=append(s,1)", "borrowed by defer"},

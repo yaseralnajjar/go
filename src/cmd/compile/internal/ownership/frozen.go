@@ -80,6 +80,9 @@ func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
 				return nil
 			}
 			lit := frozenLiteral(as.Y)
+			if view(v.Type()) && as.Y.Op() == ir.OSLICELIT && constantElements(as.Y) {
+				lit = as.Y.(*ir.CompLitExpr)
+			}
 			if src, ok := as.Y.(*ir.Name); ok {
 				if src.Class == ir.PEXTERN && len(tables[src]) == 1 {
 					lit = tables[src][0]
@@ -146,9 +149,17 @@ func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
 			}
 		}
 	}
-	for p, args := range incoming {
-		if view(p.Type()) {
-			tables.collect(p, args, tables.rows)
+	// A helper may forward a frozen parameter. Wait until all inputs
+	// are known, and leave cycles without a proof unspecialized.
+	for {
+		before := len(tables)
+		for p, args := range incoming {
+			if view(p.Type()) && tables[p] == nil {
+				tables.collect(p, args, tables.rows)
+			}
+		}
+		if len(tables) == before {
+			break
 		}
 	}
 	for p := range tables {
@@ -201,12 +212,23 @@ func literalField(lit *ir.CompLitExpr, f *types.Field) ir.Node {
 	return nil
 }
 
+// A package slice with a static initializer has a fixed header. Only
+// allow reads and direct calls to helpers specialized to these rows.
+// In particular it must never enter the set of movable local owners.
+func (t frozenTables) global(n ir.Node) bool {
+	x, ok := n.(*ir.Name)
+	return ok && x.Class == ir.PEXTERN && view(x.Type()) && len(t[x]) == 1
+}
+
 func (t frozenTables) rows(n ir.Node) frozenSet {
+	if t.global(n) {
+		return t[n.(*ir.Name)]
+	}
 	if s, ok := n.(*ir.SliceExpr); ok && s.Op() == ir.OSLICE {
 		n = s.X
 	}
 	v, ok := n.(*ir.Name)
-	if !ok || v.Class != ir.PAUTO || !view(v.Type()) {
+	if !ok || v.Class != ir.PAUTO && v.Class != ir.PPARAM || !view(v.Type()) {
 		return nil
 	}
 	return t[v]
@@ -318,6 +340,13 @@ func (t frozenTables) argument(p *ir.Name, a ir.Node, deferred bool) bool {
 	rows := t.rows(a)
 	if len(rows) == 0 || slices.ContainsFunc(rows, func(v *ir.CompLitExpr) bool { return !slices.Contains(set, v) }) {
 		reject(a, "expected rows of a frozen table")
+	}
+	if t.global(a) {
+		if deferred {
+			reject(a, "cannot defer a frozen table borrow")
+		}
+		// A write through p itself is rejected by effects.check.
+		return true
 	}
 	return false // also check bounds and propagate write effects
 }

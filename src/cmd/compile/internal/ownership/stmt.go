@@ -257,6 +257,9 @@ func (c *checker) copyOperand(n ir.Node) {
 		return
 	}
 	if smallAggregate(n.Type()) {
+		if c.readTable(n) {
+			return
+		}
 		if call, ok := n.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC && len(call.Init()) == 0 && !call.GoDefer {
 			c.call(call, false)
 			return
@@ -337,7 +340,7 @@ func loopOwnerInit(n ir.Node) bool {
 }
 
 func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
-	if cond, ok := n.(*ir.IfStmt); ok && c.borrowEntry(cond) {
+	if cond, ok := n.(*ir.IfStmt); ok && (c.borrowEntry(cond) || c.borrowLookup(cond)) {
 		return cond
 	}
 	// Initializer bindings live through the join, including all exits
@@ -399,6 +402,12 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
+		if x, ok := n.X.(*ir.Name); ok && c.cursors[x] && advanceBy(n, x) > 0 {
+			if !c.advance(n, x) {
+				reject(n, "cannot prove string cursor movement")
+			}
+			return n
+		}
 		if x, ok := n.X.(*ir.Name); ok && c.joined[x] != nil {
 			c.bindJoined(n, x, c.joined[x])
 			return n
@@ -482,7 +491,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		} else {
 			c.write(n.X)
 			if idx, ok := n.Y.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX && idx.Type().IsStruct() && plain(idx.Type()) && view(idx.X.Type()) {
-				c.place(idx)
+				if !c.readTable(idx) {
+					c.place(idx)
+				}
 				return n
 			}
 			if n.Y != nil {
@@ -659,6 +670,12 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 					continue
 				}
 				moved = root
+			} else if v.Type().IsPtr() && frozenLookup(c.fn) {
+				if !ir.IsNil(v) {
+					if p, ok := v.(*ir.Name); !ok || c.live[p] != -1 || c.tables.row(c.fn, v) == nil || c.tables[p] == nil {
+						reject(v, "expected a live frozen table row")
+					}
+				}
 			} else if v.Type().IsPtr() {
 				source := v
 				if arg := relaySource(v); arg != nil && len(v.Init()) == 0 {

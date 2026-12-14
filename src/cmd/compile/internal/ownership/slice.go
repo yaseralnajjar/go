@@ -36,6 +36,12 @@ func growingSlices(fn *ir.Func) map[*ir.Name]*ir.Name {
 
 func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	p, ok := n.X.(*ir.Name)
+	if ok && p.Curfn == c.fn && c.live[p] == -1 && clampCapacity(n, p) {
+		n.Y.(*ir.SliceExpr).SetBounded(true)
+		length := c.extents[p].length
+		c.setExtent(p, extent{length, length})
+		return n
+	}
 	if ok && p.Class == ir.PPARAM && c.advance(n, p) {
 		return n
 	}
@@ -114,7 +120,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		reject(n, "cannot prove the slice view ends before growth or release of "+root.Sym().Name)
 		return n
 	}
-	if m, ok := n.Y.(*ir.MakeExpr); ok && sizedSource(m) != nil {
+	if m, ok := n.Y.(*ir.MakeExpr); ok && ownedMake(m) {
 		n.Y = lowerSizedSlice(m)
 	}
 	if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
