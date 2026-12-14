@@ -168,7 +168,7 @@ func fresh()*int{return new(int)}
 		{"ordinary_fresh_borrow", "func main(){use(fresh())}", "borrow"},
 		{"nil_actual", "func main(){q:=id(nil);use(q)}", "borrow"},
 		{"tuple_argument", "func pair()(*int,int){return new(int),0};func ix(p *int,n int)*int{return p};func main(){q:=ix(pair());use(q)}", "ownership:"},
-		{"multi_assign", "func main(){p:=fresh();q,n:=id(p),1;use(q);_=n}", "unsupported statement"},
+		{"multi_assign", "func main(){p:=fresh();q,n:=id(p),1;use(q);_=n}", "pointer replacement requires a fresh result"},
 		{"rebind_formal", "func r(p,q *int)*int{p,_=q,0;return p};func main(){}", "unsupported statement"},
 		{"named_pointer", "type P *int;func main(){var p P=new(int);q:=id(p);use(q)}", "ownership:"},
 		{"carrier_second", "func second(p,q *int)*int{return q};func main(){p:=fresh();second(p,p)}", "overlapping exclusive"},

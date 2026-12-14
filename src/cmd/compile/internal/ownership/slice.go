@@ -36,6 +36,9 @@ func growingSlices(fn *ir.Func) map[*ir.Name]*ir.Name {
 
 func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	p, ok := n.X.(*ir.Name)
+	if ok && p.Class == ir.PPARAM && c.advance(n, p) {
+		return n
+	}
 	if !allowOwner || !ok || p.Class != ir.PAUTO || p.IsClosureVar() || p.Curfn != c.fn {
 		reject(n, "slice assignment requires a local owner")
 		return n

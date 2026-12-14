@@ -16,6 +16,7 @@ import (
 // allocations and releases alone cannot detect releasing the wrong owner.
 func TestReplacementAudit(t *testing.T) {
 	initReleaseTestTypes()
+	verifyReplacement := unwindPlan(nil).verifyReplacement
 	pos := src.NoXPos
 	pkg := types.NewPkg("replacement.test", "replacement")
 	ptr := types.NewPtr(types.Types[types.TINT64])
@@ -102,6 +103,35 @@ func TestReplacementAudit(t *testing.T) {
 		})
 	}
 
+	t.Run("fallible scalar", func(t *testing.T) {
+		word, flag := types.Types[types.TINT64], types.Types[types.TBOOL]
+		x, v, failed := name("x", false), name("value", true), name("failed", true)
+		x.SetType(word)
+		v.SetType(word)
+		failed.SetType(flag)
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("scalar"), types.NewSignature(nil, nil, []*types.Field{field(word), field(flag)}))
+		get := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+		get.SetType(fn.Type().ResultsTuple())
+		signals := unwindPlan{fn: get}
+		src := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{p, x}, ir.Nodes{call, get})
+		p.Defn = src
+		defer func() { p.Defn = nil }()
+		as := ir.NewAssignListStmt(pos, ir.OAS2FUNC, ir.Nodes{v, failed}, ir.Nodes{get})
+		check := func(test, result ir.Node, rollback ...ir.Node) string {
+			failure := ir.NewIfStmt(pos, test, append(rollback, ir.NewReturnStmt(pos, nil)), nil)
+			checked := ir.NewBlockStmt(pos, ir.Nodes{as, failure})
+			body := ir.Nodes{set(a, call), checked, set(p, a), set(x, result)}
+			return signals.verifyReplacement(src, src.Lhs, src.Rhs, body, nil, nil)
+		}
+		if msg := check(failed, v, drop(a, 8)); msg != "" {
+			t.Fatal(msg)
+		}
+		if check(failed, v) == "" || check(v, v, drop(a, 8)) == "" || check(failed, x, drop(a, 8)) == "" ||
+			check(failed, v, drop(b, 8)) == "" || check(failed, v, drop(a, 8), drop(a, 8)) == "" {
+			t.Fatal("accepted changed scalar result, guard or rollback")
+		}
+	})
+
 	t.Run("failed acquisition", func(t *testing.T) {
 		next := ir.NewCallExpr(pos, ir.OCALLFUNC, fresh.Nname, nil)
 		next.SetType(ptr)
@@ -162,4 +192,89 @@ func TestReplacementAudit(t *testing.T) {
 	if verifyReplacement(move, ir.Nodes{p}, ir.Nodes{q}, ir.Nodes{read, save, first, release}, nil, nil) == "" {
 		t.Fatal("accepted move without source clear")
 	}
+}
+
+// Build an assignment whose final scalar call can fail. The reference
+// model pushes only freshly acquired owners onto a stack. A borrowed
+// name retains its original obligation until commit. The failure path
+// must pop exactly this stack, with no omission or duplication.
+func FuzzReplacementRollback(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word, flag := types.Types[types.TINT64], types.Types[types.TBOOL]
+	ptr := types.NewPtr(word)
+	pkg := types.NewPkg("rollback.test", "rollback")
+	field := func(t *types.Type) *types.Field { return types.NewField(pos, nil, t) }
+	fresh := ir.NewFunc(pos, pos, pkg.Lookup("make"), types.NewSignature(nil, nil, []*types.Field{field(ptr)}))
+	scalarFn := ir.NewFunc(pos, pos, pkg.Lookup("get"), types.NewSignature(nil, nil, []*types.Field{field(word), field(flag)}))
+	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFree"), types.NewSignature(nil, []*types.Field{field(ptr), field(types.Types[types.TUINTPTR])}, nil))
+	f.Add([]byte{1, 0, 2, 1}, []byte{3, 0})
+	f.Add([]byte{1, 1}, []byte{0, 1})
+	f.Add([]byte{2, 0}, []byte{0})
+	f.Add([]byte{1}, []byte{0, 0})
+	f.Add([]byte{0}, []byte{})
+	f.Fuzz(func(t *testing.T, inputs, releases []byte) {
+		if len(inputs) == 0 || len(inputs) > 16 || len(releases) > 17 {
+			return
+		}
+		var lhs, rhs, body, temps, clearInputs, stores ir.Nodes
+		var stack []int
+		var id int
+		name := func(typ *types.Type, temp bool) *ir.Name {
+			id++
+			n := ir.NewNameAt(pos, pkg.LookupNum("var", id), typ)
+			n.Class = ir.PAUTO
+			n.SetAutoTemp(temp)
+			return n
+		}
+		for i, b := range inputs {
+			var v ir.Node
+			switch b % 3 {
+			case 0:
+				v = ir.NewUintptr(pos, int64(i))
+			case 1:
+				v = ir.NewCallExpr(pos, ir.OCALLFUNC, fresh.Nname, nil)
+				v.SetType(ptr)
+				stack = append(stack, i)
+			case 2:
+				v = name(ptr, false)
+				clearInputs = append(clearInputs, ir.NewAssignStmt(pos, v, ir.NewNilExpr(pos, ptr)))
+			}
+			x, tmp := name(v.Type(), false), name(v.Type(), true)
+			lhs, rhs = append(lhs, x), append(rhs, v)
+			body = append(body, ir.NewAssignStmt(pos, tmp, v))
+			temps = append(temps, tmp)
+			stores = append(stores, ir.NewAssignStmt(pos, x, tmp))
+		}
+		get := ir.NewCallExpr(pos, ir.OCALLFUNC, scalarFn.Nname, nil)
+		get.SetType(scalarFn.Type().ResultsTuple())
+		x, v, failed := name(word, false), name(word, true), name(flag, true)
+		lhs, rhs = append(lhs, x), append(rhs, get)
+		source := ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs)
+		for _, dst := range lhs {
+			dst.(*ir.Name).Defn = source
+		}
+		as := ir.NewAssignListStmt(pos, ir.OAS2FUNC, ir.Nodes{v, failed}, ir.Nodes{get})
+		var rollback ir.Nodes
+		valid := true
+		for _, b := range releases {
+			i := int(b) % len(temps)
+			if len(stack) == 0 || stack[len(stack)-1] != i {
+				valid = false
+			} else {
+				stack = stack[:len(stack)-1]
+			}
+			rollback = append(rollback, ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{temps[i], ir.NewUintptr(pos, 8)}))
+		}
+		guard := ir.NewIfStmt(pos, failed, append(rollback, ir.NewReturnStmt(pos, nil)), nil)
+		body = append(body, ir.NewBlockStmt(pos, ir.Nodes{as, guard}))
+		body = append(body, clearInputs...)
+		body = append(body, stores...)
+		body = append(body, ir.NewAssignStmt(pos, x, v))
+		signals := unwindPlan{scalarFn: get}
+		problem := signals.verifyReplacement(source, lhs, rhs, body, nil, nil)
+		if (problem == "") != (valid && len(stack) == 0) {
+			t.Fatalf("inputs %v, releases %v, remaining %v, verifier %q", inputs, releases, stack, problem)
+		}
+	})
 }

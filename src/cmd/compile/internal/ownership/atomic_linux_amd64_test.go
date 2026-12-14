@@ -14,12 +14,21 @@ import (
 
 func TestAtomicWorkers(t *testing.T) {
 	requireWorkerTrace(t)
-	dir := setup(t)
-	src, err := os.ReadFile(filepath.Join("testdata", "bench", "atomic", "main.go"))
-	if err != nil {
-		t.Fatal(err)
+	for _, workload := range []string{"atomic", "typedatomic"} {
+		t.Run(workload, func(t *testing.T) {
+			src, err := os.ReadFile(filepath.Join("testdata", "bench", workload, "main.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			traceAtomicWorkers(t, string(src))
+		})
 	}
-	write(t, dir, "main.go", string(src))
+}
+
+func traceAtomicWorkers(t *testing.T, source string) {
+	t.Helper()
+	dir := setup(t)
+	write(t, dir, "main.go", source)
 	app := filepath.Join(dir, "app")
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {

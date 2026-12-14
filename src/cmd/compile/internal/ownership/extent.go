@@ -12,7 +12,7 @@ import (
 	"slices"
 )
 
-// Both values are lower bounds. Capacity never decreases. A slice may
+// Both values are lower bounds. Only an advancing borrowed header can reduce capacity. A slice may
 // shorten only by direct assignment to its own header. Calls cannot
 // change the caller's header.
 type extent struct{ length, capacity int64 }
@@ -43,23 +43,37 @@ func (c *checker) extend(p *ir.Name, count int64) {
 // even when the ordinary dynamic bounds check has to stay in place.
 // The upper limit for a two-index slice is cap, not len.
 func (c *checker) viewExtent(n *ir.SliceExpr) extent {
-	x, ok := n.X.(*ir.Name)
-	if !ok || !view(x.Type()) && !x.Type().IsString() {
+	x, _ := n.X.(*ir.Name)
+	t := n.X.Type()
+	var e extent
+	switch {
+	case t.IsArray():
+		e = extent{t.NumElem(), t.NumElem()}
+	case t.IsPtr() && t.Elem().IsArray():
+		e = extent{t.Elem().NumElem(), t.Elem().NumElem()}
+	case x != nil && (view(t) || t.IsString()):
+		if c.boundedWindow(n, x) {
+			n.SetBounded(true)
+			return extent{}
+		}
+		e = c.extents[x]
+	default:
 		return extent{}
 	}
-	if c.boundedWindow(n, x) {
-		n.SetBounded(true)
-		return extent{}
-	}
-	e := c.extents[x]
 	lo := bound(n.Low, 0)
-	if lo < 0 {
+	if x != nil && lo < 0 {
 		if e, ok := c.tables.suffix(n, x); ok {
 			return e
 		}
 	}
 	hi := bound(n.High, e.length)
 	limit := bound(n.Max, e.capacity)
+	if currentLength(n.High, x) && (n.Max == nil || currentLength(n.Max, x)) {
+		hi = e.length
+	}
+	if currentLength(n.Max, x) {
+		limit = e.length
+	}
 	// An unmodified range key is nonnegative. It can bound a prefix
 	// against a constant capacity even when the current length is smaller.
 	if key, ok := n.High.(*ir.Name); ok && lo == 0 && n.Max == nil {
@@ -100,6 +114,7 @@ func (c *checker) restoreBounds(mark boundsMark, mayShorten bool) {
 		s := c.extentStack[i]
 		if mayShorten {
 			s.old.length = min(s.old.length, c.extents[s.x].length)
+			s.old.capacity = min(s.old.capacity, c.extents[s.x].capacity)
 		}
 		c.setExtent(s.x, s.old)
 	}
@@ -499,7 +514,9 @@ func (c *checker) loopLengths(loop ir.Node) {
 	}
 	ir.Visit(loop, func(n ir.Node) {
 		if x := prefixTarget(n); x != nil {
-			if e := c.extents[x]; e.length > 0 {
+			if e := c.extents[x]; x.Class == ir.PPARAM {
+				c.setExtent(x, extent{})
+			} else if e.length > 0 {
 				e.length = 0
 				c.setExtent(x, e)
 			}

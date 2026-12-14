@@ -63,7 +63,7 @@ func TestImportedResultRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const proof = summaryPrefix + "\x03\x07\x00" // result is formal 1, no read-only formals
+	const proof = summaryPrefix + "\x03\x08\x00" // result is formal 1, no read-only formals
 	if bytes.Count(archive, []byte(proof)) != 1 {
 		t.Fatal("missing unique proof in exported leaf")
 	}
@@ -74,10 +74,10 @@ func TestImportedResultRecord(t *testing.T) {
 		{"old version", "GoOB\x01\x03\x03\x00", "missing ownership summary"},
 		{"arity", summaryPrefix + "\x02\x05\x00", "invalid formal count"},
 		{"no pointer", summaryPrefix + "\x03\x00\x00", "result kind does not match signature"},
-		{"scalar formal", summaryPrefix + "\x03\x06\x00", "invalid returned formal"},
-		{"wrong pointer type", summaryPrefix + "\x03\x08\x00", "invalid returned formal"},
-		{"past last formal", summaryPrefix + "\x03\x09\x00", "invalid result ordinal"},
-		{"returned formal marked read-only", summaryPrefix + "\x03\x07\x02", "invalid returned formal"},
+		{"scalar formal", summaryPrefix + "\x03\x07\x00", "invalid returned formal"},
+		{"wrong pointer type", summaryPrefix + "\x03\x09\x00", "invalid returned formal"},
+		{"past last formal", summaryPrefix + "\x03\x0a\x00", "invalid result ordinal"},
+		{"returned formal marked read-only", summaryPrefix + "\x03\x08\x02", "invalid returned formal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "fixture.a", string(bytes.Replace(archive, []byte(proof), []byte(tc.wire), 1)))

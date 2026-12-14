@@ -374,12 +374,25 @@ func invalidatesElement(n ir.Node, s *ir.Name, index int64) bool {
 // weaker lower bound. A loop that can shorten this slice starts each
 // iteration with only facts guaranteed by its own condition.
 func validPointerCuts(f *forwardFlow, entry *flowPoint, s *ir.Name, cuts map[*flowPoint]ir.Node) bool {
+	return validSliceCuts(f, entry, s, cuts, nil)
+}
+
+// Each point receives the weakest minimum length from all predecessors.
+// A prefix keeps its specified length. Advancing consumes that many
+// elements from the front. Both operations need the current length.
+func validSliceCuts(f *forwardFlow, entry *flowPoint, s *ir.Name, cuts map[*flowPoint]ir.Node, advances map[*flowPoint]int64) bool {
 	lower := map[*flowPoint]int64{entry: 0}
 	work := []*flowPoint{entry}
 	for len(work) != 0 {
 		p := work[len(work)-1]
 		work = work[:len(work)-1]
 		length := lower[p]
+		if step := advances[p]; step > 0 {
+			if step > length {
+				return false
+			}
+			length -= step
+		}
 		if split := cuts[p]; split != nil {
 			if keep := bound(split, -1); keep >= 0 && keep <= length {
 				length = keep
@@ -393,7 +406,11 @@ func validPointerCuts(f *forwardFlow, entry *flowPoint, s *ir.Name, cuts map[*fl
 		switch n := f.stmt[p].(type) {
 		case *ir.AssignStmt:
 			if n.X == s {
-				if emptyPointerSlice(n, s) {
+				if advances != nil {
+					if advances[p] == 0 {
+						return false
+					}
+				} else if emptyPointerSlice(n, s) {
 					length = 0
 				} else if n.Y.Op() == ir.OAPPEND && length < maxOwnedBytes {
 					length++

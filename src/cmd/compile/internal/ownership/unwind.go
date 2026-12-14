@@ -113,8 +113,11 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 // The lowering and its verifier separately check the actual destination.
 func resultSite(fn *ir.Func, parent ir.Node, call *ir.CallExpr) bool {
 	if scalar(fn.Type().Result(0).Type) {
+		if as, ok := parent.(*ir.AssignListStmt); ok && pointerAssignment(as) {
+			return slices.Contains(as.Rhs, ir.Node(call)) && len(call.Init()) == 0
+		}
 		slot := valueOperand(parent)
-		return slot != nil && *slot == call && len(call.Init()) == 0
+		return slot != nil && *slot == call && len(call.Init()) == 0 || slices.Contains(parallelValues(parent), ir.Node(call))
 	}
 	switch as := parent.(type) {
 	case *ir.AssignStmt:

@@ -154,6 +154,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0}))
 	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
 	f.Add(uint16(2), trailer(2, stringViewResult, []byte{2}))
+	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
 	f.Add(uint16(0), summaryMagic)
 	f.Add(uint16(1), trailer(1, prefixResult, []byte{4, 1}))
 	f.Fuzz(func(t *testing.T, count uint16, data string) {
@@ -244,6 +245,11 @@ func TestStringResultSummaryReject(t *testing.T) {
 		tag    uint64
 		mask   byte
 	}{
+		{"message read only", []*types.Field{x}, f("r", types.ErrorType), messageResult, 1},
+		{"message wrong output", []*types.Field{x}, out, messageResult, 0},
+		{"message extra parameter", []*types.Field{x, y}, f("r", types.ErrorType), messageResult, 0},
+		{"message wrong storage", []*types.Field{f("x", types.Types[types.TINT])}, f("r", types.ErrorType), messageResult, 0},
+		{"message blank", []*types.Field{f("_", str)}, f("r", types.ErrorType), messageResult, 0},
 		{"view returns read only parameter", []*types.Field{x, y}, out, stringViewResult, 1},
 		{"view missing source", []*types.Field{f("_", str)}, out, stringViewResult, 0},
 		{"view wrong source", []*types.Field{f("i", types.Types[types.TINT])}, out, stringViewResult, 0},

@@ -6,6 +6,7 @@ package ownership_test
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -121,6 +122,74 @@ func main(){
 	if q[0]==1{println("bad")}
 }`)
 			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}
+
+// The first helper returns a scalar and releases its page. A fault in
+// the next helper must release its page without running the last helper
+// or committing any destination. The caller still owns its first page.
+func TestUnwindParallelCleanup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func part(i int)int{
+ p:=leaf.New(i)
+ if i==2{panic(i)}
+ return p[0]
+}
+func main(){
+ p:=leaf.New(4)
+ x,y:=p[0],5
+ defer func(){if recover()!=nil{if x==4&&y==5{println("pass")}}}()
+ x,y,_=part(1),part(2),part(3)
+ println("unreachable")
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 2 -2 3 -3 write -1")
+}
+
+// Roll back only fresh inputs. A scalar has no drop and an input name
+// remains owned by its entry slot until every operand has succeeded.
+func TestMixedRollback(t *testing.T) {
+	for _, tc := range []struct{ name, stmt, want string }{
+		{"scalar first", "n,p=fail(1),leaf.New(3)", "1 2 write -2 -1"},
+		{"scalar middle", "p,n,q=leaf.New(3),fail(1),leaf.New(4)", "1 2 3 -3 write -2 -1"},
+		{"scalar last", "p,q,n=leaf.New(3),leaf.New(4),fail(1)", "1 2 3 4 -4 -3 write -2 -1"},
+		{"pending move", "p,q,n=q,leaf.New(4),fail(1)", "1 2 3 -3 write -2 -1"},
+		{"failed allocation", "p,n,q=leaf.New(3),fail(0),factory(1)", "1 2 3 4 -4 -3 write -2 -1"},
+		{"failed division", "p,n=leaf.New(3),divide(0)", "1 2 3 -3 write -2 -1"},
+		{"repeated slot", "p,n,p,n=leaf.New(3),fail(0),leaf.New(4),fail(1)", "1 2 3 4 -4 -3 write -2 -1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			var helpers string
+			if strings.Contains(tc.stmt, "fail(") {
+				helpers += `func fail(i int)int{if i!=0{panic(2)};return 12}
+`
+			}
+			if strings.Contains(tc.stmt, "divide(") {
+				helpers += `func divide(d int)int{return 12/d}
+`
+			}
+			if strings.Contains(tc.stmt, "factory(") {
+				helpers += `func factory(i int)*leaf.Page{p:=leaf.New(4);if i!=0{panic(1)};return p}
+`
+			}
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+`+helpers+`func main(){
+ p:=leaf.New(1)
+ q:=leaf.New(2)
+ n:=5
+ defer func(){if recover()!=nil{if n==5{println("pass")}}}()
+ `+tc.stmt+`
+ if p[0]+q[0]+n!=0{println("bad")}
+}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.want)
 		})
 	}
 }

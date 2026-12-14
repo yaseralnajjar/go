@@ -51,12 +51,35 @@ func pointerAssignment(n *ir.AssignListStmt) bool {
 	if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) || len(n.Lhs) == 0 {
 		return false
 	}
+	hasPointer := false
 	for _, x := range n.Lhs {
-		if ir.IsBlank(x) || x.Type() == nil || !pointer(x.Type()) {
+		if ir.IsBlank(x) || x.Type() == nil {
+			return false
+		}
+		switch {
+		case pointer(x.Type()):
+			hasPointer = true
+		case scalar(x.Type()) && x.Op() == ir.ONAME:
+		default:
 			return false
 		}
 	}
-	return true
+	return hasPointer
+}
+
+// A mixed assignment stages scalar calls in the same order as fresh
+// owners. A plain input name must have a value that is stable across
+// those calls, since the original assignment can read it later.
+func stableScalar(v ir.Node) bool {
+	switch x := v.(type) {
+	case *ir.Name:
+		return (x.Class == ir.PAUTO || x.Class == ir.PPARAM || x.Class == ir.PPARAMOUT) && !x.Addrtaken() && !x.IsClosureVar()
+	case *ir.BasicLit:
+		return true
+	case *ir.CallExpr:
+		return directTarget(x) != nil && !x.GoDefer
+	}
+	return false
 }
 
 // replaceable requires an independent cleanup slot. A pending defer or
@@ -105,6 +128,14 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 			reject(n, "pointer replacement requires whole local variables")
 			return n
 		}
+		if scalar(p.Type()) {
+			if p.Class != ir.PAUTO && p.Class != ir.PPARAM && p.Class != ir.PPARAMOUT || p.IsClosureVar() || p.AutoTemp() {
+				reject(n, "mixed assignment requires local scalar destinations")
+				return n
+			}
+			c.write(p)
+			continue
+		}
 		// An empty or conditionally initialized slot cannot be read.
 		// It can receive a new generation if its drop is still registered.
 		// A loop might execute zero times, so never export a first store
@@ -126,8 +157,16 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 	moved := make(map[*ir.Name]bool)
 	for i, v := range rhs {
 		if !types.Identical(lhs[i].Type(), v.Type()) || len(v.Init()) != 0 {
-			reject(n, "pointer replacement requires matching pointer types")
+			reject(n, "pointer replacement requires matching operand types")
 			return n
+		}
+		if scalar(lhs[i].Type()) {
+			if !stableScalar(v) {
+				reject(n, "mixed assignment requires a stable scalar or a direct call")
+				return n
+			}
+			c.value(v)
+			continue
 		}
 		switch v := v.(type) {
 		case *ir.Name:
@@ -176,25 +215,34 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 		if v.Op() == ir.ONEW {
 			v = heapNew(v)
 		}
-		temps[i] = save(v)
-		if c.signals.owner(directTarget(v)) {
+		fn := directTarget(v)
+		if c.signals.owner(fn) || c.signals.value(fn) {
 			var rollback ir.Nodes
 			for j := i - 1; j >= 0; j-- {
 				// Names still belong to their original slots. No store has
 				// occurred yet, even for a repeated destination.
-				if rhs[j].Op() != ir.ONAME {
+				if pointer(lhs[j].Type()) && rhs[j].Op() != ir.ONAME {
 					rollback.Append(freePointer(pos, temps[j]))
 				}
 			}
-			last := len(body) - 1
-			body[last] = c.guardAcquisition(body[last].(*ir.AssignStmt), rollback)
+			if c.signals.value(fn) {
+				var check ir.Node
+				temps[i], check = c.scalarGuard(v.(*ir.CallExpr), fn, rollback)
+				body = append(body, check)
+			} else {
+				temps[i] = typecheck.TempAt(pos, c.fn, v.Type())
+				as := typecheck.Stmt(ir.NewAssignStmt(pos, temps[i], v)).(*ir.AssignStmt)
+				body = append(body, c.guardAcquisition(as, rollback))
+			}
+		} else {
+			temps[i] = save(v)
 		}
 	}
 	if base.Errors() != before {
 		return n
 	}
 	for _, v := range rhs {
-		if p, ok := v.(*ir.Name); ok && !dst[p] {
+		if p, ok := v.(*ir.Name); ok && pointer(p.Type()) && !dst[p] {
 			if _, _, ok := c.move(n, p); !ok {
 				return n
 			}
@@ -208,6 +256,10 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 	var retained *ir.Name
 	for i, x := range lhs {
 		p := x.(*ir.Name)
+		if scalar(p.Type()) {
+			assign(p, temps[i])
+			continue
+		}
 		if p.Defn == n {
 			c.declare(p)
 			c.heap = append(c.heap, p)
@@ -228,7 +280,7 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 		assign(p, temps[i])
 	}
 	body = append(body, drops...)
-	if problem := verifyReplacement(n, lhs, rhs, body, retained, maybe); problem != "" {
+	if problem := c.signals.verifyReplacement(n, lhs, rhs, body, retained, maybe); problem != "" {
 		base.FatalfAt(pos, "ownership: invalid pointer replacement: %s", problem)
 	}
 	return typecheck.Stmt(ir.NewBlockStmt(pos, append(ir.TakeInit(n), body...)))

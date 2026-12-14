@@ -237,3 +237,21 @@ func main(){`+tc.body+`}`)
 		})
 	}
 }
+
+// The error holds a borrow of the snapshot. The input can change, and
+// the snapshot must remain live through the final Error method call.
+func TestErrorSnapshotLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "errors"
+func main(){
+ b:=make([]byte,8193)
+ b[8192]=42
+ s:=string(b)
+ e:=errors.New(s)
+ b[8192]=0
+ if e!=nil&&e.Error()[8192]==42{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+	checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 write -1 -A", 8193)
+}

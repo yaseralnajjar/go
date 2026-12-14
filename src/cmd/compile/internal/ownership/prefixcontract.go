@@ -15,7 +15,7 @@ import (
 // caller. A successful call needs at least k+1 elements, even when the
 // caller has reserved more space in the backing array.
 func recordPrefix(pkg *ir.Package, fn *ir.Func) {
-	if !concreteDeclaration(fn) || !prefixCandidate(fn) {
+	if !concreteDeclaration(fn) || !prefixCandidate(fn) || fn.Type().Recv() == nil && !types.IsExported(fn.Sym().Name) {
 		return
 	}
 	as, ok := fn.Body[0].(*ir.AssignStmt)
@@ -35,6 +35,48 @@ func recordPrefix(pkg *ir.Package, fn *ir.Func) {
 	saveSummary(pkg, fn, fact)
 }
 
+// A decoder wrapper that forwards its sole slice unchanged needs the
+// same proof as its callee. Visit callees first so a chain of wrappers
+// gets the contract independently of source order. A conditional call
+// or a transformed argument needs a separate proof at the call site.
+func forwardPrefixes(pkg *ir.Package) {
+	if !hasPrefixContract(pkg) {
+		return
+	}
+	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
+		if recursive {
+			return
+		}
+		for _, fn := range group {
+			sig := fn.Type()
+			if !concreteBody(fn) || sig.NumParams() != 1 || sig.NumResults() != 1 || len(fn.Body) != 1 || !prefixCandidate(fn) {
+				continue
+			}
+			ret, ok := fn.Body[0].(*ir.ReturnStmt)
+			if !ok || len(ret.Init()) != 0 || len(ret.Results) != 1 {
+				continue
+			}
+			call, ok := ret.Results[0].(*ir.CallExpr)
+			if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.GoDefer {
+				continue
+			}
+			name := ir.StaticCalleeName(call.Fun)
+			if name == nil || name.Func == nil {
+				continue
+			}
+			i := name.Func.Type().NumRecvs()
+			if len(call.Args) != i+1 || call.Args[i] != sig.Param(0).Nname {
+				continue
+			}
+			if n := pkg.OwnershipSummaries[name.Func].MinLength; n != 0 {
+				fact := pkg.OwnershipSummaries[fn]
+				fact.MinLength = n
+				saveSummary(pkg, fn, fact)
+			}
+		}
+	})
+}
+
 func validPrefix(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	return prefixCandidate(fn) && fact.MinLength <= uint64(maxOwnedBytes/fn.Type().Param(0).Type.Elem().Size())
 }
@@ -45,8 +87,6 @@ func prefixCandidate(fn *ir.Func) bool {
 		if !supportedMethod(fn) {
 			return false
 		}
-	} else if !types.IsExported(fn.Sym().Name) {
-		return false
 	}
 	if sig.IsVariadic() || sig.HasShape() || sig.NumParams() == 0 || !scalarResults(sig) {
 		return false

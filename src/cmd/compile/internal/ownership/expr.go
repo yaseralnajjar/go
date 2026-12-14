@@ -349,7 +349,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "missing ownership summary for "+fn.Sym().Name)
 		return
 	}
-	if fn.Sym().Pkg != nil && fn.Sym().Pkg.Path == "sync/atomic" &&
+	if !method && fn.Sym().Pkg != nil && fn.Sym().Pkg.Path == "sync/atomic" && types.IsExported(fn.Sym().Name) &&
 		(!ir.IsIntrinsicSym(fn.Sym()) || !atomicSignature(fn.Sym().Name, fn.Type())) {
 		reject(n, "sync/atomic requires an integer atomic intrinsic")
 		return
@@ -395,8 +395,8 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			continue
 		}
 		if method && i == 0 && !deferred {
-			if x, _ := mutexCall(n); x != nil && privateMutex(x) {
-				continue // all uses are checked by auditMutexes
+			if x, _ := syncReceiver(n); x != nil && x.Class == ir.PEXTERN {
+				continue // auditMutexes and auditAtomics check all uses
 			}
 		}
 		if i == 0 && !deferred && atomicAddress(n, a) != nil {
@@ -516,8 +516,8 @@ func (c *checker) borrow(a ir.Node) loan {
 			l = c.place(n.X)
 		} else {
 			l = c.borrow(n.X)
-			c.viewExtent(n)
 		}
+		c.viewExtent(n)
 		width := n.Type().Elem().Size()
 		if width == 0 || l.hi < 0 {
 			return l.unknown()

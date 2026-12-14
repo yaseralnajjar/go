@@ -456,6 +456,8 @@ Unexported, unaddressed scalar package variables can hold integers, booleans and
 
 A private package counter can be shared by workers when every access is a direct integer [atomic operation](atomic.go). For example, declare `var hits uint64` and use `atomic.AddUint64(&hits, 1)` and `atomic.LoadUint64(&hits)`. The compiler checks the signature and requires an intrinsic at the call site. It rejects a plain read, even after receiving a completion message, and rejects a saved pointer to the counter. A load borrows shared storage for one call. Mutating operations on a local variable require exclusive access for the call.
 
+A local or private package variable can also use `atomic.Bool`, `Int32`, `Int64`, `Uint32`, `Uint64` or `Uintptr`. For example, declare `var hits atomic.Uint64` and call `hits.Add(1)` or `hits.Load()`. The [receiver check](typedatomic.go) requires a stable variable, zero initialization and direct calls. It rejects copies even before first use. The [generator](../../../../sync/atomic/genownership.go) derives the integer and Boolean methods from the standard library. [Method tests](atomic_test.go) · [Worker traces](atomic_linux_amd64_test.go)
+
 A private package [mutex](mutex.go) can guard multiple scalar variables. Every access to a given variable must use the same lock, even in a helper or in main.
 
 ```go
@@ -474,7 +476,7 @@ Use a matched `Lock` and `Unlock`, or `if mu.TryLock() { …; mu.Unlock() }`. A 
 
 The compiler checks each section before and after lowering. Successful acquisition must reach release before a worker can yield to the scheduler. The [Linux runtime](../../../../runtime/ownership_mutex_linux_amd64.go) uses a compare-and-swap fast path. On contention it sleeps on the lock word with a private futex. A woken owner keeps the obligation to wake the next waiter. A [native test](mutex_linux_amd64_test.go) holds the first acquisition while three workers sleep and checks the wake chain and final sum. As with ordinary Go, no particular order of lock acquisition is guaranteed.
 
-The checked library includes a subset of `sync` and `sync/atomic`. Pointer atomics, `atomic.Value`, typed wrappers, reader-writer locks and wait groups are outside this contract. Rebuild checked archives for version 23. Earlier archives do not establish these worker access rules.
+The checked library includes a subset of `sync` and `sync/atomic`. Pointer atomics, `atomic.Value`, reader-writer locks and wait groups are outside this contract. Rebuild checked archives for version 24. This version distinguishes a fresh error with borrowed text from a result borrowed directly from a parameter.
 
 ### Deferred arguments and captures
 
@@ -514,7 +516,7 @@ func count(n int) *int {
 
 Each replacement evaluates the operands once, performs the stores from left to right and then releases the displaced allocations. In `p, q = q, p` both allocations survive. In `p, p = cell(1), cell(2)` the original allocation and the first result are both released. A new allocation can also come from a checked imported function borrowing the current value. The old allocation remains available until that call returns. A simultaneous declaration of pointers cannot introduce an owner captured by a stored closure. Use separate declarations for those bindings.
 
-The destinations must be whole local pointer slots with matching types and independent cleanup. This includes simultaneous declarations and loop updates. A range over the backing storage and a stored closure capturing the owner prevent replacement. A deferred argument can retain the old allocation across a single unconditional store in the function body. A source outside the destinations cannot be consumed across a loop backedge. The checker rejects a duplicate transfer, a moved source, a borrowed result used as a fresh allocation, a projected store and replacement in a fixed allocation frame. It can place an otherwise local `new(T)` on the checked heap to give successive occupants the same cleanup convention.
+Pointer destinations must be whole local slots with matching types and independent cleanup. This includes simultaneous declarations and loop updates. A range over the backing storage and a stored closure capturing the owner prevent replacement. A deferred argument can retain the old allocation across a single unconditional store in the function body. A source outside the destinations cannot be consumed across a loop backedge. The checker rejects a duplicate transfer, a moved source, a borrowed result used as a fresh allocation, a projected store and replacement in a fixed allocation frame. It can place an otherwise local `new(T)` on the checked heap to give successive occupants the same cleanup convention.
 
 After checking all function bodies, the compiler rechecks that each factory used in a replacement returns fresh storage. A [verifier](replaceaudit.go) interprets the generated assignment before optimization. It checks operand and store order and requires each allocation to be retained by one slot or freed once. Its proof covers the assignment block. The enclosing checker still handles control flow, deferred calls, cancellation and scope exit. [Lowering](replace.go) · [Verifier mutations](replaceaudit_test.go) · [Execution and allocation traces](replace_linux_amd64_test.go) · [Channel delivery and cancellation](pointer_channel_linux_amd64_test.go)
 
@@ -626,6 +628,12 @@ The closure benchmark calls a mutable accumulator one million times and verifies
 
 A local variable declared as a named nonempty interface can hold a named integer, floating-point value, Boolean, pointer-free record or array of the supported widths. Start with a concrete value, as in `var x I = T(a)`, and call a scalar method with `x.M(b)`. Each value assignment copies the concrete receiver. [A single concrete pointer receiver](interfaceaggregate_test.go) can move or borrow a local pointer. The usual alias and lifetime checks apply to the concrete call. The pointer binding cannot be reassigned, mixed with value receivers or captured. A binding with a single receiver type calls the method directly. For two to four concrete types, the compiler stores a tag and a typed slot per receiver. A generated function tests that tag and calls the selected method directly, preserving the surrounding expression’s evaluation order. The original interface binding is absent from debugger variable lists after lowering, including in unoptimized builds. Interface parameters and results, nil, captures, assertions and generic hosts are outside this subset. [Interface lowering](interface.go) · [Interface tests](interface_test.go)
 
+### Local error messages
+
+A binding such as `err := errors.New(text)` can test `err != nil`, compare against another fresh binding and call `err.Error()`. Two calls create distinct errors even with identical text. The [compiler](errormessage.go) verifies that the constructor always returns a fresh pointer to a record holding exactly the argument and that the method only reads that field. It exports this result contract for checked callers. The same proof works for a user-defined constructor.
+
+The local representation borrows the original string. A [trace test](snapshot_linux_amd64_test.go) checks that a snapshot remains live until its text is consumed. Taking the address of the error, copying it, capturing it, replacing it or returning it through general interface code requires additional proofs. [Acceptance and rejection cases](errormessage_test.go)
+
 ### Exceptional exits
 
 A function with no results or only integer, Boolean and static string results can recover an explicit panic. Register an unconditional handler at the top level before the operation it protects.
@@ -654,6 +662,8 @@ The handler can test whether a panic occurred. It can read and write integer and
 A panic may pass through direct calls to private, nonrecursive functions in the same package. Every path out of those calls must lead to a handler. A resultless helper uses a private Boolean result for failure. A fresh pointer result is always non-nil on success, so a private factory can report failure with nil. The checker requires an immediate test before admitting the owner and prevents exporting this calling convention. A failure during a parallel assignment releases earlier fresh results in reverse order. Pending transfers still belong to the original variables. No destination has changed when deferred calls begin. [Result checks](acquire.go) · [Release order tests](acquire_linux_amd64_test.go)
 
 For an integer or Boolean result, the [compiler](unwindvalue.go) adds a separate failure bit to the private helper. A direct assignment to a name or an immediate return can consume this pair. A [standalone call](discard_test.go) discards its scalar result through a blank assignment, so it still checks failure exactly once. The caller checks the bit before writing the original destination. The failure path runs defers with the old value intact. A [second check](unwindvalue_test.go) rejects missing or reversed guards, repeated slots and reads of the failed result.
+
+For `p, result = cell(*p+1), adjust(i)`, the [replacement plan](replace.go) stages the new allocation before calling `adjust`. If that call fails, the handler still sees the old `p` and `result`. The caller releases the temporary allocation. Side effects of completed calls remain visible. A parallel assignment or return with several scalar calls also stages the results until all calls succeed. [Evaluation order](unwindparallel_test.go) · [Rollback traces](unwind_linux_amd64_test.go) · [Verifier mutations and fuzzing](replaceaudit_test.go)
 
 The [fault checks](bounds.go) also handle selected array, slice and string bounds failures, division or remainder by zero and negative shift counts. A guard requires stable operands and can include pure integer arithmetic. A guarded scalar store requires a side-effect-free right operand. An implicit fault can cross private call boundaries if every caller provides a proven path to an active handler. If a guard cannot be emitted, the build still fails when a reachable panic operation remains after optimization. [Failure and success cases](implicit_test.go) · [Rollback and release traces](implicit_linux_amd64_test.go) · [Old-value liveness](guardinit_test.go)
 
@@ -713,6 +723,8 @@ The checked [strings implementation](../../../../strings/ownership.go) supplies 
 
 [Window proofs](window.go) use a stable range key and length comparison to check both endpoints of `s[end-len(t):end]`. They also cover forward and reverse indexing on the same header and guarded prefixes and suffixes. The compiler refuses to reuse a fact about an overwritten key, a shortened source or a view of another length.
 
+A parser can advance its borrowed input with `b = b[8:]` or `b = b[8:len(b):len(b)]` after establishing `len(b) >= 8`. The [checker](advance.go) follows each path through the loop, including every `continue` that reaches a post statement. The caller retains the allocation base. Advancing a local owner or a parameter with stored loans is rejected. A single-call forwarding function can propagate the callee's minimum length to its own callers. [Parser tests](advance_test.go) · [Word scanner](testdata/bench/scan/main.go)
+
 The checked [encoding/binary source](../../../../encoding/binary/zownership.go) includes the original byte orders and in-memory varint functions. Run `go generate encoding/binary` after changing their definitions. A [test](byteorder_test.go) checks regeneration, fixed-width reads and writes in both byte orders, native byte order and an unsigned varint read. The stream and reflection APIs are omitted. Other operations, including appending to a caller's slice, still require independent proof.
 
 A [length contract](prefixcontract.go) recognizes an exported function or supported method starting with `_ = b[k]` for a constant index into its first slice parameter. The caller must prove at least `k+1` elements in the argument's current length. A guard such as `if len(b) < 4 { return 0 }` can establish this fact before `binary.BigEndian.Uint32(b)`. Capacity alone is insufficient. The compiler rechecks direct references after lowering, rejects unverified calls and retains a defensive check at entry. [Contract tests](prefixcontract_test.go) exercise local and imported calls.
@@ -744,11 +756,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v23-sync.json) accepted 14 of 16 programs, including `strings.Index`, `unicode.IsDigit` and `sync.Mutex`. All 16 ordinary binaries matched the official release. The compiler still rejects `xxhash.Sum64` and `uuid.MustParse` in this run.
+The [library qualification run](testdata/compat/linux-amd64-v24-scan.json) accepted 14 of 16 programs, including `strings.Index`, `unicode.IsDigit` and `sync.Mutex`. All 16 ordinary binaries matched the official release. The compiler still rejects `xxhash.Sum64` and `uuid.MustParse` in this run.
 
-The 68 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 272 ordinary builds matched Go 1.27.5 byte for byte. Two further ordinary programs exercised typed atomics and higher-level synchronization APIs at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 71 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 284 ordinary builds matched Go 1.27.5 byte for byte. Two further ordinary programs exercised typed atomics and higher-level synchronization APIs at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v23-sync-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v23-sync-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v23-sync-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v23-sync-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v24-scan-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v24-scan-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v24-scan-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v24-scan-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -760,6 +772,29 @@ The [string search workload](testdata/bench/search/main.go) searches a 4,096-byt
 The checked executable used less resident memory on this host. Its portable search loop took 32% longer by median wall time and used more CPU time than the optimized standard library. The p95 values are close enough that more samples would be needed to draw a conclusion about tail latency.
 
 Reproduce with `GOMAXPROCS=1 GOAMD64=v1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --samples 51 --workload search`.
+
+The [typed counter](testdata/bench/typedatomic/main.go) measures 4,194,304 updates to an `atomic.Uint64` shared by four workers. The [assignment benchmark](testdata/bench/commit/main.go) performs 262,144 paired pointer and scalar updates, with recovery on every sixteenth attempt. The [word scanner](testdata/bench/scan/main.go) reads 4,093 bytes per iteration for 32,768 iterations. Throughput counts updates, attempts and bytes respectively. Every run checks its result.
+
+| Workload | Mode | Median compile ms | Median wall ms | p95 wall ms | Median CPU ms | CPU % | Median peak KiB | Units/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [typedatomic](testdata/bench/results/linux-amd64-v24-typedatomic.json) | Ordinary | 8.18 | 23.70 | 46.52 | 63.19 | 272.5 | 1,828 | 176,940,547 |
+| [typedatomic](testdata/bench/results/linux-amd64-v24-typedatomic.json) | Ownership | 7.89 | 27.11 | 45.72 | 88.77 | 317.0 | 112 | 154,701,219 |
+| [commit](testdata/bench/results/linux-amd64-v24-commit.json) | Ordinary | 12.40 | 16.46 | 24.19 | 14.18 | 86.4 | 5,780 | 15,930,928 |
+| [commit](testdata/bench/results/linux-amd64-v24-commit.json) | Ownership | 11.72 | 6.70 | 9.96 | 5.65 | 76.4 | 20 | 39,127,658 |
+| [scan](testdata/bench/results/linux-amd64-v24-scan.json) | Ordinary | 16.98 | 9.75 | 16.75 | 8.14 | 80.5 | 1,712 | 13,754,840,954 |
+| [scan](testdata/bench/results/linux-amd64-v24-scan.json) | Ownership | 14.75 | 69.55 | 87.34 | 62.27 | 86.1 | 36 | 1,928,417,807 |
+
+In this run, median wall time fell by 59% for mixed assignments and increased by 14% for the typed counter. The word scanner took 7.13 times as long. Inspection of the two loop bodies showed five calls to the wrapper in the checked binary and none in the ordinary binary. Ownership mode disables the ordinary inliner because it reloads bodies from before cleanup insertion. The measured difference includes the extra calls, length guards and other generated code differences.
+
+Each row covers 51 process samples. Wall time includes startup, compiler time excludes linking and sampled RSS can miss short peaks. The counter used CPUs 1 through 4 and the other programs used CPU 4. These affinity settings do not reserve the CPUs.
+
+```sh
+export GOAMD64=v1 GOFLAGS=-buildvcs=false
+GOMAXPROCS=4 taskset -c 1-4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload typedatomic --samples 51
+for workload in commit scan; do
+    GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$workload" --samples 51
+done
+```
 
 The [atomic](testdata/bench/atomic/main.go) and [mutex](testdata/bench/mutex/main.go) workloads each run four workers doing 1,048,576 updates apiece to one shared counter. Each checks the sum after receiving all four completion messages. These are sustained contention tests. Each row covers 51 samples on CPUs 1 through 4 with `GOMAXPROCS=4` and `GOAMD64=v1`. Compiler time covers the main package. Wall time includes startup. CPU utilization divides total CPU time by total wall time, with 100% corresponding to one busy core. RSS sampling can miss short peaks.
 

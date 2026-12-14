@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -65,33 +67,104 @@ func valueOperand(stmt ir.Node) *ir.Node {
 	return nil
 }
 
+// parallelValues identifies expressions whose calls can be staged
+// before the assignment. No destination has an address computation to
+// preserve. Keep calls in source order and leave ordinary scalar reads
+// in the assignment, as in walk's ordering of calls before plain names.
+func parallelValues(stmt ir.Node) ir.Nodes {
+	var values ir.Nodes
+	switch n := stmt.(type) {
+	case *ir.AssignListStmt:
+		if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
+			return nil
+		}
+		for _, dst := range n.Lhs {
+			if dst.Op() != ir.ONAME || !ir.IsBlank(dst) && !scalar(dst.Type()) {
+				return nil
+			}
+		}
+		values = n.Rhs
+	case *ir.ReturnStmt:
+		values = n.Results
+	}
+	if len(values) < 2 {
+		return nil
+	}
+	for _, v := range values {
+		if len(v.Init()) != 0 || v.Type() == nil || !scalar(v.Type()) {
+			return nil
+		}
+		switch v.Op() {
+		case ir.ONAME, ir.OLITERAL:
+		case ir.OCALLFUNC:
+			if directTarget(v) == nil {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	return values
+}
+
 // Preserve assignment order. Check both outputs in temporary slots before
 // updating a destination that may be observed by deferred calls. Returning
 // a checked result stages it in exactly the same way.
 func (c *checker) guardValue(stmt ir.Node) {
-	slot := valueOperand(stmt)
-	if slot == nil {
+	if len(c.signals) == 0 {
 		return
 	}
-	fn := directTarget(*slot)
-	if !c.signals.value(fn) {
+	if slot := valueOperand(stmt); slot != nil {
+		if fn := directTarget(*slot); c.signals.value(fn) {
+			*slot = c.stagedValue(stmt, (*slot).(*ir.CallExpr), fn)
+		}
 		return
 	}
-	call := (*slot).(*ir.CallExpr)
+	values := parallelValues(stmt)
+	if !slices.ContainsFunc(values, func(v ir.Node) bool { return c.signals.value(directTarget(v)) }) {
+		return
+	}
+	// A successful earlier call can change state seen by a later one.
+	// Stage the infallible calls too. Only commit once all have returned.
+	for i, v := range values {
+		fn := directTarget(v)
+		if fn == nil {
+			continue
+		}
+		if c.signals.value(fn) {
+			values[i] = c.stagedValue(stmt, v.(*ir.CallExpr), fn)
+			continue
+		}
+		c.value(v)
+		tmp := typecheck.TempAt(v.Pos(), c.fn, v.Type())
+		stmt.(ir.InitNode).PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(v.Pos(), tmp, v)))
+		values[i] = tmp
+	}
+}
+
+func (c *checker) stagedValue(stmt ir.Node, call *ir.CallExpr, fn *ir.Func) ir.Node {
 	if len(call.Init()) != 0 || call.GoDefer || call.Type() != fn.Type().Result(0).Type {
 		reject(call, "panicking scalar call requires a direct assignment or return")
-		return
+		return call
 	}
 	c.checkedCall(call, false)
+	value, check := c.scalarGuard(call, fn, nil)
+	stmt.(ir.InitNode).PtrInit().Append(check)
+	return value
+}
+
+// scalarGuard runs rollback before unwinding. A parallel assignment
+// can own fresh pointer temporaries that are not yet in the frame's
+// normal drop list.
+func (c *checker) scalarGuard(call *ir.CallExpr, fn *ir.Func, rollback ir.Nodes) (*ir.Name, ir.Node) {
 	pos := call.Pos()
 	value := typecheck.TempAt(pos, c.fn, call.Type())
 	failed := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
 	call.SetType(fn.Type().ResultsTuple())
 	assign := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{value, failed}, ir.Nodes{call})
-	guard := ir.NewIfStmt(pos, failed, c.unwind(call), nil)
+	guard := ir.NewIfStmt(pos, failed, append(rollback, c.unwind(call)...), nil)
 	check := typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{assign, guard}))
-	stmt.(ir.InitNode).PtrInit().Append(check)
-	*slot = value
+	return value, check
 }
 
 // The failure bit must control an immediate exit before any use of the

@@ -49,29 +49,16 @@ func mutexType(t *types.Type) bool {
 	return t != nil && t.IsStruct() && t.Sym() != nil && t.Sym().Pkg.Path == "sync" && t.Sym().Name == "Mutex"
 }
 
-func privateMutex(x *ir.Name) bool {
-	return x.Class == ir.PEXTERN && x.Sym().Pkg == types.LocalPkg && !types.IsExported(x.Sym().Name) &&
-		x.Sym().Linkname == "" && mutexType(x.Type())
-}
-
 func mutexCall(n ir.Node) (*ir.Name, string) {
 	call, ok := n.(*ir.CallExpr)
-	if !ok || call.Op() != ir.OCALLFUNC || len(call.Args) != 1 || len(call.Init()) != 0 || call.GoDefer || len(call.KeepAlive) != 0 {
+	if !ok || len(call.Args) != 1 || len(call.Init()) != 0 {
 		return nil, ""
 	}
-	sel, ok := call.Fun.(*ir.SelectorExpr)
-	if !ok || sel.Op() != ir.OMETHEXPR || len(sel.Init()) != 0 {
+	x, op := syncReceiver(call)
+	if x == nil || !mutexType(x.Type()) {
 		return nil, ""
 	}
-	addr, ok := call.Args[0].(*ir.AddrExpr)
-	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 {
-		return nil, ""
-	}
-	x, ok := addr.X.(*ir.Name)
-	if !ok || !mutexType(x.Type()) || x.IsClosureVar() || !(x.Class == ir.PAUTO && !x.AutoTemp() || privateMutex(x)) {
-		return nil, ""
-	}
-	return x, sel.Sym().Name
+	return x, op
 }
 
 // The scheduler can hand a worker back to g0 at a channel operation.
@@ -192,7 +179,7 @@ func (a *mutexAudit) assignment(lock *ir.Name, n ir.Node) bool {
 		switch v := n.(type) {
 		case *ir.Name:
 			if packageScalar(v) {
-				if !privateMutex(lock) {
+				if lock.Class != ir.PEXTERN {
 					return false
 				}
 				if prev := a.guards[v]; prev != nil && prev != lock {

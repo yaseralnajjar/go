@@ -15,12 +15,15 @@ import (
 // Copies may temporarily share a generation, but each generation must end
 // in exactly one destination or be released exactly once. A possibly empty
 // input may only be saved and conditionally released, never transferred.
-func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Name, maybe map[ir.Node]bool) string {
+func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Name, maybe map[ir.Node]bool) string {
 	slots := make(map[*ir.Name]ir.Node)
 	live := make(map[ir.Node]bool)
 	want := make(map[*ir.Name]ir.Node)
 	for i, x := range lhs {
 		p := x.(*ir.Name)
+		if scalar(p.Type()) {
+			continue
+		}
 		if p.Defn != source {
 			slots[p], live[p] = p, true
 		}
@@ -41,13 +44,26 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Nam
 			return "unexpected initializer"
 		}
 		if b, ok := stmt.(*ir.BlockStmt); ok {
-			if !checkedAcquisition(b) {
+			if eval >= len(rhs) {
+				return "unexpected guard after evaluation"
+			}
+			var failed ir.Node
+			value := signals.checkedValue(b)
+			if value != nil {
+				if !scalar(lhs[eval].Type()) || value.Rhs[0] != rhs[eval] || value.Lhs[0].Type() != lhs[eval].Type() ||
+					slots[value.Lhs[0].(*ir.Name)] != nil || slots[value.Lhs[1].(*ir.Name)] != nil {
+					return "changed guarded scalar evaluation"
+				}
+				failed = value.Lhs[0]
+			} else if checkedAcquisition(b) {
+				failed = b.List[0].(*ir.AssignStmt).X
+			} else {
 				return "missing failure check"
 			}
 			guard := b.List[1].(*ir.IfStmt)
 			k := 0
 			for i := eval - 1; i >= 0; i-- {
-				if rhs[i].Op() == ir.ONAME {
+				if scalar(lhs[i].Type()) || rhs[i].Op() == ir.ONAME {
 					continue
 				}
 				if k >= len(guard.Body) {
@@ -67,7 +83,6 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Nam
 			// Reject another release or any observation of a temporary
 			// holding a failed result or an earlier operand.
 			stmt = b.List[0]
-			failed := stmt.(*ir.AssignStmt).X
 			for _, op := range guard.Body[k:] {
 				if ir.Any(op, func(n ir.Node) bool {
 					x, ok := n.(*ir.Name)
@@ -75,6 +90,11 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Nam
 				}) {
 					return "used temporary after rollback"
 				}
+			}
+			if value != nil {
+				slots[failed.(*ir.Name)] = rhs[eval]
+				eval++
+				continue
 			}
 		}
 		var guard ir.Node
@@ -93,7 +113,7 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Nam
 				return "invalid slot"
 			}
 			if eval < len(rhs) {
-				if !p.AutoTemp() || slots[p] != nil || !replacementOperand(n.Y, rhs[eval]) {
+				if !p.AutoTemp() || slots[p] != nil || signals.value(directTarget(n.Y)) || !replacementOperand(n.Y, rhs[eval]) {
 					return "changed operand evaluation"
 				}
 				slots[p] = rhs[eval]
@@ -108,6 +128,13 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Nam
 				continue
 			}
 			q, ok := n.Y.(*ir.Name)
+			if scalar(p.Type()) {
+				if !ok || !q.AutoTemp() || store >= len(lhs) || lhs[store] != p || slots[q] != rhs[store] {
+					return "changed scalar store"
+				}
+				store++
+				continue
+			}
 			if !ok || !live[slots[q]] {
 				return "read without a live generation"
 			}

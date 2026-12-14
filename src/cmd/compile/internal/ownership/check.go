@@ -64,7 +64,9 @@ func Check(pkg *ir.Package) {
 		base.Errorf("ownership: cgo directives are unsupported")
 		return
 	}
+	messages := messageFactories(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	lowerMessages(pkg, messages)
 	for _, dep := range pkg.Imports {
 		if dep.Path == "unsafe" && !droppedAliases || dep.Path == "runtime" || dep.Path == "internal/race" {
 			base.Errorf("ownership: import of %q is unsupported", dep.Path)
@@ -73,12 +75,16 @@ func Check(pkg *ir.Package) {
 	}
 	tables := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	for _, n := range pkg.Externs {
-		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageScalar(n) && !atomicGlobal(n) && !privateMutex(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageScalar(n) && !atomicGlobal(n) && !syncCell(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
 			reject(n, "package variables are unsupported")
 		}
 	}
 	// A type alias can name sync.Mutex without a direct import of sync.
 	checkLocks := types.PkgMap()["sync"] != nil && base.Ctxt.Pkgpath != "sync"
+	checkAtomics := types.PkgMap()["sync/atomic"] != nil && base.Ctxt.Pkgpath != "sync/atomic"
+	if checkAtomics {
+		auditAtomics(pkg)
+	}
 	if checkLocks {
 		for _, fn := range pkg.Funcs {
 			ir.WithFunc(fn, func() { lowerDeferredUnlock(fn) })
@@ -157,6 +163,7 @@ func Check(pkg *ir.Package) {
 			})
 		}
 	}
+	forwardPrefixes(pkg)
 	before = base.Errors()
 	for _, fn := range checked {
 		ir.WithFunc(fn, func() { lowerPrivateSends(fn) })
@@ -167,7 +174,7 @@ func Check(pkg *ir.Package) {
 	}
 	signals.declare(pkg)
 	for _, fn := range checked {
-		if base.Ctxt.Pkgpath == "sync/atomic" {
+		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
 			checkAtomic(pkg, fn)
 			continue
 		}
@@ -336,6 +343,9 @@ func Check(pkg *ir.Package) {
 					reject(fn, "pointer slice verification failed: "+problem)
 				}
 			}
+			if len(c.advances) != 0 && base.Errors() == 0 && !c.verifyAdvances() {
+				reject(fn, "cannot prove remaining length for slice advance")
+			}
 			if len(c.joined) != 0 && base.Errors() == 0 && !verifyJoinedLoans(fn, c.joined) {
 				reject(fn, "cannot verify the lifetime of a joined pointer borrow")
 			}
@@ -372,6 +382,9 @@ func Check(pkg *ir.Package) {
 		prefixes.verify(pkg)
 		if checkLocks {
 			pkg.OwnershipGuards = auditMutexes(pkg)
+		}
+		if checkAtomics {
+			auditAtomics(pkg)
 		}
 	}
 	writes := effects.check()
@@ -440,6 +453,7 @@ type checker struct {
 	extents         map[*ir.Name]extent
 	extentStack     []savedExtent // bounds valid only in the current block or expression
 	resliced        map[*ir.Name]bool
+	advances        map[*ir.AssignStmt]int64
 	indices         []indexFact
 	windows         []windowBound
 	lengthOrder     []lengthPair          // stable len(short) <= len(long) in the current scope
@@ -535,6 +549,9 @@ func (c *checker) planPointerStorage() {
 		case *ir.AssignListStmt:
 			if pointerAssignment(n) {
 				for i, dst := range n.Lhs {
+					if !pointer(dst.Type()) {
+						continue
+					}
 					store(dst)
 					mark(n.Rhs[i])
 				}

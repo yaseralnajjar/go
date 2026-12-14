@@ -25,7 +25,8 @@ const (
 	viewResult       = 3
 	prefixResult     = 4 // scalar or void, with a slice length precondition
 	stringViewResult = 5 // substring borrowed from the first string parameter
-	firstParamResult = 6
+	messageResult    = 6 // fresh error carrying the input string
+	firstParamResult = 7
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -124,6 +125,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
+	if fact.Result == messageResult && (!messageSignature(fn.Type()) || readsParam(fact.ReadOnly, 0)) {
+		base.FatalfAt(fn.Pos(), "invalid error message summary for %v", fn)
+	}
 	if fact.Result == stringViewResult && (!stringViewType(fn.Type()) || readsParam(fact.ReadOnly, 0)) {
 		base.FatalfAt(fn.Pos(), "invalid string view summary for %v", fn)
 	}
@@ -177,7 +181,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		return err
 	}
 	validResult := fact.Result == 0 && copyResults(sig)
-	if fact.Result == viewResult {
+	if fact.Result == messageResult {
+		validResult = messageSignature(sig) && !readsParam(fact.ReadOnly, 0)
+	} else if fact.Result == viewResult {
 		validResult = viewSignature(fn) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == stringViewResult {
 		validResult = stringViewType(sig) && !readsParam(fact.ReadOnly, 0)

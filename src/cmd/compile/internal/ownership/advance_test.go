@@ -1,0 +1,127 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestAdvance(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "scan/scan.go", `package scan
+import "encoding/binary"
+func Sum(b []byte)uint64{
+ var total uint64
+ for len(b)>=16{
+  total+=binary.LittleEndian.Uint64(b[0:8:len(b)])
+  total+=binary.LittleEndian.Uint64(b[8:16:len(b)])
+  b=b[16:len(b):len(b)]
+ }
+ for ;len(b)>=4;b=b[4:]{
+  if b[0]==0{continue}
+  total+=uint64(binary.LittleEndian.Uint32(b[:4]))
+ }
+ if len(b)>=2{
+  total+=uint64(binary.LittleEndian.Uint16(b[:2]))
+  b=b[2:]
+ }
+ if len(b)>0{total+=uint64(b[0])}
+ return total
+}
+func Tail(b []byte)int{
+ if len(b)<8{return -1}
+ b=b[8:]
+ return cap(b)
+}
+func Trim(b []byte)int{
+ if len(b)<8{return -1}
+ b=b[8:len(b):len(b)]
+ return cap(b)
+}`)
+	const main = `package main
+import "example.org/check/scan"
+func main(){
+ a:=make([]byte,80)
+ for i:=range a{a[i]=byte(i%19)}
+ var sum uint64
+ for n:=range 80{
+  sum+=scan.Sum(a[:n])
+  if n>=8{
+   if scan.Tail(a[:n])!=72||scan.Trim(a[:n])!=n-8{return}
+  }
+ }
+ if sum==4177961514067789982{println("ok")}
+}`
+	for _, storage := range []string{"a:=make([]byte,80)", "var a [80]byte"} {
+		write(t, dir, "main.go", strings.Replace(main, "a:=make([]byte,80)", storage, 1))
+		checkProfiles(t, dir, "ok\n")
+	}
+}
+
+func TestAdvanceReject(t *testing.T) {
+	dir := setup(t)
+	for _, tc := range []struct{ name, body string }{
+		{"unchecked", "b=b[1:]"},
+		{"short", "if len(b)>=3{b=b[4:]}"},
+		{"twice", "if len(b)>=4{b=b[4:];b=b[1:]}"},
+		{"loop", "if len(b)>=4{for range 2{b=b[4:]}}"},
+		{"post", "for ;len(b)>=4;b=b[4:]{if len(b)==5{b=b[4:];continue}}"},
+		{"conditional", "if len(b)>=4{if b[0]==0{b=b[4:]};b=b[4:]}"},
+		{"capacity", "if len(b)>=8{b=b[8:];inspect(b[:8])}"},
+		{"stale", "if len(b)>=8{b=b[8:];_=b[7]}"},
+		{"max", "if len(b)>=8{inspect(b[:len(b):8])}"},
+		{"range", "for i:=range b{b=b[1:];_=b[i]}"},
+		{"stored", "if len(b)>=2{p:=&b[1];b=b[1:];*p=3}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", `package main
+func inspect(b []byte){if len(b)>0{b[0]++}}
+//go:noinline
+func bad(b []byte){`+tc.body+`}
+func main(){bad(make([]byte,9))}
+`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatal(err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Errorf("expected rejection with %v: %v %s", flags, err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestAdvanceDecoder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "scan/scan.go", `package scan
+import "encoding/binary"
+func Word(b []byte)uint64{return read(b)}
+func read(b []byte)uint64{return binary.LittleEndian.Uint64(b)}
+func Sum(b []byte)uint64{
+ var sum uint64
+ for len(b)>=8{
+  sum+=Word(b[:8])
+  b=b[8:]
+ }
+ return sum
+}`)
+	const header = `package main
+import "example.org/check/scan"
+func main(){
+ b:=make([]byte,17)
+ b[0]=9
+ b[8]=7
+`
+	write(t, dir, "main.go", header+`if scan.Sum(b)==16&&scan.Word(b)==9{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+	for _, arg := range []string{"b[:7]", "b[10:]", "b[:0:17]"} {
+		write(t, dir, "main.go", header+"_ = scan.Word("+arg+")}")
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "cannot prove required slice length") {
+			t.Fatalf("%s: %v %s", arg, err, out)
+		}
+	}
+}
