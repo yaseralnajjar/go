@@ -76,6 +76,13 @@ type Package struct {
 	// checking local calls, before computing read-only effects.
 	OwnershipSummaries map[*Func]OwnershipSummary
 
+	// OwnershipByteStrings binds a checked snapshot conversion to the
+	// borrowed slice that must supply its bytes after escape analysis.
+	OwnershipByteStrings map[*ConvExpr]*Name
+
+	// Only verified concatenations may allocate an owned result.
+	OwnershipConcats map[*AddStringExpr]int
+
 	// OwnershipFrameCalls identifies source acquisitions to recheck after escape analysis.
 	OwnershipFrameCalls map[*Func]map[*CallExpr]*Name
 

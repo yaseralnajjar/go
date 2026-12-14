@@ -11,7 +11,7 @@ import (
 	"go/constant"
 )
 
-// Strings in checked code refer only to program-lifetime data. A zero
+// Freely copyable strings refer to program-lifetime data. A zero
 // value, a literal, a substring and a copy from another checked function
 // need no owner, even when a result outlives the caller's stack frame.
 // Keep this class separate from scalar: string headers contain pointers
@@ -31,6 +31,10 @@ func (c *checker) stringValue(v ir.Node) {
 			return
 		}
 	case *ir.Name:
+		if c.strings[n] != nil {
+			c.owner(n)
+			return
+		}
 		if c.stringSlot(n) {
 			return
 		}

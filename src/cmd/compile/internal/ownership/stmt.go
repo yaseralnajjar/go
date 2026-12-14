@@ -25,6 +25,10 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 		if p == moved {
 			continue
 		}
+		if p.Type().IsString() {
+			list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipFreeString"), ir.Nodes{typecheck.Conv(p, types.Types[types.TSTRING])}, false))
+			continue
+		}
 		if p.Type().IsMap() {
 			list = append(list, typecheck.Stmt(ir.NewUnaryExpr(pos, ir.OCLEAR, p)))
 			continue
@@ -291,6 +295,14 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
+		if x, ok := n.X.(*ir.Name); ok && c.strings[x] == n {
+			if !allowOwner {
+				reject(n, "owned string requires a lexical declaration")
+				return n
+			}
+			c.bindString(x, n)
+			return n
+		}
 		if allowOwner && c.bindRecord(n) {
 			return n
 		}

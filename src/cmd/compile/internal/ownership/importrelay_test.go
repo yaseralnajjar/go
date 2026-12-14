@@ -204,19 +204,25 @@ func TestMixedGenericResultOrigins(t *testing.T) {
 // and the receiver field set must invalidate an earlier caller.
 func TestStaleMethodEffects(t *testing.T) {
 	t.Run("write", func(t *testing.T) {
-		checkStaleMethod(t,
+		checkStaleEffect(t,
 			"type N int\n//go:noinline\nfunc(p *N) Sum(q *N)N{return *p+*q}",
 			"type N int\n//go:noinline\nfunc(p *N) Sum(q *N)N{*p=1;return *p+*q}",
-			"n:=leaf.N(3);if n.Sum(&n)==6")
+			"n:=leaf.N(3);if n.Sum(&n)==6", "overlapping exclusive")
 	})
 	t.Run("fields", func(t *testing.T) {
 		const prefix = "type N struct{ X,Y int }\n//go:noinline\nfunc(p *N) Sum(q *int)int{"
-		checkStaleMethod(t, prefix+"p.X++;return *q}", prefix+"p.Y++;return *q}",
-			"var n leaf.N;if n.Sum(&n.Y)==0")
+		checkStaleEffect(t, prefix+"p.X++;return *q}", prefix+"p.Y++;return *q}",
+			"var n leaf.N;if n.Sum(&n.Y)==0", "overlapping exclusive")
 	})
 }
 
-func checkStaleMethod(t *testing.T, before, after, use string) {
+func TestStaleStringBorrow(t *testing.T) {
+	const prefix = "//go:noinline\nfunc Read(s string)string{"
+	checkStaleEffect(t, prefix+`if len(s)==2{return "ok"};return ""}`, prefix+`return s}`,
+		`x:="x";s:=x+x;if leaf.Read(s)=="ok"`, "owned string cannot")
+}
+
+func checkStaleEffect(t *testing.T, before, after, use, diagnostic string) {
 	t.Helper()
 	dir := setup(t)
 	run, must := archiveCommands(t, dir)
@@ -245,7 +251,7 @@ func main(){`+use+`{println("ok")}}`)
 	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "fingerprint mismatch") {
 		t.Fatalf("stale caller: %v %s", err, out)
 	}
-	if out, err := run(goTool, caller...); err == nil || !strings.Contains(out, "overlapping exclusive") {
+	if out, err := run(goTool, caller...); err == nil || !strings.Contains(out, diagnostic) {
 		t.Fatalf("fresh caller: %v %s", err, out)
 	}
 }

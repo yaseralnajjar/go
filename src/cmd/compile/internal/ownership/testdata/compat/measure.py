@@ -68,37 +68,62 @@ def check(go, source, app, env, ownership=False):
     if ownership:
         nm = subprocess.check_output([go, "tool", "nm", app], env=env, text=True)
         symbols = {line.split()[-1] for line in nm.splitlines() if line.split()}
-        gc = symbols.intersection({"runtime.gcStart", "runtime.mallocgc", "runtime.gcBgMarkWorker"})
+        gc = sorted(sym for sym in symbols if sym.startswith((
+            "runtime.gcStart", "runtime.mallocgc", "runtime.gcBgMarkWorker", "runtime.gcWriteBarrier"
+        )))
         entry = sorted(sym for sym in symbols if sym.startswith("_rt0_amd64_linux_ownership"))
         if gc or len(entry) != 1:
-            raise RuntimeError(f"unexpected runtime symbols in {source}: GC={sorted(gc)}, entry={entry}")
+            raise RuntimeError(f"unexpected runtime symbols in {source}: GC={gc}, entry={entry}")
         evidence["startup_symbol"] = entry[0]
     return evidence
+
+
+def compare(fork, official, source, app, env):
+    # Independent caches prevent a matching build ID from reusing the other
+    # toolchain's output. Both ordinary programs must print the expected value.
+    stock_env = dict(env, GOCACHE=str(app.parent / "stock-cache"))
+    fork_env = dict(env, GOCACHE=str(app.parent / "fork-cache"))
+    stock = check(official, source, app, stock_env)
+    ordinary = check(fork, source, app, fork_env)
+    return {"ordinary_matches_official": ordinary == stock,
+            "ownership": check(fork, source, app, fork_env, ownership=True)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fork", type=Path)
     parser.add_argument("official", type=Path)
+    parser.add_argument("--benchmarks", action="store_true",
+                        help="require every benchmark to pass in both build modes")
     args = parser.parse_args()
     fork, official = args.fork.resolve(), args.official.resolve()
     env = dict(os.environ, GOFLAGS="", GOWORK="off", GOOS="linux", GOARCH="amd64", GOAMD64="v1", CGO_ENABLED="0")
+    env.pop("GOROOT", None)
+    env["GOTOOLCHAIN"] = "local"
     here = Path(__file__).resolve().parent
     report = {}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        for name in ("go.mod", "go.sum"):
-            (root / name).write_bytes((here / name).read_bytes())
-        source, app = root / "main.go", root / "app"
-        for name, (package, declarations, predicate) in cases.items():
-            source.write_text(f'package main\nimport "{package}"\n{declarations}\n'
-                              f'func main() {{if {predicate} {{println("ok")}}}}\n')
-            stock = check(official, source, app, env)
-            ordinary = check(fork, source, app, env)
-            report[name] = {"ordinary_matches_official": ordinary == stock,
-                            "ownership": check(fork, source, app, env, ownership=True)}
+        app = root / "app"
+        if args.benchmarks:
+            for source in sorted((here.parent / "bench").glob("*/main.go")):
+                report[source.parent.name] = compare(fork, official, source, app, env)
+            if not report:
+                raise SystemExit("no benchmark programs found")
+        else:
+            for name in ("go.mod", "go.sum"):
+                (root / name).write_bytes((here / name).read_bytes())
+            source = root / "main.go"
+            for name, (package, declarations, predicate) in cases.items():
+                source.write_text(f'package main\nimport "{package}"\n{declarations}\n'
+                                  f'func main() {{if {predicate} {{println("ok")}}}}\n')
+                report[name] = compare(fork, official, source, app, env)
     print(json.dumps(report, indent=2))
     mismatches = [name for name, row in report.items() if not row["ordinary_matches_official"]]
+    if args.benchmarks:
+        rejected = [name for name, row in report.items() if row["ownership"]["status"] != "passed"]
+        if rejected:
+            raise SystemExit("ownership rejected benchmarks: " + ", ".join(rejected))
     if mismatches:
         raise SystemExit("ordinary executables differ from official Go for " + ", ".join(mismatches))
 

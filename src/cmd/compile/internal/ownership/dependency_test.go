@@ -171,3 +171,67 @@ func Kept() int{return 42}
 		})
 	}
 }
+
+func TestDependencyColor(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "image/color"
+func check(y uint8)bool{
+	r,g,b,a:=(color.Gray{Y:y}).RGBA()
+	return r==uint32(y)*257 && g==r && b==r && a==65535
+}
+func main(){for i:=range 256 {if !check(uint8(i)){return}};println("ok")}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestDependencyInitializers(t *testing.T) {
+	dir := setup(t)
+	const prefix = `package leaf
+type I interface{ Run() int }
+type box struct{ f func() int }
+func(b *box)Run()int{return b.f()}
+func callback()int{println("callback");return 1}
+func wrap(f func()int)I{return &box{f}}
+func record(n int)int{if n==1{println("one")}else{println("two")};return n}
+var first=record(1)
+`
+	const suffix = `
+var second=record(2)
+func init(){println("init")}
+func Answer()int{return first+second}
+`
+	const main = `package main
+import "example.org/check/leaf"
+func main(){if leaf.Answer()==3{println("pass")}}`
+	write(t, dir, "main.go", main)
+	write(t, dir, "leaf/leaf.go", prefix+"var X=wrap(callback)"+suffix)
+	checkProfiles(t, dir, "one\ntwo\ninit\npass\n")
+	reject := func() {
+		t.Helper()
+		if out, err := build(t, dir); err != nil {
+			t.Fatalf("ordinary build: %v %s", err, out)
+		}
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("expected initializer rejection: %v %s", err, out)
+		}
+	}
+	write(t, dir, "main.go", main+"\nfunc use(){_=leaf.X}")
+	reject()
+	write(t, dir, "main.go", main)
+	for _, tc := range []struct{ name, decl string }{
+		{"init reads", `var X=wrap(callback);func init(){_=X}`},
+		{"init writes", `var X=wrap(callback);func init(){X=nil}`},
+		{"generic", `var X=wrap(callback);func get[T any]()I{return X}`},
+		{"effect", `func trace()I{println("trace");return wrap(callback)};var X=trace()`},
+		{"argument", `func arg()func()int{println("trace");return callback};var X=wrap(arg())`},
+		{"index", `var X=wrap([1]func()int{callback}[first])`},
+		{"panic", `func fail()I{panic(1)};var X=fail()`},
+		{"assertion", `var X=any(1).(I)`},
+		{"deref", `var q *I;var X=*q`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "leaf/leaf.go", prefix+tc.decl+suffix)
+			reject()
+		})
+	}
+}

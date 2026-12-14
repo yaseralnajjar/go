@@ -41,7 +41,7 @@ func resultParam(fn *ir.Func) (int, bool) {
 }
 
 func borrowFormal(f *types.Field) bool {
-	return f.Sym != nil && !f.Sym.IsBlank() && (pointer(f.Type) || view(f.Type) || recordReceiver(f.Type))
+	return f.Sym != nil && !f.Sym.IsBlank() && (pointer(f.Type) || view(f.Type) || recordReceiver(f.Type) || f.Type.IsString())
 }
 
 func concreteDeclaration(fn *ir.Func) bool {

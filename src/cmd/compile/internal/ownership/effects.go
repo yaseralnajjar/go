@@ -23,7 +23,8 @@ func (a argument) mayWrite(writes map[*ir.Name]bool) bool {
 
 type effects struct {
 	// callers[p] contains caller parameters passed as p. A write through
-	// p makes all of those parameters writable too.
+	// p makes all of those parameters writable too. For strings the
+	// disqualifying effect is retaining the header beyond the call.
 	callers map[*ir.Name][]*ir.Name
 	groups  [][]argument // arguments of one call borrowing the same root
 }
@@ -50,6 +51,10 @@ func (e *effects) check() map[*ir.Name]bool {
 		p := queue[0]
 		queue = queue[1:]
 		for _, caller := range e.callers[p] {
+			if caller.Class == ir.PAUTO {
+				reject(caller, "owned string cannot be reassigned or escape its scope")
+				continue
+			}
 			if !writes[caller] {
 				writes[caller] = true
 				queue = append(queue, caller)

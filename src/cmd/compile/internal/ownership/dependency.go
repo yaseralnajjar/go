@@ -33,6 +33,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 			unused[n] = true
 		}
 	}
+	pending := unusedInitializers(pkg, roots)
 	methods := make(map[string][]*ir.Func)
 	live := make(map[*ir.Func]bool)
 	var work []*ir.Func
@@ -64,6 +65,10 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		switch n := n.(type) {
 		case *ir.Name:
 			delete(unused, n)
+			if def := pending[n]; def != nil {
+				delete(pending, n)
+				visit(def.Y)
+			}
 			if n.Class == ir.PFUNC && n.Sym().Pkg == types.LocalPkg {
 				add(n.Func)
 			}
@@ -87,6 +92,11 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		fn := work[len(work)-1]
 		work = work[:len(work)-1]
 		for _, stmt := range fn.Body {
+			// Follow the RHS only if a retained reference makes the
+			// variable live. Never remove a user-written init statement.
+			if fn.IsPackageInit() && pending.contains(stmt) {
+				continue
+			}
 			visit(stmt)
 		}
 	}
@@ -99,11 +109,17 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		fn.Body = nil
 		return true
 	})
-	if len(unused) == 0 {
-		return false
+	if len(pending) != 0 {
+		for _, fn := range pkg.Inits {
+			if fn.IsPackageInit() {
+				fn.Body = slices.DeleteFunc(fn.Body, pending.contains)
+			}
+		}
 	}
-	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(n *ir.Name) bool { return unused[n] })
-	return true
+	if len(unused)+len(pending) != 0 {
+		pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return unused[x] || pending[x] != nil })
+	}
+	return len(unused) != 0
 }
 
 // Private lookup tables can be initialized statically even when no selected

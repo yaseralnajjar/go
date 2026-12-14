@@ -11,6 +11,9 @@ import "unsafe"
 var OwnershipAlloc = ownershipAlloc
 var OwnershipFree = ownershipFree
 var OwnershipClaimSpan = ownershipClaimSpan
+var OwnershipConcat = ownershipConcat
+var OwnershipBytesString = ownershipBytesString
+var OwnershipFreeString = ownershipFreeString
 
 const OwnershipSpanBytes = unsafe.Sizeof(ownershipSpan{})
 const OwnershipPageBytes = unsafe.Sizeof(ownershipPage{})

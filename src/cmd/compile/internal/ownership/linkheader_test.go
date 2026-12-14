@@ -66,7 +66,9 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	singleChannel := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v6\n")
 	// The fixed-stack runtime has no linker-provided reservation table.
 	fixedStack := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v7\n")
-	for _, stale := range [][]byte{oldHeader, singleChannel, fixedStack, priorToolchain} {
+	// Version 8 does not certify non-retaining string parameters.
+	staticStrings := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v8\n")
+	for _, stale := range [][]byte{oldHeader, singleChannel, fixedStack, staticStrings, priorToolchain} {
 		write(t, dir, "stale.a", string(bytes.Replace(machine, header, stale, 1)))
 		for _, flags := range [][]string{nil, {"-f"}} {
 			args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)
@@ -125,7 +127,7 @@ func TestOwnershipLinkHeader(t *testing.T) {
 			binary.LittleEndian.PutUint32(b[i:], flags&^tc.clear)
 			if tc.clear == 0 {
 				j := bytes.Index(b, header)
-				b[j+len(header)-2] = '9'
+				b[j+len(header)-2] = 'x' // invalid for every numeric version
 			}
 			if err := os.WriteFile(filepath.Join(dir, "machine.a"), b, 0600); err != nil {
 				t.Fatal(err)

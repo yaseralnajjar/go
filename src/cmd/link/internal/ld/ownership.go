@@ -275,7 +275,7 @@ func (ctxt *Link) checkOwnershipText() {
 				target == inits && s != ctxt.ownershipInitRunner {
 				Exitf("ownership: %s references private package initialization state", ldr.SymName(s))
 			}
-			if target == grow || mapEntry(target) {
+			if target == grow || mapEntry(target) || ownershipStringEntryPoint(ldr.SymName(target)) {
 				unit := ldr.SymUnit(s)
 				indexCall := target != grow && unit != nil && unit.Lib.Pkg == "runtime" && ownershipIndexCall(ldr.SymName(s), ldr.SymName(target))
 				if !isText || unit == nil || !unit.Lib.Ownership && !indexCall || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
@@ -469,7 +469,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 				continue
 			}
 			name := ldr.SymName(target)
-			if role != "worker" || ownershipWorkerLeaf(name) || ownershipMapEntry(name) {
+			if role != "worker" || ownershipWorkerLeaf(name) || ownershipMapEntry(name) || ownershipStringEntryPoint(name) {
 				continue
 			}
 			switch name {
@@ -529,6 +529,14 @@ func ownershipIndexCall(from, to string) bool {
 	return false
 }
 
+func ownershipStringEntryPoint(name string) bool {
+	switch name {
+	case "runtime.ownershipConcat", "runtime.ownershipBytesString", "runtime.ownershipFreeString":
+		return true
+	}
+	return false
+}
+
 func ownershipMapEntry(name string) bool {
 	switch name {
 	case "runtime.ownershipIntPointerMapLoad", "runtime.ownershipIntPointerMapStore", "runtime.ownershipIntPointerMapDelete", "runtime.ownershipIntPointerMapClear",
@@ -582,7 +590,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	if unit.Lib.Pkg != "runtime" {
 		return false
 	}
-	if ownershipMapEntry(ldr.SymName(s)) || ownershipPrivateMapText(ldr.SymName(s)) {
+	if ownershipMapEntry(ldr.SymName(s)) || ownershipPrivateMapText(ldr.SymName(s)) || ownershipStringEntryPoint(ldr.SymName(s)) {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
 	switch ldr.SymName(s) {

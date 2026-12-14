@@ -187,6 +187,7 @@ func Check(pkg *ir.Package) {
 				}
 			}
 		}
+		c.strings = c.localStrings()
 		c.checkRecordReceiver()
 		c.initHandoff()
 		if base.Errors() != before {
@@ -293,6 +294,7 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
+	strings          map[*ir.Name]*ir.AssignStmt // owned string snapshots
 	ownedMaps        *ownerMapPlan
 	replacementCalls []*ir.CallExpr
 	localBorrows     map[*ir.Name]ir.OwnershipLocalBorrow

@@ -27,6 +27,12 @@ jobs:
       - name: Bootstrap the branch toolchain
         working-directory: src
         run: GOROOT_BOOTSTRAP="$(go env GOROOT)" ./make.bash
+      - name: Compare ordinary binaries and run ownership benchmarks
+        env:
+          GOPROXY: "off"
+        run: |
+          python3 src/cmd/compile/internal/ownership/testdata/compat/measure.py \
+            --benchmarks "$PWD/bin/go" "$(command -v go)"
       - name: Test the runtime and toolchain
         shell: bash
         run: |

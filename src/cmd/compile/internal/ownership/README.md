@@ -14,7 +14,7 @@ bin/go build -ownership -o app ./path/to/main
 
 The same flag works with `bin/go run -ownership ./path/to/main` and `bin/go install -ownership ./path/to/main`. The test harness depends on unsupported runtime features. `go test -ownership` reports that limitation even if the package has no tests. Use `go test -args -ownership` to pass a custom flag of that name to an ordinary test binary.
 
-The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for version 8. This version includes the field sets for method receivers and a linker-sized stack reservation table. Worker calls supply a channel index for each handle. The object records the number of leading channel parameters so the linker can check each generated call. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
+The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for version 9. This version certifies non-retaining string parameters in the call summaries. It keeps the field sets for method receivers and the linker-sized stack reservation table introduced in version 8. Worker calls supply a channel index for each handle. The object records the number of leading channel parameters so the linker can check each generated call. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
 
 The linker also enforces the input boundary for direct tool invocations. It rejects native object members anywhere in an ownership link, including unused data-only members. Checked Go packages can contribute compiler-produced text. The runtime contributes only the named routines accepted by the linker. Builds assume a trusted toolchain and intact Go object metadata.
 
@@ -55,7 +55,7 @@ Here the return transfers ownership to the caller. The assignment moves it from 
 | Control flow | Conditionals, scalar switches and loops with scoped initializers, supported `for` and `range` loops, returns, and unlabeled break and continue. A conditional move leaves the original name usable only if every path that reaches the next use retains it. Moving a value from outside a repeated loop into its body is rejected. |
 | Deferred calls | A direct named call or string print outside a loop can be deferred. A non-nested integer range over a constant of at most eight can also defer direct calls with integer, boolean or static string arguments and string prints. Arguments are evaluated at registration. On normal return, registered calls execute in reverse order before ownership cleanup. Borrowed storage must live through the call. |
 | Functions | Direct calls in checked packages, methods on named pointer-free values or pointers to them, scalar field access through private record receivers, simple scalar generic instantiations and immediately invoked function literals with checked captures. Integer instantiations of `cmp.Compare` and `cmp.Less` can call their nested generic helpers. The standard library’s generic `cmp.Or` accepts individual integer arguments as well as a borrowed slice passed using `s...`. A local interface can dispatch directly to up to four inferred scalar receiver types. A stored local function literal can read and update integer or boolean locals and parameters in its enclosing frame and can borrow a stable pointer during a call. Recursive call chains are unsupported. |
-| I/O | `print` and `println` accept a single static string and write to standard error. |
+| I/O | `print` and `println` accept a single static or locally borrowed string and write to standard error. |
 
 ### Returning a closure
 
@@ -182,7 +182,28 @@ The [chain benchmark](testdata/bench/chain/main.go) pushes and removes 1,048,576
 
 ### Strings and package startup
 
-Strings in checked code have program-lifetime storage. Literals, zero values, copies, substrings, comparisons, indexing, direct calls, results, printing and deferred arguments are supported. Dynamic concatenation and conversions that allocate string data remain unsupported. A string header contains a pointer and cannot be stored in a checked scalar channel or the pointer-free heap.
+Literals and zero values have program-lifetime storage. Checked code can copy and slice them, return them from functions, use them as keys and pass them to supported deferred calls. A nonempty [snapshot](snapshot.go) from a named byte slice or a concatenation owns a separate allocation. Define it with a fresh local name. For example, mutating the input after the conversion leaves these bytes unchanged.
+
+```go
+b := make([]byte, 2)
+b[0], b[1] = 'a', 'b'
+s := string(b)
+tail := s[1:]
+b[1] = 'x'
+message := s + ":" + tail
+println(message) // ab:b
+```
+
+A direct copy, a substring or a named string conversion into another fresh local can borrow the same bytes. The compiler checks that the header stays inside the original owner's scope. It [follows calls](effects.go) to determine which arguments the callee may retain. A verified read-only formal can receive a snapshot even across a package boundary. If one formal can return the argument or a substring of it, passing a snapshot in that position fails. The [archive test](importrelay_test.go) changes only the callee body and verifies that the previous caller no longer links.
+
+[Concatenation](../../../../runtime/ownership_string_linux_amd64.go) copies operands into a single allocation even when only one operand is nonempty. Empty results require no storage. The compiler releases the original allocation once, in reverse declaration order with other owners. [System call traces](snapshot_linux_amd64_test.go) cover views, early return, loop exits, handled panic and cancellation. Snapshot reassignment, capture, deferred use of the header, escape through results, insertion as a map key and channel transfer are unsupported. Bounds proofs on the right of `&&` or `||` expire at the corresponding join.
+
+The [snapshot benchmark](testdata/bench/snapshot/main.go) makes 100,000 copies from a mutable 64-byte slice, concatenates a substring, a separator and the original snapshot, then verifies each result through a borrowed parameter. Across [51 alternating samples](testdata/bench/results/linux-amd64-v9-snapshot.json) pinned to one CPU, median process time was 3.88 ms checked and 9.71 ms ordinary. Median CPU time was 3.22 and 8.35 ms, respectively. Median compiler time increased from 10.61 to 10.82 ms. Sampling every 0.5 ms gave median high-water RSS values of 32 and 6,356 KiB. These whole-process results include startup and can miss the last RSS sample. Reproduce with the measurement script below using `--workload snapshot --samples 51`.
+
+```sh
+go test -count=1 -run '^Test(StringSnapshot|StaleStringBorrow|ShortCircuitLength)' .
+go test -tags=goownership -run '^$' -fuzz '^FuzzOwnershipStrings$' -fuzztime 35s runtime
+```
 
 Package variables may be unexported, unaddressed integers or booleans. The [linker](../../../link/internal/ld/ownershipinit.go) uses Go's ordinary initialization task order to construct a closed table of checked functions. It includes every target in the stack analysis. The entry to main runs this table before any user statements. Workers cannot reach package state, including through imported helpers. [Initialization tests](init_test.go) cover a diamond import graph, blank imports, multiple initializers and worker access.
 
@@ -395,7 +416,9 @@ For executable builds the [driver](../../../go/internal/load/ownership.go) colle
 
 The [compiler](dependency.go) type-checks the package and follows local references from requested exports, initializers, selected methods, wrappers and instantiated functions. An interface call retains matching local methods across receiver types. It also [retains helpers used by generic bodies](../noder/ownership.go) that can be instantiated later. An omitted function has neither machine code nor an ownership summary. Even a scalar call needs a summary across packages. A private pointer-free array can have a constant initializer. Taking a slice of that package array remains unsupported. See the [archive and cache tests](dependency_test.go).
 
-The [v8 dependency run](testdata/compat/linux-amd64-v8.json) passed the same seven of 16 programs as the [v7 record tests](testdata/compat/linux-amd64-v7-records.json). The additional case since the [map tests](testdata/compat/linux-amd64-v7-maps.json) is `new(list.List).Len()`. Populating the list would require a proof for linked elements. All 16 ordinary builds matched official Go 1.27.5. The measured calls cover only part of each package.
+In a closed executable build, the compiler can skip an [unused package initializer](initpure.go) when its typed expression consists of supported literals and static references or calls a local constructor that simply returns such a value. This includes a pointer to a struct holding a function value, converted to an interface. The call arguments must also be inert. A reference from retained code, package initialization or a generic body keeps the variable live. Calls with effects, indexing, dereferencing, type assertions and possible panics still require a checked implementation. No user-written `init` function is skipped.
+
+The [v9 dependency run](testdata/compat/linux-amd64-v9.json) passed eight of 16 programs. The new case calls `color.Gray.RGBA`. The [integration test](dependency_test.go) checks all 256 gray levels. This does not enable the model interfaces or the rest of `image/color`. The [v8 dependency run](testdata/compat/linux-amd64-v8.json) passed the same seven of 16 programs as the [v7 record tests](testdata/compat/linux-amd64-v7-records.json). The additional case since the [map tests](testdata/compat/linux-amd64-v7-maps.json) is `new(list.List).Len()`. Populating the list would require a proof for linked elements. All 16 ordinary builds matched official Go 1.27.5. The measured calls cover only part of each package.
 
 The compiler can omit an uninitialized private `//go:linkname` variable from a dependency if neither the retained code nor any generic function refers to it. The [archive tests](dependency_test.go) check that the target symbol is absent. A blank import of `unsafe` needed only for discarded declarations does not expose any identifier. Named and dot imports remain unsupported, as do active aliases, initializers and exported aliases.
 
@@ -419,10 +442,16 @@ Integer `cmp.Compare` and `cmp.Less` now work, including calls through generic f
 
 At `1b2322dc`, the comparison also exercised six standard-library packages with no imports on Linux/amd64. These cover linked containers, color conversion, Unicode tables and UTF validation. Ownership mode rejected all six packages during compilation. Across the 16 programs, three ran in ownership mode and all 16 produced byte-identical ordinary executables with both toolchains. [Results and diagnostics](testdata/compat/linux-amd64-1b2322dc.json)
 
-On Linux/amd64, run the following from the repository root. The script uses pinned module versions and checks each successful program's output. For successful checked builds it also checks the ownership startup symbol and the absence of the GC allocator, starter and background mark worker. A populated module cache allows `GOPROXY=off` for offline repetitions. [Compatibility workloads](testdata/compat/measure.py) · [Module versions](testdata/compat/go.mod)
+On Linux/amd64, run the following from the repository root. The script uses pinned module versions and checks each successful program's output. For successful checked builds it also checks the ownership startup symbol and the absence of GC allocator, startup, write barrier and background mark worker symbols. A populated module cache allows `GOPROXY=off` for offline repetitions. [Compatibility workloads](testdata/compat/measure.py) · [Module versions](testdata/compat/go.mod)
 
 ```sh
 python3 src/cmd/compile/internal/ownership/testdata/compat/measure.py ./bin/go /path/to/official/go/bin/go
+```
+
+The same script in `--benchmarks` mode discovers every benchmark with a `main.go` one directory under `testdata/bench`. The Linux workflow requires a successful checked build, execution and symbol check for each one. It also requires byte-identical ordinary executables after removing build IDs and trimming paths. The two toolchains use independent temporary caches. [All 38 programs](testdata/compat/linux-amd64-v9-benchmarks.json) met those conditions on v9. This checks correctness and build isolation. Timing measurements run separately.
+
+```sh
+GOPROXY=off python3 src/cmd/compile/internal/ownership/testdata/compat/measure.py --benchmarks ./bin/go /path/to/official/go/bin/go
 ```
 
 ## Lifetimes and code generation

@@ -1201,9 +1201,9 @@ func (o *orderState) expr1(n, lhs ir.Node) ir.Node {
 		n := n.(*ir.AddStringExpr)
 		o.exprList(n.List)
 
-		if len(n.List) > 5 {
+		if len(n.List) > 5 || base.Flag.Ownership {
 			t := types.NewArray(types.Types[types.TSTRING], int64(len(n.List)))
-			n.Prealloc = o.newTemp(t, false)
+			n.Prealloc = o.newTemp(t, base.Flag.Ownership)
 		}
 
 		// Mark string(byteSlice) arguments to reuse byteSlice backing

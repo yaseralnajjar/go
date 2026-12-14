@@ -43,7 +43,7 @@ def execute(argv):
 def main():
     workloads = [("small", 1_000_000), ("replace", 1_000_000), ("borrowflow", 1_000_000), ("large", 16_384), ("mixed", 3 * 4096),
                         ("deferred", 1_000_000), ("unwind", 1_000_000), ("unwindheap", 100_000), ("rangedefer", 90_000), ("append", 512 * 4096),
-                        ("stackappend", 1024 * 2048), ("fieldcall", 1_000_000),
+                        ("stackappend", 1024 * 2048), ("fieldcall", 1_000_000), ("snapshot", 100_000),
                         ("variadic", 1_000_000), ("boolmap", 1_000_000), ("intmap", 131_072 + 512), ("mainstack", 1_000_000),
                         ("channel", 1_000_000), ("handoff", 200_000), ("pipeline", 200_000), ("stringmap", 1_000_000), ("pointermap", 65_536), ("chain", 1_048_576), ("fanin", 200_000), ("workerheap", 200_000),
                         ("pointerhandoff", 200_000), ("workerappend", 200_001),

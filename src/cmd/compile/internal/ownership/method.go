@@ -27,7 +27,7 @@ func supportedMethod(fn *ir.Func) bool {
 		return false
 	}
 	for _, f := range t.Params() {
-		if !scalar(f.Type) && !pointer(f.Type) && !view(f.Type) {
+		if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) {
 			return false
 		}
 	}

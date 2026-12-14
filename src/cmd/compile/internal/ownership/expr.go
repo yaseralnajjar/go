@@ -68,7 +68,22 @@ func (c *checker) value(v ir.Node) {
 	case ir.OANDAND, ir.OOROR:
 		n := v.(*ir.LogicalExpr)
 		c.value(n.X)
+		// Only the edge that evaluates the right operand carries
+		// the length proof. No header assignment is legal inside
+		// a checked expression.
+		x, yes, no := lengthBounds(n.X)
+		limit := yes
+		if n.Op() == ir.OOROR {
+			limit = no
+		}
+		old := c.extents[x]
+		if limit > old.length {
+			c.requireLength(x, limit)
+		}
 		c.value(n.Y)
+		if limit > old.length {
+			c.setExtent(x, old)
+		}
 	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE,
 		ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
 		n := v.(*ir.BinaryExpr)

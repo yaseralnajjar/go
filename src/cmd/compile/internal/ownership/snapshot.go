@@ -1,0 +1,264 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// An owned string is an immutable snapshot with one drop. Its header
+// must never become an ordinary string that could outlive the snapshot.
+// Classify uses before rewriting any statements or appending cleanup.
+func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
+	fn := c.fn
+	// Follow immutable header copies from each snapshot. A fresh local
+	// cannot enclose its source's scope. Only the original declaration
+	// registers a drop, even for a view that starts at a nonzero offset.
+	var roots []*ir.Name
+	var copies map[*ir.Name][]*ir.Name
+	for _, f := range fn.Type().Params() {
+		if p, ok := f.Nname.(*ir.Name); ok && p != nil && f.Type.IsString() {
+			roots = append(roots, p)
+		}
+	}
+	for _, p := range fn.Dcl {
+		if p.Class != ir.PAUTO || p.Curfn != fn || p.IsClosureVar() || p.AutoTemp() || !p.Type().IsString() {
+			continue
+		}
+		def, ok := p.Defn.(*ir.AssignStmt)
+		if !ok || !def.Def || def.X != p || def.Y == nil {
+			continue
+		}
+		switch def.Y.Op() {
+		case ir.OADDSTR, ir.OBYTES2STR:
+			roots = append(roots, p)
+		default:
+			if src := stringSource(def.Y); src != nil {
+				if copies == nil {
+					copies = make(map[*ir.Name][]*ir.Name)
+				}
+				copies[src] = append(copies[src], p)
+			}
+		}
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	// Apply the same lifetime rules to incoming borrows and our own
+	// snapshots. An escaping formal may still accept a static string.
+	source := make(map[*ir.Name]*ir.Name, len(roots))
+	defs := make(map[*ir.Name]*ir.AssignStmt)
+	for _, root := range roots {
+		source[root] = root
+	}
+	for i := 0; i < len(roots); i++ {
+		p := roots[i]
+		root := source[p]
+		if p.Addrtaken() {
+			c.effects.stringUse(root, nil)
+		}
+		if p.Class == ir.PAUTO {
+			defs[p] = p.Defn.(*ir.AssignStmt)
+		}
+		for _, dst := range copies[p] {
+			source[dst] = root
+			roots = append(roots, dst)
+		}
+	}
+	var visit func(ir.Node, ir.Node, ir.Node) bool
+	visit = func(n, parent, grand ir.Node) bool {
+		switch x := n.(type) {
+		case *ir.Name:
+			if root := source[x]; root != nil && !snapshotUse(defs, x, parent, grand) {
+				c.effects.stringUse(root, nil)
+			}
+			return false
+		case *ir.CallExpr:
+			if x.Op() == ir.OCALLFUNC {
+				c.stringArgs(source, x)
+			}
+		case *ir.ClosureExpr:
+			for _, v := range x.Func.ClosureVars {
+				if root := source[v.Canonical()]; root != nil {
+					c.effects.stringUse(root, nil)
+				}
+			}
+		}
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent) })
+	}
+	for _, stmt := range fn.Body {
+		visit(stmt, nil, nil)
+	}
+	// Only locally owned strings need declaration and drop lowering.
+	for p := range defs {
+		if source[p].Class == ir.PPARAM {
+			delete(defs, p)
+		}
+	}
+	return defs
+}
+
+// Passing a string to another checked function is safe only if that
+// argument is borrowed for the duration of the call. Every occurrence
+// of the same IR name must qualify, including repeated arguments.
+func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, call *ir.CallExpr) {
+	var fn *ir.Func
+	switch target := call.Fun.(type) {
+	case *ir.Name:
+		if target.Class == ir.PFUNC {
+			fn = target.Func
+		}
+	case *ir.SelectorExpr:
+		if target.Op() == ir.OMETHEXPR {
+			if name := ir.MethodExprName(target); name != nil {
+				fn = name.Func
+			}
+		}
+	}
+	for i, a := range call.Args {
+		x, _ := a.(*ir.Name)
+		root := source[x]
+		if root == nil {
+			continue
+		}
+		if fn == nil || len(call.Args) != len(fn.Type().RecvParams()) || !fn.Type().RecvParams()[i].Type.IsString() {
+			c.effects.stringUse(root, nil)
+			continue
+		}
+		if !c.functions[fn] {
+			if !readsParam(typecheck.Target.OwnershipSummaries[fn].ReadOnly, i) {
+				c.effects.stringUse(root, nil)
+			}
+			continue
+		}
+		p, _ := fn.Type().RecvParams()[i].Nname.(*ir.Name)
+		if p != nil && (p.Curfn != fn || p.Class != ir.PPARAM || ir.IsBlank(p)) {
+			p = nil
+		}
+		c.effects.stringUse(root, p)
+	}
+}
+
+// nil means the header may escape. Propagate that effect through the
+// same call graph as pointer writes, independently of declaration order.
+func (e *effects) stringUse(root, param *ir.Name) {
+	e.callers[param] = append(e.callers[param], root)
+}
+
+// stringSource recognizes operations that preserve the source's storage.
+func stringSource(v ir.Node) *ir.Name {
+	switch n := v.(type) {
+	case *ir.SliceExpr:
+		if n.Op() != ir.OSLICESTR {
+			return nil
+		}
+		v = n.X
+	case *ir.ConvExpr:
+		if n.Op() != ir.OCONVNOP {
+			return nil
+		}
+		v = n.X
+	}
+	x, _ := v.(*ir.Name)
+	return x
+}
+
+func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand ir.Node) bool {
+	copyToLocal := func(n ir.Node, rhs ir.Node) bool {
+		a, ok := n.(*ir.AssignStmt)
+		if !ok || a.Y != rhs {
+			return false
+		}
+		dst, _ := a.X.(*ir.Name)
+		return owners[dst] == a && stringSource(rhs) == x
+	}
+	switch n := parent.(type) {
+	case *ir.Decl:
+		return n.X == x
+	case *ir.AssignStmt:
+		return n == owners[x] && n.X == x || copyToLocal(n, x)
+	case *ir.SliceExpr, *ir.ConvExpr:
+		return copyToLocal(grand, parent)
+	case *ir.UnaryExpr:
+		return n.Op() == ir.OLEN
+	case *ir.IndexExpr:
+		return n.Op() == ir.OINDEX && n.X == x
+	case *ir.BinaryExpr:
+		switch n.Op() {
+		case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+			return true
+		}
+	case *ir.AddStringExpr:
+		// The destination must have its own copy and drop.
+		def, ok := grand.(*ir.AssignStmt)
+		if !ok || def.Y != n {
+			return false
+		}
+		dst, _ := def.X.(*ir.Name)
+		return owners[dst] == def
+	case *ir.CallExpr:
+		_, delayed := grand.(*ir.GoDeferStmt)
+		if delayed || n.GoDefer || n.DeferAt != nil || n.RType != nil || len(n.KeepAlive) != 0 || len(n.Init()) != 0 {
+			return false
+		}
+		// Direct arguments were checked together by stringArgs.
+		return n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN || n.Op() == ir.OCALLFUNC
+	}
+	return false
+}
+
+func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
+	if len(n.Y.Init()) != 0 || c.live[p] != 0 {
+		reject(n, "invalid string initializer")
+		return
+	}
+	if source := stringSource(n.Y); source != nil {
+		c.value(n.Y)
+		length := c.extents[source].length
+		if view, ok := n.Y.(*ir.SliceExpr); ok {
+			length = c.viewExtent(view).length
+		}
+		// A substring cannot be extended back into the original string.
+		c.setExtent(p, extent{length, length})
+		c.declare(p)
+		return
+	}
+	switch src := n.Y.(type) {
+	case *ir.ConvExpr:
+		b, ok := src.X.(*ir.Name)
+		if src.Op() != ir.OBYTES2STR || !ok || !b.Type().IsSlice() || !types.Identical(b.Type().Elem(), types.Types[types.TUINT8]) {
+			reject(n, "string snapshot requires a live byte slice")
+			return
+		}
+		c.borrow(b)
+		size := c.extents[b].length
+		c.setExtent(p, extent{size, size})
+		// Keep the conversion through escape analysis so that the source
+		// remains a borrow. A synthetic call here would leak it to the heap.
+		if typecheck.Target.OwnershipByteStrings == nil {
+			typecheck.Target.OwnershipByteStrings = make(map[*ir.ConvExpr]*ir.Name)
+		}
+		typecheck.Target.OwnershipByteStrings[src] = b
+	case *ir.AddStringExpr:
+		if len(src.List) < 2 || src.Prealloc != nil || int64(len(src.List)) > ir.MaxImplicitStackVarSize/types.Types[types.TSTRING].Size() {
+			reject(n, "invalid owned string operand list")
+			return
+		}
+		for _, v := range src.List {
+			c.value(v)
+		}
+		if typecheck.Target.OwnershipConcats == nil {
+			typecheck.Target.OwnershipConcats = make(map[*ir.AddStringExpr]int)
+		}
+		typecheck.Target.OwnershipConcats[src] = len(src.List)
+	default:
+		reject(n, "unsupported string snapshot")
+		return
+	}
+	c.declare(p)
+	c.heap = append(c.heap, p)
+}

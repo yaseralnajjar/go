@@ -1,0 +1,100 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Force the allocator past its small pools so mapping and release are
+// independently observable, including the order of the two string drops.
+func TestStringSnapshotLifetime(t *testing.T) {
+	dir := setup(t)
+	const prefix = `package main
+const input="`
+	const suffix = `"
+`
+	for _, tc := range []struct {
+		name, code, events string
+		sizes              []int
+	}{
+		{"bytes", `func main(){
+			b:=make([]byte,8193)
+			b[8192]=42
+			s:=string(b)
+			b[8192]=0
+			if s[8192]==42 {println("pass")}
+		}`,
+			"A 1 write -1 -A", []int{8193}},
+		{"views", `func check(s string){
+			a:=s+s
+			x:=a
+			if len(x)>8193 {
+				y:=x[8193:]
+				z:=y
+				if z==s {println("pass")}
+			}
+		}
+		func main(){check(input)}`,
+			"1 write -1", []int{16386}},
+		{"many", `func check(s string){
+			a:=s+s+s+s+s+s+s
+			if len(a)==57351 {println("pass")}
+		}
+		func main(){check(input)}`,
+			"1 write -1", []int{57351}},
+		{"return", `func size(s string)int{
+			a:=s+s
+			b:=a+s
+			return len(b)
+		}
+		func main(){if size(input)==24579{println("pass")}}`,
+			"1 2 -2 -1 write", []int{16386, 24579}},
+		{"loop", `func check(s string){
+			for i:=range 4{
+				a:=s+s
+				if i==0{continue}
+				if len(a)!=16386{return}
+				if i==2{break}
+			}
+			println("pass")
+		}
+		func main(){check(input)}`,
+			"1 -1 2 -2 3 -3 write", []int{16386, 16386, 16386}},
+		{"panic", `func raise(s string){
+			a:=s+s
+			if len(a)==16386 {panic(1)}
+		}
+		func main(){
+			defer func(){if recover()!=nil{println("pass")}}()
+			raise(input)
+		}`,
+			"1 -1 write", []int{16386}},
+		{"cancel", `func worker(c chan int){ s:=input
+			a:=s+s
+			c<-len(a)
+			c<-len(a)
+		}
+		func main(){
+			c:=make(chan int)
+			go worker(c)
+			x:=<-c
+			if x==16386{println("pass")}
+		}`,
+			"A B 1 write -1 -B -A", []int{16386}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", prefix+strings.Repeat("q", 8193)+suffix+tc.code)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
+			}
+		})
+	}
+}
