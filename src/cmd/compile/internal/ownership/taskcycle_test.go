@@ -1,0 +1,91 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestWaitGroupCycle(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"local", `wg.Wait();for range 32{var wg sync.WaitGroup;wg.Go(add);wg.Wait()};if count.Load()==42*32{println("pass")}`},
+		{"local declaration", `wg.Wait();for round:=range 24 {var jobs sync.WaitGroup;jobs.Add(4);for i:=range 4{go func(){defer jobs.Done();count.Add(int64(round*4+i))}()};jobs.Wait()};if count.Load()==96*95/2{println("pass")}`},
+		{"local literal", `wg.Wait();for range 5{jobs:=sync.WaitGroup{};jobs.Add(1);go func(){defer jobs.Done();add()}();jobs.Wait()};for range 7{var jobs sync.WaitGroup;jobs.Go(add);jobs.Wait()};if count.Load()==42*12{println("pass")}`},
+		{"variable", `n:=int(count.Load())+5;if n<0||n>8{return};for round:=range 32{for i:=range n{wg.Go(func(){count.Add(int64(round*5+i))})};wg.Wait()};if count.Load()==160*159/2{println("pass")}`},
+		{"variable add", `n:=int(count.Load())+3;if n<0||n>8{return};for range 32{wg.Add(n);for range n{go func(){defer wg.Done();add()}()};wg.Wait()};if count.Load()==32*3*42{println("pass")}`},
+		{"variable zero", `n:=int(count.Load());if n<0||n>64{return};for range 8{wg.Add(n);for range n{go func(){defer wg.Done();add()}()};wg.Wait()};wg.Go(add);wg.Wait();if count.Load()==42{println("pass")}`},
+		{"variable negative", `n:=int(count.Load())-1;if n>8{return};for range 5{for range n{wg.Go(add)};wg.Wait()};if count.Load()==0{println("pass")}`},
+		{"variable output", `n:=int(count.Load())+63;if n<0||n>64{return};var a [64]int;for round:=range 16{for i:=range n{wg.Go(func(){a[i]=i+round})};wg.Wait()};for i:=range n{if a[i]!=i+15{return}};if a[63]==0{println("pass")}`},
+		{"single", `for range 1024 {wg.Go(add);wg.Wait()};if count.Load()==42*1024{println("pass")}`},
+		{"indices", `for round:=range 32 {for i:=range 64 {wg.Go(func(){count.Add(int64(round*64+i))})};wg.Wait()};if count.Load()==2048*2047/2{println("pass")}`},
+		{"add", `for n:=range 64 {wg.Add(4);for range 4 {go func(){defer wg.Done();count.Add(int64(n))}()};wg.Wait()};if count.Load()==4*63*32{println("pass")}`},
+		{"paired", `for n:=range 64 {for i:=range 8 {wg.Add(1);go func(){defer wg.Done();count.Add(int64(n*8+i))}()};wg.Wait()};if count.Load()==512*511/2{println("pass")}`},
+		{"outer array", `a:=[3]int{2,8,32};for _,v:=range a{wg.Go(func(){count.Add(int64(v))});wg.Wait()};if count.Load()==42{println("pass")}`},
+		{"outer slice", `a:=[]int{1,6,32};for i,v:=range a{for range 2{wg.Go(func(){count.Add(int64(v+i))})};wg.Wait()};if count.Load()==84{println("pass")}`},
+		{"outer string", `s:="AΩ";for i,r:=range s{wg.Go(func(){count.Add(int64(i)+int64(r))});wg.Wait()};if count.Load()==1003{println("pass")}`},
+		{"outer malformed", `s:="\xffX";for _,r:=range s{var jobs sync.WaitGroup;jobs.Go(func(){count.Add(int64(r))});jobs.Wait()};wg.Wait();if count.Load()==65533+88{println("pass")}`},
+		{"nested slices", `a:=[]int{1,6,32};b:=[]int{2,4};var out [2]int;for _,v:=range a{for j,w:=range b{wg.Go(func(){out[j]=v+w})};wg.Wait()};if out[0]==34 && out[1]==36{println("pass")}`},
+		{"batch transform", `a:=[]int{1,2,3};for range 5{for i,v:=range a{wg.Go(func(){a[i]=v*2})};wg.Wait()};if a[0]+a[1]+a[2]==192{println("pass")}`},
+		{"one element", `var a [1]int;for r:=range 8{for i:=range 1{wg.Go(func(){a[i]=r+i})};wg.Wait()};if a[0]==7{println("pass")}`},
+		{"one compact", `a:=make([]uint32,4);for r:=range 4{for i:=range 1{wg.Go(func(){a[i]=uint32(r)})};wg.Wait()};if a[0]==3 && a[1]==0{println("pass")}`},
+		{"at most one", `n:=int(count.Load())+1;if n>1{return};var a [1]int;for r:=range 4{for i:=range n{wg.Go(func(){a[i]=r})};wg.Wait()};if a[0]==3{println("pass")}`},
+		{"one repeated float", `var a [1]float64;for r:=range 4{for i:=range 1{wg.Go(func(){a[i]=float64(r)+0.5})};wg.Wait()};if a[0]==3.5{println("pass")}`},
+		{"array", `var a [16]int;for round:=range 32 {for i:=range 16{wg.Go(func(){a[i]=round*100+i})};wg.Wait()};for i:=range 16{if a[i]!=3100+i{return}};println("pass")`},
+		{"slice", `a:=make([]int32,16);for round:=range 32 {for i:=range 16{wg.Go(func(){a[i]=int32(round*100+i)})};wg.Wait()};for i:=range 16{if a[i]!=int32(3100+i){return}};println("pass")`},
+		{"scalar", `var n int;for i:=range 8{wg.Go(func(){n=i});wg.Wait()};if n==7{println("pass")}`},
+		{"surrounding joins", `for range 64{wg.Go(add)};wg.Wait();for range 4{for range 64{wg.Go(add)};wg.Wait()};for range 64{wg.Go(add)};wg.Wait();if count.Load()==42*64*6{println("pass")}`},
+		{"variable rounds", `n:=int(count.Load())+7;for r:=range n{for i:=range 3{wg.Go(func(){count.Add(int64(i+r))})};wg.Wait()};if count.Load()==84{println("pass")}`},
+		{"worker returns", `for n:=range 9{for i:=range 4{wg.Go(func(){if i==1{return};count.Add(int64(n))})};wg.Wait()};if count.Load()==108{println("pass")}`},
+		{"empty", `for range 0{wg.Go(add);wg.Wait()};wg.Go(add);wg.Wait();if count.Load()==42{println("pass")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}")
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestWaitGroupCycleReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"local escape", `wg.Wait();for range 4{var jobs sync.WaitGroup;ptr:=&jobs;jobs.Go(add);ptr.Wait()}`},
+		{"wrong local group", `for range 4{var jobs sync.WaitGroup;jobs.Go(add);wg.Wait()}`},
+		{"negative registration", `n:=int(count.Load())-1;if n>8{return};for range 4{wg.Add(n);for range n{go func(){defer wg.Done();add()}()};wg.Wait()}`},
+		{"changed registration", `n:=int(count.Load());if n<0||n>8{return};m:=n;if m<0||m>8{return};for range 4{wg.Add(n);for range m{go func(){defer wg.Done();add()}()};wg.Wait()}`},
+		{"worker count mutation", `n:=int(count.Load());if n<0||n>8{return};for range 4{for range n{wg.Go(func(){n--})};wg.Wait()}`},
+		{"variable over capacity", `n:=int(count.Load());if n>65{return};for range 4{for range n{wg.Go(add)};wg.Wait()}`},
+		{"wrong group", `var other sync.WaitGroup;for range 4{wg.Go(add);other.Wait()};wg.Wait()`},
+		{"partial wait", `for i:=range 4{wg.Go(add);if i==0{continue};wg.Wait()}`},
+		{"missing wait", `for range 4{for range 32{wg.Go(add)}};wg.Wait()`},
+		{"conditional", `for i:=range 4{if i==1{wg.Go(add)};wg.Wait()}`},
+		{"prior launch", `wg.Go(add);for range 4{wg.Go(add);wg.Wait()}`},
+		{"other live group", `var other sync.WaitGroup;other.Go(add);for range 4{wg.Go(add);wg.Wait()};other.Wait()`},
+		{"unjoined", `c:=make(chan int);go func(){c<-1}();for range 4{wg.Go(add);wg.Wait()};<-c`},
+		{"external channel", `c:=make(chan int,4);for range 4{wg.Go(func(){c<-1});wg.Wait()};<-c`},
+		{"extra ticket", `for range 4{wg.Add(2);go func(){defer wg.Done();add()}();wg.Wait()}`},
+		{"missing ticket", `for range 4{wg.Add(1);for range 2{go func(){defer wg.Done();add()}()};wg.Wait()}`},
+		{"too many", `for range 4{for range 65{wg.Go(add)};wg.Wait()}`},
+		{"outer mutation", `a:=[]int{1,2};for _,v:=range a{wg.Go(func(){v++});wg.Wait()}`},
+		{"outer alias", `a:=[]int{1,2};for _,v:=range a{wg.Go(func(){a[0]=v});wg.Wait()};count.Store(int64(a[0]))`},
+		{"mutated index", `var a [2]int;for range 4{for i:=range 1{wg.Go(func(){i++;a[i]=1})};wg.Wait()};if a[1]==1{println("pass")}`},
+		{"mutable round", `for i:=range 4{wg.Go(func(){i++});wg.Wait()}`},
+		{"duplicate destination", `var a [8]int;for i:=range 4{for range 8{wg.Go(func(){a[i]=1})};wg.Wait()};count.Store(int64(a[0]))`},
+		{"alias", `var a [2]int;p:=&a[0];for range 4{for i:=range 2{wg.Go(func(){a[i]=1})};wg.Wait()};count.Store(int64(*p))`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("expected rejection %v: %v %s", flags, err, out)
+				}
+			}
+		})
+	}
+}

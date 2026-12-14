@@ -39,17 +39,7 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 			case *syntax.FuncDecl:
 				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Name.Value == "main" && n.Body != nil {
 					for _, stmt := range n.Body.List {
-						if loop, ok := stmt.(*syntax.ForStmt); ok {
-							if _, ok := loop.Init.(*syntax.RangeClause); ok {
-								body := loop.Body.List
-								if len(body) == 2 && pw.taskAdd(body[0]) {
-									body = body[1:]
-								}
-								if len(body) == 1 {
-									stmt = body[0]
-								}
-							}
-						}
+						stmt = pw.workerLaunch(stmt, true)
 						if call, ok := stmt.(*syntax.CallStmt); ok && call.Tok == syntax.Go {
 							allowed[call] = true
 						}
@@ -65,23 +55,91 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	}
 }
 
-// Permit an Add before a repeated launch. Typed IR must still prove
-// the count, the matching deferred Done and the final Wait.
-func (pw *pkgWriter) taskAdd(stmt syntax.Stmt) bool {
+// Inspect one launch range and, optionally, an enclosing group that
+// waits on every iteration. The typed pass still has to match the group,
+// registration count, deferred Done and complete drain.
+func (pw *pkgWriter) workerLaunch(stmt syntax.Stmt, allowJoin bool) syntax.Stmt {
+	loop, ok := stmt.(*syntax.ForStmt)
+	if !ok {
+		return stmt
+	}
+	if _, ok := loop.Init.(*syntax.RangeClause); !ok {
+		return nil
+	}
+	body := loop.Body.List
+	joined := allowJoin && len(body) > 1 && pw.groupCall(body[len(body)-1], "Wait", 0)
+	if joined {
+		body = body[:len(body)-1]
+		if len(body) > 1 && pw.groupDeclaration(body[0]) {
+			body = body[1:]
+		}
+	}
+	if len(body) == 2 && pw.groupCall(body[0], "Add", 1) {
+		body = body[1:]
+	}
+	if len(body) != 1 {
+		return nil
+	}
+	if joined {
+		return pw.workerLaunch(body[0], false)
+	}
+	return body[0]
+}
+
+// Recognize a local group by identity. The typed IR pass also checks
+// that the initializer is empty and that Wait uses this exact variable.
+func (pw *pkgWriter) groupDeclaration(stmt syntax.Stmt) bool {
+	var name *syntax.Name
+	switch d := stmt.(type) {
+	case *syntax.DeclStmt:
+		if len(d.DeclList) != 1 {
+			return false
+		}
+		v, ok := d.DeclList[0].(*syntax.VarDecl)
+		if !ok || len(v.NameList) != 1 {
+			return false
+		}
+		name = v.NameList[0]
+	case *syntax.AssignStmt:
+		if d.Op != syntax.Def {
+			return false
+		}
+		name, _ = d.Lhs.(*syntax.Name)
+	}
+	if name == nil {
+		return false
+	}
+	x, ok := pw.info.Defs[name].(*types2.Var)
+	if !ok {
+		return false
+	}
+	t, ok := types2.Unalias(x.Type()).(*types2.Named)
+	return ok && t.Obj().Pkg() != nil && t.Obj().Pkg().Path() == "sync" && t.Obj() == t.Obj().Pkg().Scope().Lookup("WaitGroup")
+}
+
+func (pw *pkgWriter) groupCall(stmt syntax.Stmt, method string, arity int) bool {
 	expr, ok := stmt.(*syntax.ExprStmt)
 	if !ok {
 		return false
 	}
 	call, ok := expr.X.(*syntax.CallExpr)
-	if !ok || len(call.ArgList) != 1 {
+	if !ok || len(call.ArgList) != arity {
 		return false
 	}
 	sel, ok := call.Fun.(*syntax.SelectorExpr)
-	if !ok || sel.Sel.Value != "Add" {
+	if !ok || sel.Sel.Value != method {
 		return false
 	}
 	fn, ok := pw.info.Uses[sel.Sel].(*types2.Func)
-	return ok && fn.Pkg() != nil && fn.Pkg().Path() == "sync"
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "sync" || fn.Signature().Recv() == nil {
+		return false
+	}
+	ptr, ok := fn.Signature().Recv().Type().(*types2.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := ptr.Elem().(*types2.Named)
+	return ok && named.Obj() == fn.Pkg().Scope().Lookup("WaitGroup")
 }
 
 // A generic body may first be instantiated in a different package. Retain

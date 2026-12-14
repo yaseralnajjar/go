@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -214,8 +214,8 @@ func TestOwnershipLedger(t *testing.T) {
 			}()
 			// The fixture assigns a distinct payload to each logical owner.
 			// Account separately for the initial zero-filled receive slots.
-			n := map[string]int{"replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4}[name]
-			task := name == "waitgroup" || name == "slicetasks"
+			n := map[string]int{"replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64}[name]
+			task := name == "waitgroup" || name == "slicetasks" || name == "repeatjoin"
 			counts := make([]int, n)
 			stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
 				// Each attempt acquires i and i+1, even when a later
@@ -234,6 +234,9 @@ func TestOwnershipLedger(t *testing.T) {
 				}
 				if name == "replace" && v != g.id-1 {
 					t.Fatalf("generation %d released with payload %d", g.id, v)
+				}
+				if name == "repeatjoin" && uint64(counts[v]) != (g.id-1)/uint64(n) {
+					t.Fatalf("generation %d retired index %d after %d rounds", g.id, v, counts[v])
 				}
 				counts[v]++
 			})
@@ -272,7 +275,10 @@ func TestOwnershipLedger(t *testing.T) {
 			if name == "slicetasks" {
 				batches = 2
 			}
-			if task && (stats.acquired != uint64(4*batches) || stats.peakObjects > 4 || stats.peakBytes > 64) {
+			if name == "repeatjoin" {
+				batches = 128
+			}
+			if task && (stats.acquired != uint64(n*batches) || stats.peakObjects > uint64(n) || stats.peakBytes > uint64(n*16)) {
 				t.Fatalf("unexpected task footprint %+v", stats)
 			}
 			if name == "pointerhandoff" && stats.acquired != 1 {

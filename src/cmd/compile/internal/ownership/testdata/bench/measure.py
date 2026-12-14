@@ -45,7 +45,7 @@ def main():
                         ("deferred", 1_000_000), ("unwind", 1_000_000), ("unwindstack", 1 << 16), ("divmod", 1 << 20), ("blockid", 1 << 18), ("packet", 1 << 22), ("packetpipe", 1 << 18), ("guarded", 1 << 22), ("runerange", 2048 * 8192), ("bulk", 2 * 8192 * (1 << 15)), ("spread", 256 * 65536), ("clone", 4096 * 4096), ("transform", 8192 * 1024), ("digits", 0x110000), ("casefold", 1 << 18), ("encode", 0x110000), ("appendrune", 0x110000), ("appendencoded", 0x110000), ("caseconvert", 3 << 16), ("utf8decode", 32 * (1 << 17)), ("validate", 512 * (1 << 17)), ("unwindheap", 100_000), ("rangedefer", 90_000), ("append", 512 * 4096),
                         ("stackappend", 1024 * 2048), ("fieldcall", 1_000_000), ("snapshot", 100_000), ("varmake", 1 << 15), ("freeze", 4096 * 8193), ("roundtrip", 4096 * 8193), ("trim", 2 << 16), ("bytetrim", 3 << 16), ("clip", 1 << 20), ("cut", 3 << 18), ("messages", 100_000), ("parallel", 32_000_000), ("parallel4", 64_000_000), ("receivework", 64_000_000), ("waves", 32 << 21), ("queues", 1 << 18), ("waitgroup", 64_000_000), ("slicetasks", 8 << 22), ("signal", 1 << 17), ("aggregate", 100_000), ("recursion", 1_048_576), ("stringresult", 100_000), ("itoa", 100_000), ("join", 100_000), ("keycopy", 65_536), ("checksum", 8 << 20), ("decode", 1 << 22), ("search", 8192 * 4096), ("byteindex", 8192 * 4096), ("byteview", 8192 * 4096),
                         ("variadic", 1_000_000), ("boolmap", 1_000_000), ("intmap", 131_072 + 512), ("maprange", 1024 * 2048), ("mapcopy", 512 * 2048), ("mapequal", 512 * 2048), ("maploan", 1 << 21), ("mainstack", 1_000_000),
-                        ("batchjoin", 192 * 65536), ("wideselect", 6 * 16384), ("discard", 200_000),
+                        ("repeatjoin", 128 * 64), ("batchjoin", 192 * 65536), ("wideselect", 6 * 16384), ("discard", 200_000),
                         ("channel", 1_000_000), ("handoff", 200_000), ("multiselect", 100_000), ("pointerselect", 200_000), ("pointerdrain", 200_000), ("pointerlist", 65_536), ("pointerreplace", 65_536), ("pointercycle", 128 * 4096), ("subtree", 1_000_000), ("floatmap", 1 << 20), ("boxed", 1_000_000), ("pipeline", 200_000), ("stringmap", 1_000_000), ("pointermap", 65_536), ("chain", 1_048_576), ("traverse", 1 << 19), ("fanin", 200_000), ("ownerfanin", 131_072), ("workerheap", 200_000),
                         ("pointerhandoff", 200_000), ("workerappend", 200_001),
                         ("newhandoff", 100_000), ("interface", 1_000_000), ("closure", 1_000_000), ("borrowclosure", 1_000_000),
@@ -63,7 +63,14 @@ def main():
                         help="distinct keys for the intmap workload")
     parser.add_argument("--zero-iterations", action="store_true",
                         help="measure startup of scalarresults or resultlookup without making measured calls")
+    parser.add_argument("--workers", type=int, choices=(1, 4, 16, 64),
+                        help="worker count per group for 8192 launches in repeatjoin")
+    parser.add_argument("--compare-stack-reuse", action="store_true",
+                        help="compare repeatjoin with a runtime that unmaps every stack")
     args = parser.parse_args()
+    if args.workers or args.compare_stack_reuse:
+        if args.workload != "repeatjoin" or args.baseline_ownership_go:
+            parser.error("stack measurements require --workload repeatjoin without a baseline")
     if args.zero_iterations and args.workload not in ("scalarresults", "resultlookup"):
         parser.error("--zero-iterations requires --workload scalarresults or resultlookup")
     if args.map_keys is not None and args.workload != "intmap":
@@ -75,6 +82,8 @@ def main():
 
     baseline = args.baseline_ownership_go
     modes = {"baseline_ownership": (baseline, ["-ownership"])} if baseline else {"ordinary": (args.go, [])}
+    if args.compare_stack_reuse:
+        modes = {"fresh_stacks": (args.go, ["-ownership"])}
     modes["ownership"] = (args.go, ["-ownership"])
     tools = {}
     for mode, (go, flags) in modes.items():
@@ -93,6 +102,19 @@ def main():
         if args.workload and args.workload != name:
             continue
         source = Path(__file__).parent / name / "main.go"
+        if name == "repeatjoin" and args.workers:
+            with tempfile.TemporaryDirectory() as tmp:
+                generated = Path(tmp) / "main.go"
+                text = source.read_text()
+                marker = "const workers, rounds = 64, 128"
+                if text.count(marker) != 1:
+                    raise ValueError("missing worker count in repeatjoin")
+                rounds = count // args.workers
+                generated.write_text(text.replace(marker, f"const workers, rounds = {args.workers}, {rounds}"))
+                report["workers"] = args.workers
+                report["rounds"] = rounds
+                report[name] = measure(tools, generated, args.samples, count)
+            continue
         if args.zero_iterations:
             with tempfile.TemporaryDirectory() as tmp:
                 fixture = shutil.copytree(source.parent, Path(tmp) / "fixture")
@@ -132,6 +154,39 @@ def main():
     print(json.dumps(report, indent=2))
 
 
+def fresh_stacks(go, directory):
+    """Keep the compiler and stack lifetime checks, bypass only the cache."""
+    root = Path(subprocess.check_output([go, "env", "GOROOT"], text=True).strip())
+    original = root / "src/runtime/ownership_linux_amd64.go"
+    text = original.read_text()
+    marker = "idle.active && idle.n < ownershipBatchSize"
+    if text.count(marker) != 1:
+        raise ValueError("missing stack cache admission check")
+    replacement = directory / "fresh.go"
+    replacement.write_text(text.replace(marker, "false"))
+    overlay = directory / "fresh.json"
+    overlay.write_text(json.dumps({"Replace": {str(original): str(replacement)}}))
+    return f"-overlay={overlay}"
+
+
+def median_interval(data):
+    """Two-sided 95% sign-test interval for an independent sample."""
+    ordered = sorted(data)
+    n = len(ordered)
+    # For k observations below the median, the one-sided tail includes
+    # all outcomes 0 through k in n fair coin tosses.
+    tail = 0
+    rank = 0
+    for k in range(n // 2):
+        tail += math.comb(n, k)
+        if 40 * tail > 2**n:
+            break
+        rank += 1
+    if rank:
+        return [ordered[rank-1], ordered[-rank]]
+    return None
+
+
 def measure(tools, source, samples, count):
     report = {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -142,7 +197,10 @@ def measure(tools, source, samples, count):
             app = directory / mode
             # Multi-package fixtures have a private module and a leaf package.
             module = source.parent if (source.parent / "go.mod").is_file() else None
-            subprocess.run([go, "build", *flags, "-o", app, source], cwd=module, check=True)
+            build_flags = flags
+            if mode == "fresh_stacks":
+                build_flags = flags + [fresh_stacks(go, directory)]
+            subprocess.run([go, "build", *build_flags, "-o", app, source], cwd=module, check=True)
             if subprocess.check_output([app], stderr=subprocess.STDOUT) != b"ok\n":
                 raise RuntimeError(f"{mode} produced an incorrect sum")
             compiles[mode] = [compiler, "-complete", "-p", "main",
@@ -153,7 +211,7 @@ def measure(tools, source, samples, count):
                 config = directory / f"{mode}.cfg"
                 template = "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}"
                 config.write_bytes(subprocess.check_output(
-                    [go, "list", *flags, "-deps", "-export", "-f", template, source], cwd=module))
+                    [go, "list", *build_flags, "-deps", "-export", "-f", template, source], cwd=module))
                 compiles[mode][1:1] = ["-importcfg", config]
             runs[mode] = []
         for i in range(samples):
@@ -176,6 +234,11 @@ def measure(tools, source, samples, count):
                 "maxrss_kib_median": median(rss),
                 "executable_bytes": os.path.getsize(directory / mode),
             }
+            interval = median_interval(latency)
+            if interval:
+                report[mode]["process_ms_median_ci95"] = [round(1000 * x, 3) for x in interval]
+            if len(data) >= 100:
+                report[mode]["process_ms_p99"] = round(1000 * sorted(latency)[math.ceil(.99 * len(data)) - 1], 2)
     return report
 
 

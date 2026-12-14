@@ -87,6 +87,29 @@ func ownershipDispatch(gp *g)
 func ownershipPark(status uint32)
 func ownershipWrite(s string)
 
+// Main brackets each checked loop. On an exceptional exit the
+// scheduler drains outstanding workers before closing the pool on g0.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipCycleStacks(active bool) {
+	idle := &ownershipIdleStacks
+	if getg() != &ownershipMainG && (active || getg() != getg().m.g0) || idle.active == active {
+		ownershipFatal()
+	}
+	idle.active = active
+	if !active {
+		for idle.n != 0 {
+			idle.n--
+			i := idle.n % ownershipBatchSize
+			lo := uintptr(unsafe.Pointer(idle.stack[i]))
+			idle.stack[i] = nil
+			ownershipUnmap(lo-ownershipabi.StackSize, 2*ownershipabi.StackSize)
+		}
+	}
+}
+
 //go:nosplit
 //go:noinline
 func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer {
@@ -744,6 +767,9 @@ func ownershipSchedule() {
 			ownershipFatal()
 		}
 		ownershipBufferRelease(ch)
+	}
+	if ownershipIdleStacks.active {
+		ownershipCycleStacks(false)
 	}
 	ownershipStackFree(&ownershipMainG)
 	if deadlocked {

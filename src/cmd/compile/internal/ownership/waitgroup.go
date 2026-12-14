@@ -28,6 +28,7 @@ type taskGroup struct {
 }
 
 type taskChecks struct {
+	cycles     map[*ir.RangeStmt]taskCycle
 	launches   map[*ir.GoDeferStmt]*ir.Name // private completion channel
 	waits      map[ir.Node]*ir.Name         // matching complete drain
 	completion map[*ir.Func]*ir.Name
@@ -99,27 +100,26 @@ func (c *taskCount) finish() (int64, bool) {
 
 type taskGroups map[*ir.Name]*taskGroup
 
-func (groups taskGroups) declare(fn *ir.Func, n ir.Node) bool {
+func groupDecl(fn *ir.Func, n ir.Node) *ir.Name {
 	as, ok := n.(*ir.AssignStmt)
 	if !ok || len(as.Init()) != 1 {
-		return false
+		return nil
 	}
 	x, ok := as.X.(*ir.Name)
 	if !ok || !waitGroupType(x.Type()) || x.Class != ir.PAUTO || x.Curfn != fn || x.IsClosureVar() || x.AutoTemp() {
-		return false
+		return nil
 	}
 	d, ok := as.Init()[0].(*ir.Decl)
 	if !ok || d.X != x || d.Op() != ir.ODCL {
-		return false
+		return nil
 	}
 	if as.Y != nil {
 		lit, ok := as.Y.(*ir.CompLitExpr)
 		if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.List) != 0 || len(lit.Init()) != 0 {
-			return false
+			return nil
 		}
 	}
-	groups[x] = &taskGroup{decl: as}
-	return true
+	return x
 }
 
 // Replace each declaration in source order. Each completed phase has
@@ -172,7 +172,7 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 		n = g.repeat
 		g.repeat = nil
 	}
-	body := g.receive(pos, checks)
+	body := g.receive(pos, checks, count)
 	wait := typecheck.Stmt(ir.NewRangeStmt(pos, nil, nil, n, body, false))
 	if checks.waits == nil {
 		checks.waits = make(map[ir.Node]*ir.Name)
@@ -219,17 +219,17 @@ func (c *checker) taskLimit(v ir.Node) (*ir.Name, int64) {
 // A variable Add must reserve exactly the tickets consumed by the
 // following range. It can panic for a negative n even when a range
 // over that same n would simply execute zero iterations.
-func (g *taskGroup) add(delta ir.Node, fn *ir.Func, i int, bounds *checker) bool {
+func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bool {
 	if len(delta.Init()) != 0 || g.reserved != nil {
 		return false
 	}
 	if k := bound(delta, -1); k >= 0 {
 		return g.reserve(k)
 	}
-	if g.launched != 0 || g.pending != 0 || i+1 >= len(fn.Body) {
+	if g.launched != 0 || g.pending != 0 || i+1 >= len(body) {
 		return false
 	}
-	r, ok := fn.Body[i+1].(*ir.RangeStmt)
+	r, ok := body[i+1].(*ir.RangeStmt)
 	if !ok || r.X != delta {
 		return false
 	}
@@ -251,14 +251,35 @@ func (g *taskGroup) add(delta ir.Node, fn *ir.Func, i int, bounds *checker) bool
 }
 
 func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
+	liftCycleGroups(fn)
 	groups := make(taskGroups)
 	bounds := checker{fn: fn}
 	for i, n := range fn.Body {
 		bounds.launchGuard(n)
-		if groups.declare(fn, n) || len(groups) == 0 {
+		if x := groupDecl(fn, n); x != nil {
+			groups[x] = &taskGroup{decl: n.(*ir.AssignStmt)}
+			continue
+		}
+		if len(groups) == 0 {
 			continue
 		}
 		slot := &fn.Body[i]
+		outer, phase := groups.cycle(n)
+		if phase != nil {
+			if phase.pending != 0 || phase.launched != 0 {
+				reject(outer, "repeated WaitGroup requires a fresh phase")
+				return
+			}
+			if len(outer.Body) == 3 {
+				delta := outer.Body[0].(*ir.CallExpr).Args[1]
+				if !phase.add(delta, outer.Body, 0, &bounds) {
+					reject(outer, "repeated WaitGroup requires a bounded registration count")
+					return
+				}
+			}
+			slot = &outer.Body[len(outer.Body)-2]
+			n = *slot
+		}
 		count := int64(1)
 		var paired *taskGroup
 		var repeat *ir.Name
@@ -276,14 +297,14 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		}
 		x, op := waitCall(*slot)
 		g := groups[x]
-		if !repeated && g != nil {
+		if phase == nil && !repeated && g != nil {
 			switch op {
 			case ".Wait":
 				*slot = g.wait(n, c)
 				continue
 			case ".Add":
 				delta := n.(*ir.CallExpr).Args[1]
-				if !g.add(delta, fn, i, &bounds) {
+				if !g.add(delta, fn.Body, i, &bounds) {
 					reject(n, "WaitGroup.Add requires a positive bounded task count")
 					return
 				}
@@ -317,9 +338,14 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			task.Body = task.Body[1:]
 			task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(v *ir.Name) bool { return v == x })
 		}
+		if phase != nil && g != phase {
+			reject(n, "repeated WaitGroup requires a matching launch and Wait")
+			return
+		}
+		joined := phase != nil || g.immediateWait(fn, i)
 		registered := op != ".Go" && paired == nil
 		if repeat != nil {
-			if g.launched != 0 || !g.immediateWait(fn, i) ||
+			if g.launched != 0 || !joined ||
 				registered && (g.reserved != repeat || g.pending != count) || !registered && g.pending != 0 {
 				reject(n, "variable WaitGroup range requires matching registrations and an immediate Wait")
 				return
@@ -341,18 +367,20 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			c.launches = make(map[*ir.GoDeferStmt]*ir.Name)
 		}
 		c.launches[(*slot).(*ir.GoDeferStmt)] = g.done
-		joined := g.immediateWait(fn, i)
 		if joined {
 			c.capture(pkg, task)
 		}
 		ir.WithFunc(task, func() {
-			if !joined || !g.result(fn, task, i, count) {
+			if !joined || !g.result(fn, task, i, loop, count) {
 				if c.completion == nil {
 					c.completion = make(map[*ir.Func]*ir.Name)
 				}
 				c.completion[task] = ir.NewClosureVar(task.Pos(), task, g.done)
 			}
 		})
+		if phase != nil {
+			c.finishCycle(outer, phase)
+		}
 	}
 	groups.finish(fn)
 }

@@ -20,7 +20,7 @@ import (
 // Require an immediate Wait. No observer can distinguish the original
 // store from the write at receipt. Indexed results can arrive in any
 // order because distinct iterations own distinct elements.
-func (g *taskGroup) result(main, task *ir.Func, site int, count int64) bool {
+func (g *taskGroup) result(main, task *ir.Func, site int, loop *ir.RangeStmt, count int64) bool {
 	if g.launched != count || g.pending != 0 || len(task.Body) == 0 {
 		return false
 	}
@@ -31,14 +31,14 @@ func (g *taskGroup) result(main, task *ir.Func, site int, count int64) bool {
 
 	target := as.X
 	var key *ir.Name
-	loop, repeated := main.Body[site].(*ir.RangeStmt)
+	repeated := loop != nil
 	if repeated {
 		idx, ok := target.(*ir.IndexExpr)
 		if !ok || idx.Op() != ir.OINDEX || len(idx.Init()) != 0 || idx.RType != nil || !loop.Def || !loop.DistinctVars {
 			return false
 		}
 		key, ok = idx.Index.(*ir.Name)
-		if !ok || !key.IsClosureVar() || key.Outer != loop.Key || key.Canonical() != loop.Key || key.Type() != types.Types[types.TINT] {
+		if !ok || !key.IsClosureVar() || key.Outer != loop.Key || key.Canonical() != loop.Key || key.Type() != types.Types[types.TINT] || key.Addrtaken() || writesIndices(task.Body, key, nil) {
 			return false
 		}
 		target = idx.X
@@ -69,14 +69,17 @@ func (g *taskGroup) result(main, task *ir.Func, site int, count int64) bool {
 	t := as.X.Type()
 	task.Body = task.Body[:len(task.Body)-1]
 	value := as.Y
-	if repeated && compactTaskResult(t) {
+	// For a range with at most one iteration the only possible key
+	// is zero. Send just the value and rebuild the index at receipt.
+	indexed := repeated && count > 1
+	if indexed && compactTaskResult(t) {
 		// The low half carries the exact value bits. Narrow before
 		// widening so a negative integer cannot overwrite the index.
 		index := typecheck.Conv(key, types.Types[types.TUINT64])
 		high := ir.NewBinaryExpr(pos, ir.OLSH, index, ir.NewInt(pos, 32))
 		low := typecheck.Conv(PackScalar(value), types.Types[types.TUINT32])
 		value = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OOR, high, typecheck.Conv(low, index.Type())))
-	} else if repeated {
+	} else if indexed {
 		// Use the normal move and drop rules for a two-word message.
 		// The receiver releases it before advancing to the next result.
 		row := types.NewStruct([]*types.Field{
@@ -187,7 +190,7 @@ func taskMessage(fn *ir.Func, pos src.XPos, value ir.Node) (*ir.Name, ir.Node) {
 	return p, typecheck.Stmt(as)
 }
 
-func (g *taskGroup) receive(pos src.XPos, checks *taskChecks) ir.Nodes {
+func (g *taskGroup) receive(pos src.XPos, checks *taskChecks, count int64) ir.Nodes {
 	recv := ir.NewUnaryExpr(pos, ir.ORECV, g.done)
 	if g.output == nil {
 		return ir.Nodes{typecheck.Stmt(recv)}
@@ -197,7 +200,9 @@ func (g *taskGroup) receive(pos src.XPos, checks *taskChecks) ir.Nodes {
 	}
 	p, bind := taskMessage(g.output.Curfn, pos, typecheck.Expr(recv))
 	var index, value ir.Node
-	if t := g.output.Type().Elem(); compactTaskResult(t) {
+	if t := g.output.Type().Elem(); count == 1 {
+		index, value = ir.NewInt(pos, 0), p
+	} else if compactTaskResult(t) {
 		index = typecheck.Expr(ir.NewBinaryExpr(pos, ir.ORSH, p, ir.NewInt(pos, 32)))
 		value = UnpackScalar(typecheck.Conv(p, types.Types[types.TUINT32]), t)
 	} else {

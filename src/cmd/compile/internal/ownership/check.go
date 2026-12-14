@@ -555,7 +555,7 @@ type checker struct {
 	intLimits       []intLimit
 	windows         []windowBound
 	lengthOrder     []lengthPair          // stable len(short) <= len(long) in the current scope
-	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or constant trip count
+	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or stable trip count
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool
 	live            map[*ir.Name]int // initialized owners and incoming exclusive borrows

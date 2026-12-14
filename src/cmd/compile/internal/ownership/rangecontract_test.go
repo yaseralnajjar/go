@@ -148,3 +148,42 @@ func TestRejectZeroDivisors(t *testing.T) {
 		})
 	}
 }
+
+func TestRangeCountProof(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"guarded", `if n>510{return};for i:=range n{text:=leaf.Encode(9,i+2);if len(text)!=1{return}}`, true},
+		{"nested", `if n>511{return};for j:=range n{for i:=range j{text:=leaf.Encode(9,i+2);if len(text)!=1{return}}}`, true},
+		{"array and slice", `if n>4{return};var a [4]int;s:=make([]int,4);for i:=range n{a[i]=i;s[i]=a[i];if s[i]!=i{return}};text:=leaf.Encode(9,2);if len(text)!=1{return}`, true},
+		{"too many", `if n>512{return};for i:=range n{text:=leaf.Encode(9,i+2);if len(text)!=1{return}}`, false},
+		{"changed key", `if n>8{return};for i:=range n{i=511;text:=leaf.Encode(9,i+2);if len(text)!=1{return}}`, false},
+		{"body guard", `for i:=range n{n=8;if n>8{return};text:=leaf.Encode(9,i+2);if len(text)!=1{return}}`, false},
+		{"prior count", `if n>8{return};n=512;for i:=range n{text:=leaf.Encode(9,i+2);if len(text)!=1{return}}`, false},
+		{"outer key", `if n>8{return};var i int;for i=range n{};i=511;text:=leaf.Encode(9,i+2);if len(text)!=1{return}`, false},
+		{"unbounded", `for i:=range n{text:=leaf.Encode(9,i+2);if len(text)!=1{return}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", rangeLeaf)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+//go:noinline
+func size()int{return 4}
+func main(){n:=size();`+tc.body+`;println("ok")}`)
+			if tc.valid {
+				checkProfiles(t, dir, "ok\n")
+				return
+			}
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "cannot prove required integer") {
+					t.Fatalf("expected range rejection %v: %v %s", flags, err, out)
+				}
+			}
+		})
+	}
+}

@@ -486,7 +486,9 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 			n.SetBounded(true)
 			return
 		}
-		if limit := bound(source, -1); source == x || limit > 0 && limit <= length {
+		if source != nil && source.Type().IsInteger() && length > 0 && c.provesRange(key, &ir.OwnershipRange{High: length - 1}) {
+			n.SetBounded(true)
+		} else if source == x {
 			n.SetBounded(true)
 		} else if y, ok := source.(*ir.Name); ok && slices.Contains(c.lengthOrder, lengthPair{y, x}) {
 			n.SetBounded(true)
@@ -541,7 +543,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			source = length.X
 		}
 		x, ok := source.(*ir.Name)
-		if bound(source, -1) <= 0 && (!ok || !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !x.Type().IsArray() && !x.Type().IsString()) {
+		if bound(source, -1) <= 0 && (!ok || !x.Type().IsInteger() && !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !x.Type().IsArray() && !x.Type().IsString()) {
 			return
 		}
 		if c.rangeBounds == nil {
@@ -550,7 +552,11 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			}
 			c.rangeBounds = make(map[*ir.Name]ir.Node)
 		}
-		if !writes.Reassigned(key) && (x == nil || !x.Type().IsString() || !x.Addrtaken() && !writes.Reassigned(x)) {
+		if x != nil && (x.Type().IsString() || x.Type().IsInteger()) &&
+			(x.Addrtaken() || x.Curfn != fn || x.IsClosureVar() || writes.Reassigned(x)) {
+			return
+		}
+		if !writes.Reassigned(key) {
 			c.rangeBounds[key] = source
 		}
 	})
@@ -574,6 +580,15 @@ func (c *checker) rangeLengths(loop *ir.RangeStmt) {
 	}
 	x, ok := c.rangeBounds[key].(*ir.Name)
 	if !ok || x.Type().IsArray() {
+		return
+	}
+	if x.Type().IsInteger() {
+		// range snapshots its operand before the first iteration.
+		// Only use the incoming upper bound, as a later comparison
+		// inside the loop need not hold for the original count.
+		if _, high := c.integerBounds(x); high > 0 && high < math.MaxInt64 {
+			c.intLimits = append(c.intLimits, intLimit{x: key, low: 0, high: high - 1})
+		}
 		return
 	}
 	c.scopedLength(x, 1)

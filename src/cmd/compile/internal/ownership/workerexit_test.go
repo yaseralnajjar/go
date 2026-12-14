@@ -27,6 +27,14 @@ func main(){
 	wg.Wait()
 	println("joined")
 }`, "done\njoined\n"},
+		{"repeated", `import ("sync";"sync/atomic")
+var count atomic.Int64
+func add(){count.Add(1)}
+func main(){
+ for range 32{var wg sync.WaitGroup
+ for i:=range 8{wg.Go(func(){defer add();if i<6{runtime.Goexit()};count.Add(17)})}
+ wg.Wait()}
+ if count.Load()==42*32{println("ok")}}`, "ok\n"},
 		{"mixed", `import ("sync";"sync/atomic")
 var count atomic.Int64
 func add(){count.Add(1)}

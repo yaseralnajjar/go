@@ -88,6 +88,7 @@ func workerWrapper(fn *ir.Func, functions map[*ir.Func]bool) *ir.CallExpr {
 // IDs and argument snapshots. A range may use only a prefix of its
 // interval. No worker retains a reference to the caller's stack.
 type workerPlan struct {
+	cycles   map[*ir.RangeStmt]taskCycle
 	phases   computePhases
 	channels map[*ir.Name]int // stable slot assigned in launch order
 	sites    []workerSite
@@ -143,11 +144,12 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 		return
 	}
 	w := &c.workers
+	w.cycles = tasks.cycles
 	w.channels = make(map[*ir.Name]int)
 	var fields []*types.Field
 	// Physical slots can be reused only after all previous groups
 	// have joined. A direct launch has no such proof and keeps nil
-	// in the set. Logical IDs and capture storage never get reused.
+	// in the set. Only a complete join permits a loop to reuse its captures.
 	unjoined := make(map[*ir.Name]bool)
 	var total, occupied int64
 	// Keep planning facts separate. The checker must establish the
@@ -161,6 +163,15 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 				occupied = 0
 			}
 			continue
+		}
+		outer, _ := n.(*ir.RangeStmt)
+		cycle, cyclic := tasks.cycles[outer]
+		if cyclic {
+			if len(unjoined) != 0 || !cycle.valid(outer, tasks, &bounds) {
+				reject(outer, "repeated WaitGroup requires an isolated launch and complete join")
+				return
+			}
+			n = cycle.launch
 		}
 		var loop *ir.RangeStmt
 		if r, ok := n.(*ir.RangeStmt); ok && len(r.Body) == 1 {
@@ -253,7 +264,15 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 				return
 			}
 		}
-		unjoined[done] = true
+		if cyclic {
+			if done != cycle.done || site.count != cycle.count || len(site.slots) != 1 {
+				reject(s, "repeated WaitGroup requires a private completion channel")
+				return
+			}
+			occupied = 0
+		} else {
+			unjoined[done] = true
+		}
 		w.sites = append(w.sites, site)
 	}
 	if len(fields) != 0 {

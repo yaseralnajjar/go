@@ -27,6 +27,12 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 		}
 		var writes *ir.ReassignOracle
 		for _, stmt := range fn.Body {
+			var outer *ir.RangeStmt
+			if r, ok := stmt.(*ir.RangeStmt); ok {
+				if phase, ok := tasks.cycles[r]; ok {
+					outer, stmt = r, phase.launch
+				}
+			}
 			var loop *ir.RangeStmt
 			if r, ok := stmt.(*ir.RangeStmt); ok && len(r.Body) == 1 {
 				loop, stmt = r, r.Body[0]
@@ -47,7 +53,7 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 				writes = new(ir.ReassignOracle)
 				writes.Init(fn)
 			}
-			if !liftWorker(call, lit.Func, loop, writes, tasks) {
+			if !liftWorker(call, lit.Func, loop, outer, writes, tasks) {
 				reject(goStmt, "goroutines are unsupported for this worker signature or capture")
 			}
 		}
@@ -63,7 +69,7 @@ type workerParams struct {
 	args   ir.Nodes
 }
 
-func liftWorker(call *ir.CallExpr, fn *ir.Func, loop *ir.RangeStmt, writes *ir.ReassignOracle, tasks *taskChecks) bool {
+func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, writes *ir.ReassignOracle, tasks *taskChecks) bool {
 	sig := fn.Type()
 	if sig.IsVariadic() || sig.NumResults() != 0 || sig.NumParams() != len(call.Args) || sig.Recv() != nil || sig.HasShape() {
 		return false
@@ -84,7 +90,7 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop *ir.RangeStmt, writes *ir.R
 			return false
 		}
 		// Prior to Go 1.22 all iterations could refer to one variable.
-		if r, ok := x.Defn.(*ir.RangeStmt); ok && (loop != r || !r.Def || !r.DistinctVars || r.Key != x && r.Value != x) {
+		if r, ok := x.Defn.(*ir.RangeStmt); ok && (loop != r && outer != r || !r.Def || !r.DistinctVars || r.Key != x && r.Value != x) {
 			return false
 		}
 		g := &values

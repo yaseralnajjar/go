@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v39 | Required for wider use |
+| Area | Available in v40 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,12 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Repeated groups on v40.** The [task checker](taskcycle.go) verifies that each iteration drains all of its workers. [Cases](taskcycle_test.go) include local groups, variable registration, captures from two ranges, in-place results, early returns and rejected aliases. A separate [fuzzer](taskcycle_internal_test.go) varied the plan, launches, capacity and drain over 250,000 executions. The [range tests](rangecontract_test.go) exercise nested integer bounds and invalidation.
+
+The [ledger](ledger_linux_amd64_test.go) counted 8,192 result allocations and releases in 128 groups with a peak of 64 objects and 1,024 bytes, excluding scheduler and stack storage. A single worker can deliver an indexed scalar without allocating a message. [Stack tests](../../../../runtime/ownership_stack_linux_amd64_test.go) checked clearing and guard pages for 64 rounds with overflow. The [trace](taskcycle_linux_amd64_test.go) of 32 groups of 64 short tasks used one worker mapping and released it before the print after the loop.
+
+Both profiles passed 4,656 distinct tests and subtests without skips. An interrupted process required restarting the dispatch test and running the remaining tests in both profiles. The sets of passed names matched. All 111 workloads ran in checked mode at each GOAMD64 level. The 444 ordinary builds matched Go 1.27.5 byte for byte. The [library run](testdata/compat/linux-amd64-v40-results.json) passed 36 of 37 checked programs. The imports of `uuid.MustParse` are still outside the supported set.
 
 **Borrowed slices on v39.** The [checker](viewresult.go) now proves that dynamic projections and forwarded calls borrow the original first input. A caller can mutate a returned view, including one obtained through a checked generic instantiation. The compiler verifies each dictionary argument and checks the final projection after escape analysis. The [mixed storage tests](dynamicview_test.go) combine a caller's slice with local stack and heap allocations. The [clip tests](genericview_test.go) check that a retained length cannot be used as evidence of spare capacity.
 

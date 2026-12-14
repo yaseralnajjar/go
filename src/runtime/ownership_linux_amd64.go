@@ -47,6 +47,15 @@ var ownershipStackSizes = [2]ownershipStackBudget{
 
 var _ [goarch.DefaultPhysPageSize]byte = [ownershipabi.StackPageSize]byte{}
 
+// Only the scheduling M accesses this storage. Recycle at most one
+// dispatch batch of minimum-size worker stacks during a joined loop.
+// The protected half of each mapping stays inaccessible throughout.
+var ownershipIdleStacks struct {
+	active bool
+	n      uint
+	stack  [ownershipBatchSize]*notInHeap // first usable byte
+}
+
 // ownershipStackAlloc gives a detached G a guarded mapping and returns
 // the usable base for initializing its launch frame. The caller on g0
 // has exclusive access to the descriptor.
@@ -72,12 +81,21 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 	if budget.step != 0 {
 		reserve = ownershipabi.MaxStackSize
 	}
-	base := ownershipMap(2 * reserve)
-	if !ownershipProtectStack(base, 2*reserve-size) {
-		ownershipUnmap(uintptr(base), 2*reserve)
-		ownershipFatal()
+	var usable unsafe.Pointer
+	idle := &ownershipIdleStacks
+	if gp != &ownershipMainG && reserve == ownershipabi.StackSize && idle.n != 0 {
+		idle.n--
+		i := idle.n % ownershipBatchSize
+		usable = unsafe.Pointer(idle.stack[i])
+		idle.stack[i] = nil
+	} else {
+		base := ownershipMap(2 * reserve)
+		if !ownershipProtectStack(base, 2*reserve-size) {
+			ownershipUnmap(uintptr(base), 2*reserve)
+			ownershipFatal()
+		}
+		usable = unsafe.Add(base, 2*reserve-size)
 	}
-	usable := unsafe.Add(base, 2*reserve-size)
 	lo := uintptr(usable)
 	gp.stack = stack{lo: lo, hi: lo + size}
 	gp.stackguard0 = lo + stackGuard
@@ -122,6 +140,15 @@ func ownershipStackFree(gp *g) {
 	gp.stackguard1 = 0
 	gp.stack = stack{}
 	*status = _Gidle
+	idle := &ownershipIdleStacks
+	if gp != &ownershipMainG && reserve == ownershipabi.StackSize && idle.active && idle.n < ownershipBatchSize {
+		// Clear everything, including the saved launch frame. Never
+		// cache a grown stack or one with a different guard size.
+		memclrNoHeapPointers(unsafe.Pointer(stk.lo), size)
+		idle.stack[idle.n%ownershipBatchSize] = (*notInHeap)(unsafe.Pointer(stk.lo))
+		idle.n++
+		return
+	}
 	ownershipUnmap(stk.hi-2*reserve, 2*reserve)
 }
 

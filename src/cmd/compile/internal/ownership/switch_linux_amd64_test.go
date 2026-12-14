@@ -67,6 +67,7 @@ func TestOwnershipDispatch(t *testing.T) {
 		{name: "double free", replace: "// both freed", with: "LEAQ FIRST, AX\n\tCALL runtime·ownershipStackFree<ABIInternal>(SB)", exit: 2, want: dispatchOutput},
 		{name: "duplicate launch", replace: before, with: "LAUNCH(FIRST, 1)", exit: 2},
 		{name: "interior entry PC", replace: "LEAQ runtime·ownershipMainTrampoline<ABIInternal>(SB), AX", with: "LEAQ runtime·ownershipMainTrampoline<ABIInternal>+1(SB), AX", linkError: "runtime.ownershipRunMain requires a private stack transition via runtime.ownershipMainTrampoline"},
+		{name: "worker reads stack cache", replace: ready, with: "LEAQ runtime·ownershipIdleStacks(SB), DI\n\t" + ready, linkError: "runtime.ownershipMainTrampoline references private worker stack storage"},
 		{name: "worker names main G", replace: ready, with: "LEAQ FIRST, DI\n\t" + ready, linkError: "runtime.ownershipMainTrampoline requires a private stack transition via runtime.ownershipMainG"},
 		{name: "worker frees stack", replace: ready, with: "CALL runtime·ownershipStackFree<ABIInternal>(SB)\n\t" + ready, linkError: "runtime.ownershipMainTrampoline requires a private stack transition via runtime.ownershipStackFree"},
 		{name: "tail dispatch", replace: before, with: "LEAQ FIRST, AX\n\tJMP runtime·ownershipDispatch<ABIInternal>(SB)", linkError: "runtime.ownershipRunMain requires a private stack transition via runtime.ownershipDispatch"},

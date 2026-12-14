@@ -1,0 +1,121 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"internal/abi/ownershipabi"
+	"testing"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+)
+
+func testCycle(sym *types.Sym, typ *types.Type, plan, launch, capacity, drain int64) (taskCycle, *ir.RangeStmt, taskChecks) {
+	pos := src.NoXPos
+	done := ir.NewNameAt(pos, sym, typ)
+	mk := ir.NewMakeExpr(pos, ir.OMAKECHAN, ir.NewInt(pos, capacity), nil)
+	as := ir.NewAssignStmt(pos, done, mk)
+	as.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, done)})
+	as.Def, done.Defn = true, as
+	spawn := ir.NewGoDeferStmt(pos, ir.OGO, nil)
+	start := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, launch), ir.Nodes{spawn}, true)
+	recv := ir.NewUnaryExpr(pos, ir.ORECV, done)
+	wait := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, drain), ir.Nodes{recv}, false)
+	outer := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 3), ir.Nodes{start, wait}, true)
+	checks := taskChecks{launches: map[*ir.GoDeferStmt]*ir.Name{spawn: done}, waits: map[ir.Node]*ir.Name{wait: done}}
+	c := taskCycle{start, wait, done, plan}
+
+	return c, outer, checks
+}
+
+func TestCycleAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("task.cycle", "cycle")
+	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+	for _, which := range []string{
+		"launch count", "wait count", "buffer size", "wrong channel", "empty drain", "extra receive",
+		"missing wait", "skipped wait", "unrelated worker", "wrong launch", "wrong wait", "foreign buffer",
+		"wrong declaration", "injected launch", "injected receive", "injected capacity", "missing count", "missing operand",
+	} {
+		t.Run(which, func(t *testing.T) {
+			c, outer, checks := testCycle(pkg.Lookup("done"), typ, 4, 4, 4, 4)
+			other := ir.NewNameAt(pos, pkg.Lookup("other"), typ)
+			start, wait := c.launch.(*ir.RangeStmt), c.wait
+			def := c.done.Defn.(*ir.AssignStmt)
+			mk := def.Y.(*ir.MakeExpr)
+			spawn := start.Body[0].(*ir.GoDeferStmt)
+			recv := wait.Body[0].(*ir.UnaryExpr)
+			if !c.valid(outer, &checks, &checker{}) {
+				t.Fatal("original cycle rejected")
+			}
+			switch which {
+			case "launch count":
+				start.X = ir.NewInt(pos, 5)
+			case "wait count":
+				wait.X = ir.NewInt(pos, 3)
+			case "buffer size":
+				mk.Len = ir.NewInt(pos, 3)
+			case "wrong channel":
+				recv.X = other
+			case "empty drain":
+				wait.Body = nil
+			case "extra receive":
+				wait.Body = append(wait.Body, recv)
+			case "missing wait":
+				outer.Body = outer.Body[:1]
+			case "skipped wait":
+				outer.Body = ir.Nodes{start, spawn, wait}
+			case "unrelated worker":
+				start.Body = append(start.Body, spawn)
+			case "wrong launch":
+				checks.launches[spawn] = other
+			case "wrong wait":
+				checks.waits[wait] = other
+			case "wrong declaration":
+				def.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, other)})
+			case "injected launch":
+				spawn.SetInit(ir.Nodes{recv})
+			case "injected receive":
+				recv.SetInit(ir.Nodes{spawn})
+			case "injected capacity":
+				mk.SetInit(ir.Nodes{spawn})
+			case "missing count":
+				wait.X = nil
+			case "missing operand":
+				start.X = nil
+			case "foreign buffer":
+				def.X = other
+			}
+			if c.valid(outer, &checks, &checker{}) {
+				t.Fatal("accepted altered cycle")
+			}
+		})
+	}
+}
+
+// Drive launch, capacity and drain separately. Checking just two
+// against the planned count would admit either a stranded waiter or
+// a launch still writing into the next generation.
+func FuzzCycleAccounting(f *testing.F) {
+	initReleaseTestTypes()
+	for _, n := range []int64{-1, 0, 1, 2, 63, 64, 65, 1 << 62} {
+		f.Add(n, n, n, n)
+		f.Add(n, n-1, n, n)
+		f.Add(n, n, n+1, n)
+		f.Add(n, n, n, n-1)
+	}
+	pkg := types.NewPkg("task.cycle.fuzz", "cyclefuzz")
+	sym := pkg.Lookup("done")
+	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+	f.Fuzz(func(t *testing.T, plan, launch, capacity, drain int64) {
+		c, outer, checks := testCycle(sym, typ, plan, launch, capacity, drain)
+		want := plan >= 1 && plan <= ownershipabi.MaxWorkers && launch == plan && capacity == launch && drain == launch
+		if got := c.valid(outer, &checks, &checker{}); got != want {
+			t.Fatalf("plan=%d launch=%d capacity=%d drain=%d: got %t", plan, launch, capacity, drain, got)
+		}
+	})
+}

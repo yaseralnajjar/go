@@ -642,6 +642,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if defers != nil {
 			defers.finish(n, c.signals)
 		}
+		if _, ok := c.workers.cycles[n]; ok {
+			return withCycleStacks(n)
+		}
 	case *ir.BranchStmt:
 		var first int
 		switch {

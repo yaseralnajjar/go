@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -184,4 +185,51 @@ func FuzzOwnershipStackTarget(f *testing.F) {
 		aligned := ownershipabi.StackSize + size%((limit-ownershipabi.StackSize)/page+1)*page
 		check(aligned, used%(aligned+1), need%(limit+1))
 	})
+}
+
+func TestOwnershipStackReuse(t *testing.T) {
+	n, drain := runtime.OwnershipTestStackPool()
+	defer drain()
+	var pipe [2]int
+	if err := syscall.Pipe(pipe[:]); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(pipe[0])
+	defer syscall.Close(pipe[1])
+	stacks := make([]runtime.OwnershipTestStack, n+1)
+	previous := make([]uintptr, n)
+	for round := range 64 {
+		for i := range stacks {
+			s := &stacks[i]
+			b := s.Alloc()
+			lo := uintptr(unsafe.Pointer(&b[0]))
+			if i < n {
+				if round > 0 && lo != previous[n-1-i] {
+					t.Fatalf("round %d, slot %d: got %#x, want %#x", round, i, lo, previous[n-1-i])
+				}
+			}
+			if _, _, errno := syscall.Syscall(syscall.SYS_WRITE, uintptr(pipe[1]), lo-1, 1); errno != syscall.EFAULT {
+				t.Fatalf("round %d: guard read returned %v", round, errno)
+			}
+			for j, x := range b {
+				if x != 0 {
+					t.Fatalf("round %d, slot %d: stale byte %d at %d", round, i, x, j)
+				}
+				b[j] = byte(round + 1)
+			}
+			if i < n && round == 0 {
+				previous[i] = lo
+			}
+			s.SaveContext()
+		}
+		for i := range stacks {
+			stacks[i].Free()
+			if !stacks[i].Retired() {
+				t.Fatalf("round %d, slot %d still live", round, i)
+			}
+		}
+		if round > 0 {
+			slices.Reverse(previous)
+		}
+	}
 }

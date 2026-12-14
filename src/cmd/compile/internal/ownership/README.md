@@ -909,11 +909,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v39-results.json) accepted 36 of 37 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 37 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v40-results.json) accepted 36 of 37 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 37 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 110 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 440 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 111 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 444 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v39-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v39-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v39-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v39-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v40-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v40-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v40-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v40-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -1004,6 +1004,40 @@ done
 for w in freeze roundtrip appendrune caseconvert append workerappend
 do
     GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --baseline-ownership-go "$PREVIOUS/bin/go" --workload "$w" --samples 51
+done
+```
+
+The [repeated join workload](testdata/bench/repeatjoin/main.go) launches 8,192 workers in equal groups, then checks the last result in every slot. Each row uses 201 fresh processes on CPU 4 with one Go processor. Throughput counts launches per second, including joins and startup. The parentheses give the 95% sign-test interval for the median under an independent-sample assumption. A shared host can introduce correlated noise. Peak RSS is sampled and can miss short peaks. Compiler time covers the main package.
+
+| Workers per group | Mode | Median ms (interval) | p95 ms | p99 ms | CPU ms | CPU % | Peak KiB | Launches/s | Compile ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [1](testdata/bench/results/linux-amd64-v40-ordinary-1.json) | Ordinary | 4.73 (4.676–4.828) | 5.55 | 9.91 | 3.72 | 79.1 | 2,032 | 1,733,587 | 8.37 |
+| [1](testdata/bench/results/linux-amd64-v40-ordinary-1.json) | Ownership | 3.18 (3.169–3.186) | 3.51 | 6.29 | 2.35 | 74.0 | 108 | 2,577,726 | 8.64 |
+| [4](testdata/bench/results/linux-amd64-v40-ordinary-4.json) | Ordinary | 3.80 (3.748–3.872) | 5.08 | 13.92 | 2.79 | 74.1 | 2,076 | 2,153,617 | 8.95 |
+| [4](testdata/bench/results/linux-amd64-v40-ordinary-4.json) | Ownership | 2.90 (2.780–3.188) | 3.72 | 7.11 | 2.24 | 73.9 | 116 | 2,827,851 | 10.02 |
+| [16](testdata/bench/results/linux-amd64-v40-ordinary-16.json) | Ordinary | 3.23 (3.211–3.268) | 4.07 | 9.12 | 2.40 | 72.2 | 2,116 | 2,538,251 | 8.61 |
+| [16](testdata/bench/results/linux-amd64-v40-ordinary-16.json) | Ownership | 2.63 (2.613–2.659) | 3.45 | 5.30 | 2.14 | 77.4 | 120 | 3,111,183 | 9.77 |
+| [64](testdata/bench/results/linux-amd64-v40-ordinary-64.json) | Ordinary | 3.28 (3.240–3.308) | 3.95 | 5.67 | 2.49 | 74.6 | 2,184 | 2,501,208 | 8.89 |
+| [64](testdata/bench/results/linux-amd64-v40-ordinary-64.json) | Ownership | 2.62 (2.609–2.640) | 3.51 | 5.23 | 2.14 | 74.4 | 144 | 3,126,494 | 9.94 |
+
+On this host median wall time was 19–33% lower in checked mode for these short tasks. Median CPU time and sampled peak RSS also fell. Compilation took 0.27–1.16 ms longer. These measurements include process startup and do not establish a general speedup for long-running programs or parallel work.
+
+A second run compares two checked builds. The [measurement script](testdata/bench/measure.py) disables admission to the stack cache in a temporary runtime overlay for the first build. Both builds use the same compiler, guard pages, result representation and lifetime checks. The two comparisons have separate samples.
+
+| Workers per group | Fresh median ms | Reuse median ms | Fresh p99 ms | Reuse p99 ms | Fresh CPU ms | Reuse CPU ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [1](testdata/bench/results/linux-amd64-v40-fresh-1.json) | 31.75 | 3.24 | 56.57 | 7.23 | 28.46 | 2.39 |
+| [4](testdata/bench/results/linux-amd64-v40-fresh-4.json) | 31.62 | 3.01 | 78.51 | 6.28 | 28.39 | 2.23 |
+| [16](testdata/bench/results/linux-amd64-v40-fresh-16.json) | 31.05 | 2.71 | 59.93 | 4.55 | 27.96 | 2.14 |
+| [64](testdata/bench/results/linux-amd64-v40-fresh-64.json) | 33.36 | 2.74 | 78.08 | 5.76 | 29.58 | 2.22 |
+
+```sh
+for k in 1 4 16 64
+do
+    for extra in '' --compare-stack-reuse
+    do
+        GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload repeatjoin --workers "$k" --samples 201 $extra
+    done
 done
 ```
 
@@ -1949,7 +1983,7 @@ The [recursion workload](testdata/bench/recursion/main.go) descends 4,096 levels
 
 The optimized and unoptimized compiler suites each passed 1,972 tests and subtests without skips. [All 41 benchmark programs](testdata/compat/linux-amd64-v11-benchmarks.json) ran with the expected output and entry symbols in checked mode. Ordinary executables matched the official build byte for byte after trimming paths and removing build IDs. The [16 dependency cases](testdata/compat/linux-amd64-v10.json) produced identical results on v11. Eight passed in checked mode.
 
-For call graphs without recursion the [runtime](../../../../runtime/ownership_linux_amd64.go) maps twice the initial size and protects the lower half. A detached goroutine descriptor owns the mapping. Its bounds become visible only after guard setup succeeds. Go’s native `gogo` restores TLS, R14 and SP from a `gobuf` for each transition. The [launch code](../../../../runtime/ownership_initstack_amd64.h) uses the descriptor’s upper bound to install the return slot. On retirement, `g0` detaches the descriptor, clears its saved registers and stack bounds, and unmaps both halves. If guard setup fails, `g0` releases the mapping before exit.
+For call graphs without recursion the [runtime](../../../../runtime/ownership_linux_amd64.go) maps twice the initial size and protects the lower half. A detached goroutine descriptor owns the mapping. Its bounds become visible only after guard setup succeeds. Go’s native `gogo` restores TLS, R14 and SP from a `gobuf` for each transition. The [launch code](../../../../runtime/ownership_initstack_amd64.h) uses the descriptor’s upper bound to install the return slot. On retirement, `g0` detaches the descriptor, clears its saved registers and stack bounds, and normally unmaps both halves. A [joined loop](#task-groups-and-results) can temporarily reuse cleared worker mappings. If guard setup fails, `g0` releases the mapping before exit.
 
 The [boundary tests](mainstack_test.go) measure the frame overhead and test the exact limit and one additional word. [Reservation tests](bootstrap_linux_amd64_test.go) compare the read-only table with system calls for separate shallow and deep main and worker call chains. A chain with three 64 KiB local arrays requires 196 KiB of usable stack, leaving the shallow role at 16 KiB.
 
@@ -2052,7 +2086,26 @@ A variable group can use an immutable local integer `n` with a proven upper boun
 
 After every outstanding task has joined, the compiler can budget another set of up to 64 workers. An ordinary launch without a proven join keeps its reservation. The scheduler recycles the physical slots only after releasing the last worker stack and checking that no queue link or selected offer remains. Argument records and shared channels have separate identities for the entire program. [Reuse tests](workerreuse_linux_amd64_test.go) cover 512 launches in eight groups, partial groups, results, overlapping waits and a blocked worker. A [cross-package test](widechannel_linux_amd64_test.go) fills all 512 slots with 64 completion handles followed by 448 distinct worker channels. One additional completion handle causes a compile-time rejection.
 
-When the next statement is the matching `Wait`, a task can read an unaliased scalar that main modifies before launching or after waiting. The [result check](taskresult.go) also accepts a final assignment to a private scalar or to the iteration's own element of an array or slice. The destination must have enough storage and be unobserved before delivery. The task cannot return early or register another deferred call on this path. The caller receives the scalar or an owned index and value pair, checks the index again and drops each pair. Workers keep no address into main's frame. A [ledger test](ledger_linux_amd64_test.go) checks each of the four result indices independently.
+A [joined loop](taskcycle.go) can reuse its worker slots and private completion channel for an arbitrary number of iterations. The group can also be declared outside the loop.
+
+```go
+values := []int{1, 2, 3}
+for range 5 {
+    var wg sync.WaitGroup
+    for i, v := range values {
+        wg.Go(func() { values[i] = v * 2 })
+    }
+    wg.Wait()
+}
+```
+
+The outer range can use integers, strings or scalar arrays and slices. Its body must have one launch site, possibly in an inner range, and end with an unconditional wait on the same group. An explicit registration can precede the launch. The inner worker limit remains 64. No other launch may be outstanding. Workers can use the private completion handle. Sharing an additional channel with the next iteration requires a separate lifetime proof and is currently rejected. A runtime count of zero needs no worker stack. If the only launch disappears during constant folding, the linker can still reject the program for having no reachable worker launch.
+
+The [compiler check](taskcycle.go) matches the launch, drain, registration and channel capacity before it lets a backedge reuse any storage. A dynamic launch bound has to be the same immutable name at the wait. The [range proof](extent.go) also carries incoming integer limits into reads through a fresh, unmodified range key. [Tests](rangecontract_test.go) cover nested induction variables, oversized counts and assignments that invalidate a bound.
+
+The [scheduler](../../../../runtime/ownership_handoff_linux_amd64.go) can retain up to four cleared 16 KiB worker stacks for the duration of this loop. Each keeps a 16 KiB inaccessible guard. The runtime detaches the descriptor and wipes the usable pages before reuse. It unmaps larger stacks directly. Leaving the loop releases cached mappings, with a separate drain on scheduler shutdown. [Syscall tests](taskcycle_linux_amd64_test.go) verify release before the next print. [Runtime tests](../../../../runtime/ownership_stack_linux_amd64_test.go) exercise overflow, guard protection and every byte on reacquisition.
+
+When the next statement is the matching `Wait`, a task can read an unaliased scalar that main modifies before launching or after waiting. The [result check](taskresult.go) also accepts a final assignment to a private scalar or to the iteration's own element of an array or slice. The destination must have enough storage and be unobserved before delivery. The task cannot return early or register another deferred call on this path. A range with at most one iteration needs only the scalar because its only possible index is zero. Larger groups can pack a small integer or Boolean and its index into one word. Otherwise the task transfers an owned pair. The caller checks the delivered index and releases each owned message. Workers keep no address into main's frame. A [ledger test](ledger_linux_amd64_test.go) checks each of the four result indices independently.
 
 A [worker loop](workerrange.go) may range over a positive constant integer or a local scalar array or slice with a known positive length. A slice needs a literal or a constant-length `make` and a stable header. The compiler uses the length for both the number of completions and capture storage, even when capacity is larger. Each launch receives its own copy of the range value. Capturing a shared loop variable from an older Go language version is rejected.
 
@@ -2131,7 +2184,7 @@ taskset -c 2,4 python3 testdata/bench/measure.py "$(command -v go)" --workload p
 
 #### Channel state on the scheduler thread
 
-The scheduler maps a worker stack on first dispatch. A channel can deliver directly to a waiting receiver or hold an item in its FIFO buffer. A receive from a full buffer takes the oldest item and moves a blocked sender’s payload into the vacated slot. The buffer owns each queued pointer until delivery or teardown. Shared channels support `len` and `cap`.
+The scheduler acquires a guarded worker stack on first dispatch. A channel can deliver directly to a waiting receiver or hold an item in its FIFO buffer. A receive from a full buffer takes the oldest item and moves a blocked sender’s payload into the vacated slot. The buffer owns each queued pointer until delivery or teardown. Shared channels support `len` and `cap`.
 
 A shared [channel capacity](channel.go) can depend on a runtime value. The compiler must establish that the count is nonnegative and that the storage fits the checked allocator. It can use a small unsigned result, a nonnegative mask, a fixed slice length, another channel’s size or a bound such as `min(max(n, 0), 1025)`. The original expression still runs once. Narrowing or changing signedness can invalidate a proof about the source.
 
