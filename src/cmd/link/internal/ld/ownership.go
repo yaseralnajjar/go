@@ -219,6 +219,9 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[put], callers[get] = []loader.Sym{publish}, []loader.Sym{take}
 		ctxt.checkOwnershipQueueLeaf(get, "run", "67e45102cb6231610ca12a909a05bae313c774fa79728fc735ac4d891e3c91c3")
 		ctxt.checkOwnershipQueueLeaf(put, "run", "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941")
+		callers[lookup("BufferInit")] = []loader.Sym{shared}
+		callers[lookup("BufferRelease")] = []loader.Sym{schedule}
+		callers[lookup("BufferSlot")] = []loader.Sym{lookup("BufferRelease"), waitMatch}
 		callers[waitMatch], callers[waitCancel] = []loader.Sym{core, ptrCore, closeChan}, []loader.Sym{schedule}
 		callers[waitPut], callers[waitTake], callers[waitRemove] = []loader.Sym{waitMatch}, []loader.Sym{waitMatch}, []loader.Sym{waitCancel}
 		if reachable(core) {
@@ -681,6 +684,10 @@ func (ctxt *Link) ownershipCall(s loader.Sym, r loader.Reloc) bool {
 // Pointer map entries may use only the matching scalar index. Keep the
 // call graph closed even if a runtime helper survives inlining.
 func ownershipIndexCall(from, to string) bool {
+	// A merge can only read the source cursor and update the destination.
+	if from == "runtime.ownershipIntMapCopy" {
+		return to == "runtime.ownershipIntMapNext" || to == "runtime.ownershipIntMapStore"
+	}
 	for _, kind := range []string{"Int", "String"} {
 		index := "runtime.ownership" + kind + "Map"
 		owner := "runtime.ownership" + kind + "PointerMap"
@@ -711,7 +718,7 @@ func ownershipMapEntry(name string) bool {
 	case "runtime.ownershipPointerMapValue",
 		"runtime.ownershipIntPointerMapLoad", "runtime.ownershipIntPointerMapStore", "runtime.ownershipIntPointerMapDelete", "runtime.ownershipIntPointerMapClear",
 		"runtime.ownershipStringPointerMapLoad", "runtime.ownershipStringPointerMapStore", "runtime.ownershipStringPointerMapDelete", "runtime.ownershipStringPointerMapClear",
-		"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapNext", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear",
+		"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapNext", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear", "runtime.ownershipIntMapCopy",
 		"runtime.ownershipStringMapLoad", "runtime.ownershipStringMapNext", "runtime.ownershipStringMapStore", "runtime.ownershipStringMapAdd", "runtime.ownershipStringMapDelete", "runtime.ownershipStringMapClear":
 		return true
 	}
@@ -784,7 +791,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
+	case "runtime.ownershipBufferInit", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot",
+		"runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
 		"runtime.ownershipCompute", "runtime.ownershipTryParallel", "runtime.ownershipChannelIndex", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

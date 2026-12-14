@@ -94,7 +94,11 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			expanded = append(expanded, c.computeGuard(n.Pos()))
 			startList = i
 		}
-		list[i] = c.stmt(n, true)
+		if loop, ok := n.(*ir.ForStmt); ok && i > 0 {
+			list[i] = c.scanStatement(list[i-1], loop)
+		} else {
+			list[i] = c.stmt(n, true)
+		}
 		// Expose generated failure edges in the same statement list
 		// as their live allocations. Keep the entire initializer in
 		// source order, including declarations and earlier operands.
@@ -604,9 +608,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			c.rangePointers(n)
 			return n
 		case view(n.X.Type()):
-			root = c.borrow(n.X).root
+			if !c.temporarySlice(n.X, false) {
+				root = c.borrow(n.X).root
+			}
 		case n.X.Type().IsArray():
-			if !c.readTable(n.X) {
+			if !c.plainLiteral(n.X) && !c.readTable(n.X) {
 				c.place(n.X)
 			}
 		case n.X.Type().IsInteger(), n.X.Type().IsString():
@@ -626,7 +632,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		defers := c.prepareRangeDefers(n)
 		c.loop(n, defers, root)
 		if defers != nil {
-			defers.finish(n)
+			defers.finish(n, c.signals)
 		}
 	case *ir.BranchStmt:
 		var first int

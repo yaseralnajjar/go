@@ -177,6 +177,16 @@ func receivesFrom(fn *ir.Func, channel ir.Node) bool {
 		if optionalReceive(n) != nil {
 			return false
 		}
+		if cc, ok := n.(*ir.CommClause); ok && selectedPair(cc) != nil {
+			// Only the verified communication is optional. Inspect all
+			// following uses, including another receive in this arm.
+			for _, stmt := range cc.Body[1:] {
+				if single(stmt) {
+					return true
+				}
+			}
+			return false
+		}
 		return ir.DoChildrenWithHidden(n, single)
 	}
 	for _, stmt := range fn.Body {

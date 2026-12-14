@@ -10,7 +10,7 @@ import (
 )
 
 func TestSharedDrain(t *testing.T) {
-	for _, capacity := range []int{0, 1, 3, 256} {
+	for _, capacity := range []int{0, 1, 3, 256, 257, 1025} {
 		t.Run(fmt.Sprint(capacity), func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", fmt.Sprintf(`package main

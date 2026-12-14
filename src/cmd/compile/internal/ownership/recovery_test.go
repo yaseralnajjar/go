@@ -46,11 +46,12 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"mutually recursive", "func f(i int){g(i)};func g(i int){if i==0{panic(1)};f(i-1)};func main(){" + guard + "f(1)}", "cannot be recursive"},
 		{"closure boundary", "func fail(){panic(1)};func main(){" + guard + "func(){fail()}()}", "call to panicking helper requires"},
 		{"method boundary", "type I int;func fail(){panic(1)};func (I)f(){fail()};func main(){" + guard + "I(1).f()}", "call to panicking helper requires"},
-		{"conditional defer", "func fail(){panic(1)};func main(){" + guard + "b:=true;if b{defer fail()}}", "direct checked call"},
+		{"conditional defer without local guard", "func fail(){panic(1)};func f(b bool){if b{defer fail()}};func main(){" + guard + "f(true)}", "direct checked call"},
 		{"goroutine", "func fail(){panic(1)};func main(){" + guard + "go fail()}", "goroutines are unsupported"},
 		{"indirect", "func fail(){panic(1)};func main(){" + guard + "f:=fail;f();fail()}", "ownership:"},
 		{"unused", "func fail(){panic(1)};func main(){}", "panic requires"},
-		{"deferred", "func fail(){panic(1)};func main(){" + guard + "defer fail()}", "direct checked call"},
+		{"deferred before guard", "func fail(){panic(1)};func f(){defer fail();" + guard + "};func main(){" + guard + "f()}", "direct checked call"},
+		{"loop defer result", "func fail()int{panic(1)};func main(){" + guard + "for range 3{defer fail()}}", "direct checked call"},
 		{"worker", "func fail(c chan int){panic(1)};func main(){" + guard + "c:=make(chan int);go fail(c)}", "panic requires"},
 		{"short-circuit result", "func falseVar()bool{return false};func fail()int{panic(1)};func main(){" + guard + "_=falseVar() && fail()==0}", "panicking helper"},
 		{"late", "func main(){panic(1);" + guard + "}", "panic requires"},
@@ -247,7 +248,7 @@ func main(){
 	defer func(){if recover()!=nil{}}()
 `
 	for _, tc := range []struct{ name, tail, want string }{
-		{"call position", "defer fail()}", "main.go:5:"},
+		{"call position", "go fail()}", "main.go:5:"},
 		{"unrelated error", "fail()}\nvar g *int", "package variables are unsupported"},
 		{"invalid sibling", "fail()}\nfunc Bad(){panic(2)}", "main.go:6:"},
 	} {
@@ -363,4 +364,90 @@ func TestRecoveryCaptureRejections(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Cover every combination of a body panic, simultaneous failures in
+// two recovery groups and a conditionally registered call. The decimal
+// digits record the order of calls and changes to the named result.
+func TestDeferredFailureOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func push(p *int, digit int){*p=*p*10+digit}
+func step(p *int,digit int,fail bool){
+	push(p,digit)
+	if fail{panic(digit)}
+}
+func run(mask int)(r int){
+	defer push(&r,9)
+	defer func(){if recover()!=nil{r=r*10+8}}()
+	defer step(&r,7,mask&16!=0)
+	defer func(){if recover()!=nil{r=r*10+6}}()
+	defer step(&r,5,mask&8!=0)
+	defer push(&r,4)
+	if mask&4!=0 {defer step(&r,3,mask&2!=0)}
+	if mask&1!=0{panic(mask)}
+	return 2
+}
+func main(){
+	for i:=0;i<32;i++{
+		want:=0
+		if i&1==0 {want=2}
+		if i&4!=0 {push(&want,3)}
+		push(&want,4)
+		push(&want,5)
+		if i&9!=0||i&6==6 {push(&want,6)}
+		push(&want,7)
+		if i&16!=0{push(&want,8)}
+		push(&want,9)
+		if run(i)!=want {println("wrong");return}
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestDeferredFailure(t *testing.T) {
+	for _, tc := range []struct{ name, code, want string }{
+		{"imported", `import "example.org/check/leaf"
+func main(){defer func(){if recover()!=nil{println("caught")}}();defer leaf.Check(0);defer leaf.Check(1)}`, "caught\n"},
+		{"division", `func div(n int){x:=10/n;if x==2{println("ok")}}
+func main(){defer func(){if recover()!=nil{println("caught")}}();defer div(0);defer div(5)}`, "ok\ncaught\n"},
+		{"saved", `func test(n int){if n==1{panic(1)}}
+func main(){n:=1;defer func(){if recover()!=nil&&n==2{println("saved")}}();defer test(n);n++}`, "saved\n"},
+		{"recursive", `func walk(n int){if n<=0{panic(1)};walk(n-1)}
+func main(){defer func(){if recover()!=nil{println("caught")}}();defer walk(2);walk(3)}`, "caught\n"},
+		{"conditional", `func fail(){panic(1)}
+func run(b bool){defer func(){if recover()!=nil{println("caught")}}();if b{defer fail()}}
+func main(){run(false);run(true)}`, "caught\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", exportingValues)
+			write(t, dir, "main.go", "package main\n"+tc.code)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestDeferredFailureLoop(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func check(i int){
+	if i==0{println("zero")}
+	if i==1{println("one");panic(i)}
+	if i==2{println("two")}
+	if i==3{println("three");panic(i)}
+}
+func run(stop int){
+	defer println("end")
+	defer func(){if recover()!=nil{println("caught")}}()
+	for i:=range 4{
+		if i==stop{return}
+		defer check(i)
+		if i==1{defer println("mark")}
+		if stop==5 && i==2 {panic(i)}
+	}
+}
+func main(){for _,i:=range [5]int{0,1,2,4,5}{run(i)}}`)
+	checkProfiles(t, dir, "end\nzero\nend\nmark\none\nzero\ncaught\nend\nthree\ntwo\nmark\none\nzero\ncaught\nend\ntwo\nmark\none\nzero\ncaught\nend\n")
 }

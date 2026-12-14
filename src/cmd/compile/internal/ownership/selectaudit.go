@@ -21,7 +21,7 @@ func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.Swit
 	}
 	for i, cc := range sel.Cases {
 		var channel ir.Node
-		var owner *ir.Name
+		var owner, status *ir.Name
 		var target *ir.IndexExpr
 		send, sending := cc.Comm.(*ir.SendStmt)
 		if sending {
@@ -32,6 +32,9 @@ func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.Swit
 			channel = as.Rhs[0].(*ir.UnaryExpr).X
 			owner, _ = as.Lhs[0].(*ir.Name)
 			target, _ = as.Lhs[0].(*ir.IndexExpr)
+			if !ir.IsBlank(as.Lhs[1]) {
+				status, _ = as.Lhs[1].(*ir.Name)
+			}
 		}
 		if !channel.Type().Elem().IsPtr() {
 			continue
@@ -45,7 +48,7 @@ func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.Swit
 			i == len(register)-1 && len(arm.List) != 0 ||
 			i != len(register)-1 && (len(arm.List) != 1 || bound(arm.List[0], -1) != int64(i)) ||
 			!registeredPointer(register[i], channel, owner, i, sending) ||
-			!selectedPointer(body, channel, owner, c.dropSlot(owner), sending) {
+			!selectedPointer(body, channel, owner, c.dropSlot(owner), status, sending) {
 			reject(cc, "unverified pointer transfer in select")
 		}
 	}
@@ -101,7 +104,7 @@ func registeredPointer(n, channel ir.Node, owner *ir.Name, index int, sending bo
 		(sending && selectAddress(args[4], owner) || !sending && ir.IsNil(args[4]))
 }
 
-func selectedPointer(body ir.Nodes, channel ir.Node, owner, slot *ir.Name, sending bool) bool {
+func selectedPointer(body ir.Nodes, channel ir.Node, owner, slot, status *ir.Name, sending bool) bool {
 	if len(body) == 0 {
 		return false
 	}
@@ -120,12 +123,31 @@ func selectedPointer(body ir.Nodes, channel ir.Node, owner, slot *ir.Name, sendi
 		return false
 	}
 	as, ok := list[0].(*ir.AssignListStmt)
-	if !ok || as.Op() != ir.OAS2FUNC || len(as.Init()) != 0 || len(as.Lhs) != 2 || as.Lhs[0] != slot || len(as.Rhs) != 1 || !borrowExchange(as.Rhs[0], owner) {
+	if !ok || as.Op() != ir.OAS2FUNC || len(as.Init()) != 0 || len(as.Lhs) != 2 || as.Lhs[0] != slot || len(as.Rhs) != 1 {
 		return false
 	}
-	call := as.Rhs[0].(*ir.CallExpr)
-	if len(call.Init()) != 0 || !selectAddress(call.Args[0], channel) || ir.BoolVal(call.Args[2]) != sending {
+	call, ok := as.Rhs[0].(*ir.CallExpr)
+	if !ok || len(call.Init()) != 0 || len(call.Args) == 0 || !selectAddress(call.Args[0], channel) {
 		return false
+	}
+	if status == nil {
+		if !borrowExchange(call, owner) || ir.BoolVal(call.Args[2]) != sending {
+			return false
+		}
+	} else {
+		// Only a guarded pair can take a closed receive. Its status
+		// must describe the same slot the cancellation edge drops.
+		if sending || owner != slot || borrowRuntimeCall(call) != "ownershipDrainPointer" || len(call.Args) != 1 || len(list) != 3 {
+			return false
+		}
+		ready, ok := list[2].(*ir.AssignStmt)
+		if !ok || ready.Op() != ir.OAS || !ready.Def || len(ready.Init()) != 0 || ready.X != status || status.Defn != ready {
+			return false
+		}
+		test, ok := ready.Y.(*ir.BinaryExpr)
+		if !ok || test.Op() != ir.ONE || test.X != slot || !ir.IsNil(test.Y) || len(test.Init()) != 0 {
+			return false
+		}
 	}
 	stop, ok := list[1].(*ir.IfStmt)
 	if !ok || len(stop.Init()) != 0 || stop.Cond != as.Lhs[1] || len(stop.Else) != 0 || len(stop.Body) < 2 || stop.Body[len(stop.Body)-1].Op() != ir.ORETURN {
@@ -167,7 +189,7 @@ func guardedDrop(stmt ir.Node, slot *ir.Name) bool {
 // The normal path may drop only the old value before committing the new one.
 func verifiedRefill(body ir.Nodes, channel ir.Node, old, incoming *ir.Name) bool {
 	if old == incoming || !types.Identical(old.Type(), incoming.Type()) || len(body) != 3 ||
-		!selectedPointer(body, channel, incoming, incoming, false) || !guardedDrop(body[1], old) {
+		!selectedPointer(body, channel, incoming, incoming, nil, false) || !guardedDrop(body[1], old) {
 		return false
 	}
 	receive := body[0].(*ir.BlockStmt).List

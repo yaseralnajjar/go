@@ -1,6 +1,34 @@
 # Ownership mode and the path to a supported release
 
-**Decision proposed for [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9), based on Go 1.27.5.** Keep the single `go build -ownership` entry point. Keep v5 experimental. Each release should define the set of programs for which the compiler and runtime can account for every allocation on every supported exit. General Go compatibility remains an open goal.
+**Release decision.** Keep `go build -ownership` experimental on Linux/amd64. The branch is based on Go 1.27.5. A checked link restricts the executable to code with a known allocation and cleanup contract. Programs outside that contract must fail compilation or linking.
+
+## Remaining release work
+
+| Area | Available in v35 | Required for wider use |
+| --- | --- | --- |
+| Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
+| Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
+| Concurrency | Three reusable compute threads in addition to the scheduler, up to 64 launches, four shared channels, checked capacities and mixed selections | Remove fixed launch limits, support concurrent channel mutation, extend stack growth and validate progress, cancellation, I/O and timers under sustained load. |
+| Compatibility | [Native workloads and dependency comparisons](README.md#dependency-compatibility) | Cover representative services and applications, package initialization, missing library paths and target-specific runtime support. |
+| Validation | Independent checks on lowered code, syscall traces, fuzzers and benchmark comparisons | Complete the [release evidence](#evidence-required-for-release), including full upstream regression testing and sustained load measurements. |
+
+## Implementation history
+
+The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Buffered channels and selected transfers on v35.** The [compiler](channel.go) verifies bounds on computed channel sizes and the [scheduler](../../../../runtime/ownership_buffer_linux_amd64.go) allocates storage above 256 slots. The [queue fuzzer](../../../../runtime/ownership_buffer_linux_amd64_test.go) compared 100,000 executions against a slice model. Traces cover queued pointers, replacement by a blocked sender, deadlock, and shutdown after close has selected a receive. A guarded pair in a [select arm](pointerselect_linux_amd64_test.go) can acquire an owner only on its successful edge. The [audit](selectaudit.go) checks the status test and cancellation slot against the winning communication.
+
+**Borrowed bytes on v35.** A checked [string argument](byteview.go) can borrow a byte slice during a non-retaining call. The compiler rechecks each argument before ordering creates temporary variables. [Mutation tests](byteview_internal_test.go) change the projected interval, callee, call site, conversion use count or effect summary. The [checked bytes package](../../../../bytes/ownership.go) uses the same search and folding algorithms as strings. The ordinary `utf8.RuneCount` body works in a [worker](byteview_test.go), including for malformed UTF-8. Dynamic argument side effects, retaining a temporary and deferring its use still require a separate snapshot or fail compilation.
+
+**Integer map copies on v35.** The [runtime](../../../../runtime/ownership_intmap_linux_amd64.go) can copy a dense scalar index into independently owned storage. [Traces](mapcopy_linux_amd64_test.go) verify separate releases for local, generic and cross-package copies, including a deferred read after the source has been cleared. The [runtime tests](../../../../runtime/ownership_intmap_linux_amd64_test.go) check collisions, free lists and destination reuse. A two-table fuzzer compared copies, updates, deletes and clears with ordinary Go for 100,000 executions. The [linker](../../../link/internal/ld/ownership.go) restricts internal merge calls to the integer cursor and store.
+
+**Defer failures on v35.** Direct resultless calls can fail under an earlier unconditional handler. A [32-case comparison](recovery_test.go) combines two groups of defers, conditional registration, named result mutations and overlapping panics. [Verification tests](unwinddefer_test.go) perturb the accumulated failure status, call order, reverse loop index, mask, clear and result. [Tracing](unwind_linux_amd64_test.go) checks releases during nested failures.
+
+**Goroutine exit on v35.** A [launch check](workerexit.go) proves every use of a worker before lowering its direct call to `runtime.Goexit`. The [wait group and recovery tests](workerexit_test.go) exercise mixed normal and early exits, including a helper panic during shutdown. A private chain of resultless helpers can forward an exit to a proven worker entry. [Verification](workerexitaudit_test.go) rejects lost, redirected and inverted exit edges. Calling the same helper from main still prevents the proof.
+
+The first ordinary byte search executable differed from stock because the build constraints shifted source positions. Restoring the original positions with line directives fixed the difference. A [second comparison](testdata/compat/byteio.go) covers Buffer, Reader and SplitSeq. The initial compiler runs reported three diagnostic mismatches before the host restarted. Range-over-function lowering introduces a private runtime reference that the check treated as a source import. Restricting the name check to exported runtime objects restored the intended diagnostics. Both compiler suites and the binary comparisons were rerun after the corrections.
+
+Both compiler profiles passed 4,101 tests and subtests without skips. All 96 workloads ran at each of four GOAMD64 levels and all 384 ordinary binaries matched the official release. The [dependency suite](testdata/compat/linux-amd64-v35-results.json) passed in 27 of 28 cases.
 
 **Thread reuse on v34.** A [worker](handoff.go) can request a compute dispatch after successive channel exchanges, including inside a channel range. The [runtime](../../../../runtime/ownership_parallel_linux_amd64.go) reuses three helper threads across batches and waits for explicit acknowledgment before taking back each G. On a [32-job workload](testdata/bench/waves/main.go), syscall traces showed three thread creations and exits. The first implementation of repeated dispatch created 24 threads. Both optimized and unoptimized checked builds completed 50 consecutive runs each on one and four CPUs.
 

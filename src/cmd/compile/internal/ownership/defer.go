@@ -61,8 +61,18 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			reject(n, "defer requires a named function")
 			return n
 		}
+		if c.signals[fn.Func] != nil {
+			if !c.canRecover || c.signals.value(fn.Func) || c.signals.owner(fn.Func) {
+				reject(call, "panicking helper requires a direct checked call or a resultless defer after a recovery handler")
+				return n
+			}
+		}
 		if group != nil {
 			for _, a := range call.Args {
+				if a.Op() == ir.OBYTES2STR {
+					reject(a, "temporary byte string requires an immediate call")
+					return n
+				}
 				if a.Type().IsMap() {
 					reject(n, "deferred map borrow in a loop")
 					return n
@@ -139,11 +149,12 @@ func (c *checker) pinDeferred(arg ir.Node, l loan) {
 }
 
 func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
-	var calls ir.Nodes
+	var calls, group ir.Nodes
+	var pending *ir.Name
 	for i := len(c.defers) - 1; i >= 0; i-- {
 		d := c.defers[i]
 		if d.recovers {
-			if !unwinding {
+			if pending == nil && !unwinding {
 				continue
 			}
 			unwinding = false
@@ -157,10 +168,34 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 				proofs[call.(*ir.CallExpr)] = args
 			}
 		}
+		pos := call.Pos()
+		switch {
+		case d.recovers && pending != nil:
+			// A successful recover ends this panic, including any
+			// earlier panic superseded in the same frame.
+			guard := typecheck.Stmt(ir.NewIfStmt(pos, pending, ir.Nodes{call}, nil))
+			group.Append(guard)
+			calls.Append(typecheck.Stmt(ir.NewBlockStmt(pos, group)))
+			pending, group = nil, nil
+			continue
+		case c.signals[directTarget(call)] != nil:
+			if pending == nil {
+				pending = typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
+				group.Append(typecheck.Stmt(ir.NewAssignStmt(pos, pending, ir.NewBool(pos, unwinding))))
+			}
+			call = deferUpdate(call.(*ir.CallExpr), pending)
+		}
 		if d.active != nil {
 			call = typecheck.Stmt(ir.NewIfStmt(call.Pos(), d.active, ir.Nodes{call}, nil))
 		}
-		calls = append(calls, call)
+		if pending != nil {
+			group.Append(call)
+		} else {
+			calls.Append(call)
+		}
+	}
+	if pending != nil {
+		reject(pending, "missing recovery guard for deferred failure")
 	}
 	// A WaitGroup completion is registered before user code. Signal
 	// only after all registered calls have run. A task cancelled by
@@ -171,4 +206,13 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 		calls = append(calls, c.exchange(send, ch, send.Value, nil))
 	}
 	return calls
+}
+
+// Always call the helper, even during an existing panic. Only a
+// successful call needs to read the previous state.
+func deferUpdate(call *ir.CallExpr, pending *ir.Name) ir.Node {
+	call.GoDefer = false
+	call.SetType(types.Types[types.TBOOL])
+	update := ir.NewLogicalExpr(call.Pos(), ir.OOROR, call, pending)
+	return typecheck.Stmt(ir.NewAssignStmt(call.Pos(), pending, update))
 }

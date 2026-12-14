@@ -344,3 +344,92 @@ func checkOwnershipIteration[M any, K comparable](t *testing.T, m *M, want map[K
 		cursor = end
 	}
 }
+
+// Copy must give the destination independent buckets, including
+// after deletion has left holes in the source tree. Check both the
+// free list and iteration before and after releasing the source.
+func TestOwnershipMapCopy(t *testing.T) {
+	for _, size := range []int{0, 1, 2, 8, 9, 16, 17, 33, 512} {
+		for _, remove := range []int{0, size / 4, size / 2, max(0, size-1)} {
+			for _, initial := range []int{0, 1, size, size + 1} {
+				var src, dst runtime.OwnershipTestIntMap
+				want := make(map[uint64]uint64)
+				for i := range size {
+					key := ownershipOriginalKey(uint64(i))
+					runtime.OwnershipIntMapStore(&src, key, uint64(i))
+					want[key] = uint64(i)
+				}
+				for i := range remove {
+					key := ownershipOriginalKey(uint64(i))
+					runtime.OwnershipIntMapDelete(&src, key)
+					delete(want, key)
+				}
+				for i := range initial {
+					runtime.OwnershipIntMapStore(&dst, uint64(i), 42)
+				}
+				for i := range initial {
+					runtime.OwnershipIntMapDelete(&dst, uint64(i))
+				}
+				runtime.OwnershipIntMapCopy(&dst, &src)
+				checkOwnershipMap(t, &src, want)
+				checkOwnershipMap(t, &dst, want)
+				if initial == 0 {
+					_, capacity, _, _, _ := dst.Snapshot()
+					if n := len(want); capacity != 0 && capacity >= 2*uintptr(n) {
+						t.Fatalf("copied sparse table: length %d capacity %d", n, capacity)
+					}
+				}
+				runtime.OwnershipIntMapStore(&src, 0, 99)
+				checkOwnershipMap(t, &dst, want)
+				runtime.OwnershipIntMapClear(&src)
+				runtime.OwnershipIntMapStore(&dst, 42, 77)
+				want[42] = 77
+				runtime.OwnershipIntMapCopy(&dst, &dst)
+				checkOwnershipMap(t, &dst, want)
+				checkOwnershipIteration(t, &dst, want, runtime.OwnershipIntMapNext)
+				runtime.OwnershipIntMapClear(&dst)
+			}
+		}
+	}
+}
+
+// Use two ordinary maps as the oracle for sequences of copies in
+// either direction, including merges, replacement and early clear.
+func FuzzOwnershipMapCopy(f *testing.F) {
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x42, 0xa0, 0x60, 0x21, 0x80})
+	f.Add([]byte{0xa0, 0, 1, 0x21, 0x22, 0x80, 0x60, 0xa0})
+	f.Fuzz(func(t *testing.T, ops []byte) {
+		var tables [2]runtime.OwnershipTestIntMap
+		ref := [2]map[uint64]uint64{{}, {}}
+		defer runtime.OwnershipIntMapClear(&tables[0])
+		defer runtime.OwnershipIntMapClear(&tables[1])
+		for j, op := range ops[:min(len(ops), 256)] {
+			i := int(op >> 5 & 1)
+			k := uint64(op & 31)
+			if k&1 != 0 {
+				k = ownershipOriginalKey(k)
+			}
+			m := &tables[i]
+			switch op >> 6 {
+			case 0:
+				runtime.OwnershipIntMapStore(m, k, uint64(j))
+				ref[i][k] = uint64(j)
+			case 1:
+				runtime.OwnershipIntMapDelete(m, k)
+				delete(ref[i], k)
+			case 2:
+				runtime.OwnershipIntMapCopy(m, &tables[i^1])
+				for k, v := range ref[i^1] {
+					ref[i][k] = v
+				}
+			case 3:
+				runtime.OwnershipIntMapClear(m)
+				clear(ref[i])
+			}
+		}
+		for i := range tables {
+			checkOwnershipMap(t, &tables[i], ref[i])
+			checkOwnershipIteration(t, &tables[i], ref[i], runtime.OwnershipIntMapNext)
+		}
+	})
+}

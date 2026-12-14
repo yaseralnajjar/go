@@ -99,7 +99,7 @@ func TestRecursiveUnwindReject(t *testing.T) {
 		{"unprotected", walk + "func main(){walk(1);" + guard + "walk(2)}"},
 		{"unused", walk + "func main(){" + guard + "}"},
 		{"indirect", walk + "func main(){" + guard + "f:=walk;f(2);walk(2)}"},
-		{"delayed", walk + "func main(){" + guard + "defer walk(2);walk(3)}"},
+		{"delayed without local guard", walk + "func start(){defer walk(2)};func main(){" + guard + "start();walk(3)}"},
 		{"mixed protection", walk + "func call(){walk(3)};func main(){call();" + guard + "walk(1)}"},
 		{"no descent", "func walk(n int){if n<=0{panic(1)};walk(n)};func main(){" + guard + "walk(2)}"},
 		{"mutation", "func walk(n int){if n<=0{panic(1)};n++;walk(n-1)};func main(){" + guard + "walk(2)}"},

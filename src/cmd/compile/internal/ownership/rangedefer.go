@@ -61,7 +61,7 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 	}
 
 	group := &rangeDefers{trips: max(trips, 0), byStmt: make(map[*ir.GoDeferStmt]*rangeDeferSite)}
-	var fields []*types.Field
+	var fields, results []*types.Field
 	add := func(t *types.Type) {
 		fields = append(fields, types.NewField(n.Pos(), typecheck.LookupNum(".slot", len(fields)), t))
 	}
@@ -83,6 +83,9 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 		}
 		if call.Op() != ir.OCALLFUNC {
 			continue
+		}
+		if results == nil && c.canRecover && c.signals[directTarget(call)] != nil {
+			results = []*types.Field{types.NewField(n.Pos(), nil, types.Types[types.TBOOL])}
 		}
 		for _, a := range call.Args {
 			if !copyValue(a.Type()) {
@@ -124,7 +127,12 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 	// Imported generic instantiations can have identical unqualified names.
 	// Give each drain its own symbol in this compilation unit.
 	name := typecheck.LookupNum(".ownershipDefer", len(typecheck.Target.Funcs))
-	group.drain = ir.NewFunc(pos, pos, name, types.NewSignature(nil, []*types.Field{param}, nil))
+	group.drain = ir.NewFunc(pos, pos, name, types.NewSignature(nil, []*types.Field{param}, results))
+	if results != nil {
+		// The drain itself now signals a failure to the enclosing
+		// defer group. Retain the source range for verification.
+		c.signals[group.drain] = n
+	}
 	group.drain.Pragma |= ir.Nosplit | ir.Noinline
 	// Install the entry before visiting returns in the loop. A return above
 	// a site may still have to run that site from a previous iteration.
@@ -161,7 +169,7 @@ func (g *rangeDefers) register(n *ir.GoDeferStmt, call ir.Node, args ir.Nodes, i
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
 }
 
-func (g *rangeDefers) finish(n *ir.RangeStmt) {
+func (g *rangeDefers) finish(n *ir.RangeStmt, signals unwindPlan) {
 	if g.trips == 0 {
 		return
 	}
@@ -177,6 +185,11 @@ func (g *rangeDefers) finish(n *ir.RangeStmt) {
 
 	typecheck.DeclFunc(g.drain)
 	defer typecheck.FinishFuncBody()
+	var pending *ir.Name
+	if signals[g.drain] != nil {
+		pending = typecheck.TempAt(pos, g.drain, types.Types[types.TBOOL])
+		g.drain.Body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, pending, ir.NewBool(pos, false))))
+	}
 	frame := g.drain.Dcl[0]
 	i := typecheck.TempAt(pos, g.drain, types.Types[types.TINT])
 	var body ir.Nodes
@@ -195,7 +208,11 @@ func (g *rangeDefers) finish(n *ir.RangeStmt) {
 		mask := typecheck.DotField(pos, frame, site.first)
 		armed := ir.NewBinaryExpr(pos, ir.ONE, ir.NewBinaryExpr(pos, ir.OAND, mask, maskBit(pos, i)), ir.NewInt(pos, 0))
 		clear := ir.NewAssignOpStmt(pos, ir.OANDNOT, typecheck.DotField(pos, frame, site.first), maskBit(pos, i))
-		body = append(body, ir.NewIfStmt(pos, armed, ir.Nodes{clear, call}, nil))
+		var invoke ir.Node = call
+		if pending != nil && signals[directTarget(call)] != nil {
+			invoke = deferUpdate(call, pending)
+		}
+		body = append(body, ir.NewIfStmt(pos, armed, ir.Nodes{clear, invoke}, nil))
 	}
 	// Keep the bound visible to the worker call-graph check before walk.
 	// Replay the registered iterations from the last slot to the first.
@@ -203,7 +220,10 @@ func (g *rangeDefers) finish(n *ir.RangeStmt) {
 	reverse := ir.NewBinaryExpr(pos, ir.OSUB, ir.NewInt(pos, g.trips-1), k)
 	body = append(ir.Nodes{ir.NewAssignStmt(pos, i, reverse)}, body...)
 	trips := ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(g.trips))
-	g.drain.Body = ir.Nodes{typecheck.Stmt(ir.NewRangeStmt(pos, k, nil, trips, body, false))}
+	g.drain.Body.Append(typecheck.Stmt(ir.NewRangeStmt(pos, k, nil, trips, body, false)))
+	if pending != nil {
+		g.drain.Body.Append(typecheck.Stmt(ir.NewReturnStmt(pos, ir.Nodes{pending})))
+	}
 }
 
 // rangeDeferFailure recognizes only the failure edge emitted by finish.

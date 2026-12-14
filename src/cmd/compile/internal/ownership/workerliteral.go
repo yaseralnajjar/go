@@ -65,8 +65,15 @@ type workerParams struct {
 
 func liftWorker(call *ir.CallExpr, fn *ir.Func, loop *ir.RangeStmt, writes *ir.ReassignOracle, tasks *taskChecks) bool {
 	sig := fn.Type()
-	if sig.IsVariadic() || sig.NumResults() != 0 || sig.NumParams() != len(call.Args) || sig.Recv() != nil || sig.HasShape() ||
-		ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
+	if sig.IsVariadic() || sig.NumResults() != 0 || sig.NumParams() != len(call.Args) || sig.Recv() != nil || sig.HasShape() {
+		return false
+	}
+	// A nested literal with no captures (for example, a recovery
+	// guard) does not need any references into the lifted frame.
+	if ir.Any(fn, func(n ir.Node) bool {
+		lit, ok := n.(*ir.ClosureExpr)
+		return ok && len(lit.Func.ClosureVars) != 0
+	}) {
 		return false
 	}
 	var handles, values workerParams

@@ -284,7 +284,7 @@ func (c *checker) bulkSlice(x ir.Node, write bool) {
 	if n, ok := x.(*ir.ConvExpr); ok && n.Op() == ir.OCONVNOP && len(n.Init()) == 0 && ir.IsNil(n.X) && len(n.X.Init()) == 0 {
 		return
 	}
-	if c.sliceArgument(x, false) {
+	if c.temporarySlice(x, false) {
 		return
 	}
 	l := c.borrow(x)

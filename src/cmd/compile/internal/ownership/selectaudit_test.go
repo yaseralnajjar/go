@@ -59,8 +59,33 @@ func TestSelectPointerAudit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stop := ir.NewIfStmt(pos, cancelled, tc.cleanup, nil)
 			body := ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{as, stop})}
-			if selectedPointer(body, a, p, p, true) != tc.want || selectedPointer(body, b, p, p, true) || selectedPointer(body, a, p, q, true) || selectedPointer(body, a, p, p, false) {
+			if selectedPointer(body, a, p, p, nil, true) != tc.want || selectedPointer(body, b, p, p, nil, true) || selectedPointer(body, a, p, q, nil, true) || selectedPointer(body, a, p, p, nil, false) {
 				t.Fatal("incorrect exchange or cancellation proof")
+			}
+		})
+	}
+
+	status := name("ok", types.Types[types.TBOOL])
+	for _, tc := range []struct {
+		name  string
+		value ir.Node
+		want  bool
+	}{
+		{"selected pair", test, true},
+		{"wrong slot", ir.NewBinaryExpr(pos, ir.ONE, q, ir.NewNilExpr(pos, ptr)), false},
+		{"inverted status", ir.NewBinaryExpr(pos, ir.OEQ, p, ir.NewNilExpr(pos, ptr)), false},
+		{"fabricated status", ir.NewBool(pos, true), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			take := call("ownershipDrainPointer", address(a))
+			receive := ir.NewAssignListStmt(pos, ir.OAS2FUNC, ir.Nodes{p, cancelled}, ir.Nodes{take})
+			stop := ir.NewIfStmt(pos, cancelled, ir.Nodes{guard, ret}, nil)
+			ready := ir.NewAssignStmt(pos, status, tc.value)
+			ready.Def = true
+			status.Defn = ready
+			body := ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{receive, stop, ready})}
+			if selectedPointer(body, a, p, p, status, false) != tc.want || selectedPointer(body, b, p, p, status, false) || selectedPointer(body, a, p, p, nil, false) || selectedPointer(body, a, p, p, cancelled, false) {
+				t.Fatal("incorrect proof of selected status")
 			}
 		})
 	}
@@ -127,7 +152,7 @@ func TestSelectPointerAudit(t *testing.T) {
 			clear := ir.NewAssignStmt(pos, tc.clear, ir.NewNilExpr(pos, ptr))
 			body := ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{fetch, tc.check, ir.NewBlockStmt(pos, ir.Nodes{store, clear})})}
 			slot, operations := selectedStore(body, idx)
-			if valid := slot == q && selectedPointer(operations, a, q, slot, false); valid != tc.want {
+			if valid := slot == q && selectedPointer(operations, a, q, slot, nil, false); valid != tc.want {
 				t.Fatalf("valid=%v, want %v", valid, tc.want)
 			}
 		})

@@ -136,8 +136,8 @@ func allowedFrameUse(p *ir.Name, parent ir.Node, def *ir.AssignStmt) bool {
 	case *ir.SliceExpr:
 		return x.X == p && view(x.Type()) && (p.Type().IsSlice() || p.Type().Elem().IsArray())
 	case *ir.ConvExpr:
-		// A string conversion copies the bytes into a separate owner.
-		// Walk requires a verified snapshot with exactly this source.
+		// Walk requires either an independently owned snapshot or
+		// a verified loan for exactly one immediate call.
 		if x.Op() == ir.OBYTES2STR {
 			return x.X == p && view(p.Type()) && types.Identical(p.Type().Elem(), types.Types[types.TUINT8]) && len(x.Init()) == 0
 		}
@@ -243,6 +243,12 @@ func frameViewUse(n, parent ir.Node) bool {
 	case *ir.SliceExpr:
 		return x.X == n
 	case *ir.ConvExpr:
+		if x.Op() == ir.OBYTES2STR {
+			// Check the projection here. The call checker and walk
+			// verify non-retention and the single use of this header.
+			_, ok := byteViewSource(x)
+			return ok && x.X == n && len(x.Init()) == 0
+		}
 		return x.Op() == ir.OCONVNOP && view(x.Type()) && types.Identical(n.Type().Elem(), x.Type().Elem())
 	case *ir.CallExpr:
 		return spreadSource(x, n) || frameBorrowArg(x, n)

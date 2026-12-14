@@ -17,6 +17,15 @@ import (
 // bool map instead checks the presence bit of each of its two slots.
 func (m localMaps) rangeMap(n *ir.RangeStmt, storage ir.Node) ir.Node {
 	pos := n.Pos()
+	if dst := intMapCopyTarget(n); dst != nil {
+		out := m.storage(dst)
+		if out == nil {
+			base.ErrorfAt(n.Pos(), 0, "ownership: missing map copy destination")
+			return n
+		}
+		fn := typecheck.LookupRuntime("ownershipIntMapCopy", out.Type(), storage.Type())
+		return typecheck.Call(n.Pos(), fn, ir.Nodes{typecheck.NodAddr(out), typecheck.NodAddr(storage)}, false)
+	}
 	m.editList(n.Body)
 	t := n.X.Type()
 	key, value := n.Key, n.Value
@@ -78,4 +87,35 @@ func (m localMaps) rangeMap(n *ir.RangeStmt, storage ir.Node) ir.Node {
 	}
 	n.Body = append(prefix, n.Body...)
 	return n
+}
+
+// Recognize exactly for k, v := range src { dst[k] = v } before and
+// after ordering. Range checking has established a shared source
+// and exclusive destination. Only integer keys and scalar values use
+// a pointer-free representation that can be copied independently.
+func intMapCopyTarget(n *ir.RangeStmt) *ir.Name {
+	t := n.X.Type()
+	if !n.Def || n.Label != nil || len(n.Body) != 1 || !t.Key().IsInteger() || !ownership.ScalarMapType(t) {
+		return nil
+	}
+	as, ok := n.Body[0].(*ir.AssignStmt)
+	if !ok || as.Op() != ir.OAS || as.Def || len(as.Init()) != 0 || as.Y != n.Value {
+		return nil
+	}
+	idx, ok := as.X.(*ir.IndexExpr)
+	if !ok || idx.Op() != ir.OINDEXMAP || len(idx.Init()) != 0 || idx.Index != n.Key || idx.X == n.X {
+		return nil
+	}
+	for _, v := range []ir.Node{n.Key, n.Value} {
+		x, ok := v.(*ir.Name)
+		if !ok || x.Defn != n || x.Class != ir.PAUTO || x.Curfn != ir.CurFunc || x.Addrtaken() || x.Esc() == ir.EscHeap || x.IsClosureVar() || ir.IsBlank(x) {
+			return nil
+		}
+	}
+	d := idx.X.Type()
+	if !d.IsMap() || !types.Identical(t.Key(), d.Key()) || !types.Identical(t.Elem(), d.Elem()) {
+		return nil
+	}
+	dst, _ := idx.X.(*ir.Name)
+	return dst
 }

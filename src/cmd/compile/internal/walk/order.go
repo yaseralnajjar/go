@@ -957,6 +957,10 @@ func (o *orderState) stmt(n ir.Node) {
 				if len(typecheck.Target.OwnershipMaps[ir.CurFunc]) == 0 {
 					base.ErrorfAt(n.Pos(), 0, "ownership: map range without local storage")
 				}
+				// Preserve the direct key and value names for the bulk
+				// copy. mapKeyTemp would convert the key or take its
+				// address even though no individual stores remain.
+				orderBody = intMapCopyTarget(n) == nil
 				break
 			}
 			if isMapClear(n) {

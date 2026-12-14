@@ -32,9 +32,9 @@ func directTarget(n ir.Node) *ir.Func {
 }
 
 // A private helper can forward a fault if all its call paths reach an
-// already registered handler. A deferred invocation or a new goroutine
-// cannot use the caller's return edge. An unknown or unprotected caller
-// prevents speculation, even when a different caller could recover.
+// already registered handler. A deferred invocation needs a
+// handler in its own frame. A new goroutine cannot use the caller's
+// handler. An unknown or unprotected caller prevents speculation.
 //
 // Keep other functions unchanged. Ordinary SSA may prove the operation
 // safe at every use. Otherwise the linker's panic check still rejects it.
@@ -66,7 +66,9 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 				if name, ok := n.(*ir.Name); ok && name.Class == ir.PFUNC && allowed[name.Func] {
 					fn := name.Func
 					call, direct := parent.(*ir.CallExpr)
-					if !direct || call.Fun != name || directTarget(call) != fn || call.GoDefer {
+					d, _ := outer.(*ir.GoDeferStmt)
+					deferred := protected && d != nil && d.Op() == ir.ODEFER && d.Call == parent
+					if !direct || call.Fun != name || directTarget(call) != fn || call.GoDefer && !deferred {
 						delete(allowed, fn)
 						return false
 					}
@@ -306,17 +308,26 @@ func (signals unwindPlan) declare(pkg *ir.Package) {
 
 // verify checks every reference after lowering, including generated calls
 // and hidden operands. Each call supplies the condition of an unwind
-// check, a guarded value or a guarded acquisition. No go, defer
-// or function value can discard the signal.
+// check, a guarded value, a guarded acquisition or a checked defer
+// group. No go, defer or function value can discard the signal.
 func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
 	if len(handlers) == 0 && len(signals) == 0 {
 		return
 	}
+	recovery := make(map[*ir.Func]bool)
+	for n := range handlers {
+		if lit, ok := n.(*ir.ClosureExpr); ok {
+			recovery[lit.Func] = true
+		}
+	}
+	deferred := make(map[*ir.LogicalExpr]bool)
 	guarded := make(map[*ir.AssignStmt]bool)
 	values := make(map[*ir.AssignListStmt]bool)
 	var visit func(n, parent, grandparent ir.Node) bool
 	visit = func(n, parent, grandparent ir.Node) bool {
-		if block, ok := n.(*ir.BlockStmt); ok && len(block.List) == 2 {
+		if block, ok := n.(*ir.BlockStmt); ok && len(block.List) >= 3 {
+			signals.checkDeferred(block, recovery, deferred)
+		} else if ok && len(block.List) == 2 {
 			if as := signals.checkedValue(block); as != nil {
 				values[as] = true
 			}
@@ -346,6 +357,9 @@ func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
 				}
 				return false
 			}
+			if update, ok := grandparent.(*ir.LogicalExpr); ok && deferred[update] && update.X == call {
+				return false
+			}
 			guard, _ := grandparent.(*ir.IfStmt)
 			if name != name.Func.Nname || call == nil || call.Fun != name || call.GoDefer ||
 				call.Op() != ir.OCALLFUNC || call.Type() != types.Types[types.TBOOL] ||
@@ -357,6 +371,11 @@ func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent) })
 	}
 	for _, fn := range funcs {
+		if loop, ok := signals[fn].(*ir.RangeStmt); ok {
+			if !signals.checkDrain(fn, loop, deferred) {
+				reject(loop, "invalid failure propagation in deferred loop")
+			}
+		}
 		for _, stmt := range fn.Body {
 			visit(stmt, fn, nil)
 		}

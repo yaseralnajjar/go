@@ -218,3 +218,24 @@ func main(){
 	compareOutputs(t, dir, "pass\n")
 	checkUnwindTrace(t, dir, "1 2 3 -3 -2 write -1")
 }
+
+// A helper invoked during unwinding must run its own defers and free
+// its page before the next helper runs. The outer borrow remains live.
+func TestDeferredFailureLifetimes(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func check(p *leaf.Page,n *int){*n=*n*10+p[0]}
+func fail(i int,n *int){q:=leaf.New(i);defer check(q,n);panic(i)}
+func main(){
+	n:=0
+	p:=leaf.New(1)
+	defer func(){if recover()!=nil && p[0]==1 && n==23{println("pass")}}()
+	defer fail(3,&n)
+	defer fail(2,&n)
+	panic(1)
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 2 -2 3 -3 write -1")
+}

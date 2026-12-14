@@ -89,14 +89,14 @@ func (gcToolchain) gc(b *Builder, a *Action, archive string, importcfg, embedcfg
 	extFiles := len(p.CgoFiles) + len(p.CFiles) + len(p.CXXFiles) + len(p.MFiles) + len(p.FFiles) + len(p.SFiles) + len(p.SysoFiles) + len(p.SwigFiles) + len(p.SwigCXXFiles)
 	if p.Standard {
 		switch p.ImportPath {
-		case "bytes", "internal/poll", "net", "os":
+		case "internal/poll", "net", "os":
 			fallthrough
 		case "runtime/metrics", "runtime/pprof", "runtime/trace":
 			fallthrough
 		case "syscall", "time":
 			extFiles++
-		case "sync":
-			// The checked library has compiler-provided lock operations.
+		case "bytes", "sync":
+			// The checked implementations have no runtime forward declarations.
 			if !p.Internal.Ownership {
 				extFiles++
 			}

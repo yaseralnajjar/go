@@ -24,6 +24,76 @@ type localChannel struct {
 	closed                bool
 }
 
+// Use the original operand for evaluation. An immutable source is
+// only a proof. StaticValue can strip conversions that change the
+// sign, so never infer bounds from a different representation.
+func (c *checker) channelCapacity(n ir.Node) bool {
+	if low, high := c.capacityBounds(n); low && high {
+		return true
+	}
+	v := ir.StaticValue(n)
+	if v == n || !types.Identical(v.Type(), n.Type()) {
+		return false
+	}
+	low, high := c.capacityBounds(v)
+	return low && high
+}
+
+// Prove the lower and upper limits independently. In min(len(s), k)
+// every operand must be nonnegative but only one needs an upper bound.
+// The converse applies to max. Only descend through the expression,
+// never recursively expanding local definitions.
+func (c *checker) capacityBounds(n ir.Node) (nonnegative, limited bool) {
+	t := n.Type()
+	if !t.IsInteger() || t.IsUntyped() {
+		return false, false
+	}
+	if !t.IsSigned() && t.Size() <= 4 {
+		return true, true
+	}
+	limit := ir.OwnershipRange{High: ownershipabi.MaxBuffered}
+	if c.provesRange(n, &limit) {
+		return true, true
+	}
+	switch n.Op() {
+	case ir.OMIN, ir.OMAX:
+		isMin := n.Op() == ir.OMIN
+		nonnegative, limited = isMin, !isMin
+		for _, arg := range n.(*ir.CallExpr).Args {
+			lo, hi := c.capacityBounds(arg)
+			if isMin {
+				nonnegative = nonnegative && lo
+				limited = limited || hi
+			} else {
+				nonnegative = nonnegative || lo
+				limited = limited && hi
+			}
+		}
+		return nonnegative, limited
+	case ir.OCONV:
+		from := n.(*ir.ConvExpr).X.Type()
+		if from.IsInteger() && !from.IsUntyped() && !from.IsSigned() && from.Size() <= 4 && from.Size() < t.Size() {
+			return true, true
+		}
+	case ir.OAND:
+		if k := bound(n.(*ir.BinaryExpr).Y, -1); k >= 0 {
+			return true, k <= limit.High
+		}
+	case ir.OLEN, ir.OCAP:
+		x := n.(*ir.UnaryExpr).X
+		if x.Type().IsChan() {
+			// Both private and shared makes enforce a compatible bound.
+			return true, true
+		}
+		if n.Op() == ir.OLEN && x.Type().IsSlice() {
+			k := taskSliceLength(ir.StaticValue(x))
+			return true, k >= 0 && k <= limit.High
+		}
+		return true, false
+	}
+	return !t.IsSigned(), false
+}
+
 func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	p, named := n.X.(*ir.Name)
 	mk, made := n.Y.(*ir.MakeExpr)
@@ -31,9 +101,16 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 		p.Defn == n && p.Class == ir.PAUTO && !p.Addrtaken() && !p.IsClosureVar() &&
 		mk.Op() == ir.OMAKECHAN && len(mk.Init()) == 0 &&
 		(mk.Len == nil || len(mk.Len.Init()) == 0) && handoffElement(p.Type().Elem()) {
-		capacity := bound(mk.Len, 0)
-		if capacity < 0 || capacity > ownershipabi.MaxBuffered {
-			reject(n, "shared channel capacity must be a constant within the checked buffer limit")
+		// An omitted size can appear as an untyped zero. Resolve
+		// literals before asking the target for any representation.
+		var capacity ir.Node
+		if k := bound(mk.Len, 0); k >= 0 && k <= ownershipabi.MaxBuffered {
+			capacity = ir.NewUintptr(n.Pos(), k)
+		} else if c.channelCapacity(mk.Len) {
+			c.value(mk.Len)
+			capacity = typecheck.Conv(mk.Len, types.Types[types.TUINTPTR])
+		} else {
+			reject(n, "cannot prove shared channel capacity is nonnegative and within the allocation limit")
 			return n
 		}
 		if c.shared == nil {
@@ -54,7 +131,16 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 		reject(n, "channel requires a fresh private buffered make with scalar elements or owned pointers")
 		return n
 	}
-	capacity := bound(mk.Len, -1) // accepts only an exact integer literal
+	// A private queue needs an exact size. Only discard the operand
+	// when it is a literal or a read of an immutable local bound to
+	// that literal. A conversion may change the sign of the value.
+	capacity := bound(mk.Len, -1)
+	if x, ok := mk.Len.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == c.fn {
+		if v := ir.StaticValue(x); v.Type() == x.Type() {
+			c.value(x)
+			capacity = bound(v, -1)
+		}
+	}
 	elem := p.Type().Elem()
 	// Charge at least one byte per slot to keep the same finite bound
 	// for zero-sized signals without dividing by zero.
@@ -272,6 +358,14 @@ func (c *checker) finishChannels() {
 			for i, init := range n.Init() {
 				n.Init()[i] = replace(init)
 			}
+			// Keep the generated handle conversion, but lower queries
+			// in the capacity expression before the make executes.
+			conv, ok := as.Y.(*ir.ConvExpr)
+			if !ok || conv.Op() != ir.OCONVNOP || !conv.Type().IsChan() {
+				reject(as, "missing shared channel initialization")
+				return n
+			}
+			ir.EditChildren(conv, replace)
 			return n
 		}
 		// The unsafe.Pointer conversion is the compiler-generated argument

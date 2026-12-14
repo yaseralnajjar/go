@@ -262,9 +262,9 @@ func (c *checker) projection(v ir.Node) loan {
 }
 
 // A positional literal and a pack built by typecheck.MakeDotArgs both
-// give a synchronous callee an exclusive temporary backing array. Its
-// scalar elements cannot carry an alias. The array must not escape the call.
-func (c *checker) sliceArgument(a ir.Node, deferred bool) bool {
+// provide a private backing array for a call, append or range. Scalar
+// elements carry no aliases, and no operand can retain a slice header.
+func (c *checker) temporarySlice(a ir.Node, deferred bool) bool {
 	if !view(a.Type()) || !scalar(a.Type().Elem()) {
 		return false
 	}
@@ -276,7 +276,7 @@ func (c *checker) sliceArgument(a ir.Node, deferred bool) bool {
 		return false
 	}
 	if deferred || len(lit.Init()) != 0 || lit.Len != int64(len(lit.List)) {
-		reject(lit, "slice argument pack requires an immediate call with positional scalar values")
+		reject(lit, "temporary slice requires an immediate call, append or range with positional scalar values")
 		return true
 	}
 	elem := lit.Type().Elem()
@@ -286,7 +286,7 @@ func (c *checker) sliceArgument(a ir.Node, deferred bool) bool {
 	}
 	for _, v := range lit.List {
 		if v.Op() == ir.OKEY {
-			reject(v, "slice argument pack requires positional scalar values")
+			reject(v, "temporary slice requires positional scalar values")
 			return true
 		}
 		c.value(v)
@@ -407,6 +407,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "variadic calls require a checked slice argument")
 		return
 	}
+	var byteViews bool
 	var relays relayRoots
 	carrier, relay := resultParam(fn)
 	for i, a := range n.Args {
@@ -424,6 +425,17 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			if c.tables.argument(p, a, deferred) {
 				continue
 			}
+		}
+		if a.Op() == ir.OBYTES2STR {
+			if !byteViews {
+				if deferred || !byteViewCall(n) {
+					reject(a, "temporary byte string requires an immediate call with immutable arguments")
+					return
+				}
+				byteViews = true
+			}
+			c.byteView(n, i, a.(*ir.ConvExpr))
+			continue
 		}
 		// An array or struct argument is copied before the call.
 		// Only a pointer-free value can be copied this way.
@@ -448,7 +460,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			c.value(a)
 			continue
 		}
-		if summary.Result != viewResult && c.sliceArgument(a, deferred) {
+		if summary.Result != viewResult && c.temporarySlice(a, deferred) {
 			continue
 		}
 		if method && i == 0 && !deferred {

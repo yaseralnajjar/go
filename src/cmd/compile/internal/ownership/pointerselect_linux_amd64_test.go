@@ -76,6 +76,8 @@ func main(){
 // Its arm must update the drop slot without entering the user body.
 func TestSelectPointerCancellation(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main, events string }{
+		{"guarded receiver", `select{case p,ok:= <-a: if ok{_=p[0]};case q,ok:= <-b:if ok{_=q[0]}}`, `p:=new(batch.Batch);b<-p`, "A B 1 write -1 -B -A"},
+		{"guarded no winner", `select{case p,ok:= <-a: if ok{_=p[0]};case q,ok:= <-b:if ok{_=q[0]}}`, "", "A B write -B -A"},
 		{"receiver", `select{case p:= <-a: _=p[0];case q:= <-b:_=q[0]}`, `p:=new(batch.Batch);a<-p`, "A B 1 write -1 -B -A"},
 		{"sender", `p:=new(Batch);select{case a<-p:case b<-p:}`, `q:= <-a;_=q[0]`, "A B 1 write -1 -B -A"},
 		{"second sender", `p:=new(Batch);q:=new(Batch);select{case a<-p:case b<-q:}`, `v:= <-b;_=v[0]`, "A B 1 2 write -2 -1 -B -A"},
@@ -180,7 +182,8 @@ func TestSelectPointerReject(t *testing.T) {
 		{"anonymous", "select{case a<-new(int):case b<-new(int):}", "named heap owner"},
 		{"discard", "select{case <-a:case <-b:}", "fresh local owner"},
 		{"overwrite", "p:=new(int);select{case p= <-a:case p= <-b:};_=*p", "fresh local owner"},
-		{"comma ok", "select{case p,ok:= <-a:if ok{_=*p};default:}", "fresh local owner"},
+		{"untested pair", "select{case p,ok:= <-a:_=ok;_=*p;default:}", "immediate test"},
+		{"closed arm", "select{case p,ok:= <-a:if !ok{_=*p};default:}", "expected a live owner"},
 		{"retained", "p:=new(int);defer observe(p);select{case a<-p:case b<-p:}", "borrowed by defer"},
 		{"backedge", "p:=new(int);for range 2{select{case a<-p:case b<-p:}}", "loop backedge"},
 	} {
@@ -199,5 +202,148 @@ func main(){a:=make(chan *int);b:=make(chan *int);go w(a,b);%s}`, tc.body))
 				}
 			}
 		})
+	}
+}
+
+// Selecting a closed pointer channel wins over default. A blocked
+// selector may wake with a value, or with no value if close won.
+func TestSelectPointerStatus(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"buffered", `
+func work(c <-chan *int){}
+func main(){
+	c:=make(chan *int,257)
+	go work(c)
+	p:=new(int);*p=88;c<-p
+	close(c)
+	total:=0
+	for range 2{
+		select{
+		case x,ok:=<-c:
+			if ok {total+=*x} else {total++}
+		default: return
+		}
+	}
+	if total==89 {println("pass")}
+}`},
+		{"blocked", `
+func work(c chan<- *int,d chan int){
+	p:=new(int)
+	*p=37
+	c<-p
+	close(c)
+}
+func main(){
+	c:=make(chan *int)
+	d:=make(chan int)
+	go work(c,d)
+	total:=0
+	for range 2 {
+		select {
+		case x,ok:=<-c:
+			if !ok {total++;continue}
+			total+=*x
+		case <-d: return
+		}
+	}
+	if total==38 {println("pass")}
+}`},
+		{"close", `
+func work(c chan<- *int,d chan int){close(c)}
+func main(){
+	c:=make(chan *int)
+	d:=make(chan int)
+	go work(c,d)
+	select {
+	case x,ok:=<-c:
+		if ok { _=*x;return }
+		println("pass")
+	case <-d: return
+	}
+}`},
+		{"worker", `
+func work(c <-chan *int,d chan int){
+	select{
+	case x,ok:=<-c: if ok {d<-*x} else {d<-9}
+	case <-d: return
+	}
+}
+func main(){
+	c:=make(chan *int)
+	d:=make(chan int)
+	go work(c,d)
+	close(c)
+	if <-d==9{println("pass")}
+}`},
+		{"single", `
+func work(c chan<- *int){close(c)}
+func main(){
+	c:=make(chan *int)
+	go work(c)
+	select{case p,ok:=<-c:if ok{_=*p;return}}
+	println("pass")
+}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.code)
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+// Close selects the receive, then main exits before the worker resumes.
+// Cancellation must discard the result without creating a live owner
+// or allowing either arm's user code to run.
+func TestSelectPointerClosedCancellation(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type page [2048]int
+//go:noinline
+func alloc()*page{return new(page)}
+func wait(c <-chan *page,d chan int) {
+	p:=alloc()
+	d<-p[0]
+	select{
+	case v,ok:=<-c:
+		if ok {p[0]=v[0]}
+		println("resumed")
+	case <-d:println("other")
+	}
+}
+func main(){
+	c:=make(chan *page)
+	d:=make(chan int)
+	go wait(c,d)
+	<-d
+	close(c)
+	println("pass")
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A B 1 write -1 -B -A", 16384)
+	}
+}
+
+func TestSelectPointerUnguardedAfterPair(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func work(c chan<- *int){close(c)}
+func main(){
+	c:=make(chan *int)
+	go work(c)
+	select{
+	case x,ok:=<-c:
+		if ok{_=*x}
+		y:=<-c
+		_=*y
+	default:
+	}
+}`)
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "cannot prove exclusive close") || strings.Contains(out, "internal compiler error") {
+		t.Fatalf("expected close rejection: %v %s", err, out)
 	}
 }

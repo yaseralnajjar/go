@@ -12,7 +12,7 @@ import (
 )
 
 // The compiler keeps one record per local make. A zero record is an empty
-// initialized map. Nil maps and copies of the record are rejected in IR.
+// initialized map. Nil arguments use a read-only zero descriptor.
 type ownershipIntMap struct {
 	base     *notInHeap
 	used     uintptr
@@ -359,4 +359,33 @@ func ownershipIntMapNext(m *ownershipIntMap, cursor uintptr) (uintptr, uint64, u
 	}
 	ownershipFatal()
 	return 0, 0, 0
+}
+
+// Copy into an empty map can preserve the entire index. All edges,
+// including the free list, use indices relative to the allocation.
+// Limit the fast path to a table no larger than incremental insertion
+// would need. A sparse source must not impose its capacity on dst.
+//
+//go:nosplit
+//go:noinline
+func ownershipIntMapCopy(dst, src *ownershipIntMap) {
+	if src.used == 0 || dst == src {
+		return
+	}
+	if dst.used == 0 && src.used > src.capacity/2 && (dst.capacity == 0 || dst.capacity == src.capacity) {
+		size := ownershipIntMapBytes(src.capacity)
+		base := dst.base
+		if base == nil {
+			base = (*notInHeap)(ownershipAlloc(size))
+		}
+		memmove(unsafe.Pointer(base), unsafe.Pointer(src.base), size)
+		*dst = ownershipIntMap{base: base, used: src.used, capacity: src.capacity}
+		return
+	}
+	var cursor uintptr
+	for i := uintptr(0); i < src.used; i++ {
+		next, key, value := ownershipIntMapNext(src, cursor)
+		ownershipIntMapStore(dst, key, value)
+		cursor = next
+	}
 }

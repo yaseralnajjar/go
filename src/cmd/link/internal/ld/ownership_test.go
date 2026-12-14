@@ -7,6 +7,20 @@ package ld
 import "testing"
 
 func TestOwnershipMapCalls(t *testing.T) {
+	const copyMap = "runtime.ownershipIntMapCopy"
+	if !ownershipMapEntry(copyMap) {
+		t.Fatal("missing integer map copy")
+	}
+	for _, kind := range []string{"Int", "String", "IntPointer", "StringPointer"} {
+		for _, op := range []string{"Load", "Next", "Store", "Delete", "Clear", "Copy"} {
+			to := "runtime.ownership" + kind + "Map" + op
+			want := kind == "Int" && (op == "Next" || op == "Store")
+			if ownershipIndexCall(copyMap, to) != want || ownershipIndexCall(to, copyMap) {
+				t.Errorf("invalid copy edge involving %s", to)
+			}
+		}
+	}
+
 	const value = "runtime.ownershipPointerMapValue"
 	if !ownershipMapEntry(value) {
 		t.Fatal("missing pointer map value operation")

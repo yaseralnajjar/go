@@ -14,16 +14,42 @@ import (
 // p, ok := <-ch. Neither the result conversions nor the declarations
 // may perform other operations, particularly another receive.
 func optionalReceive(n ir.Node) *ir.UnaryExpr {
+	return receivePairSource(n, nil)
+}
+
+// The reader separates a select's receive from the assignment of its
+// two temporaries. Match both halves before treating the pair as guarded.
+func selectedPair(cc *ir.CommClause) *ir.AssignListStmt {
+	if len(cc.Init()) != 0 || len(cc.Body) == 0 || cc.Comm == nil || cc.Comm.Op() != ir.OSELRECV2 {
+		return nil
+	}
+	if receivePairSource(cc.Body[0], cc.Comm) == nil {
+		return nil
+	}
+	return cc.Body[0].(*ir.AssignListStmt)
+}
+
+func receivePairSource(n, selected ir.Node) *ir.UnaryExpr {
 	as, ok := n.(*ir.AssignListStmt)
 	if !ok || as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) != 2 || len(as.Rhs) != 2 || len(as.Init()) != 2 {
 		return nil
 	}
 	first, ok := as.Rhs[0].(*ir.ConvExpr)
-	if !ok || first.Op() != ir.OCONVNOP || len(first.Init()) != 1 {
+	if !ok || first.Op() != ir.OCONVNOP {
 		return nil
 	}
-	inner, ok := first.Init()[0].(*ir.AssignListStmt)
-	if !ok || inner.Op() != ir.OAS2RECV || !inner.Def || len(inner.Rhs) != 1 || len(inner.Lhs) != 2 || len(inner.Init()) != 2 {
+	op := ir.OSELRECV2
+	if selected == nil {
+		if len(first.Init()) != 1 {
+			return nil
+		}
+		selected = first.Init()[0]
+		op = ir.OAS2RECV
+	} else if len(first.Init()) != 0 {
+		return nil
+	}
+	inner, ok := selected.(*ir.AssignListStmt)
+	if !ok || inner.Op() != op || !inner.Def || len(inner.Rhs) != 1 || len(inner.Lhs) != 2 || len(inner.Init()) != 2 {
 		return nil
 	}
 	recv, ok := inner.Rhs[0].(*ir.UnaryExpr)
@@ -31,17 +57,22 @@ func optionalReceive(n ir.Node) *ir.UnaryExpr {
 		first.X != inner.Lhs[0] || as.Rhs[1] != inner.Lhs[1] || !types.Identical(first.Type(), recv.Type()) {
 		return nil
 	}
-	for i, want := range []*types.Type{recv.Type(), types.Types[types.TBOOL]} {
-		for _, a := range []*ir.AssignListStmt{as, inner} {
-			decl, ok := a.Init()[i].(*ir.Decl)
-			v, named := a.Lhs[i].(*ir.Name)
-			if !ok || !named || decl.X != v || len(decl.Init()) != 0 || ir.IsBlank(v) || v.Defn != a ||
-				v.Class != ir.PAUTO || v.IsClosureVar() || v.Addrtaken() || v.AutoTemp() != (a == inner) || !types.Identical(v.Type(), want) {
-				return nil
-			}
-		}
+	if !receiveBindings(as, recv, false) || !receiveBindings(inner, recv, true) {
+		return nil
 	}
 	return recv
+}
+
+func receiveBindings(as *ir.AssignListStmt, recv *ir.UnaryExpr, temporary bool) bool {
+	for i, want := range []*types.Type{recv.Type(), types.Types[types.TBOOL]} {
+		decl, ok := as.Init()[i].(*ir.Decl)
+		v, named := as.Lhs[i].(*ir.Name)
+		if !ok || !named || decl.X != v || len(decl.Init()) != 0 || ir.IsBlank(v) || v.Defn != as ||
+			v.Class != ir.PAUTO || v.IsClosureVar() || v.Addrtaken() || v.AutoTemp() != temporary || !types.Identical(v.Type(), want) {
+			return false
+		}
+	}
+	return true
 }
 
 type receiveGuard struct {

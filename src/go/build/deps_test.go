@@ -185,7 +185,10 @@ var depsRules = `
 	unicode !< strconv;
 
 	# STR is basic string and buffer manipulation.
-	RUNTIME, io, unicode/utf8, unicode/utf16, unicode
+	unicode/utf8, unicode
+	< internal/byteview;
+
+	RUNTIME, io, unicode/utf16, internal/byteview
 	< bytes, strings
 	< bufio;
 

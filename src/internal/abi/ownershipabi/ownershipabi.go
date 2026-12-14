@@ -18,13 +18,21 @@ const (
 )
 
 // The cooperative scheduler uses the local P ring exclusively. Each direct
-// spawn has a unique slot. Keep both limits powers of two so even builds
+// spawn has a unique slot. Keep the fixed sizes powers of two so builds
 // without optimization can index the fixed storage without a panic path.
 const (
 	MaxWorkers     = 64
 	MaxChannels    = 4
-	MaxBuffered    = 256
+	InlineBuffered = 256
 	MaxSelectCases = 64 // one bit per case in a readiness mask
+)
+
+// The checked linux/amd64 allocator uses the same 48-bit byte limit
+// as runtime.maxAlloc. A shared channel stores one mailbox per slot.
+// The runtime checks the actual mailbox size against this contract.
+const (
+	MailboxBytes = 24
+	MaxBuffered  = (1 << 48) / MailboxBytes
 )
 
 // FuncFlagUnbounded marks a checked body without a worker progress bound.

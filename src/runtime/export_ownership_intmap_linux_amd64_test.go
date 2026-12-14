@@ -10,6 +10,7 @@ import "unsafe"
 
 type OwnershipTestIntMap = ownershipIntMap
 
+var OwnershipIntMapCopy = ownershipIntMapCopy
 var OwnershipIntMapStore = ownershipIntMapStore
 var OwnershipIntMapLoad = ownershipIntMapLoad
 var OwnershipIntMapNext = ownershipIntMapNext

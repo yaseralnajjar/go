@@ -42,6 +42,16 @@ func main(){
 // so SSA cannot discharge a check independently.
 func TestInvalidInduction(t *testing.T) {
 	for _, tc := range []struct{ name, loop string }{
+		{"scan negative", "i:=-1;for ;i<len(s);i++{_=s[i]}"},
+		{"scan stride", "var i int;for ;i<len(s);i+=2{_=s[i]}"},
+		{"scan reset", "var i int;for ;i<len(s);i++{i=-1;_=s[i:]}"},
+		{"scan alias", "i:=0;for ;i<len(s);i++{inc(&i);_=s[i]}"},
+		{"scan gap", "i:=0;if len(s)>0{i=-1};for ;i<len(s);i++{_=s[i]}"},
+		{"scan sibling", "var i int;for ;i<len(t);i++{_=s[i]}"},
+		{"scan fallthrough", "var i int;for ;i<len(s);i++{_=s[i]};_=s[i]"},
+		{"scan changed length", "n:=len(s);n++;var i int;for ;i<n;i++{_=s[i]}"},
+		{"scan one past", "var i int;for ;i<=len(s);i++{_=s[i]}"},
+		{"scan continue", "var i int;for ;i<len(s);i++{if i==0{i=-2;continue};_=s[i]}"},
 		{"negative", "for i:=-1;i<len(s);i++{_=s[i]}"},
 		{"one past", "for i:=0;i<=len(s);i++{_=s[i]}"},
 		{"mismatched header", "for i:=0;i<len(s);i++{_=t[i]}"},
@@ -80,6 +90,14 @@ func main(){s:=make([]int,2);t:=make([]int,3);f(s,t)}`)
 // A loop can stay in bounds and still fail to make progress. All
 // functions on a worker path must be checked, even with no indexing.
 func TestWorkerInduction(t *testing.T) {
+	for _, init := range []string{"for i:=0;", "var i int;for ;"} {
+		t.Run(init, func(t *testing.T) {
+			checkWorkerInduction(t, init)
+		})
+	}
+}
+
+func checkWorkerInduction(t *testing.T, init string) {
 	for _, update := range []string{"i--", "dec(&i)", "i,_=i-1,0", "func(){i--}()", "for i=range 2{};i=-1"} {
 		t.Run(update, func(t *testing.T) {
 			dir := setup(t)
@@ -88,7 +106,7 @@ func dec(p *int){*p--}
 //go:noinline
 func scan(s []int)int{
 	n:=0
-	for i:=0;i<len(s);i++{n++;`+update+`}
+	`+init+`i<len(s);i++{n++;`+update+`}
 	return n
 }
 func worker(c chan int){var a [2]int;c<-scan(a[:])}
@@ -100,4 +118,28 @@ func main(){c:=make(chan int);go worker(c);_= <-c}`)
 			}
 		})
 	}
+}
+
+// A zero declaration and a nonzero assignment can each establish the
+// starting bound. Only the condition relates that value to this slice.
+func TestScanIndex(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func scan(b []byte)int{
+	end:=len(b)
+	var i int
+	for ;i<end;i++{
+		if b[i]==0 {continue}
+		if b[i]==255{return len(b[i:])}
+	}
+	i=1
+	for ;i<len(b);i++{if b[i]==3 {break}}
+	return i
+}
+func main(){
+	var b []byte
+	if scan(b)!=1||scan([]byte{0,0,255,7})!=2||scan([]byte{3,2,1,3,1})!=3{return}
+	println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
 }

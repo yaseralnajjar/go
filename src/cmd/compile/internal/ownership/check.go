@@ -67,8 +67,12 @@ func Check(pkg *ir.Package) {
 	messages := messageFactories(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	lowerMessages(pkg, messages)
+	var runtimePkg *types.Pkg
 	for _, dep := range pkg.Imports {
-		if dep.Path == "unsafe" && !droppedAliases || dep.Path == "runtime" || dep.Path == "internal/race" {
+		if dep.Path == "runtime" {
+			runtimePkg = dep
+		}
+		if dep.Path == "unsafe" && !droppedAliases || dep.Path == "internal/race" {
 			base.Errorf("ownership: import of %q is unsupported", dep.Path)
 			return
 		}
@@ -108,6 +112,9 @@ func Check(pkg *ir.Package) {
 	}
 	lowerClosureResults(pkg)
 	lowerWorkerLiterals(pkg, &tasks)
+	if runtimePkg != nil && base.Errors() == before && !lowerWorkerExits(pkg, runtimePkg) {
+		base.Errorf("ownership: import of %q is unsupported except for direct Goexit calls at worker entries", "runtime")
+	}
 	if base.Errors() != before {
 		return
 	}
@@ -451,6 +458,13 @@ func Check(pkg *ir.Package) {
 	base.Ctxt.Ownership = base.Errors() == 0
 	if base.Ctxt.Ownership {
 		recordSummaries(pkg, checked, writes)
+		for _, fn := range checked {
+			for _, v := range pkg.OwnershipByteViews[fn] {
+				if !validByteView(fn, v, pkg.OwnershipSummaries[v.Target]) {
+					reject(v.Conv, "string parameter may retain borrowed bytes")
+				}
+			}
+		}
 		// Recheck provisional local facts after every body has been
 		// checked. A borrowed result cannot replace its own backing owner.
 		for _, call := range replacementCalls {

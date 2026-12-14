@@ -233,8 +233,8 @@ func (c *checker) initHandoff() {
 	}
 }
 
-func sharedChan(pos src.XPos, typ *types.Type, index int, capacity, size int64) ir.Node {
-	ch := typecheck.Call(pos, typecheck.LookupRuntime("ownershipSharedChan"), ir.Nodes{ir.NewUintptr(pos, int64(index)), ir.NewUintptr(pos, capacity), ir.NewUintptr(pos, size)}, false)
+func sharedChan(pos src.XPos, typ *types.Type, index int, capacity ir.Node, size int64) ir.Node {
+	ch := typecheck.Call(pos, typecheck.LookupRuntime("ownershipSharedChan"), ir.Nodes{ir.NewUintptr(pos, int64(index)), capacity, ir.NewUintptr(pos, size)}, false)
 	return typecheck.ConvNop(ch, typ)
 }
 
@@ -426,7 +426,7 @@ func (c *checker) finishWorkers() {
 			args = append(args, site.dictionary)
 		}
 		for i, slot := range site.slots {
-			args = append(args, sharedChan(pos, params[i].Type, slot, 0, 0))
+			args = append(args, sharedChan(pos, params[i].Type, slot, ir.NewUintptr(pos, 0), 0))
 		}
 		for i := len(site.slots); i < len(params); i++ {
 			var idx ir.Node

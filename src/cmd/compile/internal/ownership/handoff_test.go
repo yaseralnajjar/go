@@ -438,12 +438,13 @@ func TestSharedChannelCapacity(t *testing.T) {
 func w(c chan<- int8){c<- -1}
 func main(){c:=make(chan int8,0);go w(c);v:=<-c;if v== -1{println("pass")}}`)
 	compareOutputs(t, dir, "pass\n")
-	for _, capExpr := range []string{"n", "hint()"} {
+	for _, capExpr := range []string{"hint()", "int16(small())", "int8(small())", "hint() & -1", "min(hint(),1025)", "max(hint(),0)", "min(max(hint(),-1),1025)", fmt.Sprint(ownershipabi.MaxBuffered + 1)} {
 		write(t, dir, "main.go", `package main
 func hint()int{println("evaluated");return 2}
+func small() uint16{return 65535}
 func w(c <-chan int){<-c}
 func main(){n:=2;_=n;c:=make(chan int,`+capExpr+`);go w(c);c<-1;c<-2}`)
-		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "shared channel capacity must be a constant") {
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "cannot prove shared channel capacity") {
 			t.Fatalf("dynamic capacity %s: %v\n%s", capExpr, err, out)
 		}
 	}

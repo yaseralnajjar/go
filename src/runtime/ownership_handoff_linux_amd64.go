@@ -44,7 +44,7 @@ type ownershipMailbox struct {
 const (
 	ownershipQueueLimit  = ownershipabi.MaxWorkers + 1
 	ownershipWorkerMask  = ownershipabi.MaxWorkers - 1
-	ownershipBufferMask  = ownershipabi.MaxBuffered - 1
+	ownershipBufferMask  = ownershipabi.InlineBuffered - 1
 	ownershipChannelMask = ownershipabi.MaxChannels - 1
 )
 
@@ -67,7 +67,8 @@ type ownershipChannel struct {
 	capacity, head, count uintptr
 	elemBytes             uintptr // zero for a scalar channel
 	closed                bool
-	buffer                [ownershipabi.MaxBuffered]ownershipMailbox
+	buffer                [ownershipabi.InlineBuffered]ownershipMailbox
+	ring                  *notInHeap // owns all slots when capacity exceeds the inline buffer
 }
 
 var ownershipHandoff ownershipScheduler
@@ -91,10 +92,7 @@ func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer {
 	}
 	h := &ownershipHandoff.channels[index&ownershipChannelMask]
 	if getg() == &ownershipMainG {
-		if capacity > ownershipabi.MaxBuffered || h.initialized {
-			ownershipFatal()
-		}
-		h.initialized, h.capacity, h.elemBytes = true, capacity, elemBytes
+		ownershipBufferInit(h, capacity, elemBytes)
 	} else if !h.initialized {
 		ownershipFatal()
 	}
@@ -368,8 +366,8 @@ func ownershipWorkerExchangePointer(channel unsafe.Pointer, value *notInHeap, se
 	return ownershipExchangePointerCore(ownershipCaller(channel, true), value, sending, false)
 }
 
-// Only range may observe a closed pointer channel. A nil payload ends
-// iteration without introducing a nil owner into the loop body.
+// A range or a guarded comma-ok receive can observe a closed pointer
+// channel. A nil payload never introduces a live owner.
 //
 //go:nosplit
 //go:noinline
@@ -387,14 +385,15 @@ func ownershipDrainPointer(channel unsafe.Pointer) (*notInHeap, bool) {
 //go:nowritebarrierrec
 func ownershipExchangePointerCore(own *ownershipMailbox, value *notInHeap, sending, draining bool) (*notInHeap, bool) {
 	h := &ownershipHandoff.channels[own.channel&ownershipChannelMask]
-	if draining && (sending || own.state != ownershipIdle) || sending && h.closed {
+	if draining && (sending || own.state != ownershipIdle && own.state != ownershipSelectedRecv) || sending && h.closed {
 		ownershipFatal()
 	}
 	if own.state == ownershipSelectedSend || own.state == ownershipSelectedRecv {
 		// The match removed all other offers. A selected sender has
 		// already lost the object, even if the receiver has freed it.
 		result, cancelled := own.payload, own.stopping
-		if sending != (own.state == ownershipSelectedSend) || sending != (result == nil) {
+		if sending != (own.state == ownershipSelectedSend) || own.closed && (!draining || !h.closed) ||
+			(sending || own.closed) != (result == nil) {
 			ownershipFatal()
 		}
 		own.payload = nil
@@ -698,18 +697,7 @@ func ownershipSchedule() {
 		if !ownershipWaitLinks(&q.sendq, nil, nil) || !ownershipWaitLinks(&q.recvq, nil, nil) {
 			ownershipFatal()
 		}
-		for ch.count != 0 {
-			msg := &ch.buffer[ch.head&ownershipBufferMask]
-			if ch.elemBytes != 0 {
-				ownershipFree(unsafe.Pointer(msg.payload), ch.elemBytes)
-				msg.payload = nil
-			}
-			ch.head++
-			if ch.head == ch.capacity {
-				ch.head = 0
-			}
-			ch.count--
-		}
+		ownershipBufferRelease(ch)
 	}
 	ownershipStackFree(&ownershipMainG)
 	if deadlocked {
@@ -845,35 +833,17 @@ func ownershipWaitMatch(own *ownershipMailbox, sending bool) (*ownershipMailbox,
 		if h.capacity != 0 && !sending {
 			// A sender blocked on a full buffer. Give the receiver the
 			// oldest item and install that sender's payload at the tail.
-			if h.count != h.capacity {
-				ownershipFatal()
-			}
-			msg := &h.buffer[h.head&ownershipBufferMask]
+			msg := ownershipBufferSlot(h, ownershipRotate)
 			peer.word, msg.word = msg.word, peer.word
 			peer.payload, msg.payload = msg.payload, peer.payload
-			h.head++
-			if h.head == h.capacity {
-				h.head = 0
-			}
 		}
 		return peer, waiter
 	}
 	if sending && h.count < h.capacity {
-		tail := h.head + h.count
-		if tail >= h.capacity {
-			tail -= h.capacity
-		}
-		h.count++
-		return &h.buffer[tail&ownershipBufferMask], nil
+		return ownershipBufferSlot(h, ownershipEnqueue), nil
 	}
 	if !sending && h.count != 0 {
-		msg := &h.buffer[h.head&ownershipBufferMask]
-		h.head++
-		if h.head == h.capacity {
-			h.head = 0
-		}
-		h.count--
-		return msg, nil
+		return ownershipBufferSlot(h, ownershipDequeue), nil
 	}
 	first, last := block.first, block.last
 	if !ownershipWaitLinks(block, first, last) {

@@ -53,6 +53,33 @@ cases = {
         }""",
         "valid()",
     ),
+    "utf8.RuneCount": (
+        "unicode/utf8",
+        """func count() bool {
+            p:=[]byte{0x61,0xc2,0xa2,0xff,0xc2}
+            return utf8.RuneCount(p)==4 && utf8.RuneCountInString(string(p[1:]))==3
+        }""",
+        "count()",
+    ),
+    "bytes.Index": (
+        "bytes",
+        """func index() bool {
+            p:=[]byte{'a','b','a','b','a'}
+            sub:=[]byte{'a','b','a'}
+            return bytes.Index(p,sub)==0 && bytes.LastIndex(p,sub)==2 &&
+                bytes.Count(p,sub)==1 && bytes.HasPrefix(p,sub) && bytes.HasSuffix(p,sub)
+        }""",
+        "index()",
+    ),
+    "bytes.EqualFold": (
+        "bytes",
+        """func fold() bool {
+            kelvin:=[]byte{0xe2,0x84,0xaa}
+            return !bytes.Equal(kelvin,[]byte{'K'}) && bytes.EqualFold(kelvin,[]byte{'k'}) &&
+                bytes.ContainsAny(kelvin,"KK") && bytes.IndexRune(kelvin,'K')==0
+        }""",
+        "fold()",
+    ),
     "utf8.ValidRune": ("unicode/utf8", "", "utf8.ValidRune(0x1f336) && !utf8.ValidRune(0xd800)"),
     "constraints.Integer": (
         "golang.org/x/exp/constraints",
@@ -206,8 +233,8 @@ def main():
             for source in sorted((here.parent / "bench").glob("*/main.go")):
                 report[source.parent.name] = compare(fork, official, source, app, env)
             # Compare ordinary code and debug information for APIs outside
-            # the checked subsets of sync, sync/atomic and errors.
-            for name in ("typedatomic.go", "typedsync.go", "joinederrors.go"):
+            # the checked subsets of sync, sync/atomic, errors and bytes.
+            for name in ("typedatomic.go", "typedsync.go", "joinederrors.go", "byteio.go"):
                 source = here / name
                 stock = check(official, source, app, dict(env, GOCACHE=str(root / "stock-cache")))
                 ordinary = check(fork, source, app, dict(env, GOCACHE=str(root / "fork-cache")))

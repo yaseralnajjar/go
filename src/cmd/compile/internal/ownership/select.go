@@ -184,6 +184,18 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 			reject(comm, "select requires a named destination on the shared channel")
 			return nil, nil, nil
 		}
+		if pair := selectedPair(active); pair != nil {
+			// Record the source channel and final bindings for the
+			// independent transfer audit. Restore the frontend's ordinary
+			// comma-ok form only in the winning arm.
+			source := ir.Copy(comm).(*ir.AssignListStmt)
+			source.Lhs = pair.Lhs
+			active.Comm = source
+			active.Body = active.Body[1:]
+			comm.SetOp(ir.OAS2RECV)
+			pair.Rhs[0].(*ir.ConvExpr).SetInit(ir.Nodes{comm})
+			return pair, recv.X, nil
+		}
 		if recv.Type().IsPtr() {
 			if !comm.Def || ir.IsBlank(dst) || !ir.IsBlank(comm.Lhs[1]) || len(recv.Init()) != 0 {
 				reject(comm, "pointer receive requires a fresh local owner")

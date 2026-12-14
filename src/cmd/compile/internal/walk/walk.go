@@ -30,6 +30,9 @@ func Walk(fn *ir.Func) {
 		if plans := typecheck.Target.OwnershipClosures[fn]; len(plans) != 0 && !lowerStoredClosures(fn, plans) {
 			return
 		}
+		if views := typecheck.Target.OwnershipByteViews[fn]; len(views) != 0 && !ownership.LowerByteViews(fn, views) {
+			return
+		}
 		if rt := survivingMapRType(fn); rt != nil {
 			base.ErrorfAt(rt.Pos(), 0, "ownership: unsupported use of a scalar map type descriptor")
 			return

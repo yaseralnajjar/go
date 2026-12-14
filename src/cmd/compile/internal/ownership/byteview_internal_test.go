@@ -1,0 +1,75 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"testing"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+)
+
+func TestByteViewProof(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("view.proof", "proof")
+	str := types.Types[types.TSTRING]
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	sig := types.NewSignature(nil, []*types.Field{types.NewField(pos, nil, str), types.NewField(pos, nil, str)}, nil)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("check"), sig)
+	other := ir.NewFunc(pos, pos, pkg.Lookup("other"), sig)
+	for _, which := range []string{"valid", "target", "slot", "base", "scope", "bound", "conversion", "deferred", "sibling", "duplicate use", "duplicate proof", "missing call", "result retains", "missing summary"} {
+		t.Run(which, func(t *testing.T) {
+			caller := ir.NewFunc(pos, pos, pkg.Lookup("caller"), sig)
+			b := ir.NewNameAt(pos, pkg.Lookup("b"), buf)
+			b.Class, b.Curfn = ir.PAUTO, caller
+			x := ir.NewSliceExpr(pos, ir.OSLICE, b, ir.NewInt(pos, 1), ir.NewInt(pos, 2), nil)
+			x.SetType(buf)
+			arg := ir.NewConvExpr(pos, ir.OBYTES2STR, str, x)
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{arg, ir.NewString(pos, "x")})
+			caller.Body = ir.Nodes{call}
+			v, ok := byteViewSource(arg)
+			if !ok {
+				t.Fatal("invalid fixture")
+			}
+			v.Call, v.Target = call, fn
+			views := []ir.OwnershipByteView{v}
+			facts := map[*ir.Func]ir.OwnershipSummary{fn: {ReadOnly: []byte{3}}}
+			switch which {
+			case "target":
+				call.Fun = other.Nname
+			case "slot":
+				v.Index = 1
+				views[0] = v
+			case "base":
+				x.X = ir.NewNameAt(pos, pkg.Lookup("c"), buf)
+			case "scope":
+				b.Curfn = other
+			case "bound":
+				x.High = ir.NewInt(pos, 3)
+			case "conversion":
+				arg.SetOp(ir.OBYTES2STRTMP)
+			case "deferred":
+				call.GoDefer = true
+			case "sibling":
+				call.Args[1] = ir.NewCallExpr(pos, ir.OCALLFUNC, other.Nname, nil)
+			case "duplicate use":
+				caller.Body = append(caller.Body, ir.NewCallExpr(pos, ir.OCALLFUNC, other.Nname, ir.Nodes{arg, ir.NewString(pos, "x")}))
+			case "duplicate proof":
+				views = append(views, v)
+			case "missing call":
+				caller.Body = nil
+			case "result retains":
+				facts[fn] = ir.OwnershipSummary{ReadOnly: []byte{2}}
+			case "missing summary":
+				delete(facts, fn)
+			}
+			if ok := verifyByteViews(caller, views, facts) == nil; ok != (which == "valid") {
+				t.Fatalf("accepted=%v", ok)
+			}
+		})
+	}
+}

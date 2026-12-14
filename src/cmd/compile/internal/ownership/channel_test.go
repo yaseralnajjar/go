@@ -283,6 +283,24 @@ func TestPrivateChannelTransitions(t *testing.T) {
 	}
 }
 
+func TestPrivateChannelSize(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){
+	n:=2
+	m:=n
+	c:=make(chan int,m)
+	c<-7
+	c<-8
+	x:=<-c
+	c<-9
+	y:=<-c
+	z:=<-c
+	if cap(c)==n&&len(c)==0&&x==7&&y==8&&z==9{println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+}
+
 func TestPrivateChannelRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, body, want string }{
@@ -291,7 +309,8 @@ func TestPrivateChannelRejections(t *testing.T) {
 		{"large", "c:=make(chan int,1<<30);close(c)", "stack limit"},
 		{"late_index", "var a [1]int;c:=make(chan int,1);c<-1;if a[len(c)]==0{println(\"bad\")}", "panicBounds"},
 		{"zero_divisor", "c:=make(chan int,2); x:=2; if x/len(c)==1{println(\"pass\")}", "panicdivide"},
-		{"variable", "n:=2;c:=make(chan int,n);close(c)", "positive constant"},
+		{"variable", "n:=2;n++;c:=make(chan int,n);close(c)", "positive constant"},
+		{"changed sign", "n:=uint16(65535);m:=int16(n);c:=make(chan int,m);close(c)", "positive constant"},
 		{"element", "c:=make(chan **int,1);close(c)", "scalar elements"},
 		{"emptyPointer", "c:=make(chan *int,1);close(c);p:=<-c;_=*p", "queued owner"},
 		{"readAfterSend", "c:=make(chan *int,1);p:=new(int);c<-p;_=*p", "expected a live owner"},

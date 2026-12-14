@@ -1,0 +1,36 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership
+
+package runtime
+
+// OwnershipTestBuffer is a detached scalar channel with no waiters.
+type OwnershipTestBuffer struct{ ch ownershipChannel }
+
+func (b *OwnershipTestBuffer) Init(n int) {
+	ownershipBufferInit(&b.ch, uintptr(n), 0)
+}
+
+func (b *OwnershipTestBuffer) Push(word uint64) {
+	ownershipBufferSlot(&b.ch, ownershipEnqueue).word = word
+}
+
+func (b *OwnershipTestBuffer) Pop() uint64 {
+	return ownershipBufferSlot(&b.ch, ownershipDequeue).word
+}
+
+func (b *OwnershipTestBuffer) Replace(word uint64) uint64 {
+	m := ownershipBufferSlot(&b.ch, ownershipRotate)
+	old := m.word
+	m.word = word
+	return old
+}
+
+func (b *OwnershipTestBuffer) Len() int { return int(b.ch.count) }
+
+func (b *OwnershipTestBuffer) Free() bool {
+	ownershipBufferRelease(&b.ch)
+	return !b.ch.initialized && b.ch.ring == nil && b.ch.count == 0
+}

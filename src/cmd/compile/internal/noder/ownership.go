@@ -18,6 +18,18 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	for _, p := range noders {
 		syntax.Inspect(p.file, func(n syntax.Node) bool {
 			switch n := n.(type) {
+			case *syntax.Name:
+				// Check the original source before folding constants or
+				// dropping type references. The IR pass separately checks
+				// every use of Goexit before eliminating the runtime import.
+				if pw.curpkg.Path() == "main" {
+					obj := pw.info.Uses[n]
+					// Rewriting range-over-func can already have inserted
+					// private runtime names that are not source imports.
+					if obj != nil && obj.Exported() && obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && obj != obj.Pkg().Scope().Lookup("Goexit") {
+						pw.errorf(n, "ownership: runtime.%s is unsupported", obj.Name())
+					}
+				}
 			case *syntax.ImportDecl:
 				// A blank import can accompany unused linkname declarations.
 				// It cannot supply an identifier, including to generic bodies.

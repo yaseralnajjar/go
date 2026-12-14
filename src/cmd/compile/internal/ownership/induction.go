@@ -15,7 +15,7 @@ import (
 func BoundedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	c := checker{fn: fn}
 	c.loopIndices(loop)
-	if len(c.indices) != 0 {
+	if len(c.indices) != 0 || c.scanCounter(loop) != nil {
 		return true
 	}
 	lo, _, _ := c.bisection(loop)
@@ -114,4 +114,43 @@ func writesIndex(n, i, j ir.Node) bool {
 		return target(n.Key) || target(n.Value)
 	}
 	return false
+}
+
+// A scan may keep its counter after the loop, as in utf8.RuneCount.
+// A unit step below len always progresses without overflow, even on
+// continue. This establishes termination regardless of the initial
+// value. Removing an index check additionally requires a lower bound.
+func (c *checker) scanCounter(loop *ir.ForStmt) *ir.Name {
+	test, ok := loop.Cond.(*ir.BinaryExpr)
+	if !ok || test.Op() != ir.OLT || len(test.Init()) != 0 || len(loop.Init()) != 0 {
+		return nil
+	}
+	i, ok := test.X.(*ir.Name)
+	if !ok || i.Curfn != c.fn || i.Class != ir.PAUTO || i.Addrtaken() || i.IsClosureVar() || !i.Type().IsKind(types.TINT) {
+		return nil
+	}
+	post, ok := loop.Post.(*ir.AssignOpStmt)
+	if !ok || post.X != i || post.AsOp != ir.OADD || !integerLiteral(post.Y, 1) || len(post.Init()) != 0 {
+		return nil
+	}
+	if c.stableHeader(test.Y) == nil || writesIndices(loop.Body, i, nil) {
+		return nil
+	}
+	return i
+}
+
+// Only the immediately preceding store can seed this proof. Its
+// value dominates the test but need not be less than len until the
+// true edge. Discard the fact on exit, including a break edge.
+func (c *checker) scanStatement(prev ir.Node, loop *ir.ForStmt) ir.Node {
+	if as, ok := prev.(*ir.AssignStmt); ok && as.Op() == ir.OAS && (as.Y == nil || bound(as.Y, -1) >= 0) {
+		if i := c.scanCounter(loop); i != nil && as.X == i {
+			mark := len(c.indices)
+			c.indices = append(c.indices, indexFact{i, nil})
+			n := c.stmt(loop, true)
+			c.indices = c.indices[:mark]
+			return n
+		}
+	}
+	return c.stmt(loop, true)
 }
