@@ -77,6 +77,12 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	startList := 0
 	last := c.snapshotLastUse(list)
 	for i, n := range list {
+		if c.shared != nil && n.Op() == ir.OAS2 && i+1 < len(list) {
+			if receive := c.optionalPointer(n, list[i+1]); receive != nil {
+				list[i] = receive
+				continue
+			}
+		}
 		list[i] = c.stmt(n, true)
 		// Exits inside this statement already include cleanup. Release
 		// on its normal edge as soon as a suffix of the drop stack is
@@ -166,7 +172,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 		n.Body = c.block(n.Body)
 		c.restoreBounds(mark, false)
 	}
-	c.loops = c.loops[:len(c.loops)-1]
+	c.loopExit(n)
 	c.dead = dead // the loop may execute zero times
 }
 
@@ -176,12 +182,19 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 func (c *checker) branches(n *ir.IfStmt) {
 	entry, dead := maps.Clone(c.live), c.dead
 	entryPinned := maps.Clone(c.pinned)
+	g := c.receiveGuards[n]
+	if g.owner != nil && !g.negated {
+		c.live[g.owner] = c.depth
+	}
 	n.Body = c.guardedBlock(n.Body, n.Cond, true)
 	thenLive, thenDead := c.live, c.dead
 	thenPinned := c.pinned
 
 	c.live, c.dead = entry, dead
 	c.pinned = entryPinned
+	if g.owner != nil && g.negated {
+		c.live[g.owner] = c.depth
+	}
 	n.Else = c.guardedBlock(n.Else, n.Cond, false)
 	// Only the continuing edge can reach the rest of this block.
 	if thenDead != c.dead {
@@ -214,6 +227,17 @@ func (c *checker) branches(n *ir.IfStmt) {
 	}
 }
 
+func (c *checker) copyOperand(n ir.Node) {
+	if c.plainLiteral(n) {
+		return
+	}
+	if aggregateArgument(n.Type()) {
+		c.place(n)
+		return
+	}
+	c.value(n)
+}
+
 // The frontend attaches a comma-ok read to the first result of a
 // parallel assignment. Check its operands where the frontend put them.
 func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
@@ -225,7 +249,7 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 	// destinations. Keep the assignment intact so order can save indices
 	// and operands before the first store. Map writes have separate lowering.
 	for _, v := range n.Lhs {
-		if !ir.IsBlank(v) && (!copyValue(v.Type()) || v.Op() == ir.OINDEXMAP) {
+		if !ir.IsBlank(v) && (!copyValue(v.Type()) && !aggregateArgument(v.Type()) || v.Op() == ir.OINDEXMAP) {
 			reject(n, "unsupported statement "+n.Op().String())
 			return
 		}
@@ -250,7 +274,7 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 	}
 	if n.Op() == ir.OAS2 && len(n.Lhs) == len(n.Rhs) {
 		for _, v := range n.Rhs {
-			c.value(v)
+			c.copyOperand(v)
 		}
 		return
 	}
@@ -415,13 +439,17 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				c.place(idx)
 				return n
 			}
-			if n.Y != nil && !c.plainLiteral(n.Y) {
-				c.value(n.Y)
+			if n.Y != nil {
+				c.copyOperand(n.Y)
 			}
 		}
 	case *ir.AssignListStmt:
 		if n.Op() == ir.OAS2RECV {
 			return c.receiveLocal(n, n.Rhs[0].(*ir.UnaryExpr), n.Lhs, allowOwner)
+		}
+		if recv := optionalReceive(n); recv != nil && c.shared[recv.X] {
+			reject(n, "pointer receive requires an immediate test of its status")
+			return n
 		}
 		if n.Op() == ir.OAS2 && len(n.Rhs) != 0 {
 			if inner := resultCallInit(n.Rhs[0]); inner != nil {
@@ -440,7 +468,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		case ir.OCLOSE:
 			if c.protocol.closes[n] && c.shared[n.X] {
 				ch := typecheck.ConvNop(n.X, types.Types[types.TUNSAFEPTR])
-				return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipClose"), ir.Nodes{ch}, false)
+				return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipClose"), ir.Nodes{ch, ir.NewBool(n.Pos(), n.X.Type().Elem().IsPtr())}, false)
 			}
 			return c.closeLocal(n, allowOwner)
 		case ir.ORECV:
@@ -528,6 +556,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			c.switchScope.join(c)
 			first = c.switchScope.firstOwner
 		case len(c.loops) != 0:
+			c.loopEdge(n)
 			first = c.loops[len(c.loops)-1].firstOwner
 		default:
 			reject(n, "unsupported branch")

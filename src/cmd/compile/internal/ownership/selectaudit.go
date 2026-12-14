@@ -1,0 +1,138 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"go/constant"
+)
+
+// A parked select commits a move before its frame resumes. Independently
+// compare each pointer registration and the first operation of its arm
+// with the original communication. The resumed arm must put the payload
+// in the right cleanup slot even if its only continuation is cancellation.
+func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.SwitchStmt) {
+	if len(sel.Cases) != len(register) || len(sw.Cases) != len(register) {
+		reject(sel, "inconsistent number of registered select operations")
+		return
+	}
+	for i, cc := range sel.Cases {
+		var channel ir.Node
+		var owner *ir.Name
+		send, sending := cc.Comm.(*ir.SendStmt)
+		if sending {
+			channel = send.Chan
+			owner, _ = send.Value.(*ir.Name)
+		} else {
+			as := cc.Comm.(*ir.AssignListStmt)
+			channel = as.Rhs[0].(*ir.UnaryExpr).X
+			owner, _ = as.Lhs[0].(*ir.Name)
+		}
+		if !channel.Type().Elem().IsPtr() {
+			continue
+		}
+		arm := sw.Cases[i]
+		if owner == nil || !types.Identical(channel.Type().Elem(), owner.Type()) ||
+			i == len(register)-1 && len(arm.List) != 0 ||
+			i != len(register)-1 && (len(arm.List) != 1 || bound(arm.List[0], -1) != int64(i)) ||
+			!registeredPointer(register[i], channel, owner, i, sending) ||
+			!selectedPointer(arm.Body, channel, owner, c.dropSlot(owner), sending) {
+			reject(cc, "unverified pointer transfer in select")
+		}
+	}
+}
+
+func selectAddress(n, x ir.Node) bool {
+	conv, ok := n.(*ir.ConvExpr)
+	return ok && conv.Op() == ir.OCONVNOP && conv.X == x && len(conv.Init()) == 0 && conv.Type().IsUnsafePtr()
+}
+
+func registeredPointer(n, channel ir.Node, owner *ir.Name, index int, sending bool) bool {
+	if borrowRuntimeCall(n) != "ownershipRegister" || len(n.Init()) != 0 {
+		return false
+	}
+	args := n.(*ir.CallExpr).Args
+	return len(args) == 5 && selectAddress(args[0], channel) && bound(args[1], -1) == int64(index) &&
+		ir.IsConst(args[2], constant.Bool) && ir.BoolVal(args[2]) == sending && bound(args[3], -1) == 0 &&
+		(sending && selectAddress(args[4], owner) || !sending && ir.IsNil(args[4]))
+}
+
+func selectedPointer(body ir.Nodes, channel ir.Node, owner, slot *ir.Name, sending bool) bool {
+	if len(body) == 0 {
+		return false
+	}
+	b, ok := body[0].(*ir.BlockStmt)
+	if !ok || len(b.Init()) != 0 {
+		return false
+	}
+	list := b.List
+	for len(list) != 0 && list[0].Op() == ir.ODCL {
+		if len(list[0].Init()) != 0 {
+			return false
+		}
+		list = list[1:]
+	}
+	if len(list) < 2 {
+		return false
+	}
+	as, ok := list[0].(*ir.AssignListStmt)
+	if !ok || as.Op() != ir.OAS2FUNC || len(as.Init()) != 0 || len(as.Lhs) != 2 || as.Lhs[0] != slot || len(as.Rhs) != 1 || !borrowExchange(as.Rhs[0], owner) {
+		return false
+	}
+	call := as.Rhs[0].(*ir.CallExpr)
+	if len(call.Init()) != 0 || !selectAddress(call.Args[0], channel) || ir.BoolVal(call.Args[2]) != sending {
+		return false
+	}
+	stop, ok := list[1].(*ir.IfStmt)
+	if !ok || len(stop.Init()) != 0 || stop.Cond != as.Lhs[1] || len(stop.Else) != 0 || len(stop.Body) < 2 || stop.Body[len(stop.Body)-1].Op() != ir.ORETURN {
+		return false
+	}
+	return singleGuardedDrop(stop.Body, slot)
+}
+
+func singleGuardedDrop(body ir.Nodes, slot *ir.Name) bool {
+	drops := 0
+	for _, stmt := range body {
+		if !ir.Any(stmt, func(n ir.Node) bool { return n == slot }) {
+			continue
+		}
+		if !guardedDrop(stmt, slot) {
+			return false
+		}
+		drops++
+	}
+	return drops == 1
+}
+
+func guardedDrop(stmt ir.Node, slot *ir.Name) bool {
+	guard, ok := stmt.(*ir.IfStmt)
+	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 {
+		return false
+	}
+	test, ok := guard.Cond.(*ir.BinaryExpr)
+	if !ok || test.X != slot || len(test.Init()) != 0 || test.Op() != ir.ONE || !ir.IsNil(test.Y) || len(guard.Body) != 1 ||
+		borrowRuntimeCall(guard.Body[0]) != "ownershipFree" || len(guard.Body[0].Init()) != 0 {
+		return false
+	}
+	args := guard.Body[0].(*ir.CallExpr).Args
+	return len(args) == 2 && args[0] == slot && bound(args[1], -1) == slot.Type().Elem().Size()
+}
+
+// A refill receives into a distinct slot. Cancellation owns both the old
+// value (if the move was conditional) and the incoming value (if matched).
+// The normal path may drop only the old value before committing the new one.
+func verifiedRefill(body ir.Nodes, channel ir.Node, old, incoming *ir.Name) bool {
+	if old == incoming || !types.Identical(old.Type(), incoming.Type()) || len(body) != 3 ||
+		!selectedPointer(body, channel, incoming, incoming, false) || !guardedDrop(body[1], old) {
+		return false
+	}
+	receive := body[0].(*ir.BlockStmt).List
+	if len(receive) != 2 || !singleGuardedDrop(receive[1].(*ir.IfStmt).Body, old) {
+		return false
+	}
+	store, ok := body[2].(*ir.AssignStmt)
+	return ok && store.Op() == ir.OAS && len(store.Init()) == 0 && store.X == old && store.Y == incoming
+}

@@ -26,6 +26,12 @@ func plain(t *types.Type) bool {
 	return scalar(t) || ((t.IsArray() || t.IsStruct()) && !t.HasPointers())
 }
 
+// A small pointer-free aggregate is copied in full across the call.
+// The caller and callee have distinct storage, with no alias to track.
+func aggregateArgument(t *types.Type) bool {
+	return t != nil && (t.IsStruct() || t.IsArray()) && !t.HasPointers() && t.Size() > 0 && t.Size() <= 128
+}
+
 func view(t *types.Type) bool { return t.IsSlice() && plain(t.Elem()) }
 
 func pointer(t *types.Type) bool { return t.IsPtr() && plain(t.Elem()) }
@@ -93,7 +99,7 @@ func Check(pkg *ir.Package) {
 			if plan := lowerOwnerMaps(fn); plan != nil {
 				ownedMaps[fn] = plan
 			}
-			lowerScalarInterfaces(fn, traps)
+			lowerLocalInterfaces(fn, traps)
 		})
 	}
 	if base.Errors() != before {
@@ -220,7 +226,10 @@ func Check(pkg *ir.Package) {
 		if base.Errors() != before {
 			continue
 		}
-		for _, f := range fn.Type().ParamsResults() {
+		for i, f := range fn.Type().ParamsResults() {
+			if i < fn.Type().NumParams() && aggregateArgument(f.Type) {
+				continue
+			}
 			if x, ok := f.Nname.(*ir.Name); ok && c.shared[x] {
 				continue
 			}
@@ -248,7 +257,7 @@ func Check(pkg *ir.Package) {
 			case captured.Type().IsChan():
 				// ClosureVars is available before walk constructs fn.Closures.
 				reject(captured, "private channel cannot be captured")
-			case !scalar(captured.Type()):
+			case !ValueCapture(captured.Type()):
 				reject(captured, "unsupported closure capture")
 			}
 		}
@@ -344,6 +353,8 @@ type checker struct {
 	captureDrops     map[*ir.Name]*ir.Name
 
 	protocol        channelProtocol
+	rangeReceive    *ir.AssignStmt // synthetic receive of the innermost pointer drain
+	receiveGuards   map[*ir.IfStmt]receiveGuard
 	workers         workerPlan
 	shared          map[ir.Node]bool // initialized channel locals or worker formals
 	channels        map[*ir.Name]*localChannel
@@ -383,6 +394,7 @@ type checker struct {
 }
 
 type loopScope struct {
+	carried           map[*ir.Name]carriedOwner
 	depth, firstOwner int
 	rangeRoot         *ir.Name // backing array borrowed for the entire iteration
 	defers            *rangeDefers
@@ -581,12 +593,13 @@ func (c *checker) move(at ir.Node, p *ir.Name) (depth, slot int, ok bool) {
 		reject(at, "cannot move a borrow or a moved owner")
 		return 0, -1, false
 	}
-	if len(c.loops) != 0 && depth <= c.loops[len(c.loops)-1].depth {
+	slot = slices.Index(c.heap, p)
+	if len(c.loops) != 0 && depth <= c.loops[len(c.loops)-1].depth && !c.carry(p, depth, slot) {
 		reject(at, "cannot move an enclosing owner across a loop backedge")
 		return 0, -1, false
 	}
 	delete(c.live, p)
-	return depth, slices.Index(c.heap, p), true
+	return depth, slot, true
 }
 
 func (c *checker) guardDrop(p *ir.Name) {

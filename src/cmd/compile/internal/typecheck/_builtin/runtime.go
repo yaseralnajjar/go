@@ -338,14 +338,15 @@ func ownershipWrite(s string)
 func ownershipWriteln(s string)
 func ownershipFatal()
 func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer
-func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value uint64)
+func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value uint64, payload unsafe.Pointer)
 func ownershipAwait() (int, bool)
 func ownershipChoose(ready uint64) int
 func ownershipChanReady(channel unsafe.Pointer, sending bool) bool
 func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int
 func ownershipWorkerID() int
 func ownershipSpawn(compute bool)
-func ownershipClose(c unsafe.Pointer)
+func ownershipClose(c unsafe.Pointer, pointer bool)
+func ownershipDrainPointer(c unsafe.Pointer) (*any, bool)
 func ownershipReceive(c unsafe.Pointer) (uint64, bool, bool)
 func ownershipExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)
 func ownershipWorkerExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)

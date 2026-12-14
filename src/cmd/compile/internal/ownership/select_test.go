@@ -59,7 +59,7 @@ func TestSharedTrySelectWorker(t *testing.T) {
 
 func TestSharedTrySelectReject(t *testing.T) {
 	for _, tc := range []struct{ name, kind, code, want string }{
-		{"pointer", "*int", "p:=new(int);select{case c<-p:default:}", "unsupported statement SELECT"},
+		{"pointer", "*int", "p:=new(int);select{case c<-p:default:};_=*p", "expected a live owner"},
 		{"moved", "int", "p:=new(int);select{case c<-0:q:=p;d:=make(chan *int,1);d<-q;default:};_=*p", "expected a live owner"},
 		{"private", "int", "q:=make(chan int,1);select{case q<-0:default:}", "direct send on the shared channel"},
 	} {

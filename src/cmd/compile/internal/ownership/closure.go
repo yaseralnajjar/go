@@ -57,7 +57,7 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 					continue
 				}
 				if !callbackSignature(lit.Func) {
-					reject(n, "stored local closure requires scalar parameters and at most one scalar result")
+					reject(n, "stored local closure requires value parameters and at most one scalar result")
 					continue
 				}
 				p := &ir.OwnershipClosure{Name: name, Definition: n, Literal: lit}
@@ -97,13 +97,20 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 	return bindings
 }
 
+// ValueCapture reports whether a local closure can capture this value
+// without extending any other allocation's lifetime. Walk rechecks it
+// after escape analysis chooses the capture representation.
+func ValueCapture(t *types.Type) bool {
+	return scalar(t) || aggregateArgument(t)
+}
+
 func callbackSignature(fn *ir.Func) bool {
 	t := fn.Type()
 	if t.IsVariadic() || t.HasShape() || t.NumResults() > 1 || fn.RangeParent != nil {
 		return false
 	}
-	for _, p := range t.ParamsResults() {
-		if !scalar(p.Type) {
+	for i, p := range t.ParamsResults() {
+		if !scalar(p.Type) && !(i < t.NumParams() && aggregateArgument(p.Type)) {
 			return false
 		}
 	}
@@ -112,7 +119,7 @@ func callbackSignature(fn *ir.Func) bool {
 
 // Freeze pointer captures before escape or loop rewriting can change their ABI.
 func planCaptures(host *ir.Func, plan *ir.OwnershipClosure, loopVars map[*ir.Name]bool, reassigned func(*ir.Name) bool) string {
-	const invalid = "stored local closure requires frame-local scalar captures or stable read-only pointers"
+	const invalid = "stored local closure requires frame-local value captures or stable read-only pointers"
 	fn := plan.Literal.Func
 	if len(fn.ClosureVars) == 0 {
 		return ""
@@ -126,7 +133,7 @@ func planCaptures(host *ir.Func, plan *ir.OwnershipClosure, loopVars map[*ir.Nam
 			return invalid
 		}
 		switch {
-		case scalar(outer.Type()):
+		case ValueCapture(outer.Type()):
 		case pointer(outer.Type()) && initializedPointer(outer) && !reassigned(outer):
 			borrowed[v] = true
 		default:
@@ -147,7 +154,7 @@ func planCaptures(host *ir.Func, plan *ir.OwnershipClosure, loopVars map[*ir.Nam
 		case *ir.GoDeferStmt, *ir.ClosureExpr:
 			return true
 		case *ir.AddrExpr:
-			v, _ := n.X.(*ir.Name)
+			v, _ := ir.OuterValue(n.X).(*ir.Name)
 			return v != nil && caps[v.Canonical()]
 		}
 		return false

@@ -143,6 +143,8 @@ func FuzzOwnershipSelectors(f *testing.F) {
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		runtime.OwnershipTestSelectReset()
 		defer runtime.OwnershipTestSelectReset()
+		// Odd channels transfer pointers, even channels transfer words.
+		runtime.OwnershipTestSelectPointers()
 		var order []uint8
 		var send, recv [66]uint8
 		ops = ops[:min(len(ops), 4096)]
@@ -150,7 +152,9 @@ func FuzzOwnershipSelectors(f *testing.F) {
 			op, arg := ops[i], ops[i+1]
 			if op < 128 {
 				id := op%65 + 1
-				runtime.OwnershipTestSelectToggle(id, arg&3, arg>>2&3)
+				if !runtime.OwnershipTestSelectToggle(id, arg&3, arg>>2&3) {
+					t.Fatalf("step %d: cancellation retained a pointer", i/2)
+				}
 				if j := slices.Index(order, id); j >= 0 {
 					order = slices.Delete(order, j, j+1)
 				} else {

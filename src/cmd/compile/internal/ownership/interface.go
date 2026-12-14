@@ -14,7 +14,7 @@ import (
 	"strconv"
 )
 
-// A local interface stores the concrete scalar copies inline. The tag is
+// A local interface stores the concrete values in typed slots. The tag is
 // needed only when assignments to this binding use distinct receiver types.
 type interfaceLocal struct {
 	name    *ir.Name
@@ -38,10 +38,10 @@ func (v *interfaceLocal) add(t *types.Type) {
 	}
 }
 
-// lowerScalarInterfaces replaces nonescaping interface bindings with private
-// scalar slots. The ordinary ownership pass then checks every receiver,
+// lowerLocalInterfaces replaces nonescaping interface bindings with private
+// typed slots. The ordinary ownership pass then checks every receiver,
 // argument, assignment and concrete method, including the new dispatchers.
-func lowerScalarInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node) {
+func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node) {
 	// Imported instantiations and their nested literals can share a linker
 	// identity across compilation units even when their signatures are scalar.
 	if fn.Type().HasShape() || fn.Dupok() || fn.IsClosure() {
@@ -78,12 +78,18 @@ func lowerScalarInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node) {
 		}
 		src := interfaceSource(as.Y, name.Type())
 		if src == nil {
-			reject(as, "interface assignment requires a concrete scalar value")
+			reject(as, "interface assignment requires a supported concrete value")
+			return
+		}
+		// A pointer binding is a normal local move or reborrow. Never
+		// copy an inactive pointer into a tagged dispatcher.
+		if as != name.Defn && (src.Type().IsPtr() || v.slots[0].Type().IsPtr()) {
+			reject(as, "pointer interface requires a single definition")
 			return
 		}
 		if v.slot(src.Type()) < 0 {
 			if len(v.slots) == 4 {
-				reject(as, "local scalar interface has more than four concrete types")
+				reject(as, "local interface has more than four concrete types")
 				return
 			}
 			v.add(src.Type())
@@ -129,13 +135,13 @@ func lowerScalarInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node) {
 		switch n := n.(type) {
 		case *ir.Name:
 			if locals[n] != nil {
-				reject(n, "local scalar interface may only be assigned or called directly")
+				reject(n, "local interface may only be assigned or called directly")
 				return true
 			}
 		case *ir.ClosureExpr:
 			for _, v := range n.Func.ClosureVars {
 				if locals[v.Canonical()] != nil {
-					reject(n, "local scalar interface cannot be captured")
+					reject(n, "local interface cannot be captured")
 					return true
 				}
 			}
@@ -195,7 +201,7 @@ func (v *interfaceLocal) call(call *ir.CallExpr, sel *ir.SelectorExpr, traps map
 	call.Args = append(args, call.Args...)
 }
 
-// dispatch builds a direct call for each possible tag. Its scalar parameters
+// dispatch builds a direct call for each possible tag. Its value parameters
 // preserve the enclosing expression's ordinary Go evaluation order.
 func (v *interfaceLocal) dispatch(sel *ir.SelectorExpr, traps map[*ir.Func]ir.Node) *ir.Func {
 	m := sel.Selection
@@ -270,7 +276,17 @@ func interfaceSource(n ir.Node, iface *types.Type) ir.Node {
 		return nil
 	}
 	t := conv.X.Type()
-	if !scalar(t) || t.Sym() == nil || t.HasShape() || t.IsFullyInstantiated() {
+	base := t
+	if pointer(t) {
+		x, ok := conv.X.(*ir.Name)
+		if !ok || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || x.Class != ir.PAUTO && x.Class != ir.PPARAM || t.Elem().Size() == 0 {
+			return nil
+		}
+		base = t.Elem()
+	} else if !scalar(t) && !aggregateArgument(t) {
+		return nil
+	}
+	if base.Sym() == nil || base.HasShape() || base.IsFullyInstantiated() {
 		return nil
 	}
 	staticAddr := func(x ir.Node, sym *obj.LSym) bool {

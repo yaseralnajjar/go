@@ -8,19 +8,24 @@ package runtime
 
 import (
 	"internal/abi/ownershipabi"
+	"internal/runtime/sys"
 	"unsafe"
 )
 
-// Each suspended scalar select owns one record, even when a channel
+// Each suspended select owns one record, even when a channel
 // occurs on both sides. No pointer into the suspended stack is retained.
 // Queue membership publishes all cases at once. The primary M owns the
 // records from the first readiness probe until completion or shutdown.
 type ownershipSelection struct {
 	send, recv [ownershipabi.MaxChannels]uint64
 	values     [ownershipabi.MaxSelectCases]uint64
-	winner     int
-	queued     bool
-	sending    bool
+	// Offers borrow from suspended frames. Exactly one can move,
+	// and only after the scheduler removes the entire selection.
+	offers  [ownershipabi.MaxSelectCases]*notInHeap
+	offered uint64
+	winner  int
+	queued  bool
+	sending bool
 }
 
 // An intrusive FIFO contains only parked selectors. ID zero is the
@@ -78,19 +83,25 @@ func ownershipSelectionSlot() (*ownershipSelection, *ownershipMailbox) {
 }
 
 // Register is called only after all probes failed. Arguments are saved
-// scalar values. The compiler emits no intervening user code or park.
+// scalars or stable owner slots. The compiler emits no intervening user code or park.
 //
 //go:nosplit
 //go:noinline
-func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value uint64) {
+func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value uint64, payload *notInHeap) {
 	i := ownershipChannelIndex(channel) & ownershipChannelMask
 	s, own := ownershipSelectionSlot()
-	if own.state != ownershipIdle || s.queued || uint(index) >= ownershipabi.MaxSelectCases || ownershipHandoff.channels[i].elemBytes != 0 {
+	if own.state != ownershipIdle || s.queued || uint(index) >= ownershipabi.MaxSelectCases ||
+		(sending && ownershipHandoff.channels[i].elemBytes != 0) != (payload != nil) {
 		ownershipFatal()
 	}
 	bit := uint64(1) << uint(index)
 	if sending {
-		s.values[index&ownershipCaseMask] = value
+		if payload != nil {
+			s.offers[index&ownershipCaseMask] = payload
+			s.offered |= bit
+		} else {
+			s.values[index&ownershipCaseMask] = value
+		}
 		s.send[i] |= bit
 	} else {
 		s.recv[i] |= bit
@@ -118,10 +129,16 @@ func ownershipAwait() (int, bool) {
 		if s.queued {
 			ownershipUnselect(id)
 			s.queued = false
+			s.clearOffers()
+			return 0, true
 		}
-		return 0, true
-	}
-	if own.state != ownershipMatched || s.queued {
+		if h.channels[own.channel&ownershipChannelMask].elemBytes == 0 {
+			return 0, true
+		}
+		// A match has already transferred ownership. Run only the
+		// winning exchange to set its drop slot before cancellation.
+		own.stopping = true
+	} else if own.state != ownershipMatched || s.queued {
 		ownershipFatal()
 	}
 	// The selected arm consumes the saved exchange through the usual
@@ -134,6 +151,15 @@ func ownershipAwait() (int, bool) {
 		s.recv[i], s.send[i] = 0, 0
 	}
 	return s.winner, false
+}
+
+//go:nosplit
+func (s *ownershipSelection) clearOffers() {
+	for s.offered != 0 {
+		i := uint(sys.TrailingZeros64(s.offered)) & ownershipCaseMask
+		s.offers[i] = nil
+		s.offered &= s.offered - 1
+	}
 }
 
 // Find the oldest parked select offering an opposite operation. A
@@ -170,8 +196,17 @@ func ownershipSelectPeer(channel uint8, sending, claim bool) (*ownershipMailbox,
 			s.winner = ownershipChoose(cases)
 			peer.channel = channel
 			if !sending {
-				peer.word = s.values[s.winner&ownershipCaseMask]
+				winner := s.winner & ownershipCaseMask
+				if h.channels[channel&ownershipChannelMask].elemBytes != 0 {
+					peer.payload = s.offers[winner]
+					if peer.payload == nil {
+						ownershipFatal()
+					}
+				} else {
+					peer.word = s.values[winner]
+				}
 			}
+			s.clearOffers()
 		}
 		return peer, waiter
 	}

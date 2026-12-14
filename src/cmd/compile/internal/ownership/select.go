@@ -8,6 +8,7 @@ import (
 	"go/constant"
 	"internal/abi/ownershipabi"
 
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -20,7 +21,7 @@ import (
 // until the exchange the queues cannot change.
 func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 	if sel.Label != nil || len(sel.Cases) == 0 {
-		reject(sel, "unsupported statement SELECT: expected up to 64 shared scalar communications")
+		reject(sel, "unsupported statement SELECT: expected up to 64 shared communications")
 		return sel
 	}
 	var fallback *ir.CommClause
@@ -38,11 +39,11 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		count--
 	}
 	if count > 0 && c.shared == nil {
-		reject(sel, "unsupported statement SELECT: expected shared scalar communications")
+		reject(sel, "unsupported statement SELECT: expected shared communications")
 		return sel
 	}
 	if count > ownershipabi.MaxSelectCases {
-		reject(sel, "select supports up to 64 shared scalar communications")
+		reject(sel, "select supports up to 64 shared communications")
 		return sel
 	}
 	pos := sel.Pos()
@@ -83,7 +84,15 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 			probes.Append(typecheck.Stmt(ir.NewIfStmt(cc.Pos(), test, ir.Nodes{set}, nil)))
 			label = ir.NewInt(cc.Pos(), int64(i))
 			if fallback == nil {
-				args := ir.Nodes{handle(), ir.NewInt(cc.Pos(), int64(i)), ir.NewBool(cc.Pos(), value != nil), exchangeWord(cc.Pos(), value)}
+				// Until a winner is claimed a pointer remains owned by
+				// its sending frame. A losing arm never moves it.
+				var payload ir.Node = ir.NewNilExpr(cc.Pos(), types.Types[types.TUNSAFEPTR])
+				word := value
+				if value != nil && value.Type().IsPtr() {
+					payload = typecheck.ConvNop(value, types.Types[types.TUNSAFEPTR])
+					word = nil
+				}
+				args := ir.Nodes{handle(), ir.NewInt(cc.Pos(), int64(i)), ir.NewBool(cc.Pos(), value != nil), exchangeWord(cc.Pos(), word), payload}
 				register.Append(typecheck.Call(cc.Pos(), typecheck.LookupRuntime("ownershipRegister"), args, false))
 			}
 		}
@@ -117,6 +126,9 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 	sw := ir.NewSwitchStmt(pos, tag, cases)
 	typecheck.Stmt(sw)
 	c.switchStmt(sw)
+	if len(register) != 0 && base.Errors() == 0 {
+		c.auditSelect(sel, register, sw)
+	}
 	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, sw)))
 }
 
@@ -128,13 +140,19 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 	switch comm := active.Comm.(type) {
 	case *ir.SendStmt:
 		channel = comm.Chan
-		if !scalar(channel.Type().Elem()) {
-			reject(comm, "unsupported statement SELECT: expected a scalar send")
-			return nil, nil, nil
-		}
 		if !c.shared[channel] || len(comm.Init()) != 0 {
 			reject(comm, "select requires a direct send on the shared channel")
 			return nil, nil, nil
+		}
+		if channel.Type().Elem().IsPtr() {
+			// The slot is stable throughout evaluation. The normal send
+			// check in the selected arm proves the move and handles
+			// cancellation before allowing any user code to execute.
+			if sentOwner(c.fn, comm) == nil {
+				reject(comm, "pointer send requires a named heap owner")
+				return nil, nil, nil
+			}
+			return comm, channel, comm.Value
 		}
 		// Go evaluates the send expression even if default wins.
 		c.value(comm.Value)
@@ -150,13 +168,28 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 		}
 		recv, ok := comm.Rhs[0].(*ir.UnaryExpr)
 		dst, named := comm.Lhs[0].(*ir.Name)
-		if !ok || recv.Op() != ir.ORECV || !c.shared[recv.X] || !scalar(recv.Type()) || !named ||
+		if !ok || recv.Op() != ir.ORECV || !c.shared[recv.X] || !handoffElement(recv.Type()) || !named ||
 			!ir.IsBlank(dst) && !types.Identical(dst.Type(), recv.Type()) {
 			reject(comm, "select requires a named destination on the shared channel")
 			return nil, nil, nil
 		}
+		if recv.Type().IsPtr() {
+			if !comm.Def || ir.IsBlank(dst) || !ir.IsBlank(comm.Lhs[1]) || len(recv.Init()) != 0 {
+				reject(comm, "pointer receive requires a fresh local owner")
+				return nil, nil, nil
+			}
+			for _, n := range comm.Init() {
+				if d, ok := n.(*ir.Decl); !ok || d.X != dst || len(n.Init()) != 0 {
+					reject(n, "unsupported pointer receive initializer")
+					return nil, nil, nil
+				}
+			}
+		}
 		channel = recv.X
 		if !ir.IsBlank(comm.Lhs[1]) {
+			// commaReceive replaces the RHS in place. Preserve the
+			// source channel for the audit after switch lowering.
+			active.Comm = ir.Copy(comm)
 			comm.SetOp(ir.OAS2RECV)
 			transfer = comm
 			break

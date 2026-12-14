@@ -12,7 +12,7 @@ import (
 )
 
 // A factory returning only a function literal can build its environment
-// in the caller. Each binding owns a fresh set of scalar slots. Calls
+// in the caller. Each binding owns a fresh set of typed slots. Calls
 // borrow those slots for exactly one invocation of the lifted function.
 type closureFactory struct {
 	entry    *ir.Func
@@ -39,7 +39,7 @@ func returnedClosure(fn *ir.Func) *closureFactory {
 	}
 	args := make(map[*ir.Name]int)
 	for i, p := range fn.Type().Params() {
-		if !scalar(p.Type) {
+		if !ValueCapture(p.Type) {
 			return nil
 		}
 		args[p.Nname.(*ir.Name)] = i

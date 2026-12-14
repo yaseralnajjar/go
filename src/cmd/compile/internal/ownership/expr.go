@@ -200,7 +200,7 @@ func (c *checker) projection(v ir.Node) loan {
 		if ir.IsBlank(n) {
 			return loan{}
 		}
-		if stackRecord(n.Type()) && c.live[n] > 0 || packageScalar(n) || n.IsClosureVar() && scalar(n.Type()) ||
+		if stackRecord(n.Type()) && c.live[n] > 0 || packageScalar(n) || n.IsClosureVar() && ValueCapture(n.Type()) ||
 			(n.Class == ir.PAUTO || n.Class == ir.PPARAM || n.Class == ir.PPARAMOUT) && plain(n.Type()) {
 			return whole(n)
 		}
@@ -366,9 +366,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 				continue
 			}
 		}
-		// A named array or struct receiver is copied before the call.
+		// An array or struct argument is copied before the call.
 		// Only a pointer-free value can be copied this way.
-		if method && i == 0 && plain(a.Type()) && !scalar(a.Type()) {
+		if aggregateArgument(a.Type()) || method && i == 0 && plain(a.Type()) && !scalar(a.Type()) {
 			if !c.plainLiteral(a) {
 				c.place(a)
 			}

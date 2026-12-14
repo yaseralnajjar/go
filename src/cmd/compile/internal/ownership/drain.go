@@ -44,8 +44,9 @@ func mainProtocol(main *ir.Func) channelProtocol {
 	// body can be reached by several launches with different bindings. If
 	// one binding cannot authorize its close, the entire plan is invalid.
 	type uses struct {
-		senders int
-		end     *ir.UnaryExpr
+		senders      int
+		end          *ir.UnaryExpr
+		requiresOpen bool
 	}
 	channels := make(map[*ir.Name]*uses)
 	for _, stmt := range main.Body {
@@ -70,9 +71,6 @@ func mainProtocol(main *ir.Func) channelProtocol {
 				if ch == nil {
 					return true
 				}
-				if !scalar(param.Type.Elem()) {
-					continue
-				}
 				u := channels[ch]
 				if u == nil {
 					if len(channels) >= ownershipabi.MaxChannels {
@@ -80,6 +78,13 @@ func mainProtocol(main *ir.Func) channelProtocol {
 					}
 					u = new(uses)
 					channels[ch] = u
+				}
+				// A one-value pointer receive assumes a non-nil owner.
+				// A range or a guarded pair checks closure before use.
+				binding, _ := param.Nname.(*ir.Name)
+				if param.Type.Elem().IsPtr() && param.Type.ChanDir() != types.Csend &&
+					(!concreteBody(worker) || receivesFrom(worker, binding)) {
+					u.requiresOpen = true
 				}
 				if param.Type.ChanDir() == types.Crecv {
 					continue
@@ -122,6 +127,9 @@ func mainProtocol(main *ir.Func) channelProtocol {
 			}
 		}
 		if end != nil {
+			if ch.Type().Elem().IsPtr() && (u.requiresOpen || receivesFrom(main, ch)) {
+				return channelProtocol{}
+			}
 			if plan.closes == nil {
 				plan.closes = make(map[*ir.UnaryExpr]bool)
 				plan.drains = make(map[ir.Node]bool)
@@ -131,6 +139,27 @@ func mainProtocol(main *ir.Func) channelProtocol {
 		}
 	}
 	return plan
+}
+
+// Inspect each concrete body before rewriting range statements. Aliases
+// and captures of channel handles are rejected by finishChannels.
+func receivesFrom(fn *ir.Func, channel ir.Node) bool {
+	var single func(ir.Node) bool
+	single = func(n ir.Node) bool {
+		if recv, ok := n.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV && recv.X == channel {
+			return true
+		}
+		if optionalReceive(n) != nil {
+			return false
+		}
+		return ir.DoChildrenWithHidden(n, single)
+	}
+	for _, stmt := range fn.Body {
+		if single(stmt) {
+			return true
+		}
+	}
+	return false
 }
 
 // A closed receive and a cancelled goroutine take different exits.
@@ -175,10 +204,13 @@ func (c *checker) commaReceive(n *ir.AssignListStmt, channel ir.Node) ir.Node {
 // Each continuation either takes a message or waits. This receiver
 // cannot replenish the queue itself, so no iteration can spin locally.
 func (c *checker) drain(n *ir.RangeStmt) ir.Node {
-	if !scalar(n.X.Type().Elem()) || n.Label != nil || n.Value != nil || sendsTo(n, n.X.(*ir.Name)) ||
+	if !handoffElement(n.X.Type().Elem()) || n.Label != nil || n.Value != nil || sendsTo(n, n.X.(*ir.Name)) ||
 		!c.protocol.drains[n.X] && n.X.Type().ChanDir() != types.Crecv {
 		reject(n, "unsupported range operand for shared channel")
 		return n
+	}
+	if n.X.Type().Elem().IsPtr() {
+		return c.drainPointers(n)
 	}
 	pos := n.Pos()
 	body, value, ok := c.receivePair(n, n.X)
@@ -199,7 +231,34 @@ func (c *checker) drain(n *ir.RangeStmt) ir.Node {
 		body.Append(as)
 	}
 	c.loop(n, nil, nil)
-	loop := ir.NewForStmt(pos, nil, nil, nil, append(body, n.Body...), false)
+	return drainLoop(n, append(body, n.Body...))
+}
+
+// Give each iteration its own receive declaration. The same move and
+// cleanup rules as a direct receive then apply across break, continue,
+// return, a subsequent send and worker cancellation.
+func (c *checker) drainPointers(n *ir.RangeStmt) ir.Node {
+	x, ok := n.Key.(*ir.Name)
+	if !ok || !n.Def || ir.IsBlank(x) || x.Addrtaken() || x.IsClosureVar() || x.Defn != n ||
+		x.Curfn != c.fn || !types.Identical(x.Type(), n.X.Type().Elem()) {
+		reject(n, "pointer channel range requires a fresh local owner")
+		return n
+	}
+	pos := n.Pos()
+	recv := ir.NewAssignStmt(pos, x, ir.NewUnaryExpr(pos, ir.ORECV, n.X))
+	recv.Def = true
+	x.Defn = recv
+	recv.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, x))
+	n.Body = append(ir.Nodes{typecheck.Stmt(recv)}, n.Body...)
+	outer := c.rangeReceive
+	c.rangeReceive = recv
+	c.loop(n, nil, nil)
+	c.rangeReceive = outer
+	return drainLoop(n, n.Body)
+}
+
+func drainLoop(n *ir.RangeStmt, body ir.Nodes) ir.Node {
+	loop := ir.NewForStmt(n.Pos(), nil, nil, nil, body, false)
 	loop.SetInit(ir.TakeInit(n))
 	pkg := typecheck.Target
 	if pkg.OwnershipDrains == nil {

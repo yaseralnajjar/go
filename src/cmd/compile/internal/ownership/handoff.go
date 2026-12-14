@@ -316,7 +316,7 @@ func (c *checker) finishWorkers() {
 // exchangeWord packs a scalar for immediate exchange or a delayed select.
 func exchangeWord(pos src.XPos, value ir.Node) ir.Node {
 	if value == nil {
-		value = ir.NewInt(pos, 0)
+		return ir.NewZero(pos, types.Types[types.TUINT64])
 	} else if value.Type().IsBoolean() {
 		conv := ir.NewConvExpr(pos, ir.OCONV, types.Types[types.TUINT8], value)
 		conv.SetTypecheck(1)
@@ -382,8 +382,17 @@ func (c *checker) exchangePointer(n, channel ir.Node, p *ir.Name, sending bool) 
 	if channel.(*ir.Name).Class == ir.PPARAM {
 		name = "ownershipWorkerExchangePointer"
 	}
-	call := typecheck.Call(pos, typecheck.LookupRuntime(name, elem, elem), args, false)
-	init = append(init, c.checkedExchange(pos, slot, call)...)
+	if n == c.rangeReceive {
+		// Cancellation first restores the slot and drops the whole
+		// frame. A drained channel has no owner to drop or expose.
+		call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipDrainPointer", elem), args[:1], false)
+		init = append(init, c.checkedExchange(pos, slot, call)...)
+		empty := ir.NewBinaryExpr(pos, ir.OEQ, slot, ir.NewNilExpr(pos, slot.Type()))
+		init = append(init, ir.NewIfStmt(pos, empty, ir.Nodes{ir.NewBranchStmt(pos, ir.OBREAK, nil)}, nil))
+	} else {
+		call := typecheck.Call(pos, typecheck.LookupRuntime(name, elem, elem), args, false)
+		init = append(init, c.checkedExchange(pos, slot, call)...)
+	}
 	if !sending && slot != p {
 		// Preserve the original declaration as the unique definition of p.
 		as := n.(*ir.AssignStmt)
@@ -407,6 +416,11 @@ func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dir
 			return n
 		}
 		p, ok := dst[0].(*ir.Name)
+		if ok && len(c.loops) != 0 && p.Defn != n && len(n.Init()) == 0 && types.Identical(p.Type(), recv.Type()) {
+			if depth := c.restoreDepth(p); depth != 0 {
+				return c.refill(n, recv.X, p, depth)
+			}
+		}
 		if !ok || ir.IsBlank(p) || p.Class != ir.PAUTO || p.Curfn != c.fn || p.IsClosureVar() || p.Defn != n || !types.Identical(p.Type(), recv.Type()) || c.live[p] != 0 {
 			reject(n, "pointer receive requires a fresh local owner")
 			return n

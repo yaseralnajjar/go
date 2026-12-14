@@ -1,0 +1,258 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPointerDrain(t *testing.T) {
+	for _, cap := range []int{0, 1, 7, 256} {
+		t.Run(fmt.Sprint(cap), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+type message struct{id int}
+func produce(c chan<- *message){
+	for i:=range 513{
+		p:=new(message)
+		p.id=i
+		c<-p
+	}
+	close(c)
+}
+func main(){
+	c:=make(chan *message,%d)
+	go produce(c)
+	total:=0
+	n:=0
+	for p:=range c{
+		if p.id!=n{return}
+		n++
+		if p.id%%2!=0 {continue}
+		total+=p.id
+	}
+	for q:=range c{_=q.id;return}
+	if n==513&&total==256*257{println("ok")}
+}`, cap))
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestPointerDrainWorkers(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func worker(in <-chan *int, out chan<- int){
+	n:=0
+	for p:=range in{n+=*p}
+	out<-n
+}
+func main(){
+	in:=make(chan *int,4)
+	out:=make(chan int)
+	for range 4{go worker(in,out)}
+	for i:=range 513{
+		p:=new(int)
+		*p=i
+		in<-p
+	}
+	close(in)
+	total:=0
+	for range 4{total+= <-out}
+	if total==256*513{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestPointerDrainReject(t *testing.T) {
+	for _, tc := range []struct{ name, worker, body string }{
+		{"single receive", "p:= <-in;_=*p", "close(c)"},
+		{"selected receive", "select{case p:= <-in:_=*p;default:}", "close(c)"},
+		{"receive after range", "for p:=range in{_=*p};p:= <-in;_=*p", "close(c)"},
+		{"parent receive", "", "close(c);p:= <-c;_=*p"},
+		{"parent select", "", "close(c);select{case p:= <-c:_=*p;default:}"},
+		{"duplicate close", "", "close(c);close(c)"},
+		{"late send", "", "close(c);p:=new(int);c<-p"},
+		{"overwritten owner", "p:=new(int);for p=range in{_=*p}", "close(c)"},
+		{"discard", "for range in{}", "close(c)"},
+		{"discard in main", "", "close(c);for range c{}"},
+		{"use after move", "for p:=range in{out<-p;_=*p}", "close(c)"},
+		{"failed receive", "p,ok:= <-in;if !ok{_=*p}", "close(c)"},
+		{"after join", "p,ok:= <-in;if ok{_=*p};_=*p", "close(c)"},
+		{"second test", "p,ok:= <-in;if ok{out<-p};if ok{_=*p}", "close(c)"},
+		{"failure send", "p,ok:= <-in;if ok{return};out<-p", "close(c)"},
+		{"changed flag", "p,ok:= <-in;ok=true;if ok{_=*p}", "close(c)"},
+		{"condition initializer", "p,ok:= <-in;if ok=true;ok{_=*p}", "close(c)"},
+		{"inverted", "p,ok:= <-in;if ok{_=*p}else{_=*p}", "close(c)"},
+		{"receive twice", "p,ok:= <-in;if !ok{return};q:= <-in;_=*q+*p", "close(c)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func worker(in <-chan *int,out chan<- *int){`+tc.worker+`}
+func main(){
+	c:=make(chan *int)
+	d:=make(chan *int)
+	go worker(c,d)
+	`+tc.body+`
+}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+// The closed channel can hold more messages after a break. The frame
+// drops the current element and shutdown drops the unconsumed tail.
+func TestPointerDrainRelease(t *testing.T) {
+	for _, tc := range []struct{ name, body, events string }{
+		{"complete", "if p[0]==1 {continue}", "A B 1 2 3 -B -1 -2 -3 write -A"},
+		{"partial", "if p[0]==1 {break}", "A B 1 2 3 -B -1 write -2 -3 -A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type block [2048]int
+func send(c chan<- *block,ack chan int){
+	for i:=range 3{
+		p:=new(block)
+		p[0]=i+1
+		c<-p
+	}
+	ack<-1
+	close(c)
+}
+func main(){
+	c:=make(chan *block,3)
+	ack:=make(chan int)
+	go send(c,ack)
+	<-ack
+	for p:=range c{
+		`+tc.body+`
+	}
+	println("pass")
+}`)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events)
+			}
+		})
+	}
+}
+
+// A loop-local receive may move to the next stage. No frame may
+// release that message on the loop backedge after it has moved.
+func TestPointerDrainForward(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type batch [128]int
+func create(c chan<- *batch){
+	for i:=range 16384{
+		p:=new(batch)
+		p[127]=i
+		c<-p
+	}
+	close(c)
+}
+func next(c <-chan *batch,d chan<- *batch){
+	for p:=range c{
+		p[127]++
+		d<-p
+	}
+	close(d)
+}
+func main(){
+	c:=make(chan *batch,5)
+	d:=make(chan *batch,3)
+	go create(c)
+	go next(c,d)
+	n:=0
+	for x:=range d{
+		n++
+		if x[127]!=n{return}
+	}
+	if n==16384{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestPointerReceiveStatus(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func send(c chan<- *int){
+	for i:=range 2{
+		p:=new(int)
+		*p=i+1
+		c<-p
+	}
+	close(c)
+}
+func main(){
+	c:=make(chan *int,1)
+	go send(c)
+	if x,ok:= <-c; ok {if *x!=1{return}}else{return}
+	y,got:= <-c
+	if !got{return}
+	if *y!=2{return}
+	if z,more:= <-c;more{_=*z;return}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// Worker blocks with a live unrelated cell. Main returns before the
+// worker can resume, including after a match or a close notification.
+func TestPointerDrainCancellation(t *testing.T) {
+	for _, receive := range []struct{ name, body string }{
+		{"range", `for p:=range c{*keep+=*p}`},
+		{"status", `p,ok:= <-c;if ok{*keep+=*p}`},
+	} {
+		for _, finish := range []struct {
+			name, body string
+			cells      int
+		}{
+			{"waiting", "", 1},
+			{"matched", "p:=new(int);c<-p", 2},
+			{"closed", "close(c)", 1},
+			{"delivered then closed", "p:=new(int);c<-p;close(c)", 2},
+		} {
+			t.Run(receive.name+"/"+finish.name, func(t *testing.T) {
+				dir := setup(t)
+				write(t, dir, "main.go", `package main
+//go:noinline
+func cell(v int)*int{p:=new(int);*p=v;return p}
+func consume(c <-chan *int, ready chan<- int){
+	keep:=cell(1)
+	ready<-1
+	`+receive.body+`
+	println("resumed")
+}
+func main(){
+	c:=make(chan *int)
+	ready:=make(chan int)
+	go consume(c,ready)
+	<-ready
+	`+finish.body+`
+	println("pass")
+}`)
+				for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+					if out, err := build(t, dir, flags...); err != nil {
+						t.Fatalf("%v: %v %s", flags, err, out)
+					}
+					checkWorkerPools(t, filepath.Join(dir, "app"), finish.cells, 0)
+				}
+			})
+		}
+	}
+}

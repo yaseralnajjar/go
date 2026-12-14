@@ -10,20 +10,29 @@ import (
 	"cmd/compile/internal/ir"
 )
 
-// A call may mutate a captured scalar. Go orders calls, but does not
+// A call may mutate a captured variable. Go orders calls, but does not
 // order an ordinary variable read relative to a sibling call. Refuse a
-// read/write conflict in one expression rather than depending on inlining.
+// read/write conflict in one expression to keep results independent of inlining.
 func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
-	writers := make(map[*ir.Name]map[*ir.Name]bool)
+	type places map[loan]bool
+	writers := make(map[*ir.Name]places)
 	mutable := make(map[*ir.Name]bool)
 	for name, p := range plans {
 		if len(p.Literal.Func.ClosureVars) == 0 {
 			continue
 		}
-		writes := make(map[*ir.Name]bool)
+		writes := make(places)
 		record := func(dst ir.Node) {
-			if v, ok := dst.(*ir.Name); ok && v.Curfn == p.Literal.Func && v.IsClosureVar() {
-				writes[v.Outer] = true
+			if dst == nil {
+				return
+			}
+			if v, ok := ir.OuterValue(dst).(*ir.Name); ok && v.Curfn == p.Literal.Func && v.IsClosureVar() {
+				l := projectionRange(dst, v)
+				if l.root == nil {
+					// A variable subscript may touch any element.
+					l = whole(v)
+				}
+				writes[l] = true
 				mutable[v.Outer] = true
 			}
 		}
@@ -52,8 +61,8 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 
 	// Argument reads finish before the call returns. Go orders that call
 	// before subsequent sibling calls. A plain operand has no such bound.
-	type access struct{ loose, arguments, writes map[*ir.Name]bool }
-	combine := func(dst *map[*ir.Name]bool, src map[*ir.Name]bool) {
+	type access struct{ loose, arguments, writes places }
+	combine := func(dst *places, src places) {
 		if len(src) == 0 {
 			return
 		}
@@ -63,10 +72,12 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 			maps.Copy(*dst, src)
 		}
 	}
-	conflict := func(reads, writes map[*ir.Name]bool) bool {
-		for name := range reads {
-			if writes[name] {
-				return true
+	conflict := func(reads, writes places) bool {
+		for r := range reads {
+			for w := range writes {
+				if r.root == w.root && r.overlaps(w) {
+					return true
+				}
 			}
 		}
 		return false
@@ -77,9 +88,19 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 		var a access
 		if name, ok := n.(*ir.Name); ok {
 			if mutable[name] {
-				a.loose = map[*ir.Name]bool{name: true}
+				a.loose = places{whole(name): true}
 			}
 			return a
+		}
+		// A constant projection has no other operands to evaluate.
+		// For an unknown index visit both the array and the index.
+		if n.Op() == ir.ODOT || n.Op() == ir.OINDEX {
+			if x, ok := ir.OuterValue(n).(*ir.Name); ok && mutable[x] {
+				if l := projectionRange(n, x); l.root != nil {
+					a.loose = places{l: true}
+					return a
+				}
+			}
 		}
 		// Distinct statements execute sequentially. An assignment to a
 		// bare name stores the result after its RHS has finished.

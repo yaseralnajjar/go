@@ -26,6 +26,7 @@ func note(p *Batch){if p[0]==0{println("deferred")}}
 func TestPointerChannelHandoff(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main, events string }{
 		{"round trip", "q:=<-c;q[2047]=q[0]+1;c<-q", "p:=batch.New(40);c<-p;r:=<-c;if r[0]+r[2047]!=81{println(\"bad\")}", "A 1 B write -1 -B -A"},
+		{"guarded receive", "p,ok:=<-c;if ok{_=p[0]}", "p:=batch.New(1);c<-p", "A 1 B -1 -B write -A"},
 		{"imported returned owner", "q:=<-c;q[0]++;c<-q", "p:=batch.New(1);q:=batch.Keep(p);c<-q;r:=<-c;if r[0]!=2{println(\"bad\")}", "A 1 B write -1 -B -A"},
 		{"promoted imported relay", "q:=<-c;q[0]++;c<-q", "p:=new(batch.Batch);p[0]=8;q:=batch.Keep(p);c<-q;r:=<-c;if r[0]!=9{println(\"bad\")}", "A 1 B write -1 -B -A"},
 		{"promoted replacement", "q:=<-c;r:=new(Batch);r[0]=q[0]+1;b:=relay(r);c<-b", "a:=new(batch.Batch);a[0]=7;p:=a;c<-p;r:=<-c;if r[0]!=8{println(\"bad\")}", "A 1 B 2 write -2 -1 -B -A"},
@@ -59,6 +60,10 @@ func TestPointerChannelHandoff(t *testing.T) {
 		{"worker closure before cancelled send", "q:=<-c;func(){q[0]++}();c<-q", "p:=batch.New(1);c<-p", "A 1 B write -1 -B -A"},
 		{"finished closure borrow", "q:=<-c;c<-q", "p:=batch.New(1);func(){p[0]++}();c<-p;r:=<-c;if r[0]!=2 {println(\"bad\")}", "A 1 B write -1 -B -A"},
 		{"finished range borrow", "q:=<-c;c<-q", "p:=batch.New(1);for range p[:1] {p[0]++};c<-p;r:=<-c;if r[0]!=2 {println(\"bad\")}", "A 1 B write -1 -B -A"},
+		{"refill cycle", "for range 64{q:=<-c;q[0]++;c<-q}", `p:=batch.New(1);for range 64{c<-p;p=<-c};if p[0]!=65{println("bad")}`, "A 1 B write -1 -B -A"},
+		{"refill select", "for range 16{q:=<-c;q[0]++;c<-q}", `p:=batch.New(0);for range 16{select{case c<-p:case c<-p:};p=<-c};if p[0]!=16{println("bad")}`, "A 1 B write -1 -B -A"},
+		{"refill cancelled", `q:=<-c;p:=New(0);for i:=range 2{if i==1{c<-p};p=<-c;println("late")};_=q[0]`, "p:=batch.New(1);c<-p", "A 1 B 2 write -2 -1 -B -A"},
+		{"refill matched", `q:=<-c;p:=New(0);for i:=range 2{if i==1{c<-p};p=<-c;println("late")};_=q[0]`, "p:=batch.New(1);q:=batch.New(2);c<-p;c<-q", "A 1 2 B 3 write -2 -3 -1 -B -A"},
 		{"loop local", "for range 4 {p:=<-c;p[0]++;c<-p}", "p:=batch.New(8);c<-p;for range 3 {q:=<-c;c<-q};r:=<-c;if r[0]!=12{println(\"bad\")}", "A 1 B write -1 -B -A"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,6 +107,10 @@ func TestPointerChannelRejections(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main, want string }{
 		{"unnamed allocation", "q:=<-c;_=q[0]", "c<-new(batch.Batch)", "pointer send requires a named heap owner"},
 		{"new on private channel", "q:=<-c;_=q[0]", "d:=make(chan *batch.Batch,1);p:=new(batch.Batch);d<-p;c<-p", "cannot move a borrow or a moved owner"},
+		{"refill continue", "q:=<-c;_=q[0]", "p:=new(batch.Batch);for i:=range 2{c<-p;if i==0{continue};p=<-c}", "cannot move an enclosing owner across a loop backedge"},
+		{"refill break", "q:=<-c;_=q[0]", "p:=new(batch.Batch);for i:=range 2{c<-p;if i==0{break};p=<-c};_=p[0]", "expected a live owner or borrowed parameter"},
+		{"refill range", "q:=<-c;_=q[0]", "p:=new(batch.Batch);for range p[:1]{c<-p;p=<-c}", "cannot move an enclosing owner across a loop backedge"},
+		{"refill stale", "q:=<-c;_=q[0]", "p:=new(batch.Batch);for range 2{c<-p;_=p[0];p=<-c}", "expected a live owner or borrowed parameter"},
 		{"new enclosing loop", "q:=<-c;_=q[0]", "p:=new(batch.Batch);for range 2{c<-p}", "cannot move an enclosing owner across a loop backedge"},
 		{"new conditional use", "q:=<-c;_=q[0]", "p:=new(batch.Batch);if p[0]==0{c<-p};_=p[0]", "expected a live owner or borrowed parameter"},
 		{"new retained view", "q:=<-c;_=q[0]", "p:=new(batch.Batch);s:=p[:];c<-p;_=s[0]", "local slice requires a fresh constant-size make or nil declaration"},
@@ -128,7 +137,7 @@ func TestPointerChannelRejections(t *testing.T) {
 		{"discard", "<-c", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
 		{"blank", "_=<-c", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
 		{"overwrite", "p:=New(1);p=<-c;_=p[0]", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
-		{"comma ok", "p,ok:=<-c;if ok{_=p[0]}", "p:=batch.New(1);c<-p", "unsupported statement AS2"},
+		{"unchecked comma ok", "p,ok:=<-c;_=ok;_=p[0]", "p:=batch.New(1);c<-p", "pointer receive requires an immediate test of its status"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

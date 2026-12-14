@@ -111,27 +111,29 @@ func scalarPlace(n ir.Node) loan {
 	if n.Op() != ir.ODOT && n.Op() != ir.ODOTPTR && n.Op() != ir.OINDEX || !scalar(n.Type()) {
 		return loan{}
 	}
-	return projectionRange(n)
+	return projectionRange(n, nil)
 }
 
-func projectionRange(n ir.Node) loan {
+// For a closure access the supplied local is a value capture. For a
+// reborrow, only the ordinary pointer and view roots are valid.
+func projectionRange(n ir.Node, local *ir.Name) loan {
 	if len(n.Init()) != 0 {
 		return loan{}
 	}
 	switch x := n.(type) {
 	case *ir.Name:
-		if !x.IsClosureVar() && (pointer(x.Type()) || recordReceiver(x.Type())) {
+		if x == local || !x.IsClosureVar() && (pointer(x.Type()) || recordReceiver(x.Type())) {
 			return whole(x)
 		}
 	case *ir.StarExpr:
 		if x.X.Op() == ir.ONAME {
-			return projectionRange(x.X)
+			return projectionRange(x.X, local)
 		}
 	case *ir.SelectorExpr:
 		if x.Prealloc != nil || x.Op() != ir.ODOT && !(x.Op() == ir.ODOTPTR && x.X.Op() == ir.ONAME) {
 			break
 		}
-		if l := projectionRange(x.X); l.root != nil {
+		if l := projectionRange(x.X, local); l.root != nil {
 			return l.field(x)
 		}
 	case *ir.IndexExpr:
@@ -143,7 +145,7 @@ func projectionRange(n ir.Node) loan {
 			return whole(p).elements(i, i+1, x.Type().Size())
 		}
 		if x.X.Type().IsArray() && i >= 0 && i < x.X.Type().NumElem() {
-			if l := projectionRange(x.X); l.root != nil {
+			if l := projectionRange(x.X, local); l.root != nil {
 				return l.elements(i, i+1, x.Type().Size())
 			}
 		}

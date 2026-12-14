@@ -36,7 +36,7 @@ func lowerStoredClosures(fn *ir.Func, plans []*ir.OwnershipClosure) bool {
 			outer := captured.Outer
 			if outer == nil || outer.Curfn != fn || outer.Esc() == ir.EscHeap ||
 				outer.Class != ir.PAUTO && outer.Class != ir.PPARAM ||
-				!outer.Type().IsInteger() && !outer.Type().IsBoolean() && !(p.Captures != nil && outer.Type().IsPtr()) {
+				!ownership.ValueCapture(outer.Type()) && !(p.Captures != nil && outer.Type().IsPtr()) {
 				base.ErrorfAt(captured.Pos(), 0, "ownership: stored closure capture must remain in the enclosing frame")
 				return false
 			}

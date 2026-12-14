@@ -62,3 +62,41 @@ func main(){
 		checkWorkerPools(t, filepath.Join(dir, "app"), 1, 0)
 	}
 }
+
+// A concrete pointer stored in an interface can borrow for the call.
+// Moving its source into a channel must wait for the last such use.
+// The final interface owns the received object until main returns.
+func TestInterfacePointerHandoff(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type Page [2048]int
+func New()*Page{return new(Page)}
+func (p *Page)Add(k int)int{p[2047]+=k;return p[2047]}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type Adder interface{Add(int)int}
+func work(c chan *leaf.Page){
+	p:= <-c
+	var any Adder=p
+	if any.Add(12)!=22{return}
+	c<-p
+}
+func main(){
+	c:=make(chan *leaf.Page)
+	go work(c)
+	p:=leaf.New()
+	var first Adder=p
+	if first.Add(10)!=10{return}
+	c<-p
+	q:= <-c
+	var last Adder=q
+	if last.Add(20)==42{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 B write -1 -B -A")
+	}
+}

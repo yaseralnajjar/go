@@ -109,8 +109,7 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 		// It can receive a new generation if its drop is still registered.
 		// A loop might execute zero times, so never export a first store
 		// from its body or post statement.
-		if c.live[p] == 0 && c.pending[p] && len(c.loops) == 0 &&
-			c.guarded[p] && !c.pinned[p] && !c.observed[p] && slices.Contains(c.heap, p) {
+		if c.restoreDepth(p) != 0 && slices.Contains(c.heap, p) {
 			if maybe == nil {
 				maybe = make(map[ir.Node]bool)
 			}
@@ -222,8 +221,8 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 		} else if !moved[p] {
 			drops = append(drops, dropPointer(pos, save(p), maybe[p] && c.live[p] == 0))
 		}
-		if maybe[p] {
-			c.live[p] = 1 // reserveOwner only accepts function-scope declarations
+		if maybe[p] && c.live[p] == 0 {
+			c.live[p] = c.restoreDepth(p)
 		}
 		delete(moved, p)
 		assign(p, temps[i])

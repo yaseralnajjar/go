@@ -64,31 +64,53 @@ func ownershipTestSelector(id uint8) (*ownershipSelection, *ownershipMailbox) {
 	return &ownershipHandoff.workerSelect[id-1], &ownershipHandoff.worker[id-1]
 }
 
+// Distinct payload addresses let the model check the selected case
+// even with two sends from one worker on the same channel.
+var ownershipTestOffers [ownershipMainSelector + 1][2]struct {
+	header notInHeap
+	value  uintptr
+}
+
 func OwnershipTestSelectReset() {
 	h := &ownershipHandoff
 	h.selectors = ownershipSelectorQueue{}
 	h.selectState = 1
+	for i := range h.channels {
+		h.channels[i].elemBytes = 0
+	}
 	for id := uint8(1); id <= ownershipMainSelector; id++ {
 		s, box := ownershipTestSelector(id)
 		*s = ownershipSelection{}
-		box.ownershipWait = ownershipWait{}
+		*box = ownershipMailbox{}
 	}
 }
 
-func OwnershipTestSelectToggle(id, send, recv uint8) {
+func OwnershipTestSelectPointers() {
+	ownershipHandoff.channels[1].elemBytes = 8
+	ownershipHandoff.channels[3].elemBytes = 8
+}
+
+func OwnershipTestSelectToggle(id, send, recv uint8) bool {
 	s, box := ownershipTestSelector(id)
 	if s.queued {
 		ownershipUnselect(id)
 		s.queued = false
 		box.state = ownershipCancelled
-		return
+		s.clearOffers()
+		return s.offered == 0 && s.offers[0] == nil && s.offers[63] == nil
 	}
 	*s = ownershipSelection{queued: true}
 	s.send[send] = 1 | 1<<63
 	s.recv[recv] = 2 | 1<<62
-	s.values[0], s.values[63] = uint64(id), uint64(id)
+	if ownershipHandoff.channels[send].elemBytes != 0 {
+		s.offers[0], s.offers[63] = &ownershipTestOffers[id][0].header, &ownershipTestOffers[id][1].header
+		s.offered = s.send[send]
+	} else {
+		s.values[0], s.values[63] = uint64(id), uint64(id)
+	}
 	box.ownershipWait = ownershipWait{state: ownershipSelecting}
 	ownershipSelectPut(id)
+	return true
 }
 
 // 0 is no match and 255 indicates an invalid mailbox or transfer.
@@ -110,14 +132,21 @@ func OwnershipTestSelectPeer(channel uint8, sending, claim bool) uint8 {
 			return 255
 		}
 		if claim {
-			if s.sending == sending || box.channel != channel {
+			if s.sending == sending || box.channel != channel || s.offered != 0 || s.offers[0] != nil || s.offers[63] != nil {
 				return 255
 			}
 			if sending {
-				if s.winner != 1 && s.winner != 62 {
+				if s.winner != 1 && s.winner != 62 || box.payload != nil {
 					return 255
 				}
-			} else if (s.winner != 0 && s.winner != 63) || box.word != uint64(id) {
+			} else if s.winner != 0 && s.winner != 63 {
+				return 255
+			} else if ownershipHandoff.channels[channel].elemBytes != 0 {
+				if box.payload != &ownershipTestOffers[id][s.winner/63].header {
+					return 255
+				}
+				box.payload = nil
+			} else if box.word != uint64(id) || box.payload != nil {
 				return 255
 			}
 			box.state = ownershipMatched
@@ -131,6 +160,10 @@ func OwnershipTestSelectOrder(order []uint8) bool {
 	q := &ownershipHandoff.selectors
 	var prev uint8
 	for _, id := range order {
+		s, _ := ownershipTestSelector(id)
+		if s.send[1]|s.send[3] != 0 && (s.offered != 1|1<<63 || s.offers[0] != &ownershipTestOffers[id][0].header || s.offers[63] != &ownershipTestOffers[id][1].header) {
+			return false
+		}
 		if q.next[prev] != id || q.prev[id] != prev {
 			return false
 		}
