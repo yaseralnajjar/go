@@ -1,0 +1,124 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSizedSlice(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "slices"
+type words []uint16
+func check(s words)bool{
+	a:=make(words,len(s))
+	b:=make(words,0,len(s))
+	c:=make([]byte,len(s))
+	if a==nil||b==nil||c==nil||len(a)!=len(s)||len(b)!=0||cap(a)!=len(s)||cap(b)!=len(s)||cap(c)!=len(s){return false}
+	for i,x:=range s{
+		if a[i]!=0||c[i]!=0{return false}
+		a[i]=x
+		c[i]=byte(x)
+	}
+	b=append(b,a...)
+	if !slices.Equal(a,s)||!slices.Equal(b,s){return false}
+	a=append(a,b...)
+	return len(a)==len(s)*2
+}
+func text(s string)bool{
+	b:=make([]byte,len(s))
+	if copy(b,s)!=len(s){return false}
+	for i:=range len(s){if b[i]!=s[i]{return false}}
+	return b!=nil
+}
+func main(){
+	var s words
+	if !check(s)||!text("")||!text("test"){return}
+	for i:=range 10001{
+		s=append(s,uint16(i+1))
+		if i<16||i==128||i==2048||i==4096||i==10000 {
+			if !check(s)||!check(s){return}
+		}
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestSizedSliceReject(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"arbitrary count", "a:=make([]int,n);_=a"},
+		{"wider result", "a:=make([]uint64,len(s));_=a"},
+		{"unproved capacity", "a:=make([]byte,1,len(s));_=a"},
+		{"changed source", "var x []byte;a:=make([]byte,len(x));x=append(x,1);for i:=range x{_=a[i]}"},
+		{"empty length", "a:=make([]byte,0,len(s));for i:=range s{_=a[i]}"},
+		{"old view", "a:=make([]byte,len(s));v:=a[:];a=append(a,1);_=len(v)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func check(s []byte,n int){`+tc.code+`}
+func main(){var s []byte;check(s,1)}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestForwardedCapacity(t *testing.T) {
+	for _, use := range []string{"return cap(s)", "return bounds(s,s)", "return len(s[:cap(s)])"} {
+		dir := setup(t)
+		write(t, dir, "main.go", `package main
+func bounds(x,y []int)int{return len(x)+cap(y)}
+func inspect(s []int)int{`+use+`}
+func forward(s []int)int{return inspect(s)}
+func main(){var v []int;v=append(v,3);if forward(v)>0{println("ok")}}`)
+		if out, err := build(t, dir); err != nil {
+			t.Fatalf("ordinary: %v %s", err, out)
+		}
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "slice capacity depends on inlining") {
+			t.Fatalf("missing rejection: %v %s", err, out)
+		}
+	}
+}
+
+// The scheduler may run a helper with a private allocation on a compute
+// thread. No backing pointer is transferred through the scalar channel.
+func TestSizedSliceWorker(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "slices"
+func transform(s []int)int{
+	a:=make([]int,len(s))
+	for i,v:=range s{p:=&a[i];*p=v+1}
+	b:=slices.Clone(a)
+	slices.Reverse(b)
+	if len(b)!=256||b[255]!=1||b[0]!=256{return -1}
+	return b[2]
+}
+func worker(c chan int){
+	var a [256]int
+	for i:=range a{a[i]=i}
+	total:=0
+	for range 200{total+=transform(a[:])}
+	c<-total
+}
+func main(){
+	c:=make(chan int)
+	go worker(c)
+	go worker(c)
+	x:= <-c
+	y:= <-c
+	if x==200*254&&y==x{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

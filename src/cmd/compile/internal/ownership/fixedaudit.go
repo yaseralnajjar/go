@@ -29,6 +29,7 @@ type fixedAudit struct {
 	storage     map[*ir.Name]*ir.Name       // growing slice to allocation record
 	records     map[*ir.Name]*ir.AssignStmt // allocation record to initializer
 	statements  map[ir.Node]ir.Node
+	views       map[*ir.Name]*ir.Name // direct slice view to its owner
 	moves       map[*ir.Name]*ir.Name // destination to previous binding
 	slots       map[*ir.Name]int      // cleanup position of a moved allocation
 	defined     map[*ir.Name]bool
@@ -67,7 +68,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			report(fn, "frame audit: invalid allocation consumer")
 			continue
 		}
-		a := fixedAudit{owners: make(map[*ir.Name]frameOwner), defined: make(map[*ir.Name]bool)}
+		a := fixedAudit{viewCaller: fn, owners: make(map[*ir.Name]frameOwner), defined: make(map[*ir.Name]bool)}
 		var oracle *ir.ReassignOracle
 		ir.VisitList(fn.Body, func(node ir.Node) {
 			as, ok := node.(*ir.AssignStmt)
@@ -85,9 +86,13 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			}
 			var bytes, length int64
 			switch {
-			case p.Type().IsSlice() && cloneCallee(call):
+			case p.Type().IsSlice() && (cloneCallee(call) || pkg.OwnershipSliceMakes[call] != nil):
+				if m := pkg.OwnershipSliceMakes[call]; m != nil && !verifiedSizedSlice(call, m) {
+					report(as, "frame audit: invalid slice allocation size")
+					return
+				}
 				if pkg.OwnershipAppends[call] == nil {
-					report(as, "frame audit: clone has no allocation record")
+					report(as, "frame audit: missing slice allocation record")
 					return
 				}
 			case p.Type().IsSlice():
@@ -133,6 +138,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		if oracle != nil {
 			a.findMoves(fn, oracle)
 		}
+		a.findViews(fn)
 		a.containersIn(pkg, fn, calls)
 		if a.uses(fn, nil) {
 			for as := range a.containers {
@@ -141,6 +147,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 				}
 			}
 			a.flow(fn.Body, nil, true)
+			a.verifyViews(fn)
 		}
 		if a.problem != "" {
 			report(a.at, "frame audit: "+a.problem)
@@ -267,7 +274,7 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 		}
 		for _, stmt := range list {
 			if as, ok := stmt.(*ir.AssignStmt); ok {
-				if p, ok := as.X.(*ir.Name); ok && a.owners[p].def == as {
+				if p, ok := as.X.(*ir.Name); ok && (a.owners[p].def == as || a.views[p] != nil && p.Defn == as) {
 					a.defined[p] = false
 				}
 			}
@@ -277,7 +284,7 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 }
 
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
-	if name := borrowRuntimeCall(n); len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipWrite" {
+	if name := borrowRuntimeCall(n); len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipWrite" && name != "ownershipMakeSlice" {
 		if name == "ownershipFatal" && a.rangeDeferFailure(n, parent) {
 			return true
 		}
@@ -375,7 +382,30 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			return true
 		}
 	}
-	if len(a.owners) != 0 && a.owners[frameViewRoot(n)].def != nil && !frameViewUse(n, parent) {
+	if as, ok := n.(*ir.AssignStmt); ok {
+		if v, root := frameViewBinding(as); root != nil && a.views[v] == root {
+			if _, seen := a.defined[v]; seen || !a.defined[root] || a.statements[as] != parent {
+				a.fail(as, "invalid slice view declaration")
+				return false
+			}
+			a.defined[v] = true
+		}
+	}
+	if p, ok := n.(*ir.Name); ok && a.views[p] != nil {
+		if decl, ok := parent.(*ir.Decl); ok && decl.X == p {
+			return true
+		}
+		valid := frameViewUse(p, parent)
+		if p.Type().IsPtr() {
+			valid = localBorrowUse(p, p.Defn.(*ir.AssignStmt), parent, nil)
+		}
+		if !a.defined[p] || !a.defined[a.views[p]] || parent != p.Defn && !valid {
+			a.fail(n, "invalid access to slice view")
+			return false
+		}
+		return true
+	}
+	if root := frameViewRoot(n); (a.owners[root].def != nil || a.views[root] != nil) && !frameViewUse(n, parent) && !a.viewSource(n, parent) {
 		a.fail(n, "view of owned storage escapes")
 		return false
 	}
@@ -402,7 +432,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			a.fail(n, "owner used before acquisition")
 			return false
 		}
-		if allowedFrameUse(p, parent, a.owners[p].def) {
+		if allowedFrameUse(p, parent, a.owners[p].def) || a.viewSource(n, parent) {
 			// A fixed local slice keeps its length until release. Prove
 			// constant indices even when scalar replacement is disabled.
 			if idx, ok := parent.(*ir.IndexExpr); ok && a.storage[p] == nil {

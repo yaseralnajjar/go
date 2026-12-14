@@ -70,7 +70,7 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 
 func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	c.depth++
-	mark, order := len(c.extentStack), len(c.lengthOrder)
+	mark := c.markBounds()
 	start := len(c.heap)
 	firstBinding := len(c.bindings)
 	var expanded ir.Nodes
@@ -124,8 +124,7 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 		delete(c.borrowRoots, p)
 	}
 	c.bindings = c.bindings[:firstBinding]
-	c.restoreLengths(mark)
-	c.lengthOrder = c.lengthOrder[:order]
+	c.restoreBounds(mark, false)
 	c.depth--
 	return list
 }
@@ -148,13 +147,16 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 			}
 			n.Post = c.stmt(n.Post, replace)
 		}
+		mark := len(c.indices)
+		c.loopIndices(n)
 		n.Body = c.guardedBlock(n.Body, n.Cond, true)
+		c.indices = c.indices[:mark]
 	case *ir.RangeStmt:
 		c.loopLengths(n)
-		mark := len(c.extentStack)
+		mark := c.markBounds()
 		c.rangeLengths(n)
 		n.Body = c.block(n.Body)
-		c.restoreLengths(mark)
+		c.restoreBounds(mark, false)
 	}
 	c.loops = c.loops[:len(c.loops)-1]
 	c.dead = dead // the loop may execute zero times

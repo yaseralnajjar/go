@@ -44,3 +44,33 @@ func main(){if check(){println("pass")}}`)
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 -4 5 -5 -3 -2 -1 write", 65536, 65536, 65536, 65536, 65536)
 	}
 }
+
+// Use an odd capacity so a release rounded to a size class cannot pass
+// for a release of the original capacity. The caller drops its result
+// after the two loop iterations have each retired their local buffers.
+func TestSizedSliceRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func input()[]byte{return make([]byte,32771)}
+func test()bool{
+	s:=input()
+	if len(s)!=32771{return false}
+	s[32770]=11
+	for i:=range 2 {
+		a:=make([]byte,len(s))
+		b:=make([]byte,0,len(s))
+		if i==0{continue}
+		b=append(b,s...)
+		copy(a,b)
+		return cap(a)==32771&&cap(b)==32771&&a[32770]==11
+	}
+	return false
+}
+func main(){if test(){println("pass")}}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 -3 -2 4 5 -5 -4 -1 write", 32771, 32771, 32771, 32771, 32771)
+	}
+}

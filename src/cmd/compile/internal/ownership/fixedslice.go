@@ -157,8 +157,9 @@ func fixedHost(fn *ir.Func) bool {
 
 func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, direct bool) {
 	fact, ok := fixedCallee(call)
-	clone := cloneCallee(call)
-	if !ok && !clone {
+	sized := typecheck.Target.OwnershipSliceMakes[call]
+	dynamic := sized != nil || cloneCallee(call)
+	if !ok && !dynamic {
 		if f, ok := call.Fun.(*ir.Name); ok && f.Class == ir.PFUNC {
 			reject(call, "no fixed slice certificate for "+f.Sym().String())
 		} else {
@@ -171,14 +172,14 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		reject(as, "fixed slice result requires a local declaration in a synchronous scalar function")
 		return
 	}
-	if _, grows := c.growing[p]; grows || clone {
+	if _, grows := c.growing[p]; grows || dynamic {
 		if c.growing == nil {
 			c.growing = make(map[*ir.Name]*ir.Name)
 		}
 		// A full definition precedes the field stores so the record is
 		// dead on entry even when control returns before the first append.
 		record := c.sliceRecord(p)
-		if clone {
+		if dynamic {
 			if typecheck.Target.OwnershipAppends == nil {
 				typecheck.Target.OwnershipAppends = make(map[*ir.CallExpr]*ir.Name)
 			}
@@ -187,15 +188,35 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		as.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), record, nil)))
 	}
 	recordFrameCall(c.fn, p, call)
-	c.checkedCall(call, false)
+	if sized != nil {
+		c.value(call.Args[0])
+	} else {
+		c.checkedCall(call, false)
+	}
 	c.declare(p)
 	if c.fixed == nil {
 		c.fixed = make(map[*ir.Name]int64)
 	}
 	c.fixed[p] = int64(fact.SliceCap * fact.ElemBytes)
-	if clone {
-		length := c.spreadLength(call.Args[len(call.Args)-1])
-		c.setExtent(p, extent{length, length})
+	if dynamic {
+		source := call.Args[len(call.Args)-1]
+		empty := false
+		if sized != nil {
+			source = sizedSource(sized)
+			empty = sized.Cap != nil
+		}
+		count := c.spreadLength(source)
+		e := extent{length: count, capacity: count}
+		if empty {
+			e.length = 0
+		} else if x, ok := source.(*ir.Name); ok && c.rangeBounds != nil && !x.IsClosureVar() && !ir.Reassigned(x) {
+			// The new owner can grow, but cannot shorten in this frame.
+			c.lengthOrder = append(c.lengthOrder, lengthPair{x, p})
+			if !ir.Reassigned(p) {
+				c.lengthOrder = append(c.lengthOrder, lengthPair{p, x})
+			}
+		}
+		c.setExtent(p, e)
 	} else {
 		c.setExtent(p, extent{capacity: int64(fact.SliceCap)})
 	}

@@ -21,12 +21,16 @@ func frameBindings(fn *ir.Func) map[*ir.Name]*ir.AssignStmt {
 		if !ok {
 			return
 		}
-		call, ok := as.Y.(*ir.CallExpr)
 		p, local := as.X.(*ir.Name)
-		if !ok || !local || p.Defn != as || call.Op() != ir.OCALLFUNC || call.Type() == nil {
+		if !local || p.Defn != as {
 			return
 		}
-		if call.Type().IsSlice() {
+		call, ok := as.Y.(*ir.CallExpr)
+		if m, sized := as.Y.(*ir.MakeExpr); sized && sizedSource(m) != nil {
+			hasSlice = true
+		} else if !ok || call.Op() != ir.OCALLFUNC || call.Type() == nil {
+			return
+		} else if call.Type().IsSlice() {
 			if _, ok := fixedCallee(call); !ok && !cloneCallee(call) {
 				return
 			}
@@ -252,7 +256,13 @@ func checkFrameUses(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt) {
 			}
 		}
 		if defs[frameViewRoot(n)] != nil && !frameViewUse(n, parent) {
-			reject(n, "a view of an owned allocation must be borrowed immediately")
+			var root *ir.Name
+			if as, ok := parent.(*ir.AssignStmt); ok && as.Y == n {
+				_, root = frameViewBinding(as)
+			}
+			if root == nil {
+				reject(n, "a view of an owned allocation must be borrowed immediately")
+			}
 		}
 		if p, ok := n.(*ir.Name); ok && defs[p] != nil && !allowedFrameUse(p, parent, defs[p]) {
 			// bind diagnoses moves and reassignments at their source.

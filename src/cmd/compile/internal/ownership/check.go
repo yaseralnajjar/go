@@ -176,7 +176,15 @@ func Check(pkg *ir.Package) {
 		c.protocol = protocol
 		c.ownedMaps = ownedMaps[fn]
 		c.frame = frameBindings(fn)
+		c.reborrows = inferReborrows(fn, c.ownedMaps)
 		if c.frame != nil {
+			// Only direct slice views have an independent lifetime
+			// check in a frame with returned allocations.
+			for v, l := range c.reborrows {
+				if !view(l.root.Type()) || c.frame[l.root] == nil {
+					delete(c.reborrows, v)
+				}
+			}
 			checkFrameUses(fn, c.frame)
 		}
 		before := base.Errors()
@@ -191,11 +199,8 @@ func Check(pkg *ir.Package) {
 			pkg.OwnershipLocalBorrows[fn] = c.localBorrows
 			c.borrowRoots = make(map[*ir.Name]*ir.Name)
 		}
-		if c.frame == nil {
-			c.reborrows = inferReborrows(fn, c.ownedMaps)
-			if len(c.reborrows) != 0 && c.borrowRoots == nil {
-				c.borrowRoots = make(map[*ir.Name]*ir.Name)
-			}
+		if len(c.reborrows) != 0 && c.borrowRoots == nil {
+			c.borrowRoots = make(map[*ir.Name]*ir.Name)
 		}
 		c.stored = planClosures(fn)
 		for _, plan := range c.stored {
@@ -362,6 +367,7 @@ type checker struct {
 	extents         map[*ir.Name]extent
 	extentStack     []savedExtent // bounds valid only in the current block or expression
 	resliced        map[*ir.Name]bool
+	indices         []indexFact
 	lengthOrder     []lengthPair          // stable len(short) <= len(long) in the current scope
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or constant trip count
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records

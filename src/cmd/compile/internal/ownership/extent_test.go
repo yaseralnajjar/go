@@ -86,3 +86,61 @@ func FuzzEdgeLengths(f *testing.F) {
 		}
 	})
 }
+
+// Evaluate signed comparisons independently of the checker. Test every
+// combination of index and header so a fact attached to a different
+// operand can never silently prove a bound.
+func FuzzIndexConditions(f *testing.F) {
+	initReleaseTestTypes()
+	pkg := types.NewPkg("index.condition", "condition")
+	pos := src.NoXPos
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("read"), types.NewSignature(nil, nil, nil))
+	name := func(s string, t *types.Type) *ir.Name {
+		x := ir.NewNameAt(pos, pkg.Lookup(s), t)
+		x.Curfn = fn
+		return x
+	}
+	word := types.Types[types.TINT]
+	i, j := name("i", word), name("j", word)
+	x, y := name("x", types.NewSlice(word)), name("y", types.NewSlice(word))
+	f.Add([]byte{0, 4, 2, 0, 2, 0}, int64(1), int64(-1), int64(2), int64(0))
+	f.Add([]byte{4, 0, 3, 2, 0, 65}, int64(0), int64(1), int64(0), int64(3))
+	f.Fuzz(func(t *testing.T, data []byte, a, b, m, n int64) {
+		if len(data) < 3 || m < 0 || n < 0 {
+			return
+		}
+		operands := [...]ir.Node{i, j, ir.NewUnaryExpr(pos, ir.OLEN, x), ir.NewUnaryExpr(pos, ir.OLEN, y), ir.NewInt(pos, 0), ir.NewInt(pos, 1), ir.NewInt(pos, -1)}
+		values := [...]int64{a, b, m, n, 0, 1, -1}
+		var cond ir.Node
+		var truth bool
+		for k := 0; k+2 < len(data) && k < 60; k += 3 {
+			l, r, bits := int(data[k])%len(values), int(data[k+1])%len(values), data[k+2]
+			p, q := values[l], values[r]
+			op := [...]ir.Op{ir.OLT, ir.OLE, ir.OGE, ir.OGT, ir.OEQ, ir.ONE}[bits%6]
+			v := [...]bool{p < q, p <= q, p >= q, p > q, p == q, p != q}[bits%6]
+			cmp := ir.NewBinaryExpr(pos, op, operands[l], operands[r])
+			switch {
+			case cond == nil:
+				cond, truth = cmp, v
+			case bits&64 == 0:
+				cond, truth = ir.NewLogicalExpr(pos, ir.OANDAND, cond, cmp), truth && v
+			default:
+				cond, truth = ir.NewLogicalExpr(pos, ir.OOROR, cond, cmp), truth || v
+			}
+			if bits&128 != 0 {
+				cond, truth = ir.NewUnaryExpr(pos, ir.ONOT, cond), !truth
+			}
+		}
+		c := checker{fn: fn}
+		c.edgeLengths(cond, truth, c.scopedLength)
+		for u, key := range []*ir.Name{i, j} {
+			for v, header := range []*ir.Name{x, y} {
+				index := ir.NewIndexExpr(pos, header, key)
+				c.proveIndex(index)
+				if index.Bounded() && uint64(values[u]) >= uint64(values[v+2]) {
+					t.Fatalf("%v is %t, marked %v bounded with index %d and length %d", cond, truth, index, values[u], values[v+2])
+				}
+			}
+		}
+	})
+}

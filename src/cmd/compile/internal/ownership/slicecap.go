@@ -16,6 +16,7 @@ import (
 // invocation and differ on the next one. Inlining a borrower can also
 // change which growth strategy the ordinary slice optimizer selects.
 func checkAppendCapacity(fn *ir.Func) {
+	checked := make(capacityProofs)
 	stableFrame := fn.Pragma&ir.Noinline != 0 || entryFrame(fn)
 	var candidates []*ir.CallExpr
 	prefix := make(map[*ir.SliceExpr]bool)
@@ -94,7 +95,7 @@ func checkAppendCapacity(fn *ir.Func) {
 					if arg.Type().IsSlice() {
 						// Even a length-only borrower can change stack
 						// placement if another use observes capacity.
-						observes := !cloneCallee(x) && !elementsOnly(directTarget(x), i)
+						observes := !cloneCallee(x) && !checked.elementsOnly(directTarget(x), i)
 						expose(arg, call, observes)
 					}
 				}
@@ -158,10 +159,12 @@ func entryFrame(fn *ir.Func) bool {
 	return true
 }
 
-// elementsOnly proves a direct borrower cannot distinguish two slices
-// with identical elements and length but different capacities. Passing
-// the header on, storing it or capturing it requires a separate proof.
-func elementsOnly(fn *ir.Func, i int) bool {
+type capacityProofs map[*ir.Name]bool
+
+// elementsOnly proves a borrower cannot distinguish two slices with
+// identical elements and length but different capacities. A direct call
+// may forward the header only if its callee meets the same condition.
+func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 	if fn == nil || len(fn.Body) == 0 || fn.Type().Recv() != nil || i >= fn.Type().NumParams() {
 		return false
 	}
@@ -169,6 +172,10 @@ func elementsOnly(fn *ir.Func, i int) bool {
 	if !ok || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) {
 		return false
 	}
+	if yes, seen := checked[p]; seen {
+		return yes
+	}
+	checked[p] = false // cycles cannot prove their own preconditions
 	var observes func(ir.Node) bool
 	observes = func(n ir.Node) bool {
 		if n.Op() == ir.OCLOSURE {
@@ -179,6 +186,23 @@ func elementsOnly(fn *ir.Func, i int) bool {
 				return observes(child)
 			}
 			switch n := n.(type) {
+			case *ir.CallExpr:
+				if n.Op() != ir.OCALLFUNC || n.GoDefer {
+					return true
+				}
+				if cloneCallee(n) {
+					return false
+				}
+				found := false
+				for index, arg := range n.Args {
+					if arg == p {
+						found = true
+						if !checked.elementsOnly(directTarget(n), index) {
+							return true
+						}
+					}
+				}
+				return !found
 			case *ir.IndexExpr:
 				return n.X != p
 			case *ir.RangeStmt:
@@ -194,5 +218,6 @@ func elementsOnly(fn *ir.Func, i int) bool {
 			return false
 		}
 	}
+	checked[p] = true
 	return true
 }

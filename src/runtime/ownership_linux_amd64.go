@@ -365,6 +365,29 @@ func ownershipSliceBytes(size uintptr) uintptr {
 	return size
 }
 
+// ownershipMakeSlice implements a make whose capacity comes from a
+// checked length. Unlike append, make exposes the exact capacity.
+//
+//go:nosplit
+func ownershipMakeSlice(count int, width uintptr, empty bool) slice {
+	if count == 0 {
+		return slice{array: unsafe.Pointer(&zerobase)}
+	}
+	if width == 0 || width > 8 || width&(width-1) != 0 {
+		ownershipFatal()
+	}
+	shift := uint(sys.TrailingZeros64(uint64(width))) & 63
+	if uintptr(count) > maxAlloc>>shift {
+		ownershipFatal()
+	}
+	p := ownershipAlloc(uintptr(count) << shift)
+	length := count
+	if empty {
+		length = 0
+	}
+	return slice{p, length, count}
+}
+
 // ownershipCloneSlice creates the backing array for append([]T{}, s...).
 // A clone crosses the call boundary as a normal slice. Allocate exactly
 // cap*width bytes, without the private reserve used for local growth.

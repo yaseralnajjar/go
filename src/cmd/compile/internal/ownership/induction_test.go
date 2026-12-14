@@ -1,0 +1,103 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestLoopIndices(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "slices"
+func fill(s []int){
+	for i:=0;i<len(s);i++ {s[i]=i+1}
+}
+func value(s []int)int{
+	n:=0
+	for i:=len(s)-1;i>=0;i-- {n=n*10+s[i]}
+	return n
+}
+func main(){
+	var a []int
+	for i:=range 10{
+		slices.Reverse(a)
+		if i==0&&value(a)!=0{return}
+		a=append(a,i)
+		fill(a)
+		slices.Reverse(a)
+		if i==4&&value(a)!=12345{return}
+		if i==5&&value(a)!=123456{return}
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// A loop that differs at any point in its induction argument must
+// retain the ordinary bounds check. Exercise the unoptimized backend
+// so SSA cannot discharge a check independently.
+func TestInvalidInduction(t *testing.T) {
+	for _, tc := range []struct{ name, loop string }{
+		{"negative", "for i:=-1;i<len(s);i++{_=s[i]}"},
+		{"one past", "for i:=0;i<=len(s);i++{_=s[i]}"},
+		{"mismatched header", "for i:=0;i<len(s);i++{_=t[i]}"},
+		{"wrong step", "for i:=0;i<len(s);i--{_=s[i]}"},
+		{"changed in body", "for i:=0;i<len(s);i++{i++;_=s[i]}"},
+		{"assigned in body", "for i:=0;i<len(s);i++{_,i=0,len(s);_=s[i]}"},
+		{"changed by call", "for i:=0;i<len(s);i++{inc(&i);_=s[i]}"},
+		{"changed by closure", "for i:=0;i<len(s);i++{func(){i++}();_=s[i]}"},
+		{"changed by range", "for i:=0;i<len(s);i++{for i=range 4{};_=s[i]}"},
+		{"changed on continue", "for i:=0;i<len(s);i++{if i==0{i=-2;continue};_=s[i]}"},
+		{"shortened", "a:=make([]int,1);for i:=0;i<len(a);i++{a=a[:0];_=a[i]}"},
+		{"reverse start", "for i:=len(s);i>=0;i--{_=s[i]}"},
+		{"reverse test", "for i:=len(s)-1;i>=-1;i--{_=s[i]}"},
+		{"swapped update", "for i,j:=0,len(s)-1;i<j;i,j=j+1,i-1{_=s[i];_=s[j]}"},
+		{"wrong endpoint", "for i,j:=0,len(t)-1;i<j;i,j=i+1,j-1{_=s[i];_=s[j]}"},
+		{"modified endpoint", "for i,j:=0,len(s)-1;i<j;i,j=i+1,j-1{j++;_=s[i];_=s[j]}"},
+		{"paired address", "for i,j:=0,len(s)-1;i<j;i,j=i+1,j-1{inc(&j);_=s[j]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func inc(p *int){*p++}
+//go:noinline
+func f(s,t []int){`+tc.loop+`}
+func main(){s:=make([]int,2);t:=make([]int,3);f(s,t)}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("missing rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+// A loop can stay in bounds and still fail to make progress. All
+// functions on a worker path must be checked, even with no indexing.
+func TestWorkerInduction(t *testing.T) {
+	for _, update := range []string{"i--", "dec(&i)", "i,_=i-1,0", "func(){i--}()", "for i=range 2{};i=-1"} {
+		t.Run(update, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func dec(p *int){*p--}
+//go:noinline
+func scan(s []int)int{
+	n:=0
+	for i:=0;i<len(s);i++{n++;`+update+`}
+	return n
+}
+func worker(c chan int){var a [2]int;c<-scan(a[:])}
+func main(){c:=make(chan int);go worker(c);_= <-c}`)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "worker reaches potentially unbounded function main.scan") {
+					t.Fatalf("%v: expected unbounded worker: %v %s", flags, err, out)
+				}
+			}
+		})
+	}
+}

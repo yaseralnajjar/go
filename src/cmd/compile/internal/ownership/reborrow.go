@@ -150,8 +150,9 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 	return loans
 }
 
-// Only admit projections with a known, nonempty scalar interval. The
-// forward check independently resolves the address using checker.borrow.
+// The forward check independently resolves the address using checker.borrow.
+// A variable slice index borrows the whole backing array. Never treat its
+// offset as stable, even if the index happens to have a constant value.
 func borrowSource(v ir.Node) loan {
 	if p, ok := v.(*ir.Name); ok && pointer(p.Type()) && !p.IsClosureVar() {
 		return whole(p)
@@ -159,6 +160,11 @@ func borrowSource(v ir.Node) loan {
 	addr, ok := v.(*ir.AddrExpr)
 	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || len(addr.X.Init()) != 0 || !scalar(addr.X.Type()) {
 		return loan{}
+	}
+	if i, ok := addr.X.(*ir.IndexExpr); ok && i.Op() == ir.OINDEX && i.RType == nil && i.Index.Op() == ir.ONAME {
+		if x, ok := i.X.(*ir.Name); ok && view(x.Type()) && !x.IsClosureVar() {
+			return whole(x).unknown()
+		}
 	}
 	l := scalarPlace(addr.X)
 	if l.hi <= l.lo {

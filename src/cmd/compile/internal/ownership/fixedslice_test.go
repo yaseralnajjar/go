@@ -115,8 +115,8 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"deferInHost", "func note(s []leaf.Word){}", "s:=leaf.New();defer note(s);_=len(s)", "local declaration"},
 		{"rebind", "", "s:=leaf.New();s=leaf.New();_=len(s)", "local declaration"},
 		{"appendDuringRange", "", "s:=leaf.New();for range s {s=append(s,1)}", "cannot grow a slice borrowed by range"},
-		{"reslicedBorrow", "", "s:=leaf.New();v:=s[:0];_=leaf.Sum(v)", "must be borrowed immediately"},
-		{"copyHeader", "", "s:=leaf.New();t:=s;_=len(t)", "fresh constant-size"},
+		{"staleBorrow", "", "s:=leaf.New();v:=s[:0];s=append(s,1);_=leaf.Sum(v)", "slice view ends before growth"},
+		{"staleHeader", "", "s:=leaf.New();t:=s;s=append(s,1);_=len(t)", "slice view ends before growth"},
 		{"mutateHeader", "func reset(p *[]leaf.Word){ *p=nil }", "s:=leaf.New();reset(&s)", "fixed slice result requires a local declaration"},
 		{"closure", "", "s:=leaf.New();func(){_=len(s)}()", "local declaration"},
 		{"global", "var s=leaf.New()", "_=len(s)", "package variables"},
@@ -397,4 +397,42 @@ func main(){if work(0)==8200 && work(1)==8200 && work(3)==7 {println("pass")}}
 			t.Fatalf("run %v: %v, %q", flags, err, out)
 		}
 	}
+}
+
+func TestReturnedSliceViews(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", fixedLeaf)
+	write(t, dir, "main.go", `package main
+import (
+	"example.org/check/leaf"
+	"slices"
+)
+func test()bool{
+	s:=leaf.New()
+	if len(s)!=7{return false}
+	s[2]=11
+	full:=s
+	v:=s[1:4]
+	if leaf.Sum(v)!=11||len(full)!=7{return false}
+	b:=slices.Clone(v)
+	x:=b[1:]
+	clear(s)
+	if len(x)!=2||x[0]!=11{return false}
+	b=append(b,x...)
+	s=append(s,b...)
+	return len(s)==12&&s[10]==11
+}
+func loop()bool{
+	a:=leaf.New()
+	if len(a)<2{return false}
+	for i:=range 6{
+		v:=a[:2]
+		if i==0{continue}
+		v[1]++
+		a=append(a,v...)
+	}
+	return a[1]==5
+}
+func main(){if test()&&loop(){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
 }

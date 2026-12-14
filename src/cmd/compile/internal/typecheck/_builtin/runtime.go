@@ -352,6 +352,7 @@ func ownershipWorkerExchange(c unsafe.Pointer, value uint64, sending bool) (uint
 func ownershipExchangePointer(channel unsafe.Pointer, value *any, sending bool) (*any, bool)
 func ownershipWorkerExchangePointer(channel unsafe.Pointer, value *any, sending bool) (*any, bool)
 func ownershipAppendSlice(dst []any, src *any, n int, width uintptr, storage *any) []any
+func ownershipMakeSlice(count int, width uintptr, empty bool) []any
 func ownershipCloneSlice(s []any, width uintptr, nilBase bool) []any
 
 // used by testing.B.Loop

@@ -58,7 +58,7 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 	a.records = make(map[*ir.Name]*ir.AssignStmt)
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		call, ok := n.(*ir.CallExpr)
-		if !ok || call.Op() != ir.OAPPEND && !cloneCallee(call) {
+		if !ok || call.Op() != ir.OAPPEND && !cloneCallee(call) && pkg.OwnershipSliceMakes[call] == nil {
 			return
 		}
 		record := pkg.OwnershipAppends[call]

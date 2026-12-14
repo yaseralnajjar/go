@@ -1,0 +1,111 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"slices"
+)
+
+// BoundedLoop rechecks the progress proof for a function reachable
+// from a worker. The linker separately checks all callees and loops.
+func BoundedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
+	c := checker{fn: fn}
+	c.loopIndices(loop)
+	return len(c.indices) != 0
+}
+
+// loopIndices proves unit-stride indices on entry to the body. Increasing
+// indices start nonnegative and may advance only below len. Decreasing
+// indices start below len and may retreat only at or above zero. Neither
+// step can overflow an int, including when len is zero or MaxInt.
+func (c *checker) loopIndices(loop *ir.ForStmt) {
+	test, ok := loop.Cond.(*ir.BinaryExpr)
+	if !ok || len(test.Init()) != 0 || len(loop.Init()) != 1 || loop.Post == nil || len(loop.Post.Init()) != 0 {
+		return
+	}
+	def := loop.Init()[0]
+	admit := func(header *ir.Name, indices ...ir.Node) {
+		if header == nil {
+			return
+		}
+		for _, x := range indices {
+			i, ok := x.(*ir.Name)
+			if !ok || i.Class != ir.PAUTO || i.Curfn != c.fn || i.Defn != def || i.Addrtaken() || !i.Type().IsKind(types.TINT) {
+				return
+			}
+		}
+		for _, x := range indices {
+			i := x.(*ir.Name)
+			c.indices = append(c.indices, indexFact{i, nil}, indexFact{i, header})
+		}
+	}
+	last := func(n ir.Node) *ir.Name {
+		sub, ok := n.(*ir.BinaryExpr)
+		if !ok || sub.Op() != ir.OSUB || len(sub.Init()) != 0 || !integerLiteral(sub.Y, 1) {
+			return nil
+		}
+		return c.stableHeader(sub.X)
+	}
+	switch init := def.(type) {
+	case *ir.AssignStmt:
+		post, ok := loop.Post.(*ir.AssignOpStmt)
+		if !ok || !init.Def || init.X != test.X || post.X != init.X || !integerLiteral(post.Y, 1) || writesIndices(loop.Body, init.X, nil) {
+			return
+		}
+		switch {
+		case post.AsOp == ir.OADD && test.Op() == ir.OLT && bound(init.Y, -1) >= 0:
+			admit(c.stableHeader(test.Y), init.X)
+		case post.AsOp == ir.OSUB && test.Op() == ir.OGE && integerLiteral(test.Y, 0):
+			admit(last(init.Y), init.X)
+		}
+	case *ir.AssignListStmt:
+		// i,j := 0,len(s)-1; i<j; i,j = i+1,j-1 maintains
+		// 0 <= i < j < len(s) on every body entry.
+		post, ok := loop.Post.(*ir.AssignListStmt)
+		if !ok || !init.Def || post.Def || init.Op() != ir.OAS2 || post.Op() != ir.OAS2 ||
+			len(init.Lhs) != 2 || len(init.Rhs) != 2 || len(post.Rhs) != 2 || !slices.Equal(init.Lhs, post.Lhs) {
+			return
+		}
+		i, j := init.Lhs[0], init.Lhs[1]
+		if test.Op() != ir.OLT || test.X != i || test.Y != j || !integerLiteral(init.Rhs[0], 0) ||
+			!unitStep(post.Rhs[0], i, ir.OADD) || !unitStep(post.Rhs[1], j, ir.OSUB) || writesIndices(loop.Body, i, j) {
+			return
+		}
+		admit(last(init.Rhs[1]), i, j)
+	}
+}
+
+func unitStep(n, x ir.Node, op ir.Op) bool {
+	b, ok := n.(*ir.BinaryExpr)
+	return ok && b.Op() == op && len(b.Init()) == 0 && b.X == x && integerLiteral(b.Y, 1)
+}
+
+// These induction variables are local scalars with no address taken.
+// Also rule out nested captures, parallel assignments and range targets.
+func writesIndices(body ir.Nodes, i, j ir.Node) bool {
+	target := func(x ir.Node) bool { return x != nil && (x == i || x == j) }
+	for _, stmt := range body {
+		if ir.Any(stmt, func(n ir.Node) bool {
+			switch n := n.(type) {
+			case *ir.AssignStmt:
+				return target(n.X)
+			case *ir.AssignListStmt:
+				return slices.ContainsFunc(n.Lhs, target)
+			case *ir.AssignOpStmt:
+				return target(n.X)
+			case *ir.RangeStmt:
+				return target(n.Key) || target(n.Value)
+			case *ir.ClosureExpr:
+				return true
+			}
+			return false
+		}) {
+			return true
+		}
+	}
+	return false
+}

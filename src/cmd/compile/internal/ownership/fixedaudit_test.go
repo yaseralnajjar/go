@@ -551,3 +551,39 @@ func TestCloneAdoption(t *testing.T) {
 		})
 	}
 }
+
+func TestSizedSliceAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("sized.audit", "audit")
+	typ := types.NewSlice(types.Types[types.TINT16])
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), typ)
+	y := ir.NewNameAt(pos, pkg.Lookup("y"), typ)
+	makeSlice := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipMakeSlice"), types.NewSignature(nil, nil, nil))
+	m := ir.NewMakeExpr(pos, ir.OMAKESLICE, ir.NewUnaryExpr(pos, ir.OLEN, x), nil)
+	m.SetType(typ)
+	for _, mutation := range []string{"valid", "different source", "wrong width", "empty", "capacity", "hidden effect", "different result"} {
+		t.Run(mutation, func(t *testing.T) {
+			length := ir.NewUnaryExpr(pos, ir.OLEN, x)
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, makeSlice.Nname, ir.Nodes{length, ir.NewUintptr(pos, 2), ir.NewBool(pos, false)})
+			call.SetType(typ)
+			switch mutation {
+			case "different source":
+				length.X = y
+			case "wrong width":
+				call.Args[1] = ir.NewUintptr(pos, 1)
+			case "empty":
+				call.Args[2] = ir.NewBool(pos, true)
+			case "capacity":
+				call.Args[0] = ir.NewUnaryExpr(pos, ir.OCAP, x)
+			case "hidden effect":
+				length.SetInit(ir.Nodes{ir.NewAssignStmt(pos, x, y)})
+			case "different result":
+				call.SetType(types.NewSlice(types.Types[types.TINT64]))
+			}
+			if verifiedSizedSlice(call, m) != (mutation == "valid") {
+				t.Fatal("unexpected verdict")
+			}
+		})
+	}
+}

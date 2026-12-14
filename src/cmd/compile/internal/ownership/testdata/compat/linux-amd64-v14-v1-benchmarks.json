@@ -11,7 +11,7 @@
     "ordinary_matches_official": true,
     "ownership": {
       "status": "passed",
-      "sha256": "7342207a817f2b97ca23bbf8bfbf3c91729f33fd42c5ad9aa1f7e0ac9c91027d",
+      "sha256": "4973444946f14cf86c9d8110a2d51214a8e908ebdc6b55d349e9a1a1d251aa81",
       "startup_symbol": "_rt0_amd64_linux_ownership"
     }
   },
@@ -35,7 +35,7 @@
     "ordinary_matches_official": true,
     "ownership": {
       "status": "passed",
-      "sha256": "6610dde3fd38859128a34e5515141951e661cee2c70ae4e62aeaded10c1ad2de",
+      "sha256": "50904c7ad29e0a936df68d251d7ec12b83ec93fec2b9ed2b7394feb4eebbd6f2",
       "startup_symbol": "_rt0_amd64_linux_ownership"
     }
   },
@@ -51,7 +51,7 @@
     "ordinary_matches_official": true,
     "ownership": {
       "status": "passed",
-      "sha256": "29d204ae7f45412dda26e143e0b12b766b684ce7bf0f730faa88831fb794ed9b",
+      "sha256": "aead1302fa431f28eeae0a36eb17a77d3fb396559c212796eb395389807bc383",
       "startup_symbol": "_rt0_amd64_linux_ownership"
     }
   },
@@ -75,7 +75,7 @@
     "ordinary_matches_official": true,
     "ownership": {
       "status": "passed",
-      "sha256": "163459b4ac6e0fd93c73af4fa050c111b3326a568421274713357745aed7eb51",
+      "sha256": "12f6433ad5414610baa541be91b8036d514a6b83312718e6bd00f8fda9f9abf6",
       "startup_symbol": "_rt0_amd64_linux_ownership_stack"
     }
   },
@@ -259,7 +259,7 @@
     "ordinary_matches_official": true,
     "ownership": {
       "status": "passed",
-      "sha256": "fdd333dd33a3fe8a4d23aba7c0f548eae0e8428f69ec1eaf012f634d1122a8b2",
+      "sha256": "0f1c1290dd321ce5e9606195cffef216685e51624651c02a537f23498bbedf12",
       "startup_symbol": "_rt0_amd64_linux_ownership_stack"
     }
   },
@@ -331,7 +331,7 @@
     "ordinary_matches_official": true,
     "ownership": {
       "status": "passed",
-      "sha256": "8da2ba0e686743e0332c085006575cf07e22885a1a6dc189df939c469c6fced2",
+      "sha256": "244e6cab8e7d9893087477bddd2bc15938f585b412229afcef76cb9f53a5fb27",
       "startup_symbol": "_rt0_amd64_linux_ownership"
     }
   },
@@ -339,7 +339,7 @@
     "ordinary_matches_official": true,
     "ownership": {
       "status": "passed",
-      "sha256": "addd26744fc0df00eca7d938fbe0f8cfe730c97e4486ae66cfa9963ea881375e",
+      "sha256": "33711caeebee9aef2c935f0c95668ee67cee19f650abfe2d03110ae1b007d4ad",
       "startup_symbol": "_rt0_amd64_linux_ownership_stack"
     }
   },
@@ -359,6 +359,14 @@
       "startup_symbol": "_rt0_amd64_linux_ownership"
     }
   },
+  "transform": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1397269a1cd5fe743a7e087b963a2161d67ea40ccbc7bf240f8fbaa9d2b497a0",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack"
+    }
+  },
   "unwind": {
     "ordinary_matches_official": true,
     "ownership": {
@@ -371,7 +379,7 @@
     "ordinary_matches_official": true,
     "ownership": {
       "status": "passed",
-      "sha256": "59825175c3555c645995bfe157a01276a26799024ad7e4c663e19ce900e71b88",
+      "sha256": "48a7d5881da41e27c9fd3082594bd72007225f484feab714ef6f9d3458bb4536",
       "startup_symbol": "_rt0_amd64_linux_ownership"
     }
   },
@@ -387,7 +395,7 @@
     "ordinary_matches_official": true,
     "ownership": {
       "status": "passed",
-      "sha256": "bd9a85b073f23d18ebb1c88d8a6f6e3bb73d852469aeeb92bcefa4827c3442e8",
+      "sha256": "6aa83ec599b0cccecc1ef416550a3a8bc298756106ce65da2e6a882f0e94bc29",
       "startup_symbol": "_rt0_amd64_linux_ownership_handoff"
     }
   },

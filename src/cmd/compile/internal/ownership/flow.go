@@ -103,7 +103,7 @@ func scalarProjection(n ir.Node) bool {
 	return false
 }
 
-// Resolve a chain of field and constant array projections to one root
+// Resolve field and constant array or slice projections to one root
 // and a byte interval. Refuse pointer chasing, dynamic offsets and nodes
 // with additional operands. The checker independently recomputes the
 // interval while proving the root live at the borrow.
@@ -135,11 +135,14 @@ func projectionRange(n ir.Node) loan {
 			return l.field(x)
 		}
 	case *ir.IndexExpr:
-		if x.Op() != ir.OINDEX || !x.X.Type().IsArray() || x.RType != nil || len(x.Index.Init()) != 0 || x.Index.Op() != ir.OLITERAL {
+		if x.Op() != ir.OINDEX || x.RType != nil || len(x.Index.Init()) != 0 || x.Index.Op() != ir.OLITERAL {
 			break
 		}
 		i := bound(x.Index, -1)
-		if i >= 0 && i < x.X.Type().NumElem() {
+		if p, ok := x.X.(*ir.Name); ok && view(p.Type()) && !p.IsClosureVar() && i >= 0 {
+			return whole(p).elements(i, i+1, x.Type().Size())
+		}
+		if x.X.Type().IsArray() && i >= 0 && i < x.X.Type().NumElem() {
 			if l := projectionRange(x.X); l.root != nil {
 				return l.elements(i, i+1, x.Type().Size())
 			}
@@ -188,6 +191,17 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 	case *ir.RangeStmt:
 		g.record(p, n.Key)
 		g.record(p, n.Value)
+		// The range expression is evaluated once. Its saved header
+		// can read the borrowed backing array on every iteration.
+		if g.forward != nil && n.Value != nil && view(n.X.Type()) {
+			root, ok := n.X.(*ir.Name)
+			if !ok {
+				root = frameViewRoot(n.X)
+			}
+			if root != nil {
+				g.record(p, root)
+			}
+		}
 		g.edge(p, next)
 		g.edge(p, g.list(n.Body, p, flowTargets{next, p}))
 		// The range expression runs only once, before the first test.
@@ -287,8 +301,13 @@ func (g *flowGraph) invalidatesView(view, root *ir.Name) bool {
 	}
 	// A factory result, including a clone, starts with owned storage.
 	// Its first append can already revoke a loan of that storage.
-	if def, ok := root.Defn.(*ir.AssignStmt); ok && def.Y != nil && def.Y.Op() == ir.OCALLFUNC {
-		return true
+	if def, ok := root.Defn.(*ir.AssignStmt); ok && def.Y != nil {
+		if def.Y.Op() == ir.OCALLFUNC {
+			return true
+		}
+		if m, ok := def.Y.(*ir.MakeExpr); ok && sizedSource(m) != nil {
+			return true
+		}
 	}
 	// Look backwards for an earlier append, stopping at the source's
 	// definition. Revisit the binding itself on a loop backedge.

@@ -16,6 +16,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/liveness"
 	"cmd/compile/internal/objw"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/ssagen"
 	"cmd/compile/internal/staticinit"
@@ -121,7 +122,9 @@ func prepareFunc(fn *ir.Func) {
 				}
 			case ir.OFOR, ir.OGOTO:
 				// A drain consumes one message or exits on each iteration.
-				if loop, ok := n.(*ir.ForStmt); ok && typecheck.Target.OwnershipDrains[loop] {
+				// A unit-stride scan has a finite trip count. Recheck
+				// its induction variables on the final IR before walk.
+				if loop, ok := n.(*ir.ForStmt); ok && (typecheck.Target.OwnershipDrains[loop] || ownership.BoundedLoop(fn, loop)) {
 					break
 				}
 				fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagUnbounded

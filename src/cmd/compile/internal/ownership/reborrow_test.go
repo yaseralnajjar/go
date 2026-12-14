@@ -93,6 +93,15 @@ func returnAlias(p *int)*int{return p}
 		{"backedge", "p:=cell();q:=p;for i:=range 2{*q=i;p=cell()};use(p)"},
 		{"continue", "p:=cell();q:=p;for i:=range 2{*q=i;p=cell();continue};use(p)"},
 		{"for post", "p:=cell();q:=p;for i:=0;i<2;use(p){*q=i;i++};use(p)"},
+		{"same slice element", "s:=make([]int,2);p:=&s[0];q:=&s[0];use(p);use(q)"},
+		{"write during loan", "s:=make([]int,2);p:=&s[0];s[0]++;use(p)"},
+		{"variable index", "s:=make([]int,2);for i:=range s{p:=&s[i];s[0]++;use(p)}"},
+		{"slice replacement", "var s []int;s=append(s,1);p:=&s[0];s=append(s,s...);use(p)"},
+		{"slice backedge", "s:=make([]int,2);p:=&s[0];for range 2{use(p);s=append(s,2)}"},
+		{"slice one edge", "s:=make([]int,2);p:=&s[0];if len(s)>0{s=append(s,2)};use(p)"},
+		{"defer element", "s:=make([]int,2);p:=&s[0];defer use(p);s=append(s,2)"},
+		{"element captured", "s:=make([]int,2);p:=&s[0];f:=func(){use(p)};s=append(s,2);f()"},
+		{"element carried by channel", "s:=make([]int,2);p:=&s[0];c:=make(chan *int,1);c<-p"},
 		{"field", "p:=new(S);q:=&p.x;p.x++;use(q)"},
 		{"whole owner", "p:=new(S);q:=&p.x;r:=p;use(q);r.x++"},
 		{"aliasing fields", "p:=new(S);q:=&p.x;r:=&p.x;use(q);use(r)"},
@@ -195,4 +204,48 @@ func main(){
 			t.Fatalf("%s: %v %s", op, err, out)
 		}
 	}
+}
+
+func TestSliceElementLoans(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Update(p,q *int){*p+=1;*q+=2}
+func Inc(p *int){*p++}
+func New()[]int{return make([]int,4096)}
+func Sum(s []int)int{
+	sum:=0
+	for i:=range s{p:=&s[i];Inc(p);sum+=*p}
+	return sum
+}`)
+	write(t, dir, "main.go", `package main
+import (
+	"example.org/check/leaf"
+	"slices"
+)
+func local()bool{
+	var s []int
+	s=append(s,1,2,3)
+	p:=&s[0]
+	q:=&s[1]
+	s[2]=9
+	leaf.Update(p,q)
+	s=append(s,s...)
+	return s[3]==2&&s[4]==4&&s[5]==9
+}
+func factory()bool{
+	s:=leaf.New()
+	if len(s)!=4096{return false}
+	p:=&s[2]
+	q:=&s[1]
+	leaf.Update(p,q)
+	a:=slices.Clone(s)
+	for i:=range a{
+		v:=&a[i]
+		leaf.Inc(v)
+	}
+	a=append(a,s...)
+	return a[1]==3&&a[2]==2&&leaf.Sum(s)==4099
+}
+func main(){if local()&&factory(){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
 }

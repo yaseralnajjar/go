@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
 	"go/constant"
 	"math"
 	"slices"
@@ -71,12 +72,23 @@ func (c *checker) scopedLength(x *ir.Name, limit int64) {
 	}
 }
 
-func (c *checker) restoreLengths(mark int) {
-	for i := len(c.extentStack) - 1; i >= mark; i-- {
+type boundsMark struct{ lengths, order, indices int }
+
+func (c *checker) markBounds() boundsMark {
+	return boundsMark{len(c.extentStack), len(c.lengthOrder), len(c.indices)}
+}
+
+func (c *checker) restoreBounds(mark boundsMark, mayShorten bool) {
+	for i := len(c.extentStack) - 1; i >= mark.lengths; i-- {
 		s := c.extentStack[i]
+		if mayShorten {
+			s.old.length = min(s.old.length, c.extents[s.x].length)
+		}
 		c.setExtent(s.x, s.old)
 	}
-	c.extentStack = c.extentStack[:mark]
+	c.extentStack = c.extentStack[:mark.lengths]
+	c.lengthOrder = c.lengthOrder[:mark.order]
+	c.indices = c.indices[:mark.indices]
 }
 
 // logical checks a chain of && or || in evaluation order. Reaching the
@@ -84,7 +96,7 @@ func (c *checker) restoreLengths(mark int) {
 // or false for ||. A mixed operator starts its own scope. No checked
 // expression can change a caller's slice or string header.
 func (c *checker) logical(n *ir.LogicalExpr) {
-	mark, order := len(c.extentStack), len(c.lengthOrder)
+	mark := c.markBounds()
 	var prefix func(ir.Node)
 	prefix = func(v ir.Node) {
 		if m, ok := v.(*ir.LogicalExpr); ok && m.Op() == n.Op() && len(m.Init()) == 0 {
@@ -97,8 +109,7 @@ func (c *checker) logical(n *ir.LogicalExpr) {
 	}
 	prefix(n.X)
 	c.value(n.Y)
-	c.restoreLengths(mark)
-	c.lengthOrder = c.lengthOrder[:order]
+	c.restoreBounds(mark, false)
 }
 
 // lengthBounds returns lower bounds on the true and false edges of a
@@ -156,35 +167,71 @@ func (c *checker) requireLength(x *ir.Name, limit int64) {
 
 type lengthPair struct{ short, long *ir.Name }
 
-// A range key is also valid for a second slice if the second slice
-// covers the first. Both headers must be unchanged between comparison,
-// range entry and index use. The elements may still be written.
-func (c *checker) compareLengths(n *ir.BinaryExpr, truth bool) {
-	header := func(v ir.Node) *ir.Name {
-		length, ok := v.(*ir.UnaryExpr)
-		if !ok || length.Op() != ir.OLEN || len(length.Init()) != 0 {
-			return nil
-		}
-		x, ok := length.X.(*ir.Name)
-		if !ok || x.Curfn != c.fn || x.IsClosureVar() || !view(x.Type()) && !x.Type().IsString() {
-			return nil
-		}
-		return x
+// An index fact proves either 0 <= i (nil header) or i < len(header).
+// A bounds check needs both facts in scope at the use.
+type indexFact struct{ index, header *ir.Name }
+
+func (c *checker) stableIndex(v ir.Node) *ir.Name {
+	x, ok := v.(*ir.Name)
+	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsKind(types.TINT) || c.rangeBounds[x] == nil && ir.Reassigned(x) {
+		return nil
 	}
-	x, y := header(n.X), header(n.Y)
-	if x == nil || y == nil || x == y || ir.Reassigned(x) || ir.Reassigned(y) {
-		return
+	return x
+}
+
+func (c *checker) stableHeader(v ir.Node) *ir.Name {
+	length, ok := v.(*ir.UnaryExpr)
+	if !ok || length.Op() != ir.OLEN || len(length.Init()) != 0 {
+		return nil
 	}
+	x, ok := length.X.(*ir.Name)
+	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !view(x.Type()) && !x.Type().IsString() || ir.Reassigned(x) {
+		return nil
+	}
+	return x
+}
+
+// Normalize the taken edge to left < right or left <= right. Equality
+// supplies both non-strict inequalities. Only stable names can carry
+// these facts to a subsequent use.
+func (c *checker) compareBounds(n *ir.BinaryExpr, truth bool) {
+	x, y := n.X, n.Y
 	switch n.Op() {
 	case ir.OEQ, ir.ONE:
 		if truth == (n.Op() == ir.OEQ) {
-			c.lengthOrder = append(c.lengthOrder, lengthPair{x, y}, lengthPair{y, x})
+			c.ordered(x, y, false)
+			c.ordered(y, x, false)
 		}
 	case ir.OLT, ir.OLE, ir.OGT, ir.OGE:
 		if truth != (n.Op() == ir.OLT || n.Op() == ir.OLE) {
 			x, y = y, x
 		}
-		c.lengthOrder = append(c.lengthOrder, lengthPair{x, y})
+		strict := truth == (n.Op() == ir.OLT || n.Op() == ir.OGT)
+		c.ordered(x, y, strict)
+	}
+}
+
+func (c *checker) ordered(left, right ir.Node, strict bool) {
+	if bound(left, -1) >= 0 {
+		if i := c.stableIndex(right); i != nil {
+			c.indices = append(c.indices, indexFact{i, nil})
+		}
+		return
+	}
+	y := c.stableHeader(right)
+	if y == nil {
+		return
+	}
+	if strict {
+		if i := c.stableIndex(left); i != nil {
+			c.indices = append(c.indices, indexFact{i, y})
+			return
+		}
+	}
+	if c.rangeBounds != nil {
+		if x := c.stableHeader(left); x != nil && x != y {
+			c.lengthOrder = append(c.lengthOrder, lengthPair{x, y})
+		}
 	}
 }
 
@@ -204,9 +251,7 @@ func (c *checker) edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64
 			c.edgeLengths(n.X, !truth, use)
 		}
 	case *ir.BinaryExpr:
-		if c.rangeBounds != nil {
-			c.compareLengths(n, truth)
-		}
+		c.compareBounds(n, truth)
 		x, yes, no := lengthBounds(n)
 		if !truth {
 			yes = no
@@ -220,16 +265,10 @@ func (c *checker) edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64
 // Comparisons dominate only their own arm. A nested truncation
 // invalidates even an incoming bound, including repeated tests of x.
 func (c *checker) guardedBlock(list ir.Nodes, cond ir.Node, truth bool) ir.Nodes {
-	mark, order := len(c.extentStack), len(c.lengthOrder)
+	mark := c.markBounds()
 	c.edgeLengths(cond, truth, c.scopedLength)
 	body := c.block(list)
-	for i := len(c.extentStack) - 1; i >= mark; i-- {
-		s := c.extentStack[i]
-		s.old.length = min(s.old.length, c.extents[s.x].length)
-		c.setExtent(s.x, s.old)
-	}
-	c.extentStack = c.extentStack[:mark]
-	c.lengthOrder = c.lengthOrder[:order]
+	c.restoreBounds(mark, true)
 	return body
 }
 
@@ -289,6 +328,10 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	// to any array or view with enough proven elements.
 	if key, ok := n.Index.(*ir.Name); ok {
 		source := c.rangeBounds[key]
+		if slices.Contains(c.indices, indexFact{key, x}) && (source != nil || slices.Contains(c.indices, indexFact{key, nil})) {
+			n.SetBounded(true)
+			return
+		}
 		if limit := bound(source, -1); source == x || limit > 0 && limit <= length {
 			n.SetBounded(true)
 		} else if y, ok := source.(*ir.Name); ok && slices.Contains(c.lengthOrder, lengthPair{y, x}) {

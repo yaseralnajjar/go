@@ -94,6 +94,13 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		reject(n, "slice truncation requires a proven prefix of the current length")
 		return n
 	}
+	if _, root := frameViewBinding(n); root != nil && c.frame[root] != nil {
+		reject(n, "cannot prove the slice view ends before growth or release of "+root.Sym().Name)
+		return n
+	}
+	if m, ok := n.Y.(*ir.MakeExpr); ok && sizedSource(m) != nil {
+		n.Y = lowerSizedSlice(m)
+	}
 	if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
 		c.adoptFixed(n, p, call, allowOwner)
 		return n

@@ -127,8 +127,8 @@ func main(){c:=make(chan int,1);go w(c);<-c}`, "worker reaches potentially unbou
 }
 
 // The end condition looks constant, but each default arm reverses the
-// increment. Treat every three-clause for as potentially unbounded even
-// if the update is hidden in a closure or a call.
+// increment. A polling loop remains unbounded even when the update
+// is hidden in a closure or a call.
 func TestWorkerPollingLoop(t *testing.T) {
 	for _, update := range []string{"i--", "dec(&i)", "func(){i--}()"} {
 		t.Run(update, func(t *testing.T) {
