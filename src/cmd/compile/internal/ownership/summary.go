@@ -97,6 +97,9 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 			for i, f := range params {
 				p, ok := f.Nname.(*ir.Name)
 				if i == 0 && fact.Result == stringViewResult {
+					if !ok || p == nil || writes[p] {
+						reject(fn, "string view may retain its input beyond the returned borrow")
+					}
 					continue
 				}
 				if borrowFormal(f) && ok && p != nil && p.Curfn == fn && p.Class == ir.PPARAM && !writes[p] {

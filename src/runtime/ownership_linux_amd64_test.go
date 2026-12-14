@@ -96,9 +96,9 @@ func TestOwnershipPoolHandoff(t *testing.T) {
 	for id := range workers {
 		producers.Go(func() {
 			for i := range rounds {
-				sizes := [...]uintptr{1, 64, 65, 256, 257, 4096, 4097, 8192, 8193}
+				sizes := [...]uintptr{1, 64, 65, 256, 257, 4096, 4097, 8192, 8193, 16384, 16385, 32769, 65535, 65536, 65537}
 				size := sizes[(id+i)%len(sizes)]
-				b := ownedBlock{runtime.OwnershipAlloc(size), size, byte(1 + (i+id)%255)}
+				b := ownedBlock{runtime.OwnershipMakeBytes(size), size, byte(1 + (i+id)%255)}
 				data := b.bytes()
 				if data[0] != 0 || data[size-1] != 0 {
 					t.Errorf("dirty allocation at %p", b.ptr)
@@ -141,9 +141,14 @@ func TestOwnershipPoolInvalid(t *testing.T) {
 		case "page-overflow":
 			runtime.OwnershipFree(runtime.OwnershipAlloc(8192), 8193)
 		case "span-size":
-			runtime.OwnershipFree(runtime.OwnershipClaimSpan(), runtime.OwnershipPageBytes)
+			runtime.OwnershipFree(runtime.OwnershipClaimSpan(runtime.OwnershipSpanBytes), runtime.OwnershipPageBytes)
 		case "span-interior":
-			runtime.OwnershipFree(unsafe.Add(runtime.OwnershipClaimSpan(), runtime.OwnershipPageBytes), runtime.OwnershipSpanBytes)
+			runtime.OwnershipFree(unsafe.Add(runtime.OwnershipClaimSpan(runtime.OwnershipSpanBytes), runtime.OwnershipPageBytes), runtime.OwnershipSpanBytes)
+		case "short-span":
+			runtime.OwnershipFree(runtime.OwnershipClaimSpan(8193), 8194)
+		case "interior-page":
+			p := runtime.OwnershipClaimSpan(8193)
+			runtime.OwnershipFree(unsafe.Add(p, runtime.OwnershipPageBytes), runtime.OwnershipPageBytes)
 		case "adjacent-pages":
 			p := runtime.OwnershipAlloc(runtime.OwnershipPageBytes)
 			for i := uintptr(1); i < runtime.OwnershipSpanBytes/runtime.OwnershipPageBytes; i++ {
@@ -165,7 +170,7 @@ func TestOwnershipPoolInvalid(t *testing.T) {
 		}
 		t.Fatal("invalid allocation operation returned")
 	}
-	for _, op := range []string{"empty", "nil", "span-size", "span-interior", "adjacent-pages", "cell-size", "page-size", "page-overflow", "cell-interior", "page-interior", "cell-twice", "page-twice"} {
+	for _, op := range []string{"empty", "nil", "span-size", "span-interior", "short-span", "interior-page", "adjacent-pages", "cell-size", "page-size", "page-overflow", "cell-interior", "page-interior", "cell-twice", "page-twice"} {
 		t.Run(op, func(t *testing.T) {
 			cmd := testenv.Command(t, os.Args[0], "-test.run=^TestOwnershipPoolInvalid$")
 			cmd.Env = append(cmd.Environ(), key+"="+op)
@@ -219,7 +224,7 @@ func TestOwnershipSpanReuse(t *testing.T) {
 	const count = 64 * runtime.OwnershipPageBytes / size
 	var blocks [count]ownedBlock
 	for i := range blocks {
-		p := runtime.OwnershipClaimSpan()
+		p := runtime.OwnershipClaimSpan(runtime.OwnershipSpanBytes)
 		if p == nil {
 			t.Fatalf("full at %d", i)
 		}
@@ -229,7 +234,7 @@ func TestOwnershipSpanReuse(t *testing.T) {
 			data[j] = blocks[i].tag
 		}
 	}
-	if p := runtime.OwnershipClaimSpan(); p != nil {
+	if p := runtime.OwnershipClaimSpan(runtime.OwnershipSpanBytes); p != nil {
 		t.Fatalf("claimed %p from full pool", p)
 	}
 	for _, b := range blocks {
@@ -249,7 +254,8 @@ func TestOwnershipSpanReuse(t *testing.T) {
 					b.size = runtime.OwnershipPageBytes
 					b.ptr = runtime.OwnershipAlloc(b.size)
 				} else {
-					b.ptr = runtime.OwnershipClaimSpan()
+					b.size = runtime.OwnershipPageBytes*(1+uintptr(j+i)%7) + 1
+					b.ptr = runtime.OwnershipClaimSpan(b.size)
 					if b.ptr == nil {
 						continue
 					}
@@ -477,4 +483,60 @@ func FuzzOwnershipFloatWords(f *testing.F) {
 			t.Fatalf("decode32(%x)=%x", v, got)
 		}
 	})
+}
+
+// Make a single hole at every possible offset, including across the old
+// eight-page boundary. A run must fit completely and leave its neighbors
+// alone. Returning the run must make all its pages individually reusable.
+func TestOwnershipSpanHoles(t *testing.T) {
+	const page = runtime.OwnershipPageBytes
+	var slots [64]unsafe.Pointer
+	for _, size := range []uintptr{0, page, runtime.OwnershipSpanBytes + 1, ^uintptr(0)} {
+		if p := runtime.OwnershipClaimSpan(size); p != nil {
+			t.Fatalf("claimed unsupported size %d", size)
+		}
+	}
+	for i := range slots {
+		slots[i] = runtime.OwnershipAlloc(page)
+		*(*byte)(slots[i]) = byte(i + 1)
+	}
+	for n := 2; n <= int(runtime.OwnershipSpanBytes/page); n++ {
+		for start := 0; start+n <= len(slots); start++ {
+			for _, p := range slots[start : start+n] {
+				runtime.OwnershipFree(p, page)
+			}
+			if p := runtime.OwnershipClaimSpan(uintptr(n)*page + 1); p != nil {
+				t.Fatalf("claimed oversized run at %d with %d free pages", start, n)
+			}
+			size := uintptr(n-1)*page + 1
+			p := runtime.OwnershipClaimSpan(size)
+			if p != slots[start] {
+				t.Fatalf("run of %d at %d: got %p, want %p", n, start, p, slots[start])
+			}
+			data := unsafe.Slice((*byte)(p), size)
+			for i, v := range data {
+				if v != 0 {
+					t.Fatalf("dirty byte in run of %d at %d+%d", n, start, i)
+				}
+			}
+			data[len(data)-1] = 0xff
+			if _, bits := runtime.OwnershipPoolBits(); bits != ^uint64(0) {
+				t.Fatalf("incomplete claim: %#x", bits)
+			}
+			runtime.OwnershipFree(p, size)
+			for i := start; i < start+n; i++ {
+				q := runtime.OwnershipAlloc(page)
+				if q != slots[i] || *(*byte)(q) != 0 {
+					t.Fatalf("page %d not returned clean", i)
+				}
+				*(*byte)(q) = byte(i + 1)
+			}
+		}
+	}
+	for i, p := range slots {
+		if *(*byte)(p) != byte(i+1) {
+			t.Fatalf("page %d clobbered", i)
+		}
+		runtime.OwnershipFree(p, page)
+	}
 }

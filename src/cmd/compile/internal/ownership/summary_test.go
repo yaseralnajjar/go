@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/objabi"
 	"cmd/internal/src"
@@ -384,6 +385,42 @@ func TestRejectFailureValuesSummary(t *testing.T) {
 			wire := trailer(1, fallibleValuesResult, []byte{tc.mask})
 			if err := ReadSummary(strings.NewReader(wire), fn); err == nil {
 				t.Fatal("accepted incompatible result or loan")
+			}
+		})
+	}
+}
+
+func TestSplitSummary(t *testing.T) {
+	old := typecheck.Target
+	typecheck.Target = new(ir.Package)
+	defer func() { typecheck.Target = old }()
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	sym := func(name string) *types.Sym { return &types.Sym{Name: name, Pkg: types.LocalPkg} }
+	text := types.NewField(pos, nil, types.Types[types.TSTRING])
+	status := types.NewField(pos, nil, types.Types[types.TBOOL])
+	named := types.NewField(pos, sym("part"), text.Type)
+	params := []*types.Field{types.NewField(pos, sym("s"), text.Type), types.NewField(pos, sym("sep"), text.Type)}
+	for _, tc := range []struct {
+		name    string
+		results []*types.Field
+		mask    byte
+		valid   bool
+	}{
+		{"prefix", []*types.Field{text, status}, 2, true},
+		{"split", []*types.Field{text, text, status}, 2, true},
+		{"claimed independent", []*types.Field{text, text, status}, 3, false},
+		{"wrong source", []*types.Field{status, text, status}, 2, false},
+		{"missing status", []*types.Field{text, text}, 2, false},
+		{"extra status", []*types.Field{text, status, status}, 2, false},
+		{"extra result", []*types.Field{text, text, text, status}, 2, false},
+		{"named", []*types.Field{text, named, status}, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, sym("Split"), types.NewSignature(nil, params, tc.results))
+			wire := trailer(len(params), stringViewResult, []byte{tc.mask})
+			if err := ReadSummary(strings.NewReader(wire), fn); (err == nil) != tc.valid {
+				t.Fatalf("valid=%t: %v", tc.valid, err)
 			}
 		})
 	}

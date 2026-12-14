@@ -5,7 +5,10 @@
 package ownership_test
 
 import (
+	"bytes"
+	"internal/testenv"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -68,10 +71,10 @@ func test()bool{
 }
 func main(){if test(){println("pass")}}`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("build %v: %v %s", flags, err, out)
-		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 -3 -2 4 5 -5 -4 -1 write", 32771, 32771, 32771, 32771, 32771)
+		// Both loop temporaries now use pool spans. Only the fixed
+		// input needs a private mapping.
+		checkSliceReleases(t, dir, flags, []generation{{3, 32771}, {2, 32771}, {5, 32771}, {4, 32771}, {1, 32771}})
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 write", 32771)
 	}
 }
 
@@ -101,9 +104,31 @@ func test()bool{
 }
 func main(){if test(){println("pass")}}`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("build %v: %v %s", flags, err, out)
-		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 -3 -2 -1 write", 65532, 65532, 65535)
+		// The middle allocation uses a span. The clone retains its
+		// rounded element capacity in a separate private mapping.
+		checkSliceReleases(t, dir, flags, []generation{{3, 65535}, {2, 65532}, {1, 65532}})
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 -1 write", 65532, 65535)
+	}
+}
+
+// A mapping trace alone cannot observe individual releases inside the
+// page pool. Check the reverse order and exact sizes of both kinds of
+// storage, then restore the uninstrumented executable for syscall tracing.
+func checkSliceReleases(t *testing.T, dir string, flags []string, want []generation) {
+	t.Helper()
+	if out, err := build(t, dir, append(flags, ledgerOverlay(t))...); err != nil {
+		t.Fatalf("instrumented build %v: %v %s", flags, err, out)
+	}
+	out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []generation
+	stats, err := readLedger(bytes.NewReader(out), "pass\n", func(g generation, _ uint64) { got = append(got, g) })
+	if err != nil || stats.resizes != 0 || !slices.Equal(got, want) {
+		t.Fatalf("releases %v, want %v, stats %+v: %v", got, want, stats, err)
+	}
+	if out, err := build(t, dir, flags...); err != nil {
+		t.Fatalf("build %v: %v %s", flags, err, out)
 	}
 }

@@ -18,7 +18,7 @@ func TestSnapshotAudit(t *testing.T) {
 	str := types.Types[types.TSTRING]
 	pkg := types.NewPkg("snapshot.test", "snapshot")
 	fn := ir.NewFunc(pos, pos, pkg.Lookup("check"), types.NewSignature(nil, nil, nil))
-	defs := make(map[*ir.Name]*ir.AssignStmt)
+	defs := make(snapshotDefs)
 	name := func(s string) *ir.Name {
 		x := ir.NewNameAt(pos, pkg.Lookup(s), str)
 		x.Curfn, x.Class = fn, ir.PAUTO
@@ -62,7 +62,7 @@ func TestSnapshotAudit(t *testing.T) {
 	// Reconstruct just the outgoing transfer from the frame epilogue.
 	// Only storage with a known acquisition can leave this frame.
 	t.Run("frame result", func(t *testing.T) {
-		audit := fixedAudit{viewCaller: fn, containers: map[*ir.AssignStmt]*ir.Name{defs[b]: b}}
+		audit := fixedAudit{viewCaller: fn, containers: map[*ir.AssignStmt]*ir.Name{defs[b].(*ir.AssignStmt): b}}
 		for _, tc := range []struct {
 			name string
 			body ir.Nodes

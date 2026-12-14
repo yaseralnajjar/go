@@ -34,6 +34,30 @@ cases = {
     ),
     "unicode.IsDigit": ("unicode", "", "unicode.IsDigit('7') && unicode.IsDigit('١') && unicode.IsDigit('𝟘') && !unicode.IsDigit('x') && !unicode.IsDigit(-1)"),
     "utf16.IsSurrogate": ("unicode/utf16", "", "utf16.IsSurrogate(0xd801) && !utf16.IsSurrogate(127)"),
+    "strings.Trim, TrimLeft, TrimRight and TrimSpace": (
+        "strings",
+        """func trim() bool {
+            t:="π"
+            s:=t+" abc "+t
+            both:=strings.Trim(s,t)
+            a:=strings.TrimLeft(s,t)
+            b:=strings.TrimRight(s,t)
+            return both==" abc " && a==" abc π" && b=="π abc " && strings.TrimSpace(both)=="abc"
+        }""",
+        "trim()",
+    ),
+    "strings.Cut, CutPrefix and CutSuffix": (
+        "strings",
+        """func split() bool {
+            x:="head"
+            s:=x+"::tail"
+            a,b,ok:=strings.Cut(s,"::")
+            l,p:=strings.CutPrefix(a,"he")
+            r,q:=strings.CutSuffix(b,"il")
+            return ok && p && q && l=="ad" && r=="ta"
+        }""",
+        "split()",
+    ),
     "strings.EqualFold": ("strings", "", 'strings.EqualFold("ΣK", "ςk") && !strings.EqualFold("ß", "SS")'),
     "unicode.SimpleFold": ("unicode", "", "unicode.SimpleFold('k') == 'K' && unicode.ToLower('Σ') == 'σ' && unicode.ToTitle('ǆ') == 'ǅ'"),
     "strings.ToLower, ToUpper and ToTitle": (

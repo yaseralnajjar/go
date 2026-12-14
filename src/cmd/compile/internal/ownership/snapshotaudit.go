@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"go/constant"
+	"slices"
 
 	"cmd/compile/internal/ir"
 )
@@ -22,28 +23,42 @@ type snapshotState struct {
 // verifySnapshots reads the lowered control flow, independently of the
 // checker's heap list. Require the same obligations on every incoming
 // edge. A loop must restore its entry state before the next iteration.
-func verifySnapshots(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, returns bool) string {
+func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 	g := newForwardGraph()
 	f := g.forward
 	// Resolve storage for reads, including views. Only a chain of full
 	// header copies may also be used for a transfer.
 	roots := make(map[*ir.Name]*ir.Name)
-	for x, def := range defs {
-		if def == nil || def.X != x || !def.Def || def.Y == nil {
-			return "invalid declaration"
-		}
+	for x := range defs {
 		g.uses[x] = nil
 		root := x
 		for steps := 0; ; steps++ {
-			as := defs[root]
-			if as == nil || steps >= len(defs) || as.Y == nil {
+			if steps >= len(defs) {
 				return "invalid snapshot origin"
 			}
-			src := stringSource(as.Y)
-			if src == nil {
-				if as.Y.Op() != ir.OADDSTR && as.Y.Op() != ir.OBYTES2STR && !ownsString(directTarget(as.Y)) {
+			var src *ir.Name
+			switch as := defs[root].(type) {
+			case *ir.AssignStmt:
+				if as.X != root || !as.Def || as.Y == nil {
+					return "invalid declaration"
+				}
+				src = stringSource(as.Y)
+				if src == nil && as.Y.Op() != ir.OADDSTR && as.Y.Op() != ir.OBYTES2STR && !ownsString(directTarget(as.Y)) {
 					return "unknown acquisition"
 				}
+			case *ir.AssignListStmt:
+				call := splitSource(as)
+				if call == nil || !slices.Contains(as.Lhs, ir.Node(root)) {
+					return "invalid string view assignment"
+				}
+				src = borrowedStringArg(call)
+				if src == nil {
+					return "missing string view source"
+				}
+			default:
+				return "invalid snapshot origin"
+			}
+			if src == nil {
 				break
 			}
 			root = src
@@ -78,6 +93,12 @@ func verifySnapshots(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, returns bool
 			}
 		}
 		switch n := f.stmt[p].(type) {
+		case *ir.AssignListStmt:
+			for _, dst := range n.Lhs {
+				if x, ok := dst.(*ir.Name); ok && defs[x] != nil && defs[x] != n {
+					return "reassigned snapshot"
+				}
+			}
 		case *ir.AssignStmt:
 			x, _ := n.X.(*ir.Name)
 			if x != nil && x == s.result {

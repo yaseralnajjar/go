@@ -149,3 +149,42 @@ func main(){p:=make([]byte,1);p=put(p,1);println(len(p))}`)
 		})
 	}
 }
+
+// Exercise every short prefix, a wider writer and a wider element.
+// The same writer must work across a growth and with spare capacity.
+func TestAppendWriterLengths(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Short(b []uint16,n int)[]uint16{
+    switch n {
+    case 1: return append(b,257)
+    case 2: return append(b,257,258)
+    case 3: return append(b,257,258,259)
+    default: return append(b,257,258,259,260)
+    }
+}
+func Long(b []uint16,n int)[]uint16{
+    if n==1{return append(b,257)}
+    return append(b,257,258,259,260,261)
+}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+    var a []uint16
+    b:=make([]uint16,0,10)
+    for i:=range 4{
+        a=leaf.Short(a,i+1)
+        b=leaf.Short(b,i+1)
+    }
+    if len(a)!=10||len(b)!=10{return}
+    for i,x:=range a{
+        if i>=len(b)||b[i]!=x||x<257||x>260{return}
+    }
+    if a[5]!=259||b[9]!=260{return}
+    a=leaf.Long(a,1)
+    a=leaf.Long(a,5)
+    if len(a)==16&&a[10]==257&&a[11]==257&&a[15]==261{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

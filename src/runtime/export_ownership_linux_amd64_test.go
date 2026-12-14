@@ -11,6 +11,11 @@ import "unsafe"
 var OwnershipAlloc = ownershipAlloc
 var OwnershipFree = ownershipFree
 var OwnershipClaimSpan = ownershipClaimSpan
+
+func OwnershipMakeBytes(n uintptr) unsafe.Pointer {
+	return ownershipMakeSlice(0, int(n), 1).array
+}
+
 var OwnershipSliceBytes = ownershipSliceBytes
 var OwnershipSliceCount = ownershipSliceCount
 

@@ -38,10 +38,8 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 			src := def.Y
 			if expr, ok := src.(*ir.SliceExpr); ok {
 				src = expr.X
-				if addr, ok := src.(*ir.AddrExpr); ok && len(addr.Init()) == 0 && addr.X.Type().IsArray() && plain(addr.X.Type()) {
-					if root, ok := addr.X.(*ir.Name); ok {
-						place = whole(root)
-					}
+				if root := arrayViewRoot(expr); root != nil {
+					place = whole(root)
 				}
 			}
 			if call, ok := src.(*ir.CallExpr); ok {
@@ -252,12 +250,29 @@ func borrowSource(v ir.Node) loan {
 	return l
 }
 
+// Slicing a stack array inserts an implicit address operation.
+func arrayViewRoot(s *ir.SliceExpr) *ir.Name {
+	addr, ok := s.X.(*ir.AddrExpr)
+	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 {
+		return nil
+	}
+	x, ok := addr.X.(*ir.Name)
+	if !ok || !x.Type().IsArray() || !plain(x.Type()) || x.IsClosureVar() || x.AutoTemp() || x.Class != ir.PAUTO && x.Class != ir.PPARAM {
+		return nil
+	}
+	return x
+}
+
 func reborrowUse(q *ir.Name, parent, grand ir.Node) bool {
 	if view(q.Type()) {
 		if spreadSource(parent, q) {
 			return true
 		}
 		switch n := parent.(type) {
+		case *ir.ConvExpr:
+			// A copied snapshot does not retain its source. For an
+			// immediate call the separate byte-view proof checks retention.
+			return n.Op() == ir.OBYTES2STR && frameViewUse(q, n)
 		case *ir.AssignStmt:
 			if n.Def && n.Y == q {
 				_, source := frameViewBinding(n)

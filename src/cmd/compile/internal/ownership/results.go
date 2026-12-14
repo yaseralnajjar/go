@@ -100,7 +100,16 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 			reject(dst, "multiple results require plain variable destinations")
 			return
 		}
-		c.write(name)
+		if c.strings[name] == n {
+			if c.live[name] != 0 || splitSource(n) == nil {
+				reject(n, "invalid string view result binding")
+				return
+			}
+			c.declare(name)
+			c.setExtent(name, extent{})
+		} else {
+			c.write(name)
+		}
 	}
 }
 

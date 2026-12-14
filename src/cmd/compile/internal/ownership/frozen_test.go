@@ -254,3 +254,17 @@ var table=map[string][]int{"a":row,"b":second,"c":{},"d":{},"e":{},"f":{},"g":{}
 		rejectTable(t, dir)
 	}
 }
+
+// A loop over a known empty column cannot evaluate the division.
+// Access outside the loop still requires an independent range proof.
+func TestEmptyFrozenColumn(t *testing.T) {
+	src := strings.Replace(tableSource, "[]row{{0,1},{9,3},{16,4}},1", "", 1)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){if leaf.Read()==0{println("ok")}}`)
+	write(t, dir, "leaf/leaf.go", src)
+	checkProfiles(t, dir, "ok\n")
+	write(t, dir, "leaf/leaf.go", strings.Replace(src, "for i:= range s{", "for i:= range 1{", 1))
+	rejectTable(t, dir)
+}

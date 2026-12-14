@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v37 | Required for wider use |
+| Area | Available in v38 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,12 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Slice storage on v38.** The runtime can claim consecutive pages in the existing pool for a runtime-sized slice. Each acquisition stores its exact byte count. [Pressure tests](sized_linux_amd64_test.go) verify overflow and reuse, while [worker tests](sized_test.go) exercise self-append through growth and [race tests](../../../../runtime/ownership_linux_amd64_test.go) transfer ownership between producers and consumers. The [ledger](ledger_linux_amd64_test.go) verified 4,096 complete buffer transfers with a peak of one live 8,193-byte allocation.
+
+**Text on v38.** A [view summary](stringview.go) can describe one or two substrings tied to the first argument and a Boolean status. The [checker](snapshot.go) follows the results across packages. [Comparisons](stringview_test.go) cover all adjacent byte pairs at the ends of trimmed text. The checked library adds the Trim and Cut families. A local byte array can supply an independently owned snapshot. A short append helper can use fixed-count appends in its caller. The [column fuzzer](frozen_internal_test.go) ran 250,000 executions including tables with no rows.
+
+Two [allocation tests](clone_linux_amd64_test.go) initially expected a kernel mapping for every temporary. The revised tests check every logical release and trace the remaining private mappings. Including those reruns both profiles passed 4,465 distinct tests and subtests without skips. All 108 native workloads ran at each GOAMD64 level. All 432 ordinary builds matched official Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v38-results.json) passed 33 of 34 checked programs. The imports for `uuid.MustParse` still exceed the supported subset.
 
 **Joined groups on v37.** The [launch planner](handoff.go) distinguishes the upper bound on a loop from its actual count. An [independent dispatch check](workeraudit.go) verifies the generated channel identities and interval guards for indexed arguments. A bounded [WaitGroup](waitgroup.go) phase can join exactly the number launched. A complete join frees the compiler's reservations. The [scheduler](../../../../runtime/ownership_handoff_linux_amd64.go) reuses slots only after releasing every worker stack. [Tests](workerreuse_linux_amd64_test.go) cover eight groups of 64 workers, more than 64 call sites and unjoined groups. An [index fuzzer](extent_test.go) checked launch bounds and integer sums for 250,000 executions.
 

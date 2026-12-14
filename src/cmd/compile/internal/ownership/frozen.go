@@ -296,7 +296,11 @@ func (set frozenSet) columnFacts(field *types.Field) (constant.Value, bool) {
 	if !uniform {
 		return nil, true
 	}
-	return first, first != nil
+	// Known empty tables have no zero divisor. A use must still
+	// pass the independent bounds check at the row binding. There
+	// is no constant to substitute in that case. An absent set of
+	// possible tables proves nothing.
+	return first, len(set) != 0
 }
 
 // Keep the index operation (and all of its effects) at the original

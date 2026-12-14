@@ -24,6 +24,8 @@ func FuzzFrozenColumns(f *testing.F) {
 	other := types.NewField(pos, pkg.Lookup("data"), types.Types[types.TINT])
 	row := types.NewStruct([]*types.Field{field, other})
 	rows := types.NewSlice(row)
+	f.Add([]byte{})
+	f.Add([]byte{255, 255})
 	f.Add([]byte{3, 3, 255, 3})
 	f.Add([]byte{2, 255, 4, 2})
 	f.Add([]byte{1, 254, 255, 1})
@@ -61,7 +63,7 @@ func FuzzFrozenColumns(f *testing.F) {
 			lit.List = append(lit.List, ir.NewCompLitExpr(pos, ir.OSTRUCTLIT, row, fields))
 		}
 		val, nonzero := set.columnFacts(field)
-		if nonzero != (len(values) > 0 && !values[0]) || (val != nil) != (nonzero && len(values) == 1) {
+		if nonzero != (len(set) > 0 && !values[0]) || (val != nil) != (nonzero && len(values) == 1) {
 			t.Fatalf("values %v: got %v, %v", values, val, nonzero)
 		}
 		if val != nil {

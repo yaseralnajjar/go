@@ -269,12 +269,12 @@ func TestSizedSnapshotRelease(t *testing.T) {
  b:=make([]byte,len(s))
  copy(b,s)
  return string(b)
- }`, "1 write -1", []int{8193}},
+ }`, "1 write -1", []int{65537}},
 		{"spare", `func copyBytes(s string)string{
  b:=make([]byte,0,len(s))
- if len(s)>8193{b=append(b,s[:8193]...)}
+ if len(s)>65537{b=append(b,s[:65537]...)}
  return string(b)
- }`, "1 2 -1 write -2", []int{8194, 8193}},
+ }`, "1 2 -1 write -2", []int{65538, 65537}},
 		{"source", `func copyBytes(s string)string{
  b:=make([]byte,len(s))
  copy(b,s)
@@ -282,26 +282,26 @@ func TestSizedSnapshotRelease(t *testing.T) {
  y:=x
  if len(b)>0{b[0]='b'}
  return y
- }`, "1 2 -1 write -2", []int{8193, 8193}},
+ }`, "1 2 -1 write -2", []int{65537, 65537}},
 		{"branch", `func copyBytes(s string)string{
  b:=make([]byte,0,len(s))
- if len(s)==8193{return s}
+ if len(s)==65537{return s}
  b=append(b,s...)
  return string(b)
- }`, "1 2 -1 write -2", []int{8193, 8193}},
+ }`, "1 2 -1 write -2", []int{65537, 65537}},
 		{"replace", `import "strings"
- func copyBytes(s string)string{return strings.ReplaceAll(s,"a","b")}`, "1 write -1", []int{8193}},
+ func copyBytes(s string)string{return strings.ReplaceAll(s,"a","b")}`, "1 write -1", []int{65537}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := "a"
 			if tc.name == "replace" {
 				text = "b"
 			}
-			size := 8193
+			size := 65537
 			if tc.name == "spare" {
 				size++
 			}
-			src := "package main\n" + tc.src + "\nfunc main(){x:=copyBytes(\"" + strings.Repeat("a", size) + "\");if x==\"" + strings.Repeat(text, 8193) + "\"{println(\"pass\")}}"
+			src := "package main\n" + tc.src + "\nfunc main(){x:=copyBytes(\"" + strings.Repeat("a", size) + "\");if x==\"" + strings.Repeat(text, 65537) + "\"{println(\"pass\")}}"
 			write(t, dir, "main.go", src)
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
@@ -330,14 +330,40 @@ func run(s string)string{
 	return string(b)
 }
 func main(){
-	s:="`+strings.Repeat("a", 8193)+`"
+	s:="`+strings.Repeat("a", 65537)+`"
 	t:=run(s)
-	if len(s)==8193&&len(t)==8193&&s[0]=='a'&&t[0]=='b'&&t[8192]=='a'{println("pass")}
+	if len(s)==65537&&len(t)==65537&&s[0]=='a'&&t[0]=='b'&&t[65536]=='a'{println("pass")}
 }`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v %s", flags, err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 write -1", 8193)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 write -1", 65537)
+	}
+}
+
+// Each header borrows the same original allocation. Reading the second
+// view after the first one's final use must keep that allocation live.
+func TestSplitRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+func main(){
+    x:="`+strings.Repeat("x", 65533)+`"
+    s:=x+"."+ "end"
+    first,last,ok:=strings.Cut(s,".")
+    if !ok||first!=x{return}
+    tail,has:=strings.CutPrefix(last,"e")
+    if has&&tail=="nd"{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		events := "1 write -1"
+		if len(flags) > 1 {
+			events = "A " + events + " -A"
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), events, 65537)
 	}
 }

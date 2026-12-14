@@ -239,6 +239,24 @@ func appendOutput(fn *ir.Func, dst *ir.Name, call *ir.CallExpr, width uint64) ir
 	call.SetType(types.Types[types.TINT])
 	as := ir.NewAssignStmt(pos, nil, call)
 	n := bindOwnerSlot(fn, as, types.Types[types.TINT])
+	// For short outputs, keep ordinary append's inline capacity check
+	// and stores. Each arm reads exactly the initialized prefix after
+	// the call. Limit expansion since the number of operands across
+	// all arms grows quadratically with the width.
+	if width <= 4 {
+		var arms ir.Nodes
+		for count := int64(1); count <= int64(width); count++ {
+			args := ir.Nodes{dst}
+			for i := range count {
+				args = append(args, ir.NewIndexExpr(pos, buf, ir.NewInt(pos, i)))
+			}
+			grow := ir.NewCallExpr(pos, ir.OAPPEND, nil, args)
+			update := ir.NewAssignStmt(pos, dst, grow)
+			cond := ir.NewBinaryExpr(pos, ir.OEQ, n, ir.NewInt(pos, count))
+			arms = ir.Nodes{ir.NewIfStmt(pos, cond, ir.Nodes{update}, arms)}
+		}
+		return typecheck.Stmt(ir.NewBlockStmt(pos, append(ir.Nodes{init, as}, arms...)))
+	}
 	positive := ir.NewBinaryExpr(pos, ir.OGT, n, ir.NewInt(pos, 0))
 	fits := ir.NewBinaryExpr(pos, ir.OLE, n, ir.NewInt(pos, int64(width)))
 	valid := ir.NewLogicalExpr(pos, ir.OANDAND, positive, fits)

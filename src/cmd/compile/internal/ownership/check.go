@@ -158,8 +158,8 @@ func Check(pkg *ir.Package) {
 	for _, fn := range checked {
 		copyListElements(fn)
 		recordStringRelay(pkg, fn)
-		recordStringView(pkg, fn)
 	}
+	recordStringViews(pkg, checked)
 	recordStringResults(pkg, checked)
 	protocol := planChannel(checked)
 	var replacementCalls []*ir.CallExpr
@@ -286,15 +286,8 @@ func Check(pkg *ir.Package) {
 		if base.Errors() != before {
 			continue
 		}
-		if c.localBorrows != nil {
-			if pkg.OwnershipLocalBorrows == nil {
-				pkg.OwnershipLocalBorrows = make(map[*ir.Func]map[*ir.Name]ir.OwnershipLocalBorrow)
-			}
-			pkg.OwnershipLocalBorrows[fn] = c.localBorrows
-			c.borrowRoots = make(map[*ir.Name]*ir.Name)
-		}
 		c.planPointerStorage()
-		if (len(c.reborrows) != 0 || len(c.joined) != 0) && c.borrowRoots == nil {
+		if (c.localBorrows != nil || len(c.reborrows) != 0 || len(c.joined) != 0) && c.borrowRoots == nil {
 			c.borrowRoots = make(map[*ir.Name]*ir.Name)
 		}
 		c.stored = planClosures(fn)
@@ -432,6 +425,12 @@ func Check(pkg *ir.Package) {
 				}
 			}
 		})
+		if c.localBorrows != nil {
+			if pkg.OwnershipLocalBorrows == nil {
+				pkg.OwnershipLocalBorrows = make(map[*ir.Func]map[*ir.Name]ir.OwnershipLocalBorrow)
+			}
+			pkg.OwnershipLocalBorrows[fn] = c.localBorrows
+		}
 		if recursive[fn] && base.Errors() == 0 {
 			guardRecursion(fn)
 		}
@@ -499,7 +498,7 @@ type checker struct {
 	packetSlices     map[*ir.AssignStmt]packetView
 	promoted         promotedSlices
 	tables           frozenTables
-	strings          map[*ir.Name]*ir.AssignStmt // owned string snapshots
+	strings          snapshotDefs // snapshots and borrowed string results
 	listRoots        map[*ir.Name][]*ir.Name
 	stringRoots      map[*ir.Name]*ir.Name // storage backing each immutable view
 	ownedMaps        *ownerMapPlan

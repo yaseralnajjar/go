@@ -5,7 +5,9 @@
 package ownership_test
 
 import (
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,7 +44,7 @@ func TestVariableSliceRelease(t *testing.T) {
 	write(t, dir, "main.go", `package main
 //go:noinline
 func run(n,m int,fail bool)int{
- if n<1||n>m||m>20000{return 0}
+ if n<1||n>m||m>40000{return 0}
  a:=make([]uint16,n,m)
  a[0]=42
  if fail{panic("stop")}
@@ -51,13 +53,41 @@ func run(n,m int,fail bool)int{
 }
 func handle(){
  defer func(){if recover()!=nil{println("pass")}}()
- if run(1,8201,false)==42{run(8202,8202,true)}
+ if run(1,32801,false)==42{run(32802,32802,true)}
 }
 func main(){handle()}`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v %s", flags, err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 16402, 16404)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 65602, 65604)
+	}
+}
+
+// With 64 pages the first 32 two-page allocations fit in the pool.
+// Hold them all live and require exactly two private mappings. On a
+// second invocation every pool slot must be available again.
+func TestSizedSpanPressure(t *testing.T) {
+	var src strings.Builder
+	src.WriteString(`package main
+//go:noinline
+func fill(n int)bool{
+    if n<1||n>65536{return false}
+`)
+	for i := range 34 {
+		fmt.Fprintf(&src, "b%d:=make([]byte,n);b%d[0]=%d\n", i, i, i+1)
+	}
+	for i := range 34 {
+		fmt.Fprintf(&src, "if b%d[0]!=%d{return false}\n", i, i+1)
+	}
+	src.WriteString(`return true}
+func main(){if fill(8193)&&fill(8193){println("pass")}}`)
+	dir := setup(t)
+	write(t, dir, "main.go", src.String())
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 2 -2 -1 3 4 -4 -3 write -A", 8193, 8193, 8193, 8193)
 	}
 }

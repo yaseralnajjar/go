@@ -143,11 +143,15 @@ func (c *checker) recordArrayViews() {
 			reject(def, "array borrow requires a direct slice")
 			continue
 		}
-		if c.localBorrows == nil {
-			c.localBorrows = make(map[*ir.Name]ir.OwnershipLocalBorrow)
-		}
-		c.localBorrows[p] = ir.OwnershipLocalBorrow{Def: def, Root: l.root, View: ir.Copy(slice).(*ir.SliceExpr)}
+		c.recordArrayView(p, l.root, def, slice)
 	}
+}
+
+func (c *checker) recordArrayView(p, root *ir.Name, def *ir.AssignStmt, slice *ir.SliceExpr) {
+	if c.localBorrows == nil {
+		c.localBorrows = make(map[*ir.Name]ir.OwnershipLocalBorrow)
+	}
+	c.localBorrows[p] = ir.OwnershipLocalBorrow{Def: def, Root: root, View: ir.Copy(slice).(*ir.SliceExpr)}
 }
 
 func validArrayView(fn *ir.Func, p *ir.Name, b ir.OwnershipLocalBorrow) bool {

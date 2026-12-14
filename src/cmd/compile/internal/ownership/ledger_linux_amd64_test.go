@@ -51,7 +51,7 @@ func ledgerOverlay(t *testing.T) string {
  ownershipWrite(*(*string)(unsafe.Pointer(&header)))
  `
 	patch("ownership_linux_amd64.go", func(src string) string {
-		for _, expr := range []string{"unsafe.Pointer(cell)", "ownershipClaimCell()", "unsafe.Pointer(page)", "ownershipMap(size)"} {
+		for _, expr := range []string{"unsafe.Pointer(cell)", "ownershipClaimCell()", "unsafe.Pointer(page)", "p", "ownershipMap(size)"} {
 			src = replace(src, "return "+expr+"\n", `
     address := `+expr+`
     operation,length,detail:=uintptr(1),size,uintptr(0)
@@ -60,10 +60,6 @@ func ledgerOverlay(t *testing.T) string {
     return address
    `+"\n")
 		}
-		src = replace(src, "*(*ownershipSpan)(p) = ownershipSpan{}", `
-   *(*ownershipSpan)(p) = ownershipSpan{}
-   operation,address,length,detail:=uintptr(1),p,unsafe.Sizeof(ownershipSpan{}),uintptr(0)
-   `+log)
 		const resize = "if p := ownershipResize(old, storage.bytes, size); p != nil {"
 		src = replace(src, resize, resize+`
    operation,address,length,detail:=uintptr(3),p,size,uintptr(old)
@@ -93,7 +89,7 @@ type ledgerStats struct {
 
 // Record numbers are independent of addresses. A successful resize
 // keeps the same generation even if the backing mapping moved.
-func readLedger(input io.Reader, retired func(generation, uint64)) (ledgerStats, error) {
+func readLedger(input io.Reader, completion string, retired func(generation, uint64)) (ledgerStats, error) {
 	var stats ledgerStats
 	r := bufio.NewReader(input)
 	live := make(map[uint64]generation)
@@ -107,8 +103,8 @@ func readLedger(input io.Reader, retired func(generation, uint64)) (ledgerStats,
 		if err != nil {
 			return stats, err
 		}
-		if tag[0] == 'o' {
-			if line, err := r.ReadString('\n'); err != nil || line != "ok\n" || completed {
+		if tag[0] == completion[0] {
+			if line, err := r.ReadString('\n'); err != nil || line != completion || completed {
 				return stats, fmt.Errorf("unexpected program output")
 			}
 			completed = true
@@ -182,7 +178,7 @@ func TestLedgerReject(t *testing.T) {
 				t.Fatal(err)
 			}
 			log.WriteString("ok\n")
-			if _, err := readLedger(&log, func(generation, uint64) {}); err == nil {
+			if _, err := readLedger(&log, "ok\n", func(generation, uint64) {}); err == nil {
 				t.Fatal("accepted invalid lifetime trace")
 			}
 		})
@@ -191,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -221,7 +217,7 @@ func TestOwnershipLedger(t *testing.T) {
 			n := map[string]int{"replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4}[name]
 			task := name == "waitgroup" || name == "slicetasks"
 			counts := make([]int, n)
-			stats, err := readLedger(pipe, func(g generation, v uint64) {
+			stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
 				// Each attempt acquires i and i+1, even when a later
 				// operand fails and the second allocation is rolled back.
 				if name == "commit" && (g.size != 8 || v != g.id/2) {
@@ -245,6 +241,15 @@ func TestOwnershipLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("%d generations, %d resizes, peaks of %d objects and %d bytes", stats.acquired, stats.resizes, stats.peakObjects, stats.peakBytes)
+			if name == "trim" && (stats.acquired != 2 || stats.peakObjects != 2 || stats.peakBytes != 8202) {
+				t.Fatalf("unexpected allocation during trim %+v", stats)
+			}
+			if name == "freeze" && (stats.acquired != 4096 || stats.peakObjects != 1 || stats.peakBytes != 8193 || stats.resizes != 0) {
+				t.Fatalf("unexpected storage for transferred buffer %+v", stats)
+			}
+			if name == "roundtrip" && (stats.acquired != 4097 || stats.peakObjects != 2 || stats.peakBytes != 2*8193 || stats.resizes != 0) {
+				t.Fatalf("unexpected storage for byte conversion %+v", stats)
+			}
 			if name == "join" && (stats.acquired != 300_000 || stats.peakObjects != 3 || stats.peakBytes != 28) {
 				t.Fatalf("unexpected joined row footprint %+v", stats)
 			}

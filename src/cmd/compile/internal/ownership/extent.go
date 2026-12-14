@@ -330,6 +330,15 @@ func (c *checker) ordered(left, right ir.Node, strict bool) {
 			if strict {
 				c.indices = append(c.indices, indexFact{i, y})
 			}
+		} else if strict {
+			// A local slice updated only by self-append cannot shrink.
+			// Keep i < len(b) across growth, without assuming equality
+			// or recording the old length as an upper bound.
+			if n, ok := right.(*ir.UnaryExpr); ok && n.Op() == ir.OLEN && len(n.Init()) == 0 {
+				if b, ok := n.X.(*ir.Name); ok && c.growing[b] != nil && !b.Addrtaken() && !c.resliced[b] {
+					c.indices = append(c.indices, indexFact{i, b})
+				}
+			}
 		}
 		if j := c.stableIndex(right); j != nil {
 			c.limits = append(c.limits, sliceLimit{low: i, high: j})

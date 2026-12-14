@@ -11,16 +11,21 @@ import (
 	"slices"
 )
 
+// A declaration introduces one snapshot or one or more aliases. Only
+// the single binding that acquired storage can transfer or drop it.
+type snapshotDefs map[*ir.Name]ir.Node
+
 // An owned string is an immutable snapshot with one drop. Its header
 // must never become an ordinary string that could outlive the snapshot.
 // Classify uses before rewriting any statements or appending cleanup.
-func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
+func (c *checker) localStrings() snapshotDefs {
 	fn := c.fn
 	// Follow immutable header copies from each snapshot. A fresh local
 	// cannot enclose its source's scope. Only the original declaration
 	// registers a drop, even for a view that starts at a nonzero offset.
 	var roots []*ir.Name
-	var copies map[*ir.Name][]*ir.Name
+	copies := make(map[*ir.Name][]*ir.Name)
+	var splits map[*ir.CallExpr]*ir.AssignListStmt
 	for _, f := range fn.Type().Params() {
 		if p, ok := f.Nname.(*ir.Name); ok && p != nil && f.Type.IsString() {
 			roots = append(roots, p)
@@ -34,6 +39,18 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 		// iteration. Track header copies just as for a string parameter.
 		if r, ok := p.Defn.(*ir.RangeStmt); ok && (r.Key == p && r.X.Type().IsMap() || r.Value == p && stringList(r.X.Type())) {
 			roots = append(roots, p)
+			continue
+		}
+		if as, ok := p.Defn.(*ir.AssignListStmt); ok {
+			if call := splitSource(as); call != nil {
+				if src := borrowedStringArg(call); src != nil {
+					if splits == nil {
+						splits = make(map[*ir.CallExpr]*ir.AssignListStmt)
+					}
+					splits[call] = as
+					copies[src] = append(copies[src], p)
+				}
+			}
 			continue
 		}
 		def, ok := p.Defn.(*ir.AssignStmt)
@@ -51,9 +68,6 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 			fallthrough
 		default:
 			if src := stringSource(def.Y); src != nil {
-				if copies == nil {
-					copies = make(map[*ir.Name][]*ir.Name)
-				}
 				copies[src] = append(copies[src], p)
 			}
 		}
@@ -64,7 +78,7 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 	// Apply the same lifetime rules to incoming borrows and our own
 	// snapshots. An escaping formal may still accept a static string.
 	source := make(map[*ir.Name]*ir.Name, len(roots))
-	defs := make(map[*ir.Name]*ir.AssignStmt)
+	defs := make(snapshotDefs)
 	for _, root := range roots {
 		source[root] = root
 	}
@@ -74,8 +88,8 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 		if p.Addrtaken() {
 			c.effects.stringUse(root, nil)
 		}
-		if def, ok := p.Defn.(*ir.AssignStmt); ok && p.Class == ir.PAUTO {
-			defs[p] = def
+		if p.Class == ir.PAUTO && p.Defn != nil && (p.Defn.Op() == ir.OAS || p.Defn.Op() == ir.OAS2) {
+			defs[p] = p.Defn
 		}
 		for _, dst := range copies[p] {
 			source[dst] = root
@@ -92,7 +106,7 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 			return false
 		case *ir.CallExpr:
 			if x.Op() == ir.OCALLFUNC {
-				c.stringArgs(source, defs, x, parent)
+				c.stringArgs(source, defs, x, parent, splits[x])
 			}
 		case *ir.ClosureExpr:
 			for _, v := range x.Func.ClosureVars {
@@ -119,7 +133,7 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 // Passing a string to another checked function is safe only if that
 // argument is borrowed for the duration of the call. Every occurrence
 // of the same IR name must qualify, including repeated arguments.
-func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs map[*ir.Name]*ir.AssignStmt, call *ir.CallExpr, parent ir.Node) {
+func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs snapshotDefs, call *ir.CallExpr, parent ir.Node, split *ir.AssignListStmt) {
 	var fn *ir.Func
 	switch target := call.Fun.(type) {
 	case *ir.Name:
@@ -149,7 +163,14 @@ func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs map[*ir.Name]*ir
 			c.effects.stringUse(root, nil)
 			continue
 		}
-		if i == 0 && a == x && borrowedStringArg(call) == x && relayBorrowUse(defs, call, parent) {
+		if i == 0 && a == x && borrowedStringArg(call) == x && (relayBorrowUse(defs, call, parent) || stringViewReturn(x, call, parent) || split != nil && resultCallInit(split.Rhs[0]) == parent) {
+			continue
+		}
+		// A view returns the first argument even if the callee has no
+		// other retention effect. A result outside the tracked uses above
+		// can outlive its source, including for calls within this package.
+		if i == 0 && typecheck.Target.OwnershipSummaries[fn].Result == stringViewResult {
+			c.effects.stringUse(root, nil)
 			continue
 		}
 		if !c.functions[fn] {
@@ -169,7 +190,7 @@ func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs map[*ir.Name]*ir
 // A returned borrow can be consumed immediately or copied to a new
 // local in the same or a nested scope. The normal use walk checks every
 // subsequent use of that local against the original owner.
-func relayBorrowUse(defs map[*ir.Name]*ir.AssignStmt, call *ir.CallExpr, parent ir.Node) bool {
+func relayBorrowUse(defs snapshotDefs, call *ir.CallExpr, parent ir.Node) bool {
 	switch n := parent.(type) {
 	case *ir.AssignStmt:
 		dst, _ := n.X.(*ir.Name)
@@ -213,7 +234,7 @@ func stringSource(v ir.Node) *ir.Name {
 	return x
 }
 
-func (c *checker) snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand ir.Node) bool {
+func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.Node) bool {
 	copyToLocal := func(n ir.Node, rhs ir.Node) bool {
 		a, ok := n.(*ir.AssignStmt)
 		if !ok || a.Y != rhs {
@@ -241,13 +262,18 @@ func (c *checker) snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, pa
 		// or a byte offset cannot carry that borrow out of the loop.
 		return n.X == x || n == x.Defn && (n.Key == x && n.X.Type().IsMap() || n.Value == x && stringList(n.X.Type()))
 	case *ir.ReturnStmt:
-		return ownsString(x.Curfn) && len(n.Results) == 1 && n.Results[0] == x && owners[x] != nil
+		return stringViewReturn(x, x, n) || ownsString(x.Curfn) && len(n.Results) == 1 && n.Results[0] == x && owners[x] != nil
 	case *ir.Decl:
 		return n.X == x
+	case *ir.AssignListStmt:
+		return owners[x] == n && slices.Contains(n.Lhs, ir.Node(x))
 	case *ir.AssignStmt:
 		return n == owners[x] && n.X == x || copyToLocal(n, x) || c.cursors[x] && advanceBy(n, x) > 0
 	case *ir.SliceExpr:
 		if n.Op() == ir.OSLICESTR && n.X == x && grand != nil {
+			if stringViewReturn(x, n, grand) {
+				return true
+			}
 			if as, ok := grand.(*ir.AssignStmt); ok && as.Y == n && c.cursors[x] && advanceBy(as, x) > 0 {
 				return true
 			}
@@ -344,7 +370,7 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 			// Evaluate bounds once, at the conversion, and give walk the
 			// same checked header even after expression ordering.
 			v, ok := src.X.(*ir.SliceExpr)
-			if !ok || v.X.Op() != ir.ONAME {
+			if !ok || v.X.Op() != ir.ONAME && arrayViewRoot(v) == nil {
 				reject(n, "string snapshot requires a live byte slice")
 				return
 			}
@@ -354,7 +380,13 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 				return
 			}
 			b = typecheck.TempAt(v.Pos(), c.fn, t)
-			n.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(v.Pos(), b, v)))
+			def := ir.NewAssignStmt(v.Pos(), b, v)
+			if root := arrayViewRoot(v); root != nil {
+				def.Def = true
+				b.Defn = def
+				c.recordArrayView(b, root, def, v)
+			}
+			n.PtrInit().Append(typecheck.Stmt(def))
 			src.X = b
 		} else {
 			c.borrow(b)

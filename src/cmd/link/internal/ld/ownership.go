@@ -374,7 +374,8 @@ func (ctxt *Link) checkOwnershipText() {
 				target == claim && (s != alloc && s != claimCell || !ctxt.ownershipCall(s, r)) ||
 				target == claimCell && (s != alloc || !ctxt.ownershipCall(s, r)) ||
 				target == retireCell && (s != claimCell && s != free || !ctxt.ownershipCall(s, r)) ||
-				(target == resize || target == nextCap || target == claimSpan) && (s != grow || !ctxt.ownershipCall(s, r)) {
+				target == claimSpan && (s != grow && s != makeSlice || !ctxt.ownershipCall(s, r)) ||
+				(target == resize || target == nextCap) && (s != grow || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
 			}
 			if s != entry && (target == settls || target == g0 || target == m0) {

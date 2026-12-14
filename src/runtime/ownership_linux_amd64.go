@@ -148,35 +148,61 @@ type ownershipPage [pageSize / 8]uint64
 var ownershipPages [64]ownershipPage
 var ownershipPagesUsed atomic.Uint64
 
-// A growing slice can borrow one aligned group of pages from the same
-// pool. The occupancy bitmap interlocks with single-page allocations.
-// The group marker distinguishes a span from adjacent live pages.
+// Slices can claim a contiguous run of pages from the same pool. A
+// sized make owns exactly its requested bytes. Growth can reserve a full
+// span to amortize copies without changing the capacity visible to Go.
 const ownershipSpanPages = 8
 
 type ownershipSpan [ownershipSpanPages]ownershipPage
 
-var ownershipSpanUsed [len(ownershipPages) / ownershipSpanPages]uint32
+// Zero denotes a single page or a free slot. A run records its byte
+// count at the first slot and 1 in every interior slot. Only the owner
+// changes these markers, between claiming and releasing the entire run.
+var ownershipSpanUsed [len(ownershipPages)]uint32
 
 //go:nosplit
-func ownershipClaimSpan() unsafe.Pointer {
-	const group = 1<<ownershipSpanPages - 1
-	for i := range ownershipSpanUsed {
-		slot := uint(i * ownershipSpanPages)
-		mask := uint64(group) << slot
+func ownershipClaimSpan(size uintptr) unsafe.Pointer {
+	if size <= pageSize || size > unsafe.Sizeof(ownershipSpan{}) {
+		return nil
+	}
+	pages := (size + pageSize - 1) / pageSize
+	mask := uint64(1)<<pages - 1
+	for {
 		old := ownershipPagesUsed.Load()
-		if old&mask != 0 || !ownershipPagesUsed.CompareAndSwap(old, old|mask) {
+		// A possible start needs a free bit at every offset. The
+		// shifts also exclude starts too close to the end of the pool.
+		starts := ^old
+		for i := uintptr(1); i < pages; i++ {
+			starts &= ^old >> i
+		}
+		if starts == 0 {
+			return nil
+		}
+		slot := uintptr(sys.TrailingZeros64(starts))
+		if slot >= uintptr(len(ownershipPages)) {
+			ownershipFatal()
+			return nil
+		}
+		if !ownershipPagesUsed.CompareAndSwap(old, old|mask<<slot) {
 			continue
 		}
-		atomic.Store(&ownershipSpanUsed[i], 1)
-		p := add(unsafe.Pointer(&ownershipPages), uintptr(slot)*unsafe.Sizeof(ownershipPage{}))
+		atomic.Store(&ownershipSpanUsed[slot], uint32(size))
+		p := unsafe.Pointer(&ownershipPages[slot])
 		if raceenabled {
-			racemalloc(p, unsafe.Sizeof(ownershipSpan{}))
-			racewriterangepc(p, unsafe.Sizeof(ownershipSpan{}), sys.GetCallerPC(), abi.FuncPCABIInternal(ownershipClaimSpan))
+			racemalloc(p, pages*pageSize)
+			racewriterangepc(p, pages*pageSize, sys.GetCallerPC(), abi.FuncPCABIInternal(ownershipClaimSpan))
 		}
-		*(*ownershipSpan)(p) = ownershipSpan{}
+		ownershipPages[slot] = ownershipPage{}
+		for i := slot + 1; i < slot+pages; i++ {
+			if i >= uintptr(len(ownershipPages)) {
+				ownershipFatal()
+				return nil
+			}
+			atomic.Store(&ownershipSpanUsed[i], 1)
+			ownershipPages[i] = ownershipPage{}
+		}
 		return p
 	}
-	return nil
 }
 
 // ownershipClaim returns a slot in mask, or 64 if all such slots are in use.
@@ -270,14 +296,20 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 			ownershipFatal()
 		}
 		used, slot, slotSize = &ownershipPagesUsed, pageOffset/pageSize, pageSize
-		span := &ownershipSpanUsed[slot/ownershipSpanPages]
-		if atomic.Load(span) != 0 {
-			if slot%ownershipSpanPages != 0 || size != unsafe.Sizeof(ownershipSpan{}) {
+		if span := uintptr(atomic.Load(&ownershipSpanUsed[slot])); span != 0 {
+			if span != size || size <= pageSize || size > unsafe.Sizeof(ownershipSpan{}) {
 				ownershipFatal()
 			}
-			mask = 1<<ownershipSpanPages - 1
-			slotSize = size
-			atomic.Store(span, 0)
+			pages := (size + pageSize - 1) / pageSize
+			mask = 1<<pages - 1
+			slotSize = pages * pageSize
+			for i := slot; i < slot+pages; i++ {
+				if i >= uintptr(len(ownershipSpanUsed)) {
+					ownershipFatal()
+					return
+				}
+				atomic.Store(&ownershipSpanUsed[i], 0)
+			}
 		} else if size > pageSize {
 			ownershipFatal()
 		}
@@ -405,7 +437,14 @@ func ownershipMakeSlice(length, capacity int, width uintptr) slice {
 	if capacity == 0 {
 		return slice{array: unsafe.Pointer(&zerobase)}
 	}
-	p := ownershipAlloc(ownershipSliceSize(capacity, width))
+	size := ownershipSliceSize(capacity, width)
+	var p unsafe.Pointer
+	if size > pageSize {
+		p = ownershipClaimSpan(size)
+	}
+	if p == nil {
+		p = ownershipAlloc(size)
+	}
 	return slice{p, length, capacity}
 }
 
@@ -463,7 +502,8 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 	count := ownershipSliceCount(size, width)
 	const pageBytes = unsafe.Sizeof(ownershipPage{})
 	const spanBytes = unsafe.Sizeof(ownershipSpan{})
-	inSpan := storage.bytes == spanBytes && uintptr(old)-uintptr(unsafe.Pointer(&ownershipPages)) < unsafe.Sizeof(ownershipPages)
+	pooled := uintptr(old)-uintptr(unsafe.Pointer(&ownershipPages)) < unsafe.Sizeof(ownershipPages)
+	inSpan := pooled && storage.bytes == spanBytes
 	oldSize := uintptr(oldCap) * width
 	if size > maxAlloc || storage.base != nil && (unsafe.Pointer(storage.base) != old ||
 		oldSize > storage.bytes || !inSpan && storage.bytes-oldSize >= width) {
@@ -477,7 +517,7 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 	}
 	// Resizing is valid only for a private mapping. On failure the
 	// old mapping is still valid.
-	if !inSpan && storage.bytes > pageBytes {
+	if !pooled && storage.bytes > pageBytes {
 		if p := ownershipResize(old, storage.bytes, size); p != nil {
 			storage.base = (*notInHeap)(p)
 			storage.bytes = size
@@ -487,8 +527,8 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 
 	reserve := size
 	var p unsafe.Pointer
-	if storage.bytes <= pageBytes && size > pageBytes && size <= spanBytes {
-		p = ownershipClaimSpan()
+	if (pooled || storage.bytes <= pageBytes) && size > pageBytes && size <= spanBytes {
+		p = ownershipClaimSpan(spanBytes)
 	}
 	if p != nil {
 		reserve = spanBytes

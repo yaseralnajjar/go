@@ -238,3 +238,88 @@ func main(){f(4,4)}`)
 		})
 	}
 }
+
+// A growing slice can start in a partial span, move into a full one and
+// then require a private mapping. A self-append must delay release until
+// after the copy. Another owner remains live across both transitions.
+func TestSizedSpanGrowth(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func grow(n int)bool{
+    if n<8193 || n>65537{return false}
+    a:=make([]byte,n)
+    b:=make([]byte,n)
+    for i:=range a { a[i]=byte(i) }
+    for i:=range b { b[i]=byte(i+1) }
+    a=append(a,42)
+    a=append(a,a...)
+    if len(a)!=2*(n+1){return false}
+    for i,v:=range a{
+        j:=i
+        if j>n {j-=n+1}
+        if j==n {
+            if v!=42{return false}
+        } else if v!=byte(j){return false}
+    }
+    for i,v:=range b {if v!=byte(i+1){return false}}
+    return true
+}
+func worker(c chan int){
+    for range 8{
+        if !grow(8193)||!grow(16384)||!grow(16385)||!grow(32769)||!grow(65535)||!grow(65536)||!grow(65537){c<-0;return}
+    }
+    c<-1
+}
+func main(){
+    c:=make(chan int)
+    go worker(c)
+    go worker(c)
+    x:= <-c
+    y:= <-c
+    if x+y==2{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// A strict bound on a growing slice is a lower bound on its future
+// length. The reverse comparison must not transfer to a shorter slice.
+func TestGrowingIndex(t *testing.T) {
+	dir := setup(t)
+	const start = `package main
+//go:noinline
+func read(i int)int{
+    var b []byte
+    b=append(b,42)
+`
+	const end = `
+    return 0
+}
+func main(){if read(0)==42&&read(-1)==0&&read(1)==0{println("ok")}}`
+	write(t, dir, "main.go", start+`
+    if i>=0&&i<len(b){
+        b=append(b,7)
+        return int(b[i])
+    }`+end)
+	checkProfiles(t, dir, "ok\n")
+	for _, tc := range []struct{ name, body string }{
+		{"shrink", "if i>=0&&i<len(b){b=b[:0];return int(b[i])}"},
+		{"loop", "if i>=0&&i<len(b){for range 2{println(b[i]);b=b[:0]}}"},
+		{"negative", "if i<len(b){return int(b[i])}"},
+		{"inclusive", "if i>=0&&i<=len(b){return int(b[i])}"},
+		{"changed", "if i>=0&&i<len(b){i++;return int(b[i])}"},
+		{"other", "a:=make([]byte,0);if i>=0&&i<len(b){return int(a[i])}"},
+		{"upper", "a:=make([]byte,1);if len(b)<=len(a){b=append(b,1);for j:=range b{println(a[j])}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", start+tc.body+end)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want ownership rejection: %v %s", err, out)
+			}
+		})
+	}
+}
