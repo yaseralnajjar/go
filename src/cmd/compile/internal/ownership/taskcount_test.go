@@ -5,7 +5,6 @@
 package ownership
 
 import (
-	"internal/abi/ownershipabi"
 	"math"
 	"testing"
 )
@@ -18,6 +17,7 @@ func FuzzTaskCount(f *testing.F) {
 	f.Add([]byte{1, 64, 0, 1, 2, 1, 3, 0, 0, 64, 2, 64})
 	f.Add([]byte{0, 1, 0, 255, 1, 254, 2, 255, 2, 1})
 	f.Fuzz(func(t *testing.T, data []byte) {
+		data = data[:min(len(data), 512)]
 		var c taskCount
 		var tickets, done []int
 		for len(data) >= 2 {
@@ -37,7 +37,7 @@ func FuzzTaskCount(f *testing.F) {
 				} else {
 					got = c.launch(n, false)
 				}
-				want = n > 0 && n <= int64(ownershipabi.MaxWorkers-len(done)-len(tickets))
+				want = n > 0 && n <= int64(math.MaxInt32-len(done)-len(tickets))
 				if want {
 					for range n {
 						id := len(tickets) + len(done)

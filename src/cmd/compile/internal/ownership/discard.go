@@ -14,117 +14,194 @@ import (
 // Give them a private scope so normal binding, unwind and drop checks
 // apply on every exit.
 func lowerTemporaryOwners(fn *ir.Func) []*ir.CallExpr {
-	var factories []*ir.CallExpr
+	temps := temporaryOwners{fn: fn}
 	lower := func(list *ir.Nodes) {
 		var out ir.Nodes
 		start := 0
 		for i, stmt := range *list {
-			var body ir.Nodes
-			bind := func(call *ir.CallExpr) *ir.Name {
-				if call.Type().IsPtr() {
-					factories = append(factories, call)
-				}
-				as := ir.NewAssignStmt(call.Pos(), ir.BlankNode, call)
-				local := bindOwnerSlot(fn, as, call.Type())
-				body = append(body, typecheck.Stmt(as))
-				return local
-			}
-			operand := valueOperand(stmt)
-			discard := stmt
-			if as, ok := stmt.(*ir.AssignStmt); ok && !as.Def && ir.IsBlank(as.X) && len(as.Init()) == 0 {
-				discard = as.Y
-			}
-			if call := temporaryOwner(discard); call != nil {
-				bind(call)
-				operand = nil
-			} else {
-				stageOperands(stmt, operand, bind)
-				if len(body) == 0 {
-					continue
-				}
-				if operand == nil {
-					body = append(body, stmt)
-				} else {
-					// Only the scalar value leaves the block. Keep a
-					// declaration or return in its original scope.
-					v := *operand
-					tmp := typecheck.TempAt(v.Pos(), fn, v.Type())
-					body = append(body, typecheck.Stmt(ir.NewAssignStmt(v.Pos(), tmp, v)))
-					*operand = tmp
-				}
+			replacement := temps.statement(stmt)
+			if len(replacement) == 0 {
+				continue
 			}
 			out = append(out, (*list)[start:i]...)
-			out = append(out, typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), body)))
+			out = append(out, replacement...)
 			start = i + 1
-			if operand != nil {
-				out = append(out, stmt)
-			}
 		}
 		if out != nil {
 			*list = append(out, (*list)[start:]...)
 		}
 	}
 	ir.Visit(fn, func(n ir.Node) { statementLists(n, lower) })
-	return factories
+	return temps.factories
 }
 
-// stageOperands visits the inputs that execute unconditionally at statement
-// entry. A definition may have a single, side-effect-free declaration.
-func stageOperands(stmt ir.Node, operand *ir.Node, bind func(*ir.CallExpr) *ir.Name) {
+type temporaryOwners struct {
+	fn        *ir.Func
+	factories []*ir.CallExpr
+}
+
+func (t *temporaryOwners) bind(call *ir.CallExpr) *ir.AssignStmt {
+	if call.Type().IsPtr() {
+		t.factories = append(t.factories, call)
+	}
+	as := ir.NewAssignStmt(call.Pos(), ir.BlankNode, call)
+	bindOwnerSlot(t.fn, as, call.Type())
+	return typecheck.Stmt(as).(*ir.AssignStmt)
+}
+
+// Return a replacement only if this statement needs a temporary scope.
+// Declarations, control flow and the final assignment stay outside it.
+func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
+	block := func(body ir.Nodes) ir.Node {
+		return typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), body))
+	}
+	if values := scalarOperands(stmt); len(values) > 1 {
+		var plan operandPlan
+		for i := range values {
+			if !plan.scalar(&values[i]) {
+				break
+			}
+		}
+		if body := t.emit(plan.prefix()); len(body) > 0 {
+			return ir.Nodes{block(body), stmt}
+		}
+		return nil
+	}
+	discard := stmt
+	if as, ok := stmt.(*ir.AssignStmt); ok && !as.Def && ir.IsBlank(as.X) && len(as.Init()) == 0 {
+		discard = as.Y
+	}
+	if call := temporaryOwner(discard); call != nil {
+		return ir.Nodes{block(ir.Nodes{t.bind(call)})}
+	}
+	operand := valueOperand(stmt)
+	if branch, ok := stmt.(*ir.IfStmt); ok {
+		operand = &branch.Cond
+	}
+	expr := entryExpression(stmt, operand)
+	if expr == nil {
+		return nil
+	}
+	if n, ok := expr.(*ir.LogicalExpr); ok && operand != nil && ir.Any(n, func(v ir.Node) bool { return temporaryOwner(v) != nil }) {
+		return ir.Nodes{block(t.logical(operand, n)), stmt}
+	}
+	body := t.emit(temporaryInputs(expr))
+	if len(body) == 0 {
+		return nil
+	}
+	if operand == nil {
+		return ir.Nodes{block(append(body, stmt))}
+	}
+	return ir.Nodes{block(append(body, t.save(operand))), stmt}
+}
+
+// Keep the right operand on its original edge. The statement visitor
+// will give each side its own temporary scope. A panic in either side
+// cannot commit the enclosing assignment.
+func (t *temporaryOwners) logical(slot *ir.Node, n *ir.LogicalExpr) ir.Nodes {
+	pos := n.Pos()
+	result := typecheck.TempAt(pos, t.fn, n.Type())
+	first := typecheck.Stmt(ir.NewAssignStmt(pos, result, n.X))
+	second := typecheck.Stmt(ir.NewAssignStmt(n.Y.Pos(), result, n.Y))
+	var cond ir.Node = result
+	if n.Op() == ir.OOROR {
+		cond = typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONOT, result))
+	}
+	*slot = result
+	return ir.Nodes{first, typecheck.Stmt(ir.NewIfStmt(pos, cond, ir.Nodes{second}, nil))}
+}
+
+// Only scalar values leave a temporary scope.
+func (t *temporaryOwners) save(slot *ir.Node) ir.Node {
+	v := *slot
+	tmp := typecheck.TempAt(v.Pos(), t.fn, v.Type())
+	*slot = tmp
+	return typecheck.Stmt(ir.NewAssignStmt(v.Pos(), tmp, v))
+}
+
+// A step either binds a fresh owner for the enclosing expression or
+// saves a scalar value. Nested owners of a scalar die as soon as it has
+// been computed. In particular, one argument can finish and release its
+// storage before the next argument starts.
+type operandStep struct {
+	slot   *ir.Node
+	owner  *ir.CallExpr
+	inputs []operandStep
+}
+
+func (t *temporaryOwners) emit(steps []operandStep) ir.Nodes {
+	var body ir.Nodes
+	for _, step := range steps {
+		if step.owner != nil {
+			as := t.bind(step.owner)
+			*step.slot = as.X
+			body = append(body, as)
+			continue
+		}
+		inner := t.emit(step.inputs)
+		save := t.save(step.slot)
+		if len(inner) > 0 {
+			save = typecheck.Stmt(ir.NewBlockStmt(save.Pos(), append(inner, save)))
+		}
+		body = append(body, save)
+	}
+	return body
+}
+
+// A definition may have a single, side-effect-free declaration.
+func entryExpression(stmt ir.Node, operand *ir.Node) ir.Node {
 	if as, ok := stmt.(*ir.AssignStmt); ok && as.Def {
 		x, ok := as.X.(*ir.Name)
 		if !ok || x.Defn != as || x.Class != ir.PAUTO || !recordDecl(as, x) {
-			return
+			return nil
 		}
 	} else if len(stmt.Init()) != 0 {
-		return
+		return nil
 	}
 	v := stmt
 	if operand != nil {
 		v = *operand
 		if v == nil || len(v.Init()) != 0 || v.Type() == nil || !scalar(v.Type()) {
-			return
+			return nil
 		}
 	}
-	stage := func(slot *ir.Node) bool {
-		call := temporaryOwner(*slot)
-		if call == nil {
-			return false
+	return v
+}
+
+// Evaluate calls on the right before committing any destination. An
+// indexed or indirect left side can itself contain earlier operations.
+// Leave such assignments to the general assignment checks.
+func scalarOperands(stmt ir.Node) ir.Nodes {
+	var values ir.Nodes
+	switch n := stmt.(type) {
+	case *ir.AssignListStmt:
+		if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
+			return nil
 		}
-		*slot = bind(call)
-		return true
-	}
-	switch n := v.(type) {
-	case *ir.StarExpr:
-		if n.Op() == ir.ODEREF {
-			stage(&n.X)
-		}
-	case *ir.UnaryExpr:
-		if (n.Op() == ir.OLEN || n.Op() == ir.OCAP) && (n.X.Type().IsSlice() || n.X.Type().IsString()) {
-			stage(&n.X)
-		}
-	case *ir.IndexExpr:
-		// Index evaluation and its bounds check stay inside the block.
-		if n.Op() == ir.OINDEX && (n.X.Type().IsSlice() || n.X.Type().IsString()) {
-			stage(&n.X)
-		}
-	case *ir.CallExpr:
-		fn := directTarget(n)
-		if fn == nil || n.GoDefer || n.IsDDD {
-			return
-		}
-		sig := fn.Type()
-		if sig.Recv() != nil || sig.HasShape() || sig.NumResults() > 1 || sig.NumResults() == 1 && !scalar(sig.Result(0).Type) {
-			return
-		}
-		// Only stage a leading run. Crossing an earlier argument
-		// could reverse visible side effects or delay its panic.
-		for i := range n.Args {
-			if !stage(&n.Args[i]) {
-				break
+		for _, dst := range n.Lhs {
+			if dst.Op() != ir.ONAME || !ir.IsBlank(dst) && !scalar(dst.Type()) {
+				return nil
 			}
 		}
+		for _, init := range n.Init() {
+			d, ok := init.(*ir.Decl)
+			if !ok || d.Op() != ir.ODCL || d.X.Defn != n || len(d.Init()) != 0 {
+				return nil
+			}
+		}
+		values = n.Rhs
+	case *ir.ReturnStmt:
+		if len(n.Init()) != 0 {
+			return nil
+		}
+		values = n.Results
 	}
+	for _, v := range values {
+		if v.Type() == nil || !scalar(v.Type()) {
+			return nil
+		}
+	}
+	return values
 }
 
 // Leave returned formals and borrowed views with their original owners.

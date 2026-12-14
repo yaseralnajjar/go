@@ -147,8 +147,8 @@ func FuzzOwnershipSelectors(f *testing.F) {
 		runtime.OwnershipTestSelectPointers()
 		var order []uint8
 		// Exercise channels that differ only above the low byte.
-		ids := [...]uint16{0, 1, 256, 257, 446, 447, 510, 511}
-		var send, recv [66]uint16
+		ids := [...]uint32{0, 1, 256, 257, 512, 513, 1022, 1023}
+		var send, recv [66]uint32
 		ops = ops[:min(len(ops), 4096)]
 		for i := 0; i+1 < len(ops); i += 2 {
 			op, arg := ops[i], ops[i+1]
@@ -184,4 +184,18 @@ func FuzzOwnershipSelectors(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestOwnershipChannelTable(t *testing.T) {
+	runtime.OwnershipTestSelectReset()
+	defer runtime.OwnershipTestSelectReset()
+	for _, n := range []uintptr{1, 4, 5, 17, 511, 512, 513, 1<<16 + 2, 4} {
+		cells, pages := runtime.OwnershipPoolBits()
+		if !runtime.OwnershipTestChannelTable(n) || !runtime.OwnershipTestChannelsRetired() {
+			t.Fatalf("%d channels: invalid handle or storage", n)
+		}
+		if c, p := runtime.OwnershipPoolBits(); c != cells || p != pages {
+			t.Fatalf("%d channels: pooled allocation leak", n)
+		}
+	}
 }

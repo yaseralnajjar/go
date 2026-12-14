@@ -294,6 +294,7 @@ func bootstrapOffsets(t *testing.T, f *elf.File) func(string, string) uint64 {
 		name, _ := e.Val(dwarf.AttrName).(string)
 		switch name {
 		case "runtime.g", "runtime.m", "runtime.p", "runtime.stack", "runtime.gobuf",
+			"runtime.ownershipChannelTable", "runtime.ownershipChannelSlot",
 			"runtime.ownershipWaitState", "runtime.ownershipNativeChannel", "runtime.hchan", "runtime.waitq",
 			"runtime.ownershipWaitNode", "runtime.sudog", "runtime.maybeTraceablePtr", "runtime.maybeTraceableChan",
 			"runtime.ownershipScheduler", "runtime.ownershipChannel", "runtime.ownershipMailbox", "runtime.ownershipWait":

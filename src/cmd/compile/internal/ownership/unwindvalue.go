@@ -49,6 +49,30 @@ func valueOperand(stmt ir.Node) *ir.Node {
 	return nil
 }
 
+// eagerOperands visits the children of an operation that neither
+// branches nor traps. A false result stops the walk at the first
+// operand that requires a separate evaluation point.
+func eagerOperands(v ir.Node, visit func(*ir.Node) bool) bool {
+	switch n := v.(type) {
+	case *ir.BinaryExpr:
+		switch n.Op() {
+		case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT,
+			ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+			return visit(&n.X) && visit(&n.Y)
+		}
+	case *ir.UnaryExpr:
+		switch n.Op() {
+		case ir.OPLUS, ir.ONEG, ir.OBITNOT, ir.ONOT:
+			return visit(&n.X)
+		}
+	case *ir.ConvExpr:
+		return (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && visit(&n.X)
+	default:
+		return v.Op() == ir.ONAME || v.Op() == ir.OLITERAL
+	}
+	return false
+}
+
 // valueCalls returns the call slots of an eagerly evaluated pointer-free
 // expression in lexical order. Only cross operations that cannot fail.
 // A short-circuit operand, an index, or a trapping operation would need
@@ -76,23 +100,8 @@ func valueCalls(stmt ir.Node) []*ir.Node {
 			}
 			calls = append(calls, slot)
 			return true
-		case *ir.BinaryExpr:
-			switch n.Op() {
-			case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT,
-				ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
-				return collect(&n.X) && collect(&n.Y)
-			}
-		case *ir.UnaryExpr:
-			switch n.Op() {
-			case ir.OPLUS, ir.ONEG, ir.OBITNOT, ir.ONOT:
-				return collect(&n.X)
-			}
-		case *ir.ConvExpr:
-			return (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && collect(&n.X)
-		default:
-			return v.Op() == ir.ONAME || v.Op() == ir.OLITERAL
 		}
-		return false
+		return eagerOperands(v, collect)
 	}
 	if slot := valueOperand(stmt); slot != nil {
 		if !collect(slot) {

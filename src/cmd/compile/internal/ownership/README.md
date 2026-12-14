@@ -50,7 +50,7 @@ Here the return transfers ownership to the caller. The assignment moves it from 
 | Borrows | Pointer parameters and slice parameters borrow for one call. Taking a local address or slicing an array for a call needs no annotation. Read-only parameters can share a borrow, including those of concrete, directly imported functions with a checked summary. A write requires exclusive access to its field, array element, or slice capacity. Constant projections can prove disjointness. Closure captures and imported formals without a proof require exclusive access. |
 | Slices | Local zero values, constant-size and [length-based allocations](#allocating-and-borrowing-slice-elements), slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. Pointer-free slices support `copy` and `clear`. A local slice of integers, floating-point values, booleans or supported pointer-free records and arrays of 1 through 128 bytes can grow using `s = append(s, x, y)` or `s = append(s, src...)`. A [private slice of owned pointers](#slices-of-owned-pointers) can grow by transferring one owner at a time and replace individual elements at proven indices. A pointer-free local owner can shorten to a proved prefix while keeping its capacity. A local view can stay live across growth if it refers to the initial compiler-owned backing array. A view of dynamically grown storage must end before another append. |
 | Channels | A private buffered channel needs a known positive capacity, including one read from an immutable local. Integer, floating-point, boolean and empty struct elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive can bind a new owner or replace an initialized entry in a private pointer slice. The checker rejects operations that could block or panic. |
-| Goroutines | Main can have up to 64 workers between proven joins, including direct literals and checked generic or imported functions. Up to four workers can compute in parallel before or after a channel operation. Channel operations run on the scheduler thread. The program has up to 512 shared channels. Each worker can receive up to seven distinct channel arguments followed by pointer-free values. Each message is a scalar, an empty signal or a unique heap owner. A `select` can mix up to 64 scalar, signal and pointer communications, with or without a default case. All three kinds support comma-ok receives. A named pointer from a comma-ok receive needs an immediate status test. A unique producer can close the channel under the rules below. |
+| Goroutines | Main can have up to 64 outstanding workers, including direct literals and checked generic or imported functions. Up to four workers can compute in parallel before or after a channel operation. Channel operations run on the scheduler thread. The compiler sizes the shared channel table for each program. Each worker can receive up to seven distinct channel arguments followed by pointer-free values. Each message is a scalar, an empty signal or a unique heap owner. A `select` can mix up to 64 scalar, signal and pointer communications, with or without a default case. All three kinds support comma-ok receives. A named pointer from a comma-ok receive needs an immediate status test. A unique producer can close the channel under the rules below. |
 | Synchronization | [Checked operations](#sharing-scalar-state) include the 35 integer functions of `sync/atomic`, balanced critical sections using `sync.Mutex` and [bounded task groups](#task-groups-and-results) using `sync.WaitGroup`. |
 | Maps | A fresh local map can use integer, boolean or string keys. Values can be scalars, empty structs or unique pointers to supported objects. [Literals and iteration](#map-literals-and-iteration) work with these representations. Dynamic pointer lookups require a presence guard. Generic functions can instantiate unnamed maps with supported scalar values. |
 | Control flow | Conditionals, scalar switches and loops with scoped initializers, supported `for` and `range` loops, returns, and unlabeled break and continue. A conditional move leaves the original name usable only if every path that reaches the next use retains it. A [loop](loopowner.go) can move an enclosing heap owner if each continuation restores it before the next iteration. Breaks can leave a slot empty. |
@@ -617,7 +617,9 @@ func run() int {
 
 The first two calls to `cell` run from left to right. Both results stay live through `sum` and are released in reverse order before `cell(6)`. If the second call fails, only the first completed argument needs cleanup in the caller. A failure inside `sum` unwinds both. A discarded borrowed result leaves its original owner live.
 
-Direct calls returning fresh pointers, owned strings, fixed slices and checked clones can stand alone or be assigned to a blank. A direct call with a scalar result or no result may borrow a leading sequence of fresh arguments. A scalar dereference, length, capacity or indexed read can also use a fresh value. The outer expression must stand alone or be the entire right side of a simple assignment or single return. The compiler leaves conditional operands, loop posts, deferred calls and goroutine launches to their own checks. [Examples](discard_test.go) · [Release tests](discard_linux_amd64_test.go)
+Direct calls returning fresh pointers, owned strings, fixed slices and checked clones can stand alone or be assigned to a blank. A direct call with a scalar result or no result can borrow multiple fresh arguments. [Operand planning](operand.go) preserves call order across scalar arguments. In `combine(cell(1), read(cell(2)), cell(3))`, the first owner survives both subsequent arguments. The call to `read` releases its temporary before `cell(3)` runs. Only the computed scalar leaves the nested scope. Ordinary variable reads stay in the original expression.
+
+[Tests](operand_test.go) cover arithmetic, direct dereferences, length and capacity, nested calls, simple conditions, multiple returns and parallel assignments to scalar names. A failed right side leaves the original destinations intact. For an outer `&&` or `||`, the compiler evaluates the second operand and its cleanup only along the selected branch. An indexed read of a fresh slice or string can be the entire scalar right side. The planner stops at a possible trap or an unknown evaluation order. Loop posts, deferred calls and goroutine launches have separate checks. [Examples](discard_test.go) · [Release tests](discard_linux_amd64_test.go)
 
 ### Replacing an owned pointer
 
@@ -930,11 +932,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v41-results.json) accepted 36 of 37 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 37 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v42-results.json) accepted 36 of 37 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 37 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 112 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 448 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 114 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 456 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v41-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v41-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v41-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v41-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v42-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v42-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v42-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v42-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -953,6 +955,39 @@ For a one-byte delimiter, [strings.Replace](../../../../strings/ownership.go) sc
 
 ```sh
 GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --baseline-ownership-go "$V27/bin/go" --workload rewrite --samples 51
+```
+
+The [pipeline](testdata/bench/pipeline/main.go) and [pointer queue](testdata/bench/queues/main.go) use inline channel slots. The [six-way select](testdata/bench/wideselect/main.go) uses a separate table. For each workload the first pair compares ordinary Go with ownership mode and the second compares two ownership revisions. Each pair alternated 201 samples per mode, including startup. Rates count completed iterations as defined in [measure.py](testdata/bench/measure.py).
+
+| Workload | Mode | Median wall ms (95% CI) | p95 ms | p99 ms | Median CPU ms | CPU % | Median peak KiB | Units/s | Median compile ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [pipeline](testdata/bench/results/linux-amd64-v42-ordinary-pipeline.json) | Ordinary | 29.76 (29.544–29.942) | 33.40 | 46.13 | 27.57 | 91.8 | 1,660 | 6,721,484 | 10.53 |
+| [pipeline](testdata/bench/results/linux-amd64-v42-ordinary-pipeline.json) | v42 | 15.65 (15.590–16.059) | 19.48 | 25.72 | 14.34 | 89.5 | 104 | 12,780,592 | 9.82 |
+| [pipeline](testdata/bench/results/linux-amd64-v42-previous-pipeline.json) | v41 | 15.53 (15.492–15.563) | 17.25 | 21.14 | 14.05 | 90.5 | 112 | 12,876,275 | 10.54 |
+| [pipeline](testdata/bench/results/linux-amd64-v42-previous-pipeline.json) | v42 | 15.65 (15.555–15.718) | 18.07 | 20.70 | 14.27 | 89.9 | 104 | 12,780,447 | 9.91 |
+| [wideselect](testdata/bench/results/linux-amd64-v42-ordinary-wideselect.json) | Ordinary | 25.77 (25.595–26.009) | 31.72 | 50.61 | 23.53 | 89.4 | 1,632 | 3,815,110 | 12.14 |
+| [wideselect](testdata/bench/results/linux-amd64-v42-ordinary-wideselect.json) | v42 | 11.02 (10.977–11.075) | 13.81 | 16.60 | 9.75 | 87.3 | 148 | 8,923,398 | 11.95 |
+| [wideselect](testdata/bench/results/linux-amd64-v42-previous-wideselect.json) | v41 | 10.02 (9.918–10.308) | 12.45 | 15.98 | 8.90 | 87.0 | 152 | 9,813,286 | 12.36 |
+| [wideselect](testdata/bench/results/linux-amd64-v42-previous-wideselect.json) | v42 | 10.99 (10.951–11.028) | 12.97 | 22.26 | 9.77 | 85.4 | 148 | 8,948,468 | 11.61 |
+| [queues](testdata/bench/results/linux-amd64-v42-ordinary-queues.json) | Ordinary | 21.80 (21.576–21.967) | 26.40 | 31.57 | 19.86 | 90.5 | 3,756 | 12,022,866 | 10.91 |
+| [queues](testdata/bench/results/linux-amd64-v42-ordinary-queues.json) | v42 | 19.90 (19.804–19.980) | 23.05 | 48.32 | 17.87 | 88.2 | 192 | 13,175,127 | 10.61 |
+| [queues](testdata/bench/results/linux-amd64-v42-previous-queues.json) | v41 | 17.41 (17.373–17.453) | 19.00 | 26.12 | 15.83 | 89.1 | 196 | 15,058,221 | 11.01 |
+| [queues](testdata/bench/results/linux-amd64-v42-previous-queues.json) | v42 | 19.19 (19.151–19.243) | 20.73 | 22.48 | 17.57 | 90.7 | 192 | 13,661,527 | 10.42 |
+
+For these binaries the sum of `ownershipHandoff`, `ownershipNativeWait` and the new `ownershipChannels` in zero-initialized static storage fell from 201,288 bytes to 120,208 bytes. The report records symbol sizes from `go tool nm -size`. This measures reserved address space for those structures. The peak RSS column measures the whole process and includes any dynamically allocated table.
+
+Against v41, median process time rose by 0.8% for the pipeline, 9.7% for six-way select and 10.2% for the pointer queue. Median peak RSS fell by 4–8 KiB. Against ordinary Go all three workloads had lower median CPU time and elapsed time. The queue had a higher p99 at 48.32 ms versus 31.57 ms. The costs of table lookup and cache locality need further measurement.
+
+Run these measurements with `BASELINE_GO` pointing to the v41 build and `CURRENT_GO` to v42.
+
+```sh
+unset GOROOT
+export GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1
+for w in pipeline wideselect queues
+do
+    taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload "$w" --samples 201
+    taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload "$w" --samples 201 --baseline-ownership-go "$BASELINE_GO"
+done
 ```
 
 The [temporary workload](testdata/bench/temporaries/main.go) performs 32,768 iterations. Each adds the values of two borrowed arguments and discards a third result after updating a checksum. The [commit](testdata/bench/commit/main.go) and [release](testdata/bench/release/main.go) workloads exercise existing replacement and exit paths. Rates count iterations. The table reports 201 alternating samples per mode and 95% confidence intervals for median process wall time.
@@ -974,6 +1009,30 @@ do
     GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 201
 done
 ```
+
+The [large task group](testdata/bench/taskbatch/main.go) launches 4,097 indexed tasks with one explicit wait. The [repeated group](testdata/bench/repeatjoin/main.go) has 128 waits for groups of 64. The [small group workload](testdata/bench/waitgroup/main.go) exercises the unbatched path. Rates count launches for the first two workloads and scalar additions for waitgroup. The two [argument](testdata/bench/nestedargs/main.go) [workloads](testdata/bench/temporaries/main.go) count loop iterations. The table reports 201 alternating samples per mode and 95% confidence intervals for median process wall time.
+
+| Workload | Mode | Median wall ms (95% CI) | p95 ms | p99 ms | Median CPU ms | CPU % | Median peak KiB | Operations/s | Median compile ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [taskbatch](testdata/bench/results/linux-amd64-v42-taskbatch.json) | Ordinary | 6.65 (6.613–6.715) | 7.88 | 13.46 | 5.53 | 82.6 | 12,416 | 615,741 | 8.54 |
+| [taskbatch](testdata/bench/results/linux-amd64-v42-taskbatch.json) | Ownership | 2.00 (2.002–2.008) | 2.12 | 2.18 | 1.17 | 60.1 | 176 | 2,043,949 | 10.41 |
+| [repeatjoin](testdata/bench/results/linux-amd64-v42-repeatjoin.json) | Ordinary | 3.22 (3.200–3.233) | 3.95 | 5.50 | 2.43 | 74.2 | 2,244 | 2,545,052 | 8.60 |
+| [repeatjoin](testdata/bench/results/linux-amd64-v42-repeatjoin.json) | Ownership | 2.61 (2.605–2.627) | 3.34 | 4.12 | 2.17 | 79.4 | 140 | 3,134,486 | 9.96 |
+| [waitgroup](testdata/bench/results/linux-amd64-v42-waitgroup.json) | Ordinary | 21.95 (21.878–22.047) | 25.14 | 29.02 | 20.21 | 90.8 | 1,692 | 2,915,900,862 | 9.27 |
+| [waitgroup](testdata/bench/results/linux-amd64-v42-waitgroup.json) | Ownership | 19.30 (19.125–19.395) | 21.44 | 24.88 | 18.40 | 94.7 | 128 | 3,315,811,001 | 10.13 |
+| [nestedargs](testdata/bench/results/linux-amd64-v42-nestedargs.json) | Ordinary | 2.59 (2.584–2.597) | 2.73 | 3.29 | 1.80 | 70.1 | 2,488 | 12,656,966 | 8.22 |
+| [nestedargs](testdata/bench/results/linux-amd64-v42-nestedargs.json) | Ownership | 1.40 (1.396–1.408) | 2.03 | 2.10 | 1.06 | 69.4 | 24 | 23,347,646 | 8.63 |
+| [temporaries](testdata/bench/results/linux-amd64-v42-temporaries.json) | Ordinary | 2.09 (2.065–2.156) | 2.83 | 5.64 | 1.59 | 70.5 | 2,232 | 15,647,130 | 8.39 |
+| [temporaries](testdata/bench/results/linux-amd64-v42-temporaries.json) | Ownership | 1.41 (1.400–1.428) | 1.76 | 3.85 | 0.91 | 62.2 | 24 | 23,210,349 | 8.66 |
+
+```sh
+for w in taskbatch repeatjoin waitgroup nestedargs temporaries
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 201
+done
+```
+
+For the 4,097-task group the median elapsed time fell from 6.65 ms to 2.00 ms. Peak RSS at the median fell from 12,416 KiB to 176 KiB. Batching is allowed only when no task needs a later launch to make progress. The five workloads above all used less median CPU time in ownership mode. Median compile time increased by 0.27–1.87 ms. These figures include process startup on a single CPU and do not establish parallel scaling.
 
 The [clipping workload](testdata/bench/clip/main.go) takes 1,048,576 variable windows, clips the capacity of each one and writes through it. The [byte trim workload](testdata/bench/bytetrim/main.go) trims spaces, a prefix and a suffix from the same buffer 65,536 times. Throughput counts windows for clipping and calls for byte trimming. The string trim and byte view rows rerun earlier workloads. Each comparison alternated 51 samples per mode on CPU 4 with `GOMAXPROCS=1`.
 
@@ -2080,7 +2139,11 @@ When the only observation of the channel is a single receive inside the selected
 
 ### Shared channels and bounded workers
 
-Main has 512 shared channel slots, including internal completion handles. It can start a named worker with a statement such as `go leaf.Worker(c, next(&seed), next(&seed))`. The compiler evaluates both calls in the parent, stores their results in typed static fields and emits a direct call to publish the worker. A compiler-generated function passes the saved values and channel handles to the original Go function on the worker’s stack. Either direction of channel narrowing is supported. The worker receives no references to parent storage. [Compiler lowering](handoff.go) · [Cross-package example](testdata/handoff/main.go)
+The compiler assigns a distinct slot to each shared channel in main, including internal completion handles. The [dispatch verifier](workeraudit.go) checks that the constructors agree on the size and that a worker lookup cannot initialize a slot. The count must fit a signed 32-bit integer. Memory and other compiler and linker limits apply well before that maximum.
+
+The [runtime](../../../../runtime/ownership_channels_linux_amd64.go) keeps up to four slots inline. Larger programs allocate one table on the first shared make. Neither a handle nor a wait queue moves during execution. Before reading a handle the runtime checks membership, alignment and initialization. At shutdown it detaches workers, drains outstanding messages and releases each queue before the table. An early return can leave unused slots.
+
+Main can start a named worker with a statement such as `go leaf.Worker(c, next(&seed), next(&seed))`. The compiler evaluates both calls in the parent, stores their results in typed static fields and emits a direct call to publish the worker. A compiler-generated function passes the saved values and channel handles to the original Go function on the worker’s stack. Either direction of channel narrowing is supported. The worker receives no references to parent storage. [Compiler lowering](handoff.go) · [Cross-package example](testdata/handoff/main.go)
 
 The [compiler](workerrange.go) can bound an integer launch range by a dominating comparison, a minimum or a nonnegative mask. It reserves a separate interval of argument slots for each site. The scheduler records the logical slot of each actual launch. For example, after `for i := range min(n, 8) { go send(c, i) }`, a later launch uses slot nine even when the loop ran only twice. An [independent check](workeraudit.go) compares the generated worker function, channel numbers, unsigned interval guard and argument loads with this layout. [Mutation tests](workeraudit_test.go) alter these instructions and require rejection.
 
@@ -2121,11 +2184,15 @@ for i := range 4 {
 wg.Wait()
 ```
 
-The [compiler](waitgroup.go) checks that each explicit task has a prior registration and each registration has a task. Direct `Go` calls register their own tasks. A phase with at least one launch uses one private channel with a slot for every completion. Each private completion channel counts toward the program limit. A full join permits reuse of worker slots. A task signals after its [deferred calls](defer.go), including when it returns early. The normal worker cancellation path applies if main exits before waiting. There is no implicit wait on process exit. A group cannot be copied, passed through an alias or used from another task. Unbalanced counts, unproven counts and nested launches are rejected.
+The [compiler](waitgroup.go) checks that each explicit task has a prior registration and each registration has a task. Direct `Go` calls register their own tasks. A phase with at least one launch uses one private channel with a slot for each outstanding completion. Each private completion channel counts toward the program limit. A full join permits reuse of worker slots. A task signals after its [deferred calls](defer.go), including when it returns early. The normal worker cancellation path applies if main exits before waiting. There is no implicit wait on process exit. A group cannot be copied, passed through an alias or used from another task. Unbalanced counts, unproven counts and nested launches are rejected.
 
 A variable group can use an immutable local integer `n` with a proven upper bound. Use `wg.Go`, `wg.Add(1)` with a matching task in each iteration, or a preceding `wg.Add(n)` with a nonnegative count. The variable range must occupy its own phase and lead directly to `wg.Wait()`. The generated wait receives exactly as many completions as the original range produced. [Examples](workerlimit_linux_amd64_test.go) include empty and partially filled result arrays.
 
-After every outstanding task has joined, the compiler can budget another set of up to 64 workers. An ordinary launch without a proven join keeps its reservation. The scheduler recycles the physical slots only after releasing the last worker stack and checking that no queue link or selected offer remains. Argument records and shared channels have separate identities for the entire program. [Reuse tests](workerreuse_linux_amd64_test.go) cover 512 launches in eight groups, partial groups, results, overlapping waits and a blocked worker. A [cross-package test](widechannel_linux_amd64_test.go) fills all 512 slots with 64 completion handles followed by 448 distinct worker channels. One additional completion handle causes a compile-time rejection.
+A single [isolated range](taskbatch.go) followed immediately by its wait may exceed 64 tasks. The maximum count must fit the signed 32-bit group counter. No other worker may be outstanding. The compiler preserves the input range and the original result index, and drains the private completion channel every 64 launches. It receives any remainder at the source wait. Empty ranges perform no receives. The [launch verifier](workeraudit.go) checks that the saved slot used for each capture also selects the worker and triggers the drain.
+
+The compiler must be able to start a group without waiting on a later group. [Checks](taskbatch_test.go) exclude user channels, aliases of the index, calls in launch arguments, recursive helpers and spins on shared atomics. Workers can use finite ranges, direct local helpers and checked atomic operations. Larger groups inside repeated phases and general concurrent workers retain the 64-slot limit.
+
+After every outstanding task has joined, the compiler can budget another set of up to 64 workers. An ordinary launch without a proven join keeps its reservation. The scheduler recycles the physical slots only after releasing the last worker stack and checking that no queue link or selected offer remains. Argument records and shared channels have separate identities for the entire program. [Reuse tests](workerreuse_linux_amd64_test.go) cover 512 launches in eight groups, partial groups, results, overlapping waits and a blocked worker. A [cross-package test](widechannel_linux_amd64_test.go) uses 128 completion handles followed by 448 distinct worker channels.
 
 A [joined loop](taskcycle.go) can reuse its worker slots and private completion channel for an arbitrary number of iterations. The group can also be declared outside the loop.
 

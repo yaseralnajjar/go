@@ -88,6 +88,7 @@ func workerWrapper(fn *ir.Func, functions map[*ir.Func]bool) *ir.CallExpr {
 // IDs and argument snapshots. A range may use only a prefix of its
 // interval. No worker retains a reference to the caller's stack.
 type workerPlan struct {
+	batches  map[*ir.RangeStmt]*taskBatch
 	cycles   map[*ir.RangeStmt]taskCycle
 	phases   computePhases
 	channels map[*ir.Name]int // stable slot assigned in launch order
@@ -97,6 +98,7 @@ type workerPlan struct {
 }
 
 type workerSite struct {
+	batch      *taskBatch
 	stmt       *ir.GoDeferStmt
 	slots      []int   // channel arguments before the scalar snapshots
 	index      ir.Node // induction variable for a repeated site
@@ -145,6 +147,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 	}
 	w := &c.workers
 	w.cycles = tasks.cycles
+	w.batches = tasks.batches
 	w.channels = make(map[*ir.Name]int)
 	var fields []*types.Field
 	// Physical slots can be reused only after all previous groups
@@ -155,7 +158,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 	// Keep planning facts separate. The checker must establish the
 	// same bound again at the launch before indexing a capture array.
 	bounds := checker{fn: c.fn}
-	for _, n := range c.fn.Body {
+	for at, n := range c.fn.Body {
 		bounds.launchGuard(n)
 		if done := tasks.waits[n]; done != nil {
 			delete(unjoined, done)
@@ -205,6 +208,14 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			if site.count > 1 {
 				site.index = loop.Key
 			}
+		}
+		if batch := tasks.batches[loop]; batch != nil {
+			if cyclic || len(unjoined) != 0 || at+1 >= len(c.fn.Body) || !batch.valid(loop, c.fn.Body[at+1], &site, tasks) {
+				reject(s, "cannot prove complete WaitGroup batch drains")
+				return
+			}
+			site.batch = batch
+			site.count = ownershipabi.MaxWorkers
 		}
 		if site.count > ownershipabi.MaxWorkers-occupied {
 			reject(s, "too many direct worker spawns")
@@ -264,6 +275,19 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 				return
 			}
 		}
+		if site.batch != nil {
+			if len(site.slots) != 1 || len(s.Init()) != 0 {
+				reject(s, "batched workers require a private completion channel")
+				return
+			}
+			for _, arg := range args[1:] {
+				if len(arg.Init()) != 0 || arg.Op() != ir.ONAME && arg.Op() != ir.OLITERAL {
+					reject(s, "batched workers require simple capture arguments")
+					return
+				}
+			}
+			site.batch.split(c.fn, loop)
+		}
 		if cyclic {
 			if done != cycle.done || site.count != cycle.count || len(site.slots) != 1 {
 				reject(s, "repeated WaitGroup requires a private completion channel")
@@ -282,8 +306,8 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 	}
 }
 
-func sharedChan(pos src.XPos, typ *types.Type, index int, capacity ir.Node, size int64) ir.Node {
-	ch := typecheck.Call(pos, typecheck.LookupRuntime("ownershipSharedChan"), ir.Nodes{ir.NewUintptr(pos, int64(index)), capacity, ir.NewUintptr(pos, size)}, false)
+func sharedChan(pos src.XPos, typ *types.Type, index, count int, capacity ir.Node, size int64) ir.Node {
+	ch := typecheck.Call(pos, typecheck.LookupRuntime("ownershipSharedChan"), ir.Nodes{ir.NewUintptr(pos, int64(index)), ir.NewUintptr(pos, int64(count)), capacity, ir.NewUintptr(pos, size)}, false)
 	return typecheck.ConvNop(ch, typ)
 }
 
@@ -302,7 +326,11 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	}
 	site := &w.sites[w.next]
 	if loop := site.dynamic; loop != nil {
-		if limit := c.workerLimit(loop.X); limit < 0 || limit > site.count || len(loop.Body) != 1 || loop.Body[0] != n || site.index != nil && site.index != loop.Key {
+		count, statements := site.count, 1
+		if site.batch != nil {
+			count, statements = site.batch.limit, 2
+		}
+		if limit := c.workerLimit(loop.X); limit < 0 || limit > count || len(loop.Body) != statements || loop.Body[0] != n || site.index != nil && site.index != loop.Key {
 			reject(n, "cannot verify worker capture bound")
 			return n
 		}
@@ -332,8 +360,14 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	// before evaluating any part of the launch.
 	var index ir.Node
 	if site.index != nil {
-		index = typecheck.TempAt(pos, c.fn, site.index.Type())
-		save := typecheck.Stmt(ir.NewAssignStmt(pos, index, site.index))
+		key := site.index
+		if site.batch != nil {
+			key = batchIndex(key)
+			index = site.batch.slot
+		} else {
+			index = typecheck.TempAt(pos, c.fn, key.Type())
+		}
+		save := typecheck.Stmt(ir.NewAssignStmt(pos, index, key))
 		init = append(ir.Nodes{save}, init...)
 	}
 	var dst ir.Nodes
@@ -459,7 +493,7 @@ func (c *checker) finishWorkers() {
 	if len(w.sites) == 0 {
 		return
 	}
-	if w.next != len(w.sites) {
+	if w.next != len(w.sites) || !w.validChannels() {
 		reject(c.fn, "incomplete worker launch plan")
 		return
 	}
@@ -486,7 +520,7 @@ func (c *checker) finishWorkers() {
 			args = append(args, site.dictionary)
 		}
 		for i, slot := range site.slots {
-			args = append(args, sharedChan(pos, params[i].Type, slot, ir.NewUintptr(pos, 0), 0))
+			args = append(args, sharedChan(pos, params[i].Type, slot, 0, ir.NewUintptr(pos, 0), 0))
 		}
 		for i := len(site.slots); i < len(params); i++ {
 			var idx ir.Node

@@ -132,6 +132,9 @@ func (ctxt *Link) checkOwnershipText() {
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
 	idleStacks := ldr.Lookup("runtime.ownershipIdleStacks", 0)
 	cycleStacks := lookup("CycleStacks")
+	reserveChannels, releaseChannels := lookup("ReserveChannels"), lookup("ReleaseChannels")
+	channelAt, findChannel := lookup("ChannelAt"), lookup("FindChannel")
+	channelTable := ldr.Lookup("runtime.ownershipChannels", 0)
 	stackSizes := ldr.Lookup("runtime.ownershipStackSizes", 0)
 	stackCheck, openStack := lookup("StackCheck"), lookup("OpenStack")
 	stackTarget := lookup("StackTarget")
@@ -223,7 +226,13 @@ func (ctxt *Link) checkOwnershipText() {
 		ctxt.checkOwnershipQueueLeaf(get, "run", "67e45102cb6231610ca12a909a05bae313c774fa79728fc735ac4d891e3c91c3")
 		ctxt.checkOwnershipQueueLeaf(put, "run", "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941")
 		callers[lookup("BufferInit")] = []loader.Sym{shared}
-		callers[lookup("BufferRelease")] = []loader.Sym{schedule}
+		callers[reserveChannels] = []loader.Sym{shared}
+		callers[releaseChannels] = []loader.Sym{schedule}
+		callers[lookup("BufferRelease")] = []loader.Sym{releaseChannels}
+		callers[findChannel] = []loader.Sym{channelIndex}
+		// ChannelAt may inline. Only its checked callers can address
+		// slots directly. Main and the adapter use SharedChan.
+		callers[channelAt] = []loader.Sym{findChannel, channelIndex, shared, releaseChannels, probe, info, caller, closeChan, core, ptrCore, waitMatch, waitCancel, register, await, selectPeer}
 		callers[lookup("BufferSlot")] = []loader.Sym{lookup("BufferRelease"), waitMatch}
 		callers[waitMatch], callers[waitCancel] = []loader.Sym{core, ptrCore, closeChan}, []loader.Sym{schedule}
 		callers[waitPut], callers[waitTake], callers[waitRemove] = []loader.Sym{waitMatch}, []loader.Sym{waitMatch}, []loader.Sym{waitCancel}
@@ -245,15 +254,17 @@ func (ctxt *Link) checkOwnershipText() {
 		// Keep data references separate from direct calls. Only these
 		// routines may address the scheduler's private storage.
 		dataUsers = map[loader.Sym][]loader.Sym{
-			aux:       {fork, join, channelIndex, compute, parallel, schedule, stop},
-			queue:     {publish, take},
-			waitState: {probe, waitMatch, waitCancel, schedule, closeChan},
-			record:    {main, adapter},
-			workerG:   {selection, selectPeer, schedule, parallel, serve, compute, workerExchange, ptrWorker, waitMatch, caller},
-			state:     {entry, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, channelIndex, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
+			aux:          {fork, join, channelIndex, compute, parallel, schedule, stop},
+			queue:        {publish, take},
+			waitState:    {waitMatch, waitCancel, schedule},
+			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt),
+			record:       {main, adapter},
+			workerG:      {selection, selectPeer, schedule, parallel, serve, compute, workerExchange, ptrWorker, waitMatch, caller},
+			state:        {entry, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, channelIndex, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
 		}
 		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer}
 	}
+	var channelReleases int
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var matchWakes, cancelWakes, launchPuts, wakePuts int
 	var forks, joins, childCalls, returns, yields int
@@ -445,6 +456,8 @@ func (ctxt *Link) checkOwnershipText() {
 					waitTakes++
 				case waitRemove:
 					waitRemoves++
+				case releaseChannels:
+					channelReleases++
 				case spawn:
 					spawnCalls++
 				case adapter:
@@ -485,6 +498,9 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 	if handoff && (puts != 1 || gets != 1) {
 		Exitf("ownership: native run queue requires one direct publisher and consumer")
+	}
+	if handoff && channelReleases != 1 {
+		Exitf("ownership: scheduler must release shared channel storage exactly once")
 	}
 	if handoff && (waitRemoves != 1 || waitPuts != wantWaitCalls || waitTakes != wantWaitCalls) {
 		Exitf("ownership: incomplete native channel wait queue calls")
@@ -802,7 +818,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipCycleStacks", "runtime.ownershipBufferInit", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot",
+	case "runtime.ownershipReserveChannels", "runtime.ownershipReleaseChannels", "runtime.ownershipFindChannel", "runtime.ownershipChannelAt",
+		"runtime.ownershipCycleStacks", "runtime.ownershipBufferInit", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot",
 		"runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
 		"runtime.ownershipCompute", "runtime.ownershipTryParallel", "runtime.ownershipChannelIndex", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore":

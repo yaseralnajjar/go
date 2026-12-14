@@ -27,7 +27,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 		f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), void)
 		return ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, args)
 	}
-	for _, change := range []string{"valid", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "field", "missing return", "extra call", "missing trap"} {
+	for _, change := range []string{"valid", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap"} {
 		t.Run(change, func(t *testing.T) {
 			adapter := ir.NewFunc(pos, pos, pkg.Lookup("adapter"), void)
 			local := func(name string) *ir.Name {
@@ -45,7 +45,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 			}
 			unsigned := ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUINT], offset(1))
 			test := ir.NewBinaryExpr(pos, ir.OLT, unsigned, ir.NewInt(pos, 4))
-			handle := runtimeCall("ownershipSharedChan", ir.NewUintptr(pos, 257), ir.NewUintptr(pos, 0), ir.NewUintptr(pos, 0))
+			handle := runtimeCall("ownershipSharedChan", ir.NewUintptr(pos, 257), ir.NewUintptr(pos, 0), ir.NewUintptr(pos, 0), ir.NewUintptr(pos, 0))
 			ch := ir.NewConvExpr(pos, ir.OCONVNOP, channel, handle)
 			field := ir.NewSelectorExpr(pos, ir.ODOT, captures, record.Sym)
 			field.SetType(record.Type)
@@ -76,6 +76,8 @@ func TestWorkerAdapterAudit(t *testing.T) {
 				load.X = local("other")
 			case "channel":
 				handle.Args[0] = ir.NewUintptr(pos, 1)
+			case "count":
+				handle.Args[1] = ir.NewUintptr(pos, 258)
 			case "field":
 				field.Selection = record.Copy()
 			case "missing return":
@@ -87,6 +89,52 @@ func TestWorkerAdapterAudit(t *testing.T) {
 			}
 			if plan.validAdapter(adapter, id) != (change == "valid") {
 				t.Fatal("incorrect dispatch proof")
+			}
+		})
+	}
+}
+
+func TestChannelTableAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("channel.audit", "audit")
+	makeChan := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSharedChan"), types.NewSignature(nil, nil, nil))
+	for _, change := range []string{"valid", "index", "count", "duplicate", "payload", "capacity", "deferred", "missing", "worker slot", "negative"} {
+		t.Run(change, func(t *testing.T) {
+			tbl := workerPlan{channels: make(map[*ir.Name]int), sites: []workerSite{{slots: []int{0, 1}}}}
+			declare := func(id int64, elem *types.Type, width int64) (*ir.Name, *ir.CallExpr) {
+				ch := ir.NewNameAt(pos, pkg.Lookup(string('a'+rune(id))), types.NewChan(elem, types.Cboth))
+				call := ir.NewCallExpr(pos, ir.OCALLFUNC, makeChan.Nname, ir.Nodes{ir.NewUintptr(pos, id), ir.NewUintptr(pos, 2), ir.NewUintptr(pos, 7), ir.NewUintptr(pos, width)})
+				ch.Defn = ir.NewAssignStmt(pos, ch, ir.NewConvExpr(pos, ir.OCONVNOP, ch.Type(), call))
+				tbl.channels[ch] = int(id)
+				return ch, call
+			}
+			elem := types.Types[types.TUINT8]
+			declare(0, elem, 0)
+			ch, call := declare(1, types.NewPtr(elem), 1)
+			switch change {
+			case "index":
+				call.Args[0] = ir.NewUintptr(pos, 0)
+			case "count":
+				call.Args[1] = ir.NewUintptr(pos, 1)
+			case "duplicate":
+				tbl.channels[ch] = 0
+				call.Args[0] = ir.NewUintptr(pos, 0)
+			case "payload":
+				call.Args[3] = ir.NewUintptr(pos, 0)
+			case "capacity":
+				call.Args[2] = ir.NewInt(pos, -1)
+			case "deferred":
+				call.GoDefer = true
+			case "missing":
+				ch.Defn = nil
+			case "worker slot":
+				tbl.sites[0].slots[1] = 2
+			case "negative":
+				tbl.channels[ch] = -1
+			}
+			if tbl.validChannels() != (change == "valid") {
+				t.Fatal("unexpected channel table verdict")
 			}
 		})
 	}

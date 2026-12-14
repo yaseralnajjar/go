@@ -77,17 +77,72 @@ func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 	return w.captures == nil || field == w.captures.Type().NumFields()
 }
 
-func workerHandle(arg ir.Node, slot int) bool {
+// Every main-side construction must agree on the size of the same
+// dense table. Worker lookups carry only the slot and cannot initialize
+// a new channel or choose the payload size.
+func sharedHandle(arg ir.Node, slot, count int) *ir.CallExpr {
 	conv, ok := arg.(*ir.ConvExpr)
 	if !ok || conv.Op() != ir.OCONVNOP || len(conv.Init()) != 0 || borrowRuntimeCall(conv.X) != "ownershipSharedChan" {
-		return false
+		return nil
 	}
 	handle := conv.X.(*ir.CallExpr)
-	if len(handle.Args) != 3 || len(handle.Init()) != 0 || handle.GoDefer || slot < 0 || slot >= ownershipabi.MaxChannels {
+	if len(handle.Args) != 4 || len(handle.Init()) != 0 || handle.GoDefer || slot < 0 || slot >= ownershipabi.MaxChannels {
+		return nil
+	}
+	for i, want := range [...]int{slot, count} {
+		if len(handle.Args[i].Init()) != 0 || bound(handle.Args[i], -1) != int64(want) {
+			return nil
+		}
+	}
+	return handle
+}
+
+func (w *workerPlan) validChannels() bool {
+	count := len(w.channels)
+	if count > ownershipabi.MaxChannels {
 		return false
 	}
-	for i, want := range [...]int64{int64(slot), 0, 0} {
-		if len(handle.Args[i].Init()) != 0 || bound(handle.Args[i], -1) != want {
+	seen := make([]bool, count)
+	for ch, i := range w.channels {
+		as, ok := ch.Defn.(*ir.AssignStmt)
+		if !ok || as.X != ch || !ch.Type().IsChan() || i < 0 || i >= count || seen[i] {
+			return false
+		}
+		call := sharedHandle(as.Y, i, count)
+		if call == nil || !types.Identical(as.Y.Type(), ch.Type()) {
+			return false
+		}
+		var size int64
+		if elem := ch.Type().Elem(); elem.IsPtr() {
+			size = elem.Elem().Size()
+		}
+		capacity, width := call.Args[2], call.Args[3]
+		if len(capacity.Init()) != 0 || !capacity.Type().IsUintptr() || len(width.Init()) != 0 || bound(width, -1) != size {
+			return false
+		}
+		seen[i] = true
+	}
+	for i := range w.sites {
+		site := &w.sites[i]
+		if site.batch != nil && !site.batch.validSplit(w, site) {
+			return false
+		}
+		for _, slot := range site.slots {
+			if slot < 0 || slot >= count {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func workerHandle(arg ir.Node, slot int) bool {
+	handle := sharedHandle(arg, slot, 0)
+	if handle == nil {
+		return false
+	}
+	for _, v := range handle.Args[2:] {
+		if len(v.Init()) != 0 || bound(v, -1) != 0 {
 			return false
 		}
 	}
@@ -119,11 +174,48 @@ func (w *workerPlan) validWorkerArgs(args ir.Nodes, site *workerSite, id *ir.Nam
 			}
 			arg = sub.X
 		}
-		sel, ok := arg.(*ir.SelectorExpr)
-		if !ok || sel.Op() != ir.ODOT || len(sel.Init()) != 0 || sel.X != w.captures ||
-			w.captures == nil || field >= w.captures.Type().NumFields() || sel.Selection != w.captures.Type().Field(field) {
+		if !w.captureField(arg, field) {
 			return false
 		}
 	}
 	return true
+}
+
+func (w *workerPlan) captureField(arg ir.Node, field int) bool {
+	sel, ok := arg.(*ir.SelectorExpr)
+	return ok && sel.Op() == ir.ODOT && len(sel.Init()) == 0 && sel.X == w.captures &&
+		w.captures != nil && field >= 0 && field < w.captures.Type().NumFields() && sel.Selection == w.captures.Type().Field(field)
+}
+
+// Validate the write half of the adapter contract. The argument stores
+// must use the same slot that dispatch adds to the base of this site.
+func (w *workerPlan) validBatchLaunch(body ir.Nodes, site *workerSite, slot *ir.Name) bool {
+	source, ok := site.stmt.Call.(*ir.CallExpr)
+	if !ok || len(body) == 0 || len(site.slots) != 1 || len(source.Args) == 0 || site.dictionary != nil {
+		return false
+	}
+	args := source.Args[1:]
+	if len(args) > 0 {
+		as, ok := body[0].(*ir.AssignListStmt)
+		if !ok || as.Op() != ir.OAS2 || len(as.Init()) != 0 || len(as.Lhs) != len(args) || len(as.Rhs) != len(args) {
+			return false
+		}
+		for i, dst := range as.Lhs {
+			sub, ok := dst.(*ir.IndexExpr)
+			if !ok || !sub.Bounded() || len(sub.Init()) != 0 || sub.Index != slot || as.Rhs[i] != args[i] ||
+				!w.captureField(sub.X, site.field+i) || !sub.X.Type().IsArray() || sub.X.Type().NumElem() != site.count {
+				return false
+			}
+		}
+		body = body[1:]
+	}
+	if len(body) != 1 || borrowRuntimeCall(body[0]) != "ownershipSpawn" {
+		return false
+	}
+	spawn := body[0].(*ir.CallExpr)
+	if len(spawn.Init()) != 0 || len(spawn.Args) != 2 || len(spawn.Args[0].Init()) != 0 || spawn.Args[0].Op() != ir.OLITERAL {
+		return false
+	}
+	add, ok := spawn.Args[1].(*ir.BinaryExpr)
+	return ok && add.Op() == ir.OADD && len(add.Init()) == 0 && add.Y == slot && bound(add.X, -1) == site.base && len(add.X.Init()) == 0
 }

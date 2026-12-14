@@ -1,0 +1,49 @@
+{
+  "toolchain": "go version go1.27.5 linux/amd64",
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "samples": 201,
+  "environment": {
+    "GOGC": null,
+    "GOMEMLIMIT": null,
+    "GOMAXPROCS": "1",
+    "GOAMD64": "v1",
+    "GOFLAGS": "-buildvcs=false"
+  },
+  "queues": {
+    "ordinary": {
+      "compiler_ms_median": 10.91,
+      "process_ms_median": 21.8,
+      "process_ms_p95": 26.4,
+      "operations_per_second_median": 12022866,
+      "cpu_seconds_median": 0.019858,
+      "cpu_percent_over_all_runs": 90.5,
+      "maxrss_kib_median": 3756,
+      "executable_bytes": 1914479,
+      "process_ms_median_ci95": [
+        21.576,
+        21.967
+      ],
+      "process_ms_p99": 31.57
+    },
+    "ownership": {
+      "compiler_ms_median": 10.61,
+      "process_ms_median": 19.9,
+      "process_ms_p95": 23.05,
+      "operations_per_second_median": 13175127,
+      "cpu_seconds_median": 0.01787,
+      "cpu_percent_over_all_runs": 88.2,
+      "maxrss_kib_median": 192,
+      "executable_bytes": 102040,
+      "scheduler_bss_bytes": {
+        "runtime.ownershipChannels": 720,
+        "runtime.ownershipHandoff": 112728,
+        "runtime.ownershipNativeWait": 6760
+      },
+      "process_ms_median_ci95": [
+        19.804,
+        19.98
+      ],
+      "process_ms_p99": 48.32
+    }
+  }
+}

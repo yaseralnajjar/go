@@ -64,6 +64,62 @@ func Data()[]int{return make([]int,512,512)}`
 		}
 		func main(){if run(0)==10 && run(41)==42{println("pass")}}`,
 			[]generation{{1, 8}, {2, 8}}, []uint64{0, 42}, 1},
+		{"short circuit", exportingFactory, `func yes(p *int)bool{return *p==2}
+        func run(k int)(n int){
+            defer func(){if recover()!=nil{n+=10}}()
+            if k==0 || yes(leaf.Cell(k)) && yes(leaf.Cell(1-k)){n=1}
+            return
+        }
+        func main(){if run(0)==1&&run(2)==0&&run(1)==10{println("pass")}}`,
+			[]generation{{1, 8}, {2, 8}, {3, 8}}, []uint64{3, 2, 0}, 1},
+		{"parallel rollback", exportingFactory, `func read(p *int)int{return *p}
+        func run(k int)(a,b int){
+            a,b=5,6
+            defer func(){if recover()!=nil{a+=10}}()
+            a,b=read(leaf.Cell(k)),read(leaf.Cell(2-k))
+            return
+        }
+        func main(){
+            a,b:=run(0);if a!=15||b!=6{return}
+            a,b=run(2);if a!=15||b!=6{return}
+            a,b=run(1);if a==2&&b==2{println("pass")}
+        }`, []generation{{1, 8}, {2, 8}, {3, 8}, {4, 8}, {5, 8}}, []uint64{0, 3, 0, 2, 2}, 1},
+		{"sibling scopes", exportingFactory, `func read(p *int)int{return *p}
+        func join(a,b int)int{return a*10+b}
+        func run(k int)(n int){
+            defer func(){if recover()!=nil{n+=10}}()
+            n=join(read(leaf.Cell(k)),read(leaf.Cell(2-k)))
+            return
+        }
+        func main(){if run(0)==10 && run(2)==10 && run(1)==22{println("pass")}}`,
+			[]generation{{1, 8}, {2, 8}, {3, 8}, {4, 8}, {5, 8}}, []uint64{0, 3, 0, 2, 2}, 1},
+		{"outer scope", exportingFactory, `func use(a *int,n int,b *int)int{return *a*100+n*10+*b}
+        func read(p *int)int{return *p}
+        func run(k int)(n int){
+            defer func(){if recover()!=nil{n+=10}}()
+            n=use(leaf.Cell(1),read(leaf.Cell(k)),leaf.Cell(3))
+            return
+        }
+        func main(){if run(0)==10 && run(2)==234{println("pass")}}`,
+			[]generation{{2, 8}, {1, 8}, {4, 8}, {5, 8}, {3, 8}}, []uint64{0, 2, 3, 4, 2}, 2},
+		{"scalar rollback", exportingFactory, `func use(a *int,n int,b *int)int{return *a*100+n*10+*b}
+        func check(n int)int{if n==0{panic(1)};return n}
+        func run(k int)(n int){
+            defer func(){if recover()!=nil{n+=10}}()
+            n=use(leaf.Cell(1),check(k),leaf.Cell(3))
+            return
+        }
+        func main(){if run(0)==10 && run(3)==234{println("pass")}}`,
+			[]generation{{1, 8}, {3, 8}, {2, 8}}, []uint64{2, 4, 2}, 2},
+		{"early scalar rollback", exportingFactory, `func use(a int,b *int)int{return a*10+*b}
+        func check(n int)int{if n==0{panic(1)};return n}
+        func run(k int)(n int){
+            defer func(){if recover()!=nil{n+=10}}()
+            n=use(check(k),leaf.Cell(3))
+            return
+        }
+        func main(){if run(0)==10 && run(2)==24{println("pass")}}`,
+			[]generation{{1, 8}}, []uint64{4}, 1},
 		{"argument rollback", exportingFactory, `func sum(a,b *int)int{return *a+*b}
 		func run(left,right int)(n int){
 			defer func(){if recover()!=nil{n+=10}}()

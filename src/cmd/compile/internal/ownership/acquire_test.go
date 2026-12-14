@@ -40,12 +40,38 @@ func main(){
 	checkProfiles(t, dir, "pass\n")
 }
 
+func TestFallibleShortCircuit(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+var calls int
+func cell(n int)*int{
+    calls++
+    p:=new(int)
+    if n==0{panic(1)}
+    *p=n
+    return p
+}
+func run(skip bool,n int)(status int){
+    defer func(){if recover()!=nil{status=42}}()
+    _=true || *cell(0)==0
+    _=skip || *cell(n)==0
+    return 1
+}
+func main(){
+    if run(true,0)!=1||calls!=0{return}
+    if run(false,1)!=1||calls!=1{return}
+    if run(false,0)!=42||calls!=2{return}
+    println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
 func TestFallibleUseRejections(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"discard in post", "for i:=0;i<1;cell(0){i++}"},
 		{"indirect", "f:=cell;p:=f(0);_=*p"},
 		{"defer", "defer cell(0)"},
-		{"conditional operand", "_=true || *cell(0)==0"},
+		{"conditional indirect call", "f:=cell;_=true || *f(0)==0"},
 		{"invalid alias", "p:=new(int);defer func(){if recover()!=nil{*p++}}();q:=cell(0);_=*q"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

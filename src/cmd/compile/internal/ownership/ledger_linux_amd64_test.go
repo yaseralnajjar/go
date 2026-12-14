@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "temporaries"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -214,11 +214,24 @@ func TestOwnershipLedger(t *testing.T) {
 			}()
 			// The fixture assigns a distinct payload to each logical owner.
 			// Account separately for the initial zero-filled receive slots.
-			n := map[string]int{"replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64}[name]
-			task := name == "waitgroup" || name == "slicetasks" || name == "repeatjoin"
+			n := map[string]int{"replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64, "taskbatch": 4097}[name]
+			task := name == "waitgroup" || name == "slicetasks" || name == "repeatjoin" || name == "taskbatch"
 			counts := make([]int, n)
 			var retired uint64
 			stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+				if name == "nestedargs" {
+					// Two iterations perform seven calls to cell. The
+					// nested argument dies before the final argument
+					// is evaluated. Only even rounds evaluate the guard.
+					pair, k := retired/7, retired%7
+					off := [7]uint64{1, 2, 0, 3, 5, 6, 4}[k]
+					id := 7*pair + off + 1
+					if g.id != id || g.size != 8 || v != 8*pair+off {
+						t.Fatalf("drop %d: got generation %+v value %d, want %d with %d", retired, g, v, id, 8*pair+off)
+					}
+					retired++
+					return
+				}
 				if name == "temporaries" {
 					// Both arguments leave scope before record runs.
 					// Their drops are in reverse evaluation order.
@@ -249,6 +262,9 @@ func TestOwnershipLedger(t *testing.T) {
 				if name == "replace" && v != g.id-1 {
 					t.Fatalf("generation %d released with payload %d", g.id, v)
 				}
+				if name == "taskbatch" && (g.id-1)/64 != v/64 {
+					t.Fatalf("generation %d released index %d from another batch", g.id, v)
+				}
 				if name == "repeatjoin" && uint64(counts[v]) != (g.id-1)/uint64(n) {
 					t.Fatalf("generation %d retired index %d after %d rounds", g.id, v, counts[v])
 				}
@@ -258,6 +274,9 @@ func TestOwnershipLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("%d generations, %d resizes, peaks of %d objects and %d bytes", stats.acquired, stats.resizes, stats.peakObjects, stats.peakBytes)
+			if name == "nestedargs" && (retired != 7<<14 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
+				t.Fatalf("unexpected nested operand footprint %+v", stats)
+			}
 			if name == "temporaries" && (retired != 3<<15 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
 				t.Fatalf("unexpected temporary result footprint %+v", stats)
 			}
@@ -294,6 +313,9 @@ func TestOwnershipLedger(t *testing.T) {
 			}
 			if name == "repeatjoin" {
 				batches = 128
+			}
+			if name == "taskbatch" && (stats.peakObjects > 64 || stats.peakBytes > 64*16) {
+				t.Fatalf("unbounded batched task storage %+v", stats)
 			}
 			if task && (stats.acquired != uint64(n*batches) || stats.peakObjects > uint64(n) || stats.peakBytes > uint64(n*16)) {
 				t.Fatalf("unexpected task footprint %+v", stats)

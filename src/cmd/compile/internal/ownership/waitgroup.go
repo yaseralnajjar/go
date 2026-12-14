@@ -19,6 +19,7 @@ import (
 // waiting. The channel is private to the compiler, so a completion cannot
 // be forged, observed by another receiver or lost to a close.
 type taskGroup struct {
+	batch *ir.RangeStmt
 	taskCount
 	decl         *ir.AssignStmt
 	inits        ir.Nodes
@@ -28,6 +29,7 @@ type taskGroup struct {
 }
 
 type taskChecks struct {
+	batches    map[*ir.RangeStmt]*taskBatch
 	cycles     map[*ir.RangeStmt]taskCycle
 	launches   map[*ir.GoDeferStmt]*ir.Name // private completion channel
 	waits      map[ir.Node]*ir.Name         // matching complete drain
@@ -70,7 +72,7 @@ type taskCount struct {
 }
 
 func (c *taskCount) reserve(n int64) bool {
-	if n <= 0 || n > ownershipabi.MaxWorkers-c.launched-c.pending {
+	if n <= 0 || n > maxTasks-c.launched-c.pending {
 		return false
 	}
 	c.pending += n
@@ -158,7 +160,11 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 		return typecheck.Stmt(ir.NewBlockStmt(pos, nil))
 	}
 	start := g.decl.Pos()
-	mk := ir.NewMakeExpr(start, ir.OMAKECHAN, ir.NewInt(start, count), nil)
+	capacity := count
+	if g.batch != nil {
+		capacity = ownershipabi.MaxWorkers
+	}
+	mk := ir.NewMakeExpr(start, ir.OMAKECHAN, ir.NewInt(start, capacity), nil)
 	mk.SetType(g.done.Type())
 	mk.SetTypecheck(1)
 	as := ir.NewAssignStmt(start, g.done, mk)
@@ -172,8 +178,13 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 		n = g.repeat
 		g.repeat = nil
 	}
-	body := g.receive(pos, checks, count)
-	wait := typecheck.Stmt(ir.NewRangeStmt(pos, nil, nil, n, body, false))
+	var wait ir.Node
+	if g.batch != nil {
+		wait = g.batchWait(call, checks, count, n)
+	} else {
+		body := g.receive(pos, checks, count)
+		wait = typecheck.Stmt(ir.NewRangeStmt(pos, nil, nil, n, body, false))
+	}
 	if checks.waits == nil {
 		checks.waits = make(map[ir.Node]*ir.Name)
 	}
@@ -188,7 +199,7 @@ func (groups taskGroups) repeated(r *ir.RangeStmt, count int64) (int64, *taskGro
 	if len(r.Body) != 1 && len(r.Body) != 2 {
 		return 0, nil
 	}
-	if count < 1 || count > ownershipabi.MaxWorkers {
+	if count < 1 || count > maxTasks {
 		return 0, nil
 	}
 	if len(r.Body) == 1 {
@@ -355,6 +366,17 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		} else if g.reserved != nil {
 			reject(n, "variable WaitGroup.Add requires the same launch count")
 			return
+		}
+		if count > ownershipabi.MaxWorkers {
+			if !joined || phase != nil || loop == nil || g.launched != 0 || registered && g.pending != count || !registered && g.pending != 0 {
+				reject(n, "large WaitGroup requires an isolated range and an immediate Wait")
+				return
+			}
+			if !independentTask(task) {
+				reject(n, "cannot prove progress across WaitGroup batches")
+				return
+			}
+			g.batch = loop
 		}
 		if !g.launch(count, registered) {
 			reject(n, "WaitGroup requires a bounded launch and a preceding Add for each Done")

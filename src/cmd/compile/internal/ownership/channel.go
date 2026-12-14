@@ -121,7 +121,7 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 		if elem := p.Type().Elem(); elem.IsPtr() {
 			size = elem.Elem().Size()
 		}
-		n.Y = sharedChan(n.Pos(), p.Type(), index, capacity, size)
+		n.Y = sharedChan(n.Pos(), p.Type(), index, len(c.workers.channels), capacity, size)
 		return n
 	}
 	if !direct || !named || p.Class != ir.PAUTO || p.Curfn != c.fn || p.Defn != n ||

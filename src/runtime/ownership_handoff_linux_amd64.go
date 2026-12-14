@@ -16,10 +16,10 @@ import (
 // not overwrite a value matched to a receiver that has yet to resume.
 type ownershipWait struct {
 	word     uint64
+	channel  uint32 // index of the queue holding this waiter
 	state    uint8
-	channel  uint16 // index of the queue holding this waiter
-	stopping bool   // complete a selected pointer transfer before shutdown
-	closed   bool   // a blocked receiver was woken without a value
+	stopping bool // complete a selected pointer transfer before shutdown
+	closed   bool // a blocked receiver was woken without a value
 }
 
 const (
@@ -42,10 +42,9 @@ type ownershipMailbox struct {
 }
 
 const (
-	ownershipQueueLimit  = ownershipabi.MaxWorkers + 1
-	ownershipWorkerMask  = ownershipabi.MaxWorkers - 1
-	ownershipBufferMask  = ownershipabi.InlineBuffered - 1
-	ownershipChannelMask = ownershipabi.MaxChannels - 1
+	ownershipQueueLimit = ownershipabi.MaxWorkers + 1
+	ownershipWorkerMask = ownershipabi.MaxWorkers - 1
+	ownershipBufferMask = ownershipabi.InlineBuffered - 1
 )
 
 // Each G has one mailbox because it can have only one pending operation.
@@ -56,8 +55,6 @@ type ownershipScheduler struct {
 	requested    uint64
 	entries      [ownershipabi.MaxWorkers]int // dense physical ID to immutable adapter slot
 	compute      uint64                       // launch slots with enough work to try a second M
-	channels     [ownershipabi.MaxChannels]ownershipChannel
-	limit        uintptr // one past the highest initialized index
 	inline       [ownershipabi.InlineChannels]ownershipInlineQueue
 	selectState  uint64 // accessed on the primary M only
 	selectors    ownershipSelectorQueue
@@ -112,20 +109,28 @@ func ownershipCycleStacks(active bool) {
 
 //go:nosplit
 //go:noinline
-func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer {
-	if index >= ownershipabi.MaxChannels {
+func ownershipSharedChan(index, count, capacity, elemBytes uintptr) unsafe.Pointer {
+	main := getg() == &ownershipMainG
+	if main {
+		if ownershipChannels.base == nil {
+			ownershipReserveChannels(count)
+		}
+		if count != ownershipChannels.count {
+			ownershipFatal()
+		}
+	} else if count != 0 || capacity != 0 || elemBytes != 0 {
 		ownershipFatal()
 	}
-	h := &ownershipHandoff.channels[index&ownershipChannelMask]
-	if getg() == &ownershipMainG {
+	if index >= ownershipChannels.count {
+		ownershipFatal()
+	}
+	h := &ownershipChannelAt(uint32(index)).state
+	if main {
 		var inline *ownershipInlineQueue
 		if index < ownershipabi.InlineChannels {
 			inline = &ownershipHandoff.inline[index&(ownershipabi.InlineChannels-1)]
 		}
 		ownershipBufferInit(h, capacity, elemBytes, inline)
-		if index >= ownershipHandoff.limit {
-			ownershipHandoff.limit = index + 1
-		}
 	} else if !h.initialized {
 		ownershipFatal()
 	}
@@ -137,7 +142,7 @@ func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer {
 //
 //go:nosplit
 //go:noinline
-func ownershipChannelIndex(channel unsafe.Pointer) uint16 {
+func ownershipChannelIndex(channel unsafe.Pointer) uint32 {
 	// A secondary M runs only the independent prefix of a worker.
 	// Hand the continuation back before inspecting any channel state.
 	if ownershipOnHelper() {
@@ -146,21 +151,19 @@ func ownershipChannelIndex(channel unsafe.Pointer) uint16 {
 			ownershipFatal()
 		}
 	}
-	table := &ownershipHandoff.channels
-	offset := uintptr(channel) - uintptr(unsafe.Pointer(&table[0]))
-	const stride = unsafe.Sizeof(table[0])
-	index := (offset / stride) & ownershipChannelMask
-	if channel != unsafe.Pointer(&table[index]) || !table[index].initialized {
+	index, ok := ownershipFindChannel(channel)
+	if !ok {
 		ownershipFatal()
 	}
-	return uint16(index)
+	return index
 }
 
 //go:nosplit
 //go:noinline
 func ownershipChanReady(channel unsafe.Pointer, sending bool) bool {
-	i := ownershipChannelIndex(channel) & ownershipChannelMask
-	h, q := &ownershipHandoff.channels[i], &ownershipNativeWait.channels[i].channel
+	i := ownershipChannelIndex(channel)
+	slot := ownershipChannelAt(i)
+	h, q := &slot.state, &slot.native.channel
 	if sending {
 		if h.count < h.capacity || q.recvq.first != nil {
 			return true
@@ -221,7 +224,7 @@ func ownershipChoose(ready uint64) int {
 //go:nosplit
 //go:noinline
 func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int {
-	h := &ownershipHandoff.channels[ownershipChannelIndex(channel)&ownershipChannelMask]
+	h := &ownershipChannelAt(ownershipChannelIndex(channel)).state
 	if capacity {
 		return int(h.capacity)
 	}
@@ -286,7 +289,7 @@ func ownershipWorkerExchange(channel unsafe.Pointer, value uint64, sending bool)
 func ownershipCaller(channel unsafe.Pointer, pointer bool) *ownershipMailbox {
 	index := ownershipChannelIndex(channel)
 	h := &ownershipHandoff
-	if pointer != (h.channels[index&ownershipChannelMask].elemBytes != 0) {
+	if pointer != (ownershipChannelAt(index).state.elemBytes != 0) {
 		ownershipFatal()
 	}
 	own := &h.main
@@ -313,8 +316,9 @@ func ownershipCaller(channel unsafe.Pointer, pointer bool) *ownershipMailbox {
 //go:nowritebarrierrec
 func ownershipClose(channel unsafe.Pointer, pointer bool) {
 	own := ownershipCaller(channel, pointer)
-	i := own.channel & ownershipChannelMask
-	h, q := &ownershipHandoff.channels[i], &ownershipNativeWait.channels[i].channel
+	i := own.channel
+	slot := ownershipChannelAt(i)
+	h, q := &slot.state, &slot.native.channel
 	if h.closed || own.state != ownershipIdle || q.sendq.first != nil || q.recvq.first != nil && h.count != 0 {
 		ownershipFatal()
 	}
@@ -348,7 +352,7 @@ func ownershipReceive(channel unsafe.Pointer) (uint64, bool, bool) {
 //go:noinline
 //go:nowritebarrierrec
 func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (uint64, bool, bool) {
-	h := &ownershipHandoff.channels[own.channel&ownershipChannelMask]
+	h := &ownershipChannelAt(own.channel).state
 	if own.state == ownershipSelectedSend || own.state == ownershipSelectedRecv {
 		if sending != (own.state == ownershipSelectedSend) {
 			ownershipFatal()
@@ -431,7 +435,7 @@ func ownershipDrainPointer(channel unsafe.Pointer) (*notInHeap, bool) {
 //go:noinline
 //go:nowritebarrierrec
 func ownershipExchangePointerCore(own *ownershipMailbox, value *notInHeap, sending, draining bool) (*notInHeap, bool) {
-	h := &ownershipHandoff.channels[own.channel&ownershipChannelMask]
+	h := &ownershipChannelAt(own.channel).state
 	if draining && (sending || own.state != ownershipIdle && own.state != ownershipSelectedRecv) || sending && h.closed {
 		ownershipFatal()
 	}
@@ -755,19 +759,7 @@ func ownershipSchedule() {
 		}
 		h.worker[slot].ownershipWait = ownershipWait{}
 	}
-	// Only the individual channel buffers can still own undelivered objects.
-	for index := range h.limit {
-		i := index & ownershipChannelMask
-		ch := &h.channels[i]
-		if !ch.initialized {
-			continue
-		}
-		q := &n.channels[i].channel
-		if !ownershipWaitLinks(&q.sendq, nil, nil) || !ownershipWaitLinks(&q.recvq, nil, nil) {
-			ownershipFatal()
-		}
-		ownershipBufferRelease(ch)
-	}
+	ownershipReleaseChannels()
 	if ownershipIdleStacks.active {
 		ownershipCycleStacks(false)
 	}
@@ -826,14 +818,13 @@ func ownershipWaitRemove(c *ownershipNativeChannel, send bool, s *ownershipWaitN
 // The mailboxes hold data and cancellation state. The native channel
 // queues hold the corresponding waiters, one static sudog per goroutine.
 type ownershipWaitState struct {
-	channels [ownershipabi.MaxChannels]ownershipNativeChannel
-	main     ownershipWaitNode
-	worker   [ownershipabi.MaxWorkers]ownershipWaitNode
+	main   ownershipWaitNode
+	worker [ownershipabi.MaxWorkers]ownershipWaitNode
 }
 
 var ownershipNativeWait ownershipWaitState
 
-// The channel and sudog nodes have static storage. Neither stack addresses
+// The table and sudog nodes have stable addresses. Neither stack addresses
 // nor application data enter the native wait queues.
 func ownershipWaitNodeOK(n *sudog, gp *g) bool {
 	return n.g == gp && !n.isSelect && n.elem.vp == nil && n.elem.vu == 0 && n.c.vp == nil && n.c.vu == 0
@@ -853,8 +844,9 @@ func ownershipWaitLinks(q *waitq, first, last *sudog) bool {
 //go:nowritebarrierrec
 func ownershipWaitMatch(own *ownershipMailbox, sending bool) (*ownershipMailbox, *g) {
 	n, state := &ownershipNativeWait, &ownershipHandoff
-	i := own.channel & ownershipChannelMask
-	q, h := &n.channels[i], &state.channels[i]
+	i := own.channel
+	ch := ownershipChannelAt(i)
+	q, h := &ch.native, &ch.state
 	self, gp := &n.main, &ownershipMainG
 	if own != &state.main {
 		slot := (getg().goid - 1) & ownershipWorkerMask
@@ -938,7 +930,7 @@ func ownershipWaitMatch(own *ownershipMailbox, sending bool) (*ownershipMailbox,
 //go:noinline
 //go:nosplit
 //go:nowritebarrierrec
-func ownershipWaitCancel(gp *g, state uint8, channel uint16) {
+func ownershipWaitCancel(gp *g, state uint8, channel uint32) {
 	n := &ownershipNativeWait
 	w := &n.main
 	if gp != &ownershipMainG {
@@ -954,7 +946,7 @@ func ownershipWaitCancel(gp *g, state uint8, channel uint16) {
 	if !send && state != ownershipReceiving || !ownershipWaitNodeOK(&w.link, gp) {
 		ownershipFatal()
 	}
-	ch := &n.channels[channel&ownershipChannelMask]
+	ch := &ownershipChannelAt(channel).native
 	q := ownershipWaitQueue(ch, send)
 	first, last := q.first, q.last
 	prev, next := w.link.prev, w.link.next

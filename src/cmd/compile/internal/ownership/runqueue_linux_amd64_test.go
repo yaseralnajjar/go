@@ -294,7 +294,18 @@ func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid i
 		}
 	}
 	native, boxes := addr("ownershipNativeWait"), addr("ownershipHandoff")
-	channel := native + off("runtime.ownershipWaitState", "channels") + off("runtime.ownershipNativeChannel", "channel")
+	table := addr("ownershipChannels")
+	base := word(table + off("runtime.ownershipChannelTable", "base"))
+	count := word(table + off("runtime.ownershipChannelTable", "count"))
+	inline := table + off("runtime.ownershipChannelTable", "inline")
+	if waiter != "" {
+		if base != inline || count != 1 {
+			t.Errorf("expected one inline channel, base=%#x count=%d", base, count)
+		}
+	} else if base != 0 || count != 0 {
+		t.Errorf("retained channel table %#x with %d entries", base, count)
+	}
+	channel := inline + off("runtime.ownershipChannelSlot", "native") + off("runtime.ownershipNativeChannel", "channel")
 	for _, role := range []string{"main", "worker"} {
 		node := native + off("runtime.ownershipWaitState", role) + off("runtime.ownershipWaitNode", "link")
 		mailbox := boxes + off("runtime.ownershipScheduler", role)
@@ -355,7 +366,10 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"foreign thread state", handoff, "ownershipHandoff.requested++", "if ownershipAux[0].tid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipAux", ""},
 		{"spawn reads worker", handoff, "ownershipHandoff.requested++", "if ownershipWorkerG[0].goid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipWorkerG", ""},
 		{"cancellation reads worker", handoff, "w := &n.main", "if ownershipWorkerG[0].goid == 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipWorkerG", ""},
-		{"cancellation reads buffer", handoff, "w := &n.main", "if ownershipHandoff.channels[0].count != 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipHandoff", ""},
+		{"missing table release", handoff, "ownershipReleaseChannels()", "", "scheduler must release shared channel storage exactly once", ""},
+		{"duplicate table release", handoff, "ownershipReleaseChannels()", "ownershipReleaseChannels(); ownershipReleaseChannels()", "scheduler must release shared channel storage exactly once", ""},
+		{"spawn reads channel table", handoff, "ownershipHandoff.requested++", "if ownershipChannels.count == 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipChannels", ""},
+		{"cancellation reads main mailbox", handoff, "w := &n.main", "if ownershipHandoff.main.word != 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipHandoff", ""},
 		{"launcher reads worker", "ownership_handoff_linux_amd64.s", "MOVQ 8(SP), DI", "LEAQ runtime·ownershipWorkerG(SB), DI\n\tMOVQ 8(SP), DI", "references private worker state runtime.ownershipWorkerG", ""},
 		{"skipped native dequeue", handoff, "sg := ownershipWaitTake(q, !sending)", "sg := opposite; if opposite.ticket != 0 { sg = ownershipWaitTake(q, !sending) }", "", ""},
 		{"crossed native queues", handoff, "sg := ownershipWaitTake(q, !sending)", "sg := ownershipWaitTake(q, sending)", "", ""},

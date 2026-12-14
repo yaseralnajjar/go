@@ -17,16 +17,14 @@ const (
 	MaxStackSize  = 1 << 20
 )
 
-// The cooperative scheduler uses the local P ring exclusively. Each live
-// worker has a unique slot. Keep the fixed sizes powers of two so builds
-// without optimization can index the fixed storage without a panic path.
+// Each live worker has a unique physical slot in the local P ring.
+// Channel IDs are independent of these reusable slots. The compiler
+// assigns one dense ID per shared handle, including joins. Counts must
+// be representable as an int even when cross-compiling on a 32-bit host.
 const (
-	MaxWorkers = 64
-	// Three object flag bits describe leading parameters per worker.
-	// A power-of-two table can cover disjoint arguments for a full
-	// set of workers. Handles remain live across joins.
-	MaxWorkerChannels = 7
-	MaxChannels       = 8 * MaxWorkers
+	MaxWorkers        = 64
+	MaxWorkerChannels = 7 // three object flag bits
+	MaxChannels       = 1<<31 - 1
 	InlineChannels    = 4
 	InlineBuffered    = 256
 	MaxSelectCases    = 64 // one bit per case in a readiness mask

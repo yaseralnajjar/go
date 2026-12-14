@@ -6,8 +6,9 @@
 
 package runtime
 
-// OwnershipWaitFixture lives in static storage, as do the native queues it
-// exercises. Zero denotes a nil link. An unknown pointer maps to -1.
+import "unsafe"
+
+// OwnershipWaitFixture exercises a native queue at a stable address. Zero denotes a nil link. An unknown pointer maps to -1.
 type OwnershipWaitFixture struct {
 	channel ownershipNativeChannel
 	nodes   [4]ownershipWaitNode
@@ -71,13 +72,14 @@ var ownershipTestOffers [ownershipMainSelector + 1][2]struct {
 	value  uintptr
 }
 
+// Keep fuzz trials independent of the allocator.
+var ownershipTestChannels [1024]ownershipChannelSlot
+
 func OwnershipTestSelectReset() {
 	h := &ownershipHandoff
 	h.selectors = ownershipSelectorQueue{}
 	h.selectState = 1
-	for i := range h.channels {
-		h.channels[i].elemBytes = 0
-	}
+	ownershipChannels.base, ownershipChannels.count = nil, 0
 	for id := uint8(1); id <= ownershipMainSelector; id++ {
 		s, box := ownershipTestSelector(id)
 		*s = ownershipSelection{}
@@ -86,12 +88,14 @@ func OwnershipTestSelectReset() {
 }
 
 func OwnershipTestSelectPointers() {
-	for i := 1; i < len(ownershipHandoff.channels); i += 2 {
-		ownershipHandoff.channels[i].elemBytes = 8
+	ownershipChannels.base = &ownershipTestChannels[0]
+	ownershipChannels.count = uintptr(len(ownershipTestChannels))
+	for i := 1; i < len(ownershipTestChannels); i += 2 {
+		ownershipTestChannels[i].state.elemBytes = 8
 	}
 }
 
-func OwnershipTestSelectToggle(id uint8, send, recv uint16) bool {
+func OwnershipTestSelectToggle(id uint8, send, recv uint32) bool {
 	s, box := ownershipTestSelector(id)
 	if s.queued {
 		ownershipUnselect(id)
@@ -105,7 +109,7 @@ func OwnershipTestSelectToggle(id uint8, send, recv uint16) bool {
 	s.channels[1], s.channels[62] = recv, recv
 	s.send = 1 | 1<<63
 	s.recv = 2 | 1<<62
-	if ownershipHandoff.channels[send].elemBytes != 0 {
+	if ownershipChannelAt(send).state.elemBytes != 0 {
 		s.offers[0], s.offers[63] = &ownershipTestOffers[id][0].header, &ownershipTestOffers[id][1].header
 		s.offered = s.send
 	} else {
@@ -117,7 +121,7 @@ func OwnershipTestSelectToggle(id uint8, send, recv uint16) bool {
 }
 
 // 0 is no match and 255 indicates an invalid mailbox or transfer.
-func OwnershipTestSelectPeer(channel uint16, sending, claim bool) uint8 {
+func OwnershipTestSelectPeer(channel uint32, sending, claim bool) uint8 {
 	box, gp := ownershipSelectPeer(channel, sending, claim)
 	if box == nil && gp == nil {
 		return 0
@@ -144,7 +148,7 @@ func OwnershipTestSelectPeer(channel uint16, sending, claim bool) uint8 {
 				}
 			} else if s.winner != 0 && s.winner != 63 {
 				return 255
-			} else if ownershipHandoff.channels[channel].elemBytes != 0 {
+			} else if ownershipChannelAt(channel).state.elemBytes != 0 {
 				if box.payload != &ownershipTestOffers[id][s.winner/63].header {
 					return 255
 				}
@@ -173,4 +177,53 @@ func OwnershipTestSelectOrder(order []uint8) bool {
 		prev = id
 	}
 	return q.next[prev] == 0 && q.prev[0] == prev
+}
+
+// Exercise real table storage, including holes left by an early return.
+// The caller checks that all payload, buffer and table allocations retire.
+func OwnershipTestChannelTable(count uintptr) bool {
+	ownershipReserveChannels(count)
+	defer ownershipReleaseChannels()
+	t := &ownershipChannels
+	if t.count != count || (t.base == &t.inline[0]) != (count <= uintptr(len(t.inline))) {
+		return false
+	}
+	if _, ok := ownershipFindChannel(nil); ok {
+		return false
+	}
+	for _, i := range []uint32{uint32(count - 1), 0, uint32(count / 2)} {
+		ch := &ownershipChannelAt(i).state
+		handle := unsafe.Pointer(ch)
+		if ch.initialized {
+			continue
+		}
+		if _, ok := ownershipFindChannel(handle); ok {
+			return false
+		}
+		ownershipBufferInit(ch, 2, 8, nil)
+		if got, ok := ownershipFindChannel(handle); !ok || got != i {
+			return false
+		}
+		if _, ok := ownershipFindChannel(unsafe.Add(handle, 1)); ok {
+			return false
+		}
+		if _, ok := ownershipFindChannel(unsafe.Pointer(&ownershipChannelAt(i).native)); ok {
+			return false
+		}
+		ownershipBufferSlot(ch, ownershipEnqueue).payload = (*notInHeap)(ownershipAlloc(8))
+	}
+	if count > 1<<16 {
+		// Choose between two slots with identical low 16 bits.
+		hi := uint32(count - 1)
+		lo := hi & 0xffff
+		if !OwnershipTestSelectToggle(1, hi, 0) || OwnershipTestSelectPeer(lo, false, true) != 0 ||
+			OwnershipTestSelectPeer(hi, false, true) != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func OwnershipTestChannelsRetired() bool {
+	return ownershipChannels.base == nil && ownershipChannels.count == 0
 }

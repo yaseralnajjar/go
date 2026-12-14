@@ -13,6 +13,7 @@ import (
 func TestJoinedStackLifetime(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"one", `for range 1024{wg.Go(add);wg.Wait()};if count.Load()==42*1024{println("pass")}`, "A B -B write -A"},
+		{"wide", `for range 2048{wg.Go(add)};wg.Wait();if count.Load()==42*2048{println("pass")}`, "A B -B write -A"},
 		{"many", `for range 32{for range 64{wg.Go(add)};wg.Wait()};if count.Load()==42*32*64{println("pass")}`, "A B -B write -A"},
 		{"zero", `for range int(count.Load()){wg.Go(add);wg.Wait()};if count.Load()==0{println("pass")}`, "A write -A"},
 	} {

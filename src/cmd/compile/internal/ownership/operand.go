@@ -1,0 +1,94 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import "cmd/compile/internal/ir"
+
+type operandPlan struct {
+	steps []operandStep
+	keep  int
+}
+
+// Trailing scalar calls can stay in the original expression.
+func (p *operandPlan) prefix() []operandStep { return p.steps[:p.keep] }
+
+func (p *operandPlan) scalar(slot *ir.Node) bool {
+	n := *slot
+	if n == nil || len(n.Init()) != 0 || n.Type() == nil || !scalar(n.Type()) {
+		return false
+	}
+	switch n.Op() {
+	case ir.OCALLFUNC:
+		if directTarget(n) == nil || n.(*ir.CallExpr).GoDefer {
+			return false
+		}
+	case ir.ODEREF, ir.OLEN, ir.OCAP:
+	default:
+		return eagerOperands(n, p.scalar)
+	}
+	inputs := temporaryInputs(n)
+	if len(inputs) == 0 && n.Op() != ir.OCALLFUNC {
+		return false
+	}
+	p.steps = append(p.steps, operandStep{slot: slot, inputs: inputs})
+	if len(inputs) != 0 {
+		p.keep = len(p.steps)
+	}
+	return true
+}
+
+func (p *operandPlan) owner(slot *ir.Node) bool {
+	call := temporaryOwner(*slot)
+	if call == nil {
+		return false
+	}
+	p.steps = append(p.steps, operandStep{slot: slot, owner: call})
+	p.keep = len(p.steps)
+	return true
+}
+
+// Preserve lexical call order, leaving ordinary reads in place as in
+// walk/order.go. Never move a call out of a short-circuit expression,
+// across a possible trap, or past an argument with unknown effects.
+// Inspect the whole prefix before editing any source operand.
+func temporaryInputs(v ir.Node) []operandStep {
+	var p operandPlan
+	switch n := v.(type) {
+	case *ir.StarExpr:
+		if n.Op() == ir.ODEREF {
+			p.owner(&n.X)
+		}
+	case *ir.UnaryExpr:
+		switch n.Op() {
+		case ir.OLEN, ir.OCAP:
+			if n.X.Type().IsSlice() || n.X.Type().IsString() {
+				p.owner(&n.X)
+			}
+		default:
+			eagerOperands(v, p.scalar)
+		}
+	case *ir.IndexExpr:
+		if n.Op() == ir.OINDEX && (n.X.Type().IsSlice() || n.X.Type().IsString()) {
+			p.owner(&n.X)
+		}
+	case *ir.CallExpr:
+		fn := directTarget(n)
+		if fn == nil || n.GoDefer || n.IsDDD {
+			return nil
+		}
+		sig := fn.Type()
+		if sig.Recv() != nil || sig.HasShape() || sig.NumResults() > 1 || sig.NumResults() == 1 && !scalar(sig.Result(0).Type) {
+			return nil
+		}
+		for i := range n.Args {
+			if !p.owner(&n.Args[i]) && !p.scalar(&n.Args[i]) {
+				break
+			}
+		}
+	default:
+		eagerOperands(v, p.scalar)
+	}
+	return p.prefix()
+}

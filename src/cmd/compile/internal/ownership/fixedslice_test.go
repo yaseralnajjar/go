@@ -91,11 +91,25 @@ func main(){
 	}
 }
 
+func TestFixedSliceOperands(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/factory.go", fixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(skip bool)bool{
+    _=false && len(leaf.New())>0
+    n:=leaf.Sum(leaf.New())+1
+    return n==1 && (skip || len(leaf.New())==7)
+}
+func main(){if run(false)&&run(true){println("pass")}}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
 func TestFixedSliceRejections(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/factory.go", fixedLeaf)
 	for _, tc := range []struct{ name, decl, body, want string }{
-		{"nestedArgument", "", "_=leaf.Sum(leaf.New())+1", "expected a borrow"},
+		{"nestedArgument", "", "_=leaf.Sum(leaf.New()[1:])+1", "expected a borrow"},
 		{"rangeCall", "", "for range leaf.New(){}", "expected a borrow"},
 		{"spawnFactory", "", "go leaf.New()", "goroutine"},
 		{"indirect", "", "f:=leaf.New;s:=f();_=len(s)", "unsupported local type"},
@@ -107,7 +121,7 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"barePost", "", "for i:=0;i<1;leaf.New(){i++}", "defining local assignment"},
 		{"deferred", "", "defer leaf.New()", "defining local assignment"},
 		{"blankPost", "", "for i:=0;i<1;_=leaf.New(){i++}", "expected a scalar"},
-		{"conditionalTemporary", "", "_=false && len(leaf.New())>0", "expected a borrow"},
+		{"conditionalTemporary", "", "_=false && len(leaf.New()[1:])>0", "expected a borrow"},
 		{"forward", "func F()[]leaf.Word{return leaf.New()}", "", "cannot return a slice borrow"},
 		{"borrow", "func F(s []byte,i int)[]byte{return s[i:]}", "", "cannot return a slice borrow"},
 		{"shortCap", "func F()[]byte{s:=make([]byte,6);return s[:1:1]}", "", "cannot return a slice borrow"},

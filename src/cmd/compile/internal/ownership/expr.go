@@ -489,7 +489,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		} else if method && i == 0 && recordReceiver(a.Type()) {
 			l = c.recordLoan(a)
 		} else {
-			l = c.borrow(a)
+			l = c.borrowAt(a, n)
 		}
 		if l.root == nil {
 			continue
@@ -563,7 +563,11 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 }
 
 // A slice borrow includes its capacity because the callee can reslice it.
-func (c *checker) borrow(a ir.Node) loan {
+func (c *checker) borrow(a ir.Node) loan { return c.borrowAt(a, a) }
+
+// A bare name carries the position of its declaration. For an invalid
+// argument, report the call that tried to use the expired owner.
+func (c *checker) borrowAt(a, at ir.Node) loan {
 	if len(a.Init()) != 0 {
 		reject(a, "unsupported borrow initializer")
 		return loan{}
@@ -578,7 +582,7 @@ func (c *checker) borrow(a ir.Node) loan {
 		// and extent when the element type is identical.
 		from, to := n.X.Type(), n.Type()
 		if n.Op() == ir.OCONVNOP && (pointer(from) && pointer(to) || view(from) && view(to)) && types.Identical(from.Elem(), to.Elem()) {
-			return c.borrow(n.X)
+			return c.borrowAt(n.X, n)
 		}
 	case *ir.IndexExpr:
 		if s := c.pointerSliceOwner(n.X); s != nil && n.Op() == ir.OINDEX {
@@ -604,7 +608,7 @@ func (c *checker) borrow(a ir.Node) loan {
 		if n.X.Type().IsArray() {
 			l = c.place(n.X)
 		} else {
-			l = c.borrow(n.X)
+			l = c.borrowAt(n.X, n)
 		}
 		c.viewExtent(n)
 		width := n.Type().Elem().Size()
@@ -618,13 +622,13 @@ func (c *checker) borrow(a ir.Node) loan {
 		if x := c.borrowRoots[n]; x != nil {
 			if l, ok := c.reborrows[n]; ok {
 				if !x.Type().IsArray() {
-					c.ownerAt(x, n)
+					c.ownerAt(x, at)
 				}
 				return l
 			}
 			return whole(x)
 		}
-		return c.owner(n)
+		return c.ownerAt(n, at)
 	}
 	reject(a, "expected a borrow of live storage")
 	return loan{}

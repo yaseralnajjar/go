@@ -4,17 +4,29 @@
 
 ## Remaining release work
 
-| Area | Available in v41 | Required for wider use |
+| Area | Available in v42 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
-| Concurrency | Three reusable compute threads in addition to the scheduler, 64 worker slots reusable after full joins, 512 shared channels, checked capacities and mixed selections | Remove fixed launch limits, support concurrent channel mutation, extend stack growth and validate progress, cancellation, I/O and timers under sustained load. |
+| Concurrency | Three reusable compute threads in addition to the scheduler, 64 worker slots reusable after full joins and within isolated ranges, a program-sized table of shared channels, checked capacities and mixed selections | Remove fixed launch limits, support concurrent channel mutation, extend stack growth and validate progress, cancellation, I/O and timers under sustained load. |
 | Compatibility | [Native workloads and dependency comparisons](README.md#dependency-compatibility) | Cover representative services and applications, package initialization, missing library paths and target-specific runtime support. |
 | Validation | Independent checks on lowered code, syscall traces, fuzzers and benchmark comparisons | Complete the [release evidence](#evidence-required-for-release), including full upstream regression testing and sustained load measurements. |
 
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Shared channels on v42.** The [runtime](../../../../runtime/ownership_channels_linux_amd64.go) reserves channel slots using the actual number of shared handles, independently of worker IDs. The [native tests](widechannel_linux_amd64_test.go) exercise 576 handles, cancellation with queued pointer messages and a return after initializing just one of seven slots. Both profiles released two payloads, the queue and then the table. The [runtime tests](../../../../runtime/ownership_waitq_linux_amd64_test.go) reached 65,538 entries and distinguished indices with matching low 16 bits at one, two and four CPUs with and without the race detector. The selector fuzzer ran 250,000 executions.
+
+The compiler checks the generated [table bindings](workeraudit.go). The [linker tests](runqueue_linux_amd64_test.go) reject missed or repeated teardown and unauthorized references to scheduler state.
+
+**Large task groups on v42.** The [compiler](taskbatch.go) reuses at most 64 capture slots across a single launch range with a matching wait. [Tests](taskbatch_test.go) cover exact multiples, empty ranges, negative bounds, explicit registrations, variable counts, in-place results and dependencies on later launches. The [audit](taskbatch_internal_test.go) rejected 15 altered launch plans. The accounting and batch fuzzers each ran 250,000 executions.
+
+The [ledger](ledger_linux_amd64_test.go) observed 4,097 distinct result allocations and releases with at most 64 live messages totaling 1,024 bytes. This excludes scheduler and stack storage. [Mapping traces](taskcycle_linux_amd64_test.go) check that a range of 2,048 short tasks retires its worker mapping before the next print.
+
+**Nested temporary owners on v42.** The [planner](operand.go) and [unwind checker](unwindvalue.go) share the rule for eager operations. [Tests](operand_test.go) preserve ordinary reads, argument order, short-circuit behavior and simultaneous assignments. A [fuzzer](operand_internal_test.go) compared the planned calls with the source prefix for 250,000 executions. [Ledger checks](discard_linux_amd64_test.go) include recovery from failure in either assignment operand and a skipped allocation. The [workload](testdata/bench/nestedargs/main.go) retired 114,688 owners with at most two live allocations totaling 16 bytes.
+
+The [short-circuit test](acquire_test.go) originally expected a skipped direct call to fail compilation. It now checks call counts on the skipped, successful and panicking paths and retains a rejection for an indirect call. The [slice tests](fixedslice_test.go) now check direct temporary operands at runtime and reject projections without a borrowing proof. Including reruns, both profiles passed 4,884 distinct tests and subtests without skips. All 114 programs ran at each GOAMD64 level. The 456 ordinary builds matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v42-results.json) passed 36 of 37 checked programs. The import graph of `uuid.MustParse` remains unsupported.
 
 **Temporary owners on v41.** [Statement lowering](discard.go) binds fresh results in private scopes. [Tests](discard_linux_amd64_test.go) track the release of discarded and immediately borrowed results through validation failures, panic recovery and propagation. The [ledger](ledger_linux_amd64_test.go) recorded 98,304 generations with two simultaneously live objects using 16 bytes of payload at the peak. A returned pointer can refer to the same argument across packages even when the helper mutates the pointee. A change to the parameter itself invalidates this proof.
 

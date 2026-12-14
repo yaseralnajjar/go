@@ -82,6 +82,14 @@ func (c *checker) workerLimit(n ir.Node) int64 {
 		return -1
 	}
 	_, high := c.integerBounds(n)
+	// An unchanged narrow count can have a useful bound even when
+	// there is no explicit comparison in the caller.
+	if bits := 8 * n.Type().Size(); bits < 64 {
+		if n.Type().IsSigned() {
+			bits--
+		}
+		high = min(high, 1<<bits-1)
+	}
 	if x, ok := n.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == c.fn && !x.IsClosureVar() && !x.Addrtaken() && !ir.Reassigned(x) {
 		if v := ir.StaticValue(x); v != x && types.Identical(x.Type(), v.Type()) && len(v.Init()) == 0 {
 			n = v

@@ -19,7 +19,7 @@ import (
 type ownershipSelection struct {
 	// Store channel identities per arm. The size and reset cost of a
 	// selection are independent of the number of program channels.
-	channels   [ownershipabi.MaxSelectCases]uint16
+	channels   [ownershipabi.MaxSelectCases]uint32
 	send, recv uint64
 	values     [ownershipabi.MaxSelectCases]uint64
 	// Offers borrow from suspended frames. Exactly one can move,
@@ -91,10 +91,10 @@ func ownershipSelectionSlot() (*ownershipSelection, *ownershipMailbox) {
 //go:nosplit
 //go:noinline
 func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value uint64, payload *notInHeap) {
-	i := ownershipChannelIndex(channel) & ownershipChannelMask
+	i := ownershipChannelIndex(channel)
 	s, own := ownershipSelectionSlot()
 	if own.state != ownershipIdle || s.queued || uint(index) >= ownershipabi.MaxSelectCases ||
-		(sending && ownershipHandoff.channels[i].elemBytes != 0) != (payload != nil) {
+		(sending && ownershipChannelAt(i).state.elemBytes != 0) != (payload != nil) {
 		ownershipFatal()
 	}
 	bit := uint64(1) << uint(index)
@@ -139,7 +139,7 @@ func ownershipAwait() (int, bool) {
 			s.clearOffers()
 			return 0, true
 		}
-		if h.channels[own.channel&ownershipChannelMask].elemBytes == 0 {
+		if ownershipChannelAt(own.channel).state.elemBytes == 0 {
 			return 0, true
 		}
 		// A match has already transferred ownership. Run only the
@@ -175,7 +175,7 @@ func (s *ownershipSelection) clearOffers() {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSelectPeer(channel uint16, sending, claim bool) (*ownershipMailbox, *g) {
+func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox, *g) {
 	h := &ownershipHandoff
 	q := &h.selectors
 	for id := q.next[0]; id != 0; id = q.next[id&ownershipSelectorMask] {
@@ -212,7 +212,7 @@ func ownershipSelectPeer(channel uint16, sending, claim bool) (*ownershipMailbox
 			peer.channel = channel
 			if !sending {
 				winner := s.winner & ownershipCaseMask
-				if h.channels[channel&ownershipChannelMask].elemBytes != 0 {
+				if ownershipChannelAt(channel).state.elemBytes != 0 {
 					peer.payload = s.offers[winner]
 					if peer.payload == nil {
 						ownershipFatal()

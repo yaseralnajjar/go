@@ -80,7 +80,7 @@ func TestWorkerInputReject(t *testing.T) {
 		{"wrong destination", `a:=[]int{2,8,32};for _,v:=range a{wg.Go(func(){a[0]=v})};wg.Wait()`},
 		{"read before wait", `a:=[]int{2,8,32};for i,v:=range a{wg.Go(func(){a[i]=v})};count.Store(int64(a[0]));wg.Wait()`},
 		{"assigned", `a:=[]int{1,2};var v int;for _,v=range a{wg.Go(func(){count.Add(int64(v))})};wg.Wait()`},
-		{"oversize", `var a [65]int;for range a{wg.Go(add)};wg.Wait()`},
+		{"not isolated", `var a [65]int;wg.Go(add);for range a{wg.Go(add)};wg.Wait()`},
 		{"empty", `var a [0]int;for range a{wg.Go(add)};wg.Wait()`},
 		{"unbalanced", `a:=[]int{1,2};wg.Add(3);for _,v:=range a{go func(){defer wg.Done();count.Add(int64(v))}()};wg.Wait()`},
 	} {
