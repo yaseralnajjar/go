@@ -30,9 +30,9 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 		if p.Class != ir.PAUTO || p.Curfn != fn || p.IsClosureVar() || p.AutoTemp() || !p.Type().IsString() {
 			continue
 		}
-		// A range over a stable map lends its key to the current
+		// A map key or list element is borrowed for the current
 		// iteration. Track header copies just as for a string parameter.
-		if r, ok := p.Defn.(*ir.RangeStmt); ok && r.Key == p && r.X.Type().IsMap() {
+		if r, ok := p.Defn.(*ir.RangeStmt); ok && (r.Key == p && r.X.Type().IsMap() || r.Value == p && stringList(r.X.Type())) {
 			roots = append(roots, p)
 			continue
 		}
@@ -223,10 +223,23 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 		return owners[dst] == a && stringSource(rhs) == x
 	}
 	switch n := parent.(type) {
+	case *ir.CompLitExpr:
+		if n.Op() != ir.OSLICELIT || !stringList(n.Type()) || !slices.Contains(n.List, ir.Node(x)) {
+			return false
+		}
+		// No arbitrary storage of a borrowed header. bindList and
+		// listArgument check the literal and every use of its backing.
+		switch dst := grand.(type) {
+		case *ir.AssignStmt:
+			return dst.Def && dst.Y == n && stringList(dst.X.Type())
+		case *ir.CallExpr:
+			return directTarget(dst) != nil && !dst.GoDefer && slices.Contains(dst.Args, ir.Node(n))
+		}
+		return false
 	case *ir.RangeStmt:
 		// The iterator borrows the bytes until the loop exits. A rune
 		// or a byte offset cannot carry that borrow out of the loop.
-		return n.X == x || n == x.Defn && n.Key == x && n.X.Type().IsMap()
+		return n.X == x || n == x.Defn && (n.Key == x && n.X.Type().IsMap() || n.Value == x && stringList(n.X.Type()))
 	case *ir.ReturnStmt:
 		return ownsString(x.Curfn) && len(n.Results) == 1 && n.Results[0] == x && owners[x] != nil
 	case *ir.Decl:
@@ -317,12 +330,32 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 		}
 		c.checkedCall(src, false)
 	case *ir.ConvExpr:
-		b, ok := src.X.(*ir.Name)
-		if src.Op() != ir.OBYTES2STR || !ok || !b.Type().IsSlice() || !types.Identical(b.Type().Elem(), types.Types[types.TUINT8]) {
+		t := src.X.Type()
+		if src.Op() != ir.OBYTES2STR || !t.IsSlice() || !types.Identical(t.Elem(), types.Types[types.TUINT8]) {
 			reject(n, "string snapshot requires a live byte slice")
 			return
 		}
-		c.borrow(b)
+		b, ok := src.X.(*ir.Name)
+		if !ok {
+			// A direct slice expression lends its bytes only to this copy.
+			// Evaluate bounds once, at the conversion, and give walk the
+			// same checked header even after expression ordering.
+			v, ok := src.X.(*ir.SliceExpr)
+			if !ok || v.X.Op() != ir.ONAME {
+				reject(n, "string snapshot requires a live byte slice")
+				return
+			}
+			c.borrow(v)
+			if !v.Bounded() {
+				reject(v, "string snapshot needs proven slice bounds")
+				return
+			}
+			b = typecheck.TempAt(v.Pos(), c.fn, t)
+			n.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(v.Pos(), b, v)))
+			src.X = b
+		} else {
+			c.borrow(b)
+		}
 		size := c.extents[b].length
 		c.setExtent(p, extent{size, size})
 		// Keep the conversion through escape analysis so that the source
@@ -375,6 +408,11 @@ func (c *checker) snapshotLastUse(list ir.Nodes) map[*ir.Name]int {
 		}
 		ir.Visit(n, func(v ir.Node) {
 			x, _ := v.(*ir.Name)
+			for _, root := range c.listRoots[x] {
+				if _, ok := last[root]; ok {
+					last[root] = i
+				}
+			}
 			if root := c.stringRoots[x]; root != nil {
 				if _, ok := last[root]; ok {
 					last[root] = i

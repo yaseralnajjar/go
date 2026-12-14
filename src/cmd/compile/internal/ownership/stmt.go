@@ -348,7 +348,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 			return n
 		}
-		if !plain(n.X.Type()) && !stackRecord(n.X.Type()) && !recordReceiver(n.X.Type()) && !c.stringSlot(n.X) && !pointer(n.X.Type()) && !view(n.X.Type()) && !pointerSlice(n.X.Type()) && !localMapType(n.X.Type()) {
+		if !plain(n.X.Type()) && !stackRecord(n.X.Type()) && !recordReceiver(n.X.Type()) && !c.stringSlot(n.X) && !pointer(n.X.Type()) && !view(n.X.Type()) && !stringList(n.X.Type()) && !pointerSlice(n.X.Type()) && !localMapType(n.X.Type()) {
 			reject(n, "unsupported local type")
 		}
 	case *ir.SendStmt:
@@ -447,6 +447,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				}
 			}
 			return bound
+		} else if stringList(n.X.Type()) {
+			c.bindList(n, allowOwner)
+			return n
 		} else if pointerSlice(n.X.Type()) {
 			return c.pointerSliceAssign(n, allowOwner)
 		} else if n.X.Type() != nil && view(n.X.Type()) {
@@ -545,6 +548,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		var root *ir.Name
 		switch {
+		case stringList(n.X.Type()):
+			c.rangeList(n)
+			return n
 		case n.X.Type().IsMap():
 			c.rangeMap(n)
 			return n

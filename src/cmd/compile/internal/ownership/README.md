@@ -14,7 +14,7 @@ bin/go build -ownership -o app ./path/to/main
 
 The same flag works with `bin/go run -ownership ./path/to/main` and `bin/go install -ownership ./path/to/main`. Use `bin/go list -ownership -deps -export ./path/to/main` to obtain the dependency archives for a checked build. Listing packages does not validate the final link. The module and test variants of `go list` are unavailable in this mode. The test harness depends on unsupported runtime features. `go test -ownership` reports that limitation even if the package has no tests. Use `go test -args -ownership` to pass a custom flag of that name to an ordinary test binary.
 
-The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for version 28, which adds map cursors and recursive failure propagation. Version 27 verifies task group operations in the checked sync package. Version 26 adds the byte order of verified word readers to slice length contracts. Version 25 checks recursive groups and supports scheduling after communication. Version 24 added error construction summaries. Version 23 added synchronization support. Version 22 distinguishes a borrowed substring from an unchanged string header. Version 21 records a required minimum slice length on direct calls. Version 20 preserves floating-point payloads in channels and maps. Intermediate version 19 added replacement of an owned slice element. Intermediate version 18 recorded the element layout for slice growth. Version 17 distinguishes a drained pointer channel from cancellation. Intermediate version 16 added pointer offers to select registration. Version 15 added support for non-power-of-two element widths in checked slice allocation and release. Version 14 added a protocol for competing scalar channel operations. Version 12 was an intermediate build that distinguished fresh strings from strings borrowed from an input. Version 13 also tells the runtime which map keys are literals. Version 11 introduced linker growth budgets for each kind of stack. Version 10 added a scheduling hint to the launch call. Version 9 certified non-retaining string parameters in the call summaries. It keeps the field sets for method receivers and the linker-sized stack reservation table introduced in version 8. Worker calls supply a channel index for each handle. The object records the number of leading channel parameters so the linker can check each generated call. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
+The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for version 29, which records integer intervals and borrowed string lists in export data and checks task counts and packed results. Version 28 adds map cursors and recursive failure propagation. Version 27 verifies task group operations in the checked sync package. Version 26 adds the byte order of verified word readers to slice length contracts. Version 25 checks recursive groups and supports scheduling after communication. Version 24 added error construction summaries. Version 23 added synchronization support. Version 22 distinguishes a borrowed substring from an unchanged string header. Version 21 records a required minimum slice length on direct calls. Version 20 preserves floating-point payloads in channels and maps. Intermediate version 19 added replacement of an owned slice element. Intermediate version 18 recorded the element layout for slice growth. Version 17 distinguishes a drained pointer channel from cancellation. Intermediate version 16 added pointer offers to select registration. Version 15 added support for non-power-of-two element widths in checked slice allocation and release. Version 14 added a protocol for competing scalar channel operations. Version 12 was an intermediate build that distinguished fresh strings from strings borrowed from an input. Version 13 also tells the runtime which map keys are literals. Version 11 introduced linker growth budgets for each kind of stack. Version 10 added a scheduling hint to the launch call. Version 9 certified non-retaining string parameters in the call summaries. It keeps the field sets for method receivers and the linker-sized stack reservation table introduced in version 8. Worker calls supply a channel index for each handle. The object records the number of leading channel parameters so the linker can check each generated call. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
 
 The linker also enforces the input boundary for direct tool invocations. It rejects native object members anywhere in an ownership link, including unused data-only members. Checked Go packages can contribute compiler-produced text. The runtime contributes only the named routines accepted by the linker. Builds assume a trusted toolchain and intact Go object metadata.
 
@@ -454,6 +454,34 @@ go test -tags=goownership -run '^$' -fuzz '^FuzzOwnershipStrings$' -fuzztime 35s
 
 Unexported, unaddressed scalar package variables can hold integers, booleans and floating-point values. The [linker](../../../link/internal/ld/ownershipinit.go) uses Go's ordinary initialization task order to construct a closed table of checked functions. It includes every target in the stack analysis. The entry to main runs this table before any user statements. The linker rejects a worker that reaches unprotected scalar package state, including through imported helpers. [Initialization tests](init_test.go) cover a diamond import graph, blank imports, multiple initializers and worker access.
 
+#### Borrowing lists of strings
+
+The [string list checker](stringlist.go) accepts local positional literals, nil lists, direct calls and variadic packs. It permits reads of `len`, `cap`, nil comparisons and iteration with fresh variables. Lists have a bounded stack array of headers. A range value borrows one element until the end of the iteration. The compiler follows copies and calls that might retain it. A comparison or byte copy reads an indexed element in place. An indexed element bound to a new local or returned from a function gets an independent snapshot. Every index must be proved in bounds. Reassignment, element addresses, mutation, reslicing, deferred reads and escaping headers remain unsupported.
+
+```go
+number := strconv.Itoa(42)
+fields := []string{"item", number}
+row := strings.Join(fields, "/")
+println(row)
+```
+
+The number must survive the join even when its name has no later uses. The [last-use pass](snapshot.go) counts each read of the list as a read of every backing snapshot. The [cleanup verifier](snapshotaudit.go) rebuilds the set from the lowered declarations and checks each path. [Tests](stringlist_test.go) cover shared views, nil and empty packs, embedded zero bytes, malformed UTF-8, crossing the initial buffer capacity and passing lists through another package. A one-element join returns a fresh copy. No returned row depends on the caller keeping its list live.
+
+#### Integer formatting
+
+The checked [strconv package](../../../../strconv/ownership.go) supports `IntSize`, `FormatBool`, `Itoa`, `FormatInt` and `FormatUint`. Boolean results use static storage. Integer results own an independent copy of the initialized digits. A direct conversion such as `string(buf[j:])` borrows the selected bytes only while making the copy. The compiler evaluates the slice once, verifies the header and bounds, and keeps the original conversion through escape analysis. The [window tests](snapshot_test.go) change the original bytes after the call.
+
+```go
+for i := range 35 {
+    text := strconv.FormatInt(-42, i+2)
+    println(text)
+}
+```
+
+An unsupported base would panic. The compiler proves the base lies between 2 and 36 at every call. This uses a [general argument check](rangecontract.go) for functions that return fresh strings. A leading guard such as `if b < 2 || b > 36 { panic("invalid base") }` on an unchanged integer parameter supplies a closed positive interval. A direct wrapper can forward the same parameter. Checked packages preserve the argument position and both bounds in the [function summary](summary.go). A second pass verifies the actual calls after lowering. The callee retains a defensive check before any division.
+
+The proof accepts constants, stable bindings, branch guards, and sums whose operands and result fit in the interval analysis. A comparison stops applying when the paths join unless the other path terminates. A narrower conversion can lose a nonzero fact. The [tests](strconv_test.go) cover every supported base and both signed and unsigned extremes. Unknown bases, indirect calls and unsupported formatting or parsing APIs remain rejected.
+
 ### Sharing scalar state
 
 A private package counter can be shared by workers when every access is a direct integer [atomic operation](atomic.go). For example, declare `var hits uint64` and use `atomic.AddUint64(&hits, 1)` and `atomic.LoadUint64(&hits)`. The compiler checks the signature and requires an intrinsic at the call site. It rejects a plain read, even after receiving a completion message, and rejects a saved pointer to the counter. A load borrows shared storage for one call. Mutating operations on a local variable require exclusive access for the call.
@@ -766,11 +794,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v28-ranges.json) accepted 15 of 16 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 16 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v29-workers.json) accepted 15 of 16 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 16 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 79 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 316 ordinary builds matched Go 1.27.5 byte for byte. Three further ordinary programs exercised typed atomics, higher-level synchronization and joined errors at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 82 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 328 ordinary builds matched Go 1.27.5 byte for byte. Three further ordinary programs exercised typed atomics, higher-level synchronization and joined errors at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v28-ranges-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v28-ranges-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v28-ranges-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v28-ranges-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v29-workers-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v29-workers-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v29-workers-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v29-workers-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -790,6 +818,27 @@ For a one-byte delimiter, [strings.Replace](../../../../strings/ownership.go) sc
 ```sh
 GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --baseline-ownership-go "$V27/bin/go" --workload rewrite --samples 51
 ```
+
+The [slice task benchmark](testdata/bench/slicetasks/main.go) runs four independent streams in two successive batches. Each worker starts from one element and sends back a 64-bit result. The second batch consumes the first batch's output. The check compares every stream against the result of exponentiating the same recurrence. Throughput counts 33,554,432 steps per process. The [integer formatting benchmark](testdata/bench/itoa/main.go) formats 100,000 signed values and checks a rolling checksum of every digit and sign. The [join benchmark](testdata/bench/join/main.go) formats two values per row, joins them with a static label and checks every byte of 100,000 rows.
+
+| Workload | Mode | Median compile ms | Median wall ms | p95 wall ms | Median CPU ms | CPU % | Median peak KiB | Units/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [slicetasks](testdata/bench/results/linux-amd64-v29-slicetasks.json) | Ordinary | 11.28 | 22.16 | 43.97 | 47.88 | 213.2 | 1,864 | 1,513,932,224 |
+| [slicetasks](testdata/bench/results/linux-amd64-v29-slicetasks.json) | Ownership | 10.83 | 14.87 | 32.21 | 34.43 | 232.7 | 120 | 2,256,205,005 |
+| [itoa](testdata/bench/results/linux-amd64-v29-itoa.json) | Ordinary | 11.77 | 9.38 | 13.29 | 7.83 | 69.5 | 3,956 | 10,665,379 |
+| [itoa](testdata/bench/results/linux-amd64-v29-itoa.json) | Ownership | 10.89 | 7.76 | 10.00 | 6.39 | 83.9 | 24 | 12,881,787 |
+| [join](testdata/bench/results/linux-amd64-v29-join.json) | Ordinary | 13.26 | 15.05 | 36.55 | 12.95 | 81.5 | 5,696 | 6,644,647 |
+| [join](testdata/bench/results/linux-amd64-v29-join.json) | Ownership | 12.48 | 11.22 | 18.53 | 9.57 | 84.1 | 40 | 8,908,976 |
+
+The run alternated 51 samples per mode using CPUs 1 through 4 for slice tasks and CPU 4 for formatting and joining. Wall time includes startup. Compiler time excludes linking. RSS sampling can miss short-lived peaks.
+
+```sh
+GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=4 taskset -c 1-4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload slicetasks --samples 51
+GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload itoa --samples 51
+GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload join --samples 51
+```
+
+In this run median process time fell by 33% for slice tasks, 17% for integer formatting and 25% for joining. All three used less total CPU time. Average CPU utilization increased in each case, including a rise from 213% to 233% for the parallel workload. Slice task throughput increased by 49%, though the checked p95 was still more than twice its median. These short runs include startup and compare different runtime and library implementations. They cannot attribute the changes to collection alone.
 
 The [set traversal](testdata/bench/maprange/main.go) visits 2,048 survivors of a deletion pass 1,024 times. The [recursive workload](testdata/bench/unwindstack/main.go) calls a private helper 65,536 times. Each input crosses 32 recursive edges and one input in 16 unwinds through all of them. The [replacement workload](testdata/bench/rewrite/main.go) rewrites 100,000 query strings. Throughput counts entries visited, inputs and strings respectively.
 
@@ -1511,7 +1560,7 @@ for i := range 64 {
 
 #### Task groups and results
 
-A local [sync.WaitGroup](../../../../sync/ownership.go) in main can join named tasks and direct literals. Main can issue a constant positive `Add` before launching tasks that begin with `defer wg.Done()`. It can also put `wg.Add(1)` immediately before the launch in an integer range. A completed group can start another batch. Waiting on an empty group returns immediately.
+A local [sync.WaitGroup](../../../../sync/ownership.go) in main can join named tasks and direct literals. Main can issue a constant positive `Add` before launching tasks that begin with `defer wg.Done()`. It can also put `wg.Add(1)` immediately before a repeated launch. A completed group can start another batch. Waiting on an empty group returns immediately.
 
 ```go
 var wg sync.WaitGroup
@@ -1527,6 +1576,19 @@ wg.Wait()
 The [compiler](waitgroup.go) checks that each explicit task has a prior registration and each registration has a task. Direct `Go` calls register their own tasks. A phase with at least one launch uses one private channel with a slot for every completion. All phases share the program limits of four channels and 64 launches. A task signals after its [deferred calls](defer.go), including when it returns early. The normal worker cancellation path applies if main exits before waiting. There is no implicit wait on process exit. A group cannot be copied, passed through an alias or used from another task. Unbalanced counts, dynamic counts and nested launches are rejected.
 
 When the next statement is the matching `Wait`, a task can read an unaliased scalar that main modifies before launching or after waiting. The [result check](taskresult.go) also accepts a final assignment to a private scalar or to the iteration's own element of an array or slice. The destination must have enough storage and be unobserved before delivery. The task cannot return early or register another deferred call on this path. The caller receives the scalar or an owned index and value pair, checks the index again and drops each pair. Workers keep no address into main's frame. A [ledger test](ledger_linux_amd64_test.go) checks each of the four result indices independently.
+
+A [worker loop](workerrange.go) may range over a positive constant integer or a local scalar array or slice with a known positive length. A slice needs a literal or a constant-length `make` and a stable header. The compiler uses the length for both the number of completions and capture storage, even when capacity is larger. Each launch receives its own copy of the range value. Capturing a shared loop variable from an older Go language version is rejected.
+
+```go
+values := []int32{1, 2, 3}
+var wg sync.WaitGroup
+for i, v := range values {
+    wg.Go(func() { values[i] = v * v })
+}
+wg.Wait()
+```
+
+The parent can populate a private destination before launching. Each input is read before its own task starts. Other tasks target distinct indices. A retained slice view, an element address or an explicit launch argument reading the output can invalidate this proof. A second batch can use the result after the first wait. [Tests](workerrange_test.go) cover both patterns. A Boolean or integer up to 32 bits shares one channel word with the index. The [allocation trace](ledger_linux_amd64_test.go) checks that a 64-task batch of signed 32-bit results allocates no heap payloads. Wider integers and floating-point results still use an owned message.
 
 This follows the lifetime rule behind Rust's [scoped threads](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/std/src/thread/scoped.rs). The parent needs a synchronization edge before it can observe a result. In Go the programmer supplies that edge with `Wait`. The compiler preserves it through ordinary checked sends and receives. [Tests](waitgroup_test.go) cover reuse, deferred work, aliases, short destinations and invalid registration order.
 

@@ -234,3 +234,49 @@ func main(){
 		t.Fatalf("expected rejected operand: %v\n%s", err, out)
 	}
 }
+
+func TestStringWindowCopy(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Last(b []byte) string {
+	for i:=range b {
+		j:=len(b)-1-i
+		if b[j]!=0{
+			return string(b[j:])
+		}
+	}
+	return ""
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	b:=[]byte{'a', 'b', 'c', 0}
+	middle:=string(b[1:3:3])
+	end:=leaf.Last(b)
+	b[1]='X'
+	b[2]='Y'
+	empty:=string(b[3:3])
+	var none []byte
+	other:=leaf.Last(none)
+	if middle=="bc" && end=="c\x00" && empty=="" && other=="" {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRejectStringWindowCopy(t *testing.T) {
+	for _, body := range []string{
+		"return string(b[1:])",
+		"for i:=range b{j:=len(b)-1-i;j--;return string(b[j:])};return string(b)",
+		"for i:=range b{j:=len(b)-1-i;return string(a[j:])};return string(b)",
+		"for i:=range b{j:=len(b)-1-i;b=b[:0];return string(b[j:])};return string(b)",
+	} {
+		dir := setup(t)
+		write(t, dir, "main.go", "package main\nfunc take(a,b []byte) string{"+body+"}\nfunc main(){a:=make([]byte,1);b:=make([]byte,3);println(take(a,b))}")
+		if out, err := build(t, dir); err != nil {
+			t.Fatalf("ordinary build: %v %s", err, out)
+		}
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("accepted %s: %v %s", body, err, out)
+		}
+	}
+}

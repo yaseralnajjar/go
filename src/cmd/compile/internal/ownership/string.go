@@ -26,6 +26,16 @@ func (c *checker) stringSlot(v ir.Node) bool {
 
 func (c *checker) stringValue(v ir.Node) {
 	switch n := v.(type) {
+	case *ir.IndexExpr:
+		if n.Op() == ir.OINDEX && stringList(n.X.Type()) {
+			c.owner(n.X)
+			c.value(n.Index)
+			c.proveIndex(n)
+			if !n.Bounded() {
+				reject(n, "string list needs a proven index")
+			}
+			return
+		}
 	case *ir.BasicLit:
 		if ir.IsConst(n, constant.String) {
 			return

@@ -122,6 +122,7 @@ func (c *checker) boundedWindow(n *ir.SliceExpr, base *ir.Name) bool {
 // interval. Require the exact range header. No addition can overflow
 // and even an empty input is safe because the body never executes.
 func (c *checker) reverseIndex(n ir.Node, base *ir.Name) bool {
+	n = c.boundExpr(n, ir.OSUB)
 	sub, ok := n.(*ir.BinaryExpr)
 	if !ok || sub.Op() != ir.OSUB || len(n.Init()) != 0 || n.Type() != types.Types[types.TINT] {
 		return false

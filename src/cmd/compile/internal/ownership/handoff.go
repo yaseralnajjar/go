@@ -105,7 +105,7 @@ type workerSite struct {
 	dictionary ir.Node // static, passed directly by the adapter
 }
 
-// Only the checker-created interval test and the source integer range may
+// Only the checker-created interval test and the source range may
 // index a capture array. Both establish an index in [0, count).
 func (w *workerPlan) argument(pos src.XPos, field int, index ir.Node) ir.Node {
 	v := typecheck.DotField(pos, w.captures, field)
@@ -158,13 +158,17 @@ func (c *checker) initHandoff() {
 		}
 		site := workerSite{stmt: s, count: 1, field: len(fields)}
 		if loop != nil {
-			site.count = bound(loop.X, -1)
-			if site.count < 1 || !loop.X.Type().IsInteger() || len(loop.X.Init()) != 0 || loop.Label != nil || loop.Value != nil {
-				reject(s, "worker range requires a positive constant integer bound")
+			site.count = workerIterations(loop)
+			if site.count < 1 {
+				reject(s, "worker range requires a positive constant integer or a fixed-length local array or slice")
 				return
 			}
 			if loop.Key == nil || ir.IsBlank(loop.Key) {
-				loop.Key = typecheck.TempAt(loop.Pos(), c.fn, loop.X.Type())
+				t := loop.X.Type()
+				if !t.IsInteger() {
+					t = types.Types[types.TINT]
+				}
+				loop.Key = typecheck.TempAt(loop.Pos(), c.fn, t)
 			} else if key, ok := loop.Key.(*ir.Name); !ok || !loop.Def || key.Defn != loop {
 				reject(s, "worker range requires a fresh index")
 				return

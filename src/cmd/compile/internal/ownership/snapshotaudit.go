@@ -50,6 +50,11 @@ func verifySnapshots(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, returns bool
 		}
 		roots[x] = root
 	}
+	// Rebuild the backing set from the declarations after lowering.
+	lists := listRoots(fn, roots)
+	for x := range lists {
+		g.uses[x] = nil
+	}
 	exit := new(flowPoint)
 	entry := g.list(fn.Body, exit, flowTargets{})
 	if !g.valid {
@@ -60,10 +65,15 @@ func verifySnapshots(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, returns bool
 	parent := make(map[*ir.Name]*ir.Name)
 	return verifyObligations(&f, entry, "outstanding snapshot at exit", func(p *flowPoint, s *snapshotState) string {
 		for _, use := range p.uses {
-			want := roots[use.root]
-			for x := s.top; x != want; x = parent[x] {
-				if x == nil {
-					return "use outside lifetime"
+			wants := lists[use.root]
+			if wants == nil {
+				wants = []*ir.Name{roots[use.root]}
+			}
+			for _, want := range wants {
+				for x := s.top; x != want; x = parent[x] {
+					if x == nil {
+						return "use outside lifetime"
+					}
 				}
 			}
 		}

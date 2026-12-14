@@ -69,7 +69,14 @@ func (g *taskGroup) result(main, task *ir.Func, site int, count int64) bool {
 	t := as.X.Type()
 	task.Body = task.Body[:len(task.Body)-1]
 	value := as.Y
-	if repeated {
+	if repeated && compactTaskResult(t) {
+		// The low half carries the exact value bits. Narrow before
+		// widening so a negative integer cannot overwrite the index.
+		index := typecheck.Conv(key, types.Types[types.TUINT64])
+		high := ir.NewBinaryExpr(pos, ir.OLSH, index, ir.NewInt(pos, 32))
+		low := typecheck.Conv(PackScalar(value), types.Types[types.TUINT32])
+		value = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OOR, high, typecheck.Conv(low, index.Type())))
+	} else if repeated {
 		// Use the normal move and drop rules for a two-word message.
 		// The receiver releases it before advancing to the next result.
 		row := types.NewStruct([]*types.Field{
@@ -88,22 +95,53 @@ func (g *taskGroup) result(main, task *ir.Func, site int, count int64) bool {
 	return true
 }
 
-// The parent has only declared the destination. A later closure may
-// observe the result, but no earlier capture may overlap this launch.
+// Observing a length or a scalar element cannot leave an alias behind.
+// A launch may range over its own output. Each iteration reads the
+// original element before its task starts. No other task writes it.
+func exposesOutput(stmt ir.Node, task *ir.Func, dst *ir.Name, launching bool) bool {
+	var visit func(ir.Node, ir.Node) bool
+	visit = func(n, parent ir.Node) bool {
+		switch n := n.(type) {
+		case *ir.ClosureExpr:
+			if n.Func != task && capturesLocal(n.Func, dst) {
+				return true
+			}
+		case *ir.IndexExpr:
+			if n.X == dst && parent != nil && parent.Op() == ir.OADDR {
+				return true
+			}
+		case *ir.Name:
+			if n != dst {
+				return false
+			}
+			switch p := parent.(type) {
+			case *ir.RangeStmt:
+				return p.X != dst
+			case *ir.IndexExpr:
+				// An explicit argument is evaluated on every launch. An
+				// earlier task could already be writing that element.
+				return launching || p.Op() != ir.OINDEX || p.X != dst || !scalar(p.Type())
+			case *ir.UnaryExpr:
+				return p.Op() != ir.OLEN && p.Op() != ir.OCAP
+			}
+			return true
+		}
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n) })
+	}
+	return visit(stmt, nil)
+}
+
+// Check storage and isolation through the launch. The matching Wait
+// immediately follows, so later uses cannot overlap the task.
 func privateOutput(main, task *ir.Func, site int, dst *ir.Name, count int64) bool {
 	if dst.Curfn != main || dst.Class != ir.PAUTO || dst.AutoTemp() || dst.IsClosureVar() || dst.Addrtaken() {
 		return false
 	}
 	declared := false
-	for _, stmt := range main.Body[:site+1] {
+	for i, stmt := range main.Body[:site+1] {
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok || as.X != dst {
-			if ir.Any(stmt, func(n ir.Node) bool {
-				if lit, ok := n.(*ir.ClosureExpr); ok {
-					return lit.Func != task && capturesLocal(lit.Func, dst)
-				}
-				return n == dst
-			}) {
+			if exposesOutput(stmt, task, dst, i == site) {
 				return false
 			}
 			continue
@@ -121,13 +159,11 @@ func privateOutput(main, task *ir.Func, site int, dst *ir.Name, count int64) boo
 				return false
 			}
 		case t.IsArray():
-			if as.Y != nil || t.NumElem() < count {
+			if as.Y != nil && as.Y.Op() != ir.OARRAYLIT || t.NumElem() < count {
 				return false
 			}
 		case t.IsSlice():
-			mk, ok := as.Y.(*ir.MakeExpr)
-			if !ok || mk.Op() != ir.OMAKESLICE || len(mk.Init()) != 0 || bound(mk.Len, -1) < count || len(mk.Len.Init()) != 0 ||
-				mk.Cap != nil && (bound(mk.Cap, -1) < count || len(mk.Cap.Init()) != 0) {
+			if taskSliceLength(as.Y) < count {
 				return false
 			}
 		default:
@@ -136,6 +172,11 @@ func privateOutput(main, task *ir.Func, site int, dst *ir.Name, count int64) boo
 		declared = true
 	}
 	return declared
+}
+
+// The index and a small integer or Boolean fit in one channel word.
+func compactTaskResult(t *types.Type) bool {
+	return wordScalar(t) && t.Size() <= 4
 }
 
 func taskMessage(fn *ir.Func, pos src.XPos, value ir.Node) (*ir.Name, ir.Node) {
@@ -155,8 +196,16 @@ func (g *taskGroup) receive(pos src.XPos, checks *taskChecks) ir.Nodes {
 		return ir.Nodes{typecheck.Stmt(ir.NewAssignStmt(pos, g.output, recv))}
 	}
 	p, bind := taskMessage(g.output.Curfn, pos, typecheck.Expr(recv))
-	dst := ir.NewIndexExpr(pos, g.output, typecheck.DotField(pos, p, 0))
-	store := ir.NewAssignStmt(pos, dst, typecheck.DotField(pos, p, 1))
+	var index, value ir.Node
+	if t := g.output.Type().Elem(); compactTaskResult(t) {
+		index = typecheck.Expr(ir.NewBinaryExpr(pos, ir.ORSH, p, ir.NewInt(pos, 32)))
+		value = UnpackScalar(typecheck.Conv(p, types.Types[types.TUINT32]), t)
+	} else {
+		index = typecheck.DotField(pos, p, 0)
+		value = typecheck.DotField(pos, p, 1)
+	}
+	dst := ir.NewIndexExpr(pos, g.output, index)
+	store := ir.NewAssignStmt(pos, dst, value)
 	checks.stores = append(checks.stores, store)
 	return ir.Nodes{bind, typecheck.Stmt(store)}
 }

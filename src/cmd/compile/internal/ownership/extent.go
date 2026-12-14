@@ -107,10 +107,10 @@ func (c *checker) scopedLength(x *ir.Name, limit int64) {
 	}
 }
 
-type boundsMark struct{ lengths, order, indices, windows, limits int }
+type boundsMark struct{ lengths, order, indices, windows, limits, integers int }
 
 func (c *checker) markBounds() boundsMark {
-	return boundsMark{len(c.extentStack), len(c.lengthOrder), len(c.indices), len(c.windows), len(c.limits)}
+	return boundsMark{len(c.extentStack), len(c.lengthOrder), len(c.indices), len(c.windows), len(c.limits), len(c.intLimits)}
 }
 
 func (c *checker) restoreBounds(mark boundsMark, mayShorten bool) {
@@ -127,6 +127,7 @@ func (c *checker) restoreBounds(mark boundsMark, mayShorten bool) {
 	c.indices = c.indices[:mark.indices]
 	c.windows = c.windows[:mark.windows]
 	c.limits = c.limits[:mark.limits]
+	c.intLimits = c.intLimits[:mark.integers]
 }
 
 // logical checks a chain of && or || in evaluation order. Reaching the
@@ -171,7 +172,7 @@ func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 		return nil, 0, 0
 	}
 	x, ok = length.X.(*ir.Name)
-	if !ok || !view(x.Type()) && !pointerSlice(x.Type()) && !(x.Type().IsString() && !x.IsClosureVar() && !ir.Reassigned(x)) {
+	if !ok || !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !(x.Type().IsString() && !x.IsClosureVar() && !ir.Reassigned(x)) {
 		return nil, 0, 0
 	}
 	limit := bound(cond.Y, -1)
@@ -225,20 +226,26 @@ func (c *checker) stableIndex(v ir.Node) *ir.Name {
 	return x
 }
 
-func (c *checker) stableHeader(v ir.Node) *ir.Name {
-	// A single immutable copy of len(x) is a bound only while the
-	// original header also remains unchanged.
+// A single immutable copy of a bound can carry the same proof as
+// its defining expression. The caller must still establish that every
+// operand contributing to the bound is unchanged at this use.
+func (c *checker) boundExpr(v ir.Node, op ir.Op) ir.Node {
 	if n, ok := v.(*ir.Name); ok && n.Curfn == c.fn && n.Class == ir.PAUTO && !n.IsClosureVar() && n.Type().IsKind(types.TINT) {
-		if def, ok := n.Defn.(*ir.AssignStmt); ok && def.X == n && def.Def && def.Y != nil && def.Y.Op() == ir.OLEN && !ir.Reassigned(n) {
-			v = def.Y
+		if def, ok := n.Defn.(*ir.AssignStmt); ok && def.X == n && def.Def && def.Y != nil && def.Y.Op() == op && !ir.Reassigned(n) {
+			return def.Y
 		}
 	}
+	return v
+}
+
+func (c *checker) stableHeader(v ir.Node) *ir.Name {
+	v = c.boundExpr(v, ir.OLEN)
 	length, ok := v.(*ir.UnaryExpr)
 	if !ok || length.Op() != ir.OLEN || len(length.Init()) != 0 {
 		return nil
 	}
 	x, ok := length.X.(*ir.Name)
-	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !view(x.Type()) && !x.Type().IsString() || ir.Reassigned(x) {
+	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !view(x.Type()) && !stringList(x.Type()) && !x.Type().IsString() || ir.Reassigned(x) {
 		return nil
 	}
 	return x
@@ -265,11 +272,15 @@ func (c *checker) compareBounds(n *ir.BinaryExpr, truth bool) {
 }
 
 func (c *checker) ordered(left, right ir.Node, strict bool) {
-	if bound(left, -1) >= 0 {
+	if k := bound(left, -1); k >= 0 {
+		c.intLimit(right, k, true, strict)
 		if i := c.stableIndex(right); i != nil {
 			c.indices = append(c.indices, indexFact{i, nil})
 		}
 		return
+	}
+	if k := bound(right, -1); k >= 0 {
+		c.intLimit(left, k, false, strict)
 	}
 	if end := c.rangeEnd(right); end.key != nil {
 		if w := c.stableHeader(left); w != nil {
@@ -445,7 +456,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			source = length.X
 		}
 		x, ok := source.(*ir.Name)
-		if bound(source, -1) <= 0 && (!ok || !view(x.Type()) && !pointerSlice(x.Type()) && !x.Type().IsArray() && !x.Type().IsString()) {
+		if bound(source, -1) <= 0 && (!ok || !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !x.Type().IsArray() && !x.Type().IsString()) {
 			return
 		}
 		if c.rangeBounds == nil {

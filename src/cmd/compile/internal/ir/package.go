@@ -143,12 +143,19 @@ type OwnershipSummary struct {
 	Unwinds             bool // private panic result, never exported
 	ErrorResult         bool // private text and presence results, never exported
 	Result              uint64
-	WordOrder           uint8         // byte order of a checked fixed-width decoder, or zero
-	MinLength           uint64        // required length of the first slice parameter
-	View                OwnershipView // present only for a returned slice view
-	SliceCap, ElemBytes uint64        // present only for a fixed slice result
+	WordOrder           uint8           // byte order of a checked fixed-width decoder, or zero
+	IntRange            *OwnershipRange // required interval for one integer parameter
+	MinLength           uint64          // required length of the first slice parameter
+	View                OwnershipView   // present only for a returned slice view
+	SliceCap, ElemBytes uint64          // present only for a fixed slice result
 	ReadOnly            []byte
 	ReceiverFields      []byte // top-level fields accessed through a pointer receiver
+}
+
+// OwnershipRange is a closed, positive interval. Param counts from zero.
+type OwnershipRange struct {
+	Param     int
+	Low, High int64
 }
 
 // OwnershipView describes a constant slice of the sole incoming parameter.

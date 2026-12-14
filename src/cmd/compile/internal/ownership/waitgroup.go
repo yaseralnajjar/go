@@ -170,10 +170,10 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 // A repeated launch may have a single Add(1) in the loop. Keep the
 // index declaration and source range intact for worker validation.
 func (groups taskGroups) repeated(r *ir.RangeStmt) (int64, *taskGroup) {
-	if len(r.Body) != 1 && len(r.Body) != 2 || len(r.X.Init()) != 0 || !r.X.Type().IsInteger() {
+	if len(r.Body) != 1 && len(r.Body) != 2 {
 		return 0, nil
 	}
-	count := bound(r.X, -1)
+	count := workerIterations(r)
 	if count < 1 || count > ownershipabi.MaxWorkers {
 		return 0, nil
 	}

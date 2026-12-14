@@ -96,7 +96,7 @@ func wordCall(call *ir.CallExpr, fn *ir.Func) bool {
 
 // Keep the evaluation point precise: only replace a whole right-hand
 // side or a sole return value after the call and all effects were checked.
-func (calls prefixCalls) expandWords(pkg *ir.Package) {
+func (calls contractCalls) expandWords(pkg *ir.Package) {
 	if len(calls) == 0 {
 		return
 	}

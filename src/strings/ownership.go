@@ -308,3 +308,21 @@ func Replace(s, old, new string, n int) string {
 // ReplaceAll returns a copy of s with all non-overlapping instances of
 // old replaced by new.
 func ReplaceAll(s, old, new string) string { return Replace(s, old, new, -1) }
+
+// Join concatenates the elements of elems, placing sep between them.
+func Join(elems []string, sep string) string {
+	if len(elems) == 0 {
+		return ""
+	}
+	if len(elems) == 1 {
+		return elems[0]
+	}
+	b := make([]byte, 0, 64)
+	for i, s := range elems {
+		if i != 0 {
+			b = append(b, sep...)
+		}
+		b = append(b, s...)
+	}
+	return string(b)
+}

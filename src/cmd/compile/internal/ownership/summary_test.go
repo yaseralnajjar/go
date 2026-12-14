@@ -156,6 +156,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(2), trailer(2, stringViewResult, []byte{2}))
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
 	f.Add(uint16(0), summaryMagic)
+	f.Add(uint16(2), trailer(2, rangeStringResult, []byte{1, 2, 36, 0}))
 	f.Add(uint16(1), trailer(1, prefixResult, []byte{4, littleEndian, 1}))
 	f.Fuzz(func(t *testing.T, count uint16, data string) {
 		fact, err := readSummary(strings.NewReader(data), int(count))
@@ -172,6 +173,10 @@ func FuzzReadSummary(f *testing.F) {
 			tail = append(tail, fact.ReadOnly...)
 		}
 		tag := fact.Result
+		if fact.IntRange != nil {
+			tag = rangeStringResult
+			tail = append(appendRange(nil, fact.IntRange), tail...)
+		}
 		if fact.MinLength != 0 {
 			tag = prefixResult
 			tail = append(binary.AppendUvarint(nil, fact.MinLength), append([]byte{fact.WordOrder}, tail...)...)

@@ -267,6 +267,26 @@ func slicelit(n *ir.CompLitExpr, var_ ir.Node, init *ir.Nodes) {
 	t := types.NewArray(n.Type().Elem(), n.Len)
 	types.CalcSize(t)
 
+	if base.Flag.Ownership && t.Elem().IsString() {
+		// Checked lists initialize every slot and cannot escape the call
+		// or local scope. As for concatenation, write directly to the
+		// array so unoptimized stores need no write barrier.
+		buf := n.Prealloc
+		if buf == nil && n.Esc() == ir.EscNone {
+			buf = typecheck.TempAt(n.Pos(), ir.CurFunc, t)
+		}
+		if buf == nil || !types.Identical(t, buf.Type()) || int64(len(n.List)) != n.Len {
+			base.ErrorfAt(n.Pos(), 0, "ownership: string list needs a complete stack array")
+			return
+		}
+		// Establish the whole variable before the first partial store.
+		appendWalkStmt(init, ir.NewAssignStmt(n.Pos(), buf, nil))
+		fixedlit(initKindLocalCode, n, buf, init)
+		view := ir.NewSliceExpr(n.Pos(), ir.OSLICE, buf, nil, nil, nil)
+		appendWalkStmt(init, ir.NewAssignStmt(n.Pos(), var_, view))
+		return
+	}
+
 	// recipe for var = []t{...}
 	// 1. make a static array
 	//	var vstat [...]t

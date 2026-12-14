@@ -11,7 +11,7 @@ import (
 )
 
 func freshStringType(sig *types.Type) bool {
-	return sig.Recv() == nil && !sig.IsVariadic() && sig.NumResults() == 1 && sig.Result(0).Sym == nil && sig.Result(0).Type.IsString()
+	return sig.Recv() == nil && (!sig.IsVariadic() || stringList(sig.Param(sig.NumParams()-1).Type)) && sig.NumResults() == 1 && sig.Result(0).Sym == nil && sig.Result(0).Type.IsString()
 }
 
 func ownsString(fn *ir.Func) bool {
@@ -47,6 +47,16 @@ func stringRelay(call *ir.CallExpr) *ir.Name {
 	}
 	x, _ := call.Args[0].(*ir.Name)
 	return x
+}
+
+// Checked concatenation gives even a single nonempty operand
+// independent storage. Construct it after type checking so the empty
+// operand cannot be folded away.
+func copyString(v ir.Node) ir.Node {
+	copy := ir.NewAddStringExpr(v.Pos(), ir.Nodes{v, ir.NewString(v.Pos(), "")})
+	copy.SetType(v.Type())
+	copy.SetTypecheck(1)
+	return copy
 }
 
 // A result may transfer only an entire snapshot. Returning a view could
@@ -107,14 +117,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 			return false
 		}
 		for _, r := range copies {
-			// Checked concatenation gives even a single nonempty
-			// operand independent storage. Construct it after type
-			// checking so the empty operand cannot be folded away.
-			v := r.Results[0]
-			copy := ir.NewAddStringExpr(v.Pos(), ir.Nodes{v, ir.NewString(v.Pos(), "")})
-			copy.SetType(v.Type())
-			copy.SetTypecheck(1)
-			r.Results[0] = copy
+			r.Results[0] = copyString(r.Results[0])
 		}
 		fact := pkg.OwnershipSummaries[fn]
 		fact.Result = freshResult
@@ -125,6 +128,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 	for _, fn := range funcs {
 		fresh(fn)
 	}
+	recordRanges(pkg, funcs)
 	for _, fn := range funcs {
 		ir.WithFunc(fn, func() { lowerStringTemps(fn) })
 	}

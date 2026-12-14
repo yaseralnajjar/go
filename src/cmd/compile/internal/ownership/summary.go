@@ -19,14 +19,15 @@ import (
 )
 
 const (
-	summaryMagic     = "GoOB"
-	freshResult      = 1
-	fixedSliceResult = 2
-	viewResult       = 3
-	prefixResult     = 4 // scalar or void, with a slice length precondition
-	stringViewResult = 5 // substring borrowed from the first string parameter
-	messageResult    = 6 // fresh error carrying the input string
-	firstParamResult = 7
+	summaryMagic      = "GoOB"
+	freshResult       = 1
+	fixedSliceResult  = 2
+	viewResult        = 3
+	prefixResult      = 4 // scalar or void, with a slice length precondition
+	stringViewResult  = 5 // substring borrowed from the first string parameter
+	messageResult     = 6 // fresh error carrying the input string
+	rangeStringResult = 7 // fresh string with an integer argument contract
+	firstParamResult  = 8
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -44,7 +45,7 @@ func resultParam(fn *ir.Func) (int, bool) {
 }
 
 func borrowFormal(f *types.Field) bool {
-	return f.Sym != nil && !f.Sym.IsBlank() && (pointer(f.Type) || view(f.Type) || recordReceiver(f.Type) || f.Type.IsString())
+	return f.Sym != nil && !f.Sym.IsBlank() && (pointer(f.Type) || view(f.Type) || recordReceiver(f.Type) || f.Type.IsString() || stringList(f.Type))
 }
 
 func concreteDeclaration(fn *ir.Func) bool {
@@ -149,7 +150,13 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	w.WriteByte(objabi.OwnershipVersion)
 	var header [2 * binary.MaxVarintLen64]byte
 	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
-	if fact.MinLength != 0 {
+	if r := fact.IntRange; r != nil {
+		if !validRange(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid integer contract for %v", fn)
+		}
+		data = binary.AppendUvarint(data, rangeStringResult)
+		data = appendRange(data, r)
+	} else if fact.MinLength != 0 {
 		if fact.Result != 0 || !validPrefix(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid length contract for %v", fn)
 		}
@@ -199,7 +206,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	} else if fact.Result != 0 {
 		validResult = sig.NumResults() == 1 && (pointer(sig.Result(0).Type) || stringRelayType(sig))
 	}
-	if !validResult || fact.MinLength != 0 && !validPrefix(fn, *fact) {
+	if !validResult || fact.IntRange != nil && !validRange(fn, *fact) || fact.MinLength != 0 && !validPrefix(fn, *fact) {
 		return errors.New("result kind does not match signature")
 	}
 	if fact.Result >= firstParamResult {
@@ -217,6 +224,12 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	}
 	saveSummary(typecheck.Target, fn, *fact)
 	return nil
+}
+
+func appendRange(buf []byte, r *ir.OwnershipRange) []byte {
+	buf = binary.AppendUvarint(buf, uint64(r.Param))
+	buf = binary.AppendUvarint(buf, uint64(r.Low))
+	return binary.AppendUvarint(buf, uint64(r.High))
 }
 
 // Shift the optional bounds by one so zero denotes an omitted index.
@@ -254,6 +267,16 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		return nil, errors.New("invalid result ordinal")
 	}
 	fact := ir.OwnershipSummary{Result: result}
+	if result == rangeStringResult {
+		i, okI := summaryUint(r)
+		lo, okLow := summaryUint(r)
+		hi, okHigh := summaryUint(r)
+		if !okI || !okLow || !okHigh || i >= count || lo == 0 || lo > hi || int64(hi) < 0 {
+			return nil, errors.New("invalid integer parameter interval")
+		}
+		fact.Result = freshResult
+		fact.IntRange = &ir.OwnershipRange{Param: int(i), Low: int64(lo), High: int64(hi)}
+	}
 	if result == prefixResult {
 		n, ok := summaryUint(r)
 		if !ok || arity == 0 || n == 0 || n > maxOwnedBytes {

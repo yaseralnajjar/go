@@ -62,6 +62,8 @@ func (c *checker) value(v ir.Node) {
 		x := v.(*ir.UnaryExpr).X
 		if x.Type().IsString() && v.Op() == ir.OLEN {
 			c.value(x)
+		} else if stringList(x.Type()) {
+			c.owner(x)
 		} else if x.Type().IsChan() {
 			c.channelQuery(v, x)
 		} else if v.Op() == ir.OLEN && x.Type().IsMap() {
@@ -83,6 +85,14 @@ func (c *checker) value(v ir.Node) {
 		ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
 		n := v.(*ir.BinaryExpr)
 		if n.Op() == ir.OEQ || n.Op() == ir.ONE {
+			if ir.IsNil(n.Y) && stringList(n.X.Type()) {
+				c.owner(n.X)
+				return
+			}
+			if ir.IsNil(n.X) && stringList(n.Y.Type()) {
+				c.owner(n.Y)
+				return
+			}
 			if ir.IsNil(n.Y) && view(n.X.Type()) {
 				c.borrow(n.X)
 				return
@@ -96,6 +106,11 @@ func (c *checker) value(v ir.Node) {
 		c.value(n.Y)
 		if len(c.tables) != 0 {
 			c.tables.checkColumn(n)
+		}
+		if n.Op() == ir.ODIV || n.Op() == ir.OMOD {
+			if c.positiveDivisor(n.Y) {
+				n.SetBounded(true)
+			}
 		}
 		n.Y = c.shiftCount(n.Op(), n.Y)
 	default:
@@ -342,6 +357,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	if summary.MinLength != 0 {
 		c.checkPrefix(n, fn, summary.MinLength, deferred)
 	}
+	if r := summary.IntRange; r != nil {
+		c.checkRange(n, fn, r, deferred)
+	}
 	if summary.Result == viewResult {
 		c.checkViewCall(n, summary.View)
 	}
@@ -385,6 +403,10 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			if !c.plainLiteral(a) {
 				c.place(a)
 			}
+			continue
+		}
+		if stringList(a.Type()) {
+			c.listArgument(n, fn, i, deferred)
 			continue
 		}
 		if !a.Type().IsPtr() && !view(a.Type()) {

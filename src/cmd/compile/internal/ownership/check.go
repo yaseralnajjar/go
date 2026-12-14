@@ -135,6 +135,7 @@ func Check(pkg *ir.Package) {
 	// Only this original set participates in write-effect inference.
 	checked := pkg.Funcs
 	for _, fn := range checked {
+		copyListElements(fn)
 		recordStringRelay(pkg, fn)
 		recordStringView(pkg, fn)
 	}
@@ -142,7 +143,7 @@ func Check(pkg *ir.Package) {
 	protocol := planChannel(checked)
 	var replacementCalls []*ir.CallExpr
 	effects := effects{tables: tables, callers: make(map[*ir.Name][]*ir.Name)}
-	prefixes := make(prefixCalls)
+	contracts := make(contractCalls)
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range checked {
 		functions[fn] = true
@@ -224,7 +225,7 @@ func Check(pkg *ir.Package) {
 			continue // the entire body is a verified allocation or projection
 		}
 		c := checker{fn: fn, tables: tables, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
-		c.prefixCalls = prefixes
+		c.contractCalls = contracts
 		c.indexFacts(fn)
 		c.late = late
 		c.protocol = protocol
@@ -271,7 +272,9 @@ func Check(pkg *ir.Package) {
 				}
 			}
 		}
+		checkStringLists(fn)
 		c.strings = c.localStrings()
+		c.listRoots = listRoots(fn, c.stringRoots)
 		c.checkRecordReceiver()
 		c.initHandoff()
 		if ch := tasks.completion[fn]; ch != nil {
@@ -284,7 +287,7 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		for i, f := range fn.Type().ParamsResults() {
-			if i < fn.Type().NumParams() && aggregateArgument(f.Type) {
+			if i < fn.Type().NumParams() && (aggregateArgument(f.Type) || stringList(f.Type)) {
 				continue
 			}
 			if x, ok := f.Nname.(*ir.Name); ok && c.shared[x] {
@@ -303,7 +306,7 @@ func Check(pkg *ir.Package) {
 			}
 		}
 		for _, n := range fn.Dcl {
-			if n.Class == ir.PPARAM && (pointer(n.Type()) || view(n.Type())) {
+			if n.Class == ir.PPARAM && (pointer(n.Type()) || view(n.Type()) || stringList(n.Type())) {
 				c.live[n] = -1 // borrowed from caller
 			}
 		}
@@ -324,6 +327,9 @@ func Check(pkg *ir.Package) {
 				plan = planRelease(fn)
 			}
 			guard := c.prefixGuard()
+			if r := pkg.OwnershipSummaries[fn].IntRange; r != nil {
+				guard = rangeGuard(fn, r)
+			}
 			fn.Body = c.block(fn.Body)
 			if guard != nil {
 				fn.Body = append(ir.Nodes{guard}, fn.Body...)
@@ -395,7 +401,7 @@ func Check(pkg *ir.Package) {
 	}
 	if base.Errors() == 0 {
 		signals.verify(pkg.Funcs, handlers)
-		prefixes.verify(pkg)
+		contracts.verify(pkg)
 		if checkLocks {
 			pkg.OwnershipGuards = auditMutexes(pkg)
 		}
@@ -421,14 +427,15 @@ func Check(pkg *ir.Package) {
 		}
 	}
 	if base.Errors() == 0 && base.Flag.N == 0 && base.Flag.LowerL != 0 {
-		prefixes.expandWords(pkg)
+		contracts.expandWords(pkg)
 	}
 }
 
 type checker struct {
 	tables           frozenTables
 	strings          map[*ir.Name]*ir.AssignStmt // owned string snapshots
-	stringRoots      map[*ir.Name]*ir.Name       // storage backing each immutable view
+	listRoots        map[*ir.Name][]*ir.Name
+	stringRoots      map[*ir.Name]*ir.Name // storage backing each immutable view
 	ownedMaps        *ownerMapPlan
 	replacementCalls []*ir.CallExpr
 	localBorrows     map[*ir.Name]ir.OwnershipLocalBorrow
@@ -458,7 +465,7 @@ type checker struct {
 	observed        map[*ir.Name]bool    // slots read by pending defers
 	pinned          map[*ir.Name]bool    // owners needed by a pending call
 	effects         *effects
-	prefixCalls     prefixCalls
+	contractCalls   contractCalls
 	fn              *ir.Func
 	functions       map[*ir.Func]bool
 	depth           int
@@ -476,6 +483,7 @@ type checker struct {
 	advances        map[*ir.AssignStmt]int64
 	indices         []indexFact
 	limits          []sliceLimit
+	intLimits       []intLimit
 	windows         []windowBound
 	lengthOrder     []lengthPair          // stable len(short) <= len(long) in the current scope
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or constant trip count

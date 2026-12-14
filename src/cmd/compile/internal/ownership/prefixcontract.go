@@ -42,7 +42,7 @@ func recordPrefix(pkg *ir.Package, fn *ir.Func) {
 // gets the contract independently of source order. A conditional call
 // or a transformed argument needs a separate proof at the call site.
 func forwardPrefixes(pkg *ir.Package) {
-	if !hasPrefixContract(pkg) {
+	if !hasContract(pkg) {
 		return
 	}
 	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
@@ -123,12 +123,12 @@ func guardPrefix(pos src.XPos, p *ir.Name, n uint64) ir.Node {
 	return typecheck.Stmt(ir.NewIfStmt(pos, short, ir.Nodes{trap}, nil))
 }
 
-type prefixProof struct {
+type contractProof struct {
 	target   *ir.Func
 	argument ir.Node
 }
 
-type prefixCalls map[*ir.CallExpr]prefixProof
+type contractCalls map[*ir.CallExpr]contractProof
 
 func (c *checker) checkPrefix(call *ir.CallExpr, fn *ir.Func, n uint64, deferred bool) {
 	i := fn.Type().NumRecvs()
@@ -136,14 +136,14 @@ func (c *checker) checkPrefix(call *ir.CallExpr, fn *ir.Func, n uint64, deferred
 		reject(call, "cannot prove required slice length for direct call")
 		return
 	}
-	c.prefixCalls[call] = prefixProof{fn, call.Args[i]}
+	c.contractCalls[call] = contractProof{fn, call.Args[i]}
 }
 
 // Account for references introduced by lowering too. A stored function,
 // callback, implicit wrapper or changed argument must never bypass a proof
 // for a direct call.
-func (calls prefixCalls) verify(pkg *ir.Package) {
-	if !hasPrefixContract(pkg) {
+func (calls contractCalls) verify(pkg *ir.Package) {
+	if !hasContract(pkg) {
 		return
 	}
 	var visit func(ir.Node, ir.Node) bool
@@ -161,11 +161,14 @@ func (calls prefixCalls) verify(pkg *ir.Package) {
 				}
 			}
 		}
-		if fn != nil && pkg.OwnershipSummaries[fn].MinLength != 0 {
+		if fn != nil && (pkg.OwnershipSummaries[fn].MinLength != 0 || pkg.OwnershipSummaries[fn].IntRange != nil) {
 			call, ok := parent.(*ir.CallExpr)
 			i := fn.Type().NumRecvs()
-			if !ok || call.Op() != ir.OCALLFUNC || call.Fun != n || len(call.Args) <= i || calls[call] != (prefixProof{fn, call.Args[i]}) {
-				reject(parent, "slice length contract requires a verified direct call")
+			if r := pkg.OwnershipSummaries[fn].IntRange; r != nil {
+				i = r.Param
+			}
+			if !ok || call.Op() != ir.OCALLFUNC || call.Fun != n || len(call.Args) <= i || calls[call] != (contractProof{fn, call.Args[i]}) {
+				reject(parent, "argument contract requires a verified direct call")
 			}
 		}
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n) })
@@ -177,9 +180,9 @@ func (calls prefixCalls) verify(pkg *ir.Package) {
 	}
 }
 
-func hasPrefixContract(pkg *ir.Package) bool {
+func hasContract(pkg *ir.Package) bool {
 	for _, fact := range pkg.OwnershipSummaries {
-		if fact.MinLength != 0 {
+		if fact.MinLength != 0 || fact.IntRange != nil {
 			return true
 		}
 	}

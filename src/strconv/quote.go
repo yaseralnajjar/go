@@ -2,10 +2,13 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 //go:generate go run makeisprint.go -output isprint.go
 
 package strconv
 
+//line quote.go:9:1
 import (
 	"unicode/utf8"
 )

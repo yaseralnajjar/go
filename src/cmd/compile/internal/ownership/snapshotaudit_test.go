@@ -47,6 +47,13 @@ func TestSnapshotAudit(t *testing.T) {
 	view := ir.NewSliceExpr(pos, ir.OSLICESTR, b, ir.NewInt(pos, 1), nil, nil)
 	view.SetType(str)
 	sub := declare("sub", view)
+	list := ir.NewNameAt(pos, pkg.Lookup("parts"), types.NewSlice(str))
+	list.Curfn, list.Class = fn, ir.PAUTO
+	fn.Dcl = append(fn.Dcl, list)
+	pack := ir.NewAssignStmt(pos, list, ir.NewCompLitExpr(pos, ir.OSLICELIT, list.Type(), ir.Nodes{a, sub}))
+	pack.Def = true
+	list.Defn = pack
+	readList := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{list})
 	tmp := name("tmp")
 	tmp.SetAutoTemp(true)
 	save := ir.NewAssignStmt(pos, tmp, alias)
@@ -91,6 +98,8 @@ func TestSnapshotAudit(t *testing.T) {
 		body           ir.Nodes
 		returns, valid bool
 	}{
+		{"list read", ir.Nodes{defs[a], defs[b], defs[sub], pack, readList, drop(b), drop(a)}, false, true},
+		{"expired list element", ir.Nodes{defs[a], defs[b], defs[sub], pack, drop(b), readList, drop(a)}, false, false},
 		{"guard", ir.Nodes{defs[a], guarded(false, drop(a)), drop(a)}, false, true},
 		{"lost in guard", ir.Nodes{defs[a], guarded(false), drop(a)}, false, false},
 		{"nested guard", ir.Nodes{defs[a], guarded(true, drop(a)), drop(a)}, false, true},

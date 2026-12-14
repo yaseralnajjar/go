@@ -62,8 +62,12 @@ func (e *effects) check() map[*ir.Name]bool {
 				continue
 			}
 			if caller.Class == ir.PAUTO {
-				if _, ok := caller.Defn.(*ir.RangeStmt); ok {
-					reject(caller, "borrowed map key cannot be reassigned or escape its iteration")
+				if loop, ok := caller.Defn.(*ir.RangeStmt); ok {
+					if stringList(loop.X.Type()) {
+						reject(caller, "borrowed string cannot escape its list iteration")
+					} else {
+						reject(caller, "borrowed map key cannot be reassigned or escape its iteration")
+					}
 					continue
 				}
 				reject(caller, "owned string cannot be reassigned or escape its scope")

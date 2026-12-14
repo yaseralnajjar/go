@@ -77,7 +77,7 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop *ir.RangeStmt, writes *ir.R
 			return false
 		}
 		// Prior to Go 1.22 all iterations could refer to one variable.
-		if r, ok := x.Defn.(*ir.RangeStmt); ok && (loop != r || !r.Def || !r.DistinctVars || r.Key != x) {
+		if r, ok := x.Defn.(*ir.RangeStmt); ok && (loop != r || !r.Def || !r.DistinctVars || r.Key != x && r.Value != x) {
 			return false
 		}
 		g := &values
