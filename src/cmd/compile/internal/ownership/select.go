@@ -5,62 +5,155 @@
 package ownership
 
 import (
+	"go/constant"
+	"internal/abi/ownershipabi"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
-// A select with one communication and a default is a nonblocking try.
-// In the checked scheduler only an exchange can suspend the current G.
-// No other G can change readiness between the test and the exchange.
-// Use a switch so a break exits the select and the usual ownership join
-// accounts for both paths.
-func (c *checker) trySelect(sel *ir.SelectStmt) ir.Node {
-	if c.shared == nil || sel.Label != nil || len(sel.Cases) != 2 {
-		reject(sel, "unsupported statement SELECT: expected one shared scalar communication and default")
+// A default case lets us choose without parking or registering a waiter.
+// Evaluate all send values in source order before probing any queue. A
+// channel expression must be a stable handle, with no evaluation effects.
+// The first probe returns a parallel worker to the primary M. From there
+// until the exchange the queues cannot change.
+func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
+	if sel.Label != nil || len(sel.Cases) == 0 {
+		reject(sel, "unsupported statement SELECT: expected up to 64 shared scalar communications")
 		return sel
 	}
-	active, fallback := sel.Cases[0], sel.Cases[1]
-	if active.Comm == nil {
-		active, fallback = fallback, active
+	var fallback *ir.CommClause
+	for _, cc := range sel.Cases {
+		if len(cc.Init()) != 0 {
+			reject(cc, "unsupported select initializer")
+			return sel
+		}
+		if cc.Comm == nil {
+			fallback = cc
+		}
 	}
-	if active.Comm == nil || fallback.Comm != nil || len(active.Init()) != 0 || len(fallback.Init()) != 0 {
-		reject(sel, "select requires one communication and default")
+	count := len(sel.Cases)
+	if fallback != nil {
+		count--
+	}
+	if count > 0 && c.shared == nil {
+		reject(sel, "unsupported statement SELECT: expected shared scalar communications")
+		return sel
+	}
+	if count > ownershipabi.MaxSelectCases {
+		reject(sel, "select supports up to 64 shared scalar communications")
 		return sel
 	}
 	pos := sel.Pos()
 	body := ir.TakeInit(sel)
+	var probes, register ir.Nodes
+	var cases []*ir.CaseClause
+	var ready *ir.Name
+	if count > 1 {
+		ready = typecheck.TempAt(pos, c.fn, types.Types[types.TUINT64])
+		body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, ready, ir.NewZero(pos, ready.Type()))))
+	}
+	var tag ir.Node
+	for _, cc := range sel.Cases {
+		if cc == fallback {
+			continue
+		}
+		transfer, channel, value := c.selectCase(cc, &body)
+		if transfer == nil {
+			return sel
+		}
+		if count == 1 && fallback == nil {
+			cases = append(cases, ir.NewCaseStmt(cc.Pos(), nil, append(ir.Nodes{transfer}, cc.Body...)))
+			continue
+		}
+		handle := func() ir.Node { return typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR]) }
+		test := typecheck.Call(cc.Pos(), typecheck.LookupRuntime("ownershipChanReady"), ir.Nodes{handle(), ir.NewBool(cc.Pos(), value != nil)}, false)
+		var label ir.Node
+		if ready == nil {
+			tag = typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
+			probes.Append(typecheck.Stmt(ir.NewAssignStmt(pos, tag, test)))
+			label = ir.NewBool(pos, true)
+		} else {
+			// The same channel can occur multiple times. Number the
+			// cases, not the distinct channels, to preserve their odds.
+			i := len(cases)
+			bit := ir.NewBasicLit(cc.Pos(), ready.Type(), constant.MakeUint64(1<<i))
+			set := ir.NewAssignStmt(cc.Pos(), ready, ir.NewBinaryExpr(cc.Pos(), ir.OOR, ready, bit))
+			probes.Append(typecheck.Stmt(ir.NewIfStmt(cc.Pos(), test, ir.Nodes{set}, nil)))
+			label = ir.NewInt(cc.Pos(), int64(i))
+			if fallback == nil {
+				args := ir.Nodes{handle(), ir.NewInt(cc.Pos(), int64(i)), ir.NewBool(cc.Pos(), value != nil), exchangeWord(cc.Pos(), value)}
+				register.Append(typecheck.Call(cc.Pos(), typecheck.LookupRuntime("ownershipRegister"), args, false))
+			}
+		}
+		cases = append(cases, ir.NewCaseStmt(cc.Pos(), ir.Nodes{label}, append(ir.Nodes{transfer}, cc.Body...)))
+	}
+	body = append(body, probes...)
+	if ready != nil {
+		tag = typecheck.TempAt(pos, c.fn, types.Types[types.TINT])
+		choose := typecheck.Call(pos, typecheck.LookupRuntime("ownershipChoose"), ir.Nodes{ready}, false)
+		pick := typecheck.Stmt(ir.NewAssignStmt(pos, tag, choose))
+		if fallback != nil {
+			body.Append(pick)
+		} else {
+			// Only the no-ready edge can suspend. Before returning to
+			// user code, discharge all outstanding owners on cancellation.
+			await := typecheck.Call(pos, typecheck.LookupRuntime("ownershipAwait"), nil, false)
+			wait := append(register, c.checkedExchange(pos, tag, await)...)
+			none := ir.NewBinaryExpr(pos, ir.OEQ, ready, ir.NewZero(pos, ready.Type()))
+			body.Append(typecheck.Stmt(ir.NewIfStmt(pos, none, wait, ir.Nodes{pick})))
+		}
+	}
+	// A switch preserves break and joins the live owners from every
+	// continuing case. Only the selected arm performs a transfer.
+	if fallback != nil {
+		cases = append(cases, ir.NewCaseStmt(fallback.Pos(), nil, fallback.Body))
+	} else {
+		// Both Choose and Await return a valid ordinal. An explicit
+		// default keeps the ownership join exhaustive.
+		cases[len(cases)-1].List = nil
+	}
+	sw := ir.NewSwitchStmt(pos, tag, cases)
+	typecheck.Stmt(sw)
+	c.switchStmt(sw)
+	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, sw)))
+}
+
+// selectCase saves any send operand now and returns the communication
+// for the selected arm, the channel, and the saved send value.
+func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir.Node, ir.Node) {
 	var transfer, channel ir.Node
-	var sending bool
+	var value ir.Node
 	switch comm := active.Comm.(type) {
 	case *ir.SendStmt:
 		channel = comm.Chan
 		if !scalar(channel.Type().Elem()) {
 			reject(comm, "unsupported statement SELECT: expected a scalar send")
-			return sel
+			return nil, nil, nil
 		}
 		if !c.shared[channel] || len(comm.Init()) != 0 {
 			reject(comm, "select requires a direct send on the shared channel")
-			return sel
+			return nil, nil, nil
 		}
 		// Go evaluates the send expression even if default wins.
-		sending = true
 		c.value(comm.Value)
 		saved := typecheck.TempAt(comm.Pos(), c.fn, comm.Value.Type())
-		body = append(body, typecheck.Stmt(ir.NewAssignStmt(comm.Pos(), saved, comm.Value)))
+		body.Append(typecheck.Stmt(ir.NewAssignStmt(comm.Pos(), saved, comm.Value)))
 		comm.Value = saved
+		value = saved
 		transfer = comm
 	case *ir.AssignListStmt:
 		if comm.Op() != ir.OSELRECV2 || len(comm.Lhs) != 2 || len(comm.Rhs) != 1 {
 			reject(comm, "select requires a scalar receive")
-			return sel
+			return nil, nil, nil
 		}
 		recv, ok := comm.Rhs[0].(*ir.UnaryExpr)
 		dst, named := comm.Lhs[0].(*ir.Name)
 		if !ok || recv.Op() != ir.ORECV || !c.shared[recv.X] || !scalar(recv.Type()) || !named ||
 			!ir.IsBlank(dst) && !types.Identical(dst.Type(), recv.Type()) {
 			reject(comm, "select requires a named destination on the shared channel")
-			return sel
+			return nil, nil, nil
 		}
 		channel = recv.X
 		if !ir.IsBlank(comm.Lhs[1]) {
@@ -76,17 +169,8 @@ func (c *checker) trySelect(sel *ir.SelectStmt) ir.Node {
 		}
 		transfer = typecheck.Stmt(as)
 	default:
-		reject(sel, "unsupported select operation")
-		return sel
+		reject(active, "unsupported select operation")
+		return nil, nil, nil
 	}
-	ready := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
-	test := typecheck.Call(pos, typecheck.LookupRuntime("ownershipChanReady"), ir.Nodes{typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR]), ir.NewBool(pos, sending)}, false)
-	body = append(body, typecheck.Stmt(ir.NewAssignStmt(pos, ready, test)))
-	sw := ir.NewSwitchStmt(pos, ready, []*ir.CaseClause{
-		ir.NewCaseStmt(active.Pos(), ir.Nodes{ir.NewBool(pos, true)}, append(ir.Nodes{transfer}, active.Body...)),
-		ir.NewCaseStmt(fallback.Pos(), nil, fallback.Body),
-	})
-	typecheck.Stmt(sw)
-	c.switchStmt(sw)
-	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, sw)))
+	return transfer, channel, value
 }

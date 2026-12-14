@@ -72,7 +72,8 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	staticStack := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v10\n")
 	oldStrings := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v11\n")
 	borrowedKeys := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v12\n")
-	for _, stale := range [][]byte{oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, priorToolchain} {
+	singleProbe := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v13\n")
+	for _, stale := range [][]byte{oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
 		write(t, dir, "stale.a", string(bytes.Replace(machine, header, stale, 1)))
 		for _, flags := range [][]string{nil, {"-f"}} {
 			args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)

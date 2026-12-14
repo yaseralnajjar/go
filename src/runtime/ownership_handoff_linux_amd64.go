@@ -27,6 +27,9 @@ const (
 	ownershipReceiving
 	ownershipMatched
 	ownershipCancelled
+	ownershipSelecting
+	ownershipSelectedSend
+	ownershipSelectedRecv
 )
 
 // A non-nil payload is an allocator object owned by this mailbox.
@@ -46,11 +49,15 @@ const (
 // Each G has one mailbox because it can have only one pending operation.
 // Buffers and native wait queues are independent for each shared channel.
 type ownershipScheduler struct {
-	main      ownershipMailbox
-	worker    [ownershipabi.MaxWorkers]ownershipMailbox
-	requested uint64
-	compute   uint64 // launch slots with enough work to try a second M
-	channels  [ownershipabi.MaxChannels]ownershipChannel
+	main         ownershipMailbox
+	worker       [ownershipabi.MaxWorkers]ownershipMailbox
+	requested    uint64
+	compute      uint64 // launch slots with enough work to try a second M
+	channels     [ownershipabi.MaxChannels]ownershipChannel
+	selectState  uint64 // accessed on the primary M only
+	selectors    ownershipSelectorQueue
+	mainSelect   ownershipSelection
+	workerSelect [ownershipabi.MaxWorkers]ownershipSelection
 }
 
 type ownershipChannel struct {
@@ -122,9 +129,60 @@ func ownershipChanReady(channel unsafe.Pointer, sending bool) bool {
 	i := ownershipChannelIndex(channel) & ownershipChannelMask
 	h, q := &ownershipHandoff.channels[i], &ownershipNativeWait.channels[i].channel
 	if sending {
-		return h.count < h.capacity || q.recvq.first != nil
+		if h.count < h.capacity || q.recvq.first != nil {
+			return true
+		}
+	} else if h.closed || h.count != 0 || q.sendq.first != nil {
+		return true
 	}
-	return h.closed || h.count != 0 || q.sendq.first != nil
+	peer, _ := ownershipSelectPeer(i, sending, false)
+	return peer != nil
+}
+
+// ownershipChoose returns the ordinal of a ready case, or -1 for
+// default. Each case has its own bit, including duplicate channels.
+// The first readiness probe already moved this G to the primary M.
+// No other G can change the queues until the selected exchange.
+//
+//go:nosplit
+//go:noinline
+func ownershipChoose(ready uint64) int {
+	if ready == 0 {
+		return -1
+	}
+	n := uint64(0)
+	for bits := ready; bits != 0; bits &= bits - 1 {
+		n++
+	}
+	var rank uint64
+	if n > 1 {
+		// Sample a rank with xorshift64*. Reject the unused tail of
+		// the smallest power of two covering n to avoid modulo bias.
+		mask := uint64(1)
+		for mask < n-1 {
+			mask = mask<<1 | 1
+		}
+		for {
+			x := ownershipHandoff.selectState
+			x ^= x >> 12
+			x ^= x << 25
+			x ^= x >> 27
+			ownershipHandoff.selectState = x
+			rank = (x * 2685821657736338717 >> 32) & mask
+			if rank < n {
+				break
+			}
+		}
+	}
+	for i := 0; ; i++ {
+		if ready&1 != 0 {
+			if rank == 0 {
+				return i
+			}
+			rank--
+		}
+		ready >>= 1
+	}
 }
 
 //go:nosplit
@@ -192,6 +250,9 @@ func ownershipCaller(channel unsafe.Pointer, pointer bool) *ownershipMailbox {
 		}
 		own = &h.worker[slot]
 	}
+	if (own.state == ownershipSelectedSend || own.state == ownershipSelectedRecv) && own.channel != index {
+		ownershipFatal()
+	}
 	own.channel = index
 	return own
 }
@@ -211,7 +272,12 @@ func ownershipClose(channel unsafe.Pointer) {
 		ownershipFatal()
 	}
 	h.closed = true
-	for q.recvq.first != nil {
+	for {
+		if q.recvq.first == nil {
+			if peer, _ := ownershipSelectPeer(i, true, false); peer == nil {
+				break
+			}
+		}
 		peer, gp := ownershipWaitMatch(own, true)
 		if gp == nil || peer == nil {
 			ownershipFatal()
@@ -236,6 +302,14 @@ func ownershipReceive(channel unsafe.Pointer) (uint64, bool, bool) {
 //go:nowritebarrierrec
 func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (uint64, bool, bool) {
 	h := &ownershipHandoff.channels[own.channel&ownershipChannelMask]
+	if own.state == ownershipSelectedSend || own.state == ownershipSelectedRecv {
+		if sending != (own.state == ownershipSelectedSend) {
+			ownershipFatal()
+		}
+		result, ok := own.word, !sending && !own.closed
+		own.ownershipWait = ownershipWait{}
+		return result, false, ok
+	}
 	if own.state != ownershipIdle || sending && h.closed {
 		ownershipFatal()
 	}
@@ -452,7 +526,7 @@ func ownershipSchedule() {
 			}
 			ownershipStackFree(gp)
 		} else {
-			if own.state != ownershipSending && own.state != ownershipReceiving {
+			if own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
 				ownershipFatal()
 			}
 			atomic.Store(ownershipStatus(gp), _Gwaiting)
@@ -527,7 +601,7 @@ func ownershipSchedule() {
 			ownershipStackFree(wp)
 		}
 	}
-	if atomic.Load(ownershipStatus(&ownershipMainG)) != _Gdead || h.main.payload != nil {
+	if atomic.Load(ownershipStatus(&ownershipMainG)) != _Gdead || h.main.payload != nil || h.selectors.next[0] != 0 || h.selectors.prev[0] != 0 {
 		ownershipFatal()
 	}
 	h.main.ownershipWait = ownershipWait{}
@@ -665,11 +739,13 @@ func ownershipWaitMatch(own *ownershipMailbox, sending bool) (*ownershipMailbox,
 	}
 	match := ownershipWaitQueue(q, !sending)
 	block := ownershipWaitQueue(q, sending)
+	var peer *ownershipMailbox
+	var waiter *g
 	if match.first != nil {
 		// Identify a peer from its stable node address before dereferencing
 		// its g. No other runtime goroutine can enter these queues.
 		opposite := match.first
-		peer, waiter := &state.main, &ownershipMainG
+		peer, waiter = &state.main, &ownershipMainG
 		if opposite != &n.main.link {
 			offset := uintptr(unsafe.Pointer(opposite)) - uintptr(unsafe.Pointer(&n.worker[0].link))
 			const stride = unsafe.Sizeof(n.worker[0])
@@ -691,6 +767,12 @@ func ownershipWaitMatch(own *ownershipMailbox, sending bool) (*ownershipMailbox,
 			ownershipFatal()
 		}
 		setGNoWB(&sg.g, nil)
+	} else if match.last != nil {
+		ownershipFatal()
+	} else if state.selectors.next[0] != 0 && h.elemBytes == 0 {
+		peer, waiter = ownershipSelectPeer(i, sending, true)
+	}
+	if peer != nil {
 		if h.capacity != 0 && !sending {
 			// A sender blocked on a full buffer. Give the receiver the
 			// oldest item and install that sender's payload at the tail.
@@ -706,9 +788,6 @@ func ownershipWaitMatch(own *ownershipMailbox, sending bool) (*ownershipMailbox,
 			}
 		}
 		return peer, waiter
-	}
-	if match.last != nil {
-		ownershipFatal()
 	}
 	if sending && h.count < h.capacity {
 		tail := h.head + h.count
@@ -754,7 +833,7 @@ func ownershipWaitCancel(gp *g, state, channel uint8) {
 	if gp != &ownershipMainG {
 		w = &n.worker[(gp.goid-1)&ownershipWorkerMask]
 	}
-	if state == ownershipMatched {
+	if state == ownershipMatched || state == ownershipSelecting {
 		if !ownershipWaitNodeOK(&w.link, nil) || w.link.next != nil || w.link.prev != nil {
 			ownershipFatal()
 		}

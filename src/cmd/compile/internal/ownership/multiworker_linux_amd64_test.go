@@ -183,6 +183,20 @@ func main(){
 	q:=page(); c<-q
 	println("late")
 }`},
+		{"blocked selects", `
+func w(a,b chan int){
+    p:=page()
+    select{case <-a:p[0]=1;case <-b:p[0]=2}
+    println("late")
+}
+func main(){
+    a:=make(chan int)
+    b:=make(chan int)
+    for range 64 {go w(a,b)}
+    p:=page()
+    select{case <-a:p[0]=1;case <-b:p[0]=2}
+    println("late")
+}`},
 		{"empty queue", `
 func w(c chan *Page){ p:=page(); q:=<-c; q[0]=p[0]; println("late") }
 func main(){

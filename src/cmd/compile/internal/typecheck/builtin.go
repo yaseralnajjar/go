@@ -282,21 +282,24 @@ var runtimeDecls = [...]struct {
 	{"ownershipWriteln", funcTag, 31},
 	{"ownershipFatal", funcTag, 9},
 	{"ownershipSharedChan", funcTag, 180},
-	{"ownershipChanReady", funcTag, 181},
-	{"ownershipChanInfo", funcTag, 182},
-	{"ownershipWorkerID", funcTag, 183},
+	{"ownershipRegister", funcTag, 181},
+	{"ownershipAwait", funcTag, 182},
+	{"ownershipChoose", funcTag, 183},
+	{"ownershipChanReady", funcTag, 184},
+	{"ownershipChanInfo", funcTag, 185},
+	{"ownershipWorkerID", funcTag, 186},
 	{"ownershipSpawn", funcTag, 17},
-	{"ownershipClose", funcTag, 184},
-	{"ownershipReceive", funcTag, 185},
-	{"ownershipExchange", funcTag, 186},
-	{"ownershipWorkerExchange", funcTag, 186},
-	{"ownershipExchangePointer", funcTag, 187},
-	{"ownershipWorkerExchangePointer", funcTag, 187},
+	{"ownershipClose", funcTag, 187},
+	{"ownershipReceive", funcTag, 188},
+	{"ownershipExchange", funcTag, 189},
+	{"ownershipWorkerExchange", funcTag, 189},
+	{"ownershipExchangePointer", funcTag, 190},
+	{"ownershipWorkerExchangePointer", funcTag, 190},
 	{"KeepAlive", funcTag, 11},
 }
 
 func runtimeTypes() []*types.Type {
-	var typs [188]*types.Type
+	var typs [191]*types.Type
 	typs[0] = types.ByteType
 	typs[1] = types.NewPtr(typs[0])
 	typs[2] = types.Types[types.TANY]
@@ -478,13 +481,16 @@ func runtimeTypes() []*types.Type {
 	typs[178] = newSig(params(typs[40]), params(typs[30]))
 	typs[179] = newSig(params(typs[42]), params(typs[30]))
 	typs[180] = newSig(params(typs[5], typs[5], typs[5]), params(typs[7]))
-	typs[181] = newSig(params(typs[7], typs[6]), params(typs[6]))
-	typs[182] = newSig(params(typs[7], typs[6]), params(typs[13]))
-	typs[183] = newSig(nil, params(typs[13]))
-	typs[184] = newSig(params(typs[7]), nil)
-	typs[185] = newSig(params(typs[7]), params(typs[24], typs[6], typs[6]))
-	typs[186] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
-	typs[187] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
+	typs[181] = newSig(params(typs[7], typs[13], typs[6], typs[24]), nil)
+	typs[182] = newSig(nil, params(typs[13], typs[6]))
+	typs[183] = newSig(params(typs[24]), params(typs[13]))
+	typs[184] = newSig(params(typs[7], typs[6]), params(typs[6]))
+	typs[185] = newSig(params(typs[7], typs[6]), params(typs[13]))
+	typs[186] = newSig(nil, params(typs[13]))
+	typs[187] = newSig(params(typs[7]), nil)
+	typs[188] = newSig(params(typs[7]), params(typs[24], typs[6], typs[6]))
+	typs[189] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
+	typs[190] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
 	return typs[:]
 }
 

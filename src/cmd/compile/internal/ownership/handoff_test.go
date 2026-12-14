@@ -388,7 +388,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"aliased worker channels", "func two(a, b chan int){};func main(){a:=make(chan int,1);go two(a,a)}", "worker channel arguments must be distinct"},
 		{"nested receive", worker + "func main(){c:=make(chan int);go w(c);x:=1 + <-c; _=x}", "unsupported expression RECV"},
 		{"range", worker + "func main(){c:=make(chan int);go w(c);for range c{}}", "unsupported range operand"},
-		{"select", worker + "func main(){c:=make(chan int);go w(c);select{case <-c:case c<-1:}}", "select requires one communication and default"},
+		{"select", worker + "func main(){c:=make(chan int);go w(c);select{}}", "unsupported statement SELECT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

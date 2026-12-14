@@ -451,7 +451,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		c.value(n.Cond)
 		c.branches(n)
 	case *ir.SelectStmt:
-		return c.trySelect(n)
+		return c.selectStmt(n)
 	case *ir.SwitchStmt:
 		c.switchStmt(n)
 	case *ir.ForStmt:

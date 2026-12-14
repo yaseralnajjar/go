@@ -10,6 +10,13 @@
 
 TEXT _rt0_amd64_linux_ownership_handoff(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 #include "ownership_g0_amd64.h"
+	// Seed the scheduler's case ordering before the first dispatch.
+	// Xorshift needs nonzero state even if the timestamp is zero.
+	RDTSC
+	SHLQ $32, DX
+	ORQ AX, DX
+	ORQ $1, DX
+	MOVQ DX, runtime·ownershipHandoff+ownershipScheduler_selectState(SB)
 	CALL runtime·ownershipSchedule<ABIInternal>(SB)
 	XORL DI, DI
 	MOVL $231, AX // exit_group

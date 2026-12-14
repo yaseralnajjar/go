@@ -313,17 +313,22 @@ func (c *checker) finishWorkers() {
 	adapter.Body.Append(typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false))
 }
 
-func (c *checker) exchange(n, channel, value ir.Node, dst *ir.AssignStmt) ir.Node {
-	pos := n.Pos()
-	send := value != nil
-	if !send {
+// exchangeWord packs a scalar for immediate exchange or a delayed select.
+func exchangeWord(pos src.XPos, value ir.Node) ir.Node {
+	if value == nil {
 		value = ir.NewInt(pos, 0)
 	} else if value.Type().IsBoolean() {
 		conv := ir.NewConvExpr(pos, ir.OCONV, types.Types[types.TUINT8], value)
 		conv.SetTypecheck(1)
 		value = conv
 	}
-	args := ir.Nodes{typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR]), typecheck.Conv(value, types.Types[types.TUINT64]), ir.NewBool(pos, send)}
+	return typecheck.Conv(value, types.Types[types.TUINT64])
+}
+
+func (c *checker) exchange(n, channel, value ir.Node, dst *ir.AssignStmt) ir.Node {
+	pos := n.Pos()
+	send := value != nil
+	args := ir.Nodes{typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR]), exchangeWord(pos, value), ir.NewBool(pos, send)}
 	stmts := ir.TakeInit(n)
 	var result ir.Node = ir.BlankNode
 	if dst != nil {

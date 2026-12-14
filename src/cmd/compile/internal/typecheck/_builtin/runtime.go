@@ -338,6 +338,9 @@ func ownershipWrite(s string)
 func ownershipWriteln(s string)
 func ownershipFatal()
 func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer
+func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value uint64)
+func ownershipAwait() (int, bool)
+func ownershipChoose(ready uint64) int
 func ownershipChanReady(channel unsafe.Pointer, sending bool) bool
 func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int
 func ownershipWorkerID() int

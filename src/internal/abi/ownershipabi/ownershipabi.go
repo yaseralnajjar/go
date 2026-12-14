@@ -21,9 +21,10 @@ const (
 // spawn has a unique slot. Keep both limits powers of two so even builds
 // without optimization can index the fixed storage without a panic path.
 const (
-	MaxWorkers  = 64
-	MaxChannels = 4
-	MaxBuffered = 256
+	MaxWorkers     = 64
+	MaxChannels    = 4
+	MaxBuffered    = 256
+	MaxSelectCases = 64 // one bit per case in a readiness mask
 )
 
 // FuncFlagUnbounded marks a checked body without a worker progress bound.

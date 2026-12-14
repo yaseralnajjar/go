@@ -99,3 +99,83 @@ func TestOwnershipWaitQueues(t *testing.T) {
 		t.Fatalf("incomplete remove coverage: %v", removed)
 	}
 }
+
+func TestOwnershipChoose(t *testing.T) {
+	// Exhaust the small readiness sets and check sparse and dense masks
+	// spanning the entire word. Include repeated channels as separate bits.
+	check := func(mask uint64) {
+		t.Helper()
+		var seen uint64
+		for seed := uint64(1); seed <= 4096; seed++ {
+			i := runtime.OwnershipChoose(mask, seed)
+			if mask == 0 && i == -1 {
+				continue
+			}
+			if i < 0 || i >= 64 || mask&(1<<i) == 0 {
+				t.Fatalf("mask %#x seed %d: chose %d", mask, seed, i)
+			}
+			seen |= 1 << i
+		}
+		if seen != mask {
+			t.Fatalf("mask %#x: never chose %#x", mask, mask&^seen)
+		}
+	}
+	for i := range 256 {
+		check(uint64(i))
+	}
+	check(1 << 63)
+	check(1<<63 | 1<<32 | 1)
+	check(^uint64(0))
+}
+
+func FuzzOwnershipSelectors(f *testing.F) {
+	// Toggle main and the workers at both ends of the queue. A probe must
+	// leave all arms registered. A claim or cancellation removes every arm.
+	f.Add([]byte{64, 3, 0, 4, 63, 0, 128, 3, 129, 3, 131, 1, 0, 1})
+	var full []byte
+	for i := range 65 {
+		full = append(full, byte(i), byte(i%16))
+	}
+	for i := range 65 {
+		full = append(full, 129, byte(i%4))
+	}
+	f.Add(full)
+	f.Fuzz(func(t *testing.T, ops []byte) {
+		runtime.OwnershipTestSelectReset()
+		defer runtime.OwnershipTestSelectReset()
+		var order []uint8
+		var send, recv [66]uint8
+		ops = ops[:min(len(ops), 4096)]
+		for i := 0; i+1 < len(ops); i += 2 {
+			op, arg := ops[i], ops[i+1]
+			if op < 128 {
+				id := op%65 + 1
+				runtime.OwnershipTestSelectToggle(id, arg&3, arg>>2&3)
+				if j := slices.Index(order, id); j >= 0 {
+					order = slices.Delete(order, j, j+1)
+				} else {
+					order = append(order, id)
+					send[id], recv[id] = arg&3, arg>>2&3
+				}
+			} else {
+				channel, sending, claim := arg&3, op&2 != 0, op&1 != 0
+				var want uint8
+				for j, id := range order {
+					if sending && recv[id] == channel || !sending && send[id] == channel {
+						want = id
+						if claim {
+							order = slices.Delete(order, j, j+1)
+						}
+						break
+					}
+				}
+				if got := runtime.OwnershipTestSelectPeer(channel, sending, claim); got != want {
+					t.Fatalf("step %d: selected %d, want %d", i/2, got, want)
+				}
+			}
+			if !runtime.OwnershipTestSelectOrder(order) {
+				t.Fatalf("step %d: wrong queue links, want %v", i/2, order)
+			}
+		}
+	})
+}
