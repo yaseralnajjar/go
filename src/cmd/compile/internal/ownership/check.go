@@ -159,7 +159,7 @@ func Check(pkg *ir.Package) {
 		copyListElements(fn)
 		recordStringRelay(pkg, fn)
 	}
-	recordStringViews(pkg, checked)
+	recordViews(pkg, checked)
 	recordStringResults(pkg, checked)
 	protocol := planChannel(checked)
 	var replacementCalls []*ir.CallExpr
@@ -177,7 +177,7 @@ func Check(pkg *ir.Package) {
 		}
 		if fn.Sym().Linkname == "" && fn.Pragma&^ir.Noinline == 0 && concreteBody(fn) {
 			ir.WithFunc(fn, func() {
-				if !recordView(pkg, fn) && lowerFixedFactory(pkg, fn) {
+				if pkg.OwnershipSummaries[fn].Result != viewResult && lowerFixedFactory(pkg, fn) {
 					fact, ok := fixedFactorySummary(fn)
 					if !ok {
 						reject(fn, "cannot verify fixed slice factory")
@@ -245,15 +245,18 @@ func Check(pkg *ir.Package) {
 			fn.Pragma |= ir.Nosplit
 			continue
 		}
-		switch pkg.OwnershipSummaries[fn].Result {
+		summary := pkg.OwnershipSummaries[fn]
+		switch summary.Result {
 		case freshResult:
 			if cloneResult(fn) {
 				fn.Pragma |= ir.Nosplit
 				continue
 			}
 		case fixedSliceResult, viewResult:
-			fn.Pragma |= ir.Nosplit
-			continue // the entire body is a verified allocation or projection
+			if !summary.View.Dynamic {
+				fn.Pragma |= ir.Nosplit
+				continue // the entire body is a verified allocation or projection
+			}
 		}
 		c := checker{fn: fn, tables: tables, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
 		c.packetSlices = packets
@@ -266,12 +269,12 @@ func Check(pkg *ir.Package) {
 		c.frame = frameBindings(fn)
 		c.reborrows = inferReborrows(fn, c.ownedMaps)
 		if c.frame != nil {
-			// Only views of frame allocations or stack arrays
-			// have an independent check in an allocation frame.
+			// Keep only borrows whose storage the frame audit
+			// can reconstruct independently after escape analysis.
 			for v, l := range c.reborrows {
 				frameLoan := view(l.root.Type()) && c.frame[l.root] != nil
-				arrayView := view(v.Type()) && l.root.Type().IsArray()
-				if !frameLoan && !arrayView {
+				localView := view(v.Type()) && (l.root.Type().IsArray() || borrowedSliceParam(l.root) || stackSliceDef(l.root) != nil)
+				if !frameLoan && !localView {
 					delete(c.reborrows, v)
 				}
 			}
@@ -282,7 +285,7 @@ func Check(pkg *ir.Package) {
 			c.joined = inferJoinedLoans(fn)
 		}
 		c.localBorrows = localBorrows(fn, c.joined)
-		c.recordArrayViews()
+		c.recordStackViews()
 		if base.Errors() != before {
 			continue
 		}
@@ -335,7 +338,7 @@ func Check(pkg *ir.Package) {
 			}
 		}
 		for _, f := range fn.Type().Results() {
-			if view(f.Type) {
+			if view(f.Type) && !summary.View.Dynamic {
 				reject(fn, "cannot return a slice borrow")
 			}
 		}

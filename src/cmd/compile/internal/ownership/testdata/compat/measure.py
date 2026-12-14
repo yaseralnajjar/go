@@ -17,6 +17,17 @@ import tempfile
 cases = {
     "cmp.Or": ("cmp", "", "cmp.Or(0, 4) == 4"),
     "cmp.Compare and Less": ("cmp", "", "cmp.Compare(9, 4) == 1 && cmp.Less(-3, 4)"),
+    "slices.Clip": (
+        "slices",
+        """func clip() bool {
+            s:=make([]int,2,8)
+            c:=slices.Clip(s)
+            if len(c)!=2||cap(c)!=2{return false}
+            c[1]=7
+            return s[1]==7
+        }""",
+        "clip()",
+    ),
     "slices.Contains": ("slices", "", "slices.Contains([]int{4, 0, 9}, 9)"),
     "bits.OnesCount64": ("math/bits", "", "bits.OnesCount64(0x8000000000000003) == 3"),
     "binary.BigEndian": ("encoding/binary", "", "binary.BigEndian.Uint32([]byte{0, 0, 1, 2}) == 258"),
@@ -34,6 +45,30 @@ cases = {
     ),
     "unicode.IsDigit": ("unicode", "", "unicode.IsDigit('7') && unicode.IsDigit('١') && unicode.IsDigit('𝟘') && !unicode.IsDigit('x') && !unicode.IsDigit(-1)"),
     "utf16.IsSurrogate": ("unicode/utf16", "", "utf16.IsSurrogate(0xd801) && !utf16.IsSurrogate(127)"),
+    "bytes.Trim, TrimLeft, TrimRight and TrimSpace": (
+        "bytes",
+        """func trim() bool {
+            s:=[]byte{' ',0xcf,0x80,'a',0xcf,0x80,' '}
+            p:=bytes.TrimSpace(s)
+            l:=bytes.TrimLeft(p,"π")
+            r:=bytes.TrimRight(p,"π")
+            v:=bytes.Trim(p,"π")
+            if len(l)!=3 || len(r)!=3 || len(v)!=1 || v[0]!='a' {return false}
+            v[0]='b'
+            return s[3]=='b'
+        }""",
+        "trim()",
+    ),
+    "bytes.TrimPrefix and TrimSuffix": (
+        "bytes",
+        """func trim() bool {
+            s:=[]byte{'[','a',']'}
+            v:=bytes.TrimPrefix(s,[]byte{'['})
+            x:=bytes.TrimSuffix(v,[]byte{']'})
+            return len(x)==1 && cap(x)==2 && x[0]=='a'
+        }""",
+        "trim()",
+    ),
     "strings.Trim, TrimLeft, TrimRight and TrimSpace": (
         "strings",
         """func trim() bool {

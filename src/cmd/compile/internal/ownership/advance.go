@@ -18,7 +18,11 @@ func clampCapacity(as *ir.AssignStmt, x *ir.Name) bool {
 	if x.Class != ir.PPARAM || x.IsClosureVar() || x.Addrtaken() || as.X != x || as.Def || len(as.Init()) != 0 || !view(x.Type()) {
 		return false
 	}
-	s, ok := as.Y.(*ir.SliceExpr)
+	return clipsToLength(as.Y, x)
+}
+
+func clipsToLength(v ir.Node, x *ir.Name) bool {
+	s, ok := v.(*ir.SliceExpr)
 	return ok && s.Op() == ir.OSLICE3 && s.X == x && s.Low == nil && len(s.Init()) == 0 && currentLength(s.High, x) && currentLength(s.Max, x)
 }
 

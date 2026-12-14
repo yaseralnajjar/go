@@ -33,7 +33,9 @@ const (
 	fixedRecordResult    = 11 // record split at its only initialized slice field
 	appendWriterResult   = 12 // append-only function lowered to a bounded writer
 	elementsResult       = 13 // read-only slices whose spare capacity is unobservable
-	firstParamResult     = 14
+	dynamicViewResult    = 14 // projection with callee-checked bounds
+	lengthViewResult     = 15 // same start and length, possibly reduced capacity
+	firstParamResult     = 16
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -79,14 +81,20 @@ func validFreshResult(sig *types.Type, readOnly []byte) bool {
 func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
 	capacities := make(capacityProofs)
 	for _, fn := range checked {
+		fact := pkg.OwnershipSummaries[fn]
+		if fact.View.Dynamic {
+			p, _ := fn.Type().Param(viewParam(fn)).Nname.(*ir.Name)
+			if p == nil || writes[p] {
+				reject(fn, "returned slice view requires a read-only source during the call")
+			}
+		}
 		if !concreteDeclaration(fn) {
 			continue
 		}
-		fact := pkg.OwnershipSummaries[fn]
 		sig := fn.Type()
 		params := sig.RecvParams()
 		fact.ReadOnly = make([]byte, (len(params)+7)/8)
-		if fact.Result < viewResult || fact.Result == stringViewResult {
+		if fact.Result < viewResult || fact.Result == stringViewResult || fact.View.Dynamic {
 			if !fact.FrozenRow && sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
 				if !freshPointerType(sig) {
 					reject(fn, "invalid allocation size for a fresh pointer result")
@@ -96,6 +104,11 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 			}
 			for i, f := range params {
 				p, ok := f.Nname.(*ir.Name)
+				if i == 0 && fact.View.Dynamic {
+					// The call may share this source, but the result
+					// keeps it live beyond the call. Do not set ReadOnly.
+					continue
+				}
 				if i == 0 && fact.Result == stringViewResult {
 					if !ok || p == nil || writes[p] {
 						reject(fn, "string view may retain its input beyond the returned borrow")
@@ -214,15 +227,21 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		data = binary.AppendUvarint(data, prefixResult)
 		data = binary.AppendUvarint(data, fact.MinLength)
 		data = append(data, fact.WordOrder)
+	} else if fact.View.SameLength {
+		data = binary.AppendUvarint(data, lengthViewResult)
+	} else if fact.View.Dynamic {
+		data = binary.AppendUvarint(data, dynamicViewResult)
 	} else {
 		data = binary.AppendUvarint(data, fact.Result)
 	}
 	w.Write(data)
 	if fact.Result == viewResult {
-		if !viewSignature(fn) || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
+		if fn.Wrapper() || fn.Type().HasShape() || !viewSignature(fn, fact.View.Dynamic) || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
 			base.FatalfAt(fn.Pos(), "invalid slice view summary for %v", fn)
 		}
-		w.Write(appendView(nil, fact.View))
+		if !fact.View.Dynamic {
+			w.Write(appendView(nil, fact.View))
+		}
 	}
 	if fact.Result == fixedSliceResult {
 		if _, pending := typecheck.Target.OwnershipFixedLengths[fn]; pending || !validFixedSummary(fn, fact) {
@@ -260,7 +279,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	} else if fact.Result == messageResult {
 		validResult = messageSignature(sig) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == viewResult {
-		validResult = viewSignature(fn) && !readsParam(fact.ReadOnly, 0)
+		validResult = !fn.Wrapper() && !sig.HasShape() && viewSignature(fn, fact.View.Dynamic) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == stringViewResult {
 		validResult = stringViewType(sig) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.SliceField != 0 {
@@ -388,6 +407,14 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 			return nil, errors.New("invalid word order")
 		}
 		fact.WordOrder = order
+	}
+	if result == dynamicViewResult || result == lengthViewResult {
+		if arity == 0 {
+			return nil, errors.New("missing slice view source")
+		}
+		fact.Result = viewResult
+		fact.View.Dynamic = true
+		fact.View.SameLength = result == lengthViewResult
 	}
 	if result == viewResult {
 		low, okLow := summaryUint(r)

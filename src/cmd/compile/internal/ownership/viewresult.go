@@ -10,21 +10,101 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A returned view is a projection of the caller's backing storage. The
-// only accepted producer is a direct function with a single return of
-// its slice parameter, optionally sliced at constant bounds.
-func viewSignature(fn *ir.Func) bool {
+// Prove borrowed results bottom up. A wrapper may forward a view, but
+// two recursive functions cannot establish each other's provenance.
+func recordViews(pkg *ir.Package, funcs []*ir.Func) {
+	ir.VisitFuncsBottomUp(funcs, func(group []*ir.Func, recursive bool) {
+		if recursive {
+			return
+		}
+		for _, fn := range group {
+			if fn.Sym().Linkname != "" {
+				continue
+			}
+			// Instantiated bodies run the full checker in this package.
+			// A shared body never relies on a particular caller's bounds.
+			if fn.Type().HasShape() || fn.Wrapper() && fn.Dupok() {
+				if len(fn.Body) != 0 && fn.Pragma&^ir.Noinline == 0 {
+					recordDynamicView(pkg, fn)
+				}
+				continue
+			}
+			if !concreteBody(fn) {
+				continue
+			}
+			if stringViewType(fn.Type()) && returnsStringView(fn) {
+				saveSummary(pkg, fn, ir.OwnershipSummary{Result: stringViewResult})
+			} else if fn.Pragma&^ir.Noinline == 0 && !recordView(pkg, fn) {
+				recordDynamicView(pkg, fn)
+			}
+		}
+	})
+}
+
+// The compiler supplies a hidden leading dictionary to a shape body.
+// It cannot be the backing storage of a returned view.
+func viewParam(fn *ir.Func) int {
+	if fn.Type().HasShape() {
+		return 1
+	}
+	return 0
+}
+
+// A view never owns its backing storage. Constant projections impose
+// bounds on the caller. Dynamic projections must prove them in the body.
+func viewSignature(fn *ir.Func, dynamic bool) bool {
 	sig := fn.Type()
-	if sig.Recv() != nil || sig.NumParams() != 1 || sig.NumResults() != 1 || sig.IsVariadic() ||
-		sig.HasShape() || fn.Dupok() || fn.Wrapper() || fn.OClosure != nil {
+	i := viewParam(fn)
+	if sig.Recv() != nil || sig.NumParams() <= i || sig.NumResults() != 1 || sig.IsVariadic() || fn.OClosure != nil {
 		return false
 	}
-	p, r := sig.Param(0), sig.Result(0)
+	if fn.Wrapper() {
+		if !dynamic || !fn.Dupok() || sig.HasShape() || len(fn.Body) != 1 {
+			return false
+		}
+		call, ok := singleReturn(fn.Body[0]).(*ir.CallExpr)
+		if !ok || !viewAdapter(fn, call) {
+			return false
+		}
+	} else if sig.HasShape() {
+		if !dynamic || sig.Param(0).Sym == nil || sig.Param(0).Sym.Name != typecheck.LocalDictName {
+			return false
+		}
+	} else if fn.Dupok() {
+		return false
+	}
+	for _, f := range sig.Params()[i+1:] {
+		if !dynamic || !copyValue(f.Type) && !view(f.Type) {
+			return false
+		}
+	}
+	p, r := sig.Param(i), sig.Result(0)
 	return borrowFormal(p) && view(p.Type) && scalar(p.Type.Elem()) && r.Sym == nil && types.Identical(p.Type, r.Type)
 }
 
+// A generated adapter supplies its static dictionary and forwards
+// every source argument in order to a checked instantiation.
+func viewAdapter(fn *ir.Func, call *ir.CallExpr) bool {
+	target := directTarget(call)
+	if target == nil || !target.Type().HasShape() || len(call.Args) != fn.Type().NumParams()+1 ||
+		len(call.Args) != target.Type().NumParams() || call.GoDefer || call.IsDDD ||
+		!typecheck.Target.OwnershipSummaries[target].View.Dynamic ||
+		!(&checker{fn: fn}).dictionaryArg(call, target, call.Args[0]) {
+		return false
+	}
+	for i, p := range fn.Type().Params() {
+		if p.Nname != call.Args[i+1] || !types.Identical(p.Type, target.Type().Param(i+1).Type) {
+			return false
+		}
+	}
+	return true
+}
+
 func validView(v ir.OwnershipView) bool {
-	if v.Low < 0 || v.Low > maxOwnedBytes || v.High > maxOwnedBytes || v.Max > maxOwnedBytes {
+	if v.Dynamic {
+		return v.Low == 0 && v.High == 0 && v.Max == 0
+	}
+	if v.SameLength || v.Low < 0 || v.Low > maxOwnedBytes || v.High > maxOwnedBytes || v.Max > maxOwnedBytes {
 		return false
 	}
 	if v.High == -1 {
@@ -34,7 +114,7 @@ func validView(v ir.OwnershipView) bool {
 }
 
 func recordView(pkg *ir.Package, fn *ir.Func) bool {
-	if !viewSignature(fn) || len(fn.Body) != 1 {
+	if !viewSignature(fn, false) || len(fn.Body) != 1 {
 		return false
 	}
 	ret, ok := fn.Body[0].(*ir.ReturnStmt)
@@ -68,13 +148,113 @@ func recordView(pkg *ir.Package, fn *ir.Func) bool {
 	return true
 }
 
+// A dynamic view may start anywhere in the incoming slice. Every
+// return must project the original header, or supply nil. No local
+// allocation or second argument can supply even an empty result.
+// The ordinary body checker validates effects and the actual bounds.
+func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
+	if !viewSignature(fn, true) || pkg.OwnershipSummaries[fn].Result != 0 {
+		return
+	}
+	first, ok := fn.Type().Param(viewParam(fn)).Nname.(*ir.Name)
+	if !ok || first == nil || first.Curfn != fn || first.Class != ir.PPARAM || first.Addrtaken() || ir.Reassigned(first) {
+		return
+	}
+	seen, sameLength := false, true
+	for _, stmt := range fn.Body {
+		if ir.Any(stmt, func(n ir.Node) bool {
+			switch n := n.(type) {
+			case *ir.ReturnStmt:
+				if len(n.Init()) != 0 || len(n.Results) != 1 || !viewOf(n.Results[0], first) {
+					return true
+				}
+				seen = true
+				sameLength = sameLength && preservesLength(n.Results[0], first)
+			case *ir.ClosureExpr, *ir.GoDeferStmt:
+				return true
+			}
+			return false
+		}) {
+			return
+		}
+	}
+	if !seen {
+		return
+	}
+	saveSummary(pkg, fn, ir.OwnershipSummary{Result: viewResult, View: ir.OwnershipView{Dynamic: true, SameLength: sameLength}})
+}
+
+// A full-length projection keeps the original element coordinates,
+// even when a third index discards spare capacity. Require this fact
+// on every return, including returns through a wrapper.
+func preservesLength(v ir.Node, first *ir.Name) bool {
+	switch n := v.(type) {
+	case *ir.SliceExpr:
+		return n.X == first && n.Low == nil && (n.High == nil || currentLength(n.High, first))
+	case *ir.CallExpr:
+		return viewSource(n) == first && typecheck.Target.OwnershipSummaries[directTarget(n)].View.SameLength
+	}
+	return v == first
+}
+
+func viewOf(v ir.Node, first *ir.Name) bool {
+	if len(v.Init()) != 0 {
+		return false
+	}
+	if v == first || ir.IsNil(v) {
+		return true
+	}
+	if call, ok := v.(*ir.CallExpr); ok {
+		return viewSource(call) == first
+	}
+	s, ok := v.(*ir.SliceExpr)
+	return ok && (s.Op() == ir.OSLICE || s.Op() == ir.OSLICE3) && s.X == first
+}
+
+func (c *checker) returnView(ret *ir.ReturnStmt, v ir.Node) {
+	first := c.fn.Type().Param(viewParam(c.fn)).Nname.(*ir.Name)
+	if !viewOf(v, first) {
+		reject(v, "returned view must borrow the first argument")
+		return
+	}
+	if ir.IsNil(v) {
+		return
+	}
+	if call, ok := v.(*ir.CallExpr); ok {
+		c.bindView(call, ir.OwnershipViewCall{Source: first, Return: ret})
+		return
+	}
+	if c.borrow(v).root != first {
+		reject(v, "returned view lost its source")
+	}
+	if s, ok := v.(*ir.SliceExpr); ok && !s.Bounded() {
+		reject(v, "cannot return a slice borrow without proven bounds")
+	}
+}
+
 func viewSource(call *ir.CallExpr) *ir.Name {
 	fn := directTarget(call)
-	if fn == nil || len(call.Args) != 1 || len(call.Init()) != 0 || typecheck.Target.OwnershipSummaries[fn].Result != viewResult {
+	if fn == nil || len(call.Init()) != 0 || typecheck.Target.OwnershipSummaries[fn].Result != viewResult {
 		return nil
 	}
-	x, _ := call.Args[0].(*ir.Name)
+	i := viewParam(fn)
+	if len(call.Args) <= i || len(call.Args) != fn.Type().NumParams() {
+		return nil
+	}
+	x, _ := call.Args[i].(*ir.Name)
 	return x
+}
+
+func (c *checker) bindView(call *ir.CallExpr, proof ir.OwnershipViewCall) ir.OwnershipView {
+	c.checkedCall(call, false)
+	pkg := typecheck.Target
+	proof.Caller, proof.Callee = c.fn, directTarget(call)
+	proof.Bounds = pkg.OwnershipSummaries[proof.Callee].View
+	if pkg.OwnershipViews == nil {
+		pkg.OwnershipViews = make(map[*ir.CallExpr]ir.OwnershipViewCall)
+	}
+	pkg.OwnershipViews[call] = proof
+	return proof.Bounds
 }
 
 // With an omitted high index, low must be within len. Otherwise
@@ -92,6 +272,15 @@ func (c *checker) checkViewCall(call *ir.CallExpr, v ir.OwnershipView) {
 }
 
 func projectView(l loan, e extent, v ir.OwnershipView) (loan, extent) {
+	if v.Dynamic {
+		if v.SameLength {
+			// The high bound of the loan can overestimate accessible
+			// storage. Only the original length is a capacity guarantee.
+			return l, extent{e.length, e.length}
+		}
+		// A later constant subview must not restore a known offset.
+		return l.unknown(), extent{}
+	}
 	width := l.root.Type().Elem().Size()
 	limit := (l.hi - l.lo) / width
 	if v.Max >= 0 {
@@ -105,9 +294,101 @@ func projectView(l loan, e extent, v ir.OwnershipView) (loan, extent) {
 }
 
 func validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call *ir.CallExpr, parent ir.Node) bool {
-	return proof.Caller == fn && parent == proof.Def && proof.Def.Y == call &&
-		proof.Def.X == proof.Destination && proof.Destination.Defn == proof.Def &&
-		proof.Destination.Curfn == fn && proof.Source.Curfn == fn &&
-		directTarget(call) == proof.Callee && viewSource(call) == proof.Source &&
-		typecheck.Target.OwnershipSummaries[proof.Callee].View == proof.Bounds
+	if proof.Caller != fn || proof.Callee == nil || directTarget(call) != proof.Callee ||
+		proof.Source == nil || proof.Source.Curfn != fn || viewSource(call) != proof.Source ||
+		typecheck.Target.OwnershipSummaries[proof.Callee].View != proof.Bounds {
+		return false
+	}
+	if proof.Callee.Type().HasShape() && !(&checker{fn: fn}).dictionaryArg(call, proof.Callee, call.Args[0]) {
+		return false
+	}
+	if ret := proof.Return; ret != nil {
+		return proof.Def == nil && proof.Destination == nil && parent == ret && len(ret.Results) == 1 &&
+			ret.Results[0] == call && typecheck.Target.OwnershipSummaries[fn].View.Dynamic &&
+			fn.Type().Param(viewParam(fn)).Nname == proof.Source
+	}
+	return proof.Def != nil && parent == proof.Def && proof.Def.Y == call && proof.Destination != nil &&
+		proof.Def.X == proof.Destination && proof.Destination.Defn == proof.Def && proof.Destination.Curfn == fn
+}
+
+// Re-establish the source on the final IR after escape analysis.
+// No call-site proof can rescue a projection of a different allocation
+// or a header that was replaced after entry.
+func validDynamicView(fn *ir.Func, sameLength bool) bool {
+	if !viewSignature(fn, true) {
+		return false
+	}
+	first, ok := fn.Type().Param(viewParam(fn)).Nname.(*ir.Name)
+	if !ok || first == nil || first.Class != ir.PPARAM || first.Curfn != fn || first.Addrtaken() {
+		return false
+	}
+	seen := false
+	for _, stmt := range fn.Body {
+		if ir.Any(stmt, func(n ir.Node) bool {
+			switch n := n.(type) {
+			case *ir.ReturnStmt:
+				seen = true
+				if len(n.Results) != 1 {
+					return true
+				}
+				v := n.Results[0]
+				if sameLength && !preservesLength(v, first) {
+					return true
+				}
+				if v == first || ir.IsNil(v) {
+					return false
+				}
+				if call, ok := v.(*ir.CallExpr); ok {
+					// The frame audit also checks the exact call and callee.
+					return viewSource(call) != first
+				}
+				s, ok := v.(*ir.SliceExpr)
+				return !ok || s.X != first || (s.Op() != ir.OSLICE && s.Op() != ir.OSLICE3) || !s.Bounded()
+			case *ir.AddrExpr:
+				return n.X == first
+			case *ir.ClosureExpr, *ir.GoDeferStmt:
+				return true
+			}
+			return writesIndex(n, first, nil)
+		}) {
+			return false
+		}
+	}
+	return seen
+}
+
+// After verifying the call and its dictionary, replace a pure capacity
+// clamp with its one slice expression. The summary alone cannot authorize
+// this rewrite: a length-preserving function can still have side effects.
+func lowerViewClips(fn *ir.Func) {
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok || !as.Def {
+			return
+		}
+		call, ok := as.Y.(*ir.CallExpr)
+		if !ok || call.Type() == nil || !call.Type().IsSlice() || call.GoDefer || call.IsDDD || call.NoInline || len(call.KeepAlive) != 0 || call.RType != nil {
+			return
+		}
+		x := viewSource(call)
+		if x == nil || len(x.Init()) != 0 || !types.Identical(x.Type(), call.Type()) {
+			return
+		}
+		target := directTarget(call)
+		if target.Pragma&ir.Noinline != 0 || len(target.Body) != 1 || len(call.Args) != viewParam(target)+1 ||
+			!typecheck.Target.OwnershipSummaries[target].View.SameLength {
+			return
+		}
+		p, ok := target.Type().Param(viewParam(target)).Nname.(*ir.Name)
+		if !ok || p == nil || !clipsToLength(singleReturn(target.Body[0]), p) {
+			return
+		}
+		ir.WithFunc(fn, func() {
+			pos := call.Pos()
+			length := func() ir.Node { return typecheck.Expr(ir.NewUnaryExpr(pos, ir.OLEN, x)) }
+			s := ir.NewSliceExpr(pos, ir.OSLICE3, x, nil, length(), length())
+			s.SetBounded(true)
+			as.Y = typecheck.Expr(s)
+		})
+	})
 }

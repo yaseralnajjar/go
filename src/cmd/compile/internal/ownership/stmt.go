@@ -679,7 +679,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		var moved ir.Node
 		var prefix ir.Nodes
 		for i, v := range n.Results {
-			if ownsString(c.fn) {
+			if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic {
+				c.returnView(n, v)
+			} else if ownsString(c.fn) {
 				p, ok := v.(*ir.Name)
 				if !ok || c.strings[p] == nil || c.live[p] <= 0 {
 					reject(v, "cannot return a borrowed string")

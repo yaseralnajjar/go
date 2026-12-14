@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -241,6 +241,9 @@ func TestOwnershipLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("%d generations, %d resizes, peaks of %d objects and %d bytes", stats.acquired, stats.resizes, stats.peakObjects, stats.peakBytes)
+			if name == "bytetrim" && (stats.acquired != 1 || stats.peakBytes != 8193 || stats.resizes != 0) {
+				t.Fatalf("unexpected allocation during byte trim %+v", stats)
+			}
 			if name == "trim" && (stats.acquired != 2 || stats.peakObjects != 2 || stats.peakBytes != 8202) {
 				t.Fatalf("unexpected allocation during trim %+v", stats)
 			}

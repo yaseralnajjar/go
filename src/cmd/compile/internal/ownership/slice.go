@@ -66,19 +66,10 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		e := c.extents[parent]
 		var l loan
 		if call, ok := n.Y.(*ir.CallExpr); ok && parent != nil && viewSource(call) == parent {
-			c.checkedCall(call, false)
+			bounds := c.bindView(call, ir.OwnershipViewCall{Def: n, Source: parent, Destination: p})
 			l = c.borrow(parent)
 			if l.root == nil {
 				return n
-			}
-			fn := directTarget(call)
-			bounds := typecheck.Target.OwnershipSummaries[fn].View
-			pkg := typecheck.Target
-			if pkg.OwnershipViews == nil {
-				pkg.OwnershipViews = make(map[*ir.CallExpr]ir.OwnershipViewCall)
-			}
-			pkg.OwnershipViews[call] = ir.OwnershipViewCall{
-				Caller: c.fn, Callee: fn, Def: n, Source: parent, Destination: p, Bounds: bounds,
 			}
 			l, e = projectView(l, e, bounds)
 		} else {

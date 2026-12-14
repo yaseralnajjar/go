@@ -460,7 +460,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			c.value(a)
 			continue
 		}
-		if summary.Result != viewResult && c.temporarySlice(a, deferred) {
+		if (summary.Result != viewResult || i != viewParam(fn)) && c.temporarySlice(a, deferred) {
 			continue
 		}
 		if method && i == 0 && !deferred {
@@ -529,7 +529,10 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		}
 		// A certified imported borrow cannot introduce a write into a
 		// wrapper. Keep it in the overlap check against other arguments.
-		if !c.functions[fn] && readsParam(summary.ReadOnly, i) {
+		// A view producer only reads its source during this call.
+		// Bind the result separately so later writes through it are
+		// attributed to the caller's original backing storage.
+		if !c.functions[fn] && (readsParam(summary.ReadOnly, i) || i == 0 && summary.Result == viewResult) {
 			arg.readOnly = true
 			seen[l.root] = append(seen[l.root], arg)
 			continue

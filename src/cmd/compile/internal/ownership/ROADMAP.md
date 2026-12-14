@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v38 | Required for wider use |
+| Area | Available in v39 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,12 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Borrowed slices on v39.** The [checker](viewresult.go) now proves that dynamic projections and forwarded calls borrow the original first input. A caller can mutate a returned view, including one obtained through a checked generic instantiation. The compiler verifies each dictionary argument and checks the final projection after escape analysis. The [mixed storage tests](dynamicview_test.go) combine a caller's slice with local stack and heap allocations. The [clip tests](genericview_test.go) check that a retained length cannot be used as evidence of spare capacity.
+
+The [byte trim workload](testdata/bench/bytetrim/main.go) performed 196,608 calls using one 8,193-byte backing allocation with one release and no resizes. Tests compared the four rune-based trim functions with ordinary Go for all 65,536 two-byte inputs. The [boundary fuzzer](../../../../internal/byteview/trim_test.go) and [summary fuzzer](summary_test.go) each ran 250,000 executions.
+
+The [returned parameter](importrelay_test.go) and [invalid archive](mixed_test.go) tests initially expected old wire tags. Both passed after updating the fixtures and adding missing-source checks for both new tags. Including those reruns each profile passed 4,532 distinct tests and subtests without skips. All 110 benchmark programs passed in checked mode at each GOAMD64 level. The 440 ordinary binaries matched official Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v39-results.json) passed 36 of 37 programs. The import graph of `uuid.MustParse` remains unsupported.
 
 **Slice storage on v38.** The runtime can claim consecutive pages in the existing pool for a runtime-sized slice. Each acquisition stores its exact byte count. [Pressure tests](sized_linux_amd64_test.go) verify overflow and reuse, while [worker tests](sized_test.go) exercise self-append through growth and [race tests](../../../../runtime/ownership_linux_amd64_test.go) transfer ownership between producers and consumers. The [ledger](ledger_linux_amd64_test.go) verified 4,096 complete buffer transfers with a peak of one live 8,193-byte allocation.
 

@@ -37,21 +37,6 @@ func stringViewType(sig *types.Type) bool {
 	return true
 }
 
-// Prove borrowed results bottom up. A wrapper may forward a view, but
-// two recursive functions cannot establish each other's provenance.
-func recordStringViews(pkg *ir.Package, funcs []*ir.Func) {
-	ir.VisitFuncsBottomUp(funcs, func(group []*ir.Func, recursive bool) {
-		if recursive {
-			return
-		}
-		for _, fn := range group {
-			if concreteBody(fn) && fn.Sym().Linkname == "" && stringViewType(fn.Type()) && returnsStringView(fn) {
-				saveSummary(pkg, fn, ir.OwnershipSummary{Result: stringViewResult})
-			}
-		}
-	})
-}
-
 // Every result must borrow the original first argument. Computing the
 // bounds can involve scalar locals, range loops and predicates. The
 // string effect pass checks that no other use retains the first argument.

@@ -126,14 +126,23 @@ func localBorrowUse(p *ir.Name, def *ir.AssignStmt, parent, grand ir.Node) bool 
 	return false
 }
 
-// A local array view borrows a fixed stack slot. Preserve both the base
-// and the endpoints used to decide whether simultaneous loans overlap.
-func (c *checker) recordArrayViews() {
+// Save the expected root independently of the frame audit. For array
+// projections also preserve the exact endpoints of the initial borrow.
+func (c *checker) recordStackViews() {
 	for p, l := range c.reborrows {
-		if !view(p.Type()) || !l.root.Type().IsArray() {
+		if !view(p.Type()) {
 			continue
 		}
 		def := p.Defn.(*ir.AssignStmt)
+		if !l.root.Type().IsArray() {
+			if c.frame != nil && c.frame[l.root] == nil {
+				if c.localBorrows == nil {
+					c.localBorrows = make(map[*ir.Name]ir.OwnershipLocalBorrow)
+				}
+				c.localBorrows[p] = ir.OwnershipLocalBorrow{Def: def, Root: l.root}
+			}
+			continue
+		}
 		if _, parent := frameViewBinding(def); parent != nil {
 			// Only the first view takes the array's address.
 			continue
@@ -217,6 +226,18 @@ func CheckLocalBorrows(pkg *ir.Package) {
 			if b.View != nil {
 				if !validArrayView(fn, p, b) || oracle.Reassigned(p) {
 					reject(b.Def, "array view requires the original projection of a fixed stack slot")
+				}
+				continue
+			}
+			if p.Type().IsSlice() {
+				// The frame audit checked the source of each projection.
+				// The original storage must remain valid throughout the call.
+				root := b.Root
+				def := stackSliceDef(root)
+				if p.Curfn != fn || root.Curfn != fn || p.Defn != b.Def || b.Def.X != p ||
+					p.Esc() == ir.EscHeap || root.Esc() == ir.EscHeap || oracle.Reassigned(p) ||
+					!borrowedSliceParam(root) && (def == nil || def.Y.Esc() != ir.EscNone) {
+					reject(b.Def, "local slice view requires a stable source")
 				}
 				continue
 			}

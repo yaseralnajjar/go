@@ -247,8 +247,9 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 func CheckFixedSlices(pkg *ir.Package, optimize bool) {
 	checkFixedFactories(pkg)
 	checkFixedConsumers(pkg, optimize, reject)
-	if optimize {
+	if optimize && base.Errors() == 0 {
 		for _, fn := range pkg.Funcs {
+			lowerViewClips(fn)
 			lowerSliceEqual(fn)
 		}
 	}

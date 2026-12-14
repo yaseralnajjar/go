@@ -33,8 +33,8 @@ type OwnershipSubdict struct {
 	Slot           int64
 }
 
-// OwnershipLocalBorrow identifies a scalar or array on the stack, or the
-// assignments that select a stack slot for a rebindable pointer.
+// OwnershipLocalBorrow identifies a stack slot, a slice supplying a
+// view, or the assignments that select a rebindable pointer's target.
 type OwnershipLocalBorrow struct {
 	Def   *AssignStmt
 	Root  *Name
@@ -177,10 +177,12 @@ type OwnershipRange struct {
 	Low, High int64
 }
 
-// OwnershipView describes a constant slice of the sole incoming parameter.
-// High and Max are -1 when omitted.
+// OwnershipView describes a borrow of the first parameter. Constant views
+// use -1 for omitted bounds. Dynamic views carry no bounds.
 type OwnershipView struct {
 	Low, High, Max int64
+	Dynamic        bool
+	SameLength     bool // dynamic projection retaining the original start and length
 }
 
 // OwnershipFrameCall records the binding and the facts used to prove
@@ -191,11 +193,13 @@ type OwnershipFrameCall struct {
 	SliceLen, SliceCap, SliceField uint64
 }
 
-// OwnershipViewCall is a borrow with no independent drop obligation.
+// OwnershipViewCall binds a returned borrow to either a declaration or
+// an immediate return. Neither creates an independent drop obligation.
 type OwnershipViewCall struct {
 	Caller, Callee      *Func
 	Def                 *AssignStmt
 	Source, Destination *Name
+	Return              *ReturnStmt
 	Bounds              OwnershipView
 }
 

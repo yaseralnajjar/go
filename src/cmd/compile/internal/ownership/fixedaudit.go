@@ -31,8 +31,9 @@ type fixedAudit struct {
 	records     map[*ir.Name]*ir.AssignStmt // allocation record to initializer
 	statements  map[ir.Node]ir.Node
 	views       map[*ir.Name]viewBinding
-	moves       map[*ir.Name]*ir.Name // destination to previous binding
-	slots       map[*ir.Name]int      // cleanup position of a moved allocation
+	stackSlices map[*ir.Name]*ir.AssignStmt // stack sources for returned or projected views
+	moves       map[*ir.Name]*ir.Name       // destination to previous binding
+	slots       map[*ir.Name]int            // cleanup position of a moved allocation
 	defined     map[*ir.Name]bool
 	exits       int
 	loops       []int // live prefix preserved by break and continue
@@ -43,6 +44,10 @@ type fixedAudit struct {
 
 func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, string)) {
 	for _, fn := range pkg.Funcs {
+		if view := pkg.OwnershipSummaries[fn].View; view.Dynamic && !validDynamicView(fn, view.SameLength) {
+			report(fn, "frame audit: invalid returned slice projection")
+			continue
+		}
 		calls := pkg.OwnershipFrameCalls[fn]
 		if call := cloneWrapper(fn); call != nil && call.NoInline {
 			continue
@@ -133,6 +138,11 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			a.findMoves(fn, oracle)
 		}
 		a.findViews(fn)
+		for v, b := range pkg.OwnershipLocalBorrows[fn] {
+			if v.Type().IsSlice() && b.View == nil && (a.views[v].owner != b.Root || a.stackSlices[b.Root] == nil && !borrowedSliceParam(b.Root)) {
+				report(v, "frame audit: missing local slice source")
+			}
+		}
 		a.containersIn(pkg, fn, calls)
 		if a.uses(fn, nil) {
 			for as := range a.containers {
@@ -265,7 +275,7 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 		}
 		for _, stmt := range list {
 			if as, ok := stmt.(*ir.AssignStmt); ok {
-				if p, ok := as.X.(*ir.Name); ok && (a.owners[p].def == as || a.views[p].source != nil && p.Defn == as) {
+				if p, ok := as.X.(*ir.Name); ok && (a.owners[p].def == as || a.stackSlices[p] == as || a.views[p].source != nil && p.Defn == as) {
 					a.defined[p] = false
 				}
 			}
@@ -374,6 +384,17 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		}
 	}
 	if as, ok := n.(*ir.AssignStmt); ok {
+		if p, ok := as.X.(*ir.Name); ok && a.stackSlices[p] == as {
+			if _, seen := a.defined[p]; seen || a.statements[as] != parent {
+				a.fail(as, "invalid stack slice declaration")
+				return false
+			}
+			if ir.DoChildrenWithHidden(as, func(child ir.Node) bool { return !a.uses(child, as) }) {
+				return false
+			}
+			a.defined[p] = true
+			return true
+		}
 		if v, root := frameViewBinding(as); root != nil && a.views[v].source == root {
 			if _, seen := a.defined[v]; seen || !a.defined[root] || a.statements[as] != parent {
 				a.fail(as, "invalid slice view declaration")

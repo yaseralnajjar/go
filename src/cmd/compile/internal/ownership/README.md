@@ -112,7 +112,22 @@ Borrowing `&s[2]` in place of `&s[3]` would overlap the second loan. Unknown off
 
 A [runtime-sized allocation](sized.go) can use a local integer or parameter when dominating tests establish `0 <= n && n <= m` and a finite upper bound for `m` within the addressable byte limit. For example, after `if n < 0 || n > m || m > 8193 { return }`, a function can allocate `make([]int, n, m)`, `make([]byte, n)` or `make([]uint32, 0, m)`. Only unchanged counts are eligible. The [frame audit](fixedaudit.go) checks both arguments and the element width again. [Traces](sized_linux_amd64_test.go) include release of spare capacity after recovery.
 
-A [returned view](viewresult.go) can also come from another package. A direct function can return its sole slice argument or a constant projection such as `return s[1:3:3]`. Each caller must establish the required length or capacity before the call. The result must be bound to a local name. The [post-escape audit](fixedaudit.go) checks that the call, source and destination still match the original proof. The result borrows the backing store and has no separate release.
+A [returned view](viewresult.go) borrows its backing store and has no separate release. A direct function can return its sole slice argument or a constant projection such as `return s[1:3:3]`. Each caller must establish the required length or capacity. For runtime bounds, the callee has to establish safety on every return.
+
+```go
+func window[S ~[]E, E any](s S, lo, hi int) S {
+	if 0 <= lo && lo <= hi && hi <= len(s) {
+		return s[lo:hi]
+	}
+	return nil
+}
+```
+
+This [generic example](genericview_test.go) works for scalar elements. The checker follows the first source parameter past the compiler's hidden type dictionary. The header must be stable, and the callee may only read through that argument. The caller can subsequently write through the result. It may bind the call to a local or return it directly from another verified producer. Passing another parameter as the source of a forwarded result, keeping a view across a possible release, or replacing the original header invalidates the proof. Recursive functions cannot certify one another.
+
+Each runtime projection conservatively borrows the full root with no minimum length. When all returns preserve the start and length, as in `slices.Clip`, the checker retains the known minimum length. It discards any guarantee of spare capacity. The [post-escape audit](fixedaudit.go) reconstructs the caller, callee, dictionary, source and destination or forwarding return. It also verifies the original storage in [functions with mixed allocations](dynamicview_test.go). An optimized build can replace an exact capacity clamp with a full slice expression after these checks. The [code generation test](genericview_test.go) keeps effectful and explicitly non-inlined calls intact.
+
+The [byte trim functions](../../../../bytes/ownership_trim.go) use this contract to return mutable subslices without copying. Prefix and suffix mismatches return the original input. Trimming all leading bytes returns nil, while trimming only from the right preserves the capacity of a non-nil slice. [Shared routines](../../../../internal/byteview/trim.go) locate UTF-8 boundaries in string and byte inputs, including malformed sequences.
 
 [Recovery](bounds.go) checks multiple indexed reads, integer divisions, remainders and shifts in a single expression. With a proven recovery path, a guard can protect an assignment, a return or an `if` condition. For simultaneous assignments to names, all right sides must succeed before any store. A failed return leaves named results available to deferred handlers with their previous values. Each operand of `&&` and `||` carries its own guards so a skipped operand cannot cause a panic.
 
@@ -894,11 +909,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v38-results.json) accepted 33 of 34 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 34 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v39-results.json) accepted 36 of 37 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 37 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 108 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 432 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 110 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 440 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v38-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v38-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v38-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v38-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v39-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v39-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v39-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v39-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -917,6 +932,28 @@ For a one-byte delimiter, [strings.Replace](../../../../strings/ownership.go) sc
 
 ```sh
 GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --baseline-ownership-go "$V27/bin/go" --workload rewrite --samples 51
+```
+
+The [clipping workload](testdata/bench/clip/main.go) takes 1,048,576 variable windows, clips the capacity of each one and writes through it. The [byte trim workload](testdata/bench/bytetrim/main.go) trims spaces, a prefix and a suffix from the same buffer 65,536 times. Throughput counts windows for clipping and calls for byte trimming. The string trim and byte view rows rerun earlier workloads. Each comparison alternated 51 samples per mode on CPU 4 with `GOMAXPROCS=1`.
+
+| Workload | Mode | Median compile ms | Median wall ms | p95 wall ms | Median CPU ms | CPU % | Median peak KiB | Units/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [clip](testdata/bench/results/linux-amd64-v39-clip.json) | Ordinary | 10.15 | 2.03 | 2.73 | 1.35 | 65.2 | 1,664 | 517,757,781 |
+| [clip](testdata/bench/results/linux-amd64-v39-clip.json) | Ownership | 9.53 | 2.60 | 4.19 | 1.92 | 74.8 | 32 | 403,239,059 |
+| [bytetrim](testdata/bench/results/linux-amd64-v39-bytetrim.json) | Ordinary | 10.51 | 2.61 | 3.33 | 1.72 | 69.7 | 1,652 | 75,212,057 |
+| [bytetrim](testdata/bench/results/linux-amd64-v39-bytetrim.json) | Ownership | 9.59 | 2.61 | 3.71 | 2.11 | 78.1 | 44 | 75,242,337 |
+| [trim](testdata/bench/results/linux-amd64-v39-trim.json) | Ordinary | 8.83 | 9.90 | 13.76 | 8.74 | 87.6 | 1,672 | 13,241,380 |
+| [trim](testdata/bench/results/linux-amd64-v39-trim.json) | Ownership | 9.25 | 9.30 | 11.40 | 8.26 | 86.0 | 72 | 14,096,513 |
+| [byteview](testdata/bench/results/linux-amd64-v39-byteview.json) | Ordinary | 8.16 | 8.43 | 9.49 | 7.30 | 85.0 | 6,328 | 3,982,091,858 |
+| [byteview](testdata/bench/results/linux-amd64-v39-byteview.json) | Ownership | 8.26 | 1.39 | 1.54 | 0.59 | 49.1 | 4 | 24,216,255,776 |
+
+Ownership reduced median peak RSS in all four comparisons. Clipping took 28% longer at the median and had higher p95 latency. Byte trimming matched the median wall time to two decimal places and used more CPU time. The string trim and byte view runs used less CPU time and finished sooner. These short process measurements include startup and teardown.
+
+```sh
+for w in clip bytetrim trim byteview
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 51
+done
 ```
 
 The [trim workload](testdata/bench/trim/main.go) removes Unicode and ASCII whitespace around a 4,096-byte payload using two cutsets. The [split workload](testdata/bench/cut/main.go) reads an HTTP header with two calls to Cut and one call to CutPrefix. Throughput counts calls for those workloads. The other rows revisit conversions, append and allocation workloads described below. All comparisons use 51 alternating runs on CPU 4 with `GOMAXPROCS=1`. Compiler time excludes linking. Wall time includes startup. RSS samples can miss short-lived peaks.

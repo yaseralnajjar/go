@@ -29,7 +29,7 @@ func TestArrayViewIdentity(t *testing.T) {
 			def := ir.NewAssignStmt(pos, p, v)
 			def.Def, p.Defn = true, def
 			c := checker{reborrows: map[*ir.Name]loan{p: {root: root}}}
-			c.recordArrayViews()
+			c.recordStackViews()
 			b := c.localBorrows[p]
 			if !validArrayView(fn, p, b) {
 				t.Fatal("rejected original view")

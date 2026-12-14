@@ -53,6 +53,40 @@ func frameViewBinding(as *ir.AssignStmt) (dst, root *ir.Name) {
 	return dst, root
 }
 
+// A parameter's backing storage is already borrowed for this call.
+// Its original header must be the only one reaching a projection.
+func borrowedSliceParam(x *ir.Name) bool {
+	return x.Class == ir.PPARAM && view(x.Type()) && !x.Addrtaken() && !x.IsClosureVar() && !ir.Reassigned(x)
+}
+
+// An immutable local header initialized from fresh stack storage has
+// the lifetime of its declaration. No allocation record is involved.
+func stackSliceDef(x *ir.Name) *ir.AssignStmt {
+	if x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || !view(x.Type()) {
+		return nil
+	}
+	as, ok := x.Defn.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != x || as.Y == nil || len(as.Y.Init()) != 0 {
+		return nil
+	}
+	switch v := as.Y.(type) {
+	case *ir.MakeExpr:
+		if v.Op() != ir.OMAKESLICE || bound(v.Len, -1) < 0 || bound(v.Cap, 0) < 0 || ownedMake(v) {
+			return nil
+		}
+	case *ir.CompLitExpr:
+		if v.Op() != ir.OSLICELIT || v.Prealloc != nil {
+			return nil
+		}
+	default:
+		return nil
+	}
+	if ir.Reassigned(x) {
+		return nil
+	}
+	return as
+}
+
 // Each projection borrows its immediate source, but only the first
 // view takes a snapshot of the owner's current storage generation.
 type viewBinding struct {
@@ -75,7 +109,21 @@ func (a *fixedAudit) findViews(fn *ir.Func) {
 		if parent, ok := a.views[src]; ok {
 			b.first, b.owner = parent.first, parent.owner
 		} else if a.owners[src].def == nil && a.storage[src] == nil {
-			return
+			if a.defined == nil || !view(dst.Type()) {
+				return
+			}
+			if borrowedSliceParam(src) {
+				a.defined[src] = true
+			} else {
+				def := stackSliceDef(src)
+				if def == nil || def.Y.Esc() != ir.EscNone {
+					return
+				}
+				if a.stackSlices == nil {
+					a.stackSlices = make(map[*ir.Name]*ir.AssignStmt)
+				}
+				a.stackSlices[src] = def
+			}
 		}
 		if a.views == nil {
 			a.views = make(map[*ir.Name]viewBinding)
