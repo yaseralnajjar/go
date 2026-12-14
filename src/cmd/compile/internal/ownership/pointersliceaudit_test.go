@@ -59,16 +59,68 @@ func TestPointerSliceAudit(t *testing.T) {
 	store := call("ownershipReplacePointer", s, index, q, ir.NewUintptr(pos, 1))
 	wrongSize := call("ownershipReplacePointer", s, index, q, ir.NewUintptr(pos, 8))
 	reset := ir.NewAssignStmt(pos, q, ir.NewNilExpr(pos, ptr))
+	v := local("v", ptr)
+	idx := ir.NewIndexExpr(pos, s, index)
+	idx.SetType(ptr)
+	load := ir.NewAssignStmt(pos, v, idx)
+	load.Def = true
+	v.Defn = load
+	fn.Dcl = append(fn.Dcl, v)
+	read := ir.NewAssignStmt(pos, local("dst", ptr), v)
 	ret := ir.NewReturnStmt(pos, nil)
 	exit := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{ret}, nil)
 	previous := typecheck.Target
 	defer func() { typecheck.Target = previous }()
 	typecheck.Target = &ir.Package{OwnershipAppends: map[*ir.CallExpr]*ir.Name{app: record}}
+	temp := local("temp", ptr)
+	temp.SetAutoTemp(true)
+	acquire := func(size int64) ir.Node {
+		alloc := call("ownershipAlloc", ir.NewUintptr(pos, size))
+		alloc.SetType(ptr)
+		return ir.NewAssignStmt(pos, temp, alloc)
+	}
+	inline := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{s, temp})
+	inline.SetType(s.Type())
+	typecheck.Target.OwnershipAppends[inline] = record
+	add := ir.NewAssignStmt(pos, s, inline)
+	finish := ir.NewAssignStmt(pos, temp, ir.NewNilExpr(pos, ptr))
+	cut := local("cut", types.Types[types.TINT])
+	cut.SetAutoTemp(true)
+	split := ir.NewAssignStmt(pos, cut, index)
+	one := ir.NewAssignStmt(pos, cut, ir.NewInt(pos, 1))
+	two := ir.NewAssignStmt(pos, cut, ir.NewInt(pos, 2))
+	tail := ir.NewSliceExpr(pos, ir.OSLICE, s, cut, nil, nil)
+	tail.SetBounded(true)
+	drop := call("ownershipDropPointers", tail, ir.NewUintptr(pos, 1))
+	keep := func(high ir.Node) *ir.AssignStmt {
+		head := ir.NewSliceExpr(pos, ir.OSLICE, s, nil, high, nil)
+		head.SetBounded(true)
+		return ir.NewAssignStmt(pos, s, head)
+	}
 	for _, tc := range []struct {
 		name  string
 		body  ir.Nodes
 		valid bool
 	}{
+		{"keep all", ir.Nodes{birth, seed, push, clear, one, drop, keep(cut), drain, backing}, true},
+		{"beyond initialized", ir.Nodes{birth, seed, push, clear, two, drop, keep(cut), drain, backing}, false},
+		{"lost length at join", ir.Nodes{birth, seed, ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{push, clear}, nil), one, drop, keep(cut), drain, backing}, false},
+		{"stale length", ir.Nodes{birth, seed, push, clear, split, drop, keep(cut), one, drop, keep(cut), drain, backing}, false},
+		{"suffix", ir.Nodes{birth, seed, push, clear, split, drop, keep(cut), drain, backing}, true},
+		{"uninitialized split", ir.Nodes{birth, seed, push, clear, drop, keep(cut), drain, backing}, false},
+		{"different split", ir.Nodes{birth, seed, push, clear, split, drop, keep(index), drain, backing}, false},
+		{"uncommitted suffix", ir.Nodes{birth, seed, push, clear, split, drop, drain, backing}, false},
+		{"missing suffix", ir.Nodes{birth, seed, push, clear, split, keep(cut), drain, backing}, false},
+		{"live suffix", ir.Nodes{birth, seed, push, clear, load, split, drop, keep(cut), read, drain, backing}, false},
+		{"fresh temporary", ir.Nodes{birth, seed, acquire(1), add, finish, drain, backing}, true},
+		{"uninitialized temporary", ir.Nodes{birth, seed, add, finish, drain, backing}, false},
+		{"stale temporary", ir.Nodes{birth, seed, acquire(1), finish, add, finish, drain, backing}, false},
+		{"aliased temporary", ir.Nodes{birth, seed, ir.NewAssignStmt(pos, temp, p), add, finish, drain, backing}, false},
+		{"undersized allocation", ir.Nodes{birth, seed, acquire(0), add, finish, drain, backing}, false},
+		{"conditional temporary", ir.Nodes{birth, seed, ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{acquire(1)}, nil), add, finish, drain, backing}, false},
+		{"borrow ends", ir.Nodes{birth, seed, push, clear, load, read, store, reset, drain, backing}, true},
+		{"stale borrow", ir.Nodes{birth, seed, push, clear, load, store, reset, read, drain, backing}, false},
+		{"released borrow", ir.Nodes{birth, seed, push, clear, load, drain, backing, read}, false},
 		{"replace", ir.Nodes{birth, seed, push, clear, store, reset, drain, backing}, true},
 		{"wrong replacement width", ir.Nodes{birth, seed, push, clear, wrongSize, reset, drain, backing}, false},
 		{"uncleared replacement", ir.Nodes{birth, seed, push, clear, store, drain, backing}, false},
@@ -94,4 +146,60 @@ func TestPointerSliceAudit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Compare the minimum-length analysis with the exact set of initialized
+// lengths on all paths of a small graph. Bit i represents a length of i.
+func FuzzPointerCuts(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("pointer.slice.fuzz", "fuzz")
+	s := ir.NewNameAt(pos, pkg.Lookup("s"), types.NewSlice(types.NewPtr(types.Types[types.TINT])))
+	f.Add([]byte{0, 0, 0, 9, 12, 1})
+	f.Add([]byte{0, 2, 5})
+	f.Add([]byte{0, 0, 3, 5, 4, 8, 3})
+	f.Fuzz(func(t *testing.T, ops []byte) {
+		flow := forwardFlow{stmt: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
+		g := flowGraph{forward: &flow}
+		entry := new(flowPoint)
+		current := entry
+		cuts := make(map[*flowPoint]ir.Node)
+		lengths := uint64(1)
+		valid := true
+		for _, op := range ops[:min(len(ops), 48)] {
+			p, join := new(flowPoint), new(flowPoint)
+			g.edge(current, p)
+			g.edge(p, join)
+			before := lengths
+			k := int64(op >> 3 & 7)
+			switch op & 3 {
+			case 0:
+				app := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{s, ir.NewNilExpr(pos, s.Type().Elem())})
+				flow.stmt[p] = ir.NewAssignStmt(pos, s, app)
+				lengths <<= 1
+			case 1, 2:
+				if lengths&((1<<k)-1) != 0 {
+					valid = false
+				}
+				if op&3 == 1 || k == 0 {
+					cuts[p] = ir.NewInt(pos, k)
+					lengths = 1 << k
+				} else {
+					cuts[p] = ir.NewBinaryExpr(pos, ir.OSUB, ir.NewUnaryExpr(pos, ir.OLEN, s), ir.NewInt(pos, k))
+					lengths >>= k
+				}
+			case 3:
+				flow.stmt[p] = ir.NewAssignStmt(pos, s, nil)
+				lengths = 1
+			}
+			if op&4 != 0 {
+				g.edge(current, join)
+				lengths |= before
+			}
+			current = join
+		}
+		if got := validPointerCuts(&flow, entry, s, cuts); got != valid {
+			t.Fatalf("validPointerCuts = %t, want %t for %x", got, valid, ops)
+		}
+	})
 }

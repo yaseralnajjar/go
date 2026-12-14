@@ -267,30 +267,57 @@ Shared channels and maps with integer or string keys use [word storage](word.go)
 
 ### Slices of owned pointers
 
-A [private list](pointerslice.go) starts with a zero declaration. Each append moves a named non-nil owner of a positive-size pointer-free object. Use a checked factory, a channel receive or a local allocation. Each element remains owned by the list. Indexed accesses have to prove the index in range. A range value borrows the pointed-to object for that iteration.
+A [private pointer slice](pointerslice.go) starts empty. Use a zero declaration, nil or a constant-capacity make with length zero that fits on the stack. Each initialized slot owns a non-nil pointer to a positive-size, pointer-free object. Append a local owner, a channel result bound to a local, a call to a checked factory, `new(T)` or the address of a small record or array literal.
 
 ```go
-var list []*point
-for i := range n {
-	p := new(point)
-	p.x = i
-	list = append(list, p)
-}
-for _, p := range list {
-	p.x++
-}
+list := make([]*point, 0, 16)
+list = append(list, &point{x: 1})
+first := list[0]
+list = append(list, &point{x: 2})
+list[0] = &point{x: first.x + 1}
+list = list[:1]
 ```
 
-An indexed replacement can move a named owner, call a checked factory or use `new`. For example, `for i := range list { list[i] = new(point) }` replaces every element. The old element remains live while the right side runs. If acquisition fails, cleanup still owns the original element. On success the runtime installs the new pointer before freeing the old element.
+An indexed borrow such as `first` follows the object through array growth. Distinct constant indices denote disjoint objects. Dynamic indices may overlap any entry. The [control-flow analysis](flow.go) separates evaluation of the index and right side of a single assignment from the final store. The last read of `first` can supply its own replacement. A subsequent use, even on one branch or a later loop iteration, would prevent the replacement. This separation takes inspiration from [rustc's two-phase borrows](https://rustc-dev-guide.rust-lang.org/borrow_check/two_phase_borrows.html) and follows [Go's assignment order](https://go.dev/ref/spec#Assignments).
 
-A range value or deferred element borrow prevents replacement. A defer can refer to a function-scope slice element across appends because only the pointer array moves. A deferred element borrow of a block-local slice would outlive the owning scope and is rejected. The compiler also rejects copies of the header, direct address-taking of slots, reslicing, clearing, appending while iterating and unproved aliases. These restrictions keep the initialized entries exactly in the range from zero to the current length. Support for ordinary slices of pointer-free values is separate.
+For an incoming heap owner, the runtime installs the new pointer before releasing the old one. A failing factory leaves the original element intact for cleanup. When the source is an unaliased stack allocation, `new(T)` or a literal, a scalar or pointer-free aggregate up to 128 bytes can reuse the existing object. This requires that its identity cannot be observed. Literal fields are evaluated in order and saved before the first write. A range value borrows its element for the iteration. An outstanding range value or deferred element borrow prevents replacement. A deferred element can survive array growth when the list lives until function exit.
 
-The [lowering audit](pointersliceaudit.go) checks the source slot, the storage record and the clear that follows each move. The same control-flow traversal used by the string verifier requires matching obligations on all incoming edges. [Native traces](pointerslice_linux_amd64_test.go) check normal and early returns, partial initialization at panic, worker cancellation, loop exits and the release of overflow mappings. [Capacity tests](pointerslice_test.go) compare every growth step to ordinary compilation. The stack buffer follows the standard append policy, including when the caller reads capacity. A move of the array retires only the old array. Exiting the scope first frees each element in reverse order and then the last backing array.
+A [prefix assignment](pointerslice.go) keeps the original base and capacity. The compiler must prove that the new length is at most the number of initialized elements, even though Go permits reslicing a slice up to capacity. `list = list[:0]` releases all elements in reverse order and keeps the backing array for reuse. A nonempty slice can also drop a suffix with `list = list[:len(list)-1]` when a preceding check or append proves the length. Shortening is disallowed across outstanding element loans or while ranging over the slice. Header copies, clearing slots, addresses of slots and arbitrary reslicing remain unsupported.
+
+The [lowering audit](pointersliceaudit.go) checks source slots, temporary allocations, factory guards, backing records and the clears after transfers. A second traversal follows initialized lengths through joins and loop conditions. It checks the split between a released suffix and the retained prefix independently of the source bounds analysis. [Model tests](pointersliceaudit_test.go) compare this analysis with the exact set of lengths reachable on small graphs. [Native traces](pointerslice_linux_amd64_test.go) cover partial initialization on panic, early returns, cancellation, loop exits, truncation, reuse and overflow mappings. [Capacity tests](pointerslice_test.go) compare growth with ordinary Go. Moving the pointer array retires only the old array. Exiting the scope releases each remaining element in reverse order and then the backing array.
 
 The [runtime model test](../../../../runtime/ownership_linux_amd64_test.go) checks address uniqueness, zeroing and contents after replacing elements in overflow pages. To vary the allocation and replacement order, run the following from `src/runtime` with the branch toolchain.
 
 ```sh
 ../../bin/go test -tags=goownership -run '^$' -fuzz '^FuzzOwnershipPointerSlots$' -fuzztime=40s -parallel=2 .
+```
+
+#### Reusing an owned element
+
+The [replacement workload](testdata/bench/pointerreplace/main.go) updates 8,192 entries 128 times. Each update consumes a fresh local pointer. Reusing the destination removes one allocation and release per update. The [fill and clear workload](testdata/bench/pointercycle/main.go) appends 4,096 records, reads each old record to construct a replacement, sums the fields and releases every record. It repeats this cycle 128 times. An operation is one replacement in the first workload and one record processed in the second.
+
+Each comparison used 51 alternating samples on CPU 4 with GOMAXPROCS=1. The first run preceded a refactor of the flow analysis. The repeat used rebuilt toolchains. The checked comparison uses [37fae052](https://github.com/yaseralnajjar/go/commit/37fae052) as its baseline. Timings include process startup. CPU percentage divides total CPU time by total elapsed time. The harness samples the Linux RSS high-water mark, which can undercount short runs. The longer replacement run makes sampling more reliable than the default eight passes.
+
+| Workload | Mode | Compile ms | Elapsed ms | p95 ms | CPU ms | CPU % | Peak KiB | Operations/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Replacement, first](testdata/bench/results/linux-amd64-v20-pointerreplace-first.json) | Ordinary | 12.08 | 13.93 | 16.58 | 12.20 | 86.8 | 6,244 | 75,255,729 |
+| Replacement, first | Ownership | 11.56 | 2.11 | 2.65 | 1.28 | 63.3 | 628 | 497,811,876 |
+| [Replacement, repeat](testdata/bench/results/linux-amd64-v20-pointerreplace-repeat.json) | Ordinary | 11.96 | 15.46 | 18.58 | 13.40 | 82.6 | 6,204 | 67,823,873 |
+| Replacement, repeat | Ownership | 11.68 | 2.09 | 2.73 | 1.39 | 67.2 | 628 | 501,563,656 |
+| [Checked comparison, first](testdata/bench/results/linux-amd64-v20-pointerreplacepaired-first.json) | 37fae052 | 11.27 | 50.72 | 68.36 | 45.67 | 88.9 | 692 | 20,675,606 |
+| Checked comparison, first | Ownership | 11.91 | 2.09 | 2.37 | 1.30 | 64.6 | 628 | 500,829,399 |
+| [Checked comparison, repeat](testdata/bench/results/linux-amd64-v20-pointerreplacepaired-repeat.json) | 37fae052 | 13.80 | 53.61 | 62.27 | 47.88 | 87.6 | 692 | 19,559,650 |
+| Checked comparison, repeat | Ownership | 11.98 | 2.10 | 2.95 | 1.38 | 65.0 | 628 | 498,217,758 |
+| [Fill and clear, first](testdata/bench/results/linux-amd64-v20-pointercycle-first.json) | Ordinary | 11.83 | 20.83 | 24.14 | 18.68 | 89.8 | 6,616 | 25,168,905 |
+| Fill and clear, first | Ownership | 11.57 | 20.76 | 34.35 | 18.78 | 84.3 | 388 | 25,250,606 |
+| [Fill and clear, repeat](testdata/bench/results/linux-amd64-v20-pointercycle-repeat.json) | Ordinary | 12.46 | 24.01 | 32.28 | 21.19 | 84.7 | 6,548 | 21,837,492 |
+| Fill and clear, repeat | Ownership | 12.08 | 23.89 | 27.26 | 21.24 | 86.5 | 388 | 21,949,773 |
+
+On this host, replacement took about 2.1 ms in both checked runs with reuse. Fill and clear had similar medians in the two modes. Its p95 changed direction between the two trials, so these runs do not establish a tail-latency benefit. To repeat the measurements, run these commands from this directory. For the checked comparison, add `--baseline-ownership-go /path/to/37fae052/bin/go` to the first command.
+
+```sh
+GOMAXPROCS=1 GOAMD64=v1 GOFLAGS=-buildvcs=false taskset -c 4 python3 testdata/bench/measure.py /path/to/go/bin/go --workload pointerreplace --pointer-rounds 128 --samples 51
+GOMAXPROCS=1 GOAMD64=v1 GOFLAGS=-buildvcs=false taskset -c 4 python3 testdata/bench/measure.py /path/to/go/bin/go --workload pointercycle --samples 51
 ```
 
 #### Object and scheduler measurements on v20
@@ -669,11 +696,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v20-scalars.json) accepted 11 of 16 programs, including `ring.Len` and `unicode.IsDigit`. All 16 ordinary binaries matched the official release. Five programs still fail the ownership checks, covering `binary.BigEndian`, `strings.Index`, `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse`.
+The [library qualification run](testdata/compat/linux-amd64-v20-prefixes.json) accepted 11 of 16 programs, including `ring.Len` and `unicode.IsDigit`. All 16 ordinary binaries matched the official release. Five programs still fail the ownership checks, covering `binary.BigEndian`, `strings.Index`, `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse`.
 
-The 61 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 244 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 62 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 248 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v20-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v20-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v20-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v20-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v20-prefixes-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v20-prefixes-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v20-prefixes-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v20-prefixes-v4-benchmarks.json)
 
 The [CRC-32 workload](testdata/bench/checksum/main.go) checks 8 MiB of data against a reference checksum from zlib. The [51 alternating samples](testdata/bench/results/linux-amd64-v14-checksum.json) used one CPU and include startup. Compilation measures the main package without linking. Sampled peak RSS can miss short peaks.
 

@@ -469,7 +469,8 @@ func (c *checker) planPointerStorage() {
 					c.pending[p] = false
 				}
 			}
-			if idx, ok := n.X.(*ir.IndexExpr); ok && (idx.Op() == ir.OINDEXMAP || idx.Op() == ir.OINDEX && pointerSlice(idx.X.Type())) && pointer(idx.Type()) {
+			if idx, ok := n.X.(*ir.IndexExpr); ok && pointer(idx.Type()) &&
+				(idx.Op() == ir.OINDEXMAP || idx.Op() == ir.OINDEX && pointerSlice(idx.X.Type()) && !reusePointerElement(idx)) {
 				mark(n.Y)
 			}
 			if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND && len(call.Args) == 2 && pointerSlice(call.Type()) {
@@ -498,6 +499,10 @@ func heapNew(v ir.Node) ir.Node {
 func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	p, ok := n.X.(*ir.Name)
 	if l, ok := c.reborrows[p]; ok && p.Defn == n && allowOwner {
+		if pointerSlice(l.root.Type()) && c.rangeBorrows(l.root) {
+			reject(n, "indexed borrow overlaps a live range value")
+			return n
+		}
 		if c.borrow(n.Y) != l {
 			reject(n, "cannot establish the source of this pointer borrow")
 			return n

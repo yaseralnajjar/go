@@ -479,7 +479,7 @@ func (c *checker) borrow(a ir.Node) loan {
 			if !n.Bounded() {
 				reject(n, "pointer element requires a proven index")
 			}
-			return whole(s).unknown()
+			return pointerElementLoan(s, n.Index)
 		}
 	case *ir.AddrExpr:
 		return c.place(n.X)

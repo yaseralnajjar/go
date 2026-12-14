@@ -55,7 +55,7 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 		}
 		// A projection or parameter never supplies an independent
 		// owner. For an ordinary copy, prefer a move at last use.
-		copies[q] = &candidate{place: place, needed: view(q.Type()) || p.Class == ir.PPARAM || def.Y.Op() == ir.OADDR}
+		copies[q] = &candidate{place: place, needed: view(q.Type()) || pointerSlice(p.Type()) || p.Class == ir.PPARAM || def.Y.Op() == ir.OADDR}
 	}
 	if len(copies) == 0 {
 		return nil
@@ -154,6 +154,11 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 // A variable slice index borrows the whole backing array. Never treat its
 // offset as stable, even if the index happens to have a constant value.
 func borrowSource(v ir.Node) loan {
+	if idx, ok := v.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX && idx.RType == nil && len(idx.Init()) == 0 {
+		if s, ok := idx.X.(*ir.Name); ok && pointerSlice(s.Type()) && !s.IsClosureVar() {
+			return pointerElementLoan(s, idx.Index)
+		}
+	}
 	if p, ok := v.(*ir.Name); ok && pointer(p.Type()) && !p.IsClosureVar() {
 		return whole(p)
 	}

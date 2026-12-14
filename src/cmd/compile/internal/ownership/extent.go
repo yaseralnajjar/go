@@ -247,22 +247,28 @@ func (c *checker) ordered(left, right ir.Node, strict bool) {
 	}
 }
 
-// edgeLengths visits the length comparisons guaranteed by taking
+// edgeComparisons visits the comparisons guaranteed by taking
 // one edge of cond. A true conjunction and a false disjunction require
 // both operands. On the opposite edges either operand can decide the
 // result, so neither is sufficient proof.
-func (c *checker) edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64)) {
+func edgeComparisons(cond ir.Node, truth bool, visit func(*ir.BinaryExpr, bool)) {
 	switch n := cond.(type) {
 	case *ir.LogicalExpr:
 		if truth && n.Op() == ir.OANDAND || !truth && n.Op() == ir.OOROR {
-			c.edgeLengths(n.X, truth, use)
-			c.edgeLengths(n.Y, truth, use)
+			edgeComparisons(n.X, truth, visit)
+			edgeComparisons(n.Y, truth, visit)
 		}
 	case *ir.UnaryExpr:
 		if n.Op() == ir.ONOT {
-			c.edgeLengths(n.X, !truth, use)
+			edgeComparisons(n.X, !truth, visit)
 		}
 	case *ir.BinaryExpr:
+		visit(n, truth)
+	}
+}
+
+func (c *checker) edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64)) {
+	edgeComparisons(cond, truth, func(n *ir.BinaryExpr, truth bool) {
 		c.compareBounds(n, truth)
 		x, yes, no := lengthBounds(n)
 		if !truth {
@@ -271,7 +277,7 @@ func (c *checker) edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64
 		if yes > 0 {
 			use(x, yes)
 		}
-	}
+	})
 }
 
 // Comparisons dominate only their own arm. A nested truncation
@@ -444,7 +450,7 @@ func prefixTarget(n ir.Node) *ir.Name {
 		return nil
 	}
 	x, ok := a.X.(*ir.Name)
-	if v, slice := a.Y.(*ir.SliceExpr); slice && ok && v.X == x && view(x.Type()) {
+	if v, slice := a.Y.(*ir.SliceExpr); slice && ok && v.X == x && (view(x.Type()) || pointerSlice(x.Type())) {
 		return x
 	}
 	return nil

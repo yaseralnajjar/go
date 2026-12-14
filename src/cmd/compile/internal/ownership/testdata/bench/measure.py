@@ -45,7 +45,7 @@ def main():
                         ("deferred", 1_000_000), ("unwind", 1_000_000), ("guarded", 1 << 22), ("runerange", 2048 * 8192), ("bulk", 2 * 8192 * (1 << 15)), ("spread", 256 * 65536), ("clone", 4096 * 4096), ("transform", 8192 * 1024), ("digits", 0x110000), ("unwindheap", 100_000), ("rangedefer", 90_000), ("append", 512 * 4096),
                         ("stackappend", 1024 * 2048), ("fieldcall", 1_000_000), ("snapshot", 100_000), ("parallel", 32_000_000), ("parallel4", 64_000_000), ("aggregate", 100_000), ("recursion", 1_048_576), ("stringresult", 100_000), ("keycopy", 65_536), ("checksum", 8 << 20),
                         ("variadic", 1_000_000), ("boolmap", 1_000_000), ("intmap", 131_072 + 512), ("mainstack", 1_000_000),
-                        ("channel", 1_000_000), ("handoff", 200_000), ("multiselect", 100_000), ("pointerselect", 200_000), ("pointerdrain", 200_000), ("pointerlist", 65_536), ("pointerreplace", 65_536), ("subtree", 1_000_000), ("floatmap", 1 << 20), ("boxed", 1_000_000), ("pipeline", 200_000), ("stringmap", 1_000_000), ("pointermap", 65_536), ("chain", 1_048_576), ("traverse", 1 << 19), ("fanin", 200_000), ("workerheap", 200_000),
+                        ("channel", 1_000_000), ("handoff", 200_000), ("multiselect", 100_000), ("pointerselect", 200_000), ("pointerdrain", 200_000), ("pointerlist", 65_536), ("pointerreplace", 65_536), ("pointercycle", 128 * 4096), ("subtree", 1_000_000), ("floatmap", 1 << 20), ("boxed", 1_000_000), ("pipeline", 200_000), ("stringmap", 1_000_000), ("pointermap", 65_536), ("chain", 1_048_576), ("traverse", 1 << 19), ("fanin", 200_000), ("workerheap", 200_000),
                         ("pointerhandoff", 200_000), ("workerappend", 200_001),
                         ("newhandoff", 100_000), ("interface", 1_000_000), ("closure", 1_000_000), ("borrowclosure", 1_000_000),
                         ("release", 1_000_000), ("returned", 1_000_000), ("localborrow", 1_000_000),
@@ -56,6 +56,8 @@ def main():
                         help="compare against -ownership using a second Go toolchain")
     parser.add_argument("--samples", type=int, default=15)
     parser.add_argument("--workload", choices=[name for name, _ in workloads])
+    parser.add_argument("--pointer-rounds", type=int, choices=(8, 32, 64, 128),
+                        help="passes over 8192 entries in the pointerreplace workload")
     parser.add_argument("--map-keys", type=int, choices=(1, 8, 9, 16, 32, 128, 256, 1024, 2048, 4096, 8192),
                         help="distinct keys for the intmap workload")
     parser.add_argument("--zero-iterations", action="store_true",
@@ -65,6 +67,8 @@ def main():
         parser.error("--zero-iterations requires --workload scalarresults or resultlookup")
     if args.map_keys is not None and args.workload != "intmap":
         parser.error("--map-keys requires --workload intmap")
+    if args.pointer_rounds is not None and args.workload != "pointerreplace":
+        parser.error("--pointer-rounds requires --workload pointerreplace")
     if args.samples < 2:
         parser.error("--samples must be at least 2")
 
@@ -99,6 +103,17 @@ def main():
                 generated.write_text(text.replace(marker, "func iterations() int { return 0 }"))
                 report["iterations"] = 0
                 report[name] = measure(tools, generated, args.samples, 0)
+            continue
+        if args.pointer_rounds is not None:
+            report["pointer_rounds"] = args.pointer_rounds
+            with tempfile.TemporaryDirectory() as tmp:
+                generated = Path(tmp) / "main.go"
+                text = source.read_text()
+                marker = "const n, rounds = 8192, 8"
+                if text.count(marker) != 1:
+                    raise ValueError("pointerreplace workload is missing its round count")
+                generated.write_text(text.replace(marker, f"const n, rounds = 8192, {args.pointer_rounds}"))
+                report[name] = measure(tools, generated, args.samples, 8192 * args.pointer_rounds)
             continue
         if args.map_keys is None:
             report[name] = measure(tools, source.resolve(), args.samples, count)

@@ -47,29 +47,60 @@ func (g *flowGraph) edge(from, to *flowPoint) {
 	}
 }
 
+func (g *flowGraph) access(p *flowPoint, use flowAccess) {
+	x := use.root
+	if _, tracked := g.uses[x]; tracked && x != p.def {
+		g.uses[x] = append(g.uses[x], p)
+		p.uses = append(p.uses, use)
+	}
+}
+
+func (p *flowPoint) accessedPlace(x *ir.Name, parent ir.Node) loan {
+	l := whole(x)
+	if !pointerSlice(x.Type()) {
+		return l
+	}
+	// Growing the pointer array preserves its objects.
+	// Visit the appended expression separately because
+	// its evaluation may borrow one of those objects.
+	switch v := parent.(type) {
+	case *ir.AssignStmt:
+		if x == p.grow && v.X == x {
+			l.hi = 0
+		}
+	case *ir.CallExpr:
+		if v.Op() == ir.OAPPEND && len(v.Args) > 0 && v.Args[0] == x {
+			l.hi = 0
+		}
+	case *ir.IndexExpr:
+		if v.X == x && v.Op() == ir.OINDEX {
+			l = pointerElementLoan(x, v.Index)
+		}
+	case *ir.UnaryExpr:
+		if v.Op() == ir.OLEN || v.Op() == ir.OCAP {
+			l.hi = 0
+		}
+	}
+
+	return l
+}
+
 func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 	if n == nil {
 		return
-	}
-	record := func(use flowAccess) {
-		x := use.root
-		if _, tracked := g.uses[x]; tracked && x != p.def {
-			g.uses[x] = append(g.uses[x], p)
-			p.uses = append(p.uses, use)
-		}
 	}
 	var visit func(n, parent, grand ir.Node) bool
 	visit = func(n, parent, grand ir.Node) bool {
 		if x, ok := n.(*ir.Name); ok {
 			if _, tracked := g.uses[x]; tracked {
-				record(flowAccess{loan: whole(x), fields: receiverAccess(x, parent), read: scalarRead(parent, grand)})
+				g.access(p, flowAccess{loan: p.accessedPlace(x, parent), fields: receiverAccess(x, parent), read: scalarRead(parent, grand)})
 			}
 			return false
 		}
 		// A constant scalar projection contains exactly one name and no
 		// hidden effects. Unknown indices require the full operand walk.
 		if l := scalarPlace(n); l.root != nil {
-			record(flowAccess{loan: l, read: scalarRead(n, parent)})
+			g.access(p, flowAccess{loan: l, read: scalarRead(n, parent)})
 			return false
 		}
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent) })
@@ -155,6 +186,29 @@ func projectionRange(n ir.Node, local *ir.Name) loan {
 
 func (a flowAccess) intersects(b loan) bool {
 	return a.loan.overlapsFields(b, a.fields)
+}
+
+// In a single indexed replacement the index and RHS are
+// evaluated before the old object can be invalidated.
+// An element loan may end in either operand. An alias
+// needed after the store must cross the exclusive write.
+// The forward audit sees the actual lowered operations.
+func (g *flowGraph) elementStore(as *ir.AssignStmt, store, next *flowPoint) *flowPoint {
+	idx, ok := as.X.(*ir.IndexExpr)
+	if !ok || as.Def || len(as.Init()) != 0 || idx.Op() != ir.OINDEX || idx.RType != nil || len(idx.Init()) != 0 {
+		return nil
+	}
+	s, ok := idx.X.(*ir.Name)
+	if !ok || !pointerSlice(s.Type()) {
+		return nil
+	}
+	eval := new(flowPoint)
+	g.record(eval, idx.Index)
+	g.record(eval, as.Y)
+	g.edge(eval, store)
+	g.access(store, flowAccess{loan: pointerElementLoan(s, idx.Index)})
+	g.edge(store, next)
+	return eval
 }
 
 // Build predecessors in reverse source order. The two branch targets
@@ -243,6 +297,11 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		}
 	default:
 		if as, ok := stmt.(*ir.AssignStmt); ok {
+			if g.forward == nil {
+				if eval := g.elementStore(as, p, next); eval != nil {
+					return eval
+				}
+			}
 			if as.Def {
 				p.def, _ = as.X.(*ir.Name)
 			} else if as.Y != nil && as.Y.Op() == ir.OAPPEND {

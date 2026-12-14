@@ -21,6 +21,48 @@ func makePage(i int)*page{p:=new(page);p[0]=i;return p}
 	for i:=range 5{p:=makePage(i);a=append(a,p)}
 	`
 	for _, tc := range []struct{ name, body, want string }{
+		{"suffix", `func main(){
+	a:=make([]*page,0,4)
+	a=append(a,makePage(1))
+	a=append(a,makePage(2))
+	a=append(a,makePage(3))
+	a=a[:1]
+	a=append(a,makePage(4))
+	if a[1][0]==4&&cap(a)==4{println("pass")}
+	a=a[:0]
+}`, "1 2 3 -3 -2 4 write -4 -1"},
+		{"suffix panic", `func run(){
+	var a []*page
+	a=append(a,makePage(1))
+	a=append(a,makePage(2))
+	a=a[:len(a)-1]
+	a=append(a,makePage(3))
+	panic(1)
+}
+func main(){
+	defer func(){if recover()!=nil{println("pass")}}()
+	run()
+}`, "1 2 -2 3 -3 -1 write"},
+		{"inline failure", `func fail(i int)*page{
+	p:=makePage(i)
+	if i!=0{panic(1)}
+	return p
+}
+func run(){
+	var a []*page
+	a=append(a,makePage(1))
+	a=append(a,fail(a[0][0]))
+}
+func main(){
+	defer func(){if recover()!=nil{println("pass")}}()
+	run()
+}`, "1 2 -2 -1 write"},
+		{"inline success", `func main(){
+	var a []*page
+	a=append(a,new(page))
+	a=append(a,makePage(2))
+	if a[0][0]==0&&a[1][0]==2{println("pass")}
+}`, "1 2 write -2 -1"},
 		{"replace", `func main(){
 	var a []*page
 	p:=makePage(1)

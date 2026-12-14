@@ -37,6 +37,11 @@ func (c *checker) storeEntry(n *ir.AssignStmt, idx *ir.IndexExpr, direct bool) i
 		if _, slot, ok := c.move(n, p); !ok {
 			return n
 		} else if slot < 0 {
+			if reusePointerElement(idx) {
+				dst := ir.NewStarExpr(pos, idx)
+				src := ir.NewStarExpr(pos, p)
+				return typecheck.Stmt(ir.NewAssignStmt(pos, dst, src))
+			}
 			reject(n, "entry transfer requires a heap owner")
 			return n
 		}
@@ -44,7 +49,18 @@ func (c *checker) storeEntry(n *ir.AssignStmt, idx *ir.IndexExpr, direct bool) i
 		clear := ir.NewAssignStmt(pos, p, ir.NewNilExpr(pos, p.Type()))
 		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{store(), clear}))
 	}
-	if !c.acquire(n.Y, true) {
+	if reusePointerElement(idx) {
+		if replacement := c.replaceElementValue(idx, n.Y); replacement != nil {
+			return replacement
+		}
+	}
+	var fresh bool
+	if idx.Op() == ir.OINDEX {
+		fresh = c.acquireElement(n.Y)
+	} else {
+		fresh = c.acquire(n.Y, true)
+	}
+	if !fresh {
 		reject(n, "owned entry requires a fresh allocation or a local owner")
 		return n
 	}
