@@ -18,6 +18,15 @@ func freePointer(pos src.XPos, slot *ir.Name) ir.Node {
 		[]ir.Node{slot, ir.NewUintptr(pos, t.Size())}, false)
 }
 
+func dropPointer(pos src.XPos, slot *ir.Name, guarded bool) ir.Node {
+	drop := freePointer(pos, slot)
+	if !guarded {
+		return drop
+	}
+	live := ir.NewBinaryExpr(pos, ir.ONE, slot, ir.NewNilExpr(pos, slot.Type()))
+	return typecheck.Stmt(ir.NewIfStmt(pos, live, ir.Nodes{drop}, nil))
+}
+
 func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 	var list ir.Nodes
 	for i := len(c.heap) - 1; i >= from; i-- {
@@ -43,13 +52,7 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 				[]ir.Node{addr, ir.NewUintptr(pos, bytes)}, false))
 			continue
 		}
-		slot := c.dropSlot(p)
-		drop := freePointer(pos, slot)
-		if c.guarded[p] {
-			live := ir.NewBinaryExpr(pos, ir.ONE, slot, ir.NewNilExpr(pos, p.Type()))
-			drop = typecheck.Stmt(ir.NewIfStmt(pos, live, ir.Nodes{drop}, nil))
-		}
-		list = append(list, drop)
+		list = append(list, dropPointer(pos, c.dropSlot(p), c.guarded[p]))
 	}
 	return list
 }
@@ -346,6 +349,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return n
 		}
 		if n.X.Type() != nil && n.X.Type().IsPtr() {
+			if allowOwner && n.Y == nil && c.reserveOwner(n) {
+				return n
+			}
 			if p := replacementSlot(n); allowOwner && p != nil {
 				return c.replace(n, ir.Nodes{p}, ir.Nodes{n.Y})
 			}

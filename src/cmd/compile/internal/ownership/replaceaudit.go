@@ -13,8 +13,9 @@ import (
 // checker's move and drop decisions. Each input name denotes its entry
 // generation and each allocating expression denotes a distinct new one.
 // Copies may temporarily share a generation, but each generation must end
-// in exactly one destination or be released exactly once.
-func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Name) string {
+// in exactly one destination or be released exactly once. A possibly empty
+// input may only be saved and conditionally released, never transferred.
+func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Name, maybe map[ir.Node]bool) string {
 	slots := make(map[*ir.Name]ir.Node)
 	live := make(map[ir.Node]bool)
 	want := make(map[*ir.Name]ir.Node)
@@ -24,6 +25,9 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Nam
 			slots[p], live[p] = p, true
 		}
 		v := rhs[i]
+		if maybe[v] {
+			return "read of possibly empty slot"
+		}
 		if q, ok := v.(*ir.Name); ok {
 			slots[q] = q
 		}
@@ -73,6 +77,15 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Nam
 				}
 			}
 		}
+		var guard ir.Node
+		if g, ok := stmt.(*ir.IfStmt); ok {
+			test, ok := g.Cond.(*ir.BinaryExpr)
+			if !ok || test.Op() != ir.ONE || len(test.Init()) != 0 || !ir.IsNil(test.Y) ||
+				len(test.Y.Init()) != 0 || len(g.Body) != 1 || len(g.Else) != 0 || g.Body[0].Op() != ir.OCALLFUNC || len(g.Body[0].Init()) != 0 {
+				return "invalid conditional release"
+			}
+			guard, stmt = test.X, g.Body[0]
+		}
 		switch n := stmt.(type) {
 		case *ir.AssignStmt:
 			p, ok := n.X.(*ir.Name)
@@ -118,6 +131,9 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Nam
 			if !ok || !p.AutoTemp() || !live[slots[p]] || !staticFree(n, p, p.Type().Elem().Size()) {
 				return "invalid or repeated release"
 			}
+			if maybe[slots[p]] != (guard != nil) || guard != nil && guard != p {
+				return "wrong conditional release"
+			}
 			delete(live, slots[p])
 
 		default:
@@ -130,7 +146,7 @@ func verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Nam
 	// Only the entry generation of one unconditional store can be
 	// retained. The saved slot must still own it after every release.
 	if retained != nil {
-		if len(lhs) != 1 || source.Op() != ir.OAS || !retained.AutoTemp() || slots[retained] != lhs[0] || !live[lhs[0]] {
+		if len(lhs) != 1 || maybe[lhs[0]] || source.Op() != ir.OAS || !retained.AutoTemp() || slots[retained] != lhs[0] || !live[lhs[0]] {
 			return "invalid retained generation"
 		}
 		delete(live, lhs[0])

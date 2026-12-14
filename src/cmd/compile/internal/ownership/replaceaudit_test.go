@@ -43,7 +43,7 @@ func TestReplacementAudit(t *testing.T) {
 	store := ir.NewAssignStmt(pos, p, call)
 	keep := ir.Nodes{set(a, call), set(old, p), set(p, a)}
 	check := func(body ir.Nodes, slot *ir.Name) string {
-		return verifyReplacement(store, ir.Nodes{p}, ir.Nodes{call}, body, slot)
+		return verifyReplacement(store, ir.Nodes{p}, ir.Nodes{call}, body, slot, nil)
 	}
 	if msg := check(keep, old); msg != "" {
 		t.Fatal(msg)
@@ -52,13 +52,30 @@ func TestReplacementAudit(t *testing.T) {
 		t.Fatal("retained generation was not independently verified")
 	}
 
+	t.Run("conditional release", func(t *testing.T) {
+		guard := func(op ir.Op, test, release *ir.Name) ir.Node {
+			nonNil := ir.NewBinaryExpr(pos, op, test, ir.NewNilExpr(pos, ptr))
+			return ir.NewIfStmt(pos, nonNil, ir.Nodes{drop(release, 8)}, nil)
+		}
+		check := func(last ir.Node) string {
+			return verifyReplacement(store, ir.Nodes{p}, ir.Nodes{call}, append(keep, last), nil, map[ir.Node]bool{p: true})
+		}
+		if msg := check(guard(ir.ONE, old, old)); msg != "" {
+			t.Fatal(msg)
+		}
+		for _, bad := range []ir.Node{drop(old, 8), guard(ir.OEQ, old, old), guard(ir.ONE, p, old), guard(ir.ONE, old, a)} {
+			if check(bad) == "" {
+				t.Fatal("invalid conditional drop accepted")
+			}
+		}
+	})
 	// p, q = q, fresh(). Only the old generation of p is retired.
 	src := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{p, q}, ir.Nodes{q, call})
 	read, acquire := set(a, q), set(b, call)
 	save, first, second := set(old, p), set(p, a), set(q, b)
 	release := drop(old, 8)
 	valid := ir.Nodes{read, acquire, save, first, second, release}
-	if msg := verifyReplacement(src, src.Lhs, src.Rhs, valid, nil); msg != "" {
+	if msg := verifyReplacement(src, src.Lhs, src.Rhs, valid, nil, nil); msg != "" {
 		t.Fatal(msg)
 	}
 	for _, tc := range []struct {
@@ -79,7 +96,7 @@ func TestReplacementAudit(t *testing.T) {
 		{"free survivor", ir.Nodes{read, acquire, save, first, second, drop(b, 8)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if verifyReplacement(src, src.Lhs, src.Rhs, tc.body, nil) == "" {
+			if verifyReplacement(src, src.Lhs, src.Rhs, tc.body, nil, nil) == "" {
 				t.Fatal("accepted invalid replacement")
 			}
 		})
@@ -96,7 +113,7 @@ func TestReplacementAudit(t *testing.T) {
 			guard := ir.NewIfStmt(pos, test, append(rollback, ir.NewReturnStmt(pos, nil)), nil)
 			check := ir.NewBlockStmt(pos, ir.Nodes{set(b, next), guard})
 			body := ir.Nodes{set(a, call), check, set(p, a), set(q, b)}
-			return verifyReplacement(src, src.Lhs, src.Rhs, body, nil)
+			return verifyReplacement(src, src.Lhs, src.Rhs, body, nil, nil)
 		}
 		if msg := verify(b, ir.Nodes{drop(a, 8)}); msg != "" {
 			t.Fatal(msg)
@@ -139,10 +156,10 @@ func TestReplacementAudit(t *testing.T) {
 	// p = q must also clear q's independent cleanup slot.
 	move := ir.NewAssignStmt(pos, p, q)
 	clear := set(q, ir.NewNilExpr(pos, ptr))
-	if msg := verifyReplacement(move, ir.Nodes{p}, ir.Nodes{q}, ir.Nodes{read, clear, save, first, release}, nil); msg != "" {
+	if msg := verifyReplacement(move, ir.Nodes{p}, ir.Nodes{q}, ir.Nodes{read, clear, save, first, release}, nil, nil); msg != "" {
 		t.Fatal(msg)
 	}
-	if verifyReplacement(move, ir.Nodes{p}, ir.Nodes{q}, ir.Nodes{read, save, first, release}, nil) == "" {
+	if verifyReplacement(move, ir.Nodes{p}, ir.Nodes{q}, ir.Nodes{read, save, first, release}, nil, nil) == "" {
 		t.Fatal("accepted move without source clear")
 	}
 }

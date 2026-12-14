@@ -149,7 +149,8 @@ func Check(pkg *ir.Package) {
 			fn.Pragma |= ir.Nosplit
 			continue // the entire body is a verified allocation or projection
 		}
-		c := checker{fn: fn, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
+		c := checker{fn: fn, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
+		c.planPointerStorage()
 		c.indexFacts(fn)
 		c.late = late
 		c.protocol = protocol
@@ -324,7 +325,8 @@ type checker struct {
 	loops           []loopScope
 	switchScope     *switchScope
 	dead            bool                        // the current path terminated in return, break, or continue
-	guarded         map[*ir.Name]bool           // cleanup slots cleared by a move into a nested scope
+	guarded         map[*ir.Name]bool           // cleanup slots that may be empty
+	pending         map[*ir.Name]bool           // deferred initialization candidates
 	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
 	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size
 	extents         map[*ir.Name]extent
@@ -346,8 +348,9 @@ type loopScope struct {
 // Follow returns, sends, and the original occupants of replaceable slots
 // to their allocations. All generations of a replaceable slot use the same
 // cleanup convention. The forward check validates each transfer.
-func escapingNews(fn *ir.Func) map[ir.Node]bool {
-	result := make(map[ir.Node]bool)
+func (c *checker) planPointerStorage() {
+	fn := c.fn
+	c.escaping = make(map[ir.Node]bool)
 	visited := make(map[*ir.Name]bool)
 	mark := func(v ir.Node) {
 		for {
@@ -370,7 +373,15 @@ func escapingNews(fn *ir.Func) map[ir.Node]bool {
 			v = as.Y
 		}
 		if v.Op() == ir.ONEW {
-			result[v] = true
+			c.escaping[v] = true
+		}
+	}
+	store := func(x ir.Node) {
+		mark(x)
+		if p, ok := x.(*ir.Name); ok {
+			if _, declared := c.pending[p]; declared {
+				c.pending[p] = true
+			}
 		}
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
@@ -385,23 +396,30 @@ func escapingNews(fn *ir.Func) map[ir.Node]bool {
 				mark(p)
 			}
 		case *ir.AssignStmt:
+			if n.Y == nil && len(n.Init()) == 1 {
+				if p, ok := n.X.(*ir.Name); ok && p.Type() != nil && pointer(p.Type()) {
+					if c.pending == nil {
+						c.pending = make(map[*ir.Name]bool)
+					}
+					c.pending[p] = false
+				}
+			}
 			if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && pointer(idx.Type()) {
 				mark(n.Y)
 			}
 			if p := replacementSlot(n); p != nil {
-				mark(p)
+				store(p)
 				mark(n.Y)
 			}
 		case *ir.AssignListStmt:
 			if pointerAssignment(n) {
 				for i, dst := range n.Lhs {
-					mark(dst)
+					store(dst)
 					mark(n.Rhs[i])
 				}
 			}
 		}
 	})
-	return result
 }
 
 func heapNew(v ir.Node) ir.Node {

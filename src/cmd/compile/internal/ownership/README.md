@@ -46,7 +46,7 @@ Here the return transfers ownership to the caller. The assignment moves it from 
 | Construct | Checked behavior |
 | --- | --- |
 | Values | Integer and boolean operations, scalar locals, fields and elements of pointer-free aggregates, including nested array and struct literals with scalar elements. Parallel stores to scalar names, fields, dereferences and indexed elements preserve Go evaluation order. The compiler must prove bounds, division and shift safety or handle a checked exceptional edge. |
-| Owners | A declaration can acquire a fresh allocation, a pointer returned from a checked call, or another live owner. Returning an owner transfers it. A checked call that returns its input pointer can preserve the same owner in place. Whole local pointers can be replaced or swapped under the rules below. Local structs can contain independently owned fields when the compiler can separate the fields and the struct never escapes. |
+| Owners | A declaration can acquire a fresh allocation, a pointer returned from a checked call, or another live owner. Returning an owner transfers it. A checked call that returns its input pointer can preserve the same owner in place. Whole local pointers can be replaced or swapped under the rules below. Local structs and arrays can contain independently owned fields and elements. First stores can occur in separate branches. |
 | Borrows | Pointer parameters and slice parameters borrow for one call. Taking a local address or slicing an array for a call needs no annotation. Read-only parameters can share a borrow, including those of concrete, directly imported functions with a checked summary. A write requires exclusive access to its field, array element, or slice capacity. Constant projections can prove disjointness. Closure captures and imported formals without a proof require exclusive access. |
 | Slices | Local zero values and constant-size `make`, slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. A local slice of integers or booleans can grow using `s = append(s, x, y)`. A local owner can shorten to a proved prefix while keeping its capacity. A local view can stay live across growth if it refers to the initial compiler-owned backing array. A view of dynamically grown storage must end before another append. |
 | Channels | A private buffered channel has constant positive capacity. Integer and boolean elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive must bind a new owner. The checker rejects operations that could block or panic. |
@@ -148,7 +148,25 @@ func read() int {
 }
 ```
 
-When a struct's address never escapes, [field promotion](aggregate.go) can give each observed field a separate local slot. The compiler follows the finite sequence of allocations in the function. It never recursively expands the type. The first assignment of a child must dominate its uses in the function body. A child can own ordinary pointer-free allocations. Whole-record aliases, cycles, conditional initialization and replacing an entire subtree remain unsupported.
+When a local record's identity is never observed, [field promotion](aggregate.go) represents each accessed field or constant array index with a separate local. The compiler follows allocations in the source and keeps a sparse table of paths. It never recursively expands a type or allocates a compiler table proportional to the array length. A pointer to another record needs a dominating allocation. Whole-record aliases, cycles, variable array indices, slicing an array of owners and replacing an entire subtree remain unsupported.
+
+```go
+func choose(b bool) *int {
+	var slots [8]*int
+	if b {
+		slots[3] = new(int)
+		*slots[3] = 1
+	} else {
+		slots[3] = new(int)
+		*slots[3] = 2
+	}
+	return slots[3]
+}
+```
+
+A function-scope declaration such as `var p *int` can reserve a cleanup slot before the first assignment. The same rule applies to a pointer leaf in a local struct or array. The [branch](stmt.go) and [switch](switch.go) checks permit a later read only if every continuing path has a live owner. An absent branch can return early. A loop can run zero times, so the compiler rejects a first store from inside a loop.
+
+A maybe-initialized slot uses its zero pointer as a drop flag. A move out of such a slot on one branch clears the source on that path. [Replacement](replace.go) evaluates every operand before storing and conditionally frees any displaced allocation. A [separate check](replaceaudit.go) verifies the guard, the displaced generation, and release order. [Trace tests](aggregate_linux_amd64_test.go) cover cancellation before and after the first store, a failed assignment with repeated destinations, and recovery after the first, middle or last call in a keyed composite literal. Initializers run in source order, so the order of completed acquisitions can differ from the array index order.
 
 The [fixed-key representation](ownermap.go) uses one slot per known entry. This applies to a fresh local map with constant integer, Boolean or string keys, no nonzero size hint and unconditional insertions, replacements and removals in the function body. An insertion transfers the pointer. A lookup borrows it for a direct operation. Reading an absent key, copying out the pointer and capturing the map are rejected. The right side of a replacement can observe the old entry and map length. Deletion ends the entry's lifetime, and clear releases all remaining entries. [Trace tests](flow_linux_amd64_test.go) check the release order using mappings large enough to bypass the allocator pools.
 
@@ -448,11 +466,13 @@ On Linux/amd64, run the following from the repository root. The script uses pinn
 python3 src/cmd/compile/internal/ownership/testdata/compat/measure.py ./bin/go /path/to/official/go/bin/go
 ```
 
-The same script in `--benchmarks` mode discovers every benchmark with a `main.go` one directory under `testdata/bench`. The Linux workflow requires a successful checked build, execution and symbol check for each one. It also requires byte-identical ordinary executables after removing build IDs and trimming paths. The two toolchains use independent temporary caches. [All 38 programs](testdata/compat/linux-amd64-v9-benchmarks.json) met those conditions on v9. The [v10 run](testdata/compat/linux-amd64-v10-benchmarks.json) includes parallel execution and passes all 39 programs. This checks correctness and build isolation. Timing measurements run separately.
+The same script in `--benchmarks` mode discovers every benchmark with a `main.go` one directory under `testdata/bench`. The Linux workflow requires a successful checked build, execution and symbol check for each one. It also requires byte-identical ordinary executables after removing build IDs and trimming paths. The two toolchains use independent temporary caches. [All 38 programs](testdata/compat/linux-amd64-v9-benchmarks.json) met those conditions on v9. The [initial v10 run](testdata/compat/linux-amd64-v10-benchmarks.json) includes parallel execution and passes all 39 programs. The [aggregate run](testdata/compat/linux-amd64-v10-aggregate-benchmarks.json) passes all 40, with unchanged [dependency results](testdata/compat/linux-amd64-v10.json). This checks correctness and build isolation. Timing measurements run separately.
 
 ```sh
 GOPROXY=off python3 src/cmd/compile/internal/ownership/testdata/compat/measure.py --benchmarks ./bin/go /path/to/official/go/bin/go
 ```
+
+For the aggregate change, the ownership, noder and walk suites passed 1,957 tests and subtests in each compiler profile, with no skips. The [aggregate workload](testdata/bench/aggregate/main.go) initializes two slots per call, one conditionally, over 100,000 calls. Across [51 samples](testdata/bench/results/linux-amd64-v10-aggregate.json) pinned to one CPU, median process time went from 4.21 ms in ordinary Go to 2.64 ms with ownership. Median compiler time was 9.38 ms and 9.16 ms respectively. The measurements include process startup and only cover this workload.
 
 ## Lifetimes and code generation
 

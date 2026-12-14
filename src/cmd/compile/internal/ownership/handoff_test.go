@@ -382,7 +382,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"send from receive", "func w(c chan int){c<- <-c};func main(){c:=make(chan int);go w(c);<-c}", "unsupported expression RECV"},
 		{"conditional receive", "func w(c chan int, yes bool){if yes && <-c==1 {c<-1}};func main(){c:=make(chan int);go w(c,true);c<-1;<-c}", "unsupported expression RECV"},
 		{"temporary send operand", factory + "func w(c chan int){c<-1;c<-page(5)[2047]};func main(){c:=make(chan int);go w(c);<-c}", "expected a borrow of live storage"},
-		{"unassigned owner", factory + "func w(c chan int){var p *[2048]int;c<-1;<-c;p=page(1);_=p[0]};func main(){c:=make(chan int);go w(c);<-c}", "pointer binding requires a fresh owner"},
+		{"unassigned owner", factory + "func w(c chan int){var p *[2048]int;c<-1;<-c;_=p[0];p=page(1)};func main(){c:=make(chan int);go w(c);<-c}", "expected a live owner"},
 		{"loop defer borrow", factory + "func note(p *[2048]int){};func w(c chan int){a:=page(17);for range 3 {defer note(a)};c<-a[2047];<-c};func main(){c:=make(chan int);go w(c);<-c}", "a deferred call in a loop requires scalar arguments"},
 		{"move across backedge", "func page()*[8]int{p:=new([8]int);return p};func w(c chan int){a:=page();for i:=range 2 {c<-i;if i==0 {q:=a;_=q[0]}}};func main(){c:=make(chan int);go w(c);<-c}", "cannot move an enclosing owner across a loop backedge"},
 		{"aliased worker channels", "func two(a, b chan int){};func main(){a:=make(chan int,1);go two(a,a)}", "worker channel arguments must be distinct"},

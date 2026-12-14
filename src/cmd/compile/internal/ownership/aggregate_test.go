@@ -91,3 +91,121 @@ func TestRecordReject(t *testing.T) {
 		})
 	}
 }
+
+func TestAggregateElements(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", tree+`
+type pair struct{items [3]*int; total int}
+type group struct{kids [2]pair; root *node}
+func take(b bool)*int{
+	a:=[5]*int{2:cell(4),cell(7),0:cell(1)}
+	a[2],a[3]=a[3],a[2]
+	if b{return a[2]}
+	c:=make(chan *int,1)
+	c<-a[0]
+	p:=<-c
+	return cell(*a[3]+*p)
+}
+func main(){
+	var a [8]*int
+	a[3]=take(true)
+	a[5]=take(false)
+	p:=new([4]*int)
+	p[2]=cell(11)
+	add(p[2])
+	t:=group{kids:[2]pair{1:{items:[3]*int{2:cell(5)},total:1}},root:&node{data:cell(6)}}
+	t.kids[0].items[1]=cell(8)
+	t.kids[0].total=*t.kids[1].items[2]+t.kids[1].total
+	if *a[3]==7 && *a[5]==5 && *p[2]==12 && *t.kids[0].items[1]==8 && t.kids[0].total==6 && *t.root.data==6{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestAggregateElementReject(t *testing.T) {
+	dir := setup(t)
+	for _, code := range []string{
+		"var a [2]*int;_=*a[0]",
+		"var p *int;if condition(){p=cell(1)};_=*p",
+		"var p *int;switch condition(){case true:p=cell(1)};add(p)",
+		"var p *int;switch condition(){case true:if condition(){break};p=cell(2);default:p=cell(3)};add(p)",
+		"var p *int;for condition(){p=cell(1)};add(p)",
+		"var p *int;p=cell(*p)",
+		"var p *int;p,p=p,cell(2)",
+		"var p *int;p=cell(1);if condition(){q:=cell(9);q=p;add(q)};add(p)",
+		"var p *int;if condition(){p=cell(1);defer add(p)};p=cell(2);add(p)",
+		"var p *int;if condition(){p=cell(1)}else{p=cell(2)};q:=p;p=cell(3);add(q)",
+		"var p *int;p=cell(1);f:=func(){add(p)};f()",
+		"var p *int;if condition(){p=cell(1)}else{p=cell(2)};c:=make(chan *int,1);c<-p;add(p)",
+		"var a [2]*int;if condition(){a[0]=cell(1)};_=*a[0]",
+		"a:=[2]*int{cell(1)};i:=0;_=*a[i]",
+		"a:=[2]*int{cell(1)};i:=1;a[i]=cell(2);_=*a[0]",
+		"a:=[2]*int{cell(1)};b:=a;_=*b[0]",
+		"a:=[2]*int{cell(1)};b:=a[:];_=*b[0]",
+		"a:=[2]*int{cell(1)};f:=func(){add(a[0])};f()",
+		"a:=[2]*int{cell(1)};c:=make(chan *int,1);c<-a[0];_=*a[0]",
+		"p:=cell(1);a:=[2]*int{p,p};c:=make(chan *int,2);c<-a[0];c<-a[1]",
+		"a:=[2]*int{cell(1),cell(2)};p:=a[0];a[0]=cell(3);add(p)",
+		"p:=new([2]*int);p[0]=cell(1);q:=p;q[1]=cell(2)",
+	} {
+		write(t, dir, "main.go", tree+"func main(){"+code+"}")
+		if out, err := build(t, dir); err != nil {
+			t.Fatalf("ordinary %s: %v %s", code, err, out)
+		}
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("expected rejection of %s: %v %s", code, err, out)
+		}
+	}
+}
+
+func TestAggregateJoin(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", tree+`
+func build(n int)*int{
+	var p *int
+	var a [2]*int
+	var r node
+	if n<2 {
+		if n==0{a[0]=new(int)}else{a[0]=cell(n)}
+	}else{a[0]=cell(n)}
+	switch n{
+	case 0: p=cell(10)
+	case 1: p=cell(11);break
+	case 2: p=cell(12)
+	default: return a[0]
+	}
+	if n==2{r.data=cell(20)}
+	r.data=cell(*p+*a[0])
+	return r.data
+}
+func main(){
+	var a *int
+	a=cell(0)
+	if condition(){v:=a;add(v)}
+	add(a)
+	p:=build(0)
+	q:=build(1)
+	r:=build(2)
+	s:=build(3)
+	if *a==1 && *p==10 && *q==12 && *r==14 && *s==3{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestOwnerJoin(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", tree+`
+func check(b bool) int{
+	var p,q *int
+	var a [3]*int
+	if b {p,q=cell(1),cell(2);a[0],a[2]=cell(2),cell(5)}else{p,q=cell(2),cell(1);a[0],a[2]=cell(5),cell(2)}
+	if *a[0]+*a[2]!=7{return 0}
+	if b{v:=p;add(v)}
+	p=cell(3)
+	var r *int
+	r,r=cell(8),cell(5)
+	return *p+*q+*r
+}
+func main(){if check(true)==10 && check(false)==9{println("pass")}}
+`)
+	checkProfiles(t, dir, "pass\n")
+}

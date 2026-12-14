@@ -2,7 +2,9 @@
 
 **Decision proposed for [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9), based on Go 1.27.5.** Keep the single `go build -ownership` entry point. Keep v5 experimental. Each release should define the set of programs for which the compiler and runtime can account for every allocation on every supported exit. General Go compatibility remains an open goal.
 
-**Current work on v10.** [Two-thread execution](../../../../runtime/ownership_parallel_linux_amd64.go) permits adjacent fresh workers to compute in parallel until their first channel operation. [Worker tests](parallel_linux_amd64_test.go) verify migration, release and the resource-exhaustion path. General parallel scheduling, concurrent channel operations and growable stacks remain open.
+**Current work on v10.** [Local aggregates](aggregate.go) can hold owners in nested struct and array literals. A [conditional cleanup](replace.go) can survive an uninitialized path without making a later read legal. [Trace tests](aggregate_linux_amd64_test.go) cover partial initialization, rollback and cancellation. Whole aggregate moves, unknown indices and arbitrary recursive structures remain open.
+
+**Scheduling on v10.** [Two-thread execution](../../../../runtime/ownership_parallel_linux_amd64.go) permits adjacent fresh workers to compute in parallel until their first channel operation. [Worker tests](parallel_linux_amd64_test.go) verify migration, release and the resource-exhaustion path. General parallel scheduling, concurrent channel operations and growable stacks remain open.
 
 **Work on v9.** [Omitting unused, inert package initializers](initpure.go) makes `color.Gray.RGBA` available. [Local string snapshots](snapshot.go) own bytes copied from a slice or a concatenation. Substrings and header copies can borrow the owner's storage. [Read-only call summaries](summary.go) certify non-retaining string arguments. [Trace tests](snapshot_linux_amd64_test.go) cover release during normal and exceptional exits. Escaping dynamic strings and container storage still need a more general lifetime model.
 

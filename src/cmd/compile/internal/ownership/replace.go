@@ -13,6 +13,29 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// reserveOwner registers a conditional drop without granting read access.
+// Only top-level zero declarations with a later pointer store qualify.
+func (c *checker) reserveOwner(as *ir.AssignStmt) bool {
+	if c.depth != 1 || c.frame != nil || len(as.Init()) != 1 {
+		return false
+	}
+	d, ok := as.Init()[0].(*ir.Decl)
+	if !ok || d.X != as.X || len(d.Init()) != 0 || !c.pending[d.X] {
+		return false
+	}
+	p := d.X
+	if p.Curfn != c.fn || p.Class != ir.PAUTO || p.AutoTemp() || p.Addrtaken() || p.IsClosureVar() {
+		return false
+	}
+	if _, captured := c.captureDrops[p]; captured {
+		return false
+	}
+	c.guardDrop(p)
+	c.heap = append(c.heap, p)
+	c.bindings = append(c.bindings, p)
+	return true
+}
+
 // replacementSlot excludes declarations, receives and identity relays,
 // which already have separate ownership and cancellation checks.
 func replacementSlot(n *ir.AssignStmt) *ir.Name {
@@ -75,13 +98,24 @@ func (c *checker) replaceable(at ir.Node, p *ir.Name, destination bool) bool {
 func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 	pos := n.Pos()
 	dst := make(map[*ir.Name]bool)
+	var maybe map[ir.Node]bool
 	for _, x := range lhs {
 		p, ok := x.(*ir.Name)
 		if !ok {
 			reject(n, "pointer replacement requires whole local variables")
 			return n
 		}
-		if !c.replaceable(n, p, true) {
+		// An empty or conditionally initialized slot cannot be read.
+		// It can receive a new generation if its drop is still registered.
+		// A loop might execute zero times, so never export a first store
+		// from its body or post statement.
+		if c.live[p] == 0 && c.pending[p] && len(c.loops) == 0 &&
+			c.guarded[p] && !c.pinned[p] && !c.observed[p] && slices.Contains(c.heap, p) {
+			if maybe == nil {
+				maybe = make(map[ir.Node]bool)
+			}
+			maybe[p] = true
+		} else if !c.replaceable(n, p, true) {
 			return n
 		}
 		dst[p] = true
@@ -186,13 +220,16 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 			c.heap = append(c.heap, retained)
 			delete(c.pinned, p)
 		} else if !moved[p] {
-			drops = append(drops, freePointer(pos, save(p)))
+			drops = append(drops, dropPointer(pos, save(p), maybe[p] && c.live[p] == 0))
+		}
+		if maybe[p] {
+			c.live[p] = 1 // reserveOwner only accepts function-scope declarations
 		}
 		delete(moved, p)
 		assign(p, temps[i])
 	}
 	body = append(body, drops...)
-	if problem := verifyReplacement(n, lhs, rhs, body, retained); problem != "" {
+	if problem := verifyReplacement(n, lhs, rhs, body, retained, maybe); problem != "" {
 		base.FatalfAt(pos, "ownership: invalid pointer replacement: %s", problem)
 	}
 	return typecheck.Stmt(ir.NewBlockStmt(pos, append(ir.TakeInit(n), body...)))
