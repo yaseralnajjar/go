@@ -80,13 +80,38 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+// Two consumers share one input. The fifth channel has no inline
+// queue. Either consumer can take the first of the two values.
+func TestChannelPipelineFive(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func both(a,b chan int){v:=<-a;b<-v}
+func main(){
+ a:=make(chan int)
+ b:=make(chan int)
+ c:=make(chan int)
+ d:=make(chan int)
+ e:=make(chan int,1)
+ go both(a,b)
+ go both(c,d)
+ go both(a,e)
+ a<-5
+ a<-8
+ c<-42
+ x:= <-b
+ y:= <-d
+ z:= <-e
+ if x+z==13&&x!=z&&y==42{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestChannelPipelineReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"duplicate", "go both(a,a)"},
 		{"alias", "x:=b;go both(a,x)"},
 		{"reassign", "go both(a,b);b=a"},
 		{"late argument", "go late(a,1,b)"},
-		{"too many", "c:=make(chan int);d:=make(chan int);e:=make(chan int);go both(a,b);go both(c,d);go both(a,e)"},
 		{"close", "go both(a,b);close(b)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

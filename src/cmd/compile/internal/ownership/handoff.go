@@ -57,7 +57,7 @@ func handoffWorker(fn *ir.Func) bool {
 			return false
 		}
 	}
-	return channels >= 1 && channels <= ownershipabi.MaxChannels
+	return channels >= 1 && channels <= ownershipabi.MaxWorkerChannels
 }
 
 // A concrete instantiation wrapper can only prepend its own static
@@ -84,9 +84,9 @@ func workerWrapper(fn *ir.Func, functions map[*ir.Func]bool) *ir.CallExpr {
 	return call
 }
 
-// The launch list is a prefix of the direct sites in main. An integer
-// range with just one spawn contributes a consecutive interval of IDs.
-// Disjoint value snapshots keep a worker independent of the caller's stack.
+// Each direct launch in main reserves a disjoint interval of logical
+// IDs and argument snapshots. A range may use only a prefix of its
+// interval. No worker retains a reference to the caller's stack.
 type workerPlan struct {
 	phases   computePhases
 	channels map[*ir.Name]int // stable slot assigned in launch order
@@ -99,7 +99,9 @@ type workerSite struct {
 	stmt       *ir.GoDeferStmt
 	slots      []int   // channel arguments before the scalar snapshots
 	index      ir.Node // induction variable for a repeated site
-	count      int64
+	count      int64   // number of slots reserved, possibly more than launched
+	base       int64   // first logical ID in the adapter
+	dynamic    *ir.RangeStmt
 	field      int // first argument field in the shared capture record
 	target     *ir.Name
 	dictionary ir.Node // static, passed directly by the adapter
@@ -125,7 +127,7 @@ func workerChannel(first ir.Node) *ir.Name {
 	return name
 }
 
-func (c *checker) initHandoff() {
+func (c *checker) initHandoff(tasks *taskChecks) {
 	if handoffWorker(c.fn) {
 		c.shared = make(map[ir.Node]bool)
 		for _, f := range WorkerParams(c.fn) {
@@ -143,8 +145,23 @@ func (c *checker) initHandoff() {
 	w := &c.workers
 	w.channels = make(map[*ir.Name]int)
 	var fields []*types.Field
-	var total int64
+	// Physical slots can be reused only after all previous groups
+	// have joined. A direct launch has no such proof and keeps nil
+	// in the set. Logical IDs and capture storage never get reused.
+	unjoined := make(map[*ir.Name]bool)
+	var total, occupied int64
+	// Keep planning facts separate. The checker must establish the
+	// same bound again at the launch before indexing a capture array.
+	bounds := checker{fn: c.fn}
 	for _, n := range c.fn.Body {
+		bounds.launchGuard(n)
+		if done := tasks.waits[n]; done != nil {
+			delete(unjoined, done)
+			if len(unjoined) == 0 {
+				occupied = 0
+			}
+			continue
+		}
 		var loop *ir.RangeStmt
 		if r, ok := n.(*ir.RangeStmt); ok && len(r.Body) == 1 {
 			n, loop = r.Body[0], r
@@ -153,11 +170,15 @@ func (c *checker) initHandoff() {
 		if !ok || s.Op() != ir.OGO {
 			continue
 		}
-		site := workerSite{stmt: s, count: 1, field: len(fields)}
+		site := workerSite{stmt: s, count: 1, base: total + 1, field: len(fields)}
 		if loop != nil {
 			site.count = workerIterations(loop)
+			if site.count < 0 && loop.Label == nil && loop.Value == nil && loop.X.Type().IsInteger() {
+				site.count = bounds.workerLimit(loop.X)
+				site.dynamic = loop
+			}
 			if site.count < 1 {
-				reject(s, "worker range requires a positive constant integer or a fixed-length local array or slice")
+				reject(s, "worker range requires a bounded integer or a fixed-length local array or slice")
 				return
 			}
 			if loop.Key == nil || ir.IsBlank(loop.Key) {
@@ -174,10 +195,11 @@ func (c *checker) initHandoff() {
 				site.index = loop.Key
 			}
 		}
-		if site.count > ownershipabi.MaxWorkers-total {
+		if site.count > ownershipabi.MaxWorkers-occupied {
 			reject(s, "too many direct worker spawns")
 			return
 		}
+		occupied += site.count
 		total += site.count
 		call, ok := s.Call.(*ir.CallExpr)
 		if !ok || !handoffWorker(directTarget(call)) || len(call.Args) != call.Fun.Type().NumParams() {
@@ -224,6 +246,14 @@ func (c *checker) initHandoff() {
 				fields = append(fields, types.NewField(s.Pos(), typecheck.LookupNum("arg", len(fields)), t))
 			}
 		}
+		done := tasks.launches[s]
+		if done != nil {
+			if slot, ok := w.channels[done]; !ok || !slices.Contains(site.slots, slot) {
+				reject(s, "worker is missing its completion handle")
+				return
+			}
+		}
+		unjoined[done] = true
 		w.sites = append(w.sites, site)
 	}
 	if len(fields) != 0 {
@@ -252,6 +282,12 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 		return n
 	}
 	site := &w.sites[w.next]
+	if loop := site.dynamic; loop != nil {
+		if limit := c.workerLimit(loop.X); limit < 0 || limit > site.count || len(loop.Body) != 1 || loop.Body[0] != n || site.index != nil && site.index != loop.Key {
+			reject(n, "cannot verify worker capture bound")
+			return n
+		}
+	}
 	args := call.Args
 	if site.dictionary != nil {
 		if args[0] != site.dictionary || !c.dictionaryArg(call, target.Func, args[0]) {
@@ -276,7 +312,7 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	// closure or a synchronous borrow. Save the proven in-range value
 	// before evaluating any part of the launch.
 	var index ir.Node
-	if site.index != nil && len(args) != 0 {
+	if site.index != nil {
 		index = typecheck.TempAt(pos, c.fn, site.index.Type())
 		save := typecheck.Stmt(ir.NewAssignStmt(pos, index, site.index))
 		init = append(ir.Nodes{save}, init...)
@@ -294,7 +330,13 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 		init = append(init, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, args)))
 	}
 	start := w.phases.launch[target.Func]
-	init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, start)}, false))
+	// A short range leaves a gap in the capture record. Pass the
+	// logical slot explicitly so later sites cannot fill that gap.
+	var entry ir.Node = ir.NewInt(pos, site.base)
+	if index != nil {
+		entry = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OADD, entry, typecheck.Conv(index, types.Types[types.TINT])))
+	}
+	init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, start), entry}, false))
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
 }
 
@@ -413,12 +455,11 @@ func (c *checker) finishWorkers() {
 		load := typecheck.Call(pos, typecheck.LookupRuntime("ownershipWorkerID"), nil, false)
 		adapter.Body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, id, load)))
 	}
-	base := int64(1)
 	for _, site := range w.sites {
 		pos := site.stmt.Pos()
 		var index ir.Node
 		if site.index != nil {
-			index = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OSUB, id, ir.NewInt(pos, base)))
+			index = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OSUB, id, ir.NewInt(pos, site.base)))
 		}
 		params := WorkerParams(site.target.Func)
 		var args ir.Nodes
@@ -439,18 +480,22 @@ func (c *checker) finishWorkers() {
 		call.NoInline = true
 		if id == nil {
 			adapter.Body = ir.Nodes{call}
-			return
+			break
 		}
 		var test ir.Node
 		if index == nil {
-			test = ir.NewBinaryExpr(pos, ir.OEQ, id, ir.NewInt(pos, base))
+			test = ir.NewBinaryExpr(pos, ir.OEQ, id, ir.NewInt(pos, site.base))
 		} else {
 			test = ir.NewBinaryExpr(pos, ir.OLT, typecheck.Conv(index, types.Types[types.TUINT]), ir.NewInt(pos, site.count))
 		}
 		adapter.Body.Append(typecheck.Stmt(ir.NewIfStmt(pos, test, ir.Nodes{call, ir.NewReturnStmt(pos, nil)}, nil)))
-		base += site.count
 	}
-	adapter.Body.Append(typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false))
+	if id != nil {
+		adapter.Body.Append(typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false))
+	}
+	if !w.validAdapter(adapter, id) {
+		reject(c.fn, "cannot verify worker dispatch and capture slots")
+	}
 }
 
 // exchangeWord packs a scalar for immediate exchange or a delayed select.
@@ -543,6 +588,9 @@ func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dir
 		return n
 	}
 	if recv.Type().IsPtr() {
+		if direct && len(n.Init()) == 0 && (len(dst) == 0 || len(dst) == 1 && ir.IsBlank(dst[0])) {
+			return c.discardPointer(n, recv.X)
+		}
 		if !direct || len(dst) != 1 {
 			reject(n, "pointer receive requires a fresh local owner")
 			return n

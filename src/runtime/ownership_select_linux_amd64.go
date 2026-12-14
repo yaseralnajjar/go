@@ -17,7 +17,10 @@ import (
 // Queue membership publishes all cases at once. The primary M owns the
 // records from the first readiness probe until completion or shutdown.
 type ownershipSelection struct {
-	send, recv [ownershipabi.MaxChannels]uint64
+	// Store channel identities per arm. The size and reset cost of a
+	// selection are independent of the number of program channels.
+	channels   [ownershipabi.MaxSelectCases]uint16
+	send, recv uint64
 	values     [ownershipabi.MaxSelectCases]uint64
 	// Offers borrow from suspended frames. Exactly one can move,
 	// and only after the scheduler removes the entire selection.
@@ -95,6 +98,10 @@ func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value ui
 		ownershipFatal()
 	}
 	bit := uint64(1) << uint(index)
+	if (s.send|s.recv)&bit != 0 {
+		ownershipFatal()
+	}
+	s.channels[index&ownershipCaseMask] = i
 	if sending {
 		if payload != nil {
 			s.offers[index&ownershipCaseMask] = payload
@@ -102,9 +109,9 @@ func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value ui
 		} else {
 			s.values[index&ownershipCaseMask] = value
 		}
-		s.send[i] |= bit
+		s.send |= bit
 	} else {
-		s.recv[i] |= bit
+		s.recv |= bit
 	}
 }
 
@@ -147,9 +154,7 @@ func ownershipAwait() (int, bool) {
 	if s.sending {
 		own.state = ownershipSelectedSend
 	}
-	for i := range s.recv {
-		s.recv[i], s.send[i] = 0, 0
-	}
+	s.recv, s.send = 0, 0
 	return s.winner, false
 }
 
@@ -170,7 +175,7 @@ func (s *ownershipSelection) clearOffers() {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSelectPeer(channel uint8, sending, claim bool) (*ownershipMailbox, *g) {
+func ownershipSelectPeer(channel uint16, sending, claim bool) (*ownershipMailbox, *g) {
 	h := &ownershipHandoff
 	q := &h.selectors
 	for id := q.next[0]; id != 0; id = q.next[id&ownershipSelectorMask] {
@@ -182,9 +187,19 @@ func ownershipSelectPeer(channel uint8, sending, claim bool) (*ownershipMailbox,
 		if id > ownershipMainSelector || !s.queued || peer.state != ownershipSelecting || waiter == getg() {
 			ownershipFatal()
 		}
-		cases := s.recv[channel&ownershipChannelMask]
+		candidates := s.recv
 		if !sending {
-			cases = s.send[channel&ownershipChannelMask]
+			candidates = s.send
+		}
+		// Repeated channels are distinct choices. Keep the original
+		// bit positions so the chosen arm still indexes its own offer.
+		var cases uint64
+		for candidates != 0 {
+			i := uint(sys.TrailingZeros64(candidates)) & ownershipCaseMask
+			if s.channels[i] == channel {
+				cases |= 1 << i
+			}
+			candidates &= candidates - 1
 		}
 		if cases == 0 {
 			continue

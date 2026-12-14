@@ -23,9 +23,13 @@ type taskGroup struct {
 	decl         *ir.AssignStmt
 	inits        ir.Nodes
 	done, output *ir.Name
+	reserved     *ir.Name // immutable argument of a dynamic Add
+	repeat       *ir.Name // exact range operand to replay at Wait
 }
 
 type taskChecks struct {
+	launches   map[*ir.GoDeferStmt]*ir.Name // private completion channel
+	waits      map[ir.Node]*ir.Name         // matching complete drain
 	completion map[*ir.Func]*ir.Name
 	stores     []*ir.AssignStmt
 	snapshots  map[*ir.Name]bool
@@ -161,19 +165,29 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 	as.Def, g.done.Defn = true, as
 	as.SetInit(ir.Nodes{ir.NewDecl(start, ir.ODCL, g.done)})
 	g.inits = append(g.inits, typecheck.Stmt(as))
-	n := ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(count))
+	var n ir.Node = ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(count))
+	if g.repeat != nil {
+		// The buffer is sized for the maximum. Wait only for the
+		// actual launches, including none if the range was empty.
+		n = g.repeat
+		g.repeat = nil
+	}
 	body := g.receive(pos, checks)
+	wait := typecheck.Stmt(ir.NewRangeStmt(pos, nil, nil, n, body, false))
+	if checks.waits == nil {
+		checks.waits = make(map[ir.Node]*ir.Name)
+	}
+	checks.waits[wait] = g.done
 	g.done, g.output = nil, nil
-	return typecheck.Stmt(ir.NewRangeStmt(pos, nil, nil, n, body, false))
+	return wait
 }
 
 // A repeated launch may have a single Add(1) in the loop. Keep the
 // index declaration and source range intact for worker validation.
-func (groups taskGroups) repeated(r *ir.RangeStmt) (int64, *taskGroup) {
+func (groups taskGroups) repeated(r *ir.RangeStmt, count int64) (int64, *taskGroup) {
 	if len(r.Body) != 1 && len(r.Body) != 2 {
 		return 0, nil
 	}
-	count := workerIterations(r)
 	if count < 1 || count > ownershipabi.MaxWorkers {
 		return 0, nil
 	}
@@ -191,18 +205,70 @@ func (groups taskGroups) repeated(r *ir.RangeStmt) (int64, *taskGroup) {
 	return count, groups[x]
 }
 
+// Reading the range operand again at Wait must be indistinguishable
+// from saving it at launch. In particular, a second call to a size
+// function or a read of a reassigned name is not a completion count.
+func (c *checker) taskLimit(v ir.Node) (*ir.Name, int64) {
+	x, ok := v.(*ir.Name)
+	if !ok || x.Class != ir.PAUTO || x.Curfn != c.fn || x.Addrtaken() || x.IsClosureVar() || x.AutoTemp() || !x.Type().IsInteger() || ir.Reassigned(x) {
+		return nil, -1
+	}
+	return x, c.workerLimit(x)
+}
+
+// A variable Add must reserve exactly the tickets consumed by the
+// following range. It can panic for a negative n even when a range
+// over that same n would simply execute zero iterations.
+func (g *taskGroup) add(delta ir.Node, fn *ir.Func, i int, bounds *checker) bool {
+	if len(delta.Init()) != 0 || g.reserved != nil {
+		return false
+	}
+	if k := bound(delta, -1); k >= 0 {
+		return g.reserve(k)
+	}
+	if g.launched != 0 || g.pending != 0 || i+1 >= len(fn.Body) {
+		return false
+	}
+	r, ok := fn.Body[i+1].(*ir.RangeStmt)
+	if !ok || r.X != delta {
+		return false
+	}
+	x, k := bounds.taskLimit(delta)
+	if x == nil {
+		return false
+	}
+	if lo, _ := bounds.integerBounds(delta); lo < 0 {
+		v := ir.StaticValue(delta)
+		if !types.Identical(v.Type(), delta.Type()) || bound(v, -1) < 0 {
+			return false
+		}
+	}
+	if !g.reserve(k) {
+		return false
+	}
+	g.reserved = x
+	return true
+}
+
 func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 	groups := make(taskGroups)
+	bounds := checker{fn: fn}
 	for i, n := range fn.Body {
+		bounds.launchGuard(n)
 		if groups.declare(fn, n) || len(groups) == 0 {
 			continue
 		}
 		slot := &fn.Body[i]
 		count := int64(1)
 		var paired *taskGroup
+		var repeat *ir.Name
 		loop, repeated := n.(*ir.RangeStmt)
 		if repeated {
-			count, paired = groups.repeated(loop)
+			count = workerIterations(loop)
+			if count < 0 && loop.Value == nil && loop.Label == nil {
+				repeat, count = bounds.taskLimit(loop.X)
+			}
+			count, paired = groups.repeated(loop, count)
 			if count == 0 {
 				continue
 			}
@@ -217,7 +283,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 				continue
 			case ".Add":
 				delta := n.(*ir.CallExpr).Args[1]
-				if len(delta.Init()) != 0 || !g.reserve(bound(delta, -1)) {
+				if !g.add(delta, fn, i, &bounds) {
 					reject(n, "WaitGroup.Add requires a positive bounded task count")
 					return
 				}
@@ -252,6 +318,18 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(v *ir.Name) bool { return v == x })
 		}
 		registered := op != ".Go" && paired == nil
+		if repeat != nil {
+			if g.launched != 0 || !g.immediateWait(fn, i) ||
+				registered && (g.reserved != repeat || g.pending != count) || !registered && g.pending != 0 {
+				reject(n, "variable WaitGroup range requires matching registrations and an immediate Wait")
+				return
+			}
+			g.repeat = repeat
+			g.reserved = nil
+		} else if g.reserved != nil {
+			reject(n, "variable WaitGroup.Add requires the same launch count")
+			return
+		}
 		if !g.launch(count, registered) {
 			reject(n, "WaitGroup requires a bounded launch and a preceding Add for each Done")
 			return
@@ -259,6 +337,10 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		if g.done == nil {
 			g.done = fn.NewLocal(g.decl.Pos(), typecheck.LookupNum(".completion", len(fn.Dcl)), types.NewChan(types.Types[types.TINT], types.Cboth))
 		}
+		if c.launches == nil {
+			c.launches = make(map[*ir.GoDeferStmt]*ir.Name)
+		}
+		c.launches[(*slot).(*ir.GoDeferStmt)] = g.done
 		joined := g.immediateWait(fn, i)
 		if joined {
 			c.capture(pkg, task)

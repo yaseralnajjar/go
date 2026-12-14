@@ -515,9 +515,17 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if n.Op() == ir.OAS2RECV {
 			return c.receiveLocal(n, n.Rhs[0].(*ir.UnaryExpr), n.Lhs, allowOwner)
 		}
-		if recv := optionalReceive(n); recv != nil && c.shared[recv.X] {
-			reject(n, "pointer receive requires an immediate test of its status")
-			return n
+		if recv := optionalReceive(n); recv != nil {
+			if allowOwner && ir.IsBlank(n.Lhs[0]) {
+				if c.shared[recv.X] {
+					return c.discardPointer(n, recv.X)
+				}
+				return c.receiveLocal(n, recv, n.Lhs, true)
+			}
+			if c.shared[recv.X] {
+				reject(n, "pointer receive requires an immediate test of its status")
+				return n
+			}
 		}
 		if n.Op() == ir.OAS2 && len(n.Rhs) != 0 {
 			if inner := resultCallInit(n.Rhs[0]); inner != nil {

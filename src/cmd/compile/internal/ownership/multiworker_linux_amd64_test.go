@@ -84,9 +84,9 @@ func TestWorkerRangeReject(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
 		{"for i := range 65 { go send(c,i) }", "too many direct worker spawns"},
 		{"go send(c,0); for i := range 64 { go send(c,i) }", "too many direct worker spawns"},
-		{"n:=2; for i := range n { go send(c,i) }", "positive constant integer"},
+		{"n:=2; n++; for i := range n { go send(c,i) }", "bounded integer"},
 		{"var i int; for i = range 2 { go send(c,i) }", "fresh index"},
-		{"for range 0 { go send(c,0) }", "positive constant integer"},
+		{"for range 0 { go send(c,0) }", "bounded integer"},
 		{"for i := range 1 { go send(make(chan int), i) }", "worker requires the channel made by main"},
 	} {
 		t.Run(tc.body, func(t *testing.T) {

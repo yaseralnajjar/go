@@ -169,9 +169,24 @@ func mainProtocol(main *ir.Func) channelProtocol {
 // Inspect each concrete body before rewriting range statements. Aliases
 // and captures of channel handles are rejected by finishChannels.
 func receivesFrom(fn *ir.Func, channel ir.Node) bool {
-	var single func(ir.Node) bool
-	single = func(n ir.Node) bool {
+	var single func(ir.Node, ir.Node) bool
+	single = func(n, parent ir.Node) bool {
 		if recv, ok := n.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV && recv.X == channel {
+			if len(recv.Init()) == 0 {
+				if discardedResult(parent, recv) {
+					return false
+				}
+				switch as := parent.(type) {
+				case *ir.AssignStmt:
+					if as.Y == recv && ir.IsBlank(as.X) && len(as.Init()) == 0 {
+						return false
+					}
+				case *ir.AssignListStmt:
+					if as.Op() == ir.OSELRECV2 && len(as.Lhs) == 2 && ir.IsBlank(as.Lhs[0]) && ir.IsBlank(as.Lhs[1]) && len(as.Init()) == 0 {
+						return false
+					}
+				}
+			}
 			return true
 		}
 		if optionalReceive(n) != nil {
@@ -181,16 +196,16 @@ func receivesFrom(fn *ir.Func, channel ir.Node) bool {
 			// Only the verified communication is optional. Inspect all
 			// following uses, including another receive in this arm.
 			for _, stmt := range cc.Body[1:] {
-				if single(stmt) {
+				if single(stmt, cc) {
 					return true
 				}
 			}
 			return false
 		}
-		return ir.DoChildrenWithHidden(n, single)
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return single(child, n) })
 	}
 	for _, stmt := range fn.Body {
-		if single(stmt) {
+		if single(stmt, fn) {
 			return true
 		}
 	}
@@ -268,8 +283,13 @@ func (c *checker) drain(n *ir.RangeStmt) ir.Node {
 // cleanup rules as a direct receive then apply across break, continue,
 // return, a subsequent send and worker cancellation.
 func (c *checker) drainPointers(n *ir.RangeStmt) ir.Node {
+	if n.Key == nil || ir.IsBlank(n.Key) {
+		recv := c.discardPointer(n, n.X)
+		c.loop(n, nil, nil)
+		return drainLoop(n, append(ir.Nodes{recv}, n.Body...))
+	}
 	x, ok := n.Key.(*ir.Name)
-	if !ok || !n.Def || ir.IsBlank(x) || x.Addrtaken() || x.IsClosureVar() || x.Defn != n ||
+	if !ok || !n.Def || x.Addrtaken() || x.IsClosureVar() || x.Defn != n ||
 		x.Curfn != c.fn || !types.Identical(x.Type(), n.X.Type().Elem()) {
 		reject(n, "pointer channel range requires a fresh local owner")
 		return n

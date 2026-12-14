@@ -44,11 +44,15 @@ func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.Swit
 		if target != nil {
 			owner, body = selectedStore(body, target)
 		}
+		discard := !sending && owner != nil && ir.IsBlank(owner) && len(body) > 0
+		if discard {
+			owner = discardedPointer(body[0], channel, false, status)
+		}
 		if owner == nil || !types.Identical(channel.Type().Elem(), owner.Type()) ||
 			i == len(register)-1 && len(arm.List) != 0 ||
 			i != len(register)-1 && (len(arm.List) != 1 || bound(arm.List[0], -1) != int64(i)) ||
 			!registeredPointer(register[i], channel, owner, i, sending) ||
-			!selectedPointer(body, channel, owner, c.dropSlot(owner), status, sending) {
+			!discard && !selectedPointer(body, channel, owner, c.dropSlot(owner), status, sending) {
 			reject(cc, "unverified pointer transfer in select")
 		}
 	}
@@ -140,12 +144,7 @@ func selectedPointer(body ir.Nodes, channel ir.Node, owner, slot, status *ir.Nam
 		if sending || owner != slot || borrowRuntimeCall(call) != "ownershipDrainPointer" || len(call.Args) != 1 || len(list) != 3 {
 			return false
 		}
-		ready, ok := list[2].(*ir.AssignStmt)
-		if !ok || ready.Op() != ir.OAS || !ready.Def || len(ready.Init()) != 0 || ready.X != status || status.Defn != ready {
-			return false
-		}
-		test, ok := ready.Y.(*ir.BinaryExpr)
-		if !ok || test.Op() != ir.ONE || test.X != slot || !ir.IsNil(test.Y) || len(test.Init()) != 0 {
+		if !validReceiveStatus(list[2], slot, status, true) {
 			return false
 		}
 	}
@@ -154,6 +153,15 @@ func selectedPointer(body ir.Nodes, channel ir.Node, owner, slot, status *ir.Nam
 		return false
 	}
 	return singleGuardedDrop(stop.Body, slot)
+}
+
+func validReceiveStatus(n ir.Node, slot, status *ir.Name, declared bool) bool {
+	ready, ok := n.(*ir.AssignStmt)
+	if !ok || ready.Op() != ir.OAS || ready.Def != declared || len(ready.Init()) != 0 || ready.X != status || declared != (status.Defn == ready) {
+		return false
+	}
+	test, ok := ready.Y.(*ir.BinaryExpr)
+	return ok && test.Op() == ir.ONE && test.X == slot && ir.IsNil(test.Y) && len(test.Init()) == 0
 }
 
 func singleGuardedDrop(body ir.Nodes, slot *ir.Name) bool {

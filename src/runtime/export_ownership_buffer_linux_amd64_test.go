@@ -10,7 +10,15 @@ package runtime
 type OwnershipTestBuffer struct{ ch ownershipChannel }
 
 func (b *OwnershipTestBuffer) Init(n int) {
-	ownershipBufferInit(&b.ch, uintptr(n), 0)
+	ownershipBufferInit(&b.ch, uintptr(n), 0, nil)
+}
+
+// The buffer fuzzer runs one input at a time per process. Give it
+// a static queue disjoint from the scheduler's own inline storage.
+var ownershipTestInline ownershipInlineQueue
+
+func (b *OwnershipTestBuffer) InitInline(n int) {
+	ownershipBufferInit(&b.ch, uintptr(n), 0, &ownershipTestInline)
 }
 
 func (b *OwnershipTestBuffer) Push(word uint64) {
@@ -32,5 +40,5 @@ func (b *OwnershipTestBuffer) Len() int { return int(b.ch.count) }
 
 func (b *OwnershipTestBuffer) Free() bool {
 	ownershipBufferRelease(&b.ch)
-	return !b.ch.initialized && b.ch.ring == nil && b.ch.count == 0
+	return !b.ch.initialized && b.ch.inline == nil && b.ch.ring == nil && b.ch.count == 0
 }

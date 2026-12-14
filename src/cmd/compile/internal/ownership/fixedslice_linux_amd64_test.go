@@ -409,3 +409,35 @@ func main(){if run(true)==42&&run(false)==42{println("pass")}}`)
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 72000, 72000)
 	}
 }
+
+// FIFO discards can free an older mapping while a newer one is queued.
+// Check the address order through an early return and a closed receive.
+func TestPrivateDiscardRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", mixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(early bool) int {
+ q:=make(chan *leaf.Page,2)
+ a:=leaf.NewPage()
+ b:=leaf.NewPage()
+ b[0]=7
+ q<-a
+ q<-b
+ _,ok:=<-q
+ if !ok{return -1}
+ if early{return len(q)}
+ close(q)
+ p:=<-q
+ _,ok=<-q
+ if ok{return -2}
+ return int(p[0])
+}
+func main(){if run(true)==1 && run(false)==7{println("pass")}}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v\n%s", flags, err, msg)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -1 -2 3 4 -3 -4 write", 12289, 12289, 12289, 12289)
+	}
+}

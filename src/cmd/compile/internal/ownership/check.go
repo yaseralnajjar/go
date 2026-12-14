@@ -313,7 +313,7 @@ func Check(pkg *ir.Package) {
 		c.listRoots = listRoots(fn, c.stringRoots)
 		c.checkRecordReceiver()
 		c.workers.phases = phases
-		c.initHandoff()
+		c.initHandoff(&tasks)
 		if ch := tasks.completion[fn]; ch != nil {
 			if !c.shared[ch] {
 				reject(fn, "missing WaitGroup completion channel")

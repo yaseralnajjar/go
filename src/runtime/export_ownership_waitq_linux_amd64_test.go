@@ -86,11 +86,12 @@ func OwnershipTestSelectReset() {
 }
 
 func OwnershipTestSelectPointers() {
-	ownershipHandoff.channels[1].elemBytes = 8
-	ownershipHandoff.channels[3].elemBytes = 8
+	for i := 1; i < len(ownershipHandoff.channels); i += 2 {
+		ownershipHandoff.channels[i].elemBytes = 8
+	}
 }
 
-func OwnershipTestSelectToggle(id, send, recv uint8) bool {
+func OwnershipTestSelectToggle(id uint8, send, recv uint16) bool {
 	s, box := ownershipTestSelector(id)
 	if s.queued {
 		ownershipUnselect(id)
@@ -100,11 +101,13 @@ func OwnershipTestSelectToggle(id, send, recv uint8) bool {
 		return s.offered == 0 && s.offers[0] == nil && s.offers[63] == nil
 	}
 	*s = ownershipSelection{queued: true}
-	s.send[send] = 1 | 1<<63
-	s.recv[recv] = 2 | 1<<62
+	s.channels[0], s.channels[63] = send, send
+	s.channels[1], s.channels[62] = recv, recv
+	s.send = 1 | 1<<63
+	s.recv = 2 | 1<<62
 	if ownershipHandoff.channels[send].elemBytes != 0 {
 		s.offers[0], s.offers[63] = &ownershipTestOffers[id][0].header, &ownershipTestOffers[id][1].header
-		s.offered = s.send[send]
+		s.offered = s.send
 	} else {
 		s.values[0], s.values[63] = uint64(id), uint64(id)
 	}
@@ -114,7 +117,7 @@ func OwnershipTestSelectToggle(id, send, recv uint8) bool {
 }
 
 // 0 is no match and 255 indicates an invalid mailbox or transfer.
-func OwnershipTestSelectPeer(channel uint8, sending, claim bool) uint8 {
+func OwnershipTestSelectPeer(channel uint16, sending, claim bool) uint8 {
 	box, gp := ownershipSelectPeer(channel, sending, claim)
 	if box == nil && gp == nil {
 		return 0
@@ -161,7 +164,7 @@ func OwnershipTestSelectOrder(order []uint8) bool {
 	var prev uint8
 	for _, id := range order {
 		s, _ := ownershipTestSelector(id)
-		if s.send[1]|s.send[3] != 0 && (s.offered != 1|1<<63 || s.offers[0] != &ownershipTestOffers[id][0].header || s.offers[63] != &ownershipTestOffers[id][1].header) {
+		if s.channels[0]&1 != 0 && (s.offered != 1|1<<63 || s.offers[0] != &ownershipTestOffers[id][0].header || s.offers[63] != &ownershipTestOffers[id][1].header) {
 			return false
 		}
 		if q.next[prev] != id || q.prev[id] != prev {

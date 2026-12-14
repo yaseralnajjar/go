@@ -440,11 +440,11 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 			length = max(length, c.impliedLength(x))
 		}
 	}
-	if n.X.Type().IsArray() {
-		if low, high := c.integerBounds(n.Index); low >= 0 && low <= high && high < length {
-			n.SetBounded(true)
-			return
-		}
+	// The range proof checks sums against the remaining length
+	// before addition, including in unoptimized compilations.
+	if n.X.Type().IsArray() && length > 0 && c.provesRange(n.Index, &ir.OwnershipRange{High: length - 1}) {
+		n.SetBounded(true)
+		return
 	}
 	if indexFits(n.Index, length) {
 		n.SetBounded(true)

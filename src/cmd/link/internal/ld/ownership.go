@@ -247,7 +247,7 @@ func (ctxt *Link) checkOwnershipText() {
 			waitState: {probe, waitMatch, waitCancel, schedule, closeChan},
 			record:    {main, adapter},
 			workerG:   {selection, selectPeer, schedule, parallel, serve, compute, workerExchange, ptrWorker, waitMatch, caller},
-			state:     {entry, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, compute, channelIndex, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
+			state:     {entry, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, channelIndex, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
 		}
 		mainGUsers = []loader.Sym{allocStack, freeStack, stackCheck, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer}
 	}
@@ -579,7 +579,7 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 			// The adapter constructs every handle immediately before its
 			// direct call. Require the checked arity at each entry.
 			fi := ldr.FuncInfo(target)
-			if !fi.Valid() || handles == 0 || handles > ownershipabi.MaxChannels ||
+			if !fi.Valid() || handles == 0 || handles > ownershipabi.MaxWorkerChannels ||
 				int((fi.FuncFlag()&ownershipabi.WorkerChannelMask)/ownershipabi.WorkerChannelUnit) != handles {
 				Exitf("ownership: inconsistent shared channel arguments for %s", ldr.SymName(target))
 			}
@@ -597,7 +597,9 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 			Exitf("ownership: worker adapter references unsupported data %s", ldr.SymName(target))
 		}
 	}
-	if len(workers) == 0 || len(workers) > ownershipabi.MaxWorkers || handles != 0 ||
+	// The adapter contains one target per source site. Several joined
+	// groups may reuse the same physical set of worker slots.
+	if len(workers) == 0 || handles != 0 ||
 		(ids > 1 || len(workers) > 1 && ids != 1) {
 		Exitf("ownership: inconsistent worker adapter handles or dispatch")
 	}

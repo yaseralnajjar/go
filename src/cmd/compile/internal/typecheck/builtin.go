@@ -292,32 +292,32 @@ var runtimeDecls = [...]struct {
 	{"ownershipChanReady", funcTag, 187},
 	{"ownershipChanInfo", funcTag, 188},
 	{"ownershipWorkerID", funcTag, 189},
-	{"ownershipSpawn", funcTag, 17},
-	{"ownershipClose", funcTag, 190},
-	{"ownershipDrainPointer", funcTag, 191},
-	{"ownershipReceive", funcTag, 192},
-	{"ownershipExchange", funcTag, 193},
-	{"ownershipWorkerExchange", funcTag, 193},
-	{"ownershipExchangePointer", funcTag, 194},
-	{"ownershipWorkerExchangePointer", funcTag, 194},
-	{"ownershipFloat32Bits", funcTag, 195},
+	{"ownershipSpawn", funcTag, 190},
+	{"ownershipClose", funcTag, 191},
+	{"ownershipDrainPointer", funcTag, 192},
+	{"ownershipReceive", funcTag, 193},
+	{"ownershipExchange", funcTag, 194},
+	{"ownershipWorkerExchange", funcTag, 194},
+	{"ownershipExchangePointer", funcTag, 195},
+	{"ownershipWorkerExchangePointer", funcTag, 195},
+	{"ownershipFloat32Bits", funcTag, 196},
 	{"ownershipFloat64Bits", funcTag, 144},
 	{"ownershipFloat32Value", funcTag, 149},
 	{"ownershipFloat64Value", funcTag, 148},
-	{"ownershipReplacePointer", funcTag, 196},
-	{"ownershipDropPointers", funcTag, 197},
-	{"ownershipAppendSlice", funcTag, 198},
-	{"ownershipMakeSlice", funcTag, 199},
-	{"ownershipCloneSlice", funcTag, 200},
-	{"ownershipMutexLock", funcTag, 202},
-	{"ownershipMutexUnlock", funcTag, 202},
-	{"ownershipCompute", funcTag, 203},
-	{"ownershipTakeString", funcTag, 204},
+	{"ownershipReplacePointer", funcTag, 197},
+	{"ownershipDropPointers", funcTag, 198},
+	{"ownershipAppendSlice", funcTag, 199},
+	{"ownershipMakeSlice", funcTag, 200},
+	{"ownershipCloneSlice", funcTag, 201},
+	{"ownershipMutexLock", funcTag, 203},
+	{"ownershipMutexUnlock", funcTag, 203},
+	{"ownershipCompute", funcTag, 204},
+	{"ownershipTakeString", funcTag, 205},
 	{"KeepAlive", funcTag, 11},
 }
 
 func runtimeTypes() []*types.Type {
-	var typs [205]*types.Type
+	var typs [206]*types.Type
 	typs[0] = types.ByteType
 	typs[1] = types.NewPtr(typs[0])
 	typs[2] = types.Types[types.TANY]
@@ -508,21 +508,22 @@ func runtimeTypes() []*types.Type {
 	typs[187] = newSig(params(typs[7], typs[6]), params(typs[6]))
 	typs[188] = newSig(params(typs[7], typs[6]), params(typs[13]))
 	typs[189] = newSig(nil, params(typs[13]))
-	typs[190] = newSig(params(typs[7], typs[6]), nil)
-	typs[191] = newSig(params(typs[7]), params(typs[3], typs[6]))
-	typs[192] = newSig(params(typs[7]), params(typs[24], typs[6], typs[6]))
-	typs[193] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
-	typs[194] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
-	typs[195] = newSig(params(typs[20]), params(typs[24]))
-	typs[196] = newSig(params(typs[126], typs[13], typs[2], typs[5]), nil)
-	typs[197] = newSig(params(typs[126], typs[5]), nil)
-	typs[198] = newSig(params(typs[126], typs[3], typs[13], typs[5], typs[3]), params(typs[126]))
-	typs[199] = newSig(params(typs[13], typs[13], typs[5]), params(typs[126]))
-	typs[200] = newSig(params(typs[126], typs[5], typs[6]), params(typs[126]))
-	typs[201] = types.NewPtr(typs[67])
-	typs[202] = newSig(params(typs[201]), nil)
-	typs[203] = newSig(nil, params(typs[6]))
-	typs[204] = newSig(params(typs[42], typs[3]), params(typs[30]))
+	typs[190] = newSig(params(typs[6], typs[13]), nil)
+	typs[191] = newSig(params(typs[7], typs[6]), nil)
+	typs[192] = newSig(params(typs[7]), params(typs[3], typs[6]))
+	typs[193] = newSig(params(typs[7]), params(typs[24], typs[6], typs[6]))
+	typs[194] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
+	typs[195] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
+	typs[196] = newSig(params(typs[20]), params(typs[24]))
+	typs[197] = newSig(params(typs[126], typs[13], typs[2], typs[5]), nil)
+	typs[198] = newSig(params(typs[126], typs[5]), nil)
+	typs[199] = newSig(params(typs[126], typs[3], typs[13], typs[5], typs[3]), params(typs[126]))
+	typs[200] = newSig(params(typs[13], typs[13], typs[5]), params(typs[126]))
+	typs[201] = newSig(params(typs[126], typs[5], typs[6]), params(typs[126]))
+	typs[202] = types.NewPtr(typs[67])
+	typs[203] = newSig(params(typs[202]), nil)
+	typs[204] = newSig(nil, params(typs[6]))
+	typs[205] = newSig(params(typs[42], typs[3]), params(typs[30]))
 	return typs[:]
 }
 

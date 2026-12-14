@@ -21,15 +21,21 @@ import (
 // so that even short inputs exercise rotation and a wrapped tail.
 func FuzzOwnershipBuffer(f *testing.F) {
 	for _, n := range []uint16{1, 2, 3, 255, 256, 257, 341, 342, 1025} {
-		f.Add(n, bytes.Repeat([]byte{1, 0, 1, 0, 0, 1, 1}, int(n)))
+		ops := bytes.Repeat([]byte{1, 0, 1, 0, 0, 1, 1}, int(n))
+		f.Add(n, ops)
+		f.Add(n|1<<15, ops)
 	}
 	f.Fuzz(func(t *testing.T, size uint16, ops []byte) {
 		if len(ops) > 8192 {
 			return
 		}
-		n := 1 + int(size-1)%1025
+		n := 1 + int((size&0x7fff)-1)%1025
 		var b runtime.OwnershipTestBuffer
-		b.Init(n)
+		if size&0x8000 != 0 {
+			b.InitInline(n)
+		} else {
+			b.Init(n)
+		}
 		defer func() {
 			if !b.Free() {
 				t.Fatal("ring still live after release")

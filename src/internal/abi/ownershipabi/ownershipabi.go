@@ -17,14 +17,19 @@ const (
 	MaxStackSize  = 1 << 20
 )
 
-// The cooperative scheduler uses the local P ring exclusively. Each direct
-// spawn has a unique slot. Keep the fixed sizes powers of two so builds
+// The cooperative scheduler uses the local P ring exclusively. Each live
+// worker has a unique slot. Keep the fixed sizes powers of two so builds
 // without optimization can index the fixed storage without a panic path.
 const (
-	MaxWorkers     = 64
-	MaxChannels    = 4
-	InlineBuffered = 256
-	MaxSelectCases = 64 // one bit per case in a readiness mask
+	MaxWorkers = 64
+	// Three object flag bits describe leading parameters per worker.
+	// A power-of-two table can cover disjoint arguments for a full
+	// set of workers. Handles remain live across joins.
+	MaxWorkerChannels = 7
+	MaxChannels       = 8 * MaxWorkers
+	InlineChannels    = 4
+	InlineBuffered    = 256
+	MaxSelectCases    = 64 // one bit per case in a readiness mask
 )
 
 // The checked linux/amd64 allocator uses the same 48-bit byte limit
@@ -47,5 +52,5 @@ const FuncFlagGlobal abi.FuncFlag = FuncFlagUnbounded << 1
 // checked object. Zero identifies a function with no shared handles.
 const (
 	WorkerChannelUnit = FuncFlagGlobal << 1
-	WorkerChannelMask = (2*MaxChannels - 1) * WorkerChannelUnit
+	WorkerChannelMask = MaxWorkerChannels * WorkerChannelUnit
 )

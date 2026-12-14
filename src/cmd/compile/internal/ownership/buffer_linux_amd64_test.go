@@ -181,3 +181,33 @@ func main(){
 }`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+// Creation order can differ from launch argument order. The final
+// handle is initialized first and still owns its tail at shutdown.
+func TestLastWorkerChannelRelease(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type page [2048]int
+func wait(a,b,c,d,e,f chan int, tail chan *page){<-a}
+func main(){
+ tail:=make(chan *page,1025)
+ a:=make(chan int)
+ b:=make(chan int)
+ c:=make(chan int)
+ d:=make(chan int)
+ e:=make(chan int)
+ f:=make(chan int)
+ go wait(a,b,c,d,e,f,tail)
+ for range 3{p:=new(page);tail<-p}
+ close(tail)
+ _,ok:=<-tail
+ if ok && len(tail)==2 {println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 2 3 4 -2 write -3 -4 -1 -A", 1025*ownershipabi.MailboxBytes, 16384, 16384, 16384)
+	}
+}

@@ -348,7 +348,7 @@ func ownershipChoose(ready uint64) int
 func ownershipChanReady(channel unsafe.Pointer, sending bool) bool
 func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int
 func ownershipWorkerID() int
-func ownershipSpawn(compute bool)
+func ownershipSpawn(compute bool, entry int)
 func ownershipClose(c unsafe.Pointer, pointer bool)
 func ownershipDrainPointer(c unsafe.Pointer) (*any, bool)
 func ownershipReceive(c unsafe.Pointer) (uint64, bool, bool)

@@ -76,6 +76,8 @@ func main(){
 // Its arm must update the drop slot without entering the user body.
 func TestSelectPointerCancellation(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main, events string }{
+		{"discard matched", `select{case <-a:case _= <-b:}`, `p:=new(batch.Batch);b<-p`, "A B 1 write -1 -B -A"},
+		{"discard waiting", `select{case <-a:case <-b:}`, "", "A B write -B -A"},
 		{"guarded receiver", `select{case p,ok:= <-a: if ok{_=p[0]};case q,ok:= <-b:if ok{_=q[0]}}`, `p:=new(batch.Batch);b<-p`, "A B 1 write -1 -B -A"},
 		{"guarded no winner", `select{case p,ok:= <-a: if ok{_=p[0]};case q,ok:= <-b:if ok{_=q[0]}}`, "", "A B write -B -A"},
 		{"receiver", `select{case p:= <-a: _=p[0];case q:= <-b:_=q[0]}`, `p:=new(batch.Batch);a<-p`, "A B 1 write -1 -B -A"},
@@ -180,7 +182,7 @@ func TestSelectPointerReject(t *testing.T) {
 		{"second send", "p:=new(int);a<-p;select{case a<-p:case b<-p:}", "cannot move a borrow or a moved owner"},
 		{"nil", "select{case a<-nil:case b<-nil:}", "named heap owner"},
 		{"anonymous", "select{case a<-new(int):case b<-new(int):}", "named heap owner"},
-		{"discard", "select{case <-a:case <-b:}", "fresh local owner"},
+		{"discard stale", "p:=new(int);select{case <-a:case b<-p:_=*p}", "expected a live owner"},
 		{"overwrite", "p:=new(int);select{case p= <-a:case p= <-b:};_=*p", "fresh local owner"},
 		{"untested pair", "select{case p,ok:= <-a:_=ok;_=*p;default:}", "immediate test"},
 		{"closed arm", "select{case p,ok:= <-a:if !ok{_=*p};default:}", "expected a live owner"},

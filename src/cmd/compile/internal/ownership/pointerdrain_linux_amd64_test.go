@@ -79,8 +79,8 @@ func TestPointerDrainReject(t *testing.T) {
 		{"duplicate close", "", "close(c);close(c)"},
 		{"late send", "", "close(c);p:=new(int);c<-p"},
 		{"overwritten owner", "p:=new(int);for p=range in{_=*p}", "close(c)"},
-		{"discard", "for range in{}", "close(c)"},
-		{"discard in main", "", "close(c);for range c{}"},
+		{"read after discard", "for range in{};p:=<-in;_=*p", "close(c)"},
+		{"read after discard in main", "", "close(c);for range c{};p:=<-c;_=*p"},
 		{"use after move", "for p:=range in{out<-p;_=*p}", "close(c)"},
 		{"failed receive", "p,ok:= <-in;if !ok{_=*p}", "close(c)"},
 		{"after join", "p,ok:= <-in;if ok{_=*p};_=*p", "close(c)"},
@@ -115,8 +115,11 @@ func main(){
 // drops the current element and shutdown drops the unconsumed tail.
 func TestPointerDrainRelease(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
-		{"complete", "if p[0]==1 {continue}", "A B 1 2 3 -B -1 -2 -3 write -A"},
-		{"partial", "if p[0]==1 {break}", "A B 1 2 3 -B -1 write -2 -3 -A"},
+		{"discard", "<-c;_= <-c;<-c;<-c;println(\"pass\")", "A B 1 2 3 -B -1 -2 -3 write -A"},
+		{"discard before break", "for range c{println(\"pass\");break}", "A B 1 2 3 -B -1 write -2 -3 -A"},
+		{"discard before select body", "select{case <-c:println(\"pass\");default:return}", "A B 1 2 3 -B -1 write -2 -3 -A"},
+		{"complete", "for p:=range c{if p[0]==1 {continue}};println(\"pass\")", "A B 1 2 3 -B -1 -2 -3 write -A"},
+		{"partial", "for p:=range c{if p[0]==1 {break}};println(\"pass\")", "A B 1 2 3 -B -1 write -2 -3 -A"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -136,10 +139,7 @@ func main(){
 	ack:=make(chan int)
 	go send(c,ack)
 	<-ack
-	for p:=range c{
-		`+tc.body+`
-	}
-	println("pass")
+	`+tc.body+`
 }`)
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
@@ -215,6 +215,8 @@ func main(){
 // worker can resume, including after a match or a close notification.
 func TestPointerDrainCancellation(t *testing.T) {
 	for _, receive := range []struct{ name, body string }{
+		{"discard", `<-c;_=*keep`},
+		{"discard range", `for range c{*keep++}`},
 		{"range", `for p:=range c{*keep+=*p}`},
 		{"status", `p,ok:= <-c;if ok{*keep+=*p}`},
 	} {

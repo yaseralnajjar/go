@@ -1,0 +1,162 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// The second and third launch sites must select their own adapter arms
+// even when the first site uses only part of its capture array.
+func TestWorkerLimit(t *testing.T) {
+	for _, n := range []int{-1, 0, 1, 31, 32} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func Send(c chan<- int, base,i int) { c<-base+i }
+`)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+import "example.org/check/leaf"
+//go:noinline
+func size()int{return %d}
+func other(c chan int, i int){c<-100+i}
+func last(c chan int){c<-10000}
+func main(){
+ a:=make(chan int,3)
+ b:=make(chan int)
+ c:=make(chan int)
+ n:=size()
+ if n>32{return}
+ for i:=range n{go leaf.Send(a,20,i)}
+ m:=min(size(),31)
+ for i:=range m{go other(b,i)}
+ go last(c)
+ if <-c!=10000{return}
+ sum:=0
+ for range n{sum+=<-a}
+ for range m{sum+=<-b}
+ if sum==%d{println("ok")}
+}`, n, workerSum(20, n)+workerSum(100, min(n, 31))))
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+func workerSum(base, n int) int {
+	sum := 0
+	for i := range n {
+		sum += base + i
+	}
+	return sum
+}
+
+func TestWorkerBoundProof(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		pass       bool
+	}{
+		{"immutable local", "n:=2;for i:=range n{go send(c,i)};if <-c + <-c != 1{return}", true},
+		{"masked", "n:=size()&31;for i:=range n{go send(c,i)}", true},
+		{"direct min", "for range min(size(),32){go signal(c)}", true},
+		{"last slot", "if size()<0{return};n:=size();if n>=65{return};for i:=range n{go send(c,i)}", true},
+		{"scope", "n:=size();if n<0{if n>64{return}};for i:=range n{go send(c,i)}", false},
+		{"changed", "n:=size();if n>64{return};n=65;for i:=range n{go send(c,i)}", false},
+		{"borrowed", "n:=size();if n>64{return};change(&n);for i:=range n{go send(c,i)}", false},
+		{"total", "n:=size();if n>64{return};for i:=range n{go send(c,i)};go signal(c)", false},
+		{"narrow", "n:=size();if uint8(n)>32{return};for i:=range n{go send(c,i)}", false},
+		{"disjunction", "n:=size();if n>64&&n<80{return};for i:=range n{go send(c,i)}", false},
+		{"negative mask", "n:=size() & -2;for i:=range n{go send(c,i)}", false},
+		{"wide", "n:=uint64(size());if int64(n)>63{return};for range n{go signal(c)}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func send(c chan int,i int){c<-i}
+func signal(c chan int){c<-1}
+func change(p *int){*p=100}
+//go:noinline
+func size() int{return 3}
+func main(){c:=make(chan int,4);`+tc.code+`;println("ok")}`)
+			if tc.pass {
+				checkProfiles(t, dir, "ok\n")
+				return
+			}
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected bound rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestVariableGroup(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"new group task", `for i:=range n{wg.Go(func(){count.Add(int64(i+1))})};wg.Wait()`},
+		{"per iteration", `for i:=range n{wg.Add(1);go func(){defer wg.Done();count.Add(int64(i+1))}()};wg.Wait()`},
+		{"preceding add", `wg.Add(n);for i:=range n{go func(){defer wg.Done();count.Add(int64(i+1))}()};wg.Wait()`},
+		{"bounded result", `var a [8]int;for i:=range n{wg.Go(func(){a[i]=i+1})};wg.Wait();for _,v:=range a{count.Add(int64(v))}`},
+	} {
+		for _, size := range []int{0, 3, 8} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, size), func(t *testing.T) {
+				dir := setup(t)
+				write(t, dir, "main.go", waitGroupSource+fmt.Sprintf(`
+ n:=size()
+ if n<0 || n>8{return}
+ %s
+ wg.Go(add)
+ wg.Wait()
+ if count.Load()==%d{println("ok")}
+}
+//go:noinline
+func size() int{return %d}
+`, tc.code, 42+workerSum(1, size), size))
+				checkProfiles(t, dir, "ok\n")
+			})
+		}
+	}
+}
+
+func TestVariableGroupReject(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"negative add", `if n>8{return};wg.Add(n);for range n{go func(){defer wg.Done();add()}()};wg.Wait()`},
+		{"different count", `if n<0||n>8{return};m:=size();if m<0||m>8{return};wg.Add(n);for range m{go func(){defer wg.Done();add()}()};wg.Wait()`},
+		{"constant tickets", `if n>8{return};wg.Add(2);for range n{go func(){defer wg.Done();add()}()};wg.Wait()`},
+		{"changed after launch", `if n>8{return};for range n{wg.Go(add)};n++;wg.Wait()`},
+		{"mutated during launch", `if n>8{return};for range n{wg.Go(func(){n--})};wg.Wait()`},
+		{"result too short", `if n>8{return};var a [7]int;for i:=range n{wg.Go(func(){a[i]=1})};wg.Wait();_=a[0]`},
+		{"mixed phase", `if n>8{return};wg.Go(add);for range n{wg.Go(add)};wg.Wait()`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+"n:=size();"+tc.code+"}\n//go:noinline\nfunc size()int{return 2}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestOrderedReceiveCondition(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func send(a,b chan int) {
+ a<-11
+ b<-3
+ a<-9
+}
+func main(){
+ a:=make(chan int)
+ b:=make(chan int)
+ go send(a,b)
+ if (<-a - <-b) * <-a == 72 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

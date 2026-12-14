@@ -4,17 +4,23 @@
 
 ## Remaining release work
 
-| Area | Available in v36 | Required for wider use |
+| Area | Available in v37 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
-| Concurrency | Three reusable compute threads in addition to the scheduler, up to 64 launches, four shared channels, checked capacities and mixed selections | Remove fixed launch limits, support concurrent channel mutation, extend stack growth and validate progress, cancellation, I/O and timers under sustained load. |
+| Concurrency | Three reusable compute threads in addition to the scheduler, 64 worker slots reusable after full joins, 512 shared channels, checked capacities and mixed selections | Remove fixed launch limits, support concurrent channel mutation, extend stack growth and validate progress, cancellation, I/O and timers under sustained load. |
 | Compatibility | [Native workloads and dependency comparisons](README.md#dependency-compatibility) | Cover representative services and applications, package initialization, missing library paths and target-specific runtime support. |
 | Validation | Independent checks on lowered code, syscall traces, fuzzers and benchmark comparisons | Complete the [release evidence](#evidence-required-for-release), including full upstream regression testing and sustained load measurements. |
 
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Joined groups on v37.** The [launch planner](handoff.go) distinguishes the upper bound on a loop from its actual count. An [independent dispatch check](workeraudit.go) verifies the generated channel identities and interval guards for indexed arguments. A bounded [WaitGroup](waitgroup.go) phase can join exactly the number launched. A complete join frees the compiler's reservations. The [scheduler](../../../../runtime/ownership_handoff_linux_amd64.go) reuses slots only after releasing every worker stack. [Tests](workerreuse_linux_amd64_test.go) cover eight groups of 64 workers, more than 64 call sites and unjoined groups. An [index fuzzer](extent_test.go) checked launch bounds and integer sums for 250,000 executions.
+
+**Channels on v37.** Workers take up to seven channel arguments. [Selectors](../../../../runtime/ownership_select_linux_amd64.go) track individual arm identities. The [wide test](widechannel_linux_amd64_test.go) fills the table with 64 completed group handles and 448 channels across 64 workers, then verifies rejection at 513. [Discarded receives](discardreceive.go) drop the payload before invoking the body. They support a retained status, an empty closed queue and cancellation before or after a match. [Transfer traces](pointerdrain_linux_amd64_test.go) check release order. The selector and buffer fuzzers each ran 250,000 executions.
+
+The initial runs exposed one stale rejection expecting a four-channel maximum. The [replacement](pipeline_test.go) runs that five-channel pipeline. After rerunning the affected groups, each profile passed 4,417 distinct tests and subtests with no skips. The 106 native workloads ran at each GOAMD64 level. All 424 ordinary executables matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v37-results.json) passed 31 of 32 checked cases. The graph for `uuid.MustParse` remains unsupported.
 
 **Borrowed views on v36.** The [lifetime pass](reborrow.go) propagates uses of derived views to the first binding and compares projected accesses in the owner's byte coordinates. Earlier inference missed an intervening write through a slice view while a pointer borrowed the same element through the owner. [Tests](viewchain_test.go) cover writes in both directions, shared and exclusive access, sibling views, capacity bounds and loop backedges. A [forward audit](frameview.go) reconstructs the source chain and checks changes of backing allocation. The [generation and interval fuzzers](frameview_test.go) each ran 250,000 executions.
 

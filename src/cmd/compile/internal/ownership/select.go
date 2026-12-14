@@ -197,6 +197,9 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 			return pair, recv.X, nil
 		}
 		if recv.Type().IsPtr() {
+			if !comm.Def && ir.IsBlank(dst) && ir.IsBlank(comm.Lhs[1]) && len(comm.Init()) == 0 && len(recv.Init()) == 0 {
+				return recv, recv.X, nil
+			}
 			if !comm.Def || ir.IsBlank(dst) || !ir.IsBlank(comm.Lhs[1]) || len(recv.Init()) != 0 {
 				reject(comm, "pointer receive requires a fresh local owner")
 				return nil, nil, nil

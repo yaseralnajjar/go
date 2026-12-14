@@ -8,21 +8,32 @@ package runtime
 
 import (
 	"internal/abi/ownershipabi"
+	"internal/runtime/sys"
 	"unsafe"
 )
 
 var _ [ownershipabi.MailboxBytes]byte = [unsafe.Sizeof(ownershipMailbox{})]byte{}
+
+// Keep the fast path for the first few channels without reserving
+// an entire inline queue per possible handle. These slots belong to
+// the scheduler for the duration of the process.
+type ownershipInlineQueue struct {
+	_     sys.NotInHeap
+	slots [ownershipabi.InlineBuffered]ownershipMailbox
+}
 
 // Each channel has one owner, the scheduler. Only its primary M can
 // reserve slots. An exchange finishes before it can switch goroutines.
 //
 //go:nosplit
 //go:noinline
-func ownershipBufferInit(ch *ownershipChannel, capacity, elemBytes uintptr) {
-	if ch.initialized || ch.ring != nil || ch.count != 0 || ch.head != 0 || capacity > ownershipabi.MaxBuffered {
+func ownershipBufferInit(ch *ownershipChannel, capacity, elemBytes uintptr, inline *ownershipInlineQueue) {
+	if ch.initialized || ch.inline != nil || ch.ring != nil || ch.count != 0 || ch.head != 0 || capacity > ownershipabi.MaxBuffered {
 		ownershipFatal()
 	}
-	if capacity > uintptr(len(ch.buffer)) {
+	if capacity != 0 && inline != nil && capacity <= ownershipabi.InlineBuffered {
+		ch.inline = inline
+	} else if capacity != 0 {
 		ch.ring = (*notInHeap)(ownershipAlloc(capacity * ownershipabi.MailboxBytes))
 	}
 	ch.capacity, ch.elemBytes = capacity, elemBytes
@@ -72,8 +83,8 @@ func ownershipBufferSlot(ch *ownershipChannel, op ownershipBufferOp) *ownershipM
 	default:
 		ownershipFatal()
 	}
-	if capacity <= uintptr(len(ch.buffer)) {
-		return &ch.buffer[index&ownershipBufferMask]
+	if ch.inline != nil {
+		return &ch.inline.slots[index&ownershipBufferMask]
 	}
 	if ch.ring == nil {
 		ownershipFatal()
@@ -88,7 +99,8 @@ func ownershipBufferSlot(ch *ownershipChannel, op ownershipBufferOp) *ownershipM
 //go:noinline
 func ownershipBufferRelease(ch *ownershipChannel) {
 	if !ch.initialized || ch.capacity > ownershipabi.MaxBuffered || ch.count > ch.capacity ||
-		(ch.ring != nil) != (ch.capacity > uintptr(len(ch.buffer))) {
+		ch.inline != nil && (ch.ring != nil || ch.capacity == 0 || ch.capacity > ownershipabi.InlineBuffered) ||
+		ch.inline == nil && (ch.ring != nil) != (ch.capacity != 0) {
 		ownershipFatal()
 	}
 	for ch.elemBytes != 0 && ch.count != 0 {
@@ -100,6 +112,7 @@ func ownershipBufferRelease(ch *ownershipChannel) {
 		ownershipFree(unsafe.Pointer(ch.ring), ch.capacity*ownershipabi.MailboxBytes)
 		ch.ring = nil
 	}
+	ch.inline = nil
 	ch.head, ch.count, ch.capacity = 0, 0, 0
 	ch.initialized, ch.closed = false, false
 }

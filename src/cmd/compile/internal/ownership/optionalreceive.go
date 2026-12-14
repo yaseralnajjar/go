@@ -31,7 +31,7 @@ func selectedPair(cc *ir.CommClause) *ir.AssignListStmt {
 
 func receivePairSource(n, selected ir.Node) *ir.UnaryExpr {
 	as, ok := n.(*ir.AssignListStmt)
-	if !ok || as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) != 2 || len(as.Rhs) != 2 || len(as.Init()) != 2 {
+	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
 		return nil
 	}
 	first, ok := as.Rhs[0].(*ir.ConvExpr)
@@ -64,6 +64,31 @@ func receivePairSource(n, selected ir.Node) *ir.UnaryExpr {
 }
 
 func receiveBindings(as *ir.AssignListStmt, recv *ir.UnaryExpr, temporary bool) bool {
+	// A blank first destination consumes the pointer without exposing
+	// an owner. Its bool result can be declared, assigned, or ignored.
+	if !temporary && ir.IsBlank(as.Lhs[0]) {
+		status, ok := as.Lhs[1].(*ir.Name)
+		if !ok {
+			return false
+		}
+		if ir.IsBlank(status) {
+			return !as.Def && len(as.Init()) == 0
+		}
+		if status.Class != ir.PAUTO || status.AutoTemp() || status.IsClosureVar() || status.Addrtaken() || status.Type() != types.Types[types.TBOOL] {
+			return false
+		}
+		if !as.Def {
+			return len(as.Init()) == 0
+		}
+		if len(as.Init()) != 1 || status.Defn != as {
+			return false
+		}
+		decl, ok := as.Init()[0].(*ir.Decl)
+		return ok && decl.X == status && len(decl.Init()) == 0
+	}
+	if !as.Def || len(as.Init()) != 2 {
+		return false
+	}
 	for i, want := range []*types.Type{recv.Type(), types.Types[types.TBOOL]} {
 		decl, ok := as.Init()[i].(*ir.Decl)
 		v, named := as.Lhs[i].(*ir.Name)
@@ -99,7 +124,7 @@ func (c *checker) optionalPointer(n, next ir.Node) ir.Node {
 	if negated {
 		test = test.(*ir.UnaryExpr).X
 	}
-	if _, captured := c.captureDrops[p]; test != status || p.Curfn != c.fn || status.Curfn != c.fn || captured || c.live[p] != 0 {
+	if _, captured := c.captureDrops[p]; ir.IsBlank(p) || test != status || p.Curfn != c.fn || status.Curfn != c.fn || captured || c.live[p] != 0 {
 		return nil
 	}
 	if c.receiveGuards == nil {
@@ -114,8 +139,15 @@ func (c *checker) optionalPointer(n, next ir.Node) ir.Node {
 	channel := typecheck.ConvNop(recv.X, types.Types[types.TUNSAFEPTR])
 	call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipDrainPointer", p.Type().Elem()), ir.Nodes{channel}, false)
 	body := append(ir.TakeInit(as), c.checkedExchange(pos, p, call)...)
-	ready := ir.NewAssignStmt(pos, status, ir.NewBinaryExpr(pos, ir.ONE, p, ir.NewNilExpr(pos, p.Type())))
-	ready.Def = true
-	status.Defn = ready
-	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, ready)))
+	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, receiveStatus(as, p, status))))
+}
+
+func receiveStatus(as *ir.AssignListStmt, slot, status *ir.Name) *ir.AssignStmt {
+	pos := as.Pos()
+	ready := ir.NewAssignStmt(pos, status, ir.NewBinaryExpr(pos, ir.ONE, slot, ir.NewNilExpr(pos, slot.Type())))
+	if as.Def {
+		ready.Def = true
+		status.Defn = ready
+	}
+	return ready
 }

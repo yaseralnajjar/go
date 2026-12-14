@@ -91,7 +91,7 @@ func TestWaitGroupReject(t *testing.T) {
 		{"missing wait", `wg.Go(add)`},
 		{"unconditional done", `wg.Add(1);go func(){add();wg.Done()}();wg.Wait()`},
 		{"conditional", `if count.Load()==0{wg.Go(add)};wg.Wait()`},
-		{"dynamic", `n:=4;wg.Add(n);for range n{go func(){defer wg.Done();add()}()};wg.Wait()`},
+		{"changed count", `n:=4;wg.Add(n);n--;for range n{go func(){defer wg.Done();add()}()};wg.Wait()`},
 		{"other group", `var other sync.WaitGroup;wg.Add(1);go func(){defer other.Done();add()}();wg.Wait()`},
 		{"nested", `wg.Go(func(){wg.Go(add)});wg.Wait()`},
 		{"copied", `wg.Go(add);x:=wg;x.Wait();wg.Wait()`},

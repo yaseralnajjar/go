@@ -4,7 +4,11 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"math"
+)
 
 // workerIterations is shared by WaitGroup accounting and the capture
 // layout. Preserve the original range statement so Go still copies an
@@ -58,4 +62,51 @@ func taskSliceLength(n ir.Node) int64 {
 		}
 	}
 	return -1
+}
+
+// Only a fallthrough past an unconditional return dominates later
+// launches. Record the same integer comparisons used in ordinary bodies.
+func (c *checker) launchGuard(n ir.Node) {
+	guard, ok := n.(*ir.IfStmt)
+	if !ok || len(guard.Init()) != 0 || len(guard.Body) != 1 || guard.Body[0].Op() != ir.ORETURN || len(guard.Else) != 0 {
+		return
+	}
+	edgeComparisons(guard.Cond, false, c.compareBounds)
+}
+
+// A direct launch needs space for at most this many snapshots. Unlike
+// WaitGroup accounting, fewer iterations (including zero) are fine.
+// Negative integer bounds also execute zero iterations.
+func (c *checker) workerLimit(n ir.Node) int64 {
+	if n == nil || !n.Type().IsInteger() || len(n.Init()) != 0 {
+		return -1
+	}
+	_, high := c.integerBounds(n)
+	if x, ok := n.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == c.fn && !x.IsClosureVar() && !x.Addrtaken() && !ir.Reassigned(x) {
+		if v := ir.StaticValue(x); v != x && types.Identical(x.Type(), v.Type()) && len(v.Init()) == 0 {
+			n = v
+		}
+	}
+	if k := bound(n, -1); k >= 0 {
+		return min(high, k)
+	}
+	switch n.Op() {
+	case ir.OMIN:
+		for _, arg := range n.(*ir.CallExpr).Args {
+			if k := bound(arg, -1); k >= 0 {
+				high = min(high, k)
+			}
+		}
+	case ir.OAND:
+		mask := n.(*ir.BinaryExpr)
+		for _, arg := range []ir.Node{mask.X, mask.Y} {
+			if k := bound(arg, -1); k >= 0 {
+				high = min(high, k)
+			}
+		}
+	}
+	if high == math.MaxInt64 {
+		return -1
+	}
+	return high
 }

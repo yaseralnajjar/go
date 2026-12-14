@@ -413,6 +413,12 @@ func (c *checker) enqueueOwner(ch *localChannel, send *ir.SendStmt) ir.Node {
 }
 
 func (c *checker) dequeueOwner(ch *localChannel, n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes) ir.Node {
+	if len(dst) == 2 && ir.IsBlank(dst[0]) && optionalReceive(n) == recv {
+		return c.discardQueued(ch, n, n.(*ir.AssignListStmt))
+	}
+	if len(n.Init()) == 0 && (n == recv || len(dst) == 1 && ir.IsBlank(dst[0])) {
+		return c.discardQueued(ch, n, nil)
+	}
 	if len(ch.owners) == 0 {
 		reject(n, "private pointer receive requires a queued owner")
 		return n
@@ -438,32 +444,83 @@ func (c *checker) dequeueOwner(ch *localChannel, n ir.Node, recv *ir.UnaryExpr, 
 	return c.bind(as, true)
 }
 
-// A receive on the left edge of an if condition always runs once, after
-// the initializer and before any other operand. Use the same cancellation
-// path as an explicit assignment. Never lift the right side of && or ||.
+// A private queue owns a fresh temporary in this same block for each
+// pending message. Retire only the head, even when it is not the most
+// recently acquired owner. The status is known at compile time.
+func (c *checker) discardQueued(ch *localChannel, n ir.Node, pair *ir.AssignListStmt) ir.Node {
+	ready := len(ch.owners) != 0
+	if !ready && !ch.closed {
+		reject(n, "private pointer receive requires a queued owner")
+		return n
+	}
+	body := ir.TakeInit(n)
+	if ready {
+		slot := ch.owners[0]
+		depth, index, ok := c.move(n, slot)
+		if !ok || index < 0 || depth != c.depth || c.dropSlot(slot) != slot {
+			reject(n, "private receive requires a live queue slot")
+			return n
+		}
+		ch.owners = ch.owners[1:]
+		ch.count--
+		c.heap = slices.Delete(c.heap, index, index+1)
+		body.Append(dropPointer(n.Pos(), slot, c.guarded[slot]))
+	}
+	if pair != nil && !ir.IsBlank(pair.Lhs[1]) {
+		status := pair.Lhs[1].(*ir.Name)
+		c.write(status)
+		as := ir.NewAssignStmt(n.Pos(), status, ir.NewBool(n.Pos(), ready))
+		if pair.Def {
+			as.Def = true
+			status.Defn = as
+		}
+		body.Append(as)
+	}
+	return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body))
+}
+
+// Lift the unconditional prefix of scalar receives in source order.
+// A true result means evaluating the remainder of this operand cannot
+// read mutable storage, cause a fault, or change control flow. Only
+// then may another receive move ahead of it.
 func (c *checker) receiveCondition(n *ir.IfStmt) {
-	arg := &n.Cond
-	for len((*arg).Init()) == 0 {
+	if len(c.shared) == 0 {
+		return
+	}
+	var lift func(*ir.Node) bool
+	lift = func(arg *ir.Node) bool {
+		if len((*arg).Init()) != 0 {
+			return false
+		}
 		switch v := (*arg).(type) {
 		case *ir.LogicalExpr:
-			arg = &v.X
+			lift(&v.X)
+			// The right operand is conditional.
 		case *ir.BinaryExpr:
-			arg = &v.X
+			if !lift(&v.X) {
+				return false
+			}
+			switch v.Op() {
+			case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OANDNOT, ir.OOR, ir.OXOR,
+				ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGE, ir.OGT:
+				return scalar(v.Type()) && lift(&v.Y)
+			}
 		case *ir.UnaryExpr:
 			if v.Op() == ir.ONOT {
-				arg = &v.X
-				continue
+				return lift(&v.X)
 			}
 			if v.Op() != ir.ORECV || !c.shared[v.X] || !scalar(v.Type()) {
-				return
+				return false
 			}
 			tmp := typecheck.TempAt(v.Pos(), c.fn, v.Type())
 			as := ir.NewAssignStmt(v.Pos(), tmp, v)
 			n.PtrInit().Append(c.receiveShared(as, v, ir.Nodes{tmp}, true))
 			*arg = tmp
-			return
+			return true
 		default:
-			return
+			return v.Op() == ir.OLITERAL && scalar(v.Type())
 		}
+		return false
 	}
+	lift(&n.Cond)
 }

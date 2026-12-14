@@ -17,9 +17,9 @@ import (
 type ownershipWait struct {
 	word     uint64
 	state    uint8
-	channel  uint8 // index of the queue holding this waiter
-	stopping bool  // complete a selected pointer transfer before shutdown
-	closed   bool  // a blocked receiver was woken without a value
+	channel  uint16 // index of the queue holding this waiter
+	stopping bool   // complete a selected pointer transfer before shutdown
+	closed   bool   // a blocked receiver was woken without a value
 }
 
 const (
@@ -54,8 +54,11 @@ type ownershipScheduler struct {
 	main         ownershipMailbox
 	worker       [ownershipabi.MaxWorkers]ownershipMailbox
 	requested    uint64
-	compute      uint64 // launch slots with enough work to try a second M
+	entries      [ownershipabi.MaxWorkers]int // dense physical ID to immutable adapter slot
+	compute      uint64                       // launch slots with enough work to try a second M
 	channels     [ownershipabi.MaxChannels]ownershipChannel
+	limit        uintptr // one past the highest initialized index
+	inline       [ownershipabi.InlineChannels]ownershipInlineQueue
 	selectState  uint64 // accessed on the primary M only
 	selectors    ownershipSelectorQueue
 	mainSelect   ownershipSelection
@@ -67,8 +70,8 @@ type ownershipChannel struct {
 	capacity, head, count uintptr
 	elemBytes             uintptr // zero for a scalar channel
 	closed                bool
-	buffer                [ownershipabi.InlineBuffered]ownershipMailbox
-	ring                  *notInHeap // owns all slots when capacity exceeds the inline buffer
+	inline                *ownershipInlineQueue
+	ring                  *notInHeap // owns all slots if inline storage is unavailable
 }
 
 var ownershipHandoff ownershipScheduler
@@ -92,7 +95,14 @@ func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer {
 	}
 	h := &ownershipHandoff.channels[index&ownershipChannelMask]
 	if getg() == &ownershipMainG {
-		ownershipBufferInit(h, capacity, elemBytes)
+		var inline *ownershipInlineQueue
+		if index < ownershipabi.InlineChannels {
+			inline = &ownershipHandoff.inline[index&(ownershipabi.InlineChannels-1)]
+		}
+		ownershipBufferInit(h, capacity, elemBytes, inline)
+		if index >= ownershipHandoff.limit {
+			ownershipHandoff.limit = index + 1
+		}
 	} else if !h.initialized {
 		ownershipFatal()
 	}
@@ -104,7 +114,7 @@ func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer {
 //
 //go:nosplit
 //go:noinline
-func ownershipChannelIndex(channel unsafe.Pointer) uint8 {
+func ownershipChannelIndex(channel unsafe.Pointer) uint16 {
 	// A secondary M runs only the independent prefix of a worker.
 	// Hand the continuation back before inspecting any channel state.
 	if ownershipOnHelper() {
@@ -120,7 +130,7 @@ func ownershipChannelIndex(channel unsafe.Pointer) uint8 {
 	if channel != unsafe.Pointer(&table[index]) || !table[index].initialized {
 		ownershipFatal()
 	}
-	return uint8(index)
+	return uint16(index)
 }
 
 //go:nosplit
@@ -197,16 +207,30 @@ func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int {
 
 //go:nosplit
 //go:noinline
-func ownershipWorkerID() int { return int(getg().goid) }
+func ownershipWorkerID() int {
+	id := getg().goid
+	if id == 0 || id > ownershipabi.MaxWorkers {
+		ownershipFatal()
+	}
+	return ownershipHandoff.entries[(id-1)&ownershipWorkerMask]
+}
 
 //go:nosplit
 //go:noinline
-func ownershipSpawn(compute bool) {
+func ownershipSpawn(compute bool, entry int) {
 	if getg() != &ownershipMainG || ownershipHandoff.requested >= ownershipabi.MaxWorkers {
 		ownershipFatal()
 	}
+	// Dense IDs identify mailboxes and stacks. Logical IDs select an
+	// adapter arm and its argument record. They may skip unused slots
+	// but must never reuse storage visible to a running worker.
+	slot := ownershipHandoff.requested & ownershipWorkerMask
+	if entry < 1 || slot != 0 && entry <= ownershipHandoff.entries[(slot-1)&ownershipWorkerMask] {
+		ownershipFatal()
+	}
+	ownershipHandoff.entries[slot] = entry
 	if compute {
-		ownershipHandoff.compute |= uint64(1) << (ownershipHandoff.requested & ownershipWorkerMask)
+		ownershipHandoff.compute |= uint64(1) << slot
 	}
 	ownershipHandoff.requested++
 }
@@ -491,7 +515,7 @@ func ownershipTake() *g
 //go:nowritebarrierrec
 func ownershipSchedule() {
 	h := &ownershipHandoff
-	var launched uint64
+	var launched, retired uint64
 	var deadlocked bool
 	// Keep dequeued launches in FIFO order. Only this M may dispatch
 	// a continuation or reclaim an exited worker's stack after joining.
@@ -584,6 +608,27 @@ func ownershipSchedule() {
 				break
 			}
 			ownershipStackFree(gp)
+			// No worker may retain a queue link or borrowed offer after
+			// its last dispatch. The scheduler has joined every auxiliary
+			// thread in this batch before it can count the worker dead.
+			slot := (gp.goid - 1) & ownershipWorkerMask
+			node := &ownershipNativeWait.worker[slot].link
+			sel := &h.workerSelect[slot]
+			if !ownershipWaitNodeOK(node, nil) || node.next != nil || node.prev != nil || sel.queued || sel.offered != 0 || sel.send|sel.recv != 0 {
+				ownershipFatal()
+			}
+			own.ownershipWait = ownershipWait{}
+			retired++
+			// Completion sends use enough buffer space for all launches.
+			// They finish on this M before the awakened main can run.
+			// Reset only after the last stack has actually been released.
+			if retired == launched {
+				if h.requested != launched {
+					ownershipFatal()
+				}
+				h.requested, h.compute = 0, 0
+				launched, retired = 0, 0
+			}
 		} else if own.state == ownershipComputing {
 			// A compute boundary has no wait node or unmatched payload.
 			// Requeue once, behind workers that can join this batch.
@@ -688,7 +733,8 @@ func ownershipSchedule() {
 		h.worker[slot].ownershipWait = ownershipWait{}
 	}
 	// Only the individual channel buffers can still own undelivered objects.
-	for i := range h.channels {
+	for index := range h.limit {
+		i := index & ownershipChannelMask
 		ch := &h.channels[i]
 		if !ch.initialized {
 			continue
@@ -866,7 +912,7 @@ func ownershipWaitMatch(own *ownershipMailbox, sending bool) (*ownershipMailbox,
 //go:noinline
 //go:nosplit
 //go:nowritebarrierrec
-func ownershipWaitCancel(gp *g, state, channel uint8) {
+func ownershipWaitCancel(gp *g, state uint8, channel uint16) {
 	n := &ownershipNativeWait
 	w := &n.main
 	if gp != &ownershipMainG {

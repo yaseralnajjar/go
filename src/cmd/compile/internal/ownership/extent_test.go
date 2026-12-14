@@ -142,7 +142,18 @@ func FuzzIndexConditions(f *testing.F) {
 		}
 		c := checker{fn: fn}
 		c.edgeLengths(cond, truth, c.scopedLength)
+		sum := ir.NewBinaryExpr(pos, ir.OADD, i, j)
+		sum.SetType(word)
+		array := name("array", types.NewArray(word, 7))
+		at := ir.NewIndexExpr(pos, array, sum)
+		c.proveIndex(at)
+		if at.Bounded() && (a < 0 || b < 0 || a > 6 || b > 6-a) {
+			t.Fatalf("%v is %t, marked [%d+%d] bounded in [7]int", cond, truth, a, b)
+		}
 		for u, key := range []*ir.Name{i, j} {
+			if limit := c.workerLimit(key); limit >= 0 && values[u] > limit {
+				t.Fatalf("%v is %t, reserved %d slots for %d launches", cond, truth, limit, values[u])
+			}
 			for v, header := range []*ir.Name{x, y} {
 				index := ir.NewIndexExpr(pos, header, key)
 				c.proveIndex(index)

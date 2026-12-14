@@ -21,22 +21,22 @@ func (signals unwindPlan) value(fn *ir.Func) bool {
 // An expression statement still has to propagate a failure even if
 // every value is discarded. Distinguish the actual body from calls
 // nested in a condition, initializer, deferred call or go statement.
-func discardedResult(parent ir.Node, call *ir.CallExpr) bool {
+func discardedResult(parent, expr ir.Node) bool {
 	switch n := parent.(type) {
 	case *ir.Func:
-		return slices.Contains(n.Body, ir.Node(call))
+		return slices.Contains(n.Body, expr)
 	case *ir.BlockStmt:
-		return slices.Contains(n.List, ir.Node(call))
+		return slices.Contains(n.List, expr)
 	case *ir.IfStmt:
-		return slices.Contains(n.Body, ir.Node(call)) || slices.Contains(n.Else, ir.Node(call))
+		return slices.Contains(n.Body, expr) || slices.Contains(n.Else, expr)
 	case *ir.ForStmt:
-		return slices.Contains(n.Body, ir.Node(call))
+		return slices.Contains(n.Body, expr)
 	case *ir.RangeStmt:
-		return slices.Contains(n.Body, ir.Node(call))
+		return slices.Contains(n.Body, expr)
 	case *ir.CaseClause:
-		return slices.Contains(n.Body, ir.Node(call))
+		return slices.Contains(n.Body, expr)
 	case *ir.CommClause:
-		return slices.Contains(n.Body, ir.Node(call))
+		return slices.Contains(n.Body, expr)
 	}
 	return false
 }

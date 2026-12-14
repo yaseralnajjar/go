@@ -134,8 +134,8 @@ func TestPointerChannelRejections(t *testing.T) {
 		{"loop backedge", "q:=<-c;_=q[0]", "p:=batch.New(1);for range 2 {c<-p}", "cannot move an enclosing owner across a loop backedge"},
 		{"range borrow still live", "q:=<-c;_=q[0]", "p:=batch.New(1);for range p[:1] {c<-p}", "cannot move an enclosing owner across a loop backedge"},
 		{"loop post", "q:=<-c;_=q[0]", "p:=batch.New(1);for i:=0;i<2;c<-p {i++}", "pointer send requires a named heap owner"},
-		{"discard", "<-c", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
-		{"blank", "_=<-c", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
+		{"discard stale", "<-c", "p:=batch.New(1);c<-p;_=p[0]", "expected a live owner"},
+		{"blank resend", "_=<-c", "p:=batch.New(1);c<-p;c<-p", "cannot move a borrow or a moved owner"},
 		{"overwrite", "p:=New(1);p=<-c;_=p[0]", "p:=batch.New(1);c<-p", "pointer receive requires a fresh local owner"},
 		{"unchecked comma ok", "p,ok:=<-c;_=ok;_=p[0]", "p:=batch.New(1);c<-p", "pointer receive requires an immediate test of its status"},
 	} {
