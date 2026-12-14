@@ -265,7 +265,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 			return n
 		}
-		if !plain(n.X.Type()) && !c.stringSlot(n.X) && !pointer(n.X.Type()) && !view(n.X.Type()) && !localMapType(n.X.Type()) {
+		if !plain(n.X.Type()) && !stackRecord(n.X.Type()) && !recordReceiver(n.X.Type()) && !c.stringSlot(n.X) && !pointer(n.X.Type()) && !view(n.X.Type()) && !localMapType(n.X.Type()) {
 			reject(n, "unsupported local type")
 		}
 	case *ir.SendStmt:
@@ -291,6 +291,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
+		if allowOwner && c.bindRecord(n) {
+			return n
+		}
 		if c.ownedMaps != nil {
 			if p := c.ownedMaps.drops[n]; p != nil {
 				return c.dropMapEntry(n, p)

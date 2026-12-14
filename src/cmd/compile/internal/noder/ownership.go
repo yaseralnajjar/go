@@ -61,7 +61,11 @@ func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) {
 				switch obj := pw.info.Uses[name].(type) {
 				case *types2.Func:
 					if obj.Pkg() == pw.curpkg {
-						roots[obj.Name()] = true
+						key := obj.Name()
+						if obj.Signature().Recv() != nil {
+							key = "." + key
+						}
+						roots[key] = true
 					}
 				case *types2.Var:
 					if obj.Parent() == pw.curpkg.Scope() {

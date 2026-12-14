@@ -18,7 +18,7 @@ func supportedMethod(fn *ir.Func) bool {
 		return false
 	}
 	base := recv.Type
-	if pointer(base) {
+	if pointer(base) || recordReceiver(base) {
 		base = base.Elem()
 	} else if !plain(base) {
 		return false
@@ -54,4 +54,98 @@ func (c *checker) methodTarget(call *ir.CallExpr, sel *ir.SelectorExpr, deferred
 		return nil
 	}
 	return name.Func
+}
+
+// A record with pointer fields is never an ordinary, transferable owner.
+// Its links remain zero. Methods may operate only on scalar projections,
+// even if the declaration is imported or the receiver never escapes.
+func stackRecord(t *types.Type) bool {
+	return t.IsStruct() && t.Sym() != nil && !t.HasShape() && !t.IsFullyInstantiated() && t.HasPointers()
+}
+
+func recordReceiver(t *types.Type) bool { return t.IsPtr() && stackRecord(t.Elem()) }
+
+func (c *checker) checkRecordReceiver() {
+	r := c.fn.Type().Recv()
+	if r == nil || !recordReceiver(r.Type) {
+		return
+	}
+	p, ok := r.Nname.(*ir.Name)
+	if !ok || p == nil || ir.IsBlank(p) {
+		return
+	}
+	if !projectedUses(c.fn.Body, map[*ir.Name]bool{p: true}, true) {
+		reject(c.fn, "record receiver requires scalar projections")
+		return
+	}
+	c.live[p] = -1
+}
+
+// A record can have scalar initializers. Check each field expression
+// in source order, even if the method does not read that field.
+func (c *checker) recordLiteral(x ir.Node) bool {
+	lit, ok := x.(*ir.CompLitExpr)
+	if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.Init()) != 0 {
+		return false
+	}
+	for _, elt := range lit.List {
+		field, ok := elt.(*ir.StructKeyExpr)
+		if !ok || len(field.Init()) != 0 || !scalar(field.Field.Type) {
+			return false
+		}
+	}
+	for _, elt := range lit.List {
+		c.value(elt.(*ir.StructKeyExpr).Value)
+	}
+	return true
+}
+
+func (c *checker) freshRecord(x ir.Node) bool {
+	if x == nil || len(x.Init()) != 0 || !recordReceiver(x.Type()) || x.Type().Elem().Size() > ir.MaxImplicitStackVarSize {
+		return false
+	}
+	switch x.Op() {
+	case ir.ONEW:
+		return x.(*ir.UnaryExpr).X.Op() == ir.OTYPE
+	case ir.OPTRLIT:
+		return c.recordLiteral(x.(*ir.AddrExpr).X)
+	}
+	return false
+}
+
+// Each record is initialized once and stays in its declaring frame.
+func (c *checker) bindRecord(n *ir.AssignStmt) bool {
+	x, ok := n.X.(*ir.Name)
+	if !ok || x.Class != ir.PAUTO || x.Curfn != c.fn || x.IsClosureVar() || c.live[x] != 0 {
+		return false
+	}
+	switch {
+	case stackRecord(x.Type()):
+		if n.Y != nil && (!n.Def || x.Defn != n || !c.recordLiteral(n.Y)) {
+			return false
+		}
+	case recordReceiver(x.Type()):
+		if !n.Def || x.Defn != n || x.Addrtaken() || !c.freshRecord(n.Y) {
+			return false
+		}
+	default:
+		return false
+	}
+	c.declare(x)
+	return true
+}
+
+func (c *checker) recordLoan(arg ir.Node) loan {
+	if c.freshRecord(arg) {
+		// A fresh, unnamed allocation cannot overlap another argument.
+		return loan{}
+	}
+	if v, ok := arg.(*ir.AddrExpr); ok && v.Op() == ir.OADDR && len(v.Init()) == 0 {
+		arg = v.X
+	}
+	if x, ok := arg.(*ir.Name); ok && x.Curfn == c.fn && c.live[x] > 0 && (stackRecord(x.Type()) || recordReceiver(x.Type())) {
+		return whole(x)
+	}
+	reject(arg, "record method requires a private receiver with zero links")
+	return loan{}
 }

@@ -21,6 +21,8 @@ func main(){x.Z();x.A()}`,
 import x "other"
 import "lib"
 func b(){x.Z();alt.B()}`,
+		"c.go": `package main
+func h(obj interface{Read()}){obj.Read()}`,
 	}
 	for name, src := range data {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0666); err != nil {
@@ -28,7 +30,7 @@ func b(){x.Z();alt.B()}`,
 		}
 	}
 	var app, lib, other, boot Package
-	app.Dir, app.Name, app.GoFiles = dir, "main", []string{"b.go", "a.go"}
+	app.Dir, app.Name, app.GoFiles = dir, "main", []string{"b.go", "a.go", "c.go"}
 	lib.Name, other.Name, boot.Name = "alt", "other", "boot"
 	app.Internal.RawImports = []string{"boot", "lib", "other"}
 	app.Internal.Imports = []*Package{&boot, &lib, &other}
@@ -44,13 +46,13 @@ func b(){x.Z();alt.B()}`,
 	if lib.Internal.OwnershipRoots != "" {
 		t.Fatal("partial archive despite unreadable source")
 	}
-	app.GoFiles = app.GoFiles[:2]
+	app.GoFiles = app.GoFiles[:3]
 	ownershipRoots([]*Package{&app}, checked)
 	for p, want := range map[*Package]string{
 		&app:   "",
-		&lib:   "ownershiproots A B Z\n",
-		&other: "ownershiproots Z\n",
-		&boot:  "ownershiproots\n",
+		&lib:   "ownershiproots .A .B .Read .Z A B Z\n",
+		&other: "ownershiproots .A .B .Read .Z Z\n",
+		&boot:  "ownershiproots .A .B .Read .Z\n",
 	} {
 		if got := p.Internal.OwnershipRoots; got != want {
 			t.Errorf("%s roots = %q, want %q", p.Name, got, want)

@@ -46,6 +46,11 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		if len(deps) == 0 {
 			continue
 		}
+		// A method selection can occur in a file with no import of the
+		// receiver's package. Collect the names across the caller, keeping
+		// them distinct from package-level identifiers. The compiler
+		// resolves the receiver and validates the selected declaration.
+		methods := make(map[string]bool)
 		for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
 			src, err := fsys.ReadFile(file)
 			if err != nil {
@@ -55,7 +60,10 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 			if err != nil {
 				return
 			}
-			ownershipUses(f, deps, uses)
+			ownershipUses(f, deps, uses, methods)
+		}
+		for _, dep := range deps {
+			maps.Copy(uses[dep], methods)
 		}
 	}
 	for p, names := range uses {
@@ -67,7 +75,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 // A reference to an exported function is a selector on a file-local import
 // name or an identifier supplied by a dot import. Overestimate shadowed
 // references. Only the compiler can decide which bodies may be omitted.
-func ownershipUses(f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool) {
+func ownershipUses(f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool) {
 	names := make(map[string]*Package)
 	var dots []*Package
 	for _, spec := range f.Imports {
@@ -91,6 +99,9 @@ func ownershipUses(f *ast.File, deps map[string]*Package, uses map[*Package]map[
 	for n := range ast.Preorder(f) {
 		switch n := n.(type) {
 		case *ast.SelectorExpr:
+			if n.Sel.IsExported() {
+				methods["."+n.Sel.Name] = true
+			}
 			if x, ok := n.X.(*ast.Ident); ok && names[x.Name] != nil {
 				uses[names[x.Name]][n.Sel.Name] = true
 			}

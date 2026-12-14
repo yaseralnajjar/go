@@ -66,6 +66,8 @@ func TestMethodDirectory(t *testing.T) {
 	}
 	reject(data[:len(data)-2]+"\x04\x02", methods)
 	reject(data[:len(data)-2]+"\x83\x00\x02", methods)
+	reject(data[:len(data)-2]+"\x80\x00", methods)
+	reject(data[:len(data)-2]+"\x00\x00", methods)
 	reject(data[:4]+"\x00"+data[5:], methods)
 	typecheck.Target = &ir.Package{}
 	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
@@ -74,5 +76,26 @@ func TestMethodDirectory(t *testing.T) {
 	got := typecheck.Target.OwnershipSummaries
 	if len(got) != 2 || !bytes.Equal(got[fnA].ReadOnly, []byte{1}) || !bytes.Equal(got[fnB].ReadOnly, []byte{2}) {
 		t.Fatal("method facts changed on import")
+	}
+
+	// An omitted body occupies its ordinal but contributes no facts.
+	for _, keepB := range []bool{false, true} {
+		typecheck.Target = &ir.Package{}
+		if keepB {
+			saveSummary(typecheck.Target, fnB, got[fnB])
+		}
+		buf.Reset()
+		WriteMethodSummaries(&buf, methods)
+		typecheck.Target = &ir.Package{}
+		if err := ReadMethodSummaries(strings.NewReader(buf.String()), methods); err != nil {
+			t.Fatal(err)
+		}
+		got := typecheck.Target.OwnershipSummaries
+		if _, ok := got[fnA]; ok {
+			t.Fatal("summary for omitted method A")
+		}
+		if fact, ok := got[fnB]; ok != keepB || ok && !bytes.Equal(fact.ReadOnly, []byte{2}) {
+			t.Fatalf("method B after omitted method A: %v, %v", fact, ok)
+		}
 	}
 }

@@ -22,28 +22,22 @@ import (
 // the names and arities so a reordering cannot silently rebind effects.
 const methodMagic = "GoOM"
 
-func methodBorrows(sig *types.Type) bool {
-	for _, p := range sig.RecvParams() {
-		if pointer(p.Type) || view(p.Type) {
-			return true
-		}
-	}
-	return false
-}
-
-// WriteMethodSummaries emits only methods whose arguments can alias
-// caller storage. The receiver is always formal zero.
+// WriteMethodSummaries binds every supported method to the checked
+// body. A zero arity is reserved for an omitted declaration. Every
+// callable method has at least one argument, the receiver.
 func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 	started := false
 	var tmp [binary.MaxVarintLen64]byte
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		if !supportedMethod(fn) || !methodBorrows(fn.Type()) {
+		if !supportedMethod(fn) {
 			continue
 		}
 		fact, ok := typecheck.Target.OwnershipSummaries[fn]
 		count := len(fn.Type().RecvParams())
-		if !ok || fact.Unwinds || fact.Result != 0 || len(fact.ReadOnly) != (count+7)/8 {
+		if !ok && len(fn.Body) == 0 {
+			count = 0
+		} else if !ok || fact.Unwinds || fact.Result != 0 || len(fact.ReadOnly) != (count+7)/8 {
 			base.ErrorfAt(fn.Pos(), 0, "ownership: missing checked method body for %v", fn)
 			base.ErrorExit()
 		}
@@ -60,16 +54,17 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 }
 
 // ReadMethodSummaries publishes the directory atomically. A missing
-// directory cannot certify a borrowing method at a call site.
+// directory cannot certify a method at a call site.
 func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 	var header [len(methodMagic) + 1]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil || string(header[:len(methodMagic)]) != methodMagic || header[len(methodMagic)] != objabi.OwnershipVersion {
 		return errors.New("invalid method summary header")
 	}
 	facts := make(map[*ir.Func]ir.OwnershipSummary)
+	seen := false
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		if !supportedMethod(fn) || !methodBorrows(fn.Type()) {
+		if !supportedMethod(fn) {
 			continue
 		}
 		size, ok := summaryUint(r)
@@ -82,6 +77,10 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		}
 		params := fn.Type().RecvParams()
 		count, ok := summaryUint(r)
+		seen = true
+		if ok && count == 0 {
+			continue
+		}
 		if !ok || count != uint64(len(params)) {
 			return errors.New("invalid method arity")
 		}
@@ -96,7 +95,7 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		}
 		facts[fn] = ir.OwnershipSummary{ReadOnly: bits}
 	}
-	if r.Len() != 0 || len(facts) == 0 {
+	if r.Len() != 0 || !seen {
 		return errors.New("invalid method directory length")
 	}
 	for fn, fact := range facts {

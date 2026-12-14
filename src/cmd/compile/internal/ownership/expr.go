@@ -168,6 +168,17 @@ func packageScalar(x *ir.Name) bool {
 // place checks an addressable expression. The linker rejects any remaining
 // bounds-panic calls after SSA optimization.
 func (c *checker) place(v ir.Node) loan {
+	l := c.projection(v)
+	// Intermediate projections may traverse embedded aggregates, but
+	// only scalar fields may be exposed from a record with zero links.
+	if l.root != nil && (stackRecord(l.root.Type()) || recordReceiver(l.root.Type())) && !scalar(v.Type()) {
+		reject(v, "record access requires a scalar projection")
+		return loan{}
+	}
+	return l
+}
+
+func (c *checker) projection(v ir.Node) loan {
 	if len(v.Init()) != 0 {
 		reject(v, "unsupported location initializer")
 		return loan{}
@@ -177,7 +188,7 @@ func (c *checker) place(v ir.Node) loan {
 		if ir.IsBlank(n) {
 			return loan{}
 		}
-		if packageScalar(n) || n.IsClosureVar() && scalar(n.Type()) ||
+		if stackRecord(n.Type()) && c.live[n] > 0 || packageScalar(n) || n.IsClosureVar() && scalar(n.Type()) ||
 			(n.Class == ir.PAUTO || n.Class == ir.PPARAM || n.Class == ir.PPARAMOUT) && plain(n.Type()) {
 			return whole(n)
 		}
@@ -186,7 +197,7 @@ func (c *checker) place(v ir.Node) loan {
 	case *ir.SelectorExpr:
 		switch n.Op() {
 		case ir.ODOT:
-			return c.place(n.X).field(n)
+			return c.projection(n.X).field(n)
 		case ir.ODOTPTR:
 			return c.borrow(n.X).field(n)
 		}
@@ -194,7 +205,7 @@ func (c *checker) place(v ir.Node) loan {
 		c.value(n.Index)
 		var l loan
 		if n.X.Type().IsArray() {
-			l = c.place(n.X)
+			l = c.projection(n.X)
 		} else if view(n.X.Type()) {
 			l = c.borrow(n.X)
 		} else {
@@ -313,7 +324,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	if summary.Result == viewResult {
 		c.checkViewCall(n, summary.View)
 	}
-	if !c.functions[fn] && !certified && (!method || methodBorrows(fn.Type())) {
+	if !c.functions[fn] && !certified {
 		reject(n, "missing ownership summary for "+fn.Sym().Name)
 		return
 	}
@@ -348,7 +359,12 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		if summary.Result != viewResult && c.sliceArgument(a, deferred) {
 			continue
 		}
-		l := c.borrow(a)
+		var l loan
+		if method && i == 0 && recordReceiver(a.Type()) {
+			l = c.recordLoan(a)
+		} else {
+			l = c.borrow(a)
+		}
 		if l.root == nil {
 			continue
 		}

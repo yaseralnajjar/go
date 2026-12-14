@@ -41,12 +41,16 @@ func resultParam(fn *ir.Func) (int, bool) {
 }
 
 func borrowFormal(f *types.Field) bool {
-	return f.Sym != nil && !f.Sym.IsBlank() && (pointer(f.Type) || view(f.Type))
+	return f.Sym != nil && !f.Sym.IsBlank() && (pointer(f.Type) || view(f.Type) || recordReceiver(f.Type))
+}
+
+func concreteDeclaration(fn *ir.Func) bool {
+	return fn.Sym().Pkg == types.LocalPkg && fn.OClosure == nil && !fn.Dupok() && !fn.Wrapper() &&
+		!fn.Type().HasShape() && len(fn.Body) != 0
 }
 
 func concreteBody(fn *ir.Func) bool {
-	return fn.Sym().Pkg == types.LocalPkg && fn.OClosure == nil && !fn.Dupok() && !fn.Wrapper() &&
-		!fn.Type().HasShape() && fn.Type().Recv() == nil && len(fn.Body) != 0
+	return fn.Type().Recv() == nil && concreteDeclaration(fn)
 }
 
 // A fresh pointer names one positive-sized allocation. A returned formal
@@ -59,7 +63,7 @@ func freshPointerType(sig *types.Type) bool {
 
 func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
 	for _, fn := range checked {
-		if !concreteBody(fn) && !(fn.Type().Recv() != nil && supportedMethod(fn) && len(fn.Body) != 0 && fn.Sym().Pkg == types.LocalPkg && !fn.Dupok()) {
+		if !concreteDeclaration(fn) {
 			continue
 		}
 		fact := pkg.OwnershipSummaries[fn]

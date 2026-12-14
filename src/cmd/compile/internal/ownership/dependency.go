@@ -11,8 +11,9 @@ import (
 )
 
 // selectFunctions retains the transitive local references of every requested
-// export and every implicit entry point. Methods, instantiations and wrappers
-// may be invoked without naming them at the import site. Keep them all.
+// export and every implicit entry point. Only concrete declarations can
+// be omitted. A method may be called through an interface, so retain
+// every matching receiver when the importer selects a method name.
 func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	if roots == nil || types.LocalPkg.Name == "main" {
 		return false
@@ -32,6 +33,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 			unused[n] = true
 		}
 	}
+	methods := make(map[string][]*ir.Func)
 	live := make(map[*ir.Func]bool)
 	var work []*ir.Func
 	add := func(fn *ir.Func) {
@@ -47,8 +49,13 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		if fn.ClosureParent != nil {
 			continue // follow the literal from its enclosing body
 		}
-		if !concreteBody(fn) || fn.IsPackageInit() || fn.Sym().Linkname != "" ||
-			fn.Pragma&^ir.Noinline != 0 || roots[fn.Sym().Name] {
+		key := fn.Sym().Name
+		if fn.Type().Recv() != nil {
+			_, key = types.SplitMethSuffix(key)
+			methods[key] = append(methods[key], fn)
+		}
+		if !concreteDeclaration(fn) || fn.IsPackageInit() || fn.Sym().Linkname != "" ||
+			fn.Pragma&^ir.Noinline != 0 || key == "" || roots[key] {
 			add(fn)
 		}
 	}
@@ -59,6 +66,17 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 			delete(unused, n)
 			if n.Class == ir.PFUNC && n.Sym().Pkg == types.LocalPkg {
 				add(n.Func)
+			}
+		case *ir.SelectorExpr:
+			switch n.Op() {
+			case ir.OMETHEXPR, ir.ODOTMETH, ir.OMETHVALUE:
+				if name := ir.MethodExprName(n); name != nil && name.Sym().Pkg == types.LocalPkg {
+					add(name.Func)
+				}
+			case ir.ODOTINTER:
+				for _, fn := range methods["."+n.Sel.Name] {
+					add(fn)
+				}
 			}
 		case *ir.ClosureExpr:
 			add(n.Func)

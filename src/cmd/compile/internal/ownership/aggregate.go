@@ -79,6 +79,21 @@ func lowerLocalRecords(fn *ir.Func) {
 	if len(roots) == 0 {
 		return
 	}
+	// A pointer receiver needs one addressable record across calls.
+	// Keep those roots intact and let the scalar-field checker verify
+	// their initializers and method bodies instead of splitting fields.
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		call, ok := n.(*ir.CallExpr)
+		if !ok || call.Op() != ir.OCALLFUNC || call.Fun.Op() != ir.OMETHEXPR || len(call.Args) == 0 {
+			return
+		}
+		if x, ok := call.Args[0].(*ir.Name); ok {
+			delete(roots, x)
+		}
+	})
+	if len(roots) == 0 {
+		return
+	}
 	var edit func(ir.Node) ir.Node
 	edit = func(node ir.Node) ir.Node {
 		switch n := node.(type) {

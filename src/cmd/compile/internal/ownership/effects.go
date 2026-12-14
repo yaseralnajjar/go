@@ -28,7 +28,7 @@ type effects struct {
 }
 
 func (e *effects) pass(root, param *ir.Name) {
-	if root != nil && root.Class == ir.PPARAM && (pointer(root.Type()) || view(root.Type())) {
+	if root != nil && root.Class == ir.PPARAM && (pointer(root.Type()) || view(root.Type()) || recordReceiver(root.Type())) {
 		e.callers[param] = append(e.callers[param], root)
 	}
 }

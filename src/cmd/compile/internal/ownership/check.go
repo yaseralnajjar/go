@@ -182,6 +182,7 @@ func Check(pkg *ir.Package) {
 				}
 			}
 		}
+		c.checkRecordReceiver()
 		c.initHandoff()
 		if base.Errors() != before {
 			continue
