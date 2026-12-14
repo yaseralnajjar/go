@@ -54,7 +54,7 @@ func TestOwnerMapReject(t *testing.T) {
 		{"captured", "m[1]=cell();f:=func(){read(m[1])};f()"},
 		{"conditional delete", "m[0]=cell();if len(m)>0{delete(m,0)}"},
 		{"dynamic lookup", "m[1]=cell();n:=1;_=*m[n]"},
-		{"dynamic delete", "m[1]=cell();n:=1;delete(m,n)"},
+		{"dynamic deleted load", "m[1]=cell();n:=1;delete(m,n);_=*m[n]"},
 		{"comma ok", "m[1]=cell();_,ok:=m[1];_=ok"},
 		{"transfer", "m[1]=cell();c:=make(chan *int,1);c<-m[1]"},
 		{"alias", "m[1]=cell();a:=m;read(a[1])"},

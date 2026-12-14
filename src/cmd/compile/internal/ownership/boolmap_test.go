@@ -261,7 +261,7 @@ func TestBoolMapRejections(t *testing.T) {
 		{"return", "func f() map[bool]int{m:=make(map[bool]int);return m};func main(){}", "unsupported parameter or result type"},
 		{"range", "func main(){m:=make(map[bool]int);for k:=range m{_=k}}", "unsupported range operand"},
 		{"literal", "func main(){m:=map[bool]int{true:1};_=len(m)}", "map requires a fresh local make"},
-		{"ptr", "func main(){m:=make(map[bool]*int);k:=true;m[k]=new(int)}", "owned map access requires an initialized constant key"},
+		{"nil payload", "func main(){m:=make(map[bool]*int);k:=true;m[k]=nil}", "owned entry requires"},
 		{"key", "func main(){m:=make(map[float64]int);m[0]=1}", "unsupported local type"},
 		{"parallel_target", "func main(){m:=make(map[bool]int);m[true],m[false]=1,2}", "unsupported statement AS2"},
 		{"read_target", "func main(){m:=make(map[bool]int);var ok bool;m[true],ok=m[false];_=ok}", "unsupported statement AS2"},

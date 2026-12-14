@@ -82,6 +82,7 @@ func Check(pkg *ir.Package) {
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
 			lowerReduction(pkg, fn)
+			lowerChains(fn)
 			lowerLocalRecords(fn)
 			if plan := lowerOwnerMaps(fn); plan != nil {
 				ownedMaps[fn] = plan
@@ -128,13 +129,13 @@ func Check(pkg *ir.Package) {
 		if fn.IsPackageInit() && len(fn.Body) == 0 {
 			continue
 		}
-		if fn.RangeParent != nil || fn.Type().Recv() != nil && !scalarMethod(fn) ||
+		if fn.RangeParent != nil || fn.Type().Recv() != nil && !supportedMethod(fn) ||
 			fn.Sym().Linkname != "" ||
 			fn.Pragma&^ir.Noinline != 0 {
 			reject(fn, "unsupported function declaration or initializer")
 			continue
 		}
-		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || fn.Type().Recv() != nil || !copyResults(fn.Type())) {
+		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || !copyResults(fn.Type())) {
 			reject(fn, "multiple results require a named function returning integers or booleans or static strings")
 			continue
 		}
@@ -144,7 +145,7 @@ func Check(pkg *ir.Package) {
 			continue // the entire body is a verified allocation or projection
 		}
 		c := checker{fn: fn, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), escaping: escapingNews(fn), growing: growingSlices(fn)}
-		c.rangeBounds = rangeBounds(fn)
+		c.indexFacts(fn)
 		c.late = late
 		c.protocol = protocol
 		c.ownedMaps = ownedMaps[fn]
@@ -319,6 +320,7 @@ type checker struct {
 	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
 	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size
 	extents         map[*ir.Name]extent
+	resliced        map[*ir.Name]bool
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or constant trip count
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool
@@ -375,6 +377,9 @@ func escapingNews(fn *ir.Func) map[ir.Node]bool {
 				mark(p)
 			}
 		case *ir.AssignStmt:
+			if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && pointer(idx.Type()) {
+				mark(n.Y)
+			}
 			if p := replacementSlot(n); p != nil {
 				mark(p)
 				mark(n.Y)

@@ -23,9 +23,9 @@ func initializedPointer(v *ir.Name) bool {
 	return true
 }
 
-// Recognize the complete path to a scalar load. An aggregate encountered
+// Recognize the complete path to a scalar location. An aggregate encountered
 // on the way may never be taken by address, passed or copied as a value.
-func captureProjection(n ir.Node, borrowed map[*ir.Name]bool) bool {
+func borrowProjection(n ir.Node, borrowed map[*ir.Name]bool) bool {
 	if n.Type() == nil || !scalar(n.Type()) {
 		return false
 	}
@@ -57,6 +57,13 @@ func captureProjection(n ir.Node, borrowed map[*ir.Name]bool) bool {
 }
 
 func readOnlyCaptures(fn *ir.Func, borrowed map[*ir.Name]bool) bool {
+	return projectedUses(fn.Body, borrowed, false)
+}
+
+// projectedUses confines each pointer to scalar projections. An exclusive
+// loan may also write those projections. A direct use (including rebinding
+// the pointer) always fails, as does taking the address of a projection.
+func projectedUses(body ir.Nodes, borrowed map[*ir.Name]bool, exclusive bool) bool {
 	mentions := func(n ir.Node) bool {
 		return n != nil && ir.Any(n, func(n ir.Node) bool {
 			v, _ := n.(*ir.Name)
@@ -73,15 +80,15 @@ func readOnlyCaptures(fn *ir.Func, borrowed map[*ir.Name]bool) bool {
 				return true
 			}
 		case *ir.AssignStmt:
-			if mentions(x.X) {
+			if !exclusive && mentions(x.X) {
 				return true
 			}
 		case *ir.AssignOpStmt:
-			if mentions(x.X) {
+			if !exclusive && mentions(x.X) {
 				return true
 			}
 		case *ir.AssignListStmt:
-			if slices.ContainsFunc(x.Lhs, mentions) {
+			if !exclusive && slices.ContainsFunc(x.Lhs, mentions) {
 				return true
 			}
 		case *ir.RangeStmt:
@@ -91,9 +98,9 @@ func readOnlyCaptures(fn *ir.Func, borrowed map[*ir.Name]bool) bool {
 		case *ir.ClosureExpr, *ir.GoDeferStmt, *ir.InlinedCallExpr:
 			return true
 		}
-		return !captureProjection(n, borrowed) && ir.DoChildrenWithHidden(n, invalid)
+		return !borrowProjection(n, borrowed) && ir.DoChildrenWithHidden(n, invalid)
 	}
-	return !slices.ContainsFunc(fn.Body, invalid)
+	return !slices.ContainsFunc(body, invalid)
 }
 
 // CheckBorrowCaptures checks the frozen identities after escape chose the

@@ -256,35 +256,43 @@ var runtimeDecls = [...]struct {
 	{"asanregisterglobals", funcTag, 136},
 	{"ownershipAlloc", funcTag, 164},
 	{"ownershipFree", funcTag, 165},
-	{"ownershipIntMapLoad", funcTag, 166},
-	{"ownershipIntMapStore", funcTag, 167},
-	{"ownershipIntMapDelete", funcTag, 168},
+	{"ownershipIntPointerMapLoad", funcTag, 166},
+	{"ownershipIntPointerMapStore", funcTag, 167},
+	{"ownershipIntPointerMapDelete", funcTag, 168},
+	{"ownershipIntPointerMapClear", funcTag, 165},
+	{"ownershipStringPointerMapLoad", funcTag, 169},
+	{"ownershipStringPointerMapStore", funcTag, 170},
+	{"ownershipStringPointerMapDelete", funcTag, 171},
+	{"ownershipStringPointerMapClear", funcTag, 165},
+	{"ownershipIntMapLoad", funcTag, 172},
+	{"ownershipIntMapStore", funcTag, 173},
+	{"ownershipIntMapDelete", funcTag, 174},
 	{"ownershipIntMapClear", funcTag, 102},
-	{"ownershipStringMapLoad", funcTag, 169},
-	{"ownershipStringMapAdd", funcTag, 170},
-	{"ownershipStringMapStore", funcTag, 170},
-	{"ownershipStringMapDelete", funcTag, 171},
+	{"ownershipStringMapLoad", funcTag, 175},
+	{"ownershipStringMapAdd", funcTag, 176},
+	{"ownershipStringMapStore", funcTag, 176},
+	{"ownershipStringMapDelete", funcTag, 177},
 	{"ownershipStringMapClear", funcTag, 102},
 	{"ownershipRunInits", funcTag, 9},
 	{"ownershipWrite", funcTag, 31},
 	{"ownershipWriteln", funcTag, 31},
 	{"ownershipFatal", funcTag, 9},
-	{"ownershipSharedChan", funcTag, 172},
-	{"ownershipChanReady", funcTag, 173},
-	{"ownershipChanInfo", funcTag, 174},
-	{"ownershipWorkerID", funcTag, 175},
+	{"ownershipSharedChan", funcTag, 178},
+	{"ownershipChanReady", funcTag, 179},
+	{"ownershipChanInfo", funcTag, 180},
+	{"ownershipWorkerID", funcTag, 181},
 	{"ownershipSpawn", funcTag, 9},
-	{"ownershipClose", funcTag, 176},
-	{"ownershipReceive", funcTag, 177},
-	{"ownershipExchange", funcTag, 178},
-	{"ownershipWorkerExchange", funcTag, 178},
-	{"ownershipExchangePointer", funcTag, 179},
-	{"ownershipWorkerExchangePointer", funcTag, 179},
+	{"ownershipClose", funcTag, 182},
+	{"ownershipReceive", funcTag, 183},
+	{"ownershipExchange", funcTag, 184},
+	{"ownershipWorkerExchange", funcTag, 184},
+	{"ownershipExchangePointer", funcTag, 185},
+	{"ownershipWorkerExchangePointer", funcTag, 185},
 	{"KeepAlive", funcTag, 11},
 }
 
 func runtimeTypes() []*types.Type {
-	var typs [180]*types.Type
+	var typs [186]*types.Type
 	typs[0] = types.ByteType
 	typs[1] = types.NewPtr(typs[0])
 	typs[2] = types.Types[types.TANY]
@@ -451,20 +459,26 @@ func runtimeTypes() []*types.Type {
 	typs[163] = newSig(params(typs[7], typs[67], typs[162], typs[30], typs[13], typs[71], typs[71]), params(typs[67]))
 	typs[164] = newSig(params(typs[5]), params(typs[3]))
 	typs[165] = newSig(params(typs[3], typs[5]), nil)
-	typs[166] = newSig(params(typs[3], typs[24]), params(typs[24], typs[6]))
-	typs[167] = newSig(params(typs[3], typs[24], typs[24]), nil)
-	typs[168] = newSig(params(typs[3], typs[24]), nil)
-	typs[169] = newSig(params(typs[3], typs[30]), params(typs[24], typs[6]))
-	typs[170] = newSig(params(typs[3], typs[30], typs[24]), nil)
-	typs[171] = newSig(params(typs[3], typs[30]), nil)
-	typs[172] = newSig(params(typs[5], typs[5], typs[5]), params(typs[7]))
-	typs[173] = newSig(params(typs[7], typs[6]), params(typs[6]))
-	typs[174] = newSig(params(typs[7], typs[6]), params(typs[13]))
-	typs[175] = newSig(nil, params(typs[13]))
-	typs[176] = newSig(params(typs[7]), nil)
-	typs[177] = newSig(params(typs[7]), params(typs[24], typs[6], typs[6]))
-	typs[178] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
-	typs[179] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
+	typs[166] = newSig(params(typs[3], typs[24]), params(typs[3]))
+	typs[167] = newSig(params(typs[3], typs[24], typs[3], typs[5]), nil)
+	typs[168] = newSig(params(typs[3], typs[24], typs[5]), nil)
+	typs[169] = newSig(params(typs[3], typs[30]), params(typs[3]))
+	typs[170] = newSig(params(typs[3], typs[30], typs[3], typs[5]), nil)
+	typs[171] = newSig(params(typs[3], typs[30], typs[5]), nil)
+	typs[172] = newSig(params(typs[3], typs[24]), params(typs[24], typs[6]))
+	typs[173] = newSig(params(typs[3], typs[24], typs[24]), nil)
+	typs[174] = newSig(params(typs[3], typs[24]), nil)
+	typs[175] = newSig(params(typs[3], typs[30]), params(typs[24], typs[6]))
+	typs[176] = newSig(params(typs[3], typs[30], typs[24]), nil)
+	typs[177] = newSig(params(typs[3], typs[30]), nil)
+	typs[178] = newSig(params(typs[5], typs[5], typs[5]), params(typs[7]))
+	typs[179] = newSig(params(typs[7], typs[6]), params(typs[6]))
+	typs[180] = newSig(params(typs[7], typs[6]), params(typs[13]))
+	typs[181] = newSig(nil, params(typs[13]))
+	typs[182] = newSig(params(typs[7]), nil)
+	typs[183] = newSig(params(typs[7]), params(typs[24], typs[6], typs[6]))
+	typs[184] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
+	typs[185] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
 	return typs[:]
 }
 

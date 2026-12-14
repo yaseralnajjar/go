@@ -108,8 +108,10 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 			}
 			n.Post = c.stmt(n.Post, replace)
 		}
-		n.Body = c.block(n.Body)
+		x, yes, _ := lengthBounds(n.Cond)
+		n.Body = c.guardedBlock(n.Body, x, yes)
 	case *ir.RangeStmt:
+		c.loopLengths(n)
 		n.Body = c.block(n.Body)
 	}
 	c.loops = c.loops[:len(c.loops)-1]
@@ -135,9 +137,9 @@ func (c *checker) branches(n *ir.IfStmt) {
 	// backedge or out of an enclosing conditional.
 	if c.depth == 1 && thenDead != c.dead {
 		if thenDead {
-			c.requireLength(x, no)
+			c.survivingLength(x, no, n.Else)
 		} else {
-			c.requireLength(x, yes)
+			c.survivingLength(x, yes, n.Body)
 		}
 	}
 	switch {
@@ -227,6 +229,9 @@ func loopOwnerInit(n ir.Node) bool {
 }
 
 func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
+	if cond, ok := n.(*ir.IfStmt); ok && c.borrowEntry(cond) {
+		return cond
+	}
 	// Initializer bindings live through the join, including all exits
 	// from a switch or loop. They are acquired once before the body.
 	if len(n.Init()) != 0 && (n.Op() == ir.OIF || n.Op() == ir.OSWITCH || loopOwnerInit(n)) {
@@ -311,6 +316,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
 			c.mapIndex(idx)
+			if pointer(idx.Type()) {
+				return c.storeEntry(n, idx, allowOwner)
+			}
 			c.value(n.Y)
 			return n
 		}
@@ -388,6 +396,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		c.value(n.Y)
 	case *ir.IfStmt:
+		c.receiveCondition(n)
 		c.value(n.Cond)
 		c.branches(n)
 	case *ir.SelectStmt:
@@ -395,6 +404,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	case *ir.SwitchStmt:
 		c.switchStmt(n)
 	case *ir.ForStmt:
+		c.loopLengths(n)
 		if n.Cond != nil {
 			c.value(n.Cond)
 		}

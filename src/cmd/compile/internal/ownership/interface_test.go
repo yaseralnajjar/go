@@ -284,7 +284,7 @@ func main(){_=pick(true)}
 	if out, err := build(t, dir); err != nil {
 		t.Fatalf("ordinary indirect import: %v %s", err, out)
 	}
-	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "direct checked scalar value receiver") {
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "direct checked value or pointer receiver") {
 		t.Fatalf("indirect method: %v %s", err, out)
 	}
 

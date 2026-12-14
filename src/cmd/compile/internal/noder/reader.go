@@ -874,6 +874,11 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 		}
 		if len(methods) != 0 {
 			typ.SetMethods(methods)
+			if base.Flag.Ownership && !r.hasTypeParams() && rext.Data.Len() != 0 {
+				if err := ownership.ReadMethodSummaries(&rext.Data, methods); err != nil {
+					base.ErrorfAt(name.Pos(), 0, "ownership: invalid method summaries for %v: %v", sym, err)
+				}
+			}
 		}
 
 		if !r.dict.shaped {

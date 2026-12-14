@@ -43,14 +43,22 @@ func lowerLocalMaps(fn *ir.Func, names []*ir.Name) {
 			base.ErrorfAt(p.Pos(), 0, "ownership: map storage must stay local")
 			return
 		}
-		if !p.Type().Key().IsBoolean() {
+		if !p.Type().Key().IsBoolean() || p.Type().Elem().IsPtr() {
 			// Layout shared with runtime.ownershipIntMap and runtime.ownershipStringMap.
-			t := types.NewStruct([]*types.Field{
+			fields := []*types.Field{
 				types.NewField(p.Pos(), typecheck.Lookup(".base"), types.NewPtr(types.Types[types.TUINT8])),
 				types.NewField(p.Pos(), typecheck.Lookup(".used"), types.Types[types.TUINTPTR]),
 				types.NewField(p.Pos(), typecheck.Lookup(".capacity"), types.Types[types.TUINTPTR]),
-			})
-			record := typecheck.TempAt(p.Pos(), fn, t)
+			}
+			// Pointer maps append a private store whose slot numbers
+			// are the only payloads visible to the scalar index.
+			if p.Type().Elem().IsPtr() {
+				fields = append(fields,
+					types.NewField(p.Pos(), typecheck.Lookup(".slots"), types.NewPtr(types.Types[types.TUINT8])),
+					types.NewField(p.Pos(), typecheck.Lookup(".limit"), types.Types[types.TUINTPTR]),
+					types.NewField(p.Pos(), typecheck.Lookup(".free"), types.Types[types.TUINTPTR]))
+			}
+			record := typecheck.TempAt(p.Pos(), fn, types.NewStruct(fields))
 			record.SetAddrtaken(true)
 			record.SetNonMergeable(true)
 			maps[p] = record
@@ -123,6 +131,15 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		if n.Op() == ir.OAS2MAPR {
 			idx := n.Rhs[0].(*ir.IndexExpr)
 			if storage := m.storage(idx.X); storage != nil {
+				if idx.Type().IsPtr() {
+					tmp := typecheck.TempAt(pos, ir.CurFunc, idx.Type())
+					load := pointerRecordCall(pos, "Load", storage, idx.X.Type(), mapKey(m.key(idx)))
+					save := typecheck.Stmt(ir.NewAssignStmt(pos, tmp, load))
+					n.SetOp(ir.OAS2)
+					ok := typecheck.Expr(ir.NewBinaryExpr(pos, ir.ONE, tmp, ir.NewNilExpr(pos, tmp.Type())))
+					n.Rhs = ir.Nodes{tmp, ok}
+					return ir.NewBlockStmt(pos, ir.Nodes{save, n})
+				}
 				if storage.Type().IsStruct() {
 					word, ok, read := readRecord(pos, storage, mapKey(m.key(idx)))
 					n.SetOp(ir.OAS2)
@@ -140,6 +157,9 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 	case *ir.IndexExpr:
 		if n.Op() == ir.OINDEXMAP && !n.Assigned {
 			if storage := m.storage(n.X); storage != nil {
+				if n.Type().IsPtr() {
+					return pointerRecordCall(pos, "Load", storage, n.X.Type(), mapKey(m.edit(n.Index)))
+				}
 				if storage.Type().IsStruct() {
 					word, _, read := readRecord(pos, storage, mapKey(m.edit(n.Index)))
 					return ir.InitExpr(ir.Nodes{read}, mapScalar(word, n.Type()))
@@ -151,6 +171,9 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 	case *ir.CallExpr:
 		if n.Op() == ir.ODELETE {
 			if storage := m.storage(n.Args[0]); storage != nil {
+				if t := n.Args[0].Type(); t.Elem().IsPtr() {
+					return pointerRecordCall(pos, "Delete", storage, t, mapKey(m.edit(n.Args[1])))
+				}
 				if storage.Type().IsStruct() {
 					return recordCall(pos, "Delete", storage, n.Args[0].Type().Key(), mapKey(m.edit(n.Args[1])))
 				}
@@ -162,6 +185,9 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		if storage := m.storage(n.X); storage != nil {
 			switch n.Op() {
 			case ir.OCLEAR:
+				if t := n.X.Type(); t.Elem().IsPtr() {
+					return pointerRecordCall(pos, "Clear", storage, t)
+				}
 				if storage.Type().IsStruct() {
 					return recordCall(pos, "Clear", storage, n.X.Type().Key())
 				}
@@ -193,6 +219,9 @@ func (m localMaps) key(idx *ir.IndexExpr) ir.Node {
 func (m localMaps) store(as ir.Node, idx *ir.IndexExpr, rhs ir.Node) ir.Node {
 	pos := as.Pos()
 	storage := m.storage(idx.X)
+	if idx.Type().IsPtr() {
+		return pointerRecordCall(pos, "Store", storage, idx.X.Type(), mapKey(m.key(idx)), m.edit(rhs))
+	}
 	if storage.Type().IsStruct() {
 		return m.storeRecord(as, idx, rhs, storage)
 	}
@@ -207,4 +236,23 @@ func (m localMaps) store(as ir.Node, idx *ir.IndexExpr, rhs ir.Node) ir.Node {
 	}
 	insert := typecheck.Stmt(ir.NewAssignStmt(pos, field(1), ir.NewBool(pos, true)))
 	return ir.NewBlockStmt(pos, ir.Nodes{save, as, insert})
+}
+
+// The pointee size comes from the map's static element type. No source
+// expression supplies the allocation size or a raw payload address.
+func pointerRecordCall(pos src.XPos, op string, record *ir.Name, t *types.Type, args ...ir.Node) ir.Node {
+	name := "ownershipIntPointerMap" + op
+	if t.Key().IsString() {
+		name = "ownershipStringPointerMap" + op
+	}
+	typesArgs := []*types.Type{record.Type()}
+	elem := t.Elem().Elem()
+	if op == "Load" || op == "Store" {
+		typesArgs = append(typesArgs, elem)
+	}
+	if op != "Load" {
+		args = append(args, ir.NewUintptr(pos, elem.Size()))
+	}
+	fn := typecheck.LookupRuntime(name, typesArgs...)
+	return typecheck.Call(pos, fn, append([]ir.Node{typecheck.NodAddr(record)}, args...), false)
 }

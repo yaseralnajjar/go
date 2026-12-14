@@ -17,6 +17,9 @@ func ScalarMapType(t *types.Type) bool {
 }
 
 func localMapType(t *types.Type) bool {
+	if t.IsMap() && !t.HasShape() && copyValue(t.Key()) && pointer(t.Elem()) {
+		return validOwnedBytes(t.Elem().Elem().Size())
+	}
 	if !ScalarMapType(t) {
 		return false
 	}
@@ -62,7 +65,7 @@ func (c *checker) makeLocalMap(as *ir.AssignStmt, allowOwner bool) {
 	if !ok || !allowOwner || !localMapType(p.Type()) || p.Class != ir.PAUTO || p.Curfn != c.fn ||
 		p.IsClosureVar() || p.Addrtaken() || p.Defn != as || c.live[p] != 0 ||
 		!made || mk.Op() != ir.OMAKEMAP || len(mk.Init()) != 0 || mk.Len == nil || len(mk.Len.Init()) != 0 || !mk.Len.Type().IsInteger() {
-		reject(as, "map requires a fresh local make with scalar keys and values")
+		reject(as, "map requires a fresh local make with supported key and value types")
 		return
 	}
 	// A map hint does not constrain its length. Evaluate it exactly once
@@ -75,7 +78,7 @@ func (c *checker) makeLocalMap(as *ir.AssignStmt, allowOwner bool) {
 	}
 	c.mapMetadata(p, &mk.RType)
 	c.declare(p)
-	if !p.Type().Key().IsBoolean() {
+	if !p.Type().Key().IsBoolean() || p.Type().Elem().IsPtr() {
 		c.heap = append(c.heap, p)
 	}
 	pkg := typecheck.Target

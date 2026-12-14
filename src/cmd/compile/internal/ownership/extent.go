@@ -9,9 +9,9 @@ import (
 	"math"
 )
 
-// Both values are lower bounds. A local slice header is either immutable
-// or updated only by self-append, and no checked call can mutate a caller's
-// header. Facts about a name therefore survive calls and element stores.
+// Both values are lower bounds. Capacity never decreases. A slice may
+// shorten only by direct assignment to its own header. Calls cannot
+// change the caller's header.
 type extent struct{ length, capacity int64 }
 
 func (c *checker) setExtent(p *ir.Name, e extent) {
@@ -117,6 +117,8 @@ func (c *checker) guardedBlock(list ir.Nodes, x *ir.Name, limit int64) ir.Nodes 
 	}
 	c.requireLength(x, limit)
 	body := c.block(list)
+	// A nested truncation can invalidate even the incoming bound.
+	e.length = min(e.length, c.extents[x].length)
 	c.setExtent(x, e)
 	return body
 }
@@ -131,7 +133,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	if x.Type().IsArray() {
 		length = x.Type().NumElem()
 	}
-	if i >= 0 && i < length {
+	if i >= 0 && i < length || fromEnd(n.Index, x, length) {
 		n.SetBounded(true)
 		return
 	}
@@ -140,7 +142,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	// to any array or view with enough proven elements.
 	if key, ok := n.Index.(*ir.Name); ok {
 		source := c.rangeBounds[key]
-		if limit := bound(source, -1); source == x || limit > 0 && limit <= length {
+		if limit := bound(source, -1); source == x && !c.resliced[x] || limit > 0 && limit <= length {
 			n.SetBounded(true)
 		}
 	}
@@ -149,11 +151,18 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 // A range declaration scopes the index to the body. Go's reassignment
 // oracle checks writes including those in closures, multi-assignments
 // and nested ranges. Keep the exact header, not just its backing owner:
-// another view can be shorter. Checked slice bindings cannot shrink.
-func rangeBounds(fn *ir.Func) map[*ir.Name]ir.Node {
-	var bounds map[*ir.Name]ir.Node
+// another view can be shorter. A range snapshots the original length,
+// so an index does not by itself prove a bound on a resliced header.
+func (c *checker) indexFacts(fn *ir.Func) {
 	var writes ir.ReassignOracle
 	ir.VisitList(fn.Body, func(n ir.Node) {
+		if x := prefixTarget(n); x != nil {
+			if c.resliced == nil {
+				c.resliced = make(map[*ir.Name]bool)
+			}
+			c.resliced[x] = true
+			return
+		}
 		r, ok := n.(*ir.RangeStmt)
 		if !ok || !r.Def {
 			return
@@ -170,13 +179,74 @@ func rangeBounds(fn *ir.Func) map[*ir.Name]ir.Node {
 		if bound(source, -1) <= 0 && (!ok || !view(x.Type()) && !x.Type().IsArray() && !x.Type().IsString()) {
 			return
 		}
-		if bounds == nil {
+		if c.rangeBounds == nil {
 			writes.Init(fn)
-			bounds = make(map[*ir.Name]ir.Node)
+			c.rangeBounds = make(map[*ir.Name]ir.Node)
 		}
 		if !writes.Reassigned(key) && (x == nil || !x.Type().IsString() || !x.Addrtaken() && !writes.Reassigned(x)) {
-			bounds[key] = source
+			c.rangeBounds[key] = source
 		}
 	})
-	return bounds
+}
+
+// fromEnd proves len(x)-k is an index in x. The subtraction must be
+// in int, with no conversion that could wrap the length.
+func fromEnd(n ir.Node, x *ir.Name, length int64) bool {
+	sub, ok := n.(*ir.BinaryExpr)
+	if !ok || sub.Op() != ir.OSUB || len(sub.Init()) != 0 || len(sub.Y.Init()) != 0 {
+		return false
+	}
+	size, ok := sub.X.(*ir.UnaryExpr)
+	if !ok || size.Op() != ir.OLEN || size.X != x || len(size.Init()) != 0 {
+		return false
+	}
+	k := bound(sub.Y, -1)
+	return k > 0 && k <= length
+}
+
+// prefixTarget recognizes the only assignment that may shorten an
+// existing slice. sliceAssign separately checks the bounds and owner.
+func prefixTarget(n ir.Node) *ir.Name {
+	a, ok := n.(*ir.AssignStmt)
+	if !ok {
+		return nil
+	}
+	x, ok := a.X.(*ir.Name)
+	if v, slice := a.Y.(*ir.SliceExpr); slice && ok && v.X == x && view(x.Type()) {
+		return x
+	}
+	return nil
+}
+
+// A backedge can reach the loop test with a shorter slice. Keep the
+// capacity bound and relearn a length from the test on each iteration.
+// Never kill a fact for a different header, even one sharing storage.
+func (c *checker) loopLengths(loop ir.Node) {
+	if len(c.resliced) == 0 {
+		return
+	}
+	ir.Visit(loop, func(n ir.Node) {
+		if x := prefixTarget(n); x != nil {
+			if e := c.extents[x]; e.length > 0 {
+				e.length = 0
+				c.setExtent(x, e)
+			}
+		}
+	})
+}
+
+// An early exit on the other arm leaves this arm's entry condition
+// true at the join unless a statement on this path shortened the slice.
+func (c *checker) survivingLength(x *ir.Name, length int64, arm ir.Nodes) {
+	if length == 0 {
+		return
+	}
+	if c.resliced[x] {
+		for _, n := range arm {
+			if ir.Any(n, func(v ir.Node) bool { return prefixTarget(v) == x }) {
+				return
+			}
+		}
+	}
+	c.requireLength(x, length)
 }

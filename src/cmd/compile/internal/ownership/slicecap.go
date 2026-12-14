@@ -18,6 +18,8 @@ import (
 func checkAppendCapacity(fn *ir.Func) {
 	stableFrame := fn.Pragma&ir.Noinline != 0 || entryFrame(fn)
 	var candidates []*ir.CallExpr
+	prefix := make(map[*ir.SliceExpr]bool)
+	shortens := make(map[*ir.Name]bool)
 	exposed := make(map[*ir.Name]bool)
 	borrower := make(map[*ir.Name]ir.Node)
 	expose := func(n ir.Node, call ir.Node) {
@@ -53,6 +55,15 @@ func checkAppendCapacity(fn *ir.Func) {
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		switch x := n.(type) {
+		case *ir.AssignStmt:
+			// A proved self-truncation observes length alone. It may
+			// leave even a previously nonempty slice empty on reentry.
+			if p := prefixTarget(x); p != nil && !x.Def {
+				if v := x.Y.(*ir.SliceExpr); v.Op() == ir.OSLICE && v.Bounded() {
+					prefix[v] = true
+					shortens[p] = true
+				}
+			}
 		case *ir.ClosureExpr:
 			for _, v := range x.Func.ClosureVars {
 				if v.Type().IsSlice() {
@@ -64,7 +75,9 @@ func checkAppendCapacity(fn *ir.Func) {
 				expose(x.X, nil)
 			}
 		case *ir.SliceExpr:
-			expose(x.X, nil)
+			if !prefix[x] {
+				expose(x.X, nil)
+			}
 		case *ir.CallExpr:
 			if x.Op() == ir.OCALLFUNC {
 				var call ir.Node
@@ -77,14 +90,14 @@ func checkAppendCapacity(fn *ir.Func) {
 						expose(arg, call)
 					}
 				}
-			} else if x.Op() == ir.OAPPEND && typecheck.Target.OwnershipAppends[x] != nil && canUseAppendBuffer(x) {
+			} else if x.Op() == ir.OAPPEND && typecheck.Target.OwnershipAppends[x] != nil {
 				candidates = append(candidates, x)
 			}
 		}
 	})
 	for _, a := range candidates {
 		p := a.Args[0].(*ir.Name)
-		if !exposed[p] {
+		if !exposed[p] || !canUseAppendBuffer(a, shortens[p]) {
 			continue
 		}
 		if call := borrower[p]; call != nil {
@@ -98,7 +111,7 @@ func checkAppendCapacity(fn *ir.Func) {
 
 // The full-buffer path requires an empty slice, an insufficient old cap,
 // and a requested length no larger than the full buffer.
-func canUseAppendBuffer(a *ir.CallExpr) bool {
+func canUseAppendBuffer(a *ir.CallExpr, shortens bool) bool {
 	p := a.Args[0].(*ir.Name)
 	width := p.Type().Elem().Size()
 	count := int64(len(a.Args) - 1)
@@ -113,7 +126,7 @@ func canUseAppendBuffer(a *ir.CallExpr) bool {
 			}
 		}
 		if m, ok := as.Y.(*ir.MakeExpr); ok && m.Op() == ir.OMAKESLICE {
-			if ir.Int64Val(m.Len) != 0 || m.Cap != nil && ir.Int64Val(m.Cap) >= count {
+			if !shortens && ir.Int64Val(m.Len) != 0 || bound(m.Cap, ir.Int64Val(m.Len)) >= count {
 				return false
 			}
 		}

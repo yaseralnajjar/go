@@ -328,6 +328,9 @@ func (l *linker) relocTypeExt(w *pkgbits.Encoder, name *ir.Name) {
 		for _, method := range typ.Methods() {
 			l.relocFuncExt(w, method.Nname.(*ir.Name))
 		}
+		if base.Flag.Ownership {
+			ownership.WriteMethodSummaries(&w.Data, typ.Methods())
+		}
 	}
 }
 

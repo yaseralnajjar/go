@@ -73,6 +73,27 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		c.bindings = append(c.bindings, p)
 		return n
 	}
+	// A prefix keeps both the allocation base and the original capacity.
+	// Do not change the drop record, even when the new length is zero.
+	if v, ok := n.Y.(*ir.SliceExpr); ok && v.X == p && v.Op() == ir.OSLICE && v.Max == nil &&
+		len(v.Init()) == 0 && (v.Low == nil || len(v.Low.Init()) == 0 && ir.IsZero(v.Low)) &&
+		v.High != nil && len(v.High.Init()) == 0 && c.live[p] > 0 && c.frame[p] == nil && c.borrowRoots[p] == nil {
+		e := c.extents[p]
+		hi := bound(v.High, -1)
+		if hi >= 0 && hi <= e.length || fromEnd(v.High, p, e.length) {
+			v.SetBounded(true)
+			// Nested statements can be skipped. Never publish a stronger
+			// length bound to a sibling or to a later iteration.
+			e.length = 0
+			if c.depth == 1 && hi > 0 {
+				e.length = hi
+			}
+			c.setExtent(p, e)
+			return n
+		}
+		reject(n, "slice truncation requires a proven prefix of the current length")
+		return n
+	}
 	if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
 		c.adoptFixed(n, p, call, allowOwner)
 		return n

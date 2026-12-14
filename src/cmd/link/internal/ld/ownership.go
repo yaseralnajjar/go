@@ -273,7 +273,8 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if target == grow || mapEntry(target) {
 				unit := ldr.SymUnit(s)
-				if !isText || unit == nil || !unit.Lib.Ownership || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
+				indexCall := target != grow && unit != nil && unit.Lib.Pkg == "runtime" && ownershipIndexCall(ldr.SymName(s), ldr.SymName(target))
+				if !isText || unit == nil || !unit.Lib.Ownership && !indexCall || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
 					Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
@@ -504,9 +505,31 @@ func (ctxt *Link) ownershipCall(s loader.Sym, r loader.Reloc) bool {
 
 // These helpers operate on private map storage. Only the runtime map operations
 // and their own direct calls may reach them, including after partial inlining.
+// Pointer map entries may use only the matching scalar index. Keep the
+// call graph closed even if a runtime helper survives inlining.
+func ownershipIndexCall(from, to string) bool {
+	for _, kind := range []string{"Int", "String"} {
+		index := "runtime.ownership" + kind + "Map"
+		owner := "runtime.ownership" + kind + "PointerMap"
+		switch from {
+		case owner + "Load":
+			return to == index+"Load"
+		case owner + "Store":
+			return to == index+"Load" || to == index+"Store"
+		case owner + "Delete":
+			return to == index+"Load" || to == index+"Delete"
+		case owner + "Clear":
+			return to == index+"Clear"
+		}
+	}
+	return false
+}
+
 func ownershipMapEntry(name string) bool {
 	switch name {
-	case "runtime.ownershipIntMapLoad", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear",
+	case "runtime.ownershipIntPointerMapLoad", "runtime.ownershipIntPointerMapStore", "runtime.ownershipIntPointerMapDelete", "runtime.ownershipIntPointerMapClear",
+		"runtime.ownershipStringPointerMapLoad", "runtime.ownershipStringPointerMapStore", "runtime.ownershipStringPointerMapDelete", "runtime.ownershipStringPointerMapClear",
+		"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear",
 		"runtime.ownershipStringMapLoad", "runtime.ownershipStringMapStore", "runtime.ownershipStringMapAdd", "runtime.ownershipStringMapDelete", "runtime.ownershipStringMapClear":
 		return true
 	}
@@ -515,7 +538,10 @@ func ownershipMapEntry(name string) bool {
 
 func ownershipPrivateMapText(name string) bool {
 	switch name {
-	case "runtime.ownershipStringHash", "runtime.(*ownershipStringEntry).equal", "runtime.(*ownershipStringMap).entry",
+	case "runtime.(*ownershipPointerSlot).load", "runtime.(*ownershipPointerSlot).store", "runtime.(*ownershipPointerSlot).release",
+		"runtime.(*ownershipPointerMap).slot", "runtime.(*ownershipPointerMap).grow", "runtime.(*ownershipPointerMap).insert",
+		"runtime.(*ownershipPointerMap).replace", "runtime.(*ownershipPointerMap).remove", "runtime.(*ownershipPointerMap).clear",
+		"runtime.ownershipStringHash", "runtime.(*ownershipStringEntry).equal", "runtime.(*ownershipStringMap).entry",
 		"runtime.(*ownershipStringMap).find", "runtime.(*ownershipStringMap).slot", "runtime.(*ownershipStringMap).grow",
 		"runtime.ownershipIntMapMix", "runtime.ownershipIntMapBytes", "runtime.(*ownershipIntMap).find", "runtime.(*ownershipIntMap).entry",
 		"runtime.(*ownershipIntMap).grow", "runtime.(*ownershipMapNode).child", "runtime.(*ownershipMapTree).node",

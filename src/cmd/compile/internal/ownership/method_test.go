@@ -78,8 +78,13 @@ func main(){
 
 func TestScalarMethodRejections(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"pointer receiver", "func(n *N) M(){*n=8};func main(){n:=N(0);n.M()}"},
-		{"owner argument", "func(n N) M(p *int) int{return *p};func main(){x:=1;_=N(0).M(&x)}"},
+		{"receiver returned", "func(n *N) M()*N{return n};func main(){n:=N(0);_=n.M()}"},
+		{"overlap", "func(n *N) M(p *N){*n+=*p};func main(){n:=N(0);n.M(&n)}"},
+		{"overlap through helper", "func change(n *N){*n=7};func(n *N) M(p *N)N{change(n);return *p};func main(){n:=N(0);_=n.M(&n)}"},
+		{"moved receiver", "func(n *N) M(){*n=1};func main(){p:=new(N);q:=p;c:=make(chan *N,1);c<-q;p.M()}"},
+		{"uninitialized receiver", "func(n *N) M(){*n=1};func main(){var p *N;p.M()}"},
+		{"method pointer value", "func(n *N) M(){*n=1};func main(){n:=N(0);f:=n.M;f()}"},
+		{"argument returned", "func(n N) M(p *int)*int{return p};func main(){x:=1;_=N(0).M(&x)}"},
 		{"generic receiver", "type G[T ~int] int;func(v G[T]) M()int{return int(v)};func main(){_=G[int](0).M()}"},
 		{"method value", "func(n N) M()N{return n};func main(){n:=N(3);f:=n.M;_=f()}"},
 		{"stored method expression", "func(n N) M()N{return n};func main(){f:=N.M;_=f(3)}"},
@@ -142,7 +147,7 @@ func main(){if bridge.Get().Value()==9{println("ok")}}
 	if out, err := build(t, dir); err != nil {
 		t.Fatalf("ordinary: %v %s", err, out)
 	}
-	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "direct checked scalar value receiver") {
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "direct checked value or pointer receiver") {
 		t.Fatalf("transitive method: %v %s", err, out)
 	}
 }
@@ -180,4 +185,91 @@ func main(){n:=N(2);one:=N(1);if (N(127)+one).Wide()!=-128 || Alias(2).Stack(-1,
 			}
 		}
 	}
+}
+
+func TestMethodBorrows(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type N int
+type Pair struct{A,B N}
+func(n *N) Set(v N){*n=v}
+func(n *N) Add(v *N){*n+=*v}
+func(n *N) Sum(v *N)N{return *n+*v}
+func(n N) Read(v *int)int{return *v+int(n)}
+func(p *Pair) Shift(x N)N{p.A+=x;p.B++;return p.A}
+func(p *Pair) Fill(s []int){if len(s)>0{s[0]=int(p.A+p.B)}}
+func main(){
+	var p Pair
+	p.A.Set(4)
+	p.B.Set(5)
+	p.A.Add(&p.B)
+	if p.A.Sum(&p.A)!=18{return}
+	if (*Pair).Shift(&p,1)!=10{return}
+	s:=make([]int,1)
+	p.Fill(s)
+	if p.A.Read(&s[0])!=26{return}
+	q:=new(Pair)
+	if q.Shift(9)==9 && q.B==1 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestImportedMethodBorrows(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type N int
+func(n *N) Sum(v *N)N{return *n+*v}
+func(n *N) Add(v *N){*n+=*v}
+func(n N) Value()int{return int(n)}
+func(n *N) Reset(){*n=0}
+func(n N) Read(x *int) int{return int(n)+*x}`)
+	const header = `package main
+import "example.org/check/leaf"
+func main(){
+	var x,y leaf.N
+	x=3;y=4
+`
+	write(t, dir, "main.go", header+`
+	x.Add(&y)
+	if x.Sum(&x)!=14 || x.Value()!=7{return}
+	y.Reset()
+	n:=8
+	if y.Read(&n)==8 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+	write(t, dir, "main.go", header+"x.Add(&x);_=y}")
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+		t.Fatalf("expected alias rejection: %v %s", err, out)
+	}
+}
+
+func TestMethodResults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type Pixel struct{Y uint8}
+func (p Pixel) RGBA()(r,g,b,a uint32){r=uint32(p.Y)*257;p.Y=0;return r,r,r,65535}
+func (p *Pixel) Set(v uint8)(uint8,bool){old:=p.Y;p.Y=v;return old,old!=v}
+type Vec [2]int
+func (v Vec) Swap()(int,int){v[0],v[1]=v[1],v[0];return v[0],v[1]}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func pair(v uint8)(uint8,bool){
+	p:=new(leaf.Pixel)
+	return p.Set(v)
+}
+func main(){
+	p:=leaf.Pixel{Y:17}
+	r,g,b,a:=p.RGBA()
+	if p.Y!=17 || r!=0x1111 || g!=r || b!=r || a!=65535{return}
+	r,g,b,a=(leaf.Pixel{Y:255}).RGBA()
+	if r!=65535 || g!=r || b!=r || a!=r{return}
+	v:=leaf.Vec{2,5}
+	x,y:=leaf.Vec.Swap(v)
+	if x!=5 || y!=2 || v[0]!=2{return}
+	n,changed:=p.Set(12)
+	if n!=17 || p.Y!=12 || !changed{return}
+	n,changed=pair(3)
+	if n==0 && changed {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

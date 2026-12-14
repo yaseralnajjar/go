@@ -258,10 +258,6 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "calls must target a checked function directly")
 		return
 	}
-	if sel, ok := n.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR {
-		c.methodCall(n, sel, deferred)
-		return
-	}
 	seen := make(map[*ir.Name][]argument)
 	var fn *ir.Func
 	var stored *ir.OwnershipClosure
@@ -276,7 +272,19 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			stored = p
 		}
 	}
+	// A direct method expression includes its receiver at argument zero.
+	// Resolve it before the common loan and overlap checks. Borrowing methods
+	// carry their read-only facts in the receiver type extension.
+	method := false
 	switch f := target.(type) {
+	case *ir.SelectorExpr:
+		if f.Op() == ir.OMETHEXPR {
+			fn = c.methodTarget(n, f, deferred)
+			if fn == nil {
+				return
+			}
+			method = true
+		}
 	case *ir.ClosureExpr:
 		fn = f.Func
 		for _, captured := range fn.ClosureVars {
@@ -305,7 +313,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	if summary.Result == viewResult {
 		c.checkViewCall(n, summary.View)
 	}
-	if !c.functions[fn] && !certified {
+	if !c.functions[fn] && !certified && (!method || methodBorrows(fn.Type())) {
 		reject(n, "missing ownership summary for "+fn.Sym().Name)
 		return
 	}
@@ -322,6 +330,14 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			fn.Type().Param(0).Sym != nil && fn.Type().Param(0).Sym.Name == typecheck.LocalDictName {
 			if !c.dictionaryArg(n, fn, a) {
 				reject(a, "invalid hidden generic dictionary argument")
+			}
+			continue
+		}
+		// A named array or struct receiver is copied before the call.
+		// Only a pointer-free value can be copied this way.
+		if method && i == 0 && plain(a.Type()) && !scalar(a.Type()) {
+			if !c.plainLiteral(a) {
+				c.place(a)
 			}
 			continue
 		}
@@ -366,8 +382,8 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			continue
 		}
 		var param *ir.Name
-		if c.functions[fn] && i < fn.Type().NumParams() {
-			if p, ok := fn.Type().Param(i).Nname.(*ir.Name); ok && p.Curfn == fn && p.Class == ir.PPARAM {
+		if params := fn.Type().RecvParams(); c.functions[fn] && i < len(params) {
+			if p, ok := params[i].Nname.(*ir.Name); ok && p.Curfn == fn && p.Class == ir.PPARAM {
 				param = p
 			}
 		}

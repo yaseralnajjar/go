@@ -59,12 +59,13 @@ func freshPointerType(sig *types.Type) bool {
 
 func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
 	for _, fn := range checked {
-		if !concreteBody(fn) {
+		if !concreteBody(fn) && !(fn.Type().Recv() != nil && supportedMethod(fn) && len(fn.Body) != 0 && fn.Sym().Pkg == types.LocalPkg && !fn.Dupok()) {
 			continue
 		}
 		fact := pkg.OwnershipSummaries[fn]
 		sig := fn.Type()
-		fact.ReadOnly = make([]byte, (sig.NumParams()+7)/8)
+		params := sig.RecvParams()
+		fact.ReadOnly = make([]byte, (len(params)+7)/8)
 		if fact.Result < viewResult {
 			if sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
 				if !freshPointerType(sig) {
@@ -73,7 +74,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 				}
 				fact.Result = freshResult
 			}
-			for i, f := range sig.Params() {
+			for i, f := range params {
 				p, ok := f.Nname.(*ir.Name)
 				if borrowFormal(f) && ok && p != nil && p.Curfn == fn && p.Class == ir.PPARAM && !writes[p] {
 					fact.ReadOnly[i/8] |= 1 << uint(i%8)
@@ -235,6 +236,16 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if r.Len() != n {
 		return nil, errors.New("invalid bitmap length")
 	}
+	bits, err := readBitmap(r, arity)
+	if err != nil {
+		return nil, err
+	}
+	fact.ReadOnly = bits
+	return &fact, nil
+}
+
+func readBitmap(r *strings.Reader, arity int) ([]byte, error) {
+	n := (arity + 7) / 8
 	bits := make([]byte, n)
 	if _, err := io.ReadFull(r, bits); err != nil {
 		return nil, err
@@ -242,6 +253,5 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if arity%8 != 0 && bits[n-1]>>uint(arity%8) != 0 {
 		return nil, errors.New("invalid bitmap")
 	}
-	fact.ReadOnly = bits
-	return &fact, nil
+	return bits, nil
 }

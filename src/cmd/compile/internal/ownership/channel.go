@@ -331,3 +331,33 @@ func (c *checker) dequeueOwner(ch *localChannel, n ir.Node, recv *ir.UnaryExpr, 
 	ch.count--
 	return c.bind(as, true)
 }
+
+// A receive on the left edge of an if condition always runs once, after
+// the initializer and before any other operand. Use the same cancellation
+// path as an explicit assignment. Never lift the right side of && or ||.
+func (c *checker) receiveCondition(n *ir.IfStmt) {
+	arg := &n.Cond
+	for len((*arg).Init()) == 0 {
+		switch v := (*arg).(type) {
+		case *ir.LogicalExpr:
+			arg = &v.X
+		case *ir.BinaryExpr:
+			arg = &v.X
+		case *ir.UnaryExpr:
+			if v.Op() == ir.ONOT {
+				arg = &v.X
+				continue
+			}
+			if v.Op() != ir.ORECV || !c.shared[v.X] || !scalar(v.Type()) {
+				return
+			}
+			tmp := typecheck.TempAt(v.Pos(), c.fn, v.Type())
+			as := ir.NewAssignStmt(v.Pos(), tmp, v)
+			n.PtrInit().Append(c.receiveShared(as, v, ir.Nodes{tmp}, true))
+			*arg = tmp
+			return
+		default:
+			return
+		}
+	}
+}

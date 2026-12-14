@@ -9,43 +9,49 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A scalar value method copies its receiver and arguments and cannot return
-// an alias to the caller. Its body still undergoes the ordinary ownership pass.
-func scalarMethod(fn *ir.Func) bool {
+// A method may borrow its receiver and arguments for the call. Keep
+// results scalar so no borrow can follow a receiver out of the frame.
+func supportedMethod(fn *ir.Func) bool {
 	t := fn.Type()
 	recv := t.Recv()
-	if recv == nil || !scalar(recv.Type) || recv.Type.Sym() == nil || recv.Type.IsFullyInstantiated() ||
-		t.HasShape() || t.IsVariadic() || t.NumResults() > 1 || fn.Wrapper() || fn.ABIWrapper() {
+	if recv == nil || t.HasShape() || t.IsVariadic() || fn.Wrapper() || fn.ABIWrapper() {
 		return false
 	}
-	for _, f := range t.ParamsResults() {
-		if !scalar(f.Type) {
+	base := recv.Type
+	if pointer(base) {
+		base = base.Elem()
+	} else if !plain(base) {
+		return false
+	}
+	if base.Sym() == nil || base.IsFullyInstantiated() {
+		return false
+	}
+	for _, f := range t.Params() {
+		if !scalar(f.Type) && !pointer(f.Type) && !view(f.Type) {
 			return false
 		}
 	}
-	return true
+	return scalarResults(t)
 }
 
-func (c *checker) methodCall(call *ir.CallExpr, sel *ir.SelectorExpr, deferred bool) {
+func (c *checker) methodTarget(call *ir.CallExpr, sel *ir.SelectorExpr, deferred bool) *ir.Func {
 	// Type checking rewrites x.M(a) to T.M(x, a). A method expression
 	// on *T or on an embedding type can point to the same declaration
 	// but require a different wrapper entry point.
 	name := ir.MethodExprName(sel)
-	if name == nil || name.Func == nil || !scalarMethod(name.Func) ||
+	if name == nil || name.Func == nil || !supportedMethod(name.Func) ||
 		!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) ||
 		!c.functions[name.Func] && !name.Sym().Pkg.Direct ||
 		len(call.Args) != 1+name.Func.Type().NumParams() || deferred {
-		reject(call, "method call requires a direct checked scalar value receiver")
-		return
+		reject(call, "method call requires a direct checked value or pointer receiver")
+		return nil
 	}
 	if ir.Any(call.Args[0], func(n ir.Node) bool {
 		deref, ok := n.(*ir.StarExpr)
 		return ok && deref.Implicit()
 	}) {
 		reject(call, "implicit pointer dereference for a value method is unsupported")
-		return
+		return nil
 	}
-	for _, a := range call.Args {
-		c.value(a)
-	}
+	return name.Func
 }

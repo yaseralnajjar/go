@@ -59,7 +59,7 @@ func TestStoredLocalFunctionRejections(t *testing.T) {
 		{"range_result", "func main(){f:=func(yield func(int)bool){yield(1)};for v:=range f{_=v}}", "requires scalar parameters and at most one scalar result"},
 		{"range_body_call", "func seq(yield func(int)bool){yield(1)};func main(){f:=func()int{return 2};for range seq{_=f()}}", "calls must target a checked function directly"},
 		{"range_body_definition", "func seq(yield func(int)bool){yield(1)};func main(){for range seq{f:=func()int{return 2};_=f()}}", "calls must target a checked function directly"},
-		{"generic_receiver", "type G[T ~int] int;func(g G[T])M()int{x:=1;f:=func()int{return x};return f()};func main(){_=G[int](1).M()}", "method call requires a direct checked scalar value receiver"},
+		{"generic_receiver", "type G[T ~int] int;func(g G[T])M()int{x:=1;f:=func()int{return x};return f()};func main(){_=G[int](1).M()}", "method call requires a direct checked value or pointer receiver"},
 		{"implicit_list", "func main(){f:=func()int{return 0};f,b:=func()int{return 2},2;_=f()+b}", "stored local closure may only be called directly"},
 		{"implicit_receive", "func main(){c:=make(chan func()int,1);f:=func()int{return 0};f=<-c;_=f()}", "stored local closure may only be called directly"},
 		{"implicit_map", "func main(){m:=make(map[int]func()int);f:=func()int{return 0};f,ok:=m[0];if ok{_=f()}}", "stored local closure may only be called directly"},

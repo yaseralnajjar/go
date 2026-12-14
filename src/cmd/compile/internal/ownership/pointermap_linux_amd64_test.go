@@ -1,0 +1,107 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"internal/testenv"
+	"path/filepath"
+	"testing"
+)
+
+func TestPointerTableRelease(t *testing.T) {
+	for _, tc := range []struct{ name, body, events string }{
+		{"replace", `
+	m:=make(map[int]*leaf.Page)
+	k:=1
+	m[k]=leaf.New(1)
+	p:=leaf.New(2)
+	m[2]=p
+	m[k]=leaf.New(3)
+	delete(m,2)
+	delete(m,2)
+	m[2]=leaf.New(4)
+	clear(m)
+	m[k]=leaf.New(5)
+	if v,ok:=m[k];ok{if v[0]==5{println("pass")}}`, "1 2 3 -1 -2 4 -4 -3 5 write -5"},
+		{"unwind", `
+	defer func(){if recover()!=nil{println("pass")}}()
+	m:=make(map[string]*leaf.Page)
+	k:="a"
+	m[k]=leaf.New(1)
+	m["b"]=leaf.New(2)
+	panic(1)`, "1 2 write -2 -1"},
+		{"failure", `
+	defer func(){if recover()!=nil{println("pass")}}()
+	m:=make(map[int]*leaf.Page)
+	k:=1
+	m[k]=leaf.New(1)
+	m[k]=fail()`, "1 2 -2 write -1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			src := `package main
+import "example.org/check/leaf"
+func main(){` + tc.body + "}\n"
+			if tc.name == "failure" {
+				src += `func fail()*leaf.Page{p:=leaf.New(2);if p[0]==2{panic(1)};return p}`
+			}
+			write(t, dir, "main.go", src)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}
+
+func TestPointerTableCancel(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func worker(c chan int) {
+	m:=make(map[int]*leaf.Page)
+	for i:=range 3 {m[i]=leaf.New(i+1)}
+	c<-len(m)
+	<-c
+}
+func main(){c:=make(chan int);go worker(c);v:=<-c;if v==3{println("pass")}}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		app := filepath.Join(dir, "app")
+		checkWorkerPools(t, app, 2, 0)
+		checkOwnershipMappingTrace(t, app, "A B 1 2 3 write -3 -2 -1 -B -A", 16384, 16384, 16384)
+	}
+}
+
+// Each invocation allocates 4 MiB of payloads. Repeated returns and
+// unwinds must fit a budget that holds only a few such generations.
+func TestPointerTableBudget(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(stop bool)(ok bool){
+	defer func(){if recover()!=nil{ok=true}}()
+	m:=make(map[int]*leaf.Page)
+	for i:=range 256{m[i]=leaf.New(i)}
+	for i:=range 128{delete(m,2*i)}
+	if len(m)!=128{return false}
+	if stop{panic(1)}
+	if p,found:=m[255];found && p[0]==255 {return true}
+	return false
+}
+func main(){for i:=range 48{if !run(i%2==0){return}};println("ok")}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		cmd := testenv.Command(t, "sh", "-c", `ulimit -v 32768 && exec "$1"`, "sh", filepath.Join(dir, "app"))
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != "ok\n" {
+			t.Fatalf("run %v: %v %q", flags, err, out)
+		}
+	}
+}

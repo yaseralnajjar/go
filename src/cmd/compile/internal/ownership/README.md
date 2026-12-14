@@ -48,13 +48,13 @@ Here the return transfers ownership to the caller. The assignment moves it from 
 | Values | Integer and boolean operations, scalar locals, fields and elements of pointer-free aggregates, including nested array and struct literals with scalar elements. Parallel stores to scalar names, fields, dereferences and indexed elements preserve Go evaluation order. The compiler must prove bounds, division and shift safety or handle a checked exceptional edge. |
 | Owners | A declaration can acquire a fresh allocation, a pointer returned from a checked call, or another live owner. Returning an owner transfers it. A checked call that returns its input pointer can preserve the same owner in place. Whole local pointers can be replaced or swapped under the rules below. Local structs can contain independently owned fields when the compiler can separate the fields and the struct never escapes. |
 | Borrows | Pointer parameters and slice parameters borrow for one call. Taking a local address or slicing an array for a call needs no annotation. Read-only parameters can share a borrow, including those of concrete, directly imported functions with a checked summary. A write requires exclusive access to its field, array element, or slice capacity. Constant projections can prove disjointness. Closure captures and imported formals without a proof require exclusive access. |
-| Slices | Local zero values and constant-size `make`, slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. A local slice of integers or booleans can grow using `s = append(s, x, y)`. A local view can stay live across growth if it refers to the initial compiler-owned backing array. A view of dynamically grown storage must end before another append. |
+| Slices | Local zero values and constant-size `make`, slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. A local slice of integers or booleans can grow using `s = append(s, x, y)`. A local owner can shorten to a proved prefix while keeping its capacity. A local view can stay live across growth if it refers to the initial compiler-owned backing array. A view of dynamically grown storage must end before another append. |
 | Channels | A private buffered channel has constant positive capacity. Integer and boolean elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive must bind a new owner. The checker rejects operations that could block or panic. |
 | Goroutines | Main can launch up to 64 named workers, including directly imported functions, on a single OS thread. They can share up to four channels of capacity 0 through 256 and take scalar arguments by value. Each message is a scalar or a unique heap owner. Scalar channels support comma-ok receives and a communication with a default case. A unique producer can close the channel under the rules below. |
-| Maps | Fresh local maps with integer, boolean or immutable string keys and integer or boolean values support indexing, comma-ok reads into scalar names, assignment, compound assignment, deletion, clearing and length. Named key, value and map types are supported. A private map with constant keys can also own pointers under the restrictions below. An unnamed map in a generic function can use directly instantiated keys of those types and scalar value parameters. |
+| Maps | Fresh local maps with integer, boolean or immutable string keys and integer or boolean values support indexing, comma-ok reads into scalar names, assignment, compound assignment, deletion, clearing and length. Named key, value and map types are supported. A private map can own pointers. Dynamic entries require guarded access. An unnamed map in a generic function can use directly instantiated keys of those types and scalar value parameters. |
 | Control flow | Conditionals, scalar switches and loops with scoped initializers, supported `for` and `range` loops, returns, and unlabeled break and continue. A conditional move leaves the original name usable only if every path that reaches the next use retains it. Moving a value from outside a repeated loop into its body is rejected. |
 | Deferred calls | A direct named call or string print outside a loop can be deferred. A non-nested integer range over a constant of at most eight can also defer direct calls with integer, boolean or static string arguments and string prints. Arguments are evaluated at registration. On normal return, registered calls execute in reverse order before ownership cleanup. Borrowed storage must live through the call. |
-| Functions | Direct calls in checked packages, methods on named scalar value receivers, simple scalar generic instantiations and immediately invoked function literals with checked captures. Integer instantiations of `cmp.Compare` and `cmp.Less` can call their nested generic helpers. The standard library’s generic `cmp.Or` accepts individual integer arguments as well as a borrowed slice passed using `s...`. A local interface can dispatch directly to up to four inferred scalar receiver types. A stored local function literal can read and update integer or boolean locals and parameters in its enclosing frame and can borrow a stable pointer during a call. Recursive call chains are unsupported. |
+| Functions | Direct calls in checked packages, methods on named pointer-free values or pointers to them, simple scalar generic instantiations and immediately invoked function literals with checked captures. Integer instantiations of `cmp.Compare` and `cmp.Less` can call their nested generic helpers. The standard library’s generic `cmp.Or` accepts individual integer arguments as well as a borrowed slice passed using `s...`. A local interface can dispatch directly to up to four inferred scalar receiver types. A stored local function literal can read and update integer or boolean locals and parameters in its enclosing frame and can borrow a stable pointer during a call. Recursive call chains are unsupported. |
 | I/O | `print` and `println` accept a single static string and write to standard error. |
 
 ### Returning a closure
@@ -150,7 +150,35 @@ func read() int {
 
 When a struct's address never escapes, [field promotion](aggregate.go) can give each observed field a separate local slot. The compiler follows the finite sequence of allocations in the function. It never recursively expands the type. The first assignment of a child must dominate its uses in the function body. A child can own ordinary pointer-free allocations. Whole-record aliases, cycles, conditional initialization and replacing an entire subtree remain unsupported.
 
-A [map of owners](ownermap.go) uses one slot per known entry. This applies to a fresh local map with constant integer or Boolean keys, no nonzero size hint and unconditional insertions, replacements and removals in the function body. An insertion transfers the pointer. A lookup borrows it for a direct operation. Reading an absent key, copying out the pointer and capturing the map are rejected. The right side of a replacement can observe the old entry and map length. Deletion ends the entry's lifetime, and clear releases all remaining entries. [Trace tests](flow_linux_amd64_test.go) check the release order using mappings large enough to bypass the allocator pools.
+The [fixed-key representation](ownermap.go) uses one slot per known entry. This applies to a fresh local map with constant integer, Boolean or string keys, no nonzero size hint and unconditional insertions, replacements and removals in the function body. An insertion transfers the pointer. A lookup borrows it for a direct operation. Reading an absent key, copying out the pointer and capturing the map are rejected. The right side of a replacement can observe the old entry and map length. Deletion ends the entry's lifetime, and clear releases all remaining entries. [Trace tests](flow_linux_amd64_test.go) check the release order using mappings large enough to bypass the allocator pools.
+
+### Truncating slices and owning a chain
+
+For a live local slice owner, `s = s[:0]`, `s = s[:k]` for a constant within the proved length, and `s = s[:len(s)-k]` for a proved positive constant preserve the allocation base and capacity. The original release record remains responsible for the allocation. A subsequent append can reuse the space. Moving the base, reducing capacity or slicing past the known length requires a different proof.
+
+[Length analysis](extent.go) takes loop backedges and early exits into account. In particular a range snapshots the original length. Its index alone cannot prove an access safe on a shortened slice. [Tests](prefix_test.go) cover stale facts, narrow conversions, nested loops, conditional reslicing and subsequent growth.
+
+A [private chain](chain.go) can use the same representation. Its node type must have one recursive link and one integer or Boolean field. A zero-initialized local head may take a fresh node linked to its previous value, move to the next node or be reset to nil. A guard such as `head != nil` establishes access to the top element. The compiler excludes observable node identity, interior pointers, captures and other link stores.
+
+```go
+type node struct {
+    value int
+    next  *node
+}
+var head *node
+for i := range n {
+    head = &node{value: i, next: head}
+}
+total := 0
+for head != nil {
+    total += head.value
+    head = head.next
+}
+```
+
+This representation retains capacity for reuse until scope exit. Teardown frees one backing store without visiting the individual elements. [Differential tests](chain_test.go) exercise a concrete generic type, simultaneous independent chains and 262,144 deterministic operations against a separate reference model. [Native tests](chain_linux_amd64_test.go) cover a worker cancelled with live storage and 80 generations of 131,072 elements under a 32 MiB address-space limit, alternating ordinary returns with recovered panics.
+
+The [chain benchmark](testdata/bench/chain/main.go) pushes and removes 1,048,576 nodes and verifies their sum. Across [51 alternating runs](testdata/bench/results/linux-amd64-v7-chain.json) pinned to one CPU, the median whole-process time was 3.88 ms checked and 48.58 ms ordinary. Median compiler time increased from 9.09 to 9.89 ms. Median sampled high-water RSS was 8,300 KiB checked and 19,500 KiB ordinary. The harness samples Linux VmHWM every 0.5 ms and can miss the last allocation before process exit. This compares two different storage layouts for the same source. It does not isolate the cost of collection.
 
 ### Strings and package startup
 
@@ -267,7 +295,24 @@ For an inlineable factory returning one byte with capacity 184, the median cost 
 
 To measure compiler scaling across 1, 128, 512 and 1,024 live slice results, run `bin/go test -run=^$ -bench=^BenchmarkFixedSliceAcquisitions$ -count=5 cmd/compile/internal/ownership`. The benchmark starts a fresh compiler for each sample and includes ordinary builds of the same source.
 
-A scalar value method copies its receiver and each argument and can return one scalar result. The method body follows the same ownership rules as a function. Calls to a local or directly imported declaration can use either `x.M(a)` or `T.M(x, a)`. The vendored `golang.org/x/crypto/cryptobyte/asn1` package builds without source changes. Its two tag methods produce the same results as ordinary Go for all 256 tag values. Pointer receivers, promoted wrappers, stored method values and deferred method calls are outside this subset. [Method tests](method_test.go) · [Worker lifetime test](method_linux_amd64_test.go)
+### Method receivers and arguments
+
+A method on a named integer, Boolean, pointer-free struct or array copies the receiver. A method on a pointer to one of those types borrows it for the call. The checker handles the receiver as argument zero, so the same overlap rules apply to methods and direct calls. The remaining arguments can be scalars, borrowed pointers or borrowed slices. Results must be integers or Booleans and may include multiple values. Local and directly imported methods can use regular call or method-expression syntax.
+
+```go
+type Count int
+
+func (p *Count) Sum(q *Count) Count { return *p + *q }
+func (p *Count) Add(q *Count)       { *p += *q }
+```
+
+For a local `x` of type `Count`, `x.Sum(&x)` is valid because both uses read the same storage. The checker rejects `x.Add(&x)`. Two disjoint fields may be borrowed together when one changes.
+
+A [method directory](methodsummary.go) follows the ordinary method data in a checked type's export record. It contains the version, method names, arities and read-only bits for declarations with borrowable arguments. The receiver uses the low bit. The reader checks the whole directory before publishing any facts. The caller requires a summary for each imported borrowing method. [Format tests](methodsummary_test.go) cover reordering, truncation and invalid bits. The [archive test](importrelay_test.go) replaces a read-only implementation with a writer that has the same signature and verifies that the old caller fails to link.
+
+The vendored `golang.org/x/crypto/cryptobyte/asn1` package builds without source changes. Its two tag methods produce the same results as ordinary Go for all 256 tag values. Promoted wrappers, stored method values, generic receivers and deferred method calls remain outside this subset. [Method tests](method_test.go) · [Worker lifetime test](method_linux_amd64_test.go)
+
+### Stored functions and closures
 
 A stored local function must be initialized directly with its function literal. Every use calls that same function. The compiler verifies the binding before and after escape analysis, then emits direct calls to one function body. For example, with `total := 0` and `add := func(n int) { total += n }`, successive calls to `add` update the same `total` that the enclosing function reads. A mutable capture stays in that frame through every call. The checker rejects an expression such as `total + next()` if `next` writes `total`, because Go leaves the order of the read and call unspecified. Loop-header captures, escaping function values, deferred calls and goroutine launches through the binding are outside this subset. The lowered local function binding is unavailable to the debugger. The inventory checks the typed body presented by the front end. Code removed by constant folding, such as the body of `if false`, has no run-time uses to inventory. [Binding analysis](closure.go) · [Direct call tests](closure_test.go)
 
@@ -382,7 +427,7 @@ For a self-append, Go evaluates the operands and reuses capacity or its compiler
 
 A supported `defer` saves its argument values at the point of registration. Each conditional site has a local registration flag. A normal exit replays these sites in reverse source order. For a supported range loop, the caller saves scalar arguments in fixed-size stack arrays and marks the iterations in which each site ran. One generated function per loop drains its registrations in reverse iteration and site order. This preserves the order even when a later iteration returns above an earlier registration. The linker checks the resulting stack bound. An explicit return assigns its result before running the calls, so a deferred write to a named result is visible to the caller. When a saved argument refers to an owner, that owner must stay live until the deferred call. An `if` joins pending borrows from paths that reach the next statement. The checker permits transferring a returned owner to the caller after its pending calls finish.
 
-Ordinary Go can choose different small capacities when it inlines a function that grows or borrows a slice. A capacity query, a reslice or a call that receives the slice can expose that difference. For a growing owner that can use the small buffer, the checked compiler accepts these observations in the main entry or a `//go:noinline` function, with any slice borrowers also declared `//go:noinline`. Compiling the owner with `-l` also establishes a stable frame. The mode uses the default stack-buffer tuning. For unoptimized cross-package builds, use `-gcflags='all=-N -l'`. [Capacity checking](slicecap.go) · [Capacity and allocation tests](worker_slice_linux_amd64_test.go)
+Ordinary Go can choose different small capacities when it inlines a function that grows or borrows a slice. A capacity query, a view with an explicit upper bound or a call that receives the slice can expose that difference. A checked truncation within the current length cannot expose it. For a growing owner that can use the small buffer, the checked compiler accepts these observations in the main entry or a `//go:noinline` function, with any slice borrowers also declared `//go:noinline`. Compiling the owner with `-l` also establishes a stable frame. The mode uses the default stack-buffer tuning. For unoptimized cross-package builds, use `-gcflags='all=-N -l'`. [Capacity checking](slicecap.go) · [Capacity and allocation tests](worker_slice_linux_amd64_test.go)
 
 Borrow checking uses byte ranges relative to each storage root. A slice grants access up to its capacity, including elements beyond its current length. A zero-capacity slice grants no access. Unknown offsets and zero-sized fields are handled conservatively. Writes through parameters propagate back through the direct call graph. Overlapping arguments can share a root when every overlapping access is read-only. A checked package records which formals of each eligible function can only read borrowed storage during the call. An importing compiler uses that information when checking both the call and its own exported functions. Converting between named pointer or slice types with identical elements preserves the borrowed storage range.
 
@@ -916,9 +961,34 @@ The four-type benchmark makes one million calls per process. On this shared linu
 
 For the same source, ordinary compilation on this fork and the official Go 1.27.5 release produced byte-identical ELF text sections for Linux/amd64, Linux/386 and Linux/arm64 under default, `-l` and `-N -l` settings. The 386 and arm64 checks used cross-compilation. Inspection of the checked host and dispatcher object relocations confirmed direct calls to the concrete receiver methods and the invalid-tag trap. In a separate compiler mutation run, forcing the tag store to zero caused the checked binary to exit with status 2 before either method ran. Removing the reassignment tag store or swapping the assigned tags independently caused the native test to report an incorrect result. [Relocation checks](interface_test.go)
 
+### Receiving in a condition
+
+In an `if` condition, a leading scalar receive from a shared channel can use the same [cancellation path](channel.go) as an ordinary assignment. In `if <-c == 2 || test()`, the receive runs after any initializer and the call still runs only on a mismatch. The compiler does not move a receive out of a short-circuited operand. [Shared channel tests](handoff_test.go) cover both worker and main receives.
+
+### Maps of owners
+
+A [dynamic map](pointermap.go) with an integer, Boolean or immutable string key can take ownership of a non-nil pointer to a nonempty, pointer-free allocation. A dynamic key or a guarded lookup selects this representation for the entire map. The map must be local and have a concrete type. A store consumes a fresh allocation or a named heap owner. Replacing an entry releases its old allocation only after the new value is available. A fallible factory requires a stable key.
+
+```go
+m := make(map[int]*int)
+for i := range 1024 {
+    m[i] = new(int)
+}
+if p, ok := m[k]; ok && *p == 0 {
+    println("zero")
+}
+delete(m, k)
+```
+
+The guard establishes presence before the first scalar read. A nil test also works. A loan cannot be captured, retained or moved out. The checker excludes table access during the loan, so a scalar field or element can also be updated through the exclusive pointer. The guard may be inverted, including a condition such as `!ok || *p < 0` where the pointer is available in the else arm. The [runtime](../../../../runtime/ownership_pointermap_linux_amd64.go) uses the scalar index to find a numbered payload slot. Payloads up to one machine word move into that slot because their pointer identity cannot be observed. Larger values stay in their original allocations. Deletion recycles a slot. Clear and scope exit release occupied slots and both storage arrays.
+
+[Compiler tests](pointermap_test.go) cover missing keys, invalid transfers, short-circuit order, reuse and growth. [Native tests](pointermap_linux_amd64_test.go) trace releases on replacement, recovery, a failed acquisition and worker cancellation. A separate test processes 192 MiB of payloads under a 32 MiB address-space limit. The [runtime fuzzer](../../../../runtime/ownership_pointermap_linux_amd64_test.go) compares values against ordinary maps and checks the free list, external pointer identities and pool occupancy.
+
+The [benchmark](testdata/bench/pointermap/main.go) performs 65,536 updates across 256 integer keys and checks each remaining value before deletion. In [51 alternating runs](testdata/bench/results/linux-amd64-v7-pointermap.json) pinned to one CPU, median elapsed time was 2.04 ms checked and 2.67 ms ordinary. The p95 was 2.70 ms versus 4.52 ms. An earlier run had a higher checked p95, so these short runs do not establish a general tail latency improvement. Median sampled high-water RSS was 64 KiB versus 2,108 KiB. Sampling can miss the peak in short-lived processes. These measurements include process startup and cover a one-word payload. Larger objects can exhaust the small-object pool and require individual mappings.
+
 ### String-key maps
 
-A local map can borrow immutable, program-lifetime strings as keys. This includes substrings, named string types and generic instantiations. Values are integers or booleans. Private pointer-valued maps can also use constant string keys under the existing ownership rules. Dynamic pointer-valued entries require a separate lifetime proof.
+A local map can borrow immutable, program-lifetime strings as keys. This includes substrings, named string types and generic instantiations. Values are integers or booleans. Pointer values follow the [entry lifetime rules](#maps-of-owners).
 
 The [runtime table](../../../../runtime/ownership_stringmap_linux_amd64.go) grows at three-quarters occupancy. Linear probing compares the bytes of equal-length keys with matching hashes. Deletion shifts an entry backward only when its search would have crossed the gap. Clearing, scope exit and worker cancellation release the backing allocation. Capacity remains at the high-water mark after individual deletions. The deterministic hash has no worst-case constant-time guarantee. The [runtime tests](../../../../runtime/ownership_stringmap_linux_amd64_test.go) force collisions, wraparound and deletion patterns. The [worker tests](stringmap_linux_amd64_test.go) trace release after suspension.
 

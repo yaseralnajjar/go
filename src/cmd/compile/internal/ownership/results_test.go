@@ -124,7 +124,7 @@ func TestScalarCallResultRejections(t *testing.T) {
 		{"immediate", "", "_,_=func()(int,bool){return 1,true}()", "multiple results require"},
 		{"closure", "", "f:=func()(int,bool){return 1,true};_,_=f()", "multiple results require"},
 		{"interface", "type I interface{ Pair()(int,bool) }; type N int; func(n N) Pair()(int,bool){return int(n),true}", "var i I=N(1);\n_,_=i.Pair()", "main.go:5:4: ownership: multiple results require a direct function call"},
-		{"method", "type N int;func(n N) Pair()(int,bool){return int(n),true}", "_,_=N(1).Pair()", "unsupported function declaration"},
+		{"method owner", "type N int;func(n N) Pair()(*int,bool){return new(int),true}", "_,_=N(1).Pair()", "unsupported function declaration"},
 		{"pointer", "func pair()(*int,bool){return new(int),true}", "", "returning integers or booleans"},
 		{"slice", "func pair(s []int)([]int,int){return s,0}", "", "returning integers or booleans"},
 	} {

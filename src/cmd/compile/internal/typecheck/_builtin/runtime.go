@@ -312,6 +312,14 @@ func asanregisterglobals(unsafe.Pointer, uintptr)
 // Freestanding ownership runtime (linux/amd64).
 func ownershipAlloc(size uintptr) *any
 func ownershipFree(ptr *any, size uintptr)
+func ownershipIntPointerMapLoad(m *any, key uint64) *any
+func ownershipIntPointerMapStore(m *any, key uint64, p *any, size uintptr)
+func ownershipIntPointerMapDelete(m *any, key uint64, size uintptr)
+func ownershipIntPointerMapClear(m *any, size uintptr)
+func ownershipStringPointerMapLoad(m *any, key string) *any
+func ownershipStringPointerMapStore(m *any, key string, p *any, size uintptr)
+func ownershipStringPointerMapDelete(m *any, key string, size uintptr)
+func ownershipStringPointerMapClear(m *any, size uintptr)
 func ownershipIntMapLoad(m *any, key uint64) (uint64, bool)
 func ownershipIntMapStore(m *any, key, value uint64)
 func ownershipIntMapDelete(m *any, key uint64)

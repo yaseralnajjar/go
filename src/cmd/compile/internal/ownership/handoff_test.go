@@ -369,7 +369,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"forward channel", "func h(c chan int){c<-1};func w(c chan int){h(c)};func main(){c:=make(chan int);go w(c);h(c)}", "expected a scalar value"},
 		{"capture worker channel", "func w(c chan int){func(){c<-1}()};func main(){c:=make(chan int);go w(c);<-c}", "private channel cannot be captured"},
 		{"send from receive", "func w(c chan int){c<- <-c};func main(){c:=make(chan int);go w(c);<-c}", "unsupported expression RECV"},
-		{"receive in condition", "func w(c chan int){if <-c==1 {c<-1}};func main(){c:=make(chan int);go w(c);<-c}", "unsupported expression RECV"},
+		{"conditional receive", "func w(c chan int, yes bool){if yes && <-c==1 {c<-1}};func main(){c:=make(chan int);go w(c,true);c<-1;<-c}", "unsupported expression RECV"},
 		{"temporary send operand", factory + "func w(c chan int){c<-1;c<-page(5)[2047]};func main(){c:=make(chan int);go w(c);<-c}", "expected a borrow of live storage"},
 		{"unassigned owner", factory + "func w(c chan int){var p *[2048]int;c<-1;<-c;p=page(1);_=p[0]};func main(){c:=make(chan int);go w(c);<-c}", "pointer binding requires a fresh owner"},
 		{"loop defer borrow", factory + "func note(p *[2048]int){};func w(c chan int){a:=page(17);for range 3 {defer note(a)};c<-a[2047];<-c};func main(){c:=make(chan int);go w(c);<-c}", "a deferred call in a loop requires scalar arguments"},
@@ -455,4 +455,29 @@ func TestWorkerCallEdges(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A leading receive precedes the remainder of the condition. The
+// short-circuited side must not contribute any effects.
+func TestSharedReceiveCondition(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func test()bool{println("late");return false}
+func worker(c chan int,b chan bool){
+	if <-c==1{c<-2}
+	if !<-b {b<-true}
+	if <-c+1==4{c<-4}
+}
+func main(){
+	c:=make(chan int)
+	b:=make(chan bool)
+	go worker(c,b)
+	c<-1
+	if <-c==2 || test(){println("first")}
+	b<-false
+	if <-b && true {println("second")}
+	c<-3
+	if k:=4; <-c==k{println("last")}
+}`)
+	checkProfiles(t, dir, "first\nsecond\nlast\n")
 }

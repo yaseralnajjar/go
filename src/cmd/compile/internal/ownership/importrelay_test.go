@@ -156,7 +156,7 @@ func TestUncertifiedBorrowCall(t *testing.T) {
 		t.Fatalf("uncertified call: %v\n%s", err, out)
 	}
 	write(t, dir, "use.go", "package use\nimport \"leaf\"\nfunc F(){var n leaf.Cell; n.Stash()}")
-	if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "checked scalar value receiver") {
+	if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "missing ownership summary for (*Cell).Stash") {
 		t.Fatalf("uncertified pointer method: %v\n%s", err, out)
 	}
 }
@@ -197,5 +197,41 @@ func TestMixedGenericResultOrigins(t *testing.T) {
 		if out, err := run(goTool, "tool", "link", "-importcfg", "cfg", "-o", "mixed", "main.a"); err == nil || !strings.Contains(out, "requires checked import example/ordinary") {
 			t.Fatalf("mixed dupok definitions with %s: %v\n%s", imports, err, out)
 		}
+	}
+}
+
+// The body changes from shared to exclusive without changing its signature.
+// The method proof must affect both later compiles and an old caller's
+// package fingerprint. -l keeps the implementation out of inline bodies.
+func TestStaleMethodEffects(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	write(t, dir, "cfg", cfg+"packagefile example/leaf=leaf.a\n")
+	args := func(pkg, file string) []string {
+		return []string{"tool", "compile", "-d=syncframes=0", "-l", "-ownership", "-complete", "-pack", "-p", pkg, "-importcfg", "cfg", "-o", file + ".a", file + ".go"}
+	}
+	leaf := func(body string) {
+		write(t, dir, "leaf.go", "package leaf\ntype N int\n//go:noinline\nfunc(p *N) Sum(q *N)N{"+body+"return *p+*q}")
+		must(goTool, args("example/leaf", "leaf")...)
+	}
+	leaf("")
+	write(t, dir, "main.go", `package main
+import "example/leaf"
+func main(){n:=leaf.N(3);if n.Sum(&n)==6{println("ok")}}`)
+	caller := args("main", "main")
+	must(goTool, caller...)
+	link := []string{"tool", "link", "-importcfg", "cfg", "-o", "app", "main.a"}
+	must(goTool, link...)
+	if out := must(filepath.Join(dir, "app")); out != "ok\n" {
+		t.Fatal(out)
+	}
+	leaf("*p=1;")
+	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "fingerprint mismatch") {
+		t.Fatalf("stale caller: %v %s", err, out)
+	}
+	if out, err := run(goTool, caller...); err == nil || !strings.Contains(out, "overlapping exclusive") {
+		t.Fatalf("fresh caller: %v %s", err, out)
 	}
 }

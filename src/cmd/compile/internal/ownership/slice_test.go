@@ -89,7 +89,7 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"lower_capacity", "s:=make([]byte,8); s=s[:4:4]; s=append(s,1)", "fresh"},
 		{"alias", "var s []int; s=append(s,1); t:=s; s=append(s,1); read(t)", "fresh"},
 		{"reset", "var s []int; s=append(s,1); s=nil", "fresh"},
-		{"reslice", "var s []int; s=append(s,1); s=s[:0]", "fresh"},
+		{"shift base", "var s []int; s=append(s,1); s=s[1:]", "fresh"},
 		{"other", "var a,b []int; b=append(a,1); read(b)", "local owner"},
 		{"aggregate", "var s [][2]int; var a [2]int; s=append(s,a)", "individual scalar"},
 	} {

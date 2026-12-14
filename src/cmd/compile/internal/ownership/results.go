@@ -94,10 +94,19 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 		reject(inner, "multiple results require a direct function call")
 		return false
 	}
-	fn, ok := call.Fun.(*ir.Name)
-	if !ok || fn.Class != ir.PFUNC || fn.Func == nil || fn.Type().Recv() != nil ||
-		call.Type() != fn.Type().ResultsTuple() || fn.Type().NumResults() != count || !copyResults(fn.Type()) ||
-		!inner.Def && !fn.Type().HasShape() {
+	// A method expression includes its receiver in the callable
+	// signature. checkedCall verifies the concrete method and receiver
+	// after we have checked the ordinary result temporaries.
+	sig := call.Fun.Type()
+	direct := false
+	switch fn := call.Fun.(type) {
+	case *ir.Name:
+		direct = fn.Class == ir.PFUNC && fn.Func != nil && sig.Recv() == nil
+	case *ir.SelectorExpr:
+		direct = fn.Op() == ir.OMETHEXPR && inner.Def
+	}
+	if !direct || call.Type() != sig.ResultsTuple() || sig.NumResults() != count || !copyResults(sig) ||
+		!inner.Def && !sig.HasShape() {
 		reject(call, "multiple results require a direct function with scalar results")
 		return false
 	}
@@ -111,7 +120,7 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 		if !ok || !declared || decl.Op() != ir.ODCL || decl.X != tmp || len(decl.Init()) != 0 || seen[tmp] ||
 			tmp != inner.Lhs[i] || tmp.Curfn != c.fn || !tmp.AutoTemp() || tmp.Class != ir.PAUTO ||
 			tmp.Addrtaken() || inner.Def && tmp.Defn != inner || !inner.Def && tmp.Defn != nil ||
-			!types.Identical(tmp.Type(), fn.Type().Result(i).Type) {
+			!types.Identical(tmp.Type(), sig.Result(i).Type) {
 			reject(src, "invalid temporary for multiple-result assignment")
 			return false
 		}
