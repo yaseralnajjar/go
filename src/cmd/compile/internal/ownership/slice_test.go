@@ -91,7 +91,7 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"reset", "var s []int; s=append(s,1); s=nil", "fresh"},
 		{"shift base", "var s []int; s=append(s,1); s=s[1:]", "fresh"},
 		{"other", "var a,b []int; b=append(a,1); read(b)", "local owner"},
-		{"aggregate", "var s [][2]int; var a [2]int; s=append(s,a)", "scalar elements"},
+		{"overlarge_element", "var s [][129]byte; var a [129]byte; s=append(s,a)", "scalar elements"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, body := range []string{"func main(){" + tc.code + "}", "func w(c chan int){" + tc.code + "};func main(){c:=make(chan int);go w(c)}"} {
@@ -207,7 +207,7 @@ func %s() {
 	}
 }
 
-func compareAppendOutput(t *testing.T, dir string) string {
+func compareAppendOutput(t *testing.T, dir string, flags ...string) string {
 	t.Helper()
 	run := func(flags ...string) string {
 		t.Helper()
@@ -220,8 +220,8 @@ func compareAppendOutput(t *testing.T, dir string) string {
 		}
 		return string(out)
 	}
-	want := run()
-	if got := run("-ownership"); got != want {
+	want := run(flags...)
+	if got := run(append([]string{"-ownership"}, flags...)...); got != want {
 		t.Fatalf("ordinary:\n%sownership:\n%s", want, got)
 	}
 	return want

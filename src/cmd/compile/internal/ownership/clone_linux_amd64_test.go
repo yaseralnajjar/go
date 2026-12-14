@@ -74,3 +74,36 @@ func main(){if test(){println("pass")}}`)
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 -3 -2 4 5 -5 -4 -1 write", 32771, 32771, 32771, 32771, 32771)
 	}
 }
+
+// The 65536-byte size class ends with one spare byte. A returned
+// clone carries only its capacity, so its caller must own 65535 bytes.
+func TestAggregateCloneRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type Row [3]byte
+func Input()[]Row{return make([]Row,21844)}
+`)
+	write(t, dir, "main.go", `package main
+import (
+	"example.org/check/leaf"
+	"slices"
+)
+func test()bool{
+	a:=leaf.Input()
+	if len(a)!=21844{return false}
+	a[21843][2]=42
+	b:=make([]leaf.Row,len(a))
+	copy(b,a)
+	c:=slices.Clone(b)
+	clear(a)
+	clear(b)
+	return len(c)==21844&&cap(c)==21845&&c[21843][2]==42
+}
+func main(){if test(){println("pass")}}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 -3 -2 -1 write", 65532, 65532, 65535)
+	}
+}

@@ -274,3 +274,26 @@ func TestOwnershipSpanReuse(t *testing.T) {
 		t.Fatalf("live slots: %#x, %#x", cells, pages)
 	}
 }
+
+// Compare whole-element capacities to the ordinary allocator, including
+// size classes that leave a suffix smaller than the element width.
+func TestOwnershipSliceRounding(t *testing.T) {
+	for width := uintptr(1); width <= 128; width++ {
+		check := func(size uintptr) {
+			t.Helper()
+			n := runtime.OwnershipSliceBytes(size)
+			want := runtime.OwnershipRoundedBytes(size)
+			count := runtime.OwnershipSliceCount(n, width)
+			if n != want || n < size || count != int(want/width) {
+				t.Fatalf("request %d width %d: %d bytes, %d elements, want %d bytes, %d elements", size, width, n, count, want, want/width)
+			}
+		}
+		for size := width; size <= 65536; size += width {
+			check(size)
+		}
+		for bit := 17; bit <= 48; bit++ {
+			check(1<<bit - 1)
+			check(1 << bit)
+		}
+	}
+}

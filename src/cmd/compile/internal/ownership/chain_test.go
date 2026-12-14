@@ -122,3 +122,160 @@ func main(){
 }`, steps, hash))
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestChainFields(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Node[T any]struct{ code byte; next *Node[T]; value T; odd bool }
+func run(n int) bool{
+	var h *Node[int64]
+	for i:=range n{h=&Node[int64]{odd:i%2==1,value:int64(i),next:h,code:byte(i)}}
+	for h!=nil{
+		n--
+		if h.code!=byte(n)||h.value!=int64(n)||h.odd!=(n%2==1){return false}
+		h.code++
+		h.value+=3
+		h.odd=!h.odd
+		if h.code!=byte(n+1)||h.value!=int64(n+3)||h.odd!=(n%2==0){return false}
+		h=h.next
+	}
+	return n==0
+}
+func main(){if run(0)&&run(1)&&run(1025)&&run(65537){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestChainPushOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type item struct{x,y,z byte;next *item}
+var seq int
+func value(v byte)byte{seq=seq*10+int(v);return v}
+func main(){
+	var h *item
+	h=&item{z:value(3),next:h,x:value(1),y:value(2)}
+	if h!=nil {h=&item{y:h.z,x:h.y,z:h.x,next:h}}else{return}
+	if h!=nil{if h.x!=2||h.y!=3||h.z!=1{return};h=h.next}else{return}
+	if h!=nil{if h.x!=1||h.y!=2||h.z!=3{return}}else{return}
+	h=nil
+	h=&item{next:h}
+	if h!=nil&&h.x==0&&h.y==0&&h.z==0&&seq==312{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestChainFieldReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"unguarded", "_=h.x"},
+		{"stale", "if h!=nil{old:=h;h=h.next;_=old.x}"},
+		{"retained", "if h!=nil{p:=&h.x;h=h.next;_=*p}"},
+		{"cycle", "if h!=nil{h.next=h}"},
+		{"skip", "if h!=nil{h=h.next.next}"},
+		{"alias", "var q *pair;q=h;_=q"},
+		{"different head", "var q *pair;h=&pair{next:q,x:1}"},
+		{"post pop", "if h!=nil{h=h.next;_=h.y}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type pair struct{x int;next *pair;y bool}
+func run(n int){
+	var h *pair
+	for i:=range n{h=&pair{i,h,true}}
+	`+tc.body+`
+}
+func main(){run(0)}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestChainTraversal(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type node struct{x int;next *node; mark bool}
+func scan(n int)bool{
+	var h *node
+	for i:=range n{h=&node{x:i,next:h}}
+	left:=n
+	for p:=h;p!=nil;p=p.next{
+		left--
+		if p.x!=left{return false}
+		if p.x%2==0{continue}
+		p.mark=true
+		p.x++
+	}
+	if left!=0{return false}
+	for p:=h;p!=nil;p=p.next{
+		if p.x%2!=0{return false}
+		if p.mark {break}
+	}
+	h=&node{next:h,x:99}
+	if h!=nil {if h.x!=99{return false};h=h.next}
+	for h!=nil{
+		n--
+		if h.mark!=(n%2!=0)||h.x!=n+n%2{return false}
+		h=h.next
+	}
+	return n==0
+}
+func main(){if scan(0)&&scan(1)&&scan(3)&&scan(65536){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestWorkerChainTraversal(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type node struct{n int; next *node}
+func work(c chan int,n int){
+	var h *node
+	for i:=range n{h=&node{i,h}}
+	sum:=0
+	for p:=h;p!=nil;p=p.next{sum+=p.n}
+	for p:=h;p!=nil;p=p.next{sum-=p.n}
+	if h!=nil{sum+=h.n}
+	c<-sum
+}
+func main(){c:=make(chan int);go work(c,500);go work(c,400);a:= <-c;b:= <-c;if a+b==898{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestChainTraversalReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"copy cursor", "q:=p;_=q.x"},
+		{"change cursor", "p=p.next"},
+		{"change link", "p.next=nil"},
+		{"cycle", "p.next=p"},
+		{"read link", "_=p.next.x"},
+		{"retain field", "q:=&p.x;*q=7"},
+		{"capture", "func(){p.x++}()"},
+		{"defer", "defer func(){_=p.x}()"},
+		{"replace head", "h=&node{next:h}"},
+		{"pop head", "h=h.next"},
+		{"clear", "h=nil"},
+		{"nested", "for q:=p;q!=nil;q=q.next{_=q.x}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type node struct{x int;y int;next *node}
+func run(n int){
+	var h *node
+	for i:=range n{h=&node{i,i,h}}
+	for p:=h;p!=nil;p=p.next{`+tc.body+`}
+}
+func main(){run(3)}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected rejection: %v %s", err, out)
+			}
+		})
+	}
+}

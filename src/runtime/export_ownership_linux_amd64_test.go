@@ -11,6 +11,11 @@ import "unsafe"
 var OwnershipAlloc = ownershipAlloc
 var OwnershipFree = ownershipFree
 var OwnershipClaimSpan = ownershipClaimSpan
+var OwnershipSliceBytes = ownershipSliceBytes
+var OwnershipSliceCount = ownershipSliceCount
+
+func OwnershipRoundedBytes(n uintptr) uintptr { return roundupsize(n, true) }
+
 var OwnershipConcat = ownershipConcat
 var OwnershipBytesString = ownershipBytesString
 var OwnershipFreeString = ownershipFreeString

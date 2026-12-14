@@ -180,6 +180,9 @@ func reborrowUse(q *ir.Name, parent, grand ir.Node) bool {
 		}
 		switch n := parent.(type) {
 		case *ir.IndexExpr:
+			if f, ok := grand.(*ir.SelectorExpr); ok && f.Op() == ir.ODOT && f.X == n && scalar(f.Type()) {
+				return n.X == q && plain(n.Type())
+			}
 			return n.X == q && scalar(n.Type())
 		case *ir.UnaryExpr:
 			return n.Op() == ir.OLEN || n.Op() == ir.OCAP || n.Op() == ir.OCLEAR

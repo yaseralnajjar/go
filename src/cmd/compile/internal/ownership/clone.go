@@ -26,7 +26,7 @@ func cloneSignature(sig *types.Type) bool {
 		i++
 	}
 	t := sig.Result(0).Type
-	return sig.NumParams() == i+1 && view(t) && scalar(t.Elem()) && types.Identical(t, sig.Param(i).Type)
+	return sig.NumParams() == i+1 && view(t) && appendElement(t.Elem()) && types.Identical(t, sig.Param(i).Type)
 }
 
 func cloneResult(fn *ir.Func) bool {
@@ -73,7 +73,7 @@ func isClone(fn *ir.Func) bool {
 }
 
 // Leave the append visible to escape analysis. Its second operand
-// supplies only scalar values. Lower after rechecking the entire body.
+// supplies only pointer-free values. Lower after rechecking the entire body.
 func lowerClone(fn *ir.Func) bool {
 	if !isClone(fn) {
 		return false
@@ -128,7 +128,7 @@ func cloneWrapper(fn *ir.Func) *ir.CallExpr {
 // cloneBase distinguishes the two empty append targets. With no source
 // elements, append preserves the original nil or non-nil header.
 func cloneBase(x ir.Node) (nilBase, ok bool) {
-	if len(x.Init()) != 0 || !view(x.Type()) || !scalar(x.Type().Elem()) {
+	if len(x.Init()) != 0 || !view(x.Type()) || !appendElement(x.Type().Elem()) {
 		return false, false
 	}
 	switch n := x.(type) {

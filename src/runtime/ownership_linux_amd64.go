@@ -365,6 +365,17 @@ func ownershipSliceBytes(size uintptr) uintptr {
 	return size
 }
 
+// ownershipSliceSize checks both factors before multiplication. On
+// amd64 maxAlloc is at most 1<<48, leaving room for every allowed width.
+//
+//go:nosplit
+func ownershipSliceSize(count int, width uintptr) uintptr {
+	if width == 0 || width > 128 || uintptr(count) > maxAlloc || uintptr(count)*width > maxAlloc {
+		ownershipFatal()
+	}
+	return uintptr(count) * width
+}
+
 // ownershipMakeSlice implements a make whose capacity comes from a
 // checked length. Unlike append, make exposes the exact capacity.
 //
@@ -373,14 +384,7 @@ func ownershipMakeSlice(count int, width uintptr, empty bool) slice {
 	if count == 0 {
 		return slice{array: unsafe.Pointer(&zerobase)}
 	}
-	if width == 0 || width > 8 || width&(width-1) != 0 {
-		ownershipFatal()
-	}
-	shift := uint(sys.TrailingZeros64(uint64(width))) & 63
-	if uintptr(count) > maxAlloc>>shift {
-		ownershipFatal()
-	}
-	p := ownershipAlloc(uintptr(count) << shift)
+	p := ownershipAlloc(ownershipSliceSize(count, width))
 	length := count
 	if empty {
 		length = 0
@@ -400,45 +404,59 @@ func ownershipCloneSlice(s slice, width uintptr, nilBase bool) slice {
 		}
 		return slice{array: unsafe.Pointer(&zerobase)}
 	}
-	if width == 0 || width > 8 || width&(width-1) != 0 {
-		ownershipFatal()
-	}
-	shift := uint(sys.TrailingZeros64(uint64(width))) & 63
-	if uintptr(s.len) > maxAlloc>>shift {
-		ownershipFatal()
-	}
-	n := uintptr(s.len) << shift
-	size := ownershipSliceBytes(n)
-	p := ownershipAlloc(size)
+	n := ownershipSliceSize(s.len, width)
+	count := ownershipSliceCount(ownershipSliceBytes(n), width)
+	p := ownershipAlloc(uintptr(count) * width)
 	memmove(p, s.array, n)
-	return slice{p, s.len, int(size >> shift)}
+	return slice{p, s.len, count}
+}
+
+// ownershipSliceCount returns the number of whole elements in size.
+// A variable division would introduce a panicdivide call into the
+// freestanding runtime, even in a build with optimizations disabled.
+// Use one shift for common sizes. For other widths, divide by shifted
+// subtraction once per growth. size <= maxAlloc and width <= 128, so
+// even the largest shifted divisor fits in a uintptr on this target.
+//
+//go:nosplit
+func ownershipSliceCount(size, width uintptr) int {
+	if width&(width-1) == 0 {
+		return int(size >> (uint(sys.TrailingZeros64(uint64(width))) & 63))
+	}
+	var count int
+	for k := sys.Len64(uint64(size)); k > 0; k-- {
+		shift := uint(k - 1)
+		if d := width << shift; d <= size {
+			size -= d
+			count |= 1 << shift
+		}
+	}
+	return count
 }
 
 //go:nosplit
 func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage) slice {
-	if num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap ||
-		width == 0 || width > 8 || width&(width-1) != 0 {
+	if num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap {
 		ownershipFatal()
 	}
-	shift := uint(sys.TrailingZeros64(uint64(width))) & 63
-	capacity := uintptr(nextslicecap(newLen, oldCap))
-	if capacity > maxAlloc>>shift {
-		ownershipFatal()
-	}
-	size := ownershipSliceBytes(capacity << shift)
+	capacity := nextslicecap(newLen, oldCap)
+	size := ownershipSliceBytes(ownershipSliceSize(capacity, width))
+	// Allocation classes are measured in bytes. A partial trailing
+	// element is not part of the capacity, but is part of the release.
+	count := ownershipSliceCount(size, width)
 	const pageBytes = unsafe.Sizeof(ownershipPage{})
 	const spanBytes = unsafe.Sizeof(ownershipSpan{})
 	inSpan := storage.bytes == spanBytes && uintptr(old)-uintptr(unsafe.Pointer(&ownershipPages)) < unsafe.Sizeof(ownershipPages)
-	oldSize := uintptr(oldCap) << shift
+	oldSize := uintptr(oldCap) * width
 	if size > maxAlloc || storage.base != nil && (unsafe.Pointer(storage.base) != old ||
-		oldSize > storage.bytes || !inSpan && oldSize != storage.bytes) {
+		oldSize > storage.bytes || !inSpan && storage.bytes-oldSize >= width) {
 		ownershipFatal()
 	}
 
 	// The span is zeroed on acquisition. Only the Go capacity has
 	// been accessible to the program, including through earlier views.
 	if inSpan && size <= spanBytes {
-		return slice{old, newLen, int(size >> shift)}
+		return slice{old, newLen, count}
 	}
 	// Resizing is valid only for a private mapping. On failure the
 	// old mapping is still valid.
@@ -446,7 +464,7 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 		if p := ownershipResize(old, storage.bytes, size); p != nil {
 			storage.base = (*notInHeap)(p)
 			storage.bytes = size
-			return slice{p, newLen, int(size >> shift)}
+			return slice{p, newLen, count}
 		}
 	}
 
@@ -461,14 +479,14 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 		p = ownershipAlloc(size)
 	}
 	if oldLen := newLen - num; oldLen != 0 {
-		memmove(p, old, uintptr(oldLen)<<shift)
+		memmove(p, old, uintptr(oldLen)*width)
 	}
 	if storage.base != nil {
 		ownershipFree(unsafe.Pointer(storage.base), storage.bytes)
 	}
 	storage.base = (*notInHeap)(p)
 	storage.bytes = reserve
-	return slice{p, newLen, int(size >> shift)}
+	return slice{p, newLen, count}
 }
 
 //go:noescape

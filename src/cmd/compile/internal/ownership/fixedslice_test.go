@@ -182,7 +182,7 @@ func TestFixedSliceSummary(t *testing.T) {
 		{summaryPrefix + "\x00\x02\x00\x02", "invalid slice allocation size"},
 		{summaryPrefix + "\x00\x02\x09\x01", "result kind does not match signature"},
 		{summaryPrefix + "\x00\x02\x09\x00", "invalid slice allocation size"},
-		{summaryPrefix + "\x00\x02\x09\x03", "invalid slice allocation size"},
+		{summaryPrefix + "\x00\x02\x09\x03", "result kind does not match signature"},
 		{summaryPrefix + "\x00\x02\x89\x00", "invalid slice capacity"},
 	} {
 		modified := bytes.Replace(obj, want, []byte(tc.record), 1)

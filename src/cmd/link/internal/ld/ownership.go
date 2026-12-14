@@ -123,6 +123,8 @@ func (ctxt *Link) checkOwnershipText() {
 	mapEntry := func(s loader.Sym) bool {
 		return s != 0 && ldr.SymVersion(s) == sym.SymVerABIInternal && ownershipMapEntry(ldr.SymName(s))
 	}
+	varlen := ldr.Lookup("runtime.memequal_varlen", sym.SymVerABIInternal)
+	makeSlice, sliceSize, sliceCount := lookup("MakeSlice"), lookup("SliceSize"), lookup("SliceCount")
 	nextCap := ldr.Lookup("runtime.nextslicecap", sym.SymVerABIInternal)
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
 	stackSizes := ldr.Lookup("runtime.ownershipStackSizes", 0)
@@ -287,6 +289,13 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == 0 {
 				continue
 			}
+			// reflectdata emits a two-word equality closure for aggregate
+			// types in generic dictionaries. Only its read-only address
+			// slot may name the leaf. Checked code cannot call it.
+			if target == varlen && (ldr.SymType(s) != sym.SRODATA || ldr.SymSize(s) != 16 ||
+				r.Type() != objabi.R_ADDR || r.Off() != 0 || r.Add() != 0 || r.Siz() != 8) {
+				Exitf("ownership: invalid variable-length equality reference in %s", ldr.SymName(s))
+			}
 			if target == cpuCheck {
 				if checkedCPU || s != entry || r.Off() != 1 || !ctxt.ownershipCall(s, r) {
 					Exitf("ownership: invalid startup CPU check")
@@ -306,7 +315,7 @@ func (ctxt *Link) checkOwnershipText() {
 				target == inits && s != ctxt.ownershipInitRunner {
 				Exitf("ownership: %s references private package initialization state", ldr.SymName(s))
 			}
-			if target == clone || target == spread || target == grow || mapEntry(target) || ownershipStringEntryPoint(ldr.SymName(target)) {
+			if target == makeSlice || target == clone || target == spread || target == grow || mapEntry(target) || ownershipStringEntryPoint(ldr.SymName(target)) {
 				unit := ldr.SymUnit(s)
 				internal := unit != nil && unit.Lib.Pkg == "runtime" &&
 					(s == spread && target == grow || ownershipIndexCall(ldr.SymName(s), ldr.SymName(target)))
@@ -322,7 +331,8 @@ func (ctxt *Link) checkOwnershipText() {
 					Exitf("ownership: %s requires private map operation %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
-			if target == sliceBytes && (s != clone && s != grow || !ctxt.ownershipCall(s, r)) ||
+			if target == sliceSize && (s != clone && s != grow && s != makeSlice || !ctxt.ownershipCall(s, r)) ||
+				(target == sliceBytes || target == sliceCount) && (s != clone && s != grow || !ctxt.ownershipCall(s, r)) ||
 				target == claim && (s != alloc || !ctxt.ownershipCall(s, r)) ||
 				(target == resize || target == nextCap || target == claimSpan) && (s != grow || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
@@ -635,7 +645,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	// before making the first call into checked code.
 	if unit.Lib.Pkg == "internal/bytealg" && ldr.IsFromAssembly(s) {
 		switch ldr.SymName(s) {
-		case "runtime.cmpstring", "runtime.memequal":
+		case "runtime.cmpstring", "runtime.memequal", "runtime.memequal_varlen":
 			return ldr.SymVersion(s) == sym.SymVerABIInternal
 		case "cmpbody", "memeqbody":
 			return ldr.IsFileLocal(s)
@@ -663,7 +673,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		// remain a leaf with no references to other code or data.
 		relocs := ldr.Relocs(s)
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
-	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimSpan", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.ownershipSliceBytes", "runtime.nextslicecap":
+	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimSpan", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.ownershipSliceBytes", "runtime.ownershipSliceCount", "runtime.ownershipSliceSize", "runtime.nextslicecap":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

@@ -118,8 +118,8 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND {
 		record := c.growing[p]
 		if record == nil || c.live[p] <= 0 || call.Args[0] != p || call.IsDDD && len(call.Args) != 2 ||
-			!scalar(p.Type().Elem()) || len(call.Init()) != 0 {
-			reject(n, "append requires a local owner and scalar elements")
+			!appendElement(p.Type().Elem()) || len(call.Init()) != 0 {
+			reject(n, "append requires a local owner and scalar elements or supported pointer-free aggregates")
 			return n
 		}
 		if c.pinned[p] {
@@ -138,7 +138,11 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			c.extend(p, c.spreadLength(src))
 		} else {
 			for _, arg := range call.Args[1:] {
-				c.value(arg)
+				if scalar(arg.Type()) {
+					c.value(arg)
+				} else if !c.plainLiteral(arg) {
+					c.place(arg)
+				}
 			}
 			c.extend(p, int64(len(call.Args)-1))
 		}
@@ -280,4 +284,12 @@ func (c *checker) spreadLength(src ir.Node) int64 {
 func spreadSource(n, x ir.Node) bool {
 	call, ok := n.(*ir.CallExpr)
 	return ok && call.Op() == ir.OAPPEND && call.IsDDD && len(call.Args) == 2 && call.Args[1] == x
+}
+
+const maxSliceElementSize = 128
+
+// Limit the size of a copied payload so that multiplying a checked
+// capacity by the element width cannot wrap in the growth helper.
+func appendElement(t *types.Type) bool {
+	return plain(t) && t.Size() > 0 && t.Size() <= maxSliceElementSize
 }

@@ -15,7 +15,7 @@ import (
 // Restrict the new width so the size in bytes cannot exceed the size of
 // existing storage. A string supplies one byte per element.
 func sizedSource(m *ir.MakeExpr) *ir.Name {
-	if m == nil || m.Op() != ir.OMAKESLICE || len(m.Init()) != 0 || !view(m.Type()) || !scalar(m.Type().Elem()) {
+	if m == nil || m.Op() != ir.OMAKESLICE || len(m.Init()) != 0 || !view(m.Type()) || !appendElement(m.Type().Elem()) {
 		return nil
 	}
 	count := m.Len

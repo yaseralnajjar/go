@@ -25,14 +25,14 @@ func fixedSignature(fn *ir.Func) bool {
 		}
 	}
 	r := sig.Result(0)
-	return r.Sym == nil && r.Type.IsSlice() && r.Type.Sym() == nil && scalar(r.Type.Elem())
+	return r.Sym == nil && r.Type.IsSlice() && r.Type.Sym() == nil && appendElement(r.Type.Elem())
 }
 
 func validFixedSize(capacity, width uint64) bool {
 	// The compiler must be able to represent [capacity]E. Its size limit
 	// also bounds the multiplication made by the reader of an archive.
 	// runtime.maxAlloc on the supported linux/amd64 target is 1<<48.
-	return capacity > 0 && (width == 1 || width == 2 || width == 4 || width == 8) &&
+	return capacity > 0 && width > 0 && width <= maxSliceElementSize &&
 		types.MaxWidth > 0 && capacity <= min(uint64(types.MaxWidth-1), maxOwnedBytes)/width
 }
 

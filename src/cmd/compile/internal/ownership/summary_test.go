@@ -112,7 +112,7 @@ func TestUnsupportedSummaryResults(t *testing.T) {
 
 func TestFixedSliceSummarySize(t *testing.T) {
 	initReleaseTestTypes()
-	for _, width := range []uint64{1, 2, 4, 8} {
+	for width := uint64(1); width <= 129; width++ {
 		const maxBytes = 1 << 48
 		limit := maxBytes / width
 		for _, capacity := range []uint64{0, 1, limit, limit + 1, ^uint64(0)} {
@@ -120,7 +120,7 @@ func TestFixedSliceSummarySize(t *testing.T) {
 			payload = binary.AppendUvarint(payload, width)
 			wire := trailer(0, fixedSliceResult, payload)
 			fact, err := readSummary(strings.NewReader(wire), 0)
-			if capacity == 0 || capacity > limit {
+			if width > 128 || capacity == 0 || capacity > limit {
 				if err == nil || fact != nil {
 					t.Errorf("accepted %d elements of width %d", capacity, width)
 				}
