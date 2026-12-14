@@ -154,12 +154,17 @@ func TestScalarResultSummary(t *testing.T) {
 	if bytes.Count(archive, proof) != 1 {
 		t.Fatal("missing unique multiple-result proof")
 	}
-	for _, tag := range []byte{1, 4} {
+	for _, tag := range []byte{1, 4, 5} {
+		want := "result kind does not match signature"
+		if tag == 4 {
+			// The next byte is a zero length in a prefix contract.
+			want = "invalid minimum slice length"
+		}
 		mutated := bytes.Clone(proof)
 		mutated[6] = tag
 		write(t, dir, "leaf.a", string(bytes.Replace(archive, proof, mutated, 1)))
 		out, err := run(goTool, "tool", "compile", "-complete", "-ownership", "-p", "client", "-importcfg", "importcfg", "-o", "client.o", "client.go")
-		if err == nil || !strings.Contains(out, "result kind does not match signature") {
+		if err == nil || !strings.Contains(out, want) {
 			t.Fatalf("tag %d: %v\n%s", tag, err, out)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "client.o")); !os.IsNotExist(err) {

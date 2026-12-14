@@ -26,7 +26,11 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		}
 	}
 	uses := make(map[*Package]map[string]bool)
-	for p := range checked {
+	// A standard package can be shared by the application and the
+	// implicit runtime dependency tree. Those importers need the same
+	// archive, including escape information for every function they use.
+	// Only add roots to checked packages.
+	for _, p := range PackageList(pkgs) {
 		if len(p.CgoFiles)+len(p.SwigFiles)+len(p.SwigCXXFiles) != 0 {
 			return
 		}

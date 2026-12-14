@@ -205,7 +205,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 			source = sizedSource(sized)
 			empty = sized.Cap != nil
 		}
-		count := c.spreadLength(source)
+		count := c.minimumLength(source)
 		e := extent{length: count, capacity: count}
 		if empty {
 			e.length = 0

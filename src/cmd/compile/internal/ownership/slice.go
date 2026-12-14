@@ -90,7 +90,10 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		v.High != nil && len(v.High.Init()) == 0 && c.live[p] > 0 && c.frame[p] == nil && c.borrowRoots[p] == nil {
 		e := c.extents[p]
 		hi := bound(v.High, -1)
-		if hi >= 0 && hi <= e.length || fromEnd(v.High, p, e.length) {
+		if v.Bounded() && c.handlesFault() || hi >= 0 && hi <= e.length || fromEnd(v.High, p, e.length) {
+			// The guard checks a dynamic upper bound before updating the
+			// header. The resulting length need not be known statically.
+			c.value(v.High)
 			v.SetBounded(true)
 			// Nested statements can be skipped. Never publish a stronger
 			// length bound to a sibling or to a later iteration.
@@ -135,7 +138,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		if call.IsDDD {
 			src := call.Args[1]
 			c.bulkSource(src)
-			c.extend(p, c.spreadLength(src))
+			c.extend(p, c.minimumLength(src))
 		} else {
 			for _, arg := range call.Args[1:] {
 				if scalar(arg.Type()) {
@@ -262,10 +265,10 @@ func (c *checker) bulkSource(x ir.Node) {
 	}
 }
 
-// spreadLength is a lower bound on the number of elements added by
-// a successful append. Evaluate it before updating the destination,
+// minimumLength is a lower bound on a successfully evaluated view or
+// value. For append, check it before updating the destination header,
 // which can also be the source.
-func (c *checker) spreadLength(src ir.Node) int64 {
+func (c *checker) minimumLength(src ir.Node) int64 {
 	switch x := src.(type) {
 	case *ir.Name:
 		return c.extents[x].length

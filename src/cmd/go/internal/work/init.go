@@ -65,7 +65,9 @@ func BuildInit(ld *modload.Loader) {
 		}
 		// Shared libraries retain every runtime text symbol. Keep the process
 		// entry and allocator out of ordinary runtime archives altogether.
-		cfg.BuildContext.ToolTags = append(cfg.BuildContext.ToolTags, "goownership")
+		// Runtime tests enable goownership alone against the ordinary
+		// library. Select the checked library only for ownership builds.
+		cfg.BuildContext.ToolTags = append(cfg.BuildContext.ToolTags, "goownership", "goownership.std")
 		if cfg.BuildContext.InstallSuffix != "" {
 			cfg.BuildContext.InstallSuffix += "_"
 		}

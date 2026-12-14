@@ -154,6 +154,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0}))
 	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
 	f.Add(uint16(0), summaryMagic)
+	f.Add(uint16(1), trailer(1, prefixResult, []byte{4, 1}))
 	f.Fuzz(func(t *testing.T, count uint16, data string) {
 		fact, err := readSummary(strings.NewReader(data), int(count))
 		if fact == nil {
@@ -168,7 +169,12 @@ func FuzzReadSummary(f *testing.F) {
 			tail = binary.AppendUvarint(tail, fact.ElemBytes)
 			tail = append(tail, fact.ReadOnly...)
 		}
-		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || trailer(int(count), fact.Result, tail) != data {
+		tag := fact.Result
+		if fact.MinLength != 0 {
+			tag = prefixResult
+			tail = append(binary.AppendUvarint(nil, fact.MinLength), tail...)
+		}
+		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || trailer(int(count), tag, tail) != data {
 			t.Fatalf("noncanonical result for %d formals: %v, %v", count, fact, err)
 		}
 	})

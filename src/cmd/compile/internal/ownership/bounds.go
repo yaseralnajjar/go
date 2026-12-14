@@ -8,6 +8,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 // A fault can leave this frame only along a proven return edge. A fresh
@@ -23,67 +24,173 @@ func (c *checker) handlesFault() bool {
 	return (c.canRecover || c.signals[c.fn] != nil) && copyResults(c.fn.Type())
 }
 
-func arithmeticFault(op ir.Op, x, y ir.Node) bool {
-	if !x.Type().IsInteger() || y.Op() != ir.ONAME {
+// A guard may repeat pure integer arithmetic. Exclude calls, loads
+// through a reference, conversions that allocate, and operations that
+// could themselves trap. In particular, signed overflow is defined by Go.
+func stableOffset(v ir.Node) bool {
+	if v == nil || len(v.Init()) != 0 || !v.Type().IsInteger() {
 		return false
 	}
-	switch op {
-	case ir.ODIV, ir.OMOD:
+	switch v.Op() {
+	case ir.ONAME, ir.OLITERAL:
 		return true
-	case ir.OLSH, ir.ORSH:
-		return y.Type().IsSigned()
+	case ir.ONEG, ir.OPLUS, ir.OBITNOT:
+		return stableOffset(v.(*ir.UnaryExpr).X)
+	case ir.OCONV, ir.OCONVNOP:
+		return stableOffset(v.(*ir.ConvExpr).X)
+	case ir.OLEN, ir.OCAP:
+		x := v.(*ir.UnaryExpr).X
+		return x.Op() == ir.ONAME && len(x.Init()) == 0 && (x.Type().IsString() || view(x.Type()))
+	case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
+		n := v.(*ir.BinaryExpr)
+		return stableOffset(n.X) && stableOffset(n.Y)
 	}
 	return false
 }
 
-// faultOperand is shared by call-graph planning and statement lowering.
-// Only names and literals can occur between the check and the operation.
-// No user call, yield or effectful index may intervene.
-func faultOperand(stmt ir.Node) ir.Node {
-	stable := func(x ir.Node) bool {
-		return x != nil && len(x.Init()) == 0 && (x.Op() == ir.ONAME || x.Op() == ir.OLITERAL)
+// Leave the original operand on the guarded operation. Later compiler
+// passes can rewrite both trees independently.
+func guardCopy(v ir.Node) ir.Node {
+	return ir.DeepCopy(src.NoXPos, v)
+}
+
+func arithmeticFault(op ir.Op, x, y ir.Node) bool {
+	if !x.Type().IsInteger() || y.Op() == ir.OLITERAL {
+		return false
 	}
-	var v ir.Node
+	switch op {
+	case ir.ODIV, ir.OMOD:
+		return stableOffset(y)
+	case ir.OLSH, ir.ORSH:
+		return y.Type().IsSigned() && stableOffset(y)
+	}
+	return false
+}
+
+// faultSites collects the operations that must succeed before a store,
+// return or branch. Use the same analysis when planning propagation
+// through callers and when emitting the guard. Do not move a check past a
+// call, a write or a short-circuit edge.
+func faultSites(stmt ir.Node) expressionFaults {
+	var sites expressionFaults
 	switch n := stmt.(type) {
 	case *ir.AssignOpStmt:
-		if stable(n.X) && n.X.Op() == ir.ONAME && stable(n.Y) && arithmeticFault(n.AsOp, n.X, n.Y) {
-			return n
+		if n.X.Op() != ir.ONAME || len(n.X.Init()) != 0 || !sites.collect(n.Y) {
+			return nil
+		}
+		if arithmeticFault(n.AsOp, n.X, n.Y) {
+			sites = append(sites, n)
 		}
 	case *ir.AssignStmt:
+		if !sites.collect(n.Y) {
+			return nil
+		}
 		switch n.X.Op() {
 		case ir.ONAME:
-			v = n.Y
 		case ir.OINDEX:
-			// The store must leave the original element intact on failure.
-			if stable(n.Y) {
-				v = n.X
+			if !sites.collect(n.X) {
+				return nil
+			}
+		default:
+			return nil
+		}
+	case *ir.AssignListStmt:
+		if n.Op() != ir.OAS2 {
+			return nil
+		}
+		// Indexed destinations can fault after committing earlier stores.
+		for _, x := range n.Lhs {
+			if x.Op() != ir.ONAME || len(x.Init()) != 0 {
+				return nil
+			}
+		}
+		for _, x := range n.Rhs {
+			if !sites.collect(x) {
+				return nil
 			}
 		}
 	case *ir.ReturnStmt:
-		if len(n.Results) == 1 {
-			v = n.Results[0]
+		for _, x := range n.Results {
+			if !sites.collect(x) {
+				return nil
+			}
+		}
+	case *ir.IfStmt:
+		if !sites.collect(n.Cond) {
+			return nil
 		}
 	}
+	return sites
+}
+
+type expressionFaults []ir.Node
+
+// Failure handlers can observe the pre-statement state, but cannot
+// distinguish different recovered payloads. Every guard operand must
+// therefore be a stable value, independent of all the checked operations.
+func (sites *expressionFaults) collect(v ir.Node) bool {
+	stable := func(x ir.Node) bool {
+		return x != nil && len(x.Init()) == 0 && (x.Op() == ir.ONAME || x.Op() == ir.OLITERAL)
+	}
+	if stable(v) {
+		return true
+	}
 	if v == nil || len(v.Init()) != 0 {
-		return nil
+		return false
 	}
 	switch n := v.(type) {
 	case *ir.BinaryExpr:
-		if stable(n.X) && stable(n.Y) && arithmeticFault(n.Op(), n.X, n.Y) {
-			return n
+		switch n.Op() {
+		case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+		default:
+			if !arithmetic(n.Op()) {
+				return false
+			}
 		}
+		if !sites.collect(n.X) || !sites.collect(n.Y) {
+			return false
+		}
+		if !arithmeticFault(n.Op(), n.X, n.Y) {
+			return true
+		}
+	case *ir.UnaryExpr:
+		switch n.Op() {
+		case ir.ONEG, ir.ONOT, ir.OBITNOT, ir.OPLUS:
+			return sites.collect(n.X)
+		case ir.OLEN, ir.OCAP:
+			return stable(n.X) && (view(n.X.Type()) || n.X.Type().IsString())
+		default:
+			return false
+		}
+	case *ir.ConvExpr:
+		return (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && scalar(n.Type()) && sites.collect(n.X)
 	case *ir.IndexExpr:
-		if n.Op() == ir.OINDEX && stable(n.X) && stable(n.Index) && scalar(n.Type()) &&
-			(n.X.Type().IsArray() || n.X.Type().IsString() || view(n.X.Type())) {
-			return n
+		if n.Op() != ir.OINDEX || !stable(n.X) || !stableOffset(n.Index) || !scalar(n.Type()) ||
+			!(n.X.Type().IsArray() || n.X.Type().IsString() || view(n.X.Type())) {
+			return false
 		}
 	case *ir.SliceExpr:
-		if n.Op() == ir.OSLICESTR && stable(n.X) && n.Max == nil && (n.High != nil || n.Low != nil) &&
-			(n.Low == nil || stable(n.Low)) && (n.High == nil || stable(n.High)) {
-			return n
+		if !stable(n.X) || n.High == nil && n.Low == nil || n.Low != nil && !stableOffset(n.Low) ||
+			n.High != nil && !stableOffset(n.High) || n.Max != nil && !stableOffset(n.Max) {
+			return false
 		}
+		switch n.Op() {
+		case ir.OSLICESTR:
+			if n.Max != nil {
+				return false
+			}
+		case ir.OSLICE, ir.OSLICE3:
+			if !view(n.X.Type()) {
+				return false
+			}
+		default:
+			return false
+		}
+	default:
+		return false
 	}
-	return nil
+	*sites = append(*sites, v)
+	return true
 }
 
 // Unsigned comparison at full width also detects negative signed
@@ -92,28 +199,91 @@ func invalidIndex(idx *ir.IndexExpr) ir.Node {
 	pos := idx.Pos()
 	width := types.Types[types.TUINT64]
 	length := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OLEN, idx.X))
-	return ir.NewBinaryExpr(pos, ir.OGE, typecheck.Conv(idx.Index, width), typecheck.Conv(length, width))
+	return ir.NewBinaryExpr(pos, ir.OGE, typecheck.Conv(guardCopy(idx.Index), width), typecheck.Conv(length, width))
 }
 
-// guardFault exposes the exceptional edge before committing a single store
-// or result. Leave other checks to Go and the linker's runtime-dependency
-// check. Only expand a compound assignment when reading its destination
-// again cannot repeat an effect.
+// On a short-circuit edge, keep each check inside its own operand.
+// Only a complete condition or scalar result has no intermediate
+// allocation or destination that must also be unwound.
+type termGuard struct {
+	operand *ir.Node
+	sites   expressionFaults
+}
+
+func logicalFaults(stmt ir.Node) (*ir.LogicalExpr, []termGuard) {
+	var slot *ir.Node
+	if cond, ok := stmt.(*ir.IfStmt); ok {
+		slot = &cond.Cond
+	} else {
+		slot = valueOperand(stmt)
+	}
+	if slot == nil {
+		return nil, nil
+	}
+	root, ok := (*slot).(*ir.LogicalExpr)
+	if !ok || len(root.Init()) != 0 {
+		return nil, nil
+	}
+	var result []termGuard
+	var visit func(*ir.Node)
+	visit = func(x *ir.Node) {
+		if n, ok := (*x).(*ir.LogicalExpr); ok && len(n.Init()) == 0 {
+			visit(&n.X)
+			visit(&n.Y)
+			return
+		}
+		var sites expressionFaults
+		if sites.collect(*x) && len(sites) != 0 {
+			result = append(result, termGuard{x, sites})
+		}
+	}
+	visit(slot)
+	return root, result
+}
+
+func implicitFault(stmt ir.Node) bool {
+	if faultSites(stmt) != nil || receiveIndex(stmt) != nil {
+		return true
+	}
+	_, terms := logicalFaults(stmt)
+	return len(terms) != 0
+}
+
+// Use one exceptional edge per eagerly evaluated group. Only expand
+// compound assignments with a plain name on the left.
 func (c *checker) guardFault(stmt ir.Node) ir.Node {
 	if !c.handlesFault() {
 		return stmt
 	}
-	v := faultOperand(stmt)
-	if v == nil {
+	sites := faultSites(stmt)
+	if len(sites) == 0 {
+		if root, terms := logicalFaults(stmt); len(terms) != 0 {
+			c.guardedLogic, c.termGuards = root, terms
+		}
 		return stmt
 	}
-	if n, ok := v.(*ir.AssignOpStmt); ok {
+	if n, ok := sites[len(sites)-1].(*ir.AssignOpStmt); ok {
 		rhs := ir.NewBinaryExpr(n.Pos(), n.AsOp, n.X, n.Y)
 		as := ir.NewAssignStmt(n.Pos(), n.X, rhs)
 		as.SetInit(ir.TakeInit(n))
 		stmt = typecheck.Stmt(as)
-		v = as.Y
+		sites[len(sites)-1] = as.Y
 	}
+	stmt.(ir.InitNode).PtrInit().Append(c.faultGuard(sites))
+	return stmt
+}
+
+func (c *checker) faultGuard(sites expressionFaults) ir.Node {
+	first := sites[0]
+	invalid := guardCondition(first)
+	for _, v := range sites[1:] {
+		invalid = ir.NewLogicalExpr(v.Pos(), ir.OOROR, invalid, guardCondition(v))
+	}
+	return typecheck.Stmt(ir.NewIfStmt(first.Pos(), invalid, c.unwind(first), nil))
+}
+
+// Install the proof on the exact operation checked by the guard.
+func guardCondition(v ir.Node) ir.Node {
 	pos := v.Pos()
 	// Convert both sides at full width. A negative signed index compares
 	// greater than every possible Go length, including on a narrow input.
@@ -126,10 +296,10 @@ func (c *checker) guardFault(stmt ir.Node) ir.Node {
 	case *ir.BinaryExpr:
 		switch n.Op() {
 		case ir.ODIV, ir.OMOD:
-			invalid = ir.NewBinaryExpr(pos, ir.OEQ, n.Y, ir.NewZero(pos, n.Y.Type()))
+			invalid = ir.NewBinaryExpr(pos, ir.OEQ, guardCopy(n.Y), ir.NewZero(pos, n.Y.Type()))
 			n.SetBounded(true)
 		case ir.OLSH, ir.ORSH:
-			invalid = ir.NewBinaryExpr(pos, ir.OLT, n.Y, ir.NewZero(pos, n.Y.Type()))
+			invalid = ir.NewBinaryExpr(pos, ir.OLT, guardCopy(n.Y), ir.NewZero(pos, n.Y.Type()))
 			// Nonnegative counts are legal even above the operand width.
 			n.Y = typecheck.Conv(n.Y, n.Y.Type().ToUnsigned())
 		}
@@ -137,26 +307,37 @@ func (c *checker) guardFault(stmt ir.Node) ir.Node {
 		invalid = invalidIndex(n)
 		n.SetBounded(true)
 	case *ir.SliceExpr:
-		if n.High != nil {
-			invalid = ir.NewBinaryExpr(pos, ir.OGT, unsigned(n.High), length(n.X))
+		// The rightmost explicit bound can extend to cap(s) for a slice,
+		// but only to len(s) for a string. Omitted high always means len.
+		var limit ir.Node
+		if n.Op() == ir.OSLICESTR {
+			limit = length(n.X)
+		} else {
+			limit = unsigned(typecheck.Expr(ir.NewUnaryExpr(pos, ir.OCAP, n.X)))
 		}
-		if n.Low != nil {
-			hi := length(n.X)
-			if n.High != nil {
-				hi = unsigned(n.High)
-			}
-			bad := ir.NewBinaryExpr(pos, ir.OGT, unsigned(n.Low), hi)
+		compare := func(index ir.Node) {
+			bad := ir.NewBinaryExpr(pos, ir.OGT, unsigned(guardCopy(index)), limit)
 			if invalid == nil {
 				invalid = bad
 			} else {
 				invalid = ir.NewLogicalExpr(pos, ir.OOROR, invalid, bad)
 			}
+			limit = unsigned(guardCopy(index))
+		}
+		if n.Max != nil {
+			compare(n.Max)
+		}
+		if n.High != nil {
+			compare(n.High)
+		} else {
+			limit = length(n.X)
+		}
+		if n.Low != nil {
+			compare(n.Low)
 		}
 		n.SetBounded(true)
 	}
-	guard := typecheck.Stmt(ir.NewIfStmt(pos, invalid, c.unwind(v), nil))
-	stmt.(ir.InitNode).PtrInit().Append(guard)
-	return stmt
+	return invalid
 }
 
 // Range keys recorded by indexFacts are nonnegative and never reassigned.

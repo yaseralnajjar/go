@@ -129,14 +129,15 @@ type Package struct {
 	PluginExports []*Name
 }
 
-// OwnershipSummary describes a direct call. Result is zero for scalar results or no result,
-// one for a fresh pointer or string, two for a fixed slice allocation, three for a returned view,
-// and four plus the formal index for a returned pointer or string parameter. Each ReadOnly bit certifies a call-duration
-// borrow that is neither written through nor returned.
+// OwnershipSummary describes a direct call. Result identifies the storage
+// returned by the callee. The ownership package defines its encoding.
+// Each ReadOnly bit certifies a call-duration borrow that is neither
+// written through nor returned.
 type OwnershipSummary struct {
 	Frozen              bool // specialized to package-local immutable data
 	Unwinds             bool // private panic result, never exported
 	Result              uint64
+	MinLength           uint64        // required length of the first slice parameter
 	View                OwnershipView // present only for a returned slice view
 	SliceCap, ElemBytes uint64        // present only for a fixed slice result
 	ReadOnly            []byte

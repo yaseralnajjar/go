@@ -161,7 +161,7 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 					if callee != nil {
 						called[callee] = true
 					}
-					if !protected && signals[fn] == nil && (n.Op() == ir.OPANIC || signals[callee] != nil || implicit[fn] && (faultOperand(n) != nil || receiveIndex(n) != nil)) {
+					if !protected && signals[fn] == nil && (n.Op() == ir.OPANIC || signals[callee] != nil || implicit[fn] && implicitFault(n)) {
 						signals[fn] = n
 					}
 				})

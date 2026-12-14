@@ -73,7 +73,7 @@ func Check(pkg *ir.Package) {
 	}
 	tables := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	for _, n := range pkg.Externs {
-		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageScalar(n) && !privateTable(n) && tables[n] == nil) {
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageScalar(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
 			reject(n, "package variables are unsupported")
 		}
 	}
@@ -121,10 +121,12 @@ func Check(pkg *ir.Package) {
 	protocol := planChannel(checked)
 	var replacementCalls []*ir.CallExpr
 	effects := effects{tables: tables, callers: make(map[*ir.Name][]*ir.Name)}
+	prefixes := make(prefixCalls)
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range checked {
 		functions[fn] = true
 		recordResultParam(pkg, fn)
+		recordPrefix(pkg, fn)
 		if n := receiverFieldCount(fn); n != 0 {
 			fact := pkg.OwnershipSummaries[fn]
 			fact.ReceiverFields = receiverFields(fn, n)
@@ -189,6 +191,7 @@ func Check(pkg *ir.Package) {
 		recursive := descendingRecursion(fn)
 		c := checker{fn: fn, tables: tables, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
 		c.planPointerStorage()
+		c.prefixCalls = prefixes
 		c.indexFacts(fn)
 		c.late = late
 		c.protocol = protocol
@@ -277,7 +280,11 @@ func Check(pkg *ir.Package) {
 			if c.frame == nil {
 				plan = planRelease(fn)
 			}
+			guard := c.prefixGuard()
 			fn.Body = c.block(fn.Body)
+			if guard != nil {
+				fn.Body = append(ir.Nodes{guard}, fn.Body...)
+			}
 			if signals[fn] != nil && !signals.owner(fn) && !signals.value(fn) && !c.dead {
 				fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, ir.Nodes{ir.NewBool(fn.Endlineno, false)})))
 			}
@@ -336,6 +343,7 @@ func Check(pkg *ir.Package) {
 	}
 	if base.Errors() == 0 {
 		signals.verify(pkg.Funcs, handlers)
+		prefixes.verify(pkg)
 	}
 	writes := effects.check()
 	if base.Errors() == 0 && base.Flag.LowerL != 0 && len(pkg.OwnershipAppends) != 0 {
@@ -380,11 +388,14 @@ type checker struct {
 	handlers        recoverySites
 	signals         unwindPlan
 	canRecover      bool
+	guardedLogic    *ir.LogicalExpr
+	termGuards      []termGuard
 	deferInit       ir.Nodes             // initialize registration flags before any branches
 	late            map[*ir.CallExpr]int // leading arguments read at exit
 	observed        map[*ir.Name]bool    // slots read by pending defers
 	pinned          map[*ir.Name]bool    // owners needed by a pending call
 	effects         *effects
+	prefixCalls     prefixCalls
 	fn              *ir.Func
 	functions       map[*ir.Func]bool
 	depth           int

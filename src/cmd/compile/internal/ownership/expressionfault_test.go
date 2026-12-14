@@ -1,0 +1,243 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestExpressionFault(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"decoder", `
+func decode(b []byte)(v uint32){
+ v=3
+ defer func(){if recover()!=nil{v++}}()
+ return uint32(b[0])<<24|uint32(b[1])<<16|uint32(b[2])<<8|uint32(b[3])
+}
+func main(){
+ b:=make([]byte,4)
+ b[0]=12;b[1]=23;b[2]=34;b[3]=45
+ if decode(b)!=0x0c17222d{return}
+ for i:=range 4{if decode(b[:i])!=4{return}}
+ println("pass")
+}`},
+		{"arithmetic", `
+func eval(s []int,i int8,j uint64,d int,n int8)(v int){
+ v=19
+ defer func(){if recover()!=nil{v++}}()
+ v+=((s[i]+s[j])/d)<<n
+ return
+}
+func main(){
+ a:=make([]int,2)
+ a[0]=40;a[1]=6
+ if eval(a,0,1,2,1)!=65||eval(a,0,1,1,100)!=19{return}
+ if eval(a,0,1,0,2)!=20||eval(a,-1,1,0,-1)!=20||eval(a,0,^uint64(0),1,1)!=20||eval(a,0,1,2,-128)!=20{return}
+ println("pass")
+}`},
+		{"helper", `
+func inner(s string,i,j int)int{return int(s[i])+int(s[j])}
+func eval(s string,i,j int)(v int){
+ defer func(){if recover()!=nil{v=9}}()
+ v=inner(s,i,j)
+ return
+}
+func main(){if eval("AZ",0,1)==155&&eval("AZ",0,2)==9&&eval("",0,1)==9{println("pass")}}`},
+		{"store", `
+func set(a []int,i,j,d int)(v int){
+ defer func(){if recover()!=nil{v=7}}()
+ a[i]=1+a[j]/d
+ return 5
+}
+func main(){
+ a:=make([]int,2);a[0]=9;a[1]=42
+ if set(a,0,2,1)!=7||a[0]!=9||set(a,0,1,0)!=7||a[0]!=9||set(a,-1,1,2)!=7||a[0]!=9{return}
+ if set(a,0,1,2)==5&&a[0]==22{println("pass")}
+}`},
+		{"simultaneous", `
+func run(s string,i int)(a,b int){
+ a,b=3,5
+ defer func(){if recover()!=nil{a++;b++}}()
+ a,b=int(s[0]),int(s[i])
+ return
+}
+func main(){
+ a,b:=run("AB",1);if a!=65||b!=66{return}
+ a,b=run("AB",2);if a==4&&b==6{println("pass")}
+}`},
+		{"return", `
+func run(s string,i int)(a,b int){
+ a,b=3,5
+ defer func(){if recover()!=nil{a++;b++}}()
+ return int(s[0]),int(s[i])
+}
+func main(){
+ a,b:=run("AB",1);if a!=65||b!=66{return}
+ a,b=run("AB",2);if a==4&&b==6{println("pass")}
+}`},
+		{"condition", `
+func run(s string,i int)(v int){
+ defer func(){if recover()!=nil{v++}}()
+ if v=6;s[i]==s[0]{v++}
+ return
+}
+func main(){if run("AB",1)==6&&run("",0)==7&&run("AA",1)==7{println("pass")}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.src)
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestSliceFault(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func two(a []int, i int8, j uint64)(r int) {
+ defer func(){if recover()!=nil{r=-1}}()
+ b:=a[i:j]
+ return len(b)*10+cap(b)
+}
+func three(a []int,i,j,k int)(r int){
+ defer func(){if recover()!=nil{r=-1}}()
+ b:=a[i:j:k]
+ return len(b)*10+cap(b)
+}
+func suffix(a []int,i int)(r int){
+ defer func(){if recover()!=nil{r=-1}}()
+ b:=a[i:]
+ return len(b)*10+cap(b)
+}
+func resize(i int)(r int){
+ a:=make([]int,1,4)
+ r=3
+ defer func(){if recover()!=nil{r=-1}}()
+ a=a[:i]
+ return len(a)
+}
+func main(){
+ a:=make([]int,2,5)
+ if two(a,1,5)!=44||two(a,0,0)!=5||two(a,5,5)!=0||two(a,-1,1)!=-1||two(a,2,1)!=-1||two(a,1,^uint64(0))!=-1{return}
+ if three(a,1,3,4)!=23||three(a,5,5,5)!=0||three(a,0,1,6)!=-1||three(a,1,4,2)!=-1||three(a,1,0,4)!=-1||three(a,0,0,-1)!=-1||three(a,-1,1,2)!=-1||three(a,0,-1,3)!=-1{return}
+ if suffix(a,1)!=14||suffix(a,2)!=3||suffix(a,3)!=-1||suffix(a,-1)!=-1{return}
+ if resize(4)!=4||resize(0)!=0||resize(5)!=-1||resize(-1)!=-1{return}
+ println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestLogicalFault(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func test(s string,i int,d int,skip bool)(v int){
+ defer func(){if recover()!=nil{v=8}}()
+ if skip || s[i]=='A' && (d==0||42/d>0){v=7}
+ return
+}
+func second(skip bool,d int)(v int){
+ defer func(){if recover()!=nil{v=8}}()
+ hit:=skip || 42/d==21
+ if hit {v=7}
+ return
+}
+func leaf(skip bool,s string,i int)bool{return skip || s[i]=='A'}
+func guarded(skip bool,s string,i int)(v int){
+ defer func(){if recover()!=nil{v=8}}()
+ ok:=leaf(skip,s,i)
+ if ok {v=7}
+ return
+}
+func main(){
+ if test("",0,0,true)!=7||test("",0,0,false)!=8||test("A",0,0,false)!=7||test("B",0,0,false)!=0||test("A",0,-1,false)!=0{return}
+ if second(true,0)!=7||second(false,0)!=8||second(false,2)!=7||second(false,3)!=0{return}
+ if guarded(true,"",1)!=7||guarded(false,"",1)!=8||guarded(false,"A",0)!=7||guarded(false,"B",0)!=0{return}
+ println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestExpressionOffset(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func pair(s string,i int)(v int){
+ defer func(){if recover()!=nil{v=-1}}()
+ return int(s[i])<<8 | int(s[i+1])
+}
+func last(s string)(v byte){
+ defer func(){if recover()!=nil{v='!'}}()
+ return s[len(s)-1]
+}
+func calc(n,d int)(v int){
+ v=4
+ defer func(){if recover()!=nil{v=77}}()
+ v/=(d-1)
+ return (v+n)<<(d+1)
+}
+func window(s []int,i int8)(v int){
+ defer func(){if recover()!=nil{v=-1}}()
+ b:=s[i-1:i+1:i+2]
+ return len(b)+cap(b)
+}
+func main(){
+ if pair("ABC",1)!=0x4243||pair("ABC",2)!=-1||pair("ABC",-1)!=-1||pair("ABC",1<<63-1)!=-1{return}
+ if last("")!='!'||last("hi")!='i'{return}
+ if calc(1,2)!=40||calc(1,1)!=77||calc(1,-2)!=77{return}
+ s:=make([]int,2,4)
+ if window(s,2)!=5||window(s,3)!=-1||window(s,0)!=-1||window(s,127)!=-1||window(s,-128)!=-1{return}
+ println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestExpressionOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func advance(i *int)bool{*i++;return *i==2}
+func run(s string,i int)(v int){
+ defer func(){if recover()!=nil{v=i+10}}()
+ if advance(&i) || s[i]=='B'{return i}
+ return 0
+}
+func main(){
+ if run("AB",0)==1&&run("",1)==2&&run("",2)==13{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestExpressionFaultReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"index call", "_=a[step(&i)]"},
+		{"bound call", "b:=a[:step(&i)];_=len(b)"},
+		{"denominator call", "_=i/step(&i)"},
+		{"write and read", "a[i]=step(&i)"},
+		{"interleaved stores", "a[0],a[i]=5,6"},
+		{"range key written", "for j:=range 2{j=i;use(a[:j])}"},
+		{"range too long", "for j:=range 4{use(a[:j])}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func step(i *int)int{*i++;return *i}
+//go:noinline
+func use(a []int){if len(a)>2{println("bad")}}
+func run(i int){
+ defer func(){if recover()!=nil{println("pass")}}()
+ a:=make([]int,2)
+ _=len(a)
+ `+tc.body+`
+}
+func main(){run(4)}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want rejection: %v %s", err, out)
+			}
+		})
+	}
+}

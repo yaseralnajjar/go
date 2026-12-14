@@ -56,6 +56,14 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 	}
 	hi := bound(n.High, e.length)
 	limit := bound(n.Max, e.capacity)
+	// An unmodified range key is nonnegative. It can bound a prefix
+	// against a constant capacity even when the current length is smaller.
+	if key, ok := n.High.(*ir.Name); ok && lo == 0 && n.Max == nil {
+		if end := bound(c.rangeBounds[key], -1); end > 0 && end-1 <= e.capacity {
+			n.SetBounded(true)
+			return extent{capacity: e.capacity}
+		}
+	}
 	if lo < 0 || hi < lo || limit < hi {
 		return extent{}
 	}
@@ -115,6 +123,14 @@ func (c *checker) logical(n *ir.LogicalExpr) {
 	prefix(n.X)
 	c.value(n.Y)
 	c.restoreBounds(mark, false)
+	// Analyze user expressions first. InitExpr then keeps a guard behind
+	// the same branch as the checked operand, including nested && and ||.
+	if n == c.guardedLogic {
+		for _, term := range c.termGuards {
+			*term.operand = ir.InitExpr(ir.Nodes{c.faultGuard(term.sites)}, *term.operand)
+		}
+		c.guardedLogic, c.termGuards = nil, nil
+	}
 }
 
 // lengthBounds returns lower bounds on the true and false edges of a

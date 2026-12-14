@@ -59,3 +59,27 @@ func h(obj interface{Read()}){obj.Read()}`,
 		}
 	}
 }
+
+func TestOwnershipSharedRoots(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"app.go": `package main; import "bits"; func main(){bits.Read()}`,
+		"rt.go":  `package runtime; import b "bits"; func f(){b.Write()}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var app, rt, lib Package
+	app.Dir, app.Name, app.GoFiles = dir, "main", []string{"app.go"}
+	rt.Dir, rt.Name, rt.GoFiles = dir, "runtime", []string{"rt.go"}
+	lib.Name = "bits"
+	app.Internal.RawImports = []string{"bits"}
+	app.Internal.Imports = []*Package{&lib, &rt}
+	rt.Internal.RawImports = []string{"bits"}
+	rt.Internal.Imports = []*Package{&lib}
+	ownershipRoots([]*Package{&app}, map[*Package]bool{&app: true, &lib: true})
+	if got, want := lib.Internal.OwnershipRoots, "ownershiproots .Read .Write Read Write\n"; got != want || rt.Internal.OwnershipRoots != "" {
+		t.Fatalf("shared roots = %q, want %q, runtime roots = %q", got, want, rt.Internal.OwnershipRoots)
+	}
+}

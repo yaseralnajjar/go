@@ -37,7 +37,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		count := len(fn.Type().RecvParams())
 		if !ok && len(fn.Body) == 0 {
 			count = 0
-		} else if !ok || fact.Unwinds || fact.Result != 0 || len(fact.ReadOnly) != (count+7)/8 ||
+		} else if !ok || fact.Unwinds || fact.Result != 0 || fact.MinLength != 0 && !validPrefix(fn, fact) || len(fact.ReadOnly) != (count+7)/8 ||
 			len(fact.ReceiverFields) != (receiverFieldCount(fn)+7)/8 {
 			base.ErrorfAt(fn.Pos(), 0, "ownership: missing checked method body for %v", fn)
 			base.ErrorExit()
@@ -50,6 +50,9 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(len(m.Sym.Name))))
 		w.WriteString(m.Sym.Name)
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(count)))
+		if count != 0 && prefixCandidate(fn) {
+			w.Write(binary.AppendUvarint(tmp[:0], fact.MinLength))
+		}
 		w.Write(fact.ReadOnly)
 		w.Write(fact.ReceiverFields)
 	}
@@ -86,6 +89,13 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		if !ok || count != uint64(len(params)) {
 			return errors.New("invalid method arity")
 		}
+		var fact ir.OwnershipSummary
+		if prefixCandidate(fn) {
+			fact.MinLength, ok = summaryUint(r)
+			if !ok || !validPrefix(fn, fact) {
+				return errors.New("invalid method slice length")
+			}
+		}
 		bits, err := readBitmap(r, len(params))
 		if err != nil {
 			return err
@@ -102,7 +112,8 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		if len(fields) != 0 && allZero(fields) {
 			return errors.New("empty receiver access set")
 		}
-		facts[fn] = ir.OwnershipSummary{ReadOnly: bits, ReceiverFields: fields}
+		fact.ReadOnly, fact.ReceiverFields = bits, fields
+		facts[fn] = fact
 	}
 	if r.Len() != 0 || !seen {
 		return errors.New("invalid method directory length")

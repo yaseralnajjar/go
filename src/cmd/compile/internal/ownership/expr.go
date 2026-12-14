@@ -339,6 +339,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		return
 	}
 	summary, certified := typecheck.Target.OwnershipSummaries[fn]
+	if summary.MinLength != 0 {
+		c.checkPrefix(n, fn, summary.MinLength, deferred)
+	}
 	if summary.Result == viewResult {
 		c.checkViewCall(n, summary.View)
 	}
@@ -370,6 +373,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		}
 		// An array or struct argument is copied before the call.
 		// Only a pointer-free value can be copied this way.
+		if method && i == 0 && emptyReceiver(a) {
+			continue
+		}
 		if aggregateArgument(a.Type()) || method && i == 0 && plain(a.Type()) && !scalar(a.Type()) {
 			if !c.plainLiteral(a) {
 				c.place(a)
@@ -532,4 +538,27 @@ func bound(n ir.Node, omitted int64) int64 {
 		}
 	}
 	return -1
+}
+
+// An empty package-level value can name a set of methods without
+// granting a worker access to shared mutable data. Only direct calls
+// may use the value. It is not an addressable place in ownership mode.
+func emptyReceiver(v ir.Node) bool {
+	for {
+		t := v.Type()
+		if len(v.Init()) != 0 || !t.IsStruct() || t.Sym() == nil || t.Size() != 0 || t.HasPointers() {
+			return false
+		}
+		switch x := v.(type) {
+		case *ir.Name:
+			return x.Class == ir.PEXTERN && x.Sym().Linkname == "" && !x.Addrtaken()
+		case *ir.SelectorExpr:
+			if x.Op() != ir.ODOT || x.Selection == nil || x.Selection.Embedded == 0 {
+				return false
+			}
+			v = x.X
+		default:
+			return false
+		}
+	}
 }

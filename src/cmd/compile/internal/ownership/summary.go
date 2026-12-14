@@ -23,7 +23,8 @@ const (
 	freshResult      = 1
 	fixedSliceResult = 2
 	viewResult       = 3
-	firstParamResult = 4
+	prefixResult     = 4 // scalar or void, with a slice length precondition
+	firstParamResult = 5
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -133,7 +134,15 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	w.WriteByte(objabi.OwnershipVersion)
 	var header [2 * binary.MaxVarintLen64]byte
 	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
-	data = binary.AppendUvarint(data, fact.Result)
+	if fact.MinLength != 0 {
+		if fact.Result != 0 || !validPrefix(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid length contract for %v", fn)
+		}
+		data = binary.AppendUvarint(data, prefixResult)
+		data = binary.AppendUvarint(data, fact.MinLength)
+	} else {
+		data = binary.AppendUvarint(data, fact.Result)
+	}
 	w.Write(data)
 	if fact.Result == viewResult {
 		if !viewSignature(fn) || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
@@ -170,7 +179,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	} else if fact.Result != 0 {
 		validResult = sig.NumResults() == 1 && (pointer(sig.Result(0).Type) || stringRelayType(sig))
 	}
-	if !validResult {
+	if !validResult || fact.MinLength != 0 && !validPrefix(fn, *fact) {
 		return errors.New("result kind does not match signature")
 	}
 	if fact.Result >= firstParamResult {
@@ -225,6 +234,14 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		return nil, errors.New("invalid result ordinal")
 	}
 	fact := ir.OwnershipSummary{Result: result}
+	if result == prefixResult {
+		n, ok := summaryUint(r)
+		if !ok || arity == 0 || n == 0 || n > maxOwnedBytes {
+			return nil, errors.New("invalid minimum slice length")
+		}
+		fact.Result = 0
+		fact.MinLength = n
+	}
 	if result == viewResult {
 		low, okLow := summaryUint(r)
 		high, okHigh := summaryUint(r)

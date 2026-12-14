@@ -2,17 +2,17 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 // Package binary implements simple translation between numbers and byte
 // sequences and encoding and decoding of varints.
 //
 // Numbers are translated by reading and writing fixed-size values.
-// A fixed-size value is either a fixed-size arithmetic
-// type (bool, int8, uint8, int16, float32, complex64, ...)
-// or an array or struct containing only fixed-size values.
+// These include fixed-size arithmetic types (bool, int8, uint8, int16,
+// float32, complex64, ...), arrays and structs of fixed-size values.
 //
-// The varint functions encode and decode single integer values using
-// a variable-length encoding; smaller values require fewer bytes.
-// For a specification, see
+// Varints encode individual integers using fewer bytes for smaller values.
+// See the specification at
 // https://developers.google.com/protocol-buffers/docs/encoding.
 //
 // This package favors simplicity over efficiency. Clients that require
@@ -1034,3 +1034,5 @@ func ensure(buf []byte, n int) (buf2, pos []byte) {
 	buf = slices.Grow(buf, n)[:l+n]
 	return buf, buf[l:]
 }
+
+//go:generate go run genownership.go
