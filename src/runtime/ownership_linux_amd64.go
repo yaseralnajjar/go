@@ -6,6 +6,8 @@
 
 package runtime
 
+//go:generate go run mkownershipcpu.go
+
 import (
 	"internal/abi"
 	"internal/abi/ownershipabi"

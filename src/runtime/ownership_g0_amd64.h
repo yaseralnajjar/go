@@ -2,7 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Both Linux/amd64 ownership entries start on the initial process stack.
+// All Linux/amd64 ownership entries start on the initial process stack.
+// Check CPU and OS support before executing any target-specific code.
+#ifndef GOAMD64_v1
+	CALL runtime·ownershipCheckCPU<ABIInternal>(SB)
+#endif
 	CLD
 	XORQ BP, BP
 	LEAQ runtime·g0(SB), CX

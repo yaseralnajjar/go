@@ -34,6 +34,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		}
 	}
 	pending := unusedInitializers(pkg, roots)
+	self := make(selfMethods)
 	methods := make(map[string][]*ir.Func)
 	live := make(map[*ir.Func]bool)
 	var work []*ir.Func
@@ -90,6 +91,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	}
 	for len(work) != 0 {
 		fn := work[len(work)-1]
+		self.fold(fn)
 		work = work[:len(work)-1]
 		for _, stmt := range fn.Body {
 			// Follow the RHS only if a retained reference makes the
@@ -122,9 +124,9 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	return len(unused) != 0
 }
 
-// Private lookup tables can be initialized statically even when no selected
-// entry point uses them. Do not treat a table as an addressable scalar in
-// place: taking a slice of global storage needs a separate alias proof.
+// A private table is initialized with constants and can only be read.
+// Never admit it to place, even through an element or field. Doing so
+// would permit writes, slices and address-taking in worker code.
 func privateTable(n *ir.Name) bool {
 	return n.Class == ir.PEXTERN && n.Sym().Pkg == types.LocalPkg && !types.IsExported(n.Sym().Name) &&
 		!n.Addrtaken() && n.Type().IsArray() && !n.Type().HasPointers()
@@ -138,4 +140,25 @@ func constantTable(lit ir.Node) bool {
 		}
 		return true
 	})
+}
+
+// readTable checks a path of value projections. On failure it leaves
+// checking the entire expression to the usual addressable-place rules.
+func (c *checker) readTable(v ir.Node) bool {
+	if len(v.Init()) != 0 {
+		return false
+	}
+	switch n := v.(type) {
+	case *ir.Name:
+		return privateTable(n)
+	case *ir.SelectorExpr:
+		return n.Op() == ir.ODOT && c.readTable(n.X)
+	case *ir.IndexExpr:
+		if n.Op() == ir.OINDEX && n.X.Type().IsArray() && c.readTable(n.X) {
+			c.value(n.Index)
+			c.proveIndex(n)
+			return true
+		}
+	}
+	return false
 }

@@ -74,7 +74,12 @@ def check(go, source, app, env, ownership=False):
         entry = sorted(sym for sym in symbols if sym.startswith("_rt0_amd64_linux_ownership"))
         if gc or len(entry) != 1:
             raise RuntimeError(f"unexpected runtime symbols in {source}: GC={gc}, entry={entry}")
+        probe = "runtime.ownershipCheckCPU" in symbols
+        if probe != (env["GOAMD64"] != "v1"):
+            raise RuntimeError(f"startup CPU check does not match {env['GOAMD64']} in {source}")
         evidence["startup_symbol"] = entry[0]
+        if probe:
+            evidence["checked_cpu_level"] = env["GOAMD64"]
     return evidence
 
 
@@ -95,9 +100,11 @@ def main():
     parser.add_argument("official", type=Path)
     parser.add_argument("--benchmarks", action="store_true",
                         help="require every benchmark to pass in both build modes")
+    parser.add_argument("--goamd64", choices=("v1", "v2", "v3", "v4"), default="v1",
+                        help="choose a microarchitecture level supported by this host")
     args = parser.parse_args()
     fork, official = args.fork.resolve(), args.official.resolve()
-    env = dict(os.environ, GOFLAGS="", GOWORK="off", GOOS="linux", GOARCH="amd64", GOAMD64="v1", CGO_ENABLED="0")
+    env = dict(os.environ, GOFLAGS="", GOWORK="off", GOOS="linux", GOARCH="amd64", GOAMD64=args.goamd64, CGO_ENABLED="0")
     env.pop("GOROOT", None)
     env["GOTOOLCHAIN"] = "local"
     here = Path(__file__).resolve().parent

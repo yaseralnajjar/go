@@ -131,3 +131,15 @@ func (c *checker) guardFault(stmt ir.Node) {
 	guard := typecheck.Stmt(ir.NewIfStmt(pos, invalid, c.unwind(v), nil))
 	stmt.(ir.InitNode).PtrInit().Append(guard)
 }
+
+// Range keys recorded by indexFacts are nonnegative and never reassigned.
+// Preserve Go's result for counts at or above the operand width by only
+// changing signedness, without marking the shift itself bounded.
+func (c *checker) shiftCount(op ir.Op, count ir.Node) ir.Node {
+	if op == ir.OLSH || op == ir.ORSH {
+		if x, ok := count.(*ir.Name); ok && x.Type().IsSigned() && c.rangeBounds[x] != nil {
+			return typecheck.Conv(x, x.Type().ToUnsigned())
+		}
+	}
+	return count
+}

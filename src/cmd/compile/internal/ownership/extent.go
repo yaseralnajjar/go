@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"go/constant"
 	"math"
 )
 
@@ -170,16 +171,53 @@ func (c *checker) guardedBlock(list ir.Nodes, x *ir.Name, limit int64) ir.Nodes 
 	return body
 }
 
+// indexFits recognizes fixed-width table indices even with SSA
+// optimizations disabled. A mask bounds either signed or unsigned inputs.
+// A right shift only supplies an upper bound for an unsigned input.
+func indexFits(index ir.Node, length int64) bool {
+	if length <= 0 {
+		return false
+	}
+	var shift int64
+	if n, ok := index.(*ir.BinaryExpr); ok {
+		switch n.Op() {
+		case ir.OAND:
+			for _, x := range []ir.Node{n.X, n.Y} {
+				if mask := bound(x, -1); mask >= 0 && mask < length {
+					return true
+				}
+			}
+		case ir.ORSH:
+			shift = max(0, bound(n.Y, 0))
+		}
+	}
+	t := index.Type()
+	if !t.IsUnsigned() {
+		return false
+	}
+	largest := uint64(math.MaxUint64) >> (64 - t.Size()*8)
+	return largest>>shift < uint64(length)
+}
+
 func (c *checker) proveIndex(n *ir.IndexExpr) {
-	i := bound(n.Index, -1)
-	x, ok := n.X.(*ir.Name)
-	if !ok {
+	x, _ := n.X.(*ir.Name)
+	var length int64
+	switch {
+	case n.X.Type().IsArray():
+		length = n.X.Type().NumElem()
+	case ir.IsConst(n.X, constant.String):
+		length = int64(len(constant.StringVal(n.X.Val())))
+	case x != nil:
+		length = c.extents[x].length
+	}
+	if indexFits(n.Index, length) {
+		n.SetBounded(true)
 		return
 	}
-	length := c.extents[x].length
-	if x.Type().IsArray() {
-		length = x.Type().NumElem()
+	if x == nil {
+		return
 	}
+	i := bound(n.Index, -1)
 	if i >= 0 && i < length || fromEnd(n.Index, x, length) {
 		n.SetBounded(true)
 		return

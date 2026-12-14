@@ -42,11 +42,11 @@ func Check(pkg *ir.Package) {
 		base.Errorf("ownership: bounds checks must be enabled")
 		return
 	}
-	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 != 1 ||
+	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 < 1 || buildcfg.GOAMD64 > 4 ||
 		!base.Flag.Complete ||
 		len(pkg.Embeds) != 0 || base.Flag.Cfg.Instrumenting ||
 		base.Flag.Cfg.CoverageInfo != nil {
-		base.Errorf("ownership: requires linux/amd64 (v1), complete Go sources, and no instrumentation")
+		base.Errorf("ownership: requires linux/amd64, complete Go sources, and no instrumentation")
 		return
 	}
 	if len(pkg.CgoPragmas) != 0 {

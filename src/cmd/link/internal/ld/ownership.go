@@ -44,10 +44,10 @@ func (ctxt *Link) selectOwnershipEntry() {
 		}
 		return
 	}
-	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 != 1 ||
+	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 < 1 || buildcfg.GOAMD64 > 4 ||
 		ctxt.LinkMode != LinkInternal || ctxt.BuildMode != BuildModeExe ||
 		ctxt.linkShared || *flagRace || *flagMsan || *flagAsan || *flagEntrySymbol != "_rt0_amd64_linux" {
-		Exitf("ownership requires an uninstrumented, internally linked linux/amd64 (v1) executable with the default entry")
+		Exitf("ownership requires an uninstrumented, internally linked linux/amd64 executable with the default entry")
 	}
 	entry := ctxt.ownershipBootstrap(ownershipEntry)
 	ctxt.prepareOwnershipInits()
@@ -235,6 +235,8 @@ func (ctxt *Link) checkOwnershipText() {
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var matchWakes, cancelWakes, launchPuts, wakePuts int
 	var forks, joins, childCalls, returns int
+	cpuCheck := lookup("CheckCPU")
+	checkedCPU := false
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
@@ -283,6 +285,12 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if target == 0 {
 				continue
+			}
+			if target == cpuCheck {
+				if checkedCPU || s != entry || r.Off() != 1 || !ctxt.ownershipCall(s, r) {
+					Exitf("ownership: invalid startup CPU check")
+				}
+				checkedCPU = true
 			}
 			if target == stackCheck {
 				unit := ldr.SymUnit(s)
@@ -376,6 +384,9 @@ func (ctxt *Link) checkOwnershipText() {
 				Exitf("ownership: %s requires unsupported function %s", ldr.SymName(s), ldr.SymName(target))
 			}
 		}
+	}
+	if checkedCPU != (buildcfg.GOAMD64 > 1) {
+		Exitf("ownership: startup CPU check does not match GOAMD64")
 	}
 	// The child can only enter the worker dispatcher. Every channel
 	// operation has to pass the return to the scheduler M. Programs
@@ -657,6 +668,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0
 	case "gogo":
 		return ownershipUserStacks() && ctxt.ownershipGogoBody(s)
+	case "runtime.ownershipCheckCPU":
+		return buildcfg.GOAMD64 > 1 && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.settls":
 		// The bootstrap uses the assembly ABI0 leaf directly, before TLS
 		// is available. An ABI wrapper cannot be used at this point.

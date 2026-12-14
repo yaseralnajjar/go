@@ -446,6 +446,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			c.write(n.X)
 		}
 		c.value(n.Y)
+		n.Y = c.shiftCount(n.AsOp, n.Y)
 	case *ir.IfStmt:
 		c.receiveCondition(n)
 		c.value(n.Cond)
@@ -469,7 +470,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		case view(n.X.Type()):
 			root = c.borrow(n.X).root
 		case n.X.Type().IsArray():
-			c.place(n.X)
+			if !c.readTable(n.X) {
+				c.place(n.X)
+			}
 		case n.X.Type().IsInteger():
 			c.value(n.X)
 		default:

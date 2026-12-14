@@ -43,7 +43,9 @@ func (c *checker) value(v ir.Node) {
 	switch v.Op() {
 	case ir.OLITERAL:
 	case ir.ONAME, ir.ODEREF, ir.ODOT, ir.ODOTPTR, ir.OINDEX:
-		c.place(v)
+		if !c.readTable(v) {
+			c.place(v)
+		}
 	case ir.OINDEXMAP:
 		c.mapIndex(v.(*ir.IndexExpr))
 	case ir.OCALLFUNC:
@@ -88,6 +90,7 @@ func (c *checker) value(v ir.Node) {
 		}
 		c.value(n.X)
 		c.value(n.Y)
+		n.Y = c.shiftCount(n.Op(), n.Y)
 	default:
 		reject(v, "unsupported expression "+v.Op().String())
 	}

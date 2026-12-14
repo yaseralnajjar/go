@@ -45,9 +45,14 @@ func write(t testing.TB, dir, name, data string) {
 
 func build(t testing.TB, dir string, args ...string) (string, error) {
 	t.Helper()
+	return buildAMD64(t, dir, "v1", args...)
+}
+
+func buildAMD64(t testing.TB, dir, level string, args ...string) (string, error) {
+	t.Helper()
 	cmd := testenv.Command(t, testenv.GoToolPath(t), append([]string{"build", "-buildvcs=false", "-o", "app"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(cmd.Environ(), "GOAMD64=v1", "GOFLAGS=", "CGO_ENABLED=0", "GOWORK=off")
+	cmd.Env = append(cmd.Environ(), "GOAMD64="+level, "GOFLAGS=", "CGO_ENABLED=0", "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
