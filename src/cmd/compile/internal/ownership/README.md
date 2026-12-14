@@ -600,6 +600,25 @@ p = cell(2)
 
 The replacement saves the original allocation in a cleanup slot shared by any pending reads of that generation. The deferred call borrows the latest value of `p` when it runs. Moving that variable without replacing it is rejected. A store that must preserve a snapshot needs to be a single, unconditional assignment in the outer function body. The verifier checks the identity of the retained allocation and rejects a premature release. [Capture lowering](deferowner.go) · [Deferred reads](deferowner_test.go) · [Allocation trace](deferowner_linux_amd64_test.go)
 
+### Temporary owners
+
+The [compiler](discard.go) gives fresh results a private scope when the caller discards them or uses them immediately. The same declaration and cleanup checks apply as for a named owner.
+
+```go
+func cell(v int) *int { p := new(int); *p = v; return p }
+func sum(a, b *int) int { return *a + *b }
+
+func run() int {
+    n := sum(cell(4), cell(5))
+    cell(6)
+    return n
+}
+```
+
+The first two calls to `cell` run from left to right. Both results stay live through `sum` and are released in reverse order before `cell(6)`. If the second call fails, only the first completed argument needs cleanup in the caller. A failure inside `sum` unwinds both. A discarded borrowed result leaves its original owner live.
+
+Direct calls returning fresh pointers, owned strings, fixed slices and checked clones can stand alone or be assigned to a blank. A direct call with a scalar result or no result may borrow a leading sequence of fresh arguments. A scalar dereference, length, capacity or indexed read can also use a fresh value. The outer expression must stand alone or be the entire right side of a simple assignment or single return. The compiler leaves conditional operands, loop posts, deferred calls and goroutine launches to their own checks. [Examples](discard_test.go) · [Release tests](discard_linux_amd64_test.go)
+
 ### Replacing an owned pointer
 
 A local pointer can receive another allocation while the previous value is still needed to compute the new one. A move into an existing slot also works. A moved source cannot be used again unless the same assignment gives it a new value.
@@ -779,6 +798,8 @@ For one or more pointer-free results the [compiler](unwindvalue.go) adds a final
 
 For `p, result = cell(*p+1), adjust(i)`, the [replacement plan](replace.go) stages the new allocation before calling `adjust`. If that call fails, the handler still sees the old `p` and `result`. The caller releases the temporary allocation. Side effects of completed calls remain visible. A parallel assignment or return with several scalar calls also stages the results until all calls succeed. [Evaluation order](unwindparallel_test.go) · [Rollback traces](unwind_linux_amd64_test.go) · [Verifier mutations and fuzzing](replaceaudit_test.go)
 
+In functions that hold slices from checked factories, a [guard](bounds.go) can send a failing operation directly to cleanup. The [frame verifier](fixedaudit.go) checks the releases on this branch independently of the normal exit. A deferred call can borrow a scalar stack slot, including a named result. A pointer to a slice element still requires a separate lifetime proof. These new guards apply to complete statements with eager operands. A nested short-circuit check does not qualify.
+
 The [fault checks](bounds.go) also handle selected array, slice and string bounds failures, division or remainder by zero and negative shift counts. A guard requires stable operands and can include pure integer arithmetic. A guarded scalar store requires a side-effect-free right operand. An implicit fault can cross private call boundaries if every caller provides a proven path to an active handler. An exported function can also propagate selected faults on unchanged input parameters before its first branch or defer. An explicit zero test can establish that a divisor is nonzero, even when negative. Reassignment, passing the variable by address and narrowing conversions prevent that inference. If a guard cannot be emitted, the build still fails when a reachable panic operation remains after optimization. [Failure and success cases](implicit_test.go) · [Rollback and release traces](implicit_linux_amd64_test.go) · [Old-value liveness](guardinit_test.go)
 
 A recovery guard may continue with a short-circuit condition such as `recover() != nil && *p == 1`. The right operand runs only during recovery. A worker can catch a panic from its own helper. A goroutine cannot pass a panic to its parent. The compiler rejects unwinding through a deferred call or an indirect call. It rejects inspection of panic payloads and writes through captured owner pointers. Captures require a nongeneric enclosing frame and a handler without nested function literals. Runtime faults and failed internal invariants can still terminate execution without unwinding.
@@ -909,11 +930,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v40-results.json) accepted 36 of 37 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 37 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v41-results.json) accepted 36 of 37 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 37 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 111 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 444 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 112 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 448 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v40-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v40-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v40-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v40-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v41-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v41-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v41-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v41-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -932,6 +953,26 @@ For a one-byte delimiter, [strings.Replace](../../../../strings/ownership.go) sc
 
 ```sh
 GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --baseline-ownership-go "$V27/bin/go" --workload rewrite --samples 51
+```
+
+The [temporary workload](testdata/bench/temporaries/main.go) performs 32,768 iterations. Each adds the values of two borrowed arguments and discards a third result after updating a checksum. The [commit](testdata/bench/commit/main.go) and [release](testdata/bench/release/main.go) workloads exercise existing replacement and exit paths. Rates count iterations. The table reports 201 alternating samples per mode and 95% confidence intervals for median process wall time.
+
+| Workload | Mode | Median wall ms (95% CI) | p95 ms | p99 ms | Median CPU ms | CPU % | Median peak KiB | Iterations/s | Median compile ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [temporaries](testdata/bench/results/linux-amd64-v41-temporaries.json) | Ordinary | 2.56 (2.340–2.611) | 3.10 | 10.09 | 1.70 | 66.9 | 2,256 | 12,775,621 | 8.57 |
+| [temporaries](testdata/bench/results/linux-amd64-v41-temporaries.json) | Ownership | 1.43 (1.419–1.449) | 1.84 | 2.79 | 0.92 | 62.7 | 24 | 22,909,046 | 8.66 |
+| [commit](testdata/bench/results/linux-amd64-v41-commit.json) | Ordinary | 13.52 (13.405–13.636) | 16.68 | 49.84 | 11.92 | 86.5 | 5,776 | 19,389,624 | 9.57 |
+| [commit](testdata/bench/results/linux-amd64-v41-commit.json) | Ownership | 5.72 (5.654–6.096) | 7.02 | 9.71 | 4.98 | 84.9 | 24 | 45,794,384 | 9.66 |
+| [release](testdata/bench/results/linux-amd64-v41-release.json) | Ordinary | 10.82 (10.741–10.894) | 13.40 | 31.28 | 9.42 | 86.0 | 5,820 | 92,438,597 | 8.58 |
+| [release](testdata/bench/results/linux-amd64-v41-release.json) | Ownership | 8.49 (8.454–8.531) | 10.43 | 15.36 | 7.37 | 85.9 | 20 | 117,775,850 | 8.81 |
+
+On this host median process time fell by 44% for temporary arguments, 58% for replacement and 22% for release. Median compilation took 0.09–0.23 ms longer. These short processes include startup and shutdown. Kernel peak RSS accounting has limited precision for small processes. The allocation ledger measures simultaneous live payload separately. These comparisons cannot isolate the effect of temporary lowering from other differences between the runtimes.
+
+```sh
+for w in temporaries commit release
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 201
+done
 ```
 
 The [clipping workload](testdata/bench/clip/main.go) takes 1,048,576 variable windows, clips the capacity of each one and writes through it. The [byte trim workload](testdata/bench/bytetrim/main.go) trims spaces, a prefix and a suffix from the same buffer 65,536 times. Throughput counts windows for clipping and calls for byte trimming. The string trim and byte view rows rerun earlier workloads. Each comparison alternated 51 samples per mode on CPU 4 with `GOMAXPROCS=1`.
@@ -1573,7 +1614,7 @@ The selected pointer and any local sources must be declared directly in the func
 
 A private concrete function can return a borrowed pointer when every return names the same parameter and the single result is unnamed and has exactly that parameter's type. The caller preserves the identity of the original storage. For a live owner `p`, `q := identity(p)` moves the existing cleanup obligation to `q`. A call used as a temporary borrow, such as `use(identity(&cell.field))`, retains the original field range. Discarding the result or assigning it back to the same live owner preserves the owner and still executes the call. A returned local `new` is placed on the heap when its path to the result passes through one of these functions.
 
-A directly imported non-generic function with an unnamed pointer result may return a named parameter of exactly that type when its entire body is `return p`. For example, `func Keep(p *Cell) *Cell { return p }` preserves the caller's stack borrow when used as `read(leaf.Keep(&x))`. Passing a heap owner in `next := leaf.Keep(owner)` moves its cleanup obligation to `next`. A separate factory with the same signature can allocate a new owner. The caller distinguishes these contracts using the checked function's export data. Forwarding another call, returning different parameters on different paths, and returning a subfield borrow remain outside the exported rule.
+A directly imported non-generic function with an unnamed pointer result may return a named parameter of exactly that type when every return names that parameter and it is never reassigned. [Mutating the pointee](importrelay_test.go) is permitted if the call has exclusive access. For example, `func Keep(p *Cell) *Cell { return p }` preserves the caller's stack borrow when used as `read(leaf.Keep(&x))`. Passing a heap owner in `next := leaf.Keep(owner)` moves its cleanup obligation to `next`. A separate factory with the same signature can allocate a new owner. The caller distinguishes these contracts using the checked function's export data. Forwarding another call, returning different parameters on different paths, and returning a subfield borrow remain outside the exported rule.
 
 A [pointer-free array or record](aggregateresult_test.go) of 1 to 128 bytes can cross a checked call boundary in either direction. Returning a value copies it before deferred writes and storage release. Direct callers can compare comparable results, pass them onward or receive them alongside a Boolean or a checked error. A pointer-containing record still needs ownership tracking for each component.
 
@@ -1581,11 +1622,11 @@ Named functions can return multiple scalars and small pointer-free values, inclu
 
 A direct call returning several scalars can be an expression statement. The compiler checks its arguments even though no values are stored. A deferred call still requires a zero-result helper. Ordinary archives cannot supply checked calls.
 
-Version 6 checked archives record the formal count, result origin and read-only parameter bitmap. The result tag identifies scalar results, a fresh pointer, a fixed slice allocation, a returned slice view or a pointer returned from one of the formal parameters. A fixed slice certificate carries the original capacity and element width. Its caller embeds the exact allocation size in the release. The linker checks package fingerprints across import edges, including re-exports. A view certificate carries the low, high and maximum bounds, including omitted indices. Rebuild checked archives and their callers together when the version changes. Ordinary Go tools retain access to the standard export header.
+Checked archives record the formal count, result origin and read-only parameter bitmap. The result tag identifies scalar results, a fresh pointer, a fixed slice allocation, a returned slice view or a pointer returned from one of the formal parameters. A fixed slice certificate carries the original capacity and element width. Its caller embeds the exact allocation size in the release. The linker checks package fingerprints across import edges, including re-exports. A static view certificate carries the low, high and maximum bounds, including omitted indices. A dynamic one identifies a borrowed input and records whether the result always preserves its length. Rebuild checked archives and their callers together when the version changes. Ordinary Go tools retain access to the standard export header.
 
-The checker rejects storing the returned address of a borrowed stack slot in an owner, moving a pinned owner, borrowing a temporary allocation this way, and sibling computations that reuse the root of a returned pointer while another argument still borrows it. A scalar copied from that pointer carries no borrow into the outer call. The export linker rejects a private function with this return contract if another package could see it through exported generic code. The private rule may also accept a function with side effects before it returns its parameter.
+The checker rejects storing the returned address of a borrowed stack slot in an owner, moving a pinned owner, borrowing a temporary allocation this way, and sibling computations that reuse the root of a returned pointer while another argument still borrows it. A scalar copied from that pointer carries no borrow into the outer call. The export linker rejects a private function with this return contract if another package could see it through exported generic code.
 
-Methods and generic instantiations do not publish this summary. A malformed version-two record is a compilation error. Missing or unknown records supply no proof to an importing caller. The low-level compiler debug setting `-d=syncframes` must be consistently enabled or disabled across checked packages because the export linker copies referenced data verbatim. Different frame counts are supported when markers are enabled.
+Methods and generic instantiations do not publish this summary. A malformed record for the current version is a compilation error. Missing or unknown records supply no proof to an importing caller. The low-level compiler debug setting `-d=syncframes` must be consistently enabled or disabled across checked packages because the export linker copies referenced data verbatim. Different frame counts are supported when markers are enabled.
 
 Inlining is disabled in this mode because the inliner can reload the original body from unified IR, before cleanup insertion. Normal escape analysis, SSA optimization, bounds-check elimination, machine code generation and the linker's nosplit stack checks still run. An ownership link starts reachability at a dedicated process entry. It rejects reachable executable code outside checked packages and a small list of runtime functions. This catches hidden allocator and panic calls introduced by lowering. The linker bounds each supported call chain. Small programs use the Linux initial stack. Larger programs use the guarded main stack described below. The compiler rejects disabled bounds checks.
 

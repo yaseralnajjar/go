@@ -187,7 +187,7 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 				return n
 			}
 			c.call(v, false)
-			c.replacementCalls = append(c.replacementCalls, v)
+			c.factoryCalls = append(c.factoryCalls, v)
 		default:
 			if v.Op() != ir.ONEW || !c.acquire(v, true) {
 				reject(n, "pointer replacement requires a fresh allocation or a live owner")

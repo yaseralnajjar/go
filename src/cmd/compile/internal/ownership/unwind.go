@@ -127,7 +127,7 @@ func protectedSet(roots []*ir.Func, allowed map[*ir.Func]bool, edges map[*ir.Fun
 // A fallible result needs a slot that can be tested before commitment.
 // The lowering and its verifier separately check the actual destination.
 func resultSite(fn *ir.Func, parent ir.Node, call *ir.CallExpr) bool {
-	if len(call.Init()) == 0 && discardedResult(parent, call) {
+	if len(call.Init()) == 0 && statementSlot(parent, call) != nil {
 		return true
 	}
 	if fn.Type().NumResults() > 1 {

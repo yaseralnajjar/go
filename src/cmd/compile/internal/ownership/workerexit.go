@@ -100,7 +100,7 @@ func propagateExits(pkg *ir.Package, uses map[*ir.Func]*exitUses, exits []exitSi
 		site := exits[0]
 		exits = exits[1:]
 		fn := site.caller
-		slot := exitStatement(site.parent, site.call)
+		slot := statementSlot(site.parent, site.call)
 		if slot == nil {
 			return false
 		}
@@ -189,33 +189,4 @@ func lowerExitSites(fn *ir.Func, slots []*ir.Node, helper map[*ir.Func]bool, pro
 	if helper[fn] {
 		fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, ir.Nodes{ir.NewBool(fn.Endlineno, false)})))
 	}
-}
-
-// Reuse the existing return path only for a complete statement. In
-// particular, a loop post must not become a return statement.
-func exitStatement(parent ir.Node, call *ir.CallExpr) *ir.Node {
-	var list ir.Nodes
-	switch n := parent.(type) {
-	case *ir.Func:
-		list = n.Body
-	case *ir.BlockStmt:
-		list = n.List
-	case *ir.IfStmt:
-		list = n.Body
-		if i := slices.Index(n.Else, ir.Node(call)); i >= 0 {
-			return &n.Else[i]
-		}
-	case *ir.ForStmt:
-		list = n.Body
-	case *ir.RangeStmt:
-		list = n.Body
-	case *ir.CaseClause:
-		list = n.Body
-	case *ir.CommClause:
-		list = n.Body
-	}
-	if i := slices.Index(list, ir.Node(call)); i >= 0 {
-		return &list[i]
-	}
-	return nil
 }

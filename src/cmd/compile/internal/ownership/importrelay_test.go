@@ -267,3 +267,52 @@ func main(){`+use+`{println("ok")}}`)
 		t.Fatalf("fresh caller: %v %s", err, out)
 	}
 }
+
+func TestImportedMutatingRelay(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Adjust(n int,p *int,q *int)*int{
+	*q++
+	if n<0{*p-=n;return p}
+	*p+=n
+	return p
+}
+func Value(n int)*int{p:=new(int);*p=n;return p}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	p:=leaf.Value(30)
+	var calls int
+	leaf.Adjust(1,p,&calls)
+	_=leaf.Adjust(-2,p,&calls)
+	q:=leaf.Adjust(4,p,&calls)
+	q=leaf.Adjust(5,q,&calls)
+	if *q==42 && calls==4 {println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestImportedMutatingRelayReject(t *testing.T) {
+	for _, tc := range []struct{ name, body, use string }{
+		{"moved owner", "*p++;return p", "r:=leaf.F(p,q);_=*r;_=*p"},
+		{"alias", "*p++;return p", "leaf.F(p,p)"},
+		{"mixed results", "if *p<0{return q};*p++;return p", "leaf.F(p,q)"},
+		{"replacement", "*p++;p=q;return p", "leaf.F(p,q)"},
+		{"new object", "if *p<0{return new(int)};return p", "leaf.F(p,q)"},
+		{"address taken", "pp:=&p;*pp=q;return p", "leaf.F(p,q)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", "package leaf\nfunc F(p,q *int)*int{"+tc.body+"}")
+			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\nfunc main(){p,q:=new(int),new(int);_=*q;"+tc.use+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, args := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, args...); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("expected rejection %v: %v %s", args, err, out)
+				}
+			}
+		})
+	}
+}

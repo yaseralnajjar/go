@@ -46,7 +46,7 @@ func (c *checker) receiveStore(as *ir.AssignStmt, recv *ir.UnaryExpr) ir.Node {
 	typecheck.Stmt(fetch)
 	body := ir.Nodes{c.receiveLocal(fetch, recv, ir.Nodes{tmp}, true)}
 	c.proveIndex(idx)
-	if !idx.Bounded() && c.handlesFault() {
+	if !idx.Bounded() && c.frame == nil && c.handlesFault() {
 		if pointer(tmp.Type()) {
 			c.guardDrop(tmp)
 		}

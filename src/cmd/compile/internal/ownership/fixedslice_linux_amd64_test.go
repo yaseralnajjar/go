@@ -20,6 +20,19 @@ func TestFixedSliceReleasePaths(t *testing.T) {
 		sizes              []int
 	}{
 		{"normal", fixedMain, "1 -1 2 3 -3 -2 write", []int{16402, 16402, 8193}},
+		{"bounds", `package main
+import "example.org/check/leaf"
+func read(i int)int{
+	a:=leaf.New()
+	a[0]=4
+	n:=leaf.New()[i]
+	return int(a[0])+int(n)
+}
+func main(){
+	defer func(){if recover()!=nil{println("pass")}}()
+	_=read(7)
+	println("missed")
+}`, "1 2 -2 -1 write", []int{16402, 16402}},
 		{"worker", `package main
 import "example.org/check/leaf"
 func work() int { s:=leaf.New(); return len(s) }

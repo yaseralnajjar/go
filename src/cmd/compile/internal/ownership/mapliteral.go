@@ -15,25 +15,12 @@ import (
 // store. A later failure drops exactly the entries already committed.
 // An assignment to an existing map would need a separate transaction.
 func lowerMapLiterals(fn *ir.Func) {
+	expand := func(list *ir.Nodes) { expandMaps(fn, list) }
 	ir.Visit(fn, func(n ir.Node) {
-		switch n := n.(type) {
-		case *ir.Func:
-			expandMaps(fn, &n.Body)
-		case *ir.IfStmt:
-			expandMaps(fn, n.PtrInit())
-			expandMaps(fn, &n.Body)
-			expandMaps(fn, &n.Else)
-		case *ir.RangeStmt:
-			expandMaps(fn, &n.Body)
-		case *ir.ForStmt:
-			expandMaps(fn, &n.Body)
-		case *ir.BlockStmt:
-			expandMaps(fn, &n.List)
-		case *ir.CaseClause:
-			expandMaps(fn, &n.Body)
-		case *ir.CommClause:
-			expandMaps(fn, &n.Body)
+		if stmt, ok := n.(*ir.IfStmt); ok {
+			expand(stmt.PtrInit())
 		}
+		statementLists(n, expand)
 	})
 }
 

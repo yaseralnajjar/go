@@ -42,10 +42,10 @@ func main(){
 
 func TestFallibleUseRejections(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
-		{"discard", "cell(0)"},
+		{"discard in post", "for i:=0;i<1;cell(0){i++}"},
 		{"indirect", "f:=cell;p:=f(0);_=*p"},
 		{"defer", "defer cell(0)"},
-		{"nested operand", "_=*cell(0)"},
+		{"conditional operand", "_=true || *cell(0)==0"},
 		{"invalid alias", "p:=new(int);defer func(){if recover()!=nil{*p++}}();q:=cell(0);_=*q"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

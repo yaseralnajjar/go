@@ -298,7 +298,7 @@ func (c *checker) acquireElement(v ir.Node) bool {
 		if !freshPointerCall(call, true) {
 			return false
 		}
-		c.replacementCalls = append(c.replacementCalls, call)
+		c.factoryCalls = append(c.factoryCalls, call)
 	}
 	return true
 }

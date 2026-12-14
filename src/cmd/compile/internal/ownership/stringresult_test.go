@@ -54,6 +54,21 @@ func main(){
 	checkProfiles(t, dir, "pass\n")
 }
 
+func TestReturnedStringDiscard(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", stringFactories)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+var calls int
+func makeText(s string)string{calls++;return leaf.Join(s,s)}
+func main(){
+    makeText("a")
+    _=makeText("b")
+    if calls==2{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
 func TestReturnedStringReject(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", stringFactories)
@@ -63,8 +78,8 @@ func makeText(s string)string{return leaf.Join(s,s)}
 func retain(s string)string{return s}
 `
 	for _, src := range []string{
-		"func main(){makeText(\"a\")}",
-		"func main(){_=makeText(\"a\")}",
+		"func main(){go makeText(\"a\")}",
+		"func main(){f:=makeText;_=f(\"a\")}",
 		"func main(){defer makeText(\"a\")}",
 		"func main(){var s string;s=makeText(\"a\");println(s)}",
 		"func main(){s:=makeText(\"a\");s=\"b\";println(s)}",

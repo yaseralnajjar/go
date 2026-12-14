@@ -165,7 +165,7 @@ func fresh()*int{return new(int)}
 		{"capture_timing", "func main(){var x int;_=inspect(id(&x),func()int{x++;return x}())}", "sibling computation"},
 		{"loop_backedge", "func main(){p:=fresh();for range 2 {q:=id(p);use(q)}}", "loop backedge"},
 		{"deferred_fresh", "func main(){defer id(fresh())}", "borrow"},
-		{"ordinary_fresh_borrow", "func main(){use(fresh())}", "borrow"},
+		{"late_fresh_borrow", "func main(){x:=1;set(&x,fresh())}", "borrow"},
 		{"nil_actual", "func main(){q:=id(nil);use(q)}", "borrow"},
 		{"tuple_argument", "func pair()(*int,int){return new(int),0};func ix(p *int,n int)*int{return p};func main(){q:=ix(pair());use(q)}", "ownership:"},
 		{"multi_assign", "func main(){p:=fresh();q,n:=id(p),1;use(q);_=n}", "pointer replacement requires a fresh result"},

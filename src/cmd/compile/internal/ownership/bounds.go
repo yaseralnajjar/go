@@ -15,9 +15,6 @@ import (
 // owner uses nil for that edge. It must never recover locally into a nil
 // result, since the caller treats every normal return as non-nil.
 func (c *checker) handlesFault() bool {
-	if c.frame != nil {
-		return false
-	}
 	if c.signals.owner(c.fn) {
 		return !c.canRecover
 	}
@@ -303,12 +300,19 @@ func implicitFault(stmt ir.Node) bool {
 
 // Use one exceptional edge per eagerly evaluated group. Only expand
 // compound assignments with a plain name on the left.
-func (c *checker) guardFault(stmt ir.Node) ir.Node {
-	if !c.handlesFault() {
+func (c *checker) guardFault(stmt ir.Node, direct bool) ir.Node {
+	// The frame audit must see every failure exit and the allocation
+	// prefix live at that point. block lifts guards from statement
+	// initializers. A guard inside a nested expression or a loop post
+	// would be invisible to that audit.
+	if !c.handlesFault() || c.frame != nil && !direct {
 		return stmt
 	}
 	sites := faultSites(stmt)
 	if len(sites) == 0 {
+		if c.frame != nil {
+			return stmt
+		}
 		if root, terms := logicalFaults(stmt); len(terms) != 0 {
 			c.guardedLogic, c.termGuards = root, terms
 		}

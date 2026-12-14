@@ -18,29 +18,6 @@ func (signals unwindPlan) value(fn *ir.Func) bool {
 	return signals[fn] != nil && fn.Type().NumResults() > 1
 }
 
-// An expression statement still has to propagate a failure even if
-// every value is discarded. Distinguish the actual body from calls
-// nested in a condition, initializer, deferred call or go statement.
-func discardedResult(parent, expr ir.Node) bool {
-	switch n := parent.(type) {
-	case *ir.Func:
-		return slices.Contains(n.Body, expr)
-	case *ir.BlockStmt:
-		return slices.Contains(n.List, expr)
-	case *ir.IfStmt:
-		return slices.Contains(n.Body, expr) || slices.Contains(n.Else, expr)
-	case *ir.ForStmt:
-		return slices.Contains(n.Body, expr)
-	case *ir.RangeStmt:
-		return slices.Contains(n.Body, expr)
-	case *ir.CaseClause:
-		return slices.Contains(n.Body, expr)
-	case *ir.CommClause:
-		return slices.Contains(n.Body, expr)
-	}
-	return false
-}
-
 // A direct call with discarded pointer-free results has no destination to
 // commit. Still validate argument loans and consume any failure bit.
 func (c *checker) discardValues(call *ir.CallExpr, fn *ir.Func) ir.Node {

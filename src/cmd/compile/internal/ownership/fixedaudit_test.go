@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -677,4 +678,69 @@ func TestVariableSliceAudit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// FuzzFrameUnwind checks both edges of a guard in a nested allocation
+// scope. The failure edge must drop the outer owners too. The fallthrough
+// edge must leave them live for the enclosing block.
+func FuzzFrameUnwind(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("unwind.audit", "audit")
+	elem := types.Types[types.TUINT8]
+	slice := types.NewSlice(elem)
+	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFree"), types.NewSignature(nil, []*types.Field{
+		types.NewField(pos, nil, types.NewPtr(elem)), types.NewField(pos, nil, types.Types[types.TUINTPTR]),
+	}, nil))
+	f.Add(uint8(1), uint8(1), []byte{1, 0}, []byte{1})
+	f.Add(uint8(2), uint8(2), []byte{3, 2, 1, 0}, []byte{3, 2})
+	f.Add(uint8(1), uint8(1), []byte{1}, []byte{1})
+	f.Add(uint8(1), uint8(1), []byte{0, 1}, []byte{1})
+	f.Add(uint8(1), uint8(1), []byte{1, 0}, []byte{1, 0})
+	f.Add(uint8(1), uint8(1), []byte{1, 0}, []byte{9})
+	f.Fuzz(func(t *testing.T, outer, inner uint8, fail, pass []byte) {
+		if outer > 4 || inner > 4 || inner == 0 || len(fail) > 10 || len(pass) > 10 {
+			return
+		}
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
+		a := fixedAudit{owners: make(map[*ir.Name]frameOwner), defined: make(map[*ir.Name]bool)}
+		var locals []*ir.Name
+		var body ir.Nodes
+		var all []byte
+		for i := range outer + inner {
+			x := ir.NewNameAt(pos, pkg.Lookup(string('a'+rune(i))), slice)
+			x.Class, x.Curfn = ir.PAUTO, fn
+			as := ir.NewAssignStmt(pos, x, nil)
+			x.Defn = as
+			a.owners[x] = frameOwner{def: as, bytes: 19}
+			locals = append(locals, x)
+			body = append(body, as)
+			all = append(all, i)
+		}
+		drops := func(order []byte) ir.Nodes {
+			var list ir.Nodes
+			for _, op := range order {
+				// An out-of-range slot encodes a release with the wrong size.
+				addr := ir.NewUnaryExpr(pos, ir.OSPTR, locals[int(op)%len(locals)])
+				addr.SetType(types.NewPtr(elem))
+				args := ir.Nodes{addr, ir.NewUintptr(pos, 19+int64(int(op)/len(locals)))}
+				list = append(list, ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, args))
+			}
+			return list
+		}
+		slices.Reverse(all)
+		want := slices.Equal(fail, all) && slices.Equal(pass, all[:inner])
+		exit := append(drops(fail), ir.NewReturnStmt(pos, nil))
+		guard := ir.NewIfStmt(pos, ir.NewBool(pos, true), exit, nil)
+		block := append(body[outer:], guard)
+		block = append(block, drops(pass)...)
+		fn.Body = append(body[:outer:outer], ir.NewBlockStmt(pos, block))
+		fn.Body = append(fn.Body, drops(all[inner:])...)
+		if a.uses(fn, nil) {
+			a.flow(fn.Body, nil, true)
+		}
+		if (a.problem == "") != want {
+			t.Fatalf("outer=%d inner=%d fail=%v pass=%v expected success=%t, got %q", outer, inner, fail, pass, want, a.problem)
+		}
+	})
 }

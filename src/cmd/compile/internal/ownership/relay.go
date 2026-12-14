@@ -11,14 +11,12 @@ import (
 
 // A relay borrows its input and returns the identical pointer. The caller
 // keeps the original storage class. No cleanup obligation is created in
-// the callee. An exported relay must consist of the return alone.
+// the callee. Mutations through the pointer are permitted, but the
+// parameter itself must still hold the same pointer at every return.
 func recordResultParam(pkg *ir.Package, fn *ir.Func) {
 	sig := fn.Type()
 	if !concreteBody(fn) || fn.Sym().Linkname != "" ||
 		sig.NumParams() == 0 || sig.NumResults() != 1 || sig.Result(0).Sym != nil || !pointer(sig.Result(0).Type) {
-		return
-	}
-	if types.IsExported(fn.Sym().Name) && (len(fn.Body) != 1 || fn.Body[0].Op() != ir.ORETURN || len(fn.Body[0].Init()) != 0) {
 		return
 	}
 	var origin *ir.Name
@@ -37,7 +35,7 @@ func recordResultParam(pkg *ir.Package, fn *ir.Func) {
 		origin = p
 		return false
 	})
-	if invalid || origin == nil {
+	if invalid || origin == nil || ir.Reassigned(origin) {
 		return
 	}
 	for i, f := range sig.Params() {

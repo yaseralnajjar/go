@@ -368,7 +368,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		n.Init()[i] = c.stmt(init, false)
 	}
 	c.guardValue(n)
-	n = c.guardFault(n)
+	n = c.guardFault(n, allowOwner)
 	switch n := n.(type) {
 	case *ir.GoDeferStmt:
 		if n.Op() == ir.ODEFER {

@@ -59,7 +59,7 @@ func TestRejectImportedAcquisition(t *testing.T) {
 		{"late", "p:=leaf.Cell(1);defer func(){if recover()!=nil{}}();_=*p"},
 		{"stored", "defer func(){if recover()!=nil{}}();f:=leaf.Cell;p:=f(1);_=*p"},
 		{"deferred", "defer func(){if recover()!=nil{}}();defer leaf.Cell(1)"},
-		{"discarded", "defer func(){if recover()!=nil{}}();leaf.Cell(1)"},
+		{"discard before handler", "leaf.Cell(1);defer func(){if recover()!=nil{}}()"},
 		{"spawn", "go leaf.Cell(1)"},
 	})
 }

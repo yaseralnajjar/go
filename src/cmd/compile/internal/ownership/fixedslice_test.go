@@ -95,7 +95,7 @@ func TestFixedSliceRejections(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/factory.go", fixedLeaf)
 	for _, tc := range []struct{ name, decl, body, want string }{
-		{"callArgument", "", "_=leaf.Sum(leaf.New())", "expected a borrow"},
+		{"nestedArgument", "", "_=leaf.Sum(leaf.New())+1", "expected a borrow"},
 		{"rangeCall", "", "for range leaf.New(){}", "expected a borrow"},
 		{"spawnFactory", "", "go leaf.New()", "goroutine"},
 		{"indirect", "", "f:=leaf.New;s:=f();_=len(s)", "unsupported local type"},
@@ -104,10 +104,10 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"extraStatement", "func F()[]byte{println(1);return make([]byte,1)}", "", "cannot return a slice borrow"},
 		{"nonconstant", "func C()int{return 1};func F()[]byte{return make([]byte,C())}", "", "cannot return a slice borrow"},
 		{"pointerElement", "func F()[]*int{return make([]*int,1)}", "", "unsupported parameter or result type"},
-		{"bare", "", "leaf.New()", "defining local assignment"},
+		{"barePost", "", "for i:=0;i<1;leaf.New(){i++}", "defining local assignment"},
 		{"deferred", "", "defer leaf.New()", "defining local assignment"},
-		{"blank", "", "_=leaf.New()", "expected a scalar"},
-		{"readTemporary", "", "_=len(leaf.New())", "expected a borrow"},
+		{"blankPost", "", "for i:=0;i<1;_=leaf.New(){i++}", "expected a scalar"},
+		{"conditionalTemporary", "", "_=false && len(leaf.New())>0", "expected a borrow"},
 		{"forward", "func F()[]leaf.Word{return leaf.New()}", "", "cannot return a slice borrow"},
 		{"borrow", "func F(s []byte,i int)[]byte{return s[i:]}", "", "cannot return a slice borrow"},
 		{"shortCap", "func F()[]byte{s:=make([]byte,6);return s[:1:1]}", "", "cannot return a slice borrow"},
@@ -117,6 +117,7 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"zero", "func F()[]byte{return make([]byte,0)}", "", "cannot return a slice borrow"},
 		{"tooLarge", "func F()[]uint64{return make([]uint64,1<<46)}", "", "cannot return a slice borrow"},
 		{"element", "func F()[]struct{}{return make([]struct{},2)}", "", "cannot return a slice borrow"},
+		{"deferElement", "func note(p *leaf.Word){*p++}", "s:=leaf.New();defer note(&s[0])", "local declaration"},
 		{"deferInHost", "func note(s []leaf.Word){}", "s:=leaf.New();defer note(s);_=len(s)", "local declaration"},
 		{"rebind", "", "s:=leaf.New();s=leaf.New();_=len(s)", "local declaration"},
 		{"appendDuringRange", "", "s:=leaf.New();for range s {s=append(s,1)}", "cannot grow a slice borrowed by range"},
@@ -451,4 +452,24 @@ func TestFixedLengthChange(t *testing.T) {
 	const start = "//go:noinline\nfunc New()[]byte{return make([]byte,"
 	checkStaleEffect(t, start+"8,9000)}", start+"7,9000)}",
 		"s:=leaf.New();s[7]=42;if s[7]==42", "runtime.panicBounds")
+}
+
+func TestTemporarySliceArgument(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/factory.go", fixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	leaf.New()
+	_=leaf.New()
+	_=leaf.Sum(leaf.New())
+	for range 16{
+		n:=leaf.Sum(leaf.New())
+		l:=len(leaf.New())
+		c:=cap(leaf.New())
+		if n!=0||l!=7||c!=8201{return}
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

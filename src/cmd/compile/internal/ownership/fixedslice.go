@@ -144,14 +144,23 @@ func fixedHost(fn *ir.Func) bool {
 				}
 			}
 		case ir.ODEFER:
-			// Scalar arguments are copied at registration. A deferred loan
-			// of owned storage needs an independently verified saved binding.
+			// Scalars are copied at registration. A recovery handler
+			// may also borrow a scalar slot for the entire frame. Its
+			// address cannot designate any part of a slice allocation.
 			call, ok := n.(*ir.GoDeferStmt).Call.(*ir.CallExpr)
 			if !ok || call.Op() != ir.OCALLFUNC {
 				return true
 			}
 			for _, v := range call.Args {
-				if !scalar(v.Type()) {
+				if scalar(v.Type()) {
+					continue
+				}
+				a, ok := v.(*ir.AddrExpr)
+				if !ok || a.Op() != ir.OADDR || len(a.Init()) != 0 {
+					return true
+				}
+				x, ok := a.X.(*ir.Name)
+				if !ok || x.Curfn != fn || !scalar(x.Type()) || x.Class != ir.PAUTO && x.Class != ir.PPARAM && x.Class != ir.PPARAMOUT {
 					return true
 				}
 			}

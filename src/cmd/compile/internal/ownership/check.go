@@ -162,7 +162,7 @@ func Check(pkg *ir.Package) {
 	recordViews(pkg, checked)
 	recordStringResults(pkg, checked)
 	protocol := planChannel(checked)
-	var replacementCalls []*ir.CallExpr
+	var factoryCalls []*ir.CallExpr
 	effects := effects{tables: tables, callers: make(map[*ir.Name][]*ir.Name)}
 	contracts := make(contractCalls)
 	functions := make(map[*ir.Func]bool)
@@ -194,7 +194,10 @@ func Check(pkg *ir.Package) {
 	forwardPrefixes(pkg)
 	before = base.Errors()
 	for _, fn := range checked {
-		ir.WithFunc(fn, func() { lowerPrivateSends(fn) })
+		ir.WithFunc(fn, func() {
+			lowerPrivateSends(fn)
+			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn)...)
+		})
 	}
 	tables.recordLookups(pkg)
 	effects.indices = planIndices(pkg)
@@ -375,7 +378,7 @@ func Check(pkg *ir.Package) {
 			if signals[fn] != nil && !signals.owner(fn) && !signals.value(fn) && !c.dead {
 				fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, ir.Nodes{ir.NewBool(fn.Endlineno, false)})))
 			}
-			replacementCalls = append(replacementCalls, c.replacementCalls...)
+			factoryCalls = append(factoryCalls, c.factoryCalls...)
 			if trap := traps[fn]; trap != nil {
 				// The final (unreachable) return provides the declared result.
 				// Every invalid tag terminates first, including zero.
@@ -481,9 +484,9 @@ func Check(pkg *ir.Package) {
 		}
 		// Recheck provisional local facts after every body has been
 		// checked. A borrowed result cannot replace its own backing owner.
-		for _, call := range replacementCalls {
+		for _, call := range factoryCalls {
 			if !freshPointerCall(call, false) {
-				reject(call, "unverified pointer replacement result")
+				reject(call, "unverified pointer factory result")
 			}
 		}
 	}
@@ -498,20 +501,20 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
-	packetSlices     map[*ir.AssignStmt]packetView
-	promoted         promotedSlices
-	tables           frozenTables
-	strings          snapshotDefs // snapshots and borrowed string results
-	listRoots        map[*ir.Name][]*ir.Name
-	stringRoots      map[*ir.Name]*ir.Name // storage backing each immutable view
-	ownedMaps        *ownerMapPlan
-	replacementCalls []*ir.CallExpr
-	localBorrows     map[*ir.Name]ir.OwnershipLocalBorrow
-	reborrows        map[*ir.Name]loan
-	joined           map[*ir.Name]*joinedLoan
-	borrowRoots      map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
-	stored           map[*ir.Name]*ir.OwnershipClosure
-	captureDrops     map[*ir.Name]*ir.Name
+	packetSlices map[*ir.AssignStmt]packetView
+	promoted     promotedSlices
+	tables       frozenTables
+	strings      snapshotDefs // snapshots and borrowed string results
+	listRoots    map[*ir.Name][]*ir.Name
+	stringRoots  map[*ir.Name]*ir.Name // storage backing each immutable view
+	ownedMaps    *ownerMapPlan
+	factoryCalls []*ir.CallExpr
+	localBorrows map[*ir.Name]ir.OwnershipLocalBorrow
+	reborrows    map[*ir.Name]loan
+	joined       map[*ir.Name]*joinedLoan
+	borrowRoots  map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
+	stored       map[*ir.Name]*ir.OwnershipClosure
+	captureDrops map[*ir.Name]*ir.Name
 
 	completion      *ir.Name // private WaitGroup channel, signaled last
 	protocol        channelProtocol

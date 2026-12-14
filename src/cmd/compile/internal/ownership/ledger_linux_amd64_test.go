@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "temporaries"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -217,7 +217,21 @@ func TestOwnershipLedger(t *testing.T) {
 			n := map[string]int{"replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64}[name]
 			task := name == "waitgroup" || name == "slicetasks" || name == "repeatjoin"
 			counts := make([]int, n)
+			var retired uint64
 			stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+				if name == "temporaries" {
+					// Both arguments leave scope before record runs.
+					// Their drops are in reverse evaluation order.
+					i := retired / 3
+					k := retired % 3
+					want := [3]uint64{i + 1, i, 2*i + 1}
+					id := 3*i + [3]uint64{2, 1, 3}[k]
+					if g.id != id || g.size != 8 || v != want[k] {
+						t.Fatalf("drop %d: got generation %+v value %d, want %d with %d", retired, g, v, id, want[k])
+					}
+					retired++
+					return
+				}
 				// Each attempt acquires i and i+1, even when a later
 				// operand fails and the second allocation is rolled back.
 				if name == "commit" && (g.size != 8 || v != g.id/2) {
@@ -244,6 +258,9 @@ func TestOwnershipLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("%d generations, %d resizes, peaks of %d objects and %d bytes", stats.acquired, stats.resizes, stats.peakObjects, stats.peakBytes)
+			if name == "temporaries" && (retired != 3<<15 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
+				t.Fatalf("unexpected temporary result footprint %+v", stats)
+			}
 			if name == "bytetrim" && (stats.acquired != 1 || stats.peakBytes != 8193 || stats.resizes != 0) {
 				t.Fatalf("unexpected allocation during byte trim %+v", stats)
 			}

@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v40 | Required for wider use |
+| Area | Available in v41 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,12 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Temporary owners on v41.** [Statement lowering](discard.go) binds fresh results in private scopes. [Tests](discard_linux_amd64_test.go) track the release of discarded and immediately borrowed results through validation failures, panic recovery and propagation. The [ledger](ledger_linux_amd64_test.go) recorded 98,304 generations with two simultaneously live objects using 16 bytes of payload at the peak. A returned pointer can refer to the same argument across packages even when the helper mutates the pointee. A change to the parameter itself invalidates this proof.
+
+The [fault tests](discard_test.go) include signed and wide indices, indexing into spare capacity, compound assignments, a deferred update to a named result and multiple failing operands. The [unwind fuzzer](fixedaudit_test.go) compared both paths of a nested allocation scope against the expected releases over 250,000 executions.
+
+The [returned string test](stringresult_test.go) initially expected both forms of discard to fail. It now checks that both calls execute exactly once and rejects asynchronous or indirect calls. Including the reruns, both compiler profiles passed 4,712 distinct tests and subtests without skips. All 112 programs passed on each GOAMD64 level. The 448 ordinary builds matched Go 1.27.5 byte for byte. The [dependency run](testdata/compat/linux-amd64-v41-results.json) passed 36 of 37 programs, with the imports of `uuid.MustParse` still unsupported.
 
 **Repeated groups on v40.** The [task checker](taskcycle.go) verifies that each iteration drains all of its workers. [Cases](taskcycle_test.go) include local groups, variable registration, captures from two ranges, in-place results, early returns and rejected aliases. A separate [fuzzer](taskcycle_internal_test.go) varied the plan, launches, capacity and drain over 250,000 executions. The [range tests](rangecontract_test.go) exercise nested integer bounds and invalidation.
 

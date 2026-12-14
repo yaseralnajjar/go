@@ -173,7 +173,7 @@ func receivesFrom(fn *ir.Func, channel ir.Node) bool {
 	single = func(n, parent ir.Node) bool {
 		if recv, ok := n.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV && recv.X == channel {
 			if len(recv.Init()) == 0 {
-				if discardedResult(parent, recv) {
+				if statementSlot(parent, recv) != nil {
 					return false
 				}
 				switch as := parent.(type) {

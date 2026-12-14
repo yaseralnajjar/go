@@ -209,22 +209,8 @@ func lowerLocalClones(fn *ir.Func) {
 		}
 		return append(result, list[start:]...)
 	}
-	fn.Body = expand(fn.Body)
-	ir.VisitList(fn.Body, func(n ir.Node) {
-		switch n := n.(type) {
-		case *ir.BlockStmt:
-			n.List = expand(n.List)
-		case *ir.IfStmt:
-			n.Body, n.Else = expand(n.Body), expand(n.Else)
-		case *ir.ForStmt:
-			n.Body = expand(n.Body)
-		case *ir.RangeStmt:
-			n.Body = expand(n.Body)
-		case *ir.CaseClause:
-			n.Body = expand(n.Body)
-		case *ir.CommClause:
-			n.Body = expand(n.Body)
-		}
+	ir.Visit(fn, func(n ir.Node) {
+		statementLists(n, func(body *ir.Nodes) { *body = expand(*body) })
 	})
 	if len(converted) != 0 {
 		// Ordinary conversions may reserve extra space in the stack
