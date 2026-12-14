@@ -5,6 +5,7 @@
 package ld
 
 import (
+	"cmd/internal/obj"
 	"cmd/internal/objabi"
 	"cmd/link/internal/loader"
 	"cmd/link/internal/sym"
@@ -124,6 +125,8 @@ func (ctxt *Link) checkOwnershipText() {
 	nextCap := ldr.Lookup("runtime.nextslicecap", sym.SymVerABIInternal)
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
 	stackSizes := ldr.Lookup("runtime.ownershipStackSizes", 0)
+	stackCheck, openStack := lookup("StackCheck"), lookup("OpenStack")
+	stackTarget := lookup("StackTarget")
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
 	schedule, startMain, startWorker := lookup("Schedule"), lookup("StartMain"), lookup("StartWorker")
 	workerTramp, spawn, exchange := lookup("WorkerTrampoline"), lookup("Spawn"), lookup("Exchange")
@@ -151,10 +154,10 @@ func (ctxt *Link) checkOwnershipText() {
 	// have separate rules because they are necessarily taken by address.
 	callers := map[loader.Sym][]loader.Sym{
 		gogo: {dispatch, park}, run: {entry}, dispatch: {run},
-		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack},
+		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack}, openStack: {stackCheck}, stackTarget: {stackCheck},
 	}
 	var dataUsers map[loader.Sym][]loader.Sym
-	mainGUsers := []loader.Sym{run, allocStack, freeStack}
+	mainGUsers := []loader.Sym{run, allocStack, freeStack, stackCheck}
 	var workers []loader.Sym
 	workerID, info, probe := lookup("WorkerID"), lookup("ChanInfo"), lookup("ChanReady")
 	if handoff {
@@ -220,7 +223,7 @@ func (ctxt *Link) checkOwnershipText() {
 			workerG:   {schedule, parallel, workerExchange, ptrWorker, waitMatch, caller},
 			state:     {schedule, parallel, spawn, channelIndex, shared, probe, info, waitMatch, core, caller, closeChan},
 		}
-		mainGUsers = []loader.Sym{allocStack, freeStack, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller}
+		mainGUsers = []loader.Sym{allocStack, freeStack, stackCheck, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller}
 	}
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var matchWakes, cancelWakes, launchPuts, wakePuts int
@@ -268,13 +271,19 @@ func (ctxt *Link) checkOwnershipText() {
 			target := r.Sym()
 			// The growth policy may survive as an out-of-line arithmetic
 			// leaf in debug builds. It needs no executable or data dependency.
-			if s == nextCap && (r.Siz() != 0 || target != 0 && ldr.SymType(target).IsText()) {
+			if (s == nextCap || s == stackTarget) && (r.Siz() != 0 || target != 0 && ldr.SymType(target).IsText()) {
 				Exitf("ownership: %s requires a leaf growth policy", ldr.SymName(s))
 			}
 			if target == 0 {
 				continue
 			}
-			if target == stackSizes && s != allocStack && s != freeStack {
+			if target == stackCheck {
+				unit := ldr.SymUnit(s)
+				if !isText || unit == nil || !unit.Lib.Ownership || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
+					Exitf("ownership: invalid stack check in %s", ldr.SymName(s))
+				}
+			}
+			if target == stackSizes && s != allocStack && s != freeStack && s != stackCheck {
 				Exitf("ownership: %s references private stack sizes", ldr.SymName(s))
 			}
 			if target == ctxt.ownershipInitRunner && (s != main || !ctxt.ownershipCall(s, r)) ||
@@ -497,7 +506,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 				continue
 			}
 			switch name {
-			case "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipGrowSlice":
+			case "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipGrowSlice":
 				// Compiler-generated operations on the worker's own storage.
 			default:
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
@@ -633,9 +642,9 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipRunMain":
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack":
+	case "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack", "runtime.ownershipOpenStack":
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipStackAlloc", "runtime.ownershipStackFree":
+	case "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget":
 		return ownershipUserStacks() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.gogo":
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0
@@ -740,12 +749,18 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 		ctxt.Errorf(small, "ownership: stack entry selection changed during linking")
 		return
 	}
+	// The bootstrap decision used the uncut graph. Recompute heights
+	// only after validating the recursive entry points on the final text.
+	if guarded := ctxt.ownershipStackChecks(); len(guarded) != 0 {
+		sc = newStackCheck(ctxt, false)
+		sc.ownershipGuarded = guarded
+	}
 	heights := ownershipHeights{stackCheck: sc, large: make(map[loader.Sym]int)}
 	userLimit := ownershipabi.MaxStackSize - sc.callSize
-	sizes := [2]int{ownershipabi.StackSize, ownershipabi.StackSize}
+	sizes := [4]int{ownershipabi.StackSize, 0, ownershipabi.StackSize, 0}
 	for i, root := range [...]struct{ role, trampoline string }{{"main", "runtime.ownershipMainTrampoline"}, {"worker", "runtime.ownershipWorkerTrampoline"}} {
 		if root.role == "worker" && *flagEntrySymbol != ownershipHandoffEntry {
-			sizes[i] = sizes[0]
+			sizes[2*i] = sizes[0]
 			continue
 		}
 		tramp := ldr.Lookup(root.trampoline, sym.SymVerABIInternal)
@@ -760,7 +775,8 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 			return
 		}
 		const page = ownershipabi.StackPageSize
-		sizes[i] = max(sizes[i], (height+sc.callSize+page-1)&-page)
+		sizes[2*i] = max(ownershipabi.StackSize, (height+sc.callSize+page-1)&-page)
+		sizes[2*i+1] = heights.recursiveStep(tramp)
 	}
 	for _, s := range ctxt.Textp {
 		limit := systemLimit
@@ -812,14 +828,40 @@ func (sc *ownershipHeights) checkBound(s loader.Sym) int {
 	return height
 }
 
+// Only stacks that can reach a guarded entry need room to grow. Use the
+// same call edges as the height check, including package initialization.
+func (sc *ownershipHeights) recursiveStep(root loader.Sym) int {
+	if len(sc.ownershipGuarded) == 0 {
+		return 0
+	}
+	step := 0
+	seen := map[loader.Sym]bool{root: true}
+	work := []loader.Sym{root}
+	for len(work) != 0 {
+		s := work[len(work)-1]
+		work = work[:len(work)-1]
+		if sc.ownershipGuarded[s] {
+			step = max(step, sc.callSize+sc.checkBound(s))
+		}
+		_, edges := sc.computeHeight(s, true)
+		for _, e := range edges {
+			if e.target != 0 && !seen[e.target] {
+				seen[e.target] = true
+				work = append(work, e.target)
+			}
+		}
+	}
+	return step
+}
+
 // Publish the checked reservation only after the final call graph passes.
-// A runtime without the expected two-word table cannot use this ABI.
-func (ctxt *Link) setOwnershipStackSizes(sizes [2]int) {
+// A runtime without the expected pair of stack budgets cannot use this ABI.
+func (ctxt *Link) setOwnershipStackSizes(sizes [4]int) {
 	ldr := ctxt.loader
 	s := ldr.Lookup("runtime.ownershipStackSizes", 0)
 	ptr := ctxt.Arch.PtrSize
 	if s == 0 || !ldr.AttrReachable(s) || ldr.SymType(s) != sym.SNOPTRDATA || ldr.SymUnit(s) == nil ||
-		ldr.SymUnit(s).Lib.Pkg != "runtime" || ldr.SymSize(s) != int64(2*ptr) || len(ldr.Data(s)) != 2*ptr {
+		ldr.SymUnit(s).Lib.Pkg != "runtime" || ldr.SymSize(s) != int64(len(sizes)*ptr) || len(ldr.Data(s)) != len(sizes)*ptr && len(ldr.Data(s)) != (len(sizes)-1)*ptr {
 		Exitf("ownership: invalid stack reservation table")
 	}
 	if rs := ldr.Relocs(s); rs.Count() != 0 {
@@ -827,6 +869,8 @@ func (ctxt *Link) setOwnershipStackSizes(sizes [2]int) {
 	}
 	sb := ldr.MakeSymbolUpdater(s)
 	sb.MakeWritable()
+	// Object data can elide the trailing zero growth budget.
+	sb.Grow(int64(len(sizes) * ptr))
 	for i, size := range sizes {
 		sb.SetUint(ctxt.Arch, int64(i*ptr), uint64(size))
 	}
@@ -864,4 +908,65 @@ func (sc *ownershipHeights) reportOwnershipChain(s loader.Sym, remaining int) {
 		}
 	}
 	fmt.Printf("    %d bytes over limit\n", -remaining)
+}
+
+// Each function admitted here has a compiler-generated unconditional
+// entry check. Independently require that it is the first call in the
+// function and that every direct self edge is an ordinary call. Indirect
+// calls and recursion through other symbols retain the full cycle check.
+func (ctxt *Link) ownershipStackChecks() map[loader.Sym]bool {
+	ldr := ctxt.loader
+	check := ldr.Lookup("runtime.ownershipStackCheck", sym.SymVerABIInternal)
+	if check == 0 || !ldr.AttrReachable(check) {
+		return nil
+	}
+	guarded := make(map[loader.Sym]bool)
+	for _, s := range ctxt.Textp {
+		unit := ldr.SymUnit(s)
+		if unit == nil || !unit.Lib.Ownership {
+			continue
+		}
+		rs := ldr.Relocs(s)
+		called := false
+		var pcsp *obj.PCIter
+		var checkedSP int32
+		for i := 0; i < rs.Count(); i++ {
+			r := rs.At(i)
+			if !r.Type().IsDirectCall() {
+				continue
+			}
+			switch r.Sym() {
+			case check:
+				if called || !ctxt.ownershipCall(s, r) {
+					Exitf("ownership: invalid stack check ordering in %s", ldr.SymName(s))
+				}
+				pcsp = obj.NewPCIter(uint32(ctxt.Arch.MinLC))
+				pcsp.Init(ldr.Data(ldr.Pcsp(s)))
+				checkedSP = ownershipCallDepth(pcsp, r)
+				if checkedSP < 0 {
+					Exitf("ownership: invalid stack check depth in %s", ldr.SymName(s))
+				}
+				guarded[s] = true
+			case s:
+				if guarded[s] && (!ctxt.ownershipCall(s, r) || ownershipCallDepth(pcsp, r) != checkedSP) {
+					Exitf("ownership: invalid recursive call in %s", ldr.SymName(s))
+				}
+			}
+			called = true
+		}
+	}
+	return guarded
+}
+
+// GetCallerSP measures the frame at the entry check. The next activation
+// must start at that same depth, including when arguments spill to memory.
+func ownershipCallDepth(pcsp *obj.PCIter, r loader.Reloc) int32 {
+	pc := uint32(r.Off() - 1)
+	for !pcsp.Done && pc >= pcsp.NextPC {
+		pcsp.Next()
+	}
+	if pcsp.Done || pc < pcsp.PC || pc+5 > pcsp.NextPC {
+		return -1
+	}
+	return pcsp.Value
 }

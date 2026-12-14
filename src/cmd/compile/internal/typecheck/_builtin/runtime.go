@@ -330,6 +330,7 @@ func ownershipStringMapStore(m *any, key string, value uint64)
 func ownershipStringMapDelete(m *any, key string)
 func ownershipStringMapClear(m *any)
 func ownershipRunInits()
+func ownershipStackCheck()
 func ownershipConcat(parts []string) string
 func ownershipBytesString(b []byte) string
 func ownershipFreeString(s string)

@@ -112,3 +112,14 @@ TEXT runtime·ownershipProtectStack<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	TESTQ AX, AX
 	SETEQ AL
 	RET
+
+// Make only the next part of the reserved stack accessible.
+TEXT runtime·ownershipOpenStack<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVL $3, DX // PROT_READ | PROT_WRITE
+	MOVL $10, AX // mprotect
+	SYSCALL
+	TESTQ AX, AX
+	SETEQ AL
+	RET

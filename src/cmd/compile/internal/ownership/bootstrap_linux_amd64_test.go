@@ -257,7 +257,7 @@ func TestOwnershipStackHelperEdges(t *testing.T) {
 			t.Fatalf("extra reference to %s: %v\n%s", target, err, out)
 		}
 	}
-	for _, helper := range []string{"ownershipStackAlloc", "ownershipStackFree", "ownershipProtectStack"} {
+	for _, helper := range []string{"ownershipStackAlloc", "ownershipStackFree", "ownershipProtectStack", "ownershipOpenStack"} {
 		t.Run(helper, func(t *testing.T) {
 			check(t, "ownership_linux_amd64.s", "CALL runtime·ownershipRunMain<ABIInternal>(SB)", "CALL runtime·"+helper+"<ABIInternal>(SB)", "_rt0_amd64_linux_ownership_stack", helper)
 		})
@@ -477,6 +477,11 @@ func main(){v:=`+tc.main+`;c:=make(chan int);go worker(c);x:=<-c;if x==6 && v==6
 
 func checkReservationTable(t *testing.T, path string, want [2]int) {
 	t.Helper()
+	checkStackBudgets(t, path, want, [2]bool{})
+}
+
+func checkStackBudgets(t *testing.T, path string, want [2]int, recursive [2]bool) {
+	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -491,15 +496,18 @@ func checkReservationTable(t *testing.T, path string, want [2]int) {
 			continue
 		}
 		sec := f.Sections[s.Section]
-		if s.Size != 16 || sec.Flags&elf.SHF_WRITE != 0 {
+		if s.Size != 32 || sec.Flags&elf.SHF_WRITE != 0 {
 			t.Fatalf("invalid reservation table in %v", sec.Name)
 		}
-		var data [16]byte
+		var data [32]byte
 		if _, err := sec.ReadAt(data[:], int64(s.Value-sec.Addr)); err != nil {
 			t.Fatal(err)
 		}
 		for i, size := range want {
-			if got := f.ByteOrder.Uint64(data[i*8:]); got != uint64(size) {
+			if step := f.ByteOrder.Uint64(data[i*16+8:]); (step != 0) != recursive[i] || step > uint64(size) {
+				t.Fatalf("stack %d: unexpected recursive step %d", i, step)
+			}
+			if got := f.ByteOrder.Uint64(data[i*16:]); got != uint64(size) {
 				t.Fatalf("reservation %d = %d, want %d", i, got, size)
 			}
 		}

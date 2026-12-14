@@ -149,6 +149,7 @@ func Check(pkg *ir.Package) {
 			fn.Pragma |= ir.Nosplit
 			continue // the entire body is a verified allocation or projection
 		}
+		recursive := descendingRecursion(fn)
 		c := checker{fn: fn, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
 		c.planPointerStorage()
 		c.indexFacts(fn)
@@ -263,6 +264,9 @@ func Check(pkg *ir.Package) {
 				}
 			}
 		})
+		if recursive && base.Errors() == 0 {
+			guardRecursion(fn)
+		}
 		fn.Pragma |= ir.Nosplit
 	}
 	// An ordinary compiler can inline even with -N. An importing caller

@@ -274,6 +274,7 @@ var runtimeDecls = [...]struct {
 	{"ownershipStringMapDelete", funcTag, 177},
 	{"ownershipStringMapClear", funcTag, 102},
 	{"ownershipRunInits", funcTag, 9},
+	{"ownershipStackCheck", funcTag, 9},
 	{"ownershipConcat", funcTag, 178},
 	{"ownershipBytesString", funcTag, 179},
 	{"ownershipFreeString", funcTag, 31},

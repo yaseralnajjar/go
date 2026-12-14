@@ -42,15 +42,15 @@ func main(){
 
 func TestIntegerReductionBoundaries(t *testing.T) {
 	for _, tc := range []struct{ name, body, call string }{
+		{"increase", "if n<=0{return 0};return f(n+1)", "_=f(4)"},
+		{"mixed steps", "if n<=0{return 0};return f(n-1)+f(n)", "_=f(4)"},
+		{"mutable", "if n<=0{return 0};n++;return f(n-1)", "_=f(4)"},
+		{"recursive base", "if n<=0{return f(n-1)};return f(n-1)", "_=f(4)"},
 		{"negative", "if n==0{return 0};return n+f(n-1)", "_=f(-1)"},
 		{"unknown", "if n==0{return 0};return n+f(n-1)", "i:=2;_=f(i)"},
 		{"skip zero", "if n==0{return 0};return n+f(n-2)", "_=f(3)"},
-		{"non-associative", "if n<=0{return 0};return n-f(n-1)", "_=f(4)"},
-		{"side effect", "if n<=0{return 0};return log(n)+f(n-1)", "_=f(4)"},
 		{"division", "if n<=0{return 0};return 5/(n-2)+f(n-1)", "_=f(4)"},
-		{"extra call", "if n<=0{return 0};return f(n-1)+f(n-1)", "_=f(4)"},
 		{"initializer", "if n=log(n);n<=0{return 0};return n+f(n-1)", "_=f(4)"},
-		{"variable seed", "if n<=0{return n};return n+f(n-1)", "_=f(4)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -67,6 +67,26 @@ func TestIntegerReductionBoundaries(t *testing.T) {
 					t.Fatalf("expected %q for %v: %v\n%s", want, args, err, out)
 				}
 			}
+		})
+	}
+}
+
+// These bodies cannot be folded into one accumulator. A separate frame
+// for each recursive call preserves operand order and the original seed.
+func TestCheckedIntegerRecursion(t *testing.T) {
+	for _, tc := range []struct{ name, body, check, want string }{
+		{"non-associative", "if n<=0{return 0};return n-f(n-1)", "f(4)==2", "ok\n"},
+		{"side effect", "if n<=0{return 0};return log(n)+f(n-1)", "f(4)==10", "before\ncalled\ncalled\ncalled\nok\n"},
+		{"extra call", "if n<=0{return 1};return f(n-1)+f(n-1)", "f(4)==16", "ok\n"},
+		{"variable seed", "if n<=0{return n};return n+f(n-1)", "f(-7)==-7 && f(4)==10", "ok\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func log(n int) int {if n==4{println("before")}else{println("called")};return n}
+func f(n int)int{`+tc.body+`}
+func main(){if `+tc.check+` {println("ok")}}`)
+			checkProfiles(t, dir, tc.want)
 		})
 	}
 }

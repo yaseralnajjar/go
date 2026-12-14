@@ -24,6 +24,8 @@ func OwnershipPoolBits() (cells, pages uint64) {
 	return ownershipUsed.Load(), ownershipPagesUsed.Load()
 }
 
+var OwnershipStackTarget = ownershipStackTarget
+
 func OwnershipTestStackSize() uintptr {
 	s := getg().stack
 	return s.hi - s.lo

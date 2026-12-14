@@ -31,9 +31,17 @@ var _ [6 * goarch.PtrSize]byte = [unsafe.Sizeof(gobuf{})]byte{}
 // Go checks access its native status as one word even with inlining disabled.
 var _ [4]byte = [unsafe.Sizeof(atomic.Uint32{})]byte{}
 
-// Freeze the two reservations in read-only storage when linking a
-// checked executable. Tagged runtime tests use the default sizes.
-var ownershipStackSizes = [2]uintptr{ownershipabi.StackSize, ownershipabi.StackSize}
+// The linker publishes the initial main and worker heights and the
+// maximum stack needed for one guarded recursive activation.
+type ownershipStackBudget struct {
+	initial uintptr
+	step    uintptr
+}
+
+var ownershipStackSizes = [2]ownershipStackBudget{
+	{initial: ownershipabi.StackSize},
+	{initial: ownershipabi.StackSize},
+}
 
 var _ [goarch.DefaultPhysPageSize]byte = [ownershipabi.StackPageSize]byte{}
 
@@ -50,19 +58,24 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 		gp.sched.lr != 0 || gp.sched.bp != 0 {
 		ownershipFatal()
 	}
-	size := ownershipStackSizes[1]
+	budget := ownershipStackSizes[1]
 	if gp == &ownershipMainG {
-		size = ownershipStackSizes[0]
+		budget = ownershipStackSizes[0]
 	}
+	size := budget.initial
 	if size < ownershipabi.StackSize || size > ownershipabi.MaxStackSize || size%ownershipabi.StackPageSize != 0 {
 		ownershipFatal()
 	}
-	base := ownershipMap(2 * size)
-	if !ownershipProtectStack(base, size) {
-		ownershipUnmap(uintptr(base), 2*size)
+	reserve := size
+	if budget.step != 0 {
+		reserve = ownershipabi.MaxStackSize
+	}
+	base := ownershipMap(2 * reserve)
+	if !ownershipProtectStack(base, 2*reserve-size) {
+		ownershipUnmap(uintptr(base), 2*reserve)
 		ownershipFatal()
 	}
-	usable := unsafe.Add(base, size)
+	usable := unsafe.Add(base, 2*reserve-size)
 	lo := uintptr(usable)
 	gp.stack = stack{lo: lo, hi: lo + size}
 	gp.stackguard0 = lo + stackGuard
@@ -77,11 +90,20 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 //go:nosplit
 //go:nowritebarrierrec
 func ownershipStackFree(gp *g) {
-	size := ownershipStackSizes[1]
+	budget := ownershipStackSizes[1]
 	if gp == &ownershipMainG {
-		size = ownershipStackSizes[0]
+		budget = ownershipStackSizes[0]
 	}
+	size := budget.initial
 	stk := gp.stack
+	reserve := size
+	if budget.step != 0 {
+		reserve = ownershipabi.MaxStackSize
+		size = stk.hi - stk.lo
+		if size < budget.initial || size > reserve || size%ownershipabi.StackPageSize != 0 || stk.hi < 2*reserve {
+			ownershipFatal()
+		}
+	}
 	status := (*uint32)(unsafe.Pointer(&gp.atomicstatus))
 	if getg() != getg().m.g0 || gp.m != nil || getg().m.curg == gp ||
 		(*status != _Gidle && *status != _Gdead) || gp.waiting != nil || gp.schedlink != 0 ||
@@ -98,10 +120,10 @@ func ownershipStackFree(gp *g) {
 	gp.stackguard1 = 0
 	gp.stack = stack{}
 	*status = _Gidle
-	ownershipUnmap(stk.lo-size, 2*size)
+	ownershipUnmap(stk.hi-2*reserve, 2*reserve)
 }
 
-// ownershipProtectStack protects only the lower half of a fresh mapping.
+// ownershipProtectStack protects the guard and unused stack reservation.
 //
 //go:noescape
 func ownershipProtectStack(base unsafe.Pointer, size uintptr) bool
@@ -385,4 +407,56 @@ func ownershipRunInits() {
 func ownershipWriteln(s string) {
 	ownershipWrite(s)
 	ownershipWrite("\n")
+}
+
+// The current activation, including this check, fits on entry. Ensure
+// that its next recursive call can reach the same check. The interval
+// grows downwards without moving frames or changing interior pointers.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipStackCheck() {
+	gp := getg()
+	sp := sys.GetCallerSP()
+	need := ownershipStackSizes[1].step
+	if gp == &ownershipMainG {
+		need = ownershipStackSizes[0].step
+	}
+	lo, hi := gp.stack.lo, gp.stack.hi
+	if sp < lo || sp > hi || need == 0 {
+		ownershipFatal()
+	}
+	if sp-lo >= need {
+		return
+	}
+	size := ownershipStackTarget(hi-lo, hi-sp, need)
+	if size == 0 {
+		ownershipFatal()
+	}
+	next := hi - size
+	if !ownershipOpenStack(next, lo-next) {
+		ownershipFatal()
+	}
+	gp.stack.lo = next
+	gp.stackguard0 = next + stackGuard
+	gp.stackguard1 = gp.stackguard0
+}
+
+func ownershipOpenStack(base, size uintptr) bool
+
+// ownershipStackTarget returns the smallest doubled reservation that
+// fits the next activation, capped at the stack limit. A zero target
+// means the request is invalid or would reach the permanent guard.
+//
+//go:nosplit
+func ownershipStackTarget(size, used, need uintptr) uintptr {
+	if size < ownershipabi.StackSize || size > ownershipabi.MaxStackSize || size%ownershipabi.StackPageSize != 0 ||
+		used > size || need == 0 || need > ownershipabi.MaxStackSize-used {
+		return 0
+	}
+	for size < used+need {
+		size = min(2*size, ownershipabi.MaxStackSize)
+	}
+	return size
 }

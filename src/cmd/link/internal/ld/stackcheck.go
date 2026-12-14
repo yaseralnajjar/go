@@ -22,7 +22,8 @@ type stackCheck struct {
 
 	// height records the maximum number of bytes a function and
 	// its callees can add to the stack without a split check.
-	height map[loader.Sym]int16
+	height           map[loader.Sym]int16
+	ownershipGuarded map[loader.Sym]bool // self calls with a checked stack budget
 
 	// graph records the out-edges from each symbol. This is only
 	// populated on a second pass if the first pass reveals an
@@ -283,6 +284,10 @@ func (sc *stackCheck) computeHeight(sym loader.Sym, graph bool) (int, []stackChe
 					target = stackCheckIndirect
 				} else {
 					target = r.Sym()
+					if target == sym && sc.ownershipGuarded[sym] {
+						// The next activation receives a separate budget.
+						target = 0
+					}
 				}
 				addEdge(growth, target)
 			}

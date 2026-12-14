@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"internal/abi/ownershipabi"
 	"internal/testenv"
+	"math/bits"
 	"os"
 	"os/exec"
 	"runtime"
@@ -154,4 +155,33 @@ func BenchmarkOwnershipGuardedStack(b *testing.B) {
 		s.Alloc()
 		s.Free()
 	}
+}
+
+// Compare the growth loop with a closed form based on the ratio of
+// required to current space. Include page counts that are not powers of two.
+func FuzzOwnershipStackTarget(f *testing.F) {
+	const page, limit = ownershipabi.StackPageSize, ownershipabi.MaxStackSize
+	for _, seed := range [][3]uint64{
+		{4 * page, 0, 1}, {4 * page, 4 * page, 1}, {5 * page, 4 * page, page}, {5 * page, 4 * page, page + 1},
+		{17 * page, 17 * page, limit - 17*page}, {limit, limit, 1}, {limit, limit - 1, 1},
+		{1, 0, 1}, {0, 0, 0}, {limit - 1, 0, 1}, {limit, 1, ^uint64(0)}, {limit, ^uint64(0), 1},
+	} {
+		f.Add(seed[0], seed[1], seed[2])
+	}
+	f.Fuzz(func(t *testing.T, size, used, need uint64) {
+		check := func(size, used, need uint64) {
+			t.Helper()
+			got := runtime.OwnershipStackTarget(uintptr(size), uintptr(used), uintptr(need))
+			var want uint64
+			if size >= ownershipabi.StackSize && size <= limit && size%page == 0 && used <= size && need > 0 && need <= limit && used+need <= limit {
+				want = min(size<<bits.Len64((used+need-1)/size), limit)
+			}
+			if uint64(got) != want {
+				t.Fatalf("size %d used %d need %d: got %d, want %d", size, used, need, got, want)
+			}
+		}
+		check(size, used, need)
+		aligned := ownershipabi.StackSize + size%((limit-ownershipabi.StackSize)/page+1)*page
+		check(aligned, used%(aligned+1), need%(limit+1))
+	})
 }
