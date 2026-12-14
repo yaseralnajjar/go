@@ -231,12 +231,12 @@ func reusePointerElement(idx *ir.IndexExpr) bool {
 		return false
 	}
 	t := idx.Type().Elem()
-	return scalar(t) || aggregateArgument(t)
+	return scalar(t) || smallAggregate(t)
 }
 
 func (c *checker) elementLiteral(v ir.Node) ir.Node {
 	lit, ok := v.(*ir.AddrExpr)
-	if ok && lit.Op() == ir.OPTRLIT && lit.Prealloc == nil && aggregateArgument(lit.X.Type()) && c.plainLiteral(lit.X) {
+	if ok && lit.Op() == ir.OPTRLIT && lit.Prealloc == nil && smallAggregate(lit.X.Type()) && c.plainLiteral(lit.X) {
 		return lit.X
 	}
 	return nil

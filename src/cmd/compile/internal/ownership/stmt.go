@@ -235,7 +235,11 @@ func (c *checker) copyOperand(n ir.Node) {
 	if c.plainLiteral(n) {
 		return
 	}
-	if aggregateArgument(n.Type()) {
+	if smallAggregate(n.Type()) {
+		if call, ok := n.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC && len(call.Init()) == 0 && !call.GoDefer {
+			c.call(call, false)
+			return
+		}
 		c.place(n)
 		return
 	}
@@ -257,7 +261,7 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 	// destinations. Keep the assignment intact so order can save indices
 	// and operands before the first store. Map writes have separate lowering.
 	for _, v := range n.Lhs {
-		if !ir.IsBlank(v) && (!copyValue(v.Type()) && !aggregateArgument(v.Type()) && !EmptyStruct(v.Type()) || v.Op() == ir.OINDEXMAP) {
+		if !ir.IsBlank(v) && (!copyResult(v.Type()) && !EmptyStruct(v.Type()) || v.Op() == ir.OINDEXMAP) {
 			reject(n, "unsupported statement "+n.Op().String())
 			return
 		}
@@ -617,7 +621,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			n.Results = ir.Nodes{ir.NewZero(n.Pos(), c.fn.Type().Result(0).Type)}
 		}
 		if c.fn.Type().NumResults() > 1 {
-			return c.scalarReturn(n)
+			return c.tupleReturn(n)
 		}
 		var moved ir.Node
 		var prefix ir.Nodes
@@ -655,7 +659,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 					n.Results[i] = v
 				}
 			} else {
-				c.value(v)
+				c.copyOperand(v)
 			}
 			if len(c.defers) != 0 {
 				// A deferred call may observe or modify a named result.
@@ -688,13 +692,13 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {
 			return c.printString(n)
 		}
-		if fn := directTarget(n); fn != nil && !n.GoDefer && len(n.Init()) == 0 && fn.Type().NumResults() > 1 && scalarResults(fn.Type()) {
+		if fn := directTarget(n); fn != nil && !n.GoDefer && len(n.Init()) == 0 && fn.Type().NumResults() > 1 && plainResults(fn.Type()) {
 			return c.discardValues(n, fn)
 		}
 		c.call(n, false)
 		if fn := directTarget(n); c.signals[fn] != nil {
 			if c.signals.value(fn) {
-				reject(n, "panicking scalar helper requires a checked assignment or return")
+				reject(n, "panicking helper requires a checked value use")
 				return n
 			}
 			if c.signals.owner(fn) {

@@ -257,6 +257,42 @@ func logicalFaults(stmt ir.Node) (*ir.LogicalExpr, []termGuard) {
 	return root, result
 }
 
+// An imported caller can supply any integer or slice length. Look for
+// checks on unmodified inputs before the first branch or defer. Beyond
+// that point, control flow may already exclude the fault. Leave such
+// operations to the ordinary SSA proofs and final linker check.
+func entryFault(fn *ir.Func) ir.Node {
+	input := func(x ir.Node) bool {
+		p, ok := x.(*ir.Name)
+		return ok && p.Class == ir.PPARAM && p.Curfn == fn && !ir.Reassigned(p)
+	}
+	for _, stmt := range fn.Body {
+		for _, site := range faultSites(stmt) {
+			switch n := site.(type) {
+			case *ir.BinaryExpr:
+				if input(n.Y) {
+					return site
+				}
+			case *ir.AssignOpStmt:
+				if input(n.Y) {
+					return site
+				}
+			case *ir.IndexExpr:
+				if input(n.X) && (view(n.X.Type()) || n.X.Type().IsString()) ||
+					input(n.Index) && n.Index.Type().IsSigned() {
+					return site
+				}
+			}
+		}
+		switch stmt.Op() {
+		case ir.ODCL, ir.OAS, ir.OASOP, ir.OAS2:
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
 func implicitFault(stmt ir.Node) bool {
 	if faultSites(stmt) != nil || receiveIndex(stmt) != nil {
 		return true

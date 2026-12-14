@@ -13,22 +13,52 @@ import (
 	"cmd/internal/src"
 )
 
-func copyResults(sig *types.Type) bool {
-	for _, result := range sig.Results() {
-		if !copyValue(result.Type) {
+func plainResult(t *types.Type) bool { return scalar(t) || smallAggregate(t) }
+
+func copyResult(t *types.Type) bool { return plainResult(t) || t.IsString() }
+
+func resultsMatch(sig *types.Type, match func(*types.Type) bool) bool {
+	for _, f := range sig.Results() {
+		if !match(f.Type) {
 			return false
 		}
 	}
 	return true
 }
 
-func scalarResults(sig *types.Type) bool {
-	for _, result := range sig.Results() {
-		if !scalar(result.Type) {
-			return false
-		}
+func copyResults(sig *types.Type) bool   { return resultsMatch(sig, copyResult) }
+func plainResults(sig *types.Type) bool  { return resultsMatch(sig, plainResult) }
+func scalarResults(sig *types.Type) bool { return resultsMatch(sig, scalar) }
+
+// replaceResults changes the checked calling convention only after
+// type checking. Keep the leading result fields and parameter names
+// referenced by the body. Imported declarations have no local slots.
+func replaceResults(fn *ir.Func, drop int, extra ...types.Kind) {
+	// SSA substitutes intrinsics by symbol and assumes their original
+	// result shape even when their fallback Go bodies contain a panic.
+	if ir.IsIntrinsicSym(fn.Sym()) {
+		reject(fn, "cannot change the result convention of an intrinsic")
+		return
 	}
-	return true
+	sig := fn.Type()
+	keep := sig.NumResults() - drop
+	results := slices.Clone(sig.Results()[:keep])
+	local := fn.Sym().Pkg == types.LocalPkg
+	if local && drop != 0 {
+		fn.Dcl = slices.Delete(fn.Dcl, sig.NumParams()+keep, sig.NumParams()+sig.NumResults())
+	}
+	for _, kind := range extra {
+		f := types.NewField(fn.Pos(), nil, types.Types[kind])
+		if local {
+			out := ir.NewNameAt(f.Pos, fn.Sym().Pkg.LookupNum("~r", len(results)), f.Type)
+			out.Class, out.Curfn = ir.PPARAMOUT, fn
+			f.Nname = out
+			fn.Dcl = slices.Insert(fn.Dcl, sig.NumParams()+len(results), out)
+		}
+		results = append(results, f)
+	}
+	fn.Pragma |= ir.Noinline
+	fn.Nname.SetType(types.NewSignature(nil, sig.Params(), results))
 }
 
 // multiExpr in noder assigns the call to temporaries in the initializer
@@ -58,8 +88,8 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 			continue
 		}
 		name, ok := dst.(*ir.Name)
-		if !ok || !copyValue(name.Type()) || !types.Identical(name.Type(), inner.Lhs[i].Type()) {
-			reject(dst, "multiple results require scalar variable destinations")
+		if !ok || !copyResult(name.Type()) || !types.Identical(name.Type(), inner.Lhs[i].Type()) {
+			reject(dst, "multiple results require plain variable destinations")
 			return
 		}
 		c.write(name)
@@ -116,7 +146,7 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 			call.Type() != nil && call.Type().IsFuncArgStruct() && slices.Equal(call.Type().Fields(), sig.Results()[:count])
 	}
 	if !direct || !matches || !copyResults(sig) || !inner.Def && !sig.HasShape() {
-		reject(call, "multiple results require a direct function with scalar results")
+		reject(call, "multiple results require a direct function with copyable results")
 		return false
 	}
 	seen := make(map[*ir.Name]bool, count)
@@ -164,10 +194,10 @@ func (c *checker) currentResults(pos src.XPos, success bool) ir.Nodes {
 	return values
 }
 
-// scalarReturn preserves Go's parallel return assignment. Evaluate the
+// tupleReturn preserves Go's parallel return assignment. Evaluate the
 // operands together before running any deferred calls or releasing storage.
 // A deferred callee may read or change a named result.
-func (c *checker) scalarReturn(ret *ir.ReturnStmt) ir.Node {
+func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 	if len(ret.Results) > 0 && resultCallInit(ret.Results[0]) != nil {
 		// As in a short declaration, noder attached the call and all
 		// output temporaries to the first value.
@@ -180,7 +210,7 @@ func (c *checker) scalarReturn(ret *ir.ReturnStmt) ir.Node {
 		c.checkResultTemps(inner, ret.Results, first.X)
 	} else {
 		for _, v := range ret.Results {
-			c.value(v)
+			c.copyOperand(v)
 		}
 	}
 	if c.signals.value(c.fn) {

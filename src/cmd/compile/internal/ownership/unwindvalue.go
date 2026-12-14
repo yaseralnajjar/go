@@ -13,7 +13,7 @@ import (
 )
 
 // Scalar results have no spare sentinel. After unwindPlan.declare a
-// fallible helper with scalar results also returns a final failure bit.
+// fallible helper with pointer-free results also returns a final failure bit.
 func (signals unwindPlan) value(fn *ir.Func) bool {
 	return signals[fn] != nil && fn.Type().NumResults() > 1
 }
@@ -41,7 +41,7 @@ func discardedResult(parent ir.Node, call *ir.CallExpr) bool {
 	return false
 }
 
-// A direct call with discarded scalar results has no destination to
+// A direct call with discarded pointer-free results has no destination to
 // commit. Still validate argument loans and consume any failure bit.
 func (c *checker) discardValues(call *ir.CallExpr, fn *ir.Func) ir.Node {
 	c.checkedCall(call, false)
@@ -72,19 +72,70 @@ func valueOperand(stmt ir.Node) *ir.Node {
 	return nil
 }
 
-// parallelValues identifies expressions whose calls can be staged
-// before the assignment. No destination has an address computation to
-// preserve. Keep calls in source order and leave ordinary scalar reads
-// in the assignment, as in walk's ordering of calls before plain names.
-func parallelValues(stmt ir.Node) ir.Nodes {
+// valueCalls returns the call slots of an eagerly evaluated pointer-free
+// expression in lexical order. Only cross operations that cannot fail.
+// A short-circuit operand, an index, or a trapping operation would need
+// its own evaluation point. Stage nested arguments before their
+// caller, leaving other argument lists intact for normal loan checking.
+func valueCalls(stmt ir.Node) []*ir.Node {
+	var calls []*ir.Node
+	var collect func(*ir.Node) bool
+	collect = func(slot *ir.Node) bool {
+		v := *slot
+		if v == nil || len(v.Init()) != 0 || v.Type() == nil || !plainResult(v.Type()) {
+			return false
+		}
+		switch n := v.(type) {
+		case *ir.CallExpr:
+			if directTarget(n) == nil || n.GoDefer {
+				return false
+			}
+			start := len(calls)
+			for i := range n.Args {
+				if !collect(&n.Args[i]) {
+					calls = calls[:start]
+					break
+				}
+			}
+			calls = append(calls, slot)
+			return true
+		case *ir.BinaryExpr:
+			switch n.Op() {
+			case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT,
+				ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+				return collect(&n.X) && collect(&n.Y)
+			}
+		case *ir.UnaryExpr:
+			switch n.Op() {
+			case ir.OPLUS, ir.ONEG, ir.OBITNOT, ir.ONOT:
+				return collect(&n.X)
+			}
+		case *ir.ConvExpr:
+			return (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && collect(&n.X)
+		default:
+			return v.Op() == ir.ONAME || v.Op() == ir.OLITERAL
+		}
+		return false
+	}
+	if slot := valueOperand(stmt); slot != nil {
+		if !collect(slot) {
+			return nil
+		}
+		return calls
+	}
 	var values ir.Nodes
 	switch n := stmt.(type) {
+	case *ir.IfStmt:
+		if !collect(&n.Cond) {
+			return nil
+		}
+		return calls
 	case *ir.AssignListStmt:
 		if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
 			return nil
 		}
 		for _, dst := range n.Lhs {
-			if dst.Op() != ir.ONAME || !ir.IsBlank(dst) && !scalar(dst.Type()) {
+			if dst.Op() != ir.ONAME || !ir.IsBlank(dst) && !plainResult(dst.Type()) {
 				return nil
 			}
 		}
@@ -92,76 +143,52 @@ func parallelValues(stmt ir.Node) ir.Nodes {
 	case *ir.ReturnStmt:
 		values = n.Results
 	}
-	if len(values) < 2 {
-		return nil
-	}
-	for _, v := range values {
-		if len(v.Init()) != 0 || v.Type() == nil || !scalar(v.Type()) {
-			return nil
-		}
-		switch v.Op() {
-		case ir.ONAME, ir.OLITERAL:
-		case ir.OCALLFUNC:
-			if directTarget(v) == nil {
-				return nil
-			}
-		default:
+	for i := range values {
+		if !collect(&values[i]) {
 			return nil
 		}
 	}
-	return values
+	return calls
 }
 
-// Preserve assignment order. Check both outputs in temporary slots before
-// updating a destination that may be observed by deferred calls. Returning
-// a checked result stages it in exactly the same way.
+// Stage every call, including infallible siblings, before committing
+// any destination. As in walk, calls precede ordinary scalar reads.
 func (c *checker) guardValue(stmt ir.Node) {
 	if len(c.signals) == 0 {
 		return
 	}
-	if slot := valueOperand(stmt); slot != nil {
-		if fn := directTarget(*slot); c.signals.value(fn) {
-			*slot = c.stagedValue(stmt, (*slot).(*ir.CallExpr), fn)
-		}
+	calls := valueCalls(stmt)
+	if !slices.ContainsFunc(calls, func(slot *ir.Node) bool { return c.signals.value(directTarget(*slot)) }) {
 		return
 	}
-	values := parallelValues(stmt)
-	if !slices.ContainsFunc(values, func(v ir.Node) bool { return c.signals.value(directTarget(v)) }) {
-		return
-	}
-	// A successful earlier call can change state seen by a later one.
-	// Stage the infallible calls too. Only commit once all have returned.
-	for i, v := range values {
-		fn := directTarget(v)
-		if fn == nil {
+	for _, slot := range calls {
+		call := (*slot).(*ir.CallExpr)
+		if fn := directTarget(call); c.signals.value(fn) {
+			*slot = c.stagedValue(stmt, call, fn)
 			continue
 		}
-		if c.signals.value(fn) {
-			values[i] = c.stagedValue(stmt, v.(*ir.CallExpr), fn)
-			continue
-		}
-		c.value(v)
-		tmp := typecheck.TempAt(v.Pos(), c.fn, v.Type())
-		stmt.(ir.InitNode).PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(v.Pos(), tmp, v)))
-		values[i] = tmp
+		c.copyOperand(call)
+		tmp := typecheck.TempAt(call.Pos(), c.fn, call.Type())
+		stmt.(ir.InitNode).PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(call.Pos(), tmp, call)))
+		*slot = tmp
 	}
 }
 
 func (c *checker) stagedValue(stmt ir.Node, call *ir.CallExpr, fn *ir.Func) ir.Node {
 	if len(call.Init()) != 0 || call.GoDefer || call.Type() != fn.Type().Result(0).Type {
-		reject(call, "panicking scalar call requires a direct assignment or return")
+		reject(call, "panicking call needs an immediate result check")
 		return call
 	}
 	c.checkedCall(call, false)
-	value, check := c.scalarGuard(call, fn, nil)
+	value, check := c.singleResultGuard(call, fn, nil)
 	stmt.(ir.InitNode).PtrInit().Append(check)
 	return value
 }
 
-// scalarGuard runs rollback before unwinding. A parallel assignment
+// singleResultGuard runs rollback before unwinding. A parallel assignment
 // can own fresh pointer temporaries that are not yet in the frame's
 // normal drop list.
-func (c *checker) scalarGuard(call *ir.CallExpr, fn *ir.Func, rollback ir.Nodes) (*ir.Name, ir.Node) {
+func (c *checker) singleResultGuard(call *ir.CallExpr, fn *ir.Func, rollback ir.Nodes) (*ir.Name, ir.Node) {
 	pos := call.Pos()
 	value := typecheck.TempAt(pos, c.fn, call.Type())
 	assign := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{value}, ir.Nodes{call})
@@ -195,7 +222,7 @@ func (signals unwindPlan) checkedValue(block *ir.BlockStmt) *ir.AssignListStmt {
 		return nil
 	}
 	last := len(as.Lhs) - 1
-	if fn.Type().NumResults() != len(as.Lhs) || fn.Type().Result(last).Type != types.Types[types.TBOOL] || !scalarResults(fn.Type()) {
+	if fn.Type().NumResults() != len(as.Lhs) || fn.Type().Result(last).Type != types.Types[types.TBOOL] || !plainResults(fn.Type()) {
 		return nil
 	}
 	slots := make(map[ir.Node]bool, len(as.Lhs))

@@ -106,3 +106,45 @@ func TestIntervalRecord(t *testing.T) {
 		})
 	}
 }
+
+func TestNonzeroDivisors(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Offset int16
+func signed(d int)int{if 0==d{return 0};return 30/d}
+func wide(d Offset)int64{if d!=0{return 17%int64(d)};return 0}
+func positive(d uint64)uint64{if d==0{return 0};return 62/d}
+func negative(d int)int{if d>=0{return 0};return 48/d}
+func ok(d int)bool{return d==0 || 18/d==6}
+func main(){
+ if signed(-3)==-10 && signed(0)==0 && wide(-5)==2 && wide(0)==0 &&
+ positive(2)==31 && positive(0)==0 && negative(-8)==-6 && negative(0)==0 &&
+ ok(0) && ok(3) && !ok(1) {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRejectZeroDivisors(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"wrong edge", "if d!=0{return 1};return 8/d"},
+		{"joined", "if d!=0{_=8/d};return 8/d"},
+		{"disjunction", "if d!=0 || d==0{return 8/d};return 0"},
+		{"short circuit", "if d!=0 || 8/d==1{return 1};return 0"},
+		{"reassigned", "if d==0{return 0};d--;return 8/d"},
+		{"shadow", "if d==0{return 0};{d:=d-1;return 8/d}"},
+		{"narrowed", "if d==0{return 0};return int(8%int8(d))"},
+		{"indirect", "if d==0{return 0};zero(&d);return 8/d"},
+		{"loop", "for i:=0;i<d;i++{if d==0{return 0}};return 8/d"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc zero(p *int){*p=0}\nfunc div(d int)int{"+tc.body+"}\nfunc main(){_=div(256)}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "panicdivide") {
+				t.Fatalf("expected an unproved division: %v %s", err, out)
+			}
+		})
+	}
+}

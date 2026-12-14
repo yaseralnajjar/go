@@ -120,6 +120,17 @@ func rangeGuard(fn *ir.Func, r *ir.OwnershipRange) ir.Node {
 type intLimit struct {
 	x         *ir.Name
 	low, high int64
+	nonzero   bool
+}
+
+// Excluding zero allows negative divisors. Keep this fact separate
+// from the nonnegative intervals used for argument contracts.
+func (c *checker) excludeZero(v ir.Node) {
+	x, ok := v.(*ir.Name)
+	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsInteger() || ir.Reassigned(x) {
+		return
+	}
+	c.intLimits = append(c.intLimits, intLimit{x: x, low: -1, high: math.MaxInt64, nonzero: true})
 }
 
 // ordered has already normalized the direction of the comparison.
@@ -129,7 +140,7 @@ func (c *checker) intLimit(v ir.Node, k int64, lower, strict bool) {
 	if !ok || x.Curfn != c.fn || x.IsClosureVar() || x.Type() != types.Types[types.TINT] || ir.Reassigned(x) {
 		return
 	}
-	f := intLimit{x, -1, math.MaxInt64}
+	f := intLimit{x: x, low: -1, high: math.MaxInt64}
 	if lower {
 		if strict && k < math.MaxInt64 {
 			k++
@@ -185,14 +196,21 @@ func (c *checker) provesRange(v ir.Node, r *ir.OwnershipRange) bool {
 	return a >= 0 && a <= b && d >= 0 && d <= e && b <= r.High-e && a+d >= r.Low
 }
 
-// Only a full-width conversion preserves every positive int value.
-func (c *checker) positiveDivisor(v ir.Node) bool {
+// Narrowing can turn a nonzero integer into zero.
+func (c *checker) nonzeroDivisor(v ir.Node) bool {
 	if conv, ok := v.(*ir.ConvExpr); ok && (conv.Op() == ir.OCONVNOP || conv.Op() == ir.OCONV) &&
-		conv.Type().IsInteger() && conv.Type().Size() >= conv.X.Type().Size() {
+		conv.Type().IsInteger() && conv.X.Type().IsInteger() && conv.Type().Size() >= conv.X.Type().Size() {
 		v = conv.X
 	}
+	if x, ok := v.(*ir.Name); ok {
+		for _, f := range c.intLimits {
+			if f.x == x && f.nonzero {
+				return true
+			}
+		}
+	}
 	low, high := c.integerBounds(v)
-	return low > 0 && low <= high
+	return low > 0 && low <= high || high < 0
 }
 
 func (c *checker) checkRange(call *ir.CallExpr, fn *ir.Func, r *ir.OwnershipRange, deferred bool) {

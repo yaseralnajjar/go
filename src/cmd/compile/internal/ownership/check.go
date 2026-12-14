@@ -33,7 +33,7 @@ func plain(t *types.Type) bool {
 
 // A small pointer-free aggregate is copied in full across the call.
 // The caller and callee have distinct storage, with no alias to track.
-func aggregateArgument(t *types.Type) bool {
+func smallAggregate(t *types.Type) bool {
 	return t != nil && (t.IsStruct() || t.IsArray()) && !t.HasPointers() && t.Size() > 0 && t.Size() <= 128
 }
 
@@ -178,6 +178,9 @@ func Check(pkg *ir.Package) {
 		return // lowering requires a complete plan
 	}
 	signals.declare(pkg)
+	if base.Errors() != before {
+		return
+	}
 	for _, fn := range checked {
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
 			checkAtomic(pkg, fn)
@@ -201,7 +204,7 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || !copyResults(fn.Type())) {
-			reject(fn, "multiple results require a named function returning integers or booleans or static strings")
+			reject(fn, "multiple results require a named function returning scalars, static strings or small pointer-free aggregates")
 			continue
 		}
 		if call := workerWrapper(fn, functions); call != nil {
@@ -287,7 +290,7 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		for i, f := range fn.Type().ParamsResults() {
-			if i < fn.Type().NumParams() && (aggregateArgument(f.Type) || stringList(f.Type)) {
+			if smallAggregate(f.Type) || i < fn.Type().NumParams() && stringList(f.Type) {
 				continue
 			}
 			if x, ok := f.Nname.(*ir.Name); ok && c.shared[x] {

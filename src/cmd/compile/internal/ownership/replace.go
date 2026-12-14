@@ -59,7 +59,7 @@ func pointerAssignment(n *ir.AssignListStmt) bool {
 		switch {
 		case pointer(x.Type()):
 			hasPointer = true
-		case scalar(x.Type()) && x.Op() == ir.ONAME:
+		case plainResult(x.Type()) && x.Op() == ir.ONAME:
 		default:
 			return false
 		}
@@ -67,10 +67,10 @@ func pointerAssignment(n *ir.AssignListStmt) bool {
 	return hasPointer
 }
 
-// A mixed assignment stages scalar calls in the same order as fresh
+// A mixed assignment stages pointer-free calls in the same order as fresh
 // owners. A plain input name must have a value that is stable across
 // those calls, since the original assignment can read it later.
-func stableScalar(v ir.Node) bool {
+func stableInput(v ir.Node) bool {
 	switch x := v.(type) {
 	case *ir.Name:
 		return (x.Class == ir.PAUTO || x.Class == ir.PPARAM || x.Class == ir.PPARAMOUT) && !x.Addrtaken() && !x.IsClosureVar()
@@ -128,9 +128,9 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 			reject(n, "pointer replacement requires whole local variables")
 			return n
 		}
-		if scalar(p.Type()) {
+		if plainResult(p.Type()) {
 			if p.Class != ir.PAUTO && p.Class != ir.PPARAM && p.Class != ir.PPARAMOUT || p.IsClosureVar() || p.AutoTemp() {
-				reject(n, "mixed assignment requires local scalar destinations")
+				reject(n, "mixed assignment requires local pointer-free destinations")
 				return n
 			}
 			c.write(p)
@@ -160,12 +160,12 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 			reject(n, "pointer replacement requires matching operand types")
 			return n
 		}
-		if scalar(lhs[i].Type()) {
-			if !stableScalar(v) {
+		if plainResult(lhs[i].Type()) {
+			if !stableInput(v) || smallAggregate(v.Type()) && v.Op() != ir.OCALLFUNC {
 				reject(n, "mixed assignment requires a stable scalar or a direct call")
 				return n
 			}
-			c.value(v)
+			c.copyOperand(v)
 			continue
 		}
 		switch v := v.(type) {
@@ -227,7 +227,7 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 			}
 			if c.signals.value(fn) {
 				var check ir.Node
-				temps[i], check = c.scalarGuard(v.(*ir.CallExpr), fn, rollback)
+				temps[i], check = c.singleResultGuard(v.(*ir.CallExpr), fn, rollback)
 				body = append(body, check)
 			} else {
 				temps[i] = typecheck.TempAt(pos, c.fn, v.Type())
@@ -256,7 +256,7 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 	var retained *ir.Name
 	for i, x := range lhs {
 		p := x.(*ir.Name)
-		if scalar(p.Type()) {
+		if plainResult(p.Type()) {
 			assign(p, temps[i])
 			continue
 		}

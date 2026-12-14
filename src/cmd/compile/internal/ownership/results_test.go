@@ -119,15 +119,15 @@ func TestScalarCallResultRejections(t *testing.T) {
 		{"rangeDefer", "", "for range 2 {defer leaf.Three(0)}", "must be assigned to scalar variables"},
 		{"aliasBlank", "", "x:=3; _,_=leaf.Write(&x,&x)", "overlapping exclusive borrows"},
 		{"overlappingStores", "func update(p,q *int){ *p,*q=1,2 }", "n:=0; update(&n,&n)", "overlapping exclusive borrows"},
-		{"projection", "", "var a [1]int; a[0],_,_=leaf.Three(0)", "scalar variable destinations"},
+		{"projection", "", "var a [1]int; a[0],_,_=leaf.Three(0)", "plain variable destinations"},
 		{"argument", "func use(a int,b byte,c int){}", "use(leaf.Three(0))", "assigned before use"},
 		{"spawn", "", "go leaf.Three(0)", "worker"},
 		{"immediate", "", "_,_=func()(int,bool){return 1,true}()", "multiple results require"},
 		{"closure", "", "f:=func()(int,bool){return 1,true};_,_=f()", "multiple results require"},
 		{"interface", "type I interface{ Pair()(int,bool) }; type N int; func(n N) Pair()(int,bool){return int(n),true}", "var i I=N(1);\n_,_=i.Pair()", "main.go:5:4: ownership: multiple results require a direct function call"},
 		{"method owner", "type N int;func(n N) Pair()(*int,bool){return new(int),true}", "_,_=N(1).Pair()", "unsupported function declaration"},
-		{"pointer", "func pair()(*int,bool){return new(int),true}", "", "returning integers or booleans"},
-		{"slice", "func pair(s []int)([]int,int){return s,0}", "", "returning integers or booleans"},
+		{"pointer", "func pair()(*int,bool){return new(int),true}", "", "returning scalars"},
+		{"slice", "func pair(s []int)([]int,int){return s,0}", "", "returning scalars"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\n"+tc.decl+"\nfunc main(){_,_,_=leaf.Three(0);"+tc.body+"}")
@@ -155,7 +155,7 @@ func TestScalarResultSummary(t *testing.T) {
 	if bytes.Count(archive, proof) != 1 {
 		t.Fatal("missing unique multiple-result proof")
 	}
-	for _, tag := range []byte{1, 4, 5, 6} {
+	for _, tag := range []byte{1, 4, 5, 6, 8, 10} {
 		want := "result kind does not match signature"
 		if tag == 4 {
 			// The next byte is a zero length in a prefix contract.

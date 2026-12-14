@@ -61,7 +61,7 @@ func checkedElementSource(f *forwardFlow, point *flowPoint, src *ir.Name) bool {
 	dst, ok := as.X.(*ir.StarExpr)
 	v, named := as.Y.(*ir.Name)
 	if !ok || dst.X != src || !named || !v.AutoTemp() || v.Curfn != src.Curfn ||
-		!types.Identical(v.Type(), src.Type().Elem()) || !aggregateArgument(v.Type()) {
+		!types.Identical(v.Type(), src.Type().Elem()) || !smallAggregate(v.Type()) {
 		return false
 	}
 	alloc, ok := previous().(*ir.AssignStmt)

@@ -52,7 +52,7 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"unused", "func fail(){panic(1)};func main(){}", "panic requires"},
 		{"deferred", "func fail(){panic(1)};func main(){" + guard + "defer fail()}", "direct checked call"},
 		{"worker", "func fail(c chan int){panic(1)};func main(){" + guard + "c:=make(chan int);go fail(c)}", "panic requires"},
-		{"nested result", "func fail()int{panic(1)};func main(){" + guard + "_=1+fail()}", "panicking scalar helper"},
+		{"short-circuit result", "func falseVar()bool{return false};func fail()int{panic(1)};func main(){" + guard + "_=falseVar() && fail()==0}", "panicking helper"},
 		{"late", "func main(){panic(1);" + guard + "}", "panic requires"},
 		{"conditional", "func main(){b:=true;if b{" + guard + "};panic(1)}", "panic requires"},
 		{"owner payload", "func main(){" + guard + "p:=new(int); panic(p)}", "scalar or static string"},
@@ -346,10 +346,10 @@ func main(){
 }
 
 func TestRecoveryCaptureRejections(t *testing.T) {
-	const scalar = "recovery handler may capture only integer or boolean"
+	const scalar = "recovery handler may capture only scalar slots"
 	for _, tc := range []struct{ name, body, want string }{
 		{"pointer", "x:=new(int);defer func(){if recover()!=nil{*x++}}();panic(1)", scalar},
-		{"array", "var x [2]int;defer func(){if recover()!=nil{x[0]++}}();panic(1)", scalar},
+		{"large array", "var x [129]byte;defer func(){if recover()!=nil{x[0]++}}();panic(1)", scalar},
 		{"string", "x:=\"s\";defer func(){if recover()!=nil{println(x)}}();panic(1)", scalar},
 		{"outer frame", "x:=1;func(){defer func(){if recover()!=nil{x++}}();panic(1)}()", scalar},
 		{"nested literal", "x:=1;defer func(){if recover()!=nil{func(){x++}()}}();panic(1)", "cannot contain a nested function literal"},

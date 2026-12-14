@@ -261,6 +261,10 @@ func (c *checker) compareBounds(n *ir.BinaryExpr, truth bool) {
 		if truth == (n.Op() == ir.OEQ) {
 			c.ordered(x, y, false)
 			c.ordered(y, x, false)
+		} else if integerLiteral(x, 0) {
+			c.excludeZero(y)
+		} else if integerLiteral(y, 0) {
+			c.excludeZero(x)
 		}
 	case ir.OLT, ir.OLE, ir.OGT, ir.OGE:
 		if truth != (n.Op() == ir.OLT || n.Op() == ir.OLE) {

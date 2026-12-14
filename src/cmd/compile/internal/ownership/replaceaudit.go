@@ -21,7 +21,7 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 	want := make(map[*ir.Name]ir.Node)
 	for i, x := range lhs {
 		p := x.(*ir.Name)
-		if scalar(p.Type()) {
+		if plainResult(p.Type()) {
 			continue
 		}
 		if p.Defn != source {
@@ -50,9 +50,9 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 			var failed ir.Node
 			value := signals.checkedValue(b)
 			if value != nil {
-				if len(value.Lhs) != 2 || !scalar(lhs[eval].Type()) || value.Rhs[0] != rhs[eval] || value.Lhs[0].Type() != lhs[eval].Type() ||
+				if len(value.Lhs) != 2 || !plainResult(lhs[eval].Type()) || value.Rhs[0] != rhs[eval] || value.Lhs[0].Type() != lhs[eval].Type() ||
 					slots[value.Lhs[0].(*ir.Name)] != nil || slots[value.Lhs[1].(*ir.Name)] != nil {
-					return "changed guarded scalar evaluation"
+					return "changed guarded value evaluation"
 				}
 				failed = value.Lhs[0]
 			} else if checkedAcquisition(b) {
@@ -63,7 +63,7 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 			guard := b.List[1].(*ir.IfStmt)
 			k := 0
 			for i := eval - 1; i >= 0; i-- {
-				if scalar(lhs[i].Type()) || rhs[i].Op() == ir.ONAME {
+				if plainResult(lhs[i].Type()) || rhs[i].Op() == ir.ONAME {
 					continue
 				}
 				if k >= len(guard.Body) {
@@ -128,9 +128,9 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 				continue
 			}
 			q, ok := n.Y.(*ir.Name)
-			if scalar(p.Type()) {
+			if plainResult(p.Type()) {
 				if !ok || !q.AutoTemp() || store >= len(lhs) || lhs[store] != p || slots[q] != rhs[store] {
-					return "changed scalar store"
+					return "changed value store"
 				}
 				store++
 				continue

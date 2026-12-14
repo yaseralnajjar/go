@@ -604,6 +604,7 @@ func ownershipStackCheck() {
 	lo, hi := gp.stack.lo, gp.stack.hi
 	if sp < lo || sp > hi || need == 0 {
 		ownershipFatal()
+		return
 	}
 	if sp-lo >= need {
 		return
@@ -611,10 +612,12 @@ func ownershipStackCheck() {
 	size := ownershipStackTarget(hi-lo, hi-sp, need)
 	if size == 0 {
 		ownershipFatal()
+		return
 	}
 	next := hi - size
 	if !ownershipOpenStack(next, lo-next) {
 		ownershipFatal()
+		return
 	}
 	gp.stack.lo = next
 	gp.stackguard0 = next + stackGuard

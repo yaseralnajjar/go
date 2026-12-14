@@ -156,6 +156,9 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(2), trailer(2, stringViewResult, []byte{2}))
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
 	f.Add(uint16(0), summaryMagic)
+	f.Add(uint16(1), trailer(1, staticErrorResult, []byte{0}))
+	f.Add(uint16(0), trailer(0, fallibleValuesResult, nil))
+	f.Add(uint16(1), trailer(1, fallibleOwnerResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, rangeStringResult, []byte{1, 2, 36, 0}))
 	f.Add(uint16(1), trailer(1, prefixResult, []byte{4, littleEndian, 1}))
 	f.Fuzz(func(t *testing.T, count uint16, data string) {
@@ -173,6 +176,13 @@ func FuzzReadSummary(f *testing.F) {
 			tail = append(tail, fact.ReadOnly...)
 		}
 		tag := fact.Result
+		if fact.ErrorResult {
+			tag = staticErrorResult
+		} else if fact.Unwinds && fact.Result == 0 {
+			tag = fallibleValuesResult
+		} else if fact.Unwinds {
+			tag = fallibleOwnerResult
+		}
 		if fact.IntRange != nil {
 			tag = rangeStringResult
 			tail = append(appendRange(nil, fact.IntRange), tail...)
@@ -300,5 +310,67 @@ func TestInvalidCloneSummary(t *testing.T) {
 		if err := ReadSummary(strings.NewReader(wire), fn); err == nil || err.Error() != "result kind does not match signature" {
 			t.Errorf("%s: unexpected summary validation: %v", tc.name, err)
 		}
+	}
+}
+
+func TestRejectFallibleSummary(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	ptr := types.NewPtr(word)
+	for _, tc := range []struct {
+		name     string
+		arg, out *types.Type
+		named    bool
+	}{
+		{"unexported", word, ptr, false},
+		{"NamedResult", word, ptr, true},
+		{"Scalar", word, word, false},
+		{"FreshString", word, types.Types[types.TSTRING], false},
+		{"Alias", ptr, ptr, false},
+		{"ZeroSized", word, types.NewPtr(types.NewArray(word, 0)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := types.NewPkg("test/factory", "factory")
+			arg := types.NewField(pos, pkg.Lookup("arg"), tc.arg)
+			var result *types.Sym
+			if tc.named {
+				result = pkg.Lookup("result")
+			}
+			out := types.NewField(pos, result, tc.out)
+			fn := ir.NewFunc(pos, pos, pkg.Lookup(tc.name), types.NewSignature(nil, []*types.Field{arg}, []*types.Field{out}))
+			wire := trailer(1, fallibleOwnerResult, []byte{0})
+			if err := ReadSummary(strings.NewReader(wire), fn); err == nil {
+				t.Fatal("accepted incompatible failure effect")
+			}
+		})
+	}
+}
+
+func TestRejectFailureValuesSummary(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	for _, tc := range []struct {
+		name string
+		out  *types.Type
+		mask byte
+	}{
+		{"private", word, 0},
+		{"Pointer", types.NewPtr(word), 0},
+		{"String", types.Types[types.TSTRING], 0},
+		{"Array", types.NewArray(word, 17), 0},
+		{"ScalarMask", word, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := types.NewPkg("test/values", "values")
+			arg := types.NewField(pos, pkg.Lookup("n"), word)
+			out := types.NewField(pos, nil, tc.out)
+			fn := ir.NewFunc(pos, pos, pkg.Lookup(tc.name), types.NewSignature(nil, []*types.Field{arg}, []*types.Field{out}))
+			wire := trailer(1, fallibleValuesResult, []byte{tc.mask})
+			if err := ReadSummary(strings.NewReader(wire), fn); err == nil {
+				t.Fatal("accepted incompatible result or loan")
+			}
+		})
 	}
 }

@@ -85,6 +85,11 @@ func (c *checker) value(v ir.Node) {
 		ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
 		n := v.(*ir.BinaryExpr)
 		if n.Op() == ir.OEQ || n.Op() == ir.ONE {
+			if smallAggregate(n.X.Type()) && smallAggregate(n.Y.Type()) {
+				c.copyOperand(n.X)
+				c.copyOperand(n.Y)
+				return
+			}
 			if ir.IsNil(n.Y) && stringList(n.X.Type()) {
 				c.owner(n.X)
 				return
@@ -108,7 +113,7 @@ func (c *checker) value(v ir.Node) {
 			c.tables.checkColumn(n)
 		}
 		if n.Op() == ir.ODIV || n.Op() == ir.OMOD {
-			if c.positiveDivisor(n.Y) {
+			if c.nonzeroDivisor(n.Y) {
 				n.SetBounded(true)
 			}
 		}
@@ -354,6 +359,14 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		return
 	}
 	summary, certified := typecheck.Target.OwnershipSummaries[fn]
+	if summary.ErrorResult && (!checkedErrorSignature(fn.Type()) || n.Type() != fn.Type().ResultsTuple()) {
+		reject(n, "missing error result conversion for "+fn.Sym().Name)
+		return
+	}
+	if summary.Unwinds && c.signals[fn] == nil {
+		reject(n, "missing failure propagation plan for "+fn.Sym().Name)
+		return
+	}
 	if summary.MinLength != 0 {
 		c.checkPrefix(n, fn, summary.MinLength, deferred)
 	}
@@ -399,7 +412,11 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		if method && i == 0 && emptyReceiver(a) {
 			continue
 		}
-		if aggregateArgument(a.Type()) || method && i == 0 && plain(a.Type()) && !scalar(a.Type()) {
+		if smallAggregate(a.Type()) {
+			c.copyOperand(a)
+			continue
+		}
+		if method && i == 0 && plain(a.Type()) && !scalar(a.Type()) {
 			if !c.plainLiteral(a) {
 				c.place(a)
 			}

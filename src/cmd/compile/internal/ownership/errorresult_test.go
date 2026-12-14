@@ -91,3 +91,72 @@ func TestPrivateErrorReject(t *testing.T) {
 		})
 	}
 }
+
+const exportedErrors = `package leaf
+import "errors"
+type ID [16]byte
+func Parse(s string)(ID,error){
+	var id ID
+	if len(s)!=16{return id,errors.New("length")}
+	for i:=range 16{id[i]=s[i]}
+	return id,nil
+}
+func Validate(v int)error{
+	if v<0{return errors.New("")}
+	return nil
+}
+func Count(a,b *int)(int,error){
+	if *a<0{return 0,errors.New("negative")}
+	return *a+*b,nil
+}
+func Change(a,b *int)(int,error){
+	*a=*b+1
+	if *a==0{return 0,errors.New("zero")}
+	return *a,nil
+}`
+
+func TestImportedErrorResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", exportedErrors)
+	write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+func Decode(s string)(leaf.ID,bool){
+	id,err:=leaf.Parse(s)
+	return id,err==nil
+}
+func Sum(a,b *int)int{
+	n,e:=leaf.Count(a,b)
+	if e!=nil{return -1}
+	return n
+}`)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/leaf";"example.org/check/mid")
+func main(){
+	id,err:=leaf.Parse("abcdefghijklmnop")
+	if err!=nil || id[0]!='a' || id[15]!='p'{return}
+	bad,e:=leaf.Parse("short")
+	if e==nil || e.Error()!="length" || bad!=(leaf.ID{}){return}
+	if v:=leaf.Validate(-1);v==nil || v.Error()!=""{return}
+	if ok:=leaf.Validate(0);ok!=nil{return}
+	a,b:=2,-1
+	if mid.Sum(&a,&a)!=4{return}
+	x,c:=leaf.Change(&a,&b)
+	if c==nil || c.Error()!="zero" || x!=0 || a!=0{return}
+	val,ok:=mid.Decode("abcdefghijklmnop")
+	if ok && val==id{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRejectImportedErrorResult(t *testing.T) {
+	rejectImportedCalls(t, exportedErrors, []invalidImportCall{
+		{"unguarded", "e:=leaf.Validate(1);println(e.Error())"},
+		{"escape", "e:=leaf.Validate(1);_= &e"},
+		{"wrong branch", "e:=leaf.Validate(1);if e==nil{println(e.Error())}"},
+		{"discard", "leaf.Validate(-1)"},
+		{"indirect", "f:=leaf.Validate;e:=f(0);if e!=nil{return}"},
+		{"defer", "defer leaf.Validate(-1)"},
+		{"overlap", "a:=1;_,e:=leaf.Change(&a,&a);if e!=nil{return}"},
+		{"propagate", "id,e:=leaf.Parse(\"\");_=id;_=e"},
+	})
+}

@@ -71,7 +71,7 @@ func recoveryHandlers(funcs []*ir.Func, late map[*ir.CallExpr]int) recoverySites
 	return handlers
 }
 
-// bindRecoveryCaptures turns each scalar capture into a borrow of the
+// bindRecoveryCaptures turns each pointer-free capture into a borrow of the
 // enclosing slot. A handler can run at several different exits. Passing
 // addresses at those exits preserves writes by intervening defers without
 // creating a closure object or cloning a closure body.
@@ -89,7 +89,7 @@ func bindRecoveryCaptures(host *ir.Func, call *ir.CallExpr, lit *ir.ClosureExpr)
 		return false
 	}
 	var owners map[*ir.Name]bool
-	const invalid = "recovery handler may capture only integer or boolean slots or read-only local owners"
+	const invalid = "recovery handler may capture only scalar slots, small pointer-free aggregates or read-only local owners"
 	for _, v := range fn.ClosureVars {
 		x := v.Outer
 		if x != nil && x.Curfn == host && x.Class == ir.PAUTO && !x.AutoTemp() && !x.Addrtaken() && pointer(x.Type()) {
@@ -99,7 +99,7 @@ func bindRecoveryCaptures(host *ir.Func, call *ir.CallExpr, lit *ir.ClosureExpr)
 			owners[v] = true
 			continue
 		}
-		if x == nil || x.Curfn != host || !scalar(x.Type()) || x.AutoTemp() ||
+		if x == nil || x.Curfn != host || !plainResult(x.Type()) || x.AutoTemp() ||
 			x.Class != ir.PAUTO && x.Class != ir.PPARAM && x.Class != ir.PPARAMOUT {
 			reject(v, invalid)
 			return false
@@ -123,7 +123,7 @@ func bindRecoveryCaptures(host *ir.Func, call *ir.CallExpr, lit *ir.ClosureExpr)
 }
 
 // liftCaptures turns the closure environment into leading pointer
-// arguments. A scalar is borrowed by address. A pointer capture
+// arguments. A pointer-free value is borrowed by address. A pointer capture
 // borrows the current pointee when the call executes.
 func liftCaptures(fn *ir.Func) {
 	params := make([]*types.Field, len(fn.ClosureVars))
@@ -191,7 +191,7 @@ func (c *checker) localPanic(n *ir.UnaryExpr) ir.Node {
 func (c *checker) unwind(at ir.Node) ir.Nodes {
 	owner := c.signals.owner(c.fn) && !c.canRecover
 	if !owner && (!c.canRecover && c.signals[c.fn] == nil || !copyResults(c.fn.Type())) {
-		reject(at, "panic requires a recovery handler and integer or boolean results")
+		reject(at, "panic requires a recovery handler and copyable results")
 		return nil
 	}
 	pos := at.Pos()

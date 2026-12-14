@@ -89,7 +89,7 @@ func singleReturn(n ir.Node) ir.Node {
 }
 
 func integerLiteral(n ir.Node, v int64) bool {
-	return len(n.Init()) == 0 && ir.IsSmallIntConst(n) && ir.Int64Val(n) == v
+	return len(n.Init()) == 0 && ir.IsConst(n, constant.Int) && ir.IsSmallIntConst(n) && ir.Int64Val(n) == v
 }
 
 func pureTerm(n ir.Node, param *ir.Name) bool {

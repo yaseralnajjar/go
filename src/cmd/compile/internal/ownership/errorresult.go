@@ -14,17 +14,36 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// An unnamed, final error result can be represented by static text
-// and a presence bit. An empty message is still a non-nil error.
-// Change only private signatures whose every use is rewritten below.
+// A final unnamed error may follow one unnamed pointer-free result.
+// The checked ABI replaces that error with static text and a presence
+// bit. An empty message still denotes a non-nil error.
+func errorSignature(sig *types.Type) bool {
+	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() {
+		return false
+	}
+	n := sig.NumResults()
+	return (n == 1 || n == 2 && plainResult(sig.Result(0).Type) && sig.Result(0).Sym == nil) &&
+		sig.Result(n-1).Type == types.ErrorType && sig.Result(n-1).Sym == nil
+}
+
+func checkedErrorSignature(sig *types.Type) bool {
+	n := sig.NumResults()
+	return (n == 2 || n == 3 && plainResult(sig.Result(0).Type) && sig.Result(0).Sym == nil) &&
+		sig.Result(n-2).Type == types.Types[types.TSTRING] && sig.Result(n-1).Type == types.Types[types.TBOOL]
+}
+
 func lowerErrorResults(pkg *ir.Package) {
 	changed := make(map[*ir.Func]bool)
+	for fn, fact := range pkg.OwnershipSummaries {
+		if fact.ErrorResult {
+			replaceResults(fn, 1, types.TSTRING, types.TBOOL)
+			changed[fn] = true
+		}
+	}
 	for _, fn := range pkg.Funcs {
 		t := fn.Type()
 		n := t.NumResults()
-		if !concreteBody(fn) || types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 ||
-			t.IsVariadic() || n < 1 || n > 2 || t.Result(n-1).Type != types.ErrorType || t.Result(n-1).Sym != nil ||
-			n == 2 && (!scalar(t.Result(0).Type) || t.Result(0).Sym != nil) {
+		if !concreteBody(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !errorSignature(t) {
 			continue
 		}
 		var returns []*ir.ReturnStmt
@@ -55,17 +74,7 @@ func lowerErrorResults(pkg *ir.Package) {
 			ret.Results = append(ret.Results, ir.NewBool(ret.Pos(), msg != nil))
 		}
 
-		results := slices.Clone(t.Results()[:n-1])
-		fn.Dcl = slices.Delete(fn.Dcl, t.NumParams()+n-1, t.NumParams()+n)
-		for _, kind := range []types.Kind{types.TSTRING, types.TBOOL} {
-			f := types.NewField(fn.Pos(), nil, types.Types[kind])
-			out := ir.NewNameAt(f.Pos, fn.Sym().Pkg.LookupNum("~r", len(results)), f.Type)
-			out.Class, out.Curfn = ir.PPARAMOUT, fn
-			f.Nname = out
-			fn.Dcl = slices.Insert(fn.Dcl, t.NumParams()+len(results), out)
-			results = append(results, f)
-		}
-		fn.Nname.SetType(types.NewSignature(nil, t.Params(), results))
+		replaceResults(fn, 1, types.TSTRING, types.TBOOL)
 	}
 	if len(changed) == 0 {
 		return
@@ -89,7 +98,7 @@ func staticMessage(v ir.Node) bool {
 type errorBinding struct{ text, present *ir.Name }
 
 // Recognize the exact results and temporary nodes emitted by multiExpr.
-// Reuse the existing scalar result and call. Do not discard a conversion,
+// Reuse the existing first result and call. Do not discard a conversion,
 // initializer or assignment to a user-visible destination.
 func errorAssignment(n ir.Node) (*ir.Name, *ir.CallExpr) {
 	switch as := n.(type) {
@@ -238,7 +247,7 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool) {
 			if x.Class == ir.PFUNC && changed[x.Func] {
 				call, ok := parent.(*ir.CallExpr)
 				if !ok || !calls[call] || call.Fun != x {
-					reject(n, "private error result requires a direct short declaration")
+					reject(n, "error result requires a direct short declaration")
 					return true
 				}
 			}

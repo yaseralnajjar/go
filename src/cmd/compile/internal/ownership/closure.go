@@ -101,7 +101,7 @@ func planClosures(fn *ir.Func) map[*ir.Name]*ir.OwnershipClosure {
 // without extending any other allocation's lifetime. Walk rechecks it
 // after escape analysis chooses the capture representation.
 func ValueCapture(t *types.Type) bool {
-	return scalar(t) || aggregateArgument(t)
+	return scalar(t) || smallAggregate(t)
 }
 
 func callbackSignature(fn *ir.Func) bool {
@@ -110,7 +110,7 @@ func callbackSignature(fn *ir.Func) bool {
 		return false
 	}
 	for i, p := range t.ParamsResults() {
-		if !scalar(p.Type) && !(i < t.NumParams() && aggregateArgument(p.Type)) {
+		if !scalar(p.Type) && !(i < t.NumParams() && smallAggregate(p.Type)) {
 			return false
 		}
 	}

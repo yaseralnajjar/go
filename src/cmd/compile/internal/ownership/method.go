@@ -10,7 +10,7 @@ import (
 )
 
 // A method may borrow its receiver and arguments for the call. Keep
-// results scalar so no borrow can follow a receiver out of the frame.
+// results pointer-free so no borrow can follow a receiver out of the frame.
 func supportedMethod(fn *ir.Func) bool {
 	t := fn.Type()
 	recv := t.Recv()
@@ -30,11 +30,11 @@ func supportedMethod(fn *ir.Func) bool {
 		return false
 	}
 	for _, f := range t.Params() {
-		if !copyValue(f.Type) && !aggregateArgument(f.Type) && !pointer(f.Type) && !view(f.Type) {
+		if !copyValue(f.Type) && !smallAggregate(f.Type) && !pointer(f.Type) && !view(f.Type) {
 			return false
 		}
 	}
-	return scalarResults(t)
+	return plainResults(t)
 }
 
 func (c *checker) methodTarget(call *ir.CallExpr, sel *ir.SelectorExpr, deferred bool) *ir.Func {

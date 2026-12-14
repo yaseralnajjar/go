@@ -89,8 +89,8 @@ func TestUnwindParallelReject(t *testing.T) {
 	dir := setup(t)
 	for _, body := range []string{
 		"var a [1]int;a[first()],_=step(1,1),step(2,0)",
-		"_,_=step(1,1),1+step(2,0)",
-		"_,_=step(1,1),step(step(2,0),0)",
+		"d:=first();_,_=step(1,1),d/step(2,0)",
+		"d:=first();_,_=step(1,1),step(1/d,step(2,0))",
 	} {
 		write(t, dir, "main.go", parallelHelpers+"func main(){defer func(){if recover()!=nil{}}();"+body+"}")
 		if out, err := build(t, dir); err != nil {
@@ -200,3 +200,60 @@ func TestUnwindTupleReject(t *testing.T) {
 }
 
 const tupleHandler = "defer func(){if recover()!=nil{}}();"
+
+func TestUnwindExpressions(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", exportingValues)
+	write(t, dir, "main.go", strings.Replace(parallelHelpers, "package main", "package main\nimport \"example.org/check/leaf\"", 1)+`
+func pair(stop int)(x,y int){
+	x,y=7,8
+	defer func(){if recover()!=nil{println("pair")}}()
+	x,y=2*first()+step(2,stop),int(int32(step(3,stop)))-step(4,stop)
+	return
+}
+func condition(stop int)(value int){
+	defer func(){if recover()!=nil{value=-1}}()
+	if first()+step(2,stop)==step(3,stop)+10{return 42}
+	return 0
+}
+func implicit(n int)(value int){
+	defer func(){if recover()!=nil{value=-1}}()
+	return first()+quotient(n)*step(3,0)
+}
+func combine(x,y int)int{visited=visited*10+4;return x+y}
+func nested(stop int)(value int){
+	defer func(){if recover()!=nil{value=-1}}()
+	return combine(first()+step(2,stop),step(3,stop))
+}
+func imported(n int)(value int){
+	defer func(){if recover()!=nil{value=-1}}()
+	return 1+leaf.Next(n)-leaf.Next(n-1)
+}
+func main(){
+	x,y:=pair(2)
+	if x!=7||y!=8||visited!=12{return}
+	visited=0
+	x,y=pair(4)
+	if x!=7||y!=8||visited!=1234{return}
+	visited=0
+	x,y=pair(0)
+	if x!=34||y!=-1||visited!=1234{return}
+	visited=0
+	if condition(2)!=-1||visited!=12{return}
+	visited=0
+	if condition(0)!=42||visited!=123{return}
+	visited=0
+	if implicit(0)!=-1||visited!=12{return}
+	visited=0
+	if implicit(2)!=89||visited!=123{return}
+	visited=0
+	if nested(2)!=-1||visited!=12{return}
+	visited=0
+	if nested(3)!=-1||visited!=123{return}
+	visited=0
+	if nested(0)!=36||visited!=1234{return}
+	if imported(0)!=-1||imported(1)!=-1||imported(2)!=2{return}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "pair\npair\nok\n")
+}

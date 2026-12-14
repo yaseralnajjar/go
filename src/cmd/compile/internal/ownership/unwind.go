@@ -11,12 +11,12 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A private helper can report an escaping panic with one extra bool
+// A checked function can report an escaping panic with one extra bool
 // or a nil owner. The only supported observation of the panic value is
 // the non-nil test in recoveryHandlers. Retain the first uncovered site.
 type unwindPlan map[*ir.Func]ir.Node
 
-// A checked fresh owner is non-nil. A private helper can therefore
+// A checked fresh owner is non-nil. A checked function can therefore
 // signal failure with nil without changing the successful call ABI.
 func (signals unwindPlan) owner(fn *ir.Func) bool {
 	return signals[fn] != nil && freshPointerType(fn.Type())
@@ -50,6 +50,7 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 	}
 	var roots []*ir.Func
 	edges := make(map[*ir.Func][]*ir.Func)
+	staged := make(map[*ir.CallExpr]bool)
 	for _, caller := range pkg.Funcs {
 		protected := false
 		for _, stmt := range caller.Body {
@@ -59,6 +60,9 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 			}
 			var visit func(ir.Node, ir.Node, ir.Node) bool
 			visit = func(n, parent, outer ir.Node) bool {
+				for _, slot := range valueCalls(n) {
+					staged[(*slot).(*ir.CallExpr)] = true
+				}
 				if name, ok := n.(*ir.Name); ok && name.Class == ir.PFUNC && allowed[name.Func] {
 					fn := name.Func
 					call, direct := parent.(*ir.CallExpr)
@@ -66,7 +70,7 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 						delete(allowed, fn)
 						return false
 					}
-					if fn.Type().NumResults() != 0 && !resultSite(fn, outer, call) {
+					if fn.Type().NumResults() != 0 && !staged[call] && !resultSite(fn, outer, call) {
 						delete(allowed, fn)
 						return false
 					}
@@ -130,12 +134,11 @@ func resultSite(fn *ir.Func, parent ir.Node, call *ir.CallExpr) bool {
 		as, ok := parent.(*ir.AssignListStmt)
 		return ok && as.Op() == ir.OAS2FUNC && as.Def && len(as.Rhs) == 1 && as.Rhs[0] == call && len(call.Init()) == 0
 	}
-	if scalar(fn.Type().Result(0).Type) {
+	if plainResult(fn.Type().Result(0).Type) {
 		if as, ok := parent.(*ir.AssignListStmt); ok && pointerAssignment(as) {
 			return slices.Contains(as.Rhs, ir.Node(call)) && len(call.Init()) == 0
 		}
-		slot := valueOperand(parent)
-		return slot != nil && *slot == call && len(call.Init()) == 0 || slices.Contains(parallelValues(parent), ir.Node(call))
+		return false
 	}
 	switch as := parent.(type) {
 	case *ir.AssignStmt:
@@ -146,6 +149,27 @@ func resultSite(fn *ir.Func, parent ir.Node, call *ir.CallExpr) bool {
 	return false
 }
 
+// An exported failure edge can cross package boundaries only through
+// direct calls with checked summaries. Pointer-free results carry no aliases,
+// so normal argument loans can end on either return edge. Require
+// owner factories to take only pointer-free arguments.
+func exportedSignal(fn *ir.Func) bool {
+	sig := fn.Type()
+	if !types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" || sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() {
+		return false
+	}
+	values := plainResults(sig)
+	if !values && (!freshPointerType(sig) || sig.Result(0).Sym != nil) {
+		return false
+	}
+	for _, p := range sig.Params() {
+		if !plainResult(p.Type) && !(values && borrowFormal(p)) {
+			return false
+		}
+	}
+	return true
+}
+
 func privateHelper(fn *ir.Func) bool {
 	t := fn.Type()
 	if !concreteBody(fn) || t.IsVariadic() || types.IsExported(fn.Sym().Name) ||
@@ -153,15 +177,26 @@ func privateHelper(fn *ir.Func) bool {
 		types.LocalPkg.Name == "main" && fn.Sym().Name == "main" {
 		return false
 	}
-	return freshPointerType(t) || scalarResults(t)
+	return freshPointerType(t) || plainResults(t)
 }
 
 // Propagate faults along unprotected return edges until no new frame
 // needs a signal. An unconditional recovery handler cuts those edges.
 // Each function joins the worklist at most once, even in a cycle.
 func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool, recursive recursionPlan) unwindPlan {
-	if len(handlers) == 0 {
-		return nil // localPanic will reject any panic
+	// Import the obligation even if the only reference takes the
+	// address of the function. verify must see every indirect use.
+	signals := make(unwindPlan)
+	for fn, fact := range pkg.OwnershipSummaries {
+		if !local[fn] && fact.Unwinds {
+			signals[fn] = fn.Nname
+		}
+	}
+	boundary := func(fn *ir.Func) bool {
+		return types.LocalPkg.Name != "main" && concreteBody(fn) && exportedSignal(fn)
+	}
+	if len(handlers) == 0 && len(signals) == 0 && !slices.ContainsFunc(pkg.Funcs, boundary) {
+		return nil
 	}
 	type edge struct {
 		caller *ir.Func
@@ -169,8 +204,10 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 	}
 	callers := make(map[*ir.Func][]edge)
 	called := make(map[*ir.Func]bool)
-	implicit := protectedHelpers(pkg, handlers, local, recursive)
-	signals := make(unwindPlan)
+	var implicit map[*ir.Func]bool
+	if len(handlers) != 0 {
+		implicit = protectedHelpers(pkg, handlers, local, recursive)
+	}
 	var work []*ir.Func
 	mark := func(fn *ir.Func, at ir.Node) {
 		if signals[fn] == nil {
@@ -182,6 +219,11 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 		if !local[fn] {
 			continue
 		}
+		if boundary(fn) && pkg.OwnershipSummaries[fn].MinLength == 0 {
+			if site := entryFault(fn); site != nil {
+				mark(fn, site)
+			}
+		}
 		protected := false
 		for _, stmt := range fn.Body {
 			if handlers[stmt] {
@@ -189,7 +231,11 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 				continue
 			}
 			ir.Visit(stmt, func(n ir.Node) {
-				if target := directTarget(n); local[target] {
+				target := directTarget(n)
+				if !protected && !local[target] && signals[target] != nil {
+					mark(fn, n)
+				}
+				if local[target] {
 					called[target] = true
 					if !protected {
 						callers[target] = append(callers[target], edge{fn, n})
@@ -219,12 +265,12 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 			reject(fn, "panicking helper cannot be recursive without guarded descent and protected callers")
 			continue
 		}
-		if !called[fn] || !privateHelper(fn) {
+		if !boundary(fn) && (!called[fn] || !privateHelper(fn)) {
 			at := signals[fn]
 			if at.Op() == ir.OPANIC {
-				reject(at, "panic requires an earlier unconditional recovery handler here or in a checked caller of a private helper returning no result, scalar values or a fresh owner")
+				reject(at, "panic requires an earlier unconditional recovery handler here or in a checked caller of a private helper returning no result, pointer-free values or a fresh owner")
 			} else {
-				reject(at, "call to panicking helper requires an earlier unconditional recovery handler here or in a checked caller of a private helper returning no result, scalar values or a fresh owner")
+				reject(at, "call to panicking helper requires an earlier unconditional recovery handler here or in a checked caller of a private helper returning no result, pointer-free values or a fresh owner")
 			}
 		}
 	}
@@ -235,35 +281,35 @@ func (signals unwindPlan) declare(pkg *ir.Package) {
 	if len(signals) == 0 {
 		return
 	}
+	// The public signature in unified IR remains the source signature.
+	// Restore the checked ABI only after type checking the caller. An
+	// imported declaration has no local result variables to allocate.
+	for fn, fact := range pkg.OwnershipSummaries {
+		if fact.Unwinds && !signals.owner(fn) {
+			replaceResults(fn, 0, types.TBOOL)
+		}
+	}
 	for _, fn := range pkg.Funcs {
 		if signals[fn] == nil {
 			continue
 		}
-		if signals.owner(fn) {
-			saveSummary(pkg, fn, ir.OwnershipSummary{Unwinds: true})
+		if fact := pkg.OwnershipSummaries[fn]; fact.Result != 0 || fact.MinLength != 0 || fact.ErrorResult || fact.Frozen {
+			reject(fn, "failure propagation conflicts with the function ownership contract")
 			continue
 		}
-		// Follow ir.Func.DeclareParams without rebuilding parameter names
-		// already referenced by the typed body.
-		pos := fn.Pos()
-		results := fn.Type().Results()
-		out := ir.NewNameAt(pos, fn.Sym().Pkg.LookupNum("~r", len(results)), types.Types[types.TBOOL])
-		out.Class, out.Curfn = ir.PPARAMOUT, fn
-		result := types.NewField(pos, nil, out.Type())
-		result.Nname = out
-		params := fn.Type().Params()
-		fn.Dcl = slices.Insert(fn.Dcl, len(params)+len(results), out)
-		fn.Nname.SetType(types.NewSignature(nil, params, append(slices.Clone(results), result)))
+		if !signals.owner(fn) {
+			replaceResults(fn, 0, types.TBOOL)
+		}
 		saveSummary(pkg, fn, ir.OwnershipSummary{Unwinds: true})
 	}
 }
 
 // verify checks every reference after lowering, including generated calls
 // and hidden operands. Each call supplies the condition of an unwind
-// check, a guarded scalar result or a guarded acquisition. No go, defer
+// check, a guarded value or a guarded acquisition. No go, defer
 // or function value can discard the signal.
 func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
-	if len(handlers) == 0 {
+	if len(handlers) == 0 && len(signals) == 0 {
 		return
 	}
 	guarded := make(map[*ir.AssignStmt]bool)
@@ -289,7 +335,7 @@ func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
 			if signals.value(name.Func) {
 				as, _ := grandparent.(*ir.AssignListStmt)
 				if !values[as] || call == nil || as.Rhs[0] != call || call.Fun != name || name != name.Func.Nname {
-					reject(name, "panicking scalar helper requires a checked assignment or return")
+					reject(name, "panicking helper requires a checked value use")
 				}
 				return false
 			}

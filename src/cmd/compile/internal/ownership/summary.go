@@ -19,15 +19,18 @@ import (
 )
 
 const (
-	summaryMagic      = "GoOB"
-	freshResult       = 1
-	fixedSliceResult  = 2
-	viewResult        = 3
-	prefixResult      = 4 // scalar or void, with a slice length precondition
-	stringViewResult  = 5 // substring borrowed from the first string parameter
-	messageResult     = 6 // fresh error carrying the input string
-	rangeStringResult = 7 // fresh string with an integer argument contract
-	firstParamResult  = 8
+	summaryMagic         = "GoOB"
+	freshResult          = 1
+	fixedSliceResult     = 2
+	viewResult           = 3
+	prefixResult         = 4  // scalar or void, with a slice length precondition
+	stringViewResult     = 5  // substring borrowed from the first string parameter
+	messageResult        = 6  // fresh error carrying the input string
+	rangeStringResult    = 7  // fresh string with an integer argument contract
+	fallibleOwnerResult  = 8  // fresh owner on success, nil on failure
+	fallibleValuesResult = 9  // pointer-free results followed by a failure bit
+	staticErrorResult    = 10 // optional value, literal text and error presence
+	firstParamResult     = 11
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -122,11 +125,11 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: table-specific helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
-	if fact.ErrorResult {
+	if fact.ErrorResult && !types.IsExported(fn.Sym().Name) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: private error result %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
-	if fact.Unwinds {
+	if fact.Unwinds && !exportedSignal(fn) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
@@ -150,7 +153,21 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	w.WriteByte(objabi.OwnershipVersion)
 	var header [2 * binary.MaxVarintLen64]byte
 	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
-	if r := fact.IntRange; r != nil {
+	if fact.ErrorResult {
+		if fact.Result != 0 || fact.Unwinds || fact.MinLength != 0 || !checkedErrorSignature(fn.Type()) {
+			base.FatalfAt(fn.Pos(), "invalid checked error signature for %v", fn)
+		}
+		data = binary.AppendUvarint(data, staticErrorResult)
+	} else if fact.Unwinds {
+		switch {
+		case fact.Result == freshResult && freshPointerType(fn.Type()):
+			data = binary.AppendUvarint(data, fallibleOwnerResult)
+		case fact.Result == 0 && fn.Type().NumResults() != 0 && fn.Type().Result(fn.Type().NumResults()-1).Type == types.Types[types.TBOOL]:
+			data = binary.AppendUvarint(data, fallibleValuesResult)
+		default:
+			base.FatalfAt(fn.Pos(), "invalid failure result for %v", fn)
+		}
+	} else if r := fact.IntRange; r != nil {
 		if !validRange(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid integer contract for %v", fn)
 		}
@@ -193,7 +210,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		return err
 	}
 	validResult := fact.Result == 0 && copyResults(sig)
-	if fact.Result == messageResult {
+	if fact.ErrorResult {
+		validResult = types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" && errorSignature(sig)
+	} else if fact.Result == messageResult {
 		validResult = messageSignature(sig) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == viewResult {
 		validResult = viewSignature(fn) && !readsParam(fact.ReadOnly, 0)
@@ -206,7 +225,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	} else if fact.Result != 0 {
 		validResult = sig.NumResults() == 1 && (pointer(sig.Result(0).Type) || stringRelayType(sig))
 	}
-	if !validResult || fact.IntRange != nil && !validRange(fn, *fact) || fact.MinLength != 0 && !validPrefix(fn, *fact) {
+	if !validResult || fact.Unwinds && !exportedSignal(fn) || fact.IntRange != nil && !validRange(fn, *fact) || fact.MinLength != 0 && !validPrefix(fn, *fact) {
 		return errors.New("result kind does not match signature")
 	}
 	if fact.Result >= firstParamResult {
@@ -267,6 +286,18 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		return nil, errors.New("invalid result ordinal")
 	}
 	fact := ir.OwnershipSummary{Result: result}
+	if result == staticErrorResult {
+		fact.Result = 0
+		fact.ErrorResult = true
+	}
+	if result == fallibleValuesResult {
+		fact.Result = 0
+		fact.Unwinds = true
+	}
+	if result == fallibleOwnerResult {
+		fact.Result = freshResult
+		fact.Unwinds = true
+	}
 	if result == rangeStringResult {
 		i, okI := summaryUint(r)
 		lo, okLow := summaryUint(r)

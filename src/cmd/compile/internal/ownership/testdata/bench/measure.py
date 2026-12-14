@@ -42,7 +42,7 @@ def execute(argv):
 
 def main():
     workloads = [("small", 1_000_000), ("replace", 1_000_000), ("borrowflow", 1_000_000), ("choose", 16_000_001), ("atomic", 4 * 1024 * 1024), ("typedatomic", 4 * 1024 * 1024), ("commit", 1 << 18), ("tuple", 1 << 18), ("rewrite", 100_000), ("scan", 4093 * 32768), ("mutex", 4 * 1024 * 1024), ("large", 16_384), ("mixed", 3 * 4096),
-                        ("deferred", 1_000_000), ("unwind", 1_000_000), ("unwindstack", 1 << 16), ("guarded", 1 << 22), ("runerange", 2048 * 8192), ("bulk", 2 * 8192 * (1 << 15)), ("spread", 256 * 65536), ("clone", 4096 * 4096), ("transform", 8192 * 1024), ("digits", 0x110000), ("unwindheap", 100_000), ("rangedefer", 90_000), ("append", 512 * 4096),
+                        ("deferred", 1_000_000), ("unwind", 1_000_000), ("unwindstack", 1 << 16), ("divmod", 1 << 20), ("blockid", 1 << 18), ("guarded", 1 << 22), ("runerange", 2048 * 8192), ("bulk", 2 * 8192 * (1 << 15)), ("spread", 256 * 65536), ("clone", 4096 * 4096), ("transform", 8192 * 1024), ("digits", 0x110000), ("unwindheap", 100_000), ("rangedefer", 90_000), ("append", 512 * 4096),
                         ("stackappend", 1024 * 2048), ("fieldcall", 1_000_000), ("snapshot", 100_000), ("messages", 100_000), ("parallel", 32_000_000), ("parallel4", 64_000_000), ("receivework", 64_000_000), ("waitgroup", 64_000_000), ("slicetasks", 8 << 22), ("signal", 1 << 17), ("aggregate", 100_000), ("recursion", 1_048_576), ("stringresult", 100_000), ("itoa", 100_000), ("join", 100_000), ("keycopy", 65_536), ("checksum", 8 << 20), ("decode", 1 << 22), ("search", 8192 * 4096),
                         ("variadic", 1_000_000), ("boolmap", 1_000_000), ("intmap", 131_072 + 512), ("maprange", 1024 * 2048), ("mainstack", 1_000_000),
                         ("channel", 1_000_000), ("handoff", 200_000), ("multiselect", 100_000), ("pointerselect", 200_000), ("pointerdrain", 200_000), ("pointerlist", 65_536), ("pointerreplace", 65_536), ("pointercycle", 128 * 4096), ("subtree", 1_000_000), ("floatmap", 1 << 20), ("boxed", 1_000_000), ("pipeline", 200_000), ("stringmap", 1_000_000), ("pointermap", 65_536), ("chain", 1_048_576), ("traverse", 1 << 19), ("fanin", 200_000), ("ownerfanin", 131_072), ("workerheap", 200_000),
@@ -146,20 +146,13 @@ def measure(tools, source, samples, count):
                 raise RuntimeError(f"{mode} produced an incorrect sum")
             compiles[mode] = [compiler, "-complete", "-p", "main",
                               *flags, "-o", directory / f"{mode}.o", source]
-            if module:
-                leaf = directory / f"{mode}-leaf.a"
-                path = subprocess.check_output([go, "list", "./leaf"], cwd=module, text=True).strip()
-                subprocess.run([go, "build", *flags, "-o", leaf, "./leaf"], cwd=module, check=True)
-                config = directory / f"{mode}.cfg"
-                config.write_text(f"packagefile {path}={leaf}\n")
-                compiles[mode][1:1] = ["-importcfg", config]
-            elif subprocess.check_output([go, "list", "-f", "{{len .Imports}}", source], text=True).strip() != "0":
+            if module or subprocess.check_output([go, "list", "-f", "{{len .Imports}}", source], text=True).strip() != "0":
                 # Keep the executable as the root. A standalone dependency
                 # build cannot select the same verified set of declarations.
                 config = directory / f"{mode}.cfg"
                 template = "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}"
                 config.write_bytes(subprocess.check_output(
-                    [go, "list", *flags, "-deps", "-export", "-f", template, source]))
+                    [go, "list", *flags, "-deps", "-export", "-f", template, source], cwd=module))
                 compiles[mode][1:1] = ["-importcfg", config]
             runs[mode] = []
         for i in range(samples):

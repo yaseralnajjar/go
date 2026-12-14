@@ -283,7 +283,7 @@ func interfaceSource(n ir.Node, iface *types.Type) ir.Node {
 			return nil
 		}
 		base = t.Elem()
-	} else if !scalar(t) && !aggregateArgument(t) {
+	} else if !scalar(t) && !smallAggregate(t) {
 		return nil
 	}
 	if base.Sym() == nil || base.HasShape() || base.IsFullyInstantiated() {
