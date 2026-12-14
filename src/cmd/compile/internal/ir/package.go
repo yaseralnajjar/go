@@ -134,6 +134,7 @@ type Package struct {
 // and four plus the formal index for a returned pointer or string parameter. Each ReadOnly bit certifies a call-duration
 // borrow that is neither written through nor returned.
 type OwnershipSummary struct {
+	Frozen              bool // specialized to package-local immutable data
 	Unwinds             bool // private panic result, never exported
 	Result              uint64
 	View                OwnershipView // present only for a returned slice view

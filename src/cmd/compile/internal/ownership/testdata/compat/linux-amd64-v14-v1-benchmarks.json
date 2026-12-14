@@ -95,6 +95,14 @@
       "startup_symbol": "_rt0_amd64_linux_ownership"
     }
   },
+  "digits": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6226bd419719e0ddf675e3835c3aa3878ba6cfd19bc317c186ab3f84815619b7",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
   "fanin": {
     "ordinary_matches_official": true,
     "ownership": {

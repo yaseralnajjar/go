@@ -32,7 +32,7 @@ cases = {
         }""",
         "grayOK()",
     ),
-    "unicode.IsDigit": ("unicode", "", "unicode.IsDigit('7') && !unicode.IsDigit('x')"),
+    "unicode.IsDigit": ("unicode", "", "unicode.IsDigit('7') && unicode.IsDigit('١') && unicode.IsDigit('𝟘') && !unicode.IsDigit('x') && !unicode.IsDigit(-1)"),
     "utf16.IsSurrogate": ("unicode/utf16", "", "utf16.IsSurrogate(0xd801) && !utf16.IsSurrogate(127)"),
     "utf8.ValidRune": ("unicode/utf8", "", "utf8.ValidRune(0x1f336) && !utf8.ValidRune(0xd800)"),
     "constraints.Integer": (

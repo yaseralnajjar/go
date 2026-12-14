@@ -40,6 +40,16 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		reject(n, "slice assignment requires a local owner")
 		return n
 	}
+	if rows := c.tables[p]; len(rows) > 0 && p.Defn == n && c.tables.field(n.Y) != nil {
+		length := rowCount(rows[0])
+		for _, row := range rows[1:] {
+			length = min(length, rowCount(row))
+		}
+		c.setExtent(p, extent{length, length})
+		c.live[p] = c.depth
+		c.bindings = append(c.bindings, p)
+		return n
+	}
 	if source, ok := c.reborrows[p]; ok && p.Defn == n {
 		l := source
 		e := c.extents[l.root]

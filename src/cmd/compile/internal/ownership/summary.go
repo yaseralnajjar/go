@@ -111,6 +111,10 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 		return
 	}
+	if fact.Frozen {
+		base.ErrorfAt(fn.Pos(), 0, "ownership: table-specific helper %v cannot appear in package export data", fn.Sym())
+		base.ErrorExit()
+	}
 	if fact.Unwinds {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()

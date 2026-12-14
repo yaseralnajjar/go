@@ -107,6 +107,15 @@
       "checked_cpu_level": "v2"
     }
   },
+  "digits": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c1b10241e5fd95c60cb2a7b2d17199a1dd5cc313ae15f9e5d04fb3dcff38fa4b",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
   "fanin": {
     "ordinary_matches_official": true,
     "ownership": {

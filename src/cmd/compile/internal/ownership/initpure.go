@@ -75,7 +75,10 @@ func inertValue(v ir.Node, fn *ir.Func) bool {
 	switch v.Op() {
 	case ir.ONAME:
 		x := v.(*ir.Name)
-		return x.Class == ir.PFUNC || fn != nil && x.Class == ir.PPARAM && x.Curfn == fn
+		// A read of another package variable has no effects. Its own
+		// initializer is checked separately, even if this read is dropped.
+		return x.Class == ir.PFUNC || fn != nil && x.Class == ir.PPARAM && x.Curfn == fn ||
+			fn == nil && x.Class == ir.PEXTERN && x.Sym().Pkg == types.LocalPkg && x.Sym().Linkname == ""
 	case ir.OADDR:
 		// Interface conversions carry static type and itab addresses.
 		x := v.(*ir.AddrExpr).X
@@ -84,7 +87,13 @@ func inertValue(v ir.Node, fn *ir.Func) bool {
 		return validOwnedBytes(v.Type().Elem().Size()) && plain(v.Type().Elem())
 	case ir.OLITERAL, ir.ONIL:
 		return true
-	case ir.OCONVIFACE, ir.OCONVNOP, ir.OSTRUCTLIT, ir.OPTRLIT, ir.OSTRUCTKEY, ir.OARRAYLIT, ir.OKEY:
+	case ir.OMAPLIT:
+		// Restrict keys to types whose hash and equality cannot panic.
+		if key := v.Type().Key(); !key.IsString() && !scalar(key) {
+			return false
+		}
+		fallthrough
+	case ir.OSLICELIT, ir.OCONVIFACE, ir.OCONVNOP, ir.OSTRUCTLIT, ir.OPTRLIT, ir.OSTRUCTKEY, ir.OARRAYLIT, ir.OKEY:
 		return !ir.DoChildrenWithHidden(v, func(child ir.Node) bool { return !inertValue(child, fn) })
 	}
 	return false

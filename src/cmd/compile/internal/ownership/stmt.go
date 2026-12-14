@@ -148,9 +148,17 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 			n.Post = c.stmt(n.Post, replace)
 		}
 		mark := len(c.indices)
-		c.loopIndices(n)
+		lo, mid, header := c.bisection(n)
+		if mid != nil {
+			c.indices = append(c.indices, indexFact{mid, nil}, indexFact{mid, header})
+		} else {
+			c.loopIndices(n)
+		}
 		n.Body = c.guardedBlock(n.Body, n.Cond, true)
 		c.indices = c.indices[:mark]
+		if lo != nil {
+			c.indices = append(c.indices, indexFact{lo, nil})
+		}
 	case *ir.RangeStmt:
 		c.loopLengths(n)
 		mark := c.markBounds()
@@ -351,7 +359,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 		}
 		if name, ok := n.X.(*ir.Name); ok {
-			if c.fn.IsPackageInit() && privateTable(name) && constantTable(n.Y) {
+			if c.fn.IsPackageInit() && (privateTable(name) && constantTable(n.Y) || c.tables[name] != nil && name.Defn == n) {
 				return n
 			}
 			if p := c.stored[name]; p != nil && n == p.Definition {
@@ -403,6 +411,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return c.sliceAssign(n, allowOwner)
 		} else {
 			c.write(n.X)
+			if idx, ok := n.Y.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX && idx.Type().IsStruct() && plain(idx.Type()) && view(idx.X.Type()) {
+				c.place(idx)
+				return n
+			}
 			if n.Y != nil && !c.plainLiteral(n.Y) {
 				c.value(n.Y)
 			}

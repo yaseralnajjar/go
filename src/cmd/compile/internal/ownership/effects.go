@@ -22,6 +22,7 @@ func (a argument) mayWrite(writes map[*ir.Name]bool) bool {
 }
 
 type effects struct {
+	tables frozenTables
 	// callers[p] contains caller parameters passed as p. A write through
 	// p makes all of those parameters writable too. For strings the
 	// disqualifying effect is retaining the header beyond the call.
@@ -30,7 +31,7 @@ type effects struct {
 }
 
 func (e *effects) pass(root, param *ir.Name) {
-	if root != nil && root.Class == ir.PPARAM && (pointer(root.Type()) || view(root.Type()) || recordReceiver(root.Type())) {
+	if root != nil && (e.tables[root] != nil || root.Class == ir.PPARAM && (pointer(root.Type()) || view(root.Type()) || recordReceiver(root.Type()))) {
 		e.callers[param] = append(e.callers[param], root)
 	}
 }
@@ -51,6 +52,10 @@ func (e *effects) check() map[*ir.Name]bool {
 		p := queue[0]
 		queue = queue[1:]
 		for _, caller := range e.callers[p] {
+			if e.tables[caller] != nil {
+				reject(caller, "cannot write through a frozen table borrow")
+				continue
+			}
 			if caller.Class == ir.PAUTO {
 				reject(caller, "owned string cannot be reassigned or escape its scope")
 				continue

@@ -3633,8 +3633,11 @@ func (r *reader) pkgInitOrder(target *ir.Package) {
 	r.curfn = nil
 	r.locals = nil
 
-	// Outline (if legal/profitable) global map inits.
-	staticinit.OutlineMapInits(fn)
+	// The ownership checker needs the original literals to decide
+	// whether an unused map can be omitted from a closed build.
+	if !base.Flag.Ownership {
+		staticinit.OutlineMapInits(fn)
+	}
 
 	target.Inits = append(target.Inits, fn)
 }

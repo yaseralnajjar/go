@@ -126,6 +126,16 @@ The [transform workload](testdata/bench/transform/main.go) processes 8,192 group
 
 Median wall time and CPU time fell in both runs. The direction of the change in tail latency and compiler time depended on the run. These samples cannot establish a consistent improvement for those metrics.
 
+#### Searching a slice
+
+```go
+i, found := slices.BinarySearch(sorted, target)
+```
+
+The [search proof](bisection.go) checks an interval that starts at zero and ends at the length of a stable slice. Under `lo < hi`, the midpoint `int(uint(lo+hi) >> 1)` lies in the half-open interval even when signed addition wraps. Each continuing path must set `lo = mid+1` or `hi = mid`. The result index stays nonnegative, so a final `lo < len(s)` can protect the read at the insertion point. A local copy of the length can supply that bound while both the copy and the header remain unchanged.
+
+This proof does not require a sorted input. Sortedness determines the search result. The [worker check](../gc/compile.go) verifies progress on the final loop before it is lowered. [Tests](bisection_test.go) cover generic helpers, duplicates, empty input, arithmetic variants, mixed declarations, captured indices and backedges that skip the update.
+
 #### Cloning and comparing slices
 
 A local declaration can copy a slice with `b := append([]byte(nil), a...)`, `b := append([]byte{}, a...)` or `b := slices.Clone(a)`. The first form gives nil for empty input. The second gives a non-nil empty slice. The third preserves the distinction. The input and output can subsequently change independently. Slice elements must be integers or booleans. Cloning pointer elements would require a separate decision about ownership of each referent.
@@ -534,9 +544,26 @@ In a closed executable build, the compiler can skip an [unused package initializ
 
 A [private lookup table](dependency.go) can hold a pointer-free array initialized with constants. Checked code, including worker code, can read scalar projections and range over scalar elements. The checker rejects indexed writes, slicing and address-taking. [Index checks](extent.go) use unsigned widths, constant shifts and nonnegative masks to prove a bound independently of SSA. A stable range key can also serve as a nonnegative shift count even when the count exceeds the operand width. [Tests](table_test.go) cover standard library bit operations and invalid accesses.
 
-The [CPU and library qualification run](testdata/compat/linux-amd64-v14-tables.json) accepted ten of 16 programs, including `ring.Len`. All 16 ordinary binaries matched the official release. Six programs still fail the ownership checks, covering `binary.BigEndian`, `strings.Index`, `sync.Mutex`, `unicode.IsDigit`, `xxhash.Sum64` and `uuid.MustParse`.
+A closed build can also retain [immutable package data](frozen.go) in the form of a pointer to a record of scalars and slices of pointer-free elements. For example, a private lookup helper may take several tables whose rows have different lengths and offsets. The compiler checks each offset against its own table. Every argument at a specialized call must have known provenance. These facts stay local to the package. The checker follows writes through other functions and rejects modifications, retained pointers and calls with unknown sources.
 
-The 49 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 196 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+A division or remainder by a field of a table row requires a proof across every possible row. A gap or a missing field may supply zero. If every field value is the same nonzero integer, the optimizer can replace a subsequent load of that field with the constant. It preserves evaluation of the original index and the row binding. The [table tests](frozen_test.go) compare nine Unicode classifiers with ordinary Go over all 1,114,112 code points. The [column fuzzer](frozen_internal_test.go) compares the inferred facts with an independent set of field values.
+
+The [digit workload](testdata/bench/digits/main.go) visits the Unicode range once per process. Each measurement used 51 alternating executions per mode pinned to a single CPU at GOAMD64 v1. The first two runs overlapped compiler suites. The final run started after those suites stopped. Compilation time covers the main package with its dependencies already compiled.
+
+| Run | Mode | Median compiler ms | Median wall ms | p95 wall ms | Median CPU ms | Median peak KiB | Code points/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Before constant folding](testdata/bench/results/linux-amd64-v14-digits-before.json) | Ordinary | 15.21 | 17.26 | 38.76 | 10.39 | 1,700 | 64,541,177 |
+| Before constant folding | Ownership | 15.17 | 19.30 | 46.51 | 10.68 | 24 | 57,727,712 |
+| [After folding under load](testdata/bench/results/linux-amd64-v14-digits-loaded.json) | Ordinary | 11.43 | 11.88 | 30.75 | 9.43 | 1,688 | 93,776,430 |
+| After folding under load | Ownership | 10.17 | 11.27 | 33.83 | 8.61 | 24 | 98,826,259 |
+| [After the suites](testdata/bench/results/linux-amd64-v14-digits-idle.json) | Ordinary | 10.37 | 11.93 | 24.76 | 10.30 | 1,688 | 93,371,093 |
+| After the suites | Ownership | 10.17 | 10.86 | 20.69 | 9.36 | 24 | 102,588,044 |
+
+In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
+
+The [library qualification run](testdata/compat/linux-amd64-v14-unicode.json) accepted 11 of 16 programs, including `ring.Len` and `unicode.IsDigit`. All 16 ordinary binaries matched the official release. Five programs still fail the ownership checks, covering `binary.BigEndian`, `strings.Index`, `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse`.
+
+The 52 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 208 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
 [GOAMD64 v1](testdata/compat/linux-amd64-v14-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v14-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v14-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v14-v4-benchmarks.json)
 

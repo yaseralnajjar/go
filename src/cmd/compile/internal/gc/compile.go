@@ -122,8 +122,8 @@ func prepareFunc(fn *ir.Func) {
 				}
 			case ir.OFOR, ir.OGOTO:
 				// A drain consumes one message or exits on each iteration.
-				// A unit-stride scan has a finite trip count. Recheck
-				// its induction variables on the final IR before walk.
+				// Recheck unit-stride scans and shrinking search intervals
+				// on the final IR before walk.
 				if loop, ok := n.(*ir.ForStmt); ok && (typecheck.Target.OwnershipDrains[loop] || ownership.BoundedLoop(fn, loop)) {
 					break
 				}

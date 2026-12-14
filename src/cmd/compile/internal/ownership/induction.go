@@ -15,7 +15,11 @@ import (
 func BoundedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	c := checker{fn: fn}
 	c.loopIndices(loop)
-	return len(c.indices) != 0
+	if len(c.indices) != 0 {
+		return true
+	}
+	lo, _, _ := c.bisection(loop)
+	return lo != nil
 }
 
 // loopIndices proves unit-stride indices on entry to the body. Increasing
@@ -87,25 +91,27 @@ func unitStep(n, x ir.Node, op ir.Op) bool {
 // These induction variables are local scalars with no address taken.
 // Also rule out nested captures, parallel assignments and range targets.
 func writesIndices(body ir.Nodes, i, j ir.Node) bool {
-	target := func(x ir.Node) bool { return x != nil && (x == i || x == j) }
 	for _, stmt := range body {
 		if ir.Any(stmt, func(n ir.Node) bool {
-			switch n := n.(type) {
-			case *ir.AssignStmt:
-				return target(n.X)
-			case *ir.AssignListStmt:
-				return slices.ContainsFunc(n.Lhs, target)
-			case *ir.AssignOpStmt:
-				return target(n.X)
-			case *ir.RangeStmt:
-				return target(n.Key) || target(n.Value)
-			case *ir.ClosureExpr:
-				return true
-			}
-			return false
+			return n.Op() == ir.OCLOSURE || writesIndex(n, i, j)
 		}) {
 			return true
 		}
+	}
+	return false
+}
+
+func writesIndex(n, i, j ir.Node) bool {
+	target := func(x ir.Node) bool { return x != nil && (x == i || x == j) }
+	switch n := n.(type) {
+	case *ir.AssignStmt:
+		return target(n.X)
+	case *ir.AssignListStmt:
+		return slices.ContainsFunc(n.Lhs, target)
+	case *ir.AssignOpStmt:
+		return target(n.X)
+	case *ir.RangeStmt:
+		return target(n.Key) || target(n.Value)
 	}
 	return false
 }

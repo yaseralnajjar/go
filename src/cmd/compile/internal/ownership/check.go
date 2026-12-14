@@ -60,8 +60,9 @@ func Check(pkg *ir.Package) {
 			return
 		}
 	}
+	tables := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	for _, n := range pkg.Externs {
-		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageScalar(n) && !privateTable(n)) {
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageScalar(n) && !privateTable(n) && tables[n] == nil) {
 			reject(n, "package variables are unsupported")
 		}
 	}
@@ -107,7 +108,7 @@ func Check(pkg *ir.Package) {
 	recordStringResults(pkg, checked)
 	protocol := planChannel(checked)
 	var replacementCalls []*ir.CallExpr
-	effects := effects{callers: make(map[*ir.Name][]*ir.Name)}
+	effects := effects{tables: tables, callers: make(map[*ir.Name][]*ir.Name)}
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range checked {
 		functions[fn] = true
@@ -169,7 +170,7 @@ func Check(pkg *ir.Package) {
 			continue // the entire body is a verified allocation or projection
 		}
 		recursive := descendingRecursion(fn)
-		c := checker{fn: fn, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
+		c := checker{fn: fn, tables: tables, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
 		c.planPointerStorage()
 		c.indexFacts(fn)
 		c.late = late
@@ -221,6 +222,9 @@ func Check(pkg *ir.Package) {
 		}
 		for _, f := range fn.Type().ParamsResults() {
 			if x, ok := f.Nname.(*ir.Name); ok && c.shared[x] {
+				continue
+			}
+			if x, ok := f.Nname.(*ir.Name); ok && tables[x] != nil {
 				continue
 			}
 			if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) {
@@ -328,6 +332,7 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
+	tables           frozenTables
 	strings          map[*ir.Name]*ir.AssignStmt // owned string snapshots
 	stringRoots      map[*ir.Name]*ir.Name       // storage backing each immutable view
 	ownedMaps        *ownerMapPlan

@@ -1,0 +1,373 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"go/constant"
+	"go/token"
+	"slices"
+)
+
+// frozenTables maps a package table or an immutable projection to its
+// literal. A table consists of scalar fields and slices of pointer-free
+// data. Its storage belongs to the program image for the entire run.
+// Neither the table nor a function specialized to it may be exported.
+type frozenTables map[*ir.Name]frozenSet
+
+// A missing slice field contributes a nil (zero-length) literal.
+// Keep its position so related fields are always read from the same
+// record, even when callers use different tables.
+type frozenSet []*ir.CompLitExpr
+
+func frozenLiteral(n ir.Node) *ir.CompLitExpr {
+	addr, ok := n.(*ir.AddrExpr)
+	if !ok || addr.Op() != ir.OPTRLIT || len(addr.Init()) != 0 || !recordReceiver(addr.Type()) {
+		return nil
+	}
+	lit, ok := addr.X.(*ir.CompLitExpr)
+	if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.Init()) != 0 {
+		return nil
+	}
+	for _, f := range lit.Type().Fields() {
+		if !scalar(f.Type) && !view(f.Type) {
+			return nil
+		}
+	}
+	for _, e := range lit.List {
+		k, ok := e.(*ir.StructKeyExpr)
+		if !ok || len(k.Init()) != 0 || len(k.Value.Init()) != 0 || !slices.Contains(lit.Type().Fields(), k.Field) {
+			return nil
+		}
+		if scalar(k.Field.Type) && k.Value.Op() == ir.OLITERAL {
+			continue
+		}
+		if !view(k.Field.Type) || k.Value.Op() != ir.OSLICELIT || !constantElements(k.Value) {
+			return nil
+		}
+	}
+	return lit
+}
+
+// Restrict table dependencies to static initialization. No call can
+// observe a zero pointer or header before its initializer executes.
+func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
+	if roots == nil || types.LocalPkg.Name == "main" {
+		return nil
+	}
+	var tables frozenTables
+	for _, fn := range pkg.Inits {
+		if !fn.IsPackageInit() {
+			continue
+		}
+		for _, stmt := range fn.Body {
+			as, ok := stmt.(*ir.AssignStmt)
+			if !ok || as.Y == nil || len(as.Init()) != 0 {
+				return nil
+			}
+			v, ok := as.X.(*ir.Name)
+			if !ok || v.Class != ir.PEXTERN || v.Sym().Pkg != types.LocalPkg || v.Defn != as {
+				return nil
+			}
+			if constantTable(as.Y) || scalar(v.Type()) && as.Y.Op() == ir.OLITERAL {
+				continue
+			}
+			if v.Addrtaken() || v.Sym().Linkname != "" || roots[v.Sym().Name] {
+				return nil
+			}
+			lit := frozenLiteral(as.Y)
+			if src, ok := as.Y.(*ir.Name); ok {
+				if src.Class == ir.PEXTERN && len(tables[src]) == 1 {
+					lit = tables[src][0]
+				}
+			}
+			if lit == nil {
+				return nil
+			}
+			if tables == nil {
+				tables = make(frozenTables)
+			}
+			tables[v] = frozenSet{lit}
+		}
+	}
+	if len(tables) == 0 {
+		return nil
+	}
+	// A private parameter is specialized only if every call supplies a
+	// known table. Check the arguments again in the ordinary call pass.
+	incoming := make(map[*ir.Name]ir.Nodes)
+	for _, fn := range pkg.Funcs {
+		ir.VisitList(fn.Body, func(v ir.Node) {
+			target := directTarget(v)
+			if target == nil || !concreteBody(target) || types.IsExported(target.Sym().Name) {
+				return
+			}
+			call := v.(*ir.CallExpr)
+			if len(call.Args) != target.Type().NumParams() {
+				return
+			}
+			for i, f := range target.Type().Params() {
+				p, ok := f.Nname.(*ir.Name)
+				if !ok || p == nil || p.Curfn != target || p.Class != ir.PPARAM || !recordReceiver(p.Type()) && !view(p.Type()) {
+					continue
+				}
+				incoming[p] = append(incoming[p], call.Args[i])
+			}
+		})
+	}
+	for p, args := range incoming {
+		if recordReceiver(p.Type()) {
+			tables.collect(p, args, func(n ir.Node) frozenSet {
+				if v, ok := n.(*ir.Name); ok && v.Class == ir.PEXTERN && v.Type().IsPtr() && v.Type().Elem() == p.Type().Elem() {
+					return tables[v]
+				}
+				return nil
+			})
+		}
+	}
+	for _, fn := range pkg.Funcs {
+		for _, v := range fn.Dcl {
+			if v.Class != ir.PAUTO || !view(v.Type()) || v.Curfn != fn || v.IsClosureVar() {
+				continue
+			}
+			def, ok := v.Defn.(*ir.AssignStmt)
+			if !ok || def.X != v || !def.Def {
+				continue
+			}
+			if s := tables.field(def.Y); s != nil && !ir.Reassigned(v) {
+				for _, lit := range tables[s.X.(*ir.Name)] {
+					rows, _ := literalField(lit, s.Selection).(*ir.CompLitExpr)
+					tables[v] = append(tables[v], rows)
+				}
+			}
+		}
+	}
+	for p, args := range incoming {
+		if view(p.Type()) {
+			tables.collect(p, args, tables.rows)
+		}
+	}
+	for p := range tables {
+		if p.Class == ir.PPARAM {
+			fn := p.Curfn
+			fact := pkg.OwnershipSummaries[fn]
+			fact.Frozen = true
+			saveSummary(pkg, fn, fact)
+		}
+	}
+	return tables
+}
+
+func (t frozenTables) collect(p *ir.Name, args ir.Nodes, source func(ir.Node) frozenSet) {
+	var all frozenSet
+	for _, arg := range args {
+		set := source(arg)
+		if len(set) == 0 {
+			return
+		}
+		for _, lit := range set {
+			if !slices.Contains(all, lit) {
+				all = append(all, lit)
+			}
+		}
+	}
+	if !ir.Reassigned(p) {
+		t[p] = all
+	}
+}
+
+func (t frozenTables) field(n ir.Node) *ir.SelectorExpr {
+	s, ok := n.(*ir.SelectorExpr)
+	if !ok || s.Op() != ir.ODOTPTR || len(s.Init()) != 0 {
+		return nil
+	}
+	p, ok := s.X.(*ir.Name)
+	if !ok || p.Class != ir.PPARAM || t[p] == nil || !recordReceiver(p.Type()) || !slices.Contains(p.Type().Elem().Fields(), s.Selection) {
+		return nil
+	}
+	return s
+}
+
+func literalField(lit *ir.CompLitExpr, f *types.Field) ir.Node {
+	for _, e := range lit.List {
+		if k, ok := e.(*ir.StructKeyExpr); ok && k.Field == f {
+			return k.Value
+		}
+	}
+	return nil
+}
+
+func (t frozenTables) rows(n ir.Node) frozenSet {
+	if s, ok := n.(*ir.SliceExpr); ok && s.Op() == ir.OSLICE {
+		n = s.X
+	}
+	v, ok := n.(*ir.Name)
+	if !ok || v.Class != ir.PAUTO || !view(v.Type()) {
+		return nil
+	}
+	return t[v]
+}
+
+// Only a dense literal with an explicit nonzero field in every row
+// proves a divisor safe. A read through an element pointer also needs
+// a read-only source, checked by the package write-effect analysis.
+func (t frozenTables) column(n ir.Node) (constant.Value, bool) {
+	s, ok := n.(*ir.SelectorExpr)
+	if !ok || !s.Type().IsInteger() || s.Op() != ir.ODOT && s.Op() != ir.ODOTPTR || len(s.Init()) != 0 {
+		return nil, false
+	}
+	v, ok := s.X.(*ir.Name)
+	if !ok || v.Class != ir.PAUTO || v.IsClosureVar() || ir.Reassigned(v) {
+		return nil, false
+	}
+	as, ok := v.Defn.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != v {
+		return nil, false
+	}
+	value := as.Y
+	if a, ok := value.(*ir.AddrExpr); ok && a.Op() == ir.OADDR {
+		value = a.X
+	}
+	idx, ok := value.(*ir.IndexExpr)
+	if !ok || idx.Op() != ir.OINDEX {
+		return nil, false
+	}
+	rows, ok := idx.X.(*ir.Name)
+	if !ok || !view(rows.Type()) || len(t[rows]) == 0 {
+		return nil, false
+	}
+	return t[rows].columnFacts(s.Selection)
+}
+
+// columnFacts returns a common nonzero value, if present, and whether
+// division by this column is safe for every row of every possible table.
+func (set frozenSet) columnFacts(field *types.Field) (constant.Value, bool) {
+	var first constant.Value
+	uniform := true
+	for _, lit := range set {
+		if lit == nil {
+			continue
+		}
+		if lit.Len != int64(len(lit.List)) {
+			return nil, false
+		}
+		for _, e := range lit.List {
+			row, ok := e.(*ir.CompLitExpr)
+			if !ok || row.Op() != ir.OSTRUCTLIT {
+				return nil, false
+			}
+			f := literalField(row, field)
+			if f == nil || f.Op() != ir.OLITERAL || ir.IsZero(f) {
+				return nil, false
+			}
+			if first == nil {
+				first = f.Val()
+			} else if !constant.Compare(first, token.EQL, f.Val()) {
+				uniform = false
+			}
+		}
+	}
+	if !uniform {
+		return nil, true
+	}
+	return first, first != nil
+}
+
+// Keep the index operation (and all of its effects) at the original
+// binding. Only replace a later field load if every possible row has
+// the same literal. With optimizations disabled keep the ordinary load.
+func (t frozenTables) checkColumn(n *ir.BinaryExpr) {
+	var operand *ir.Node
+	switch n.Op() {
+	case ir.ODIV, ir.OMOD:
+		operand = &n.Y
+	case ir.OEQ, ir.ONE:
+		if n.Y.Op() != ir.OLITERAL || base.Flag.N != 0 {
+			return
+		}
+		operand = &n.X
+	default:
+		return
+	}
+	v := *operand
+	lit, nonzero := t.column(v)
+	if nonzero && (n.Op() == ir.ODIV || n.Op() == ir.OMOD) {
+		n.SetBounded(true)
+	}
+	if lit != nil && base.Flag.N == 0 {
+		*operand = ir.NewBasicLit(v.Pos(), v.Type(), lit)
+	}
+}
+
+func (t frozenTables) argument(p *ir.Name, a ir.Node, deferred bool) bool {
+	set := t[p]
+	if len(set) == 0 {
+		return false
+	}
+	if recordReceiver(p.Type()) {
+		x, ok := a.(*ir.Name)
+		if !ok || x.Class != ir.PEXTERN || len(t[x]) != 1 || !slices.Contains(set, t[x][0]) || deferred {
+			reject(a, "expected a direct frozen table argument")
+		}
+		return true
+	}
+	rows := t.rows(a)
+	if len(rows) == 0 || slices.ContainsFunc(rows, func(v *ir.CompLitExpr) bool { return !slices.Contains(set, v) }) {
+		reject(a, "expected rows of a frozen table")
+	}
+	return false // also check bounds and propagate write effects
+}
+
+func rowCount(lit *ir.CompLitExpr) int64 {
+	if lit == nil {
+		return 0
+	}
+	return lit.Len
+}
+
+// A suffix s[off:] may use a different offset in each caller. Match
+// the offset and the slice by their common table parameter, checking
+// each pair independently before taking a minimum across callers.
+func (t frozenTables) suffix(n *ir.SliceExpr, x *ir.Name) (extent, bool) {
+	if x.Class != ir.PAUTO || t[x] == nil || n.Low == nil || n.High != nil || n.Max != nil || n.Op() != ir.OSLICE {
+		return extent{}, false
+	}
+	i, ok := n.Low.(*ir.Name)
+	if !ok || i.Curfn != x.Curfn || i.Class != ir.PAUTO || i.IsClosureVar() || ir.Reassigned(i) {
+		return extent{}, false
+	}
+	as, ok := i.Defn.(*ir.AssignStmt)
+	if !ok || as.X != i || !as.Def {
+		return extent{}, false
+	}
+	off := t.field(as.Y)
+	def, ok := x.Defn.(*ir.AssignStmt)
+	if !ok || def.X != x || !def.Def {
+		return extent{}, false
+	}
+	rows := t.field(def.Y)
+	if off == nil || rows == nil || off.X != rows.X {
+		return extent{}, false
+	}
+	var length int64
+	records := t[off.X.(*ir.Name)]
+	if len(records) != len(t[x]) {
+		return extent{}, false
+	}
+	for k, table := range records {
+		start := bound(literalField(table, off.Selection), 0)
+		end := rowCount(t[x][k])
+		if start < 0 || start > end {
+			return extent{}, false
+		}
+		if k == 0 || end-start < length {
+			length = end - start
+		}
+	}
+	n.SetBounded(true)
+	return extent{length, length}, true
+}

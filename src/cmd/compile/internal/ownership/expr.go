@@ -43,7 +43,7 @@ func (c *checker) value(v ir.Node) {
 	switch v.Op() {
 	case ir.OLITERAL:
 	case ir.ONAME, ir.ODEREF, ir.ODOT, ir.ODOTPTR, ir.OINDEX:
-		if !c.readTable(v) {
+		if !c.readTable(v) && c.tables.field(v) == nil {
 			c.place(v)
 		}
 	case ir.OINDEXMAP:
@@ -92,6 +92,9 @@ func (c *checker) value(v ir.Node) {
 		}
 		c.value(n.X)
 		c.value(n.Y)
+		if len(c.tables) != 0 {
+			c.tables.checkColumn(n)
+		}
 		n.Y = c.shiftCount(n.Op(), n.Y)
 	default:
 		reject(v, "unsupported expression "+v.Op().String())
@@ -356,6 +359,12 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 				reject(a, "invalid hidden generic dictionary argument")
 			}
 			continue
+		}
+		if len(c.tables) != 0 && summary.Frozen && i < len(fn.Type().RecvParams()) {
+			p, _ := fn.Type().RecvParams()[i].Nname.(*ir.Name)
+			if c.tables.argument(p, a, deferred) {
+				continue
+			}
 		}
 		// A named array or struct receiver is copied before the call.
 		// Only a pointer-free value can be copied this way.

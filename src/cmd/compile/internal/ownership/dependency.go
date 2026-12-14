@@ -133,7 +133,14 @@ func privateTable(n *ir.Name) bool {
 }
 
 func constantTable(lit ir.Node) bool {
-	return lit != nil && lit.Op() == ir.OARRAYLIT && !ir.Any(lit, func(n ir.Node) bool {
+	return lit != nil && lit.Op() == ir.OARRAYLIT && constantElements(lit)
+}
+
+func constantElements(lit ir.Node) bool {
+	return !ir.Any(lit, func(n ir.Node) bool {
+		if n == lit {
+			return len(n.Init()) != 0
+		}
 		switch n.Op() {
 		case ir.OARRAYLIT, ir.OSTRUCTLIT, ir.OKEY, ir.OSTRUCTKEY, ir.OLITERAL:
 			return len(n.Init()) != 0

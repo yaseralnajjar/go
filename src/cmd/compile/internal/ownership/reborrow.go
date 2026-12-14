@@ -158,10 +158,10 @@ func borrowSource(v ir.Node) loan {
 		return whole(p)
 	}
 	addr, ok := v.(*ir.AddrExpr)
-	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || len(addr.X.Init()) != 0 || !scalar(addr.X.Type()) {
+	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || len(addr.X.Init()) != 0 {
 		return loan{}
 	}
-	if i, ok := addr.X.(*ir.IndexExpr); ok && i.Op() == ir.OINDEX && i.RType == nil && i.Index.Op() == ir.ONAME {
+	if i, ok := addr.X.(*ir.IndexExpr); ok && i.Op() == ir.OINDEX && i.RType == nil && i.Index.Op() == ir.ONAME && plain(i.Type()) {
 		if x, ok := i.X.(*ir.Name); ok && view(x.Type()) && !x.IsClosureVar() {
 			return whole(x).unknown()
 		}
