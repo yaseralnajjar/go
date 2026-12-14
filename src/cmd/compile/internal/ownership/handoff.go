@@ -230,8 +230,28 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	if len(dst) != 0 {
 		init = append(init, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, args)))
 	}
-	init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), nil, false))
+	init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, workerCompute(target.Func))}, false))
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
+}
+
+// workerCompute is only a scheduling hint. A sizable bounded loop
+// can amortize native thread startup. A missed opportunity or a false
+// positive cannot change the proof at the first channel operation.
+func workerCompute(fn *ir.Func) bool {
+	const minIterations = 1 << 20
+	for _, stmt := range fn.Body {
+		// Work after a communication runs on the scheduler's M.
+		// Count only a loop before any use of a channel handle.
+		if ir.Any(stmt, func(n ir.Node) bool {
+			return n.Type() != nil && n.Type().IsChan()
+		}) {
+			return false
+		}
+		if r, ok := stmt.(*ir.RangeStmt); ok && r.X.Type().IsInteger() && bound(r.X, -1) >= minIterations {
+			return true
+		}
+	}
+	return false
 }
 
 // Keep the finite set of possible worker entries visible to the linker.

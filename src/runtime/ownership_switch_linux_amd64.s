@@ -9,7 +9,8 @@
 
 // Dispatch resumes gp (AX) from g0. gogo consumes a gobuf's SP and BP,
 // so every dispatch arms a new return to its caller on g0's stack.
-// Only the single-threaded freestanding bootstrap uses this protocol.
+// The saved caller belongs to this M. A parked user G may be resumed
+// on another M only after the original dispatcher has returned.
 TEXT runtime·ownershipDispatch<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVQ g_m(R14), CX
 	CMPQ R14, m_g0(CX)

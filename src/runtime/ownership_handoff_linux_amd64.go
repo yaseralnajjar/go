@@ -49,6 +49,7 @@ type ownershipScheduler struct {
 	main      ownershipMailbox
 	worker    [ownershipabi.MaxWorkers]ownershipMailbox
 	requested uint64
+	compute   uint64 // launch slots with enough work to try a second M
 	channels  [ownershipabi.MaxChannels]ownershipChannel
 }
 
@@ -97,6 +98,14 @@ func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer {
 //go:nosplit
 //go:noinline
 func ownershipChannelIndex(channel unsafe.Pointer) uint8 {
+	// A secondary M runs only the independent prefix of a worker.
+	// Hand the continuation back before inspecting any channel state.
+	if getg().m == &ownershipAux.thread {
+		ownershipPark(_Grunnable)
+		if getg().m == &ownershipAux.thread {
+			ownershipFatal()
+		}
+	}
 	table := &ownershipHandoff.channels
 	offset := uintptr(channel) - uintptr(unsafe.Pointer(&table[0]))
 	const stride = unsafe.Sizeof(table[0])
@@ -134,9 +143,12 @@ func ownershipWorkerID() int { return int(getg().goid) }
 
 //go:nosplit
 //go:noinline
-func ownershipSpawn() {
+func ownershipSpawn(compute bool) {
 	if getg() != &ownershipMainG || ownershipHandoff.requested >= ownershipabi.MaxWorkers {
 		ownershipFatal()
+	}
+	if compute {
+		ownershipHandoff.compute |= uint64(1) << (ownershipHandoff.requested & ownershipWorkerMask)
 	}
 	ownershipHandoff.requested++
 }
@@ -372,10 +384,18 @@ func ownershipSchedule() {
 	h := &ownershipHandoff
 	var launched uint64
 	var deadlocked bool
+	// A second worker may already have run up to its first communication
+	// or exit. Preserve FIFO order when resuming it on the scheduler M.
+	var next *g
+	var completed bool
 	ownershipStartMain()
 	ownershipPublish(&ownershipMainG)
 	for {
-		gp := ownershipTake()
+		gp := next
+		next = nil
+		if gp == nil {
+			gp = ownershipTake()
+		}
 		if gp == nil {
 			// Diagnose deadlock only after accounting for every live G.
 			if atomic.Load(ownershipStatus(&ownershipMainG)) != _Gwaiting {
@@ -391,6 +411,7 @@ func ownershipSchedule() {
 			break
 		}
 		own := &h.main
+		parallel := false
 		if gp != &ownershipMainG {
 			slot := (gp.goid - 1) & ownershipWorkerMask
 			if gp.goid == 0 || gp.goid > launched || gp != &ownershipWorkerG[slot] {
@@ -404,9 +425,24 @@ func ownershipSchedule() {
 				}
 				atomic.Store(ownershipStatus(gp), _Gidle)
 				ownershipStartWorker(gp)
+				if h.compute&(uint64(1)<<slot) != 0 {
+					next = ownershipTake()
+					parallel = ownershipTryParallel(gp, next, launched)
+				}
 			}
 		}
-		ownershipDispatch(gp)
+		if !completed {
+			ownershipDispatch(gp)
+		}
+		completed = false
+		if parallel {
+			ownershipJoin()
+			status := atomic.Load(ownershipStatus(next))
+			if next.m != nil || status != _Grunnable && status != _Gdead {
+				ownershipFatal()
+			}
+			completed = status == _Gdead
+		}
 		if atomic.Load(ownershipStatus(gp)) == _Gdead {
 			if own.state != ownershipIdle || own.payload != nil {
 				ownershipFatal()

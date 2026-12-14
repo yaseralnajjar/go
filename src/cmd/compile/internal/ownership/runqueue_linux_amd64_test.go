@@ -346,6 +346,9 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
+		{"missing join", handoff, "ownershipJoin()", "", "incomplete or duplicate parallel worker transitions", ""},
+		{"missing channel handoff", handoff, "ownershipPark(_Grunnable)\n\t\tif getg().m", "if getg().m", "incomplete or duplicate parallel worker transitions", ""},
+		{"foreign thread state", handoff, "ownershipHandoff.requested++", "if ownershipAux.tid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipAux", ""},
 		{"spawn reads worker", handoff, "ownershipHandoff.requested++", "if ownershipWorkerG[0].goid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipWorkerG", ""},
 		{"cancellation reads worker", handoff, "w := &n.main", "if ownershipWorkerG[0].goid == 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipWorkerG", ""},
 		{"cancellation reads buffer", handoff, "w := &n.main", "if ownershipHandoff.channels[0].count != 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipHandoff", ""},

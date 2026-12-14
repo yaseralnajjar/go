@@ -68,7 +68,8 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	fixedStack := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v7\n")
 	// Version 8 does not certify non-retaining string parameters.
 	staticStrings := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v8\n")
-	for _, stale := range [][]byte{oldHeader, singleChannel, fixedStack, staticStrings, priorToolchain} {
+	oldSpawn := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v9\n")
+	for _, stale := range [][]byte{oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, priorToolchain} {
 		write(t, dir, "stale.a", string(bytes.Replace(machine, header, stale, 1)))
 		for _, flags := range [][]string{nil, {"-f"}} {
 			args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)

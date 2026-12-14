@@ -340,7 +340,7 @@ func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer
 func ownershipChanReady(channel unsafe.Pointer, sending bool) bool
 func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int
 func ownershipWorkerID() int
-func ownershipSpawn()
+func ownershipSpawn(compute bool)
 func ownershipClose(c unsafe.Pointer)
 func ownershipReceive(c unsafe.Pointer) (uint64, bool, bool)
 func ownershipExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)

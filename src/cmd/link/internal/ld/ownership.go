@@ -136,6 +136,8 @@ func (ctxt *Link) checkOwnershipText() {
 	inits := ldr.Lookup("runtime.ownershipInits", 0)
 	workerG := ldr.Lookup("runtime.ownershipWorkerG", 0)
 	state := ldr.Lookup("runtime.ownershipHandoff", 0)
+	aux := ldr.Lookup("runtime.ownershipAux", 0)
+	parallel, fork, join := lookup("TryParallel"), lookup("Fork"), lookup("Join")
 	queue := ldr.Lookup("runtime.ownershipP", 0)
 	waitState := ldr.Lookup("runtime.ownershipNativeWait", 0)
 	waitMatch, waitCancel := lookup("WaitMatch"), lookup("WaitCancel")
@@ -176,9 +178,11 @@ func (ctxt *Link) checkOwnershipText() {
 		reachable := func(s loader.Sym) bool { return s != 0 && ldr.AttrReachable(s) }
 		callers[schedule] = []loader.Sym{entry}
 		callers[startMain] = []loader.Sym{schedule}
-		callers[startWorker] = []loader.Sym{schedule}
-		callers[dispatch] = []loader.Sym{schedule}
-		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore}
+		callers[parallel] = []loader.Sym{schedule}
+		callers[startWorker] = []loader.Sym{schedule, parallel}
+		callers[fork], callers[join] = []loader.Sym{parallel}, []loader.Sym{schedule}
+		callers[dispatch] = []loader.Sym{schedule, fork}
+		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, channelIndex}
 		callers[allocStack] = []loader.Sym{startMain, startWorker}
 		callers[freeStack] = []loader.Sym{schedule}
 		callers[adapter] = []loader.Sym{workerTramp}
@@ -209,16 +213,18 @@ func (ctxt *Link) checkOwnershipText() {
 		// Keep data references separate from direct calls. Only these
 		// routines may address the scheduler's private storage.
 		dataUsers = map[loader.Sym][]loader.Sym{
+			aux:       {fork, join, channelIndex},
 			queue:     {publish, take},
 			waitState: {probe, waitMatch, waitCancel, schedule, closeChan},
 			record:    {main, adapter},
-			workerG:   {schedule, workerExchange, ptrWorker, waitMatch, caller},
-			state:     {schedule, spawn, channelIndex, shared, probe, info, waitMatch, core, caller, closeChan},
+			workerG:   {schedule, parallel, workerExchange, ptrWorker, waitMatch, caller},
+			state:     {schedule, parallel, spawn, channelIndex, shared, probe, info, waitMatch, core, caller, closeChan},
 		}
-		mainGUsers = []loader.Sym{allocStack, freeStack, schedule, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller}
+		mainGUsers = []loader.Sym{allocStack, freeStack, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller}
 	}
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var matchWakes, cancelWakes, launchPuts, wakePuts int
+	var forks, joins, childCalls, returns int
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
@@ -299,6 +305,18 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if handoff {
 				switch target {
+				case fork:
+					forks++
+				case join:
+					joins++
+				case dispatch:
+					if s == fork {
+						childCalls++
+					}
+				case park:
+					if s == channelIndex {
+						returns++
+					}
 				case ready:
 					if s == schedule {
 						cancelWakes++
@@ -342,6 +360,12 @@ func (ctxt *Link) checkOwnershipText() {
 				Exitf("ownership: %s requires unsupported function %s", ldr.SymName(s), ldr.SymName(target))
 			}
 		}
+	}
+	// The child can only enter the worker dispatcher. Every channel
+	// operation has to pass the return to the scheduler M. Programs
+	// without any such operations have no channel index helper.
+	if handoff && (forks != 1 || joins != 1 || childCalls != 1 || channelIndex != 0 && ldr.AttrReachable(channelIndex) && returns != 1) {
+		Exitf("ownership: incomplete or duplicate parallel worker transitions")
 	}
 	if handoff && (matchWakes != wantWakes || cancelWakes != 1 || launchPuts != 2 || wakePuts != 1) {
 		Exitf("ownership: incomplete or duplicate runnable publication")
@@ -596,9 +620,9 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	switch ldr.SymName(s) {
 	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimSpan", "runtime.ownershipGrowSlice", "runtime.nextslicecap":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline":
+	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipChannelIndex", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
+	case "runtime.ownershipTryParallel", "runtime.ownershipChannelIndex", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipExchangePointerCore":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":

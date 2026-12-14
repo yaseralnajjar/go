@@ -1,0 +1,222 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"internal/testenv"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const parallelProgram = `package main
+const iterations = 1 << 20
+const totalWork = iterations*(iterations-1)/2
+`
+
+func TestParallelWorkers(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"reuse", `func compute(c chan int,n int){
+	for i:=range iterations { n+=i }
+	c<-n
+}
+func main(){
+	c:=make(chan int)
+	for i:=range 9{go compute(c,i)}
+	total:=0
+	for range 9 { x:=<-c;total+=x }
+	if total==9*totalWork+36 {println("pass")}
+}`},
+		{"early", `func compute(c chan int,n int){
+	for i:=range iterations { n+=i }
+	if n&1!=0{return}
+	c<-n
+}
+func main(){
+	c:=make(chan int,1)
+	for i:=range 4{go compute(c,i)}
+	x:=<-c
+	y:=<-c
+	if x+y==2*totalWork+2 {println("pass")}
+}`},
+		{"pointer", `type page [2048]int
+func compute(c chan *page,n int){
+	p:=new(page)
+	for i:=range iterations { n+=i }
+	p[2047]=n
+	c<-p
+}
+func main(){
+	c:=make(chan *page,2)
+	for i:=range 8 {go compute(c,i)}
+	sum:=0
+	for range 8 {p:=<-c;sum+=p[2047]}
+	if sum==8*totalWork+28 {println("pass")}
+}`},
+		{"cancel", `func compute(c chan int,n int){
+	b:=make([]byte,8193)
+	b[8192]=byte(n)
+	s:=string(b)
+	for i:=range iterations { n+=i }
+	c<-n
+	c<-len(s)
+}
+func main(){
+	c:=make(chan int)
+	for i:=range 2{go compute(c,i)}
+	x:=<-c
+	if x==totalWork || x==totalWork+1 {println("pass")}
+}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", parallelProgram+tc.code)
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestParallelWorkerTransition(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+`func compute(c chan int,n int){
+	for i:=range iterations{n+=i}
+	if n&1!=0 {println("secondary")}
+	if cap(c)==1 && n&1!=0{println("scheduler")}
+	c<-n
+}
+func main(){
+	c:=make(chan int,1)
+	for i:=range 2{go compute(c,i)}
+	x:=<-c
+	y:=<-c
+	if x+y==2*totalWork+1{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		trace := filepath.Join(dir, "trace")
+		app := filepath.Join(dir, "app")
+		if out, err := testenv.Command(t, "strace", "-f", "-qq", "-e", "trace=clone,exit,exit_group,write", "-o", trace, app).CombinedOutput(); err != nil || string(out) != "secondary\nscheduler\npass\n" {
+			t.Fatalf("run: %v %q", err, out)
+		}
+		// If Linux cannot allocate a thread, the already prepared G
+		// must run exactly once on the scheduler's M.
+		if out, err := testenv.Command(t, "strace", "-qq", "-o", os.DevNull, "-e", "inject=clone:error=EAGAIN", app).CombinedOutput(); err != nil || string(out) != "secondary\nscheduler\npass\n" {
+			t.Fatalf("clone failure: %v %q", err, out)
+		}
+		b, err := os.ReadFile(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parent, child, before, after string
+		for _, line := range strings.Split(string(b), "\n") {
+			f := strings.Fields(line)
+			if len(f) < 2 {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(f[1], "clone("):
+				parent = f[0]
+			case strings.HasPrefix(f[1], "exit("):
+				child = f[0]
+			case strings.Contains(line, "secondary"):
+				before = f[0]
+			case strings.Contains(line, "scheduler"):
+				after = f[0]
+			}
+		}
+		if child == "" || parent == "" || child == parent || before != child || after != parent {
+			t.Fatalf("worker did not return to the scheduler before querying the channel:\n%s", b)
+		}
+	}
+}
+
+// An allocation made by the secondary M must be released on the main
+// thread after a channel transfer, even when the second send is cancelled.
+func TestParallelWorkerRelease(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	for _, receive := range []string{"", "y:=<-c;if y[2048]!=totalWork+1{return}"} {
+		write(t, dir, "main.go", parallelProgram+`type block [2049]int
+func compute(c chan *block,n int){
+	p:=new(block)
+	for i:=range iterations{n+=i}
+	p[2048]=n
+	c<-p
+}
+func main(){
+	c:=make(chan *block)
+	for i:=range 2{go compute(c,i)}
+	x:=<-c
+	if x[2048]!=totalWork{return}
+	`+receive+`
+	println("pass")
+}`)
+		if out, err := build(t, dir, "-ownership"); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		path := filepath.Join(t.TempDir(), "events")
+		if out, err := testenv.Command(t, "strace", "-ff", "-qq", "-e", "trace=mmap,munmap,clone,exit,exit_group", "-o", path, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("run: %v %q", err, out)
+		}
+		files, err := filepath.Glob(path + ".*")
+		if err != nil || len(files) != 2 {
+			t.Fatalf("traces: %v %q", err, files)
+		}
+		var child, parent string
+		for _, file := range files {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), "exit_group(") {
+				parent = string(b)
+			} else {
+				child = string(b)
+			}
+		}
+		if strings.Count(child, "mmap(NULL, 16392,") != 1 || strings.Count(parent, "mmap(NULL, 16392,") != 1 || strings.Count(parent, ", 16392)") != 2 || strings.Contains(child, "munmap(") {
+			t.Fatalf("allocation or release count mismatch\nparent:\n%s\nchild:\n%s", parent, child)
+		}
+	}
+}
+
+func TestParallelWorkerAfterWait(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+`func compute(c chan int,n int){
+		if cap(c)!=1{return}
+		for i:=range iterations {n+=i}
+		c<-n
+	}
+	func main(){
+		c:=make(chan int,1)
+		for i:=range 2{go compute(c,i)}
+		x:=<-c
+		y:=<-c
+		if x+y==2*totalWork+1{println("pass")}
+	}`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	trace := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=clone", "-o", trace, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
+		t.Fatalf("run: %v %q", err, out)
+	}
+	if b, err := os.ReadFile(trace); err != nil || len(b) != 0 {
+		t.Fatalf("unexpected thread start: %v %s", err, b)
+	}
+}
+
+func requireWorkerTrace(t *testing.T) {
+	t.Helper()
+	testenv.MustHaveExecPath(t, "strace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-o", os.DevNull, "true").CombinedOutput(); err != nil {
+		t.Skipf("strace unavailable: %v %s", err, out)
+	}
+}

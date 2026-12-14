@@ -284,7 +284,7 @@ var runtimeDecls = [...]struct {
 	{"ownershipChanReady", funcTag, 181},
 	{"ownershipChanInfo", funcTag, 182},
 	{"ownershipWorkerID", funcTag, 183},
-	{"ownershipSpawn", funcTag, 9},
+	{"ownershipSpawn", funcTag, 17},
 	{"ownershipClose", funcTag, 184},
 	{"ownershipReceive", funcTag, 185},
 	{"ownershipExchange", funcTag, 186},
