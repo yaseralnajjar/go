@@ -1193,7 +1193,13 @@ func (w *writer) funcExt(obj *types2.Func) {
 			// Linknamed functions are allowed to have no body. Hopefully
 			// the linkname target has a body. See issue 23311.
 			// Wasmimport functions are also allowed to have no body.
-			if _, ok := w.p.linknames[obj]; !ok && wi == nil {
+			// The back end supplies bodies for checked integer atomics.
+			// The ownership pass verifies each declaration and effect.
+			atomic := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync/atomic" &&
+				ir.IsIntrinsicSym(types.LocalPkg.Lookup(decl.Name.Value))
+			mutex := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync" &&
+				(decl.Name.Value == "lock" || decl.Name.Value == "unlock")
+			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !mutex {
 				w.p.errorf(decl, "missing function body")
 			}
 		}

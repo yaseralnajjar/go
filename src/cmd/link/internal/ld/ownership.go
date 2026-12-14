@@ -133,6 +133,8 @@ func (ctxt *Link) checkOwnershipText() {
 	stackSizes := ldr.Lookup("runtime.ownershipStackSizes", 0)
 	stackCheck, openStack := lookup("StackCheck"), lookup("OpenStack")
 	stackTarget := lookup("StackTarget")
+	lock, unlock := lookup("MutexLock"), lookup("MutexUnlock")
+	futex := ldr.Lookup("runtime.futex", sym.SymVerABI0)
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
 	schedule, startMain, startWorker := lookup("Schedule"), lookup("StartMain"), lookup("StartWorker")
 	workerTramp, spawn, exchange := lookup("WorkerTrampoline"), lookup("Spawn"), lookup("Exchange")
@@ -305,6 +307,21 @@ func (ctxt *Link) checkOwnershipText() {
 					Exitf("ownership: invalid startup CPU check")
 				}
 				checkedCPU = true
+			}
+			// The raw futex is private to the two checked lock operations.
+			// No checked caller can select its address, operation or count.
+			if target == futex && (s != lock && s != unlock || !isText || !ctxt.ownershipCall(s, r)) {
+				Exitf("ownership: invalid futex call in %s", ldr.SymName(s))
+			}
+			if target == lock || target == unlock {
+				unit := ldr.SymUnit(s)
+				want := "sync.lock"
+				if target == unlock {
+					want = "sync.unlock"
+				}
+				if !isText || unit == nil || unit.Lib.Pkg != "sync" || !unit.Lib.Ownership || ldr.SymName(s) != want || !ctxt.ownershipCall(s, r) {
+					Exitf("ownership: invalid mutex call in %s", ldr.SymName(s))
+				}
 			}
 			if target == stackCheck {
 				unit := ldr.SymUnit(s)
@@ -585,6 +602,8 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 				continue
 			}
 			switch name {
+			case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
+				// The compiler forbids suspension in a critical section.
 			case "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
 				// Compiler-generated operations on the worker's own storage.
 			default:
@@ -742,6 +761,11 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget":
 		return ownershipUserStacks() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
+		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.futex":
+		relocs := ldr.Relocs(s)
+		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && relocs.Count() == 0
 	case "runtime.gogo":
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0
 	case "gogo":

@@ -53,6 +53,13 @@ func enqueueFunc(fn *ir.Func, symABIs *ssagen.SymABIs) {
 
 	if len(fn.Body) == 0 {
 		if ir.IsIntrinsicSym(fn.Sym()) && fn.Sym().Linkname == "" && !symABIs.HasDef(fn.Sym()) {
+			// Checked atomics can only be called directly. An addressable
+			// copy would also define entry points that ordinary runtime
+			// pointer operations reference via linkname. Keep those out
+			// of the checked archive.
+			if base.Flag.Ownership && base.Ctxt.Pkgpath == "sync/atomic" {
+				return
+			}
 			// Generate the function body for a bodyless intrinsic, in case it
 			// is used in a non-call context (e.g. as a function pointer).
 			// We skip functions defined in assembly, or has a linkname (which
@@ -114,12 +121,11 @@ func prepareFunc(fn *ir.Func) {
 			}
 			fn.LSym.Func().FuncFlag += ownershipabi.WorkerChannelUnit
 		}
+		if ownership.UsesPackageState(fn) {
+			fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagGlobal
+		}
 		ir.Visit(fn, func(n ir.Node) {
 			switch n.Op() {
-			case ir.ONAME:
-				if x := n.(*ir.Name); x.Class == ir.PEXTERN && (x.Type().IsInteger() || x.Type().IsBoolean()) {
-					fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagGlobal
-				}
 			case ir.OFOR, ir.OGOTO:
 				// A drain consumes one message or exits on each iteration.
 				// Recheck unit-stride scans and shrinking search intervals

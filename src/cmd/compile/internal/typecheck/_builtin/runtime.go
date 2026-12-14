@@ -361,6 +361,8 @@ func ownershipDropPointers(dst []any, size uintptr)
 func ownershipAppendSlice(dst []any, src *any, n int, width uintptr, storage *any) []any
 func ownershipMakeSlice(count int, width uintptr, empty bool) []any
 func ownershipCloneSlice(s []any, width uintptr, nilBase bool) []any
+func ownershipMutexLock(state *uint32)
+func ownershipMutexUnlock(state *uint32)
 
 // used by testing.B.Loop
 func KeepAlive(interface{})

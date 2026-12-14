@@ -73,9 +73,20 @@ func Check(pkg *ir.Package) {
 	}
 	tables := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	for _, n := range pkg.Externs {
-		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageScalar(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageScalar(n) && !atomicGlobal(n) && !privateMutex(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
 			reject(n, "package variables are unsupported")
 		}
+	}
+	// A type alias can name sync.Mutex without a direct import of sync.
+	checkLocks := types.PkgMap()["sync"] != nil && base.Ctxt.Pkgpath != "sync"
+	if checkLocks {
+		for _, fn := range pkg.Funcs {
+			ir.WithFunc(fn, func() { lowerDeferredUnlock(fn) })
+		}
+		auditMutexes(pkg)
+	}
+	if base.Errors() != 0 {
+		return
 	}
 	before := base.Errors()
 	lowerClosureResults(pkg)
@@ -156,6 +167,14 @@ func Check(pkg *ir.Package) {
 	}
 	signals.declare(pkg)
 	for _, fn := range checked {
+		if base.Ctxt.Pkgpath == "sync/atomic" {
+			checkAtomic(pkg, fn)
+			continue
+		}
+		if base.Ctxt.Pkgpath == "sync" && len(fn.Body) == 0 && !fn.IsPackageInit() {
+			installMutexOperation(fn, &effects)
+			continue
+		}
 		if fn.IsPackageInit() && len(fn.Body) == 0 {
 			continue
 		}
@@ -351,6 +370,9 @@ func Check(pkg *ir.Package) {
 	if base.Errors() == 0 {
 		signals.verify(pkg.Funcs, handlers)
 		prefixes.verify(pkg)
+		if checkLocks {
+			pkg.OwnershipGuards = auditMutexes(pkg)
+		}
 	}
 	writes := effects.check()
 	if base.Errors() == 0 && base.Flag.LowerL != 0 && len(pkg.OwnershipAppends) != 0 {

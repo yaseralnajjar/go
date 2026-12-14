@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 // Package sync provides basic synchronization primitives such as mutual
 // exclusion locks. Other than the [Once] and [WaitGroup] types, most are intended
 // for use by low-level library routines. Higher-level synchronization is
@@ -10,6 +12,7 @@
 // Values containing the types defined in this package should not be copied.
 package sync
 
+//line mutex.go:13:1
 import (
 	isync "internal/sync"
 )

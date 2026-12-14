@@ -1,0 +1,130 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"internal/testenv"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestMutexWorkers(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "mutex", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	app := filepath.Join(dir, "app")
+	checkProfiles(t, dir, "ok\n")
+	// Thin out lock traffic for tracing, keeping the same parallel launch
+	// threshold and final result. Exercise serial dispatch as well when
+	// Linux refuses to create the auxiliary threads.
+	probe := bytes.Replace(src, []byte("for range iterations {"), []byte("for i:=range iterations {if i&255!=0{continue}"), 1)
+	probe = bytes.Replace(probe, []byte("total += step"), []byte("total += step*256"), 1)
+	write(t, dir, "main.go", string(probe))
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	for _, inject := range []string{"", "clone:error=EAGAIN"} {
+		trace := filepath.Join(t.TempDir(), "events")
+		args := []string{"-f", "-qq", "-e", "trace=clone,futex", "-o", trace}
+		if inject != "" {
+			args = append(args, "-e", "inject="+inject)
+		}
+		if out, err := testenv.Command(t, "strace", append(args, app)...).CombinedOutput(); err != nil || string(out) != "ok\n" {
+			t.Fatalf("%q: %v %s", inject, err, out)
+		}
+		b, err := os.ReadFile(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clones := bytes.Count(b, []byte("clone("))
+		if inject == "" && clones != 3 || inject != "" && (clones == 0 || !bytes.Contains(b, []byte("EAGAIN"))) {
+			t.Fatalf("%q: got %d clone calls", inject, clones)
+		}
+		t.Logf("clones=%d waits=%d wakes=%d", clones, bytes.Count(b, []byte("FUTEX_WAIT_PRIVATE")), bytes.Count(b, []byte("FUTEX_WAKE_PRIVATE")))
+	}
+}
+
+// Hold the successful fast path in a traced write. The other workers
+// must sleep in the kernel. The installed runtime has no test hooks.
+func TestMutexWakeChain(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+var mu sync.Mutex
+var counter int
+func work(c chan int){
+ n:=0
+ for i:=range 1<<20{n+=i}
+ mu.Lock()
+ counter++
+ x:=counter
+ mu.Unlock()
+ if n>0{c<-x}
+}
+func main(){
+ c:=make(chan int)
+ for range 4{go work(c)}
+ total:=0
+ for range 4{x:=<-c;total+=x}
+ if total==10{println("ok")}
+}`)
+	const name = "ownership_mutex_linux_amd64.go"
+	orig := filepath.Join(testenv.GOROOT(t), "src", "runtime", name)
+	b, err := os.ReadFile(orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const locked = "if atomic.Cas(state, 0, 1) {"
+	if bytes.Count(b, []byte(locked)) != 1 {
+		t.Fatal("expected a unique fast path")
+	}
+	overlay := t.TempDir()
+	write(t, overlay, name, string(bytes.Replace(b, []byte(locked), []byte(locked+`ownershipWrite("held\n")`), 1)))
+	data, err := json.Marshal(map[string]any{"Replace": map[string]string{orig: filepath.Join(overlay, name)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "overlay.json", string(data))
+	if out, err := build(t, dir, "-ownership", "-overlay="+filepath.Join(dir, "overlay.json")); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	path := filepath.Join(t.TempDir(), "trace")
+	app := filepath.Join(dir, "app")
+	out, err := testenv.Command(t, "strace", "-ff", "-qq", "-e", "trace=clone,write,futex", "-e", "inject=write:delay_exit=150ms", "-o", path, app).CombinedOutput()
+	if err != nil || string(out) != "held\nok\n" {
+		t.Fatalf("trace: %v %q", err, out)
+	}
+	files, err := filepath.Glob(path + ".*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits, wakes := 0, 0
+	for _, file := range files {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, "FUTEX_WAIT_PRIVATE") && strings.HasSuffix(line, "= 0") {
+				waits++
+			}
+			if strings.Contains(line, "FUTEX_WAKE_PRIVATE") && strings.HasSuffix(line, "= 1") {
+				wakes++
+			}
+		}
+	}
+	if waits != 3 || wakes != 3 {
+		t.Fatalf("observed %d waits and %d wakes, want three of each", waits, wakes)
+	}
+}

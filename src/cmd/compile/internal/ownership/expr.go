@@ -349,6 +349,11 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "missing ownership summary for "+fn.Sym().Name)
 		return
 	}
+	if fn.Sym().Pkg != nil && fn.Sym().Pkg.Path == "sync/atomic" &&
+		(!ir.IsIntrinsicSym(fn.Sym()) || !atomicSignature(fn.Sym().Name, fn.Type())) {
+		reject(n, "sync/atomic requires an integer atomic intrinsic")
+		return
+	}
 	if fn.Type().IsVariadic() && !n.IsDDD {
 		reject(n, "variadic calls require a checked slice argument")
 		return
@@ -387,6 +392,14 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			continue
 		}
 		if summary.Result != viewResult && c.sliceArgument(a, deferred) {
+			continue
+		}
+		if method && i == 0 && !deferred {
+			if x, _ := mutexCall(n); x != nil && privateMutex(x) {
+				continue // all uses are checked by auditMutexes
+			}
+		}
+		if i == 0 && !deferred && atomicAddress(n, a) != nil {
 			continue
 		}
 		var l loan

@@ -51,6 +51,7 @@ Here the return transfers ownership to the caller. The assignment moves it from 
 | Slices | Local zero values, constant-size and [length-based allocations](#allocating-and-borrowing-slice-elements), slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. Pointer-free slices support `copy` and `clear`. A local slice of integers, floating-point values, booleans or supported pointer-free records and arrays of 1 through 128 bytes can grow using `s = append(s, x, y)` or `s = append(s, src...)`. A [private slice of owned pointers](#slices-of-owned-pointers) can grow by transferring one owner at a time and replace individual elements at proven indices. A pointer-free local owner can shorten to a proved prefix while keeping its capacity. A local view can stay live across growth if it refers to the initial compiler-owned backing array. A view of dynamically grown storage must end before another append. |
 | Channels | A private buffered channel has constant positive capacity. Integer, floating-point and boolean elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive can bind a new owner or replace an initialized entry in a private pointer slice. The checker rejects operations that could block or panic. |
 | Goroutines | Main can launch up to 64 workers, including direct literals and checked generic or imported functions. Up to four new workers can run in parallel up to the first channel operation. They can share up to four channels of capacity 0 through 256 and take pointer-free value arguments. Each message is a scalar or a unique heap owner. A `select` can mix up to 64 scalar and pointer communications, with or without a default case. Scalar and pointer channels support comma-ok receives. Pointer results need an immediate status test. A unique producer can close the channel under the rules below. |
+| Synchronization | [Checked operations](#sharing-scalar-state) include the 35 integer functions of `sync/atomic` and balanced critical sections using `sync.Mutex`. |
 | Maps | Fresh local maps with integer, boolean or immutable string keys and integer, floating-point or boolean values support indexing, comma-ok reads into scalar names, assignment, compound assignment, deletion, clearing and length. Named key, value and map types are supported. A private map can own pointers. Dynamic entries require guarded access. An unnamed map in a generic function can use directly instantiated keys of those types and scalar value parameters. |
 | Control flow | Conditionals, scalar switches and loops with scoped initializers, supported `for` and `range` loops, returns, and unlabeled break and continue. A conditional move leaves the original name usable only if every path that reaches the next use retains it. A [loop](loopowner.go) can move an enclosing heap owner if each continuation restores it before the next iteration. Breaks can leave a slot empty. |
 | Deferred calls | A direct named call or string print outside a loop can be deferred. A non-nested integer range over a constant of at most eight can also defer direct calls with integer, boolean or static string arguments and string prints. Arguments are evaluated at registration. On normal return, registered calls execute in reverse order before ownership cleanup. Borrowed storage must live through the call. |
@@ -449,7 +450,31 @@ go test -count=1 -run '^Test(StringSnapshot|StaleStringBorrow|ShortCircuitLength
 go test -tags=goownership -run '^$' -fuzz '^FuzzOwnershipStrings$' -fuzztime 35s runtime
 ```
 
-Package variables may be unexported, unaddressed integers or booleans. The [linker](../../../link/internal/ld/ownershipinit.go) uses Go's ordinary initialization task order to construct a closed table of checked functions. It includes every target in the stack analysis. The entry to main runs this table before any user statements. Workers cannot reach package state, including through imported helpers. [Initialization tests](init_test.go) cover a diamond import graph, blank imports, multiple initializers and worker access.
+Unexported, unaddressed scalar package variables can hold integers, booleans and floating-point values. The [linker](../../../link/internal/ld/ownershipinit.go) uses Go's ordinary initialization task order to construct a closed table of checked functions. It includes every target in the stack analysis. The entry to main runs this table before any user statements. The linker rejects a worker that reaches unprotected scalar package state, including through imported helpers. [Initialization tests](init_test.go) cover a diamond import graph, blank imports, multiple initializers and worker access.
+
+### Sharing scalar state
+
+A private package counter can be shared by workers when every access is a direct integer [atomic operation](atomic.go). For example, declare `var hits uint64` and use `atomic.AddUint64(&hits, 1)` and `atomic.LoadUint64(&hits)`. The compiler checks the signature and requires an intrinsic at the call site. It rejects a plain read, even after receiving a completion message, and rejects a saved pointer to the counter. A load borrows shared storage for one call. Mutating operations on a local variable require exclusive access for the call.
+
+A private package [mutex](mutex.go) can guard multiple scalar variables. Every access to a given variable must use the same lock, even in a helper or in main.
+
+```go
+var mu sync.Mutex
+var sum float64
+
+func add(x float64) float64 {
+	mu.Lock()
+	defer mu.Unlock()
+	sum += x
+	return sum
+}
+```
+
+Use a matched `Lock` and `Unlock`, or `if mu.TryLock() { …; mu.Unlock() }`. A deferred unlock can follow acquisition in a straight-line function tail. The compiler saves the result before releasing the lock. Between acquisition and release it permits scalar assignments and simple arithmetic. Calls, blocking operations, branches and operations that might panic are excluded. A local mutex cannot protect shared package data. A mutex cannot be copied or passed by pointer.
+
+The compiler checks each section before and after lowering. Successful acquisition must reach release before a worker can yield to the scheduler. The [Linux runtime](../../../../runtime/ownership_mutex_linux_amd64.go) uses a compare-and-swap fast path. On contention it sleeps on the lock word with a private futex. A woken owner keeps the obligation to wake the next waiter. A [native test](mutex_linux_amd64_test.go) holds the first acquisition while three workers sleep and checks the wake chain and final sum. As with ordinary Go, no particular order of lock acquisition is guaranteed.
+
+The checked library includes a subset of `sync` and `sync/atomic`. Pointer atomics, `atomic.Value`, typed wrappers, reader-writer locks and wait groups are outside this contract. Rebuild checked archives for version 23. Earlier archives do not establish these worker access rules.
 
 ### Deferred arguments and captures
 
@@ -719,11 +744,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v22-choose.json) accepted 13 of 16 programs, including `strings.Index` and `unicode.IsDigit`. All 16 ordinary binaries matched the official release. Three programs still fail the ownership checks, covering `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse`.
+The [library qualification run](testdata/compat/linux-amd64-v23-sync.json) accepted 14 of 16 programs, including `strings.Index`, `unicode.IsDigit` and `sync.Mutex`. All 16 ordinary binaries matched the official release. The compiler still rejects `xxhash.Sum64` and `uuid.MustParse` in this run.
 
-The 66 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 264 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 68 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 272 ordinary builds matched Go 1.27.5 byte for byte. Two further ordinary programs exercised typed atomics and higher-level synchronization APIs at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v22-choose-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v22-choose-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v22-choose-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v22-choose-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v23-sync-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v23-sync-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v23-sync-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v23-sync-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -735,6 +760,25 @@ The [string search workload](testdata/bench/search/main.go) searches a 4,096-byt
 The checked executable used less resident memory on this host. Its portable search loop took 32% longer by median wall time and used more CPU time than the optimized standard library. The p95 values are close enough that more samples would be needed to draw a conclusion about tail latency.
 
 Reproduce with `GOMAXPROCS=1 GOAMD64=v1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --samples 51 --workload search`.
+
+The [atomic](testdata/bench/atomic/main.go) and [mutex](testdata/bench/mutex/main.go) workloads each run four workers doing 1,048,576 updates apiece to one shared counter. Each checks the sum after receiving all four completion messages. These are sustained contention tests. Each row covers 51 samples on CPUs 1 through 4 with `GOMAXPROCS=4` and `GOAMD64=v1`. Compiler time covers the main package. Wall time includes startup. CPU utilization divides total CPU time by total wall time, with 100% corresponding to one busy core. RSS sampling can miss short peaks.
+
+| Workload | Mode | Median compile ms | Median wall ms | p95 wall ms | Median CPU ms | CPU % | Median peak KiB | Updates/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [atomic](testdata/bench/results/linux-amd64-v23-atomic.json) | Ordinary | 7.90 | 25.03 | 42.94 | 67.83 | 269.3 | 1,824 | 167,564,842 |
+| [atomic](testdata/bench/results/linux-amd64-v23-atomic.json) | Ownership | 7.88 | 27.23 | 43.37 | 76.54 | 297.6 | 108 | 154,044,791 |
+| [mutex](testdata/bench/results/linux-amd64-v23-mutex.json) | Ordinary | 9.24 | 48.23 | 64.12 | 121.28 | 251.0 | 1,868 | 86,967,554 |
+| [mutex](testdata/bench/results/linux-amd64-v23-mutex.json) | Ownership | 8.15 | 98.70 | 104.72 | 266.19 | 268.0 | 112 | 42,495,450 |
+
+On this host, the median wall time increased by 8.8% for atomic increments and by a factor of 2.05 for the contended mutex. The mutex also consumed 2.19 times as much CPU time. The checked binaries used less sampled resident memory. These measurements include different scheduler and runtime implementations, so they cannot isolate the effect of GC. The checked scheduler uses its four-worker limit independently of `GOMAXPROCS`. CPU affinity restricts the process to four logical CPUs without reserving them exclusively.
+
+Reproduce from this directory with the fork at `$GOROOT` and four available CPUs.
+
+```sh
+for workload in atomic mutex; do
+    GOMAXPROCS=4 GOAMD64=v1 GOFLAGS=-buildvcs=false taskset -c 1-4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$workload" --samples 51
+done
+```
 
 The [branch selection benchmark](testdata/bench/choose/main.go) updates alternating fields and an independent total 16,000,001 times. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-choose.json) ran on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -1326,7 +1370,7 @@ In the first two runs, ownership used less CPU and memory. The second run had hi
 
 #### Parallel computation before communication
 
-The [compiler](handoff.go) looks for a top-level constant integer range of at least 1,048,576 iterations before the first use of a channel handle. This is a scheduling heuristic. It need not predict how much work survives optimization. Every worker still needs a bounded call graph, independent scalar arguments and the existing proofs that exclude package state and borrowed parent storage. Calls to imported workers without a visible body retain their usual scheduling.
+The [compiler](handoff.go) looks for a top-level constant integer range of at least 1,048,576 iterations before the first use of a channel handle. This is a scheduling heuristic. It need not predict how much work survives optimization. Every worker still needs a bounded call graph, independent scalar arguments and the existing proofs that exclude unprotected package state and borrowed parent storage. Calls to imported workers without a visible body retain their usual scheduling.
 
 The [scheduler](../../../../runtime/ownership_handoff_linux_amd64.go) removes up to four consecutive eligible launches in FIFO order. The scheduler thread runs the first worker. Each [helper thread](../../../../runtime/ownership_parallel_linux_amd64.s) has its own M, TLS, g0 and fixed system stack. It dispatches one worker on that worker’s guarded stack. Main stays suspended throughout. If a thread cannot start, the scheduler keeps its worker runnable and stops adding launches to this batch. Already started helpers must still join.
 

@@ -57,6 +57,9 @@ type OwnershipEpilogue struct {
 
 // A Package holds information about the package being compiled.
 type Package struct {
+	// OwnershipGuards associates each synchronized scalar with its unique mutex.
+	OwnershipGuards map[*Name]*Name
+
 	OwnershipEpilogues     map[*Func]OwnershipEpilogue
 	OwnershipLocalBorrows  map[*Func]map[*Name]OwnershipLocalBorrow
 	OwnershipSubdicts      map[*CallExpr]OwnershipSubdict

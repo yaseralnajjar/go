@@ -115,6 +115,14 @@ def main():
         if args.benchmarks:
             for source in sorted((here.parent / "bench").glob("*/main.go")):
                 report[source.parent.name] = compare(fork, official, source, app, env)
+            # Compare ordinary code and debug information for APIs outside
+            # the checked subset of sync and sync/atomic.
+            for name in ("typedatomic.go", "typedsync.go"):
+                source = here / name
+                stock = check(official, source, app, dict(env, GOCACHE=str(root / "stock-cache")))
+                ordinary = check(fork, source, app, dict(env, GOCACHE=str(root / "fork-cache")))
+                if ordinary != stock:
+                    raise SystemExit(f"ordinary {name} executable differs from official Go")
             if not report:
                 raise SystemExit("no benchmark programs found")
         else:

@@ -45,16 +45,19 @@ func TestPackageInitWorker(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", `package leaf
 var n int
+var f float32
+func Float(){f++}
 func init(){n=4}
 func Get()int{return n}
 func Set(){n++}`)
 	const src = `package main
 import "example.org/check/leaf"
+var f float64
 func main(){c:=make(chan int);go worker(c);c<-leaf.Get();y:=<-c;if y==4{println("pass")}}
 `
 	write(t, dir, "main.go", src+"func worker(c chan int){x:=<-c;c<-x}")
 	checkProfiles(t, dir, "pass\n")
-	for _, code := range []string{"c<-leaf.Get()", "leaf.Set();c<-4"} {
+	for _, code := range []string{"c<-leaf.Get()", "leaf.Set();c<-4", "f++;c<-4", "leaf.Float();c<-4"} {
 		write(t, dir, "main.go", src+"func worker(c chan int){<-c;"+code+"}")
 		for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 			if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "worker reaches package state") {

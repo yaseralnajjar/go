@@ -93,8 +93,13 @@ func (gcToolchain) gc(b *Builder, a *Action, archive string, importcfg, embedcfg
 			fallthrough
 		case "runtime/metrics", "runtime/pprof", "runtime/trace":
 			fallthrough
-		case "sync", "syscall", "time":
+		case "syscall", "time":
 			extFiles++
+		case "sync":
+			// The checked library has compiler-provided lock operations.
+			if !p.Internal.Ownership {
+				extFiles++
+			}
 		}
 	}
 	if extFiles == 0 {
