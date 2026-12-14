@@ -259,3 +259,44 @@ func main(){if a(4)==4{println("pass")}}`
 		})
 	}
 }
+
+// The first mapping is the stack. Each recursive frame then acquires
+// one page and defers an observation of it. The caller's deferred
+// handler must run after all four pages have been released.
+func TestRecursiveUnwindRelease(t *testing.T) {
+	for _, tc := range []struct{ name, base string }{
+		{"explicit", "panic(from[0])"},
+		{"implicit", "return from[0]/n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func check(p *leaf.Page,n int){if p[0]!=n{println("bad")}}
+func walk(n int,from *[1024]int)int{
+	if n<=0{`+tc.base+`}
+	var frame [1024]int
+	frame[0]=n
+	p:=leaf.New(n)
+	defer check(p,n)
+	value:=walk(n-1,&frame)
+	return value+p[0]+from[0]
+}
+func main(){
+	var root [1024]int
+	x:=42
+	defer func(){if recover()!=nil&&x==42{println("pass")}}()
+	x=walk(4,&root)
+}`)
+			compareOutputs(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				const page = 16384
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", 2*ownershipabi.MaxStackSize, page, page, page, page)
+			}
+		})
+	}
+}

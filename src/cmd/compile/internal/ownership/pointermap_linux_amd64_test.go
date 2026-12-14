@@ -12,6 +12,22 @@ import (
 
 func TestPointerTableRelease(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
+		{"partial literal", `
+	defer func(){if recover()!=nil{println("pass")}}()
+	k:=1
+	m:=map[int]*leaf.Page{k:leaf.New(1),2:fail(),3:leaf.New(3)}
+	_=len(m)`, "1 2 -2 write -1"},
+		{"range return", `
+	m:=map[int]*leaf.Page{1:leaf.New(1),2:leaf.New(2)}
+	for _,p:=range m{if p[0]!=0{println("pass");return}}`, "1 2 write -2 -1"},
+		{"range panic", `
+	defer func(){if recover()!=nil{println("pass")}}()
+	m:=map[string]*leaf.Page{"k":leaf.New(1)}
+	for k,p:=range m{if p[0]==len(k){panic(1)}}`, "1 write -1"},
+		{"collision", `
+	k:=1
+	m:=map[int]*leaf.Page{k:leaf.New(1),1:leaf.New(2)}
+	if v,ok:=m[k];ok{n:=v[0];delete(m,k);if n==2{println("pass")}}`, "1 2 -1 -2 write"},
 		{"replace", `
 	m:=make(map[int]*leaf.Page)
 	k:=1
@@ -45,7 +61,7 @@ func TestPointerTableRelease(t *testing.T) {
 			src := `package main
 import "example.org/check/leaf"
 func main(){` + tc.body + "}\n"
-			if tc.name == "failure" {
+			if tc.name == "failure" || tc.name == "partial literal" {
 				src += `func fail()*leaf.Page{p:=leaf.New(2);if p[0]==2{panic(1)};return p}`
 			}
 			write(t, dir, "main.go", src)

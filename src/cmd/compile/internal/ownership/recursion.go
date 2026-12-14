@@ -9,13 +9,26 @@ import (
 	"cmd/compile/internal/typecheck"
 )
 
+// A missing entry is acyclic. A false entry belongs to a cycle for which
+// no safe descent was found. Only a true entry can grow the stack.
+type recursionPlan map[*ir.Func]bool
+
 // recursiveEntries proves a single decreasing measure for each recursive
 // component. Require all its entries to check the same argument type. A
 // conversion on a cycle edge could wrap and invalidate the descent proof.
-func recursiveEntries(funcs []*ir.Func) map[*ir.Func]bool {
-	var guarded map[*ir.Func]bool
+func recursiveEntries(funcs []*ir.Func) recursionPlan {
+	var guarded recursionPlan
 	ir.VisitFuncsBottomUp(funcs, func(group []*ir.Func, recursive bool) {
-		if !recursive || group[0].Type().NumParams() == 0 {
+		if !recursive {
+			return
+		}
+		if guarded == nil {
+			guarded = make(recursionPlan)
+		}
+		for _, fn := range group {
+			guarded[fn] = false
+		}
+		if group[0].Type().NumParams() == 0 {
 			return
 		}
 		measure := group[0].Type().Param(0).Type
@@ -33,9 +46,6 @@ func recursiveEntries(funcs []*ir.Func) map[*ir.Func]bool {
 			if !descendingRecursion(fn, members) {
 				return
 			}
-		}
-		if guarded == nil {
-			guarded = make(map[*ir.Func]bool)
 		}
 		for fn := range members {
 			guarded[fn] = true
@@ -55,7 +65,10 @@ func descendingRecursion(fn *ir.Func, members map[*ir.Func]bool) bool {
 		return false
 	}
 	first, ok := fn.Body[0].(*ir.IfStmt)
-	if !ok || len(first.Init()) != 0 || len(first.Body) != 1 || first.Body[0].Op() != ir.ORETURN || len(first.Else) != 0 {
+	if !ok || len(first.Init()) != 0 || len(first.Body) != 1 || len(first.Else) != 0 {
+		return false
+	}
+	if op := first.Body[0].Op(); op != ir.ORETURN && op != ir.OPANIC {
 		return false
 	}
 	test, ok := first.Cond.(*ir.BinaryExpr)

@@ -115,7 +115,7 @@ func TestIntegerMapRejections(t *testing.T) {
 		{"borrowed header", "func put(m map[int]int){m[3]=1};func main(){m:=make(map[int]int);put(m)}"},
 		{"captured header", "func main(){m:=make(map[int]int);func(){m[1]=2}()}"},
 		{"dynamic pointer copy", "func main(){m:=make(map[int]*int);k:=3;m[k]=new(int);n:=m;_=len(n)}"},
-		{"iteration", "func main(){m:=make(map[int]int);for k:=range m{_=k}}"},
+		{"iteration", "func main(){m:=make(map[int]int);for k:=range m{delete(m,k)}}"},
 		{"moved key", "func main(){p:=new(int);q:=p;m:=make(map[int]int);m[*p]=*q}"},
 		{"send", "func main(){m:=make(map[int]int);c:=make(chan map[int]int,1);c<-m}"},
 		{"made map compared with nil", "func main(){m:=make(map[int]int);if m==nil{return}}"},

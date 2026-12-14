@@ -659,7 +659,7 @@ func ownershipIndexCall(from, to string) bool {
 		owner := "runtime.ownership" + kind + "PointerMap"
 		switch from {
 		case owner + "Load":
-			return to == index+"Load"
+			return to == index+"Load" || to == "runtime.ownershipPointerMapValue"
 		case owner + "Store":
 			return to == index+"Load" || to == index+"Store"
 		case owner + "Delete":
@@ -681,10 +681,11 @@ func ownershipStringEntryPoint(name string) bool {
 
 func ownershipMapEntry(name string) bool {
 	switch name {
-	case "runtime.ownershipIntPointerMapLoad", "runtime.ownershipIntPointerMapStore", "runtime.ownershipIntPointerMapDelete", "runtime.ownershipIntPointerMapClear",
+	case "runtime.ownershipPointerMapValue",
+		"runtime.ownershipIntPointerMapLoad", "runtime.ownershipIntPointerMapStore", "runtime.ownershipIntPointerMapDelete", "runtime.ownershipIntPointerMapClear",
 		"runtime.ownershipStringPointerMapLoad", "runtime.ownershipStringPointerMapStore", "runtime.ownershipStringPointerMapDelete", "runtime.ownershipStringPointerMapClear",
-		"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear",
-		"runtime.ownershipStringMapLoad", "runtime.ownershipStringMapStore", "runtime.ownershipStringMapAdd", "runtime.ownershipStringMapDelete", "runtime.ownershipStringMapClear":
+		"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapNext", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear",
+		"runtime.ownershipStringMapLoad", "runtime.ownershipStringMapNext", "runtime.ownershipStringMapStore", "runtime.ownershipStringMapAdd", "runtime.ownershipStringMapDelete", "runtime.ownershipStringMapClear":
 		return true
 	}
 	return false
@@ -697,7 +698,7 @@ func ownershipPrivateMapText(name string) bool {
 		"runtime.(*ownershipPointerMap).replace", "runtime.(*ownershipPointerMap).remove", "runtime.(*ownershipPointerMap).clear",
 		"runtime.ownershipStringHash", "runtime.(*ownershipStringEntry).equal", "runtime.(*ownershipStringEntry).dropKey", "runtime.(*ownershipStringMap).entry",
 		"runtime.(*ownershipStringMap).find", "runtime.(*ownershipStringMap).slot", "runtime.(*ownershipStringMap).grow",
-		"runtime.ownershipIntMapMix", "runtime.ownershipIntMapBytes", "runtime.(*ownershipIntMap).find", "runtime.(*ownershipIntMap).entry",
+		"runtime.ownershipIntMapMix", "runtime.ownershipIntMapUnmix", "runtime.ownershipIntMapBytes", "runtime.(*ownershipIntMap).find", "runtime.(*ownershipIntMap).entry",
 		"runtime.(*ownershipIntMap).grow", "runtime.(*ownershipMapNode).child", "runtime.(*ownershipMapTree).node",
 		"runtime.(*ownershipMapTree).leaf", "runtime.(*ownershipMapTree).insert",
 		"runtime.(*ownershipMapTree).take", "runtime.(*ownershipMapTree).release", "runtime.(*ownershipMapTree).split",

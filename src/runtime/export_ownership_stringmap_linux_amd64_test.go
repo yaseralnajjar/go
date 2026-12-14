@@ -10,6 +10,7 @@ type OwnershipTestStringMap = ownershipStringMap
 
 var OwnershipStringMapAdd = ownershipStringMapAdd
 var OwnershipStringMapLoad = ownershipStringMapLoad
+var OwnershipStringMapNext = ownershipStringMapNext
 var OwnershipStringMapStore = ownershipStringMapStore
 var OwnershipStringMapDelete = ownershipStringMapDelete
 var OwnershipStringMapClear = ownershipStringMapClear

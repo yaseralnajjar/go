@@ -38,26 +38,17 @@ func directTarget(n ir.Node) *ir.Func {
 //
 // Keep other functions unchanged. Ordinary SSA may prove the operation
 // safe at every use. Otherwise the linker's panic check still rejects it.
-func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool) map[*ir.Func]bool {
+func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool, recursive recursionPlan) map[*ir.Func]bool {
 	allowed := make(map[*ir.Func]bool)
-	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
-		if recursive {
-			return
+	for _, fn := range pkg.Funcs {
+		if guarded, cyclic := recursive[fn]; cyclic && !guarded {
+			continue
 		}
-		for _, fn := range group {
-			if local[fn] && privateHelper(fn) && pkg.OwnershipSummaries[fn].Result == 0 {
-				allowed[fn] = true
-			}
-		}
-	})
-	var work []*ir.Func
-	deny := func(fn *ir.Func) {
-		if allowed[fn] {
-			delete(allowed, fn)
-			work = append(work, fn)
+		if local[fn] && privateHelper(fn) && pkg.OwnershipSummaries[fn].Result == 0 {
+			allowed[fn] = true
 		}
 	}
-	called := make(map[*ir.Func]bool)
+	var roots []*ir.Func
 	edges := make(map[*ir.Func][]*ir.Func)
 	for _, caller := range pkg.Funcs {
 		protected := false
@@ -72,15 +63,16 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 					fn := name.Func
 					call, direct := parent.(*ir.CallExpr)
 					if !direct || call.Fun != name || directTarget(call) != fn || call.GoDefer {
-						deny(fn)
+						delete(allowed, fn)
 						return false
 					}
 					if fn.Type().NumResults() != 0 && !resultSite(fn, outer, call) {
-						deny(fn)
+						delete(allowed, fn)
 						return false
 					}
-					called[fn] = true
-					if !protected {
+					if protected {
+						roots = append(roots, fn)
+					} else {
 						edges[caller] = append(edges[caller], fn)
 					}
 				}
@@ -89,24 +81,41 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 			visit(stmt, caller, nil)
 		}
 	}
-	for _, fn := range pkg.Funcs {
-		if !called[fn] {
-			deny(fn)
-		}
-		if !allowed[fn] {
-			for _, child := range edges[fn] {
-				deny(child)
-			}
+	return protectedSet(roots, allowed, edges)
+}
+
+// A helper must be reachable from an actual handler, and every path to
+// it must be protected. The first walk excludes disconnected cycles.
+// The second removes nodes also reachable from an unprotected caller.
+// Both walks traverse only calls made before a handler is registered.
+func protectedSet(roots []*ir.Func, allowed map[*ir.Func]bool, edges map[*ir.Func][]*ir.Func) map[*ir.Func]bool {
+	safe := make(map[*ir.Func]bool)
+	for len(roots) != 0 {
+		fn := roots[len(roots)-1]
+		roots = roots[:len(roots)-1]
+		if !safe[fn] && allowed[fn] {
+			safe[fn] = true
+			roots = append(roots, edges[fn]...)
 		}
 	}
-	for len(work) > 0 {
+
+	var work []*ir.Func
+	for fn := range edges {
+		if !safe[fn] {
+			work = append(work, fn)
+		}
+	}
+	for len(work) != 0 {
 		fn := work[len(work)-1]
 		work = work[:len(work)-1]
 		for _, child := range edges[fn] {
-			deny(child)
+			if safe[child] {
+				delete(safe, child)
+				work = append(work, child)
+			}
 		}
 	}
-	return allowed
+	return safe
 }
 
 // A fallible result needs a slot that can be tested before commitment.
@@ -147,49 +156,67 @@ func privateHelper(fn *ir.Func) bool {
 	return freshPointerType(t) || scalarResults(t)
 }
 
-// planUnwind visits callees first so that a call reports a panic exactly
-// when its callee can let one escape. Only the statements following an
-// unconditional handler are protected. Closures have their own handlers.
-func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool) unwindPlan {
+// Propagate faults along unprotected return edges until no new frame
+// needs a signal. An unconditional recovery handler cuts those edges.
+// Each function joins the worklist at most once, even in a cycle.
+func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool, recursive recursionPlan) unwindPlan {
 	if len(handlers) == 0 {
 		return nil // localPanic will reject any panic
 	}
+	type edge struct {
+		caller *ir.Func
+		site   ir.Node
+	}
+	callers := make(map[*ir.Func][]edge)
 	called := make(map[*ir.Func]bool)
-	implicit := protectedHelpers(pkg, handlers, local)
+	implicit := protectedHelpers(pkg, handlers, local, recursive)
 	signals := make(unwindPlan)
-	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
-		for _, fn := range group {
-			if !local[fn] {
+	var work []*ir.Func
+	mark := func(fn *ir.Func, at ir.Node) {
+		if signals[fn] == nil {
+			signals[fn] = at
+			work = append(work, fn)
+		}
+	}
+	for _, fn := range pkg.Funcs {
+		if !local[fn] {
+			continue
+		}
+		protected := false
+		for _, stmt := range fn.Body {
+			if handlers[stmt] {
+				protected = true
 				continue
 			}
-			protected := false
-			for _, stmt := range fn.Body {
-				if d, ok := stmt.(*ir.GoDeferStmt); ok && handlers[d] {
-					protected = true
-					continue
+			ir.Visit(stmt, func(n ir.Node) {
+				if target := directTarget(n); local[target] {
+					called[target] = true
+					if !protected {
+						callers[target] = append(callers[target], edge{fn, n})
+					}
 				}
-				ir.Visit(stmt, func(n ir.Node) {
-					callee := directTarget(n)
-					if callee != nil {
-						called[callee] = true
-					}
-					if !protected && signals[fn] == nil && (n.Op() == ir.OPANIC || signals[callee] != nil || implicit[fn] && implicitFault(n)) {
-						signals[fn] = n
-					}
-				})
-			}
-			// A recursive group has no callee-first ordering or bounded
-			// stack proof. Reject the group as soon as any effect enters it.
-			if recursive && signals[fn] != nil {
-				reject(fn, "panicking helper cannot be recursive")
-			}
+				if !protected && signals[fn] == nil && (n.Op() == ir.OPANIC || implicit[fn] && implicitFault(n)) {
+					mark(fn, n)
+				}
+			})
 		}
-	})
+	}
+	for len(work) != 0 {
+		fn := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, e := range callers[fn] {
+			mark(e.caller, e.site)
+		}
+	}
 	if len(signals) == 0 {
 		return nil
 	}
 	for _, fn := range pkg.Funcs {
 		if signals[fn] == nil {
+			continue
+		}
+		if _, cyclic := recursive[fn]; cyclic && !implicit[fn] {
+			reject(fn, "panicking helper cannot be recursive without guarded descent and protected callers")
 			continue
 		}
 		if !called[fn] || !privateHelper(fn) {

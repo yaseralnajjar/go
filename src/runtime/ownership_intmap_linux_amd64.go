@@ -324,3 +324,39 @@ func ownershipIntMapClear(m *ownershipIntMap) {
 		*m = ownershipIntMap{}
 	}
 }
+
+// Reverse the shifts and multiply by the inverses modulo 2⁶⁴. Keeping
+// only the mixed key saves one word per leaf on every non-iterating map.
+//
+//go:nosplit
+func ownershipIntMapUnmix(x uint64) uint64 {
+	x ^= x>>31 ^ x>>62
+	x *= 0x319642b2d24d8ec3
+	x ^= x>>27 ^ x>>54
+	x *= 0x96de1b173f119089
+	return x ^ x>>30 ^ x>>60
+}
+
+// The compiler calls Next at most m.used times with mutation excluded.
+// Scan initialized nodes only. Branches and released slots have nonzero
+// masks, so every live entry is visited once without walking the trees.
+//
+//go:nosplit
+func ownershipIntMapNext(m *ownershipIntMap, cursor uintptr) (uintptr, uint64, uint64) {
+	if m.capacity <= ownershipMapSmall {
+		if cursor < m.used {
+			e := m.entry(cursor)
+			return cursor + 1, e.key, e.value
+		}
+	} else {
+		t := (*ownershipMapTree)(unsafe.Pointer(m.base))
+		for i := max(cursor, 1); i < t.next; i++ {
+			n := t.node(i)
+			if n.mask == 0 {
+				return i + 1, ownershipIntMapUnmix(uint64(n.lo)), uint64(n.hi)
+			}
+		}
+	}
+	ownershipFatal()
+	return 0, 0, 0
+}

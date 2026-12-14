@@ -199,3 +199,24 @@ func ownershipStringMapClear(m *ownershipStringMap) {
 		*m = ownershipStringMap{}
 	}
 }
+
+// The key borrows its bytes from the table for one iteration. The
+// checker excludes mutation and retention for the duration of the loop.
+//
+//go:nosplit
+func ownershipStringMapNext(m *ownershipStringMap, cursor uintptr) (uintptr, string, uint64) {
+	for i := cursor; i < m.capacity; i++ {
+		e := m.entry(i)
+		if e.hash == 0 {
+			continue
+		}
+		size := e.size
+		if size < 0 {
+			size = -size
+		}
+		s := stringStruct{unsafe.Pointer(e.data), size}
+		return i + 1, *(*string)(unsafe.Pointer(&s)), e.value
+	}
+	ownershipFatal()
+	return 0, "", 0
+}

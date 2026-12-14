@@ -15,7 +15,7 @@ import (
 )
 
 func handoffElement(t *types.Type) bool {
-	return channelValue(t) || pointer(t) && t.Elem().Size() > 0
+	return wordValue(t) || pointer(t) && t.Elem().Size() > 0
 }
 
 // The named slot supplies the payload and takes it back if shutdown cancels
@@ -392,7 +392,7 @@ func (c *checker) finishWorkers() {
 
 // exchangeWord packs a scalar for immediate exchange or a delayed select.
 func exchangeWord(pos src.XPos, value ir.Node) ir.Node {
-	if value == nil || emptySignal(value.Type()) {
+	if value == nil || EmptyStruct(value.Type()) {
 		return ir.NewZero(pos, types.Types[types.TUINT64])
 	}
 	return PackScalar(value)
@@ -414,7 +414,7 @@ func (c *checker) exchange(n, channel, value ir.Node, dst *ir.AssignStmt) ir.Nod
 	call := typecheck.Call(pos, typecheck.LookupRuntime(name), args, false)
 	stmts = append(stmts, c.checkedExchange(pos, result, call)...)
 	if dst != nil {
-		dst.Y = receiveWord(result, dst.Y.Type())
+		dst.Y = UnpackScalar(result, dst.Y.Type())
 		dst.SetTypecheck(0)
 		stmts = append(stmts, typecheck.Stmt(dst))
 	}
@@ -472,7 +472,7 @@ func (c *checker) exchangePointer(n, channel ir.Node, p *ir.Name, sending bool) 
 }
 
 func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
-	if len(recv.Init()) == 0 && len(dst) == 2 && channelValue(recv.Type()) {
+	if len(recv.Init()) == 0 && len(dst) == 2 && wordValue(recv.Type()) {
 		return c.commaReceive(n.(*ir.AssignListStmt), recv.X)
 	}
 	if len(recv.Init()) != 0 || len(dst) > 1 {
@@ -502,7 +502,7 @@ func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dir
 		return c.exchange(n, recv.X, nil, nil)
 	}
 	p, ok := dst[0].(*ir.Name)
-	if !ok || !ir.IsBlank(p) && !channelValue(p.Type()) {
+	if !ok || !ir.IsBlank(p) && !wordValue(p.Type()) {
 		reject(n, "shared receive requires a named scalar")
 		return n
 	}

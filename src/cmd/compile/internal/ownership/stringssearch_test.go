@@ -130,6 +130,7 @@ func check(s,old,new string,n int,want,all string)bool{
 func main(){
 `)
 	for _, tc := range [][3]string{
+		{"&&a&&b&", "&", ", "}, {"a&&b&&", "&", ""}, {"a", "a", "aa"}, {"éé", "\xa9", "X"},
 		{"", "", "."}, {"a", "b", "c"}, {"xx", "x", "x"}, {"aaaaa", "aa", "b"}, {"ababab", "ab", ""}, {"ababab", "ab", "abab"},
 		{"λ🙂世界", "", "-"}, {"🙂🙂", "🙂", "λ"}, {"a\x00b", "\x00", "\xff"},
 		{"\xf0\x80\xff\xe1�", "", "\x00"}, {"\xc3\xa9", "\xa9", "?"}, {"\x80\xff\xfe", "\xff", ""},

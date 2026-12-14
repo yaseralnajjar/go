@@ -35,6 +35,7 @@ func checkOwnershipMap(t *testing.T, m *runtime.OwnershipTestIntMap, want map[ui
 			t.Fatalf("lookup %#x = %#x, %v; want %#x", k, got, ok, v)
 		}
 	}
+	checkOwnershipIteration(t, m, want, runtime.OwnershipIntMapNext)
 	if slots == nil {
 		return
 	}
@@ -327,5 +328,19 @@ func TestOwnershipMapResidentChurn(t *testing.T) {
 		if (step+1)%1024 == 0 {
 			checkOwnershipMap(t, &m, ref)
 		}
+	}
+}
+
+func checkOwnershipIteration[M any, K comparable](t *testing.T, m *M, want map[K]uint64, next func(*M, uintptr) (uintptr, K, uint64)) {
+	t.Helper()
+	seen := make(map[K]bool, len(want))
+	var cursor uintptr
+	for range len(want) {
+		end, k, v := next(m, cursor)
+		if w, ok := want[k]; !ok || seen[k] || w != v || end <= cursor {
+			t.Fatalf("iteration at %d returned (%d, %v, %d), want unseen key and value %d", cursor, end, k, v, w)
+		}
+		seen[k] = true
+		cursor = end
 	}
 }

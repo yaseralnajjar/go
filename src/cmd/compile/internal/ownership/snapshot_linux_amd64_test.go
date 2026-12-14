@@ -294,11 +294,14 @@ func TestSizedSnapshotRelease(t *testing.T) {
 					t.Fatalf("build %v: %v %s", flags, err, out)
 				}
 				events := tc.events
-				// The unoptimized search uses a separate guarded main stack.
-				if tc.name == "replace" && len(flags) > 1 {
+				app := filepath.Join(dir, "app")
+				// Both builds of the replacement loop now need a guarded
+				// main stack. Verify its entry and its complete lifetime.
+				if tc.name == "replace" {
+					checkCPUEntry(t, app, "_stack", "v1")
 					events = "A " + events + " -A"
 				}
-				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), events, tc.sizes...)
+				checkOwnershipMappingTrace(t, app, events, tc.sizes...)
 			}
 		})
 	}

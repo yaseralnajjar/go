@@ -109,6 +109,10 @@ func boolMapSlot(pos src.XPos, storage *ir.Name, index ir.Node) ir.Node {
 func (m localMaps) replace(n ir.Node) ir.Node {
 	pos := n.Pos()
 	switch n := n.(type) {
+	case *ir.RangeStmt:
+		if storage := m.storage(n.X); storage != nil {
+			return m.rangeMap(n, storage)
+		}
 	case *ir.Decl:
 		if storage := m[n.X]; storage != nil {
 			n.X = storage

@@ -161,6 +161,30 @@ func entryRead(cond *ir.IfStmt) *entryLoan {
 	return &l
 }
 
+// An entry borrow can end at its last scalar projection. projectedUses
+// excludes addresses, captures and transfers, so no other reference can
+// extend the loan. Reading the table length cannot invalidate an entry.
+// Treat each control-flow statement as one unit, including loop backedges.
+func entryConflict(uses ir.Nodes, entry *ir.Name, table ir.Node) ir.Node {
+	live := false
+	var visit func(ir.Node) bool
+	visit = func(n ir.Node) bool {
+		if length, ok := n.(*ir.UnaryExpr); ok && length.Op() == ir.OLEN && length.X == table && len(length.Init()) == 0 {
+			return false
+		}
+		return n == table || ir.DoChildrenWithHidden(n, visit)
+	}
+	var mentions func(ir.Node) bool
+	mentions = func(n ir.Node) bool { return n == entry || ir.DoChildrenWithHidden(n, mentions) }
+	for _, stmt := range slices.Backward(uses) {
+		live = live || mentions(stmt)
+		if live && visit(stmt) {
+			return stmt
+		}
+	}
+	return nil
+}
+
 func (c *checker) borrowEntry(n *ir.IfStmt) bool {
 	loan := entryRead(n)
 	if loan == nil {
@@ -174,8 +198,6 @@ func (c *checker) borrowEntry(n *ir.IfStmt) bool {
 			return true
 		}
 	}
-	// No user of the table can invalidate the loan within this arm.
-	// This makes the scalar projections exclusive for the entire arm.
 	present, absent := n.Body, n.Else
 	if loan.inverted {
 		present, absent = absent, present
@@ -185,11 +207,9 @@ func (c *checker) borrowEntry(n *ir.IfStmt) bool {
 		reject(n, "map entry loan requires scalar projections")
 		return true
 	}
-	for _, stmt := range uses {
-		if ir.Any(stmt, func(x ir.Node) bool { return x == idx.X }) {
-			reject(stmt, "cannot access the table while borrowing an entry")
-			return true
-		}
+	if stmt := entryConflict(uses, v, idx.X); stmt != nil {
+		reject(stmt, "cannot access the table while borrowing an entry")
+		return true
 	}
 	for _, stmt := range absent {
 		if ir.Any(stmt, func(x ir.Node) bool { return x == v || x.Op() == ir.OCLOSURE }) {

@@ -165,8 +165,19 @@ func (sites *expressionFaults) collect(v ir.Node) bool {
 	case *ir.ConvExpr:
 		return (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && scalar(n.Type()) && sites.collect(n.X)
 	case *ir.IndexExpr:
-		if n.Op() != ir.OINDEX || !stable(n.X) || !stableOffset(n.Index) || !scalar(n.Type()) ||
-			!(n.X.Type().IsArray() || n.X.Type().IsString() || view(n.X.Type())) {
+		if n.Op() != ir.OINDEX || !stableOffset(n.Index) || !scalar(n.Type()) {
+			return false
+		}
+		if deref, ok := n.X.(*ir.StarExpr); ok {
+			// A checked array borrow is non-nil. The bound comes from
+			// the type, so the guard never repeats a pointer load.
+			if len(deref.Init()) != 0 || !stable(deref.X) || !n.X.Type().IsArray() {
+				return false
+			}
+			if i := bound(n.Index, -1); i >= 0 && i < n.X.Type().NumElem() {
+				return true
+			}
+		} else if !stable(n.X) || !(n.X.Type().IsArray() || n.X.Type().IsString() || view(n.X.Type())) {
 			return false
 		}
 	case *ir.SliceExpr:
@@ -198,7 +209,12 @@ func (sites *expressionFaults) collect(v ir.Node) bool {
 func invalidIndex(idx *ir.IndexExpr) ir.Node {
 	pos := idx.Pos()
 	width := types.Types[types.TUINT64]
-	length := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OLEN, idx.X))
+	var length ir.Node
+	if t := idx.X.Type(); t.IsArray() {
+		length = ir.NewInt(pos, t.NumElem())
+	} else {
+		length = typecheck.Expr(ir.NewUnaryExpr(pos, ir.OLEN, idx.X))
+	}
 	return ir.NewBinaryExpr(pos, ir.OGE, typecheck.Conv(guardCopy(idx.Index), width), typecheck.Conv(length, width))
 }
 

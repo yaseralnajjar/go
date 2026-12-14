@@ -136,6 +136,7 @@ func FuzzOwnershipStringMap(f *testing.F) {
 				t.Fatalf("op %d: unexpected map state %d/%d", i, n, c)
 			}
 		}
+		checkOwnershipIteration(t, &m, ref, runtime.OwnershipStringMapNext)
 		for _, k := range keys {
 			want, present := ref[k]
 			if v, ok := runtime.OwnershipStringMapLoad(&m, k); v != want || ok != present {

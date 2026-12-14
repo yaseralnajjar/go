@@ -10,10 +10,10 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// ScalarMapType reports whether the map has copyable keys and scalar
+// ScalarMapType reports whether the map has copyable keys and single-word or empty
 // values. None of the checked representations reads a runtime descriptor.
 func ScalarMapType(t *types.Type) bool {
-	return t.IsMap() && mapKey(t.Key()) && scalar(t.Elem())
+	return t.IsMap() && mapKey(t.Key()) && wordValue(t.Elem())
 }
 
 func mapKey(t *types.Type) bool { return wordScalar(t) || t.IsString() }

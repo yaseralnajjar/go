@@ -96,12 +96,17 @@ func lowerOwnerMaps(fn *ir.Func) *ownerMapPlan {
 		}
 		maps[m] = &ownerMap{slots: make(map[string]*ir.Name)}
 	}
-	// A dynamic key or a guarded lookup needs a real index for the entire map.
+	// Dynamic keys, guarded lookups and iteration need a real index.
 	// Never distribute one map between static slots and dynamic storage.
 	if len(maps) != 0 {
 		ir.VisitList(fn.Body, func(n ir.Node) {
 			var base, key ir.Node
 			switch x := n.(type) {
+			case *ir.RangeStmt:
+				if m, ok := x.X.(*ir.Name); ok {
+					delete(maps, m)
+				}
+				return
 			case *ir.IfStmt:
 				if l := entryRead(x); l != nil {
 					if m, ok := l.index.X.(*ir.Name); ok {

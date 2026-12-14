@@ -14,41 +14,6 @@ import (
 	"slices"
 )
 
-// A signal occupies a position in the queue but carries no data. A
-// closed receive returns the same value with a different success bit.
-func emptySignal(t *types.Type) bool { return t != nil && t.IsStruct() && t.NumFields() == 0 }
-
-func channelValue(t *types.Type) bool { return scalar(t) || emptySignal(t) }
-
-// Only a literal or a local name can be omitted from the packed word.
-// Reject projections and calls even on losing select arms. Their
-// evaluation could panic or have effects.
-func (c *checker) channelOperand(v ir.Node) {
-	if !emptySignal(v.Type()) {
-		c.value(v)
-		return
-	}
-	// A select with a comma-ok receive can wrap the first result
-	// temporary in a no-op conversion, even for a blank destination.
-	if conv, ok := v.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVNOP && len(conv.Init()) == 0 && emptySignal(conv.X.Type()) {
-		v = conv.X
-	}
-	if v.Op() == ir.ONAME {
-		c.place(v)
-		return
-	}
-	if !c.plainLiteral(v) {
-		reject(v, "channel signal requires an empty literal or a local name")
-	}
-}
-
-func receiveWord(word *ir.Name, t *types.Type) ir.Node {
-	if emptySignal(t) {
-		return ir.NewZero(word.Pos(), t)
-	}
-	return UnpackScalar(word, t)
-}
-
 // A private channel can advance only in its defining control-flow body. Its head and
 // occupancy are consequently known at every operation, even when the block
 // itself runs repeatedly. Only the queued scalar values need runtime storage.
@@ -101,7 +66,7 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 		c.channels = make(map[*ir.Name]*localChannel)
 	}
 	ch := &localChannel{capacity: capacity}
-	if !elem.IsPtr() && !emptySignal(elem) {
+	if !elem.IsPtr() && !EmptyStruct(elem) {
 		ch.slots = typecheck.TempAt(n.Pos(), c.fn, types.NewArray(elem, capacity))
 	}
 	c.channels[p] = ch
@@ -147,7 +112,7 @@ func (c *checker) sendLocal(n *ir.SendStmt, direct bool) ir.Node {
 		return c.enqueueOwner(ch, n)
 	}
 	// The send value, including len(ch), is evaluated before enqueue.
-	c.channelOperand(n.Value)
+	c.wordOperand(n.Value)
 	if ch.slots == nil {
 		ch.count++
 		return ir.InitExpr(ir.TakeInit(n), typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil)))
@@ -216,7 +181,7 @@ func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dire
 	}
 	for _, d := range dst {
 		p, ok := d.(*ir.Name)
-		if !ok || !ir.IsBlank(p) && !channelValue(p.Type()) {
+		if !ok || !ir.IsBlank(p) && !wordValue(p.Type()) {
 			reject(d, "channel receive requires named scalar destinations")
 			return n
 		}

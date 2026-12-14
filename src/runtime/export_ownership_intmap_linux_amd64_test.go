@@ -12,6 +12,7 @@ type OwnershipTestIntMap = ownershipIntMap
 
 var OwnershipIntMapStore = ownershipIntMapStore
 var OwnershipIntMapLoad = ownershipIntMapLoad
+var OwnershipIntMapNext = ownershipIntMapNext
 var OwnershipIntMapDelete = ownershipIntMapDelete
 var OwnershipIntMapClear = ownershipIntMapClear
 

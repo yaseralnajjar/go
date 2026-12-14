@@ -350,3 +350,23 @@ func main(){s:=make([]int,1);t:=make([]int,2);check(s,t,0,1)}`)
 		})
 	}
 }
+
+func TestRecoverArrayBorrow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func read(p *[2]int, i int64, d int)(out int){
+	defer func(){if recover()!=nil{out=-1}}()
+	return p[i]/d
+}
+func write(p *[2]int,i uint64,v int)(ok bool){
+	defer func(){if recover()!=nil{ok=false}}()
+	p[i]=v
+	return true
+}
+func main(){
+	var a [2]int
+	if !write(&a,1,42)||write(&a,1<<64-1,7){return}
+	if read(&a,1,2)==21&&read(&a,-1,2)==-1&&read(&a,2,1)==-1&&read(&a,1,0)==-1&&a[1]==42{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

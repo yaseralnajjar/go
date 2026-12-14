@@ -30,6 +30,12 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 		if p.Class != ir.PAUTO || p.Curfn != fn || p.IsClosureVar() || p.AutoTemp() || !p.Type().IsString() {
 			continue
 		}
+		// A range over a stable map lends its key to the current
+		// iteration. Track header copies just as for a string parameter.
+		if r, ok := p.Defn.(*ir.RangeStmt); ok && r.Key == p && r.X.Type().IsMap() {
+			roots = append(roots, p)
+			continue
+		}
 		def, ok := p.Defn.(*ir.AssignStmt)
 		if !ok || !def.Def || def.X != p || def.Y == nil {
 			continue
@@ -68,8 +74,8 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 		if p.Addrtaken() {
 			c.effects.stringUse(root, nil)
 		}
-		if p.Class == ir.PAUTO {
-			defs[p] = p.Defn.(*ir.AssignStmt)
+		if def, ok := p.Defn.(*ir.AssignStmt); ok && p.Class == ir.PAUTO {
+			defs[p] = def
 		}
 		for _, dst := range copies[p] {
 			source[dst] = root
@@ -102,7 +108,7 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 	}
 	// Only locally owned strings need declaration and drop lowering.
 	for p := range defs {
-		if source[p].Class == ir.PPARAM {
+		if defs[source[p]] == nil {
 			delete(defs, p)
 		}
 	}
@@ -220,7 +226,7 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 	case *ir.RangeStmt:
 		// The iterator borrows the bytes until the loop exits. A rune
 		// or a byte offset cannot carry that borrow out of the loop.
-		return n.X == x
+		return n.X == x || n == x.Defn && n.Key == x && n.X.Type().IsMap()
 	case *ir.ReturnStmt:
 		return ownsString(x.Curfn) && len(n.Results) == 1 && n.Results[0] == x && owners[x] != nil
 	case *ir.Decl:

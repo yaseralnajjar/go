@@ -31,8 +31,12 @@ func PackScalar(v ir.Node) ir.Node {
 }
 
 // UnpackScalar reconstructs the declared type, including named types.
+// For an empty payload the caller has already evaluated the operation.
 func UnpackScalar(word ir.Node, t *types.Type) ir.Node {
 	pos := word.Pos()
+	if EmptyStruct(t) {
+		return typecheck.Expr(ir.NewZero(pos, t))
+	}
 	switch t.Kind() {
 	case types.TBOOL:
 		word = typecheck.Expr(ir.NewBinaryExpr(pos, ir.ONE, word, ir.NewInt(pos, 0)))
@@ -44,4 +48,31 @@ func UnpackScalar(word ir.Node, t *types.Type) ir.Node {
 		word = typecheck.Call(pos, typecheck.LookupRuntime(name), ir.Nodes{word}, false)
 	}
 	return typecheck.Conv(word, t)
+}
+
+// EmptyStruct reports whether a channel signal or set member needs no payload.
+func EmptyStruct(t *types.Type) bool { return t != nil && t.IsStruct() && t.NumFields() == 0 }
+
+func wordValue(t *types.Type) bool { return scalar(t) || EmptyStruct(t) }
+
+// Only a literal or a local name can be omitted from the packed word.
+// Reject projections and calls even on losing select arms. Their
+// evaluation could panic or have effects.
+func (c *checker) wordOperand(v ir.Node) {
+	if !EmptyStruct(v.Type()) {
+		c.value(v)
+		return
+	}
+	// A select with a comma-ok receive can wrap the first result
+	// temporary in a no-op conversion, even for a blank destination.
+	if conv, ok := v.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVNOP && len(conv.Init()) == 0 && EmptyStruct(conv.X.Type()) {
+		v = conv.X
+	}
+	if v.Op() == ir.ONAME {
+		c.place(v)
+		return
+	}
+	if !c.plainLiteral(v) {
+		reject(v, "empty struct requires an empty literal or a local name")
+	}
 }

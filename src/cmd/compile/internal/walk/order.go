@@ -951,6 +951,14 @@ func (o *orderState) stmt(n ir.Node) {
 			n.X = o.copyExpr(r)
 
 		case k == types.TMAP:
+			if base.Flag.Ownership {
+				// lowerLocalMaps needs the original name. Its iterator
+				// uses a scalar cursor and no runtime map descriptor.
+				if len(typecheck.Target.OwnershipMaps[ir.CurFunc]) == 0 {
+					base.ErrorfAt(n.Pos(), 0, "ownership: map range without local storage")
+				}
+				break
+			}
 			if isMapClear(n) {
 				// Preserve the body of the map clear pattern so it can
 				// be detected during walk. The loop body will not be used

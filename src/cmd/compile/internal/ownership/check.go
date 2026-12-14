@@ -121,6 +121,7 @@ func Check(pkg *ir.Package) {
 			lowerReduction(pkg, fn)
 			lowerChains(fn)
 			lowerLocalRecords(fn)
+			lowerMapLiterals(fn)
 			if plan := lowerOwnerMaps(fn); plan != nil {
 				ownedMaps[fn] = plan
 			}
@@ -170,12 +171,12 @@ func Check(pkg *ir.Package) {
 	for _, fn := range checked {
 		ir.WithFunc(fn, func() { lowerPrivateSends(fn) })
 	}
-	signals := planUnwind(pkg, handlers, functions)
+	recursive := recursiveEntries(checked)
+	signals := planUnwind(pkg, handlers, functions, recursive)
 	if base.Errors() != before {
 		return // lowering requires a complete plan
 	}
 	signals.declare(pkg)
-	recursive := recursiveEntries(checked)
 	for _, fn := range checked {
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
 			checkAtomic(pkg, fn)

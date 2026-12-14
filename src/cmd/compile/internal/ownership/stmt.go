@@ -239,7 +239,11 @@ func (c *checker) copyOperand(n ir.Node) {
 		c.place(n)
 		return
 	}
-	c.channelOperand(n)
+	if idx, ok := n.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && EmptyStruct(n.Type()) {
+		c.mapIndex(idx)
+		return
+	}
+	c.wordOperand(n)
 }
 
 // The frontend attaches a comma-ok read to the first result of a
@@ -253,7 +257,7 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 	// destinations. Keep the assignment intact so order can save indices
 	// and operands before the first store. Map writes have separate lowering.
 	for _, v := range n.Lhs {
-		if !ir.IsBlank(v) && (!copyValue(v.Type()) && !aggregateArgument(v.Type()) && !emptySignal(v.Type()) || v.Op() == ir.OINDEXMAP) {
+		if !ir.IsBlank(v) && (!copyValue(v.Type()) && !aggregateArgument(v.Type()) && !EmptyStruct(v.Type()) || v.Op() == ir.OINDEXMAP) {
 			reject(n, "unsupported statement "+n.Op().String())
 			return
 		}
@@ -267,7 +271,7 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 		// InitExpr wraps a bare result in a no-op conversion. A named
 		// scalar result may already have an implicit conversion.
 		first, ok := n.Rhs[0].(*ir.ConvExpr)
-		if ok && (first.Op() == ir.OCONVNOP || first.Op() == ir.OCONV) && channelValue(first.Type()) {
+		if ok && (first.Op() == ir.OCONVNOP || first.Op() == ir.OCONV) && wordValue(first.Type()) {
 			if init := first.Init(); len(init) == 1 && (init[0].Op() == ir.OAS2MAPR || init[0].Op() == ir.OAS2RECV) {
 				init[0] = c.stmt(init[0], direct)
 				c.copyOperand(first.X)
@@ -365,7 +369,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				}
 				return c.exchangePointer(n, n.Chan, p, true)
 			}
-			c.channelOperand(n.Value)
+			c.wordOperand(n.Value)
 			return c.exchange(n, n.Chan, n.Value, nil)
 		}
 		return c.sendLocal(n, allowOwner)
@@ -412,11 +416,12 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return c.replacePointerElement(n, idx, allowOwner)
 		}
 		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
+			c.mapMutation(idx.X)
 			c.mapIndex(idx)
 			if pointer(idx.Type()) {
 				return c.storeEntry(n, idx, allowOwner)
 			}
-			c.value(n.Y)
+			c.wordOperand(n.Y)
 			return n
 		}
 		if ir.IsBlank(n.X) && relaySource(n.Y) != nil {
@@ -496,6 +501,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		} else if n.X.Type().IsSlice() {
 			c.bulkSlice(n.X, true)
 		} else {
+			c.mapMutation(n.X)
 			c.localMap(n.X)
 		}
 	case *ir.BinaryExpr:
@@ -512,6 +518,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			reject(n, "unsupported assignment operator")
 		}
 		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
+			c.mapMutation(idx.X)
 			c.mapIndex(idx)
 		} else {
 			c.write(n.X)
@@ -538,6 +545,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		var root *ir.Name
 		switch {
+		case n.X.Type().IsMap():
+			c.rangeMap(n)
+			return n
 		case pointerSlice(n.X.Type()):
 			c.rangePointers(n)
 			return n
@@ -663,6 +673,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 	case *ir.CallExpr:
 		if n.Op() == ir.ODELETE {
+			c.mapMutation(n.Args[0])
 			c.localMap(n.Args[0])
 			c.mapMetadata(n.Args[0], &n.RType)
 			c.value(n.Args[1])

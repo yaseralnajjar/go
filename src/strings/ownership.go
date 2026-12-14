@@ -250,6 +250,27 @@ func Replace(s, old, new string, n int) string {
 				n--
 			}
 		}
+	} else if len(old) == 1 {
+		// A byte delimiter can match inside a UTF-8 sequence. Scan the
+		// input once without constructing a suffix for each search.
+		c := old[0]
+		for i := range len(s) {
+			if s[i] != c {
+				continue
+			}
+			lo := start
+			if 0 <= lo && lo <= i {
+				b = append(b, s[lo:i]...)
+			}
+			b = append(b, new...)
+			start = i + 1
+			if n > 0 {
+				n--
+				if n == 0 {
+					break
+				}
+			}
+		}
 	} else {
 		// Each iteration consumes at least one byte, even if new is empty.
 		for range len(s) {

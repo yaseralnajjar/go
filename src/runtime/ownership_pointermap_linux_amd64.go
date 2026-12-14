@@ -145,10 +145,22 @@ func (m *ownershipPointerMap) clear(size uintptr) {
 	}
 }
 
+// Resolve a live slot from either a successful lookup or the current
+// cursor. No slot address survives a mutation of the table.
+//
+//go:nosplit
+func ownershipPointerMapValue(m *ownershipPointerMap, id uint64) unsafe.Pointer {
+	p := m.slot(uintptr(id)).load()
+	if p == nil {
+		ownershipFatal()
+	}
+	return p
+}
+
 //go:nosplit
 func ownershipIntPointerMapLoad(m *ownershipPointerMap, key uint64) unsafe.Pointer {
 	if id, ok := ownershipIntMapLoad(&m.index, key); ok {
-		return m.slot(uintptr(id)).load()
+		return ownershipPointerMapValue(m, id)
 	}
 	return nil
 }
@@ -180,7 +192,7 @@ func ownershipIntPointerMapClear(m *ownershipPointerMap, size uintptr) {
 //go:nosplit
 func ownershipStringPointerMapLoad(m *ownershipPointerMap, key string) unsafe.Pointer {
 	if id, ok := ownershipStringMapLoad((*ownershipStringMap)(&m.index), key); ok {
-		return m.slot(uintptr(id)).load()
+		return ownershipPointerMapValue(m, id)
 	}
 	return nil
 }

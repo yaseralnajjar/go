@@ -64,6 +64,12 @@ func (m localMaps) storeRecord(as ir.Node, idx *ir.IndexExpr, rhs ir.Node, recor
 		list = append(list, read)
 		value = typecheck.Expr(ir.NewBinaryExpr(pos, op.AsOp, ownership.UnpackScalar(old, idx.Type()), value))
 	}
+	// A set records only membership. Preserve evaluation of the
+	// operand, including any initializer attached during ordering.
+	if ownership.EmptyStruct(value.Type()) {
+		list.Append(typecheck.Stmt(ir.NewAssignStmt(pos, ir.BlankNode, value)))
+		value = ir.NewZero(pos, types.Types[types.TUINT64])
+	}
 	args := ir.Nodes{key, ownership.PackScalar(value)}
 	if key.Type().IsString() {
 		args.Append(ir.NewBool(pos, operand.Op() == ir.OLITERAL))
