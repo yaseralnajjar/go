@@ -24,3 +24,14 @@ func (m *ownershipStringMap) Snapshot() (uintptr, uintptr, bool) {
 func (m *ownershipStringMap) ForceCollision(from, to string) {
 	m.entry(m.find(from, ownershipStringHash(from))).hash = ownershipStringHash(to)
 }
+
+// CopiedBytes counts only payloads owned by the table.
+func (m *ownershipStringMap) CopiedBytes() int {
+	n := 0
+	for i := uintptr(0); i < m.capacity; i++ {
+		if size := m.entry(i).size; size < 0 {
+			n -= size
+		}
+	}
+	return n
+}

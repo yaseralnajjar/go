@@ -20,8 +20,11 @@ const OwnershipPageBytes = unsafe.Sizeof(ownershipPage{})
 
 // OwnershipPoolBits is called after all concurrent allocators and releasers
 // have synchronized with the test goroutine.
-func OwnershipPoolBits() (cells, pages uint64) {
-	return ownershipUsed.Load(), ownershipPagesUsed.Load()
+func OwnershipPoolBits() (cells [len(ownershipUsed)]uint64, pages uint64) {
+	for i := range ownershipUsed {
+		cells[i] = ownershipUsed[i].Load()
+	}
+	return cells, ownershipPagesUsed.Load()
 }
 
 var OwnershipStackTarget = ownershipStackTarget

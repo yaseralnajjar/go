@@ -10,6 +10,7 @@ import (
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 	"maps"
+	"slices"
 )
 
 func freePointer(pos src.XPos, slot *ir.Name) ir.Node {
@@ -57,14 +58,44 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 	return list
 }
 
+// block starts a control-flow body. A plain nested scope introduces
+// bindings and cleanup, but it cannot skip or repeat a channel operation.
 func (c *checker) block(list ir.Nodes) ir.Nodes {
+	outer := c.controlDepth
+	c.controlDepth = c.depth + 1
+	list = c.scope(list)
+	c.controlDepth = outer
+	return list
+}
+
+func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	c.depth++
+	mark := len(c.extentStack)
 	start := len(c.heap)
 	firstBinding := len(c.bindings)
 	var expanded ir.Nodes
 	startList := 0
+	last := c.snapshotLastUse(list)
 	for i, n := range list {
 		list[i] = c.stmt(n, true)
+		// Exits inside this statement already include cleanup. Release
+		// on its normal edge as soon as a suffix of the drop stack is
+		// dead. Never change the order of other pending releases.
+		if last != nil && !c.dead && i+1 < len(list) {
+			end := len(c.heap)
+			for end > start {
+				if at, ok := last[c.heap[end-1]]; !ok || at > i {
+					break
+				}
+				end--
+			}
+			if end < len(c.heap) {
+				expanded = append(expanded, list[startList:i+1]...)
+				expanded = append(expanded, c.cleanup(n.Pos(), end, nil)...)
+				c.heap = c.heap[:end]
+				startList = i + 1
+			}
+		}
 		if len(c.fixed) == 0 || len(c.growing) == 0 {
 			continue
 		}
@@ -93,6 +124,7 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 		delete(c.borrowRoots, p)
 	}
 	c.bindings = c.bindings[:firstBinding]
+	c.restoreLengths(mark)
 	c.depth--
 	return list
 }
@@ -139,10 +171,8 @@ func (c *checker) branches(n *ir.IfStmt) {
 	c.live, c.dead = entry, dead
 	c.pinned = entryPinned
 	n.Else = c.guardedBlock(n.Else, x, no)
-	// A guard at function scope dominates the rest of the function
-	// when only one arm continues. Do not export facts across a loop
-	// backedge or out of an enclosing conditional.
-	if c.depth == 1 && thenDead != c.dead {
+	// Only the continuing edge can reach the rest of this block.
+	if thenDead != c.dead {
 		if thenDead {
 			c.survivingLength(x, no, n.Else)
 		} else {
@@ -479,7 +509,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(append(ir.TakeInit(n), drops...), n)))
 		}
 	case *ir.BlockStmt:
-		n.List = c.block(n.List)
+		if allowOwner {
+			n.List = c.scope(n.List)
+		} else {
+			n.List = c.block(n.List)
+		}
 	case *ir.ReturnStmt:
 		c.dead = true
 		if c.signals[c.fn] != nil && !c.signals.owner(c.fn) {
@@ -491,7 +525,19 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		var moved ir.Node
 		var prefix ir.Nodes
 		for i, v := range n.Results {
-			if v.Type().IsPtr() {
+			if ownsString(c.fn) {
+				p, ok := v.(*ir.Name)
+				if !ok || c.strings[p] == nil || c.live[p] <= 0 {
+					reject(v, "cannot return a borrowed string")
+					continue
+				}
+				root := stringOwner(c.fn, p)
+				if root == nil || c.live[root] <= 0 || !slices.Contains(c.heap, root) {
+					reject(v, "cannot transfer a borrowed or incomplete string")
+					continue
+				}
+				moved = root
+			} else if v.Type().IsPtr() {
 				source := v
 				if arg := relaySource(v); arg != nil && len(v.Init()) == 0 {
 					c.call(v.(*ir.CallExpr), false)

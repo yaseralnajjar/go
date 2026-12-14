@@ -61,11 +61,11 @@ func run(x string)string{
 	_=len(s)
 `
 	for _, op := range []string{
-		"a:=s;b:=a;return b", "t:=s[:1];return t", "t:=s;t=x;return t", "t:=s;defer println(t);return x",
+		"t:=s[:1];return t", "t:=s;t=x;return t", "t:=s;defer println(t);return x",
 		"t:=s;f:=func(){println(t)};f();return x", "t:=s;return *(&t)", "var t string;t=s;return t",
-		"return s", "t:=s;return t", "return s[:1]", "return keep(s)", "s=x;return x", "s+=x;return s",
-		"m:=make(map[string]int);m[s]=1;return x", "defer println(s);return x", "f:=func(){println(s)};f();return x",
-		"p:=&s;return *p", "s,x=x,s;return x", "return s+x", "c:=make(chan string,1);c<-s;return <-c",
+		"return s[:1]", "return keep(s)", "s=x;return x", "s+=x;return s",
+		"defer println(s);return x", "f:=func(){println(s)};f();return x",
+		"p:=&s;return *p", "s,x=x,s;return x", "c:=make(chan string,1);c<-s;return <-c",
 	} {
 		write(t, dir, "main.go", prefix+op+`
 }
@@ -85,9 +85,10 @@ func TestShortCircuitLength(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
 func check(s string,b []byte)bool{
-	a:=len(s)>1 && s[1]=='b'
-	c:=len(b)==0 || b[0]=='c'
-	return a && c
+	a:=len(s)>0 && s[0]=='a' && len(s)>1 && s[1]=='b' && s[0]=='a'
+	c:=len(b)==0 || len(s)==0 || (s[0]=='a' && b[0]=='c')
+	d:=len(s)!=2 || s[1]=='b'
+	return a && c && d
 }
 func main(){
 	var empty []byte
@@ -97,6 +98,9 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 	for _, expr := range []string{
+		"return (len(s)>0 || len(s)==0) && s[0]=='a'",
+		"return (len(s)==0 && len(s)>1) || s[0]=='a'",
+		"_=len(s)>0 && len(s)>1 && s[1]=='b';return s[0]=='a'",
 		"return len(s)>0 || s[0]=='a'",
 		"return len(s)==0 && s[0]=='a'",
 		"return len(s)>0 && s[1]=='b'",
@@ -177,10 +181,10 @@ func main(){
 `
 	write(t, dir, "main.go", prefix+`
 	var i leaf.Index=4
-	if local(s) && i.Check(s) && leaf.First("ok",s)=="ok"{println("pass")}
+	if keep(s)==s && len(keep(s))==4 && local(s) && i.Check(s) && leaf.First("ok",s)=="ok"{println("pass")}
 }`)
 	checkProfiles(t, dir, "pass\n")
-	for _, use := range []string{"relay(s)", "leaf.First(s,x)", "leaf.First(s,s)", "keep(s)", "laterCopy(s)"} {
+	for _, use := range []string{"relay(s)", "leaf.First(s,x)", "leaf.First(s,s)", "laterCopy(s)"} {
 		write(t, dir, "main.go", prefix+"println("+use+")}\nfunc laterCopy(s string)string{a:=s;b:=a[:];return b}")
 		if out, err := build(t, dir); err != nil {
 			t.Fatalf("%s: %v %s", use, err, out)
@@ -188,5 +192,45 @@ func main(){
 		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "owned string cannot") || strings.Contains(out, "internal compiler error") {
 			t.Fatalf("expected borrow rejection of %s: %v %s", use, err, out)
 		}
+	}
+}
+
+func TestSnapshotMinMax(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Clamp[T ~int | ~uint64](x, lo, hi T) T {return max(lo, min(x,hi))}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type Word uint64
+func next(p *int) int {*p++; return *p}
+func size(s string) int {
+    a:=s+s
+    x:=0
+    n:=min(len(a),next(&x),next(&x),len(a))
+    if x!=2 || n!=1 {return -1}
+    return leaf.Clamp(len(a),-1,10)
+}
+func main(){
+    p:=new(int)
+    q:=p
+    if max(*q, min(0,*p))!=0{return}
+    if size("abc")==6 && size("abcdef")==10 && leaf.Clamp(Word(1<<63),0,1<<63+1)==1<<63 {println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestMinMaxAfterMove(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){
+    p:=new(int)
+    c:=make(chan *int,1)
+    c<-p
+    q:=<-c
+    x:=max(*q, min(0,*p))
+    if x==0{println("bad")}
+}`)
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "expected a live owner") {
+		t.Fatalf("expected rejected operand: %v\n%s", err, out)
 	}
 }

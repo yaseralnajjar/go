@@ -97,7 +97,7 @@ func FuzzOwnershipPointerMap(f *testing.F) {
 						v := uint64(i) * 0x9e3779b97f4a7c15
 						*(*uint64)(p) = v
 						if text {
-							runtime.OwnershipStringPointerMapStore(&m, keys[k], p, size)
+							runtime.OwnershipStringPointerMapStore(&m, keys[k], p, false, size)
 						} else {
 							runtime.OwnershipIntPointerMapStore(&m, uint64(k), p, size)
 						}

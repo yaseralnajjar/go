@@ -1840,7 +1840,13 @@ func (r *reader) stmt1(tag codeStmt, out *ir.Nodes) ir.Node {
 		return n
 
 	case stmtBlock:
-		out.Append(r.blockStmt()...)
+		body := r.blockStmt()
+		// An explicit block ends the lifetime of its local owners.
+		// Preserve this boundary until the checked cleanup pass.
+		if base.Flag.Ownership && len(body) != 0 {
+			return ir.NewBlockStmt(body[0].Pos(), body)
+		}
+		out.Append(body...)
 		return nil
 
 	case stmtBranch:

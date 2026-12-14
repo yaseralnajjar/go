@@ -30,8 +30,15 @@ func (b ownedBlock) bytes() []byte { return unsafe.Slice((*byte)(b.ptr), b.size)
 // goroutines release the allocations, and the next round checks zeroing.
 func TestOwnershipPoolSaturation(t *testing.T) {
 	sizes := []uintptr{65, 255, 256, 257, 4095, 4096, 4097, 8191, 8192, 8193}
+	full, _ := runtime.OwnershipPoolBits()
+	for i := range full {
+		full[i] = ^uint64(0)
+	}
+	for i := range 64*len(full) + 2 {
+		sizes = append(sizes, uintptr(1+i%64))
+	}
 	for i := range 66 {
-		sizes = append(sizes, uintptr(1+i%64), uintptr(65+i*123))
+		sizes = append(sizes, uintptr(65+i*123))
 	}
 	for range 16 {
 		start := make(chan struct{})
@@ -51,7 +58,7 @@ func TestOwnershipPoolSaturation(t *testing.T) {
 			}
 			blocks[b.ptr] = b
 		}
-		if cells, pages := runtime.OwnershipPoolBits(); cells != ^uint64(0) || pages != ^uint64(0) {
+		if cells, pages := runtime.OwnershipPoolBits(); cells != full || pages != ^uint64(0) {
 			t.Fatalf("saturated pool bitmaps = %#x, %#x", cells, pages)
 		}
 		var drops sync.WaitGroup
@@ -73,7 +80,7 @@ func TestOwnershipPoolSaturation(t *testing.T) {
 			})
 		}
 		drops.Wait()
-		if cells, pages := runtime.OwnershipPoolBits(); cells != 0 || pages != 0 {
+		if cells, pages := runtime.OwnershipPoolBits(); cells != [len(cells)]uint64{} || pages != 0 {
 			t.Fatalf("released pool bitmaps = %#x, %#x", cells, pages)
 		}
 	}
@@ -112,7 +119,7 @@ func TestOwnershipPoolHandoff(t *testing.T) {
 	producers.Wait()
 	close(jobs)
 	consumers.Wait()
-	if cells, pages := runtime.OwnershipPoolBits(); cells != 0 || pages != 0 {
+	if cells, pages := runtime.OwnershipPoolBits(); cells != [len(cells)]uint64{} || pages != 0 {
 		t.Fatalf("handoff left live slots: %#x, %#x", cells, pages)
 	}
 }
@@ -263,7 +270,7 @@ func TestOwnershipSpanReuse(t *testing.T) {
 		})
 	}
 	work.Wait()
-	if cells, pages := runtime.OwnershipPoolBits(); cells != 0 || pages != 0 {
+	if cells, pages := runtime.OwnershipPoolBits(); cells != [len(cells)]uint64{} || pages != 0 {
 		t.Fatalf("live slots: %#x, %#x", cells, pages)
 	}
 }

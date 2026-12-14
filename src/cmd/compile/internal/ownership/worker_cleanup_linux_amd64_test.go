@@ -365,16 +365,19 @@ func traceWorkerSnapshots(t *testing.T, path string, cells, pages, exitCode int,
 			default:
 				continue
 			}
-			if sym.Value%8 != 0 {
-				t.Fatalf("%s at %#x is not 64-bit aligned", sym.Name, sym.Value)
+			if sym.Value%8 != 0 || sym.Size == 0 || sym.Size%8 != 0 {
+				t.Fatalf("invalid pool bitmap %s at %#x, size %d", sym.Name, sym.Value, sym.Size)
 			}
-			var data [8]byte
-			if n, err := syscall.PtracePeekData(pid, uintptr(sym.Value), data[:]); err != nil || n != len(data) {
+			data := make([]byte, sym.Size)
+			if n, err := syscall.PtracePeekData(pid, uintptr(sym.Value), data); err != nil || n != len(data) {
 				t.Fatalf("read %s: %d %v", sym.Name, n, err)
 			}
-			mask := binary.LittleEndian.Uint64(data[:])
-			if got := bits.OnesCount64(mask); got != want {
-				t.Errorf("%s has %d live slots (%#x), want %d", sym.Name, got, mask, want)
+			got := 0
+			for off := 0; off < len(data); off += 8 {
+				got += bits.OnesCount64(binary.LittleEndian.Uint64(data[off:]))
+			}
+			if got != want {
+				t.Errorf("%s has %d live slots (%x), want %d", sym.Name, got, data, want)
 			}
 			pools++
 		}

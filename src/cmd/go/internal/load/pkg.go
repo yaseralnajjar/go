@@ -3309,6 +3309,9 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 			p.Internal.Gcflags = append(slices.Clip(p.Internal.Gcflags), "-ownership")
 			// Internal.Imports also contains implicit toolchain dependencies.
 			for _, dep := range p.Internal.Imports {
+				if dep.Standard && dep.ImportPath == "internal/race" {
+					continue // bootstrap dependency, never a checked call target
+				}
 				if dep.ImportPath != "runtime" && dep.ImportPath != "unsafe" && slices.Contains(p.Imports, dep.ImportPath) {
 					check(dep)
 				}

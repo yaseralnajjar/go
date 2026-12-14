@@ -41,6 +41,58 @@ const input="`
 		}
 		func main(){check(input)}`,
 			"1 write -1", []int{16386}},
+		{"last-use", `func check(s string){
+            a:=s+s
+            n:=len(a)
+            if n==16386 {println("pass")}
+        }
+        func main(){check(input)}`,
+			"1 -1 write", []int{16386}},
+		{"last-view", `func check(s string){
+            a:=s+s
+            x:=a
+            if len(x)>8193 {
+                y:=x[8193:]
+                for range 3 {
+                    if y!=s{return}
+                }
+            }
+            println("pass")
+        }
+        func main(){check(input)}`,
+			"1 -1 write", []int{16386}},
+		{"last-overlap", `func check(s string){
+            a:=s+s
+            b:=s+s+s
+            if len(a)==0{return}
+            if len(b)==0{return}
+            println("pass")
+        }
+        func main(){check(input)}`,
+			"1 2 -2 -1 write", []int{16386, 24579}},
+		{"last-sequential", `func check(s string){
+            a:=s+s
+            if len(a)==0{return}
+            b:=s+s+s
+            if len(b)==0{return}
+            println("pass")
+        }
+        func main(){check(input)}`,
+			"1 -1 2 -2 write", []int{16386, 24579}},
+		{"last-worker", `func worker(c chan int){
+            s:=input
+            a:=s+s
+            n:=len(a)
+            c<-n
+            c<-0
+        }
+        func main(){
+            c:=make(chan int)
+            go worker(c)
+            x:=<-c
+            if x==16386{println("pass")}
+        }`,
+			"A B 1 -1 write -B -A", []int{16386}},
 		{"many", `func check(s string){
 			a:=s+s+s+s+s+s+s
 			if len(a)==57351 {println("pass")}
@@ -92,6 +144,36 @@ const input="`
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
+			}
+		})
+	}
+}
+
+func TestReturnedStringTrace(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, events string
+		sizes              []int
+	}{
+		{"relay", `x:=leaf.Join(input,"");y:=leaf.Same(x);if leaf.Same(y)==input{println("pass")}`, "1 write -1", []int{8193}},
+		{"mixed", `x:=leaf.Join(input,"");y:=leaf.Maybe(0,x);if y==x{println("pass")}`, "1 2 write -2 -1", []int{8193, 8193}},
+		{"forward", `x:=leaf.Forward(input,input);if len(x)==16386{println("pass")}`, "1 write -1", []int{16386}},
+		{"copy", `x:=leaf.Join(input,"");y:=leaf.Join("",x);if y==x{println("pass")}`, "1 2 write -2 -1", []int{8193, 8193}},
+		{"loop", `for range 2{x:=leaf.Join(input,"x");if len(x)!=8194{return}};println("pass")`, "1 -1 2 -2 write", []int{8194, 8194}},
+		{"unwind", `defer func(){if recover()!=nil{println("pass")}}();x:=leaf.Choose(true,input);if len(x)==8194{panic(1)}`, "1 write -1", []int{8194}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", stringFactories)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+const input="`+strings.Repeat("a", 8193)+`"
+func main(){`+tc.body+`}`)
+			compareOutputs(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build: %v %s", err, out)
 				}
 				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
 			}

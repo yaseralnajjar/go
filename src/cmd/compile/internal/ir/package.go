@@ -127,8 +127,8 @@ type Package struct {
 }
 
 // OwnershipSummary describes a direct call. Result is zero for scalar results or no result,
-// one for a fresh pointer, two for a fixed slice allocation, three for a returned view, and four plus
-// the formal index for a returned pointer parameter. Each ReadOnly bit certifies a call-duration
+// one for a fresh pointer or string, two for a fixed slice allocation, three for a returned view,
+// and four plus the formal index for a returned pointer or string parameter. Each ReadOnly bit certifies a call-duration
 // borrow that is neither written through nor returned.
 type OwnershipSummary struct {
 	Unwinds             bool // private panic result, never exported

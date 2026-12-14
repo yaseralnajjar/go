@@ -244,6 +244,9 @@ func pointerRecordCall(pos src.XPos, op string, record *ir.Name, t *types.Type, 
 	name := "ownershipIntPointerMap" + op
 	if t.Key().IsString() {
 		name = "ownershipStringPointerMap" + op
+		if op == "Store" {
+			args = append(args, ir.NewBool(pos, args[0].Op() == ir.OLITERAL))
+		}
 	}
 	typesArgs := []*types.Type{record.Type()}
 	elem := t.Elem().Elem()

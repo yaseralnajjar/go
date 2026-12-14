@@ -586,7 +586,7 @@ func ownershipPrivateMapText(name string) bool {
 	case "runtime.(*ownershipPointerSlot).load", "runtime.(*ownershipPointerSlot).store", "runtime.(*ownershipPointerSlot).release",
 		"runtime.(*ownershipPointerMap).slot", "runtime.(*ownershipPointerMap).grow", "runtime.(*ownershipPointerMap).insert",
 		"runtime.(*ownershipPointerMap).replace", "runtime.(*ownershipPointerMap).remove", "runtime.(*ownershipPointerMap).clear",
-		"runtime.ownershipStringHash", "runtime.(*ownershipStringEntry).equal", "runtime.(*ownershipStringMap).entry",
+		"runtime.ownershipStringHash", "runtime.(*ownershipStringEntry).equal", "runtime.(*ownershipStringEntry).dropKey", "runtime.(*ownershipStringMap).entry",
 		"runtime.(*ownershipStringMap).find", "runtime.(*ownershipStringMap).slot", "runtime.(*ownershipStringMap).grow",
 		"runtime.ownershipIntMapMix", "runtime.ownershipIntMapBytes", "runtime.(*ownershipIntMap).find", "runtime.(*ownershipIntMap).entry",
 		"runtime.(*ownershipIntMap).grow", "runtime.(*ownershipMapNode).child", "runtime.(*ownershipMapTree).node",

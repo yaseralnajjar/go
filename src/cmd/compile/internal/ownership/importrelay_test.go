@@ -219,7 +219,7 @@ func TestStaleMethodEffects(t *testing.T) {
 func TestStaleStringBorrow(t *testing.T) {
 	const prefix = "//go:noinline\nfunc Read(s string)string{"
 	checkStaleEffect(t, prefix+`if len(s)==2{return "ok"};return ""}`, prefix+`return s}`,
-		`x:="x";s:=x+x;if leaf.Read(s)=="ok"`, "owned string cannot")
+		`x:="x";s:=x+x;var v string;v=leaf.Read(s);if v=="ok"`, "owned string cannot")
 }
 
 func checkStaleEffect(t *testing.T, before, after, use, diagnostic string) {

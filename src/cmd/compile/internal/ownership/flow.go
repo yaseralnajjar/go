@@ -26,13 +26,24 @@ type flowAccess struct {
 
 type flowGraph struct {
 	// Index only the names whose lifetimes are needed by the caller.
-	uses  map[*ir.Name][]*flowPoint
-	valid bool
+	uses    map[*ir.Name][]*flowPoint
+	valid   bool
+	forward *forwardFlow // optional, for checking lowered code
+}
+
+// A forward check needs the statement at each point and its successors.
+// Keep these out of the points used only for backward liveness.
+type forwardFlow struct {
+	stmt map[*flowPoint]ir.Node
+	next map[*flowPoint][]*flowPoint
 }
 
 func (g *flowGraph) edge(from, to *flowPoint) {
 	if to != nil {
 		to.pred = append(to.pred, from)
+		if f := g.forward; f != nil {
+			f.next[from] = append(f.next[from], to)
+		}
 	}
 }
 
@@ -154,6 +165,9 @@ func (g *flowGraph) list(body ir.Nodes, next *flowPoint, targets flowTargets) *f
 
 func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *flowPoint {
 	p := new(flowPoint)
+	if g.forward != nil {
+		g.forward.stmt[p] = stmt
+	}
 	switch n := stmt.(type) {
 	case *ir.BlockStmt:
 		p = g.list(n.List, next, targets)

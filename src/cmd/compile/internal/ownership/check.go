@@ -55,7 +55,7 @@ func Check(pkg *ir.Package) {
 	}
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	for _, dep := range pkg.Imports {
-		if dep.Path == "unsafe" && !droppedAliases || dep.Path == "runtime" {
+		if dep.Path == "unsafe" && !droppedAliases || dep.Path == "runtime" || dep.Path == "internal/race" {
 			base.Errorf("ownership: import of %q is unsupported", dep.Path)
 			return
 		}
@@ -96,6 +96,10 @@ func Check(pkg *ir.Package) {
 	// Range-defer lowering appends drain functions while checking these bodies.
 	// Only this original set participates in write-effect inference.
 	checked := pkg.Funcs
+	for _, fn := range checked {
+		recordStringRelay(pkg, fn)
+	}
+	recordStringResults(pkg, checked)
 	protocol := planChannel(checked)
 	var replacementCalls []*ir.CallExpr
 	effects := effects{callers: make(map[*ir.Name][]*ir.Name)}
@@ -253,6 +257,11 @@ func Check(pkg *ir.Package) {
 				c.finishWorkers()
 				c.finishChannels()
 			}
+			if len(c.strings) != 0 && base.Errors() == 0 {
+				if problem := verifySnapshots(fn, c.strings, ownsString(fn)); problem != "" {
+					reject(fn, "string lifetime verification failed: "+problem)
+				}
+			}
 			if plan != nil && base.Errors() == 0 {
 				a := releaseAudit{releasePlan: plan, lowered: true}
 				a.body(fn.Body)
@@ -300,6 +309,7 @@ func Check(pkg *ir.Package) {
 
 type checker struct {
 	strings          map[*ir.Name]*ir.AssignStmt // owned string snapshots
+	stringRoots      map[*ir.Name]*ir.Name       // storage backing each immutable view
 	ownedMaps        *ownerMapPlan
 	replacementCalls []*ir.CallExpr
 	localBorrows     map[*ir.Name]ir.OwnershipLocalBorrow
@@ -326,6 +336,7 @@ type checker struct {
 	fn              *ir.Func
 	functions       map[*ir.Func]bool
 	depth           int
+	controlDepth    int // start of the current straight-line region
 	loops           []loopScope
 	switchScope     *switchScope
 	dead            bool                        // the current path terminated in return, break, or continue
@@ -334,6 +345,7 @@ type checker struct {
 	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
 	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size
 	extents         map[*ir.Name]extent
+	extentStack     []savedExtent // bounds valid only in the current block or expression
 	resliced        map[*ir.Name]bool
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or constant trip count
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records

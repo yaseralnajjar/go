@@ -133,10 +133,11 @@ func ownershipProtectStack(base unsafe.Pointer, size uintptr) bool
 // pointers, and the pool backing arrays have fixed addresses.
 type ownershipCell [8]uint64
 
-var ownershipCells [64]ownershipCell
-
-// Use the native 64-bit atomic intrinsics even when inlining is disabled.
-var ownershipUsed atomic.Uint64
+// Keep small allocations in a bounded 64 KiB pool. Search one word
+// at a time, starting with the first so small live sets touch few pages.
+// No separate index or lock is needed when another worker frees a slot.
+var ownershipCells [16][64]ownershipCell
+var ownershipUsed [len(ownershipCells)]atomic.Uint64
 
 // Bound medium storage to 512 KiB of zero-initialized static memory.
 // The kernel backs pages on demand. Overflow uses mmap.
@@ -204,9 +205,13 @@ func ownershipAlloc(size uintptr) unsafe.Pointer {
 	case size == 0:
 		ownershipFatal()
 	case size <= unsafe.Sizeof(ownershipCell{}):
-		const mask = 1<<len(ownershipCells) - 1
-		if slot := ownershipClaim(&ownershipUsed, mask); slot < uint(len(ownershipCells)) {
-			cell := &ownershipCells[slot]
+		const mask = 1<<len(ownershipCells[0]) - 1
+		for bank := range ownershipUsed {
+			slot := ownershipClaim(&ownershipUsed[bank], mask)
+			if slot >= uint(len(ownershipCells[0])) {
+				continue
+			}
+			cell := &ownershipCells[bank][slot]
 			if raceenabled {
 				racemalloc(unsafe.Pointer(cell), unsafe.Sizeof(*cell))
 				racewriterangepc(unsafe.Pointer(cell), unsafe.Sizeof(*cell), sys.GetCallerPC(), abi.FuncPCABIInternal(ownershipAlloc))
@@ -246,16 +251,17 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 		ownershipFatal()
 	}
 	cellOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipCells[0]))
+	bank := cellOffset / unsafe.Sizeof(ownershipCells[0])
 	pageOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipPages[0]))
 	var used *atomic.Uint64
 	var slot, slotSize uintptr
 	mask := uint64(1)
 	switch {
-	case cellOffset < unsafe.Sizeof(ownershipCells):
+	case bank < uintptr(len(ownershipUsed)):
 		if cellOffset%cellSize != 0 || size > cellSize {
 			ownershipFatal()
 		}
-		used, slot, slotSize = &ownershipUsed, cellOffset/cellSize, cellSize
+		used, slot, slotSize = &ownershipUsed[bank], cellOffset/cellSize%uintptr(len(ownershipCells[0])), cellSize
 	case pageOffset < unsafe.Sizeof(ownershipPages):
 		if pageOffset%pageSize != 0 || size <= cellSize {
 			ownershipFatal()

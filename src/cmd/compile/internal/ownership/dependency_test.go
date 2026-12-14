@@ -14,6 +14,7 @@ func TestDependencyReachability(t *testing.T) {
 	dir := setup(t)
 	const leaf = `package leaf
 var data = [8]struct{ v int }{3: {v:4}}
+var unused = [2]*int{new(int)}
 var seed = start()
 func start() int { println("seed"); return 17 }
 func init() { bump() }
@@ -56,7 +57,7 @@ func main(){println("ok")}`)
 		"func init(){bad()}",
 		"var z = Hidden()",
 		"var x = [1]int{bad()}",
-		"var table = [2]*int{new(int)}",
+		"var table = [2]*int{new(bad())}",
 	} {
 		write(t, dir, "leaf/leaf.go", leaf+extra)
 		reject("-ownership")

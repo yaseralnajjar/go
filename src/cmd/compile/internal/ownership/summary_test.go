@@ -222,3 +222,34 @@ func TestViewSummary(t *testing.T) {
 		}
 	}
 }
+
+func TestStringResultSummaryReject(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	str := types.Types[types.TSTRING]
+	sym := func(name string) *types.Sym { return &types.Sym{Name: name, Pkg: types.LocalPkg} }
+	f := func(name string, t *types.Type) *types.Field { return types.NewField(pos, sym(name), t) }
+	x, y, out := f("x", str), f("y", str), types.NewField(pos, nil, str)
+	for _, tc := range []struct {
+		name   string
+		params []*types.Field
+		result *types.Field
+		tag    uint64
+		mask   byte
+	}{
+		{"named fresh", []*types.Field{x}, f("r", str), freshResult, 0},
+		{"named relay", []*types.Field{x}, f("r", str), firstParamResult, 0},
+		{"ambiguous relay", []*types.Field{x, y}, out, firstParamResult, 0},
+		{"read only relay", []*types.Field{x}, out, firstParamResult, 1},
+		{"different types", []*types.Field{f("x", types.Types[types.TINT])}, out, firstParamResult, 0},
+		{"blank", []*types.Field{f("_", str)}, out, firstParamResult, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, sym("F"), types.NewSignature(nil, tc.params, []*types.Field{tc.result}))
+			wire := trailer(len(tc.params), tc.tag, []byte{tc.mask})
+			if err := ReadSummary(strings.NewReader(wire), fn); err == nil {
+				t.Fatal("accepted inconsistent string result")
+			}
+		})
+	}
+}

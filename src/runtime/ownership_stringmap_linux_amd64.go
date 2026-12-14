@@ -8,14 +8,14 @@ package runtime
 
 import "unsafe"
 
-// The checked string subset is immutable program data, including slices
-// of literals. An entry borrows those bytes for its entire lifetime. Never
-// use this representation for strings backed by a stack or a local owner.
+// Literal keys have program lifetime. Every other nonempty key is
+// copied once on insertion. Equal-key updates keep the original storage.
+// Growth and backward shift deletion move the entry, including its key.
 type ownershipStringMap ownershipIntMap
 
 type ownershipStringEntry struct {
 	data  *notInHeap
-	size  int
+	size  int    // negative for an owned copy, positive for a literal
 	hash  uint64 // zero denotes an unused slot
 	value uint64
 }
@@ -24,11 +24,24 @@ const ownershipStringEntrySize = unsafe.Sizeof(ownershipStringEntry{})
 
 //go:nosplit
 func ownershipStringHash(key string) uint64 {
-	// FNV-1a followed by the same finalizer as integer keys. The hash is
-	// only a search hint. Even a full collision requires byte equality.
-	h := uint64(14695981039346656037)
-	for i := 0; i < len(key); i++ {
-		h = (h ^ uint64(key[i])) * 1099511628211
+	// Mix whole words when possible. The last word can overlap the
+	// preceding one, but every load is within the string. Include the
+	// length to distinguish different placements of that overlap.
+	const prime = 1099511628211
+	h := uint64(14695981039346656037) ^ uint64(len(key))
+	if len(key) < 8 {
+		for i := 0; i < len(key); i++ {
+			h = (h ^ uint64(key[i])) * prime
+		}
+	} else {
+		// amd64 supports unaligned loads. Keep the nosplit call graph
+		// independent of byteorder helpers even with inlining disabled.
+		data := unsafe.Pointer(unsafe.StringData(key))
+		last := len(key) - 8
+		for i := 0; i < last; i += 8 {
+			h = (h ^ *(*uint64)(unsafe.Add(data, i))) * prime
+		}
+		h ^= *(*uint64)(unsafe.Add(data, last))
 	}
 	h = ownershipIntMapMix(h)
 	if h == 0 {
@@ -39,18 +52,10 @@ func ownershipStringHash(key string) uint64 {
 
 //go:nosplit
 func (e *ownershipStringEntry) equal(key string) bool {
-	if e.size != len(key) {
+	if e.size != len(key) && e.size != -len(key) {
 		return false
 	}
-	if unsafe.Pointer(e.data) == unsafe.Pointer(unsafe.StringData(key)) {
-		return true
-	}
-	for i := 0; i < len(key); i++ {
-		if *(*byte)(unsafe.Add(unsafe.Pointer(e.data), i)) != key[i] {
-			return false
-		}
-	}
-	return true
+	return len(key) == 0 || memequal(unsafe.Pointer(e.data), unsafe.Pointer(unsafe.StringData(key)), uintptr(len(key)))
 }
 
 //go:nosplit
@@ -108,7 +113,7 @@ func ownershipStringMapLoad(m *ownershipStringMap, key string) (uint64, bool) {
 }
 
 //go:nosplit
-func (m *ownershipStringMap) slot(key string) *ownershipStringEntry {
+func (m *ownershipStringMap) slot(key string, literal bool) *ownershipStringEntry {
 	hash := ownershipStringHash(key)
 	if m.capacity == 0 {
 		m.grow()
@@ -121,19 +126,38 @@ func (m *ownershipStringMap) slot(key string) *ownershipStringEntry {
 		m.grow()
 		e = m.entry(m.find(key, hash))
 	}
-	*e = ownershipStringEntry{(*notInHeap)(unsafe.Pointer(unsafe.StringData(key))), len(key), hash, 0}
+	var data unsafe.Pointer
+	size := len(key)
+	if size != 0 {
+		src := unsafe.Pointer(unsafe.StringData(key))
+		if literal {
+			data = src
+		} else {
+			data = ownershipAlloc(uintptr(size))
+			memmove(data, src, uintptr(size))
+			size = -size
+		}
+	}
+	*e = ownershipStringEntry{data: (*notInHeap)(data), size: size, hash: hash}
 	m.used++
 	return e
 }
 
 //go:nosplit
-func ownershipStringMapStore(m *ownershipStringMap, key string, value uint64) {
-	m.slot(key).value = value
+func ownershipStringMapStore(m *ownershipStringMap, key string, value uint64, literal bool) {
+	m.slot(key, literal).value = value
 }
 
 //go:nosplit
-func ownershipStringMapAdd(m *ownershipStringMap, key string, delta uint64) {
-	m.slot(key).value += delta
+func ownershipStringMapAdd(m *ownershipStringMap, key string, delta uint64, literal bool) {
+	m.slot(key, literal).value += delta
+}
+
+//go:nosplit
+func (e *ownershipStringEntry) dropKey() {
+	if e.size < 0 {
+		ownershipFree(unsafe.Pointer(e.data), uintptr(-e.size))
+	}
 }
 
 // Delete closes the hole by moving only entries whose probe sequence
@@ -148,6 +172,7 @@ func ownershipStringMapDelete(m *ownershipStringMap, key string) {
 	if m.entry(hole).hash == 0 {
 		return
 	}
+	m.entry(hole).dropKey()
 	mask := m.capacity - 1
 	for i := (hole + 1) & mask; ; i = (i + 1) & mask {
 		e := m.entry(i)
@@ -167,6 +192,9 @@ func ownershipStringMapDelete(m *ownershipStringMap, key string) {
 //go:nosplit
 func ownershipStringMapClear(m *ownershipStringMap) {
 	if m.base != nil {
+		for i := uintptr(0); i < m.capacity; i++ {
+			m.entry(i).dropKey()
+		}
 		ownershipFree(unsafe.Pointer(m.base), m.capacity*ownershipStringEntrySize)
 		*m = ownershipStringMap{}
 	}

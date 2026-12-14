@@ -323,10 +323,12 @@ func writePkgStub(m posMap, noders []*noder) string {
 
 	pw := newPkgWriter(m, pkg, info, otherInfo)
 
+	pw.collectDecls(noders)
+	var omitted map[string]bool
 	if base.Flag.Ownership {
+		omitted = pw.selectOwnershipDecls(noders, base.Flag.Cfg.OwnershipRoots)
 		pw.checkOwnershipSyntax(noders)
 	}
-	pw.collectDecls(noders)
 	if base.Flag.Ownership && base.Flag.Cfg.OwnershipRoots != nil {
 		pw.keepOwnershipHelpers(base.Flag.Cfg.OwnershipRoots)
 	}
@@ -347,6 +349,9 @@ func writePkgStub(m posMap, noders []*noder) string {
 
 		scope := pkg.Scope()
 		names := scope.Names()
+		if len(omitted) != 0 {
+			names = slices.DeleteFunc(names, func(name string) bool { return omitted[name] })
+		}
 		w.Len(len(names))
 		for _, name := range names {
 			w.obj(scope.Lookup(name), nil)

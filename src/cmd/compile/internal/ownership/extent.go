@@ -56,6 +56,52 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 	return extent{hi - lo, limit - lo}
 }
 
+type savedExtent struct {
+	x   *ir.Name
+	old extent
+}
+
+func (c *checker) scopedLength(x *ir.Name, limit int64) {
+	if old := c.extents[x]; limit > old.length {
+		c.extentStack = append(c.extentStack, savedExtent{x, old})
+		c.requireLength(x, limit)
+	}
+}
+
+func (c *checker) restoreLengths(mark int) {
+	for i := len(c.extentStack) - 1; i >= mark; i-- {
+		s := c.extentStack[i]
+		c.setExtent(s.x, s.old)
+	}
+	c.extentStack = c.extentStack[:mark]
+}
+
+// logical checks a chain of && or || in evaluation order. Reaching the
+// next operand requires all the preceding operands to be true for &&,
+// or false for ||. A mixed operator starts its own scope. No checked
+// expression can change a caller's slice or string header.
+func (c *checker) logical(n *ir.LogicalExpr) {
+	mark := len(c.extentStack)
+	var prefix func(ir.Node)
+	prefix = func(v ir.Node) {
+		if m, ok := v.(*ir.LogicalExpr); ok && m.Op() == n.Op() && len(m.Init()) == 0 {
+			prefix(m.X)
+			prefix(m.Y)
+			return
+		}
+		c.value(v)
+		x, yes, no := lengthBounds(v)
+		limit := yes
+		if n.Op() == ir.OOROR {
+			limit = no
+		}
+		c.scopedLength(x, limit)
+	}
+	prefix(n.X)
+	c.value(n.Y)
+	c.restoreLengths(mark)
+}
+
 // lengthBounds returns lower bounds on the true and false edges of a
 // length comparison. Strings have immutable bytes but their header may
 // be rebound. Only use a comparison when the header is stable.
@@ -95,6 +141,7 @@ func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 			no = 1
 		}
 	case ir.ONE:
+		no = limit
 		if limit == 0 {
 			yes = 1
 		}
@@ -239,6 +286,14 @@ func (c *checker) loopLengths(loop ir.Node) {
 // true at the join unless a statement on this path shortened the slice.
 func (c *checker) survivingLength(x *ir.Name, length int64, arm ir.Nodes) {
 	if length == 0 {
+		return
+	}
+	if c.depth > 1 {
+		// A nested guard dominates only the rest of its block. A
+		// reslice could invalidate the bound restored at block exit.
+		if !c.resliced[x] {
+			c.scopedLength(x, length)
+		}
 		return
 	}
 	if c.resliced[x] {

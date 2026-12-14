@@ -80,6 +80,8 @@ func inertValue(v ir.Node, fn *ir.Func) bool {
 		// Interface conversions carry static type and itab addresses.
 		x := v.(*ir.AddrExpr).X
 		return x.Op() == ir.OLINKSYMOFFSET && len(x.Init()) == 0
+	case ir.ONEW:
+		return validOwnedBytes(v.Type().Elem().Size()) && plain(v.Type().Elem())
 	case ir.OLITERAL, ir.ONIL:
 		return true
 	case ir.OCONVIFACE, ir.OCONVNOP, ir.OSTRUCTLIT, ir.OPTRLIT, ir.OSTRUCTKEY, ir.OARRAYLIT, ir.OKEY:

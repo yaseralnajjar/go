@@ -48,6 +48,12 @@ func (c *checker) value(v ir.Node) {
 		c.mapIndex(v.(*ir.IndexExpr))
 	case ir.OCALLFUNC:
 		c.call(v.(*ir.CallExpr), false)
+	case ir.OMIN, ir.OMAX:
+		// Unlike && and ||, min and max evaluate every operand. Only
+		// integers reach this switch. A string result can carry a loan.
+		for _, arg := range v.(*ir.CallExpr).Args {
+			c.value(arg)
+		}
 	case ir.OLEN, ir.OCAP:
 		x := v.(*ir.UnaryExpr).X
 		if x.Type().IsString() && v.Op() == ir.OLEN {
@@ -66,24 +72,7 @@ func (c *checker) value(v ir.Node) {
 	case ir.ONEG, ir.ONOT, ir.OBITNOT, ir.OPLUS:
 		c.value(v.(*ir.UnaryExpr).X)
 	case ir.OANDAND, ir.OOROR:
-		n := v.(*ir.LogicalExpr)
-		c.value(n.X)
-		// Only the edge that evaluates the right operand carries
-		// the length proof. No header assignment is legal inside
-		// a checked expression.
-		x, yes, no := lengthBounds(n.X)
-		limit := yes
-		if n.Op() == ir.OOROR {
-			limit = no
-		}
-		old := c.extents[x]
-		if limit > old.length {
-			c.requireLength(x, limit)
-		}
-		c.value(n.Y)
-		if limit > old.length {
-			c.setExtent(x, old)
-		}
+		c.logical(v.(*ir.LogicalExpr))
 	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE,
 		ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
 		n := v.(*ir.BinaryExpr)
@@ -268,6 +257,10 @@ func (c *checker) sliceArgument(a ir.Node, deferred bool) bool {
 }
 
 func (c *checker) call(n *ir.CallExpr, deferred bool) loan {
+	if ownsString(directTarget(n)) {
+		reject(n, "an owned string result requires a defining local assignment")
+		return loan{}
+	}
 	if n.Type() != nil && n.Type().IsSlice() {
 		reject(n, "a returned slice needs a defining local assignment")
 		return loan{}

@@ -83,11 +83,14 @@ func (c *checker) localChannelOp(op, x ir.Node, direct bool) *localChannel {
 		reject(op, "channel operation requires an initialized private channel")
 		return nil
 	}
-	if !direct || c.live[p] != c.depth {
+	// Scalar slots belong to the channel. A queued owner instead uses a
+	// temporary whose drop must remain in the channel's lexical scope.
+	ch := c.channels[p]
+	if !direct || c.live[p] < c.controlDepth || ch.slots == nil && c.live[p] != c.depth {
 		reject(op, "channel operation must be a direct statement in the defining block")
 		return nil
 	}
-	return c.channels[p]
+	return ch
 }
 
 func (ch *localChannel) slot(pos src.XPos, index int64) ir.Node {

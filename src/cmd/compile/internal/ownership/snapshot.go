@@ -36,6 +36,12 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 		switch def.Y.Op() {
 		case ir.OADDSTR, ir.OBYTES2STR:
 			roots = append(roots, p)
+		case ir.OCALLFUNC:
+			if ownsString(directTarget(def.Y)) {
+				roots = append(roots, p)
+				continue
+			}
+			fallthrough
 		default:
 			if src := stringSource(def.Y); src != nil {
 				if copies == nil {
@@ -79,7 +85,7 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 			return false
 		case *ir.CallExpr:
 			if x.Op() == ir.OCALLFUNC {
-				c.stringArgs(source, x)
+				c.stringArgs(source, defs, x, parent)
 			}
 		case *ir.ClosureExpr:
 			for _, v := range x.Func.ClosureVars {
@@ -99,13 +105,14 @@ func (c *checker) localStrings() map[*ir.Name]*ir.AssignStmt {
 			delete(defs, p)
 		}
 	}
+	c.stringRoots = source
 	return defs
 }
 
 // Passing a string to another checked function is safe only if that
 // argument is borrowed for the duration of the call. Every occurrence
 // of the same IR name must qualify, including repeated arguments.
-func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, call *ir.CallExpr) {
+func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs map[*ir.Name]*ir.AssignStmt, call *ir.CallExpr, parent ir.Node) {
 	var fn *ir.Func
 	switch target := call.Fun.(type) {
 	case *ir.Name:
@@ -129,6 +136,9 @@ func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, call *ir.CallExpr) {
 			c.effects.stringUse(root, nil)
 			continue
 		}
+		if stringRelay(call) == x && relayBorrowUse(defs, call, parent) {
+			continue
+		}
 		if !c.functions[fn] {
 			if !readsParam(typecheck.Target.OwnershipSummaries[fn].ReadOnly, i) {
 				c.effects.stringUse(root, nil)
@@ -143,6 +153,27 @@ func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, call *ir.CallExpr) {
 	}
 }
 
+// A returned borrow can be consumed immediately or copied to a new
+// local in the same or a nested scope. The normal use walk checks every
+// subsequent use of that local against the original owner.
+func relayBorrowUse(defs map[*ir.Name]*ir.AssignStmt, call *ir.CallExpr, parent ir.Node) bool {
+	switch n := parent.(type) {
+	case *ir.AssignStmt:
+		dst, _ := n.X.(*ir.Name)
+		return n.Y == call && defs[dst] == n
+	case *ir.CallExpr:
+		return !n.GoDefer && (n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN)
+	case *ir.UnaryExpr:
+		return n.Op() == ir.OLEN
+	case *ir.BinaryExpr:
+		switch n.Op() {
+		case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+			return true
+		}
+	}
+	return false
+}
+
 // nil means the header may escape. Propagate that effect through the
 // same call graph as pointer writes, independently of declaration order.
 func (e *effects) stringUse(root, param *ir.Name) {
@@ -152,6 +183,8 @@ func (e *effects) stringUse(root, param *ir.Name) {
 // stringSource recognizes operations that preserve the source's storage.
 func stringSource(v ir.Node) *ir.Name {
 	switch n := v.(type) {
+	case *ir.CallExpr:
+		return stringRelay(n)
 	case *ir.SliceExpr:
 		if n.Op() != ir.OSLICESTR {
 			return nil
@@ -177,16 +210,26 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 		return owners[dst] == a && stringSource(rhs) == x
 	}
 	switch n := parent.(type) {
+	case *ir.ReturnStmt:
+		return ownsString(x.Curfn) && len(n.Results) == 1 && n.Results[0] == x && owners[x] != nil
 	case *ir.Decl:
 		return n.X == x
 	case *ir.AssignStmt:
 		return n == owners[x] && n.X == x || copyToLocal(n, x)
-	case *ir.SliceExpr, *ir.ConvExpr:
+	case *ir.SliceExpr:
+		if n.Op() == ir.OSLICESTR && n.X == x && grand != nil {
+			switch grand.Op() {
+			case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE, ir.OLEN:
+				return true
+			}
+		}
+		return copyToLocal(grand, parent)
+	case *ir.ConvExpr:
 		return copyToLocal(grand, parent)
 	case *ir.UnaryExpr:
 		return n.Op() == ir.OLEN
 	case *ir.IndexExpr:
-		return n.Op() == ir.OINDEX && n.X == x
+		return n.Op() == ir.OINDEX && n.X == x || n.Op() == ir.OINDEXMAP && n.Index == x
 	case *ir.BinaryExpr:
 		switch n.Op() {
 		case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
@@ -202,7 +245,13 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 		return owners[dst] == def
 	case *ir.CallExpr:
 		_, delayed := grand.(*ir.GoDeferStmt)
-		if delayed || n.GoDefer || n.DeferAt != nil || n.RType != nil || len(n.KeepAlive) != 0 || len(n.Init()) != 0 {
+		if delayed || n.GoDefer || n.DeferAt != nil || len(n.KeepAlive) != 0 || len(n.Init()) != 0 {
+			return false
+		}
+		if n.Op() == ir.ODELETE {
+			return len(n.Args) == 2 && n.Args[1] == x
+		}
+		if n.RType != nil {
 			return false
 		}
 		// Direct arguments were checked together by stringArgs.
@@ -228,6 +277,12 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 		return
 	}
 	switch src := n.Y.(type) {
+	case *ir.CallExpr:
+		if !ownsString(directTarget(src)) || src.GoDefer {
+			reject(src, "unverified owned string result")
+			return
+		}
+		c.checkedCall(src, false)
 	case *ir.ConvExpr:
 		b, ok := src.X.(*ir.Name)
 		if src.Op() != ir.OBYTES2STR || !ok || !b.Type().IsSlice() || !types.Identical(b.Type().Elem(), types.Types[types.TUINT8]) {
@@ -261,4 +316,38 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 	}
 	c.declare(p)
 	c.heap = append(c.heap, p)
+}
+
+// snapshotLastUse returns the last statement that may read each whole
+// snapshot declared directly in this block. Attribute reads through a
+// substring or header copy to its storage owner. A loop, branch or call
+// counts as one statement, so no drop moves inside a control-flow edge.
+func (c *checker) snapshotLastUse(list ir.Nodes) map[*ir.Name]int {
+	if len(c.strings) == 0 || len(list) < 2 {
+		return nil
+	}
+	var last map[*ir.Name]int
+	for i, n := range list {
+		if as, ok := n.(*ir.AssignStmt); ok {
+			x, _ := as.X.(*ir.Name)
+			if c.strings[x] == as && c.stringRoots[x] == x {
+				if last == nil {
+					last = make(map[*ir.Name]int)
+				}
+				last[x] = i
+			}
+		}
+		if last == nil {
+			continue
+		}
+		ir.Visit(n, func(v ir.Node) {
+			x, _ := v.(*ir.Name)
+			if root := c.stringRoots[x]; root != nil {
+				if _, ok := last[root]; ok {
+					last[root] = i
+				}
+			}
+		})
+	}
+	return last
 }

@@ -34,7 +34,7 @@ func readsParam(bits []byte, i int) bool {
 
 func resultParam(fn *ir.Func) (int, bool) {
 	r := typecheck.Target.OwnershipSummaries[fn].Result
-	if r < firstParamResult {
+	if r < firstParamResult || stringRelayType(fn.Type()) {
 		return 0, false
 	}
 	return int(r - firstParamResult), true
@@ -110,13 +110,13 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
-	if fact.Result == freshResult && !freshPointerType(fn.Type()) {
-		base.FatalfAt(fn.Pos(), "invalid fresh pointer summary for %v", fn)
+	if fact.Result == freshResult && !freshPointerType(fn.Type()) && !freshStringType(fn.Type()) {
+		base.FatalfAt(fn.Pos(), "invalid fresh ownership summary for %v", fn)
 	}
 	if len(fact.ReadOnly) != (fn.Type().NumParams()+7)/8 {
 		base.FatalfAt(fn.Pos(), "invalid ownership export bitmap length for %v", fn)
 	}
-	if fact.Result >= firstParamResult && !types.IsExported(fn.Sym().Name) {
+	if fact.Result >= firstParamResult && !stringRelayType(fn.Type()) && !types.IsExported(fn.Sym().Name) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: private pointer relay %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
@@ -157,9 +157,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	} else if fact.Result == fixedSliceResult {
 		validResult = validFixedSummary(fn, *fact)
 	} else if fact.Result == freshResult {
-		validResult = freshPointerType(sig)
+		validResult = freshPointerType(sig) || freshStringType(sig)
 	} else if fact.Result != 0 {
-		validResult = sig.NumResults() == 1 && pointer(sig.Result(0).Type)
+		validResult = sig.NumResults() == 1 && (pointer(sig.Result(0).Type) || stringRelayType(sig))
 	}
 	if !validResult {
 		return errors.New("result kind does not match signature")
@@ -167,7 +167,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if fact.Result >= firstParamResult {
 		i := int(fact.Result - firstParamResult)
 		f := sig.Param(i)
-		if !types.IsExported(fn.Sym().Name) || sig.Result(0).Sym != nil || !borrowFormal(f) ||
+		if !types.IsExported(fn.Sym().Name) && !stringRelayType(sig) || sig.Result(0).Sym != nil || !borrowFormal(f) ||
 			!types.Identical(f.Type, sig.Result(0).Type) || readsParam(fact.ReadOnly, i) {
 			return errors.New("invalid returned formal")
 		}
