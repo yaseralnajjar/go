@@ -295,11 +295,12 @@ var runtimeDecls = [...]struct {
 	{"ownershipWorkerExchange", funcTag, 189},
 	{"ownershipExchangePointer", funcTag, 190},
 	{"ownershipWorkerExchangePointer", funcTag, 190},
+	{"ownershipAppendSlice", funcTag, 191},
 	{"KeepAlive", funcTag, 11},
 }
 
 func runtimeTypes() []*types.Type {
-	var typs [191]*types.Type
+	var typs [192]*types.Type
 	typs[0] = types.ByteType
 	typs[1] = types.NewPtr(typs[0])
 	typs[2] = types.Types[types.TANY]
@@ -491,6 +492,7 @@ func runtimeTypes() []*types.Type {
 	typs[188] = newSig(params(typs[7]), params(typs[24], typs[6], typs[6]))
 	typs[189] = newSig(params(typs[7], typs[24], typs[6]), params(typs[24], typs[6]))
 	typs[190] = newSig(params(typs[7], typs[3], typs[6]), params(typs[3], typs[6]))
+	typs[191] = newSig(params(typs[126], typs[3], typs[13], typs[5], typs[3]), params(typs[126]))
 	return typs[:]
 }
 

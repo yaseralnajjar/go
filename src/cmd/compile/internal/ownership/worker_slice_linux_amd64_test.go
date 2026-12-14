@@ -269,3 +269,28 @@ func F(n int)int{var s []int;v:=0;for i:=range n{s=append(s,i);v+=cap(s)};for _,
 		}
 	}
 }
+
+// The first mapping must survive the overlapping copy. Cancellation at
+// the second send must retire only the replacement, before either stack.
+func TestSpreadCancel(t *testing.T) {
+	dir := setup(t)
+	const size = 1 << 17
+	write(t, dir, "main.go", `package main
+func worker(c chan int){
+	var b []byte
+	b=append(b,"`+strings.Repeat("z", size)+`"...)
+	b=append(b,b...)
+	if len(b)==262144&&b[262143]=='z'{c<-len(b)}
+	c<-0
+	println("late")
+}
+func main(){c:=make(chan int);go worker(c);n:=<-c;if n==262144{println("pass")}}`)
+	b := make([]byte, size)
+	grown := cap(append(b, b...))
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A B 1 2 -1 write -2 -B -A", size, grown)
+	}
+}

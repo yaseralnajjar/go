@@ -317,6 +317,36 @@ type ownershipSliceStorage struct {
 	bytes uintptr
 }
 
+// ownershipAppendSlice implements append(dst, src...) for pointer-free
+// scalar elements. The source can be a slice of dst, including a view
+// of elements beyond dst.len. Growth only preserves the first dst.len
+// elements and can move the mapping, so an aliased allocation must
+// remain live until after the copy.
+//
+//go:nosplit
+func ownershipAppendSlice(dst slice, src unsafe.Pointer, n int, width uintptr, storage *ownershipSliceStorage) slice {
+	if n == 0 {
+		return dst
+	}
+	oldLen := dst.len
+	newLen := oldLen + n
+	var retired ownershipSliceStorage
+	if uint(newLen) > uint(dst.cap) {
+		if storage.base != nil && uintptr(src)-uintptr(dst.array) < uintptr(dst.cap)*width {
+			retired = *storage
+			*storage = ownershipSliceStorage{}
+		}
+		dst = ownershipGrowSlice(dst.array, newLen, dst.cap, n, width, storage)
+	} else {
+		dst.len = newLen
+	}
+	memmove(add(dst.array, uintptr(oldLen)*width), src, uintptr(n)*width)
+	if retired.base != nil {
+		ownershipFree(unsafe.Pointer(retired.base), retired.bytes)
+	}
+	return dst
+}
+
 //go:nosplit
 func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage) slice {
 	if num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap ||

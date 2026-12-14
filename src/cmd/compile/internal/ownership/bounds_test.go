@@ -46,6 +46,14 @@ func main(){
 
 func TestExtentScope(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"range truncation", "a:=make([]int,2);for i:=range a{a=a[:0];_=a[i]}"},
+		{"range backedge", "a:=make([]int,2);for i:=range len(a){_=a[i];a=a[:0]}"},
+		{"false conjunction", "if len(s)==0&&len(t)==0{return};_=s[0]"},
+		{"true disjunction", "if len(s)>0||len(t)>0{_=s[0]}"},
+		{"negated disjunction", "if !(len(s)>0||len(t)>0){return};_=s[0]"},
+		{"mixed short circuit", "if len(s)>0&&(len(s)>1||len(t)>0){_=s[1]}"},
+		{"repeated after join", "if len(s)>0&&len(s)>2{s[2]=1};_=s[0]"},
+		{"shortened", "a:=make([]int,2);if len(a)>0&&len(t)>0{a=a[:0]};_=a[0]"},
 		{"after guard", "if len(s)>0{s[0]=1};_=s[0]"},
 		{"other branch", "if len(s)>0{s[0]=1}else{_=s[0]}"},
 		{"not enough", "if len(s)>=1{_=s[1]}"},

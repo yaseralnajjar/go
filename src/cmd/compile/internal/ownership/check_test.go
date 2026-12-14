@@ -616,8 +616,8 @@ func TestImportedWritePaths(t *testing.T) {
 	}{
 		{"pointer_field", "type T struct{ Q *int }; func F(p,q *T) int { a:=*q.Q; *p.Q=a+1; return a+*q.Q }", "var a leaf.T; _=leaf.F(&a,&a)", "unsupported parameter", true},
 		{"append", "func F(s,t []int) { _=append(s,len(t)) }", "var a [2]int; leaf.F(a[:1],a[1:])", "ownership:", true},
-		{"copy", "func F(s,t []int) { copy(s,t) }", "var a [2]int; leaf.F(a[:],a[:])", "ownership:", true},
-		{"clear", "func F(s,t []int) { clear(s) }", "var a [2]int; leaf.F(a[:],a[:])", "ownership:", true},
+		{"copy", "func F(s,t []int) { copy(s,t) }", "var a [2]int; leaf.F(a[:],a[:])", "overlapping exclusive borrows", false},
+		{"clear", "func F(s,t []int) { clear(s) }", "var a [2]int; leaf.F(a[:],a[:])", "overlapping exclusive borrows", false},
 		{"increment", "func F(s,t []int) { s[0]++ }", "var a [2]int; leaf.F(a[:],a[:])", "overlapping exclusive borrows", false},
 		{"range_dest", "func F(s,t []int) { for _,s[0]=range t {} }", "var a [2]int; leaf.F(a[:],a[:])", "overlapping exclusive borrows", false},
 		{"recursive", "func F(a,b,c *int,n int) int { if n==0 { *a=1; return *b+*c }; return F(b,c,a,n-1) }", "var x,y int; _=leaf.F(&x,&y,&y,2)", "overlapping exclusive borrows", false},

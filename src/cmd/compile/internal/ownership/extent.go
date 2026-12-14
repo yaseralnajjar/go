@@ -24,13 +24,13 @@ func (c *checker) setExtent(p *ir.Name, e extent) {
 
 // Record only an append that every following statement in this function
 // body must have passed. Nested appends preserve the old lower bound.
-func (c *checker) extend(p *ir.Name, count int) {
+func (c *checker) extend(p *ir.Name, count int64) {
 	if c.depth != 1 || c.live[p] != 1 {
 		return
 	}
 	e := c.extents[p]
-	if e.length <= math.MaxInt64-int64(count) {
-		e.length += int64(count)
+	if e.length <= math.MaxInt64-count {
+		e.length += count
 		e.capacity = max(e.length, e.capacity)
 		c.setExtent(p, e)
 	}
@@ -91,12 +91,7 @@ func (c *checker) logical(n *ir.LogicalExpr) {
 			return
 		}
 		c.value(v)
-		x, yes, no := lengthBounds(v)
-		limit := yes
-		if n.Op() == ir.OOROR {
-			limit = no
-		}
-		c.scopedLength(x, limit)
+		edgeLengths(v, n.Op() == ir.OANDAND, c.scopedLength)
 	}
 	prefix(n.X)
 	c.value(n.Y)
@@ -156,18 +151,44 @@ func (c *checker) requireLength(x *ir.Name, limit int64) {
 	}
 }
 
-// A comparison dominates only its own arm, even when a nested arm
-// breaks or returns. The join handles unconditional early exits.
-func (c *checker) guardedBlock(list ir.Nodes, x *ir.Name, limit int64) ir.Nodes {
-	e := c.extents[x]
-	if limit <= e.length {
-		return c.block(list)
+// edgeLengths visits the length comparisons guaranteed by taking
+// one edge of cond. A true conjunction and a false disjunction require
+// both operands. On the opposite edges either operand can decide the
+// result, so neither is sufficient proof.
+func edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64)) {
+	switch n := cond.(type) {
+	case *ir.LogicalExpr:
+		if truth && n.Op() == ir.OANDAND || !truth && n.Op() == ir.OOROR {
+			edgeLengths(n.X, truth, use)
+			edgeLengths(n.Y, truth, use)
+		}
+	case *ir.UnaryExpr:
+		if n.Op() == ir.ONOT {
+			edgeLengths(n.X, !truth, use)
+		}
+	case *ir.BinaryExpr:
+		x, yes, no := lengthBounds(n)
+		if !truth {
+			yes = no
+		}
+		if yes > 0 {
+			use(x, yes)
+		}
 	}
-	c.requireLength(x, limit)
+}
+
+// Comparisons dominate only their own arm. A nested truncation
+// invalidates even an incoming bound, including repeated tests of x.
+func (c *checker) guardedBlock(list ir.Nodes, cond ir.Node, truth bool) ir.Nodes {
+	mark := len(c.extentStack)
+	edgeLengths(cond, truth, c.scopedLength)
 	body := c.block(list)
-	// A nested truncation can invalidate even the incoming bound.
-	e.length = min(e.length, c.extents[x].length)
-	c.setExtent(x, e)
+	for i := len(c.extentStack) - 1; i >= mark; i-- {
+		s := c.extentStack[i]
+		s.old.length = min(s.old.length, c.extents[s.x].length)
+		c.setExtent(s.x, s.old)
+	}
+	c.extentStack = c.extentStack[:mark]
 	return body
 }
 
@@ -227,7 +248,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	// to any array or view with enough proven elements.
 	if key, ok := n.Index.(*ir.Name); ok {
 		source := c.rangeBounds[key]
-		if limit := bound(source, -1); source == x && !c.resliced[x] || limit > 0 && limit <= length {
+		if limit := bound(source, -1); source == x || limit > 0 && limit <= length {
 			n.SetBounded(true)
 		}
 	}
@@ -272,6 +293,14 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			c.rangeBounds[key] = source
 		}
 	})
+	// Only a truncation inside the range can invalidate the snapshot
+	// while its freshly declared key is in scope.
+	for key, source := range c.rangeBounds {
+		if x, ok := source.(*ir.Name); ok && c.resliced[x] &&
+			ir.Any(key.Defn, func(n ir.Node) bool { return prefixTarget(n) == x }) {
+			delete(c.rangeBounds, key)
+		}
+	}
 }
 
 // fromEnd proves len(x)-k is an index in x. The subtraction must be

@@ -42,11 +42,26 @@ func TestFixedSliceDropAudit(t *testing.T) {
 	length := ir.NewUnaryExpr(pos, ir.OLEN, p)
 	length.SetType(types.Types[types.TINT])
 	read := ir.NewAssignStmt(pos, ir.NewNameAt(pos, pkg.Lookup("n"), length.Type()), length)
+	str := types.Types[types.TSTRING]
+	x := ir.NewNameAt(pos, pkg.Lookup("text"), str)
+	x.Class, x.Curfn = ir.PAUTO, f
+	snapshot := ir.NewAssignStmt(pos, x, nil)
+	release := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFreeString"),
+		types.NewSignature(nil, []*types.Field{types.NewField(pos, nil, str)}, nil))
+	freeText := func() ir.Node { return ir.NewCallExpr(pos, ir.OCALLFUNC, release.Nname, ir.Nodes{x}) }
+	clearSlice := ir.NewUnaryExpr(pos, ir.OCLEAR, p)
 	for _, tc := range []struct {
 		name     string
 		body     ir.Nodes
 		wantPass bool
 	}{
+		{"clearLive", ir.Nodes{define, clearSlice, drop(p, 19)}, true},
+		{"clearReleased", ir.Nodes{define, drop(p, 19), clearSlice}, false},
+		{"nestedString", ir.Nodes{define, snapshot, freeText(), read, drop(p, 19)}, true},
+		{"nestedSlice", ir.Nodes{snapshot, define, drop(p, 19), freeText()}, true},
+		{"wrongStringOrder", ir.Nodes{define, snapshot, drop(p, 19), freeText()}, false},
+		{"wrongSliceOrder", ir.Nodes{snapshot, define, freeText(), drop(p, 19)}, false},
+		{"extraStringDrop", ir.Nodes{snapshot, freeText(), define, drop(p, 19), freeText()}, false},
 		{"fallthrough", ir.Nodes{define, drop(p, 19)}, true},
 		{"conditional", ir.Nodes{define, ir.NewIfStmt(pos, cond, ir.Nodes{drop(p, 19), ret}, nil), drop(p, 19)}, true},
 		{"early", ir.Nodes{drop(p, 19), define}, false},
@@ -69,6 +84,7 @@ func TestFixedSliceDropAudit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f.Body = tc.body
 			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {def: define, bytes: 19}}, defined: make(map[*ir.Name]bool)}
+			a.containers = map[*ir.AssignStmt]*ir.Name{snapshot: x}
 			if a.uses(f, nil) {
 				a.flow(f.Body, nil, true)
 			}

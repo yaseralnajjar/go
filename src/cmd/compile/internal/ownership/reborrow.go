@@ -169,17 +169,20 @@ func borrowSource(v ir.Node) loan {
 
 func reborrowUse(q *ir.Name, parent, grand ir.Node) bool {
 	if view(q.Type()) {
+		if spreadSource(parent, q) {
+			return true
+		}
 		switch n := parent.(type) {
 		case *ir.IndexExpr:
 			return n.X == q && scalar(n.Type())
 		case *ir.UnaryExpr:
-			return n.Op() == ir.OLEN || n.Op() == ir.OCAP
+			return n.Op() == ir.OLEN || n.Op() == ir.OCAP || n.Op() == ir.OCLEAR
 		case *ir.RangeStmt:
 			return n.X == q
 		case *ir.SliceExpr:
 			return n.X == q
 		case *ir.BinaryExpr:
-			return (n.Op() == ir.OEQ || n.Op() == ir.ONE) && (ir.IsNil(n.X) || ir.IsNil(n.Y))
+			return n.Op() == ir.OCOPY || (n.Op() == ir.OEQ || n.Op() == ir.ONE) && (ir.IsNil(n.X) || ir.IsNil(n.Y))
 		}
 	}
 	switch n := parent.(type) {

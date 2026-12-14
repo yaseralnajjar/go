@@ -56,6 +56,8 @@ func (c *checker) value(v ir.Node) {
 		for _, arg := range v.(*ir.CallExpr).Args {
 			c.value(arg)
 		}
+	case ir.OCOPY:
+		c.copySlice(v.(*ir.BinaryExpr))
 	case ir.OLEN, ir.OCAP:
 		x := v.(*ir.UnaryExpr).X
 		if x.Type().IsString() && v.Op() == ir.OLEN {

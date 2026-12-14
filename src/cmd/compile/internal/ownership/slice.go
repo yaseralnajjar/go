@@ -100,9 +100,9 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	}
 	if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND {
 		record := c.growing[p]
-		if record == nil || c.live[p] <= 0 || call.Args[0] != p || call.IsDDD ||
+		if record == nil || c.live[p] <= 0 || call.Args[0] != p || call.IsDDD && len(call.Args) != 2 ||
 			!scalar(p.Type().Elem()) || len(call.Init()) != 0 {
-			reject(n, "append requires a local owner and individual scalar elements")
+			reject(n, "append requires a local owner and scalar elements")
 			return n
 		}
 		if c.pinned[p] {
@@ -115,13 +115,19 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 				return n
 			}
 		}
-		for _, arg := range call.Args[1:] {
-			c.value(arg)
+		if call.IsDDD {
+			src := call.Args[1]
+			c.bulkSource(src)
+			c.extend(p, c.spreadLength(src))
+		} else {
+			for _, arg := range call.Args[1:] {
+				c.value(arg)
+			}
+			c.extend(p, int64(len(call.Args)-1))
 		}
 		if typecheck.Target.OwnershipAppends == nil {
 			typecheck.Target.OwnershipAppends = make(map[*ir.CallExpr]*ir.Name)
 		}
-		c.extend(p, len(call.Args)-1)
 		typecheck.Target.OwnershipAppends[call] = record
 		return n
 	}
@@ -188,4 +194,66 @@ func dropSlice(pos src.XPos, record *ir.Name) ir.Node {
 	live := ir.NewBinaryExpr(pos, ir.ONE, base, ir.NewNilExpr(pos, base.Type()))
 	free := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", base.Type().Elem()), []ir.Node{base, size}, false)
 	return typecheck.Stmt(ir.NewIfStmt(pos, live, ir.Nodes{free}, nil))
+}
+
+// bulkSlice checks a temporary borrow for copy, clear or append. Neither operation
+// retains the backing array or changes the slice header. Go permits overlap
+// within a single copy, but a caller must still grant exclusive access to a
+// destination passed through a parameter.
+func (c *checker) bulkSlice(x ir.Node, write bool) {
+	if !view(x.Type()) {
+		reject(x, "bulk operation requires pointer-free slice elements")
+		return
+	}
+	// An explicit []T(nil) retains a no-op conversion in typed IR.
+	if n, ok := x.(*ir.ConvExpr); ok && n.Op() == ir.OCONVNOP && len(n.Init()) == 0 && ir.IsNil(n.X) && len(n.X.Init()) == 0 {
+		return
+	}
+	if c.sliceArgument(x, false) {
+		return
+	}
+	l := c.borrow(x)
+	if s, ok := x.(*ir.SliceExpr); ok {
+		c.viewExtent(s)
+	}
+	if write {
+		c.effects.pass(l.root, nil)
+	}
+}
+
+func (c *checker) copySlice(n *ir.BinaryExpr) {
+	c.bulkSlice(n.X, true)
+	c.bulkSource(n.Y)
+}
+
+func (c *checker) bulkSource(x ir.Node) {
+	if x.Type().IsString() {
+		c.value(x)
+	} else {
+		c.bulkSlice(x, false)
+	}
+}
+
+// spreadLength is a lower bound on the number of elements added by
+// a successful append. Evaluate it before updating the destination,
+// which can also be the source.
+func (c *checker) spreadLength(src ir.Node) int64 {
+	switch x := src.(type) {
+	case *ir.Name:
+		return c.extents[x].length
+	case *ir.SliceExpr:
+		return c.viewExtent(x).length
+	case *ir.CompLitExpr:
+		return x.Len
+	case *ir.BasicLit:
+		if ir.IsConst(x, constant.String) {
+			return int64(len(ir.StringVal(x)))
+		}
+	}
+	return 0
+}
+
+func spreadSource(n, x ir.Node) bool {
+	call, ok := n.(*ir.CallExpr)
+	return ok && call.Op() == ir.OAPPEND && call.IsDDD && len(call.Args) == 2 && call.Args[1] == x
 }

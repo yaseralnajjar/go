@@ -265,6 +265,9 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		if name == "ownershipFatal" && a.rangeDeferFailure(n, parent) {
 			return true
 		}
+		if name == "ownershipFreeString" && releasedString(n) != nil && a.statements[n] == parent {
+			return true
+		}
 		a.fail(n, "unexpected runtime call in allocation frame")
 		return false
 	}
@@ -463,6 +466,9 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 }
 
 func (a *fixedAudit) free(n ir.Node, p *ir.Name) bool {
+	if p.Type().IsString() {
+		return releasedString(n) == p
+	}
 	if p.Type().IsMap() {
 		clear, ok := n.(*ir.UnaryExpr)
 		return ok && clear.Op() == ir.OCLEAR && clear.X == p && len(clear.Init()) == 0
@@ -509,7 +515,15 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 		if a.problem != "" {
 			return false
 		}
-		if borrowRuntimeCall(n) == "ownershipFree" || sliceRelease(n) != nil {
+		// A last-use drop can retire a snapshot local to this block.
+		// Drops of outer owners belong to an exit sequence and must
+		// be checked with the entire suffix by releases.
+		str := releasedString(n)
+		if str != nil && firstFree < 0 && len(live) > entry && live[len(live)-1] == str {
+			live = live[:len(live)-1]
+			continue
+		}
+		if str != nil || borrowRuntimeCall(n) == "ownershipFree" || sliceRelease(n) != nil {
 			if firstFree < 0 {
 				firstFree = i
 			}
@@ -559,8 +573,12 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			a.loop(s.Body, live)
 		case *ir.Decl, *ir.AssignListStmt, *ir.AssignOpStmt, *ir.CallExpr:
 			// These statements have no control-flow successors of their own.
+		case *ir.BinaryExpr:
+			if s.Op() != ir.OCOPY || !view(s.X.Type()) {
+				a.fail(n, "unsupported binary statement in allocation frame")
+			}
 		case *ir.UnaryExpr:
-			if s.Op() != ir.OCLEAR || !localMapType(s.X.Type()) {
+			if s.Op() != ir.OCLEAR || !localMapType(s.X.Type()) && (firstFree >= 0 || !view(s.X.Type())) {
 				a.fail(n, "unsupported unary statement in allocation frame")
 			}
 		case *ir.BranchStmt:

@@ -147,8 +147,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 			}
 			n.Post = c.stmt(n.Post, replace)
 		}
-		x, yes, _ := lengthBounds(n.Cond)
-		n.Body = c.guardedBlock(n.Body, x, yes)
+		n.Body = c.guardedBlock(n.Body, n.Cond, true)
 	case *ir.RangeStmt:
 		c.loopLengths(n)
 		n.Body = c.block(n.Body)
@@ -163,21 +162,22 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 func (c *checker) branches(n *ir.IfStmt) {
 	entry, dead := maps.Clone(c.live), c.dead
 	entryPinned := maps.Clone(c.pinned)
-	x, yes, no := lengthBounds(n.Cond)
-	n.Body = c.guardedBlock(n.Body, x, yes)
+	n.Body = c.guardedBlock(n.Body, n.Cond, true)
 	thenLive, thenDead := c.live, c.dead
 	thenPinned := c.pinned
 
 	c.live, c.dead = entry, dead
 	c.pinned = entryPinned
-	n.Else = c.guardedBlock(n.Else, x, no)
+	n.Else = c.guardedBlock(n.Else, n.Cond, false)
 	// Only the continuing edge can reach the rest of this block.
 	if thenDead != c.dead {
+		arm := n.Body
 		if thenDead {
-			c.survivingLength(x, no, n.Else)
-		} else {
-			c.survivingLength(x, yes, n.Body)
+			arm = n.Else
 		}
+		edgeLengths(n.Cond, !thenDead, func(x *ir.Name, limit int64) {
+			c.survivingLength(x, limit, arm)
+		})
 	}
 	switch {
 	case thenDead:
@@ -428,10 +428,18 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		case ir.ORECV:
 			return c.receiveLocal(n, n, nil, allowOwner)
 		}
-		if n.Op() == ir.OCLEAR {
-			c.localMap(n.X)
-		} else {
+		if n.Op() != ir.OCLEAR {
 			reject(n, "unsupported statement "+n.Op().String())
+		} else if n.X.Type().IsSlice() {
+			c.bulkSlice(n.X, true)
+		} else {
+			c.localMap(n.X)
+		}
+	case *ir.BinaryExpr:
+		if n.Op() != ir.OCOPY {
+			reject(n, "unsupported statement "+n.Op().String())
+		} else {
+			c.copySlice(n)
 		}
 	case *ir.AssignOpStmt:
 		if recv, ok := n.Y.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV {

@@ -98,16 +98,7 @@ func verifySnapshots(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, returns bool
 			}
 		case *ir.CallExpr:
 			if borrowRuntimeCall(n) == "ownershipFreeString" {
-				if len(n.Args) != 1 {
-					return "invalid release"
-				}
-				// A conversion between string types preserves the
-				// allocation base and size. A slice expression need not.
-				v := n.Args[0]
-				if conv, ok := v.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVNOP && len(conv.Init()) == 0 {
-					v = conv.X
-				}
-				x, _ := v.(*ir.Name)
+				x := releasedString(n)
 				if s.moved != nil && s.top == s.moved {
 					s.top = parent[s.top]
 				}
@@ -150,4 +141,22 @@ func verifySnapshots(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, returns bool
 		}
 	}
 	return ""
+}
+
+// A no-op conversion between string types preserves the allocation
+// base and size. A substring or expression with an initializer need not.
+func releasedString(n ir.Node) *ir.Name {
+	call, ok := n.(*ir.CallExpr)
+	if !ok || borrowRuntimeCall(n) != "ownershipFreeString" || len(call.Args) != 1 || len(call.Init()) != 0 {
+		return nil
+	}
+	v := call.Args[0]
+	if conv, ok := v.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVNOP && len(conv.Init()) == 0 {
+		v = conv.X
+	}
+	x, ok := v.(*ir.Name)
+	if !ok || !x.Type().IsString() || x.Class != ir.PAUTO {
+		return nil
+	}
+	return x
 }

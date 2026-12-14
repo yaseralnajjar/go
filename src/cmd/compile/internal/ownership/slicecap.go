@@ -75,7 +75,10 @@ func checkAppendCapacity(fn *ir.Func) {
 				expose(x.X, nil)
 			}
 		case *ir.SliceExpr:
-			if !prefix[x] {
+			// The implicit high bound in s[lo:] is len(s). Any later
+			// operation that observes the capacity of that view follows
+			// the projection back to its owner through expose.
+			if !prefix[x] && (x.High != nil || x.Max != nil) {
 				expose(x.X, nil)
 			}
 		case *ir.CallExpr:
@@ -90,7 +93,7 @@ func checkAppendCapacity(fn *ir.Func) {
 						expose(arg, call)
 					}
 				}
-			} else if x.Op() == ir.OAPPEND && typecheck.Target.OwnershipAppends[x] != nil {
+			} else if x.Op() == ir.OAPPEND && !x.IsDDD && typecheck.Target.OwnershipAppends[x] != nil {
 				candidates = append(candidates, x)
 			}
 		}

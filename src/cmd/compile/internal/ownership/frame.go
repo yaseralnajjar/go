@@ -105,7 +105,7 @@ func allowedFrameUse(p *ir.Name, parent ir.Node, def *ir.AssignStmt) bool {
 		return x.X == p
 	case *ir.CallExpr:
 		if x.Op() == ir.OAPPEND {
-			return len(x.Args) > 0 && x.Args[0] == p
+			return len(x.Args) > 0 && x.Args[0] == p || spreadSource(x, p)
 		}
 		if borrowRuntimeCall(x) == "ownershipFree" {
 			return p.Type().IsPtr() && len(x.Args) == 2 && x.Args[0] == p
@@ -125,9 +125,9 @@ func allowedFrameUse(p *ir.Name, parent ir.Node, def *ir.AssignStmt) bool {
 	case *ir.RangeStmt:
 		return p.Type().IsSlice() && x.X == p
 	case *ir.UnaryExpr:
-		return p.Type().IsSlice() && (x.Op() == ir.OLEN || x.Op() == ir.OCAP || x.Op() == ir.OSPTR)
+		return p.Type().IsSlice() && (x.Op() == ir.OLEN || x.Op() == ir.OCAP || x.Op() == ir.OCLEAR || x.Op() == ir.OSPTR)
 	case *ir.BinaryExpr:
-		return p.Type().IsSlice() && (x.Op() == ir.OEQ || x.Op() == ir.ONE) && (ir.IsNil(x.X) || ir.IsNil(x.Y))
+		return p.Type().IsSlice() && frameViewUse(p, parent)
 	}
 	return false
 }
@@ -224,15 +224,15 @@ func frameViewUse(n, parent ir.Node) bool {
 	case *ir.ConvExpr:
 		return x.Op() == ir.OCONVNOP && view(x.Type()) && types.Identical(n.Type().Elem(), x.Type().Elem())
 	case *ir.CallExpr:
-		return frameBorrowArg(x, n)
+		return spreadSource(x, n) || frameBorrowArg(x, n)
 	case *ir.UnaryExpr:
-		return x.Op() == ir.OLEN || x.Op() == ir.OCAP
+		return x.Op() == ir.OLEN || x.Op() == ir.OCAP || x.Op() == ir.OCLEAR
 	case *ir.RangeStmt:
 		return x.X == n
 	case *ir.IndexExpr:
 		return x.X == n && x.Op() == ir.OINDEX
 	case *ir.BinaryExpr:
-		return (x.Op() == ir.OEQ || x.Op() == ir.ONE) && (ir.IsNil(x.X) || ir.IsNil(x.Y))
+		return x.Op() == ir.OCOPY || (x.Op() == ir.OEQ || x.Op() == ir.ONE) && (ir.IsNil(x.X) || ir.IsNil(x.Y))
 	}
 	return false
 }

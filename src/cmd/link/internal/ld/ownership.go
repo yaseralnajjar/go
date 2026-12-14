@@ -118,6 +118,7 @@ func (ctxt *Link) checkOwnershipText() {
 	allocStack, freeStack, protectStack := lookup("StackAlloc"), lookup("StackFree"), lookup("ProtectStack")
 	tramp, shared := lookup("MainTrampoline"), lookup("SharedChan")
 	claim, alloc := lookup("Claim"), lookup("Alloc")
+	spread := lookup("AppendSlice")
 	grow, resize, claimSpan := lookup("GrowSlice"), lookup("Resize"), lookup("ClaimSpan")
 	mapEntry := func(s loader.Sym) bool {
 		return s != 0 && ldr.SymVersion(s) == sym.SymVerABIInternal && ownershipMapEntry(ldr.SymName(s))
@@ -305,10 +306,11 @@ func (ctxt *Link) checkOwnershipText() {
 				target == inits && s != ctxt.ownershipInitRunner {
 				Exitf("ownership: %s references private package initialization state", ldr.SymName(s))
 			}
-			if target == grow || mapEntry(target) || ownershipStringEntryPoint(ldr.SymName(target)) {
+			if target == spread || target == grow || mapEntry(target) || ownershipStringEntryPoint(ldr.SymName(target)) {
 				unit := ldr.SymUnit(s)
-				indexCall := target != grow && unit != nil && unit.Lib.Pkg == "runtime" && ownershipIndexCall(ldr.SymName(s), ldr.SymName(target))
-				if !isText || unit == nil || !unit.Lib.Ownership && !indexCall || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
+				internal := unit != nil && unit.Lib.Pkg == "runtime" &&
+					(s == spread && target == grow || ownershipIndexCall(ldr.SymName(s), ldr.SymName(target)))
+				if !isText || unit == nil || !unit.Lib.Ownership && !internal || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
 					Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
@@ -524,7 +526,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 				continue
 			}
 			switch name {
-			case "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipGrowSlice":
+			case "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
 				// Compiler-generated operations on the worker's own storage.
 			default:
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
@@ -537,7 +539,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 // introduce an equality leaf even when the function handles only scalars.
 func ownershipWorkerLeaf(name string) bool {
 	switch name {
-	case "runtime.ownershipWrite", "runtime.ownershipWriteln", "runtime.ownershipFatal", "runtime.memmove",
+	case "runtime.ownershipWrite", "runtime.ownershipWriteln", "runtime.ownershipFatal", "runtime.memmove", "runtime.memclrNoHeapPointers",
 		"runtime.cmpstring", "runtime.memequal", "runtime.decoderune", "runtime.ownershipStringEqual",
 		"runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
 		return true
@@ -628,8 +630,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s)
 	}
 	// These upstream amd64 leaf routines read the two byte ranges and
-	// retain neither pointer. The CPU feature bits default to zero when
-	// running without runtime initialization, selecting the v1 path.
+	// retain neither pointer. Startup probes optional vector support
+	// before making the first call into checked code.
 	if unit.Lib.Pkg == "internal/bytealg" && ldr.IsFromAssembly(s) {
 		switch ldr.SymName(s) {
 		case "runtime.cmpstring", "runtime.memequal":
@@ -645,12 +647,22 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
 	switch ldr.SymName(s) {
+	case "runtime.memclrNoHeapPointers":
+		// The stock amd64 leaf reads only the CPU feature table.
+		rs := ldr.Relocs(s)
+		for i := 0; i < rs.Count(); i++ {
+			r := rs.At(i)
+			if r.Type() != objabi.R_PCREL || ldr.SymName(r.Sym()) != "internal/cpu.X86" {
+				return false
+			}
+		}
+		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.decoderune":
 		// Range lowering calls the stock non-ASCII decoder. It must
 		// remain a leaf with no references to other code or data.
 		relocs := ldr.Relocs(s)
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
-	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimSpan", "runtime.ownershipGrowSlice", "runtime.nextslicecap":
+	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimSpan", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.nextslicecap":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

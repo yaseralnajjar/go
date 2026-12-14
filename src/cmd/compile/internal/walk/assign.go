@@ -491,6 +491,20 @@ func appendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 	l2 = cheapExpr(l2, init)
 	n.Args[1] = l2
 
+	if base.Flag.Ownership {
+		// A growth can retire l2's backing array. Keep growth and
+		// the possibly overlapping copy in one runtime operation.
+		record := typecheck.Target.OwnershipAppends[n]
+		elem := l1.Type().Elem()
+		if record == nil || record.Curfn != ir.CurFunc || elem.HasPointers() {
+			base.ErrorfAt(n.Pos(), 0, "ownership: unchecked slice append")
+			return l1
+		}
+		ptr, count := backingArrayPtrLen(l2)
+		fn := typecheck.LookupRuntime("ownershipAppendSlice", elem, ptr.Type().Elem(), record.Type(), elem)
+		return mkcall1(fn, n.Type(), init, l1, ptr, count, ir.NewUintptr(n.Pos(), elem.Size()), typecheck.NodAddr(record))
+	}
+
 	var nodes ir.Nodes
 
 	// var s []T

@@ -124,7 +124,7 @@ func fixedHost(fn *ir.Func) bool {
 		return false
 	}
 	for _, f := range fn.Type().RecvParams() {
-		if !scalar(f.Type) && !pointer(f.Type) && !view(f.Type) {
+		if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) {
 			return false
 		}
 	}
@@ -183,6 +183,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		c.fixed = make(map[*ir.Name]int64)
 	}
 	c.fixed[p] = int64(fact.SliceCap * fact.ElemBytes)
+	c.setExtent(p, extent{capacity: int64(fact.SliceCap)})
 	c.heap = append(c.heap, p)
 }
 

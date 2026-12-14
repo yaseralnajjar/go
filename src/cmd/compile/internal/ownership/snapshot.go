@@ -222,8 +222,11 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 		return n == owners[x] && n.X == x || copyToLocal(n, x)
 	case *ir.SliceExpr:
 		if n.Op() == ir.OSLICESTR && n.X == x && grand != nil {
+			if spreadSource(grand, n) {
+				return true
+			}
 			switch grand.Op() {
-			case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE, ir.OLEN, ir.ORANGE:
+			case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE, ir.OLEN, ir.ORANGE, ir.OCOPY:
 				return true
 			}
 		}
@@ -236,6 +239,8 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 		return n.Op() == ir.OINDEX && n.X == x || n.Op() == ir.OINDEXMAP && n.Index == x
 	case *ir.BinaryExpr:
 		switch n.Op() {
+		case ir.OCOPY:
+			return n.Y == x
 		case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
 			return true
 		}
@@ -251,6 +256,9 @@ func snapshotUse(owners map[*ir.Name]*ir.AssignStmt, x *ir.Name, parent, grand i
 		_, delayed := grand.(*ir.GoDeferStmt)
 		if delayed || n.GoDefer || n.DeferAt != nil || len(n.KeepAlive) != 0 || len(n.Init()) != 0 {
 			return false
+		}
+		if spreadSource(n, x) {
+			return true
 		}
 		if n.Op() == ir.ODELETE {
 			return len(n.Args) == 2 && n.Args[1] == x

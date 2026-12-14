@@ -84,14 +84,14 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"defer_element", "s:=make([]int,1); if len(s)>0 { defer use(&s[0]) }; s=append(s,1)", "borrowed by defer"},
 		{"capture", "var s []int; func(){ s=append(s,1) }()", "local owner"},
 		{"borrow", "func(s []int){ s=append(s,1) }(make([]int,0))", "ownership:"},
-		{"spread", "var s []int; s=append(s,s...)", "individual scalar"},
-		{"spread_view", "var s []int; s=append(s,s[:1]...)", "individual scalar"},
+		{"spread_deferred", "var s []int; defer read(s); s=append(s,s...)", "borrowed by defer"},
+		{"spread_view", "var s []int; s=append(s,s[:1]...)", "ownership:"},
 		{"lower_capacity", "s:=make([]byte,8); s=s[:4:4]; s=append(s,1)", "fresh"},
 		{"alias", "var s []int; s=append(s,1); t:=s; s=append(s,1); read(t)", "fresh"},
 		{"reset", "var s []int; s=append(s,1); s=nil", "fresh"},
 		{"shift base", "var s []int; s=append(s,1); s=s[1:]", "fresh"},
 		{"other", "var a,b []int; b=append(a,1); read(b)", "local owner"},
-		{"aggregate", "var s [][2]int; var a [2]int; s=append(s,a)", "individual scalar"},
+		{"aggregate", "var s [][2]int; var a [2]int; s=append(s,a)", "scalar elements"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, body := range []string{"func main(){" + tc.code + "}", "func w(c chan int){" + tc.code + "};func main(){c:=make(chan int);go w(c)}"} {
@@ -446,6 +446,8 @@ func main(){
 
 func TestSliceViewConflicts(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"spread borrow", "s=append(s,1);t:=s;s=append(s,t...);read(t)"},
+		{"spread backedge", "s=append(s,1);t:=s;for range 2{s=append(s,t...)}"},
 		{"backedge", "for i:=range 2 { t:=s; s=append(s,i); read(t) }"},
 		{"join", "if yes{s=append(s,1)};t:=s[:];s=append(s,2);read(t)"},
 		{"loop live", "s=append(s,1); t:=s; for i:=range 2 {read(t);s=append(s,i)}"},
@@ -471,4 +473,121 @@ func main(){test(true)}`)
 			}
 		})
 	}
+}
+
+// Exercise every pointer-free scalar width and compare the capacity
+// history, including self growth across size classes and mapped pages.
+func TestSpreadAppend(t *testing.T) {
+	for _, elem := range []string{"byte", "int16", "uint32", "uintptr", "bool"} {
+		t.Run(elem, func(t *testing.T) {
+			dir := setup(t)
+			v := "element(i)"
+			if elem == "bool" {
+				v = "i%2==0"
+			}
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+type element %s
+func main(){
+	var s, empty []element
+	s=append(s,s...)
+	if s!=nil{return}
+	var seed [16]element
+	for i:=range seed{seed[i]=%s}
+	var h uint64
+	for i:=range 6000{
+		s=append(s,seed[:]...)
+		if i==30||i==2000{s=append(s,s...)}
+		s=append(s,empty...)
+		h=h*16777619+uint64(cap(s))
+	}
+	for i,v:=range s{if v!=seed[i&15]{return}}
+	for i:=range uint(64){
+		if h&(1<<i)==0 {print("0")}else{print("1")}
+	}
+	println("ok")
+}`, elem, v))
+			if out := compareAppendOutput(t, dir); len(out) != 67 || !strings.HasSuffix(out, "ok\n") {
+				t.Fatalf("invalid trace %q", out)
+			}
+		})
+	}
+}
+
+func TestSpreadSources(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type bytes []byte
+func named()bool{
+	var s bytes
+	s=append(s,[]byte(nil)...)
+	if s!=nil{return false}
+	s=append(s,"abcd"...)
+	if s[3]!='d'{return false}
+	v:=s[1:3]
+	s=append(s,v...)
+	return s[4]=='b'&&s[5]=='c'
+}
+func buf()[]byte{return make([]byte,2,8193)}
+func self()bool{
+	s:=buf()
+	copy(s[8192:8193],"K")
+	s=append(s,s[1:8193]...)
+	return len(s)==8194&&s[8193]=='K'
+}
+func worker(c chan int){
+	var s []byte
+	s=append(s,"ab"...)
+	s=append(s,s...)
+	c<-len(s)
+}
+func from(x string)bool{
+	v:=x+x
+	var s []byte
+	s=append(s,v...)
+	if len(v)>1{s=append(s,v[1:]...)}
+	s=append(s,[]byte{7,9}...)
+	return len(s)==9&&s[0]=='a'&&s[4]=='b'&&s[8]==9
+}
+func within()bool{
+	s:=make([]int,8)
+	for i:=range s{s[i]=i}
+	s=s[:3]
+	s=append(s,s[2:7]...)
+	return len(s)==8&&s[3]==2&&s[7]==6
+}
+func main(){
+	c:=make(chan int)
+	go worker(c)
+	if <-c==4&&from("ab")&&within()&&self()&&named(){println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// Enumerate every source interval, including empty slices and tails
+// beyond len. Compute the expected bytes before modifying the destination.
+func TestSpreadIntervals(t *testing.T) {
+	const data = "abcdef"
+	var src, main strings.Builder
+	src.WriteString("package main\n")
+	main.WriteString("func main(){\n")
+	for length := 0; length <= len(data); length++ {
+		for lo := 0; lo <= len(data); lo++ {
+			for hi := lo; hi <= len(data); hi++ {
+				name := fmt.Sprintf("test%d_%d_%d", length, lo, hi)
+				fmt.Fprintf(&src, `func %s()bool{
+	s:=make([]byte,%d,%d)
+	copy(s[:%d],%q)
+	s=append(s,s[%d:%d]...)
+	v:=string(s)
+	return v==%q
+}
+`, name, length, len(data), len(data), data, lo, hi, data[:length]+data[lo:hi])
+				fmt.Fprintf(&main, "if !%s(){println(%q);return}\n", name, name)
+			}
+		}
+	}
+	main.WriteString("println(\"pass\")\n}")
+	dir := setup(t)
+	write(t, dir, "main.go", src.String()+main.String())
+	checkProfiles(t, dir, "pass\n")
 }

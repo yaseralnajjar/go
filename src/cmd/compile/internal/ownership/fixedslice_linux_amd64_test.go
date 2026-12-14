@@ -229,8 +229,17 @@ func use(k int) int {
 	for _,x:=range s{sum+=int(x)}
 	return sum
 }
+func spread()bool{
+	s:=data()
+	var block [128]uint64
+	for i:=range block{block[i]=uint64(i)}
+	for range 128{s=append(s,block[:]...)}
+	s=append(s,s...)
+	for i,v:=range s{if v!=uint64(i&127){return false}}
+	return len(s)==32768
+}
 func main(){
-	if use(0)==0 && use(2048)==2047*2048/2 && use(16384)==16383*16384/2 {println("ok")}
+	if use(0)==0 && use(2048)==2047*2048/2 && use(16384)==16383*16384/2 && spread(){println("ok")}
 }`)
 	testenv.MustHaveExecPath(t, "strace")
 	trace := filepath.Join(dir, "trace")
@@ -253,8 +262,8 @@ func main(){
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Count(string(data), "mmap(NULL, 16384,"); got != 3 {
-				t.Fatalf("got %d initial mappings, want 3\n%s", got, data)
+			if got := strings.Count(string(data), "mmap(NULL, 16384,"); got != 4 {
+				t.Fatalf("got %d initial mappings, want 4\n%s", got, data)
 			}
 			checkSliceMappings(t, string(data), errno)
 		}
@@ -342,5 +351,34 @@ func main() {
 		}
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 3 -3 -1 4 5 -5 -4 6 7 -7 -6 write",
 			16402, 12289, 12289, 16402, 12289, 16402, 12289)
+	}
+}
+
+func TestBulkReleasePaths(t *testing.T) {
+	for _, tc := range []struct {
+		name, decl, events string
+		sizes              []int
+	}{
+		{"string first", "s:=x+x; a:=buf()", "1 2 -2 -1 write", []int{16386, 8193}},
+		{"slice first", "a:=buf();s:=x+x", "1 2 -2 -1 write", []int{8193, 16386}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func buf()[]byte{return make([]byte,8193)}
+func fill(x string)bool{
+	`+tc.decl+`
+	if len(a)<8193||copy(a,s)!=8193||a[8192]!='a'{return false}
+	clear(a)
+	return a[8192]==0
+}
+func main(){if fill("`+strings.Repeat("a", 8193)+`"){println("pass")}}`)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v\n%s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
+			}
+		})
 	}
 }

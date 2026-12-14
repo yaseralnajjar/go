@@ -132,3 +132,70 @@ func TestOwnershipCPUFailure(t *testing.T) {
 		})
 	}
 }
+
+// Replace feature probes in the startup code, never in ordinary Go.
+// Advertise AVX2 but withhold the OS support needed to use vector
+// registers. An unexpected read of XCR0 traps in the no-OSXSAVE case.
+func TestOwnershipCopyFallback(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func zero(x []byte){clear(x)}
+func move(dst,src []byte)int{return copy(dst,src)}
+func main(){
+	a:=make([]byte,8192)
+	b:=make([]byte,8192)
+	b[8191]=7
+	if move(a,b)==8192&&a[8191]==7{
+		zero(a)
+		if a[8191]==0{println("ok")}
+	}
+}`)
+	root := filepath.Join(runtime.GOROOT(), "src/runtime")
+	path := filepath.Join(root, "ownership_linux_amd64.s")
+	asm, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, err := os.ReadFile(filepath.Join(root, "ownership_g0_amd64.h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const include = `#include "ownership_g0_amd64.h"`
+	if !strings.Contains(string(asm), include) || strings.Count(string(header), "\tCPUID") != 3 || !strings.Contains(string(header), "\tXGETBV") {
+		t.Fatal("missing probe sites")
+	}
+	for _, tc := range []struct{ name, cpu, xcr string }{
+		{"missing OSXSAVE", "MOVL $(1<<28), CX", "HLT"},
+		{"missing YMM state", "MOVL $((1<<27)|(1<<28)), CX", "MOVL $2, AX"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := string(header)
+			for _, probe := range []string{"MOVL $7, AX", "MOVL $(1<<5), BX", tc.cpu} {
+				body = strings.Replace(body, "\tCPUID", "\t"+probe, 1)
+			}
+			body = strings.Replace(body, "\tXGETBV", "\t"+tc.xcr, 1)
+			body += `
+	CMPB runtime·memmoveBits(SB), $0
+	JNE copy_bad
+	CMPB internal∕cpu·X86+const_offsetX86HasAVX2(SB), $0
+	JE copy_ok
+copy_bad:
+	HLT
+copy_ok:
+`
+			write(t, dir, "entry.txt", strings.ReplaceAll(string(asm), include, body))
+			overlay, err := json.Marshal(map[string]map[string]string{"Replace": {path: filepath.Join(dir, "entry.txt")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, dir, "overlay.json", string(overlay))
+			out, err := buildAMD64(t, dir, "v1", "-ownership", "-overlay="+filepath.Join(dir, "overlay.json"))
+			if err != nil {
+				t.Fatalf("build: %v %s", err, out)
+			}
+			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+				t.Fatalf("run: %v %s", err, out)
+			}
+		})
+	}
+}
