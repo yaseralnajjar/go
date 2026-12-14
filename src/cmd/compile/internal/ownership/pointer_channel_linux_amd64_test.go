@@ -274,3 +274,49 @@ func main(){
 		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 1)
 	}
 }
+
+// The projection dies before the containing allocation crosses the channel.
+// Keep the same allocation through a worker loan, with and without a reply.
+func TestProjectedHandoff(t *testing.T) {
+	dir := setup(t)
+	const leaf = `package batch
+type Pair struct {X,Y int}
+type Page struct {First int; Data [1023]Pair; Last int}
+func New()*Page{return new(Page)}
+func (p *Page) Next(){p.First++;p.Last++}
+func Worker(c chan *Page){
+	p:=<-c
+	v:=&p.Data[1022].Y
+	p.Next()
+	*v+=2
+	c<-p
+}
+`
+	const main = `package main
+import "example.org/check/batch"
+func main(){
+	c:=make(chan *batch.Page)
+	go batch.Worker(c)
+	p:=batch.New()
+	v:=&p.Data[1022].Y
+	p.Next()
+	*v=40
+	c<-p
+`
+	write(t, dir, "batch/batch.go", leaf)
+	for _, reply := range []string{"", "q:=<-c;if q.First!=2||q.Last!=2||q.Data[1022].Y!=42{return}"} {
+		write(t, dir, "main.go", main+reply+"\nprintln(\"pass\")}")
+		for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+			if out, err := build(t, dir, flags...); err != nil {
+				t.Fatalf("%v: %v %s", flags, err, out)
+			}
+			checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 B write -1 -B -A", 16384)
+		}
+	}
+	// Moving an allocation before the last use of an interior pointer
+	// invalidates that pointer on every path that crosses the send.
+	write(t, dir, "main.go", main+"*v=0}")
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+		t.Fatalf("loan after send: %v %s", err, out)
+	}
+}

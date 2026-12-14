@@ -23,7 +23,7 @@ GLOBL second<>(SB), NOPTR, $g__size
 	LEAQ desc, AX; \
 	CALL runtime·ownershipStackAlloc<ABIInternal>(SB); \
 	LEAQ desc, DI; \
-	LEAQ (const_ownershipStackSize-8)(AX), BX; \
+	MOVQ (g_stack+stack_hi)(DI), BX; SUBQ $8, BX; \
 	MOVQ $0, 0(BX); \
 	MOVQ BX, g_stktopsp(DI); \
 	MOVQ BX, (g_sched+gobuf_sp)(DI); \

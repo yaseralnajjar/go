@@ -428,3 +428,82 @@ func BenchmarkBootstrap(b *testing.B) {
 		})
 	}
 }
+
+// A deep worker must not enlarge main's stack or vice versa. Exercise
+// heights above the ordinary linker's int16 saturation point and check
+// the actual protected and returned mappings independently of the ELF.
+func TestOwnershipStackReservations(t *testing.T) {
+	dir := setup(t)
+	testenv.MustHaveExecPath(t, "strace")
+	trace := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "true").CombinedOutput(); err != nil {
+		t.Skipf("ptrace unavailable: %v %s", err, out)
+	}
+	const width = 64 << 10
+	const small = ownershipabi.StackSize
+	const large = 3*width + ownershipabi.StackPageSize
+	fixture, _, _ := strings.Cut(ownedStackFixture(3, width), "func main()")
+	for _, tc := range []struct {
+		name, worker, main string
+		sizes              [2]int
+	}{
+		{"worker", "f0(1)", "6", [2]int{small, large}},
+		{"main", "6", "f0(1)", [2]int{large, small}},
+		{"both", "f0(1)", "f0(1)", [2]int{large, large}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", fixture+`
+func worker(c chan int){c<-`+tc.worker+`}
+func main(){v:=`+tc.main+`;c:=make(chan int);go worker(c);x:=<-c;if x==6 && v==6{println("pass")}}`)
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, append([]string{"-ownership"}, flags...)...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				app := filepath.Join(dir, "app")
+				checkReservationTable(t, app, tc.sizes)
+				out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "-e", "trace=mmap,mprotect,munmap", app).CombinedOutput()
+				if err != nil || string(out) != "pass\n" {
+					t.Fatalf("trace: %v %q", err, out)
+				}
+				data, err := os.ReadFile(trace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkStackLifetimes(t, data, tc.sizes[:])
+			}
+		})
+	}
+}
+
+func checkReservationTable(t *testing.T, path string, want [2]int) {
+	t.Helper()
+	f, err := elf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	syms, err := f.Symbols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range syms {
+		if s.Name != "runtime.ownershipStackSizes" {
+			continue
+		}
+		sec := f.Sections[s.Section]
+		if s.Size != 16 || sec.Flags&elf.SHF_WRITE != 0 {
+			t.Fatalf("invalid reservation table in %v", sec.Name)
+		}
+		var data [16]byte
+		if _, err := sec.ReadAt(data[:], int64(s.Value-sec.Addr)); err != nil {
+			t.Fatal(err)
+		}
+		for i, size := range want {
+			if got := f.ByteOrder.Uint64(data[i*8:]); got != uint64(size) {
+				t.Fatalf("reservation %d = %d, want %d", i, got, size)
+			}
+		}
+		return
+	}
+	t.Fatal("missing checked stack reservation table")
+}

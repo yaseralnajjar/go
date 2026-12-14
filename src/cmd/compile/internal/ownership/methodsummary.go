@@ -20,7 +20,7 @@ import (
 // Methods share their declaring type's extension in unified export data.
 // Append one directory after the last ordinary method extension. Include
 // the names and arities so a reordering cannot silently rebind effects.
-const methodMagic = "GoOM"
+const methodMagic = "GoM2"
 
 // WriteMethodSummaries binds every supported method to the checked
 // body. A zero arity is reserved for an omitted declaration. Every
@@ -37,7 +37,8 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		count := len(fn.Type().RecvParams())
 		if !ok && len(fn.Body) == 0 {
 			count = 0
-		} else if !ok || fact.Unwinds || fact.Result != 0 || len(fact.ReadOnly) != (count+7)/8 {
+		} else if !ok || fact.Unwinds || fact.Result != 0 || len(fact.ReadOnly) != (count+7)/8 ||
+			len(fact.ReceiverFields) != (receiverFieldCount(fn)+7)/8 {
 			base.ErrorfAt(fn.Pos(), 0, "ownership: missing checked method body for %v", fn)
 			base.ErrorExit()
 		}
@@ -50,6 +51,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		w.WriteString(m.Sym.Name)
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(count)))
 		w.Write(fact.ReadOnly)
+		w.Write(fact.ReceiverFields)
 	}
 }
 
@@ -93,7 +95,14 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 				return errors.New("ineligible method formal")
 			}
 		}
-		facts[fn] = ir.OwnershipSummary{ReadOnly: bits}
+		fields, err := readBitmap(r, receiverFieldCount(fn))
+		if err != nil {
+			return err
+		}
+		if len(fields) != 0 && allZero(fields) {
+			return errors.New("empty receiver access set")
+		}
+		facts[fn] = ir.OwnershipSummary{ReadOnly: bits, ReceiverFields: fields}
 	}
 	if r.Len() != 0 || !seen {
 		return errors.New("invalid method directory length")

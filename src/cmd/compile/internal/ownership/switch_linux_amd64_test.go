@@ -61,7 +61,7 @@ func TestOwnershipDispatch(t *testing.T) {
 	}{
 		{name: "alternate", want: dispatchOutput},
 		{name: "upper guard byte", replace: before, with: first + "MOVQ (g_stack+stack_lo)(DI), AX\n\tMOVB $1, -1(AX)", signal: syscall.SIGSEGV},
-		{name: "lower guard byte", replace: before, with: "LEAQ SECOND, DI\n\tMOVQ (g_stack+stack_lo)(DI), AX\n\tMOVB $1, -const_ownershipGuardSize(AX)", signal: syscall.SIGSEGV},
+		{name: "lower guard byte", replace: before, with: "LEAQ SECOND, DI\n\tMOVQ (g_stack+stack_lo)(DI), AX\n\tMOVQ AX, BX\n\tSUBQ (g_stack+stack_hi)(DI), BX\n\tMOVB $1, (AX)(BX*1)", signal: syscall.SIGSEGV},
 		{name: "finished without continuation", replace: "// first finished", with: first + "MOVL $const__Grunnable, g_atomicstatus(DI)\n\tMOVQ DI, AX\n\tCALL runtime·ownershipDispatch<ABIInternal>(SB)", exit: 2, want: "A0\nB0\nA1\nB1\nA2\n"},
 		{name: "reuse descriptor", replace: "// both freed", with: "LAUNCH(FIRST, 1)\n\tRUN(FIRST, const__Grunnable)\n\tRUN(FIRST, const__Grunnable)\n\tRUN(FIRST, const__Gdead)\n\tLEAQ FIRST, AX\n\tCALL runtime·ownershipStackFree<ABIInternal>(SB)", want: dispatchOutput + "A0\nA1\nA2\n"},
 		{name: "double free", replace: "// both freed", with: "LEAQ FIRST, AX\n\tCALL runtime·ownershipStackFree<ABIInternal>(SB)", exit: 2, want: dispatchOutput},
@@ -137,7 +137,7 @@ func TestOwnershipDispatch(t *testing.T) {
 				write(t, dir, "main.go", body)
 				return build(t, dir, append([]string{"-ownership", "-overlay=" + filepath.Join(dir, "overlay.json")}, flags...)...)
 			}
-			const limit = ownershipabi.StackSize
+			const limit = ownershipabi.MaxStackSize
 			out, err := compile(limit)
 			_, msg, _ := strings.Cut(out, "ownership: ")
 			var height int

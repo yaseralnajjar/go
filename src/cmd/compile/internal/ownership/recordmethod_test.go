@@ -29,6 +29,7 @@ type Counter struct { N int; Tag string; Pos struct{A [2]int}; Link *Counter; Da
 func(c *Counter) Add(n int)int{c.N+=n;return c.N}
 func(c *Counter) Sum(n *int)int{return c.N+*n}
 func(c *Counter) Update(n *int)int{c.N++;return *n}
+func(c *Counter) Touch(n *int)int{c.Pos.A[0]++;return *n}
 func(c *Counter) Tie(){c.Link=c}
 func(c *Counter) View()*Counter{return c.Link}
 func(c *Counter) Count()int{return c.N}
@@ -84,7 +85,7 @@ func TestRecordMethodReject(t *testing.T) {
 		{"named alias", "p:=new(leaf.Counter);y:=p;_=y.Count()"},
 		{"string store", `p:=new(leaf.Counter);_=p.Count();p.Tag="x"`},
 		{"indirect store", `p:=new(leaf.Counter);_=p.Count();(*p).Tag="x"`},
-		{"nested overlap", "p:=new(leaf.Counter);_=p.Update(&p.Pos.A[0])"},
+		{"nested overlap", "p:=new(leaf.Counter);_=p.Touch(&p.Pos.A[0])"},
 		{"nested pointer", "p:=new(leaf.Counter);_=p.Count();p.Link.N=1"},
 		{"replace", "p:=new(leaf.Counter);p=new(leaf.Counter);_=p.Count()"},
 		{"literal pointer", "_=(&leaf.Counter{Link:&x}).Count()"},
@@ -150,5 +151,39 @@ func count()int{p:=&C{N:10};return p.Count()}`
 	write(t, dir, "other.go", strings.Replace(body, "return p.Count()", "p.Tie();return p.Count()", 1))
 	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "leaf/leaf.go:") || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
 		t.Fatalf("unchecked receiver: %v %s", err, out)
+	}
+}
+
+func TestReceiverFieldLoans(t *testing.T) {
+	dir := setup(t)
+	const pair = `
+type Pair struct{ First, Middle, Last int }
+func (p *Pair) Apply(q *int) int{ (*p).First++; p.Last++; return *q }
+func (p *Pair) Overlap(q *int) int{p.Middle++; return *q}
+func (p *Pair) Bump(q *int) int{*q++; return p.Last}
+func mutate(p *Pair){p.Middle++}
+func (p *Pair) Forward(q *int) int{mutate(p);return *q}
+`
+	write(t, dir, "leaf/leaf.go", counterLibrary+pair)
+	const src = `package main
+import "example.org/check/leaf"
+` + pair + `
+func main(){
+	var p Pair
+	q:=new(leaf.Pair)
+	r:=&leaf.Counter{N:40}
+	r.Pos.A[1]=1
+	if r.Update(&r.Pos.A[1])!=1 || r.N!=41 {return}
+	if p.Apply(&p.Middle)!=0 || p.Bump(&p.Middle)!=1 || p.Middle!=1{return}
+	if q.Apply(&q.Middle)!=0 || q.Bump(&q.Middle)!=1 || q.Middle!=1{return}
+	if p.First==1 && q.First==1 {println("ok")}
+}`
+	write(t, dir, "main.go", src)
+	checkProfiles(t, dir, "ok\n")
+	for _, test := range []string{"p.Apply(&p.Last)", "p.Apply(&p.First)", "q.Apply(&q.First)", "q.Apply(&q.Last)", "p.Forward(&p.Middle)", "q.Forward(&q.Middle)", "p.Bump(&p.Last)", "q.Bump(&q.Last)", "p.Overlap(&p.Middle)", "q.Overlap(&q.Middle)"} {
+		write(t, dir, "main.go", strings.Replace(src, "p.Apply(&p.Middle)", test, 1))
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "overlapping exclusive borrows") {
+			t.Fatalf("%s: %v %s", test, err, out)
+		}
 	}
 }

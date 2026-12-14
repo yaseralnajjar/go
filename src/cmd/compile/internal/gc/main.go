@@ -37,6 +37,7 @@ import (
 	"cmd/internal/telemetry/counter"
 	"flag"
 	"fmt"
+	"internal/abi/ownershipabi"
 	"internal/buildcfg"
 	"log"
 	"os"
@@ -148,6 +149,11 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	if base.Flag.SmallFrames {
 		ir.MaxStackVarSize = 64 * 1024
 		ir.MaxImplicitStackVarSize = 16 * 1024
+	} else if base.Flag.Ownership {
+		// The checked linker sizes each user stack from the final call
+		// chain. Keep explicit locals eligible for that stack up to its
+		// ceiling. Implicit placement still follows the standard policy.
+		ir.MaxStackVarSize = ownershipabi.MaxStackSize
 	}
 
 	if base.Flag.Dwarf {

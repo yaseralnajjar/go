@@ -64,7 +64,9 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	priorToolchain := bytes.Replace(oldHeader, version, bytes.Repeat([]byte("x"), len(version)), 1)
 	// The previous worker ABI has no channel index or argument count.
 	singleChannel := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v6\n")
-	for _, stale := range [][]byte{oldHeader, singleChannel, priorToolchain} {
+	// The fixed-stack runtime has no linker-provided reservation table.
+	fixedStack := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v7\n")
+	for _, stale := range [][]byte{oldHeader, singleChannel, fixedStack, priorToolchain} {
 		write(t, dir, "stale.a", string(bytes.Replace(machine, header, stale, 1)))
 		for _, flags := range [][]string{nil, {"-f"}} {
 			args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)

@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"internal/abi/ownershipabi"
 	"strings"
 	"testing"
 )
@@ -67,14 +68,14 @@ func main(){c:=make(chan int);go worker(c);c<-leaf.Get();y:=<-c;if y==4{println(
 // largest initializer must fit, even if all the other targets are tiny.
 func TestPackageInitStack(t *testing.T) {
 	dir := setup(t)
-	for _, frames := range []int{2, 5} {
-		src := strings.Replace(ownedStackFixture(frames, 4096), "func main()", "func init()", 1)
+	for _, width := range []int{1024, 4096, 65536, ownershipabi.MaxStackSize / 4} {
+		src := strings.Replace(ownedStackFixture(5, width), "func main()", "func init()", 1)
 		write(t, dir, "main.go", "package main\nfunc init(){}\n"+strings.TrimPrefix(src, "package main\n")+"\nfunc init(){print(\"\")}\nfunc main(){}")
-		if frames == 2 {
+		if width < ownershipabi.MaxStackSize/4 {
 			checkProfiles(t, dir, "pass\n")
 			continue
 		}
-		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "exceeds the 16384-byte main stack") || !strings.Contains(out, "calls main.init.") {
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "exceeds the 1048576-byte main stack") || !strings.Contains(out, "calls main.init.") {
 			t.Fatalf("expected stack diagnostic through initializer: %v\n%s", err, out)
 		}
 	}

@@ -122,7 +122,7 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 				return
 			}
 			for _, use := range p.uses {
-				if (alias.exclusive || !use.read) && use.root == alias.place.root && use.overlaps(alias.place) {
+				if (alias.exclusive || !use.read) && use.root == alias.place.root && use.intersects(alias.place) {
 					alias.overlap = true
 					return
 				}
@@ -160,28 +160,7 @@ func borrowSource(v ir.Node) loan {
 	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || len(addr.X.Init()) != 0 || !scalar(addr.X.Type()) {
 		return loan{}
 	}
-	var base ir.Node
-	switch n := addr.X.(type) {
-	case *ir.SelectorExpr:
-		base = n.X
-	case *ir.IndexExpr:
-		base = n.X
-	default:
-		return loan{}
-	}
-	root := base
-	if star, ok := base.(*ir.StarExpr); ok {
-		root = star.X
-	}
-	p, ok := root.(*ir.Name)
-	if !ok || !pointer(p.Type()) || p.IsClosureVar() {
-		return loan{}
-	}
-	parent, grand := addr.X, ir.Node(nil)
-	if base != root {
-		parent, grand = base, addr.X
-	}
-	l := access(p, parent, grand)
+	l := scalarPlace(addr.X)
 	if l.hi <= l.lo {
 		return loan{}
 	}

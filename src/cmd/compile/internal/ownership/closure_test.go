@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"internal/abi/ownershipabi"
 	"internal/testenv"
 	"os"
 	"path/filepath"
@@ -220,14 +221,14 @@ func run(state int8, offset int)int{
 func main(){if run(17,3)==1444{println("ok")}}
 `
 	// 506 and 286 are the two weighted sums. Accumulation takes place in int8.
-	for _, width := range []int{8192, 32768} {
+	for _, width := range []int{8192, 32768, ownershipabi.MaxStackSize} {
 		write(t, dir, "main.go", strings.ReplaceAll(program, "WIDTH", strconv.Itoa(width)))
-		if width == 8192 {
+		if width < ownershipabi.MaxStackSize {
 			compareOutputs(t, dir, "ok\n")
 			continue
 		}
 		out, err := build(t, dir, "-ownership")
-		if err == nil || !strings.Contains(out, "exceeds the 16384-byte main stack") || !strings.Contains(out, "main.run.func1") {
+		if err == nil || !strings.Contains(out, "exceeds the 1048576-byte main stack") || !strings.Contains(out, "main.run.func1") {
 			t.Fatalf("oversized callback: %v\n%s", err, out)
 		}
 	}

@@ -129,6 +129,7 @@ type OwnershipSummary struct {
 	View                OwnershipView // present only for a returned slice view
 	SliceCap, ElemBytes uint64        // present only for a fixed slice result
 	ReadOnly            []byte
+	ReceiverFields      []byte // top-level fields accessed through a pointer receiver
 }
 
 // OwnershipView describes a constant slice of the sole incoming parameter.

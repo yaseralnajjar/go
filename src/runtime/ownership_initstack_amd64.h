@@ -5,7 +5,8 @@
 #ifdef OWNERSHIP_G
 	LEAQ OWNERSHIP_G(SB), DI
 #endif
-	LEAQ (const_ownershipStackSize-8)(AX), DX
+	MOVQ (g_stack+stack_hi)(DI), DX
+	SUBQ $8, DX
 	MOVQ $0, 0(DX) // end of the frame chain
 	MOVQ DX, g_stktopsp(DI)
 	MOVQ DX, (g_sched+gobuf_sp)(DI)

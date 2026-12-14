@@ -200,10 +200,24 @@ func TestMixedGenericResultOrigins(t *testing.T) {
 	}
 }
 
-// The body changes from shared to exclusive without changing its signature.
-// The method proof must affect both later compiles and an old caller's
-// package fingerprint. -l keeps the implementation out of inline bodies.
+// Neither the signature nor any inline body changes. Both write effects
+// and the receiver field set must invalidate an earlier caller.
 func TestStaleMethodEffects(t *testing.T) {
+	t.Run("write", func(t *testing.T) {
+		checkStaleMethod(t,
+			"type N int\n//go:noinline\nfunc(p *N) Sum(q *N)N{return *p+*q}",
+			"type N int\n//go:noinline\nfunc(p *N) Sum(q *N)N{*p=1;return *p+*q}",
+			"n:=leaf.N(3);if n.Sum(&n)==6")
+	})
+	t.Run("fields", func(t *testing.T) {
+		const prefix = "type N struct{ X,Y int }\n//go:noinline\nfunc(p *N) Sum(q *int)int{"
+		checkStaleMethod(t, prefix+"p.X++;return *q}", prefix+"p.Y++;return *q}",
+			"var n leaf.N;if n.Sum(&n.Y)==0")
+	})
+}
+
+func checkStaleMethod(t *testing.T, before, after, use string) {
+	t.Helper()
 	dir := setup(t)
 	run, must := archiveCommands(t, dir)
 	goTool := testenv.GoToolPath(t)
@@ -213,13 +227,13 @@ func TestStaleMethodEffects(t *testing.T) {
 		return []string{"tool", "compile", "-d=syncframes=0", "-l", "-ownership", "-complete", "-pack", "-p", pkg, "-importcfg", "cfg", "-o", file + ".a", file + ".go"}
 	}
 	leaf := func(body string) {
-		write(t, dir, "leaf.go", "package leaf\ntype N int\n//go:noinline\nfunc(p *N) Sum(q *N)N{"+body+"return *p+*q}")
+		write(t, dir, "leaf.go", "package leaf\n"+body)
 		must(goTool, args("example/leaf", "leaf")...)
 	}
-	leaf("")
+	leaf(before)
 	write(t, dir, "main.go", `package main
 import "example/leaf"
-func main(){n:=leaf.N(3);if n.Sum(&n)==6{println("ok")}}`)
+func main(){`+use+`{println("ok")}}`)
 	caller := args("main", "main")
 	must(goTool, caller...)
 	link := []string{"tool", "link", "-importcfg", "cfg", "-o", "app", "main.a"}
@@ -227,7 +241,7 @@ func main(){n:=leaf.N(3);if n.Sum(&n)==6{println("ok")}}`)
 	if out := must(filepath.Join(dir, "app")); out != "ok\n" {
 		t.Fatal(out)
 	}
-	leaf("*p=1;")
+	leaf(after)
 	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "fingerprint mismatch") {
 		t.Fatalf("stale caller: %v %s", err, out)
 	}

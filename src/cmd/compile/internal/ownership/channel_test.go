@@ -226,12 +226,9 @@ func TestPrivateChannelStackBudget(t *testing.T) {
 		for i := range count {
 			fmt.Fprintf(&src, "v%d:=<-c%d;sum+=v%d\n", i, i, i)
 		}
-		src.WriteString("return sum};func main(){if run(3)==3{println(\"pass\")}}")
+		fmt.Fprintf(&src, "return sum};func main(){if run(3)==%d{println(\"pass\")}}", 3*count+count*(count-1)/2)
 		write(t, dir, "main.go", src.String())
-		out, err := build(t, dir, "-ownership", "-gcflags=-N -l")
-		if count == 1 && err != nil || count == 2 && (err == nil || !strings.Contains(out, "exceeds the 16384-byte main stack")) {
-			t.Fatalf("%d live channels: %v\n%s", count, err, out)
-		}
+		checkProfiles(t, dir, "pass\n")
 	}
 }
 

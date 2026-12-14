@@ -99,3 +99,44 @@ func TestMethodDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestReceiverDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("field.test", "field")
+	typ := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("S")))
+	var fields []*types.Field
+	for _, name := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
+		fields = append(fields, types.NewField(pos, pkg.Lookup(name), types.Types[types.TINT]))
+	}
+	typ.SetUnderlying(types.NewStruct(fields))
+	recv := types.NewField(pos, pkg.Lookup("s"), types.NewPtr(typ))
+	sig := types.NewSignature(recv, nil, nil)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("S.M"), sig)
+	method := types.NewField(pos, pkg.Lookup("M"), sig)
+	method.Nname = fn.Nname
+	methods := []*types.Field{method}
+	typecheck.Target = &ir.Package{}
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{0}, ReceiverFields: []byte{1, 1}})
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	data := buf.String()
+	if !strings.HasSuffix(data, "\x01M\x01\x00\x01\x01") {
+		t.Fatalf("unexpected method record %x", data)
+	}
+	for _, tail := range []string{"", "\x01", "\x00\x00", "\x00\x02", "\x01\x01\x00"} {
+		typecheck.Target = &ir.Package{}
+		if err := ReadMethodSummaries(strings.NewReader(data[:len(data)-2]+tail), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Errorf("accepted malformed receiver mask %x", tail)
+		}
+	}
+	typecheck.Target = &ir.Package{}
+	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
+		t.Fatal(err)
+	}
+	if got := typecheck.Target.OwnershipSummaries[fn].ReceiverFields; !bytes.Equal(got, []byte{1, 1}) {
+		t.Fatalf("field mask changed: %x", got)
+	}
+}

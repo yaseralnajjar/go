@@ -13,7 +13,8 @@ type argument struct {
 	loan
 	param    *ir.Name
 	at       ir.Node
-	readOnly bool // certified by the defining package
+	readOnly bool   // certified by the defining package
+	fields   []byte // set only for an exact pointer receiver
 }
 
 func (a argument) mayWrite(writes map[*ir.Name]bool) bool {
@@ -58,7 +59,7 @@ func (e *effects) check() map[*ir.Name]bool {
 	for _, group := range e.groups {
 		for i, arg := range group {
 			for _, prev := range group[:i] {
-				if (arg.mayWrite(writes) || prev.mayWrite(writes)) && arg.overlaps(prev.loan) {
+				if (arg.mayWrite(writes) || prev.mayWrite(writes)) && arg.intersects(prev) {
 					reject(arg.at, "overlapping exclusive borrows in call")
 					break
 				}

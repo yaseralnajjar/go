@@ -147,3 +147,52 @@ func main(){
 }`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+// Keep a projected borrow live across calls, joins and loop backedges.
+// A call may access an unrelated field of the same receiver.
+func TestNestedReborrow(t *testing.T) {
+	dir := setup(t)
+	const types = `
+type Pair struct { Left, Right int }
+type Record struct { Head int; Rows [3]Pair; Tail int }
+func (p *Record) Bump(){p.Head++;p.Tail++}
+func (p *Record) Touch(){p.Rows[1].Right++}
+func (p *Record) Other(q *Record){p.Tail++;q.Rows[1].Right++}
+`
+	write(t, dir, "leaf/leaf.go", "package leaf\n"+types+counterLibrary[len("package leaf\n"):])
+	const prefix = `package main
+import "example.org/check/leaf"
+` + types + `
+func use(a,b *int){*a+=1;*b+=2}
+func main(){
+	p:=new(Record)
+	q:=new(leaf.Record)
+	r:=new(leaf.Counter)
+	a:=&p.Rows[1].Right
+	b:=&(*q).Rows[1].Right
+	c:=&r.Pos.A[1]
+`
+	const body = `
+	for i:=range 3 {
+		if i==1 { p.Rows[1].Left++ }else{p.Rows[0].Right++}
+		q.Rows[2].Right++
+		p.Bump()
+		q.Bump()
+		r.Add(1)
+		use(a,b)
+		*c++
+	}
+	if *a==3 && *b==6 && *c==3 && p.Head==3 && q.Tail==3 && r.N==3 {println("ok")}
+}`
+	write(t, dir, "main.go", prefix+body)
+	checkProfiles(t, dir, "ok\n")
+	for _, op := range []string{"p.Touch()", "q.Touch()", "p.Other(p)", "q.Other(q)", "p.Rows[1].Right++", "(*q).Rows[1].Right++", "i:=1;p.Rows[i].Right++", "q.Rows[1].Right=*b", "r.Pos.A[1]++", "p=new(Record)"} {
+		write(t, dir, "main.go", prefix+op+"\n"+body)
+		if out, err := build(t, dir); err != nil {
+			t.Fatalf("%s ordinary: %v %s", op, err, out)
+		}
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("%s: %v %s", op, err, out)
+		}
+	}
+}

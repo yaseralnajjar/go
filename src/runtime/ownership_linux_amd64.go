@@ -31,13 +31,11 @@ var _ [6 * goarch.PtrSize]byte = [unsafe.Sizeof(gobuf{})]byte{}
 // Go checks access its native status as one word even with inlining disabled.
 var _ [4]byte = [unsafe.Sizeof(atomic.Uint32{})]byte{}
 
-const (
-	ownershipStackSize        = ownershipabi.StackSize
-	ownershipGuardSize        = ownershipStackSize // cover the largest admitted frame
-	ownershipStackMappingSize = ownershipGuardSize + ownershipStackSize
-	// mprotect rounds its length up. The guard must end exactly at stack.lo.
-	_ = uint(-(ownershipGuardSize % goarch.DefaultPhysPageSize))
-)
+// Freeze the two reservations in read-only storage when linking a
+// checked executable. Tagged runtime tests use the default sizes.
+var ownershipStackSizes = [2]uintptr{ownershipabi.StackSize, ownershipabi.StackSize}
+
+var _ [goarch.DefaultPhysPageSize]byte = [ownershipabi.StackPageSize]byte{}
 
 // ownershipStackAlloc gives a detached G a guarded mapping and returns
 // the usable base for initializing its launch frame. The caller on g0
@@ -52,14 +50,21 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 		gp.sched.lr != 0 || gp.sched.bp != 0 {
 		ownershipFatal()
 	}
-	base := ownershipMap(ownershipStackMappingSize)
-	if !ownershipProtectStack(base) {
-		ownershipUnmap(uintptr(base), ownershipStackMappingSize)
+	size := ownershipStackSizes[1]
+	if gp == &ownershipMainG {
+		size = ownershipStackSizes[0]
+	}
+	if size < ownershipabi.StackSize || size > ownershipabi.MaxStackSize || size%ownershipabi.StackPageSize != 0 {
 		ownershipFatal()
 	}
-	usable := unsafe.Add(base, ownershipGuardSize)
+	base := ownershipMap(2 * size)
+	if !ownershipProtectStack(base, size) {
+		ownershipUnmap(uintptr(base), 2*size)
+		ownershipFatal()
+	}
+	usable := unsafe.Add(base, size)
 	lo := uintptr(usable)
-	gp.stack = stack{lo: lo, hi: lo + ownershipStackSize}
+	gp.stack = stack{lo: lo, hi: lo + size}
 	gp.stackguard0 = lo + stackGuard
 	gp.stackguard1 = gp.stackguard0
 	return usable
@@ -72,13 +77,17 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 //go:nosplit
 //go:nowritebarrierrec
 func ownershipStackFree(gp *g) {
+	size := ownershipStackSizes[1]
+	if gp == &ownershipMainG {
+		size = ownershipStackSizes[0]
+	}
 	stk := gp.stack
 	status := (*uint32)(unsafe.Pointer(&gp.atomicstatus))
 	if getg() != getg().m.g0 || gp.m != nil || getg().m.curg == gp ||
 		(*status != _Gidle && *status != _Gdead) || gp.waiting != nil || gp.schedlink != 0 ||
 		gp.sched.sp != 0 || gp.sched.bp != 0 || gp.sched.ctxt != nil ||
 		gp._defer != nil || gp._panic != nil || gp.param != nil || gp.syscallsp != 0 || gp.syscallbp != 0 ||
-		stk.lo < ownershipGuardSize || stk.hi-stk.lo != ownershipStackSize {
+		stk.lo < size || stk.hi-stk.lo != size {
 		ownershipFatal()
 	}
 	gp.sched.pc = 0
@@ -89,13 +98,13 @@ func ownershipStackFree(gp *g) {
 	gp.stackguard1 = 0
 	gp.stack = stack{}
 	*status = _Gidle
-	ownershipUnmap(stk.lo-ownershipGuardSize, ownershipStackMappingSize)
+	ownershipUnmap(stk.lo-size, 2*size)
 }
 
 // ownershipProtectStack protects only the lower half of a fresh mapping.
 //
 //go:noescape
-func ownershipProtectStack(base unsafe.Pointer) bool
+func ownershipProtectStack(base unsafe.Pointer, size uintptr) bool
 
 // Each set bit denotes a slot with one owner. The owner may transfer the
 // allocation to another worker before release. Slot contents never hold Go

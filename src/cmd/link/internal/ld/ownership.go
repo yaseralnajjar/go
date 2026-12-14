@@ -123,6 +123,7 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 	nextCap := ldr.Lookup("runtime.nextslicecap", sym.SymVerABIInternal)
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
+	stackSizes := ldr.Lookup("runtime.ownershipStackSizes", 0)
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
 	schedule, startMain, startWorker := lookup("Schedule"), lookup("StartMain"), lookup("StartWorker")
 	workerTramp, spawn, exchange := lookup("WorkerTrampoline"), lookup("Spawn"), lookup("Exchange")
@@ -151,7 +152,7 @@ func (ctxt *Link) checkOwnershipText() {
 		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack},
 	}
 	var dataUsers map[loader.Sym][]loader.Sym
-	mainGUsers := []loader.Sym{run}
+	mainGUsers := []loader.Sym{run, allocStack, freeStack}
 	var workers []loader.Sym
 	workerID, info, probe := lookup("WorkerID"), lookup("ChanInfo"), lookup("ChanReady")
 	if handoff {
@@ -214,7 +215,7 @@ func (ctxt *Link) checkOwnershipText() {
 			workerG:   {schedule, workerExchange, ptrWorker, waitMatch, caller},
 			state:     {schedule, spawn, channelIndex, shared, probe, info, waitMatch, core, caller, closeChan},
 		}
-		mainGUsers = []loader.Sym{schedule, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller}
+		mainGUsers = []loader.Sym{allocStack, freeStack, schedule, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller}
 	}
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var matchWakes, cancelWakes, launchPuts, wakePuts int
@@ -266,6 +267,9 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if target == 0 {
 				continue
+			}
+			if target == stackSizes && s != allocStack && s != freeStack {
+				Exitf("ownership: %s references private stack sizes", ldr.SymName(s))
 			}
 			if target == ctxt.ownershipInitRunner && (s != main || !ctxt.ownershipCall(s, r)) ||
 				target == inits && s != ctxt.ownershipInitRunner {
@@ -683,8 +687,8 @@ func (ctxt *Link) ownershipMainStackText(s loader.Sym) bool {
 
 // gogo switches stacks without a normal call edge. Account for the
 // trampoline as a separate root and for the zero return PC below stack.hi.
-// Bounds use the final object code and stay below stackCheckCycle, the
-// sentinel shared by cycles and heights too large for the ordinary check.
+// Compute independent reservations for main and for the worker adapter.
+// The adapter's height already covers every possible worker body.
 func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 	ldr := ctxt.loader
 	for _, s := range ctxt.Textp {
@@ -704,40 +708,102 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 		ctxt.Errorf(small, "ownership: stack entry selection changed during linking")
 		return
 	}
-	// A cycle or saturated height must never be mistaken for a fit.
-	const _ = uint(int(stackCheckCycle) - 1 - ownershipabi.StackSize)
-	userLimit := ownershipabi.StackSize - sc.callSize
-	for _, root := range [...]struct{ role, trampoline string }{{"main", "runtime.ownershipMainTrampoline"}, {"worker", "runtime.ownershipWorkerTrampoline"}} {
+	heights := ownershipHeights{stackCheck: sc, large: make(map[loader.Sym]int)}
+	userLimit := ownershipabi.MaxStackSize - sc.callSize
+	sizes := [2]int{ownershipabi.StackSize, ownershipabi.StackSize}
+	for i, root := range [...]struct{ role, trampoline string }{{"main", "runtime.ownershipMainTrampoline"}, {"worker", "runtime.ownershipWorkerTrampoline"}} {
 		if root.role == "worker" && *flagEntrySymbol != ownershipHandoffEntry {
+			sizes[i] = sizes[0]
 			continue
 		}
 		tramp := ldr.Lookup(root.trampoline, sym.SymVerABIInternal)
-		if height := sc.check(tramp); height > userLimit {
-			if height < int(stackCheckCycle) {
-				ctxt.Errorf(tramp, "ownership: %d-byte call chain exceeds the %d-byte %s stack", height+sc.callSize, ownershipabi.StackSize, root.role)
+		height := heights.checkBound(tramp)
+		if height > userLimit {
+			if height == ownershipUnbounded {
+				ctxt.Errorf(tramp, "ownership: unbounded call chain on %s stack", root.role)
 			} else {
-				ctxt.Errorf(tramp, "ownership: call chain exceeds the %d-byte %s stack", ownershipabi.StackSize, root.role)
+				ctxt.Errorf(tramp, "ownership: %d-byte call chain exceeds the %d-byte %s stack", height+sc.callSize, ownershipabi.MaxStackSize, root.role)
 			}
-			sc.reportOwnershipChain(tramp, userLimit)
+			heights.reportOwnershipChain(tramp, userLimit)
 			return
 		}
+		const page = ownershipabi.StackPageSize
+		sizes[i] = max(sizes[i], (height+sc.callSize+page-1)&-page)
 	}
 	for _, s := range ctxt.Textp {
 		limit := systemLimit
 		if ctxt.ownershipMainStackText(s) {
 			limit = userLimit
 		}
-		if sc.check(s) > limit {
+		if heights.checkBound(s) > limit {
 			ctxt.Errorf(s, "ownership: call chain exceeds its %d-byte stack budget including the return address", limit+sc.callSize)
-			sc.reportOwnershipChain(s, limit)
+			heights.reportOwnershipChain(s, limit)
 			return
 		}
 	}
+	ctxt.setOwnershipStackSizes(sizes)
+}
+
+// The ordinary check stores heights in int16. Only recompute saturated
+// entries, using the same PC/SP and relocation walk. A distinct in-progress
+// sentinel keeps recursion separate from finite heights above 32 KiB.
+type ownershipHeights struct {
+	*stackCheck
+	large map[loader.Sym]int
+}
+
+const ownershipUnbounded = 1 << 30
+
+func (sc *ownershipHeights) checkBound(s loader.Sym) int {
+	if s == 0 {
+		return 0
+	}
+	h := sc.check(s)
+	if h < int(stackCheckCycle) {
+		return h
+	}
+	if size, ok := sc.large[s]; ok {
+		return size
+	}
+	sc.large[s] = ownershipUnbounded
+	// computeHeight retains the local high-water mark when no call
+	// dominates it. Saturated callees give a lower bound for that test.
+	height, edges := sc.computeHeight(s, true)
+	for _, e := range edges {
+		child := sc.checkBound(e.target)
+		if e.growth < 0 || e.growth >= ownershipUnbounded-child {
+			return ownershipUnbounded
+		}
+		height = max(height, child+e.growth)
+	}
+	sc.large[s] = height
+	return height
+}
+
+// Publish the checked reservation only after the final call graph passes.
+// A runtime without the expected two-word table cannot use this ABI.
+func (ctxt *Link) setOwnershipStackSizes(sizes [2]int) {
+	ldr := ctxt.loader
+	s := ldr.Lookup("runtime.ownershipStackSizes", 0)
+	ptr := ctxt.Arch.PtrSize
+	if s == 0 || !ldr.AttrReachable(s) || ldr.SymType(s) != sym.SNOPTRDATA || ldr.SymUnit(s) == nil ||
+		ldr.SymUnit(s).Lib.Pkg != "runtime" || ldr.SymSize(s) != int64(2*ptr) || len(ldr.Data(s)) != 2*ptr {
+		Exitf("ownership: invalid stack reservation table")
+	}
+	if rs := ldr.Relocs(s); rs.Count() != 0 {
+		Exitf("ownership: unexpected relocation in stack reservation table")
+	}
+	sb := ldr.MakeSymbolUpdater(s)
+	sb.MakeWritable()
+	for i, size := range sizes {
+		sb.SetUint(ctxt.Arch, int64(i*ptr), uint64(size))
+	}
+	sb.SetType(sym.SRODATA)
 }
 
 // Report one maximum-height chain. Reporting every route to a shared
 // callee can produce exponentially many lines for an acyclic program.
-func (sc *stackCheck) reportOwnershipChain(s loader.Sym, remaining int) {
+func (sc *ownershipHeights) reportOwnershipChain(s loader.Sym, remaining int) {
 	fmt.Println(sc.symName(s))
 	seen := make(map[loader.Sym]bool)
 	for s != 0 {
@@ -753,7 +819,7 @@ func (sc *stackCheck) reportOwnershipChain(s loader.Sym, remaining int) {
 		var best stackCheckEdge
 		maxHeight := -1
 		for _, edge := range edges {
-			if h := edge.growth + int(sc.height[edge.target]); h > maxHeight {
+			if h := edge.growth + sc.checkBound(edge.target); h > maxHeight {
 				best, maxHeight = edge, h
 			}
 		}

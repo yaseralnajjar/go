@@ -103,6 +103,11 @@ func Check(pkg *ir.Package) {
 	for _, fn := range checked {
 		functions[fn] = true
 		recordResultParam(pkg, fn)
+		if n := receiverFieldCount(fn); n != 0 {
+			fact := pkg.OwnershipSummaries[fn]
+			fact.ReceiverFields = receiverFields(fn, n)
+			saveSummary(pkg, fn, fact)
+		}
 		if fn.Sym().Linkname == "" && fn.Pragma&^ir.Noinline == 0 && concreteBody(fn) {
 			ir.WithFunc(fn, func() {
 				if !recordView(pkg, fn) && lowerFixedFactory(pkg, fn) {

@@ -8,8 +8,14 @@ package ownershipabi
 
 import "internal/abi"
 
-// StackSize is the usable space in a checked Linux/amd64 goroutine stack.
-const StackSize = 16 << 10
+// The linker rounds each trampoline's maximum call chain up to a page.
+// The floor keeps small stacks uniform. The ceiling bounds the address
+// space reserved for a single G, with an equal-size guard below it.
+const (
+	StackSize     = 16 << 10
+	StackPageSize = 4 << 10
+	MaxStackSize  = 1 << 20
+)
 
 // The cooperative scheduler uses the local P ring exclusively. Each direct
 // spawn has a unique slot. Keep both limits powers of two so even builds

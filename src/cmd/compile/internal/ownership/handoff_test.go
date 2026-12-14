@@ -7,6 +7,7 @@ package ownership_test
 import (
 	"debug/elf"
 	"fmt"
+	"internal/abi/ownershipabi"
 	"internal/testenv"
 	"os"
 	"os/exec"
@@ -236,17 +237,27 @@ func TestSharedChannelReject(t *testing.T) {
 
 func checkOwnershipStackMappings(t *testing.T, data []byte, count int) {
 	t.Helper()
+	sizes := make([]int, count)
+	for i := range sizes {
+		sizes[i] = ownershipabi.StackSize
+	}
+	checkStackLifetimes(t, data, sizes)
+}
+
+func checkStackLifetimes(t *testing.T, data []byte, sizes []int) {
+	t.Helper()
+	count := len(sizes)
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) != 3*count {
 		t.Fatalf("expected %d map/protect/unmap sets:\n%s", count, data)
 	}
 	var previous string
-	for i := range count {
+	for i, size := range sizes {
 		mapping, guard, release := lines[2*i], lines[2*i+1], lines[len(lines)-1-i]
 		_, base, ok := strings.Cut(mapping, "= ")
-		if !ok || !strings.HasPrefix(mapping, "mmap(NULL, 32768, ") || !strings.HasPrefix(base, "0x") || base == previous ||
-			!strings.HasPrefix(guard, "mprotect("+base+", 16384, PROT_NONE)") || !strings.HasSuffix(guard, "= 0") ||
-			!strings.HasPrefix(release, "munmap("+base+", 32768)") || !strings.HasSuffix(release, "= 0") {
+		if !ok || !strings.HasPrefix(mapping, fmt.Sprintf("mmap(NULL, %d, ", 2*size)) || !strings.HasPrefix(base, "0x") || base == previous ||
+			!strings.HasPrefix(guard, fmt.Sprintf("mprotect(%s, %d, PROT_NONE)", base, size)) || !strings.HasSuffix(guard, "= 0") ||
+			!strings.HasPrefix(release, fmt.Sprintf("munmap(%s, %d)", base, 2*size)) || !strings.HasSuffix(release, "= 0") {
 			t.Fatalf("incorrect stack lifetime:\n%s", data)
 		}
 		previous = base
@@ -294,17 +305,17 @@ func main(){
 
 func TestWorkerStackBudget(t *testing.T) {
 	dir := setup(t)
-	for _, width := range []int{2048, 8192} {
+	for _, width := range []int{2048, 8192, 65536, ownershipabi.MaxStackSize / 2} {
 		fixture, _, _ := strings.Cut(ownedStackFixture(3, width), "func main()")
 		write(t, dir, "main.go", fixture+`
 func worker(c chan int) { c<-f0(1) }
 func main(){c:=make(chan int);go worker(c);v:=<-c; if v==6{println("pass")}}`)
-		if width == 2048 {
+		if width < ownershipabi.MaxStackSize/2 {
 			compareOutputs(t, dir, "pass\n")
 			continue
 		}
 		out, err := build(t, dir, "-ownership")
-		if err == nil || !strings.Contains(out, "16384-byte worker stack") || !strings.Contains(out, "main.worker") {
+		if err == nil || !strings.Contains(out, "1048576-byte worker stack") || !strings.Contains(out, "main.worker") {
 			t.Fatalf("want worker stack diagnostic: %v\n%s", err, out)
 		}
 	}

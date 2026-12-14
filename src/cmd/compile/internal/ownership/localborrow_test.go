@@ -163,19 +163,7 @@ func TestLocalScalarBorrowStackBudget(t *testing.T) {
 		}
 		fmt.Fprintf(&src, "return total}\nfunc main(){if sum()==%d{println(\"pass\")}}", count)
 		write(t, dir, "main.go", src.String())
-		for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-			out, err := build(t, dir, flags...)
-			if count == 64 {
-				if err != nil {
-					t.Fatalf("guarded stack: %v\n%s", err, out)
-				}
-				if b, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(b) != "pass\n" {
-					t.Fatalf("run: %v %q", err, b)
-				}
-			} else if err == nil || !strings.Contains(out, "call chain exceeds the 16384-byte main stack") {
-				t.Fatalf("over-budget: %v\n%s", err, out)
-			}
-		}
+		checkProfiles(t, dir, "pass\n")
 	}
 }
 

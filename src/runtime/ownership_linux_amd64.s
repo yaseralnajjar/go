@@ -105,7 +105,7 @@ TEXT _rt0_amd64_linux_ownership_stack(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 
 TEXT runtime·ownershipProtectStack<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVQ AX, DI
-	MOVL $const_ownershipGuardSize, SI
+	MOVQ BX, SI
 	XORL DX, DX // PROT_NONE
 	MOVL $10, AX // mprotect
 	SYSCALL

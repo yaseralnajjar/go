@@ -20,7 +20,8 @@ type flowPoint struct {
 
 type flowAccess struct {
 	loan
-	read bool // only the scalar value is observed, never its address
+	fields []byte // possible receiver accesses during a direct method call
+	read   bool   // only the scalar value is observed, never its address
 }
 
 type flowGraph struct {
@@ -39,13 +40,25 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 	if n == nil {
 		return
 	}
+	record := func(use flowAccess) {
+		x := use.root
+		if _, tracked := g.uses[x]; tracked && x != p.def {
+			g.uses[x] = append(g.uses[x], p)
+			p.uses = append(p.uses, use)
+		}
+	}
 	var visit func(n, parent, grand ir.Node) bool
 	visit = func(n, parent, grand ir.Node) bool {
 		if x, ok := n.(*ir.Name); ok {
-			if _, tracked := g.uses[x]; tracked && x != p.def {
-				g.uses[x] = append(g.uses[x], p)
-				p.uses = append(p.uses, flowAccess{access(x, parent, grand), scalarRead(parent, grand)})
+			if _, tracked := g.uses[x]; tracked {
+				record(flowAccess{loan: whole(x), fields: receiverAccess(x, parent), read: scalarRead(parent, grand)})
 			}
+			return false
+		}
+		// A constant scalar projection contains exactly one name and no
+		// hidden effects. Unknown indices require the full operand walk.
+		if l := scalarPlace(n); l.root != nil {
+			record(flowAccess{loan: l, read: scalarRead(n, parent)})
 			return false
 		}
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent) })
@@ -73,32 +86,59 @@ func scalarRead(place, context ir.Node) bool {
 
 func scalarProjection(n ir.Node) bool {
 	switch n.Op() {
-	case ir.ODEREF, ir.ODOTPTR, ir.OINDEX:
+	case ir.ODEREF, ir.ODOT, ir.ODOTPTR, ir.OINDEX:
 		return scalar(n.Type())
 	}
 	return false
 }
 
-// A direct field or element access narrows the root. An unknown index
-// or an unrecognized projection conservatively keeps the entire region.
-func access(x *ir.Name, parent, grand ir.Node) loan {
-	l := whole(x)
-	var base ir.Node = x
-	if star, ok := parent.(*ir.StarExpr); ok && star.X == x {
-		base, parent = star, grand
+// Resolve a chain of field and constant array projections to one root
+// and a byte interval. Refuse pointer chasing, dynamic offsets and nodes
+// with additional operands. The checker independently recomputes the
+// interval while proving the root live at the borrow.
+func scalarPlace(n ir.Node) loan {
+	if n.Op() != ir.ODOT && n.Op() != ir.ODOTPTR && n.Op() != ir.OINDEX || !scalar(n.Type()) {
+		return loan{}
 	}
-	switch n := parent.(type) {
+	return projectionRange(n)
+}
+
+func projectionRange(n ir.Node) loan {
+	if len(n.Init()) != 0 {
+		return loan{}
+	}
+	switch x := n.(type) {
+	case *ir.Name:
+		if !x.IsClosureVar() && (pointer(x.Type()) || recordReceiver(x.Type())) {
+			return whole(x)
+		}
+	case *ir.StarExpr:
+		if x.X.Op() == ir.ONAME {
+			return projectionRange(x.X)
+		}
 	case *ir.SelectorExpr:
-		if n.X == base && (n.Op() == ir.ODOTPTR || n.Op() == ir.ODOT) {
-			return l.field(n)
+		if x.Prealloc != nil || x.Op() != ir.ODOT && !(x.Op() == ir.ODOTPTR && x.X.Op() == ir.ONAME) {
+			break
+		}
+		if l := projectionRange(x.X); l.root != nil {
+			return l.field(x)
 		}
 	case *ir.IndexExpr:
-		if n.X == base && x.Type().IsPtr() && x.Type().Elem().IsArray() {
-			i := bound(n.Index, -1)
-			return l.elements(i, i+1, n.Type().Size())
+		if x.Op() != ir.OINDEX || !x.X.Type().IsArray() || x.RType != nil || len(x.Index.Init()) != 0 || x.Index.Op() != ir.OLITERAL {
+			break
+		}
+		i := bound(x.Index, -1)
+		if i >= 0 && i < x.X.Type().NumElem() {
+			if l := projectionRange(x.X); l.root != nil {
+				return l.elements(i, i+1, x.Type().Size())
+			}
 		}
 	}
-	return l
+	return loan{}
+}
+
+func (a flowAccess) intersects(b loan) bool {
+	return a.loan.overlapsFields(b, a.fields)
 }
 
 // Build predecessors in reverse source order. The two branch targets

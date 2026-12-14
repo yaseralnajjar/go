@@ -391,10 +391,21 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			seen[l.root] = append(seen[l.root], argument{loan: l, at: a})
 			continue
 		}
+		arg := argument{loan: l, at: a}
+		if method && i == 0 && len(summary.ReceiverFields) != 0 && l == whole(l.root) {
+			t := l.root.Type()
+			if t.IsPtr() {
+				t = t.Elem()
+			}
+			if types.Identical(t, fn.Type().Recv().Type.Elem()) {
+				arg.fields = summary.ReceiverFields
+			}
+		}
 		// A certified imported borrow cannot introduce a write into a
 		// wrapper. Keep it in the overlap check against other arguments.
 		if !c.functions[fn] && readsParam(summary.ReadOnly, i) {
-			seen[l.root] = append(seen[l.root], argument{loan: l, at: a, readOnly: true})
+			arg.readOnly = true
+			seen[l.root] = append(seen[l.root], arg)
 			continue
 		}
 		var param *ir.Name
@@ -404,7 +415,8 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			}
 		}
 		c.effects.pass(l.root, param)
-		seen[l.root] = append(seen[l.root], argument{loan: l, param: param, at: a})
+		arg.param = param
+		seen[l.root] = append(seen[l.root], arg)
 	}
 	if relay && result.root == nil {
 		reject(n, "pointer relay requires an argument with live storage")
