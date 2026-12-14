@@ -591,3 +591,59 @@ func TestSpreadIntervals(t *testing.T) {
 	write(t, dir, "main.go", src.String()+main.String())
 	checkProfiles(t, dir, "pass\n")
 }
+
+// Exercise every interval of the original array after shortening. The
+// source can extend beyond the new length, overlap the destination, or
+// remain in a retired allocation until growth finishes copying.
+func TestSpreadAfterTruncation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func test(n,lo,hi int)bool{
+ s:=make([]uint64,12)
+ for i:=range s{s[i]=uint64(1+i)}
+ if 0<=n&&n<=12&&0<=lo&&lo<=hi&&hi<=12{
+ s=s[:n]
+ s=append(s,s[lo:hi]...)
+ if len(s)!=n+hi-lo{return false}
+ for i,v:=range s{
+  want:=i+1
+  if i>=n{want=lo+i-n+1}
+  if v!=uint64(want){return false}
+ }
+ return true
+ }
+ return false
+}
+func main(){
+ for n:=range 13 { for lo:=range 13 { for hi:=range 13 {
+  if lo<=hi&&!test(n,lo,hi){println("fail");return}
+ }}}
+ println("ok")
+}
+`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestGuardedTruncationReject(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"capacity alone", "if 0<=n&&n<=8{s=s[:n]}"},
+		{"negative", "if n<=4{s=s[:n]}"},
+		{"mutated", "if 0<=n&&n<=4{n++;s=s[:n]}"},
+		{"aliased", "p:=&n;if 0<=n&&n<=4{*p=5;s=s[:n]}"},
+		{"narrowed", "if uint8(n)<=4{s=s[:n]}"},
+		{"different arm", "if 0<=n&&n<=4{}else{s=s[:n]}"},
+		{"shortened", "if 0<=n&&n<=4{s=s[:2];s=s[:n]}"},
+		{"backedge", "if 0<=n&&n<=4{for range 2{s=s[:n];s=s[:0]}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc run(n int){s:=make([]int,4,8);"+tc.code+"}\nfunc main(){run(2)}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "slice truncation requires") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want rejection: %v %s", err, out)
+			}
+		})
+	}
+}

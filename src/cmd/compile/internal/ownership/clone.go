@@ -142,10 +142,11 @@ func cloneBase(x ir.Node) (nilBase, ok bool) {
 	return false, false
 }
 
-// Split b := append([]T(nil), a...) into a fresh declaration and a
-// self-append before lifetime inference. The new binding is invisible
-// in its own source initializer. No user expression changes order.
+// Split a local clone into a fresh declaration and a copy or self-append
+// before lifetime inference. The new binding is invisible in its own
+// source initializer. No user expression changes order.
 func lowerLocalClones(fn *ir.Func) {
+	var converted map[*ir.Name]bool
 	expand := func(list ir.Nodes) ir.Nodes {
 		var result ir.Nodes
 		start := 0
@@ -155,23 +156,52 @@ func lowerLocalClones(fn *ir.Func) {
 				continue
 			}
 			x, local := as.X.(*ir.Name)
-			call, ok := as.Y.(*ir.CallExpr)
-			if !ok || !local || x.Curfn != fn || x.Defn != as || x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() ||
-				call.Op() != ir.OAPPEND || !call.IsDDD || len(call.Args) != 2 || len(call.Init()) != 0 ||
-				!types.Identical(x.Type(), call.Type()) {
+			if !local || x.Curfn != fn || x.Defn != as || x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() || as.Y == nil || len(as.Y.Init()) != 0 || !types.Identical(x.Type(), as.Y.Type()) {
 				continue
 			}
-			nilBase, ok := cloneBase(call.Args[0])
-			if !ok || !types.Identical(call.Args[0].Type(), x.Type()) {
+			var fill ir.Node
+			switch rhs := as.Y.(type) {
+			case *ir.ConvExpr:
+				// A plain name or literal can supply both the length and the
+				// source without repeating any user expression.
+				if rhs.Op() != ir.OSTR2BYTES || len(rhs.X.Init()) != 0 || rhs.X.Op() != ir.ONAME && !ir.IsConst(rhs.X, constant.String) {
+					continue
+				}
+				pos := as.Pos()
+				var length ir.Node
+				if ir.IsConst(rhs.X, constant.String) {
+					length = ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(int64(len(ir.StringVal(rhs.X)))))
+				} else {
+					length = typecheck.Expr(ir.NewUnaryExpr(pos, ir.OLEN, rhs.X))
+				}
+				mk := ir.NewMakeExpr(pos, ir.OMAKESLICE, length, nil)
+				mk.SetType(x.Type())
+				mk.SetTypecheck(1)
+				as.Y = mk
+				fill = ir.NewBinaryExpr(pos, ir.OCOPY, x, rhs.X)
+				if converted == nil {
+					converted = make(map[*ir.Name]bool)
+				}
+				converted[x] = true
+			case *ir.CallExpr:
+				if rhs.Op() != ir.OAPPEND || !rhs.IsDDD || len(rhs.Args) != 2 || !types.Identical(rhs.Args[0].Type(), x.Type()) {
+					continue
+				}
+				nilBase, ok := cloneBase(rhs.Args[0])
+				if !ok {
+					continue
+				}
+				as.Y = rhs.Args[0]
+				if nilBase {
+					as.Y = ir.NewNilExpr(as.Pos(), x.Type())
+				}
+				rhs.Args[0] = x
+				fill = ir.NewAssignStmt(as.Pos(), x, rhs)
+			default:
 				continue
 			}
-			as.Y = call.Args[0]
-			if nilBase {
-				as.Y = ir.NewNilExpr(as.Pos(), x.Type())
-			}
-			call.Args[0] = x
 			result = append(result, list[start:i+1]...)
-			result = append(result, typecheck.Stmt(ir.NewAssignStmt(as.Pos(), x, call)))
+			result = append(result, typecheck.Stmt(fill))
 			start = i + 1
 		}
 		if result == nil {
@@ -196,4 +226,9 @@ func lowerLocalClones(fn *ir.Func) {
 			n.Body = expand(n.Body)
 		}
 	})
+	if len(converted) != 0 {
+		// Ordinary conversions may reserve extra space in the stack
+		// buffer. Only the string's bytes and length are reproducible.
+		checkAppendCapacity(fn, converted)
+	}
 }

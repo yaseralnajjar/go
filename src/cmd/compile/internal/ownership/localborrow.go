@@ -126,6 +126,45 @@ func localBorrowUse(p *ir.Name, def *ir.AssignStmt, parent, grand ir.Node) bool 
 	return false
 }
 
+// A local array view borrows a fixed stack slot. Preserve both the base
+// and the endpoints used to decide whether simultaneous loans overlap.
+func (c *checker) recordArrayViews() {
+	for p, l := range c.reborrows {
+		if !view(p.Type()) || !l.root.Type().IsArray() {
+			continue
+		}
+		def := p.Defn.(*ir.AssignStmt)
+		if _, parent := frameViewBinding(def); parent != nil {
+			// Only the first view takes the array's address.
+			continue
+		}
+		slice, ok := def.Y.(*ir.SliceExpr)
+		if !ok {
+			reject(def, "array borrow requires a direct slice")
+			continue
+		}
+		if c.localBorrows == nil {
+			c.localBorrows = make(map[*ir.Name]ir.OwnershipLocalBorrow)
+		}
+		c.localBorrows[p] = ir.OwnershipLocalBorrow{Def: def, Root: l.root, View: ir.Copy(slice).(*ir.SliceExpr)}
+	}
+}
+
+func validArrayView(fn *ir.Func, p *ir.Name, b ir.OwnershipLocalBorrow) bool {
+	root := b.Root
+	if root.Curfn != fn || root.Class != ir.PAUTO && root.Class != ir.PPARAM || root.Esc() == ir.EscHeap ||
+		p.Curfn != fn || p.Class != ir.PAUTO || p.Addrtaken() || p.Esc() == ir.EscHeap || p.Defn != b.Def || b.Def.X != p {
+		return false
+	}
+	v, ok := b.Def.Y.(*ir.SliceExpr)
+	old := b.View
+	if !ok || v.Op() != old.Op() || v.X != old.X || v.Low != old.Low || v.High != old.High || v.Max != old.Max {
+		return false
+	}
+	addr, ok := v.X.(*ir.AddrExpr)
+	return ok && addr.Op() == ir.OADDR && addr.X == root && len(addr.Init()) == 0
+}
+
 // CheckLocalBorrows verifies the frozen source identities after loop-variable
 // transformation and escape analysis. ReassignOracle visits nested closures,
 // so they share their outer function's oracle.
@@ -171,6 +210,12 @@ func CheckLocalBorrows(pkg *ir.Package) {
 				continue
 			}
 			verified++
+			if b.View != nil {
+				if !validArrayView(fn, p, b) || oracle.Reassigned(p) {
+					reject(b.Def, "array view requires the original projection of a fixed stack slot")
+				}
+				continue
+			}
 			if b.Slots != nil {
 				// Reassignment is intentional. The control-flow audit
 				// checked which binding reaches each use. Escape analysis

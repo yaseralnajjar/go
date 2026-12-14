@@ -33,11 +33,12 @@ type OwnershipSubdict struct {
 	Slot           int64
 }
 
-// OwnershipLocalBorrow identifies one fixed scalar slot or the assignments
-// that select a stack slot for a rebindable pointer.
+// OwnershipLocalBorrow identifies a scalar or array on the stack, or the
+// assignments that select a stack slot for a rebindable pointer.
 type OwnershipLocalBorrow struct {
 	Def   *AssignStmt
 	Root  *Name
+	View  *SliceExpr // original array projection, if any
 	Slots map[*AssignStmt]*Name
 }
 
@@ -96,7 +97,7 @@ type Package struct {
 
 	// OwnershipByteStrings binds a checked snapshot conversion to the
 	// borrowed slice that must supply its bytes after escape analysis.
-	OwnershipByteStrings map[*ConvExpr]*Name
+	OwnershipByteStrings map[*ConvExpr]OwnershipByteString
 
 	// OwnershipByteViews identifies byte slices lent to string parameters
 	// without acquiring a snapshot. Verify these again after ordering.
@@ -156,6 +157,8 @@ type OwnershipSummary struct {
 	Frozen                        bool // specialized to package-local immutable data
 	FrozenRow                     bool // private lookup returning a row or nil
 	Unwinds                       bool // propagates failure, via nil for a fresh pointer
+	ElementsOnly                  bool // all slice inputs are read without observing capacity
+	AppendWriter                  bool // writes the suffix into caller scratch and returns its length
 	ErrorResult                   bool // static error text and presence results
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
@@ -202,6 +205,12 @@ type OwnershipMapArg struct {
 	Target *Name
 	Map    *Name
 	Index  int
+}
+
+// OwnershipByteString identifies a snapshot source and its optional
+// allocation record. A borrowed slice has no record of its own.
+type OwnershipByteString struct {
+	Source, Storage *Name
 }
 
 // OwnershipByteView freezes one call edge and slice projection.

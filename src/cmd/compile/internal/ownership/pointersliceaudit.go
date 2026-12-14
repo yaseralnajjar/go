@@ -163,8 +163,8 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 	if len(records) == 0 {
 		return ""
 	}
-	f := forwardFlow{stmt: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
-	g := flowGraph{valid: true, uses: make(map[*ir.Name][]*flowPoint), forward: &f}
+	g := newForwardGraph()
+	f := g.forward
 	for _, s := range records {
 		g.uses[s] = nil
 	}
@@ -190,7 +190,7 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 		return "unknown control flow"
 	}
 	for q := range aliases {
-		if !validElementUses(&g, entry, q) {
+		if !validElementUses(g, entry, q) {
 			return "replacement crosses a live element borrow"
 		}
 	}
@@ -205,7 +205,7 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 	}
 	type state struct{ top *ir.Name }
 	var cuts map[*ir.Name]map[*flowPoint]ir.Node
-	problem := verifyObligations(&f, entry, "outstanding pointer slice at exit", func(p *flowPoint, live *state) string {
+	problem := verifyObligations(f, entry, "outstanding pointer slice at exit", func(p *flowPoint, live *state) string {
 		node := f.stmt[p]
 		if as, ok := node.(*ir.AssignStmt); ok {
 			s, _ := as.X.(*ir.Name)
@@ -223,7 +223,7 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 					}
 				} else {
 					src := pointerAppend(fn, as, record)
-					if !clearedPointer(following(p), src) || src.AutoTemp() && !checkedElementSource(&f, p, src) {
+					if !clearedPointer(following(p), src) || src.AutoTemp() && !checkedElementSource(f, p, src) {
 						return "invalid append transfer"
 					}
 				}
@@ -245,14 +245,14 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 		}
 		switch borrowRuntimeCall(node) {
 		case "ownershipReplacePointer":
-			if !checkedPointerStore(fn, &f, p, following(p), storage) {
+			if !checkedPointerStore(fn, f, p, following(p), storage) {
 				return "invalid pointer replacement"
 			}
 		case "ownershipDropPointers":
 			args := node.(*ir.CallExpr).Args
 			s := live.top
 			next := following(p)
-			if checkedPointerCut(fn, &f, p, next, storage) {
+			if checkedPointerCut(fn, f, p, next, storage) {
 				root := next.(*ir.AssignStmt).X.(*ir.Name)
 				if cuts == nil {
 					cuts = make(map[*ir.Name]map[*flowPoint]ir.Node)
@@ -280,7 +280,7 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 		return problem
 	}
 	for s, points := range cuts {
-		if !validPointerCuts(&f, entry, s, points) {
+		if !validPointerCuts(f, entry, s, points) {
 			return "suffix release outside initialized length"
 		}
 	}

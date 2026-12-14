@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build goownership.std
+//go:build goownership.std || goownership
 
 // Package byteview implements read-only searches shared by bytes
 // and strings on the checked runtime. Its string arguments can borrow
@@ -32,9 +32,23 @@ func HasSuffix(s, suffix string) bool {
 
 // IndexByte returns the first index of c in s, or -1.
 func IndexByte(s string, c byte) int {
-	for i := range len(s) {
-		if s[i] == c {
-			return i
+	size := len(s)
+	// XOR with eight copies of c. Subtracting one in each byte
+	// sets a high bit in the first zero byte. Check the matching
+	// block byte by byte, since a borrow can affect the next byte.
+	const ones = 0x0101010101010101
+	mask := uint64(c) * ones
+	for ; len(s) >= 8; s = s[8:] {
+		word := uint64(s[0]) | uint64(s[1])<<8 | uint64(s[2])<<16 | uint64(s[3])<<24 |
+			uint64(s[4])<<32 | uint64(s[5])<<40 | uint64(s[6])<<48 | uint64(s[7])<<56
+		x := word ^ mask
+		if (x-ones)&^x&(ones<<7) != 0 {
+			break
+		}
+	}
+	for ; len(s) > 0; s = s[1:] {
+		if s[0] == c {
+			return size - len(s)
 		}
 	}
 	return -1
@@ -110,21 +124,41 @@ func Index(s, substr string) int {
 	// the last byte is too common to rule out enough candidates.
 	if len(substr) <= 32 {
 		last := substr[len(substr)-1]
-		misses := 0
-		for i := range len(s) {
-			if s[i] == last && i+1 >= len(substr) {
-				if s[i+1-len(substr):i+1] == substr {
-					return i + 1 - len(substr)
+		// The earliest occurrence of the last byte gives a lower
+		// bound on the start of any match. Keep enough leading bytes
+		// for a match straddling a word boundary.
+		if len(s) >= 32 {
+			end := IndexByte(s, last)
+			if end < 0 {
+				return -1
+			}
+			start := end + 1 - len(substr)
+			if start > 0 && start <= len(s) {
+				if i := shortIndex(s[start:], substr, last); i >= 0 {
+					return start + i
 				}
-				misses++
-				if misses > 8+i/16 {
-					return search(s, substr, firstMatch)
-				}
+				return -1
 			}
 		}
-		return -1
+		return shortIndex(s, substr, last)
 	}
 	return search(s, substr, firstMatch)
+}
+
+func shortIndex(s, substr string, last byte) int {
+	misses := 0
+	for i := range len(s) {
+		if s[i] == last && i+1 >= len(substr) {
+			if s[i+1-len(substr):i+1] == substr {
+				return i + 1 - len(substr)
+			}
+			misses++
+			if misses > 8+i/16 {
+				return search(s, substr, firstMatch)
+			}
+		}
+	}
+	return -1
 }
 
 // LastIndex returns the last byte index of substr in s, or -1.

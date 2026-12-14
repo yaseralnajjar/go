@@ -81,7 +81,7 @@ func viewSource(call *ir.CallExpr) *ir.Name {
 // cap is the bound, including when a full slice specifies a maximum.
 func (c *checker) checkViewCall(call *ir.CallExpr, v ir.OwnershipView) {
 	x := viewSource(call)
-	if x == nil || c.live[x] == 0 {
+	if x == nil || c.live[x] == 0 && c.borrowRoots[x] == nil {
 		reject(call, "returned slice view requires a named live source")
 		return
 	}

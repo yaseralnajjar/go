@@ -634,3 +634,47 @@ func TestLargeSliceAudit(t *testing.T) {
 		})
 	}
 }
+
+func TestVariableSliceAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("make.sizes", "sizes")
+	typ := types.NewSlice(types.Types[types.TINT16])
+	fn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipMakeSlice"), types.NewSignature(nil, nil, nil))
+	for _, tc := range []string{"same", "count only", "swapped", "replace length", "replace capacity", "wrong width", "address taken", "closure", "missing width"} {
+		t.Run(tc, func(t *testing.T) {
+			local := func(sym string) *ir.Name {
+				x := ir.NewNameAt(pos, pkg.Lookup(sym), types.Types[types.TINT])
+				x.Class = ir.PAUTO
+				return x
+			}
+			x, y := local("x"), local("y")
+			m := ir.NewMakeExpr(pos, ir.OMAKESLICE, x, y)
+			m.SetType(typ)
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{x, y, ir.NewUintptr(pos, 2)})
+			call.SetType(typ)
+			switch tc {
+			case "count only":
+				m.Cap = nil
+				call.Args[1] = x
+			case "swapped":
+				call.Args[0], call.Args[1] = y, x
+			case "replace length":
+				call.Args[0] = local("x")
+			case "replace capacity":
+				call.Args[1] = local("y")
+			case "wrong width":
+				call.Args[2] = ir.NewUintptr(pos, 1)
+			case "address taken":
+				y.SetAddrtaken(true)
+			case "closure":
+				x.SetIsClosureVar(true)
+			case "missing width":
+				call.Args = call.Args[:2]
+			}
+			if got := verifiedSizedSlice(call, m); got != (tc == "same" || tc == "count only") {
+				t.Fatalf("valid = %v", got)
+			}
+		})
+	}
+}

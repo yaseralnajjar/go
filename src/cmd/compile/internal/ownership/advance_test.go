@@ -125,3 +125,30 @@ func main(){
 		}
 	}
 }
+
+// The post statement runs on fallthrough and on every continue.
+// A worker must make progress even when it skips all the payloads.
+func TestAdvanceWorker(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func scan(b []byte)int{
+ sum:=0
+ for ;len(b)>=4;b=b[4:]{
+  if b[0]==0{continue}
+  sum+=int(b[3])
+ }
+ return sum+len(b)
+}
+func worker(ch chan int){
+ s:=make([]byte,19)
+ s[8]=1
+ s[11]=39
+ ch<-scan(s)
+}
+func main(){
+ ch:=make(chan int)
+ go worker(ch)
+ if <-ch==42{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

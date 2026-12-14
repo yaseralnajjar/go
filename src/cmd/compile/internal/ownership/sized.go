@@ -8,6 +8,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"slices"
 )
 
 // sizedSource recognizes make([]T, len(src)) and make([]T, 0, len(src)).
@@ -60,18 +61,90 @@ func largeSlice(m *ir.MakeExpr) (extent, bool) {
 	return extent{length, capacity}, true
 }
 
+// variableSlice identifies a candidate for a runtime-sized allocation.
+// Require effect-free machine integers. A single count may be read twice
+// by the lowering, and the post-escape check must recover both identities.
+func variableSlice(m *ir.MakeExpr) (length, capacity ir.Node) {
+	if m == nil || m.Op() != ir.OMAKESLICE || len(m.Init()) != 0 || !view(m.Type()) || !appendElement(m.Type().Elem()) {
+		return nil, nil
+	}
+	length, capacity = m.Len, m.Cap
+	if capacity == nil {
+		capacity = length
+	}
+	var named bool
+	for _, n := range []ir.Node{length, capacity} {
+		if n == nil || len(n.Init()) != 0 || n.Type() != types.Types[types.TINT] {
+			return nil, nil
+		}
+		if x, ok := n.(*ir.Name); ok {
+			if x.IsClosureVar() || x.Addrtaken() || x.Class != ir.PAUTO && x.Class != ir.PPARAM {
+				return nil, nil
+			}
+			named = true
+		} else if bound(n, -1) < 0 {
+			return nil, nil
+		}
+	}
+	if !named {
+		return nil, nil
+	}
+	return length, capacity
+}
+
+// After 0 <= n && n <= m && m <= limit, either name is a valid
+// allocation count on its own. Only import facts about immutable
+// integer endpoints. A comparison against a slice header can expire.
+func (c *checker) allocationRange(v ir.Node) (int64, int64) {
+	lo, hi := c.integerBounds(v)
+	for _, pair := range c.limits {
+		if pair.high == nil {
+			continue
+		}
+		if pair.high == v {
+			minimum, _ := c.integerBounds(pair.low)
+			lo = max(lo, minimum)
+		}
+		if pair.low == v {
+			_, maximum := c.integerBounds(pair.high)
+			hi = min(hi, maximum)
+		}
+	}
+	return lo, hi
+}
+
+// Require 0 <= length <= capacity and prove the byte product fits before
+// admitting the allocation. A dominating comparison can order two names
+// even when their individual intervals overlap.
+func (c *checker) allocationBounds(length, capacity ir.Node, width int64) (extent, bool) {
+	lo, hi := c.allocationRange(length)
+	minCap, maxCap := c.allocationRange(capacity)
+	if lo < 0 || lo > hi || minCap > maxCap || lo > maxCap ||
+		maxCap != 0 && !validFixedSize(uint64(maxCap), uint64(width)) {
+		return extent{}, false
+	}
+	if length != capacity && hi > minCap {
+		x, y := c.stableIndex(length), c.stableIndex(capacity)
+		if x == nil || y == nil || !slices.Contains(c.limits, sliceLimit{low: x, high: y}) {
+			return extent{}, false
+		}
+	}
+	return extent{lo, max(lo, minCap)}, true
+}
+
 func ownedMake(m *ir.MakeExpr) bool {
 	_, large := largeSlice(m)
-	return large || sizedSource(m) != nil
+	length, _ := variableSlice(m)
+	return large || length != nil || sizedSource(m) != nil
 }
 
 func lowerSizedSlice(m *ir.MakeExpr) *ir.CallExpr {
 	pos := m.Pos()
-	var length, capacity ir.Node
+	length, capacity := variableSlice(m)
 	if size, large := largeSlice(m); large {
 		length = ir.NewInt(pos, size.length)
 		capacity = ir.NewInt(pos, size.capacity)
-	} else {
+	} else if length == nil {
 		// Reading len of a named source twice has no side effects.
 		src := sizedSource(m)
 		capacity = typecheck.Expr(ir.NewUnaryExpr(pos, ir.OLEN, src))
@@ -104,6 +177,9 @@ func verifiedSizedSlice(call *ir.CallExpr, m *ir.MakeExpr) bool {
 	}
 	if size, large := largeSlice(m); large {
 		return bound(length, -1) == size.length && bound(capacity, -1) == size.capacity
+	}
+	if n, k := variableSlice(m); n != nil {
+		return length == n && capacity == k
 	}
 	src := sizedSource(m)
 	isLength := func(v ir.Node) bool {

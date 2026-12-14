@@ -52,6 +52,9 @@ func Walk(fn *ir.Func) {
 	}
 
 	if base.Flag.Ownership {
+		if len(typecheck.Target.OwnershipByteStrings) != 0 {
+			ownership.FreezeByteStrings(fn)
+		}
 		if names := typecheck.Target.OwnershipMaps[fn]; len(names) != 0 {
 			lowerLocalMaps(fn, names)
 			if base.Errors() > errorsBefore {

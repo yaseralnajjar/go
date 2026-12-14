@@ -368,6 +368,7 @@ func ownershipCloneSlice(s []any, width uintptr, nilBase bool) []any
 func ownershipMutexLock(state *uint32)
 func ownershipMutexUnlock(state *uint32)
 func ownershipCompute() bool
+func ownershipTakeString(b []byte, storage *any) string
 
 // used by testing.B.Loop
 func KeepAlive(interface{})

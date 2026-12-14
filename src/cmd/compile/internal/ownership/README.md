@@ -89,6 +89,29 @@ func reset(p *int) {
 
 A local slice view borrows its source. Its capacity determines the overlap check for a call. The compiler looks for a prior append on any path to the view, including loop backedges. If an append could replace a dynamically allocated buffer while the view is live, compilation fails. The initial stack buffer remains valid across growth. [Length and capacity facts](extent.go) cover constant-size allocations, self-appends in the declaring block, constant slice bounds and length guards on either edge of a branch. Unknown bounds keep Go's checks.
 
+A [chain of local views](viewchain_test.go) can mix header copies, ordinary slice expressions and calls that return a checked projection. The checker measures length relative to the preceding header and resolves each borrow's byte interval relative to the original allocation. In this example the last two pointers select elements 2 and 3 of the same array.
+
+```go
+func pair(x, y *int) {
+	*x = 7
+	*y = 42
+}
+
+func write() int {
+	s := make([]int, 8)
+	a := s[1:7:7]
+	b := a[1:3:3]
+	p := &s[3]
+	q := &b[0]
+	pair(p, q)
+	return s[3]
+}
+```
+
+Borrowing `&s[2]` in place of `&s[3]` would overlap the second loan. Unknown offsets require exclusive access to the full backing store during a write. A [forward check](frameview.go) reconstructs the original owner from the lowered assignments, then follows growth and release on each path. A view derived after growth can still refer to the first stack array. A guarded release retires all views of the allocation it releases.
+
+A [runtime-sized allocation](sized.go) can use a local integer or parameter when dominating tests establish `0 <= n && n <= m` and a finite upper bound for `m` within the addressable byte limit. For example, after `if n < 0 || n > m || m > 8193 { return }`, a function can allocate `make([]int, n, m)`, `make([]byte, n)` or `make([]uint32, 0, m)`. Only unchanged counts are eligible. The [frame audit](fixedaudit.go) checks both arguments and the element width again. [Traces](sized_linux_amd64_test.go) include release of spare capacity after recovery.
+
 A [returned view](viewresult.go) can also come from another package. A direct function can return its sole slice argument or a constant projection such as `return s[1:3:3]`. Each caller must establish the required length or capacity before the call. The result must be bound to a local name. The [post-escape audit](fixedaudit.go) checks that the call, source and destination still match the original proof. The result borrows the backing store and has no separate release.
 
 [Recovery](bounds.go) checks multiple indexed reads, integer divisions, remainders and shifts in a single expression. With a proven recovery path, a guard can protect an assignment, a return or an `if` condition. For simultaneous assignments to names, all right sides must succeed before any store. A failed return leaves named results available to deferred handlers with their previous values. Each operand of `&&` and `||` carries its own guards so a skipped operand cannot cause a panic.
@@ -418,7 +441,7 @@ The [chain benchmark](testdata/bench/chain/main.go) pushes and removes 1,048,576
 
 A string range evaluates the header once. Go's existing loop produces byte offsets and runes, including U+FFFD for malformed input. The signed range index can establish a safe byte access only while both index and header remain unchanged. A range over snapshot bytes keeps them live through the loop. Only the scalar offset and rune leave the iterator. The linker accepts the stock `runtime.decoderune` only as a nosplit Go leaf with no relocations. [Decoding and bounds tests](runerange_test.go) · [Break, panic and cancellation traces](snapshot_linux_amd64_test.go)
 
-Literals and zero values have program-lifetime storage. Checked code can copy and slice them, return them from functions, use them as keys and pass them to supported deferred calls. A nonempty [snapshot](snapshot.go) from a named byte slice or a concatenation owns a separate allocation. Define it with a fresh local name. For example, mutating the input after the conversion leaves these bytes unchanged.
+Literals and zero values have program-lifetime storage. Checked code can copy and slice them, return them from functions, use them as keys and pass them to supported deferred calls. A nonempty [snapshot](snapshot.go) from a named byte slice or a concatenation owns its bytes. Define it with a fresh local name. For example, mutating the input after the conversion leaves these bytes unchanged.
 
 ```go
 b := make([]byte, 2)
@@ -430,11 +453,33 @@ message := s + ":" + tail
 println(message) // ab:b
 ```
 
+A [local conversion](clone.go) from a named string or literal to a byte slice creates independent, mutable storage. Even the empty string produces a non-nil slice. The compiler rejects observations of the slice's spare capacity because the ordinary compiler can choose a different stack buffer. A borrower can still read the data. A [package summary](summary.go) can certify that every slice argument is read-only and that the callee observes only the elements and length. When a generic instantiation has a local body, the [capacity check](slicecap.go) inspects that body directly.
+
+```go
+func redact(s string) string {
+	b := []byte(s)
+	if len(b) != 0 {
+		b[0] = '*'
+	}
+	return string(b)
+}
+```
+
+After expression ordering, the compiler looks for a [final conversion](freezestring.go) followed by saving the result, releasing the source slice and returning. The [runtime](../../../../runtime/ownership_string_linux_amd64.go) can hand the entire allocation to the returned string if the base and byte count agree. It clears the slice's allocation record, so the pending release finds no storage. A stack array, extra capacity, an intervening write or a different base keeps the copy. [Tests](snapshot_linux_amd64_test.go) distinguish a transfer from a copy even for a single byte of spare storage.
+
 An immediate call such as `strings.Index(string(b), "go")` can [borrow the bytes](byteview.go) until return. Each conversion needs a named slice, optionally sliced with simple bounds. The other arguments may be names or constants of scalar or string type, or other conversions meeting the same rules. The call must target a named function whose [summary](summary.go) shows that it cannot retain the converted string. A sibling that could mutate the source, even while evaluating a slice bound, prevents this proof. Use a named snapshot when a copy is required.
 
 After escape analysis and before expression ordering, [walk](../walk/walk.go) checks the exact call, parameter, slice and bounds and ensures the conversion occurs only once. SSA then builds a temporary header with the existing `OBYTES2STRTMP` operation. The lifetime follows the shared borrow used by Rust's [slice conversion](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/core/src/str/converts.rs). Go strings preserve arbitrary bytes, including malformed UTF-8.
 
 The checked [bytes package](../../../../bytes/ownership.go) shares [searches](../../../../internal/byteview/search.go) and [Unicode folding](../../../../internal/byteview/fold.go) with strings. Sixteen read-only operations cover equality, ordering, counting, prefix and suffix checks, byte and rune searches. [Differential tests](bytealg_test.go) compare each answer to the ordinary library. Buffers, readers and APIs that retain or return slices remain outside this package subset.
+
+The [prefix analysis](prefixcontract.go) visits callees before callers. A scalar writer can require space for the largest constant index written by any branch, including a write in a forwarded helper. The original `utf8.EncodeRune` therefore needs a four-byte destination even on an ASCII-only call. The checker requires a bound on the length. Reserving capacity alone cannot satisfy the contract.
+
+The original `utf8.AppendRune` returns a slice. When every return appends a bounded number of scalar values to the first parameter and no other operation reads that parameter, the [compiler](appendwriter.go) passes a small private output array to the helper. The helper writes into that array and returns the count. The caller appends exactly that many elements and remains responsible for the backing allocation. The scratch array may occupy up to 128 bytes. Every call must either assign back to its first argument or forward through another certified helper. An indirect call or a use that observes the resulting capacity is rejected. [Archive tests](appendwriter_test.go) check the size and write permission of the exported contract.
+
+With optimization, an [append from a slice or string](../walk/assign.go) uses an overlapping copy when the destination has sufficient capacity. If growth can retire the source, the runtime keeps the original storage until the copy finishes. Unoptimized builds use the same runtime call on both paths to keep the caller's frame small. [Interval tests](slice_test.go) exercise all 1,183 combinations of destination length and source endpoints for a 12-element array.
+
+The checked [case conversions](../../../../strings/ownership_case.go) use Go range decoding and the existing Unicode mapping tables. They re-encode invalid input one erroneous byte at a time. The [comparison](unicodecase_test.go) includes every code point, surrogate values, malformed byte sequences and a value on either side of the rune range.
 
 The ordinary source of `utf8.RuneCount` scans ASCII, then passes the remaining suffix to `RuneCountInString`. The [loop proof](induction.go) recognizes a counter initialized just before the loop. Only its true edge grants an upper bound. The worker check independently verifies that every backedge advances without overflow. [Mapping tests](byteview_linux_amd64_test.go) require exactly one 1 MiB allocation and one release while counting and searching the bytes.
 
@@ -845,11 +890,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v35-results.json) accepted 27 of 28 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 28 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v36-results.json) accepted 31 of 32 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 32 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 96 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 384 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 103 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 412 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v35-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v35-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v35-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v35-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v36-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v36-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v36-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v36-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -869,6 +914,63 @@ For a one-byte delimiter, [strings.Replace](../../../../strings/ownership.go) sc
 ```sh
 GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --baseline-ownership-go "$V27/bin/go" --workload rewrite --samples 51
 ```
+
+The [variable allocation workload](testdata/bench/varmake/main.go) counts calls that fill a bounded slice and append from a nested view, alternating capacity reuse and growth. [Freezing a buffer](testdata/bench/freeze/main.go) and [converting a string to bytes and back](testdata/bench/roundtrip/main.go) count input bytes. Both transform the first byte of an 8,193-byte input on each iteration.
+
+The [encoder](testdata/bench/encode/main.go), [rune append](testdata/bench/appendrune/main.go) and [manual append](testdata/bench/appendencoded/main.go) count code points from zero through the largest Unicode code point, including surrogates. The append tests reserve the largest possible output. [Case conversion](testdata/bench/caseconvert/main.go) counts individual upper, lower and title conversions of text containing mixed scripts and an invalid byte.
+
+| Workload | Mode | Median compile ms | Median wall ms | p95 wall ms | Median CPU ms | CPU % | Median peak KiB | Units/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [varmake](testdata/bench/results/linux-amd64-v36-varmake.json) | Ordinary | 11.89 | 23.50 | 34.41 | 20.76 | 86.5 | 6,848 | 1,394,105 |
+| [varmake](testdata/bench/results/linux-amd64-v36-varmake.json) | Ownership | 11.88 | 15.67 | 18.20 | 13.95 | 88.9 | 40 | 2,090,604 |
+| [freeze](testdata/bench/results/linux-amd64-v36-freeze.json) | Ordinary | 11.68 | 8.52 | 25.21 | 7.08 | 71.1 | 6,104 | 3,937,683,778 |
+| [freeze](testdata/bench/results/linux-amd64-v36-freeze.json) | Ownership | 11.77 | 24.78 | 28.18 | 21.70 | 87.2 | 64 | 1,354,121,708 |
+| [roundtrip](testdata/bench/results/linux-amd64-v36-roundtrip.json) | Ordinary | 10.67 | 7.38 | 13.40 | 6.14 | 83.3 | 6,104 | 4,547,211,225 |
+| [roundtrip](testdata/bench/results/linux-amd64-v36-roundtrip.json) | Ownership | 11.57 | 21.64 | 26.11 | 19.25 | 84.9 | 76 | 1,550,531,621 |
+| [encode](testdata/bench/results/linux-amd64-v36-encode.json) | Ordinary | 9.14 | 5.47 | 6.32 | 4.47 | 83.2 | 1,660 | 203,668,741 |
+| [encode](testdata/bench/results/linux-amd64-v36-encode.json) | Ownership | 8.71 | 5.50 | 6.37 | 4.53 | 82.8 | 20 | 202,514,932 |
+| [appendrune](testdata/bench/results/linux-amd64-v36-appendrune.json) | Ordinary | 9.47 | 7.62 | 13.97 | 6.45 | 83.4 | 5,680 | 146,243,239 |
+| [appendrune](testdata/bench/results/linux-amd64-v36-appendrune.json) | Ownership | 9.49 | 11.68 | 14.31 | 10.34 | 87.5 | 4,224 | 95,396,135 |
+| [appendencoded](testdata/bench/results/linux-amd64-v36-appendencoded.json) | Ordinary | 10.61 | 13.68 | 16.21 | 11.95 | 86.7 | 5,948 | 81,455,333 |
+| [appendencoded](testdata/bench/results/linux-amd64-v36-appendencoded.json) | Ownership | 9.89 | 11.77 | 15.32 | 10.43 | 86.2 | 4,224 | 94,674,717 |
+| [caseconvert](testdata/bench/results/linux-amd64-v36-caseconvert.json) | Ordinary | 9.90 | 39.11 | 72.90 | 35.51 | 88.2 | 5,916 | 5,026,764 |
+| [caseconvert](testdata/bench/results/linux-amd64-v36-caseconvert.json) | Ownership | 10.05 | 28.33 | 32.77 | 25.71 | 89.8 | 48 | 6,939,113 |
+
+Median process time fell for the bounded allocation, manual append and case conversion workloads. Direct encoding differed by 0.03 ms. Appending individual runes took 11.68 ms versus 7.62 ms in ordinary Go. Both 8,193-byte conversions used less sampled peak memory but took about 2.9 times as long. Each result exceeds the allocator's 8 KiB page class by one byte. Transferring an entire buffer avoids a second copy but still incurs mapping and unmapping costs. These cases remain performance work.
+
+The run alternated 51 samples per mode on CPU 4 with GOMAXPROCS set to 1. Wall time includes startup. Compiler time excludes linking. RSS sampling can miss short-lived peaks.
+
+```sh
+for w in varmake freeze roundtrip encode appendrune appendencoded caseconvert
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 51
+done
+```
+
+The [byte](testdata/bench/byteindex/main.go) and [string](testdata/bench/search/main.go) searches each locate a nine-byte suffix in 4 KiB of repeated input 8,192 times. Throughput counts bytes of input. The [search loop](../../../../internal/byteview/search.go) checks eight bytes at a time for a possible final byte, then checks the exact substring. It reads only complete words within the input and scans the tail byte by byte. The zero-byte test follows [Rust's memchr](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/core/src/slice/memchr.rs). A [differential fuzzer](../../../../internal/byteview/search_test.go) compared the results with ordinary Go for 250,000 executions.
+
+| Workload | Mode | Median compile ms | Median wall ms | p95 wall ms | Median CPU ms | CPU % | Median peak KiB | Bytes/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [byteindex](testdata/bench/results/linux-amd64-v36-byteindex.json) | Ordinary | 9.14 | 8.51 | 10.38 | 7.34 | 86.1 | 1,656 | 3,943,170,848 |
+| [byteindex](testdata/bench/results/linux-amd64-v36-byteindex.json) | Ownership | 9.44 | 5.56 | 6.48 | 4.60 | 83.9 | 36 | 6,030,440,433 |
+| [byteindex](testdata/bench/results/linux-amd64-v36-previous-byteindex.json) | Before | 10.60 | 11.87 | 24.84 | 10.50 | 85.6 | 36 | 2,826,013,341 |
+| [byteindex](testdata/bench/results/linux-amd64-v36-previous-byteindex.json) | After | 12.01 | 5.70 | 9.96 | 4.80 | 81.5 | 36 | 5,883,428,119 |
+| [search](testdata/bench/results/linux-amd64-v36-search.json) | Ordinary | 9.59 | 8.64 | 10.53 | 7.50 | 86.4 | 1,660 | 3,885,087,911 |
+| [search](testdata/bench/results/linux-amd64-v36-search.json) | Ownership | 10.37 | 5.58 | 6.00 | 4.59 | 84.1 | 56 | 6,013,275,497 |
+| [search](testdata/bench/results/linux-amd64-v36-previous-search.json) | Before | 10.31 | 11.59 | 13.45 | 10.32 | 83.8 | 56 | 2,895,328,331 |
+| [search](testdata/bench/results/linux-amd64-v36-previous-search.json) | After | 11.70 | 5.64 | 7.44 | 4.59 | 81.8 | 56 | 5,944,334,721 |
+
+The first two rows per workload compare ordinary Go and ownership. Before and After are a separate paired run with the same settings, both in ownership mode. Before used the v36 tree with `internal/byteview/search.go` and `cmd/compile/internal/ownership/induction.go` from `82e8ade7`. The other differences were tests. Rebuild that tree as `$BEFORE` and the final tree as `$GOROOT` to repeat both comparisons.
+
+```sh
+for w in byteindex search
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 51
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --baseline-ownership-go "$BEFORE/bin/go" --workload "$w" --samples 51
+done
+```
+
+The filter roughly halved median process time in both paired runs. The byte search median compile time rose from 10.60 to 12.01 ms. This input favors the filter because only the final byte can end a match. Programs with a frequent final byte can switch to the rolling hash after repeated mismatches.
 
 The [map copy workload](testdata/bench/mapcopy/main.go) copies 2,048 entries and clears the destination 512 times. The counter updates and equality checks use the same inputs as the original map loan tests below. Throughput counts entries for copies and comparisons, and calls for counter updates. The final rows compare the copy workload on two checked toolchains.
 

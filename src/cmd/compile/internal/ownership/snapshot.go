@@ -364,9 +364,9 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 		// Keep the conversion through escape analysis so that the source
 		// remains a borrow. A synthetic call here would leak it to the heap.
 		if typecheck.Target.OwnershipByteStrings == nil {
-			typecheck.Target.OwnershipByteStrings = make(map[*ir.ConvExpr]*ir.Name)
+			typecheck.Target.OwnershipByteStrings = make(map[*ir.ConvExpr]ir.OwnershipByteString)
 		}
-		typecheck.Target.OwnershipByteStrings[src] = b
+		typecheck.Target.OwnershipByteStrings[src] = ir.OwnershipByteString{Source: b, Storage: c.growing[b]}
 	case *ir.AddStringExpr:
 		if len(src.List) < 2 || src.Prealloc != nil || int64(len(src.List)) > ir.MaxImplicitStackVarSize/types.Types[types.TSTRING].Size() {
 			reject(n, "invalid owned string operand list")

@@ -72,4 +72,178 @@ func TestFrameViewAudit(t *testing.T) {
 			}
 		})
 	}
+	w := local("w")
+	sub := ir.NewAssignStmt(pos, w, v)
+	sub.Def = true
+	w.Defn = sub
+	use := ir.NewUnaryExpr(pos, ir.OCLEAR, w)
+	for _, tc := range []struct {
+		name         string
+		body         ir.Nodes
+		stack, valid bool
+	}{
+		{"derived before growth", ir.Nodes{bind, sub, use, grow}, false, true},
+		{"derived after growth", ir.Nodes{bind, sub, grow, use}, false, false},
+		{"derived after drop", ir.Nodes{bind, sub, drop, use}, false, false},
+		{"bind after drop", ir.Nodes{drop, bind, sub, use}, false, false},
+		{"derive after growth", ir.Nodes{bind, grow, sub, use}, false, false},
+		{"derive on one edge", ir.Nodes{bind, arm(sub), use}, false, false},
+		{"growth exits", ir.Nodes{bind, sub, arm(grow, early), use}, false, true},
+		{"repeat from stack", ir.Nodes{bind, grow, sub, loop(grow, use)}, true, true},
+		{"acquire on one edge", ir.Nodes{arm(grow), bind, sub, grow, use}, true, false},
+		{"derived backedge", ir.Nodes{loop(bind, sub, grow, use)}, true, false},
+		{"last use", ir.Nodes{loop(bind, sub, use, grow)}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn.Body = tc.body
+			a := fixedAudit{statements: map[ir.Node]ir.Node{bind: fn, sub: fn}}
+			if tc.stack {
+				a.storage = map[*ir.Name]*ir.Name{s: local("record")}
+			} else {
+				a.owners = map[*ir.Name]frameOwner{s: {def: ir.NewAssignStmt(pos, s, nil), bytes: 256}}
+			}
+			a.findViews(fn)
+			a.verifyViews(fn)
+			if a.views[w] != (viewBinding{v, v, s}) || (a.problem == "") != tc.valid {
+				t.Fatalf("unexpected derived view verdict: %q", a.problem)
+			}
+		})
+	}
+
+}
+
+// Check the audit against concrete allocation numbers. Generate arbitrary
+// branches and backedges. On each chosen execution, a growth always
+// replaces the current allocation. Allocation zero lives on the stack.
+func FuzzViewGenerations(f *testing.F) {
+	initReleaseTestTypes()
+	slice := types.NewSlice(types.Types[types.TUINT8])
+	f.Add(false, []byte{1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4}, uint64(0))
+	f.Add(true, []byte{1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4}, uint64(0))
+	f.Add(false, []byte{1, 1, 1, 2, 2, 2, 4, 3, 3, 3, 0, 2}, uint64(1<<3))
+	f.Fuzz(func(t *testing.T, owned bool, code []byte, edges uint64) {
+		n := min(len(code)/3, 64)
+		if n < 2 {
+			return
+		}
+		owner, first, last := new(ir.Name), new(ir.Name), new(ir.Name)
+		owner.SetType(slice)
+		first.SetType(slice)
+		last.SetType(slice)
+		var a fixedAudit
+		if owned {
+			a.owners = map[*ir.Name]frameOwner{owner: {def: new(ir.AssignStmt)}}
+		}
+		g := newForwardGraph()
+		g.uses[first], g.uses[last] = nil, nil
+		points := make([]flowPoint, n)
+		const (
+			reset = iota
+			bind
+			derive
+			grow
+			read
+		)
+		for i := range points {
+			p := &points[i]
+			switch code[3*i] % 5 {
+			case reset:
+				p.def = owner
+			case bind:
+				p.def = first
+			case derive:
+				g.access(p, flowAccess{loan: loan{root: first}})
+				p.def = last
+			case grow:
+				p.grow = owner
+			case read:
+				g.access(p, flowAccess{loan: loan{root: last}})
+			}
+			for _, j := range code[3*i+1 : 3*i+3] {
+				if int(j) < n {
+					g.edge(p, &points[j])
+				}
+			}
+		}
+		if !a.validViewFlow(g.forward, &points[0], first, viewBinding{owner, first, owner}) ||
+			!a.validViewFlow(g.forward, &points[0], last, viewBinding{first, first, owner}) {
+			return
+		}
+		start := 0
+		if owned {
+			start = 1
+		}
+		current, x, y := start, -1, -1
+		check := func(i, alias int) {
+			if alias != 0 && alias != current {
+				t.Fatalf("point %d uses allocation %d with current allocation %d", i, alias, current)
+			}
+		}
+		for i, k := 0, 0; i < n && k < 64; k++ {
+			switch code[3*i] % 5 {
+			case reset:
+				current, x, y = start, -1, -1
+			case bind:
+				x, y = current, -1
+			case derive:
+				check(i, x)
+				y = x
+			case grow:
+				current++
+			case read:
+				check(i, y)
+			}
+			i = int(code[3*i+1+int(edges>>k&1)])
+		}
+	})
+}
+
+// Use ordinary Go slicing as the reference for a chain of projections.
+// A callee can extend a short view to its capacity. Check every reachable
+// element, including the part past the visible length.
+func FuzzViewIntervals(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("borrow.intervals", "intervals")
+	elem := types.Types[types.TUINT64]
+	typ := types.NewSlice(elem)
+	root := ir.NewNameAt(pos, pkg.Lookup("root"), types.NewArray(elem, 128))
+	header := ir.NewNameAt(pos, pkg.Lookup("v"), typ)
+	f.Add([]byte{0, 1, 0, 2, 3, 11, 0, 1, 0})
+	f.Add([]byte{7, 2, 7, 3, 2, 0, 9, 0, 1})
+	f.Add([]byte{128, 0, 0})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var array [128]uint64
+		for i := range array {
+			array[i] = uint64(i)
+		}
+		v := array[:]
+		base := whole(root)
+		for i := 0; i+2 < len(data) && i < 96; i += 3 {
+			lo := int(data[i]) % (cap(v) + 1)
+			hi := lo + int(data[i+1])%(cap(v)-lo+1)
+			op := ir.OSLICE
+			var limit ir.Node
+			if b := data[i+2]; b&1 == 1 {
+				end := hi + int(b>>1)%(cap(v)-hi+1)
+				op, limit = ir.OSLICE3, ir.NewInt(pos, int64(end))
+				v = v[lo:hi:end]
+			} else {
+				v = v[lo:hi]
+			}
+			expr := ir.NewSliceExpr(pos, op, header, ir.NewInt(pos, int64(lo)), ir.NewInt(pos, int64(hi)), limit)
+			expr.SetType(typ)
+			base = viewInterval(base, expr)
+			if base.root != root || base.hi-base.lo != int64(cap(v))*8 {
+				t.Fatalf("projection %d: range [%d,%d) for capacity %d", i/3, base.lo, base.hi, cap(v))
+			}
+			for j, index := range v[:cap(v)] {
+				at := int64(j)
+				got := whole(header).elements(at, at+1, 8).relativeTo(base)
+				if got.root != root || got.lo != int64(index)*8 || got.hi != got.lo+8 {
+					t.Fatalf("projection %d, element %d: [%d,%d) for original index %d", i/3, j, got.lo, got.hi, index)
+				}
+			}
+		}
+	})
 }

@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v35 | Required for wider use |
+| Area | Available in v36 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,16 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Borrowed views on v36.** The [lifetime pass](reborrow.go) propagates uses of derived views to the first binding and compares projected accesses in the owner's byte coordinates. Earlier inference missed an intervening write through a slice view while a pointer borrowed the same element through the owner. [Tests](viewchain_test.go) cover writes in both directions, shared and exclusive access, sibling views, capacity bounds and loop backedges. A [forward audit](frameview.go) reconstructs the source chain and checks changes of backing allocation. The [generation and interval fuzzers](frameview_test.go) each ran 250,000 executions.
+
+**Variable sizes on v36.** The [checker](sized.go) proves nonnegative lengths, sufficient capacity and a bounded byte product for unchanged integer counts. A [fuzzer](extent_test.go) compared the resulting facts with concrete values for 250,000 executions. [Mapping traces](sized_linux_amd64_test.go) verify that normal and exceptional exits reclaim all reserved bytes. The compiler also accepts checked prefix truncation and bounds derived from ordered integer endpoints.
+
+**Text on v36.** The compiler infers [minimum destination lengths](prefixcontract.go) and [bounded append helpers](appendwriter.go) across packages. It independently checks initialized prefixes and forwarded counts. The original bodies of `utf8.EncodeRune` and `utf8.AppendRune` are supported. Checked [case conversion](../../../../strings/ownership_case.go) uses Go's Unicode tables. Conversion to a mutable byte slice requires an unobserved capacity. A [final conversion](freezestring.go) can transfer storage to a returned string. [Runtime tests](../../../../runtime/ownership_string_linux_amd64_test.go) exercise exact and partial allocations under the race detector.
+
+**Search on v36.** The [worker progress proof](induction.go) checks a fixed positive advance through an unchanged slice or string. The [byte search](../../../../internal/byteview/search.go) uses a bounded eight-byte advance. A [differential fuzzer](../../../../internal/byteview/search_test.go) ran 250,000 executions. See the [native comparisons](testdata/bench/results/linux-amd64-v36-previous-search.json) for process time, compiler time, CPU and peak RSS.
+
+Both compiler profiles passed 4,301 tests and subtests without skips. All 103 programs ran on each of four GOAMD64 levels. The 412 ordinary builds matched Go 1.27.5 byte for byte. The [dependency run](testdata/compat/linux-amd64-v36-results.json) passed 31 of 32 cases. The dependency graph for `uuid.MustParse` is still unsupported.
 
 **Buffered channels and selected transfers on v35.** The [compiler](channel.go) verifies bounds on computed channel sizes and the [scheduler](../../../../runtime/ownership_buffer_linux_amd64.go) allocates storage above 256 slots. The [queue fuzzer](../../../../runtime/ownership_buffer_linux_amd64_test.go) compared 100,000 executions against a slice model. Traces cover queued pointers, replacement by a blocked sender, deadlock, and shutdown after close has selected a receive. A guarded pair in a [select arm](pointerselect_linux_amd64_test.go) can acquire an owner only on its successful edge. The [audit](selectaudit.go) checks the status test and cancellation slot against the winning communication.
 

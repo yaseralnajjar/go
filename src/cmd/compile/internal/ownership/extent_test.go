@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 )
@@ -91,6 +92,9 @@ func FuzzEdgeLengths(f *testing.F) {
 // combination of index and header so a fact attached to a different
 // operand can never silently prove a bound.
 func FuzzIndexConditions(f *testing.F) {
+	old := typecheck.Target
+	typecheck.Target = new(ir.Package)
+	f.Cleanup(func() { typecheck.Target = old })
 	initReleaseTestTypes()
 	pkg := types.NewPkg("index.condition", "condition")
 	pos := src.NoXPos
@@ -107,6 +111,9 @@ func FuzzIndexConditions(f *testing.F) {
 	// 0 <= i && i <= j && j <= len(x), including an empty suffix.
 	f.Add([]byte{4, 0, 1, 0, 1, 1, 1, 2, 1}, int64(2), int64(2), int64(2), int64(1))
 	f.Add([]byte{4, 0, 3, 2, 0, 65}, int64(0), int64(1), int64(0), int64(3))
+	// 1 <= i && i <= 1, including reslicing past len up to cap.
+	f.Add([]byte{5, 0, 1, 0, 5, 1}, int64(1), int64(1<<63-1), int64(0), int64(1))
+	f.Add([]byte{4, 0, 1, 0, 1, 1, 1, 5, 1}, int64(0), int64(1), int64(0), int64(0))
 	f.Fuzz(func(t *testing.T, data []byte, a, b, m, n int64) {
 		if len(data) < 3 || m < 0 || n < 0 {
 			return
@@ -144,6 +151,18 @@ func FuzzIndexConditions(f *testing.F) {
 				}
 			}
 		}
+		// Check allocation bounds against concrete operands on the taken
+		// path. Spare capacity contributes to the product even at length zero.
+		for _, l := range []int{0, 1, 4, 5} {
+			for _, r := range []int{0, 1, 4, 5} {
+				count, cap := values[l], values[r]
+				width := int64(1) << uint(data[0]%8)
+				e, ok := c.allocationBounds(operands[l], operands[r], width)
+				if ok && (count < 0 || count > cap || cap > maxOwnedBytes/width || e.length > count || e.capacity > cap || e.length > e.capacity) {
+					t.Fatalf("%v is %t, make(%d, %d) of width %d inferred %+v", cond, truth, count, cap, width, e)
+				}
+			}
+		}
 		// Unlike an index, either endpoint can equal len. Try both
 		// orders, identical endpoints and the implicit zero and length.
 		for h, header := range []*ir.Name{x, y} {
@@ -159,6 +178,27 @@ func FuzzIndexConditions(f *testing.F) {
 					}
 				}
 			}
+			// A slice can have spare capacity. Check the promises made
+			// to the next operation as well as this bounds check.
+			capacity := max(m, n)
+			c.setExtent(header, extent{size, capacity})
+			for _, lo := range []int64{0, 1, size} {
+				for k, high := range []*ir.Name{i, j} {
+					hi := values[k]
+					slice := ir.NewSliceExpr(pos, ir.OSLICE, header, ir.NewInt(pos, lo), high, nil)
+					e := c.viewExtent(slice)
+					if hi < lo || hi > capacity {
+						if slice.Bounded() {
+							t.Fatalf("%v is %t, marked [%d:%d] bounded with capacity %d", cond, truth, lo, hi, capacity)
+						}
+						continue
+					}
+					if e.length > hi-lo || e.capacity > capacity-lo || e.length > e.capacity {
+						t.Fatalf("%v is %t, [%d:%d] of cap %d inferred %+v", cond, truth, lo, hi, capacity, e)
+					}
+				}
+			}
+			c.setExtent(header, extent{size, size})
 		}
 	})
 }

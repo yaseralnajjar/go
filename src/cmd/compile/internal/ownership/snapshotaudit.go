@@ -23,8 +23,8 @@ type snapshotState struct {
 // checker's heap list. Require the same obligations on every incoming
 // edge. A loop must restore its entry state before the next iteration.
 func verifySnapshots(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, returns bool) string {
-	f := forwardFlow{stmt: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
-	g := flowGraph{valid: true, uses: make(map[*ir.Name][]*flowPoint), forward: &f}
+	g := newForwardGraph()
+	f := g.forward
 	// Resolve storage for reads, including views. Only a chain of full
 	// header copies may also be used for a transfer.
 	roots := make(map[*ir.Name]*ir.Name)
@@ -63,7 +63,7 @@ func verifySnapshots(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, returns bool
 	// No reference to the checker's declaration order is needed. Recover
 	// it from the order in which the generated program acquires storage.
 	parent := make(map[*ir.Name]*ir.Name)
-	return verifyObligations(&f, entry, "outstanding snapshot at exit", func(p *flowPoint, s *snapshotState) string {
+	return verifyObligations(f, entry, "outstanding snapshot at exit", func(p *flowPoint, s *snapshotState) string {
 		for _, use := range p.uses {
 			wants := lists[use.root]
 			if wants == nil {

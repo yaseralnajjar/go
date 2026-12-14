@@ -382,3 +382,30 @@ func main(){if fill("`+strings.Repeat("a", 8193)+`"){println("pass")}}`)
 		})
 	}
 }
+
+func TestViewChainRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", viewChainLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(stop bool)int{
+ s:=leaf.New()
+ if len(s)!=8{return 0}
+ a:=s[1:7:7]
+ b:=leaf.Tail(a)
+ c:=leaf.Pair(b)
+ d:=a[4:6:6]
+ leaf.Fill(c,d)
+ if stop{return d[0]}
+ s=append(s,c...)
+ if len(s)!=10||s[8]!=7{return 0}
+ return s[5]
+}
+func main(){if run(true)==42&&run(false)==42{println("pass")}}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 72000, 72000)
+	}
+}

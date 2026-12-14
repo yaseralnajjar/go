@@ -15,11 +15,36 @@ import (
 func BoundedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	c := checker{fn: fn}
 	c.loopIndices(loop)
-	if len(c.indices) != 0 || c.scanCounter(loop) != nil {
+	if len(c.indices) != 0 || c.scanCounter(loop) != nil || boundedAdvance(fn, loop) {
 		return true
 	}
 	lo, _, _ := c.bisection(loop)
 	return lo != nil
+}
+
+// Every backedge, including continue, must consume a nonempty
+// prefix of the same parameter. verifyAdvances has already checked
+// the slice bounds at the post statement. Recheck the step and the
+// length test here and rule out any other write to the header.
+func boundedAdvance(fn *ir.Func, loop *ir.ForStmt) bool {
+	post, ok := loop.Post.(*ir.AssignStmt)
+	if !ok || len(loop.Init()) != 0 {
+		return false
+	}
+	x, ok := post.X.(*ir.Name)
+	if !ok || x.Curfn != fn || !x.Type().IsString() && !view(x.Type()) {
+		return false
+	}
+	step := advanceBy(post, x)
+	if step <= 0 || !post.Y.(*ir.SliceExpr).Bounded() {
+		return false
+	}
+	test, ok := loop.Cond.(*ir.BinaryExpr)
+	if !ok || len(test.Init()) != 0 || !currentLength(test.X, x) || len(test.Y.Init()) != 0 {
+		return false
+	}
+	n := bound(test.Y, -1)
+	return (test.Op() == ir.OGE && n >= step || test.Op() == ir.OGT && n >= step-1) && !writesIndices(loop.Body, x, nil)
 }
 
 // loopIndices proves unit-stride indices on entry to the body. Increasing

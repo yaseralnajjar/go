@@ -167,3 +167,74 @@ func TestLargeSliceReject(t *testing.T) {
 		})
 	}
 }
+
+func TestVariableSlice(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+//go:noinline
+func Verify(n,capacity int)bool{
+ if n<0||n>capacity||capacity>8193{return false}
+ a:=make([]int,n,capacity)
+ b:=make([]byte,n)
+ c:=make([]uint32,0,capacity)
+ if a==nil||b==nil||c==nil||len(a)!=n||cap(a)!=capacity||len(b)!=n||cap(b)!=n||len(c)!=0||cap(c)!=capacity{return false}
+ for i,x:=range a{
+  if x!=0{return false}
+  a[i]=42
+ }
+ a=append(a,7)
+ if len(a)!=n+1{return false}
+ for i,v:=range a{
+  if i==n&&v!=7||i!=n&&v!=42{return false}
+ }
+ return true
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func fixed(n int)bool{
+ if n<2||n>64{return false}
+ b:=make([]byte,n,64)
+ b[1]=1
+ a:=make([]byte,2,n)
+ a[0]=1
+ return b[1]==a[0]&&cap(a)==n
+}
+func main(){
+ for i:=range 65{
+  b:=make([]byte,i)
+  if len(b)!=i||!leaf.Verify(i,64)||!leaf.Verify(i,i){return}
+ }
+ if fixed(2)&&fixed(64)&&leaf.Verify(8193,8193)&&leaf.Verify(0,8193)&&!leaf.Verify(-1,2)&&!leaf.Verify(2,1){println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestVariableSliceReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"negative", "if n<=8{a:=make([]int,n);_=a}"},
+		{"unbounded", "if n>=0{a:=make([]int,n);_=a}"},
+		{"product", "if n>=0&&n<1<<47{a:=make([]uint64,n);_=a}"},
+		{"unordered", "if n>=0&&n<=8&&m>=0&&m<=8{a:=make([]byte,n,m);_=a}"},
+		{"reversed", "if m>=0&&m<=n&&n<=8{a:=make([]byte,n,m);_=a}"},
+		{"branch", "if n<0{return};if n>8{println(n)};a:=make([]byte,n);_=a"},
+		{"changed", "if n>=0&&n<=8{n--;a:=make([]byte,n);_=a}"},
+		{"alias", "if n>=0&&n<=8{p:=&n;*p=9;a:=make([]byte,n);_=a}"},
+		{"old view", "if n>=0&&n<=8{a:=make([]byte,n);v:=a[:];a=append(a,1);println(len(v))}"},
+		{"bad cap", "if n>=0&&n<=8{a:=make([]byte,n,7);_=a}"},
+		{"short", "if n>=0&&n<=8{a:=make([]byte,1,n);_=a}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func f(n,m int){`+tc.body+`}
+func main(){f(4,4)}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want rejection: %v %s", err, out)
+			}
+		})
+	}
+}

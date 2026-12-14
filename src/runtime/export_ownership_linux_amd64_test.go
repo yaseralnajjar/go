@@ -175,3 +175,9 @@ var OwnershipFloat32Bits = ownershipFloat32Bits
 var OwnershipFloat64Bits = ownershipFloat64Bits
 var OwnershipFloat32Value = ownershipFloat32Value
 var OwnershipFloat64Value = ownershipFloat64Value
+
+func OwnershipTakeString(b []byte, base unsafe.Pointer, n uintptr) (string, unsafe.Pointer, uintptr) {
+	record := ownershipSliceStorage{(*notInHeap)(base), n}
+	s := ownershipTakeString(b, &record)
+	return s, unsafe.Pointer(record.base), record.bytes
+}

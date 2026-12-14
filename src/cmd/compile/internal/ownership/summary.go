@@ -31,7 +31,9 @@ const (
 	fallibleValuesResult = 9  // pointer-free results followed by a failure bit
 	staticErrorResult    = 10 // optional value, literal text and error presence
 	fixedRecordResult    = 11 // record split at its only initialized slice field
-	firstParamResult     = 12
+	appendWriterResult   = 12 // append-only function lowered to a bounded writer
+	elementsResult       = 13 // read-only slices whose spare capacity is unobservable
+	firstParamResult     = 14
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -75,6 +77,7 @@ func validFreshResult(sig *types.Type, readOnly []byte) bool {
 }
 
 func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
+	capacities := make(capacityProofs)
 	for _, fn := range checked {
 		if !concreteDeclaration(fn) {
 			continue
@@ -98,6 +101,15 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 				}
 				if borrowFormal(f) && ok && p != nil && p.Curfn == fn && p.Class == ir.PPARAM && !writes[p] {
 					fact.ReadOnly[i/8] |= 1 << uint(i%8)
+				}
+			}
+		}
+		if validElementsSignature(fn, fact) {
+			fact.ElementsOnly = true
+			for i, f := range sig.Params() {
+				if f.Type.IsSlice() && !capacities.elementsOnly(fn, i) {
+					fact.ElementsOnly = false
+					break
 				}
 			}
 		}
@@ -181,6 +193,17 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 		data = binary.AppendUvarint(data, rangeStringResult)
 		data = appendRange(data, r)
+	} else if fact.ElementsOnly {
+		if !validElementsSignature(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid slice capacity summary for %v", fn)
+		}
+		data = binary.AppendUvarint(data, elementsResult)
+	} else if fact.AppendWriter {
+		if !validAppendWriter(fn, fact, true) {
+			base.FatalfAt(fn.Pos(), "invalid append writer for %v", fn)
+		}
+		data = binary.AppendUvarint(data, appendWriterResult)
+		data = binary.AppendUvarint(data, fact.MinLength)
 	} else if fact.MinLength != 0 {
 		if fact.Result != 0 || !validPrefix(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid length contract for %v", fn)
@@ -217,6 +240,16 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	fact, err := readSummary(r, sig.NumParams())
 	if err != nil || fact == nil {
 		return err
+	}
+	if fact.AppendWriter {
+		if !validAppendWriter(fn, *fact, false) {
+			return errors.New("invalid append writer signature")
+		}
+		saveSummary(typecheck.Target, fn, *fact)
+		return nil
+	}
+	if fact.ElementsOnly && !validElementsSignature(fn, *fact) {
+		return errors.New("invalid slice capacity signature")
 	}
 	validResult := fact.Result == 0 && copyResults(sig)
 	if fact.ErrorResult {
@@ -323,6 +356,22 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.Result = freshResult
 		fact.IntRange = &ir.OwnershipRange{Param: int(i), Low: int64(lo), High: int64(hi)}
+	}
+	if result == elementsResult {
+		if arity == 0 {
+			return nil, errors.New("missing slice argument")
+		}
+		fact.Result = 0
+		fact.ElementsOnly = true
+	}
+	if result == appendWriterResult {
+		n, ok := summaryUint(r)
+		if !ok || arity == 0 || n == 0 || n > maxAppendWidth {
+			return nil, errors.New("invalid append writer width")
+		}
+		fact.Result = 0
+		fact.AppendWriter = true
+		fact.MinLength = n
 	}
 	if result == prefixResult {
 		n, ok := summaryUint(r)

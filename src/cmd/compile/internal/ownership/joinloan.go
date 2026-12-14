@@ -227,8 +227,7 @@ func joinedUse(x *ir.Name, decl *ir.AssignStmt, parent, grand ir.Node) bool {
 }
 
 func joinedGraph(fn *ir.Func, plans map[*ir.Name]*joinedLoan) (*flowGraph, *flowPoint) {
-	f := &forwardFlow{stmt: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
-	g := &flowGraph{forward: f, valid: true, uses: make(map[*ir.Name][]*flowPoint)}
+	g := newForwardGraph()
 	for x, plan := range plans {
 		g.uses[x] = nil
 		for root := range plan.roots {

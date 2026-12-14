@@ -15,7 +15,7 @@ import (
 // A checked call keeps its own frame, so its cap can agree on the first
 // invocation and differ on the next one. Inlining a borrower can also
 // change which growth strategy the ordinary slice optimizer selects.
-func checkAppendCapacity(fn *ir.Func) {
+func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 	checked := make(capacityProofs)
 	stableFrame := fn.Pragma&ir.Noinline != 0 || entryFrame(fn)
 	var candidates []*ir.CallExpr
@@ -107,6 +107,16 @@ func checkAppendCapacity(fn *ir.Func) {
 			}
 		}
 	})
+	// Moving an append from a helper to its caller can change the
+	// ordinary compiler's choice of stack buffer, even without inlining.
+	if privateCap != nil {
+		for _, p := range fn.Dcl {
+			if privateCap[p] && exposed[p] {
+				reject(p, "cannot observe a capacity affected by slice lowering")
+			}
+		}
+		return
+	}
 	for _, a := range candidates {
 		p := a.Args[0].(*ir.Name)
 		if !exposed[p] || typecheck.Target.OwnershipHeapGrowth[a] || !canUseAppendBuffer(a, shortens[p]) {
@@ -170,6 +180,28 @@ func entryFrame(fn *ir.Func) bool {
 	return true
 }
 
+// A single bit suffices when every slice in a scalar-result call is
+// read-only and no argument can transmit a slice header to the caller.
+// Any one unverified argument leaves the whole call conservative.
+func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
+	sig := fn.Type()
+	if fact.Result != 0 || fact.MinLength != 0 || fact.IntRange != nil || fact.Unwinds || fact.Frozen || fact.ErrorResult || fact.AppendWriter ||
+		sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || !scalarResults(sig) {
+		return false
+	}
+	found := false
+	for i, f := range sig.Params() {
+		if scalar(f.Type) || f.Type.IsString() {
+			continue
+		}
+		if !view(f.Type) || !borrowFormal(f) || !readsParam(fact.ReadOnly, i) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 type capacityProofs map[*ir.Name]bool
 
 func capacityTarget(call *ir.CallExpr) *ir.Func {
@@ -185,8 +217,14 @@ func capacityTarget(call *ir.CallExpr) *ir.Func {
 // identical elements and length but different capacities. A direct call
 // may forward the header only if its callee meets the same condition.
 func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
-	if fn == nil || len(fn.Body) == 0 || i >= len(fn.Type().RecvParams()) {
+	if fn == nil || i >= len(fn.Type().RecvParams()) {
 		return false
+	}
+	// A generic instantiation can have a local body and a symbol
+	// from another package. Use the proof on the body whenever it
+	// is available. Only declarations need the exported contract.
+	if len(fn.Body) == 0 {
+		return typecheck.Target.OwnershipSummaries[fn].ElementsOnly && fn.Type().RecvParams()[i].Type.IsSlice()
 	}
 	p, ok := fn.Type().RecvParams()[i].Nname.(*ir.Name)
 	if !ok || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) {
@@ -201,7 +239,7 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 		if n.Op() == ir.OCLOSURE {
 			return true
 		}
-		return ir.DoChildren(n, func(child ir.Node) bool {
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
 			if child != p {
 				return observes(child)
 			}
@@ -223,6 +261,8 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 					}
 				}
 				return !found
+			case *ir.ConvExpr:
+				return n.X != p || n.Op() != ir.OBYTES2STR && n.Op() != ir.OBYTES2STRTMP
 			case *ir.IndexExpr:
 				return n.X != p
 			case *ir.RangeStmt:

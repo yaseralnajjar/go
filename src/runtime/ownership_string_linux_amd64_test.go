@@ -66,3 +66,32 @@ func FuzzOwnershipStrings(f *testing.F) {
 		}
 	})
 }
+
+// Taking a complete allocation cancels the pending slice release.
+// Every other conversion must keep the caller's record intact.
+func TestOwnershipTakeString(t *testing.T) {
+	beforeC, beforeP := runtime.OwnershipPoolBits()
+	for _, n := range []int{1, 63, 64, 65, 255, 256, 257, 4095, 4096, 4097, 8192, 8193, 65536} {
+		base := runtime.OwnershipAlloc(uintptr(n))
+		b := unsafe.Slice((*byte)(base), n)
+		for i := range b {
+			b[i] = byte(i + 1)
+		}
+		for _, src := range [][]byte{nil, b[:0], b[:n-1], b[1:], bytes.Repeat([]byte{'x'}, n)} {
+			s, p, size := runtime.OwnershipTakeString(src, base, uintptr(n))
+			if p != base || size != uintptr(n) || s != string(src) || len(s) > 0 && unsafe.StringData(s) == unsafe.SliceData(src) {
+				t.Fatalf("copy of %d bytes with %d-byte record: base %p, size %d", len(src), n, p, size)
+			}
+			runtime.OwnershipFreeString(s)
+		}
+		want := string(b)
+		s, p, size := runtime.OwnershipTakeString(b, base, uintptr(n))
+		if p != nil || size != 0 || unsafe.StringData(s) != unsafe.SliceData(b) || s != want {
+			t.Fatalf("transfer of %d bytes: base %p, size %d", n, p, size)
+		}
+		runtime.OwnershipFreeString(s)
+		if c, p := runtime.OwnershipPoolBits(); c != beforeC || p != beforeP {
+			t.Fatalf("unreleased storage after %d bytes", n)
+		}
+	}
+}

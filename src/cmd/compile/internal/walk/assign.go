@@ -491,9 +491,9 @@ func appendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 	l2 = cheapExpr(l2, init)
 	n.Args[1] = l2
 
+	var owned *ir.Name
+	var args ir.Nodes
 	if base.Flag.Ownership {
-		// A growth can retire l2's backing array. Keep growth and
-		// the possibly overlapping copy in one runtime operation.
 		record := typecheck.Target.OwnershipAppends[n]
 		elem := l1.Type().Elem()
 		if record == nil || record.Curfn != ir.CurFunc || elem.HasPointers() {
@@ -502,7 +502,13 @@ func appendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 		}
 		ptr, count := backingArrayPtrLen(l2)
 		fn := typecheck.LookupRuntime("ownershipAppendSlice", elem, ptr.Type().Elem(), record.Type(), elem)
-		return mkcall1(fn, n.Type(), init, l1, ptr, count, ir.NewUintptr(n.Pos(), elem.Size()), typecheck.NodAddr(record))
+		args = ir.Nodes{l1, ptr, count, ir.NewUintptr(n.Pos(), elem.Size()), typecheck.NodAddr(record)}
+		// Without optimization the extra temporaries for an in-place
+		// copy can force the program onto a larger stack.
+		if base.Flag.N != 0 {
+			return mkcall1(fn, n.Type(), init, args...)
+		}
+		owned = fn
 	}
 
 	var nodes ir.Nodes
@@ -536,6 +542,27 @@ func appendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 	slice := ir.NewSliceExpr(base.Pos, ir.OSLICE, s, nil, newLen, nil)
 	slice.SetBounded(true)
 	nif.Body = []ir.Node{ir.NewAssignStmt(base.Pos, s, slice)}
+
+	if owned != nil {
+		// Without growth, the old storage remains live and copy handles
+		// overlap. Use the saved header s so even append(x, x...) reads
+		// the original length from the source.
+		start := ir.NewBinaryExpr(base.Pos, ir.OSUB, newLen, ir.NewUnaryExpr(base.Pos, ir.OLEN, l2))
+		tail := ir.NewSliceExpr(base.Pos, ir.OSLICE, s, start, nil, nil)
+		tail.SetBounded(true)
+		nif.Body.Append(ir.NewBinaryExpr(base.Pos, ir.OCOPY, tail, l2))
+
+		// Growth may retire the source. Keep its copy and the release
+		// together in the runtime, with the original header as input.
+		args[0] = s
+		call := typecheck.Call(n.Pos(), owned, args, false)
+		nif.Else = ir.Nodes{ir.NewAssignStmt(n.Pos(), s, call)}
+		nodes.Append(nif)
+		typecheck.Stmts(nodes)
+		walkStmtList(nodes)
+		init.Append(nodes...)
+		return s
+	}
 
 	// else { s = growslice(oldPtr, newLen, oldCap, num, T) }
 	call := walkGrowslice(s, nif.PtrInit(), oldPtr, newLen, oldCap, num)

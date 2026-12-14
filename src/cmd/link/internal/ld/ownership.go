@@ -353,7 +353,9 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == makeSlice || target == clone || target == spread || target == grow || target == dropPtrs || mapEntry(target) || ownershipStringEntryPoint(ldr.SymName(target)) {
 				unit := ldr.SymUnit(s)
 				internal := unit != nil && unit.Lib.Pkg == "runtime" &&
-					(s == spread && target == grow || ownershipIndexCall(ldr.SymName(s), ldr.SymName(target)))
+					(s == spread && target == grow ||
+						ldr.SymName(s) == "runtime.ownershipTakeString" && ldr.SymName(target) == "runtime.ownershipBytesString" ||
+						ownershipIndexCall(ldr.SymName(s), ldr.SymName(target)))
 				if !isText || unit == nil || !unit.Lib.Ownership && !internal || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
 					Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
 				}
@@ -707,7 +709,7 @@ func ownershipIndexCall(from, to string) bool {
 
 func ownershipStringEntryPoint(name string) bool {
 	switch name {
-	case "runtime.ownershipConcat", "runtime.ownershipBytesString", "runtime.ownershipFreeString":
+	case "runtime.ownershipConcat", "runtime.ownershipBytesString", "runtime.ownershipTakeString", "runtime.ownershipFreeString":
 		return true
 	}
 	return false

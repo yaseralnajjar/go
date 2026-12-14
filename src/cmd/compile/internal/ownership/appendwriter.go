@@ -1,0 +1,297 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"go/constant"
+)
+
+// Bound the scratch array by the same 128-byte limit as a copied
+// aggregate. Width counts elements, not bytes.
+const maxAppendWidth = 128
+
+func appendSignature(fn *ir.Func, lowered bool) bool {
+	sig := fn.Type()
+	if fn.Sym().Linkname != "" || sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumParams() == 0 || sig.NumResults() != 1 || sig.Result(0).Sym != nil {
+		return false
+	}
+	first := sig.Param(0)
+	if !borrowFormal(first) || !view(first.Type) || !scalar(first.Type.Elem()) {
+		return false
+	}
+	for _, f := range sig.Params()[1:] {
+		if !scalar(f.Type) {
+			return false
+		}
+	}
+	if lowered {
+		return sig.Result(0).Type == types.Types[types.TINT]
+	}
+	return types.Identical(first.Type, sig.Result(0).Type)
+}
+
+func validAppendWriter(fn *ir.Func, fact ir.OwnershipSummary, lowered bool) bool {
+	if !appendSignature(fn, lowered) || fact.MinLength == 0 || fact.Result != 0 || fact.Unwinds || fact.WordOrder != 0 || fact.IntRange != nil {
+		return false
+	}
+	for _, bits := range fact.ReadOnly {
+		if bits != 0 {
+			return false
+		}
+	}
+	return fact.MinLength <= maxAppendWidth/uint64(fn.Type().Param(0).Type.Elem().Size())
+}
+
+// For a function of the form
+//
+//	func put(b []byte, v int) []byte { return append(b, byte(v)) }
+//
+// keep allocation, growth and cleanup in the caller. Pass a fresh
+// short array to put and receive the number of elements written.
+// The input header is invisible to this function on every path.
+func lowerAppendWriters(pkg *ir.Package) {
+	writers := make(map[*ir.Func]uint64)
+	for fn, fact := range pkg.OwnershipSummaries {
+		if fact.AppendWriter {
+			writers[fn] = fact.MinLength
+		}
+	}
+	tails := make(map[*ir.CallExpr]bool)
+	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
+		if recursive {
+			return
+		}
+		for _, fn := range group {
+			if !concreteBody(fn) || fn.Pragma&^ir.Noinline != 0 || !appendSignature(fn, false) {
+				continue
+			}
+			width, returns := appendWidth(fn, writers)
+			if width == 0 {
+				continue
+			}
+			writers[fn] = width
+			saveSummary(pkg, fn, ir.OwnershipSummary{AppendWriter: true, MinLength: width})
+			ir.WithFunc(fn, func() {
+				for _, ret := range returns {
+					call := ret.Results[0].(*ir.CallExpr)
+					if call.Op() != ir.OAPPEND {
+						tails[call] = true
+						call.SetType(types.Types[types.TINT])
+						continue
+					}
+					// Scratch cannot alias a scalar argument. Emit stores in
+					// argument order, before the return's own cleanup.
+					for i, arg := range call.Args[1:] {
+						dst := ir.NewIndexExpr(call.Pos(), call.Args[0], ir.NewInt(call.Pos(), int64(i)))
+						ret.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(call.Pos(), dst, arg)))
+					}
+					ret.Results[0] = ir.NewBasicLit(call.Pos(), types.Types[types.TINT], constant.MakeInt64(int64(len(call.Args)-1)))
+				}
+			})
+		}
+	})
+	if len(writers) == 0 {
+		return
+	}
+	for fn := range writers {
+		replaceResults(fn, 1, types.TINT)
+	}
+	encoded := make(map[*ir.Name]bool)
+	for _, fn := range pkg.Funcs {
+		ir.WithFunc(fn, func() {
+			var edit func(ir.Node) ir.Node
+			edit = func(n ir.Node) ir.Node {
+				if dst, call := appendAssignment(fn, n); call != nil {
+					if width := writers[directTarget(call)]; width != 0 {
+						encoded[dst] = true
+						tails[call] = true
+						return appendOutput(fn, dst, call, width)
+					}
+				}
+				ir.EditChildrenWithHidden(n, edit)
+				return n
+			}
+			for i, n := range fn.Body {
+				fn.Body[i] = edit(n)
+			}
+		})
+	}
+	// No function value, deferred call or hidden argument may retain
+	// a reference expecting the original slice result convention.
+	var visit func(ir.Node, ir.Node) bool
+	visit = func(n, parent ir.Node) bool {
+		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && writers[x.Func] != 0 {
+			call, ok := parent.(*ir.CallExpr)
+			if !ok || !tails[call] || call.Fun != x {
+				reject(parent, "append helper requires a direct assignment to its first argument")
+			}
+		}
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n) })
+	}
+	for _, fn := range pkg.Funcs {
+		for _, stmt := range fn.Body {
+			visit(stmt, fn)
+		}
+	}
+	// Check source observations before allocation lowering adds its
+	// own cap calls to initialize the cleanup record.
+	for _, fn := range pkg.Funcs {
+		for _, p := range fn.Dcl {
+			if encoded[p] {
+				checkAppendCapacity(fn, encoded)
+				break
+			}
+		}
+	}
+}
+
+func appendAssignment(fn *ir.Func, n ir.Node) (*ir.Name, *ir.CallExpr) {
+	as, ok := n.(*ir.AssignStmt)
+	if !ok || as.Def || len(as.Init()) != 0 {
+		return nil, nil
+	}
+	call, ok := as.Y.(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC || call.GoDefer || len(call.Init()) != 0 || len(call.Args) == 0 {
+		return nil, nil
+	}
+	dst, ok := as.X.(*ir.Name)
+	if !ok || dst.Class != ir.PAUTO || dst.Curfn != fn || dst.IsClosureVar() || call.Args[0] != dst {
+		return nil, nil
+	}
+	return dst, call
+}
+
+// All uses of p must be the first operand of a returned append or a
+// forwarded writer. In particular no argument or branch can read p.
+func appendWidth(fn *ir.Func, writers map[*ir.Func]uint64) (uint64, []*ir.ReturnStmt) {
+	p, ok := fn.Type().Param(0).Nname.(*ir.Name)
+	if !ok || p.Addrtaken() || p.IsClosureVar() {
+		return 0, nil
+	}
+	var returns []*ir.ReturnStmt
+	var width uint64
+	var invalid func(ir.Node) bool
+	invalid = func(n ir.Node) bool {
+		if n == p || n.Op() == ir.ODEFER || n.Op() == ir.OGO || n.Op() == ir.OCLOSURE {
+			return true
+		}
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok {
+			return ir.DoChildrenWithHidden(n, invalid)
+		}
+		if len(ret.Results) != 1 || len(ret.Init()) != 0 {
+			return true
+		}
+		call, ok := ret.Results[0].(*ir.CallExpr)
+		if !ok || len(call.Args) == 0 || call.Args[0] != p || call.GoDefer || call.IsDDD ||
+			len(call.Init()) != 0 || len(call.KeepAlive) != 0 {
+			return true
+		}
+		if call.RType != nil {
+			// A nongeneric append carries a static type descriptor.
+			addr, ok := call.RType.(*ir.AddrExpr)
+			if !ok || call.Op() != ir.OAPPEND || addr.Op() != ir.OADDR || len(addr.Init()) != 0 {
+				return true
+			}
+			if _, ok := addr.X.(*ir.LinksymOffsetExpr); !ok || len(addr.X.Init()) != 0 {
+				return true
+			}
+		}
+		count := writers[directTarget(call)]
+		if call.Op() == ir.OAPPEND {
+			count = uint64(len(call.Args) - 1)
+		}
+		if count == 0 || count > maxAppendWidth/uint64(p.Type().Elem().Size()) {
+			return true
+		}
+		for _, v := range call.Args[1:] {
+			// Splitting the append into stores must not move a read
+			// past a call or a channel receive in a later operand.
+			if invalid(v) || call.Op() == ir.OAPPEND && ir.Any(v, func(x ir.Node) bool {
+				_, call := x.(*ir.CallExpr)
+				return call || x.Op() == ir.ORECV || len(x.Init()) != 0
+			}) {
+				return true
+			}
+		}
+		width = max(width, count)
+		returns = append(returns, ret)
+		return false
+	}
+	for _, stmt := range fn.Body {
+		if invalid(stmt) {
+			return 0, nil
+		}
+	}
+	return width, returns
+}
+
+func appendOutput(fn *ir.Func, dst *ir.Name, call *ir.CallExpr, width uint64) ir.Node {
+	pos := call.Pos()
+	init := ir.NewAssignStmt(pos, nil, nil)
+	buf := bindOwnerSlot(fn, init, types.NewArray(dst.Type().Elem(), int64(width)))
+	call.Args[0] = typecheck.Expr(ir.NewSliceExpr(pos, ir.OSLICE, buf, nil, nil, nil))
+	call.SetType(types.Types[types.TINT])
+	as := ir.NewAssignStmt(pos, nil, call)
+	n := bindOwnerSlot(fn, as, types.Types[types.TINT])
+	positive := ir.NewBinaryExpr(pos, ir.OGT, n, ir.NewInt(pos, 0))
+	fits := ir.NewBinaryExpr(pos, ir.OLE, n, ir.NewInt(pos, int64(width)))
+	valid := ir.NewLogicalExpr(pos, ir.OANDAND, positive, fits)
+	src := ir.NewSliceExpr(pos, ir.OSLICE, buf, nil, n, nil)
+	grow := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{dst, src})
+	grow.IsDDD = true
+	update := ir.NewAssignStmt(pos, dst, grow)
+	return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{init, as, ir.NewIfStmt(pos, valid, ir.Nodes{update}, nil)}))
+}
+
+// verifyAppendReturns rechecks the count published to a caller after
+// lowering. Each return must either forward a checked count or initialize
+// exactly the prefix it claims, with no gaps or duplicate destinations.
+func verifyAppendReturns(pkg *ir.Package, fn *ir.Func) {
+	fact := pkg.OwnershipSummaries[fn]
+	if !fact.AppendWriter {
+		return
+	}
+	p := fn.Type().Param(0).Nname.(*ir.Name)
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		if ret, ok := n.(*ir.ReturnStmt); ok && !validAppendReturn(pkg, p, fact.MinLength, ret) {
+			reject(ret, "append helper did not initialize the returned prefix")
+		}
+	})
+}
+
+func validAppendReturn(pkg *ir.Package, p *ir.Name, width uint64, ret *ir.ReturnStmt) bool {
+	if len(ret.Results) != 1 {
+		return false
+	}
+	result := ret.Results[0]
+	if fn := directTarget(result); fn != nil {
+		fact := pkg.OwnershipSummaries[fn]
+		call := result.(*ir.CallExpr)
+		return fact.AppendWriter && validAppendWriter(fn, fact, true) && fact.MinLength <= width &&
+			call.Type() == types.Types[types.TINT] && len(call.Args) == fn.Type().NumParams() &&
+			call.Args[0] == p && types.Identical(p.Type(), fn.Type().Param(0).Type) &&
+			!call.IsDDD && !call.GoDefer && call.RType == nil && len(call.KeepAlive) == 0 &&
+			len(ret.Init()) == 0 && len(call.Init()) == 0
+	}
+	count := bound(result, -1)
+	if count <= 0 || uint64(count) > width || int64(len(ret.Init())) != count || len(result.Init()) != 0 {
+		return false
+	}
+	for i, n := range ret.Init() {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok || as.Def || as.Y == nil || len(as.Init()) != 0 {
+			return false
+		}
+		dst, ok := as.X.(*ir.IndexExpr)
+		if !ok || dst.Op() != ir.OINDEX || dst.X != p || len(dst.Init()) != 0 || len(dst.Index.Init()) != 0 || bound(dst.Index, -1) != int64(i) {
+			return false
+		}
+	}
+	return true
+}

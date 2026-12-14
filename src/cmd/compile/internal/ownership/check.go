@@ -106,6 +106,10 @@ func Check(pkg *ir.Package) {
 	if base.Errors() != before {
 		return
 	}
+	lowerAppendWriters(pkg)
+	if base.Errors() != before {
+		return
+	}
 	lowerRecordFactories(pkg)
 	if base.Errors() != before {
 		return
@@ -203,6 +207,7 @@ func Check(pkg *ir.Package) {
 	if base.Errors() != before {
 		return
 	}
+	writerPrefixes(pkg)
 	phases := planCompute(checked, functions)
 	for _, fn := range checked {
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
@@ -261,10 +266,12 @@ func Check(pkg *ir.Package) {
 		c.frame = frameBindings(fn)
 		c.reborrows = inferReborrows(fn, c.ownedMaps)
 		if c.frame != nil {
-			// Only direct slice views have an independent lifetime
-			// check in a frame with returned allocations.
+			// Only views of frame allocations or stack arrays
+			// have an independent check in an allocation frame.
 			for v, l := range c.reborrows {
-				if !view(l.root.Type()) || c.frame[l.root] == nil {
+				frameLoan := view(l.root.Type()) && c.frame[l.root] != nil
+				arrayView := view(v.Type()) && l.root.Type().IsArray()
+				if !frameLoan && !arrayView {
 					delete(c.reborrows, v)
 				}
 			}
@@ -275,6 +282,7 @@ func Check(pkg *ir.Package) {
 			c.joined = inferJoinedLoans(fn)
 		}
 		c.localBorrows = localBorrows(fn, c.joined)
+		c.recordArrayViews()
 		if base.Errors() != before {
 			continue
 		}
@@ -364,6 +372,7 @@ func Check(pkg *ir.Package) {
 				guard = rangeGuard(fn, r)
 			}
 			fn.Body = c.block(fn.Body)
+			verifyAppendReturns(pkg, fn)
 			if guard != nil {
 				fn.Body = append(ir.Nodes{guard}, fn.Body...)
 			}
@@ -394,6 +403,9 @@ func Check(pkg *ir.Package) {
 				c.finishChannels()
 			}
 			if len(c.growing) != 0 && base.Errors() == 0 {
+				if c.frame == nil && len(c.reborrows) != 0 {
+					c.verifyGrowingViews()
+				}
 				if problem := verifyPointerSlices(fn, c.growing); problem != "" {
 					reject(fn, "pointer slice verification failed: "+problem)
 				}
@@ -452,7 +464,7 @@ func Check(pkg *ir.Package) {
 	writes := effects.check()
 	if base.Errors() == 0 && base.Flag.LowerL != 0 && len(pkg.OwnershipAppends) != 0 {
 		for _, fn := range pkg.Funcs {
-			checkAppendCapacity(fn)
+			checkAppendCapacity(fn, nil)
 		}
 	}
 	base.Ctxt.Ownership = base.Errors() == 0

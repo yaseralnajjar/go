@@ -188,3 +188,82 @@ func hasContract(pkg *ir.Package) bool {
 	}
 	return false
 }
+
+// A conditional encoder can write a different number of elements on
+// each branch. Require space for the largest write on any path. Analyze
+// callees first so a fast path and its slow helper share one obligation.
+// Keep existing unwind edges: a short input may be deliberately recovered.
+func writerPrefixes(pkg *ir.Package) {
+	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
+		if recursive {
+			return
+		}
+		for _, fn := range group {
+			if !concreteBody(fn) || !prefixCandidate(fn) {
+				continue
+			}
+			fact := pkg.OwnershipSummaries[fn]
+			if fact.MinLength != 0 || fact.Unwinds || fact.Result != 0 || fact.IntRange != nil {
+				continue
+			}
+			if need := writerLength(pkg, fn); need != 0 {
+				fact.MinLength = need
+				saveSummary(pkg, fn, fact)
+			}
+		}
+	})
+}
+
+func writerLength(pkg *ir.Package, fn *ir.Func) uint64 {
+	p, ok := fn.Type().Param(0).Nname.(*ir.Name)
+	if !ok || p.Addrtaken() || ir.Reassigned(p) {
+		return 0
+	}
+	var need uint64
+	var writes bool
+	var invalid func(ir.Node, ir.Node, ir.Node) bool
+	invalid = func(n, parent, outer ir.Node) bool {
+		if n != p {
+			if n.Op() == ir.ODEFER {
+				return true
+			}
+			return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return invalid(child, n, parent) })
+		}
+		switch use := parent.(type) {
+		case *ir.IndexExpr:
+			// Also allow the explicit bounds hints preceding a store.
+			as, ok := outer.(*ir.AssignStmt)
+			if !ok || use.Op() != ir.OINDEX || use.X != p || as.X != use && !(ir.IsBlank(as.X) && as.Y == use) {
+				return true
+			}
+			i := bound(use.Index, -1)
+			if i < 0 || i >= maxOwnedBytes/use.Type().Size() {
+				return true
+			}
+			need = max(need, uint64(i+1))
+			writes = writes || as.X == use
+		case *ir.CallExpr:
+			target := directTarget(use)
+			if target == nil || target.Type().Recv() != nil || len(use.Args) == 0 || use.Args[0] != p || use.GoDefer {
+				return true
+			}
+			minLength := pkg.OwnershipSummaries[target].MinLength
+			if minLength == 0 {
+				return true
+			}
+			need = max(need, minLength)
+		default:
+			return true
+		}
+		return false
+	}
+	for _, stmt := range fn.Body {
+		if invalid(stmt, nil, nil) {
+			return 0
+		}
+	}
+	if !writes {
+		return 0
+	}
+	return need
+}

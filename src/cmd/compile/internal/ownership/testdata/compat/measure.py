@@ -36,6 +36,37 @@ cases = {
     "utf16.IsSurrogate": ("unicode/utf16", "", "utf16.IsSurrogate(0xd801) && !utf16.IsSurrogate(127)"),
     "strings.EqualFold": ("strings", "", 'strings.EqualFold("ΣK", "ςk") && !strings.EqualFold("ß", "SS")'),
     "unicode.SimpleFold": ("unicode", "", "unicode.SimpleFold('k') == 'K' && unicode.ToLower('Σ') == 'σ' && unicode.ToTitle('ǆ') == 'ǅ'"),
+    "strings.ToLower, ToUpper and ToTitle": (
+        "strings",
+        """func change() bool {
+            a:=strings.ToLower("ΣK")
+            b:=strings.ToUpper("ǆς")
+            c:=strings.ToTitle("ǆa")
+            return a=="σk" && b=="ǄΣ" && c=="ǅA"
+        }""",
+        "change()",
+    ),
+    "utf8.AppendRune": (
+        "unicode/utf8",
+        """func appendChars() bool {
+            var b []byte
+            b=utf8.AppendRune(b,0x1f553)
+            b=utf8.AppendRune(b,0xd800)
+            s:=string(b)
+            return s=="🕓�"
+        }""",
+        "appendChars()",
+    ),
+    "utf8.EncodeRune": (
+        "unicode/utf8",
+        """func encode() bool {
+            var b [5]byte
+            p:=b[1:]
+            n:=utf8.EncodeRune(p,0x10ffff)
+            return n==4 && b[0]==0 && b[1]==0xf4 && b[2]==0x8f && b[4]==0xbf
+        }""",
+        "encode()",
+    ),
     "utf8.DecodeRune": (
         "unicode/utf8",
         """func decode() bool {
@@ -60,6 +91,16 @@ cases = {
             return utf8.RuneCount(p)==4 && utf8.RuneCountInString(string(p[1:]))==3
         }""",
         "count()",
+    ),
+    "bytes.Equal with converted strings": (
+        "bytes",
+        """func checkBytes(s string) bool {
+            b:=[]byte(s)
+            prefix:=[]byte("Go")
+            target:=[]byte("Go🎈")
+            return bytes.HasPrefix(b,prefix) && bytes.Equal(b,target)
+        }""",
+        'checkBytes("Go🎈")',
     ),
     "bytes.Index": (
         "bytes",

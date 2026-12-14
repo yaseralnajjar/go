@@ -256,15 +256,25 @@ func main(){
 	checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 write -1 -A", 8193)
 }
 
-// The result owns its copy, including when a full alias is returned.
-// The source must be released before the caller observes the result,
-// and the caller must release the result after the write.
+// A result can take the complete source allocation immediately before
+// its release. A write after the conversion or unused capacity requires
+// a separate copy. The caller must release the result after the write.
 func TestSizedSnapshotRelease(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct {
 		name, src, events string
 		sizes             []int
 	}{
+		{"take", `func copyBytes(s string)string{
+ b:=make([]byte,len(s))
+ copy(b,s)
+ return string(b)
+ }`, "1 write -1", []int{8193}},
+		{"spare", `func copyBytes(s string)string{
+ b:=make([]byte,0,len(s))
+ if len(s)>8193{b=append(b,s[:8193]...)}
+ return string(b)
+ }`, "1 2 -1 write -2", []int{8194, 8193}},
 		{"source", `func copyBytes(s string)string{
  b:=make([]byte,len(s))
  copy(b,s)
@@ -280,14 +290,18 @@ func TestSizedSnapshotRelease(t *testing.T) {
  return string(b)
  }`, "1 2 -1 write -2", []int{8193, 8193}},
 		{"replace", `import "strings"
- func copyBytes(s string)string{return strings.ReplaceAll(s,"a","b")}`, "1 2 -1 write -2", []int{8193, 8193}},
+ func copyBytes(s string)string{return strings.ReplaceAll(s,"a","b")}`, "1 write -1", []int{8193}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := "a"
 			if tc.name == "replace" {
 				text = "b"
 			}
-			src := "package main\n" + tc.src + "\nfunc main(){x:=copyBytes(\"" + strings.Repeat("a", 8193) + "\");if x==\"" + strings.Repeat(text, 8193) + "\"{println(\"pass\")}}"
+			size := 8193
+			if tc.name == "spare" {
+				size++
+			}
+			src := "package main\n" + tc.src + "\nfunc main(){x:=copyBytes(\"" + strings.Repeat("a", size) + "\");if x==\"" + strings.Repeat(text, 8193) + "\"{println(\"pass\")}}"
 			write(t, dir, "main.go", src)
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
@@ -304,5 +318,26 @@ func TestSizedSnapshotRelease(t *testing.T) {
 				checkOwnershipMappingTrace(t, app, events, tc.sizes...)
 			}
 		})
+	}
+}
+
+func TestStringBytesRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func run(s string)string{
+	b:=[]byte(s)
+	if len(b)>0{b[0]='b'}
+	return string(b)
+}
+func main(){
+	s:="`+strings.Repeat("a", 8193)+`"
+	t:=run(s)
+	if len(s)==8193&&len(t)==8193&&s[0]=='a'&&t[0]=='b'&&t[8192]=='a'{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 write -1", 8193)
 	}
 }

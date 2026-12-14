@@ -74,12 +74,23 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 	if currentLength(n.Max, x) {
 		limit = e.length
 	}
-	// An unmodified range key is nonnegative. It can bound a prefix
-	// against a constant capacity even when the current length is smaller.
-	if key, ok := n.High.(*ir.Name); ok && lo == 0 && n.Max == nil {
-		if end := bound(c.rangeBounds[key], -1); end > 0 && end-1 <= e.capacity {
+	// A stable endpoint with both an upper and a lower bound can
+	// select a prefix even when the length is not a constant. Keep
+	// only the minimum guaranteed length of the resulting view.
+	if key, ok := n.High.(*ir.Name); ok && n.Max == nil {
+		minimum, maximum := c.integerBounds(key)
+		if lo >= 0 && lo <= minimum && minimum <= maximum && maximum <= e.capacity {
 			n.SetBounded(true)
-			return extent{capacity: e.capacity}
+			return extent{minimum - lo, e.capacity - lo}
+		}
+		// A comparison between immutable endpoints can order the
+		// interval even if the lower endpoint has no constant ceiling.
+		if start, ok := n.Low.(*ir.Name); ok && maximum <= e.capacity {
+			lower, _ := c.integerBounds(start)
+			if lower >= 0 && (start == key || slices.Contains(c.limits, sliceLimit{low: start, high: key})) {
+				n.SetBounded(true)
+				return extent{}
+			}
 		}
 	}
 	if window, ok := c.offsetWindow(n, e.capacity); ok {

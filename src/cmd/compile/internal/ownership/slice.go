@@ -60,10 +60,17 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		return n
 	}
 	if source, ok := c.reborrows[p]; ok && p.Defn == n {
-		l := source
-		e := c.extents[l.root]
-		if call, ok := n.Y.(*ir.CallExpr); ok && viewSource(call) == l.root {
+		// Extents are relative to the immediately preceding header.
+		// Access intervals are always relative to the original owner.
+		_, parent := frameViewBinding(n)
+		e := c.extents[parent]
+		var l loan
+		if call, ok := n.Y.(*ir.CallExpr); ok && parent != nil && viewSource(call) == parent {
 			c.checkedCall(call, false)
+			l = c.borrow(parent)
+			if l.root == nil {
+				return n
+			}
 			fn := directTarget(call)
 			bounds := typecheck.Target.OwnershipSummaries[fn].View
 			pkg := typecheck.Target
@@ -71,7 +78,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 				pkg.OwnershipViews = make(map[*ir.CallExpr]ir.OwnershipViewCall)
 			}
 			pkg.OwnershipViews[call] = ir.OwnershipViewCall{
-				Caller: c.fn, Callee: fn, Def: n, Source: l.root, Destination: p, Bounds: bounds,
+				Caller: c.fn, Callee: fn, Def: n, Source: parent, Destination: p, Bounds: bounds,
 			}
 			l, e = projectView(l, e, bounds)
 		} else {
@@ -80,7 +87,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 				e = c.viewExtent(slice)
 			}
 		}
-		if l.root != source.root || c.live[l.root] == 0 {
+		if l != source || !l.root.Type().IsArray() && c.live[l.root] == 0 {
 			reject(n, "slice view requires a live backing owner")
 			return n
 		}
@@ -99,7 +106,10 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		v.High != nil && len(v.High.Init()) == 0 && c.live[p] > 0 && c.frame[p] == nil && c.borrowRoots[p] == nil {
 		e := c.extents[p]
 		hi := bound(v.High, -1)
-		if v.Bounded() && c.handlesFault() || hi >= 0 && hi <= e.length || fromEnd(v.High, p, e.length) {
+		// A guarded endpoint can shorten a live owner. It must fit the
+		// current length even when the backing array has spare capacity.
+		low, high := c.integerBounds(v.High)
+		if v.Bounded() && c.handlesFault() || low >= 0 && low <= high && high <= e.length || fromEnd(v.High, p, e.length) {
 			// The guard checks a dynamic upper bound before updating the
 			// header. The resulting length need not be known statically.
 			c.value(v.High)

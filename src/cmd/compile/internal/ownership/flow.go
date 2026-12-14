@@ -43,6 +43,19 @@ type forwardFlow struct {
 	initializers map[*flowPoint][]flowInit
 }
 
+// The forward auditors all use the same graph builder. Register the
+// names of interest in uses before building the body.
+func newForwardGraph() *flowGraph {
+	return &flowGraph{
+		valid: true,
+		uses:  make(map[*ir.Name][]*flowPoint),
+		forward: &forwardFlow{
+			stmt: make(map[*flowPoint]ir.Node),
+			next: make(map[*flowPoint][]*flowPoint),
+		},
+	}
+}
+
 type flowInit struct {
 	body     ir.Nodes
 	optional bool

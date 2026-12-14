@@ -8,7 +8,7 @@ import "cmd/compile/internal/ir"
 
 // A view has no release obligation. Its only definition copies a live
 // slice header, adjusts the bounds or takes the address of one element.
-// Restrict the source to a direct owner to avoid losing its identity.
+// Return the immediate source so every link can be checked separately.
 func frameViewBinding(as *ir.AssignStmt) (dst, root *ir.Name) {
 	if !as.Def || as.Y == nil || len(as.Y.Init()) != 0 {
 		return nil, nil
@@ -53,19 +53,34 @@ func frameViewBinding(as *ir.AssignStmt) (dst, root *ir.Name) {
 	return dst, root
 }
 
-// Discover the actual view definitions in the lowered function. The
-// earlier backward analysis only decides which loans to admit at source.
+// Each projection borrows its immediate source, but only the first
+// view takes a snapshot of the owner's current storage generation.
+type viewBinding struct {
+	source, first, owner *ir.Name
+}
+
+// Rediscover the bindings from lowered declarations in source order.
+// No result from backward liveness is used to determine the owner.
 func (a *fixedAudit) findViews(fn *ir.Func) {
 	ir.VisitList(fn.Body, func(n ir.Node) {
-		if as, ok := n.(*ir.AssignStmt); ok {
-			dst, root := frameViewBinding(as)
-			if a.owners[root].def != nil {
-				if a.views == nil {
-					a.views = make(map[*ir.Name]*ir.Name)
-				}
-				a.views[dst] = root
-			}
+		as, ok := n.(*ir.AssignStmt)
+		if !ok {
+			return
 		}
+		dst, src := frameViewBinding(as)
+		if src == nil {
+			return
+		}
+		b := viewBinding{src, dst, src}
+		if parent, ok := a.views[src]; ok {
+			b.first, b.owner = parent.first, parent.owner
+		} else if a.owners[src].def == nil && a.storage[src] == nil {
+			return
+		}
+		if a.views == nil {
+			a.views = make(map[*ir.Name]viewBinding)
+		}
+		a.views[dst] = b
 	})
 }
 
@@ -75,19 +90,32 @@ func (a *fixedAudit) viewSource(n, parent ir.Node) bool {
 		return false
 	}
 	p, root := frameViewBinding(as)
-	return root != nil && a.views[p] == root
+	return root != nil && a.views[p].source == root
 }
 
-// Starting at entry and after every invalidation, look for a use
-// reachable without a new definition. An append can read a view as a
-// source before it replaces the backing array, so start on its outgoing
-// edge. The ordinary frame audit checks the owner is live at definition.
+// Ordinary local slices start with stack storage or a nil header.
+// Fixed allocation frames perform this audit later, after escape analysis.
+func (c *checker) verifyGrowingViews() {
+	a := fixedAudit{storage: c.growing}
+	a.findViews(c.fn)
+	for x, l := range c.reborrows {
+		if view(x.Type()) && c.growing[l.root] != nil && a.views[x].owner != l.root {
+			reject(x, "slice view lost its backing owner")
+			return
+		}
+	}
+	a.verifyViews(c.fn)
+	if a.problem != "" {
+		reject(a.at, a.problem)
+	}
+}
+
 func (a *fixedAudit) verifyViews(fn *ir.Func) {
 	if len(a.views) == 0 || a.problem != "" {
 		return
 	}
-	f := forwardFlow{stmt: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
-	g := flowGraph{valid: true, uses: make(map[*ir.Name][]*flowPoint), forward: &f}
+	g := newForwardGraph()
+	f := g.forward
 	for v := range a.views {
 		g.uses[v] = nil
 	}
@@ -96,31 +124,69 @@ func (a *fixedAudit) verifyViews(fn *ir.Func) {
 		a.fail(fn, "unknown control flow for slice view")
 		return
 	}
-	for v, root := range a.views {
-		if a.statements[v.Defn] == nil {
+	for v, b := range a.views {
+		if a.statements != nil && a.statements[v.Defn] == nil {
 			a.fail(v, "missing view declaration")
 			return
 		}
-		work := []*flowPoint{entry}
-		for p, n := range f.stmt {
-			if p.grow == root || p.def == root || a.free(n, root) {
-				work = append(work, f.next[p]...)
-			}
-		}
-		for len(work) > 0 {
-			p := work[len(work)-1]
-			work = work[:len(work)-1]
-			if p == nil || p.seen == v || p.def == v {
-				continue
-			}
-			p.seen = v
-			for _, use := range p.uses {
-				if use.root == v {
-					a.fail(v, "slice view used outside its backing allocation lifetime")
-					return
-				}
-			}
-			work = append(work, f.next[p]...)
+		if !a.validViewFlow(f, entry, v, b) {
+			a.fail(v, "slice view used outside its backing allocation lifetime")
+			return
 		}
 	}
+}
+
+// Follow each possible storage generation forward. A view of the
+// original stack buffer survives later growth, even if the view is
+// resliced after that growth. A view of owned storage does not.
+// Read the append operands before invalidating the old allocation.
+func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name, b viewBinding) bool {
+	type state struct {
+		at       *flowPoint
+		dynamic  bool // owner may have acquired replaceable storage
+		stable   bool // first view still refers to the stack buffer
+		released bool // an earlier cleanup retired this owner
+		live     bool
+	}
+	startsDynamic := a.owners[b.owner].def != nil
+	work := []state{{at: entry, dynamic: startsDynamic}}
+	seen := make(map[state]bool)
+	for len(work) > 0 {
+		s := work[len(work)-1]
+		work = work[:len(work)-1]
+		p := s.at
+		if p == nil || seen[s] {
+			continue
+		}
+		seen[s] = true
+		if !s.live {
+			for _, use := range p.uses {
+				if use.root == v {
+					return false
+				}
+			}
+		}
+		// A zero-value declaration has no Def bit on its implicit store.
+		as, _ := f.stmt[p].(*ir.AssignStmt)
+		switch {
+		case p.def == b.owner || as != nil && as.X == b.owner && as.Y == nil:
+			s = state{dynamic: startsDynamic}
+		case a.free(f.stmt[p], b.owner):
+			s.live, s.released = false, true
+		case s.released && (p.def == v || p.def == b.first):
+			return false
+		case p.grow == b.owner:
+			s.dynamic = true
+			s.live = s.live && s.stable
+		case p.def == b.first:
+			s.stable, s.live = !s.dynamic, v == b.first
+		case p.def == v:
+			s.live = true
+		}
+		for _, next := range f.next[p] {
+			s.at = next
+			work = append(work, s)
+		}
+	}
+	return true
 }

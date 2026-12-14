@@ -4,7 +4,11 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"math"
+)
 
 // A pointer copy can borrow instead of transferring ownership when the
 // source is needed again and the copy never needs an independent owner.
@@ -15,6 +19,7 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 		place           loan
 		needed, overlap bool
 		exclusive       bool
+		first           *ir.Name // first view copied from the owner
 	}
 	var copies map[*ir.Name]*candidate
 	for _, q := range fn.Dcl {
@@ -33,6 +38,11 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 			src := def.Y
 			if expr, ok := src.(*ir.SliceExpr); ok {
 				src = expr.X
+				if addr, ok := src.(*ir.AddrExpr); ok && len(addr.Init()) == 0 && addr.X.Type().IsArray() && plain(addr.X.Type()) {
+					if root, ok := addr.X.(*ir.Name); ok {
+						place = whole(root)
+					}
+				}
 			}
 			if call, ok := src.(*ir.CallExpr); ok {
 				if x := viewSource(call); x != nil {
@@ -46,7 +56,10 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 			place = borrowSource(def.Y)
 		}
 		p := place.root
-		if p == nil || p.Curfn != fn || p.AutoTemp() || p.Addrtaken() || p.IsClosureVar() ||
+		// Slicing takes the array's address. Its storage cannot move
+		// independently of the frame, even when another view writes it.
+		arrayView := p != nil && view(q.Type()) && p.Type().IsArray()
+		if p == nil || p.Curfn != fn || p.AutoTemp() || p.Addrtaken() && !arrayView || p.IsClosureVar() ||
 			(p.Class != ir.PAUTO && p.Class != ir.PPARAM) {
 			continue
 		}
@@ -105,6 +118,34 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 		return nil
 	}
 
+	// Resolve each projection once. The source of a short declaration
+	// cannot refer to its own new binding. Header copies and projected
+	// intervals all use the same coordinates as the backing allocation.
+	var resolve func(*ir.Name) *candidate
+	resolve = func(x *ir.Name) *candidate {
+		c := copies[x]
+		if c.first == nil {
+			c.first = x
+			if parent := c.place.root; copies[parent] != nil {
+				prev := resolve(parent)
+				c.first, c.place = prev.first, prev.place
+			}
+			c.place = viewInterval(c.place, x.Defn.(*ir.AssignStmt).Y)
+		}
+		return c
+	}
+	for x, c := range copies {
+		if view(x.Type()) {
+			first := resolve(x).first
+			if first != x {
+				// A descendant keeps the first view live through its last use.
+				g.uses[first] = append(g.uses[first], g.uses[x]...)
+			}
+		} else if src := c.place.root; view(src.Type()) && copies[src] != nil {
+			c.place = c.place.relativeTo(resolve(src).place)
+		}
+	}
+
 	// A scalar read can coexist with a loan used only for scalar
 	// reads. Any other use requires exclusive access to its interval.
 	// Replacing the original slot invalidates the entire generation.
@@ -112,7 +153,7 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 	for x, uses := range g.uses {
 		alias := copies[x]
 		if view(x.Type()) {
-			if alias != nil {
+			if alias != nil && alias.first == x {
 				alias.overlap = g.invalidatesView(x, alias.place.root)
 			}
 			continue
@@ -122,6 +163,9 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 				return
 			}
 			for _, use := range p.uses {
+				if src := copies[use.root]; src != nil && src.first != nil {
+					use.loan = use.loan.relativeTo(src.place)
+				}
 				if (alias.exclusive || !use.read) && use.root == alias.place.root && use.intersects(alias.place) {
 					alias.overlap = true
 					return
@@ -140,7 +184,7 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 	}
 	var loans map[*ir.Name]loan
 	for q, c := range copies {
-		if c.needed && !c.overlap {
+		if c.needed && !c.overlap && (c.first == nil || !copies[c.first].overlap) {
 			if loans == nil {
 				loans = make(map[*ir.Name]loan)
 			}
@@ -148,6 +192,36 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 		}
 	}
 	return loans
+}
+
+// A slice grants access up to its capacity. Only a full slice
+// expression can narrow the upper bound. The forward checker will
+// independently compute the interval as it checks each operand.
+func viewInterval(base loan, rhs ir.Node) loan {
+	switch n := rhs.(type) {
+	case *ir.CallExpr:
+		if viewSource(n) != nil {
+			v := typecheck.Target.OwnershipSummaries[directTarget(n)].View
+			l, _ := projectView(base, extent{}, v)
+			return l
+		}
+	case *ir.SliceExpr:
+		width := n.Type().Elem().Size()
+		if width <= 0 || base.hi < 0 {
+			return base.unknown()
+		}
+		return base.elements(bound(n.Low, 0), bound(n.Max, (base.hi-base.lo)/width), width)
+	}
+	return base
+}
+
+// Translate a byte interval on a view to the original owner. An
+// unprojected use observes the complete capacity of the view.
+func (l loan) relativeTo(base loan) loan {
+	if l.lo == 0 && l.hi == math.MaxInt64 {
+		return base
+	}
+	return base.elements(l.lo, l.hi, 1)
 }
 
 // The forward check independently resolves the address using checker.borrow.
@@ -184,6 +258,11 @@ func reborrowUse(q *ir.Name, parent, grand ir.Node) bool {
 			return true
 		}
 		switch n := parent.(type) {
+		case *ir.AssignStmt:
+			if n.Def && n.Y == q {
+				_, source := frameViewBinding(n)
+				return source == q
+			}
 		case *ir.IndexExpr:
 			if f, ok := grand.(*ir.SelectorExpr); ok && f.Op() == ir.ODOT && f.X == n && scalar(f.Type()) {
 				return n.X == q && plain(n.Type())

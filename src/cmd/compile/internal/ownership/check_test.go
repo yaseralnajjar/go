@@ -674,6 +674,7 @@ func TestBorrowSummaryReader(t *testing.T) {
 		{"unknown", "GoOB\x7f\x04\x00\x03", "missing ownership summary"},
 		{"unrecognized", "test\x02\x04\x00\x03", "missing ownership summary"},
 		{"pointer result on scalar", summaryPrefix + "\x04\x01\x03", "result kind does not match signature"},
+		{"capacity proof without a slice", summaryPrefix + "\x04\x0d\x03", "invalid slice capacity signature"},
 		{"scalar", summaryPrefix + "\x04\x00\x07", "ineligible formal"},
 		{"blank", summaryPrefix + "\x04\x00\x0b", "ineligible formal"},
 		{"padding", summaryPrefix + "\x04\x00\x13", "invalid bitmap"},

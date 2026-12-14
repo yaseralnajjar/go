@@ -30,7 +30,7 @@ type fixedAudit struct {
 	storage     map[*ir.Name]*ir.Name       // growing slice to allocation record
 	records     map[*ir.Name]*ir.AssignStmt // allocation record to initializer
 	statements  map[ir.Node]ir.Node
-	views       map[*ir.Name]*ir.Name // direct slice view to its owner
+	views       map[*ir.Name]viewBinding
 	moves       map[*ir.Name]*ir.Name // destination to previous binding
 	slots       map[*ir.Name]int      // cleanup position of a moved allocation
 	defined     map[*ir.Name]bool
@@ -265,7 +265,7 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 		}
 		for _, stmt := range list {
 			if as, ok := stmt.(*ir.AssignStmt); ok {
-				if p, ok := as.X.(*ir.Name); ok && (a.owners[p].def == as || a.views[p] != nil && p.Defn == as) {
+				if p, ok := as.X.(*ir.Name); ok && (a.owners[p].def == as || a.views[p].source != nil && p.Defn == as) {
 					a.defined[p] = false
 				}
 			}
@@ -374,7 +374,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		}
 	}
 	if as, ok := n.(*ir.AssignStmt); ok {
-		if v, root := frameViewBinding(as); root != nil && a.views[v] == root {
+		if v, root := frameViewBinding(as); root != nil && a.views[v].source == root {
 			if _, seen := a.defined[v]; seen || !a.defined[root] || a.statements[as] != parent {
 				a.fail(as, "invalid slice view declaration")
 				return false
@@ -382,21 +382,21 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			a.defined[v] = true
 		}
 	}
-	if p, ok := n.(*ir.Name); ok && a.views[p] != nil {
+	if p, ok := n.(*ir.Name); ok && a.views[p].source != nil {
 		if decl, ok := parent.(*ir.Decl); ok && decl.X == p {
 			return true
 		}
-		valid := frameViewUse(p, parent)
+		valid := frameViewUse(p, parent) || a.viewSource(p, parent)
 		if p.Type().IsPtr() {
 			valid = localBorrowUse(p, p.Defn.(*ir.AssignStmt), parent, nil)
 		}
-		if !a.defined[p] || !a.defined[a.views[p]] || parent != p.Defn && !valid {
+		if !a.defined[p] || !a.defined[a.views[p].source] || parent != p.Defn && !valid {
 			a.fail(n, "invalid access to slice view")
 			return false
 		}
 		return true
 	}
-	if root := frameViewRoot(n); (a.owners[root].def != nil || a.views[root] != nil) && !frameViewUse(n, parent) && !a.viewSource(n, parent) {
+	if root := frameViewRoot(n); (a.owners[root].def != nil || a.views[root].source != nil) && !frameViewUse(n, parent) && !a.viewSource(n, parent) {
 		a.fail(n, "view of owned storage escapes")
 		return false
 	}

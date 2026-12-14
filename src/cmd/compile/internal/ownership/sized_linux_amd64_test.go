@@ -36,3 +36,28 @@ func main(){run()}`)
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 -1 3 4 -4 -3 write", 65537, 131086, 65537, 131086)
 	}
 }
+
+func TestVariableSliceRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func run(n,m int,fail bool)int{
+ if n<1||n>m||m>20000{return 0}
+ a:=make([]uint16,n,m)
+ a[0]=42
+ if fail{panic("stop")}
+ if len(a)!=n||cap(a)!=m{return 0}
+ return int(a[0])
+}
+func handle(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ if run(1,8201,false)==42{run(8202,8202,true)}
+}
+func main(){handle()}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 16402, 16404)
+	}
+}

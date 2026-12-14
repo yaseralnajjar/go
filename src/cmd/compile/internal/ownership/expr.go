@@ -614,7 +614,9 @@ func (c *checker) borrow(a ir.Node) loan {
 	case *ir.Name:
 		if x := c.borrowRoots[n]; x != nil {
 			if l, ok := c.reborrows[n]; ok {
-				c.ownerAt(x, n)
+				if !x.Type().IsArray() {
+					c.ownerAt(x, n)
+				}
 				return l
 			}
 			return whole(x)

@@ -52,3 +52,18 @@ func ownershipFreeString(s string) {
 		ownershipFree(unsafe.Pointer(unsafe.StringData(s)), uintptr(len(s)))
 	}
 }
+
+// The caller is about to release storage and return the result. A string
+// stores no capacity, so it can take over only a complete allocation.
+// A nil base denotes stack storage. A short result cannot own the unused
+// tail, even when it fits in the same size class.
+//
+//go:nosplit
+func ownershipTakeString(b []byte, storage *ownershipSliceStorage) string {
+	if len(b) == 0 || storage.bytes != uintptr(len(b)) || unsafe.Pointer(storage.base) != unsafe.Pointer(unsafe.SliceData(b)) {
+		return ownershipBytesString(b)
+	}
+	s := stringStruct{unsafe.Pointer(storage.base), len(b)}
+	*storage = ownershipSliceStorage{}
+	return *(*string)(unsafe.Pointer(&s))
+}
