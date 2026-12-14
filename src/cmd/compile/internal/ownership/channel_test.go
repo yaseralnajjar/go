@@ -316,7 +316,7 @@ func TestPrivateChannelRejections(t *testing.T) {
 		{"return", "c:=make(chan int,1);_ = func()chan int{return c}", "unsupported parameter or result type"},
 		{"pass", "c:=make(chan int,1);func(x chan int){close(x)}(c)", "unsupported parameter or result type"},
 		{"select", "c:=make(chan int,1);select{case c<-1:default:}", "unsupported statement SELECT"},
-		{"spawn", "c:=make(chan int,1);go func(){c<-1}()", "goroutines are unsupported"},
+		{"mutable capture", "c:=make(chan int,1);x:=1;go func(){c<-x}();x++", "goroutines are unsupported"},
 		{"reassign", "c:=make(chan int,1);c=make(chan int,2);close(c)", "fresh private"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

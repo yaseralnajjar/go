@@ -63,7 +63,9 @@ func mainProtocol(main *ir.Func) channelProtocol {
 			if len(args) != worker.Type().NumParams() {
 				return true
 			}
-			for i, param := range worker.Type().Params() {
+			params := WorkerParams(worker)
+			args = args[len(args)-len(params):]
+			for i, param := range params {
 				if !param.Type.IsChan() {
 					break
 				}

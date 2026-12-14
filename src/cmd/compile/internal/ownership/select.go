@@ -167,9 +167,20 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 			return nil, nil, nil
 		}
 		recv, ok := comm.Rhs[0].(*ir.UnaryExpr)
+		if !ok || recv.Op() != ir.ORECV || !c.shared[recv.X] || !handoffElement(recv.Type()) {
+			reject(comm, "select requires a named destination on the shared channel")
+			return nil, nil, nil
+		}
+		// A receive destination is evaluated only in the winning arm.
+		// Keep the store and any exceptional exit out of the probes.
+		if !comm.Def && len(comm.Init()) == 0 && ir.IsBlank(comm.Lhs[1]) {
+			as := ir.NewAssignStmt(comm.Pos(), comm.Lhs[0], recv)
+			if receiveIndex(as) != nil {
+				return typecheck.Stmt(as), recv.X, nil
+			}
+		}
 		dst, named := comm.Lhs[0].(*ir.Name)
-		if !ok || recv.Op() != ir.ORECV || !c.shared[recv.X] || !handoffElement(recv.Type()) || !named ||
-			!ir.IsBlank(dst) && !types.Identical(dst.Type(), recv.Type()) {
+		if !named || !ir.IsBlank(dst) && !types.Identical(dst.Type(), recv.Type()) {
 			reject(comm, "select requires a named destination on the shared channel")
 			return nil, nil, nil
 		}

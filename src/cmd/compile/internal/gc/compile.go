@@ -108,7 +108,7 @@ func prepareFunc(fn *ir.Func) {
 	// Check each final IR body, including generated functions, before walk
 	// lowers bounded range loops to general for loops.
 	if base.Flag.Ownership {
-		for _, param := range fn.Type().Params() {
+		for _, param := range ownership.WorkerParams(fn) {
 			if !param.Type.IsChan() {
 				break
 			}

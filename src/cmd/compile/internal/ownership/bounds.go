@@ -86,6 +86,15 @@ func faultOperand(stmt ir.Node) ir.Node {
 	return nil
 }
 
+// Unsigned comparison at full width also detects negative signed
+// indices, including those originally narrower than an int.
+func invalidIndex(idx *ir.IndexExpr) ir.Node {
+	pos := idx.Pos()
+	width := types.Types[types.TUINT64]
+	length := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OLEN, idx.X))
+	return ir.NewBinaryExpr(pos, ir.OGE, typecheck.Conv(idx.Index, width), typecheck.Conv(length, width))
+}
+
 // guardFault exposes the exceptional edge before committing a single store
 // or result. Leave other checks to Go and the linker's runtime-dependency
 // check. Only expand a compound assignment when reading its destination
@@ -125,7 +134,7 @@ func (c *checker) guardFault(stmt ir.Node) ir.Node {
 			n.Y = typecheck.Conv(n.Y, n.Y.Type().ToUnsigned())
 		}
 	case *ir.IndexExpr:
-		invalid = ir.NewBinaryExpr(pos, ir.OGE, unsigned(n.Index), length(n.X))
+		invalid = invalidIndex(n)
 		n.SetBounded(true)
 	case *ir.SliceExpr:
 		if n.High != nil {

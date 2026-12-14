@@ -49,8 +49,8 @@ Here the return transfers ownership to the caller. The assignment moves it from 
 | Owners | A declaration can acquire a fresh allocation, a pointer returned from a checked call, or another live owner. Returning an owner transfers it. A checked call that returns its input pointer can preserve the same owner in place. Whole local pointers can be replaced or swapped under the rules below. Local structs and arrays can contain independently owned fields and elements. First stores can occur in separate branches. |
 | Borrows | Pointer parameters and slice parameters borrow for one call. Taking a local address or slicing an array for a call needs no annotation. Read-only parameters can share a borrow, including those of concrete, directly imported functions with a checked summary. A write requires exclusive access to its field, array element, or slice capacity. Constant projections can prove disjointness. Closure captures and imported formals without a proof require exclusive access. |
 | Slices | Local zero values, constant-size and [length-based allocations](#allocating-and-borrowing-slice-elements), slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. Pointer-free slices support `copy` and `clear`. A local slice of integers, floating-point values, booleans or supported pointer-free records and arrays of 1 through 128 bytes can grow using `s = append(s, x, y)` or `s = append(s, src...)`. A [private slice of owned pointers](#slices-of-owned-pointers) can grow by transferring one owner at a time and replace individual elements at proven indices. A pointer-free local owner can shorten to a proved prefix while keeping its capacity. A local view can stay live across growth if it refers to the initial compiler-owned backing array. A view of dynamically grown storage must end before another append. |
-| Channels | A private buffered channel has constant positive capacity. Integer, floating-point and boolean elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive must bind a new owner. The checker rejects operations that could block or panic. |
-| Goroutines | Main can launch up to 64 named workers, including directly imported functions. Up to four new workers can run in parallel up to the first channel operation. They can share up to four channels of capacity 0 through 256 and take scalar arguments by value. Each message is a scalar or a unique heap owner. A `select` can mix up to 64 scalar and pointer communications, with or without a default case. Scalar and pointer channels support comma-ok receives. Pointer results need an immediate status test. A unique producer can close the channel under the rules below. |
+| Channels | A private buffered channel has constant positive capacity. Integer, floating-point and boolean elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive can bind a new owner or replace an initialized entry in a private pointer slice. The checker rejects operations that could block or panic. |
+| Goroutines | Main can launch up to 64 workers, including direct literals and checked generic or imported functions. Up to four new workers can run in parallel up to the first channel operation. They can share up to four channels of capacity 0 through 256 and take pointer-free value arguments. Each message is a scalar or a unique heap owner. A `select` can mix up to 64 scalar and pointer communications, with or without a default case. Scalar and pointer channels support comma-ok receives. Pointer results need an immediate status test. A unique producer can close the channel under the rules below. |
 | Maps | Fresh local maps with integer, boolean or immutable string keys and integer, floating-point or boolean values support indexing, comma-ok reads into scalar names, assignment, compound assignment, deletion, clearing and length. Named key, value and map types are supported. A private map can own pointers. Dynamic entries require guarded access. An unnamed map in a generic function can use directly instantiated keys of those types and scalar value parameters. |
 | Control flow | Conditionals, scalar switches and loops with scoped initializers, supported `for` and `range` loops, returns, and unlabeled break and continue. A conditional move leaves the original name usable only if every path that reaches the next use retains it. A [loop](loopowner.go) can move an enclosing heap owner if each continuation restores it before the next iteration. Breaks can leave a slot empty. |
 | Deferred calls | A direct named call or string print outside a loop can be deferred. A non-nested integer range over a constant of at most eight can also defer direct calls with integer, boolean or static string arguments and string prints. Arguments are evaluated at registration. On normal return, registered calls execute in reverse order before ownership cleanup. Borrowed storage must live through the call. |
@@ -696,11 +696,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v20-prefixes.json) accepted 11 of 16 programs, including `ring.Len` and `unicode.IsDigit`. All 16 ordinary binaries matched the official release. Five programs still fail the ownership checks, covering `binary.BigEndian`, `strings.Index`, `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse`.
+The [library qualification run](testdata/compat/linux-amd64-v20-workers.json) accepted 11 of 16 programs, including `ring.Len` and `unicode.IsDigit`. All 16 ordinary binaries matched the official release. Five programs still fail the ownership checks, covering `binary.BigEndian`, `strings.Index`, `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse`.
 
-The 62 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 248 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 63 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 252 ordinary builds matched Go 1.27.5 byte for byte. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v20-prefixes-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v20-prefixes-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v20-prefixes-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v20-prefixes-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v20-workers-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v20-workers-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v20-workers-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v20-workers-v4-benchmarks.json)
 
 The [CRC-32 workload](testdata/bench/checksum/main.go) checks 8 MiB of data against a reference checksum from zlib. The [51 alternating samples](testdata/bench/results/linux-amd64-v14-checksum.json) used one CPU and include startup. Compilation measures the main package without linking. Sampled peak RSS can miss short peaks.
 
@@ -1186,9 +1186,9 @@ When the only observation of the channel is a single receive inside the selected
 
 ### Shared channels and bounded workers
 
-Main can make up to four shared channels and start a named worker with a statement such as `go leaf.Worker(c, next(&seed), next(&seed))`. The compiler evaluates both calls in the parent, stores their results in typed static fields and emits a direct call to publish the worker. A compiler-generated function passes the saved scalars and channel handles to the original Go function on the worker’s stack. Either direction of channel narrowing is supported. The worker receives no references to parent storage. [Compiler lowering](handoff.go) · [Cross-package example](testdata/handoff/main.go)
+Main can make up to four shared channels and start a named worker with a statement such as `go leaf.Worker(c, next(&seed), next(&seed))`. The compiler evaluates both calls in the parent, stores their results in typed static fields and emits a direct call to publish the worker. A compiler-generated function passes the saved values and channel handles to the original Go function on the worker’s stack. Either direction of channel narrowing is supported. The worker receives no references to parent storage. [Compiler lowering](handoff.go) · [Cross-package example](testdata/handoff/main.go)
 
-Each launch passes distinct channels first, followed by scalar snapshots. A worker can receive on one channel and send on another. Different workers can share one or more of those channels. The compiler numbers channels by their first launch argument and requires each handle to come from a direct top-level make in main before its first launch. A worker receives only handles for its declared channels.
+Each launch passes distinct channels first, followed by snapshots of scalars or small pointer-free records and arrays. A worker can receive on one channel and send on another. Different workers can share one or more of those channels. The compiler numbers channels by their first launch argument and requires each handle to come from a direct top-level make in main before its first launch. A worker receives only handles for its declared channels.
 
 The runtime keeps separate buffers and wait queues for each channel. A goroutine can wait on at most one queue at a time. Its mailbox identifies the channel during matching and cancellation. Shutdown detaches waiters from their own queues before releasing blocked transfers and undelivered messages. A worker must have exclusive send rights on every channel it closes, including when the same worker function is used at several stages. See the [pipeline tests](pipeline_test.go) and [transfer traces](pipeline_linux_amd64_test.go).
 
@@ -1209,6 +1209,36 @@ for i := range 64 {
 	go send(c, i)
 }
 ```
+
+#### Captures and generic workers
+
+A [direct literal](workerliteral.go) can capture a channel handle and immutable values. A loop must use per-iteration variables. The compiler lifts the literal to a direct entry, passes the channel handles, preserves explicit argument order and copies the remaining values into the launch record. Mutating a captured variable in another closure, taking its address or capturing a slice fails the [capture checks](workerliteral_test.go). A pointer-free record or array must fit the same 128-byte limit as a value argument.
+
+```go
+c := make(chan int)
+for i := range 8 {
+    go func() { c <- i * i }()
+}
+```
+
+A [generic worker](genericworker_test.go) has an additional static dictionary parameter. It consumes no channel slot and carries no data from the parent's stack. The compiler checks the instantiated body and any generated forwarding wrapper. The [linker](../../../link/internal/ld/ownership.go) accepts read-only dictionaries with type descriptor references and unused zero words. Nested dictionaries and function entries are unsupported at this boundary.
+
+#### Receiving into an element
+
+A [direct receive](receivestore.go) can assign to a scalar array or slice element, or replace an owned pointer in a private slice. The container must have a stable name and the index must be a name or constant. In `a[i] = <-c`, the receive finishes before checking the destination. In a [select](selectaudit.go) only the selected receive evaluates its destination. A failed check leaves the old entry intact. The received owner has its own cleanup slot until the store succeeds. [Native traces](receivestore_linux_amd64_test.go) check release order on success, recovered bounds failures and cancellation before and after delivery. Closing a pointer channel still requires a guarded receive or range.
+
+The [owner fan-in workload](testdata/bench/ownerfanin/main.go) receives 131,072 owned pointers from 64 workers. One worker is generic and 63 are literals capturing a range key. Every receive replaces an initialized entry. The receiver checks the sum after all transfers. Each run alternated 51 samples per mode on one CPU with `GOMAXPROCS=1`. The first two runs overlapped compiler testing. The idle run followed the tests. Process time includes startup. Compiler time covers the main package without linking. Peak RSS is sampled.
+
+| Run | Mode | Median compile ms | Median wall ms | p95 wall ms | Median CPU ms | Median peak KiB | Transfers/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [First](testdata/bench/results/linux-amd64-v20-ownerfanin-first.json) | Ordinary | 13.90 | 27.39 | 81.46 | 21.46 | 2,896 | 4,784,699 |
+| [First](testdata/bench/results/linux-amd64-v20-ownerfanin-first.json) | Ownership | 15.20 | 16.31 | 50.24 | 13.29 | 384 | 8,035,147 |
+| [Repeat](testdata/bench/results/linux-amd64-v20-ownerfanin-repeat.json) | Ordinary | 22.27 | 40.66 | 77.45 | 30.58 | 2,900 | 3,223,915 |
+| [Repeat](testdata/bench/results/linux-amd64-v20-ownerfanin-repeat.json) | Ownership | 20.27 | 26.06 | 110.41 | 19.42 | 384 | 5,028,863 |
+| [Idle](testdata/bench/results/linux-amd64-v20-ownerfanin-idle.json) | Ordinary | 13.25 | 23.27 | 27.12 | 21.18 | 2,896 | 5,632,031 |
+| [Idle](testdata/bench/results/linux-amd64-v20-ownerfanin-idle.json) | Ownership | 13.06 | 14.54 | 19.82 | 12.88 | 384 | 9,013,347 |
+
+In the first two runs, ownership used less CPU and memory. The second run had higher p95 wall time under contention. Compare the idle measurements before drawing conclusions about latency. Reproduce with `python3 testdata/bench/measure.py "$GOROOT/bin/go" --samples 51 --workload ownerfanin` under the same CPU affinity.
 
 #### Parallel computation before communication
 

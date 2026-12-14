@@ -92,4 +92,44 @@ func TestSelectPointerAudit(t *testing.T) {
 			}
 		})
 	}
+
+	// A selected store must use the registered channel, the same index
+	// and the received slot. The failure path must still own the slot.
+	q.SetAutoTemp(true)
+	dst := name("dst", types.NewSlice(ptr))
+	other := name("other", dst.Type())
+	i := name("i", types.Types[types.TINT])
+	j := name("j", types.Types[types.TINT])
+	idx := ir.NewIndexExpr(pos, dst, i)
+	stop := ir.NewIfStmt(pos, cancelled, ir.Nodes{newGuard, ret}, nil)
+	fetch := ir.NewBlockStmt(pos, ir.Nodes{as, stop})
+	wide := func(x ir.Node) ir.Node { return ir.NewConvExpr(pos, ir.OCONV, types.Types[types.TUINT64], x) }
+	check := func(root, index ir.Node, drop ir.Node) ir.Node {
+		test := ir.NewBinaryExpr(pos, ir.OGE, wide(index), wide(ir.NewUnaryExpr(pos, ir.OLEN, root)))
+		return ir.NewIfStmt(pos, test, ir.Nodes{drop, ret}, nil)
+	}
+	bounds := check(dst, i, newGuard)
+	for _, tc := range []struct {
+		name                        string
+		target, index, clear, check ir.Node
+		want                        bool
+	}{
+		{"indexed", dst, i, q, bounds, true},
+		{"different target", other, i, q, bounds, false},
+		{"different index", dst, j, q, bounds, false},
+		{"wrong clear", dst, i, p, bounds, false},
+		{"different bound", dst, i, q, check(other, i, newGuard), false},
+		{"different checked index", dst, i, q, check(dst, j, newGuard), false},
+		{"wrong rollback", dst, i, q, check(dst, i, guard), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := call("ownershipReplacePointer", tc.target, tc.index, q, ir.NewUintptr(pos, 1))
+			clear := ir.NewAssignStmt(pos, tc.clear, ir.NewNilExpr(pos, ptr))
+			body := ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{fetch, tc.check, ir.NewBlockStmt(pos, ir.Nodes{store, clear})})}
+			slot, operations := selectedStore(body, idx)
+			if valid := slot == q && selectedPointer(operations, a, q, slot, false); valid != tc.want {
+				t.Fatalf("valid=%v, want %v", valid, tc.want)
+			}
+		})
+	}
 }

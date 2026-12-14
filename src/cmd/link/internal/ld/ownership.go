@@ -15,6 +15,7 @@ import (
 	"internal/abi/ownershipabi"
 	"internal/buildcfg"
 	"slices"
+	"strings"
 )
 
 const (
@@ -439,6 +440,45 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 }
 
+// A generic worker can receive a read-only dictionary of type descriptors.
+// The reader also reserves zero words for unused itab slots. Reject
+// references to mutable data, functions and nested dictionaries.
+func (ctxt *Link) ownershipWorkerDictionary(r loader.Reloc) bool {
+	ldr := ctxt.loader
+	d := r.Sym()
+	if r.Type() != objabi.R_PCREL || r.Add() != 0 || r.Siz() != 4 || !ldr.SymType(d).IsRODATA() ||
+		!strings.Contains(ldr.SymName(d), "."+objabi.GlobalDictPrefix+".") {
+		return false
+	}
+	word := int64(ctxt.Arch.PtrSize)
+	if ldr.SymSize(d)%word != 0 {
+		return false
+	}
+	for _, b := range ldr.Data(d) {
+		if b != 0 {
+			return false
+		}
+	}
+	rs := ldr.Relocs(d)
+	var end int64
+	for i := 0; i < rs.Count(); i++ {
+		ref := rs.At(i)
+		t := ref.Sym()
+		if t == 0 || !ldr.IsGoType(t) || !ldr.SymType(t).IsRODATA() || ref.Add() != 0 {
+			return false
+		}
+		if ref.Type() == objabi.R_USEIFACE && ref.Siz() == 0 {
+			continue
+		}
+		off := int64(ref.Off())
+		if ref.Type() != objabi.R_ADDR || int64(ref.Siz()) != word || off < end || off%word != 0 {
+			return false
+		}
+		end = off + word
+	}
+	return end != 0 && end <= ldr.SymSize(d)
+}
+
 // Recover every direct worker before checking incoming edges. The adapter
 // borrows no storage and cannot own any payload at a suspension.
 func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID, fatal loader.Sym) []loader.Sym {
@@ -492,6 +532,8 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 			}
 		case kind.IsRODATA() && refs.Count() == 0:
 			// A scalar constant cannot carry a reference into either stack.
+		case ctxt.ownershipWorkerDictionary(r):
+			// Static type descriptors for a checked instantiation.
 		default:
 			Exitf("ownership: worker adapter references unsupported data %s", ldr.SymName(target))
 		}

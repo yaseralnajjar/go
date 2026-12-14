@@ -1,0 +1,122 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"slices"
+
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// Lift direct go literals into ordinary worker entries before planning
+// close rights, argument storage, and cancellation. Never retain a
+// pointer into the launching frame. A channel capture becomes a handle
+// and a single-definition value becomes a per-launch snapshot.
+func lowerWorkerLiterals(pkg *ir.Package) {
+	if base.Ctxt.Pkgpath != "main" {
+		return
+	}
+	for _, fn := range pkg.Funcs {
+		if fn.Sym().Name != "main" || !concreteBody(fn) {
+			continue
+		}
+		var writes *ir.ReassignOracle
+		for _, stmt := range fn.Body {
+			var loop *ir.RangeStmt
+			if r, ok := stmt.(*ir.RangeStmt); ok && len(r.Body) == 1 {
+				loop, stmt = r, r.Body[0]
+			}
+			goStmt, ok := stmt.(*ir.GoDeferStmt)
+			if !ok || goStmt.Op() != ir.OGO {
+				continue
+			}
+			call, ok := goStmt.Call.(*ir.CallExpr)
+			if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.IsDDD {
+				continue
+			}
+			lit, ok := call.Fun.(*ir.ClosureExpr)
+			if !ok || len(lit.Init()) != 0 || lit.Func.ClosureParent != fn || lit.Func.OClosure != lit {
+				continue
+			}
+			if writes == nil {
+				writes = new(ir.ReassignOracle)
+				writes.Init(fn)
+			}
+			if !liftWorker(call, lit.Func, loop, writes) {
+				reject(goStmt, "goroutines are unsupported for this worker signature or capture")
+			}
+		}
+	}
+}
+
+// The original argument list remains in evaluation order between
+// captured channels and captured pointer-free values. Both groups contain
+// only names whose values cannot change while evaluating the call.
+type workerParams struct {
+	fields []*types.Field
+	decls  []*ir.Name
+	args   ir.Nodes
+}
+
+func liftWorker(call *ir.CallExpr, fn *ir.Func, loop *ir.RangeStmt, writes *ir.ReassignOracle) bool {
+	sig := fn.Type()
+	if sig.IsVariadic() || sig.NumResults() != 0 || sig.NumParams() != len(call.Args) || sig.Recv() != nil || sig.HasShape() ||
+		ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
+		return false
+	}
+	var handles, values workerParams
+	params := make(map[*ir.Name]*ir.Name)
+	for i, v := range fn.ClosureVars {
+		x := v.Outer
+		if x == nil || x.Curfn != fn.ClosureParent || x.Class != ir.PAUTO || x.AutoTemp() || x.IsClosureVar() || v.Canonical() != x || x.Addrtaken() || v.Addrtaken() || writes.Reassigned(x) {
+			return false
+		}
+		// Prior to Go 1.22 all iterations could refer to one variable.
+		if r, ok := x.Defn.(*ir.RangeStmt); ok && (loop != r || !r.Def || !r.DistinctVars || r.Key != x) {
+			return false
+		}
+		g := &values
+		if x.Type().IsChan() {
+			g = &handles
+		} else if !ValueCapture(x.Type()) {
+			return false
+		}
+		p := ir.NewNameAt(v.Pos(), typecheck.LookupNum(".capture", i), v.Type())
+		p.Class, p.Curfn = ir.PPARAM, fn
+		f := types.NewField(p.Pos(), p.Sym(), p.Type())
+		f.Nname = p
+		g.fields = append(g.fields, f)
+		g.decls = append(g.decls, p)
+		g.args = append(g.args, x)
+		params[v] = p
+	}
+	var replace func(ir.Node) ir.Node
+	replace = func(n ir.Node) ir.Node {
+		if x, ok := n.(*ir.Name); ok {
+			if p := params[x]; p != nil {
+				return p
+			}
+			return n
+		}
+		ir.EditChildrenWithHidden(n, replace)
+		return n
+	}
+	for _, stmt := range fn.Body {
+		ir.EditChildrenWithHidden(stmt, replace)
+	}
+	n := sig.NumParams()
+	fn.Dcl = slices.Concat(handles.decls, fn.Dcl[:n], values.decls, fn.Dcl[n:])
+	fn.ClosureVars = nil
+	fn.OClosure = nil
+	fn.ClosureParent = nil
+	fn.SetNeedctxt(false)
+	fn.Nname.SetType(types.NewSignature(nil, slices.Concat(handles.fields, sig.Params(), values.fields), nil))
+	call.Fun = fn.Nname
+	call.Args = slices.Concat(handles.args, call.Args, values.args)
+	return true
+}

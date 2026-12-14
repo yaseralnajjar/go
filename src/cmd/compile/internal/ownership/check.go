@@ -79,6 +79,7 @@ func Check(pkg *ir.Package) {
 	}
 	before := base.Errors()
 	lowerClosureResults(pkg)
+	lowerWorkerLiterals(pkg)
 	if base.Errors() != before {
 		return
 	}
@@ -163,6 +164,11 @@ func Check(pkg *ir.Package) {
 		}
 		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || !copyResults(fn.Type())) {
 			reject(fn, "multiple results require a named function returning integers or booleans or static strings")
+			continue
+		}
+		if call := workerWrapper(fn, functions); call != nil {
+			call.NoInline = true
+			fn.Pragma |= ir.Nosplit
 			continue
 		}
 		if call := cloneWrapper(fn); call != nil {

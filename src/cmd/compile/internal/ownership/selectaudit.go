@@ -22,6 +22,7 @@ func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.Swit
 	for i, cc := range sel.Cases {
 		var channel ir.Node
 		var owner *ir.Name
+		var target *ir.IndexExpr
 		send, sending := cc.Comm.(*ir.SendStmt)
 		if sending {
 			channel = send.Chan
@@ -30,19 +31,59 @@ func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.Swit
 			as := cc.Comm.(*ir.AssignListStmt)
 			channel = as.Rhs[0].(*ir.UnaryExpr).X
 			owner, _ = as.Lhs[0].(*ir.Name)
+			target, _ = as.Lhs[0].(*ir.IndexExpr)
 		}
 		if !channel.Type().Elem().IsPtr() {
 			continue
 		}
 		arm := sw.Cases[i]
+		body := arm.Body
+		if target != nil {
+			owner, body = selectedStore(body, target)
+		}
 		if owner == nil || !types.Identical(channel.Type().Elem(), owner.Type()) ||
 			i == len(register)-1 && len(arm.List) != 0 ||
 			i != len(register)-1 && (len(arm.List) != 1 || bound(arm.List[0], -1) != int64(i)) ||
 			!registeredPointer(register[i], channel, owner, i, sending) ||
-			!selectedPointer(arm.Body, channel, owner, c.dropSlot(owner), sending) {
+			!selectedPointer(body, channel, owner, c.dropSlot(owner), sending) {
 			reject(cc, "unverified pointer transfer in select")
 		}
 	}
+}
+
+// An indexed receive first owns the message in a private slot. The
+// slice verifier checks the bounds and the final store. Check that this
+// arm delivers to the same slot and the requested destination.
+func selectedStore(body ir.Nodes, idx *ir.IndexExpr) (*ir.Name, ir.Nodes) {
+	if len(body) == 0 {
+		return nil, nil
+	}
+	block, ok := body[0].(*ir.BlockStmt)
+	if !ok || len(block.Init()) != 0 || len(block.List) < 2 || len(block.List) > 3 {
+		return nil, nil
+	}
+	transfer, ok := block.List[len(block.List)-1].(*ir.BlockStmt)
+	if !ok || len(transfer.List) != 2 || borrowRuntimeCall(transfer.List[0]) != "ownershipReplacePointer" {
+		return nil, nil
+	}
+	args := transfer.List[0].(*ir.CallExpr).Args
+	if len(args) != 4 || args[0] != idx.X {
+		return nil, nil
+	}
+	if !sameReceiveIndex(args[1], idx.Index) {
+		return nil, nil
+	}
+	slot, ok := args[2].(*ir.Name)
+	if !ok || !slot.AutoTemp() || !clearedPointer(transfer.List[1], slot) {
+		return nil, nil
+	}
+	if len(block.List) == 3 {
+		guard, ok := block.List[1].(*ir.IfStmt)
+		if !ok || !validReceiveBounds(guard, idx.X, idx.Index, slot) {
+			return nil, nil
+		}
+	}
+	return slot, block.List
 }
 
 func selectAddress(n, x ir.Node) bool {

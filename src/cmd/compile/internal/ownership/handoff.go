@@ -30,28 +30,63 @@ func sentOwner(fn *ir.Func, send *ir.SendStmt) *ir.Name {
 	return p
 }
 
-// A worker takes one or more shared channels followed by scalar snapshots.
+// WorkerParams returns the application arguments counted by the launch
+// record and the worker channel ABI. A generic entry has a leading static
+// dictionary, never a channel or a value from the launching goroutine.
+func WorkerParams(fn *ir.Func) []*types.Field {
+	params := fn.Type().Params()
+	if fn.Type().HasShape() && len(params) > 0 && params[0].Sym != nil && params[0].Sym.Name == typecheck.LocalDictName && params[0].Type.IsPtr() {
+		return params[1:]
+	}
+	return params
+}
+
+// A worker takes one or more shared channels followed by pointer-free snapshots.
 // Channel results, indirect calls and pointer captures have no transfer
 // contract in this mode.
 func handoffWorker(fn *ir.Func) bool {
-	if fn == nil || fn.OClosure != nil || fn.Type().Recv() != nil || fn.Type().HasShape() ||
+	if fn == nil || fn.OClosure != nil || fn.Type().Recv() != nil ||
 		fn.Type().IsVariadic() || fn.Type().NumResults() != 0 || fn.Type().NumParams() == 0 {
 		return false
 	}
 	channels := 0
-	for i, f := range fn.Type().Params() {
+	for i, f := range WorkerParams(fn) {
 		if f.Type.IsChan() && handoffElement(f.Type.Elem()) && i == channels {
 			channels++
-		} else if !scalar(f.Type) {
+		} else if !ValueCapture(f.Type) {
 			return false
 		}
 	}
 	return channels >= 1 && channels <= ownershipabi.MaxChannels
 }
 
+// A concrete instantiation wrapper can only prepend its own static
+// dictionary and forward every application parameter exactly once.
+// The shape body must itself be in this package's checked call graph.
+func workerWrapper(fn *ir.Func, functions map[*ir.Func]bool) *ir.CallExpr {
+	if !fn.Wrapper() || !fn.Dupok() || fn.Type().HasShape() || !handoffWorker(fn) || len(fn.Body) != 1 {
+		return nil
+	}
+	call, ok := fn.Body[0].(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC || call.GoDefer || call.IsDDD || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Init()) != 0 || len(call.Args) != 1+fn.Type().NumParams() {
+		return nil
+	}
+	target := directTarget(call)
+	if !functions[target] || !handoffWorker(target) || target.Type().NumParams() != len(call.Args) || len(WorkerParams(target)) != fn.Type().NumParams() ||
+		!(&checker{fn: fn}).dictionaryArg(call, target, call.Args[0]) {
+		return nil
+	}
+	for i, p := range fn.Type().Params() {
+		if p.Nname != call.Args[i+1] || !types.Identical(p.Type, target.Type().Param(i+1).Type) {
+			return nil
+		}
+	}
+	return call
+}
+
 // The launch list is a prefix of the direct sites in main. An integer
 // range with just one spawn contributes a consecutive interval of IDs.
-// Disjoint scalar snapshots keep a worker independent of the caller's stack.
+// Disjoint value snapshots keep a worker independent of the caller's stack.
 type workerPlan struct {
 	channels map[*ir.Name]int // stable slot assigned in launch order
 	sites    []workerSite
@@ -60,12 +95,13 @@ type workerPlan struct {
 }
 
 type workerSite struct {
-	stmt   *ir.GoDeferStmt
-	slots  []int   // channel arguments before the scalar snapshots
-	index  ir.Node // induction variable for a repeated site
-	count  int64
-	field  int // first argument field in the shared capture record
-	target *ir.Name
+	stmt       *ir.GoDeferStmt
+	slots      []int   // channel arguments before the scalar snapshots
+	index      ir.Node // induction variable for a repeated site
+	count      int64
+	field      int // first argument field in the shared capture record
+	target     *ir.Name
+	dictionary ir.Node // static, passed directly by the adapter
 }
 
 // Only the checker-created interval test and the source integer range may
@@ -91,7 +127,7 @@ func workerChannel(first ir.Node) *ir.Name {
 func (c *checker) initHandoff() {
 	if handoffWorker(c.fn) {
 		c.shared = make(map[ir.Node]bool)
-		for _, f := range c.fn.Type().Params() {
+		for _, f := range WorkerParams(c.fn) {
 			if !f.Type.IsChan() {
 				break
 			}
@@ -143,7 +179,17 @@ func (c *checker) initHandoff() {
 			reject(s, "goroutines are unsupported for this worker signature")
 			return
 		}
-		for _, arg := range call.Args {
+		args := call.Args
+		target := directTarget(call)
+		if len(WorkerParams(target)) != len(args) {
+			if !c.functions[target] || !c.dictionaryArg(call, target, args[0]) {
+				reject(s, "generic worker requires a static dictionary and checked body")
+				return
+			}
+			site.dictionary = args[0]
+			args = args[1:]
+		}
+		for _, arg := range args {
 			if arg.Type() != nil && arg.Type().IsChan() {
 				ch := workerChannel(arg)
 				if ch == nil {
@@ -166,7 +212,7 @@ func (c *checker) initHandoff() {
 				site.slots = append(site.slots, slot)
 				continue
 			}
-			if t := arg.Type(); t != nil && scalar(t) {
+			if t := arg.Type(); t != nil && ValueCapture(t) {
 				if site.index != nil {
 					t = types.NewArray(t, site.count)
 				}
@@ -201,14 +247,22 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 		return n
 	}
 	site := &w.sites[w.next]
+	args := call.Args
+	if site.dictionary != nil {
+		if args[0] != site.dictionary || !c.dictionaryArg(call, target.Func, args[0]) {
+			reject(n, "invalid worker dictionary")
+			return n
+		}
+		args = args[1:]
+	}
 	for i, slot := range site.slots {
-		ch := workerChannel(call.Args[i])
+		ch := workerChannel(args[i])
 		if !c.shared[ch] || w.channels[ch] != slot {
 			reject(n, "worker requires the channel made by main")
 			return n
 		}
 	}
-	args := call.Args[len(site.slots):]
+	args = args[len(site.slots):]
 	pos := n.Pos()
 	init := ir.TakeInit(n)
 	site.target = target
@@ -224,7 +278,11 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	}
 	var dst ir.Nodes
 	for i, arg := range args {
-		c.value(arg)
+		if scalar(arg.Type()) {
+			c.value(arg)
+		} else if !c.plainLiteral(arg) {
+			c.place(arg)
+		}
 		dst = append(dst, w.argument(pos, site.field+i, index))
 	}
 	if len(dst) != 0 {
@@ -283,12 +341,15 @@ func (c *checker) finishWorkers() {
 		if site.index != nil {
 			index = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OSUB, id, ir.NewInt(pos, base)))
 		}
-		sig := site.target.Type()
+		params := WorkerParams(site.target.Func)
 		var args ir.Nodes
-		for i, slot := range site.slots {
-			args = append(args, sharedChan(pos, sig.Param(i).Type, slot, 0, 0))
+		if site.dictionary != nil {
+			args = append(args, site.dictionary)
 		}
-		for i := len(site.slots); i < sig.NumParams(); i++ {
+		for i, slot := range site.slots {
+			args = append(args, sharedChan(pos, params[i].Type, slot, 0, 0))
+		}
+		for i := len(site.slots); i < len(params); i++ {
 			var idx ir.Node
 			if index != nil {
 				idx = ir.DeepCopy(src.NoXPos, index)

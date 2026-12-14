@@ -156,6 +156,9 @@ func (c *checker) compoundReceive(n *ir.AssignOpStmt, recv *ir.UnaryExpr, direct
 }
 
 func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
+	if as, ok := n.(*ir.AssignStmt); ok && direct && receiveIndex(as) != nil {
+		return c.receiveStore(as, recv)
+	}
 	if c.shared[recv.X] {
 		return c.receiveShared(n, recv, dst, direct)
 	}

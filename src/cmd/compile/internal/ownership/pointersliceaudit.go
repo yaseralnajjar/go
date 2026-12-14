@@ -104,6 +104,9 @@ func checkedPointerStore(fn *ir.Func, f *forwardFlow, p *flowPoint, next ir.Node
 			return false
 		}
 		if src.AutoTemp() {
+			if clearedPointer(next, src) {
+				return checkedReceiveStore(f, p, src)
+			}
 			return checkedElementSource(f, p, src)
 		}
 		return clearedPointer(next, src)
