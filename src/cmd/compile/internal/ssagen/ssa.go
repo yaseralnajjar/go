@@ -3788,6 +3788,12 @@ func (s *state) getBackingStoreInfoForAppend(n *ir.CallExpr) *backingStoreInfo {
 	if n.Esc() != ir.EscNone {
 		return nil
 	}
+	// Splitting a received record makes its slice header local. Keep
+	// the original heap growth policy, since cap can observe the first
+	// append to an empty slice even when no element aliases survive.
+	if base.Flag.Ownership && typecheck.Target.OwnershipHeapGrowth[n] {
+		return nil
+	}
 	return s.getBackingStoreInfo(n.Args[0])
 }
 func (s *state) getBackingStoreInfo(n ir.Node) *backingStoreInfo {

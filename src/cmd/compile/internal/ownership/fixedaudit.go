@@ -25,7 +25,6 @@ type frameOwner struct {
 type fixedAudit struct {
 	viewCaller  *ir.Func
 	epilogue    epilogue
-	bounded     []*ir.IndexExpr
 	owners      map[*ir.Name]frameOwner
 	containers  map[*ir.AssignStmt]*ir.Name // map or growing slice declaration
 	storage     map[*ir.Name]*ir.Name       // growing slice to allocation record
@@ -79,10 +78,10 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			}
 			call, ok := as.Y.(*ir.CallExpr)
 			p, local := as.X.(*ir.Name)
-			if !local || !ok || calls[call] == nil {
+			if !local || !ok || calls[call].Owner == nil {
 				return
 			}
-			if !fixedAcquisition(fn, as, p, call) || calls[call] != p || a.owners[p].def != nil {
+			if !fixedAcquisition(fn, as, p, call) || calls[call] != frameCall(pkg, p, call) || a.owners[p].def != nil {
 				report(as, "frame audit: invalid allocation binding")
 				return
 			}
@@ -104,16 +103,9 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 					return
 				}
 				bytes = int64(fact.SliceCap * fact.ElemBytes)
-				// Only local factories have a verified length. The import
-				// summary describes the allocation capacity, not its length.
-				if f := call.Fun.(*ir.Name).Func; concreteBody(f) {
-					lengthFact, n, ok := fixedFactorySummary(f)
-					if !ok || lengthFact.SliceCap != fact.SliceCap {
-						report(as, "frame audit: invalid local slice factory")
-						return
-					}
-					length = n
-				}
+				// A local factory has already passed checkFixedFactories.
+				// Imports carry the same verified length in their summary.
+				length = int64(fact.SliceLen)
 			case p.Type().IsPtr():
 				if oracle == nil {
 					oracle = new(ir.ReassignOracle)
@@ -157,9 +149,6 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		}
 		if base.Errors() != 0 {
 			continue
-		}
-		for _, idx := range a.bounded {
-			idx.SetBounded(true)
 		}
 		if optimize {
 			ir.WithFunc(fn, func() {
@@ -442,13 +431,6 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			return false
 		}
 		if allowedFrameUse(p, parent, a.owners[p].def) || a.viewSource(n, parent) {
-			// A fixed local slice keeps its length until release. Prove
-			// constant indices even when scalar replacement is disabled.
-			if idx, ok := parent.(*ir.IndexExpr); ok && a.storage[p] == nil {
-				if i := bound(idx.Index, -1); 0 <= i && i < a.owners[p].length {
-					a.bounded = append(a.bounded, idx)
-				}
-			}
 			return true
 		}
 		a.fail(parent, "unsupported use of a fixed allocation owner")
@@ -705,6 +687,11 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 					a.fail(s, "return initializer after release")
 				}
 				for _, v := range s.Results {
+					// A failure edge returns zero values and a failure
+					// bit. Literal scalars cannot read released storage.
+					if v.Op() == ir.OLITERAL && scalar(v.Type()) && len(v.Init()) == 0 {
+						continue
+					}
 					p, ok := v.(*ir.Name)
 					if !ok || (!p.AutoTemp() && p.Class != ir.PPARAMOUT) || !scalar(p.Type()) && transferred == nil {
 						a.fail(s, "return reads storage after release")

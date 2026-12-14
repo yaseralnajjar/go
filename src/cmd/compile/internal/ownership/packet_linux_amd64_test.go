@@ -1,0 +1,302 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const packetLeaf = `package leaf
+type Item struct{
+	Seq int
+	Data []byte
+}
+func New()*Item{return &Item{Data:make([]byte,2,4)}}
+`
+
+const packetWorker = `package main
+import "example.org/check/leaf"
+type Sink interface{Count(int,[]byte)int}
+type offset int
+func (n offset) Count(v int,b []byte)int{if len(b)!=5{return -1};return int(n)+v+int(b[0])+int(b[1])+int(b[2])+int(b[4])}
+
+func worker(in <-chan *leaf.Item, out chan<- int){
+	var s Sink=offset(1)
+	sum:=0
+	for p:=range in{
+		p.Data=append(p.Data,3,4)
+		p.Data=append(p.Data,5)
+		sum+=s.Count(p.Seq,p.Data)
+	}
+	out<-sum
+}
+`
+
+func TestPacketTransfer(t *testing.T) {
+	for _, n := range []int{0, 1, 7, 256} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/packet.go", packetLeaf)
+			write(t, dir, "main.go", packetWorker+fmt.Sprintf(`
+func main(){
+	in:=make(chan *leaf.Item,%d)
+	out:=make(chan int)
+	for range 3{go worker(in,out)}
+	for i:=range 512{
+		p:=leaf.New()
+		p.Seq=i
+		p.Data[0]=byte(i)
+		p.Data[1]=1
+		in<-p
+	}
+	close(in)
+	n:=0
+	for range 3{n+= <-out}
+	if n==511*256+255*256+10*512{println("ok")}
+}`, n))
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestPacketRelease(t *testing.T) {
+	for _, tc := range []struct{ name, body, events string }{
+		{"drain", "close(in);n:= <-out;if n==42{println(\"pass\")}", "A 1 B 2 -2 -1 -B write -A"},
+		{"stop", "println(\"pass\")", "A 1 write -1 -A"},
+		{"recover", "panic(7)", "A 1 write -1 -A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/item.go", strings.Replace(packetLeaf, "2,4", "65537", 1))
+			handler := ""
+			if tc.name == "recover" {
+				handler = `defer func(){if recover()!=nil{println("pass")}}()`
+			}
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func consume(in <-chan *leaf.Item,out chan<- int){
+	n:=0
+	for p:=range in{
+		p.Data=append(p.Data,2)
+		n+=p.Seq+int(p.Data[0])+int(p.Data[65537])
+	}
+	out<-n
+}
+func main(){
+	in:=make(chan *leaf.Item,1)
+	out:=make(chan int)
+	go consume(in,out)
+	`+handler+`
+	p:=leaf.New()
+	p.Seq=39
+	p.Data[0]=1
+	in<-p
+	`+tc.body+`
+}`)
+			checkProfiles(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events)
+			}
+		})
+	}
+}
+
+func TestPacketReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"use after send", "p:=leaf.New();in<-p;_=p.Data[0]"},
+		{"second send", "p:=leaf.New();in<-p;in<-p"},
+		{"move", "p:=leaf.New();q:=p;in<-p;_=q.Seq"},
+		{"retained backing", "p:=leaf.New();b:=p.Data;in<-p;_=b[0]"},
+		{"retained element", "p:=leaf.New();b:=&p.Data[0];in<-p;_=*b"},
+		{"producer growth", "p:=leaf.New();p.Data=append(p.Data,1);in<-p"},
+		{"spare capacity", "p:=leaf.New();p.Data[2]=1;in<-p"},
+		{"mixed factories", "p:=leaf.New();q:=leaf.Other();in<-p;in<-q"},
+		{"nil", "p:=leaf.New();in<-p;in<-nil"},
+		{"alias", "p:=leaf.New();other:=in;in<-p;close(other)"},
+		{"another launch", "p:=leaf.New();in<-p;go consume(make(chan *leaf.Item))"},
+		{"worker value", "p:=leaf.New();in<-p;f:=consume;go f(in)"},
+		{"closure", "p:=leaf.New();in<-p;f:=func()int{return p.Seq};_=f()"},
+		{"identity", "p:=leaf.New();if p!=nil{in<-p}"},
+		{"raw receive", "p:=leaf.New();in<-p;q:=<-in;_=q.Seq"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/item.go", packetLeaf+`func Other()*Item{return &Item{Data:make([]byte,1,4)}}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func consume(c <-chan *leaf.Item){for p:=range c{_=p.Seq}}
+func main(){
+	in:=make(chan *leaf.Item,2)
+	go consume(in)
+	`+tc.body+`
+}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want checked rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+// A later operand panics after construction of the first owned field.
+// Recovery must see an empty frame, including when the first field's
+// backing allocation is retained by a synchronous borrower.
+func TestPacketConstructionFailure(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/item.go", strings.Replace(packetLeaf, "2,4", "8193", 1))
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func invalid(s []byte)int{if len(s)>0{panic(1)};return 0}
+func build(){
+	p:=leaf.New()
+	p.Data[0]=1
+	p.Seq=invalid(p.Data)
+	println("unreachable")
+}
+func main(){
+	defer func(){if recover()!=nil{println("pass")}}()
+	build()
+	println("bad")
+}`)
+	checkProfiles(t, dir, "pass\n")
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 write", 8193)
+	}
+}
+
+// The first acknowledgment proves that the receiver grew the buffer.
+// On the second send it still owns the replacement and the inline array.
+// Shutdown must retire both, including on the parent's panic edge.
+func TestPacketBlockedWorker(t *testing.T) {
+	for _, failure := range []bool{false, true} {
+		dir := setup(t)
+		write(t, dir, "leaf/item.go", strings.Replace(packetLeaf, "2,4", "65537", 1))
+		handler, finish := "", "println(\"pass\")"
+		if failure {
+			handler = `defer func(){if recover()!=nil{println("pass")}}()`
+			finish = "panic(1)"
+		}
+		write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func consume(in <-chan *leaf.Item,out chan<- int){
+	for p:=range in{
+		p.Data=append(p.Data,2)
+		out<-int(p.Data[65537])
+		out<-p.Seq
+		println("bad")
+	}
+}
+func main(){
+	in:=make(chan *leaf.Item,1)
+	out:=make(chan int)
+	go consume(in,out)
+	`+handler+`
+	p:=leaf.New()
+	p.Seq=7
+	in<-p
+	n:=<-out
+	if n==2{`+finish+`}
+}`)
+		checkProfiles(t, dir, "pass\n")
+		for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+			if out, err := build(t, dir, flags...); err != nil {
+				t.Fatalf("%v: %v %s", flags, err, out)
+			}
+			checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 B 2 write -2 -1 -B -A", 65552, 90112)
+		}
+	}
+}
+
+func TestPacketWorkerReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"valid", "_=p.Data[0]"},
+		{"rebind", "p=leaf.New();_=p.Seq"},
+		{"move", "q:=p;_=q.Seq"},
+		{"capture", "f:=func()int{return int(p.Data[0])};_=f()"},
+		{"store", "saved=p.Data"},
+		{"address", "q:=&p.Data;_=len(*q)"},
+		{"alias after growth", "p.Data=append(p.Data,3,4,5);b:=p.Data;p.Data=append(p.Data,6);_=b[0]"},
+		{"append during range", "for range p.Data{p.Data=append(p.Data,3)}"},
+		{"deferred loan", "defer inspect(p.Data);p.Data=append(p.Data,3)"},
+		{"send record", "other:=make(chan *leaf.Item,1);other<-p"},
+		{"identity", "_=p==nil"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/item.go", packetLeaf)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func inspect(s []byte)int{return len(s)}
+func consume(in <-chan *leaf.Item){
+	var saved []byte
+	for p:=range in{`+tc.body+`}
+	_=len(saved)
+}
+func main(){
+	in:=make(chan *leaf.Item,1)
+	go consume(in)
+	p:=leaf.New()
+	in<-p
+	close(in)
+}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if tc.name == "valid" {
+				if out, err := build(t, dir, "-ownership"); err != nil {
+					t.Fatalf("positive control: %v %s", err, out)
+				}
+				return
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want checked rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+// A record's original header resides in a heap object. Splitting it
+// must preserve the ordinary append capacity on every iteration.
+func TestPacketAppendCapacity(t *testing.T) {
+	for _, initial := range []string{"0,1", "1,1", "0,4"} {
+		dir := setup(t)
+		write(t, dir, "leaf/item.go", strings.Replace(packetLeaf, "2,4", initial, 1))
+		write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func consume(in <-chan *leaf.Item,out chan<- int){
+	n:=0
+	for p:=range in{
+		p.Data=append(p.Data,1,2,3)
+		n=64*n+cap(p.Data)
+	}
+	out<-n
+}
+func main(){
+	in:=make(chan *leaf.Item,2)
+	out:=make(chan int)
+	go consume(in,out)
+	for range 2{p:=leaf.New();in<-p}
+	close(in)
+	n:=<-out
+	if n==65*8{println("grew")}else if n==65*4{println("kept")}else{println("unexpected")}
+}`)
+		want := "grew\n"
+		if initial == "0,4" {
+			want = "kept\n"
+		}
+		checkProfiles(t, dir, want)
+	}
+}

@@ -97,6 +97,15 @@ func Check(pkg *ir.Package) {
 		return
 	}
 	before := base.Errors()
+	promoted := make(promotedSlices)
+	packets := lowerPackets(pkg)
+	if base.Errors() != before {
+		return
+	}
+	lowerRecordFactories(pkg)
+	if base.Errors() != before {
+		return
+	}
 	lowerClosureResults(pkg)
 	lowerWorkerLiterals(pkg, &tasks)
 	if base.Errors() != before {
@@ -120,7 +129,7 @@ func Check(pkg *ir.Package) {
 			lowerLocalClones(fn)
 			lowerReduction(pkg, fn)
 			lowerChains(fn)
-			lowerLocalRecords(fn)
+			lowerLocalRecords(fn, promoted)
 			lowerMapLiterals(fn)
 			if plan := lowerOwnerMaps(fn); plan != nil {
 				ownedMaps[fn] = plan
@@ -157,12 +166,15 @@ func Check(pkg *ir.Package) {
 		if fn.Sym().Linkname == "" && fn.Pragma&^ir.Noinline == 0 && concreteBody(fn) {
 			ir.WithFunc(fn, func() {
 				if !recordView(pkg, fn) && lowerFixedFactory(pkg, fn) {
-					fact, _, ok := fixedFactorySummary(fn)
+					fact, ok := fixedFactorySummary(fn)
 					if !ok {
 						reject(fn, "cannot verify fixed slice factory")
 						return
 					}
+					fact.SliceField = pkg.OwnershipSummaries[fn].SliceField
 					saveSummary(pkg, fn, fact)
+				} else if pkg.OwnershipSummaries[fn].SliceField != 0 {
+					reject(fn, "record factory requires a fixed slice allocation")
 				}
 			})
 		}
@@ -228,6 +240,8 @@ func Check(pkg *ir.Package) {
 			continue // the entire body is a verified allocation or projection
 		}
 		c := checker{fn: fn, tables: tables, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
+		c.packetSlices = packets
+		c.promoted = promoted
 		c.contractCalls = contracts
 		c.indexFacts(fn)
 		c.late = late
@@ -395,6 +409,11 @@ func Check(pkg *ir.Package) {
 		}
 		fn.Pragma |= ir.Nosplit
 	}
+	if base.Errors() == 0 {
+		for as := range packets {
+			reject(as, "missing record backing array after channel lowering")
+		}
+	}
 	// An ordinary compiler can inline even with -N. An importing caller
 	// could then select a different buffer policy from the callee, or
 	// another package could inline this package's unoptimized append.
@@ -435,6 +454,8 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
+	packetSlices     map[*ir.AssignStmt]packetView
+	promoted         promotedSlices
 	tables           frozenTables
 	strings          map[*ir.Name]*ir.AssignStmt // owned string snapshots
 	listRoots        map[*ir.Name][]*ir.Name

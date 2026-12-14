@@ -21,8 +21,9 @@ type scalarPlan struct {
 	uses             ir.Nodes
 }
 
-// An exported freshness summary alone does not imply purity. Only use
-// same-package factories whose entire body is the allocation itself.
+// A verified fixed slice factory consists only of a zeroed allocation
+// and its header. A fresh pointer result has no such purity guarantee,
+// so require its complete local body.
 func scalarCandidate(owner frameOwner) *scalarPlan {
 	for _, init := range owner.def.Init() {
 		decl, ok := init.(*ir.Decl)
@@ -35,7 +36,20 @@ func scalarCandidate(owner frameOwner) *scalarPlan {
 		return nil
 	}
 	f, ok := call.Fun.(*ir.Name)
-	if !ok || f.Func == nil || !concreteBody(f.Func) || f.Func.Pragma&ir.Noinline != 0 || len(f.Func.Body) != 1 {
+	if !ok || f.Func == nil {
+		return nil
+	}
+	if call.Type().IsSlice() {
+		fact, ok := fixedCallee(call)
+		// The compiler itself disables inlining for split results to
+		// keep the checked convention out of the public inline body.
+		if !ok || (f.Func.Pragma&ir.Noinline != 0 && fact.SliceField == 0) ||
+			owner.length != int64(fact.SliceLen) || owner.bytes != int64(fact.SliceCap*fact.ElemBytes) {
+			return nil
+		}
+		return &scalarPlan{def: owner.def, length: owner.length, capacity: int64(fact.SliceCap)}
+	}
+	if !concreteBody(f.Func) || f.Func.Pragma&ir.Noinline != 0 || len(f.Func.Body) != 1 {
 		return nil
 	}
 	ret, ok := f.Func.Body[0].(*ir.ReturnStmt)
@@ -44,20 +58,15 @@ func scalarCandidate(owner frameOwner) *scalarPlan {
 	}
 	v := ret.Results[0]
 	plan := &scalarPlan{def: owner.def}
-	if call.Type().IsSlice() {
-		plan.length = owner.length
-		plan.capacity = owner.bytes / call.Type().Elem().Size()
-	} else {
-		if borrowRuntimeCall(v) != "ownershipAlloc" || len(v.Init()) != 0 {
-			return nil
-		}
-		argv := v.(*ir.CallExpr).Args
-		if len(argv) != 1 || len(argv[0].Init()) != 0 || bound(argv[0], -1) != owner.bytes {
-			return nil
-		}
-		if t := call.Type().Elem(); t.IsArray() {
-			plan.length = t.NumElem()
-		}
+	if borrowRuntimeCall(v) != "ownershipAlloc" || len(v.Init()) != 0 {
+		return nil
+	}
+	argv := v.(*ir.CallExpr).Args
+	if len(argv) != 1 || len(argv[0].Init()) != 0 || bound(argv[0], -1) != owner.bytes {
+		return nil
+	}
+	if t := call.Type().Elem(); t.IsArray() {
+		plan.length = t.NumElem()
 	}
 	return plan
 }

@@ -1,0 +1,432 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"slices"
+
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// A channel with a uniform record constructor can carry the initial
+// backing array inline. The queue, blocked send and cancellation paths
+// then have exactly the usual single pointer obligation. On receipt the
+// worker borrows that array until the end of the iteration. A later
+// append owns just the storage acquired by growing past it.
+type packetLayout struct {
+	factory *ir.Func
+	ptr     *types.Type
+	array   *types.Field
+	length  int64
+}
+
+func packetFactory(pkg *ir.Package, fn *ir.Func) *packetLayout {
+	fact := pkg.OwnershipSummaries[fn]
+	// Imported fixed results are already audited zero allocations.
+	// Local factories have not yet passed their post-escape audit.
+	if fact.Result != fixedSliceResult || fact.SliceField == 0 || fn.Sym().Pkg == types.LocalPkg || fn.Type().NumParams() != 0 {
+		return nil
+	}
+	f := factoryField(fn, fact.SliceField)
+	if f == nil {
+		return nil
+	}
+	t := fn.Type().Result(0).Type.Elem()
+	if t.Sym() == nil {
+		return nil
+	}
+	var fields []*types.Field
+	var array *types.Field
+	for _, field := range t.Fields() {
+		elem := field.Type
+		if field == f {
+			elem = types.NewArray(elem.Elem(), int64(fact.SliceCap))
+			array = types.NewField(field.Pos, field.Sym, elem)
+			fields = append(fields, array)
+			continue
+		}
+		if !scalar(elem) || field.Embedded != 0 || field.Sym.IsBlank() {
+			return nil
+		}
+		fields = append(fields, types.NewField(field.Pos, field.Sym, elem))
+	}
+	row := types.NewStruct(fields)
+	if !validOwnedBytes(row.Size()) {
+		return nil
+	}
+	return &packetLayout{fn, types.NewPtr(row), array, int64(fact.SliceLen)}
+}
+
+// packetView is consumed only at the start of the corresponding
+// receive iteration. No source-level assignment can certify itself.
+type packetView struct {
+	owner  *ir.Name
+	layout *packetLayout
+}
+
+func (v packetView) valid(s *ir.SliceExpr) bool {
+	if s.Op() != ir.OSLICEARR || len(s.Init()) != 0 || s.Type() == nil || !s.Type().IsSlice() || s.Low != nil || s.Max != nil || s.High == nil || len(s.High.Init()) != 0 || bound(s.High, -1) != v.layout.length {
+		return false
+	}
+	addr, ok := s.X.(*ir.AddrExpr)
+	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 {
+		return false
+	}
+	sel, ok := addr.X.(*ir.SelectorExpr)
+	if !ok || sel.Op() != ir.ODOTPTR || len(sel.Init()) != 0 || sel.X != v.owner || sel.Selection != v.layout.array || sel.Type() != v.layout.array.Type {
+		return false
+	}
+	fact := typecheck.Target.OwnershipSummaries[v.layout.factory]
+	if fact.Result != fixedSliceResult || !validFixedSummary(v.layout.factory, fact) || v.owner.Type() != v.layout.ptr {
+		return false
+	}
+	row := v.layout.ptr.Elem()
+	return fact.SliceField > 0 && fact.SliceField <= uint64(row.NumFields()) && row.Field(int(fact.SliceField)-1) == sel.Selection &&
+		fact.SliceLen == uint64(v.layout.length) && fact.SliceCap == uint64(sel.Type().NumElem()) &&
+		types.Identical(s.Type(), v.layout.factory.Type().Result(0).Type) && types.Identical(s.Type().Elem(), sel.Type().Elem())
+}
+
+type packetPlan struct {
+	channels map[*ir.Name]*packetLayout
+	workers  map[*ir.Func]bool
+	launches map[*ir.CallExpr]bool
+	owners   map[*ir.Name]*packetLayout
+	headers  map[*ir.Name]*ir.Name
+	bindings map[*ir.AssignStmt]packetView
+}
+
+func packetSource(x ir.Node) (*ir.Name, *ir.CallExpr) {
+	p, ok := x.(*ir.Name)
+	if !ok || p.Class != ir.PAUTO || p.IsClosureVar() || p.Addrtaken() {
+		return nil, nil
+	}
+	as, ok := p.Defn.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != p || !recordDecl(as, p) {
+		return nil, nil
+	}
+	call, ok := as.Y.(*ir.CallExpr)
+	if !ok || directTarget(call) == nil || len(call.Init()) != 0 || len(call.Args) != 0 || call.GoDefer || !types.Identical(call.Type(), p.Type()) {
+		return nil, nil
+	}
+	return p, call
+}
+
+func lowerPackets(pkg *ir.Package) map[*ir.AssignStmt]packetView {
+	if base.Ctxt.Pkgpath != "main" {
+		return nil
+	}
+	var main *ir.Func
+	for _, fn := range pkg.Funcs {
+		if fn.Sym().Name == "main" && concreteBody(fn) {
+			main = fn
+			break
+		}
+	}
+	if main == nil {
+		return nil
+	}
+	plan := packetPlan{channels: make(map[*ir.Name]*packetLayout)}
+	ir.VisitList(main.Body, func(n ir.Node) {
+		send, ok := n.(*ir.SendStmt)
+		if !ok {
+			return
+		}
+		ch, ok := send.Chan.(*ir.Name)
+		if !ok || ch.Class != ir.PAUTO || ch.Type().Sym() != nil || ch.Curfn != main || plan.channels[ch] != nil {
+			return
+		}
+		_, call := packetSource(send.Value)
+		if call != nil {
+			if layout := packetFactory(pkg, directTarget(call)); layout != nil && types.Identical(ch.Type().Elem(), call.Type()) {
+				plan.channels[ch] = layout
+			}
+		}
+	})
+	if len(plan.channels) == 0 {
+		return nil
+	}
+	plan.workers = make(map[*ir.Func]bool)
+	plan.launches = make(map[*ir.CallExpr]bool)
+	plan.owners = make(map[*ir.Name]*packetLayout)
+	plan.headers = make(map[*ir.Name]*ir.Name)
+	plan.bindings = make(map[*ir.AssignStmt]packetView)
+	for ch := range plan.channels {
+		as, ok := ch.Defn.(*ir.AssignStmt)
+		if !ok || !as.Def || as.X != ch || as.Y == nil || as.Y.Op() != ir.OMAKECHAN || ch.Addrtaken() || ch.IsClosureVar() {
+			reject(ch, "record channel requires a fresh local channel")
+			return nil
+		}
+	}
+	// Bind the worker formal to the same allocation contract at every
+	// launch, including launches sharing one entry function.
+	for _, stmt := range main.Body {
+		ir.Visit(stmt, func(n ir.Node) {
+			switch x := n.(type) {
+			case *ir.GoDeferStmt:
+				if x.Op() == ir.OGO {
+					plan.launch(x)
+				}
+			case *ir.SendStmt:
+				ch, _ := x.Chan.(*ir.Name)
+				if layout := plan.channels[ch]; layout != nil {
+					p, call := packetSource(x.Value)
+					if call == nil || p.Curfn != main || directTarget(call) != layout.factory {
+						reject(x, "record channel requires one verified factory")
+						return
+					}
+					plan.owners[p] = layout
+				}
+			}
+		})
+	}
+	if base.Errors() != 0 {
+		return nil
+	}
+	for call := range plan.launches {
+		for i, arg := range call.Args {
+			f := directTarget(call).Type().Param(i)
+			param, _ := f.Nname.(*ir.Name)
+			a, b := plan.channels[param], plan.channels[workerChannel(arg)]
+			if a != b && (a == nil || b == nil || a.factory != b.factory) {
+				reject(call, "inconsistent record channel at launch")
+				return nil
+			}
+		}
+	}
+	// Collect every receiving binding before checking closure capture
+	// lists. Package function order need not follow lexical nesting.
+	for _, fn := range pkg.Funcs {
+		plan.receivers(fn)
+	}
+	if base.Errors() != 0 {
+		return nil
+	}
+	for _, fn := range pkg.Funcs {
+		if !plan.check(fn) {
+			return nil
+		}
+	}
+	for _, fn := range pkg.Funcs {
+		if fn == main || plan.workers[fn] {
+			ir.WithFunc(fn, func() { plan.lower(fn) })
+		}
+	}
+	return plan.bindings
+}
+
+func (p *packetPlan) launch(g *ir.GoDeferStmt) {
+	fn := directTarget(g.Call)
+	if fn == nil {
+		return
+	}
+	call := g.Call.(*ir.CallExpr)
+	for i, arg := range call.Args {
+		layout := p.channels[workerChannel(arg)]
+		if layout == nil {
+			continue
+		}
+		if !concreteBody(fn) || types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" ||
+			len(call.Args) != fn.Type().NumParams() || len(call.Init()) != 0 || call.IsDDD {
+			reject(call, "record channel requires a direct private worker")
+			return
+		}
+		f := fn.Type().Param(i)
+		param, ok := f.Nname.(*ir.Name)
+		if !ok || !f.Type.IsChan() || f.Type.Sym() != nil || !f.Type.ChanDir().CanRecv() || param.Addrtaken() || param.IsClosureVar() {
+			reject(call, "record channel requires a named receiver")
+			return
+		}
+		p.channels[param] = layout
+		p.workers[fn] = true
+		p.launches[call] = true
+	}
+}
+
+func (p *packetPlan) receivers(fn *ir.Func) {
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		r, ok := n.(*ir.RangeStmt)
+		if !ok {
+			return
+		}
+		ch, _ := r.X.(*ir.Name)
+		layout := p.channels[ch]
+		if layout == nil {
+			return
+		}
+		x, ok := r.Key.(*ir.Name)
+		if !ok || !p.workers[fn] || !r.Def || x.Defn != r || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || ir.IsBlank(x) || !types.Identical(x.Type(), ch.Type().Elem()) {
+			reject(r, "record receive requires a fresh worker range variable")
+			return
+		}
+		p.owners[x] = layout
+	})
+}
+
+// Check every use before changing any type. The new representation is
+// private to direct launches. In particular it must not escape via a
+// callback, another channel, a captured name, or an exported signature.
+func (p *packetPlan) check(fn *ir.Func) bool {
+	for _, x := range fn.ClosureVars {
+		if p.channels[x.Canonical()] != nil || p.owners[x.Canonical()] != nil {
+			reject(x, "record transfers cannot be captured")
+			return false
+		}
+	}
+	var visit func(ir.Node, ir.Node, ir.Node) bool
+	visit = func(n, parent, outer ir.Node) bool {
+		x, ok := n.(*ir.Name)
+		if !ok {
+			return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent) })
+		}
+		if x.Class == ir.PFUNC && p.workers[x.Func] {
+			call, ok := parent.(*ir.CallExpr)
+			if !ok || call.Fun != x || !p.launches[call] {
+				reject(n, "record worker requires a direct checked launch")
+				return true
+			}
+		}
+		if p.channels[x] != nil {
+			switch a := parent.(type) {
+			case *ir.Decl:
+				return false
+			case *ir.AssignStmt:
+				if a == x.Defn && a.X == x {
+					return false
+				}
+			case *ir.RangeStmt:
+				if a.X == x {
+					return false
+				}
+			case *ir.SendStmt:
+				if a.Chan == x && x.Class == ir.PAUTO {
+					return false
+				}
+			case *ir.UnaryExpr:
+				if a.Op() == ir.OCLOSE || a.Op() == ir.OLEN || a.Op() == ir.OCAP {
+					return false
+				}
+			case *ir.CallExpr:
+				if p.launches[a] {
+					return false
+				}
+			case *ir.ConvExpr:
+				if call, ok := outer.(*ir.CallExpr); ok && p.launches[call] && workerChannel(a) == x {
+					return false
+				}
+			}
+			reject(x, "unsupported use of record channel")
+			return true
+		}
+		if layout := p.owners[x]; layout != nil {
+			switch a := parent.(type) {
+			case *ir.Decl:
+				return false
+			case *ir.AssignStmt:
+				if a == x.Defn && a.X == x {
+					return false
+				}
+			case *ir.RangeStmt:
+				if a == x.Defn && a.Key == x {
+					return false
+				}
+			case *ir.SendStmt:
+				ch, _ := a.Chan.(*ir.Name)
+				if dst := p.channels[ch]; dst != nil && dst.factory == layout.factory && a.Value == x && ch.Class == ir.PAUTO {
+					return false
+				}
+			case *ir.SelectorExpr:
+				if a.X == x && a.Op() == ir.ODOTPTR && a.Selection != nil && len(a.Init()) == 0 && a.Prealloc == nil {
+					if scalar(a.Type()) {
+						return false
+					}
+					if _, receiver := x.Defn.(*ir.RangeStmt); receiver {
+						return false
+					}
+					if idx, ok := outer.(*ir.IndexExpr); ok && idx.X == a && idx.Op() == ir.OINDEX {
+						i := bound(idx.Index, -1)
+						if layout.length == layout.array.Type.NumElem() || i >= 0 && i < layout.length {
+							return false
+						}
+					}
+				}
+			}
+			reject(x, "record transfer requires a direct field or in-bounds element")
+			return true
+		}
+		return false
+	}
+	for _, stmt := range fn.Body {
+		if visit(stmt, nil, nil) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *packetPlan) lower(fn *ir.Func) {
+	if p.workers[fn] {
+		params := slices.Clone(fn.Type().Params())
+		for i, f := range params {
+			x, _ := f.Nname.(*ir.Name)
+			if layout := p.channels[x]; layout != nil {
+				param := f.Copy()
+				param.Type = types.NewChan(layout.ptr, f.Type.ChanDir())
+				x.SetType(param.Type)
+				params[i] = param
+			}
+		}
+		fn.Nname.SetType(types.NewSignature(nil, params, fn.Type().Results()))
+		fn.Pragma |= ir.Noinline
+	}
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		switch v := n.(type) {
+		case *ir.AssignStmt:
+			x, _ := v.X.(*ir.Name)
+			if layout := p.channels[x]; layout != nil && x.Defn == v {
+				t := types.NewChan(layout.ptr, types.Cboth)
+				x.SetType(t)
+				v.Y.SetType(t)
+			}
+			if layout := p.owners[x]; layout != nil && x.Defn == v {
+				x.SetType(layout.ptr)
+				v.Y = typecheck.Expr(ir.NewUnaryExpr(v.Y.Pos(), ir.ONEW, ir.TypeNode(layout.ptr.Elem())))
+			}
+		case *ir.ConvExpr:
+			if layout := p.channels[workerChannel(v)]; layout != nil {
+				v.SetType(types.NewChan(layout.ptr, v.Type().ChanDir()))
+			}
+		case *ir.RangeStmt:
+			x, _ := v.Key.(*ir.Name)
+			if layout := p.owners[x]; layout != nil && x.Defn == v {
+				x.SetType(layout.ptr)
+				pos := v.Pos()
+				array := typecheck.Expr(ir.NewSelectorExpr(pos, ir.OXDOT, x, layout.array.Sym))
+				s := typecheck.Expr(ir.NewSliceExpr(pos, ir.OSLICE, array, nil, ir.NewInt(pos, layout.length), nil))
+				as := ir.NewAssignStmt(pos, nil, s)
+				p.headers[x] = bindOwnerSlot(fn, as, s.Type())
+				p.bindings[as] = packetView{x, layout}
+				v.Body = append(ir.Nodes{typecheck.Stmt(as)}, v.Body...)
+			}
+		}
+	})
+	var edit func(ir.Node) ir.Node
+	edit = func(n ir.Node) ir.Node {
+		if sel, ok := n.(*ir.SelectorExpr); ok {
+			x, _ := sel.X.(*ir.Name)
+			if layout := p.owners[x]; layout != nil {
+				if sel.Type().IsSlice() && p.headers[x] != nil {
+					return p.headers[x]
+				}
+				return typecheck.Expr(ir.NewSelectorExpr(sel.Pos(), ir.OXDOT, x, sel.Selection.Sym))
+			}
+		}
+		ir.EditChildrenWithHidden(n, edit)
+		return n
+	}
+	ir.EditChildrenWithHidden(fn, edit)
+}

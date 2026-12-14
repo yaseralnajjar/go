@@ -34,6 +34,14 @@ func scalarResults(sig *types.Type) bool { return resultsMatch(sig, scalar) }
 // type checking. Keep the leading result fields and parameter names
 // referenced by the body. Imported declarations have no local slots.
 func replaceResults(fn *ir.Func, drop int, extra ...types.Kind) {
+	var fields []*types.Type
+	for _, kind := range extra {
+		fields = append(fields, types.Types[kind])
+	}
+	replaceResultTypes(fn, drop, fields...)
+}
+
+func replaceResultTypes(fn *ir.Func, drop int, extra ...*types.Type) {
 	// SSA substitutes intrinsics by symbol and assumes their original
 	// result shape even when their fallback Go bodies contain a panic.
 	if ir.IsIntrinsicSym(fn.Sym()) {
@@ -47,8 +55,8 @@ func replaceResults(fn *ir.Func, drop int, extra ...types.Kind) {
 	if local && drop != 0 {
 		fn.Dcl = slices.Delete(fn.Dcl, sig.NumParams()+keep, sig.NumParams()+sig.NumResults())
 	}
-	for _, kind := range extra {
-		f := types.NewField(fn.Pos(), nil, types.Types[kind])
+	for _, t := range extra {
+		f := types.NewField(fn.Pos(), nil, t)
 		if local {
 			out := ir.NewNameAt(f.Pos, fn.Sym().Pkg.LookupNum("~r", len(results)), f.Type)
 			out.Class, out.Curfn = ir.PPARAMOUT, fn

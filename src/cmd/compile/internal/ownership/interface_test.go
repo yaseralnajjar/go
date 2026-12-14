@@ -289,3 +289,50 @@ func main(){_=pick(true)}
 	}
 
 }
+
+func TestInterfaceBorrow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type reader interface { Sum([]byte,[]byte,*int)int }
+type A int
+type B int
+func (n A)Sum(a,b []byte,p *int)int{if len(a)>0&&len(b)>0{return int(a[0])+int(b[0])+*p+int(n)};return -1}
+func (n B)Sum(a,b []byte,p *int)int{if len(a)>0&&len(b)>0{return int(a[0])+int(b[0])+*p-int(n)};return -1}
+func read(swap bool)int{
+	var r reader=A(3)
+	if swap{r=B(3)}
+	s:=[]byte{9}
+	p:=new(int)
+	*p=12
+	return r.Sum(s,s,p)
+}
+func main(){if read(false)==33&&read(true)==27{println("ok")}}
+`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestInterfaceBorrowEffects(t *testing.T) {
+	dir := setup(t)
+	const source = `package main
+type op interface { Apply([]byte,[]byte) }
+type A int
+type B int
+func (A)Apply(a,b []byte){}
+func (B)Apply(a,b []byte){if len(a)>0&&len(b)>0{a[0]=b[0]}}
+func run(write bool)int{
+	var f op=A(1)
+	if write{f=B(1)}
+	x:=[]byte{1}
+	y:=[]byte{2}
+	f.Apply(x,y)
+	return int(x[0])+int(y[0])
+}
+func main(){if run(false)==3&&run(true)==4{println("ok")}}
+`
+	write(t, dir, "main.go", source)
+	checkProfiles(t, dir, "ok\n")
+	write(t, dir, "main.go", strings.Replace(source, "f.Apply(x,y)", "f.Apply(x,x)", 1))
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "overlapping exclusive borrows") {
+		t.Fatalf("expected overlap: %v %s", err, out)
+	}
+}

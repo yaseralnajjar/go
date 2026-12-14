@@ -98,7 +98,7 @@ func checkAppendCapacity(fn *ir.Func) {
 					if arg.Type().IsSlice() {
 						// Even a length-only borrower can change stack
 						// placement if another use observes capacity.
-						observes := !cloneCallee(x) && !checked.elementsOnly(directTarget(x), i)
+						observes := !cloneCallee(x) && !checked.elementsOnly(capacityTarget(x), i)
 						expose(arg, call, observes)
 					}
 				}
@@ -109,7 +109,7 @@ func checkAppendCapacity(fn *ir.Func) {
 	})
 	for _, a := range candidates {
 		p := a.Args[0].(*ir.Name)
-		if !exposed[p] || !canUseAppendBuffer(a, shortens[p]) {
+		if !exposed[p] || typecheck.Target.OwnershipHeapGrowth[a] || !canUseAppendBuffer(a, shortens[p]) {
 			continue
 		}
 		if call := borrower[p]; call != nil {
@@ -167,14 +167,23 @@ func entryFrame(fn *ir.Func) bool {
 
 type capacityProofs map[*ir.Name]bool
 
+func capacityTarget(call *ir.CallExpr) *ir.Func {
+	if call.Op() == ir.OCALLFUNC && call.Fun.Op() == ir.OMETHEXPR {
+		if name := ir.MethodExprName(call.Fun); name != nil {
+			return name.Func
+		}
+	}
+	return directTarget(call)
+}
+
 // elementsOnly proves a borrower cannot distinguish two slices with
 // identical elements and length but different capacities. A direct call
 // may forward the header only if its callee meets the same condition.
 func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
-	if fn == nil || len(fn.Body) == 0 || fn.Type().Recv() != nil || i >= fn.Type().NumParams() {
+	if fn == nil || len(fn.Body) == 0 || i >= len(fn.Type().RecvParams()) {
 		return false
 	}
-	p, ok := fn.Type().Param(i).Nname.(*ir.Name)
+	p, ok := fn.Type().RecvParams()[i].Nname.(*ir.Name)
 	if !ok || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) {
 		return false
 	}
@@ -203,7 +212,7 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 				for index, arg := range n.Args {
 					if arg == p {
 						found = true
-						if !checked.elementsOnly(directTarget(n), index) {
+						if !checked.elementsOnly(capacityTarget(n), index) {
 							return true
 						}
 					}

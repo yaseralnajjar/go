@@ -156,6 +156,13 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			typecheck.Target.OwnershipAppends = make(map[*ir.CallExpr]*ir.Name)
 		}
 		typecheck.Target.OwnershipAppends[call] = record
+		if c.promoted[p] {
+			pkg := typecheck.Target
+			if pkg.OwnershipHeapGrowth == nil {
+				pkg.OwnershipHeapGrowth = make(map[*ir.CallExpr]bool)
+			}
+			pkg.OwnershipHeapGrowth[call] = true
+		}
 		return n
 	}
 	// var s []T has an implicit zero assignment with no RHS.
@@ -167,6 +174,15 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			if fresh {
 				length := bound(rhs.Len, 0)
 				c.setExtent(p, extent{length, bound(rhs.Cap, length)})
+			}
+		case *ir.SliceExpr:
+			// The received record owns this array until loop cleanup.
+			// Only subsequent growth can give the slice a separate drop.
+			if v, ok := c.packetSlices[n]; ok && c.rangeReceive != nil && v.owner.Defn == c.rangeReceive &&
+				c.live[v.owner] == c.depth && v.valid(rhs) && c.borrow(rhs).root == v.owner {
+				delete(c.packetSlices, n)
+				fresh, c.promoted[p] = true, true
+				c.setExtent(p, c.viewExtent(rhs))
 			}
 		case *ir.CompLitExpr:
 			// Walk builds a private stack array, rejecting a heap escape.

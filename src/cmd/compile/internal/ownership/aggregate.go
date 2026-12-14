@@ -225,7 +225,19 @@ func (records localRecords) move(fn *ir.Func, as *ir.AssignStmt) bool {
 	return true
 }
 
-func lowerLocalRecords(fn *ir.Func) {
+// Preserve the source append policy when promoting a field to a local.
+// A local stack buffer can change the capacity visible to the program.
+type promotedSlices map[*ir.Name]bool
+
+func (s promotedSlices) bind(fn *ir.Func, as *ir.AssignStmt, t *types.Type) *ir.Name {
+	x := bindOwnerSlot(fn, as, t)
+	if t.IsSlice() {
+		s[x] = true
+	}
+	return x
+}
+
+func lowerLocalRecords(fn *ir.Func, promoted promotedSlices) {
 	if fn.IsClosure() || fn.Wrapper() || fn.Dupok() && !fn.Type().HasShape() {
 		return
 	}
@@ -271,7 +283,7 @@ func lowerLocalRecords(fn *ir.Func) {
 			return
 		}
 		zero := ir.NewAssignStmt(p.birth.Pos(), nil, nil)
-		p.fields[key] = bindOwnerSlot(fn, zero, x.Type())
+		p.fields[key] = promoted.bind(fn, zero, x.Type())
 		p.birth.List.Append(typecheck.Stmt(zero))
 	}
 	var edit func(ir.Node) ir.Node
@@ -311,6 +323,14 @@ func lowerLocalRecords(fn *ir.Func) {
 					p.birth.List.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), slot, nil)))
 					p.fields[f] = slot
 				}
+				// An omitted slice field starts nil, including when
+				// the first operation is append in a nested block.
+				if p.fields[f] == nil && view(n.Type()) {
+					pos := p.birth.Pos()
+					zero := ir.NewAssignStmt(pos, nil, ir.NewNilExpr(pos, n.Type()))
+					p.fields[f] = promoted.bind(fn, zero, n.Type())
+					p.birth.List.Append(typecheck.Stmt(zero))
+				}
 				if slot := p.fields[f]; slot != nil {
 					return slot
 				}
@@ -336,7 +356,7 @@ func lowerLocalRecords(fn *ir.Func) {
 	initialize := func(r *localRecord, as *ir.AssignStmt) *localRecord {
 		births[r.birth] = true
 		body.Append(r.birth)
-		r.initialize(fn, as.Y, &body, edit)
+		r.initialize(fn, as.Y, &body, edit, promoted)
 		return r
 	}
 	for _, stmt := range fn.Body {
@@ -367,8 +387,11 @@ func lowerLocalRecords(fn *ir.Func) {
 				}
 			}
 			if p, key := roots.parent(as.X); p != nil && len(as.Init()) == 0 && !as.Def {
-				if pointer(as.X.Type()) && p.fields[key] == nil {
-					p.fields[key] = bindOwnerSlot(fn, as, as.X.Type())
+				// Keep a fresh allocation at the original statement.
+				// A self-append needs the original zero header instead.
+				fresh := view(as.X.Type()) && as.Y != nil && (as.Y.Op() == ir.OMAKESLICE || as.Y.Op() == ir.OSLICELIT || as.Y.Op() == ir.OCALLFUNC)
+				if p.fields[key] == nil && (pointer(as.X.Type()) || fresh) {
+					p.fields[key] = promoted.bind(fn, as, as.X.Type())
 				}
 			}
 		}
@@ -386,7 +409,7 @@ func lowerLocalRecords(fn *ir.Func) {
 	}
 }
 
-func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit func(ir.Node) ir.Node) {
+func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit func(ir.Node) ir.Node, promoted promotedSlices) {
 	if v == nil || v.Op() == ir.ONEW {
 		return
 	}
@@ -435,11 +458,11 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 		case recordType(elt.Type()) || recordAllocation(elt):
 			child := newRecord(p, p.birth)
 			p.children[key] = child
-			child.initialize(fn, elt, body, edit)
-		case pointer(elt.Type()), scalar(elt.Type()):
+			child.initialize(fn, elt, body, edit, promoted)
+		case pointer(elt.Type()), view(elt.Type()), scalar(elt.Type()):
 			as := ir.NewAssignStmt(elt.Pos(), nil, elt)
-			if pointer(elt.Type()) {
-				p.fields[key] = bindOwnerSlot(fn, as, elt.Type())
+			if pointer(elt.Type()) || view(elt.Type()) {
+				p.fields[key] = promoted.bind(fn, as, elt.Type())
 			} else {
 				as.X = typecheck.TempAt(elt.Pos(), fn, elt.Type())
 				p.fields[key] = as.X.(*ir.Name)

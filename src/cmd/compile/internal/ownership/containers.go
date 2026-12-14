@@ -11,7 +11,7 @@ import (
 
 // containersIn reconstructs allocation obligations from the local maps and
 // append sites that walk and SSA will lower, independently of checker.heap.
-func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.CallExpr]*ir.Name) {
+func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.CallExpr]ir.OwnershipFrameCall) {
 	a.containers = make(map[*ir.AssignStmt]*ir.Name)
 	// The snapshot verifier checks all reads and transfers. Recover
 	// the storage owners here too so releases of strings, maps and
@@ -68,7 +68,8 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 		}
 		p, ok := call.Args[0].(*ir.Name)
 		if call.Op() != ir.OAPPEND {
-			p, ok = calls[call]
+			p = calls[call].Owner
+			ok = p != nil
 		}
 		if !ok || record == nil || record.Curfn != fn || !record.AutoTemp() ||
 			a.storage[p] != nil && a.storage[p] != record || records[record] != nil && records[record] != p {

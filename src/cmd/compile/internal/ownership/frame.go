@@ -85,17 +85,25 @@ func scalarArguments(call *ir.CallExpr, sig *types.Type) bool {
 	return true
 }
 
+func frameCall(pkg *ir.Package, p *ir.Name, call *ir.CallExpr) ir.OwnershipFrameCall {
+	fn := directTarget(call)
+	fact := pkg.OwnershipSummaries[fn]
+	return ir.OwnershipFrameCall{
+		Owner: p, Callee: fn, SliceLen: fact.SliceLen, SliceCap: fact.SliceCap, SliceField: fact.SliceField,
+	}
+}
+
 func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr) {
 	pkg := typecheck.Target
 	if pkg.OwnershipFrameCalls == nil {
-		pkg.OwnershipFrameCalls = make(map[*ir.Func]map[*ir.CallExpr]*ir.Name)
+		pkg.OwnershipFrameCalls = make(map[*ir.Func]map[*ir.CallExpr]ir.OwnershipFrameCall)
 	}
 	calls := pkg.OwnershipFrameCalls[fn]
 	if calls == nil {
-		calls = make(map[*ir.CallExpr]*ir.Name)
+		calls = make(map[*ir.CallExpr]ir.OwnershipFrameCall)
 		pkg.OwnershipFrameCalls[fn] = calls
 	}
-	calls[call] = p
+	calls[call] = frameCall(pkg, p, call)
 	call.NoInline = true
 }
 

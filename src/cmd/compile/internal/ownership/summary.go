@@ -30,7 +30,8 @@ const (
 	fallibleOwnerResult  = 8  // fresh owner on success, nil on failure
 	fallibleValuesResult = 9  // pointer-free results followed by a failure bit
 	staticErrorResult    = 10 // optional value, literal text and error presence
-	firstParamResult     = 11
+	fixedRecordResult    = 11 // record split at its only initialized slice field
+	firstParamResult     = 12
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -158,6 +159,13 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 			base.FatalfAt(fn.Pos(), "invalid checked error signature for %v", fn)
 		}
 		data = binary.AppendUvarint(data, staticErrorResult)
+	} else if fact.SliceField != 0 {
+		if fact.Result != fixedSliceResult || fact.Unwinds || !types.IsExported(fn.Sym().Name) {
+			base.ErrorfAt(fn.Pos(), 0, "ownership: cannot export split record factory %v", fn.Sym())
+			base.ErrorExit()
+		}
+		data = binary.AppendUvarint(data, fixedRecordResult)
+		data = binary.AppendUvarint(data, fact.SliceField)
 	} else if fact.Unwinds {
 		switch {
 		case fact.Result == freshResult && freshPointerType(fn.Type()):
@@ -196,6 +204,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 		data = binary.AppendUvarint(header[:0], fact.SliceCap)
 		data = binary.AppendUvarint(data, fact.ElemBytes)
+		data = binary.AppendUvarint(data, fact.SliceLen)
 		w.Write(data)
 	}
 	w.Write(fact.ReadOnly)
@@ -218,6 +227,10 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		validResult = viewSignature(fn) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == stringViewResult {
 		validResult = stringViewType(sig) && !readsParam(fact.ReadOnly, 0)
+	} else if fact.SliceField != 0 {
+		f := factoryField(fn, fact.SliceField)
+		validResult = f != nil && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" &&
+			uint64(f.Type.Elem().Size()) == fact.ElemBytes
 	} else if fact.Result == fixedSliceResult {
 		validResult = validFixedSummary(fn, *fact)
 	} else if fact.Result == freshResult {
@@ -331,7 +344,14 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.View = v
 	}
-	if result == fixedSliceResult {
+	if result == fixedRecordResult {
+		fact.Result = fixedSliceResult
+		fact.SliceField, ok = summaryUint(r)
+		if !ok || fact.SliceField == 0 {
+			return nil, errors.New("invalid record field")
+		}
+	}
+	if fact.Result == fixedSliceResult {
 		fact.SliceCap, ok = summaryUint(r)
 		if !ok {
 			return nil, errors.New("invalid slice capacity")
@@ -339,6 +359,10 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		fact.ElemBytes, ok = summaryUint(r)
 		if !ok || !validFixedSize(fact.SliceCap, fact.ElemBytes) {
 			return nil, errors.New("invalid slice allocation size")
+		}
+		fact.SliceLen, ok = summaryUint(r)
+		if !ok || fact.SliceLen > fact.SliceCap {
+			return nil, errors.New("invalid slice length")
 		}
 	}
 	n := (arity + 7) / 8

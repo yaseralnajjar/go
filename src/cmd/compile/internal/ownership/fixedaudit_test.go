@@ -148,16 +148,21 @@ func TestFixedFactoryProof(t *testing.T) {
 		{"variable", makeResult("ownershipAlloc", array, 22, ir.NewNameAt(pos, pkg.Lookup("n"), types.Types[types.TINT])), false},
 	} {
 		factory.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{tc.result})}
-		fact, _, ok := fixedFactorySummary(factory)
+		fact, ok := fixedFactorySummary(factory)
 		if ok != tc.wantPass || ok && (fact.Result != fixedSliceResult || fact.SliceCap != 11 || fact.ElemBytes != 2) {
 			t.Errorf("%s: fact=%v, ok=%v", tc.name, fact, ok)
 		}
 	}
 
 	factory.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{makeResult("ownershipAlloc", array, 22, ir.NewInt(pos, 7))})}
-	expected, _, ok := fixedFactorySummary(factory)
+	expected, ok := fixedFactorySummary(factory)
 	if !ok {
 		t.Fatal("missing original fact")
+	}
+	changed := expected
+	changed.SliceLen++
+	if _, ok := verifiedFixedFactory(factory, changed, 7); ok {
+		t.Fatal("changed length accepted with unchanged capacity")
 	}
 	for _, tc := range []struct{ length, capacity, width int64 }{{7, 11, 2}, {6, 11, 2}, {7, 12, 2}, {7, 11, 1}} {
 		fact := expected
@@ -310,6 +315,9 @@ func TestFrameReconstruction(t *testing.T) {
 		{"missingBinding", "acquisition was removed"},
 		{"missingFunction", "consumer disappeared"},
 		{"wrongBinding", "invalid allocation binding"},
+		{"changedLength", "invalid allocation binding"},
+		{"changedField", "invalid allocation binding"},
+		{"changedCallee", "invalid allocation binding"},
 		{"hiddenRelease", "release outside"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -334,7 +342,7 @@ func TestFrameReconstruction(t *testing.T) {
 				pType = types.NewPtr(types.NewStruct(nil))
 			}
 			p, call := acquire("p", pType, ir.OwnershipSummary{Result: freshResult})
-			s, _ := acquire("s", slice, ir.OwnershipSummary{Result: fixedSliceResult, SliceCap: 1, ElemBytes: 8})
+			s, sliceCall := acquire("s", slice, ir.OwnershipSummary{Result: fixedSliceResult, SliceCap: 1, ElemBytes: 8})
 			q, _ := acquire("q", ptr, ir.OwnershipSummary{Result: freshResult})
 			factory := call.Fun.(*ir.Name).Func
 			free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFree"), types.NewSignature(nil, []*types.Field{field(ptr), field(types.Types[types.TUINTPTR])}, nil))
@@ -368,7 +376,20 @@ func TestFrameReconstruction(t *testing.T) {
 			case "missingFunction":
 				pkg.Funcs = nil
 			case "wrongBinding":
-				pkg.OwnershipFrameCalls[fn][call] = q
+				pkg.OwnershipFrameCalls[fn][call] = frameCall(pkg, q, call)
+			case "changedLength", "changedField", "changedCallee":
+				target := directTarget(sliceCall)
+				fact := pkg.OwnershipSummaries[target]
+				switch tc.name {
+				case "changedLength":
+					fact.SliceLen = 1
+				case "changedField":
+					fact.SliceField = 2
+				case "changedCallee":
+					target = ir.NewFunc(pos, pos, types.LocalPkg.Lookup("newer"), target.Type())
+					sliceCall.Fun = target.Nname
+				}
+				saveSummary(pkg, target, fact)
 			case "hiddenRelease":
 				first.SetInit(ir.Nodes{ir.NewAssignStmt(pos, ir.BlankNode, drop(p))})
 			}

@@ -13,7 +13,7 @@ import (
 
 // A fixed result is an unnamed slice spanning the full capacity of exactly
 // one allocation. There is no interior pointer, shortened capacity or realloc.
-func fixedSignature(fn *ir.Func) bool {
+func fixedHeader(fn *ir.Func) bool {
 	sig := fn.Type()
 	if sig.Recv() != nil || sig.NumResults() != 1 ||
 		sig.HasShape() || fn.Dupok() || fn.Wrapper() || fn.OClosure != nil || fn.Inl != nil {
@@ -24,8 +24,15 @@ func fixedSignature(fn *ir.Func) bool {
 			return false
 		}
 	}
-	r := sig.Result(0)
-	return r.Sym == nil && r.Type.IsSlice() && r.Type.Sym() == nil && appendElement(r.Type.Elem())
+	return sig.Result(0).Sym == nil
+}
+
+func fixedSlice(t *types.Type) bool {
+	return t.IsSlice() && t.Sym() == nil && appendElement(t.Elem())
+}
+
+func fixedSignature(fn *ir.Func) bool {
+	return fixedHeader(fn) && fixedSlice(fn.Type().Result(0).Type)
 }
 
 func validFixedSize(capacity, width uint64) bool {
@@ -37,7 +44,7 @@ func validFixedSize(capacity, width uint64) bool {
 }
 
 func validFixedSummary(fn *ir.Func, fact ir.OwnershipSummary) bool {
-	return fixedSignature(fn) && validFixedSize(fact.SliceCap, fact.ElemBytes) &&
+	return fixedSignature(fn) && fact.SliceLen <= fact.SliceCap && validFixedSize(fact.SliceCap, fact.ElemBytes) &&
 		fact.ElemBytes == uint64(fn.Type().Result(0).Type.Elem().Size())
 }
 
@@ -83,30 +90,30 @@ func lowerFixedFactory(pkg *ir.Package, fn *ir.Func) bool {
 
 // Check the concrete runtime call and all three components of the result
 // from the lowered body. Local callers may only rely on this derived fact.
-func fixedFactorySummary(fn *ir.Func) (ir.OwnershipSummary, int64, bool) {
+func fixedFactorySummary(fn *ir.Func) (ir.OwnershipSummary, bool) {
 	var none ir.OwnershipSummary
 	ret := fixedReturn(fn)
 	if ret == nil {
-		return none, 0, false
+		return none, false
 	}
 	s, ok := ret.Results[0].(*ir.SliceExpr)
 	if !ok || s.Op() != ir.OSLICEARR || s.Low != nil || s.Max != nil || s.High == nil ||
 		len(s.High.Init()) != 0 || !types.Identical(s.Type(), fn.Type().Result(0).Type) {
-		return none, 0, false
+		return none, false
 	}
 	p, ok := s.X.(*ir.CallExpr)
 	if !ok || borrowRuntimeCall(p) != "ownershipAlloc" || len(p.Init()) != 0 || len(p.Args) != 1 ||
 		len(p.Args[0].Init()) != 0 || !p.Args[0].Type().IsUintptr() || !p.Type().IsPtr() || !p.Type().Elem().IsArray() {
-		return none, 0, false
+		return none, false
 	}
 	array := p.Type().Elem()
 	length := bound(s.High, -1)
-	fact := ir.OwnershipSummary{Result: fixedSliceResult, SliceCap: uint64(array.NumElem()), ElemBytes: uint64(array.Elem().Size())}
+	fact := ir.OwnershipSummary{Result: fixedSliceResult, SliceLen: uint64(length), SliceCap: uint64(array.NumElem()), ElemBytes: uint64(array.Elem().Size())}
 	if !types.Identical(array.Elem(), s.Type().Elem()) || length < 0 || length > array.NumElem() ||
 		!validFixedSummary(fn, fact) || bound(p.Args[0], -1) != array.Size() {
-		return none, 0, false
+		return none, false
 	}
-	return fact, length, true
+	return fact, true
 }
 
 func fixedCallee(call *ir.CallExpr) (ir.OwnershipSummary, bool) {
@@ -218,7 +225,9 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		}
 		c.setExtent(p, e)
 	} else {
-		c.setExtent(p, extent{capacity: int64(fact.SliceCap)})
+		// The only permitted update of this header is a self-append.
+		// The post-escape audit rechecks both bounds and this call.
+		c.setExtent(p, extent{length: int64(fact.SliceLen), capacity: int64(fact.SliceCap)})
 	}
 	c.heap = append(c.heap, p)
 }
@@ -238,9 +247,9 @@ func CheckFixedSlices(pkg *ir.Package, optimize bool) {
 // Re-derive the local certificate from the final body and compare it with
 // the promise used to lower callers, including the source result length.
 func verifiedFixedFactory(fn *ir.Func, expected ir.OwnershipSummary, length int64) (ir.OwnershipSummary, bool) {
-	actual, actualLength, ok := fixedFactorySummary(fn)
+	actual, ok := fixedFactorySummary(fn)
 	return actual, ok && actual.SliceCap == expected.SliceCap && actual.ElemBytes == expected.ElemBytes &&
-		expected.Result == fixedSliceResult && actualLength == length
+		expected.Result == fixedSliceResult && actual.SliceLen == expected.SliceLen && int64(actual.SliceLen) == length
 }
 
 func checkFixedFactories(pkg *ir.Package) {
@@ -262,6 +271,7 @@ func checkFixedFactories(pkg *ir.Package) {
 		delete(pkg.OwnershipFixedLengths, fn)
 		// Verification replaces only the allocation facts. All parameters
 		// are scalars, so the required formal bitmap has no set bits.
+		actual.SliceField = expected.SliceField
 		actual.ReadOnly = make([]byte, (fn.Type().NumParams()+7)/8)
 		saveSummary(pkg, fn, actual)
 		if base.Flag.LowerM > 1 {

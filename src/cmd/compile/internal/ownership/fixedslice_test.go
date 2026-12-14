@@ -20,7 +20,12 @@ import (
 const fixedLeaf = `package leaf
 
 type Word uint16
+
+// Keep physical storage for the release trace tests.
+//go:noinline
 func New() []Word { return make([]Word, 7, 8201) }
+
+//go:noinline
 func Spare() []byte { return make([]byte, 0, 8193) }
 func Sum(s []Word) Word {
 	var n Word
@@ -158,7 +163,7 @@ func TestFixedSliceSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []byte(summaryPrefix + "\x00\x02\x09\x02")
+	want := []byte(summaryPrefix + "\x00\x02\x09\x02\x01")
 	if bytes.Count(obj, want) != 1 {
 		t.Fatal("missing unique fixed slice summary")
 	}
@@ -168,7 +173,7 @@ func TestFixedSliceSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed := bytes.Clone(want)
-	changed[len(changed)-2] = 8
+	changed[len(changed)-3] = 8
 	write(t, dir, "leaf.a", string(bytes.Replace(obj, want, changed, 1)))
 	if msg, err := run(goTool, args...); err == nil || !strings.Contains(msg, "export data fingerprint mismatch") {
 		t.Fatalf("changed allocation size: %v, %s", err, msg)
@@ -177,13 +182,15 @@ func TestFixedSliceSummary(t *testing.T) {
 		t.Fatalf("changed capacity produced an object: %v", err)
 	}
 	for _, tc := range []struct{ record, diagnostic string }{
-		{"GoOB\x02\x00\x02\x09\x02", "no fixed slice certificate for leaf.F"},
-		{summaryPrefix + "\x00\x01\x09\x02", "invalid bitmap length"},
-		{summaryPrefix + "\x00\x02\x00\x02", "invalid slice allocation size"},
-		{summaryPrefix + "\x00\x02\x09\x01", "result kind does not match signature"},
-		{summaryPrefix + "\x00\x02\x09\x00", "invalid slice allocation size"},
-		{summaryPrefix + "\x00\x02\x09\x03", "result kind does not match signature"},
-		{summaryPrefix + "\x00\x02\x89\x00", "invalid slice capacity"},
+		{summaryPrefix + "\x00\x02\x09\x02\x0a", "invalid slice length"},
+		{summaryPrefix + "\x00\x02\x09\x02\x80", "invalid slice length"},
+		{"GoOB\x02\x00\x02\x09\x02\x01", "no fixed slice certificate for leaf.F"},
+		{summaryPrefix + "\x00\x01\x09\x02\x01", "invalid bitmap length"},
+		{summaryPrefix + "\x00\x02\x00\x02\x01", "invalid slice allocation size"},
+		{summaryPrefix + "\x00\x02\x09\x01\x01", "result kind does not match signature"},
+		{summaryPrefix + "\x00\x02\x09\x00\x01", "invalid slice allocation size"},
+		{summaryPrefix + "\x00\x02\x09\x03\x01", "result kind does not match signature"},
+		{summaryPrefix + "\x00\x02\x89\x00\x01", "invalid slice capacity"},
 	} {
 		modified := bytes.Replace(obj, want, []byte(tc.record), 1)
 		refreshExportFingerprint(t, modified)
@@ -355,6 +362,7 @@ func TestFixedSliceIndexPastLength(t *testing.T) {
 		{"empty", "s:=empty();s[0]=1"},
 		{"pastEnd", "s:=short();s[1]=1"},
 		{"imported", "s:=leaf.Spare();s[0]=1"},
+		{"spare capacity", "s:=leaf.New();s[7]=1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", `package main
@@ -435,4 +443,12 @@ func loop()bool{
 }
 func main(){if test()&&loop(){println("ok")}}`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+// An earlier caller can elide an index check. Even when the backing
+// allocation is identical, a shorter result must invalidate that caller.
+func TestFixedLengthChange(t *testing.T) {
+	const start = "//go:noinline\nfunc New()[]byte{return make([]byte,"
+	checkStaleEffect(t, start+"8,9000)}", start+"7,9000)}",
+		"s:=leaf.New();s[7]=42;if s[7]==42", "runtime.panicBounds")
 }

@@ -50,7 +50,7 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node) {
 	locals := make(map[*ir.Name]*interfaceLocal)
 	for i, name := range fn.Dcl {
 		if !name.Type().IsInterface() || name.Class != ir.PAUTO || name.Curfn != fn ||
-			name.AutoTemp() || name.Addrtaken() || !scalarInterface(name.Type()) {
+			name.AutoTemp() || name.Addrtaken() || !localInterfaceType(name.Type()) {
 			continue
 		}
 		as, ok := name.Defn.(*ir.AssignStmt)
@@ -250,7 +250,7 @@ func (v *interfaceLocal) dispatch(sel *ir.SelectorExpr, traps map[*ir.Func]ir.No
 	return fn
 }
 
-func scalarInterface(t *types.Type) bool {
+func localInterfaceType(t *types.Type) bool {
 	if t.Sym() == nil || t.IsEmptyInterface() || t.HasShape() || t.IsFullyInstantiated() {
 		return false
 	}
@@ -258,8 +258,13 @@ func scalarInterface(t *types.Type) bool {
 		if !types.IsExported(m.Sym.Name) && m.Sym.Pkg != types.LocalPkg || m.Type.IsVariadic() || m.Type.NumResults() > 1 {
 			return false
 		}
-		for _, p := range m.Type.ParamsResults() {
-			if !scalar(p.Type) {
+		// The dispatcher forwards a borrow synchronously. Its formal
+		// inherits the writes of every possible concrete target.
+		if !scalarResults(m.Type) {
+			return false
+		}
+		for _, p := range m.Type.Params() {
+			if !scalar(p.Type) && !view(p.Type) && !pointer(p.Type) {
 				return false
 			}
 		}

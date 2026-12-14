@@ -118,6 +118,7 @@ func TestFixedSliceSummarySize(t *testing.T) {
 		for _, capacity := range []uint64{0, 1, limit, limit + 1, ^uint64(0)} {
 			payload := binary.AppendUvarint(nil, capacity)
 			payload = binary.AppendUvarint(payload, width)
+			payload = binary.AppendUvarint(payload, capacity)
 			wire := trailer(0, fixedSliceResult, payload)
 			fact, err := readSummary(strings.NewReader(wire), 0)
 			if width > 128 || capacity == 0 || capacity > limit {
@@ -126,7 +127,7 @@ func TestFixedSliceSummarySize(t *testing.T) {
 				}
 				continue
 			}
-			if err != nil || fact == nil || fact.SliceCap != capacity || fact.ElemBytes != width {
+			if err != nil || fact == nil || fact.SliceCap != capacity || fact.SliceLen != capacity || fact.ElemBytes != width {
 				t.Errorf("capacity %d, width %d: got %v, %v", capacity, width, fact, err)
 			}
 		}
@@ -139,7 +140,7 @@ func TestFixedSliceSummaryResultType(t *testing.T) {
 	for _, typ := range []*types.Type{word, types.NewPtr(word)} {
 		result := types.NewField(src.NoXPos, nil, typ)
 		fn := ir.NewFunc(src.NoXPos, src.NoXPos, &types.Sym{Name: "F", Pkg: types.LocalPkg}, types.NewSignature(nil, nil, []*types.Field{result}))
-		if err := ReadSummary(strings.NewReader(trailer(0, fixedSliceResult, []byte{1, 8})), fn); err == nil || err.Error() != "result kind does not match signature" {
+		if err := ReadSummary(strings.NewReader(trailer(0, fixedSliceResult, []byte{1, 8, 0})), fn); err == nil || err.Error() != "result kind does not match signature" {
 			t.Errorf("fixed slice record with result %v: %v", typ, err)
 		}
 	}
@@ -150,8 +151,9 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, 0, []byte{1}))
 	f.Add(uint16(8), trailer(8, 1, []byte{0xff}))
 	f.Add(uint16(9), trailer(9, firstParamResult, []byte{0, 1}))
-	f.Add(uint16(0), trailer(0, fixedSliceResult, []byte{4, 8}))
-	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0}))
+	f.Add(uint16(0), trailer(0, fixedRecordResult, []byte{1, 4, 8, 2}))
+	f.Add(uint16(0), trailer(0, fixedSliceResult, []byte{4, 8, 2}))
+	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0, 0}))
 	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
 	f.Add(uint16(2), trailer(2, stringViewResult, []byte{2}))
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
@@ -173,9 +175,14 @@ func FuzzReadSummary(f *testing.F) {
 		if fact.Result == fixedSliceResult {
 			tail = binary.AppendUvarint(nil, fact.SliceCap)
 			tail = binary.AppendUvarint(tail, fact.ElemBytes)
+			tail = binary.AppendUvarint(tail, fact.SliceLen)
 			tail = append(tail, fact.ReadOnly...)
 		}
 		tag := fact.Result
+		if fact.SliceField != 0 {
+			tag = fixedRecordResult
+			tail = append(binary.AppendUvarint(nil, fact.SliceField), tail...)
+		}
 		if fact.ErrorResult {
 			tag = staticErrorResult
 		} else if fact.Unwinds && fact.Result == 0 {

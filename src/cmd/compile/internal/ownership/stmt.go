@@ -88,6 +88,15 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			}
 		}
 		list[i] = c.stmt(n, true)
+		// Expose generated failure edges in the same statement list
+		// as their live allocations. Keep the entire initializer in
+		// source order, including declarations and earlier operands.
+		// A loop post or a short-circuit operand is not a list entry.
+		if c.frame != nil && hasFrameGuard(list[i]) {
+			expanded = append(expanded, list[startList:i]...)
+			expanded = append(expanded, ir.TakeInit(list[i])...)
+			startList = i
+		}
 		// Exits inside this statement already include cleanup. Release
 		// on its normal edge as soon as a suffix of the drop stack is
 		// dead. Never change the order of other pending releases.
@@ -137,6 +146,18 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	c.restoreBounds(mark, false)
 	c.depth--
 	return list
+}
+
+func hasFrameGuard(n ir.Node) bool {
+	switch n.Op() {
+	case ir.OAS, ir.OAS2, ir.OASOP, ir.OIF, ir.OSWITCH:
+		for _, init := range n.Init() {
+			if init.Op() == ir.OBLOCK || init.Op() == ir.OIF {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {

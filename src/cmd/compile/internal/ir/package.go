@@ -76,6 +76,10 @@ type Package struct {
 	// OwnershipAppends associates checked growth and acquisition calls with allocation records.
 	OwnershipAppends map[*CallExpr]*Name
 
+	// OwnershipHeapGrowth identifies appends to promoted slice fields.
+	// Their source headers were ineligible for a local append buffer.
+	OwnershipHeapGrowth map[*CallExpr]bool
+
 	// OwnershipMaps lists the nonescaping local maps lowered after ordering.
 	OwnershipMaps map[*Func][]*Name
 
@@ -92,7 +96,7 @@ type Package struct {
 	OwnershipConcats map[*AddStringExpr]int
 
 	// OwnershipFrameCalls identifies source acquisitions to recheck after escape analysis.
-	OwnershipFrameCalls map[*Func]map[*CallExpr]*Name
+	OwnershipFrameCalls map[*Func]map[*CallExpr]OwnershipFrameCall
 
 	// OwnershipViews freezes checked caller-side slice projections until
 	// the post-escape allocation audit.
@@ -139,17 +143,18 @@ type Package struct {
 // Each ReadOnly bit certifies a call-duration borrow that is neither
 // written through nor returned.
 type OwnershipSummary struct {
-	Frozen              bool // specialized to package-local immutable data
-	Unwinds             bool // propagates failure, via nil for a fresh pointer
-	ErrorResult         bool // static error text and presence results
-	Result              uint64
-	WordOrder           uint8           // byte order of a checked fixed-width decoder, or zero
-	IntRange            *OwnershipRange // required interval for one integer parameter
-	MinLength           uint64          // required length of the first slice parameter
-	View                OwnershipView   // present only for a returned slice view
-	SliceCap, ElemBytes uint64          // present only for a fixed slice result
-	ReadOnly            []byte
-	ReceiverFields      []byte // top-level fields accessed through a pointer receiver
+	Frozen                        bool // specialized to package-local immutable data
+	Unwinds                       bool // propagates failure, via nil for a fresh pointer
+	ErrorResult                   bool // static error text and presence results
+	Result                        uint64
+	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
+	IntRange                      *OwnershipRange // required interval for one integer parameter
+	MinLength                     uint64          // required length of the first slice parameter
+	View                          OwnershipView   // present only for a returned slice view
+	SliceField                    uint64          // one-based field index for a split record result
+	SliceLen, SliceCap, ElemBytes uint64          // present only for a fixed slice result
+	ReadOnly                      []byte
+	ReceiverFields                []byte // top-level fields accessed through a pointer receiver
 }
 
 // OwnershipRange is a closed, positive interval. Param counts from zero.
@@ -162,6 +167,14 @@ type OwnershipRange struct {
 // High and Max are -1 when omitted.
 type OwnershipView struct {
 	Low, High, Max int64
+}
+
+// OwnershipFrameCall records the binding and the facts used to prove
+// slice bounds. Recheck them against the final call after escape analysis.
+type OwnershipFrameCall struct {
+	Owner                          *Name
+	Callee                         *Func
+	SliceLen, SliceCap, SliceField uint64
 }
 
 // OwnershipViewCall is a borrow with no independent drop obligation.

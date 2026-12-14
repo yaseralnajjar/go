@@ -11,6 +11,7 @@ import (
 
 const viewLibrary = `package leaf
 func Buffer()[]int{return make([]int,2,4096)}
+func Short()[]int{return make([]int,0,4096)}
 func All(s []int)[]int{return s}
 func Left(s []int)[]int{return s[:1:1]}
 func Right(s []int)[]int{return s[1:2:2]}
@@ -59,7 +60,7 @@ func TestViewResultReject(t *testing.T) {
 		{"returned overlap", "s:=leaf.Buffer();a:=leaf.Head(s);b:=leaf.Right(s);leaf.Set(a,b)", "overlapping exclusive"},
 		{"returned growth", "s:=leaf.Buffer();v:=leaf.Left(s);s=append(s,1);read(v)", "ownership:"},
 		{"returned backedge", "s:=leaf.Buffer();v:=leaf.Left(s);for range 2 {read(v);s=append(s,1)}", "ownership:"},
-		{"unknown returned length", "s:=leaf.Buffer();v:=leaf.Tail(s);read(v)", "cannot prove bounds"},
+		{"short returned length", "s:=leaf.Short();v:=leaf.Tail(s);read(v)", "cannot prove bounds"},
 		{"growth", "var s []int;s=append(s,1);a:=leaf.All(s);s=append(s,2);read(a)", "ownership:"},
 		{"defer", "s:=make([]int,1);defer leaf.Head(s)", "defining local"},
 		{"lost owner", "s:=make([]int,1);a:=leaf.Head(s);a=append(a,1);read(a)", "ownership:"},
@@ -94,9 +95,8 @@ func main(){
 	left:=leaf.Left(a)
 	right:=leaf.Right(a)
 	leaf.Set(left,right)
-	if len(a)!=2{return}
 	tail:=leaf.Tail(a)
-	if left[0]!=2||tail[0]!=4{return}
+	if len(a)!=2||len(tail)!=1||cap(tail)!=4095||left[0]!=2||tail[0]!=4{return}
 	b:=slices.Clone(a)
 	v:=leaf.Right(b)
 	clear(a)
