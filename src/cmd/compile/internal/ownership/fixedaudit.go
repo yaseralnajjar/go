@@ -415,6 +415,13 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			return false
 		}
 	}
+	if call, ok := n.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND && pointerSlice(call.Type()) {
+		as, _ := parent.(*ir.AssignStmt)
+		if pointerAppend(a.viewCaller, as, typecheck.Target.OwnershipAppends[call]) == nil || as.Y != call {
+			a.fail(call, "invalid pointer slice transfer")
+			return false
+		}
+	}
 	if call, ok := n.(*ir.CallExpr); ok && len(a.owners) > 0 && call.Op() == ir.OAPPEND {
 		as, ok := parent.(*ir.AssignStmt)
 		if len(call.Args) == 0 {

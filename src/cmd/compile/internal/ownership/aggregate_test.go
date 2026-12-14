@@ -68,9 +68,21 @@ func main(){
 func TestRecordReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"cycle", "p.left=p"},
+		{"deep cycle", "p.left=new(node);p.left.right=p"},
+		{"child cycle", "p.left=new(node);p.left.right=new(node);p.left.right.left=p.left"},
+		{"duplicate", "p.left=new(node);p.right=p.left;_=p.left.value"},
+		{"source", "q:=p;q.value++;p.value++"},
+		{"capture moved", "q:=p;q.value++;func(){p.value++}()"},
+		{"conditional move", "p.left=new(node);if condition(){p.right=p.left};_=p.left.value"},
+		{"overwrite", "p.left=new(node);p.right=new(node);p.right=p.left"},
+		{"missing", "q:=p.left;_=q.value"},
+		{"consumed", "p.left=&node{data:cell(1)};c:=make(chan *int,1);c<-p.left.data;q:=p.left;_=*q.data"},
+		{"first store reads nil", "p.left=&node{value:p.left.value}"},
+		{"refill reads moved", "q:=p;p=&node{value:p.value};_=q.value"},
+		{"nested refill reads moved", "p.left=new(node);q:=p.left;p.left=&node{right:&node{value:p.left.value}};_=q.value"},
 		{"uninitialized", "_=p.left.value"},
 		{"nil leaf", "_=*p.data"},
-		{"alias", "p.left=new(node);q:=p.left;q.value=1"},
+		{"alias", "p.left=new(node);q:=p.left;q.value=1;_=p.left.value"},
 		{"capture", "f:=func(){p.value++};f()"},
 		{"hidden", "if condition(){p.left=new(node)};_=p.left.value"},
 		{"conditional", "if condition(){p.data=cell(1)};_=*p.data"},
@@ -145,7 +157,7 @@ func TestAggregateElementReject(t *testing.T) {
 		"a:=[2]*int{cell(1)};c:=make(chan *int,1);c<-a[0];_=*a[0]",
 		"p:=cell(1);a:=[2]*int{p,p};c:=make(chan *int,2);c<-a[0];c<-a[1]",
 		"a:=[2]*int{cell(1),cell(2)};p:=a[0];a[0]=cell(3);add(p)",
-		"p:=new([2]*int);p[0]=cell(1);q:=p;q[1]=cell(2)",
+		"p:=new([2]*int);p[0]=cell(1);q:=p;q[1]=cell(2);_=*p[0]",
 	} {
 		write(t, dir, "main.go", tree+"func main(){"+code+"}")
 		if out, err := build(t, dir); err != nil {
@@ -207,5 +219,60 @@ func check(b bool) int{
 }
 func main(){if check(true)==10 && check(false)==9{println("pass")}}
 `)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestRecordSubtree(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", tree+`
+func take(b bool)*int {
+	p:=&node{left:&node{value:4,right:&node{data:cell(7)}}}
+	q:=p.left
+	p.left=&node{data:cell(2)}
+	p.right=q
+	add(p.right.right.data)
+	var a [4]*node
+	a[2]=p.right.right
+	p.right.right=p.left
+	a[0]=p
+	z:=a[2]
+	if b {return z.data}
+	return cell(*a[0].right.right.data+a[0].right.value)
+}
+func main(){
+	p:=new([2]*int)
+	p[0]=cell(1)
+	q:=p
+	q[1]=cell(3)
+	p=new([2]*int)
+	p[1]=cell(8)
+	z:=p
+	p=q
+	x:=take(true)
+	y:=take(false)
+	if *x==8 && *y==6 && *p[0]+*p[1]==4 && *z[1]==8 {println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestRecordGenericTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type node[T ~int|~uint16] struct { next *node[T]; key T; weight *T }
+func Sum[T ~int|~uint16](x,y T) T {
+	head:=&node[T]{key:x, next:&node[T]{key:y, weight:new(T)}}
+	*head.next.weight=x
+	second:=head.next
+	var table [2]*node[T]
+	table[1]=second
+	return head.key+table[1].key+*table[1].weight
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type ID uint16
+type Count int
+func main(){
+	if leaf.Sum(Count(-4), 11)==3 && leaf.Sum(ID(65535), ID(4))==2 {println("pass")}
+}`)
 	checkProfiles(t, dir, "pass\n")
 }

@@ -13,7 +13,11 @@
 // publishes the join word before the parent can return. CHILD_CLEARTID
 // lets the parent reuse the M and its system stack only after exit.
 TEXT runtime·ownershipFork<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	CMPQ BX, $const_ownershipHelpers
+	JAE bad
+	IMULQ $ownershipThread__size, BX
 	LEAQ runtime·ownershipAux(SB), R12
+	ADDQ BX, R12
 	CMPL ownershipThread_tid(R12), $0
 	JNE bad
 	MOVQ AX, R13
@@ -56,7 +60,11 @@ bad:
 // The kernel uses a shared futex wake for clear_child_tid. Recheck
 // after a wake, signal or a child exiting before the wait.
 TEXT runtime·ownershipJoin<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	CMPQ AX, $const_ownershipHelpers
+	JAE invalid
+	IMULQ $ownershipThread__size, AX
 	LEAQ runtime·ownershipAux+ownershipThread_tid(SB), DI
+	ADDQ AX, DI
 wait:
 	MOVL (DI), DX
 	TESTL DX, DX
@@ -71,6 +79,7 @@ wait:
 	JE wait
 	CMPL AX, $-11 // EAGAIN
 	JE wait
+invalid:
 	JMP runtime·ownershipFatal<ABIInternal>(SB)
 done:
 	RET

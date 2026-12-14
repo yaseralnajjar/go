@@ -51,8 +51,8 @@ func (c *checker) value(v ir.Node) {
 	case ir.OCALLFUNC:
 		c.call(v.(*ir.CallExpr), false)
 	case ir.OMIN, ir.OMAX:
-		// Unlike && and ||, min and max evaluate every operand. Only
-		// integers reach this switch. A string result can carry a loan.
+		// Unlike && and ||, min and max evaluate every operand. A
+		// string result can carry a loan and is checked separately.
 		for _, arg := range v.(*ir.CallExpr).Args {
 			c.value(arg)
 		}
@@ -66,6 +66,8 @@ func (c *checker) value(v ir.Node) {
 			c.channelQuery(v, x)
 		} else if v.Op() == ir.OLEN && x.Type().IsMap() {
 			c.localMap(x)
+		} else if c.pointerSliceOwner(x) != nil {
+			return
 		} else if view(x.Type()) {
 			c.borrow(x)
 		} else {
@@ -469,6 +471,15 @@ func (c *checker) borrow(a ir.Node) loan {
 		from, to := n.X.Type(), n.Type()
 		if n.Op() == ir.OCONVNOP && (pointer(from) && pointer(to) || view(from) && view(to)) && types.Identical(from.Elem(), to.Elem()) {
 			return c.borrow(n.X)
+		}
+	case *ir.IndexExpr:
+		if s := c.pointerSliceOwner(n.X); s != nil && n.Op() == ir.OINDEX {
+			c.value(n.Index)
+			c.proveIndex(n)
+			if !n.Bounded() {
+				reject(n, "pointer element requires a proven index")
+			}
+			return whole(s).unknown()
 		}
 	case *ir.AddrExpr:
 		return c.place(n.X)

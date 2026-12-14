@@ -387,6 +387,10 @@ func analyze(fn *ir.Func) {
 			n := n.(*ir.CallExpr)
 			for idx, arg := range n.Args {
 				if i := tracking(arg); i != nil {
+					if base.Flag.Ownership && idx == 0 && n.Fun.Op() == ir.ONAME && ir.IsOwnershipSliceMutator(n.Fun.Sym()) {
+						i.okUses++
+						continue
+					}
 					if !argLeak(n, idx) {
 						// Passing s to a nonescaping arg is ok.
 						i.okUses++

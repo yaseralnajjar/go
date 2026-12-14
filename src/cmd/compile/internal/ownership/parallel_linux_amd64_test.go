@@ -220,3 +220,73 @@ func requireWorkerTrace(t *testing.T) {
 		t.Skipf("strace unavailable: %v %s", err, out)
 	}
 }
+
+// A thread creation failure can leave earlier helpers running. All of
+// them must exit before their stack slots are reused. Pending launches
+// return to the scheduler in queue order, including the failed one.
+func TestParallelBatch(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+`type page [2049]int
+func work(c chan *page, i int){
+	p:=new(page)
+	for j:=range iterations{i+=j}
+	p[2048]=i
+	c<-p
+}
+func main(){
+	c:=make(chan *page)
+	for i:=range 12{go work(c,i)}
+	for i:=range 12{
+		p:=<-c
+		if p[2048]!=i+totalWork{return}
+	}
+	println("pass")
+}`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	app := filepath.Join(dir, "app")
+	for _, tc := range []struct{ name, inject string }{
+		{"all", ""},
+		{"second", "2"},
+		{"third", "3"},
+		{"later", "5"},
+		{"every", "1+"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events")
+			args := []string{"-ff", "-qq", "-e", "trace=mmap,munmap,clone,exit,exit_group", "-o", path}
+			if tc.inject != "" {
+				args = append(args, "-e", "inject=clone:error=EAGAIN:when="+tc.inject)
+			}
+			out, err := testenv.Command(t, "strace", append(args, app)...).CombinedOutput()
+			if err != nil || string(out) != "pass\n" {
+				t.Fatalf("execution: %v %s", err, out)
+			}
+			files, err := filepath.Glob(path + ".*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var parent string
+			for _, file := range files {
+				b, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := string(b)
+				if strings.Contains(s, "exit_group(") {
+					parent = s
+				} else if strings.Count(s, "mmap(NULL, 16392,") != 1 || strings.Contains(s, "munmap(") || !strings.Contains(s, "exit(0)") {
+					t.Fatalf("unexpected helper lifetime: %s", s)
+				}
+			}
+			failed := strings.Count(parent, "EAGAIN")
+			if tc.inject == "" && len(files) != 10 || tc.inject == "1+" && len(files) != 1 || (tc.inject == "") != (failed == 0) ||
+				strings.Count(parent, "clone(") != len(files)-1+failed ||
+				strings.Count(parent, "mmap(NULL, 16392,")+len(files)-1 != 12 || strings.Count(parent, ", 16392)") != 12 {
+				t.Fatalf("%d traces, unexpected allocation or thread count: %s", len(files), parent)
+			}
+		})
+	}
+}

@@ -84,7 +84,7 @@ func lowerOwnerMaps(fn *ir.Func) *ownerMapPlan {
 			continue
 		}
 		t := m.Type()
-		if !t.IsMap() || !copyValue(t.Key()) || !pointer(t.Elem()) {
+		if !t.IsMap() || !mapKey(t.Key()) || !pointer(t.Elem()) {
 			continue
 		}
 		mk, ok := as.Y.(*ir.MakeExpr)

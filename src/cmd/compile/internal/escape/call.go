@@ -400,6 +400,10 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 		return e.addr(param.Nname.(*ir.Name))
 	}
 
+	if base.Flag.Ownership && param.Type.IsSlice() && ir.IsOwnershipSliceMutator(fn.Sym()) {
+		return e.mutatorHole()
+	}
+
 	// Call to previously tagged function.
 
 	var tagKs []hole

@@ -44,6 +44,10 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 			continue
 		}
 		if record := c.growing[p]; record != nil {
+			if pointerSlice(p.Type()) {
+				elem := p.Type().Elem()
+				list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipDropPointers", elem), ir.Nodes{p, ir.NewUintptr(pos, elem.Elem().Size())}, false))
+			}
 			list = append(list, dropSlice(pos, record))
 			continue
 		}
@@ -340,7 +344,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 			return n
 		}
-		if !plain(n.X.Type()) && !stackRecord(n.X.Type()) && !recordReceiver(n.X.Type()) && !c.stringSlot(n.X) && !pointer(n.X.Type()) && !view(n.X.Type()) && !localMapType(n.X.Type()) {
+		if !plain(n.X.Type()) && !stackRecord(n.X.Type()) && !recordReceiver(n.X.Type()) && !c.stringSlot(n.X) && !pointer(n.X.Type()) && !view(n.X.Type()) && !pointerSlice(n.X.Type()) && !localMapType(n.X.Type()) {
 			reject(n, "unsupported local type")
 		}
 	case *ir.SendStmt:
@@ -400,6 +404,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			c.makeLocalMap(n, allowOwner)
 			return n
 		}
+		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX && pointerSlice(idx.X.Type()) {
+			return c.replacePointerElement(n, idx, allowOwner)
+		}
 		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP {
 			c.mapIndex(idx)
 			if pointer(idx.Type()) {
@@ -431,6 +438,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				}
 			}
 			return bound
+		} else if pointerSlice(n.X.Type()) {
+			return c.pointerSliceAssign(n, allowOwner)
 		} else if n.X.Type() != nil && view(n.X.Type()) {
 			return c.sliceAssign(n, allowOwner)
 		} else {
@@ -521,6 +530,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		var root *ir.Name
 		switch {
+		case pointerSlice(n.X.Type()):
+			c.rangePointers(n)
+			return n
 		case view(n.X.Type()):
 			root = c.borrow(n.X).root
 		case n.X.Type().IsArray():

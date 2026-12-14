@@ -89,7 +89,7 @@ func inertValue(v ir.Node, fn *ir.Func) bool {
 		return true
 	case ir.OMAPLIT:
 		// Restrict keys to types whose hash and equality cannot panic.
-		if key := v.Type().Key(); !key.IsString() && !scalar(key) {
+		if key := v.Type().Key(); !mapKey(key) {
 			return false
 		}
 		fallthrough

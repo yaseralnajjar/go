@@ -9,6 +9,7 @@ package runtime_test
 import (
 	"fmt"
 	"internal/testenv"
+	"math"
 	"os"
 	"os/exec"
 	"runtime"
@@ -296,4 +297,184 @@ func TestOwnershipSliceRounding(t *testing.T) {
 			check(1 << bit)
 		}
 	}
+}
+
+func TestOwnershipPointerRounding(t *testing.T) {
+	check := func(n uintptr) {
+		t.Helper()
+		got, want := runtime.OwnershipPointerBytes(n)
+		if got != want || got < n || got%8 != 0 {
+			t.Fatalf("pointer array %d bytes rounds to %d, want %d", n, got, want)
+		}
+	}
+	for n := uintptr(8); n <= 65536; n += 8 {
+		check(n)
+	}
+	for bit := 17; bit <= 48; bit++ {
+		check(1<<bit - 8)
+		check(1 << bit)
+		check(1<<bit + 8)
+	}
+}
+
+// Reserve from overflow directly so a free in one worker can retire
+// a page at the same time as another worker takes the last free slot.
+func TestOwnershipCellPageHandoff(t *testing.T) {
+	const workers = 8
+	for range 8 {
+		blocks := make(chan ownedBlock, 2*workers)
+		var writers, readers sync.WaitGroup
+		for w := range workers {
+			writers.Go(func() {
+				for i := range 2048 {
+					p := runtime.OwnershipClaimCell()
+					b := ownedBlock{p, 64, byte((i+w)%255 + 1)}
+					for j, x := range b.bytes() {
+						if x != 0 {
+							t.Errorf("claim %p at %d: stale byte %x", p, j, x)
+							return
+						}
+						b.bytes()[j] = b.tag
+					}
+					blocks <- b
+				}
+			})
+			readers.Go(func() {
+				for b := range blocks {
+					for j, x := range b.bytes() {
+						if x != b.tag {
+							t.Errorf("handoff %p at %d: got %x want %x", b.ptr, j, x, b.tag)
+							break
+						}
+					}
+					runtime.OwnershipFree(b.ptr, b.size)
+				}
+			})
+		}
+		writers.Wait()
+		close(blocks)
+		readers.Wait()
+		if runtime.OwnershipCellPageCached() {
+			t.Fatal("cached an empty overflow page")
+		}
+	}
+}
+
+// Empty the first page of each mapping while later slots still own it.
+// The final slot of each page then races other pages to retire the group.
+func TestOwnershipCellPageLifetime(t *testing.T) {
+	const perPage = 63
+	const pages = 16
+	const groups = 4
+	for range 12 {
+		var blocks [groups][pages][perPage]*uint64
+		for i := range blocks {
+			for j := range blocks[i] {
+				for k := range blocks[i][j] {
+					p := (*uint64)(runtime.OwnershipClaimCell())
+					if *p != 0 {
+						t.Fatalf("reused cell contains %d", *p)
+					}
+					*p = uint64(1 + i*pages*perPage + j*perPage + k)
+					blocks[i][j][k] = p
+				}
+			}
+		}
+		release := func(i, j int) {
+			for k, p := range blocks[i][j] {
+				if want := uint64(1 + i*pages*perPage + j*perPage + k); *p != want {
+					t.Errorf("got %d want %d", *p, want)
+				}
+				runtime.OwnershipFree(unsafe.Pointer(p), 8)
+			}
+		}
+		for i := range blocks {
+			release(i, 0)
+		}
+		var wg sync.WaitGroup
+		for j := 1; j < pages; j++ {
+			wg.Go(func() {
+				for i := range blocks {
+					release(i, j)
+				}
+			})
+		}
+		wg.Wait()
+		if runtime.OwnershipCellPageCached() {
+			t.Fatal("overflow pages still published after final release")
+		}
+	}
+}
+
+// Replace slots across page and mapping boundaries. Keep an independent
+// value model and an address set so reuse of a live slot is observable
+// even when the next operation would overwrite its contents.
+func FuzzOwnershipPointerSlots(f *testing.F) {
+	for _, n := range []uint16{1, 62, 63, 64, 1007, 1008, 1009, 2017} {
+		f.Add(n, []byte{0, 0, 0, 0, 62, 0, 63, 0, 239, 3, 240, 3})
+	}
+	f.Fuzz(func(t *testing.T, count uint16, ops []byte) {
+		n := max(1, int(count)%2049)
+		cells := make([]*uint64, n)
+		want := make([]uint64, n)
+		live := make(map[*uint64]bool, n)
+		var serial uint64
+		claim := func() *uint64 {
+			p := (*uint64)(runtime.OwnershipClaimCell())
+			if live[p] || *p != 0 {
+				t.Fatalf("cell %p live=%v value=%d", p, live[p], *p)
+			}
+			live[p] = true
+			serial++
+			*p = serial
+			return p
+		}
+		for i := range cells {
+			cells[i] = claim()
+			want[i] = serial
+		}
+		for j := 0; j+1 < min(len(ops), 512); j += 2 {
+			i := (int(ops[j]) | int(ops[j+1])<<8) % n
+			old := cells[i]
+			if *old != want[i] {
+				t.Fatalf("slot %d before replacement: got %d want %d", i, *old, want[i])
+			}
+			p := claim()
+			runtime.OwnershipReplaceCell(cells, i, p)
+			delete(live, old)
+			want[i] = serial
+		}
+		for i, p := range cells {
+			if !live[p] || *p != want[i] {
+				t.Fatalf("slot %d: invalid cell %p, expected value %d", i, p, want[i])
+			}
+			delete(live, p)
+			runtime.OwnershipFree(unsafe.Pointer(p), unsafe.Sizeof(*p))
+		}
+		if len(live) != 0 || runtime.OwnershipCellPageCached() {
+			t.Fatal("cell or spare still live after final release")
+		}
+	})
+}
+
+// Compare each direction against the standard bit conversions. Arithmetic
+// equality cannot distinguish signed zeros or check a NaN payload.
+func FuzzOwnershipFloatWords(f *testing.F) {
+	for _, v := range []uint64{0, 1, 1 << 31, 1 << 63, 0x7f800000, 0xff800000, 0x7fc12345, 0xff812345, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff0123456789abc, 0xfff8123456789abc, ^uint64(0)} {
+		f.Add(v)
+	}
+	f.Fuzz(func(t *testing.T, v uint64) {
+		if got := runtime.OwnershipFloat64Bits(math.Float64frombits(v)); got != v {
+			t.Fatalf("encode64(%x)=%x", v, got)
+		}
+		if got := math.Float64bits(runtime.OwnershipFloat64Value(v)); got != v {
+			t.Fatalf("decode64(%x)=%x", v, got)
+		}
+		if got := runtime.OwnershipFloat32Bits(math.Float32frombits(uint32(v))); got != uint64(uint32(v)) {
+			t.Fatalf("encode32(%x)=%x", v, got)
+		}
+		if got := math.Float32bits(runtime.OwnershipFloat32Value(v)); got != uint32(v) {
+			t.Fatalf("decode32(%x)=%x", v, got)
+		}
+	})
 }

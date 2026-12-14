@@ -118,7 +118,9 @@ func (ctxt *Link) checkOwnershipText() {
 	allocStack, freeStack, protectStack := lookup("StackAlloc"), lookup("StackFree"), lookup("ProtectStack")
 	tramp, shared := lookup("MainTrampoline"), lookup("SharedChan")
 	claim, alloc := lookup("Claim"), lookup("Alloc")
+	claimCell, retireCell, free := lookup("ClaimCell"), lookup("RetireCell"), lookup("Free")
 	spread, clone, sliceBytes := lookup("AppendSlice"), lookup("CloneSlice"), lookup("SliceBytes")
+	dropPtrs, round := lookup("DropPointers"), lookup("RoundSlice")
 	grow, resize, claimSpan := lookup("GrowSlice"), lookup("Resize"), lookup("ClaimSpan")
 	mapEntry := func(s loader.Sym) bool {
 		return s != 0 && ldr.SymVersion(s) == sym.SymVerABIInternal && ownershipMapEntry(ldr.SymName(s))
@@ -316,7 +318,7 @@ func (ctxt *Link) checkOwnershipText() {
 				target == inits && s != ctxt.ownershipInitRunner {
 				Exitf("ownership: %s references private package initialization state", ldr.SymName(s))
 			}
-			if target == makeSlice || target == clone || target == spread || target == grow || mapEntry(target) || ownershipStringEntryPoint(ldr.SymName(target)) {
+			if target == makeSlice || target == clone || target == spread || target == grow || target == dropPtrs || mapEntry(target) || ownershipStringEntryPoint(ldr.SymName(target)) {
 				unit := ldr.SymUnit(s)
 				internal := unit != nil && unit.Lib.Pkg == "runtime" &&
 					(s == spread && target == grow || ownershipIndexCall(ldr.SymName(s), ldr.SymName(target)))
@@ -332,9 +334,12 @@ func (ctxt *Link) checkOwnershipText() {
 					Exitf("ownership: %s requires private map operation %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
-			if target == sliceSize && (s != clone && s != grow && s != makeSlice || !ctxt.ownershipCall(s, r)) ||
+			if target == round && (s != sliceBytes && s != grow && s != clone || !ctxt.ownershipCall(s, r)) ||
+				target == sliceSize && (s != clone && s != grow && s != makeSlice || !ctxt.ownershipCall(s, r)) ||
 				(target == sliceBytes || target == sliceCount) && (s != clone && s != grow || !ctxt.ownershipCall(s, r)) ||
-				target == claim && (s != alloc || !ctxt.ownershipCall(s, r)) ||
+				target == claim && (s != alloc && s != claimCell || !ctxt.ownershipCall(s, r)) ||
+				target == claimCell && (s != alloc || !ctxt.ownershipCall(s, r)) ||
+				target == retireCell && (s != claimCell && s != free || !ctxt.ownershipCall(s, r)) ||
 				(target == resize || target == nextCap || target == claimSpan) && (s != grow || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
 			}
@@ -538,7 +543,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 				continue
 			}
 			switch name {
-			case "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
+			case "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
 				// Compiler-generated operations on the worker's own storage.
 			default:
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
@@ -553,7 +558,8 @@ func ownershipWorkerLeaf(name string) bool {
 	switch name {
 	case "runtime.ownershipWrite", "runtime.ownershipWriteln", "runtime.ownershipFatal", "runtime.memmove", "runtime.memclrNoHeapPointers",
 		"runtime.cmpstring", "runtime.memequal", "runtime.decoderune", "runtime.ownershipStringEqual",
-		"runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
+		"runtime.ownershipFloat32Bits", "runtime.ownershipFloat32Value", "runtime.ownershipFloat64Bits", "runtime.ownershipFloat64Value",
+		"runtime.f32equal", "runtime.f64equal", "runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
 		return true
 	}
 	return false
@@ -669,12 +675,13 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 			}
 		}
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.decoderune":
-		// Range lowering calls the stock non-ASCII decoder. It must
-		// remain a leaf with no references to other code or data.
+	case "runtime.decoderune", "runtime.f32equal", "runtime.f64equal",
+		"runtime.ownershipFloat32Bits", "runtime.ownershipFloat32Value", "runtime.ownershipFloat64Bits", "runtime.ownershipFloat64Value":
+		// The UTF-8 decoder and floating-point operations must
+		// remain leaves with no references to other code or data.
 		relocs := ldr.Relocs(s)
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
-	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimSpan", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.ownershipSliceBytes", "runtime.ownershipSliceCount", "runtime.ownershipSliceSize", "runtime.nextslicecap":
+	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimCell", "runtime.ownershipRetireCell", "runtime.ownershipClaimSpan", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.ownershipRoundSlice", "runtime.ownershipSliceBytes", "runtime.ownershipSliceCount", "runtime.ownershipSliceSize", "runtime.nextslicecap":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

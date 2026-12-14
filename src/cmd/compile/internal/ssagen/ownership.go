@@ -12,7 +12,7 @@ import (
 )
 
 // ownershipAppendBuffer implements the stack-only part of growsliceBuf for
-// an exclusive, growing pointer-free slice. Once the backing array
+// an exclusive, growing slice. Once the backing array
 // leaves the frame, every subsequent growth goes to ownershipGrowSlice.
 func (s *state) ownershipAppendBuffer(grow, assign *ssa.Block, info *backingStoreInfo, p, length, capacity *ssa.Value, elem *types.Type) *ssa.Block {
 	next := s.f.NewBlock(ssa.BlockPlain)

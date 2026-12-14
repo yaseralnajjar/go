@@ -85,6 +85,9 @@ func checkAppendCapacity(fn *ir.Func) {
 				expose(x.X, nil, true)
 			}
 		case *ir.CallExpr:
+			if x.Op() == ir.OCALLFUNC && x.Fun.Op() == ir.ONAME && ir.IsOwnershipSliceMutator(x.Fun.Sym()) {
+				return
+			}
 			if x.Op() == ir.OCALLFUNC {
 				var call ir.Node
 				callee := ir.StaticCalleeName(ir.StaticValue(x.Fun))

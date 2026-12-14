@@ -59,7 +59,7 @@ func lowerSliceEqual(fn *ir.Func) {
 			return nil
 		}
 		p, ok := n.X.(*ir.Name)
-		if !ok || p.Class != ir.PPARAM || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) || !scalar(p.Type().Elem()) {
+		if !ok || p.Class != ir.PPARAM || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) || !wordScalar(p.Type().Elem()) {
 			return nil
 		}
 		v, ok := index.(*ir.IndexExpr)

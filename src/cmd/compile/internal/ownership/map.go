@@ -13,11 +13,13 @@ import (
 // ScalarMapType reports whether the map has copyable keys and scalar
 // values. None of the checked representations reads a runtime descriptor.
 func ScalarMapType(t *types.Type) bool {
-	return t.IsMap() && copyValue(t.Key()) && scalar(t.Elem())
+	return t.IsMap() && mapKey(t.Key()) && scalar(t.Elem())
 }
 
+func mapKey(t *types.Type) bool { return wordScalar(t) || t.IsString() }
+
 func localMapType(t *types.Type) bool {
-	if t.IsMap() && !t.HasShape() && copyValue(t.Key()) && pointer(t.Elem()) {
+	if t.IsMap() && !t.HasShape() && mapKey(t.Key()) && pointer(t.Elem()) {
 		return validOwnedBytes(t.Elem().Elem().Size())
 	}
 	if !ScalarMapType(t) {

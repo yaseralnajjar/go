@@ -83,7 +83,7 @@ func TestStoredBorrowRejects(t *testing.T) {
 		{"range_address", "p:=new(struct{a [4]int});f:=func()int{s:=0;for _,x:=range &p.a{s+=x};return s};_=f()", "read-only scalar projection"},
 		{"array_compare", "p:=new(struct{a,b [4]int});f:=func()bool{return p.a==p.b};_=f()", "read-only scalar projection"},
 		{"interface_box", "p:=new(struct{x complex128});f:=func()bool{a:=any(p.x);return a!=nil};_=f()", "read-only scalar projection"},
-		{"map_key_address", "p:=new(struct{x float64});f:=func()int{m:=make(map[float64]int);return m[p.x]};_=f()", "read-only scalar projection"},
+		{"map_key_address", "p:=new(struct{x float64});f:=func()int{m:=make(map[float64]int);return m[p.x]};_=f()", "unsupported local type"},
 		{"moved", "p:=cell();f:=func()int{return *p};q:=p;_=*q;_=f()", "expected a live owner"},
 		{"conditional_move", "p:=cell();f:=func()int{return *p};if *p==0{q:=p;_=*q};_=f()", "expected a live owner"},
 		{"sent", "p:=cell();f:=func()int{return *p};c:=make(chan *int);go worker(c);c<-p;_=f()", "expected a live owner"},

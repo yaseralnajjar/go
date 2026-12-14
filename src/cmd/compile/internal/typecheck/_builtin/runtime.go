@@ -352,6 +352,12 @@ func ownershipExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bo
 func ownershipWorkerExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)
 func ownershipExchangePointer(channel unsafe.Pointer, value *any, sending bool) (*any, bool)
 func ownershipWorkerExchangePointer(channel unsafe.Pointer, value *any, sending bool) (*any, bool)
+func ownershipFloat32Bits(x float32) uint64
+func ownershipFloat64Bits(x float64) uint64
+func ownershipFloat32Value(bits uint64) float32
+func ownershipFloat64Value(bits uint64) float64
+func ownershipReplacePointer(dst []any, i int, value any, size uintptr)
+func ownershipDropPointers(dst []any, size uintptr)
 func ownershipAppendSlice(dst []any, src *any, n int, width uintptr, storage *any) []any
 func ownershipMakeSlice(count int, width uintptr, empty bool) []any
 func ownershipCloneSlice(s []any, width uintptr, nilBase bool) []any

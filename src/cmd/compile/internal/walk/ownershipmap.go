@@ -7,6 +7,7 @@ package walk
 import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
@@ -143,7 +144,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 				if storage.Type().IsStruct() {
 					word, ok, read := readRecord(pos, storage, mapKey(m.key(idx)))
 					n.SetOp(ir.OAS2)
-					n.Rhs = ir.Nodes{mapScalar(word, idx.Type()), ok}
+					n.Rhs = ir.Nodes{ownership.UnpackScalar(word, idx.Type()), ok}
 					return ir.NewBlockStmt(pos, ir.Nodes{read, n})
 				}
 				slot := boolMapSlot(pos, storage, byteindex(m.key(idx)))
@@ -162,7 +163,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 				}
 				if storage.Type().IsStruct() {
 					word, _, read := readRecord(pos, storage, mapKey(m.edit(n.Index)))
-					return ir.InitExpr(ir.Nodes{read}, mapScalar(word, n.Type()))
+					return ir.InitExpr(ir.Nodes{read}, ownership.UnpackScalar(word, n.Type()))
 				}
 				slot := boolMapSlot(pos, storage, byteindex(m.edit(n.Index)))
 				return typecheck.DotField(pos, slot, 0)

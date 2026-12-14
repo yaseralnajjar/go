@@ -195,7 +195,7 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		g.record(p, n.Value)
 		// The range expression is evaluated once. Its saved header
 		// can read the borrowed backing array on every iteration.
-		if g.forward != nil && n.Value != nil && view(n.X.Type()) {
+		if g.forward != nil && n.Value != nil && (view(n.X.Type()) || pointerSlice(n.X.Type())) {
 			root, ok := n.X.(*ir.Name)
 			if !ok {
 				root = frameViewRoot(n.X)
@@ -328,4 +328,35 @@ func (g *flowGraph) invalidatesView(view, root *ir.Name) bool {
 		work = append(work, p.pred...)
 	}
 	return false
+}
+
+// Each reachable point has one incoming set of cleanup obligations. A
+// join, including a backedge, must agree exactly. No outstanding obligation
+// may reach a return, panic or fallthrough. The zero value denotes empty.
+func verifyObligations[S comparable](f *forwardFlow, entry *flowPoint, unfinished string, visit func(*flowPoint, *S) string) string {
+	var zero S
+	in := map[*flowPoint]S{entry: zero}
+	work := []*flowPoint{entry}
+	for len(work) != 0 {
+		p := work[len(work)-1]
+		work = work[:len(work)-1]
+		s := in[p]
+		if problem := visit(p, &s); problem != "" {
+			return problem
+		}
+		if len(f.next[p]) == 0 && s != zero {
+			return unfinished
+		}
+		for _, next := range f.next[p] {
+			if old, seen := in[next]; seen {
+				if old != s {
+					return "inconsistent obligations at join"
+				}
+				continue
+			}
+			in[next] = s
+			work = append(work, next)
+		}
+	}
+	return ""
 }

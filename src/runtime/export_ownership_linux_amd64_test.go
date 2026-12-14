@@ -157,3 +157,21 @@ func (s *OwnershipTestStack) InvalidLifetime(kind string, data []byte) {
 	}
 	s.Free()
 }
+
+func OwnershipPointerBytes(size uintptr) (got, want uintptr) {
+	return ownershipRoundSlice(size, true), roundupsize(size, false)
+}
+
+var OwnershipClaimCell = ownershipClaimCell
+
+func OwnershipCellPageCached() bool { return ownershipSpare.Load() != nil }
+
+func OwnershipReplaceCell(cells []*uint64, i int, value *uint64) {
+	s := slice{unsafe.Pointer(unsafe.SliceData(cells)), len(cells), cap(cells)}
+	ownershipReplacePointer(s, i, (*notInHeap)(unsafe.Pointer(value)), unsafe.Sizeof(*value))
+}
+
+var OwnershipFloat32Bits = ownershipFloat32Bits
+var OwnershipFloat64Bits = ownershipFloat64Bits
+var OwnershipFloat32Value = ownershipFloat32Value
+var OwnershipFloat64Value = ownershipFloat64Value

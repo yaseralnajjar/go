@@ -79,7 +79,7 @@ func TestLocalScalarInterfaceRejections(t *testing.T) {
 		{"range_func_capture", "func seq(y func(N)bool){y(2)};func main(){var v I=N(0);for k:=range seq{v=k;_=v.M()}}"},
 		{"runtime_caller", "import \"runtime\"\ntype T int;func(T)M()int{_,_,n,_:=runtime.Caller(1);return n};func main(){var x I=T(1);_=x.M()}"},
 		{"generic_variant", "type G[T ~int] int;func(n G[T])M()int{return int(n)};type Word int;func main(){var x I=G[int](1);x=G[Word](2);_=x.M()}"},
-		{"float", "type T float64;func(T)M()int{return 1};func main(){var x I=T(0);_=x.M()}"},
+		{"complex", "type T complex64;func(T)M()int{return 1};func main(){var x I=T(0);_=x.M()}"},
 		{"complex", "type T complex128;func(T)M()int{return 1};func main(){var x I=T(0);_=x.M()}"},
 		{"string", "type T string;func(T)M()int{return 1};func main(){var x I=T(\"tag\");_=x.M()}"},
 		{"generic_host", "func f[T ~int](k T)int{var x I=N(k);return x.M()};func main(){_=f(1)}"},

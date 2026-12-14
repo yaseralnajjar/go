@@ -172,12 +172,7 @@ func (c *checker) receivePair(at, channel ir.Node) (ir.Nodes, ir.Node, *ir.Name)
 	word := typecheck.TempAt(pos, c.fn, types.Types[types.TUINT64])
 	ok := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
 	body := c.checkedExchange(pos, word, call, ok)
-	t := channel.Type().Elem()
-	var value ir.Node = word
-	if t.IsBoolean() {
-		value = typecheck.Expr(ir.NewBinaryExpr(pos, ir.ONE, word, ir.NewInt(pos, 0)))
-	}
-	return body, typecheck.Conv(value, t), ok
+	return body, UnpackScalar(word, channel.Type().Elem()), ok
 }
 
 func (c *checker) commaReceive(n *ir.AssignListStmt, channel ir.Node) ir.Node {

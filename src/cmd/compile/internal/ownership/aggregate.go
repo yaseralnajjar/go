@@ -22,24 +22,58 @@ type recordKey struct {
 // into locals. A child record has its own field table even for recursive
 // source types. The regular move, borrow and cleanup passes check leaves.
 type localRecord struct {
+	parent   *localRecord
 	birth    *ir.BlockStmt
 	fields   map[recordKey]*ir.Name
 	children map[recordKey]*localRecord
 }
 
-func newRecord(birth *ir.BlockStmt) *localRecord {
-	return &localRecord{birth: birth, fields: make(map[recordKey]*ir.Name), children: make(map[recordKey]*localRecord)}
+func newRecord(parent *localRecord, birth *ir.BlockStmt) *localRecord {
+	return &localRecord{
+		parent:   parent,
+		birth:    birth,
+		fields:   make(map[recordKey]*ir.Name),
+		children: make(map[recordKey]*localRecord),
+	}
 }
 
 func recordType(t *types.Type) bool {
-	if t == nil || !(t.IsStruct() || t.IsArray()) || !t.HasPointers() || t.HasShape() || !validOwnedBytes(t.Size()) {
+	if t == nil || !(t.IsStruct() || t.IsArray()) || !t.HasPointers() || t.IsShape() || !validOwnedBytes(t.Size()) {
 		return false
 	}
 	// Leave arrays of other reference types to their own checkers.
 	for t.IsArray() {
 		t = t.Elem()
 	}
+	// A pointer shape can stand for unrelated pointer types. Split
+	// only aggregates with explicit field types and scalar shape leaves.
+	if t.IsShape() {
+		return false
+	}
+	if t.HasShape() {
+		if t.IsStruct() {
+			for _, f := range t.Fields() {
+				if !recordShape(f.Type) {
+					return false
+				}
+			}
+		} else if !recordShape(t) {
+			return false
+		}
+	}
 	return t.IsStruct() || t.IsPtr()
+}
+
+func recordShape(t *types.Type) bool {
+	// Follow at most one pointer. A defined pointer type can point
+	// to itself, and deeper records are checked when projected.
+	for t.IsArray() && !t.IsShape() {
+		t = t.Elem()
+	}
+	if t.IsPtr() && !t.IsShape() {
+		t = t.Elem()
+	}
+	return !t.IsShape() || scalar(t)
 }
 
 func recordAllocation(x ir.Node) bool {
@@ -75,7 +109,7 @@ func (records localRecords) receiver(x ir.Node) *localRecord {
 		// An inline aggregate is born with its parent. A pointer
 		// edge instead requires an explicit, dominating allocation.
 		if p.children[key] == nil && recordType(x.Type()) {
-			p.children[key] = newRecord(p.birth)
+			p.children[key] = newRecord(p, p.birth)
 		}
 		return p.children[key]
 	}
@@ -100,19 +134,31 @@ func (records localRecords) parent(x ir.Node) (*localRecord, recordKey) {
 	return nil, recordKey{}
 }
 
-func recordDefinition(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
+func recordLocal(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
 	x, ok := as.X.(*ir.Name)
 	if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() {
+		return nil
+	}
+	return x
+}
+
+func recordDecl(as *ir.AssignStmt, x *ir.Name) bool {
+	if len(as.Init()) != 1 {
+		return false
+	}
+	d, ok := as.Init()[0].(*ir.Decl)
+	return ok && d.X == x && len(d.Init()) == 0
+}
+
+func recordDefinition(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
+	x := recordLocal(fn, as)
+	if x == nil {
 		return nil
 	}
 	if as.Def && x.Defn == as && recordAllocation(as.Y) {
 		return x
 	}
-	if !recordType(x.Type()) || len(as.Init()) != 1 {
-		return nil
-	}
-	d, ok := as.Init()[0].(*ir.Decl)
-	if !ok || d.X != x || len(d.Init()) != 0 {
+	if !recordType(x.Type()) || !recordDecl(as, x) {
 		return nil
 	}
 	if as.Y == nil || as.Def && x.Defn == as && (as.Y.Op() == ir.OSTRUCTLIT || as.Y.Op() == ir.OARRAYLIT) {
@@ -121,8 +167,66 @@ func recordDefinition(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
 	return nil
 }
 
+// move reattaches a complete subtree without copying its leaves. The
+// existing local slots keep their loan identities and cleanup obligations.
+// Only unconditional assignments in the function body may change the tree.
+func (records localRecords) move(fn *ir.Func, as *ir.AssignStmt) bool {
+	if as.Y == nil || as.Y.Type() == nil || !as.Y.Type().IsPtr() || !recordType(as.Y.Type().Elem()) ||
+		len(as.Y.Init()) != 0 || !types.Identical(as.X.Type(), as.Y.Type()) {
+		return false
+	}
+	src, _ := as.Y.(*ir.Name)
+	from, key := records.parent(as.Y)
+	child := records[src]
+	if from != nil {
+		child = from.children[key]
+	}
+	if child == nil {
+		return false
+	}
+
+	dst := recordLocal(fn, as)
+	to, field := records.parent(as.X)
+	switch {
+	case dst != nil:
+		if as.Def {
+			if dst.Defn != as || !recordDecl(as, dst) {
+				return false
+			}
+		} else if old, known := records[dst]; !known || old != nil || len(as.Init()) != 0 {
+			return false
+		}
+	case to != nil:
+		if as.Def || len(as.Init()) != 0 || to.children[field] != nil {
+			return false
+		}
+		for p := to; p != nil; p = p.parent {
+			if p == child {
+				reject(as, "cannot move a record into itself")
+				return true
+			}
+		}
+	default:
+		return false
+	}
+
+	if from != nil {
+		delete(from.children, key)
+	} else {
+		// Keep a tombstone so even hidden uses of the old name fail.
+		records[src] = nil
+	}
+	child.parent = to
+	if to != nil {
+		to.children[field] = child
+	} else {
+		records[dst] = child
+	}
+	return true
+}
+
 func lowerLocalRecords(fn *ir.Func) {
-	if fn.IsClosure() || fn.Dupok() || fn.Type().HasShape() {
+	if fn.IsClosure() || fn.Wrapper() || fn.Dupok() && !fn.Type().HasShape() {
 		return
 	}
 	var roots localRecords
@@ -135,7 +239,7 @@ func lowerLocalRecords(fn *ir.Func) {
 			if roots == nil {
 				roots = make(localRecords)
 			}
-			roots[x] = newRecord(ir.NewBlockStmt(as.Pos(), nil))
+			roots[x] = newRecord(nil, ir.NewBlockStmt(as.Pos(), nil))
 		}
 	}
 	if len(roots) == 0 {
@@ -189,12 +293,14 @@ func lowerLocalRecords(fn *ir.Func) {
 			}
 		case *ir.ClosureExpr:
 			for _, v := range n.Func.ClosureVars {
-				if roots[v.Canonical()] != nil {
+				if _, ok := roots[v.Canonical()]; ok {
 					reject(n, "a local record cannot be captured")
 				}
 			}
 		case *ir.Name:
-			if roots[n] != nil {
+			if r, ok := roots[n]; ok && r == nil {
+				reject(n, "use of moved record")
+			} else if ok {
 				reject(n, "a local record requires direct field access")
 			}
 			return n
@@ -227,6 +333,12 @@ func lowerLocalRecords(fn *ir.Func) {
 	// already acquired by earlier elements.
 	births := make(map[*ir.BlockStmt]bool)
 	var body ir.Nodes
+	initialize := func(r *localRecord, as *ir.AssignStmt) *localRecord {
+		births[r.birth] = true
+		body.Append(r.birth)
+		r.initialize(fn, as.Y, &body, edit)
+		return r
+	}
 	for _, stmt := range fn.Body {
 		if as, ok := stmt.(*ir.AssignStmt); ok {
 			if x := recordDefinition(fn, as); roots[x] != nil {
@@ -235,21 +347,26 @@ func lowerLocalRecords(fn *ir.Func) {
 						reject(init, "unsupported record initializer")
 					}
 				}
-				p := roots[x]
-				births[p.birth] = true
-				body.Append(p.birth)
-				p.initialize(fn, as.Y, &body, edit)
+				initialize(roots[x], as)
 				continue
 			}
-			if p, key := roots.parent(as.X); p != nil && len(as.Init()) == 0 && !as.Def {
-				if recordAllocation(as.Y) && p.children[key] == nil {
-					child := newRecord(ir.NewBlockStmt(as.Pos(), nil))
-					p.children[key] = child
-					births[child.birth] = true
-					body.Append(child.birth)
-					child.initialize(fn, as.Y, &body, edit)
+			if roots.move(fn, as) {
+				continue
+			}
+			// Publish a new subtree only after all literal operands
+			// have observed the pre-assignment state.
+			if !as.Def && len(as.Init()) == 0 && recordAllocation(as.Y) {
+				if x := recordLocal(fn, as); x != nil {
+					if old, known := roots[x]; known && old == nil {
+						roots[x] = initialize(newRecord(nil, ir.NewBlockStmt(as.Pos(), nil)), as)
+						continue
+					}
+				} else if p, key := roots.parent(as.X); p != nil && p.children[key] == nil {
+					p.children[key] = initialize(newRecord(p, ir.NewBlockStmt(as.Pos(), nil)), as)
 					continue
 				}
+			}
+			if p, key := roots.parent(as.X); p != nil && len(as.Init()) == 0 && !as.Def {
 				if pointer(as.X.Type()) && p.fields[key] == nil {
 					p.fields[key] = bindOwnerSlot(fn, as, as.X.Type())
 				}
@@ -316,7 +433,7 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 		}
 		switch {
 		case recordType(elt.Type()) || recordAllocation(elt):
-			child := newRecord(p.birth)
+			child := newRecord(p, p.birth)
 			p.children[key] = child
 			child.initialize(fn, elt, body, edit)
 		case pointer(elt.Type()), scalar(elt.Type()):

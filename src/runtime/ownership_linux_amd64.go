@@ -221,6 +221,7 @@ func ownershipAlloc(size uintptr) unsafe.Pointer {
 			*cell = ownershipCell{}
 			return unsafe.Pointer(cell)
 		}
+		return ownershipClaimCell()
 	case size <= unsafe.Sizeof(ownershipPage{}):
 		const mask = 1<<len(ownershipPages) - 1
 		if slot := ownershipClaim(&ownershipPagesUsed, mask); slot < uint(len(ownershipPages)) {
@@ -280,6 +281,13 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 		} else if size > pageSize {
 			ownershipFatal()
 		}
+	case size <= cellSize:
+		offset := uintptr(ptr) % ownershipCellPage
+		if offset == 0 || offset%cellSize != 0 {
+			ownershipFatal()
+		}
+		ownershipRetireCell(unsafe.Add(ptr, -int(offset)), 1<<(offset/cellSize))
+		return
 	default:
 		ownershipUnmap(uintptr(ptr), size)
 		return
@@ -336,7 +344,7 @@ func ownershipAppendSlice(dst slice, src unsafe.Pointer, n int, width uintptr, s
 			retired = *storage
 			*storage = ownershipSliceStorage{}
 		}
-		dst = ownershipGrowSlice(dst.array, newLen, dst.cap, n, width, storage)
+		dst = ownershipGrowSlice(dst.array, newLen, dst.cap, n, width, storage, false)
 	} else {
 		dst.len = newLen
 	}
@@ -349,20 +357,29 @@ func ownershipAppendSlice(dst slice, src unsafe.Pointer, n int, width uintptr, s
 
 //go:nosplit
 func ownershipSliceBytes(size uintptr) uintptr {
-	// Match roundupsize for pointer-free elements. Iterating the small
-	// size classes keeps the freestanding entry independent of bounds panics.
-	if size <= maxSmallSize-gc.MallocHeaderSize {
-		for _, class := range &gc.SizeClassToSize {
-			if uintptr(class) >= size {
-				size = uintptr(class)
-				break
-			}
-		}
-	} else {
-		// Round large pointer-free objects to Go heap pages.
-		size = (size + pageSize - 1) &^ (pageSize - 1)
+	return ownershipRoundSlice(size, false)
+}
+
+// Match roundupsize, including the capacity Go exposes for arrays
+// of pointers. The header affects rounding only. Ownership allocations
+// do not store GC metadata.
+//
+//go:nosplit
+func ownershipRoundSlice(size uintptr, pointers bool) uintptr {
+	if size > maxSmallSize-gc.MallocHeaderSize {
+		return (size + pageSize - 1) &^ (pageSize - 1)
 	}
-	return size
+	var header uintptr
+	if pointers && size > gc.MinSizeForMallocHeader {
+		header = gc.MallocHeaderSize
+	}
+	for _, class := range &gc.SizeClassToSize {
+		if uintptr(class) >= size+header {
+			return uintptr(class) - header
+		}
+	}
+	ownershipFatal()
+	return 0
 }
 
 // ownershipSliceSize checks both factors before multiplication. On
@@ -435,12 +452,12 @@ func ownershipSliceCount(size, width uintptr) int {
 }
 
 //go:nosplit
-func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage) slice {
-	if num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap {
+func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage, pointers bool) slice {
+	if pointers && width != goarch.PtrSize || num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap {
 		ownershipFatal()
 	}
 	capacity := nextslicecap(newLen, oldCap)
-	size := ownershipSliceBytes(ownershipSliceSize(capacity, width))
+	size := ownershipRoundSlice(ownershipSliceSize(capacity, width), pointers)
 	// Allocation classes are measured in bytes. A partial trailing
 	// element is not part of the capacity, but is part of the release.
 	count := ownershipSliceCount(size, width)
@@ -487,6 +504,57 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 	storage.base = (*notInHeap)(p)
 	storage.bytes = reserve
 	return slice{p, newLen, count}
+}
+
+// These are bit copies. A numeric conversion would lose signed zero
+// and the NaN payload. Narrow before taking the address of a uint32
+// so the word format is independent of byte order.
+//
+//go:nosplit
+func ownershipFloat32Bits(x float32) uint64 { return uint64(*(*uint32)(unsafe.Pointer(&x))) }
+
+//go:nosplit
+func ownershipFloat64Bits(x float64) uint64 { return *(*uint64)(unsafe.Pointer(&x)) }
+
+//go:nosplit
+func ownershipFloat32Value(bits uint64) float32 {
+	x := uint32(bits)
+	return *(*float32)(unsafe.Pointer(&x))
+}
+
+//go:nosplit
+func ownershipFloat64Value(bits uint64) float64 { return *(*float64)(unsafe.Pointer(&bits)) }
+
+// The index and sole ownership of the incoming element are checked
+// by the compiler. Install it before releasing the displaced object.
+//
+//go:nosplit
+func ownershipReplacePointer(s slice, i int, value *notInHeap, size uintptr) {
+	if uint(i) >= uint(s.len) || uint(s.len) > uint(s.cap) || value == nil || size == 0 {
+		ownershipFatal()
+	}
+	slot := (**notInHeap)(add(s.array, uintptr(i)*goarch.PtrSize))
+	old := *slot
+	if old == nil || old == value {
+		ownershipFatal()
+	}
+	*slot = value
+	ownershipFree(unsafe.Pointer(old), size)
+}
+
+// The caller releases the backing array after its elements.
+//
+//go:nosplit
+func ownershipDropPointers(s slice, size uintptr) {
+	if uint(s.len) > uint(s.cap) || size == 0 {
+		ownershipFatal()
+	}
+	for i := s.len; i > 0; i-- {
+		slot := (**notInHeap)(add(s.array, uintptr(i-1)*goarch.PtrSize))
+		p := *slot
+		*slot = nil
+		ownershipFree(unsafe.Pointer(p), size)
+	}
 }
 
 //go:noescape

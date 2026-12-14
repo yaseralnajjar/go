@@ -108,9 +108,9 @@ func ownershipSharedChan(index, capacity, elemBytes uintptr) unsafe.Pointer {
 func ownershipChannelIndex(channel unsafe.Pointer) uint8 {
 	// A secondary M runs only the independent prefix of a worker.
 	// Hand the continuation back before inspecting any channel state.
-	if getg().m == &ownershipAux.thread {
+	if ownershipOnHelper() {
 		ownershipPark(_Grunnable)
-		if getg().m == &ownershipAux.thread {
+		if ownershipOnHelper() {
 			ownershipFatal()
 		}
 	}
@@ -493,17 +493,23 @@ func ownershipSchedule() {
 	h := &ownershipHandoff
 	var launched uint64
 	var deadlocked bool
-	// A second worker may already have run up to its first communication
-	// or exit. Preserve FIFO order when resuming it on the scheduler M.
-	var next *g
-	var completed bool
+	// Keep dequeued launches in FIFO order. Only this M may dispatch
+	// a continuation or reclaim an exited worker's stack after joining.
+	var pending [ownershipBatchSize]*g
+	var head, tail uint
+	var finished uint8
 	ownershipStartMain()
 	ownershipPublish(&ownershipMainG)
 	for {
-		gp := next
-		next = nil
-		if gp == nil {
+		var gp *g
+		completed := false
+		if head == tail {
+			head, tail, finished = 0, 0, 0
 			gp = ownershipTake()
+		} else {
+			gp = pending[head%ownershipBatchSize]
+			completed = finished&(1<<head) != 0
+			head++
 		}
 		if gp == nil {
 			// Diagnose deadlock only after accounting for every live G.
@@ -520,7 +526,7 @@ func ownershipSchedule() {
 			break
 		}
 		own := &h.main
-		parallel := false
+		var parallel uint
 		if gp != &ownershipMainG {
 			slot := (gp.goid - 1) & ownershipWorkerMask
 			if gp.goid == 0 || gp.goid > launched || gp != &ownershipWorkerG[slot] {
@@ -535,22 +541,39 @@ func ownershipSchedule() {
 				atomic.Store(ownershipStatus(gp), _Gidle)
 				ownershipStartWorker(gp)
 				if h.compute&(uint64(1)<<slot) != 0 {
-					next = ownershipTake()
-					parallel = ownershipTryParallel(gp, next, launched)
+					// A pending worker either has a stack already or
+					// ended a batch because it was ineligible.
+					if tail != 0 {
+						ownershipFatal()
+					}
+					for parallel < ownershipHelpers {
+						next := ownershipTake()
+						if next == nil {
+							break
+						}
+						pending[parallel] = next
+						tail++
+						if !ownershipTryParallel(gp, next, launched, parallel) {
+							break
+						}
+						parallel++
+					}
 				}
 			}
 		}
 		if !completed {
 			ownershipDispatch(gp)
 		}
-		completed = false
-		if parallel {
-			ownershipJoin()
+		for i := uint(0); i < parallel; i++ {
+			ownershipJoin(i)
+			next := pending[i%ownershipBatchSize]
 			status := atomic.Load(ownershipStatus(next))
 			if next.m != nil || status != _Grunnable && status != _Gdead {
 				ownershipFatal()
 			}
-			completed = status == _Gdead
+			if status == _Gdead {
+				finished |= 1 << i
+			}
 		}
 		if atomic.Load(ownershipStatus(gp)) == _Gdead {
 			if own.state != ownershipIdle || own.payload != nil {

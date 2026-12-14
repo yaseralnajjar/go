@@ -58,12 +58,7 @@ func verifySnapshots(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, returns bool
 	// No reference to the checker's declaration order is needed. Recover
 	// it from the order in which the generated program acquires storage.
 	parent := make(map[*ir.Name]*ir.Name)
-	in := map[*flowPoint]snapshotState{entry: {}}
-	work := []*flowPoint{entry}
-	for len(work) != 0 {
-		p := work[len(work)-1]
-		work = work[:len(work)-1]
-		s := in[p]
+	return verifyObligations(&f, entry, "outstanding snapshot at exit", func(p *flowPoint, s *snapshotState) string {
 		for _, use := range p.uses {
 			want := roots[use.root]
 			for x := s.top; x != want; x = parent[x] {
@@ -126,21 +121,8 @@ func verifySnapshots(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, returns bool
 			}
 			s.result, s.moved = nil, nil
 		}
-		if len(f.next[p]) == 0 && s != (snapshotState{}) {
-			return "outstanding snapshot at exit"
-		}
-		for _, next := range f.next[p] {
-			if old, seen := in[next]; seen {
-				if old != s {
-					return "inconsistent obligations at join"
-				}
-				continue
-			}
-			in[next] = s
-			work = append(work, next)
-		}
-	}
-	return ""
+		return ""
+	})
 }
 
 // A no-op conversion between string types preserves the allocation

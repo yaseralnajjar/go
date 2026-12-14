@@ -130,7 +130,7 @@ func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 		return nil, 0, 0
 	}
 	x, ok = length.X.(*ir.Name)
-	if !ok || !view(x.Type()) && !(x.Type().IsString() && !x.IsClosureVar() && !ir.Reassigned(x)) {
+	if !ok || !view(x.Type()) && !pointerSlice(x.Type()) && !(x.Type().IsString() && !x.IsClosureVar() && !ir.Reassigned(x)) {
 		return nil, 0, 0
 	}
 	limit := bound(cond.Y, -1)
@@ -380,7 +380,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			source = length.X
 		}
 		x, ok := source.(*ir.Name)
-		if bound(source, -1) <= 0 && (!ok || !view(x.Type()) && !x.Type().IsArray() && !x.Type().IsString()) {
+		if bound(source, -1) <= 0 && (!ok || !view(x.Type()) && !pointerSlice(x.Type()) && !x.Type().IsArray() && !x.Type().IsString()) {
 			return
 		}
 		if c.rangeBounds == nil {

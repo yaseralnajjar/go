@@ -6,24 +6,11 @@ package walk
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 )
-
-func mapWord(n ir.Node) ir.Node {
-	if n.Type().IsBoolean() {
-		n = byteindex(n)
-	}
-	return typecheck.Conv(n, types.Types[types.TUINT64])
-}
-
-func mapScalar(word ir.Node, t *types.Type) ir.Node {
-	if t.IsBoolean() {
-		word = typecheck.Expr(ir.NewBinaryExpr(word.Pos(), ir.ONE, word, ir.NewInt(word.Pos(), 0)))
-	}
-	return typecheck.Conv(word, t)
-}
 
 // Integer keys use a canonical word. String keys stay intact so a hash
 // collision cannot make distinct keys compare equal.
@@ -31,7 +18,7 @@ func mapKey(n ir.Node) ir.Node {
 	if n.Type().IsString() {
 		return typecheck.Conv(n, types.Types[types.TSTRING])
 	}
-	return mapWord(n)
+	return ownership.PackScalar(n)
 }
 
 func recordCall(pos src.XPos, op string, m *ir.Name, keyType *types.Type, args ...ir.Node) ir.Node {
@@ -63,10 +50,10 @@ func (m localMaps) storeRecord(as ir.Node, idx *ir.IndexExpr, rhs ir.Node, recor
 		// An integer update only needs one search. Addition modulo 2^64
 		// followed by truncation on load is the same as addition in the
 		// narrower element type. Snapshot the delta before taking a slot.
-		if key.Type().IsString() && (op.AsOp == ir.OADD || op.AsOp == ir.OSUB) {
+		if key.Type().IsString() && idx.Type().IsInteger() && (op.AsOp == ir.OADD || op.AsOp == ir.OSUB) {
 			delta := typecheck.TempAt(pos, ir.CurFunc, idx.Type())
 			list.Append(typecheck.Stmt(ir.NewAssignStmt(pos, delta, value)))
-			word := mapWord(delta)
+			word := ownership.PackScalar(delta)
 			if op.AsOp == ir.OSUB {
 				word = typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONEG, word))
 			}
@@ -75,9 +62,9 @@ func (m localMaps) storeRecord(as ir.Node, idx *ir.IndexExpr, rhs ir.Node, recor
 		}
 		old, _, read := readRecord(pos, record, key)
 		list = append(list, read)
-		value = typecheck.Expr(ir.NewBinaryExpr(pos, op.AsOp, mapScalar(old, idx.Type()), value))
+		value = typecheck.Expr(ir.NewBinaryExpr(pos, op.AsOp, ownership.UnpackScalar(old, idx.Type()), value))
 	}
-	args := ir.Nodes{key, mapWord(value)}
+	args := ir.Nodes{key, ownership.PackScalar(value)}
 	if key.Type().IsString() {
 		args.Append(ir.NewBool(pos, operand.Op() == ir.OLITERAL))
 	}

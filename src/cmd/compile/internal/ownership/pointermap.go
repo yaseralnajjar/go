@@ -11,7 +11,7 @@ import (
 	"slices"
 )
 
-// A table takes ownership only after the RHS succeeds. The runtime then
+// A map or slice takes ownership only after the RHS succeeds. The runtime then
 // installs the new payload and releases the displaced one. An existing
 // local keeps its guarded drop on paths that bypass the transfer.
 func (c *checker) storeEntry(n *ir.AssignStmt, idx *ir.IndexExpr, direct bool) ir.Node {
@@ -20,6 +20,15 @@ func (c *checker) storeEntry(n *ir.AssignStmt, idx *ir.IndexExpr, direct bool) i
 		return n
 	}
 	pos := n.Pos()
+	store := func() ir.Node {
+		if idx.Op() == ir.OINDEXMAP {
+			return n
+		}
+		t := idx.Type()
+		index := typecheck.Conv(idx.Index, types.Types[types.TINT])
+		return typecheck.Call(pos, typecheck.LookupRuntime("ownershipReplacePointer", t, t),
+			ir.Nodes{idx.X, index, n.Y, ir.NewUintptr(pos, t.Elem().Size())}, false)
+	}
 	if p, ok := n.Y.(*ir.Name); ok {
 		if p.Curfn != c.fn || p.Class != ir.PAUTO || p.Addrtaken() || p.IsClosureVar() || c.dropSlot(p) != p {
 			reject(n, "entry transfer requires a local owner")
@@ -33,7 +42,7 @@ func (c *checker) storeEntry(n *ir.AssignStmt, idx *ir.IndexExpr, direct bool) i
 		}
 		c.guardDrop(p)
 		clear := ir.NewAssignStmt(pos, p, ir.NewNilExpr(pos, p.Type()))
-		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{n, clear}))
+		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{store(), clear}))
 	}
 	if !c.acquire(n.Y, true) {
 		reject(n, "owned entry requires a fresh allocation or a local owner")
@@ -52,9 +61,9 @@ func (c *checker) storeEntry(n *ir.AssignStmt, idx *ir.IndexExpr, direct bool) i
 		tmp := typecheck.TempAt(pos, c.fn, n.Y.Type())
 		as := typecheck.Stmt(ir.NewAssignStmt(pos, tmp, n.Y)).(*ir.AssignStmt)
 		n.Y = tmp
-		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{c.guardAcquisition(as, nil), n}))
+		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{c.guardAcquisition(as, nil), store()}))
 	}
-	return n
+	return store()
 }
 
 type entryLoan struct {

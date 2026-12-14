@@ -91,7 +91,7 @@ func verifyBorrowUses(f *ssa.Func, plan *ir.OwnershipClosure) string {
 					continue
 				}
 			case ssa.OpLoad:
-				if u.arg == 0 && (v.Type.IsInteger() || v.Type.IsBoolean()) && v.Type == ptr.Type.Elem() {
+				if u.arg == 0 && (v.Type.IsInteger() || v.Type.IsBoolean() || v.Type.IsFloat()) && v.Type == ptr.Type.Elem() {
 					continue
 				}
 			case ssa.OpCopy, ssa.OpPhi, ssa.OpNilCheck:

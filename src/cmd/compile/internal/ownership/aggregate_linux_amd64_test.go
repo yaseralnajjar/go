@@ -105,3 +105,37 @@ func main(){
 		})
 	}
 }
+
+// Moving a branch leaves all of its drop slots intact. The second
+// initialization at the vacated path acquires a different allocation.
+func TestRecordSubtreeDrop(t *testing.T) {
+	for _, tc := range []struct{ name, exit string }{
+		{"return", "return"},
+		{"unwind", "panic(1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type node struct{ next *node; data *leaf.Page }
+func shift(){
+	p:=&node{data:leaf.New(1),next:&node{data:leaf.New(2)}}
+	child:=p.next
+	p.next=&node{data:leaf.New(3)}
+	var a [2]*node
+	a[1]=child
+	a[0]=p
+	if a[1].data[0]+a[0].next.data[0]+a[0].data[0]!=6 {println("bad")}
+	`+tc.exit+`
+}
+func main(){
+	defer func(){if recover()!=nil{println("pass")}}()
+	shift()
+	println("pass")
+}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, "1 2 3 -3 -2 -1 write")
+		})
+	}
+}

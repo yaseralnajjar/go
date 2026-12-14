@@ -20,7 +20,12 @@ func reject(n ir.Node, message string) {
 	base.ErrorfAt(n.Pos(), 0, "ownership: %s", message)
 }
 
-func scalar(t *types.Type) bool { return t.IsInteger() || t.IsBoolean() }
+// wordScalar values can be encoded as integers without changing Go
+// equality. Floating-point values need ordinary typed operations for
+// signed zero, infinities and NaNs.
+func wordScalar(t *types.Type) bool { return t.IsInteger() || t.IsBoolean() }
+
+func scalar(t *types.Type) bool { return wordScalar(t) || t.IsFloat() }
 
 func plain(t *types.Type) bool {
 	return scalar(t) || ((t.IsArray() || t.IsStruct()) && !t.HasPointers())
@@ -290,6 +295,11 @@ func Check(pkg *ir.Package) {
 				c.finishWorkers()
 				c.finishChannels()
 			}
+			if len(c.growing) != 0 && base.Errors() == 0 {
+				if problem := verifyPointerSlices(fn, c.growing); problem != "" {
+					reject(fn, "pointer slice verification failed: "+problem)
+				}
+			}
 			if len(c.strings) != 0 && base.Errors() == 0 {
 				if problem := verifySnapshots(fn, c.strings, ownsString(fn)); problem != "" {
 					reject(fn, "string lifetime verification failed: "+problem)
@@ -459,8 +469,11 @@ func (c *checker) planPointerStorage() {
 					c.pending[p] = false
 				}
 			}
-			if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && pointer(idx.Type()) {
+			if idx, ok := n.X.(*ir.IndexExpr); ok && (idx.Op() == ir.OINDEXMAP || idx.Op() == ir.OINDEX && pointerSlice(idx.X.Type())) && pointer(idx.Type()) {
 				mark(n.Y)
+			}
+			if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND && len(call.Args) == 2 && pointerSlice(call.Type()) {
+				mark(call.Args[1])
 			}
 			if p := replacementSlot(n); p != nil {
 				store(p)

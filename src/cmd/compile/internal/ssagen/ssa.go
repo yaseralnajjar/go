@@ -4056,23 +4056,23 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 	s.startBlock(grow)
 	taddr := s.expr(n.Fun)
 	var r []*ssa.Value
+	if info != nil && n.UseBuf && et.HasPointers() && !info.usedStatic {
+		// Initialize in the function header. Not the best place,
+		// but it makes sure we don't scan this area before it is
+		// initialized.
+		mem := s.defvars[s.f.Entry.ID][memVar]
+		mem = s.f.Entry.NewValue1A(n.Pos(), ssa.OpVarDef, types.TypeMem, info.store, mem)
+		addr := s.f.Entry.NewValue2A(n.Pos(), ssa.OpLocalAddr, types.NewPtr(info.store.Type()), info.store, s.sp, mem)
+		mem = s.f.Entry.NewValue2I(n.Pos(), ssa.OpZero, types.TypeMem, info.store.Type().Size(), addr, mem)
+		mem.Aux = info.store.Type()
+		s.defvars[s.f.Entry.ID][memVar] = mem
+		info.usedStatic = true
+	}
 	if record != nil {
 		width := s.constInt(types.Types[types.TUINTPTR], et.Size())
-		r = s.rtcall(ir.Syms.OwnershipGrowSlice, true, []*types.Type{n.Type()}, p, l, c, nargs, width, s.addr(record))
+		r = s.rtcall(ir.Syms.OwnershipGrowSlice, true, []*types.Type{n.Type()}, p, l, c, nargs, width, s.addr(record), s.constBool(et.HasPointers()))
 	} else if info != nil && n.UseBuf {
 		// Use stack-allocated buffer as backing store, if we can.
-		if et.HasPointers() && !info.usedStatic {
-			// Initialize in the function header. Not the best place,
-			// but it makes sure we don't scan this area before it is
-			// initialized.
-			mem := s.defvars[s.f.Entry.ID][memVar]
-			mem = s.f.Entry.NewValue1A(n.Pos(), ssa.OpVarDef, types.TypeMem, info.store, mem)
-			addr := s.f.Entry.NewValue2A(n.Pos(), ssa.OpLocalAddr, types.NewPtr(info.store.Type()), info.store, s.sp, mem)
-			mem = s.f.Entry.NewValue2I(n.Pos(), ssa.OpZero, types.TypeMem, info.store.Type().Size(), addr, mem)
-			mem.Aux = info.store.Type()
-			s.defvars[s.f.Entry.ID][memVar] = mem
-			info.usedStatic = true
-		}
 		fn := ir.Syms.GrowsliceBuf
 		if goexperiment.RuntimeFreegc && n.AppendNoAlias && !et.HasPointers() {
 			// The append is for a non-aliased slice where the runtime knows how to free
@@ -4155,7 +4155,17 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 	p2 := s.newValue2(ssa.OpPtrIndex, pt, p, oldLen)
 	for i, arg := range args {
 		addr := s.newValue2(ssa.OpPtrIndex, pt, p2, s.constInt(types.Types[types.TINT], int64(i)))
-		if arg.store {
+		if record != nil && et.HasPointers() {
+			// Only a checked pointer append can put an address in
+			// ownership storage. The allocation is nonmoving and
+			// outside the GC heap. Store the word without a barrier,
+			// keeping the ordinary barrier check on every other store.
+			if !arg.store || !et.IsPtr() || len(args) != 1 {
+				base.FatalfAt(n.Pos(), "invalid ownership pointer append")
+			}
+			word := types.Types[types.TUINTPTR]
+			s.store(word, addr, s.newValue2(ssa.OpConvert, word, arg.v, s.mem()))
+		} else if arg.store {
 			s.storeType(et, addr, arg.v, 0, true)
 		} else {
 			s.move(et, addr, arg.v)

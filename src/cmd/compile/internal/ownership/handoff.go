@@ -317,12 +317,8 @@ func (c *checker) finishWorkers() {
 func exchangeWord(pos src.XPos, value ir.Node) ir.Node {
 	if value == nil {
 		return ir.NewZero(pos, types.Types[types.TUINT64])
-	} else if value.Type().IsBoolean() {
-		conv := ir.NewConvExpr(pos, ir.OCONV, types.Types[types.TUINT8], value)
-		conv.SetTypecheck(1)
-		value = conv
 	}
-	return typecheck.Conv(value, types.Types[types.TUINT64])
+	return PackScalar(value)
 }
 
 func (c *checker) exchange(n, channel, value ir.Node, dst *ir.AssignStmt) ir.Node {
@@ -341,11 +337,7 @@ func (c *checker) exchange(n, channel, value ir.Node, dst *ir.AssignStmt) ir.Nod
 	call := typecheck.Call(pos, typecheck.LookupRuntime(name), args, false)
 	stmts = append(stmts, c.checkedExchange(pos, result, call)...)
 	if dst != nil {
-		typ := dst.Y.Type()
-		if typ.IsBoolean() {
-			result = typecheck.Expr(ir.NewBinaryExpr(pos, ir.ONE, result, ir.NewInt(pos, 0)))
-		}
-		dst.Y = typecheck.Conv(result, typ)
+		dst.Y = UnpackScalar(result, dst.Y.Type())
 		dst.SetTypecheck(0)
 		stmts = append(stmts, typecheck.Stmt(dst))
 	}

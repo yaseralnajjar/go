@@ -106,7 +106,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 }
 
 func (c *checker) pinDeferred(arg ir.Node, l loan) {
-	if !pointer(l.root.Type()) && !view(l.root.Type()) {
+	if t := l.root.Type(); !pointer(t) && !view(t) && !pointerSlice(t) {
 		return // the captured address keeps the local stack slot live
 	}
 	switch c.live[l.root] {
