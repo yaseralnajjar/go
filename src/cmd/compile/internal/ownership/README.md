@@ -718,7 +718,7 @@ To measure compiler scaling across 1, 128, 512 and 1,024 live slice results, run
 
 ### Method receivers and arguments
 
-A method on a named integer, Boolean, pointer-free struct or array copies the receiver. A method on a pointer to one of those types borrows it for the call. The checker handles the receiver as argument zero, so the same overlap rules apply to methods and direct calls. The remaining arguments can be scalars, borrowed pointers or borrowed slices. Results must be integers or Booleans and may include multiple values. Local and directly imported methods can use regular call or method-expression syntax.
+A method on a named integer, Boolean, pointer-free struct or array copies the receiver. A method on a pointer to one of those types borrows it for the call. The checker handles the receiver as argument zero, so the same overlap rules apply to methods and direct calls. The remaining arguments can be scalars, borrowed pointers or borrowed slices. Results can include multiple scalars or small pointer-free aggregates. A checked method can also return a static error alone or after one such value. Local and directly imported methods can use regular call or method-expression syntax.
 
 ```go
 type Count int
@@ -755,7 +755,7 @@ The closure benchmark calls a mutable accumulator one million times and verifies
 
 [Stored and returned closures](closureaggregate_test.go) can capture pointer-free records and arrays of 1 through 128 bytes. Each returned closure has its own copy of the factory arguments. A stored local closure sees the same variable as its enclosing function. An expression such as `a[1].x + next()` can read one field while the call updates `a[0].x`. [Order checks](closureorder.go) compare byte ranges and assume that a variable index can touch any element.
 
-A local variable declared as a named nonempty interface can hold a named integer, floating-point value, Boolean, pointer-free record or array of the supported widths. Start with a concrete value, as in `var x I = T(a)`, and call a method with `x.M(b)`. A method can take scalars and synchronous pointer and slice borrows, with at most one scalar result. Two overlapping arguments are allowed only if every possible target reads both without writing. Each value assignment copies the concrete receiver. [A single concrete pointer receiver](interfaceaggregate_test.go) can move or borrow a local pointer. The usual alias and lifetime checks apply to the concrete call. The pointer binding cannot be reassigned, mixed with value receivers or captured. A binding with a single receiver type calls the method directly. For two to four concrete types, the compiler stores a tag and a typed slot per receiver. A generated function tests that tag and calls the selected method directly, preserving the surrounding expression’s evaluation order. The original interface binding is absent from debugger variable lists after lowering, including in unoptimized builds. Interface parameters and results, nil, captures, assertions and generic hosts are outside this subset. [Interface lowering](interface.go) · [Interface tests](interface_test.go)
+A local variable declared as a named nonempty interface can hold a named integer, floating-point value, Boolean, pointer-free record or array of the supported widths. Start with a concrete value, as in `var x I = T(a)`, and call a method with `x.M(b)`. A method can take scalars and synchronous pointer and slice borrows, with at most one scalar result or a checked error result, optionally preceded by a scalar or small pointer-free aggregate. Two overlapping arguments are allowed only if every possible target reads both without writing. Each value assignment copies the concrete receiver. [A single concrete pointer receiver](interfaceaggregate_test.go) can move or borrow a local pointer. The usual alias and lifetime checks apply to the concrete call. The pointer binding cannot be reassigned, mixed with value receivers or captured. A binding with a single receiver type calls the method directly. For two to four concrete types, the compiler stores a tag and a typed slot per receiver. A generated function tests that tag and calls the selected method directly, preserving the surrounding expression’s evaluation order. The original interface binding is absent from debugger variable lists after lowering, including in unoptimized builds. Interface parameters and results, nil, captures, assertions and generic hosts are outside this subset. [Interface lowering](interface.go) · [Interface tests](interface_test.go)
 
 ### Local error messages
 
@@ -763,7 +763,7 @@ A binding such as `err := errors.New(text)` can test `err != nil`, compare again
 
 The local representation borrows the original string. A [trace test](snapshot_linux_amd64_test.go) checks that a snapshot remains live until its text is consumed. Taking the address of the error, copying it, capturing it, replacing it or returning it through general interface code requires additional proofs. [Acceptance and rejection cases](errormessage_test.go)
 
-A checked function can return `error` alone or after a scalar or small pointer-free aggregate. [Inference](errorflow.go) follows local and imported functions through forwarding calls, short declarations, subsequent assignments and named results. Each path must lead to nil or a verified constructor with literal text. A recursive group cannot certify itself. The [compiler](errorresult.go) passes static text and a presence bit in place of the interface. Even `errors.New("")` sets the bit.
+A checked function can return `error` alone or after a scalar or small pointer-free aggregate. [Inference](errorflow.go) follows local and imported functions through forwarding calls, short declarations, subsequent assignments and named results. Each path must lead to nil, an immutable package error or a verified constructor with literal text. A recursive group cannot certify itself. The [compiler](errorresult.go) passes static text and an identity tag in place of the interface. Only nil has the empty tag. Two fresh return values cannot be compared with one another.
 
 ```go
 func decode(b byte) (digit int, err error) {
@@ -782,6 +782,32 @@ func read(b byte) (int, error) {
 After `n, err := read(b)`, callers can test `err != nil` and read `err.Error()` along the non-nil edge. The [guard check](errorguard.go) also follows short-circuit expressions and the surviving path after a return, break or continue. A second `n, err = read(c)` needs its own check. A write anywhere inside a loop can invalidate an outer proof on the next iteration. The [tests](errorflow_test.go) cover reused bindings and guards, shadowing, discarded results and forwarding across three packages.
 
 [Named results](erroroutput.go) start at zero. An interrupted assignment leaves the last complete pair available to the recovering frame. An explicit discard still executes the call and its argument effects once. The representation excludes dynamic error payloads, address-taking, aliases that expose identity, closure capture, indirect calls and unchecked access to the message.
+
+### Package errors and I/O methods
+
+For a declaration such as `var ErrDone = errors.New("done")`, the [compiler](sentinel.go) checks the initializer and consumes each reference. Taking its address, writing through an import or constructing the message with a side effect fails the check. Export data carries the literal. The defining package path and variable name supply identity. This keeps two errors with identical text distinct across packages. [Import tests](sentinel_test.go)
+
+A checked local can start with `var err error`, an explicit nil, a package error or a checked call. In `if err == io.EOF`, the true arm proves that `err.Error()` has a receiver. The false arm can still include nil. The same proof applies to [verified comparisons](errorcompare.go) such as `errors.Is(err, io.EOF)`. Only comparable, unwrapped messages qualify. Types with custom matching or traversal methods are outside this subset.
+
+The [checked io declarations](../../../../io/ownership.go) include the package errors and interface definitions. Each interface use must pass the receiver, argument and result checks. The [method tests](errormethod_test.go) exercise calls like these with a local or imported concrete reader.
+
+```go
+var r io.Reader = source
+p := make([]byte, 1)
+n, err := r.Read(p)
+if err == io.EOF {
+    return
+}
+if err != nil {
+    println(err.Error())
+    return
+}
+if n == 1 && p[0] == 'A' {
+    println("matched")
+}
+```
+
+The [read loop](testdata/bench/readloop/main.go) switches between a byte reader and a reader represented by an empty struct. A generated dispatcher forwards both results. Every possible target needs a checked method body. A single pointer receiver may update its state. Replacing the pointer binding, converting a method to a stored function or exporting an arbitrary interface value remains unsupported.
 
 ### Exceptional exits
 
@@ -952,11 +978,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v43-results.json) accepted 37 of 38 programs, including named error results from `errors.New`, `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 38 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v44-results.json) accepted 42 of 43 programs, including a local `io.Reader`, `errors.Is`, package errors in `io`, `strconv` and `errors`, named error results from `errors.New`, `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 43 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 116 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 464 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 117 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 468 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v43-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v43-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v43-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v43-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v44-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v44-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v44-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v44-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -1008,6 +1034,50 @@ do
     taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload "$w" --samples 201
     taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload "$w" --samples 201 --baseline-ownership-go "$BASELINE_GO"
 done
+```
+
+The [read loop](testdata/bench/readloop/main.go) alternates between two implementations of `io.Reader` over 1,048,576 calls, returning `io.EOF` one quarter of the time. The channel workloads measure the cost of slot lookup. The parser and paired token workloads exercise the error return convention. Each comparison alternates 201 samples per build mode. Intervals cover median process wall time with 95% confidence. Rates use the work units in [measure.py](testdata/bench/measure.py).
+
+| Workload | Mode | Median wall ms (95% CI) | p95 ms | p99 ms | Median CPU ms | CPU % | Median peak KiB | Units/s | Median compile ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [pipeline](testdata/bench/results/linux-amd64-v44-ordinary-pipeline.json) | Ordinary | 32.36 (31.888–32.753) | 41.26 | 44.03 | 29.38 | 90.2 | 1,660 | 6,180,094 | 13.09 |
+| [pipeline](testdata/bench/results/linux-amd64-v44-ordinary-pipeline.json) | v44 | 16.86 (16.594–17.113) | 22.09 | 44.29 | 15.05 | 86.2 | 104 | 11,860,794 | 12.27 |
+| [pipeline](testdata/bench/results/linux-amd64-v44-previous-pipeline.json) | v43 | 15.50 (15.445–15.551) | 18.77 | 23.54 | 14.19 | 90.6 | 104 | 12,905,889 | 11.10 |
+| [pipeline](testdata/bench/results/linux-amd64-v44-previous-pipeline.json) | v44 | 15.38 (14.929–15.437) | 17.56 | 19.63 | 13.87 | 91.1 | 104 | 13,007,832 | 10.69 |
+| [wideselect](testdata/bench/results/linux-amd64-v44-ordinary-wideselect.json) | Ordinary | 24.80 (24.669–24.978) | 29.63 | 34.73 | 22.76 | 91.3 | 1,632 | 3,963,406 | 12.11 |
+| [wideselect](testdata/bench/results/linux-amd64-v44-ordinary-wideselect.json) | v44 | 9.69 (9.671–9.735) | 11.90 | 16.92 | 8.68 | 88.0 | 148 | 10,140,054 | 11.79 |
+| [wideselect](testdata/bench/results/linux-amd64-v44-previous-wideselect.json) | v43 | 10.88 (10.841–10.922) | 13.21 | 15.88 | 9.72 | 88.7 | 152 | 9,039,120 | 12.85 |
+| [wideselect](testdata/bench/results/linux-amd64-v44-previous-wideselect.json) | v44 | 9.70 (9.682–9.766) | 11.84 | 14.02 | 8.77 | 88.1 | 148 | 10,131,680 | 12.57 |
+| [queues](testdata/bench/results/linux-amd64-v44-ordinary-queues.json) | Ordinary | 22.56 (22.291–22.684) | 26.00 | 30.32 | 20.37 | 90.1 | 3,744 | 11,617,805 | 11.96 |
+| [queues](testdata/bench/results/linux-amd64-v44-ordinary-queues.json) | v44 | 19.40 (19.232–19.472) | 22.65 | 30.12 | 17.36 | 89.0 | 192 | 13,511,378 | 11.69 |
+| [queues](testdata/bench/results/linux-amd64-v44-previous-queues.json) | v43 | 19.85 (19.714–19.925) | 21.83 | 23.28 | 17.91 | 90.2 | 192 | 13,208,492 | 11.99 |
+| [queues](testdata/bench/results/linux-amd64-v44-previous-queues.json) | v44 | 18.73 (18.681–18.817) | 20.41 | 23.31 | 17.04 | 90.6 | 192 | 13,993,250 | 11.48 |
+| [errorflow](testdata/bench/results/linux-amd64-v44-ordinary-errorflow.json) | Ordinary | 15.71 (15.605–15.817) | 18.61 | 25.33 | 14.06 | 88.9 | 6,196 | 66,737,734 | 10.68 |
+| [errorflow](testdata/bench/results/linux-amd64-v44-ordinary-errorflow.json) | v44 | 7.32 (7.301–7.354) | 8.65 | 11.02 | 6.30 | 86.9 | 24 | 143,193,607 | 11.65 |
+| [errorflow](testdata/bench/results/linux-amd64-v44-previous-errorflow.json) | v43 | 7.89 (7.859–7.917) | 8.80 | 10.52 | 6.75 | 87.4 | 24 | 132,928,951 | 12.89 |
+| [errorflow](testdata/bench/results/linux-amd64-v44-previous-errorflow.json) | v44 | 7.34 (7.312–7.363) | 8.21 | 9.43 | 6.30 | 86.5 | 24 | 142,847,042 | 12.52 |
+| [recordparse](testdata/bench/results/linux-amd64-v44-ordinary-recordparse.json) | Ordinary | 2.15 (2.090–2.544) | 2.88 | 3.90 | 1.65 | 71.1 | 2,252 | 15,259,483 | 9.97 |
+| [recordparse](testdata/bench/results/linux-amd64-v44-ordinary-recordparse.json) | v44 | 1.41 (1.409–1.424) | 1.54 | 1.79 | 0.68 | 49.3 | 32 | 23,169,239 | 10.54 |
+| [recordparse](testdata/bench/results/linux-amd64-v44-previous-recordparse.json) | v43 | 1.42 (1.415–1.427) | 1.55 | 1.99 | 0.68 | 49.0 | 32 | 23,058,535 | 12.15 |
+| [recordparse](testdata/bench/results/linux-amd64-v44-previous-recordparse.json) | v44 | 1.42 (1.418–1.432) | 1.57 | 1.80 | 0.67 | 48.5 | 32 | 23,016,376 | 11.66 |
+| [readloop](testdata/bench/results/linux-amd64-v44-readloop.json) | Ordinary | 6.93 (6.801–7.062) | 7.86 | 12.39 | 5.97 | 85.6 | 1,680 | 151,386,650 | 10.78 |
+| [readloop](testdata/bench/results/linux-amd64-v44-readloop.json) | v44 | 4.34 (4.335–4.360) | 5.23 | 7.29 | 3.71 | 84.4 | 24 | 241,482,570 | 11.93 |
+
+Each adjacent pair is a separate experiment on a shared host. Against v43, median wall time fell by 10.8% for wide selection, 5.6% for queues and 7.0% for the error parser. The pipeline confidence intervals overlap. Median record parsing was unchanged at the reported precision. Queue p99 was 23.31 ms against 23.28 ms. The wide selection and queue runs measured lower median CPU time as well.
+
+Against ordinary Go, the reader used 3.71 ms of CPU and 24 KiB median peak RSS, compared with 5.97 ms and 1,680 KiB. Its median compile time increased by 1.15 ms. Compilation also cost 0.97 ms more for the error parser and 0.57 ms more for the record parser. Pipeline p99 reached 44.29 ms against 44.03 ms despite the lower median. These process measurements include startup. The short tails and small differences need repeated independent runs before drawing broader conclusions.
+
+Use the v43 build as `BASELINE_GO` and v44 as `CURRENT_GO`.
+
+```sh
+unset GOROOT
+export GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1
+for w in pipeline wideselect queues errorflow recordparse
+do
+    taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload "$w" --samples 201
+    taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload "$w" --samples 201 --baseline-ownership-go "$BASELINE_GO"
+done
+taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload readloop --samples 201
 ```
 
 The [parser](testdata/bench/errorflow/main.go) decodes 1,048,576 two-digit numbers through three calls. Half succeed. The first digit fails in one quarter of calls and the second digit fails in the other quarter. The [paired token workload](testdata/bench/recordparse/main.go) visits 32,768 nested records. Half the iterations take an error exit. In the rest it moves the tail into a new binding before reading it. The table reports 201 alternating samples per mode and 95% confidence intervals for median process wall time.

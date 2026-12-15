@@ -91,10 +91,10 @@ func ownershipSelectionSlot() (*ownershipSelection, *ownershipMailbox) {
 //go:nosplit
 //go:noinline
 func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value uint64, payload *notInHeap) {
-	i := ownershipChannelIndex(channel)
+	i, slot := ownershipLookupChannel(channel)
 	s, own := ownershipSelectionSlot()
 	if own.state != ownershipIdle || s.queued || uint(index) >= ownershipabi.MaxSelectCases ||
-		(sending && ownershipChannelAt(i).state.elemBytes != 0) != (payload != nil) {
+		(sending && slot.state.elemBytes != 0) != (payload != nil) {
 		ownershipFatal()
 	}
 	bit := uint64(1) << uint(index)

@@ -15,10 +15,10 @@ import (
 )
 
 // A final error may follow one pointer-free result.
-// The checked ABI replaces that error with static text and a presence
-// bit. An empty message still denotes a non-nil error.
+// The checked ABI replaces that error with static text and a tag.
+// A nonempty tag distinguishes an empty message from nil.
 func errorSignature(sig *types.Type) bool {
-	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() {
+	if sig.IsVariadic() || sig.HasShape() {
 		return false
 	}
 	n := sig.NumResults()
@@ -29,14 +29,14 @@ func errorSignature(sig *types.Type) bool {
 func checkedErrorSignature(sig *types.Type) bool {
 	n := sig.NumResults()
 	return (n == 2 || n == 3 && plainResult(sig.Result(0).Type)) &&
-		sig.Result(n-2).Type == types.Types[types.TSTRING] && sig.Result(n-1).Type == types.Types[types.TBOOL]
+		sig.Result(n-2).Type == types.Types[types.TSTRING] && sig.Result(n-1).Type == types.Types[types.TSTRING]
 }
 
 func lowerErrorResults(pkg *ir.Package) {
-	changed := errorFunctions(pkg)
-	if len(changed) == 0 {
-		return
+	for _, fn := range pkg.Funcs {
+		explicitErrorZeros(fn)
 	}
+	changed := errorFunctions(pkg)
 	named := make(map[*ir.Func]*ir.Name)
 	for fn := range changed {
 		if fn.Sym().Pkg == types.LocalPkg {
@@ -45,7 +45,7 @@ func lowerErrorResults(pkg *ir.Package) {
 			fact.ErrorResult = true
 			saveSummary(pkg, fn, fact)
 		}
-		replaceResults(fn, 1, types.TSTRING, types.TBOOL)
+		replaceResults(fn, 1, types.TSTRING, types.TSTRING)
 		if named[fn] != nil && base.Errors() == 0 {
 			// Both slots belong to a named result. Recovery must read
 			// the last committed pair after the deferred calls run.
@@ -64,6 +64,9 @@ func lowerErrorResults(pkg *ir.Package) {
 }
 
 func staticMessage(v ir.Node) bool {
+	if _, ok := sentinelName(v); ok {
+		return true
+	}
 	if ir.IsNil(v) && len(v.Init()) == 0 {
 		return true
 	}
@@ -71,7 +74,7 @@ func staticMessage(v ir.Node) bool {
 	return call != nil && ir.IsConst(call.Args[0], constant.String) && len(call.Args[0].Init()) == 0
 }
 
-type errorBinding struct{ text, present *ir.Name }
+type errorBinding struct{ text, tag *ir.Name }
 
 // Recognize the exact results and temporary nodes emitted by multiExpr.
 // Reuse the existing first result and call. Do not discard a conversion,
@@ -118,7 +121,8 @@ func errorTuple(values ir.Nodes) *ir.CallExpr {
 	t := call.Type()
 	sig := call.Fun.Type()
 	if t == nil || !t.IsFuncArgStruct() || t.NumFields() != 2 || t.Field(1).Type != types.ErrorType ||
-		sig.NumResults() == 0 || t.Field(0) != sig.Result(0) {
+		sig.NumResults() == 0 || !types.Identical(t.Field(0).Type, sig.Result(0).Type) ||
+		call.Fun.Op() != ir.OMETHEXPR && t.Field(0) != sig.Result(0) {
 		return nil
 	}
 	for i, v := range inner.Lhs {
@@ -143,13 +147,14 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name)
 	}
 	for i, x := range fn.Dcl {
 		call := errorDefinition(x)
-		if !directErrorCall(call) || !changed[directTarget(call)] {
+		if directErrorCall(call) && changed[errorTarget(call)] {
+			calls[call] = true
+		} else if !staticErrorLocal(x) {
 			continue
 		}
 		text := fn.NewLocal(x.Pos(), typecheck.LookupNum(".errText", i), types.Types[types.TSTRING])
-		present := fn.NewLocal(x.Pos(), typecheck.LookupNum(".errPresent", i), types.Types[types.TBOOL])
-		locals[x] = errorBinding{text, present}
-		calls[call] = true
+		tag := fn.NewLocal(x.Pos(), typecheck.LookupNum(".errTag", i), types.Types[types.TSTRING])
+		locals[x] = errorBinding{text, tag}
 	}
 
 	// A call used as a statement still evaluates all arguments. Use
@@ -170,7 +175,7 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name)
 			}
 		})
 	})
-	if len(locals) != 0 || changed[fn] {
+	if len(locals) != 0 || changed[fn] || len(typecheck.Target.OwnershipSentinels) != 0 {
 		g := errorGuards{fn: fn, mutable: mutable, changed: changed, calls: calls, locals: locals, present: make(map[*ir.Name]int)}
 		g.block(fn.Body)
 	}
@@ -185,6 +190,15 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name)
 				call, ok := parent.(*ir.CallExpr)
 				if !ok || !calls[call] || call.Fun != x {
 					reject(n, "error result requires a checked binding, return or discard")
+					return true
+				}
+			}
+		}
+		if sel, ok := n.(*ir.SelectorExpr); ok && sel.Selection != nil && (sel.Op() == ir.OMETHEXPR || sel.Op() == ir.OMETHVALUE || sel.Op() == ir.ODOTMETH) {
+			if x := ir.MethodExprName(sel); x != nil && changed[x.Func] {
+				call, ok := parent.(*ir.CallExpr)
+				if !ok || !calls[call] || call.Fun != sel || errorTarget(call) != x.Func {
+					reject(sel, "error method requires a direct checked call")
 					return true
 				}
 			}
@@ -207,20 +221,26 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name)
 	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return locals[x].text != nil })
 }
 
-func errorTest(n ir.Node) (*ir.Name, bool) {
+// Return the binding, the constant tag it is being compared with
+// and the truth value on which the binding is known to be non-nil.
+func errorTest(n ir.Node) (*ir.Name, string, bool) {
 	v, ok := n.(*ir.BinaryExpr)
 	if !ok || len(v.Init()) != 0 || v.Op() != ir.OEQ && v.Op() != ir.ONE {
-		return nil, false
+		return nil, "", false
 	}
 	x, y := v.X, v.Y
-	if ir.IsNil(x) {
+	for range 2 {
+		if name, ok := x.(*ir.Name); ok {
+			if ir.IsNil(y) && len(y.Init()) == 0 {
+				return name, "", v.Op() == ir.ONE
+			}
+			if other, ok := sentinelName(y); ok {
+				return name, sentinelTag(other), v.Op() == ir.OEQ
+			}
+		}
 		x, y = y, x
 	}
-	if !ir.IsNil(y) || len(y.Init()) != 0 {
-		return nil, false
-	}
-	name, _ := x.(*ir.Name)
-	return name, v.Op() == ir.ONE
+	return nil, "", false
 }
 
 func errorReceiver(call *ir.CallExpr) *ir.Name {
@@ -235,7 +255,7 @@ func errorReceiver(call *ir.CallExpr) *ir.Name {
 	return x
 }
 
-func bindError(fn *ir.Func, n ir.Node, x *ir.Name, b errorBinding, call *ir.CallExpr) ir.Node {
+func (g *errorGuards) bindError(n ir.Node, x *ir.Name, b errorBinding, call *ir.CallExpr) ir.Node {
 	pos := n.Pos()
 	var as *ir.AssignListStmt
 	init := ir.TakeInit(n)
@@ -244,17 +264,21 @@ func bindError(fn *ir.Func, n ir.Node, x *ir.Name, b errorBinding, call *ir.Call
 			d.X = b.text
 		}
 	}
-	init = append(init, ir.NewDecl(pos, ir.ODCL, b.present))
+	init = append(init, ir.NewDecl(pos, ir.ODCL, b.tag))
 	if outer, ok := n.(*ir.AssignListStmt); ok {
 		as = outer
-		as.Lhs = append(as.Lhs[:1], b.text, b.present)
+		as.Lhs = append(as.Lhs[:1], b.text, b.tag)
 	} else {
-		as = ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{b.text, b.present}, nil)
+		as = ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{b.text, b.tag}, nil)
 		as.Def = true
 	}
 	as.SetInit(init)
-	b.text.Defn, b.present.Defn = as, as
-	as.Rhs = checkedErrorValues(fn, call)
+	b.text.Defn, b.tag.Defn = as, as
+	if call != nil {
+		as.Rhs = checkedErrorValues(g.fn, call)
+	} else {
+		as.Rhs = g.expand(n, ir.Nodes{n.(*ir.AssignStmt).Y})
+	}
 	as.SetTypecheck(0)
 	return typecheck.Stmt(as)
 }
@@ -262,8 +286,21 @@ func bindError(fn *ir.Func, n ir.Node, x *ir.Name, b errorBinding, call *ir.Call
 // Use the same result temporaries for binding and forwarding. The
 // ordinary tuple verifier checks the complete assignment after lowering.
 func checkedErrorValues(fn *ir.Func, call *ir.CallExpr) ir.Nodes {
-	pos := call.Pos()
+	if sel, ok := call.Fun.(*ir.SelectorExpr); ok {
+		// The method expression has an explicit receiver parameter.
+		// Preserve that argument list and share the verified result
+		// fields with the concrete method.
+		fn := errorTarget(call)
+		sel.SetType(types.NewSignature(nil, sel.Type().Params(), fn.Type().Results()))
+	}
 	call.SetType(call.Fun.Type().ResultsTuple())
+	return callValues(fn, call)
+}
+
+// Build the same N:1 tuple as noder.multiExpr, with no conversions.
+// The first result carries the call so it is evaluated exactly once.
+func callValues(fn *ir.Func, call *ir.CallExpr) ir.Nodes {
+	pos := call.Pos()
 	inner := ir.NewAssignListStmt(pos, ir.OAS2, nil, ir.Nodes{call})
 	inner.Def = true
 	var values ir.Nodes

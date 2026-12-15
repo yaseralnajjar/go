@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v43 | Required for wider use |
+| Area | Available in v44 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,12 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Package errors and methods on v44.** The compiler [checks initialization and import data](sentinel.go) and uses a package-qualified identity for immutable errors. The [tests](sentinel_test.go) distinguish fresh messages, nil, equal text and identical names in separate packages. [Checked comparisons](errorcompare_test.go) reject custom matching and traversal. [Method calls](errormethod_test.go) preserve receiver effects through interface dispatch, imports, named results and reused local variables. [API checks](errorapi_test.go) compare the declarations against ordinary Go. A [million-call read loop](errorflow_linux_amd64_test.go) produced no ownership allocation, resize or free records in either profile. The import, method, sentinel and error-flow fuzzers each ran 250,000 executions.
+
+**Channel lookup on v44.** [Lookup](../../../../runtime/ownership_channels_linux_amd64.go) returns a validated slot alongside its index. The caller, select and length probes can reuse the address. The linker [rejects](runqueue_linux_amd64_test.go) a second direct read of the private channel table in the caller. Runtime tests passed on one, two and four CPUs with and without the race detector.
+
+Both profiles passed 5,151 distinct tests and subtests without skips, including the resumed suites after two interruptions. Two archive tests initially expected the old result numbering. The [parameter test](importrelay_test.go) now pins the first formal to 17 and the [mixed archive test](mixed_test.go) checks both the new comparison tag and an out-of-range formal. Both passed again in each profile. All 117 workloads passed at each GOAMD64 level and the 468 ordinary binaries matched Go 1.27.5. The [dependency run](testdata/compat/linux-amd64-v44-results.json) passed 42 of 43 programs, with the imports of `uuid.MustParse` still unsupported.
 
 **Records and errors on v43.** [Scope splitting](aggregate.go) follows records through branches, loop iterations and control statement initializers. The [release tests](discard_linux_amd64_test.go) include a panic during nested construction after two successful iterations, a continue, a break and direct projections from imported record factories. The [index fuzzer](operand_internal_test.go) compared the evaluation schedule against signed bounds and validated lengths, capacities and element widths in 250,000 executions.
 

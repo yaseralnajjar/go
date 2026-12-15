@@ -368,6 +368,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"cancellation reads worker", handoff, "w := &n.main", "if ownershipWorkerG[0].goid == 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipWorkerG", ""},
 		{"missing table release", handoff, "ownershipReleaseChannels()", "", "scheduler must release shared channel storage exactly once", ""},
 		{"duplicate table release", handoff, "ownershipReleaseChannels()", "ownershipReleaseChannels(); ownershipReleaseChannels()", "scheduler must release shared channel storage exactly once", ""},
+		{"caller rereads channel table", handoff, "index, ch := ownershipLookupChannel(channel)", "if ownershipChannels.count == 0 { ownershipFatal() }; index, ch := ownershipLookupChannel(channel)", "references private worker state runtime.ownershipChannels", ""},
 		{"spawn reads channel table", handoff, "ownershipHandoff.requested++", "if ownershipChannels.count == 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipChannels", ""},
 		{"cancellation reads main mailbox", handoff, "w := &n.main", "if ownershipHandoff.main.word != 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipHandoff", ""},
 		{"launcher reads worker", "ownership_handoff_linux_amd64.s", "MOVQ 8(SP), DI", "LEAQ runtime·ownershipWorkerG(SB), DI\n\tMOVQ 8(SP), DI", "references private worker state runtime.ownershipWorkerG", ""},

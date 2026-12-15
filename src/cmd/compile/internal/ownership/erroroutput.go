@@ -45,7 +45,7 @@ func errorWrite(stmt ir.Node) (*ir.Name, ir.Nodes) {
 	return x, values
 }
 
-// Update the message and presence bit together, at the same commit
+// Update the message and identity tag together, at the same commit
 // point as the optional first value.
 func (g *errorGuards) assignError(stmt ir.Node, dst errorBinding, values ir.Nodes) ir.Node {
 	rhs := g.expand(stmt, values)
@@ -58,7 +58,7 @@ func (g *errorGuards) assignError(stmt ir.Node, dst errorBinding, values ir.Node
 	} else {
 		as.Lhs = as.Lhs[:1]
 	}
-	as.Lhs.Append(dst.text, dst.present)
+	as.Lhs.Append(dst.text, dst.tag)
 	as.Rhs = rhs
 	as.SetTypecheck(0)
 	return typecheck.Stmt(as)

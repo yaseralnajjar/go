@@ -11,6 +11,7 @@ import (
 	"cmd/internal/objabi"
 	"go/constant"
 	"math"
+	"slices"
 )
 
 func arithmetic(op ir.Op) bool {
@@ -371,7 +372,8 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "frozen table lookup requires a guarded direct call")
 		return
 	}
-	if summary.ErrorResult && (!checkedErrorSignature(fn.Type()) || n.Type() != fn.Type().ResultsTuple()) {
+	if summary.ErrorResult && (!checkedErrorSignature(fn.Type()) || n.Type() != n.Fun.Type().ResultsTuple() ||
+		!slices.Equal(n.Fun.Type().Results(), fn.Type().Results())) {
 		reject(n, "missing error result conversion for "+fn.Sym().Name)
 		return
 	}
@@ -442,7 +444,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		if method && i == 0 && emptyReceiver(a) {
 			continue
 		}
-		if smallAggregate(a.Type()) {
+		if smallAggregate(a.Type()) || EmptyStruct(a.Type()) {
 			c.copyOperand(a)
 			continue
 		}

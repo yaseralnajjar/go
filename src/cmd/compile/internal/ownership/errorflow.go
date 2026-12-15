@@ -24,7 +24,7 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 		}
 	}
 	for _, fn := range pkg.Funcs {
-		if !concreteBody(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !errorSignature(fn.Type()) {
+		if !concreteDeclaration(fn) || fn.Type().Recv() != nil && !supportedMethod(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !errorSignature(fn.Type()) {
 			continue
 		}
 		out := errorOutput(fn)
@@ -37,7 +37,7 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 			// Every subsequent write to a binding must have a
 			// proven source, including calls on loop backedges.
 			dst, values := errorWrite(v)
-			if dst != nil && dst != out && errorDefinition(dst) == nil {
+			if dst != nil && dst != out && errorDefinition(dst) == nil && !staticErrorLocal(dst) {
 				return false
 			}
 			if ret, ok := v.(*ir.ReturnStmt); ok {
@@ -57,14 +57,15 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 				return false
 			}
 			last := values[len(values)-1]
-			if last == out || staticMessage(last) {
+			x, _ := last.(*ir.Name)
+			if last == out || staticMessage(last) || staticErrorLocal(x) {
 				return false
 			}
 			call := errorSource(values)
 			if !directErrorCall(call) {
 				return true
 			}
-			target := directTarget(call)
+			target := errorTarget(call)
 			if !errorSignature(target.Type()) {
 				return true
 			}
@@ -101,8 +102,29 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 	return changed
 }
 
+// The receiver is argument zero of a direct method expression. Leave
+// implicit wrappers and promoted methods to the ordinary rejection path.
+func errorTarget(call *ir.CallExpr) *ir.Func {
+	if call.Op() != ir.OCALLFUNC {
+		return nil
+	}
+	sel, ok := call.Fun.(*ir.SelectorExpr)
+	if !ok {
+		return directTarget(call)
+	}
+	if sel.Op() != ir.OMETHEXPR || sel.Selection == nil || len(sel.Init()) != 0 {
+		return nil
+	}
+	name := ir.MethodExprName(sel)
+	if name == nil || name.Func == nil || !supportedMethod(name.Func) ||
+		!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) || len(call.Args) != 1+name.Func.Type().NumParams() {
+		return nil
+	}
+	return name.Func
+}
+
 func directErrorCall(call *ir.CallExpr) bool {
-	return call != nil && directTarget(call) != nil && !call.GoDefer && len(call.Init()) == 0 &&
+	return call != nil && errorTarget(call) != nil && !call.GoDefer && len(call.Init()) == 0 &&
 		len(call.KeepAlive) == 0 && !call.IsDDD && call.DeferAt == nil
 }
 
@@ -129,8 +151,49 @@ func errorSource(values ir.Nodes) *ir.CallExpr {
 	return errorDefinition(x)
 }
 
+func errorLocal(x *ir.Name) bool {
+	return x != nil && x.Class == ir.PAUTO && !x.AutoTemp() && !x.Addrtaken() && !x.IsClosureVar() && x.Type() == types.ErrorType
+}
+
+// A local initially holding nil or a sentinel needs no call edge.
+// Its other writes still participate in inference and the final audit.
+func staticErrorLocal(x *ir.Name) bool {
+	if !errorLocal(x) {
+		return false
+	}
+	as, ok := x.Defn.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != x || as.Y == nil {
+		return false
+	}
+	_, sentinel := sentinelName(as.Y)
+	return sentinel || ir.IsNil(as.Y) && len(as.Y.Init()) == 0
+}
+
+// For var err error the reader emits a declaration and an implicit zero
+// without setting Defn. Give just that shape the explicit nil initializer
+// so loop iterations, shadowing and subsequent writes use the same rules
+// as var err error = nil.
+func explicitErrorZeros(fn *ir.Func) {
+	ir.Visit(fn, func(n ir.Node) {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok || as.Y != nil || as.Def || len(as.Init()) != 1 {
+			return
+		}
+		x, _ := as.X.(*ir.Name)
+		if !errorLocal(x) || x.Curfn != fn || x.Defn != nil {
+			return
+		}
+		d, ok := as.Init()[0].(*ir.Decl)
+		if !ok || d.Op() != ir.ODCL || d.X != x || len(d.Init()) != 0 {
+			return
+		}
+		as.Def, x.Defn = true, as
+		as.Y = ir.NewZero(as.Pos(), x.Type())
+	})
+}
+
 func errorDefinition(x *ir.Name) *ir.CallExpr {
-	if x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() || x.Type() != types.ErrorType {
+	if !errorLocal(x) {
 		return nil
 	}
 	dst, call := errorAssignment(x.Defn)
@@ -152,8 +215,8 @@ func discardError(fn *ir.Func, stmt ir.Node, changed map[*ir.Func]bool, locals m
 		if n.Def || !ir.IsBlank(n.X) || len(n.Init()) != 0 {
 			return nil, nil
 		}
-		if x, ok := n.Y.(*ir.Name); ok && locals[x].present != nil {
-			n.Y = locals[x].present
+		if x, ok := n.Y.(*ir.Name); ok && locals[x].tag != nil {
+			n.Y = locals[x].tag
 			return n, nil
 		}
 		call, _ = n.Y.(*ir.CallExpr)
@@ -164,7 +227,7 @@ func discardError(fn *ir.Func, stmt ir.Node, changed map[*ir.Func]bool, locals m
 		call = errorTuple(n.Rhs)
 		as = n
 	}
-	if !directErrorCall(call) || !changed[directTarget(call)] {
+	if !directErrorCall(call) || !changed[errorTarget(call)] {
 		return nil, nil
 	}
 	if as == nil {

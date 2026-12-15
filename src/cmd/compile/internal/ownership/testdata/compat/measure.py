@@ -15,6 +15,46 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "io.Reader and EOF": (
+        "io",
+        """type counter struct{ n int }
+        func (r *counter) Read(p []byte) (int,error) {
+            if r.n==0 {return 0,io.EOF}
+            if len(p)==0 {return 0,io.ErrShortBuffer}
+            p[0]=byte(r.n)
+            r.n--
+            return 1,nil
+        }
+        func read() bool {
+            c:=new(counter)
+            c.n=42
+            var r io.Reader=c
+            p:=make([]byte,1)
+            n,e:=r.Read(p)
+            if n!=1||e!=nil||p[0]!=42{return false}
+            n,e=r.Read(p[:0])
+            if n!=0||e!=io.ErrShortBuffer{return false}
+            for range 41 {r.Read(p)}
+            n,e=r.Read(p)
+            return n==0&&e==io.EOF&&e.Error()=="EOF"&&p[0]==1
+        }""",
+        "read()",
+    ),
+    "io.ErrClosedPipe and ErrShortWrite": ("io", "", 'io.ErrClosedPipe!=io.ErrShortWrite&&io.ErrShortWrite.Error()=="short write"'),
+    "strconv.ErrSyntax and ErrRange": ("strconv", "", 'strconv.ErrSyntax!=strconv.ErrRange&&strconv.ErrSyntax.Error()=="invalid syntax"&&strconv.ErrRange.Error()=="value out of range"'),
+    "errors.Is": (
+        "errors",
+        """var ErrDone=errors.New("done")
+        func done(b bool) error {if b{return ErrDone};return nil}
+        func check() bool {
+            e:=done(true)
+            f:=done(false)
+            g:=errors.New("done")
+            return errors.Is(e,ErrDone)&&e.Error()=="done"&&errors.Is(f,nil)&&!errors.Is(g,ErrDone)
+        }""",
+        "check()",
+    ),
+    "errors.ErrUnsupported": ("errors", "", 'errors.ErrUnsupported!=nil&&errors.ErrUnsupported.Error()=="unsupported operation"'),
     "cmp.Or": ("cmp", "", "cmp.Or(0, 4) == 4"),
     "cmp.Compare and Less": ("cmp", "", "cmp.Compare(9, 4) == 1 && cmp.Less(-3, 4)"),
     "slices.Clip": (

@@ -41,7 +41,7 @@ func (v *interfaceLocal) add(t *types.Type) {
 // lowerLocalInterfaces replaces nonescaping interface bindings with private
 // typed slots. The ordinary ownership pass then checks every receiver,
 // argument, assignment and concrete method, including the new dispatchers.
-func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node) {
+func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, errorResults bool) {
 	// Imported instantiations and their nested literals can share a linker
 	// identity across compilation units even when their signatures are scalar.
 	if fn.Type().HasShape() || fn.Dupok() || fn.IsClosure() {
@@ -50,7 +50,7 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node) {
 	locals := make(map[*ir.Name]*interfaceLocal)
 	for i, name := range fn.Dcl {
 		if !name.Type().IsInterface() || name.Class != ir.PAUTO || name.Curfn != fn ||
-			name.AutoTemp() || name.Addrtaken() || !localInterfaceType(name.Type()) {
+			name.AutoTemp() || name.Addrtaken() || !localInterfaceType(name.Type(), errorResults) {
 			continue
 		}
 		as, ok := name.Defn.(*ir.AssignStmt)
@@ -194,6 +194,9 @@ func (v *interfaceLocal) call(call *ir.CallExpr, sel *ir.SelectorExpr, traps map
 		return
 	}
 	call.Fun = v.dispatch(sel, traps).Nname
+	if call.Fun.Type().NumResults() > 1 {
+		call.SetType(call.Fun.Type().ResultsTuple())
+	}
 	args := ir.Nodes{v.tag}
 	for _, slot := range v.slots {
 		args = append(args, slot)
@@ -237,39 +240,46 @@ func (v *interfaceLocal) dispatch(sel *ir.SelectorExpr, traps map[*ir.Func]ir.No
 		if len(results) == 0 {
 			body = ir.Nodes{call, ir.NewReturnStmt(pos, nil)}
 		} else {
-			body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{call})}
+			values := ir.Nodes{call}
+			if len(results) > 1 {
+				values = callValues(fn, call.(*ir.CallExpr))
+			}
+			body = ir.Nodes{ir.NewReturnStmt(pos, values)}
 		}
 		fn.Body = append(fn.Body, typecheck.Stmt(ir.NewIfStmt(pos, cond, body, nil)))
 	}
 	var zero ir.Nodes
-	if len(results) != 0 {
-		zero = ir.Nodes{ir.NewZero(pos, results[0].Type)}
+	for _, r := range results {
+		zero.Append(ir.NewZero(pos, r.Type))
 	}
 	fn.Body = append(fn.Body, typecheck.Stmt(ir.NewReturnStmt(pos, zero)))
 	traps[fn] = typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false)
 	return fn
 }
 
-func localInterfaceType(t *types.Type) bool {
+func localInterfaceType(t *types.Type, errorResults bool) bool {
 	if t.Sym() == nil || t.IsEmptyInterface() || t.HasShape() || t.IsFullyInstantiated() {
 		return false
 	}
+	hasError := false
 	for _, m := range t.AllMethods() {
-		if !types.IsExported(m.Sym.Name) && m.Sym.Pkg != types.LocalPkg || m.Type.IsVariadic() || m.Type.NumResults() > 1 {
+		if !types.IsExported(m.Sym.Name) && m.Sym.Pkg != types.LocalPkg || m.Type.IsVariadic() {
 			return false
 		}
 		// The dispatcher forwards a borrow synchronously. Its formal
 		// inherits the writes of every possible concrete target.
-		if !scalarResults(m.Type) {
+		if errorSignature(m.Type) {
+			hasError = true
+		} else if !scalarResults(m.Type) || m.Type.NumResults() > 1 {
 			return false
 		}
 		for _, p := range m.Type.Params() {
-			if !scalar(p.Type) && !view(p.Type) && !pointer(p.Type) {
+			if !copyValue(p.Type) && !view(p.Type) && !pointer(p.Type) {
 				return false
 			}
 		}
 	}
-	return true
+	return hasError == errorResults
 }
 
 // Discard only the frontend's static conversion metadata for this exact pair
@@ -288,7 +298,7 @@ func interfaceSource(n ir.Node, iface *types.Type) ir.Node {
 			return nil
 		}
 		base = t.Elem()
-	} else if !scalar(t) && !smallAggregate(t) {
+	} else if !wordValue(t) && !smallAggregate(t) {
 		return nil
 	}
 	if base.Sym() == nil || base.HasShape() || base.IsFullyInstantiated() {

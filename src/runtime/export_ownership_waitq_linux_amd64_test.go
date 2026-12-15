@@ -188,7 +188,7 @@ func OwnershipTestChannelTable(count uintptr) bool {
 	if t.count != count || (t.base == &t.inline[0]) != (count <= uintptr(len(t.inline))) {
 		return false
 	}
-	if _, ok := ownershipFindChannel(nil); ok {
+	if _, slot := ownershipFindChannel(nil); slot != nil {
 		return false
 	}
 	for _, i := range []uint32{uint32(count - 1), 0, uint32(count / 2)} {
@@ -197,17 +197,17 @@ func OwnershipTestChannelTable(count uintptr) bool {
 		if ch.initialized {
 			continue
 		}
-		if _, ok := ownershipFindChannel(handle); ok {
+		if _, slot := ownershipFindChannel(handle); slot != nil {
 			return false
 		}
 		ownershipBufferInit(ch, 2, 8, nil)
-		if got, ok := ownershipFindChannel(handle); !ok || got != i {
+		if got, slot := ownershipFindChannel(handle); slot != ownershipChannelAt(i) || got != i {
 			return false
 		}
-		if _, ok := ownershipFindChannel(unsafe.Add(handle, 1)); ok {
+		if _, slot := ownershipFindChannel(unsafe.Add(handle, 1)); slot != nil {
 			return false
 		}
-		if _, ok := ownershipFindChannel(unsafe.Pointer(&ownershipChannelAt(i).native)); ok {
+		if _, slot := ownershipFindChannel(unsafe.Pointer(&ownershipChannelAt(i).native)); slot != nil {
 			return false
 		}
 		ownershipBufferSlot(ch, ownershipEnqueue).payload = (*notInHeap)(ownershipAlloc(8))

@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"go/constant"
 	"slices"
 
 	"cmd/compile/internal/ir"
@@ -25,7 +26,7 @@ type errorGuards struct {
 
 // Do not extend a presence proof through a write, including one
 // on a loop backedge. Inspect the original IR before lowering each
-// write to separate message and presence slots.
+// write to separate message and tag slots.
 func (g *errorGuards) stable(facts []*ir.Name, body ir.Nodes) []*ir.Name {
 	if len(g.mutable) == 0 {
 		return facts
@@ -77,7 +78,7 @@ func (g *errorGuards) scope(list ir.Nodes, facts []*ir.Name) []*ir.Name {
 // edge of a conjunction both operands held. On the false edge of
 // a disjunction neither held. Do not infer the converse.
 func (g *errorGuards) condition(n ir.Node) (ir.Node, []*ir.Name, []*ir.Name) {
-	if x, nonNil := errorTest(n); x != nil && g.locals[x].present != nil {
+	if x, _, nonNil := errorTest(n); x != nil && g.locals[x].tag != nil {
 		known := []*ir.Name{x}
 		if nonNil {
 			return g.edit(n), known, nil
@@ -176,16 +177,23 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 		expr, _, _ := g.condition(v)
 		return expr
 	case *ir.CallExpr:
-		if x := errorReceiver(v); g.present[x] > 0 {
+		x := errorReceiver(v)
+		if g.present[x] > 0 {
 			return g.locals[x].text
 		}
+		if text, ok := typecheck.Target.OwnershipSentinels[x]; ok {
+			return ir.NewString(v.Pos(), text)
+		}
 	case *ir.BinaryExpr:
-		if x, nonNil := errorTest(v); x != nil && g.locals[x].present != nil {
-			var val ir.Node = g.locals[x].present
-			if !nonNil {
-				val = typecheck.Expr(ir.NewUnaryExpr(v.Pos(), ir.ONOT, val))
+		if x, tag, _ := errorTest(v); x != nil {
+			if local := g.locals[x].tag; local != nil {
+				test := typecheck.Expr(ir.NewBinaryExpr(v.Pos(), v.Op(), local, ir.NewString(v.Pos(), tag)))
+				return typecheck.Conv(test, v.Type())
 			}
-			return typecheck.Conv(val, v.Type())
+			if _, ok := sentinelName(x); ok {
+				match := sentinelTag(x) == tag
+				return ir.NewBasicLit(v.Pos(), v.Type(), constant.MakeBool(match == (v.Op() == ir.OEQ)))
+			}
 		}
 	case *ir.ReturnStmt:
 		if g.changed[g.fn] && len(v.Results) > 0 {
@@ -196,7 +204,7 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 			n = g.assignError(n, g.locals[dst], values)
 		} else if x, call := errorAssignment(n); g.locals[x].text != nil {
 			b := g.locals[x]
-			n = bindError(g.fn, n, x, b, call)
+			n = g.bindError(n, x, b, call)
 		}
 	}
 	ir.EditChildren(n, g.edit)
@@ -207,21 +215,25 @@ func (g *errorGuards) expand(at ir.Node, values ir.Nodes) ir.Nodes {
 	n := len(values) - 1
 	last := values[n]
 	if staticMessage(last) {
-		msg := messageCall(last)
 		var text ir.Node = ir.NewString(at.Pos(), "")
-		if msg != nil {
+		tag := ""
+		if x, ok := sentinelName(last); ok {
+			text = ir.NewString(at.Pos(), typecheck.Target.OwnershipSentinels[x])
+			tag = sentinelTag(x)
+		} else if msg := messageCall(last); msg != nil {
 			text = msg.Args[0]
+			tag = freshErrorTag
 		}
-		return append(values[:n], text, ir.NewBool(at.Pos(), msg != nil))
+		return append(values[:n], text, ir.NewString(at.Pos(), tag))
 	}
 	if x, ok := last.(*ir.Name); ok {
 		b := g.locals[x]
 		if b.text != nil {
-			return append(values[:n], b.text, b.present)
+			return append(values[:n], b.text, b.tag)
 		}
 	}
 	call := forwardedCall(values)
-	if !directErrorCall(call) || !g.changed[directTarget(call)] || len(values)+1 != call.Fun.Type().NumResults() {
+	if !directErrorCall(call) || !g.changed[errorTarget(call)] || len(values)+1 != errorTarget(call).Type().NumResults() {
 		reject(at, "cannot verify forwarded error result")
 		return values
 	}

@@ -52,8 +52,9 @@ func replaceResultTypes(fn *ir.Func, drop int, extra ...*types.Type) {
 	keep := sig.NumResults() - drop
 	results := slices.Clone(sig.Results()[:keep])
 	local := fn.Sym().Pkg == types.LocalPkg
+	firstResult := len(sig.RecvParams())
 	if local && drop != 0 {
-		fn.Dcl = slices.Delete(fn.Dcl, sig.NumParams()+keep, sig.NumParams()+sig.NumResults())
+		fn.Dcl = slices.Delete(fn.Dcl, firstResult+keep, firstResult+sig.NumResults())
 	}
 	for _, t := range extra {
 		f := types.NewField(fn.Pos(), nil, t)
@@ -61,12 +62,12 @@ func replaceResultTypes(fn *ir.Func, drop int, extra ...*types.Type) {
 			out := ir.NewNameAt(f.Pos, fn.Sym().Pkg.LookupNum("~r", len(results)), f.Type)
 			out.Class, out.Curfn = ir.PPARAMOUT, fn
 			f.Nname = out
-			fn.Dcl = slices.Insert(fn.Dcl, sig.NumParams()+len(results), out)
+			fn.Dcl = slices.Insert(fn.Dcl, firstResult+len(results), out)
 		}
 		results = append(results, f)
 	}
 	fn.Pragma |= ir.Noinline
-	fn.Nname.SetType(types.NewSignature(nil, sig.Params(), results))
+	fn.Nname.SetType(types.NewSignature(sig.Recv(), sig.Params(), results))
 }
 
 // multiExpr in noder assigns the call to temporaries in the initializer

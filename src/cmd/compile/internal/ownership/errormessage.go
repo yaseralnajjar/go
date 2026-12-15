@@ -47,7 +47,7 @@ func messageFactories(pkg *ir.Package) map[*ir.Func]*ir.Func {
 			continue
 		}
 		t := recv.Type.Elem()
-		if !t.IsStruct() || t.NumFields() != 1 || t.Field(0).Type != types.Types[types.TSTRING] {
+		if !t.IsStruct() || t.NumFields() != 1 || t.Field(0).Type != types.Types[types.TSTRING] || customMatch(t) {
 			continue
 		}
 		sel, ok := singleReturn(fn).(*ir.SelectorExpr)
@@ -92,6 +92,9 @@ func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func) {
 		if method := factories[fn]; method != nil {
 			saveSummary(pkg, fn, ir.OwnershipSummary{Result: messageResult, ReadOnly: []byte{0}})
 			omitted[fn], omitted[method] = true, true
+		} else if errorComparison(fn) {
+			saveSummary(pkg, fn, ir.OwnershipSummary{Result: comparisonResult, ReadOnly: []byte{0}})
+			omitted[fn] = true
 		}
 	}
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
@@ -101,6 +104,18 @@ func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func) {
 		fn.Body = nil
 		return true
 	})
+	collectSentinels(pkg)
+	for _, fact := range pkg.OwnershipSummaries {
+		if fact.Result == comparisonResult {
+			for _, fn := range pkg.Funcs {
+				ir.WithFunc(fn, func() { lowerComparisons(fn) })
+			}
+			break
+		}
+	}
+	if base.Errors() != 0 {
+		return
+	}
 	lowerErrorResults(pkg)
 	if base.Errors() != 0 {
 		return
@@ -170,7 +185,8 @@ func lowerMessageUses(fn *ir.Func) {
 	// All references to the binding must be consumed by this pass.
 	known := func(n ir.Node) bool {
 		if x, ok := n.(*ir.Name); ok {
-			return locals[x] != nil
+			_, sentinel := sentinelName(x)
+			return locals[x] != nil || sentinel
 		}
 		return ir.IsNil(n) && len(n.Init()) == 0
 	}
@@ -238,5 +254,8 @@ func lowerMessageUses(fn *ir.Func) {
 			return
 		}
 	}
-	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return locals[x] != nil })
+	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool {
+		_, sentinel := sentinelName(x)
+		return locals[x] != nil || sentinel
+	})
 }

@@ -29,13 +29,14 @@ const (
 	rangeStringResult    = 7  // fresh string with an integer argument contract
 	fallibleOwnerResult  = 8  // fresh owner on success, nil on failure
 	fallibleValuesResult = 9  // pointer-free results followed by a failure bit
-	staticErrorResult    = 10 // optional value, literal text and error presence
+	staticErrorResult    = 10 // optional value, literal text and error identity tag
 	fixedRecordResult    = 11 // record split at its only initialized slice field
 	appendWriterResult   = 12 // append-only function lowered to a bounded writer
 	elementsResult       = 13 // read-only slices whose spare capacity is unobservable
 	dynamicViewResult    = 14 // projection with callee-checked bounds
 	lengthViewResult     = 15 // same start and length, possibly reduced capacity
-	firstParamResult     = 16
+	comparisonResult     = 16 // equality of two static error values
+	firstParamResult     = 17
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -162,6 +163,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
+	if fact.Result == comparisonResult && (!comparisonSignature(fn.Type()) || !allZero(fact.ReadOnly)) {
+		base.FatalfAt(fn.Pos(), "invalid error comparison summary for %v", fn)
+	}
 	if fact.Result == messageResult && (!messageSignature(fn.Type()) || readsParam(fact.ReadOnly, 0)) {
 		base.FatalfAt(fn.Pos(), "invalid error message summary for %v", fn)
 	}
@@ -276,6 +280,8 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	validResult := fact.Result == 0 && copyResults(sig)
 	if fact.ErrorResult {
 		validResult = types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" && errorSignature(sig)
+	} else if fact.Result == comparisonResult {
+		validResult = comparisonSignature(sig) && fn.Sym().Linkname == "" && allZero(fact.ReadOnly)
 	} else if fact.Result == messageResult {
 		validResult = messageSignature(sig) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == viewResult {

@@ -6,6 +6,14 @@
 
 package strconv
 
+import "errors"
+
+// ErrRange indicates that a value is out of range for the target type.
+var ErrRange = errors.New("value out of range")
+
+// ErrSyntax indicates invalid syntax for the target type.
+var ErrSyntax = errors.New("invalid syntax")
+
 // IntSize is the size in bits of an int or uint value.
 const IntSize = 32 << (^uint(0) >> 63)
 

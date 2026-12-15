@@ -64,14 +64,20 @@ func ownershipChannelAt(index uint32) *ownershipChannelSlot {
 // handle. Subtraction also puts addresses below the base out of range.
 //
 //go:nosplit
-func ownershipFindChannel(channel unsafe.Pointer) (uint32, bool) {
+func ownershipFindChannel(channel unsafe.Pointer) (uint32, *ownershipChannelSlot) {
 	t := &ownershipChannels
 	offset := uintptr(channel) - uintptr(unsafe.Pointer(t.base))
 	index := offset / ownershipChannelBytes
 	if index >= t.count || offset != index*ownershipChannelBytes {
-		return 0, false
+		return 0, nil
 	}
-	return uint32(index), ownershipChannelAt(uint32(index)).state.initialized
+	// A handle points to the first field. Reuse this address after
+	// validating it instead of recomputing the slot from the index.
+	slot := (*ownershipChannelSlot)(channel)
+	if !slot.state.initialized {
+		return 0, nil
+	}
+	return uint32(index), slot
 }
 
 // All Gs are detached. A slot can still own buffered messages, or it

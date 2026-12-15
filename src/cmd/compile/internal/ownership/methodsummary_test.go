@@ -179,3 +179,70 @@ func TestWordMethodDirectory(t *testing.T) {
 		t.Fatalf("changed decoder summary: %v", got)
 	}
 }
+
+// Each method can be omitted, mutating, or read-only. Only the second
+// method carries an error result. Enumerate the nine valid directories
+// independently of the encoder and check atomic publication on failure.
+func FuzzErrorMethodDirectory(f *testing.F) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("errmethod.test", "method")
+	ptr := types.NewPtr(types.Types[types.TINT])
+	method := func(name string, result *types.Type) *types.Field {
+		recv := types.NewField(pos, pkg.Lookup("self"), ptr)
+		sig := types.NewSignature(recv, nil, []*types.Field{types.NewField(pos, nil, result)})
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("T."+name), sig)
+		m := types.NewField(pos, pkg.Lookup(name), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	methods := []*types.Field{method("A", types.Types[types.TINT]), method("B", types.ErrorType)}
+	header := methodMagic + string([]byte{objabi.OwnershipVersion})
+	valid := make(map[string][2]int)
+	for a := -1; a <= 1; a++ {
+		for b := -1; b <= 1; b++ {
+			data := header + "\x01A"
+			if a < 0 {
+				data += "\x00"
+			} else {
+				data += string([]byte{1, byte(a)})
+			}
+			data += "\x01B"
+			if b < 0 {
+				data += "\x00"
+			} else {
+				data += string([]byte{1, staticErrorResult, byte(b)})
+			}
+			valid[data] = [2]int{a, b}
+			f.Add(data)
+		}
+	}
+	f.Add(header + "\x01A\x01\x01\x01B\x01\x00")
+	f.Add(header + "\x01A\x00\x01B\x01\x00\x01")
+	f.Add(header + "\x01A\x00\x01B\x81\x00" + string([]byte{staticErrorResult, 1}))
+	f.Fuzz(func(t *testing.T, data string) {
+		typecheck.Target = &ir.Package{}
+		want, ok := valid[data]
+		err := ReadMethodSummaries(strings.NewReader(data), methods)
+		got := typecheck.Target.OwnershipSummaries
+		if (err == nil) != ok || !ok && len(got) != 0 {
+			t.Fatalf("accepted or partially installed %x: %v", data, err)
+		}
+		if !ok {
+			return
+		}
+		for i, m := range methods {
+			fact, installed := got[m.Nname.(*ir.Name).Func]
+			if installed != (want[i] >= 0) || installed && (fact.ErrorResult != (i == 1) || !bytes.Equal(fact.ReadOnly, []byte{byte(want[i])})) {
+				t.Fatalf("method %d, wrong facts for %x", i, data)
+			}
+		}
+		var buf bytes.Buffer
+		WriteMethodSummaries(&buf, methods)
+		if buf.String() != data {
+			t.Fatalf("changed directory %x to %x", data, buf.String())
+		}
+	})
+}

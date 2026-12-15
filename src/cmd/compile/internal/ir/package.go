@@ -113,6 +113,9 @@ type Package struct {
 	// the post-escape allocation audit.
 	OwnershipViews map[*CallExpr]OwnershipViewCall
 
+	// OwnershipSentinels records immutable checked error variables.
+	OwnershipSentinels map[*Name]string
+
 	// OwnershipFixedLengths holds source lengths until the post-escape factory audit.
 	OwnershipFixedLengths map[*Func]int64
 
@@ -159,7 +162,7 @@ type OwnershipSummary struct {
 	Unwinds                       bool // propagates failure, via nil for a fresh pointer
 	ElementsOnly                  bool // all slice inputs are read without observing capacity
 	AppendWriter                  bool // writes the suffix into caller scratch and returns its length
-	ErrorResult                   bool // static error text and presence results
+	ErrorResult                   bool // static error text and identity tag
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
 	IntRange                      *OwnershipRange // required interval for one integer parameter

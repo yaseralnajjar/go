@@ -891,6 +891,11 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 		name := do(ir.ONAME, false)
 		setType(name, r.typ())
 		rext.varExt(name)
+		if base.Flag.Ownership && rext.Data.Len() != 0 {
+			if err := ownership.ReadSentinel(&rext.Data, name); err != nil {
+				base.ErrorfAt(name.Pos(), 0, "ownership: invalid error sentinel for %v: %v", sym, err)
+			}
+		}
 		return name, nil
 	}
 }

@@ -160,6 +160,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
 	f.Add(uint16(2), trailer(2, stringViewResult, []byte{2}))
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
+	f.Add(uint16(2), trailer(2, comparisonResult, []byte{0}))
 	f.Add(uint16(0), summaryMagic)
 	f.Add(uint16(1), trailer(1, staticErrorResult, []byte{0}))
 	f.Add(uint16(0), trailer(0, fallibleValuesResult, nil))

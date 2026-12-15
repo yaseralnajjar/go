@@ -190,6 +190,9 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 			l.relocTypeExt(wext, obj)
 		case pkgbits.ObjVar:
 			l.relocVarExt(wext, obj)
+			if base.Flag.Ownership {
+				ownership.WriteSentinel(&wext.Data, obj)
+			}
 		}
 		wext.Flush()
 	} else {

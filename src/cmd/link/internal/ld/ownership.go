@@ -144,7 +144,7 @@ func (ctxt *Link) checkOwnershipText() {
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
 	schedule, startMain, startWorker := lookup("Schedule"), lookup("StartMain"), lookup("StartWorker")
 	workerTramp, spawn, exchange := lookup("WorkerTrampoline"), lookup("Spawn"), lookup("Exchange")
-	channelIndex, compute := lookup("ChannelIndex"), lookup("Compute")
+	lookupChannel, compute := lookup("LookupChannel"), lookup("Compute")
 	caller, receive, closeChan := lookup("Caller"), lookup("Receive"), lookup("Close")
 	workerExchange, core := lookup("WorkerExchange"), lookup("ExchangeCore")
 	drainPointer := lookup("DrainPointer")
@@ -199,7 +199,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[receive] = callers[info]
 		callers[closeChan], callers[drainPointer] = callers[info], callers[info]
 		callers[caller] = []loader.Sym{receive, drainPointer, closeChan, exchange, workerExchange, ptrExchange, ptrWorker}
-		callers[channelIndex] = []loader.Sym{caller, probe, info, register}
+		callers[lookupChannel] = []loader.Sym{caller, probe, info, register}
 		callers[ptrExchange] = []loader.Sym{main}
 		callers[ptrWorker] = workers
 		callers[ptrCore] = []loader.Sym{ptrExchange, ptrWorker, drainPointer}
@@ -213,7 +213,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[threadWait] = []loader.Sym{serve, schedule}
 		callers[threadSignal] = []loader.Sym{serve, parallel, stop}
 		callers[dispatch] = []loader.Sym{schedule, serve}
-		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, channelIndex, await, compute}
+		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, lookupChannel, await, compute}
 		callers[allocStack] = []loader.Sym{startMain, startWorker}
 		callers[freeStack] = []loader.Sym{schedule}
 		callers[adapter] = []loader.Sym{workerTramp}
@@ -229,10 +229,10 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[reserveChannels] = []loader.Sym{shared}
 		callers[releaseChannels] = []loader.Sym{schedule}
 		callers[lookup("BufferRelease")] = []loader.Sym{releaseChannels}
-		callers[findChannel] = []loader.Sym{channelIndex}
-		// ChannelAt may inline. Only its checked callers can address
-		// slots directly. Main and the adapter use SharedChan.
-		callers[channelAt] = []loader.Sym{findChannel, channelIndex, shared, releaseChannels, probe, info, caller, closeChan, core, ptrCore, waitMatch, waitCancel, register, await, selectPeer}
+		callers[findChannel] = []loader.Sym{lookupChannel}
+		// ChannelAt and FindChannel may inline. A caller holding a
+		// validated handle needs no direct access to the table.
+		callers[channelAt] = []loader.Sym{shared, releaseChannels, closeChan, core, ptrCore, waitMatch, waitCancel, await, selectPeer}
 		callers[lookup("BufferSlot")] = []loader.Sym{lookup("BufferRelease"), waitMatch}
 		callers[waitMatch], callers[waitCancel] = []loader.Sym{core, ptrCore, closeChan}, []loader.Sym{schedule}
 		callers[waitPut], callers[waitTake], callers[waitRemove] = []loader.Sym{waitMatch}, []loader.Sym{waitMatch}, []loader.Sym{waitCancel}
@@ -254,13 +254,13 @@ func (ctxt *Link) checkOwnershipText() {
 		// Keep data references separate from direct calls. Only these
 		// routines may address the scheduler's private storage.
 		dataUsers = map[loader.Sym][]loader.Sym{
-			aux:          {fork, join, channelIndex, compute, parallel, schedule, stop},
+			aux:          {fork, join, lookupChannel, compute, parallel, schedule, stop},
 			queue:        {publish, take},
 			waitState:    {waitMatch, waitCancel, schedule},
-			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt),
+			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel),
 			record:       {main, adapter},
 			workerG:      {selection, selectPeer, schedule, parallel, serve, compute, workerExchange, ptrWorker, waitMatch, caller},
-			state:        {entry, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, channelIndex, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
+			state:        {entry, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
 		}
 		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer}
 	}
@@ -429,7 +429,7 @@ func (ctxt *Link) checkOwnershipText() {
 					}
 				case park:
 					switch s {
-					case channelIndex:
+					case lookupChannel:
 						returns++
 					case compute:
 						yields++
@@ -489,7 +489,7 @@ func (ctxt *Link) checkOwnershipText() {
 	if handoff && (forks != 1 || joins != 1 || childCalls != 1 ||
 		serves != 1 || stops != 1 || requests != 1 || waits != 1 ||
 		completions != 1 || acknowledgments != 1 || shutdowns != 1 ||
-		channelIndex != 0 && ldr.AttrReachable(channelIndex) && returns != 1 ||
+		lookupChannel != 0 && ldr.AttrReachable(lookupChannel) && returns != 1 ||
 		compute != 0 && ldr.AttrReachable(compute) && yields != 1) {
 		Exitf("ownership: incomplete or duplicate parallel worker transitions")
 	}
@@ -821,7 +821,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipReserveChannels", "runtime.ownershipReleaseChannels", "runtime.ownershipFindChannel", "runtime.ownershipChannelAt",
 		"runtime.ownershipCycleStacks", "runtime.ownershipBufferInit", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot",
 		"runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
-		"runtime.ownershipCompute", "runtime.ownershipTryParallel", "runtime.ownershipChannelIndex", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
+		"runtime.ownershipCompute", "runtime.ownershipTryParallel", "runtime.ownershipLookupChannel", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.(*ownershipSelection).clearOffers", "runtime.ownershipSelectPut", "runtime.ownershipUnselect", "runtime.ownershipSelectionSlot", "runtime.ownershipSelectPeer", "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":

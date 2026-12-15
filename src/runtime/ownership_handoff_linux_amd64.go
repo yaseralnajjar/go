@@ -142,7 +142,7 @@ func ownershipSharedChan(index, count, capacity, elemBytes uintptr) unsafe.Point
 //
 //go:nosplit
 //go:noinline
-func ownershipChannelIndex(channel unsafe.Pointer) uint32 {
+func ownershipLookupChannel(channel unsafe.Pointer) (uint32, *ownershipChannelSlot) {
 	// A secondary M runs only the independent prefix of a worker.
 	// Hand the continuation back before inspecting any channel state.
 	if ownershipOnHelper() {
@@ -151,18 +151,17 @@ func ownershipChannelIndex(channel unsafe.Pointer) uint32 {
 			ownershipFatal()
 		}
 	}
-	index, ok := ownershipFindChannel(channel)
-	if !ok {
+	index, slot := ownershipFindChannel(channel)
+	if slot == nil {
 		ownershipFatal()
 	}
-	return index
+	return index, slot
 }
 
 //go:nosplit
 //go:noinline
 func ownershipChanReady(channel unsafe.Pointer, sending bool) bool {
-	i := ownershipChannelIndex(channel)
-	slot := ownershipChannelAt(i)
+	i, slot := ownershipLookupChannel(channel)
 	h, q := &slot.state, &slot.native.channel
 	if sending {
 		if h.count < h.capacity || q.recvq.first != nil {
@@ -224,7 +223,8 @@ func ownershipChoose(ready uint64) int {
 //go:nosplit
 //go:noinline
 func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int {
-	h := &ownershipChannelAt(ownershipChannelIndex(channel)).state
+	_, slot := ownershipLookupChannel(channel)
+	h := &slot.state
 	if capacity {
 		return int(h.capacity)
 	}
@@ -287,9 +287,9 @@ func ownershipWorkerExchange(channel unsafe.Pointer, value uint64, sending bool)
 //go:nosplit
 //go:noinline
 func ownershipCaller(channel unsafe.Pointer, pointer bool) *ownershipMailbox {
-	index := ownershipChannelIndex(channel)
+	index, ch := ownershipLookupChannel(channel)
 	h := &ownershipHandoff
-	if pointer != (ownershipChannelAt(index).state.elemBytes != 0) {
+	if pointer != (ch.state.elemBytes != 0) {
 		ownershipFatal()
 	}
 	own := &h.main

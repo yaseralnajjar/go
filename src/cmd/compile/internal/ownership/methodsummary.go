@@ -37,7 +37,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		count := len(fn.Type().RecvParams())
 		if !ok && len(fn.Body) == 0 {
 			count = 0
-		} else if !ok || fact.Unwinds || fact.Result != 0 || fact.MinLength != 0 && !validPrefix(fn, fact) || len(fact.ReadOnly) != (count+7)/8 ||
+		} else if !ok || fact.ErrorResult != errorSignature(m.Type) || fact.Unwinds || fact.Result != 0 || fact.MinLength != 0 && !validPrefix(fn, fact) || len(fact.ReadOnly) != (count+7)/8 ||
 			len(fact.ReceiverFields) != (receiverFieldCount(fn)+7)/8 {
 			base.ErrorfAt(fn.Pos(), 0, "ownership: missing checked method body for %v", fn)
 			base.ErrorExit()
@@ -50,6 +50,9 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(len(m.Sym.Name))))
 		w.WriteString(m.Sym.Name)
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(count)))
+		if count != 0 && fact.ErrorResult {
+			w.WriteByte(staticErrorResult)
+		}
 		if count != 0 && prefixCandidate(fn) {
 			w.Write(binary.AppendUvarint(tmp[:0], fact.MinLength))
 			if fact.MinLength != 0 {
@@ -93,6 +96,13 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			return errors.New("invalid method arity")
 		}
 		var fact ir.OwnershipSummary
+		if errorSignature(fn.Type()) {
+			kind, err := r.ReadByte()
+			if err != nil || kind != staticErrorResult {
+				return errors.New("invalid method error result")
+			}
+			fact.ErrorResult = true
+		}
 		if prefixCandidate(fn) {
 			fact.MinLength, ok = summaryUint(r)
 			if !ok {

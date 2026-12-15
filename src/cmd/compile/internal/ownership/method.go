@@ -6,11 +6,13 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
-// A method may borrow its receiver and arguments for the call. Keep
-// results pointer-free so no borrow can follow a receiver out of the frame.
+// A method may borrow its receiver and arguments for the call. Its
+// results must be pointer-free values or certified static errors, so
+// no borrow of a receiver can follow it out of the frame.
 func supportedMethod(fn *ir.Func) bool {
 	t := fn.Type()
 	recv := t.Recv()
@@ -34,7 +36,8 @@ func supportedMethod(fn *ir.Func) bool {
 			return false
 		}
 	}
-	return plainResults(t)
+	return plainResults(t) || errorSignature(t) ||
+		checkedErrorSignature(t) && typecheck.Target.OwnershipSummaries[fn].ErrorResult
 }
 
 func (c *checker) methodTarget(call *ir.CallExpr, sel *ir.SelectorExpr, deferred bool) *ir.Func {

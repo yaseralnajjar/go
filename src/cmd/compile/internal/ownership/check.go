@@ -66,7 +66,17 @@ func Check(pkg *ir.Package) {
 	}
 	messages := messageFactories(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	// Resolve interfaces with error results before inferring the error
+	// convention. Include synthesized dispatchers in the same proof.
+	traps := make(map[*ir.Func]ir.Node)
+	for _, fn := range pkg.Funcs {
+		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
+	}
+	if base.Errors() != 0 {
+		return
+	}
 	lowerMessages(pkg, messages)
+	verifySentinels(pkg)
 	var runtimePkg *types.Pkg
 	for _, dep := range pkg.Imports {
 		if dep.Path == "runtime" {
@@ -129,7 +139,6 @@ func Check(pkg *ir.Package) {
 		return
 	}
 	// Enroll synthesized dispatchers before collecting the checked call graph.
-	traps := make(map[*ir.Func]ir.Node)
 	ownedMaps := make(map[*ir.Func]*ownerMapPlan)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
@@ -146,7 +155,7 @@ func Check(pkg *ir.Package) {
 			if plan := lowerOwnerMaps(fn); plan != nil {
 				ownedMaps[fn] = plan
 			}
-			lowerLocalInterfaces(fn, traps)
+			lowerLocalInterfaces(fn, traps, false)
 		})
 	}
 	if base.Errors() != before {
@@ -323,7 +332,7 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		for i, f := range fn.Type().ParamsResults() {
-			if smallAggregate(f.Type) || i < fn.Type().NumParams() && stringList(f.Type) {
+			if smallAggregate(f.Type) || i < fn.Type().NumParams() && (stringList(f.Type) || EmptyStruct(f.Type)) {
 				continue
 			}
 			if x, ok := f.Nname.(*ir.Name); ok && c.shared[x] {
