@@ -73,7 +73,7 @@ func Check(pkg *ir.Package) {
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	exportInterfaceTemplates(pkg)
 	verifyTemplates(pkg)
-	lowerInterfaceParams(pkg)
+	buffers := lowerInterfaceParams(pkg)
 	if base.Errors() != 0 {
 		return
 	}
@@ -85,7 +85,7 @@ func Check(pkg *ir.Package) {
 		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
 		resolveIndexNames(fn)
 		reads.proveReadProgress(fn)
-		proveReadPrefixes(fn)
+		proveReadPrefixes(fn, buffers)
 	}
 	if base.Errors() != 0 {
 		return

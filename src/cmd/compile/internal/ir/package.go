@@ -185,6 +185,7 @@ type OwnershipSummary struct {
 	AppendWriter                  bool // writes the suffix into caller scratch and returns its length
 	ErrorResult                   bool // static error text and identity tag
 	BoundedRead                   bool // first result in [0,len(p)] for a nonempty slice argument
+	FiniteRead                    bool // repeated calls on an exclusive receiver eventually return a non-nil error
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
 	IntRange                      *OwnershipRange // required interval for one integer parameter

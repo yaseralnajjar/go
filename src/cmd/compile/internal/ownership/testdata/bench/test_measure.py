@@ -25,6 +25,15 @@ class MeasurementTest(unittest.TestCase):
         orders = [tuple(measure.run_order(modes, i)) for i in range(6)]
         self.assertCountEqual(orders, itertools.permutations(modes))
 
+    def test_four_modes(self):
+        modes = ("ordinary", "stock", "ownership", "baseline_ownership")
+        orders = [measure.run_order(modes, i) for i in range(4)]
+        for group in [*orders, *zip(*orders)]:
+            self.assertCountEqual(group, modes)
+        pairs = [pair for order in orders for pair in itertools.pairwise(order)]
+        self.assertCountEqual(pairs, itertools.permutations(modes, 2))
+        self.assertEqual(measure.run_order(modes, 4), orders[0])
+
     def test_missing(self):
         self.assertEqual(measure.memory_stats([None, None]), (None, 0))
         self.assertEqual(measure.memory_stats([None, 16]), (None, 1))

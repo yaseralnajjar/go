@@ -1054,10 +1054,11 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 	}
 	heights := ownershipHeights{stackCheck: sc, large: make(map[loader.Sym]int)}
 	userLimit := ownershipabi.MaxStackSize - sc.callSize
-	sizes := [4]int{ownershipabi.StackSize, 0, ownershipabi.StackSize, 0}
+	var sizes [2]struct{ initial, step int }
+	var workerClear int
 	for i, root := range [...]struct{ role, trampoline string }{{"main", "runtime.ownershipMainTrampoline"}, {"worker", "runtime.ownershipWorkerTrampoline"}} {
 		if root.role == "worker" && *flagEntrySymbol != ownershipHandoffEntry {
-			sizes[2*i] = sizes[0]
+			sizes[i].initial = sizes[0].initial
 			continue
 		}
 		tramp := ldr.Lookup(root.trampoline, sym.SymVerABIInternal)
@@ -1072,8 +1073,15 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 			return
 		}
 		const page = ownershipabi.StackPageSize
-		sizes[2*i] = max(ownershipabi.StackSize, (height+sc.callSize+page-1)&-page)
-		sizes[2*i+1] = heights.recursiveStep(tramp)
+		depth := (height + sc.callSize + page - 1) & -page
+		sizes[i].initial = max(ownershipabi.StackSize, depth)
+		sizes[i].step = heights.recursiveStep(tramp)
+		// Use the full trampoline graph, including every launch target.
+		// A recursive edge cuts the graph, so its depth cannot establish
+		// a fixed bound on the bytes touched by an entire activation.
+		if root.role == "worker" && sizes[i].step == 0 {
+			workerClear = depth
+		}
 	}
 	for _, s := range ctxt.Textp {
 		limit := systemLimit
@@ -1086,7 +1094,11 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 			return
 		}
 	}
-	ctxt.setOwnershipStackSizes(sizes)
+	ctxt.setOwnershipStackSizes([5]int{
+		sizes[0].initial, sizes[0].step,
+		sizes[1].initial, sizes[1].step,
+		workerClear,
+	})
 }
 
 // The ordinary check stores heights in int16. Only recompute saturated
@@ -1161,22 +1173,28 @@ func (sc *ownershipHeights) recursiveStep(root loader.Sym) int {
 
 // Publish the checked reservation only after the final call graph passes.
 // A runtime without the expected pair of stack budgets cannot use this ABI.
-func (ctxt *Link) setOwnershipStackSizes(sizes [4]int) {
+func (ctxt *Link) setOwnershipStackSizes(words [5]int) {
 	ldr := ctxt.loader
 	s := ldr.Lookup("runtime.ownershipStackSizes", 0)
 	ptr := ctxt.Arch.PtrSize
 	if s == 0 || !ldr.AttrReachable(s) || ldr.SymType(s) != sym.SNOPTRDATA || ldr.SymUnit(s) == nil ||
-		ldr.SymUnit(s).Lib.Pkg != "runtime" || ldr.SymSize(s) != int64(len(sizes)*ptr) || len(ldr.Data(s)) != len(sizes)*ptr && len(ldr.Data(s)) != (len(sizes)-1)*ptr {
+		ldr.SymUnit(s).Lib.Pkg != "runtime" || ldr.SymSize(s) != int64(len(words)*ptr) || len(ldr.Data(s)) != len(words)*ptr {
 		Exitf("ownership: invalid stack reservation table")
 	}
 	if rs := ldr.Relocs(s); rs.Count() != 0 {
 		Exitf("ownership: unexpected relocation in stack reservation table")
 	}
+	// Check the runtime defaults before overwriting the table. Its byte
+	// size alone would not catch swapped growth and reservation fields.
+	const initial = ownershipabi.StackSize
+	for i, want := range [...]uint64{initial, 0, initial, 0, initial} {
+		if ptr != 8 || ctxt.Arch.ByteOrder.Uint64(ldr.Data(s)[i*ptr:]) != want {
+			Exitf("ownership: invalid stack reservation layout")
+		}
+	}
 	sb := ldr.MakeSymbolUpdater(s)
 	sb.MakeWritable()
-	// Object data can elide the trailing zero growth budget.
-	sb.Grow(int64(len(sizes) * ptr))
-	for i, size := range sizes {
+	for i, size := range words {
 		sb.SetUint(ctxt.Arch, int64(i*ptr), uint64(size))
 	}
 	sb.SetType(sym.SRODATA)

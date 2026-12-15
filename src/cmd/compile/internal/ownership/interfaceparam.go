@@ -35,9 +35,9 @@ type interfacePlan struct {
 	params    []*interfaceParam
 }
 
-func lowerInterfaceParams(pkg *ir.Package) {
+func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 	if base.Ctxt.Pkgpath != "main" {
-		return
+		return nil
 	}
 	plan := interfacePlan{entries: make(map[*ir.Func]*interfaceEntry), formals: make(map[*ir.Name]*interfaceParam)}
 	for _, fn := range pkg.Funcs {
@@ -64,7 +64,7 @@ func lowerInterfaceParams(pkg *ir.Package) {
 		}
 	}
 	if len(plan.params) == 0 {
-		return
+		return nil
 	}
 	for _, fn := range pkg.Funcs {
 		plan.findGuards(fn)
@@ -75,24 +75,24 @@ func lowerInterfaceParams(pkg *ir.Package) {
 				if src == nil || entry == nil || len(entry.params) != 2 || entry.params[1] == nil ||
 					!types.Identical(src.name.Type(), entry.params[1].name.Type()) {
 					reject(g.call, "inconsistent method template argument")
-					return
+					return nil
 				}
 				src.forwards = append(src.forwards, entry.params[1])
 			}
 		}
 		for _, stmt := range fn.Body {
 			if plan.invalid(stmt, nil, nil) {
-				return
+				return nil
 			}
 		}
 	}
 	if p := resolveInterfaceParams(plan.params); p != nil {
 		reject(p.name, "cannot infer one concrete receiver for interface parameter")
-		return
+		return nil
 	}
 	for _, fn := range pkg.Funcs {
 		if !plan.selectGuards(fn) {
-			return
+			return nil
 		}
 	}
 	for _, fn := range pkg.Funcs {
@@ -100,6 +100,7 @@ func lowerInterfaceParams(pkg *ir.Package) {
 			ir.WithFunc(fn, func() { e.apply(fn) })
 		}
 	}
+	return plan.bufferParams(pkg)
 }
 
 // Check all uses, including hidden operands, before editing the first

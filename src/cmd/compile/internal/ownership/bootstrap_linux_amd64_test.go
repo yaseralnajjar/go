@@ -487,7 +487,7 @@ func checkReservationTable(t *testing.T, path string, want [2]int) {
 
 func checkStackBudgets(t *testing.T, path string, want [2]int, recursive [2]bool) {
 	t.Helper()
-	budgets := readStackBudgets(t, path)
+	budgets, _ := readStackBudgets(t, path)
 	for i, size := range want {
 		if step := budgets[i][1]; (step != 0) != recursive[i] || step > uint64(size) {
 			t.Fatalf("stack %d: unexpected recursive step %d", i, step)
@@ -498,8 +498,9 @@ func checkStackBudgets(t *testing.T, path string, want [2]int, recursive [2]bool
 	}
 }
 
-// Each pair is the initial stack size and its recursive step.
-func readStackBudgets(t *testing.T, path string) [2][2]uint64 {
+// Each pair is the initial stack size and its recursive step. The final
+// word bounds the suffix cleared on each fixed worker stack return.
+func readStackBudgets(t *testing.T, path string) ([2][2]uint64, uint64) {
 	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
@@ -515,10 +516,10 @@ func readStackBudgets(t *testing.T, path string) [2][2]uint64 {
 			continue
 		}
 		sec := f.Sections[s.Section]
-		if s.Size != 32 || sec.Flags&elf.SHF_WRITE != 0 {
+		var data [5 * 8]byte
+		if s.Size != uint64(len(data)) || sec.Flags&elf.SHF_WRITE != 0 {
 			t.Fatalf("invalid reservation table in %v", sec.Name)
 		}
-		var data [32]byte
 		if _, err := sec.ReadAt(data[:], int64(s.Value-sec.Addr)); err != nil {
 			t.Fatal(err)
 		}
@@ -527,8 +528,159 @@ func readStackBudgets(t *testing.T, path string) [2][2]uint64 {
 			budgets[i][0] = f.ByteOrder.Uint64(data[i*16:])
 			budgets[i][1] = f.ByteOrder.Uint64(data[i*16+8:])
 		}
-		return budgets
+		n := f.ByteOrder.Uint64(data[32:])
+		if n > budgets[1][0] || n%ownershipabi.StackPageSize != 0 || budgets[1][1] != 0 && n != 0 {
+			t.Fatalf("invalid worker clear size %d for budgets %v", n, budgets)
+		}
+		return budgets, n
 	}
 	t.Fatal("missing checked stack reservation table")
-	return [2][2]uint64{}
+	return [2][2]uint64{}, 0
+}
+
+// A deep main frame must not enlarge the worker clear range. Include
+// multiple launches so a shallow first worker cannot hide a deeper one.
+func TestWorkerStackClear(t *testing.T) {
+	dir := setup(t)
+	const page = ownershipabi.StackPageSize
+	for _, width := range []int{128, page, 2 * page, 3 * page, 4 * page} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			fixture, _, _ := strings.Cut(ownedStackFixture(1, width), "func main()")
+			write(t, dir, "main.go", fixture+`
+func light(c chan int) { c <- 1 }
+func heavy(c chan int) { c <- f0(2) }
+func main() {
+	var a [32768]byte
+	a[0] = 1
+	c := make(chan int)
+	d := make(chan int)
+	go light(c)
+	go heavy(d)
+	x := <-c
+	y := <-d
+	if x == int(a[0]) && y == 2 { println("pass") }
+}`)
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, append([]string{"-ownership"}, flags...)...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				path := filepath.Join(dir, "app")
+				budgets, n := readStackBudgets(t, path)
+				if want := uint64((width/page + 1) * page); n != want {
+					t.Fatalf("worker clear size = %d, want %d, budgets %v", n, want, budgets)
+				}
+				if out, err := testenv.Command(t, path).CombinedOutput(); err != nil || string(out) != "pass\n" {
+					t.Fatalf("run: %v %q", err, out)
+				}
+			}
+		})
+	}
+}
+
+// The fallback buffer would exceed the minimum stack on its own.
+// A WriterTo call must not reserve it, even with optimizations disabled.
+func TestCopyFastStack(t *testing.T) {
+	dir := setup(t)
+	prefix, _, _ := strings.Cut(ownedStackFixture(1, 8192), "func main()")
+	prefix = strings.Replace(prefix, "package main", "package main\nimport \"io\"", 1)
+	write(t, dir, "main.go", prefix+`
+type source int
+type sink int
+func(source)Read(b []byte)(int,error){return 0,io.EOF}
+func(source)WriteTo(w io.Writer)(int64,error){return 9,nil}
+func(sink)Write(b []byte)(int,error){return len(b),nil}
+func main(){
+	n,e:=io.Copy(sink(1),source(2))
+	if n==9 && e==nil && f0(1)==1 {println("pass")}
+}`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, append([]string{"-ownership"}, flags...)...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		path := filepath.Join(dir, "app")
+		checkReservationTable(t, path, [2]int{ownershipabi.StackSize, ownershipabi.StackSize})
+		if out, err := testenv.Command(t, path).CombinedOutput(); err != nil || string(out) != "pass\n" {
+			t.Fatalf("run: %v %q", err, out)
+		}
+	}
+	checkNoAllocations(t, dir, []byte("pass\n"))
+}
+
+// Protect the pages the linker says are unused. A deeper worker, a
+// store below SP, or clearing the entire mapping will fault here even
+// if later code never reads the bytes written outside the bound.
+func TestProtectedWorkerStack(t *testing.T) {
+	const anchor = "lo := uintptr(usable)"
+	const protect = `if n:=ownershipStackSizes.workerClear;gp!=&ownershipMainG && n!=0 && n<size {
+		if !ownershipProtectStack(usable,size-n){ownershipFatal()}
+	}
+	`
+	overlay := stackRuntimeOverlay(t, anchor, protect+anchor)
+	const page = ownershipabi.StackPageSize
+	for _, width := range []int{256, page, 2 * page} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			dir := setup(t)
+			prefix, _, _ := strings.Cut(ownedStackFixture(1, width), "func main()")
+			prefix = strings.Replace(prefix, "package main", "package main\nimport \"sync\"", 1)
+			write(t, dir, "main.go", prefix+`
+func main(){
+	var wg sync.WaitGroup
+	var result [8]int
+	for r:=range 64 {
+		for i:=range 8 {
+			wg.Go(func(){result[i]=f0((r+i)&7)})
+		}
+		wg.Wait()
+		for i,v:=range result {
+			if v!=(r+i)&7{return}
+		}
+	}
+	println("pass")
+}`)
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, append([]string{"-ownership", overlay}, flags...)...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				path := filepath.Join(dir, "app")
+				budgets, n := readStackBudgets(t, path)
+				if n != uint64(width/page+1)*page || n >= budgets[1][0] {
+					t.Fatalf("expected unused pages, got %d for %v", n, budgets)
+				}
+				if out, err := testenv.Command(t, path).CombinedOutput(); err != nil || string(out) != "pass\n" {
+					t.Fatalf("run: %v %q", err, out)
+				}
+			}
+		})
+	}
+}
+
+func stackRuntimeOverlay(t *testing.T, anchor, replacement string) string {
+	t.Helper()
+	const file = "ownership_linux_amd64.go"
+	original := filepath.Join(testenv.GOROOT(t), "src", "runtime", file)
+	data, err := os.ReadFile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), anchor) != 1 {
+		t.Fatal("cannot locate runtime stack edit")
+	}
+	overlayDir := t.TempDir()
+	write(t, overlayDir, file, strings.Replace(string(data), anchor, replacement, 1))
+	spec, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(overlayDir, file)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, overlayDir, "overlay.json", string(spec))
+	return "-overlay=" + filepath.Join(overlayDir, "overlay.json")
+}
+
+func TestWorkerStackLayout(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", ownedStackFixture(1, 8192))
+	const anchor = "workerClear: ownershipabi.StackSize,"
+	overlay := stackRuntimeOverlay(t, anchor, "workerClear: ownershipabi.StackPageSize,")
+	if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership: invalid stack reservation layout") {
+		t.Fatalf("inconsistent worker table: %v %s", err, out)
+	}
 }

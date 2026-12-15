@@ -194,10 +194,12 @@ func OwnershipTakeString(b []byte, base unsafe.Pointer, n uintptr) (string, unsa
 
 // OwnershipTestStackPool enables reuse for detached stacks in this test.
 // Only the calling test may allocate and retire stacks until cleanup.
-func OwnershipTestStackPool() (int, func()) {
+func OwnershipTestStackPool(depth uintptr) (int, func()) {
+	ownershipStackSizes.workerClear = depth
 	ownershipIdleStacks.active = true
 	return len(ownershipIdleStacks.stack), func() {
 		systemstack(func() { ownershipCycleStacks(false) })
+		ownershipStackSizes.workerClear = ownershipStackSizes.worker.initial
 	}
 }
 

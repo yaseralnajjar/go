@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"internal/testenv"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -129,6 +130,11 @@ func main(){
 	n,e:=io.Copy(Sink(0),Source(0))
 	m,f:=io.Copy(Sink(0),Plain(0))
 	q,g:=io.Copy(Alternate(0),Source(0))
+	b:=make([]byte,4)
+	b[0]=77
+	u,h:=io.CopyBuffer(Sink(0),Source(0),b)
+	v,k:=io.CopyBuffer(Sink(0),Plain(0),b)
+	if b[0]!=77 || u!=n || v!=m || h!=io.ErrShortWrite || k!=nil{return}
 	println(n,e==io.ErrShortWrite,m,f==nil,q,g==nil)
 }
 `
@@ -262,4 +268,125 @@ func Send(w io.Writer,r io.Reader)(int64,error){return `+prev+`.Send(w,r)}`)
 import("example.org/check/service";"example.org/check/input";"example.org/check/output")
 func main(){n,e:=service.Send(output.Sink(0),input.Source(0));println(n,e==nil)}`)
 	checkProfiles(t, dir, "3 true\n")
+}
+
+func TestCopyBufferIO(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "stream/stream.go", `package stream
+import "io"
+type Source struct { Width, Calls int }
+type Sink struct { Sum int }
+func (s *Source) Read(p []byte)(int,error){
+	s.Calls++
+	if len(p)!=s.Width || len(p)==0 {return 0,io.ErrShortBuffer}
+	p[0]=byte(s.Calls)
+	if s.Calls==3{return 1,io.EOF}
+	return len(p),nil
+}
+func (s *Sink) Write(p []byte)(int,error){
+	if len(p)>0{s.Sum+=int(p[0])}
+	return len(p),nil
+}`)
+	write(t, dir, "main.go", `package main
+import("io";"example.org/check/stream")
+func main(){
+	var r stream.Source
+	var w stream.Sink
+	r.Width=7
+	b:=make([]byte,7,9)
+	n,e:=io.CopyBuffer(&w,&r,b)
+	if e!=nil || n!=15 || b[0]!=3 || w.Sum!=6 || r.Calls!=3 {return}
+	r.Width=32768
+	r.Calls=0
+	m,f:=io.CopyBuffer(&w,&r,nil)
+	if f!=nil || m!=65537 || w.Sum!=12 || r.Calls!=3 {return}
+	r.Width=1
+	r.Calls=0
+	k,g:=io.CopyBuffer(&w,&r,b[1:2])
+	if g==nil && k==3 && w.Sum==18 && r.Calls==3 && b[1]==3 {println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestCopyBufferReject(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"empty", "b:=make([]byte,0)"},
+		{"spare capacity", "b:=make([]byte,0,1)"},
+		{"empty view", "x:=make([]byte,8);b:=x[3:3]"},
+		{"reassigned", "b:=make([]byte,7); b=b[:0]"},
+		{"mixed", "b:=make([]byte,0);good:=make([]byte,1);n,e:=io.CopyBuffer(Sink(0),Source(0),good);println(n,e==nil)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "io"
+type Source int
+type Sink int
+func(Source)Read(b []byte)(int,error){return 1,io.EOF}
+func(Source)WriteTo(w io.Writer)(int64,error){return 1,nil}
+func(Sink)Write(b []byte)(int,error){return len(b),nil}
+func main(){`+tc.source+`;m,f:=io.CopyBuffer(Sink(0),Source(0),b);println(m,f==nil)}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("baseline %v: %s", err, out)
+			}
+			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("panic: empty buffer in CopyBuffer")) {
+				t.Fatalf("ordinary %v: %q", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("empty buffer %v: %s", err, out)
+			}
+		})
+	}
+}
+
+func TestCopyBufferAliases(t *testing.T) {
+	for _, tc := range []struct{ name, args string }{
+		{"same slot", "&x,&x"},
+		{"earlier loan", "slot,&x"},
+		{"later loan", "&x,slot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			decl := ""
+			if strings.Contains(tc.args, "slot") {
+				decl = "slot:=&x;"
+			}
+			write(t, dir, "main.go", `package main
+import "io"
+type Stream struct{ Calls int }
+func(s *Stream)Read(p []byte)(int,error){s.Calls++;return len(p),io.EOF}
+func(s *Stream)Write(p []byte)(int,error){s.Calls++;return len(p),nil}
+func main(){var x Stream;b:=make([]byte,2);`+decl+`io.CopyBuffer(`+tc.args+`,b)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// A nil branch that uses the original header is not a fallback.
+// Neither a partial return nor a write can establish a nonempty input.
+func TestRejectBufferProof(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"nil forwarded", "if b==nil{return copyOne(r,b)}"},
+		{"nil forwarded in initializer", "if b==nil{n:=copyOne(r,b);return n}"},
+		{"no return", "if b==nil{println(1)}"},
+		{"modified", "if b==nil{return 1};b=b[:0]"},
+		{"alternative", "if b==nil{return 1}else{b=b[:0]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "io"
+type reader int
+func(reader)Read(p []byte)(int,error){return 1,io.EOF}
+func copyOne(r io.Reader,b []byte)int{
+	if len(b)==0{panic("empty")}
+	n,e:=r.Read(b)
+	if e!=io.EOF{return -1}
+	return len(b[:n])
+}
+func relay(r io.Reader,b []byte)int{`+tc.body+`;return copyOne(r,b)}
+func main(){println(relay(reader(1),nil))}`)
+			rejectProfiles(t, dir)
+		})
+	}
 }

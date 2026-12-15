@@ -26,13 +26,13 @@ type templateUses struct {
 
 type templateGraph map[templateFunc]templateUses
 
-// Consider exported functions with named parameters. Type information
+// Include private helpers reached from an exported function. Type information
 // is unavailable to the loader, so retain all possible destinations of
 // a forwarded argument. The compiler still has to check the exact call.
 func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Package, dots []*Package) {
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || !fn.Name.IsExported() || fn.Body == nil || fn.Type.TypeParams != nil {
+		if !ok || fn.Recv != nil && !fn.Name.IsExported() || fn.Body == nil || fn.Type.TypeParams != nil {
 			continue
 		}
 		key := templateFunc{p, fn.Name.Name}
@@ -91,8 +91,11 @@ func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Packa
 					u.forward = append(u.forward, templateFunc{imports[id.Name], fun.Sel.Name})
 				}
 			case *ast.Ident:
-				if fun.IsExported() && slices.ContainsFunc(call.Args, param) {
+				if slices.ContainsFunc(call.Args, param) {
 					u.forward = append(u.forward, templateFunc{p, fun.Name})
+					if !fun.IsExported() {
+						continue
+					}
 					for _, dep := range dots {
 						u.forward = append(u.forward, templateFunc{dep, fun.Name})
 					}

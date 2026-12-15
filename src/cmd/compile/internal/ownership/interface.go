@@ -316,11 +316,26 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 	t := conv.X.Type()
 	base := t
 	if pointer(t) {
-		x, ok := conv.X.(*ir.Name)
-		if !ok || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || x.Class != ir.PAUTO && x.Class != ir.PPARAM || t.Elem().Size() == 0 {
+		base = t.Elem()
+		if base.Size() == 0 {
 			return nil
 		}
-		base = t.Elem()
+		switch x := conv.X.(type) {
+		case *ir.Name:
+			if x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || x.Class != ir.PAUTO && x.Class != ir.PPARAM {
+				return nil
+			}
+		case *ir.AddrExpr:
+			// Specialization passes the original address expression to
+			// the ordinary direct-call loan and alias checks. A stored
+			// interface could outlive the slot.
+			slot, ok := x.X.(*ir.Name)
+			if !immediate || x.Op() != ir.OADDR || len(x.Init()) != 0 || !ok || slot.Class != ir.PAUTO || slot.AutoTemp() || slot.IsClosureVar() || !scalar(base) && !smallAggregate(base) {
+				return nil
+			}
+		default:
+			return nil
+		}
 	} else if view(t) || t.IsString() {
 		// Specialization removes the box before loan analysis. Keep the
 		// original header visible to that analysis. Saving it in a local

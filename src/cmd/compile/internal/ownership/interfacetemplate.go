@@ -25,7 +25,7 @@ func LocalInterfaceTemplate(fn *ir.Func) bool {
 }
 
 func interfaceTemplate(fn *ir.Func) bool {
-	return types.IsExported(fn.Sym().Name) && templateSignature(fn)
+	return !ir.IsIntrinsicSym(fn.Sym()) && templateSignature(fn)
 }
 
 func templateSignature(fn *ir.Func) bool {
@@ -96,7 +96,7 @@ func exportInterfaceTemplates(pkg *ir.Package) {
 			}
 			continue
 		}
-		if types.LocalPkg.Name != "main" && concreteBody(fn) && interfaceTemplate(fn) && !ir.IsIntrinsicSym(fn.Sym()) &&
+		if types.LocalPkg.Name != "main" && concreteBody(fn) && interfaceTemplate(fn) &&
 			!ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
 			markTemplate(pkg, fn)
 		}

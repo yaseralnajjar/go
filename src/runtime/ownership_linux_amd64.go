@@ -54,9 +54,16 @@ func ownershipStackGuard(b ownershipStackBudget) uintptr {
 	return (size + page - 1) &^ (page - 1)
 }
 
-var ownershipStackSizes = [2]ownershipStackBudget{
-	{initial: ownershipabi.StackSize},
-	{initial: ownershipabi.StackSize},
+// The linker seals this table after checking the final call graph.
+// For fixed stacks workerClear includes the return slot and all reachable
+// worker frames, rounded up to a page. Zero forbids caching.
+var ownershipStackSizes = struct {
+	main, worker ownershipStackBudget
+	workerClear  uintptr
+}{
+	main:        ownershipStackBudget{initial: ownershipabi.StackSize},
+	worker:      ownershipStackBudget{initial: ownershipabi.StackSize},
+	workerClear: ownershipabi.StackSize,
 }
 
 var _ [goarch.DefaultPhysPageSize]byte = [ownershipabi.StackPageSize]byte{}
@@ -108,9 +115,9 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 		gp.sched.lr != 0 || gp.sched.bp != 0 {
 		ownershipFatal()
 	}
-	budget := ownershipStackSizes[1]
+	budget := ownershipStackSizes.worker
 	if gp == &ownershipMainG {
-		budget = ownershipStackSizes[0]
+		budget = ownershipStackSizes.main
 	}
 	size := budget.initial
 	if size < ownershipabi.StackSize || size > ownershipabi.MaxStackSize || budget.step > ownershipabi.MaxStackSize || size%ownershipabi.StackPageSize != 0 {
@@ -183,9 +190,9 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 //go:nosplit
 //go:nowritebarrierrec
 func ownershipStackFree(gp *g) {
-	budget := ownershipStackSizes[1]
+	budget := ownershipStackSizes.worker
 	if gp == &ownershipMainG {
-		budget = ownershipStackSizes[0]
+		budget = ownershipStackSizes.main
 	}
 	size := budget.initial
 	stk := gp.stack
@@ -220,9 +227,13 @@ func ownershipStackFree(gp *g) {
 	*status = _Gidle
 	idle := &ownershipIdleStacks
 	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && idle.active && idle.n < ownershipBatchSize {
-		// Clear everything, including the saved launch frame. Never
-		// cache a grown stack or one with a different guard size.
-		memclrNoHeapPointers(unsafe.Pointer(stk.lo), size)
+		// All users of this cache share one immutable depth bound.
+		// Pages below it have never been touched since mmap.
+		n := ownershipStackSizes.workerClear
+		if n == 0 || n > size || n%ownershipabi.StackPageSize != 0 {
+			ownershipFatal()
+		}
+		memclrNoHeapPointers(unsafe.Pointer(stk.hi-n), n)
 		idle.stack[idle.n%ownershipBatchSize] = (*notInHeap)(unsafe.Pointer(stk.lo))
 		idle.n++
 		return
@@ -784,9 +795,9 @@ func ownershipWriteln(s string) {
 func ownershipStackCheck() {
 	gp := getg()
 	sp := sys.GetCallerSP()
-	need := ownershipStackSizes[1].step
+	need := ownershipStackSizes.worker.step
 	if gp == &ownershipMainG {
-		need = ownershipStackSizes[0].step
+		need = ownershipStackSizes.main.step
 	}
 	lo, hi := gp.stack.lo, gp.stack.hi
 	if sp < lo || sp > hi || need == 0 {

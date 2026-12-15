@@ -388,6 +388,120 @@ func (g *flowGraph) list(body ir.Nodes, next *flowPoint, targets flowTargets) *f
 	return next
 }
 
+// condition keeps short-circuit operands on separate paths. Each
+// completed operand leaves only a boolean, so an exclusive borrow can
+// end before the next test. Keep unsplit operands (including calls and
+// their arguments) together. Leave expressions with init lists intact
+// for evaluation to account for their guards and cleanup.
+func (g *flowGraph) condition(p *flowPoint, cond ir.Node, yes, no *flowPoint) *flowPoint {
+	if cond != nil && len(cond.Init()) == 0 {
+		switch n := cond.(type) {
+		case *ir.LogicalExpr:
+			right := g.condition(new(flowPoint), n.Y, yes, no)
+			if n.Op() == ir.OANDAND {
+				yes = right
+			} else {
+				no = right
+			}
+			return g.condition(p, n.X, yes, no)
+		case *ir.UnaryExpr:
+			if n.Op() == ir.ONOT {
+				return g.condition(p, n.X, no, yes)
+			}
+		}
+	}
+	g.record(p, cond)
+	g.edge(p, yes)
+	if cond != nil && no != yes {
+		g.edge(p, no)
+	}
+	return g.evaluation(p)
+}
+
+// A standalone boolean result joins at the store or return. Keep the
+// whole statement together for indirect destinations, multiple results
+// and calls whose other arguments may still hold a loan.
+func logicalResult(stmt ir.Node) ir.Node {
+	var value ir.Node
+	switch n := stmt.(type) {
+	case *ir.ReturnStmt:
+		if len(n.Results) == 1 {
+			value = n.Results[0]
+		}
+	case *ir.AssignStmt:
+		if x, ok := n.X.(*ir.Name); ok && x.Class == ir.PAUTO && !x.Addrtaken() && x.Type() != nil && x.Type().IsBoolean() {
+			value = n.Y
+		}
+	}
+	for expr := value; expr != nil && len(expr.Init()) == 0; {
+		switch expr.Op() {
+		case ir.OANDAND, ir.OOROR:
+			return value
+		case ir.ONOT:
+			expr = expr.(*ir.UnaryExpr).X
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// Build bodies first. Fallthrough skips the next test, and a default
+// anywhere in the source is reached only after the final test fails.
+func (g *flowGraph) dispatch(p *flowPoint, n *ir.SwitchStmt, next *flowPoint, targets flowTargets) {
+	g.record(p, n.Tag)
+	targets = targets.enter(n.Label, next, nil)
+	bodies := make([]*flowPoint, len(n.Cases))
+	miss := next
+	for i := len(n.Cases) - 1; i >= 0; i-- {
+		body, branch := switchBody(n.Cases, i)
+		exit := next
+		if branch != nil {
+			exit = bodies[i+1]
+		}
+		bodies[i] = g.list(body, exit, targets)
+		if len(n.Cases[i].List) == 0 {
+			miss = bodies[i]
+		}
+	}
+	// A saved tag containing a pointer may retain its storage
+	// throughout dispatch. Keep all those comparisons together.
+	// Literal cases have no observable evaluation order.
+	ordered := false
+	for _, cc := range n.Cases {
+		for _, v := range cc.List {
+			ordered = ordered || v.Op() != ir.OLITERAL || len(v.Init()) != 0
+		}
+	}
+	if !ordered || n.Tag != nil && (n.Tag.Type() == nil || n.Tag.Type().HasPointers()) {
+		for i, cc := range n.Cases {
+			for _, v := range cc.List {
+				g.record(p, v)
+			}
+			if len(cc.List) != 0 {
+				g.edge(p, bodies[i])
+			}
+		}
+		g.edge(p, miss)
+		return
+	}
+	for i := len(n.Cases) - 1; i >= 0; i-- {
+		list := n.Cases[i].List
+		for j := len(list) - 1; j >= 0; j-- {
+			test := new(flowPoint)
+			if n.Tag == nil {
+				miss = g.condition(test, list[j], bodies[i], miss)
+				continue
+			}
+			g.record(test, list[j])
+			g.edge(test, bodies[i])
+			g.edge(test, miss)
+			miss = g.evaluation(test)
+		}
+	}
+	g.edge(p, miss)
+}
+
 func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *flowPoint {
 	p := new(flowPoint)
 	if g.forward != nil {
@@ -406,20 +520,18 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 	case *ir.BlockStmt:
 		return g.list(stmt.Init(), g.list(n.List, next, targets), targets)
 	case *ir.IfStmt:
-		g.record(p, n.Cond)
-		g.edge(p, g.list(n.Body, next, targets))
-		g.edge(p, g.list(n.Else, next, targets))
+		yes := g.list(n.Body, next, targets)
+		no := g.list(n.Else, next, targets)
+		return g.list(stmt.Init(), g.condition(p, n.Cond, yes, no), targets)
 	case *ir.ForStmt:
-		g.record(p, n.Cond)
-		head := g.evaluation(p)
+		// Backedges must enter before the first operand's initializers.
+		head := new(flowPoint)
 		post := head
 		if n.Post != nil {
 			post = g.stmt(n.Post, head, targets)
 		}
-		g.edge(p, g.list(n.Body, post, targets.enter(n.Label, next, post)))
-		if n.Cond != nil {
-			g.edge(p, next)
-		}
+		body := g.list(n.Body, post, targets.enter(n.Label, next, post))
+		g.edge(head, g.condition(p, n.Cond, body, next))
 		return g.list(stmt.Init(), head, targets)
 	case *ir.RangeStmt:
 		g.record(p, n.Key)
@@ -444,30 +556,7 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		g.edge(init, head)
 		p = init
 	case *ir.SwitchStmt:
-		g.record(p, n.Tag)
-		hasDefault := false
-		for _, cc := range n.Cases {
-			hasDefault = hasDefault || len(cc.List) == 0
-			for _, v := range cc.List {
-				g.record(p, v)
-			}
-		}
-		// Fallthrough enters the next body without testing its case
-		// expressions. A break always targets the switch exit.
-		targets = targets.enter(n.Label, next, nil)
-		var following *flowPoint
-		for i := len(n.Cases) - 1; i >= 0; i-- {
-			body, branch := switchBody(n.Cases, i)
-			exit := next
-			if branch != nil {
-				exit = following
-			}
-			following = g.list(body, exit, targets)
-			g.edge(p, following)
-		}
-		if !hasDefault {
-			g.edge(p, next)
-		}
+		g.dispatch(p, n, next, targets)
 	case *ir.SelectStmt:
 		targets = targets.enter(n.Label, next, nil)
 		for _, cc := range n.Cases {
@@ -509,6 +598,14 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 			} else if as.Y != nil && as.Y.Op() == ir.OAPPEND {
 				p.grow, _ = as.X.(*ir.Name)
 			}
+		}
+		if value := logicalResult(n); value != nil {
+			if as, ok := n.(*ir.AssignStmt); ok {
+				g.record(p, as.X)
+				g.edge(p, next)
+			}
+			entry := g.condition(new(flowPoint), value, p, p)
+			return g.list(n.Init(), entry, targets)
 		}
 		// Includes the declaration and all expression initializers.
 		g.record(p, n)

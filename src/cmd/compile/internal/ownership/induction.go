@@ -19,7 +19,7 @@ func BoundedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 		return true
 	}
 	lo, _, _ := c.bisection(loop)
-	return lo != nil
+	return lo != nil || boundedReadLoop(fn, loop)
 }
 
 // Every backedge, including continue, must consume a nonempty

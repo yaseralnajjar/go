@@ -96,6 +96,10 @@ def memory_stats(values):
 
 def run_order(tools, i):
     order = list(tools)
+    if len(order) == 4:
+        # Balance positions and ordered pairs of neighboring launches
+        # over every four runs (a Williams design).
+        return [order[(i + j) % 4] for j in (0, 1, 3, 2)]
     if "stock" in tools:
         # Rotate and reverse to cover all six permutations in each block.
         k = i % 3
@@ -259,6 +263,7 @@ WORKLOADS = (
     ("entryupdate", 65536),
     ("textsink", 65536),
     ("copyio", 16777216),
+    ("copybuffer", 16777216),
     ("pointermap", 65_536),
     ("chain", 1_048_576),
     ("traverse", 1 << 19),

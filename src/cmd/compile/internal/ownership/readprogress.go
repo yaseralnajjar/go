@@ -169,7 +169,7 @@ func boundedReadCount(v ir.Node, p *ir.Name) bool {
 // method proves its count and neither name can be reassigned.
 // Both bindings may be inside a loop. A fresh iteration must execute
 // the same declarations before either name is in scope.
-func proveReadPrefixes(fn *ir.Func) {
+func proveReadPrefixes(fn *ir.Func, buffers map[*ir.Name]bool) {
 	ir.Visit(fn, func(v ir.Node) {
 		s, ok := v.(*ir.SliceExpr)
 		if !ok || s.Op() != ir.OSLICE || s.Low != nil && !integerLiteral(s.Low, 0) || s.Max != nil || len(s.Init()) != 0 {
@@ -188,7 +188,7 @@ func proveReadPrefixes(fn *ir.Func) {
 			return
 		}
 		buf, ok := s.X.(*ir.Name)
-		if ok && buf.Curfn == fn && exactSliceLength(buf) > 0 && readCountBound(errorTarget(call)) {
+		if ok && buf.Curfn == fn && (buffers[buf] || exactSliceLength(buf) > 0) && readCountBound(errorTarget(call)) {
 			s.SetBounded(true)
 		}
 	})

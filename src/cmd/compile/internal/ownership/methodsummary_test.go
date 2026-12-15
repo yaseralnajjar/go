@@ -269,7 +269,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 	word := makeMethod(types.Types[types.TINT])
 	wide := makeMethod(types.Types[types.TINT64])
 	header := methodMagic + string([]byte{objabi.OwnershipVersion, 4}) + "Read"
-	for _, kind := range []byte{staticErrorResult, boundedReadResult, staticErrorResult | 64, boundedReadResult | 64} {
+	for _, kind := range []byte{staticErrorResult, boundedReadResult, staticErrorResult | 64, boundedReadResult | 64, boundedReadResult | 32, boundedReadResult | 96, staticErrorResult | 32} {
 		for bits := range byte(4) {
 			f.Add(header + string([]byte{2, kind, bits}))
 		}
@@ -282,7 +282,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 		for _, m := range []*types.Field{word, wide} {
 			typecheck.Target = &ir.Package{}
 			omitted := body == "\x00"
-			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (body[1]&^64 == staticErrorResult || m == word && body[1]&^64 == boundedReadResult) && body[2] < 4)
+			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (body[1]&^64 == staticErrorResult || m == word && body[1]&^96 == boundedReadResult) && body[2] < 4)
 			methods := []*types.Field{m}
 			err := ReadMethodSummaries(strings.NewReader(data), methods)
 			fact, found := typecheck.Target.OwnershipSummaries[m.Nname.(*ir.Name).Func]
@@ -292,7 +292,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 			if !want {
 				continue
 			}
-			if found && (!fact.ErrorResult || fact.BoundedRead != (body[1]&128 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
+			if found && (!fact.ErrorResult || fact.BoundedRead != (body[1]&128 != 0) || fact.FiniteRead != (body[1]&32 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
 				t.Fatalf("wrong facts for %x", data)
 			}
 			var encoded bytes.Buffer

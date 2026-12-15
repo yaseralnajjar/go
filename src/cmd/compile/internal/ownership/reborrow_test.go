@@ -304,3 +304,96 @@ func main(){
 		})
 	}
 }
+
+// The loan ends at the last evaluated operand. An arm reached by
+// fallthrough skips the next case expression, including its side effects.
+func TestConditionalReborrow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func next(p *int) int { *p++; return *p }
+func step(p *int, want int) bool {return next(p)==want}
+func test(n int) int {
+	p:=new(int)
+	q:=p
+	if step(q,n) && step(p,2) {return *p}
+	return -*p
+}
+func choice(n int) int {
+	p:=new(int)
+	q:=p
+	switch {
+	case step(q,n), step(p,n):
+		fallthrough
+	default:
+		return *p
+	case step(p,n):
+		return -*p
+	}
+}
+func tag(n int) int {
+	p:=new(int)
+	q:=p
+	switch n {
+	case next(q), next(p): return *p
+	case next(p): return -*p
+	}
+	return 0
+}
+func or(n int) int {
+	p:=new(int)
+	q:=p
+	if step(q,n) || (step(p,2) && step(p,3)) {return *p}
+	return -1
+}
+func returned(n int) bool {
+	p:=new(int)
+	q:=p
+	return !(step(q,n) && step(p,2))
+}
+func stored(n int) bool {
+	p:=new(int)
+	q:=p
+	ok:=step(q,n) || step(p,2)
+	return ok && *p==n
+}
+func once(n int) int {
+	p:=new(int)
+	q:=p
+	for step(q,n) && step(p,2) {break}
+	return *p
+}
+func main() {
+	if returned(1) || !returned(0) || !stored(1) || !stored(2) || stored(3) {return}
+	if once(1)!=2 || once(0)!=1 {return}
+	if test(1)!=2 || test(0)!=-1 || or(1)!=1 || or(0)!=3 {return}
+	if choice(1)!=1 || choice(2)!=2 || choice(3)!=-3 || choice(4)!=3 {return}
+	if tag(1)!=1 || tag(2)!=2 || tag(3)!=-3 || tag(4)!=0 {return}
+	println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestConditionalBorrowConflict(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"and", "if step(p)&&step(q){println(*p)}"},
+		{"or", "if step(p)||step(q){println(*p)}"},
+		{"nested", "if step(q)&&(step(p)||step(q)){println(*p)}"},
+		{"loop", "for step(q)&&step(p){continue}"},
+		{"switch", "switch {case step(p),step(q): println(*p)}"},
+		{"fallthrough", "switch {case step(p):fallthrough; default:println(*q)}"},
+		{"after stored result", "ok:=step(q)&&step(p);if ok{println(*q)}"},
+		{"after branch", "if step(q)||step(p){println(*q)}"},
+		{"same expression", "if add(step(q),step(p)){println(*p)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func step(p *int)bool{*p++;return *p<3}
+func add(x,y bool)bool{return x&&y}
+func main(){p:=new(int);q:=p;`+tc.body+`;println(*p)}`)
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("conflicting branch %v: %s", err, out)
+			}
+		})
+	}
+}

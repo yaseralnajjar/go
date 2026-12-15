@@ -15,6 +15,58 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "io.CopyBuffer writes through the supplied view": (
+        "io",
+        """type src struct{ calls int }
+        type dst struct{ calls int }
+        func (r *src) Read(b []byte)(int,error){
+            r.calls++
+            if len(b)!=3 || cap(b)!=5{return 0,io.ErrShortBuffer}
+            b[0]=42
+            return 1,io.EOF
+        }
+        func (w *dst) Write(b []byte)(int,error){
+            w.calls++
+            if len(b)==1 && cap(b)==5 && b[0]==42{return 1,nil}
+            return 0,io.ErrShortWrite
+        }
+        func check()bool{
+            var r src
+            var w dst
+            b:=make([]byte,6)
+            n,e:=io.CopyBuffer(&w,&r,b[1:4])
+            return n==1 && e==nil && b[1]==42 && r.calls==1 && w.calls==1
+        }""",
+        "check()",
+    ),
+    "io.CopyBuffer nil uses the default buffer": (
+        "io",
+        """type src int
+        type dst int
+        func (src) Read(b []byte)(int,error){
+            if len(b)!=32768{return 0,io.ErrShortBuffer}
+            return len(b),io.EOF
+        }
+        func (dst) Write(b []byte)(int,error){return len(b),nil}
+        func check()bool{n,e:=io.CopyBuffer(dst(1),src(2),nil);return n==32768 && e==nil}""",
+        "check()",
+    ),
+    "io.CopyBuffer prefers WriterTo without touching the buffer": (
+        "io",
+        """type src int
+        type dst int
+        func (src) Read(b []byte)(int,error){return 0,io.ErrNoProgress}
+        func (src) WriteTo(w io.Writer)(int64,error){return 11,io.ErrClosedPipe}
+        func (dst) Write(b []byte)(int,error){return 0,io.ErrShortWrite}
+        func (dst) ReadFrom(r io.Reader)(int64,error){return 0,io.ErrNoProgress}
+        func check()bool{
+            b:=make([]byte,1)
+            b[0]=42
+            n,e:=io.CopyBuffer(dst(0),src(0),b)
+            return n==11 && e==io.ErrClosedPipe && b[0]==42
+        }""",
+        "check()",
+    ),
     "io.Copy first non-EOF error": (
         "io",
         """type src int

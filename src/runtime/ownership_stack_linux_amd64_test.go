@@ -191,7 +191,7 @@ func FuzzOwnershipStackTarget(f *testing.F) {
 }
 
 func TestOwnershipStackReuse(t *testing.T) {
-	n, drain := runtime.OwnershipTestStackPool()
+	n, drain := runtime.OwnershipTestStackPool(ownershipabi.StackSize)
 	defer drain()
 	var pipe [2]int
 	if err := syscall.Pipe(pipe[:]); err != nil {
@@ -234,6 +234,40 @@ func TestOwnershipStackReuse(t *testing.T) {
 		if round > 0 {
 			slices.Reverse(previous)
 		}
+	}
+}
+
+// Poison the normally unreachable prefix as well. It must remain
+// untouched while the entire usable suffix is cleared before reuse.
+func TestOwnershipStackClearRange(t *testing.T) {
+	const page = ownershipabi.StackPageSize
+	for depth := page; depth <= ownershipabi.StackSize; depth += page {
+		t.Run(fmt.Sprint(depth), func(t *testing.T) {
+			_, drain := runtime.OwnershipTestStackPool(uintptr(depth))
+			defer drain()
+			var first, second runtime.OwnershipTestStack
+			b := first.Alloc()
+			base := uintptr(unsafe.Pointer(&b[0]))
+			for i := range b {
+				b[i] = 0xa5
+			}
+			first.SaveContext()
+			first.Free()
+			b = second.Alloc()
+			defer second.Free()
+			if uintptr(unsafe.Pointer(&b[0])) != base {
+				t.Fatal("worker stack was not reused")
+			}
+			for i, x := range b {
+				var want byte
+				if i < len(b)-depth {
+					want = 0xa5
+				}
+				if x != want {
+					t.Fatalf("byte %d = %#x, want %#x", i, x, want)
+				}
+			}
+		})
 	}
 }
 

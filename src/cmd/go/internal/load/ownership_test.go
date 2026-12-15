@@ -141,7 +141,8 @@ func main(){bridge.Fill(reader.Source(0))}`)
 			bridge := pkg("bridge", tc.imports+`
 func Fill(r R){`+tc.body+`}`)
 			helper := pkg("helper", `
-func Outer(r R){Inner(r)}
+func Outer(r R){private(r)}
+func private(r R){Inner(r);r.FromPrivate()}
 func Inner(x R){if s,ok:=x.(Fast);ok{return s.ReadString()};if r,ok:=x.(Next);ok{return r.Step()};Outer(x);x.Read()}
 func Unused(r R){r.Omit()}`)
 			reader := pkg("reader", `type Source int
@@ -155,7 +156,7 @@ func (Source) Unused(r R){r.Dead()}`)
 			bridge.Internal.RawImports = []string{"helper"}
 			bridge.Internal.Imports = []*Package{helper}
 			ownershipRoots([]*Package{app}, map[*Package]bool{app: true, bridge: true, helper: true, reader: true})
-			if got, want := reader.Internal.OwnershipRoots, "ownershiproots .OtherStep .Read .ReadString .SourceStep .Step Source\n"; got != want {
+			if got, want := reader.Internal.OwnershipRoots, "ownershiproots .FromPrivate .OtherStep .Read .ReadString .SourceStep .Step Source\n"; got != want {
 				t.Fatalf("reader roots = %q, want %q", got, want)
 			}
 		})

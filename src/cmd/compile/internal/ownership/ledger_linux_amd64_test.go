@@ -1361,12 +1361,24 @@ func TestOptionalWriterLedger(t *testing.T) {
 }
 
 func TestCopyIOLedger(t *testing.T) {
-	dir := setup(t)
-	src, err := os.ReadFile(filepath.Join("testdata", "bench", "copyio", "main.go"))
-	if err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"copyio", "copybuffer"} {
+		t.Run(name, func(t *testing.T) {
+			dir := setup(t)
+			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, dir, "main.go", string(src))
+			checkProfiles(t, dir, "ok\n")
+			checkNoAllocations(t, dir, []byte("ok\n"))
+		})
 	}
-	write(t, dir, "main.go", string(src))
-	checkProfiles(t, dir, "ok\n")
-	checkNoAllocations(t, dir, []byte("ok\n"))
+}
+
+// Two workers copy 12,288 blocks through imported reader and writer
+// methods. Neither arguments nor scratch buffers should reach the heap.
+func TestFiniteStreamLedger(t *testing.T) {
+	dir := setup(t)
+	writeFiniteStream(t, dir)
+	checkNoAllocations(t, dir, []byte("pass\n"))
 }

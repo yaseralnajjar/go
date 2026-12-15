@@ -419,7 +419,8 @@ func main(){x:=0;if walk(4,&x)==20 {println("pass")}}`)
 		t.Fatalf("build: %v %s", err, out)
 	}
 	app := filepath.Join(dir, "app")
-	budget := readStackBudgets(t, app)[0]
+	budgets, _ := readStackBudgets(t, app)
+	budget := budgets[0]
 	const page = ownershipabi.StackPageSize
 	guard := max(budget[0], (budget[1]+page-1)/page*page)
 	if guard <= ownershipabi.MinStackGrowth || guard >= 2*ownershipabi.MinStackGrowth || budget[1] == 0 {

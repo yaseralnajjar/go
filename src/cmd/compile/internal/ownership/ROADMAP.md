@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v62 | Required for wider use |
+| Area | Available in v63 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -27,6 +27,16 @@ The [Linux CI run for v59](https://github.com/yaseralnajjar/go/actions/runs/4954
 The [Linux CI run for v60](https://github.com/yaseralnajjar/go/actions/runs/49560227159) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [07ae5ed6](https://github.com/yaseralnajjar/go/commit/07ae5ed6fc5202598c23dc14e6c48e93a7320605). Later revisions require their own runs.
 
 The [Linux CI run for v61](https://github.com/yaseralnajjar/go/actions/runs/49575152697) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [404cbbbd](https://github.com/yaseralnajjar/go/commit/404cbbbdd0e37c4a237b075b867175ec69f4feb4). Later revisions require their own runs.
+
+The [Linux CI run for v62](https://github.com/yaseralnajjar/go/actions/runs/49590422779) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [d3551bd6](https://github.com/yaseralnajjar/go/commit/d3551bd62477a2fc5f086bf50ba3fb556b387b21). Later revisions require their own runs.
+
+**Conditional borrows, worker stacks and reusable buffers on v63.** The [flow graph](flow.go) follows short-circuit operators and ordered switch comparisons. A temporary loan can now end before a later operand. The checker retains the loan if the body or a loop uses it again.
+
+The [linker](../../../link/internal/ld/ownership.go) bounds the pages that must be cleared when reusing a fixed worker stack. A [runtime test](bootstrap_linux_amd64_test.go) protected the unused pages across 512 launches at each of three depths in both profiles. Separate byte checks covered the clearing boundaries.
+
+The [buffer check](bufferparam.go) verifies nonempty arguments through forwarding chains. [Worker progress](finitestream.go) requires evidence for both the reader and the loop that consumes its error. The [allocation ledger](ledger_linux_amd64_test.go) reported zero logical heap acquisitions across 12,288 blocks copied by two workers in each profile. The [worker tests](finitestream_test.go) rejected ten readers and five loops without sufficient evidence of termination. Fuzzing covered conditional paths, switch dispatch, buffer arguments and read-count metadata with 500,000 executions each.
+
+Both compiler profiles passed 7,793 tests and subtests without skips. All 172 workloads ran at each GOAMD64 level. The 688 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v63-results.json) accepted 98 of 99 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Optional methods and queue histories on v62.** The [interface checker](interfaceguard.go) resolves leading optional-method guards in order. [Method bodies](../noder/ownershiptemplate.go) can borrow an interface argument through a local specialization. A [cross-package test](copyio_test.go) passes both endpoints of a copy through three helper packages, then follows the source’s WriteTo call to the destination’s WriteString method. The compiler rechecks each selected method against its original declaration.
 

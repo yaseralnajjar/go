@@ -197,16 +197,38 @@ var errInvalidWrite = errors.New("invalid write result")
 // Copy copies from src to dst until EOF or an error. It returns the
 // number of bytes copied and the first error other than EOF.
 func Copy(dst Writer, src Reader) (int64, error) {
+	return copyBuffer(dst, src, nil)
+}
+
+// CopyBuffer is like Copy but stages data through buf when no optional
+// method is available. A nil buffer requests the default size. A non-nil
+// buffer of length zero panics before either method is invoked.
+func CopyBuffer(dst Writer, src Reader, buf []byte) (int64, error) {
+	if buf == nil {
+		return Copy(dst, src)
+	}
+	if len(buf) == 0 {
+		panic("empty buffer in CopyBuffer")
+	}
+	return copyBuffer(dst, src, buf)
+}
+
+func copyBuffer(dst Writer, src Reader, buf []byte) (int64, error) {
 	if wt, ok := src.(WriterTo); ok {
 		return wt.WriteTo(dst)
 	}
 	if rf, ok := dst.(ReaderFrom); ok {
 		return rf.ReadFrom(src)
 	}
-	// The checked library has no LimitedReader. All other sources
-	// use the same initial buffer size as copyBuffer.
+	if buf == nil {
+		b := make([]byte, 32*1024)
+		return copyLoop(dst, src, b)
+	}
+	return copyLoop(dst, src, buf)
+}
+
+func copyLoop(dst Writer, src Reader, buf []byte) (int64, error) {
 	var written int64
-	buf := make([]byte, 32*1024)
 	for {
 		nr, er := src.Read(buf)
 		if nr > 0 {

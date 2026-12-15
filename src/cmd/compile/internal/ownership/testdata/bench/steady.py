@@ -134,7 +134,7 @@ def summarize(timings, samples, operations):
     }
 
 
-def build(directory, go, stock, operations, width, sample):
+def build(directory, tools, operations, width, sample):
     marker = 'print("' + "." * PAGE + '")'
     if sample:
         marker += '\nprint("' + "+" * PAGE + '")'
@@ -151,11 +151,9 @@ func checkpoint() {{
 }}
 """)
     apps = {}
-    for mode in ("ordinary", "stock", "ownership"):
+    for mode, (go, flags) in tools.items():
         app = directory / mode
-        args = [stock if mode == "stock" else go, "build", "-trimpath", "-ldflags=-buildid="]
-        if mode == "ownership":
-            args.append("-ownership")
+        args = [go, "build", "-trimpath", "-ldflags=-buildid=", *flags]
         subprocess.run([*args, "-o", app, "config.go", "work.go"], cwd=directory, check=True)
         apps[mode] = app
     if apps["ordinary"].read_bytes() != apps["stock"].read_bytes():
@@ -163,11 +161,11 @@ func checkpoint() {{
     return apps
 
 
-def measure(directory, go, stock, operations, width):
+def measure(directory, tools, operations, width):
     records = {}
     hashes = {}
     for sample in (False, True):
-        apps = build(directory, go, stock, operations, width, sample)
+        apps = build(directory, tools, operations, width, sample)
         label = "memory" if sample else "timing"
         hashes[label] = {mode: hashlib.sha256(app.read_bytes()).hexdigest()
                          for mode, app in apps.items()}
@@ -186,6 +184,8 @@ def main():
     parser.add_argument("go", type=Path)
     parser.add_argument("stock", type=Path)
     parser.add_argument("--workload", choices=CASES)
+    parser.add_argument("--baseline-ownership-go", type=Path,
+                        help="include a previous ownership toolchain in the same runs")
     args = parser.parse_args()
     if os.sysconf("SC_PAGE_SIZE") != PAGE:
         parser.error("the checkpoint protocol requires 4 KiB pages")
@@ -199,10 +199,17 @@ def main():
               "environment": {key: os.environ.get(key) for key in
                               ("GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOAMD64", "GOFLAGS")},
               "cases": {}}
-    for name, go in (("fork", args.go), ("stock", args.stock)):
+    toolchains = {"fork": args.go.resolve(), "stock": args.stock.resolve()}
+    tools = {"ordinary": (toolchains["fork"], []), "stock": (toolchains["stock"], []),
+             "ownership": (toolchains["fork"], ["-ownership"])}
+    if args.baseline_ownership_go:
+        toolchains["baseline"] = args.baseline_ownership_go.resolve()
+        tools["baseline_ownership"] = (toolchains["baseline"], ["-ownership"])
+    for name, go in toolchains.items():
         tool = Path(subprocess.check_output([go, "env", "GOTOOLDIR"], text=True).strip())
         report[name] = {"version": subprocess.check_output([go, "version"], text=True).strip(),
-                        "compiler_sha256": hashlib.sha256((tool / "compile").read_bytes()).hexdigest()}
+                        "compiler_sha256": hashlib.sha256((tool / "compile").read_bytes()).hexdigest(),
+                        "linker_sha256": hashlib.sha256((tool / "link").read_bytes()).hexdigest()}
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         for name, (operations, widths) in CASES.items():
@@ -211,7 +218,7 @@ def main():
             shutil.copyfile(Path(__file__).parent / "steady" / f"{name}.go", directory / "work.go")
             for width in widths:
                 report["cases"][f"{name}-{width}"] = measure(
-                    directory, args.go.resolve(), args.stock.resolve(), operations, width)
+                    directory, tools, operations, width)
     print(json.dumps(report, indent=2))
 
 

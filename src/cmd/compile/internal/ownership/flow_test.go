@@ -178,12 +178,15 @@ func FuzzSwitchFlow(f *testing.F) {
 	f.Add([]byte{1, 1, 2, 3}, uint8(1))
 	f.Add([]byte{0, 1, 3, 1, 0}, uint8(5))
 	f.Add([]byte{1, 1, 1, 1, 1}, uint8(0))
+	f.Add([]byte{5, 1, 4, 6, 7}, uint8(1))
+	f.Add([]byte{2, 7, 5, 5, 7}, uint8(5))
 	f.Fuzz(func(t *testing.T, steps []byte, def uint8) {
 		if len(steps) == 0 || len(steps) > 24 {
 			return
 		}
 		d := int(def) % (len(steps) + 1)
 		cases := make([]*ir.CaseClause, len(steps))
+		dynamic := false
 		for i, step := range steps {
 			k := ir.NewInt(pos, int64(i))
 			body := ir.Nodes{ir.NewAssignStmt(pos, x, k)}
@@ -200,6 +203,9 @@ func FuzzSwitchFlow(f *testing.F) {
 			list := ir.Nodes{k}
 			if i == d {
 				list = nil
+			} else if step&4 != 0 {
+				list = append(list, x)
+				dynamic = true
 			}
 			cases[i] = ir.NewCaseStmt(pos, list, body)
 		}
@@ -209,6 +215,31 @@ func FuzzSwitchFlow(f *testing.F) {
 		next := g.forward.next
 		stmt := g.forward.stmt
 		edges := next[entry]
+		if dynamic {
+			// A failed comparison must continue with the next expression,
+			// even when default occurs before that expression in source.
+			if len(edges) != 1 {
+				t.Fatal("missing first comparison")
+			}
+			test := edges[0]
+			edges = nil
+			for i, cc := range cases {
+				for j := range cc.List {
+					out := next[test]
+					if len(out) != 2 || stmt[out[0]] != cc.Body[0] {
+						t.Fatalf("%x: wrong dispatch at case %d expression %d", steps, i, j)
+					}
+					if j == 0 {
+						edges = append(edges, out[0])
+					}
+					test = out[1]
+				}
+			}
+			if d < len(steps) && stmt[test] != cases[d].Body[0] || d == len(steps) && test != exit {
+				t.Fatal("incorrect destination after final miss")
+			}
+			edges = append(edges, test)
+		}
 		want := len(steps)
 		if d == len(steps) {
 			want++
@@ -320,6 +351,87 @@ func FuzzEntryLifetime(f *testing.F) {
 		}
 		if got := g.validEntry(b, &points[0], &points[def]); got != want {
 			t.Fatalf("graph %x with binding at %d: valid %v, want %v", data[:3*n], def, got, want)
+		}
+	})
+}
+
+// Evaluate a tree twice. Go's own &&, || and ! choose which names
+// are read in the interpreter. The graph must visit precisely those
+// names in order and arrive at the same branch.
+func FuzzConditionalFlow(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("condition.flow", "flow")
+	f.Add([]byte{1, 3, 4, 2, 0})
+	f.Add([]byte{0, 6, 17, 9, 3, 5, 7})
+	f.Add([]byte{7})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) == 0 || len(data) > 64 {
+			return
+		}
+		g := newForwardGraph()
+		values := make(map[*ir.Name]bool)
+		var expr ir.Node
+		for _, code := range data {
+			name := ir.NewNameAt(pos, pkg.Lookup("v"), types.Types[types.TBOOL])
+			values[name] = code&1 != 0
+			g.uses[name] = nil
+			var term ir.Node = name
+			if code&2 != 0 {
+				term = ir.NewUnaryExpr(pos, ir.ONOT, term)
+			}
+			if expr == nil {
+				expr = term
+				continue
+			}
+			if code&4 != 0 {
+				expr, term = term, expr
+			}
+			op := ir.OANDAND
+			if code&8 != 0 {
+				op = ir.OOROR
+			}
+			expr = ir.NewLogicalExpr(pos, op, expr, term)
+			if code&16 != 0 {
+				expr = ir.NewUnaryExpr(pos, ir.ONOT, expr)
+			}
+		}
+		var trace []*ir.Name
+		var eval func(ir.Node) bool
+		eval = func(n ir.Node) bool {
+			switch n := n.(type) {
+			case *ir.Name:
+				trace = append(trace, n)
+				return values[n]
+			case *ir.UnaryExpr:
+				return !eval(n.X)
+			case *ir.LogicalExpr:
+				if n.Op() == ir.OANDAND {
+					return eval(n.X) && eval(n.Y)
+				}
+				return eval(n.X) || eval(n.Y)
+			}
+			panic("unexpected condition")
+		}
+		yes, no := ir.NewReturnStmt(pos, nil), ir.NewReturnStmt(pos, nil)
+		want := no
+		if eval(expr) {
+			want = yes
+		}
+		n := ir.NewIfStmt(pos, expr, ir.Nodes{yes}, ir.Nodes{no})
+		p := g.stmt(n, new(flowPoint), flowTargets{})
+		for i, name := range trace {
+			next := g.forward.next[p]
+			if len(p.uses) != 1 || p.uses[0].root != name || len(next) != 2 {
+				t.Fatalf("%x: wrong test or successors at operand %d", data, i)
+			}
+			p = next[1]
+			if values[name] {
+				p = next[0]
+			}
+		}
+		if !g.valid || g.forward.stmt[p] != want || len(g.forward.next[p]) != 0 {
+			t.Fatalf("%x: wrong destination", data)
 		}
 	})
 }
