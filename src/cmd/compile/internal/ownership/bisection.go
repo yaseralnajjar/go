@@ -15,14 +15,8 @@ import (
 // Only the stability of the header and the indices matters.
 func (c *checker) bisection(loop *ir.ForStmt) (lo, mid, x *ir.Name) {
 	test, ok := loop.Cond.(*ir.BinaryExpr)
-	if !ok || test.Op() != ir.OLT || len(test.Init()) != 0 || len(loop.Init()) != 0 || len(loop.Body) < 2 {
+	if !ok {
 		return nil, nil, nil
-	}
-	if loop.Post != nil {
-		block, ok := loop.Post.(*ir.BlockStmt)
-		if !ok || len(block.List) != 0 || len(block.Init()) != 0 {
-			return nil, nil, nil
-		}
 	}
 	lo, start := c.endpoint(test.X)
 	hi, end := c.endpoint(test.Y)
@@ -38,35 +32,91 @@ func (c *checker) bisection(loop *ir.ForStmt) (lo, mid, x *ir.Name) {
 	if x == nil {
 		return nil, nil, nil
 	}
+	mid = c.bisectionStep(loop, lo, hi, lo.Defn)
+	if mid == nil {
+		return nil, nil, nil
+	}
+	return lo, mid, x
+}
+
+// parameterBisection checks a search over [0,n) with an integer
+// parameter as its limit. A nonpositive n skips the loop. Otherwise
+// each iteration strictly shrinks the interval, even if the predicate
+// is inconsistent. The lower endpoint can be a named result. In that
+// case its declaration alone cannot establish its initial value.
+func (c *checker) parameterBisection(loop *ir.ForStmt) (lo, mid, n *ir.Name) {
+	body := c.fn.Body
+	for len(body) > 0 && body[0].Op() == ir.ODCL {
+		body = body[1:]
+	}
+	if len(body) < 2 || body[1] != loop {
+		return nil, nil, nil
+	}
+	start, ok := body[0].(*ir.AssignListStmt)
+	if !ok || start.Op() != ir.OAS2 || !start.Def || len(start.Lhs) != 2 || len(start.Rhs) != 2 || !integerLiteral(start.Rhs[0], 0) {
+		return nil, nil, nil
+	}
+	local := func(x ir.Node) *ir.Name {
+		v, ok := x.(*ir.Name)
+		if !ok || v.Curfn != c.fn || v.Addrtaken() || v.IsClosureVar() || v.Type() != types.Types[types.TINT] {
+			return nil
+		}
+		return v
+	}
+	lo, hi, n := local(start.Lhs[0]), local(start.Lhs[1]), local(start.Rhs[1])
+	if lo == nil || hi == nil || lo == hi || n == nil || lo.Class != ir.PAUTO && lo.Class != ir.PPARAMOUT ||
+		hi.Class != ir.PAUTO || hi.Defn != start || n.Class != ir.PPARAM || ir.Reassigned(n) {
+		return nil, nil, nil
+	}
+	mid = c.bisectionStep(loop, lo, hi, start)
+	if mid == nil {
+		return nil, nil, nil
+	}
+	return lo, mid, n
+}
+
+// bisectionStep verifies the midpoint, both possible updates and
+// all other writes to either endpoint, including on loop backedges.
+func (c *checker) bisectionStep(loop *ir.ForStmt, lo, hi *ir.Name, start ir.Node) *ir.Name {
+	test, ok := loop.Cond.(*ir.BinaryExpr)
+	if !ok || test.X != lo || test.Y != hi || test.Op() != ir.OLT || len(test.Init()) != 0 || len(loop.Init()) != 0 || len(loop.Body) < 2 {
+		return nil
+	}
+	if loop.Post != nil {
+		block, ok := loop.Post.(*ir.BlockStmt)
+		if !ok || len(block.List) != 0 || len(block.Init()) != 0 {
+			return nil
+		}
+	}
 	// Declarations may be attached to their assignment or stand alone.
 	body := loop.Body
 	for len(body) > 0 && body[0].Op() == ir.ODCL {
 		body = body[1:]
 	}
 	if len(body) < 2 {
-		return nil, nil, nil
+		return nil
 	}
 	def, ok := body[0].(*ir.AssignStmt)
 	if !ok || !def.Def || !midpoint(def.Y, lo, hi) {
-		return nil, nil, nil
+		return nil
 	}
-	mid, ok = def.X.(*ir.Name)
+	mid, ok := def.X.(*ir.Name)
 	if !ok || mid.Defn != def || mid.Curfn != c.fn || mid.Class != ir.PAUTO || ir.Reassigned(mid) {
-		return nil, nil, nil
+		return nil
 	}
 	last, ok := body[len(body)-1].(*ir.IfStmt)
 	if !ok {
-		return nil, nil, nil
+		return nil
 	}
 	left, right := singleAssignment(last.Body), singleAssignment(last.Else)
 	if left == nil || right == nil {
-		return nil, nil, nil
+		return nil
 	}
 	if left.X == hi {
 		left, right = right, left
 	}
 	if left.X != lo || right.X != hi || right.Y != mid || !unitStep(left.Y, mid, ir.OADD) {
-		return nil, nil, nil
+		return nil
 	}
 	// Check all writes, including those between initialization and
 	// entry, and after the loop where lo may be guarded by lo < len(x).
@@ -76,12 +126,12 @@ func (c *checker) bisection(loop *ir.ForStmt) (lo, mid, x *ir.Name) {
 			case ir.OCONTINUE, ir.OGOTO, ir.OCLOSURE:
 				return true
 			}
-			return n != lo.Defn && n != hi.Defn && n != left && n != right && writesIndex(n, lo, hi)
+			return n != start && n != hi.Defn && n != left && n != right && writesIndex(n, lo, hi)
 		}) {
-			return nil, nil, nil
+			return nil
 		}
 	}
-	return lo, mid, x
+	return mid
 }
 
 func (c *checker) endpoint(v ir.Node) (*ir.Name, ir.Node) {

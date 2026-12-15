@@ -19,7 +19,11 @@ func BoundedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 		return true
 	}
 	lo, _, _ := c.bisection(loop)
-	return lo != nil || boundedReadLoop(fn, loop)
+	if lo != nil {
+		return true
+	}
+	lo, _, _ = c.parameterBisection(loop)
+	return lo != nil || boundedReadLoop(fn, loop) || c.forwardProgress(loop)
 }
 
 // Every backedge, including continue, must consume a nonempty
@@ -101,7 +105,7 @@ func (c *checker) loopIndices(loop *ir.ForStmt) {
 		switch {
 		case post.AsOp == ir.OADD && test.Op() == ir.OLT && bound(init.Y, -1) >= 0:
 			admit(c.inductionHeader(test.Y, loop.Body), init.X)
-		case post.AsOp == ir.OSUB && test.Op() == ir.OGE && integerLiteral(test.Y, 0):
+		case post.AsOp == ir.OSUB && (test.Op() == ir.OGE && (integerLiteral(test.Y, 0) || integerLiteral(test.Y, 1)) || test.Op() == ir.OGT && integerLiteral(test.Y, 0)):
 			admit(last(init.Y), init.X)
 		}
 	case *ir.AssignListStmt:
@@ -191,4 +195,35 @@ func (c *checker) scanStatement(prev ir.Node, loop *ir.ForStmt) ir.Node {
 		}
 	}
 	return c.stmt(loop, true)
+}
+
+// An increasing scan may start at a computed offset. Progress does
+// not need a lower bound. The guard prevents overflow of the step.
+// A write confined to a returning arm cannot affect the backedge.
+func (c *checker) forwardProgress(loop *ir.ForStmt) bool {
+	cond, ok := loop.Cond.(*ir.BinaryExpr)
+	if !ok {
+		return false
+	}
+	s := c.stableHeader(cond.Y)
+	if s == nil {
+		return false
+	}
+	i, _ := forwardScan(c.fn, loop, s)
+	if i == nil {
+		return false
+	}
+	if !writesIndices(loop.Body, i, nil) {
+		return true
+	}
+	if len(loop.Body) != 1 {
+		return false
+	}
+	branch, ok := loop.Body[0].(*ir.IfStmt)
+	if !ok || len(branch.Init()) != 0 || len(branch.Else) != 0 || len(branch.Body) == 0 || branch.Body[len(branch.Body)-1].Op() != ir.ORETURN || writesIndices(ir.Nodes{branch.Cond}, i, nil) {
+		return false
+	}
+	return !ir.Any(branch, func(n ir.Node) bool {
+		return n.Op() == ir.OCONTINUE || n.Op() == ir.OGOTO || n.Op() == ir.OCLOSURE
+	})
 }

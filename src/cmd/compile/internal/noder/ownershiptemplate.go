@@ -83,7 +83,7 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 			work = append(work, fn)
 		} else {
 			first := len(pkg.Funcs)
-			fn = readTemplateBody(pkg, fn, len(copies))
+			fn = ReadOwnershipTemplate(pkg, fn)
 			if fn == nil {
 				base.ErrorfAt(site.Pos(), 0, "ownership: no interface template body for %v", key.fn)
 				return nil
@@ -134,7 +134,7 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 				return
 			}
 			_, private := local[name.Func]
-			if !private && !pkg.OwnershipTemplates[name.Func] {
+			if !private && !pkg.OwnershipTemplates[name.Func] || ownership.CallbackIndex(name.Func) >= 0 {
 				return
 			}
 			if fn := instance(templateKey(name.Func, call.Args, bindings), call); fn != nil {
@@ -144,15 +144,15 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 	}
 }
 
-// Read a fresh body instead of sharing the original function's
+// ReadOwnershipTemplate reads a fresh body instead of sharing the original function's
 // locals, method selectors, or mutable parameter types.
-func readTemplateBody(pkg *ir.Package, original *ir.Func, seq int) *ir.Func {
+func ReadOwnershipTemplate(pkg *ir.Package, original *ir.Func) *ir.Func {
 	pri, ok := bodyReaderFor(original)
 	if !ok {
 		return nil
 	}
 	sig := original.Type()
-	sym := typecheck.LookupNum(".ownershipTemplate.", seq)
+	sym := typecheck.LookupNum(".ownershipTemplate.", len(pkg.Funcs))
 	pos := original.Nname.Pos()
 	fn := ir.NewFunc(pos, pos, sym, types.NewSignature(nil, templateFields(sig.RecvParams()), templateFields(sig.Results())))
 	if sig.Recv() != nil {

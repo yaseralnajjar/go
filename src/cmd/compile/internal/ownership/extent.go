@@ -570,6 +570,14 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 		return
 	}
 	if sub, ok := n.Index.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB {
+		// In a descending scan the guard i > 0 proves that i-1
+		// cannot underflow. The upper bound must use this exact header.
+		if i, ok := sub.X.(*ir.Name); ok && len(sub.Init()) == 0 && integerLiteral(sub.Y, 1) && slices.Contains(c.indices, indexFact{i, x}) {
+			if low, _ := c.integerBounds(i); low > 0 {
+				n.SetBounded(true)
+				return
+			}
+		}
 		if end := c.rangeEnd(sub.X); !end.next && c.windowStart(sub, x, end) {
 			n.SetBounded(true)
 			return
@@ -699,6 +707,13 @@ func (c *checker) rangeLengths(loop *ir.RangeStmt) {
 		// holes in a keyed initializer. As for an integer range, the
 		// bound is valid only while the loop key is in scope.
 		if n := rowCount(c.tables[x][0]); n > 0 {
+			c.intLimits = append(c.intLimits, intLimit{x: key, low: 0, high: n - 1})
+		}
+	} else if x.Type().IsSlice() && !c.resliced[x] {
+		// Equal capacities say nothing about the number of iterations.
+		// Only a fixed length on an unchanged header can bound a
+		// second buffer indexed by this key.
+		if n := exactSliceLength(x); n > 0 {
 			c.intLimits = append(c.intLimits, intLimit{x: key, low: 0, high: n - 1})
 		}
 	}

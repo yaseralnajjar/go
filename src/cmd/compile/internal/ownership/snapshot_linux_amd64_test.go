@@ -449,6 +449,39 @@ func main(){check("`+strings.Repeat("q", 8193)+`")}`)
 	}
 }
 
+// A closure copied from another package can retain an immutable header.
+// Exercise the drop frontier on both sides of the last invocation.
+func TestReturnedClosureLifetime(t *testing.T) {
+	for _, tc := range []struct{ name, body, events string }{
+		{"last", `if !f(){return};println("pass")`, "1 -1 write"},
+		{"first", `println("pass");if !f(){println("bad")}`, "1 write -1"},
+		{"loop", `for range 3 {if !f(){return}};println("pass")`, "1 -1 write"},
+		{"branch", `if len(s)>8193{println("pass");if !f(){println("bad")};return};println("bad")`, "1 write -1"},
+		{"shared", `g:=leaf.Bind(s);if !f(){return};println("pass");if !g(){println("bad")}`, "1 write -1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func Bind(s string)func()bool{return func()bool{return len(s)==16386&&s[16385]=='q'}}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func check(input string){
+	s:=input+input
+	f:=leaf.Bind(s)
+	`+tc.body+`
+}
+func main(){check("`+strings.Repeat("q", 8193)+`")}`)
+			checkProfiles(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, 16386)
+			}
+		})
+	}
+}
+
 func TestReaderResetLifetime(t *testing.T) {
 	for _, tc := range []struct {
 		name, pkg, setup, body, events string

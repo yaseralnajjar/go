@@ -105,8 +105,14 @@ func ValueCapture(t *types.Type) bool {
 }
 
 func callbackSignature(fn *ir.Func) bool {
-	t := fn.Type()
-	if t.IsVariadic() || t.HasShape() || t.NumResults() > 1 || fn.RangeParent != nil {
+	return fn.RangeParent == nil && callbackType(fn.Type())
+}
+
+func callbackType(t *types.Type) bool {
+	return !t.HasShape() && callbackParameters(t)
+}
+func callbackParameters(t *types.Type) bool {
+	if t.Kind() != types.TFUNC || t.Recv() != nil || t.IsVariadic() || t.NumResults() > 1 {
 		return false
 	}
 	for i, p := range t.ParamsResults() {

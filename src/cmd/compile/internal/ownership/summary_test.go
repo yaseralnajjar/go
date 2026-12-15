@@ -156,6 +156,8 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(0), trailer(0, fixedSliceResult, []byte{4, 8, 2}))
 	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0, 0}))
 	f.Add(uint16(1), trailer(1, lengthViewResult, []byte{0}))
+	f.Add(uint16(1), trailer(1, writeLengthViewResult, []byte{0}))
+	f.Add(uint16(2), trailer(2, writeViewResult, []byte{2}))
 	f.Add(uint16(2), trailer(2, dynamicViewResult, []byte{2}))
 	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
 	f.Add(uint16(2), trailer(2, stringViewResult, []byte{2}))
@@ -191,7 +193,12 @@ func FuzzReadSummary(f *testing.F) {
 			tail = append(tail, fact.ReadOnly...)
 		}
 		tag := fact.Result
-		if fact.View.SameLength {
+		if fact.WritesView {
+			tag = writeViewResult
+			if fact.View.SameLength {
+				tag = writeLengthViewResult
+			}
+		} else if fact.View.SameLength {
 			tag = lengthViewResult
 		} else if fact.View.Dynamic {
 			tag = dynamicViewResult

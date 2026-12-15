@@ -10,18 +10,18 @@ import (
 	"cmd/compile/internal/ir"
 )
 
+type capturePlaces map[loan]bool
+
 // A call may mutate a captured variable. Go orders calls, but does not
 // order an ordinary variable read relative to a sibling call. Refuse a
 // read/write conflict in one expression to keep results independent of inlining.
 func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
-	type places map[loan]bool
-	writers := make(map[*ir.Name]places)
-	mutable := make(map[*ir.Name]bool)
+	writers := make(captureWriters)
 	for name, p := range plans {
 		if len(p.Literal.Func.ClosureVars) == 0 {
 			continue
 		}
-		writes := make(places)
+		writes := make(capturePlaces)
 		record := func(dst ir.Node) {
 			if dst == nil {
 				return
@@ -33,7 +33,6 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 					l = whole(v)
 				}
 				writes[l] = true
-				mutable[v.Outer] = true
 			}
 		}
 		ir.VisitList(p.Literal.Func.Body, func(n ir.Node) {
@@ -55,14 +54,51 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 			writers[name] = writes
 		}
 	}
-	if len(mutable) == 0 {
-		return true
+	return writers.check(fn)
+}
+
+type captureWriters map[*ir.Name]capturePlaces
+
+// A copied slice or pointer can still refer to mutable storage. Treat
+// every stable borrow as writable until checking the lifted call. Check
+// ordering on the original operands, before replacing the environment.
+func (writers captureWriters) borrow(callee *ir.Name, arg ir.Node) {
+	if !pointer(arg.Type()) && !view(arg.Type()) {
+		return
+	}
+	if a, ok := arg.(*ir.AddrExpr); ok {
+		arg = a.X
+	}
+	if writers[callee] == nil {
+		writers[callee] = make(capturePlaces)
+	}
+	writers[callee][whole(arg.(*ir.Name))] = true
+}
+
+func (writers captureWriters) check(fn *ir.Func) bool {
+	if n := unorderedCapture(fn, writers); n != nil {
+		reject(n, "read of a closure capture is unordered with a call that writes it")
+		return false
+	}
+	return true
+}
+
+func unorderedCapture(fn *ir.Func, writers map[*ir.Name]capturePlaces) ir.Node {
+	if len(writers) == 0 {
+		return nil
+	}
+
+	mutable := make(map[*ir.Name]bool)
+	for _, writes := range writers {
+		for l := range writes {
+			mutable[l.root] = true
+		}
 	}
 
 	// Argument reads finish before the call returns. Go orders that call
 	// before subsequent sibling calls. A plain operand has no such bound.
-	type access struct{ loose, arguments, writes places }
-	combine := func(dst *places, src places) {
+	type access struct{ loose, arguments, writes capturePlaces }
+	combine := func(dst *capturePlaces, src capturePlaces) {
 		if len(src) == 0 {
 			return
 		}
@@ -72,7 +108,7 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 			maps.Copy(*dst, src)
 		}
 	}
-	conflict := func(reads, writes places) bool {
+	conflict := func(reads, writes capturePlaces) bool {
 		for r := range reads {
 			for w := range writes {
 				if r.root == w.root && r.overlaps(w) {
@@ -82,22 +118,30 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 		}
 		return false
 	}
-	valid := true
+	var unordered ir.Node
 	var visit func(ir.Node) access
 	visit = func(n ir.Node) access {
 		var a access
 		if name, ok := n.(*ir.Name); ok {
 			if mutable[name] {
-				a.loose = places{whole(name): true}
+				a.loose = capturePlaces{whole(name): true}
 			}
 			return a
+		}
+		// Computing &x reads no value from x. Lifted callbacks pass an
+		// address for mutable locals, and sibling calls are ordered.
+		// Still visit compound addresses for reads in their operands.
+		if addr, ok := n.(*ir.AddrExpr); ok && addr.Op() == ir.OADDR && len(addr.Init()) == 0 {
+			if _, ok := addr.X.(*ir.Name); ok {
+				return a
+			}
 		}
 		// A constant projection has no other operands to evaluate.
 		// For an unknown index visit both the array and the index.
 		if n.Op() == ir.ODOT || n.Op() == ir.OINDEX {
 			if x, ok := ir.OuterValue(n).(*ir.Name); ok && mutable[x] {
 				if l := projectionRange(n, x); l.root != nil {
-					a.loose = places{l: true}
+					a.loose = capturePlaces{l: true}
 					return a
 				}
 			}
@@ -117,9 +161,8 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 		ir.DoChildren(n, func(child ir.Node) bool {
 			b := visit(child)
 			if merge {
-				if n.Op() != ir.OANDAND && n.Op() != ir.OOROR && (conflict(a.loose, b.writes) || conflict(b.loose, a.writes) || conflict(b.arguments, a.writes)) {
-					reject(n, "read of a closure capture is unordered with a call that writes it")
-					valid = false
+				if unordered == nil && n.Op() != ir.OANDAND && n.Op() != ir.OOROR && (conflict(a.loose, b.writes) || conflict(b.loose, a.writes) || conflict(b.arguments, a.writes)) {
+					unordered = n
 				}
 				combine(&a.loose, b.loose)
 				combine(&a.arguments, b.arguments)
@@ -144,5 +187,5 @@ func closureOrder(fn *ir.Func, plans map[*ir.Name]*ir.OwnershipClosure) bool {
 	for _, n := range fn.Body {
 		visit(n)
 	}
-	return valid
+	return unordered
 }

@@ -42,6 +42,14 @@ func main(){
 // so SSA cannot discharge a check independently.
 func TestInvalidInduction(t *testing.T) {
 	for _, tc := range []struct{ name, loop string }{
+		{"adjacent zero", "for i:=len(s)-1;i>=0;i--{_=s[i-1]}"},
+		{"adjacent offset", "for i:=len(s)-1;i>0;i--{_=s[i-2]}"},
+		{"adjacent sibling", "for i:=len(t)-1;i>0;i--{_=s[i-1]}"},
+		{"adjacent reset", "for i:=len(s)-1;i>0;i--{i=0;_=s[i-1]}"},
+		{"adjacent alias", "for i:=len(s)-1;i>0;i--{inc(&i);_=s[i]}"},
+		{"adjacent shrink", "for i:=len(s)-1;i>0;i--{s=s[:0];_=s[i-1]}"},
+		{"adjacent stride", "for i:=len(s)-1;i>0;i++{_=s[i-1]}"},
+		{"adjacent branch", "for i:=len(s)-1;i>=0;i--{if i>0{_=s[i-1]};_=s[i-1]}"},
 		{"scan negative", "i:=-1;for ;i<len(s);i++{_=s[i]}"},
 		{"scan stride", "var i int;for ;i<len(s);i+=2{_=s[i]}"},
 		{"scan reset", "var i int;for ;i<len(s);i++{i=-1;_=s[i:]}"},
@@ -238,6 +246,8 @@ func TestWorkerCounterReject(t *testing.T) {
 		{"parallel write", "for i:=0;i<10;i++{i,_=0,i}"},
 		{"changing limit", "for i:=uint8(0);i<n;i+=2{}"},
 		{"range write", "for i:=0;i<10;i++{for i=range 2{}}"},
+		{"scan reset", "s:=make([]int,4);for i:=int(n);i<len(s);i++{if i>0{i=0}}"},
+		{"scan continue", "s:=make([]int,4);for i:=int(n);i<len(s);i++{if i>0{i=0;if n!=0{continue};return}}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -253,6 +263,42 @@ func main(){c:=make(chan int);go work(c,255);<-c}`)
 					t.Fatalf("expected progress rejection %v: %v %s", flags, err, out)
 				}
 			}
+		})
+	}
+}
+
+func TestRangePrevious(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){
+ a:=make([]int,67,72)
+ b:=make([]int,67)
+ for i:=range a{
+  if i==0||uint64(1)>>(i-1)==1{continue}
+  b[i]=1<<(i-1)
+ }
+ if b[0]==0&&b[1]==0&&b[2]==2&&b[63]==1<<62&&b[64]==-1<<63&&b[65]==0&&b[66]==0{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestRangePreviousReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"first", "for i:=range a{println(1<<(i-1))}"},
+		{"wrongEdge", "for i:=range a{if i==0{println(1<<(i-1))}}"},
+		{"reassign", "for i:=range a{if i!=0{i=0;println(1<<(i-1))}}"},
+		{"minusTwo", "for i:=range a{if i!=0{println(1<<(i-2))}}"},
+		{"wrongVariable", "for i:=range a{for j:=range b{if i!=0{println(1<<(j-1))}}}"},
+		{"sameCapacity", "for i:=range a{b[i]=1}"},
+		{"appended", "a=append(a,1);for i:=range a{a[i]=1;b[i]=1}"},
+		{"changedKey", "for i:=range b{i=9;a[i]=1}"},
+		{"shorter", "a=a[:1];for i:=range b{a[i]=1}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func main(){a:=make([]int,4,7);b:=make([]int,3,7);_=len(a);_=len(b);`+tc.body+`}`)
+			rejectProfiles(t, dir)
 		})
 	}
 }

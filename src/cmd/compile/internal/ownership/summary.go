@@ -19,29 +19,31 @@ import (
 )
 
 const (
-	summaryMagic         = "GoOB"
-	freshResult          = 1
-	fixedSliceResult     = 2
-	viewResult           = 3
-	prefixResult         = 4  // scalar or void, with a slice length precondition
-	stringViewResult     = 5  // substring borrowed from the first string parameter
-	messageResult        = 6  // fresh error carrying the input string
-	rangeStringResult    = 7  // fresh string with an integer argument contract
-	fallibleOwnerResult  = 8  // fresh owner on success, nil on failure
-	fallibleValuesResult = 9  // pointer-free results followed by a failure bit
-	staticErrorResult    = 10 // plain results, literal text and error identity tag
-	fixedRecordResult    = 11 // record split at its only initialized slice field
-	appendWriterResult   = 12 // append-only function lowered to a bounded writer
-	elementsResult       = 13 // read-only slices whose spare capacity is unobservable
-	dynamicViewResult    = 14 // projection with callee-checked bounds
-	lengthViewResult     = 15 // same start and length, possibly reduced capacity
-	comparisonResult     = 16 // equality of two static error values
-	prefixOwnerResult    = 17 // fresh pointer with a slice length precondition
-	strideResult         = 18 // fixed-rate slice writer
-	elementsStringResult = 19 // fresh string from capacity-independent reads
-	rangeWriterResult    = 20 // bounded append with an integer argument contract
-	productStringResult  = 21 // fresh string with a length times count precondition
-	firstParamResult     = 22
+	summaryMagic          = "GoOB"
+	freshResult           = 1
+	fixedSliceResult      = 2
+	viewResult            = 3
+	prefixResult          = 4  // scalar or void, with a slice length precondition
+	stringViewResult      = 5  // substring borrowed from the first string parameter
+	messageResult         = 6  // fresh error carrying the input string
+	rangeStringResult     = 7  // fresh string with an integer argument contract
+	fallibleOwnerResult   = 8  // fresh owner on success, nil on failure
+	fallibleValuesResult  = 9  // pointer-free results followed by a failure bit
+	staticErrorResult     = 10 // plain results, literal text and error identity tag
+	fixedRecordResult     = 11 // record split at its only initialized slice field
+	appendWriterResult    = 12 // append-only function lowered to a bounded writer
+	elementsResult        = 13 // read-only slices whose spare capacity is unobservable
+	dynamicViewResult     = 14 // projection with callee-checked bounds
+	lengthViewResult      = 15 // same start and length, possibly reduced capacity
+	comparisonResult      = 16 // equality of two static error values
+	prefixOwnerResult     = 17 // fresh pointer with a slice length precondition
+	strideResult          = 18 // fixed-rate slice writer
+	elementsStringResult  = 19 // fresh string from capacity-independent reads
+	rangeWriterResult     = 20 // bounded append with an integer argument contract
+	productStringResult   = 21 // fresh string with a length times count precondition
+	writeViewResult       = 22 // dynamic projection with exclusive source access
+	writeLengthViewResult = 23 // length-preserving projection with exclusive source access
+	firstParamResult      = 24
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -108,9 +110,11 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 		fact := pkg.OwnershipSummaries[fn]
 		if fact.View.Dynamic {
 			p, _ := fn.Type().Param(viewParam(fn)).Nname.(*ir.Name)
-			if p == nil || writes[p] {
-				reject(fn, "returned slice view requires a read-only source during the call")
+			if p == nil || p.Curfn != fn || p.Class != ir.PPARAM {
+				reject(fn, "returned slice view requires a known source")
+				continue
 			}
+			fact.WritesView = writes[p]
 		}
 		if !concreteDeclaration(fn) && !scalarFactory(fn) {
 			continue
@@ -129,8 +133,8 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 			for i, f := range params {
 				p, ok := f.Nname.(*ir.Name)
 				if i == 0 && fact.View.Dynamic {
-					// The call may share this source, but the result
-					// keeps it live beyond the call. Do not set ReadOnly.
+					// The result outlives the call. Record writes separately
+					// so a shared view cannot pass as a non-retaining read.
 					continue
 				}
 				if i == 0 && (fact.Result == stringViewResult || fact.Result == freshResult && listResultType(sig)) {
@@ -287,10 +291,17 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		data = binary.AppendUvarint(data, kind)
 		data = binary.AppendUvarint(data, fact.MinLength)
 		data = append(data, fact.WordOrder)
-	} else if fact.View.SameLength {
-		data = binary.AppendUvarint(data, lengthViewResult)
 	} else if fact.View.Dynamic {
-		data = binary.AppendUvarint(data, dynamicViewResult)
+		kind := uint64(dynamicViewResult)
+		switch {
+		case fact.WritesView && fact.View.SameLength:
+			kind = writeLengthViewResult
+		case fact.WritesView:
+			kind = writeViewResult
+		case fact.View.SameLength:
+			kind = lengthViewResult
+		}
+		data = binary.AppendUvarint(data, kind)
 	} else {
 		data = binary.AppendUvarint(data, fact.Result)
 	}
@@ -322,7 +333,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		if err != nil {
 			return err
 		}
-		if !interfaceTemplate(fn) && !recordFactorySignature(fn) {
+		if !interfaceTemplate(fn) && !recordFactorySignature(fn) && !closureFactorySignature(fn) && CallbackIndex(fn) < 0 {
 			return errors.New("invalid interface template signature")
 		}
 		markTemplate(typecheck.Target, fn)
@@ -508,13 +519,15 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.WordOrder = order
 	}
-	if result == dynamicViewResult || result == lengthViewResult {
+	switch result {
+	case dynamicViewResult, lengthViewResult, writeViewResult, writeLengthViewResult:
 		if arity == 0 {
 			return nil, errors.New("missing slice view source")
 		}
 		fact.Result = viewResult
 		fact.View.Dynamic = true
-		fact.View.SameLength = result == lengthViewResult
+		fact.View.SameLength = result == lengthViewResult || result == writeLengthViewResult
+		fact.WritesView = result == writeViewResult || result == writeLengthViewResult
 	}
 	if result == viewResult {
 		low, okLow := summaryUint(r)

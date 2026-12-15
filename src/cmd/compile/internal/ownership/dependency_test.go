@@ -236,3 +236,40 @@ func main(){if leaf.Answer()==3{println("pass")}}`
 		})
 	}
 }
+
+// An unused importer can instantiate a body that is outside the
+// checked language. Reachability of the generic copy must follow the
+// consumer, even when the callee and the instantiation live in different
+// packages. Reuse the cache when selecting each importing function.
+func TestImportedInstanceRoots(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "gen/gen.go", `package gen
+func Good[T ~int](n T) T {return n+1}
+func Bad[T ~int](n T) T {m:=make(map[float64]T);m[0]=n;return m[0]}
+func Nested[T ~int](n T) T {return Bad(n)}
+`)
+	const leaf = `package leaf
+import "example.org/check/gen"
+func Kept()int{return gen.Good(41)}
+func Hidden()int{return gen.Bad(1)}
+func Nested()int{return gen.Nested(1)}
+func Stored()int{f:=gen.Bad[int];return f(1)}
+func Closure()int{return func()int{return gen.Bad(1)}()}
+`
+	write(t, dir, "leaf/leaf.go", leaf)
+	selectRoot := func(name string) {
+		write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){if leaf.`+name+`() == 42 { println("pass") }}`)
+	}
+	selectRoot("Kept")
+	checkProfiles(t, dir, "pass\n")
+	for _, name := range []string{"Hidden", "Nested", "Stored", "Closure"} {
+		selectRoot(name)
+		rejectProfiles(t, dir)
+	}
+	selectRoot("Kept")
+	checkProfiles(t, dir, "pass\n")
+	write(t, dir, "leaf/leaf.go", leaf+"func init(){ Hidden() }")
+	rejectProfiles(t, dir)
+}

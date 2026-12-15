@@ -35,15 +35,51 @@ For [labeled exits](branch_test.go) the destination determines which scopes end.
 
 ## Returning a closure
 
-A private function can return a single function literal that captures its integer and Boolean parameters. Bind the result directly in the body of a nongeneric named function.
+A factory can return one function literal capturing its parameters. Bind the result directly in the outer block of a nongeneric function. The [compiler](closureresult.go) gives each binding a separate environment in the caller. A factory can also live in an imported package. Its exported body is checked again in the importing package.
 
 ```go
 func counter(n int) func() int {
 	return func() int { n++; return n }
 }
+
+func addTo(p *int) func(int) int {
+	return func(i int) int { *p += i; return *p }
+}
 ```
 
-Each call such as `f := counter(3)` initializes independent storage in the caller. The compiler preserves argument evaluation order with one parallel assignment. Calls to `f` borrow those slots. A deferred call saves its explicit arguments when registered and observes the same slots on exit. Copying the function value, taking its address, capturing it again and launching it as a goroutine remain unsupported. [Lowering](closureresult.go) · [Tests](closureresult_test.go)
+Value arguments such as the initial count are evaluated in one parallel assignment. Mutable state lives in slots borrowed by each invocation. A deferred call on a value-only environment observes that same state on exit and saves its explicit arguments when registered.
+
+A pointer, slice or string argument must be a stable local, parameter, local address or constant string. The closure can update a pointee or slice element. Rebinding the captured header is rejected. A captured string view keeps its backing storage live until the [last use](snapshot_linux_amd64_test.go). The same rules as for explicit locals prevent moves and conflicting borrows. Calls through these environments cannot be deferred.
+
+```go
+p := new(int)
+next := addTo(p)
+a := next(3)
+b := next(4)
+*p += a + b // allowed after the last use of next
+```
+
+Go leaves the read order in expressions such as `*p + next(1)` unspecified. The [order check](closureorder.go) rejects a read that could observe either value. It conservatively treats captured pointers and slices as writable. The [tests](closureresult_test.go) also cover transfers, rebinding and aliases. Copying a returned function, taking its address, capturing it again or launching it as a goroutine remain unsupported.
+
+## Passing a callback
+
+A function such as [sort.Search](../../../../sort/search.go) can take a single synchronous callback. Pass a named function or a literal with stable captures. The target must be known at compile time. A local initialized once in the outer block with a named function or literal can serve as a callback across multiple calls.
+
+```go
+func lowerBound(data []int, target int) int {
+	return sort.Search(len(data), func(i int) bool {
+		return data[i] >= target
+	})
+}
+```
+
+The [specializer](callback.go) reads one private body per pair of template and callback. Every use of the formal must be a direct synchronous call or an unchanged argument to another template. The captured values become ordinary parameters on each forwarding edge. The ownership checker then sees the complete direct call graph. A transitive callee still needs its own checked summary. A callback cannot be retained, reassigned, deferred or started on another goroutine.
+
+A [search proof](callbackindex.go) matches the integer bound with the captured header. The compiler checks the unsigned midpoint calculation, both interval updates and the final guarded probe in `sort.Find`. The predicate need not be monotone for the index to be safe. Every invocation of the private copy must measure the same capture slot. An unproved extra use prevents this optimization.
+
+A [generic callback](callbackgeneric_test.go) can receive named scalars or small pointer-free aggregates. The compiler retains the hidden dictionary and verifies any forwarding slot against the original shape before redirecting a call. Different predicates sharing a shape have separate bodies. For `slices.MinFunc` and `slices.MaxFunc`, a [nonempty input proof](bufferparam.go) must cover every caller of the specialization. Capacity alone cannot establish that a first element exists. An unknown or empty input leaves the original panic path in place.
+
+[Cross-package tests](callback_test.go) cover repeated calls, multiple targets, forwarding through three packages and searches over malformed UTF-8. A [reverse scan](../../../../internal/byteview/lastrune.go) inspects at most four bytes per rune and consumes one byte for an invalid suffix.
 
 ## Local borrows and slice views
 
@@ -118,9 +154,31 @@ func window[S ~[]E, E any](s S, lo, hi int) S {
 }
 ```
 
-This [generic example](genericview_test.go) works for scalar elements. The checker follows the first source parameter past the compiler's hidden type dictionary. The header must be stable, and the callee may only read through that argument. The caller can subsequently write through the result. It may bind the call to a local or return it directly from another verified producer. Passing another parameter as the source of a forwarded result, keeping a view across a possible release, or replacing the original header invalidates the proof. Recursive functions cannot certify one another.
+This [generic example](genericview_test.go) works for scalar elements. The checker follows the first source parameter past the compiler's hidden type dictionary. The header must be stable. [Mutating the elements](filter_test.go) requires exclusive access during the call, including through any forwarded calls. An imported summary records this effect separately from the returned borrow. The caller can subsequently write through the result. It may bind the call to a local or return it directly from another verified producer. Passing another parameter as the source of a forwarded result, keeping a view across a possible release, or replacing the original header invalidates the proof. Recursive functions cannot certify one another.
 
 Each runtime projection conservatively borrows the full root with no minimum length. When all returns preserve the start and length, as in `slices.Clip`, the checker retains the known minimum length. It discards any guarantee of spare capacity. The [post-escape audit](fixedaudit.go) reconstructs the caller, callee, dictionary, source and destination or forwarding return. It also verifies the original storage in [functions with mixed allocations](dynamicview_test.go). An optimized build can replace an exact capacity clamp with a full slice expression after these checks. The [code generation test](genericview_test.go) keeps effectful and explicitly non-inlined calls intact.
+
+### In-place filtering
+
+```go
+func keep(s []int, min int) []int {
+	n := 0
+	for _, v := range s {
+		if v >= min {
+			s[n] = v
+			n++
+		}
+	}
+	clear(s[n:])
+	return s[:n]
+}
+```
+
+The [filter proof](filter.go) checks that the write cursor cannot overtake the reader. At the store the cursor must be below the length. After the loop it may equal the length. This also works when the scan starts just after a match, as in `slices.DeleteFunc`. The actual search code must return a range key of the input or the failure value −1. For `slices.Compact` and `slices.CompactFunc` the inner scan operates on a suffix. The outer loop cannot resume after the inner scan changes the write cursor.
+
+Bind the result to a fresh local. Its source still owns the backing storage. Growing the owner during a live borrow is rejected when growth might release that storage. The [tests](filter_test.go) cover nil and non-nil empty inputs, capacity, comparison counts, zeroed tails, mutation across two package boundaries and two simultaneous workers.
+
+### Splitting a view
 
 A [checked split](viewtuple.go) can return one or two borrowed slices and a Boolean. Each slice must be nil, the original input or a bounded projection of the same first slice parameter. The caller uses a short declaration with fresh slice destinations or blanks. The source can be an unchanged parameter, a local buffer, a checked heap allocation or an earlier view. An ordinary or generic helper can forward all results of one checked call in order if it passes its original first slice. Read and write checks account for the entire backing buffer. Two results can overlap through spare capacity even when their lengths cover distinct bytes.
 

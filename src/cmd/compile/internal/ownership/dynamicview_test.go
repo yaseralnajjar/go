@@ -93,14 +93,14 @@ func main(){
 
 func TestDynamicViewReject(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body, want string }{
-		{"write through source", "func f(s []int) []int {if len(s)>0{s[0]=1};return s}", "", "read-only source"},
-		{"forwarded write", "func set(s []int) {if len(s)>0{s[0]=1}};func f(s []int) []int {set(s);return s}", "", "read-only source"},
+		{"write through source", "func f(s []int) []int {if len(s)>0{s[0]=1};return s}", "v:=f(s);leaf.Pair(s,v)", "overlapping exclusive"},
+		{"forwarded write", "func set(s []int) {if len(s)>0{s[0]=1}};func f(s []int) []int {set(s);return s}", "v:=f(s);leaf.Pair(s,v)", "overlapping exclusive"},
 		{"forward second", "func f(s,t []int) []int {return leaf.Tail(t,0)}", "", "cannot return a slice borrow"},
 		{"forward stack", "func f(s []int) []int {t:=make([]int,1);return leaf.Tail(t,0)}", "", "cannot return a slice borrow"},
 		{"forward cycle", "func f(s []int) []int {return g(s)};func g(s []int) []int {return f(s)}", "", "cannot return a slice borrow"},
 		{"forward bounds", "func f(s []int) []int {return leaf.Head(s)}", "", "cannot prove bounds"},
 		{"forward growth", "func f(s []int) []int {return leaf.Tail(s,1)}", "v:=f(s);s=append(s,3);read(v)", "ownership:"},
-		{"write through view", "func f(s []int) []int {v:=leaf.Tail(s,0);if len(v)>0{v[0]=3};return s}", "", "read-only source"},
+		{"write through view", "func f(s []int) []int {v:=leaf.Tail(s,0);if len(v)>0{v[0]=3};return s}", "v:=f(s);leaf.Pair(s,v)", "overlapping exclusive"},
 		{"unguarded", "func f(s []int, i int) []int {return s[i:]}", "", "cannot return a slice borrow"},
 		{"negative", "func f(s []int, i int) []int {if i<=len(s){return s[i:]};return nil}", "", "cannot return a slice borrow"},
 		{"reversed", "func f(s []int, i,j int) []int {if i>=0 && j>=0 && i<=len(s) && j<=len(s){return s[i:j]};return s}", "", "cannot return a slice borrow"},

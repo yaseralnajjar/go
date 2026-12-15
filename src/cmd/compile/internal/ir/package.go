@@ -126,9 +126,12 @@ type Package struct {
 	// the post-escape allocation audit.
 	OwnershipViews map[*CallExpr]OwnershipViewCall
 
-	// OwnershipTemplates identifies source bodies requiring a concrete
-	// receiver and a new ownership proof in the consuming package.
+	// OwnershipTemplates identifies source bodies requiring specialization and a new ownership proof in the consuming package.
 	OwnershipTemplates map[*Func]bool
+
+	// OwnershipCallbackOrigins identifies copies of imported templates
+	// whose callees can be transitive dependencies of the executable.
+	OwnershipCallbackOrigins map[*Func]*Func
 
 	// The unified reader records each private method copy at creation
 	// and separately identifies candidate calls. Ownership checks the
@@ -198,6 +201,7 @@ type OwnershipSummary struct {
 	IntRange                      *OwnershipRange // required interval for one integer parameter
 	Stride                        uint64          // minimum destination elements per input element
 	MinLength                     uint64          // required length of the first slice parameter
+	WritesView                    bool            // the call may write through the source of its returned projection
 	View                          OwnershipView   // present only for a returned slice view
 	SliceField                    uint64          // one-based field index for a split record result
 	SliceLen, SliceCap, ElemBytes uint64          // present only for a fixed slice result

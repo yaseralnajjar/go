@@ -1,0 +1,454 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"slices"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// CallbackIndex identifies a candidate for specialization. No effect
+// information is implied by the signature. Check the parameter uses in
+// the defining package and again on each private copy.
+func CallbackIndex(fn *ir.Func) int {
+	if fn == nil {
+		return -1
+	}
+	t := fn.Type()
+	if t.Recv() != nil || t.IsVariadic() || t.HasShape() && !shapeFunction(t) {
+		return -1
+	}
+	index := -1
+	for i, p := range t.Params() {
+		if p.Type.Kind() == types.TFUNC {
+			if index != -1 || p.Type.Sym() != nil || !callbackParameters(p.Type) || p.Sym == nil || p.Sym.IsBlank() {
+				return -1
+			}
+			index = i
+		}
+	}
+	if index < 0 || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 ||
+		ir.IsIntrinsicSym(fn.Sym()) || !plainResults(t) && !callbackView(t, index) {
+		return -1
+	}
+	for i, p := range t.Params() {
+		if i != index && !copyResult(p.Type) && !view(p.Type) && !stringList(p.Type) && !pointer(p.Type) {
+			return -1
+		}
+	}
+	return index
+}
+
+// A template may return a view on its first data argument. The
+// private copy still has to establish its origin on every return.
+func callbackView(sig *types.Type, index int) bool {
+	first := 0
+	if sig.HasShape() {
+		first++
+	}
+	return index > first && sig.NumResults() == 1 && view(sig.Param(first).Type) && types.Identical(sig.Param(first).Type, sig.Result(0).Type)
+}
+
+// Shape bodies are available in the importing package. Never change
+// the shared shape's calling convention. Specialize a private copy.
+func callbackDefinition(fn *ir.Func) bool {
+	return concreteBody(fn) || shapeFunction(fn.Type()) && len(fn.Body) != 0 && fn.OClosure == nil && !fn.Wrapper() && (fn.Dupok() || fn.Sym().Pkg == types.LocalPkg)
+}
+
+// A callback can only be called synchronously or passed unchanged
+// to another template. No function value will remain after expansion.
+func callbackBody(fn *ir.Func, index int) *ir.Name {
+	if !callbackDefinition(fn) || index >= len(fn.Dcl) {
+		return nil
+	}
+	param := fn.Dcl[index]
+	if param != fn.Type().Param(index).Nname || param.Class != ir.PPARAM || param.Addrtaken() {
+		return nil
+	}
+	var used bool
+	var invalid func(ir.Node, ir.Node, ir.Node) bool
+	invalid = func(n, parent, grand ir.Node) bool {
+		if n.Op() == ir.OCLOSURE {
+			return true
+		}
+		if n == param {
+			c, ok := parent.(*ir.CallExpr)
+			if !ok || c.Op() != ir.OCALLFUNC || !synchronousCallback(c, grand) {
+				return true
+			}
+			used = true
+			if c.Fun == param {
+				return false
+			}
+			i := CallbackIndex(directTarget(c))
+			return i < 0 || c.Args[i] != param
+		}
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return invalid(child, n, parent) })
+	}
+	if invalid(fn, nil, nil) || !used {
+		return nil
+	}
+	return param
+}
+
+func synchronousCallback(c *ir.CallExpr, parent ir.Node) bool {
+	delayed, _ := parent.(*ir.GoDeferStmt)
+	return (delayed == nil || delayed.Call != c) && !c.GoDefer && !c.IsDDD &&
+		c.RType == nil && c.DeferAt == nil && len(c.KeepAlive) == 0 &&
+		len(c.Args) == c.Fun.Type().NumParams()
+}
+
+func exportCallbacks(pkg *ir.Package) {
+	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
+		i := CallbackIndex(fn)
+		if i < 0 || callbackBody(fn, i) == nil {
+			return false
+		}
+		markTemplate(pkg, fn)
+		fn.Body = nil
+		return true
+	})
+}
+
+// The environment travels in ordinary parameters. Copy stable
+// bindings and borrow mutable, pointer-free locals by address. The
+// checker must prove each resulting borrow at the call site.
+type callbackBinding struct {
+	signature *types.Type // original type before lifting the captures
+	param     *ir.Name
+	entry     *ir.Func
+	args      ir.Nodes
+}
+
+// Keep the assignment facts from before lifting the first literal.
+// Rewriting its captures would otherwise hide writes from a later
+// literal in the same host.
+type callbackHost struct {
+	fn          *ir.Func
+	assignments *ir.ReassignOracle
+	borrowed    map[*ir.Name]bool
+	writers     captureWriters
+	locals      map[*ir.Name]*callbackBinding
+}
+
+func (h *callbackHost) bind(arg ir.Node) *callbackBinding {
+	switch x := arg.(type) {
+	case *ir.Name:
+		if b := h.locals[x]; b != nil {
+			return b
+		}
+		if x.Class == ir.PFUNC && x.Func != nil && x.Func.Nname == x && x.Func.OClosure == nil && callbackSignature(x.Func) {
+			return &callbackBinding{entry: x.Func, signature: x.Type()}
+		}
+	case *ir.ClosureExpr:
+		fn := x.Func
+		if len(x.Init()) != 0 || fn.ClosureParent != h.fn || !callbackSignature(fn) || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
+			return nil
+		}
+		if len(fn.ClosureVars) != 0 && h.assignments == nil {
+			h.assignments = new(ir.ReassignOracle)
+			h.assignments.Init(h.fn)
+			h.borrowed = make(map[*ir.Name]bool)
+			h.writers = make(captureWriters)
+		}
+		b := &callbackBinding{entry: fn, signature: fn.Type()}
+		for _, v := range fn.ClosureVars {
+			a := v.Outer
+			if a == nil || a.Curfn != h.fn || a.IsClosureVar() || a.AutoTemp() || a.Class != ir.PAUTO && a.Class != ir.PPARAM ||
+				a.Addrtaken() && !h.borrowed[a] || !copyResult(a.Type()) && !pointer(a.Type()) && !view(a.Type()) && !stringList(a.Type()) {
+				return nil
+			}
+			if h.assignments.Reassigned(a) {
+				if !ValueCapture(a.Type()) || a.Class != ir.PAUTO {
+					return nil
+				}
+				h.borrowed[a] = true
+				b.args.Append(ir.NewAddrExpr(x.Pos(), a))
+			} else {
+				b.args.Append(a)
+			}
+		}
+		liftEnvironment(fn, func(v *ir.Name) bool { return h.borrowed[v.Outer] })
+		fn.OClosure = nil
+		fn.ClosureParent = nil
+		return b
+	}
+	return nil
+}
+
+// Replace one function parameter with the captured arguments, keeping
+// parameter order in both the declaration list and the signature.
+func (b *callbackBinding) specialize(fn *ir.Func, i int) *callbackBinding {
+	p := callbackBody(fn, i)
+	if p == nil || !types.Identical(p.Type(), b.signature) {
+		return nil
+	}
+	out := &callbackBinding{param: p, entry: b.entry, signature: b.signature}
+	var fields []*types.Field
+	var names []*ir.Name
+	for j, a := range b.args {
+		x := ir.NewNameAt(p.Pos(), typecheck.LookupNum(".callback", j), a.Type())
+		x.Class, x.Curfn = ir.PPARAM, fn
+		f := types.NewField(p.Pos(), x.Sym(), x.Type())
+		f.Nname = x
+		fields = append(fields, f)
+		names = append(names, x)
+		out.args.Append(x)
+	}
+	sig := fn.Type()
+	params := sig.Params()
+	fn.Dcl = slices.Replace(fn.Dcl, i, i+1, names...)
+	fn.Nname.SetType(types.NewSignature(nil, slices.Concat(params[:i], fields, params[i+1:]), sig.Results()))
+	return out
+}
+
+// Only lift a stored function when it is actually passed to a callback
+// template. Other locals keep the normal stored closure representation.
+// A definition evaluates no user code. Every use must subsequently
+// disappear into a direct call, including uses through nested operands.
+func (h *callbackHost) collect() {
+	if !slices.ContainsFunc(h.fn.Dcl, func(x *ir.Name) bool { return x.Class == ir.PAUTO && x.Type().Kind() == types.TFUNC }) {
+		return
+	}
+	var wanted map[*ir.Name]bool
+	ir.VisitList(h.fn.Body, func(n ir.Node) {
+		i := CallbackIndex(directTarget(n))
+		if i < 0 {
+			return
+		}
+		c := n.(*ir.CallExpr)
+		if i >= len(c.Args) {
+			return
+		}
+		x, ok := c.Args[i].(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || x.Curfn != h.fn || x.IsClosureVar() || x.Addrtaken() || x.AutoTemp() {
+			return
+		}
+		if wanted == nil {
+			wanted = make(map[*ir.Name]bool)
+		}
+		wanted[x] = true
+	})
+	if len(wanted) == 0 {
+		return
+	}
+	for _, stmt := range h.fn.Body {
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || !as.Def || as.Y == nil || len(as.Init()) != 1 {
+			continue
+		}
+		x, ok := as.X.(*ir.Name)
+		if !ok || !wanted[x] || x.Defn != as || ir.Reassigned(x) {
+			continue
+		}
+		decl, ok := as.Init()[0].(*ir.Decl)
+		if !ok || decl.X != x || len(decl.Init()) != 0 {
+			continue
+		}
+		if f, ok := as.Y.(*ir.Name); ok && f.Class != ir.PFUNC {
+			continue
+		}
+		if b := h.bind(as.Y); b != nil {
+			if h.locals == nil {
+				h.locals = make(map[*ir.Name]*callbackBinding)
+			}
+			h.locals[x] = b
+		}
+	}
+	if len(h.locals) == 0 {
+		return
+	}
+	h.fn.Body = slices.DeleteFunc(h.fn.Body, func(n ir.Node) bool {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok {
+			return false
+		}
+		x, ok := as.X.(*ir.Name)
+		return ok && x.Defn == as && h.locals[x] != nil
+	})
+	h.fn.Dcl = slices.DeleteFunc(h.fn.Dcl, func(x *ir.Name) bool { return h.locals[x] != nil })
+}
+
+// One private body per (template, callback) bounds the work even for
+// mutually recursive forwarding. A template cannot create new closures.
+type callbackInstance struct{ template, entry *ir.Func }
+type callbackPlan struct {
+	pkg       *ir.Package
+	read      func(*ir.Package, *ir.Func) *ir.Func
+	instances map[callbackInstance]*ir.Func
+	bindings  map[*ir.Func]*callbackBinding
+}
+
+func expandCallbacks(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
+	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
+		return ir.Any(fn, func(n ir.Node) bool {
+			f := directTarget(n)
+			return f != nil && f.Sym().Pkg == fn.Sym().Pkg && f.Dupok() && shapeFunction(f.Type()) && CallbackIndex(f) >= 0
+		})
+	})
+	plan := callbackPlan{pkg: pkg, read: readTemplate, instances: make(map[callbackInstance]*ir.Func), bindings: make(map[*ir.Func]*callbackBinding)}
+	for k := 0; k < len(pkg.Funcs); k++ {
+		fn := pkg.Funcs[k]
+		if CallbackIndex(fn) >= 0 {
+			continue
+		}
+		host := callbackHost{fn: fn}
+		host.collect()
+		if !plan.expand(&host) || !host.writers.check(fn) {
+			return
+		}
+	}
+	proveCallbackIndices(pkg, plan.bindings)
+}
+
+func (plan *callbackPlan) expand(h *callbackHost) bool {
+	env := plan.bindings[h.fn]
+	var visit func(ir.Node, ir.Node) bool
+	visit = func(n, parent ir.Node) bool {
+		switch c := n.(type) {
+		case *ir.Name:
+			if env != nil && c == env.param || h.locals[c] != nil {
+				reject(n, "callback requires only direct synchronous calls")
+				return true
+			}
+		case *ir.ClosureExpr:
+			for _, v := range c.Func.ClosureVars {
+				if h.locals[v.Canonical()] != nil {
+					reject(c, "callback cannot be captured")
+					return true
+				}
+			}
+		case *ir.CallExpr:
+			if c.Op() == ir.OCALLFUNC && !plan.call(h, env, c, parent) {
+				return true
+			}
+		}
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n) })
+	}
+	return !visit(h.fn, nil)
+}
+
+// A lifted local borrows its environment independently at each call.
+// Never share a mutable address expression between two call sites.
+func (h *callbackHost) arguments(dst *ir.Func, b *callbackBinding, call *ir.CallExpr) ir.Nodes {
+	if len(b.args) == 0 {
+		return nil
+	}
+	args := make(ir.Nodes, len(b.args))
+	for i, arg := range b.args {
+		h.writers.borrow(dst.Nname, arg)
+		args[i] = ir.DeepCopy(call.Pos(), arg)
+	}
+	return args
+}
+
+func (plan *callbackPlan) call(h *callbackHost, env *callbackBinding, c *ir.CallExpr, parent ir.Node) bool {
+	name, _ := c.Fun.(*ir.Name)
+	if env != nil && name == env.param {
+		c.Fun = env.entry.Nname
+		c.Args = slices.Concat(env.args, c.Args)
+		return true
+	}
+	if b := h.locals[name]; b != nil {
+		if !synchronousCallback(c, parent) {
+			reject(c, "callback requires a synchronous call")
+			return false
+		}
+		c.Fun = b.entry.Nname
+		c.Args = slices.Concat(h.arguments(b.entry, b, c), c.Args)
+		return true
+	}
+	target := directTarget(c)
+	i := CallbackIndex(target)
+	if i < 0 || !plan.pkg.OwnershipTemplates[target] && !callbackDefinition(target) {
+		return true
+	}
+	if !synchronousCallback(c, parent) {
+		reject(c, "callback requires a synchronous call")
+		return false
+	}
+	b := env
+	if b == nil || c.Args[i] != b.param {
+		b = h.bind(c.Args[i])
+	}
+	if b == nil {
+		reject(c, "callback requires a direct function or a stable local binding")
+		return false
+	}
+	dst := plan.instance(target, b, i, c)
+	if dst == nil {
+		return false
+	}
+	if shapeFunction(target.Type()) && !retargetCallbackDictionary(plan.pkg, c, target, dst) {
+		return false
+	}
+	args := b.args
+	if b != env {
+		args = h.arguments(dst, b, c)
+	}
+	c.Fun = dst.Nname
+	if dst.Type().NumResults() > 1 {
+		c.SetType(dst.Type().ResultsTuple())
+	}
+	c.Args = slices.Replace(c.Args, i, i+1, args...)
+	return true
+}
+
+func (plan *callbackPlan) instance(target *ir.Func, b *callbackBinding, i int, site ir.Node) *ir.Func {
+	key := callbackInstance{target, b.entry}
+	if dst := plan.instances[key]; dst != nil {
+		return dst
+	}
+	dst := plan.read(plan.pkg, target)
+	if dst == nil || CallbackIndex(dst) != i {
+		reject(site, "missing callback template")
+		return nil
+	}
+	bound := b.specialize(dst, i)
+	if bound == nil {
+		reject(site, "callback must be called directly or forwarded unchanged")
+		return nil
+	}
+	plan.instances[key], plan.bindings[dst] = dst, bound
+	pkg := plan.pkg
+	if target.Sym().Pkg != types.LocalPkg && pkg.OwnershipTemplates[target] {
+		if pkg.OwnershipCallbackOrigins == nil {
+			pkg.OwnershipCallbackOrigins = make(map[*ir.Func]*ir.Func)
+		}
+		pkg.OwnershipCallbackOrigins[dst] = target
+	}
+	return dst
+}
+
+// Keep the original hidden argument and slot. Only the target changes,
+// to the checked copy just read from this shape's own serialized body.
+func retargetCallbackDictionary(pkg *ir.Package, c *ir.CallExpr, target, dst *ir.Func) bool {
+	if !shapeFunction(dst.Type()) || dst.Type().Param(0).Type != target.Type().Param(0).Type {
+		reject(c, "callback specialization changed the generic dictionary")
+		return false
+	}
+	if proof, ok := pkg.OwnershipSubdicts[c]; ok {
+		if c.Fun != target.Nname || proof.Target != target.Nname || proof.Argument != c.Args[0] {
+			reject(c, "invalid callback subdictionary")
+			return false
+		}
+		proof.Target = dst.Nname
+		pkg.OwnershipSubdicts[c] = proof
+	}
+	return true
+}
+
+// A private copy of an imported callback template may call a dependency
+// of its defining package. Require an imported contract in that case.
+func transitiveCallbackTarget(caller, callee *ir.Func) bool {
+	if typecheck.Target.OwnershipCallbackOrigins[caller] == nil {
+		return false
+	}
+	_, ok := typecheck.Target.OwnershipSummaries[callee]
+	return ok
+}

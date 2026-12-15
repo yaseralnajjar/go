@@ -175,16 +175,13 @@ func FuzzTupleViewSummary(f *testing.F) {
 		}
 		sig := types.NewSignature(nil, []*types.Field{types.NewField(pos, pkg.Lookup("s"), buf)}, results)
 		fn := ir.NewFunc(pos, pos, pkg.Lookup("Split"), sig)
-		kind := uint64(dynamicViewResult)
-		if tag&1 != 0 {
-			kind = lengthViewResult
-		}
+		kind := [4]uint64{dynamicViewResult, lengthViewResult, writeViewResult, writeLengthViewResult}[tag&3]
 		wire := trailer(1, kind, []byte{mask})
 		err := ReadSummary(strings.NewReader(wire), fn)
-		_, saved := typecheck.Target.OwnershipSummaries[fn]
+		fact, saved := typecheck.Target.OwnershipSummaries[fn]
 		want := len(fields) <= 3 && fields[0]%8 == 0 && fields[len(fields)-1]%8 == 1 &&
 			(len(fields) == 2 || fields[1]%8 == 0) && mask == 0 && tag&1 == 0
-		if saved != want || (err == nil) != want {
+		if saved != want || (err == nil) != want || saved && fact.WritesView != (tag&2 != 0) {
 			t.Fatalf("fields %v, mask %d, tag %d: saved=%v, want %v: %v", fields, mask, tag, saved, want, err)
 		}
 	})

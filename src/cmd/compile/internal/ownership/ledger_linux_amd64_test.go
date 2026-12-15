@@ -1360,6 +1360,10 @@ func TestOptionalWriterLedger(t *testing.T) {
 	})
 }
 
+func TestCallbackLedger(t *testing.T) {
+	checkAllocationFreeBenchmarks(t, "boundfn", "searchfn", "reversefn", "filterfn")
+}
+
 func TestCopyIOLedger(t *testing.T) {
 	checkAllocationFreeBenchmarks(t, "copyio", "copybuffer", "discardio", "fillworker", "readtext", "readbytes")
 }

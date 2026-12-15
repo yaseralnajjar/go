@@ -535,3 +535,28 @@ func main(){if run()==3{println("pass")}}`)
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 -4 -3 -2 5 6 7 -7 -6 -5 -1 8 9 -9 -8 write", 12289, 16402, 12289, 8193, 16402, 12289, 8193, 8193, 12289)
 	}
 }
+
+// Deletion and compaction return shorter borrowed headers. The sole
+// release must use the original base and allocation size even when
+// both projections have length zero.
+func TestFilterRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "slices"
+func filter(drop bool)bool{
+ data:=make([]byte,65537)
+ for i:=range data{data[i]=byte(i&1)}
+ kept:=slices.DeleteFunc(data,func(v byte)bool{return drop||v==0})
+ unique:=slices.CompactFunc(kept,func(a,b byte)bool{return a==b})
+ if drop{return unique!=nil&&len(unique)==0&&cap(unique)==65537}
+ return len(kept)==32768&&len(unique)==1&&unique[0]==1&&data[1]==0
+}
+func main(){if filter(true)&&filter(false){println("pass")}}`)
+	checkProfiles(t, dir, "pass\n")
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 65537, 65537)
+	}
+}

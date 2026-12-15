@@ -238,7 +238,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		optimizeOwnership = base.Flag.N == 0 && base.Flag.LowerL != 0
 		// The inliner reloads bodies from unified IR, before ownership drops.
 		base.Timer.Start("fe", "ownership-check")
-		ownership.Check(typecheck.Target)
+		ownership.Check(typecheck.Target, noder.ReadOwnershipTemplate)
 		base.Timer.Stop()
 		base.ExitIfErrors()
 		base.Flag.LowerL = 0

@@ -15,6 +15,88 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "sort.Search captured slice": (
+        "sort",
+        """func check()bool{
+            b:=make([]int,128)
+            for i:=range b {b[i]=3*i}
+            x:=301
+            return sort.Search(len(b),func(i int)bool{
+                return b[i]>=x
+            })==101
+        }""",
+        "check()",
+    ),
+    "sort.SearchInts duplicate": (
+        "sort",
+        "func check()bool{a:=[]int{-3,2,2,4};return sort.SearchInts(a,2)==1}",
+        "check()",
+    ),
+    "sort.SearchFloat64s absent": (
+        "sort",
+        "func check()bool{a:=[]float64{-3.5,1,2.25};return sort.SearchFloat64s(a,2)==2}",
+        "check()",
+    ),
+    "sort.SearchStrings prefix": (
+        "sort",
+        'func check()bool{a:=[]string{"a","aa","b","c"};return sort.SearchStrings(a,"ab")==2}',
+        "check()",
+    ),
+    "sort.Find with slice capture": (
+        "sort",
+        """func check()bool{
+            b:=[]int{3,5,7,9}
+            i,ok:=sort.Find(len(b),func(i int)int{return 7-b[i]})
+            return i==2 && ok
+        }""",
+        "check()",
+    ),
+    "sort.Search empty and absent": (
+        "sort",
+        """func never(int)bool{return false}""",
+        "sort.Search(0,never)==0 && sort.Search(1024,never)==1024",
+    ),
+    "sort.Find hit and miss": (
+        "sort",
+        """func check()bool{
+            hit:=42
+            i,ok:=sort.Find(64,func(i int)int{return hit-i})
+            j,found:=sort.Find(64,func(i int)int{return 43-2*i})
+            return ok && i==42 && !found && j==22
+        }""",
+        "check()",
+    ),
+    "strings.IndexFunc multibyte match": (
+        "strings",
+        """func check()bool{
+            target:='π'
+            return strings.IndexFunc("🌍π",func(r rune)bool{return r==target})==4
+        }""",
+        "check()",
+    ),
+    "strings.LastIndexFunc invalid suffix": (
+        "strings",
+        "func bad(r rune)bool{return r==65533}",
+        r'strings.LastIndexFunc("a\xffπ\xe2\x82",bad)==5',
+    ),
+    "bytes.IndexFunc malformed input": (
+        "bytes",
+        r"""func check()bool{
+            b:=make([]byte,5)
+            copy(b,"π\xffπ")
+            return bytes.IndexFunc(b,func(r rune)bool{return r==65533})==2
+        }""",
+        "check()",
+    ),
+    "bytes.LastIndexFunc multibyte match": (
+        "bytes",
+        """func check()bool{
+            b:=make([]byte,6)
+            copy(b,"ππab")
+            return bytes.LastIndexFunc(b,func(r rune)bool{return r=='π'})==2
+        }""",
+        "check()",
+    ),
     "io.ReadFull in two workers using a published configuration": (
         "io",
         """type source int
@@ -928,6 +1010,89 @@ cases = {
             return s[1]==7
         }""",
         "clip()",
+    ),
+    "slices.IndexFunc with stored predicate": (
+        "slices",
+        """func check()bool{
+            n:=3
+            f:=func(x int)bool{return x>n}
+            a:=[]int{2,3,5,7}
+            return slices.IndexFunc(a,f)==2 && slices.ContainsFunc(a,f)
+        }""",
+        "check()",
+    ),
+    "slices.IndexFunc with mutable capture": (
+        "slices",
+        """func check()bool{
+            n:=0
+            f:=func(x int)bool{n++;return x>3}
+            i:=slices.IndexFunc([]int{2,3,5,7},f)
+            return i==2 && n==3
+        }""",
+        "check()",
+    ),
+    "slices.BinarySearchFunc duplicates": (
+        "slices",
+        """func check()bool{
+            a:=[]int{1,2,2,2,5}
+            i,ok:=slices.BinarySearchFunc(a,2,func(x,y int)int{return x-y})
+            return i==1 && ok
+        }""",
+        "check()",
+    ),
+    "slices.EqualFunc with different element types": (
+        "slices",
+        "type left int;type right int",
+        "slices.EqualFunc([]left{1,2},[]right{1,2},func(x left,y right)bool{return right(x)==y})",
+    ),
+    "slices.CompareFunc prefix": (
+        "slices",
+        "func compare(x,y int)int{return x-y}",
+        "slices.CompareFunc([]int{2},[]int{2,3},compare)<0",
+    ),
+    "slices.IsSortedFunc reverse scan": (
+        "slices",
+        "func compare(x,y int)int{return x-y}",
+        "!slices.IsSortedFunc([]int{1,0,2,3},compare)",
+    ),
+    "slices.MinFunc and MaxFunc": (
+        "slices",
+        """func compare(x,y int)int{return x-y}
+        func check()bool{
+            a:=[]int{2,8,4,1,3}
+            f:=compare
+            return slices.MinFunc(a,f)==1 && slices.MaxFunc(a,f)==8
+        }""",
+        "check()",
+    ),
+    "slices.DeleteFunc with captured value": (
+        "slices",
+        """func check()bool{
+            a:=[]int{1,2,3,2,3}
+            x:=2
+            b:=slices.DeleteFunc(a,func(v int)bool{return v==x})
+            return len(b)==3 && cap(b)==5 && b[1]==3 && a[3]==0 && a[4]==0
+        }""",
+        "check()",
+    ),
+    "slices.CompactFunc runs": (
+        "slices",
+        """func check()bool{
+            a:=[]int{1,1,2,2,3}
+            eq:=func(x,y int)bool{return x==y}
+            b:=slices.CompactFunc(a,eq)
+            return len(b)==3 && b[0]==1 && b[1]==2 && b[2]==3 && a[4]==0
+        }""",
+        "check()",
+    ),
+    "slices.Compact without a callback": (
+        "slices",
+        """func check()bool{
+            a:=[]int{1,1,2,2,3}
+            b:=slices.Compact(a)
+            return len(b)==3 && b[1]==2 && a[4]==0
+        }""",
+        "check()",
     ),
     "slices.Contains": ("slices", "", "slices.Contains([]int{4, 0, 9}, 9)"),
     "bits.OnesCount64": ("math/bits", "", "bits.OnesCount64(0x8000000000000003) == 3"),

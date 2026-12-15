@@ -203,12 +203,18 @@ func bindRecoveryCaptures(host *ir.Func, call *ir.CallExpr, lit *ir.ClosureExpr)
 // arguments. A pointer-free value is borrowed by address. A pointer capture
 // borrows the current pointee when the call executes.
 func liftCaptures(fn *ir.Func) {
+	liftEnvironment(fn, func(v *ir.Name) bool { return !v.Type().IsPtr() })
+}
+
+// liftEnvironment rewrites each captured variable to a parameter. Slots
+// whose contents can change between calls are passed by address.
+func liftEnvironment(fn *ir.Func, indirect func(*ir.Name) bool) {
 	params := make([]*types.Field, len(fn.ClosureVars))
 	decls := make([]*ir.Name, len(params))
 	bindings := make(map[*ir.Name]*ir.Name, len(params))
 	for i, v := range fn.ClosureVars {
 		t := v.Type()
-		if !t.IsPtr() {
+		if indirect(v) {
 			t = types.NewPtr(t)
 		}
 		p := ir.NewNameAt(v.Pos(), typecheck.LookupNum(".capture", i), t)
@@ -222,7 +228,7 @@ func liftCaptures(fn *ir.Func) {
 	rewrite = func(n ir.Node) ir.Node {
 		if v, ok := n.(*ir.Name); ok {
 			if p := bindings[v]; p != nil {
-				if v.Type().IsPtr() {
+				if p.Type() == v.Type() {
 					return p
 				}
 				deref := ir.NewStarExpr(n.Pos(), p)

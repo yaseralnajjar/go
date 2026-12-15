@@ -35,15 +35,21 @@ func discardUnusedRecoveryWrappers(pkg *ir.Package, handlers recoverySites) {
 	if base.Ctxt.Pkgpath != "main" || len(handlers.entries) == 0 {
 		return
 	}
-	var unused map[*ir.Func]bool
-	for _, fn := range pkg.Funcs {
-		if !fn.Wrapper() || !fn.Dupok() || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" ||
-			types.IsExported(fn.Sym().Name) || fn.Nname.Addrtaken() || fn.Type().Recv() != nil || fn.Type().NumResults() != 1 || len(fn.Body) != 1 {
-			continue
+	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
+		if fn.Sym().Pkg != types.LocalPkg || types.IsExported(fn.Sym().Name) || fn.Type().NumResults() != 1 || len(fn.Body) != 1 {
+			return false
 		}
 		target := directTarget(singleReturn(fn.Body[0]))
-		if target == nil || !localShape(target) || !privateHelper(target) ||
-			!ir.Any(target, func(n ir.Node) bool { return handlers.source[n] }) {
+		return target != nil && localShape(target) && privateHelper(target) && ir.Any(target, func(n ir.Node) bool { return handlers.source[n] })
+	})
+}
+
+// A generated wrapper for a generic function can disappear only when
+// no reference to it survives, including hidden operands.
+func discardUnusedWrappers(pkg *ir.Package, candidate func(*ir.Func) bool) {
+	var unused map[*ir.Func]bool
+	for _, fn := range pkg.Funcs {
+		if !fn.Wrapper() || !fn.Dupok() || fn.Sym().Linkname != "" || fn.Nname.Addrtaken() || fn.Type().Recv() != nil || !candidate(fn) {
 			continue
 		}
 		if unused == nil {

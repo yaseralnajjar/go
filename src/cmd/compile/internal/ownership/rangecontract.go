@@ -10,6 +10,7 @@ import (
 	"cmd/compile/internal/types"
 	"go/constant"
 	"math"
+	"slices"
 )
 
 // An encoder may reject invalid arguments before acquiring storage.
@@ -207,7 +208,7 @@ type intLimit struct {
 // from the nonnegative intervals used for argument contracts.
 func (c *checker) excludeZero(v ir.Node) {
 	x, ok := v.(*ir.Name)
-	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsInteger() || ir.Reassigned(x) {
+	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsInteger() || c.rangeBounds[x] == nil && ir.Reassigned(x) {
 		return
 	}
 	c.intLimits = append(c.intLimits, intLimit{x: x, low: -1, high: math.MaxInt64, nonzero: true})
@@ -224,8 +225,10 @@ func (c *checker) intLimit(v ir.Node, k int64, lower, strict bool) {
 			v = conv.X
 		}
 	}
+	// A validated induction variable is stable in the loop body even
+	// though the post statement changes it on the next iteration.
 	x, ok := v.(*ir.Name)
-	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsInteger() || ir.Reassigned(x) {
+	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsInteger() || !slices.Contains(c.indices, indexFact{x, nil}) && ir.Reassigned(x) {
 		return
 	}
 	f := intLimit{x: x, low: -1, high: math.MaxInt64}

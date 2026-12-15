@@ -108,7 +108,10 @@ func removeEmptyPanic(fn *ir.Func, x *ir.Name) {
 		return
 	}
 	b, ok := guard.Cond.(*ir.BinaryExpr)
-	if !ok || b.Op() != ir.OEQ || len(b.Init()) != 0 || !currentLength(b.X, x) || !integerLiteral(b.Y, 0) {
+	if !ok || len(b.Init()) != 0 || !currentLength(b.X, x) {
+		return
+	}
+	if !(b.Op() == ir.OEQ && integerLiteral(b.Y, 0) || b.Op() == ir.OLT && integerLiteral(b.Y, 1)) {
 		return
 	}
 	fail, ok := guard.Body[0].(*ir.UnaryExpr)
@@ -120,6 +123,13 @@ func removeEmptyPanic(fn *ir.Func, x *ir.Name) {
 		return
 	}
 	fn.Body = slices.Delete(fn.Body, i, i+1)
+	// A reduction may seed its accumulator from the first element.
+	// The incoming header is unchanged and all callers were checked.
+	ir.VisitList(fn.Body[i:], func(v ir.Node) {
+		if at, ok := v.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X == x && len(at.Init()) == 0 && integerLiteral(at.Index, 0) {
+			at.SetBounded(true)
+		}
+	})
 }
 
 // The fallback must not pass a nil buffer along a forwarding edge.

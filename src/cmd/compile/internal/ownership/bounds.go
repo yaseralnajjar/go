@@ -275,6 +275,11 @@ func entryFault(fn *ir.Func) ir.Node {
 					return site
 				}
 			case *ir.IndexExpr:
+				// A lifted search callback may already have a proof
+				// covering every call through its private entry.
+				if n.Bounded() {
+					continue
+				}
 				if input(n.X) && (view(n.X.Type()) || n.X.Type().IsString()) ||
 					input(n.Index) && n.Index.Type().IsSigned() {
 					return site
@@ -400,10 +405,20 @@ func guardCondition(v ir.Node) ir.Node {
 // Preserve Go's result for counts at or above the operand width by only
 // changing signedness, without marking the shift itself bounded.
 func (c *checker) shiftCount(op ir.Op, count ir.Node) ir.Node {
-	if op == ir.OLSH || op == ir.ORSH {
-		if x, ok := count.(*ir.Name); ok && x.Type().IsSigned() && c.rangeBounds[x] != nil {
-			return typecheck.Conv(x, x.Type().ToUnsigned())
+	if op != ir.OLSH && op != ir.ORSH || !count.Type().IsSigned() {
+		return count
+	}
+	x, _ := count.(*ir.Name)
+	if sub, ok := count.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && len(sub.Init()) == 0 && integerLiteral(sub.Y, 1) {
+		// A previous position is nonnegative only after excluding
+		// the first iteration. Keep the subtraction at its use.
+		x, _ = sub.X.(*ir.Name)
+		if x == nil || c.rangeBounds[x] == nil || !c.nonzeroDivisor(x) {
+			return count
 		}
+	}
+	if x != nil && c.rangeBounds[x] != nil {
+		return typecheck.Conv(count, count.Type().ToUnsigned())
 	}
 	return count
 }

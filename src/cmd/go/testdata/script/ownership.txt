@@ -27,6 +27,12 @@ stderr 'ownership:'
 stderr 'ownership:'
 go build -ownership ./reader
 go build ./reader ./extra
+# Returning a checked closure now works across an import. The caller
+# must bind the result locally. Returning an unknown function is unsupported.
+go run -ownership ./bound
+stderr '^42$'
+! go build -ownership -o immediate.checked ./immediate
+stderr 'ownership:'
 go build -o client.bin ./client
 ! go build -ownership -o client.checked ./client
 stderr 'ownership:'
@@ -132,10 +138,25 @@ func Value() int { return extra.Value() }
 package extra
 func Value() int { return 42 }
 func Keep(n int) func() int { return func() int { return n } }
--- client/main.go --
+func Retain(f func() int) func() int { return f }
+-- bound/main.go --
+package main
+import (
+	"example.com/demo/extra"
+	"example.com/demo/reader"
+)
+func main() { f := extra.Keep(reader.Value()); println(f()) }
+-- immediate/main.go --
 package main
 import (
 	"example.com/demo/extra"
 	"example.com/demo/reader"
 )
 func main() { println(extra.Keep(reader.Value())()) }
+-- client/main.go --
+package main
+import (
+	"example.com/demo/extra"
+	"example.com/demo/reader"
+)
+func main() { f := extra.Keep(reader.Value()); println(extra.Retain(f)()) }

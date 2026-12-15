@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v65 | Required for wider use |
+| Area | Available in v66 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -33,6 +33,16 @@ The [Linux CI run for v62](https://github.com/yaseralnajjar/go/actions/runs/4959
 The [Linux CI run for v63](https://github.com/yaseralnajjar/go/actions/runs/49605181765) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [ea23436b](https://github.com/yaseralnajjar/go/commit/ea23436b508b624623d42d452da87d08f2fba546). Later revisions require their own runs.
 
 The [Linux CI run for v64](https://github.com/yaseralnajjar/go/actions/runs/49629613459) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [5db313c1](https://github.com/yaseralnajjar/go/commit/5db313c1b6027626fc949ea1cc256f9b84e16895). Later revisions require their own runs.
+
+The [Linux CI run for v65](https://github.com/yaseralnajjar/go/actions/runs/49646453961) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [d631de8a](https://github.com/yaseralnajjar/go/commit/d631de8a5f3c6f30d63fdbe158dea1effa2d815d). Later revisions require their own runs.
+
+**Callbacks, filters and mutable views on v66.** A [returned closure](closureresult.go) can retain a loan of caller storage for the duration of its use. The compiler checks the [order of reads and writes](closureorder.go) and keeps captured string data alive until the last use. A [callback](callback.go) passed synchronously can travel through a chain of forwarding functions. Its environment becomes a set of ordinary parameters. A private generic copy retains its dictionary. The original shape and other callers keep their own calling conventions.
+
+[Searches](callbackindex.go) establish bounds across a call into a predicate by checking all invocations, the loop and the final probe. [Filters](filter.go) check the read and write cursors, the returned prefix and the discarded tail. A [dynamic view](viewresult.go) may modify its source with exclusive access during the call. The [archive](summary.go) preserves that effect across forwarding packages. [Tests](filter_test.go) compare every binary input of length twelve, including comparison counts and zeroed tails. [Release traces](fixedslice_linux_amd64_test.go) check an empty result and a one-element result from separate 65,537-byte allocations.
+
+The [allocation ledger](ledger_linux_amd64_test.go) checked two-worker closures, binary searches, reverse Unicode scans and in-place filtering. [Fuzzing](filter_internal_test.go) varied cursor assignments and projections. Other targets covered caller sets, search indices, closure ordering, loop induction, summary encoding, multiple results and [reverse decoding](../../../../internal/byteview/lastrune_test.go).
+
+Each compiler profile covered 8,475 passing tests and subtests without skips. After a workspace restart, both profiles resumed from the start of the interrupted worker heap group. The completed groups were matched to the full test list. The initial runs exposed stale diagnostics for two range-function cases and a closure borrowing a temporary, plus outdated archive tags in two test fixtures. All four affected test groups passed on rerun in both profiles after those expectations were updated, including four new cases for invalid mutable view results and missing sources. The 182 checked programs passed at all four GOAMD64 levels. The 728 ordinary executables matched Go 1.27.5 byte for byte. The [dependency run](testdata/compat/linux-amd64-v66-results.json) accepted 133 of 134 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Borrowed records, static interface calls and stack clearing on v65.** [Constructors](textrecord.go) can build a private cursor over borrowed input, including through a package boundary. [String views](snapshot.go) keep their backing allocations live. A [slice field](bufferloan.go) holds a loan checked forward from its binding and backward from each use. [Tests](bufferloan_test.go) exercise conflicting accesses across branches, repeated iterations and a final handoff back to the owner.
 

@@ -429,7 +429,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			c.effects.pass(l.root, nil)
 		}
 	case *ir.Name:
-		if f.Class == ir.PFUNC && (c.functions[f.Func] || f.Sym().Pkg.Direct) {
+		if f.Class == ir.PFUNC && (c.functions[f.Func] || f.Sym().Pkg.Direct || transitiveCallbackTarget(c.fn, f.Func)) {
 			fn = f.Func
 		}
 	}
@@ -604,10 +604,10 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		}
 		// A certified imported borrow cannot introduce a write into a
 		// wrapper. Keep it in the overlap check against other arguments.
-		// A view producer only reads its source during this call.
-		// Bind the result separately so later writes through it are
-		// attributed to the caller's original backing storage.
-		if !c.functions[fn] && (readsParam(summary.ReadOnly, i) || i == 0 && summary.Result == viewResult) {
+		// A returned view keeps the source live. Its separate effect
+		// describes only the access during this call. Later writes
+		// through the result use the original root.
+		if !c.functions[fn] && (readsParam(summary.ReadOnly, i) || i == 0 && summary.Result == viewResult && !summary.WritesView) {
 			arg.readOnly = true
 			c.effects.bindRead(n, fn, i, arg, len(c.joined) != 0)
 			seen[l.root] = append(seen[l.root], arg)

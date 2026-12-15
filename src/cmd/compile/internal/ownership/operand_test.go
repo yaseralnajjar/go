@@ -93,7 +93,7 @@ func TestNestedOwnerReject(t *testing.T) {
 		{"escape", `var saved *int;func keep(p *int)int{saved=p;return *p};func main(){n:=pair(keep(cell(1)),digit(cell(2)));if n==12&&*saved==1{println("ok")}}`, "package variables are unsupported"},
 		{"alias write", `func both(a,b,c *int)int{*b++;return *a+*c};func main(){p:=cell(2);n:=both(cell(1),p,p);if n>0{println("ok")}}`, "overlapping exclusive borrows in call"},
 		{"mutable return", `var target int;func alias(n int)*int{target=n;return &target};func main(){n:=pair(digit(alias(1)),digit(cell(2)));if n>0{println("ok")}}`, "cannot return a borrow or stack owner"},
-		{"closure capture", `func retain(p *int)func()int{return func()int{*p++;return *p}};func main(){f:=retain(cell(1));if f()>0{println("ok")}}`, "unsupported parameter or result type"},
+		{"closure capture", `func retain(p *int)func()int{return func()int{*p++;return *p}};func main(){f:=retain(cell(1));if f()>0{println("ok")}}`, "borrowed closure argument requires a stable local or constant"},
 		{"deferred argument", `func show(p *int){if *p>0{println("ok")}};func main(){defer show(cell(1))}`, "expected a borrow of live storage"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

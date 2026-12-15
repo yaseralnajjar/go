@@ -82,7 +82,9 @@ func viewSignature(fn *ir.Func, dynamic bool) bool {
 		return false
 	}
 	for _, f := range sig.Params()[i+1:] {
-		if !dynamic || !copyValue(f.Type) && !view(f.Type) {
+		// Other borrows, including mutable callback environments,
+		// cannot supply a result. Check aliasing at the call.
+		if !dynamic || !copyValue(f.Type) && !view(f.Type) && !pointer(f.Type) {
 			return false
 		}
 	}

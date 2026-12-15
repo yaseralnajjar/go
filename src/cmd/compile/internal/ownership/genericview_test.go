@@ -66,7 +66,7 @@ func TestGenericViewReject(t *testing.T) {
 		{"wrong source", "func bad[T any](s,t []T) []T {return t}", "v:=bad(s,s);read(v)"},
 		{"reassigned", "func bad[T any](s,t []T) []T {s=t;return s}", "v:=bad(s,s);read(v)"},
 		{"without bounds", "func bad[T any](s []T,i int) []T{return s[i:]}", "v:=bad(s,2);read(v)"},
-		{"mutates source", "func bad[T any](s []T) []T {clear(s);return s}", "v:=bad(s);read(v)"},
+		{"mutates source", "func bad[T any](s []T) []T {clear(s);return s}", "v:=bad(s);leaf.Pair(v,s)"},
 		{"growth", "", "v:=leaf.Tail(s,1);s=append(s,4);read(v)"},
 		{"growth through wrapper", "", "v:=leaf.Trim(s,1,3);s=append(s,4);read(v)"},
 		{"exclusive", "", "v:=leaf.Window(s,1,2);leaf.Pair(s,v)"},

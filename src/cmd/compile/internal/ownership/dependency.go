@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"slices"
 )
@@ -47,9 +48,18 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	for _, fn := range pkg.Inits {
 		add(fn)
 	}
+	// A direct call to an imported generic creates a local copy of
+	// the shape body and may also create a wrapper. These definitions
+	// have no local source-level entry point. Follow their references
+	// just like local functions, including nested dictionary operands.
+	instances := make(map[*ir.Func]bool)
 	for _, fn := range pkg.Funcs {
 		if fn.ClosureParent != nil {
 			continue // follow the literal from its enclosing body
+		}
+		if importedInstance(fn) {
+			instances[fn] = true
+			continue
 		}
 		key := fn.Sym().Name
 		if fn.Type().Recv() != nil {
@@ -73,7 +83,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 				delete(pending, n)
 				visit(def.Y)
 			}
-			if n.Class == ir.PFUNC && n.Sym().Pkg == types.LocalPkg {
+			if n.Class == ir.PFUNC && (n.Sym().Pkg == types.LocalPkg || instances[n.Func]) {
 				add(n.Func)
 			}
 		case *ir.SelectorExpr:
@@ -129,6 +139,27 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return unused[x] || pending[x] != nil })
 	}
 	return len(unused) != 0
+}
+
+func importedInstance(fn *ir.Func) bool {
+	t := fn.Type()
+	if fn.Sym().Pkg == types.LocalPkg || fn.Sym().Linkname != "" || !fn.Dupok() || fn.OClosure != nil ||
+		fn.Nname.Addrtaken() || t.Recv() != nil || len(fn.Body) == 0 {
+		return false
+	}
+	if fn.Wrapper() {
+		// Preserve unrelated compiler-generated wrappers.
+		return ir.Any(fn, func(n ir.Node) bool {
+			target := directTarget(n)
+			return target != nil && target.Sym().Pkg == fn.Sym().Pkg && target.Dupok() && shapeFunction(target.Type())
+		})
+	}
+	return shapeFunction(t)
+}
+
+func shapeFunction(t *types.Type) bool {
+	return t.Recv() == nil && t.HasShape() && t.NumParams() > 0 && t.Param(0).Sym != nil &&
+		t.Param(0).Sym.Name == typecheck.LocalDictName && t.Param(0).Type.IsPtr()
 }
 
 // A private table is initialized with constants and can only be read.

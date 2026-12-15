@@ -42,7 +42,7 @@ func view(t *types.Type) bool { return t.IsSlice() && plain(t.Elem()) }
 func pointer(t *types.Type) bool { return t.IsPtr() && plain(t.Elem()) }
 
 // Check runs before inlining so ownership rules hold at source call boundaries.
-func Check(pkg *ir.Package) {
+func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	// A checked body must use the same small-buffer policy as every ordinary
 	// inlining of its source, including in a package built with other flags.
 	if base.Debug.VariableMakeThreshold != 32 || base.VariableMakeHash != nil {
@@ -64,20 +64,27 @@ func Check(pkg *ir.Package) {
 		base.Errorf("ownership: cgo directives are unsupported")
 		return
 	}
-	pkg.OwnershipSourceNoInline = make(map[*ir.Func]bool, len(pkg.Funcs))
-	for _, fn := range pkg.Funcs {
-		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
-	}
 	validateSingletons(pkg)
 	if base.Errors() != 0 {
 		return
 	}
 	pkg.OwnershipPublished = publishedValues(pkg)
-	lowerLauncher(pkg)
 	messages := messageFactories(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	// Expand only retained callers. A library can invoke a local or
+	// imported callback template even when other callers were omitted.
+	expandCallbacks(pkg, readTemplate)
+	if base.Errors() != 0 {
+		return
+	}
+	pkg.OwnershipSourceNoInline = make(map[*ir.Func]bool, len(pkg.Funcs))
+	for _, fn := range pkg.Funcs {
+		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
+	}
+	lowerLauncher(pkg)
 	lowerBorrowedFactories(pkg)
 	lowerRecordResets(pkg)
+	exportCallbacks(pkg)
 	exportInterfaceTemplates(pkg)
 	verifyTemplates(pkg)
 	buffers := lowerInterfaceParams(pkg)
@@ -91,6 +98,7 @@ func Check(pkg *ir.Package) {
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
 		resolveIndexNames(fn)
+		proveFilter(fn)
 		reads.proveReadProgress(fn)
 		proveReadPrefixes(fn, buffers)
 	}
