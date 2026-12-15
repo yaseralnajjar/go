@@ -11,7 +11,7 @@ import (
 )
 
 // A local borrow retains the source pointer and its Go evaluation order.
-// Each use borrows the original scalar slot. Neither binding owns storage.
+// Each use borrows the original pointer-free slot. Neither binding owns storage.
 func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.OwnershipLocalBorrow {
 	var borrows map[*ir.Name]ir.OwnershipLocalBorrow
 	for _, p := range fn.Dcl {
@@ -46,7 +46,7 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 		}
 		x, ok := addr.X.(*ir.Name)
 		if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() ||
-			!scalar(x.Type()) || x.Type().HasShape() || fn.Type().HasShape() {
+			x.Type().HasShape() || fn.Type().HasShape() || !scalar(x.Type()) && !smallAggregate(x.Type()) {
 			continue
 		}
 		if borrows == nil {
@@ -100,6 +100,10 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 			lit = captured[b.Root]
 		}
 		if lit != nil {
+			if !scalar(b.Root.Type()) {
+				reject(lit, "local pointer borrow and its aggregate root cannot be captured")
+				continue
+			}
 			reject(lit, "local pointer borrow and its scalar root cannot be captured")
 		}
 	}
@@ -112,6 +116,8 @@ func localBorrowUse(p *ir.Name, def *ir.AssignStmt, parent, grand ir.Node) bool 
 		return n == def && n.X == p
 	case *ir.Decl:
 		return n.Op() == ir.ODCL && n.X == p
+	case *ir.SelectorExpr:
+		return n.Op() == ir.ODOTPTR && n.X == p && scalar(n.Type()) && (grand == nil || grand.Op() != ir.OADDR)
 	case *ir.StarExpr:
 		return n.X == p && (grand == nil || grand.Op() != ir.OADDR)
 	case *ir.CallExpr:

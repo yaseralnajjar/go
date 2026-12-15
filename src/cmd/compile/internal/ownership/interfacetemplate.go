@@ -46,6 +46,38 @@ func templateSignature(fn *ir.Func) bool {
 	return found
 }
 
+// An optional method may take one interface argument. The body is
+// specialized with an explicit receiver. The method itself gets neither
+// a callable symbol nor a summary of its effects.
+func methodTemplateSignature(fn *ir.Func) bool {
+	sig := fn.Type()
+	r := sig.Recv()
+	if r == nil || sig.HasShape() || sig.IsVariadic() || sig.NumParams() != 1 || !sig.Param(0).Type.IsInterface() ||
+		!interfaceParameterType(sig.Param(0).Type) || !copyResults(sig) && !errorSignature(sig) {
+		return false
+	}
+	t := r.Type
+	if pointer(t) {
+		t = t.Elem()
+	}
+	// Classification must not depend on whether the declaring
+	// package is local to the writer or the reader of the directory.
+	for _, m := range sig.Param(0).Type.AllMethods() {
+		if !types.IsExported(m.Sym.Name) {
+			return false
+		}
+	}
+	_, name := types.SplitMethSuffix(fn.Sym().Name)
+	return len(name) > 1 && types.IsExported(name[1:]) && t.Sym() != nil && !t.IsFullyInstantiated() && plain(t)
+}
+
+// MethodTemplateBody identifies local methods whose calls need a
+// specialized function with an explicit receiver.
+func MethodTemplateBody(fn *ir.Func) bool {
+	return concreteDeclaration(fn) && methodTemplateSignature(fn) && fn.Sym().Linkname == "" && fn.Pragma&^ir.Noinline == 0 &&
+		fn.Type().Param(0).Sym != nil && !fn.Type().Param(0).Sym.IsBlank() && !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE })
+}
+
 func markTemplate(pkg *ir.Package, fn *ir.Func) {
 	if pkg.OwnershipTemplates == nil {
 		pkg.OwnershipTemplates = make(map[*ir.Func]bool)
@@ -58,7 +90,14 @@ func markTemplate(pkg *ir.Package, fn *ir.Func) {
 // private copy in the executable can acquire a checked calling convention.
 func exportInterfaceTemplates(pkg *ir.Package) {
 	for _, fn := range pkg.Funcs {
-		if concreteBody(fn) && interfaceTemplate(fn) && !ir.IsIntrinsicSym(fn.Sym()) && !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
+		if fn.Type().Recv() != nil {
+			if MethodTemplateBody(fn) {
+				markTemplate(pkg, fn)
+			}
+			continue
+		}
+		if types.LocalPkg.Name != "main" && concreteBody(fn) && interfaceTemplate(fn) && !ir.IsIntrinsicSym(fn.Sym()) &&
+			!ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
 			markTemplate(pkg, fn)
 		}
 	}
@@ -79,6 +118,7 @@ func exportInterfaceTemplates(pkg *ir.Package) {
 				plan.formals[name] = &interfaceParam{name: name}
 			}
 		}
+		plan.findGuards(fn)
 		if plan.invalid(fn, nil, nil) {
 			return
 		}
@@ -126,6 +166,12 @@ func verifyTemplates(pkg *ir.Package) {
 	}
 	var visit func(ir.Node) bool
 	visit = func(n ir.Node) bool {
+		if sel, ok := n.(*ir.SelectorExpr); ok && (sel.Op() == ir.OMETHEXPR || sel.Op() == ir.ODOTMETH || sel.Op() == ir.OMETHVALUE) {
+			if name := ir.MethodExprName(sel); name != nil && pkg.OwnershipTemplates[name.Func] {
+				reject(n, "method template requires a checked interface call")
+				return true
+			}
+		}
 		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && pkg.OwnershipTemplates[x.Func] {
 			reject(x, "interface template requires a direct call in the executable")
 			return true

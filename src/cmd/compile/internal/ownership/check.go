@@ -71,9 +71,7 @@ func Check(pkg *ir.Package) {
 	lowerLauncher(pkg)
 	messages := messageFactories(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
-	if types.LocalPkg.Name != "main" {
-		exportInterfaceTemplates(pkg)
-	}
+	exportInterfaceTemplates(pkg)
 	verifyTemplates(pkg)
 	lowerInterfaceParams(pkg)
 	if base.Errors() != 0 {
@@ -87,6 +85,7 @@ func Check(pkg *ir.Package) {
 		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
 		resolveIndexNames(fn)
 		reads.proveReadProgress(fn)
+		proveReadPrefixes(fn)
 	}
 	if base.Errors() != 0 {
 		return

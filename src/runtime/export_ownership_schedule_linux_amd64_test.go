@@ -1,0 +1,192 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership
+
+package runtime
+
+import "unsafe"
+
+// Use the dormant scheduler's static records. The test supplies the G
+// explicitly at the point where a channel operation normally runs on
+// the primary M. No G is actually parked or put on a run queue.
+var ownershipScheduleSlot ownershipChannelSlot
+
+func OwnershipScheduleInit(capacity int, pointers bool) {
+	ch := &ownershipScheduleSlot.state
+	size := uintptr(0)
+	if pointers {
+		size = 8
+	}
+	ownershipChannels.base = &ownershipScheduleSlot
+	ownershipChannels.count = 1
+	ownershipBufferInit(ch, uintptr(capacity), size, &ownershipHandoff.inline[0])
+	ownershipHandoff.selectState = 1
+	for i := range 4 {
+		ownershipWorkerG[i].goid = uint64(i + 1)
+	}
+}
+
+func OwnershipScheduleReady(send bool) bool {
+	return ownershipChanReady(unsafe.Pointer(&ownershipScheduleSlot.state), send)
+}
+
+// Duplicate arms use opposite ends of the mask. A claim must retire
+// both offers and may transfer only the selected address.
+func OwnershipSchedulePark(id int, send bool) {
+	w := &ownershipWorkerG[id-1]
+	s := &w.selection
+	*s = ownershipSelection{queued: true}
+	const arms = 1<<63 | 1
+	s.recv = arms
+	if send {
+		s.recv, s.send = 0, arms
+		if ownershipScheduleSlot.state.elemBytes != 0 {
+			s.offered = arms
+			s.offers[0], s.offers[63] = &ownershipTestOffers[id][0].header, &ownershipTestOffers[id][1].header
+		} else {
+			s.values[0], s.values[63] = uint64(id), uint64(id)|1<<63
+		}
+	}
+	w.box.state = ownershipSelecting
+	ownershipSelectPut(uint32(id))
+}
+
+func ownershipScheduleValue(msg *ownershipMailbox) int {
+	if ownershipScheduleSlot.state.elemBytes == 0 {
+		return int(msg.word &^ (1 << 63))
+	}
+	for id := 1; id <= 4; id++ {
+		if msg.payload == &ownershipTestOffers[id][0].header || msg.payload == &ownershipTestOffers[id][1].header {
+			return id
+		}
+	}
+	return -1
+}
+
+// A positive peer identifies a woken worker. Zero denotes a buffered
+// operation, and -1 denotes a newly linked waiter. Value identifies the
+// sender of the received message, even after a full buffer rotates.
+func OwnershipScheduleMatch(id int, send bool) (peer, value int) {
+	gp, own := &ownershipMainG, &ownershipHandoff.main
+	if id != 0 {
+		w := &ownershipWorkerG[id-1]
+		gp, own = &w.g, &w.box
+	}
+	ch := &ownershipScheduleSlot.state
+	head := ch.head
+	msg, waiter := ownershipWaitMatch(gp, own, send)
+	if msg == nil {
+		own.state = ownershipReceiving
+		if send {
+			own.state = ownershipSending
+			msg = own
+		}
+		peer = -1
+	} else if waiter != nil {
+		peer = int(waiter.goid)
+		if peer < 1 || peer > 4 || msg != &ownershipWorkerG[peer-1].box {
+			return -2, 0
+		}
+		w := &ownershipWorkerG[peer-1]
+		if msg.state == ownershipSelecting {
+			s := &w.selection
+			if s.queued || s.offered != 0 || s.offers[0] != nil || s.offers[63] != nil || s.sending == send ||
+				s.winner != 0 && s.winner != 63 {
+				return -2, 0
+			}
+			if s.sending {
+				// Rotation installs the selected offer in the vacated
+				// slot. A rendezvous leaves it in the sender's mailbox.
+				offer := msg
+				if ch.capacity != 0 {
+					offer = &ch.inline.slots[head]
+				}
+				if ch.elemBytes != 0 {
+					if offer.payload != &ownershipTestOffers[peer][s.winner/63].header {
+						return -2, 0
+					}
+				} else if offer.word != s.values[s.winner] {
+					return -2, 0
+				}
+			}
+		}
+		msg.state = ownershipMatched
+	}
+	if send && id == 0 {
+		msg.closed = true
+	} else if send {
+		if ownershipScheduleSlot.state.elemBytes != 0 {
+			msg.payload = &ownershipTestOffers[id][0].header
+		} else {
+			msg.word = uint64(id)
+		}
+	} else if msg != nil {
+		value = ownershipScheduleValue(msg)
+		msg.payload = nil
+		msg.word = 0
+	}
+	return
+}
+
+func OwnershipScheduleCancel(id int) bool {
+	w := &ownershipWorkerG[id-1]
+	ownershipWaitCancel(&w.g, w.box.state, 0)
+	if w.selection.queued {
+		ownershipUnselect(uint32(id))
+		w.selection.queued = false
+		w.selection.clearOffers()
+	}
+	if w.box.state == ownershipSending && ownershipScheduleValue(&w.box) != id {
+		return false
+	}
+	w.box.state = ownershipCancelled
+	return w.selection.offered == 0 && w.selection.offers[0] == nil && w.selection.offers[63] == nil
+}
+
+func OwnershipScheduleClose() {
+	ownershipScheduleSlot.state.closed = true
+}
+
+// Finish only after withdrawing the last waiter and consuming the last
+// value. Leave no queue links or G pointers for the next execution.
+func OwnershipScheduleFinish() bool {
+	h := &ownershipScheduleSlot
+	if h.state.count != 0 || ownershipHandoff.selectors != (ownershipSelectorQueue{}) {
+		return false
+	}
+	if h.state.closed {
+		if h.state.elemBytes == 0 {
+			if v, cancelled, ok := ownershipExchangeCore(&ownershipHandoff.main, 0, false); v != 0 || cancelled || ok {
+				return false
+			}
+		} else if v, cancelled := ownershipExchangePointerCore(&ownershipHandoff.main, nil, false, true); v != nil || cancelled {
+			return false
+		}
+	}
+	for i := range h.state.capacity {
+		if h.state.inline.slots[i].payload != nil {
+			return false
+		}
+	}
+	for _, send := range []bool{false, true} {
+		if !ownershipWaitLinks(ownershipWaitQueue(&h.native, send), nil, nil) {
+			return false
+		}
+	}
+	for i := range 4 {
+		w := &ownershipWorkerG[i]
+		if !ownershipWaitNodeOK(&w.wait.link, nil) || w.wait.link.next != nil || w.wait.link.prev != nil ||
+			w.selection.queued || w.selection.links != (ownershipSelectorQueue{}) {
+			return false
+		}
+		w.goid = 0
+		w.box = ownershipMailbox{}
+		w.selection = ownershipSelection{}
+	}
+	ownershipBufferRelease(&h.state)
+	ownershipChannels.base, ownershipChannels.count = nil, 0
+	ownershipHandoff.selectState = 0
+	return true
+}

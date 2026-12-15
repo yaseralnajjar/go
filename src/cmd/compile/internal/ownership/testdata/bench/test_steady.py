@@ -63,6 +63,15 @@ class SustainedTest(unittest.TestCase):
             self.assertEqual(len(result["batch_ns"]), steady.BATCHES)
             self.assertGreater(min(result["batch_ns"]), 0)
 
+    def test_lost_checkpoint(self):
+        for result in (ProcessLookupError(), FileNotFoundError(), ""):
+            with patch.object(Path, "read_text", side_effect=[result]):
+                with self.assertRaises(RuntimeError):
+                    steady.rss(123)
+        with patch.object(Path, "read_text", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                steady.rss(123)
+
     def test_failure(self):
         for data in (b"", b"x", b".."):
             with self.assertRaises(RuntimeError):

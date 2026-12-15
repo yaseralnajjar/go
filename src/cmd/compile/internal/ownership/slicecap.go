@@ -8,6 +8,7 @@ import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 // SourcePragmas removes a noinline barrier introduced by the ownership
@@ -232,6 +233,15 @@ func sliceReceiverOnly(fn *ir.Func) bool {
 	return true
 }
 
+// An error-returning method with one slice parameter can certify
+// that its behavior depends only on the visible elements. In particular,
+// a writer may change those bytes while respecting this contract.
+// Do not export the bit when it could refer to two slice headers.
+func errorBufferMethod(sig *types.Type) bool {
+	return sig.Recv() != nil && !sig.Recv().Type.IsSlice() && sig.NumParams() == 1 && view(sig.Param(0).Type) &&
+		(errorSignature(sig) || checkedErrorSignature(sig))
+}
+
 type capacityProofs map[*ir.Name]bool
 
 func capacityTarget(call *ir.CallExpr) *ir.Func {
@@ -244,8 +254,8 @@ func capacityTarget(call *ir.CallExpr) *ir.Func {
 }
 
 // elementsOnly proves a borrower cannot distinguish two slices with
-// identical elements and length but different capacities. A direct call
-// may forward the header only if its callee meets the same condition.
+// identical elements, length and nilness but different capacities.
+// A direct call may forward the header only if its callee does too.
 func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 	if fn == nil || i >= len(fn.Type().RecvParams()) {
 		return false
@@ -293,6 +303,8 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 				return !found
 			case *ir.ConvExpr:
 				return n.X != p || n.Op() != ir.OBYTES2STR && n.Op() != ir.OBYTES2STRTMP
+			case *ir.BinaryExpr:
+				return n.Op() != ir.OEQ && n.Op() != ir.ONE || !(n.X == p && ir.IsNil(n.Y) || n.Y == p && ir.IsNil(n.X))
 			case *ir.IndexExpr:
 				return n.X != p
 			case *ir.RangeStmt:

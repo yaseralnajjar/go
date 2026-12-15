@@ -283,3 +283,31 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 	body = append(body, c.cleanup(pos, 0, nil)...)
 	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, ret)))
 }
+
+// Reconstruct the result-to-temporary correspondence independently of
+// checkResultTemps. No declaration, conversion or use may be substituted.
+func verifiedResultTemps(fn *ir.Func, sig *types.Type, inner *ir.AssignListStmt, values ir.Nodes) bool {
+	if len(inner.Lhs) != len(values) || len(inner.Init()) != len(values) || sig.NumResults() != len(values) {
+		return false
+	}
+	for i, v := range values {
+		if i == 0 && inner.Def {
+			conv, ok := v.(*ir.ConvExpr)
+			if !ok || conv.Op() != ir.OCONVNOP || conv.Type() != conv.X.Type() || resultCallInit(conv) != inner {
+				return false
+			}
+			v = conv.X
+		}
+		tmp, ok := v.(*ir.Name)
+		if !ok || tmp != inner.Lhs[i] || tmp.Curfn != fn || !tmp.AutoTemp() || tmp.Class != ir.PAUTO ||
+			tmp.Addrtaken() || tmp.Esc() == ir.EscHeap || !types.Identical(tmp.Type(), sig.Result(i).Type) {
+			return false
+		}
+		decl, ok := inner.Init()[i].(*ir.Decl)
+		if !ok || decl.X != tmp || len(decl.Init()) != 0 || slices.Contains(inner.Lhs[:i], v) ||
+			inner.Def && tmp.Defn != inner || !inner.Def && tmp.Defn != nil {
+			return false
+		}
+	}
+	return true
+}

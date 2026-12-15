@@ -15,6 +15,87 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "io.Copy first non-EOF error": (
+        "io",
+        """type src int
+        type dst int
+        func (src) Read(p []byte)(int,error){
+            if len(p)==0{return 0,io.ErrShortBuffer}
+            p[0]=42
+            return 1,io.ErrClosedPipe
+        }
+        func (dst) Write(b []byte)(int,error){
+            if len(b)==1 && b[0]==42{return 1,nil}
+            return 0,io.ErrNoProgress
+        }
+        func check()bool{n,e:=io.Copy(dst(1),src(2));return n==1 && e==io.ErrClosedPipe}""",
+        "check()",
+    ),
+    "io.Copy prefers WriterTo and dispatches WriteString": (
+        "io",
+        """type src int
+        type dst int
+        func (src) Read(p []byte)(int,error){return 0,io.EOF}
+        func (src) WriteTo(w io.Writer)(int64,error){
+            n,e:=io.WriteString(w,"abc")
+            return int64(n),e
+        }
+        func (dst) ReadFrom(r io.Reader)(int64,error){return 0,io.ErrNoProgress}
+        func (dst) Write(b []byte)(int,error){return 0,io.ErrShortWrite}
+        func (dst) WriteString(s string)(int,error){return len(s),nil}
+        func check()bool{n,e:=io.Copy(dst(0),src(0));return n==3 && e==nil}""",
+        "check()",
+    ),
+    "io.Copy uses ReaderFrom on a pointer receiver": (
+        "io",
+        """type src int
+        type dst struct{reads int}
+        func (src) Read(p []byte)(int,error){return 0,io.EOF}
+        func (d *dst) Write(b []byte)(int,error){return 0,io.ErrShortWrite}
+        func (d *dst) ReadFrom(r io.Reader)(int64,error){
+            b:=make([]byte,8)
+            d.reads++
+            n,e:=r.Read(b)
+            if e==io.EOF{return int64(n),nil}
+            return int64(n),e
+        }
+        func check()bool{
+            var d dst
+            p:=&d
+            n,e:=io.Copy(p,src(0))
+            return n==0 && e==nil && d.reads==1
+        }""",
+        "check()",
+    ),
+    "io.WriteString uses StringWriter on a pointer receiver": (
+        "io",
+        """type sink struct{ count int }
+        func (p *sink) Write(b []byte)(int,error){return 0,io.ErrShortWrite}
+        func (p *sink) WriteString(s string)(int,error){p.count++;return len(s),nil}
+        func check()bool{
+            var s sink
+            p:=&s
+            n,e:=io.WriteString(p,"hello")
+            m,f:=io.WriteString(p,"")
+            return n==5 && e==nil && m==0 && f==nil && s.count==2
+        }""",
+        "check()",
+    ),
+    "io.WriteString preserves short counts and errors": (
+        "io",
+        """type sink int
+        func (sink) Write(p []byte)(int,error){
+            if p==nil{return 0,io.ErrClosedPipe}
+            if len(p)>0{return len(p)-1,io.ErrShortWrite}
+            return 0,nil
+        }
+        func check()bool{
+            m,f:=io.WriteString(sink(1),"")
+            n,e:=io.WriteString(sink(1),"abcdef")
+            return n==5 && e==io.ErrShortWrite && m==0 && f==nil
+        }""",
+        "check()",
+    ),
     "bytes.Cut preserves nil on a miss": (
         "bytes",
         """func check() bool {

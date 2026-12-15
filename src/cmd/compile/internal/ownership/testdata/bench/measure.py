@@ -5,6 +5,7 @@
 """Compare the same native workloads with and without ownership on Linux."""
 
 import argparse
+from functools import partial
 import hashlib
 import json
 import math
@@ -29,7 +30,7 @@ def execute(argv):
     return elapsed, peak, cpu
 
 
-def run_once(argv, *, sample=False):
+def run_once(argv, *, sample=False, sampler_cpu=None):
     # Never poll the process during a timing run. In particular, polling
     # at a fixed interval quantizes the latency of short-lived binaries.
     args = list(map(str, argv))
@@ -38,7 +39,7 @@ def run_once(argv, *, sample=False):
     pid = os.posix_spawn(args[0], args, os.environ, file_actions=actions)
     try:
         if sample:
-            peak = resident_peak(pid)
+            peak = sample_peak(pid, sampler_cpu)
     finally:
         _, code, usage = os.wait4(pid, 0)
     elapsed = time.perf_counter() - start
@@ -48,6 +49,19 @@ def run_once(argv, *, sample=False):
     if sample:
         return peak
     return elapsed, usage.ru_utime + usage.ru_stime
+
+
+def sample_peak(pid, cpu):
+    # Inherit the requested workload affinity at spawn. Move only the
+    # observer, otherwise a short run may finish before we get a timeslice.
+    if cpu is None:
+        return resident_peak(pid)
+    original = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, {cpu})
+    try:
+        return resident_peak(pid)
+    finally:
+        os.sched_setaffinity(0, original)
 
 
 def resident_peak(pid):
@@ -243,6 +257,8 @@ WORKLOADS = (
     ("stringmap", 1_000_000),
     ("fields", 65536),
     ("entryupdate", 65536),
+    ("textsink", 65536),
+    ("copyio", 16777216),
     ("pointermap", 65_536),
     ("chain", 1_048_576),
     ("traverse", 1 << 19),
@@ -272,6 +288,8 @@ def main():
                         help="compare against -ownership using a second Go toolchain")
     parser.add_argument("--stock-go", type=lambda x: Path(x).resolve(),
                         help="add the official toolchain, verify ordinary binaries and time linking")
+    parser.add_argument("--sampler-cpu", type=int,
+                        help="pin only the RSS observer to a separate logical CPU")
     parser.add_argument("--samples", type=int, default=15)
     parser.add_argument("--workload", choices=[name for name, _ in WORKLOADS])
     parser.add_argument("--pointer-rounds", type=int, choices=(8, 32, 64, 128),
@@ -323,6 +341,10 @@ def main():
         "environment": {k: os.environ.get(k) for k in
                         ("GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOAMD64", "GOFLAGS")},
     }
+    if args.sampler_cpu is not None:
+        if args.sampler_cpu < 0 or args.sampler_cpu in os.sched_getaffinity(0):
+            parser.error("--sampler-cpu must be outside the workload affinity")
+        report["sampler_cpu"] = args.sampler_cpu
     if baseline:
         report["baseline_toolchain"] = subprocess.check_output([baseline, "version"], text=True).strip()
     if args.stock_go:
@@ -333,6 +355,7 @@ def main():
         report["tool_sha256"] = {mode: {name: hashlib.sha256(compiler.with_name(name).read_bytes()).hexdigest()
                                        for name in ("compile", "link")}
                                  for mode, (_, compiler, _) in tools.items()}
+    run_workload = partial(measure, tools, sampler_cpu=args.sampler_cpu)
     for name, count in WORKLOADS:
         if args.workload and args.workload != name:
             continue
@@ -348,7 +371,7 @@ def main():
                 generated.write_text(text.replace(marker, f"const workers, rounds = {args.workers}, {rounds}"))
                 report["workers"] = args.workers
                 report["rounds"] = rounds
-                report[name] = measure(tools, generated, args.samples, count)
+                report[name] = run_workload(generated, args.samples, count)
             continue
         if args.zero_iterations:
             with tempfile.TemporaryDirectory() as tmp:
@@ -360,7 +383,7 @@ def main():
                     raise ValueError(f"missing iteration control in {source}")
                 generated.write_text(text.replace(marker, "func iterations() int { return 0 }"))
                 report["iterations"] = 0
-                report[name] = measure(tools, generated, args.samples, 0)
+                report[name] = run_workload(generated, args.samples, 0)
             continue
         if args.pointer_rounds is not None:
             report["pointer_rounds"] = args.pointer_rounds
@@ -371,10 +394,10 @@ def main():
                 if text.count(marker) != 1:
                     raise ValueError("pointerreplace workload is missing its round count")
                 generated.write_text(text.replace(marker, f"const n, rounds = 8192, {args.pointer_rounds}"))
-                report[name] = measure(tools, generated, args.samples, 8192 * args.pointer_rounds)
+                report[name] = run_workload(generated, args.samples, 8192 * args.pointer_rounds)
             continue
         if args.map_keys is None:
-            report[name] = measure(tools, source.resolve(), args.samples, count)
+            report[name] = run_workload(source.resolve(), args.samples, count)
             continue
         with tempfile.TemporaryDirectory() as tmp:
             generated = Path(tmp) / "main.go"
@@ -385,7 +408,7 @@ def main():
             report["map_keys"] = args.map_keys
             updates = math.ceil(131072 / args.map_keys) * args.map_keys
             report["updates"] = updates
-            report[name] = measure(tools, generated, args.samples, updates + 2 * args.map_keys)
+            report[name] = run_workload(generated, args.samples, updates + 2 * args.map_keys)
     print(json.dumps(report, indent=2))
 
 
@@ -447,7 +470,7 @@ def check_output(app, source):
         raise RuntimeError(f"{app.name} produced incorrect output for {source}")
 
 
-def measure(tools, source, samples, count):
+def measure(tools, source, samples, count, *, sampler_cpu=None):
     report = {}
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -495,12 +518,13 @@ def measure(tools, source, samples, count):
                 seconds, cpu = run_once([directory / mode])
                 runs[mode].append((compiled, linked, seconds, cpu))
         memory = {mode: {"process": [], "compiler": [], "linker": []} for mode in tools}
+        sample = partial(run_once, sample=True, sampler_cpu=sampler_cpu)
         for i in range(min(samples, RSS_RUNS)):
             for mode in run_order(tools, i):
                 if qualify:
-                    memory[mode]["compiler"].append(run_once(compiles[mode], sample=True))
-                    memory[mode]["linker"].append(run_once(links[mode], sample=True))
-                memory[mode]["process"].append(run_once([directory / mode], sample=True))
+                    memory[mode]["compiler"].append(sample(compiles[mode]))
+                    memory[mode]["linker"].append(sample(links[mode]))
+                memory[mode]["process"].append(sample([directory / mode]))
         for mode, data in runs.items():
             compiled, linked, latency, cpu = zip(*data)
             rss, observed = memory_stats(memory[mode]["process"])

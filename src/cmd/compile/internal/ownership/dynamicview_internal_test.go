@@ -190,7 +190,7 @@ func FuzzTupleViewSummary(f *testing.F) {
 	})
 }
 
-func TestViewTemps(t *testing.T) {
+func TestVerifiedResultTemps(t *testing.T) {
 	initReleaseTestTypes()
 	pos := src.NoXPos
 	pkg := types.NewPkg("tuple.temps", "temps")
@@ -212,7 +212,7 @@ func TestViewTemps(t *testing.T) {
 			a, b := inner.Lhs[0].(*ir.Name), inner.Lhs[1].(*ir.Name)
 			holder := ir.InitExpr(ir.Nodes{inner}, a).(*ir.ConvExpr)
 			values := ir.Nodes{holder, b, inner.Lhs[2]}
-			if !viewTemps(fn, sig, inner, values) {
+			if !verifiedResultTemps(fn, sig, inner, values) {
 				t.Fatal("original rejected")
 			}
 			switch which {
@@ -240,12 +240,12 @@ func TestViewTemps(t *testing.T) {
 				for _, v := range inner.Lhs {
 					v.(*ir.Name).Defn = nil
 				}
-				if !viewTemps(fn, sig, inner, values) {
+				if !verifiedResultTemps(fn, sig, inner, values) {
 					t.Fatal("wrapper rejected")
 				}
 				b.Defn = inner
 			}
-			if viewTemps(fn, sig, inner, values) {
+			if verifiedResultTemps(fn, sig, inner, values) {
 				t.Fatal("accepted changed temporaries")
 			}
 		})

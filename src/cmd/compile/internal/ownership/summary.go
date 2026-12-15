@@ -146,6 +146,8 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 		}
 		if sliceReceiverOnly(fn) {
 			fact.ElementsOnly = capacities.elementsOnly(fn, 0)
+		} else if fact.ErrorResult && errorBufferMethod(fn.Type()) {
+			fact.ElementsOnly = capacities.elementsOnly(fn, 1)
 		} else if validElementsSignature(fn, fact) {
 			fact.ElementsOnly = true
 			for i, f := range sig.Params() {

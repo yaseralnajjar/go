@@ -1343,3 +1343,30 @@ func main(){
 		}
 	}
 }
+
+// Only the ordinary Writer path needs a fresh copy. The StringWriter
+// path borrows the original text. Neither may retain a previous buffer.
+func TestOptionalWriterLedger(t *testing.T) {
+	benchmarkLedger(t, "textsink", func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "ok\n", func(g generation, word uint64) {
+			if (g.size != 64 || word != 0x4847464544434241) && !t.Failed() {
+				t.Errorf("retired %+v with prefix %#x", g, word)
+			}
+		})
+		if err != nil || stats.acquired != 32768 || stats.resizes != 0 || stats.peakObjects != 1 || stats.peakBytes != 64 {
+			return fmt.Errorf("writer ledger %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
+func TestCopyIOLedger(t *testing.T) {
+	dir := setup(t)
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "copyio", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	checkProfiles(t, dir, "ok\n")
+	checkNoAllocations(t, dir, []byte("ok\n"))
+}

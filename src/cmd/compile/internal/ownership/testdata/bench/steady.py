@@ -51,7 +51,13 @@ def growth(samples):
 
 
 def rss(pid):
-    for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+    # A missing second marker can leave just the first page in the
+    # pipe after exit. The kernel may already have discarded the mm.
+    try:
+        data = Path(f"/proc/{pid}/smaps_rollup").read_text()
+    except (ProcessLookupError, FileNotFoundError) as err:
+        raise RuntimeError("process disappeared at RSS checkpoint") from err
+    for line in data.splitlines():
         if line.startswith("Rss:"):
             _, value, unit = line.split()
             if unit == "kB":

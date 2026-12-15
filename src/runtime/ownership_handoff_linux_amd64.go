@@ -359,7 +359,7 @@ func ownershipClose(channel unsafe.Pointer, pointer bool) {
 				break
 			}
 		}
-		peer, gp := ownershipWaitMatch(own, true)
+		peer, gp := ownershipWaitMatch(getg(), own, true)
 		if gp == nil || peer == nil {
 			ownershipFatal()
 		}
@@ -402,7 +402,7 @@ func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (u
 	if h.closed && h.count == 0 {
 		return 0, false, false
 	}
-	if peer, gp := ownershipWaitMatch(own, sending); peer != nil {
+	if peer, gp := ownershipWaitMatch(getg(), own, sending); peer != nil {
 		if sending {
 			peer.word = value
 			value = 0
@@ -508,7 +508,7 @@ func ownershipExchangePointerCore(own *ownershipMailbox, value *notInHeap, sendi
 		}
 		return nil, false
 	}
-	if peer, gp := ownershipWaitMatch(own, sending); peer != nil {
+	if peer, gp := ownershipWaitMatch(getg(), own, sending); peer != nil {
 		result := peer.payload
 		if sending != (result == nil) {
 			ownershipFatal()
@@ -943,20 +943,20 @@ func ownershipWaitLinks(q *waitq, first, last *sudog) bool {
 //go:noinline
 //go:nosplit
 //go:nowritebarrierrec
-func ownershipWaitMatch(own *ownershipMailbox, sending bool) (*ownershipMailbox, *g) {
+func ownershipWaitMatch(current *g, own *ownershipMailbox, sending bool) (*ownershipMailbox, *g) {
 	n, state := &ownershipNativeWait, &ownershipHandoff
 	i := own.channel
 	ch := ownershipChannelAt(i)
 	q, h := &ch.native, &ch.state
 	self, gp := &n.main, &ownershipMainG
 	if own != &state.main {
-		worker := ownershipWorkerAt(getg().goid - 1)
+		worker := ownershipWorkerAt(current.goid - 1)
 		self, gp = &worker.wait, &worker.g
 		if own != &worker.box {
 			ownershipFatal()
 		}
 	}
-	if getg() != gp || !ownershipWaitNodeOK(&self.link, nil) || self.link.next != nil || self.link.prev != nil {
+	if current != gp || !ownershipWaitNodeOK(&self.link, nil) || self.link.next != nil || self.link.prev != nil {
 		ownershipFatal()
 	}
 	match := ownershipWaitQueue(q, !sending)

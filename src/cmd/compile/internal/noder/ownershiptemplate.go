@@ -29,7 +29,7 @@ type templateReceiver struct {
 func templateKey(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type) templateInstance {
 	key := templateInstance{fn: fn}
 	n := 0
-	for i, p := range fn.Type().Params() {
+	for i, p := range fn.Type().RecvParams() {
 		if !p.Type.IsInterface() {
 			continue
 		}
@@ -54,60 +54,92 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 	var work []*ir.Func
 	local := make(map[*ir.Func]bool)
 	for _, fn := range pkg.Funcs {
-		if _, ok := bodyReader[fn]; ok && ownership.LocalInterfaceTemplate(fn) {
-			local[fn] = true
-		} else {
-			work = append(work, fn)
+		if _, ok := bodyReader[fn]; ok {
+			switch {
+			case ownership.LocalInterfaceTemplate(fn):
+				local[fn] = true
+				continue
+			case ownership.MethodTemplateBody(fn):
+				// A method always needs a fresh signature. Keep the
+				// original method type intact for interface resolution.
+				local[fn] = false
+				continue
+			}
 		}
+		work = append(work, fn)
 	}
 	if len(local) == 0 && len(pkg.OwnershipTemplates) == 0 {
 		return
 	}
 	copies := make(map[templateInstance]*ir.Func)
 	bindings := make(map[*ir.Name]*types.Type)
+	instance := func(key templateInstance, site ir.Node) *ir.Func {
+		if fn := copies[key]; fn != nil {
+			return fn
+		}
+		fn := key.fn
+		if local[fn] {
+			local[fn] = false
+			work = append(work, fn)
+		} else {
+			first := len(pkg.Funcs)
+			fn = readTemplateBody(pkg, fn, len(copies))
+			if fn == nil {
+				base.ErrorfAt(site.Pos(), 0, "ownership: no interface template body for %v", key.fn)
+				return nil
+			}
+			work = append(work, pkg.Funcs[first:]...)
+		}
+		if len(fn.Body) == 0 {
+			base.ErrorfAt(site.Pos(), 0, "ownership: empty interface template for %v", key.fn)
+			return nil
+		}
+		copies[key] = fn
+		for _, r := range key.receivers {
+			if r.typ != nil {
+				bindings[fn.Type().Param(r.index).Nname.(*ir.Name)] = r.typ
+			}
+		}
+		return fn
+	}
 	for i := 0; i < len(work); i++ {
+		if call, method, arg := ownership.OptionalMethod(work[i], bindings); method != nil {
+			key := templateInstance{fn: method, receivers: [2]templateReceiver{{1, arg}}}
+			fn := instance(key, call)
+			if fn == nil {
+				return
+			}
+			if pkg.OwnershipMethodCalls == nil {
+				pkg.OwnershipMethodCalls = make(map[*ir.CallExpr]*ir.Func)
+			}
+			pkg.OwnershipMethodCalls[call] = fn
+		}
 		ir.Visit(work[i], func(v ir.Node) {
 			call, ok := v.(*ir.CallExpr)
 			if !ok || call.Op() != ir.OCALLFUNC {
 				return
 			}
-			name, ok := call.Fun.(*ir.Name)
-			if !ok || name.Class != ir.PFUNC {
+			name, _ := call.Fun.(*ir.Name)
+			if sel, ok := call.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR && sel.Selection != nil && len(sel.Init()) == 0 {
+				name = ir.MethodExprName(sel)
+				// A promoted method or implicit receiver conversion
+				// requires the wrapper that a private copy would bypass.
+				if name == nil || name.Func == nil || name.Func.Type().Recv() == nil ||
+					!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) || len(call.Args) != 2 ||
+					!types.Identical(call.Args[0].Type(), sel.X.Type()) {
+					return
+				}
+			}
+			if name == nil || name.Class != ir.PFUNC {
 				return
 			}
-			fresh, private := local[name.Func]
+			_, private := local[name.Func]
 			if !private && !pkg.OwnershipTemplates[name.Func] {
 				return
 			}
-			key := templateKey(name.Func, call.Args, bindings)
-			if fn := copies[key]; fn != nil {
+			if fn := instance(templateKey(name.Func, call.Args, bindings), call); fn != nil {
 				call.Fun = fn.Nname
-				return
 			}
-			fn := name.Func
-			if fresh {
-				local[fn] = false
-				work = append(work, fn)
-			} else {
-				first := len(pkg.Funcs)
-				fn = readTemplateBody(pkg, fn, len(copies))
-				if fn == nil {
-					base.ErrorfAt(call.Pos(), 0, "ownership: no interface template body for %v", name)
-					return
-				}
-				work = append(work, pkg.Funcs[first:]...)
-			}
-			if len(fn.Body) == 0 {
-				base.ErrorfAt(call.Pos(), 0, "ownership: empty interface template for %v", name)
-				return
-			}
-			copies[key] = fn
-			for _, r := range key.receivers {
-				if r.typ != nil {
-					bindings[fn.Type().Param(r.index).Nname.(*ir.Name)] = r.typ
-				}
-			}
-			call.Fun = fn.Nname
 		})
 	}
 }
@@ -122,7 +154,13 @@ func readTemplateBody(pkg *ir.Package, original *ir.Func, seq int) *ir.Func {
 	sig := original.Type()
 	sym := typecheck.LookupNum(".ownershipTemplate.", seq)
 	pos := original.Nname.Pos()
-	fn := ir.NewFunc(pos, pos, sym, types.NewSignature(nil, templateFields(sig.Params()), templateFields(sig.Results())))
+	fn := ir.NewFunc(pos, pos, sym, types.NewSignature(nil, templateFields(sig.RecvParams()), templateFields(sig.Results())))
+	if sig.Recv() != nil {
+		if pkg.OwnershipMethodOrigins == nil {
+			pkg.OwnershipMethodOrigins = make(map[*ir.Func]*ir.Func)
+		}
+		pkg.OwnershipMethodOrigins[fn] = original
+	}
 	fn.Nname.Defn = fn
 	fn.Pragma = ir.Noinline
 	pkg.Funcs = append(pkg.Funcs, fn)

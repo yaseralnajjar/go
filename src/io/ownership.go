@@ -180,3 +180,56 @@ func ReadAtLeast(r Reader, buf []byte, min int) (n int, err error) {
 func ReadFull(r Reader, buf []byte) (n int, err error) {
 	return ReadAtLeast(r, buf, len(buf))
 }
+
+// WriteString writes s to w. If w implements StringWriter, its
+// WriteString method is invoked directly. Otherwise Write is
+// called exactly once.
+func WriteString(w Writer, s string) (n int, err error) {
+	if sw, ok := w.(StringWriter); ok {
+		return sw.WriteString(s)
+	}
+	b := []byte(s)
+	return w.Write(b)
+}
+
+var errInvalidWrite = errors.New("invalid write result")
+
+// Copy copies from src to dst until EOF or an error. It returns the
+// number of bytes copied and the first error other than EOF.
+func Copy(dst Writer, src Reader) (int64, error) {
+	if wt, ok := src.(WriterTo); ok {
+		return wt.WriteTo(dst)
+	}
+	if rf, ok := dst.(ReaderFrom); ok {
+		return rf.ReadFrom(src)
+	}
+	// The checked library has no LimitedReader. All other sources
+	// use the same initial buffer size as copyBuffer.
+	var written int64
+	buf := make([]byte, 32*1024)
+	for {
+		nr, er := src.Read(buf)
+		if nr > 0 {
+			nw, ew := dst.Write(buf[:nr])
+			if nw < 0 || nr < nw {
+				nw = 0
+				if ew == nil {
+					ew = errInvalidWrite
+				}
+			}
+			written += int64(nw)
+			if ew != nil {
+				return written, ew
+			}
+			if nr != nw {
+				return written, ErrShortWrite
+			}
+		}
+		if er != nil {
+			if er != EOF {
+				return written, er
+			}
+			return written, nil
+		}
+	}
+}

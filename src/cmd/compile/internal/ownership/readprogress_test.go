@@ -199,3 +199,42 @@ func main(){p:=make([]byte,4);if !test(p[:0],4)&&!test(p[:1],1)&&test(p,4){print
 		})
 	}
 }
+
+// A result covers only the original nonempty argument and only until
+// the next write to either binding. A count of one is invalid for an
+// empty slice, even though it is safe in a ReadAtLeast loop.
+func TestReadPrefixes(t *testing.T) {
+	const pre = `package main
+type stream int
+func (stream) Read(b []byte)(int,error){return len(b),nil}
+func (stream) One(b []byte)(int,error){return 1,nil}
+func use(b []byte)int{return len(b)}
+func bump(p *int){*p++}
+`
+	for _, tc := range []struct{ name, body string }{
+		{"changed count", "n,_:=r.Read(b);n++;println(use(b[:n]))"},
+		{"addressed count", "n,_:=r.Read(b);bump(&n);println(use(b[:n]))"},
+		{"replaced count", "n,_:=r.Read(b);c:=make([]byte,33);n,_=r.Read(c);println(use(b[:n]))"},
+		{"exchanged headers", "c:=make([]byte,3);n,_:=r.Read(b);b,c=c,b;println(use(b[:n]))"},
+		{"other header", "c:=make([]byte,3);n,_:=r.Read(b);println(use(c[:n]))"},
+		{"empty", "c:=make([]byte,0);n,_:=r.One(c);println(use(c[:n]))"},
+		{"different lower", "n,_:=r.One(b);println(use(b[2:n]))"},
+		{"limited cap", "n,_:=r.Read(b);println(use(b[:n:2]))"},
+		{"range overwrite", "n,_:=r.Read(b);for n=range 7{};println(use(b[:n]))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", pre+"func main(){r:=stream(0);b:=make([]byte,4);_=b;"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", pre+`func main(){
+	r:=stream(1)
+	b:=make([]byte,4)
+	n,e:=r.Read(b)
+	m,f:=r.One(b)
+	println(use(b[:n]),e==nil,use(b[0:m]),f==nil)
+}`)
+	checkProfiles(t, dir, "4 true 1 true\n")
+}

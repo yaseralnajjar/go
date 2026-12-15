@@ -128,6 +128,12 @@ type Package struct {
 	// receiver and a new ownership proof in the consuming package.
 	OwnershipTemplates map[*Func]bool
 
+	// The unified reader records each private method copy at creation
+	// and separately identifies candidate calls. Ownership checks the
+	// receiver and original method of each surviving call.
+	OwnershipMethodOrigins map[*Func]*Func
+	OwnershipMethodCalls   map[*CallExpr]*Func
+
 	// OwnershipSentinels records immutable checked error variables.
 	OwnershipSentinels map[*Name]string
 

@@ -28,6 +28,7 @@ type interfaceEntry struct {
 }
 
 type interfacePlan struct {
+	guards    map[*ir.Func][]*interfaceGuard
 	templates map[*ir.Func]bool // signatures only, while exporting source bodies
 	entries   map[*ir.Func]*interfaceEntry
 	formals   map[*ir.Name]*interfaceParam
@@ -66,6 +67,19 @@ func lowerInterfaceParams(pkg *ir.Package) {
 		return
 	}
 	for _, fn := range pkg.Funcs {
+		plan.findGuards(fn)
+		for _, g := range plan.guards[fn] {
+			if instance := pkg.OwnershipMethodCalls[g.call]; instance != nil {
+				entry := plan.entries[instance]
+				src := plan.formals[g.forward]
+				if src == nil || entry == nil || len(entry.params) != 2 || entry.params[1] == nil ||
+					!types.Identical(src.name.Type(), entry.params[1].name.Type()) {
+					reject(g.call, "inconsistent method template argument")
+					return
+				}
+				src.forwards = append(src.forwards, entry.params[1])
+			}
+		}
 		for _, stmt := range fn.Body {
 			if plan.invalid(stmt, nil, nil) {
 				return
@@ -75,6 +89,11 @@ func lowerInterfaceParams(pkg *ir.Package) {
 	if p := resolveInterfaceParams(plan.params); p != nil {
 		reject(p.name, "cannot infer one concrete receiver for interface parameter")
 		return
+	}
+	for _, fn := range pkg.Funcs {
+		if !plan.selectGuards(fn) {
+			return
+		}
 	}
 	for _, fn := range pkg.Funcs {
 		if e := plan.entries[fn]; e != nil {
@@ -95,6 +114,11 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 			}
 		}
 		if p := plan.formals[x]; p != nil {
+			for _, g := range plan.guards[x.Curfn] {
+				if parent == g.test || parent == g.call && x == g.forward {
+					return false
+				}
+			}
 			// Argument positions are checked at the enclosing call.
 			if fn := directTarget(parent); plan.entries[fn] != nil || plan.templates[fn] {
 				return false

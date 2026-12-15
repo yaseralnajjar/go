@@ -191,12 +191,18 @@ func borrowedRelayUse(n, parent ir.Node) bool {
 }
 
 func frameBorrowArg(call *ir.CallExpr, arg ir.Node) bool {
-	f, ok := call.Fun.(*ir.Name)
-	if call.Op() != ir.OCALLFUNC || !ok || f.Class != ir.PFUNC || f.Sym().Pkg == ir.Pkgs.Runtime {
+	if call.Op() != ir.OCALLFUNC {
+		return false
+	}
+	if sel, ok := call.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR {
+		if !directErrorCall(call) || !frameErrorResults(errorTarget(call)) {
+			return false
+		}
+	} else if f, ok := call.Fun.(*ir.Name); !ok || f.Class != ir.PFUNC || f.Sym().Pkg == ir.Pkgs.Runtime {
 		return false
 	}
 	for i, a := range call.Args {
-		if a == arg && i < f.Type().NumParams() && types.Identical(arg.Type(), f.Type().Param(i).Type) {
+		if a == arg && i < call.Fun.Type().NumParams() && types.Identical(arg.Type(), call.Fun.Type().Param(i).Type) {
 			return true
 		}
 	}

@@ -219,6 +219,7 @@ func FuzzErrorMethodDirectory(f *testing.F) {
 			f.Add(data)
 		}
 	}
+	f.Add(header + "\x01A\x00\x01B\x01" + string([]byte{staticErrorResult | 64, 0}))
 	f.Add(header + "\x01A\x01\x01\x01B\x01\x00")
 	f.Add(header + "\x01A\x00\x01B\x01\x00\x01")
 	f.Add(header + "\x01A\x00\x01B\x81\x00" + string([]byte{staticErrorResult, 1}))
@@ -268,7 +269,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 	word := makeMethod(types.Types[types.TINT])
 	wide := makeMethod(types.Types[types.TINT64])
 	header := methodMagic + string([]byte{objabi.OwnershipVersion, 4}) + "Read"
-	for _, kind := range []byte{staticErrorResult, boundedReadResult} {
+	for _, kind := range []byte{staticErrorResult, boundedReadResult, staticErrorResult | 64, boundedReadResult | 64} {
 		for bits := range byte(4) {
 			f.Add(header + string([]byte{2, kind, bits}))
 		}
@@ -281,7 +282,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 		for _, m := range []*types.Field{word, wide} {
 			typecheck.Target = &ir.Package{}
 			omitted := body == "\x00"
-			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (body[1] == staticErrorResult || m == word && body[1] == boundedReadResult) && body[2] < 4)
+			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (body[1]&^64 == staticErrorResult || m == word && body[1]&^64 == boundedReadResult) && body[2] < 4)
 			methods := []*types.Field{m}
 			err := ReadMethodSummaries(strings.NewReader(data), methods)
 			fact, found := typecheck.Target.OwnershipSummaries[m.Nname.(*ir.Name).Func]
@@ -291,7 +292,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 			if !want {
 				continue
 			}
-			if found && (!fact.ErrorResult || fact.BoundedRead != (body[1] == boundedReadResult) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
+			if found && (!fact.ErrorResult || fact.BoundedRead != (body[1]&128 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
 				t.Fatalf("wrong facts for %x", data)
 			}
 			var encoded bytes.Buffer
@@ -387,6 +388,61 @@ func FuzzSliceMethodDirectory(f *testing.F) {
 		WriteMethodSummaries(&buf, methods)
 		if buf.String() != data {
 			t.Fatalf("wrote %x for %x", buf.Bytes(), data)
+		}
+	})
+}
+
+// Mix an optional method with a regular effect record. A malformed
+// suffix must leave neither an effect nor a request to read a body.
+func FuzzOptionalMethodDirectory(f *testing.F) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	f.Cleanup(func() { typecheck.Target = prev })
+	pos := src.NoXPos
+	pkg := types.NewPkg("optional.test", "optional")
+	word := types.Types[types.TINT]
+	recv := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Sink")))
+	recv.SetUnderlying(word)
+	iface := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Source")))
+	iface.SetUnderlying(types.NewInterface([]*types.Field{types.NewField(pos, pkg.Lookup("Read"), types.NewSignature(types.FakeRecv(), nil, nil))}))
+	types.CalcSize(iface)
+	method := func(name string, arg *types.Type) *types.Field {
+		r := types.NewField(pos, pkg.Lookup("s"), recv)
+		p := types.NewField(pos, pkg.Lookup("x"), arg)
+		sig := types.NewSignature(r, []*types.Field{p}, nil)
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Sink."+name), sig)
+		m := types.NewField(pos, pkg.Lookup(name), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	a, b := method("A", iface), method("B", types.NewPtr(word))
+	methods := []*types.Field{a, b}
+	fnA, fnB := a.Nname.(*ir.Name).Func, b.Nname.(*ir.Name).Func
+	header := methodMagic + string([]byte{objabi.OwnershipVersion, 1, 'A'})
+	for _, body := range []string{"\x00\x01B\x00", "\x01\x01B\x00", "\x00\x01B\x02\x00", "\x01\x01B\x02\x02", "\x02\x01B\x00", "\x81\x00\x01B\x00", "\x01\x01B\x02\x03"} {
+		f.Add(header + body)
+	}
+	f.Fuzz(func(t *testing.T, data string) {
+		body, ok := strings.CutPrefix(data, header)
+		valid := ok && len(body) >= 4 && body[0] <= 1 && body[1:3] == "\x01B" && (body[3:] == "\x00" || body[3:] == "\x02\x00" || body[3:] == "\x02\x02")
+		typecheck.Target = &ir.Package{}
+		err := ReadMethodSummaries(strings.NewReader(data), methods)
+		wantTemplate := valid && body[0] == 1
+		wantSummary := valid && body[3] == 2
+		templates, facts := typecheck.Target.OwnershipTemplates, typecheck.Target.OwnershipSummaries
+		_, published := facts[fnB]
+		if (err == nil) != valid || templates[fnA] != wantTemplate || templates[fnB] || published != wantSummary {
+			t.Fatalf("directory %x: %v, templates %v, effects %v", data, err, templates, facts)
+		}
+		if _, ok := facts[fnA]; ok {
+			t.Fatal("template has callable summary")
+		}
+		if valid {
+			var buf bytes.Buffer
+			WriteMethodSummaries(&buf, methods)
+			if buf.String() != data {
+				t.Fatalf("changed %x to %x", data, buf.Bytes())
+			}
 		}
 	})
 }

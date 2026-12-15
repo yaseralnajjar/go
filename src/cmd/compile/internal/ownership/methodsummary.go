@@ -22,26 +22,39 @@ import (
 // the names and arities so a reordering cannot silently rebind effects.
 const methodMagic = "GoM2"
 
-// Only the method directory carries this refinement. A nonempty
-// argument bounds the returned count as well as the next slice offset.
-const boundedReadResult = staticErrorResult | 1<<7
+// Only the method directory carries these independent refinements.
+// A nonempty buffer can bound a read count even if the method observes
+// capacity. A capacity-independent method need not return a count.
+const (
+	boundedReadResult  = staticErrorResult | 1<<7
+	methodElementsOnly = 1 << 6
+)
 
 // WriteMethodSummaries binds every supported method to the checked
 // body. A zero arity is reserved for an omitted declaration. Every
-// callable method has at least one argument, the receiver.
+// callable method has at least one argument, the receiver. For a
+// method with an interface parameter the signature determines a
+// different record. A one requests a body, with no effect bits.
 func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 	started := false
 	var tmp [binary.MaxVarintLen64]byte
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		if !supportedMethod(fn) {
+		template := methodTemplateSignature(fn)
+		if !template && !supportedMethod(fn) {
 			continue
 		}
 		fact, ok := typecheck.Target.OwnershipSummaries[fn]
 		count := len(fn.Type().RecvParams())
-		if !ok && len(fn.Body) == 0 {
+		if template {
+			count = 0
+			if typecheck.Target.OwnershipTemplates[fn] {
+				count = 1
+			}
+		} else if !ok && len(fn.Body) == 0 {
 			count = 0
 		} else if !ok || fact.ErrorResult != errorSignature(m.Type) || fact.BoundedRead && !readCountSignature(m.Type) ||
+			fact.ElementsOnly && !sliceReceiverOnly(fn) && !(fact.ErrorResult && errorBufferMethod(m.Type)) ||
 			fact.Unwinds || fact.Result != 0 || fact.MinLength != 0 && !validPrefix(fn, fact) || len(fact.ReadOnly) != (count+7)/8 ||
 			len(fact.ReceiverFields) != (receiverFieldCount(fn)+7)/8 {
 			base.ErrorfAt(fn.Pos(), 0, "ownership: missing checked method body for %v", fn)
@@ -55,12 +68,18 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(len(m.Sym.Name))))
 		w.WriteString(m.Sym.Name)
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(count)))
+		if template {
+			continue
+		}
 		if count != 0 && fact.ErrorResult {
+			kind := byte(staticErrorResult)
 			if fact.BoundedRead {
-				w.WriteByte(boundedReadResult)
-			} else {
-				w.WriteByte(staticErrorResult)
+				kind = boundedReadResult
 			}
+			if fact.ElementsOnly {
+				kind |= methodElementsOnly
+			}
+			w.WriteByte(kind)
 		}
 		if count != 0 && prefixCandidate(fn) {
 			w.Write(binary.AppendUvarint(tmp[:0], fact.MinLength))
@@ -88,10 +107,11 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		return errors.New("invalid method summary header")
 	}
 	facts := make(map[*ir.Func]ir.OwnershipSummary)
+	var templates []*ir.Func
 	seen := false
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		if !supportedMethod(fn) {
+		if !supportedMethod(fn) && !methodTemplateSignature(fn) {
 			continue
 		}
 		size, ok := summaryUint(r)
@@ -108,12 +128,23 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		if ok && count == 0 {
 			continue
 		}
+		if methodTemplateSignature(fn) {
+			if !ok || count != 1 {
+				return errors.New("invalid method template")
+			}
+			templates = append(templates, fn)
+			continue
+		}
 		if !ok || count != uint64(len(params)) {
 			return errors.New("invalid method arity")
 		}
 		var fact ir.OwnershipSummary
 		if errorSignature(fn.Type()) {
 			kind, err := r.ReadByte()
+			if kind&methodElementsOnly != 0 && errorBufferMethod(fn.Type()) {
+				fact.ElementsOnly = true
+				kind &^= methodElementsOnly
+			}
 			if err == nil && kind == boundedReadResult && readCountSignature(fn.Type()) {
 				fact.BoundedRead = true
 			} else if err != nil || kind != staticErrorResult {
@@ -165,6 +196,9 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 	}
 	if r.Len() != 0 || !seen {
 		return errors.New("invalid method directory length")
+	}
+	for _, fn := range templates {
+		markTemplate(typecheck.Target, fn)
 	}
 	for fn, fact := range facts {
 		saveSummary(typecheck.Target, fn, fact)

@@ -168,7 +168,7 @@ func (a *fixedAudit) validViewTuple(proof ir.OwnershipViewCall, call *ir.CallExp
 		return false
 	}
 	inner := resultCallInit(as.Rhs[0])
-	if parent != inner || !viewTemps(proof.Caller, proof.Callee.Type(), inner, as.Rhs) {
+	if parent != inner || !verifiedResultTemps(proof.Caller, proof.Callee.Type(), inner, as.Rhs) {
 		return false
 	}
 	var outputs [2]*ir.Name
@@ -183,34 +183,6 @@ func (a *fixedAudit) validViewTuple(proof ir.OwnershipViewCall, call *ir.CallExp
 		outputs[i] = p
 	}
 	return outputs == proof.Outputs
-}
-
-// Reconstruct the result-to-temporary correspondence independently of
-// checkResultTemps. No declaration, conversion or use may be substituted.
-func viewTemps(fn *ir.Func, sig *types.Type, inner *ir.AssignListStmt, values ir.Nodes) bool {
-	if len(inner.Lhs) != len(values) || len(inner.Init()) != len(values) || sig.NumResults() != len(values) {
-		return false
-	}
-	for i, v := range values {
-		if i == 0 && inner.Def {
-			conv, ok := v.(*ir.ConvExpr)
-			if !ok || conv.Op() != ir.OCONVNOP || conv.Type() != conv.X.Type() || resultCallInit(conv) != inner {
-				return false
-			}
-			v = conv.X
-		}
-		tmp, ok := v.(*ir.Name)
-		if !ok || tmp != inner.Lhs[i] || tmp.Curfn != fn || !tmp.AutoTemp() || tmp.Class != ir.PAUTO ||
-			tmp.Addrtaken() || tmp.Esc() == ir.EscHeap || !types.Identical(tmp.Type(), sig.Result(i).Type) {
-			return false
-		}
-		decl, ok := inner.Init()[i].(*ir.Decl)
-		if !ok || decl.X != tmp || len(decl.Init()) != 0 || slices.Contains(inner.Lhs[:i], v) ||
-			inner.Def && tmp.Defn != inner || !inner.Def && tmp.Defn != nil {
-			return false
-		}
-	}
-	return true
 }
 
 // A direct return must forward every result of one checked call in
@@ -237,7 +209,7 @@ func forwardTuple(fn *ir.Func, ret *ir.ReturnStmt) (*ir.CallExpr, *ir.AssignList
 	}
 	target := directTarget(call)
 	if !typecheck.Target.OwnershipSummaries[target].View.Dynamic || !sliceTupleType(target.Type()) ||
-		!viewTemps(fn, target.Type(), inner, values) {
+		!verifiedResultTemps(fn, target.Type(), inner, values) {
 		return nil, nil
 	}
 	for i, r := range fn.Type().Results() {

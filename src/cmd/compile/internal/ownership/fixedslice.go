@@ -136,7 +136,7 @@ func fixedCallee(call *ir.CallExpr) (ir.OwnershipSummary, bool) {
 
 func fixedHost(fn *ir.Func) bool {
 	if fn.OClosure != nil || fn.Wrapper() || fn.IsPackageInit() || fn.RangeParent != nil ||
-		len(fn.Body) == 0 || !scalarResults(fn.Type()) && !ownsString(fn) {
+		len(fn.Body) == 0 || !scalarResults(fn.Type()) && !ownsString(fn) && !frameErrorResults(fn) {
 		return false
 	}
 	for _, f := range fn.Type().RecvParams() {
@@ -308,4 +308,11 @@ func checkFixedFactories(pkg *ir.Package) {
 	if len(pkg.OwnershipFixedLengths) != 0 && base.Errors() == 0 {
 		base.Errorf("ownership: missing fixed slice factory after escape analysis")
 	}
+}
+
+// An error certificate proves both trailing strings refer to static
+// storage. No string header can retain bytes from a released frame.
+func frameErrorResults(fn *ir.Func) bool {
+	return fn != nil && typecheck.Target.OwnershipSummaries[fn].ErrorResult && checkedErrorSignature(fn.Type()) &&
+		(fn.Type().NumResults() == 2 || scalar(fn.Type().Result(0).Type))
 }

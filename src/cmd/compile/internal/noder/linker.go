@@ -200,6 +200,16 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 		l.relocCommon(pr, wext, pkgbits.SectionObjExt, idx)
 	}
 
+	// A transitive reference from an imported template can name a
+	// declaration the intermediate package never read. Preserve its
+	// serialized body with the relocated object. The receiving compiler
+	// must still validate the declaration and its ownership extension.
+	if base.Flag.Ownership && !local && tag == pkgbits.ObjFunc && obj == nil {
+		if pri, ok := importBodyReader[sym]; ok {
+			l.bodies[sym] = l.relocIdx(pri.pr, pkgbits.SectionBody, pri.idx)
+		}
+	}
+
 	// Check if we need to export the inline bodies for functions and
 	// methods.
 	if obj != nil {
@@ -228,7 +238,8 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 	assert(obj.Op() == ir.ONAME && obj.Class == ir.PFUNC)
 
 	fn := obj.Func
-	if fn.Inl == nil && !(base.Flag.Ownership && local && typecheck.Target.OwnershipTemplates[fn]) {
+	template := base.Flag.Ownership && typecheck.Target.OwnershipTemplates[fn]
+	if fn.Inl == nil && !template {
 		return // neither an inline body nor a checked template
 	}
 
@@ -241,7 +252,7 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 	//
 	// TODO(mdempsky): Reimplement the reachable method crawling logic
 	// from typecheck/crawler.go.
-	exportBody := local || fn.Inl.HaveDcl
+	exportBody := local || template || fn.Inl.HaveDcl
 	if !exportBody {
 		return
 	}
@@ -254,6 +265,10 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 	}
 
 	pri, ok := bodyReaderFor(fn)
+	if !ok && template {
+		base.ErrorfAt(obj.Pos(), 0, "ownership: missing interface template body for %v", obj)
+		return
+	}
 	assert(ok)
 	l.bodies[sym] = l.relocIdx(pri.pr, pkgbits.SectionBody, pri.idx)
 }

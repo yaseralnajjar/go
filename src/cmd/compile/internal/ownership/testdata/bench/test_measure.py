@@ -3,6 +3,7 @@
 # license that can be found in the LICENSE file.
 
 import itertools
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -48,6 +49,30 @@ class MeasurementTest(unittest.TestCase):
             observe.assert_called_once()
             elapsed, peak, cpu = measure.execute(argv)
             self.assertEqual(peak, 128)
+
+    def test_sampler_cpu(self):
+        original = os.sched_getaffinity(0)
+        if len(original) < 2:
+            self.skipTest("requires two CPUs")
+        worker, observer = sorted(original)[:2]
+
+        def observe(pid):
+            self.assertEqual(os.sched_getaffinity(0), {observer})
+            return 64
+
+        check = f"import os, sys; sys.exit(os.sched_getaffinity(0) != {{{worker}}})"
+        argv = [sys.executable, "-c", check]
+        try:
+            os.sched_setaffinity(0, {worker})
+            with patch.object(measure, "resident_peak", side_effect=observe):
+                self.assertEqual(measure.run_once(argv, sample=True, sampler_cpu=observer), 64)
+            self.assertEqual(os.sched_getaffinity(0), {worker})
+            with patch.object(measure, "resident_peak", side_effect=RuntimeError):
+                with self.assertRaises(RuntimeError):
+                    measure.run_once(argv, sample=True, sampler_cpu=observer)
+            self.assertEqual(os.sched_getaffinity(0), {worker})
+        finally:
+            os.sched_setaffinity(0, original)
 
     def test_failure(self):
         for sample in (False, True):

@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v61 | Required for wider use |
+| Area | Available in v62 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -25,6 +25,16 @@ The [Linux CI run for v57](https://github.com/yaseralnajjar/go/actions/runs/4952
 The [Linux CI run for v59](https://github.com/yaseralnajjar/go/actions/runs/49548424302) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [d3bdb806](https://github.com/yaseralnajjar/go/commit/d3bdb806165c98c95a526b88562334880b0825ec). Later revisions require their own runs.
 
 The [Linux CI run for v60](https://github.com/yaseralnajjar/go/actions/runs/49560227159) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [07ae5ed6](https://github.com/yaseralnajjar/go/commit/07ae5ed6fc5202598c23dc14e6c48e93a7320605). Later revisions require their own runs.
+
+The [Linux CI run for v61](https://github.com/yaseralnajjar/go/actions/runs/49575152697) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [404cbbbd](https://github.com/yaseralnajjar/go/commit/404cbbbdd0e37c4a237b075b867175ec69f4feb4). Later revisions require their own runs.
+
+**Optional methods and queue histories on v62.** The [interface checker](interfaceguard.go) resolves leading optional-method guards in order. [Method bodies](../noder/ownershiptemplate.go) can borrow an interface argument through a local specialization. A [cross-package test](copyio_test.go) passes both endpoints of a copy through three helper packages, then follows the source’s WriteTo call to the destination’s WriteString method. The compiler rechecks each selected method against its original declaration.
+
+A [copy matrix](copyio_test.go) compares 48 reader and writer combinations with ordinary Go, including partial writes, invalid counts, EOF with data and error precedence. The [allocation ledger](ledger_linux_amd64_test.go) checked all 16 MiB of the streaming workload with zero logical heap acquisitions in each profile. The writer workload released 32,768 independent copies with one 64-byte buffer live at peak. The [directory fuzzers](methodsummary_test.go) each ran 500,000 inputs for read-count effects and optional method declarations.
+
+The [scheduler model](../../../../runtime/ownership_schedule_linux_amd64_test.go) checked 109,752 prefixes with and without race instrumentation. The model limits arrivals to four. Its successful runs do not establish progress under arbitrary concurrent schedules.
+
+Both compiler profiles passed 7,709 tests and subtests without skips. All 171 workloads ran at each GOAMD64 level. The 684 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v62-results.json) accepted 95 of 96 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Borrowed results, entry updates and guarded recovery on v61.** The [field parser](testdata/bench/fields/main.go) splits 65,536 records with no logical heap allocations. The [ledger](ledger_linux_amd64_test.go) checks a separate 131,073-byte owned buffer across 64 alternating misses and hits in each profile. Exactly one allocation was live at peak. The [split tests](viewtuple_test.go) compare nil, capacity and write visibility. They cover ordinary and generic forwarding, intermediate subslices, overlap and growth. The [post-escape checks](dynamicview_internal_test.go) reject reordered, duplicated, escaping and misdeclared result temporaries.
 

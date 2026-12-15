@@ -1,0 +1,192 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership
+
+package runtime_test
+
+import (
+	"fmt"
+	"runtime"
+	"testing"
+)
+
+// Each arrival starts one operation. IDs are assigned in arrival order.
+// A negative step cancels the corresponding parked worker. Zero closes
+// the channel once no sender can race the close.
+const (
+	scheduleClose = iota
+	scheduleSend
+	scheduleRecv
+	scheduleSelectSend
+	scheduleSelectRecv
+)
+
+// The oracle needs neither links nor a ring. The first nonzero waiter
+// with the desired operation is the oldest. Direct operations take
+// precedence over selectors in the scheduler's current queue policy.
+type scheduleModel struct {
+	closed            bool
+	capacity, arrived int
+	wait              [4]int
+	queue             []int
+}
+
+func (m *scheduleModel) first(op int) int {
+	for _, want := range []int{op, op + 2} {
+		for i, other := range m.wait {
+			if other == want {
+				return i + 1
+			}
+		}
+	}
+	return 0
+}
+
+func (m *scheduleModel) ready(send bool) bool {
+	if send {
+		return len(m.queue) < m.capacity || m.first(scheduleRecv) != 0
+	}
+	return m.closed || len(m.queue) != 0 || m.first(scheduleSend) != 0
+}
+
+// A full buffer and a parked sender act like an append followed by
+// removal of the oldest value. For capacity zero they rendezvous.
+func (m *scheduleModel) advance(op int) (peer, value int) {
+	m.arrived++
+	id := m.arrived
+	send := op == scheduleSend || op == scheduleSelectSend
+	if !m.ready(send) {
+		m.wait[id-1] = op
+		return -1, 0
+	}
+	if send {
+		peer = m.first(scheduleRecv)
+		if peer == 0 {
+			m.queue = append(m.queue, id)
+		}
+	} else {
+		peer = m.first(scheduleSend)
+		if peer != 0 {
+			m.queue = append(m.queue, peer)
+		}
+		value = m.queue[0]
+		m.queue = m.queue[1:]
+	}
+	if peer != 0 {
+		m.wait[peer-1] = 0
+	}
+	return
+}
+
+// Replaying each prefix keeps the oracle independent of how the runtime
+// represents parked nodes. In particular no runtime pointer is copied
+// when exploring a different continuation of the same prefix.
+func checkSchedule(capacity int, pointers bool, steps []int) (scheduleModel, error) {
+	runtime.OwnershipScheduleInit(capacity, pointers)
+	m := scheduleModel{capacity: capacity}
+	check := func() error {
+		for _, send := range []bool{false, true} {
+			if m.closed && send {
+				continue
+			}
+			if got := runtime.OwnershipScheduleReady(send); got != m.ready(send) {
+				return fmt.Errorf("send=%t ready=%t, model %+v", send, got, m)
+			}
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return m, err
+	}
+	for i, op := range steps {
+		switch {
+		case op < 0:
+			if !runtime.OwnershipScheduleCancel(-op) {
+				return m, fmt.Errorf("cancel %d left offers", -op)
+			}
+			m.wait[-op-1] = 0
+		case op == scheduleClose:
+			m.closed = true
+			runtime.OwnershipScheduleClose()
+			for {
+				want := m.first(scheduleRecv)
+				if want == 0 {
+					break
+				}
+				got, _ := runtime.OwnershipScheduleMatch(0, true)
+				if got != want {
+					return m, fmt.Errorf("close matched worker %d, want %d", got, want)
+				}
+				m.wait[want-1] = 0
+			}
+		default:
+			send := op == scheduleSend || op == scheduleSelectSend
+			blocked := !m.ready(send)
+			peer, value := m.advance(op)
+			if blocked && op >= scheduleSelectSend {
+				runtime.OwnershipSchedulePark(m.arrived, send)
+			} else if got, v := runtime.OwnershipScheduleMatch(m.arrived, send); got != peer || v != value {
+				return m, fmt.Errorf("step %d matched (%d,%d), want (%d,%d)", i, got, v, peer, value)
+			}
+		}
+		if err := check(); err != nil {
+			return m, fmt.Errorf("step %d: %w", i, err)
+		}
+	}
+	for i, op := range m.wait {
+		if op != 0 && !runtime.OwnershipScheduleCancel(i+1) {
+			return m, fmt.Errorf("cleanup left offers at %d", i+1)
+		}
+	}
+	for _, want := range m.queue {
+		if id, v := runtime.OwnershipScheduleMatch(0, false); id != 0 || v != want {
+			return m, fmt.Errorf("drain matched (%d,%d), want (0,%d)", id, v, want)
+		}
+	}
+	if !runtime.OwnershipScheduleFinish() {
+		return m, fmt.Errorf("stranded registration or message")
+	}
+	return m, nil
+}
+
+func TestOwnershipSchedules(t *testing.T) {
+	for capacity := range 3 {
+		for _, pointers := range []bool{false, true} {
+			t.Run(fmt.Sprintf("capacity%d/pointers%t", capacity, pointers), func(t *testing.T) {
+				var visited int
+				var visit func([]int)
+				visit = func(steps []int) {
+					m, err := checkSchedule(capacity, pointers, steps)
+					if err != nil {
+						t.Fatalf("%v: %v", steps, err)
+					}
+					visited++
+					if m.arrived < len(m.wait) && (!m.closed || len(m.queue) > 0) {
+						for op := scheduleSend; op <= scheduleSelectRecv; op++ {
+							if !m.closed || op == scheduleRecv || op == scheduleSelectRecv {
+								visit(append(steps, op))
+							}
+						}
+					}
+					if !m.closed && m.first(scheduleSend) == 0 {
+						visit(append(steps, scheduleClose))
+					}
+					for i, op := range m.wait {
+						if op != 0 {
+							visit(append(steps, -(i + 1)))
+						}
+					}
+				}
+				visit(nil)
+				// Count prefixes as well as complete histories. Cancellation
+				// can follow any blocked operation, including the fourth.
+				if want := [...]int{27380, 14390, 13106}[capacity]; visited != want {
+					t.Fatalf("visited %d schedules, want %d", visited, want)
+				}
+				t.Logf("%d schedules", visited)
+			})
+		}
+	}
+}

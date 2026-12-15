@@ -264,6 +264,12 @@ func (a *fixedAudit) frameInitializer(n ir.Node) bool {
 		if call := viewTuple(a.tuple); call != nil && resultCallInit(a.tuple.Rhs[0]) == as {
 			return typecheck.Target.OwnershipViews[call].Tuple == a.tuple
 		}
+		if as.Op() == ir.OAS2FUNC && len(as.Rhs) == 1 {
+			call, _ := as.Rhs[0].(*ir.CallExpr)
+			if directErrorCall(call) && frameErrorResults(errorTarget(call)) {
+				return a.tuple != nil && as.Def && verifiedResultTemps(a.viewCaller, call.Fun.Type(), as, a.tuple.Rhs)
+			}
+		}
 		for _, dst := range as.Lhs {
 			if !ir.IsBlank(dst) && !scalar(dst.Type()) {
 				return false
@@ -805,14 +811,16 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				if len(s.Init()) != 0 {
 					a.fail(s, "return initializer after release")
 				}
-				for _, v := range s.Results {
+				for i, v := range s.Results {
 					// A failure edge returns zero values and a failure
 					// bit. Literal scalars cannot read released storage.
 					if v.Op() == ir.OLITERAL && scalar(v.Type()) && len(v.Init()) == 0 {
 						continue
 					}
 					p, ok := v.(*ir.Name)
-					if !ok || (!p.AutoTemp() && p.Class != ir.PPARAMOUT) || !scalar(p.Type()) && transferred == nil {
+					static := frameErrorResults(a.viewCaller) && len(s.Results) == a.viewCaller.Type().NumResults() &&
+						i >= len(s.Results)-2 && v.Type() == types.Types[types.TSTRING]
+					if !ok || (!p.AutoTemp() && p.Class != ir.PPARAMOUT) || !scalar(p.Type()) && transferred == nil && !static {
 						a.fail(s, "return reads storage after release")
 					}
 				}

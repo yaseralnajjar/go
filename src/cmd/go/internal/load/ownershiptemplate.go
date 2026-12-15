@@ -6,6 +6,7 @@ package load
 
 import (
 	"go/ast"
+	"go/token"
 	"maps"
 	"slices"
 )
@@ -31,8 +32,23 @@ type templateGraph map[templateFunc]templateUses
 func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Package, dots []*Package) {
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || !fn.Name.IsExported() || fn.Body == nil || fn.Type.TypeParams != nil {
+		if !ok || !fn.Name.IsExported() || fn.Body == nil || fn.Type.TypeParams != nil {
 			continue
+		}
+		key := templateFunc{p, fn.Name.Name}
+		if fn.Recv != nil {
+			// Only methods with a single named interface argument
+			// can be specialized. A type alias can hide that interface.
+			args := fn.Type.Params.List
+			if len(args) != 1 || len(args[0].Names) != 1 {
+				continue
+			}
+			switch ast.Unparen(args[0].Type).(type) {
+			case *ast.Ident, *ast.SelectorExpr:
+			default:
+				continue
+			}
+			key.name = "." + key.name
 		}
 		params := make(map[string]bool)
 		for _, field := range fn.Type.Params.List {
@@ -47,7 +63,16 @@ func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Packa
 			id, ok := ast.Unparen(e).(*ast.Ident)
 			return ok && params[id.Name]
 		}
-		var u templateUses
+		var optional []string
+		for _, stmt := range fn.Body.List {
+			name := optionalReceiver(stmt, param)
+			if name == "" {
+				break
+			}
+			optional = append(optional, name)
+		}
+		// Several receiver types can share a method name.
+		u := g[key]
 		for n := range ast.Preorder(fn.Body) {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -58,11 +83,11 @@ func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Packa
 				if !fun.Sel.IsExported() {
 					continue
 				}
-				if param(fun.X) {
+				receiver, _ := ast.Unparen(fun.X).(*ast.Ident)
+				if param(fun.X) || receiver != nil && slices.Contains(optional, receiver.Name) {
 					u.methods = append(u.methods, "."+fun.Sel.Name)
 				}
-				id, ok := ast.Unparen(fun.X).(*ast.Ident)
-				if ok && imports[id.Name] != nil && slices.ContainsFunc(call.Args, param) {
+				if id := receiver; id != nil && imports[id.Name] != nil && slices.ContainsFunc(call.Args, param) {
 					u.forward = append(u.forward, templateFunc{imports[id.Name], fun.Sel.Name})
 				}
 			case *ast.Ident:
@@ -75,9 +100,28 @@ func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Packa
 			}
 		}
 		if len(u.methods)+len(u.forward) != 0 {
-			g[templateFunc{p, fn.Name.Name}] = u
+			g[key] = u
 		}
 	}
+}
+
+// A helper can invoke an optional method through a fresh receiver in
+// a leading comma-ok assertion. Keep that selector in the method set.
+func optionalReceiver(stmt ast.Stmt, param func(ast.Expr) bool) string {
+	guard, ok := stmt.(*ast.IfStmt)
+	if !ok {
+		return ""
+	}
+	as, ok := guard.Init.(*ast.AssignStmt)
+	if !ok || as.Tok != token.DEFINE || len(as.Lhs) != 2 || len(as.Rhs) != 1 {
+		return ""
+	}
+	v, named := as.Lhs[0].(*ast.Ident)
+	test, ok := ast.Unparen(as.Rhs[0]).(*ast.TypeAssertExpr)
+	if !ok || !named || !param(test.X) {
+		return ""
+	}
+	return v.Name
 }
 
 func (g templateGraph) retainMethods(app *Package, uses map[*Package]map[string]bool) {
@@ -98,7 +142,18 @@ func (g templateGraph) retainMethods(app *Package, uses map[*Package]map[string]
 		seen[f] = true
 		u := g[f]
 		for _, name := range u.methods {
+			if methods[name] {
+				continue
+			}
 			methods[name] = true
+			// A chosen method can forward a second interface into
+			// another package, as in Copy, WriteTo and WriteString.
+			for _, dep := range app.Internal.Imports {
+				key := templateFunc{dep, name}
+				if _, ok := g[key]; ok {
+					work = append(work, key)
+				}
+			}
 		}
 		work = append(work, u.forward...)
 	}
