@@ -278,7 +278,7 @@ func frameViewUse(n, parent ir.Node) bool {
 	return false
 }
 
-func checkFrameUses(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt) {
+func checkFrameUses(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, inputs map[*ir.StructKeyExpr]*ir.Name) {
 	var visit func(ir.Node, ir.Node)
 	visit = func(n, parent ir.Node) {
 		if as, ok := n.(*ir.AssignStmt); ok {
@@ -302,6 +302,9 @@ func checkFrameUses(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt) {
 			}
 		}
 		if p, ok := n.(*ir.Name); ok && defs[p] != nil && !allowedFrameUse(p, parent, defs[p]) {
+			if k, ok := parent.(*ir.StructKeyExpr); ok && inputs[k] == p && k.Value == p {
+				return
+			}
 			// bind diagnoses moves and reassignments at their source.
 			if parent.Op() != ir.OAS && parent.Op() != ir.OSEND {
 				reject(parent, "unsupported use of a fixed allocation owner")

@@ -72,6 +72,47 @@ func TestFrameViewAudit(t *testing.T) {
 			}
 		})
 	}
+	// A reader carries a borrowed header inside a stack record. Give
+	// the audit a fresh binding and no information from source inference.
+	record := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("reader")))
+	field := types.NewField(pos, pkg.Lookup("data"), slice)
+	record.SetUnderlying(types.NewStruct([]*types.Field{field}))
+	types.CalcSize(record)
+	r := ir.NewNameAt(pos, pkg.Lookup("r"), record.PtrTo())
+	r.Class, r.Curfn = ir.PAUTO, fn
+	k := ir.NewStructKeyExpr(pos, field, s)
+	lit := ir.NewCompLitExpr(pos, ir.OSTRUCTLIT, record, ir.Nodes{k})
+	lit.SetTypecheck(1)
+	ptr := ir.NewAddrExpr(pos, lit)
+	ptr.SetType(r.Type())
+	start := ir.NewAssignStmt(pos, r, ptr)
+	start.Def, r.Defn = true, start
+	inspect := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{r})
+	for _, tc := range []struct {
+		name  string
+		body  ir.Nodes
+		valid bool
+	}{
+		{"reader before drop", ir.Nodes{start, inspect, drop}, true},
+		{"reader after drop", ir.Nodes{start, drop, inspect}, false},
+		{"reader after growth", ir.Nodes{start, grow, inspect}, false},
+		{"reader branch", ir.Nodes{start, arm(drop), inspect}, false},
+		{"reader branch exits", ir.Nodes{start, arm(drop, early), inspect}, true},
+		{"reader backedge", ir.Nodes{start, loop(inspect, drop)}, false},
+		{"reader late binding", ir.Nodes{drop, start, inspect}, false},
+		{"reader bypass", ir.Nodes{arm(start), inspect}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn.Body = tc.body
+			a := fixedAudit{owners: map[*ir.Name]frameOwner{s: {def: ir.NewAssignStmt(pos, s, nil), bytes: 256}}, statements: map[ir.Node]ir.Node{start: fn}}
+			a.findViews(fn)
+			a.verifyViews(fn)
+			if a.views[r] != (viewBinding{s, r, s}) || !a.viewSource(s, k) || (a.problem == "") != tc.valid {
+				t.Fatalf("reader audit: %q", a.problem)
+			}
+		})
+	}
+
 	w := local("w")
 	sub := ir.NewAssignStmt(pos, w, v)
 	sub.Def = true

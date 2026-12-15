@@ -1107,14 +1107,19 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 			return
 		}
 		const page = ownershipabi.StackPageSize
-		depth := (height + sc.callSize + page - 1) & -page
-		sizes[i].initial = max(ownershipabi.StackSize, depth)
+		depth := height + sc.callSize
+		reservation := (depth + page - 1) & -page
+		sizes[i].initial = max(ownershipabi.StackSize, reservation)
 		sizes[i].step = heights.recursiveStep(tramp)
 		// Use the full trampoline graph, including every launch target.
 		// A recursive edge cuts the graph, so its depth cannot establish
 		// a fixed bound on the bytes touched by an entire activation.
 		if root.role == "worker" && sizes[i].step == 0 {
-			workerClear = depth
+			// The reservation needs whole pages for mprotect.
+			// A reused stack has the same fixed maximum depth on
+			// every dispatch, including the initial return slot.
+			const align = ownershipabi.StackClearAlign
+			workerClear = (depth + align - 1) & -align
 		}
 	}
 	for _, s := range ctxt.Textp {

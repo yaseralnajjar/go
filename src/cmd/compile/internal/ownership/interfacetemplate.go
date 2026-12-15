@@ -57,7 +57,7 @@ func methodTemplateSignature(fn *ir.Func) bool {
 		return false
 	}
 	t := r.Type
-	if pointer(t) {
+	if pointer(t) || borrowedRecord(t) {
 		t = t.Elem()
 	}
 	// Classification must not depend on whether the declaring
@@ -68,12 +68,15 @@ func methodTemplateSignature(fn *ir.Func) bool {
 		}
 	}
 	_, name := types.SplitMethSuffix(fn.Sym().Name)
-	return len(name) > 1 && types.IsExported(name[1:]) && t.Sym() != nil && !t.IsFullyInstantiated() && plain(t)
+	return len(name) > 1 && types.IsExported(name[1:]) && t.Sym() != nil && !t.IsFullyInstantiated() && (plain(t) || borrowedRecord(r.Type))
 }
 
 // MethodTemplateBody identifies local methods whose calls need a
 // specialized function with an explicit receiver.
 func MethodTemplateBody(fn *ir.Func) bool {
+	if resetMethod(fn) {
+		return resetBody(fn) != nil
+	}
 	return concreteDeclaration(fn) && methodTemplateSignature(fn) && fn.Sym().Linkname == "" && fn.Pragma&^ir.Noinline == 0 &&
 		fn.Type().Param(0).Sym != nil && !fn.Type().Param(0).Sym.IsBlank() && !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE })
 }

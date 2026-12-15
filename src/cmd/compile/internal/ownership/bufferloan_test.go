@@ -1,0 +1,150 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import "testing"
+
+func TestByteReader(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("bytes"; "io")
+func main(){
+ b:=make([]byte,5)
+ b[0]=0xe2
+ b[1]=0x82
+ b[2]=0xac
+ b[3]=0xff
+ b[4]=90
+ r:=bytes.NewReader(b)
+ println(r.Len(),r.Size())
+ x,n,e:=r.ReadRune()
+ println(x,n,e==nil)
+ u:=r.UnreadRune()
+ println(u==nil)
+ d:=make([]byte,3)
+ a,f:=io.ReadFull(r,d)
+ println(a,f==nil,d[0])
+ a,f=r.ReadAt(d,4)
+ println(a,f==io.EOF,d[0])
+ a,f=r.ReadAt(d,-1)
+ println(a,f!=nil)
+ x,n,e=r.ReadRune()
+ println(x,n,e==nil)
+ c,g:=r.ReadByte()
+ println(c,g==nil,r.Len())
+ u=r.UnreadByte()
+ println(u==nil,r.Len())
+ p,h:=r.Seek(0,io.SeekStart)
+ println(p,h==nil)
+ total,j:=io.Copy(io.Discard,r)
+ println(total,j==nil,r.Len())
+ b[0]=4
+ println(b[0])
+}`)
+	checkProfiles(t, dir, "5 5\n8364 3 true\ntrue\n3 true 226\n1 true 90\n0 true\n65533 1 true\n90 true 0\ntrue 1\n0 true\n5 true 0\n4\n")
+}
+
+func TestBufferLoan(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "cursor/cursor.go", `package cursor
+type Source struct{ data []byte; calls int }
+func New(b []byte)*Source{return &Source{data:b}}
+func(s *Source) Change(v byte)int{
+ b:=s.data
+ s.calls++
+ if len(b)>0{b[0]=v}
+ return s.calls
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/cursor"
+func run(b []byte, left bool){
+ s:=cursor.New(b)
+ if left {
+  println(s.Change(1),s.Change(2))
+ }else{
+  for range 3{println(s.Change(3))}
+ }
+}
+func main(){
+ b:=make([]byte,2)
+ run(b,true)
+ println(b[0])
+ run(b,false)
+ println(b[0])
+ s:=cursor.New(b)
+ println(s.Change(4))
+ b[0]++
+ t:=cursor.New(b)
+ println(t.Change(8))
+ println(b[0])
+}`)
+	checkProfiles(t, dir, "1 2\n2\n1\n2\n3\n3\n1\n1\n8\n")
+}
+
+func TestBufferLoanReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"write", "r:=bytes.NewReader(b);b[0]=4;println(r.Len())"},
+		{"branch", "r:=bytes.NewReader(b);if flag{b[0]++};println(r.Len())"},
+		{"backedge", "r:=bytes.NewReader(b);for range 2{println(r.Len());b[0]++}"},
+		{"overlap", "r:=bytes.NewReader(b);n,e:=r.Read(b);println(n,e==nil)"},
+		{"sibling", "r:=bytes.NewReader(b);q:=bytes.NewReader(b);println(q.Len(),r.Len())"},
+		{"address", "p:=&b[0];r:=bytes.NewReader(b);*p=2;println(r.Len())"},
+		{"other view", "a:=b[:];r:=bytes.NewReader(b);a[0]=2;println(r.Len())"},
+		{"retained", "r:=bytes.NewReader(b);defer r.Len()"},
+		{"callback", "r:=bytes.NewReader(b);f:=func(){println(r.Len())};f()"},
+		{"move", "r:=bytes.NewReader(b);p:=r;println(p.Len())"},
+		{"growth", "r:=bytes.NewReader(b);b=append(b,1);println(r.Len())"},
+		{"rebind", "r:=bytes.NewReader(b);if flag{r.Reset(b)};println(r.Len())"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "bytes"
+func check(flag bool){b:=make([]byte,4);`+tc.body+`}
+func main(){check(true)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestBufferProjectionReject(t *testing.T) {
+	for _, tc := range []struct{ name, helper, expr string }{
+		{"change field", "func act(r *reader){r.b=make([]byte,4)}", "act(r)"},
+		{"address", "func act(r *reader){a:=&r.b;println(len(*a))}", "act(r)"},
+		{"two headers", "func act(r *reader){a:=r.b;t:=r.b;println(len(a),len(t))}", "act(r)"},
+		{"forward before", "func act(r *reader){touch(r);a:=r.b;println(len(a))}", "act(r)"},
+		{"forward after", "func act(r *reader){a:=r.b;touch(r);println(len(a))}", "act(r)"},
+		{"return loan", "func act(r *reader)[]byte{a:=r.b;return a}", "a:=act(r);println(len(a))"},
+		{"defer", "func act(r *reader){defer touch(r)}", "act(r)"},
+		{"take twice", "func act(a,b *reader){touch(a);touch(b)}", "act(r,r)"},
+		{"append", "func act(r *reader){a:=r.b;a=append(a,1);println(len(a))}", "act(r)"},
+		{"reader returned", "func act(r *reader)*reader{return r}", "p:=act(r);touch(p)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type reader struct{b []byte}
+func touch(r *reader){a:=r.b;clear(a)}
+`+tc.helper+`
+func main(){b:=make([]byte,8);r:=&reader{b:b};`+tc.expr+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestNilReader(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("bytes";"io")
+func main(){
+ r:=bytes.NewReader(nil)
+ b:=make([]byte,1)
+ n,e:=r.Read(b)
+ println(n,e==io.EOF,r.Len(),r.Size())
+ x,f:=io.Copy(io.Discard,r)
+ println(x,f==nil)
+}`)
+	checkProfiles(t, dir, "0 true 0 0\n0 true\n")
+}

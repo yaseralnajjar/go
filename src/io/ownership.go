@@ -9,6 +9,32 @@ package io
 
 import "errors"
 
+// Discard is a [Writer] on which all Write calls succeed
+// without doing anything.
+var Discard Writer = discard{}
+
+type discard struct{}
+
+func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+func (discard) WriteString(s string) (int, error) { return len(s), nil }
+
+func (discard) ReadFrom(r Reader) (int64, error) {
+	// Use a private buffer of the same size as the ordinary pooled buffer.
+	buf := make([]byte, 8192)
+	var n int64
+	for {
+		nr, err := r.Read(buf)
+		n += int64(nr)
+		if err != nil {
+			if err == EOF {
+				return n, nil
+			}
+			return n, err
+		}
+	}
+}
+
 // Seek whence values.
 const (
 	SeekStart   = 0 // seek relative to the origin of the file

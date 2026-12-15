@@ -13,11 +13,12 @@ import "internal/abi"
 // stacks can grow in place up to MaxStackGrowth. The inaccessible guard
 // below their reservation covers the entire unguarded call chain.
 const (
-	StackSize      = 16 << 10
-	StackPageSize  = 4 << 10
-	MaxStackSize   = 8 << 20
-	MinStackGrowth = 1 << 20 // smallest reservation for a recursive stack
-	MaxStackGrowth = 1 << 30
+	StackSize       = 16 << 10
+	StackPageSize   = 4 << 10
+	StackClearAlign = 64 // clear whole cache lines at the top of a reused stack
+	MaxStackSize    = 8 << 20
+	MinStackGrowth  = 1 << 20 // smallest reservation for a recursive stack
+	MaxStackGrowth  = 1 << 30
 )
 
 // Checked user goroutines never run system-stack functions. Their

@@ -175,7 +175,7 @@ func (e *interfaceEntry) collect(call *ir.CallExpr, formals map[*ir.Name]*interf
 			source.forwards = append(source.forwards, dst)
 		} else if dst != nil {
 			arg := concreteArgument(a, dst.name.Type(), true)
-			if x != nil && types.Identical(x.Type(), dst.name.Type()) {
+			if x != nil && x.Class == ir.PAUTO && types.Identical(x.Type(), dst.name.Type()) {
 				arg = interfaceInit(x)
 			}
 			if arg == nil || dst.concrete != nil && !types.Identical(dst.concrete, arg.Type()) {
@@ -230,6 +230,8 @@ func (e *interfaceEntry) apply(fn *ir.Func) {
 		for _, call := range e.calls {
 			if conv, ok := call.Args[i].(*ir.ConvExpr); ok {
 				call.Args[i] = conv.X
+			} else if v := singletonValue(call.Args[i]); v != nil {
+				call.Args[i] = v
 			}
 		}
 		p.name.SetType(p.concrete)

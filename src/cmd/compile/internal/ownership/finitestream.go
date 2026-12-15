@@ -109,8 +109,65 @@ func progressReader(fn *ir.Func) bool {
 			return false
 		}
 		src := literalReadSource(v, buf)
-		return src == nil || ir.StringVal(src) == ""
+		return (src == nil || ir.StringVal(src) == "") && !positiveSuffixCopy(fn, buf, ret)
 	})
+}
+
+// positiveSuffixCopy proves that copy(buf, s[i:]) returns a positive
+// count for nonempty buf. The fallthrough edge of an earlier guard must
+// establish i < len(s). Require immutable operands and the same count
+// binding. The ordinary bounds checks independently establish i >= 0.
+func positiveSuffixCopy(fn *ir.Func, buf *ir.Name, ret *ir.ReturnStmt) bool {
+	local := func(n ir.Node) *ir.Name {
+		x, ok := n.(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.IsClosureVar() || x.Addrtaken() || ir.Reassigned(x) {
+			return nil
+		}
+		return x
+	}
+	count := local(ret.Results[0])
+	if count == nil {
+		return false
+	}
+	def, ok := count.Defn.(*ir.AssignStmt)
+	if !ok || !def.Def || def.X != count {
+		return false
+	}
+	cp, ok := def.Y.(*ir.BinaryExpr)
+	if !ok || cp.Op() != ir.OCOPY || cp.X != buf || len(cp.Init()) != 0 {
+		return false
+	}
+	tail, ok := cp.Y.(*ir.SliceExpr)
+	if !ok || tail.Op() != ir.OSLICESTR && tail.Op() != ir.OSLICE || tail.High != nil || tail.Max != nil || len(tail.Init()) != 0 {
+		return false
+	}
+	s, i := local(tail.X), local(tail.Low)
+	if s == nil || i == nil || !(s.Type().IsString() || view(s.Type())) || !i.Type().IsInteger() {
+		return false
+	}
+	// No jump may bypass the guard or the definition.
+	if ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
+		return false
+	}
+	guarded, copied := false, false
+	for _, stmt := range fn.Body {
+		switch stmt {
+		case def:
+			copied = guarded
+		case ret:
+			return copied
+		}
+		g, ok := stmt.(*ir.IfStmt)
+		if !ok || len(g.Else) != 0 || len(g.Body) != 1 || g.Body[0].Op() != ir.ORETURN {
+			continue
+		}
+		edgeComparisons(g.Cond, false, func(cmp *ir.BinaryExpr, truth bool) {
+			if !truth && cmp.Op() == ir.OGE && cmp.X == i && currentLength(cmp.Y, s) {
+				guarded = true
+			}
+		})
+	}
+	return false
 }
 
 // Keep the original call and all three results together after the

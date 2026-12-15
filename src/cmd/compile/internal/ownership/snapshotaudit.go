@@ -66,7 +66,7 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 		roots[x] = root
 	}
 	// Rebuild the backing set from the declarations after lowering.
-	lists := listRoots(fn, roots)
+	lists := backingRoots(fn, roots)
 	for x := range lists {
 		g.uses[x] = nil
 	}

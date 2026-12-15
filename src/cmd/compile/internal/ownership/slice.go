@@ -49,6 +49,16 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		reject(n, "slice assignment requires a local owner")
 		return n
 	}
+	if receiver := c.buffers.fields[n]; receiver != nil {
+		if c.live[receiver] != -1 || c.live[p] != 0 || bufferProjection(n.Y) != receiver {
+			reject(n, "buffer projection requires an exclusive receiver")
+			return n
+		}
+		c.effects.pass(receiver, nil)
+		c.live[p] = -1
+		c.bindings = append(c.bindings, p)
+		return n
+	}
 	if rows := c.tables[p]; len(rows) > 0 && p.Defn == n && c.tables.field(n.Y) != nil {
 		length := rowCount(rows[0])
 		for _, row := range rows[1:] {

@@ -56,7 +56,7 @@ func ownershipStackGuard(b ownershipStackBudget) uintptr {
 
 // The linker seals this table after checking the final call graph.
 // For fixed stacks workerClear includes the return slot and all reachable
-// worker frames, rounded up to a page. Zero forbids caching.
+// worker frames, rounded up to a cache line. Zero forbids caching.
 var ownershipStackSizes = struct {
 	main, worker ownershipStackBudget
 	workerClear  uintptr
@@ -228,9 +228,9 @@ func ownershipStackFree(gp *g) {
 	idle := &ownershipIdleStacks
 	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && idle.active && idle.n < ownershipBatchSize {
 		// All users of this cache share one immutable depth bound.
-		// Pages below it have never been touched since mmap.
+		// The prefix below it has never been touched since mmap.
 		n := ownershipStackSizes.workerClear
-		if n == 0 || n > size || n%ownershipabi.StackPageSize != 0 {
+		if n == 0 || n > size || n%ownershipabi.StackClearAlign != 0 {
 			ownershipFatal()
 		}
 		memclrNoHeapPointers(unsafe.Pointer(stk.hi-n), n)

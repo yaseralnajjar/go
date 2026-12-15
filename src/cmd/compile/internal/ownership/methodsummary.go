@@ -26,23 +26,26 @@ const methodMagic = "GoM2"
 // A nonempty buffer can bound a read count even if the method observes
 // capacity. A capacity-independent method need not return a count.
 const (
-	boundedReadResult  = staticErrorResult | 1<<7
+	methodBoundedRead  = 1 << 7
+	boundedReadResult  = staticErrorResult | methodBoundedRead
 	methodElementsOnly = 1 << 6
 	methodFiniteRead   = 1 << 5
 	methodProgressRead = 1 << 4
+	methodAllLengths   = 1
 )
 
 // WriteMethodSummaries binds every supported method to the checked
 // body. A zero arity is reserved for an omitted declaration. Every
 // callable method has at least one argument, the receiver. For a
-// method with an interface parameter the signature determines a
-// different record. A one requests a body, with no effect bits.
+// method taking an interface or replacing a borrowed record, a count
+// of one requests a typed body. It carries no effect bits and cannot
+// be confused with the two arguments of a checked replacement method.
 func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 	started := false
 	var tmp [binary.MaxVarintLen64]byte
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		template := methodTemplateSignature(fn)
+		template := methodTemplateSignature(fn) || typecheck.Target.OwnershipTemplates[fn] && resetMethod(fn)
 		if !template && !supportedMethod(fn) {
 			continue
 		}
@@ -56,6 +59,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		} else if !ok && len(fn.Body) == 0 {
 			count = 0
 		} else if !ok || fact.ErrorResult != errorSignature(m.Type) || (fact.FiniteRead || fact.ProgressRead) && !fact.BoundedRead || fact.BoundedRead && !readCountSignature(m.Type) ||
+			fact.CountAllLengths && (!countSignature(m.Type) || !fact.BoundedRead && !m.Type.Param(0).Type.IsString()) ||
 			fact.ElementsOnly && !sliceReceiverOnly(fn) && !(fact.ErrorResult && errorBufferMethod(m.Type)) ||
 			fact.Unwinds || fact.Result != 0 || fact.MinLength != 0 && !validPrefix(fn, fact) || len(fact.ReadOnly) != (count+7)/8 ||
 			len(fact.ReceiverFields) != (receiverFieldCount(fn)+7)/8 {
@@ -80,6 +84,9 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 			}
 			if fact.ElementsOnly {
 				kind |= methodElementsOnly
+			}
+			if fact.CountAllLengths {
+				kind |= methodAllLengths
 			}
 			if fact.FiniteRead {
 				kind |= methodFiniteRead
@@ -136,7 +143,7 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		if ok && count == 0 {
 			continue
 		}
-		if methodTemplateSignature(fn) {
+		if methodTemplateSignature(fn) || count == 1 && resetMethod(fn) {
 			if !ok || count != 1 {
 				return errors.New("invalid method template")
 			}
@@ -149,6 +156,10 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		var fact ir.OwnershipSummary
 		if errorSignature(fn.Type()) {
 			kind, err := r.ReadByte()
+			if kind&methodAllLengths != 0 && countSignature(fn.Type()) && (fn.Type().Param(0).Type.IsString() || kind&methodBoundedRead != 0) {
+				fact.CountAllLengths = true
+				kind &^= methodAllLengths
+			}
 			if kind&methodElementsOnly != 0 && errorBufferMethod(fn.Type()) {
 				fact.ElementsOnly = true
 				kind &^= methodElementsOnly

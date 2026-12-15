@@ -304,6 +304,11 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 			case *ir.ConvExpr:
 				return n.X != p || n.Op() != ir.OBYTES2STR && n.Op() != ir.OBYTES2STRTMP
 			case *ir.BinaryExpr:
+				// copy uses the two lengths and the elements. Neither
+				// operand exposes capacity, even for overlapping slices.
+				if n.Op() == ir.OCOPY && (n.X == p || n.Y == p) {
+					return false
+				}
 				return n.Op() != ir.OEQ && n.Op() != ir.ONE || !(n.X == p && ir.IsNil(n.Y) || n.Y == p && ir.IsNil(n.X))
 			case *ir.IndexExpr:
 				return n.X != p

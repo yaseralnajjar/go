@@ -520,6 +520,18 @@ func anylit(n ir.Node, var_ ir.Node, init *ir.Nodes) {
 			base.Fatalf("anylit: not ptr")
 		}
 
+		// Initialize the stack object directly before publishing its
+		// address. With optimizations off, an indirect field store can
+		// hide the stack destination from write barrier analysis.
+		if base.Flag.Ownership && n.Esc() == ir.EscNone && n.Prealloc == nil &&
+			n.X.Op() == ir.OSTRUCTLIT && n.X.Type().HasPointers() && len(n.X.Init()) == 0 {
+			tmp := typecheck.TempAt(base.Pos, ir.CurFunc, n.X.Type())
+			tmp.SetNonMergeable(true)
+			anylit(n.X, tmp, init)
+			appendWalkStmt(init, ir.NewAssignStmt(base.Pos, var_, typecheck.NodAddr(tmp)))
+			break
+		}
+
 		var r ir.Node
 		if n.Prealloc != nil {
 			// n.Prealloc is stack temporary used as backing store.

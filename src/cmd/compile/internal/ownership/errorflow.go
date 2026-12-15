@@ -135,7 +135,7 @@ func forwardedCall(values ir.Nodes) *ir.CallExpr {
 		call, _ := values[0].(*ir.CallExpr)
 		return call
 	}
-	return errorTuple(values)
+	return trailingErrorCall(values)
 }
 
 // For inference alone, follow a local binding back to its definition.
@@ -204,7 +204,7 @@ func errorDefinition(x *ir.Name) *ir.CallExpr {
 }
 
 // Discarding a static message drops no storage. Preserve the original
-// call and any simultaneous assignment of its first result.
+// call and any simultaneous assignment of the leading results.
 func discardError(fn *ir.Func, stmt ir.Node, changed map[*ir.Func]bool, locals map[*ir.Name]errorBinding) (ir.Node, *ir.CallExpr) {
 	var call *ir.CallExpr
 	var as *ir.AssignListStmt
@@ -221,10 +221,10 @@ func discardError(fn *ir.Func, stmt ir.Node, changed map[*ir.Func]bool, locals m
 		}
 		call, _ = n.Y.(*ir.CallExpr)
 	case *ir.AssignListStmt:
-		if n.Op() != ir.OAS2 || len(n.Lhs) != 2 || n.Lhs[0].Op() != ir.ONAME || !ir.IsBlank(n.Lhs[1]) {
+		if !errorDestinations(n) || !ir.IsBlank(n.Lhs[len(n.Lhs)-1]) {
 			return nil, nil
 		}
-		call = errorTuple(n.Rhs)
+		call = trailingErrorCall(n.Rhs)
 		as = n
 	}
 	if !directErrorCall(call) || !changed[errorTarget(call)] {
@@ -233,7 +233,7 @@ func discardError(fn *ir.Func, stmt ir.Node, changed map[*ir.Func]bool, locals m
 	if as == nil {
 		as = ir.NewAssignListStmt(stmt.Pos(), ir.OAS2, nil, nil)
 	} else {
-		as.Lhs = as.Lhs[:1]
+		as.Lhs = as.Lhs[:len(as.Lhs)-1]
 	}
 	as.Rhs = checkedErrorValues(fn, call)
 	for len(as.Lhs) < len(as.Rhs) {

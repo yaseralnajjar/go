@@ -136,6 +136,9 @@ type Package struct {
 	OwnershipMethodOrigins map[*Func]*Func
 	OwnershipMethodCalls   map[*CallExpr]*Func
 
+	// OwnershipSingletons maps immutable interfaces to named empty structs.
+	OwnershipSingletons map[*Name]*types.Type
+
 	// OwnershipSentinels records immutable checked error variables.
 	OwnershipSentinels map[*Name]string
 
@@ -186,6 +189,7 @@ type OwnershipSummary struct {
 	ElementsOnly                  bool // slice inputs expose only elements and length
 	AppendWriter                  bool // writes the suffix into caller scratch and returns its length
 	ErrorResult                   bool // static error text and identity tag
+	CountAllLengths               bool // first result in [0,len(p)] even for empty strings or slices
 	BoundedRead                   bool // first result in [0,len(p)] for a nonempty slice argument
 	FiniteRead                    bool // repeated calls on an exclusive receiver eventually return a non-nil error
 	ProgressRead                  bool // a nonempty buffer receives a positive count or a non-nil error

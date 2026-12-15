@@ -12,7 +12,7 @@ import (
 )
 
 // A helper in another package can call a method on an argument
-// supplied by main. The helper source might contain the only selector
+// supplied by its caller. The helper source might contain the only selector
 // for that method. Keep method names separate from function names.
 type templateFunc struct {
 	pkg  *Package
@@ -127,9 +127,9 @@ func optionalReceiver(stmt ast.Stmt, param func(ast.Expr) bool) string {
 	return v.Name
 }
 
-func (g templateGraph) retainMethods(app *Package, uses map[*Package]map[string]bool) {
+func (g templateGraph) retainMethods(caller *Package, uses map[*Package]map[string]bool) {
 	var work []templateFunc
-	for _, dep := range app.Internal.Imports {
+	for _, dep := range caller.Internal.Imports {
 		for name := range uses[dep] {
 			work = append(work, templateFunc{dep, name})
 		}
@@ -151,7 +151,7 @@ func (g templateGraph) retainMethods(app *Package, uses map[*Package]map[string]
 			methods[name] = true
 			// A chosen method can forward a second interface into
 			// another package, as in Copy, WriteTo and WriteString.
-			for _, dep := range app.Internal.Imports {
+			for _, dep := range caller.Internal.Imports {
 				key := templateFunc{dep, name}
 				if _, ok := g[key]; ok {
 					work = append(work, key)
@@ -160,7 +160,7 @@ func (g templateGraph) retainMethods(app *Package, uses map[*Package]map[string]
 		}
 		work = append(work, u.forward...)
 	}
-	for _, dep := range app.Internal.Imports {
+	for _, dep := range caller.Internal.Imports {
 		if uses[dep] != nil {
 			maps.Copy(uses[dep], methods)
 		}

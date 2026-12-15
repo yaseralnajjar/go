@@ -49,7 +49,7 @@ func (c *checker) methodTarget(call *ir.CallExpr, sel *ir.SelectorExpr, deferred
 	name := ir.MethodExprName(sel)
 	if name == nil || name.Func == nil || !supportedMethod(name.Func) || waitMethod(name.Func) != "" ||
 		!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) ||
-		!c.functions[name.Func] && !name.Sym().Pkg.Direct ||
+		!c.functions[name.Func] && !name.Sym().Pkg.Direct && !singletonMethod(name.Func) ||
 		len(call.Args) != 1+name.Func.Type().NumParams() || deferred {
 		reject(call, "method call requires a direct checked value or pointer receiver")
 		return nil
@@ -65,8 +65,8 @@ func (c *checker) methodTarget(call *ir.CallExpr, sel *ir.SelectorExpr, deferred
 }
 
 // A record with pointer fields is never an ordinary, transferable owner.
-// Its links remain zero. Methods may operate only on scalar projections,
-// even if the declaration is imported or the receiver never escapes.
+// Mutable links stay zero. A checked receiver can borrow a buffer or
+// immutable text in addition to its scalar projections.
 func stackRecord(t *types.Type) bool {
 	return t.IsStruct() && t.Sym() != nil && !t.HasShape() && !t.IsFullyInstantiated() && t.HasPointers()
 }
@@ -83,13 +83,13 @@ func (c *checker) checkRecordReceiver() {
 		return
 	}
 	if !projectedUses(c.fn.Body, map[*ir.Name]bool{p: true}, true) {
-		reject(c.fn, "record receiver requires scalar projections")
+		reject(c.fn, "record receiver requires scalar projections or a verified field borrow")
 		return
 	}
 	c.live[p] = -1
 }
 
-// A record can have scalar initializers. Check each field expression
+// A record may initialize scalars and borrowed headers. Check fields
 // in source order, even if the method does not read that field.
 func (c *checker) recordLiteral(x ir.Node) bool {
 	lit, ok := x.(*ir.CompLitExpr)
@@ -97,13 +97,26 @@ func (c *checker) recordLiteral(x ir.Node) bool {
 		return false
 	}
 	for _, elt := range lit.List {
-		field, ok := elt.(*ir.StructKeyExpr)
-		if !ok || len(field.Init()) != 0 || !scalar(field.Field.Type) {
+		k, ok := elt.(*ir.StructKeyExpr)
+		if !ok || len(k.Init()) != 0 {
+			return false
+		}
+		switch {
+		case scalar(k.Field.Type):
+		case k.Field.Type.IsString() && textRecord(lit.Type().PtrTo()) && (staticText(k.Value) || c.textInputs[k]):
+		case view(k.Field.Type) && bufferRecord(lit.Type().PtrTo()) && (nilBuffer(k.Value) || c.buffers.inputs[k] != nil):
+		default:
 			return false
 		}
 	}
 	for _, elt := range lit.List {
-		c.value(elt.(*ir.StructKeyExpr).Value)
+		k := elt.(*ir.StructKeyExpr)
+		if src := c.buffers.inputs[k]; src != nil {
+			c.owner(src)
+			c.effects.pass(src, nil)
+		} else if !nilBuffer(k.Value) {
+			c.value(k.Value)
+		}
 	}
 	return true
 }
@@ -150,6 +163,9 @@ func (c *checker) recordLoan(arg ir.Node) loan {
 	}
 	if v, ok := arg.(*ir.AddrExpr); ok && v.Op() == ir.OADDR && len(v.Init()) == 0 {
 		arg = v.X
+	}
+	if x, ok := arg.(*ir.Name); ok && x.Curfn == c.fn && !x.IsClosureVar() && x.Class == ir.PPARAM && borrowedRecord(x.Type()) && c.live[x] == -1 {
+		return whole(x)
 	}
 	if x, ok := arg.(*ir.Name); ok && x.Curfn == c.fn && c.live[x] > 0 && (stackRecord(x.Type()) || recordReceiver(x.Type())) {
 		return whole(x)

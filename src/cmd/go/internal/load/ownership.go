@@ -29,7 +29,8 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 	// implicit runtime dependency tree. Those importers need the same
 	// archive, including escape information for every function they use.
 	// Only add roots to checked packages.
-	for _, p := range PackageList(pkgs) {
+	all := PackageList(pkgs)
+	for _, p := range all {
 		if len(p.CgoFiles)+len(p.SwigFiles)+len(p.SwigCXXFiles) != 0 {
 			return
 		}
@@ -69,8 +70,13 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 			maps.Copy(uses[dep], methods)
 		}
 	}
-	for _, app := range pkgs {
-		templates.retainMethods(app, uses)
+	// An imported helper can supply a receiver from one of its own
+	// dependencies, even when the command never imports that package.
+	// Resolve selectors at each call boundary in dependency order.
+	for _, p := range all {
+		if checked[p] {
+			templates.retainMethods(p, uses)
+		}
 	}
 	// A library can be both an explicit target and a dependency.
 	// Keep its full archive even when another target imports it.

@@ -29,7 +29,7 @@ const (
 	rangeStringResult    = 7  // fresh string with an integer argument contract
 	fallibleOwnerResult  = 8  // fresh owner on success, nil on failure
 	fallibleValuesResult = 9  // pointer-free results followed by a failure bit
-	staticErrorResult    = 10 // optional value, literal text and error identity tag
+	staticErrorResult    = 10 // plain results, literal text and error identity tag
 	fixedRecordResult    = 11 // record split at its only initialized slice field
 	appendWriterResult   = 12 // append-only function lowered to a bounded writer
 	elementsResult       = 13 // read-only slices whose spare capacity is unobservable
@@ -322,7 +322,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		if err != nil {
 			return err
 		}
-		if !interfaceTemplate(fn) {
+		if !interfaceTemplate(fn) && !recordFactorySignature(fn) {
 			return errors.New("invalid interface template signature")
 		}
 		markTemplate(typecheck.Target, fn)

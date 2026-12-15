@@ -98,6 +98,9 @@ func projectedUses(body ir.Nodes, borrowed map[*ir.Name]bool, exclusive bool) bo
 		case *ir.ClosureExpr, *ir.GoDeferStmt, *ir.InlinedCallExpr:
 			return true
 		}
+		if exclusive && (borrowed[textProjection(n)] || borrowed[bufferProjection(n)]) {
+			return false
+		}
 		return !borrowProjection(n, borrowed) && ir.DoChildrenWithHidden(n, invalid)
 	}
 	return !slices.ContainsFunc(body, invalid)

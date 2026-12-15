@@ -127,3 +127,54 @@ func main(){
 		})
 	}
 }
+
+func TestTrailingError(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+func Split(x int)(a int,b int,c bool,err error){
+ if x==0{return}
+ a,b,c,err=x,x+1,true,io.EOF
+ return
+}`)
+	write(t, dir, "main.go", `package main
+import ("io"; "example.org/check/leaf")
+var calls int
+func run(x int)(int,int,bool,error){
+ calls++
+ return leaf.Split(x)
+}
+func main(){
+ a,b,c,e:=run(3)
+ println(a,b,c,e==io.EOF)
+ a,b,c,e=run(0)
+ println(a,b,c,e==nil)
+ _,b,_,_=run(7)
+ x,y,_,e:=run(11)
+ run(1)
+ println(b,x,y,e==io.EOF,calls)
+}`)
+	checkProfiles(t, dir, "3 4 true true\n0 0 false true\n8 11 12 true 5\n")
+}
+
+func TestTrailingErrorReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"captured", "a,b,e:=split();f:=func()bool{return e==nil};println(a,b,f())"},
+		{"address", "a,b,e:=split();p:=&e;println(a,b,*p==nil)"},
+		{"unguarded", "a,b,e:=split();println(a,b,e.Error())"},
+		{"indirect", "f:=split;a,b,e:=f();println(a,b,e==nil)"},
+		{"escaping", "a,b,e:=split();saved=e;println(a,b)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			decl := ""
+			if tc.name == "escaping" {
+				decl = "var saved error"
+			}
+			write(t, dir, "main.go", `package main
+func split()(int,int,error){return 1,2,nil}
+`+decl+"\nfunc main(){"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

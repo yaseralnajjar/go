@@ -14,22 +14,28 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A final error may follow one pointer-free result.
-// The checked ABI replaces that error with static text and a tag.
-// A nonempty tag distinguishes an empty message from nil.
+// An error may follow pointer-free results. The checked ABI replaces
+// only the final error with static text and a tag. A nonempty tag
+// distinguishes an empty message from nil.
 func errorSignature(sig *types.Type) bool {
-	if sig.IsVariadic() || sig.HasShape() {
-		return false
-	}
 	n := sig.NumResults()
-	return (n == 1 || n == 2 && plainResult(sig.Result(0).Type)) &&
-		sig.Result(n-1).Type == types.ErrorType
+	return !sig.IsVariadic() && !sig.HasShape() && n > 0 && sig.Result(n-1).Type == types.ErrorType &&
+		plainPrefix(sig.Results()[:n-1])
 }
 
 func checkedErrorSignature(sig *types.Type) bool {
 	n := sig.NumResults()
-	return (n == 2 || n == 3 && plainResult(sig.Result(0).Type)) &&
-		sig.Result(n-2).Type == types.Types[types.TSTRING] && sig.Result(n-1).Type == types.Types[types.TSTRING]
+	return n >= 2 && sig.Result(n-2).Type == types.Types[types.TSTRING] &&
+		sig.Result(n-1).Type == types.Types[types.TSTRING] && plainPrefix(sig.Results()[:n-2])
+}
+
+func plainPrefix(fields []*types.Field) bool {
+	for _, field := range fields {
+		if !plainResult(field.Type) {
+			return false
+		}
+	}
+	return true
 }
 
 func lowerErrorResults(pkg *ir.Package) {
@@ -43,7 +49,9 @@ func lowerErrorResults(pkg *ir.Package) {
 			named[fn] = errorOutput(fn)
 			fact := pkg.OwnershipSummaries[fn]
 			fact.ErrorResult = true
-			fact.BoundedRead = readCountBound(fn)
+			bound := methodCountBound(fn)
+			fact.CountAllLengths = bound == countAnyLength
+			fact.BoundedRead = bound != countUnknown && readCountSignature(fn.Type())
 			fact.FiniteRead = fact.BoundedRead && finiteReader(fn)
 			fact.ProgressRead = fact.BoundedRead && progressReader(fn)
 			saveSummary(pkg, fn, fact)
@@ -80,7 +88,7 @@ func staticMessage(v ir.Node) bool {
 type errorBinding struct{ text, tag *ir.Name }
 
 // Recognize the exact results and temporary nodes emitted by multiExpr.
-// Reuse the existing first result and call. Do not discard a conversion,
+// Reuse the leading results and call. Do not discard a conversion,
 // initializer or assignment to a user-visible destination.
 func errorAssignment(n ir.Node) (*ir.Name, *ir.CallExpr) {
 	switch as := n.(type) {
@@ -91,51 +99,56 @@ func errorAssignment(n ir.Node) (*ir.Name, *ir.CallExpr) {
 			return x, call
 		}
 	case *ir.AssignListStmt:
-		if !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
+		if !as.Def || !errorDestinations(as) {
 			return nil, nil
 		}
-		x, ok := as.Lhs[1].(*ir.Name)
+		x, ok := as.Lhs[len(as.Lhs)-1].(*ir.Name)
 		if !ok || x.Defn != as {
 			return nil, nil
 		}
-		return x, errorTuple(as.Rhs)
+		return x, trailingErrorCall(as.Rhs)
 	}
 	return nil, nil
 }
 
+// Bounds proofs apply only to a count followed immediately by its error.
 func errorTuple(values ir.Nodes) *ir.CallExpr {
 	if len(values) != 2 {
 		return nil
 	}
-	inner := resultCallInit(values[0])
-	if inner == nil || !inner.Def || len(inner.Lhs) != 2 || len(inner.Rhs) != 1 || len(inner.Init()) != 2 {
+	return trailingErrorCall(values)
+}
+
+func trailingErrorCall(values ir.Nodes) *ir.CallExpr {
+	n := len(values)
+	if n < 2 {
 		return nil
 	}
-	holder, ok := values[0].(*ir.ConvExpr)
-	if !ok || holder.Op() != ir.OCONVNOP || holder.Type() != holder.X.Type() || holder.X != inner.Lhs[0] || values[1] != inner.Lhs[1] {
+	inner := resultCallInit(values[0])
+	if inner == nil || !inner.Def || len(inner.Lhs) != n || len(inner.Rhs) != 1 {
+		return nil
+	}
+	call, _ := inner.Rhs[0].(*ir.CallExpr)
+	if !directErrorCall(call) {
 		return nil
 	}
 	// The callee may already have its new signature. The expression
 	// still carries the original tuple until checkedErrorValues runs.
-	call, _ := inner.Rhs[0].(*ir.CallExpr)
-	if !directErrorCall(call) || inner.Lhs[0] == inner.Lhs[1] {
-		return nil
-	}
 	t := call.Type()
 	sig := call.Fun.Type()
-	if t == nil || !t.IsFuncArgStruct() || t.NumFields() != 2 || t.Field(1).Type != types.ErrorType ||
-		sig.NumResults() == 0 || !types.Identical(t.Field(0).Type, sig.Result(0).Type) ||
-		call.Fun.Op() != ir.OMETHEXPR && t.Field(0) != sig.Result(0) {
+	if t == nil || !t.IsFuncArgStruct() || t.NumFields() != n || t.Field(n-1).Type != types.ErrorType ||
+		!(sig.NumResults() == n && errorSignature(sig) || sig.NumResults() == n+1 && checkedErrorSignature(sig)) {
 		return nil
 	}
-	for i, v := range inner.Lhs {
-		tmp, ok := v.(*ir.Name)
-		d, declared := inner.Init()[i].(*ir.Decl)
-		if !ok || !declared || d.Op() != ir.ODCL || d.X != tmp || len(d.Init()) != 0 ||
-			tmp.Class != ir.PAUTO || !tmp.AutoTemp() || tmp.Addrtaken() || tmp.Defn != inner ||
-			!types.Identical(tmp.Type(), t.Field(i).Type) {
+	for i := 0; i < n-1; i++ {
+		if !types.Identical(t.Field(i).Type, sig.Result(i).Type) ||
+			call.Fun.Op() != ir.OMETHEXPR && t.Field(i) != sig.Result(i) {
 			return nil
 		}
+	}
+	tmp, ok := inner.Lhs[0].(*ir.Name)
+	if !ok || !verifiedTemps(tmp.Curfn, t.Fields(), inner, values) {
+		return nil
 	}
 	return call
 }
@@ -270,7 +283,7 @@ func (g *errorGuards) bindError(n ir.Node, x *ir.Name, b errorBinding, call *ir.
 	init = append(init, ir.NewDecl(pos, ir.ODCL, b.tag))
 	if outer, ok := n.(*ir.AssignListStmt); ok {
 		as = outer
-		as.Lhs = append(as.Lhs[:1], b.text, b.tag)
+		as.Lhs = append(as.Lhs[:len(as.Lhs)-1], b.text, b.tag)
 	} else {
 		as = ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{b.text, b.tag}, nil)
 		as.Def = true

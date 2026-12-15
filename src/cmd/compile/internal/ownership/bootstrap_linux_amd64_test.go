@@ -529,7 +529,7 @@ func readStackBudgets(t *testing.T, path string) ([2][2]uint64, uint64) {
 			budgets[i][1] = f.ByteOrder.Uint64(data[i*16+8:])
 		}
 		n := f.ByteOrder.Uint64(data[32:])
-		if n > budgets[1][0] || n%ownershipabi.StackPageSize != 0 || budgets[1][1] != 0 && n != 0 {
+		if n > budgets[1][0] || n%ownershipabi.StackClearAlign != 0 || budgets[1][1] != 0 && n != 0 {
 			t.Fatalf("invalid worker clear size %d for budgets %v", n, budgets)
 		}
 		return budgets, n
@@ -566,8 +566,8 @@ func main() {
 				}
 				path := filepath.Join(dir, "app")
 				budgets, n := readStackBudgets(t, path)
-				if want := uint64((width/page + 1) * page); n != want {
-					t.Fatalf("worker clear size = %d, want %d, budgets %v", n, want, budgets)
+				if n <= uint64(width) || n >= uint64((width/page+1)*page) {
+					t.Fatalf("expected a partial page beyond %d bytes, got %d, budgets %v", width, n, budgets)
 				}
 				if out, err := testenv.Command(t, path).CombinedOutput(); err != nil || string(out) != "pass\n" {
 					t.Fatalf("run: %v %q", err, out)
@@ -606,16 +606,29 @@ func main(){
 	checkNoAllocations(t, dir, []byte("pass\n"))
 }
 
-// Protect the pages the linker says are unused. A deeper worker, a
-// store below SP, or clearing the entire mapping will fault here even
-// if later code never reads the bytes written outside the bound.
+// Protect unused whole pages. Mark the unused prefix of the last
+// partial page and check it after each retirement. This detects both
+// stores beyond the final PC/SP bound and excessive clearing.
 func TestProtectedWorkerStack(t *testing.T) {
 	const anchor = "lo := uintptr(usable)"
-	const protect = `if n:=ownershipStackSizes.workerClear;gp!=&ownershipMainG && n!=0 && n<size {
-		if !ownershipProtectStack(usable,size-n){ownershipFatal()}
+	const protect = `if n := ownershipStackSizes.workerClear; gp != &ownershipMainG && n != 0 && n < size {
+		unused := (size - n) &^ (ownershipabi.StackPageSize - 1)
+		if unused != 0 && !ownershipProtectStack(usable, unused) {
+			ownershipFatal()
+		}
+		for i := unused; i < size-n; i++ {
+			*(*byte)(unsafe.Add(usable, i)) = 0xa5
+		}
 	}
 	`
-	overlay := stackRuntimeOverlay(t, anchor, protect+anchor)
+	const clearStack = "memclrNoHeapPointers(unsafe.Pointer(stk.hi-n), n)"
+	const check = `
+		for i := (size - n) &^ (ownershipabi.StackPageSize - 1); i < size-n; i++ {
+			if *(*byte)(unsafe.Pointer(stk.lo + i)) != 0xa5 {
+				ownershipFatal()
+			}
+		}`
+	overlay := stackRuntimeOverlay(t, [2]string{anchor, protect + anchor}, [2]string{clearStack, clearStack + check})
 	const page = ownershipabi.StackPageSize
 	for _, width := range []int{256, page, 2 * page} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
@@ -643,18 +656,31 @@ func main(){
 				}
 				path := filepath.Join(dir, "app")
 				budgets, n := readStackBudgets(t, path)
-				if n != uint64(width/page+1)*page || n >= budgets[1][0] {
+				if n <= uint64(width) || n >= uint64(width/page+1)*page || n >= budgets[1][0] {
 					t.Fatalf("expected unused pages, got %d for %v", n, budgets)
 				}
 				if out, err := testenv.Command(t, path).CombinedOutput(); err != nil || string(out) != "pass\n" {
 					t.Fatalf("run: %v %q", err, out)
 				}
 			}
+			// Ensure the test actually exercises the cache. A single
+			// additional cleared byte must trip the partial-page check.
+			if width == 256 {
+				const excess = "memclrNoHeapPointers(unsafe.Pointer(stk.hi-n-1), n+1)"
+				bad := stackRuntimeOverlay(t, [2]string{anchor, protect + anchor}, [2]string{clearStack, excess + check})
+				if out, err := build(t, dir, "-ownership", bad); err != nil {
+					t.Fatalf("build control: %v %s", err, out)
+				}
+				out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || len(out) != 0 {
+					t.Fatalf("excess clear escaped check: %v %q", err, out)
+				}
+			}
 		})
 	}
 }
 
-func stackRuntimeOverlay(t *testing.T, anchor, replacement string) string {
+func stackRuntimeOverlay(t *testing.T, edits ...[2]string) string {
 	t.Helper()
 	const file = "ownership_linux_amd64.go"
 	original := filepath.Join(testenv.GOROOT(t), "src", "runtime", file)
@@ -662,11 +688,15 @@ func stackRuntimeOverlay(t *testing.T, anchor, replacement string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(data), anchor) != 1 {
-		t.Fatal("cannot locate runtime stack edit")
+	source := string(data)
+	for _, edit := range edits {
+		if strings.Count(source, edit[0]) != 1 {
+			t.Fatalf("cannot locate runtime stack edit %q", edit[0])
+		}
+		source = strings.Replace(source, edit[0], edit[1], 1)
 	}
 	overlayDir := t.TempDir()
-	write(t, overlayDir, file, strings.Replace(string(data), anchor, replacement, 1))
+	write(t, overlayDir, file, source)
 	spec, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(overlayDir, file)}})
 	if err != nil {
 		t.Fatal(err)
@@ -679,7 +709,7 @@ func TestWorkerStackLayout(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", ownedStackFixture(1, 8192))
 	const anchor = "workerClear: ownershipabi.StackSize,"
-	overlay := stackRuntimeOverlay(t, anchor, "workerClear: ownershipabi.StackPageSize,")
+	overlay := stackRuntimeOverlay(t, [2]string{anchor, "workerClear: ownershipabi.StackPageSize,"})
 	if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership: invalid stack reservation layout") {
 		t.Fatalf("inconsistent worker table: %v %s", err, out)
 	}

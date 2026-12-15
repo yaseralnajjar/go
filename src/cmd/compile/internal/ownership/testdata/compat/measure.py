@@ -87,6 +87,110 @@ cases = {
         }""",
         "outer(false)==7 && outer(true)==42",
     ),
+    "bytes.Reader heap storage and last use": (
+        "bytes",
+        """func check()bool{
+            b:=make([]byte,65537)
+            b[0]=65
+            b[65536]=90
+            r:=bytes.NewReader(b)
+            c,n,e:=r.ReadRune()
+            d:=make([]byte,1)
+            m,f:=r.ReadAt(d,65536)
+            left:=r.Len()
+            b[0]=0
+            return c==65 && n==1 && e==nil && m==1 && f==nil && d[0]==90 && left==65536 && b[0]==0
+        }""",
+        "check()",
+    ),
+    "bytes.Reader nil input": (
+        "bytes",
+        """func check()bool{
+            r:=bytes.NewReader(nil)
+            c,e:=r.ReadByte()
+            p,f:=r.Seek(4,0)
+            return c==0 && e!=nil && p==4 && f==nil && r.Len()==0 && r.Size()==0
+        }""",
+        "check()",
+    ),
+    "strings.Reader multibyte and malformed input": (
+        "strings",
+        r"""func check()bool{
+            r:=strings.NewReader("€\xff")
+            c,n,e:=r.ReadRune()
+            u:=r.UnreadRune()
+            _,_,f:=r.ReadRune()
+            d,m,g:=r.ReadRune()
+            a,b,h:=r.ReadRune()
+            return c==8364 && n==3 && e==nil && u==nil && f==nil &&
+                d==65533 && m==1 && g==nil && a==0 && b==0 && h!=nil && r.Len()==0
+        }""",
+        "check()",
+    ),
+    "strings.NewReader keeps a caller-owned snapshot live": (
+        "strings",
+        """func check()bool{
+            b:=make([]byte,10000)
+            b[1]='q'
+            text:=string(b)
+            r:=strings.NewReader(text[1:])
+            b[1]='p'
+            c,e:=r.ReadByte()
+            return c=='q' && e==nil && r.Len()==9998
+        }""",
+        "check()",
+    ),
+    "strings.NewReader read, unread and seek": (
+        "strings",
+        """func check()bool{
+            r:=strings.NewReader("abc")
+            c,e:=r.ReadByte()
+            u:=r.UnreadByte()
+            i,f:=r.Seek(1,0)
+            b:=make([]byte,2)
+            n,g:=r.Read(b)
+            return c=='a' && e==nil && u==nil && i==1 && f==nil && n==2 && g==nil && b[1]=='c' && r.Len()==0
+        }""",
+        "check()",
+    ),
+    "strings.NewReader independent offsets": (
+        "strings",
+        """func check()bool{
+            a:=strings.NewReader("first")
+            b:=strings.NewReader("second")
+            buf:=make([]byte,3)
+            n,e:=a.ReadAt(buf,4)
+            c,f:=b.ReadByte()
+            return n==1 && e!=nil && buf[0]=='t' && c=='s' && f==nil && a.Len()==5 && b.Len()==5
+        }""",
+        "check()",
+    ),
+    "io.Discard writes bytes and strings": (
+        "io",
+        """func check()bool{
+            d:=io.Discard
+            p:=make([]byte,4)
+            n,err:=d.Write(p)
+            m,e:=io.WriteString(d,"aπ")
+            return n==4 && err==nil && m==3 && e==nil
+        }""",
+        "check()",
+    ),
+    "io.Discard uses ReaderFrom without changing supplied scratch": (
+        "io",
+        """type stream int
+        func(stream) Read(p []byte)(int,error){
+            if len(p)!=8192 || cap(p)!=8192{return 0,io.ErrShortBuffer}
+            p[0]=1
+            return len(p),io.EOF
+        }
+        func check()bool{
+            b:=make([]byte,4)
+            n,e:=io.CopyBuffer(io.Discard,stream(0),b)
+            return n==8192 && e==nil && b[0]==0
+        }""",
+        "check()",
+    ),
     "io.CopyBuffer writes through the supplied view": (
         "io",
         """type src struct{ calls int }
@@ -1178,6 +1282,10 @@ def main():
                 source.write_text(f'package main\nimport "{package}"\n{declarations}\n'
                                   f'func main() {{if {predicate} {{println("ok")}}}}\n')
                 report[name] = compare(fork, official, source, app, env)
+            report["io.ReadFull and io.Copy with two byte readers"] = compare(
+                fork, official, here.parent / "bench" / "readbytes" / "main.go", app, env)
+            report["io.ReadFull and io.Copy with two string readers"] = compare(
+                fork, official, here.parent / "bench" / "readtext" / "main.go", app, env)
             report["constraints.Integer worker counters"] = compare(
                 fork, official, here / "counter.go", app, env)
             report["bits.RotateLeft64 between channel operations"] = compare(

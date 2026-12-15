@@ -53,6 +53,24 @@ func TestSnapshotAudit(t *testing.T) {
 	pack := ir.NewAssignStmt(pos, list, ir.NewCompLitExpr(pos, ir.OSLICELIT, list.Type(), ir.Nodes{a, sub}))
 	pack.Def = true
 	list.Defn = pack
+	// The receiver is the only operand after the drop. Its two
+	// fields borrow different snapshots, one through a direct slice.
+	record := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Cursor")))
+	first := types.NewField(pos, pkg.Lookup("first"), str)
+	second := types.NewField(pos, pkg.Lookup("second"), str)
+	record.SetUnderlying(types.NewStruct([]*types.Field{first, second}))
+	types.CalcSize(record)
+	cursor := ir.NewNameAt(pos, pkg.Lookup("cursor"), record.PtrTo())
+	cursor.Curfn, cursor.Class = fn, ir.PAUTO
+	lit := ir.NewCompLitExpr(pos, ir.OSTRUCTLIT, record, ir.Nodes{ir.NewStructKeyExpr(pos, first, a), ir.NewStructKeyExpr(pos, second, view)})
+	lit.SetTypecheck(1)
+	ptr := ir.NewAddrExpr(pos, lit)
+	ptr.SetType(cursor.Type())
+	bind := ir.NewAssignStmt(pos, cursor, ptr)
+	bind.Def = true
+	cursor.Defn = bind
+	fn.Dcl = append(fn.Dcl, cursor)
+	readCursor := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{cursor})
 	readList := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{list})
 	header := func(s string, source ir.Node) *ir.Name {
 		v := ir.NewNameAt(pos, pkg.Lookup(s), list.Type())
@@ -112,6 +130,11 @@ func TestSnapshotAudit(t *testing.T) {
 		body           ir.Nodes
 		returns, valid bool
 	}{
+		{"cursor fields", ir.Nodes{defs[a], defs[b], bind, readCursor, drop(b), drop(a)}, false, true},
+		{"expired cursor view", ir.Nodes{defs[a], defs[b], bind, drop(b), readCursor, drop(a)}, false, false},
+		{"expired cursor field", ir.Nodes{defs[b], defs[a], bind, drop(a), readCursor, drop(b)}, false, false},
+		{"cursor loop", ir.Nodes{loop(defs[a], defs[b], bind, readCursor, drop(b), drop(a))}, false, true},
+		{"expired cursor branch", ir.Nodes{defs[a], defs[b], bind, drop(b), branch(ir.Nodes{readCursor}, nil), drop(a)}, false, false},
 		{"list view", ir.Nodes{defs[a], defs[b], defs[sub], pack, head.Defn, copyHead.Defn, tail.Defn, readTail, drop(b), drop(a)}, false, true},
 		{"expired list view", ir.Nodes{defs[a], defs[b], defs[sub], pack, head.Defn, copyHead.Defn, tail.Defn, drop(b), readTail, drop(a)}, false, false},
 		{"list read", ir.Nodes{defs[a], defs[b], defs[sub], pack, readList, drop(b), drop(a)}, false, true},
@@ -144,4 +167,98 @@ func TestSnapshotAudit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each field borrows one of four snapshots or a static string. Vary
+// the view shape, the number of retired snapshots and the control
+// flow around a method use. The oracle only needs the largest root
+// index. It does not walk the declarations or use the compiler's CFG.
+func FuzzTextRecordLifetimes(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("textloan.test", "textloan")
+	str := types.Types[types.TSTRING]
+	record := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Record")))
+	var fields []*types.Field
+	for _, s := range []string{"a", "b", "c", "d"} {
+		fields = append(fields, types.NewField(pos, pkg.Lookup(s), str))
+	}
+	record.SetUnderlying(types.NewStruct(fields))
+	types.CalcSize(record)
+	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFreeString"),
+		types.NewSignature(nil, []*types.Field{types.NewField(pos, nil, str)}, nil))
+	for _, seed := range []uint32{0, 0x03020100, 0x04040404, 0x03030303, 0x14233201, 0x29290201} {
+		for live := range byte(5) {
+			f.Add(seed, live, live)
+		}
+	}
+	f.Fuzz(func(t *testing.T, layout uint32, keep, shape uint8) {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("check"), types.NewSignature(nil, nil, nil))
+		declare := func(name string, typ *types.Type, v ir.Node) *ir.Name {
+			x := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+			x.Curfn, x.Class = fn, ir.PAUTO
+			as := ir.NewAssignStmt(pos, x, v)
+			as.Def = true
+			x.Defn = as
+			fn.Dcl = append(fn.Dcl, x)
+			fn.Body = append(fn.Body, as)
+			return x
+		}
+		defs := make(snapshotDefs)
+		var roots, aliases []*ir.Name
+		for _, s := range []string{"one", "two", "three", "four"} {
+			v := ir.NewAddStringExpr(pos, ir.Nodes{ir.NewString(pos, s), ir.NewString(pos, s)})
+			v.SetType(str)
+			x := declare(s, str, v)
+			y := declare(s+"Copy", str, x)
+			defs[x], defs[y] = x.Defn, y.Defn
+			roots = append(roots, x)
+			aliases = append(aliases, y)
+		}
+		var items ir.Nodes
+		required := 0
+		for _, field := range fields {
+			code := byte(layout)
+			layout >>= 8
+			i := int(code % 5)
+			var value ir.Node = ir.NewString(pos, "fixed")
+			if i < len(roots) {
+				required = max(required, i+1)
+				value = roots[i]
+				if code&16 != 0 {
+					value = aliases[i]
+				}
+				if code&32 != 0 {
+					tail := ir.NewSliceExpr(pos, ir.OSLICESTR, value, ir.NewInt(pos, 1), nil, nil)
+					tail.SetType(str)
+					value = tail
+				}
+			}
+			items = append(items, ir.NewStructKeyExpr(pos, field, value))
+		}
+		lit := ir.NewCompLitExpr(pos, ir.OSTRUCTLIT, record, items)
+		lit.SetTypecheck(1)
+		ptr := ir.NewAddrExpr(pos, lit)
+		ptr.SetType(record.PtrTo())
+		cursor := declare("cursor", ptr.Type(), ptr)
+		var use ir.Node = ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{cursor})
+		switch shape % 3 {
+		case 1:
+			use = ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{use}, nil)
+		case 2:
+			use = ir.NewForStmt(pos, nil, ir.NewBool(pos, true), nil, ir.Nodes{use}, false)
+		}
+		live := int(keep % 5)
+		for i := len(roots); i >= 0; i-- {
+			if i == live {
+				fn.Body = append(fn.Body, use)
+			}
+			if i != 0 {
+				fn.Body = append(fn.Body, ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{roots[i-1]}))
+			}
+		}
+		if problem := verifySnapshots(fn, defs, false); (problem == "") != (live >= required) {
+			t.Fatalf("live=%d, required=%d, verification=%q", live, required, problem)
+		}
+	})
 }

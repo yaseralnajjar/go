@@ -141,7 +141,7 @@ func fixedHost(fn *ir.Func) bool {
 	}
 	for _, f := range fn.Type().RecvParams() {
 		// A read-only list of strings can only lend immutable bytes.
-		if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) && !stringList(f.Type) {
+		if !copyValue(f.Type) && !EmptyStruct(f.Type) && !pointer(f.Type) && !view(f.Type) && !stringList(f.Type) {
 			return false
 		}
 	}
@@ -313,6 +313,14 @@ func checkFixedFactories(pkg *ir.Package) {
 // An error certificate proves both trailing strings refer to static
 // storage. No string header can retain bytes from a released frame.
 func frameErrorResults(fn *ir.Func) bool {
-	return fn != nil && typecheck.Target.OwnershipSummaries[fn].ErrorResult && checkedErrorSignature(fn.Type()) &&
-		(fn.Type().NumResults() == 2 || scalar(fn.Type().Result(0).Type))
+	if fn == nil || !typecheck.Target.OwnershipSummaries[fn].ErrorResult || !checkedErrorSignature(fn.Type()) {
+		return false
+	}
+	sig := fn.Type()
+	for _, field := range sig.Results()[:sig.NumResults()-2] {
+		if !scalar(field.Type) {
+			return false
+		}
+	}
+	return true
 }

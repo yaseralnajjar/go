@@ -40,6 +40,9 @@ func (c *checker) stringSlot(v ir.Node) bool {
 }
 
 func (c *checker) stringValue(v ir.Node) {
+	if x := textProjection(v); x != nil && x.Class == ir.PPARAM && x.Curfn == c.fn && !x.IsClosureVar() && c.live[x] != 0 {
+		return
+	}
 	switch n := v.(type) {
 	case *ir.IndexExpr:
 		if n.Op() == ir.OINDEX && stringList(n.X.Type()) {

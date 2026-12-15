@@ -450,7 +450,15 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 	// their initializers and method bodies instead of splitting fields.
 	ir.VisitList(*list, func(n ir.Node) {
 		call, ok := n.(*ir.CallExpr)
-		if !ok || call.Op() != ir.OCALLFUNC || call.Fun.Op() != ir.OMETHEXPR || len(call.Args) == 0 {
+		if !ok || call.Op() != ir.OCALLFUNC || len(call.Args) == 0 {
+			return
+		}
+		for _, a := range call.Args {
+			if x, ok := a.(*ir.Name); ok && roots[x] != nil && borrowedRecord(x.Type()) {
+				delete(roots, x)
+			}
+		}
+		if call.Fun.Op() != ir.OMETHEXPR {
 			return
 		}
 		if x, ok := call.Args[0].(*ir.Name); ok {

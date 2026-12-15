@@ -26,9 +26,14 @@ func (c *checker) localStrings() snapshotDefs {
 	// cannot enclose its source's scope. Only the original declaration
 	// registers a drop, even for a view that starts at a nonzero offset.
 	var roots []*ir.Name
+	var borrowed map[*ir.Name]bool
+	hasTextParam := false
 	copies := make(map[*ir.Name][]*ir.Name)
 	var splits map[*ir.CallExpr]*ir.AssignListStmt
 	for _, f := range fn.Type().RecvParams() {
+		if textRecord(f.Type) {
+			hasTextParam = true
+		}
 		if p, ok := f.Nname.(*ir.Name); ok && p != nil && f.Type.IsString() {
 			roots = append(roots, p)
 		}
@@ -59,6 +64,14 @@ func (c *checker) localStrings() snapshotDefs {
 		if !ok || !def.Def || def.X != p || def.Y == nil {
 			continue
 		}
+		if x := textProjection(def.Y); x != nil && x.Class == ir.PPARAM && x.Curfn == fn {
+			if borrowed == nil {
+				borrowed = make(map[*ir.Name]bool)
+			}
+			borrowed[p] = true
+			roots = append(roots, p)
+			continue
+		}
 		switch def.Y.Op() {
 		case ir.OADDSTR, ir.OBYTES2STR:
 			roots = append(roots, p)
@@ -74,7 +87,7 @@ func (c *checker) localStrings() snapshotDefs {
 			}
 		}
 	}
-	if len(roots) == 0 {
+	if len(roots) == 0 && !hasTextParam {
 		return nil
 	}
 	// Apply the same lifetime rules to incoming borrows and our own
@@ -102,10 +115,14 @@ func (c *checker) localStrings() snapshotDefs {
 	visit = func(n, parent, grand ir.Node) bool {
 		switch x := n.(type) {
 		case *ir.Name:
-			if root := source[x]; root != nil && !c.snapshotUse(defs, x, parent, grand) {
+			if root := source[x]; root != nil && (borrowed[root] && parent.Op() == ir.ORETURN || !c.snapshotUse(defs, x, parent, grand)) {
 				c.effects.stringUse(root, nil)
 			}
 			return false
+		case *ir.SelectorExpr:
+			if p := textProjection(x); p != nil && p.Class == ir.PPARAM && !textRead(x, parent, borrowed) {
+				reject(x, "text field requires a length check or a fresh local borrow")
+			}
 		case *ir.CallExpr:
 			// The ownership frontend preserves an unnormalized defer,
 			// so GoDefer need not be set. A saved header (including a
@@ -137,7 +154,7 @@ func (c *checker) localStrings() snapshotDefs {
 	}
 	// Only locally owned strings need declaration and drop lowering.
 	for p := range defs {
-		if defs[source[p]] == nil {
+		if borrowed[source[p]] || defs[source[p]] == nil {
 			delete(defs, p)
 		}
 	}
@@ -276,6 +293,8 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 		return owners[dst] == a && stringSource(rhs) == x
 	}
 	switch n := parent.(type) {
+	case *ir.StructKeyExpr:
+		return c.textInputs[n] && n.Value == x
 	case *ir.CompLitExpr:
 		if n.Op() != ir.OSLICELIT || !stringList(n.Type()) || !slices.Contains(n.List, ir.Node(x)) {
 			return false
@@ -303,6 +322,9 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 		return n == owners[x] && n.X == x || listStore(n, x) || copyToLocal(n, x) || c.cursors[x] && advanceBy(n, x) > 0
 	case *ir.SliceExpr:
 		if n.Op() == ir.OSLICESTR && n.X == x && grand != nil {
+			if k, ok := grand.(*ir.StructKeyExpr); ok && k.Value == n && c.textInputs[k] {
+				return true
+			}
 			if as, ok := grand.(*ir.AssignStmt); ok && as.Y == n && listStore(as, x) {
 				return true
 			}
@@ -468,43 +490,4 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 	}
 	c.declare(p)
 	c.heap = append(c.heap, p)
-}
-
-// snapshotLastUse returns the last statement that may read each whole
-// snapshot declared directly in this block. Attribute reads through a
-// substring or header copy to its storage owner. A loop, branch or call
-// counts as one statement, so no drop moves inside a control-flow edge.
-func (c *checker) snapshotLastUse(list ir.Nodes) map[*ir.Name]int {
-	if len(c.strings) == 0 || len(list) < 2 {
-		return nil
-	}
-	var last map[*ir.Name]int
-	for i, n := range list {
-		if as, ok := n.(*ir.AssignStmt); ok {
-			x, _ := as.X.(*ir.Name)
-			if c.strings[x] == as && c.stringRoots[x] == x {
-				if last == nil {
-					last = make(map[*ir.Name]int)
-				}
-				last[x] = i
-			}
-		}
-		if last == nil {
-			continue
-		}
-		ir.Visit(n, func(v ir.Node) {
-			x, _ := v.(*ir.Name)
-			for _, root := range c.listRoots[x] {
-				if _, ok := last[root]; ok {
-					last[root] = i
-				}
-			}
-			if root := c.stringRoots[x]; root != nil {
-				if _, ok := last[root]; ok {
-					last[root] = i
-				}
-			}
-		})
-	}
-	return last
 }

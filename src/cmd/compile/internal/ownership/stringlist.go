@@ -19,11 +19,12 @@ func stringList(t *types.Type) bool {
 	return t != nil && t.IsSlice() && t.Elem() == types.Types[types.TSTRING]
 }
 
+// A receiver holds the roots of its immutable fields.
 // Every list has one origin. Growth only adds loans. A copy or subslice can expose
 // any element up to its capacity, so keep the entire backing set live.
 // Follow the definition edges, independently of declaration order, and
 // share the result between views of the same immutable array.
-func listRoots(fn *ir.Func, roots map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.Name {
+func backingRoots(fn *ir.Func, roots map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.Name {
 	if len(roots) == 0 {
 		return nil
 	}
@@ -53,6 +54,22 @@ func listRoots(fn *ir.Func, roots map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.Name
 	var lists map[*ir.Name][]*ir.Name
 	var path []*ir.Name
 	for _, x := range fn.Dcl {
+		if lit := borrowedLiteral(x); lit != nil {
+			for _, elt := range lit.List {
+				k, ok := elt.(*ir.StructKeyExpr)
+				if !ok || !k.Field.Type.IsString() {
+					continue
+				}
+				name := stringSource(k.Value)
+				if root := roots[name]; root != nil {
+					if lists == nil {
+						lists = make(map[*ir.Name][]*ir.Name)
+					}
+					lists[x] = append(lists[x], root)
+				}
+			}
+			continue
+		}
 		if !stringList(x.Type()) || x.Class != ir.PAUTO {
 			continue
 		}

@@ -402,3 +402,137 @@ func main(){
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 write -1 -A", 8193)
 	}
 }
+
+// Both cursors borrow one backing allocation. The second reads a
+// nonzero-offset view after the first has finished. The write makes
+// early and late drops observable independently of the result.
+func TestReaderSnapshotLifetime(t *testing.T) {
+	for _, tc := range []struct{ name, source, body, events string }{
+		{"full", "s", `println("pass");consume(r)`, "1 write -1"},
+		{"tail", "s[8193:]", `consume(r);println("pass")`, "1 -1 write"},
+		{"alias", "s", `v:=s[8193:];other:=strings.NewReader(v);consume(r);println("pass");consume(other)`, "1 write -1"},
+		{"branch", "s[8193:]", `if r.Len()==8193 {println("pass");consume(r);return};println("bad")`, "1 write -1"},
+		{"loop", "s", `for range 3 {consume(r)};println("pass")`, "1 -1 write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import("io";"strings")
+func consume(r *strings.Reader){
+ b:=make([]byte,4)
+ n,e:=io.ReadFull(r,b)
+ if e!=nil||n!=4||b[3]!='q'{println("bad")}
+}
+func check(input string){
+ s:=input+input
+ if len(s)!=16386{return}
+ r:=strings.NewReader(`+tc.source+`)
+ `+tc.body+`
+}
+func main(){check("`+strings.Repeat("q", 8193)+`")}`)
+			checkProfiles(t, dir, "pass\n")
+			for profile, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				app := filepath.Join(dir, "app")
+				entry, events := "", tc.events
+				// The unoptimized read loop needs a guarded main stack.
+				if profile == 1 {
+					entry = "_stack"
+					events = "A " + events + " -A"
+				}
+				checkCPUEntry(t, app, entry, "v1")
+				checkOwnershipMappingTrace(t, app, events, 16386)
+			}
+		})
+	}
+}
+
+func TestReaderResetLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name, pkg, setup, body, events string
+		size                           int
+	}{
+		{"discardText", "strings", "s:=input+input", `
+ r:=strings.NewReader(s)
+ if r.Len()!=16386{return}
+ r.Reset(input)
+ println("pass")
+ if r.Len()!=8193{println("bad")}`, "1 -1 write", 16386},
+		{"retainText", "strings", "s:=input+input", `
+ r:=strings.NewReader(input)
+ if r.Len()!=8193{return}
+ r.Reset(s)
+ println("pass")
+ if r.Len()!=16386{println("bad")}`, "1 write -1", 16386},
+		{"discardBuffer", "bytes", "s:=make([]byte,65537)", `
+ r:=bytes.NewReader(s)
+ if r.Len()!=65537{return}
+ r.Reset(nil)
+ println("pass")
+ if r.Len()!=0{println("bad")}`, "1 -1 write", 65537},
+		{"retainBuffer", "bytes", "s:=make([]byte,65537)", `
+ r:=bytes.NewReader(nil)
+ if r.Len()!=0{return}
+ r.Reset(s)
+ println("pass")
+ if r.Len()!=65537{println("bad")}`, "1 write -1", 65537},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "`+tc.pkg+`"
+func check(input string){
+ `+tc.setup+tc.body+`
+}
+func main(){check("`+strings.Repeat("q", 8193)+`")}`)
+			checkProfiles(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.size)
+			}
+		})
+	}
+}
+
+// The old buffer may die underneath a newer allocation. Direct uses of
+// the original header and later readers of it both extend its lifetime.
+func TestReaderResetOrder(t *testing.T) {
+	for _, tc := range []struct{ name, body, events string }{
+		{"replace", `println("pass")
+ if r.Len()!=65538{println("bad")}`, "1 2 -1 write -2"},
+		{"reuse", `println("pass")
+ if r.Len()!=65538{return}
+ r.Reset(a)
+ if r.Len()!=65537{println("bad")}`, "1 2 write -2 -1"},
+		{"write", `a[1]=42
+ println("pass")
+ if r.Len()!=65538||a[1]!=42{println("bad")}`, "1 2 write -2 -1"},
+		{"loop", `for range 2 {if r.Len()!=65538||a[1]!=0{return}}
+ println("pass")`, "1 2 -2 -1 write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "bytes"
+func main(){
+ a:=make([]byte,65537)
+ b:=make([]byte,65538)
+ r:=bytes.NewReader(a)
+ if r.Len()!=65537{return}
+ r.Reset(b)
+ `+tc.body+`
+}`)
+			checkProfiles(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, 65537, 65538)
+			}
+		})
+	}
+}

@@ -186,3 +186,35 @@ func TestOwnershipLibraryRoots(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnershipIndirectReceiver(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name, source string, imports ...*Package) *Package {
+		t.Helper()
+		file := name + ".go"
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("package "+name+"\n"+source), 0666); err != nil {
+			t.Fatal(err)
+		}
+		p := new(Package)
+		p.Dir, p.Name, p.GoFiles = dir, name, []string{file}
+		for _, dep := range imports {
+			p.Internal.RawImports = append(p.Internal.RawImports, dep.Name)
+		}
+		p.Internal.Imports = imports
+		return p
+	}
+	sink := file("sink", "var Writer W = private{}")
+	helper := file("helper", `func Send(w W) {
+ if sw,ok:=w.(StringWriter);ok {sw.WriteString("text");return}
+ w.Write(nil)
+}
+func Unused(w W){w.Other()}`)
+	bridge := file("bridge", `import("sink";"helper")
+func Relay(w W) {helper.Send(sink.Writer);helper.Send(w)}`, sink, helper)
+	app := file("main", `import "bridge"
+func main(){bridge.Relay(writer{})}`, bridge)
+	ownershipRoots([]*Package{app}, map[*Package]bool{app: true, bridge: true, helper: true, sink: true})
+	if got, want := sink.Internal.OwnershipRoots, "ownershiproots .Write .WriteString Writer\n"; got != want {
+		t.Fatalf("sink roots = %q, want %q", got, want)
+	}
+}

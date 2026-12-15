@@ -257,19 +257,21 @@ func FuzzReadCountDirectory(f *testing.F) {
 	defer func() { typecheck.Target = prev }()
 	pos := src.NoXPos
 	pkg := types.NewPkg("readcount.test", "readcount")
-	makeMethod := func(first *types.Type) *types.Field {
+	makeMethod := func(first, argType *types.Type) *types.Field {
 		recv := types.NewField(pos, pkg.Lookup("self"), types.NewPtr(types.Types[types.TINT]))
-		arg := types.NewField(pos, pkg.Lookup("p"), types.NewSlice(types.Types[types.TUINT8]))
+		arg := types.NewField(pos, pkg.Lookup("p"), argType)
 		sig := types.NewSignature(recv, []*types.Field{arg}, []*types.Field{types.NewField(pos, nil, first), types.NewField(pos, nil, types.ErrorType)})
 		fn := ir.NewFunc(pos, pos, pkg.Lookup("T.Read"), sig)
 		m := types.NewField(pos, pkg.Lookup("Read"), sig)
 		m.Nname = fn.Nname
 		return m
 	}
-	word := makeMethod(types.Types[types.TINT])
-	wide := makeMethod(types.Types[types.TINT64])
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	word := makeMethod(types.Types[types.TINT], buf)
+	wide := makeMethod(types.Types[types.TINT64], buf)
+	text := makeMethod(types.Types[types.TINT], types.Types[types.TSTRING])
 	header := methodMagic + string([]byte{objabi.OwnershipVersion, 4}) + "Read"
-	for _, kind := range []byte{staticErrorResult, boundedReadResult, staticErrorResult | 64, boundedReadResult | 64, boundedReadResult | 32, boundedReadResult | 96, boundedReadResult | 16, boundedReadResult | 112, staticErrorResult | 16, staticErrorResult | 32} {
+	for _, kind := range []byte{staticErrorResult, staticErrorResult | 1, boundedReadResult | 1, boundedReadResult | 113, boundedReadResult, staticErrorResult | 64, boundedReadResult | 64, boundedReadResult | 32, boundedReadResult | 96, boundedReadResult | 16, boundedReadResult | 112, staticErrorResult | 16, staticErrorResult | 32} {
 		for bits := range byte(4) {
 			f.Add(header + string([]byte{2, kind, bits}))
 		}
@@ -279,10 +281,10 @@ func FuzzReadCountDirectory(f *testing.F) {
 	f.Add(header + "\x82\x00" + string([]byte{boundedReadResult, 0}))
 	f.Fuzz(func(t *testing.T, data string) {
 		body, ok := strings.CutPrefix(data, header)
-		for _, m := range []*types.Field{word, wide} {
+		for _, m := range []*types.Field{word, wide, text} {
 			typecheck.Target = &ir.Package{}
 			omitted := body == "\x00"
-			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (body[1]&^64 == staticErrorResult || m == word && body[1]&^112 == boundedReadResult) && body[2] < 4)
+			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (m == text && body[1]&^1 == staticErrorResult || m != text && body[1]&^64 == staticErrorResult || m == word && body[1]&^113 == boundedReadResult) && body[2] < 4)
 			methods := []*types.Field{m}
 			err := ReadMethodSummaries(strings.NewReader(data), methods)
 			fact, found := typecheck.Target.OwnershipSummaries[m.Nname.(*ir.Name).Func]
@@ -292,7 +294,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 			if !want {
 				continue
 			}
-			if found && (!fact.ErrorResult || fact.BoundedRead != (body[1]&128 != 0) || fact.FiniteRead != (body[1]&32 != 0) || fact.ProgressRead != (body[1]&16 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
+			if found && (!fact.ErrorResult || fact.CountAllLengths != (body[1]&1 != 0) || fact.BoundedRead != (body[1]&128 != 0) || fact.FiniteRead != (body[1]&32 != 0) || fact.ProgressRead != (body[1]&16 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
 				t.Fatalf("wrong facts for %x", data)
 			}
 			var encoded bytes.Buffer
@@ -445,4 +447,40 @@ func FuzzOptionalMethodDirectory(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestRecordResetDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	p := types.NewPkg("reset.test", "reset")
+	pos := src.NoXPos
+	text := types.Types[types.TSTRING]
+	typ := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, p.Lookup("R")))
+	typ.SetUnderlying(types.NewStruct([]*types.Field{types.NewField(pos, p.Lookup("s"), text)}))
+	types.CalcSize(typ)
+	recv := types.NewField(pos, p.Lookup("r"), types.NewPtr(typ))
+	sig := types.NewSignature(recv, []*types.Field{types.NewField(pos, p.Lookup("input"), text)}, nil)
+	fn := ir.NewFunc(pos, pos, p.Lookup("R.Reset"), sig)
+	method := types.NewField(pos, p.Lookup("Reset"), sig)
+	method.Nname = fn.Nname
+	methods := []*types.Field{method}
+	typecheck.Target = &ir.Package{}
+	markTemplate(typecheck.Target, fn)
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	header := methodMagic + string([]byte{objabi.OwnershipVersion, 5}) + "Reset"
+	if buf.String() != header+"\x01" {
+		t.Fatalf("invalid replacement record %x", buf.String())
+	}
+	for _, tail := range []string{"", "\x81\x00", "\x01\x00", "\x02", "\x03"} {
+		typecheck.Target = &ir.Package{}
+		if err := ReadMethodSummaries(strings.NewReader(header+tail), methods); err == nil || len(typecheck.Target.OwnershipTemplates) != 0 || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Fatalf("accepted invalid template record %x: %v", tail, err)
+		}
+	}
+	typecheck.Target = &ir.Package{}
+	if err := ReadMethodSummaries(strings.NewReader(buf.String()), methods); err != nil || !typecheck.Target.OwnershipTemplates[fn] || len(typecheck.Target.OwnershipSummaries) != 0 {
+		t.Fatalf("template must request the body without publishing a callable method: %v", err)
+	}
 }

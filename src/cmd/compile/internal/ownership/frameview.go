@@ -17,6 +17,10 @@ func frameViewBinding(as *ir.AssignStmt) (dst, root *ir.Name) {
 	if !ok || dst.Defn != as || dst.Class != ir.PAUTO || dst.AutoTemp() || dst.Addrtaken() || dst.IsClosureVar() {
 		return nil, nil
 	}
+	if bufferRecord(dst.Type()) {
+		v, _, src := bufferBinding(as)
+		return v, src
+	}
 	if pointer(dst.Type()) {
 		addr, ok := as.Y.(*ir.AddrExpr)
 		if !ok || addr.Op() != ir.OADDR {
@@ -100,6 +104,16 @@ func (a *fixedAudit) findViews(fn *ir.Func) {
 		switch as := n.(type) {
 		case *ir.AssignStmt:
 			if dst, src := frameViewBinding(as); src != nil {
+				if bufferRecord(dst.Type()) {
+					if a.owners[src].def == nil {
+						return
+					}
+					_, field, _ := bufferBinding(as)
+					if a.bufferFields == nil {
+						a.bufferFields = make(map[*ir.StructKeyExpr]*ir.Name)
+					}
+					a.bufferFields[field] = src
+				}
 				a.addView(dst, src)
 			}
 		case *ir.AssignListStmt:
@@ -142,6 +156,9 @@ func (a *fixedAudit) addView(dst, src *ir.Name) {
 }
 
 func (a *fixedAudit) viewSource(n, parent ir.Node) bool {
+	if k, ok := parent.(*ir.StructKeyExpr); ok {
+		return k.Value == n && a.bufferFields[k] != nil && a.bufferFields[k] == n
+	}
 	as, ok := parent.(*ir.AssignStmt)
 	if !ok || as.Y != n {
 		return false

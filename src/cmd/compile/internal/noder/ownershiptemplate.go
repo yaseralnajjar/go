@@ -191,6 +191,9 @@ func receiverType(a ir.Node, bindings map[*ir.Name]*types.Type) *types.Type {
 			a = as.Y
 		}
 	}
+	if x, ok := a.(*ir.Name); ok {
+		return typecheck.Target.OwnershipSingletons[x]
+	}
 	conv, ok := a.(*ir.ConvExpr)
 	if !ok || conv.Op() != ir.OCONVIFACE {
 		return nil

@@ -240,8 +240,8 @@ func TestOwnershipStackReuse(t *testing.T) {
 // Poison the normally unreachable prefix as well. It must remain
 // untouched while the entire usable suffix is cleared before reuse.
 func TestOwnershipStackClearRange(t *testing.T) {
-	const page = ownershipabi.StackPageSize
-	for depth := page; depth <= ownershipabi.StackSize; depth += page {
+	const line = ownershipabi.StackClearAlign
+	for depth := line; depth <= ownershipabi.StackSize; depth += line {
 		t.Run(fmt.Sprint(depth), func(t *testing.T) {
 			_, drain := runtime.OwnershipTestStackPool(uintptr(depth))
 			defer drain()

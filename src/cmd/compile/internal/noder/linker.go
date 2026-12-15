@@ -17,6 +17,7 @@ import (
 	"cmd/compile/internal/types"
 	"cmd/internal/goobj"
 	"cmd/internal/obj"
+	"cmd/internal/objabi"
 )
 
 // This file implements the unified IR linker, which combines the
@@ -192,7 +193,16 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 		case pkgbits.ObjVar:
 			l.relocVarExt(wext, obj)
 			if base.Flag.Ownership {
-				ownership.WriteSentinel(&wext.Data, obj)
+				if t := typecheck.Target.OwnershipSingletons[obj]; t != nil {
+					// Relocate the type itself. A private receiver need not
+					// appear in any exported signature.
+					pri, ok := objReader[t.Sym()]
+					assert(ok)
+					wext.Uint64(objabi.OwnershipVersion)
+					wext.Reloc(pkgbits.SectionObj, l.relocObj(pri.pr, pri.idx))
+				} else {
+					ownership.WriteSentinel(&wext.Data, obj)
+				}
 			}
 		}
 		wext.Flush()

@@ -23,6 +23,21 @@ func errorOutput(fn *ir.Func) *ir.Name {
 	return x
 }
 
+// Only names may precede the final error destination. An indexed
+// destination can introduce a panic or an alias during the commit.
+func errorDestinations(as *ir.AssignListStmt) bool {
+	n := len(as.Lhs)
+	if as.Op() != ir.OAS2 || n < 2 || len(as.Rhs) != n {
+		return false
+	}
+	for _, dst := range as.Lhs[:n-1] {
+		if dst.Op() != ir.ONAME || !ir.IsBlank(dst) && !plainResult(dst.Type()) {
+			return false
+		}
+	}
+	return true
+}
+
 // Only replace an existing binding. In v, err := next(), v may
 // be new even when err is already in scope. Keep v's declaration.
 func errorWrite(stmt ir.Node) (*ir.Name, ir.Nodes) {
@@ -34,8 +49,8 @@ func errorWrite(stmt ir.Node) (*ir.Name, ir.Nodes) {
 			dst, values = n.X, ir.Nodes{n.Y}
 		}
 	case *ir.AssignListStmt:
-		if n.Op() == ir.OAS2 && len(n.Lhs) == 2 && len(n.Rhs) == 2 && n.Lhs[0].Op() == ir.ONAME {
-			dst, values = n.Lhs[1], n.Rhs
+		if errorDestinations(n) {
+			dst, values = n.Lhs[len(n.Lhs)-1], n.Rhs
 		}
 	}
 	x, ok := dst.(*ir.Name)
@@ -46,7 +61,7 @@ func errorWrite(stmt ir.Node) (*ir.Name, ir.Nodes) {
 }
 
 // Update the message and identity tag together, at the same commit
-// point as the optional first value.
+// point as the preceding values.
 func (g *errorGuards) assignError(stmt ir.Node, dst errorBinding, values ir.Nodes) ir.Node {
 	rhs := g.expand(stmt, values)
 	if len(rhs) != len(values)+1 {
@@ -56,7 +71,7 @@ func (g *errorGuards) assignError(stmt ir.Node, dst errorBinding, values ir.Node
 	if !ok {
 		as = ir.NewAssignListStmt(stmt.Pos(), ir.OAS2, nil, nil)
 	} else {
-		as.Lhs = as.Lhs[:1]
+		as.Lhs = as.Lhs[:len(as.Lhs)-1]
 	}
 	as.Lhs.Append(dst.text, dst.tag)
 	as.Rhs = rhs

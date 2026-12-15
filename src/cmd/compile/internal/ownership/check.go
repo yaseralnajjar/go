@@ -68,10 +68,16 @@ func Check(pkg *ir.Package) {
 	for _, fn := range pkg.Funcs {
 		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
 	}
+	validateSingletons(pkg)
+	if base.Errors() != 0 {
+		return
+	}
 	pkg.OwnershipPublished = publishedValues(pkg)
 	lowerLauncher(pkg)
 	messages := messageFactories(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	lowerBorrowedFactories(pkg)
+	lowerRecordResets(pkg)
 	exportInterfaceTemplates(pkg)
 	verifyTemplates(pkg)
 	buffers := lowerInterfaceParams(pkg)
@@ -90,6 +96,13 @@ func Check(pkg *ir.Package) {
 	}
 	if base.Errors() != 0 {
 		return
+	}
+	lowerSingletonCalls(pkg)
+	if base.Errors() != 0 {
+		return
+	}
+	for _, fn := range pkg.Funcs {
+		proveWriteCounts(fn)
 	}
 	readGuards := reads.guards(pkg.Funcs)
 	lowerMessages(pkg, messages)
@@ -319,6 +332,11 @@ func Check(pkg *ir.Package) {
 		c.protocol = protocol
 		c.ownerSlots = ownerSlots[fn]
 		c.frame = frameBindings(fn)
+		for _, x := range fn.Dcl {
+			if x.Class == ir.PAUTO && x.Curfn == fn && bufferRecord(x.Type()) {
+				c.buffers.bind(x, c.frame)
+			}
+		}
 		c.reborrows = inferReborrows(fn, c.ownerSlots, c.effects)
 		if c.frame != nil {
 			// Keep only borrows whose storage the frame audit
@@ -330,7 +348,7 @@ func Check(pkg *ir.Package) {
 					delete(c.reborrows, v)
 				}
 			}
-			checkFrameUses(fn, c.frame)
+			checkFrameUses(fn, c.frame, c.buffers.inputs)
 		}
 		before := base.Errors()
 		if c.frame == nil && c.ownerSlots == nil {
@@ -357,8 +375,9 @@ func Check(pkg *ir.Package) {
 			}
 		}
 		checkStringLists(fn, c.growing)
+		c.recordLoans()
 		c.strings = c.localStrings()
-		c.listRoots = listRoots(fn, c.stringRoots)
+		c.backingRoots = backingRoots(fn, c.stringRoots)
 		c.checkRecordReceiver()
 		c.workers.phases = phases
 		c.workers.children = children
@@ -380,6 +399,10 @@ func Check(pkg *ir.Package) {
 				continue
 			}
 			if x, ok := f.Nname.(*ir.Name); ok && tables[x] != nil {
+				continue
+			}
+			if i < fn.Type().NumParams() && borrowedRecord(f.Type) {
+				// recordLoans has checked this exclusive parameter.
 				continue
 			}
 			if i < fn.Type().NumParams() && ScalarMapType(f.Type) && localMapType(f.Type) {
@@ -453,6 +476,9 @@ func Check(pkg *ir.Package) {
 				}
 				c.finishWorkers()
 				c.finishChannels()
+			}
+			if base.Errors() == 0 && !c.buffers.check(fn, true) {
+				reject(fn, "cannot verify the backing array borrow after lowering")
 			}
 			if len(c.entryLoans) != 0 && base.Errors() == 0 && !verifyEntries(fn, c.entryLoans) {
 				reject(fn, "cannot verify map entry lifetime")
@@ -581,8 +607,10 @@ type checker struct {
 	tables       frozenTables
 	strings      snapshotDefs // snapshots and borrowed string results
 	listStorage  map[*ir.Name]*ir.AssignStmt
-	listRoots    map[*ir.Name][]*ir.Name
-	stringRoots  map[*ir.Name]*ir.Name // storage backing each immutable view
+	backingRoots map[*ir.Name][]*ir.Name
+	buffers      bufferLoans
+	textInputs   map[*ir.StructKeyExpr]bool // fields borrowing a caller-owned string
+	stringRoots  map[*ir.Name]*ir.Name      // storage backing each immutable view
 	ownerSlots   *ownerSlotPlan
 	factoryCalls []*ir.CallExpr
 	localBorrows map[*ir.Name]ir.OwnershipLocalBorrow

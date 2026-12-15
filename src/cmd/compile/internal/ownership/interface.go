@@ -308,6 +308,9 @@ func interfaceSource(n ir.Node, iface *types.Type) ir.Node {
 // Discard only the frontend's static conversion metadata for this exact pair
 // of types. In particular, no dictionary load or initializer disappears.
 func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
+	if v := singletonValue(n); v != nil && types.Identical(n.Type(), iface) {
+		return v
+	}
 	conv, ok := n.(*ir.ConvExpr)
 	if !ok || conv.Op() != ir.OCONVIFACE || !types.Identical(conv.Type(), iface) ||
 		len(conv.Init()) != 0 || conv.ElemRType != nil || conv.ElemElemRType != nil {
@@ -315,7 +318,7 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 	}
 	t := conv.X.Type()
 	base := t
-	if pointer(t) {
+	if pointer(t) || immediate && borrowedRecord(t) {
 		base = t.Elem()
 		if base.Size() == 0 {
 			return nil
@@ -326,6 +329,9 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 				return nil
 			}
 		case *ir.AddrExpr:
+			if immediate && borrowedPointer(x) != nil {
+				break
+			}
 			// Specialization passes the original address expression to
 			// the ordinary direct-call loan and alias checks. A stored
 			// interface could outlive the slot.

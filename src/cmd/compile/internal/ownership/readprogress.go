@@ -122,32 +122,57 @@ func progressSlice(loop *ir.ForStmt, n *ir.Name) *ir.SliceExpr {
 	return tail
 }
 
-func readCountSignature(sig *types.Type) bool {
-	return sig.Recv() != nil && sig.NumParams() == 1 && view(sig.Param(0).Type) &&
+// A result is in [0,len(p)] under the indicated precondition.
+// At control-flow joins the weaker bound wins.
+type countBound uint8
+
+const (
+	countUnknown countBound = iota
+	countNonempty
+	countAnyLength
+)
+
+func countSignature(sig *types.Type) bool {
+	return sig.Recv() != nil && sig.NumParams() == 1 && (view(sig.Param(0).Type) || sig.Param(0).Type.IsString()) &&
 		errorSignature(sig) && sig.NumResults() == 2 && sig.Result(0).Type == types.Types[types.TINT]
+}
+
+func readCountSignature(sig *types.Type) bool {
+	return countSignature(sig) && view(sig.Param(0).Type)
+}
+
+func readCountBound(fn *ir.Func) bool {
+	return fn != nil && readCountSignature(fn.Type()) && methodCountBound(fn) != countUnknown
 }
 
 // A local method must establish the bound on every path. A bare return
 // uses the zero result if no assignment, alias or deferred call can alter
 // it. Imported methods require the same proof from their defining package.
-func readCountBound(fn *ir.Func) bool {
-	sig := fn.Type()
-	if !readCountSignature(sig) {
-		return false
+func methodCountBound(fn *ir.Func) countBound {
+	if fn == nil || !countSignature(fn.Type()) {
+		return countUnknown
 	}
 	if fn.Sym().Pkg != types.LocalPkg {
 		fact := typecheck.Target.OwnershipSummaries[fn]
-		return fact.ErrorResult && fact.BoundedRead
+		if fact.ErrorResult && fact.CountAllLengths {
+			return countAnyLength
+		}
+		if fact.ErrorResult && fact.BoundedRead {
+			return countNonempty
+		}
+		return countUnknown
 	}
 	if !concreteDeclaration(fn) {
-		return false
+		return countUnknown
 	}
+	sig := fn.Type()
 	p, _ := sig.Param(0).Nname.(*ir.Name)
 	out, _ := sig.Result(0).Nname.(*ir.Name)
 	if p == nil || out == nil || out.Addrtaken() || ir.Reassigned(p) {
-		return false
+		return countUnknown
 	}
 	seen := false
+	bound := countAnyLength
 	bad := ir.Any(fn, func(n ir.Node) bool {
 		if n.Op() == ir.OCLOSURE || n.Op() == ir.ODEFER || writesIndex(n, out, nil) {
 			return true
@@ -160,24 +185,36 @@ func readCountBound(fn *ir.Func) bool {
 		if len(ret.Results) == 0 {
 			return false
 		}
-		return len(ret.Results) != 2 || !boundedReadCount(ret.Results[0], p)
+		if len(ret.Results) != 2 {
+			return true
+		}
+		bound = min(bound, resultCountBound(ret.Results[0], p))
+		return bound == countUnknown
 	})
-	return seen && !bad
+	if !seen || bad {
+		return countUnknown
+	}
+	return bound
 }
 
-// The destination of copy bounds its result independently of the
-// source. Look through a single unmodified binding, preserving effects.
-func boundedReadCount(v ir.Node, p *ir.Name) bool {
+// Either operand of copy bounds its result. Look through a single
+// unmodified binding, preserving effects.
+func resultCountBound(v ir.Node, p *ir.Name) countBound {
 	if x, ok := v.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == p.Curfn {
 		if as, ok := x.Defn.(*ir.AssignStmt); ok && as.Def && as.X == x && as.Y != nil && !ir.Reassigned(x) {
 			v = as.Y
 		}
 	}
-	if integerLiteral(v, 0) || integerLiteral(v, 1) || currentLength(v, p) {
-		return true
+	if integerLiteral(v, 0) || currentLength(v, p) {
+		return countAnyLength
 	}
-	b, ok := v.(*ir.BinaryExpr)
-	return ok && b.Op() == ir.OCOPY && b.X == p
+	if integerLiteral(v, 1) {
+		return countNonempty
+	}
+	if b, ok := v.(*ir.BinaryExpr); ok && b.Op() == ir.OCOPY && (b.X == p || b.Y == p) {
+		return countAnyLength
+	}
+	return countUnknown
 }
 
 // A checked read into a nonempty slice permits buf[:n] when the

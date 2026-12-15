@@ -91,3 +91,35 @@ func main(){if fill(8193)&&fill(8193){println("pass")}}`)
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 2 -2 -1 3 4 -4 -3 write -A", 8193, 8193, 8193, 8193)
 	}
 }
+
+func TestReaderBufferRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+//go:noinline
+func work(fail bool)int{
+ b:=make([]byte,65537)
+ b[0]=77
+ b[65536]=25
+ r:=bytes.NewReader(b)
+ c,e:=r.ReadByte()
+ if e!=nil || c!=77{return 0}
+ if fail{panic("abort")}
+ buf:=make([]byte,1)
+ n,err:=r.ReadAt(buf,65536)
+ if n!=1||err!=nil||r.Len()!=65536{return 0}
+ b[0]=14
+ return int(b[0])+int(buf[0])
+}
+func run(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ if work(false)==39{work(true)}
+}
+func main(){run()}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 65537, 65537)
+	}
+}

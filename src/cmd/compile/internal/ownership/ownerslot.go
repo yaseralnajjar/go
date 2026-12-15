@@ -43,42 +43,52 @@ func (plan *ownerSlotPlan) retire(body *ir.Nodes, slot *ir.Name, at ir.Node) {
 // A conditional first store can leave a reserved slot empty. Its nil
 // guard is the same one used on exceptional exits before the replacement.
 func (c *checker) dropOwnerSlot(as *ir.AssignStmt, p *ir.Name) ir.Node {
-	_, captured := c.captureDrops[p]
-	if as.X != p || as.Y == nil || as.Y.Op() != ir.ONIL || len(as.Y.Init()) != 0 || as.Y.Type() != p.Type() || as.Def || len(as.Init()) != 0 ||
-		c.frame != nil && c.frame[p] == nil || captured || p.Addrtaken() || p.Curfn != c.fn || p.Class != ir.PAUTO ||
-		c.borrowRoots[p] != nil || !pointer(p.Type()) && !view(p.Type()) {
+	if as.X != p || as.Y == nil || as.Y.Op() != ir.ONIL || len(as.Y.Init()) != 0 || as.Y.Type() != p.Type() || as.Def || len(as.Init()) != 0 {
 		reject(as, "invalid ownership slot retirement")
 		return as
+	}
+	return c.retireOwner(as, p)
+}
+
+// retireOwner removes a local cleanup obligation before scope exit.
+// A frame release is also recorded for independent checking after
+// escape analysis, including every subsequent use of a derived view.
+func (c *checker) retireOwner(at ir.Node, p *ir.Name) ir.Node {
+	_, captured := c.captureDrops[p]
+	if c.frame != nil && c.frame[p] == nil || captured || p.Addrtaken() || p.Curfn != c.fn || p.Class != ir.PAUTO ||
+		c.borrowRoots[p] != nil || !pointer(p.Type()) && !view(p.Type()) {
+		reject(at, "invalid ownership slot retirement")
+		return at
 	}
 	var i int
 	guarded := c.live[p] == 0
 	if guarded {
 		i = slices.Index(c.heap, p)
 		if !pointer(p.Type()) || c.pinned[p] || c.observed[p] || !slices.Contains(c.bindings, p) {
-			reject(as, "replacement requires a bound owner slot")
-			return as
+			reject(at, "replacement requires a bound owner slot")
+			return at
 		}
 		// An unconditional move already transferred the cleanup slot
 		// to its new binding. A conditional move keeps a guarded slot
 		// in this scope, nil only along paths that transferred it.
 		if i < 0 {
-			return ir.NewBlockStmt(as.Pos(), nil)
+			return ir.NewBlockStmt(at.Pos(), nil)
 		}
 		if !c.guarded[p] || c.frame != nil {
-			reject(as, "replacement requires a guarded slot after a partial move")
-			return as
+			reject(at, "replacement requires a guarded slot after a partial move")
+			return at
 		}
 	} else {
 		if c.live[p] != c.depth {
-			reject(as, "replacement requires an owner in the same scope")
-			return as
+			reject(at, "replacement requires an owner in the same scope")
+			return at
 		}
-		_, slot, ok := c.move(as, p)
+		_, slot, ok := c.move(at, p)
 		if !ok {
-			return as
+			return at
 		}
 		if slot < 0 {
-			return ir.NewBlockStmt(as.Pos(), nil)
+			return ir.NewBlockStmt(at.Pos(), nil)
 		}
 		i = slot
 	}
@@ -89,23 +99,23 @@ func (c *checker) dropOwnerSlot(as *ir.AssignStmt, p *ir.Name) ir.Node {
 		// the slice was subsequently truncated to length zero.
 		record := c.growing[p]
 		if record != nil {
-			drop = dropSlice(as.Pos(), record)
+			drop = dropSlice(at.Pos(), record)
 		} else if bytes := c.fixed[p]; bytes > 0 {
-			drop = dropFixedSlice(as.Pos(), p, bytes)
+			drop = dropFixedSlice(at.Pos(), p, bytes)
 		} else {
-			reject(as, "missing storage for promoted slice")
-			return as
+			reject(at, "missing storage for promoted slice")
+			return at
 		}
 	} else {
-		drop = dropPointer(as.Pos(), p, guarded)
+		drop = dropPointer(at.Pos(), p, guarded)
 	}
 	if def := c.frame[p]; def != nil {
 		call, _ := def.Y.(*ir.CallExpr)
 		calls := typecheck.Target.OwnershipFrameCalls[c.fn]
 		fact := calls[call]
 		if fact.Owner != p || fact.EarlyDrop != nil || guarded {
-			reject(as, "invalid early release in allocation frame")
-			return as
+			reject(at, "invalid early release in allocation frame")
+			return at
 		}
 		fact.EarlyDrop = drop
 		calls[call] = fact

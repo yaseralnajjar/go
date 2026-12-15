@@ -287,7 +287,14 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 // Reconstruct the result-to-temporary correspondence independently of
 // checkResultTemps. No declaration, conversion or use may be substituted.
 func verifiedResultTemps(fn *ir.Func, sig *types.Type, inner *ir.AssignListStmt, values ir.Nodes) bool {
-	if len(inner.Lhs) != len(values) || len(inner.Init()) != len(values) || sig.NumResults() != len(values) {
+	return verifiedTemps(fn, sig.Results(), inner, values)
+}
+
+// A tuple can still have its original type when we have already
+// changed the callee's result convention. Verify the temporaries
+// against the fields that were used when the tuple was formed.
+func verifiedTemps(fn *ir.Func, fields []*types.Field, inner *ir.AssignListStmt, values ir.Nodes) bool {
+	if len(inner.Lhs) != len(values) || len(inner.Init()) != len(values) || len(fields) != len(values) {
 		return false
 	}
 	for i, v := range values {
@@ -300,11 +307,11 @@ func verifiedResultTemps(fn *ir.Func, sig *types.Type, inner *ir.AssignListStmt,
 		}
 		tmp, ok := v.(*ir.Name)
 		if !ok || tmp != inner.Lhs[i] || tmp.Curfn != fn || !tmp.AutoTemp() || tmp.Class != ir.PAUTO ||
-			tmp.Addrtaken() || tmp.Esc() == ir.EscHeap || !types.Identical(tmp.Type(), sig.Result(i).Type) {
+			tmp.Addrtaken() || tmp.Esc() == ir.EscHeap || !types.Identical(tmp.Type(), fields[i].Type) {
 			return false
 		}
 		decl, ok := inner.Init()[i].(*ir.Decl)
-		if !ok || decl.X != tmp || len(decl.Init()) != 0 || slices.Contains(inner.Lhs[:i], v) ||
+		if !ok || decl.Op() != ir.ODCL || decl.X != tmp || len(decl.Init()) != 0 || slices.Contains(inner.Lhs[:i], v) ||
 			inner.Def && tmp.Defn != inner || !inner.Def && tmp.Defn != nil {
 			return false
 		}

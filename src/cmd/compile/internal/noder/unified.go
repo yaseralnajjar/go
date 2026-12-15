@@ -17,6 +17,7 @@ import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/inline"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -206,8 +207,11 @@ func unified(m posMap, noders []*noder) {
 	r.pkgInit(types.LocalPkg, target)
 
 	readBodies(target, false, nil)
-	if base.Flag.Ownership && types.LocalPkg.Name == "main" {
-		instantiateOwnershipTemplates(target)
+	if base.Flag.Ownership {
+		ownership.CollectSingletons(target)
+		if types.LocalPkg.Name == "main" {
+			instantiateOwnershipTemplates(target)
+		}
 	}
 
 	// Check that nothing snuck past typechecking.

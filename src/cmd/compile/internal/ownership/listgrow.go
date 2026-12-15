@@ -23,7 +23,7 @@ func (c *checker) growList(as *ir.AssignStmt, x *ir.Name, direct bool) ir.Node {
 			reject(as, "growing string list requires fresh storage")
 			return as
 		}
-		for _, root := range c.listRoots[x] {
+		for _, root := range c.backingRoots[x] {
 			if root.Class != ir.PPARAM && (c.strings[root] == nil || c.live[root] <= 0) {
 				reject(as, "appended string must outlive its list")
 				return as

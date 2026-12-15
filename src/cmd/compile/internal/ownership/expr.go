@@ -561,7 +561,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 					break
 				}
 			}
-		} else if method && i == 0 && recordReceiver(a.Type()) {
+		} else if method && i == 0 && recordReceiver(a.Type()) || !deferred && borrowedRecord(a.Type()) {
 			l = c.recordLoan(a)
 		} else {
 			l = c.borrowAt(a, n)

@@ -1361,7 +1361,7 @@ func TestOptionalWriterLedger(t *testing.T) {
 }
 
 func TestCopyIOLedger(t *testing.T) {
-	checkAllocationFreeBenchmarks(t, "copyio", "copybuffer", "fillworker")
+	checkAllocationFreeBenchmarks(t, "copyio", "copybuffer", "discardio", "fillworker", "readtext", "readbytes")
 }
 
 func TestLocalAssignmentLedger(t *testing.T) {

@@ -206,6 +206,15 @@ func TestFillProgressReject(t *testing.T) {
 		{"wrong buffer", "var a [0]byte;return copy(a[:],b),nil"},
 		{"invalid count", "return len(b)+1,nil"},
 		{"deferred change", "defer func(){n=0}();return 1,nil"},
+		{"end is empty", `s:="x";i:=r.N;if i<0||i>len(s){return 0,io.EOF};k:=copy(b,s[i:]);return k,nil`},
+		{"other string", `s:="x";t:="xx";i:=r.N;if i<0||i>=len(t){return 0,io.EOF};k:=copy(b,s[i:]);return k,nil`},
+		{"wrong index", `s:="x";i:=r.N;j:=0;if j>=len(s){return 0,io.EOF};k:=copy(b,s[i:]);return k,nil`},
+		{"changed index", `s:="x";i:=0;if i>=len(s){return 0,io.EOF};i=r.N;k:=copy(b,s[i:]);return k,nil`},
+		{"truncated", `s:="xx";i:=r.N;if i<0||i>=len(s){return 0,io.EOF};s=s[:1];k:=copy(b,s[i:]);return k,nil`},
+		{"empty window", `s:="xx";i:=r.N;if i<0||i>=len(s){return 0,io.EOF};k:=copy(b,s[i:i]);return k,nil`},
+		{"conditional guard", `s:="x";i:=r.N;if i>=len(s)&&i!=1{return 0,io.EOF};k:=copy(b,s[i:]);return k,nil`},
+		{"no return", `s:="x";i:=r.N;if i>=len(s){r.N=0};k:=copy(b,s[i:]);return k,nil`},
+		{"result changed", `s:="xx";i:=r.N;if i<0||i>=len(s){return 0,io.EOF};k:=copy(b,s[i:]);k=0;return k,nil`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

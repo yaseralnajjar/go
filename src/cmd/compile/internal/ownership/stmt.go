@@ -79,6 +79,61 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 	return list
 }
 
+// lastUses finds the last statement that may read each local snapshot
+// or owned reader buffer. Attribute a view or cursor use to its backing
+// allocation. A branch or loop counts as one statement on its normal
+// edge. Exceptional exits within it still clean up the whole frame.
+func (c *checker) lastUses(list ir.Nodes) (last map[*ir.Name]int, buffers map[int][]*ir.Name) {
+	if len(list) < 2 || len(c.strings) == 0 && len(c.buffers.owned) == 0 {
+		return nil, nil
+	}
+	var order []*ir.Name
+	for i, n := range list {
+		if as, ok := n.(*ir.AssignStmt); ok {
+			x, _ := as.X.(*ir.Name)
+			buffer := x != nil && c.buffers.owned[x] == x && x.Defn == as
+			if buffer || c.strings[x] == as && c.stringRoots[x] == x {
+				if buffer {
+					order = append(order, x)
+				}
+				if last == nil {
+					last = make(map[*ir.Name]int)
+				}
+				last[x] = i
+			}
+		}
+		if last == nil {
+			continue
+		}
+		use := func(root *ir.Name) {
+			if _, ok := last[root]; ok {
+				last[root] = i
+			}
+		}
+		ir.Visit(n, func(v ir.Node) {
+			if x, ok := v.(*ir.Name); ok {
+				use(c.stringRoots[x])
+				use(c.buffers.owned[x])
+				for _, root := range c.backingRoots[x] {
+					use(root)
+				}
+			}
+		})
+	}
+	// The frame audit permits individual buffer releases, including
+	// beneath a newer allocation. Snapshots retire in stack order.
+	for _, p := range slices.Backward(order) {
+		if at := last[p]; at+1 < len(list) {
+			if buffers == nil {
+				buffers = make(map[int][]*ir.Name)
+			}
+			buffers[at] = append(buffers[at], p)
+		}
+		delete(last, p)
+	}
+	return last, buffers
+}
+
 func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	c.depth++
 	mark := c.markBounds()
@@ -86,7 +141,7 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	firstBinding := len(c.bindings)
 	var expanded ir.Nodes
 	startList := 0
-	last := c.snapshotLastUse(list)
+	last, buffers := c.lastUses(list)
 	for i := 0; i < len(list); i++ {
 		n := list[i]
 		if c.shared != nil && n.Op() == ir.OAS2 && i+1 < len(list) {
@@ -121,6 +176,13 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			expanded = append(expanded, list[startList:i]...)
 			expanded = append(expanded, ir.TakeInit(list[i])...)
 			startList = i
+		}
+		if drops := buffers[i]; len(drops) != 0 && !c.dead {
+			expanded = append(expanded, list[startList:i+1]...)
+			for _, p := range drops {
+				expanded = append(expanded, c.retireOwner(n, p))
+			}
+			startList = i + 1
 		}
 		// Exits inside this statement already include cleanup. Release
 		// on its normal edge as soon as a suffix of the drop stack is
