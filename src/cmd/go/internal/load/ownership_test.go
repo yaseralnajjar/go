@@ -36,11 +36,13 @@ func h(obj interface{Read()}){obj.Read()}`,
 	app.Internal.Imports = []*Package{&boot, &lib, &other}
 	checked := map[*Package]bool{&app: true, &lib: true, &other: true, &boot: true}
 
-	// A requested library or an incomplete source set needs complete archives.
+	// A library requested alongside its client keeps its full archive.
 	ownershipRoots([]*Package{&app, &other}, checked)
-	if lib.Internal.OwnershipRoots != "" {
-		t.Fatal("partial archive for a library build")
+	if other.Internal.OwnershipRoots != "" {
+		t.Fatal("partial archive for an explicit library")
 	}
+	lib.Internal.OwnershipRoots = ""
+	// Incomplete source sets need complete archives.
 	app.GoFiles = append(app.GoFiles, "missing.go")
 	ownershipRoots([]*Package{&app}, checked)
 	if lib.Internal.OwnershipRoots != "" {
@@ -152,5 +154,29 @@ func Unused(r R){r.Omit()}`)
 				t.Fatalf("reader roots = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestOwnershipLibraryRoots(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "lib.go"), []byte(`package lib; import "dep"; func Use(){dep.A()}; func unused(){dep.B()}`), 0666); err != nil {
+		t.Fatal(err)
+	}
+	for _, explicit := range []bool{false, true} {
+		var lib, dep Package
+		lib.Dir, lib.Name, lib.GoFiles = dir, "lib", []string{"lib.go"}
+		dep.Name = "dep"
+		lib.Internal.RawImports = []string{"dep"}
+		lib.Internal.Imports = []*Package{&dep}
+		pkgs := []*Package{&lib}
+		want := "ownershiproots A B\n"
+		if explicit {
+			pkgs = append(pkgs, &dep)
+			want = ""
+		}
+		ownershipRoots(pkgs, map[*Package]bool{&dep: true, &lib: true})
+		if got := dep.Internal.OwnershipRoots; got != want || lib.Internal.OwnershipRoots != "" {
+			t.Errorf("explicit %t: lib %q, dep %q, want full library and dep %q", explicit, lib.Internal.OwnershipRoots, got, want)
+		}
 	}
 }

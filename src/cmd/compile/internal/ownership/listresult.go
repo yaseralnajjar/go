@@ -9,6 +9,7 @@ import (
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"go/constant"
+	"slices"
 )
 
 // A fresh []string result transfers its array and borrows only the first
@@ -139,4 +140,68 @@ func (c *checker) transferList(v ir.Node) ir.Node {
 	}
 	c.listView(v)
 	return x
+}
+
+// The array can be acquired before the range's variable declarations,
+// but never before an initializer with observable effects.
+func listRangeDecls(r *ir.RangeStmt) bool {
+	if r.Label != nil {
+		return false
+	}
+	for _, n := range r.Init() {
+		d, ok := n.(*ir.Decl)
+		if !ok || d.Op() != ir.ODCL || len(d.Init()) != 0 || d.X == nil || d.X != r.Key && d.X != r.Value || d.X.Defn != r {
+			return false
+		}
+	}
+	return true
+}
+
+// In a declaration such as text := strings.Join(strings.Fields(s), sep),
+// the inner call is the first operand evaluated. Give the intermediate
+// array a normal owner. Conversely, a fresh list may borrow the result
+// of a string expression. Walk just that first argument chain, then
+// emit declarations from the inside out. Every other operand stays at
+// its original evaluation point.
+func listInputs(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
+	if !as.Def {
+		return nil
+	}
+	x := recordLocal(fn, as)
+	if x == nil || x.Defn != as || !recordDecl(as, x) {
+		return nil
+	}
+	var body ir.Nodes
+walk:
+	for {
+		call, ok := as.Y.(*ir.CallExpr)
+		if !ok || call.GoDefer || len(call.Init()) != 0 || len(call.Args) == 0 {
+			break
+		}
+		target := directTarget(call)
+		v := call.Args[0]
+		if len(v.Init()) != 0 {
+			break
+		}
+		switch {
+		case returnsList(target):
+			if v.Op() == ir.ONAME || v.Op() != ir.OADDSTR && v.Op() != ir.OBYTES2STR && !ownsString(directTarget(v)) && stringSource(v) == nil {
+				break walk
+			}
+		case ownsString(target) && listCall(v) != nil:
+		default:
+			break walk
+		}
+		body = append(body, as)
+		as = ir.NewAssignStmt(v.Pos(), nil, v)
+		call.Args[0] = bindOwnerSlot(fn, as, v.Type())
+		typecheck.Stmt(as)
+	}
+
+	if len(body) == 0 {
+		return nil
+	}
+	body = append(body, as)
+	slices.Reverse(body)
+	return body
 }

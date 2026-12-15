@@ -191,6 +191,17 @@ func main() {
 func TestRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code, message string }{
+		{"print_move", "func main(){p:=new(int);q:=p;c:=make(chan *int,1);c<-q;println(true,*p)}", "live owner"},
+		{"print_deferred_move", "func main(){p:=new(int);q:=p;c:=make(chan *int,1);c<-q;defer print(true,*p)}", "live owner"},
+		{"print_pointer", "func main(){x:=0;println(1,&x)}", "print requires"},
+		{"print_float", "func main(){println(1,float64(1))}", "print requires"},
+		{"print_slice", "func main(){s:=make([]int,3);defer println(s,1)}", "print requires"},
+		{"print_deferred_string", "func f(s string){v:=s+s;defer println(1,v)};func main(){f(\"a\")}", "ownership:"},
+		{"print_deferred_view", "func f(s string){v:=s+s;defer println(1,v[:])};func main(){f(\"a\")}", "ownership:"},
+		{"print_deferred_relay", "func relay(s string)string{return s};func run(s string){v:=s+s;defer println(1,relay(v))};func main(){run(\"a\")}", "ownership:"},
+		{"print_short_concat", "func run(s string){v:=s+\"!\";println(1,v[:2])};func main(){run(\"\")}", "ownership:"},
+		{"print_past_end", "func f(i int){s:=make([]int,3);println(true,s[i])};func main(){f(4)}", "ownership:"},
+		{"print_defer_budget", "func main(){for i:=range 64 {defer println(i,i)}}", "stack budget"},
 		{"use_after_move", "func main(){ p:=new(int); q:=p; *q=1; c:=make(chan *int,1); c<-q; *p=2 }", "live owner"},
 		{"move_twice", "func main(){ p:=new(int); q:=p; r:=p; *q=1; *r=2 }", "cannot move"},
 		{"conditional_use", "func f(b bool){ p:=new(int); if b { q:=p; *q=1; c:=make(chan *int,1); c<-q }; *p=2 }; func main(){f(true)}", "live owner"},

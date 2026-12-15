@@ -36,8 +36,12 @@ func TestDeferredFailureAudit(t *testing.T) {
 		return ir.NewLogicalExpr(pos, ir.OOROR, invoke, pending)
 	}
 	plan := unwindPlan{helper: helper.Nname}
-	recovery := map[*ir.Func]bool{handler: true}
-	for _, change := range []string{"valid", "short-circuit", "erase", "overwrite", "uninitialized", "early return", "wrong guard", "other handler", "read pending", "active pending", "else", "still deferred", "hidden statement"} {
+	status := ir.NewFunc(pos, pos, pkg.Lookup("status"), types.NewSignature(nil, []*types.Field{
+		types.NewField(pos, pkg.Lookup(".panicking"), typ),
+		types.NewField(pos, pkg.Lookup("value"), typ),
+	}, nil))
+	recovery := map[*ir.Func]bool{handler: true, status: true}
+	for _, change := range []string{"valid", "status", "status missing", "status wrong", "status twice", "status guarded", "status deferred", "status init", "unguarded", "handler deferred", "short-circuit", "erase", "overwrite", "uninitialized", "early return", "wrong guard", "other handler", "read pending", "active pending", "else", "still deferred", "hidden statement"} {
 		t.Run(change, func(t *testing.T) {
 			init := ir.NewAssignStmt(pos, pending, ir.NewBool(pos, true))
 			a, b := update(), update()
@@ -46,7 +50,29 @@ func TestDeferredFailureAudit(t *testing.T) {
 			branch := ir.NewIfStmt(pos, active, ir.Nodes{second}, nil)
 			guard := ir.NewIfStmt(pos, pending, ir.Nodes{call(handler)}, nil)
 			group := ir.NewBlockStmt(pos, ir.Nodes{init, first, call(ordinary), branch, guard})
+			report := call(status)
+			report.Args = ir.Nodes{pending, active}
 			switch change {
+			case "status", "status missing", "status wrong", "status twice", "status deferred", "status init":
+				group.List[4] = report
+				switch change {
+				case "status missing":
+					report.Args = nil
+				case "status wrong":
+					report.Args[0] = active
+				case "status twice":
+					report.Args[1] = pending
+				case "status deferred":
+					report.GoDefer = true
+				case "status init":
+					report.SetInit(ir.Nodes{first})
+				}
+			case "status guarded":
+				guard.Body[0] = report
+			case "unguarded":
+				group.List[4] = call(handler)
+			case "handler deferred":
+				guard.Body[0].(*ir.CallExpr).GoDefer = true
 			case "short-circuit":
 				b.X, b.Y = b.Y, b.X
 			case "erase":
@@ -74,7 +100,7 @@ func TestDeferredFailureAudit(t *testing.T) {
 			}
 			checked := make(map[*ir.LogicalExpr]bool)
 			plan.checkDeferred(group, recovery, checked)
-			if change == "valid" {
+			if change == "valid" || change == "status" {
 				if !checked[a] || !checked[b] {
 					t.Fatal("missing checked update")
 				}
@@ -161,4 +187,90 @@ func TestDeferredDrainAudit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// FuzzRecoveryCondition checks whether skipping the handler on return can
+// skip an operand, a branch or a trailing statement. Each right operand
+// may have side effects. Also perturb the binding of a named result.
+func FuzzRecoveryCondition(f *testing.F) {
+	initReleaseTestTypes()
+	pkg := types.NewPkg("recover.test", "recovercheck")
+	pos := src.NoXPos
+	for i := range 16 {
+		f.Add(uint8(i), uint16(i*257), uint8(0))
+		f.Add(uint8(i), uint16(0), uint8(i))
+	}
+	f.Fuzz(func(t *testing.T, flags uint8, ops uint16, change uint8) {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("handler"), types.NewSignature(nil, nil, nil))
+		x := ir.NewNameAt(pos, pkg.Lookup("r"), types.AnyType)
+		x.Class, x.Curfn = ir.PAUTO, fn
+		fn.Dcl = []*ir.Name{x}
+		rec := ir.NewCallExpr(pos, ir.ORECOVER, nil, nil)
+		as := ir.NewAssignStmt(pos, x, rec)
+		x.Defn, as.Def = as, true
+		as.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, x)})
+		op, normal := ir.ONE, false
+		if flags&1 != 0 {
+			op, normal = ir.OEQ, true
+		}
+		test := ir.NewBinaryExpr(pos, op, x, ir.NewNilExpr(pos, types.AnyType))
+		if flags&2 != 0 {
+			test.X, test.Y = test.Y, test.X
+		}
+		var cond ir.Node = test
+		var eval bool
+		for range flags >> 4 {
+			and := ops&1 == 0
+			ops >>= 1
+			kind := ir.OOROR
+			if and {
+				kind = ir.OANDAND
+			}
+			if normal == and {
+				eval = true
+			}
+			cond = ir.NewLogicalExpr(pos, kind, cond, ir.NewBool(pos, normal))
+		}
+		done := ir.NewReturnStmt(pos, nil)
+		guard := ir.NewIfStmt(pos, cond, ir.Nodes{done}, nil)
+		fn.Body = ir.Nodes{guard}
+		if flags&4 != 0 {
+			guard.SetInit(ir.Nodes{as})
+		} else {
+			fn.Body = ir.Nodes{as, guard}
+		}
+		if flags&8 != 0 {
+			guard.Else = ir.Nodes{done}
+		}
+		if ops&1 != 0 {
+			fn.Body.Append(done)
+		}
+		want := eval || normal || len(guard.Else) != 0 || ops&1 != 0
+		switch change % 8 {
+		case 1:
+			x.SetAddrtaken(true)
+		case 2:
+			as.Def = false
+		case 3:
+			guard.Body.Append(ir.NewReturnStmt(pos, ir.Nodes{x}))
+		case 4:
+			x.Curfn = nil
+		case 5:
+			rec.SetInit(ir.Nodes{done})
+		case 6:
+			test.SetInit(ir.Nodes{done})
+		case 7:
+			as.SetInit(nil)
+		}
+		slot, report := recoveryCondition(fn)
+		if change%8 != 0 {
+			if slot != nil {
+				t.Fatal("eliminated invalid binding")
+			}
+			return
+		}
+		if slot == nil || *slot != test || report != want || len(fn.Dcl) != 0 || len(guard.Init()) != 0 || fn.Body[0] != guard {
+			t.Fatalf("comparison found %t, normal path %t, want %t", slot != nil, report, want)
+		}
+	})
 }

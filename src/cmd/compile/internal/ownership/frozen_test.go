@@ -268,3 +268,105 @@ func main(){if leaf.Read()==0{println("ok")}}`)
 	write(t, dir, "leaf/leaf.go", strings.Replace(src, "for i:= range s{", "for i:= range 1{", 1))
 	rejectTable(t, dir)
 }
+
+func TestPrivateFrozenTable(t *testing.T) {
+	src := strings.Replace(tableSource, "package leaf", "package main", 1)
+	dir := setup(t)
+	write(t, dir, "main.go", src+`
+var codes=[]int{1,2,3}
+var backup=codes
+func score(s []int)int {
+	x:=0
+	for i:=range s{x+=s[i]}
+	return x
+}
+func worker(c chan int){c<-Read()+score(backup)}
+func main(){
+	c:=make(chan int)
+	go worker(c)
+	go worker(c)
+	x:= <-c
+	y:= <-c
+	if x==13 && y==13 && codes[1]==2 && score(codes)==6 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestPrivateFrozenTableReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl, body string }{
+		{"offset", "", "for i:=range data{println(other[i+1])}"},
+		{"shorter", "var short=[]int{1,2}", "for i:=range data{println(short[i])}"},
+		{"sparse source", "var long=[]int{5:1}", "for i:=range long{println(data[i])}"},
+		{"reassigned key", "", "for i:=range data{i++;println(other[i])}"},
+		{"mutate during range", "", "for i:=range data{other[i]=0}"},
+		{"export", "var Public=data", "_=Public[0]"},
+		{"dynamic", "func makeTable()[]int{return []int{1,2}};var x=makeTable()", "_=x[0]"},
+		{"replace", "", "other=[]int{0}"},
+		{"clear", "", "clear(other)"},
+		{"indexed", "", "other[0]++"},
+		{"address", "", "p:=&other[1];*p=9"},
+		{"view", "", "v:=other[:];v[1]=1"},
+		{"copy", "", "copy(other,data)"},
+		{"append", "", "other=append(other,3)"},
+		{"handle", "func edit(a []int){a[0]=3}", "edit(other)"},
+		{"pointer", "func edit(x *int){*x=0}", "edit(&other[0])"},
+		{"init", "func init(){data[1]=8}", "_=other[1]"},
+		{"worker", "func edit(c chan int){c<-data[1];other[0]=0}", "c:=make(chan int);go edit(c);<-c"},
+		{"return", "func share()[]int{return data}", "v:=share();v[0]=2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nvar data=[]int{4,5,6}\nvar other=data\n"+tc.decl+"\nfunc main(){"+tc.body+"}\n")
+			rejectTable(t, dir)
+		})
+	}
+}
+
+func TestPrivateFrozenLibrary(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", tableSource)
+	if out, err := build(t, dir, "-ownership", "./leaf"); err != nil {
+		t.Fatalf("building private table: %v %s", err, out)
+	}
+	for _, decl := range []string{
+		"var Exposed=alias",
+		"func Change(){alias.rows[0].step=0}",
+		"func Other() int{return lookup(nil)}",
+		"func init(){alias=data}",
+	} {
+		write(t, dir, "leaf/leaf.go", tableSource+"\n"+decl)
+		if out, err := build(t, dir, "./leaf"); err != nil {
+			t.Fatalf("ordinary: %v %s", err, out)
+		}
+		if out, err := build(t, dir, "-ownership", "./leaf"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("accepted %q: %v %s", decl, err, out)
+		}
+	}
+}
+
+func TestFrozenRange(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type row struct{a,b int}
+var rows=[]row{{1,2},{3,4}}
+var alias=rows
+var other=[]int{0,1,3}
+func work(c chan int){
+	x:=0
+	for i,r:=range alias{
+		r.a++
+		x+=r.a*rows[i].b+other[i+1]
+	}
+	for _,v:=range other{x+=v}
+	c<-x
+}
+func main(){
+	c:=make(chan int)
+	go work(c)
+	go work(c)
+	x:=<-c
+	y:=<-c
+	if x==28 && y==28 && rows[0].a==1 && alias[1].a==3 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

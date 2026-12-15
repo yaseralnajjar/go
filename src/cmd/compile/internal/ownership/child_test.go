@@ -4,7 +4,11 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestChildLaunch(t *testing.T) {
 	dir := setup(t)
@@ -100,7 +104,8 @@ func TestChildLaunchReject(t *testing.T) {
 		{"changed_after", "go child(c,n);n++;c<-n"},
 		{"offset", "go child(c,n+1)"},
 		{"stale", "q:=n;go child(c,q)"},
-		{"two", "go child(c,n);go child(c,n)"},
+		{"second_changed", "go child(c,n);go child(c,n+1)"},
+		{"sibling_cycle", "go child(c,n);go parent(c,n)"},
 		{"indirect", "f:=child;go f(c,n)"},
 		{"recursive", "go parent(c,n)"},
 		{"loop", "for range 2{go child(c,n)}"},
@@ -114,7 +119,7 @@ func TestChildLaunchReject(t *testing.T) {
 func child(c chan int,n int){c<-n}
 func other(c chan int,n int){go child(c,n)}
 func parent(c chan int,n int){`+tc.body+`}
-func main(){c:=make(chan int);go parent(c,9);println(<-c)}`)
+func main(){c:=make(chan int);go parent(c,9);x:=<-c;if x==9{println("ok")}}`)
 			rejectProfiles(t, dir)
 		})
 	}
@@ -154,4 +159,90 @@ func second(c chan int){go third(c)}
 func third(c chan int){go second(c)}
 func main(){c:=make(chan int);go first(c)}`)
 	rejectProfiles(t, dir)
+}
+
+func TestChildSiblings(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"twins", `
+func leaf(c chan int,n int){c<-n}
+func parent(c chan int,n int){go leaf(c,n);go leaf(c,n)}
+func main(){c:=make(chan int);go parent(c,21);a:=<-c;b:=<-c;if a+b==42{println("ok")}}
+`},
+		{"diamond", `
+func leaf(c chan int,n int){c<-n}
+func left(c chan int,n int){go leaf(c,n);c<-n+1}
+func right(c chan int,n int){c<-n+2;go leaf(c,n)}
+func parent(c chan int,n int){go left(c,n);go right(c,n);go leaf(c,n)}
+func main(){
+ c:=make(chan int,7)
+ for i:=range 97{go parent(c,i)}
+ total:=0
+ for range 5*97{total+=<-c}
+ if total==97*(5*48+3){println("ok")}
+}
+`},
+		{"order", `
+func first(a,b chan int,n int){a<-n}
+func second(a,b chan int,n int){b<-n+1}
+func parent(a,b chan int,n int){go first(a,b,n);a<-n+10;if n==0{return};go second(a,b,n)}
+func main(){
+ a:=make(chan int,4)
+ b:=make(chan int)
+ go parent(a,b,0)
+ go parent(a,b,7)
+ total:=0
+ for range 4{total+=<-a}
+ x:=<-b
+ if x==8 && total==34{println("ok")}
+}
+`},
+		{"owners", `
+func leaf(c chan *int,n int){p:=new(n);c<-p}
+func parent(c chan *int,n int){go leaf(c,n);go leaf(c,n)}
+func main(){
+ c:=make(chan *int,4)
+ for i:=range 80{go parent(c,i)}
+ total:=0
+ for range 160{p:=<-c;total+=*p}
+ if total==80*79{println("ok")}
+}
+`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.body)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+// At depth 29 the tree has 2^30-1 workers. Two trees fit exactly,
+// but a third root or another level cannot be represented. Every
+// root returns immediately so these are also safe to execute.
+func TestChildBudget(t *testing.T) {
+	for _, tc := range []struct {
+		depth, roots int
+		valid        bool
+	}{{29, 2, true}, {29, 3, false}, {30, 1, false}} {
+		t.Run(fmt.Sprintf("depth%d_roots%d", tc.depth, tc.roots), func(t *testing.T) {
+			var src strings.Builder
+			fmt.Fprintln(&src, "package main")
+			fmt.Fprintln(&src, "func f0(c chan int,n int){c<-n}")
+			for i := 1; i <= tc.depth; i++ {
+				fmt.Fprintf(&src, "func f%d(c chan int,n int){if n==0{return};go f%d(c,n);go f%d(c,n)}\n", i, i-1, i-1)
+			}
+			fmt.Fprintln(&src, "func main(){c:=make(chan int)")
+			for range tc.roots {
+				fmt.Fprintf(&src, "go f%d(c,0)\n", tc.depth)
+			}
+			fmt.Fprintln(&src, `println("ok")}`)
+			dir := setup(t)
+			write(t, dir, "main.go", src.String())
+			if tc.valid {
+				checkProfiles(t, dir, "ok\n")
+			} else {
+				rejectProfiles(t, dir)
+			}
+		})
+	}
 }

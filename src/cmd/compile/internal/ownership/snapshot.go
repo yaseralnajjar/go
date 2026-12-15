@@ -8,6 +8,8 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"go/constant"
+	"math"
 	"slices"
 )
 
@@ -105,6 +107,19 @@ func (c *checker) localStrings() snapshotDefs {
 			}
 			return false
 		case *ir.CallExpr:
+			// The ownership frontend preserves an unnormalized defer,
+			// so GoDefer need not be set. A saved header (including a
+			// view returned by a helper) could outlive its last read.
+			// A saved scalar has no such lifetime dependency.
+			if _, late := parent.(*ir.GoDeferStmt); late && (x.Op() == ir.OPRINT || x.Op() == ir.OPRINTLN) {
+				for _, arg := range x.Args {
+					if arg.Type().IsString() {
+						if root := source[stringSource(arg)]; root != nil {
+							c.effects.stringUse(root, nil)
+						}
+					}
+				}
+			}
 			if x.Op() == ir.OCALLFUNC {
 				c.stringArgs(source, defs, x, parent, splits[x])
 			}
@@ -285,9 +300,9 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 			if as, ok := grand.(*ir.AssignStmt); ok && as.Y == n && c.cursors[x] && advanceBy(as, x) > 0 {
 				return true
 			}
-			if call, ok := grand.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
-				// Only the argument list was visited by stringArgs. A
-				// delayed call could use the header after the last read.
+			if call, ok := grand.(*ir.CallExpr); ok && (call.Op() == ir.OCALLFUNC || call.Op() == ir.OPRINT || call.Op() == ir.OPRINTLN) {
+				// Direct calls have a checked argument contract. A print
+				// consumes the view synchronously, unless it was deferred.
 				return !call.GoDefer && call.DeferAt == nil && call.RType == nil &&
 					len(call.KeepAlive) == 0 && len(call.Init()) == 0 && slices.Contains(call.Args, ir.Node(n))
 			}
@@ -416,8 +431,20 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 			reject(n, "invalid owned string operand list")
 			return
 		}
+		// Concatenation preserves every byte. Literal lengths supply
+		// a lower bound even when all dynamic operands are empty.
+		var minimum int64
 		for _, v := range src.List {
 			c.value(v)
+			if ir.IsConst(v, constant.String) {
+				size := int64(len(ir.StringVal(v)))
+				if size <= math.MaxInt64-minimum {
+					minimum += size
+				}
+			}
+		}
+		if minimum != 0 && c.stableString(p) {
+			c.setExtent(p, extent{minimum, minimum})
 		}
 		if typecheck.Target.OwnershipConcats == nil {
 			typecheck.Target.OwnershipConcats = make(map[*ir.AddStringExpr]int)

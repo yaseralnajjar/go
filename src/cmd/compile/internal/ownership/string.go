@@ -6,7 +6,6 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
-	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"go/constant"
 )
@@ -72,27 +71,17 @@ func (c *checker) stringValue(v ir.Node) {
 	reject(v, "string requires immutable program-lifetime storage")
 }
 
-func (c *checker) printString(n *ir.CallExpr) ir.Node {
-	if len(n.Args) != 1 || !n.Args[0].Type().IsString() {
-		reject(n, "print requires one string")
-		return n
-	}
-	arg := n.Args[0]
-	c.value(arg)
-	name := "ownershipWrite"
-	if ir.IsConst(arg, constant.String) {
-		s := ir.StringVal(arg)
-		if n.Op() == ir.OPRINTLN {
-			s += "\n"
+// Leave argument ordering and literal coalescing to walkPrint, just as
+// for an ordinary Go call. Only values with synchronous writers can pass.
+func (c *checker) printValues(call *ir.CallExpr) {
+	for i, arg := range call.Args {
+		if !arg.Type().IsString() && !wordScalar(arg.Type()) {
+			reject(arg, "print requires strings, integers or booleans")
+			continue
 		}
-		arg = ir.NewString(n.Pos(), s)
-	} else {
-		arg = typecheck.Conv(arg, types.Types[types.TSTRING])
-		if n.Op() == ir.OPRINTLN {
-			name = "ownershipWriteln"
+		c.value(arg)
+		if ir.IsConst(arg, constant.Int) || ir.IsConst(arg, constant.Bool) {
+			call.Args[i] = ir.NewBasicLit(arg.Pos(), types.Types[types.TSTRING], constant.MakeString(arg.Val().ExactString()))
 		}
 	}
-	write := typecheck.Call(n.Pos(), typecheck.LookupRuntime(name), ir.Nodes{arg}, false)
-	write.(ir.InitNode).SetInit(ir.TakeInit(n))
-	return write
 }

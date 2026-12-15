@@ -142,6 +142,8 @@ func (ctxt *Link) checkOwnershipText() {
 	stackLimit, reserveStack := lookup("StackLimit"), lookup("ReserveStack")
 	stackLimits := ldr.Lookup("runtime.ownershipStackLimits", 0)
 	lock, unlock := lookup("MutexLock"), lookup("MutexUnlock")
+	printLock, printUnlock := lookup("PrintLock"), lookup("PrintUnlock")
+	output := ldr.Lookup("runtime.ownershipOutput", 0)
 	futex := ldr.Lookup("runtime.futex", sym.SymVerABI0)
 	pause := ldr.Lookup("runtime.procyieldAsm", sym.SymVerABI0)
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
@@ -368,13 +370,18 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == pause && (s != lock || !isText || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: invalid spin delay in %s", ldr.SymName(s))
 			}
+			if target == output && s != printLock && s != printUnlock {
+				Exitf("ownership: %s references private print state", ldr.SymName(s))
+			}
 			if target == lock || target == unlock {
 				unit := ldr.SymUnit(s)
 				want := "sync.lock"
 				if target == unlock {
 					want = "sync.unlock"
 				}
-				if !isText || unit == nil || unit.Lib.Pkg != "sync" || !unit.Lib.Ownership || ldr.SymName(s) != want || !ctxt.ownershipCall(s, r) {
+				fromSync := unit != nil && unit.Lib.Pkg == "sync" && unit.Lib.Ownership && ldr.SymName(s) == want
+				fromPrint := unit != nil && unit.Lib.Pkg == "runtime" && (s == printLock && target == lock || s == printUnlock && target == unlock)
+				if !isText || !ctxt.ownershipCall(s, r) || !fromSync && !fromPrint {
 					Exitf("ownership: invalid mutex call in %s", ldr.SymName(s))
 				}
 			}
@@ -771,7 +778,9 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 // introduce an equality leaf even when the function handles only scalars.
 func ownershipWorkerLeaf(name string) bool {
 	switch name {
-	case "runtime.ownershipWrite", "runtime.ownershipWriteln", "runtime.ownershipFatal", "runtime.memmove", "runtime.memclrNoHeapPointers",
+	case "runtime.ownershipPrintLock", "runtime.ownershipPrintUnlock",
+		"runtime.ownershipWrite", "runtime.ownershipWriteln", "runtime.ownershipWriteInt", "runtime.ownershipWriteBool",
+		"runtime.ownershipFatal", "runtime.memmove", "runtime.memclrNoHeapPointers",
 		"runtime.cmpstring", "runtime.memequal", "runtime.decoderune", "runtime.ownershipStringEqual",
 		"runtime.ownershipFloat32Bits", "runtime.ownershipFloat32Value", "runtime.ownershipFloat64Bits", "runtime.ownershipFloat64Value",
 		"runtime.f32equal", "runtime.f64equal", "runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":

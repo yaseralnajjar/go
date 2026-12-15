@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 )
@@ -53,6 +54,100 @@ func FuzzTableIndex(f *testing.F) {
 			want := fits(int(shift)) || m >= 0 && length > 0 && m>>shift < length
 			check(expr(ir.ORSH, expr(ir.OAND, x, lit), s), want)
 			check(expr(ir.ORSH, expr(ir.OAND, lit, x), s), want)
+		}
+	})
+}
+
+// Evaluate the expression in the source type over its entire domain.
+// In particular, signed overflow can produce a negative index and an
+// unsigned offset can wrap back to the start of the slice.
+func FuzzIndexSpan(f *testing.F) {
+	initReleaseTestTypes()
+	pkg := types.NewPkg("span.test", "span")
+	for _, v := range []byte{0, 1, 3, 7, 127, 128, 255} {
+		f.Add(v, byte(0), 255-v, false)
+		f.Add(v, byte(2), byte(4), true)
+	}
+	f.Fuzz(func(t *testing.T, mask, shift, offset byte, reverse bool) {
+		for _, kind := range []types.Kind{types.TINT8, types.TUINT8} {
+			typ := types.Types[kind]
+			lit := func(n byte) ir.Node {
+				v := int64(n)
+				if !typ.IsUnsigned() {
+					v = int64(int8(n))
+				}
+				return ir.NewInt(src.NoXPos, v)
+			}
+			binary := func(op ir.Op, a, b ir.Node) ir.Node {
+				if reverse && op != ir.ORSH {
+					a, b = b, a
+				}
+				n := ir.NewBinaryExpr(src.NoXPos, op, a, b)
+				n.SetType(typ)
+				return n
+			}
+			x := ir.NewNameAt(src.NoXPos, pkg.Lookup("x"), typ)
+			m := binary(ir.OAND, x, lit(mask))
+			v := binary(ir.ORSH, m, ir.NewInt(src.NoXPos, int64(shift)))
+			lo, hi := indexSpan(binary(ir.OADD, v, lit(offset)))
+			for i := range 256 {
+				got := uint64((byte(i)&mask)>>shift + offset)
+				if !typ.IsUnsigned() {
+					got = uint64((int8(i)&int8(mask))>>shift + int8(offset))
+				}
+				if got < lo || got > hi {
+					t.Fatalf("%v input %d gives %d outside [%d,%d]", typ, i, got, lo, hi)
+				}
+			}
+		}
+	})
+}
+
+// A frozen range can bound an offset into another table. Compare the
+// proof with every possible key. A reassigned key has no range fact.
+func FuzzFrozenRange(f *testing.F) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = &ir.Package{}
+	defer func() { typecheck.Target = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("table.range", "tablerange")
+	typ := types.NewSlice(types.Types[types.TINT])
+	f.Add(uint8(3), uint8(4), int64(1), false)
+	f.Add(uint8(3), uint8(3), int64(1), false)
+	f.Add(uint8(3), uint8(4), int64(1), true)
+	f.Add(uint8(255), uint8(255), int64(1<<63-1), false)
+	f.Fuzz(func(t *testing.T, rows, width uint8, offset int64, reassigned bool) {
+		src := ir.NewNameAt(pos, pkg.Lookup("rows"), typ)
+		src.Class = ir.PEXTERN
+		key := ir.NewNameAt(pos, pkg.Lookup("i"), types.Types[types.TINT])
+		key.Class = ir.PAUTO
+		loop := ir.NewRangeStmt(pos, key, nil, src, nil, true)
+		key.Defn = loop
+		lit := ir.NewCompLitExpr(pos, ir.OSLICELIT, typ, nil)
+		lit.Len = int64(rows)
+		c := checker{tables: frozenTables{src: {lit}}}
+		if !reassigned {
+			c.rangeBounds = map[*ir.Name]ir.Node{key: src}
+		}
+		mark := c.markBounds()
+		c.rangeLengths(loop)
+		sum := ir.NewBinaryExpr(pos, ir.OADD, key, ir.NewInt(pos, offset))
+		sum.SetType(key.Type())
+		r := &ir.OwnershipRange{High: int64(width) - 1}
+		want := rows != 0 && !reassigned
+		for i := range rows {
+			if j := int64(i) + offset; j < 0 || j >= int64(width) {
+				want = false
+				break
+			}
+		}
+		if got := c.provesRange(sum, r); got != want {
+			t.Fatalf("range proof %v, want %v", got, want)
+		}
+		c.restoreBounds(mark, false)
+		if c.provesRange(sum, r) {
+			t.Fatal("range proof escaped the loop")
 		}
 	})
 }

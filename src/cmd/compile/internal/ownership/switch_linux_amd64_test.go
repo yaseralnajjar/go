@@ -152,7 +152,10 @@ func TestOwnershipDispatch(t *testing.T) {
 			if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != dispatchOutput {
 				t.Fatalf("%v: exact fit: %v %q", flags, err, out)
 			}
-			if out, err := compile(exact + 8); err == nil || !strings.Contains(out, "calls main.fill<") || !strings.HasSuffix(strings.TrimSpace(out), "\n    8 bytes over limit") {
+			// The deepest callee can change with the implementation of
+			// println. Check the measured excess and the enclosing frame.
+			want := fmt.Sprintf("ownership: %d-byte call chain exceeds the %d-byte main stack", limit+8, limit)
+			if out, err := compile(exact + 8); err == nil || !strings.Contains(out, want) || !strings.Contains(out, "calls main.main<") || !strings.HasSuffix(strings.TrimSpace(out), "\n    8 bytes over limit") {
 				t.Fatalf("%v: one word over: %v\n%s", flags, err, out)
 			}
 		}

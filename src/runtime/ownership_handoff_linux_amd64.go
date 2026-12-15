@@ -86,6 +86,10 @@ func ownershipStartMain()
 func ownershipStartWorker(gp *g)
 func ownershipDispatch(gp *g)
 func ownershipPark(status uint32)
+
+// The assembly loop issues synchronous writes and retains no pointer.
+//
+//go:noescape
 func ownershipWrite(s string)
 
 // Main brackets each checked loop. On an exceptional exit the
@@ -269,7 +273,7 @@ func ownershipSpawn(compute bool, entry int) {
 		ownershipGrowWorkers(slot)
 	}
 	w := ownershipWorkerAt(slot)
-	w.entry, w.compute, w.spawned = entry, compute, false
+	w.entry, w.compute, w.spawned = entry, compute, 0
 	ownershipHandoff.requested++
 }
 

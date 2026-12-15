@@ -241,7 +241,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 		target := directTarget(call)
 		// Both factors fit in 31 bits. Account for all descendants
 		// before emitting an adapter or allocating a capture record.
-		children += site.count * w.children[target].depth
+		children += site.count * w.children[target].count
 		if children > ownershipabi.MaxWorkerID-total {
 			reject(s, "too many worker spawns including child launches")
 			return
@@ -336,14 +336,16 @@ func sharedChan(pos src.XPos, typ *types.Type, index, count int, capacity ir.Nod
 }
 
 func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
-	if child := c.workers.children[c.fn]; child.stmt == n {
-		if child.target != forwardedChild(c.fn, n) {
-			reject(n, "child worker requires unchanged launch arguments")
+	w := &c.workers
+	if plan := w.children[c.fn]; len(plan.sites) != 0 {
+		if w.next >= len(plan.sites) || plan.sites[w.next].stmt != n || plan.sites[w.next].target != forwardedChild(c.fn, n) {
+			reject(n, "child worker requires unchanged launch arguments and source order")
 			return n
 		}
-		return c.workerGuard(n.Pos(), "ownershipSpawnChild")
+		tag := plan.sites[w.next].tag
+		w.next++
+		return c.workerGuard(n.Pos(), "ownershipSpawnChild", ir.NewInt(n.Pos(), tag), ir.NewInt(n.Pos(), int64(w.next)))
 	}
-	w := &c.workers
 	call, ok := n.Call.(*ir.CallExpr)
 	if w.next >= len(w.sites) || w.sites[w.next].stmt != n || !ok || call.Op() != ir.OCALLFUNC {
 		reject(n, "goroutines are unsupported outside a direct shared-channel worker call in main")
@@ -534,8 +536,8 @@ func (c *checker) computeGuard(pos src.XPos) ir.Node {
 	return c.workerGuard(pos, "ownershipCompute")
 }
 
-func (c *checker) workerGuard(pos src.XPos, name string) ir.Node {
-	cancelled := typecheck.Call(pos, typecheck.LookupRuntime(name), nil, false)
+func (c *checker) workerGuard(pos src.XPos, name string, args ...ir.Node) ir.Node {
+	cancelled := typecheck.Call(pos, typecheck.LookupRuntime(name), args, false)
 	drops := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, nil))
 	return typecheck.Stmt(ir.NewIfStmt(pos, cancelled, drops, nil))
 }
@@ -545,6 +547,9 @@ func (c *checker) workerGuard(pos src.XPos, name string) ir.Node {
 func (c *checker) finishWorkers() {
 	w := &c.workers
 	if len(w.sites) == 0 {
+		if sites := w.children[c.fn].sites; w.next != len(sites) || len(sites) != 0 && !validChildGuards(c.fn.Body, sites) {
+			reject(c.fn, "incomplete child launch plan")
+		}
 		return
 	}
 	if w.next != len(w.sites) || !w.validChannels() {

@@ -23,13 +23,37 @@ func (signals unwindPlan) checkDeferred(block *ir.BlockStmt, recovery map[*ir.Fu
 	if pending == nil {
 		return
 	}
-	guard, ok := list[len(list)-1].(*ir.IfStmt)
-	if !ok || len(guard.Init()) != 0 || guard.Cond != pending || len(guard.Else) != 0 || len(guard.Body) != 1 || !recovery[directTarget(guard.Body[0])] {
+	last := list[len(list)-1]
+	uses := func(n ir.Node) bool { return n == pending }
+	// A panic-only handler is guarded by pending. A handler that can
+	// observe normal return receives pending as its first argument.
+	guard, guarded := last.(*ir.IfStmt)
+	if guarded {
+		if len(guard.Init()) != 0 || guard.Cond != pending || len(guard.Else) != 0 || len(guard.Body) != 1 {
+			return
+		}
+		last = guard.Body[0]
+	}
+	handler := directTarget(last)
+	if handler == nil || !recovery[handler] || recoveryStatus(handler) == guarded {
 		return
 	}
-	uses := func(n ir.Node) bool { return n == pending }
-	if ir.Any(guard.Body[0], uses) || len(guard.Body[0].Init()) != 0 {
+	call := last.(*ir.CallExpr)
+	if call.Fun != handler.Nname || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil ||
+		len(call.Init()) != 0 || len(call.KeepAlive) != 0 || len(call.Args) != handler.Type().NumParams() {
 		return
+	}
+	args := call.Args
+	if !guarded {
+		if args[0] != pending {
+			return
+		}
+		args = args[1:]
+	}
+	for _, arg := range args {
+		if ir.Any(arg, uses) {
+			return
+		}
 	}
 	var updates []*ir.LogicalExpr
 	for _, stmt := range list[1 : len(list)-1] {

@@ -61,7 +61,11 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"owned result", "func f()*int{" + guard + "panic(1)};func main(){_=f()}", "panic requires"},
 		{"handler can panic", "func main(){defer func(){ if recover()!=nil {panic(2)} }();panic(1)}", "panic requires"},
 
-		{"else effects", "func main(){defer func(){if recover()!=nil{}else{println(1)}}();panic(1)}", "defer requires a named function"},
+		{"payload escapes", "func main(){defer func(){if r:=recover();r!=nil{println(r)}}();panic(1)}", "ownership:"},
+		{"payload forwarded", "func main(){defer func(){r:=recover();if r!=nil{panic(r)}}();panic(1)}", "ownership:"},
+		{"conditional recovery", "func main(){b:=true;defer func(){if b&&recover()!=nil{println(1)}}();panic(1)}", "ownership:"},
+		{"second use", "func main(){defer func(){if r:=recover();r!=nil && r!=nil{println(1)}}();panic(1)}", "ownership:"},
+		{"second recover", "func main(){defer func(){if recover()!=nil{println(1)}else{recover()}}();panic(1)}", "ownership:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -450,4 +454,80 @@ func run(stop int){
 }
 func main(){for _,i:=range [5]int{0,1,2,4,5}{run(i)}}`)
 	checkProfiles(t, dir, "end\nzero\nend\nmark\none\nzero\ncaught\nend\nthree\ntwo\nmark\none\nzero\ncaught\nend\ntwo\nmark\none\nzero\ncaught\nend\n")
+}
+
+func TestRecoveryStatus(t *testing.T) {
+	for _, tc := range []struct{ name, source, want string }{
+		{"else", `
+func run(fail bool){
+ defer func(){if recover()!=nil{println("caught")}else{println("ok")}}()
+ if fail{panic(1)}
+}
+func main(){run(false);run(true)}
+`, "ok\ncaught\n"},
+		{"named", `
+func run(fail bool)(x int){
+ defer func(){if r:=recover();r!=nil{x+=2}else{x++}}()
+ x=40
+ if fail{panic(1)}
+ return
+}
+func main(){println(run(false));println(run(true))}
+`, "41\n42\n"},
+		{"separate", `
+func run(fail bool){
+ defer func(){r:=recover();if r==nil{println("ok");return};println("caught")}()
+ if fail{panic("failed")}
+}
+func main(){run(false);run(true)}
+`, "ok\ncaught\n"},
+		{"normal", `
+func run(fail bool){
+ defer func(){if recover()==nil{println("normal")}}()
+ defer func(){if recover()!=nil{println("caught")}else{println("return")}}()
+ if fail{panic(1)}
+}
+func main(){run(false);run(true)}
+`, "return\nnormal\ncaught\nnormal\n"},
+		{"pending", `
+func check(x int){if x==2{panic(1)}}
+func run(x int){
+ defer func(){if recover()!=nil{println("caught",x)}else{println("normal",x)}}()
+ defer check(x)
+ if x==3{panic(1)}
+}
+func main(){run(1);run(2);run(3)}
+`, "normal 1\ncaught 2\ncaught 3\n"},
+		{"conjunction", `
+func next(x *int)bool{*x++;return true}
+func run(fail bool){
+ x:=0
+ defer func(){if recover()!=nil && next(&x){println("failure")};println(x)}()
+ if fail{panic(1)}
+}
+func main(){run(false);run(true)}
+`, "0\nfailure\n1\n"},
+		{"disjunction", `
+func check()bool{println("checked");return false}
+func run(fail bool){
+ defer func(){if recover()!=nil || check(){println("failure")}else{println("success")}}()
+ if fail{panic(1)}
+}
+func main(){run(false);run(true)}
+`, "checked\nsuccess\nfailure\n"},
+		{"range", `
+func check(i int){if i==1{panic(i)}}
+func run(n int){
+ defer func(){if r:=recover();r!=nil{println("caught")}else{println("normal")}}()
+ for i:=range min(n,4){defer check(i)}
+}
+func main(){run(1);run(3)}
+`, "normal\ncaught\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.source)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
 }

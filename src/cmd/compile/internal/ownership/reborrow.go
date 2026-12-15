@@ -238,12 +238,13 @@ func (l loan) relativeTo(base loan) loan {
 	if l.lo == 0 && l.hi == math.MaxInt64 {
 		return base
 	}
-	return base.elements(l.lo, l.hi, 1)
+	r := base.elements(l.lo, l.hi, 1)
+	r.ranged = r.ranged || l.ranged
+	return r
 }
 
 // The forward check independently resolves the address using checker.borrow.
-// A variable slice index borrows the whole backing array. Never treat its
-// offset as stable, even if the index happens to have a constant value.
+// Index expressions without a static interval borrow the entire slice.
 func borrowSource(v ir.Node) loan {
 	if idx, ok := v.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX && idx.RType == nil && len(idx.Init()) == 0 {
 		if s, ok := idx.X.(*ir.Name); ok && pointerSlice(s.Type()) && !s.IsClosureVar() {
@@ -257,9 +258,9 @@ func borrowSource(v ir.Node) loan {
 	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || len(addr.X.Init()) != 0 {
 		return loan{}
 	}
-	if i, ok := addr.X.(*ir.IndexExpr); ok && i.Op() == ir.OINDEX && i.RType == nil && i.Index.Op() == ir.ONAME && plain(i.Type()) {
+	if i, ok := addr.X.(*ir.IndexExpr); ok && i.Op() == ir.OINDEX && i.RType == nil && len(i.Index.Init()) == 0 && plain(i.Type()) {
 		if x, ok := i.X.(*ir.Name); ok && view(x.Type()) && !x.IsClosureVar() {
-			return whole(x).unknown()
+			return whole(x).indexed(i.Index, i.Type().Size())
 		}
 	}
 	l := scalarPlace(addr.X)

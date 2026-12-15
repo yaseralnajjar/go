@@ -60,6 +60,26 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+// A view taken before the first append keeps its stack backing even
+// if a writer replaces the owner's storage. An in-place append, in
+// contrast, must leave the view sharing the original bytes.
+func TestAppendWriterStackView(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", appendLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func read(x int){
+	b:=make([]byte,1,2)
+	b[0]=7
+	v:=b[:]
+	b=leaf.Put(b,x)
+	b[0]=9
+	println(len(v),v[0])
+}
+func main(){read(0);read(1);read(2)}`)
+	checkProfiles(t, dir, "1 9\n1 7\n1 7\n")
+}
+
 func TestAppendWriterReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"capacity", "b=leaf.Put(b,0);println(cap(b))"},
@@ -70,7 +90,8 @@ func TestAppendWriterReject(t *testing.T) {
 		{"goroutine", "go leaf.Put(b,1)"},
 		{"new owner", "a:=leaf.Put(b,1);println(len(a))"},
 		{"different owner", "var a []byte;a=leaf.Put(b,1);println(len(a))"},
-		{"live view", "v:=b[:];b=leaf.Put(b,1);println(len(v))"},
+		{"live view", "b=leaf.Put(b,1);v:=b[:];b=leaf.Put(b,2);println(len(v))"},
+		{"live element", "b=leaf.Put(b,1);v:=b[:];b=leaf.Put(b,2);if len(v)>0{println(v[0])}"},
 		{"during range", "for range b{b=leaf.Put(b,1)}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

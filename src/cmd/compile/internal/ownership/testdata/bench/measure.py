@@ -17,36 +17,86 @@ import subprocess
 import tempfile
 import time
 
+RSS_RUNS = 24
 
+
+# Compiler-only comparisons also use execute to collect all three metrics.
 def execute(argv):
-    # Sample the child's Linux RSS high-water mark after exec. A wait4-only
-    # RSS measurement can include the Python parent's pre-exec footprint.
+    elapsed, cpu = run_once(argv)
+    peak = run_once(argv, sample=True)
+    if peak is None:
+        raise RuntimeError(f"could not sample compiler RSS for {argv[0]}")
+    return elapsed, peak, cpu
+
+
+def run_once(argv, *, sample=False):
+    # Never poll the process during a timing run. In particular, polling
+    # at a fixed interval quantizes the latency of short-lived binaries.
     args = list(map(str, argv))
     actions = [(os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)]
     start = time.perf_counter()
     pid = os.posix_spawn(args[0], args, os.environ, file_actions=actions)
-    status = Path(f"/proc/{pid}/status")
+    try:
+        if sample:
+            peak = resident_peak(pid)
+    finally:
+        _, code, usage = os.wait4(pid, 0)
+    elapsed = time.perf_counter() - start
+    exit_code = os.waitstatus_to_exitcode(code)
+    if exit_code:
+        raise RuntimeError(f"{args[0]} failed with status {exit_code}")
+    if sample:
+        return peak
+    return elapsed, usage.ru_utime + usage.ru_stime
+
+
+def resident_peak(pid):
+    # wait4 can include the Python parent's pre-exec RSS. Read the child's
+    # page accounting after exec on a separate run. An exited child cannot
+    # have its PID reused before we reap it. A missing sample is not zero.
+    path = Path(f"/proc/{pid}/smaps_rollup")
     peak = 0
     while True:
-        for line in status.read_text().splitlines():
-            if line.startswith("VmHWM:"):
+        try:
+            data = path.read_text()
+        except (ProcessLookupError, FileNotFoundError, PermissionError):
+            break
+        if not data:
+            break
+        for line in data.splitlines():
+            if line.startswith("Rss:"):
                 peak = max(peak, int(line.split()[1]))
                 break
-        done, code, usage = os.wait4(pid, os.WNOHANG)
-        if done:
-            if os.waitstatus_to_exitcode(code):
-                raise RuntimeError(f"{args[0]} failed")
-            break
-        time.sleep(0.0005)
-    return time.perf_counter() - start, peak, usage.ru_utime + usage.ru_stime
+        else:
+            raise RuntimeError(f"no RSS in {path}")
+        time.sleep(0.0001)
+    return peak or None
+
+
+def memory_stats(values):
+    observed = [value for value in values if value is not None]
+    # Avoid reporting a median from only the slowest few launches.
+    typical = median(observed) if len(observed) * 2 > len(values) else None
+    return typical, len(observed)
+
+
+def run_order(tools, i):
+    order = list(tools)
+    if "stock" in tools:
+        # Rotate and reverse to cover all six permutations in each block.
+        k = i % 3
+        order = order[k:] + order[:k]
+    if i % 2:
+        order.reverse()
+    return order
 
 
 def main():
-    workloads = [("small", 1_000_000), ("replace", 1_000_000), ("borrowflow", 1_000_000), ("choose", 16_000_001), ("atomic", 4 * 1024 * 1024), ("typedatomic", 4 * 1024 * 1024), ("commit", 1 << 18), ("temporaries", 1 << 15), ("nestedargs", 1 << 15), ("errorflow", 1 << 20), ("readloop", 1 << 20), ("readfull", 1 << 17), ("mixedread", 1 << 17), ("interfaceparams", 1 << 20), ("sharedread", 1 << 20), ("descent", 1 << 20), ("deepstack", 128 * 4096), ("recordparse", 1 << 15), ("recordreplace", 1 << 16), ("take", 1 << 16), ("popchain", 1 << 16), ("packetdecode", 1 << 17), ("tuple", 1 << 18), ("rewrite", 100_000), ("scan", 4093 * 32768), ("mutex", 4 * 1024 * 1024), ("large", 16_384), ("mixed", 3 * 4096),
+    workloads = [("frozenrange", 1 << 20), ("status", 1 << 16), ("siblings", 387), ("printrows", 1024), ("small", 1_000_000), ("replace", 1_000_000), ("borrowflow", 1_000_000), ("choose", 16_000_001), ("atomic", 4 * 1024 * 1024), ("typedatomic", 4 * 1024 * 1024), ("commit", 1 << 18), ("temporaries", 1 << 15), ("nestedargs", 1 << 15), ("errorflow", 1 << 20), ("readloop", 1 << 20), ("readfull", 1 << 17), ("mixedread", 1 << 17), ("interfaceparams", 1 << 20), ("sharedread", 1 << 20), ("descent", 1 << 20), ("deepstack", 128 * 4096), ("recordparse", 1 << 15), ("recordreplace", 1 << 16), ("take", 1 << 16), ("popchain", 1 << 16), ("packetdecode", 1 << 17), ("tuple", 1 << 18), ("rewrite", 100_000), ("scan", 4093 * 32768), ("mutex", 4 * 1024 * 1024), ("large", 16_384), ("mixed", 3 * 4096),
                         ("deferred", 1_000_000), ("unwind", 1_000_000), ("unwindstack", 1 << 16), ("divmod", 1 << 20), ("blockid", 1 << 18), ("packet", 1 << 22), ("packetpipe", 1 << 18), ("guarded", 1 << 22), ("runerange", 2048 * 8192), ("bulk", 2 * 8192 * (1 << 15)), ("spread", 256 * 65536), ("clone", 4096 * 4096), ("transform", 8192 * 1024), ("digits", 0x110000), ("casefold", 1 << 18), ("encode", 0x110000), ("appendrune", 0x110000), ("appendencoded", 0x110000), ("caseconvert", 3 << 16), ("utf8decode", 32 * (1 << 17)), ("validate", 512 * (1 << 17)), ("unwindheap", 100_000), ("rangedefer", 90_000), ("append", 512 * 4096),
                         ("stackappend", 1024 * 2048), ("fieldcall", 1_000_000), ("snapshot", 100_000), ("varmake", 1 << 15), ("freeze", 4096 * 8193), ("roundtrip", 4096 * 8193), ("trim", 2 << 16), ("bytetrim", 3 << 16), ("clip", 1 << 20), ("cut", 3 << 18), ("messages", 100_000), ("parallel", 32_000_000), ("parallel4", 64_000_000), ("threadbuf", 8 * ((1 << 14) + 1)), ("threadrelay", 8 << 14), ("receivework", 64_000_000), ("waves", 32 << 21), ("queues", 1 << 18), ("waitgroup", 64_000_000), ("slicetasks", 8 << 22), ("signal", 1 << 17), ("aggregate", 100_000), ("recursion", 1_048_576), ("stringresult", 100_000), ("itoa", 100_000), ("join", 100_000), ("keycopy", 65_536), ("checksum", 8 << 20), ("decode", 1 << 22), ("search", 8192 * 4096), ("byteindex", 8192 * 4096), ("byteview", 8192 * 4096),
                         ("variadic", 1_000_000), ("boolmap", 1_000_000), ("intmap", 131_072 + 512), ("maprange", 1024 * 2048), ("mapcopy", 512 * 2048), ("mapequal", 512 * 2048), ("maploan", 1 << 21), ("mainstack", 1_000_000),
-                        ("splitgate", 64), ("listgrow", 4096), ("fieldsplit", 32768), ("swapgate", 128), ("movebatch", 1 << 17), ("recordsend", 16384), ("workerchain", 4 * 257), ("longjoin", 4096 * 2062), ("childworkers", 258), ("defermask", 8192 * 65 // 2), ("listview", 16384), ("guardhex", 4096 * 1024),
+                        ("splitgate", 64), ("listgrow", 4096), ("indexrotate", 65536), ("wordrange", 32768), ("fieldsplit", 32768), ("swapgate", 128), ("movebatch", 1 << 17), ("recordsend", 16384), ("workerchain", 4 * 257), ("longjoin", 4096 * 2062), ("childworkers", 258), ("defermask", 8192 * 65 // 2), ("listview", 16384), ("guardhex", 4096 * 1024),
                         ("hexencode", 4096 * 1024), ("partition", 8192 * 4096), ("joinrelay", 129), ("joinedclose", 129), ("widegate", 257), ("widejoin", 258), ("repeatjoin", 128 * 64), ("postjoin", 129 * 64), ("taskbatch", 4097), ("taskfields", 4097), ("batchjoin", 192 * 65536), ("wideselect", 6 * 16384), ("discard", 200_000),
                         ("channel", 1_000_000), ("handoff", 200_000), ("multiselect", 100_000), ("pointerselect", 200_000), ("pointerdrain", 200_000), ("pointerlist", 65_536), ("pointerreplace", 65_536), ("pointercycle", 128 * 4096), ("subtree", 1_000_000), ("floatmap", 1 << 20), ("boxed", 1_000_000), ("pipeline", 200_000), ("stringmap", 1_000_000), ("pointermap", 65_536), ("chain", 1_048_576), ("traverse", 1 << 19), ("fanin", 200_000), ("ownerfanin", 131_072), ("workerheap", 200_000),
                         ("pointerhandoff", 200_000), ("workerappend", 200_001),
@@ -105,6 +155,8 @@ def main():
         "toolchain": subprocess.check_output([args.go, "version"], text=True).strip(),
         "host": platform.platform(),
         "samples": args.samples,
+        "rss_method": "separate smaps_rollup samples, 100 us sleep between reads",
+        "rss_runs_per_mode": min(args.samples, RSS_RUNS),
         "environment": {k: os.environ.get(k) for k in
                         ("GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOAMD64", "GOFLAGS")},
     }
@@ -223,6 +275,15 @@ def scheduler_storage(go, app):
     return sizes
 
 
+def check_output(app, source):
+    run = subprocess.run([app], capture_output=True, check=True, timeout=30)
+    digest = source.with_name("stderr.sha256")
+    valid = (hashlib.sha256(run.stderr).hexdigest() == digest.read_text().strip()
+             if digest.is_file() else run.stderr == b"ok\n")
+    if run.stdout or not valid:
+        raise RuntimeError(f"{app.name} produced incorrect output for {source}")
+
+
 def measure(tools, source, samples, count):
     report = {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -241,8 +302,7 @@ def measure(tools, source, samples, count):
             if mode == "fresh_stacks":
                 build_flags = flags + [fresh_stacks(go, directory)]
             subprocess.run([go, "build", *build_flags, "-o", app, source], cwd=module, check=True)
-            if subprocess.check_output([app], stderr=subprocess.STDOUT) != b"ok\n":
-                raise RuntimeError(f"{mode} produced an incorrect sum")
+            check_output(app, source)
             compiles[mode] = [compiler, "-complete", "-p", "main",
                               *flags, "-o", directory / f"{mode}.o", source]
             if qualify or module or subprocess.check_output([go, "list", "-f", "{{len .Imports}}", source], text=True).strip() != "0":
@@ -261,26 +321,26 @@ def measure(tools, source, samples, count):
                                directory / f"{mode}.o"]
                 subprocess.run(compiles[mode], check=True)
                 subprocess.run(links[mode], check=True)
-                if subprocess.check_output([linked], stderr=subprocess.STDOUT) != b"ok\n":
-                    raise RuntimeError(f"{mode} direct link produced an incorrect result")
+                check_output(linked, source)
             runs[mode] = []
         if qualify and (directory / "ordinary").read_bytes() != (directory / "stock").read_bytes():
             raise RuntimeError("ordinary executable differs from stock Go")
         for i in range(samples):
-            order = list(tools)
-            if qualify:
-                # Rotate and reverse to cover all six permutations in each block.
-                k = i % 3
-                order = order[k:] + order[:k]
-            if i % 2:
-                order.reverse()
-            for mode in order:
-                compiled = execute(compiles[mode])
-                linked = execute(links[mode]) if qualify else None
-                seconds, rss, cpu = execute([directory / mode])
-                runs[mode].append((compiled, linked, seconds, rss, cpu))
+            for mode in run_order(tools, i):
+                compiled = run_once(compiles[mode])
+                linked = run_once(links[mode]) if qualify else None
+                seconds, cpu = run_once([directory / mode])
+                runs[mode].append((compiled, linked, seconds, cpu))
+        memory = {mode: {"process": [], "compiler": [], "linker": []} for mode in tools}
+        for i in range(min(samples, RSS_RUNS)):
+            for mode in run_order(tools, i):
+                if qualify:
+                    memory[mode]["compiler"].append(run_once(compiles[mode], sample=True))
+                    memory[mode]["linker"].append(run_once(links[mode], sample=True))
+                memory[mode]["process"].append(run_once([directory / mode], sample=True))
         for mode, data in runs.items():
-            compiled, linked, latency, rss, cpu = zip(*data)
+            compiled, linked, latency, cpu = zip(*data)
+            rss, observed = memory_stats(memory[mode]["process"])
             compile_time = [x[0] for x in compiled]
             report[mode] = {
                 "compiler_ms_median": round(1000 * median(compile_time), 2),
@@ -289,16 +349,19 @@ def measure(tools, source, samples, count):
                 "operations_per_second_median": round(count / median(latency)),
                 "cpu_seconds_median": median(cpu),
                 "cpu_percent_over_all_runs": round(100 * sum(cpu) / sum(latency), 1),
-                "maxrss_kib_median": median(rss),
+                "maxrss_kib_median": rss,
+                "rss_observed_runs": observed,
                 "executable_bytes": os.path.getsize(directory / mode),
             }
             if qualify:
                 report[mode]["executable_sha256"] = hashlib.sha256((directory / mode).read_bytes()).hexdigest()
                 for phase, observations in (("compiler", compiled), ("linker", linked)):
-                    seconds, peak, used = zip(*observations)
+                    seconds, used = zip(*observations)
+                    peak, observed = memory_stats(memory[mode][phase])
                     report[mode][phase + "_ms_median"] = round(1000 * median(seconds), 2)
                     report[mode][phase + "_cpu_ms_median"] = round(1000 * median(used), 2)
-                    report[mode][phase + "_peak_kib_median"] = median(peak)
+                    report[mode][phase + "_peak_kib_median"] = peak
+                    report[mode][phase + "_rss_observed_runs"] = observed
                     bounds = median_interval(seconds)
                     if bounds:
                         report[mode][phase + "_ms_median_ci95"] = [round(1000 * x, 3) for x in bounds]

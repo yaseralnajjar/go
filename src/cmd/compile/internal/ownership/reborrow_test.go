@@ -253,3 +253,54 @@ func factory()bool{
 func main(){if local()&&factory(){println("ok")}}`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestBoundedElementLoans(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Update[T ~int](a,b *T){*a++;*b+=2}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+ s:=make([]int,10)
+ for i:=range 256{
+  a:=&s[i&3]
+  b:=&s[4+(i&3)]
+  s[8+(i&1)]++
+  leaf.Update(a,b)
+ }
+ for i:=range 4{
+  if s[i]!=64||s[4+i]!=128{return}
+ }
+ if s[8]+s[9]==256{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestBoundedElementReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"alias", `both(&s[3],&s[i&3])`},
+		{"overlap", `p:=&s[i&3];s[3]++;*p++`},
+		{"offset", `p:=&s[i&3];q:=&s[3+(i&1)];both(p,q)`},
+		{"read during index", `p:=&s[3];s[(s[3]&1)+4]++;*p++`},
+		{"write during index", `p:=&s[3];s[(inc(&s[3])&1)+4]++;*p++`},
+		{"growth", `p:=&s[i&3];s=append(s,i);*p++`},
+		{"nested field", `both(&v[i&3].x,&v[3].x)`},
+		{"array field", `both(&v[i&3].a[1],&v[3].a[1])`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type pair struct{x int;a [2]int}
+func both(p,q *int){*p++;*q++}
+func inc(p *int)int{*p++;return *p}
+func main(){
+ s:=make([]int,8)
+ v:=make([]pair,8)
+ _=len(s);_=len(v)
+ for i:=range 128{_=i;`+tc.body+`}
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

@@ -23,7 +23,7 @@ type ownershipWorker struct {
 	limit     uintptr
 	entry     int
 	compute   bool
-	spawned   bool // this worker has published its child
+	spawned   uint32 // number of source-ordered launches by this worker
 }
 
 const ownershipWorkerBytes = unsafe.Sizeof(ownershipWorker{})
@@ -106,7 +106,7 @@ func ownershipReleaseWorkers() {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSpawnChild() bool {
+func ownershipSpawnChild(tag, ordinal int) bool {
 	if ownershipBatchActive {
 		ownershipPark(_Grunnable)
 		if ownershipBatchActive || ownershipOnHelper() {
@@ -115,10 +115,16 @@ func ownershipSpawnChild() bool {
 	}
 	gp := getg()
 	w := ownershipWorkerAt(gp.goid - 1)
-	if gp != &w.g || w.entry < 1 || w.entry > ownershipabi.MaxWorkerEntry-ownershipabi.ChildOffset || w.spawned {
+	// Low bits identify the immutable capture. High bits select
+	// a statically verified child target. A second launch of the
+	// same target gets a new slot with the same dispatch entry.
+	record := w.entry % ownershipabi.ChildOffset
+	if gp != &w.g || w.entry < 1 || w.entry > ownershipabi.MaxWorkerEntry ||
+		record < 1 || record > ownershipabi.MaxWorkerID || tag < 1 || tag >= ownershipabi.MaxWorkerID ||
+		ordinal != int(w.spawned)+1 || ordinal >= ownershipabi.MaxWorkerID {
 		ownershipFatal()
 	}
-	w.spawned = true
-	ownershipSpawn(false, w.entry+ownershipabi.ChildOffset)
+	w.spawned++
+	ownershipSpawn(false, tag*ownershipabi.ChildOffset+record)
 	return ownershipCompute()
 }

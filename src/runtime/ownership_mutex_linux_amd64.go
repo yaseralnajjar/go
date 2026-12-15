@@ -63,3 +63,15 @@ func ownershipMutexUnlock(state *uint32) {
 		ownershipFatal()
 	}
 }
+
+// No operand evaluation runs between these two calls. A checked worker
+// can only wait for a writer on a different M, never for a parked G.
+var ownershipOutput uint32
+
+//go:nosplit
+//go:noinline
+func ownershipPrintLock() { ownershipMutexLock(&ownershipOutput) }
+
+//go:nosplit
+//go:noinline
+func ownershipPrintUnlock() { ownershipMutexUnlock(&ownershipOutput) }

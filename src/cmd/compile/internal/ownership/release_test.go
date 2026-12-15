@@ -110,6 +110,34 @@ func TestReleaseVerification(t *testing.T) {
 	if plan == nil {
 		t.Fatal("missing source owner")
 	}
+	t.Run("word output", func(t *testing.T) {
+		write := ir.NewCallExpr(pos, ir.OPRINTLN, nil, ir.Nodes{ir.NewString(pos, "value"), load})
+		bad := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{p})
+		hidden := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{load})
+		hidden.KeepAlive = []*ir.Name{p}
+		fn.Body = ir.Nodes{birth, write, ret}
+		plan := planRelease(fn)
+		if plan == nil {
+			t.Fatal("output excluded from source proof")
+		}
+		for _, tc := range []struct {
+			name    string
+			body    ir.Nodes
+			problem string
+		}{
+			{"live", ir.Nodes{birth, write, drop, ret}, ""},
+			{"before", ir.Nodes{write, birth, drop, ret}, "read without a live owner"},
+			{"after", ir.Nodes{birth, drop, write, ret}, "release before exit"},
+			{"pointer", ir.Nodes{birth, bad, drop, ret}, "unexpected print operand"},
+			{"hidden", ir.Nodes{birth, hidden, drop, ret}, "unexpected print metadata"},
+		} {
+			a := releaseAudit{releasePlan: plan, lowered: true}
+			a.body(tc.body)
+			if a.problem != tc.problem {
+				t.Errorf("%s: got %q, want %q", tc.name, a.problem, tc.problem)
+			}
+		}
+	})
 	t.Run("staged tuple", func(t *testing.T) {
 		x := ir.NewNameAt(pos, pkg.Lookup("x"), word)
 		y := ir.NewNameAt(pos, pkg.Lookup("y"), word)

@@ -172,11 +172,11 @@ func (c *checker) truncatePointers(as *ir.AssignStmt, s *ir.Name, v *ir.SliceExp
 
 // Each element owns a distinct object. Give it a logical interval the
 // size of the object so that field offsets remain relative to the object,
-// even when its pointer moves to a different backing array. Dynamic
-// indices and offsets that cannot be represented cover the whole slice.
+// even when its pointer moves to a different backing array. If several
+// elements are possible, a later field selection must not narrow the
+// loan to a field of the first possible object.
 func pointerElementLoan(s *ir.Name, index ir.Node) loan {
-	i := bound(index, -1)
-	return whole(s).elements(i, i+1, s.Type().Elem().Elem().Size())
+	return whole(s).indexed(index, s.Type().Elem().Elem().Size())
 }
 
 // A range value borrows an unknown element for the current iteration.

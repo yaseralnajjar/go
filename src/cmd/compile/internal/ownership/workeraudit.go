@@ -58,24 +58,71 @@ func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 			return false
 		}
 		body = body[1:]
-		other := site
-		for child := w.children[site.target.Func]; child.target != nil; child = w.children[other.target.Func] {
-			if id == nil || site.batch != nil || site.dictionary != nil || len(body) == 0 ||
-				child.depth < 1 || child.depth != 1+w.children[child.target.Func].depth ||
-				!types.Identical(site.target.Type(), child.target.Type()) {
+		if len(w.children[site.target.Func].sites) != 0 {
+			if id == nil || site.batch != nil || site.dictionary != nil {
 				return false
 			}
-			other.base += ownershipabi.ChildOffset
-			other.target = child.target
-			if !w.validArm(body[0], &other, id) {
+			var ok bool
+			body, ok = w.childArms(body, site, id)
+			if !ok {
 				return false
 			}
-			body = body[1:]
 		}
 		field += len(WorkerParams(site.target.Func)) - len(site.slots)
 		base += site.count
 	}
 	return len(body) == 0 && (w.captures == nil || field == w.captures.Type().NumFields())
+}
+
+// Independently check the dispatch table against the launch bounds.
+// Every edge consumes one worker and all its descendants. Multiple
+// paths to an arm must agree on its target and capture interpretation.
+func (w *workerPlan) childArms(body ir.Nodes, site workerSite, id *ir.Name) (ir.Nodes, bool) {
+	queue := []*ir.Func{site.target.Func}
+	targets := make(map[int64]*ir.Name)
+	tags := make(map[*ir.Func]int64)
+	for len(queue) != 0 {
+		parent := w.children[queue[0]]
+		queue = queue[1:]
+		left := parent.count
+		if left < 0 || left >= ownershipabi.MaxWorkerID {
+			return nil, false
+		}
+		for _, edge := range parent.sites {
+			if edge.tag < 1 || edge.tag >= ownershipabi.MaxWorkerID || edge.target == nil || edge.target.Func == nil ||
+				!types.Identical(site.target.Type(), edge.target.Type()) {
+				return nil, false
+			}
+			n := w.children[edge.target.Func].count
+			if n < 0 || n >= left {
+				return nil, false
+			}
+			left -= 1 + n
+			if first := targets[edge.tag]; first != nil {
+				if first != edge.target {
+					return nil, false
+				}
+				continue
+			}
+			if tags[edge.target.Func] != 0 || len(body) == 0 {
+				return nil, false
+			}
+			targets[edge.tag] = edge.target
+			tags[edge.target.Func] = edge.tag
+			other := site
+			other.base += edge.tag * ownershipabi.ChildOffset
+			other.target = edge.target
+			if !w.validArm(body[0], &other, id) {
+				return nil, false
+			}
+			body = body[1:]
+			queue = append(queue, edge.target.Func)
+		}
+		if left != 0 {
+			return nil, false
+		}
+	}
+	return body, true
 }
 
 func (w *workerPlan) validArm(n ir.Node, site *workerSite, id *ir.Name) bool {
@@ -237,4 +284,46 @@ func (w *workerPlan) validBatchLaunch(body ir.Nodes, site *workerSite, slot *ir.
 	}
 	add, ok := spawn.Args[1].(*ir.BinaryExpr)
 	return ok && add.Op() == ir.OADD && len(add.Init()) == 0 && add.Y == slot && bound(add.X, -1) == site.base && len(add.X.Init()) == 0
+}
+
+// Every child launch is a direct cancellation guard in the worker body.
+// The ordinal binds that guard to its position in the source. Do not
+// accept a nested launch even when its target otherwise matches.
+func validChildGuards(body ir.Nodes, sites []childSite) bool {
+	next := 0
+	for _, stmt := range body {
+		branch, _ := stmt.(*ir.IfStmt)
+		var expected ir.Node
+		if branch != nil && borrowRuntimeCall(branch.Cond) == "ownershipSpawnChild" {
+			if next == len(sites) || len(branch.Init()) != 0 || len(branch.Else) != 0 || len(branch.Body) == 0 {
+				return false
+			}
+			ret, ok := branch.Body[len(branch.Body)-1].(*ir.ReturnStmt)
+			if !ok || len(ret.Results) != 0 || len(ret.Init()) != 0 {
+				return false
+			}
+			call := branch.Cond.(*ir.CallExpr)
+			if len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 2 {
+				return false
+			}
+			for i, want := range [...]int64{sites[next].tag, int64(next) + 1} {
+				arg := call.Args[i]
+				if arg == nil || len(arg.Init()) != 0 || arg.Type() != types.Types[types.TINT] || bound(arg, -1) != want {
+					return false
+				}
+			}
+			expected = call
+			next++
+		}
+		if ir.Any(stmt, func(n ir.Node) bool {
+			if n == expected {
+				expected = nil
+				return false
+			}
+			return borrowRuntimeCall(n) == "ownershipSpawnChild"
+		}) || expected != nil {
+			return false
+		}
+	}
+	return next == len(sites)
 }

@@ -9,6 +9,7 @@ import (
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"go/constant"
+	"slices"
 )
 
 // Keep both nodes until verification, even after the call targets a direct entry.
@@ -16,8 +17,9 @@ type recoverySites map[ir.Node]bool
 
 // recoveryHandlers recognizes an unconditional, private deferred literal
 // whose only observation of the panic is whether recover returned non-nil.
-// Its guard is false on normal return. During unwinding only the innermost
-// such guard succeeds. The literal cannot be called from another site.
+// Only the innermost handler sees a panic. Every handler can still
+// observe normal return, including after another handler recovered.
+// The literal cannot be called from another site.
 //
 // Simplify the guard before checking any function so the handler body gets
 // the same ownership and call-graph checks as any other function.
@@ -34,23 +36,12 @@ func recoveryHandlers(funcs []*ir.Func, late map[*ir.CallExpr]int) recoverySites
 				continue
 			}
 			lit, ok := call.Fun.(*ir.ClosureExpr)
-			if !ok || len(lit.Init()) != 0 || len(lit.Func.Body) != 1 ||
+			if !ok || len(lit.Init()) != 0 || len(lit.Func.Body) == 0 ||
 				lit.Func.Type().NumParams() != 0 || lit.Func.Type().NumResults() != 0 {
 				continue
 			}
-			guard, ok := lit.Func.Body[0].(*ir.IfStmt)
-			if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 {
-				continue
-			}
-			// Only the leading term executes on a normal exit. A remaining
-			// conjunction still has to run in order during recovery.
-			cond := &guard.Cond
-			for (*cond).Op() == ir.OANDAND && len((*cond).Init()) == 0 {
-				cond = &(*cond).(*ir.LogicalExpr).X
-			}
-			test, ok := (*cond).(*ir.BinaryExpr)
-			if !ok || test.Op() != ir.ONE || len(test.Init()) != 0 || !ir.IsNil(test.Y) ||
-				len(test.Y.Init()) != 0 || test.X.Op() != ir.ORECOVER || len(test.X.Init()) != 0 {
+			cond, report := recoveryCondition(lit.Func)
+			if cond == nil {
 				continue
 			}
 			var snapshots int
@@ -62,10 +53,13 @@ func recoveryHandlers(funcs []*ir.Func, late map[*ir.CallExpr]int) recoverySites
 				handlers = make(recoverySites)
 			}
 			handlers[d], handlers[lit] = true, true
+			if report {
+				addRecoveryStatus(lit, call, cond)
+			} else {
+				// Only a pending panic can run this handler.
+				*cond = ir.NewBasicLit((*cond).Pos(), types.Types[types.TBOOL], constant.MakeBool(true))
+			}
 			late[call] = len(call.Args) - snapshots
-			// Keep a statement even when the recovery body is empty.
-			// A nil body denotes an external declaration to the backend.
-			*cond = ir.NewBasicLit(test.Pos(), types.Types[types.TBOOL], constant.MakeBool(true))
 		}
 	}
 	return handlers
@@ -207,4 +201,110 @@ func (c *checker) unwind(at ir.Node) ir.Nodes {
 		}
 	}
 	return append(body, typecheck.Stmt(ir.NewReturnStmt(pos, results)))
+}
+
+// Find the unconditional nil test at handler entry. A short declaration
+// can be eliminated only if the comparison is the sole use of its result.
+// The returned flag says whether the body can do work on a normal exit.
+func recoveryCondition(fn *ir.Func) (*ir.Node, bool) {
+	body := fn.Body
+	var init ir.Nodes
+	if len(body) > 1 && body[0].Op() == ir.OAS {
+		init, body = body[:1], body[1:]
+	}
+	guard, ok := body[0].(*ir.IfStmt)
+	if !ok {
+		return nil, false
+	}
+	if len(guard.Init()) != 0 {
+		if len(init) != 0 {
+			return nil, false
+		}
+		init = guard.Init()
+	}
+	cond := &guard.Cond
+	report := len(body) > 1 || len(guard.Else) != 0
+	for len((*cond).Init()) == 0 && ((*cond).Op() == ir.OANDAND || (*cond).Op() == ir.OOROR) {
+		report = report || (*cond).Op() == ir.OOROR
+		cond = &(*cond).(*ir.LogicalExpr).X
+	}
+	test, ok := (*cond).(*ir.BinaryExpr)
+	if !ok || test.Op() != ir.ONE && test.Op() != ir.OEQ || len(test.Init()) != 0 || len(test.X.Init()) != 0 || len(test.Y.Init()) != 0 {
+		return nil, false
+	}
+	value, zero := test.X, test.Y
+	if ir.IsNil(value) {
+		value, zero = zero, value
+	}
+	if !ir.IsNil(zero) {
+		return nil, false
+	}
+	report = report || test.Op() == ir.OEQ
+	if len(init) == 0 {
+		if value.Op() != ir.ORECOVER {
+			return nil, false
+		}
+		return cond, report
+	}
+	if len(init) != 1 {
+		return nil, false
+	}
+	as, ok := init[0].(*ir.AssignStmt)
+	x, named := value.(*ir.Name)
+	if !ok || !named || !as.Def || as.X != x || as.Y == nil || as.Y.Op() != ir.ORECOVER || len(as.Y.Init()) != 0 ||
+		x.Curfn != fn || x.Class != ir.PAUTO || x.Defn != as || x.Addrtaken() || x.IsClosureVar() || len(as.Init()) != 1 {
+		return nil, false
+	}
+	decl, ok := as.Init()[0].(*ir.Decl)
+	if !ok || decl.Op() != ir.ODCL || decl.X != x || len(decl.Init()) != 0 {
+		return nil, false
+	}
+	uses := 0
+	ir.Visit(fn, func(n ir.Node) {
+		if n == x {
+			uses++
+		}
+	})
+	// The declaration, initialization and nil comparison are the only
+	// possible mentions. Count the declaration as represented by the IR.
+	if uses != 3 {
+		return nil, false
+	}
+	guard.SetInit(nil)
+	fn.Body = body
+	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(v *ir.Name) bool { return v == x })
+	return cond, report
+}
+
+// The first argument is supplied at exit, after every later defer.
+// No interface or pointer to the panicking frame crosses this boundary.
+func addRecoveryStatus(lit *ir.ClosureExpr, call *ir.CallExpr, cond *ir.Node) {
+	fn := lit.Func
+	pos := (*cond).Pos()
+	typ := types.Types[types.TBOOL]
+	name := ir.NewNameAt(pos, typecheck.Lookup(".panicking"), typ)
+	name.Class, name.Curfn = ir.PPARAM, fn
+	param := types.NewField(pos, name.Sym(), typ)
+	param.Nname = name
+	fn.Dcl = append([]*ir.Name{name}, fn.Dcl...)
+	params := append([]*types.Field{param}, fn.Type().Params()...)
+	fn.Nname.SetType(types.NewSignature(nil, params, nil))
+	lit.SetType(fn.Type())
+	call.Args = append(ir.Nodes{ir.NewBasicLit(pos, typ, constant.MakeBool(false))}, call.Args...)
+	if (*cond).Op() == ir.OEQ {
+		not := ir.NewUnaryExpr(pos, ir.ONOT, name)
+		not.SetType(typ)
+		not.SetTypecheck(1)
+		*cond = not
+	} else {
+		*cond = name
+	}
+}
+
+func recoveryStatus(fn *ir.Func) bool {
+	if fn == nil || fn.Type().NumParams() == 0 {
+		return false
+	}
+	p := fn.Type().Param(0)
+	return p.Type == types.Types[types.TBOOL] && p.Sym != nil && p.Sym.Name == ".panicking"
 }

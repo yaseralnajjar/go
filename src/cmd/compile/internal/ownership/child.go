@@ -11,16 +11,19 @@ import (
 	"internal/abi/ownershipabi"
 )
 
-// One direct launch may forward the parent's original channel handles
-// and scalar arguments. The adapter can then read the same immutable
-// capture record, even after the parent's stack has been reclaimed.
-// The launch graph must be acyclic. No join may recycle the record
-// and no close may depend on a count of direct senders.
-type childLaunch struct {
+// Siblings read the same immutable record even if their parent has
+// already returned. Each invocation gets a distinct worker slot. A tag
+// selects the adapter arm, independent of launch order or worker ID.
+type childSite struct {
 	stmt   *ir.GoDeferStmt
 	target *ir.Name
-	depth  int64    // maximum additional slots per invocation
-	entry  *ir.Name // first worker that does more than forward its arguments
+	tag    int64
+}
+
+type childLaunch struct {
+	sites []childSite
+	count int64    // all descendants per invocation, including repeated paths
+	entry *ir.Name // first worker that does more than forward its arguments
 }
 
 func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) map[*ir.Func]childLaunch {
@@ -28,10 +31,12 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 		return nil
 	}
 	var plans map[*ir.Func]childLaunch
+	var tags map[*ir.Func]int64
 	for _, fn := range funcs {
 		if !handoffWorker(fn) || fn.Type().HasShape() || fn.Wrapper() {
 			continue
 		}
+		var plan childLaunch
 		for _, n := range fn.Body {
 			stmt, ok := n.(*ir.GoDeferStmt)
 			if !ok || stmt.Op() != ir.OGO {
@@ -39,13 +44,24 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 			}
 			child := forwardedChild(fn, stmt)
 			if child == nil || !local[child.Func] {
-				continue
+				return nil
 			}
 			if plans == nil {
 				plans = make(map[*ir.Func]childLaunch)
+				tags = make(map[*ir.Func]int64)
 			}
-			plans[fn] = childLaunch{stmt: stmt, target: child}
-			break // every other launch is rejected by spawn
+			tag := tags[child.Func]
+			if tag == 0 {
+				tag = int64(len(tags)) + 1
+				if tag >= ownershipabi.MaxWorkerID {
+					return nil
+				}
+				tags[child.Func] = tag
+			}
+			plan.sites = append(plan.sites, childSite{stmt, child, tag})
+		}
+		if len(plan.sites) != 0 {
+			plans[fn] = plan
 		}
 	}
 	if len(plans) != 0 {
@@ -55,55 +71,63 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 			}
 		}
 	}
-	if !childDepths(plans) {
+	if !childCounts(plans) {
 		return nil
 	}
 	return plans
 }
 
-// Each parent has one outgoing edge. Mark the active path with -1,
-// then propagate depths back from the first leaf or known suffix.
-// Using a work list keeps compiler stack use independent of chain length.
-func childDepths(plans map[*ir.Func]childLaunch) bool {
-	var path []*ir.Func
-	for start := range plans {
-		path = path[:0]
-		fn := start
-		var depth int64
-		for {
-			child, ok := plans[fn]
-			if !ok || child.depth > 0 {
-				depth = child.depth
-				break
-			}
-			if child.depth < 0 {
-				return false
-			}
-			child.depth = -1
-			plans[fn] = child
-			path = append(path, fn)
-			fn = child.target.Func
+// Count each edge, including calls to the same function, but compute
+// each subtree size only once. Negative counts mark the active path.
+// The work list keeps the compiler stack independent of nesting depth.
+func childCounts(plans map[*ir.Func]childLaunch) bool {
+	type frame struct {
+		fn    *ir.Func
+		next  int
+		total int64
+	}
+	var path []frame
+	for start, plan := range plans {
+		if plan.count != 0 {
+			continue
 		}
-		for i := len(path) - 1; i >= 0; i-- {
-			depth++
-			if depth >= ownershipabi.MaxWorkerID {
+		path = append(path, frame{fn: start})
+		for len(path) != 0 {
+			top := &path[len(path)-1]
+			fn := top.fn
+			p := plans[fn]
+			if p.count == 0 {
+				p.count = -1
+				plans[fn] = p
+			}
+			if top.next < len(p.sites) {
+				target := p.sites[top.next].target.Func
+				child, ok := plans[target]
+				if ok && child.count == 0 {
+					path = append(path, frame{fn: target})
+					continue
+				}
+				if child.count < 0 || child.count >= ownershipabi.MaxWorkerID-1-top.total {
+					return false
+				}
+				top.total += 1 + child.count
+				top.next++
+				continue
+			}
+			if top.total == 0 {
 				return false
 			}
-			child := plans[path[i]]
-			child.depth = depth
-			// A body consisting solely of the checked forwarding go
-			// statement has no observable work of its own. Its caller
-			// already captured these exact values. Starting the callee
-			// directly preserves the happens-before edge and lifetime.
-			// Stop at the first other statement, even a deferred call.
-			fn := path[i]
-			if len(fn.Body) == 1 && fn.Body[0] == child.stmt && fn.Pragma&ir.Noinline == 0 {
-				child.entry = child.target
-				if next := plans[child.target.Func].entry; next != nil {
-					child.entry = next
+			p.count = top.total
+			// Starting a sole forwarding child directly preserves the
+			// happens-before edge. Never elide a sibling or a defer.
+			if len(p.sites) == 1 && len(fn.Body) == 1 && fn.Body[0] == p.sites[0].stmt && fn.Pragma&ir.Noinline == 0 {
+				p.entry = p.sites[0].target
+				if next := plans[p.entry.Func].entry; next != nil {
+					p.entry = next
 				}
 			}
-			plans[fn] = child
+			plans[fn] = p
+			path = path[:len(path)-1]
 		}
 	}
 	return true
@@ -130,19 +154,27 @@ func forwardedChild(parent *ir.Func, stmt *ir.GoDeferStmt) *ir.Name {
 	return target
 }
 
-// The child's arm has the same field and subscript as its parent.
-// Give it a disjoint logical ID range, independent of scheduling order.
+// Traverse one capture record in source order. A diamond needs only
+// one arm for the shared target even though both launches are counted.
 func (w *workerPlan) dispatchSites() []workerSite {
 	if len(w.children) == 0 {
 		return w.sites
 	}
 	var arms []workerSite
 	for _, site := range w.sites {
+		start := len(arms)
 		arms = append(arms, site)
-		for child := w.children[site.target.Func]; child.target != nil; child = w.children[site.target.Func] {
-			site.base += ownershipabi.ChildOffset
-			site.target = child.target
-			arms = append(arms, site)
+		seen := make(map[*ir.Func]bool)
+		for i := start; i < len(arms); i++ {
+			for _, child := range w.children[arms[i].target.Func].sites {
+				if !seen[child.target.Func] {
+					seen[child.target.Func] = true
+					other := site
+					other.base += child.tag * ownershipabi.ChildOffset
+					other.target = child.target
+					arms = append(arms, other)
+				}
+			}
 		}
 	}
 	return arms

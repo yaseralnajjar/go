@@ -338,8 +338,12 @@ func ownershipStackCheck()
 func ownershipConcat(parts []string) string
 func ownershipBytesString(b []byte) string
 func ownershipFreeString(s string)
+func ownershipPrintLock()
+func ownershipPrintUnlock()
 func ownershipWrite(s string)
 func ownershipWriteln(s string)
+func ownershipWriteInt(v uint64, signed, newline bool)
+func ownershipWriteBool(v, newline bool)
 func ownershipFatal()
 func ownershipSharedChan(index, count, capacity, elemBytes uintptr) unsafe.Pointer
 func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value uint64, payload unsafe.Pointer)
@@ -369,7 +373,7 @@ func ownershipCloneSlice(s []any, width uintptr, nilBase bool) []any
 func ownershipMutexLock(state *uint32)
 func ownershipMutexUnlock(state *uint32)
 func ownershipCompute() bool
-func ownershipSpawnChild() bool
+func ownershipSpawnChild(tag, ordinal int) bool
 func ownershipTakeString(b []byte, storage *any) string
 func ownershipTakePointer(src []any) any
 func ownershipSwapPointers(dst []any, i, j int)

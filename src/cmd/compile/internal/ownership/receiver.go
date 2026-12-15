@@ -113,7 +113,7 @@ func (a loan) overlapsFields(b loan, fields []byte) bool {
 	if !a.overlaps(b) {
 		return false
 	}
-	if len(fields) == 0 || b.hi < 0 {
+	if len(fields) == 0 || b.hi < 0 || a.root.Type().IsSlice() {
 		return true
 	}
 	t := a.root.Type()

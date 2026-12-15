@@ -16,6 +16,21 @@ stderr 'cannot be used with -m or -test'
 ! go list -ownership -test .
 stderr 'cannot be used with -m or -test'
 
+# Build the entire requested library and the declarations it needs.
+# Selecting a dependency explicitly must not reuse its reduced archive.
+go build -ownership strings bytes encoding/hex
+go build -ownership -o reader.a ./reader
+exists reader.a
+! go build -ownership ./reader ./extra
+stderr 'ownership:'
+! go build -ownership ./extra
+stderr 'ownership:'
+go build -ownership ./reader
+go build ./reader ./extra
+go build -o client.bin ./client
+! go build -ownership -o client.checked ./client
+stderr 'ownership:'
+
 # Run and install must select both checked packages and the checked runtime.
 go run -ownership .
 stderr '^checked$'
@@ -108,3 +123,19 @@ import (
 )
 var custom = flag.Bool("ownership", false, "")
 func TestMainProgram(t *testing.T) { main() }
+
+-- reader/reader.go --
+package reader
+import "example.com/demo/extra"
+func Value() int { return extra.Value() }
+-- extra/extra.go --
+package extra
+func Value() int { return 42 }
+func Keep(n int) func() int { return func() int { return n } }
+-- client/main.go --
+package main
+import (
+	"example.com/demo/extra"
+	"example.com/demo/reader"
+)
+func main() { println(extra.Keep(reader.Value())()) }

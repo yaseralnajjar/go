@@ -39,6 +39,11 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 	block := func(body ir.Nodes) ir.Node {
 		return typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), body))
 	}
+	if as, ok := stmt.(*ir.AssignStmt); ok {
+		if inputs := listInputs(t.fn, as); inputs != nil {
+			return inputs
+		}
+	}
 	if values := scalarOperands(stmt); len(values) > 1 {
 		var plan operandPlan
 		for i := range values {
@@ -206,7 +211,7 @@ func temporaryOwner(n ir.Node) *ir.CallExpr {
 			return call
 		}
 	case t.IsSlice():
-		if _, ok := fixedCallee(call); ok || cloneCallee(call) {
+		if _, ok := fixedCallee(call); ok || cloneCallee(call) || returnsList(directTarget(call)) {
 			return call
 		}
 	}

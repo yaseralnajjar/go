@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v54 | Required for wider use |
+| Area | Available in v55 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -17,6 +17,30 @@
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
 
 The [Linux CI run for v53](https://github.com/yaseralnajjar/go/actions/runs/49493168907) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [49538162](https://github.com/yaseralnajjar/go/commit/4953816233a955160cc931842cdc4dc1c7a9b66f). Later revisions require their own runs.
+
+The [Linux CI run for v54](https://github.com/yaseralnajjar/go/actions/runs/49501402563) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [188ae1fb](https://github.com/yaseralnajjar/go/commit/188ae1fb5ae13174435796e2d4ea5e5857b3cef5). Later revisions require their own runs.
+
+**Index intervals and temporary lifetimes on v55.** The [indexed borrow tests](reborrow_test.go) distinguish overlapping projections from disjoint element sets. This extends the conservative approach in [rustc’s conflict analysis](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs). The [interval fuzzer](index_test.go) checks all byte values and signed byte values for each generated mask, offset and shift. It ran 250,000 inputs. The table index and element lifetime fuzzers each ran another 250,000. The [allocation ledger](ledger_linux_amd64_test.go) checked the displaced payload for each of 65,536 indexed replacements. Peak usage was nine tracked objects and 72 bytes.
+
+[Temporary arrays](listtemp_test.go) have scoped releases on loop exits. The [nested parser](testdata/bench/wordrange/main.go) released 98,304 arrays with a peak of two arrays and 96 bytes, including early returns. Tests cover forwarded results, discarded arrays, short-circuit evaluation and borrowed words that must not escape the loop.
+
+[Driver tests](../../../go/testdata/script/ownership.txt) check full builds of requested libraries and selection of their dependencies. The same build cache must reject a subsequent client using an unsupported dependency declaration.
+
+**Checked output.** The [checker](string.go) accepts integers, booleans and strings and the [release verifier](release.go) checks every source operand. The compiler preserves Go's argument ordering before taking the [output lock](../../../../runtime/ownership_mutex_linux_amd64.go). The [Rust implementation](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/std/src/io/stdio.rs#L1053-L1055) similarly serializes a complete formatted write. The checked Go writers never invoke user code while locked.
+
+The [output ledger](ledger_linux_amd64_test.go) checked 256 writes with no tracked heap allocations. [Parallel runs](parallel_linux_amd64_test.go) checked 512 lines per run across eight workers. [Delayed system calls](mutex_linux_amd64_test.go) forced three competing workers to sleep. Three successful wakes on the same lock were required. Deferred calls save evaluated scalars, including results of reads through an owner that may later be replaced. A saved string must outlive the registration scope. [Rejection tests](check_test.go) include substring and relay results from temporary storage.
+
+**Sibling launches.** An [acyclic launch graph](child.go) admits repeated edges and several targets. The compiler counts a shared subtree once for each invocation but emits its dispatch arm once per original capture. A [separate check](workeraudit.go) validates the branch conditions, cancellation exits, target tags and launch bounds. A [leaf-first count](child_internal_test.go) agreed with the compiler over 250,000 fuzz inputs.
+
+In the [barrier workload](testdata/bench/siblings/main.go), 129 parents each launch three children. The [ledger](ledger_linux_amd64_test.go) counted 387 distinct payloads and four worker directory blocks, peaking at 1,861,656 tracked bytes. Cancellation with blocked senders, receivers and buffered messages retired every payload exactly once in both optimized and unoptimized builds. The [limit test](child_test.go) uses early returns to exercise launch counts through the representable maximum without allocating those workers.
+
+**Recovery.** A [private handler](recovery.go) can compare a named recover result to nil and observe a normal return, including after an earlier recovery in execution order. A [separate check](unwinddefer.go) verifies the use of the pending bit. The [guard fuzzer](unwinddefer_test.go) exercised 250,000 combinations of binding changes, normal branches and short-circuit operators.
+
+The [status workload](testdata/bench/status/main.go) returned normally or panicked in the body, a deferred helper or both. The [ledger](ledger_linux_amd64_test.go) checked all 131,072 releases in order, with two live objects and 16 tracked bytes at peak. [Mapping traces](unwind_linux_amd64_test.go) confirmed that a handler still had its borrowed page after the inner helper released its own. Payload inspection remains unsupported.
+
+**Private tables.** The [checker](frozen.go) follows static aliases and restricts all calls on table data to verified readers. [Tests](frozen_test.go) exercise immutable slices and records in executables and directly built libraries. They compare worker reads and changes to copied rows with ordinary Go and reject edits through pointers, aliases, views, callees and package initialization. The [range fuzzer](index_test.go) compared offset proofs with enumerated keys on 250,000 inputs and checked that those facts expired on loop exit.
+
+Both compiler profiles passed 6,868 tests and subtests without skips, including reruns of the [dispatch boundary test](switch_linux_amd64_test.go) after updating its expected call chain. The output lock can now be deeper than the array helper. The test checks the exact byte count and main frame. [Writer tests](appendwriter_test.go) also passed on rerun with separate cases for a stable original stack view and an expired view of replaceable storage. The [record factory tests](recordfactory_test.go) passed after separating a local constant index from a changed index and a loop that exceeds the field length. All 155 workloads ran at each GOAMD64 level. The 620 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v55-results.json) accepted 67 of 68 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Borrowed text and owned arrays on v54.** [Private growth](listgrow.go) keeps borrowed string bytes live across appends and rejects stored views, escaping elements and growth during iteration. [List results](listresult.go) transfer the complete array while borrowing one input. The [post-escape verifier](listresultaudit.go) checks release order and the surviving return value across branches and loops. [Capacity tests](slice_test.go) distinguish source reads from the compiler’s bookkeeping for a dynamic byte allocation. Two fuzz targets ran 250,000 cases each for the array obligations and exported summaries. [Native traces](slice_linux_test.go) paired every mapping and release during growth and forced resize failures.
 

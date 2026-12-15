@@ -347,13 +347,13 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 	return ""
 }
 
-func elementSource(n ir.Node) (*ir.Name, int64) {
+func elementSource(n ir.Node) (*ir.Name, ir.Node) {
 	if idx, ok := n.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX {
 		if s, ok := idx.X.(*ir.Name); ok && pointerSlice(s.Type()) {
-			return s, bound(idx.Index, -1)
+			return s, idx.Index
 		}
 	}
-	return nil, -1
+	return nil, nil
 }
 
 // Follow each initialized element through the lowered graph. A new
@@ -364,7 +364,7 @@ func validElementUses(g *flowGraph, entry *flowPoint, q *ir.Name) bool {
 	type state struct {
 		point *flowPoint
 		slice *ir.Name
-		index int64
+		index ir.Node
 	}
 	f := g.forward
 	work := []state{{point: entry}}
@@ -387,7 +387,7 @@ func validElementUses(g *flowGraph, entry *flowPoint, q *ir.Name) bool {
 				}
 			}
 		} else if invalidatesElement(n, v.slice, v.index) {
-			v.slice, v.index = nil, -1
+			v.slice, v.index = nil, nil
 		}
 		for _, next := range f.next[p] {
 			work = append(work, state{next, v.slice, v.index})
@@ -398,9 +398,18 @@ func validElementUses(g *flowGraph, entry *flowPoint, q *ir.Name) bool {
 
 // Appending can move the backing array but leaves its objects intact.
 // A release, replacement or in-place overwrite retires the old value.
-func invalidatesElement(n ir.Node, s *ir.Name, index int64) bool {
-	var dst ir.Node
-	var i int64
+func invalidatesElement(n ir.Node, s *ir.Name, index ir.Node) bool {
+	// Reconstruct slot sets from the lowered expressions. No byte
+	// offsets or access classifications from the loan pass are needed.
+	overlaps := func(other ir.Node) bool {
+		if index == nil || other == nil {
+			return true
+		}
+		lo, hi := indexSpan(index)
+		first, last := indexSpan(other)
+		return lo <= last && first <= hi
+	}
+	var dst, i ir.Node
 	switch borrowRuntimeCall(n) {
 	case "ownershipDropPointers":
 		args := n.(*ir.CallExpr).Args
@@ -417,14 +426,13 @@ func invalidatesElement(n ir.Node, s *ir.Name, index int64) bool {
 		if args[0] != s {
 			return false
 		}
-		a, b := bound(args[1], -1), bound(args[2], -1)
-		return index < 0 || a < 0 || b < 0 || a == index || b == index
+		return overlaps(args[1]) || overlaps(args[2])
 	case "ownershipReplacePointer":
 		args := n.(*ir.CallExpr).Args
 		if len(args) != 4 {
 			return true
 		}
-		dst, i = args[0], bound(args[1], -1)
+		dst, i = args[0], args[1]
 	default:
 		as, ok := n.(*ir.AssignStmt)
 		if !ok {
@@ -439,7 +447,7 @@ func invalidatesElement(n ir.Node, s *ir.Name, index int64) bool {
 		}
 		dst, i = elementSource(deref.X)
 	}
-	return dst == s && (i < 0 || index < 0 || i == index)
+	return dst == s && overlaps(i)
 }
 
 // Check the actual number of initialized slots, independently of the

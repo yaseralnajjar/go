@@ -15,6 +15,37 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "strings.Fields nested ranges": (
+        "strings",
+        """func count(s string)int{
+            n:=0
+            for _,row:=range strings.Split(s,";"){
+                for _,word:=range strings.Fields(row){
+                    if word=="stop"{return n}
+                    n+=len(word)
+                }
+            }
+            return n
+        }""",
+        'count("red green;blue stop;ignored")==12',
+    ),
+    "strings.Join temporary fields": (
+        "strings",
+        """func pack(s string)string{
+            return strings.Join(strings.Fields(strings.TrimSpace(s)),":")
+        }""",
+        'pack(" red　green blue ")=="red:green:blue"',
+    ),
+    "constraints.Integer disjoint slice elements": (
+        "golang.org/x/exp/constraints",
+        """func add[T constraints.Integer](a,b *T){*a++;*b+=2}
+        func check()bool{
+            s:=make([]int,8)
+            for i:=range 256{a:=&s[i&3];b:=&s[4+(i&3)];add(a,b)}
+            return s[3]==64&&s[7]==128
+        }""",
+        'check()',
+    ),
     "strings.SplitAfterN retained prefix": (
         "strings",
         """func check(s string)bool{
@@ -606,7 +637,10 @@ def check(go, source, app, env, ownership=False):
             return {"status": "rejected", "diagnostics": diagnostics}
         raise RuntimeError(result.stderr)
     run = subprocess.run([app], env=env, capture_output=True, timeout=30, check=True)
-    if run.stdout or run.stderr != b"ok\n":
+    digest = source.with_name("stderr.sha256")
+    valid = (hashlib.sha256(run.stderr).hexdigest() == digest.read_text().strip()
+             if digest.is_file() else run.stderr == b"ok\n")
+    if run.stdout or not valid:
         raise RuntimeError(f"{app.name} produced {run.stdout!r} on stdout and {run.stderr!r} on stderr")
     evidence = {"status": "passed", "sha256": hashlib.sha256(app.read_bytes()).hexdigest()}
     if ownership:

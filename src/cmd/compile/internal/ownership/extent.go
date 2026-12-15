@@ -424,13 +424,46 @@ func (c *checker) guardedBlock(list ir.Nodes, cond ir.Node, truth bool) ir.Nodes
 	return body
 }
 
-// indexFits recognizes fixed-width table indices even with SSA
-// optimizations disabled. A nonnegative mask clears the sign bit,
-// so the result also has a known maximum after a right shift.
 func indexFits(index ir.Node, length int64) bool {
 	if length <= 0 {
 		return false
 	}
+	_, high := indexSpan(index)
+	return high < uint64(length)
+}
+
+// indexSpan bounds every possible value of an integer subscript,
+// independently of the length of the object being indexed. Use an
+// inclusive upper bound so MaxUint64 can represent an unknown index.
+// Offset a bounded interval only if the addition cannot wrap in the
+// expression's own type.
+func indexSpan(index ir.Node) (low, high uint64) {
+	if i := bound(index, -1); i >= 0 {
+		return uint64(i), uint64(i)
+	}
+	if n, ok := index.(*ir.BinaryExpr); ok && n.Op() == ir.OADD {
+		value, offset := n.X, bound(n.Y, -1)
+		if offset < 0 {
+			value, offset = n.Y, bound(n.X, -1)
+		}
+		if offset >= 0 {
+			width := index.Type().Size() * 8
+			if !index.Type().IsUnsigned() {
+				width--
+			}
+			limit := uint64(math.MaxUint64) >> (64 - width)
+			hi := indexMaximum(value)
+			if hi <= limit && uint64(offset) <= limit-hi {
+				return uint64(offset), hi + uint64(offset)
+			}
+		}
+	}
+	return 0, indexMaximum(index)
+}
+
+// A nonnegative mask clears the sign bit. A right shift of such a
+// value or of an unsigned integer further reduces its maximum.
+func indexMaximum(index ir.Node) uint64 {
 	var shift int64
 	value := index
 	if n, ok := index.(*ir.BinaryExpr); ok && n.Op() == ir.ORSH {
@@ -439,17 +472,17 @@ func indexFits(index ir.Node, length int64) bool {
 	}
 	if n, ok := value.(*ir.BinaryExpr); ok && n.Op() == ir.OAND {
 		for _, x := range []ir.Node{n.X, n.Y} {
-			if mask := bound(x, -1); mask >= 0 && mask>>shift < length {
-				return true
+			if mask := bound(x, -1); mask >= 0 {
+				return uint64(mask) >> shift
 			}
 		}
 	}
 	t := index.Type()
 	if !t.IsUnsigned() {
-		return false
+		return math.MaxUint64
 	}
 	largest := uint64(math.MaxUint64) >> (64 - t.Size()*8)
-	return largest>>shift < uint64(length)
+	return largest >> shift
 }
 
 func (c *checker) proveIndex(n *ir.IndexExpr) {
@@ -470,7 +503,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	}
 	// The range proof checks sums against the remaining length
 	// before addition, including in unoptimized compilations.
-	if n.X.Type().IsArray() && length > 0 && c.provesRange(n.Index, &ir.OwnershipRange{High: length - 1}) {
+	if (n.X.Type().IsArray() || n.X.Type().IsSlice()) && length > 0 && c.provesRange(n.Index, &ir.OwnershipRange{High: length - 1}) {
 		n.SetBounded(true)
 		return
 	}
@@ -609,6 +642,14 @@ func (c *checker) rangeLengths(loop *ir.RangeStmt) {
 			c.intLimits = append(c.intLimits, intLimit{x: key, low: 0, high: high - 1})
 		}
 		return
+	}
+	if c.tables.global(x) {
+		// The immutable header keeps the literal length, including
+		// holes in a keyed initializer. As for an integer range, the
+		// bound is valid only while the loop key is in scope.
+		if n := rowCount(c.tables[x][0]); n > 0 {
+			c.intLimits = append(c.intLimits, intLimit{x: key, low: 0, high: n - 1})
+		}
 	}
 	c.scopedLength(x, 1)
 	for _, pair := range c.lengthOrder {

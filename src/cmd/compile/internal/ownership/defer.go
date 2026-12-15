@@ -9,7 +9,6 @@ import (
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
-	"go/constant"
 )
 
 // Each entry is one static call or the drain for one bounded loop. Entries
@@ -46,15 +45,12 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 		return n
 	}
 	init := ir.TakeInit(n)
-	saveArgs := true
+	var args ir.Nodes
 	switch call.Op() {
 	case ir.OPRINT, ir.OPRINTLN:
-		if len(call.Args) != 1 || !call.Args[0].Type().IsString() {
-			reject(call, "deferred print requires one string")
-			return n
-		}
-		saveArgs = !ir.IsConst(call.Args[0], constant.String)
-		call = c.printString(call).(*ir.CallExpr)
+		c.printValues(call)
+		call.GoDefer = false
+		args = call.Args
 	case ir.OCALLFUNC:
 		fn, ok := call.Fun.(*ir.Name)
 		if !ok || fn.Class != ir.PFUNC {
@@ -84,17 +80,19 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			reject(call, "discarded owner in deferred call")
 			return n
 		}
+		args = call.Args[c.late[call]:]
 	default:
 		reject(n, "unsupported deferred call")
 		return n
 	}
 	var saved ir.Nodes
-	if saveArgs {
-		late := c.late[call]
-		args := call.Args[late:]
+	if len(args) != 0 {
 		saved = make(ir.Nodes, 0, len(args))
 		values := make(ir.Nodes, 0, len(args))
 		for i, arg := range args {
+			if literalPrintArg(call, arg) {
+				continue
+			}
 			// A map name always denotes the same descriptor. Keep the
 			// verified name for walk. A later mutation changes the
 			// contents a deferred call sees, just as in ordinary Go.
@@ -153,13 +151,22 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 	var pending *ir.Name
 	for i := len(c.defers) - 1; i >= 0; i-- {
 		d := c.defers[i]
+		report := d.recovers && recoveryStatus(directTarget(d.call))
+		if d.recovers && !report && pending == nil && !unwinding {
+			continue
+		}
+		call := ir.DeepCopy(src.NoXPos, d.call)
 		if d.recovers {
-			if pending == nil && !unwinding {
-				continue
+			if report {
+				args := call.(*ir.CallExpr).Args
+				if pending != nil {
+					args[0] = pending
+				} else {
+					args[0] = typecheck.DefaultLit(ir.NewBool(call.Pos(), unwinding), types.Types[types.TBOOL])
+				}
 			}
 			unwinding = false
 		}
-		call := ir.DeepCopy(src.NoXPos, d.call)
 		if orig, ok := d.call.(*ir.CallExpr); ok {
 			proofs := typecheck.Target.OwnershipMapArgs
 			if args := proofs[orig]; len(args) != 0 {
@@ -173,8 +180,10 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 		case d.recovers && pending != nil:
 			// A successful recover ends this panic, including any
 			// earlier panic superseded in the same frame.
-			guard := typecheck.Stmt(ir.NewIfStmt(pos, pending, ir.Nodes{call}, nil))
-			group.Append(guard)
+			if !report {
+				call = typecheck.Stmt(ir.NewIfStmt(pos, pending, ir.Nodes{call}, nil))
+			}
+			group.Append(call)
 			calls.Append(typecheck.Stmt(ir.NewBlockStmt(pos, group)))
 			pending, group = nil, nil
 			continue
@@ -215,4 +224,10 @@ func deferUpdate(call *ir.CallExpr, pending *ir.Name) ir.Node {
 	call.SetType(types.Types[types.TBOOL])
 	update := ir.NewLogicalExpr(call.Pos(), ir.OOROR, call, pending)
 	return typecheck.Stmt(ir.NewAssignStmt(call.Pos(), pending, update))
+}
+
+// Constants have no evaluation to save. Registration and replay must
+// agree on the position of every dynamic operand, including named types.
+func literalPrintArg(call *ir.CallExpr, arg ir.Node) bool {
+	return (call.Op() == ir.OPRINT || call.Op() == ir.OPRINTLN) && arg.Op() == ir.OLITERAL
 }

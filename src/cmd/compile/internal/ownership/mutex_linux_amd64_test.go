@@ -101,10 +101,40 @@ func main(){
 	if out, err := build(t, dir, "-ownership", "-overlay="+filepath.Join(dir, "overlay.json")); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
+	// The program lock takes its fast path once, then the final
+	// println takes the uncontended output lock.
+	checkMutexWakeChain(t, dir, "main.mu", "held\nheld\nok\n")
+}
+
+// Delay each write in the unmodified executable. The first writer
+// holds the output lock while all three other workers enter the kernel.
+func TestOutputWakeChain(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+`
+func work(c chan int){
+ n:=0
+ for i:=range iterations{n+=i}
+ if n==totalWork{println("ok")}
+ c<-n
+}
+func main(){
+ c:=make(chan int)
+ for range 4{go work(c)}
+ for range 4{<-c}
+}`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	checkMutexWakeChain(t, dir, "runtime.ownershipOutput", strings.Repeat("ok\n", 4))
+}
+
+func checkMutexWakeChain(t *testing.T, dir, symbol, want string) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "trace")
 	app := filepath.Join(dir, "app")
 	out, err := testenv.Command(t, "strace", "-ff", "-qq", "-e", "trace=clone,write,futex", "-e", "inject=write:delay_exit=150ms", "-o", path, app).CombinedOutput()
-	if err != nil || string(out) != "held\nok\n" {
+	if err != nil || string(out) != want {
 		t.Fatalf("trace: %v %q", err, out)
 	}
 	files, err := filepath.Glob(path + ".*")
@@ -112,7 +142,7 @@ func main(){
 		t.Fatal(err)
 	}
 	// The scheduler also waits on private futexes when reusing a helper.
-	// Count only transfers on the program's single static lock.
+	// Count only transfers on the lock under test.
 	f, err := elf.Open(app)
 	if err != nil {
 		t.Fatal(err)
@@ -124,12 +154,12 @@ func main(){
 	}
 	var lock string
 	for _, sym := range syms {
-		if sym.Name == "main.mu" {
+		if sym.Name == symbol {
 			lock = fmt.Sprintf("futex(%#x,", sym.Value)
 		}
 	}
 	if lock == "" {
-		t.Fatal("missing mutex symbol")
+		t.Fatalf("missing mutex symbol %s", symbol)
 	}
 	waits, wakes := 0, 0
 	for _, file := range files {

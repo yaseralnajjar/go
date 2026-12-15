@@ -604,3 +604,47 @@ func main(){
 		}
 	}
 }
+
+// Each worker prints the same identifier several times per line. Check
+// complete lines without depending on which worker acquired the lock first.
+func TestParallelOutput(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+`
+func work(c chan int,id int) {
+ n:=0
+ for i:=range iterations{n+=i}
+ for i:=range 64{println(id, i, id, n==totalWork, id)}
+ c<-id
+}
+func main(){
+ c:=make(chan int)
+ for i:=range 8{go work(c,i)}
+ for range 8{<-c}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		for range 3 {
+			want := make(map[string]bool)
+			for id := range 8 {
+				for i := range 64 {
+					want[fmt.Sprintln(id, i, id, true, id)] = true
+				}
+			}
+			out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+			if err != nil {
+				t.Fatalf("run %v: %v", flags, err)
+			}
+			for line := range strings.Lines(string(out)) {
+				if !want[line] {
+					t.Fatalf("unexpected or repeated line %q", line)
+				}
+				delete(want, line)
+			}
+			if len(want) != 0 {
+				t.Fatalf("missing %d lines", len(want))
+			}
+		}
+	}
+}

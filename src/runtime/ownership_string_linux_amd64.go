@@ -89,3 +89,49 @@ func ownershipFreeList(a slice) {
 		ownershipFree(a.array, uintptr(a.cap)*unsafe.Sizeof(""))
 	}
 }
+
+// The longest unsigned decimal has 20 digits. The most negative signed
+// value needs 19 digits and a minus sign. Reserve a final byte for the
+// optional newline and submit the whole number in one synchronous write.
+//
+//go:nosplit
+func ownershipWriteInt(v uint64, signed, newline bool) {
+	var buf [32]byte
+	neg := signed && int64(v) < 0
+	if neg {
+		v = -v
+	}
+	const last = len(buf) - 1
+	i, end := last, last
+	if newline {
+		buf[last] = '\n'
+		end++
+	}
+	for {
+		i--
+		buf[i&last] = '0' + byte(v%10)
+		v /= 10
+		if v == 0 {
+			break
+		}
+	}
+	if neg {
+		i--
+		buf[i&last] = '-'
+	}
+	s := stringStruct{unsafe.Pointer(&buf[i&last]), end - i}
+	ownershipWrite(*(*string)(unsafe.Pointer(&s)))
+}
+
+//go:nosplit
+func ownershipWriteBool(v, newline bool) {
+	s := "false"
+	if v {
+		s = "true"
+	}
+	if newline {
+		ownershipWriteln(s)
+	} else {
+		ownershipWrite(s)
+	}
+}

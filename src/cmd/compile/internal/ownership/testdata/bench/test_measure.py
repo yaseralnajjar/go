@@ -1,0 +1,51 @@
+# Copyright 2026 The Go Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
+import itertools
+import sys
+import unittest
+from unittest.mock import patch
+
+import measure
+
+
+class MeasurementTest(unittest.TestCase):
+    def test_order(self):
+        modes = ("ordinary", "stock", "ownership")
+        orders = [tuple(measure.run_order(modes, i)) for i in range(6)]
+        self.assertCountEqual(orders, itertools.permutations(modes))
+
+    def test_missing(self):
+        self.assertEqual(measure.memory_stats([None, None]), (None, 0))
+        self.assertEqual(measure.memory_stats([None, 16]), (None, 1))
+        self.assertEqual(measure.memory_stats([16, None, 24]), (20, 2))
+
+    def test_peak(self):
+        reads = ["Rss: 16 kB", "Pss: 100 kB\nRss: 8 kB", ProcessLookupError()]
+        with patch.object(measure.Path, "read_text", side_effect=reads):
+            self.assertEqual(measure.resident_peak(123), 16)
+        for error in (PermissionError, FileNotFoundError):
+            with patch.object(measure.Path, "read_text", side_effect=error):
+                self.assertIsNone(measure.resident_peak(123))
+
+    def test_isolation(self):
+        with patch.object(measure, "resident_peak", return_value=128) as observe:
+            argv = [sys.executable, "-c", "pass"]
+            elapsed, cpu = measure.run_once(argv)
+            self.assertGreater(elapsed, 0)
+            self.assertGreaterEqual(cpu, 0)
+            observe.assert_not_called()
+            self.assertEqual(measure.run_once(argv, sample=True), 128)
+            observe.assert_called_once()
+            elapsed, peak, cpu = measure.execute(argv)
+            self.assertEqual(peak, 128)
+
+    def test_failure(self):
+        for sample in (False, True):
+            with self.assertRaisesRegex(RuntimeError, "status 7"):
+                measure.run_once([sys.executable, "-c", "raise SystemExit(7)"], sample=sample)
+
+
+if __name__ == "__main__":
+    unittest.main()

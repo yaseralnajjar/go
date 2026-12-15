@@ -13,7 +13,7 @@ import (
 
 // A checked function can report an escaping panic with one extra bool
 // or a nil owner. The only supported observation of the panic value is
-// the non-nil test in recoveryHandlers. Retain the first uncovered site.
+// a nil comparison at handler entry. Retain the first uncovered site.
 type unwindPlan map[*ir.Func]ir.Node
 
 // A checked fresh owner is non-nil. A checked function can therefore

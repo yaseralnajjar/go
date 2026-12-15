@@ -6,6 +6,7 @@ package ownership_test
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -238,4 +239,39 @@ func main(){
 }`)
 	compareOutputs(t, dir, "pass\n")
 	checkUnwindTrace(t, dir, "1 2 -2 3 -3 write -1")
+}
+
+// The handler runs on both paths after the last deferred call drops
+// its page, while the page captured by the handler must still be live.
+func TestUnwindStatus(t *testing.T) {
+	for _, test := range []struct{ name, body string }{
+		{"return", "return"},
+		{"body panic", "panic(1)"},
+		{"defer panic", "fail=true;return"},
+		{"both panic", "fail=true;panic(1)"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func check(fail *bool){
+	q:=leaf.New(2)
+	if *fail { panic(q[0]) }
+}
+func main(){
+	fail:=false
+	p:=leaf.New(1)
+	defer func(){
+		if err:=recover(); err!=nil {
+			if p[0]==1 && `+strconv.FormatBool(test.name != "return")+`{println("pass")}
+		}else if p[0]==1 && `+strconv.FormatBool(test.name == "return")+` {println("pass")}
+	}()
+	defer check(&fail)
+	`+test.body+`
+}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, "1 2 -2 write -1")
+		})
+	}
 }

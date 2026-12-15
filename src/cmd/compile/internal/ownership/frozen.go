@@ -56,9 +56,10 @@ func frozenLiteral(n ir.Node) *ir.CompLitExpr {
 // Restrict table dependencies to static initialization. No call can
 // observe a zero pointer or header before its initializer executes.
 func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
-	if roots == nil || types.LocalPkg.Name == "main" {
-		return nil
-	}
+	// Without a selection of dependency roots every exported name
+	// is visible. Keep the same restriction for executables so a table
+	// never depends on whether its package can be imported.
+	full := roots == nil || types.LocalPkg.Name == "main"
 	var tables frozenTables
 	for _, fn := range pkg.Inits {
 		if !fn.IsPackageInit() {
@@ -76,7 +77,8 @@ func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
 			if constantTable(as.Y) || scalar(v.Type()) && as.Y.Op() == ir.OLITERAL {
 				continue
 			}
-			if v.Addrtaken() || v.Sym().Linkname != "" || roots[v.Sym().Name] {
+			if v.Addrtaken() || v.Sym().Linkname != "" ||
+				roots[v.Sym().Name] || full && types.IsExported(v.Sym().Name) {
 				return nil
 			}
 			lit := frozenLiteral(as.Y)

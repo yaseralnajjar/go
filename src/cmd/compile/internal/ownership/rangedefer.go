@@ -11,6 +11,7 @@ import (
 	"cmd/internal/src"
 	"go/constant"
 	"internal/abi"
+	"slices"
 )
 
 // One bit per iteration, independent of the source index. Keep small
@@ -111,20 +112,16 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 		if !ok {
 			continue
 		}
-		if call.Op() == ir.OPRINT || call.Op() == ir.OPRINTLN {
-			if len(call.Args) == 1 && call.Args[0].Type().IsString() && !ir.IsConst(call.Args[0], constant.String) {
-				add(types.NewArray(types.Types[types.TSTRING], group.trips))
-				site.nargs++
-			}
-			continue
-		}
-		if call.Op() != ir.OCALLFUNC {
+		if call.Op() != ir.OPRINT && call.Op() != ir.OPRINTLN && call.Op() != ir.OCALLFUNC {
 			continue
 		}
 		if results == nil && c.canRecover && c.signals[directTarget(call)] != nil {
 			results = []*types.Field{types.NewField(n.Pos(), nil, types.Types[types.TBOOL])}
 		}
 		for _, a := range call.Args {
+			if literalPrintArg(call, a) {
+				continue
+			}
 			if !copyValue(a.Type()) {
 				reject(a, "a deferred call in a loop requires scalar arguments")
 				return &rangeDefers{} // diagnosed, suppress storage and replay
@@ -237,9 +234,14 @@ func (g *rangeDefers) finish(n *ir.RangeStmt, signals unwindPlan) {
 		}
 		call := ir.Copy(site.call).(*ir.CallExpr)
 		if site.nargs != 0 {
-			call.Args = nil
-			for a := 0; a < site.nargs; a++ {
-				call.Args = append(call.Args, savedOperand(pos, frame, site.first+1+a, i))
+			call.Args = slices.Clone(call.Args)
+			field := site.first + 1
+			for k, arg := range call.Args {
+				if literalPrintArg(call, arg) {
+					continue
+				}
+				call.Args[k] = savedOperand(pos, frame, field, i)
+				field++
 			}
 		}
 		mask := typecheck.DotField(pos, frame, site.first)

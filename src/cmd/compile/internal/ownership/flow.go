@@ -111,6 +111,11 @@ func (g *flowGraph) access(p *flowPoint, use flowAccess) {
 
 func (p *flowPoint) accessedPlace(x *ir.Name, parent ir.Node) loan {
 	l := whole(x)
+	// Record the base separately so the traversal still visits every
+	// operation in a nonconstant index, including reads through aliases.
+	if idx, ok := parent.(*ir.IndexExpr); ok && idx.X == x && idx.Op() == ir.OINDEX && idx.RType == nil && view(x.Type()) {
+		return l.indexed(idx.Index, idx.Type().Size())
+	}
 	if !pointerSlice(x.Type()) {
 		return l
 	}

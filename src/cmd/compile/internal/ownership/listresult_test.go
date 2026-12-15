@@ -60,7 +60,6 @@ func TestRejectStringListResult(t *testing.T) {
 		{"grow exact", "a:=make([]string,1);a=append(a,s);return a"},
 		{"grow caller", "a:=wrap(s);a=append(a,s);return a"},
 		{"overwrite result", "a:=wrap(s);a[0]=s;return a"},
-		{"unbound result", "wrap(s);return nil"},
 		{"captured result", "a:=wrap(s);f:=func(){println(len(a))};f();return a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

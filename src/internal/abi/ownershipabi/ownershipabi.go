@@ -33,9 +33,8 @@ const RecursiveGuardOffset = 3 * 8 // linux/amd64
 const (
 	InlineWorkers = 64 // inline storage and independent batch size
 	MaxWorkerID   = 1<<31 - 2
-	// The low 31 bits identify the launch record. Each descendant
-	// advances one layer while retaining the original record index.
-	// A chain of MaxWorkerID workers has MaxWorkerID-1 edges.
+	// Low bits identify the original launch record. High bits
+	// select a child target, with zero reserved for a direct launch.
 	ChildOffset       = 1 << 31
 	MaxWorkerEntry    = (MaxWorkerID-1)*ChildOffset + MaxWorkerID
 	MaxWorkerChannels = 7 // three object flag bits

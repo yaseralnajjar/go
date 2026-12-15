@@ -17,14 +17,12 @@ import (
 )
 
 // ownershipRoots collects the union of possible uses by direct importers.
-// Library builds have unknown future clients and keep the entire package.
-// If we cannot account for all sources, leave every package complete.
+// A requested library has unknown future callers, so check its entire
+// body. Its dependencies, like those of a command, are built for the
+// current graph. A later client gets its own set of import roots, which
+// participates in the action ID of every selected dependency.
+// On incomplete input, leave every package complete.
 func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
-	for _, p := range pkgs {
-		if p.Name != "main" {
-			return
-		}
-	}
 	uses := make(map[*Package]map[string]bool)
 	templates := make(templateGraph)
 	// A standard package can be shared by the application and the
@@ -73,6 +71,11 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 	}
 	for _, app := range pkgs {
 		templates.retainMethods(app, uses)
+	}
+	// A library can be both an explicit target and a dependency.
+	// Keep its full archive even when another target imports it.
+	for _, p := range pkgs {
+		delete(uses, p)
 	}
 	for p, names := range uses {
 		fields := append([]string{"ownershiproots"}, slices.Sorted(maps.Keys(names))...)

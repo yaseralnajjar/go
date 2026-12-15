@@ -645,6 +645,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		case pointerSlice(n.X.Type()):
 			c.rangePointers(n)
 			return n
+		case c.tables.global(n.X):
+			// A frozen slice and its backing array live for the
+			// whole program. No local owner needs to be pinned.
 		case view(n.X.Type()):
 			if !c.temporarySlice(n.X, false) {
 				root = c.borrow(n.X).root
@@ -661,7 +664,13 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		for _, dst := range []ir.Node{n.Key, n.Value} {
 			if dst != nil && !ir.IsBlank(dst) {
 				if !scalar(dst.Type()) {
-					reject(dst, "range requires scalar destinations")
+					// A new pointer-free iteration value is a copy, even
+					// when the source belongs to a frozen table.
+					if x, ok := dst.(*ir.Name); ok && x == n.Value && n.Def && x.Defn == n &&
+						x.Curfn == c.fn && !x.Addrtaken() && smallAggregate(x.Type()) {
+						continue
+					}
+					reject(dst, "range requires scalar destinations or a fresh pointer-free copy")
 					continue
 				}
 				c.write(dst)
@@ -786,7 +795,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return n
 		}
 		if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {
-			return c.printString(n)
+			c.printValues(n)
+			return n
 		}
 		if fn := directTarget(n); fn != nil && !n.GoDefer && len(n.Init()) == 0 && fn.Type().NumResults() > 1 && plainResults(fn.Type()) {
 			return c.discardValues(n, fn)

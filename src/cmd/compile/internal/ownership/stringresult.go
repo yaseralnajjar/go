@@ -154,9 +154,10 @@ func stringOwner(fn *ir.Func, x *ir.Name) *ir.Name {
 	}
 }
 
-// A direct return or print consumes its sole operand immediately. Give
-// a fresh expression a local so the same acquisition and cleanup checks
-// apply as for a named result. The print's scope ends after the write.
+// Bind a temporary owner where its expression is evaluated. A print
+// consumes its operand immediately, a return transfers the result, and
+// a range borrows the array until the loop exits. Each uses the normal
+// block cleanup rules, including for breaks and early returns.
 func lowerStringTemps(fn *ir.Func) {
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
@@ -164,8 +165,15 @@ func lowerStringTemps(fn *ir.Func) {
 		switch x := n.(type) {
 		case *ir.GoDeferStmt:
 			return n
+		case *ir.RangeStmt:
+			if listCall(x.X) != nil && listRangeDecls(x) {
+				// Lower nested loops before wrapping this one.
+				ir.EditChildrenWithHidden(n, edit)
+				operand = &x.X
+			}
 		case *ir.ReturnStmt:
-			if ownsString(fn) && x.Results[0].Op() != ir.ONAME {
+			if len(x.Results) == 1 && (ownsString(fn) && x.Results[0].Op() != ir.ONAME ||
+				returnsList(fn) && listCall(x.Results[0]) != nil && len(x.Init()) == 0) {
 				operand = &x.Results[0]
 			}
 		case *ir.CallExpr:

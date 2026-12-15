@@ -187,3 +187,44 @@ func TestPointerSliceLastUseInStore(t *testing.T) {
 }`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+func TestIndexedPointerLoans(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", sliceLoanProgram+`
+ s=append(s,cell(3),cell(4),cell(5),cell(6),cell(7),cell(8))
+ for i:=range 64{
+  a:=s[i&3]
+  b:=s[4+(i&3)]
+  both(a,b)
+  s[(i&12)>>2+4]=cell(i)
+  add(a)
+ }
+ total:=0
+ for i:=range 4{total+=*s[i]}
+ if total==1798{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestIndexedPointerLoanReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"same", `p:=s[i&3];s[3]=cell(i);add(p)`},
+		{"touch", `p:=s[i&3];s[3+(i&1)]=cell(i);add(p)`},
+		{"rebind", `p:=s[i&3];i++;s[i&1]=cell(i);add(p)`},
+		{"same call", `both(s[(i&12)>>2],s[3])`},
+		{"wrap", `p:=s[uint8(i)&7+252];s[0]=cell(i);add(p)`},
+		{"negative", `p:=s[int8(i)&7+124];s[0]=cell(i);add(p)`},
+		{"backedge", `p:=s[i&3];for range 2{add(p);s[i&1]=cell(i)}`},
+		{"truncated", `p:=s[i&3];s=s[:1];add(p)`},
+		{"loose", `p:=s[i&15];add(p)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", sliceLoanProgram+`
+ s=append(s,cell(3),cell(4),cell(5),cell(6),cell(7),cell(8))
+ for i:=range 64{`+tc.body+`}
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

@@ -41,10 +41,6 @@ func ledgerOverlay(t *testing.T) string {
 		}
 		return strings.Replace(src, old, new, 1)
 	}
-	// The assembly leaf completes the write before returning.
-	patch("ownership_handoff_linux_amd64.go", func(src string) string {
-		return replace(src, "func ownershipWrite(s string)", "//go:noescape\nfunc ownershipWrite(s string)")
-	})
 	const log = `
  event := [4]uintptr{operation, uintptr(address), length, detail}
  header := stringStruct{unsafe.Pointer(&event), int(unsafe.Sizeof(event))}
@@ -187,7 +183,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "swapgate", "movebatch", "splitgate", "listgrow", "fieldsplit", "recordsend", "workerchain"} {
+	for _, name := range []string{"status", "siblings", "replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "swapgate", "movebatch", "splitgate", "listgrow", "wordrange", "indexrotate", "fieldsplit", "recordsend", "workerchain"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -214,11 +210,39 @@ func TestOwnershipLedger(t *testing.T) {
 			}()
 			// The fixture assigns a distinct payload to each logical owner.
 			// Account separately for the initial zero-filled receive slots.
-			n := map[string]int{"swapgate": 256, "recordsend": 16384, "workerchain": 257, "threadrelay": 4, "joinrelay": 129, "joinedclose": 129, "replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64, "taskbatch": 4097}[name]
+			n := map[string]int{"siblings": 387, "swapgate": 256, "recordsend": 16384, "workerchain": 257, "threadrelay": 4, "joinrelay": 129, "joinedclose": 129, "replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64, "taskbatch": 4097}[name]
 			task := name == "threadrelay" || name == "waitgroup" || name == "slicetasks" || name == "repeatjoin" || name == "taskbatch"
 			counts := make([]int, n)
 			var retired uint64
 			stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+				if name == "status" {
+					// The deferred check must release i before the outer
+					// frame releases the handler's captured i+1.
+					if want := retired/2 + retired%2; v != want || g.size != 8 {
+						t.Fatalf("drop %d: got %d bytes with value %d, want 8 bytes with value %d", retired, g.size, v, want)
+					}
+					retired++
+					return
+				}
+				if name == "indexrotate" && retired < 65536 {
+					// Four consecutive stores target the same slot. On
+					// revisiting a slot, its last write was 13 steps ago.
+					i := retired
+					var want uint64
+					switch {
+					case i%4 != 0:
+						want = i - 1
+					case i < 16:
+						want = 5 + i/4
+					default:
+						want = i - 13
+					}
+					if g.size != 8 || v != want {
+						t.Fatalf("store %d retired %+v with %d, want %d", i, g, v, want)
+					}
+					retired++
+					return
+				}
 				if name == "movebatch" {
 					if g.size == 8 {
 						if v != retired^7 {
@@ -348,6 +372,9 @@ func TestOwnershipLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("%d generations, %d resizes, peaks of %d objects and %d bytes", stats.acquired, stats.resizes, stats.peakObjects, stats.peakBytes)
+			if name == "status" && (retired != 2<<16 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
+				t.Fatalf("recovery drops %d, stats %+v", retired, stats)
+			}
 			if name == "sharedread" && (stats.acquired != 2 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
 				t.Fatalf("shared call storage: %+v", stats)
 			}
@@ -363,8 +390,20 @@ func TestOwnershipLedger(t *testing.T) {
 			if name == "listgrow" && (stats.acquired != 30876 || stats.peakObjects != 2 || stats.peakBytes != 7152 || stats.resizes != 0) {
 				t.Fatalf("unexpected string list storage: %+v", stats)
 			}
+			// Each call has one outer range and two visited rows.
+			// The second array must die before we start the next row,
+			// including when an early return leaves both loops.
+			if name == "wordrange" && (stats.acquired != 3*32768 || stats.peakObjects != 2 || stats.peakBytes != 96 || stats.resizes != 0) {
+				t.Fatalf("unexpected nested range storage: %+v", stats)
+			}
+			if name == "indexrotate" && (retired != 65536 || stats.acquired != 65544 || stats.peakObjects != 9 || stats.peakBytes != 72 || stats.resizes != 0) {
+				t.Fatalf("indexed store coverage: %+v with %d replacements", stats, retired)
+			}
 			if name == "fieldsplit" && (stats.acquired != 4*32768 || stats.peakObjects != 4 || stats.peakBytes != 112 || stats.resizes != 0) {
 				t.Fatalf("unexpected split and field storage: %+v", stats)
+			}
+			if name == "siblings" && (stats.acquired != uint64(n)+4 || stats.peakObjects != stats.acquired || stats.resizes != 0) {
+				t.Fatalf("sibling payloads and directory blocks: %+v", stats)
 			}
 			if name == "swapgate" && (stats.acquired != 257 || stats.peakObjects != 257 || stats.resizes != 0) {
 				t.Fatalf("unexpected live worker payloads: %+v", stats)
@@ -729,5 +768,95 @@ func TestWorkerBlockLedger(t *testing.T) {
 			t.Fatalf("blocks %d, stats %+v, err %v", retired, stats, err)
 		}
 		t.Logf("four phases, %d bytes per worker, peak %d bytes", first/64, stats.peakBytes)
+	}
+}
+
+// A single allocation record would change the output. Exercise signed,
+// unsigned and boolean conversions across every bit of the input word.
+func TestWordOutputLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){
+ for i:=range 64{
+  v:=uint64(1)<<uint(i)
+  println(v)
+  println(-int64(v))
+  println(^v)
+  println(i&1==0)
+ }
+}`)
+	var want bytes.Buffer
+	for i := range 64 {
+		v := uint64(1) << uint(i)
+		fmt.Fprintf(&want, "%d\n%d\n%d\n%t\n", v, -int64(v), ^v, i&1 == 0)
+	}
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		got, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || !bytes.Equal(got, want.Bytes()) {
+			t.Fatalf("output or allocation mismatch: %v %q", err, got)
+		}
+	}
+}
+
+// Cancel after all children have acquired their payloads. Progressively
+// move obligations from local variables into blocked sends and the FIFO.
+// Check the complete set of retired payloads independently of exit order.
+func TestSiblingCancellation(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "siblings", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, _, ok := strings.Cut(string(src), "for range children {\n\t\tstart <- 1")
+	if !ok || strings.Count(prefix, "make(chan *int)") != 1 {
+		t.Fatal("missing sibling barrier")
+	}
+	overlay := ledgerOverlay(t)
+	for _, tc := range []struct {
+		name            string
+		started, buffer int
+	}{
+		{"receivers", 0, 0},
+		{"mixed", 17, 0},
+		{"senders", 387, 0},
+		{"buffered", 387, 7},
+		{"partial", 17, 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			source := prefix
+			if tc.buffer != 0 {
+				source = strings.Replace(source, "make(chan *int)", fmt.Sprintf("make(chan *int,%d)", tc.buffer), 1)
+			}
+			source += fmt.Sprintf("for range %d {start<-1}\nprintln(\x22done\x22)\n}", tc.started)
+			write(t, dir, "main.go", source)
+			for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build: %v %s", err, out)
+				}
+				out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var seen [387]bool
+				retired := 0
+				stats, err := readLedger(bytes.NewReader(out), "done\n", func(g generation, v uint64) {
+					if g.size != 8 {
+						return
+					}
+					if v >= uint64(len(seen)) || seen[v] {
+						t.Fatalf("invalid or repeated payload %d", v)
+					}
+					seen[v] = true
+					retired++
+				})
+				if err != nil || retired != len(seen) || stats.peakObjects < 391 || stats.resizes != 0 {
+					t.Fatalf("%d retired, stats %+v, err %v", retired, stats, err)
+				}
+			}
+		})
 	}
 }

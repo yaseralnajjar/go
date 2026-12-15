@@ -157,6 +157,7 @@ func (c *checker) ownerAt(v, at ir.Node) loan {
 type loan struct {
 	root     *ir.Name
 	lo, hi   int64
+	ranged   bool // the base may be any of several elements in this interval
 	viaRelay bool // the pointer supplying this range was returned by a call
 }
 
@@ -194,6 +195,9 @@ func (l loan) overlaps(r loan) bool {
 // elements narrows a loan to [first, limit) elements. Check the bounds
 // before multiplying so even an oversized constant cannot wrap an offset.
 func (l loan) elements(first, limit, width int64) loan {
+	if l.ranged {
+		return l
+	}
 	if l.hi < 0 || width <= 0 || first < 0 || first > limit || limit > (l.hi-l.lo)/width {
 		return l.unknown()
 	}
@@ -201,7 +205,23 @@ func (l loan) elements(first, limit, width int64) loan {
 	return l
 }
 
+// An index may select any element of the interval. Keep that entire
+// set on further projections instead of treating its first element as
+// a stable base. An index proof never implies an in-bounds access.
+func (l loan) indexed(index ir.Node, width int64) loan {
+	lo, hi := indexSpan(index)
+	if hi >= math.MaxInt64 {
+		return l.unknown()
+	}
+	l = l.elements(int64(lo), int64(hi)+1, width)
+	l.ranged = l.ranged || lo != hi
+	return l
+}
+
 func (l loan) field(n *ir.SelectorExpr) loan {
+	if l.ranged {
+		return l
+	}
 	size := n.Type().Size()
 	if l.hi < 0 || size == 0 {
 		return l.unknown()
@@ -264,9 +284,8 @@ func (c *checker) projection(v ir.Node) loan {
 		} else {
 			break
 		}
-		i := bound(n.Index, -1)
 		c.proveIndex(n)
-		return l.elements(i, i+1, n.Type().Size())
+		return l.indexed(n.Index, n.Type().Size())
 	}
 	reject(v, "unsupported storage location "+v.Op().String())
 	return loan{}

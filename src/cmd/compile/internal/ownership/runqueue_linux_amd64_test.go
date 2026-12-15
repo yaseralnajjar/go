@@ -362,7 +362,7 @@ func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid i
 func TestNativeHandoffQueueFailures(t *testing.T) {
 	const handoff = "ownership_handoff_linux_amd64.go"
 	const child = "ownership_workers_linux_amd64.go"
-	const spawn = "ownershipSpawn(false, w.entry+ownershipabi.ChildOffset)"
+	const spawn = "ownershipSpawn(false, tag*ownershipabi.ChildOffset+record)"
 	const nested = "incomplete or duplicate nested worker transitions"
 	const start = "ownershipPublish(wp)"
 	const put = "runqputbatch(&ownershipP, &q)"

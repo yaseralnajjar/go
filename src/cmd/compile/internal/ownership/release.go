@@ -364,9 +364,20 @@ func (a *releaseAudit) expr(n ir.Node, state releaseState) {
 }
 
 func (a *releaseAudit) call(n *ir.CallExpr, state releaseState) {
-	if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN || borrowRuntimeCall(n) == "ownershipWrite" {
-		if len(n.Args) != 1 || !ir.IsConst(n.Args[0], constant.String) || len(n.Args[0].Init()) != 0 {
-			a.fail(n, "unexpected print operand")
+	if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {
+		if n.GoDefer || n.IsDDD || n.DeferAt != nil || n.RType != nil || len(n.KeepAlive) != 0 || n.Fun != nil {
+			a.fail(n, "unexpected print metadata")
+			return
+		}
+		for _, arg := range n.Args {
+			if ir.IsConst(arg, constant.String) && len(arg.Init()) == 0 {
+				continue
+			}
+			if !wordScalar(arg.Type()) {
+				a.fail(arg, "unexpected print operand")
+				return
+			}
+			a.expr(arg, state)
 		}
 		return
 	}

@@ -349,6 +349,8 @@ func FuzzElementUses(f *testing.F) {
 	replace := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipReplacePointer"), sig)
 	drop := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipDropPointers"), sig)
 	swap := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSwapPointers"), sig)
+	f.Add([]byte{44, 9, 2}) // slots {0,1}, replace 2
+	f.Add([]byte{44, 5, 2}) // slots {0,1}, replace 1
 	f.Add([]byte{4, 161, 2})
 	f.Add([]byte{8, 161, 2})
 	f.Add([]byte{0, 1, 2})
@@ -371,6 +373,11 @@ func FuzzElementUses(f *testing.F) {
 			if k == 3 {
 				index = i
 				mask = 14
+				if op&32 != 0 {
+					m := ir.NewBinaryExpr(pos, ir.OAND, i, ir.NewInt(pos, 1))
+					m.SetType(i.Type())
+					index, mask = m, 6
+				}
 			}
 			before := live
 			switch op & 3 {

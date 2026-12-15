@@ -42,6 +42,19 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+func TestRecordFactoryIndex(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/item.go", recordFactory)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+    i:=1
+    if leaf.New().Data[i]!=0{return}
+    println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestRejectRecordFactory(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"discard function value", "_=leaf.New"},
@@ -49,7 +62,8 @@ func TestRejectRecordFactory(t *testing.T) {
 		{"field address", "p:=&leaf.New().Data;_=p"},
 		{"field assignment", "leaf.New().Data=nil"},
 		{"outside length", "if leaf.New().Data[3]==0{println(1)}"},
-		{"dynamic index", "i:=1;if leaf.New().Data[i]==0{println(1)}"},
+		{"dynamic index", "for i:=range 4{if leaf.New().Data[i]==0{println(1)}}"},
+		{"changed index", "i:=1;i+=2;if leaf.New().Data[i]==0{println(1)}"},
 		{"uninitialized projection", "_=len(leaf.New().Extra)"},
 		{"deferred", "defer leaf.New()"},
 		{"goroutine", "go leaf.New()"},

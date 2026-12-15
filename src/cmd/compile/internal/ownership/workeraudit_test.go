@@ -28,7 +28,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 		f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), void)
 		return ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, args)
 	}
-	for _, change := range []string{"valid", "value first", "misordered", "extra handle", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child omitted"} {
+	for _, change := range []string{"valid", "value first", "misordered", "extra handle", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child tag", "child conflict", "child shared", "child omitted"} {
 		t.Run(change, func(t *testing.T) {
 			adapter := ir.NewFunc(pos, pos, pkg.Lookup("adapter"), void)
 			local := func(name string) *ir.Name {
@@ -69,10 +69,10 @@ func TestWorkerAdapterAudit(t *testing.T) {
 				if change == "extra handle" {
 					plan.sites[0].slots = append(plan.sites[0].slots, 258)
 				}
-			case "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child omitted":
+			case "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child tag", "child conflict", "child shared", "child omitted":
 				const base = 1 + ownershipabi.ChildOffset
 				child := ir.NewFunc(pos, pos, pkg.Lookup("child"), target.Type())
-				plan.children = map[*ir.Func]childLaunch{target: {target: child.Nname, depth: 1}}
+				plan.children = map[*ir.Func]childLaunch{target: {sites: []childSite{{target: child.Nname, tag: 1}}, count: 1}}
 				index := ir.NewIndexExpr(pos, field, offset(base))
 				index.SetBounded(true)
 				index.SetType(word)
@@ -93,7 +93,15 @@ func TestWorkerAdapterAudit(t *testing.T) {
 				case "child parent id":
 					key.X = offset(1)
 				case "child depth":
-					plan.children[target] = childLaunch{target: child.Nname, depth: 2}
+					plan.children[target] = childLaunch{sites: plan.children[target].sites, count: 2}
+				case "child tag":
+					plan.children[target].sites[0].tag = ownershipabi.MaxWorkerID
+				case "child conflict", "child shared":
+					other := child.Nname
+					if change == "child conflict" {
+						other = ir.NewFunc(pos, pos, pkg.Lookup("sibling"), target.Type()).Nname
+					}
+					plan.children[target] = childLaunch{sites: []childSite{{target: child.Nname, tag: 1}, {target: other, tag: 1}}, count: 2}
 				}
 			case "signed":
 				unsigned.SetType(word)
@@ -124,7 +132,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 			case "missing trap":
 				adapter.Body = adapter.Body[:2]
 			}
-			if plan.validAdapter(adapter, id) != (change == "valid" || change == "child" || change == "value first") {
+			if plan.validAdapter(adapter, id) != (change == "valid" || change == "child" || change == "child shared" || change == "value first") {
 				t.Fatal("incorrect dispatch proof")
 			}
 		})
