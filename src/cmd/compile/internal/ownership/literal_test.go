@@ -64,7 +64,7 @@ func TestSliceLiteralReject(t *testing.T) {
 		{"moved input", "p:=new(int);q:=p;s:=[]int{*p};*q=4;read(s)"},
 		{"outside sparse", "s:=[]int{2:1};_=s[3]"},
 		{"oversize", "s:=[]byte{65536:1};_=len(s)"},
-		{"pointer literal", "p:=new(int);s:=[]*int{p};_=s[0]"},
+		{"pointer literal after move", "p:=new(int);s:=[]*int{p};_=*s[0];_=*p"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

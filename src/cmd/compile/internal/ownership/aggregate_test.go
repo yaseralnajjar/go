@@ -157,7 +157,7 @@ func TestAggregateElementReject(t *testing.T) {
 		"var a [2]*int;if condition(){a[0]=cell(1)};_=*a[0]",
 		"a:=[2]*int{cell(1)};i:=0;add(&i);_=*a[i]",
 		"a:=[2]*int{cell(1)};i:=1;if condition(){i=2};a[i]=cell(2);_=*a[0]",
-		"a:=[2]*int{cell(1)};b:=a;_=*b[0]",
+		"a:=[2]*int{cell(1)};b:=a;_=*b[0];_=*a[0]",
 		"a:=[2]*int{cell(1)};b:=a[:];_=*b[0]",
 		"a:=[2]*int{cell(1)};f:=func(){add(a[0])};f()",
 		"a:=[2]*int{cell(1)};c:=make(chan *int,1);c<-a[0];_=*a[0]",

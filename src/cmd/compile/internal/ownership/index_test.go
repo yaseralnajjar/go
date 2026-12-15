@@ -49,6 +49,10 @@ func FuzzTableIndex(f *testing.F) {
 			lit := ir.NewInt(src.NoXPos, m)
 			check(expr(ir.OAND, x, lit), m >= 0 && m < length)
 			check(expr(ir.OAND, lit, x), m >= 0 && m < length)
+			s := ir.NewInt(src.NoXPos, int64(shift))
+			want := fits(int(shift)) || m >= 0 && length > 0 && m>>shift < length
+			check(expr(ir.ORSH, expr(ir.OAND, x, lit), s), want)
+			check(expr(ir.ORSH, expr(ir.OAND, lit, x), s), want)
 		}
 	})
 }

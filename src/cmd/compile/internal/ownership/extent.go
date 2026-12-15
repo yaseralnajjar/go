@@ -425,23 +425,23 @@ func (c *checker) guardedBlock(list ir.Nodes, cond ir.Node, truth bool) ir.Nodes
 }
 
 // indexFits recognizes fixed-width table indices even with SSA
-// optimizations disabled. A mask bounds either signed or unsigned inputs.
-// A right shift only supplies an upper bound for an unsigned input.
+// optimizations disabled. A nonnegative mask clears the sign bit,
+// so the result also has a known maximum after a right shift.
 func indexFits(index ir.Node, length int64) bool {
 	if length <= 0 {
 		return false
 	}
 	var shift int64
-	if n, ok := index.(*ir.BinaryExpr); ok {
-		switch n.Op() {
-		case ir.OAND:
-			for _, x := range []ir.Node{n.X, n.Y} {
-				if mask := bound(x, -1); mask >= 0 && mask < length {
-					return true
-				}
+	value := index
+	if n, ok := index.(*ir.BinaryExpr); ok && n.Op() == ir.ORSH {
+		shift = max(0, bound(n.Y, 0))
+		value = n.X
+	}
+	if n, ok := value.(*ir.BinaryExpr); ok && n.Op() == ir.OAND {
+		for _, x := range []ir.Node{n.X, n.Y} {
+			if mask := bound(x, -1); mask >= 0 && mask>>shift < length {
+				return true
 			}
-		case ir.ORSH:
-			shift = max(0, bound(n.Y, 0))
 		}
 	}
 	t := index.Type()

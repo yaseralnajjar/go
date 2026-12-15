@@ -18,6 +18,9 @@ func Make(x int)*Point{return &Point{X:x,Y:x+1}}
 
 func TestInitializedNew(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"owned fields", `type box struct{P *int;Q *leaf.Point};x:=new(39);a:=box{new(leaf.Next(x)),&leaf.Point{Y:leaf.Next(x),X:leaf.Next(x)}};b:=a;if *b.P!=40||b.Q.Y!=41||b.Q.X!=42{return}`},
+		{"keyed owner array", `x:=new(39);a:=[3]*int{2:new(leaf.Next(x)),0:new(leaf.Next(x)),new(leaf.Next(x))};b:=a;if *b[2]!=40||*b[0]!=41||*b[1]!=42{return}`},
+		{"nested replacement", `type box struct{P *int};a:=[1]box{{new(41)}};a[0]=box{new(*a[0].P+1)};if *a[0].P!=42{return}`},
 		{"keyed", `x:=new(40);p:=&leaf.Point{Y:leaf.Next(x),X:leaf.Next(x)};if p.X!=42||p.Y!=41||*x!=42{return}`},
 		{"array", `p:=&[4]int{3:42,0:1};if p[0]!=1||p[1]!=0||p[3]!=42{return}`},
 		{"field order", `p:=&leaf.Point{X:40,Y:2};p=&leaf.Point{X:p.Y,Y:p.X};if p.X!=2||p.Y!=40{return}`},
@@ -54,6 +57,8 @@ func main(){var _ leaf.Point;`+tc.body+`;println("ok")}`)
 
 func TestRejectInitializedNew(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"nested moved", `a:=[1]*int{new(42)};b:=a;_=*a[0]+*b[0]`},
+		{"nested alias", `a:=[1]*int{new(41)};q:=a[0];a=[1]*int{new(*a[0]+1)};_=*q`},
 		{"literal moved", `c:=make(chan *leaf.Point,1);p:=&leaf.Point{X:42};c<-p;_=p.X`},
 		{"literal borrow", `p:=&leaf.Point{X:42};q:=p;p=&leaf.Point{X:41};_=q.X`},
 		{"literal field", `p:=&leaf.Point{X:42};q:=&p.X;p=&leaf.Point{X:41};_=*q`},

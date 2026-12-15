@@ -38,11 +38,22 @@ func resolveIndexNames(fn *ir.Func) {
 		// declarations. Never convert across index types. Treat the
 		// proven value as an offset, without folding the base expression.
 		v := writes.StaticValue(x)
-		if v != nil && len(v.Init()) == 0 && bound(v, -1) >= 0 && types.Identical(v.Type(), x.Type()) {
+		if v == nil || len(v.Init()) != 0 || !types.Identical(v.Type(), x.Type()) {
+			return
+		}
+		if bound(v, -1) >= 0 {
 			indices[at] = ir.NewBasicLit(at.Pos(), x.Type(), v.Val())
+		} else if t := at.X.Type(); t.IsArray() && indexFits(v, t.NumElem()) {
+			// Keep the original value and its evaluation. The length
+			// of an array cannot change between definition and use.
+			indices[at] = nil
 		}
 	})
 	for at, k := range indices {
-		at.Index = k
+		if k == nil {
+			at.SetBounded(true)
+		} else {
+			at.Index = k
+		}
 	}
 }

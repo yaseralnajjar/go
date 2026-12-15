@@ -110,7 +110,9 @@ func (records localRecords) receiver(x ir.Node) *localRecord {
 	if p, key := records.parent(x); p != nil {
 		// An inline aggregate is born with its parent. A pointer
 		// edge instead requires an explicit, dominating allocation.
-		if p.children[key] == nil && recordType(x.Type()) {
+		// A present nil entry marks a moved path. Never recreate it
+		// on demand, even for a read of an omitted scalar field.
+		if _, known := p.children[key]; !known && recordType(x.Type()) {
 			p.children[key] = newRecord(p, p.birth)
 		}
 		return p.children[key]
@@ -163,34 +165,118 @@ func recordDefinition(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
 	if !recordType(x.Type()) || !recordDecl(as, x) {
 		return nil
 	}
-	if as.Y == nil || as.Def && x.Defn == as && (as.Y.Op() == ir.OSTRUCTLIT || as.Y.Op() == ir.OARRAYLIT) {
+	if as.Y == nil || as.Def && x.Defn == as && recordLiteralValue(as.Y) {
 		return x
 	}
 	return nil
 }
 
+// leaves visits only materialized fields. A nil child is a detached
+// path, and a recursive source type may have an arbitrarily deep tree.
+func (r *localRecord) leaves(yield func(*ir.Name) bool) {
+	if r == nil {
+		return
+	}
+	work := []*localRecord{r}
+	for len(work) != 0 {
+		n := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, x := range n.fields {
+			if !yield(x) {
+				return
+			}
+		}
+		for _, child := range n.children {
+			if child != nil {
+				work = append(work, child)
+			}
+		}
+	}
+}
+
+// A value assignment copies the inline fields in Go. Reusing a slot at
+// the destination is valid only when an outstanding address cannot tell
+// the two locations apart. Check both the moved and displaced records.
+func (r *localRecord) addressed() bool {
+	for x := range r.leaves {
+		if x.Addrtaken() {
+			return true
+		}
+	}
+	return false
+}
+
+func recordLiteralValue(v ir.Node) bool {
+	return v != nil && (v.Op() == ir.OSTRUCTLIT || v.Op() == ir.OARRAYLIT) && recordType(v.Type())
+}
+
+// A recordPlace is either a local or one direct edge in the record
+// tree. It remains valid across changes to siblings of that edge.
+type recordPlace struct {
+	root   *ir.Name
+	parent *localRecord
+	key    recordKey
+}
+
+func (records localRecords) place(x ir.Node) recordPlace {
+	if n, ok := x.(*ir.Name); ok {
+		return recordPlace{root: n}
+	}
+	p, key := records.parent(x)
+	return recordPlace{parent: p, key: key}
+}
+
+func (records localRecords) get(p recordPlace) *localRecord {
+	if p.parent != nil {
+		return p.parent.children[p.key]
+	}
+	return records[p.root]
+}
+
+func (records localRecords) put(p recordPlace, child *localRecord) {
+	if child != nil {
+		child.parent = p.parent
+	}
+	if p.parent != nil {
+		p.parent.children[p.key] = child
+	} else {
+		records[p.root] = child
+	}
+}
+
+// Read only direct places. In particular, copying *p into a value is
+// not a move of p. Omitted inline fields have their parent's lifetime.
+func (records localRecords) source(x ir.Node) (recordPlace, *localRecord) {
+	if x == nil || x.Type() == nil || len(x.Init()) != 0 {
+		return recordPlace{}, nil
+	}
+	t := x.Type()
+	value := recordType(t)
+	if !value && !(t.IsPtr() && recordType(t.Elem())) {
+		return recordPlace{}, nil
+	}
+	p := records.place(x)
+	if value && p.parent != nil {
+		return p, records.receiver(x)
+	}
+	return p, records.get(p)
+}
+
 // move reattaches a complete subtree without copying its leaves. The
 // existing local slots keep their loan identities and cleanup obligations.
-// Only unconditional assignments in the function body may change the tree.
+// Only unconditional assignments in the same block may change the tree.
 func (records localRecords) move(fn *ir.Func, as *ir.AssignStmt, body *ir.Nodes, plan *ownerSlotPlan) bool {
-	if as.Y == nil || as.Y.Type() == nil || !as.Y.Type().IsPtr() || !recordType(as.Y.Type().Elem()) ||
-		len(as.Y.Init()) != 0 || !types.Identical(as.X.Type(), as.Y.Type()) {
+	from, child := records.source(as.Y)
+	if child == nil || !types.Identical(as.X.Type(), as.Y.Type()) {
 		return false
 	}
-	src, _ := as.Y.(*ir.Name)
-	from, key := records.parent(as.Y)
-	child := records[src]
-	if from != nil {
-		child = from.children[key]
-	}
-	if child == nil {
-		return false
-	}
-
-	dst := recordLocal(fn, as)
-	to, field := records.parent(as.X)
+	to := records.place(as.X)
 	switch {
-	case dst != nil:
+	case to.root != nil:
+		dst := recordLocal(fn, as)
+		if dst == nil {
+			return false
+		}
 		if as.Def {
 			if dst.Defn != as || !recordDecl(as, dst) {
 				return false
@@ -198,11 +284,11 @@ func (records localRecords) move(fn *ir.Func, as *ir.AssignStmt, body *ir.Nodes,
 		} else if _, known := records[dst]; !known || len(as.Init()) != 0 {
 			return false
 		}
-	case to != nil:
+	case to.parent != nil:
 		if as.Def || len(as.Init()) != 0 {
 			return false
 		}
-		for p := to; p != nil; p = p.parent {
+		for p := to.parent; p != nil; p = p.parent {
 			if p == child {
 				reject(as, "cannot move a record into itself")
 				return true
@@ -211,20 +297,56 @@ func (records localRecords) move(fn *ir.Func, as *ir.AssignStmt, body *ir.Nodes,
 	default:
 		return false
 	}
-
-	if from != nil {
-		delete(from.children, key)
-	} else {
-		// Keep a tombstone so even hidden uses of the old name fail.
-		records[src] = nil
+	old := records.get(to)
+	if old == child {
+		return true
 	}
-	child.parent = to
-	if to != nil {
-		to.children[field].retire(fn, body, plan, as)
-		to.children[field] = child
-	} else {
-		records[dst].retire(fn, body, plan, as)
-		records[dst] = child
+	if !as.Y.Type().IsPtr() && (child.addressed() || old.addressed()) {
+		reject(as, "cannot relocate an addressed record field")
+		return true
+	}
+	// Detach the source first. It may be a descendant of old.
+	records.put(from, nil)
+	old.retire(fn, body, plan, as)
+	records.put(to, child)
+	return true
+}
+
+// permute handles simultaneous swaps and rotations. Require precisely
+// the same disjoint places on both sides, each used once. No operands
+// have side effects and no storage is displaced or reclaimed.
+func (records localRecords) permute(as *ir.AssignListStmt) bool {
+	if as.Op() != ir.OAS2 || as.Def || len(as.Init()) != 0 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
+		return false
+	}
+	dst := make([]recordPlace, len(as.Lhs))
+	src := make([]*localRecord, len(as.Rhs))
+	remaining := make(map[*localRecord]bool, len(dst))
+	for i, x := range as.Lhs {
+		p, r := records.source(x)
+		if r == nil || remaining[r] || !x.Type().IsPtr() && r.addressed() {
+			return false
+		}
+		dst[i] = p
+		remaining[r] = true
+	}
+	for _, p := range dst {
+		for a := p.parent; a != nil; a = a.parent {
+			if remaining[a] {
+				return false
+			}
+		}
+	}
+	for i, x := range as.Rhs {
+		_, r := records.source(x)
+		if !remaining[r] || !types.Identical(as.Lhs[i].Type(), x.Type()) {
+			return false
+		}
+		delete(remaining, r)
+		src[i] = r
+	}
+	for i, p := range dst {
+		records.put(p, src[i])
 	}
 	return true
 }
@@ -238,25 +360,16 @@ func (r *localRecord) retire(fn *ir.Func, body *ir.Nodes, plan *ownerSlotPlan, a
 		return
 	}
 	var slots map[*ir.Name]bool
-	work := []*localRecord{r}
-	for len(work) > 0 {
-		last := len(work) - 1
-		n := work[last]
-		work = work[:last]
-		for _, p := range n.fields {
-			switch {
-			case pointer(p.Type()), view(p.Type()):
-				if slots == nil {
-					slots = make(map[*ir.Name]bool)
-				}
-				slots[p] = true
-			case !scalar(p.Type()):
-				reject(at, "cannot determine record leaf storage")
-				return
+	for p := range r.leaves {
+		switch {
+		case pointer(p.Type()), view(p.Type()):
+			if slots == nil {
+				slots = make(map[*ir.Name]bool)
 			}
-		}
-		for _, child := range n.children {
-			work = append(work, child)
+			slots[p] = true
+		case !scalar(p.Type()):
+			reject(at, "cannot determine record leaf storage")
+			return
 		}
 	}
 	if len(slots) == 0 {
@@ -451,6 +564,9 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 		return r
 	}
 	for _, stmt := range *list {
+		if as, ok := stmt.(*ir.AssignListStmt); ok && roots.permute(as) {
+			continue
+		}
 		if as, ok := stmt.(*ir.AssignStmt); ok {
 			if x := recordDefinition(fn, as); roots[x] != nil {
 				for _, init := range as.Init() {
@@ -466,15 +582,23 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 			}
 			// Publish a new subtree only after all literal operands
 			// have observed the pre-assignment state.
-			if !as.Def && len(as.Init()) == 0 && recordAllocation(as.Y) {
+			if !as.Def && len(as.Init()) == 0 && (recordAllocation(as.Y) || recordLiteralValue(as.Y)) {
 				if x := recordLocal(fn, as); x != nil {
 					if old, known := roots[x]; known {
+						if recordLiteralValue(as.Y) && old.addressed() {
+							reject(as, "cannot replace an addressed record field")
+							continue
+						}
 						roots[x] = initialize(newRecord(nil, ir.NewBlockStmt(as.Pos(), nil)), as)
 						old.retire(fn, &body, plan, as)
 						continue
 					}
 				} else if p, key := roots.parent(as.X); p != nil {
 					old := p.children[key]
+					if recordLiteralValue(as.Y) && old.addressed() {
+						reject(as, "cannot replace an addressed record field")
+						continue
+					}
 					p.children[key] = initialize(newRecord(p, ir.NewBlockStmt(as.Pos(), nil)), as)
 					old.retire(fn, &body, plan, as)
 					continue
@@ -517,7 +641,7 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 	}
 	var next int64
 	for _, elt := range lit.List {
-		if len(elt.Init()) != 0 {
+		if len(elt.Init()) != 0 && newInitializer(fn, elt) == nil {
 			reject(elt, "unsupported record element initializer")
 			return
 		}
@@ -544,7 +668,7 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 			key.index = next
 			next++
 		}
-		if elt.Type() == nil || len(elt.Init()) != 0 {
+		if elt.Type() == nil || len(elt.Init()) != 0 && newInitializer(fn, elt) == nil {
 			reject(elt, "unsupported record element")
 			return
 		}
@@ -561,7 +685,17 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 				as.X = typecheck.TempAt(elt.Pos(), fn, elt.Type())
 				p.fields[key] = as.X.(*ir.Name)
 			}
-			body.Append(edit(typecheck.Stmt(as)))
+			// Only now does a nested new(value) have a standalone
+			// destination. Evaluate it before the next field, just
+			// like a declaration in the enclosing block.
+			typecheck.Stmt(as)
+			if init := initializedNew(fn, as); len(init) != 0 {
+				for _, n := range init {
+					body.Append(edit(n))
+				}
+			} else {
+				body.Append(edit(as))
+			}
 		default:
 			reject(elt, "unsupported record element")
 		}

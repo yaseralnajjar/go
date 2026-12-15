@@ -372,6 +372,7 @@ func ownershipCompute() bool
 func ownershipSpawnChild() bool
 func ownershipTakeString(b []byte, storage *any) string
 func ownershipTakePointer(src []any) any
+func ownershipSwapPointers(dst []any, i, j int)
 
 // used by testing.B.Loop
 func KeepAlive(interface{})

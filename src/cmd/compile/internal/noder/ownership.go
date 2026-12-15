@@ -71,11 +71,15 @@ func (pw *pkgWriter) workerParent(decl *syntax.FuncDecl) bool {
 		return false
 	}
 	sig := fn.Signature()
-	if sig.TypeParams().Len() != 0 || sig.Params().Len() == 0 || sig.Results().Len() != 0 {
+	if sig.TypeParams().Len() != 0 || sig.Results().Len() != 0 {
 		return false
 	}
-	_, ok = sig.Params().At(0).Type().Underlying().(*types2.Chan)
-	return ok
+	for i := range sig.Params().Len() {
+		if _, ok := sig.Params().At(i).Type().Underlying().(*types2.Chan); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Inspect one launch range and, optionally, an enclosing group that

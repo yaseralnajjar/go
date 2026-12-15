@@ -12,22 +12,30 @@ import (
 
 // Recover the transfer from the lowered assignment. A pointer append is
 // valid only as a self-append using the original storage record.
-func pointerAppend(fn *ir.Func, as *ir.AssignStmt, record *ir.Name) *ir.Name {
+func pointerAppend(fn *ir.Func, as *ir.AssignStmt, record *ir.Name) ir.Nodes {
 	if fn == nil || record == nil || record.Curfn != fn || !record.AutoTemp() || as == nil || len(as.Init()) != 0 || as.Def {
 		return nil
 	}
 	s, ok := as.X.(*ir.Name)
 	call, called := as.Y.(*ir.CallExpr)
 	if !ok || s.Curfn != fn || !pointerSlice(s.Type()) || !called || call.Op() != ir.OAPPEND || call.IsDDD ||
-		len(call.Init()) != 0 || len(call.Args) != 2 || call.Args[0] != s || !types.Identical(call.Type(), s.Type()) {
+		len(call.Init()) != 0 || len(call.Args) < 2 || call.Args[0] != s || !types.Identical(call.Type(), s.Type()) {
 		return nil
 	}
-	p, named := call.Args[1].(*ir.Name)
-	if !named || p.Curfn != fn || p.Class != ir.PAUTO || !types.Identical(p.Type(), s.Type().Elem()) ||
-		typecheck.Target.OwnershipAppends[call] != record {
+	if typecheck.Target.OwnershipAppends[call] != record {
 		return nil
 	}
-	return p
+	args := call.Args[1:]
+	seen := make(map[*ir.Name]bool)
+	for _, v := range args {
+		p, named := v.(*ir.Name)
+		if !named || p.Curfn != fn || p.Class != ir.PAUTO || p.Addrtaken() || p.IsClosureVar() || len(p.Init()) != 0 ||
+			!types.Identical(p.Type(), s.Type().Elem()) || seen[p] || len(args) > 1 && p.AutoTemp() {
+			return nil
+		}
+		seen[p] = true
+	}
+	return args
 }
 
 func clearedPointer(n ir.Node, src *ir.Name) bool {
@@ -242,9 +250,19 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes point
 						recordCut(s, p, as.Y.(*ir.SliceExpr).High)
 					}
 				} else {
-					src := pointerAppend(fn, as, record)
-					if !clearedPointer(following(p), src) || src.AutoTemp() && !checkedElementSource(f, p, src) {
+					args := pointerAppend(fn, as, record)
+					if len(args) == 0 {
 						return "invalid append transfer"
+					}
+					// Every transferred slot must be cleared before control
+					// can branch, rejoin, panic or release the backing array.
+					at := p
+					for _, v := range args {
+						src := v.(*ir.Name)
+						if !clearedPointer(following(at), src) || src.AutoTemp() && !checkedElementSource(f, p, src) {
+							return "invalid append transfer"
+						}
+						at = f.next[at][0]
 					}
 				}
 			}
@@ -264,6 +282,17 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes point
 			return ""
 		}
 		switch borrowRuntimeCall(node) {
+		case "ownershipSwapPointers":
+			args := node.(*ir.CallExpr).Args
+			if len(args) != 3 || len(node.Init()) != 0 {
+				return "invalid pointer swap"
+			}
+			s, ok := args[0].(*ir.Name)
+			if !ok || storage[s] == nil || records[storage[s]] != s {
+				return "missing pointer swap owner"
+			}
+			// Ask the independent length pass to check both indices.
+			recordCut(s, p, nil)
 		case "ownershipReplacePointer":
 			if !checkedPointerStore(fn, f, p, following(p), storage) {
 				return "invalid pointer replacement"
@@ -298,7 +327,7 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes point
 	}
 	for s, points := range cuts {
 		if !validPointerCuts(f, entry, s, points) {
-			return "suffix release outside initialized length"
+			return "element operation outside initialized length"
 		}
 	}
 	return ""
@@ -366,6 +395,16 @@ func invalidatesElement(n ir.Node, s *ir.Name, index int64) bool {
 		}
 		tail, ok := args[0].(*ir.SliceExpr)
 		return ok && tail.X == s
+	case "ownershipSwapPointers":
+		args := n.(*ir.CallExpr).Args
+		if len(args) != 3 {
+			return true
+		}
+		if args[0] != s {
+			return false
+		}
+		a, b := bound(args[1], -1), bound(args[2], -1)
+		return index < 0 || a < 0 || b < 0 || a == index || b == index
 	case "ownershipReplacePointer":
 		args := n.(*ir.CallExpr).Args
 		if len(args) != 4 {
@@ -413,6 +452,19 @@ func validSliceCuts(f *forwardFlow, entry *flowPoint, s *ir.Name, cuts map[*flow
 			}
 			length -= step
 		}
+		if borrowRuntimeCall(f.stmt[p]) == "ownershipSwapPointers" {
+			args := f.stmt[p].(*ir.CallExpr).Args
+			if len(args) != 3 {
+				return false
+			}
+			if args[0] == s {
+				for _, x := range args[1:] {
+					if i := bound(x, -1); len(x.Init()) != 0 || !(i >= 0 && i < length || fromEnd(x, s, length)) {
+						return false
+					}
+				}
+			}
+		}
 		if split := cuts[p]; split != nil {
 			if keep := bound(split, -1); keep >= 0 && keep <= length {
 				length = keep
@@ -432,8 +484,8 @@ func validSliceCuts(f *forwardFlow, entry *flowPoint, s *ir.Name, cuts map[*flow
 					}
 				} else if emptyPointerSlice(n, s) {
 					length = 0
-				} else if n.Y.Op() == ir.OAPPEND && length < maxOwnedBytes {
-					length++
+				} else if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND && !call.IsDDD && len(call.Args) > 1 {
+					length = min(maxOwnedBytes, length+int64(len(call.Args)-1))
 				}
 			}
 		case *ir.IfStmt:

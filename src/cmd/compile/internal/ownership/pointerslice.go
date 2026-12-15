@@ -55,8 +55,8 @@ func (c *checker) pointerSliceAssign(n *ir.AssignStmt, direct bool) ir.Node {
 		return c.truncatePointers(n, s, v)
 	}
 	call, ok := n.Y.(*ir.CallExpr)
-	if !ok || call.Op() != ir.OAPPEND || call.IsDDD || len(call.Args) != 2 || call.Args[0] != s || len(call.Init()) != 0 || len(n.Init()) != 0 || c.pointerSliceOwner(s) == nil {
-		reject(n, "pointer slice requires a zero declaration or a single owner append")
+	if !ok || call.Op() != ir.OAPPEND || call.IsDDD || len(call.Args) < 2 || call.Args[0] != s || len(call.Init()) != 0 || len(n.Init()) != 0 || c.pointerSliceOwner(s) == nil {
+		reject(n, "pointer slice requires a zero declaration or an owner append")
 		return n
 	}
 	for _, l := range c.loops {
@@ -66,41 +66,47 @@ func (c *checker) pointerSliceAssign(n *ir.AssignStmt, direct bool) ir.Node {
 		}
 	}
 	elem := s.Type().Elem()
-	arg := call.Args[1]
-	if len(arg.Init()) != 0 || !types.Identical(arg.Type(), elem) {
-		reject(arg, "pointer append requires a matching owner")
-		return n
+	args := call.Args[1:]
+	var init, clears ir.Nodes
+	for i, arg := range args {
+		if len(arg.Init()) != 0 || !types.Identical(arg.Type(), elem) {
+			reject(arg, "pointer append requires a matching owner")
+			return n
+		}
+		p, named := arg.(*ir.Name)
+		if named {
+			if p.Curfn != c.fn || p.Class != ir.PAUTO || p.IsClosureVar() || p.Addrtaken() || c.dropSlot(p) != p {
+				reject(n, "pointer append requires a local owner")
+				return n
+			}
+			if _, slot, ok := c.move(n, p); !ok {
+				return n
+			} else if slot < 0 {
+				reject(n, "pointer append requires a heap owner")
+				return n
+			}
+			c.guardDrop(p)
+		} else {
+			if len(args) != 1 {
+				reject(arg, "pointer append requires separately checked owners")
+				return n
+			}
+			p = typecheck.TempAt(pos, c.fn, elem)
+			init = c.freshPointerElement(p, arg)
+			if init == nil {
+				return n
+			}
+			args[i] = p
+		}
+		clears = append(clears, ir.NewAssignStmt(pos, p, ir.NewNilExpr(pos, elem)))
 	}
-	var init ir.Nodes
-	p, named := arg.(*ir.Name)
-	if named {
-		if p.Curfn != c.fn || p.Class != ir.PAUTO || p.IsClosureVar() || p.Addrtaken() || c.dropSlot(p) != p {
-			reject(n, "pointer append requires a local owner")
-			return n
-		}
-		if _, slot, ok := c.move(n, p); !ok {
-			return n
-		} else if slot < 0 {
-			reject(n, "pointer append requires a heap owner")
-			return n
-		}
-		c.guardDrop(p)
-	} else {
-		p = typecheck.TempAt(pos, c.fn, elem)
-		init = c.freshPointerElement(p, arg)
-		if init == nil {
-			return n
-		}
-		call.Args[1] = p
-	}
-	c.extend(s, 1)
+	c.extend(s, int64(len(args)))
 	record := c.growing[s]
 	if typecheck.Target.OwnershipAppends == nil {
 		typecheck.Target.OwnershipAppends = make(map[*ir.CallExpr]*ir.Name)
 	}
 	typecheck.Target.OwnershipAppends[call] = record
-	clear := ir.NewAssignStmt(pos, p, ir.NewNilExpr(pos, elem))
-	return typecheck.Stmt(ir.NewBlockStmt(pos, append(init, n, clear)))
+	return typecheck.Stmt(ir.NewBlockStmt(pos, append(append(init, n), clears...)))
 }
 
 // A reserved array can have uninitialized slots only above len. Keep the

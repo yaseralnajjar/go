@@ -170,3 +170,112 @@ func main(){
 }`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+func TestPointerBatch(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"locals", `a:=cell(3);b:=cell(5);s=append(s,a,b);if *s[0]+*s[1]==8{println("pass")}`},
+		{"mixed", `a:=cell(4);s=append(s,new(int),a,cell(5),new(6));if *s[0]+*s[1]+*s[2]+*s[3]==15{println("pass")}`},
+		{"growth", `for i:=range 500{ s=append(s,cell(i),cell(i+1),cell(i+2)) }
+sum:=0
+for _,p:=range s{sum+=*p}
+if sum==375750{println("pass")}`},
+		{"take", `s=append(s,cell(2),cell(3),cell(5));s=s[:2];p:=s[len(s)-1];s=s[:len(s)-1];if *p==3 && *s[0]==2{println("pass")}`},
+		{"order", `i:=0;s=append(s,next(&i),next(&i),next(&i));if *s[0]==1&&*s[1]==2&&*s[2]==3{println("pass")}`},
+		{"literals", `var n []*[2]int;n=append(n,&[2]int{1,2},&[2]int{3,4});if n[0][0]+n[1][1]==5{println("pass")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", tree+`func next(i *int)*int{*i++;return cell(*i)}
+func main(){var s []*int;_=len(s);`+tc.body+"}")
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestPointerBatchReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"duplicate", "s=append(s,a,a)"},
+		{"moved first", "s=append(s,a,b);add(a)"},
+		{"moved second", "s=append(s,a,b);add(b)"},
+		{"already moved", "s=append(s,b);s=append(s,a,b)"},
+		{"borrow", "s=append(s,a);q:=s[0];s=append(s,b,q)"},
+		{"defer", "defer add(b);s=append(s,a,b)"},
+		{"stack", "i:=0;s=append(s,a,&i)"},
+		{"nil", "s=append(s,a,nil)"},
+		{"uninitialized tail", "s=append(s,a,b);s=s[:3]"},
+		{"hidden duplicate", "q:=a;s=append(s,a,q)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", tree+"func main(){var s []*int;a:=cell(1);b:=cell(2);add(a);add(b);"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// A batch can skip an intermediate size class. Compare every capacity
+// change and the order of all elements, including across large growth.
+func TestPointerBatchCapacities(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", tree+`
+func main(){
+	var a []*int
+	for i:=range 4097{
+		old:=cap(a)
+		a=append(a,cell(i*3),cell(i*3+1),cell(i*3+2))
+		if old!=cap(a){
+			for j:=range 24{if cap(a)&(1<<uint(j))!=0{print("1")}else{print("0")}}
+			println("")
+		}
+	}
+	for i,p:=range a{
+		if *p!=i{return}
+	}
+	if len(a)==4097*3{println("ok")}
+}`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+		out := compareAppendOutput(t, dir, flags...)
+		if !strings.HasSuffix(out, "ok\n") || strings.Count(out, "\n") < 5 {
+			t.Fatalf("%v: unexpected trace %q", flags, out)
+		}
+	}
+}
+
+func TestPointerLiteral(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"single", "p:=cell(2);s:=[]*int{p};if *s[0]==2 && cap(s)==1{println(\"pass\")}"},
+		{"empty", "s:=[]*int{};s=append(s,cell(2));if *s[0]==2{println(\"pass\")}"},
+		{"keyed", "i:=0;s:=[]*int{2:next(&i),0:next(&i),next(&i)};if *s[2]==1 && *s[0]==2 && *s[1]==3 && cap(s)==3{println(\"pass\")}"},
+		{"append", "s:=[]*int{cell(4),new(6)};s=append(s,cell(8),cell(10));if len(s)==4 && *s[1]+*s[3]==16{println(\"pass\")}"},
+		{"take", "s:=[]*int{cell(2),cell(3)};v:=s[len(s)-1];s=s[:len(s)-1];if *v+*s[0]==5{println(\"pass\")}"},
+		{"loop", "n:=0;for i:=range 257{s:=[]*int{cell(i),cell(1)};n+=*s[0]+*s[1]};if n==33153{println(\"pass\")}"},
+		{"generic", "if sum(4,5)==9{println(\"pass\")}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", tree+`func next(i *int)*int{*i++;return cell(*i)}
+func sum[T ~int](a,b T)T{x:=new(T);*x=a;y:=new(T);*y=b;s:=[]*T{x,y};return *s[0]+*s[1]}
+func main(){`+tc.body+"}")
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestPointerLiteralReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"duplicate", "p:=cell(1);s:=[]*int{p,p};_=len(s)"},
+		{"stack", "p:=1;s:=[]*int{&p};_=len(s)"},
+		{"nil", "s:=[]*int{cell(1),nil};_=len(s)"},
+		{"hole", "s:=[]*int{1:cell(1)};_=len(s)"},
+		{"oversize", "s:=[]*int{1<<28:cell(1)};_=len(s)"},
+		{"borrow", "a:=[]*int{cell(1)};s:=[]*int{a[0]};_=len(s)"},
+		{"repeated key source", "p:=new(int);s:=[]*int{1:p,0:p};_=len(s)"},
+		{"rebinding", "s:=[]*int{cell(1)};s=[]*int{cell(2)};_=len(s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", tree+"func main(){"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

@@ -116,6 +116,15 @@ func TestPointerSliceAudit(t *testing.T) {
 	unchanged := keep(ir.NewUnaryExpr(pos, ir.OLEN, s))
 	unbounded := keep(end)
 	unbounded.Y.(*ir.SliceExpr).SetBounded(false)
+	batch := func(a, b *ir.Name) *ir.AssignStmt {
+		call := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{s, a, b})
+		call.SetType(s.Type())
+		typecheck.Target.OwnershipAppends[call] = record
+		return ir.NewAssignStmt(pos, s, call)
+	}
+	both := batch(p, q)
+	swap := call("ownershipSwapPointers", s, index, ir.NewInt(pos, 1))
+	badSwap := call("ownershipSwapPointers", s, index, ir.NewInt(pos, 2))
 	for _, tc := range []struct {
 		name      string
 		body      ir.Nodes
@@ -151,6 +160,17 @@ func TestPointerSliceAudit(t *testing.T) {
 		body  ir.Nodes
 		valid bool
 	}{
+		{"swap", ir.Nodes{birth, seed, both, clear, reset, swap, drain, backing}, true},
+		{"swap live borrow", ir.Nodes{birth, seed, both, clear, reset, load, swap, read, drain, backing}, false},
+		{"swap past end", ir.Nodes{birth, seed, both, clear, reset, badSwap, drain, backing}, false},
+		{"swap after cut", ir.Nodes{birth, seed, both, clear, reset, one, drop, keep(cut), swap, drain, backing}, false},
+		{"swap uninitialized", ir.Nodes{birth, seed, swap, drain, backing}, false},
+		{"batch", ir.Nodes{birth, seed, both, clear, reset, two, drop, keep(cut), drain, backing}, true},
+		{"batch duplicate", ir.Nodes{birth, seed, batch(p, p), clear, clear, drain, backing}, false},
+		{"batch temporary", ir.Nodes{birth, seed, batch(temp, q), finish, reset, drain, backing}, false},
+		{"batch missing clear", ir.Nodes{birth, seed, both, clear, drain, backing}, false},
+		{"batch reversed", ir.Nodes{birth, seed, both, reset, clear, drain, backing}, false},
+		{"batch branch", ir.Nodes{birth, seed, both, clear, exit, reset, drain, backing}, false},
 		{"keep all", ir.Nodes{birth, seed, push, clear, one, drop, keep(cut), drain, backing}, true},
 		{"beyond initialized", ir.Nodes{birth, seed, push, clear, two, drop, keep(cut), drain, backing}, false},
 		{"lost length at join", ir.Nodes{birth, seed, ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{push, clear}, nil), one, drop, keep(cut), drain, backing}, false},
@@ -207,6 +227,9 @@ func FuzzPointerCuts(f *testing.F) {
 	pos := src.NoXPos
 	pkg := types.NewPkg("pointer.slice.fuzz", "fuzz")
 	s := ir.NewNameAt(pos, pkg.Lookup("s"), types.NewSlice(types.NewPtr(types.Types[types.TINT])))
+	swap := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSwapPointers"), types.NewSignature(nil, nil, nil))
+	f.Add([]byte{192, 155, 17})
+	f.Add([]byte{64, 147})
 	f.Add([]byte{0, 0, 0, 9, 12, 1})
 	f.Add([]byte{0, 2, 5})
 	f.Add([]byte{0, 0, 3, 5, 4, 8, 3})
@@ -226,9 +249,19 @@ func FuzzPointerCuts(f *testing.F) {
 			k := int64(op >> 3 & 7)
 			switch op & 3 {
 			case 0:
-				app := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{s, ir.NewNilExpr(pos, s.Type().Elem())})
+				// Each set bit is one reachable length. Keep every
+				// alternative representable when appending a batch.
+				width := 1 + int(op>>6)
+				if lengths>>(64-width) != 0 {
+					break
+				}
+				args := ir.Nodes{s}
+				for range width {
+					args = append(args, ir.NewNilExpr(pos, s.Type().Elem()))
+				}
+				app := ir.NewCallExpr(pos, ir.OAPPEND, nil, args)
 				flow.stmt[p] = ir.NewAssignStmt(pos, s, app)
-				lengths <<= 1
+				lengths <<= width
 			case 1, 2:
 				if lengths&((1<<k)-1) != 0 {
 					valid = false
@@ -241,8 +274,16 @@ func FuzzPointerCuts(f *testing.F) {
 					lengths >>= k
 				}
 			case 3:
-				flow.stmt[p] = ir.NewAssignStmt(pos, s, nil)
-				lengths = 1
+				if op&128 != 0 {
+					j := int64(op >> 5 & 3)
+					flow.stmt[p] = ir.NewCallExpr(pos, ir.OCALLFUNC, swap.Nname, ir.Nodes{s, ir.NewInt(pos, k), ir.NewInt(pos, j)})
+					if lengths&((1<<(max(k, j)+1))-1) != 0 {
+						valid = false
+					}
+				} else {
+					flow.stmt[p] = ir.NewAssignStmt(pos, s, nil)
+					lengths = 1
+				}
 			}
 			if op&4 != 0 {
 				g.edge(current, join)
@@ -270,6 +311,9 @@ func FuzzElementUses(f *testing.F) {
 	sig := types.NewSignature(nil, nil, nil)
 	replace := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipReplacePointer"), sig)
 	drop := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipDropPointers"), sig)
+	swap := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSwapPointers"), sig)
+	f.Add([]byte{4, 161, 2})
+	f.Add([]byte{8, 161, 2})
 	f.Add([]byte{0, 1, 2})
 	f.Add([]byte{0, 1, 16, 2})
 	f.Add([]byte{4, 1, 18, 12, 5, 2})
@@ -297,7 +341,13 @@ func FuzzElementUses(f *testing.F) {
 				flow.stmt[p] = ir.NewAssignStmt(pos, q, ir.NewIndexExpr(pos, s, index))
 				live = mask
 			case 1:
-				flow.stmt[p] = ir.NewCallExpr(pos, ir.OCALLFUNC, replace.Nname, ir.Nodes{s, index, nil, nil})
+				if op&128 != 0 && k != 3 {
+					j := (op >> 5) % 3
+					flow.stmt[p] = ir.NewCallExpr(pos, ir.OCALLFUNC, swap.Nname, ir.Nodes{s, index, ir.NewInt(pos, int64(j))})
+					mask |= 2 << j
+				} else {
+					flow.stmt[p] = ir.NewCallExpr(pos, ir.OCALLFUNC, replace.Nname, ir.Nodes{s, index, nil, nil})
+				}
 				if live&mask != 0 {
 					live |= 1
 					if k != 3 {

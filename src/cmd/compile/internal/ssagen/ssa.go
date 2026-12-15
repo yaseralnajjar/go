@@ -4166,7 +4166,7 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 			// ownership storage. The allocation is nonmoving and
 			// outside the GC heap. Store the word without a barrier,
 			// keeping the ordinary barrier check on every other store.
-			if !arg.store || !et.IsPtr() || len(args) != 1 {
+			if !arg.store || !et.IsPtr() || n.IsDDD || !arg.v.Type.IsPtr() {
 				base.FatalfAt(n.Pos(), "invalid ownership pointer append")
 			}
 			word := types.Types[types.TUINTPTR]

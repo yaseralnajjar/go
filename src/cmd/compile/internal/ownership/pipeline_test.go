@@ -106,12 +106,25 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+func TestChannelPipelineLateArgument(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func late(a chan int,v int,b chan int){b<-v}
+func main(){
+	a:=make(chan int)
+	b:=make(chan int)
+	go late(a,1,b)
+	if <-b==1 && len(a)==0{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestChannelPipelineReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"duplicate", "go both(a,a)"},
 		{"alias", "x:=b;go both(a,x)"},
 		{"reassign", "go both(a,b);b=a"},
-		{"late argument", "go late(a,1,b)"},
+		{"late argument", "go late(a,1,a)"},
 		{"close", "go both(a,b);close(b)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

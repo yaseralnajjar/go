@@ -99,7 +99,7 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 			args = args[len(args)-len(params):]
 			for i, param := range params {
 				if !param.Type.IsChan() {
-					break
+					continue
 				}
 				ch := workerChannel(args[i])
 				if ch == nil {

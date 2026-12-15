@@ -13,7 +13,7 @@ func IsOwnershipSliceMutator(sym *types.Sym) bool {
 		return false
 	}
 	switch sym.Name {
-	case "ownershipDropPointers", "ownershipReplacePointer", "ownershipTakePointer":
+	case "ownershipDropPointers", "ownershipReplacePointer", "ownershipSwapPointers", "ownershipTakePointer":
 		return true
 	}
 	return false

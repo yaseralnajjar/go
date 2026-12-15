@@ -9,6 +9,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"internal/abi/ownershipabi"
 	"internal/testenv"
 	"math/bits"
 	"os"
@@ -136,7 +137,10 @@ func workerMappingEvents(t *testing.T, trace string, payloadSizes ...int) []stri
 	}
 	mapping := regexp.MustCompile(`^mmap\(NULL, ([1-9][0-9]*),.* = (0x[0-9a-f]+)$`)
 	release := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), ([1-9][0-9]*)\)\s+= 0$`)
-	type region struct{ name, size string }
+	type region struct {
+		names []string
+		size  string
+	}
 	live := map[string]region{}
 	var events []string
 	var payloads, stacks int
@@ -144,32 +148,48 @@ func workerMappingEvents(t *testing.T, trace string, payloadSizes ...int) []stri
 		switch {
 		case strings.HasPrefix(line, "mmap"):
 			m := mapping.FindStringSubmatch(line)
-			if m == nil || live[m[2]].name != "" {
+			if m == nil || live[m[2]].names != nil {
 				t.Fatalf("unexpected acquisition: %s", line)
 			}
 			r := region{size: m[1]}
-			if r.size == "32768" {
-				stacks++
-				if stacks <= 2 {
-					r.name = string("AB"[stacks-1])
-				} else {
-					r.name = fmt.Sprintf("stack%d", stacks)
+			// The exact-width cancellation cases release a whole run
+			// together. Keep one label per stack, and require a matching
+			// unmap of the complete reservation. checkStackRuns covers
+			// individual permissions and partially coalesced releases.
+			const stride = 2 * ownershipabi.StackSize
+			slots := 0
+			switch {
+			case r.size == fmt.Sprint(stride):
+				slots = 1
+			case r.size == fmt.Sprint(ownershipabi.InlineWorkers*stride) && strings.Contains(line, ", PROT_NONE,"):
+				slots = ownershipabi.InlineWorkers
+			}
+			if slots != 0 {
+				for range slots {
+					stacks++
+					label := fmt.Sprintf("stack%d", stacks)
+					if stacks <= 2 {
+						label = string("AB"[stacks-1])
+					}
+					r.names = append(r.names, label)
 				}
 			} else {
 				if payloadSizes != nil && (payloads >= len(payloadSizes) || r.size != fmt.Sprint(payloadSizes[payloads])) {
 					t.Fatalf("unexpected payload allocation %d: %s", payloads+1, line)
 				}
 				payloads++
-				r.name = fmt.Sprint(payloads)
+				r.names = []string{fmt.Sprint(payloads)}
 			}
 			live[m[2]] = r
-			events = append(events, r.name)
+			events = append(events, r.names...)
 		case strings.HasPrefix(line, "munmap"):
 			m := release.FindStringSubmatch(line)
 			if m == nil || live[m[1]].size != m[2] {
 				t.Fatalf("unexpected release: %s", line)
 			}
-			events = append(events, "-"+live[m[1]].name)
+			for _, label := range live[m[1]].names {
+				events = append(events, "-"+label)
+			}
 			delete(live, m[1])
 		case strings.HasPrefix(line, "write("):
 			if strings.HasPrefix(line, `write(2, "pass\n", 5)`) {

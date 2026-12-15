@@ -80,3 +80,48 @@ func FuzzIndexNames(f *testing.F) {
 		}
 	})
 }
+
+// An immutable local can carry the result of a mask without duplicating
+// its computation. Reassignment or an escaping address cancels the fact.
+func FuzzMaskedIndexNames(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.masked", "masked")
+	word := types.Types[types.TINT]
+	void := types.NewSignature(nil, nil, nil)
+	for _, mask := range []int64{-1, 0, 1, 254, 255, 256, math.MaxInt64} {
+		f.Add(mask, uint8(1), uint8(128), uint8(0))
+	}
+	f.Fuzz(func(t *testing.T, mask int64, shift, n, change uint8) {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("masked"), void)
+		local := func(name string, typ *types.Type) *ir.Name {
+			x := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+			x.Class, x.Curfn = ir.PAUTO, fn
+			return x
+		}
+		array := local("a", types.NewArray(word, int64(n)))
+		arg := local("x", word)
+		idx := local("i", word)
+		and := ir.NewBinaryExpr(pos, ir.OAND, arg, ir.NewInt(pos, mask))
+		and.SetType(word)
+		shr := ir.NewBinaryExpr(pos, ir.ORSH, and, ir.NewInt(pos, int64(shift)))
+		shr.SetType(word)
+		def := ir.NewAssignStmt(pos, idx, shr)
+		def.Def, idx.Defn = true, def
+		fn.Body = ir.Nodes{def}
+		if change&1 != 0 {
+			idx.SetAddrtaken(true)
+		}
+		if change&2 != 0 {
+			fn.Body.Append(ir.NewAssignStmt(pos, idx, ir.NewInt(pos, 256)))
+		}
+		access := ir.NewIndexExpr(pos, array, idx)
+		access.SetType(word)
+		fn.Body.Append(ir.NewAssignStmt(pos, access, ir.NewInt(pos, 1)))
+		resolveIndexNames(fn)
+		want := change&3 == 0 && mask >= 0 && mask>>shift < int64(n)
+		if access.Bounded() != want || access.Index != idx {
+			t.Fatalf("mask %d, shift %d, length %d, changes %d, bounded %t", mask, shift, n, change, access.Bounded())
+		}
+	})
+}

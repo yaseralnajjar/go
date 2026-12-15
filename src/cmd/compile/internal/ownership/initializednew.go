@@ -47,86 +47,90 @@ func literalInitializer(v ir.Node) *ir.CompLitExpr {
 	return lit
 }
 
+func lowerInitializedNew(fn *ir.Func) {
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		return initializedNew(fn, stmt)
+	})
+}
+
 // Evaluate each initializer before allocating or replacing any owner.
 // For p = new(f(p)), the old p is live throughout f, including any panic.
 // The final stores copy already evaluated pointer-free values and cannot
 // fail. Keep the original assignment for the ordinary transfer checks.
-func lowerInitializedNew(fn *ir.Func) {
-	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
-		var lhs, rhs ir.Nodes
-		var ret *ir.ReturnStmt
-		switch n := stmt.(type) {
-		case *ir.AssignStmt:
-			if n.Y == nil {
-				return nil
-			}
-			lhs, rhs = ir.Nodes{n.X}, ir.Nodes{n.Y}
-		case *ir.AssignListStmt:
-			if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
-				return nil
-			}
-			lhs, rhs = n.Lhs, n.Rhs
-		case *ir.ReturnStmt:
-			if len(n.Results) != 1 || len(n.Init()) != 0 {
-				return nil
-			}
-			ret, rhs = n, n.Results
-		default:
+func initializedNew(fn *ir.Func, stmt ir.Node) ir.Nodes {
+	var lhs, rhs ir.Nodes
+	var ret *ir.ReturnStmt
+	switch n := stmt.(type) {
+	case *ir.AssignStmt:
+		if n.Y == nil {
 			return nil
 		}
-		if len(rhs) == 0 || rhs[0].Op() != ir.OADDR && rhs[0].Op() != ir.OPTRLIT {
+		lhs, rhs = ir.Nodes{n.X}, ir.Nodes{n.Y}
+	case *ir.AssignListStmt:
+		if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
 			return nil
 		}
-		// A declaration has no effects. Never hoist an initializer past
-		// executable code attached to an assignment.
-		for _, init := range stmt.Init() {
-			if init.Op() != ir.ODCL || len(init.Init()) != 0 {
+		lhs, rhs = n.Lhs, n.Rhs
+	case *ir.ReturnStmt:
+		if len(n.Results) != 1 || len(n.Init()) != 0 {
+			return nil
+		}
+		ret, rhs = n, n.Results
+	default:
+		return nil
+	}
+	if len(rhs) == 0 || rhs[0].Op() != ir.OADDR && rhs[0].Op() != ir.OPTRLIT {
+		return nil
+	}
+	// A declaration has no effects. Never hoist an initializer past
+	// executable code attached to an assignment.
+	for _, init := range stmt.Init() {
+		if init.Op() != ir.ODCL || len(init.Init()) != 0 {
+			return nil
+		}
+	}
+	for i, v := range rhs {
+		if newInitializer(fn, v) == nil && literalInitializer(v) == nil {
+			return nil
+		}
+		if ret == nil {
+			x, ok := lhs[i].(*ir.Name)
+			if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.Type() != v.Type() {
 				return nil
 			}
 		}
-		for i, v := range rhs {
-			if newInitializer(fn, v) == nil && literalInitializer(v) == nil {
-				return nil
-			}
-			if ret == nil {
-				x, ok := lhs[i].(*ir.Name)
-				if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.Type() != v.Type() {
-					return nil
-				}
-			}
+	}
+	var eval, stores ir.Nodes
+	for i, v := range rhs {
+		pos := v.Pos()
+		def := newInitializer(fn, v)
+		if def == nil {
+			def = ir.NewAssignStmt(pos, ir.BlankNode, literalInitializer(v))
+			bindOwnerSlot(fn, def, v.Type().Elem())
+			typecheck.Stmt(def)
+		} else {
+			def.SetInit(ir.Nodes{v.Init()[0]})
 		}
-		var eval, stores ir.Nodes
-		for i, v := range rhs {
-			pos := v.Pos()
-			def := newInitializer(fn, v)
-			if def == nil {
-				def = ir.NewAssignStmt(pos, ir.BlankNode, literalInitializer(v))
-				bindOwnerSlot(fn, def, v.Type().Elem())
-				typecheck.Stmt(def)
-			} else {
-				def.SetInit(ir.Nodes{v.Init()[0]})
-			}
-			eval = append(eval, def)
-			alloc := typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONEW, ir.TypeNode(v.Type().Elem())))
-			if ret != nil {
-				as := ir.NewAssignStmt(pos, ir.BlankNode, alloc)
-				target := bindOwnerSlot(fn, as, v.Type())
-				lhs = ir.Nodes{target}
-				stmt = typecheck.Stmt(as)
-				ret.Results[0] = target
-			} else if as, ok := stmt.(*ir.AssignStmt); ok {
-				as.Y = alloc
-			} else {
-				rhs[i] = alloc
-			}
-			store := ir.NewAssignStmt(pos, ir.NewStarExpr(pos, lhs[i]), def.X)
-			stores = append(stores, typecheck.Stmt(store))
-		}
-		out := append(eval, stmt)
-		out = append(out, stores...)
+		eval = append(eval, def)
+		alloc := typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONEW, ir.TypeNode(v.Type().Elem())))
 		if ret != nil {
-			out = append(out, ret)
+			as := ir.NewAssignStmt(pos, ir.BlankNode, alloc)
+			target := bindOwnerSlot(fn, as, v.Type())
+			lhs = ir.Nodes{target}
+			stmt = typecheck.Stmt(as)
+			ret.Results[0] = target
+		} else if as, ok := stmt.(*ir.AssignStmt); ok {
+			as.Y = alloc
+		} else {
+			rhs[i] = alloc
 		}
-		return out
-	})
+		store := ir.NewAssignStmt(pos, ir.NewStarExpr(pos, lhs[i]), def.X)
+		stores = append(stores, typecheck.Stmt(store))
+	}
+	out := append(eval, stmt)
+	out = append(out, stores...)
+	if ret != nil {
+		out = append(out, ret)
+	}
+	return out
 }

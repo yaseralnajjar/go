@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "recordsend", "workerchain"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "swapgate", "movebatch", "recordsend", "workerchain"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -214,11 +214,20 @@ func TestOwnershipLedger(t *testing.T) {
 			}()
 			// The fixture assigns a distinct payload to each logical owner.
 			// Account separately for the initial zero-filled receive slots.
-			n := map[string]int{"recordsend": 16384, "workerchain": 257, "threadrelay": 4, "joinrelay": 129, "joinedclose": 129, "replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64, "taskbatch": 4097}[name]
+			n := map[string]int{"swapgate": 256, "recordsend": 16384, "workerchain": 257, "threadrelay": 4, "joinrelay": 129, "joinedclose": 129, "replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64, "taskbatch": 4097}[name]
 			task := name == "threadrelay" || name == "waitgroup" || name == "slicetasks" || name == "repeatjoin" || name == "taskbatch"
 			counts := make([]int, n)
 			var retired uint64
 			stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+				if name == "movebatch" {
+					if g.size == 8 {
+						if v != retired^7 {
+							t.Fatalf("payload %d retired at %d", v, retired)
+						}
+						retired++
+					}
+					return
+				}
 				if name == "recordsend" {
 					switch g.size {
 					case 16: // Inline record with its original array.
@@ -347,6 +356,10 @@ func TestOwnershipLedger(t *testing.T) {
 			if (name == "joinedclose" || name == "joinrelay") && (stats.acquired != 131 || stats.peakObjects != 131 || stats.resizes != 0) {
 				t.Fatalf("queued payloads and worker blocks: %+v", stats)
 			}
+			// Two values per suspended worker and one directory block.
+			if name == "swapgate" && (stats.acquired != 257 || stats.peakObjects != 257 || stats.resizes != 0) {
+				t.Fatalf("unexpected live worker payloads: %+v", stats)
+			}
 			if name == "widegate" || name == "widejoin" {
 				// Both groups need slots in the blocks beginning at 64,
 				// 128 and 256. Only the joined group also needs an
@@ -396,6 +409,9 @@ func TestOwnershipLedger(t *testing.T) {
 			}
 			if name == "roundtrip" && (stats.acquired != 4097 || stats.peakObjects != 2 || stats.peakBytes != 2*8193 || stats.resizes != 0) {
 				t.Fatalf("unexpected storage for byte conversion %+v", stats)
+			}
+			if name == "movebatch" && (retired != 1<<17 || stats.acquired != 9<<14 || stats.peakObjects != 9 || stats.peakBytes != 128 || stats.resizes != 0) {
+				t.Fatalf("record moves: %+v, retired %d", stats, retired)
 			}
 			// The queue holds 64 records. Each of the four readers may
 			// hold a record and a grown array. Main may hold the next send.

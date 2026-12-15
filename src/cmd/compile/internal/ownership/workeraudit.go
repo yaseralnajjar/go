@@ -171,16 +171,20 @@ func (w *workerPlan) validWorkerArgs(args ir.Nodes, site *workerSite, id *ir.Nam
 		}
 		args = args[1:]
 	}
-	if len(args) != len(WorkerParams(site.target.Func)) || len(args) < len(site.slots) {
+	params := WorkerParams(site.target.Func)
+	if len(args) != len(params) || len(args) < len(site.slots) {
 		return false
 	}
-	for j, slot := range site.slots {
-		if !workerHandle(args[j], slot) {
-			return false
+	channels := 0
+	for i, arg := range args {
+		if params[i].Type.IsChan() {
+			if channels >= len(site.slots) || !workerHandle(arg, site.slots[channels]) {
+				return false
+			}
+			channels++
+			continue
 		}
-	}
-	for i, arg := range args[len(site.slots):] {
-		field := site.field + i
+		field := site.field + i - channels
 		if site.count > 1 {
 			sub, ok := arg.(*ir.IndexExpr)
 			if !ok || !sub.Bounded() || len(sub.Init()) != 0 || !workerOffset(sub.Index, id, site.base) ||
@@ -193,7 +197,7 @@ func (w *workerPlan) validWorkerArgs(args ir.Nodes, site *workerSite, id *ir.Nam
 			return false
 		}
 	}
-	return true
+	return channels == len(site.slots)
 }
 
 func (w *workerPlan) captureField(arg ir.Node, field int) bool {

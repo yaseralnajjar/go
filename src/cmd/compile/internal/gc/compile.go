@@ -117,7 +117,7 @@ func prepareFunc(fn *ir.Func) {
 	if base.Flag.Ownership {
 		for _, param := range ownership.WorkerParams(fn) {
 			if !param.Type.IsChan() {
-				break
+				continue
 			}
 			fn.LSym.Func().FuncFlag += ownershipabi.WorkerChannelUnit
 		}

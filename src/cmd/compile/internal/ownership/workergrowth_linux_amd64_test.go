@@ -124,7 +124,7 @@ func main(){
 				if code != tc.code || string(out) != tc.want {
 					t.Fatalf("%v: exit %d, output %q", flags, code, out)
 				}
-				checkStackRuns(t, trace, 258, 3, 260, 0)
+				checkStackRuns(t, trace, 258, 4, 260, 0)
 			}
 		})
 	}
@@ -135,40 +135,59 @@ func main(){
 // worker must still be able to obtain a separate guarded stack.
 func TestWorkerStackRunFallback(t *testing.T) {
 	requireWorkerTrace(t)
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	// The worker directory grows above 64. Its allocation precedes
+	// the first stack reservation. A failed reservation can be retried
+	// if a complete group remains after the individual fallback.
+	for _, tc := range []struct {
+		n, blocks    int
+		inject       string
+		denied, runs int
+	}{
+		{63, 0, "", 0, 0},
+		{64, 0, "", 0, 1},
+		{64, 0, "2", 1, 0},
+		{65, 1, "", 0, 1},
+		{65, 1, "3", 1, 1},
+		{65, 1, "3..5+2", 2, 0},
+		{127, 1, "", 0, 1},
+		{128, 1, "", 0, 2},
+		{129, 2, "", 0, 2},
+	} {
+		t.Run(fmt.Sprintf("%d/deny%d", tc.n, tc.denied), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
 func wait(ready chan<- int, gate <-chan int, done chan<- int){
 	ready<-1
 	<-gate
 	done<-1
 }
 func main(){
+	const n=%d
 	ready:=make(chan int)
 	gate:=make(chan int)
 	done:=make(chan int)
-	for range 65{go wait(ready,gate,done)}
-	for range 65{<-ready}
+	for range n{go wait(ready,gate,done)}
+	for range n{<-ready}
 	close(gate)
-	for range 65{<-done}
+	for range n{<-done}
 	println("ok")
-}`)
-	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("build %v: %v %s", flags, err, out)
-		}
-		for denied := 0; denied <= 1; denied++ {
-			trace := filepath.Join(dir, "trace")
-			args := []string{"-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace}
-			if denied != 0 {
-				// Main's stack and the first worker table precede the run.
-				args = append(args, "-e", "inject=mmap:error=ENOMEM:when=3")
+}`, tc.n))
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				trace := filepath.Join(dir, "trace")
+				args := []string{"-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace}
+				if tc.inject != "" {
+					args = append(args, "-e", "inject=mmap:error=ENOMEM:when="+tc.inject)
+				}
+				args = append(args, filepath.Join(dir, "app"))
+				if out, err := testenv.Command(t, "strace", args...).CombinedOutput(); err != nil || string(out) != "ok\n" {
+					t.Fatalf("%v: %v %q", flags, err, out)
+				}
+				checkStackRuns(t, trace, tc.n+1, tc.runs, tc.blocks, tc.denied)
 			}
-			args = append(args, filepath.Join(dir, "app"))
-			if out, err := testenv.Command(t, "strace", args...).CombinedOutput(); err != nil || string(out) != "ok\n" {
-				t.Fatalf("%v, denied=%d: %v %q", flags, denied, err, out)
-			}
-			checkStackRuns(t, trace, 66, 1-denied, 1, denied)
-		}
+		})
 	}
 }
 

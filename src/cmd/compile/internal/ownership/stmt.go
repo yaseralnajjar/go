@@ -543,6 +543,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				return n
 			}
 		}
+		if allowOwner {
+			if swap := c.pointerSwap(n); swap != nil {
+				return swap
+			}
+		}
 		if allowOwner && pointerAssignment(n) {
 			return c.replace(n, n.Lhs, n.Rhs)
 		}

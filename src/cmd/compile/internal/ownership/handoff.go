@@ -41,7 +41,7 @@ func WorkerParams(fn *ir.Func) []*types.Field {
 	return params
 }
 
-// A worker takes one or more shared channels followed by pointer-free snapshots.
+// A worker takes one or more shared channels and pointer-free snapshots.
 // Channel results, indirect calls and pointer captures have no transfer
 // contract in this mode.
 func handoffWorker(fn *ir.Func) bool {
@@ -50,8 +50,8 @@ func handoffWorker(fn *ir.Func) bool {
 		return false
 	}
 	channels := 0
-	for i, f := range WorkerParams(fn) {
-		if f.Type.IsChan() && handoffElement(f.Type.Elem()) && i == channels {
+	for _, f := range WorkerParams(fn) {
+		if f.Type.IsChan() && handoffElement(f.Type.Elem()) {
 			channels++
 		} else if !ValueCapture(f.Type) {
 			return false
@@ -135,7 +135,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 		c.shared = make(map[ir.Node]bool)
 		for _, f := range WorkerParams(c.fn) {
 			if !f.Type.IsChan() {
-				break
+				continue
 			}
 			if x, ok := f.Nname.(*ir.Name); ok && x != nil {
 				c.shared[x] = true
@@ -292,7 +292,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			}
 		}
 		if site.batch != nil {
-			if len(site.slots) != 1 || len(s.Init()) != 0 {
+			if len(site.slots) != 1 || len(args) == 0 || !args[0].Type().IsChan() || len(s.Init()) != 0 {
 				reject(s, "batched workers require a private completion channel")
 				return
 			}
@@ -368,14 +368,33 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 		}
 		args = args[1:]
 	}
-	for i, slot := range site.slots {
+	// Channel handles are invariant across all iterations of a
+	// launch site. Snapshot the other arguments in source order, even
+	// when channels and values alternate in the function signature.
+	params := WorkerParams(target.Func)
+	if len(args) != len(params) {
+		reject(n, "worker argument count differs from signature")
+		return n
+	}
+	handles := 0
+	var values ir.Nodes
+	for i, param := range params {
+		if !param.Type.IsChan() {
+			values = append(values, args[i])
+			continue
+		}
 		ch := workerChannel(args[i])
-		if !c.shared[ch] || w.channels[ch] != slot {
+		slot, known := w.channels[ch]
+		if !known || !c.shared[ch] || handles >= len(site.slots) || slot != site.slots[handles] {
 			reject(n, "worker requires the channel made by main")
 			return n
 		}
+		handles++
 	}
-	args = args[len(site.slots):]
+	if handles != len(site.slots) {
+		reject(n, "worker channel count differs from signature")
+		return n
+	}
 	pos := n.Pos()
 	init := ir.TakeInit(n)
 	site.target = target
@@ -396,7 +415,7 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 		init = append(ir.Nodes{save}, init...)
 	}
 	var dst ir.Nodes
-	for i, arg := range args {
+	for i, arg := range values {
 		if scalar(arg.Type()) {
 			c.value(arg)
 		} else if !c.plainLiteral(arg) {
@@ -405,7 +424,7 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 		dst = append(dst, w.argument(pos, site.field+i, index))
 	}
 	if len(dst) != 0 {
-		init = append(init, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, args)))
+		init = append(init, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, values)))
 	}
 	start := w.phases.launch[target.Func]
 	// A short range leaves a gap in the capture record. Pass the
@@ -549,15 +568,19 @@ func (c *checker) finishWorkers() {
 		if site.dictionary != nil {
 			args = append(args, site.dictionary)
 		}
-		for i, slot := range site.slots {
-			args = append(args, sharedChan(pos, params[i].Type, slot, 0, ir.NewUintptr(pos, 0), 0))
-		}
-		for i := len(site.slots); i < len(params); i++ {
+		handle, field := 0, site.field
+		for _, param := range params {
+			if param.Type.IsChan() {
+				args = append(args, sharedChan(pos, param.Type, site.slots[handle], 0, ir.NewUintptr(pos, 0), 0))
+				handle++
+				continue
+			}
 			var idx ir.Node
 			if index != nil {
 				idx = ir.DeepCopy(src.NoXPos, index)
 			}
-			args = append(args, w.argument(pos, site.field+i-len(site.slots), idx))
+			args = append(args, w.argument(pos, field, idx))
+			field++
 		}
 		call := typecheck.Call(pos, site.target, args, false).(*ir.CallExpr)
 		call.NoInline = true

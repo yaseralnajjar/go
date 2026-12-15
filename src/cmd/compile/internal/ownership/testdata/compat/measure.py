@@ -15,6 +15,41 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "constraints.Integer record rotation": (
+        "golang.org/x/exp/constraints",
+        """type row[T constraints.Integer] struct{ id int; value *T }
+        func rotate[T constraints.Integer](a,b,c T) bool {
+            r:=[3]row[T]{{0,new(a)},{1,new(b)},{2,new(c)}}
+            r[0],r[1],r[2]=r[2],r[0],r[1]
+            v:=r[2]
+            return *r[0].value==c && *r[1].value==a && v.id==1 && *v.value==b
+        }""",
+        "rotate(3,5,7) && rotate(uint64(7),4,2)",
+    ),
+    "binary.BigEndian pointer batches": (
+        "encoding/binary",
+        """func read(b []byte) *uint16 {
+            if len(b)<2{return new(uint16)}
+            return new(binary.BigEndian.Uint16(b))
+        }
+        func check()bool{
+            b:=[]byte{1,2,3,4}
+            s:=[]*uint16{1:read(b[2:]),0:read(b)}
+            s=append(s,read(b[1:]),read(b[3:]))
+            s[0],s[len(s)-1]=s[len(s)-1],s[0]
+            return *s[0]==0 && *s[1]==772 && *s[2]==515 && *s[3]==258
+        }""",
+        "check()",
+    ),
+    "cmp.Compare pointer swap": (
+        "cmp",
+        """func order(a,b int)bool {
+            s:=[]*int{new(a),new(b)}
+            if cmp.Compare(*s[0],*s[1])>0{s[0],s[1]=s[1],s[0]}
+            return *s[0]==min(a,b)&&*s[1]==max(a,b)
+        }""",
+        "order(3,5)&&order(-1,-3)&&order(4,4)",
+    ),
     "strings.Join after a helper starts workers": (
         "strings",
         """func leaf(c chan int,i int){

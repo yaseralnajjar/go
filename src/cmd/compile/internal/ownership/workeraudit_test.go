@@ -28,7 +28,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 		f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), void)
 		return ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, args)
 	}
-	for _, change := range []string{"valid", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child omitted"} {
+	for _, change := range []string{"valid", "value first", "misordered", "extra handle", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child omitted"} {
 		t.Run(change, func(t *testing.T) {
 			adapter := ir.NewFunc(pos, pos, pkg.Lookup("adapter"), void)
 			local := func(name string) *ir.Name {
@@ -59,6 +59,16 @@ func TestWorkerAdapterAudit(t *testing.T) {
 			load := ir.NewAssignStmt(pos, id, runtimeCall("ownershipWorkerID"))
 			adapter.Body = ir.Nodes{load, arm, runtimeCall("ownershipFatal")}
 			switch change {
+			case "value first", "misordered", "extra handle":
+				first := ir.NewFunc(pos, pos, pkg.Lookup("valueFirst"), types.NewSignature(nil, []*types.Field{types.NewField(pos, nil, word), types.NewField(pos, nil, channel)}, nil))
+				plan.sites[0].target = first.Nname
+				call.Fun = first.Nname
+				if change != "misordered" {
+					call.Args = ir.Nodes{value, ch}
+				}
+				if change == "extra handle" {
+					plan.sites[0].slots = append(plan.sites[0].slots, 258)
+				}
 			case "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child omitted":
 				const base = 1 + ownershipabi.ChildOffset
 				child := ir.NewFunc(pos, pos, pkg.Lookup("child"), target.Type())
@@ -114,7 +124,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 			case "missing trap":
 				adapter.Body = adapter.Body[:2]
 			}
-			if plan.validAdapter(adapter, id) != (change == "valid" || change == "child") {
+			if plan.validAdapter(adapter, id) != (change == "valid" || change == "child" || change == "value first") {
 				t.Fatal("incorrect dispatch proof")
 			}
 		})

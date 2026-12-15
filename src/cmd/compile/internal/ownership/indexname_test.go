@@ -65,3 +65,20 @@ func TestImmutableIndexReject(t *testing.T) {
 		})
 	}
 }
+
+func TestMaskedIndex(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func check(x int)bool{
+	var b [128]int
+	i:=(x&255)>>1
+	j:=i
+	b[i]=42
+	return b[j]==42 && b[(255&x)>>1]==42
+}
+func main(){
+	for x:=range 1024{if !check(x-512){return}}
+	if check(-1<<63) && check(1<<63-1){println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

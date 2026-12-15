@@ -25,6 +25,22 @@ func makePage(i int)*page{p:=new(page);p[0]=i;return p}
 	a=append(a,makePage(2))
 	`
 	for _, tc := range []struct{ name, body, want string }{
+		{"swap", `func main(){s:=[]*page{makePage(1),makePage(2),makePage(3)};s[0],s[2]=s[2],s[0];s=s[:2];if s[0][0]==3{println("pass")}}`, "1 2 3 -1 write -2 -3"},
+		{"swap panic", `func run(){s:=[]*page{makePage(1),makePage(2),makePage(3)};s[0],s[2]=s[2],s[0];panic(s[1][0])}
+func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 3 -1 -2 -3 write"},
+		{"swap cancellation", `func run(c chan int){s:=[]*page{makePage(1),makePage(2)};s[0],s[1]=s[1],s[0];c<-s[0][0];<-c}
+func main(){c:=make(chan int);go run(c);if <-c==2{println("pass")}}`, "A B 1 2 write -1 -2 -B -A"},
+		{"keyed literal", `func main(){s:=[]*page{2:makePage(1),0:makePage(2),makePage(3)};if s[2][0]==1 && s[0][0]==2{println("pass")}}`, "1 2 3 write -1 -3 -2"},
+		{"keyed rollback", `func fail()*page{p:=makePage(3);if p[0]==3{panic(3)};return p}
+func run(){s:=[]*page{2:makePage(1),0:makePage(2),fail()};_=len(s)}
+func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 3 -3 -2 -1 write"},
+		{"batch", `func main(){var s []*page;s=append(s,makePage(1),makePage(2),makePage(3));if s[2][0]==3{println("pass")}}`, "1 2 3 write -3 -2 -1"},
+		{"batch prefix", `func main(){var s []*page;s=append(s,makePage(1),makePage(2),makePage(3));s=s[:1];if s[0][0]==1{println("pass")}}`, "1 2 3 -3 -2 write -1"},
+		{"batch rollback", `func fail()*page{p:=makePage(3);if p[0]==3{panic(3)};return p}
+func run(){var s []*page;s=append(s,makePage(1));s=append(s,makePage(2),fail(),makePage(4))}
+func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 3 -3 -2 -1 write"},
+		{"batch cancellation", `func run(c chan int){var s []*page;s=append(s,makePage(1),makePage(2),makePage(3));c<-s[2][0];<-c}
+func main(){c:=make(chan int);go run(c);if <-c==3{println("pass")}}`, "A B 1 2 3 write -3 -2 -1 -B -A"},
 		{"saved head panic", `type node struct{v *page;next *node}
 func run(){
 	var h *node

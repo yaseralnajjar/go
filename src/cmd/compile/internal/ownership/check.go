@@ -158,6 +158,7 @@ func Check(pkg *ir.Package) {
 				saveSummary(pkg, fn, ir.OwnershipSummary{Result: freshResult})
 				return
 			}
+			lowerPointerBatches(fn)
 			lowerInitializedNew(fn)
 			lowerLocalClones(fn)
 			lowerReduction(pkg, fn)
@@ -680,8 +681,10 @@ func (c *checker) planPointerStorage() {
 				(idx.Op() == ir.OINDEXMAP || idx.Op() == ir.OINDEX && pointerSlice(idx.X.Type()) && !reusePointerElement(idx)) {
 				mark(n.Y)
 			}
-			if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND && len(call.Args) == 2 && pointerSlice(call.Type()) {
-				mark(call.Args[1])
+			if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND && len(call.Args) > 1 && !call.IsDDD && pointerSlice(call.Type()) {
+				for _, arg := range call.Args[1:] {
+					mark(arg)
+				}
 			}
 			if p := replacementSlot(n); p != nil {
 				store(p)

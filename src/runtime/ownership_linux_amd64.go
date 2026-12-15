@@ -107,10 +107,12 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 	var usable unsafe.Pointer
 	idle := &ownershipIdleStacks
 	if gp != &ownershipMainG && idle.run.queued != 0 {
-		idle.run.queued--
+		// Count this launch when checking whether a full reservation
+		// can be consumed, including exactly InlineWorkers launches.
 		if !idle.active && budget.step == 0 && size == ownershipabi.StackSize {
 			usable = ownershipTakeFixedStack(&idle.run)
 		}
+		idle.run.queued--
 	}
 	if budget.step != 0 {
 		slot := ownershipStackLimit(gp)
@@ -661,6 +663,23 @@ func ownershipFloat32Value(bits uint64) float32 {
 
 //go:nosplit
 func ownershipFloat64Value(bits uint64) float64 { return *(*float64)(unsafe.Pointer(&bits)) }
+
+// Exchange two initialized slots without transferring ownership out
+// of the array. Index expressions and exclusive access are checked by
+// the compiler. The operation neither allocates nor suspends.
+//
+//go:nosplit
+func ownershipSwapPointers(s slice, i, j int) {
+	if s.array == nil || s.len <= 0 || s.len > s.cap || uint(i) >= uint(s.len) || uint(j) >= uint(s.len) {
+		ownershipFatal()
+	}
+	a := (**notInHeap)(add(s.array, uintptr(i)*goarch.PtrSize))
+	b := (**notInHeap)(add(s.array, uintptr(j)*goarch.PtrSize))
+	if *a == nil || *b == nil || i != j && *a == *b {
+		ownershipFatal()
+	}
+	*a, *b = *b, *a
+}
 
 // The index and sole ownership of the incoming element are checked
 // by the compiler. Install it before releasing the displaced object.

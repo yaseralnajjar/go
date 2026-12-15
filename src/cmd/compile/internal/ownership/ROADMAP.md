@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v52 | Required for wider use |
+| Area | Available in v53 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,16 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Value moves, pointer slices and worker arguments on v53.** [Record places](aggregate.go) distinguish moved paths from unmaterialized fields. The [rustc move-path tree](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_dataflow/src/move_paths/mod.rs) likewise tracks sibling projections separately. A rotation changes only the ownership paths. [Native tests](aggregate_linux_amd64_test.go) check release order on displacement, partial initialization and panic.
+
+A [pointer batch](pointerbatch.go) keeps evaluated results in local ownership until the append commits. [Slice checks](pointersliceaudit.go) verify the initialized length, invalidation of loans and clearing of source slots. The [ledger](ledger_linux_amd64_test.go) recorded 147,456 allocations and releases in the combined rotation and growth workload, with 128 peak live bytes in nine objects. A [128-worker barrier](testdata/bench/swapgate/main.go) held 256 objects and one worker directory block, peaking at 125,952 tracked bytes. These numbers exclude stacks and executable memory.
+
+[Launches](handoff.go) support interleaved channel and value arguments. The [verifier](workeraudit.go) checks capture offsets and handle order. [Stack traces](workergrowth_linux_amd64_test.go) counted two reservations for 64 workers and three for 128 workers, including main. They cover one or two injected allocation failures and retry with exactly one full group remaining.
+
+Five fuzzers ran 250,000 inputs each for record permutations, initialized lengths, element aliases, masked locals and table indices. Both compiler profiles passed 6,582 tests and subtests without skips, including focused reruns of the pipeline and worker tests after a stale rejection was replaced with a positive mixed-argument case and an aliased-channel rejection. All 146 workloads ran at each GOAMD64 level. The 584 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v53-results.json) accepted 61 of 62 programs. The dependencies of `uuid.MustParse` remain unsupported.
+
+The [Linux CI run for v52](https://github.com/yaseralnajjar/go/actions/runs/49485732096) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [d1813e2f](https://github.com/yaseralnajjar/go/commit/d1813e2f9e01de59187ef4a95dfbcecf670644d9). Later revisions require their own runs.
 
 **Worker chains, record transfers and string joins on v52.** [Worker planning](child.go) assigns disjoint dispatch ranges to descendants of a launch. The verifier checks the maximum depth and each arm. [Tests](child_test.go) include shared descendants and cyclic graphs. A [single-use launcher](launcher.go) shares main's frame and its deadlock exit. Native traces checked cancellation, unavailable helper threads and deadlock with 64 live worker payloads.
 

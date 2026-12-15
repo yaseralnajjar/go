@@ -145,6 +145,13 @@ func main(){
 // A failed replacement unwinds new and old fields in reverse order.
 func TestRecordReplacementTrace(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
+		{"inline taken leaf", `a:=[1]node{{a:leaf.New(3)}};q:=a[0].a;a[0]=node{b:leaf.New(4)};if q[0]==3 && a[0].b[0]==4{println("pass")}`, "1 2 3 4 write -4 -3 -2 -1"},
+		{"rotation", `a:=[3]node{{a:leaf.New(3)},{a:leaf.New(4)},{a:leaf.New(5)}};a[0],a[1],a[2]=a[2],a[0],a[1];a[0]=node{};if a[1].a[0]==3{println("pass")}`, "1 2 3 4 5 -5 write -4 -3 -2 -1"},
+		{"array move", `a:=[2]*leaf.Page{leaf.New(3),leaf.New(4)};b:=a;if b[1][0]==4{println("pass")}`, "1 2 3 4 write -4 -3 -2 -1"},
+		{"inline displacement", `a:=[2]node{{a:leaf.New(3)},{b:leaf.New(4)}};a[0]=a[1];if a[0].b[0]==4{println("pass")}`, "1 2 3 4 -3 write -4 -2 -1"},
+		{"inline refill", `a:=[2]node{{a:leaf.New(3)}};b:=a[0];a[0]=node{b:leaf.New(b.a[0]+1)};if a[0].b[0]==4{println("pass")}`, "1 2 3 4 write -4 -3 -2 -1"},
+		{"inline rollback", `a:=[2]node{{a:leaf.New(3)}};b:=a[0];b=node{a:leaf.New(b.a[0]+1),b:fail()};_=b.b[0]`, "1 2 3 4 5 -5 -4 -3 -2 -1 write"},
+		{"inline unwind", `a:=[2]node{{a:leaf.New(3)},{b:leaf.New(4)}};a[0]=a[1];if a[0].b[0]==4{panic(2)}`, "1 2 3 4 -3 -4 -2 -1 write"},
 		{"root", `p=&node{a:leaf.New(p.b[0]+1)};if p.a[0]==3{println("pass")}`, "1 2 3 -2 -1 write -3"},
 		{"child", `p.left=&node{a:leaf.New(4)};p.left=&node{b:leaf.New(p.left.a[0]+1)};if p.left.b[0]==5{println("pass")}`, "1 2 3 4 -3 write -4 -2 -1"},
 		{"promote", `p.left=&node{a:leaf.New(3)};p=p.left;if p.a[0]==3{println("pass")}`, "1 2 3 -2 -1 write -3"},
