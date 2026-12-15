@@ -90,3 +90,26 @@ func (s *state) ownershipBufferCap(info *backingStoreInfo, elem *types.Type, len
 	size = s.newValue2(s.ssaOp(ir.OAND, integer), integer, size, s.constInt(integer, -8))
 	return s.newValue2(s.ssaOp(ir.ODIV, integer), integer, size, w)
 }
+
+// Align the body of a rotated, two-block loop without calls. The
+// amd64 assembler may pad a compare and branch at a 32-byte boundary.
+// Aligning the body can keep the whole loop in one such block. The
+// initial jump and the backedge both skip the padding. Leave loops
+// with profile data to the normal alignment policy.
+func ownershipAlignLoop(body *ssa.Block) bool {
+	if body.Hotness != ssa.HotInitialNotFlowIn || body.Kind != ssa.BlockPlain || len(body.Preds) != 1 || len(body.Succs) != 1 {
+		return false
+	}
+	test := body.Succs[0].Block()
+	if test != body.Preds[0].Block() || len(test.Succs) != 2 {
+		return false
+	}
+	for _, b := range []*ssa.Block{body, test} {
+		for _, v := range b.Values {
+			if v.Op.IsCall() {
+				return false
+			}
+		}
+	}
+	return true
+}

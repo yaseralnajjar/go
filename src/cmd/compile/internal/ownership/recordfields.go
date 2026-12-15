@@ -5,11 +5,59 @@
 package ownership
 
 import (
-	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
+
+// Export the original typed body, never the partly initialized
+// record. Calls in the defining package and intermediate libraries
+// use a private copy, just like calls in the final executable.
+func expandRecordInitializers(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) {
+	if types.LocalPkg.Name == "main" {
+		return
+	}
+	for _, fn := range pkg.Funcs {
+		if initializedRecordSignature(fn) && recordInitializers(fn) != nil {
+			markTemplate(pkg, fn)
+		}
+	}
+	if len(pkg.OwnershipTemplates) == 0 {
+		return
+	}
+	copies := make(map[*ir.Func]*ir.Func)
+	for _, fn := range pkg.Funcs {
+		ir.VisitList(fn.Body, func(n ir.Node) {
+			call, ok := n.(*ir.CallExpr)
+			if !ok {
+				return
+			}
+			target := directTarget(call)
+			if !pkg.OwnershipTemplates[target] || !initializedRecordSignature(target) {
+				return
+			}
+			dst := copies[target]
+			if dst == nil {
+				dst = read(pkg, target)
+				if dst == nil || recordInitializers(dst) == nil {
+					reject(call, "missing record initializer template")
+					return
+				}
+				copies[target] = dst
+			}
+			call.Fun = dst.Nname
+		})
+	}
+}
+
+func initializedRecordSignature(fn *ir.Func) bool {
+	if !types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
+		fn.Pragma&^ir.Noinline != 0 || !fixedHeader(fn) || fn.Type().NumParams() == 0 {
+		return false
+	}
+	t := fn.Type().Result(0).Type
+	return t.IsPtr() && t.Sym() == nil && t.Elem().IsStruct() && recordType(t.Elem())
+}
 
 // A private record constructor may copy scalar parameters into fields
 // alongside its backing array. Move just those copies to the declaration
@@ -28,7 +76,7 @@ type recordFields struct {
 
 func recordInitializers(fn *ir.Func) *recordFields {
 	lit := recordLiteral(fn)
-	if lit == nil || len(lit.List) < 2 || types.IsExported(fn.Sym().Name) {
+	if lit == nil || len(lit.List) < 2 {
 		return nil
 	}
 	plan := &recordFields{lit: lit}
@@ -91,9 +139,6 @@ func recordArguments(fn *ir.Func, call *ir.CallExpr) bool {
 }
 
 func lowerRecordFields(pkg *ir.Package) {
-	if base.Ctxt.Pkgpath != "main" {
-		return
-	}
 	plans := make(map[*ir.Func]*recordFields)
 	for _, fn := range pkg.Funcs {
 		if plan := recordInitializers(fn); plan != nil {
@@ -127,7 +172,8 @@ func lowerRecordFields(pkg *ir.Package) {
 						continue
 					}
 					call := as.Y.(*ir.CallExpr)
-					if len(call.Init()) != 0 || call.GoDefer || !recordArguments(fn, call) {
+					if len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil ||
+						len(call.KeepAlive) != 0 || call.Fun != target.Nname || len(call.Args) != target.Type().NumParams() {
 						continue
 					}
 					sites[as] = target
@@ -152,11 +198,18 @@ func lowerRecordFields(pkg *ir.Package) {
 				if plan == nil {
 					return nil
 				}
-				args := as.Y.(*ir.CallExpr).Args
-				out := ir.Nodes{as}
+				call := as.Y.(*ir.CallExpr)
+				var out ir.Nodes
+				// The allocation may disappear into an inline channel
+				// payload. Evaluate every operand first, even an unused
+				// argument or one copied to more than one field.
+				if !recordArguments(fn, call) {
+					call.Args, out = bindFactoryArguments(fn, call)
+				}
+				out.Append(as)
 				for _, init := range plan.copies {
 					dst := typecheck.Expr(ir.NewSelectorExpr(as.Pos(), ir.OXDOT, as.X, init.field.Sym))
-					out = append(out, typecheck.Stmt(ir.NewAssignStmt(as.Pos(), dst, args[init.param])))
+					out = append(out, typecheck.Stmt(ir.NewAssignStmt(as.Pos(), dst, call.Args[init.param])))
 				}
 				return out
 			})

@@ -60,6 +60,12 @@ func TestExtentScope(t *testing.T) {
 		{"wrong name", "if len(t)>0{_=s[0]}"},
 		{"range may be empty", "for i:=range t{_=t[i]};_=t[0]"},
 		{"shortened in range", "v:=make([]int,1);for i:=range v{v=v[:0];_=v[0];_=i}"},
+		{"other arm append", "var a []int;if len(t)>0{a=append(a,1)}else{_=a[0]}"},
+		{"outer arm append", "var a []int;if len(s)>0{if len(t)>0{a=append(a,1)};_=a[0]}"},
+		{"loop append", "var a []int;for range t{a=append(a,1)};_=a[0]"},
+		{"append and shorten", "a:=make([]int,1);if len(s)>0{a=append(a,1);a=a[:0]};_=a[0]"},
+		{"append twice", "var a []int;if len(t)>0{a=append(a,1);if len(s)>0{a=append(a,2)};_=a[1]}"},
+		{"append source", "var a []int;if len(t)>0{a=append(a,s...);_=a[0]}"},
 		{"conditional append", "var a []int;if len(t)>0{a=append(a,1)};_=a[0]"},
 		{"capacity not length", "a:=make([]int,1,2);b:=a[:1];_=b[1]"},
 		{"reduced capacity", "a:=make([]int,2);b:=a[:1:1];_=b[1]"},
@@ -236,6 +242,12 @@ func TestRangeIndexReject(t *testing.T) {
 		{"nested exit", "if len(s)>1{if len(s)!=len(t){return}};for i:=range s{_=t[i]}"},
 		{"range may be empty", "for i:=range t{_=t[i]};_=t[0]"},
 		{"shortened in range", "v:=make([]int,1);for i:=range v{v=v[:0];_=v[0];_=i}"},
+		{"other arm append", "var a []int;if len(t)>0{a=append(a,1)}else{_=a[0]}"},
+		{"outer arm append", "var a []int;if len(s)>0{if len(t)>0{a=append(a,1)};_=a[0]}"},
+		{"loop append", "var a []int;for range t{a=append(a,1)};_=a[0]"},
+		{"append and shorten", "a:=make([]int,1);if len(s)>0{a=append(a,1);a=a[:0]};_=a[0]"},
+		{"append twice", "var a []int;if len(t)>0{a=append(a,1);if len(s)>0{a=append(a,2)};_=a[1]}"},
+		{"append source", "var a []int;if len(t)>0{a=append(a,s...);_=a[0]}"},
 		{"conditional append", "for i:=range 2{var v []int;if i==1{v=append(v,1)};_=v[0]}"},
 		{"different header", "for i:=range s{_=t[i]}"},
 		{"short view", "v:=s[:0];for i:=range s{_=v[i]}"},
@@ -387,4 +399,28 @@ func main(){
  println(total,last(1<<64-1),last(5))
 }`)
 	checkProfiles(t, dir, "96 97 99\n")
+}
+
+func TestNestedAppendLength(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func count(n int)int{
+ var a []int
+ total:=0
+ for i:=range n{
+  a=append(a,i+1)
+  total+=a[0]
+  if i>0{
+   a=append(a,2)
+   if i>1{
+    a=append(a,3,4)
+    total+=a[3]
+   }
+   total+=a[1]
+  }
+ }
+ return total
+}
+func main(){if count(0)==0&&count(1)==1&&count(2)==4&&count(3)==10{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
 }

@@ -561,9 +561,23 @@ GOMAXPROCS=1 GOAMD64=v1 taskset -c 2 python3 src/cmd/compile/internal/ownership/
 
 The [pipeline](testdata/bench/packetpipe/main.go) sends 262,144 records to two workers. Each worker appends to the received slice, grows it beyond its initial capacity and calls a sink through an interface. Halfway through, the parent recovers from a failed construction in a separate call. It then finishes sending, closes the input and checks both workers' totals.
 
-For this layout the [compiler](packet.go) verifies every sender, worker launch and receiver before changing any type. A zero-argument constructor in a checked dependency must return a pointer to a named record with one initialized slice and otherwise scalar fields. The constructor's verified zero allocation allows the compiler to place the initial backing array directly in the message. Main can fill scalar fields and proven in-bounds elements before sending. The existing pointer transfer protocol handles waiting, delivery and cancellation. No queue entry borrows a producer stack.
+The [compiler](packet.go) checks every sender, worker launch and receiver before changing a type. Each channel must have a single checked factory for a named record with one fixed slice allocation and otherwise scalar fields. The factory can [initialize scalar fields](recordfields.go) from arguments, including across packages. The initial backing array travels inside the record. One owned pointer therefore accounts for the record and its data during queuing, delivery and cancellation.
 
-A private worker receives each record in a channel range. At the start of the iteration the compiler checks the exact owner, field and bounds of the new slice header. Growth acquires a separate backing allocation. The worker releases it before the enclosing record on exit. [Tests](packet_linux_amd64_test.go) trace normal drain, queued messages, a worker blocked after growth, recovery during construction and recovery in the parent. The [verifier tests](packet_test.go) change the receiver, projection and allocation facts independently. Forwarding the record, keeping an alias after send, mixing factories and passing a worker as a function value remain unsupported.
+```go
+p := frame.New(i, i == count-1)
+data := p.Data
+binary.LittleEndian.PutUint16(data, uint16(i))
+select {
+case a <- p:
+case b <- p:
+}
+```
+
+Main can lend the data to a synchronous call, copy or clear elements, or iterate over them. A local view borrows the array through its capacity, even when the length is zero. Writing a disjoint scalar field is still possible. The [borrow check](joinloan.go) and [independent audit](joinloanaudit.go) both require the last use of the view to precede a transfer. A send in either arm of the [example](testdata/bench/packetselect/main.go) consumes the same owner exactly once.
+
+A private worker can [receive](packetreceive.go) into a fresh local in a range, a direct receive or a select. For a single-result receive the channel protocol must rule out a closed channel. For a two-result receive, use the record inside `if ok` or after `if !ok` exits the current path. Only a successful receive creates the array view. The compiler verifies the owner, field, length and capacity against the factory. Growth acquires separate backing storage. Cleanup releases that storage before the enclosing record.
+
+[Release traces](packet_linux_amd64_test.go) cover queued records, cancellation after growth and recovery during construction. [Selection tests](packetreceive_linux_amd64_test.go) exercise closure, conflicting views and a worker blocked after receiving. [Verifier tests](packet_test.go) change the receiver, field and allocation facts independently. Forwarding the record from the worker, retaining a live alias across a send, mixing factories and passing a worker as a function value remain unsupported.
 
 ### Transferring a heap owner over a channel
 

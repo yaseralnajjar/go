@@ -29,12 +29,20 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 		}
 	}
 	for x, plan := range plans {
-		if !bindings[plan.decl] || view(x.Type()) && !plan.stableAfterUse(g.forward, x) {
+		if !bindings[plan.decl] || view(x.Type()) && plan.packet == nil && !plan.stableAfterUse(g.forward, x) {
 			return false
 		}
 		places := make(map[loan]bool)
 		for as, place := range plan.sources {
-			if !bindings[as] || as.X != x || as.Y == nil || joinedSource(as.Y) != place {
+			if !bindings[as] || as.X != x || as.Y == nil {
+				return false
+			}
+			if v := plan.packet; v != nil {
+				s, ok := as.Y.(*ir.SliceExpr)
+				if as != plan.decl || !ok || !v.valid(s) || v.loan() != place {
+					return false
+				}
+			} else if joinedSource(as.Y) != place {
 				return false
 			}
 			places[place] = true

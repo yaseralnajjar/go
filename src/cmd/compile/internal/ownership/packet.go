@@ -11,6 +11,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 // A channel with a uniform record constructor can carry the initial
@@ -76,11 +77,73 @@ func packetFactory(pkg *ir.Package, fn *ir.Func) *packetLayout {
 	return &packetLayout{fn, types.NewPtr(row), array, int64(fact.SliceLen)}
 }
 
-// packetView is consumed only at the start of the corresponding
-// receive iteration. No source-level assignment can certify itself.
+// Both ends see the constructor's length and capacity. Only the
+// receiver can change the header. During construction the field may
+// be borrowed, but the array itself must travel with the record.
+func (layout *packetLayout) slice(pos src.XPos, owner *ir.Name) ir.Node {
+	array := typecheck.Expr(ir.NewSelectorExpr(pos, ir.OXDOT, owner, layout.array.Sym))
+	return typecheck.Expr(ir.NewSliceExpr(pos, ir.OSLICE, array, nil, ir.NewInt(pos, layout.length), nil))
+}
+
+// Reject any operation that could replace or take the address of
+// the header. The ordinary checker proves the borrow at each use.
+func packetBorrow(field *ir.SelectorExpr, parent ir.Node) bool {
+	switch x := parent.(type) {
+	case *ir.UnaryExpr:
+		return x.Op() == ir.OLEN || x.Op() == ir.OCAP || x.Op() == ir.OCLEAR
+	case *ir.BinaryExpr:
+		return x.Op() == ir.OCOPY || (x.Op() == ir.OEQ || x.Op() == ir.ONE) && (ir.IsNil(x.X) || ir.IsNil(x.Y))
+	case *ir.CallExpr:
+		return x.Op() == ir.OCALLFUNC && !x.GoDefer && slices.Contains(x.Args, ir.Node(field))
+	case *ir.RangeStmt:
+		return x.X == field
+	case *ir.SliceExpr:
+		return x.X == field
+	case *ir.AssignStmt:
+		return x.Def && x.Y == field
+	}
+	return false
+}
+
+// Only the packet pass can certify a binding to the inline array.
+// A sender borrows it until last use. The receiver starts with this
+// array on each iteration and can acquire separate storage by growing.
 type packetView struct {
+	input  *packetInput // nil for a producer
 	owner  *ir.Name
 	layout *packetLayout
+}
+
+// A copied header grants access through capacity, even when its
+// length is zero. The rest of the record stays available to its owner.
+func (v packetView) loan() loan {
+	f := v.layout.array
+	return loan{root: v.owner, lo: f.Offset, hi: f.Offset + f.Type.Size()}
+}
+
+// A producer can bind a view in the same scope as a fresh record,
+// including on every trip around a loop. Keep it out of the outer
+// owner set: an enclosing variable cannot select this allocation.
+func packetLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, plans map[*ir.Name]*joinedLoan) map[*ir.Name]*joinedLoan {
+	if len(packets) == 0 {
+		return plans
+	}
+	for _, x := range fn.Dcl {
+		as, _ := x.Defn.(*ir.AssignStmt)
+		v, ok := packets[as]
+		if !ok || v.owner.Curfn != fn || v.input != nil || recordLocal(fn, as) != x || !as.Def || !recordDecl(as, x) || !view(x.Type()) || !scalar(x.Type().Elem()) {
+			continue
+		}
+		if plans == nil {
+			plans = make(map[*ir.Name]*joinedLoan)
+		}
+		plans[x] = &joinedLoan{
+			decl: as, packet: &v,
+			sources: map[*ir.AssignStmt]loan{as: v.loan()},
+			roots:   map[*ir.Name]bool{v.owner: true},
+		}
+	}
+	return plans
 }
 
 func (v packetView) valid(s *ir.SliceExpr) bool {
@@ -106,10 +169,13 @@ func (v packetView) valid(s *ir.SliceExpr) bool {
 }
 
 type packetPlan struct {
+	inputs   map[*ir.Name]*packetInput
+	receives map[*ir.UnaryExpr]bool
 	channels map[*ir.Name]*packetLayout
 	workers  map[*ir.Func]bool
 	launches map[*ir.CallExpr]bool
 	owners   map[*ir.Name]*packetLayout
+	reads    map[*ir.SelectorExpr]bool
 	headers  map[*ir.Name]*ir.Name
 	bindings map[*ir.AssignStmt]packetView
 }
@@ -164,9 +230,12 @@ func lowerPackets(pkg *ir.Package) map[*ir.AssignStmt]packetView {
 	if len(plan.channels) == 0 {
 		return nil
 	}
+	plan.inputs = make(map[*ir.Name]*packetInput)
+	plan.receives = make(map[*ir.UnaryExpr]bool)
 	plan.workers = make(map[*ir.Func]bool)
 	plan.launches = make(map[*ir.CallExpr]bool)
 	plan.owners = make(map[*ir.Name]*packetLayout)
+	plan.reads = make(map[*ir.SelectorExpr]bool)
 	plan.headers = make(map[*ir.Name]*ir.Name)
 	plan.bindings = make(map[*ir.AssignStmt]packetView)
 	for ch := range plan.channels {
@@ -261,26 +330,6 @@ func (p *packetPlan) launch(g *ir.GoDeferStmt) {
 	}
 }
 
-func (p *packetPlan) receivers(fn *ir.Func) {
-	ir.VisitList(fn.Body, func(n ir.Node) {
-		r, ok := n.(*ir.RangeStmt)
-		if !ok {
-			return
-		}
-		ch, _ := r.X.(*ir.Name)
-		layout := p.channels[ch]
-		if layout == nil {
-			return
-		}
-		x, ok := r.Key.(*ir.Name)
-		if !ok || !p.workers[fn] || !r.Def || x.Defn != r || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || ir.IsBlank(x) || !types.Identical(x.Type(), ch.Type().Elem()) {
-			reject(r, "record receive requires a fresh worker range variable")
-			return
-		}
-		p.owners[x] = layout
-	})
-}
-
 // Check every use before changing any type. The new representation is
 // private to direct launches. In particular it must not escape via a
 // callback, another channel, a captured name, or an exported signature.
@@ -321,7 +370,7 @@ func (p *packetPlan) check(fn *ir.Func) bool {
 					return false
 				}
 			case *ir.UnaryExpr:
-				if a.Op() == ir.OCLOSE || a.Op() == ir.OLEN || a.Op() == ir.OCAP {
+				if p.receives[a] || a.Op() == ir.OCLOSE || a.Op() == ir.OLEN || a.Op() == ir.OCAP {
 					return false
 				}
 			case *ir.CallExpr:
@@ -344,6 +393,10 @@ func (p *packetPlan) check(fn *ir.Func) bool {
 				if a == x.Defn && a.X == x {
 					return false
 				}
+			case *ir.AssignListStmt:
+				if p.inputs[x] != nil && a == p.inputs[x].def && a.Lhs[0] == x {
+					return false
+				}
 			case *ir.RangeStmt:
 				if a == x.Defn && a.Key == x {
 					return false
@@ -358,7 +411,19 @@ func (p *packetPlan) check(fn *ir.Func) bool {
 					if scalar(a.Type()) {
 						return false
 					}
-					if _, receiver := x.Defn.(*ir.RangeStmt); receiver {
+					if p.inputs[x] != nil {
+						return false
+					}
+					if packetBorrow(a, outer) {
+						if as, ok := outer.(*ir.AssignStmt); ok {
+							b := recordLocal(fn, as)
+							if b == nil || b.Defn != as || !recordDecl(as, b) || !types.Identical(b.Type(), a.Type()) {
+								reject(a, "record borrow requires a fresh local slice")
+								return true
+							}
+							p.bindings[as] = packetView{owner: x, layout: layout}
+						}
+						p.reads[a] = true
 						return false
 					}
 					if idx, ok := outer.(*ir.IndexExpr); ok && idx.X == a && idx.Op() == ir.OINDEX {
@@ -406,7 +471,7 @@ func (p *packetPlan) lower(fn *ir.Func) {
 				x.SetType(t)
 				v.Y.SetType(t)
 			}
-			if layout := p.owners[x]; layout != nil && x.Defn == v {
+			if layout := p.owners[x]; layout != nil && x.Defn == v && p.inputs[x] == nil {
 				x.SetType(layout.ptr)
 				v.Y = typecheck.Expr(ir.NewUnaryExpr(v.Y.Pos(), ir.ONEW, ir.TypeNode(layout.ptr.Elem())))
 			}
@@ -414,25 +479,21 @@ func (p *packetPlan) lower(fn *ir.Func) {
 			if layout := p.channels[workerChannel(v)]; layout != nil {
 				v.SetType(types.NewChan(layout.ptr, v.Type().ChanDir()))
 			}
-		case *ir.RangeStmt:
-			x, _ := v.Key.(*ir.Name)
-			if layout := p.owners[x]; layout != nil && x.Defn == v {
-				x.SetType(layout.ptr)
-				pos := v.Pos()
-				array := typecheck.Expr(ir.NewSelectorExpr(pos, ir.OXDOT, x, layout.array.Sym))
-				s := typecheck.Expr(ir.NewSliceExpr(pos, ir.OSLICE, array, nil, ir.NewInt(pos, layout.length), nil))
-				as := ir.NewAssignStmt(pos, nil, s)
-				p.headers[x] = bindOwnerSlot(fn, as, s.Type())
-				p.bindings[as] = packetView{x, layout}
-				v.Body = append(ir.Nodes{typecheck.Stmt(as)}, v.Body...)
-			}
 		}
 	})
+	for _, x := range fn.Dcl {
+		if input := p.inputs[x]; input != nil {
+			p.lowerInput(fn, x, input)
+		}
+	}
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		if sel, ok := n.(*ir.SelectorExpr); ok {
 			x, _ := sel.X.(*ir.Name)
 			if layout := p.owners[x]; layout != nil {
+				if p.reads[sel] {
+					return layout.slice(sel.Pos(), x)
+				}
 				if sel.Type().IsSlice() && p.headers[x] != nil {
 					return p.headers[x]
 				}

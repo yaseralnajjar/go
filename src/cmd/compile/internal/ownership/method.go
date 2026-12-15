@@ -173,3 +173,15 @@ func (c *checker) recordLoan(arg ir.Node) loan {
 	reject(arg, "record method requires a private receiver with zero links")
 	return loan{}
 }
+
+// staticTarget identifies a named function or method declaration.
+// The checker must still validate the receiver and any implicit
+// conversions before using the declaration's summary.
+func staticTarget(call *ir.CallExpr) *ir.Func {
+	if call.Op() == ir.OCALLFUNC && call.Fun.Op() == ir.OMETHEXPR {
+		if name := ir.MethodExprName(call.Fun); name != nil {
+			return name.Func
+		}
+	}
+	return directTarget(call)
+}

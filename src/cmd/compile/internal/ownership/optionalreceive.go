@@ -30,6 +30,16 @@ func selectedPair(cc *ir.CommClause) *ir.AssignListStmt {
 }
 
 func receivePairSource(n, selected ir.Node) *ir.UnaryExpr {
+	recv := pointerPair(n, selected)
+	if recv == nil || !pointer(recv.Type()) {
+		return nil
+	}
+	return recv
+}
+
+// Match the typed receive before choosing a storage representation.
+// Packet lowering uses this shape before the payload is pointer-free.
+func pointerPair(n, selected ir.Node) *ir.UnaryExpr {
 	as, ok := n.(*ir.AssignListStmt)
 	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
 		return nil
@@ -53,7 +63,7 @@ func receivePairSource(n, selected ir.Node) *ir.UnaryExpr {
 		return nil
 	}
 	recv, ok := inner.Rhs[0].(*ir.UnaryExpr)
-	if !ok || recv.Op() != ir.ORECV || !pointer(recv.Type()) || len(recv.Init()) != 0 || recv.X.Op() != ir.ONAME ||
+	if !ok || recv.Op() != ir.ORECV || !recv.Type().IsPtr() || len(recv.Init()) != 0 || recv.X.Op() != ir.ONAME ||
 		first.X != inner.Lhs[0] || as.Rhs[1] != inner.Lhs[1] || !types.Identical(first.Type(), recv.Type()) {
 		return nil
 	}

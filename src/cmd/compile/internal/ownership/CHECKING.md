@@ -349,7 +349,21 @@ p.right = q
 
 [Local records](recordscope_test.go) can belong to an arm, a loop body or the initializer of an `if`, `switch` or `for`. The compiler splits inner scopes first. This keeps moves of a whole subtree within its own scope and leaves accesses to an enclosing record visible for checking. An initializer lives through the whole statement. A record built inside a loop body starts fresh on each iteration. A later field initializer can panic after earlier fields acquired storage. The [ledger](discard_linux_amd64_test.go) checks that only the acquired fields are released on that path.
 
-A [private constructor](recordfields.go) can also copy scalar parameters into fields alongside a fixed slice allocation. Calls must initialize a local declaration, and arguments must allow copying without repeating side effects. [Tests](recordfields_test.go) cover direct uses and rejected references. A [channel transfer](packet.go) stores the initial backing array inside the record. The recipient borrows that array and owns any replacement it allocates through append. [Record transfer](testdata/bench/recordsend/main.go) exercises both forms of storage.
+A [constructor](recordfields.go) can copy scalar parameters into fields alongside a fixed slice allocation. Bind its result to a fresh local. The caller evaluates arguments once, including any unused argument, before acquiring the record. When an argument can have effects, a parallel assignment saves the values. This matters if the constructor uses one argument for several fields or if a later argument panics.
+
+```go
+type Frame struct {
+    Number int
+    Data   []byte
+    Last   bool
+}
+
+func New(n int, last bool) *Frame {
+    return &Frame{Number: n, Data: make([]byte, 2, 4), Last: last}
+}
+```
+
+An imported factory exports its original typed body. The compiler checks a private copy before splitting the record. [Tests](recordfields_test.go) cover an intermediate package, stale archives and repeated and unused arguments. The [unwind tests](packetreceive_linux_amd64_test.go) exercise panic during argument evaluation. A [channel transfer](RUNTIME.md#sending-a-record-with-a-slice-field) places the initial array inside the record.
 
 A [slice field](recordslice_test.go) can start nil, receive a literal or acquire backing storage from a checked factory. Moving a subtree preserves the field's growth and release obligations. A promoted slice field keeps the source growth policy. Enabling a local append buffer could change the observed capacity after growth from length zero. [Differential tests](recordfactory_test.go) compare length, capacity and contents for 23 starting states. A local or imported [record factory](recordfactory.go) can return `&T{Data: make([]byte, 2, 4)}` with all other fields at their zero values. The checked call returns the owned slice. The caller reconstructs the remaining fields and checks them like a local literal. A direct field read can consume the initialized slice alone. A discard runs the call and ends its ownership at the statement. Function values and observations of record identity remain unsupported. The [release tests](recordslice_linux_amd64_test.go) verify that a borrowing call retains storage while constant-index operations can use scalar slots alone.
 

@@ -11,6 +11,7 @@ import "cmd/compile/internal/ir"
 // sources. Require parameters or locals from the outer block, so no
 // selected origin can leave scope sooner than the borrower.
 type joinedLoan struct {
+	packet  *packetView // single binding to a record before transfer
 	decl    *ir.AssignStmt
 	sources map[*ir.AssignStmt]loan
 	roots   map[*ir.Name]bool
@@ -95,9 +96,10 @@ func freshLoanRoot(v ir.Node) bool {
 	return v.Op() == ir.ONEW || directTarget(v) != nil && relaySource(v) == nil
 }
 
-func inferJoinedLoans(fn *ir.Func) map[*ir.Name]*joinedLoan {
+func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView) map[*ir.Name]*joinedLoan {
 	candidates, owners := joinedDeclarations(fn)
-	if len(owners) == 0 || len(candidates) == 0 {
+	candidates = packetLoans(fn, packets, candidates)
+	if len(candidates) == 0 {
 		return nil
 	}
 	var addresses map[*ir.Name]*ir.Name // sole borrower of each scalar slot
@@ -153,6 +155,12 @@ func inferJoinedLoans(fn *ir.Func) map[*ir.Name]*joinedLoan {
 				return false
 			}
 			if as, ok := parent.(*ir.AssignStmt); ok && as.X == x {
+				if plan.packet != nil {
+					if as != plan.decl {
+						delete(candidates, x)
+					}
+					return false
+				}
 				if as.Y == nil && as == plan.decl {
 					return false
 				}
@@ -175,6 +183,9 @@ func inferJoinedLoans(fn *ir.Func) map[*ir.Name]*joinedLoan {
 		visit(stmt, nil, nil)
 	}
 	for x, plan := range candidates {
+		if plan.packet != nil {
+			continue
+		}
 		if len(plan.sources) < 2 {
 			delete(candidates, x)
 			continue
@@ -278,7 +289,7 @@ func joinedUse(x *ir.Name, decl *ir.AssignStmt, parent, grand ir.Node) bool {
 			return false
 		}
 	case *ir.CallExpr:
-		fn := directTarget(n)
+		fn := staticTarget(n)
 		if fn == nil || !copyResults(fn.Type()) {
 			return false
 		}
@@ -333,10 +344,11 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool 
 		p, origin := s.point, s.source
 		as, _ := f.stmt[p].(*ir.AssignStmt)
 		if src := plan.sources[as]; src.root != nil {
-			if s.observed {
+			// A loop-local declaration starts a fresh lifetime.
+			if s.observed && plan.packet == nil {
 				return false
 			}
-			origin, s.shared = src, false
+			origin, s.shared, s.observed = src, false, false
 		} else if as == plan.decl {
 			origin, s.shared, s.observed = loan{}, false, false
 		} else {
@@ -385,6 +397,15 @@ func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
 		}
 	}
 	origin := plan.sources[as]
+	if v := plan.packet; v != nil {
+		s, ok := as.Y.(*ir.SliceExpr)
+		if !ok || c.packetSlices[as] != *v || c.live[v.owner] <= 0 || !v.valid(s) {
+			reject(as, "invalid record backing array borrow")
+			return
+		}
+		delete(c.packetSlices, as)
+		c.setExtent(x, c.viewExtent(s))
+	}
 	if origin.root != nil && pointerSlice(origin.root.Type()) && c.rangeBorrows(origin.root) {
 		reject(as, "indexed borrow overlaps a live range value")
 		return

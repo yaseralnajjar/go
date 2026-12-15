@@ -154,7 +154,7 @@ func lowerClosureBindings(fn *ir.Func, factories map[*ir.Func]*closureFactory) {
 		for _, i := range f.captures {
 			writers.borrow(name, call.Args[i])
 		}
-		slots, init := closureEnvironment(fn, call)
+		slots, init := bindFactoryArguments(fn, call)
 		bindings[name] = binding{f, slots, init}
 	}
 	if !writers.check(fn) {
@@ -227,7 +227,7 @@ func lowerClosureBindings(fn *ir.Func, factories map[*ir.Func]*closureFactory) {
 // order is unchanged. The remaining arguments must be stable names,
 // constant strings or local addresses. Give each its own declaration
 // so ordinary move, reborrow and snapshot analysis see every use.
-func closureEnvironment(fn *ir.Func, call *ir.CallExpr) (slots, init ir.Nodes) {
+func bindFactoryArguments(fn *ir.Func, call *ir.CallExpr) (slots, init ir.Nodes) {
 	pos := call.Pos()
 	values := ir.NewAssignListStmt(pos, ir.OAS2, nil, nil)
 	values.Def = true

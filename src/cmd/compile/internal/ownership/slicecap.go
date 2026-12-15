@@ -110,7 +110,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 					if arg.Type().IsSlice() {
 						// Even a length-only borrower can change stack
 						// placement if another use observes capacity.
-						observes := !cloneCallee(x) && !checked.elementsOnly(capacityTarget(x), i)
+						observes := !cloneCallee(x) && !checked.elementsOnly(staticTarget(x), i)
 						expose(arg, call, observes)
 					}
 				}
@@ -244,15 +244,6 @@ func errorBufferMethod(sig *types.Type) bool {
 
 type capacityProofs map[*ir.Name]bool
 
-func capacityTarget(call *ir.CallExpr) *ir.Func {
-	if call.Op() == ir.OCALLFUNC && call.Fun.Op() == ir.OMETHEXPR {
-		if name := ir.MethodExprName(call.Fun); name != nil {
-			return name.Func
-		}
-	}
-	return directTarget(call)
-}
-
 // elementsOnly proves a borrower cannot distinguish two slices with
 // identical elements, length and nilness but different capacities.
 // A direct call may forward the header only if its callee does too.
@@ -295,7 +286,7 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 				for index, arg := range n.Args {
 					if arg == p {
 						found = true
-						if !checked.elementsOnly(capacityTarget(n), index) {
+						if !checked.elementsOnly(staticTarget(n), index) {
 							return true
 						}
 					}

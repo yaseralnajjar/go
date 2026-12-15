@@ -190,10 +190,9 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 				c.setExtent(p, extent{length, bound(rhs.Cap, length)})
 			}
 		case *ir.SliceExpr:
-			// The received record owns this array until loop cleanup.
+			// The received record owns this array until scope cleanup.
 			// Only subsequent growth can give the slice a separate drop.
-			if v, ok := c.packetSlices[n]; ok && c.rangeReceive != nil && v.owner.Defn == c.rangeReceive &&
-				c.live[v.owner] == c.depth && v.valid(rhs) && c.borrow(rhs).root == v.owner {
+			if v, ok := c.packetSlices[n]; ok && c.packetReady(v) && v.valid(rhs) && c.borrow(rhs).root == v.owner {
 				delete(c.packetSlices, n)
 				fresh, c.promoted[p] = true, true
 				c.setExtent(p, c.viewExtent(rhs))

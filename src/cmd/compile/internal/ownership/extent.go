@@ -24,18 +24,19 @@ func (c *checker) setExtent(p *ir.Name, e extent) {
 	c.extents[p] = e
 }
 
-// Only a direct append in the declaring block dominates all later
-// uses of this binding. A loop-local declaration starts a new slice
-// on each iteration. Conditional appends to outer slices may be skipped.
+// An append dominates the rest of its block. If the declaration is
+// outside that block, discard the improvement on exit: a sibling or
+// the next iteration may have skipped the append. Only restore facts
+// for a header whose length cannot decrease.
 func (c *checker) extend(p *ir.Name, count int64) {
-	if c.live[p] != c.depth {
+	e := c.extents[p]
+	if count <= 0 || e.length > math.MaxInt64-count {
 		return
 	}
-	e := c.extents[p]
-	if e.length <= math.MaxInt64-count {
-		e.length += count
-		e.capacity = max(e.length, e.capacity)
-		c.setExtent(p, e)
+	if c.live[p] == c.depth {
+		c.requireLength(p, e.length+count)
+	} else if c.live[p] > 0 && c.live[p] < c.depth && view(p.Type()) && !c.resliced[p] {
+		c.scopedLength(p, e.length+count)
 	}
 }
 

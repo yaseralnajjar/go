@@ -1172,12 +1172,19 @@ func main(){
 // A failed check closes the pipe before waiting for the writer.
 func benchmarkLedger(t *testing.T, name string, check func(io.Reader) error) {
 	t.Helper()
+	benchmarkLedgerFiles(t, name, check, "main.go")
+}
+
+func benchmarkLedgerFiles(t *testing.T, name string, check func(io.Reader) error, files ...string) {
+	t.Helper()
 	dir := setup(t)
-	src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
-	if err != nil {
-		t.Fatal(err)
+	for _, file := range files {
+		src, err := os.ReadFile(filepath.Join("testdata", "bench", name, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, file, string(src))
 	}
-	write(t, dir, "main.go", string(src))
 	overlay := ledgerOverlay(t)
 	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
@@ -1394,4 +1401,38 @@ func TestFiniteStreamLedger(t *testing.T) {
 	dir := setup(t)
 	writeFiniteStream(t, dir)
 	checkNoAllocations(t, dir, []byte("pass\n"))
+}
+
+// The sender lends a slice to fill and then moves the whole packet.
+// The receiver extends its view to capacity. The inline array and the
+// record must retire as a single generation, even with two receivers.
+func TestPacketViewLedger(t *testing.T) {
+	benchmarkLedger(t, "viewpipe", func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "ok\n", func(g generation, word uint64) {
+			if (g.size != 4104 || g.id != word+1) && !t.Failed() {
+				t.Errorf("packet %d retired as %+v", word, g)
+			}
+		})
+		// One producer, four buffered packets and one per consumer.
+		if err != nil || stats.acquired != 1<<14 || stats.released != 1<<14 || stats.peakObjects > 7 || stats.resizes != 0 {
+			return fmt.Errorf("packet ledger %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
+// Both arms offer the same packet. Only the winning arm can transfer
+// its generation. The final close must not deliver another record.
+func TestSelectedPacketLedger(t *testing.T) {
+	benchmarkLedgerFiles(t, "packetselect", func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "ok\n", func(g generation, word uint64) {
+			if (g.size != 16 || g.id != word+1) && !t.Failed() {
+				t.Errorf("frame %d retired as %+v", word, g)
+			}
+		})
+		if err != nil || stats.acquired != 1<<15 || stats.released != 1<<15 || stats.peakObjects > 2 || stats.resizes != 0 {
+			return fmt.Errorf("selected packet ledger %+v: %v", stats, err)
+		}
+		return nil
+	}, "go.mod", "main.go", "frame/frame.go")
 }

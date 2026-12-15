@@ -25,6 +25,20 @@ class MeasurementTest(unittest.TestCase):
         orders = [tuple(measure.run_order(modes, i)) for i in range(6)]
         self.assertCountEqual(orders, itertools.permutations(modes))
 
+    def test_paired_change(self):
+        before = [0.009, 0.003, 0.006] * 10
+        after = [0.008, 0.002, 0.012] * 10
+        self.assertEqual(measure.paired_change(before, after),
+                         {"median": -1.0, "median_ci95": [-1.0, 6.0]})
+        self.assertEqual(measure.paired_change([0], [0.001]), {"median": 1.0})
+        with self.assertRaises(ValueError):
+            measure.paired_change([1], [1, 2])
+
+    def test_pair_order(self):
+        modes = ["baseline_ownership", "ownership"]
+        self.assertEqual(measure.run_order(modes, 0), modes)
+        self.assertEqual(measure.run_order(modes, 1), modes[::-1])
+
     def test_four_modes(self):
         modes = ("ordinary", "stock", "ownership", "baseline_ownership")
         orders = [measure.run_order(modes, i) for i in range(4)]

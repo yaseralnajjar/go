@@ -74,6 +74,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	// Expand only retained callers. A library can invoke a local or
 	// imported callback template even when other callers were omitted.
 	expandCallbacks(pkg, readTemplate)
+	expandRecordInitializers(pkg, readTemplate)
 	if base.Errors() != 0 {
 		return
 	}
@@ -360,7 +361,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		}
 		before := base.Errors()
 		if c.frame == nil && c.ownerSlots == nil {
-			c.joined = inferJoinedLoans(fn)
+			c.joined = inferJoinedLoans(fn, packets)
 		}
 		c.localBorrows = localBorrows(fn, c.joined)
 		c.recordStackViews()

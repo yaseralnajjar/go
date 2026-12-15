@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v66 | Required for wider use |
+| Area | Available in v67 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -35,6 +35,18 @@ The [Linux CI run for v63](https://github.com/yaseralnajjar/go/actions/runs/4960
 The [Linux CI run for v64](https://github.com/yaseralnajjar/go/actions/runs/49629613459) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [5db313c1](https://github.com/yaseralnajjar/go/commit/5db313c1b6027626fc949ea1cc256f9b84e16895). Later revisions require their own runs.
 
 The [Linux CI run for v65](https://github.com/yaseralnajjar/go/actions/runs/49646453961) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [d631de8a](https://github.com/yaseralnajjar/go/commit/d631de8a5f3c6f30d63fdbe158dea1effa2d815d). Later revisions require their own runs.
+
+The [Linux CI run for v66](https://github.com/yaseralnajjar/go/actions/runs/49658899308) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [9f029d51](https://github.com/yaseralnajjar/go/commit/9f029d5151d88538248d62645d33cf7e4424c07b). Later revisions require their own runs.
+
+**Borrowing and transferring records on v67.** A [record constructor](recordfields.go) can initialize scalar fields from parameters alongside a fixed slice allocation in another package. Preserve the original typed body for downstream checks. Evaluate argument effects once, even if a parameter is unused or copied to several fields. [Tests](recordfields_test.go) exercise forwarders, changed archive fingerprints and initialization order. [Release traces](packetreceive_linux_amd64_test.go) include panic while preparing an argument.
+
+A [producer](packet.go) can lend the inline array before sending a record. The [forward analysis](joinloan.go) and [backward audit](joinloanaudit.go) check the loan across branches and loop iterations. A [worker](packetreceive.go) can receive a record directly, in a range or in a select. The compiler introduces the slice header only on a successful receive. The worker can grow the slice and release that storage separately. A [fuzzer](packet_test.go) checked both loan analyses against a graph reachability model on 500,000 inputs.
+
+The [allocation ledger](ledger_linux_amd64_test.go) measured 16,384 messages with 4,096-byte arrays in a buffered pipeline and 32,768 messages offered on two channels in a select. The tests require one acquisition and release per message and bound simultaneous live records by the number of senders, receivers and queue slots.
+
+[Loop alignment](../ssagen/ownership.go) targets rotated two-block loops without calls, leaving profiled loops to the existing policy. The [benchmark harness](testdata/bench/measure.py) records compiler and linker fingerprints and compares paired execution times.
+
+Both compiler profiles passed 8,573 tests and subtests without skips. The 184 checked programs passed at all four GOAMD64 levels. The 736 ordinary executables matched Go 1.27.5 byte for byte. The [dependency run](testdata/compat/linux-amd64-v67-results.json) accepted 133 of 134 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Callbacks, filters and mutable views on v66.** A [returned closure](closureresult.go) can retain a loan of caller storage for the duration of its use. The compiler checks the [order of reads and writes](closureorder.go) and keeps captured string data alive until the last use. A [callback](callback.go) passed synchronously can travel through a chain of forwarding functions. Its environment becomes a set of ordinary parameters. A private generic copy retains its dictionary. The original shape and other callers keep their own calling conventions.
 

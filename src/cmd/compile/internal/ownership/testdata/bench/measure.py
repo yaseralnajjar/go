@@ -271,6 +271,8 @@ WORKLOADS = (
     ("searchfn", 1 << 18),
     ("reversefn", 1 << 22),
     ("filterfn", 1 << 22),
+    ("viewpipe", 1 << 14),
+    ("packetselect", 1 << 15),
     ("fillworker", 16777216),
     ("recordshift", 1 << 18),
     ("recoverbranch", 1 << 19),
@@ -364,6 +366,7 @@ def main():
         report["baseline_toolchain"] = subprocess.check_output([baseline, "version"], text=True).strip()
     if args.stock_go:
         report["stock_toolchain"] = subprocess.check_output([args.stock_go, "version"], text=True).strip()
+    if args.stock_go or baseline:
         report["affinity"] = sorted(os.sched_getaffinity(0))
         report["cpu"] = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                               if line.startswith("model name")), "unknown")
@@ -460,6 +463,16 @@ def median_interval(data):
     return None
 
 
+def paired_change(before, after):
+    """Keep the pair from each round together, including reversed runs."""
+    changes = [1000 * (b - a) for a, b in zip(before, after, strict=True)]
+    result = {"median": round(median(changes), 4)}
+    interval = median_interval(changes)
+    if interval:
+        result["median_ci95"] = [round(x, 4) for x in interval]
+    return result
+
+
 def scheduler_storage(go, app):
     # Count virtual zero-fill storage separately from the process RSS.
     # Older revisions embedded all channel slots in the first two symbols.
@@ -492,7 +505,7 @@ def measure(tools, source, samples, count, *, sampler_cpu=None):
         runs = {}
         compiles = {}
         links = {}
-        qualify = "stock" in tools
+        qualify = "stock" in tools or "baseline_ownership" in tools
         for mode, (go, compiler, flags) in tools.items():
             app = directory / mode
             # Multi-package fixtures have a private module and a leaf package.
@@ -524,7 +537,7 @@ def measure(tools, source, samples, count, *, sampler_cpu=None):
                 subprocess.run(links[mode], check=True)
                 check_output(linked, source)
             runs[mode] = []
-        if qualify and (directory / "ordinary").read_bytes() != (directory / "stock").read_bytes():
+        if "stock" in tools and (directory / "ordinary").read_bytes() != (directory / "stock").read_bytes():
             raise RuntimeError("ordinary executable differs from stock Go")
         for i in range(samples):
             for mode in run_order(tools, i):
@@ -574,6 +587,12 @@ def measure(tools, source, samples, count, *, sampler_cpu=None):
                 report[mode]["process_ms_median_ci95"] = [round(1000 * x, 3) for x in interval]
             if len(data) >= 100:
                 report[mode]["process_ms_p99"] = round(1000 * sorted(latency)[math.ceil(.99 * len(data)) - 1], 2)
+        if "baseline_ownership" in tools:
+            before, after = runs["baseline_ownership"], runs["ownership"]
+            report["ownership"]["paired_ms_change"] = {
+                key: paired_change([row[i] for row in before], [row[i] for row in after])
+                for key, i in (("elapsed", 2), ("cpu", 3))
+            }
     return report
 
 

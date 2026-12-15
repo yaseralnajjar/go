@@ -417,3 +417,37 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+// A direct method call through a selected view must be checked against
+// every possible backing array. The receiver is argument zero.
+func TestJoinedMethod(t *testing.T) {
+	const source = `package main
+type codec int
+func (k codec) put(b []byte) { if len(b)>0 {b[0]=byte(k)} }
+func (k codec) pair(b,c []byte) {if len(b)>0&&len(c)>0{b[0]=byte(k);c[0]++}}
+func run(flag bool)int{
+ left:=make([]byte,1)
+ right:=make([]byte,1)
+ var dst []byte
+ if flag{dst=left}else{dst=right}
+ `
+	for _, tc := range []struct{ name, body string }{
+		{"write", "codec(42).put(dst)"},
+		{"aliases first", "codec(42).pair(dst,left)"},
+		{"aliases second", "codec(42).pair(dst,right)"},
+		{"defer", "defer codec(42).put(dst)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", source+tc.body+`
+ return int(left[0])+int(right[0])
+}
+func main(){if run(true)==42&&run(false)==42{println("ok")}}`)
+			if tc.name == "write" {
+				checkProfiles(t, dir, "ok\n")
+			} else {
+				rejectProfiles(t, dir)
+			}
+		})
+	}
+}

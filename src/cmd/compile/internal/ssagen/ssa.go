@@ -7145,6 +7145,8 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 			p := s.pp.Prog(obj.APCALIGNMAX)
 			p.From.SetConst(hotAlign)
 			p.To.SetConst(hotRequire)
+		} else if hotAlign > 0 && base.Flag.Ownership && ownershipAlignLoop(b) {
+			s.pp.Prog(obj.APCALIGN).From.SetConst(32)
 		}
 
 		s.bstart[b.ID] = s.pp.Next
