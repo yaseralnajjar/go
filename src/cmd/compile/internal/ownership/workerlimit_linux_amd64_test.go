@@ -65,7 +65,7 @@ func TestWorkerBoundProof(t *testing.T) {
 		{"scope", "n:=size();if n<0{if n>64{return}};for i:=range n{go send(c,i)}", false},
 		{"changed", "n:=size();if n>64{return};n=65;for i:=range n{go send(c,i)}", false},
 		{"borrowed", "n:=size();if n>64{return};change(&n);for i:=range n{go send(c,i)}", false},
-		{"total", "n:=size();if n>64{return};for i:=range n{go send(c,i)};go signal(c)", false},
+		{"total", "n:=size();if n>64{return};for i:=range n{go send(c,i)};go signal(c)", true},
 		{"narrow", "n:=size();if uint8(n)>32{return};for i:=range n{go send(c,i)}", false},
 		{"disjunction", "n:=size();if n>64&&n<80{return};for i:=range n{go send(c,i)}", false},
 		{"negative mask", "n:=size() & -2;for i:=range n{go send(c,i)}", false},
@@ -159,4 +159,61 @@ func main(){
  if (<-a - <-b) * <-a == 72 {println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestConditionalReceive(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"worker", `func w(c chan int,yes bool){if yes && <-c==1{c<-1}}
+func main(){c:=make(chan int);go w(c,true);c<-1;if <-c==1{println("ok")}}`},
+		{"skip worker", `func w(c chan int,yes bool){if yes&&<-c==1{return};c<-4}
+func main(){c:=make(chan int);go w(c,false);if <-c==4{println("ok")}}`},
+		{"nested", `func w(c chan int){c<-1;c<-2;c<-3;c<-4}
+func main(){
+	c:=make(chan int)
+	go w(c)
+	if <-c==1 && (<-c==2 || <-c==0) && <-c==3 {if <-c==4{println("ok")}}
+}`},
+		{"alternatives", `func w(c chan bool){c<-false;c<-true;c<-false}
+func main(){
+	c:=make(chan bool)
+	go w(c)
+	if <-c && <-c || <-c && !<-c {println("ok")}
+}`},
+		{"order", `func w(c chan int){c<-1;c<-5;c<-3}
+func main(){c:=make(chan int);go w(c);if <-c!=0 && <-c - <-c==2{println("ok")}}`},
+		{"effect", `func take(n *int)bool{*n++;return *n==1}
+func w(c chan int){c<-7}
+func main(){c:=make(chan int);go w(c);n:=0;if take(&n)&&<-c==7&&n==1{println("ok")}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.source)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+// The exchange may not move ahead of an effect in the same operand.
+// A conditional pointer receive still needs a named owner.
+func TestRejectEffectfulReceive(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"call", `func f()int{println("first");return 1}
+func w(c chan int,b bool){if b&&f()+<-c==1{println("ok")}}
+func main(){c:=make(chan int);go w(c,true);c<-0}`},
+		{"pointer", `func w(c chan *int,b bool){if b&&*<-c==1{println("ok")}}
+func main(){c:=make(chan *int);go w(c,true);p:=new(int);c<-p}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.body)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("expected rejection: %v %s", err, out)
+				}
+			}
+		})
+	}
 }

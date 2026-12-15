@@ -199,3 +199,11 @@ func TestOwnershipChannelTable(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnershipWorkerGrowth(t *testing.T) {
+	for i := range 3 {
+		if !runtime.OwnershipTestWorkerGrowth() {
+			t.Fatalf("unstable worker or wait node in round %d", i)
+		}
+	}
+}

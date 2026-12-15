@@ -54,14 +54,14 @@ func ownershipTryParallel(current, next *g, launched uint64, index uint) bool {
 	if next == nil || next == &ownershipMainG {
 		return false
 	}
-	slot := (next.goid - 1) & ownershipWorkerMask
-	if next == current || next.goid == 0 || next.goid > launched || next != &ownershipWorkerG[slot] ||
+	worker := ownershipWorkerAt(next.goid - 1)
+	if next == current || next.goid == 0 || next.goid > launched || next != &worker.g ||
 		atomic.Load(ownershipStatus(next)) != _Grunnable {
 		ownershipFatal()
 	}
-	own := &ownershipHandoff.worker[slot]
+	own := &worker.box
 	if next.stack.lo == 0 {
-		if ownershipHandoff.compute&(uint64(1)<<slot) == 0 {
+		if !worker.compute {
 			return false
 		}
 		if own.state != ownershipIdle || own.payload != nil {
@@ -101,9 +101,9 @@ func ownershipTryParallel(current, next *g, launched uint64, index uint) bool {
 //go:nowritebarrierrec
 func ownershipCompute() bool {
 	gp := getg()
-	slot := (gp.goid - 1) & ownershipWorkerMask
-	own := &ownershipHandoff.worker[slot]
-	if gp != &ownershipWorkerG[slot] || own.state != ownershipIdle || own.payload != nil {
+	worker := ownershipWorkerAt(gp.goid - 1)
+	own := &worker.box
+	if gp != &worker.g || own.state != ownershipIdle || own.payload != nil {
 		ownershipFatal()
 	}
 	if ownershipOnHelper() {
@@ -136,7 +136,7 @@ func ownershipServe(t *ownershipThread) {
 		if id == ownershipStop {
 			return
 		}
-		gp := &ownershipWorkerG[(id-1)&ownershipWorkerMask]
+		gp := &ownershipWorkerAt(uint64(id) - 1).g
 		if gp.goid != uint64(id) {
 			ownershipFatal()
 		}

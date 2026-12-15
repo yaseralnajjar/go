@@ -219,13 +219,13 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 				return
 			}
 			site.batch = batch
-			site.count = ownershipabi.MaxWorkers
+			site.count = ownershipabi.InlineWorkers
 		}
 		// One pool per outermost loop, including nested batches.
 		if cyclic || site.batch != nil {
 			w.stackLoops[outer] = true
 		}
-		if site.count > ownershipabi.MaxWorkers-occupied {
+		if site.count > ownershipabi.MaxWorkerID-occupied || site.count > ownershipabi.MaxWorkerID-total {
 			reject(s, "too many direct worker spawns")
 			return
 		}
@@ -299,7 +299,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			site.batch.split(c.fn, loop)
 		}
 		if cyclic {
-			if done != cycle.done || site.count != min(cycle.count, ownershipabi.MaxWorkers) || len(site.slots) != 1 {
+			if done != cycle.done || site.count != min(cycle.count, ownershipabi.InlineWorkers) || len(site.slots) != 1 {
 				reject(s, "repeated WaitGroup requires a private completion channel")
 				return
 			}

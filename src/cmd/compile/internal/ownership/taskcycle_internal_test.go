@@ -131,7 +131,7 @@ func FuzzCycleAccounting(f *testing.F) {
 	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
 	f.Fuzz(func(t *testing.T, plan, launch, capacity, drain int64) {
 		c, outer, checks := testCycle(sym, typ, plan, launch, capacity, drain)
-		want := plan >= 1 && plan <= ownershipabi.MaxWorkers && launch == plan && capacity == launch && drain == launch
+		want := plan >= 1 && plan <= ownershipabi.InlineWorkers && launch == plan && capacity == launch && drain == launch
 		if got := c.valid(outer, &checks, &checker{}); got != want {
 			t.Fatalf("plan=%d launch=%d capacity=%d drain=%d: got %t", plan, launch, capacity, drain, got)
 		}

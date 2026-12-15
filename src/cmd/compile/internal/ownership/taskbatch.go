@@ -19,7 +19,7 @@ import (
 const maxTasks = math.MaxInt32
 
 // An isolated range followed by Wait can drain the private result channel
-// at each full batch. At the start of iteration i, i%MaxWorkers captures
+// at each full batch. At the start of iteration i, i%InlineWorkers captures
 // are outstanding. The next store thus always uses a free slot. The range
 // and every value sent to a worker keep their original index.
 type taskBatch struct {
@@ -75,7 +75,7 @@ func independentTask(task *ir.Func) bool {
 
 func (g *taskGroup) batchWait(call ir.Node, checks *taskChecks, count int64, trips ir.Node) ir.Node {
 	pos := call.Pos()
-	width := int64(ownershipabi.MaxWorkers)
+	width := int64(ownershipabi.InlineWorkers)
 	wait := func(n ir.Node) *ir.RangeStmt {
 		body := g.receive(pos, checks, count)
 		return typecheck.Stmt(ir.NewRangeStmt(pos, nil, nil, n, body, false)).(*ir.RangeStmt)
@@ -112,38 +112,38 @@ func (b *taskBatch) valid(loop *ir.RangeStmt, next ir.Node, site *workerSite, ch
 // A repeated batch has two backedges. The inner one reuses a capture
 // slot after a full drain. The outer one must also account for the tail.
 func (b *taskBatch) validDrains(loop *ir.RangeStmt, count int64, dynamic bool, checks *taskChecks) bool {
-	if b.limit != count || count <= ownershipabi.MaxWorkers || count > maxTasks ||
+	if b.limit != count || count <= ownershipabi.InlineWorkers || count > maxTasks ||
 		b.done == nil || checks.waits[b.tail] != b.done ||
 		b.full == nil || b.tail == nil || b.full == b.tail || b.full.Label != nil || b.tail.Label != nil {
 		return false
 	}
 	for _, wait := range []*ir.RangeStmt{b.full, b.tail} {
-		d := taskCycle{done: b.done, count: ownershipabi.MaxWorkers, wait: wait}
+		d := taskCycle{done: b.done, count: ownershipabi.InlineWorkers, wait: wait}
 		if !d.validDrain(checks) {
 			return false
 		}
 	}
-	if bound(b.full.X, -1) != ownershipabi.MaxWorkers {
+	if bound(b.full.X, -1) != ownershipabi.InlineWorkers {
 		return false
 	}
 	if !dynamic {
-		return workerIterations(loop) == b.limit && bound(b.tail.X, -1) == b.limit%ownershipabi.MaxWorkers
+		return workerIterations(loop) == b.limit && bound(b.tail.X, -1) == b.limit%ownershipabi.InlineWorkers
 	}
 	mod, ok := b.tail.X.(*ir.BinaryExpr)
-	return ok && mod.Y != nil && mod.Op() == ir.OMOD && mod.X == loop.X && mod.X.Op() == ir.ONAME && len(mod.Y.Init()) == 0 && bound(mod.Y, -1) == ownershipabi.MaxWorkers
+	return ok && mod.Y != nil && mod.Op() == ir.OMOD && mod.X == loop.X && mod.X.Op() == ir.ONAME && len(mod.Y.Init()) == 0 && bound(mod.Y, -1) == ownershipabi.InlineWorkers
 }
 
 func batchIndex(index ir.Node) ir.Node {
 	pos := index.Pos()
 	i := typecheck.Conv(index, types.Types[types.TINT])
-	return typecheck.Expr(ir.NewBinaryExpr(pos, ir.OAND, i, ir.NewInt(pos, ownershipabi.MaxWorkers-1)))
+	return typecheck.Expr(ir.NewBinaryExpr(pos, ir.OAND, i, ir.NewInt(pos, ownershipabi.InlineWorkers-1)))
 }
 
 func (b *taskBatch) split(fn *ir.Func, loop *ir.RangeStmt) {
 	pos := loop.Pos()
 	b.loop = loop
 	b.slot = typecheck.TempAt(pos, fn, types.Types[types.TINT])
-	last := ir.NewBinaryExpr(pos, ir.OEQ, b.slot, ir.NewInt(pos, ownershipabi.MaxWorkers-1))
+	last := ir.NewBinaryExpr(pos, ir.OEQ, b.slot, ir.NewInt(pos, ownershipabi.InlineWorkers-1))
 	b.gate = typecheck.Stmt(ir.NewIfStmt(pos, last, ir.Nodes{b.full}, nil)).(*ir.IfStmt)
 	loop.Body.Append(b.gate)
 }
@@ -152,11 +152,11 @@ func (b *taskBatch) split(fn *ir.Func, loop *ir.RangeStmt) {
 // and the branch must all use one snapshot, taken before any arguments.
 // No other statement can write the slot or bypass the branch.
 func (b *taskBatch) validSplit(w *workerPlan, site *workerSite) bool {
-	const mask = ownershipabi.MaxWorkers - 1
+	const mask = ownershipabi.InlineWorkers - 1
 	r, g := b.loop, b.gate
 	if r == nil || g == nil || r.Key == nil || r.Key != site.index || len(r.Body) != 2 || r.Body[1] != g ||
 		len(g.Init()) != 0 || len(g.Body) != 1 || g.Body[0] != b.full || len(g.Else) != 0 ||
-		site.count != ownershipabi.MaxWorkers || b.slot == nil || !b.slot.AutoTemp() || b.slot.Addrtaken() || b.slot.Type() != types.Types[types.TINT] {
+		site.count != ownershipabi.InlineWorkers || b.slot == nil || !b.slot.AutoTemp() || b.slot.Addrtaken() || b.slot.Type() != types.Types[types.TINT] {
 		return false
 	}
 	cond, ok := g.Cond.(*ir.BinaryExpr)

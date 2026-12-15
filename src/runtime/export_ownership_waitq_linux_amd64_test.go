@@ -58,16 +58,33 @@ func OwnershipChoose(ready, seed uint64) int {
 // The ordinary Go test runner never starts the checked scheduler. Use
 // its dormant records to exercise the real park, probe and unlink logic
 // without a scheduler context switch.
+// Keep a compact model with byte-sized IDs while exercising real
+// selectors across block boundaries, including IDs with equal low bytes.
+const ownershipTestMain = 65
+
+var ownershipTestBlocks [512 - 64]ownershipWorker
+
+func ownershipTestID(id uint8) uint32 {
+	if id == ownershipTestMain {
+		return ownershipMainSelector
+	}
+	if id > 56 {
+		return [...]uint32{63, 64, 65, 128, 129, 256, 257, 512}[id-57]
+	}
+	return uint32(id)
+}
+
 func ownershipTestSelector(id uint8) (*ownershipSelection, *ownershipMailbox) {
-	if id == ownershipMainSelector {
+	if id == ownershipTestMain {
 		return &ownershipHandoff.mainSelect, &ownershipHandoff.main
 	}
-	return &ownershipHandoff.workerSelect[id-1], &ownershipHandoff.worker[id-1]
+	worker := ownershipWorkerAt(uint64(ownershipTestID(id)) - 1)
+	return &worker.selection, &worker.box
 }
 
 // Distinct payload addresses let the model check the selected case
 // even with two sends from one worker on the same channel.
-var ownershipTestOffers [ownershipMainSelector + 1][2]struct {
+var ownershipTestOffers [ownershipTestMain + 1][2]struct {
 	header notInHeap
 	value  uintptr
 }
@@ -80,14 +97,23 @@ func OwnershipTestSelectReset() {
 	h.selectors = ownershipSelectorQueue{}
 	h.selectState = 1
 	ownershipChannels.base, ownershipChannels.count = nil, 0
-	for id := uint8(1); id <= ownershipMainSelector; id++ {
+	ownershipTestBindWorkers()
+	for id := uint8(1); id <= ownershipTestMain; id++ {
 		s, box := ownershipTestSelector(id)
 		*s = ownershipSelection{}
 		*box = ownershipMailbox{}
 	}
+	ownershipWorkerBlocks = [32]*ownershipWorker{}
+}
+
+func ownershipTestBindWorkers() {
+	ownershipWorkerBlocks[6] = &ownershipTestBlocks[0]
+	ownershipWorkerBlocks[7] = &ownershipTestBlocks[64]
+	ownershipWorkerBlocks[8] = &ownershipTestBlocks[192]
 }
 
 func OwnershipTestSelectPointers() {
+	ownershipTestBindWorkers()
 	ownershipChannels.base = &ownershipTestChannels[0]
 	ownershipChannels.count = uintptr(len(ownershipTestChannels))
 	for i := 1; i < len(ownershipTestChannels); i += 2 {
@@ -98,7 +124,7 @@ func OwnershipTestSelectPointers() {
 func OwnershipTestSelectToggle(id uint8, send, recv uint32) bool {
 	s, box := ownershipTestSelector(id)
 	if s.queued {
-		ownershipUnselect(id)
+		ownershipUnselect(ownershipTestID(id))
 		s.queued = false
 		box.state = ownershipCancelled
 		s.clearOffers()
@@ -116,7 +142,7 @@ func OwnershipTestSelectToggle(id uint8, send, recv uint32) bool {
 		s.values[0], s.values[63] = uint64(id), uint64(id)
 	}
 	box.ownershipWait = ownershipWait{state: ownershipSelecting}
-	ownershipSelectPut(id)
+	ownershipSelectPut(ownershipTestID(id))
 	return true
 }
 
@@ -126,14 +152,14 @@ func OwnershipTestSelectPeer(channel uint32, sending, claim bool) uint8 {
 	if box == nil && gp == nil {
 		return 0
 	}
-	for id := uint8(1); id <= ownershipMainSelector; id++ {
+	for id := uint8(1); id <= ownershipTestMain; id++ {
 		s, w := ownershipTestSelector(id)
 		if box != w {
 			continue
 		}
 		expected := &ownershipMainG
-		if id != ownershipMainSelector {
-			expected = &ownershipWorkerG[id-1]
+		if id != ownershipTestMain {
+			expected = &ownershipWorkerAt(uint64(ownershipTestID(id)) - 1).g
 		}
 		if gp != expected || claim == s.queued {
 			return 255
@@ -165,18 +191,18 @@ func OwnershipTestSelectPeer(channel uint32, sending, claim bool) uint8 {
 
 func OwnershipTestSelectOrder(order []uint8) bool {
 	q := &ownershipHandoff.selectors
-	var prev uint8
+	var prev uint32
 	for _, id := range order {
 		s, _ := ownershipTestSelector(id)
 		if s.channels[0]&1 != 0 && (s.offered != 1|1<<63 || s.offers[0] != &ownershipTestOffers[id][0].header || s.offers[63] != &ownershipTestOffers[id][1].header) {
 			return false
 		}
-		if q.next[prev] != id || q.prev[id] != prev {
+		if ownershipSelectorLinks(prev).next != ownershipTestID(id) || s.links.prev != prev {
 			return false
 		}
-		prev = id
+		prev = ownershipTestID(id)
 	}
-	return q.next[prev] == 0 && q.prev[0] == prev
+	return ownershipSelectorLinks(prev).next == 0 && q.prev == prev
 }
 
 // Exercise real table storage, including holes left by an early return.
@@ -226,4 +252,27 @@ func OwnershipTestChannelTable(count uintptr) bool {
 
 func OwnershipTestChannelsRetired() bool {
 	return ownershipChannels.base == nil && ownershipChannels.count == 0
+}
+
+// Check forward and reverse lookup while extending the table. Retain a
+// reference to each earlier block across all subsequent allocations.
+func OwnershipTestWorkerGrowth() bool {
+	defer ownershipReleaseWorkers()
+	for n := uint64(64); n <= 2048; n *= 2 {
+		ownershipGrowWorkers(n)
+		for i := n; i < n*2; i++ {
+			w := ownershipWorkerAt(i)
+			if w.entry != 0 {
+				return false
+			}
+			w.entry = int(i) + 1
+		}
+		for i := uint64(0); i < n*2; i++ {
+			w := ownershipWorkerAt(i)
+			if i >= 64 && w.entry != int(i)+1 || ownershipWaitOwner(&w.wait.link) != w {
+				return false
+			}
+		}
+	}
+	return true
 }

@@ -155,6 +155,11 @@ func (ctxt *Link) checkOwnershipText() {
 	main := ldr.Lookup("main.main", sym.SymVerABIInternal)
 	inits := ldr.Lookup("runtime.ownershipInits", 0)
 	workerG := ldr.Lookup("runtime.ownershipWorkerG", 0)
+	workerAt, waitOwner := lookup("WorkerAt"), lookup("WaitOwner")
+	growWorkers, releaseWorkers := lookup("GrowWorkers"), lookup("ReleaseWorkers")
+	blocks := ldr.Lookup("runtime.ownershipWorkerBlocks", 0)
+	overflow := ldr.Lookup("runtime.ownershipOverflow", 0)
+	next, links := lookup("Next"), lookup("SelectorLinks")
 	state := ldr.Lookup("runtime.ownershipHandoff", 0)
 	aux := ldr.Lookup("runtime.ownershipAux", 0)
 	parallel, fork, join := lookup("TryParallel"), lookup("Fork"), lookup("Join")
@@ -174,7 +179,7 @@ func (ctxt *Link) checkOwnershipText() {
 	callers := map[loader.Sym][]loader.Sym{
 		gogo: {dispatch, park}, run: {entry}, dispatch: {run},
 		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack}, openStack: {allocStack, stackCheck}, stackTarget: {stackCheck},
-		stackLimit: {allocStack, freeStack, stackCheck}, reserveStack: {allocStack},
+		workerAt: {stackLimit}, stackLimit: {allocStack, freeStack, stackCheck}, reserveStack: {allocStack},
 	}
 	var dataUsers map[loader.Sym][]loader.Sym
 	mainGUsers := []loader.Sym{run, allocStack, freeStack, stackCheck, stackLimit}
@@ -224,7 +229,12 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[spawn] = []loader.Sym{main}
 		callers[shared] = []loader.Sym{main, adapter}
 		callers[ready] = []loader.Sym{core, ptrCore, schedule, closeChan}
-		callers[publish], callers[take] = []loader.Sym{schedule, ready}, []loader.Sym{schedule}
+		callers[publish], callers[take] = []loader.Sym{schedule, ready, next}, []loader.Sym{next}
+		callers[next] = []loader.Sym{schedule}
+		callers[growWorkers], callers[releaseWorkers] = []loader.Sym{spawn}, []loader.Sym{schedule}
+		callers[waitOwner] = []loader.Sym{waitMatch}
+		callers[links] = []loader.Sym{lookup("SelectPut"), lookup("Unselect"), selectPeer}
+		callers[workerAt] = []loader.Sym{stackLimit, selection, selectPeer, links, schedule, parallel, serve, compute, workerExchange, ptrWorker, waitMatch, waitCancel, caller, spawn, workerID}
 		callers[put], callers[get] = []loader.Sym{publish}, []loader.Sym{take}
 		ctxt.checkOwnershipQueueLeaf(get, "run", "67e45102cb6231610ca12a909a05bae313c774fa79728fc735ac4d891e3c91c3")
 		ctxt.checkOwnershipQueueLeaf(put, "run", "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941")
@@ -262,14 +272,16 @@ func (ctxt *Link) checkOwnershipText() {
 			waitState:    {waitMatch, waitCancel, schedule},
 			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel),
 			record:       {main, adapter},
-			workerG:      {selection, selectPeer, schedule, parallel, serve, compute, workerExchange, ptrWorker, waitMatch, caller},
-			state:        {entry, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
+			workerG:      {workerAt, waitOwner},
+			blocks:       {workerAt, growWorkers, releaseWorkers, waitOwner},
+			overflow:     {publish, next},
+			state:        {entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
 		}
 		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, stackLimit, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer}
 	}
-	var channelReleases int
+	var channelReleases, workerReleases, workerGrowth int
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
-	var matchWakes, cancelWakes, launchPuts, wakePuts int
+	var matchWakes, cancelWakes, launchPuts, wakePuts, refills int
 	var forks, joins, childCalls, returns, yields int
 	var serves, stops, requests, waits, completions, acknowledgments, shutdowns int
 	cpuCheck := lookup("CheckCPU")
@@ -449,6 +461,8 @@ func (ctxt *Link) checkOwnershipText() {
 				case publish:
 					if s == schedule {
 						launchPuts++
+					} else if s == next {
+						refills++
 					} else {
 						wakePuts++
 					}
@@ -462,6 +476,10 @@ func (ctxt *Link) checkOwnershipText() {
 					waitTakes++
 				case waitRemove:
 					waitRemoves++
+				case growWorkers:
+					workerGrowth++
+				case releaseWorkers:
+					workerReleases++
 				case releaseChannels:
 					channelReleases++
 				case spawn:
@@ -499,11 +517,19 @@ func (ctxt *Link) checkOwnershipText() {
 		compute != 0 && ldr.AttrReachable(compute) && yields != 1) {
 		Exitf("ownership: incomplete or duplicate parallel worker transitions")
 	}
-	if handoff && (matchWakes != wantWakes || cancelWakes != 1 || launchPuts != 3 || wakePuts != 1) {
+	if handoff && (matchWakes != wantWakes || cancelWakes != 1 || launchPuts != 3 || wakePuts != 1 || refills != 1) {
 		Exitf("ownership: incomplete or duplicate runnable publication")
 	}
 	if handoff && (puts != 1 || gets != 1) {
 		Exitf("ownership: native run queue requires one direct publisher and consumer")
+	}
+	// Dead code elimination can remove both the last launch and its
+	// storage helpers. Diagnose the missing launch first.
+	if handoff && spawnCalls == 0 {
+		Exitf("ownership: no reachable worker launch in main")
+	}
+	if handoff && (workerReleases != 2 || workerGrowth != 1) {
+		Exitf("ownership: incomplete worker storage lifecycle")
 	}
 	if handoff && channelReleases != 1 {
 		Exitf("ownership: scheduler must release shared channel storage exactly once")
@@ -515,9 +541,6 @@ func (ctxt *Link) checkOwnershipText() {
 		Exitf("ownership: generated code requires unsupported function %s", ldr.SymName(unsupported))
 	}
 	if handoff {
-		if spawnCalls == 0 {
-			Exitf("ownership: no reachable worker launch in main")
-		}
 		if spawnCalls > len(workers) || adapterCalls != 1 {
 			Exitf("ownership: inconsistent worker launches and adapter calls")
 		}
@@ -832,6 +855,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.(*ownershipSelection).clearOffers", "runtime.ownershipSelectPut", "runtime.ownershipUnselect", "runtime.ownershipSelectionSlot", "runtime.ownershipSelectPeer", "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipNext", "runtime.ownershipSelectorLinks", "runtime.ownershipGrowWorkers", "runtime.ownershipWaitOwner", "runtime.ownershipReleaseWorkers":
+		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipTake":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipPublish", "runtime.runqget", "runtime.runqputbatch":
@@ -840,7 +865,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack", "runtime.ownershipOpenStack", "runtime.ownershipReserveStack":
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget", "runtime.ownershipStackLimit":
+	case "runtime.ownershipWorkerAt", "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget", "runtime.ownershipStackLimit":
 		return ownershipUserStacks() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

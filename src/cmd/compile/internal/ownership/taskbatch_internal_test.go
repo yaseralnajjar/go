@@ -18,7 +18,7 @@ import (
 // the launches left over, including zero for an exact multiple.
 func FuzzTaskBatch(f *testing.F) {
 	initReleaseTestTypes()
-	const width = ownershipabi.MaxWorkers
+	const width = ownershipabi.InlineWorkers
 	for _, n := range []int64{-1, 0, 1, width, width + 1, 2*width - 1, 2 * width, 2*width + 1, math.MaxInt32, 1 << 31} {
 		f.Add(n, n, int64(width), n%width)
 		f.Add(n, n-1, int64(width), n%width)
@@ -47,7 +47,7 @@ func FuzzTaskBatch(f *testing.F) {
 
 func TestTaskBatchAudit(t *testing.T) {
 	initReleaseTestTypes()
-	const width = ownershipabi.MaxWorkers
+	const width = ownershipabi.InlineWorkers
 	pkg := types.NewPkg("task.batch.audit", "batchaudit")
 	pos := src.NoXPos
 	word := types.Types[types.TINT]

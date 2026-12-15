@@ -594,8 +594,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		c.value(n.Y)
 		n.Y = c.shiftCount(n.AsOp, n.Y)
 	case *ir.IfStmt:
-		c.receiveCondition(n)
-		c.value(n.Cond)
+		c.checkCondition(n)
 		c.branches(n)
 	case *ir.SelectStmt:
 		return c.selectStmt(n)

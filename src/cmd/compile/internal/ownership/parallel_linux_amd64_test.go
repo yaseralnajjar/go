@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"fmt"
 	"internal/testenv"
 	"os"
 	"path/filepath"
@@ -230,9 +231,16 @@ func requireWorkerTrace(t *testing.T) {
 // them must complete their jobs before reassignment. Pending launches
 // return to the scheduler in queue order, including the failed one.
 func TestParallelBatch(t *testing.T) {
+	for _, workers := range []int{12, 260} {
+		t.Run(fmt.Sprint(workers), func(t *testing.T) { checkParallelBatch(t, workers) })
+	}
+}
+
+func checkParallelBatch(t *testing.T, workers int) {
+	t.Helper()
 	requireWorkerTrace(t)
 	dir := setup(t)
-	write(t, dir, "main.go", parallelProgram+`type page [2049]int
+	write(t, dir, "main.go", fmt.Sprintf(parallelProgram+`type page [2049]int
 func work(c chan *page, i int){
 	p:=new(page)
 	for j:=range iterations{i+=j}
@@ -241,13 +249,13 @@ func work(c chan *page, i int){
 }
 func main(){
 	c:=make(chan *page)
-	for i:=range 12{go work(c,i)}
-	for i:=range 12{
+	for i:=range %d{go work(c,i)}
+	for i:=range %d{
 		p:=<-c
 		if p[2048]!=i+totalWork{return}
 	}
 	println("pass")
-}`)
+}`, workers, workers))
 	if out, err := build(t, dir, "-ownership"); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
@@ -286,7 +294,7 @@ func main(){
 					continue
 				}
 				jobs := strings.Count(s, "mmap(NULL, 16392,")
-				if jobs == 0 || tc.inject == "" && jobs != 3 || strings.Contains(s, "munmap(") || !strings.Contains(s, "exit(0)") {
+				if jobs == 0 || tc.inject == "" && jobs != workers/4 || strings.Contains(s, "munmap(") || !strings.Contains(s, "exit(0)") {
 					t.Fatalf("unexpected helper lifetime: %s", s)
 				}
 				helperJobs += jobs
@@ -301,7 +309,7 @@ func main(){
 			}
 			if len(files) != want || (tc.inject == "") != (failed == 0) ||
 				strings.Count(parent, "clone(") != len(files)-1+failed ||
-				strings.Count(parent, "mmap(NULL, 16392,")+helperJobs != 12 || strings.Count(parent, ", 16392)") != 12 {
+				strings.Count(parent, "mmap(NULL, 16392,")+helperJobs != workers || strings.Count(parent, ", 16392)") != workers {
 				t.Fatalf("%d traces, unexpected allocation or thread count: %s", len(files), parent)
 			}
 		})

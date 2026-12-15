@@ -148,7 +148,7 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 			return false
 		}
 	} else {
-		if p.count > ownershipabi.MaxWorkers || !p.validDrain(checks) {
+		if p.count > ownershipabi.InlineWorkers || !p.validDrain(checks) {
 			return false
 		}
 		if trips != nil && p.wait.X != trips || trips == nil && bound(p.wait.X, -1) != p.count {

@@ -82,8 +82,8 @@ func main() {
 
 func TestWorkerRangeReject(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
-		{"for i := range 65 { go send(c,i) }", "too many direct worker spawns"},
-		{"go send(c,0); for i := range 64 { go send(c,i) }", "too many direct worker spawns"},
+		{"for i := range 1<<31-1 { go send(c,i) }", "too many direct worker spawns"},
+		{"go send(c,0); for i := range 1<<31-2 { go send(c,i) }", "too many direct worker spawns"},
 		{"n:=2; n++; for i := range n { go send(c,i) }", "bounded integer"},
 		{"var i int; for i = range 2 { go send(c,i) }", "fresh index"},
 		{"for range 0 { go send(c,0) }", "bounded integer"},

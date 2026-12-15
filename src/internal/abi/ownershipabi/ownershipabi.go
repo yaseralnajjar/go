@@ -19,12 +19,15 @@ const (
 	MaxStackGrowth = 1 << 30
 )
 
-// Each live worker has a unique physical slot in the local P ring.
+// Independent WaitGroup tasks reuse the inline worker slots in batches.
+// Direct spawns have dense physical IDs and can grow beyond those slots.
+// Keep room for main in the signed 32-bit native queue count.
 // Channel IDs are independent of these reusable slots. The compiler
 // assigns one dense ID per shared handle, including joins. Counts must
 // be representable as an int even when cross-compiling on a 32-bit host.
 const (
-	MaxWorkers        = 64
+	InlineWorkers     = 64 // inline storage and independent batch size
+	MaxWorkerID       = 1<<31 - 2
 	MaxWorkerChannels = 7 // three object flag bits
 	MaxChannels       = 1<<31 - 1
 	InlineChannels    = 4

@@ -64,16 +64,16 @@ func TestJoinedWorkerReuse(t *testing.T) {
 	}
 }
 
-func TestUnjoinedWorkerLimit(t *testing.T) {
+func TestUnjoinedWorkerGrowth(t *testing.T) {
 	for _, start := range []string{
 		"var other sync.WaitGroup;other.Go(add)",
 		"ch:=make(chan int);go func(){<-ch}()",
 	} {
 		t.Run(start, func(t *testing.T) {
 			dir := setup(t)
-			end := ""
+			end := "if count.Load()==127*42{println(\"ok\")}"
 			if strings.Contains(start, "other") {
-				end = "other.Wait()"
+				end = "other.Wait();if count.Load()==128*42{println(\"ok\")}"
 			}
 			write(t, dir, "main.go", waitGroupSource+fmt.Sprintf(`
  %s
@@ -83,12 +83,7 @@ func TestUnjoinedWorkerLimit(t *testing.T) {
  wg.Wait()
  %s
 }`, start, end))
-			if out, err := build(t, dir); err != nil {
-				t.Fatalf("ordinary: %v %s", err, out)
-			}
-			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "too many direct worker spawns") || strings.Contains(out, "internal compiler error") {
-				t.Fatalf("expected rejection of live workers: %v %s", err, out)
-			}
+			checkProfiles(t, dir, "ok\n")
 		})
 	}
 }

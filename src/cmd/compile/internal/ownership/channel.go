@@ -479,42 +479,52 @@ func (c *checker) discardQueued(ch *localChannel, n ir.Node, pair *ir.AssignList
 	return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body))
 }
 
-// Lift the unconditional prefix of scalar receives in source order.
-// A true result means evaluating the remainder of this operand cannot
-// read mutable storage, cause a fault, or change control flow. Only
-// then may another receive move ahead of it.
-func (c *checker) receiveCondition(n *ir.IfStmt) {
+// Lift the unconditional prefix of scalar receives in evaluation order.
+// A true result means the remainder of this operand cannot read mutable
+// storage, cause a fault, or change control flow. Only then can the next
+// receive run ahead of it. Each short-circuit operand starts a new prefix.
+func (c *checker) checkCondition(n *ir.IfStmt) {
 	if len(c.shared) == 0 {
+		c.value(n.Cond)
 		return
 	}
-	var lift func(*ir.Node) bool
-	lift = func(arg *ir.Node) bool {
+	type conditional struct {
+		operand *ir.Node
+		init    ir.Nodes
+	}
+	var pending []conditional
+	var lift func(*ir.Node, *ir.Nodes) bool
+	lift = func(arg *ir.Node, init *ir.Nodes) bool {
 		if len((*arg).Init()) != 0 {
 			return false
 		}
 		switch v := (*arg).(type) {
 		case *ir.LogicalExpr:
-			lift(&v.X)
-			// The right operand is conditional.
+			lift(&v.X, init)
+			var rhs ir.Nodes
+			lift(&v.Y, &rhs)
+			if len(rhs) != 0 {
+				pending = append(pending, conditional{&v.Y, rhs})
+			}
 		case *ir.BinaryExpr:
-			if !lift(&v.X) {
+			if !lift(&v.X, init) {
 				return false
 			}
 			switch v.Op() {
 			case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OANDNOT, ir.OOR, ir.OXOR,
 				ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGE, ir.OGT:
-				return scalar(v.Type()) && lift(&v.Y)
+				return scalar(v.Type()) && lift(&v.Y, init)
 			}
 		case *ir.UnaryExpr:
 			if v.Op() == ir.ONOT {
-				return lift(&v.X)
+				return lift(&v.X, init)
 			}
 			if v.Op() != ir.ORECV || !c.shared[v.X] || !scalar(v.Type()) {
 				return false
 			}
 			tmp := typecheck.TempAt(v.Pos(), c.fn, v.Type())
 			as := ir.NewAssignStmt(v.Pos(), tmp, v)
-			n.PtrInit().Append(c.receiveShared(as, v, ir.Nodes{tmp}, true))
+			init.Append(c.receiveShared(as, v, ir.Nodes{tmp}, true))
 			*arg = tmp
 			return true
 		default:
@@ -522,5 +532,12 @@ func (c *checker) receiveCondition(n *ir.IfStmt) {
 		}
 		return false
 	}
-	lift(&n.Cond)
+	lift(&n.Cond, n.PtrInit())
+	c.value(n.Cond)
+	// Keep cancellation exits behind the same guard as their receive.
+	// Install the generated prelude after checking the user expression,
+	// ahead of any guard that tests a received operand.
+	for _, p := range pending {
+		*p.operand = ir.InitExpr(p.init, *p.operand)
+	}
 }

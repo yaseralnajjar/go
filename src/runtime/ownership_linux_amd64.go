@@ -60,8 +60,7 @@ var ownershipIdleStacks struct {
 // The scheduler sets its reservation before starting the G and clears
 // it after detachment. Only the running G reads it in between.
 var ownershipStackLimits struct {
-	main    uintptr
-	workers [ownershipabi.MaxWorkers]uintptr
+	main uintptr
 }
 
 //go:nosplit
@@ -74,7 +73,7 @@ func ownershipStackLimit(gp *g) *uintptr {
 	if gp.goid == 0 {
 		ownershipFatal()
 	}
-	return &ownershipStackLimits.workers[(gp.goid-1)&ownershipWorkerMask]
+	return &ownershipWorkerAt(gp.goid - 1).limit
 }
 
 // ownershipReserveStack reserves inaccessible address space. On ENOMEM

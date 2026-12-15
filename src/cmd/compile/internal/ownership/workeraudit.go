@@ -22,7 +22,7 @@ func workerOffset(n ir.Node, id *ir.Name, base int64) bool {
 func workerInterval(n ir.Node, id *ir.Name, base, count int64) bool {
 	test, ok := n.(*ir.BinaryExpr)
 	if !ok || len(test.Init()) != 0 || id == nil || id.Type() != types.Types[types.TINT] ||
-		base < 1 || count < 1 || count > ownershipabi.MaxWorkers || len(test.Y.Init()) != 0 {
+		base < 1 || count < 1 || count > ownershipabi.MaxWorkerID || base-1 > ownershipabi.MaxWorkerID-count || len(test.Y.Init()) != 0 {
 		return false
 	}
 	if count == 1 {

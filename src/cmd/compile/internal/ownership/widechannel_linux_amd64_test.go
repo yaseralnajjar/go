@@ -36,7 +36,7 @@ func Receive(a,b,c,d,e,f <-chan *int, out chan<- int, id int) {
 	src.WriteString("package main\nimport \"example.org/check/leaf\"\nimport \"sync\"\nfunc ready(){}\nfunc main(){\nvar wg sync.WaitGroup\n")
 	// The first 128 groups leave their completion channels alive.
 	// Later calls use slots on both sides of the old 512-channel limit.
-	const workers = ownershipabi.MaxWorkers
+	const workers = ownershipabi.InlineWorkers
 	src.WriteString(strings.Repeat("wg.Go(ready);wg.Wait()\n", 128))
 	for i := range workers {
 		for j := range 6 {

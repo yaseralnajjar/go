@@ -163,7 +163,7 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 	start := g.decl.Pos()
 	capacity := count
 	if g.batch != nil {
-		capacity = ownershipabi.MaxWorkers
+		capacity = ownershipabi.InlineWorkers
 	}
 	mk := ir.NewMakeExpr(start, ir.OMAKECHAN, ir.NewInt(start, capacity), nil)
 	mk.SetType(g.done.Type())
@@ -266,7 +266,22 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 	liftCycleGroups(fn)
 	groups := make(taskGroups)
 	bounds := checker{fn: fn}
+	// Track which completions are still outstanding when choosing a
+	// batch. A direct launch has no Wait and pins its slots for the
+	// rest of main. The handoff pass checks this independently after
+	// all launches and waits have been lowered.
+	active := 0
+	var direct bool
 	for i, n := range fn.Body {
+		if i > 0 && !direct {
+			prev := fn.Body[i-1]
+			if loop, ok := prev.(*ir.RangeStmt); ok && len(loop.Body) == 1 {
+				prev = loop.Body[0]
+			}
+			if spawn, ok := prev.(*ir.GoDeferStmt); ok && spawn.Op() == ir.OGO && c.launches[spawn] == nil {
+				direct = true
+			}
+		}
 		bounds.launchGuard(n)
 		if x := groupDecl(fn, n); x != nil {
 			groups[x] = &taskGroup{decl: n.(*ir.AssignStmt)}
@@ -314,6 +329,9 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		if phase == nil && !repeated && g != nil {
 			switch op {
 			case ".Wait":
+				if g.done != nil {
+					active--
+				}
 				*slot = g.wait(n, c)
 				continue
 			case ".Add":
@@ -370,15 +388,13 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			reject(n, "variable WaitGroup.Add requires the same launch count")
 			return
 		}
-		if count > ownershipabi.MaxWorkers {
-			if !joined || loop == nil || g.launched != 0 || registered && g.pending != count || !registered && g.pending != 0 {
-				reject(n, "large WaitGroup requires an isolated range and an immediate Wait")
-				return
-			}
-			if !independentTask(task) {
-				reject(n, "cannot prove progress across WaitGroup batches")
-				return
-			}
+		// Batching is an optimization for an isolated, finite group.
+		// A task that needs another channel may depend on a later
+		// launch. Give such tasks separate worker slots and defer the
+		// entire drain to Wait, even when the range exceeds one batch.
+		if !direct && active == 0 && count > ownershipabi.InlineWorkers && joined && loop != nil && g.launched == 0 &&
+			(registered && g.pending == count || !registered && g.pending == 0) &&
+			independentTask(task) {
 			g.batch = loop
 		}
 		if !g.launch(count, registered) {
@@ -386,6 +402,9 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			return
 		}
 		if g.done == nil {
+			if phase == nil {
+				active++
+			}
 			g.done = fn.NewLocal(g.decl.Pos(), typecheck.LookupNum(".completion", len(fn.Dcl)), types.NewChan(types.Types[types.TINT], types.Cboth))
 		}
 		if c.launches == nil {

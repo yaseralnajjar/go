@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "widegate", "widejoin"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -307,6 +307,18 @@ func TestOwnershipLedger(t *testing.T) {
 			t.Logf("%d generations, %d resizes, peaks of %d objects and %d bytes", stats.acquired, stats.resizes, stats.peakObjects, stats.peakBytes)
 			if name == "sharedread" && (stats.acquired != 2 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
 				t.Fatalf("shared call storage: %+v", stats)
+			}
+			if name == "widegate" || name == "widejoin" {
+				// Both groups need slots in the blocks beginning at 64,
+				// 128 and 256. Only the joined group also needs an
+				// out-of-line completion buffer.
+				want := uint64(3)
+				if name == "widejoin" {
+					want++
+				}
+				if stats.acquired != want || stats.peakObjects != want || stats.resizes != 0 {
+					t.Fatalf("worker block lifetime: %+v", stats)
+				}
 			}
 			if name == "take" && (retired != 1<<16 || stats.peakObjects != 256 || stats.peakBytes != 2048 || stats.resizes != 0) {
 				t.Fatalf("pop and reuse: %+v", stats)
@@ -575,5 +587,56 @@ func main(){
 		if err != nil || stats.acquired != 514 || stats.released != 514 || stats.peakObjects != 1 || !bytes.HasSuffix(out, []byte("ok\n")) {
 			t.Fatalf("slice replacements %+v: %v", stats, err)
 		}
+	}
+}
+
+// Each wait must retire the two overflow blocks before the next group
+// starts. Reusing a live block or retaining it across the join would
+// change the number, order or peak size of the allocations.
+func TestWorkerBlockLedger(t *testing.T) {
+	const phase = `
+	for i:=range 129{
+		wg.Go(func(){
+			if i==0{c<-42}else if i==128{v:=<-c;count.Add(int64(v))}
+		})
+	}
+	wg.Wait()
+`
+	dir := setup(t)
+	write(t, dir, "main.go", waitGroupSource+`c:=make(chan int)`+strings.Repeat(phase, 4)+`
+	if count.Load()==4*42{println("ok")}
+}`)
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first, retired uint64
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, _ uint64) {
+			// Five channels require a separate table. The fourth
+			// completion channel also needs its own buffer because
+			// the user channel occupies one inline slot.
+			if g.id <= 2 {
+				if retired != 8 || g.id == 2 && g.size != 129*24 {
+					t.Fatalf("unexpected channel allocation %+v after %d blocks", g, retired)
+				}
+				return
+			}
+			if first == 0 {
+				first = g.size
+			}
+			if g.id != retired+3 || g.size != first<<(retired%2) {
+				t.Fatalf("block %d: %+v", retired, g)
+			}
+			retired++
+		})
+		if err != nil || retired != 8 || stats.acquired != 10 || stats.peakObjects != 4 || stats.resizes != 0 {
+			t.Fatalf("blocks %d, stats %+v, err %v", retired, stats, err)
+		}
+		t.Logf("four phases, %d bytes per worker, peak %d bytes", first/64, stats.peakBytes)
 	}
 }

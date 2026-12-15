@@ -54,15 +54,10 @@ func TestTaskBatchReject(t *testing.T) {
 		{"atomic spin", `for i:=range 65{wg.Go(func(){if i==0{for count.Load()==0{}}else if i==64{count.Store(1)}})};wg.Wait()`},
 		{"helper spin", `for i:=range 65{wg.Go(func(){if i==0{spin()}else if i==64{count.Store(1)}})};wg.Wait()`},
 		{"recursive spin", `for i:=range 65{wg.Go(func(){if i==0{again()}else if i==64{count.Store(1)}})};wg.Wait()`},
-		{"overlap", `var other sync.WaitGroup;other.Go(add);for range 65{wg.Go(add)};wg.Wait();other.Wait()`},
 		{"ordinary worker", `go add();for range 128{wg.Go(add)};wg.Wait()`},
-		{"channel", `c:=make(chan int,65);for range 65{wg.Go(func(){c<-1})};wg.Wait()`},
-		{"dependent", `c:=make(chan int);for i:=range 65{wg.Go(func(){if i==64{c<-1}else if i==0{<-c}})};wg.Wait()`},
-		{"late wait", `for range 65{wg.Go(add)};count.Store(0);wg.Wait()`},
 		{"short result", `var a [64]int;for i:=range 65{wg.Go(func(){a[i]=i})};wg.Wait()`},
 		{"short add", `wg.Add(64);for range 65{go func(){defer wg.Done();count.Add(1)}()};wg.Wait()`},
 		{"long add", `wg.Add(66);for range 65{go func(){defer wg.Done();count.Add(1)}()};wg.Wait()`},
-		{"extra launch", `wg.Go(add);for range 65{wg.Go(add)};wg.Wait()`},
 		{"index address", `next:=func(p *int)int{*p=1;return *p};wg.Add(65);for i:=range 65{go func(n int){defer wg.Done();count.Add(int64(n))}(next(&i))};wg.Wait()`},
 		{"argument call", `wg.Add(65);for range 65{go func(n int64){defer wg.Done();count.Add(n)}(count.Load())};wg.Wait()`},
 		{"changed index", `for i:=range 65{wg.Go(func(){i++;count.Add(int64(i))})};wg.Wait()`},
@@ -96,6 +91,30 @@ func TestTaskBatchBoundary(t *testing.T) {
     if count.Load()==int64(n*(n+1)/2){println("ok")}
 }`, n))
 			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+// Communication may cross the inline batch boundary in either direction.
+// The parent must launch every task before waiting for any completion.
+func TestLargeJoinedWorkers(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"overlap", `var other sync.WaitGroup;other.Go(add);for range 65{wg.Go(add)};wg.Wait();other.Wait();if count.Load()==66*42{println("pass")}`},
+		{"overlap with direct", `c:=make(chan int);go func(){c<-4}();for range 129{wg.Go(add)};wg.Wait();if count.Load()==129*42&&<-c==4{println("pass")}`},
+		{"overlap with range", `c:=make(chan int);for range 65{go func(){c<-1}()};for range 129{wg.Go(add)};wg.Wait();total:=0;for range 65{total+=<-c};if count.Load()==129*42&&total==65{println("pass")}`},
+		{"multiple sites", `var a [65]int;wg.Go(add);for range a{wg.Go(add)};wg.Wait();if count.Load()==66*42{println("pass")}`},
+		{"channel", `c:=make(chan int,65);for range 65{wg.Go(func(){c<-1})};wg.Wait();if len(c)==65{println("pass")}`},
+		{"dependent", `c:=make(chan int);for i:=range 65{wg.Go(func(){if i==64{c<-1}else if i==0{<-c}})};wg.Wait();println("pass")`},
+		{"reverse", `c:=make(chan int);for i:=range 513{wg.Go(func(){if i==0{c<-1}else if i==512{<-c}})};wg.Wait();println("pass")`},
+		{"variable", `n:=int(count.Load())+129;if n<1||n>1000{return};c:=make(chan int);for i:=range n{wg.Go(func(){if i==128{c<-42}else if i==0{x:=<-c;count.Add(int64(x))}})};wg.Wait();if count.Load()==42{println("pass")}`},
+		{"late wait", `for range 65{wg.Go(add)};count.Add(1);wg.Wait();if count.Load()==65*42+1{println("pass")}`},
+		{"extra launch", `wg.Go(add);for range 65{wg.Go(add)};wg.Wait();if count.Load()==66*42{println("pass")}`},
+		{"done", `c:=make(chan int);wg.Add(129);for i:=range 129{go func(){defer wg.Done();if i==0{c<-42}else if i==128{x:=<-c;count.Add(int64(x))}}()};wg.Wait();if count.Load()==42{println("pass")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}")
+			checkProfiles(t, dir, "pass\n")
 		})
 	}
 }

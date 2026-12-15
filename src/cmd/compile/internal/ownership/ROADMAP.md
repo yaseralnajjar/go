@@ -4,17 +4,27 @@
 
 ## Remaining release work
 
-| Area | Available in v47 | Required for wider use |
+| Area | Available in v48 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
-| Concurrency | Three reusable compute threads in addition to the scheduler, 64 worker slots reusable after full joins and within isolated ranges, a program-sized table of shared channels, checked capacities and mixed selections | Remove fixed launch limits, support concurrent channel mutation, support larger unguarded frames and validate progress, cancellation, I/O and timers under sustained load. |
+| Concurrency | Three reusable compute threads in addition to the scheduler, a growing worker table with reuse after complete joins, a program-sized table of shared channels, checked capacities and mixed selections | Support nested launches and concurrent channel mutation, support larger unguarded frames and validate progress, cancellation, I/O and timers under sustained load. |
 | Compatibility | [Native workloads and dependency comparisons](README.md#dependency-compatibility) | Cover representative services and applications, package initialization, missing library paths and target-specific runtime support. |
 | Validation | Independent checks on lowered code, syscall traces, fuzzers and benchmark comparisons | Complete the [release evidence](#evidence-required-for-release), including full upstream regression testing and sustained load measurements. |
 
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Worker storage and channel evaluation on v48.** [Launch tests](workergrowth_linux_amd64_test.go) require all workers to start before any can finish, up to 1,025 workers. Both deadlock and normal cancellation released all 518 mappings in the 257-worker trace. This includes the main stack, 257 worker stacks, 257 separately allocated payloads and three worker blocks. The [parallel tests](parallel_linux_amd64_test.go) ran 260 tasks with successful thread creation and with errors injected on the second, third, remaining or every creation attempt.
+
+The [allocation ledger](ledger_linux_amd64_test.go) verified that each of four groups of 129 tasks released two extra worker blocks before the next group acquired them. Each overflow slot occupied 1,936 bytes on this build, and peak live storage across the blocks, channel table and extra completion buffer totaled 375,688 bytes. Worker stack mappings are separate.
+
+The [selector fuzzer](../../../../runtime/ownership_waitq_linux_amd64_test.go) compared 250,000 executions with a FIFO model, including worker and channel identifiers that match in the low byte. The [queue checks](runqueue_linux_amd64_test.go) inspect goroutine and waiter identities at runtime and test rejection of missing cleanup, omitted refills and duplicate growth. The [group tests](taskbatch_test.go) include dependencies across the first 64 launches, overlapping groups, and direct launches outstanding at the join.
+
+[Short-circuit conditions](workerlimit_linux_amd64_test.go) keep scalar receives behind the original guards. [Release tests](worker_cleanup_linux_amd64_test.go) check which owners remain live at the marker and when they are released, including cancellation in a nested condition.
+
+Both profiles passed 5,715 distinct tests and subtests without skips, including a rerun of the worker call tests after restoring the diagnostic for an optimized-away launch. All 129 workloads passed at each GOAMD64 level. The 516 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency run](testdata/compat/linux-amd64-v48-results.json) passed 47 of 48 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Replacement and element transfers on v47.** The [record tests](aggregate_linux_amd64_test.go) cover replacing a root, promoting its child, branch-dependent moves and failure at different points in evaluation. The [sparse tree fuzzer](recordretire_internal_test.go) compared the selected leaves with a separate path model in 250,000 executions. The [allocation ledger](ledger_linux_amd64_test.go) verified the payload and order of 262,144 releases with at most four live objects and 32 payload bytes. The design draws on [rustc's per-field cleanup](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/elaborate_drops.rs).
 

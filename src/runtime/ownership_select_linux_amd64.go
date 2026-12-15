@@ -17,6 +17,7 @@ import (
 // Queue membership publishes all cases at once. The primary M owns the
 // records from the first readiness probe until completion or shutdown.
 type ownershipSelection struct {
+	links ownershipSelectorQueue
 	// Store channel identities per arm. The size and reset cost of a
 	// selection are independent of the number of program channels.
 	channels   [ownershipabi.MaxSelectCases]uint32
@@ -33,41 +34,52 @@ type ownershipSelection struct {
 
 // An intrusive FIFO contains only parked selectors. ID zero is the
 // sentinel, workers use their launch IDs, and main uses the final ID.
-// Mask every access so even unoptimized code needs no bounds panic.
+// Keep both links with the parked selection so growing the set of
+// workers cannot change the queue or invalidate a pending offer.
 const (
-	ownershipMainSelector = ownershipabi.MaxWorkers + 1
-	ownershipSelectorMask = 2*ownershipabi.MaxWorkers - 1
+	ownershipMainSelector = ownershipabi.MaxWorkerID + 1
 	ownershipCaseMask     = ownershipabi.MaxSelectCases - 1
 )
 
 type ownershipSelectorQueue struct {
-	next, prev [ownershipSelectorMask + 1]uint8
+	next, prev uint32
 }
 
 //go:nosplit
 //go:noinline
-func ownershipSelectPut(id uint8) {
-	q := &ownershipHandoff.selectors
-	i := id & ownershipSelectorMask
-	tail := q.prev[0] & ownershipSelectorMask
-	if id == 0 || id > ownershipMainSelector || tail == i || q.next[tail] != 0 || q.prev[i] != 0 || q.next[i] != 0 {
-		ownershipFatal()
+func ownershipSelectorLinks(id uint32) *ownershipSelectorQueue {
+	switch id {
+	case 0:
+		return &ownershipHandoff.selectors
+	case ownershipMainSelector:
+		return &ownershipHandoff.mainSelect.links
 	}
-	q.prev[i] = tail
-	q.next[tail], q.prev[0] = id, id
+	return &ownershipWorkerAt(uint64(id) - 1).selection.links
 }
 
 //go:nosplit
 //go:noinline
-func ownershipUnselect(id uint8) {
+func ownershipSelectPut(id uint32) {
 	q := &ownershipHandoff.selectors
-	i := id & ownershipSelectorMask
-	left, right := q.prev[i]&ownershipSelectorMask, q.next[i]&ownershipSelectorMask
-	if id == 0 || id > ownershipMainSelector || q.next[left] != id || q.prev[right] != id {
+	tail := q.prev
+	last, node := ownershipSelectorLinks(tail), ownershipSelectorLinks(id)
+	if id == 0 || id > ownershipMainSelector || tail == id || last.next != 0 || node.prev != 0 || node.next != 0 {
 		ownershipFatal()
 	}
-	q.next[left], q.prev[right] = right, left
-	q.prev[i], q.next[i] = 0, 0
+	node.prev = tail
+	last.next, q.prev = id, id
+}
+
+//go:nosplit
+//go:noinline
+func ownershipUnselect(id uint32) {
+	node := ownershipSelectorLinks(id)
+	left, right := ownershipSelectorLinks(node.prev), ownershipSelectorLinks(node.next)
+	if id == 0 || id > ownershipMainSelector || left.next != id || right.prev != id {
+		ownershipFatal()
+	}
+	left.next, right.prev = node.next, node.prev
+	node.prev, node.next = 0, 0
 }
 
 //go:nosplit
@@ -78,11 +90,11 @@ func ownershipSelectionSlot() (*ownershipSelection, *ownershipMailbox) {
 	if gp == &ownershipMainG {
 		return &h.mainSelect, &h.main
 	}
-	i := (gp.goid - 1) & ownershipWorkerMask
-	if gp.goid == 0 || gp.goid > ownershipabi.MaxWorkers || gp != &ownershipWorkerG[i] {
+	worker := ownershipWorkerAt(gp.goid - 1)
+	if gp.goid == 0 || gp.goid > ownershipabi.MaxWorkerID || gp != &worker.g {
 		ownershipFatal()
 	}
-	return &h.workerSelect[i], &h.worker[i]
+	return &worker.selection, &worker.box
 }
 
 // Register is called only after all probes failed. Arguments are saved
@@ -121,7 +133,7 @@ func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value ui
 func ownershipAwait() (int, bool) {
 	h := &ownershipHandoff
 	s, own := ownershipSelectionSlot()
-	id := uint8(getg().goid)
+	id := uint32(getg().goid)
 	if own == &h.main {
 		id = ownershipMainSelector
 	}
@@ -178,11 +190,11 @@ func (s *ownershipSelection) clearOffers() {
 func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox, *g) {
 	h := &ownershipHandoff
 	q := &h.selectors
-	for id := q.next[0]; id != 0; id = q.next[id&ownershipSelectorMask] {
+	for id := q.next; id != 0; id = ownershipSelectorLinks(id).next {
 		s, peer, waiter := &h.mainSelect, &h.main, &ownershipMainG
 		if id != ownershipMainSelector {
-			i := (id - 1) & ownershipWorkerMask
-			s, peer, waiter = &h.workerSelect[i], &h.worker[i], &ownershipWorkerG[i]
+			worker := ownershipWorkerAt(uint64(id) - 1)
+			s, peer, waiter = &worker.selection, &worker.box, &worker.g
 		}
 		if id > ownershipMainSelector || !s.queued || peer.state != ownershipSelecting || waiter == getg() {
 			ownershipFatal()
