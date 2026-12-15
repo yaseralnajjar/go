@@ -219,6 +219,8 @@ type OwnershipFrameCall struct {
 // an immediate return. Neither creates an independent drop obligation.
 type OwnershipViewCall struct {
 	Caller, Callee      *Func
+	Tuple               *AssignListStmt // short declaration with one or two views and a status
+	Outputs             [2]*Name
 	Def                 *AssignStmt
 	Source, Destination *Name
 	Return              *ReturnStmt

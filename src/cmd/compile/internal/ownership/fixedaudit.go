@@ -25,6 +25,8 @@ type frameOwner struct {
 type fixedAudit struct {
 	early       map[ir.Node]*ir.Name // candidate releases before the end of the block
 	viewCaller  *ir.Func
+	tuple       *ir.AssignListStmt
+	returning   *ir.ReturnStmt
 	epilogue    epilogue
 	owners      map[*ir.Name]frameOwner
 	containers  map[*ir.AssignStmt]*ir.Name // map or growing slice declaration
@@ -250,14 +252,18 @@ func (a *fixedAudit) fail(n ir.Node, msg string) {
 	}
 }
 
-// The front end stores map lookups and multiple-result scalar calls in
-// the first result's initializer. Neither may introduce a hidden owner.
-func frameInitializer(n ir.Node) bool {
+// A hidden result temporary may hold a slice only for the exact
+// initializer of a checked view tuple. The call audit validates each
+// temporary and its destination while visiting the initializer.
+func (a *fixedAudit) frameInitializer(n ir.Node) bool {
 	switch n.Op() {
 	case ir.ODCL, ir.OAS, ir.OAS2:
 		return true
 	case ir.OAS2MAPR, ir.OAS2FUNC:
 		as := n.(*ir.AssignListStmt)
+		if call := viewTuple(a.tuple); call != nil && resultCallInit(a.tuple.Rhs[0]) == as {
+			return typecheck.Target.OwnershipViews[call].Tuple == a.tuple
+		}
 		for _, dst := range as.Lhs {
 			if !ir.IsBlank(dst) && !scalar(dst.Type()) {
 				return false
@@ -316,6 +322,13 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 			}
 		}
 		for _, stmt := range list {
+			if as, ok := stmt.(*ir.AssignListStmt); ok {
+				for _, dst := range as.Lhs {
+					if p, ok := dst.(*ir.Name); ok && p.Defn == as && a.views[p].source != nil {
+						a.defined[p] = false
+					}
+				}
+			}
 			if as, ok := stmt.(*ir.AssignStmt); ok {
 				if p, ok := as.X.(*ir.Name); ok && (a.owners[p].def == as || a.stackSlices[p] == as || a.views[p].source != nil && p.Defn == as) {
 					a.defined[p] = false
@@ -353,7 +366,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 	}
 	if len(a.owners) != 0 {
 		for _, init := range n.Init() {
-			if !frameInitializer(init) {
+			if !a.frameInitializer(init) {
 				a.fail(init, "unsupported allocation frame initializer")
 				return false
 			}
@@ -505,14 +518,17 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			break
 		}
 		needsOwner := n.Type().IsSlice()
-		if call, ok := n.(*ir.CallExpr); ok && needsOwner && a.viewCaller != nil {
+		if call, ok := n.(*ir.CallExpr); ok && a.viewCaller != nil && (needsOwner || n.Type().IsFuncArgStruct()) {
 			if proof, ok := typecheck.Target.OwnershipViews[call]; ok {
 				delete(typecheck.Target.OwnershipViews, call)
-				if !validViewCall(proof, a.viewCaller, call, parent) {
+				if !a.validViewCall(proof, a.viewCaller, call, parent) {
 					a.fail(call, "invalid returned view binding")
 					return false
 				}
 				needsOwner = false
+			} else if n.Type().IsFuncArgStruct() && viewSource(call) != nil {
+				a.fail(call, "unverified slice view tuple")
+				return false
 			}
 		}
 		if len(a.owners) != 0 && n.Type().IsPtr() {
@@ -564,6 +580,29 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 				}
 			}
 		}
+	}
+	if ret, ok := n.(*ir.ReturnStmt); ok && len(ret.Results) > 1 {
+		prev := a.returning
+		a.returning = ret
+		defer func() { a.returning = prev }()
+	}
+	if as, ok := n.(*ir.AssignListStmt); ok && as.Op() == ir.OAS2 {
+		if a.defined != nil && viewTuple(as) != nil {
+			for _, dst := range as.Lhs[:len(as.Lhs)-1] {
+				if ir.IsBlank(dst) {
+					continue
+				}
+				p := dst.(*ir.Name)
+				if _, seen := a.defined[p]; seen || !a.defined[a.views[p].source] || a.statements[as] != parent {
+					a.fail(as, "invalid tuple view declaration")
+					return false
+				}
+				a.defined[p] = true
+			}
+		}
+		prev := a.tuple
+		a.tuple = as
+		defer func() { a.tuple = prev }()
 	}
 	return !ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return !a.uses(child, n) })
 }

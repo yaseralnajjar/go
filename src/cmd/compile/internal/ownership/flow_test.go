@@ -254,3 +254,72 @@ func FuzzSwitchFlow(f *testing.F) {
 		}
 	})
 }
+
+// Compare the forward verifier to a transitive-closure oracle. Erase
+// each edge incident to the binding. A path from entry or a mutation
+// to a projection in the remaining graph means the loan is stale.
+func FuzzEntryLifetime(f *testing.F) {
+	f.Add([]byte{1, 2, 4, 2, 3, 1, 1, 3, 2}, uint8(0))
+	f.Add([]byte{1, 1, 0, 2, 2, 2, 1, 3, 1}, uint8(0))
+	f.Add([]byte{1, 1, 0, 2, 2, 4, 1, 3, 1}, uint8(0))
+	f.Add([]byte{1, 1, 0, 2, 2, 3}, uint8(0))
+	f.Fuzz(func(t *testing.T, data []byte, binding uint8) {
+		n := min(len(data)/3, 32)
+		if n == 0 {
+			return
+		}
+		def := int(binding) % n
+		b := entryBinding{value: new(ir.Name), table: new(ir.Name)}
+		g := newForwardGraph()
+		g.uses[b.value] = nil
+		g.uses[b.table] = nil
+		points := make([]flowPoint, n)
+		reach := make([]uint32, n)
+		var uses, invalid uint32
+		for i := range n {
+			p := &points[i]
+			for _, dst := range data[3*i : 3*i+2] {
+				j := int(dst)
+				if j < n {
+					g.edge(p, &points[j])
+					if i != def && j != def {
+						reach[i] |= 1 << j
+					}
+				}
+			}
+			if i == def {
+				continue
+			}
+			reach[i] |= 1 << i
+			flags := data[3*i+2]
+			if flags&1 != 0 {
+				uses |= 1 << i
+				g.access(p, flowAccess{loan: loan{root: b.value}})
+			}
+			if flags&2 != 0 || i == 0 {
+				invalid |= 1 << i
+			}
+			for _, mask := range []byte{2, 4} {
+				if flags&mask != 0 {
+					g.access(p, flowAccess{loan: loan{root: b.table}, read: mask == 4})
+				}
+			}
+		}
+		for j := range n {
+			for i := range n {
+				if reach[i]&(1<<j) != 0 {
+					reach[i] |= reach[j]
+				}
+			}
+		}
+		want := true
+		for i, set := range reach {
+			if invalid&(1<<i) != 0 && set&uses != 0 {
+				want = false
+			}
+		}
+		if got := g.validEntry(b, &points[0], &points[def]); got != want {
+			t.Fatalf("graph %x with binding at %d: valid %v, want %v", data[:3*n], def, got, want)
+		}
+	})
+}

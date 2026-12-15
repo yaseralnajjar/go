@@ -148,6 +148,17 @@ func (p *flowPoint) accessedPlace(x *ir.Name, parent ir.Node) loan {
 	return l
 }
 
+// Length sees only the number of entries. It cannot invalidate an
+// outstanding loan or access the borrowed payload.
+func (p *flowPoint) accessesTable(table *ir.Name) bool {
+	for _, u := range p.uses {
+		if u.root == table && !u.read {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 	if n == nil {
 		return
@@ -168,6 +179,9 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 		if x, ok := n.(*ir.Name); ok {
 			if _, tracked := g.uses[x]; tracked {
 				use := flowAccess{loan: p.accessedPlace(x, parent), fields: receiverAccess(x, parent), read: scalarRead(parent, grand)}
+				if parent != nil && parent.Op() == ir.OLEN && x.Type().IsMap() {
+					use.read = true
+				}
 				if g.forward == nil {
 					use.call = readCall(x, parent)
 				} else if g.reads != nil {
@@ -297,6 +311,48 @@ func (g *flowGraph) elementStore(as *ir.AssignStmt, store, next *flowPoint) *flo
 	g.access(store, flowAccess{loan: pointerElementLoan(s, idx.Index)})
 	g.edge(store, next)
 	return eval
+}
+
+// A single map assignment or delete reads its operands before it
+// changes the index or releases a displaced object. Keep the operands
+// together. In particular another access to the map during evaluation
+// still conflicts with a projection of the entry. A parallel assignment
+// has several commit points and cannot use this rule.
+func (g *flowGraph) mapUpdate(n ir.Node, commit, next *flowPoint) *flowPoint {
+	if len(n.Init()) != 0 {
+		return nil
+	}
+	var table, key, value, typ ir.Node
+	switch v := n.(type) {
+	case *ir.AssignStmt:
+		idx, ok := v.X.(*ir.IndexExpr)
+		if !ok || idx.Op() != ir.OINDEXMAP || v.Def || len(idx.Init()) != 0 {
+			return nil
+		}
+		table, key, value, typ = idx.X, idx.Index, v.Y, idx.RType
+	case *ir.CallExpr:
+		if v.Op() != ir.ODELETE || len(v.Args) != 2 || v.Fun != nil || len(v.KeepAlive) != 0 || v.GoDefer {
+			return nil
+		}
+		table, key, typ = v.Args[0], v.Args[1], v.RType
+	default:
+		return nil
+	}
+	m, ok := table.(*ir.Name)
+	if !ok || !m.Type().IsMap() || !pointer(m.Type().Elem()) {
+		return nil
+	}
+	if _, tracked := g.uses[m]; !tracked {
+		return nil
+	}
+	eval := new(flowPoint)
+	g.record(eval, typ)
+	g.record(eval, key)
+	g.record(eval, value)
+	g.edge(eval, commit)
+	g.access(commit, flowAccess{loan: whole(m)})
+	g.edge(commit, next)
+	return g.evaluation(eval)
 }
 
 // Build predecessors in reverse source order. The two branch targets
@@ -439,6 +495,9 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 			g.valid = false
 		}
 	default:
+		if eval := g.mapUpdate(stmt, p, next); eval != nil {
+			return eval
+		}
 		if as, ok := stmt.(*ir.AssignStmt); ok {
 			if g.forward == nil {
 				if eval := g.elementStore(as, p, next); eval != nil {

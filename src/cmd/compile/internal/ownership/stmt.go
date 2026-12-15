@@ -228,6 +228,17 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 	c.dead = dead // the loop may execute zero times
 }
 
+// A direct transfer at the end of an arm leaves no path to the join.
+func exitsArm(body ir.Nodes) bool {
+	if len(body) > 0 {
+		switch body[len(body)-1].Op() {
+		case ir.ORETURN, ir.OBREAK, ir.OCONTINUE:
+			return true
+		}
+	}
+	return false
+}
+
 // A name is definitely live after an if when it is live on every incoming
 // path that can reach the following statement. Inner declarations have
 // already been retired by block.

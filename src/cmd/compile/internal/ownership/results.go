@@ -89,7 +89,11 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 		reject(n, "unsupported multiple-result conversion")
 		return
 	}
-	if !c.checkResultTemps(inner, n.Rhs, holder.X) {
+	tuple := viewTuple(n)
+	if !c.checkResultTemps(inner, n.Rhs, holder.X, tuple) {
+		return
+	}
+	if tuple != nil && !c.bindViewTuple(n, tuple) {
 		return
 	}
 	for i, dst := range n.Lhs {
@@ -97,9 +101,12 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 			continue
 		}
 		name, ok := dst.(*ir.Name)
-		if !ok || !copyResult(name.Type()) || !types.Identical(name.Type(), inner.Lhs[i].Type()) {
+		if !ok || !types.Identical(name.Type(), inner.Lhs[i].Type()) || !copyResult(name.Type()) && (tuple == nil || !view(name.Type())) {
 			reject(dst, "multiple results require plain variable destinations")
 			return
+		}
+		if tuple != nil && view(name.Type()) {
+			continue
 		}
 		if c.strings[name] == n {
 			if c.live[name] != 0 || splitSource(n) == nil {
@@ -126,13 +133,27 @@ func (c *checker) resultWrapper(ret *ir.ReturnStmt) bool {
 		reject(ret, "invalid multiple-result instantiation wrapper")
 		return true
 	}
-	c.checkResultTemps(inner, ret.Results, ret.Results[0])
+	c.forwardResults(ret, inner, ret.Results[0])
 	return true
+}
+
+func (c *checker) forwardResults(ret *ir.ReturnStmt, inner *ir.AssignListStmt, first ir.Node) {
+	var tuple *ir.CallExpr
+	if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic {
+		tuple, _ = forwardTuple(c.fn, ret)
+		if tuple == nil || viewSource(tuple) != c.fn.Type().Param(viewParam(c.fn)).Nname {
+			reject(ret, "returned views require the original slice parameter")
+			return
+		}
+	}
+	if c.checkResultTemps(inner, ret.Results, first, tuple) && tuple != nil {
+		c.recordViewCall(tuple, ir.OwnershipViewCall{Source: viewSource(tuple), Return: ret})
+	}
 }
 
 // first is the first temporary without the InitExpr holder. Both frontend
 // forms preserve the call and the simultaneous assignment in the original IR.
-func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, first ir.Node) bool {
+func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, first ir.Node, tuple *ir.CallExpr) bool {
 	count := len(values)
 	if count < 2 || len(inner.Lhs) != count || len(inner.Init()) != count || len(inner.Rhs) != 1 {
 		reject(inner, "invalid multiple-result assignment")
@@ -163,7 +184,7 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 		matches = inner.Def && !call.GoDefer && sig.NumResults() == count+1 &&
 			call.Type() != nil && call.Type().IsFuncArgStruct() && slices.Equal(call.Type().Fields(), sig.Results()[:count])
 	}
-	if !direct || !matches || !copyResults(sig) || !inner.Def && !sig.HasShape() {
+	if !direct || !matches || !copyResults(sig) && call != tuple || !inner.Def && !sig.HasShape() {
 		reject(call, "multiple results require a direct function with copyable results")
 		return false
 	}
@@ -225,10 +246,14 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 			reject(ret, "invalid forwarded call results")
 			return ret
 		}
-		c.checkResultTemps(inner, ret.Results, first.X)
+		c.forwardResults(ret, inner, first.X)
 	} else {
 		for _, v := range ret.Results {
-			c.copyOperand(v)
+			if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic && v.Type().IsSlice() {
+				c.returnView(ret, v)
+			} else {
+				c.copyOperand(v)
+			}
 		}
 	}
 	if c.signals.value(c.fn) {

@@ -1,0 +1,131 @@
+{
+  "toolchain": "go version go1.27.5 linux/amd64",
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "samples": 204,
+  "rss_method": "separate smaps_rollup samples, 100 us sleep between reads",
+  "rss_runs_per_mode": 24,
+  "environment": {
+    "GOGC": null,
+    "GOMEMLIMIT": null,
+    "GOMAXPROCS": "1",
+    "GOAMD64": "v1",
+    "GOFLAGS": "-buildvcs=false"
+  },
+  "stock_toolchain": "go version go1.27.5 linux/amd64",
+  "affinity": [
+    4
+  ],
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "tool_sha256": {
+    "ordinary": {
+      "compile": "cabb34442fde8a7570666aa08a9eb5d5502eaa1452d01179c3c0d4c82f0221f3",
+      "link": "3ae4399c1dac3f0fe5eb23d02a523d9acf6a43dc0debcc5bb7fd0c34952e61d9"
+    },
+    "stock": {
+      "compile": "328e7d5a1f90e7d90b553255c1e45ba4196254b2b5fccab2f07bfb5f981faf1f",
+      "link": "b35d073f663d2f22df27e689cebffde722b8df191865efd4e5df0afa3ac9ed6d"
+    },
+    "ownership": {
+      "compile": "cabb34442fde8a7570666aa08a9eb5d5502eaa1452d01179c3c0d4c82f0221f3",
+      "link": "3ae4399c1dac3f0fe5eb23d02a523d9acf6a43dc0debcc5bb7fd0c34952e61d9"
+    }
+  },
+  "entryupdate": {
+    "ordinary": {
+      "compiler_ms_median": 9.4,
+      "process_ms_median": 3.95,
+      "process_ms_p95": 5.02,
+      "operations_per_second_median": 16611966,
+      "cpu_seconds_median": 0.0036334999999999996,
+      "cpu_percent_over_all_runs": 86.6,
+      "maxrss_kib_median": 3274.0,
+      "rss_observed_runs": 24,
+      "executable_bytes": 1903859,
+      "executable_sha256": "02aec66d8f5feec799c519d2e589652ebb6c343b6b3481c6aace3d6e58798618",
+      "compiler_cpu_ms_median": 9.15,
+      "compiler_peak_kib_median": 20498.0,
+      "compiler_rss_observed_runs": 24,
+      "compiler_ms_median_ci95": [
+        9.314,
+        9.525
+      ],
+      "linker_ms_median": 63.27,
+      "linker_cpu_ms_median": 62.1,
+      "linker_peak_kib_median": 43498.0,
+      "linker_rss_observed_runs": 24,
+      "linker_ms_median_ci95": [
+        62.803,
+        63.902
+      ],
+      "process_ms_median_ci95": [
+        3.88,
+        3.995
+      ],
+      "process_ms_p99": 13.79
+    },
+    "stock": {
+      "compiler_ms_median": 10.43,
+      "process_ms_median": 3.91,
+      "process_ms_p95": 4.44,
+      "operations_per_second_median": 16756118,
+      "cpu_seconds_median": 0.003601,
+      "cpu_percent_over_all_runs": 92.0,
+      "maxrss_kib_median": 3234.0,
+      "rss_observed_runs": 24,
+      "executable_bytes": 1903859,
+      "executable_sha256": "02aec66d8f5feec799c519d2e589652ebb6c343b6b3481c6aace3d6e58798618",
+      "compiler_cpu_ms_median": 9.85,
+      "compiler_peak_kib_median": 19974.0,
+      "compiler_rss_observed_runs": 24,
+      "compiler_ms_median_ci95": [
+        10.274,
+        10.657
+      ],
+      "linker_ms_median": 63.52,
+      "linker_cpu_ms_median": 62.37,
+      "linker_peak_kib_median": 43664.0,
+      "linker_rss_observed_runs": 24,
+      "linker_ms_median_ci95": [
+        62.868,
+        64.304
+      ],
+      "process_ms_median_ci95": [
+        3.889,
+        3.946
+      ],
+      "process_ms_p99": 7.12
+    },
+    "ownership": {
+      "compiler_ms_median": 9.94,
+      "process_ms_median": 2.22,
+      "process_ms_p95": 2.7,
+      "operations_per_second_median": 29552596,
+      "cpu_seconds_median": 0.0020225,
+      "cpu_percent_over_all_runs": 90.6,
+      "maxrss_kib_median": 4.0,
+      "rss_observed_runs": 24,
+      "executable_bytes": 75694,
+      "executable_sha256": "82eb26fdd07ced3ac946f9db36d12cb8261a478de44518ba8a058d1aaeba873f",
+      "compiler_cpu_ms_median": 9.62,
+      "compiler_peak_kib_median": 21796.0,
+      "compiler_rss_observed_runs": 24,
+      "compiler_ms_median_ci95": [
+        9.836,
+        10.046
+      ],
+      "linker_ms_median": 23.63,
+      "linker_cpu_ms_median": 22.68,
+      "linker_peak_kib_median": 32628.0,
+      "linker_rss_observed_runs": 24,
+      "linker_ms_median_ci95": [
+        23.386,
+        23.972
+      ],
+      "process_ms_median_ci95": [
+        2.206,
+        2.237
+      ],
+      "process_ms_p99": 4.06
+    }
+  }
+}

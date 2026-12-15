@@ -31,6 +31,15 @@ func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*i
 		if q.Class != ir.PAUTO || q.AutoTemp() || q.Curfn != fn || q.Addrtaken() || !(pointer(q.Type()) || view(q.Type())) {
 			continue
 		}
+		if as, ok := q.Defn.(*ir.AssignListStmt); ok && view(q.Type()) {
+			if call := viewTuple(as); call != nil {
+				if copies == nil {
+					copies = make(map[*ir.Name]*candidate)
+				}
+				copies[q] = &candidate{place: whole(viewSource(call)), needed: true}
+			}
+			continue
+		}
 		def, ok := q.Defn.(*ir.AssignStmt)
 		if !ok || !def.Def || def.X != q {
 			continue
@@ -134,7 +143,11 @@ func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*i
 				prev := resolve(parent)
 				c.first, c.place = prev.first, prev.place
 			}
-			c.place = viewInterval(c.place, x.Defn.(*ir.AssignStmt).Y)
+			if as, ok := x.Defn.(*ir.AssignStmt); ok {
+				c.place = viewInterval(c.place, as.Y)
+			} else {
+				c.place = c.place.unknown()
+			}
 		}
 		return c
 	}
@@ -321,5 +334,9 @@ func reborrowUse(q *ir.Name, parent, grand ir.Node) bool {
 			return false
 		}
 	}
-	return localBorrowUse(q, q.Defn.(*ir.AssignStmt), parent, grand)
+	if as, ok := parent.(*ir.AssignListStmt); ok && as == q.Defn {
+		return true
+	}
+	def, _ := q.Defn.(*ir.AssignStmt)
+	return localBorrowUse(q, def, parent, grand)
 }

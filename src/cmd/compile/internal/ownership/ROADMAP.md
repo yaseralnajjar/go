@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v60 | Required for wider use |
+| Area | Available in v61 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -23,6 +23,18 @@ The [Linux CI run for v54](https://github.com/yaseralnajjar/go/actions/runs/4950
 The [Linux CI run for v57](https://github.com/yaseralnajjar/go/actions/runs/49528983997) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [c2fec176](https://github.com/yaseralnajjar/go/commit/c2fec176d2cac64d0259dcb0485dbe8df427a587). Later revisions require their own runs.
 
 The [Linux CI run for v59](https://github.com/yaseralnajjar/go/actions/runs/49548424302) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [d3bdb806](https://github.com/yaseralnajjar/go/commit/d3bdb806165c98c95a526b88562334880b0825ec). Later revisions require their own runs.
+
+The [Linux CI run for v60](https://github.com/yaseralnajjar/go/actions/runs/49560227159) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [07ae5ed6](https://github.com/yaseralnajjar/go/commit/07ae5ed6fc5202598c23dc14e6c48e93a7320605). Later revisions require their own runs.
+
+**Borrowed results, entry updates and guarded recovery on v61.** The [field parser](testdata/bench/fields/main.go) splits 65,536 records with no logical heap allocations. The [ledger](ledger_linux_amd64_test.go) checks a separate 131,073-byte owned buffer across 64 alternating misses and hits in each profile. Exactly one allocation was live at peak. The [split tests](viewtuple_test.go) compare nil, capacity and write visibility. They cover ordinary and generic forwarding, intermediate subslices, overlap and growth. The [post-escape checks](dynamicview_internal_test.go) reject reordered, duplicated, escaping and misdeclared result temporaries.
+
+The [clone tests](ledger_linux_amd64_test.go) check two independent strings per iteration and 2,048 releases. For sizes between 16,384 and 20,476 bytes, cloning into a complete slice allocation let the result take over pooled storage. Tracing the optimized [repetition workload](testdata/bench/repeattext/main.go) before and after the change showed 1,024 mapping and release pairs fall to zero.
+
+The [entry workload](testdata/bench/entryupdate/main.go) replaced and deleted records in a table with 256 keys. The ledger checked the order of 65,536 payload releases in each profile, with 259 objects and 28,696 tracked bytes at peak. The [backward analysis](flow.go) tracks the last projection separately on each branch. The [forward check](entryaudit.go) starts from invalidating accesses and stops at a fresh binding. The [graph fuzzer](flow_test.go) compares this check with transitive closure.
+
+The [partial assignment matrix](store_test.go) compares the scalar contents visible to deferred recovery with ordinary Go across 348 input combinations. The [condition fuzzer](storeload_test.go) checks inferred presence against all sixteen possible occupancy patterns for four slots. That fuzzer, the graph fuzzer and the [slice summary fuzzer](dynamicview_internal_test.go) each ran 500,000 inputs.
+
+Both compiler profiles passed 7,634 tests and subtests without skips. All 169 workloads ran at each GOAMD64 level. The 676 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v61-results.json) accepted 90 of 91 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Indexed stores, worker progress and owned copies on v60.** The [assignment matrix](store_test.go) compares 348 combinations of signed and unsigned indices with ordinary Go. The [allocation ledger](ledger_linux_amd64_test.go) verifies 393,216 generations per build across 65,536 attempts in the [partial assignment workload](testdata/bench/partial/main.go). Six payloads totaling 48 bytes were live at peak. Each attempt released its own generations, including values staged for a store that never ran. The [native traces](store_linux_amd64_test.go) also cover a panic while evaluating a later operand.
 

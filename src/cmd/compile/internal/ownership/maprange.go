@@ -55,6 +55,7 @@ func (c *checker) rangeMap(n *ir.RangeStmt) {
 				reject(n, "map range requires exclusive scalar projections of the borrowed entry")
 				return
 			}
+			c.entryLoans = append(c.entryLoans, entryBinding{n, x, m})
 			c.live[x] = -1
 			defer delete(c.live, x)
 			continue

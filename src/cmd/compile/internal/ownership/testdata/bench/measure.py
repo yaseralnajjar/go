@@ -241,6 +241,8 @@ WORKLOADS = (
     ("boxed", 1_000_000),
     ("pipeline", 200_000),
     ("stringmap", 1_000_000),
+    ("fields", 65536),
+    ("entryupdate", 65536),
     ("pointermap", 65_536),
     ("chain", 1_048_576),
     ("traverse", 1 << 19),

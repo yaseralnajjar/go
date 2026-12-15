@@ -20,6 +20,7 @@ type indexedStore struct {
 	lhs, rhs ir.Nodes
 	indices  map[*ir.IndexExpr]ir.Node // nil value denotes a guaranteed bounds failure
 	nilTests map[ir.Node]int64
+	loads    map[ir.Node]int64 // guarded scalar projections in the deferred handler
 	mayStore bool
 	vector   *ir.Name
 	def      *ir.AssignStmt
@@ -307,16 +308,8 @@ func (p *indexedStore) projections(fn, handler *ir.Func) (map[ir.Node]ir.Node, b
 			}
 			operand = value
 		}
-		idx, ok := operand.(*ir.IndexExpr)
-		if !ok || idx.Op() != ir.OINDEX || len(idx.Init()) != 0 || len(idx.Index.Init()) != 0 {
-			return
-		}
-		v, ok := idx.X.(*ir.Name)
-		if !ok || v.Outer != p.vector {
-			return
-		}
-		i := bound(idx.Index, -1)
-		if i < 0 || i >= p.size {
+		i, ok := p.constantSlot(operand)
+		if !ok {
 			return
 		}
 		if len(p.elements) == 0 {
@@ -339,6 +332,10 @@ func (p *indexedStore) projections(fn, handler *ir.Func) (map[ir.Node]ir.Node, b
 		if !observed[v] {
 			return nil, false // never erase an unchecked pointer use
 		}
+	}
+	if uses[p.vector] > 0 && len(p.nilTests) != 0 && p.size <= 64 {
+		p.collectLoads(handler)
+		uses[p.vector] -= len(p.loads)
 	}
 	for _, n := range uses {
 		if n != 0 {
@@ -402,6 +399,7 @@ func lowerTerminalStore(fn *ir.Func, d *ir.GoDeferStmt, handler *ir.Func, cond *
 		return v.Outer == p.vector || p.channel != nil && v.Outer == p.channel
 	})
 	mask, init := p.installMask(fn, handler, edits)
+	payload, zero := p.installPayload(fn, handler, edits)
 	// Keep original captures late. Append one frozen argument per root
 	// in source order, even when the same root also has a late capture.
 	frozen := make(map[*ir.Name]*ir.Name)
@@ -436,6 +434,9 @@ func lowerTerminalStore(fn *ir.Func, d *ir.GoDeferStmt, handler *ir.Func, cond *
 		if n == p.def && init != nil {
 			body.Append(init)
 		}
+		if n == p.def && zero != nil {
+			body.Append(zero)
+		}
 		if decl, ok := n.(*ir.Decl); ok && decl.X == p.vector || n == p.def {
 			continue
 		}
@@ -465,6 +466,13 @@ func lowerTerminalStore(fn *ir.Func, d *ir.GoDeferStmt, handler *ir.Func, cond *
 		index := typecheck.Conv(v, types.Types[types.TUINT64])
 		bad := ir.NewBinaryExpr(pos, ir.OGE, index, ir.NewInt(pos, p.size))
 		body.Append(typecheck.Stmt(ir.NewIfStmt(pos, bad, ir.Nodes{fail}, nil)))
+		if payload != nil {
+			// The same immutable index just passed the unsigned bounds
+			// check. Mark the slot present only after copying its value.
+			dst := ir.NewIndexExpr(pos, payload, v)
+			dst.SetBounded(true)
+			body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, dst, ir.NewStarExpr(pos, values[i]))))
+		}
 		if mask != nil {
 			one := ir.NewBasicLit(pos, mask.Type(), constant.MakeInt64(1))
 			bit := ir.NewBinaryExpr(pos, ir.OLSH, one, typecheck.Conv(v, mask.Type()))

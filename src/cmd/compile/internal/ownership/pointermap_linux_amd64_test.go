@@ -13,6 +13,38 @@ import (
 
 func TestPointerTableRelease(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
+		{"projected replacement", `
+	m:=make(map[int]*leaf.Page)
+	m[1]=leaf.New(1)
+	p,ok:=m[1]
+	if !ok{return}
+	m[p[0]]=leaf.New(p[0]+1)
+	if q:=m[1];q!=nil&&q[0]==2{delete(m,q[0]-1);println("pass")}`, "1 2 -1 -2 write"},
+		{"branch release", `
+	m:=make(map[int]*leaf.Page)
+	for i:=range 3 {
+		m[i]=leaf.New(i+1)
+		if v,ok:=m[i];ok{
+			switch i{
+			case 0:
+				delete(m,i)
+			case 1:
+				if v[0]!=2{return}
+				m[i]=leaf.New(4)
+			default:
+				if v[0]!=3{return}
+				delete(m,i)
+			}
+		}
+	}
+	if v:=m[1];v!=nil && v[0]==4{println("pass")}`, "1 -1 2 3 -2 4 -4 write -3"},
+		{"branch unwind", `
+	defer func(){if recover()!=nil{println("pass")}}()
+	m:=make(map[int]*leaf.Page)
+	m[1]=leaf.New(1)
+	if v,ok:=m[1];ok {
+		if v[0]==1 {m[1]=fail()} else {println(v[0])}
+	}`, "1 2 -2 write -1"},
 		{"packed replacement", `
  type Key struct{Class int8; ID int32}
  m:=make(map[Key]*leaf.Page)

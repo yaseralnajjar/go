@@ -142,7 +142,11 @@ func (c *checker) recordStackViews() {
 		if !view(p.Type()) {
 			continue
 		}
-		def := p.Defn.(*ir.AssignStmt)
+		def, ok := p.Defn.(*ir.AssignStmt)
+		if !ok {
+			// Tuple bindings have a separate post-escape audit.
+			continue
+		}
 		if !l.root.Type().IsArray() {
 			if c.frame != nil && c.frame[l.root] == nil {
 				if c.localBorrows == nil {

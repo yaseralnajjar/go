@@ -15,6 +15,66 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "bytes.Cut preserves nil on a miss": (
+        "bytes",
+        """func check() bool {
+            x:=make([]byte,0,7)
+            sep:=[]byte{0}
+            a,b,found:=bytes.Cut(x,sep)
+            return !found && a!=nil && cap(a)==7 && b==nil
+        }""",
+        "check()",
+    ),
+    "bytes.Cut and CutLast chained mutations": (
+        "bytes",
+        """func check() bool {
+            line:=[]byte{'a',':','b',':','c',':','d'}
+            sep:=[]byte{':'}
+            first,tail,ok:=bytes.Cut(line,sep)
+            middle,last,end:=bytes.CutLast(tail,sep)
+            if !ok || !end || len(first)!=1 || len(middle)!=3 || len(last)!=1 {return false}
+            first[0]='A'
+            middle[2]='C'
+            last[0]='D'
+            return line[0]=='A' && line[4]=='C' && line[6]=='D'
+        }""",
+        "check()",
+    ),
+    "bytes.CutPrefix and CutSuffix capacity": (
+        "bytes",
+        """func check() bool {
+            x:=[]byte{'[','v',']'}
+            l,p:=bytes.CutPrefix(x,[]byte{'['})
+            s,q:=bytes.CutSuffix(l,[]byte{']'})
+            return p && q && len(s)==1 && cap(s)==2 && s[0]=='v'
+        }""",
+        "check()",
+    ),
+    "strings.CutLast across a clone": (
+        "strings",
+        """func check() bool {
+            text:=strings.Clone("a::b::c")
+            a,b,found:=strings.CutLast(text,"::")
+            return found && a=="a::b" && b=="c"
+        }""",
+        "check()",
+    ),
+    "constraints.Integer map entry updates": (
+        "golang.org/x/exp/constraints",
+        """func cell[T constraints.Integer](v T)*T{return new(v)}
+        func check()bool{
+            m:=make(map[int]*int)
+            m[1]=cell(1)
+            for i:=range 128 {
+                p,ok:=m[1]
+                if !ok || *p!=i+1{return false}
+                m[*p-i]=cell(*p+1)
+            }
+            if p:=m[1];p!=nil && *p==129{delete(m,*p-128)}
+            return len(m)==0
+        }""",
+        "check()",
+    ),
     "bytes.Clone preserves nil and separates backing storage": (
         "bytes",
         """func check() bool {

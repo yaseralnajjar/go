@@ -294,7 +294,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	}
 	w.Write(data)
 	if fact.Result == viewResult {
-		if fn.Wrapper() || fn.Type().HasShape() || !viewSignature(fn, fact.View.Dynamic) || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
+		if fn.Wrapper() || fn.Type().HasShape() || !viewSignature(fn, fact.View.Dynamic) || fact.View.SameLength && fn.Type().NumResults() != 1 || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
 			base.FatalfAt(fn.Pos(), "invalid slice view summary for %v", fn)
 		}
 		if !fact.View.Dynamic {
@@ -352,7 +352,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	} else if fact.Result == messageResult {
 		validResult = messageSignature(sig) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == viewResult {
-		validResult = !fn.Wrapper() && !sig.HasShape() && viewSignature(fn, fact.View.Dynamic) && !readsParam(fact.ReadOnly, 0)
+		validResult = !fn.Wrapper() && !sig.HasShape() && viewSignature(fn, fact.View.Dynamic) && (!fact.View.SameLength || sig.NumResults() == 1) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == stringViewResult {
 		validResult = stringViewType(sig) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.SliceField != 0 {

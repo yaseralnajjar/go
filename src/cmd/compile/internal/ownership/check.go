@@ -175,6 +175,7 @@ func Check(pkg *ir.Package) {
 			lowerLocalRecords(fn, promoted, &plan)
 			foldMapAliases(fn)
 			lowerMapLiterals(fn)
+			foldEntryGuards(fn)
 			lowerOwnerMaps(fn, &plan)
 			if plan.entries != nil || plan.drops != nil {
 				ownerSlots[fn] = &plan
@@ -280,7 +281,7 @@ func Check(pkg *ir.Package) {
 			reject(fn, "unsupported function declaration or initializer")
 			continue
 		}
-		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || !copyResults(fn.Type())) {
+		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || !copyResults(fn.Type()) && !pkg.OwnershipSummaries[fn].View.Dynamic) {
 			reject(fn, "multiple results require a named function returning scalars, static strings or small pointer-free aggregates")
 			continue
 		}
@@ -452,6 +453,9 @@ func Check(pkg *ir.Package) {
 				c.finishWorkers()
 				c.finishChannels()
 			}
+			if len(c.entryLoans) != 0 && base.Errors() == 0 && !verifyEntries(fn, c.entryLoans) {
+				reject(fn, "cannot verify map entry lifetime")
+			}
 			if len(c.listStorage) != 0 && base.Errors() == 0 {
 				if pkg.OwnershipLists == nil {
 					pkg.OwnershipLists = make(map[*ir.Func]map[*ir.Name]*ir.AssignStmt)
@@ -583,6 +587,7 @@ type checker struct {
 	localBorrows map[*ir.Name]ir.OwnershipLocalBorrow
 	reborrows    map[*ir.Name]loan
 	joined       map[*ir.Name]*joinedLoan
+	entryLoans   []entryBinding
 	borrowRoots  map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
 	stored       map[*ir.Name]*ir.OwnershipClosure
 	captureDrops map[*ir.Name]*ir.Name

@@ -50,6 +50,92 @@ func main(){if run(2048,"abc"){println("ok")}}`)
 	checkProfiles(t, dir, "ok\n")
 }
 
+func TestPointerTableLastUse(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func update(k int) int {
+	m:=make(map[int]*int)
+	m[k]=cell(10)
+	sum:=0
+	if p,ok:=m[k];ok && *p==10 {
+		if k==0 {
+			delete(m,k)
+			return len(m)
+		}
+		switch k {
+		case 1:
+			*p+=len(m)
+			sum=*p
+			clear(m)
+		case 2:
+			sum=*p
+			fallthrough
+		case 3:
+			m[k]=cell(100)
+		default:
+			for i:=range 3 {
+				*p+=i
+				if i==2 {
+					sum=*p
+					delete(m,k)
+					break
+				}
+			}
+		}
+	}
+	if p:=m[k];p==nil {return sum} else {sum+=*p}
+	return sum
+}
+func main(){for i:=range 5 {println(update(i))}}`)
+	checkProfiles(t, dir, "0\n11\n110\n100\n13\n")
+}
+
+func TestPointerTableEarlyExit(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func tally(n int)int {
+	m:=make(map[int]*int)
+	for i:=range n {m[i]=cell(i)}
+	sum:=0
+	for i:=range n+3 {
+		p,ok:=m[i]
+		if !ok || *p==0 {continue}
+		sum+=*p
+		delete(m,i)
+	}
+	p:=m[0]
+	if p==nil{return -1}
+	*p+=1
+	q,ok:=m[1]
+	if !ok {return sum+len(m)}
+	return *q
+}
+func main(){println(tally(0),tally(4),tally(200))}`)
+	checkProfiles(t, dir, "-1 7 19901\n")
+}
+
+func TestPointerTableCommit(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func update(n int) int {
+	m:=make(map[int]*int)
+	m[0]=cell(0)
+	for i:=range n {
+		p,ok:=m[0]
+		if !ok {return -1}
+		m[*p-i]=cell(*p+1)
+	}
+	if p:=m[0];p!=nil {
+		sum:=*p
+		delete(m,*p-n)
+		return sum+len(m)
+	}
+	return -1
+}
+func main(){println(update(0),update(1),update(65536))}`)
+	checkProfiles(t, dir, "0 1 65536\n")
+}
+
 func TestPointerTableReject(t *testing.T) {
 	const table = "m:=make(map[int]*int);k:=1;p:=cell(42);"
 	for _, tc := range []struct{ name, body string }{
@@ -58,6 +144,23 @@ func TestPointerTableReject(t *testing.T) {
 		{"nil", "m[k]=nil;_=*p"},
 		{"unchecked", "m[k]=p;_=*m[k]"},
 		{"absent", "m[k]=p;if v:=m[0];v!=nil{}else{_=*v}"},
+		{"missing exit", "m[k]=p;v,ok:=m[k];if !ok{println(1)};_=*v"},
+		{"stale after exit", "m[k]=p;v:=m[k];if v==nil{return};delete(m,k);_=*v"},
+		{"intervening clear", "m[k]=p;v,ok:=m[k];clear(m);if !ok{return};_=*v"},
+		{"wrong exit", "m[k]=p;v,ok:=m[k];if ok{return};_=*v"},
+		{"lost projection", "m[k]=p;v,ok:=m[k];if !ok{return};clear(m);if *v==1{return}"},
+		{"replacement reuse", "m[k]=p;if v:=m[k];v!=nil{m[k]=cell(*v+1);_=*v}"},
+		{"key reuse", "m[k]=p;if v:=m[k];v!=nil{delete(m,*v);_=*v}"},
+		{"replacement loop", "m[k]=p;if v:=m[k];v!=nil{for range 2{m[k]=cell(*v)}}"},
+		{"early replacement", "m[k]=p;v,ok:=m[k];if !ok{return};m[k]=cell(*v);_=*v"},
+		{"joined delete", "m[k]=p;if v,ok:=m[k];ok{if k>0{delete(m,k)};_=*v}"},
+		{"loop backedge", "m[k]=p;if v,ok:=m[k];ok{for range 2{*v+=1;clear(m)}}"},
+		{"continue backedge", "m[k]=p;if v:=m[k];v!=nil{for i:=range 2{if i==0{delete(m,k);continue};_=*v}}"},
+		{"fallthrough delete", "m[k]=p;if v:=m[k];v!=nil{switch k{case 1:delete(m,k);fallthrough;case 2:_=*v}}"},
+		{"switch exit", "m[k]=p;if v:=m[k];v!=nil{switch k{case 1:clear(m);break};_=*v}"},
+		{"loop exit", "m[k]=p;if v:=m[k];v!=nil{for range 1{clear(m);break};_=*v}"},
+		{"nested lookup", "m[k]=p;if v:=m[k];v!=nil{if q:=m[k];q!=nil{*q=42};_=*v}"},
+		{"switch init", "m[k]=p;if v:=m[k];v!=nil{switch delete(m,k);k{case 1:_=*v}}"},
 		{"delete during loan", "m[k]=p;if v,ok:=m[k];ok{delete(m,k);_=*v}"},
 		{"replace during loan", "m[k]=p;if v:=m[k];v!=nil{m[k]=cell(3);_=*v}"},
 		{"clear during loan", "m[k]=p;if v,ok:=m[k];ok{clear(m);_=*v}"},

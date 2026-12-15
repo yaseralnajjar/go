@@ -56,6 +56,16 @@ func TestStoreProofReject(t *testing.T) {
 		{"wrong guard", "p:=cell(1);a:=[]*int{p};i:=*p-1;defer func(){if recover()==nil && *a[0]==3 {println(1)}}();a[i]=cell(3)"},
 		{"or guard", "p:=cell(1);a:=[]*int{p};i:=*p-1;defer func(){if recover()!=nil || *a[0]==3 {println(1)}}();a[i]=cell(3)"},
 		{"second literal store", "p:=cell(1);a:=[]*int{p};i:=*p-1;j:=i+1;defer func(){if recover()!=nil && *a[0]==3 {println(1)}}();a[i],a[j]=cell(3),cell(4)"},
+		{"wrong slot", "var a [2]*int;defer func(){if recover()==nil&&a[0]!=nil{println(*a[1])}}();a[0]=cell(1)"},
+		{"nil edge", "var a [1]*int;defer func(){if recover()!=nil&&a[0]==nil{println(*a[0])}}();a[0]=cell(1)"},
+		{"or edge", "var a [2]*int;defer func(){if recover()==nil&& (a[0]!=nil||a[1]!=nil){println(*a[0])}}();a[1]=cell(1)"},
+		{"unguarded right", "var a [1]*int;defer func(){if recover()==nil&&(a[0]!=nil||*a[0]!=0){println(1)}}();a[0]=cell(1)"},
+		{"read before guard", "var a [1]*int;defer func(){if recover()==nil&&*a[0]!=0&&a[0]!=nil{println(1)}}();a[0]=cell(1)"},
+		{"guard expired", "var a [1]*int;defer func(){if recover()==nil&&a[0]!=nil{println(1)};println(*a[0])}();a[0]=cell(1)"},
+		{"projected write", "var a [1]*int;defer func(){if recover()==nil&&a[0]!=nil{*a[0]=7}}();a[0]=cell(1)"},
+		{"projected address", "var a [1]*int;defer func(){if recover()==nil&&a[0]!=nil{q:=&*a[0];println(*q)}}();a[0]=cell(1)"},
+		{"saved reference", "var a [1]*int;defer func(){if recover()==nil&&a[0]!=nil{q:=a[0];println(*q)}}();a[0]=cell(1)"},
+		{"large capture", "var a [17]*int;defer func(){if recover()==nil&&a[0]!=nil{println(*a[0])}}();a[0]=cell(1)"},
 		{"slot dereference", "var a [1]*int;i:=0;defer func(){if recover()==nil{println(*a[0])}}();a[i]=cell(1)"},
 		{"aliased index", "var a [1]*int;i:=0;q:=&i;*q=1;defer func(){if recover()!=nil && a[0]==nil {println(1)}}();a[i]=cell(1)"},
 		{"oversized mask", "var a [65]*int;i:=0;defer func(){if recover()==nil && a[64]!=nil {println(1)}}();a[i]=cell(1)"},
@@ -167,6 +177,9 @@ func store(i Offset, j uint64, k int8) {
  var a [3]*int
  defer func(){
     if recover()!=nil {print("partial ")} else {print("done ")}
+    if a[0]!=nil{print(*a[0]," ")}
+    if a[1]==nil || *a[1]==2 {print("skip ")} else {print(*a[1]," ")}
+    if !(a[2]==nil) && *a[2]>0 {print(*a[2]," ")}
     println(*p,a[0]!=nil,a[1]!=nil,a[2]!=nil)
  }()
  a[i],a[j],p,a[k]=cell(1),cell(2),cell(3),cell(4)
@@ -191,4 +204,38 @@ func main(){
 			t.Fatalf("unexpected matrix output: %q", out)
 		}
 	}
+}
+
+func TestStoreProjectedValues(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func acquire(v int)*int{
+	if v<0{panic(1)}
+	return cell(v)
+}
+func check(i,j,n int){
+	a:=make([]*int,2)
+	defer func(){
+		if recover()!=nil {print("partial ")}
+		if (a[0]!=nil && *a[0]>0) || (a[0]!=nil && *a[0]==0) {print(*a[0]," ")}
+		if nil==a[1]{println("missing")}else{println(*a[1])}
+	}()
+	a[i],a[j]=cell(3),acquire(n)
+}
+func small(v uint8)*uint8{return new(v)}
+func last(i int){
+	var a [64]*uint8
+	defer func(){
+		if recover()==nil && a[63]!=nil {println(*a[63])}
+	}()
+	a[i]=small(255)
+}
+func main(){
+	check(0,1,-1)
+	check(0,1,0)
+	check(0,0,4)
+	check(1,5,6)
+	last(63)
+}`)
+	checkProfiles(t, dir, "partial missing\n3 0\n4 missing\npartial 3\n255\n")
 }

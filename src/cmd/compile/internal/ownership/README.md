@@ -14,7 +14,7 @@ bin/go build -ownership -o app ./path/to/main
 
 The same flag works with `bin/go run -ownership ./path/to/main` and `bin/go install -ownership ./path/to/main`. Use `bin/go list -ownership -deps -export ./path/to/main` to obtain the dependency archives for a checked build. Listing packages does not validate the final link. The module and test variants of `go list` are unavailable in this mode. The test harness depends on unsupported runtime features. `go test -ownership` reports that limitation even if the package has no tests. Use `go test -args -ownership` to pass a custom flag of that name to an ordinary test binary.
 
-The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for [version 60](../../../internal/objabi/util.go). A package can export checked summaries and definitions that need a concrete interface receiver at the call site. An exported definition without a checked body cannot be called directly. Each worker call identifies its channel arguments and the linker verifies their number against the worker entry. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
+The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for [version 61](../../../internal/objabi/util.go). A package can export checked summaries and definitions that need a concrete interface receiver at the call site. An exported definition without a checked body cannot be called directly. Each worker call identifies its channel arguments and the linker verifies their number against the worker entry. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
 
 The linker also enforces the input boundary for direct tool invocations. It rejects native object members anywhere in an ownership link, including unused data-only members. Checked Go packages can contribute compiler-produced text. The runtime contributes only the named routines accepted by the linker. Builds assume a trusted toolchain and intact Go object metadata.
 
@@ -178,6 +178,10 @@ This [generic example](genericview_test.go) works for scalar elements. The check
 
 Each runtime projection conservatively borrows the full root with no minimum length. When all returns preserve the start and length, as in `slices.Clip`, the checker retains the known minimum length. It discards any guarantee of spare capacity. The [post-escape audit](fixedaudit.go) reconstructs the caller, callee, dictionary, source and destination or forwarding return. It also verifies the original storage in [functions with mixed allocations](dynamicview_test.go). An optimized build can replace an exact capacity clamp with a full slice expression after these checks. The [code generation test](genericview_test.go) keeps effectful and explicitly non-inlined calls intact.
 
+A [checked split](viewtuple.go) can return one or two borrowed slices and a Boolean. Each slice must be nil, the original input or a bounded projection of the same first slice parameter. The caller uses a short declaration with fresh slice destinations or blanks. The source can be an unchanged parameter, a local buffer, a checked heap allocation or an earlier view. An ordinary or generic helper can forward all results of one checked call in order if it passes its original first slice. Read and write checks account for the entire backing buffer. Two results can overlap through spare capacity even when their lengths cover distinct bytes.
+
+[bytes.Cut, CutLast, CutPrefix and CutSuffix](../../../../bytes/ownership_cut.go) preserve the ordinary nil, length and capacity results. [strings.CutLast](../../../../strings/ownership_cut.go) returns borrowed substrings. The [field parser](testdata/bench/fields/main.go) splits the suffix of a previous split without allocating storage for the fields.
+
 The [byte trim functions](../../../../bytes/ownership_trim.go) use this contract to return mutable subslices without copying. Prefix and suffix mismatches return the original input. Trimming all leading bytes returns nil, while trimming only from the right preserves the capacity of a non-nil slice. [Shared routines](../../../../internal/byteview/trim.go) locate UTF-8 boundaries in string and byte inputs, including malformed sequences.
 
 [Recovery](bounds.go) checks multiple indexed reads, integer divisions, remainders and shifts in a single expression. With a proven recovery path, a guard can protect an assignment, a return or an `if` condition. For simultaneous assignments to names, all right sides must succeed before any store. A failed return leaves named results available to deferred handlers with their previous values. Each operand of `&&` and `||` carries its own guards so a skipped operand cannot cause a panic.
@@ -188,7 +192,7 @@ The [slice checks](expressionfault_test.go) compare full-width bounds before nar
 
 An [indexed pointer store](store.go) can also unwind after a partial assignment. The compiler evaluates all fresh results in order before committing any store. A failure during an acquisition leaves all original destinations intact. A later bounds failure preserves earlier stores, and an already completed receive stays committed. A recovery handler can read both the new value of a local pointer and the original value held by a private array or slice. The old value remains live until the handler finishes.
 
-This lowering requires the final statement immediately after an unconditional recovery handler. An index can be a constant or an unchanged integer local or parameter. For a positional literal, one indexed destination is allowed and its original pointees can be observed only on failure. For a zero array or a fixed, zero-filled slice of up to 64 pointers, the handler can compare constant slots to nil even after several indexed stores. Each successful assignment sets one bit. The bits record which elements are non-nil. Each payload keeps its own cleanup slot, including when a later store overwrites the same element. A private receive requires a queued owner, a single receiving case or direct assignment, and no competing user. [Ordering and rejection tests](store_test.go) and [allocation traces](store_linux_amd64_test.go) cover both phases. General dynamic pointer stores remain open.
+This lowering requires the final statement immediately after an unconditional recovery handler. An index can be a constant or an unchanged integer local or parameter. For a positional literal, one indexed destination is allowed and its original pointees can be observed only on failure. For a zero array or a fixed, zero-filled slice of up to 64 pointers, the handler can compare constant slots to nil even after several indexed stores. A [guarded read](storeload.go) can observe the latest stored scalar when all sources return fresh pointers and the scalar array fits in 128 bytes. Short-circuit conditions and the two arms of an if statement carry separate facts about non-nil slots. The compiler updates the scalar copy only after the index check succeeds. An unguarded dereference is rejected. Each successful assignment sets one bit. The bits record which elements are non-nil. Each payload keeps its own cleanup slot, including when a later store overwrites the same element. A private receive requires a queued owner, a single receiving case or direct assignment, and no competing user. [Ordering and rejection tests](store_test.go) and [allocation traces](store_linux_amd64_test.go) cover both phases. General dynamic pointer stores remain open.
 
 A local [slice literal](literal_test.go) can initialize a private array with positional or keyed values. Pointer-free elements can include nested arrays and structs. Initializers run in source order and holes have the zero value. Initial capacity equals length. The array must fit on the stack. A self-append that outgrows the initial array uses the same allocation record and exit cleanup as a slice initialized by `make`. A borrowed element cannot outlive that storage.
 
@@ -234,7 +238,7 @@ This proof does not require a sorted input. Sortedness determines the search res
 
 #### Cloning and comparing slices
 
-[bytes.Clone](../../../../bytes/ownership.go) preserves the difference between a nil and a non-nil empty slice. [strings.Clone and strings.Repeat](../../../../strings/ownership.go) return independently owned nonempty results. A repeat count must be provably nonnegative and the byte length times the count must fit in an int. The [checker](rangecontract.go) records the two argument positions, tracks them through direct wrappers and verifies them at the lowered call. A literal supplies its exact length. For an unknown length the checker uses the maximum size of a checked allocation. It can reject valid calls with an insufficiently bounded count.
+[bytes.Clone](../../../../bytes/ownership.go) preserves the difference between a nil and a non-nil empty slice. [strings.Clone and strings.Repeat](../../../../strings/ownership.go) return independently owned nonempty results. A nonempty string clone fills a fresh buffer of exactly the requested length. The result can take the entire buffer, including a run of pooled pages. This preserves its independent lifetime without another copy. A repeat count must be provably nonnegative and the byte length times the count must fit in an int. The [checker](rangecontract.go) records the two argument positions, tracks them through direct wrappers and verifies them at the lowered call. A literal supplies its exact length. For an unknown length the checker uses the maximum size of a checked allocation. It can reject valid calls with an insufficiently bounded count.
 
 A local declaration can copy a slice with `b := append([]byte(nil), a...)`, `b := append([]byte{}, a...)` or `b := slices.Clone(a)`. The first form gives nil for empty input. The second gives a non-nil empty slice. The third preserves the distinction. The input and output can subsequently change independently. Elements may be integers, booleans or pointer-free records and arrays occupying 1 through 128 bytes. Cloning pointer elements would require a separate decision about ownership of each referent.
 
@@ -507,7 +511,148 @@ A [private chain](chain.go) can use the same representation. Its node type has o
 
 A function can start with a [nested list literal](chain_test.go) such as `head := &node{new(3), &node{new(2), nil}}`. The link may be omitted at the tail. The compiler collects plain fields in one parallel assignment, leaving evaluation order to Go's normal ordering pass. It appends completed nodes from the tail, so the last slot contains the head. Each initialized pointer has its own binding until its node takes ownership. If an initializer panics, cleanup releases the completed suffix and each outstanding binding. The [allocation tests](ledger_linux_amd64_test.go) check failure on both sides of a link.
 
-The initializer must create the whole list. Sharing an existing tail, making a cycle, or combining address-of composite literals with other pointer constructors in one initializer is unsupported. The [partial assignment workload](testdata/bench/partial/main.go) counts 65,536 attempted assignments. The [helper batches](testdata/bench/helperbatch/main.go) count 96 jobs of 1,048,576 additions each. [Text repetition](testdata/bench/repeattext/main.go) counts bytes in the 1,024 repeated strings, before cloning the results. The remaining workloads measure computation, worker reuse, heap transfers across threads, small channel payloads, list traversal and integer keys.
+The initializer must create the whole list. Sharing an existing tail, making a cycle, or combining address-of composite literals with other pointer constructors in one initializer is unsupported. ### Resident memory during repeated work
+
+The [sustained benchmark](testdata/bench/steady.py) measures [replacement](testdata/bench/steady/replace.go) in batches of one million operations, [map churn](testdata/bench/steady/churn.go) in batches of 131,072 operations at two working set sizes and [task groups](testdata/bench/steady/workers.go) in batches of 8,192 jobs at two group widths. Each case uses 12 fresh processes per mode and measurement, four warm-up batches and 24 measured batches. Both ordinary builds must match the stock binaries byte for byte. One and four CPUs refer to the process affinity mask and GOMAXPROCS.
+
+Throughput uses the median time for 24 batches. Latency percentiles pool 288 checkpoint intervals and include pipe and scheduling overhead. CPU time covers the entire child process, including startup and warm-up operations. A separate run blocks the child at each checkpoint while the parent reads Linux `smaps_rollup`. RSS is the median of per-process medians. It includes stacks and retained pages. It can miss peaks within a batch.
+
+For each process, fit a line to the 24 resident sizes and report the fitted change over all 23 intervals. The upper limit uses a one-sided 95% sign bound on the median of 12 fitted changes, assuming independent runs. The preselected budget is one 4 KiB page over the measured window. The bound applies to each case separately. A short flat window cannot establish that memory stays bounded indefinitely. The allocation ledger independently checks logical lifetimes.
+
+| Case | CPUs | Mode | Operations/s | CPU ns/op | Batch p50 ms | p95 ms | p99 ms | RSS KiB | Change KiB | Upper KiB | Budget |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| [replace-1](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | ordinary | 92,080,400 | 11.06 | 10.566 | 15.033 | 22.760 | 6,326.0 | 8.92 | 263.80 | over |
+| [replace-1](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | stock | 91,161,302 | 10.98 | 10.519 | 15.802 | 32.296 | 6,354.0 | 0.92 | 17.56 | over |
+| [replace-1](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | ownership | 112,556,387 | 8.89 | 8.961 | 16.756 | 32.478 | 40.0 | 0.00 | 0.00 | pass |
+| [churn-256](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | ordinary | 41,756,659 | 24.41 | 3.060 | 3.547 | 5.058 | 1,656.0 | 0.00 | 5.60 | over |
+| [churn-256](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | stock | 41,868,747 | 24.29 | 3.102 | 3.606 | 6.196 | 1,656.0 | 0.00 | 9.52 | over |
+| [churn-256](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | ownership | 66,318,587 | 15.17 | 1.967 | 2.393 | 2.820 | 80.0 | 0.00 | 0.00 | pass |
+| [churn-4096](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | ordinary | 30,669,433 | 32.91 | 4.102 | 5.356 | 9.587 | 1,942.0 | 1.76 | 4.76 | over |
+| [churn-4096](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | stock | 30,505,233 | 33.49 | 4.067 | 6.230 | 20.117 | 1,939.0 | 0.00 | 4.76 | over |
+| [churn-4096](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | ownership | 33,747,154 | 30.15 | 3.735 | 5.465 | 7.578 | 228.0 | 0.00 | 0.00 | pass |
+| [workers-8](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | ordinary | 4,691,304 | 218.26 | 1.626 | 2.439 | 3.386 | 6,206.0 | 1413.34 | 1533.32 | over |
+| [workers-8](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | stock | 4,760,909 | 214.59 | 1.629 | 2.560 | 6.008 | 6,196.0 | 1561.62 | 1881.64 | over |
+| [workers-8](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | ownership | 3,512,325 | 283.52 | 2.177 | 3.792 | 5.404 | 128.0 | 0.00 | 0.00 | pass |
+| [workers-128](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | ordinary | 5,357,690 | 198.77 | 1.444 | 2.166 | 3.639 | 6,402.0 | 1676.60 | 1911.80 | over |
+| [workers-128](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | stock | 5,240,913 | 200.82 | 1.481 | 2.286 | 3.834 | 6,445.0 | 1440.90 | 1496.72 | over |
+| [workers-128](testdata/bench/results/linux-amd64-v61-steady-1.json) | 1 | ownership | 3,767,058 | 265.22 | 2.131 | 2.517 | 3.004 | 232.0 | 0.00 | 0.00 | pass |
+| [replace-1](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | ordinary | 88,855,818 | 12.84 | 10.970 | 18.822 | 28.689 | 6,996.0 | -8.48 | 106.16 | over |
+| [replace-1](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | stock | 92,083,484 | 12.40 | 10.753 | 13.118 | 14.872 | 6,994.0 | -26.56 | 259.12 | over |
+| [replace-1](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | ownership | 110,479,887 | 9.06 | 8.899 | 10.093 | 13.774 | 40.0 | 0.00 | 0.00 | pass |
+| [churn-256](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | ordinary | 40,285,956 | 26.74 | 3.150 | 4.509 | 7.010 | 1,800.0 | 4.72 | 8.12 | over |
+| [churn-256](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | stock | 40,217,847 | 25.71 | 3.159 | 4.392 | 5.837 | 1,808.0 | 4.32 | 4.76 | over |
+| [churn-256](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | ownership | 62,891,669 | 16.07 | 2.097 | 2.725 | 5.559 | 82.0 | 0.00 | 0.00 | pass |
+| [churn-4096](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | ordinary | 32,608,723 | 32.46 | 3.944 | 5.017 | 7.726 | 2,074.0 | 2.86 | 7.92 | over |
+| [churn-4096](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | stock | 32,831,137 | 31.91 | 3.939 | 4.737 | 7.068 | 2,072.0 | 0.46 | 9.52 | over |
+| [churn-4096](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | ownership | 35,315,779 | 28.73 | 3.538 | 4.810 | 12.433 | 228.0 | 0.00 | 0.00 | pass |
+| [workers-8](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | ordinary | 3,163,375 | 406.32 | 2.395 | 3.811 | 5.200 | 6,944.0 | 1626.70 | 1962.96 | over |
+| [workers-8](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | stock | 3,235,689 | 398.90 | 2.500 | 3.815 | 8.307 | 6,912.0 | 1697.14 | 1859.44 | over |
+| [workers-8](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | ownership | 3,869,603 | 259.81 | 2.062 | 2.935 | 5.941 | 128.0 | 0.00 | 0.00 | pass |
+| [workers-128](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | ordinary | 4,403,422 | 354.34 | 1.920 | 4.275 | 7.241 | 7,327.0 | 1682.26 | 1877.04 | over |
+| [workers-128](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | stock | 4,348,245 | 310.95 | 1.712 | 4.140 | 14.299 | 7,331.0 | 1717.52 | 1986.68 | over |
+| [workers-128](testdata/bench/results/linux-amd64-v61-steady-4.json) | 4 | ownership | 3,843,180 | 270.07 | 2.038 | 2.797 | 5.991 | 232.0 | 0.00 | 0.00 | pass |
+
+For all ten ownership cases, both the estimated median change and its upper bound were zero over the 24 measured batches. Resident medians ranged from 40 to 232 KiB. Ordinary and stock Go both exceeded the growth budget in this window. The budget measures growth over this interval and cannot distinguish retained runtime storage from a leak.
+
+Ownership throughput exceeded ordinary Go in seven of ten cases. On one CPU the groups of 8 and 128 workers lost about 25% and 30% of throughput. At width 128, CPU cost rose from 199 to 265 ns per job. On four CPUs the smaller groups gained 22% and the larger groups lost 13%. At width 128 the ownership version used less CPU per job on four CPUs, even with its lower throughput.
+
+Batch p99 rose for replacement and the smaller worker groups on one CPU and for the larger map and smaller worker groups on four CPUs. For example, the four-CPU map with 4,096 keys went from 7.73 to 12.43 ms. The measurements include checkpoint overhead and host scheduling noise.
+
+```sh
+GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/steady.py "$GOROOT/bin/go" "$GOROOT_BOOTSTRAP/bin/go"
+GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=4 taskset -c 1-4 python3 testdata/bench/steady.py "$GOROOT/bin/go" "$GOROOT_BOOTSTRAP/bin/go"
+```
+
+### Whole process and build costs
+
+The [map update workload](testdata/bench/entryupdate/main.go) counts 65,536 assignments to 256 keys. Each replacement uses the old record to compute both the key and the new record. The [field parser](testdata/bench/fields/main.go) counts 65,536 records split twice each. [Text repetition](testdata/bench/repeattext/main.go) counts the bytes repeated before cloning. The other workloads exercise pointer maps, partially completed assignments, batches of arithmetic, parallel work, thread handoff, receiver calls and integer maps.
+
+The [harness](testdata/bench/measure.py) samples each mode 204 times with one CPU, cycling through all six orders. It requires identical ordinary and stock executables. These whole-process timings include startup and report 95% intervals for the median. Timing uses a blocking wait. Previous versions polled process status while timing, so latency measurements across the change are not directly comparable.
+
+The memory results use 24 separate launches per mode and phase. The sampler reads the child's Linux `smaps_rollup` with a 100 µs pause between reads. It can miss brief peaks and may miss very short processes entirely. Parentheses count launches with a reading. The harness omits the median if at most half were observed. The [sampler tests](testdata/bench/test_measure.py) cover missing samples and verify that sampling never runs in the timing pass.
+
+| Workload | Mode | Median wall ms (95% CI) | p95 ms | p99 ms | Median CPU ms | CPU % | Sampled RSS KiB (observed runs) | Iterations/s | Median compile ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [entryupdate](testdata/bench/results/linux-amd64-v61-entryupdate.json) | Ordinary | 3.95 (3.880–3.995) | 5.02 | 13.79 | 3.63 | 86.6 | 3,274.0 (24/24) | 16,611,966 | 9.40 |
+| [entryupdate](testdata/bench/results/linux-amd64-v61-entryupdate.json) | Stock | 3.91 (3.889–3.946) | 4.44 | 7.12 | 3.60 | 92.0 | 3,234.0 (24/24) | 16,756,118 | 10.43 |
+| [entryupdate](testdata/bench/results/linux-amd64-v61-entryupdate.json) | Ownership | 2.22 (2.206–2.237) | 2.70 | 4.06 | 2.02 | 90.6 | 4.0 (24/24) | 29,552,596 | 9.94 |
+| [fields](testdata/bench/results/linux-amd64-v61-fields.json) | Ordinary | 2.15 (2.101–2.167) | 2.66 | 4.11 | 1.87 | 87.3 | 1,700.0 (24/24) | 30,531,072 | 8.97 |
+| [fields](testdata/bench/results/linux-amd64-v61-fields.json) | Stock | 2.14 (2.119–2.176) | 2.60 | 5.76 | 1.87 | 84.9 | 1,700.0 (24/24) | 30,588,372 | 9.90 |
+| [fields](testdata/bench/results/linux-amd64-v61-fields.json) | Ownership | 1.28 (1.265–1.297) | 1.64 | 2.21 | 1.09 | 85.2 | 4.0 (24/24) | 51,386,598 | 9.01 |
+| [repeattext](testdata/bench/results/linux-amd64-v61-repeattext.json) | Ordinary | 5.10 (5.040–5.147) | 6.13 | 23.33 | 4.71 | 91.2 | 5,586.0 (24/24) | 3,697,226,354 | 8.65 |
+| [repeattext](testdata/bench/results/linux-amd64-v61-repeattext.json) | Stock | 5.13 (5.078–5.199) | 6.82 | 11.62 | 4.73 | 89.8 | 6,390.0 (24/24) | 3,676,226,766 | 9.74 |
+| [repeattext](testdata/bench/results/linux-amd64-v61-repeattext.json) | Ownership | 1.64 (1.627–1.656) | 1.93 | 2.76 | 1.45 | 87.7 | 4.0 (24/24) | 11,506,228,270 | 8.07 |
+| [pointermap](testdata/bench/results/linux-amd64-v61-pointermap.json) | Ordinary | 2.48 (2.444–2.511) | 3.19 | 5.71 | 2.19 | 82.3 | 2,212.0 (24/24) | 26,385,898 | 8.33 |
+| [pointermap](testdata/bench/results/linux-amd64-v61-pointermap.json) | Stock | 2.48 (2.450–2.525) | 3.03 | 4.59 | 2.19 | 84.2 | 2,216.0 (24/24) | 26,411,568 | 9.70 |
+| [pointermap](testdata/bench/results/linux-amd64-v61-pointermap.json) | Ownership | 1.62 (1.608–1.646) | 2.04 | 2.33 | 1.44 | 88.6 | 72.0 (24/24) | 40,336,610 | 8.75 |
+| [partial](testdata/bench/results/linux-amd64-v61-partial.json) | Ordinary | 10.48 (10.408–10.591) | 15.22 | 21.50 | 10.15 | 94.7 | 2,356.0 (24/24) | 6,250,454 | 9.14 |
+| [partial](testdata/bench/results/linux-amd64-v61-partial.json) | Stock | 10.49 (10.443–10.591) | 12.23 | 17.98 | 10.16 | 92.5 | 2,360.0 (24/24) | 6,244,927 | 10.43 |
+| [partial](testdata/bench/results/linux-amd64-v61-partial.json) | Ownership | 3.78 (3.741–3.791) | 4.51 | 5.97 | 3.57 | 94.7 | 24.0 (24/24) | 17,359,822 | 9.55 |
+| [helperbatch](testdata/bench/results/linux-amd64-v61-helperbatch.json) | Ordinary | 63.40 (62.785–63.988) | 80.73 | 125.75 | 62.81 | 97.2 | 1,916.0 (24/24) | 1,587,717,907 | 9.38 |
+| [helperbatch](testdata/bench/results/linux-amd64-v61-helperbatch.json) | Stock | 63.98 (63.162–64.316) | 81.81 | 119.35 | 63.32 | 97.2 | 1,916.0 (24/24) | 1,573,274,834 | 10.95 |
+| [helperbatch](testdata/bench/results/linux-amd64-v61-helperbatch.json) | Ownership | 31.94 (31.554–32.279) | 38.54 | 80.20 | 31.59 | 97.1 | 552.0 (24/24) | 3,152,052,791 | 9.63 |
+| [parallel4](testdata/bench/results/linux-amd64-v61-parallel4.json) | Ordinary | 43.24 (42.577–43.508) | 52.96 | 97.32 | 42.65 | 97.2 | 1,676.0 (24/24) | 1,480,140,618 | 10.07 |
+| [parallel4](testdata/bench/results/linux-amd64-v61-parallel4.json) | Stock | 43.47 (42.768–44.121) | 58.13 | 91.36 | 42.86 | 96.7 | 1,676.0 (24/24) | 1,472,437,189 | 11.80 |
+| [parallel4](testdata/bench/results/linux-amd64-v61-parallel4.json) | Ownership | 20.76 (20.516–21.080) | 26.76 | 32.59 | 20.50 | 97.8 | 124.0 (24/24) | 3,082,251,074 | 10.37 |
+| [threadrelay](testdata/bench/results/linux-amd64-v61-threadrelay.json) | Ordinary | 6.65 (6.561–6.781) | 8.96 | 11.94 | 6.27 | 94.2 | 1,664.0 (24/24) | 19,700,144 | 11.74 |
+| [threadrelay](testdata/bench/results/linux-amd64-v61-threadrelay.json) | Stock | 6.67 (6.592–6.747) | 9.12 | 10.16 | 6.33 | 94.2 | 1,664.0 (24/24) | 19,640,448 | 12.84 |
+| [threadrelay](testdata/bench/results/linux-amd64-v61-threadrelay.json) | Ownership | 3.57 (3.527–3.670) | 5.75 | 7.26 | 3.34 | 94.2 | 128.0 (24/24) | 36,673,627 | 12.10 |
+| [meters](testdata/bench/results/linux-amd64-v61-meters.json) | Ordinary | 12.20 (12.098–12.396) | 16.48 | 24.61 | 11.78 | 92.4 | 1,744.0 (24/24) | 5,370,592 | 13.14 |
+| [meters](testdata/bench/results/linux-amd64-v61-meters.json) | Stock | 12.18 (12.080–12.265) | 15.67 | 22.25 | 11.78 | 96.5 | 1,744.0 (24/24) | 5,379,234 | 14.65 |
+| [meters](testdata/bench/results/linux-amd64-v61-meters.json) | Ownership | 7.11 (7.058–7.191) | 9.61 | 11.69 | 6.87 | 96.7 | 168.0 (24/24) | 9,221,741 | 12.71 |
+| [intmap](testdata/bench/results/linux-amd64-v61-intmap.json) | Ordinary | 4.88 (4.839–4.922) | 5.97 | 6.71 | 4.57 | 93.5 | 1,704.0 (24/24) | 26,966,504 | 8.54 |
+| [intmap](testdata/bench/results/linux-amd64-v61-intmap.json) | Stock | 4.88 (4.847–4.950) | 5.95 | 7.73 | 4.58 | 93.3 | 1,704.0 (24/24) | 26,957,985 | 10.04 |
+| [intmap](testdata/bench/results/linux-amd64-v61-intmap.json) | Ownership | 1.46 (1.438–1.484) | 1.86 | 3.72 | 1.26 | 86.5 | 4.0 (24/24) | 90,052,443 | 8.80 |
+
+On this host, v61 reduced median process and CPU time in all ten workloads relative to ordinary Go. Median process time fell by 35% to 70%. Each p99 fell as well. In the repetition and cloning workload the median fell from 5.10 to 1.64 ms and p99 from 23.33 to 2.76 ms. The v60 ownership run had a 7.14 ms median. Timing and release traces are consistent with the removal of repeated mappings for the clone, though the changes between revisions extend beyond that optimization.
+
+The main package took longer to compile in 8 of ten workloads. The largest relative increase was 5.7% for map updates. All ten linked faster and produced smaller binaries. These programs use a limited runtime and do not represent general Go applications.
+
+The 4 KiB sampled RSS medians for several short processes are too low to represent their working sets. A sampler pinned to the same CPU as the program can miss most of the run. Use the repeated-work checkpoints above for evidence about resident growth.
+
+Compilation covers the main package with dependencies already built. The direct linker uses the same package graph, and the harness runs its output before sampling. Each reported build metric is a median. These are warm measurements. A clean bootstrap and a full rebuild have different costs.
+
+| Workload | Mode | Compile ms | Compiler CPU ms | Compiler KiB | Link ms | Linker CPU ms | Linker KiB | Binary bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| entryupdate | Ordinary | 9.40 | 9.15 | 20,498.0 | 63.27 | 62.10 | 43,498.0 | 1,903,859 |
+| entryupdate | Stock | 10.43 | 9.85 | 19,974.0 | 63.52 | 62.37 | 43,664.0 | 1,903,859 |
+| entryupdate | Ownership | 9.94 | 9.62 | 21,796.0 | 23.63 | 22.68 | 32,628.0 | 75,694 |
+| fields | Ordinary | 8.97 | 8.67 | 20,436.0 | 70.53 | 69.36 | 47,548.0 | 1,922,521 |
+| fields | Stock | 9.90 | 9.35 | 20,208.0 | 71.50 | 70.02 | 47,488.0 | 1,922,521 |
+| fields | Ownership | 9.01 | 8.71 | 21,550.0 | 23.28 | 22.32 | 31,630.0 | 49,298 |
+| repeattext | Ordinary | 8.65 | 8.37 | 20,598.0 | 66.39 | 64.98 | 47,650.0 | 1,914,955 |
+| repeattext | Stock | 9.74 | 9.19 | 20,086.0 | 67.50 | 65.91 | 47,274.0 | 1,914,955 |
+| repeattext | Ownership | 8.07 | 7.78 | 21,334.0 | 23.19 | 22.30 | 32,480.0 | 67,846 |
+| pointermap | Ordinary | 8.33 | 8.06 | 20,170.0 | 64.82 | 63.55 | 43,678.0 | 1,903,256 |
+| pointermap | Stock | 9.70 | 9.15 | 19,792.0 | 65.93 | 64.58 | 43,336.0 | 1,903,256 |
+| pointermap | Ownership | 8.75 | 8.48 | 21,668.0 | 23.54 | 22.60 | 32,664.0 | 74,902 |
+| partial | Ordinary | 9.14 | 8.84 | 20,524.0 | 65.27 | 64.06 | 43,710.0 | 1,892,145 |
+| partial | Stock | 10.43 | 9.84 | 20,018.0 | 65.56 | 64.11 | 43,564.0 | 1,892,145 |
+| partial | Ownership | 9.55 | 9.19 | 22,394.0 | 23.13 | 22.19 | 32,570.0 | 50,290 |
+| helperbatch | Ordinary | 9.38 | 8.94 | 19,998.0 | 68.43 | 67.25 | 43,432.0 | 1,892,067 |
+| helperbatch | Stock | 10.95 | 10.19 | 19,648.0 | 69.53 | 68.08 | 43,742.0 | 1,892,067 |
+| helperbatch | Ownership | 9.63 | 9.18 | 21,482.0 | 26.93 | 25.91 | 33,462.0 | 104,283 |
+| parallel4 | Ordinary | 10.07 | 9.58 | 20,068.0 | 76.31 | 74.47 | 44,088.0 | 1,891,939 |
+| parallel4 | Stock | 11.80 | 10.95 | 19,636.0 | 76.59 | 74.95 | 43,802.0 | 1,891,939 |
+| parallel4 | Ownership | 10.37 | 9.85 | 21,472.0 | 29.67 | 28.66 | 33,256.0 | 104,203 |
+| threadrelay | Ordinary | 11.74 | 11.21 | 20,402.0 | 80.20 | 78.51 | 44,808.0 | 1,892,597 |
+| threadrelay | Stock | 12.84 | 11.87 | 19,850.0 | 80.19 | 78.63 | 43,572.0 | 1,892,597 |
+| threadrelay | Ownership | 12.10 | 11.67 | 22,486.0 | 30.46 | 29.28 | 33,336.0 | 109,858 |
+| meters | Ordinary | 13.14 | 12.71 | 21,360.0 | 82.89 | 81.16 | 52,300.0 | 1,945,148 |
+| meters | Stock | 14.65 | 13.74 | 20,836.0 | 83.36 | 81.82 | 52,244.0 | 1,945,148 |
+| meters | Ownership | 12.71 | 12.15 | 22,526.0 | 29.45 | 28.43 | 33,300.0 | 128,934 |
+| intmap | Ordinary | 8.54 | 8.21 | 20,218.0 | 68.87 | 67.47 | 43,646.0 | 1,903,137 |
+| intmap | Stock | 10.04 | 9.29 | 19,752.0 | 69.58 | 68.40 | 43,344.0 | 1,903,137 |
+| intmap | Ownership | 8.80 | 8.44 | 21,562.0 | 26.03 | 24.98 | 32,294.0 | 63,625 |
+
+```sh
+for w in entryupdate fields repeattext pointermap partial helperbatch parallel4 threadrelay meters intmap
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --stock-go "$GOROOT_BOOTSTRAP/bin/go" --samples 204
+done
+```
+
+The [partial assignment workload](testdata/bench/partial/main.go) counts 65,536 attempted assignments. The [helper batches](testdata/bench/helperbatch/main.go) count 96 jobs of 1,048,576 additions each. [Text repetition](testdata/bench/repeattext/main.go) counts bytes in the 1,024 repeated strings, before cloning the results. The remaining workloads measure computation, worker reuse, heap transfers across threads, small channel payloads, list traversal and integer keys.
 
 The [harness](testdata/bench/measure.py) samples each mode 204 times with one CPU, cycling through all six orders. It requires identical ordinary and stock executables. These whole-process timings include startup and report 95% intervals for the median. Timing uses a blocking wait. Previous versions polled process status while timing, so latency measurements across the change are not directly comparable.
 
@@ -1277,11 +1422,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v60-results.json) accepted 85 of 86 programs, including generic worker counters, partial assignments, cloning, repetition, packed keys and values, nested generic list construction and reader pairs, integer and boolean encoders, binary varints, nested text parsing and disjoint generic borrows, split prefixes, Unicode fields and growing lists, generic record rotations and pointer batches, worker chains and single-use launchers, string joins over resliced views, checked hex encoding and slice selection across branches. Other fixtures exercise generic lists of owners, producer and consumer groups, binary decoding, error results, byte I/O, synchronization and third-party hashing. All 68 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v61-results.json) accepted 90 of 91 programs, including slice and string splitting, generic worker counters, partial assignments, cloning, repetition, packed keys and values, nested generic list construction and reader pairs, integer and boolean encoders, binary varints, nested text parsing and disjoint generic borrows, split prefixes, Unicode fields and growing lists, generic record rotations and pointer batches, worker chains and single-use launchers, string joins over resliced views, checked hex encoding and slice selection across branches. Other fixtures exercise generic lists of owners, producer and consumer groups, binary decoding, error results, byte I/O, synchronization and third-party hashing. All 68 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 167 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 668 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 169 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 676 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v60-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v60-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v60-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v60-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v61-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v61-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v61-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v61-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -3677,7 +3822,9 @@ if p, ok := m[k]; ok && *p == 0 {
 delete(m, k)
 ```
 
-The guard establishes presence before the first scalar read. A nil test also works. A loan cannot be captured, retained or moved out. Only length queries can observe the table during a loan. The exclusive pointer permits scalar field and element updates. The loan can end after its last projection in a statement, allowing a later statement in the same block to delete or replace the entry. A loop that uses the pointer holds the loan across its backedge. The guard may be inverted, including a condition such as `!ok || *p < 0` where the pointer is available in the else arm. The [runtime](../../../../runtime/ownership_pointermap_linux_amd64.go) uses the scalar index to find a numbered payload slot. Payloads up to one machine word move into that slot because their pointer identity cannot be observed. Larger values stay in their original allocations. Deletion recycles a slot. Clear and scope exit release occupied slots and both storage arrays.
+The guard establishes presence before the first scalar read. A nil test also works. A loan cannot be captured, retained or moved out. Only length queries can observe the table during a loan. The exclusive pointer permits scalar field and element updates. The [flow graph](flow.go) checks the last projection on each path, including loop backedges and switch fallthrough. A single replacement or deletion can use the old value while evaluating its operands. For example, a guarded lookup may end in `m[k] = cell(*p + 1)` if `cell` returns a fresh pointer and the old `p` cannot be used again. Parallel assignments do not get this exception. The [forward audit](entryaudit.go) checks that every path from a conflicting table access to a projection crosses a fresh binding.
+
+An immediately following guard may use an early return, break or continue on a missing key. The guard may be inverted, including a condition such as `!ok || *p < 0` where the pointer is available in the else arm. The [runtime](../../../../runtime/ownership_pointermap_linux_amd64.go) uses the scalar index to find a numbered payload slot. Payloads up to one machine word move into that slot because their pointer identity cannot be observed. Larger values stay in their original allocations. Deletion recycles a slot. Clear and scope exit release occupied slots and both storage arrays.
 
 [Compiler tests](pointermap_test.go) cover missing keys, invalid transfers, short-circuit order, reuse and growth. [Native tests](pointermap_linux_amd64_test.go) trace releases on replacement, recovery, a failed acquisition and worker cancellation. A separate test processes 192 MiB of payloads under a 32 MiB address-space limit. The [runtime fuzzer](../../../../runtime/ownership_pointermap_linux_amd64_test.go) compares values against ordinary maps and checks the free list, external pointer identities and pool occupancy.
 

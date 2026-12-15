@@ -55,15 +55,23 @@ func viewParam(fn *ir.Func) int {
 func viewSignature(fn *ir.Func, dynamic bool) bool {
 	sig := fn.Type()
 	i := viewParam(fn)
-	if sig.Recv() != nil || sig.NumParams() <= i || sig.NumResults() != 1 || sig.IsVariadic() || fn.OClosure != nil {
+	if sig.Recv() != nil || sig.NumParams() <= i || sig.NumResults() == 0 || sig.IsVariadic() || fn.OClosure != nil {
+		return false
+	}
+	if sig.NumResults() > 1 && (!dynamic || !sliceTupleType(sig)) {
 		return false
 	}
 	if fn.Wrapper() {
 		if !dynamic || !fn.Dupok() || sig.HasShape() || len(fn.Body) != 1 {
 			return false
 		}
-		call, ok := singleReturn(fn.Body[0]).(*ir.CallExpr)
-		if !ok || !viewAdapter(fn, call) {
+		var call *ir.CallExpr
+		if sig.NumResults() == 1 {
+			call, _ = singleReturn(fn.Body[0]).(*ir.CallExpr)
+		} else if ret, ok := fn.Body[0].(*ir.ReturnStmt); ok {
+			call, _ = forwardTuple(fn, ret)
+		}
+		if call == nil || !viewAdapter(fn, call) {
 			return false
 		}
 	} else if sig.HasShape() {
@@ -165,11 +173,11 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 		if ir.Any(stmt, func(n ir.Node) bool {
 			switch n := n.(type) {
 			case *ir.ReturnStmt:
-				if len(n.Init()) != 0 || len(n.Results) != 1 || !viewOf(n.Results[0], first) {
+				if !viewResults(fn, n, first, false) {
 					return true
 				}
 				seen = true
-				sameLength = sameLength && preservesLength(n.Results[0], first)
+				sameLength = sameLength && len(n.Results) == 1 && preservesLength(n.Results[0], first)
 			case *ir.ClosureExpr, *ir.GoDeferStmt:
 				return true
 			}
@@ -247,6 +255,10 @@ func viewSource(call *ir.CallExpr) *ir.Name {
 
 func (c *checker) bindView(call *ir.CallExpr, proof ir.OwnershipViewCall) ir.OwnershipView {
 	c.checkedCall(call, false)
+	return c.recordViewCall(call, proof)
+}
+
+func (c *checker) recordViewCall(call *ir.CallExpr, proof ir.OwnershipViewCall) ir.OwnershipView {
 	pkg := typecheck.Target
 	proof.Caller, proof.Callee = c.fn, directTarget(call)
 	proof.Bounds = pkg.OwnershipSummaries[proof.Callee].View
@@ -293,13 +305,25 @@ func projectView(l loan, e extent, v ir.OwnershipView) (loan, extent) {
 	return l.elements(v.Low, limit, width), extent{e.length - v.Low, e.capacity - v.Low}
 }
 
-func validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call *ir.CallExpr, parent ir.Node) bool {
+func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call *ir.CallExpr, parent ir.Node) bool {
 	if proof.Caller != fn || proof.Callee == nil || directTarget(call) != proof.Callee ||
 		proof.Source == nil || proof.Source.Curfn != fn || viewSource(call) != proof.Source ||
 		typecheck.Target.OwnershipSummaries[proof.Callee].View != proof.Bounds {
 		return false
 	}
 	if proof.Callee.Type().HasShape() && !(&checker{fn: fn}).dictionaryArg(call, proof.Callee, call.Args[0]) {
+		return false
+	}
+	if proof.Callee.Type().NumResults() > 1 {
+		if ret := proof.Return; ret != nil {
+			forward, inner := forwardTuple(fn, ret)
+			return ret == a.returning && parent == inner && forward == call && proof.Tuple == nil &&
+				proof.Def == nil && proof.Destination == nil && proof.Outputs == [2]*ir.Name{} &&
+				typecheck.Target.OwnershipSummaries[fn].View.Dynamic && fn.Type().Param(viewParam(fn)).Nname == proof.Source
+		}
+		return a.validViewTuple(proof, call, parent)
+	}
+	if proof.Tuple != nil {
 		return false
 	}
 	if ret := proof.Return; ret != nil {
@@ -328,22 +352,7 @@ func validDynamicView(fn *ir.Func, sameLength bool) bool {
 			switch n := n.(type) {
 			case *ir.ReturnStmt:
 				seen = true
-				if len(n.Results) != 1 {
-					return true
-				}
-				v := n.Results[0]
-				if sameLength && !preservesLength(v, first) {
-					return true
-				}
-				if v == first || ir.IsNil(v) {
-					return false
-				}
-				if call, ok := v.(*ir.CallExpr); ok {
-					// The frame audit also checks the exact call and callee.
-					return viewSource(call) != first
-				}
-				s, ok := v.(*ir.SliceExpr)
-				return !ok || s.X != first || (s.Op() != ir.OSLICE && s.Op() != ir.OSLICE3) || !s.Bounded()
+				return !viewResults(fn, n, first, true) || sameLength && (len(n.Results) != 1 || !preservesLength(n.Results[0], first))
 			case *ir.AddrExpr:
 				return n.X == first
 			case *ir.ClosureExpr, *ir.GoDeferStmt:

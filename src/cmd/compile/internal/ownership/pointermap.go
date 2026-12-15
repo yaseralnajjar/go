@@ -97,6 +97,58 @@ func stableEntryKey(fn *ir.Func, key ir.Node) bool {
 	return false
 }
 
+// Give a separate lookup followed immediately by a presence test the
+// same representation as an if initializer. When the missing arm exits,
+// the rest of the block belongs to the successful edge. Keep each suffix
+// in place, with disjoint slice capacities for subsequent rewrites.
+func foldEntryGuards(fn *ir.Func) {
+	if !slices.ContainsFunc(fn.Dcl, func(v *ir.Name) bool {
+		return v.Type().IsMap() && pointer(v.Type().Elem())
+	}) {
+		return
+	}
+	fold := func(body ir.Nodes) ir.Nodes {
+		for i := len(body) - 2; i >= 0; i-- {
+			cond, ok := body[i+1].(*ir.IfStmt)
+			if !ok || len(cond.Init()) != 0 || body[i].Op() != ir.OAS && body[i].Op() != ir.OAS2 {
+				continue
+			}
+			cond.SetInit(ir.Nodes{body[i]})
+			loan := entryRead(cond)
+			tail := body[i+2:]
+			if loan == nil || len(tail) != 0 && (!loan.inverted || len(cond.Else) != 0 ||
+				!exitsArm(cond.Body) || tail[len(tail)-1].Op() == ir.OFALL) {
+				cond.SetInit(nil)
+				continue
+			}
+			if len(tail) != 0 {
+				cond.Else = tail
+			}
+			body[i] = cond
+			body = body[: i+1 : i+1]
+		}
+		return body
+	}
+	fn.Body = fold(fn.Body)
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		switch v := n.(type) {
+		case *ir.BlockStmt:
+			v.List = fold(v.List)
+		case *ir.IfStmt:
+			v.Body = fold(v.Body)
+			v.Else = fold(v.Else)
+		case *ir.RangeStmt:
+			v.Body = fold(v.Body)
+		case *ir.ForStmt:
+			v.Body = fold(v.Body)
+		case *ir.CaseClause:
+			v.Body = fold(v.Body)
+		case *ir.CommClause:
+			v.Body = fold(v.Body)
+		}
+	})
+}
+
 type entryLoan struct {
 	value    *ir.Name
 	index    *ir.IndexExpr
@@ -179,7 +231,8 @@ func entryRead(cond *ir.IfStmt) *entryLoan {
 // An entry borrow can end at its last scalar projection. projectedUses
 // excludes addresses, captures and transfers, so no other reference can
 // extend the loan. Reading the table length cannot invalidate an entry.
-// Treat each control-flow statement as one unit, including loop backedges.
+// The straight-line test is sufficient when the loan ends before the
+// first table operation. Split compound statements only on a conflict.
 func entryConflict(uses ir.Nodes, entry *ir.Name, table ir.Node) ir.Node {
 	live := false
 	var visit func(ir.Node) bool
@@ -194,10 +247,33 @@ func entryConflict(uses ir.Nodes, entry *ir.Name, table ir.Node) ir.Node {
 	for _, stmt := range slices.Backward(uses) {
 		live = live || mentions(stmt)
 		if live && visit(stmt) {
-			return stmt
+			m, ok := table.(*ir.Name)
+			if !ok || entryOverlap(uses, entry, m) {
+				return stmt
+			}
+			return nil
 		}
 	}
 	return nil
+}
+
+// entryOverlap checks both the last projection itself and its predecessors.
+// A mutation on a disjoint branch can proceed, but a backedge can extend
+// the loan through a mutation even after the last textual use.
+func entryOverlap(body ir.Nodes, entry, table *ir.Name) bool {
+	g := flowGraph{valid: true, uses: map[*ir.Name][]*flowPoint{entry: nil, table: nil}}
+	g.list(body, nil, flowTargets{})
+	if !g.valid {
+		return true
+	}
+	for _, p := range g.uses[entry] {
+		if p.accessesTable(table) {
+			return true
+		}
+	}
+	conflict := false
+	g.liveOut(entry, func(p *flowPoint) { conflict = conflict || p.accessesTable(table) })
+	return conflict
 }
 
 func (c *checker) borrowEntry(n *ir.IfStmt) bool {
@@ -231,6 +307,9 @@ func (c *checker) borrowEntry(n *ir.IfStmt) bool {
 			reject(stmt, "absent map entry cannot be borrowed")
 			return true
 		}
+	}
+	if m, ok := idx.X.(*ir.Name); ok {
+		c.entryLoans = append(c.entryLoans, entryBinding{n, v, m})
 	}
 	c.live[v] = -1
 	for _, test := range loan.tests {

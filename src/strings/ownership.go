@@ -287,7 +287,13 @@ func explode(s string, n int) []string {
 
 // Clone returns a fresh copy of s. Checked concatenation copies even
 // when only one operand is nonempty.
-func Clone(s string) string { return s + "" }
+func Clone(s string) string {
+	// Fill an exact-sized buffer. The returned string can take over
+	// the complete allocation, including a run of pooled pages.
+	b := make([]byte, 0, len(s))
+	b = append(b, s...)
+	return string(b)
+}
 
 // Repeat returns a new string consisting of count copies of s.
 // It panics if count is negative or the output length overflows.

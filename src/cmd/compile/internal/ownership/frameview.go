@@ -97,39 +97,48 @@ type viewBinding struct {
 // No result from backward liveness is used to determine the owner.
 func (a *fixedAudit) findViews(fn *ir.Func) {
 	ir.VisitList(fn.Body, func(n ir.Node) {
-		as, ok := n.(*ir.AssignStmt)
-		if !ok {
+		switch as := n.(type) {
+		case *ir.AssignStmt:
+			if dst, src := frameViewBinding(as); src != nil {
+				a.addView(dst, src)
+			}
+		case *ir.AssignListStmt:
+			if call := viewTuple(as); call != nil {
+				for _, v := range as.Lhs[:len(as.Lhs)-1] {
+					if !ir.IsBlank(v) {
+						a.addView(v.(*ir.Name), viewSource(call))
+					}
+				}
+			}
+		}
+	})
+}
+
+func (a *fixedAudit) addView(dst, src *ir.Name) {
+	b := viewBinding{src, dst, src}
+	if parent, ok := a.views[src]; ok {
+		b.first, b.owner = parent.first, parent.owner
+	} else if a.owners[src].def == nil && a.storage[src] == nil {
+		if a.defined == nil || !view(dst.Type()) {
 			return
 		}
-		dst, src := frameViewBinding(as)
-		if src == nil {
-			return
-		}
-		b := viewBinding{src, dst, src}
-		if parent, ok := a.views[src]; ok {
-			b.first, b.owner = parent.first, parent.owner
-		} else if a.owners[src].def == nil && a.storage[src] == nil {
-			if a.defined == nil || !view(dst.Type()) {
+		if borrowedSliceParam(src) {
+			a.defined[src] = true
+		} else {
+			def := stackSliceDef(src)
+			if def == nil || def.Y.Esc() != ir.EscNone {
 				return
 			}
-			if borrowedSliceParam(src) {
-				a.defined[src] = true
-			} else {
-				def := stackSliceDef(src)
-				if def == nil || def.Y.Esc() != ir.EscNone {
-					return
-				}
-				if a.stackSlices == nil {
-					a.stackSlices = make(map[*ir.Name]*ir.AssignStmt)
-				}
-				a.stackSlices[src] = def
+			if a.stackSlices == nil {
+				a.stackSlices = make(map[*ir.Name]*ir.AssignStmt)
 			}
+			a.stackSlices[src] = def
 		}
-		if a.views == nil {
-			a.views = make(map[*ir.Name]viewBinding)
-		}
-		a.views[dst] = b
-	})
+	}
+	if a.views == nil {
+		a.views = make(map[*ir.Name]viewBinding)
+	}
+	a.views[dst] = b
 }
 
 func (a *fixedAudit) viewSource(n, parent ir.Node) bool {
@@ -207,7 +216,17 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 			continue
 		}
 		seen[s] = true
-		if !s.live {
+		// A tuple has several defining names at the same statement.
+		// Its only RHS is the checked call, evaluated in an initializer
+		// before any result becomes live.
+		binds := func(x *ir.Name) bool {
+			if p.def == x {
+				return true
+			}
+			as, ok := f.stmt[p].(*ir.AssignListStmt)
+			return ok && as == x.Defn && as.Def
+		}
+		if !s.live && !binds(v) {
 			for _, use := range p.uses {
 				if use.root == v {
 					return false
@@ -221,14 +240,14 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 			s = state{dynamic: startsDynamic}
 		case a.free(f.stmt[p], b.owner):
 			s.live, s.released = false, true
-		case s.released && (p.def == v || p.def == b.first):
+		case s.released && (binds(v) || binds(b.first)):
 			return false
 		case p.grow == b.owner:
 			s.dynamic = true
 			s.live = s.live && s.stable
-		case p.def == b.first:
+		case binds(b.first):
 			s.stable, s.live = !s.dynamic, v == b.first
-		case p.def == v:
+		case binds(v):
 			s.live = true
 		}
 		for _, next := range f.next[p] {

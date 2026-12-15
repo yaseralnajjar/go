@@ -1168,12 +1168,12 @@ func main(){
 	}
 }
 
-// The first two generations in each frame are live before evaluation.
-// All four new values must exist before a bounds check can fail. At
-// return no generation, including a value that missed its store, survives.
-func TestPartialStoreLedger(t *testing.T) {
+// Stream long traces so the test driver holds only the live generations.
+// A failed check closes the pipe before waiting for the writer.
+func benchmarkLedger(t *testing.T, name string, check func(io.Reader) error) {
+	t.Helper()
 	dir := setup(t)
-	src, err := os.ReadFile(filepath.Join("testdata", "bench", "partial", "main.go"))
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1191,6 +1191,19 @@ func TestPartialStoreLedger(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		err = check(pipe)
+		pipe.Close()
+		if wait := cmd.Wait(); wait != nil || err != nil {
+			t.Fatalf("%v: %v, wait: %v", flags, err, wait)
+		}
+	}
+}
+
+// The first two generations in each frame are live before evaluation.
+// All four new values must exist before a bounds check can fail. At
+// return no generation, including a value that missed its store, survives.
+func TestPartialStoreLedger(t *testing.T) {
+	benchmarkLedger(t, "partial", func(pipe io.Reader) error {
 		var retired uint64
 		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
 			if !t.Failed() && (g.size != 8 || v != (g.id-1)%6+1 || (g.id-1)/6 != retired/6) {
@@ -1198,9 +1211,135 @@ func TestPartialStoreLedger(t *testing.T) {
 			}
 			retired++
 		})
-		pipe.Close()
-		if wait := cmd.Wait(); wait != nil || err != nil || stats.acquired != 6*65536 || stats.peakObjects != 6 || stats.peakBytes != 48 {
-			t.Fatalf("ledger %+v: %v, wait: %v", stats, err, wait)
+		if err != nil || stats.acquired != 6*65536 || stats.peakObjects != 6 || stats.peakBytes != 48 {
+			return fmt.Errorf("ledger %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
+// The first 256 inserts displace nothing. Every subsequent replacement
+// retires the oldest payload, then deletion drains the last 256 in order.
+func TestEntryUpdateLedger(t *testing.T) {
+	benchmarkLedger(t, "entryupdate", func(pipe io.Reader) error {
+		var retired uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			// The 24-byte payload cannot be confused with either table.
+			if g.size != 24 {
+				return
+			}
+			if v != retired && !t.Failed() {
+				t.Errorf("retirement %d: got value %d", retired, v)
+			}
+			retired++
+		})
+		// The index and slot arrays are live with 256 entries and one
+		// fresh replacement. Growth takes place at lower occupancies.
+		if err != nil || retired != 65536 || stats.peakObjects != 259 {
+			return fmt.Errorf("retired %d payloads, ledger %+v: %v", retired, stats, err)
+		}
+		t.Logf("%d retirements, peak %d objects and %d bytes", retired, stats.peakObjects, stats.peakBytes)
+		return nil
+	})
+}
+
+func TestFieldSplitLedger(t *testing.T) {
+	dir := setup(t)
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "fields", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	checkProfiles(t, dir, "ok\n")
+	checkNoAllocations(t, dir, []byte("ok\n"))
+}
+
+// Each call owns the buffer. A miss returns before the second lookup.
+// A hit uses both descendants up to the last write through the suffix.
+func TestFrameTupleLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func run(found bool)bool{
+	line:=make([]byte,131073)
+	if found{
+		line[1]=':'
+		line[131071]=':'
+	}
+	sep:=[]byte{':'}
+	a,tail,ok:=bytes.Cut(line,sep)
+	if !ok{return !found && tail==nil && len(a)==131073}
+	m,b,end:=bytes.CutLast(tail,sep)
+	if !end || len(a)!=1 || len(b)!=1 || len(m)!=131069 {return false}
+	a[0]='A'
+	b[0]='B'
+	return line[0]=='A' && line[131072]=='B'
+}
+func main(){
+	for range 32 {
+		if !run(false) || !run(true){return}
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, word uint64) {
+			if g.size != 131073 || g.id%2 == 0 && word != ('A'|':'<<8) || g.id%2 != 0 && word != 0 {
+				t.Errorf("unexpected retirement %+v with prefix %#x", g, word)
+			}
+		})
+		if err != nil || stats.acquired != 64 || stats.peakObjects != 1 || stats.peakBytes != 131073 {
+			t.Fatalf("ledger %+v: %v", stats, err)
+		}
+	}
+}
+
+// Each iteration keeps two independent strings live. A conversion
+// that copied the entire intermediate slice would add a third binding.
+func TestRepeatCloneLedger(t *testing.T) {
+	benchmarkLedger(t, "repeattext", func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "ok\n", func(g generation, word uint64) {
+			want := 4 * (4096 + (g.id-1)/2)
+			if (g.size != want || word != 0x7aff00617aff0061) && !t.Failed() {
+				t.Errorf("retired %+v with prefix %#x, want size %d", g, word, want)
+			}
+		})
+		if err != nil || stats.acquired != 2048 || stats.resizes != 0 || stats.peakObjects != 2 || stats.peakBytes != 8*(4096+1023) {
+			return fmt.Errorf("repeat and clone ledger %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
+func TestRepeatCloneMappings(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+func main(){
+	for i:=range 64 {
+		s:=strings.Repeat("ab",8192+i)
+		t:=strings.Clone(s)
+		if len(t)!=2*(8192+i) || s!=t{return}
+	}
+	println("pass")
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		// Debug code can require a separate main stack. Its 32 KiB
+		// reservation cannot be confused with a 16,384–16,510 byte string.
+		events := ownershipMappingTrace(t, filepath.Join(dir, "app"))
+		if events != "write" && events != "A write -A" {
+			t.Fatalf("unexpected mapping events %q", events)
 		}
 	}
 }

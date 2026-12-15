@@ -114,26 +114,16 @@ func (g *errorGuards) condition(n ir.Node) (ir.Node, []*ir.Name, []*ir.Name) {
 	return g.edit(n), nil, nil
 }
 
-func exitsErrorArm(body ir.Nodes) bool {
-	if len(body) > 0 {
-		switch body[len(body)-1].Op() {
-		case ir.ORETURN, ir.OBREAK, ir.OCONTINUE:
-			return true
-		}
-	}
-	return false
-}
-
 func (g *errorGuards) branch(v *ir.IfStmt) []*ir.Name {
 	g.block(v.Init())
 	cond, yes, no := g.condition(v.Cond)
 	v.Cond = cond
 	yes = g.scope(v.Body, yes)
 	no = g.scope(v.Else, no)
-	if exitsErrorArm(v.Body) {
+	if exitsArm(v.Body) {
 		return no
 	}
-	if exitsErrorArm(v.Else) {
+	if exitsArm(v.Else) {
 		return yes
 	}
 	return nil
