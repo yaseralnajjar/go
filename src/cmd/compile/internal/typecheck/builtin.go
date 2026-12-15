@@ -313,6 +313,7 @@ var runtimeDecls = [...]struct {
 	{"ownershipMutexLock", funcTag, 203},
 	{"ownershipMutexUnlock", funcTag, 203},
 	{"ownershipCompute", funcTag, 204},
+	{"ownershipSpawnChild", funcTag, 204},
 	{"ownershipTakeString", funcTag, 205},
 	{"ownershipTakePointer", funcTag, 206},
 	{"KeepAlive", funcTag, 11},

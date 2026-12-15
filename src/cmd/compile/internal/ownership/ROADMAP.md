@@ -4,17 +4,23 @@
 
 ## Remaining release work
 
-| Area | Available in v50 | Required for wider use |
+| Area | Available in v51 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
-| Concurrency | Three reusable compute threads in addition to the scheduler, a growing worker table with reuse after complete joins, a program-sized table of shared channels, checked capacities and mixed selections | Support nested launches and concurrent wait queues, support larger unguarded frames and validate progress, cancellation, I/O and timers under sustained load. |
+| Concurrency | Three reusable compute threads in addition to the scheduler, a growing worker table with reuse after complete joins, a program-sized table of shared channels, checked capacities and mixed selections | Support general nested launches and concurrent wait queues, support larger unguarded frames and validate progress, cancellation, I/O and timers under sustained load. |
 | Compatibility | [Native workloads and dependency comparisons](README.md#dependency-compatibility) | Cover representative services and applications, package initialization, missing library paths and target-specific runtime support. |
 | Validation | Independent checks on lowered code, syscall traces, fuzzers and benchmark comparisons | Complete the [release evidence](#evidence-required-for-release), including full upstream regression testing and sustained load measurements. |
 
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Selected borrows, deferred calls and nested workers on v51.** [Slice loans](joinloan.go) distinguish definite initialization from the set of possible owners. This distinction also drives [rustc's initialization dataflow](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_dataflow/src/impls/initialized.rs). A [backward check](joinloanaudit.go) independently recovers possible sources. [Release traces](joinloan_linux_amd64_test.go) cover both outcomes of normal and panicking calls. [Length guards](extent.go) prove fixed-rate output bounds for imported calls. [Read-only string lists](stringlist.go) keep snapshots alive through copies and reslices. A [temporary comparison](operand.go) releases its inputs after computing the result, even in a parallel assignment.
+
+[Deferred loop calls](rangedefer.go) use registration masks for up to 64 iterations within the frame budget. A [nested worker](child.go) can forward its argument record to one leaf. The verifier checks each dispatch arm and the linker checks the scheduler transition. [Tests](child_linux_amd64_test.go) include cancellation with a live allocation and thread creation failure. Seven invalid runtime variants failed to link.
+
+Four fuzzers exercised 250,000 cases each for joined loans, length comparisons, operand order and index conditions. Both compiler profiles passed 6,338 tests and subtests without skips. All 141 workloads ran at each GOAMD64 level. The 564 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v51-results.json) accepted 55 of 56 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Dynamic views, fixed-rate writers and worker stacks on v50.** [Immutable indices](indexname.go) identify constant slots inside nested arrays. [Split borrows](slicepartition.go) keep the header and endpoint identities and use inequalities that hold at the call. Like [Rust's checked split](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/core/src/slice/mod.rs), a split requires bounded endpoints. Go's first view also needs a restricted capacity. [Tests](slicepartition_internal_test.go) enumerated 64 combinations of comparisons for two cuts, including equal, negative and past-end values.
 

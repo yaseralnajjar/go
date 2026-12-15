@@ -19,40 +19,71 @@ func stringList(t *types.Type) bool {
 	return t != nil && t.IsSlice() && t.Elem() == types.Types[types.TSTRING]
 }
 
-// Only a defining positional literal can introduce a local list. Each
-// use of the list also reads the storage behind all of its elements.
+// Every local header is defined once. A copy or subslice can expose
+// any element up to its capacity, so keep the entire backing set live.
+// Follow the definition edges, independently of declaration order, and
+// share the result between views of the same immutable array.
 func listRoots(fn *ir.Func, roots map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.Name {
 	if len(roots) == 0 {
 		return nil
 	}
 	var lists map[*ir.Name][]*ir.Name
+	var path []*ir.Name
 	for _, x := range fn.Dcl {
-		if x.Class != ir.PAUTO || x.Curfn != fn || !stringList(x.Type()) {
+		if !stringList(x.Type()) || x.Class != ir.PAUTO {
 			continue
 		}
-		as, ok := x.Defn.(*ir.AssignStmt)
-		if !ok || !as.Def || as.X != x {
-			continue
+		if lists == nil {
+			lists = make(map[*ir.Name][]*ir.Name)
 		}
-		lit, ok := as.Y.(*ir.CompLitExpr)
-		if !ok || lit.Op() != ir.OSLICELIT {
-			continue
-		}
-		for _, item := range lit.List {
-			name, _ := item.(*ir.Name)
-			if root := roots[name]; root != nil {
-				if lists == nil {
-					lists = make(map[*ir.Name][]*ir.Name)
-				}
-				lists[x] = append(lists[x], root)
+		path = path[:0]
+		var set []*ir.Name
+		for x != nil && x.Class == ir.PAUTO && x.Curfn == fn {
+			if known, ok := lists[x]; ok {
+				set = known
+				break
 			}
+			path = append(path, x)
+			lists[x] = nil
+			as, ok := x.Defn.(*ir.AssignStmt)
+			if !ok || !as.Def || as.X != x {
+				break
+			}
+			if lit, ok := as.Y.(*ir.CompLitExpr); ok && lit.Op() == ir.OSLICELIT {
+				for _, item := range lit.List {
+					name, _ := item.(*ir.Name)
+					if root := roots[name]; root != nil {
+						set = append(set, root)
+					}
+				}
+				break
+			}
+			x = listSource(as.Y)
+		}
+		for _, name := range path {
+			lists[name] = set
 		}
 	}
 	return lists
 }
 
+func listSource(v ir.Node) *ir.Name {
+	if s, ok := v.(*ir.SliceExpr); ok && (s.Op() == ir.OSLICE || s.Op() == ir.OSLICE3) && len(s.Init()) == 0 {
+		v = s.X
+	}
+	if x, ok := v.(*ir.Name); ok && stringList(x.Type()) && !x.IsClosureVar() {
+		return x
+	}
+	return nil
+}
+
+func listBinding(as *ir.AssignStmt, v ir.Node) bool {
+	x, ok := as.X.(*ir.Name)
+	return ok && as.Y == v && as.Def && x.Defn == as && x.Class == ir.PAUTO && stringList(x.Type())
+}
+
 // Check every reference, including hidden operands. In particular, no
-// element address, reslice, destination or captured header can escape.
+// element address, mutable destination or captured header can escape.
 func checkStringLists(fn *ir.Func) {
 	if !slices.ContainsFunc(fn.Dcl, func(x *ir.Name) bool { return stringList(x.Type()) }) {
 		return
@@ -106,7 +137,17 @@ func listUse(x *ir.Name, parent, grand ir.Node) bool {
 	case *ir.Decl:
 		return n.X == x
 	case *ir.AssignStmt:
-		return n.X == x && listDefinition(n, x)
+		return n.X == x && listDefinition(n, x) || listBinding(n, x)
+	case *ir.SliceExpr:
+		if listSource(n) != x {
+			return false
+		}
+		switch use := grand.(type) {
+		case *ir.AssignStmt:
+			return listBinding(use, n)
+		case *ir.CallExpr:
+			return directTarget(use) != nil && !use.GoDefer && slices.Contains(use.Args, ir.Node(n))
+		}
 	case *ir.BinaryExpr:
 		return (n.Op() == ir.OEQ || n.Op() == ir.ONE) && (ir.IsNil(n.X) || ir.IsNil(n.Y))
 	case *ir.IndexExpr:
@@ -159,13 +200,37 @@ func (c *checker) bindList(n *ir.AssignStmt, allowOwner bool) {
 		reject(n, "string list needs a local literal")
 		return
 	}
-	if n.Y != nil && !ir.IsNil(n.Y) {
+	if listSource(n.Y) != nil {
+		c.setExtent(x, c.listView(n.Y))
+	} else if n.Y != nil && !ir.IsNil(n.Y) {
 		c.listLiteral(n.Y)
 	}
 	if lit, ok := n.Y.(*ir.CompLitExpr); ok {
 		c.setExtent(x, extent{lit.Len, lit.Len})
 	}
 	c.declare(x)
+}
+
+func (c *checker) listView(v ir.Node) extent {
+	x := listSource(v)
+	if x == nil {
+		reject(v, "string list view requires a named list")
+		return extent{}
+	}
+	c.owner(x)
+	if s, ok := v.(*ir.SliceExpr); ok {
+		for _, endpoint := range []ir.Node{s.Low, s.High, s.Max} {
+			if endpoint != nil {
+				c.value(endpoint)
+			}
+		}
+		e := c.viewExtent(s)
+		if !s.Bounded() {
+			reject(s, "string list view requires proven bounds")
+		}
+		return e
+	}
+	return c.extents[x]
 }
 
 func (c *checker) listArgument(n *ir.CallExpr, fn *ir.Func, i int, deferred bool) {
@@ -177,8 +242,8 @@ func (c *checker) listArgument(n *ir.CallExpr, fn *ir.Func, i int, deferred bool
 	}
 	switch a.Op() {
 	case ir.ONIL:
-	case ir.ONAME:
-		c.owner(a)
+	case ir.ONAME, ir.OSLICE, ir.OSLICE3:
+		c.listView(a)
 	default:
 		c.listLiteral(a)
 	}

@@ -37,9 +37,15 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 					pw.errorf(n, "ownership: import of %q is unsupported", path)
 				}
 			case *syntax.FuncDecl:
-				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Name.Value == "main" && n.Body != nil {
+				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Body != nil {
+					main := n.Name.Value == "main"
+					if !main && !pw.workerParent(n) {
+						return true
+					}
 					for _, stmt := range n.Body.List {
-						stmt = pw.workerLaunch(stmt, true)
+						if main {
+							stmt = pw.workerLaunch(stmt, true)
+						}
 						if call, ok := stmt.(*syntax.CallStmt); ok && call.Tok == syntax.Go {
 							allowed[call] = true
 						}
@@ -47,12 +53,28 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 				}
 			case *syntax.CallStmt:
 				if n.Tok == syntax.Go && !allowed[n] {
-					pw.errorf(n, "ownership: goroutines are unsupported outside direct worker spawns in main")
+					pw.errorf(n, "ownership: goroutines are unsupported outside direct worker spawns in main or a checked parent")
 				}
 			}
 			return true
 		})
 	}
+}
+
+// A parent may start one child directly in its outer block. The IR
+// checker verifies exact argument identity, the child body and the
+// lifetime of the parent's capture record.
+func (pw *pkgWriter) workerParent(decl *syntax.FuncDecl) bool {
+	fn, ok := pw.info.Defs[decl.Name].(*types2.Func)
+	if !ok {
+		return false
+	}
+	sig := fn.Signature()
+	if sig.TypeParams().Len() != 0 || sig.Params().Len() == 0 || sig.Results().Len() != 0 {
+		return false
+	}
+	_, ok = sig.Params().At(0).Type().Underlying().(*types2.Chan)
+	return ok
 }
 
 // Inspect one launch range and, optionally, an enclosing group that

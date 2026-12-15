@@ -13,10 +13,32 @@ import (
 	"internal/abi"
 )
 
-// A site's registration mask fits in one byte. A larger or unknown trip
-// count needs a different representation. The linker checks the complete
-// nosplit call chain, including the frame and its drain.
-const maxDeferTrips = 8
+// One bit per iteration, independent of the source index. Keep small
+// frames compact. The linker also checks the complete nosplit call chain.
+const maxDeferTrips = 64
+
+func deferMaskType(trips int64) *types.Type {
+	if trips <= 8 {
+		return types.Types[types.TUINT8]
+	}
+	return types.Types[types.TUINT64]
+}
+
+// Recompute the reservation from the source loop during verification.
+// No fact about a branch or mutable length is needed at replay. The
+// registration mask omits every iteration that did not execute.
+func deferTrips(n *ir.RangeStmt) int64 {
+	if ir.IsConst(n.X, constant.Int) {
+		if count, ok := constant.Int64Val(n.X.Val()); ok {
+			return max(count, 0)
+		}
+		return -1
+	}
+	if n.X.Type().IsInteger() && len(n.X.Init()) == 0 {
+		return tripCeiling(n.X)
+	}
+	return workerIterations(n)
+}
 
 type rangeDefers struct {
 	trips          int64
@@ -32,11 +54,7 @@ type rangeDeferSite struct {
 }
 
 func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
-	if len(c.loops) != 0 || !ir.IsConst(n.X, constant.Int) {
-		return nil
-	}
-	trips, ok := constant.Int64Val(n.X.Val())
-	if !ok || trips > maxDeferTrips {
+	if len(c.loops) != 0 {
 		return nil
 	}
 
@@ -60,7 +78,11 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 		return nil
 	}
 
-	group := &rangeDefers{trips: max(trips, 0), byStmt: make(map[*ir.GoDeferStmt]*rangeDeferSite)}
+	trips := deferTrips(n)
+	if trips < 0 || trips > maxDeferTrips {
+		return nil
+	}
+	group := &rangeDefers{trips: trips, byStmt: make(map[*ir.GoDeferStmt]*rangeDeferSite)}
 	var fields, results []*types.Field
 	add := func(t *types.Type) {
 		fields = append(fields, types.NewField(n.Pos(), typecheck.LookupNum(".slot", len(fields)), t))
@@ -69,7 +91,7 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 		site := &rangeDeferSite{first: len(fields)}
 		group.byStmt[stmt] = site
 		group.sites = append(group.sites, site)
-		add(types.Types[types.TUINT8])
+		add(deferMaskType(trips))
 		call, ok := stmt.Call.(*ir.CallExpr)
 		if !ok {
 			continue
@@ -141,8 +163,8 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 	return group
 }
 
-func maskBit(pos src.XPos, index ir.Node) ir.Node {
-	one := ir.NewBasicLit(pos, types.Types[types.TUINT8], constant.MakeInt64(1))
+func (g *rangeDefers) maskBit(pos src.XPos, index ir.Node) ir.Node {
+	one := ir.NewBasicLit(pos, deferMaskType(g.trips), constant.MakeInt64(1))
 	return ir.NewBinaryExpr(pos, ir.OLSH, one, typecheck.Conv(index, types.Types[types.TUINT]))
 }
 
@@ -164,7 +186,7 @@ func (g *rangeDefers) register(n *ir.GoDeferStmt, call ir.Node, args ir.Nodes, i
 			init = append(init, typecheck.Stmt(ir.NewAssignStmt(pos, dst, a)))
 		}
 		mask := typecheck.DotField(pos, g.frame, site.first)
-		init = append(init, typecheck.Stmt(ir.NewAssignOpStmt(pos, ir.OOR, mask, maskBit(pos, g.ordinal))))
+		init = append(init, typecheck.Stmt(ir.NewAssignOpStmt(pos, ir.OOR, mask, g.maskBit(pos, g.ordinal))))
 	}
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
 }
@@ -176,7 +198,7 @@ func (g *rangeDefers) finish(n *ir.RangeStmt, signals unwindPlan) {
 	pos := n.Pos()
 	advance := typecheck.Stmt(ir.NewAssignOpStmt(pos, ir.OADD, g.ordinal, ir.NewInt(pos, 1)))
 	// Keep a checked index in the lowered program. The private ordinal
-	// cannot leave this interval in a valid integer range, and SSA can
+	// cannot leave this interval in a valid range, and SSA can
 	// use the explicit guard to eliminate checks on the saved operands.
 	index := typecheck.Conv(g.ordinal, types.Types[types.TUINT])
 	valid := ir.NewBinaryExpr(pos, ir.OLT, index, ir.NewInt(pos, g.trips))
@@ -206,8 +228,8 @@ func (g *rangeDefers) finish(n *ir.RangeStmt, signals unwindPlan) {
 			}
 		}
 		mask := typecheck.DotField(pos, frame, site.first)
-		armed := ir.NewBinaryExpr(pos, ir.ONE, ir.NewBinaryExpr(pos, ir.OAND, mask, maskBit(pos, i)), ir.NewInt(pos, 0))
-		clear := ir.NewAssignOpStmt(pos, ir.OANDNOT, typecheck.DotField(pos, frame, site.first), maskBit(pos, i))
+		armed := ir.NewBinaryExpr(pos, ir.ONE, ir.NewBinaryExpr(pos, ir.OAND, mask, g.maskBit(pos, i)), ir.NewInt(pos, 0))
+		clear := ir.NewAssignOpStmt(pos, ir.OANDNOT, typecheck.DotField(pos, frame, site.first), g.maskBit(pos, i))
 		var invoke ir.Node = call
 		if pending != nil && signals[directTarget(call)] != nil {
 			invoke = deferUpdate(call, pending)
@@ -239,7 +261,7 @@ func (a *fixedAudit) rangeDeferFailure(n, parent ir.Node) bool {
 	if !ok || len(loop.Body) != 2 || loop.Body[1] != guard || len(loop.Init()) == 0 {
 		return false
 	}
-	trips := bound(loop.X, -1)
+	trips := deferTrips(loop)
 	check, ok := guard.Cond.(*ir.BinaryExpr)
 	if !ok || check.Op() != ir.OLT || len(check.Init()) != 0 || trips < 1 || trips > maxDeferTrips ||
 		len(check.Y.Init()) != 0 || bound(check.Y, -1) != trips {

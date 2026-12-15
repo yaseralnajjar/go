@@ -20,6 +20,7 @@ func main(){
 	b[8192]=0xff
 	for i:=range 8{
 		b[0]=byte(i)
+		if string(b)!=string(b)||string(b[:8192])>=string(b){return}
 		if !bytes.Equal(b,b)||!strings.HasPrefix(string(b),string(b[:8192])){return}
 		if bytes.IndexRune(b,utf8.RuneError)!=8192||utf8.RuneCount(b)!=len(b){return}
 	}

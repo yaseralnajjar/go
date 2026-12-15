@@ -297,3 +297,84 @@ func rejectJoined(t *testing.T, dir, body, want string) {
 		t.Errorf("%s: want %q: %v %s", body, want, err, out)
 	}
 }
+
+const sliceSelector = `package leaf
+func Select(a,b []int, pick bool)int {
+ var s []int
+ if pick{s=a}else{s=b}
+ sum:=0
+ for i,v:=range s{
+  s[i]=v+1
+  sum+=v
+ }
+ return sum
+}
+`
+
+func TestJoinedSlice(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", sliceSelector)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func choose(i int)int{
+ a:=[]int{10,20}
+ b:=[]int{30}
+ c:=[]int{40,50,60}
+ var s []int
+ switch i{case 0:s=a;case 1:s=b;default:s=c}
+ if len(s)>1{s[1]++}
+ n:=len(s)
+ a[0]=11
+ return n*100+a[1]+c[1]
+}
+func main(){
+ a:=[]int{1,2}
+ b:=[]int{3,4,5}
+ if leaf.Select(a,b,true)!=3||a[0]!=2||b[0]!=3{return}
+ if leaf.Select(a,b,false)!=12||a[1]!=3||b[0]!=4||b[2]!=6{return}
+ if leaf.Select(nil,b,true)!=0{return}
+ if choose(0)==271&&choose(1)==170&&choose(2)==371{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestJoinedSliceReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"empty", "if flag{s=a}else if len(b)>0{s=b};touch(s)"},
+		{"later_header", "if flag{s=a}else{s=b};if len(s)>2{s=b;s[2]=1}"},
+		{"loop_header", "for i:=range 2{if i==0{s=a}else{s=b};touch(s)}"},
+		{"growth", "if flag{s=a}else{s=b};a=append(a,9);touch(s)"},
+		{"range_growth", "if flag{s=a}else{s=b};for _,v:=range s{b=append(b,v)}"},
+		{"alias", "t:=a;if flag{s=a}else{s=b};touch(t);touch(s)"},
+		{"overlap", "if flag{s=a}else{s=b};touch(a);touch(s)"},
+		{"same_statement", "if flag{s=a}else{s=b};both(a,s)"},
+		{"address", "p:=&a[0];if flag{s=a}else{s=b};*p=32;touch(s)"},
+		{"nested", "if flag{s=a}else{s=b};t:=s;touch(t)"},
+		{"deferred", "if flag{s=a}else{s=b};defer touch(s)"},
+		{"capture", "if flag{s=a}else{s=b};f:=func(){touch(s)};f()"},
+		{"worker", "if flag{s=a}else{s=b};go touch(s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func touch(s []int){if len(s)>0{s[0]++}}
+func both(a,b []int){touch(a);touch(b)}
+func choose(flag bool){
+ a:=[]int{1,2,3}
+ b:=[]int{4}
+ var s []int
+ `+tc.body+`
+}
+func main(){choose(true)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+	t.Run("exported write", func(t *testing.T) {
+		dir := setup(t)
+		write(t, dir, "leaf/leaf.go", sliceSelector)
+		write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){a:=[]int{1,2,3};println(leaf.Select(a,a,true))}`)
+		rejectProfiles(t, dir)
+	})
+}

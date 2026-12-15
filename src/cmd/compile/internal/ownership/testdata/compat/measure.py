@@ -15,6 +15,46 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "strings.Join through resliced headers": (
+        "strings",
+        """func join(i int)string{
+            a:=[]string{"x","y","z"}
+            prefix:=a[:1]
+            rest:=prefix[1:3]
+            if i<0||i>len(rest){return ""}
+            return strings.Join(rest[i:],":")
+        }""",
+        'join(0)=="y:z" && join(1)=="z" && join(2)==""',
+    ),
+    "hex.Encode with checked output length": (
+        "encoding/hex",
+        """func encode(dst,src []byte)int{
+            if len(dst)<2*len(src){return -1}
+            return hex.Encode(dst,src)
+        }
+        func check()bool{
+            a:=make([]byte,4)
+            b:=[]byte{10,255}
+            return encode(a[:3],b)==-1 && encode(a,b)==4 && string(a)=="0aff"
+        }""",
+        "check()",
+    ),
+    "slices.Reverse through selected borrow": (
+        "slices",
+        """func reverse(a,b []int,left bool){
+            var s []int
+            if left{s=a}else{s=b}
+            slices.Reverse(s)
+        }
+        func check()bool{
+            a:=[]int{1,2,3}
+            b:=[]int{4,5}
+            reverse(a,b,true)
+            reverse(a,b,false)
+            return a[0]==3 && a[2]==1 && b[0]==5 && b[1]==4
+        }""",
+        "check()",
+    ),
     "hex.Encode and EncodeToString": (
         "encoding/hex",
         """func check() bool {

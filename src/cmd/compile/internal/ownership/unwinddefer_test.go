@@ -114,7 +114,9 @@ func TestDeferredDrainAudit(t *testing.T) {
 		return x
 	}
 	bit := func(i ir.Node) ir.Node {
-		return ir.NewBinaryExpr(pos, ir.OLSH, ir.NewInt(pos, 1), ir.NewConvExpr(pos, ir.OCONV, types.Types[types.TUINT], i))
+		one := ir.NewInt(pos, 1)
+		one.SetType(mask)
+		return ir.NewBinaryExpr(pos, ir.OLSH, one, ir.NewConvExpr(pos, ir.OCONV, types.Types[types.TUINT], i))
 	}
 	srcLoop := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 4), nil, false)
 	plan := unwindPlan{helper: helper.Nname, drain: srcLoop}

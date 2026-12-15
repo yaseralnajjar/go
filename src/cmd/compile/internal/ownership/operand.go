@@ -38,6 +38,13 @@ func (p *operandPlan) scalar(slot *ir.Node) bool {
 			return false
 		}
 	case ir.ODEREF, ir.OLEN, ir.OCAP:
+	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+		// A string comparison consumes both inputs here. Save its
+		// boolean result before leaving the temporary scope, even
+		// when this comparison is part of a parallel assignment.
+		if !n.(*ir.BinaryExpr).X.Type().IsString() {
+			return eagerOperands(n, p.scalar)
+		}
 	default:
 		return eagerOperands(n, p.scalar)
 	}
@@ -101,7 +108,13 @@ func temporaryInputs(v ir.Node) []operandStep {
 			}
 		}
 	default:
-		eagerOperands(v, p.scalar)
+		eagerOperands(v, func(slot *ir.Node) bool {
+			x := *slot
+			if x.Type() != nil && x.Type().IsString() {
+				return len(x.Init()) == 0 && (x.Op() == ir.ONAME || x.Op() == ir.OLITERAL || p.owner(slot))
+			}
+			return p.scalar(slot)
+		})
 	}
 	return p.prefix()
 }

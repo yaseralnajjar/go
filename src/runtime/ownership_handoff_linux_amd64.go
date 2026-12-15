@@ -53,6 +53,7 @@ type ownershipScheduler struct {
 	main ownershipMailbox
 
 	requested uint64
+	lastEntry int // most recent main launch in this group
 
 	inline      [ownershipabi.InlineChannels]ownershipInlineQueue
 	selectState uint64 // accessed on the primary M only
@@ -248,21 +249,26 @@ func ownershipWorkerID() int {
 //go:nosplit
 //go:noinline
 func ownershipSpawn(compute bool, entry int) {
-	if getg() != &ownershipMainG || ownershipHandoff.requested >= ownershipabi.MaxWorkerID {
+	h := &ownershipHandoff
+	slot := h.requested
+	if slot >= ownershipabi.MaxWorkerID || entry < 1 {
 		ownershipFatal()
 	}
-	// Dense IDs identify mailboxes and stacks. Logical IDs select an
-	// adapter arm and its argument record. They may skip unused slots
-	// but must never reuse storage visible to a running worker.
-	slot := ownershipHandoff.requested
-	if entry < 1 || slot != 0 && entry <= ownershipWorkerAt(slot-1).entry {
+	// Child launches may interleave with main and may arrive in any
+	// order. Only main initializes capture slots, in increasing order.
+	if getg() == &ownershipMainG {
+		if entry > ownershipabi.MaxWorkerID || slot != 0 && entry <= h.lastEntry {
+			ownershipFatal()
+		}
+		h.lastEntry = entry
+	} else if entry <= ownershipabi.ChildOffset || entry > ownershipabi.ChildOffset+ownershipabi.MaxWorkerID {
 		ownershipFatal()
 	}
 	if slot >= ownershipabi.InlineWorkers && slot&(slot-1) == 0 {
 		ownershipGrowWorkers(slot)
 	}
 	w := ownershipWorkerAt(slot)
-	w.entry, w.compute = entry, compute
+	w.entry, w.compute, w.spawned = entry, compute, false
 	ownershipHandoff.requested++
 }
 

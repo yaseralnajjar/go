@@ -51,7 +51,7 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 		e = extent{t.NumElem(), t.NumElem()}
 	case t.IsPtr() && t.Elem().IsArray():
 		e = extent{t.Elem().NumElem(), t.Elem().NumElem()}
-	case x != nil && (view(t) || t.IsString()):
+	case x != nil && (view(t) || stringList(t) || t.IsString()):
 		if c.boundedWindow(n, x) {
 			n.SetBounded(true)
 			return extent{}
@@ -227,7 +227,21 @@ func (c *checker) requireLength(x *ir.Name, limit int64) {
 	}
 }
 
-type lengthPair struct{ short, long *ir.Name }
+// rate*len(short) <= len(long). All rates are positive, so a
+// larger rate implies every smaller one on the same two headers.
+type lengthPair struct {
+	short, long *ir.Name
+	rate        int64
+}
+
+func (c *checker) covers(short, long *ir.Name, rate int64) bool {
+	for _, p := range c.lengthOrder {
+		if p.short == short && p.long == long && p.rate >= rate {
+			return true
+		}
+	}
+	return false
+}
 
 // An index fact proves either 0 <= i (nil header) or i < len(header).
 // A bounds check needs both facts in scope at the use.
@@ -344,11 +358,16 @@ func (c *checker) ordered(left, right ir.Node, strict bool) {
 			c.limits = append(c.limits, sliceLimit{low: i, high: j})
 		}
 	}
-	if y == nil {
-		return
+	x := c.stableHeader(left)
+	rate := int64(1)
+	switch {
+	case x != nil && y == nil:
+		y, rate = c.scaledLength(right, ir.ODIV)
+	case x == nil && y != nil:
+		x, rate = c.scaledLength(left, ir.OMUL)
 	}
-	if x := c.stableHeader(left); x != nil && x != y {
-		c.lengthOrder = append(c.lengthOrder, lengthPair{x, y})
+	if x != nil && y != nil && x != y {
+		c.lengthOrder = append(c.lengthOrder, lengthPair{x, y, rate})
 	}
 }
 
@@ -490,7 +509,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 			n.SetBounded(true)
 		} else if source == x {
 			n.SetBounded(true)
-		} else if y, ok := source.(*ir.Name); ok && slices.Contains(c.lengthOrder, lengthPair{y, x}) {
+		} else if y, ok := source.(*ir.Name); ok && c.covers(y, x, 1) {
 			n.SetBounded(true)
 		}
 	}

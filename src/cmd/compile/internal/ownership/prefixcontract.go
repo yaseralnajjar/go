@@ -224,7 +224,8 @@ func prefixCandidate(fn *ir.Func) bool {
 func (c *checker) prefixGuard() ir.Node {
 	fn := c.fn
 	if width := typecheck.Target.OwnershipSummaries[fn].Stride; width != 0 {
-		c.stride = width
+		dst, src := fn.Type().Param(0).Nname.(*ir.Name), fn.Type().Param(1).Nname.(*ir.Name)
+		c.lengthOrder = append(c.lengthOrder, lengthPair{src, dst, int64(width)})
 		return strideGuard(fn, width)
 	}
 	n := typecheck.Target.OwnershipSummaries[fn].MinLength

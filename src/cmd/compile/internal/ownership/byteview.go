@@ -20,23 +20,38 @@ func byteViewCall(call *ir.CallExpr) bool {
 		return false
 	}
 	for _, a := range call.Args {
-		if len(a.Init()) != 0 {
-			return false
-		}
-		switch a.Op() {
-		case ir.ONAME, ir.OLITERAL:
-			if !copyValue(a.Type()) {
-				return false
-			}
-		case ir.OBYTES2STR:
-			if _, ok := byteViewSource(a.(*ir.ConvExpr)); !ok {
-				return false
-			}
-		default:
+		if !byteViewOperand(a) {
 			return false
 		}
 	}
 	return true
+}
+
+// A sibling operand cannot call user code or modify the source.
+func byteViewOperand(a ir.Node) bool {
+	if a == nil || a.Type() == nil || len(a.Init()) != 0 {
+		return false
+	}
+	switch a.Op() {
+	case ir.ONAME, ir.OLITERAL:
+		return copyValue(a.Type())
+	case ir.OBYTES2STR:
+		_, ok := byteViewSource(a.(*ir.ConvExpr))
+		return ok
+	}
+	return false
+}
+
+// A comparison cannot retain either operand. The other operand must
+// also be free of side effects, including changes to the backing array.
+func byteViewComparison(cmp *ir.BinaryExpr) bool {
+	switch cmp.Op() {
+	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+	default:
+		return false
+	}
+	return len(cmp.Init()) == 0 && byteViewOperand(cmp.X) && byteViewOperand(cmp.Y) &&
+		cmp.X.Type().IsString() && cmp.Y.Type().IsString()
 }
 
 func byteViewSource(conv *ir.ConvExpr) (ir.OwnershipByteView, bool) {
@@ -62,13 +77,16 @@ func byteViewSource(conv *ir.ConvExpr) (ir.OwnershipByteView, bool) {
 	return v, v.Base != nil && (v.Base.Class == ir.PAUTO || v.Base.Class == ir.PPARAM) && !v.Base.IsClosureVar()
 }
 
-func (c *checker) byteView(call *ir.CallExpr, i int, conv *ir.ConvExpr) {
+func (c *checker) byteView(use ir.Node, i int, conv *ir.ConvExpr) {
 	v, ok := byteViewSource(conv)
 	if !ok || c.borrow(v.Source).root == nil {
 		reject(conv, "string view requires a live byte slice")
 		return
 	}
-	v.Call, v.Target, v.Index = call, directTarget(call), i
+	v.Use, v.Index = use, i
+	if call, ok := use.(*ir.CallExpr); ok {
+		v.Target = directTarget(call)
+	}
 	pkg := typecheck.Target
 	if pkg.OwnershipByteViews == nil {
 		pkg.OwnershipByteViews = make(map[*ir.Func][]ir.OwnershipByteView)
@@ -77,27 +95,36 @@ func (c *checker) byteView(call *ir.CallExpr, i int, conv *ir.ConvExpr) {
 }
 
 func validByteView(fn *ir.Func, v ir.OwnershipByteView, summary ir.OwnershipSummary) bool {
-	call := v.Call
-	if v.Base == nil || v.Base.Curfn != fn || v.Target == nil || directTarget(call) != v.Target || v.Index < 0 || v.Index >= len(call.Args) ||
-		call.Args[v.Index] != v.Conv || !readsParam(summary.ReadOnly, v.Index) {
-		return false
-	}
-	sig := v.Target.Type()
-	if sig.Recv() != nil || sig.NumParams() != len(call.Args) || !types.Identical(sig.Param(v.Index).Type, v.Conv.Type()) {
+	if v.Base == nil || v.Base.Curfn != fn || v.Conv == nil {
 		return false
 	}
 	got, ok := byteViewSource(v.Conv)
-	return ok && got.Base == v.Base && got.Source == v.Source && got.Low == v.Low && got.High == v.High && got.Max == v.Max
+	if !ok || got.Base != v.Base || got.Source != v.Source || got.Low != v.Low || got.High != v.High || got.Max != v.Max {
+		return false
+	}
+	switch n := v.Use.(type) {
+	case *ir.CallExpr:
+		if v.Target == nil || directTarget(n) != v.Target || v.Index < 0 || v.Index >= len(n.Args) ||
+			n.Args[v.Index] != v.Conv || !readsParam(summary.ReadOnly, v.Index) {
+			return false
+		}
+		sig := v.Target.Type()
+		return sig.Recv() == nil && sig.NumParams() == len(n.Args) && types.Identical(sig.Param(v.Index).Type, v.Conv.Type())
+	case *ir.BinaryExpr:
+		return v.Target == nil && byteViewComparison(n) &&
+			(v.Index == 0 && n.X == v.Conv || v.Index == 1 && n.Y == v.Conv)
+	}
+	return false
 }
 
 // Recheck the final projections just before order splits slices into
 // reusable temporaries. Each conversion must have exactly one use,
-// as an immediate argument of the original call. Check the other
+// in the original call or comparison. Check the other
 // operands only once per call, even for long argument lists.
 func verifyByteViews(fn *ir.Func, views []ir.OwnershipByteView, summaries map[*ir.Func]ir.OwnershipSummary) *ir.ConvExpr {
 	uses := make(map[ir.Node]int)
 	for _, v := range views {
-		uses[v.Call], uses[v.Conv] = 0, 0
+		uses[v.Use], uses[v.Conv] = 0, 0
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		if _, ok := uses[n]; ok {
@@ -105,11 +132,14 @@ func verifyByteViews(fn *ir.Func, views []ir.OwnershipByteView, summaries map[*i
 		}
 	})
 	for _, v := range views {
-		if count, ok := uses[v.Call]; ok {
-			if count != 1 || !byteViewCall(v.Call) {
+		if count, ok := uses[v.Use]; ok {
+			if count != 1 {
 				return v.Conv
 			}
-			delete(uses, v.Call)
+			if call, ok := v.Use.(*ir.CallExpr); ok && !byteViewCall(call) {
+				return v.Conv
+			}
+			delete(uses, v.Use)
 		}
 		if uses[v.Conv] != 1 || !validByteView(fn, v, summaries[v.Target]) {
 			return v.Conv
@@ -123,7 +153,7 @@ func verifyByteViews(fn *ir.Func, views []ir.OwnershipByteView, summaries map[*i
 // without allocating storage or copying the borrowed bytes.
 func LowerByteViews(fn *ir.Func, views []ir.OwnershipByteView) bool {
 	if bad := verifyByteViews(fn, views, typecheck.Target.OwnershipSummaries); bad != nil {
-		reject(bad, "unverified byte slice loan to string parameter")
+		reject(bad, "unverified byte slice loan to string operand")
 		return false
 	}
 	for _, v := range views {

@@ -138,7 +138,7 @@ func (c *checker) boundedWindow(n *ir.SliceExpr, base *ir.Name) bool {
 		return true
 	}
 	w := c.stableHeader(endpoint)
-	return w != nil && slices.Contains(c.lengthOrder, lengthPair{w, base})
+	return w != nil && c.covers(w, base, 1)
 }
 
 // Reversing an index in [0,len(s)) gives another index in the same

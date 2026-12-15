@@ -104,3 +104,21 @@ func main(){
 }`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+func TestByteComparison(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func test(b []byte,s string)bool{
+	return string(b)==s&&s<=string(b)&&string(b)>=s&&!(s>string(b))&&!(string(b)<s)
+}
+func main(){
+	var empty []byte
+	if !test(empty,""){return}
+	b:=[]byte{'o','k','o','k'}
+	if !test(b,"okok")||string(b[:2])!=string(b[2:4:4]){return}
+	b[2]='x'
+	if string(b[:2])>=string(b[2:])||string(b)=="okok"{return}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

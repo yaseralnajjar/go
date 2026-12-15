@@ -32,7 +32,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 	if len(c.loops) != 0 {
 		group = c.loops[len(c.loops)-1].defers
 		if group == nil {
-			reject(n, "defer requires a direct call outside a loop or a non-nested integer range with a constant bound of at most 8")
+			reject(n, "defer requires a direct call outside a loop or a non-nested range with a constant bound of at most 64")
 			return n
 		}
 	}

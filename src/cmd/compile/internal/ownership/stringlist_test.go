@@ -81,8 +81,13 @@ func TestRejectListEscape(t *testing.T) {
 		{"element address", "", "p:=&parts[0];println(*p)"},
 		{"replace", "", "parts=[]string{x}"},
 		{"append", "", "parts=append(parts,x)"},
-		{"view", "", "other:=parts[:];use(other)"},
-		{"alias", "", "other:=parts;use(other)"},
+		{"view write", "", "other:=parts[:];other[0]=x;use(other)"},
+		{"view defer", "", "defer use(parts[:])"},
+		{"view escape", "func tail(a []string)[]string{return a[:]}", "use(tail(parts))"},
+		{"view range", "", "other:=parts[:2];use(other)"},
+		{"view address", "", "other:=parts[:];p:=&other[0];println(*p)"},
+		{"alias reassigned", "", "other:=parts;other=parts;use(other)"},
+		{"alias capture", "", "other:=parts;f:=func(){use(other)};f()"},
 		{"captured", "", "f:=func(){use(parts)};f()"},
 		{"delayed", "", "defer use(parts)"},
 		{"delayed literal", "", "defer use([]string{x})"},
@@ -175,6 +180,36 @@ func main(){
 	z:=strings.Join(c," ")
 	if !nilPack() || nilPack(b...) || nilPack([]string{}...) || nil!=a || b==nil || c!=nil{return}
 	if x=="" && y=="" && z=="" {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestStringListView(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "strings"
+func Tail(a []string,i int)string{
+ if 0<=i&&i<=len(a){return strings.Join(a[i:],"/")}
+ return ""
+}`)
+	write(t, dir, "main.go", `package main
+import("strings";"strconv";"example.org/check/leaf")
+func main(){
+ for i:=range 128{
+  x:=strconv.Itoa(i)
+  y:=strconv.Itoa(i+1)
+  parts:=[]string{"prefix",x,"tail",y}
+  alias:=parts
+  first:=alias[1:2:4]
+  second:=first[1:3]
+  for j:=range 16{q:=strconv.Itoa(j);if len(q)<1{return}}
+  b:=leaf.Tail(second,0)
+  c:=strings.Join(first,":")
+  d:=strings.Join(alias[1:4],":")
+  if i==127&&(b!="tail/128"||c!="127"||d!="127:tail:128"){return}
+  if len(first)!=1||cap(first)!=3||len(second)!=2{return}
+ }
+ println("ok")
 }`)
 	checkProfiles(t, dir, "ok\n")
 }

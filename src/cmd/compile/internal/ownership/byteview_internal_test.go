@@ -35,7 +35,7 @@ func TestByteViewProof(t *testing.T) {
 			if !ok {
 				t.Fatal("invalid fixture")
 			}
-			v.Call, v.Target = call, fn
+			v.Use, v.Target = call, fn
 			views := []ir.OwnershipByteView{v}
 			facts := map[*ir.Func]ir.OwnershipSummary{fn: {ReadOnly: []byte{3}}}
 			switch which {
@@ -68,6 +68,50 @@ func TestByteViewProof(t *testing.T) {
 				delete(facts, fn)
 			}
 			if ok := verifyByteViews(caller, views, facts) == nil; ok != (which == "valid") {
+				t.Fatalf("accepted=%v", ok)
+			}
+		})
+	}
+}
+
+func TestByteComparisonProof(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("view.cmp", "cmp")
+	str := types.Types[types.TSTRING]
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	for _, which := range []string{"valid", "swapped", "sibling", "retained", "duplicate", "operator", "scope", "slot"} {
+		t.Run(which, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("caller"), types.NewSignature(nil, nil, nil))
+			b := ir.NewNameAt(pos, pkg.Lookup("b"), buf)
+			b.Class, b.Curfn = ir.PAUTO, fn
+			arg := ir.NewConvExpr(pos, ir.OBYTES2STR, str, b)
+			cmp := ir.NewBinaryExpr(pos, ir.ONE, arg, ir.NewString(pos, "ok"))
+			fn.Body = ir.Nodes{cmp}
+			v, ok := byteViewSource(arg)
+			if !ok {
+				t.Fatal("invalid fixture")
+			}
+			v.Use = cmp
+			switch which {
+			case "swapped":
+				cmp.X, cmp.Y = cmp.Y, cmp.X
+			case "sibling":
+				call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+				call.SetType(str)
+				cmp.Y = call
+			case "retained":
+				fn.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{arg})}
+			case "duplicate":
+				fn.Body = append(fn.Body, cmp)
+			case "operator":
+				cmp.SetOp(ir.OADD)
+			case "scope":
+				b.Curfn = nil
+			case "slot":
+				v.Index = 2
+			}
+			if ok := verifyByteViews(fn, []ir.OwnershipByteView{v}, nil) == nil; ok != (which == "valid") {
 				t.Fatalf("accepted=%v", ok)
 			}
 		})

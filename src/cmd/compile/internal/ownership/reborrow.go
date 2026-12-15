@@ -289,8 +289,8 @@ func reborrowUse(q *ir.Name, parent, grand ir.Node) bool {
 		}
 		switch n := parent.(type) {
 		case *ir.ConvExpr:
-			// A copied snapshot does not retain its source. For an
-			// immediate call the separate byte-view proof checks retention.
+			// A copied snapshot does not retain its source. For calls
+			// and comparisons the byte-view proof checks retention.
 			return n.Op() == ir.OBYTES2STR && frameViewUse(q, n)
 		case *ir.AssignStmt:
 			if n.Def && n.Y == q {

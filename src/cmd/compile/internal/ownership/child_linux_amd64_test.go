@@ -1,0 +1,70 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func TestChildParallel(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+`
+func child(c chan int,n int){c<-n}
+func parent(c chan int,n int){
+ sum:=0
+ for j:=range iterations{sum+=j}
+ if sum!=totalWork{return}
+ println("worker")
+ go child(c,n)
+}
+func main(){
+ c:=make(chan int)
+ for i:=range 8{go parent(c,i)}
+ total:=0
+ for range 8{x:=<-c;total+=x}
+ if total==28{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		app := filepath.Join(dir, "app")
+		if n := traceWorkerBatch(t, app, "", 8); n != 6 {
+			t.Fatalf("got %d helper launches, want 6", n)
+		}
+		if n := traceWorkerBatch(t, app, "clone:error=EAGAIN:when=1+", 8); n != 0 {
+			t.Fatalf("got %d helper launches after clone failed", n)
+		}
+	}
+}
+
+func TestChildCancel(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type page [2049]int
+func child(c chan int,d chan *page){
+ p:=new(page)
+ p[2048]=9
+ c<-p[2048]
+ d<-p
+ println("late")
+}
+func parent(c chan int,d chan *page){go child(c,d)}
+func main(){
+ c:=make(chan int)
+ d:=make(chan *page)
+ go parent(c,d)
+ n:=<-c
+ if n==9{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A B -B stack3 1 write -1 -stack3 -A", 16392)
+	}
+}

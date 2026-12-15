@@ -86,7 +86,7 @@ func (signals unwindPlan) checkDrain(fn *ir.Func, source *ir.RangeStmt, checked 
 		return false
 	}
 	trips := bound(loop.X, -1)
-	if trips < 1 || trips != bound(source.X, -1) || trips > maxDeferTrips || len(fn.Dcl) == 0 {
+	if trips < 1 || trips != deferTrips(source) || trips > maxDeferTrips || len(fn.Dcl) == 0 {
 		return false
 	}
 	key, ok := loop.Key.(*ir.Name)
@@ -117,7 +117,7 @@ func (signals unwindPlan) checkDrain(fn *ir.Func, source *ir.RangeStmt, checked 
 		if !ok || clear.AsOp != ir.OANDNOT || ir.Any(clear, uses) {
 			return false
 		}
-		field := clearedRegistration(arm.Cond, clear, fn.Dcl[0], index)
+		field := clearedRegistration(arm.Cond, clear, fn.Dcl[0], index, deferMaskType(trips))
 		if field == nil || seen[field] {
 			return false
 		}
@@ -165,7 +165,7 @@ func (signals unwindPlan) deferredUpdate(stmt ir.Node, pending *ir.Name) (*ir.Lo
 
 // Both the test and the clear must refer to the same bit of the
 // same frame field. A separate bit represents each loop iteration.
-func clearedRegistration(cond ir.Node, clear *ir.AssignOpStmt, frame, index *ir.Name) *types.Field {
+func clearedRegistration(cond ir.Node, clear *ir.AssignOpStmt, frame, index *ir.Name, typ *types.Type) *types.Field {
 	test, ok := cond.(*ir.BinaryExpr)
 	if !ok || test.Op() != ir.ONE || bound(test.Y, -1) != 0 {
 		return nil
@@ -175,22 +175,22 @@ func clearedRegistration(cond ir.Node, clear *ir.AssignOpStmt, frame, index *ir.
 		return nil
 	}
 	field, ok := mask.X.(*ir.SelectorExpr)
-	if !ok || field.Op() != ir.ODOTPTR || field.X != frame || field.Type().Kind() != types.TUINT8 {
+	if !ok || field.Op() != ir.ODOTPTR || field.X != frame || field.Type() != typ || field.Selection == nil || field.Selection.Type != typ {
 		return nil
 	}
 	dst, ok := clear.X.(*ir.SelectorExpr)
-	if !ok || dst.Op() != ir.ODOTPTR || dst.X != frame || dst.Selection != field.Selection {
+	if !ok || dst.Op() != ir.ODOTPTR || dst.X != frame || dst.Selection != field.Selection || dst.Type() != typ {
 		return nil
 	}
-	if !registrationBit(mask.Y, index) || !registrationBit(clear.Y, index) {
+	if !registrationBit(mask.Y, index, typ) || !registrationBit(clear.Y, index, typ) {
 		return nil
 	}
 	return field.Selection
 }
 
-func registrationBit(n ir.Node, index *ir.Name) bool {
+func registrationBit(n ir.Node, index *ir.Name, typ *types.Type) bool {
 	shift, ok := n.(*ir.BinaryExpr)
-	if !ok || shift.Op() != ir.OLSH || bound(shift.X, -1) != 1 {
+	if !ok || shift.Op() != ir.OLSH || shift.X.Type() != typ || bound(shift.X, -1) != 1 {
 		return false
 	}
 	conv, ok := shift.Y.(*ir.ConvExpr)

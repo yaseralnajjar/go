@@ -233,7 +233,7 @@ func TestRejections(t *testing.T) {
 		{"escaping_closure", "func counter()func(){x:=1; return func(){x++}}; func main(){counter()()}", "ownership:"},
 		{"panic", "func main(){panic(1)}", "ownership:"},
 		{"loop_defer", "func f(){}; func main(){for i:=0;i<2;i++ {defer f()}}", "outside a loop"},
-		{"range_defer_too_large", "func main(){for range 9 {defer println(\"x\")}}", "constant bound"},
+		{"range_defer_too_large", "func main(){for range 65 {defer println(\"x\")}}", "constant bound"},
 		{"range_defer_wide", "func main(){for range uint64(1<<63+3){defer println(\"x\")}}", "constant bound"},
 		{"range_defer_unknown", "func run(n int){for range n {defer println(\"x\")}};func main(){}", "constant bound"},
 		{"range_defer_nested", "func main(){for range 2 {for range 2 {defer println(\"x\")}}}", "constant bound"},

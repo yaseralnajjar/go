@@ -214,6 +214,11 @@ func main(){if run(true)==7&&run(false)==42{println("pass")}}`, []generation{{1,
 			_=leaf.New(6)
 			if *p==42{println("pass")}
 		}`, []generation{{2, 8}, {3, 8}, {1, 8}}, []uint64{5, 6, 42}, 2},
+		{"string comparisons", `package leaf
+		func Text(v byte)string{a:=make([]byte,8193);a[0]=v;return string(a)}`, `func main(){
+			a,b:=leaf.Text(4)<leaf.Text(5),leaf.Text(6)!=""
+			if a&&b||leaf.Text(7)==""{println("pass")}
+		}`, []generation{{2, 8193}, {1, 8193}, {3, 8193}}, []uint64{5, 4, 6}, 2},
 		{"strings", `package leaf
 		func Text()string{a:=make([]byte,8193);a[0]=7;return string(a)}`, `func main(){
 			for i:=range 2{if i==0{leaf.Text()}else{_=leaf.Text()}}

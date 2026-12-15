@@ -8,6 +8,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"math"
 )
 
 // A fixed-rate encoder writes dst[k*i+j] for a range key i of src.
@@ -98,13 +99,40 @@ func strideGuard(fn *ir.Func, width uint64) ir.Node {
 	return typecheck.Stmt(ir.NewIfStmt(pos, short, ir.Nodes{trap}, nil))
 }
 
+// Recognize both len(src) <= len(dst)/k and k*len(src) <= len(dst).
+// The latter needs a separate overflow argument. Every admitted slice
+// with a nonzero element size fits in maxOwnedBytes, even when its
+// current length is unknown. A zero-sized element gives no such bound.
+func (c *checker) scaledLength(v ir.Node, op ir.Op) (*ir.Name, int64) {
+	n, ok := c.boundExpr(v, op).(*ir.BinaryExpr)
+	if !ok || n.Op() != op || len(n.Init()) != 0 || n.Type() != types.Types[types.TINT] {
+		return nil, 0
+	}
+	length, factor := n.X, n.Y
+	if op == ir.OMUL && length.Op() == ir.OLITERAL {
+		length, factor = factor, length
+	}
+	k := bound(factor, -1)
+	if k < 2 || k > maxStride || len(factor.Init()) != 0 {
+		return nil, 0
+	}
+	x := c.stableHeader(length)
+	if x == nil || !view(x.Type()) || op == ir.OMUL && (x.Type().Elem().Size() <= 0 || k > math.MaxInt64/maxOwnedBytes) {
+		return nil, 0
+	}
+	return x, k
+}
+
 func (c *checker) strideBounded(x *ir.Name, index ir.Node) bool {
-	stride := c.stride
-	if stride == 0 || x != c.fn.Type().Param(0).Nname {
+	if len(c.lengthOrder) == 0 {
 		return false
 	}
 	key, k := strideIndex(index)
-	return k == int64(stride) && c.rangeBounds[key] == c.fn.Type().Param(1).Nname
+	if key == nil {
+		return false
+	}
+	src, ok := c.rangeBounds[key].(*ir.Name)
+	return ok && c.covers(src, x, k)
 }
 
 // A lower bound on the input would reverse the proof. Use only exact
@@ -145,7 +173,9 @@ func exactSliceLength(n ir.Node) int64 {
 func (c *checker) checkStride(call *ir.CallExpr, fn *ir.Func, width uint64, deferred bool) {
 	if !deferred && len(call.Args) == 2 {
 		dst, src := call.Args[0], call.Args[1]
-		if n := exactSliceLength(src); n >= 0 && n <= c.minimumLength(dst)/int64(width) {
+		source, _ := src.(*ir.Name)
+		target, _ := dst.(*ir.Name)
+		if n := exactSliceLength(src); c.covers(source, target, int64(width)) || n >= 0 && n <= c.minimumLength(dst)/int64(width) {
 			c.contractCalls[call] = contractProof{target: fn, argument: dst, source: src}
 			return
 		}

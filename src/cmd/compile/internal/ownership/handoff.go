@@ -88,6 +88,7 @@ func workerWrapper(fn *ir.Func, functions map[*ir.Func]bool) *ir.CallExpr {
 // IDs and argument snapshots. A range may use only a prefix of its
 // interval. No worker retains a reference to the caller's stack.
 type workerPlan struct {
+	children   map[*ir.Func]childLaunch
 	stackLoops map[*ir.RangeStmt]bool
 	phases     computePhases
 	channels   map[*ir.Name]int // stable slot assigned in launch order
@@ -152,7 +153,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 	// have joined. A direct launch has no such proof and keeps nil
 	// in the set. Only a complete join permits a loop to reuse its captures.
 	unjoined := make(map[*ir.Name]bool)
-	var total, occupied int64
+	var total, occupied, children int64
 	// Keep planning facts separate. The checker must establish the
 	// same bound again at the launch before indexing a capture array.
 	bounds := checker{fn: c.fn}
@@ -238,6 +239,13 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 		}
 		args := call.Args
 		target := directTarget(call)
+		if _, ok := w.children[target]; ok {
+			children += site.count
+		}
+		if children > ownershipabi.MaxWorkerID-total {
+			reject(s, "too many worker spawns including child launches")
+			return
+		}
 		if len(WorkerParams(target)) != len(args) {
 			if !c.functions[target] || !c.dictionaryArg(call, target, args[0]) {
 				reject(s, "generic worker requires a static dictionary and checked body")
@@ -322,6 +330,13 @@ func sharedChan(pos src.XPos, typ *types.Type, index, count int, capacity ir.Nod
 }
 
 func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
+	if child := c.workers.children[c.fn]; child.stmt == n {
+		if child.target != forwardedChild(c.fn, n) {
+			reject(n, "child worker requires unchanged launch arguments")
+			return n
+		}
+		return c.workerGuard(n.Pos(), "ownershipSpawnChild")
+	}
 	w := &c.workers
 	call, ok := n.Call.(*ir.CallExpr)
 	if w.next >= len(w.sites) || w.sites[w.next].stmt != n || !ok || call.Op() != ir.OCALLFUNC {
@@ -491,7 +506,11 @@ func (p computePhases) scan(entry *ir.Func, body ir.Nodes, heavy func(ir.Node) b
 // At this edge the preceding communication has committed, so the
 // ordinary scope cleanup includes every owner received by this worker.
 func (c *checker) computeGuard(pos src.XPos) ir.Node {
-	cancelled := typecheck.Call(pos, typecheck.LookupRuntime("ownershipCompute"), nil, false)
+	return c.workerGuard(pos, "ownershipCompute")
+}
+
+func (c *checker) workerGuard(pos src.XPos, name string) ir.Node {
+	cancelled := typecheck.Call(pos, typecheck.LookupRuntime(name), nil, false)
 	drops := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, nil))
 	return typecheck.Stmt(ir.NewIfStmt(pos, cancelled, drops, nil))
 }
@@ -513,12 +532,13 @@ func (c *checker) finishWorkers() {
 	typecheck.DeclFunc(adapter)
 	defer typecheck.FinishFuncBody()
 	var id *ir.Name
-	if len(w.sites) > 1 || w.sites[0].count > 1 {
+	arms := w.dispatchSites()
+	if len(arms) > 1 || arms[0].count > 1 {
 		id = typecheck.TempAt(pos, adapter, types.Types[types.TINT])
 		load := typecheck.Call(pos, typecheck.LookupRuntime("ownershipWorkerID"), nil, false)
 		adapter.Body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, id, load)))
 	}
-	for _, site := range w.sites {
+	for _, site := range arms {
 		pos := site.stmt.Pos()
 		var index ir.Node
 		if site.index != nil {

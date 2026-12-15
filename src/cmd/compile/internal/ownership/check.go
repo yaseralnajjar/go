@@ -236,6 +236,7 @@ func Check(pkg *ir.Package) {
 	}
 	writerPrefixes(pkg)
 	phases := planCompute(checked, functions)
+	children := planChildren(checked, functions, &tasks)
 	for _, fn := range checked {
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
 			checkAtomic(pkg, fn)
@@ -336,6 +337,7 @@ func Check(pkg *ir.Package) {
 		c.listRoots = listRoots(fn, c.stringRoots)
 		c.checkRecordReceiver()
 		c.workers.phases = phases
+		c.workers.children = children
 		c.initHandoff(&tasks)
 		if ch := tasks.completion[fn]; ch != nil {
 			if !c.shared[ch] {
@@ -498,7 +500,7 @@ func Check(pkg *ir.Package) {
 		reads := effects.sharedArguments(writes)
 		for _, fn := range checked {
 			if plans := joinedLoans[fn]; plans != nil && !verifyJoinedLoans(fn, plans, reads) {
-				reject(fn, "cannot verify the lifetime of a joined pointer borrow")
+				reject(fn, "cannot verify the lifetime of a joined borrow")
 			}
 		}
 	}
@@ -572,7 +574,6 @@ type checker struct {
 	observed        map[*ir.Name]bool    // slots read by pending defers
 	pinned          map[*ir.Name]bool    // owners needed by a pending call
 	effects         *effects
-	stride          uint64 // installed fixed-rate writer guard
 	contractCalls   contractCalls
 	fn              *ir.Func
 	functions       map[*ir.Func]bool
@@ -594,7 +595,7 @@ type checker struct {
 	limits          []sliceLimit
 	intLimits       []intLimit
 	windows         []windowBound
-	lengthOrder     []lengthPair          // stable len(short) <= len(long) in the current scope
+	lengthOrder     []lengthPair          // stable rate*len(short) <= len(long) in the current scope
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or stable trip count
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool

@@ -20,9 +20,13 @@ func workerOffset(n ir.Node, id *ir.Name, base int64) bool {
 }
 
 func workerInterval(n ir.Node, id *ir.Name, base, count int64) bool {
+	first := base
+	if first > ownershipabi.ChildOffset {
+		first -= ownershipabi.ChildOffset
+	}
 	test, ok := n.(*ir.BinaryExpr)
 	if !ok || len(test.Init()) != 0 || id == nil || id.Type() != types.Types[types.TINT] ||
-		base < 1 || count < 1 || count > ownershipabi.MaxWorkerID || base-1 > ownershipabi.MaxWorkerID-count || len(test.Y.Init()) != 0 {
+		first < 1 || count < 1 || count > ownershipabi.MaxWorkerID || first-1 > ownershipabi.MaxWorkerID-count || len(test.Y.Init()) != 0 {
 		return false
 	}
 	if count == 1 {
@@ -39,7 +43,7 @@ func workerInterval(n ir.Node, id *ir.Name, base, count int64) bool {
 func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 	body := adapter.Body
 	if id != nil {
-		if len(body) != len(w.sites)+2 || borrowRuntimeCall(body[len(body)-1]) != "ownershipFatal" {
+		if len(body) < len(w.sites)+2 || borrowRuntimeCall(body[len(body)-1]) != "ownershipFatal" {
 			return false
 		}
 		load, ok := body[0].(*ir.AssignStmt)
@@ -51,30 +55,43 @@ func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 		return false
 	}
 	base, field := int64(1), 0
-	for i, site := range w.sites {
-		if site.base != base || site.field != field || (site.count > 1) != (site.index != nil) {
+	for _, site := range w.sites {
+		if site.base != base || base > ownershipabi.MaxWorkerID || site.field != field || (site.count > 1) != (site.index != nil) ||
+			len(body) == 0 || !w.validArm(body[0], &site, id) {
 			return false
 		}
-		n := body[i]
-		if id != nil {
-			arm, ok := n.(*ir.IfStmt)
-			if !ok || len(arm.Init()) != 0 || len(arm.Else) != 0 || len(arm.Body) != 2 || arm.Body[1].Op() != ir.ORETURN ||
-				!workerInterval(arm.Cond, id, base, site.count) {
+		body = body[1:]
+		if child, ok := w.children[site.target.Func]; ok {
+			if id == nil || site.batch != nil || site.dictionary != nil || len(body) == 0 || child.target == nil ||
+				!types.Identical(site.target.Type(), child.target.Type()) {
 				return false
 			}
-			n = arm.Body[0]
-		}
-		call, ok := n.(*ir.CallExpr)
-		if !ok || call.Op() != ir.OCALLFUNC || call.Fun != site.target || call.GoDefer || len(call.Init()) != 0 {
-			return false
-		}
-		if !w.validWorkerArgs(call.Args, &site, id) {
-			return false
+			other := site
+			other.base = base + ownershipabi.ChildOffset
+			other.target = child.target
+			if !w.validArm(body[0], &other, id) {
+				return false
+			}
+			body = body[1:]
 		}
 		field += len(WorkerParams(site.target.Func)) - len(site.slots)
 		base += site.count
 	}
-	return w.captures == nil || field == w.captures.Type().NumFields()
+	return len(body) == 0 && (w.captures == nil || field == w.captures.Type().NumFields())
+}
+
+func (w *workerPlan) validArm(n ir.Node, site *workerSite, id *ir.Name) bool {
+	if id != nil {
+		arm, ok := n.(*ir.IfStmt)
+		if !ok || len(arm.Init()) != 0 || len(arm.Else) != 0 || len(arm.Body) != 2 || arm.Body[1].Op() != ir.ORETURN ||
+			!workerInterval(arm.Cond, id, site.base, site.count) {
+			return false
+		}
+		n = arm.Body[0]
+	}
+	call, ok := n.(*ir.CallExpr)
+	return ok && call.Op() == ir.OCALLFUNC && call.Fun == site.target && !call.GoDefer && len(call.Init()) == 0 &&
+		w.validWorkerArgs(call.Args, site, id)
 }
 
 // Every main-side construction must agree on the size of the same

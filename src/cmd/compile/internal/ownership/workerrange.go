@@ -90,13 +90,28 @@ func (c *checker) workerLimit(n ir.Node) int64 {
 		}
 		high = min(high, 1<<bits-1)
 	}
-	if x, ok := n.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == c.fn && !x.IsClosureVar() && !x.Addrtaken() && !ir.Reassigned(x) {
+	if x, ok := n.(*ir.Name); ok && x.Curfn != c.fn {
+		return -1
+	}
+	high = min(high, tripCeiling(n))
+	if high == math.MaxInt64 {
+		return -1
+	}
+	return high
+}
+
+// tripCeiling is an upper bound independent of the incoming control
+// flow. Both defer registration and worker capture can reserve slots
+// for a clamped count without evaluating the count a second time.
+func tripCeiling(n ir.Node) int64 {
+	if x, ok := n.(*ir.Name); ok && x.Class == ir.PAUTO && !x.IsClosureVar() && !x.Addrtaken() && !ir.Reassigned(x) {
 		if v := ir.StaticValue(x); v != x && types.Identical(x.Type(), v.Type()) && len(v.Init()) == 0 {
 			n = v
 		}
 	}
+	high := int64(math.MaxInt64)
 	if k := bound(n, -1); k >= 0 {
-		return min(high, k)
+		return k
 	}
 	switch n.Op() {
 	case ir.OMIN:
@@ -112,9 +127,6 @@ func (c *checker) workerLimit(n ir.Node) int64 {
 				high = min(high, k)
 			}
 		}
-	}
-	if high == math.MaxInt64 {
-		return -1
 	}
 	return high
 }

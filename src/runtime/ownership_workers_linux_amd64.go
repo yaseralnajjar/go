@@ -23,13 +23,14 @@ type ownershipWorker struct {
 	limit     uintptr
 	entry     int
 	compute   bool
+	spawned   bool // this worker has published its child
 }
 
 const ownershipWorkerBytes = unsafe.Sizeof(ownershipWorker{})
 const _ = uint64(1<<48 - ownershipabi.MaxWorkerID*ownershipWorkerBytes)
 
 // The first group is static. A subsequent block starting at slot 2^k
-// contains 2^k slots. The high bit of a slot selects its block. Main
+// contains 2^k slots. The high bit of a slot selects its block. The primary M
 // publishes new blocks before dispatch and never relocates earlier ones.
 var ownershipWorkerG [ownershipabi.InlineWorkers]ownershipWorker
 var ownershipWorkerBlocks [32]*ownershipWorker
@@ -95,4 +96,29 @@ func ownershipReleaseWorkers() {
 			ownershipFree(unsafe.Pointer(block), ownershipWorkerBytes<<k)
 		}
 	}
+}
+
+// The child reads the same immutable capture record as its parent.
+// Join parallel work before touching the worker directory. Yield after
+// publication so the scheduler sees the new slot before the parent can
+// retire, even if the launch is its last statement.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipSpawnChild() bool {
+	if ownershipBatchActive {
+		ownershipPark(_Grunnable)
+		if ownershipBatchActive || ownershipOnHelper() {
+			ownershipFatal()
+		}
+	}
+	gp := getg()
+	w := ownershipWorkerAt(gp.goid - 1)
+	if gp != &w.g || w.entry < 1 || w.entry > ownershipabi.MaxWorkerID || w.spawned {
+		ownershipFatal()
+	}
+	w.spawned = true
+	ownershipSpawn(false, w.entry+ownershipabi.ChildOffset)
+	return ownershipCompute()
 }

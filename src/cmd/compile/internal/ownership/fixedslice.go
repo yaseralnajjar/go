@@ -237,9 +237,9 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 			e.length = 0
 		} else if x, ok := source.(*ir.Name); ok && c.rangeBounds != nil && !x.IsClosureVar() && !ir.Reassigned(x) {
 			// The new owner can grow, but cannot shorten in this frame.
-			c.lengthOrder = append(c.lengthOrder, lengthPair{x, p})
+			c.lengthOrder = append(c.lengthOrder, lengthPair{x, p, 1})
 			if !ir.Reassigned(p) {
-				c.lengthOrder = append(c.lengthOrder, lengthPair{p, x})
+				c.lengthOrder = append(c.lengthOrder, lengthPair{p, x, 1})
 			}
 		}
 		c.setExtent(p, e)

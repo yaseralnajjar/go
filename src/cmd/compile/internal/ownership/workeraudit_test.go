@@ -8,6 +8,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
+	"internal/abi/ownershipabi"
 	"testing"
 )
 
@@ -27,7 +28,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 		f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), void)
 		return ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, args)
 	}
-	for _, change := range []string{"valid", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap"} {
+	for _, change := range []string{"valid", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "child index", "child target", "child duplicated", "child parent id", "child omitted"} {
 		t.Run(change, func(t *testing.T) {
 			adapter := ir.NewFunc(pos, pos, pkg.Lookup("adapter"), void)
 			local := func(name string) *ir.Name {
@@ -58,6 +59,30 @@ func TestWorkerAdapterAudit(t *testing.T) {
 			load := ir.NewAssignStmt(pos, id, runtimeCall("ownershipWorkerID"))
 			adapter.Body = ir.Nodes{load, arm, runtimeCall("ownershipFatal")}
 			switch change {
+			case "child", "child index", "child target", "child duplicated", "child parent id", "child omitted":
+				const base = 1 + ownershipabi.ChildOffset
+				child := ir.NewFunc(pos, pos, pkg.Lookup("child"), target.Type())
+				plan.children = map[*ir.Func]childLaunch{target: {target: child.Nname}}
+				index := ir.NewIndexExpr(pos, field, offset(base))
+				index.SetBounded(true)
+				index.SetType(word)
+				op := ir.NewCallExpr(pos, ir.OCALLFUNC, child.Nname, ir.Nodes{ch, index})
+				key := ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUINT], offset(base))
+				check := ir.NewBinaryExpr(pos, ir.OLT, key, ir.NewInt(pos, 4))
+				branch := ir.NewIfStmt(pos, check, ir.Nodes{op, ir.NewReturnStmt(pos, nil)}, nil)
+				if change != "child omitted" {
+					adapter.Body = ir.Nodes{load, arm, branch, runtimeCall("ownershipFatal")}
+				}
+				switch change {
+				case "child index":
+					index.Index = offset(1)
+				case "child target":
+					op.Fun = target.Nname
+				case "child duplicated":
+					adapter.Body = ir.Nodes{load, arm, branch, branch, runtimeCall("ownershipFatal")}
+				case "child parent id":
+					key.X = offset(1)
+				}
 			case "signed":
 				unsigned.SetType(word)
 			case "limit":
@@ -87,7 +112,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 			case "missing trap":
 				adapter.Body = adapter.Body[:2]
 			}
-			if plan.validAdapter(adapter, id) != (change == "valid") {
+			if plan.validAdapter(adapter, id) != (change == "valid" || change == "child") {
 				t.Fatal("incorrect dispatch proof")
 			}
 		})

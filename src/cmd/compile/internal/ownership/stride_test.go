@@ -148,3 +148,67 @@ func Read()int{a:=make([]int,6);return leaf.Expand(a,[]int{1,2})}`)
 		})
 	}
 }
+
+func TestStrideLengthGuard(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "encoding/hex"
+func encode(dst,src []byte)int{
+	if len(src)>len(dst)/2{return -1}
+	return hex.Encode(dst,src)
+}
+func encodeWide(dst,src []byte)int{
+	need:=len(src)*3
+	if len(dst)>=need{return hex.Encode(dst,src)}
+	return -1
+}
+func encodeExact(dst,src []byte)bool{
+	return 2*len(src)==len(dst)&&hex.Encode(dst,src)==len(dst)
+}
+func expand(dst,src []byte)int{
+	if len(src)<=len(dst)/3{
+		for i,v:=range src{
+			dst[3*i+2]=v
+		}
+		return 3*len(src)
+	}
+	return -1
+}
+func main(){
+	a:=make([]byte,6)
+	b:=[]byte{10,255}
+	if encode(a[:3],b)!=-1||encode(a[:4],b)!=4||string(a[:4])!="0aff"{return}
+	if encodeWide(a[:5],b)!=-1||encodeWide(a,b)!=4{return}
+	if encodeExact(a,b)||!encodeExact(a[:4],b)||!encodeExact(nil,nil){return}
+	if expand(a[:5],b)!=-1||expand(a,b)!=6||a[2]!=10||a[5]!=255{return}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestStrideLengthGuardReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"reversed", `if len(src)>=len(dst)/2{return hex.Encode(dst,src)}`},
+		{"insufficient", `if len(src)<=len(dst){return hex.Encode(dst,src)}`},
+		{"wrong_direction", `if 2*len(dst)<=len(src){return hex.Encode(dst,src)}`},
+		{"rounded", `if len(src)/2<=len(dst){return hex.Encode(dst,src)}`},
+		{"narrow", `if int32(len(src))*2<=int32(len(dst)){return hex.Encode(dst,src)}`},
+		{"overflow", `if (1<<62)*len(src)<=len(dst){return hex.Encode(dst,src)}`},
+		{"capacity", `if 2*len(src)<=cap(dst){return hex.Encode(dst,src)}`},
+		{"or", `if 2*len(src)<=len(dst)||len(dst)==0{return hex.Encode(dst,src)}`},
+		{"outside", `if 2*len(src)<=len(dst){println(1)};println(hex.Encode(dst,src))`},
+		{"other", `if 2*len(other)<=len(dst){return hex.Encode(dst,src)}`},
+		{"resliced", `if len(src)<=len(dst)/2{dst=dst[:0];return hex.Encode(dst,src)}`},
+		{"stale", `n:=len(dst)/2;dst=dst[:0];if len(src)<=n{return hex.Encode(dst,src)}`},
+		{"loop", `if len(src)<=len(dst)/2{for range 2{hex.Encode(dst,src);dst=dst[:0]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "encoding/hex"
+func check(dst,src,other []byte)int{`+tc.body+`;return -1}
+func main(){a:=make([]byte,4);println(check(a,[]byte{1,2},nil))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

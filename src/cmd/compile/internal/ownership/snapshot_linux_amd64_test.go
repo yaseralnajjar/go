@@ -86,6 +86,19 @@ const input="`
         }
         func main(){check(input)}`,
 			"1 -1 write", []int{16386}},
+		{"list-capacity", `func check(s string){
+			a:=s+s
+			b:=s+s+s
+			parts:=[]string{a,b}
+			first:=parts[:1]
+			alias:=first
+			if len(first[0])!=16386{return}
+			second:=alias[1:2]
+			if len(second[0])!=24579{return}
+			println("pass")
+		}
+		func main(){check(input)}`,
+			"1 2 -2 -1 write", []int{16386, 24579}},
 		{"last-overlap", `func check(s string){
             a:=s+s
             b:=s+s+s

@@ -145,7 +145,7 @@ func allowedFrameUse(p *ir.Name, parent ir.Node, def *ir.AssignStmt) bool {
 		return x.X == p && view(x.Type()) && (p.Type().IsSlice() || p.Type().Elem().IsArray())
 	case *ir.ConvExpr:
 		// Walk requires either an independently owned snapshot or
-		// a verified loan for exactly one immediate call.
+		// a verified loan for one immediate call or comparison.
 		if x.Op() == ir.OBYTES2STR {
 			return x.X == p && view(p.Type()) && types.Identical(p.Type().Elem(), types.Types[types.TUINT8]) && len(x.Init()) == 0
 		}

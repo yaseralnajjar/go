@@ -114,3 +114,29 @@ func TestNestedOwnerReject(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnedStringComparison(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Copy(x string)string{return x+x}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func next(p *int)string{
+ *p++
+ if *p==1{return leaf.Copy("a")}
+ return leaf.Copy("b")
+}
+func main(){
+ i:=0
+ if next(&i)>=next(&i)||i!=2{return}
+ if i==2&&leaf.Copy("a")=="aa"||next(&i)=="bb"{
+  if i!=2{return}
+ }
+ a,b:=leaf.Copy("x")=="xx","bb"==leaf.Copy("b")
+ if !a||!b||i!=2{return}
+ if leaf.Copy("a")==leaf.Copy("b"){return}
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

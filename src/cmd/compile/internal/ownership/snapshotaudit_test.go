@@ -54,6 +54,20 @@ func TestSnapshotAudit(t *testing.T) {
 	pack.Def = true
 	list.Defn = pack
 	readList := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{list})
+	header := func(s string, source ir.Node) *ir.Name {
+		v := ir.NewNameAt(pos, pkg.Lookup(s), list.Type())
+		v.Curfn, v.Class = fn, ir.PAUTO
+		as := ir.NewAssignStmt(pos, v, source)
+		as.Def = true
+		v.Defn = as
+		return v
+	}
+	head := header("head", ir.NewSliceExpr(pos, ir.OSLICE, list, nil, ir.NewInt(pos, 1), nil))
+	copyHead := header("copyHead", head)
+	tail := header("tail", ir.NewSliceExpr(pos, ir.OSLICE, copyHead, ir.NewInt(pos, 1), ir.NewInt(pos, 2), nil))
+	// The declaration table need not be in execution order.
+	fn.Dcl = append([]*ir.Name{tail, copyHead, head}, fn.Dcl...)
+	readTail := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{tail})
 	tmp := name("tmp")
 	tmp.SetAutoTemp(true)
 	save := ir.NewAssignStmt(pos, tmp, alias)
@@ -98,6 +112,8 @@ func TestSnapshotAudit(t *testing.T) {
 		body           ir.Nodes
 		returns, valid bool
 	}{
+		{"list view", ir.Nodes{defs[a], defs[b], defs[sub], pack, head.Defn, copyHead.Defn, tail.Defn, readTail, drop(b), drop(a)}, false, true},
+		{"expired list view", ir.Nodes{defs[a], defs[b], defs[sub], pack, head.Defn, copyHead.Defn, tail.Defn, drop(b), readTail, drop(a)}, false, false},
 		{"list read", ir.Nodes{defs[a], defs[b], defs[sub], pack, readList, drop(b), drop(a)}, false, true},
 		{"expired list element", ir.Nodes{defs[a], defs[b], defs[sub], pack, drop(b), readList, drop(a)}, false, false},
 		{"guard", ir.Nodes{defs[a], guarded(false, drop(a)), drop(a)}, false, true},

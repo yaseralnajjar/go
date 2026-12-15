@@ -27,6 +27,8 @@ func FuzzEdgeLengths(f *testing.F) {
 	x.Curfn, y.Curfn = fn, fn
 	f.Add([]byte{0, 1, 0, 2, 1, 0, 3, 1, 128}, int64(0), int64(2))
 	f.Add([]byte{4, 0, 9, 255, 1, 2, 0, 1, 5, 255, 7, 6}, int64(1<<63-1), int64(0))
+	f.Add([]byte{34, 2, 4, 37, 3, 8}, int64(3), int64(6))
+	f.Add([]byte{36, 128, 4}, int64(maxOwnedBytes), int64(maxOwnedBytes))
 	f.Fuzz(func(t *testing.T, buf []byte, a, b int64) {
 		if len(buf) < 3 || a < 0 || b < 0 {
 			return
@@ -48,6 +50,7 @@ func FuzzEdgeLengths(f *testing.F) {
 			case 3:
 				k = 1<<63 - 1
 			}
+			var lhs ir.Node = ir.NewUnaryExpr(pos, ir.OLEN, p)
 			var rhs ir.Node = ir.NewInt(pos, k)
 			if bits&32 != 0 {
 				q := y
@@ -56,11 +59,26 @@ func FuzzEdgeLengths(f *testing.F) {
 					q, k = x, a
 				}
 				rhs = ir.NewUnaryExpr(pos, ir.OLEN, q)
+				// A length larger than the largest byte slice is still
+				// useful for checking unscaled comparisons.
+				factor := int64(buf[i+1])
+				if factor > 0 && a <= maxOwnedBytes && b <= maxOwnedBytes {
+					switch (buf[i+2] >> 2) & 3 {
+					case 1:
+						lhs = ir.NewBinaryExpr(pos, ir.OMUL, ir.NewInt(pos, factor), lhs)
+						lhs.SetType(types.Types[types.TINT])
+						n *= factor
+					case 2:
+						rhs = ir.NewBinaryExpr(pos, ir.ODIV, rhs, ir.NewInt(pos, factor))
+						rhs.SetType(types.Types[types.TINT])
+						k /= factor
+					}
+				}
 			}
 			op := (bits >> 1) % 6
 			cmp := [...]ir.Op{ir.OLT, ir.OLE, ir.OGE, ir.OGT, ir.OEQ, ir.ONE}[op]
 			v := [...]bool{n < k, n <= k, n >= k, n > k, n == k, n != k}[op]
-			test := ir.NewBinaryExpr(pos, cmp, ir.NewUnaryExpr(pos, ir.OLEN, p), rhs)
+			test := ir.NewBinaryExpr(pos, cmp, lhs, rhs)
 			switch {
 			case cond == nil:
 				cond, result = test, v
@@ -80,10 +98,12 @@ func FuzzEdgeLengths(f *testing.F) {
 			}
 		})
 		for _, pair := range c.lengthOrder {
-			if pair == (lengthPair{x, y}) && a <= b || pair == (lengthPair{y, x}) && b <= a {
+			if pair.rate >= 1 && pair.rate <= maxStride &&
+				(pair.short == x && pair.long == y && a <= b/pair.rate ||
+					pair.short == y && pair.long == x && b <= a/pair.rate) {
 				continue
 			}
-			t.Fatalf("x=%d y=%d %v is %t, inferred len(%v) <= len(%v)", a, b, cond, result, pair.short, pair.long)
+			t.Fatalf("x=%d y=%d %v is %t, inferred %d*len(%v) <= len(%v)", a, b, cond, result, pair.rate, pair.short, pair.long)
 		}
 	})
 }

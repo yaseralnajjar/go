@@ -361,10 +361,17 @@ func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid i
 
 func TestNativeHandoffQueueFailures(t *testing.T) {
 	const handoff = "ownership_handoff_linux_amd64.go"
+	const child = "ownership_workers_linux_amd64.go"
+	const spawn = "ownershipSpawn(false, w.entry+ownershipabi.ChildOffset)"
+	const nested = "incomplete or duplicate nested worker transitions"
 	const start = "ownershipPublish(wp)"
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
+		{"missing child park", child, "ownershipPark(_Grunnable)", "", nested, ""},
+		{"missing child spawn", child, spawn, "", nested, ""},
+		{"duplicate child spawn", child, spawn, spawn + ";" + spawn, nested, ""},
+		{"missing child yield", child, "return ownershipCompute()", "return false", nested, ""},
 		{"missing join", "ownership_parallel_linux_amd64.go", "ownershipJoin(uint(i))", "", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing batch wait", handoff, "ownershipWaitThread(&ownershipAux[i%ownershipHelpers], uint32(next.goid))", "0", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing acknowledgment", "ownership_parallel_linux_amd64.go", "ownershipSignalThread(t, id, 0)", "", "incomplete or duplicate parallel worker transitions", ""},
@@ -418,6 +425,12 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 func worker(c chan int){c<-47;c<-99}
 func main(){c:=make(chan int);go worker(c);v:=<-c;if v==47{println("pass")}}
 `
+			if tc.file == child {
+				program = `package main
+func leaf(c chan int){c<-47}
+func worker(c chan int){go leaf(c)}
+func main(){c:=make(chan int);go worker(c);v:=<-c;if v==47{println("pass")}}`
+			}
 			if tc.file == "ownership_parallel_linux_amd64.go" {
 				program = parallelProgram + `func worker(c chan int){
  if cap(c)!=0{return}
