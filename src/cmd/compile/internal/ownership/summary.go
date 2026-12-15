@@ -36,7 +36,8 @@ const (
 	dynamicViewResult    = 14 // projection with callee-checked bounds
 	lengthViewResult     = 15 // same start and length, possibly reduced capacity
 	comparisonResult     = 16 // equality of two static error values
-	firstParamResult     = 17
+	prefixOwnerResult    = 17 // fresh pointer with a slice length precondition
+	firstParamResult     = 18
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -247,10 +248,14 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		data = binary.AppendUvarint(data, appendWriterResult)
 		data = binary.AppendUvarint(data, fact.MinLength)
 	} else if fact.MinLength != 0 {
-		if fact.Result != 0 || !validPrefix(fn, fact) {
+		if fact.Result != 0 && fact.Result != freshResult || !validPrefix(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid length contract for %v", fn)
 		}
-		data = binary.AppendUvarint(data, prefixResult)
+		kind := uint64(prefixResult)
+		if fact.Result == freshResult {
+			kind = prefixOwnerResult
+		}
+		data = binary.AppendUvarint(data, kind)
 		data = binary.AppendUvarint(data, fact.MinLength)
 		data = append(data, fact.WordOrder)
 	} else if fact.View.SameLength {
@@ -433,7 +438,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		fact.AppendWriter = true
 		fact.MinLength = n
 	}
-	if result == prefixResult {
+	if result == prefixResult || result == prefixOwnerResult {
 		n, ok := summaryUint(r)
 		if !ok || arity == 0 || n == 0 || n > maxOwnedBytes {
 			return nil, errors.New("invalid minimum slice length")
@@ -441,7 +446,10 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		fact.Result = 0
 		fact.MinLength = n
 		order, err := r.ReadByte()
-		if err != nil || order > bigEndian {
+		if result == prefixOwnerResult {
+			fact.Result = freshResult
+		}
+		if err != nil || order > bigEndian || result == prefixOwnerResult && order != 0 {
 			return nil, errors.New("invalid word order")
 		}
 		fact.WordOrder = order

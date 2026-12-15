@@ -14,7 +14,17 @@ import (
 // Neither copies of its header nor addresses of its slots may escape.
 // Borrowing an element reaches the object, never the backing array.
 func pointerSlice(t *types.Type) bool {
-	return t != nil && t.IsSlice() && pointer(t.Elem()) && validOwnedBytes(t.Elem().Elem().Size())
+	if t == nil || !t.IsSlice() || !pointer(t.Elem()) {
+		return false
+	}
+	// In []*T the element is an explicit pointer and its scalar
+	// pointee has a fixed representation within each instantiation.
+	// A pointer shape alone erases the pointee type.
+	p := t.Elem()
+	if t.HasShape() && (t.IsShape() || p.IsShape() || !scalar(p.Elem())) {
+		return false
+	}
+	return validOwnedBytes(p.Elem().Size())
 }
 
 func (c *checker) pointerSliceOwner(n ir.Node) *ir.Name {
@@ -27,7 +37,7 @@ func (c *checker) pointerSliceOwner(n ir.Node) *ir.Name {
 
 func (c *checker) pointerSliceAssign(n *ir.AssignStmt, direct bool) ir.Node {
 	s, ok := n.X.(*ir.Name)
-	if !direct || !ok || s.Class != ir.PAUTO || s.AutoTemp() || s.Addrtaken() || s.Curfn != c.fn || s.IsClosureVar() || s.Type().HasShape() || s.Type().Sym() != nil || c.frame != nil {
+	if !direct || !ok || s.Class != ir.PAUTO || s.AutoTemp() || s.Addrtaken() || s.Curfn != c.fn || s.IsClosureVar() || s.Type().Sym() != nil || c.frame != nil {
 		reject(n, "pointer slice requires a private local header")
 		return n
 	}

@@ -31,6 +31,22 @@ func newInitializer(fn *ir.Func, v ir.Node) *ir.AssignStmt {
 	return def
 }
 
+// A pointer to a composite literal also creates a fresh copy. Only
+// materialize a temporary once the entire assignment is admissible.
+// Other address expressions, including &local, can never take this path.
+func literalInitializer(v ir.Node) *ir.CompLitExpr {
+	addr, ok := v.(*ir.AddrExpr)
+	if !ok || addr.Op() != ir.OPTRLIT || addr.Prealloc != nil || len(addr.Init()) != 0 || !pointer(addr.Type()) {
+		return nil
+	}
+	lit, ok := addr.X.(*ir.CompLitExpr)
+	if !ok || lit.Op() != ir.OARRAYLIT && lit.Op() != ir.OSTRUCTLIT || len(lit.Init()) != 0 ||
+		lit.Type() != addr.Type().Elem() || !smallAggregate(lit.Type()) {
+		return nil
+	}
+	return lit
+}
+
 // Evaluate each initializer before allocating or replacing any owner.
 // For p = new(f(p)), the old p is live throughout f, including any panic.
 // The final stores copy already evaluated pointer-free values and cannot
@@ -58,7 +74,7 @@ func lowerInitializedNew(fn *ir.Func) {
 		default:
 			return nil
 		}
-		if len(rhs) == 0 || rhs[0].Op() != ir.OADDR {
+		if len(rhs) == 0 || rhs[0].Op() != ir.OADDR && rhs[0].Op() != ir.OPTRLIT {
 			return nil
 		}
 		// A declaration has no effects. Never hoist an initializer past
@@ -68,10 +84,8 @@ func lowerInitializedNew(fn *ir.Func) {
 				return nil
 			}
 		}
-		var eval ir.Nodes
 		for i, v := range rhs {
-			def := newInitializer(fn, v)
-			if def == nil {
+			if newInitializer(fn, v) == nil && literalInitializer(v) == nil {
 				return nil
 			}
 			if ret == nil {
@@ -80,13 +94,19 @@ func lowerInitializedNew(fn *ir.Func) {
 					return nil
 				}
 			}
-			eval = append(eval, def)
 		}
-		var stores ir.Nodes
+		var eval, stores ir.Nodes
 		for i, v := range rhs {
-			def := eval[i].(*ir.AssignStmt)
-			def.SetInit(ir.Nodes{v.Init()[0]})
 			pos := v.Pos()
+			def := newInitializer(fn, v)
+			if def == nil {
+				def = ir.NewAssignStmt(pos, ir.BlankNode, literalInitializer(v))
+				bindOwnerSlot(fn, def, v.Type().Elem())
+				typecheck.Stmt(def)
+			} else {
+				def.SetInit(ir.Nodes{v.Init()[0]})
+			}
+			eval = append(eval, def)
 			alloc := typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONEW, ir.TypeNode(v.Type().Elem())))
 			if ret != nil {
 				as := ir.NewAssignStmt(pos, ir.BlankNode, alloc)

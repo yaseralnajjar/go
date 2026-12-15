@@ -178,7 +178,11 @@ func checkBootstrapThread(t *testing.T, owned bool, flags ...string) {
 		t.Fatalf("main SP %#x, initial SP %#x", regs.Rsp, initialSP)
 	}
 	guard := word(g + offset("runtime.g", "stackguard0"))
-	if guard != lo+abi.StackNosplitBase+abi.StackSmall || guard != word(g+offset("runtime.g", "stackguard1")) {
+	second := guard
+	if owned {
+		second = ^uint64(0) // No recursive step on this stack.
+	}
+	if guard != lo+abi.StackNosplitBase+abi.StackSmall || second != word(g+offset("runtime.g", "stackguard1")) {
 		t.Fatalf("stack [%#x,%#x), guard %#x", lo, hi, guard)
 	}
 	if regs.Rbp != 0 || regs.Eflags&(1<<10) != 0 {

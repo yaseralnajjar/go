@@ -42,3 +42,38 @@ func TestOwnershipMapCalls(t *testing.T) {
 		}
 	}
 }
+
+// Changing the comparison register, the offset, the condition, the
+// target or a byte of padding must invalidate the stack proof.
+func TestOwnershipStackGuard(t *testing.T) {
+	for n, pad := range [][]byte{
+		nil, {0x90}, {0x66, 0x90}, {0x0f, 0x1f, 0}, {0x0f, 0x1f, 0x40, 0}, {0x0f, 0x1f, 0x44, 0, 0},
+	} {
+		code := []byte{0x49, 0x3b, 0x66, 24, 0x73, byte(5 + n)}
+		code = append(code, pad...)
+		call := len(code)
+		code = append(code, 0xe8, 0, 0, 0, 0)
+		if !ownershipStackGuard(code, call) {
+			t.Fatalf("rejected %x", code)
+		}
+		for i := 0; i <= call; i++ {
+			for bit := byte(1); bit != 0; bit <<= 1 {
+				code[i] ^= bit
+				if ownershipStackGuard(code, call) {
+					t.Fatalf("accepted bit change at %d in %x", i, code)
+				}
+				code[i] ^= bit
+			}
+		}
+		for i := range len(code) {
+			if ownershipStackGuard(code[:i], call) {
+				t.Fatalf("accepted truncated %x", code[:i])
+			}
+		}
+		for _, off := range []int{-1, 0, call - 1, call + 1, len(code)} {
+			if ownershipStackGuard(code, off) {
+				t.Fatalf("accepted offset %d in %x", off, code)
+			}
+		}
+	}
+}

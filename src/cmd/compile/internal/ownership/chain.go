@@ -11,10 +11,10 @@ import (
 	"cmd/internal/src"
 )
 
-// A private chain is a sequence of pointer-free records if the only links ever
-// created point to the previous head. Store the oldest value first. The
-// backing slice owns the entire sequence, so dropping a deep chain needs
-// neither a recursive walk nor a work stack. No node address may escape.
+// If every link points to the previous head and no node address escapes,
+// a private chain is a sequence of payloads. Store the oldest value first.
+// Each slot holds a pointer-free value or owns one independent allocation.
+// The usual slice checks govern borrowing, moves and iterative cleanup.
 type chain struct {
 	head, values *ir.Name
 	link, data   *types.Field
@@ -23,7 +23,7 @@ type chain struct {
 
 func chainRoot(x *ir.Name) *chain {
 	t := x.Type()
-	if t == nil || !t.IsPtr() || t.HasShape() || !t.Elem().IsStruct() || t.Elem().NumFields() < 2 ||
+	if t == nil || !t.IsPtr() || t.IsShape() || t.Elem().IsShape() || !t.Elem().IsStruct() || t.Elem().NumFields() < 2 ||
 		x.Class != ir.PAUTO || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || x.Curfn != ir.CurFunc {
 		return nil
 	}
@@ -33,7 +33,10 @@ func chainRoot(x *ir.Name) *chain {
 		switch {
 		case f.Sym == nil || f.Sym.IsBlank():
 			return nil
-		case scalar(f.Type):
+		case plain(f.Type), pointer(f.Type) && t.Elem().NumFields() == 2:
+			if f.Type.HasShape() && !recordShape(f.Type) {
+				return nil
+			}
 			fields = append(fields, f)
 		case c.link == nil && types.Identical(f.Type, t):
 			c.link = f
@@ -50,12 +53,13 @@ func chainRoot(x *ir.Name) *chain {
 		elem = c.data.Type
 	} else {
 		elem = c.payload(fields)
-		if elem == nil {
-			return nil
-		}
+	}
+	storage := types.NewSlice(elem)
+	if !appendElement(elem) && !pointerSlice(storage) {
+		return nil
 	}
 	sym := typecheck.LookupNum(".ownershipChain", len(x.Curfn.Dcl))
-	c.values = x.Curfn.NewLocal(x.Pos(), sym, types.NewSlice(elem))
+	c.values = x.Curfn.NewLocal(x.Pos(), sym, storage)
 	return c
 }
 
@@ -73,9 +77,6 @@ func (c *chain) payload(fields []*types.Field) *types.Type {
 	}
 	elem := types.NewStruct(members)
 	types.CalcSize(elem)
-	if !appendElement(elem) {
-		return nil
-	}
 	return elem
 }
 
@@ -131,8 +132,62 @@ func (c *chain) push(rhs ir.Node) ir.Node {
 	return value
 }
 
+// A saved head followed immediately by h = h.next (or h = old.next)
+// gives the payload its own lifetime. The old link still points into h,
+// so it must never be read or written through the detached node. Lower
+// the pair to a load and a cut in the same scope. For owned pointers the
+// ordinary take check must prove an exclusive, nonempty last slot.
+type detachedNode struct {
+	chain *chain
+	value *ir.Name
+}
+
+func detachHeads(fn *ir.Func, roots map[*ir.Name]*chain) map[*ir.Name]detachedNode {
+	var detached map[*ir.Name]detachedNode
+	scan := func(body *ir.Nodes) {
+		for i, n := range *body {
+			save, ok := n.(*ir.AssignStmt)
+			if !ok || !save.Def || i+1 == len(*body) {
+				continue
+			}
+			head, _ := save.Y.(*ir.Name)
+			c := roots[head]
+			if c == nil {
+				continue
+			}
+			old := recordLocal(fn, save)
+			if old == nil || old.Defn != save || !recordDecl(save, old) {
+				continue
+			}
+			step, ok := (*body)[i+1].(*ir.AssignStmt)
+			if !ok || step.Def || step.X != head || len(step.Init()) != 0 {
+				continue
+			}
+			next, ok := step.Y.(*ir.SelectorExpr)
+			if !ok || next.Op() != ir.ODOTPTR || next.Selection != c.link || len(next.Init()) != 0 ||
+				next.X != head && next.X != old {
+				continue
+			}
+			pos := save.Pos()
+			value := fn.NewLocal(pos, typecheck.LookupNum(".ownershipPayload", len(fn.Dcl)), c.values.Type().Elem())
+			load := ir.NewAssignStmt(pos, value, ir.NewIndexExpr(pos, c.values, c.last(pos)))
+			load.Def = true
+			load.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, value))
+			value.Defn = load
+			(*body)[i] = typecheck.Stmt(load)
+			next.X = head
+			if detached == nil {
+				detached = make(map[*ir.Name]detachedNode)
+			}
+			detached[old] = detachedNode{c, value}
+		}
+	}
+	ir.Visit(fn, func(n ir.Node) { statementLists(n, scan) })
+	return detached
+}
+
 func lowerChains(fn *ir.Func) {
-	if fn.IsClosure() || fn.Dupok() || fn.Type().HasShape() {
+	if fn.IsClosure() || fn.Wrapper() || fn.Dupok() && !fn.Type().HasShape() {
 		return
 	}
 	var roots map[*ir.Name]*chain
@@ -156,6 +211,11 @@ func lowerChains(fn *ir.Func) {
 		return
 	}
 	root := func(n ir.Node) *chain { x, _ := n.(*ir.Name); return roots[x] }
+	detached := detachHeads(fn, roots)
+	private := func(n ir.Node) bool {
+		x, _ := n.(*ir.Name)
+		return roots[x] != nil || detached[x].value != nil
+	}
 	var edit func(ir.Node) ir.Node
 	edit = func(node ir.Node) ir.Node {
 		pos := node.Pos()
@@ -176,12 +236,12 @@ func lowerChains(fn *ir.Func) {
 			}
 		case *ir.ClosureExpr:
 			for _, v := range n.Func.ClosureVars {
-				if roots[v.Canonical()] != nil {
+				if private(v.Canonical()) {
 					reject(n, "a chain head cannot be captured")
 				}
 			}
 		case *ir.Name:
-			if roots[n] != nil {
+			if private(n) {
 				reject(n, "a chain requires exclusive access through its head")
 			}
 			return n
@@ -234,13 +294,21 @@ func lowerChains(fn *ir.Func) {
 				}
 			}
 		case *ir.SelectorExpr:
-			if c := root(n.X); c != nil && n.Op() == ir.ODOTPTR && len(n.Init()) == 0 {
-				if v := c.element(n, c.values, c.last(pos)); v != nil {
+			if n.Op() != ir.ODOTPTR || len(n.Init()) != 0 {
+				break
+			}
+			x, _ := n.X.(*ir.Name)
+			if d := detached[x]; d.value != nil {
+				if v := d.chain.project(n, d.value); v != nil {
+					return v
+				}
+			} else if c := roots[x]; c != nil {
+				if v := c.element(n, c.last(pos)); v != nil {
 					return v
 				}
 			}
 		case *ir.AddrExpr:
-			if ir.Any(n.X, func(v ir.Node) bool { return root(v) != nil }) {
+			if ir.Any(n.X, private) {
 				reject(n, "a chain node cannot be addressed")
 			}
 		}
@@ -252,21 +320,24 @@ func lowerChains(fn *ir.Func) {
 	}
 }
 
-func (c *chain) element(sel *ir.SelectorExpr, values *ir.Name, index ir.Node) ir.Node {
-	pos := sel.Pos()
+func (c *chain) element(sel *ir.SelectorExpr, index ir.Node) ir.Node {
+	elem := typecheck.Expr(ir.NewIndexExpr(sel.Pos(), c.values, index))
+	return c.project(sel, elem)
+}
+
+func (c *chain) project(sel *ir.SelectorExpr, elem ir.Node) ir.Node {
 	if c.data != nil && sel.Selection == c.data {
-		return typecheck.Expr(ir.NewIndexExpr(pos, values, index))
+		return elem
 	}
 	if f := c.fields[sel.Selection]; f != nil {
-		elem := typecheck.Expr(ir.NewIndexExpr(pos, values, index))
-		return typecheck.Expr(ir.NewSelectorExpr(pos, ir.OXDOT, elem, f.Sym))
+		return typecheck.Expr(ir.NewSelectorExpr(sel.Pos(), ir.OXDOT, elem, f.Sym))
 	}
 	return nil
 }
 
-// traversal replaces a local cursor with a reverse index into a borrowed
-// slice. Its header stays fixed even if the original owner grew earlier.
-// The ordinary borrow and loop checks must prove the new body safe.
+// Replace a local cursor with a reverse index. Never copy the header of
+// an owning pointer slice. The induction check verifies its stability
+// throughout the loop, even if it grew before traversal.
 func (c *chain) traversal(loop *ir.ForStmt, init *ir.AssignStmt) ir.Node {
 	p, ok := init.X.(*ir.Name)
 	if !ok || !init.Def || p.Defn != init || p.Class != ir.PAUTO || p.Addrtaken() || p.IsClosureVar() || p.Curfn != c.head.Curfn {
@@ -291,18 +362,12 @@ func (c *chain) traversal(loop *ir.ForStmt, init *ir.AssignStmt) ir.Node {
 	}
 
 	pos := loop.Pos()
-	local := func(prefix string, value ir.Node) (*ir.Name, ir.Node) {
-		fn := c.head.Curfn
-		v := fn.NewLocal(pos, typecheck.LookupNum(prefix, len(fn.Dcl)), value.Type())
-		as := ir.NewAssignStmt(pos, v, value)
-		as.Def = true
-		as.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, v))
-		v.Defn = as
-		return v, typecheck.Stmt(as)
-	}
-	view, bind := local(".ownershipChainView", c.values)
-	length := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OLEN, view))
-	i, start := local(".ownershipCursor", typecheck.Expr(ir.NewBinaryExpr(pos, ir.OSUB, length, ir.NewInt(pos, 1))))
+	fn := c.head.Curfn
+	i := fn.NewLocal(pos, typecheck.LookupNum(".ownershipCursor", len(fn.Dcl)), types.Types[types.TINT])
+	start := ir.NewAssignStmt(pos, i, c.last(pos))
+	start.Def = true
+	start.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, i))
+	i.Defn = start
 	test := typecheck.Expr(ir.NewBinaryExpr(pos, ir.OGE, i, ir.NewInt(pos, 0)))
 	step := typecheck.Stmt(ir.NewAssignOpStmt(pos, ir.OSUB, i, ir.NewInt(pos, 1)))
 
@@ -311,7 +376,7 @@ func (c *chain) traversal(loop *ir.ForStmt, init *ir.AssignStmt) ir.Node {
 		switch x := n.(type) {
 		case *ir.SelectorExpr:
 			if x.Op() == ir.ODOTPTR && x.X == p && len(x.Init()) == 0 {
-				if elem := c.element(x, view, i); elem != nil {
+				if elem := c.element(x, i); elem != nil {
 					return elem
 				}
 			}
@@ -337,6 +402,5 @@ func (c *chain) traversal(loop *ir.ForStmt, init *ir.AssignStmt) ir.Node {
 	for k, stmt := range loop.Body {
 		loop.Body[k] = project(stmt)
 	}
-	scan := ir.NewForStmt(pos, start, test, step, loop.Body, false)
-	return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{bind, scan}))
+	return typecheck.Stmt(ir.NewForStmt(pos, typecheck.Stmt(start), test, step, loop.Body, false))
 }

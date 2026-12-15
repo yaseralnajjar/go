@@ -166,3 +166,94 @@ func TestPrefixMethodReject(t *testing.T) {
 		})
 	}
 }
+
+const ownerDecoder = prefixLeaf + `
+type Header struct{Start,End uint16}
+//go:noinline
+func Decode(b []byte)*Header{
+	return &Header{End:Word(b[4:]),Start:Word(b)}
+}
+`
+
+func TestPrefixOwner(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", ownerDecoder)
+	write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+func Load(b []byte)*leaf.Header{return leaf.Decode(b[1:])}
+func Pair(b []byte)*[2]uint16{return &[2]uint16{leaf.Word(b[3:]),leaf.Word(b)}}
+func Guard(b []byte)*leaf.Header{
+	if len(b)<6{return &leaf.Header{}}
+	return leaf.Decode(b)
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/mid"
+func main(){
+	b:=[]byte{0,0,42,0,0,0,9}
+	p:=mid.Load(b)
+	q:=mid.Pair(b[2:])
+	b[6]=17
+	if p.Start!=42||p.End!=9||q[0]!=9||q[1]!=10752{return}
+	r:=mid.Guard(b[:3])
+	if r.Start==0&&r.End==0{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestPrefixOwnerReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"short", `p:=leaf.Decode([]byte{1,2,3,4,5});_=p.End`},
+		{"capacity", `b:=make([]byte,5,8);p:=leaf.Decode(b);_=p.End`},
+		{"suffix", `b:=make([]byte,6);p:=leaf.Decode(b[1:]);_=p.End`},
+		{"indirect", `f:=leaf.Decode;p:=f([]byte{1,2,3,4,5});_=p.End`},
+		{"moved", `b:=make([]byte,6);p:=leaf.Decode(b);c:=make(chan *leaf.Header,1);c<-p;_=p.End`},
+		{"replacement", `b:=make([]byte,6);p:=leaf.Decode(b);q:=p;p=leaf.Decode(b);_=q.End`},
+		{"forwarded", `b:=make([]byte,6);p:=decode(b);_=p.End`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", ownerDecoder)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func decode(b []byte)*leaf.Header{return leaf.Decode(b[1:])}
+func main(){`+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestPrefixOwnerArchive(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", ownerDecoder)
+	write(t, dir, "use.go", `package use
+import "leaf"
+func Read()uint16{p:=leaf.Decode([]byte{0,1,2,3,4,5});return p.End}`)
+	write(t, dir, "cfg", "packagefile leaf=fixture.a\n")
+	must(goTool, "tool", "compile", "-ownership", "-complete", "-pack", "-p", "leaf", "-o", "leaf.a", "leaf.go")
+	data, err := os.ReadFile(filepath.Join(dir, "leaf.a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const proof = summaryPrefix + "\x01\x11\x06\x00\x01"
+	if bytes.Count(data, []byte(proof)) != 1 {
+		t.Fatal("missing unique owner prefix")
+	}
+	for _, tc := range []struct{ name, wire, want string }{
+		{"valid", proof, ""},
+		{"scalar result", summaryPrefix + "\x01\x04\x06\x00\x01", "result kind does not match signature"},
+		{"word order", summaryPrefix + "\x01\x11\x06\x01\x01", "invalid word order"},
+		{"zero", summaryPrefix + "\x01\x11\x00\x00\x01", "invalid minimum slice length"},
+		{"overlong", summaryPrefix + "\x01\x11\x86\x00\x01", "invalid minimum slice length"},
+		{"longer", summaryPrefix + "\x01\x11\x07\x00\x01", "cannot prove required slice length"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "fixture.a", string(bytes.Replace(data, []byte(proof), []byte(tc.wire), 1)))
+			out, err := run(goTool, "tool", "compile", "-ownership", "-complete", "-p", "use", "-importcfg", "cfg", "-o", "use.a", "use.go")
+			if (err == nil) != (tc.want == "") || !strings.Contains(out, tc.want) {
+				t.Fatalf("want %q: %v %s", tc.want, err, out)
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ package ownership_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"internal/abi/ownershipabi"
 	"internal/testenv"
 	"os"
@@ -98,7 +99,8 @@ func main(){c:=make(chan int);go worker(c);if <-c==320800{println("pass")}}`)
 	checkProfiles(t, dir, "pass\n")
 }
 
-// Count executed checks rather than static call sites. The leaves of a
+// Force the slow path to count executed checks, then restore the real
+// limit and require zero slow calls on the same inputs. The leaves of a
 // branching recursion returning a literal or a parameter have no successor.
 // Returning a call still requires the entry check, even on the last edge.
 func TestRecursiveCheckPlacement(t *testing.T) {
@@ -130,21 +132,86 @@ func main(){
 	if strings.Count(string(data), entry) != 1 {
 		t.Fatal("missing stack check")
 	}
-	work := t.TempDir()
-	write(t, work, file, strings.Replace(string(data), entry, entry+`ownershipWrite("+");`, 1))
-	config, err := json.Marshal(map[string]map[string]string{"Replace": {src: filepath.Join(work, file)}})
-	if err != nil {
-		t.Fatal(err)
+	const guard = "gp.stackguard1 = lo + budget.step"
+	if strings.Count(string(data), guard) != 1 {
+		t.Fatal("missing recursive limit")
 	}
-	write(t, work, "checks.json", string(config))
-	overlay := "-overlay=" + filepath.Join(work, "checks.json")
-	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("build %v: %v %s", flags, err, out)
-		}
-		const want = "+++++++tree\n++++sum\n+++weight\n+++++++call\n"
-		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != want {
-			t.Fatalf("checks %v: %v %q, want %q", flags, err, out, want)
-		}
+	for _, tc := range []struct{ name, limit, want string }{
+		{"slow", "gp.stackguard1 = ^uintptr(0)", "+++++++tree\n++++sum\n+++weight\n+++++++call\n"},
+		{"fast", guard, "tree\nsum\nweight\ncall\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srcText := strings.Replace(string(data), guard, tc.limit, 1)
+			work := t.TempDir()
+			write(t, work, file, strings.Replace(srcText, entry, entry+`ownershipWrite("+");`, 1))
+			config, err := json.Marshal(map[string]map[string]string{"Replace": {src: filepath.Join(work, file)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, work, "checks.json", string(config))
+			overlay := "-overlay=" + filepath.Join(work, "checks.json")
+			for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != tc.want {
+					t.Fatalf("checks %v: %v %q, want %q", flags, err, out, tc.want)
+				}
+				if tc.limit == guard {
+					checkRecursiveRefresh(t, flags)
+				}
+			}
+		})
 	}
+}
+
+// A stale limit after growth would send the second descent back through
+// the slow path even though the first one opened enough stack pages.
+func checkRecursiveRefresh(t *testing.T, flags []string) {
+	t.Helper()
+	dir := setup(t)
+	write(t, dir, "main.go", recursiveStack+`
+func main(){
+	x:=0
+	for range 2{
+		if walk(4096,&x)!=16781312{return}
+		println("done")
+	}
+}`)
+	if out, err := build(t, dir, flags...); err != nil {
+		t.Fatalf("build %v: %v %s", flags, err, out)
+	}
+	out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+	checks, after, ok := strings.Cut(string(out), "done\n")
+	if err != nil || !ok || len(checks) == 0 || len(checks) > 16 || strings.Trim(checks, "+") != "" || after != "done\n" {
+		t.Fatalf("repeated descent %v: %v %.90q", flags, err, out)
+	}
+}
+
+// Vary the number of live arguments across the internal ABI register
+// boundary. Spills change the alignment of the guard and its slow call.
+// Each function has two successors and a constant-time base case.
+func TestRecursiveGuardAlignment(t *testing.T) {
+	dir := setup(t)
+	var src, main strings.Builder
+	src.WriteString("package main\n")
+	main.WriteString("func main(){\n")
+	for i := 1; i <= 12; i++ {
+		var params, args, sum strings.Builder
+		for j := range i {
+			fmt.Fprintf(&params, ",a%d int", j)
+			fmt.Fprintf(&args, ",a%d", j)
+			fmt.Fprintf(&sum, "+a%d", j)
+		}
+		fmt.Fprintf(&src, `func probe%d(n,x int%s) int {
+ if n<=%d{return x}
+ return probe%d(n-1,x%s%s)+probe%d(n-1,x%s)
+}
+`, i, params.String(), i, i, sum.String(), args.String(), i, args.String())
+		fmt.Fprintf(&main, "if probe%d(%d,1%s)!=%d{return}\n", i, i+1, strings.Repeat(",1", i), 2+i)
+	}
+	src.WriteString(main.String())
+	src.WriteString("println(\"ok\")}")
+	write(t, dir, "main.go", src.String())
+	checkProfiles(t, dir, "ok\n")
 }

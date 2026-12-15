@@ -146,6 +146,7 @@ func (ctxt *Link) checkOwnershipText() {
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
 	schedule, startMain, startWorker := lookup("Schedule"), lookup("StartMain"), lookup("StartWorker")
 	workerTramp, spawn, exchange := lookup("WorkerTrampoline"), lookup("Spawn"), lookup("Exchange")
+	tryBuffer, transfer, bufferSlot := lookup("TryBuffer"), lookup("Transfer"), lookup("BufferSlot")
 	lookupChannel, compute := lookup("LookupChannel"), lookup("Compute")
 	caller, receive, closeChan := lookup("Caller"), lookup("Receive"), lookup("Close")
 	workerExchange, core := lookup("WorkerExchange"), lookup("ExchangeCore")
@@ -161,6 +162,7 @@ func (ctxt *Link) checkOwnershipText() {
 	overflow := ldr.Lookup("runtime.ownershipOverflow", 0)
 	next, links := lookup("Next"), lookup("SelectorLinks")
 	state := ldr.Lookup("runtime.ownershipHandoff", 0)
+	batchActive := ldr.Lookup("runtime.ownershipBatchActive", 0)
 	aux := ldr.Lookup("runtime.ownershipAux", 0)
 	parallel, fork, join := lookup("TryParallel"), lookup("Fork"), lookup("Join")
 	serve, stop := lookup("Serve"), lookup("StopThreads")
@@ -242,11 +244,13 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[reserveChannels] = []loader.Sym{shared}
 		callers[releaseChannels] = []loader.Sym{schedule}
 		callers[lookup("BufferRelease")] = []loader.Sym{releaseChannels}
-		callers[findChannel] = []loader.Sym{lookupChannel}
+		callers[findChannel] = []loader.Sym{lookupChannel, tryBuffer}
+		callers[tryBuffer] = []loader.Sym{workerExchange, receive, ptrWorker, drainPointer}
+		callers[transfer] = []loader.Sym{tryBuffer}
 		// ChannelAt and FindChannel may inline. A caller holding a
 		// validated handle needs no direct access to the table.
 		callers[channelAt] = []loader.Sym{shared, releaseChannels, closeChan, core, ptrCore, waitMatch, waitCancel, await, selectPeer}
-		callers[lookup("BufferSlot")] = []loader.Sym{lookup("BufferRelease"), waitMatch}
+		callers[bufferSlot] = []loader.Sym{lookup("BufferRelease"), waitMatch, transfer}
 		callers[waitMatch], callers[waitCancel] = []loader.Sym{core, ptrCore, closeChan}, []loader.Sym{schedule}
 		callers[waitPut], callers[waitTake], callers[waitRemove] = []loader.Sym{waitMatch}, []loader.Sym{waitMatch}, []loader.Sym{waitCancel}
 		if reachable(core) {
@@ -270,18 +274,20 @@ func (ctxt *Link) checkOwnershipText() {
 			aux:          {fork, join, lookupChannel, compute, parallel, schedule, stop},
 			queue:        {publish, take},
 			waitState:    {waitMatch, waitCancel, schedule},
-			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel),
+			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel, tryBuffer),
 			record:       {main, adapter},
 			workerG:      {workerAt, waitOwner},
 			blocks:       {workerAt, growWorkers, releaseWorkers, waitOwner},
 			overflow:     {publish, next},
-			state:        {entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
+			batchActive:  {schedule, lookupChannel, workerExchange, receive, ptrWorker, drainPointer},
+			state:        {tryBuffer, entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
 		}
 		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, stackLimit, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer}
 	}
 	var channelReleases, workerReleases, workerGrowth int
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var matchWakes, cancelWakes, launchPuts, wakePuts, refills int
+	var claims, reservations int
 	var forks, joins, childCalls, returns, yields int
 	var serves, stops, requests, waits, completions, acknowledgments, shutdowns int
 	cpuCheck := lookup("CheckCPU")
@@ -418,6 +424,12 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if handoff {
 				switch target {
+				case transfer:
+					claims++
+				case bufferSlot:
+					if s == transfer {
+						reservations++
+					}
 				case fork:
 					forks++
 				case join:
@@ -507,9 +519,12 @@ func (ctxt *Link) checkOwnershipText() {
 	if checkedCPU != (buildcfg.GOAMD64 > 1) {
 		Exitf("ownership: startup CPU check does not match GOAMD64")
 	}
-	// The child can only enter the checked dispatch loop. Every channel
-	// operation has to pass the return to the scheduler M. Programs
-	// without any such operations have no channel index helper.
+	// Only the buffered path can finish a transfer within a batch.
+	// It has one ring claim and one slot reservation. All other paths
+	// require the transition back to the scheduler M.
+	if handoff && tryBuffer != 0 && ldr.AttrReachable(tryBuffer) && (claims != 1 || reservations != 1) {
+		Exitf("ownership: incomplete or duplicate parallel buffer transfer")
+	}
 	if handoff && (forks != 1 || joins != 1 || childCalls != 1 ||
 		serves != 1 || stops != 1 || requests != 1 || waits != 1 ||
 		completions != 1 || acknowledgments != 1 || shutdowns != 1 ||
@@ -848,7 +863,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipReserveChannels", "runtime.ownershipReleaseChannels", "runtime.ownershipFindChannel", "runtime.ownershipChannelAt",
-		"runtime.ownershipCycleStacks", "runtime.ownershipBufferInit", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot",
+		"runtime.ownershipCycleStacks", "runtime.ownershipBufferInit", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot", "runtime.ownershipTryBuffer", "runtime.ownershipTransfer",
 		"runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
 		"runtime.ownershipCompute", "runtime.ownershipTryParallel", "runtime.ownershipLookupChannel", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore":
@@ -1151,8 +1166,30 @@ type ownershipGuard struct {
 	next  []loader.Sym
 }
 
+// Check the machine instructions that allow a recursive edge to bypass
+// the slow path. CMPQ SP, guard(R14) and JAE must form a pair, and the
+// jump must land exactly after the near call. The amd64 assembler can
+// insert one alignment NOP before a five-byte call at a 32-byte boundary.
+// No other instructions are permitted between the branch and the call.
+func ownershipStackGuard(code []byte, call int) bool {
+	if call < 6 || call > len(code)-5 || code[call] != 0xe8 {
+		return false
+	}
+	for n, pad := range [...]string{"", "\x90", "\x66\x90", "\x0f\x1f\x00", "\x0f\x1f\x40\x00", "\x0f\x1f\x44\x00\x00"} {
+		i := call - n - 6
+		if i < 0 || string(code[call-n:call]) != pad {
+			continue
+		}
+		guard := [6]byte{0x49, 0x3b, 0x66, ownershipabi.RecursiveGuardOffset, 0x73, byte(5 + n)}
+		if [6]byte(code[i:]) == guard {
+			return true
+		}
+	}
+	return false
+}
+
 // Identify checked entries before deciding which calls to cut. Each
-// compiler-generated unconditional entry check must be the first call.
+// compiler-generated stack check must be the first call.
 // Only direct transitions between checked entries receive a fresh budget.
 func (ctxt *Link) ownershipStackChecks() map[loader.Sym]*ownershipGuard {
 	ldr := ctxt.loader
@@ -1176,6 +1213,9 @@ func (ctxt *Link) ownershipStackChecks() map[loader.Sym]*ownershipGuard {
 			if r.Sym() == check {
 				if called || !ctxt.ownershipCall(s, r) {
 					Exitf("ownership: invalid stack check ordering in %s", ldr.SymName(s))
+				}
+				if !ownershipStackGuard(ldr.Data(s), int(r.Off())-1) {
+					Exitf("ownership: invalid recursive stack guard in %s", ldr.SymName(s))
 				}
 				pcsp := obj.NewPCIter(uint32(ctxt.Arch.MinLC))
 				pcsp.Init(ldr.Data(ldr.Pcsp(s)))

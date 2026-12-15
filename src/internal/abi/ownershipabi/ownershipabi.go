@@ -19,6 +19,11 @@ const (
 	MaxStackGrowth = 1 << 30
 )
 
+// Checked user goroutines never run system-stack functions. Their
+// second guard holds the lowest SP that covers one more recursive step.
+// The runtime checks this offset against the native g layout.
+const RecursiveGuardOffset = 3 * 8 // linux/amd64
+
 // Independent WaitGroup tasks reuse the inline worker slots in batches.
 // Direct spawns have dense physical IDs and can grow beyond those slots.
 // Keep room for main in the signed 32-bit native queue count.

@@ -167,7 +167,7 @@ func main(){
 func TestChainFieldReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"unguarded", "_=h.x"},
-		{"stale", "if h!=nil{old:=h;h=h.next;_=old.x}"},
+		{"stale link", "if h!=nil{old:=h;h=h.next;_=old.next}"},
 		{"retained", "if h!=nil{p:=&h.x;h=h.next;_=*p}"},
 		{"cycle", "if h!=nil{h.next=h}"},
 		{"skip", "if h!=nil{h=h.next.next}"},
@@ -278,4 +278,26 @@ func main(){run(3)}`)
 			}
 		})
 	}
+}
+
+func TestChainDetach(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type node struct{x,y int; next *node}
+func main(){
+	var h *node
+	for i:=range 65536{h=&node{i,-i,h}}
+	left:=65536
+	for h!=nil{
+		old:=h
+		h=h.next
+		left--
+		if old.x!=left||old.y!=-left{return}
+		old.x++
+		h=&node{old.x,old.y,h}
+		if h!=nil{if h.x!=left+1{return};h=h.next}else{return}
+	}
+	if left==0{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
 }

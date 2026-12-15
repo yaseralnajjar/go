@@ -62,6 +62,7 @@ type ownershipScheduler struct {
 
 type ownershipChannel struct {
 	initialized           bool
+	busy                  uint32 // excludes concurrent buffer transfers within a batch
 	capacity, head, count uintptr
 	elemBytes             uintptr // zero for a scalar channel
 	closed                bool
@@ -70,6 +71,11 @@ type ownershipChannel struct {
 }
 
 var ownershipHandoff ownershipScheduler
+
+// Written only by the scheduler before publishing the first job or
+// after the last helper has acknowledged its return. Keep this flag
+// separate from the queues and mailboxes it protects.
+var ownershipBatchActive bool
 
 // One OS thread has exclusive access to this P's local run queue. No syscall,
 // preemption, background runtime worker or work stealer can publish to it.
@@ -140,11 +146,12 @@ func ownershipSharedChan(index, count, capacity, elemBytes uintptr) unsafe.Point
 //go:nosplit
 //go:noinline
 func ownershipLookupChannel(channel unsafe.Pointer) (uint32, *ownershipChannelSlot) {
-	// A secondary M runs only the independent prefix of a worker.
-	// Hand the continuation back before inspecting any channel state.
-	if ownershipOnHelper() {
+	// Wait queues, selectors and close still belong to the scheduler.
+	// Even the primary G must yield until all concurrent transfers
+	// have finished. It resumes here before any pending worker runs.
+	if ownershipBatchActive {
 		ownershipPark(_Grunnable)
-		if ownershipOnHelper() {
+		if ownershipBatchActive || ownershipOnHelper() {
 			ownershipFatal()
 		}
 	}
@@ -278,6 +285,11 @@ func ownershipWorkerExchange(channel unsafe.Pointer, value uint64, sending bool)
 	if getg() != &worker.g {
 		ownershipFatal()
 	}
+	if ownershipBatchActive {
+		if word, _, ok := ownershipTryBuffer(channel, value, nil, sending, false); ok {
+			return word, false
+		}
+	}
 	word, cancelled, _ := ownershipExchangeCore(ownershipCaller(channel, false), value, sending)
 	return word, cancelled
 }
@@ -340,6 +352,11 @@ func ownershipClose(channel unsafe.Pointer, pointer bool) {
 //go:noinline
 //go:nowritebarrierrec
 func ownershipReceive(channel unsafe.Pointer) (uint64, bool, bool) {
+	if ownershipBatchActive {
+		if word, _, ok := ownershipTryBuffer(channel, 0, nil, false, false); ok {
+			return word, false, true
+		}
+	}
 	return ownershipExchangeCore(ownershipCaller(channel, false), 0, false)
 }
 
@@ -412,6 +429,11 @@ func ownershipWorkerExchangePointer(channel unsafe.Pointer, value *notInHeap, se
 	if getg() != &worker.g {
 		ownershipFatal()
 	}
+	if ownershipBatchActive {
+		if _, ptr, ok := ownershipTryBuffer(channel, 0, value, sending, true); ok {
+			return ptr, false
+		}
+	}
 	return ownershipExchangePointerCore(ownershipCaller(channel, true), value, sending, false)
 }
 
@@ -422,6 +444,11 @@ func ownershipWorkerExchangePointer(channel unsafe.Pointer, value *notInHeap, se
 //go:noinline
 //go:nowritebarrierrec
 func ownershipDrainPointer(channel unsafe.Pointer) (*notInHeap, bool) {
+	if ownershipBatchActive {
+		if _, ptr, ok := ownershipTryBuffer(channel, 0, nil, false, true); ok {
+			return ptr, false
+		}
+	}
 	return ownershipExchangePointerCore(ownershipCaller(channel, true), nil, false, true)
 }
 
@@ -628,6 +655,9 @@ func ownershipSchedule() {
 			// Finish an existing batch before dequeuing more work. A
 			// failed clone leaves an initialized continuation in pending.
 			if compute && tail == 0 {
+				// Publish the batch mode before the first job. No thread
+				// may change it while a helper is running.
+				ownershipBatchActive = true
 				for parallel < ownershipHelpers {
 					next := ownershipNext()
 					if next == nil {
@@ -640,23 +670,36 @@ func ownershipSchedule() {
 					}
 					parallel++
 				}
+				if parallel == 0 {
+					ownershipBatchActive = false
+				}
 			}
 		}
-		if !completed {
+		for !completed {
 			ownershipDispatch(gp)
-		}
-		for i := uint(0); i < parallel; i++ {
-			next := pending[i%ownershipBatchSize]
-			if ownershipWaitThread(&ownershipAux[i%ownershipHelpers], uint32(next.goid)) != 0 {
-				ownershipFatal()
+			if parallel == 0 {
+				break
 			}
-			status := atomic.Load(ownershipStatus(next))
-			if next.m != nil || status != _Grunnable && status != _Gdead {
-				ownershipFatal()
+			for i := uint(0); i < parallel; i++ {
+				next := pending[i%ownershipBatchSize]
+				if ownershipWaitThread(&ownershipAux[i%ownershipHelpers], uint32(next.goid)) != 0 {
+					ownershipFatal()
+				}
+				status := atomic.Load(ownershipStatus(next))
+				if next.m != nil || status != _Grunnable && status != _Gdead {
+					ownershipFatal()
+				}
+				if status == _Gdead {
+					finished |= 1 << i
+				}
 			}
-			if status == _Gdead {
-				finished |= 1 << i
+			ownershipBatchActive = false
+			// A failed buffer attempt parks before touching a wait
+			// queue. Retry on the primary M after joining the helpers.
+			if atomic.Load(ownershipStatus(gp)) != _Grunnable || own.state != ownershipIdle {
+				break
 			}
+			parallel = 0
 		}
 		if atomic.Load(ownershipStatus(gp)) == _Gdead {
 			if own.state != ownershipIdle || own.payload != nil {

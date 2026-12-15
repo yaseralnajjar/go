@@ -541,3 +541,52 @@ func (c *checker) checkCondition(n *ir.IfStmt) {
 		*p.operand = ir.InitExpr(p.init, *p.operand)
 	}
 }
+
+// A short declaration may introduce several independent channels.
+// With fresh names and constant capacities no operand can observe an
+// earlier assignment. Keep the makes in source order and let the usual
+// channel checks validate each declaration, including its capacity.
+func splitChannelDecls(fn *ir.Func) {
+	var body ir.Nodes
+	start := 0
+	for i, stmt := range fn.Body {
+		as, ok := stmt.(*ir.AssignListStmt)
+		if !ok || !channelDecls(fn, as) {
+			continue
+		}
+		body = append(body, fn.Body[start:i]...)
+		for j, lhs := range as.Lhs {
+			x := lhs.(*ir.Name)
+			init := ir.NewAssignStmt(x.Pos(), x, as.Rhs[j])
+			init.Def, x.Defn = true, init
+			init.SetInit(as.Init()[j : j+1 : j+1])
+			init.SetTypecheck(1)
+			body = append(body, init)
+		}
+		start = i + 1
+	}
+	if start != 0 {
+		fn.Body = append(body, fn.Body[start:]...)
+	}
+}
+
+func channelDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
+	if as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) || len(as.Init()) != len(as.Lhs) {
+		return false
+	}
+	for i, lhs := range as.Lhs {
+		x, ok := lhs.(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.Defn != as || x.Addrtaken() || x.IsClosureVar() || !x.Type().IsChan() {
+			return false
+		}
+		d, ok := as.Init()[i].(*ir.Decl)
+		if !ok || d.Op() != ir.ODCL || d.X != x {
+			return false
+		}
+		mk, ok := as.Rhs[i].(*ir.MakeExpr)
+		if !ok || mk.Op() != ir.OMAKECHAN || !types.Identical(mk.Type(), x.Type()) || mk.Cap != nil || len(mk.Init()) != 0 || mk.Len == nil || len(mk.Len.Init()) != 0 || bound(mk.Len, -1) < 0 {
+			return false
+		}
+	}
+	return true
+}

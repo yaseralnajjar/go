@@ -14,7 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sync"
 	"testing"
+	"time"
 )
 
 // Compare the actual scheduler ring against a slice queue. Start full
@@ -124,4 +126,103 @@ func TestOwnershipBufferTransitions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Check per-producer order independently of which producer wins a slot.
+// Retrying belongs to the test harness. A checked program hands a missed
+// attempt to its scheduler instead.
+func TestOwnershipConcurrentBuffer(t *testing.T) {
+	const producers, n = 8, 4096
+	for _, capacity := range []int{1, 3, 256, 257, 1025} {
+		t.Run(fmt.Sprint(capacity), func(t *testing.T) {
+			var b runtime.OwnershipTestBuffer
+			b.InitInline(capacity)
+			var group sync.WaitGroup
+			ctx := t.Context()
+			t.Cleanup(func() {
+				group.Wait()
+				if !b.Free() {
+					t.Error("buffer still live")
+				}
+			})
+			for id := range producers {
+				group.Go(func() {
+					for i := range n {
+						for {
+							if _, ok := b.Try(uint64(id*n+i), true); ok {
+								break
+							}
+							if ctx.Err() != nil {
+								return
+							}
+							runtime.Gosched()
+						}
+					}
+				})
+			}
+			deadline := time.Now().Add(30 * time.Second)
+			var next [producers]int
+			for range producers * n {
+				var v uint64
+				for {
+					var ok bool
+					v, ok = b.Try(0, false)
+					if ok {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("buffer stalled with counts %v", next)
+					}
+					runtime.Gosched()
+				}
+				id := v / n
+				if id >= producers || int(v%n) != next[id] {
+					t.Fatalf("message %d out of order with counts %v", v, next)
+				}
+				next[id]++
+			}
+			group.Wait()
+			if b.Len() != 0 {
+				t.Fatal("messages left in buffer")
+			}
+		})
+	}
+}
+
+// Vary failed attempts as well as successful ones. In particular,
+// failed sends may never displace a message at a wrapped head.
+func FuzzOwnershipTransfer(f *testing.F) {
+	for _, n := range []uint16{0, 1, 2, 3, 255, 256, 257, 1025} {
+		f.Add(n, bytes.Repeat([]byte{1, 1, 0, 1, 0, 1, 1, 1, 0, 0}, int(n)+1))
+	}
+	f.Fuzz(func(t *testing.T, size uint16, ops []byte) {
+		if len(ops) > 16384 {
+			return
+		}
+		n := int(size) % 1026
+		var b runtime.OwnershipTestBuffer
+		b.InitInline(n)
+		defer b.Free()
+		var q []uint64
+		for i, op := range ops {
+			sending := op&1 != 0
+			word := uint64(i + 1)
+			if !sending {
+				word = 0
+			}
+			got, ok := b.Try(word, sending)
+			want := word
+			ready := false
+			if sending && len(q) < n {
+				q = append(q, word)
+				want, ready = 0, true
+			} else if !sending && len(q) != 0 {
+				want, ready = q[0], true
+				q = q[1:]
+			}
+			if got != want || ok != ready || b.Len() != len(q) {
+				t.Fatalf("step %d: got (%d,%t) len %d, want (%d,%t) len %d", i, got, ok, b.Len(), want, ready, len(q))
+			}
+		}
+	})
 }

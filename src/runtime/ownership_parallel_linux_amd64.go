@@ -21,7 +21,7 @@ const (
 )
 
 // Only g0 uses the fixed system stack. The dispatched G already has
-// its own guarded stack. No queue, P or channel is shared between Ms.
+// its own guarded stack. Only buffered messages may pass directly between Ms.
 // Linux clears tid and wakes its futex after the child stops executing.
 type ownershipThread struct {
 	thread m

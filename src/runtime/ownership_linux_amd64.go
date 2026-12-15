@@ -33,6 +33,8 @@ var _ [6 * goarch.PtrSize]byte = [unsafe.Sizeof(gobuf{})]byte{}
 // Go checks access its native status as one word even with inlining disabled.
 var _ [4]byte = [unsafe.Sizeof(atomic.Uint32{})]byte{}
 
+var _ [ownershipabi.RecursiveGuardOffset]byte = [unsafe.Offsetof(g{}.stackguard1)]byte{}
+
 // The linker publishes the initial main and worker heights and the
 // maximum stack needed for one guarded recursive activation.
 type ownershipStackBudget struct {
@@ -145,7 +147,11 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 	lo := uintptr(usable)
 	gp.stack = stack{lo: lo, hi: lo + size}
 	gp.stackguard0 = lo + stackGuard
-	gp.stackguard1 = gp.stackguard0
+	// A fixed stack must never bypass an unexpected growth check.
+	gp.stackguard1 = ^uintptr(0)
+	if budget.step != 0 {
+		gp.stackguard1 = lo + budget.step
+	}
 	return usable
 }
 
@@ -759,7 +765,7 @@ func ownershipStackCheck() {
 	}
 	gp.stack.lo = next
 	gp.stackguard0 = next + stackGuard
-	gp.stackguard1 = gp.stackguard0
+	gp.stackguard1 = next + need
 }
 
 func ownershipOpenStack(base, size uintptr) bool

@@ -13,19 +13,19 @@ import (
 )
 
 // Identify a unique closer per channel before lowering the launches.
-// Either main owns the send end and all workers are receive-only, or a
-// single worker closes after its last send and main never sends.
+// Main can close after joining every sender. A worker can close only
+// if it is the sole producer and closes after its last send.
 // finishChannels rejects aliases and operations through them.
 type channelProtocol struct {
 	closes map[*ir.UnaryExpr]bool
-	drains map[ir.Node]bool // main may drain these channels
+	drains map[ir.Node]bool // closed handles in main and receive-only worker parameters
 }
 
-func planChannel(funcs []*ir.Func) channelProtocol {
+func planChannel(funcs []*ir.Func, tasks *taskChecks) channelProtocol {
 	if base.Ctxt.Pkgpath == "main" {
 		for _, fn := range funcs {
 			if fn.Sym().Name == "main" && concreteBody(fn) {
-				return mainProtocol(fn)
+				return mainProtocol(fn, tasks)
 			}
 		}
 	}
@@ -60,7 +60,16 @@ func workerEndpoint(fn *ir.Func, ch *ir.Name) (sends bool, end *ir.UnaryExpr, ok
 	return sends, end, true
 }
 
-func mainProtocol(main *ir.Func) channelProtocol {
+func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
+	var joins channelJoins
+	for _, stmt := range main.Body {
+		if stmt.Op() == ir.OCLOSE {
+			joins = tasks.channelJoins(main)
+			break
+		}
+	}
+	plan := channelProtocol{drains: make(map[ir.Node]bool)}
+
 	// Collect all send capabilities before certifying any close. A worker
 	// body can be reached by several launches with different bindings. If
 	// one binding cannot authorize its close, the entire plan is invalid.
@@ -68,9 +77,10 @@ func mainProtocol(main *ir.Func) channelProtocol {
 		senders      int
 		end          *ir.UnaryExpr
 		requiresOpen bool
+		lastUse      int // last join required before main can close, or exit
 	}
 	channels := make(map[*ir.Name]*uses)
-	for _, stmt := range main.Body {
+	for index, stmt := range main.Body {
 		bad := ir.Any(stmt, func(n ir.Node) bool {
 			launch, ok := n.(*ir.GoDeferStmt)
 			if !ok || launch.Op() != ir.OGO {
@@ -84,6 +94,7 @@ func mainProtocol(main *ir.Func) channelProtocol {
 			if len(args) != worker.Type().NumParams() {
 				return true
 			}
+			last := joins.end(launch, index, len(main.Body))
 			params := WorkerParams(worker)
 			args = args[len(args)-len(params):]
 			for i, param := range params {
@@ -99,21 +110,23 @@ func mainProtocol(main *ir.Func) channelProtocol {
 					if len(channels) >= ownershipabi.MaxChannels {
 						return true
 					}
-					u = new(uses)
+					u = &uses{lastUse: -1}
 					channels[ch] = u
 				}
 				// A one-value pointer receive assumes a non-nil owner.
 				// A range or a guarded pair checks closure before use.
 				binding, _ := param.Nname.(*ir.Name)
 				if param.Type.Elem().IsPtr() && param.Type.ChanDir() != types.Csend &&
-					(!concreteBody(worker) || receivesFrom(worker, binding)) {
+					(!concreteBody(worker) || receivesFrom(worker, worker.Body, binding)) {
 					u.requiresOpen = true
+					u.lastUse = max(u.lastUse, last)
 				}
 				if param.Type.ChanDir() == types.Crecv {
 					continue
 				}
 				if !concreteBody(worker) || binding == nil {
 					u.senders++ // no proof that the worker only receives
+					u.lastUse = max(u.lastUse, last)
 					continue
 				}
 				sends, end, ok := workerEndpoint(worker, binding)
@@ -122,6 +135,12 @@ func mainProtocol(main *ir.Func) channelProtocol {
 				}
 				if sends || end != nil {
 					u.senders++
+					u.lastUse = max(u.lastUse, last)
+				} else {
+					// Lifting a captured channel preserves its original type.
+					// A worker that never writes to this parameter has
+					// the same drain rights as an explicit <-chan parameter.
+					plan.drains[binding] = true
 				}
 				if end != nil {
 					u.end = end
@@ -134,30 +153,32 @@ func mainProtocol(main *ir.Func) channelProtocol {
 		}
 	}
 
-	var plan channelProtocol
 	for ch, u := range channels {
 		end := u.end
-		if end != nil && u.senders != 1 {
+		if end != nil && (u.senders != 1 || u.requiresOpen) {
 			return channelProtocol{}
 		}
-		for _, stmt := range main.Body {
+		// A worker can close at any point after its launch. Only
+		// a close in main orders its preceding one-value receives.
+		after := main.Body
+		for i, stmt := range main.Body {
 			if end != nil && sendsTo(stmt, ch) {
 				return channelProtocol{}
 			}
 			if close, ok := stmt.(*ir.UnaryExpr); ok && close.Op() == ir.OCLOSE && close.X == ch {
-				if end != nil || u.senders != 0 || len(close.Init()) != 0 {
+				if end != nil || i <= u.lastUse || len(close.Init()) != 0 {
 					return channelProtocol{}
 				}
 				end = close
+				after = main.Body[i+1:]
 			}
 		}
 		if end != nil {
-			if ch.Type().Elem().IsPtr() && (u.requiresOpen || receivesFrom(main, ch)) {
+			if ch.Type().Elem().IsPtr() && receivesFrom(main, after, ch) {
 				return channelProtocol{}
 			}
 			if plan.closes == nil {
 				plan.closes = make(map[*ir.UnaryExpr]bool)
-				plan.drains = make(map[ir.Node]bool)
 			}
 			plan.closes[end] = true
 			plan.drains[ch] = true
@@ -168,7 +189,7 @@ func mainProtocol(main *ir.Func) channelProtocol {
 
 // Inspect each concrete body before rewriting range statements. Aliases
 // and captures of channel handles are rejected by finishChannels.
-func receivesFrom(fn *ir.Func, channel ir.Node) bool {
+func receivesFrom(fn *ir.Func, body ir.Nodes, channel ir.Node) bool {
 	var single func(ir.Node, ir.Node) bool
 	single = func(n, parent ir.Node) bool {
 		if recv, ok := n.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV && recv.X == channel {
@@ -204,7 +225,7 @@ func receivesFrom(fn *ir.Func, channel ir.Node) bool {
 		}
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return single(child, n) })
 	}
-	for _, stmt := range fn.Body {
+	for _, stmt := range body {
 		if single(stmt, fn) {
 			return true
 		}

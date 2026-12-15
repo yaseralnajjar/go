@@ -25,6 +25,30 @@ func makePage(i int)*page{p:=new(page);p[0]=i;return p}
 	a=append(a,makePage(2))
 	`
 	for _, tc := range []struct{ name, body, want string }{
+		{"saved head panic", `type node struct{v *page;next *node}
+func run(){
+	var h *node
+	h=&node{makePage(1),h}
+	h=&node{makePage(2),h}
+	old:=h
+	h=old.next
+	h=&node{makePage(3),h}
+	panic(old.v[0])
+}
+func main(){
+	defer func(){if recover()!=nil{println("pass")}}()
+	run()
+}`, "1 2 3 -2 -3 -1 write"},
+		{"chain cancellation", `type node struct{v *page;next *node}
+func run(c chan int){
+	var h *node
+	for i:=range 5{h=&node{makePage(i),h}}
+	sum:=0
+	for p:=h;p!=nil;p=p.next{sum+=p.v[0]}
+	c<-sum
+	<-c
+}
+func main(){c:=make(chan int);go run(c);if <-c==10{println("pass")}}`, "A B 1 2 3 4 5 write -5 -4 -3 -2 -1 -B -A"},
 		{"take break", `func main(){` + buildList + `
 	for len(a)>0{
 		p:=a[len(a)-1]

@@ -51,7 +51,14 @@ func forwardPrefixes(pkg *ir.Package) {
 		}
 		for _, fn := range group {
 			sig := fn.Type()
-			if !concreteBody(fn) || sig.NumParams() != 1 || sig.NumResults() != 1 || len(fn.Body) != 1 || !prefixCandidate(fn) {
+			if !concreteBody(fn) || sig.NumParams() != 1 || sig.NumResults() != 1 {
+				continue
+			}
+			if ownerPrefixSignature(fn) {
+				recordOwnerPrefix(pkg, fn)
+				continue
+			}
+			if len(fn.Body) != 1 || !prefixCandidate(fn) {
 				continue
 			}
 			ret, ok := fn.Body[0].(*ir.ReturnStmt)
@@ -82,7 +89,115 @@ func forwardPrefixes(pkg *ir.Package) {
 	})
 }
 
+// A decoder can return a fresh allocation while borrowing a single
+// input slice. The length contract and the return obligation must both
+// survive export. There is no input pointer to relay to the caller.
+func ownerPrefixSignature(fn *ir.Func) bool {
+	sig := fn.Type()
+	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || sig.NumParams() != 1 || !freshPointerType(sig) {
+		return false
+	}
+	x := sig.Param(0)
+	return borrowFormal(x) && view(x.Type) && scalar(x.Type.Elem())
+}
+
+// Infer a precondition only from an unconditional leading expression.
+// In particular, a conditional read must not require a longer input on
+// the other branch. Normal call checking still verifies every operand.
+func recordOwnerPrefix(pkg *ir.Package, fn *ir.Func) {
+	fact := pkg.OwnershipSummaries[fn]
+	if fact.Result != 0 || fact.MinLength != 0 || fact.Unwinds || fact.FrozenRow {
+		return
+	}
+	x, ok := fn.Type().Param(0).Nname.(*ir.Name)
+	if !ok || x.Addrtaken() || ir.Reassigned(x) {
+		return
+	}
+	var value ir.Node
+	switch stmt := fn.Body[0].(type) {
+	case *ir.AssignStmt:
+		if !stmt.Def || stmt.Y == nil || recordLocal(fn, stmt) == nil {
+			return
+		}
+		value = stmt.Y
+	case *ir.ReturnStmt:
+		if len(stmt.Results) != 1 {
+			return
+		}
+		value = stmt.Results[0]
+	default:
+		return
+	}
+	for _, init := range fn.Body[0].Init() {
+		if init.Op() != ir.ODCL || len(init.Init()) != 0 {
+			return
+		}
+	}
+	if n := decoderPrefix(pkg, x, value); n != 0 {
+		fact.MinLength = n
+		saveSummary(pkg, fn, fact)
+	}
+}
+
+// The required prefix for a record is the longest prefix needed by
+// any field. A constant suffix contributes its offset plus the callee's
+// width, measured in elements. Never infer a bound from spare capacity.
+func decoderPrefix(pkg *ir.Package, x *ir.Name, value ir.Node) uint64 {
+	if len(value.Init()) != 0 {
+		return 0
+	}
+	switch v := value.(type) {
+	case *ir.CompLitExpr:
+		if !smallAggregate(v.Type()) {
+			return 0
+		}
+		var need uint64
+		for _, item := range v.List {
+			if len(item.Init()) != 0 {
+				return 0
+			}
+			switch field := item.(type) {
+			case *ir.StructKeyExpr:
+				item = field.Value
+			case *ir.KeyExpr:
+				item = field.Value
+			}
+			need = max(need, decoderPrefix(pkg, x, item))
+		}
+		return need
+	case *ir.CallExpr:
+		if v.Op() != ir.OCALLFUNC {
+			return 0
+		}
+		name := ir.StaticCalleeName(v.Fun)
+		if name == nil || name.Func == nil || !wordCall(v, name.Func) {
+			return 0
+		}
+		need := pkg.OwnershipSummaries[name.Func].MinLength
+		if need == 0 {
+			return 0
+		}
+		arg := v.Args[name.Func.Type().NumRecvs()]
+		if arg == x {
+			return need
+		}
+		s, ok := arg.(*ir.SliceExpr)
+		if !ok || s.Op() != ir.OSLICE || s.X != x || s.High != nil || s.Max != nil || len(s.Init()) != 0 {
+			return 0
+		}
+		lo := bound(s.Low, 0)
+		limit := uint64(maxOwnedBytes / x.Type().Elem().Size())
+		if lo >= 0 && need <= limit && uint64(lo) <= limit-need {
+			return uint64(lo) + need
+		}
+	}
+	return 0
+}
+
 func validPrefix(fn *ir.Func, fact ir.OwnershipSummary) bool {
+	if fact.Result == freshResult {
+		return fact.WordOrder == 0 && ownerPrefixSignature(fn) && fact.MinLength <= uint64(maxOwnedBytes/fn.Type().Param(0).Type.Elem().Size())
+	}
 	if fact.WordOrder != 0 && (fact.WordOrder > bigEndian || !wordSignature(fn, fact.MinLength) || !readsParam(fact.ReadOnly, fn.Type().NumRecvs())) {
 		return false
 	}

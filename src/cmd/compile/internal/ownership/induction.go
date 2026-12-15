@@ -47,6 +47,19 @@ func boundedAdvance(fn *ir.Func, loop *ir.ForStmt) bool {
 	return (test.Op() == ir.OGE && n >= step || test.Op() == ir.OGT && n >= step-1) && !writesIndices(loop.Body, x, nil)
 }
 
+// A private slice may grow before or after traversal. A direct
+// len in the induction expression is stable if there is no way to write
+// the header during this loop. A saved length may predate a truncation.
+func (c *checker) inductionHeader(n ir.Node, body ir.Nodes) *ir.Name {
+	if length, ok := n.(*ir.UnaryExpr); ok && length.Op() == ir.OLEN && len(length.Init()) == 0 {
+		if s, ok := length.X.(*ir.Name); ok && (view(s.Type()) || pointerSlice(s.Type())) && s.Curfn == c.fn &&
+			s.Class == ir.PAUTO && !s.IsClosureVar() && !s.Addrtaken() && !writesIndices(body, s, nil) {
+			return s
+		}
+	}
+	return c.stableHeader(n)
+}
+
 // loopIndices proves unit-stride indices on entry to the body. Increasing
 // indices start nonnegative and may advance only below len. Decreasing
 // indices start below len and may retreat only at or above zero. Neither
@@ -77,7 +90,7 @@ func (c *checker) loopIndices(loop *ir.ForStmt) {
 		if !ok || sub.Op() != ir.OSUB || len(sub.Init()) != 0 || !integerLiteral(sub.Y, 1) {
 			return nil
 		}
-		return c.stableHeader(sub.X)
+		return c.inductionHeader(sub.X, loop.Body)
 	}
 	switch init := def.(type) {
 	case *ir.AssignStmt:
@@ -87,7 +100,7 @@ func (c *checker) loopIndices(loop *ir.ForStmt) {
 		}
 		switch {
 		case post.AsOp == ir.OADD && test.Op() == ir.OLT && bound(init.Y, -1) >= 0:
-			admit(c.stableHeader(test.Y), init.X)
+			admit(c.inductionHeader(test.Y, loop.Body), init.X)
 		case post.AsOp == ir.OSUB && test.Op() == ir.OGE && integerLiteral(test.Y, 0):
 			admit(last(init.Y), init.X)
 		}

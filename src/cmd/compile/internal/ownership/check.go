@@ -182,7 +182,7 @@ func Check(pkg *ir.Package) {
 	}
 	recordViews(pkg, checked)
 	recordStringResults(pkg, checked)
-	protocol := planChannel(checked)
+	protocol := planChannel(checked, &tasks)
 	var factoryCalls []*ir.CallExpr
 	var joinedLoans map[*ir.Func]map[*ir.Name]*joinedLoan
 	effects := effects{tables: tables, callers: make(map[*ir.Name][]*ir.Name)}

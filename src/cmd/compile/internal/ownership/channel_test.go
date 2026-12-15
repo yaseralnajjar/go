@@ -350,3 +350,37 @@ func TestPrivateChannelRejections(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelDeclarations(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"private", `a,b:=make(chan int,1),make(chan int,2);a<-19;b<-23;x:=<-a;y:=<-b;if x+y!=42{return}`},
+		{"mixed", `a,b,c:=make(chan int),make(chan *int,1),make(chan int,1);go func(){x:=<-a;p:=new(x);b<-p}();a<-42;c<-1;q:=<-b;n:=<-c;if *q!=42||n!=1{return}`},
+		{"captured", `a,b:=make(chan int),make(chan int);go func(){x:=<-a;b<-x}();a<-42;if <-b!=42{return}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc main(){"+tc.body+`;println("pass")}`)
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestChannelDeclarationsReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"replace", `a:=make(chan int,1);a,b:=make(chan int,1),make(chan int,1)`},
+		{"alias", `orig:=make(chan int,1);a,b:=orig,make(chan int,1)`},
+		{"side effect", `a,b:=make(chan int,1),make(chan int,size())`},
+		{"same handle", `a,b:=make(chan int,1),make(chan int,1);go func(c,d chan int){}(a,a)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc size()int{println(42);return 1}\nfunc main(){"+tc.body+`;a<-1;b<-1}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, ": ownership: ") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected source rejection: %v %s", err, out)
+			}
+		})
+	}
+}

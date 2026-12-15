@@ -464,7 +464,7 @@ func planCompute(funcs []*ir.Func, local map[*ir.Func]bool) computePhases {
 	return phases
 }
 
-// A channel operation brings a worker back to the scheduler thread.
+// A channel operation may bring a worker back to the scheduler thread.
 // Request another dispatch only at the next large computation. A
 // channel range commits a receive on every entry to its body, so the
 // same site can be dispatched once per message.

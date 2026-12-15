@@ -15,6 +15,34 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "constraints.Integer linked owners": (
+        "golang.org/x/exp/constraints",
+        """type link[T constraints.Integer] struct{ item *T; next *link[T] }
+        func sum[T constraints.Integer](start T,n int) T {
+            var h *link[T]
+            for i:=range n{
+                p:=new(start+T(i))
+                h=&link[T]{p,h}
+            }
+            for p:=h;p!=nil;p=p.next{*p.item++}
+            var s T
+            for h!=nil{old:=h;h=old.next;s+=*old.item}
+            return s
+        }""",
+        "sum(uint64(0),1024)==524800 && sum(int8(-3),4)==-2",
+    ),
+    "binary.BigEndian record factory": (
+        "encoding/binary",
+        """type header struct{ tag uint32; size uint16 }
+        func decode(b []byte)*header {
+            return &header{tag:binary.BigEndian.Uint32(b),size:binary.BigEndian.Uint16(b[4:])}
+        }
+        func check() bool {
+            p:=decode([]byte{0,0,0,42,0,3})
+            return p.tag==42 && p.size==3
+        }""",
+        "check()",
+    ),
     "slices.Clone record fields": (
         "slices",
         """type item struct{ data []int; next *item }
@@ -481,6 +509,8 @@ def main():
                 source.write_text(f'package main\nimport "{package}"\n{declarations}\n'
                                   f'func main() {{if {predicate} {{println("ok")}}}}\n')
                 report[name] = compare(fork, official, source, app, env)
+            report["sync.WaitGroup producer and consumer joins"] = compare(
+                fork, official, here / "joined.go", app, env)
     print(json.dumps(report, indent=2))
     mismatches = [name for name, row in report.items() if not row["ordinary_matches_official"]]
     if args.benchmarks:

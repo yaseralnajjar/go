@@ -8,6 +8,7 @@ package runtime
 
 import (
 	"internal/abi/ownershipabi"
+	"internal/runtime/atomic"
 	"internal/runtime/sys"
 	"unsafe"
 )
@@ -22,13 +23,13 @@ type ownershipInlineQueue struct {
 	slots [ownershipabi.InlineBuffered]ownershipMailbox
 }
 
-// Each channel has one owner, the scheduler. Only its primary M can
-// reserve slots. An exchange finishes before it can switch goroutines.
+// Only the scheduler may initialize or release a buffer. Its address
+// and capacity are fixed before the first worker can observe it.
 //
 //go:nosplit
 //go:noinline
 func ownershipBufferInit(ch *ownershipChannel, capacity, elemBytes uintptr, inline *ownershipInlineQueue) {
-	if ch.initialized || ch.inline != nil || ch.ring != nil || ch.count != 0 || ch.head != 0 || capacity > ownershipabi.MaxBuffered {
+	if ch.initialized || ch.busy != 0 || ch.inline != nil || ch.ring != nil || ch.count != 0 || ch.head != 0 || capacity > ownershipabi.MaxBuffered {
 		ownershipFatal()
 	}
 	if capacity != 0 && inline != nil && capacity <= ownershipabi.InlineBuffered {
@@ -98,7 +99,7 @@ func ownershipBufferSlot(ch *ownershipChannel, op ownershipBufferOp) *ownershipM
 //go:nosplit
 //go:noinline
 func ownershipBufferRelease(ch *ownershipChannel) {
-	if !ch.initialized || ch.capacity > ownershipabi.MaxBuffered || ch.count > ch.capacity ||
+	if !ch.initialized || ch.busy != 0 || ch.capacity > ownershipabi.MaxBuffered || ch.count > ch.capacity ||
 		ch.inline != nil && (ch.ring != nil || ch.capacity == 0 || ch.capacity > ownershipabi.InlineBuffered) ||
 		ch.inline == nil && (ch.ring != nil) != (ch.capacity != 0) {
 		ownershipFatal()
@@ -115,4 +116,59 @@ func ownershipBufferRelease(ch *ownershipChannel) {
 	ch.inline = nil
 	ch.head, ch.count, ch.capacity = 0, 0, 0
 	ch.initialized, ch.closed = false, false
+}
+
+// While a batch runs, all wait queues, selectors and close states
+// are frozen. Leave the exchange to the scheduler if a waiter might
+// have priority, including a sender waiting to refill a full buffer.
+// No worker can register a new waiter until after the batch joins.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipTryBuffer(channel unsafe.Pointer, word uint64, payload *notInHeap, sending, pointer bool) (uint64, *notInHeap, bool) {
+	_, slot := ownershipFindChannel(channel)
+	if slot == nil || pointer != (slot.state.elemBytes != 0) || (sending && pointer) != (payload != nil) {
+		ownershipFatal()
+	}
+	h, q := &slot.state, &slot.native.channel
+	if h.capacity == 0 || h.closed || ownershipHandoff.selectors.next != 0 || q.sendq.first != nil || q.recvq.first != nil {
+		return 0, nil, false
+	}
+	return ownershipTransfer(h, word, payload, sending)
+}
+
+// Claim the ring for one immediate transfer. Contention and a full or
+// empty ring leave the message with its original owner. Never spin or
+// switch stacks while holding the ring. Publishing the new indices and
+// payload together orders this transfer with the next successful claim.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipTransfer(h *ownershipChannel, word uint64, payload *notInHeap, sending bool) (uint64, *notInHeap, bool) {
+	if !atomic.Cas(&h.busy, 0, 1) {
+		return 0, nil, false
+	}
+	ok := h.count != 0
+	op := ownershipDequeue
+	if sending {
+		ok = h.count < h.capacity
+		op = ownershipEnqueue
+	}
+	if ok {
+		m := ownershipBufferSlot(h, op)
+		if (h.elemBytes != 0 && !sending) != (m.payload != nil) {
+			ownershipFatal()
+		}
+		if sending {
+			m.word, m.payload = word, payload
+			word, payload = 0, nil
+		} else {
+			word, payload = m.word, m.payload
+			m.word, m.payload = 0, nil
+		}
+	}
+	atomic.Store(&h.busy, 0)
+	return word, payload, ok
 }

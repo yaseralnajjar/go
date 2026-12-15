@@ -143,3 +143,49 @@ func main(){
 }`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+func TestPrivateSliceInduction(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){
+	var s []*int
+	var t []int
+	for i:=range 1025{
+		p:=new(i)
+		s=append(s,p)
+		t=append(t,i)
+	}
+	for i:=0;i<len(s);i++{*s[i]++}
+	for i:=len(t)-1;i>=0;i--{t[i]++}
+	sum:=0
+	for i:=len(s)-1;i>=0;i--{sum+=*s[i]}
+	for i:=0;i<len(t);i++{sum-=t[i]}
+	s=s[:0]
+	t=t[:0]
+	if sum==0{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestPrivateSliceInductionReject(t *testing.T) {
+	for _, tc := range []struct{ name, loop string }{
+		{"shortened", `for i:=0;i<len(s);i++{s=s[:0];_=*s[i]}`},
+		{"nested", `for i:=len(s)-1;i>=0;i--{if i==0{s=s[:0]};_=*s[i]}`},
+		{"changed counter", `for i:=len(s)-1;i>=0;i--{i++;_=*s[i]}`},
+		{"saved length", `n:=len(s);s=s[:0];for i:=n-1;i>=0;i--{_=*s[i]}`},
+		{"borrow", `for i:=len(s)-1;i>=0;i--{p:=s[i];s[i]=new(int);_=*p}`},
+		{"post", `for i:=len(s)-1;i>=0;i++{_=*s[i]}`},
+		{"paired", `for i,j:=0,len(s)-1;i<j;i,j=i+1,j-1{s=s[:0];_=*s[j]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func main(){
+	var s []*int
+	for range 2{s=append(s,new(int))}
+	`+tc.loop+`
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

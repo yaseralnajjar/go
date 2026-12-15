@@ -42,3 +42,10 @@ func (b *OwnershipTestBuffer) Free() bool {
 	ownershipBufferRelease(&b.ch)
 	return !b.ch.initialized && b.ch.inline == nil && b.ch.ring == nil && b.ch.count == 0
 }
+
+// Try shares the ring operation used by a concurrent worker. No
+// scheduler state or native wait queue is needed in the detached test.
+func (b *OwnershipTestBuffer) Try(word uint64, sending bool) (uint64, bool) {
+	result, _, ok := ownershipTransfer(&b.ch, word, nil, sending)
+	return result, ok
+}

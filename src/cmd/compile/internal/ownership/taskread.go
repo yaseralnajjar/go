@@ -18,7 +18,7 @@ func taskOwner(task *ir.Func, x *ir.Name) bool {
 		return false
 	}
 	as, ok := x.Defn.(*ir.AssignStmt)
-	return ok && as.X == x && as.Y != nil && (freshLoanRoot(as.Y) || newInitializer(x.Curfn, as.Y) != nil)
+	return ok && as.X == x && as.Y != nil && (freshLoanRoot(as.Y) || newInitializer(x.Curfn, as.Y) != nil || literalInitializer(as.Y) != nil)
 }
 
 // Give each distinct scalar load its own value parameter. For p.X+p.X
