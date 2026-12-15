@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"go/constant"
+	"slices"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
@@ -161,13 +162,53 @@ func descendingRecursion(fn *ir.Func, measures map[*ir.Func]recursionMeasure) bo
 	return seen
 }
 
-// Run after ownership lowering so neither cleanup insertion nor an early
-// return can precede the check. The linker measures one activation with
-// recursive edges cut and requires the check before any recursive call.
+// The caller already reserved room for the current activation. A base
+// case that returns immediately needs no space for a successor. Inspect
+// the final IR so cleanup, result conversions and hidden calls cannot
+// run ahead of the first stack check. Keep the entry check for every
+// form other than returning constants and unmodified scalar arguments.
+func skipLeafCheck(fn *ir.Func) bool {
+	if measureOf(fn).param == nil {
+		return false
+	}
+	first := fn.Body[0].(*ir.IfStmt)
+	ret, ok := first.Body[0].(*ir.ReturnStmt)
+	if !ok || len(ret.Init()) != 0 || len(ret.Results) != fn.Type().NumResults() {
+		return false
+	}
+	for _, x := range ret.Results {
+		if len(x.Init()) != 0 || !scalar(x.Type()) {
+			return false
+		}
+		if x.Op() != ir.OLITERAL {
+			p, ok := x.(*ir.Name)
+			if !ok || p.Class != ir.PPARAM || p.Curfn != fn {
+				return false
+			}
+		}
+	}
+	// Linear descent saves just one check over the entire chain. Keep
+	// its original spill placement. Branching descent can avoid a check
+	// on every leaf, a substantial fraction of all activations.
+	calls := 0
+	return ir.Any(fn, func(n ir.Node) bool {
+		if directTarget(n) == fn {
+			calls++
+		}
+		return calls >= 2
+	})
+}
+
+// The linker measures one activation with recursive edges cut and
+// requires the check to precede all calls, including recursive calls.
 func guardRecursion(fn *ir.Func) {
 	ir.WithFunc(fn, func() {
 		check := typecheck.Call(fn.Pos(), typecheck.LookupRuntime("ownershipStackCheck"), nil, false)
-		fn.Body = append(ir.Nodes{check}, fn.Body...)
+		at := 0
+		if skipLeafCheck(fn) {
+			at = 1
+		}
+		fn.Body = slices.Insert(fn.Body, at, check)
 	})
 	fn.Pragma |= ir.Noinline
 }

@@ -139,3 +139,48 @@ func main(){
 		})
 	}
 }
+
+// A replacement sees all of the original fields until its last operand
+// succeeds. The retirements before the print identify the displaced tree.
+// A failed replacement unwinds new and old fields in reverse order.
+func TestRecordReplacementTrace(t *testing.T) {
+	for _, tc := range []struct{ name, body, events string }{
+		{"root", `p=&node{a:leaf.New(p.b[0]+1)};if p.a[0]==3{println("pass")}`, "1 2 3 -2 -1 write -3"},
+		{"child", `p.left=&node{a:leaf.New(4)};p.left=&node{b:leaf.New(p.left.a[0]+1)};if p.left.b[0]==5{println("pass")}`, "1 2 3 4 -3 write -4 -2 -1"},
+		{"promote", `p.left=&node{a:leaf.New(3)};p=p.left;if p.a[0]==3{println("pass")}`, "1 2 3 -2 -1 write -3"},
+		{"sibling", `p.left=&node{a:leaf.New(3)};p.right=&node{b:leaf.New(4)};p.left=p.right;if p.left.b[0]==4{println("pass")}`, "1 2 3 4 -3 write -4 -2 -1"},
+		{"first", `p=&node{a:fail(),b:leaf.New(4)};_=p.b[0]`, "1 2 3 -3 -2 -1 write"},
+		{"last", `p=&node{b:leaf.New(3),a:fail()};_=p.a[0]`, "1 2 3 4 -4 -3 -2 -1 write"},
+		{"take leaf", `q:=p.a;p=new(node);if q[0]==1{println("pass")}`, "1 2 -2 write -1"},
+		{"rehome", `p=&node{a:p.b};if p.a[0]==2{println("pass")}`, "1 2 -1 write -2"},
+		{"partial move", `if !flag{q:=p.a;_=q[0]};p=new(node);println("pass")`, "1 2 -1 -2 write"},
+		{"skipped move", `if flag{q:=p.a;_=q[0]};p=new(node);println("pass")`, "1 2 -2 -1 write"},
+		{"detached", `q:=p.left;q.a=leaf.New(4);p=new(node);if q.a[0]==4{println("pass")}`, "1 2 3 -2 -1 write -3"},
+		{"partial", `if flag{p.left.a=leaf.New(5)};p=new(node);println("pass")`, "1 2 -2 -1 write"},
+		{"nested", `if !flag{q:=&node{b:leaf.New(3)};q=&node{b:leaf.New(4)};if q.b[0]==4{println("pass")}}`, "1 2 3 4 -3 write -4 -2 -1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type node struct{left,right *node; a,b *leaf.Page}
+func fail()*leaf.Page{
+	p:=leaf.New(9)
+	if p[0]==9{panic(1)}
+	return p
+}
+func replace(flag bool){
+	p:=&node{a:leaf.New(1),b:leaf.New(2),left:new(node)}
+	if p.a[0]!=1 {x:=fail();_=x[0]}
+	`+tc.body+`
+}
+func main(){
+	defer func(){if recover()!=nil{println("pass")}}()
+	replace(false)
+}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}

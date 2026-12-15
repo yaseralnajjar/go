@@ -28,6 +28,11 @@ func dropPointer(pos src.XPos, slot *ir.Name, guarded bool) ir.Node {
 	return typecheck.Stmt(ir.NewIfStmt(pos, live, ir.Nodes{drop}, nil))
 }
 
+func dropFixedSlice(pos src.XPos, p *ir.Name, bytes int64) ir.Node {
+	addr := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OSPTR, p))
+	return typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", p.Type().Elem()), []ir.Node{addr, ir.NewUintptr(pos, bytes)}, false)
+}
+
 func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 	var list ir.Nodes
 	for i := len(c.heap) - 1; i >= from; i-- {
@@ -52,9 +57,7 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 			continue
 		}
 		if bytes, ok := c.fixed[p]; ok {
-			addr := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OSPTR, p))
-			list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", p.Type().Elem()),
-				[]ir.Node{addr, ir.NewUintptr(pos, bytes)}, false))
+			list = append(list, dropFixedSlice(pos, p, bytes))
 			continue
 		}
 		list = append(list, dropPointer(pos, c.dropSlot(p), c.guarded[p]))
@@ -80,7 +83,8 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	var expanded ir.Nodes
 	startList := 0
 	last := c.snapshotLastUse(list)
-	for i, n := range list {
+	for i := 0; i < len(list); i++ {
+		n := list[i]
 		if c.shared != nil && n.Op() == ir.OAS2 && i+1 < len(list) {
 			if receive := c.optionalPointer(n, list[i+1]); receive != nil {
 				list[i] = receive
@@ -93,6 +97,12 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			expanded = append(expanded, list[startList:i]...)
 			expanded = append(expanded, c.computeGuard(n.Pos()))
 			startList = i
+		}
+		if n.Op() == ir.OAS && i+1 < len(list) && list[i+1].Op() == ir.OAS {
+			if c.takePointer(n.(*ir.AssignStmt), list[i+1].(*ir.AssignStmt), list[:i]) {
+				i++
+				continue
+			}
 		}
 		if loop, ok := n.(*ir.ForStmt); ok && i > 0 {
 			list[i] = c.scanStatement(list[i-1], loop)
@@ -434,9 +444,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if allowOwner && c.bindRecord(n) {
 			return n
 		}
-		if c.ownedMaps != nil {
-			if p := c.ownedMaps.drops[n]; p != nil {
-				return c.dropMapEntry(n, p)
+		if c.ownerSlots != nil {
+			if p := c.ownerSlots.drops[n]; p != nil {
+				return c.dropOwnerSlot(n, p)
 			}
 		}
 		if name, ok := n.X.(*ir.Name); ok {

@@ -450,10 +450,14 @@ func FuzzOwnershipPointerSlots(f *testing.F) {
 			delete(live, old)
 			want[i] = serial
 		}
-		for i, p := range cells {
-			if !live[p] || *p != want[i] {
-				t.Fatalf("slot %d: invalid cell %p, expected value %d", i, p, want[i])
+		for len(cells) > 0 {
+			i := len(cells) - 1
+			last := cells[i]
+			p := runtime.OwnershipTakeCell(cells)
+			if cells[i] != nil || p != last || !live[p] || *p != want[i] {
+				t.Fatalf("slot %d: after pop %p, got %p, want %p with value %d", i, cells[i], p, last, want[i])
 			}
+			cells = cells[:i]
 			delete(live, p)
 			runtime.OwnershipFree(unsafe.Pointer(p), unsafe.Sizeof(*p))
 		}

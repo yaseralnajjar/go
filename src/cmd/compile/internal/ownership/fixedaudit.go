@@ -23,6 +23,7 @@ type frameOwner struct {
 }
 
 type fixedAudit struct {
+	early       map[ir.Node]*ir.Name // candidate releases before the end of the block
 	viewCaller  *ir.Func
 	epilogue    epilogue
 	owners      map[*ir.Name]frameOwner
@@ -86,7 +87,19 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			if !local || !ok || calls[call].Owner == nil {
 				return
 			}
-			if !fixedAcquisition(fn, as, p, call) || calls[call] != frameCall(pkg, p, call) || a.owners[p].def != nil {
+			fact := calls[call]
+			if drop := fact.EarlyDrop; drop != nil {
+				if a.early[drop] != nil {
+					report(as, "frame audit: shared early release")
+					return
+				}
+				if a.early == nil {
+					a.early = make(map[ir.Node]*ir.Name)
+				}
+				a.early[drop] = p
+				fact.EarlyDrop = nil
+			}
+			if !fixedAcquisition(fn, as, p, call) || fact != frameCall(pkg, p, call) || a.owners[p].def != nil {
 				report(as, "frame audit: invalid allocation binding")
 				return
 			}
@@ -144,15 +157,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			}
 		}
 		a.containersIn(pkg, fn, calls)
-		if a.uses(fn, nil) {
-			for as := range a.containers {
-				if a.statements[as] == nil {
-					a.fail(as, "missing container declaration")
-				}
-			}
-			a.flow(fn.Body, nil, true)
-			a.verifyViews(fn)
-		}
+		a.verifyLifetimes(fn)
 		if a.problem != "" {
 			report(a.at, "frame audit: "+a.problem)
 			continue
@@ -175,6 +180,28 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 	}
 	for fn := range pkg.OwnershipFrameCalls {
 		report(fn, "frame audit: allocation consumer disappeared during compilation")
+	}
+}
+
+// Reconstruct lexical availability separately from the list of
+// outstanding allocations. Every recorded early release must be found
+// in both traversals before views and optimizations can rely on it.
+func (a *fixedAudit) verifyLifetimes(fn *ir.Func) {
+	if !a.uses(fn, nil) {
+		return
+	}
+	for as := range a.containers {
+		if a.statements[as] == nil {
+			a.fail(as, "missing container declaration")
+			return
+		}
+	}
+	a.flow(fn.Body, nil, true)
+	if len(a.early) != 0 {
+		a.fail(fn, "missing early release")
+	}
+	if a.problem == "" {
+		a.verifyViews(fn)
 	}
 }
 
@@ -261,6 +288,16 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 			stmt := list[i]
 			if !a.uses(stmt, n) {
 				return false
+			}
+			// Only a local declaration can end within this statement list.
+			// The ordinary use checks now reject even hidden reads of
+			// the old owner or views derived from it after this point.
+			if p := a.early[stmt]; p != nil {
+				if !a.defined[p] || a.statements[a.owners[p].def] != n || !a.free(stmt, p) {
+					a.fail(stmt, "invalid early release")
+					return false
+				}
+				a.defined[p] = false
 			}
 			if as, ok := stmt.(*ir.AssignStmt); ok {
 				p, _ := as.X.(*ir.Name)
@@ -411,7 +448,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		if p.Type().IsPtr() {
 			valid = localBorrowUse(p, p.Defn.(*ir.AssignStmt), parent, nil)
 		}
-		if !a.defined[p] || !a.defined[a.views[p].source] || parent != p.Defn && !valid {
+		if !a.defined[p] || !a.defined[a.views[p].source] || a.owners[a.views[p].owner].def != nil && !a.defined[a.views[p].owner] || parent != p.Defn && !valid {
 			a.fail(n, "invalid access to slice view")
 			return false
 		}
@@ -605,6 +642,24 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 	for i, n := range body {
 		if a.problem != "" {
 			return false
+		}
+		// Removing a displaced field can leave newer acquisitions
+		// live. Preserve their relative order and their move slots.
+		if p := a.early[n]; p != nil {
+			slot := slices.Index(live, p)
+			if firstFree >= 0 || slot < entry || !a.free(n, p) {
+				a.fail(n, "early release outside its live interval")
+				return false
+			}
+			delete(a.early, n)
+			live = slices.Delete(live, slot, slot+1)
+			if a.slots != nil {
+				delete(a.slots, p)
+				for j := slot; j < len(live); j++ {
+					a.slots[live[j]] = j
+				}
+			}
+			continue
 		}
 		// A last-use drop can retire a snapshot local to this block.
 		// Drops of outer owners belong to an exit sequence and must

@@ -99,6 +99,53 @@ func TestPointerSliceAudit(t *testing.T) {
 		head.SetBounded(true)
 		return ir.NewAssignStmt(pos, s, head)
 	}
+	take := func(name string, src ir.Node) *ir.AssignStmt {
+		dst := local(name, ptr)
+		get := call("ownershipTakePointer", src)
+		get.SetType(ptr)
+		as := ir.NewAssignStmt(pos, dst, get)
+		as.Def = true
+		dst.Defn = as
+		as.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, dst)})
+		return as
+	}
+	remove := take("removed", s)
+	other := take("other", local("another", s.Type()))
+	end := ir.NewBinaryExpr(pos, ir.OSUB, ir.NewUnaryExpr(pos, ir.OLEN, s), ir.NewInt(pos, 1))
+	shorten := keep(end)
+	unchanged := keep(ir.NewUnaryExpr(pos, ir.OLEN, s))
+	unbounded := keep(end)
+	unbounded.Y.(*ir.SliceExpr).SetBounded(false)
+	for _, tc := range []struct {
+		name      string
+		body      ir.Nodes
+		load, cut *ir.AssignStmt
+		valid     bool
+	}{
+		{"take", ir.Nodes{birth, seed, push, clear, remove, shorten, drain, backing}, remove, shorten, true},
+		{"unregistered", ir.Nodes{birth, seed, push, clear, remove, shorten, drain, backing}, nil, nil, false},
+		{"missing pair", ir.Nodes{birth, seed, push, clear, drain, backing}, remove, shorten, false},
+		{"wrong storage", ir.Nodes{birth, seed, push, clear, other, shorten, drain, backing}, other, shorten, false},
+		{"empty take", ir.Nodes{birth, seed, remove, shorten, drain, backing}, remove, shorten, false},
+		{"stale take", ir.Nodes{birth, seed, push, clear, load, remove, shorten, read, drain, backing}, remove, shorten, false},
+		{"uncommitted take", ir.Nodes{birth, seed, push, clear, remove, drain, backing}, remove, shorten, false},
+		{"separated take", ir.Nodes{birth, seed, push, clear, remove, reset, shorten, drain, backing}, remove, shorten, false},
+		{"wrong prefix", ir.Nodes{birth, seed, push, clear, remove, unchanged, drain, backing}, remove, unchanged, false},
+		{"unchecked prefix", ir.Nodes{birth, seed, push, clear, remove, unbounded, drain, backing}, remove, unbounded, false},
+		{"duplicate take", ir.Nodes{birth, seed, push, clear, remove, shorten, remove, shorten, drain, backing}, remove, shorten, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn.Body = tc.body
+			var takes pointerTakes
+			if tc.load != nil {
+				takes = pointerTakes{tc.load: tc.cut}
+			}
+			problem := verifyPointerSlices(fn, map[*ir.Name]*ir.Name{s: record}, takes)
+			if (problem == "") != tc.valid {
+				t.Fatalf("valid=%v, diagnostic %q", tc.valid, problem)
+			}
+		})
+	}
 	for _, tc := range []struct {
 		name  string
 		body  ir.Nodes
@@ -145,7 +192,7 @@ func TestPointerSliceAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn.Body = tc.body
-			problem := verifyPointerSlices(fn, map[*ir.Name]*ir.Name{s: record})
+			problem := verifyPointerSlices(fn, map[*ir.Name]*ir.Name{s: record}, nil)
 			if (problem == "") != tc.valid {
 				t.Fatalf("valid=%v, diagnostic %q", tc.valid, problem)
 			}
@@ -272,6 +319,80 @@ func FuzzElementUses(f *testing.F) {
 		}
 		if got := validElementUses(&g, entry, q); got != valid {
 			t.Fatalf("validElementUses=%t, want %t for %x", got, valid, ops)
+		}
+	})
+}
+
+// FuzzGuardedPops checks a loop that can enter with any length.
+// Enumerate concrete paths starting at every length up to 15. Larger
+// inputs cannot be more restrictive: each step adds a constant,
+// subtracts a constant or resets the length to zero. Every backedge
+// tests the guard again before another pop.
+func FuzzGuardedPops(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("pointer.pop.fuzz", "fuzz")
+	s := ir.NewNameAt(pos, pkg.Lookup("s"), types.NewSlice(types.NewPtr(types.Types[types.TINT])))
+	f.Add(byte(1), []byte{1})
+	f.Add(byte(1), []byte{1, 1})
+	f.Add(byte(0x82), []byte{4, 3, 1})
+	f.Fuzz(func(t *testing.T, guard byte, ops []byte) {
+		g := newForwardGraph()
+		loop, exit := new(flowPoint), new(flowPoint)
+		body := new(flowPoint)
+		g.edge(loop, body)
+		g.edge(loop, exit)
+		length := ir.NewUnaryExpr(pos, ir.OLEN, s)
+		minimum := int(guard & 15)
+		op, n := ir.OGE, minimum
+		if guard&128 != 0 && minimum > 0 {
+			op, n = ir.OGT, minimum-1
+		}
+		test := ir.NewBinaryExpr(pos, op, length, ir.NewInt(pos, int64(n)))
+		var list ir.Nodes
+		cuts := make(map[*flowPoint]ir.Node)
+		current := body
+		lengths := uint64(0xffff) & (uint64(0xffff) << minimum)
+		valid := true
+		for _, step := range ops[:min(40, len(ops))] {
+			p, join := new(flowPoint), new(flowPoint)
+			g.edge(current, p)
+			g.edge(p, join)
+			before := lengths
+			var rhs ir.Node
+			if step&3 == 0 {
+				rhs = ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{s, ir.NewNilExpr(pos, s.Type().Elem())})
+				lengths <<= 1
+			} else {
+				k := step & 3
+				if k == 3 {
+					cuts[p] = ir.NewInt(pos, 0)
+					lengths = 1
+				} else {
+					cuts[p] = ir.NewBinaryExpr(pos, ir.OSUB, length, ir.NewInt(pos, int64(k)))
+					if lengths&((1<<k)-1) != 0 {
+						valid = false
+					}
+					lengths >>= k
+				}
+				rhs = ir.NewSliceExpr(pos, ir.OSLICE, s, nil, cuts[p], nil)
+			}
+			as := ir.NewAssignStmt(pos, s, rhs)
+			list = append(list, as)
+			g.forward.stmt[p] = as
+			if step&4 != 0 {
+				g.edge(current, join)
+				lengths |= before
+			}
+			if step&8 != 0 {
+				g.edge(join, loop)
+			}
+			current = join
+		}
+		g.edge(current, loop)
+		g.forward.stmt[loop] = ir.NewForStmt(pos, nil, test, nil, list, false)
+		if got := validPointerCuts(g.forward, loop, s, cuts); got != valid {
+			t.Fatalf("minimum %d, ops %x: validPointerCuts=%t, want %t", minimum, ops, got, valid)
 		}
 	})
 }

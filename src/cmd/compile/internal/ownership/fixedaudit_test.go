@@ -94,6 +94,47 @@ func TestFixedSliceDropAudit(t *testing.T) {
 			}
 		})
 	}
+	// Replacing a record field may retire the oldest of two live
+	// buffers. A matching registration cannot excuse a late use,
+	// incorrect storage size, hidden drop or changed control flow.
+	second := ir.NewAssignStmt(pos, q, nil)
+	q.Defn = second
+	early := drop(p, 19)
+	badSize := drop(p, 18)
+	late := ir.NewReturnStmt(pos, nil)
+	late.SetInit(ir.Nodes{read})
+	for _, tc := range []struct {
+		name     string
+		body     ir.Nodes
+		marker   ir.Node
+		wantPass bool
+	}{
+		{"displaceFirst", ir.Nodes{define, second, early, drop(q, 19)}, early, true},
+		{"displaceLast", ir.Nodes{second, define, early, drop(q, 19)}, early, true},
+		{"earlyRead", ir.Nodes{define, early, read}, early, false},
+		{"hiddenRead", ir.Nodes{define, early, late}, early, false},
+		{"duplicate", ir.Nodes{define, early, drop(p, 19)}, early, false},
+		{"wrongSize", ir.Nodes{define, badSize}, badSize, false},
+		{"wrongOwner", ir.Nodes{define, second, early, drop(q, 19)}, early, false},
+		{"missingMarker", ir.Nodes{define, drop(p, 19)}, early, false},
+		{"outerOwner", ir.Nodes{define, ir.NewIfStmt(pos, cond, ir.Nodes{early}, nil), drop(p, 19)}, early, false},
+		{"beforeBirth", ir.Nodes{early, define}, early, false},
+		{"droppedSibling", ir.Nodes{define, second, early}, early, false},
+		{"afterExit", ir.Nodes{define, drop(p, 19), ret, early}, early, false},
+	} {
+		t.Run("early/"+tc.name, func(t *testing.T) {
+			f.Body = tc.body
+			owner := p
+			if tc.name == "wrongOwner" {
+				owner = q
+			}
+			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {def: define, bytes: 19}, q: {def: second, bytes: 19}}, defined: make(map[*ir.Name]bool), early: map[ir.Node]*ir.Name{tc.marker: owner}}
+			a.verifyLifetimes(f)
+			if (a.problem == "") != tc.wantPass {
+				t.Fatalf("unexpected validation result: %q", a.problem)
+			}
+		})
+	}
 	factory := ir.NewFunc(pos, pos, pkg.Lookup("factory"), types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, slice)}))
 	call := ir.NewCallExpr(pos, ir.OCALLFUNC, factory.Nname, nil)
 	call.SetType(slice)

@@ -74,7 +74,7 @@ func TestRecordReject(t *testing.T) {
 		{"source", "q:=p;q.value++;p.value++"},
 		{"capture moved", "q:=p;q.value++;func(){p.value++}()"},
 		{"conditional move", "p.left=new(node);if condition(){p.right=p.left};_=p.left.value"},
-		{"overwrite", "p.left=new(node);p.right=new(node);p.right=p.left"},
+		{"overwrite source", "p.left=new(node);p.right=new(node);p.right=p.left;_=p.left.value"},
 		{"missing", "q:=p.left;_=q.value"},
 		{"consumed", "p.left=&node{data:cell(1)};c:=make(chan *int,1);c<-p.left.data;q:=p.left;_=*q.data"},
 		{"first store reads nil", "p.left=&node{value:p.left.value}"},
@@ -86,7 +86,13 @@ func TestRecordReject(t *testing.T) {
 		{"capture", "f:=func(){p.value++};f()"},
 		{"hidden", "if condition(){p.left=new(node)};_=p.left.value"},
 		{"conditional", "if condition(){p.data=cell(1)};_=*p.data"},
-		{"replacement", "p.left=new(node);p.left.data=cell(1);p.left=new(node)"},
+		{"deferred leaf", "p.left=&node{data:cell(1)};defer add(p.left.data);p.left=new(node)"},
+		{"deferred descendant", "p.left=&node{data:cell(1)};defer add(p.left.data);p=new(node)"},
+		{"lost leaf", "p.left=&node{data:cell(1)};p.left=new(node);_=*p.left.data"},
+		{"overwritten path", "p.left=&node{data:cell(1)};p=p.left;_=p.left.value"},
+		{"projected loan", "p.left=&node{value:1};q:=&p.left.value;p.left=new(node);add(q)"},
+		{"late field read", "p.left=new(node);p.left.data=cell(1);q:=p.left.data;p.left=new(node);add(q);_=*p.left.data"},
+		{"double move", "p.data=cell(1);p=&node{data:p.data,left:&node{data:p.data}};add(p.data);add(p.left.data)"},
 		{"transfer", "p.data=cell(1);c:=make(chan *int,1);c<-p.data;_=*p.data"},
 		{"conditional pinned replacement", "p.data=cell(1);defer add(p.data);if condition(){p.data=cell(2)}"},
 		{"conflict", "p.data=cell(1);q:=p.data;p.data=cell(2);add(q)"},
@@ -275,4 +281,26 @@ func main(){
 	if leaf.Sum(Count(-4), 11)==3 && leaf.Sum(ID(65535), ID(4))==2 {println("pass")}
 }`)
 	checkProfiles(t, dir, "pass\n")
+}
+
+func TestRecordReplacement(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"empty", `p.left=new(node);p.left.data=cell(1);p.left=new(node);if p.left.value==0{println("pass")}`},
+		{"siblings", `p.left=new(node);p.right=new(node);p.left.value=12;p.right=p.left;if p.right.value==12{println("pass")}`},
+		{"self", `p.left=&node{data:cell(8)};p.left=p.left;p=p;if *p.left.data==8{println("pass")}`},
+		{"operand order", `p.data=cell(17);p=&node{value:*p.data,left:&node{data:cell(*p.data+1)},data:cell(*p.data+2)};if p.value==17 && *p.left.data==18 && *p.data==19{println("pass")}`},
+		{"take leaf", `p.left=new(node);p.left.data=cell(1);q:=p.left.data;p.left=new(node);add(q);if *q==2{println("pass")}`},
+		{"rehome", `p.data=cell(17);p=&node{left:&node{data:p.data}};if *p.left.data==17{println("pass")}`},
+		{"move and read", `p.left=&node{data:cell(9)};q:=p.left.data;p.left=&node{value:*q};add(q);if *q+p.left.value==19{println("pass")}`},
+		{"last loan", `p.left=&node{data:cell(7)};q:=p.left.data;add(q);p.left=&node{value:*p.left.data};if p.left.value==8{println("pass")}`},
+		{"array", `var a [3]*node;a[1]=&node{data:cell(9)};p.data=cell(3);a[1]=p;if *a[1].data==3{println("pass")}`},
+		{"inner iteration", `p.value=0;for i:=range 97{q:=&node{data:cell(i)};q=&node{value:*q.data};p.value+=q.value};if p.value==97*48{println("pass")}`},
+		{"live leaf", `p.left=&node{data:cell(13)};p.right=&node{data:cell(7)};q:=p.left;p=&node{value:*p.right.data};if *q.data+p.value==20{println("pass")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", tree+"func main(){p:=new(node);"+tc.body+"}")
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
 }

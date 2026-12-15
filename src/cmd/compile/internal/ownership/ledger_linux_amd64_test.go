@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -219,6 +219,26 @@ func TestOwnershipLedger(t *testing.T) {
 			counts := make([]int, n)
 			var retired uint64
 			stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+				if name == "take" {
+					// Each batch removes all its elements in reverse order.
+					want := retired ^ 255
+					if g.size != 8 || v != want || g.id != want+1 {
+						t.Fatalf("pop %d: generation %+v with payload %d, want %d", retired, g, v, want)
+					}
+					retired++
+					return
+				}
+				if name == "recordreplace" {
+					// First replace the old parent and child. Promote the
+					// new child, then retire it at the loop backedge.
+					round := retired / 4
+					k := [4]uint64{1, 0, 2, 3}[retired%4]
+					if g.id != round*4+k+1 || g.size != 8 || v != round+k {
+						t.Fatalf("retirement %d: generation %+v with value %d", retired, g, v)
+					}
+					retired++
+					return
+				}
 				if name == "recordparse" {
 					// Continue and fallthrough must retire both fields,
 					// even when the tail has moved into a new binding.
@@ -287,6 +307,12 @@ func TestOwnershipLedger(t *testing.T) {
 			t.Logf("%d generations, %d resizes, peaks of %d objects and %d bytes", stats.acquired, stats.resizes, stats.peakObjects, stats.peakBytes)
 			if name == "sharedread" && (stats.acquired != 2 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
 				t.Fatalf("shared call storage: %+v", stats)
+			}
+			if name == "take" && (retired != 1<<16 || stats.peakObjects != 256 || stats.peakBytes != 2048 || stats.resizes != 0) {
+				t.Fatalf("pop and reuse: %+v", stats)
+			}
+			if name == "recordreplace" && (retired != 1<<18 || stats.peakObjects != 4 || stats.peakBytes != 32 || stats.resizes != 0) {
+				t.Fatalf("record replacement: %+v", stats)
 			}
 			if name == "recordparse" && (retired != 1<<16 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
 				t.Fatalf("unexpected record footprint %+v", stats)
@@ -509,5 +535,45 @@ func main(){
 			t.Fatalf("batch storage %+v: %v", stats, err)
 		}
 		t.Logf("%d results, peak %d objects and %d bytes", retired, stats.peakObjects, stats.peakBytes)
+	}
+}
+
+// Each replacement must retire the old growth record before the next
+// iteration starts. The source length can be zero while its capacity
+// still refers to live heap storage.
+func TestRecordGrowthRetirement(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", sliceRecordDecl+`
+func main(){
+	for i:=range 257{
+		p:=new(Item)
+		p.Data=append(p.Data,byte(i))
+		p.Data=p.Data[:0]
+		p=new(Item)
+		p.Data=append(p.Data,byte(i+1))
+		if head(p.Data)!=byte(i+1){return}
+		p=new(Item)
+		if len(p.Data)!=0{return}
+	}
+	println("ok")
+}`)
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+			want := byte(g.id / 2)
+			if g.size < 8 || v != uint64(want) {
+				t.Fatalf("bad generation %+v value %d, want %d", g, v, want)
+			}
+		})
+		if err != nil || stats.acquired != 514 || stats.released != 514 || stats.peakObjects != 1 || !bytes.HasSuffix(out, []byte("ok\n")) {
+			t.Fatalf("slice replacements %+v: %v", stats, err)
+		}
 	}
 }

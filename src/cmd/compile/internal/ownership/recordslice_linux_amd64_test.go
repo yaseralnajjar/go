@@ -89,3 +89,44 @@ func main(){if run()==42{println("pass")}}`)
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 write", 8213)
 	}
 }
+
+// The first buffer belongs to a declaration before the second one.
+// Replacing its parent retires it while both newer buffers remain live.
+func TestRecordFactoryReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, events string
+		sizes              []int
+	}{
+		{"middle", `p:=&Item{Data:leaf.New()};p.Data[1]=17
+	q:=leaf.New();q[2]=9
+	p=&Item{Data:leaf.New(),Value:int(leaf.Sum(p.Data))}
+	p.Data[1]=16
+	return p.Value+int(leaf.Sum(p.Data))+int(leaf.Sum(q))`, "1 2 3 -1 -3 -2 write", []int{16402, 16402, 16402}},
+		{"growing", `p:=&Item{Buf:leaf.Spare()};p.Buf=append(p.Buf,42)
+	p=&Item{Value:int(p.Buf[0]),Data:leaf.New()}
+	return p.Value+int(leaf.Sum(p.Data))`, "1 2 -1 -2 write", []int{8193, 16402}},
+		{"promote", `p:=&Item{Data:leaf.New(),Next:&Item{Data:leaf.New()}}
+	p.Next.Data[0]=42;p=p.Next;return int(leaf.Sum(p.Data))`, "1 2 -1 -2 write", []int{16402, 16402}},
+		{"several", `p:=&Item{Data:leaf.New(),Next:&Item{Buf:leaf.Spare()}}
+	p=&Item{Data:leaf.New()};p.Data[1]=42;return int(leaf.Sum(p.Data))`, "1 2 3 -2 -1 -3 write", []int{16402, 8193, 16402}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/factory.go", fixedLeaf)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type Item struct{Data []leaf.Word;Next *Item;Buf []byte;Value int}
+func run()int{
+	`+tc.body+`
+}
+func main(){if run()==42{println("pass")}}`)
+			checkProfiles(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
+			}
+		})
+	}
+}

@@ -9,5 +9,12 @@ import "cmd/compile/internal/types"
 // IsOwnershipSliceMutator reports whether sym changes elements of a
 // checked pointer slice without retaining its header or exposing capacity.
 func IsOwnershipSliceMutator(sym *types.Sym) bool {
-	return sym != nil && sym.Pkg == Pkgs.Runtime && (sym.Name == "ownershipDropPointers" || sym.Name == "ownershipReplacePointer")
+	if sym == nil || sym.Pkg != Pkgs.Runtime {
+		return false
+	}
+	switch sym.Name {
+	case "ownershipDropPointers", "ownershipReplacePointer", "ownershipTakePointer":
+		return true
+	}
+	return false
 }

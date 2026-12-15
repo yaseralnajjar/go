@@ -15,6 +15,30 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "slices.Clone record fields": (
+        "slices",
+        """type item struct{ data []int; next *item }
+        func replace() bool {
+            a:=[]int{17,19}
+            p:=&item{data:slices.Clone(a)}
+            p.data[1]=25
+            p=&item{data:slices.Clone(p.data)}
+            return p.data[0]+p.data[1]==42 && a[1]==19
+        }""",
+        "replace()",
+    ),
+    "constraints.Integer record replacement": (
+        "golang.org/x/exp/constraints",
+        """type node[T constraints.Integer] struct{ data *T; next *node[T] }
+        func cell[T constraints.Integer](n T)*T{return new(n)}
+        func replace[T constraints.Integer](n T) T {
+            p:=&node[T]{data:cell(n)}
+            p=&node[T]{next:&node[T]{data:cell(*p.data+1)}}
+            p=p.next
+            return *p.data
+        }""",
+        "replace(uint64(41))==42 && replace(int8(-1))==0",
+    ),
     "io.ReadFull with multiple readers": (
         "io",
         """type a int

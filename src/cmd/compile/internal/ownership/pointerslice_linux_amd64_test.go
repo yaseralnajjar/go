@@ -20,7 +20,39 @@ func makePage(i int)*page{p:=new(page);p[0]=i;return p}
 	const buildList = `var a []*page
 	for i:=range 5{p:=makePage(i);a=append(a,p)}
 	`
+	const pair = `var a []*page
+	a=append(a,makePage(1))
+	a=append(a,makePage(2))
+	`
 	for _, tc := range []struct{ name, body, want string }{
+		{"take break", `func main(){` + buildList + `
+	for len(a)>0{
+		p:=a[len(a)-1]
+		a=a[:len(a)-1]
+		if p[0]>2{continue}
+		if p[0]==2{break}
+	}
+	if len(a)==2{println("pass")}
+}`, "1 2 3 4 5 -5 -4 -3 write -2 -1"},
+		{"take channel", `func main(){` + pair + `
+	p:=a[len(a)-1]
+	a=a[:len(a)-1]
+	c:=make(chan *page,1)
+	c<-p
+	q:=<-c
+	a=append(a,q)
+	if a[1][0]==2{println("pass")}
+}`, "1 2 write -2 -1"},
+		{"take panic", `func run(){` + pair + `
+	p:=a[len(a)-1]
+	a=a[:len(a)-1]
+	a=append(a,makePage(9))
+	panic(p[0])
+}
+func main(){
+	defer func(){if recover()!=nil{println("pass")}}()
+	run()
+}`, "1 2 3 -2 -3 -1 write"},
 		{"suffix", `func main(){
 	a:=make([]*page,0,4)
 	a=append(a,makePage(1))

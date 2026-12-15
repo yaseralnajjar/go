@@ -663,6 +663,24 @@ func ownershipReplacePointer(s slice, i int, value *notInHeap, size uintptr) {
 	ownershipFree(unsafe.Pointer(old), size)
 }
 
+// Take the last initialized element from private ownership storage.
+// The compiler shortens the header immediately after this call. Slots
+// outside the new length must not retain a previous generation.
+//
+//go:nosplit
+func ownershipTakePointer(s slice) *notInHeap {
+	if s.array == nil || s.len <= 0 || s.len > s.cap {
+		ownershipFatal()
+	}
+	slot := (**notInHeap)(add(s.array, uintptr(s.len-1)*goarch.PtrSize))
+	value := *slot
+	if value == nil {
+		ownershipFatal()
+	}
+	*slot = nil
+	return value
+}
+
 // The caller releases the backing array after its elements.
 //
 //go:nosplit

@@ -15,7 +15,7 @@ import (
 // source is needed again and the copy never needs an independent owner.
 // The forward checker still requires the source to be live at the copy.
 // No changes to evaluation order or to the pointer representation are needed.
-func inferReborrows(fn *ir.Func, owners *ownerMapPlan, effects *effects) map[*ir.Name]loan {
+func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*ir.Name]loan {
 	type candidate struct {
 		place             loan
 		needed, overlap   bool

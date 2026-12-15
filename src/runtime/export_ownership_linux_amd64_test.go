@@ -176,6 +176,11 @@ func OwnershipReplaceCell(cells []*uint64, i int, value *uint64) {
 	ownershipReplacePointer(s, i, (*notInHeap)(unsafe.Pointer(value)), unsafe.Sizeof(*value))
 }
 
+func OwnershipTakeCell(cells []*uint64) *uint64 {
+	s := slice{unsafe.Pointer(unsafe.SliceData(cells)), len(cells), cap(cells)}
+	return (*uint64)(unsafe.Pointer(ownershipTakePointer(s)))
+}
+
 var OwnershipFloat32Bits = ownershipFloat32Bits
 var OwnershipFloat64Bits = ownershipFloat64Bits
 var OwnershipFloat32Value = ownershipFloat32Value

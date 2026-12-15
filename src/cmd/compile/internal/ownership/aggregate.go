@@ -172,7 +172,7 @@ func recordDefinition(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
 // move reattaches a complete subtree without copying its leaves. The
 // existing local slots keep their loan identities and cleanup obligations.
 // Only unconditional assignments in the function body may change the tree.
-func (records localRecords) move(fn *ir.Func, as *ir.AssignStmt) bool {
+func (records localRecords) move(fn *ir.Func, as *ir.AssignStmt, body *ir.Nodes, plan *ownerSlotPlan) bool {
 	if as.Y == nil || as.Y.Type() == nil || !as.Y.Type().IsPtr() || !recordType(as.Y.Type().Elem()) ||
 		len(as.Y.Init()) != 0 || !types.Identical(as.X.Type(), as.Y.Type()) {
 		return false
@@ -195,11 +195,11 @@ func (records localRecords) move(fn *ir.Func, as *ir.AssignStmt) bool {
 			if dst.Defn != as || !recordDecl(as, dst) {
 				return false
 			}
-		} else if old, known := records[dst]; !known || old != nil || len(as.Init()) != 0 {
+		} else if _, known := records[dst]; !known || len(as.Init()) != 0 {
 			return false
 		}
 	case to != nil:
-		if as.Def || len(as.Init()) != 0 || to.children[field] != nil {
+		if as.Def || len(as.Init()) != 0 {
 			return false
 		}
 		for p := to; p != nil; p = p.parent {
@@ -220,11 +220,58 @@ func (records localRecords) move(fn *ir.Func, as *ir.AssignStmt) bool {
 	}
 	child.parent = to
 	if to != nil {
+		to.children[field].retire(fn, body, plan, as)
 		to.children[field] = child
 	} else {
+		records[dst].retire(fn, body, plan, as)
 		records[dst] = child
 	}
 	return true
+}
+
+// Retire only the leaves still attached to the displaced subtree. A
+// child moved into its parent's place has already been detached. Walk
+// the sparse graph iteratively, then emit releases in reverse declaration
+// order, independent of map traversal and field selection order.
+func (r *localRecord) retire(fn *ir.Func, body *ir.Nodes, plan *ownerSlotPlan, at ir.Node) {
+	if r == nil {
+		return
+	}
+	var slots map[*ir.Name]bool
+	work := []*localRecord{r}
+	for len(work) > 0 {
+		last := len(work) - 1
+		n := work[last]
+		work = work[:last]
+		for _, p := range n.fields {
+			switch {
+			case pointer(p.Type()), view(p.Type()):
+				if slots == nil {
+					slots = make(map[*ir.Name]bool)
+				}
+				slots[p] = true
+			case !scalar(p.Type()):
+				reject(at, "cannot determine record leaf storage")
+				return
+			}
+		}
+		for _, child := range n.children {
+			work = append(work, child)
+		}
+	}
+	if len(slots) == 0 {
+		return
+	}
+	for _, p := range slices.Backward(fn.Dcl) {
+		if slots[p] {
+			plan.retire(body, p, at)
+			delete(slots, p)
+			if len(slots) == 0 {
+				return
+			}
+		}
+	}
+	reject(at, "missing local record storage")
 }
 
 // Preserve the source append policy when promoting a field to a local.
@@ -255,7 +302,7 @@ func recordInit(fn *ir.Func, n ir.Node) ir.Node {
 	return n
 }
 
-func lowerLocalRecords(fn *ir.Func, promoted promotedSlices) {
+func lowerLocalRecords(fn *ir.Func, promoted promotedSlices, plan *ownerSlotPlan) {
 	if fn.IsClosure() || fn.Wrapper() || fn.Dupok() && !fn.Type().HasShape() {
 		return
 	}
@@ -280,11 +327,11 @@ func lowerLocalRecords(fn *ir.Func, promoted promotedSlices) {
 		})
 	})
 	for _, list := range slices.Backward(scopes) {
-		lowerRecordScope(fn, list, promoted)
+		lowerRecordScope(fn, list, promoted, plan)
 	}
 }
 
-func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices) {
+func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan *ownerSlotPlan) {
 	var roots localRecords
 	for _, stmt := range *list {
 		as, ok := stmt.(*ir.AssignStmt)
@@ -414,19 +461,22 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices) {
 				initialize(roots[x], as)
 				continue
 			}
-			if roots.move(fn, as) {
+			if roots.move(fn, as, &body, plan) {
 				continue
 			}
 			// Publish a new subtree only after all literal operands
 			// have observed the pre-assignment state.
 			if !as.Def && len(as.Init()) == 0 && recordAllocation(as.Y) {
 				if x := recordLocal(fn, as); x != nil {
-					if old, known := roots[x]; known && old == nil {
+					if old, known := roots[x]; known {
 						roots[x] = initialize(newRecord(nil, ir.NewBlockStmt(as.Pos(), nil)), as)
+						old.retire(fn, &body, plan, as)
 						continue
 					}
-				} else if p, key := roots.parent(as.X); p != nil && p.children[key] == nil {
+				} else if p, key := roots.parent(as.X); p != nil {
+					old := p.children[key]
 					p.children[key] = initialize(newRecord(p, ir.NewBlockStmt(as.Pos(), nil)), as)
+					old.retire(fn, &body, plan, as)
 					continue
 				}
 			}

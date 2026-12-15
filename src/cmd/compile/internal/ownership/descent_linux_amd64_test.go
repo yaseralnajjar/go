@@ -5,7 +5,10 @@
 package ownership_test
 
 import (
+	"encoding/json"
 	"internal/abi/ownershipabi"
+	"internal/testenv"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -93,4 +96,55 @@ func walk(p *int,n int)int{
 func worker(c chan int){x:=0;c<-walk(&x,800)}
 func main(){c:=make(chan int);go worker(c);if <-c==320800{println("pass")}}`)
 	checkProfiles(t, dir, "pass\n")
+}
+
+// Count executed checks rather than static call sites. The leaves of a
+// branching recursion returning a literal or a parameter have no successor.
+// Returning a call still requires the entry check, even on the last edge.
+func TestRecursiveCheckPlacement(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func nLeaves(n int)int{if n<=1{return 1};return nLeaves(n/2)+nLeaves(n/2)}
+func sum(n,x int)int{if n<=0{return x};return sum(n-1,x+n)}
+func weight(n,x int)int{if n<=1{return x};return weight(n/2,x)+weight(n/2,x+1)}
+//go:noinline
+func answer()int{return 42}
+func fallback(n int)int{if n<=0{return answer()};return fallback(n-1)+fallback(n-1)}
+func main(){
+	if nLeaves(8)!=8{return}
+	println("tree")
+	if sum(3,0)!=6{return}
+	println("sum")
+	if weight(4,1)!=8{return}
+	println("weight")
+	if fallback(2)!=168{return}
+	println("call")
+}`)
+	const file = "ownership_linux_amd64.go"
+	src := filepath.Join(testenv.GOROOT(t), "src", "runtime", file)
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const entry = "func ownershipStackCheck() {"
+	if strings.Count(string(data), entry) != 1 {
+		t.Fatal("missing stack check")
+	}
+	work := t.TempDir()
+	write(t, work, file, strings.Replace(string(data), entry, entry+`ownershipWrite("+");`, 1))
+	config, err := json.Marshal(map[string]map[string]string{"Replace": {src: filepath.Join(work, file)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, work, "checks.json", string(config))
+	overlay := "-overlay=" + filepath.Join(work, "checks.json")
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		const want = "+++++++tree\n++++sum\n+++weight\n+++++++call\n"
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != want {
+			t.Fatalf("checks %v: %v %q, want %q", flags, err, out, want)
+		}
+	}
 }

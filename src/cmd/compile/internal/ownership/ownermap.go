@@ -5,21 +5,15 @@
 package ownership
 
 import (
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/typecheck"
-	"cmd/compile/internal/types"
 	"go/constant"
 	"slices"
+
+	"cmd/compile/internal/ir"
 )
 
 // With constant keys and unconditional membership changes, each entry
 // of a private map can be represented by an ordinary owner slot. Unlike
 // a copy to a temporary, insertion must always transfer ownership.
-type ownerMapPlan struct {
-	entries map[*ir.Name]bool
-	drops   map[*ir.AssignStmt]*ir.Name
-}
-
 type ownerMap struct {
 	slots map[string]*ir.Name
 	order []string
@@ -32,46 +26,18 @@ func ownerKey(x ir.Node) (string, bool) {
 	return x.Val().ExactString(), true
 }
 
-func bindOwnerSlot(fn *ir.Func, as *ir.AssignStmt, t *types.Type) *ir.Name {
-	slot := fn.NewLocal(as.Pos(), typecheck.LookupNum(".ownershipSlot", len(fn.Dcl)), t)
-	slot.Defn = as
-	as.X, as.Def = slot, true
-	as.PtrInit().Append(ir.NewDecl(as.Pos(), ir.ODCL, slot))
-	return slot
-}
-
-func (plan *ownerMapPlan) remove(body *ir.Nodes, m *ownerMap, k string, at ir.Node) {
+func (plan *ownerSlotPlan) remove(body *ir.Nodes, m *ownerMap, k string, at ir.Node) {
 	slot := m.slots[k]
 	if slot == nil {
 		return
 	}
 	delete(m.slots, k)
-	// Keep the invalidation visible to ordinary liveness analysis.
-	// Only this exact synthetic statement is a release instruction.
-	as := ir.NewAssignStmt(at.Pos(), slot, ir.NewNilExpr(at.Pos(), slot.Type()))
-	plan.drops[as] = slot
-	body.Append(typecheck.Stmt(as))
+	plan.retire(body, slot, at)
 }
 
-func (c *checker) dropMapEntry(as *ir.AssignStmt, p *ir.Name) ir.Node {
-	if c.depth != 1 || as.X != p || c.frame != nil || c.live[p] != 1 {
-		reject(as, "map deletion requires an owned entry in the function body")
-		return as
-	}
-	_, i, ok := c.move(as, p)
-	if !ok {
-		return as
-	}
-	if i < 0 {
-		return ir.NewBlockStmt(as.Pos(), nil)
-	}
-	c.heap = slices.Delete(c.heap, i, i+1)
-	return freePointer(as.Pos(), p)
-}
-
-func lowerOwnerMaps(fn *ir.Func) *ownerMapPlan {
+func lowerOwnerMaps(fn *ir.Func, plan *ownerSlotPlan) {
 	if fn.Dupok() || fn.IsClosure() || fn.Type().HasShape() {
-		return nil
+		return
 	}
 	var maps map[*ir.Name]*ownerMap
 	for _, stmt := range fn.Body {
@@ -135,9 +101,9 @@ func lowerOwnerMaps(fn *ir.Func) *ownerMapPlan {
 		})
 	}
 	if len(maps) == 0 {
-		return nil
+		return
 	}
-	plan := &ownerMapPlan{entries: make(map[*ir.Name]bool), drops: make(map[*ir.AssignStmt]*ir.Name)}
+	plan.entries = make(map[*ir.Name]bool)
 	lookup := func(x ir.Node) *ownerMap { p, _ := x.(*ir.Name); return maps[p] }
 	var edit func(ir.Node, ir.Node) ir.Node
 	edit = func(n, parent ir.Node) ir.Node {
@@ -249,5 +215,4 @@ func lowerOwnerMaps(fn *ir.Func) *ownerMapPlan {
 		body.Append(edit(stmt, nil))
 	}
 	fn.Body = body
-	return plan
 }

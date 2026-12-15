@@ -146,7 +146,7 @@ func checkedPointerCut(fn *ir.Func, f *forwardFlow, p *flowPoint, next ir.Node, 
 // Reconstruct the lexical drop order from the lowered control flow. The
 // pointer array and its elements form a single obligation at every join.
 // Verify each paired operation without relying on the emitter's heap list.
-func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
+func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointerTakes) string {
 	var records map[*ir.Name]*ir.Name
 	for x, record := range storage {
 		if !pointerSlice(x.Type()) {
@@ -159,6 +159,9 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 			records = make(map[*ir.Name]*ir.Name)
 		}
 		records[record] = x
+	}
+	if len(records) == 0 && len(takes) != 0 {
+		return "missing pointer slice backing record"
 	}
 	if len(records) == 0 {
 		return ""
@@ -205,9 +208,21 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 	}
 	type state struct{ top *ir.Name }
 	var cuts map[*ir.Name]map[*flowPoint]ir.Node
+	recordCut := func(root *ir.Name, p *flowPoint, split ir.Node) {
+		if cuts == nil {
+			cuts = make(map[*ir.Name]map[*flowPoint]ir.Node)
+		}
+		if cuts[root] == nil {
+			cuts[root] = make(map[*flowPoint]ir.Node)
+		}
+		cuts[root][p] = split
+	}
 	problem := verifyObligations(f, entry, "outstanding pointer slice at exit", func(p *flowPoint, live *state) string {
 		node := f.stmt[p]
 		if as, ok := node.(*ir.AssignStmt); ok {
+			if borrowRuntimeCall(as.Y) == "ownershipTakePointer" && (takes[as] == nil || takes[as] != following(p)) {
+				return "unpaired element transfer"
+			}
 			s, _ := as.X.(*ir.Name)
 			if record := storage[s]; record != nil && records[record] == s {
 				if emptyPointerSlice(as, s) {
@@ -219,7 +234,12 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 					live.top = s
 				} else if _, cut := as.Y.(*ir.SliceExpr); cut {
 					if len(p.pred) != 1 || borrowRuntimeCall(f.stmt[p.pred[0]]) != "ownershipDropPointers" {
-						return "missing suffix release"
+						load := takes.valid(fn, f, p)
+						if load == nil {
+							return "missing suffix release"
+						}
+						delete(takes, load)
+						recordCut(s, p, as.Y.(*ir.SliceExpr).High)
 					}
 				} else {
 					src := pointerAppend(fn, as, record)
@@ -254,13 +274,7 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 			next := following(p)
 			if checkedPointerCut(fn, f, p, next, storage) {
 				root := next.(*ir.AssignStmt).X.(*ir.Name)
-				if cuts == nil {
-					cuts = make(map[*ir.Name]map[*flowPoint]ir.Node)
-				}
-				if cuts[root] == nil {
-					cuts[root] = make(map[*flowPoint]ir.Node)
-				}
-				cuts[root][p] = f.stmt[p.pred[0]].(*ir.AssignStmt).Y
+				recordCut(root, p, f.stmt[p.pred[0]].(*ir.AssignStmt).Y)
 				return ""
 			}
 			if s == nil || len(args) != 2 || args[0] != s || bound(args[1], -1) != s.Type().Elem().Elem().Size() || len(node.Init()) != 0 ||
@@ -278,6 +292,9 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name) string {
 	})
 	if problem != "" {
 		return problem
+	}
+	if len(takes) != 0 {
+		return "unverified element transfer"
 	}
 	for s, points := range cuts {
 		if !validPointerCuts(f, entry, s, points) {
@@ -359,6 +376,9 @@ func invalidatesElement(n ir.Node, s *ir.Name, index int64) bool {
 		as, ok := n.(*ir.AssignStmt)
 		if !ok {
 			return false
+		}
+		if prefixTarget(as) == s {
+			return true
 		}
 		deref, ok := as.X.(*ir.StarExpr)
 		if !ok {

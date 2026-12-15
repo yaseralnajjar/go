@@ -52,6 +52,10 @@ func TestRejectRecordSlice(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"moved", "q:=p;_=head(q.Data);_=p.Data[0]"},
 		{"captured", "f:=func()int{return len(p.Data)};_=f()"},
+		{"replace live view", "p.Data=append(p.Data,2);v:=p.Data;p=new(Item);_=head(v)"},
+		{"replace child view", "p.Next=new(Item);p.Next.Data=append(p.Next.Data,2);v:=p.Next.Data;p=new(Item);_=head(v)"},
+		{"replace deferred", "p.Data=append(p.Data,2);defer head(p.Data);p=new(Item)"},
+		{"replace borrowed", "p.Data=append(p.Data,2);p=&Item{Data:p.Data};_=head(p.Data)"},
 		{"double grow", "p.Data=append(p.Data,3);v:=p.Data;p.Data=append(p.Data,7);_=head(v)"},
 		{"deferred", "defer head(p.Data);p.Data=append(p.Data,7)"},
 		{"traversal", "for range p.Data{p.Data=append(p.Data,7)}"},
@@ -81,4 +85,20 @@ func main(){
 	if head(old)==9 && head(p.Data)==4{println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestReplaceRecordSlice(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"literal", `p=&Item{Seq:int(head(p.Data)),Data:[]byte{3}};if p.Seq==1&&head(p.Data)==3{println("ok")}`},
+		{"grown", `p.Data=append(p.Data,2,3);p=&Item{Seq:len(p.Data)};if p.Seq==3&&len(p.Data)==0{println("ok")}`},
+		{"truncated", `p.Data=append(p.Data,2,3);p.Data=p.Data[:0];p=new(Item);if p.Data==nil{println("ok")}`},
+		{"promote", `p.Data=append(p.Data,2,3);p.Next=new(Item);p.Next.Data=append(p.Next.Data,p.Data...);p=p.Next;if head(p.Data)==1&&len(p.Data)==3{println("ok")}`},
+		{"empty", `p.Next=new(Item);if p.Next.Data!=nil{return};p.Next=new(Item);if p.Next.Data==nil{println("ok")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", sliceRecordDecl+"func main(){p:=&Item{Data:[]byte{1}};"+tc.body+"}")
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
 }

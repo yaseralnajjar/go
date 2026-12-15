@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v46 | Required for wider use |
+| Area | Available in v47 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,14 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Replacement and element transfers on v47.** The [record tests](aggregate_linux_amd64_test.go) cover replacing a root, promoting its child, branch-dependent moves and failure at different points in evaluation. The [sparse tree fuzzer](recordretire_internal_test.go) compared the selected leaves with a separate path model in 250,000 executions. The [allocation ledger](ledger_linux_amd64_test.go) verified the payload and order of 262,144 releases with at most four live objects and 32 payload bytes. The design draws on [rustc's per-field cleanup](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/elaborate_drops.rs).
+
+For a [last-element move](pointertake_test.go), the slice ceases to own that element, as in [Vec::pop](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/alloc/src/vec/mod.rs). In Go a shortened slice can be extended up to capacity. The runtime clears the slot and the compiler prevents exposing it before initialization. [Compiler fuzzers](pointersliceaudit_test.go) for loop guards, truncation and alias lifetimes and the [runtime slot fuzzer](../../../../runtime/ownership_linux_amd64_test.go) each completed 250,000 executions. [Native traces](pointerslice_linux_amd64_test.go) cover transfer through a channel, reuse, loop exits and panic. The ledger verified 65,536 removals in 256 batches with 2,048 payload bytes at peak.
+
+The [stack tests](descent_linux_amd64_test.go) count checks on the recursive path. A full binary tree with eight leaves performed seven checks. Linear descent and a base case that calls a helper retained their entry checks.
+
+Both profiles passed 5,664 distinct tests and subtests without skips. All 127 workloads passed at each GOAMD64 level. The 508 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency run](testdata/compat/linux-amd64-v47-results.json) passed 47 of 48 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Interface calls on v46.** The [receiver inference tests](interfaceparam_test.go) cover private helpers, mutable cursors, value snapshots and transitive effects. The [inference fuzzer](interfaceparam_internal_test.go) checks the worklist against an independent transitive closure over eight parameters. It and the [archive fuzzer](interfacetemplate_internal_test.go) completed 250,000 executions each. The source reader tracks referenced definitions by function and receiver type, a pattern also used by [rustc's collector](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_monomorphize/src/collector.rs).
 

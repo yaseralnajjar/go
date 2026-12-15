@@ -148,7 +148,7 @@ func Check(pkg *ir.Package) {
 		return
 	}
 	// Enroll synthesized dispatchers before collecting the checked call graph.
-	ownedMaps := make(map[*ir.Func]*ownerMapPlan)
+	ownerSlots := make(map[*ir.Func]*ownerSlotPlan)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
 			if isClone(fn) {
@@ -159,11 +159,13 @@ func Check(pkg *ir.Package) {
 			lowerLocalClones(fn)
 			lowerReduction(pkg, fn)
 			lowerChains(fn)
-			lowerLocalRecords(fn, promoted)
+			var plan ownerSlotPlan
+			lowerLocalRecords(fn, promoted, &plan)
 			foldMapAliases(fn)
 			lowerMapLiterals(fn)
-			if plan := lowerOwnerMaps(fn); plan != nil {
-				ownedMaps[fn] = plan
+			lowerOwnerMaps(fn, &plan)
+			if plan.entries != nil || plan.drops != nil {
+				ownerSlots[fn] = &plan
 			}
 			lowerLocalInterfaces(fn, traps, false)
 		})
@@ -288,9 +290,9 @@ func Check(pkg *ir.Package) {
 		c.indexFacts(fn)
 		c.late = late
 		c.protocol = protocol
-		c.ownedMaps = ownedMaps[fn]
+		c.ownerSlots = ownerSlots[fn]
 		c.frame = frameBindings(fn)
-		c.reborrows = inferReborrows(fn, c.ownedMaps, c.effects)
+		c.reborrows = inferReborrows(fn, c.ownerSlots, c.effects)
 		if c.frame != nil {
 			// Keep only borrows whose storage the frame audit
 			// can reconstruct independently after escape analysis.
@@ -304,7 +306,7 @@ func Check(pkg *ir.Package) {
 			checkFrameUses(fn, c.frame)
 		}
 		before := base.Errors()
-		if c.frame == nil && c.ownedMaps == nil {
+		if c.frame == nil && c.ownerSlots == nil {
 			c.joined = inferJoinedLoans(fn)
 		}
 		c.localBorrows = localBorrows(fn, c.joined)
@@ -425,7 +427,7 @@ func Check(pkg *ir.Package) {
 				if c.frame == nil && len(c.reborrows) != 0 {
 					c.verifyGrowingViews()
 				}
-				if problem := verifyPointerSlices(fn, c.growing); problem != "" {
+				if problem := verifyPointerSlices(fn, c.growing, c.takes); problem != "" {
 					reject(fn, "pointer slice verification failed: "+problem)
 				}
 			}
@@ -532,13 +534,14 @@ func Check(pkg *ir.Package) {
 }
 
 type checker struct {
+	takes        pointerTakes
 	packetSlices map[*ir.AssignStmt]packetView
 	promoted     promotedSlices
 	tables       frozenTables
 	strings      snapshotDefs // snapshots and borrowed string results
 	listRoots    map[*ir.Name][]*ir.Name
 	stringRoots  map[*ir.Name]*ir.Name // storage backing each immutable view
-	ownedMaps    *ownerMapPlan
+	ownerSlots   *ownerSlotPlan
 	factoryCalls []*ir.CallExpr
 	localBorrows map[*ir.Name]ir.OwnershipLocalBorrow
 	reborrows    map[*ir.Name]loan
