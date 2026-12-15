@@ -83,38 +83,41 @@ func lowerRecordFactories(pkg *ir.Package) {
 		return
 	}
 	for _, fn := range pkg.Funcs {
-		calls := make(map[*ir.CallExpr]bool)
-		for _, stmt := range fn.Body {
-			as, ok := stmt.(*ir.AssignStmt)
-			if !ok || !as.Def || as.Y == nil {
-				continue
+		r := recordCalls{fields, make(map[*ir.CallExpr]bool)}
+		ir.Visit(fn, func(n ir.Node) {
+			statementLists(n, func(list *ir.Nodes) {
+				for _, stmt := range *list {
+					r.statement(fn, stmt)
+				}
+			})
+			// Replace only reads. Rewriting a field in an address or
+			// assignment target would manufacture an invalid place.
+			switch n := n.(type) {
+			case *ir.IfStmt, *ir.SwitchStmt, *ir.ForStmt:
+				for _, v := range n.Init() {
+					if as, ok := v.(*ir.AssignStmt); ok && as.Def && fields[directTarget(as.Y)] != nil {
+						r.statement(fn, as)
+					}
+				}
+			case *ir.UnaryExpr:
+				if n.Op() == ir.OLEN || n.Op() == ir.OCAP {
+					r.project(&n.X)
+				}
+			case *ir.IndexExpr:
+				if n.Op() == ir.OINDEX {
+					r.project(&n.X)
+				}
 			}
-			f := fields[directTarget(as.Y)]
-			if f == nil {
-				continue
-			}
-			call := as.Y.(*ir.CallExpr)
-			x := recordLocal(fn, as)
-			if x == nil || x.Defn != as || !recordDecl(as, x) || !types.Identical(x.Type(), call.Type()) || len(call.Init()) != 0 || call.GoDefer {
-				continue
-			}
-			pos := call.Pos()
-			call.SetType(f.Type)
-			calls[call] = true
-			key := ir.NewStructKeyExpr(pos, f, call)
-			lit := ir.NewCompLitExpr(pos, ir.OSTRUCTLIT, x.Type().Elem(), ir.Nodes{key})
-			lit.SetTypecheck(1)
-			as.Y = ir.NewAddrExpr(pos, lit)
-		}
+		})
 
-		// A call discarded as a statement would leak its allocation. A
-		// function value would also expose the original calling convention.
+		// A function value or an unhandled call would expose the
+		// original calling convention without its drop obligation.
 		var audit func(ir.Node, ir.Node) bool
 		audit = func(n, parent ir.Node) bool {
 			if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && fields[x.Func] != nil {
 				call, ok := parent.(*ir.CallExpr)
-				if !ok || !calls[call] || call.Fun != x {
-					reject(n, "record factory requires a direct local declaration")
+				if !ok || !r.lowered[call] || call.Fun != x {
+					reject(n, "record factory requires a local declaration, direct field read or discard")
 					return true
 				}
 			}
@@ -126,4 +129,70 @@ func lowerRecordFactories(pkg *ir.Package) {
 			}
 		}
 	}
+}
+
+type recordCalls struct {
+	fields  map[*ir.Func]*types.Field
+	lowered map[*ir.CallExpr]bool
+}
+
+func (r recordCalls) lower(n ir.Node) (*ir.CallExpr, *types.Field) {
+	f := r.fields[directTarget(n)]
+	if f == nil {
+		return nil, nil
+	}
+	call := n.(*ir.CallExpr)
+	if call.GoDefer || len(call.Init()) != 0 || call.IsDDD || len(call.KeepAlive) != 0 || call.DeferAt != nil {
+		return nil, nil
+	}
+	call.SetType(f.Type)
+	r.lowered[call] = true
+	return call, f
+}
+
+// A read of the only initialized field can use the slice directly.
+func (r recordCalls) project(slot *ir.Node) {
+	sel, ok := (*slot).(*ir.SelectorExpr)
+	if !ok || sel.Op() != ir.ODOTPTR || len(sel.Init()) != 0 || sel.Prealloc != nil || sel.Selection == nil ||
+		r.fields[directTarget(sel.X)] != sel.Selection || !types.Identical(sel.Type(), sel.Selection.Type) {
+		return
+	}
+	if call, _ := r.lower(sel.X); call != nil {
+		*slot = call
+	}
+}
+
+// A discarded record owns exactly its initialized field. The temporary
+// planner puts the call in a drop scope. For a complete record binding,
+// rebuild the literal where the local record splitter can check it.
+func (r recordCalls) statement(fn *ir.Func, stmt ir.Node) {
+	as, ok := stmt.(*ir.AssignStmt)
+	if !ok {
+		r.lower(stmt)
+		return
+	}
+	if as.Y == nil {
+		return
+	}
+	if !as.Def && ir.IsBlank(as.X) && len(as.Init()) == 0 {
+		r.lower(as.Y)
+		return
+	}
+	x := recordLocal(fn, as)
+	if !as.Def || x == nil || x.Defn != as || !recordDecl(as, x) || !types.Identical(x.Type(), as.Y.Type()) {
+		return
+	}
+	if as.Y.Op() == ir.ODOTPTR {
+		r.project(&as.Y)
+		return
+	}
+	call, f := r.lower(as.Y)
+	if call == nil {
+		return
+	}
+	pos := call.Pos()
+	key := ir.NewStructKeyExpr(pos, f, call)
+	lit := ir.NewCompLitExpr(pos, ir.OSTRUCTLIT, x.Type().Elem(), ir.Nodes{key})
+	lit.SetTypecheck(1)
+	as.Y = ir.NewAddrExpr(pos, lit)
 }

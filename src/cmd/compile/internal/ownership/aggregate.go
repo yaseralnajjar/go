@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -237,12 +239,54 @@ func (s promotedSlices) bind(fn *ir.Func, as *ir.AssignStmt, t *types.Type) *ir.
 	return x
 }
 
+// Initializer variables belong to the whole control statement. Give
+// the record splitter the same lexical block as stmt would create
+// later, so declarations dominate the condition and all exit edges.
+func recordInit(fn *ir.Func, n ir.Node) ir.Node {
+	switch n.Op() {
+	case ir.OIF, ir.OSWITCH, ir.OFOR:
+		for _, v := range n.Init() {
+			if as, ok := v.(*ir.AssignStmt); ok && recordDefinition(fn, as) != nil {
+				body := append(ir.TakeInit(n), n)
+				return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body))
+			}
+		}
+	}
+	return n
+}
+
 func lowerLocalRecords(fn *ir.Func, promoted promotedSlices) {
 	if fn.IsClosure() || fn.Wrapper() || fn.Dupok() && !fn.Type().HasShape() {
 		return
 	}
+	// Split inner scopes first. Each table describes just the records
+	// declared in that scope. A move can reattach subtrees within one
+	// table, never out of a conditional arm or across a loop backedge.
+	// A later pass over the outer scope still sees all projections of
+	// its own records, including the operands of inner initializers.
+	var scopes []*ir.Nodes
+	ir.Visit(fn, func(n ir.Node) {
+		statementLists(n, func(list *ir.Nodes) {
+			containsRecord := false
+			for i, stmt := range *list {
+				(*list)[i] = recordInit(fn, stmt)
+				if as, ok := stmt.(*ir.AssignStmt); ok && recordDefinition(fn, as) != nil {
+					containsRecord = true
+				}
+			}
+			if containsRecord {
+				scopes = append(scopes, list)
+			}
+		})
+	})
+	for _, list := range slices.Backward(scopes) {
+		lowerRecordScope(fn, list, promoted)
+	}
+}
+
+func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices) {
 	var roots localRecords
-	for _, stmt := range fn.Body {
+	for _, stmt := range *list {
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok {
 			continue
@@ -260,7 +304,7 @@ func lowerLocalRecords(fn *ir.Func, promoted promotedSlices) {
 	// A pointer receiver needs one addressable record across calls.
 	// Keep those roots intact and let the scalar-field checker verify
 	// their initializers and method bodies instead of splitting fields.
-	ir.VisitList(fn.Body, func(n ir.Node) {
+	ir.VisitList(*list, func(n ir.Node) {
 		call, ok := n.(*ir.CallExpr)
 		if !ok || call.Op() != ir.OCALLFUNC || call.Fun.Op() != ir.OMETHEXPR || len(call.Args) == 0 {
 			return
@@ -359,7 +403,7 @@ func lowerLocalRecords(fn *ir.Func, promoted promotedSlices) {
 		r.initialize(fn, as.Y, &body, edit, promoted)
 		return r
 	}
-	for _, stmt := range fn.Body {
+	for _, stmt := range *list {
 		if as, ok := stmt.(*ir.AssignStmt); ok {
 			if x := recordDefinition(fn, as); roots[x] != nil {
 				for _, init := range as.Init() {
@@ -399,12 +443,12 @@ func lowerLocalRecords(fn *ir.Func, promoted promotedSlices) {
 	}
 	// Declarations created on demand have the lifetime of the record.
 	// Only flatten our own birth blocks, never a source lexical scope.
-	fn.Body = nil
+	*list = nil
 	for _, stmt := range body {
 		if b, ok := stmt.(*ir.BlockStmt); ok && births[b] {
-			fn.Body.Append(b.List...)
+			list.Append(b.List...)
 		} else {
-			fn.Body.Append(stmt)
+			list.Append(stmt)
 		}
 	}
 }

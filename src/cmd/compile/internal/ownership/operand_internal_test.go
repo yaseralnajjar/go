@@ -100,3 +100,54 @@ func FuzzOperandOrder(f *testing.F) {
 		}
 	})
 }
+
+// A scalar index between two calls can be scheduled only when it is a
+// non-trapping read of private storage. Use an independent signed bound
+// test and vary the capacity and width in the imported certificate.
+func FuzzOperandIndex(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("operand.index", "index")
+	word := types.Types[types.TINT64]
+	buf := types.NewSlice(word)
+	field := func(typ *types.Type) *types.Field { return types.NewField(pos, nil, typ) }
+	factory := ir.NewFunc(pos, pos, pkg.Lookup("makeBuffer"), types.NewSignature(nil, nil, []*types.Field{field(buf)}))
+	tick := ir.NewFunc(pos, pos, pkg.Lookup("tick"), types.NewSignature(nil, nil, []*types.Field{field(word)}))
+	consume := ir.NewFunc(pos, pos, pkg.Lookup("consume"), types.NewSignature(nil, []*types.Field{field(word), field(word), field(word)}, nil))
+	saved := typecheck.Target
+	defer func() { typecheck.Target = saved }()
+	facts := make(map[*ir.Func]ir.OwnershipSummary)
+	typecheck.Target = &ir.Package{OwnershipSummaries: facts}
+	for _, i := range []int64{-1, 0, 3, 4, 7, 8, 1 << 62} {
+		f.Add(i, uint64(4), uint64(8), uint64(8), false)
+	}
+	f.Add(int64(3), uint64(4), uint64(8), uint64(8), true)
+	f.Add(int64(1), uint64(4), uint64(8), uint64(1), false)
+	f.Add(int64(0), uint64(1), uint64(1<<48), uint64(8), false)
+	f.Fuzz(func(t *testing.T, index int64, length, capacity, width uint64, dynamic bool) {
+		facts[factory] = ir.OwnershipSummary{Result: fixedSliceResult, SliceLen: length, SliceCap: capacity, ElemBytes: width}
+		call := func(fn *ir.Func) *ir.CallExpr {
+			n := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+			n.SetType(fn.Type().Result(0).Type)
+			return n
+		}
+		var at ir.Node = ir.NewInt(pos, index)
+		if dynamic {
+			at = call(tick)
+		}
+		storage := call(factory)
+		read := ir.NewIndexExpr(pos, storage, at)
+		read.SetType(word)
+		args := ir.Nodes{call(tick), read, call(tick)}
+		plan := temporaryInputs(ir.NewCallExpr(pos, ir.OCALLFUNC, consume.Nname, args))
+		if dynamic || width != 8 || capacity > maxOwnedBytes/8 || length > capacity || index < 0 || index >= int64(length) {
+			if len(plan) != 0 {
+				t.Fatalf("scheduled unproved index %d for %d/%d, width %d", index, length, capacity, width)
+			}
+			return
+		}
+		if len(plan) != 2 || plan[0].slot != &args[0] || plan[1].slot != &args[1] || len(plan[1].inputs) != 1 || plan[1].inputs[0].owner != storage || read.X != storage {
+			t.Fatalf("wrong schedule for index %d into %d/%d", index, length, capacity)
+		}
+	})
+}

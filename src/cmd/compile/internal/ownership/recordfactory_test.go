@@ -44,12 +44,16 @@ func main(){
 
 func TestRejectRecordFactory(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"discard", "leaf.New()"},
+		{"discard function value", "_=leaf.New"},
 		{"indirect", "f:=leaf.New;p:=f();_=len(p.Data)"},
-		{"nested", "_=len(leaf.New().Data)"},
+		{"field address", "p:=&leaf.New().Data;_=p"},
+		{"field assignment", "leaf.New().Data=nil"},
+		{"outside length", "if leaf.New().Data[3]==0{println(1)}"},
+		{"dynamic index", "i:=1;if leaf.New().Data[i]==0{println(1)}"},
+		{"uninitialized projection", "_=len(leaf.New().Extra)"},
 		{"deferred", "defer leaf.New()"},
 		{"goroutine", "go leaf.New()"},
-		{"conditional", "if true{p:=leaf.New();_=len(p.Data)}"},
+		{"escaping conditional", "var p *leaf.Item;if true{p=leaf.New()};_=len(p.Data)"},
 		{"moved", "p:=leaf.New();q:=p;_=q.ID;_=p.ID"},
 		{"escape", "p:=leaf.New();println(p)"},
 		{"capture", "p:=leaf.New();f:=func()int{return p.ID};_=f()"},

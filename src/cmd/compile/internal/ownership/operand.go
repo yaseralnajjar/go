@@ -24,6 +24,19 @@ func (p *operandPlan) scalar(slot *ir.Node) bool {
 		if directTarget(n) == nil || n.(*ir.CallExpr).GoDefer {
 			return false
 		}
+	case ir.OINDEX:
+		// A fresh fixed slice is private to this read. A constant
+		// index below its length cannot trap or depend on a later
+		// call. Capacity alone is insufficient.
+		ix := n.(*ir.IndexExpr)
+		call, ok := ix.X.(*ir.CallExpr)
+		if !ok || len(ix.Index.Init()) != 0 {
+			return false
+		}
+		fact, ok := fixedCallee(call)
+		if !ok || uint64(bound(ix.Index, -1)) >= fact.SliceLen {
+			return false
+		}
 	case ir.ODEREF, ir.OLEN, ir.OCAP:
 	default:
 		return eagerOperands(n, p.scalar)

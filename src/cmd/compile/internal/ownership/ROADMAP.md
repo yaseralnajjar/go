@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v42 | Required for wider use |
+| Area | Available in v43 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,12 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Records and errors on v43.** [Scope splitting](aggregate.go) follows records through branches, loop iterations and control statement initializers. The [release tests](discard_linux_amd64_test.go) include a panic during nested construction after two successful iterations, a continue, a break and direct projections from imported record factories. The [index fuzzer](operand_internal_test.go) compared the evaluation schedule against signed bounds and validated lengths, capacities and element widths in 250,000 executions.
+
+The [result analysis](errorflow.go) propagates static error contracts across multiple packages. An independent search through generated graphs checked 250,000 cases including repeated writes and bare returns. [Recovery tests](erroroutput_test.go) found that a panic during assignment initially lost the old error. Both output slots now retain their named result status. A [tuple audit](errorflow_internal_test.go) rejects altered temporaries, conversions and call metadata before lowering. The [ledger](ledger_linux_amd64_test.go) recorded 65,536 releases at a peak of two owners and 16 payload bytes when tracking successful and failed token pairs. The [digit parser](errorflow_linux_amd64_test.go) required no ownership allocations over 1,048,576 pairs.
+
+Both profiles passed 5,050 distinct tests and subtests without skips. All 116 workloads passed at each GOAMD64 level. The 464 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency run](testdata/compat/linux-amd64-v43-results.json) passed 37 of 38 programs, with the imports of `uuid.MustParse` still unsupported.
 
 **Shared channels on v42.** The [runtime](../../../../runtime/ownership_channels_linux_amd64.go) reserves channel slots using the actual number of shared handles, independently of worker IDs. The [native tests](widechannel_linux_amd64_test.go) exercise 576 handles, cancellation with queued pointer messages and a return after initializing just one of seven slots. Both profiles released two payloads, the queue and then the table. The [runtime tests](../../../../runtime/ownership_waitq_linux_amd64_test.go) reached 65,538 entries and distinguished indices with matching low 16 bits at one, two and four CPUs with and without the race detector. The selector fuzzer ran 250,000 executions.
 

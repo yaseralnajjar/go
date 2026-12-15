@@ -258,6 +258,22 @@ cases = {
         }""",
         "empty()",
     ),
+    "errors.New across named results": (
+        "errors",
+        """func parse(c byte) (digit int, err error) {
+            if c<'0' || c>'9' {err=errors.New("digit");return}
+            digit=int(c-'0')
+            return
+        }
+        func read(c byte)(int,error){return parse(c)}
+        func check() bool {
+            n,e:=read('7')
+            if n!=7 || e!=nil {return false}
+            v,f:=read('A')
+            return v==0 && f!=nil && f.Error()=="digit"
+        }""",
+        "check()",
+    ),
     "uuid.MustParse": (
         "github.com/google/uuid", "",
         'uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8") == uuid.NameSpaceDNS',

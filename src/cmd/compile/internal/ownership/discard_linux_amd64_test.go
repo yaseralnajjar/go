@@ -18,6 +18,12 @@ func TestDiscardedLifetimes(t *testing.T) {
 	const frameData = `package leaf
 //go:noinline
 func Data()[]int{return make([]int,512,512)}`
+	// A factory with an argument keeps a real allocation even when
+	// each read has a constant offset. Check releases in both profiles.
+	const recordData = `package leaf
+type Item struct{Data []byte; Extra []uint16}
+func New(i int)*Item{return &Item{Data:make([]byte,3,8213)}}
+func More(i int)*Item{return &Item{Extra:make([]uint16,2,4097)}}`
 	overlay := ledgerOverlay(t)
 	for _, tc := range []struct {
 		name, leaf, body string
@@ -25,6 +31,32 @@ func Data()[]int{return make([]int,512,512)}`
 		values           []uint64
 		peak             uint64
 	}{
+		{"record iterations", recordData, `func main(){
+            for i:=range 3 {
+                x:=leaf.New(i)
+                x.Data[0]=byte(i+1)
+                if i==0{continue}
+                leaf.More(17)
+                if i==1{break}
+            }
+            _=leaf.New(42)
+            println("pass")
+        }`, []generation{{1, 8213}, {3, 8194}, {2, 8213}, {4, 8213}}, []uint64{1, 0, 2, 0}, 2},
+		{"record projection", recordData, `func main(){
+            if leaf.New(42).Data[1]!=0{return}
+            if cap(leaf.More(17).Extra)==4097{println("pass")}
+        }`, []generation{{1, 8213}, {2, 8194}}, []uint64{0, 0}, 1},
+		{"partial record", exportingFactory, `type Node struct{a *int; child *Node}
+        func run()(n int){
+            defer func(){if recover()!=nil{n+=10}}()
+            for i:=range 3{
+                x:=&Node{a:leaf.Cell(i+1),child:&Node{a:leaf.Cell(2-i)}}
+                n+=*x.a+*x.child.a
+            }
+            return
+        }
+        func main(){if run()==20{println("pass")}}`,
+			[]generation{{2, 8}, {1, 8}, {4, 8}, {3, 8}, {6, 8}, {5, 8}}, []uint64{3, 2, 2, 3, 0, 4}, 2},
 		{"propagate", frameData, `func read(k int)int{
 			a:=leaf.Data()
 			a[0]=11

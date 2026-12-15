@@ -271,7 +271,7 @@ func read() int {
 }
 ```
 
-When a local record's identity is never observed, [field promotion](aggregate.go) represents each accessed field or constant array index with a separate local. The compiler follows allocations in the source and keeps a sparse table of paths. It never recursively expands a type or allocates a compiler table proportional to the array length. A pointer to another record needs a dominating allocation. Moving the pointer to a subtree preserves its existing leaf slots, outstanding borrows and drop order. An unconditional assignment in the function body can move it to a new local, a previously moved local or an empty field or constant array position. A moved path needs a fresh initialization before use. The compiler checks literal operands before publishing the replacement. Whole-record aliases, cycles, variable array indices, slicing an array of owners and overwriting a live subtree remain unsupported.
+When a local record's identity is never observed, [field promotion](aggregate.go) represents each accessed field or constant array index with a separate local. The compiler follows allocations in the source and keeps a sparse table of paths. It never recursively expands a type or allocates a compiler table proportional to the array length. A pointer to another record needs a dominating allocation. Moving the pointer to a subtree preserves its existing leaf slots, outstanding borrows and drop order. An unconditional assignment within the record's declaring block can move it to a new local, a previously moved local or an empty field or constant array position. A moved path needs a fresh initialization before use. The compiler checks literal operands before publishing the replacement. Whole-record aliases, cycles, variable array indices, slicing an array of owners and overwriting a live subtree remain unsupported.
 
 ```go
 p := &node{left: &node{value: 1}}
@@ -280,7 +280,9 @@ p.left = &node{value: 2}
 p.right = q
 ```
 
-A [slice field](recordslice_test.go) can start nil, receive a literal or acquire backing storage from a checked factory. Moving a subtree preserves the field's growth and release obligations. A promoted slice field keeps the source growth policy. Enabling a local append buffer could change the observed capacity after growth from length zero. [Differential tests](recordfactory_test.go) compare length, capacity and contents for 23 starting states. An imported [record factory](recordfactory.go) can return `&T{Data: make([]byte, 2, 4)}` with all other fields at their zero values. The checked call returns the owned slice. The caller reconstructs the remaining fields and checks them like a local literal. A direct declaration is required. Function values, discarded results and observations of record identity would violate this representation. The [release tests](recordslice_linux_amd64_test.go) verify that a borrowing call retains storage while constant-index operations can use scalar slots alone.
+[Local records](recordscope_test.go) can belong to an arm, a loop body or the initializer of an `if`, `switch` or `for`. The compiler splits inner scopes first. This keeps moves of a whole subtree within its own scope and leaves accesses to an enclosing record visible for checking. An initializer lives through the whole statement. A record built inside a loop body starts fresh on each iteration. A later field initializer can panic after earlier fields acquired storage. The [ledger](discard_linux_amd64_test.go) checks that only the acquired fields are released on that path.
+
+A [slice field](recordslice_test.go) can start nil, receive a literal or acquire backing storage from a checked factory. Moving a subtree preserves the field's growth and release obligations. A promoted slice field keeps the source growth policy. Enabling a local append buffer could change the observed capacity after growth from length zero. [Differential tests](recordfactory_test.go) compare length, capacity and contents for 23 starting states. An imported [record factory](recordfactory.go) can return `&T{Data: make([]byte, 2, 4)}` with all other fields at their zero values. The checked call returns the owned slice. The caller reconstructs the remaining fields and checks them like a local literal. A direct field read can consume the initialized slice alone. A discard runs the call and ends its ownership at the statement. Function values and observations of record identity remain unsupported. The [release tests](recordslice_linux_amd64_test.go) verify that a borrowing call retains storage while constant-index operations can use scalar slots alone.
 
 [Tests](aggregate_test.go) exercise nested moves in generic records with integer type parameters, including calls across packages. A type parameter instantiated with an arbitrary pointer cannot supply a concrete field layout. [Release traces](aggregate_linux_amd64_test.go) check normal and exceptional exits after a move and a second allocation at the same path.
 
@@ -619,7 +621,7 @@ The first two calls to `cell` run from left to right. Both results stay live thr
 
 Direct calls returning fresh pointers, owned strings, fixed slices and checked clones can stand alone or be assigned to a blank. A direct call with a scalar result or no result can borrow multiple fresh arguments. [Operand planning](operand.go) preserves call order across scalar arguments. In `combine(cell(1), read(cell(2)), cell(3))`, the first owner survives both subsequent arguments. The call to `read` releases its temporary before `cell(3)` runs. Only the computed scalar leaves the nested scope. Ordinary variable reads stay in the original expression.
 
-[Tests](operand_test.go) cover arithmetic, direct dereferences, length and capacity, nested calls, simple conditions, multiple returns and parallel assignments to scalar names. A failed right side leaves the original destinations intact. For an outer `&&` or `||`, the compiler evaluates the second operand and its cleanup only along the selected branch. An indexed read of a fresh slice or string can be the entire scalar right side. The planner stops at a possible trap or an unknown evaluation order. Loop posts, deferred calls and goroutine launches have separate checks. [Examples](discard_test.go) · [Release tests](discard_linux_amd64_test.go)
+[Tests](operand_test.go) cover arithmetic, direct dereferences, length and capacity, nested calls, simple conditions, multiple returns and parallel assignments to scalar names. A failed right side leaves the original destinations intact. For an outer `&&` or `||`, the compiler evaluates the second operand and its cleanup only along the selected branch. An indexed read of a fresh slice or string can be the entire scalar right side. An enclosing expression may also use a constant index into a fresh fixed slice when its certificate proves the index below the length. A larger capacity grants no additional reads. The planner stops at a possible trap or an unknown evaluation order. Loop posts, deferred calls and goroutine launches have separate checks. [Examples](discard_test.go) · [Release tests](discard_linux_amd64_test.go)
 
 ### Replacing an owned pointer
 
@@ -761,7 +763,25 @@ A binding such as `err := errors.New(text)` can test `err != nil`, compare again
 
 The local representation borrows the original string. A [trace test](snapshot_linux_amd64_test.go) checks that a snapshot remains live until its text is consumed. Taking the address of the error, copying it, capturing it, replacing it or returning it through general interface code requires additional proofs. [Acceptance and rejection cases](errormessage_test.go)
 
-A checked function can return `error` alone or following a scalar or small pointer-free aggregate. Both results must be unnamed. An [exported function](errorresult_test.go) can use the same representation across checked packages. Each return must supply nil or a checked constructor with literal text. A [lowering pass](errorresult.go) represents the error as a string and a presence bit. This distinguishes nil from an empty message. Bind the result in a short declaration, test it against nil and call `Error()` only where the error is present. For example, `v, err := read(x)` can be followed by `if err != nil { println(err.Error()); return }`. A guard that returns on nil also establishes presence for the rest of the block. [Tests](errorresult_test.go) cover short-circuit expressions, invalid aliases and a generic function that would expose the private result representation.
+A checked function can return `error` alone or after a scalar or small pointer-free aggregate. [Inference](errorflow.go) follows local and imported functions through forwarding calls, short declarations, subsequent assignments and named results. Each path must lead to nil or a verified constructor with literal text. A recursive group cannot certify itself. The [compiler](errorresult.go) passes static text and a presence bit in place of the interface. Even `errors.New("")` sets the bit.
+
+```go
+func decode(b byte) (digit int, err error) {
+    if b < '0' || b > '9' {
+        err = errors.New("invalid digit")
+        return
+    }
+    return int(b - '0'), nil
+}
+
+func read(b byte) (int, error) {
+    return decode(b)
+}
+```
+
+After `n, err := read(b)`, callers can test `err != nil` and read `err.Error()` along the non-nil edge. The [guard check](errorguard.go) also follows short-circuit expressions and the surviving path after a return, break or continue. A second `n, err = read(c)` needs its own check. A write anywhere inside a loop can invalidate an outer proof on the next iteration. The [tests](errorflow_test.go) cover reused bindings and guards, shadowing, discarded results and forwarding across three packages.
+
+[Named results](erroroutput.go) start at zero. An interrupted assignment leaves the last complete pair available to the recovering frame. An explicit discard still executes the call and its argument effects once. The representation excludes dynamic error payloads, address-taking, aliases that expose identity, closure capture, indirect calls and unchecked access to the message.
 
 ### Exceptional exits
 
@@ -932,11 +952,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v42-results.json) accepted 36 of 37 programs, including `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 37 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v43-results.json) accepted 37 of 38 programs, including named error results from `errors.New`, `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 38 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 114 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 456 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 116 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 464 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v42-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v42-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v42-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v42-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v43-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v43-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v43-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v43-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -987,6 +1007,24 @@ for w in pipeline wideselect queues
 do
     taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload "$w" --samples 201
     taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload "$w" --samples 201 --baseline-ownership-go "$BASELINE_GO"
+done
+```
+
+The [parser](testdata/bench/errorflow/main.go) decodes 1,048,576 two-digit numbers through three calls. Half succeed. The first digit fails in one quarter of calls and the second digit fails in the other quarter. The [paired token workload](testdata/bench/recordparse/main.go) visits 32,768 nested records. Half the iterations take an error exit. In the rest it moves the tail into a new binding before reading it. The table reports 201 alternating samples per mode and 95% confidence intervals for median process wall time.
+
+| Workload | Mode | Median wall ms (95% CI) | p95 ms | p99 ms | Median CPU ms | CPU % | Median peak KiB | Iterations/s | Median compile ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [errorflow](testdata/bench/results/linux-amd64-v43-errorflow.json) | Ordinary | 15.74 (15.620–15.881) | 20.28 | 56.59 | 14.05 | 87.7 | 6,220 | 66,636,434 | 10.64 |
+| [errorflow](testdata/bench/results/linux-amd64-v43-errorflow.json) | Ownership | 7.85 (7.381–7.900) | 9.04 | 10.83 | 6.70 | 87.5 | 24 | 133,619,966 | 11.56 |
+| [recordparse](testdata/bench/results/linux-amd64-v43-recordparse.json) | Ordinary | 2.12 (2.074–2.556) | 3.44 | 5.46 | 1.65 | 70.7 | 2,252 | 15,422,834 | 9.82 |
+| [recordparse](testdata/bench/results/linux-amd64-v43-recordparse.json) | Ownership | 1.42 (1.416–1.430) | 1.61 | 2.44 | 0.68 | 49.3 | 32 | 22,998,735 | 10.44 |
+
+On this host the checked parser took about half the median wall time of ordinary Go, and the paired token workload took about two thirds. Median compilation cost rose by 0.92 ms and 0.62 ms respectively. These measurements include process startup. The harness samples the Linux RSS high-water mark after exec and can miss short peaks. The allocation ledger tracks logical payload bytes separately.
+
+```sh
+for w in errorflow recordparse
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 201
 done
 ```
 

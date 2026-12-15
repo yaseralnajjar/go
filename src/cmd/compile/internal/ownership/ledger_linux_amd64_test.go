@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -219,6 +219,17 @@ func TestOwnershipLedger(t *testing.T) {
 			counts := make([]int, n)
 			var retired uint64
 			stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+				if name == "recordparse" {
+					// Continue and fallthrough must retire both fields,
+					// even when the tail has moved into a new binding.
+					i := retired / 2
+					k := 1 - retired%2
+					if g.id != 2*i+k+1 || g.size != 8 || v != i+k {
+						t.Fatalf("drop %d: generation %+v with value %d", retired, g, v)
+					}
+					retired++
+					return
+				}
 				if name == "nestedargs" {
 					// Two iterations perform seven calls to cell. The
 					// nested argument dies before the final argument
@@ -274,6 +285,9 @@ func TestOwnershipLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("%d generations, %d resizes, peaks of %d objects and %d bytes", stats.acquired, stats.resizes, stats.peakObjects, stats.peakBytes)
+			if name == "recordparse" && (retired != 1<<16 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
+				t.Fatalf("unexpected record footprint %+v", stats)
+			}
 			if name == "nestedargs" && (retired != 7<<14 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
 				t.Fatalf("unexpected nested operand footprint %+v", stats)
 			}
