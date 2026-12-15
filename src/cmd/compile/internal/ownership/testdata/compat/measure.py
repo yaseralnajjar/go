@@ -15,6 +15,24 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "io.Reader parameter pairs": (
+        "io",
+        """type a int
+        type b int
+        func (a) Read(p []byte)(int,error){return copy(p,"ab"),nil}
+        func (b) Read(p []byte)(int,error){return copy(p,"xyz"),io.EOF}
+        func both(x,y io.Reader,p []byte)bool{
+            n,e:=io.ReadFull(x,p)
+            if e!=nil||n!=4{return false}
+            n,e=io.ReadFull(y,p)
+            return e==io.ErrUnexpectedEOF&&n==3&&p[3]=='b'
+        }
+        func pairs()bool{
+            p:=make([]byte,4)
+            return both(a(0),b(0),p)&&!both(b(0),a(0),p)&&!both(a(0),a(0),p)
+        }""",
+        "pairs()",
+    ),
     "binary.AppendVarint round trip": (
         "encoding/binary",
         """func check()bool{

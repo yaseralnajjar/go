@@ -25,6 +25,9 @@ func note(p *Batch){if p[0]==0{println("deferred")}}
 // in allocation order. A minus denotes a release at the original address.
 func TestPointerChannelHandoff(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main, events string }{
+		{"unnamed allocation", `q:=<-c;if q[0]!=0{println("bad")}`, "c<-new(batch.Batch)", "A 1 B -1 -B write -A"},
+		{"direct factory", `q:=<-c;if q[0]!=42{println("bad")}`, "c<-batch.New(42)", "A 1 B -1 -B write -A"},
+		{"worker temporary", "c<-New(42)", `q:=<-c;if q[0]!=42{println("bad")}`, "A B 1 -B write -1 -A"},
 		{"round trip", "q:=<-c;q[2047]=q[0]+1;c<-q", "p:=batch.New(40);c<-p;r:=<-c;if r[0]+r[2047]!=81{println(\"bad\")}", "A 1 B write -1 -B -A"},
 		{"guarded receive", "p,ok:=<-c;if ok{_=p[0]}", "p:=batch.New(1);c<-p", "A 1 B -1 -B write -A"},
 		{"imported returned owner", "q:=<-c;q[0]++;c<-q", "p:=batch.New(1);q:=batch.Keep(p);c<-q;r:=<-c;if r[0]!=2{println(\"bad\")}", "A 1 B write -1 -B -A"},
@@ -105,7 +108,7 @@ func checkOwnershipMappingTrace(t *testing.T, app, want string, payloadSizes ...
 
 func TestPointerChannelRejections(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main, want string }{
-		{"unnamed allocation", "q:=<-c;_=q[0]", "c<-new(batch.Batch)", "pointer send requires a named heap owner"},
+		{"direct local", "q:=<-c;_=q[0]", "var x batch.Batch;c<-&x", "pointer send requires a named heap owner"},
 		{"new on private channel", "q:=<-c;_=q[0]", "d:=make(chan *batch.Batch,1);p:=new(batch.Batch);d<-p;c<-p", "cannot move a borrow or a moved owner"},
 		{"refill continue", "q:=<-c;_=q[0]", "p:=new(batch.Batch);for i:=range 2{c<-p;if i==0{continue};p=<-c}", "cannot move an enclosing owner across a loop backedge"},
 		{"refill break", "q:=<-c;_=q[0]", "p:=new(batch.Batch);for i:=range 2{c<-p;if i==0{break};p=<-c};_=p[0]", "expected a live owner or borrowed parameter"},
@@ -119,7 +122,7 @@ func TestPointerChannelRejections(t *testing.T) {
 		{"deferred read before send", "q:=<-c;_=q[0]", "p:=new(batch.Batch);defer func(){_=p[0]}();c<-p", "cannot move an owner borrowed by defer"},
 		{"unsupported deferred writer before move", "q:=<-c;_=q[0]", "p:=new(batch.Batch);defer func(){p[0]=1}();q:=p;c<-q", "defer requires a named function"},
 		{"new with initializer", "q:=<-c;_=q[0]", "var v batch.Batch;p:=new(v);c<-p", "pointer binding requires a fresh owner"},
-		{"factory", "q:=<-c;_=q[0]", "c<-batch.New(1)", "pointer send requires a named heap owner"},
+		{"unbound relay", "q:=<-c;_=q[0]", "p:=batch.New(1);c<-batch.Keep(p)", "pointer send requires a named heap owner"},
 		{"nil", "q:=<-c;_=q[0]", "c<-nil", "pointer send requires a named heap owner"},
 		{"read after send", "q:=<-c;_=q[0]", "p:=batch.New(1);c<-p;_=p[0]", "expected a live owner"},
 		{"double send", "q:=<-c;_=q[0]", "p:=batch.New(1);c<-p;c<-p", "cannot move a borrow or a moved owner"},

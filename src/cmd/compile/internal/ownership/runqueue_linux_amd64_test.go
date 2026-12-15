@@ -364,10 +364,14 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const child = "ownership_workers_linux_amd64.go"
 	const spawn = "ownershipSpawn(false, tag*ownershipabi.ChildOffset+record)"
 	const nested = "incomplete or duplicate nested worker transitions"
+	const slot = "slot := h.requested"
 	const start = "ownershipPublish(wp)"
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
+		{"duplicate sibling", handoff, slot, slot + ";if entry>=2*ownershipabi.ChildOffset {entry-=ownershipabi.ChildOffset}", "", ""},
+		{"skipped sibling", handoff, slot, slot + ";if entry>ownershipabi.ChildOffset {entry+=ownershipabi.ChildOffset}", "", ""},
+		{"wrong sibling capture", handoff, slot, slot + ";if entry>ownershipabi.ChildOffset {entry++}", "", ""},
 		{"missing child park", child, "ownershipPark(_Grunnable)", "", nested, ""},
 		{"missing child spawn", child, spawn, "", nested, ""},
 		{"duplicate child spawn", child, spawn, spawn + ";" + spawn, nested, ""},
@@ -425,6 +429,12 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 func worker(c chan int){c<-47;c<-99}
 func main(){c:=make(chan int);go worker(c);v:=<-c;if v==47{println("pass")}}
 `
+			if tc.old == slot {
+				program = `package main
+func leaf(c chan int,n int){c<-n}
+func worker(c chan int,n int){go leaf(c,n);go leaf(c,n);go leaf(c,n)}
+func main(){c:=make(chan int);go worker(c,47);v:=<-c;if v==47{println("pass")}}`
+			}
 			if tc.file == child {
 				// Keep the nested spawn reachable even with forwarding enabled.
 				program = `package main

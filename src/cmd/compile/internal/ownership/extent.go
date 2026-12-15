@@ -178,6 +178,26 @@ func (c *checker) logical(n *ir.LogicalExpr) {
 	}
 }
 
+// limitOperands puts the constant on the right without changing
+// evaluation order in the program. A negative limit gives no fact.
+func limitOperands(cmp *ir.BinaryExpr) (ir.Node, ir.Op, int64) {
+	if k := bound(cmp.X, -1); k >= 0 {
+		op := cmp.Op()
+		switch op {
+		case ir.OLT:
+			op = ir.OGT
+		case ir.OLE:
+			op = ir.OGE
+		case ir.OGT:
+			op = ir.OLT
+		case ir.OGE:
+			op = ir.OLE
+		}
+		return cmp.Y, op, k
+	}
+	return cmp.X, cmp.Op(), bound(cmp.Y, -1)
+}
+
 // lengthBounds returns lower bounds on the true and false edges of a
 // length comparison. The caller must account for every change to the
 // header between this test and a use of the bound.
@@ -186,7 +206,8 @@ func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 	if !ok {
 		return nil, 0, 0
 	}
-	length, ok := cond.X.(*ir.UnaryExpr)
+	v, op, k := limitOperands(cond)
+	length, ok := v.(*ir.UnaryExpr)
 	if !ok || length.Op() != ir.OLEN {
 		return nil, 0, 0
 	}
@@ -194,7 +215,7 @@ func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 	if !ok || !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !(x.Type().IsString() && !x.IsClosureVar()) {
 		return nil, 0, 0
 	}
-	return lengthLimit(x, cond.Op(), bound(cond.Y, -1))
+	return lengthLimit(x, op, k)
 }
 
 func lengthLimit(header *ir.Name, op ir.Op, limit int64) (x *ir.Name, yes, no int64) {
@@ -407,8 +428,11 @@ func (c *checker) edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64
 			return
 		}
 		if x == nil {
-			if header := c.stableHeader(n.X); header != nil {
-				x, yes, no = lengthLimit(header, n.Op(), bound(n.Y, -1))
+			v, op, k := limitOperands(n)
+			if buf := c.readGuards[n]; buf != nil {
+				x, yes, no = lengthLimit(buf, op, k)
+			} else if header := c.stableHeader(v); header != nil {
+				x, yes, no = lengthLimit(header, op, k)
 			} else if name, ok := n.X.(*ir.Name); ok && name.Curfn == c.fn && name.Type().IsString() && ir.IsConst(n.Y, constant.String) && ir.StringVal(n.Y) == "" && c.stableString(name) {
 				x, yes, no = lengthLimit(name, n.Op(), 0)
 			}

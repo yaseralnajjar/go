@@ -24,12 +24,12 @@ type temporaryOwners struct {
 	factories []*ir.CallExpr
 }
 
-func (t *temporaryOwners) bind(call *ir.CallExpr) *ir.AssignStmt {
-	if call.Type().IsPtr() {
+func (t *temporaryOwners) bind(v ir.Node) *ir.AssignStmt {
+	if call, ok := v.(*ir.CallExpr); ok && call.Type().IsPtr() {
 		t.factories = append(t.factories, call)
 	}
-	as := ir.NewAssignStmt(call.Pos(), ir.BlankNode, call)
-	bindOwnerSlot(t.fn, as, call.Type())
+	as := ir.NewAssignStmt(v.Pos(), ir.BlankNode, v)
+	bindOwnerSlot(t.fn, as, v.Type())
 	return typecheck.Stmt(as).(*ir.AssignStmt)
 }
 
@@ -38,6 +38,17 @@ func (t *temporaryOwners) bind(call *ir.CallExpr) *ir.AssignStmt {
 func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 	block := func(body ir.Nodes) ir.Node {
 		return typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), body))
+	}
+	switch n := stmt.(type) {
+	case *ir.SendStmt:
+		if freshSend(t.fn, n) {
+			// A private queue and its sends share a lexical scope.
+			return append(t.saveSend(n), n)
+		}
+	case *ir.SelectStmt:
+		if body := t.selectSends(n); body != nil {
+			return ir.Nodes{block(append(body, n))}
+		}
 	}
 	if as, ok := stmt.(*ir.AssignStmt); ok {
 		if inputs := listInputs(t.fn, as); inputs != nil {

@@ -206,7 +206,7 @@ func unified(m posMap, noders []*noder) {
 	r.pkgInit(types.LocalPkg, target)
 
 	readBodies(target, false, nil)
-	if base.Flag.Ownership && types.LocalPkg.Name == "main" && len(target.OwnershipTemplates) != 0 {
+	if base.Flag.Ownership && types.LocalPkg.Name == "main" {
 		instantiateOwnershipTemplates(target)
 	}
 

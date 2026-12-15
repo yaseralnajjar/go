@@ -24,6 +24,7 @@ type childLaunch struct {
 	sites []childSite
 	count int64    // all descendants per invocation, including repeated paths
 	entry *ir.Name // first worker that does more than forward its arguments
+	group bool     // the entire body launches leaf workers
 }
 
 func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) map[*ir.Func]childLaunch {
@@ -126,6 +127,18 @@ func childCounts(plans map[*ir.Func]childLaunch) bool {
 					p.entry = next
 				}
 			}
+			// Every edge contributes at least one worker. Equality
+			// excludes grandchildren. Require the exact statement list
+			// so an intervening operation can never disappear.
+			if len(p.sites) > 1 && p.count == int64(len(p.sites)) && len(fn.Body) == len(p.sites) && fn.Pragma == 0 {
+				p.group = true
+				for i, site := range p.sites {
+					if site.stmt == nil || fn.Body[i] != site.stmt {
+						p.group = false
+						break
+					}
+				}
+			}
 			plans[fn] = p
 			path = path[:len(path)-1]
 		}
@@ -162,6 +175,18 @@ func (w *workerPlan) dispatchSites() []workerSite {
 	}
 	var arms []workerSite
 	for _, site := range w.sites {
+		if site.group {
+			// One logical entry per launch, even when several
+			// siblings invoke the same function. No nested launch
+			// can refer to this record by a global child tag.
+			for i, edge := range w.children[site.target.Func].sites {
+				arm := site
+				arm.base += int64(i) * ownershipabi.ChildOffset
+				arm.target = edge.target
+				arms = append(arms, arm)
+			}
+			continue
+		}
 		start := len(arms)
 		arms = append(arms, site)
 		seen := make(map[*ir.Func]bool)

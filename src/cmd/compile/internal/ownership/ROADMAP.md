@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v56 | Required for wider use |
+| Area | Available in v57 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -19,6 +19,16 @@ The entries below report results at each revision. The original [design assessme
 The [Linux CI run for v53](https://github.com/yaseralnajjar/go/actions/runs/49493168907) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [49538162](https://github.com/yaseralnajjar/go/commit/4953816233a955160cc931842cdc4dc1c7a9b66f). Later revisions require their own runs.
 
 The [Linux CI run for v54](https://github.com/yaseralnajjar/go/actions/runs/49501402563) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [188ae1fb](https://github.com/yaseralnajjar/go/commit/188ae1fb5ae13174435796e2d4ea5e5857b3cef5). Later revisions require their own runs.
+
+**Fresh sends, reader pairs and worker launches on v57.** The [allocation ledger](ledger_linux_amd64_test.go) recorded all 8,192 allocations and releases in 4,096 [selects](testdata/bench/freshselect/main.go). At most three objects and 24 bytes were live in either compiler profile. A panic in the third initializer left exactly two payloads to release in reverse order. The [mapping traces](pointerselect_linux_amd64_test.go) cover cancellation before and after matching, including a scalar winner.
+
+The [reader](../noder/ownershiptemplate.go) reuses a checked body for each ordered tuple of one or two concrete receiver types. Like [rustc's collection of monomorphized items](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_monomorphize/src/collector.rs), the compiler records each instance before following references. The [reader workload](testdata/bench/readerpair/main.go) checked 65,536 pairs with no heap allocations in either profile. [Return proofs](readcount.go) connect the count to the original buffer, even through wrappers. The [branch](extent_test.go), [forwarding](interfaceparam_internal_test.go) and [template](interfacetemplate_internal_test.go) fuzzers each ran 250,000 inputs.
+
+The compiler can remove the forwarding frame when a parent consists solely of [leaf launches](child.go). Each of 129 parents in the [sibling benchmark](testdata/bench/siblings/main.go) launches three children. On Linux/amd64 this reduced the number of mprotect calls from 517 to 388. A [separate count](child_internal_test.go) checked the compiler's decisions on 250,000 generated inputs. The [worker audit](workeraudit.go) rejects changes in launch order and dispatch target.
+
+Both compiler profiles passed 7,019 tests and subtests without skips. All 159 workloads ran at each GOAMD64 level. The 636 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v57-results.json) accepted 72 of 73 programs. The dependencies of `uuid.MustParse` remain unsupported.
+
+The [Linux CI run for v56](https://github.com/yaseralnajjar/go/actions/runs/49519397245) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [f6317086](https://github.com/yaseralnajjar/go/commit/f63170863039ffc728d85efd01eb97d940256a41). Later revisions require their own runs.
 
 **Large frames, deferred recovery and integer encoders on v56.** The [stack contract](../../../../internal/abi/ownershipabi/ownershipabi.go) admits a measured call chain of up to 8 MiB. The [runtime](../../../../runtime/ownership_linux_amd64.go) computes the guard from the read-only startup and recursive budgets. Smaller recursive stacks keep their 1 MiB minimum guard. The [linker](../../../link/internal/ld/ownership.go) restricts calls to the guard calculation and checks it remains a leaf.
 

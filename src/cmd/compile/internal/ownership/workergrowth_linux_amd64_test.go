@@ -338,3 +338,61 @@ func checkStackRuns(t *testing.T, path string, wantSlots, wantRuns, wantOther, w
 	t.Logf("%d guarded stacks, %d reservations, %d releases, %d other mappings", slots, slots-runs*(ownershipabi.InlineWorkers-1), releases, extra)
 	return releases
 }
+
+// Only a pure forwarding parent can disappear. Keep a separate
+// stack for every leaf, even when the same target is launched twice.
+func TestForwardedGroupStacks(t *testing.T) {
+	requireWorkerTrace(t)
+	for _, tc := range []struct {
+		name, pragma, extra string
+		slots               int
+	}{
+		{"forward", "", "", 4},
+		{"noinline", "//go:noinline\n", "", 5},
+		{"work", "", "c<-v+2", 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			receive := ""
+			want := 22
+			if tc.extra != "" {
+				receive = "x:=<-c;total+=x"
+				want += 9
+			}
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+func first(c chan int,v int){c<-v}
+func second(c chan int,v int){c<-v+1}
+%sfunc launch(c chan int,v int){
+    go first(c,v)
+    go second(c,v)
+    go first(c,v)
+    %s
+}
+func main(){
+    c:=make(chan int)
+    go launch(c,7)
+    total:=0
+    for range 3{v:=<-c;total+=v}
+    %s
+    if total==%d{println("ok")}
+}`, tc.pragma, tc.extra, receive, want))
+			for _, cfg := range []struct {
+				flags []string
+				slots int
+			}{
+				{[]string{"-ownership"}, tc.slots},
+				{[]string{"-ownership", "-gcflags=all=-N -l"}, 5},
+				{[]string{"-ownership", "-gcflags=all=-l"}, 5},
+			} {
+				if out, err := build(t, dir, cfg.flags...); err != nil {
+					t.Fatalf("build %v: %v %s", cfg.flags, err, out)
+				}
+				trace := filepath.Join(dir, "trace")
+				if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+					t.Fatalf("%v: %v %q", cfg.flags, err, out)
+				}
+				checkStackRuns(t, trace, cfg.slots, 0, 0, 0)
+			}
+		})
+	}
+}

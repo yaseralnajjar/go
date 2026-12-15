@@ -97,3 +97,105 @@ func main(){b:=make([]byte,3);io.ReadFull(Good(1),b);`+bad+`}`)
 		})
 	}
 }
+
+// The callee may return early, report an error after delivering data,
+// or fill a shorter slice. Only the count proves how far we can index.
+func TestReadCountGuard(t *testing.T) {
+	const source = `package main
+import "io"
+type stream int
+func(stream)Read(p []byte)(int,error){return copy(p,"abcd"),io.EOF}
+func fill(p []byte)(int,error){return io.ReadFull(stream(0),p)}
+func check(p []byte)bool{`
+	for _, tc := range []struct{ name, body string }{
+		{"after early exit", `n,e:=fill(p);if e!=nil||n!=4{return false};return p[3]=='d'`},
+		{"reversed", `n,e:=fill(p);if 4>n||e!=nil{return false};return p[3]=='d'`},
+		{"reversed equality", `n,e:=fill(p);return e==nil&&4==n&&p[3]=='d'`},
+		{"true edge", `n,e:=fill(p);if n>3 && e==nil{return p[3]=='d'};return false`},
+		{"initializer", `if n,e:=fill(p);e==nil&&n>=4{return p[3]=='d'};return false`},
+		{"short circuit", `n,e:=fill(p);return e==nil&&n==4&&p[3]=='d'`},
+		{"second count", `n,e:=fill(p);if n<4{return false};n,e=io.ReadAtLeast(stream(0),p,5);return n==0&&e==io.ErrShortBuffer&&p[3]=='d'`},
+		{"minimum", `n,e:=io.ReadAtLeast(stream(0),p,4);if n<=3||e!=nil{return false};return p[3]=='d'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", source+tc.body+`}
+func main(){
+	p:=make([]byte,4)
+	if check(p[:0])||check(p[:3])||!check(p){return}
+	println("ok")
+}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRejectReadCountGuard(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"overwritten", `n,e:=fill(p);n=4;if n!=4||e!=nil{return false}`},
+		{"initializer", `n,e:=fill(p);if n=4;n!=4||e!=nil{return false}`},
+		{"wrong reversed edge", `n,e:=fill(p);if 4<=n||e!=nil{return false}`},
+		{"wrong edge", `n,e:=fill(p);if n==4||e!=nil{return false}`},
+		{"too small", `n,e:=fill(p);if n<3||e!=nil{return false}`},
+		{"disjunction", `n,e:=fill(p);if n!=4&&e!=nil{return false}`},
+		{"other header", `n,e:=fill(q);if n!=4||e!=nil{return false}`},
+		{"changed header", `n,e:=fill(p);if n!=4||e!=nil{return false};p=p[:0]`},
+		{"substituted count", `n,e:=other(p);if n!=4||e!=nil{return false}`},
+		{"direct read", `n,e:=stream(0).Read(p);if n==0||e!=nil{return false};if p[0]==0{return false};if len(p)<4{return false}`},
+		{"untaken guard", `if len(q)>1 {n,e:=fill(p);if n!=4||e!=nil{return false}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "io"
+type stream int
+func(stream)Read(p []byte)(int,error){return 1,nil}
+func fill(p []byte)(int,error){return io.ReadFull(stream(0),p)}
+func other(p []byte)(int,error){_,e:=fill(p);return 4,e}
+func check(p,q []byte)bool{`+tc.body+`;return p[3]=='d'}
+func main(){p:=make([]byte,0);q:=make([]byte,4);println(check(p,q))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// A safe projection in the read loop does not imply that its caller
+// receives the loop's actual count. Exercise both explicit exits.
+func TestReadCountReturns(t *testing.T) {
+	for _, tc := range []struct {
+		name, early, late string
+		valid             bool
+	}{
+		{"verified", "0", "n", true},
+		{"forged early", "4", "n", false},
+		{"forged late", "0", "4", false},
+		{"capacity", "cap(p)", "n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type stream int
+func(stream)Read(p []byte)(int,error){return 1,nil}
+func read(r stream,p []byte,min int)(n int,e error){
+	if len(p)<min{return `+tc.early+`,nil}
+	for n<min && e==nil{
+		var k int
+		k,e=r.Read(p[n:])
+		n+=k
+	}
+	return `+tc.late+`,e
+}
+func test(p []byte,min int)bool{
+	n,e:=read(0,p,min)
+	if e!=nil||n!=4{return false}
+	return p[3]==0
+}
+func main(){p:=make([]byte,4);if !test(p[:0],4)&&!test(p[:1],1)&&test(p,4){println("ok")}}`)
+			if tc.valid {
+				checkProfiles(t, dir, "ok\n")
+			} else {
+				rejectProfiles(t, dir)
+			}
+		})
+	}
+}

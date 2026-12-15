@@ -163,6 +163,59 @@ func main(){c:=make(chan int);go first(c)}`)
 
 func TestChildSiblings(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"snapshot", `
+func next(x *int)int{*x++;return *x}
+func left(a int,c chan int,b int){c<-100*a+b}
+func right(a int,c chan int,b int){c<-100*b+a}
+func parent(a int,c chan int,b int){go left(a,c,b);go right(a,c,b);go left(a,c,b)}
+func main(){
+    c:=make(chan int)
+    i:=0
+    go parent(next(&i),c,next(&i))
+    if i!=2{return}
+    i=9
+    total:=0
+    for range 3{x:=<-c;total+=x}
+    if total==405{println("ok")}
+}
+`},
+		{"narrow", `
+func first(c chan int,n int){c<-n}
+func second(c chan int,n int){c<-n+100}
+func parent(c chan int,n int){go first(c,n);go second(c,n)}
+func main(){
+    c:=make(chan int)
+    for i:=range uint8(37){go parent(c,int(i))}
+    total:=0
+    for range 74{v:=<-c;total+=v}
+    if total==37*136{println("ok")}
+}
+`},
+		{"interleaved", `
+func first(c chan int,n int){c<-n}
+func second(c chan int,n int){c<-n+100}
+func parent(c chan int,n int){go first(c,n);go second(c,n);go second(c,n)}
+func main(){
+    c:=make(chan int)
+    for i:=range 37{go parent(c,i)}
+    total:=<-c
+    go first(c,9)
+    go parent(c,7)
+    for range 114{v:=<-c;total+=v}
+    if total==37*(3*18+200)+9+221{println("ok")}
+}
+`},
+		{"channels_only", `
+func leaf(c chan int){c<-14}
+func parent(c chan int){go leaf(c);go leaf(c);go leaf(c)}
+func main(){
+    c:=make(chan int)
+    go parent(c)
+    total:=0
+    for range 3{v:=<-c;total+=v}
+    if total==42{println("ok")}
+}
+`},
 		{"twins", `
 func leaf(c chan int,n int){c<-n}
 func parent(c chan int,n int){go leaf(c,n);go leaf(c,n)}

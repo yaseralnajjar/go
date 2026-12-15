@@ -108,6 +108,7 @@ type workerSite struct {
 	field      int // first argument field in the shared capture record
 	target     *ir.Name
 	dictionary ir.Node // static, passed directly by the adapter
+	group      bool    // main publishes all siblings from one capture
 }
 
 // Only the checker-created interval test and the source range may
@@ -252,6 +253,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			call.Fun = entry
 			target = entry.Func
 		}
+		site.group = w.children[target].group && base.Flag.N == 0 && base.Flag.LowerL != 0
 		if len(WorkerParams(target)) != len(args) {
 			if !c.functions[target] || !c.dictionaryArg(call, target, args[0]) {
 				reject(s, "generic worker requires a static dictionary and checked body")
@@ -437,11 +439,28 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	start := w.phases.launch[target.Func]
 	// A short range leaves a gap in the capture record. Pass the
 	// logical slot explicitly so later sites cannot fill that gap.
-	var entry ir.Node = ir.NewInt(pos, site.base)
-	if index != nil {
-		entry = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OADD, entry, typecheck.Conv(index, types.Types[types.TINT])))
+	spawn := func(base int64, compute bool) {
+		var entry ir.Node = ir.NewInt(pos, base)
+		if index != nil {
+			entry = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OADD, entry, typecheck.Conv(index, types.Types[types.TINT])))
+		}
+		init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, compute), entry}, false))
 	}
-	init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, start), entry}, false))
+	if site.group {
+		// Prepare the immutable arguments once. The first child opens
+		// the record. Each later sibling refers to that same record.
+		edges := w.children[target.Func].sites
+		before := len(init)
+		for i := range edges {
+			spawn(site.base+int64(i)*ownershipabi.ChildOffset, false)
+		}
+		if !validGroupSpawns(init[before:], site.base, index, edges) {
+			reject(n, "invalid forwarded worker launches")
+			return n
+		}
+	} else {
+		spawn(site.base, start)
+	}
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
 }
 

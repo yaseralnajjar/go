@@ -260,14 +260,23 @@ func ownershipSpawn(compute bool, entry int) {
 	}
 	// Child launches may interleave with main and may arrive in any
 	// order. Only main initializes capture slots, in increasing order.
-	if getg() == &ownershipMainG {
-		if entry > ownershipabi.MaxWorkerID || slot != 0 && entry <= h.lastEntry {
+	main := getg() == &ownershipMainG
+	if entry <= ownershipabi.MaxWorkerID {
+		if !main || slot != 0 && entry <= h.lastEntry {
 			ownershipFatal()
 		}
 		h.lastEntry = entry
-	} else if record := entry % ownershipabi.ChildOffset; entry <= ownershipabi.ChildOffset ||
-		entry > ownershipabi.MaxWorkerEntry || record < 1 || record > h.lastEntry {
-		ownershipFatal()
+	} else {
+		record := entry % ownershipabi.ChildOffset
+		if slot == 0 || compute || entry > ownershipabi.MaxWorkerEntry || record < 1 || record > h.lastEntry {
+			ownershipFatal()
+		}
+		// A group opened by main is contiguous. Each following
+		// sibling advances its ordinal and reuses the same record.
+		// Child launches from workers can arrive in any order.
+		if main && (record != h.lastEntry || ownershipWorkerAt(slot-1).entry != entry-ownershipabi.ChildOffset) {
+			ownershipFatal()
+		}
 	}
 	if slot >= ownershipabi.InlineWorkers && slot&(slot-1) == 0 {
 		ownershipGrowWorkers(slot)

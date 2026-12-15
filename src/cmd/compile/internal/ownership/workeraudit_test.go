@@ -28,7 +28,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 		f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), void)
 		return ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, args)
 	}
-	for _, change := range []string{"valid", "value first", "misordered", "extra handle", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child tag", "child conflict", "child shared", "child omitted"} {
+	for _, change := range []string{"valid", "value first", "misordered", "extra handle", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child tag", "child conflict", "child shared", "child omitted", "group", "group wrong target", "group omitted", "group offset", "group parent", "group descendant", "group count"} {
 		t.Run(change, func(t *testing.T) {
 			adapter := ir.NewFunc(pos, pos, pkg.Lookup("adapter"), void)
 			local := func(name string) *ir.Name {
@@ -69,7 +69,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 				if change == "extra handle" {
 					plan.sites[0].slots = append(plan.sites[0].slots, 258)
 				}
-			case "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child tag", "child conflict", "child shared", "child omitted":
+			case "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child tag", "child conflict", "child shared", "child omitted", "group", "group wrong target", "group omitted", "group offset", "group parent", "group descendant", "group count":
 				const base = 1 + ownershipabi.ChildOffset
 				child := ir.NewFunc(pos, pos, pkg.Lookup("child"), target.Type())
 				plan.children = map[*ir.Func]childLaunch{target: {sites: []childSite{{target: child.Nname, tag: 1}}, count: 1}}
@@ -84,6 +84,27 @@ func TestWorkerAdapterAudit(t *testing.T) {
 					adapter.Body = ir.Nodes{load, arm, branch, runtimeCall("ownershipFatal")}
 				}
 				switch change {
+				case "group", "group wrong target", "group omitted", "group offset", "group parent", "group descendant", "group count":
+					// Both arms invoke the same leaf. They must still have
+					// distinct intervals over one immutable capture.
+					plan.sites[0].group = true
+					call.Fun = child.Nname
+					group := childLaunch{group: true, count: 2, sites: []childSite{{target: child.Nname, tag: 1}, {target: child.Nname, tag: 1}}}
+					switch change {
+					case "group wrong target":
+						op.Fun = target.Nname
+					case "group omitted":
+						adapter.Body = ir.Nodes{load, arm, runtimeCall("ownershipFatal")}
+					case "group offset":
+						index.Index = offset(1)
+					case "group parent":
+						call.Fun = target.Nname
+					case "group descendant":
+						plan.children[child] = childLaunch{sites: []childSite{{target: target.Nname, tag: 2}}, count: 1}
+					case "group count":
+						group.count++
+					}
+					plan.children[target] = group
 				case "child index":
 					index.Index = offset(1)
 				case "child target":
@@ -132,7 +153,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 			case "missing trap":
 				adapter.Body = adapter.Body[:2]
 			}
-			if plan.validAdapter(adapter, id) != (change == "valid" || change == "child" || change == "child shared" || change == "value first") {
+			if plan.validAdapter(adapter, id) != (change == "valid" || change == "group" || change == "child" || change == "child shared" || change == "value first") {
 				t.Fatal("incorrect dispatch proof")
 			}
 		})

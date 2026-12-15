@@ -28,11 +28,14 @@ func FuzzEdgeLengths(f *testing.F) {
 	f.Add([]byte{0, 1, 0, 2, 1, 0, 3, 1, 128}, int64(0), int64(2))
 	f.Add([]byte{4, 0, 9, 255, 1, 2, 0, 1, 5, 255, 7, 6}, int64(1<<63-1), int64(0))
 	f.Add([]byte{34, 2, 4, 37, 3, 8}, int64(3), int64(6))
+	f.Add([]byte{16, 1, 16, 21, 4, 48}, int64(0), int64(4))
+	f.Add([]byte{18, 6, 32, 81, 10, 48}, int64(6), int64(10))
 	f.Add([]byte{36, 128, 4}, int64(maxOwnedBytes), int64(maxOwnedBytes))
 	f.Fuzz(func(t *testing.T, buf []byte, a, b int64) {
 		if len(buf) < 3 || a < 0 || b < 0 {
 			return
 		}
+		reads := make(map[*ir.BinaryExpr]*ir.Name)
 		var cond ir.Node
 		var result bool
 		for i := 0; i+2 < len(buf) && i < 96; i += 3 {
@@ -52,7 +55,20 @@ func FuzzEdgeLengths(f *testing.F) {
 			}
 			var lhs ir.Node = ir.NewUnaryExpr(pos, ir.OLEN, p)
 			var rhs ir.Node = ir.NewInt(pos, k)
-			if bits&32 != 0 {
+			read := bits&16 != 0
+			if read {
+				// A successful call can deliver any prefix, including
+				// zero bytes and the entire buffer.
+				switch buf[i+2] >> 6 {
+				case 0:
+					n = 0
+				case 1:
+					n = min(n, int64(buf[i+1]))
+				case 2:
+					n /= 2
+				}
+				lhs = ir.NewNameAt(pos, pkg.Lookup("n"), types.Types[types.TINT])
+			} else if bits&32 != 0 {
 				q := y
 				k = b
 				if p == y {
@@ -75,10 +91,17 @@ func FuzzEdgeLengths(f *testing.F) {
 					}
 				}
 			}
+			if buf[i+2]&32 != 0 {
+				lhs, rhs = rhs, lhs
+				n, k = k, n
+			}
 			op := (bits >> 1) % 6
 			cmp := [...]ir.Op{ir.OLT, ir.OLE, ir.OGE, ir.OGT, ir.OEQ, ir.ONE}[op]
 			v := [...]bool{n < k, n <= k, n >= k, n > k, n == k, n != k}[op]
 			test := ir.NewBinaryExpr(pos, cmp, lhs, rhs)
+			if read {
+				reads[test] = p
+			}
 			switch {
 			case cond == nil:
 				cond, result = test, v
@@ -91,7 +114,7 @@ func FuzzEdgeLengths(f *testing.F) {
 				cond, result = ir.NewUnaryExpr(pos, ir.ONOT, cond), !result
 			}
 		}
-		c := checker{fn: fn, rangeBounds: make(map[*ir.Name]ir.Node)}
+		c := checker{fn: fn, readGuards: reads, rangeBounds: make(map[*ir.Name]ir.Node)}
 		c.edgeLengths(cond, result, func(p *ir.Name, limit int64) {
 			if p != x && p != y || p == x && a < limit || p == y && b < limit {
 				t.Fatalf("x=%d y=%d %v is %t, inferred len(%v) >= %d", a, b, cond, result, p, limit)

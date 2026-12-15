@@ -15,7 +15,7 @@ import (
 // n < min <= len(buf), so returning any count in [0, len(buf[n:])] preserves
 // 0 <= n <= len(buf) without overflow. A zero count need not terminate.
 // Never assume a method follows the io.Reader contract based on its name.
-func proveReadProgress(fn *ir.Func) {
+func (reads readCounts) proveReadProgress(fn *ir.Func) {
 	if len(fn.Body) < 2 {
 		return
 	}
@@ -62,6 +62,22 @@ func proveReadProgress(fn *ir.Func) {
 		return
 	}
 	tail.SetBounded(true)
+
+	// Bounding the projection alone says nothing about the result.
+	// A later return could substitute a different count, or a deferred
+	// call could change it during recovery.
+	sig := fn.Type()
+	if sig.Recv() != nil || sig.NumResults() != 2 || !errorSignature(sig) || sig.Result(0).Nname != n {
+		return
+	}
+	if !ir.Any(fn, func(v ir.Node) bool {
+		if ret, ok := v.(*ir.ReturnStmt); ok && len(ret.Results) != 0 {
+			return len(ret.Results) != 2 || ret.Results[0] != n && !integerLiteral(ret.Results[0], 0)
+		}
+		return v.Op() == ir.ODEFER
+	}) {
+		reads.record(fn, buf)
+	}
 }
 
 // The assignment and the addition must be adjacent. Both the checked

@@ -82,14 +82,16 @@ func Check(pkg *ir.Package) {
 	// Resolve interfaces with error results before inferring the error
 	// convention. Include synthesized dispatchers in the same proof.
 	traps := make(map[*ir.Func]ir.Node)
+	reads := make(readCounts)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
 		resolveIndexNames(fn)
-		proveReadProgress(fn)
+		reads.proveReadProgress(fn)
 	}
 	if base.Errors() != 0 {
 		return
 	}
+	readGuards := reads.guards(pkg.Funcs)
 	lowerMessages(pkg, messages)
 	verifySentinels(pkg)
 	var runtimePkg *types.Pkg
@@ -304,6 +306,7 @@ func Check(pkg *ir.Package) {
 			}
 		}
 		c := checker{fn: fn, tables: tables, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
+		c.readGuards = readGuards
 		c.packetSlices = packets
 		c.promoted = promoted
 		c.contractCalls = contracts
@@ -614,6 +617,7 @@ type checker struct {
 	pending         map[*ir.Name]bool           // deferred initialization candidates
 	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
 	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size
+	readGuards      map[*ir.BinaryExpr]*ir.Name
 	extents         map[*ir.Name]extent
 	extentStack     []savedExtent // bounds valid only in the current block or expression
 	resliced        map[*ir.Name]bool

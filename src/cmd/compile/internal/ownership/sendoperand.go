@@ -1,0 +1,80 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import "cmd/compile/internal/ir"
+
+// Give each fresh payload a stable slot until the select commits.
+// The caller encloses the slots and select in a single scope, so losing
+// operands are released even on a break, early return or cancellation.
+func (t *temporaryOwners) selectSends(sel *ir.SelectStmt) ir.Nodes {
+	if sel.Label != nil || len(sel.Init()) != 0 {
+		return nil
+	}
+	fresh := false
+	for _, cc := range sel.Cases {
+		if len(cc.Init()) != 0 {
+			return nil
+		}
+		send, ok := cc.Comm.(*ir.SendStmt)
+		if !ok {
+			continue
+		}
+		if len(send.Init()) != 0 || send.Chan.Op() != ir.ONAME || !handoffElement(send.Value.Type()) {
+			return nil
+		}
+		if send.Value.Type().IsPtr() && send.Value.Op() != ir.ONAME {
+			if !freshSend(t.fn, send) {
+				return nil
+			}
+			fresh = true
+		}
+	}
+	if !fresh {
+		return nil
+	}
+
+	// selectCase checks that all channel operands are stable handles.
+	// Evaluate scalar sends too, in source order. Receive destinations
+	// stay in their chosen arm.
+	var body ir.Nodes
+	for _, cc := range sel.Cases {
+		if send, ok := cc.Comm.(*ir.SendStmt); ok {
+			if !send.Value.Type().IsPtr() {
+				body.Append(t.save(&send.Value))
+			} else if send.Value.Op() != ir.ONAME {
+				body = append(body, t.saveSend(send)...)
+			}
+		}
+	}
+	return body
+}
+
+func freshSend(fn *ir.Func, send *ir.SendStmt) bool {
+	v := send.Value
+	if len(send.Init()) != 0 || send.Chan.Op() != ir.ONAME || !pointer(v.Type()) || v.Type().Elem().Size() == 0 {
+		return false
+	}
+	switch v.Op() {
+	case ir.ONEW:
+		return len(v.Init()) == 0
+	case ir.OPTRLIT:
+		return literalInitializer(v) != nil
+	case ir.OADDR:
+		return newInitializer(fn, v) != nil
+	case ir.OCALLFUNC:
+		return freshPointerCall(v.(*ir.CallExpr), true)
+	}
+	return false
+}
+
+func (t *temporaryOwners) saveSend(send *ir.SendStmt) ir.Nodes {
+	as := t.bind(send.Value)
+	send.Value = as.X
+	if init := initializedNew(t.fn, as); init != nil {
+		return init
+	}
+	return ir.Nodes{as}
+}

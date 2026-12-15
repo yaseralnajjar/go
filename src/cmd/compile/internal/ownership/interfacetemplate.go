@@ -17,9 +17,20 @@ import (
 	"cmd/internal/objabi"
 )
 
+// LocalInterfaceTemplate reports whether the unified reader can
+// specialize a private function by its concrete receivers. Only the
+// ownership pass can certify its uses after all bodies are available.
+func LocalInterfaceTemplate(fn *ir.Func) bool {
+	return concreteBody(fn) && !types.IsExported(fn.Sym().Name) && !ir.IsIntrinsicSym(fn.Sym()) && templateSignature(fn)
+}
+
 func interfaceTemplate(fn *ir.Func) bool {
+	return types.IsExported(fn.Sym().Name) && templateSignature(fn)
+}
+
+func templateSignature(fn *ir.Func) bool {
 	sig := fn.Type()
-	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || !types.IsExported(fn.Sym().Name) ||
+	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() ||
 		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !copyResults(sig) && !errorSignature(sig) {
 		return false
 	}

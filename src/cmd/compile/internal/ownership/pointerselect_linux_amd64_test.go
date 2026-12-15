@@ -82,6 +82,10 @@ func TestSelectPointerCancellation(t *testing.T) {
 		{"guarded no winner", `select{case p,ok:= <-a: if ok{_=p[0]};case q,ok:= <-b:if ok{_=q[0]}}`, "", "A B write -B -A"},
 		{"receiver", `select{case p:= <-a: _=p[0];case q:= <-b:_=q[0]}`, `p:=new(batch.Batch);a<-p`, "A B 1 write -1 -B -A"},
 		{"sender", `p:=new(Batch);select{case a<-p:case b<-p:}`, `q:= <-a;_=q[0]`, "A B 1 write -1 -B -A"},
+		{"fresh first", `select{case a<-new(Batch):case b<-new(Batch):}`, `v:= <-a;_=v[0]`, "A B 1 2 write -1 -2 -B -A"},
+		{"fresh second", `select{case a<-new(Batch):case b<-new(Batch):}`, `v:= <-b;_=v[0]`, "A B 1 2 write -2 -1 -B -A"},
+		{"fresh unclaimed", `select{case a<-new(Batch):case b<-new(Batch):}`, "", "A B 1 2 write -2 -1 -B -A"},
+		{"fresh scalar", `select{case a<-new(Batch):case ack<-1:}`, `<-ack`, "A B 1 write -1 -B -A"},
 		{"second sender", `p:=new(Batch);q:=new(Batch);select{case a<-p:case b<-q:}`, `v:= <-b;_=v[0]`, "A B 1 2 write -2 -1 -B -A"},
 		{"first sender", `p:=new(Batch);q:=new(Batch);select{case a<-p:case b<-q:}`, `v:= <-a;_=v[0]`, "A B 1 2 write -1 -2 -B -A"},
 		{"unclaimed", `p:=new(Batch);q:=new(Batch);select{case a<-p:case b<-q:}`, "", "A B 1 2 write -2 -1 -B -A"},
@@ -181,7 +185,10 @@ func TestSelectPointerReject(t *testing.T) {
 		{"alias", "p:=new(int);q:=p;select{case a<-p:case b<-p:};_=*q", "ownership:"},
 		{"second send", "p:=new(int);a<-p;select{case a<-p:case b<-p:}", "cannot move a borrow or a moved owner"},
 		{"nil", "select{case a<-nil:case b<-nil:}", "named heap owner"},
-		{"anonymous", "select{case a<-new(int):case b<-new(int):}", "named heap owner"},
+		{"stale mixed", "p:=new(int);a<-p;select{case a<-new(int):case b<-p:}", "cannot move a borrow or a moved owner"},
+		{"mixed retained", "p:=new(int);defer observe(p);select{case a<-new(int):case b<-p:}", "borrowed by defer"},
+		{"mixed stale input", "p:=new(int);a<-p;select{case a<-new(*p):case b<-new(int):}", "expected a live owner"},
+		{"local address", "x:=1;select{case a<-new(int):case b<-&x:}", "named heap owner"},
 		{"discard stale", "p:=new(int);select{case <-a:case b<-p:_=*p}", "expected a live owner"},
 		{"overwrite", "p:=new(int);select{case p= <-a:case p= <-b:};_=*p", "fresh local owner"},
 		{"untested pair", "select{case p,ok:= <-a:_=ok;_=*p;default:}", "immediate test"},
@@ -347,5 +354,26 @@ func main(){
 }`)
 	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "cannot prove exclusive close") || strings.Contains(out, "internal compiler error") {
 		t.Fatalf("expected close rejection: %v %s", err, out)
+	}
+}
+
+func TestFreshSend(t *testing.T) {
+	for _, tc := range []struct{ name, worker, body string }{
+		{"private", "", "a:=make(chan *int,2);a<-new(int);a<-new(42);p:=<-a;q:=<-a;if *p+*q!=42{return}"},
+		{"direct", "func w(a chan *int){a<-new(42)}", "a:=make(chan *int);go w(a);p:=<-a;if *p!=42{return}"},
+		{"literal", "type T struct{N int};func w(a chan *T){a<-&T{42}}", "a:=make(chan *T);go w(a);p:=<-a;if p.N!=42{return}"},
+		{"parked", `func w(a,b chan *int){select{case a<-new(42):case b<-new(42):}}`, `a:=make(chan *int);b:=make(chan *int);go w(a,b);select{case p:=<-a:if *p!=42{return};case p:=<-b:if *p!=42{return}}`},
+		{"main", `func w(a,b chan *int,c chan int){select{case p:=<-a:c<-*p;case p:=<-b:c<-*p}}`, `a:=make(chan *int);b:=make(chan *int);c:=make(chan int);go w(a,b,c);select{case a<-new(42):case b<-new(42):};n:=<-c;if n!=42{return}`},
+		{"default", `func w(a chan *int,c chan int){n:=<-c;p:=<-a;if n+*p==42{c<-1}}`, `a:=make(chan *int);c:=make(chan int);go w(a,c);i:=0;select{case a<-new(step(&i)):return;case a<-new(step(&i)):return;default:};c<-i;a<-new(40);r:=<-c;if r!=1{return}`},
+		{"mixed", `func w(a chan *int,c chan int){i:=0;select{case c<-step(&i):case a<-new(step(&i)):case c<-step(&i):};c<-i}`, `a:=make(chan *int);c:=make(chan int);go w(a,c);p:=<-a;n:=<-c;if *p!=2||n!=3{return}`},
+		{"factory", `func cell(v int)*int{return new(v)};func w(a chan *int){select{case a<-cell(42):case a<-new(42):}}`, `a:=make(chan *int);go w(a);p:=<-a;if *p!=42{return}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func step(p *int)int{*p++;return *p}
+`+tc.worker+"\nfunc main(){"+tc.body+`;println("ok")}`)
+			checkProfiles(t, dir, "ok\n")
+		})
 	}
 }

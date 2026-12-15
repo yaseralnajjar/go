@@ -7,6 +7,7 @@ package ownership
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
+	"go/constant"
 	"internal/abi/ownershipabi"
 )
 
@@ -54,18 +55,40 @@ func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 	base, field := int64(1), 0
 	for _, site := range w.sites {
 		if site.base != base || base > ownershipabi.MaxWorkerID || site.field != field || (site.count > 1) != (site.index != nil) ||
-			len(body) == 0 || !w.validArm(body[0], &site, id) {
+			len(body) == 0 {
 			return false
 		}
-		body = body[1:]
-		if len(w.children[site.target.Func].sites) != 0 {
-			if id == nil || site.batch != nil || site.dictionary != nil {
+		if site.group {
+			parent := w.children[site.target.Func]
+			if id == nil || site.batch != nil || site.dictionary != nil || !parent.group || len(parent.sites) < 2 || parent.count != int64(len(parent.sites)) || len(body) < len(parent.sites) {
 				return false
 			}
-			var ok bool
-			body, ok = w.childArms(body, site, id)
-			if !ok {
+			// Verify each original source edge independently, including
+			// duplicate targets. The parent itself must have no arm.
+			for i, edge := range parent.sites {
+				arm := site
+				arm.target = edge.target
+				arm.base += int64(i) * ownershipabi.ChildOffset
+				if arm.target == nil || arm.target.Func == nil || !types.Identical(site.target.Type(), arm.target.Type()) ||
+					len(w.children[arm.target.Func].sites) != 0 || !w.validArm(body[i], &arm, id) {
+					return false
+				}
+			}
+			body = body[len(parent.sites):]
+		} else {
+			if !w.validArm(body[0], &site, id) {
 				return false
+			}
+			body = body[1:]
+			if len(w.children[site.target.Func].sites) != 0 {
+				if id == nil || site.batch != nil || site.dictionary != nil {
+					return false
+				}
+				var ok bool
+				body, ok = w.childArms(body, site, id)
+				if !ok {
+					return false
+				}
 			}
 		}
 		field += len(WorkerParams(site.target.Func)) - len(site.slots)
@@ -326,4 +349,49 @@ func validChildGuards(body ir.Nodes, sites []childSite) bool {
 		}
 	}
 	return next == len(sites)
+}
+
+// Reconstruct the call list from the source edges, including repeated
+// targets. Every launch must use the one saved index and no fresh input.
+func validGroupSpawns(body ir.Nodes, base int64, index ir.Node, edges []childSite) bool {
+	if len(edges) < 2 || len(body) != len(edges) || base < 1 || base > ownershipabi.MaxWorkerID {
+		return false
+	}
+	for i, n := range body {
+		if borrowRuntimeCall(n) != "ownershipSpawn" {
+			return false
+		}
+		call := n.(*ir.CallExpr)
+		if len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 2 {
+			return false
+		}
+		compute, entry := call.Args[0], call.Args[1]
+		if len(compute.Init()) != 0 || !ir.IsConst(compute, constant.Bool) || ir.BoolVal(compute) || len(entry.Init()) != 0 {
+			return false
+		}
+		want := base + int64(i)*ownershipabi.ChildOffset
+		if index != nil {
+			add, ok := entry.(*ir.BinaryExpr)
+			if !ok || add.Op() != ir.OADD || len(add.X.Init()) != 0 {
+				return false
+			}
+			offset := add.Y
+			if index.Type() != types.Types[types.TINT] {
+				conv, ok := offset.(*ir.ConvExpr)
+				if !ok || len(conv.Init()) != 0 || conv.Op() != ir.OCONV && conv.Op() != ir.OCONVNOP ||
+					conv.Type() != types.Types[types.TINT] || !index.Type().IsInteger() {
+					return false
+				}
+				offset = conv.X
+			}
+			if offset != index {
+				return false
+			}
+			entry = add.X
+		}
+		if bound(entry, -1) != want {
+			return false
+		}
+	}
+	return true
 }

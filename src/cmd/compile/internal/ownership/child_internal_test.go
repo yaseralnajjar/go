@@ -107,6 +107,9 @@ func FuzzChildCounts(f *testing.F) {
 	f.Add([]byte{1, 2, 3, 255, 3, 255, 255, 255})
 	f.Add([]byte{1, 2, 255, 255, 0, 1})
 	f.Add([]byte{1, 1, 255, 255})
+	f.Add([]byte{1, 1, 255, 255, 1})
+	f.Add([]byte{1, 1, 255, 255, 2})
+	f.Add([]byte{1, 1, 255, 255, 3})
 	for _, n := range []int{30, 31} {
 		var b []byte
 		for i := range n {
@@ -118,6 +121,10 @@ func FuzzChildCounts(f *testing.F) {
 		n := min(len(b)/2, 64)
 		nodes := make([]ir.Func, n)
 		graph := make(map[*ir.Func]childLaunch)
+		var flags byte
+		if len(b) > 2*n {
+			flags = b[2*n]
+		}
 		for i := range nodes {
 			var p childLaunch
 			for _, v := range b[i*2 : i*2+2] {
@@ -126,6 +133,17 @@ func FuzzChildCounts(f *testing.F) {
 				}
 			}
 			if len(p.sites) != 0 {
+				for _, site := range p.sites {
+					nodes[i].Body.Append(site.stmt)
+				}
+				switch flags & 3 {
+				case 1:
+					nodes[i].Pragma = ir.Noinline
+				case 2:
+					nodes[i].Body.Append(new(ir.ReturnStmt))
+				case 3:
+					nodes[i].Body[0] = new(ir.GoDeferStmt)
+				}
 				graph[&nodes[i]] = p
 			}
 		}
@@ -167,6 +185,13 @@ func FuzzChildCounts(f *testing.F) {
 					t.Fatalf("accepted a cycle reachable from %d", i)
 				}
 				return
+			}
+			// Use the original graph to check eligibility independently
+			// of the compiler's descendant counts.
+			left, right := int(b[2*i]), int(b[2*i+1])
+			want := flags&3 == 0 && left < n && right < n && counts[left] == 1 && counts[right] == 1
+			if got := graph[&nodes[i]].group; ok && got != want {
+				t.Fatalf("node %d: direct launch %v, want %v", i, got, want)
 			}
 			if got := graph[&nodes[i]].count; ok && got != total-1 {
 				t.Fatalf("node %d: got %d descendants, want %d", i, got, total-1)
@@ -213,6 +238,49 @@ func TestChildGuards(t *testing.T) {
 	} {
 		if validChildGuards(tc.body, sites) != tc.ok {
 			t.Errorf("%s: expected valid=%t", tc.name, tc.ok)
+		}
+	}
+}
+
+func TestGroupSpawnOperands(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT]
+	args := []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL]), types.NewField(pos, nil, word)}
+	fn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSpawn"), types.NewSignature(nil, args, nil))
+	local := func(s string) *ir.Name { return ir.NewNameAt(pos, fn.Sym().Pkg.Lookup(s), word) }
+	key, other := local("i"), local("j")
+	edges := []childSite{{tag: 1}, {tag: 2}, {tag: 2}}
+	spawn := func(tag, base int64, x ir.Node) ir.Node {
+		var v ir.Node = ir.NewInt(pos, base+tag*ownershipabi.ChildOffset)
+		v.SetType(word)
+		if x != nil {
+			v = ir.NewBinaryExpr(pos, ir.OADD, v, x)
+			v.SetType(word)
+		}
+		return ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{ir.NewBool(pos, false), v})
+	}
+	for _, index := range []ir.Node{nil, key} {
+		primary := spawn(0, 3, index)
+		sibling := spawn(1, 3, index)
+		last := spawn(2, 3, index)
+		if !validGroupSpawns(ir.Nodes{primary, sibling, last}, 3, index, edges) {
+			t.Fatal("valid repeated sibling rejected")
+		}
+		parallel := spawn(2, 3, index).(*ir.CallExpr)
+		parallel.Args[0] = ir.NewBool(pos, true)
+		for i, body := range []ir.Nodes{
+			{primary, sibling},
+			{primary, sibling, sibling, sibling},
+			{sibling, primary, sibling},
+			{primary, last, last},
+			{primary, sibling, spawn(2, 4, index)},
+			{primary, sibling, spawn(2, 3, other)},
+			{primary, sibling, parallel},
+		} {
+			if validGroupSpawns(body, 3, index, edges) {
+				t.Errorf("mutation %d accepted", i)
+			}
 		}
 	}
 }

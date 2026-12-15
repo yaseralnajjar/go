@@ -15,6 +15,8 @@ func TestInterfaceParameters(t *testing.T) {
 		{"pointer", "", "r:=new(Cursor);r.N=42;n,e:=read(r,b);if e!=nil||n!=1||b[0]!=42||r.N!=41{return}"},
 		{"value", "", "n,e:=read(Source(42),b);if e!=nil||n!=1||b[0]!=42{return}"},
 		{"loop", "", "r:=new(Cursor);r.N=2;for i:=range 2{n,e:=read(r,b);if n!=1||e!=nil||int(b[0])!=2-i{return}};n,e:=read(r,b);if n!=0||e!=io.EOF{return}"},
+		{"mixed types", "", "r:=new(Cursor);r.N=17;n,e:=read(r,b);if n!=1||e!=nil||r.N!=16||b[0]!=17{return};n,e=read(Source(2),b);if n!=1||e!=nil||b[0]!=2{return}"},
+		{"mixed forwarding", `func relay(r io.Reader,b []byte)(int,error){return read(r,b)}`, `r:=new(Cursor);r.N=4;n,e:=relay(r,b);if n!=1||e!=nil||b[0]!=4{return};n,e=read(Source(5),b);if n!=1||e!=nil||b[0]!=5{return};n,e=relay(Source(7),b);if n!=1||e!=nil||b[0]!=7{return}`},
 		{"two sites", "", "r:=new(Cursor);s:=new(Cursor);s.N=42;n,e:=read(r,b);if n!=0||e!=io.EOF{return};n,e=read(s,b);if n!=1||e!=nil||b[0]!=42{return}"},
 		{"forwarding", `func forward(b []byte,r io.Reader)(int,error){return read(r,b)}`, `r:=new(Cursor);r.N=42;n,e:=forward(b,r);if n!=1||e!=nil||b[0]!=42{return}`},
 		{"two steps", `func top(r io.Reader,b []byte)(int,error){return next(b,r)}
@@ -38,7 +40,7 @@ func ordered(r io.Reader,x int,b []byte)(int,error){if x!=2{return 0,io.ErrShort
 
 func TestRejectInterfaceParameters(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body string }{
-		{"conflict", "", "r:=new(Cursor);read(r,b);read(Source(2),b)"},
+		{"overlapping instance", "", "r:=new(Cursor);read(Source(2),b);x:=&r.N;read(r,b);_=*x"},
 		{"local conflict", "", "var r io.Reader=Source(1);r=Other(2);read(r,b)"},
 		{"uninitialized", "", "var r io.Reader;read(r,b)"},
 		{"pointer reassigned", "", "r:=new(Cursor);s:=new(Cursor);var x io.Reader=r;x=s;read(x,b)"},
@@ -47,7 +49,7 @@ func TestRejectInterfaceParameters(t *testing.T) {
 		{"exported", `func Forward(r io.Reader,b []byte)(int,error){return read(r,b)}`, `Forward(Source(1),b)`},
 		{"method value", `func relay(r io.Reader,b []byte){f:=r.Read;f(b);read(r,b)}`, `relay(Source(1),b)`},
 		{"nil", "", "read(nil,b)"},
-		{"transitive conflict", `func relay(r io.Reader,b []byte)(int,error){return read(r,b)}`, `r:=new(Cursor);relay(r,b);read(Source(2),b)`},
+		{"transitive nil", `func relay(r io.Reader,b []byte)(int,error){return read(r,b)}`, `relay(nil,b);read(Source(2),b)`},
 		{"indirect", "", "f:=read;f(Source(1),b)"},
 		{"defer", "", "defer read(Source(1),b)"},
 		{"worker", "", "go read(Source(1),b)"},
@@ -75,5 +77,38 @@ type N int
 func(n N) M()int{return int(n)}
 func f(x I)int{return x.M()}
 func main(){n:=N(1);var x I=n;n++;if f(x)==1&&f(n)==2{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// The same interface appears twice in each signature. Keep its
+// positions distinct across a forwarding step and a package boundary.
+func TestInterfaceReceiverPairs(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+func Put(a io.Reader,b []byte,c io.Reader)(int,error){
+    n,e:=a.Read(b)
+    if e!=nil{return n,e}
+    return c.Read(b)
+}`)
+	write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\n"+readerMethods+`
+func swap(x,y io.Reader,p []byte)(int,error){return leaf.Put(y,p,x)}
+func read(p []byte,x,y io.Reader)(int,error){return swap(x,y,p)}
+func main(){
+    b:=make([]byte,1)
+    c:=new(Cursor)
+    c.N=42
+    n,e:=read(b,c,Source(1))
+    if e!=nil||n!=1||c.N!=41||b[0]!=42{return}
+    n,e=read(b,Source(2),c)
+    if e!=nil||n!=1||c.N!=40||b[0]!=2{return}
+    n,e=read(b,Source(3),Other(4))
+    if e!=io.EOF||n!=0||c.N!=40||b[0]!=2{return}
+    n,e=read(b,Source(7),Source(6))
+    if e!=nil||n!=1||b[0]!=7{return}
+    n,e=read(b,c,Source(8))
+    if e==nil&&n==1&&b[0]==40&&c.N==39{println("ok")}
+}
+`)
 	checkProfiles(t, dir, "ok\n")
 }

@@ -417,7 +417,9 @@ func TestOwnershipLedger(t *testing.T) {
 			if name == "fieldsplit" && (stats.acquired != 4*32768 || stats.peakObjects != 4 || stats.peakBytes != 112 || stats.resizes != 0) {
 				t.Fatalf("unexpected split and field storage: %+v", stats)
 			}
-			if name == "siblings" && (stats.acquired != uint64(n)+4 || stats.peakObjects != stats.acquired || stats.resizes != 0) {
+			// The 387 direct launches cross 64, 128 and 256 slots.
+			// No parent stack or fourth directory block is needed.
+			if name == "siblings" && (stats.acquired != uint64(n)+3 || stats.peakObjects != stats.acquired || stats.resizes != 0) {
 				t.Fatalf("sibling payloads and directory blocks: %+v", stats)
 			}
 			if name == "swapgate" && (stats.acquired != 257 || stats.peakObjects != 257 || stats.resizes != 0) {
@@ -805,13 +807,30 @@ func main(){
 		v := uint64(1) << uint(i)
 		fmt.Fprintf(&want, "%d\n%d\n%d\n%t\n", v, -int64(v), ^v, i&1 == 0)
 	}
+	checkNoAllocations(t, dir, want.Bytes())
+}
+
+// Neither the receiver conversions nor the pair of forwarding calls
+// needs a heap box. Check both optimized and unoptimized binaries.
+func TestReaderPairLedger(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "readerpair", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", string(src))
+	checkNoAllocations(t, dir, []byte("ok\n"))
+}
+
+func checkNoAllocations(t *testing.T, dir string, want []byte) {
+	t.Helper()
 	overlay := ledgerOverlay(t)
 	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build: %v %s", err, out)
 		}
 		got, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
-		if err != nil || !bytes.Equal(got, want.Bytes()) {
+		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("output or allocation mismatch: %v %q", err, got)
 		}
 	}
@@ -848,7 +867,7 @@ func TestSiblingCancellation(t *testing.T) {
 			}
 			source += fmt.Sprintf("for range %d {start<-1}\nprintln(\x22done\x22)\n}", tc.started)
 			write(t, dir, "main.go", source)
-			for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+			for profile, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("build: %v %s", err, out)
 				}
@@ -868,10 +887,89 @@ func TestSiblingCancellation(t *testing.T) {
 					seen[v] = true
 					retired++
 				})
-				if err != nil || retired != len(seen) || stats.peakObjects < 391 || stats.resizes != 0 {
+				// The debug binary keeps 129 parent workers and
+				// therefore needs another block at slot 512.
+				// The seven-element channels use the inline queue.
+				peak := uint64(len(seen) + 3 + profile)
+				if err != nil || retired != len(seen) || stats.acquired != peak || stats.peakObjects != peak || stats.resizes != 0 {
 					t.Fatalf("%d retired, stats %+v, err %v", retired, stats, err)
 				}
 			}
 		})
+	}
+}
+
+// One fresh value moves to the receiver and one stays with the
+// producer. Track both independently of which arm wins or resumes first.
+func TestFreshSendLedger(t *testing.T) {
+	dir := setup(t)
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "freshselect", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run: %v %q", err, out[:min(120, len(out))])
+		}
+		const allocations = 2 * 4096
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+			if g.size != 8 || g.id != v+1 {
+				t.Fatalf("wrong payload %d in %+v", v, g)
+			}
+		})
+		// At most the two pending operands and a previous receive.
+		if err != nil || stats.acquired != allocations || stats.peakObjects > 3 || stats.resizes != 0 {
+			t.Fatalf("select storage %+v: %v", stats, err)
+		}
+		t.Logf("%d payloads, peak %d objects and %d bytes", stats.acquired, stats.peakObjects, stats.peakBytes)
+	}
+}
+
+// The third initializer panics before its allocation. No send can
+// commit, even if the peer is already waiting for the first payload.
+func TestFreshSendUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func wait(a,b chan *int){
+	select{case <-a:println("committed");case <-b:println("committed")}
+}
+func main(){
+	a:=make(chan *int)
+	b:=make(chan *int)
+	go wait(a,b)
+	defer func(){if recover()!=nil{println("ok")}}()
+	n:=0
+	select{
+	case a<-new(42):
+	case b<-new(43):
+	case a<-new(1/n):
+	}
+}`)
+	compareOutputs(t, dir, "ok\n")
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run: %v %q", err, out[:min(120, len(out))])
+		}
+		want := uint64(2)
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+			if g.id != want || g.size != 8 || v != 41+want {
+				t.Fatalf("release %+v with %d, want generation %d", g, v, want)
+			}
+			want--
+		})
+		if err != nil || stats.acquired != 2 || stats.peakObjects != 2 || want != 0 {
+			t.Fatalf("unwind ledger %+v: %v", stats, err)
+		}
 	}
 }
