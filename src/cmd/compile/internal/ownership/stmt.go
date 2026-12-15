@@ -155,7 +155,7 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 		list = append(expanded, list[startList:]...)
 	}
 	if c.depth == 1 && !c.dead {
-		list = append(list, c.deferredCalls(false)...)
+		list = append(list, c.deferredCalls()...)
 	}
 	if len(c.heap) > start {
 		list = append(list, c.cleanup(list[len(list)-1].Pos(), start, nil)...)
@@ -793,7 +793,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if len(n.Results) == 0 && !copyResults(c.fn.Type()) {
 			reject(n, "a result must be returned explicitly")
 		}
-		prefix = append(prefix, c.deferredCalls(false)...)
+		prefix = append(prefix, c.deferredCalls()...)
 		prefix = append(prefix, c.cleanup(n.Pos(), 0, moved)...)
 		if len(prefix) != 0 {
 			prefix = append(prefix, n)

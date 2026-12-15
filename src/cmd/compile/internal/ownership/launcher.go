@@ -5,11 +5,12 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
-	"slices"
 )
 
 // A launch record is written exactly once. For a private helper that
@@ -24,7 +25,7 @@ func lowerLauncher(pkg *ir.Package) {
 		if main.Sym().Name != "main" || !concreteBody(main) || len(main.Body) != 1 || !entryFrame(main) {
 			continue
 		}
-		call, cmp := launcherCall(main.Body[0])
+		call, use := launcherCall(main.Body[0])
 		if call == nil || len(call.Init()) != 0 || len(call.Args) != 0 || call.GoDefer || call.IsDDD {
 			return
 		}
@@ -36,13 +37,13 @@ func lowerLauncher(pkg *ir.Package) {
 		}
 		body := fn.Body
 		var result ir.Node
-		if ret, ok := body[len(body)-1].(*ir.ReturnStmt); ok && len(ret.Init()) == 0 && len(ret.Results) == 1 && cmp != nil {
+		if ret, ok := body[len(body)-1].(*ir.ReturnStmt); ok && len(ret.Init()) == 0 && len(ret.Results) == 1 && use != nil {
 			result = ret.Results[0]
 			body = body[:len(body)-1]
 		}
-		if cmp != nil {
-			if result == nil || fn.Type().NumResults() != 1 || fn.Type().Result(0).Sym != nil || !scalar(result.Type()) || len(result.Init()) != 0 ||
-				result.Op() != ir.ONAME && result.Op() != ir.ORECV || !types.Identical(call.Type(), result.Type()) {
+		if use != nil {
+			if result == nil || fn.Type().NumResults() != 1 || fn.Type().Result(0).Sym != nil || !scalar(result.Type()) ||
+				!types.Identical(call.Type(), result.Type()) || !launchResult(result) {
 				return
 			}
 		} else if fn.Type().NumResults() != 0 {
@@ -82,7 +83,7 @@ func lowerLauncher(pkg *ir.Package) {
 			x.Curfn = main
 		}
 		main.Dcl = append(main.Dcl, locals...)
-		if cmp != nil {
+		if use != nil {
 			pos := result.Pos()
 			tmp := typecheck.TempAt(pos, main, result.Type())
 			save := ir.NewAssignStmt(pos, tmp, result)
@@ -90,7 +91,7 @@ func lowerLauncher(pkg *ir.Package) {
 			tmp.Defn = save
 			save.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, tmp))
 			body = append(body, typecheck.Stmt(save))
-			cmp.X = tmp
+			*use = tmp
 			body = append(body, main.Body[0])
 		}
 		main.Body = body
@@ -99,14 +100,40 @@ func lowerLauncher(pkg *ir.Package) {
 	}
 }
 
+// Evaluate the return expression before entering the continuation.
+// Keep channel operations in Go order, including short-circuit tests.
+// Lowering and channel analysis subsequently check the saved expression.
+func launchResult(n ir.Node) bool {
+	if len(n.Init()) != 0 {
+		return false
+	}
+	switch n.Op() {
+	case ir.ONAME, ir.OLITERAL:
+		return scalar(n.Type())
+	case ir.ORECV:
+		ch := n.(*ir.UnaryExpr).X
+		return ch.Op() == ir.ONAME && len(ch.Init()) == 0
+	case ir.OEQ, ir.ONE:
+		test := n.(*ir.BinaryExpr)
+		return launchResult(test.X) && launchResult(test.Y)
+	case ir.OANDAND, ir.OOROR:
+		test := n.(*ir.LogicalExpr)
+		return launchResult(test.X) && launchResult(test.Y)
+	}
+	return false
+}
+
 // Only the unconditional first operand can execute the launch body.
 // Its result is consumed immediately and cannot carry an owner.
-func launcherCall(n ir.Node) (*ir.CallExpr, *ir.BinaryExpr) {
+func launcherCall(n ir.Node) (*ir.CallExpr, *ir.Node) {
 	if test, ok := n.(*ir.IfStmt); ok && len(test.Init()) == 0 {
+		if call, ok := test.Cond.(*ir.CallExpr); ok {
+			return call, &test.Cond
+		}
 		if cmp, ok := test.Cond.(*ir.BinaryExpr); ok && len(cmp.Init()) == 0 && cmp.Y.Op() == ir.OLITERAL &&
 			(cmp.Op() == ir.OEQ || cmp.Op() == ir.ONE) {
 			call, _ := cmp.X.(*ir.CallExpr)
-			return call, cmp
+			return call, &cmp.X
 		}
 	}
 	call, _ := n.(*ir.CallExpr)

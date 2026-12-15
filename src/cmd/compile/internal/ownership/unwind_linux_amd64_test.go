@@ -307,3 +307,53 @@ func main(){
 		})
 	}
 }
+
+// An active conditional handler sees the new owner after replacement.
+// An inactive handler leaves the panic for the unconditional one. In
+// either case the final page must remain allocated through the write.
+func TestRecoveryBranchLifetimes(t *testing.T) {
+	for _, flag := range []string{"true", "false"} {
+		t.Run(flag, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+//go:noinline
+func run(active bool){
+ p:=leaf.New(1)
+ defer func(){if recover()!=nil && !active && p[0]==2{println("pass")}}()
+ if active{
+  defer func(){if recover()!=nil && active && p[0]==2{println("pass")}}()
+ }
+ p=leaf.New(2)
+ panic(1)
+}
+func main(){run(`+flag+`)}`)
+			checkProfiles(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, "1 2 -1 write -2")
+		})
+	}
+}
+
+func TestRecoveryBranchForwardLifetimes(t *testing.T) {
+	for _, tc := range []struct{ flag, events string }{{"true", "1 2 write -2 -1"}, {"false", "1 2 -2 write -1"}} {
+		t.Run(tc.flag, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func inner(active bool) {
+ p:=leaf.New(2)
+ if active{defer func(){if recover()!=nil && p[0]==2{println("pass")}}()}
+ panic(1)
+}
+func main(){
+ p:=leaf.New(1)
+ defer func(){if recover()!=nil && p[0]==1{println("pass")}}()
+ inner(`+tc.flag+`)
+}`)
+			checkProfiles(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}

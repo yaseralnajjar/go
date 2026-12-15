@@ -49,3 +49,20 @@ func run()int{c:=make(chan int);go send(c);return <-c}
 		})
 	}
 }
+
+func TestBooleanLauncher(t *testing.T) {
+	for _, tc := range []struct{ name, result string }{
+		{"receive", "return <-a==42"},
+		{"test", "x:=<-a; return x!=41 && x==42"},
+		{"disjunction", "x:=<-a; return x==41 || x==42"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func send(a chan int){a<-42}
+func run() bool {a:=make(chan int); go send(a); `+tc.result+`}
+func main(){if (run()){println("ok")}}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}

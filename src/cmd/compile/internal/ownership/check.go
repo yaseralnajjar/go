@@ -68,6 +68,7 @@ func Check(pkg *ir.Package) {
 	for _, fn := range pkg.Funcs {
 		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
 	}
+	pkg.OwnershipPublished = publishedValues(pkg)
 	lowerLauncher(pkg)
 	messages := messageFactories(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
@@ -151,6 +152,7 @@ func Check(pkg *ir.Package) {
 	}
 	late := make(map[*ir.CallExpr]int)
 	handlers := recoveryHandlers(pkg.Funcs, late)
+	discardUnusedRecoveryWrappers(pkg, handlers)
 	deferredOwners(pkg.Funcs, handlers, late)
 	if base.Errors() != before {
 		return
@@ -701,6 +703,12 @@ func (c *checker) planPointerStorage() {
 				mark(p)
 			}
 		case *ir.AssignStmt:
+			// A synthetic retirement ends this slot's lifetime. It
+			// never stores another owner, so it cannot by itself
+			// require a common heap representation across stores.
+			if c.ownerSlots != nil && c.ownerSlots.drops[n] != nil {
+				return
+			}
 			// A selected loan cannot turn its source into a heap owner.
 			if p, ok := n.X.(*ir.Name); ok && c.joined[p] != nil {
 				return

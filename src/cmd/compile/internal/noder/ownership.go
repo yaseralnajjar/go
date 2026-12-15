@@ -225,7 +225,11 @@ func (pw *pkgWriter) entryLauncher(noders []*noder) types2.Object {
 			case *syntax.ExprStmt:
 				x = s.X
 			case *syntax.IfStmt:
-				if op, ok := syntax.Unparen(s.Cond).(*syntax.Operation); ok && s.Init == nil && (op.Op == syntax.Eql || op.Op == syntax.Neq) {
+				if s.Init != nil {
+					continue
+				}
+				x = syntax.Unparen(s.Cond)
+				if op, ok := x.(*syntax.Operation); ok && (op.Op == syntax.Eql || op.Op == syntax.Neq) {
 					x = op.X
 				}
 			}

@@ -27,7 +27,7 @@ func deferredOwners(funcs []*ir.Func, handlers recoverySites, late map[*ir.CallE
 			if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 {
 				continue
 			}
-			if handlers[d] {
+			if handlers.source[d] {
 				continue
 			}
 			lit, ok := call.Fun.(*ir.ClosureExpr)

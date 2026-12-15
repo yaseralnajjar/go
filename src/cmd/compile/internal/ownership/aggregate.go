@@ -78,13 +78,36 @@ func recordShape(t *types.Type) bool {
 	return !t.IsShape() || scalar(t)
 }
 
-func recordAllocation(x ir.Node) bool {
+// A generic new(R[T]) carries the runtime type in a dictionary.
+// Splitting the record removes the allocation, so only the shape is
+// needed. Discard the load only for a pure, in-bounds lookup through
+// this function's hidden dictionary parameter.
+func recordDescriptor(fn *ir.Func, t ir.Node, elem *types.Type) bool {
+	if t.Op() == ir.OTYPE {
+		return true
+	}
+	d, ok := t.(*ir.DynamicType)
+	if !ok || d.ITab != nil || !elem.HasShape() || d.Type() != elem || ir.Any(d, func(n ir.Node) bool { return len(n.Init()) != 0 }) {
+		return false
+	}
+	conv, ok := d.RType.(*ir.ConvExpr)
+	if !ok || conv.Op() != ir.OCONVNOP {
+		return false
+	}
+	idx, ok := conv.X.(*ir.IndexExpr)
+	if !ok || !ir.IsSmallIntConst(idx.Index) || fn == nil {
+		return false
+	}
+	return (&checker{fn: fn}).dictionaryBase(idx, ir.Int64Val(idx.Index)) != nil
+}
+
+func recordAllocation(fn *ir.Func, x ir.Node) bool {
 	if x == nil || len(x.Init()) != 0 || x.Type() == nil || !x.Type().IsPtr() || !recordType(x.Type().Elem()) {
 		return false
 	}
 	switch x.Op() {
 	case ir.ONEW:
-		return x.(*ir.UnaryExpr).X.Op() == ir.OTYPE
+		return recordDescriptor(fn, x.(*ir.UnaryExpr).X, x.Type().Elem())
 	case ir.OPTRLIT:
 		_, ok := x.(*ir.AddrExpr).X.(*ir.CompLitExpr)
 		return ok
@@ -159,7 +182,7 @@ func recordDefinition(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
 	if x == nil {
 		return nil
 	}
-	if as.Def && x.Defn == as && recordAllocation(as.Y) {
+	if as.Def && x.Defn == as && recordAllocation(fn, as.Y) {
 		return x
 	}
 	if !recordType(x.Type()) || !recordDecl(as, x) {
@@ -309,45 +332,6 @@ func (records localRecords) move(fn *ir.Func, as *ir.AssignStmt, body *ir.Nodes,
 	records.put(from, nil)
 	old.retire(fn, body, plan, as)
 	records.put(to, child)
-	return true
-}
-
-// permute handles simultaneous swaps and rotations. Require precisely
-// the same disjoint places on both sides, each used once. No operands
-// have side effects and no storage is displaced or reclaimed.
-func (records localRecords) permute(as *ir.AssignListStmt) bool {
-	if as.Op() != ir.OAS2 || as.Def || len(as.Init()) != 0 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
-		return false
-	}
-	dst := make([]recordPlace, len(as.Lhs))
-	src := make([]*localRecord, len(as.Rhs))
-	remaining := make(map[*localRecord]bool, len(dst))
-	for i, x := range as.Lhs {
-		p, r := records.source(x)
-		if r == nil || remaining[r] || !x.Type().IsPtr() && r.addressed() {
-			return false
-		}
-		dst[i] = p
-		remaining[r] = true
-	}
-	for _, p := range dst {
-		for a := p.parent; a != nil; a = a.parent {
-			if remaining[a] {
-				return false
-			}
-		}
-	}
-	for i, x := range as.Rhs {
-		_, r := records.source(x)
-		if !remaining[r] || !types.Identical(as.Lhs[i].Type(), x.Type()) {
-			return false
-		}
-		delete(remaining, r)
-		src[i] = r
-	}
-	for i, p := range dst {
-		records.put(p, src[i])
-	}
 	return true
 }
 
@@ -564,8 +548,13 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 		return r
 	}
 	for _, stmt := range *list {
-		if as, ok := stmt.(*ir.AssignListStmt); ok && roots.permute(as) {
-			continue
+		if as, ok := stmt.(*ir.AssignListStmt); ok {
+			if displaced, ok := roots.assignRecords(as); ok {
+				for _, old := range displaced {
+					old.retire(fn, &body, plan, as)
+				}
+				continue
+			}
 		}
 		if as, ok := stmt.(*ir.AssignStmt); ok {
 			if x := recordDefinition(fn, as); roots[x] != nil {
@@ -582,7 +571,7 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 			}
 			// Publish a new subtree only after all literal operands
 			// have observed the pre-assignment state.
-			if !as.Def && len(as.Init()) == 0 && (recordAllocation(as.Y) || recordLiteralValue(as.Y)) {
+			if !as.Def && len(as.Init()) == 0 && (recordAllocation(fn, as.Y) || recordLiteralValue(as.Y)) {
 				if x := recordLocal(fn, as); x != nil {
 					if old, known := roots[x]; known {
 						if recordLiteralValue(as.Y) && old.addressed() {
@@ -673,7 +662,7 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 			return
 		}
 		switch {
-		case recordType(elt.Type()) || recordAllocation(elt):
+		case recordType(elt.Type()) || recordAllocation(fn, elt):
 			child := newRecord(p, p.birth)
 			p.children[key] = child
 			child.initialize(fn, elt, body, edit, promoted)

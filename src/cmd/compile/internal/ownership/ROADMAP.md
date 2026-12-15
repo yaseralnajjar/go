@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v63 | Required for wider use |
+| Area | Available in v64 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -29,6 +29,14 @@ The [Linux CI run for v60](https://github.com/yaseralnajjar/go/actions/runs/4956
 The [Linux CI run for v61](https://github.com/yaseralnajjar/go/actions/runs/49575152697) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [404cbbbd](https://github.com/yaseralnajjar/go/commit/404cbbbdd0e37c4a237b075b867175ec69f4feb4). Later revisions require their own runs.
 
 The [Linux CI run for v62](https://github.com/yaseralnajjar/go/actions/runs/49590422779) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [d3551bd6](https://github.com/yaseralnajjar/go/commit/d3551bd62477a2fc5f086bf50ba3fb556b387b21). Later revisions require their own runs.
+
+The [Linux CI run for v63](https://github.com/yaseralnajjar/go/actions/runs/49605181765) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [ea23436b](https://github.com/yaseralnajjar/go/commit/ea23436b508b624623d42d452da87d08f2fba546). Later revisions require their own runs.
+
+**Parallel moves, conditional recovery and worker reads on v64.** The [record checker](recordassign.go) resolves paths before writing, checks parent links for cycles and retires displaced owners after all stores. An [independent model](recordvalue_internal_test.go) checks reachability from live and retired roots. The [allocation ledger](ledger_linux_amd64_test.go) recorded zero heap acquisitions for 262,144 record shifts and 524,288 calls through conditional handlers in each profile. [Native traces](unwind_linux_amd64_test.go) also exercise the paths that retire heap storage during recovery.
+
+The [worker checks](finitestream.go) distinguish progress toward a bounded request from eventual end of stream. Private [package values](published.go) can be read after the final initializer. The linker [distinguishes interior switch targets from reentry into main](published_test.go). A two-worker workload filled 16 MiB with no logical heap acquisitions. Fuzzing exercised record permutations, subtree moves, published values, failure forwarding, result guards and read metadata with 500,000 executions each.
+
+Both compiler profiles passed 7,959 tests and subtests without skips. All 175 workloads ran at each GOAMD64 level. The 700 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v64-results.json) accepted 102 of 103 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Conditional borrows, worker stacks and reusable buffers on v63.** The [flow graph](flow.go) follows short-circuit operators and ordered switch comparisons. A temporary loan can now end before a later operand. The checker retains the loan if the body or a loop uses it again.
 

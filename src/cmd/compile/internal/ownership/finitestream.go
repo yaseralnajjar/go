@@ -5,9 +5,10 @@
 package ownership
 
 import (
+	"go/constant"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
-	"go/constant"
 )
 
 // finiteReader refines a bounded count with a separate termination
@@ -66,32 +67,65 @@ func finiteReader(fn *ir.Func) bool {
 	if value.Op() != ir.OCOPY {
 		return integerLiteral(value, 0) || integerLiteral(value, 1) || currentLength(value, buf)
 	}
-	op := value.(*ir.BinaryExpr)
+	return literalReadSource(value, buf) != nil
+}
+
+func literalReadSource(value ir.Node, buf *ir.Name) ir.Node {
+	op, ok := value.(*ir.BinaryExpr)
+	if !ok || op.Op() != ir.OCOPY || op.X != buf || len(value.Init()) != 0 {
+		return nil
+	}
 	src := op.Y
 	for src.Op() == ir.OCONVNOP && len(src.Init()) == 0 {
 		src = src.(*ir.ConvExpr).X
 	}
-	return op.X == buf && len(src.Init()) == 0 && ir.IsConst(src, constant.String)
+	if len(src.Init()) != 0 || !ir.IsConst(src, constant.String) {
+		return nil
+	}
+	return src
 }
 
-// boundedReadLoop runs on the final checked IR. Every path back to
-// the header must perform one read on the same receiver and can do
-// so only after testing that read's error tag.
-func boundedReadLoop(fn *ir.Func, loop *ir.ForStmt) bool {
-	if loop.Cond != nil || loop.Post != nil || len(loop.Init()) != 0 || len(loop.Body) < 2 {
+// progressReader is independent of end-of-stream. A method returning
+// one byte forever can fill a bounded destination but cannot finish Copy.
+// readCountBound has already excluded named result writes and defers.
+func progressReader(fn *ir.Func) bool {
+	buf, _ := fn.Type().Param(0).Nname.(*ir.Name)
+	if buf == nil || !concreteDeclaration(fn) {
 		return false
 	}
-	as, ok := loop.Body[0].(*ir.AssignListStmt)
-	if !ok || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 3 || len(as.Rhs) != 3 {
-		return false
+	return !ir.Any(fn, func(n ir.Node) bool {
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok {
+			return false
+		}
+		if len(ret.Results) != 2 {
+			return true
+		}
+		if _, terminal := sentinelName(ret.Results[1]); terminal {
+			return false
+		}
+		v := ret.Results[0]
+		if integerLiteral(v, 1) || currentLength(v, buf) {
+			return false
+		}
+		src := literalReadSource(v, buf)
+		return src == nil || ir.StringVal(src) == ""
+	})
+}
+
+// Keep the original call and all three results together after the
+// error has been lowered to text and a tag.
+func checkedRead(fn *ir.Func, as *ir.AssignListStmt) (*ir.CallExpr, ir.OwnershipSummary) {
+	if as.Op() != ir.OAS2 || len(as.Lhs) != 3 || len(as.Rhs) != 3 {
+		return nil, ir.OwnershipSummary{}
 	}
 	inner := resultCallInit(as.Rhs[0])
 	if inner == nil || !inner.Def || len(inner.Rhs) != 1 {
-		return false
+		return nil, ir.OwnershipSummary{}
 	}
 	call, ok := inner.Rhs[0].(*ir.CallExpr)
 	if !ok || !directErrorCall(call) || len(call.Args) != 2 || len(inner.Lhs) != 3 {
-		return false
+		return nil, ir.OwnershipSummary{}
 	}
 	// Dead-store elimination can replace an unused error message
 	// with "_ = 0". Check the original result slot in that case.
@@ -101,14 +135,31 @@ func boundedReadLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 		values = ir.Nodes{values[0], inner.Lhs[1], values[2]}
 	}
 	if !verifiedResultTemps(fn, call.Fun.Type(), inner, values) {
-		return false
+		return nil, ir.OwnershipSummary{}
 	}
 	fact := typecheck.Target.OwnershipSummaries[errorTarget(call)]
-	if !fact.ErrorResult || !fact.BoundedRead || !fact.FiniteRead {
+	if !fact.ErrorResult || !fact.BoundedRead {
+		return nil, ir.OwnershipSummary{}
+	}
+	return call, fact
+}
+
+// boundedReadLoop runs on the final checked IR. Every path back to
+// the header must perform one read on the same receiver and can do
+// so only after testing that read's error tag.
+func boundedReadLoop(fn *ir.Func, loop *ir.ForStmt) bool {
+	if loop.Cond != nil {
+		return boundedFillLoop(fn, loop)
+	}
+	if loop.Post != nil || len(loop.Init()) != 0 || len(loop.Body) < 2 {
 		return false
 	}
-	src, ok := call.Args[0].(*ir.Name)
-	if !ok || src.Curfn != fn || src.Class != ir.PPARAM || src.Addrtaken() || src.IsClosureVar() {
+	as, ok := loop.Body[0].(*ir.AssignListStmt)
+	if !ok || !as.Def {
+		return false
+	}
+	call, fact := checkedRead(fn, as)
+	if !fact.FiniteRead || !exclusiveReader(fn, call, as, as.Lhs[2]) {
 		return false
 	}
 	tag, ok := as.Lhs[2].(*ir.Name)
@@ -119,12 +170,21 @@ func boundedReadLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) == 0 || guard.Body[len(guard.Body)-1].Op() != ir.ORETURN {
 		return false
 	}
-	cond := guard.Cond
+	return readTagTest(guard.Cond, tag, ir.ONE)
+}
+
+func readTagTest(cond ir.Node, tag *ir.Name, op ir.Op) bool {
 	if c, ok := cond.(*ir.ConvExpr); ok && c.Op() == ir.OCONVNOP && len(c.Init()) == 0 {
 		cond = c.X
 	}
 	test, ok := cond.(*ir.BinaryExpr)
-	if !ok || test.Op() != ir.ONE || len(test.Init()) != 0 || test.X != tag || !ir.IsConst(test.Y, constant.String) || ir.StringVal(test.Y) != "" || len(test.Y.Init()) != 0 {
+	return ok && test.Op() == op && len(test.Init()) == 0 && test.X == tag &&
+		ir.IsConst(test.Y, constant.String) && ir.StringVal(test.Y) == "" && len(test.Y.Init()) == 0
+}
+
+func exclusiveReader(fn *ir.Func, call *ir.CallExpr, as *ir.AssignListStmt, tag ir.Node) bool {
+	src, ok := call.Args[0].(*ir.Name)
+	if !ok || src.Curfn != fn || src.Class != ir.PPARAM || src.Addrtaken() || src.IsClosureVar() {
 		return false
 	}
 	// Exclusive argument checking rules out a second mutable path
@@ -136,10 +196,62 @@ func boundedReadLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 		if v == src {
 			uses++
 		}
-		if v.Op() == ir.OCLOSURE || v.Op() == ir.OGOTO || v.Op() == ir.OCONTINUE || v != as && writesIndex(v, tag, nil) {
+		if v.Op() == ir.OCLOSURE || v.Op() == ir.OGOTO || v.Op() == ir.OCONTINUE || tag != nil && v != as && writesIndex(v, tag, nil) {
 			return true
 		}
 		return ir.DoChildrenWithHidden(v, invalid)
 	}
 	return !invalid(fn) && uses == 1
+}
+
+// boundedFillLoop checks the lowered ReadAtLeast loop. The count cannot
+// wrap because Read receives only the nonempty suffix. A successful
+// call must advance n or consume one step of a finite reader.
+func boundedFillLoop(fn *ir.Func, loop *ir.ForStmt) bool {
+	if len(loop.Body) != 3 || loop.Cond == nil || len(loop.Cond.Init()) != 0 {
+		return false
+	}
+	cond, ok := loop.Cond.(*ir.LogicalExpr)
+	if !ok || cond.Op() != ir.OANDAND {
+		return false
+	}
+	window, n, buf := readWindow(fn)
+	if window != loop {
+		return false
+	}
+	zero, ok := loop.Body[0].(*ir.AssignStmt)
+	if !ok || zero.Y != nil || len(zero.Init()) != 1 {
+		return false
+	}
+	decl, ok := zero.Init()[0].(*ir.Decl)
+	if !ok || decl.X != zero.X || len(decl.Init()) != 0 {
+		return false
+	}
+	as, ok := loop.Body[1].(*ir.AssignListStmt)
+	if !ok || len(as.Init()) != 0 {
+		return false
+	}
+	call, fact := checkedRead(fn, as)
+	if call == nil || !fact.ProgressRead && !fact.FiniteRead {
+		return false
+	}
+	count, ok := as.Lhs[0].(*ir.Name)
+	if !ok || count != zero.X || count.Class != ir.PAUTO || count.Curfn != fn || count.Addrtaken() {
+		return false
+	}
+	tag, ok := as.Lhs[2].(*ir.Name)
+	if !ok || tag.Curfn != fn || tag.Class != ir.PPARAMOUT || tag.Addrtaken() || !readTagTest(cond.Y, tag, ir.OEQ) {
+		return false
+	}
+	add, ok := loop.Body[2].(*ir.AssignOpStmt)
+	if !ok || add.X != n || add.AsOp != ir.OADD || add.Y != count || len(add.Init()) != 0 {
+		return false
+	}
+	tail, ok := call.Args[1].(*ir.SliceExpr)
+	if !ok || tail.Op() != ir.OSLICE || tail.X != buf || tail.Low != n || tail.High != nil || tail.Max != nil || len(tail.Init()) != 0 || !tail.Bounded() {
+		return false
+	}
+	// The tag may change after the loop. There are no intervening
+	// statements between its assignment and the next condition.
+	return fact.ProgressRead || exclusiveReader(fn, call, as, nil)
 }

@@ -29,6 +29,7 @@ const (
 	boundedReadResult  = staticErrorResult | 1<<7
 	methodElementsOnly = 1 << 6
 	methodFiniteRead   = 1 << 5
+	methodProgressRead = 1 << 4
 )
 
 // WriteMethodSummaries binds every supported method to the checked
@@ -54,7 +55,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 			}
 		} else if !ok && len(fn.Body) == 0 {
 			count = 0
-		} else if !ok || fact.ErrorResult != errorSignature(m.Type) || fact.FiniteRead && !fact.BoundedRead || fact.BoundedRead && !readCountSignature(m.Type) ||
+		} else if !ok || fact.ErrorResult != errorSignature(m.Type) || (fact.FiniteRead || fact.ProgressRead) && !fact.BoundedRead || fact.BoundedRead && !readCountSignature(m.Type) ||
 			fact.ElementsOnly && !sliceReceiverOnly(fn) && !(fact.ErrorResult && errorBufferMethod(m.Type)) ||
 			fact.Unwinds || fact.Result != 0 || fact.MinLength != 0 && !validPrefix(fn, fact) || len(fact.ReadOnly) != (count+7)/8 ||
 			len(fact.ReceiverFields) != (receiverFieldCount(fn)+7)/8 {
@@ -82,6 +83,9 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 			}
 			if fact.FiniteRead {
 				kind |= methodFiniteRead
+			}
+			if fact.ProgressRead {
+				kind |= methodProgressRead
 			}
 			w.WriteByte(kind)
 		}
@@ -149,9 +153,10 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 				fact.ElementsOnly = true
 				kind &^= methodElementsOnly
 			}
-			if err == nil && kind&^methodFiniteRead == boundedReadResult && readCountSignature(fn.Type()) {
+			if err == nil && kind&^(methodFiniteRead|methodProgressRead) == boundedReadResult && readCountSignature(fn.Type()) {
 				fact.BoundedRead = true
 				fact.FiniteRead = kind&methodFiniteRead != 0
+				fact.ProgressRead = kind&methodProgressRead != 0
 			} else if err != nil || kind != staticErrorResult {
 				return errors.New("invalid method error result")
 			}

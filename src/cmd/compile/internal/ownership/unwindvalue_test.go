@@ -41,6 +41,9 @@ func TestValueGuardAudit(t *testing.T) {
 		}
 	}
 	accept(true)
+	call.Reshape = true
+	accept(false)
+	call.Reshape = false
 	guard.Cond = value
 	accept(false)
 	guard.Cond = failed
@@ -93,7 +96,7 @@ func FuzzResultGuard(f *testing.F) {
 		block := ir.NewBlockStmt(pos, ir.Nodes{as, g})
 		a, b := int(i)%n, int(j)%n
 		want := cond == n-1
-		switch mutation % 8 {
+		switch mutation % 9 {
 		case 0: // unchanged
 		case 1: // alias two stores
 			slots[a] = slots[b]
@@ -116,9 +119,12 @@ func FuzzResultGuard(f *testing.F) {
 		case 7:
 			g.Body = nil
 			want = false
+		case 8: // apply a single-result reshape to a tuple
+			call.Reshape = true
+			want = false
 		}
 		if got := signals.checkedValue(block) != nil; got != want {
-			t.Fatalf("accepted=%v, want %v for %d slots, test %d, change %d at %d,%d", got, want, n, cond, mutation%8, a, b)
+			t.Fatalf("accepted=%v, want %v for %d slots, test %d, change %d at %d,%d", got, want, n, cond, mutation%9, a, b)
 		}
 	})
 }

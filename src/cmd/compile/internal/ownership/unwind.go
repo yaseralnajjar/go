@@ -54,7 +54,7 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 	for _, caller := range pkg.Funcs {
 		protected := false
 		for _, stmt := range caller.Body {
-			if handlers[stmt] {
+			if handlers.source[stmt] {
 				protected = true
 				continue
 			}
@@ -174,7 +174,10 @@ func exportedSignal(fn *ir.Func) bool {
 
 func privateHelper(fn *ir.Func) bool {
 	t := fn.Type()
-	if !concreteBody(fn) || t.IsVariadic() || types.IsExported(fn.Sym().Name) ||
+	if !concreteBody(fn) && !(localShape(fn) && scalarResults(t)) {
+		return false
+	}
+	if t.IsVariadic() || types.IsExported(fn.Sym().Name) ||
 		fn.Sym().Linkname != "" || fn.IsPackageInit() || handoffWorker(fn) ||
 		types.LocalPkg.Name == "main" && fn.Sym().Name == "main" {
 		return false
@@ -197,7 +200,7 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 	boundary := func(fn *ir.Func) bool {
 		return types.LocalPkg.Name != "main" && concreteBody(fn) && exportedSignal(fn)
 	}
-	if len(handlers) == 0 && len(signals) == 0 && !slices.ContainsFunc(pkg.Funcs, boundary) {
+	if len(handlers.entries) == 0 && len(signals) == 0 && !slices.ContainsFunc(pkg.Funcs, boundary) {
 		return nil
 	}
 	type edge struct {
@@ -207,7 +210,7 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 	callers := make(map[*ir.Func][]edge)
 	called := make(map[*ir.Func]bool)
 	var implicit map[*ir.Func]bool
-	if len(handlers) != 0 {
+	if len(handlers.entries) != 0 {
 		implicit = protectedHelpers(pkg, handlers, local, recursive)
 	}
 	var work []*ir.Func
@@ -228,7 +231,7 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 		}
 		protected := false
 		for _, stmt := range fn.Body {
-			if handlers[stmt] {
+			if handlers.source[stmt] {
 				protected = true
 				continue
 			}
@@ -311,23 +314,21 @@ func (signals unwindPlan) declare(pkg *ir.Package) {
 // check, a guarded value, a guarded acquisition or a checked defer
 // group. No go, defer or function value can discard the signal.
 func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
-	if len(handlers) == 0 && len(signals) == 0 {
+	if len(handlers.entries) == 0 && len(signals) == 0 {
 		return
-	}
-	recovery := make(map[*ir.Func]bool)
-	for n := range handlers {
-		if lit, ok := n.(*ir.ClosureExpr); ok {
-			recovery[lit.Func] = true
-		}
 	}
 	deferred := make(map[*ir.LogicalExpr]bool)
 	guarded := make(map[*ir.AssignStmt]bool)
 	values := make(map[*ir.AssignListStmt]bool)
 	var visit func(n, parent, grandparent ir.Node) bool
 	visit = func(n, parent, grandparent ir.Node) bool {
-		if block, ok := n.(*ir.BlockStmt); ok && len(block.List) >= 3 {
-			signals.checkDeferred(block, recovery, deferred)
-		} else if ok && len(block.List) == 2 {
+		block, _ := n.(*ir.BlockStmt)
+		if forward, ok := handlers.groups[block]; ok {
+			if !signals.checkDeferred(block, forward, handlers.entries, deferred) {
+				reject(block, "invalid recovery group")
+			}
+			delete(handlers.groups, block)
+		} else if block != nil && len(block.List) == 2 {
 			if as := signals.checkedValue(block); as != nil {
 				values[as] = true
 			}
@@ -338,7 +339,7 @@ func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
 		}
 		// Capturing handlers now have explicit pointer parameters. No
 		// reference to their original closure or defer may survive.
-		if handlers[n] {
+		if handlers.source[n] {
 			reject(n, "incomplete recovery handler lowering")
 		}
 		if name, ok := n.(*ir.Name); ok && name.Class == ir.PFUNC && signals[name.Func] != nil {
@@ -379,5 +380,8 @@ func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
 		for _, stmt := range fn.Body {
 			visit(stmt, fn, nil)
 		}
+	}
+	for block := range handlers.groups {
+		reject(block, "missing recovery group")
 	}
 }

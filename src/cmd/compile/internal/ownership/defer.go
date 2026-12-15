@@ -20,12 +20,17 @@ type deferredCall struct {
 }
 
 func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
-	if c.handlers[n] {
+	if c.handlers.source[n] {
 		call := n.Call.(*ir.CallExpr)
 		// Captures are now arguments. Use the direct entry so each
 		// unwind path can copy the call without cloning the literal.
 		call.Fun = call.Fun.(*ir.ClosureExpr).Func.Nname
-		c.canRecover = true
+		if c.depth == 1 {
+			c.canRecover = true
+		} else if len(c.loops) != 0 || c.signals.owner(c.fn) {
+			reject(n, "conditional recovery requires a single registration and copyable results")
+			return n
+		}
 	}
 	var group *rangeDefers
 	if len(c.loops) != 0 {
@@ -119,7 +124,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 	if group != nil {
 		return group.register(n, call, saved, init)
 	}
-	d := deferredCall{call: call, recovers: c.handlers[n]}
+	d := deferredCall{call: call, recovers: c.handlers.source[n]}
 	if c.depth != 1 {
 		d.active = typecheck.TempAt(n.Pos(), c.fn, types.Types[types.TBOOL])
 		c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(n.Pos(), d.active, ir.NewBool(n.Pos(), false))))
@@ -146,7 +151,16 @@ func (c *checker) pinDeferred(arg ir.Node, l loan) {
 	}
 }
 
-func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
+func (c *checker) deferredCalls() ir.Nodes {
+	calls, _ := c.replay(false)
+	return calls
+}
+
+// replay reports whether it emitted a separate failure return. On that
+// path the caller must observe the panic without seeing partial results.
+// The continuation then represents only successful recovery.
+func (c *checker) replay(unwinding bool) (ir.Nodes, bool) {
+	initialPanic := unwinding
 	var calls, group ir.Nodes
 	var pending *ir.Name
 	for i := len(c.defers) - 1; i >= 0; i-- {
@@ -156,6 +170,15 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 			continue
 		}
 		call := ir.DeepCopy(src.NoXPos, d.call)
+		pos := call.Pos()
+		fallible := c.signals[directTarget(call)] != nil
+		// A conditional handler may leave a panic pending. Share the
+		// same bit with fallible calls until an unconditional handler
+		// consumes it on every path.
+		if pending == nil && (fallible || d.recovers && d.active != nil && unwinding) {
+			pending = typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
+			group.Append(typecheck.Stmt(ir.NewAssignStmt(pos, pending, ir.NewBool(pos, unwinding))))
+		}
 		if d.recovers {
 			if report {
 				args := call.(*ir.CallExpr).Args
@@ -175,7 +198,6 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 				proofs[call.(*ir.CallExpr)] = args
 			}
 		}
-		pos := call.Pos()
 		switch {
 		case d.recovers && pending != nil:
 			// A successful recover ends this panic, including any
@@ -183,15 +205,18 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 			if !report {
 				call = typecheck.Stmt(ir.NewIfStmt(pos, pending, ir.Nodes{call}, nil))
 			}
+			if d.active != nil {
+				clear := typecheck.Stmt(ir.NewAssignStmt(pos, pending, ir.NewBool(pos, false)))
+				group.Append(typecheck.Stmt(ir.NewIfStmt(pos, d.active, ir.Nodes{call, clear}, nil)))
+				continue
+			}
 			group.Append(call)
-			calls.Append(typecheck.Stmt(ir.NewBlockStmt(pos, group)))
+			block := ir.NewBlockStmt(pos, group)
+			c.handlers.groups[block] = nil
+			calls.Append(typecheck.Stmt(block))
 			pending, group = nil, nil
 			continue
-		case c.signals[directTarget(call)] != nil:
-			if pending == nil {
-				pending = typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
-				group.Append(typecheck.Stmt(ir.NewAssignStmt(pos, pending, ir.NewBool(pos, unwinding))))
-			}
+		case fallible:
 			call = deferUpdate(call.(*ir.CallExpr), pending)
 		}
 		if d.active != nil {
@@ -204,7 +229,21 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 		}
 	}
 	if pending != nil {
-		reject(pending, "missing recovery guard for deferred failure")
+		// No unconditional handler was registered. A private failure
+		// result has a checked caller on every edge. An inactive
+		// registration must forward the original panic to that caller.
+		if !initialPanic || c.canRecover || c.signals[c.fn] == nil || c.signals.owner(c.fn) || c.completion != nil {
+			reject(pending, "missing recovery guard for deferred failure")
+			return calls, false
+		}
+		pos := pending.Pos()
+		fail := append(c.currentResults(pos, false), ir.NewBool(pos, true))
+		body := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, fail))
+		group.Append(ir.NewIfStmt(pos, pending, body, nil))
+		block := ir.NewBlockStmt(pos, group)
+		c.handlers.groups[block] = c.fn
+		calls.Append(typecheck.Stmt(block))
+		return calls, true
 	}
 	// A WaitGroup completion is registered before user code. Signal
 	// only after all registered calls have run. A task cancelled by
@@ -214,7 +253,7 @@ func (c *checker) deferredCalls(unwinding bool) ir.Nodes {
 		send := ir.NewSendStmt(pos, ch, ir.NewZero(pos, ch.Type().Elem()))
 		calls = append(calls, c.exchange(send, ch, send.Value, nil))
 	}
-	return calls
+	return calls, false
 }
 
 // Always call the helper, even during an existing panic. Only a

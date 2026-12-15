@@ -60,6 +60,8 @@ type OwnershipEpilogue struct {
 type Package struct {
 	// OwnershipGuards associates each synchronized scalar with its unique mutex.
 	OwnershipGuards map[*Name]*Name
+	// OwnershipPublished records private values fixed at the end of package initialization.
+	OwnershipPublished map[*Name]bool
 
 	OwnershipEpilogues     map[*Func]OwnershipEpilogue
 	OwnershipLocalBorrows  map[*Func]map[*Name]OwnershipLocalBorrow
@@ -186,6 +188,7 @@ type OwnershipSummary struct {
 	ErrorResult                   bool // static error text and identity tag
 	BoundedRead                   bool // first result in [0,len(p)] for a nonempty slice argument
 	FiniteRead                    bool // repeated calls on an exclusive receiver eventually return a non-nil error
+	ProgressRead                  bool // a nonempty buffer receives a positive count or a non-nil error
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
 	IntRange                      *OwnershipRange // required interval for one integer parameter

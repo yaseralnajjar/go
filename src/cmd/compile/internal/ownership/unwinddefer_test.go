@@ -41,7 +41,7 @@ func TestDeferredFailureAudit(t *testing.T) {
 		types.NewField(pos, pkg.Lookup("value"), typ),
 	}, nil))
 	recovery := map[*ir.Func]bool{handler: true, status: true}
-	for _, change := range []string{"valid", "status", "status missing", "status wrong", "status twice", "status guarded", "status deferred", "status init", "unguarded", "handler deferred", "short-circuit", "erase", "overwrite", "uninitialized", "early return", "wrong guard", "other handler", "read pending", "active pending", "else", "still deferred", "hidden statement"} {
+	for _, change := range []string{"valid", "status", "optional", "optional status", "optional missing clear", "optional set", "optional wrong slot", "optional ordinary", "optional reversed", "optional missing guard", "status missing", "status wrong", "status twice", "status guarded", "status deferred", "status init", "unguarded", "handler deferred", "short-circuit", "erase", "overwrite", "uninitialized", "early return", "wrong guard", "other handler", "read pending", "active pending", "else", "still deferred", "hidden statement"} {
 		t.Run(change, func(t *testing.T) {
 			init := ir.NewAssignStmt(pos, pending, ir.NewBool(pos, true))
 			a, b := update(), update()
@@ -53,6 +53,27 @@ func TestDeferredFailureAudit(t *testing.T) {
 			report := call(status)
 			report.Args = ir.Nodes{pending, active}
 			switch change {
+			case "optional", "optional status", "optional missing clear", "optional set", "optional wrong slot", "optional ordinary", "optional reversed", "optional missing guard":
+				reset := ir.NewAssignStmt(pos, pending, ir.NewBool(pos, false))
+				inner := ir.NewIfStmt(pos, pending, ir.Nodes{call(handler)}, nil)
+				optional := ir.NewIfStmt(pos, active, ir.Nodes{inner, reset}, nil)
+				group.List[2] = optional
+				switch change {
+				case "optional status":
+					optional.Body[0] = report
+				case "optional missing clear":
+					optional.Body = optional.Body[:1]
+				case "optional set":
+					reset.Y = ir.NewBool(pos, true)
+				case "optional wrong slot":
+					reset.X = active
+				case "optional ordinary":
+					inner.Body[0] = call(ordinary)
+				case "optional reversed":
+					optional.Body[0], optional.Body[1] = reset, inner
+				case "optional missing guard":
+					optional.Body = ir.Nodes{call(handler)}
+				}
 			case "status", "status missing", "status wrong", "status twice", "status deferred", "status init":
 				group.List[4] = report
 				switch change {
@@ -99,8 +120,12 @@ func TestDeferredFailureAudit(t *testing.T) {
 				b.SetInit(ir.Nodes{ir.NewReturnStmt(pos, nil)})
 			}
 			checked := make(map[*ir.LogicalExpr]bool)
-			plan.checkDeferred(group, recovery, checked)
-			if change == "valid" || change == "status" {
+			valid := plan.checkDeferred(group, nil, recovery, checked)
+			want := change == "valid" || change == "status" || change == "optional" || change == "optional status"
+			if valid != want {
+				t.Fatalf("verified group = %v, want %v", valid, want)
+			}
+			if want {
 				if !checked[a] || !checked[b] {
 					t.Fatal("missing checked update")
 				}
@@ -271,6 +296,95 @@ func FuzzRecoveryCondition(f *testing.F) {
 		}
 		if slot == nil || *slot != test || report != want || len(fn.Dcl) != 0 || len(guard.Init()) != 0 || fn.Body[0] != guard {
 			t.Fatalf("comparison found %t, normal path %t, want %t", slot != nil, report, want)
+		}
+	})
+}
+
+// Vary the number of registrations and the location of a damaged
+// instruction independently. Forwarding is sound only when skipped
+// handlers preserve the input bit and the failure result is exact.
+func FuzzForwardedRecovery(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.recovery", "recovery")
+	bit := types.Types[types.TBOOL]
+	word := types.Types[types.TINT]
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("forward"), types.NewSignature(nil, nil, []*types.Field{
+		types.NewField(pos, nil, word), types.NewField(pos, nil, bit),
+	}))
+	handler := ir.NewFunc(pos, pos, pkg.Lookup("catch"), types.NewSignature(nil, nil, nil))
+	recovery := map[*ir.Func]bool{handler: true}
+	plan := unwindPlan{fn: fn.Nname}
+	temp := func(i int) *ir.Name {
+		x := ir.NewNameAt(pos, pkg.LookupNum("flag", i), bit)
+		x.Curfn, x.Class = fn, ir.PAUTO
+		x.SetAutoTemp(true)
+		return x
+	}
+	for i := range 18 {
+		f.Add(uint8(3), uint8(1), uint8(i))
+	}
+	f.Fuzz(func(t *testing.T, count, at, change uint8) {
+		n := 1 + int(count%16)
+		slot := int(at) % n
+		op := change % 18
+		pending := temp(0)
+		init := ir.NewAssignStmt(pos, pending, ir.NewBool(pos, true))
+		body := ir.Nodes{init}
+		for i := range n {
+			active := temp(i + 1)
+			invoke := ir.NewCallExpr(pos, ir.OCALLFUNC, handler.Nname, nil)
+			guard := ir.NewIfStmt(pos, pending, ir.Nodes{invoke}, nil)
+			clear := ir.NewAssignStmt(pos, pending, ir.NewBool(pos, false))
+			outer := ir.NewIfStmt(pos, active, ir.Nodes{guard, clear}, nil)
+			if i == slot {
+				switch op {
+				case 1:
+					outer.Cond = pending
+				case 2:
+					active.SetAddrtaken(true)
+				case 3:
+					guard.Cond = active
+				case 4:
+					invoke.GoDefer = true
+				case 5:
+					clear.X = active
+				case 6:
+					clear.Y = ir.NewBool(pos, true)
+				case 7:
+					outer.Body = ir.Nodes{clear, guard}
+				case 8:
+					outer.Else = ir.Nodes{clear}
+				case 9:
+					outer.Body = ir.Nodes{invoke, clear}
+				}
+			}
+			body = append(body, outer)
+		}
+		ret := ir.NewReturnStmt(pos, ir.Nodes{ir.NewZero(pos, word), ir.NewBool(pos, true)})
+		ret.Results[1].SetType(bit)
+		forward := ir.NewIfStmt(pos, pending, ir.Nodes{ret}, nil)
+		switch op {
+		case 10:
+			init.Y = ir.NewBool(pos, false)
+		case 11:
+			pending.Curfn = handler
+		case 12:
+			ret.Results[0] = ir.NewOne(pos, word)
+		case 13:
+			ret.Results[1] = ir.NewBool(pos, false)
+		case 14:
+			ret.Results = ret.Results[1:]
+		case 15:
+			forward.Cond = temp(n + 1)
+		case 16:
+			forward.Body = ir.Nodes{init, ret}
+		case 17:
+			forward.Body = ir.Nodes{ret, ret}
+		}
+		group := ir.NewBlockStmt(pos, append(body, forward))
+		if got := plan.checkDeferred(group, fn, recovery, nil); got != (op == 0) {
+			t.Fatalf("verified %v for operation %d at %d of %d", got, op, slot, n)
 		}
 	})
 }

@@ -161,14 +161,19 @@ func (c *checker) guardValue(stmt ir.Node) {
 }
 
 func (c *checker) stagedValue(stmt ir.Node, call *ir.CallExpr, fn *ir.Func) ir.Node {
-	if len(call.Init()) != 0 || call.GoDefer || call.Type() != fn.Type().Result(0).Type {
+	want, result := call.Type(), fn.Type().Result(0).Type
+	reshape := result.IsShape() && scalar(result) && localShape(fn) && types.Identical(want, result)
+	if len(call.Init()) != 0 || call.GoDefer || want != result && !reshape {
 		reject(call, "panicking call needs an immediate result check")
 		return call
 	}
 	c.checkedCall(call, false)
+	// The guard must receive the exact result type of the shape
+	// function. Restore the caller's scalar type only on success.
+	call.SetType(result)
 	value, check := c.singleResultGuard(call, fn, nil)
 	stmt.(ir.InitNode).PtrInit().Append(check)
-	return value
+	return typecheck.ConvNop(value, want)
 }
 
 // singleResultGuard runs rollback before unwinding. A parallel assignment
@@ -186,6 +191,10 @@ func (c *checker) singleResultGuard(call *ir.CallExpr, fn *ir.Func, rollback ir.
 func (c *checker) resultGuard(assign *ir.AssignListStmt, call *ir.CallExpr, fn *ir.Func, rollback ir.Nodes) ir.Node {
 	pos := call.Pos()
 	failed := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
+	// The original reshape applies to a single scalar. Applying
+	// it to the tuple would convert result zero into the entire
+	// tuple in SSA. The guard consumes the exact signature instead.
+	call.Reshape = false
 	call.SetType(fn.Type().ResultsTuple())
 	assign.Lhs = append(assign.Lhs, failed)
 	guard := ir.NewIfStmt(pos, failed, append(rollback, c.unwind(call)...), nil)
@@ -204,7 +213,7 @@ func (signals unwindPlan) checkedValue(block *ir.BlockStmt) *ir.AssignListStmt {
 	}
 	call, ok := as.Rhs[0].(*ir.CallExpr)
 	fn := directTarget(as.Rhs[0])
-	if !ok || !signals.value(fn) || call.Type() != fn.Type().ResultsTuple() || len(call.Init()) != 0 || call.GoDefer {
+	if !ok || !signals.value(fn) || call.Reshape || call.Type() != fn.Type().ResultsTuple() || len(call.Init()) != 0 || call.GoDefer {
 		return nil
 	}
 	last := len(as.Lhs) - 1

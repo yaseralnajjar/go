@@ -45,6 +45,7 @@ func lowerErrorResults(pkg *ir.Package) {
 			fact.ErrorResult = true
 			fact.BoundedRead = readCountBound(fn)
 			fact.FiniteRead = fact.BoundedRead && finiteReader(fn)
+			fact.ProgressRead = fact.BoundedRead && progressReader(fn)
 			saveSummary(pkg, fn, fact)
 		}
 		replaceResults(fn, 1, types.TSTRING, types.TSTRING)

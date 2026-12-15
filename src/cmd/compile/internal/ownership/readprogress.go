@@ -16,49 +16,12 @@ import (
 // 0 <= n <= len(buf) without overflow. A zero count need not terminate.
 // Never assume a method follows the io.Reader contract based on its name.
 func (reads readCounts) proveReadProgress(fn *ir.Func) {
-	if len(fn.Body) < 2 {
-		return
-	}
-	guard, ok := fn.Body[0].(*ir.IfStmt)
-	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 || guard.Body[0].Op() != ir.ORETURN {
-		return
-	}
-	check, ok := guard.Cond.(*ir.BinaryExpr)
-	if !ok || check.Op() != ir.OLT || len(check.Init()) != 0 {
-		return
-	}
-	limit, ok := check.Y.(*ir.Name)
-	if !ok || limit.Class != ir.PPARAM || limit.Curfn != fn || limit.Type() != types.Types[types.TINT] || ir.Reassigned(limit) {
-		return
-	}
-	loop, ok := fn.Body[1].(*ir.ForStmt)
-	if !ok || len(loop.Init()) != 0 || loop.Post != nil || len(loop.Body) < 2 {
-		return
-	}
-	cond := loop.Cond
-	if and, ok := cond.(*ir.LogicalExpr); ok && and.Op() == ir.OANDAND {
-		cond = and.X
-	}
-	test, ok := cond.(*ir.BinaryExpr)
-	if !ok || test.Op() != ir.OLT || test.Y != limit {
-		return
-	}
-	n, ok := test.X.(*ir.Name)
-	if !ok || n.Class != ir.PPARAMOUT || n.Curfn != fn || n.Addrtaken() || n.Type() != types.Types[types.TINT] {
+	loop, n, buf := readWindow(fn)
+	if loop == nil {
 		return
 	}
 	tail := progressSlice(loop, n)
-	if tail == nil {
-		return
-	}
-	buf, ok := tail.X.(*ir.Name)
-	if !ok || buf.Class != ir.PPARAM || buf.Curfn != fn || !view(buf.Type()) || !currentLength(check.X, buf) || ir.Reassigned(buf) {
-		return
-	}
-	add := loop.Body[len(loop.Body)-1]
-	if ir.Any(fn, func(v ir.Node) bool {
-		return v.Op() == ir.OCLOSURE || v.Op() == ir.OGOTO || v != add && writesIndex(v, n, nil)
-	}) {
+	if tail == nil || tail.X != buf {
 		return
 	}
 	tail.SetBounded(true)
@@ -78,6 +41,58 @@ func (reads readCounts) proveReadProgress(fn *ir.Func) {
 	}) {
 		reads.record(fn, buf)
 	}
+}
+
+// readWindow establishes the initial bounds and the identity of the
+// only possible update. Both the source analysis and the final worker
+// check verify that this update adds the count read into buf[n:].
+func readWindow(fn *ir.Func) (*ir.ForStmt, *ir.Name, *ir.Name) {
+	if len(fn.Body) < 2 {
+		return nil, nil, nil
+	}
+	guard, ok := fn.Body[0].(*ir.IfStmt)
+	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 || guard.Body[0].Op() != ir.ORETURN {
+		return nil, nil, nil
+	}
+	check, ok := guard.Cond.(*ir.BinaryExpr)
+	if !ok || check.Op() != ir.OLT || len(check.Init()) != 0 {
+		return nil, nil, nil
+	}
+	limit, ok := check.Y.(*ir.Name)
+	if !ok || limit.Class != ir.PPARAM || limit.Curfn != fn || limit.Type() != types.Types[types.TINT] || ir.Reassigned(limit) {
+		return nil, nil, nil
+	}
+	loop, ok := fn.Body[1].(*ir.ForStmt)
+	if !ok || len(loop.Init()) != 0 || loop.Post != nil || len(loop.Body) < 2 {
+		return nil, nil, nil
+	}
+	cond := loop.Cond
+	if and, ok := cond.(*ir.LogicalExpr); ok && and.Op() == ir.OANDAND {
+		cond = and.X
+	}
+	test, ok := cond.(*ir.BinaryExpr)
+	if !ok || test.Op() != ir.OLT || len(test.Init()) != 0 || test.Y != limit {
+		return nil, nil, nil
+	}
+	n, ok := test.X.(*ir.Name)
+	if !ok || n.Class != ir.PPARAMOUT || n.Curfn != fn || n.Addrtaken() || n.Type() != types.Types[types.TINT] {
+		return nil, nil, nil
+	}
+	length, ok := check.X.(*ir.UnaryExpr)
+	if !ok {
+		return nil, nil, nil
+	}
+	buf, ok := length.X.(*ir.Name)
+	if !ok || buf.Class != ir.PPARAM || buf.Curfn != fn || !view(buf.Type()) || !currentLength(check.X, buf) || ir.Reassigned(buf) {
+		return nil, nil, nil
+	}
+	add := loop.Body[len(loop.Body)-1]
+	if ir.Any(fn, func(v ir.Node) bool {
+		return v.Op() == ir.OCLOSURE || v.Op() == ir.OGOTO || v != add && writesIndex(v, n, nil)
+	}) {
+		return nil, nil, nil
+	}
+	return loop, n, buf
 }
 
 // The assignment and the addition must be adjacent. Both the checked

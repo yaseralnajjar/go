@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"slices"
 	"strings"
 
 	"cmd/compile/internal/base"
@@ -104,15 +105,27 @@ func atomicAddress(call *ir.CallExpr, a ir.Node) *ir.Name {
 }
 
 // UsesPackageState rechecks global scalar and record accesses after lowering.
-// Workers may use direct atomic operands and guarded scalars. The linker
+// Workers may read published values, use direct atomic operands and
+// access scalars protected by a verified mutex. The linker
 // propagates ordinary state access through the entire worker call graph.
 func UsesPackageState(fn *ir.Func) bool {
 	private := false
+	published := typecheck.Target.OwnershipPublished
+	verify := len(published) != 0 && !slices.Contains(typecheck.Target.Inits, fn)
 	var visit func(ir.Node, ir.Node, ir.Node) bool
 	visit = func(n, parent, grand ir.Node) bool {
+		if verify {
+			packageWrites(n, func(x *ir.Name) {
+				if published[x] {
+					reject(n, "write or alias of published package value")
+				}
+			})
+		}
 		if x, ok := n.(*ir.Name); ok {
 			if x.Op() == ir.ONAME && x.Class == ir.PEXTERN {
 				switch {
+				case published[x] && packageValue(x):
+					return false
 				case atomicGlobal(x):
 					if call, ok := grand.(*ir.CallExpr); !ok || atomicAddress(call, parent) != x {
 						reject(n, "package atomic requires a direct integer atomic operation")

@@ -15,6 +15,78 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "io.ReadFull in two workers using a published configuration": (
+        "io",
+        """type source int
+        func (source) Read(p []byte)(int,error){return copy(p,"Go"),nil}
+        var config struct{ first, last byte }
+        func init(){config.first='G';config.last='o'}
+        func fill(out chan int) {
+            buf:=make([]byte,6)
+            n,err:=io.ReadFull(source(0),buf)
+            if err!=nil || buf[0]!=config.first || buf[5]!=config.last{n=0}
+            out<-n
+        }
+        func check()bool{
+            a:=make(chan int)
+            b:=make(chan int,1)
+            go fill(a)
+            go fill(b)
+            x:=<-a
+            y:=<-b
+            return x==6 && y==6
+        }""",
+        "check()",
+    ),
+    "io.ReadAtLeast partial input in a worker": (
+        "io",
+        """type stream struct{left int}
+        func (s *stream) Read(p []byte)(int,error){
+            if s.left==0{return 0,io.EOF}
+            s.left--
+            return copy(p,"ab"),nil
+        }
+        func fill(out chan int){
+            var s stream
+            s.left=2
+            b:=make([]byte,6)
+            n,err:=io.ReadAtLeast(&s,b,5)
+            if err!=io.ErrUnexpectedEOF || b[3]!='b' || s.left!=0{n=0}
+            out<-n
+        }
+        func check()bool{
+            c:=make(chan int)
+            go fill(c)
+            return <-c==4
+        }""",
+        "check()",
+    ),
+    "constraints.Integer parallel subtree replacement": (
+        "golang.org/x/exp/constraints",
+        """type node[T constraints.Integer] struct{p *T; next *node[T]}
+        func check[T constraints.Integer](x T) bool {
+            a:=&node[T]{p:new(x),next:&node[T]{p:new(x+1)}}
+            b:=&node[T]{p:new(x+2)}
+            c:=&node[T]{p:new(x+3)}
+            saved:=new(node[T])
+            saved,a,a.next=a,b,c
+            return *saved.p==x && *saved.next.p==x+3 && *a.p==x+2
+        }""",
+        "check(int64(39)) && check(uint8(253))",
+    ),
+    "constraints.Integer conditional recovery across frames": (
+        "golang.org/x/exp/constraints",
+        """func inner[T constraints.Integer](b bool,v T)(x T){
+            x=v
+            if b{defer func(){if recover()!=nil{x++}}()}
+            panic(1)
+        }
+        func outer(b bool)(v int) {
+            defer func(){if recover()!=nil{v=7}}()
+            return inner(b,41)
+        }""",
+        "outer(false)==7 && outer(true)==42",
+    ),
     "io.CopyBuffer writes through the supplied view": (
         "io",
         """type src struct{ calls int }

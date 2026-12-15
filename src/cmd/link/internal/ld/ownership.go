@@ -293,7 +293,8 @@ func (ctxt *Link) checkOwnershipText() {
 	var takes, retirements, retryFlushes, rangeFlushes, schedulerFlushes int
 	var channelReleases, workerReleases, workerGrowth int
 	var childParks, childSpawns, childYields int
-	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
+	var reentry loader.Sym
+	var mainCalls, spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var matchWakes, cancelWakes, launchPuts, wakePuts, refills int
 	var claims, reservations int
 	var forks, joins, childCalls, returns, yields int
@@ -454,6 +455,12 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if handoff {
 				switch target {
+				case main:
+					if s == tramp && ctxt.ownershipCall(s, r) {
+						mainCalls++
+					} else if !ctxt.ownershipMainJump(s, r, j) {
+						reentry = s
+					}
 				case transfer:
 					claims++
 				case bufferSlot:
@@ -612,6 +619,16 @@ func (ctxt *Link) checkOwnershipText() {
 		for _, worker := range workers {
 			ctxt.checkOwnershipGoroutine(worker, "worker")
 		}
+		// Package initialization must finish before the first launch.
+		// A call back into main could replay the initializer list with
+		// workers already reading published values. Check this separately
+		// from the stack bound, which can admit some recursive calls.
+		if reentry != 0 {
+			Exitf("ownership: %s may not reenter main.main in a worker program", ldr.SymName(reentry))
+		}
+		if mainCalls != 1 {
+			Exitf("ownership: worker program requires one main entry")
+		}
 		ctxt.checkOwnershipGoroutine(main, "main")
 	}
 }
@@ -727,7 +744,7 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 // cannot starve a runnable peer. A suspended worker can also be
 // cancelled when main returns. Only the worker root can suspend, and
 // its generated return path drops every outstanding owner at that site.
-// Workers cannot reach scalar package state or unsafe imports. The only
+// Workers cannot reach unguarded mutable state or unsafe imports. The only
 // mutable capture record contains scalar fields and has pinned callers.
 func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 	ldr := ctxt.loader
@@ -791,6 +808,23 @@ func ownershipWorkerLeaf(name string) bool {
 
 func ownershipUserStacks() bool {
 	return *flagEntrySymbol == ownershipStackEntry || *flagEntrySymbol == ownershipHandoffEntry
+}
+
+// The amd64 assembler emits a private read-only jump table for a
+// dense switch, including the dispatch after a wide select. Each slot
+// names an interior PC in main, never the function entry. Validate the
+// storage and offset as well as the compiler's file-local symbol.
+func (ctxt *Link) ownershipMainJump(table loader.Sym, r loader.Reloc, index int) bool {
+	ldr := ctxt.loader
+	main := r.Sym()
+	word := ctxt.Arch.PtrSize
+	entries := ldr.Relocs(table)
+	return r.Type() == objabi.R_ADDR && int(r.Siz()) == word && int(r.Off()) == index*word &&
+		r.Add() > 0 && r.Add() < ldr.SymSize(main) &&
+		ldr.IsFileLocal(table) && ldr.SymType(table).IsRODATA() &&
+		ldr.SymUnit(table) == ldr.SymUnit(main) &&
+		ldr.SymSize(table) == int64(entries.Count()*word) &&
+		strings.HasPrefix(ldr.SymName(table), ldr.SymName(main)+".jump")
 }
 
 // A saved continuation needs a hardware-pushed return PC. On amd64 both

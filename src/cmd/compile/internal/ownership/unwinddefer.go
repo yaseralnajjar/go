@@ -11,62 +11,53 @@ import (
 )
 
 // checkDeferred admits failure signals only within a straight-line group
-// ending in a recovery guard. A later call may set the pending bit but
-// cannot erase it. Nothing else may inspect it before the handler.
+// ending in a recovery guard or a failure return. A later call may set the pending bit.
+// Only a verified recovery can clear it during replay.
 // Leave unrecognized uses for verify to diagnose at the call site.
-func (signals unwindPlan) checkDeferred(block *ir.BlockStmt, recovery map[*ir.Func]bool, checked map[*ir.LogicalExpr]bool) {
+func (signals unwindPlan) checkDeferred(block *ir.BlockStmt, forward *ir.Func, recovery map[*ir.Func]bool, checked map[*ir.LogicalExpr]bool) bool {
 	list := block.List
 	if len(list) < 3 || len(block.Init()) != 0 {
-		return
+		return false
 	}
 	pending := pendingInit(list[0])
 	if pending == nil {
-		return
+		return false
 	}
 	last := list[len(list)-1]
-	uses := func(n ir.Node) bool { return n == pending }
-	// A panic-only handler is guarded by pending. A handler that can
-	// observe normal return receives pending as its first argument.
-	guard, guarded := last.(*ir.IfStmt)
-	if guarded {
-		if len(guard.Init()) != 0 || guard.Cond != pending || len(guard.Else) != 0 || len(guard.Body) != 1 {
-			return
+	if forward != nil {
+		if !ir.BoolVal(list[0].(*ir.AssignStmt).Y) || !signals.failureReturn(last, pending, forward) {
+			return false
 		}
-		last = guard.Body[0]
-	}
-	handler := directTarget(last)
-	if handler == nil || !recovery[handler] || recoveryStatus(handler) == guarded {
-		return
-	}
-	call := last.(*ir.CallExpr)
-	if call.Fun != handler.Nname || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil ||
-		len(call.Init()) != 0 || len(call.KeepAlive) != 0 || len(call.Args) != handler.Type().NumParams() {
-		return
-	}
-	args := call.Args
-	if !guarded {
-		if args[0] != pending {
-			return
-		}
-		args = args[1:]
-	}
-	for _, arg := range args {
-		if ir.Any(arg, uses) {
-			return
-		}
+	} else if !recoveryCall(last, pending, recovery) {
+		return false
 	}
 	var updates []*ir.LogicalExpr
 	for _, stmt := range list[1 : len(list)-1] {
 		if branch, ok := stmt.(*ir.IfStmt); ok {
 			active, ok := branch.Cond.(*ir.Name)
-			if !ok || !active.AutoTemp() || active == pending || len(branch.Init()) != 0 || len(branch.Else) != 0 || len(branch.Body) != 1 {
-				return
+			if !ok || !active.AutoTemp() || active == pending || active.Addrtaken() || active.Type() != pending.Type() || len(branch.Init()) != 0 || len(branch.Else) != 0 {
+				return false
 			}
-			stmt = branch.Body[0]
+			switch len(branch.Body) {
+			case 1:
+				stmt = branch.Body[0]
+			case 2:
+				// A skipped registration must leave pending unchanged.
+				clear := branch.Body[1]
+				if !recoveryCall(branch.Body[0], pending, recovery) || pendingInit(clear) != pending || ir.BoolVal(clear.(*ir.AssignStmt).Y) {
+					return false
+				}
+				continue
+			default:
+				return false
+			}
+		}
+		if recovery[directTarget(stmt)] {
+			return false
 		}
 		update, ok := signals.deferredUpdate(stmt, pending)
 		if !ok {
-			return
+			return false
 		}
 		if update == nil {
 			continue
@@ -76,6 +67,78 @@ func (signals unwindPlan) checkDeferred(block *ir.BlockStmt, recovery map[*ir.Fu
 	for _, update := range updates {
 		checked[update] = true
 	}
+	return true
+}
+
+// A failed helper returns zero values followed by the set failure bit.
+// Cleanup can release its own storage but cannot read or change pending.
+func (signals unwindPlan) failureReturn(stmt ir.Node, pending *ir.Name, fn *ir.Func) bool {
+	if signals[fn] == nil || signals.owner(fn) || pending.Curfn != fn {
+		return false
+	}
+	guard, ok := stmt.(*ir.IfStmt)
+	if !ok || guard.Cond != pending || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) == 0 {
+		return false
+	}
+	end := len(guard.Body) - 1
+	for _, release := range guard.Body[:end] {
+		if ir.Any(release, func(n ir.Node) bool {
+			return n == pending || n.Op() == ir.ORETURN || n.Op() == ir.OGOTO
+		}) {
+			return false
+		}
+	}
+	ret, ok := guard.Body[end].(*ir.ReturnStmt)
+	if !ok || len(ret.Init()) != 0 || len(ret.Results) == 0 || len(ret.Results) != fn.Type().NumResults() {
+		return false
+	}
+	for i, v := range ret.Results {
+		if len(v.Init()) != 0 || !types.Identical(v.Type(), fn.Type().Result(i).Type) {
+			return false
+		}
+		if i == len(ret.Results)-1 {
+			return ir.IsConst(v, constant.Bool) && ir.BoolVal(v)
+		}
+		if !ir.IsZero(v) {
+			return false
+		}
+	}
+	return false
+}
+
+func recoveryCall(last ir.Node, pending *ir.Name, recovery map[*ir.Func]bool) bool {
+	uses := func(n ir.Node) bool { return n == pending }
+	// A panic-only handler is guarded by pending. A handler that can
+	// observe normal return receives pending as its first argument.
+	guard, guarded := last.(*ir.IfStmt)
+	if guarded {
+		if len(guard.Init()) != 0 || guard.Cond != pending || len(guard.Else) != 0 || len(guard.Body) != 1 {
+			return false
+		}
+		last = guard.Body[0]
+	}
+	handler := directTarget(last)
+	if handler == nil || !recovery[handler] || recoveryStatus(handler) == guarded {
+		return false
+	}
+	call := last.(*ir.CallExpr)
+	if call.Fun != handler.Nname || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil ||
+		len(call.Init()) != 0 || len(call.KeepAlive) != 0 || len(call.Args) != handler.Type().NumParams() {
+		return false
+	}
+	args := call.Args
+	if !guarded {
+		if args[0] != pending {
+			return false
+		}
+		args = args[1:]
+	}
+	for _, arg := range args {
+		if ir.Any(arg, uses) {
+			return false
+		}
+	}
+	return true
 }
 
 func pendingInit(stmt ir.Node) *ir.Name {

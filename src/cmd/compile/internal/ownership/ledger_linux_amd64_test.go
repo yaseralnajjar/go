@@ -831,7 +831,7 @@ func checkNoAllocations(t *testing.T, dir string, want []byte) {
 		}
 		got, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
 		if err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("output or allocation mismatch: %v %q", err, got)
+			t.Fatalf("output or allocation mismatch: %v, %d bytes, prefix %.80q", err, len(got), got)
 		}
 	}
 }
@@ -1361,7 +1361,16 @@ func TestOptionalWriterLedger(t *testing.T) {
 }
 
 func TestCopyIOLedger(t *testing.T) {
-	for _, name := range []string{"copyio", "copybuffer"} {
+	checkAllocationFreeBenchmarks(t, "copyio", "copybuffer", "fillworker")
+}
+
+func TestLocalAssignmentLedger(t *testing.T) {
+	checkAllocationFreeBenchmarks(t, "recoverbranch", "recordshift")
+}
+
+func checkAllocationFreeBenchmarks(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))

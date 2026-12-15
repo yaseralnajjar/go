@@ -191,3 +191,34 @@ func main(){
 		})
 	}
 }
+
+// The destination p.left belongs to the old p. Moving that parent
+// elsewhere keeps its new child live. Overwriting the last reference to
+// the parent drops both it and its new child after the second store.
+func TestRecordAssignmentTrace(t *testing.T) {
+	for _, tc := range []struct{ name, assignment, events string }{
+		{"discard", `p,p.left=q,r
+ if p.data[0]==3 && p.left.data[0]==4 {println("pass")}`, "1 2 3 4 5 -5 -1 -2 write -4 -3"},
+		{"retain", `old:=&node{data:leaf.New(6)}
+ old,p,p.left=p,q,r
+ if p.data[0]==3 && p.left.data[0]==4 && old.data[0]==1 && old.left.data[0]==5{println("pass")}`, "1 2 3 4 5 6 -6 -2 write -5 -4 -3 -1"},
+		{"extract", `p,r=q,p.left
+ if p.left.data[0]==4 && r.data[0]==2{println("pass")}`, "1 2 3 4 5 -1 -5 write -4 -3 -2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type node struct{ data *leaf.Page;left *node }
+func main(){
+ p:=&node{data:leaf.New(1),left:&node{data:leaf.New(2)}}
+ q:=&node{data:leaf.New(3),left:&node{data:leaf.New(4)}}
+ r:=&node{data:leaf.New(5)}
+ _=r.data[0]
+ `+tc.assignment+"}")
+			checkProfiles(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}

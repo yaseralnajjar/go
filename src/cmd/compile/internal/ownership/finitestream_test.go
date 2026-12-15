@@ -125,3 +125,105 @@ func main(){c:=make(chan int);go work(c);println(<-c)}`)
 		})
 	}
 }
+
+// A reader that always fills part of the request suffices for ReadFull,
+// even when the very same reader cannot terminate io.Copy. A reader
+// that sometimes returns no data must instead prove a finite lifetime.
+func TestFillWorkers(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "source/source.go", `package source
+import "io"
+type Repeat int
+func(Repeat)Read(b []byte)(int,error){return copy(b,"xy"),nil}
+type Partial struct{Left int}
+func(r *Partial)Read(b []byte)(int,error){
+ if r.Left==0{return 0,io.EOF}
+ r.Left--
+ return copy(b,"p"),nil
+}
+type Stall struct{Left int}
+func(s *Stall)Read(b []byte)(int,error){
+ if s.Left<=0{return 0,io.EOF}
+ s.Left--
+ return 0,nil
+}
+type End int
+func(End)Read(b []byte)(int,error){return 0,io.EOF}
+`)
+	write(t, dir, "relay/relay.go", `package relay
+import "io"
+func Fill(r io.Reader,b []byte)(int,error){return io.ReadFull(r,b)}
+func Minimum(r io.Reader,b []byte,n int)(int,error){return io.ReadAtLeast(r,b,n)}
+`)
+	write(t, dir, "main.go", `package main
+import ("io";"example.org/check/source";"example.org/check/relay")
+func read(c chan int,m int) {
+ b:=make([]byte, 5)
+ good:=0
+ n,err:=relay.Fill(source.Repeat(1),b)
+ if n==5 && err==nil && b[3]=='y' && b[4]=='x'{good++}
+ n,err=relay.Minimum(source.Repeat(1),b,m)
+ if n==4 && err==nil {good++}
+ var p source.Partial
+ p.Left=3
+ n,err=relay.Fill(&p,b)
+ if n==3 && err==io.ErrUnexpectedEOF && b[2]=='p' && p.Left==0{good++}
+ var s source.Stall
+ s.Left=8
+ n,err=relay.Fill(&s,b)
+ if n==0 && err==io.EOF && s.Left==0 {good++}
+ n,err=relay.Fill(source.End(1),b)
+ if n==0 && err==io.EOF{good++}
+ n,err=relay.Minimum(source.Repeat(1),b,m+4)
+ if n==0 && err==io.ErrShortBuffer{good++}
+ n,err=relay.Minimum(source.Repeat(1),b,-m)
+ if n==0 && err==nil{good++}
+ n,err=relay.Fill(source.Repeat(1),b[:0])
+ if n==0 && err==nil{good++}
+ c<-good
+}
+func main(){
+ a:=make(chan int)
+ b:=make(chan int,1)
+ go read(a,3)
+ go read(b,4)
+ x:=<-a
+ y:=<-b
+ if x==8 && y==8{println("pass")}
+}
+`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestFillProgressReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"no progress", "return 0,nil"},
+		{"empty copy", `return copy(b,""),nil`},
+		{"one stalled branch", "if r.N!=0{return 1,nil};return 0,nil"},
+		{"reset", "if r.N==0{return 0,io.EOF};r.N=1;return 0,nil"},
+		{"miss zero", "if r.N==0{return 0,io.EOF};r.N-=2;return 0,nil"},
+		{"changed header", `b=b[:0];return copy(b,"x"),nil`},
+		{"wrong buffer", "var a [0]byte;return copy(a[:],b),nil"},
+		{"invalid count", "return len(b)+1,nil"},
+		{"deferred change", "defer func(){n=0}();return 1,nil"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "io"
+type input struct{N int}
+func(r *input)Read(b []byte)(n int,e error){`+tc.body+`}
+func read(c chan int){
+ var r input
+ r.N=1
+ b:=make([]byte,3)
+ n,e:=io.ReadFull(&r,b)
+ if e!=nil{n=0}
+ c<-n
+}
+func main(){c:=make(chan int);go read(c);println(<-c)}
+`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
