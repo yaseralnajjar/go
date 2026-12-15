@@ -4162,15 +4162,24 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 	for i, arg := range args {
 		addr := s.newValue2(ssa.OpPtrIndex, pt, p2, s.constInt(types.Types[types.TINT], int64(i)))
 		if record != nil && et.HasPointers() {
-			// Only a checked pointer append can put an address in
-			// ownership storage. The allocation is nonmoving and
-			// outside the GC heap. Store the word without a barrier,
-			// keeping the ordinary barrier check on every other store.
-			if !arg.store || !et.IsPtr() || n.IsDDD || !arg.v.Type.IsPtr() {
+			// The nonmoving backing store is outside the GC heap. Only
+			// checked pointer transfers and immutable string loans can
+			// put addresses there. Emit the address word without a barrier.
+			if !arg.store || n.IsDDD || !types.Identical(et, arg.v.Type) {
 				base.FatalfAt(n.Pos(), "invalid ownership pointer append")
 			}
+			ptr := arg.v
+			switch {
+			case et.IsString():
+				ptr = s.newValue1(ssa.OpStringPtr, s.f.Config.Types.BytePtr, arg.v)
+				size := s.newValue1(ssa.OpStringLen, types.Types[types.TINT], arg.v)
+				length := s.newValue1I(ssa.OpOffPtr, s.f.Config.Types.IntPtr, int64(types.PtrSize), addr)
+				s.store(types.Types[types.TINT], length, size)
+			case !et.IsPtr():
+				base.FatalfAt(n.Pos(), "invalid ownership append element")
+			}
 			word := types.Types[types.TUINTPTR]
-			s.store(word, addr, s.newValue2(ssa.OpConvert, word, arg.v, s.mem()))
+			s.store(word, addr, s.newValue2(ssa.OpConvert, word, ptr, s.mem()))
 		} else if arg.store {
 			s.storeType(et, addr, arg.v, 0, true)
 		} else {

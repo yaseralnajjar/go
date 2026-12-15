@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "swapgate", "movebatch", "recordsend", "workerchain"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "swapgate", "movebatch", "splitgate", "listgrow", "fieldsplit", "recordsend", "workerchain"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -357,6 +357,15 @@ func TestOwnershipLedger(t *testing.T) {
 				t.Fatalf("queued payloads and worker blocks: %+v", stats)
 			}
 			// Two values per suspended worker and one directory block.
+			if name == "splitgate" && (stats.acquired != 3*64 || stats.peakObjects != 2*64+1 || stats.resizes != 0) {
+				t.Fatalf("want input and array per worker plus one join: %+v", stats)
+			}
+			if name == "listgrow" && (stats.acquired != 30876 || stats.peakObjects != 2 || stats.peakBytes != 7152 || stats.resizes != 0) {
+				t.Fatalf("unexpected string list storage: %+v", stats)
+			}
+			if name == "fieldsplit" && (stats.acquired != 4*32768 || stats.peakObjects != 4 || stats.peakBytes != 112 || stats.resizes != 0) {
+				t.Fatalf("unexpected split and field storage: %+v", stats)
+			}
 			if name == "swapgate" && (stats.acquired != 257 || stats.peakObjects != 257 || stats.resizes != 0) {
 				t.Fatalf("unexpected live worker payloads: %+v", stats)
 			}
@@ -418,9 +427,9 @@ func TestOwnershipLedger(t *testing.T) {
 			if name == "recordsend" && (retired != uint64(n) || stats.acquired != 2*uint64(n) || stats.resizes != 0 || stats.peakObjects > 64+4*2+1) {
 				t.Fatalf("retired %d backing arrays for %d items, stats %+v", retired, n, stats)
 			}
-			// Four generations of 257 launches cross the worker table's
-			// growth thresholds at 64, 128, 256, 512 and 1024 slots.
-			if name == "workerchain" && (stats.acquired != uint64(n)+5 || stats.resizes != 0) {
+			// The leaf is dispatched directly for each forwarding chain.
+			// Only the 64, 128 and 256 slot boundaries require blocks.
+			if name == "workerchain" && (stats.acquired != uint64(n)+3 || stats.resizes != 0) {
 				t.Fatalf("unexpected worker chain footprint %+v", stats)
 			}
 			if name == "longjoin" && (stats.acquired != 4096 || stats.peakObjects != 1 || stats.peakBytes != 2062 || stats.resizes != 0) {

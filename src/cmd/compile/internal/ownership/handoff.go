@@ -246,6 +246,12 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			reject(s, "too many worker spawns including child launches")
 			return
 		}
+		// Check the original launch budget before shortening a chain.
+		// All direct entry arguments still evaluate once, in main.
+		if entry := w.children[target].entry; entry != nil && base.Flag.N == 0 && base.Flag.LowerL != 0 {
+			call.Fun = entry
+			target = entry.Func
+		}
 		if len(WorkerParams(target)) != len(args) {
 			if !c.functions[target] || !c.dictionaryArg(call, target, args[0]) {
 				reject(s, "generic worker requires a static dictionary and checked body")

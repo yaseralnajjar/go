@@ -19,7 +19,7 @@ func stringList(t *types.Type) bool {
 	return t != nil && t.IsSlice() && t.Elem() == types.Types[types.TSTRING]
 }
 
-// Every local header is defined once. A copy or subslice can expose
+// Every list has one origin. Growth only adds loans. A copy or subslice can expose
 // any element up to its capacity, so keep the entire backing set live.
 // Follow the definition edges, independently of declaration order, and
 // share the result between views of the same immutable array.
@@ -27,6 +27,29 @@ func listRoots(fn *ir.Func, roots map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.Name
 	if len(roots) == 0 {
 		return nil
 	}
+	// A private list can append in branches and loops. Every borrowed
+	// snapshot must already be live at the declaration. Hold the union
+	// of those roots through the last use, even on paths that skip an append.
+	var appended map[*ir.Name][]*ir.Name
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok {
+			return
+		}
+		x, ok := as.X.(*ir.Name)
+		if !ok || !stringList(x.Type()) || !selfAppend(as, x) {
+			return
+		}
+		for _, arg := range as.Y.(*ir.CallExpr).Args[1:] {
+			name, _ := arg.(*ir.Name)
+			if root := roots[name]; root != nil {
+				if appended == nil {
+					appended = make(map[*ir.Name][]*ir.Name)
+				}
+				appended[x] = append(appended[x], root)
+			}
+		}
+	})
 	var lists map[*ir.Name][]*ir.Name
 	var path []*ir.Name
 	for _, x := range fn.Dcl {
@@ -45,8 +68,16 @@ func listRoots(fn *ir.Func, roots map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.Name
 			}
 			path = append(path, x)
 			lists[x] = nil
+			set = appended[x]
 			as, ok := x.Defn.(*ir.AssignStmt)
 			if !ok || !as.Def || as.X != x {
+				break
+			}
+			if call := listCall(as.Y); call != nil && len(call.Args) > 0 {
+				name, _ := call.Args[0].(*ir.Name)
+				if root := roots[name]; root != nil {
+					set = append(set, root)
+				}
 				break
 			}
 			if lit, ok := as.Y.(*ir.CompLitExpr); ok && lit.Op() == ir.OSLICELIT {
@@ -84,14 +115,14 @@ func listBinding(as *ir.AssignStmt, v ir.Node) bool {
 
 // Check every reference, including hidden operands. In particular, no
 // element address, mutable destination or captured header can escape.
-func checkStringLists(fn *ir.Func) {
+func checkStringLists(fn *ir.Func, growing map[*ir.Name]*ir.Name) {
 	if !slices.ContainsFunc(fn.Dcl, func(x *ir.Name) bool { return stringList(x.Type()) }) {
 		return
 	}
 	var visit func(ir.Node, ir.Node, ir.Node) bool
 	visit = func(n, parent, grand ir.Node) bool {
 		if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && stringList(x.Type()) && !ir.IsBlank(x) {
-			if x.Curfn != fn || x.IsClosureVar() || x.Addrtaken() || !listUse(x, parent, grand) {
+			if x.Curfn != fn || x.IsClosureVar() || x.Addrtaken() || !listUse(x, parent, grand, growing) {
 				reject(x, "string list requires a read-only local or parameter")
 			}
 			return false
@@ -132,19 +163,24 @@ func copyListElements(fn *ir.Func) {
 	})
 }
 
-func listUse(x *ir.Name, parent, grand ir.Node) bool {
+func listUse(x *ir.Name, parent, grand ir.Node, growing map[*ir.Name]*ir.Name) bool {
+	_, private := growing[x]
 	switch n := parent.(type) {
+	case *ir.ReturnStmt:
+		return returnsList(x.Curfn) && len(n.Results) == 1 && n.Results[0] == x
 	case *ir.Decl:
 		return n.X == x
 	case *ir.AssignStmt:
-		return n.X == x && listDefinition(n, x) || listBinding(n, x)
+		return n.X == x && (listDefinition(n, x) || selfAppend(n, x)) || !private && listBinding(n, x)
 	case *ir.SliceExpr:
 		if listSource(n) != x {
 			return false
 		}
 		switch use := grand.(type) {
+		case *ir.ReturnStmt:
+			return returnsList(x.Curfn) && len(use.Results) == 1 && use.Results[0] == n && listPrefix(n) == x
 		case *ir.AssignStmt:
-			return listBinding(use, n)
+			return !private && listBinding(use, n)
 		case *ir.CallExpr:
 			return directTarget(use) != nil && !use.GoDefer && slices.Contains(use.Args, ir.Node(n))
 		}
@@ -153,6 +189,9 @@ func listUse(x *ir.Name, parent, grand ir.Node) bool {
 	case *ir.IndexExpr:
 		if n.Op() != ir.OINDEX || n.X != x || grand == nil {
 			return false
+		}
+		if as, ok := grand.(*ir.AssignStmt); ok && as.X == n {
+			return listStore(as, listInput(x.Curfn))
 		}
 		if spreadSource(grand, n) {
 			return true
@@ -166,6 +205,9 @@ func listUse(x *ir.Name, parent, grand ir.Node) bool {
 	case *ir.UnaryExpr:
 		return n.Op() == ir.OLEN || n.Op() == ir.OCAP
 	case *ir.CallExpr:
+		if as, ok := grand.(*ir.AssignStmt); ok && as.Y == n && selfAppend(as, x) {
+			return private && !n.IsDDD
+		}
 		return directTarget(n) != nil && !n.GoDefer && slices.Contains(n.Args, ir.Node(x))
 	}
 	return false

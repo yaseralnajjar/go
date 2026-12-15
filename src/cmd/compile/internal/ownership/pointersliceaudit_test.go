@@ -149,7 +149,7 @@ func TestPointerSliceAudit(t *testing.T) {
 			if tc.load != nil {
 				takes = pointerTakes{tc.load: tc.cut}
 			}
-			problem := verifyPointerSlices(fn, map[*ir.Name]*ir.Name{s: record}, takes)
+			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{s: record}, takes)
 			if (problem == "") != tc.valid {
 				t.Fatalf("valid=%v, diagnostic %q", tc.valid, problem)
 			}
@@ -212,12 +212,49 @@ func TestPointerSliceAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn.Body = tc.body
-			problem := verifyPointerSlices(fn, map[*ir.Name]*ir.Name{s: record}, nil)
+			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{s: record}, nil)
 			if (problem == "") != tc.valid {
 				t.Fatalf("valid=%v, diagnostic %q", tc.valid, problem)
 			}
 		})
 	}
+	list := local("list", types.NewSlice(types.Types[types.TSTRING]))
+	zero := ir.NewAssignStmt(pos, list, nil)
+	arg := local("word", types.Types[types.TSTRING])
+	appendToList := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{list, arg})
+	appendToList.SetType(list.Type())
+	typecheck.Target.OwnershipAppends[appendToList] = record
+	extend := ir.NewAssignStmt(pos, list, appendToList)
+	otherList := local("words", list.Type())
+	borrow := ir.NewAssignStmt(pos, list, otherList)
+	unchecked := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{list, arg})
+	unchecked.SetType(list.Type())
+	untracked := ir.NewAssignStmt(pos, list, unchecked)
+	branch := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{backing}, nil)
+	for _, tc := range []struct {
+		name  string
+		body  ir.Nodes
+		valid bool
+	}{
+		{"list growth", ir.Nodes{zero, seed, extend, extend, backing}, true},
+		{"list unstored", ir.Nodes{zero, extend, backing}, false},
+		{"list untracked", ir.Nodes{zero, seed, untracked, backing}, false},
+		{"list borrowed", ir.Nodes{zero, seed, borrow, extend, backing}, false},
+		{"list early", ir.Nodes{zero, seed, backing, extend}, false},
+		{"list duplicate", ir.Nodes{zero, seed, backing, backing}, false},
+		{"list leak", ir.Nodes{zero, seed, extend, exit, backing}, false},
+		{"list conditional", ir.Nodes{zero, seed, branch, extend, backing}, false},
+		{"list wrong drop", ir.Nodes{zero, seed, drain, backing}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn.Body = tc.body
+			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{list: record}, nil)
+			if (problem == "") != tc.valid {
+				t.Fatalf("valid=%v, diagnostic %q", tc.valid, problem)
+			}
+		})
+	}
+
 }
 
 // Compare the minimum-length analysis with the exact set of initialized

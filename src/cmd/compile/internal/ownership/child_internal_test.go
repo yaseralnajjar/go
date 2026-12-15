@@ -58,7 +58,15 @@ func FuzzChildDepths(f *testing.F) {
 		plans := make(map[*ir.Func]childLaunch)
 		for i, v := range b {
 			if int(v) < len(nodes) {
-				plans[&nodes[i]] = childLaunch{target: &ir.Name{Func: &nodes[v]}}
+				stmt := new(ir.GoDeferStmt)
+				nodes[i].Body = ir.Nodes{stmt}
+				switch (i + int(v)) % 4 {
+				case 0:
+					nodes[i].Pragma = ir.Noinline
+				case 1:
+					nodes[i].Body = append(nodes[i].Body, new(ir.ReturnStmt))
+				}
+				plans[&nodes[i]] = childLaunch{stmt: stmt, target: &ir.Name{Func: &nodes[v]}}
 			}
 		}
 		ok := childDepths(plans)
@@ -71,6 +79,16 @@ func FuzzChildDepths(f *testing.F) {
 						t.Fatalf("accepted cycle from %d", i)
 					}
 					return
+				}
+			}
+			if ok {
+				var want *ir.Func
+				for j := i; int(b[j]) < len(b) && (j+int(b[j]))%4 >= 2; j = int(b[j]) {
+					want = &nodes[b[j]]
+				}
+				got := plans[&nodes[i]].entry
+				if (got == nil) != (want == nil) || got != nil && got.Func != want {
+					t.Fatalf("node %d: wrong forwarding target", i)
 				}
 			}
 			if got := plans[&nodes[i]].depth; ok && got != int64(depth) {

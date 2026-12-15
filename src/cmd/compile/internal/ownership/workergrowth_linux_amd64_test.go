@@ -191,11 +191,46 @@ func main(){
 	}
 }
 
+// Disjoint parent and child reservations can retire in alternating
+// order. A single barrier normally retires long contiguous runs. Allow
+// for partial end runs and separate reservations at arbitrary addresses.
+func TestInterleavedStackReleases(t *testing.T) {
+	requireWorkerTrace(t)
+	for _, tc := range []struct {
+		name         string
+		slots, limit int
+	}{
+		{"childworkers", 259, 24},
+		{"widegate", 258, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			source, err := os.ReadFile(filepath.Join("testdata", "bench", tc.name, "main.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, dir, "main.go", string(source))
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				trace := filepath.Join(dir, "trace")
+				if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+					t.Fatalf("%v: %v %q", flags, err, out)
+				}
+				if count := checkStackRuns(t, trace, tc.slots, 4, 3, 0); count > tc.limit {
+					t.Fatalf("%d stack releases, want at most %d", count, tc.limit)
+				}
+			}
+		})
+	}
+}
+
 // Model each slot independently. A reservation starts inaccessible and
 // must open exactly the upper half. A single stack arrives writable and
 // must protect exactly the lower half. Neither half may be released
 // until its slot has the expected guard.
-func checkStackRuns(t *testing.T, path string, wantSlots, wantRuns, wantOther, wantDenied int) {
+func checkStackRuns(t *testing.T, path string, wantSlots, wantRuns, wantOther, wantDenied int) int {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -301,4 +336,5 @@ func checkStackRuns(t *testing.T, path string, wantSlots, wantRuns, wantOther, w
 		t.Fatalf("first %#x, last %#x, %d live stacks, %d other mappings live, %d slots in %d runs, %d releases, %d other mappings", first, last, len(live), len(others), slots, runs, releases, extra)
 	}
 	t.Logf("%d guarded stacks, %d reservations, %d releases, %d other mappings", slots, slots-runs*(ownershipabi.InlineWorkers-1), releases, extra)
+	return releases
 }

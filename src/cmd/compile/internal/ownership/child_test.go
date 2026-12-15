@@ -45,6 +45,22 @@ func main(){
  y:=<-d
  if x==34&&y==46{println("ok")}
 }`},
+		{"capture_order", `
+func next(x *int)int{*x++;return *x}
+func leaf(a int,c chan<- int,b int,d chan<- int,z int){c<-a*100+b*10+z;d<-b}
+func middle(a int,c chan<- int,b int,d chan<- int,z int){go leaf(a,c,b,d,z)}
+func parent(a int,c chan<- int,b int,d chan<- int,z int){go middle(a,c,b,d,z)}
+func main(){
+ x:=0
+ c:=make(chan int)
+ d:=make(chan int)
+ go parent(next(&x),c,next(&x),d,next(&x))
+ if x!=3{return}
+ x=99
+ a:=<-c
+ b:=<-d
+ if a==123&&b==2&&x==99{println("ok")}
+}`},
 		{"pointer", `
 func child(c chan *int){p:=new(int);*p=42;c<-p}
 func parent(c chan *int){go child(c)}

@@ -6,7 +6,10 @@
 
 package strings
 
-import "internal/byteview"
+import (
+	"internal/byteview"
+	"unicode"
+)
 
 // TrimLeft returns s without leading code points in cutset.
 func TrimLeft(s, cutset string) string {
@@ -45,4 +48,44 @@ func trimRunes(s, cutset string, space bool) string {
 		}
 	}
 	return s[:0]
+}
+
+// Fields splits s around runs of Unicode white space. Count field starts
+// first so the array has exactly the final capacity. Range preserves the
+// byte offsets of malformed encodings in the original string.
+func Fields(s string) []string {
+	n := 0
+	space := true
+	for _, r := range s {
+		next := unicode.IsSpace(r)
+		if space && !next {
+			n++
+		}
+		space = next
+	}
+	count := max(0, n)
+	a := make([]string, count)
+	start := -1
+	used := 0
+	for i, r := range s {
+		if !unicode.IsSpace(r) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		lo := start
+		k := used
+		if 0 <= lo && lo <= i && 0 <= k && k < len(a) {
+			a[k] = s[lo:i]
+			used++
+		}
+		start = -1
+	}
+	lo := start
+	k := used
+	if 0 <= lo && lo <= len(s) && 0 <= k && k < len(a) {
+		a[k] = s[lo:]
+	}
+	return a
 }

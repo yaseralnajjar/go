@@ -163,13 +163,18 @@ func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs snapshotDefs, ca
 			c.effects.stringUse(root, nil)
 			continue
 		}
+		if i == 0 && a == x && returnsList(fn) {
+			if as, ok := parent.(*ir.AssignStmt); ok && listBinding(as, call) {
+				continue
+			}
+		}
 		if i == 0 && a == x && borrowedStringArg(call) == x && (relayBorrowUse(defs, call, parent) || stringViewReturn(x, call, parent) || split != nil && resultCallInit(split.Rhs[0]) == parent) {
 			continue
 		}
 		// A view returns the first argument even if the callee has no
 		// other retention effect. A result outside the tracked uses above
 		// can outlive its source, including for calls within this package.
-		if i == 0 && typecheck.Target.OwnershipSummaries[fn].Result == stringViewResult {
+		if i == 0 && (typecheck.Target.OwnershipSummaries[fn].Result == stringViewResult || returnsList(fn)) {
 			c.effects.stringUse(root, nil)
 			continue
 		}
@@ -268,9 +273,12 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 	case *ir.AssignListStmt:
 		return owners[x] == n && slices.Contains(n.Lhs, ir.Node(x))
 	case *ir.AssignStmt:
-		return n == owners[x] && n.X == x || copyToLocal(n, x) || c.cursors[x] && advanceBy(n, x) > 0
+		return n == owners[x] && n.X == x || listStore(n, x) || copyToLocal(n, x) || c.cursors[x] && advanceBy(n, x) > 0
 	case *ir.SliceExpr:
 		if n.Op() == ir.OSLICESTR && n.X == x && grand != nil {
+			if as, ok := grand.(*ir.AssignStmt); ok && as.Y == n && listStore(as, x) {
+				return true
+			}
 			if stringViewReturn(x, n, grand) {
 				return true
 			}
@@ -317,6 +325,10 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 		_, delayed := grand.(*ir.GoDeferStmt)
 		if delayed || n.GoDefer || n.DeferAt != nil || len(n.KeepAlive) != 0 || len(n.Init()) != 0 {
 			return false
+		}
+		if as, ok := grand.(*ir.AssignStmt); ok && as.Y == n && stringList(n.Type()) && n.Op() == ir.OAPPEND {
+			dst, ok := as.X.(*ir.Name)
+			return ok && selfAppend(as, dst) && !n.IsDDD && slices.Contains(n.Args[1:], ir.Node(x))
 		}
 		if spreadSource(n, x) {
 			return true

@@ -64,6 +64,10 @@ func Check(pkg *ir.Package) {
 		base.Errorf("ownership: cgo directives are unsupported")
 		return
 	}
+	pkg.OwnershipSourceNoInline = make(map[*ir.Func]bool, len(pkg.Funcs))
+	for _, fn := range pkg.Funcs {
+		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
+	}
 	lowerLauncher(pkg)
 	messages := messageFactories(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
@@ -181,6 +185,16 @@ func Check(pkg *ir.Package) {
 	// Only this original set participates in write-effect inference.
 	checked := pkg.Funcs
 	for _, fn := range checked {
+		if concreteBody(fn) && listResultType(fn.Type()) {
+			if x, ok := fn.Type().Param(0).Nname.(*ir.Name); !ok || x == nil || ir.Reassigned(x) || x.Addrtaken() {
+				reject(fn, "string list result requires an immutable first parameter")
+			} else {
+				fact := pkg.OwnershipSummaries[fn]
+				fact.Result = freshResult
+				saveSummary(pkg, fn, fact)
+				fn.Pragma |= ir.Noinline
+			}
+		}
 		copyListElements(fn)
 		recordStringRelay(pkg, fn)
 	}
@@ -335,7 +349,7 @@ func Check(pkg *ir.Package) {
 				}
 			}
 		}
-		checkStringLists(fn)
+		checkStringLists(fn, c.growing)
 		c.strings = c.localStrings()
 		c.listRoots = listRoots(fn, c.stringRoots)
 		c.checkRecordReceiver()
@@ -352,7 +366,7 @@ func Check(pkg *ir.Package) {
 			continue
 		}
 		for i, f := range fn.Type().ParamsResults() {
-			if smallAggregate(f.Type) || i < fn.Type().NumParams() && (stringList(f.Type) || EmptyStruct(f.Type)) {
+			if smallAggregate(f.Type) || stringList(f.Type) && returnsList(fn) || i < fn.Type().NumParams() && (stringList(f.Type) || EmptyStruct(f.Type)) {
 				continue
 			}
 			if x, ok := f.Nname.(*ir.Name); ok && c.shared[x] {
@@ -430,12 +444,19 @@ func Check(pkg *ir.Package) {
 				c.finishWorkers()
 				c.finishChannels()
 			}
+			if len(c.listStorage) != 0 && base.Errors() == 0 {
+				if pkg.OwnershipLists == nil {
+					pkg.OwnershipLists = make(map[*ir.Func]map[*ir.Name]*ir.AssignStmt)
+				}
+				pkg.OwnershipLists[fn] = c.listStorage
+				fn.Pragma |= ir.Noinline
+			}
 			if len(c.growing) != 0 && base.Errors() == 0 {
 				if c.frame == nil && len(c.reborrows) != 0 {
 					c.verifyGrowingViews()
 				}
-				if problem := verifyPointerSlices(fn, c.growing, c.takes); problem != "" {
-					reject(fn, "pointer slice verification failed: "+problem)
+				if problem := verifyHeaderSlices(fn, c.growing, c.takes); problem != "" {
+					reject(fn, "slice lifetime verification failed: "+problem)
 				}
 			}
 			if len(c.advances) != 0 && base.Errors() == 0 && !c.verifyAdvances() {
@@ -546,6 +567,7 @@ type checker struct {
 	promoted     promotedSlices
 	tables       frozenTables
 	strings      snapshotDefs // snapshots and borrowed string results
+	listStorage  map[*ir.Name]*ir.AssignStmt
 	listRoots    map[*ir.Name][]*ir.Name
 	stringRoots  map[*ir.Name]*ir.Name // storage backing each immutable view
 	ownerSlots   *ownerSlotPlan

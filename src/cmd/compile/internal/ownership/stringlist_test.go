@@ -80,7 +80,7 @@ func TestRejectListEscape(t *testing.T) {
 		{"mutate", "", "parts[0]=x"},
 		{"element address", "", "p:=&parts[0];println(*p)"},
 		{"replace", "", "parts=[]string{x}"},
-		{"append", "", "parts=append(parts,x)"},
+		{"grow alias", "", "a:=parts;parts=append(parts,x);use(a)"},
 		{"view write", "", "other:=parts[:];other[0]=x;use(other)"},
 		{"view defer", "", "defer use(parts[:])"},
 		{"view escape", "func tail(a []string)[]string{return a[:]}", "use(tail(parts))"},
@@ -212,4 +212,110 @@ func main(){
  println("ok")
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestGrowingStringList(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "strings"
+func Cat(parts []string) string {return strings.Join(parts,"-")}
+func Repeat(s string, n int) string {
+	var parts []string
+	for i:=range n {
+		if i%3==0{continue}
+		parts=append(parts,s)
+	}
+	return strings.Join(parts,"")
+}`)
+	write(t, dir, "main.go", `package main
+import ("strconv";"example.org/check/leaf")
+func main(){
+	for i:=range 100 {
+		a:=strconv.Itoa(i+10)
+		if len(a)<2{return}
+		b:=a[1:]
+		parts:=[]string{"x",a}
+		parts=append(parts,b,"","\xff")
+		c:=leaf.Cat(parts)
+		if i==32 && c!="x-42-2--\xff"{return}
+		for j:=range 23 {
+			d:=strconv.Itoa(j)
+			if len(d)>0{parts=append(parts,b,a,b)}
+		}
+		v:=parts[1]
+		if len(parts)!=74 || i==32 && v!="42"{return}
+		for _,s:=range parts { if len(s)>3{return} }
+	}
+	z:=strconv.Itoa(42)
+	r:=leaf.Repeat(z,6)
+	println(r)
+}`)
+	checkProfiles(t, dir, "42424242\n")
+}
+
+func TestRejectGrowingStringList(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"iteration", "for i:=range 3{v:=strconv.Itoa(i);s=append(s,v)}"},
+		{"late", "v:=strconv.Itoa(42);s=append(s,v)"},
+		{"temporary", "s=append(s,strconv.Itoa(42))"},
+		{"spread", "s=append(s,x);s=append(s,s...)"},
+		{"borrowed", "s=append(s,x);v:=s[:];s=append(s,x);println(len(v))"},
+		{"range", "s=append(s,x);for range s{s=append(s,x)}"},
+		{"range value", "for _,v:=range src{s=append(s,v)}"},
+		{"through view", "v:=src[:];v=append(v,x);println(len(v))"},
+		{"write", "s=append(s,x);s[0]=x"},
+		{"capture", "s=append(s,x);f:=func(){println(len(s))};f()"},
+		{"conditional bound", "if len(x)>0{s=append(s,x)};println(len(s[0]))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "strconv"
+func main(){
+	x:=strconv.Itoa(7)
+	src:=[]string{x}
+	println(len(src))
+	var s []string
+	`+tc.body+`
+	println(len(s))
+}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestStringListCapacityEffect(t *testing.T) {
+	for _, observe := range []bool{false, true} {
+		dir := setup(t)
+		op := "len"
+		if observe {
+			op = "cap"
+		}
+		write(t, dir, "leaf/leaf.go", `package leaf
+import "strconv"
+func Read(a []string) string {return strconv.Itoa(`+op+`(a))}`)
+		write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func render(s string)string{
+	var a []string
+	a=append(a,s)
+	b:=leaf.Read(a)
+	return b
+}
+func main(){
+	for range 3{x:=render("x");println(x)}
+}`)
+		if !observe {
+			checkProfiles(t, dir, "1\n1\n1\n")
+			continue
+		}
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "slice capacity") {
+			t.Fatalf("expected capacity rejection: %v %s", err, out)
+		}
+	}
 }

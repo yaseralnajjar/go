@@ -591,7 +591,7 @@ func ownershipSliceCount(size, width uintptr) int {
 
 //go:nosplit
 func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage, pointers bool) slice {
-	if pointers && width != goarch.PtrSize || num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap {
+	if pointers && width != goarch.PtrSize && width != 2*goarch.PtrSize || num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap {
 		ownershipFatal()
 	}
 	capacity := nextslicecap(newLen, oldCap)

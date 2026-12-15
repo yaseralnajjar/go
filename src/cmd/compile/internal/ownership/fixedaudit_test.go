@@ -586,10 +586,19 @@ func TestCloneAdoption(t *testing.T) {
 	a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {}}, storage: map[*ir.Name]*ir.Name{p: record}}
 	for _, mutation := range []string{"valid", "unguarded", "wrong guard", "wrong extent", "wrong width", "wrong address", "missing store", "both arms", "hidden effect"} {
 		t.Run(mutation, func(t *testing.T) {
+			saved := typecheck.Target
+			defer func() { typecheck.Target = saved }()
+			typecheck.Target = new(ir.Package)
 			n := adoptStorage(p, record, 0)
 			g := n.(*ir.IfStmt)
 			stores := g.Body[0].(*ir.AssignListStmt)
 			size := stores.Rhs[1].(*ir.BinaryExpr)
+			caps := typecheck.Target.OwnershipStorageCaps
+			guard := g.Cond.(*ir.BinaryExpr).X.(*ir.UnaryExpr)
+			count := size.X.(*ir.ConvExpr).X.(*ir.UnaryExpr)
+			if len(caps) != 2 || caps[guard] != p || caps[count] != p || caps[ir.NewUnaryExpr(pos, ir.OCAP, p)] != nil {
+				t.Fatal("storage capacities must be identified by expression and owner")
+			}
 			switch mutation {
 			case "unguarded":
 				n = stores

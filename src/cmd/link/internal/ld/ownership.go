@@ -821,7 +821,7 @@ func ownershipIndexCall(from, to string) bool {
 
 func ownershipStringEntryPoint(name string) bool {
 	switch name {
-	case "runtime.ownershipConcat", "runtime.ownershipBytesString", "runtime.ownershipTakeString", "runtime.ownershipFreeString":
+	case "runtime.ownershipConcat", "runtime.ownershipBytesString", "runtime.ownershipTakeString", "runtime.ownershipFreeString", "runtime.ownershipStoreString", "runtime.ownershipFreeList":
 		return true
 	}
 	return false

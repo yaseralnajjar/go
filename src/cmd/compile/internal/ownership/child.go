@@ -19,7 +19,8 @@ import (
 type childLaunch struct {
 	stmt   *ir.GoDeferStmt
 	target *ir.Name
-	depth  int64 // maximum additional slots per invocation
+	depth  int64    // maximum additional slots per invocation
+	entry  *ir.Name // first worker that does more than forward its arguments
 }
 
 func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) map[*ir.Func]childLaunch {
@@ -90,7 +91,19 @@ func childDepths(plans map[*ir.Func]childLaunch) bool {
 			}
 			child := plans[path[i]]
 			child.depth = depth
-			plans[path[i]] = child
+			// A body consisting solely of the checked forwarding go
+			// statement has no observable work of its own. Its caller
+			// already captured these exact values. Starting the callee
+			// directly preserves the happens-before edge and lifetime.
+			// Stop at the first other statement, even a deferred call.
+			fn := path[i]
+			if len(fn.Body) == 1 && fn.Body[0] == child.stmt && fn.Pragma&ir.Noinline == 0 {
+				child.entry = child.target
+				if next := plans[child.target.Func].entry; next != nil {
+					child.entry = next
+				}
+			}
+			plans[fn] = child
 		}
 	}
 	return true

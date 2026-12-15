@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v53 | Required for wider use |
+| Area | Available in v54 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,18 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+The [Linux CI run for v53](https://github.com/yaseralnajjar/go/actions/runs/49493168907) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [49538162](https://github.com/yaseralnajjar/go/commit/4953816233a955160cc931842cdc4dc1c7a9b66f). Later revisions require their own runs.
+
+**Borrowed text and owned arrays on v54.** [Private growth](listgrow.go) keeps borrowed string bytes live across appends and rejects stored views, escaping elements and growth during iteration. [List results](listresult.go) transfer the complete array while borrowing one input. The [post-escape verifier](listresultaudit.go) checks release order and the surviving return value across branches and loops. [Capacity tests](slice_test.go) distinguish source reads from the compiler’s bookkeeping for a dynamic byte allocation. Two fuzz targets ran 250,000 cases each for the array obligations and exported summaries. [Native traces](slice_linux_test.go) paired every mapping and release during growth and forced resize failures.
+
+[Split and Fields](listresult_test.go) cover exact capacities, limited prefixes, malformed UTF-8, empty inputs and Unicode spaces. The [allocation ledger](ledger_linux_amd64_test.go) observed 131,072 acquisitions over 32,768 rows, with four live objects and 112 bytes at peak. The 64-worker barrier held 128 input and array allocations simultaneously before any join. These workloads do not establish unrestricted shared ownership.
+
+The [nested launch workload](testdata/bench/childworkers/main.go) reduced unmapping calls from 262 to 16 in a local trace with two retirement ranges. The 257-worker barrier used 11 before and after the change. These counts include the main stack and directory mappings. The number of guard operations was unchanged.
+
+The [worker chain](testdata/bench/workerchain/main.go) launched 257 leaves directly in optimized builds. Disabling inlining retained all 1,028 launches. Traces counted 258 and 1,029 stack guards including main and 10 and 27 unmapping calls respectively. [Argument evaluation](child_test.go) and cancellation tests exercised both paths. The forwarding graph and the stack release fuzzer each ran 250,000 cases.
+
+Both compiler profiles passed 6,656 tests and subtests without skips, including focused reruns after updating the independent [relay](importrelay_test.go) and [mixed archive](mixed_test.go) fixtures for the new string capacity tag. Both reject that tag on pointer results. The [scheduler mutation tests](runqueue_linux_amd64_test.go) also passed on rerun after marking the parent worker noinline to keep the nested spawn reachable and updating the stack release injection site. All 149 workloads ran at each GOAMD64 level. The 596 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v54-results.json) accepted 64 of 65 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Value moves, pointer slices and worker arguments on v53.** [Record places](aggregate.go) distinguish moved paths from unmaterialized fields. The [rustc move-path tree](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_dataflow/src/move_paths/mod.rs) likewise tracks sibling projections separately. A rotation changes only the ownership paths. [Native tests](aggregate_linux_amd64_test.go) check release order on displacement, partial initialization and panic.
 

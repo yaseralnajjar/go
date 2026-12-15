@@ -44,6 +44,10 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 			list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipFreeString"), ir.Nodes{typecheck.Conv(p, types.Types[types.TSTRING])}, false))
 			continue
 		}
+		if c.listStorage[p] != nil {
+			list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipFreeList"), ir.Nodes{p}, false))
+			continue
+		}
 		if p.Type().IsMap() {
 			list = append(list, typecheck.Stmt(ir.NewUnaryExpr(pos, ir.OCLEAR, p)))
 			continue
@@ -467,6 +471,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			c.makeLocalMap(n, allowOwner)
 			return n
 		}
+		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX && stringList(idx.X.Type()) {
+			return c.storeList(n, idx)
+		}
 		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX && pointerSlice(idx.X.Type()) {
 			return c.replacePointerElement(n, idx, allowOwner)
 		}
@@ -503,6 +510,15 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 			return bound
 		} else if stringList(n.X.Type()) {
+			if x, ok := n.X.(*ir.Name); ok {
+				if _, grows := c.growing[x]; grows {
+					return c.growList(n, x, allowOwner)
+				}
+				if n.Y != nil && (n.Y.Op() == ir.OMAKESLICE || listCall(n.Y) != nil) {
+					c.acquireList(n, x, allowOwner)
+					return n
+				}
+			}
 			c.bindList(n, allowOwner)
 			return n
 		} else if pointerSlice(n.X.Type()) {
@@ -698,6 +714,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		for i, v := range n.Results {
 			if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic {
 				c.returnView(n, v)
+			} else if returnsList(c.fn) {
+				moved = c.transferList(v)
 			} else if ownsString(c.fn) {
 				p, ok := v.(*ir.Name)
 				if !ok || c.strings[p] == nil || c.live[p] <= 0 {

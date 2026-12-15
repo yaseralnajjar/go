@@ -71,6 +71,17 @@ type Package struct {
 	// OwnershipDrains marks loops that consume a message or break on every iteration.
 	OwnershipDrains map[*ForStmt]bool
 
+	// OwnershipSourceNoInline distinguishes source directives from
+	// barriers introduced by the ownership transformations.
+	OwnershipSourceNoInline map[*Func]bool
+
+	// OwnershipLists records exact-capacity string arrays for the post-escape audit.
+	OwnershipLists map[*Func]map[*Name]*AssignStmt
+
+	// OwnershipStorageCaps identifies capacity reads used only to record
+	// the size of a new backing allocation.
+	OwnershipStorageCaps map[*UnaryExpr]*Name
+
 	// OwnershipSliceMakes preserves the source operation for the post-escape audit.
 	OwnershipSliceMakes map[*CallExpr]*MakeExpr
 

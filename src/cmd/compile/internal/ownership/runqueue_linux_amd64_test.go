@@ -386,7 +386,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"cancellation reads worker", handoff, "w := &n.main", "if ownershipWorkerG[0].goid == 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipWorkerG", ""},
 		{"missing stack shutdown", handoff, "ownershipFlushStacks(&ownershipIdleStacks.run, true)", "", "incomplete or duplicate worker stack management", ""},
 		{"missing stack retirement", "ownership_linux_amd64.go", "ownershipRetireFixedStack(&idle.run, stk.hi-total)", "", "incomplete or duplicate worker stack management", ""},
-		{"duplicate stack release", "ownership_stackrun_linux_amd64.go", "ownershipFlushStacks(r, false)\n\t\tr.retired", "ownershipFlushStacks(r, false); ownershipFlushStacks(r, false)\n\t\tr.retired", "incomplete or duplicate worker stack management", ""},
+		{"duplicate stack release", "ownership_stackrun_linux_amd64.go", "r.retired = ownershipStackRange{base, ownershipStackStride}", "ownershipFlushStacks(r, false); r.retired = ownershipStackRange{base, ownershipStackStride}", "incomplete or duplicate worker stack management", ""},
 		{"missing overflow release", handoff, "ownershipReleaseChannels()\n\townershipReleaseWorkers()", "ownershipReleaseChannels()", "incomplete worker storage lifecycle", ""},
 		{"missing refill", handoff, "ownershipPublish(next)", "", "incomplete or duplicate runnable publication", ""},
 		{"duplicate worker growth", handoff, "ownershipGrowWorkers(slot)", "ownershipGrowWorkers(slot);ownershipGrowWorkers(slot)", "incomplete worker storage lifecycle", ""},
@@ -426,8 +426,10 @@ func worker(c chan int){c<-47;c<-99}
 func main(){c:=make(chan int);go worker(c);v:=<-c;if v==47{println("pass")}}
 `
 			if tc.file == child {
+				// Keep the nested spawn reachable even with forwarding enabled.
 				program = `package main
 func leaf(c chan int){c<-47}
+//go:noinline
 func worker(c chan int){go leaf(c)}
 func main(){c:=make(chan int);go worker(c);v:=<-c;if v==47{println("pass")}}`
 			}

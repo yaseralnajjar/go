@@ -210,19 +210,30 @@ func OwnershipExtendStacks(base, size, slot uintptr) (uintptr, uintptr, bool) {
 // Model a cancellation while only part of a run has been dispatched.
 // Flush the detached stacks before the reserved tail, as on main's
 // resumption followed by process shutdown.
-func OwnershipCancelStacks(n int) bool {
+func OwnershipCancelStacks(n int, interleaved bool) bool {
 	var r ownershipStackRun
 	r.queued = ownershipStackRunBytes / ownershipStackStride
+	var slots [ownershipStackRunBytes / ownershipStackStride]uintptr
 	for i := 0; i < n; i++ {
 		p := ownershipTakeFixedStack(&r)
 		if p == nil {
 			return false
 		}
 		*(*byte)(p) = byte(i)
-		ownershipRetireFixedStack(&r, uintptr(p)-ownershipStackStride/2)
+		slots[i] = uintptr(p) - ownershipStackStride/2
+	}
+	for i := 0; i < n; i++ {
+		j := i
+		if interleaved {
+			j = i / 2
+			if i%2 != 0 {
+				j += (n + 1) / 2
+			}
+		}
+		ownershipRetireFixedStack(&r, slots[j])
 	}
 	ownershipFlushStacks(&r, false)
-	ok := r.retired == (ownershipStackRange{}) && r.unused == ownershipStackRunBytes-uintptr(n)*ownershipStackStride && (r.next == nil) == (r.unused == 0)
+	ok := r.retired == (ownershipStackRange{}) && r.alternate == (ownershipStackRange{}) && r.unused == ownershipStackRunBytes-uintptr(n)*ownershipStackStride && (r.next == nil) == (r.unused == 0)
 	ownershipFlushStacks(&r, true)
-	return ok && r.next == nil && r.unused == 0 && r.retired == (ownershipStackRange{})
+	return ok && r.next == nil && r.unused == 0 && r.retired == (ownershipStackRange{}) && r.alternate == (ownershipStackRange{})
 }

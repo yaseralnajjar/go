@@ -43,9 +43,16 @@ func main(){
 }
 
 func TestChildCancel(t *testing.T) {
-	for _, tc := range []struct{ name, launch, trace string }{
-		{"child", "go child(c,d)", "A B -B stack3 1 write -1 -stack3 -A"},
-		{"descendant", "go relay(c,d)", "A B -B stack3 -stack3 stack4 1 write -1 -stack4 -A"},
+	const (
+		direct = "A B 1 write -1 -B -A"
+		one    = "A B -B stack3 1 write -1 -stack3 -A"
+		two    = "A B -B stack3 -stack3 stack4 1 write -1 -stack4 -A"
+	)
+	for _, tc := range []struct{ name, launch, optimized, full string }{
+		{"child", "go child(c,d)", direct, one},
+		{"keep parent", "if len(c)>0{return};go child(c,d)", one, one},
+		{"descendant", "go relay(c,d)", direct, two},
+		{"noinline", "go keep(c,d)", one, two},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -59,6 +66,8 @@ func child(c chan int,d chan *page){
  println("late")
 }
 func relay(c chan int,d chan *page){go child(c,d)}
+//go:noinline
+func keep(c chan int,d chan *page){go child(c,d)}
 func parent(c chan int,d chan *page){`+tc.launch+`}
 func main(){
  c:=make(chan int)
@@ -67,11 +76,15 @@ func main(){
  n:=<-c
  if n==9{println("pass")}
 }`)
-			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("%v: %v %s", flags, err, out)
 				}
-				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.trace, 16392)
+				want := tc.full
+				if len(flags) == 1 {
+					want = tc.optimized
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), want, 16392)
 			}
 		})
 	}

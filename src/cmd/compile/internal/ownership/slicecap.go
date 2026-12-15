@@ -10,6 +10,17 @@ import (
 	"cmd/compile/internal/typecheck"
 )
 
+// SourcePragmas removes a noinline barrier introduced by the ownership
+// pass. It prevents inlining of this body, but says nothing about the
+// ordinary program's stack buffer. Importers need the same distinction.
+// The checked function has no exported inline body in either case.
+func SourcePragmas(fn *ir.Func) ir.PragmaFlag {
+	if explicit, local := typecheck.Target.OwnershipSourceNoInline[fn]; local && !explicit {
+		return fn.Pragma &^ ir.Noinline
+	}
+	return fn.Pragma
+}
+
 // Ordinary append can use its full small buffer once per stack frame.
 // Inlining an owner into a loop shares that one use between iterations.
 // A checked call keeps its own frame, so its cap can agree on the first
@@ -17,7 +28,7 @@ import (
 // change which growth strategy the ordinary slice optimizer selects.
 func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 	checked := make(capacityProofs)
-	stableFrame := fn.Pragma&ir.Noinline != 0 || entryFrame(fn)
+	stableFrame := SourcePragmas(fn)&ir.Noinline != 0 || entryFrame(fn)
 	var candidates []*ir.CallExpr
 	prefix := make(map[*ir.SliceExpr]bool)
 	shortens := make(map[*ir.Name]bool)
@@ -74,7 +85,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 				}
 			}
 		case *ir.UnaryExpr:
-			if x.Op() == ir.OCAP && x.X.Type().IsSlice() {
+			if x.Op() == ir.OCAP && x.X.Type().IsSlice() && typecheck.Target.OwnershipStorageCaps[x] != x.X {
 				expose(x.X, nil, true)
 			}
 		case *ir.SliceExpr:
@@ -91,7 +102,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 			if x.Op() == ir.OCALLFUNC {
 				var call ir.Node
 				callee := ir.StaticCalleeName(ir.StaticValue(x.Fun))
-				if callee == nil || callee.Func == nil || callee.Func.Pragma&ir.Noinline == 0 {
+				if callee == nil || callee.Func == nil || SourcePragmas(callee.Func)&ir.Noinline == 0 {
 					call = x
 				}
 				for i, arg := range x.Args {
@@ -180,13 +191,15 @@ func entryFrame(fn *ir.Func) bool {
 	return true
 }
 
-// A single bit suffices when every slice in a scalar-result call is
+// A single bit suffices when every slice in a scalar or fresh-string call is
 // read-only and no argument can transmit a slice header to the caller.
 // Any one unverified argument leaves the whole call conservative.
 func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	sig := fn.Type()
-	if fact.Result != 0 || requiresContract(fact) || fact.Unwinds || fact.Frozen || fact.ErrorResult || fact.AppendWriter ||
-		sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || !scalarResults(sig) {
+	scalarCall := fact.Result == 0 && scalarResults(sig)
+	stringCall := fact.Result == freshResult && freshStringType(sig)
+	if !scalarCall && !stringCall || requiresContract(fact) || fact.Unwinds || fact.Frozen || fact.ErrorResult || fact.AppendWriter ||
+		sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() {
 		return false
 	}
 	found := false
@@ -194,7 +207,7 @@ func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 		if scalar(f.Type) || f.Type.IsString() {
 			continue
 		}
-		if !view(f.Type) || !borrowFormal(f) || !readsParam(fact.ReadOnly, i) {
+		if !view(f.Type) && !stringList(f.Type) || !borrowFormal(f) || !readsParam(fact.ReadOnly, i) {
 			return false
 		}
 		found = true
@@ -227,7 +240,7 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 		return typecheck.Target.OwnershipSummaries[fn].ElementsOnly && fn.Type().RecvParams()[i].Type.IsSlice()
 	}
 	p, ok := fn.Type().RecvParams()[i].Nname.(*ir.Name)
-	if !ok || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) {
+	if !ok || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) && !stringList(p.Type()) {
 		return false
 	}
 	if yes, seen := checked[p]; seen {

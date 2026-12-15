@@ -15,6 +15,36 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "strings.SplitAfterN retained prefix": (
+        "strings",
+        """func check(s string)bool{
+            parts:=strings.SplitAfterN(s,":",6)
+            if len(parts)!=3 || cap(parts)!=6{return false}
+            tail:=parts[1:]
+            joined:=strings.Join(tail,"/")
+            return joined=="two:/three"
+        }""",
+        'check("one:two:three")',
+    ),
+    "strings.Fields Unicode spaces": (
+        "strings",
+        """func check(s string)bool{
+            words:=strings.Fields(s)
+            row:=strings.Join(words,"+")
+            return row=="a+b+c" && cap(words)==3
+        }""",
+        'check("a　b c")',
+    ),
+    "strings.Join growing header array": (
+        "strings",
+        """func check(x string)bool{
+            var words []string
+            for range 4{words=append(words,x,"y")}
+            row:=strings.Join(words,"/")
+            return row=="x/y/x/y/x/y/x/y"
+        }""",
+        'check("x")',
+    ),
     "constraints.Integer record rotation": (
         "golang.org/x/exp/constraints",
         """type row[T constraints.Integer] struct{ id int; value *T }

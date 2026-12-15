@@ -153,11 +153,12 @@ func checkedPointerCut(fn *ir.Func, f *forwardFlow, p *flowPoint, next ir.Node, 
 
 // Reconstruct the lexical drop order from the lowered control flow. The
 // pointer array and its elements form a single obligation at every join.
+// String arrays own only their headers. verifySnapshots checks the bytes.
 // Verify each paired operation without relying on the emitter's heap list.
-func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointerTakes) string {
+func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointerTakes) string {
 	var records map[*ir.Name]*ir.Name
 	for x, record := range storage {
-		if !pointerSlice(x.Type()) {
+		if !pointerSlice(x.Type()) && !stringList(x.Type()) {
 			continue
 		}
 		if record == nil || records[record] != nil || record.Curfn != fn || !record.AutoTemp() {
@@ -225,7 +226,7 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes point
 		}
 		cuts[root][p] = split
 	}
-	problem := verifyObligations(f, entry, "outstanding pointer slice at exit", func(p *flowPoint, live *state) string {
+	problem := verifyObligations(f, entry, "outstanding slice at exit", func(p *flowPoint, live *state) string {
 		node := f.stmt[p]
 		if as, ok := node.(*ir.AssignStmt); ok {
 			if borrowRuntimeCall(as.Y) == "ownershipTakePointer" && (takes[as] == nil || takes[as] != following(p)) {
@@ -233,13 +234,21 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes point
 			}
 			s, _ := as.X.(*ir.Name)
 			if record := storage[s]; record != nil && records[record] == s {
-				if emptyPointerSlice(as, s) {
+				list := stringList(s.Type())
+				if list && listDefinition(as, s) || !list && emptyPointerSlice(as, s) {
+					if list && !freshList(as) {
+						return "invalid initial list storage"
+					}
 					next, _ := following(p).(*ir.AssignStmt)
 					if _, seen := parent[s]; seen || next == nil || next.X != record || next.Y != nil || len(next.Init()) != 0 {
 						return "invalid acquisition"
 					}
 					parent[s] = live.top
 					live.top = s
+				} else if list {
+					if !validListAppend(as, s, record) {
+						return "invalid string append"
+					}
 				} else if _, cut := as.Y.(*ir.SliceExpr); cut {
 					if len(p.pred) != 1 || borrowRuntimeCall(f.stmt[p.pred[0]]) != "ownershipDropPointers" {
 						load := takes.valid(fn, f, p)
@@ -306,14 +315,19 @@ func verifyPointerSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes point
 				recordCut(root, p, f.stmt[p.pred[0]].(*ir.AssignStmt).Y)
 				return ""
 			}
-			if s == nil || len(args) != 2 || args[0] != s || bound(args[1], -1) != s.Type().Elem().Elem().Size() || len(node.Init()) != 0 ||
+			if s == nil || !pointerSlice(s.Type()) || len(args) != 2 || args[0] != s || bound(args[1], -1) != s.Type().Elem().Elem().Size() || len(node.Init()) != 0 ||
 				next == nil || sliceRelease(next) != storage[s] {
 				return "invalid element release"
 			}
 			live.top = parent[s]
 		}
-		if record := sliceRelease(node); records[record] != nil {
-			if len(p.pred) != 1 || borrowRuntimeCall(f.stmt[p.pred[0]]) != "ownershipDropPointers" {
+		if owner := records[sliceRelease(node)]; owner != nil {
+			if stringList(owner.Type()) {
+				if live.top != owner {
+					return "unexpected string list release"
+				}
+				live.top = parent[owner]
+			} else if len(p.pred) != 1 || borrowRuntimeCall(f.stmt[p.pred[0]]) != "ownershipDropPointers" {
 				return "unpaired backing release"
 			}
 		}

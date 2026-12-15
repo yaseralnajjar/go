@@ -342,7 +342,7 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		g.record(p, n.Value)
 		// The range expression is evaluated once. Its saved header
 		// can read the borrowed backing array on every iteration.
-		if g.forward != nil && n.Value != nil && (view(n.X.Type()) || pointerSlice(n.X.Type())) {
+		if g.forward != nil && n.Value != nil && (view(n.X.Type()) || pointerSlice(n.X.Type()) || stringList(n.X.Type())) {
 			root, ok := n.X.(*ir.Name)
 			if !ok {
 				root = frameViewRoot(n.X)

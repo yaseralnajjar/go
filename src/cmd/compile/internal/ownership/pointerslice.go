@@ -102,10 +102,7 @@ func (c *checker) pointerSliceAssign(n *ir.AssignStmt, direct bool) ir.Node {
 	}
 	c.extend(s, int64(len(args)))
 	record := c.growing[s]
-	if typecheck.Target.OwnershipAppends == nil {
-		typecheck.Target.OwnershipAppends = make(map[*ir.CallExpr]*ir.Name)
-	}
-	typecheck.Target.OwnershipAppends[call] = record
+	recordSliceStorage(call, record)
 	return typecheck.Stmt(ir.NewBlockStmt(pos, append(append(init, n), clears...)))
 }
 

@@ -206,10 +206,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		// dead on entry even when control returns before the first append.
 		record := c.sliceRecord(p)
 		if dynamic {
-			if typecheck.Target.OwnershipAppends == nil {
-				typecheck.Target.OwnershipAppends = make(map[*ir.CallExpr]*ir.Name)
-			}
-			typecheck.Target.OwnershipAppends[call] = record
+			recordSliceStorage(call, record)
 		}
 		as.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), record, nil)))
 	}

@@ -159,10 +159,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			}
 			c.extend(p, int64(len(call.Args)-1))
 		}
-		if typecheck.Target.OwnershipAppends == nil {
-			typecheck.Target.OwnershipAppends = make(map[*ir.CallExpr]*ir.Name)
-		}
-		typecheck.Target.OwnershipAppends[call] = record
+		recordSliceStorage(call, record)
 		if c.promoted[p] {
 			pkg := typecheck.Target
 			if pkg.OwnershipHeapGrowth == nil {
@@ -229,6 +226,16 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{n, ir.NewAssignStmt(pos, record, nil)}))
 }
 
+// Associate the exact allocation record with each acquisition or
+// growth site. Walk and SSA both use this binding for the runtime call.
+func recordSliceStorage(call *ir.CallExpr, record *ir.Name) {
+	pkg := typecheck.Target
+	if pkg.OwnershipAppends == nil {
+		pkg.OwnershipAppends = make(map[*ir.CallExpr]*ir.Name)
+	}
+	pkg.OwnershipAppends[call] = record
+}
+
 // Layout shared with runtime.ownershipSliceStorage. A nil base means
 // that the compiler supplied the initial backing array, if any.
 func (c *checker) sliceRecord(p *ir.Name) *ir.Name {
@@ -244,6 +251,19 @@ func (c *checker) sliceRecord(p *ir.Name) *ir.Name {
 	return record
 }
 
+// Keep the identity of each compiler-generated read. A cap in the
+// program can observe the stack buffer policy even if it reads the
+// same slice on the same line.
+func storageCap(p *ir.Name) *ir.UnaryExpr {
+	read := ir.NewUnaryExpr(p.Pos(), ir.OCAP, p)
+	pkg := typecheck.Target
+	if pkg.OwnershipStorageCaps == nil {
+		pkg.OwnershipStorageCaps = make(map[*ir.UnaryExpr]*ir.Name)
+	}
+	pkg.OwnershipStorageCaps[read] = p
+	return read
+}
+
 // Seed the same record used by subsequent growth with the full allocation
 // obtained from the factory. The slice length may be zero.
 func adoptStorage(p, record *ir.Name, bytes int64) ir.Node {
@@ -253,13 +273,13 @@ func adoptStorage(p, record *ir.Name, bytes int64) ir.Node {
 	addr := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OSPTR, p))
 	var count ir.Node = ir.NewUintptr(pos, bytes)
 	if bytes == 0 {
-		capacity := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OCAP, p))
+		capacity := typecheck.Expr(storageCap(p))
 		count = ir.NewBinaryExpr(pos, ir.OMUL, typecheck.Conv(capacity, size.Type()), ir.NewUintptr(pos, p.Type().Elem().Size()))
 	}
 	save := typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{base, size},
 		ir.Nodes{typecheck.ConvNop(addr, base.Type()), count}))
 	if bytes == 0 {
-		test := ir.NewBinaryExpr(pos, ir.ONE, ir.NewUnaryExpr(pos, ir.OCAP, p), ir.NewInt(pos, 0))
+		test := ir.NewBinaryExpr(pos, ir.ONE, storageCap(p), ir.NewInt(pos, 0))
 		return typecheck.Stmt(ir.NewIfStmt(pos, test, ir.Nodes{save}, nil))
 	}
 	return save

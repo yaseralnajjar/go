@@ -17,12 +17,7 @@ import (
 // when a resize moves it and when the kernel declines to grow the mapping.
 func TestOwnedAppendMappings(t *testing.T) {
 	dir := setup(t)
-	testenv.MustHaveExecPath(t, "strace")
-	trace := filepath.Join(dir, "trace")
-	probe := testenv.Command(t, "strace", "-qq", "-e", "inject=mremap:error=ENOMEM", "-o", trace, "true")
-	if out, err := probe.CombinedOutput(); err != nil {
-		t.Skipf("requires ptrace and strace fault injection: %v\n%s", err, out)
-	}
+	trace := sliceTrace(t, dir)
 
 	src, err := filepath.Abs("testdata/bench/append/main.go")
 	if err != nil {
@@ -56,23 +51,7 @@ func main(){
 	if out, err := build(t, dir, "-ownership"); err != nil {
 		t.Fatalf("build large workload: %v\n%s", err, out)
 	}
-	for _, errno := range []string{"native", "ENOMEM", "EPERM", "ENOSYS", "EFAULT", "EINVAL"} {
-		t.Run(errno, func(t *testing.T) {
-			args := []string{"-qq", "-o", trace, "-e", "trace=mmap,mremap,munmap"}
-			if errno != "native" {
-				args = append(args, "-e", "inject=mremap:error="+errno)
-			}
-			args = append(args, filepath.Join(dir, "app"))
-			if out, err := testenv.Command(t, "strace", args...).CombinedOutput(); err != nil || string(out) != "ok\n" {
-				t.Fatalf("traced workload: %v %q", err, out)
-			}
-			data, err := os.ReadFile(trace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			checkSliceMappings(t, string(data), errno)
-		})
-	}
+	traceResizes(t, dir, trace, "native", "ENOMEM", "EPERM", "ENOSYS", "EFAULT", "EINVAL")
 	for _, op := range []string{"mmap", "munmap"} {
 		t.Run(op+"_failure", func(t *testing.T) {
 			args := []string{"-qq", "-o", trace, "-e", "trace=" + op, "-e", "inject=" + op + ":error=ENOMEM:when=1", filepath.Join(dir, "app")}
@@ -140,5 +119,69 @@ func checkSliceMappings(t *testing.T, trace, errno string) {
 	}
 	if resizes == 0 || len(live) != 0 {
 		t.Fatalf("%d resize attempts, remaining mappings %v", resizes, live)
+	}
+}
+
+// Cross the span boundary with two-word elements. A failed resize must
+// retain the old array until the new copy is ready. Each exit releases
+// its backing without destroying the shared string bytes.
+func TestStringListMappings(t *testing.T) {
+	dir := setup(t)
+	trace := sliceTrace(t, dir)
+	write(t, dir, "main.go", `package main
+import "strconv"
+func fill(x string, early bool) int {
+	var a []string
+	for i:=range 32768 {
+		a=append(a,"",x)
+		if early && i==16383{return len(a)}
+	}
+	n:=0
+	for _,v:=range a{n+=len(v)}
+	return n
+}
+func main(){
+	for i:=range 8{
+		x:=strconv.Itoa(40+i)
+		if fill(x,true)!=32768 || fill(x,false)!=65536{return}
+	}
+	println("ok")
+}`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	traceResizes(t, dir, trace, "native", "ENOMEM")
+}
+
+func sliceTrace(t *testing.T, dir string) string {
+	t.Helper()
+	testenv.MustHaveExecPath(t, "strace")
+	trace := filepath.Join(dir, "trace")
+	probe := testenv.Command(t, "strace", "-qq", "-e", "inject=mremap:error=ENOMEM", "-o", trace, "true")
+	if out, err := probe.CombinedOutput(); err != nil {
+		t.Skipf("requires ptrace and strace fault injection: %v\n%s", err, out)
+	}
+
+	return trace
+}
+
+func traceResizes(t *testing.T, dir, trace string, errors ...string) {
+	t.Helper()
+	for _, errno := range errors {
+		t.Run(errno, func(t *testing.T) {
+			args := []string{"-qq", "-o", trace, "-e", "trace=mmap,mremap,munmap"}
+			if errno != "native" {
+				args = append(args, "-e", "inject=mremap:error="+errno)
+			}
+			args = append(args, filepath.Join(dir, "app"))
+			if out, err := testenv.Command(t, "strace", args...).CombinedOutput(); err != nil || string(out) != "ok\n" {
+				t.Fatalf("traced workload: %v %q", err, out)
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkSliceMappings(t, string(data), errno)
+		})
 	}
 }

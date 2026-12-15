@@ -275,7 +275,11 @@ func (l *linker) pragmaFlag(w *pkgbits.Encoder, pragma ir.PragmaFlag) {
 func (l *linker) relocFuncExt(w *pkgbits.Encoder, name *ir.Name) {
 	w.Sync(pkgbits.SyncFuncExt)
 
-	l.pragmaFlag(w, name.Func.Pragma)
+	pragma := name.Func.Pragma
+	if base.Flag.Ownership {
+		pragma = ownership.SourcePragmas(name.Func)
+	}
+	l.pragmaFlag(w, pragma)
 	l.linkname(w, name)
 
 	if buildcfg.GOARCH == "wasm" {

@@ -179,3 +179,105 @@ func Join(elems []string, sep string) string {
 	}
 	return string(b)
 }
+
+// Split slices s into all substrings separated by sep.
+func Split(s, sep string) []string {
+	parts := genSplit(s, sep, -1, false)
+	return parts
+}
+
+// SplitAfter slices s after each instance of sep.
+func SplitAfter(s, sep string) []string {
+	parts := genSplit(s, sep, -1, true)
+	return parts
+}
+
+// SplitN slices s into at most n substrings. A negative n is unlimited.
+func SplitN(s, sep string, n int) []string {
+	parts := genSplit(s, sep, n, false)
+	return parts
+}
+
+// SplitAfterN splits after each separator, returning at most n substrings.
+func SplitAfterN(s, sep string, n int) []string {
+	parts := genSplit(s, sep, n, true)
+	return parts
+}
+
+// Match the capacity of the ordinary implementation even when fewer
+// than n pieces exist. Only a prefix of the allocated array is returned.
+func genSplit(s, sep string, n int, after bool) []string {
+	if n == 0 {
+		return nil
+	}
+	if len(sep) == 0 {
+		parts := explode(s, n)
+		return parts
+	}
+	if n < 0 {
+		n = Count(s, sep) + 1
+	}
+	count := max(0, min(n, len(s)+1))
+	a := make([]string, count)
+	start := 0
+	for i := range len(a) {
+		lo := start
+		if 0 <= lo && lo <= len(s) {
+			j := -1
+			if i+1 < len(a) {
+				j = Index(s[lo:], sep)
+			}
+			if j < 0 {
+				a[i] = s[lo:]
+				end := i + 1
+				if 0 <= end && end <= len(a) {
+					return a[:end]
+				}
+				break
+			}
+			start = lo + j + len(sep)
+			stop := lo + j
+			if after {
+				stop = start
+			}
+			hi := stop
+			if lo <= hi && hi <= len(s) {
+				a[i] = s[lo:hi]
+			}
+		}
+	}
+	return a
+}
+
+// A range index marks the beginning of a decoded rune, including a
+// one-byte error. Slicing the original bytes preserves malformed UTF-8.
+func explode(s string, n int) []string {
+	runes := Count(s, "") - 1
+	if n < 0 || n > runes {
+		n = runes
+	}
+	count := max(n, 0)
+	a := make([]string, count)
+	start, used := 0, 0
+	for i := range s {
+		if i == 0 {
+			continue
+		}
+		if used+1 >= len(a) {
+			break
+		}
+		lo := start
+		k := used
+		if 0 <= lo && lo <= i && 0 <= k && k < len(a) {
+			a[k] = s[lo:i]
+		}
+		used++
+		start = i
+	}
+	lo := start
+	k := used
+	if 0 <= lo && lo <= len(s) && 0 <= k && k < len(a) {
+		a[k] = s[lo:]
+	}
+	return a
+}

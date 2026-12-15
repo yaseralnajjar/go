@@ -167,6 +167,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, fallibleOwnerResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, rangeStringResult, []byte{1, 2, 36, 0}))
 	f.Add(uint16(2), trailer(2, elementsResult, []byte{3}))
+	f.Add(uint16(2), trailer(2, elementsStringResult, []byte{3}))
 	f.Add(uint16(2), trailer(2, strideResult, []byte{2, 2}))
 	f.Add(uint16(2), trailer(2, appendWriterResult, []byte{4, 0}))
 	f.Add(uint16(1), trailer(1, prefixOwnerResult, []byte{6, 0, 1}))
@@ -209,6 +210,9 @@ func FuzzReadSummary(f *testing.F) {
 		}
 		if fact.ElementsOnly {
 			tag = elementsResult
+			if fact.Result == freshResult {
+				tag = elementsStringResult
+			}
 		} else if fact.Stride != 0 {
 			tag = strideResult
 			tail = append(binary.AppendUvarint(nil, fact.Stride), tail...)
@@ -300,6 +304,12 @@ func TestStringResultSummaryReject(t *testing.T) {
 		{"view missing source", []*types.Field{f("_", str)}, out, stringViewResult, 0},
 		{"view wrong source", []*types.Field{f("i", types.Types[types.TINT])}, out, stringViewResult, 0},
 		{"view named result", []*types.Field{x}, f("r", str), stringViewResult, 0},
+		{"list retained input marked read only", []*types.Field{x}, types.NewField(pos, nil, types.NewSlice(str)), freshResult, 1},
+		{"list missing source", []*types.Field{f("x", types.Types[types.TINT])}, types.NewField(pos, nil, types.NewSlice(str)), freshResult, 0},
+		{"list named result", []*types.Field{x}, f("a", types.NewSlice(str)), freshResult, 0},
+		{"list no slice", []*types.Field{x}, out, elementsStringResult, 1},
+		{"list writes", []*types.Field{f("a", types.NewSlice(str))}, out, elementsStringResult, 0},
+		{"list wrong result", []*types.Field{f("a", types.NewSlice(str))}, types.NewField(pos, nil, types.Types[types.TINT]), elementsStringResult, 1},
 		{"named fresh", []*types.Field{x}, f("r", str), freshResult, 0},
 		{"named relay", []*types.Field{x}, f("r", str), firstParamResult, 0},
 		{"ambiguous relay", []*types.Field{x, y}, out, firstParamResult, 0},

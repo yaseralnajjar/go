@@ -38,7 +38,8 @@ const (
 	comparisonResult     = 16 // equality of two static error values
 	prefixOwnerResult    = 17 // fresh pointer with a slice length precondition
 	strideResult         = 18 // fixed-rate slice writer
-	firstParamResult     = 19
+	elementsStringResult = 19 // fresh string from capacity-independent reads
+	firstParamResult     = 20
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -95,7 +96,7 @@ func scalarFactory(fn *ir.Func) bool {
 }
 
 func validFreshResult(sig *types.Type, readOnly []byte) bool {
-	return freshPointerType(sig) || freshStringType(sig) ||
+	return freshPointerType(sig) || freshStringType(sig) || listResultType(sig) && !readsParam(readOnly, 0) ||
 		!sig.HasShape() && cloneSignature(sig) && readsParam(readOnly, 0)
 }
 
@@ -130,7 +131,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 					// keeps it live beyond the call. Do not set ReadOnly.
 					continue
 				}
-				if i == 0 && fact.Result == stringViewResult {
+				if i == 0 && (fact.Result == stringViewResult || fact.Result == freshResult && listResultType(sig)) {
 					if !ok || p == nil || writes[p] {
 						reject(fn, "string view may retain its input beyond the returned borrow")
 					}
@@ -241,7 +242,11 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		if !validElementsSignature(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid slice capacity summary for %v", fn)
 		}
-		data = binary.AppendUvarint(data, elementsResult)
+		if fact.Result == freshResult {
+			data = binary.AppendUvarint(data, elementsStringResult)
+		} else {
+			data = binary.AppendUvarint(data, elementsResult)
+		}
 	} else if fact.AppendWriter {
 		if !validAppendWriter(fn, fact, true) {
 			base.FatalfAt(fn.Pos(), "invalid append writer for %v", fn)
@@ -432,11 +437,14 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		fact.Result = freshResult
 		fact.IntRange = &ir.OwnershipRange{Param: int(i), Low: int64(lo), High: int64(hi)}
 	}
-	if result == elementsResult {
+	if result == elementsResult || result == elementsStringResult {
 		if arity == 0 {
 			return nil, errors.New("missing slice argument")
 		}
 		fact.Result = 0
+		if result == elementsStringResult {
+			fact.Result = freshResult
+		}
 		fact.ElementsOnly = true
 	}
 	if result == strideResult {

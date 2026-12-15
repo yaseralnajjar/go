@@ -647,3 +647,30 @@ func TestGuardedTruncationReject(t *testing.T) {
 		})
 	}
 }
+
+// The backing store needs its capacity for cleanup. That read is
+// independent of a source-level observation of the same slice.
+func TestAdoptionCapacity(t *testing.T) {
+	for _, op := range []string{"len", "cap"} {
+		t.Run(op, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func build(s string)string{
+ b:=make([]byte,0,len(s))
+ for i:=range len(s){b=append(b,s[i])}
+ if `+op+`(b)<1{return "empty"}
+ return string(b)
+}
+func main(){
+ for range 2{println(build("x"))}
+}`)
+			if op == "len" {
+				checkProfiles(t, dir, "x\nx\n")
+				return
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "slice capacity may change") {
+				t.Fatalf("expected capacity diagnostic: %v %s", err, out)
+			}
+		})
+	}
+}

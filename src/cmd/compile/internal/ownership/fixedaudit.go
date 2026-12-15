@@ -49,6 +49,12 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			report(fn, "frame audit: invalid returned slice projection")
 			continue
 		}
+		if defs := pkg.OwnershipLists[fn]; len(defs) != 0 || returnsList(fn) {
+			if reason := verifyListResults(fn, defs); reason != "" {
+				report(fn, "list audit: "+reason)
+				continue
+			}
+		}
 		calls := pkg.OwnershipFrameCalls[fn]
 		if call := cloneWrapper(fn); call != nil && call.NoInline {
 			continue
@@ -542,6 +548,9 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			return false
 		}
 		p, ok := as.X.(*ir.Name)
+		if ok && stringList(n.Type()) && typecheck.Target.OwnershipLists[a.viewCaller][p] == as {
+			break // verified by verifyListResults
+		}
 		if !ok || a.owners[p].def != as {
 			a.fail(n, "unverified allocation definition")
 			return false

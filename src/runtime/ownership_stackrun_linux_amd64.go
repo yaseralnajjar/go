@@ -22,11 +22,11 @@ const (
 )
 
 type ownershipStackRun struct {
-	queued  uint64 // launches still waiting for their first dispatch
-	wide    bool   // at least one reservation succeeded in this group
-	next    *notInHeap
-	unused  uintptr // inaccessible bytes beginning at next
-	retired ownershipStackRange
+	queued             uint64 // launches still waiting for their first dispatch
+	wide               bool   // at least one reservation succeeded in this group
+	next               *notInHeap
+	unused             uintptr // inaccessible bytes beginning at next
+	retired, alternate ownershipStackRange
 }
 
 type ownershipStackRange struct{ base, size uintptr }
@@ -64,17 +64,28 @@ func ownershipTakeFixedStack(r *ownershipStackRun) unsafe.Pointer {
 	return usable
 }
 
-// The descriptor has already been detached and the worker's last
-// owner has been dropped. Retain at most one contiguous run until the
-// next nonadjacent retirement, resumption of main, or cancellation.
+// Workers have already dropped their owners and detached from the M.
+// Parents and children can exit in alternating order from two disjoint
+// reservations. Coalesce each sequence independently, retaining at most
+// InlineWorkers stacks in total. Never unmap a gap between sequences.
 //
 //go:nosplit
 //go:noinline
 func ownershipRetireFixedStack(r *ownershipStackRun, base uintptr) {
-	if !r.retired.extend(base) {
-		ownershipFlushStacks(r, false)
-		r.retired = ownershipStackRange{base, ownershipStackStride}
+	if r.retired.size != 0 && r.retired.size+r.alternate.size < ownershipStackRunBytes {
+		if r.retired.extend(base) || r.alternate.extend(base) {
+			return
+		}
+		// A long run followed by a disjoint slot usually marks a new
+		// reservation. Flush at that boundary so the next run can
+		// reach full size. Interleaving starts with two single slots.
+		if r.retired.size == ownershipStackStride && r.alternate.size == 0 {
+			r.alternate = ownershipStackRange{base, ownershipStackStride}
+			return
+		}
 	}
+	ownershipFlushStacks(r, false)
+	r.retired = ownershipStackRange{base, ownershipStackStride}
 }
 
 //go:nosplit
@@ -101,6 +112,10 @@ func ownershipFlushStacks(r *ownershipStackRun, shutdown bool) {
 	if s := r.retired; s.size != 0 {
 		ownershipUnmap(s.base, s.size)
 		r.retired = ownershipStackRange{}
+	}
+	if s := r.alternate; s.size != 0 {
+		ownershipUnmap(s.base, s.size)
+		r.alternate = ownershipStackRange{}
 	}
 	if shutdown && r.unused != 0 {
 		ownershipUnmap(uintptr(unsafe.Pointer(r.next)), r.unused)

@@ -67,3 +67,25 @@ func ownershipTakeString(b []byte, storage *ownershipSliceStorage) string {
 	*storage = ownershipSliceStorage{}
 	return *(*string)(unsafe.Pointer(&s))
 }
+
+// The caller owns this exact array. Its elements borrow immutable bytes.
+// Copy both header words into private storage without a GC write barrier.
+//
+//go:nosplit
+func ownershipStoreString(a slice, i int, s string) {
+	if uint(i) >= uint(a.len) {
+		ownershipFatal()
+		return
+	}
+	const width = unsafe.Sizeof(s)
+	memmove(add(a.array, uintptr(i)*width), unsafe.Pointer(&s), width)
+}
+
+// Returning a prefix preserves both the allocation base and capacity.
+//
+//go:nosplit
+func ownershipFreeList(a slice) {
+	if a.cap != 0 {
+		ownershipFree(a.array, uintptr(a.cap)*unsafe.Sizeof(""))
+	}
+}

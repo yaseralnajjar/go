@@ -239,7 +239,7 @@ func TestOwnershipStackReuse(t *testing.T) {
 
 func TestOwnershipCancelStacks(t *testing.T) {
 	for _, n := range []int{1, 2, ownershipabi.InlineWorkers - 1, ownershipabi.InlineWorkers} {
-		if !runtime.OwnershipCancelStacks(n) {
+		if !runtime.OwnershipCancelStacks(n, false) || !runtime.OwnershipCancelStacks(n, true) {
 			t.Fatalf("inconsistent stack reservation after starting %d workers", n)
 		}
 	}
