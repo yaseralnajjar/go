@@ -275,3 +275,35 @@ func main(){
 		})
 	}
 }
+
+// A discarded result still consumes a pending panic. Later defers
+// release their owners first. The outer handler must run normally.
+func TestDiscardedRecoveryLifetimes(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"return", "return"},
+		{"panic", "panic(1)"},
+		{"defer", "fail=true;return"},
+		{"both", "fail=true;panic(1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func check(fail *bool){
+    q:=leaf.New(2)
+    if *fail{panic(q[0])}
+}
+func main(){
+    fail:=false
+    p:=leaf.New(1)
+    defer func(){if recover()!=nil{println("wrong")}}()
+    defer func(){recover();if p[0]==1{println("pass")}}()
+    defer check(&fail)
+    `+tc.body+`
+}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, "1 2 -2 write -1")
+		})
+	}
+}

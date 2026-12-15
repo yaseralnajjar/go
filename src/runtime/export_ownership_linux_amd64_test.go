@@ -237,3 +237,7 @@ func OwnershipCancelStacks(n int, interleaved bool) bool {
 	ownershipFlushStacks(&r, true)
 	return ok && r.next == nil && r.unused == 0 && r.retired == (ownershipStackRange{}) && r.alternate == (ownershipStackRange{})
 }
+
+func OwnershipStackGuard(initial, step uintptr) uintptr {
+	return ownershipStackGuard(ownershipStackBudget{initial: initial, step: step})
+}

@@ -15,7 +15,8 @@ import "internal/abi"
 const (
 	StackSize      = 16 << 10
 	StackPageSize  = 4 << 10
-	MaxStackSize   = 1 << 20
+	MaxStackSize   = 8 << 20
+	MinStackGrowth = 1 << 20 // smallest reservation for a recursive stack
 	MaxStackGrowth = 1 << 30
 )
 

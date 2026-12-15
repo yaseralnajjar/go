@@ -15,6 +15,50 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "binary.AppendVarint round trip": (
+        "encoding/binary",
+        """func check()bool{
+            var b []byte
+            b=binary.AppendVarint(b,-1<<63)
+            b=binary.AppendUvarint(b,300)
+            if len(b)!=12{return false}
+            x,n:=binary.Varint(b)
+            y,m:=binary.Uvarint(b[10:])
+            return x== -1<<63&&y==300&&n==10&&m==2
+        }""",
+        'check()',
+    ),
+    "binary.PutUvarint and PutVarint": (
+        "encoding/binary",
+        """func check()bool{
+            dst:=make([]byte,binary.MaxVarintLen64)
+            n:=binary.PutUvarint(dst,1<<64-1)
+            m:=binary.PutVarint(dst,-1)
+            return n==10&&m==1&&dst[0]==1&&dst[9]==1
+        }""",
+        'check()',
+    ),
+    "strconv.AppendInt signed minimum": (
+        "strconv",
+        """func check()bool{
+            b:=make([]byte,0,8)
+            b=strconv.AppendInt(b,-1<<63,10)
+            return string(b)=="-9223372036854775808"
+        }""",
+        'check()',
+    ),
+    "strconv.AppendUint and AppendBool": (
+        "strconv",
+        """func check(base int)bool{
+            if base<2||base>36{return false}
+            var b []byte
+            b=strconv.AppendUint(b,1<<64-1,base)
+            b=append(b,':')
+            b=strconv.AppendBool(b,false)
+            return string(b)=="ffffffffffffffff:false"
+        }""",
+        'check(16)',
+    ),
     "strings.Fields nested ranges": (
         "strings",
         """func count(s string)int{

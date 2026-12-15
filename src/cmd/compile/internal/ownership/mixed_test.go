@@ -174,7 +174,8 @@ func TestMixedAllocationArchives(t *testing.T) {
 		{summaryPrefix + "\x00\x0f", "missing slice view source"},
 		{summaryPrefix + "\x00\x10", "result kind does not match signature"},
 		{summaryPrefix + "\x00\x13", "missing slice argument"},
-		{summaryPrefix + "\x00\x14", "invalid result ordinal"},
+		{summaryPrefix + "\x00\x14", "invalid integer parameter interval"},
+		{summaryPrefix + "\x00\x15", "invalid result ordinal"},
 		{"GoOB\x02\x00\x01", "missing ownership summary"},
 	} {
 		bad := bytes.Replace(archive, want, []byte(tc.wire), 1)

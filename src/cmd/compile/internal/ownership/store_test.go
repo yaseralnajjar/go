@@ -75,3 +75,20 @@ func TestStoreProofReject(t *testing.T) {
 		})
 	}
 }
+
+// The saved arguments follow the status and captures. The frozen
+// store destinations must still refer to their pre-commit owners.
+func TestRecoveryStoreArguments(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func main(){
+    p:=cell(7)
+    a:=[1]*int{p}
+    i:=-1
+    defer func(index int){
+        if recover()!=nil&&index== -1&&*p==1&&*a[0]==7{println("commit")}
+    }(i)
+    p,a[i]=cell(1),cell(2)
+}`)
+	checkProfiles(t, dir, "commit\n")
+}

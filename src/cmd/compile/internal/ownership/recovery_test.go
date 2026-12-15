@@ -65,6 +65,14 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"payload forwarded", "func main(){defer func(){r:=recover();if r!=nil{panic(r)}}();panic(1)}", "ownership:"},
 		{"conditional recovery", "func main(){b:=true;defer func(){if b&&recover()!=nil{println(1)}}();panic(1)}", "ownership:"},
 		{"second use", "func main(){defer func(){if r:=recover();r!=nil && r!=nil{println(1)}}();panic(1)}", "ownership:"},
+		{"argument panic", "func arg()int{panic(1)};func main(){defer func(x int){recover()}(arg());panic(2)}", "ownership:"},
+		{"index argument", "func main(){i:=1;a:=[1]int{};defer func(x int){recover()}(a[i]);panic(2)}", "ownership:"},
+		{"variadic recovery", "func main(){defer func(x ...int){recover()}(1,2);panic(1)}", "ownership:"},
+		{"pointer argument", "func main(){p:=new(int);defer func(x *int){recover();*x++}(p);panic(1)}", "ownership:"},
+		{"conditional discard", "func main(){b:=false;defer func(){if b{recover()}}();panic(1)}", "ownership:"},
+		{"repeated discard", "func main(){defer func(){recover();recover()}();panic(1)}", "ownership:"},
+		{"discard then panic", "func main(){defer func(){_=recover();panic(1)}();panic(1)}", "ownership:"},
+		{"payload assigned", "func main(){defer func(){var p any;p=recover();println(p)}();panic(1)}", "ownership:"},
 		{"second recover", "func main(){defer func(){if recover()!=nil{println(1)}else{recover()}}();panic(1)}", "ownership:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -530,4 +538,57 @@ func main(){run(1);run(3)}
 			checkProfiles(t, dir, tc.want)
 		})
 	}
+}
+
+func TestDiscardedRecovery(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func fail(){panic("bad")}
+func discard(){defer func(){recover()}();fail()}
+func blank(){defer func(){_=recover()}();panic(1)}
+func observe(b bool)(n int){
+    defer func(){if recover()!=nil{n=90}else{n+=10}}()
+    defer func(){_=recover();n++}()
+    n=2
+    if b{fail()}
+    n=4
+    return
+}
+func later()(n int){
+    defer func(){recover();n+=5}()
+    defer fail()
+    return 2
+}
+func main(){
+    discard()
+    blank()
+    if observe(false)==15&&observe(true)==13&&later()==7{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRecoveryArguments(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func set(n *int){*n=7}
+func check(fail bool)(n int) {
+    n=2
+    v:=3
+    defer func(old,initial,k int,flag bool){
+        if recover()!=nil{
+            if flag{n=1000*old+100*initial+10*n+v}
+        }else{n=1000*k+100*old+10*n+v}
+    }(n,v,4,fail)
+    defer set(&n)
+    v=9
+    if fail{panic("bad")}
+    return 1
+}
+func simple(){
+    defer func(v int){if recover()!=nil{println(v)}}(42)
+    panic(1)
+}
+func main(){if check(true)==2379&&check(false)==4279{simple()}}
+`)
+	checkProfiles(t, dir, "42\n")
 }

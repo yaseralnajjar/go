@@ -93,6 +93,14 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 			}
 		}
 	}
+	// A range loop often publishes the prefix through the element
+	// just written. Require a non-wrapping sum within the known
+	// capacity. No constant result length follows from this proof.
+	if n.Max == nil && lo >= 0 && lo <= e.capacity && n.High != nil && n.High.Op() == ir.OADD &&
+		c.provesRange(n.High, &ir.OwnershipRange{Low: lo, High: e.capacity}) {
+		n.SetBounded(true)
+		return extent{capacity: e.capacity - lo}
+	}
 	if window, ok := c.offsetWindow(n, e.capacity); ok {
 		n.SetBounded(true)
 		return window

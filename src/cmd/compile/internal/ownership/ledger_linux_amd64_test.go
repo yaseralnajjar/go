@@ -183,7 +183,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"status", "siblings", "replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "swapgate", "movebatch", "splitgate", "listgrow", "wordrange", "indexrotate", "fieldsplit", "recordsend", "workerchain"} {
+	for _, name := range []string{"formatrows", "status", "siblings", "replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "swapgate", "movebatch", "splitgate", "listgrow", "wordrange", "indexrotate", "fieldsplit", "recordsend", "workerchain"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -215,6 +215,15 @@ func TestOwnershipLedger(t *testing.T) {
 			counts := make([]int, n)
 			var retired uint64
 			stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+				if name == "formatrows" {
+					// Within a block, growth must retire each old buffer
+					// before any subsequent generation is retired.
+					retired++
+					if g.id != retired {
+						t.Fatalf("retired generation %d, want %d", g.id, retired)
+					}
+					return
+				}
 				if name == "status" {
 					// The deferred check must release i before the outer
 					// frame releases the handler's captured i+1.
@@ -386,6 +395,12 @@ func TestOwnershipLedger(t *testing.T) {
 			// Two values per suspended worker and one directory block.
 			if name == "splitgate" && (stats.acquired != 3*64 || stats.peakObjects != 2*64+1 || stats.resizes != 0) {
 				t.Fatalf("want input and array per worker plus one join: %+v", stats)
+			}
+			// The 256 blocks grow through 13 sizes. The last 217
+			// need one more growth. Only the old and new arrays
+			// may coexist, even with three calls per row.
+			if name == "formatrows" && (stats.acquired != 13*256+217 || stats.peakObjects != 2 || stats.peakBytes != 12288 || stats.resizes != 0) {
+				t.Fatalf("unexpected row buffers: %+v", stats)
 			}
 			if name == "listgrow" && (stats.acquired != 30876 || stats.peakObjects != 2 || stats.peakBytes != 7152 || stats.resizes != 0) {
 				t.Fatalf("unexpected string list storage: %+v", stats)

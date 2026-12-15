@@ -21,16 +21,19 @@ func recordRanges(pkg *ir.Package, funcs []*ir.Func) {
 			return
 		}
 		for _, fn := range group {
-			if !concreteBody(fn) || !ownsString(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 {
+			if !concreteBody(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 {
+				continue
+			}
+			fact := pkg.OwnershipSummaries[fn]
+			if !fact.AppendWriter && !ownsString(fn) {
 				continue
 			}
 			r := entryRange(fn)
 			if r == nil {
 				continue
 			}
-			fact := pkg.OwnershipSummaries[fn]
 			fact.IntRange = r
-			if !validRange(fn, fact) {
+			if !validRange(fn, fact) && !(fact.AppendWriter && validAppendWriter(fn, fact, true)) {
 				continue
 			}
 			if fn.Body[0].Op() == ir.OIF {
@@ -44,8 +47,11 @@ func recordRanges(pkg *ir.Package, funcs []*ir.Func) {
 func validRange(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	sig := fn.Type()
 	r := fact.IntRange
-	return fact.Result == freshResult && fact.MinLength == 0 && freshStringType(sig) && !sig.HasShape() &&
-		r != nil && r.Param >= 0 && r.Param < sig.NumParams() && sig.Param(r.Param).Type == types.Types[types.TINT] &&
+	return fact.Result == freshResult && fact.MinLength == 0 && freshStringType(sig) && !sig.HasShape() && validIntRange(sig, r)
+}
+
+func validIntRange(sig *types.Type, r *ir.OwnershipRange) bool {
+	return r != nil && r.Param >= 0 && r.Param < sig.NumParams() && sig.Param(r.Param).Type == types.Types[types.TINT] &&
 		r.Low > 0 && r.Low <= r.High
 }
 
@@ -225,7 +231,9 @@ func (c *checker) checkRange(call *ir.CallExpr, fn *ir.Func, r *ir.OwnershipRang
 	if !deferred && r.Param < len(call.Args) {
 		arg := call.Args[r.Param]
 		if c.provesRange(arg, r) || c.provesRange(ir.StaticValue(arg), r) {
-			c.contractCalls[call] = contractProof{target: fn, argument: arg}
+			proof := c.contractCalls[call]
+			proof.target, proof.integer = fn, arg
+			c.contractCalls[call] = proof
 			return
 		}
 	}

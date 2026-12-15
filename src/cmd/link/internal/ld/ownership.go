@@ -138,7 +138,7 @@ func (ctxt *Link) checkOwnershipText() {
 	channelTable := ldr.Lookup("runtime.ownershipChannels", 0)
 	stackSizes := ldr.Lookup("runtime.ownershipStackSizes", 0)
 	stackCheck, openStack := lookup("StackCheck"), lookup("OpenStack")
-	stackTarget := lookup("StackTarget")
+	stackTarget, stackGuard := lookup("StackTarget"), lookup("StackGuard")
 	stackLimit, reserveStack := lookup("StackLimit"), lookup("ReserveStack")
 	stackLimits := ldr.Lookup("runtime.ownershipStackLimits", 0)
 	lock, unlock := lookup("MutexLock"), lookup("MutexUnlock")
@@ -185,7 +185,7 @@ func (ctxt *Link) checkOwnershipText() {
 	callers := map[loader.Sym][]loader.Sym{
 		gogo: {dispatch, park}, run: {entry}, dispatch: {run},
 		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack}, openStack: {allocStack, stackCheck, takeStack}, stackTarget: {stackCheck},
-		workerAt: {stackLimit}, stackLimit: {allocStack, freeStack, stackCheck}, reserveStack: {allocStack, takeStack},
+		stackGuard: {allocStack, freeStack}, workerAt: {stackLimit}, stackLimit: {allocStack, freeStack, stackCheck}, reserveStack: {allocStack, takeStack},
 		takeStack: {allocStack}, retireStack: {freeStack}, flushStacks: {takeStack, retireStack, schedule}, ldr.Lookup("runtime.(*ownershipStackRange).extend", sym.SymVerABIInternal): {retireStack},
 	}
 	var dataUsers map[loader.Sym][]loader.Sym
@@ -343,7 +343,7 @@ func (ctxt *Link) checkOwnershipText() {
 			target := r.Sym()
 			// The growth policy may survive as an out-of-line arithmetic
 			// leaf in debug builds. It needs no executable or data dependency.
-			if (s == nextCap || s == stackTarget) && (r.Siz() != 0 || target != 0 && ldr.SymType(target).IsText()) {
+			if (s == nextCap || s == stackTarget || s == stackGuard) && (r.Siz() != 0 || target != 0 && ldr.SymType(target).IsText()) {
 				Exitf("ownership: %s requires a leaf growth policy", ldr.SymName(s))
 			}
 			if target == 0 {
@@ -933,7 +933,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack", "runtime.ownershipOpenStack", "runtime.ownershipReserveStack":
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipTakeFixedStack", "runtime.ownershipRetireFixedStack", "runtime.ownershipFlushStacks", "runtime.(*ownershipStackRange).extend",
-		"runtime.ownershipWorkerAt", "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget", "runtime.ownershipStackLimit":
+		"runtime.ownershipWorkerAt", "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget", "runtime.ownershipStackGuard", "runtime.ownershipStackLimit":
 		return ownershipUserStacks() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

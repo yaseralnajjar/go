@@ -52,7 +52,7 @@ func main(){
 	if err != nil {
 		t.Fatal(err)
 	}
-	const total = ownershipabi.MaxStackGrowth + ownershipabi.MaxStackSize
+	const total = ownershipabi.MaxStackGrowth + ownershipabi.MinStackGrowth
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) < 5 || !strings.HasPrefix(lines[0], fmt.Sprintf("mmap(NULL, %d, PROT_NONE, ", total)) {
 		t.Fatalf("missing stack reservation or growth: %s", data)
@@ -77,8 +77,8 @@ func main(){
 		match(i, fmt.Sprintf("mprotect(%#x, %d, PROT_READ|PROT_WRITE)", base+uintptr(total-2*size), size))
 		size *= 2
 	}
-	if size <= ownershipabi.MaxStackSize {
-		t.Fatalf("expected growth past a single activation budget: %s", data)
+	if size <= ownershipabi.MinStackGrowth {
+		t.Fatalf("expected growth past the minimum reservation: %s", data)
 	}
 	match(len(lines)-1, fmt.Sprintf("munmap(%#x, %d)", base, total))
 	// A failed extension must stop before the next frame is entered.
@@ -184,7 +184,7 @@ func main(){
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build: %v %s", err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MaxStackSize, page, page, page, page)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MinStackGrowth, page, page, page, page)
 	}
 }
 
@@ -235,7 +235,7 @@ func main(){if a(4)==10{println("pass")}}`)
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MaxStackSize, page, page, page, page)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MinStackGrowth, page, page, page, page)
 	}
 }
 
@@ -301,7 +301,7 @@ func main(){
 					t.Fatalf("build %v: %v %s", flags, err, out)
 				}
 				const page = 16384
-				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MaxStackSize, page, page, page, page)
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MinStackGrowth, page, page, page, page)
 			}
 		})
 	}
@@ -347,7 +347,7 @@ func main(){v:=0;if walk(4096,&v)==16781312{println("pass")}}`)
 			if tc.limit == 0 {
 				want := 1
 				if tc.name == "minimum" {
-					for size := ownershipabi.MaxStackGrowth; size > ownershipabi.MaxStackSize; size /= 2 {
+					for size := ownershipabi.MaxStackGrowth; size > ownershipabi.MinStackGrowth; size /= 2 {
 						want++
 					}
 				}
@@ -355,14 +355,14 @@ func main(){v:=0;if walk(4096,&v)==16781312{println("pass")}}`)
 					t.Fatalf("expected %d failed reservations: %s", want, data)
 				}
 				for i, line := range lines {
-					size := ownershipabi.MaxStackSize + (ownershipabi.MaxStackGrowth >> i)
+					size := ownershipabi.MinStackGrowth + (ownershipabi.MaxStackGrowth >> i)
 					if !strings.HasPrefix(line, fmt.Sprintf("mmap(NULL, %d, PROT_NONE,", size)) || !strings.Contains(line, "= -1") {
 						t.Fatalf("unexpected retry: %s", line)
 					}
 				}
 				return
 			}
-			total := tc.limit + ownershipabi.MaxStackSize
+			total := tc.limit + ownershipabi.MinStackGrowth
 			var base uintptr
 			for _, line := range lines {
 				if strings.HasPrefix(line, fmt.Sprintf("mmap(NULL, %d, PROT_NONE,", total)) {
@@ -400,4 +400,69 @@ func main(){
 	println("pass")
 }`)
 	checkProfiles(t, dir, "pass\n")
+}
+
+// The initial mapping and the guard must accommodate a large, non-power-
+// of-two activation. Never halve a failed reservation below this budget.
+func TestLargeRecursiveStack(t *testing.T) {
+	dir := setup(t)
+	body := strings.Replace(recursiveStack, "[128]int", "[163840]int", 1)
+	write(t, dir, "main.go", body+`
+func main(){x:=0;if walk(4,&x)==20 {println("pass")}}`)
+	checkProfiles(t, dir, "pass\n")
+	testenv.MustHaveExecPath(t, "strace")
+	trace := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "true").CombinedOutput(); err != nil {
+		t.Skipf("ptrace unavailable: %v %s", err, out)
+	}
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	app := filepath.Join(dir, "app")
+	budget := readStackBudgets(t, app)[0]
+	const page = ownershipabi.StackPageSize
+	guard := max(budget[0], (budget[1]+page-1)/page*page)
+	if guard <= ownershipabi.MinStackGrowth || guard >= 2*ownershipabi.MinStackGrowth || budget[1] == 0 {
+		t.Fatalf("unexpected stack budget %v", budget)
+	}
+	for _, fail := range []bool{false, true} {
+		args := []string{"-qq", "-o", trace, "-e", "trace=mmap,mprotect,munmap"}
+		if fail {
+			args = append(args, "-e", "inject=mmap:error=ENOMEM")
+		}
+		out, err := testenv.Command(t, "strace", append(args, app)...).CombinedOutput()
+		data, readErr := os.ReadFile(trace)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		limit := uint64(ownershipabi.MaxStackGrowth)
+		if fail {
+			if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 || len(out) != 0 {
+				t.Fatalf("exhausted reservation: %v %q", err, out)
+			}
+			for _, line := range lines {
+				if limit < guard || !strings.HasPrefix(line, fmt.Sprintf("mmap(NULL, %d, PROT_NONE,", guard+limit)) || !strings.Contains(line, "= -1") {
+					t.Fatalf("unexpected reservation retry: %s", data)
+				}
+				limit /= 2
+			}
+			if limit >= guard {
+				t.Fatalf("missing reservation retry: %s", data)
+			}
+			continue
+		}
+		if err != nil || string(out) != "pass\n" {
+			t.Fatalf("trace: %v %q", err, out)
+		}
+		size := guard + limit
+		if len(lines) < 4 || !strings.HasPrefix(lines[0], fmt.Sprintf("mmap(NULL, %d, PROT_NONE,", size)) {
+			t.Fatalf("unexpected reservation: %s", data)
+		}
+		_, base, _ := strings.Cut(lines[0], "= ")
+		last := lines[len(lines)-1]
+		if !strings.HasPrefix(last, fmt.Sprintf("munmap(%s, %d)", base, size)) || !strings.HasSuffix(last, "= 0") {
+			t.Fatalf("unmatched release: %s", data)
+		}
+	}
 }

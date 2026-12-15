@@ -102,7 +102,7 @@ func include(decl ast.Decl) bool {
 			return false
 		}
 		switch d.Name.Name {
-		case "AppendUvarint", "PutUvarint", "Uvarint", "AppendVarint", "PutVarint", "Varint":
+		case "Uvarint", "AppendVarint", "Varint":
 			return true
 		}
 	}

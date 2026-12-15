@@ -110,6 +110,13 @@ func main(){
 func TestInvalidBaseProof(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"negative", "println(strconv.FormatInt(42,-2))"},
+		{"append_low", "var a []byte;a=strconv.AppendInt(a,42,1)"},
+		{"append_high", "var a []byte;a=strconv.AppendUint(a,42,37)"},
+		{"append_negative", "var a []byte;a=strconv.AppendInt(a,42,-2)"},
+		{"append_unbounded", "var a []byte;a=strconv.AppendInt(a,42,b)"},
+		{"append_changed", "var a []byte;if b>=2&&b<=36{b+=1;a=strconv.AppendUint(a,1,b)}"},
+		{"append_overflow", "var a []byte;if b>=2&&b<=1<<63-1{a=strconv.AppendInt(a,1,b+2)}"},
+		{"append_alias", "var a []byte;p:=&b;if b>=2&&b<=36{*p=0;a=strconv.AppendInt(a,42,b)}"},
 		{"upper", "for i:=range 36{println(strconv.FormatInt(42,i+2))}"},
 		{"lower", "for i:=range 35{println(strconv.FormatInt(42,i+1))}"},
 		{"changed", "for i:=range 35{i++;println(strconv.FormatInt(42,i+2))}"},
@@ -132,4 +139,28 @@ func TestInvalidBaseProof(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAppendIntegerBases(t *testing.T) {
+	dir := setup(t)
+	var src, want strings.Builder
+	src.WriteString(`package main
+import "strconv"
+func main(){
+	var b []byte
+`)
+	for base := 2; base <= 36; base++ {
+		for _, n := range []int64{-1 << 63, -int64(base), -1, 0, int64(base) - 1, int64(base), 1<<63 - 1} {
+			fmt.Fprintf(&src, "b=strconv.AppendInt(b,%d,%d);b=append(b,',')\n", n, base)
+			want.WriteString(strconv.FormatInt(n, base))
+			want.WriteByte(',')
+		}
+		fmt.Fprintf(&src, "b=strconv.AppendUint(b,1<<64-1,%d);b=append(b,';')\n", base)
+		want.WriteString(strconv.FormatUint(1<<64-1, base))
+		want.WriteByte(';')
+	}
+	src.WriteString("s:=string(b);println(s)\n}\n")
+	want.WriteByte('\n')
+	write(t, dir, "main.go", src.String())
+	checkProfiles(t, dir, want.String())
 }

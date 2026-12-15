@@ -42,6 +42,18 @@ type ownershipStackBudget struct {
 	step    uintptr
 }
 
+// The permanent guard covers the larger of the startup chain and
+// one recursive step. Round up to whole pages, retaining the same
+// minimum guard for small stacks regardless of the maximum frame size.
+// Both allocation and release use the immutable linker budget.
+//
+//go:nosplit
+func ownershipStackGuard(b ownershipStackBudget) uintptr {
+	const page = ownershipabi.StackPageSize
+	size := max(b.initial, b.step, ownershipabi.MinStackGrowth)
+	return (size + page - 1) &^ (page - 1)
+}
+
 var ownershipStackSizes = [2]ownershipStackBudget{
 	{initial: ownershipabi.StackSize},
 	{initial: ownershipabi.StackSize},
@@ -101,7 +113,7 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 		budget = ownershipStackSizes[0]
 	}
 	size := budget.initial
-	if size < ownershipabi.StackSize || size > ownershipabi.MaxStackSize || size%ownershipabi.StackPageSize != 0 {
+	if size < ownershipabi.StackSize || size > ownershipabi.MaxStackSize || budget.step > ownershipabi.MaxStackSize || size%ownershipabi.StackPageSize != 0 {
 		ownershipFatal()
 	}
 	var usable unsafe.Pointer
@@ -122,7 +134,7 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 		// Reserve without charging writable pages for the entire stack.
 		// Open only the linker-sized suffix. Keep a permanent guard even
 		// when an address-space limit forces a smaller reservation.
-		const guard = ownershipabi.MaxStackSize
+		guard := ownershipStackGuard(budget)
 		limit := uintptr(ownershipabi.MaxStackGrowth)
 		for {
 			base := ownershipReserveStack(guard + limit)
@@ -135,7 +147,7 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 				*slot = limit
 				break
 			}
-			if limit == guard {
+			if limit/2 < guard {
 				ownershipFatal()
 			}
 			limit /= 2
@@ -183,8 +195,9 @@ func ownershipStackFree(gp *g) {
 		slot = ownershipStackLimit(gp)
 		limit := *slot
 		size = stk.hi - stk.lo
-		total = ownershipabi.MaxStackSize + limit
-		if limit < ownershipabi.MaxStackSize || limit > ownershipabi.MaxStackGrowth || limit&(limit-1) != 0 ||
+		guard := ownershipStackGuard(budget)
+		total = guard + limit
+		if limit < guard || limit > ownershipabi.MaxStackGrowth || limit&(limit-1) != 0 ||
 			size < budget.initial || size > limit || size%ownershipabi.StackPageSize != 0 || stk.hi < total {
 			ownershipFatal()
 		}
@@ -806,7 +819,7 @@ func ownershipOpenStack(base, size uintptr) bool
 //
 //go:nosplit
 func ownershipStackTarget(size, used, need, limit uintptr) uintptr {
-	if limit < ownershipabi.MaxStackSize || limit > ownershipabi.MaxStackGrowth || limit&(limit-1) != 0 {
+	if limit < ownershipabi.MinStackGrowth || limit > ownershipabi.MaxStackGrowth || limit&(limit-1) != 0 {
 		return 0
 	}
 	if size < ownershipabi.StackSize || size > limit || size%ownershipabi.StackPageSize != 0 ||

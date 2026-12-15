@@ -14,7 +14,7 @@ bin/go build -ownership -o app ./path/to/main
 
 The same flag works with `bin/go run -ownership ./path/to/main` and `bin/go install -ownership ./path/to/main`. Use `bin/go list -ownership -deps -export ./path/to/main` to obtain the dependency archives for a checked build. Listing packages does not validate the final link. The module and test variants of `go list` are unavailable in this mode. The test harness depends on unsupported runtime features. `go test -ownership` reports that limitation even if the package has no tests. Use `go test -args -ownership` to pass a custom flag of that name to an ordinary test binary.
 
-The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for [version 55](../../../internal/objabi/util.go). A package can export checked summaries and definitions that need a concrete interface receiver at the call site. An exported definition without a checked body cannot be called directly. Each worker call identifies its channel arguments and the linker verifies their number against the worker entry. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
+The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for [version 56](../../../internal/objabi/util.go). A package can export checked summaries and definitions that need a concrete interface receiver at the call site. An exported definition without a checked body cannot be called directly. Each worker call identifies its channel arguments and the linker verifies their number against the worker entry. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
 
 The linker also enforces the input boundary for direct tool invocations. It rejects native object members anywhere in an ownership link, including unused data-only members. Checked Go packages can contribute compiler-produced text. The runtime contributes only the named routines accepted by the linker. Builds assume a trusted toolchain and intact Go object metadata.
 
@@ -560,6 +560,15 @@ The [prefix analysis](prefixcontract.go) visits callees before callers. A scalar
 
 The original `utf8.AppendRune` returns a slice. When every return appends a bounded number of scalar values to the first parameter and no other operation reads that parameter, the [compiler](appendwriter.go) passes a small private output array to the helper. The helper writes into that array and returns the count. The caller appends exactly that many elements and remains responsible for the backing allocation. For a maximum of four elements or fewer, the compiler generates ordinary fixed-count appends with inline capacity checks. Wider outputs use a single spread append. The scratch array may occupy up to 128 bytes. Every call must either assign back to its first argument or forward through another certified helper. An indirect call or a use that observes the resulting capacity is rejected. [Archive tests](appendwriter_test.go) check the size and write permission of the exported contract.
 
+A helper can also append a constant string or a slice of a local array with a fixed capacity and an immutable header. A copy into caller-provided scratch space yields the initialized count, including zero. The [writer check](appendwriter.go) recomputes the source bound before accepting the return. An integer encoder can require a second proof that the base is between 2 and 36. The [call check](prefixcontract.go) verifies both arguments after lowering. The [archive](summary.go) carries the base parameter position and interval as well as the maximum output width.
+
+```go
+var buf []byte
+buf = strconv.AppendInt(buf, -42, 10)
+buf = append(buf, ',')
+buf = strconv.AppendBool(buf, true)
+```
+
 With optimization, an [append from a slice or string](../walk/assign.go) uses an overlapping copy when the destination has sufficient capacity. If growth can retire the source, the runtime keeps the original storage until the copy finishes. Unoptimized builds use the same runtime call on both paths to keep the caller's frame small. [Interval tests](slice_test.go) exercise all 1,183 combinations of destination length and source endpoints for a 12-element array.
 
 The checked [case conversions](../../../../strings/ownership_case.go) use Go range decoding and the existing Unicode mapping tables. They re-encode invalid input one erroneous byte at a time. The [comparison](unicodecase_test.go) includes every code point, surrogate values, malformed byte sequences and a value on either side of the rune range.
@@ -641,7 +650,7 @@ The number must survive the join even when its name has no later uses. The [last
 
 #### Integer formatting
 
-The checked [strconv package](../../../../strconv/ownership.go) supports `IntSize`, `FormatBool`, `Itoa`, `FormatInt` and `FormatUint`. Boolean results use static storage. Integer results own an independent copy of the initialized digits. A direct conversion such as `string(buf[j:])` borrows the selected bytes only while making the copy. The compiler evaluates the slice once, verifies the header and bounds, and keeps the original conversion through escape analysis. The [window tests](snapshot_test.go) change the original bytes after the call.
+The checked [strconv package](../../../../strconv/ownership.go) supports `IntSize`, `FormatBool`, `Itoa`, `FormatInt`, `FormatUint`, `AppendBool`, `AppendInt` and `AppendUint`. FormatBool uses static storage. Formatted integer strings own an independent copy of the initialized digits. A direct conversion such as `string(buf[j:])` borrows the selected bytes only while making the copy. The compiler evaluates the slice once, verifies the header and bounds, and keeps the original conversion through escape analysis. The [window tests](snapshot_test.go) change the original bytes after the call.
 
 ```go
 for i := range 35 {
@@ -968,6 +977,8 @@ func valid(n int) (ok bool) {
 }
 ```
 
+A deferred literal can begin with `recover()` or `_ = recover()` to discard the result. Its remaining statements run on both normal and exceptional exits. The [compiler](recovery.go) saves explicit scalar literals and local slots when registering the handler. It reads captured variables at exit. Argument expressions that could panic during registration, variadic lists and pointer arguments are outside this handler contract. A handler must never intercept failure while its own arguments are evaluated.
+
 The handler can test whether a panic occurred. It can read and write scalar locals, parameters, named results and small pointer-free arrays and records in the enclosing frame. The compiler borrows their addresses so the handler observes changes made by later defers. It evaluates a scalar or static string panic argument once. During unwinding each frame runs registered defers in reverse order and releases its remaining owners. Only the innermost active recovery guard succeeds. An earlier handler observes a normal exit once a later handler has recovered. After recovery the function returns the final named results and zero values for unnamed results.
 
 A panic can pass through direct calls, including [checked library calls](importunwind_test.go). Each unprotected call propagates the obligation to its caller. Every path in the final program must reach a registered handler. A resultless function reports failure with a Boolean. A fresh pointer is always non-nil on success, so a factory can report failure with nil. The checker requires an immediate test before accepting the owner.
@@ -1097,7 +1108,7 @@ The search loop filters candidates by one byte and uses a rolling hash when the 
 
 A parser can advance its borrowed input with `b = b[8:]` or `b = b[8:len(b):len(b)]` after establishing `len(b) >= 8`. The [checker](advance.go) follows each path through the loop, including every `continue` that reaches a post statement. The caller retains the allocation base. Advancing a local owner or a parameter with stored loans is rejected. A single-call forwarding function can propagate the callee's minimum length to its own callers. [Parser tests](advance_test.go) · [Word scanner](testdata/bench/scan/main.go)
 
-The checked [encoding/binary source](../../../../encoding/binary/zownership.go) includes the original byte orders and in-memory varint functions. Run `go generate encoding/binary` after changing their definitions. A [test](byteorder_test.go) checks regeneration, fixed-width reads and writes in both byte orders, native byte order and an unsigned varint read. The stream and reflection APIs are omitted. Other operations, including appending to a caller's slice, still require independent proof.
+The checked [encoding/binary source](../../../../encoding/binary/zownership.go) includes the original byte orders, varint decoders and signed append wrapper. Run `go generate encoding/binary` after changing their definitions. The [encoders](../../../../encoding/binary/ownership.go) handle the first nine groups of seven bits and at most one remaining bit. The checked calls to `PutUvarint` and `PutVarint` require a destination of length at least `MaxVarintLen64`, even for short encodings. `AppendUvarint` and `AppendVarint` can grow a nil destination under the same rules as other append helpers. The [tests](byteorder_test.go) check regeneration, fixed-width reads and writes, short destinations, signed and unsigned extremal values and transitions between encoded lengths. Stream and reflection APIs remain unsupported.
 
 A [length contract](prefixcontract.go) recognizes an exported function or supported method starting with `_ = b[k]` for a constant index into its first slice parameter. The caller must prove at least `k+1` elements in the argument's current length. A guard such as `if len(b) < 4 { return 0 }` can establish this fact before `binary.BigEndian.Uint32(b)`. Capacity alone is insufficient. The compiler rechecks direct references after lowering, rejects unverified calls and retains a defensive check at entry. [Contract tests](prefixcontract_test.go) exercise local and imported calls.
 
@@ -1138,11 +1149,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v55-results.json) accepted 67 of 68 programs, including nested text parsing and disjoint generic borrows, split prefixes, Unicode fields and growing lists, generic record rotations and pointer batches, worker chains and single-use launchers, string joins over resliced views, checked hex encoding and slice selection across branches. Other fixtures exercise generic lists of owners, producer and consumer groups, binary decoding, error results, byte I/O, synchronization and third-party hashing. All 68 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v56-results.json) accepted 71 of 72 programs, including integer and boolean encoders, binary varints, nested text parsing and disjoint generic borrows, split prefixes, Unicode fields and growing lists, generic record rotations and pointer batches, worker chains and single-use launchers, string joins over resliced views, checked hex encoding and slice selection across branches. Other fixtures exercise generic lists of owners, producer and consumer groups, binary decoding, error results, byte I/O, synchronization and third-party hashing. All 68 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 155 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 620 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 157 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 628 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v55-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v55-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v55-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v55-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v56-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v56-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v56-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v56-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -1281,6 +1292,75 @@ Median wall time was close for the two joined pipelines. The relay used 0.15 ms 
 for w in joinedclose joinrelay widejoin widegate
 do
     GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 201
+done
+```
+
+The [large-frame workload](testdata/bench/wideframe/main.go) exercises 64 recursive steps across 16 descents. Each frame holds a 2 MiB local array. The comparison covers deeper stacks, small recursive calls, worker forwarding and sibling launches. The [formatting workload](testdata/bench/formatrows/main.go) appends decimal, hexadecimal and boolean fields to a growing buffer, checking the hash of all 65,536 rows.
+
+The [harness](testdata/bench/measure.py) samples each mode 204 times with one CPU, cycling through all six orders. It requires identical ordinary and stock executables. These whole-process timings include startup and report 95% intervals for the median. Timing uses a blocking wait. Previous versions polled process status while timing, so latency measurements across the change are not directly comparable.
+
+The memory results use 24 separate launches per mode and phase. The sampler reads the child's Linux `smaps_rollup` with a 100 µs pause between reads. It can miss brief peaks and may miss very short processes entirely. Parentheses count launches with a reading. The harness omits the median if at most half were observed. The [sampler tests](testdata/bench/test_measure.py) cover missing samples and verify that sampling never runs in the timing pass.
+
+| Workload | Mode | Median wall ms (95% CI) | p95 ms | p99 ms | Median CPU ms | CPU % | Sampled RSS KiB (observed runs) | Iterations/s | Median compile ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [formatrows](testdata/bench/results/linux-amd64-v56-formatrows.json) | Ordinary | 6.47 (6.376–6.531) | 8.07 | 11.54 | 6.07 | 93.6 | 5,516.0 (24/24) | 10,133,142 | 9.28 |
+| [formatrows](testdata/bench/results/linux-amd64-v56-formatrows.json) | Stock | 6.46 (6.402–6.550) | 8.14 | 15.80 | 6.09 | 93.8 | 5,736.0 (24/24) | 10,139,784 | 10.32 |
+| [formatrows](testdata/bench/results/linux-amd64-v56-formatrows.json) | Ownership | 4.69 (4.661–4.726) | 5.82 | 9.30 | 4.50 | 93.7 | 64.0 (24/24) | 13,967,855 | 10.15 |
+| [itoa](testdata/bench/results/linux-amd64-v56-itoa.json) | Ordinary | 7.09 (7.035–7.128) | 8.16 | 10.77 | 6.73 | 95.0 | 4,044.0 (24/24) | 14,102,581 | 8.15 |
+| [itoa](testdata/bench/results/linux-amd64-v56-itoa.json) | Stock | 7.05 (7.005–7.077) | 8.22 | 16.15 | 6.70 | 93.3 | 4,040.0 (24/24) | 14,174,518 | 8.96 |
+| [itoa](testdata/bench/results/linux-amd64-v56-itoa.json) | Ownership | 5.60 (5.569–5.661) | 6.56 | 8.64 | 5.41 | 96.4 | 24.0 (24/24) | 17,845,196 | 7.73 |
+| [wideframe](testdata/bench/results/linux-amd64-v56-wideframe.json) | Ordinary | 7.78 (7.685–7.900) | 9.38 | 18.37 | 7.27 | 92.6 | 10,396.0 (24/24) | 8,222 | 7.75 |
+| [wideframe](testdata/bench/results/linux-amd64-v56-wideframe.json) | Stock | 7.81 (7.723–7.922) | 9.10 | 11.68 | 7.31 | 93.7 | 10,396.0 (24/24) | 8,194 | 8.59 |
+| [wideframe](testdata/bench/results/linux-amd64-v56-wideframe.json) | Ownership | 4.12 (4.087–4.160) | 4.96 | 6.39 | 3.91 | 92.6 | 8,232.0 (24/24) | 15,532 | 7.97 |
+| [deepstack](testdata/bench/results/linux-amd64-v56-deepstack.json) | Ordinary | 21.64 (21.532–21.830) | 24.72 | 32.04 | 20.97 | 95.9 | 14,104.0 (24/24) | 24,222,547 | 7.87 |
+| [deepstack](testdata/bench/results/linux-amd64-v56-deepstack.json) | Stock | 21.63 (21.508–21.757) | 25.55 | 36.20 | 20.89 | 96.2 | 14,104.0 (24/24) | 24,241,851 | 8.69 |
+| [deepstack](testdata/bench/results/linux-amd64-v56-deepstack.json) | Ownership | 15.95 (15.806–16.096) | 18.30 | 22.30 | 15.73 | 98.0 | 4,264.0 (24/24) | 32,869,881 | 8.02 |
+| [recursion](testdata/bench/results/linux-amd64-v56-recursion.json) | Ordinary | 3.91 (3.883–3.934) | 4.50 | 5.70 | 3.64 | 90.3 | 1,886.0 (24/24) | 268,496,871 | 7.12 |
+| [recursion](testdata/bench/results/linux-amd64-v56-recursion.json) | Stock | 3.91 (3.884–3.952) | 4.51 | 8.42 | 3.63 | 92.4 | 1,884.0 (24/24) | 267,860,512 | 7.71 |
+| [recursion](testdata/bench/results/linux-amd64-v56-recursion.json) | Ownership | 2.52 (2.509–2.544) | 2.77 | 3.43 | 2.33 | 92.5 | 70.0 (24/24) | 415,491,375 | 7.39 |
+| [workerchain](testdata/bench/results/linux-amd64-v56-workerchain.json) | Ordinary | 1.52 (1.507–1.542) | 1.88 | 7.36 | 1.25 | 82.4 | 2,352.0 (24/24) | 675,894 | 9.57 |
+| [workerchain](testdata/bench/results/linux-amd64-v56-workerchain.json) | Stock | 1.52 (1.507–1.537) | 2.23 | 2.61 | 1.25 | 82.4 | 2,356.0 (24/24) | 676,197 | 10.50 |
+| [workerchain](testdata/bench/results/linux-amd64-v56-workerchain.json) | Ownership | 1.61 (1.603–1.633) | 1.95 | 2.75 | 1.43 | 88.4 | 434.0 (24/24) | 637,237 | 9.21 |
+| [siblings](testdata/bench/results/linux-amd64-v56-siblings.json) | Ordinary | 1.83 (1.806–1.859) | 2.30 | 2.93 | 1.55 | 84.7 | 2,744.0 (24/24) | 210,913 | 11.40 |
+| [siblings](testdata/bench/results/linux-amd64-v56-siblings.json) | Stock | 1.84 (1.815–1.861) | 2.29 | 2.72 | 1.55 | 84.5 | 2,744.0 (24/24) | 209,878 | 12.11 |
+| [siblings](testdata/bench/results/linux-amd64-v56-siblings.json) | Ownership | 2.97 (2.948–2.999) | 3.63 | 5.48 | 2.77 | 92.5 | 2,802.0 (24/24) | 130,393 | 11.45 |
+
+Ownership reduced median wall time and CPU time in five of the seven workloads. The large-frame run fell from 7.78 to 4.12 ms and used 3.91 ms of CPU time compared with 7.27 ms in the ordinary build. Its sampled peak RSS fell from 10,396 to 8,232 KiB. Very small RSS measurements in short programs, such as 24 KiB for integer conversion, can miss the actual peak.
+
+Both worker workloads used more CPU time in ownership mode. Worker chains rose from 1.25 to 1.43 ms of CPU time and from 1.52 to 1.61 ms of elapsed time. The identical ordinary and stock binaries produced different p99 times of 7.36 and 2.61 ms. For siblings the slowdown was consistent across the three reported percentiles. Median wall time went from 1.83 to 2.97 ms, median CPU time from 1.55 to 2.77 ms and p99 from 2.93 to 5.48 ms.
+
+Compiling the main package took longer in five cases. Formatting rows had the largest increase, from 9.28 to 10.15 ms. The compiler used more sampled memory in every case. All seven checked executables were smaller and linked faster.
+
+Compilation covers the main package with dependencies already built. The direct linker uses the same package graph, and the harness runs its output before sampling. Each reported build metric is a median. These are warm measurements. A clean bootstrap and a full rebuild have different costs.
+
+| Workload | Mode | Compile ms | Compiler CPU ms | Compiler KiB | Link ms | Linker CPU ms | Linker KiB | Binary bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| formatrows | Ordinary | 9.28 | 9.02 | 20,628.0 | 61.60 | 60.26 | 45,198.0 | 1,903,689 |
+| formatrows | Stock | 10.32 | 9.81 | 20,178.0 | 61.88 | 60.58 | 44,334.0 | 1,903,689 |
+| formatrows | Ownership | 10.15 | 9.85 | 21,806.0 | 22.24 | 21.35 | 32,192.0 | 66,432 |
+| itoa | Ordinary | 8.15 | 7.87 | 20,346.0 | 62.62 | 61.43 | 44,736.0 | 1,899,201 |
+| itoa | Stock | 8.96 | 8.44 | 19,840.0 | 63.22 | 61.81 | 44,328.0 | 1,899,201 |
+| itoa | Ownership | 7.73 | 7.45 | 21,294.0 | 23.01 | 22.19 | 32,272.0 | 55,961 |
+| wideframe | Ordinary | 7.75 | 7.50 | 20,242.0 | 60.55 | 59.17 | 44,080.0 | 1,891,977 |
+| wideframe | Stock | 8.59 | 8.10 | 19,544.0 | 60.08 | 58.65 | 43,900.0 | 1,891,977 |
+| wideframe | Ownership | 7.97 | 7.70 | 21,358.0 | 22.23 | 21.32 | 32,248.0 | 55,436 |
+| deepstack | Ordinary | 7.87 | 7.54 | 20,076.0 | 62.04 | 61.04 | 43,432.0 | 1,891,890 |
+| deepstack | Stock | 8.69 | 8.09 | 19,612.0 | 62.44 | 61.46 | 43,282.0 | 1,891,890 |
+| deepstack | Ownership | 8.02 | 7.70 | 21,272.0 | 23.40 | 22.49 | 32,448.0 | 55,357 |
+| recursion | Ordinary | 7.12 | 6.89 | 19,452.0 | 61.61 | 60.38 | 43,984.0 | 1,891,667 |
+| recursion | Stock | 7.71 | 7.28 | 18,966.0 | 62.67 | 61.45 | 43,408.0 | 1,891,667 |
+| recursion | Ownership | 7.39 | 7.17 | 21,080.0 | 22.77 | 21.79 | 32,428.0 | 55,214 |
+| workerchain | Ordinary | 9.57 | 9.35 | 20,362.0 | 60.24 | 59.12 | 43,704.0 | 1,896,592 |
+| workerchain | Stock | 10.50 | 10.01 | 20,176.0 | 61.62 | 60.20 | 43,614.0 | 1,896,592 |
+| workerchain | Ownership | 9.21 | 8.99 | 21,690.0 | 24.08 | 23.21 | 33,456.0 | 104,281 |
+| siblings | Ordinary | 11.40 | 11.10 | 21,236.0 | 61.30 | 60.13 | 43,718.0 | 1,901,451 |
+| siblings | Stock | 12.11 | 11.54 | 20,822.0 | 62.68 | 61.30 | 43,842.0 | 1,901,451 |
+| siblings | Ownership | 11.45 | 11.19 | 22,236.0 | 24.57 | 23.62 | 33,652.0 | 110,665 |
+
+```sh
+for w in formatrows itoa wideframe deepstack recursion workerchain siblings
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --stock-go "$GOROOT_BOOTSTRAP/bin/go" --samples 204
 done
 ```
 
@@ -2796,7 +2876,9 @@ The scheduler combines adjacent retired ranges in either direction, up to 64 slo
 
 The [linker](../../../link/internal/ld/ownership.go) measures the machine-code call graph after selecting a checked entry point. A small program without workers can still run on the initial stack without mapping a new stack. For larger programs it measures main, including all package initializers, and the worker trampoline separately. Every worker uses the maximum over the worker entry points. Runtime helpers retain the ordinary nosplit bound. If Go’s 16-bit stack height counter saturates, the ownership check revisits the affected calls with a wider counter. Unverified cycles, missing stack metadata and unverified stack-pointer changes fail the link.
 
-The terminal return slot counts toward each reservation. Initial sizes round up to a 4 KiB page with a 16 KiB floor and a 1 MiB ceiling. The linker writes the initial size and recursion budget for each kind of stack to a read-only table. Explicit frame locals can use the larger budget. Implicit allocations, variadic packs and individual private channels still have separate limits. All stack addresses remain stable until the goroutine exits.
+The [large-frame test](recursion_linux_amd64_test.go) reads both budgets from the linked executable, checks the reserved and released ranges and forces allocation failures down to the last legal retry. The [stack checks](mainstack_test.go) compare a chain filling the entire budget with one exceeding it by an amd64 return address. A larger limit also allows larger explicitly declared locals. Reserving a large frame for one worker may raise the initial size for every worker in that program.
+
+The terminal return slot counts toward each reservation. Initial sizes round up to a 4 KiB page with a 16 KiB floor and an 8 MiB ceiling. The linker writes the initial size and recursion budget for each kind of stack to a read-only table. Explicit frame locals can use the larger budget. Implicit allocations, variadic packs and individual private channels still have separate limits. All stack addresses remain stable until the goroutine exits.
 
 For [direct and mutual recursion](recursion.go) the first test must return or panic at the base case. The measured integer parameter can occupy a different argument position in each function. The compiler derives the lowest possible positive value from `n < k`, `n <= k` or unsigned `n == 0`. It verifies every edge against this bound. Subtraction by a positive constant must stay nonnegative. Division by a constant greater than one and a right shift by a positive constant also prove progress. [Tests](descent_linux_amd64_test.go) include branching recursion, signed minima and unsigned maxima. For example, this function needs to unwind the subtraction in order.
 
@@ -2813,7 +2895,7 @@ The compiler normally inserts a check at function entry. A [branching recursive 
 
 The [amd64 stack check](../amd64/ownership.go) compares the current stack pointer with the lowest address that still leaves room for that next invocation. Checked user goroutines never execute system-stack functions. Their second guard word stores this limit. A fixed stack keeps the limit at the maximum address so an unexpected recursive call cannot skip the runtime check. The [runtime](../../../../runtime/ownership_linux_amd64.go) updates the limit after opening more pages. The [linker](../../../link/internal/ld/ownership.go) verifies that the branch skips exactly one direct call, including any alignment padding before the call. [Tests](descent_linux_amd64_test.go) count slow calls on both shallow and repeated deep traversals.
 
-A stack that can reach a checked recursive call reserves up to 1 GiB of virtual address space plus a permanent 1 MiB guard. The runtime initially enables writes only for the measured size at the top. It doubles the usable range in place as needed, capped by the reservation. Pointers into caller frames remain valid. On an out-of-memory error during reservation the runtime halves the request down to a minimum of 1 MiB plus the guard. This can reduce the available recursion depth on systems with address-space limits. Each live recursive worker needs its own reservation. The stack keeps its high-water size until the goroutine exits. Exhaustion and failed permission changes terminate with exit code 2. These are fatal resource failures and do not run user cleanup. [Native tests](recursion_linux_amd64_test.go) retain pointers into older frames, exercise independent worker and main budgets, trace the extension addresses and final unmap, and inject a failed extension. A [runtime fuzzer](../../../../runtime/ownership_stack_linux_amd64_test.go) compares the growth policy with an independent calculation.
+A stack that can reach a checked recursive call reserves up to 1 GiB of virtual address space plus a permanent guard. The guard covers the larger of the initial call chain and one recursive activation, rounded up to whole pages with a 1 MiB minimum. An unsuccessful reservation can be halved only if the next attempt still covers this budget. The runtime initially enables writes only for the measured size at the top. It doubles the usable range in place as needed, capped by the reservation. Pointers into caller frames remain valid. On an out-of-memory error during reservation the runtime halves the request down to a minimum of 1 MiB plus the guard. This can reduce the available recursion depth on systems with address-space limits. Each live recursive worker needs its own reservation. The stack keeps its high-water size until the goroutine exits. Exhaustion and failed permission changes terminate with exit code 2. These are fatal resource failures and do not run user cleanup. [Native tests](recursion_linux_amd64_test.go) retain pointers into older frames, exercise independent worker and main budgets, trace the extension addresses and final unmap, and inject a failed extension. A [runtime fuzzer](../../../../runtime/ownership_stack_linux_amd64_test.go) compares the growth policy with an independent calculation.
 
 The [recursion workload](testdata/bench/recursion/main.go) descends 4,096 levels on each of 256 iterations. The [51 samples on one CPU](testdata/bench/results/linux-amd64-v11-recursion.json) include process startup. Median elapsed time was 4.35 ms for ordinary Go and 3.82 ms for checked Go. The p95 values were 5.21 ms and 4.97 ms. Median process CPU time was 3.46 ms and 3.30 ms, and median compiler time was 7.95 ms and 7.79 ms. These results are specific to this call graph. They do not measure frequent growth, since the stack keeps its high-water size across iterations.
 

@@ -66,3 +66,29 @@ func FuzzStrideIndex(f *testing.F) {
 		}
 	})
 }
+
+func TestBoundedWriterProofOperands(t *testing.T) {
+	initReleaseTestTypes()
+	pkg := types.NewPkg("ownership.bounded", "bounded")
+	pos := src.NoXPos
+	dst := ir.NewNameAt(pos, pkg.Lookup("dst"), types.NewSlice(types.Types[types.TUINT8]))
+	base := ir.NewNameAt(pos, pkg.Lookup("base"), types.Types[types.TINT])
+	value := ir.NewNameAt(pos, pkg.Lookup("value"), types.Types[types.TINT])
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("encode"), types.NewSignature(nil, nil, nil))
+	fact := ir.OwnershipSummary{AppendWriter: true, MinLength: 65, IntRange: &ir.OwnershipRange{Param: 2, Low: 2, High: 36}}
+	p := contractProof{target: fn, argument: dst, integer: base}
+	args := ir.Nodes{dst, value, base}
+	if !p.matches(fn, fact, args) {
+		t.Fatal("lost valid combined proof")
+	}
+	for i, changed := range []ir.Nodes{{dst, base, value}, {dst, value}, {nil, value, base}, nil} {
+		if p.matches(fn, fact, changed) {
+			t.Errorf("accepted changed operands %d", i)
+		}
+	}
+	for _, missing := range []ir.OwnershipSummary{{IntRange: fact.IntRange}, {MinLength: 65}, {Stride: 2}} {
+		if p.matches(fn, missing, args) {
+			t.Errorf("accepted incomplete contract %+v", missing)
+		}
+	}
+}

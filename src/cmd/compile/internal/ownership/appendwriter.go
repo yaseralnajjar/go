@@ -36,7 +36,8 @@ func appendSignature(fn *ir.Func, lowered bool) bool {
 }
 
 func validAppendWriter(fn *ir.Func, fact ir.OwnershipSummary, lowered bool) bool {
-	if !appendSignature(fn, lowered) || fact.MinLength == 0 || fact.Result != 0 || fact.Unwinds || fact.WordOrder != 0 || fact.IntRange != nil {
+	if !appendSignature(fn, lowered) || fact.MinLength == 0 || fact.Result != 0 || fact.Unwinds || fact.WordOrder != 0 ||
+		fact.IntRange != nil && !validIntRange(fn.Type(), fact.IntRange) {
 		return false
 	}
 	for _, bits := range fact.ReadOnly {
@@ -84,13 +85,20 @@ func lowerAppendWriters(pkg *ir.Package) {
 						call.SetType(types.Types[types.TINT])
 						continue
 					}
+					if call.IsDDD {
+						// The scratch slice covers the entire source. The
+						// result of copy is exactly the initialized length.
+						ret.Results[0] = typecheck.Expr(ir.NewBinaryExpr(call.Pos(), ir.OCOPY, call.Args[0], call.Args[1]))
+						continue
+					}
 					// Scratch cannot alias a scalar argument. Emit stores in
 					// argument order, before the return's own cleanup.
-					for i, arg := range call.Args[1:] {
+					args := call.Args[1:]
+					for i, arg := range args {
 						dst := ir.NewIndexExpr(call.Pos(), call.Args[0], ir.NewInt(call.Pos(), int64(i)))
 						ret.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(call.Pos(), dst, arg)))
 					}
-					ret.Results[0] = ir.NewBasicLit(call.Pos(), types.Types[types.TINT], constant.MakeInt64(int64(len(call.Args)-1)))
+					ret.Results[0] = ir.NewBasicLit(call.Pos(), types.Types[types.TINT], constant.MakeInt64(int64(len(args))))
 				}
 			})
 		}
@@ -188,7 +196,7 @@ func appendWidth(fn *ir.Func, writers map[*ir.Func]uint64) (uint64, []*ir.Return
 			return true
 		}
 		call, ok := ret.Results[0].(*ir.CallExpr)
-		if !ok || len(call.Args) == 0 || call.Args[0] != p || call.GoDefer || call.IsDDD ||
+		if !ok || len(call.Args) == 0 || call.Args[0] != p || call.GoDefer ||
 			len(call.Init()) != 0 || len(call.KeepAlive) != 0 {
 			return true
 		}
@@ -203,7 +211,12 @@ func appendWidth(fn *ir.Func, writers map[*ir.Func]uint64) (uint64, []*ir.Return
 			}
 		}
 		count := writers[directTarget(call)]
-		if call.Op() == ir.OAPPEND {
+		if call.IsDDD {
+			if call.Op() != ir.OAPPEND || len(call.Args) != 2 {
+				return true
+			}
+			count = appendSourceWidth(p, call.Args[1])
+		} else if call.Op() == ir.OAPPEND {
 			count = uint64(len(call.Args) - 1)
 		}
 		if count == 0 || count > maxAppendWidth/uint64(p.Type().Elem().Size()) {
@@ -229,6 +242,37 @@ func appendWidth(fn *ir.Func, writers map[*ir.Func]uint64) (uint64, []*ir.Return
 		}
 	}
 	return width, returns
+}
+
+// appendSourceWidth bounds the initialized prefix of a bulk append.
+// No argument may share storage with the scratch parameter. A suffix
+// or prefix of an immutable stack header cannot exceed its capacity.
+// The ordinary slice checker proves the bounds.
+func appendSourceWidth(p *ir.Name, src ir.Node) uint64 {
+	if len(src.Init()) != 0 {
+		return 0
+	}
+	if ir.IsConst(src, constant.String) && types.Identical(p.Type().Elem(), types.ByteType) {
+		return max(1, uint64(len(ir.StringVal(src))))
+	}
+	if v, ok := src.(*ir.SliceExpr); ok && v.Op() == ir.OSLICE && v.Max == nil {
+		src = v.X
+	}
+	x, ok := src.(*ir.Name)
+	if !ok || x.Curfn != p.Curfn || !x.Type().IsSlice() || !types.Identical(x.Type().Elem(), p.Type().Elem()) {
+		return 0
+	}
+	as := stackSliceDef(x)
+	if as == nil {
+		return 0
+	}
+	switch v := as.Y.(type) {
+	case *ir.MakeExpr:
+		return max(1, uint64(bound(v.Cap, bound(v.Len, -1))))
+	case *ir.CompLitExpr:
+		return max(1, uint64(v.Len))
+	}
+	return 0
 }
 
 func appendOutput(fn *ir.Func, dst *ir.Name, call *ir.CallExpr, width uint64) ir.Node {
@@ -296,6 +340,10 @@ func validAppendReturn(pkg *ir.Package, p *ir.Name, width uint64, ret *ir.Return
 			call.Args[0] == p && types.Identical(p.Type(), fn.Type().Param(0).Type) &&
 			!call.IsDDD && !call.GoDefer && call.RType == nil && len(call.KeepAlive) == 0 &&
 			len(ret.Init()) == 0 && len(call.Init()) == 0
+	}
+	if cp, ok := result.(*ir.BinaryExpr); ok && cp.Op() == ir.OCOPY {
+		n := appendSourceWidth(p, cp.Y)
+		return n > 0 && n <= width && cp.X == p && len(cp.Init()) == 0 && len(ret.Init()) == 0 && cp.Type() == types.Types[types.TINT]
 	}
 	count := bound(result, -1)
 	if count <= 0 || uint64(count) > width || int64(len(ret.Init())) != count || len(result.Init()) != 0 {

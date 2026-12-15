@@ -5,6 +5,8 @@
 package ownership_test
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"internal/testenv"
 	"path/filepath"
 	"strings"
@@ -33,6 +35,24 @@ func word(b []byte)uint32{if len(b)<4{return 0};return binary.BigEndian.Uint32(b
 func main(){if word(nil)==0&&word([]byte{1,2,3})==0&&word([]byte{0,0,1,2})==258{println("pass")}}`},
 		{"native", `
 func main(){if binary.NativeEndian.Uint32([]byte{2,1,0,0})==258{println("pass")}}`},
+		{"append varint", `
+func main(){
+    var b []byte
+    b=binary.AppendUvarint(b,300)
+    b=binary.AppendVarint(b,-1<<63)
+    if len(b)!=12{return}
+    v,n:=binary.Uvarint(b)
+    w,m:=binary.Varint(b[2:])
+    if v==300&&n==2&&w== -1<<63&&m==10{println("pass")}
+}`},
+		{"put varint", `
+func main(){
+    b:=make([]byte,binary.MaxVarintLen64)
+    n:=binary.PutUvarint(b,1<<64-1)
+    if n!=10||b[9]!=1{return}
+    m:=binary.PutVarint(b,-1)
+    if m==1&&b[0]==1&&b[1]==255{println("pass")}
+}`},
 		{"varint", `
 func main(){
  v,n:=binary.Uvarint([]byte{0xac,0x02})
@@ -50,6 +70,8 @@ func main(){
 func TestBinaryByteOrderReject(t *testing.T) {
 	for _, body := range []string{
 		"_=binary.BigEndian.Uint16([]byte{1})",
+		"b:=make([]byte,9,10);_=binary.PutUvarint(b,1)",
+		"b:=make([]byte,10);_=binary.PutVarint(b[1:],-1)",
 		"a:=make([]byte,0,4);binary.LittleEndian.PutUint32(a,42)",
 		"a:=make([]byte,8);_=binary.BigEndian.Uint64(a[1:])",
 	} {
@@ -70,4 +92,38 @@ func TestBinaryCheckedSource(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated binary package: %v %s", err, out)
 	}
+}
+
+// Compare all powers of two and their neighbors with the ordinary
+// library. Include every change in encoded length and both extrema.
+func TestAppendVarintBoundaries(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("encoding/binary";"encoding/hex")
+func main(){
+    var b []byte
+    for i:=range 64{
+        bit:=uint64(1)<<uint(i)
+        for j:=range 3{
+            v:=bit-1+uint64(j)
+            b=binary.AppendUvarint(b,v)
+            b=binary.AppendVarint(b,int64(v))
+            b=binary.AppendVarint(b,-int64(v))
+        }
+    }
+    b=binary.AppendUvarint(b,1<<64-1)
+    s:=hex.EncodeToString(b)
+    println(s)
+}`)
+	var want []byte
+	for i := range 64 {
+		bit := uint64(1) << i
+		for _, v := range []uint64{bit - 1, bit, bit + 1} {
+			want = binary.AppendUvarint(want, v)
+			want = binary.AppendVarint(want, int64(v))
+			want = binary.AppendVarint(want, -int64(v))
+		}
+	}
+	want = binary.AppendUvarint(want, 1<<64-1)
+	checkProfiles(t, dir, hex.EncodeToString(want)+"\n")
 }

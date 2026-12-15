@@ -305,7 +305,7 @@ func main(){
 
 func TestWorkerStackBudget(t *testing.T) {
 	dir := setup(t)
-	for _, width := range []int{2048, 8192, 65536, ownershipabi.MaxStackSize / 2} {
+	for _, width := range []int{2048, 8192, 65536, 512 << 10, ownershipabi.MaxStackSize / 2} {
 		fixture, _, _ := strings.Cut(ownedStackFixture(3, width), "func main()")
 		write(t, dir, "main.go", fixture+`
 func worker(c chan int) { c<-f0(1) }
@@ -315,7 +315,7 @@ func main(){c:=make(chan int);go worker(c);v:=<-c; if v==6{println("pass")}}`)
 			continue
 		}
 		out, err := build(t, dir, "-ownership")
-		if err == nil || !strings.Contains(out, "1048576-byte worker stack") || !strings.Contains(out, "main.worker") {
+		if err == nil || !strings.Contains(out, stackBudgetError("worker")) || !strings.Contains(out, "main.worker") {
 			t.Fatalf("want worker stack diagnostic: %v\n%s", err, out)
 		}
 	}

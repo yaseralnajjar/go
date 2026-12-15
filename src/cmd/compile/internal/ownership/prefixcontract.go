@@ -251,6 +251,7 @@ type contractProof struct {
 	target   *ir.Func
 	argument ir.Node
 	source   ir.Node
+	integer  ir.Node
 }
 
 type contractCalls map[*ir.CallExpr]contractProof
@@ -301,20 +302,26 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 	}
 }
 
-// Fixed-rate writers depend on both slice headers. A change to
-// either operand after checking invalidates the proof.
+// Every checked operand must survive lowering. A fixed-rate writer
+// needs both slice headers. A bounded encoder may also require an
+// integer argument within a specified interval.
 func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.Nodes) bool {
-	if p.target != fn {
+	if p.target != fn || (fact.IntRange == nil) != (p.integer == nil) {
 		return false
 	}
 	if fact.Stride != 0 {
-		return len(args) == 2 && p.argument == args[0] && p.source == args[1]
+		return fact.IntRange == nil && fact.MinLength == 0 && len(args) == 2 && p.argument == args[0] && p.source == args[1]
 	}
 	i := fn.Type().NumRecvs()
-	if fact.IntRange != nil {
-		i = fact.IntRange.Param
+	if r := fact.IntRange; r != nil {
+		if r.Param < 0 || r.Param >= len(args) || p.integer != args[r.Param] {
+			return false
+		}
 	}
-	return p.source == nil && i >= 0 && i < len(args) && p.argument == args[i]
+	if p.source != nil || (fact.MinLength == 0) != (p.argument == nil) {
+		return false
+	}
+	return fact.MinLength == 0 || i < len(args) && p.argument == args[i]
 }
 
 func hasContract(pkg *ir.Package) bool {

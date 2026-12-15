@@ -233,7 +233,7 @@ func main(){if run(17,3)==1444{println("ok")}}
 			continue
 		}
 		out, err := build(t, dir, "-ownership")
-		if err == nil || !strings.Contains(out, "exceeds the 1048576-byte main stack") || !strings.Contains(out, "main.run.func1") {
+		if err == nil || !strings.Contains(out, stackBudgetError("main")) || !strings.Contains(out, "main.run.func1") {
 			t.Fatalf("oversized callback: %v\n%s", err, out)
 		}
 	}

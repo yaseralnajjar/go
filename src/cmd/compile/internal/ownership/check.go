@@ -409,14 +409,17 @@ func Check(pkg *ir.Package) {
 			if c.frame == nil {
 				plan = planRelease(fn)
 			}
-			guard := c.prefixGuard()
+			var guards ir.Nodes
+			if guard := c.prefixGuard(); guard != nil {
+				guards.Append(guard)
+			}
 			if r := pkg.OwnershipSummaries[fn].IntRange; r != nil {
-				guard = rangeGuard(fn, r)
+				guards.Append(rangeGuard(fn, r))
 			}
 			fn.Body = c.block(fn.Body)
 			verifyAppendReturns(pkg, fn)
-			if guard != nil {
-				fn.Body = append(ir.Nodes{guard}, fn.Body...)
+			if len(guards) != 0 {
+				fn.Body = append(guards, fn.Body...)
 			}
 			if signals[fn] != nil && !signals.owner(fn) && !signals.value(fn) && !c.dead {
 				fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, ir.Nodes{ir.NewBool(fn.Endlineno, false)})))

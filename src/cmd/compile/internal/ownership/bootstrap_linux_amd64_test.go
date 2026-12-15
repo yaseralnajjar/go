@@ -261,7 +261,7 @@ func TestOwnershipStackHelperEdges(t *testing.T) {
 			t.Fatalf("extra reference to %s: %v\n%s", target, err, out)
 		}
 	}
-	for _, helper := range []string{"ownershipStackAlloc", "ownershipStackFree", "ownershipProtectStack", "ownershipOpenStack", "ownershipReserveStack", "ownershipStackLimit"} {
+	for _, helper := range []string{"ownershipStackAlloc", "ownershipStackFree", "ownershipProtectStack", "ownershipOpenStack", "ownershipReserveStack", "ownershipStackLimit", "ownershipStackGuard"} {
 		t.Run(helper, func(t *testing.T) {
 			check(t, "ownership_linux_amd64.s", "CALL runtime·ownershipRunMain<ABIInternal>(SB)", "CALL runtime·"+helper+"<ABIInternal>(SB)", "_rt0_amd64_linux_ownership_stack", helper)
 		})
@@ -487,6 +487,20 @@ func checkReservationTable(t *testing.T, path string, want [2]int) {
 
 func checkStackBudgets(t *testing.T, path string, want [2]int, recursive [2]bool) {
 	t.Helper()
+	budgets := readStackBudgets(t, path)
+	for i, size := range want {
+		if step := budgets[i][1]; (step != 0) != recursive[i] || step > uint64(size) {
+			t.Fatalf("stack %d: unexpected recursive step %d", i, step)
+		}
+		if got := budgets[i][0]; got != uint64(size) {
+			t.Fatalf("reservation %d = %d, want %d", i, got, size)
+		}
+	}
+}
+
+// Each pair is the initial stack size and its recursive step.
+func readStackBudgets(t *testing.T, path string) [2][2]uint64 {
+	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -508,15 +522,13 @@ func checkStackBudgets(t *testing.T, path string, want [2]int, recursive [2]bool
 		if _, err := sec.ReadAt(data[:], int64(s.Value-sec.Addr)); err != nil {
 			t.Fatal(err)
 		}
-		for i, size := range want {
-			if step := f.ByteOrder.Uint64(data[i*16+8:]); (step != 0) != recursive[i] || step > uint64(size) {
-				t.Fatalf("stack %d: unexpected recursive step %d", i, step)
-			}
-			if got := f.ByteOrder.Uint64(data[i*16:]); got != uint64(size) {
-				t.Fatalf("reservation %d = %d, want %d", i, got, size)
-			}
+		var budgets [2][2]uint64
+		for i := range budgets {
+			budgets[i][0] = f.ByteOrder.Uint64(data[i*16:])
+			budgets[i][1] = f.ByteOrder.Uint64(data[i*16+8:])
 		}
-		return
+		return budgets
 	}
 	t.Fatal("missing checked stack reservation table")
+	return [2][2]uint64{}
 }

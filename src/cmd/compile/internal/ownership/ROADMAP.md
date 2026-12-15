@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v55 | Required for wider use |
+| Area | Available in v56 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -19,6 +19,18 @@ The entries below report results at each revision. The original [design assessme
 The [Linux CI run for v53](https://github.com/yaseralnajjar/go/actions/runs/49493168907) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [49538162](https://github.com/yaseralnajjar/go/commit/4953816233a955160cc931842cdc4dc1c7a9b66f). Later revisions require their own runs.
 
 The [Linux CI run for v54](https://github.com/yaseralnajjar/go/actions/runs/49501402563) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [188ae1fb](https://github.com/yaseralnajjar/go/commit/188ae1fb5ae13174435796e2d4ea5e5857b3cef5). Later revisions require their own runs.
+
+**Large frames, deferred recovery and integer encoders on v56.** The [stack contract](../../../../internal/abi/ownershipabi/ownershipabi.go) admits a measured call chain of up to 8 MiB. The [runtime](../../../../runtime/ownership_linux_amd64.go) computes the guard from the read-only startup and recursive budgets. Smaller recursive stacks keep their 1 MiB minimum guard. The [linker](../../../link/internal/ld/ownership.go) restricts calls to the guard calculation and checks it remains a leaf.
+
+The [native tests](recursion_linux_amd64_test.go) checked a non-power-of-two frame under normal growth and failed reservations. The [new workload](testdata/bench/wideframe/main.go) keeps interior pointers into four 2 MiB frames live during growth. The [guard and growth fuzzers](../../../../runtime/ownership_stack_linux_amd64_test.go) each ran 250,000 inputs.
+
+The [writer lowering](appendwriter.go) checks bulk copies from a bounded local slice or literal. The [combined contract](summary.go) preserves the required scratch width and integer interval across package boundaries. The [prefix](index_test.go) and [package-summary](summary_test.go) fuzzers each ran 250,000 inputs. Tests compare all [integer bases](strconv_test.go) with the ordinary library and cover the [binary encodings](byteorder_test.go) on each side of powers of two. The [ledger](ledger_linux_amd64_test.go) observed 3,545 buffer generations released in order for 65,536 formatted rows. At most two buffers were live, totaling at most 12,288 bytes.
+
+The [recovery tests](recovery_test.go) distinguish registration-time arguments from exit-time captures. Discarding the result of recover still consumes a panic. [Native traces](unwind_linux_amd64_test.go) checked cleanup during normal return, a body panic, a deferred panic and both together. The [partial store test](store_test.go) checks a saved index, an updated pointer and the original array element after the next assignment fails.
+
+Both compiler profiles passed 6,935 tests and subtests without skips. All 157 workloads ran at each GOAMD64 level. The 628 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v56-results.json) accepted 71 of 72 programs. The dependencies of `uuid.MustParse` remain unsupported.
+
+The [Linux CI run for v55](https://github.com/yaseralnajjar/go/actions/runs/49510287425) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [58216f2b](https://github.com/yaseralnajjar/go/commit/58216f2b628b44d837bec1e24912062e28ce3dfd). Later revisions require their own runs.
 
 **Index intervals and temporary lifetimes on v55.** The [indexed borrow tests](reborrow_test.go) distinguish overlapping projections from disjoint element sets. This extends the conservative approach in [rustc’s conflict analysis](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs). The [interval fuzzer](index_test.go) checks all byte values and signed byte values for each generated mask, offset and shift. It ran 250,000 inputs. The table index and element lifetime fuzzers each ran another 250,000. The [allocation ledger](ledger_linux_amd64_test.go) checked the displaced payload for each of 65,536 indexed replacements. Peak usage was nine tracked objects and 72 bytes.
 

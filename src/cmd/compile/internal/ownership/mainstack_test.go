@@ -28,6 +28,10 @@ func ownedStackFixture(frames, width int) string {
 	return src.String()
 }
 
+func stackBudgetError(role string) string {
+	return fmt.Sprintf("exceeds the %d-byte %s stack", ownershipabi.MaxStackSize, role)
+}
+
 func TestOwnedMainStackDepth(t *testing.T) {
 	dir := setup(t)
 	// Measure the toolchain's frame overhead, including the trampoline,
@@ -41,14 +45,14 @@ func TestOwnedMainStackDepth(t *testing.T) {
 		t.Fatalf("cannot measure frame overhead: %v\n%s", err, out)
 	}
 	exact := size - (height - size)
-	for _, tc := range []struct{ frames, width int }{{1, 256}, {4, 256}, {24, 256}, {1, 15000}, {80, 256}, {1, 32768}, {2, 64000}, {1, exact}} {
+	for _, tc := range []struct{ frames, width int }{{1, 256}, {4, 256}, {24, 256}, {1, 15000}, {80, 256}, {1, 32768}, {2, 64000}, {3, 512 << 10}, {1, exact}} {
 		write(t, dir, "main.go", ownedStackFixture(tc.frames, tc.width))
 		compareOutputs(t, dir, "pass\n")
 	}
 	for _, tc := range []struct{ frames, width int }{{8, size / 8}, {1, exact + 8}, {2, size}} {
 		write(t, dir, "main.go", ownedStackFixture(tc.frames, tc.width))
 		out, err := build(t, dir, "-ownership")
-		if err == nil || !strings.Contains(out, "exceeds the 1048576-byte main stack") || !strings.Contains(out, "calls main.f0") {
+		if err == nil || !strings.Contains(out, stackBudgetError("main")) || !strings.Contains(out, "calls main.f0") {
 			t.Fatalf("%d frames of %d bytes: %v\n%s", tc.frames, tc.width, err, out)
 		}
 		if tc.width == exact+8 && !strings.Contains(out, "8 bytes over limit") {

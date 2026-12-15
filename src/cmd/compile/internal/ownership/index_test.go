@@ -151,3 +151,42 @@ func FuzzFrozenRange(f *testing.F) {
 		}
 	})
 }
+
+// Check both endpoints of a prefix proof against every loop iteration.
+// A changed key has no range fact, and a wrapping sum must never pass.
+func FuzzPrefixEnd(f *testing.F) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = &ir.Package{}
+	defer func() { typecheck.Target = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.prefix", "prefix")
+	word := types.Types[types.TINT]
+	for _, delta := range []int64{-1, 0, 1, 2, 1<<63 - 1} {
+		f.Add(uint8(10), uint8(10), uint8(0), delta, false)
+		f.Add(uint8(9), uint8(10), uint8(2), delta, false)
+		f.Add(uint8(9), uint8(10), uint8(1), delta, true)
+	}
+	f.Fuzz(func(t *testing.T, count, size, low uint8, delta int64, changed bool) {
+		base := ir.NewNameAt(pos, pkg.Lookup("buf"), types.NewArray(word, int64(size)))
+		key := ir.NewNameAt(pos, pkg.Lookup("i"), word)
+		sum := ir.NewBinaryExpr(pos, ir.OADD, key, ir.NewInt(pos, delta))
+		sum.SetType(word)
+		n := ir.NewSliceExpr(pos, ir.OSLICEARR, base, ir.NewInt(pos, int64(low)), sum, nil)
+		var c checker
+		if !changed {
+			c.rangeBounds = map[*ir.Name]ir.Node{key: ir.NewInt(pos, int64(count))}
+		}
+		c.viewExtent(n)
+		want := count > 0 && !changed
+		for i := range count {
+			if end := int64(i) + delta; end < int64(low) || end > int64(size) {
+				want = false
+				break
+			}
+		}
+		if n.Bounded() != want {
+			t.Fatalf("bound %v, want %v", n.Bounded(), want)
+		}
+	})
+}

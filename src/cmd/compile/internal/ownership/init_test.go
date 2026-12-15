@@ -78,7 +78,7 @@ func TestPackageInitStack(t *testing.T) {
 			checkProfiles(t, dir, "pass\n")
 			continue
 		}
-		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "exceeds the 1048576-byte main stack") || !strings.Contains(out, "calls main.init.") {
+		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, stackBudgetError("main")) || !strings.Contains(out, "calls main.init.") {
 			t.Fatalf("expected stack diagnostic through initializer: %v\n%s", err, out)
 		}
 	}

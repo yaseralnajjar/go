@@ -174,7 +174,7 @@ func FuzzOwnershipStackTarget(f *testing.F) {
 			t.Helper()
 			got := runtime.OwnershipStackTarget(uintptr(size), uintptr(used), uintptr(need), uintptr(limit))
 			var want uint64
-			if limit >= ownershipabi.MaxStackSize && limit <= maxLimit && bits.OnesCount64(limit) == 1 && size >= ownershipabi.StackSize && size <= limit && size%page == 0 && used <= size && need > 0 && need <= limit && used+need <= limit {
+			if limit >= ownershipabi.MinStackGrowth && limit <= maxLimit && bits.OnesCount64(limit) == 1 && size >= ownershipabi.StackSize && size <= limit && size%page == 0 && used <= size && need > 0 && need <= limit && used+need <= limit {
 				want = min(size<<bits.Len64((used+need-1)/size), limit)
 			}
 			if uint64(got) != want {
@@ -183,8 +183,8 @@ func FuzzOwnershipStackTarget(f *testing.F) {
 		}
 		check(size, used, need, maxLimit)
 		check(ownershipabi.StackSize, 0, 1, size)
-		levels := bits.Len64(maxLimit / ownershipabi.MaxStackSize)
-		limit := uint64(ownershipabi.MaxStackSize) << (used % uint64(levels))
+		levels := bits.Len64(maxLimit / ownershipabi.MinStackGrowth)
+		limit := uint64(ownershipabi.MinStackGrowth) << (used % uint64(levels))
 		aligned := ownershipabi.StackSize + size%((limit-ownershipabi.StackSize)/page+1)*page
 		check(aligned, used%(aligned+1), need%(limit+1), limit)
 	})
@@ -268,6 +268,29 @@ func FuzzOwnershipStackRange(f *testing.F) {
 		}
 		if ok != want || uint64(start) != base || uint64(n) != size {
 			t.Fatalf("got %#x+%d %v, want %#x+%d %v", start, n, ok, base, size, want)
+		}
+	})
+}
+
+// Check that the guard contains either unguarded sequence and only
+// reserves whole pages, even if the recursive step is bigger than the
+// startup frame or the budget lies between two reservation sizes.
+func FuzzOwnershipGuardBudget(f *testing.F) {
+	const page, floor, limit = ownershipabi.StackPageSize, ownershipabi.MinStackGrowth, ownershipabi.MaxStackSize
+	for _, initial := range []uint64{ownershipabi.StackSize, floor, floor + page, limit} {
+		for _, step := range []uint64{1, floor - 1, floor, floor + 1, limit} {
+			f.Add(initial, step)
+		}
+	}
+	f.Fuzz(func(t *testing.T, initial, step uint64) {
+		initial = min(limit, max(ownershipabi.StackSize, initial%(2*limit)/page*page))
+		step = min(limit, max(1, step%(2*limit)))
+		guard := uint64(runtime.OwnershipStackGuard(uintptr(initial), uintptr(step)))
+		if guard%page != 0 || guard > limit || guard < floor || guard < step || guard < initial {
+			t.Fatalf("guard %d does not cover initial %d, step %d", guard, initial, step)
+		}
+		if guard > floor && guard-page >= step && guard-page >= initial {
+			t.Fatalf("guard %d wastes pages for initial %d, step %d", guard, initial, step)
 		}
 	})
 }

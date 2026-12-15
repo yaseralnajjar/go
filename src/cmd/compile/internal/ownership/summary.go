@@ -39,7 +39,8 @@ const (
 	prefixOwnerResult    = 17 // fresh pointer with a slice length precondition
 	strideResult         = 18 // fixed-rate slice writer
 	elementsStringResult = 19 // fresh string from capacity-independent reads
-	firstParamResult     = 20
+	rangeWriterResult    = 20 // bounded append with an integer argument contract
+	firstParamResult     = 21
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -232,6 +233,17 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		default:
 			base.FatalfAt(fn.Pos(), "invalid failure result for %v", fn)
 		}
+	} else if fact.AppendWriter {
+		if !validAppendWriter(fn, fact, true) {
+			base.FatalfAt(fn.Pos(), "invalid append writer for %v", fn)
+		}
+		if fact.IntRange != nil {
+			data = binary.AppendUvarint(data, rangeWriterResult)
+			data = appendRange(data, fact.IntRange)
+		} else {
+			data = binary.AppendUvarint(data, appendWriterResult)
+		}
+		data = binary.AppendUvarint(data, fact.MinLength)
 	} else if r := fact.IntRange; r != nil {
 		if !validRange(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid integer contract for %v", fn)
@@ -247,12 +259,6 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		} else {
 			data = binary.AppendUvarint(data, elementsResult)
 		}
-	} else if fact.AppendWriter {
-		if !validAppendWriter(fn, fact, true) {
-			base.FatalfAt(fn.Pos(), "invalid append writer for %v", fn)
-		}
-		data = binary.AppendUvarint(data, appendWriterResult)
-		data = binary.AppendUvarint(data, fact.MinLength)
 	} else if fact.Stride != 0 {
 		if !validStride(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid writer stride for %v", fn)
@@ -427,14 +433,16 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		fact.Result = freshResult
 		fact.Unwinds = true
 	}
-	if result == rangeStringResult {
+	if result == rangeStringResult || result == rangeWriterResult {
 		i, okI := summaryUint(r)
 		lo, okLow := summaryUint(r)
 		hi, okHigh := summaryUint(r)
 		if !okI || !okLow || !okHigh || i >= count || lo == 0 || lo > hi || int64(hi) < 0 {
 			return nil, errors.New("invalid integer parameter interval")
 		}
-		fact.Result = freshResult
+		if result == rangeStringResult {
+			fact.Result = freshResult
+		}
 		fact.IntRange = &ir.OwnershipRange{Param: int(i), Low: int64(lo), High: int64(hi)}
 	}
 	if result == elementsResult || result == elementsStringResult {
@@ -455,7 +463,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		fact.Result = 0
 		fact.Stride = n
 	}
-	if result == appendWriterResult {
+	if result == appendWriterResult || result == rangeWriterResult {
 		n, ok := summaryUint(r)
 		if !ok || arity == 0 || n == 0 || n > maxAppendWidth {
 			return nil, errors.New("invalid append writer width")
