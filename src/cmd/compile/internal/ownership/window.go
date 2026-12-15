@@ -72,27 +72,44 @@ func (c *checker) boundedInterval(n *ir.SliceExpr, base *ir.Name) bool {
 	if n.Low != nil && lo == nil || n.High != nil && hi == nil {
 		return false
 	}
-	if lo != nil && c.rangeBounds[lo] == nil && !slices.Contains(c.indices, indexFact{lo, nil}) {
+	// For a split guarded by 0 <= i <= j <= len(s), apply the
+	// same proof to s[:i:i] and s[j:] as to the middle s[i:j:j].
+	first, last := lo, hi
+	if first == nil {
+		first = hi
+	}
+	if last == nil {
+		last = lo
+	}
+	if first == nil || lo != nil && hi != nil && lo != hi && !slices.Contains(c.limits, sliceLimit{low: lo, high: hi}) {
 		return false
 	}
-	if hi == nil {
-		return lo != nil && slices.Contains(c.limits, sliceLimit{low: lo, header: base})
+	nonnegative := func(x *ir.Name) bool { return c.rangeBounds[x] != nil || slices.Contains(c.indices, indexFact{x, nil}) }
+	fits := func(x *ir.Name) bool {
+		return c.rangeBounds[x] == base || slices.Contains(c.limits, sliceLimit{low: x, header: base})
 	}
-	if lo == nil {
-		if c.rangeBounds[hi] == nil && !slices.Contains(c.indices, indexFact{hi, nil}) {
-			return false
+	lower, upper := nonnegative(first), fits(last)
+	for _, order := range c.limits {
+		if lower && upper {
+			break
 		}
-	} else if lo != hi && !slices.Contains(c.limits, sliceLimit{low: lo, high: hi}) {
-		return false
+		if order.high == first && nonnegative(order.low) {
+			lower = true
+		}
+		if order.low == last && order.high != nil && fits(order.high) {
+			upper = true
+		}
 	}
-	return c.rangeBounds[hi] == base || slices.Contains(c.limits, sliceLimit{low: hi, header: base})
+	return lower && upper
 }
 
 // Recognize s[end-len(t):end] and slices with a single endpoint.
 // A guarded length or its distance from the end of the base can
 // bound either a prefix or a suffix. No minimum result length follows.
 func (c *checker) boundedWindow(n *ir.SliceExpr, base *ir.Name) bool {
-	if n.Max != nil {
+	// A full slice with the same stable high and maximum needs
+	// exactly the proof for the corresponding two-index slice.
+	if n.Max != nil && (n.Max != n.High || c.stableIndex(n.Max) == nil) {
 		return false
 	}
 	if c.boundedInterval(n, base) {
@@ -104,6 +121,12 @@ func (c *checker) boundedWindow(n *ir.SliceExpr, base *ir.Name) bool {
 	endpoint := n.Low
 	if endpoint == nil {
 		endpoint = n.High
+	}
+	// Dividing a nonnegative length by a positive constant gives
+	// another valid endpoint, including for an empty input.
+	if div, ok := c.boundExpr(endpoint, ir.ODIV).(*ir.BinaryExpr); ok && div.Op() == ir.ODIV &&
+		len(div.Init()) == 0 && bound(div.Y, -1) > 0 && len(div.Y.Init()) == 0 && c.stableHeader(div.X) == base {
+		return true
 	}
 	if end := c.rangeEnd(endpoint); end.key != nil && c.rangeBounds[end.key] == base {
 		return true

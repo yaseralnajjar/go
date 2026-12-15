@@ -185,7 +185,7 @@ func entryFrame(fn *ir.Func) bool {
 // Any one unverified argument leaves the whole call conservative.
 func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	sig := fn.Type()
-	if fact.Result != 0 || fact.MinLength != 0 || fact.IntRange != nil || fact.Unwinds || fact.Frozen || fact.ErrorResult || fact.AppendWriter ||
+	if fact.Result != 0 || requiresContract(fact) || fact.Unwinds || fact.Frozen || fact.ErrorResult || fact.AppendWriter ||
 		sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || !scalarResults(sig) {
 		return false
 	}

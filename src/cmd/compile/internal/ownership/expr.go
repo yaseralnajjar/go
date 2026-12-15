@@ -381,6 +381,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "missing failure propagation plan for "+fn.Sym().Name)
 		return
 	}
+	if summary.Stride != 0 {
+		c.checkStride(n, fn, summary.Stride, deferred)
+	}
 	if summary.MinLength != 0 {
 		c.checkPrefix(n, fn, summary.MinLength, deferred)
 	}
@@ -560,7 +563,16 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	relays.check(n, c.borrowRoots)
 	for _, group := range seen {
 		if len(group) > 1 {
-			c.effects.groups = append(c.effects.groups, group)
+			g := argumentGroup{args: group}
+			if !deferred {
+				for i := range group {
+					group[i].partition = c.slicePartition(group[i].at)
+					if group[i].partition.header != nil && g.limits == nil {
+						g.limits = slices.Clone(c.limits)
+					}
+				}
+			}
+			c.effects.groups = append(c.effects.groups, g)
 		}
 	}
 	return result

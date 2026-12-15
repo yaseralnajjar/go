@@ -37,7 +37,8 @@ const (
 	lengthViewResult     = 15 // same start and length, possibly reduced capacity
 	comparisonResult     = 16 // equality of two static error values
 	prefixOwnerResult    = 17 // fresh pointer with a slice length precondition
-	firstParamResult     = 18
+	strideResult         = 18 // fixed-rate slice writer
+	firstParamResult     = 19
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -247,6 +248,12 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 		data = binary.AppendUvarint(data, appendWriterResult)
 		data = binary.AppendUvarint(data, fact.MinLength)
+	} else if fact.Stride != 0 {
+		if !validStride(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid writer stride for %v", fn)
+		}
+		data = binary.AppendUvarint(data, strideResult)
+		data = binary.AppendUvarint(data, fact.Stride)
 	} else if fact.MinLength != 0 {
 		if fact.Result != 0 && fact.Result != freshResult || !validPrefix(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid length contract for %v", fn)
@@ -310,6 +317,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		}
 		saveSummary(typecheck.Target, fn, *fact)
 		return nil
+	}
+	if fact.Stride != 0 && !validStride(fn, *fact) {
+		return errors.New("invalid fixed-rate writer signature")
 	}
 	if fact.ElementsOnly && !validElementsSignature(fn, *fact) {
 		return errors.New("invalid slice capacity signature")
@@ -428,6 +438,14 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.Result = 0
 		fact.ElementsOnly = true
+	}
+	if result == strideResult {
+		n, ok := summaryUint(r)
+		if !ok || arity != 2 || n < 2 || n > maxStride {
+			return nil, errors.New("invalid writer stride")
+		}
+		fact.Result = 0
+		fact.Stride = n
 	}
 	if result == appendWriterResult {
 		n, ok := summaryUint(r)

@@ -236,3 +236,38 @@ func TestOwnershipStackReuse(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnershipCancelStacks(t *testing.T) {
+	for _, n := range []int{1, 2, ownershipabi.InlineWorkers - 1, ownershipabi.InlineWorkers} {
+		if !runtime.OwnershipCancelStacks(n) {
+			t.Fatalf("inconsistent stack reservation after starting %d workers", n)
+		}
+	}
+}
+
+// Compare against exact endpoints in page units. Include slots that
+// overlap, straddle address zero, or have unaligned starting addresses.
+func FuzzOwnershipStackRange(f *testing.F) {
+	const stride = 2 * ownershipabi.StackSize
+	const page = ownershipabi.StackPageSize
+	const maxPage = ^uint64(0) / page
+	const pages = stride / page
+	for _, slot := range []uint64{0, 1, stride - 1, stride, stride + page, 2 * stride, 3 * stride, 4 * stride, ^uint64(0) - stride + 1} {
+		f.Add(uint64(2*stride), uint64(stride), slot)
+	}
+	f.Add(^uint64(0)-2*stride+1, uint64(stride), ^uint64(0)-stride+1)
+	f.Add(uint64(0), uint64(ownershipabi.InlineWorkers*stride), uint64(ownershipabi.InlineWorkers*stride))
+	f.Fuzz(func(t *testing.T, base, size, slot uint64) {
+		b, s, k := base/page, size/page, slot/page
+		lo, hi := min(b, k), max(b+s, k+pages)
+		want := b*page == base && k*page == slot && s*page == size && s%pages == 0 && s >= pages && s < ownershipabi.InlineWorkers*pages &&
+			hi <= maxPage && hi-lo == s+pages
+		start, n, ok := runtime.OwnershipExtendStacks(uintptr(base), uintptr(size), uintptr(slot))
+		if want {
+			base, size = lo*page, (hi-lo)*page
+		}
+		if ok != want || uint64(start) != base || uint64(n) != size {
+			t.Fatalf("got %#x+%d %v, want %#x+%d %v", start, n, ok, base, size, want)
+		}
+	})
+}

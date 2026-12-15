@@ -225,7 +225,7 @@ func (c *checker) checkRange(call *ir.CallExpr, fn *ir.Func, r *ir.OwnershipRang
 	if !deferred && r.Param < len(call.Args) {
 		arg := call.Args[r.Param]
 		if c.provesRange(arg, r) || c.provesRange(ir.StaticValue(arg), r) {
-			c.contractCalls[call] = contractProof{fn, arg}
+			c.contractCalls[call] = contractProof{target: fn, argument: arg}
 			return
 		}
 	}

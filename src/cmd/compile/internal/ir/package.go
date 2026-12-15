@@ -171,6 +171,7 @@ type OwnershipSummary struct {
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
 	IntRange                      *OwnershipRange // required interval for one integer parameter
+	Stride                        uint64          // minimum destination elements per input element
 	MinLength                     uint64          // required length of the first slice parameter
 	View                          OwnershipView   // present only for a returned slice view
 	SliceField                    uint64          // one-based field index for a split record result

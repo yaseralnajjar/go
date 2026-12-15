@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -343,6 +343,11 @@ func TestOwnershipLedger(t *testing.T) {
 				if stats.acquired != want || stats.peakObjects != want || stats.resizes != 0 {
 					t.Fatalf("worker block lifetime: %+v", stats)
 				}
+			}
+			// Each full output buffer must become the returned string
+			// without a second allocation or a retained spare buffer.
+			if name == "hexencode" && (stats.acquired != 4096 || stats.resizes != 0 || stats.peakObjects != 1 || stats.peakBytes != 2048) {
+				t.Fatalf("hex output lifetime: %+v", stats)
 			}
 			if name == "packetdecode" && (retired != 1<<17 || stats.peakObjects != 1 || stats.peakBytes != 8 || stats.resizes != 0) {
 				t.Fatalf("record decoder: %+v, retired %d", stats, retired)

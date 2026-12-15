@@ -462,7 +462,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	if x == nil {
 		return
 	}
-	if c.reverseIndex(n.Index, x) {
+	if c.strideBounded(x, n.Index) || c.reverseIndex(n.Index, x) {
 		n.SetBounded(true)
 		return
 	}

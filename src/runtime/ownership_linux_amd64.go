@@ -53,6 +53,7 @@ var _ [goarch.DefaultPhysPageSize]byte = [ownershipabi.StackPageSize]byte{}
 // dispatch batch of minimum-size worker stacks during a joined loop.
 // The protected half of each mapping stays inaccessible throughout.
 var ownershipIdleStacks struct {
+	run    ownershipStackRun
 	active bool
 	n      uint
 	stack  [ownershipBatchSize]*notInHeap // first usable byte
@@ -105,6 +106,12 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 	}
 	var usable unsafe.Pointer
 	idle := &ownershipIdleStacks
+	if gp != &ownershipMainG && idle.run.queued != 0 {
+		idle.run.queued--
+		if !idle.active && budget.step == 0 && size == ownershipabi.StackSize {
+			usable = ownershipTakeFixedStack(&idle.run)
+		}
+	}
 	if budget.step != 0 {
 		slot := ownershipStackLimit(gp)
 		if *slot != 0 {
@@ -136,7 +143,7 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 		i := idle.n % ownershipBatchSize
 		usable = unsafe.Pointer(idle.stack[i])
 		idle.stack[i] = nil
-	} else {
+	} else if usable == nil {
 		base := ownershipMap(2 * size)
 		if !ownershipProtectStack(base, size) {
 			ownershipUnmap(uintptr(base), 2*size)
@@ -203,6 +210,10 @@ func ownershipStackFree(gp *g) {
 		memclrNoHeapPointers(unsafe.Pointer(stk.lo), size)
 		idle.stack[idle.n%ownershipBatchSize] = (*notInHeap)(unsafe.Pointer(stk.lo))
 		idle.n++
+		return
+	}
+	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && idle.run.wide && !idle.active {
+		ownershipRetireFixedStack(&idle.run, stk.hi-total)
 		return
 	}
 	ownershipUnmap(stk.hi-total, total)

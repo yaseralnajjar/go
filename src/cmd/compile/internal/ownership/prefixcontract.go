@@ -106,7 +106,7 @@ func ownerPrefixSignature(fn *ir.Func) bool {
 // the other branch. Normal call checking still verifies every operand.
 func recordOwnerPrefix(pkg *ir.Package, fn *ir.Func) {
 	fact := pkg.OwnershipSummaries[fn]
-	if fact.Result != 0 || fact.MinLength != 0 || fact.Unwinds || fact.FrozenRow {
+	if fact.Result != 0 || fact.MinLength != 0 || fact.Stride != 0 || fact.Unwinds || fact.FrozenRow {
 		return
 	}
 	x, ok := fn.Type().Param(0).Nname.(*ir.Name)
@@ -223,6 +223,10 @@ func prefixCandidate(fn *ir.Func) bool {
 // and later constant indices can then use the same length fact.
 func (c *checker) prefixGuard() ir.Node {
 	fn := c.fn
+	if width := typecheck.Target.OwnershipSummaries[fn].Stride; width != 0 {
+		c.stride = width
+		return strideGuard(fn, width)
+	}
 	n := typecheck.Target.OwnershipSummaries[fn].MinLength
 	if n == 0 {
 		return nil
@@ -238,9 +242,14 @@ func guardPrefix(pos src.XPos, p *ir.Name, n uint64) ir.Node {
 	return typecheck.Stmt(ir.NewIfStmt(pos, short, ir.Nodes{trap}, nil))
 }
 
+func requiresContract(fact ir.OwnershipSummary) bool {
+	return fact.MinLength != 0 || fact.Stride != 0 || fact.IntRange != nil
+}
+
 type contractProof struct {
 	target   *ir.Func
 	argument ir.Node
+	source   ir.Node
 }
 
 type contractCalls map[*ir.CallExpr]contractProof
@@ -251,7 +260,7 @@ func (c *checker) checkPrefix(call *ir.CallExpr, fn *ir.Func, n uint64, deferred
 		reject(call, "cannot prove required slice length for direct call")
 		return
 	}
-	c.contractCalls[call] = contractProof{fn, call.Args[i]}
+	c.contractCalls[call] = contractProof{target: fn, argument: call.Args[i]}
 }
 
 // Account for references introduced by lowering too. A stored function,
@@ -276,13 +285,9 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 				}
 			}
 		}
-		if fn != nil && (pkg.OwnershipSummaries[fn].MinLength != 0 || pkg.OwnershipSummaries[fn].IntRange != nil) {
-			call, ok := parent.(*ir.CallExpr)
-			i := fn.Type().NumRecvs()
-			if r := pkg.OwnershipSummaries[fn].IntRange; r != nil {
-				i = r.Param
-			}
-			if !ok || call.Op() != ir.OCALLFUNC || call.Fun != n || len(call.Args) <= i || calls[call] != (contractProof{fn, call.Args[i]}) {
+		if fact, ok := pkg.OwnershipSummaries[fn]; ok && requiresContract(fact) {
+			call, direct := parent.(*ir.CallExpr)
+			if !direct || call.Op() != ir.OCALLFUNC || call.Fun != n || !calls[call].matches(fn, fact, call.Args) {
 				reject(parent, "argument contract requires a verified direct call")
 			}
 		}
@@ -295,9 +300,25 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 	}
 }
 
+// Fixed-rate writers depend on both slice headers. A change to
+// either operand after checking invalidates the proof.
+func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.Nodes) bool {
+	if p.target != fn {
+		return false
+	}
+	if fact.Stride != 0 {
+		return len(args) == 2 && p.argument == args[0] && p.source == args[1]
+	}
+	i := fn.Type().NumRecvs()
+	if fact.IntRange != nil {
+		i = fact.IntRange.Param
+	}
+	return p.source == nil && i >= 0 && i < len(args) && p.argument == args[i]
+}
+
 func hasContract(pkg *ir.Package) bool {
 	for _, fact := range pkg.OwnershipSummaries {
-		if fact.MinLength != 0 || fact.IntRange != nil {
+		if requiresContract(fact) {
 			return true
 		}
 	}
@@ -318,7 +339,7 @@ func writerPrefixes(pkg *ir.Package) {
 				continue
 			}
 			fact := pkg.OwnershipSummaries[fn]
-			if fact.MinLength != 0 || fact.Unwinds || fact.Result != 0 || fact.IntRange != nil {
+			if requiresContract(fact) || fact.Unwinds || fact.Result != 0 {
 				continue
 			}
 			if need := writerLength(pkg, fn); need != 0 {

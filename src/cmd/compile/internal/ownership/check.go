@@ -79,6 +79,7 @@ func Check(pkg *ir.Package) {
 	traps := make(map[*ir.Func]ir.Node)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
+		resolveIndexNames(fn)
 		proveReadProgress(fn)
 	}
 	if base.Errors() != 0 {
@@ -192,6 +193,7 @@ func Check(pkg *ir.Package) {
 		functions[fn] = true
 		recordResultParam(pkg, fn)
 		recordPrefix(pkg, fn)
+		recordStride(pkg, fn)
 		if n := receiverFieldCount(fn); n != 0 {
 			fact := pkg.OwnershipSummaries[fn]
 			fact.ReceiverFields = receiverFields(fn, n)
@@ -570,6 +572,7 @@ type checker struct {
 	observed        map[*ir.Name]bool    // slots read by pending defers
 	pinned          map[*ir.Name]bool    // owners needed by a pending call
 	effects         *effects
+	stride          uint64 // installed fixed-rate writer guard
 	contractCalls   contractCalls
 	fn              *ir.Func
 	functions       map[*ir.Func]bool

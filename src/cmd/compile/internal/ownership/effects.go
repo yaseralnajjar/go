@@ -11,14 +11,22 @@ import "cmd/compile/internal/ir"
 // into packages whose write effects are unavailable.
 type argument struct {
 	loan
-	param    *ir.Name
-	at       ir.Node
-	readOnly bool   // certified by the defining package
-	fields   []byte // set only for an exact pointer receiver
+	partition slicePartition
+	param     *ir.Name
+	at        ir.Node
+	readOnly  bool   // certified by the defining package
+	fields    []byte // set only for an exact pointer receiver
 }
 
 func (a argument) mayWrite(writes map[*ir.Name]bool) bool {
 	return !a.readOnly && writes[a.param]
+}
+
+// Arguments sharing one root. Guard facts are local to the call,
+// while the callee's write effects are resolved after checking all bodies.
+type argumentGroup struct {
+	args   []argument
+	limits []sliceLimit
 }
 
 type effects struct {
@@ -33,7 +41,7 @@ type effects struct {
 	// p makes all of those parameters writable too. For strings the
 	// disqualifying effect is retaining the header beyond the call.
 	callers map[*ir.Name][]*ir.Name
-	groups  [][]argument // arguments of one call borrowing the same root
+	groups  []argumentGroup
 }
 
 func (e *effects) pass(root, param *ir.Name) {
@@ -90,9 +98,9 @@ func (e *effects) check() map[*ir.Name]bool {
 		}
 	}
 	for _, group := range e.groups {
-		for i, arg := range group {
-			for _, prev := range group[:i] {
-				if (arg.mayWrite(writes) || prev.mayWrite(writes)) && arg.intersects(prev) {
+		for i, arg := range group.args {
+			for _, prev := range group.args[:i] {
+				if (arg.mayWrite(writes) || prev.mayWrite(writes)) && arg.intersects(prev) && !arg.partition.disjoint(prev.partition, group.limits) {
 					reject(arg.at, "overlapping exclusive borrows in call")
 					break
 				}

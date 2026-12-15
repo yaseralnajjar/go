@@ -167,6 +167,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, fallibleOwnerResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, rangeStringResult, []byte{1, 2, 36, 0}))
 	f.Add(uint16(2), trailer(2, elementsResult, []byte{3}))
+	f.Add(uint16(2), trailer(2, strideResult, []byte{2, 2}))
 	f.Add(uint16(2), trailer(2, appendWriterResult, []byte{4, 0}))
 	f.Add(uint16(1), trailer(1, prefixOwnerResult, []byte{6, 0, 1}))
 	f.Add(uint16(1), trailer(1, prefixResult, []byte{4, littleEndian, 1}))
@@ -208,6 +209,9 @@ func FuzzReadSummary(f *testing.F) {
 		}
 		if fact.ElementsOnly {
 			tag = elementsResult
+		} else if fact.Stride != 0 {
+			tag = strideResult
+			tail = append(binary.AppendUvarint(nil, fact.Stride), tail...)
 		} else if fact.AppendWriter {
 			tag = appendWriterResult
 			tail = append(binary.AppendUvarint(nil, fact.MinLength), tail...)

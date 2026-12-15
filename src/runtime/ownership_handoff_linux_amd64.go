@@ -634,6 +634,9 @@ func ownershipSchedule() {
 			deadlocked = true
 			break
 		}
+		if gp == &ownershipMainG && ownershipIdleStacks.run.retired.size != 0 {
+			ownershipFlushStacks(&ownershipIdleStacks.run, false)
+		}
 		own := &h.main
 		var parallel uint
 		if gp != &ownershipMainG {
@@ -721,14 +724,15 @@ func ownershipSchedule() {
 			retired++
 			// Completion sends use enough buffer space for all launches.
 			// They finish on this M before the awakened main can run.
-			// Reset only after the last stack has actually been released.
+			// Reset only after the last stack has been detached.
 			if retired == launched {
-				if h.requested != launched {
+				if h.requested != launched || ownershipIdleStacks.run.queued != 0 || ownershipIdleStacks.run.unused != 0 {
 					ownershipFatal()
 				}
 				if launched > ownershipabi.InlineWorkers {
 					ownershipReleaseWorkers()
 				}
+				ownershipIdleStacks.run.wide = false
 				h.requested = 0
 				launched, retired = 0, 0
 			}
@@ -745,6 +749,7 @@ func ownershipSchedule() {
 			}
 			atomic.Store(ownershipStatus(gp), _Gwaiting)
 		}
+		ownershipIdleStacks.run.queued += h.requested - launched
 		for launched < h.requested {
 			wp := &ownershipWorkerAt(launched).g
 			launched++
@@ -834,6 +839,7 @@ func ownershipSchedule() {
 		}
 		worker.box.ownershipWait = ownershipWait{}
 	}
+	ownershipFlushStacks(&ownershipIdleStacks.run, true)
 	ownershipReleaseChannels()
 	ownershipReleaseWorkers()
 	if ownershipIdleStacks.active {

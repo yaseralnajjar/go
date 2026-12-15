@@ -323,3 +323,44 @@ func main(){if read(0)==42&&read(-1)==0&&read(1)==0{println("ok")}}`
 		})
 	}
 }
+
+func TestClampedSliceCount(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func check(src []byte)bool{
+	n:=3*min(len(src),8)
+	b:=make([]byte,0,n)
+	dst:=make([]byte,n)
+	return len(dst)==n&&len(b)==0&&cap(b)==n&&cap(dst)==n
+}
+func main(){
+	var src []byte
+	for i:=range 33{
+		if !check(src){return}
+		src=append(src,byte(i))
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestClampedSliceCountReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"negative", `n:=2*min(len(s),-1)`},
+		{"signed", `n:=2*min(len(s),k,16)`},
+		{"overflow", `n:=2*min(len(s),1<<62)`},
+		{"size", `n:=2*min(len(s),1<<48)`},
+		{"multiply_first", `n:=min(2*k,64)`},
+		{"wide", `n:=3*min(len(s),1<<44)*16`},
+		{"changed", `n:=2*min(len(s),16);n=k`},
+		{"aliased", `n:=2*min(len(s),16);p:=&n;*p=k`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func run(s []byte,k int){`+tc.body+`;b:=make([]byte,0,n);println(cap(b))}
+func main(){run(nil,-1)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

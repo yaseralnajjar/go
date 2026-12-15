@@ -130,6 +130,7 @@ func (ctxt *Link) checkOwnershipText() {
 	makeSlice, sliceSize, sliceCount := lookup("MakeSlice"), lookup("SliceSize"), lookup("SliceCount")
 	nextCap := ldr.Lookup("runtime.nextslicecap", sym.SymVerABIInternal)
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
+	takeStack, retireStack, flushStacks := lookup("TakeFixedStack"), lookup("RetireFixedStack"), lookup("FlushStacks")
 	idleStacks := ldr.Lookup("runtime.ownershipIdleStacks", 0)
 	cycleStacks := lookup("CycleStacks")
 	reserveChannels, releaseChannels := lookup("ReserveChannels"), lookup("ReleaseChannels")
@@ -180,8 +181,9 @@ func (ctxt *Link) checkOwnershipText() {
 	// have separate rules because they are necessarily taken by address.
 	callers := map[loader.Sym][]loader.Sym{
 		gogo: {dispatch, park}, run: {entry}, dispatch: {run},
-		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack}, openStack: {allocStack, stackCheck}, stackTarget: {stackCheck},
-		workerAt: {stackLimit}, stackLimit: {allocStack, freeStack, stackCheck}, reserveStack: {allocStack},
+		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack}, openStack: {allocStack, stackCheck, takeStack}, stackTarget: {stackCheck},
+		workerAt: {stackLimit}, stackLimit: {allocStack, freeStack, stackCheck}, reserveStack: {allocStack, takeStack},
+		takeStack: {allocStack}, retireStack: {freeStack}, flushStacks: {takeStack, retireStack, schedule}, ldr.Lookup("runtime.(*ownershipStackRange).extend", sym.SymVerABIInternal): {retireStack},
 	}
 	var dataUsers map[loader.Sym][]loader.Sym
 	mainGUsers := []loader.Sym{run, allocStack, freeStack, stackCheck, stackLimit}
@@ -284,6 +286,7 @@ func (ctxt *Link) checkOwnershipText() {
 		}
 		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, stackLimit, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer}
 	}
+	var takes, retirements, retryFlushes, rangeFlushes, schedulerFlushes int
 	var channelReleases, workerReleases, workerGrowth int
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var matchWakes, cancelWakes, launchPuts, wakePuts, refills int
@@ -422,6 +425,23 @@ func (ctxt *Link) checkOwnershipText() {
 			if s != entry && (target == settls || target == g0 || target == m0) {
 				Exitf("ownership: %s requires bootstrap-only symbol %s", ldr.SymName(s), ldr.SymName(target))
 			}
+			if large {
+				switch target {
+				case takeStack:
+					takes++
+				case retireStack:
+					retirements++
+				case flushStacks:
+					switch s {
+					case schedule:
+						schedulerFlushes++
+					case retireStack:
+						rangeFlushes++
+					case takeStack:
+						retryFlushes++
+					}
+				}
+			}
 			if handoff {
 				switch target {
 				case transfer:
@@ -545,6 +565,12 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 	if handoff && (workerReleases != 2 || workerGrowth != 1) {
 		Exitf("ownership: incomplete worker storage lifecycle")
+	}
+	// A fixed worker stack can come from an inaccessible reservation.
+	// Require both halves of its lifecycle, including partial runs
+	// left behind by cancellation or a failed reservation.
+	if large && (takes != 1 || retirements != 1 || retryFlushes != 1 || rangeFlushes != 1 || handoff && schedulerFlushes != 2) {
+		Exitf("ownership: incomplete or duplicate worker stack management")
 	}
 	if handoff && channelReleases != 1 {
 		Exitf("ownership: scheduler must release shared channel storage exactly once")
@@ -880,7 +906,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack", "runtime.ownershipOpenStack", "runtime.ownershipReserveStack":
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipWorkerAt", "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget", "runtime.ownershipStackLimit":
+	case "runtime.ownershipTakeFixedStack", "runtime.ownershipRetireFixedStack", "runtime.ownershipFlushStacks", "runtime.(*ownershipStackRange).extend",
+		"runtime.ownershipWorkerAt", "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget", "runtime.ownershipStackLimit":
 		return ownershipUserStacks() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

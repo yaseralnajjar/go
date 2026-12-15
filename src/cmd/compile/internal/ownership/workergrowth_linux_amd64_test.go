@@ -6,9 +6,13 @@ package ownership_test
 
 import (
 	"fmt"
+	"internal/abi/ownershipabi"
 	"internal/testenv"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -110,7 +114,7 @@ func main(){
 					t.Fatalf("build %v: %v %s", flags, err, out)
 				}
 				trace := filepath.Join(dir, "trace")
-				out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,munmap,write", "-o", trace, filepath.Join(dir, "app")).CombinedOutput()
+				out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace, filepath.Join(dir, "app")).CombinedOutput()
 				code := 0
 				if e, ok := err.(*exec.ExitError); ok {
 					code = e.ExitCode()
@@ -120,19 +124,162 @@ func main(){
 				if code != tc.code || string(out) != tc.want {
 					t.Fatalf("%v: exit %d, output %q", flags, code, out)
 				}
-				// Main, 257 workers, 257 payloads, and three table
-				// blocks starting at indices 64, 128 and 256.
-				events := workerMappingEvents(t, trace)
-				n := 0
-				for _, event := range events {
-					if !strings.HasPrefix(event, "-") && event != "write" {
-						n++
-					}
-				}
-				if n != 518 || events[len(events)-1] != "-A" {
-					t.Fatalf("acquired %d mappings, want 518, main stack last", n)
-				}
+				checkStackRuns(t, trace, 258, 3, 260, 0)
 			}
 		})
 	}
+}
+
+// At the first launch above the inline limit, a single group reservation
+// can cover all but the final worker. If the kernel refuses it, each
+// worker must still be able to obtain a separate guarded stack.
+func TestWorkerStackRunFallback(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func wait(ready chan<- int, gate <-chan int, done chan<- int){
+	ready<-1
+	<-gate
+	done<-1
+}
+func main(){
+	ready:=make(chan int)
+	gate:=make(chan int)
+	done:=make(chan int)
+	for range 65{go wait(ready,gate,done)}
+	for range 65{<-ready}
+	close(gate)
+	for range 65{<-done}
+	println("ok")
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		for denied := 0; denied <= 1; denied++ {
+			trace := filepath.Join(dir, "trace")
+			args := []string{"-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace}
+			if denied != 0 {
+				// Main's stack and the first worker table precede the run.
+				args = append(args, "-e", "inject=mmap:error=ENOMEM:when=3")
+			}
+			args = append(args, filepath.Join(dir, "app"))
+			if out, err := testenv.Command(t, "strace", args...).CombinedOutput(); err != nil || string(out) != "ok\n" {
+				t.Fatalf("%v, denied=%d: %v %q", flags, denied, err, out)
+			}
+			checkStackRuns(t, trace, 66, 1-denied, 1, denied)
+		}
+	}
+}
+
+// Model each slot independently. A reservation starts inaccessible and
+// must open exactly the upper half. A single stack arrives writable and
+// must protect exactly the lower half. Neither half may be released
+// until its slot has the expected guard.
+func checkStackRuns(t *testing.T, path string, wantSlots, wantRuns, wantOther, wantDenied int) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = ownershipabi.StackSize
+	const stride = 2 * size
+	const run = stride * ownershipabi.InlineWorkers
+	mapping := regexp.MustCompile(`^mmap\(NULL, ([0-9]+), (PROT_NONE|PROT_READ\|PROT_WRITE), .* = (0x[0-9a-f]+)$`)
+	protect := regexp.MustCompile(`^mprotect\((0x[0-9a-f]+), ([0-9]+), (PROT_NONE|PROT_READ\|PROT_WRITE)\)\s+= 0$`)
+	release := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), ([0-9]+)\)\s+= 0$`)
+	num := func(s string) uint64 {
+		u, err := strconv.ParseUint(s, 0, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	live := make(map[uint64]string)
+	others := make(map[uint64]uint64)
+	var first, last uint64
+	var slots, runs, extra, releases, denied int
+	rejected := fmt.Sprintf("mmap(NULL, %d, PROT_NONE,", run)
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		switch {
+		case strings.HasPrefix(line, "mmap("):
+			if strings.HasPrefix(line, rejected) && strings.Contains(line, "= -1 ENOMEM ") && strings.HasSuffix(line, "(INJECTED)") {
+				denied++
+				continue
+			}
+			m := mapping.FindStringSubmatch(line)
+			if m == nil {
+				t.Fatalf("unexpected mapping: %s", line)
+			}
+			n, base := num(m[1]), num(m[3])
+			if first == 0 {
+				first = base
+			}
+			if n != stride && n != run {
+				if others[base] != 0 || live[base] != "" {
+					t.Fatalf("mapping reused: %s", line)
+				}
+				others[base] = n
+				extra++
+				continue
+			}
+			if (n == run) != (m[2] == "PROT_NONE") {
+				t.Fatalf("unexpected permissions: %s", line)
+			}
+			if n == run {
+				runs++
+			}
+			for off := uint64(0); off < n; off += stride {
+				if live[base+off] != "" || others[base+off] != 0 {
+					t.Fatalf("stack reused: %s", line)
+				}
+				live[base+off] = m[2]
+				slots++
+			}
+		case strings.HasPrefix(line, "mprotect("):
+			m := protect.FindStringSubmatch(line)
+			if m == nil || num(m[2]) != size {
+				t.Fatalf("unexpected protection: %s", line)
+			}
+			base, want := num(m[1]), "PROT_READ|PROT_WRITE"
+			if m[3] != "PROT_NONE" {
+				base -= size
+				want = "PROT_NONE"
+			}
+			if live[base] != want {
+				t.Fatalf("wrong stack half or repeated operation: %s", line)
+			}
+			live[base] = "guarded"
+		case strings.HasPrefix(line, "munmap("):
+			m := release.FindStringSubmatch(line)
+			if m == nil {
+				t.Fatalf("unexpected release: %s", line)
+			}
+			last = num(m[1])
+			n := num(m[2])
+			if n != 0 && others[last] == n {
+				delete(others, last)
+				continue
+			}
+			if n == 0 || n > run || n%stride != 0 {
+				t.Fatalf("invalid stack range: %s", line)
+			}
+			releases++
+			for off := uint64(0); off < n; off += stride {
+				if live[last+off] != "guarded" {
+					t.Fatalf("unprotected or duplicate release: %s", line)
+				}
+				delete(live, last+off)
+			}
+		default:
+			t.Fatalf("unexpected event: %s", line)
+		}
+	}
+	if denied != wantDenied {
+		t.Errorf("got %d rejected reservations, want %d", denied, wantDenied)
+	}
+	if first != last || len(live) != 0 || len(others) != 0 || slots != wantSlots || runs != wantRuns || extra != wantOther || wantRuns > 0 && releases >= slots {
+		t.Fatalf("first %#x, last %#x, %d live stacks, %d other mappings live, %d slots in %d runs, %d releases, %d other mappings", first, last, len(live), len(others), slots, runs, releases, extra)
+	}
+	t.Logf("%d guarded stacks, %d reservations, %d releases, %d other mappings", slots, slots-runs*(ownershipabi.InlineWorkers-1), releases, extra)
 }

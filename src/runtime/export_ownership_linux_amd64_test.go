@@ -200,3 +200,29 @@ func OwnershipTestStackPool() (int, func()) {
 		systemstack(func() { ownershipCycleStacks(false) })
 	}
 }
+
+func OwnershipExtendStacks(base, size, slot uintptr) (uintptr, uintptr, bool) {
+	r := ownershipStackRange{base, size}
+	ok := r.extend(slot)
+	return r.base, r.size, ok
+}
+
+// Model a cancellation while only part of a run has been dispatched.
+// Flush the detached stacks before the reserved tail, as on main's
+// resumption followed by process shutdown.
+func OwnershipCancelStacks(n int) bool {
+	var r ownershipStackRun
+	r.queued = ownershipStackRunBytes / ownershipStackStride
+	for i := 0; i < n; i++ {
+		p := ownershipTakeFixedStack(&r)
+		if p == nil {
+			return false
+		}
+		*(*byte)(p) = byte(i)
+		ownershipRetireFixedStack(&r, uintptr(p)-ownershipStackStride/2)
+	}
+	ownershipFlushStacks(&r, false)
+	ok := r.retired == (ownershipStackRange{}) && r.unused == ownershipStackRunBytes-uintptr(n)*ownershipStackStride && (r.next == nil) == (r.unused == 0)
+	ownershipFlushStacks(&r, true)
+	return ok && r.next == nil && r.unused == 0 && r.retired == (ownershipStackRange{})
+}

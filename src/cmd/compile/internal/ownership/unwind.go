@@ -221,7 +221,7 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 		if !local[fn] {
 			continue
 		}
-		if boundary(fn) && pkg.OwnershipSummaries[fn].MinLength == 0 {
+		if boundary(fn) && pkg.OwnershipSummaries[fn].MinLength == 0 && pkg.OwnershipSummaries[fn].Stride == 0 {
 			if site := entryFault(fn); site != nil {
 				mark(fn, site)
 			}
@@ -295,7 +295,7 @@ func (signals unwindPlan) declare(pkg *ir.Package) {
 		if signals[fn] == nil {
 			continue
 		}
-		if fact := pkg.OwnershipSummaries[fn]; fact.Result != 0 || fact.MinLength != 0 || fact.ErrorResult || fact.Frozen {
+		if fact := pkg.OwnershipSummaries[fn]; fact.Result != 0 || fact.MinLength != 0 || fact.Stride != 0 || fact.ErrorResult || fact.Frozen {
 			reject(fn, "failure propagation conflicts with the function ownership contract")
 			continue
 		}

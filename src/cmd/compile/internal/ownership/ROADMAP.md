@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v49 | Required for wider use |
+| Area | Available in v50 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,14 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Dynamic views, fixed-rate writers and worker stacks on v50.** [Immutable indices](indexname.go) identify constant slots inside nested arrays. [Split borrows](slicepartition.go) keep the header and endpoint identities and use inequalities that hold at the call. Like [Rust's checked split](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/core/src/slice/mod.rs), a split requires bounded endpoints. Go's first view also needs a restricted capacity. [Tests](slicepartition_internal_test.go) enumerated 64 combinations of comparisons for two cuts, including equal, negative and past-end values.
+
+[Writer summaries](stride.go) carry the required destination stride through package archives. Calls use the source length and destination length, including a separate check in the callee. The [checked hex encoder](../../../../encoding/hex/ownership.go) uses this proof. Capping the capacity hint and transferring the output directly to a string reduced allocations from 28,672 to 4,096 and peak live bytes from 3,456 to 2,048 in the [ledger](ledger_linux_amd64_test.go).
+
+[Grouped reservations](../../../../runtime/ownership_stackrun_linux_amd64.go) preserve separate guards and coalesce retirement only after each worker has detached. [Traces](workergrowth_linux_amd64_test.go) verified all 258 stacks and 260 additional mappings under cancellation and deadlock. A 65-worker launch took three stack reservations including main, or 66 when the grouped request was denied. The linker rejected missing shutdown, missing retirement and duplicate release paths.
+
+The index, partition, stride, summary and stack range fuzzers ran 250,000 cases each. Both compiler profiles passed 6,242 tests and subtests without skips. All 137 workloads ran at each GOAMD64 level. The 548 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v50-results.json) accepted 52 of 53 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Linked owners and record decoders on v49.** A [private chain](chain.go) can own a separate pointer in each node. An adjacent save and advance can transfer the payload while all other links stay private. The design follows the separation of a [removed node from the remaining Rust list](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/alloc/src/collections/linked_list.rs) and reuses Go's [slice transfer check](pointertake.go). [Generic tests](chainowner_test.go) include an imported function moving payloads between chains and pointer slices. [Native traces](pointerslice_linux_amd64_test.go) verify cleanup during panic and worker cancellation. The [loop fuzzer](induction_internal_test.go) exercised 250,000 inputs with assignments to the header, competing indices and nested blocks.
 

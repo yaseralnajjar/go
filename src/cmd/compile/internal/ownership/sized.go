@@ -8,6 +8,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"math"
 	"slices"
 )
 
@@ -92,11 +93,45 @@ func variableSlice(m *ir.MakeExpr) (length, capacity ir.Node) {
 	return length, capacity
 }
 
+// A clamped allocation hint such as 2*min(len(src), limit) has
+// fixed bounds even if src changes later. Check every operand of min
+// for a negative lower bound and rule out overflow before multiplying.
+func countLimit(n ir.Node) int64 {
+	if n == nil || len(n.Init()) != 0 || n.Type() != types.Types[types.TINT] {
+		return -1
+	}
+	switch n.Op() {
+	case ir.OLEN, ir.OCAP:
+		return math.MaxInt64
+	case ir.OMIN:
+		limit := int64(math.MaxInt64)
+		for _, v := range n.(*ir.CallExpr).Args {
+			limit = min(limit, countLimit(v))
+		}
+		return limit
+	case ir.OMUL:
+		mul := n.(*ir.BinaryExpr)
+		a, b := countLimit(mul.X), countLimit(mul.Y)
+		if a < 0 || b < 0 || a != 0 && b > math.MaxInt64/a {
+			return -1
+		}
+		return a * b
+	}
+	return bound(n, -1)
+}
+
 // After 0 <= n && n <= m && m <= limit, either name is a valid
 // allocation count on its own. Only import facts about immutable
 // integer endpoints. A comparison against a slice header can expire.
 func (c *checker) allocationRange(v ir.Node) (int64, int64) {
 	lo, hi := c.integerBounds(v)
+	if x, ok := v.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == c.fn && !x.IsClosureVar() {
+		if as, ok := x.Defn.(*ir.AssignStmt); ok && as.Def && as.X == x && as.Y != nil && !ir.Reassigned(x) {
+			if limit := countLimit(as.Y); limit >= 0 {
+				lo, hi = max(lo, 0), min(hi, limit)
+			}
+		}
+	}
 	for _, pair := range c.limits {
 		if pair.high == nil {
 			continue

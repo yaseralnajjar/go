@@ -15,6 +15,37 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "hex.Encode and EncodeToString": (
+        "encoding/hex",
+        """func check() bool {
+            b:=[]byte{0,15,51,240,255}
+            d:=make([]byte,10)
+            text:=hex.EncodeToString(b)
+            n:=hex.Encode(d,b)
+            other:=string(d)
+            return text=="000f33f0ff" && other==text && n==hex.EncodedLen(len(b)) && hex.DecodedLen(n)==len(b)
+        }""",
+        "check()",
+    ),
+    "constraints.Integer split views": (
+        "golang.org/x/exp/constraints",
+        """func scale[T constraints.Integer](a,b []T) {
+            for i:=range a{a[i]*=2}
+            for i:=range b{b[i]*=3}
+        }
+        func split[T constraints.Integer](s []T) {
+            k:=len(s)/2
+            scale(s[:k:k],s[k:])
+        }
+        func check() bool {
+            a:=[]int{1,2,3,4,5}
+            b:=[]uint8{100,101}
+            split(a)
+            split(b)
+            return a[1]==4&&a[2]==9&&a[4]==15&&b[0]==200&&b[1]==47
+        }""",
+        "check()",
+    ),
     "constraints.Integer linked owners": (
         "golang.org/x/exp/constraints",
         """type link[T constraints.Integer] struct{ item *T; next *link[T] }

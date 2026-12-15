@@ -1,0 +1,109 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership
+
+package runtime
+
+import (
+	"internal/abi/ownershipabi"
+	"unsafe"
+)
+
+// The scheduler alone manages these ranges. A slot always starts with
+// an inaccessible guard. Take slots in address order, then coalesce
+// adjacent retired slots in either order, even across reservations.
+// Retired slots are never handed out again. The joined-loop stack
+// cache is independent and remains responsible for clearing its slots.
+const (
+	ownershipStackStride   = 2 * ownershipabi.StackSize
+	ownershipStackRunBytes = ownershipabi.InlineWorkers * ownershipStackStride
+)
+
+type ownershipStackRun struct {
+	queued  uint64 // launches still waiting for their first dispatch
+	wide    bool   // at least one reservation succeeded in this group
+	next    *notInHeap
+	unused  uintptr // inaccessible bytes beginning at next
+	retired ownershipStackRange
+}
+
+type ownershipStackRange struct{ base, size uintptr }
+
+// Try to reserve only when there are enough launches to consume the
+// entire run. Address-space pressure still permits individual stacks.
+// Opening one slot must not grant access to either adjacent guard.
+//
+//go:nosplit
+//go:noinline
+func ownershipTakeFixedStack(r *ownershipStackRun) unsafe.Pointer {
+	if r.unused == 0 {
+		if r.queued < ownershipabi.InlineWorkers {
+			return nil
+		}
+		base := ownershipReserveStack(ownershipStackRunBytes)
+		if base == nil {
+			ownershipFlushStacks(r, false)
+			return nil
+		}
+		r.next, r.unused, r.wide = (*notInHeap)(base), ownershipStackRunBytes, true
+	}
+	if r.next == nil || r.unused > ownershipStackRunBytes || r.unused%ownershipStackStride != 0 {
+		ownershipFatal()
+	}
+	usable := unsafe.Add(unsafe.Pointer(r.next), ownershipabi.StackSize)
+	if !ownershipOpenStack(uintptr(usable), ownershipabi.StackSize) {
+		ownershipFatal()
+	}
+	r.unused -= ownershipStackStride
+	r.next = nil
+	if r.unused != 0 {
+		r.next = (*notInHeap)(unsafe.Add(usable, ownershipabi.StackSize))
+	}
+	return usable
+}
+
+// The descriptor has already been detached and the worker's last
+// owner has been dropped. Retain at most one contiguous run until the
+// next nonadjacent retirement, resumption of main, or cancellation.
+//
+//go:nosplit
+//go:noinline
+func ownershipRetireFixedStack(r *ownershipStackRun, base uintptr) {
+	if !r.retired.extend(base) {
+		ownershipFlushStacks(r, false)
+		r.retired = ownershipStackRange{base, ownershipStackStride}
+	}
+}
+
+//go:nosplit
+func (s *ownershipStackRange) extend(base uintptr) bool {
+	if s.size == 0 || s.size >= ownershipStackRunBytes || s.size%ownershipStackStride != 0 ||
+		(base|s.base)%ownershipabi.StackPageSize != 0 || base > ^uintptr(0)-ownershipStackStride || s.base > ^uintptr(0)-s.size {
+		return false
+	}
+	if base+ownershipStackStride == s.base {
+		s.base = base
+	} else if s.base+s.size != base {
+		return false
+	}
+	s.size += ownershipStackStride
+	return true
+}
+
+// An early exit can leave a tail of slots that were never opened.
+// Retire it only after the scheduler has stopped starting workers.
+//
+//go:nosplit
+//go:noinline
+func ownershipFlushStacks(r *ownershipStackRun, shutdown bool) {
+	if s := r.retired; s.size != 0 {
+		ownershipUnmap(s.base, s.size)
+		r.retired = ownershipStackRange{}
+	}
+	if shutdown && r.unused != 0 {
+		ownershipUnmap(uintptr(unsafe.Pointer(r.next)), r.unused)
+		r.next, r.unused = nil, 0
+	}
+}
