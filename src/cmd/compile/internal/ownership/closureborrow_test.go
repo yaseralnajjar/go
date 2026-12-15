@@ -72,8 +72,6 @@ func TestStoredBorrowRejects(t *testing.T) {
 		{"defer_capture", "p:=cell();f:=func(){_=*p};defer f()", "stored local closure cannot be launched or deferred"},
 		{"go_capture", "p:=cell();f:=func(){_=*p};go f()", "stored local closure cannot be launched or deferred"},
 		{"sibling_capture", "p:=cell();g:=func(){*p++};f:=func()int{g();return *p};_=f()", "ownership:"},
-		{"labeled_continue", "p:=cell();f:=func()int{return *p};L: for range 2{_=f();continue L}", "unsupported branch"},
-		{"labeled_break", "p:=cell();f:=func()int{return *p};L: for range 2{_=f();break L}", "unsupported branch"},
 		{"goto_move", "p:=cell();f:=func()int{return *p};L: _=f();q:=p;if *q==0{goto L}", "unsupported branch"},
 		{"uninitialized", "var p *int;f:=func()int{return *p};_=f()", "stored local closure requires"},
 		{"nil_argument", "var p *int;_=peek(p)", "pointer binding requires a fresh owner"},

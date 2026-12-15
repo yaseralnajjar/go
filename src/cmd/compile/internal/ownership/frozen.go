@@ -74,7 +74,7 @@ func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
 			if !ok || v.Class != ir.PEXTERN || v.Sym().Pkg != types.LocalPkg || v.Defn != as {
 				return nil
 			}
-			if constantTable(as.Y) || scalar(v.Type()) && as.Y.Op() == ir.OLITERAL {
+			if constantTable(as.Y) || packageText(v) || scalar(v.Type()) && as.Y.Op() == ir.OLITERAL {
 				continue
 			}
 			if v.Addrtaken() || v.Sym().Linkname != "" ||

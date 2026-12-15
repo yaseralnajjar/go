@@ -302,3 +302,91 @@ func FuzzReadCountDirectory(f *testing.F) {
 		}
 	})
 }
+
+func sliceTestMethod() *types.Field {
+	pos := src.NoXPos
+	pkg := types.NewPkg("slice.test", "slice")
+	receiver := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Bytes")))
+	receiver.SetUnderlying(types.NewSlice(types.Types[types.TUINT8]))
+	recv := types.NewField(pos, pkg.Lookup("b"), receiver)
+	sig := types.NewSignature(recv, nil, nil)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("Bytes.Touch"), sig)
+	m := types.NewField(pos, pkg.Lookup("Touch"), sig)
+	m.Nname = fn.Nname
+	return m
+}
+
+// Length-only access and mutability are independent. A method that
+// writes an element can still be insensitive to capacity.
+func TestSliceMethodDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	m := sliceTestMethod()
+	fn := m.Nname.(*ir.Name).Func
+	methods := []*types.Field{m}
+	for _, only := range []bool{true, false} {
+		for _, read := range []byte{0, 1} {
+			typecheck.Target = &ir.Package{}
+			saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{read}, ElementsOnly: only})
+			var buf bytes.Buffer
+			WriteMethodSummaries(&buf, methods)
+			data := buf.String()
+			typecheck.Target = &ir.Package{}
+			if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
+				t.Fatal(err)
+			}
+			fact := typecheck.Target.OwnershipSummaries[fn]
+			if fact.ElementsOnly != only || !bytes.Equal(fact.ReadOnly, []byte{read}) {
+				t.Fatalf("receiver facts changed, got %+v, want elementsOnly=%v, readOnly=%d", fact, only, read)
+			}
+			for _, tail := range []string{"", "\x00", "\x02\x00", "\xff\x01", "\x01\x02", "\x00\x00\x00"} {
+				typecheck.Target = &ir.Package{}
+				if err := ReadMethodSummaries(strings.NewReader(data[:len(data)-2]+tail), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+					t.Fatalf("accepted invalid receiver facts %x", tail)
+				}
+			}
+		}
+	}
+}
+
+// The method has exactly five encodings: omitted, or the Cartesian
+// product of its capacity and read-only flags. Derive this set without
+// using the encoder and require exact round trips.
+func FuzzSliceMethodDirectory(f *testing.F) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	m := sliceTestMethod()
+	fn := m.Nname.(*ir.Name).Func
+	methods := []*types.Field{m}
+	header := methodMagic + string([]byte{objabi.OwnershipVersion}) + "\x05Touch"
+	for _, suffix := range []string{"\x00", "\x01\x00\x00", "\x01\x00\x01", "\x01\x01\x00", "\x01\x01\x01", "\x01\x02\x00", "\x01\x00", "\x00\x00"} {
+		f.Add(header + suffix)
+	}
+	f.Fuzz(func(t *testing.T, data string) {
+		typecheck.Target = &ir.Package{}
+		suffix, found := strings.CutPrefix(data, header)
+		omitted := suffix == "\x00"
+		valid := found && (omitted || len(suffix) == 3 && suffix[0] == 1 && suffix[1] <= 1 && suffix[2] <= 1)
+		err := ReadMethodSummaries(strings.NewReader(data), methods)
+		facts := typecheck.Target.OwnershipSummaries
+		if (err == nil) != valid || (!valid || omitted) && len(facts) != 0 {
+			t.Fatalf("invalid outcome for %x: %v, %d summaries", data, err, len(facts))
+		}
+		if !valid {
+			return
+		}
+		if !omitted {
+			fact, ok := facts[fn]
+			if !ok || fact.ElementsOnly != (suffix[1] == 1) || !bytes.Equal(fact.ReadOnly, []byte{suffix[2]}) {
+				t.Fatalf("wrong facts for %x: %+v", data, fact)
+			}
+		}
+		var buf bytes.Buffer
+		WriteMethodSummaries(&buf, methods)
+		if buf.String() != data {
+			t.Fatalf("wrote %x for %x", buf.Bytes(), data)
+		}
+	})
+}

@@ -314,13 +314,6 @@ func reborrowUse(q *ir.Name, parent, grand ir.Node) bool {
 		}
 	}
 	switch n := parent.(type) {
-	case *ir.CallExpr:
-		// A checked method borrows its receiver for a synchronous
-		// call. Its results cannot retain the receiver.
-		if n.Op() == ir.OCALLFUNC && n.Fun.Op() == ir.OMETHEXPR && len(n.Args) > 0 && n.Args[0] == q {
-			_, deferred := grand.(*ir.GoDeferStmt)
-			return !deferred && !n.GoDefer && n.DeferAt == nil && n.RType == nil && len(n.Init()) == 0 && len(n.KeepAlive) == 0
-		}
 	case *ir.SelectorExpr:
 		return n.Op() == ir.ODOTPTR && n.X == q && scalar(n.Type()) && (grand == nil || grand.Op() != ir.OADDR)
 	case *ir.StarExpr:

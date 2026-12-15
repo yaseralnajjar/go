@@ -174,7 +174,7 @@ func fixedHost(fn *ir.Func) bool {
 					return true
 				}
 			}
-		case ir.OGO, ir.OSELECT, ir.OGOTO, ir.OLABEL:
+		case ir.OGO, ir.OSELECT, ir.OGOTO:
 			return true
 		}
 		return false

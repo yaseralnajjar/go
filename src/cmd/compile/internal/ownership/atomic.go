@@ -77,7 +77,7 @@ func atomicSignature(name string, sig *types.Type) bool {
 	return sig.NumParams() == args && sig.NumResults() == 1 && sig.Result(0).Type == result
 }
 
-// A private integer whose address is taken is not a packageScalar.
+// Taking the address of a private integer excludes ordinary access.
 // Its only legal use is as the storage operand of a direct atomic
 // intrinsic. In particular a local copy of its address is forbidden.
 func atomicGlobal(x *ir.Name) bool {
@@ -103,7 +103,7 @@ func atomicAddress(call *ir.CallExpr, a ir.Node) *ir.Name {
 	return x
 }
 
-// UsesPackageState rechecks all global scalar accesses after lowering.
+// UsesPackageState rechecks global scalar and record accesses after lowering.
 // Workers may use direct atomic operands and guarded scalars. The linker
 // propagates ordinary state access through the entire worker call graph.
 func UsesPackageState(fn *ir.Func) bool {
@@ -111,11 +111,16 @@ func UsesPackageState(fn *ir.Func) bool {
 	var visit func(ir.Node, ir.Node, ir.Node) bool
 	visit = func(n, parent, grand ir.Node) bool {
 		if x, ok := n.(*ir.Name); ok {
-			if x.Op() == ir.ONAME && x.Class == ir.PEXTERN && scalar(x.Type()) {
-				if !atomicGlobal(x) {
-					private = private || typecheck.Target.OwnershipGuards[x] == nil
-				} else if call, ok := grand.(*ir.CallExpr); !ok || atomicAddress(call, parent) != x {
-					reject(n, "package atomic requires a direct integer atomic operation")
+			if x.Op() == ir.ONAME && x.Class == ir.PEXTERN {
+				switch {
+				case atomicGlobal(x):
+					if call, ok := grand.(*ir.CallExpr); !ok || atomicAddress(call, parent) != x {
+						reject(n, "package atomic requires a direct integer atomic operation")
+					}
+				case scalar(x.Type()):
+					private = private || !guardableScalar(x) || typecheck.Target.OwnershipGuards[x] == nil
+				case packageAggregate(x):
+					private = true
 				}
 			}
 			return false

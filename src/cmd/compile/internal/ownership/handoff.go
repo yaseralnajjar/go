@@ -634,18 +634,18 @@ func (c *checker) finishWorkers() {
 	}
 }
 
-// exchangeWord packs a scalar for immediate exchange or a delayed select.
-func exchangeWord(pos src.XPos, value ir.Node) ir.Node {
+// exchangeWord packs a value for immediate exchange or a delayed select.
+func (c *checker) exchangeWord(pos src.XPos, value ir.Node) ir.Node {
 	if value == nil || EmptyStruct(value.Type()) {
 		return ir.NewZero(pos, types.Types[types.TUINT64])
 	}
-	return PackScalar(value)
+	return PackWord(c.fn, value)
 }
 
 func (c *checker) exchange(n, channel, value ir.Node, dst *ir.AssignStmt) ir.Node {
 	pos := n.Pos()
 	send := value != nil
-	args := ir.Nodes{typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR]), exchangeWord(pos, value), ir.NewBool(pos, send)}
+	args := ir.Nodes{typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR]), c.exchangeWord(pos, value), ir.NewBool(pos, send)}
 	stmts := ir.TakeInit(n)
 	result := ir.BlankNode
 	if dst != nil {
@@ -658,7 +658,7 @@ func (c *checker) exchange(n, channel, value ir.Node, dst *ir.AssignStmt) ir.Nod
 	call := typecheck.Call(pos, typecheck.LookupRuntime(name), args, false)
 	stmts = append(stmts, c.checkedExchange(pos, result, call)...)
 	if dst != nil {
-		dst.Y = UnpackScalar(result, dst.Y.Type())
+		dst.Y = UnpackWord(result, dst.Y.Type())
 		dst.SetTypecheck(0)
 		stmts = append(stmts, typecheck.Stmt(dst))
 	}
@@ -750,7 +750,7 @@ func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dir
 	}
 	p, ok := dst[0].(*ir.Name)
 	if !ok || !ir.IsBlank(p) && !wordValue(p.Type()) {
-		reject(n, "shared receive requires a named scalar")
+		reject(n, "shared receive requires a named value")
 		return n
 	}
 	c.write(p)

@@ -279,3 +279,66 @@ func TestPointerLiteralReject(t *testing.T) {
 		})
 	}
 }
+
+func TestInitializedPointerAppend(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type pair struct{ a,b int }
+func main(){
+	var entries []*pair
+	var numbers []*int
+	for i:=range 1024 {
+		entries=append(entries,&pair{i,i+1})
+		numbers=append(numbers,new(2*i+1))
+	}
+	sum:=0
+	for _,p:=range entries{sum+=p.a+p.b}
+	for _,p:=range numbers{sum-=*p}
+	if sum==0&&len(entries)==1024&&len(numbers)==1024{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestPointerBatchOrder(t *testing.T) {
+	const src = `package main
+type T struct{ n int }
+var n=3
+func inc()int{n++;return n}
+func makeT()*T{return &T{inc()}}
+func main(){
+	var a []*T
+	a=append(a,&T{n}, &T{inc()})
+	for _,p:=range a{println(p.n)}
+	n=3
+	b:=[]*T{&T{n}, &T{inc()}}
+	for _,p:=range b{println(p.n)}
+	n=3
+	d:=[]*T{&T{n},new(T{inc()})}
+	for _,p:=range d{println(p.n)}
+	n=3
+	e:=[]*T{2:&T{inc()},0:&T{n},1:&T{inc()}}
+	for _,p:=range e{println(p.n)}
+	n=3
+	f:=[]*T{&T{n},makeT()}
+	for _,p:=range f{println(p.n)}
+}`
+	dir := setup(t)
+	write(t, dir, "main.go", src)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}, {"-gcflags=all=-l"}} {
+		if out := compareAppendOutput(t, dir, flags...); strings.Count(out, "\n") != 11 {
+			t.Fatalf("incomplete trace %q", out)
+		}
+	}
+}
+
+func TestPointerBatchMixedOrderReject(t *testing.T) {
+	for _, expr := range []string{`s:=[]*T{&T{inc()},new(T{inc()})}`, `var s []*T;s=append(s,&T{inc()},new(T{inc()}))`} {
+		dir := setup(t)
+		write(t, dir, "main.go", `package main
+type T struct{ n int }
+var n int
+func inc()int{n++;return n}
+func main(){`+expr+`;println(len(s))}`)
+		rejectProfiles(t, dir)
+	}
+}

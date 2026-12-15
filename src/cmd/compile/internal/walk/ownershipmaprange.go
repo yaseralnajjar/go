@@ -73,7 +73,7 @@ func (m localMaps) rangeMap(n *ir.RangeStmt, storage ir.Node) ir.Node {
 		if t.Key().IsString() {
 			bind(key, typecheck.Conv(k, t.Key()))
 		} else {
-			bind(key, ownership.UnpackScalar(k, t.Key()))
+			bind(key, ownership.UnpackWord(k, t.Key()))
 		}
 		if value != nil && !ir.IsBlank(value) {
 			if t.Elem().IsPtr() {
@@ -81,7 +81,7 @@ func (m localMaps) rangeMap(n *ir.RangeStmt, storage ir.Node) ir.Node {
 				fn := typecheck.LookupRuntime("ownershipPointerMapValue", storage.Type(), t.Elem().Elem())
 				bind(value, typecheck.Call(pos, fn, ir.Nodes{typecheck.NodAddr(storage), v}, false))
 			} else {
-				bind(value, ownership.UnpackScalar(v, t.Elem()))
+				bind(value, ownership.UnpackWord(v, t.Elem()))
 			}
 		}
 	}
@@ -91,11 +91,11 @@ func (m localMaps) rangeMap(n *ir.RangeStmt, storage ir.Node) ir.Node {
 
 // Recognize exactly for k, v := range src { dst[k] = v } before and
 // after ordering. Range checking has established a shared source
-// and exclusive destination. Only integer keys and scalar values use
-// a pointer-free representation that can be copied independently.
+// and exclusive destination. Integer and packed keys can copy
+// the entire entry. Boolean maps use a separate two-slot layout.
 func intMapCopyTarget(n *ir.RangeStmt) *ir.Name {
 	t := n.X.Type()
-	if !n.Def || n.Label != nil || len(n.Body) != 1 || !t.Key().IsInteger() || !ownership.ScalarMapType(t) {
+	if !n.Def || n.Label != nil || len(n.Body) != 1 || t.Key().IsString() || t.Key().IsBoolean() || !ownership.ScalarMapType(t) {
 		return nil
 	}
 	as, ok := n.Body[0].(*ir.AssignStmt)

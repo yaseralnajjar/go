@@ -14,7 +14,7 @@ bin/go build -ownership -o app ./path/to/main
 
 The same flag works with `bin/go run -ownership ./path/to/main` and `bin/go install -ownership ./path/to/main`. Use `bin/go list -ownership -deps -export ./path/to/main` to obtain the dependency archives for a checked build. Listing packages does not validate the final link. The module and test variants of `go list` are unavailable in this mode. The test harness depends on unsupported runtime features. `go test -ownership` reports that limitation even if the package has no tests. Use `go test -args -ownership` to pass a custom flag of that name to an ordinary test binary.
 
-The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for [version 57](../../../internal/objabi/util.go). A package can export checked summaries and definitions that need a concrete interface receiver at the call site. An exported definition without a checked body cannot be called directly. Each worker call identifies its channel arguments and the linker verifies their number against the worker entry. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
+The build flag enables the compiler flag of the same name in the selected packages and their explicit dependencies. It also selects the ownership runtime sources and a separate runtime archive. Low-level compiler and linker invocations must supply that matching runtime archive. Checked machine-code objects carry a versioned ownership header and the standard unlinkable bit. Together they require the ownership-aware linker, including when a stock linker is invoked directly with its version-check override. The export-data header stays compatible with Go tooling. Rebuild checked archives for [version 59](../../../internal/objabi/util.go). A package can export checked summaries and definitions that need a concrete interface receiver at the call site. An exported definition without a checked body cannot be called directly. Each worker call identifies its channel arguments and the linker verifies their number against the worker entry. The linker rejects a mismatch along any checked import edge, including blank imports, and rejects checked libraries in an ordinary executable. A regular build uses Go's normal startup, allocator, garbage collector, and scheduler.
 
 The linker also enforces the input boundary for direct tool invocations. It rejects native object members anywhere in an ownership link, including unused data-only members. Checked Go packages can contribute compiler-produced text. The runtime contributes only the named routines accepted by the linker. Builds assume a trusted toolchain and intact Go object metadata.
 
@@ -49,14 +49,45 @@ Here the return transfers ownership to the caller. The assignment moves it from 
 | Owners | A declaration can acquire a fresh allocation, a pointer returned from a checked call, or another live owner. Returning an owner transfers it. A checked call that returns its input pointer can preserve the same owner in place. Whole local pointers can be replaced or swapped under the rules below. Local structs and arrays can contain independently owned fields and elements. First stores can occur in separate branches. |
 | Borrows | Pointer parameters and slice parameters borrow for one call. Taking a local address or slicing an array for a call needs no annotation. Read-only parameters can share a borrow, including those of concrete, directly imported functions with a checked summary. A write requires exclusive access to its field, array element, or slice capacity. Constant projections can prove disjointness. Closure captures and imported formals without a proof require exclusive access. |
 | Slices | Local zero values, constant-size and [length-based allocations](#allocating-and-borrowing-slice-elements), slicing at a call, indexing, `len`, `cap`, nil comparisons and iteration. Pointer-free slices support `copy` and `clear`. A local slice of integers, floating-point values, booleans or supported pointer-free records and arrays of 1 through 128 bytes can grow using `s = append(s, x, y)` or `s = append(s, src...)`. A [private slice of owned pointers](#slices-of-owned-pointers) can grow by transferring one owner at a time and replace individual elements at proven indices. A pointer-free local owner can shorten to a proved prefix while keeping its capacity. A local view can stay live across growth if it refers to the initial compiler-owned backing array. A view of dynamically grown storage must end before another append. |
-| Channels | A private buffered channel needs a known positive capacity, including one read from an immutable local. Integer, floating-point, boolean and empty struct elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive can bind a new owner or replace an initialized entry in a private pointer slice. The checker rejects operations that could block or panic. |
+| Channels | A private buffered channel needs a known positive capacity, including one read from an immutable local. Integer, floating-point, boolean, empty struct and [small record and array](#records-and-arrays-in-channels-and-maps) elements support direct and comma-ok receives. A send of an owned pointer moves it into a FIFO slot. The receive can bind a new owner or replace an initialized entry in a private pointer slice. The checker rejects operations that could block or panic. |
 | Goroutines | Main can launch bounded groups of workers, including direct literals and checked generic or imported functions. Up to four workers can compute in parallel before or after a channel operation. Workers can exchange ready buffered messages directly. The scheduler handles blocking, close and selection. The compiler sizes the shared channel table for each program. A worker can take up to seven distinct channel arguments interleaved with pointer-free values. Each message is a scalar, an empty signal or a unique heap owner. A `select` can mix up to 64 scalar, signal and pointer communications, with or without a default case. All three kinds support comma-ok receives. A named pointer from a comma-ok receive needs an immediate status test. Main can close after all senders join. A single producer can also close under the rules below. |
 | Synchronization | [Checked operations](#sharing-scalar-state) include the 35 integer functions of `sync/atomic`, balanced critical sections using `sync.Mutex` and [bounded task groups](#task-groups-and-results) using `sync.WaitGroup`. |
-| Maps | A fresh local map can use integer, boolean or string keys. Values can be scalars, empty structs or unique pointers to supported objects. [Literals and iteration](#map-literals-and-iteration) work with these representations. Dynamic pointer lookups require a presence guard. Generic functions can instantiate unnamed maps with supported scalar values. |
-| Control flow | Conditionals, scalar switches and loops with scoped initializers, supported `for` and `range` loops, returns, and unlabeled break and continue. A conditional move leaves the original name usable only if every path that reaches the next use retains it. A [loop](loopowner.go) can move an enclosing heap owner if each continuation restores it before the next iteration. Breaks can leave a slot empty. |
+| Maps | A fresh local map can use integers, booleans, strings and [small records and arrays](#records-and-arrays-in-channels-and-maps) as keys. Values can be scalars, empty structs, small records or arrays, or unique pointers to supported objects. [Literals and iteration](#map-literals-and-iteration) work with these representations. Dynamic pointer lookups require a presence guard. Generic functions can instantiate unnamed maps with supported copyable keys and values. |
+| Control flow | Conditionals, scalar switches and loops with scoped initializers, supported `for` and `range` loops, returns, labeled and unlabeled break and continue, and fallthrough. A conditional move leaves the original name usable only if every path that reaches the next use retains it. A [loop](loopowner.go) can move an enclosing heap owner if each continuation restores it before the next iteration. Breaks can leave a slot empty. |
 | Deferred calls | A direct named call or a checked print outside a loop can be deferred. A non-nested range with a proved bound of at most 64 iterations can also defer direct calls with integer, boolean or static string arguments and string prints. Arguments are evaluated at registration. On normal return, registered calls execute in reverse order before ownership cleanup. Borrowed storage must live through the call. |
 | Functions | Direct calls in checked packages, methods on named pointer-free values or pointers to them, scalar field access through private record receivers, simple scalar generic instantiations and immediately invoked function literals with checked captures. Integer instantiations of `cmp.Compare` and `cmp.Less` can call their nested generic helpers. The standard library’s generic `cmp.Or` accepts individual integer arguments as well as a borrowed slice passed using `s...`. A local interface can dispatch to one pointer type or up to four inferred value types. Calls and closures support small pointer-free records and arrays. A stored local function literal can read and update integer or boolean locals and parameters in its enclosing frame and can borrow a stable pointer during a call. Certain [decreasing recursive calls](recursion.go) have a verified stack budget. Mutually recursive calls require a common decreasing argument. |
 | I/O | `print` and `println` accept strings, integers and booleans. The [output tests](print_test.go) compare standard error with ordinary Go. |
+
+### Records and arrays in channels and maps
+
+```go
+type Key struct {
+    Station uint16
+    Sensor  uint16
+}
+type Stats struct {
+    Count uint32
+    Sum   int32
+}
+m := make(map[Key]Stats)
+k := Key{Station: 3, Sensor: 7}
+v := m[k]
+v.Count++
+v.Sum += 12
+m[k] = v
+```
+
+A value can occupy up to eight bytes, including alignment padding. Each field or array element must be a supported scalar or another such aggregate. Embedded, blank, zero-sized, synchronization and pointer-bearing fields are excluded. An empty struct has its own signal and set representation. Map keys have the additional requirement that every leaf be an integer or boolean. For example, the two floating-point zeros compare equal but have different bit patterns, and a NaN is unequal to itself. A table indexed by bits cannot preserve those rules.
+
+The [compiler](aggregateword.go) saves each operand once. It projects typed fields, masks each one to its declared width and places it at its Go layout offset. Padding contributes zero. A receive or lookup saves one word before rebuilding the typed value. A [generic use](aggregateword_test.go) has the same layout checks, including for shapes containing a pointer. [Rust's scalar replacement pass](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/sroa.rs) illustrates why checking eligibility for field projection is a separate decision from doing the projection. Go keeps each value intact until it crosses a storage boundary.
+
+The [meter example](testdata/bench/meters/main.go) sends eight-byte readings through a buffered channel. A [second package](testdata/bench/meters/leaf/packet.go) borrows the packet bytes for big-endian decoding and updates a table of per-sensor statistics. After 65,536 readings the consumer closes a stop channel. The producer can have sent at most eight extra packets when it acknowledges the stop. The test checks the count and signed sum at all 1,024 keys.
+
+### Switches and labeled exits
+
+A [fallthrough](switch.go) runs the outgoing case's cleanup before entering the following body. Go skips the next case's test on this path. The checker considers both direct entry and fallthrough, retaining an owner only if both paths have it and preserving loans from either path. The [liveness analysis](flow.go) follows the same edges.
+
+For [labeled exits](branch_test.go) the destination determines which scopes end. A continue to an enclosing loop drops the owners created in the current iteration and keeps the loop initializer alive. A break can also end that initializer's lifetime. The [independent check](fixedaudit.go) reconstructs the target stack and verifies live allocations at each exit. The [control flow workload](testdata/bench/jumpframe/main.go) combines a switch, a labeled break, a labeled continue and imported counters. Arbitrary jumps remain unsupported.
 
 ### Returning a closure
 
@@ -71,6 +102,8 @@ func counter(n int) func() int {
 Each call such as `f := counter(3)` initializes independent storage in the caller. The compiler preserves argument evaluation order with one parallel assignment. Calls to `f` borrow those slots. A deferred call saves its explicit arguments when registered and observes the same slots on exit. Copying the function value, taking its address, capturing it again and launching it as a goroutine remain unsupported. [Lowering](closureresult.go) · [Tests](closureresult_test.go)
 
 ### Local borrows and slice views
+
+A direct checked [method](method.go) can borrow a local pointer or a saved view in any argument position. The overlap check includes the receiver. Two mutable arguments must have disjoint storage. A borrow cannot escape the call in its result, a goroutine or a deferred call. This includes [named slice and string receivers](namedreceiver_test.go). Calling a method copies the header and borrows the bytes. Passing a converted string to another call checks whether that call could retain the original storage. A [method summary](methodsummary.go) records when a slice receiver with scalar arguments and results only needs its elements and length. The permission to modify those elements remains separate. The [method tests](method_test.go) cover a view of the original stack array across growth and reject a view of replaceable storage across a later append.
 
 A [selected slice](joinloan.go) can borrow different backing arrays on different paths. For example, both arms of an if statement can bind a local slice, then the caller can pass it to `slices.Reverse`. Every path to a use must bind the header. The [second check](joinloanaudit.go) independently traces possible sources back from each use. The slice can have a default binding and a replacement on one branch. Once a path observes the slice, it cannot rebind it. Capturing the header, growing a possible source or mutating it through a competing reference during the loan fails the check.
 
@@ -470,6 +503,12 @@ For a live local slice owner, `s = s[:0]`, `s = s[:k]` for a constant within the
 
 A [private chain](chain.go) can use the same representation. Its node type has one recursive link. A pointer-free payload can contain scalars, structs and arrays up to 128 bytes including alignment. A node can instead hold a single owned pointer to a pointer-free value. A zero-initialized local head may take a fresh node linked to its previous value, move to the next node or be reset to nil. A guard such as `head != nil` establishes access to the top element. The compiler excludes observable node identity, interior pointers, captures and other link stores.
 
+A function can start with a [nested list literal](chain_test.go) such as `head := &node{new(3), &node{new(2), nil}}`. The link may be omitted at the tail. The compiler collects plain fields in one parallel assignment, leaving evaluation order to Go's normal ordering pass. It appends completed nodes from the tail, so the last slot contains the head. Each initialized pointer has its own binding until its node takes ownership. If an initializer panics, cleanup releases the completed suffix and each outstanding binding. The [allocation tests](ledger_linux_amd64_test.go) check failure on both sides of a link.
+
+The initializer must create the whole list. Sharing an existing tail, making a cycle, or combining address-of composite literals with other pointer constructors in one initializer is unsupported. The [list workload](testdata/bench/linkinit/main.go) extends an initialized list and consumes detached payloads. The same [append checks](pointerbatch.go) apply to a single initialized pointer and to batches.
+
+Rust's [aggregate builder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_build/src/builder/expr/into.rs#L619-L643) collects explicit fields in source order before assembling them in layout order. Here a keyed slice may likewise evaluate operands in a different order from their final indices. A separate Go constraint matters for expressions such as `[]*T{&T{n}, &T{increment()}}`. If the call changes `n`, evaluating each entire literal in a separate statement can change the value read by the first operand. The [compiler](initializednew.go) preserves the ordinary ordering pass for all the plain payloads together. A mixed batch that would reorder calls or a possible panic is rejected.
+
 ```go
 type node struct {
     value int
@@ -603,7 +642,11 @@ go test -count=1 -run '^Test(StringSnapshot|StaleStringBorrow|ShortCircuitLength
 go test -tags=goownership -run '^$' -fuzz '^FuzzOwnershipStrings$' -fuzztime 35s runtime
 ```
 
-Unexported, unaddressed scalar package variables can hold integers, booleans and floating-point values. The [linker](../../../link/internal/ld/ownershipinit.go) uses Go's ordinary initialization task order to construct a closed table of checked functions. It includes every target in the stack analysis. The entry to main runs this table before any user statements. The linker rejects a worker that reaches unprotected scalar package state, including through imported helpers. [Initialization tests](init_test.go) cover a diamond import graph, blank imports, multiple initializers and worker access.
+Checked packages can share unaddressed integers, booleans, floating-point values and small records by value, including across imports. Records and exported arrays may contain nested records and arrays with scalar leaves. The complete value must occupy 1 to 128 bytes. Zero-size members, synchronization cells and pointer fields are excluded. Private arrays retain their separate read-only table rules.
+
+The [worker check](atomic.go) treats exported state and mutable aggregates as unsynchronized even when an individual package uses its own lock. Another importer could bypass that lock. A parent may copy a scalar into a worker argument before launch. A worker may also read a [package string](string.go) initialized with a constant or left at its zero value. Checked code cannot take its address or replace the header, including through another package.
+
+The [linker](../../../link/internal/ld/ownershipinit.go) uses Go's ordinary initialization task order to construct a closed table of checked functions. It includes every target in the stack analysis. The entry to main runs this table before any user statements. The linker rejects a worker that reaches unprotected mutable package state, including through imported helpers. [Initialization tests](init_test.go) cover a diamond import graph, blank imports, multiple initializers and worker access.
 
 #### Borrowing lists of strings
 
@@ -948,7 +991,7 @@ func fill(r io.Reader, p []byte) (int, error) {
 }
 ```
 
-A private helper in the executable can take a named nonempty interface. The compiler groups direct calls by concrete receiver type in parameter order. For one or two interface parameters, it checks a separate body for each distinct tuple. For example, passing an integer reader and a pointer reader in the opposite order produces two bodies. Wider signatures still require one consistent type per parameter across all calls. A [worklist](interfaceparam.go) follows forwarding calls in any order, including cycles. Each receiver must come from a concrete value or a local binding with a single typed slot. Passing a local value reads the copy made at assignment. Passing a pointer subjects all uses to the same move and borrowing checks as a direct method call.
+A private helper in the executable can take a named nonempty interface. The compiler groups direct calls by concrete receiver type in parameter order. For one or two interface parameters, it checks a separate body for each distinct tuple. For example, passing an integer reader and a pointer reader in the opposite order produces two bodies. Wider signatures still require one consistent type per parameter across all calls. A [worklist](interfaceparam.go) follows forwarding calls in any order, including cycles. Each receiver must come from a concrete value or a local binding with a single typed slot. Passing a local value reads the copy made at assignment. Passing a pointer subjects all uses to the same move and borrowing checks as a direct method call. Named slices and strings can also cross a synchronous interface call as local variables or parameters. The [specialization pass](interfaceparam.go) removes the conversion before borrow checking and keeps the original owner visible. Storing one of these headers in an interface, saving the call in a defer or launching it as a goroutine remains unsupported.
 
 Libraries can export [typed bodies](interfacetemplate.go) for these calls. An exported template has no machine code or callable summary. The [package reader](../noder/ownershiptemplate.go) makes private copies in the executable and follows forwarded calls. As with private helpers, the reader specializes templates with up to two interface parameters. This bounds the number of copies per declaration by the square of the number of receiver types. Each copy must pass the same checks as a private helper. The [package loader](../../../go/internal/load/ownershiptemplate.go) includes methods used through forwarding calls. The checks reject indirect calls, captured parameters, storing the interface in a global and conflicting receiver types. Building an archive alone checks parameter uses. The concrete borrow and method checks run when compiling the consuming executable.
 
@@ -1088,7 +1131,7 @@ done
 
 ### Limits
 
-Close with outstanding senders, concurrent mutation of wait queues and selector lists, shared pointer borrows across goroutines, general-purpose maps, exported mutable or addressable package variables, general panic unwinding, arbitrary deferred closures, cgo, unsafe, reflection and the usual OS and I/O packages are outside this stage. Only compatible source packages can participate. Unsupported programs can fail in the compiler or when the linker detects an unsupported runtime dependency. The mode provides no general standard-library compatibility or formal safety proof.
+Close with outstanding senders, concurrent mutation of wait queues and selector lists, shared pointer borrows across goroutines, general-purpose maps, general addressable package state and shared mutable aggregates, general panic unwinding, arbitrary deferred closures, cgo, unsafe, reflection and the usual OS and I/O packages are outside this stage. Only compatible source packages can participate. Unsupported programs can fail in the compiler or when the linker detects an unsupported runtime dependency. The mode provides no general standard-library compatibility or formal safety proof.
 
 A single receive can supply the right operand of `+=`, `-=`, `*=`, `&=`, `|=`, `^=` or `&^=` on a local integer, including a parameter or named result. For example, `sum += <-ch` receives once and updates `sum` after the receive completes. It uses the same channel checks as a standalone receive. A closed and drained private channel supplies zero. When main exits with the worker parked, the worker releases its owners without executing the pending update. Projected destinations, nested receive expressions and operators that can panic require a separate receive statement. [Differential tests](compoundreceive_test.go) · [Worker lifetime tests](worker_cleanup_linux_amd64_test.go)
 
@@ -1151,11 +1194,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v57-results.json) accepted 72 of 73 programs, including reader pairs, integer and boolean encoders, binary varints, nested text parsing and disjoint generic borrows, split prefixes, Unicode fields and growing lists, generic record rotations and pointer batches, worker chains and single-use launchers, string joins over resliced views, checked hex encoding and slice selection across branches. Other fixtures exercise generic lists of owners, producer and consumer groups, binary decoding, error results, byte I/O, synchronization and third-party hashing. All 68 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v59-results.json) accepted 80 of 81 programs, including packed keys and values, nested generic list construction and reader pairs, integer and boolean encoders, binary varints, nested text parsing and disjoint generic borrows, split prefixes, Unicode fields and growing lists, generic record rotations and pointer batches, worker chains and single-use launchers, string joins over resliced views, checked hex encoding and slice selection across branches. Other fixtures exercise generic lists of owners, producer and consumer groups, binary decoding, error results, byte I/O, synchronization and third-party hashing. All 68 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 159 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 636 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 164 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 656 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v57-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v57-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v57-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v57-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v59-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v59-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v59-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v59-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -1294,6 +1337,87 @@ Median wall time was close for the two joined pipelines. The relay used 0.15 ms 
 for w in joinedclose joinrelay widejoin widegate
 do
     GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 201
+done
+```
+
+The [list workload](testdata/bench/linkinit/main.go) counts 65,536 detached payloads across 8,192 lists. The [control flow workload](testdata/bench/jumpframe/main.go) processes 65,536 inputs using labeled branches, case cleanup and imported state. The [meter workload](testdata/bench/meters/main.go) processes 65,536 packets, including decoding and table updates. Separate [channel](testdata/bench/recordchan/main.go) and [map](testdata/bench/recordmap/main.go) programs count 65,536 messages and 131,072 stores respectively. The other programs measure list traversal, integer keys, pending sends and sibling launches.
+
+The [harness](testdata/bench/measure.py) samples each mode 204 times with one CPU, cycling through all six orders. It requires identical ordinary and stock executables. These whole-process timings include startup and report 95% intervals for the median. Timing uses a blocking wait. Previous versions polled process status while timing, so latency measurements across the change are not directly comparable.
+
+The memory results use 24 separate launches per mode and phase. The sampler reads the child's Linux `smaps_rollup` with a 100 µs pause between reads. It can miss brief peaks and may miss very short processes entirely. Parentheses count launches with a reading. The harness omits the median if at most half were observed. The [sampler tests](testdata/bench/test_measure.py) cover missing samples and verify that sampling never runs in the timing pass.
+
+| Workload | Mode | Median wall ms (95% CI) | p95 ms | p99 ms | Median CPU ms | CPU % | Sampled RSS KiB (observed runs) | Iterations/s | Median compile ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [meters](testdata/bench/results/linux-amd64-v59-meters.json) | Ordinary | 11.22 (11.144–11.296) | 17.73 | 20.93 | 10.90 | 95.6 | 1,736.0 (24/24) | 5,841,740 | 11.77 |
+| [meters](testdata/bench/results/linux-amd64-v59-meters.json) | Stock | 11.22 (11.155–11.301) | 13.02 | 16.03 | 10.91 | 96.7 | 1,736.0 (24/24) | 5,843,566 | 12.88 |
+| [meters](testdata/bench/results/linux-amd64-v59-meters.json) | Ownership | 6.55 (6.500–6.612) | 7.90 | 9.34 | 6.35 | 96.6 | 168.0 (24/24) | 10,000,614 | 11.20 |
+| [recordchan](testdata/bench/results/linux-amd64-v59-recordchan.json) | Ordinary | 5.52 (5.455–5.593) | 6.65 | 7.86 | 5.25 | 94.0 | 1,664.0 (24/24) | 11,874,146 | 8.82 |
+| [recordchan](testdata/bench/results/linux-amd64-v59-recordchan.json) | Stock | 5.57 (5.507–5.612) | 6.49 | 7.88 | 5.29 | 94.7 | 1,664.0 (24/24) | 11,776,352 | 10.15 |
+| [recordchan](testdata/bench/results/linux-amd64-v59-recordchan.json) | Ownership | 3.68 (3.668–3.701) | 4.11 | 6.27 | 3.50 | 94.7 | 92.0 (24/24) | 17,810,830 | 8.70 |
+| [recordmap](testdata/bench/results/linux-amd64-v59-recordmap.json) | Ordinary | 12.50 (12.452–12.536) | 13.65 | 14.33 | 12.17 | 97.1 | 1,992.0 (24/24) | 10,487,137 | 9.21 |
+| [recordmap](testdata/bench/results/linux-amd64-v59-recordmap.json) | Stock | 12.55 (12.474–12.634) | 14.20 | 19.43 | 12.22 | 97.3 | 1,992.0 (24/24) | 10,445,585 | 10.22 |
+| [recordmap](testdata/bench/results/linux-amd64-v59-recordmap.json) | Ownership | 2.85 (2.834–2.885) | 3.28 | 3.90 | 2.66 | 93.4 | 208.0 (24/24) | 45,932,582 | 9.73 |
+| [linkinit](testdata/bench/results/linux-amd64-v59-linkinit.json) | Ordinary | 3.00 (2.978–3.032) | 3.43 | 5.82 | 2.71 | 90.0 | 3,216.0 (24/24) | 21,809,870 | 8.48 |
+| [linkinit](testdata/bench/results/linux-amd64-v59-linkinit.json) | Stock | 3.00 (2.967–3.025) | 3.76 | 5.56 | 2.70 | 84.0 | 3,220.0 (24/24) | 21,840,550 | 9.49 |
+| [linkinit](testdata/bench/results/linux-amd64-v59-linkinit.json) | Ownership | 1.12 (1.104–1.125) | 1.35 | 1.45 | 0.93 | 83.8 | 28.0 (24/24) | 58,649,993 | 10.07 |
+| [jumpframe](testdata/bench/results/linux-amd64-v59-jumpframe.json) | Ordinary | 2.27 (2.247–2.291) | 2.68 | 3.21 | 2.00 | 88.0 | 2,290.0 (24/24) | 28,910,686 | 8.00 |
+| [jumpframe](testdata/bench/results/linux-amd64-v59-jumpframe.json) | Stock | 2.25 (2.234–2.268) | 2.69 | 4.17 | 1.98 | 87.9 | 2,288.0 (24/24) | 29,135,956 | 8.92 |
+| [jumpframe](testdata/bench/results/linux-amd64-v59-jumpframe.json) | Ownership | 0.99 (0.982–0.993) | 1.09 | 1.15 | 0.81 | 81.9 | 4.0 (24/24) | 66,501,434 | 8.20 |
+| [chain](testdata/bench/results/linux-amd64-v59-chain.json) | Ordinary | 45.30 (45.085–45.453) | 51.23 | 75.31 | 44.37 | 96.6 | 19,502.0 (24/24) | 23,149,359 | 7.76 |
+| [chain](testdata/bench/results/linux-amd64-v59-chain.json) | Stock | 45.36 (45.038–45.553) | 52.77 | 63.04 | 44.44 | 97.3 | 19,502.0 (24/24) | 23,118,409 | 8.69 |
+| [chain](testdata/bench/results/linux-amd64-v59-chain.json) | Ownership | 2.91 (2.869–2.950) | 3.37 | 4.60 | 2.71 | 92.5 | 8,296.0 (24/24) | 360,190,700 | 8.81 |
+| [intmap](testdata/bench/results/linux-amd64-v59-intmap.json) | Ordinary | 4.71 (4.690–4.756) | 5.35 | 7.01 | 4.44 | 92.1 | 1,704.0 (24/24) | 27,912,712 | 7.88 |
+| [intmap](testdata/bench/results/linux-amd64-v59-intmap.json) | Stock | 4.67 (4.659–4.697) | 5.23 | 6.61 | 4.41 | 94.0 | 1,704.0 (24/24) | 28,159,155 | 9.08 |
+| [intmap](testdata/bench/results/linux-amd64-v59-intmap.json) | Ownership | 1.41 (1.395–1.425) | 1.67 | 2.08 | 1.22 | 87.3 | 4.0 (24/24) | 93,092,095 | 7.91 |
+| [freshselect](testdata/bench/results/linux-amd64-v59-freshselect.json) | Ordinary | 1.93 (1.910–1.943) | 2.44 | 3.86 | 1.67 | 84.1 | 1,668.0 (24/24) | 2,125,358 | 9.05 |
+| [freshselect](testdata/bench/results/linux-amd64-v59-freshselect.json) | Stock | 1.92 (1.897–1.940) | 2.38 | 3.48 | 1.65 | 85.7 | 1,676.0 (24/24) | 2,138,684 | 10.53 |
+| [freshselect](testdata/bench/results/linux-amd64-v59-freshselect.json) | Ownership | 0.79 (0.787–0.803) | 1.04 | 1.20 | 0.61 | 73.5 | 50.0 (24/24) | 5,174,925 | 9.97 |
+| [siblings](testdata/bench/results/linux-amd64-v59-siblings.json) | Ordinary | 1.87 (1.852–1.887) | 2.49 | 3.59 | 1.58 | 84.2 | 2,746.0 (24/24) | 207,113 | 11.43 |
+| [siblings](testdata/bench/results/linux-amd64-v59-siblings.json) | Stock | 1.86 (1.837–1.868) | 2.23 | 2.68 | 1.56 | 83.9 | 2,744.0 (24/24) | 208,401 | 12.49 |
+| [siblings](testdata/bench/results/linux-amd64-v59-siblings.json) | Ownership | 2.36 (2.329–2.392) | 2.79 | 3.31 | 2.16 | 91.7 | 2,380.0 (24/24) | 164,036 | 11.59 |
+
+Across these nine single-CPU workloads on v59, eight had lower median wall and CPU times in ownership mode. Packet processing took 6.55 ms at the median compared with 11.22 ms in ordinary Go. The map workload took 2.85 ms compared with 12.50 ms, with CPU time falling from 12.17 to 2.66 ms. List traversal had the largest difference at 2.91 ms compared with 45.30 ms. These measurements include process startup and all allocation and reclamation costs in the program.
+
+Launching sibling goroutines took 2.36 ms at the median compared with 1.87 ms in ordinary Go. The corresponding CPU times were 2.16 and 1.58 ms. The p99 times were 3.31 and 3.59 ms. The 4 KiB sampled RSS medians on two short workloads demonstrate that the sampler can miss most of a process's resident pages.
+
+Compiling the main package took longer on seven of nine workloads. For list initialization it rose from 8.48 to 10.07 ms. Warm linking was faster for all nine, including a drop from 62.16 to 22.70 ms for list initialization.
+
+Compilation covers the main package with dependencies already built. The direct linker uses the same package graph, and the harness runs its output before sampling. Each reported build metric is a median. These are warm measurements. A clean bootstrap and a full rebuild have different costs.
+
+| Workload | Mode | Compile ms | Compiler CPU ms | Compiler KiB | Link ms | Linker CPU ms | Linker KiB | Binary bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| meters | Ordinary | 11.77 | 11.45 | 21,470.0 | 69.25 | 67.72 | 52,340.0 | 1,945,148 |
+| meters | Stock | 12.88 | 12.20 | 20,858.0 | 69.70 | 68.21 | 52,144.0 | 1,945,148 |
+| meters | Ownership | 11.20 | 10.86 | 22,474.0 | 25.04 | 24.10 | 33,540.0 | 128,790 |
+| recordchan | Ordinary | 8.82 | 8.55 | 20,010.0 | 59.63 | 58.41 | 44,302.0 | 1,892,601 |
+| recordchan | Stock | 10.15 | 9.67 | 19,670.0 | 59.97 | 58.71 | 43,558.0 | 1,892,601 |
+| recordchan | Ownership | 8.70 | 8.43 | 21,778.0 | 23.93 | 23.03 | 33,536.0 | 104,359 |
+| recordmap | Ordinary | 9.21 | 8.95 | 20,498.0 | 60.03 | 58.78 | 43,618.0 | 1,905,058 |
+| recordmap | Stock | 10.22 | 9.63 | 20,298.0 | 60.90 | 59.53 | 43,578.0 | 1,905,058 |
+| recordmap | Ownership | 9.73 | 9.47 | 21,744.0 | 22.63 | 21.75 | 32,442.0 | 63,721 |
+| linkinit | Ordinary | 8.48 | 8.23 | 20,462.0 | 62.16 | 60.95 | 43,762.0 | 1,892,213 |
+| linkinit | Stock | 9.49 | 8.96 | 20,068.0 | 63.09 | 61.85 | 43,302.0 | 1,892,213 |
+| linkinit | Ownership | 10.07 | 9.77 | 22,032.0 | 22.70 | 21.76 | 32,534.0 | 61,296 |
+| jumpframe | Ordinary | 8.00 | 7.72 | 20,346.0 | 58.91 | 57.74 | 43,472.0 | 1,892,542 |
+| jumpframe | Stock | 8.92 | 8.42 | 19,904.0 | 59.52 | 58.20 | 44,042.0 | 1,892,542 |
+| jumpframe | Ownership | 8.20 | 7.91 | 21,572.0 | 22.07 | 21.20 | 32,408.0 | 50,141 |
+| chain | Ordinary | 7.76 | 7.49 | 19,952.0 | 62.48 | 61.22 | 43,664.0 | 1,891,777 |
+| chain | Stock | 8.69 | 8.16 | 19,292.0 | 63.21 | 61.83 | 43,414.0 | 1,891,777 |
+| chain | Ownership | 8.81 | 8.47 | 21,500.0 | 22.45 | 21.51 | 32,390.0 | 56,601 |
+| intmap | Ordinary | 7.88 | 7.65 | 20,138.0 | 59.73 | 58.56 | 43,536.0 | 1,903,137 |
+| intmap | Stock | 9.08 | 8.62 | 19,748.0 | 60.39 | 59.11 | 43,216.0 | 1,903,137 |
+| intmap | Ownership | 7.91 | 7.64 | 21,324.0 | 22.51 | 21.60 | 32,526.0 | 63,569 |
+| freshselect | Ordinary | 9.05 | 8.79 | 20,410.0 | 64.50 | 63.16 | 44,306.0 | 1,910,006 |
+| freshselect | Stock | 10.53 | 10.03 | 19,832.0 | 65.20 | 63.79 | 43,320.0 | 1,910,006 |
+| freshselect | Ownership | 9.97 | 9.66 | 22,164.0 | 24.66 | 23.72 | 33,656.0 | 110,524 |
+| siblings | Ordinary | 11.43 | 11.17 | 21,102.0 | 62.54 | 61.48 | 44,098.0 | 1,901,451 |
+| siblings | Stock | 12.49 | 11.82 | 20,832.0 | 63.51 | 62.12 | 43,968.0 | 1,901,451 |
+| siblings | Ownership | 11.59 | 11.33 | 22,474.0 | 24.71 | 23.79 | 33,698.0 | 110,112 |
+
+```sh
+for w in meters recordchan recordmap linkinit jumpframe chain intmap freshselect siblings
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --stock-go "$GOROOT_BOOTSTRAP/bin/go" --samples 204
 done
 ```
 
@@ -2901,7 +3025,7 @@ delete(seen, 10)
 
 A [range loop](maprange.go) can omit its variables or declare them with `:=`. The table stays stable until the loop exits. Nested reads, early exits and updates to other tables are allowed. The exact loop `for k := range m { delete(m, k) }` can be replaced by an exclusive clear before opening a cursor. Other insertions, replacements, deletions and clears of the iterated table are rejected. Order is unspecified.
 
-- Scalar keys and values are copied. An empty struct carries no payload.
+- Scalars, records and arrays are copied. An empty struct carries no payload.
 - A string key borrows the stored bytes for one iteration. Local copies, substrings and checked read-only calls inherit the lifetime. The [string analysis](snapshot.go) checks every use, including captures and calls across packages. Insertion into another map copies the bytes.
 - An owned pointer lends the current pointee to the loop body. A scalar projection through that pointer may be updated. Its address cannot be retained or transferred.
 
@@ -2909,7 +3033,7 @@ The [lowering pass](../walk/ownershipmaprange.go) needs no extra heap allocation
 
 ### Local Boolean-key maps
 
-A Boolean key has only two possible values. A fresh local map can therefore use two stack slots, each holding a scalar value and a presence bit. Deletion clears the whole slot. An absent key reads as zero, and storing zero still counts as an insertion. Every execution of the defining `make` resets both slots. A scalar capacity hint is evaluated once before initialization. Both slots are always available. A synchronous borrower uses the same two slots. A direct alias of an unchanged binding can use the same storage. Captures and map results are rejected.
+A Boolean key has only two possible values. A fresh local map can therefore use two stack slots, each holding a copyable value and a presence bit. Deletion clears the whole slot. An absent key reads as zero, and storing zero still counts as an insertion. Every execution of the defining `make` resets both slots. A scalar capacity hint is evaluated once before initialization. Both slots are always available. A synchronous borrower uses the same two slots. A direct alias of an unchanged binding can use the same storage. Captures and map results are rejected.
 
 Go's ordering pass sequences key and value evaluation before the compiler substitutes the slots. A write uses the same saved key to update its value and its presence bit. A comma-ok read snapshots one slot before updating its destinations, so a destination can also be the key. The checker restricts source uses and the lowering pass diagnoses any residual map operation. Rust's scalar replacement pass also excludes locals whose storage must be observable and replaces eligible places with private locals. [Go operand ordering](../walk/order.go) · [Rust scalar replacement](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/sroa.rs)
 
@@ -3503,7 +3627,7 @@ The [benchmark](testdata/bench/stringmap/main.go) counts one million labels usin
 
 ### Integer-key maps
 
-A fresh local integer-key map grows on demand. Reads return a scalar copy. An absent key yields the zero value and a false presence bit. Arithmetic uses the declared value width. The compiler preserves Go's ordering of key and value expressions before lowering map operations. The declaring function owns the table across synchronous calls. Checked scalar-map operations use the instantiated key and value representations. Their generic dictionaries omit the ordinary map descriptor, which also limits debugger access to these locals. The checker accepts declarations in loop initializers. A capacity hint is evaluated once. Storage grows on demand. The whole map can be a type parameter when its instantiated representation and dictionary slots are verified. Captured or reassigned headers and map results remain unsupported.
+A fresh local integer-key map grows on demand. Reads of pointer-free values return a copy. An absent key yields the zero value and a false presence bit. Arithmetic uses the declared value width. The compiler preserves Go's ordering of key and value expressions before lowering map operations. The declaring function owns the table across synchronous calls. Checked scalar-map operations use the instantiated key and value representations. Their generic dictionaries omit the ordinary map descriptor, which also limits debugger access to these locals. The checker accepts declarations in loop initializers. A capacity hint is evaluated once. Storage grows on demand. The whole map can be a type parameter when its instantiated representation and dictionary slots are verified. Captured or reassigned headers and map results remain unsupported.
 
 Maps with up to eight entries start in a packed array. Inserting a ninth distinct key allocates a directory of radix trees. A reversible permutation spreads keys across the directory, and each branch tests a different bit of the remaining key. Even a set deliberately chosen to land in one bucket needs at most 64 branch visits per lookup. Growing adds one prefix bit to the directory. It copies the nodes into one new allocation and splits only the roots whose subtrees now belong to two buckets. Deletion reuses slots within that allocation. A tree retains its capacity when emptied by deletion. Clearing the map releases the allocation immediately. Returning, breaking, continuing and cancelling a suspended worker release each live allocation at the corresponding scope exit. Native tests count live pool slots and private mappings before and after cancellation and exercise kernel allocation failures. [Compiler tests](intmap_test.go) · [Native lifetime tests](intmap_linux_amd64_test.go) · [Runtime](../../../../runtime/ownership_intmap_linux_amd64.go)
 
@@ -3531,7 +3655,7 @@ A defining `make(chan T, N)` creates a fresh local channel in each execution of 
 
 For pointer elements, each send transfers a live owner to a fresh compiler temporary. The original name becomes unusable. A receive moves the oldest pending temporary into a new local owner. Closing a queue leaves its entries intact. Unreceived entries remain in the scope’s cleanup list, including during worker cancellation. A discarded receive retires the oldest owner before the next statement. An empty closed queue yields false for `_, ok := <-q`. Receiving a named owner from an empty queue, sending a borrow or reusing a moved pointer is rejected. [Ownership transfer tests](pointer_channel_linux_amd64_test.go)
 
-For scalar elements the compiler uses typed frame slots for the queue. Nested braces can shorten local lifetimes without changing the queue history. A branch or loop within the defining block still cannot change that history. Pointer transfers require the same lexical scope as the channel so that a queued owner cannot expire early. Each send evaluates its value once before updating the occupancy observed by later statements. Each receive reads its proven slot. Checked receive destinations are scalar names or blanks. Their evaluation cannot call user code. These restrictions allow the checker to emit ordinary Go assignments before expression ordering. The total frame is subject to the existing linker stack bound. [Channel checking](channel.go) · [Differential tests](channel_test.go)
+For scalars and small records and arrays the compiler uses typed frame slots for the queue. Nested braces can shorten local lifetimes without changing the queue history. A branch or loop within the defining block still cannot change that history. Pointer transfers require the same lexical scope as the channel so that a queued owner cannot expire early. Each send evaluates its value once before updating the occupancy observed by later statements. Each receive reads its proven slot. Checked receive destinations are scalar names or blanks. Their evaluation cannot call user code. These restrictions allow the checker to emit ordinary Go assignments before expression ordering. The total frame is subject to the existing linker stack bound. [Channel checking](channel.go) · [Differential tests](channel_test.go)
 
 The differential test enumerates every legal send/receive schedule of length `2*capacity+2` for capacities one through four. It checks 205 distinct schedules against ordinary Go and an independent FIFO, including wraparound, buffered values after close and closed-empty receives. A second test compares compiler acceptance with a queue model for all 162 four-operation traces of sends, receives and closes at capacities one and two. Separate tests exercise generic operations across package boundaries and two simultaneously live queues whose combined frame exceeds the main stack budget.
 

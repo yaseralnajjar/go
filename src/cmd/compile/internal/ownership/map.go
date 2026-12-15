@@ -16,7 +16,12 @@ func ScalarMapType(t *types.Type) bool {
 	return t.IsMap() && mapKey(t.Key()) && wordValue(t.Elem())
 }
 
-func mapKey(t *types.Type) bool { return wordScalar(t) || t.IsString() }
+// Packed keys must compare equal precisely when their words match.
+// PackWord omits padding and masks each field. IsReflexive excludes
+// floating-point leaves, including negative zero and NaN.
+func mapKey(t *types.Type) bool {
+	return wordScalar(t) || t.IsString() || aggregateWord(t) && types.IsReflexive(t)
+}
 
 func localMapType(t *types.Type) bool {
 	if t.IsMap() && !t.HasShape() && mapKey(t.Key()) && pointer(t.Elem()) {
@@ -26,8 +31,8 @@ func localMapType(t *types.Type) bool {
 		return false
 	}
 	return !t.HasShape() || t.IsShape() || t.Sym() == nil &&
-		(!t.Key().HasShape() || t.Key().IsShape()) &&
-		(!t.Elem().HasShape() || t.Elem().IsShape())
+		(!t.Key().HasShape() || t.Key().IsShape() || aggregateWord(t.Key())) &&
+		(!t.Elem().HasShape() || t.Elem().IsShape() || aggregateWord(t.Elem()))
 }
 
 // A shaped map carries its type descriptor in the hidden dictionary. The
@@ -155,7 +160,7 @@ func (c *checker) mapIndex(idx *ir.IndexExpr) {
 	}
 	c.localMap(idx.X)
 	c.mapMetadata(idx.X, &idx.RType)
-	c.value(idx.Index)
+	c.wordOperand(idx.Index)
 }
 
 // A map parameter lends the table for this call only. A callee never

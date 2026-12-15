@@ -28,7 +28,7 @@ func (c *checker) localStrings() snapshotDefs {
 	var roots []*ir.Name
 	copies := make(map[*ir.Name][]*ir.Name)
 	var splits map[*ir.CallExpr]*ir.AssignListStmt
-	for _, f := range fn.Type().Params() {
+	for _, f := range fn.Type().RecvParams() {
 		if p, ok := f.Nname.(*ir.Name); ok && p != nil && f.Type.IsString() {
 			roots = append(roots, p)
 		}
@@ -165,9 +165,10 @@ func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs snapshotDefs, ca
 	_, delayed := parent.(*ir.GoDeferStmt)
 	for i, a := range call.Args {
 		x, _ := a.(*ir.Name)
-		// Taking a substring changes the header, but the call still
-		// borrows the original allocation for the same duration.
-		if a.Op() == ir.OSLICESTR {
+		// Substrings and conversions between string types preserve
+		// the original backing allocation. Check every argument against
+		// the actual parameter, including a method receiver.
+		if a.Op() == ir.OSLICESTR || a.Op() == ir.OCONVNOP && a.Type().IsString() {
 			x = stringSource(a)
 		}
 		root := source[x]
@@ -254,6 +255,17 @@ func stringSource(v ir.Node) *ir.Name {
 	return x
 }
 
+// A string header passed to a direct call also needs the proof from
+// stringArgs. An immediate print consumes the header synchronously.
+func immediateStringArgument(parent, arg ir.Node) bool {
+	call, ok := parent.(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC && call.Op() != ir.OPRINT && call.Op() != ir.OPRINTLN {
+		return false
+	}
+	return !call.GoDefer && call.DeferAt == nil && call.RType == nil &&
+		len(call.KeepAlive) == 0 && len(call.Init()) == 0 && slices.Contains(call.Args, arg)
+}
+
 func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.Node) bool {
 	copyToLocal := func(n ir.Node, rhs ir.Node) bool {
 		a, ok := n.(*ir.AssignStmt)
@@ -300,11 +312,8 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 			if as, ok := grand.(*ir.AssignStmt); ok && as.Y == n && c.cursors[x] && advanceBy(as, x) > 0 {
 				return true
 			}
-			if call, ok := grand.(*ir.CallExpr); ok && (call.Op() == ir.OCALLFUNC || call.Op() == ir.OPRINT || call.Op() == ir.OPRINTLN) {
-				// Direct calls have a checked argument contract. A print
-				// consumes the view synchronously, unless it was deferred.
-				return !call.GoDefer && call.DeferAt == nil && call.RType == nil &&
-					len(call.KeepAlive) == 0 && len(call.Init()) == 0 && slices.Contains(call.Args, ir.Node(n))
+			if immediateStringArgument(grand, n) {
+				return true
 			}
 			if spreadSource(grand, n) {
 				return true
@@ -316,6 +325,9 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 		}
 		return copyToLocal(grand, parent)
 	case *ir.ConvExpr:
+		if n.Op() == ir.OCONVNOP && n.Type().IsString() && n.X == x && len(n.Init()) == 0 && immediateStringArgument(grand, n) {
+			return true
+		}
 		return copyToLocal(grand, parent)
 	case *ir.UnaryExpr:
 		return n.Op() == ir.OLEN

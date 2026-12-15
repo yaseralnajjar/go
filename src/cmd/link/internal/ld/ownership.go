@@ -783,7 +783,7 @@ func ownershipWorkerLeaf(name string) bool {
 		"runtime.ownershipFatal", "runtime.memmove", "runtime.memclrNoHeapPointers",
 		"runtime.cmpstring", "runtime.memequal", "runtime.decoderune", "runtime.ownershipStringEqual",
 		"runtime.ownershipFloat32Bits", "runtime.ownershipFloat32Value", "runtime.ownershipFloat64Bits", "runtime.ownershipFloat64Value",
-		"runtime.f32equal", "runtime.f64equal", "runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
+		"runtime.f32equal", "runtime.f64equal", "runtime.c64equal", "runtime.c128equal", "runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
 		return true
 	}
 	return false
@@ -904,10 +904,11 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 			}
 		}
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.decoderune", "runtime.f32equal", "runtime.f64equal",
+	case "runtime.decoderune", "runtime.f32equal", "runtime.f64equal", "runtime.c64equal", "runtime.c128equal",
 		"runtime.ownershipFloat32Bits", "runtime.ownershipFloat32Value", "runtime.ownershipFloat64Bits", "runtime.ownershipFloat64Value":
-		// The UTF-8 decoder and floating-point operations must
-		// remain leaves with no references to other code or data.
+		// reflectdata also uses c64equal and c128equal for pairs
+		// of adjacent floats. Like the decoder and conversions,
+		// these must be leaves with no references to code or data.
 		relocs := ldr.Relocs(s)
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
 	case "runtime.ownershipRunInits", "runtime.ownershipClaim", "runtime.ownershipClaimCell", "runtime.ownershipRetireCell", "runtime.ownershipClaimSpan", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.ownershipRoundSlice", "runtime.ownershipSliceBytes", "runtime.ownershipSliceCount", "runtime.ownershipSliceSize", "runtime.nextslicecap":

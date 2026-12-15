@@ -67,6 +67,30 @@ func main() {
 	compareOutputs(t, dir, "after\nok\n")
 }
 
+func TestOwnedAppendLabeledExit(t *testing.T) {
+	const body = `
+ n:=0
+Loop:
+ for range 4 {
+  var s []int
+  for i:=range 8193{s=append(s,i)}
+  if len(s)!=8193||s[8192]!=8192{break Loop}
+  n++
+  if n<3{continue Loop}
+  break Loop
+ }
+`
+	for _, src := range []string{
+		"func main(){" + body + `;if n==3{println("ok")}}`,
+		"func w(c chan<- int){" + body + `;c<-n}
+func main(){c:=make(chan int);go w(c);n:=<-c;if n==3{println("ok")}}`,
+	} {
+		dir := setup(t)
+		write(t, dir, "main.go", "package main\n"+src)
+		checkProfiles(t, dir, "ok\n")
+	}
+}
+
 func TestOwnedAppendRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code, want string }{
@@ -75,7 +99,7 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"nested", "var s []int; s=append(append(s,1),2)", "local owner"},
 		{"conditional_defer", "var s []int; if len(s)==0 { defer read(s) }; s=append(s,1)", "borrowed by defer"},
 		{"block_defer", "if true { var s []int; s=append(s,1); defer read(s) }", "outlive"},
-		{"label", "L: for { var s []int; s=append(s,1); break L }", "unsupported"},
+		{"goto", "L: for { var s []int; s=append(s,1); if len(s)==0 { goto L }; break }", "unsupported"},
 		{"goto", "L: var s []int; s=append(s,1); if len(s)>1 {goto L}", "unsupported"},
 		{"oversize_make", "s:=make([]byte,1<<49); s=append(s,1); if len(s)>0 {print(\"ok\")}", "ownership:"},
 		{"range", "var s []int; for range s { s=append(s,1) }", "borrowed by range"},

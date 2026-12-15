@@ -51,6 +51,13 @@ func TestFixedSliceDropAudit(t *testing.T) {
 		types.NewSignature(nil, []*types.Field{types.NewField(pos, nil, str)}, nil))
 	freeText := func() ir.Node { return ir.NewCallExpr(pos, ir.OCALLFUNC, release.Nname, ir.Nodes{x}) }
 	clearSlice := ir.NewUnaryExpr(pos, ir.OCLEAR, p)
+	fall := ir.NewBranchStmt(pos, ir.OFALL, nil)
+	cases := func(first, second ir.Nodes) ir.Nodes {
+		return ir.Nodes{ir.NewSwitchStmt(pos, nil, []*ir.CaseClause{
+			ir.NewCaseStmt(pos, ir.Nodes{cond}, first),
+			ir.NewCaseStmt(pos, nil, second),
+		})}
+	}
 	for _, tc := range []struct {
 		name     string
 		body     ir.Nodes
@@ -75,6 +82,12 @@ func TestFixedSliceDropAudit(t *testing.T) {
 		{"siblingLeak", ir.Nodes{ir.NewIfStmt(pos, cond, ir.Nodes{define, drop(p, 19)}, ir.Nodes{read})}, false},
 		{"afterInnerScope", ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{define, drop(p, 19)}), read}, false},
 		{"caseBreak", ir.Nodes{ir.NewSwitchStmt(pos, nil, []*ir.CaseClause{ir.NewCaseStmt(pos, nil, ir.Nodes{define, drop(p, 19), ir.NewBranchStmt(pos, ir.OBREAK, nil)})})}, true},
+		{"fallthroughDrop", cases(ir.Nodes{define, drop(p, 19), fall}, nil), true},
+		{"fallthroughMissing", cases(ir.Nodes{define, fall}, nil), false},
+		{"fallthroughLate", cases(ir.Nodes{define, fall}, ir.Nodes{drop(p, 19)}), false},
+		{"fallthroughDuplicate", cases(ir.Nodes{define, drop(p, 19), drop(p, 19), fall}, nil), false},
+		{"fallthroughLast", cases(nil, ir.Nodes{define, drop(p, 19), fall}), false},
+		{"fallthroughMiddle", cases(ir.Nodes{define, fall, drop(p, 19)}, nil), false},
 		{"caseMissingDrop", ir.Nodes{ir.NewSwitchStmt(pos, nil, []*ir.CaseClause{ir.NewCaseStmt(pos, nil, ir.Nodes{define, ir.NewBranchStmt(pos, ir.OBREAK, nil)})})}, false},
 		{"nestedDefinition", ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{define}), drop(p, 19)}, false},
 		{"hiddenDrop", ir.Nodes{define, nested, drop(p, 19)}, false},

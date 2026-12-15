@@ -3,6 +3,7 @@
 # license that can be found in the LICENSE file.
 
 import itertools
+from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,13 @@ import measure
 
 
 class MeasurementTest(unittest.TestCase):
+    def test_workloads(self):
+        fixtures = {p.parent.name for p in Path(__file__).parent.glob("*/main.go")}
+        names = [name for name, _ in measure.WORKLOADS]
+        self.assertCountEqual(names, fixtures)
+        for name, count in measure.WORKLOADS:
+            self.assertGreater(count, 0, name)
+
     def test_order(self):
         modes = ("ordinary", "stock", "ownership")
         orders = [tuple(measure.run_order(modes, i)) for i in range(6)]

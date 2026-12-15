@@ -268,7 +268,7 @@ func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dire
 	for _, d := range dst {
 		p, ok := d.(*ir.Name)
 		if !ok || !ir.IsBlank(p) && !wordValue(p.Type()) {
-			reject(d, "channel receive requires named scalar destinations")
+			reject(d, "channel receive requires named value destinations")
 			return n
 		}
 		c.write(p)

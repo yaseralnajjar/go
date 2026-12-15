@@ -7,11 +7,26 @@ package ownership_test
 import (
 	"internal/testenv"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestPointerTableRelease(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
+		{"packed replacement", `
+ type Key struct{Class int8; ID int32}
+ m:=make(map[Key]*leaf.Page)
+ k:=Key{-128,2}
+ m[k]=leaf.New(1)
+ m[Key{-128,2}]=leaf.New(2)
+ m[Key{-127,2}]=leaf.New(3)
+ if v,ok:=m[k];ok{n:=v[0];delete(m,k);if n==2&&len(m)==1{println("pass")}}`, "1 2 -1 3 -2 write -3"},
+		{"packed unwind", `
+ defer func(){if recover()!=nil{println("pass")}}()
+ m:=make(map[[2]int16]*leaf.Page)
+ k:=[2]int16{-1,2}
+ m[k]=leaf.New(1)
+ m[[2]int16{-1,2}]=fail()`, "1 2 -2 write -1"},
 		{"partial literal", `
 	defer func(){if recover()!=nil{println("pass")}}()
 	k:=1
@@ -61,7 +76,7 @@ func TestPointerTableRelease(t *testing.T) {
 			src := `package main
 import "example.org/check/leaf"
 func main(){` + tc.body + "}\n"
-			if tc.name == "failure" || tc.name == "partial literal" {
+			if strings.Contains(tc.body, "fail()") {
 				src += `func fail()*leaf.Page{p:=leaf.New(2);if p[0]==2{panic(1)};return p}`
 			}
 			write(t, dir, "main.go", src)

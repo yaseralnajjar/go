@@ -243,14 +243,14 @@ func (c *checker) receivePair(at, channel ir.Node) (ir.Nodes, ir.Node, *ir.Name)
 	word := typecheck.TempAt(pos, c.fn, types.Types[types.TUINT64])
 	ok := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
 	body := c.checkedExchange(pos, word, call, ok)
-	return body, UnpackScalar(word, channel.Type().Elem()), ok
+	return body, UnpackWord(word, channel.Type().Elem()), ok
 }
 
 func (c *checker) commaReceive(n *ir.AssignListStmt, channel ir.Node) ir.Node {
 	for _, dst := range n.Lhs {
 		x, ok := dst.(*ir.Name)
 		if !ok || !ir.IsBlank(x) && !wordValue(x.Type()) {
-			reject(n, "shared receive requires named scalar destinations")
+			reject(n, "shared receive requires named value destinations")
 			return n
 		}
 		c.write(x)

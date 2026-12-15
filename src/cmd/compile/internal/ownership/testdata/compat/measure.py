@@ -15,6 +15,106 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "slices.Equal on a named slice receiver": (
+        "slices",
+        """type Bytes []byte
+        func (b Bytes) Same(v []byte) bool {return slices.Equal(b,v)}
+        func check() bool {
+            b:=Bytes{4,6,8}
+            return b.Same(b) && !b.Same(b[1:])
+        }""",
+        "check()",
+    ),
+    "strings.HasPrefix on a named snapshot": (
+        "strings",
+        """type Line string
+        func (s Line) Tagged() bool {return strings.HasPrefix(string(s),"name=")}
+        func check() bool {
+            b:=[]byte("name=value")
+            s:=Line(b)
+            b[0]='X'
+            return s.Tagged() && !s[1:].Tagged()
+        }""",
+        "check()",
+    ),
+    "maps.Copy and Equal with packed keys": (
+        "maps",
+        """type key struct{ Code int8; ID uint32 }
+        func check() bool {
+            a:=map[key][2]int16{{-128,3}:{-1,2},{-127,3}:{1,-2}}
+            b:=map[key][2]int16{{-127,3}:{0,0}}
+            maps.Copy(b,a)
+            if !maps.Equal(a,b){return false}
+            delete(a,key{-128,3})
+            return !maps.Equal(a,b) && b[key{-128,3}][0]== -1
+        }""",
+        "check()",
+    ),
+    "exp/maps.Copy and Equal with array keys": (
+        "golang.org/x/exp/maps",
+        """type key [2]int32
+        func check() bool {
+            a:=map[key]int{{-1,0}:42,{0,-1}:13}
+            b:=make(map[key]int)
+            maps.Copy(b,a)
+            if !maps.Equal(a,b){return false}
+            b[key{-1,0}]++
+            return !maps.Equal(a,b) && b[key{-1,0}]==43 && a[key{-1,0}]==42
+        }""",
+        "check()",
+    ),
+    "maps.Copy and Equal with packed records": (
+        "maps",
+        """type row struct{ Tag uint16; Code int8; Ready bool; Value int32 }
+        func check() bool {
+            a:=map[int]row{1:{7,-1,false,2147483647},2:{42,-128,true,-2147483648}}
+            b:=make(map[int]row)
+            maps.Copy(b,a)
+            if !maps.Equal(a,b){return false}
+            b[1]=a[2]
+            return !maps.Equal(a,b) && a[1].Tag==7 && b[1].Ready
+        }""",
+        "check()",
+    ),
+    "exp/maps.Copy and Equal with packed arrays": (
+        "golang.org/x/exp/maps",
+        """type pair [2]uint32
+        func check() bool {
+            a:=map[string]pair{"one":{0,4294967295},"two":{1,2}}
+            b:=map[string]pair{"one":{1,2}}
+            maps.Copy(b,a)
+            if !maps.Equal(a,b){return false}
+            delete(a,"one")
+            return !maps.Equal(a,b) && b["one"][1]==4294967295
+        }""",
+        "check()",
+    ),
+    "constraints.Integer packed channel": (
+        "golang.org/x/exp/constraints",
+        """type pair[T constraints.Integer] struct{ A,B T }
+        func roundTrip[T constraints.Integer](a,b T)bool{
+            c:=make(chan pair[T],1)
+            c<-pair[T]{a,b}
+            x:=<-c
+            return x.A==a && x.B==b
+        }""",
+        "roundTrip(int32(-1),2147483647) && roundTrip(uint16(65535),0)",
+    ),
+    "constraints.Integer nested link initialization": (
+        "golang.org/x/exp/constraints",
+        """type link[T constraints.Integer] struct{ item *T; next *link[T] }
+        func fold[T constraints.Integer](a,b,c T) T {
+            h:=&link[T]{new(a), &link[T]{new(b), &link[T]{new(c),nil}}}
+            var s T
+            for h!=nil {
+                old:=h
+                h=old.next
+                s=s*10+*old.item
+            }
+            return s
+        }""",
+        "fold(uint64(3),1,4)==314 && fold(int8(-1),2,3)==-77",
+    ),
     "io.Reader parameter pairs": (
         "io",
         """type a int

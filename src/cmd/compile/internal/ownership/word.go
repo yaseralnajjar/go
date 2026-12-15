@@ -53,12 +53,16 @@ func UnpackScalar(word ir.Node, t *types.Type) ir.Node {
 // EmptyStruct reports whether a channel signal or set member needs no payload.
 func EmptyStruct(t *types.Type) bool { return t != nil && t.IsStruct() && t.NumFields() == 0 }
 
-func wordValue(t *types.Type) bool { return scalar(t) || EmptyStruct(t) }
+func wordValue(t *types.Type) bool { return scalar(t) || EmptyStruct(t) || aggregateWord(t) }
 
 // Only a literal or a local name can be omitted from the packed word.
 // Reject projections and calls even on losing select arms. Their
 // evaluation could panic or have effects.
 func (c *checker) wordOperand(v ir.Node) {
+	if aggregateWord(v.Type()) {
+		c.copyOperand(v)
+		return
+	}
 	if !EmptyStruct(v.Type()) {
 		c.value(v)
 		return

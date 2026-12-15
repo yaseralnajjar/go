@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
 	"cmd/internal/src"
 	"testing"
 )
@@ -162,6 +163,93 @@ func FuzzFlowGrowth(f *testing.F) {
 					s.at = int(j)
 					queue = append(queue, s)
 				}
+			}
+		}
+	})
+}
+
+// Compare all graph paths with straight-line execution from each
+// possible case. Only an explicit fallthrough executes another body.
+func FuzzSwitchFlow(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("switch.flow", "flow")
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), types.Types[types.TINT])
+	f.Add([]byte{1, 1, 2, 3}, uint8(1))
+	f.Add([]byte{0, 1, 3, 1, 0}, uint8(5))
+	f.Add([]byte{1, 1, 1, 1, 1}, uint8(0))
+	f.Fuzz(func(t *testing.T, steps []byte, def uint8) {
+		if len(steps) == 0 || len(steps) > 24 {
+			return
+		}
+		d := int(def) % (len(steps) + 1)
+		cases := make([]*ir.CaseClause, len(steps))
+		for i, step := range steps {
+			k := ir.NewInt(pos, int64(i))
+			body := ir.Nodes{ir.NewAssignStmt(pos, x, k)}
+			switch step & 3 {
+			case 1:
+				if i+1 < len(steps) {
+					body.Append(ir.NewBranchStmt(pos, ir.OFALL, nil))
+				}
+			case 2:
+				body.Append(ir.NewBranchStmt(pos, ir.OBREAK, nil))
+			case 3:
+				body.Append(ir.NewReturnStmt(pos, nil))
+			}
+			list := ir.Nodes{k}
+			if i == d {
+				list = nil
+			}
+			cases[i] = ir.NewCaseStmt(pos, list, body)
+		}
+		g := newForwardGraph()
+		exit := new(flowPoint)
+		entry := g.stmt(ir.NewSwitchStmt(pos, x, cases), exit, flowTargets{})
+		next := g.forward.next
+		stmt := g.forward.stmt
+		edges := next[entry]
+		want := len(steps)
+		if d == len(steps) {
+			want++
+		}
+		if !g.valid || len(edges) != want {
+			t.Fatalf("%x default %d: %d dispatch edges, want %d", steps, d, len(edges), want)
+		}
+		starts := make(map[ir.Node]*flowPoint)
+		for _, p := range edges {
+			starts[stmt[p]] = p
+		}
+		if len(starts) != want || (starts[nil] == exit) != (d == len(steps)) {
+			t.Fatal("incorrect direct dispatch")
+		}
+		for i, cc := range cases {
+			p := starts[cc.Body[0]]
+			for j := i; ; j++ {
+				if p == nil || stmt[p] != cases[j].Body[0] || len(next[p]) != 1 {
+					t.Fatalf("%x from %d: missing case %d", steps, i, j)
+				}
+				p = next[p][0]
+				switch steps[j] & 3 {
+				case 1:
+					if j+1 < len(steps) {
+						continue
+					}
+				case 2:
+					if stmt[p] != cases[j].Body[1] || len(next[p]) != 1 {
+						t.Fatal("missing break")
+					}
+					p = next[p][0]
+				case 3:
+					if stmt[p] != cases[j].Body[1] || len(next[p]) != 0 {
+						t.Fatal("return reaches a successor")
+					}
+					p = nil
+				}
+				if p != nil && p != exit {
+					t.Fatal("missing switch exit")
+				}
+				break
 			}
 		}
 	})

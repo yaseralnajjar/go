@@ -71,6 +71,13 @@ type mutexAudit struct {
 	calls  map[*ir.CallExpr]bool
 }
 
+// The audit sees all accesses only for a private scalar. A lock in
+// one package cannot establish a discipline for its importers.
+func guardableScalar(x *ir.Name) bool {
+	return x.Class == ir.PEXTERN && x.Sym().Pkg == types.LocalPkg && !types.IsExported(x.Sym().Name) &&
+		!x.Addrtaken() && x.Sym().Linkname == "" && scalar(x.Type())
+}
+
 func auditMutexes(pkg *ir.Package) map[*ir.Name]*ir.Name {
 	a := mutexAudit{
 		uses:   make(map[*ir.Name]int),
@@ -83,7 +90,7 @@ func auditMutexes(pkg *ir.Package) map[*ir.Name]*ir.Name {
 		visit = func(n, parent ir.Node) bool {
 			switch v := n.(type) {
 			case *ir.Name:
-				if v.Op() == ir.ONAME && (packageScalar(v) || mutexType(v.Type())) {
+				if v.Op() == ir.ONAME && (guardableScalar(v) || mutexType(v.Type())) {
 					if decl, ok := parent.(*ir.Decl); ok && decl.X == v {
 						return false
 					}
@@ -178,7 +185,7 @@ func (a *mutexAudit) assignment(lock *ir.Name, n ir.Node) bool {
 		}
 		switch v := n.(type) {
 		case *ir.Name:
-			if packageScalar(v) {
+			if guardableScalar(v) {
 				if lock.Class != ir.PEXTERN {
 					return false
 				}

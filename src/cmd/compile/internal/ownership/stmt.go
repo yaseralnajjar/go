@@ -190,6 +190,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 	c.loops = append(c.loops, loopScope{depth: c.depth, firstOwner: len(c.heap), defers: defers, rangeRoot: root})
 	switch n := n.(type) {
 	case *ir.ForStmt:
+		c.loops[len(c.loops)-1].label = n.Label
 		// Check the post statement under the same backedge rule as the
 		// body. Replacing a slot preserves it. Consuming a separate
 		// enclosing owner would leave the next iteration without one.
@@ -216,6 +217,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 			c.indices = append(c.indices, indexFact{lo, nil})
 		}
 	case *ir.RangeStmt:
+		c.loops[len(c.loops)-1].label = n.Label
 		c.loopLengths(n)
 		mark := c.markBounds()
 		c.rangeLengths(n)
@@ -282,6 +284,12 @@ func (c *checker) copyOperand(n ir.Node) {
 		return
 	}
 	if smallAggregate(n.Type()) {
+		// A selected comma-ok receive can leave an identity
+		// conversion around the value temporary in its winning arm.
+		if conv, ok := n.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVNOP && len(conv.Init()) == 0 && types.Identical(conv.X.Type(), conv.Type()) {
+			c.copyOperand(conv.X)
+			return
+		}
 		if c.readTable(n) {
 			return
 		}
@@ -454,7 +462,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 		}
 		if name, ok := n.X.(*ir.Name); ok {
-			if c.fn.IsPackageInit() && (privateTable(name) && constantTable(n.Y) || c.tables[name] != nil && name.Defn == n) {
+			if c.fn.IsPackageInit() && (privateTable(name) && constantTable(n.Y) || (c.tables[name] != nil || packageText(name)) && name.Defn == n) {
 				return n
 			}
 			if p := c.stored[name]; p != nil && n == p.Definition {
@@ -684,19 +692,13 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		if c.workers.stackLoops[n] {
 			return withCycleStacks(n)
 		}
+	case *ir.LabelStmt:
+		// The frontend binds structured labels to their statements.
+		// Goto remains unsupported, so labels introduce no extra edges.
+		return n
 	case *ir.BranchStmt:
-		var first int
-		switch {
-		case n.Label != nil || n.Op() != ir.OBREAK && n.Op() != ir.OCONTINUE:
-			reject(n, "unsupported branch")
-			return n
-		case n.Op() == ir.OBREAK && c.switchScope != nil && c.switchScope.loops == len(c.loops):
-			c.switchScope.join(c)
-			first = c.switchScope.firstOwner
-		case len(c.loops) != 0:
-			c.loopEdge(n)
-			first = c.loops[len(c.loops)-1].firstOwner
-		default:
+		first, ok := c.branch(n)
+		if !ok {
 			reject(n, "unsupported branch")
 			return n
 		}
@@ -791,7 +793,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			c.mapMutation(n.Args[0])
 			c.localMap(n.Args[0])
 			c.mapMetadata(n.Args[0], &n.RType)
-			c.value(n.Args[1])
+			c.wordOperand(n.Args[1])
 			return n
 		}
 		if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {
@@ -821,4 +823,34 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		reject(n, "unsupported statement "+n.Op().String())
 	}
 	return n
+}
+
+// A branch releases the suffix acquired since entry to its actual
+// target. Intervening scopes are left without joining their normal
+// exits. A plain break chooses the innermost loop or switch.
+func (c *checker) branch(n *ir.BranchStmt) (int, bool) {
+	switch n.Op() {
+	case ir.OBREAK:
+		for s := c.switchScope; s != nil; s = s.outer {
+			if n.Label == nil {
+				if s.loops != len(c.loops) {
+					break
+				}
+			} else if n.Label != s.label {
+				continue
+			}
+			s.join(c)
+			return s.firstOwner, true
+		}
+	case ir.OCONTINUE:
+	default:
+		return 0, false
+	}
+	for i := len(c.loops) - 1; i >= 0; i-- {
+		if n.Label == nil || c.loops[i].label == n.Label {
+			c.loopEdge(n, i)
+			return c.loops[i].firstOwner, true
+		}
+	}
+	return 0, false
 }

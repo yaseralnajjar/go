@@ -20,7 +20,7 @@ import (
 // The first probe returns a parallel worker to the primary M. From there
 // until the exchange the queues cannot change.
 func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
-	if sel.Label != nil || len(sel.Cases) == 0 {
+	if len(sel.Cases) == 0 {
 		reject(sel, "unsupported statement SELECT: expected up to 64 shared communications")
 		return sel
 	}
@@ -92,7 +92,7 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 					payload = typecheck.ConvNop(value, types.Types[types.TUNSAFEPTR])
 					word = nil
 				}
-				args := ir.Nodes{handle(), ir.NewInt(cc.Pos(), int64(i)), ir.NewBool(cc.Pos(), value != nil), exchangeWord(cc.Pos(), word), payload}
+				args := ir.Nodes{handle(), ir.NewInt(cc.Pos(), int64(i)), ir.NewBool(cc.Pos(), value != nil), c.exchangeWord(cc.Pos(), word), payload}
 				register.Append(typecheck.Call(cc.Pos(), typecheck.LookupRuntime("ownershipRegister"), args, false))
 			}
 		}
@@ -124,6 +124,7 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		cases[len(cases)-1].List = nil
 	}
 	sw := ir.NewSwitchStmt(pos, tag, cases)
+	sw.Label = sel.Label
 	typecheck.Stmt(sw)
 	c.switchStmt(sw)
 	if len(register) != 0 && base.Errors() == 0 {
@@ -163,7 +164,7 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 		transfer = comm
 	case *ir.AssignListStmt:
 		if comm.Op() != ir.OSELRECV2 || len(comm.Lhs) != 2 || len(comm.Rhs) != 1 {
-			reject(comm, "select requires a scalar receive")
+			reject(comm, "select requires a channel receive")
 			return nil, nil, nil
 		}
 		recv, ok := comm.Rhs[0].(*ir.UnaryExpr)

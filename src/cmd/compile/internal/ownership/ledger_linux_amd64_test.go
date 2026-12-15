@@ -973,3 +973,161 @@ func main(){
 		}
 	}
 }
+
+// A nested link can finish before a later field of the outer node.
+// At a fault, independent operands and the already appended suffix
+// belong to different cleanup paths. Count each payload on retirement.
+func TestChainLiteralUnwind(t *testing.T) {
+	for _, tc := range []struct {
+		name, expr string
+		want       []uint64
+	}{
+		{"first", `&Node{new(11/d),&Node{new(22),nil}}`, nil},
+		{"before link", `&Node{new(11),&Node{new(22),&Node{new(33/d),nil}}}`, []uint64{11, 22}},
+		{"after link", `&Node{next:&Node{new(22),&Node{new(33),nil}},n:new(11/d)}`, []uint64{22, 33}},
+		{"both", `&Node{new(11),&Node{next:&Node{new(33),nil},n:new(22/d)}}`, []uint64{11, 33}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type Node struct{n *int;next *Node}
+func main(){
+	defer func(){if recover()!=nil{println("ok")}}()
+	d:=0
+	h:=`+tc.expr+`
+	if h!=nil{println(*h.n)}
+}`)
+			compareOutputs(t, dir, "ok\n")
+			if len(tc.want) == 0 {
+				checkNoAllocations(t, dir, []byte("ok\n"))
+				return
+			}
+			overlay := ledgerOverlay(t)
+			for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+				if err != nil {
+					t.Fatalf("run: %v %q", err, out[:min(120, len(out))])
+				}
+				seen := make(map[uint64]int)
+				stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+					if g.size == 8 && (v == 11 || v == 22 || v == 33) {
+						seen[v]++
+					}
+				})
+				if err != nil || len(seen) != len(tc.want) {
+					t.Fatalf("retired %v, want %v, stats %+v: %v", seen, tc.want, stats, err)
+				}
+				for _, v := range tc.want {
+					if seen[v] != 1 {
+						t.Fatalf("payload %d released %d times", v, seen[v])
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestChainLiteralLedger(t *testing.T) {
+	dir := setup(t)
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "linkinit", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run: %v %q", err, out[:min(120, len(out))])
+		}
+		// The payloads retire in reverse order within each group of
+		// eight. Storage for the link sequence contains addresses.
+		const base = 1 << 52
+		var count uint64
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+			if g.size == 8 && v >= base {
+				if want := base + (count ^ 7); v != want {
+					t.Fatalf("retired payload %d, want %d", v, want)
+				}
+				count++
+			}
+		})
+		if err != nil || count != 1<<16 {
+			t.Fatalf("retired %d payloads, stats %+v: %v", count, stats, err)
+		}
+		t.Logf("%d payloads, peak %d objects and %d bytes", count, stats.peakObjects, stats.peakBytes)
+	}
+}
+
+func TestChannelWordLedger(t *testing.T) {
+	dir := setup(t)
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "recordchan", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	compareOutputs(t, dir, "ok\n")
+	checkNoAllocations(t, dir, []byte("ok\n"))
+}
+
+// Replacing a packed record does not allocate. Only growth can create
+// another table, and only the old and new tables can be live together.
+func TestMapWordLedger(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		capacity uint64
+		files    []string
+	}{
+		{"recordmap", 4096, []string{"main.go"}},
+		{"meters", 1024, []string{"go.mod", "main.go", "leaf/packet.go"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			for _, file := range tc.files {
+				src, err := os.ReadFile(filepath.Join("testdata", "bench", tc.name, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(t, dir, file, string(src))
+			}
+			checkProfiles(t, dir, "ok\n")
+			checkTableGrowth(t, dir, tc.capacity)
+		})
+	}
+}
+
+func checkTableGrowth(t *testing.T, dir string, limit uint64) {
+	t.Helper()
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run: %v %q", err, out[:min(120, len(out))])
+		}
+		capacity := uint64(1)
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, _ uint64) {
+			// The first eight slots have inline key/value pairs.
+			// Larger tables reserve two nodes and a root per slot.
+			stride := uint64(16)
+			if capacity > 8 {
+				stride = 56
+			}
+			if g.size != stride*capacity {
+				t.Fatalf("retired %+v at capacity %d", g, capacity)
+			}
+			capacity *= 2
+		})
+		if err != nil || capacity != 2*limit || stats.peakObjects != 2 || stats.resizes != 0 || stats.peakBytes != 56*(limit/2+limit) {
+			t.Fatalf("table lifetime %+v, next capacity %d: %v", stats, capacity, err)
+		}
+	}
+}

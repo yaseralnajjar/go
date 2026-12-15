@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
 )
 
 // A flowPoint groups accesses that cannot be separated by a lifetime end.
@@ -300,7 +301,29 @@ func (g *flowGraph) elementStore(as *ir.AssignStmt, store, next *flowPoint) *flo
 
 // Build predecessors in reverse source order. The two branch targets
 // describe the innermost breakable statement and loop, respectively.
-type flowTargets struct{ brk, cont *flowPoint }
+type flowTargets struct {
+	brk, cont *flowPoint
+	named     *flowLabel
+}
+
+type flowLabel struct {
+	label     *types.Sym
+	brk, cont *flowPoint
+	outer     *flowLabel
+}
+
+// A switch shadows break but inherits the current loop's continue.
+// Only explicitly labeled statements need a separate lookup entry.
+func (t flowTargets) enter(label *types.Sym, brk, cont *flowPoint) flowTargets {
+	if label != nil {
+		t.named = &flowLabel{label, brk, cont, t.named}
+	}
+	t.brk = brk
+	if cont != nil {
+		t.cont = cont
+	}
+	return t
+}
 
 func (g *flowGraph) list(body ir.Nodes, next *flowPoint, targets flowTargets) *flowPoint {
 	for i := len(body) - 1; i >= 0; i-- {
@@ -337,7 +360,7 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		if n.Post != nil {
 			post = g.stmt(n.Post, head, targets)
 		}
-		g.edge(p, g.list(n.Body, post, flowTargets{next, post}))
+		g.edge(p, g.list(n.Body, post, targets.enter(n.Label, next, post)))
 		if n.Cond != nil {
 			g.edge(p, next)
 		}
@@ -358,7 +381,7 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		}
 		g.edge(p, next)
 		head := g.evaluation(p)
-		g.edge(p, g.list(n.Body, head, flowTargets{next, head}))
+		g.edge(p, g.list(n.Body, head, targets.enter(n.Label, next, head)))
 		// The range expression runs only once, before the first test.
 		init := new(flowPoint)
 		g.record(init, n.X)
@@ -372,19 +395,40 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 			for _, v := range cc.List {
 				g.record(p, v)
 			}
-			g.edge(p, g.list(cc.Body, next, flowTargets{next, targets.cont}))
+		}
+		// Fallthrough enters the next body without testing its case
+		// expressions. A break always targets the switch exit.
+		targets = targets.enter(n.Label, next, nil)
+		var following *flowPoint
+		for i := len(n.Cases) - 1; i >= 0; i-- {
+			body, branch := switchBody(n.Cases, i)
+			exit := next
+			if branch != nil {
+				exit = following
+			}
+			following = g.list(body, exit, targets)
+			g.edge(p, following)
 		}
 		if !hasDefault {
 			g.edge(p, next)
 		}
 	case *ir.SelectStmt:
+		targets = targets.enter(n.Label, next, nil)
 		for _, cc := range n.Cases {
 			g.record(p, cc.Comm)
-			g.edge(p, g.list(cc.Body, next, flowTargets{next, targets.cont}))
+			g.edge(p, g.list(cc.Body, next, targets))
 		}
 	case *ir.BranchStmt:
 		if n.Label != nil {
-			g.valid = false
+			l := targets.named
+			for l != nil && l.label != n.Label {
+				l = l.outer
+			}
+			if l == nil || n.Op() == ir.OCONTINUE && l.cont == nil {
+				g.valid = false
+				return p
+			}
+			targets.brk, targets.cont = l.brk, l.cont
 		}
 		switch n.Op() {
 		case ir.OBREAK:

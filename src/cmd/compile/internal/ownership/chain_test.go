@@ -301,3 +301,126 @@ func main(){
 }`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+func TestChainLiteral(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"literal owners", `type Value struct{ n int };type Link struct{ value *Value; next *Link }
+var n=3
+func inc()int{n++;return n}
+func main(){
+h:=&Link{&Value{n}, &Link{&Value{n}, &Link{&Value{inc()},nil}}}
+for h!=nil{println(h.value.n);h=h.next}
+}`, "4\n4\n4\n"},
+		{"initialized owners", `type Link struct{ value *int; next *Link }
+var n=3
+func inc()int{n++;return n}
+func main(){
+h:=&Link{new(n), &Link{new(n), &Link{new(inc()),nil}}}
+for h!=nil{println(*h.value);h=h.next}
+}`, "3\n3\n4\n"},
+		{"late reads", `type Link struct{ value int; next *Link; tag int }
+var n=3
+func inc()int{n++;return n}
+func main(){
+h:=&Link{n, &Link{n, &Link{n,nil,inc()}, inc()}, n}
+for h!=nil{println(h.value,h.tag);h=h.next}
+}`, "5 5\n5 5\n5 4\n"},
+		{"zero", `type Node struct{n int;next *Node}
+func main(){h:=&Node{};if h!=nil&&h.n==0{println("ok")}}`, "ok\n"},
+		{"next", `type Node struct{n int;next *Node}
+func main(){var h *Node=&Node{1,&Node{2,&Node{3,nil}}};n:=0;for h!=nil{n=10*n+h.n;h=h.next};println(n)}`, "123\n"},
+		{"keyed", `type Node struct{n int;next *Node;b int}
+func mark(i int)int{println(i);return i}
+func main(){
+	h:=&Node{b:mark(1),next:&Node{n:mark(2),next:&Node{n:mark(3)},b:mark(4)},n:mark(5)}
+	for h!=nil{println(h.n,h.b);h=h.next}
+}`, "1\n2\n3\n4\n5\n5 1\n2 4\n3 0\n"},
+		{"owners", `type Node struct{n *int;next *Node}
+func main(){h:=&Node{new(1),&Node{new(2),nil}};h=&Node{new(3),h};for h!=nil{println(*h.n);h=h.next}}`, "3\n1\n2\n"},
+		{"generic", `type Node[T any] struct{n T;next *Node[T]}
+func main(){h:=&Node[int]{n:2,next:&Node[int]{n:1}};for p:=h;p!=nil;p=p.next{println(p.n)}}`, "2\n1\n"},
+		{"nil", `type Node struct{n int;next *Node}
+func main(){var h *Node=nil;h=&Node{1,h};if h!=nil{println(h.n)}}`, "1\n"},
+		{"multiple", `type Node struct{n int;next *Node}
+func main(){a:=&Node{n:1};b:=&Node{n:2};if a!=nil&&b!=nil{println(a.n+b.n)}}`, "3\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.src)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestChainLiteralReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"existing suffix", `a:=&Node{n:new(1)};h:=&Node{new(2),a};_=h==nil`},
+		{"move twice", `p:=new(1);h:=&Node{p,&Node{p,nil}};_=h==nil`},
+		{"use after move", `p:=new(1);h:=&Node{p,nil};*p++;_=h==nil`},
+		{"borrowed", `x:=1;h:=&Node{&x,nil};_=h==nil`},
+		{"nil leaf", `h:=&Node{new(1),&Node{}};_=h==nil`},
+		{"capture", `h:=&Node{new(1),nil};defer func(){_=h==nil}()`},
+		{"interior", `h:=&Node{new(1),nil};if h!=nil{p:=&h.n;_=*p}`},
+		{"cycle", `h:=&Node{new(1),nil};if h!=nil{h.next=h}`},
+		{"reassignment", `h:=&Node{new(1),nil};h=&Node{new(2),nil};_=h==nil`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\ntype Node struct{n *int;next *Node}\nfunc main(){"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// Vary the position of a global read, a call that changes it, and the
+// recursive link independently at each level. Compare the full trace
+// with the same Go compiler and optimization settings.
+func TestChainLiteralOrder(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString(`package main
+type link struct{a,b int;next *link}
+var seq int
+func mark(i int)int{seq=seq*10+i;return seq}
+`)
+	orders := [...]string{"abn", "anb", "ban", "bna", "nab", "nba"}
+	const count = 6 * 6 * 6
+	for i := range count {
+		literal := "nil"
+		k := i
+		for depth := 3; depth > 0; depth-- {
+			fields := make([]string, 0, 3)
+			for _, name := range orders[k%len(orders)] {
+				switch name {
+				case 'a':
+					fields = append(fields, fmt.Sprintf("a:mark(%d)", depth))
+				case 'b':
+					fields = append(fields, "b:seq")
+				case 'n':
+					fields = append(fields, "next:"+literal)
+				}
+			}
+			literal = "&link{" + strings.Join(fields, ",") + "}"
+			k /= len(orders)
+		}
+		fmt.Fprintf(&src, "func test%d(){seq=0;h:=%s;for h!=nil{println(h.a,h.b);h=h.next}}\n", i, literal)
+		fmt.Fprintf(&main, "test%d()\n", i)
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", src.String()+"func main(){\n"+main.String()+"}\n")
+	for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+		if got := compareAppendOutput(t, dir, flags...); strings.Count(got, "\n") != 3*count {
+			t.Fatalf("incomplete trace: %q", got)
+		}
+	}
+}
+
+func TestChainLiteralRejectMixedOrder(t *testing.T) {
+	for _, expr := range []string{`&Node{&T{1},&Node{new(T),nil}}`, `&Node{new(T),&Node{&T{1},nil}}`} {
+		dir := setup(t)
+		write(t, dir, "main.go", `package main
+type T struct{value int}
+type Node struct{n *T;next *Node}
+func main(){h:=`+expr+`;if h!=nil{println(h.n.value)}}`)
+		rejectProfiles(t, dir)
+	}
+}

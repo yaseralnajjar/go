@@ -16,6 +16,7 @@ func main() {`
 
 func TestChannelSignal(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"nonempty", `c:=make(chan struct{n int},1);c<-struct{n int}{1};close(c);x,ok:=<-c;y,more:=<-c;if ok&&x.n==1&&!more&&y.n==0{println("pass")}`},
 		{"private", `c:=make(chan struct{},1);c<-struct{}{};<-c;println("pass")`},
 		{"closed private", `c:=make(chan Signal,2);c<-Signal{};close(c);_,a:=<-c;_,b:=<-c;if a&&!b{println("pass")}`},
 		{"shared", `c:=make(chan struct{});go signal(c);<-c;println("pass")`},
@@ -49,7 +50,7 @@ func TestChannelSignalReject(t *testing.T) {
 		{"pointer", `c:=make(chan Signal);go func(){<-c}();p:=new(Signal);c<-*p`},
 		{"send after close", `c:=make(chan Signal,1);close(c);c<-Signal{}`},
 		{"overfull", `c:=make(chan Signal,1);c<-Signal{};c<-Signal{}`},
-		{"nonempty", `c:=make(chan struct{n int},1);c<-struct{n int}{1}`},
+		{"pointer field", `c:=make(chan struct{p *int},1);c<-struct{p *int}{new(int)}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

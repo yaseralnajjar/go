@@ -215,6 +215,23 @@ func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	return found
 }
 
+// A slice receiver may read or modify elements without observing
+// capacity. Keep this fact separate from read-only access. Restrict the
+// method to a single header so the proof applies only to argument zero.
+func sliceReceiverOnly(fn *ir.Func) bool {
+	sig := fn.Type()
+	recv := sig.Recv()
+	if recv == nil || !view(recv.Type) || !scalarResults(sig) {
+		return false
+	}
+	for _, p := range sig.Params() {
+		if !scalar(p.Type) {
+			return false
+		}
+	}
+	return true
+}
+
 type capacityProofs map[*ir.Name]bool
 
 func capacityTarget(call *ir.CallExpr) *ir.Func {
@@ -240,7 +257,7 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 		return typecheck.Target.OwnershipSummaries[fn].ElementsOnly && fn.Type().RecvParams()[i].Type.IsSlice()
 	}
 	p, ok := fn.Type().RecvParams()[i].Nname.(*ir.Name)
-	if !ok || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) && !stringList(p.Type()) {
+	if !ok || p == nil || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) && !stringList(p.Type()) {
 		return false
 	}
 	if yes, seen := checked[p]; seen {

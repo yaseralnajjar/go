@@ -106,7 +106,7 @@ func Check(pkg *ir.Package) {
 	}
 	tables := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	for _, n := range pkg.Externs {
-		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageScalar(n) && !atomicGlobal(n) && !syncCell(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageValue(n) && !packageText(n) && !atomicGlobal(n) && !syncCell(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
 			reject(n, "package variables are unsupported")
 		}
 	}
@@ -164,11 +164,12 @@ func Check(pkg *ir.Package) {
 				saveSummary(pkg, fn, ir.OwnershipSummary{Result: freshResult})
 				return
 			}
+			// Chain literals introduce pointer appends and initialized owners.
+			lowerChains(fn)
 			lowerPointerBatches(fn)
 			lowerInitializedNew(fn)
 			lowerLocalClones(fn)
 			lowerReduction(pkg, fn)
-			lowerChains(fn)
 			var plan ownerSlotPlan
 			lowerLocalRecords(fn, promoted, &plan)
 			foldMapAliases(fn)
@@ -637,6 +638,7 @@ type checker struct {
 }
 
 type loopScope struct {
+	label             *types.Sym
 	carried           map[*ir.Name]carriedOwner
 	depth, firstOwner int
 	rangeRoot         *ir.Name // backing array borrowed for the entire iteration

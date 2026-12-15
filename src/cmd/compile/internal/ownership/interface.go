@@ -301,9 +301,13 @@ func localInterfaceType(t *types.Type, errorResults bool) bool {
 	return hasError == errorResults
 }
 
+func interfaceSource(n ir.Node, iface *types.Type) ir.Node {
+	return concreteArgument(n, iface, false)
+}
+
 // Discard only the frontend's static conversion metadata for this exact pair
 // of types. In particular, no dictionary load or initializer disappears.
-func interfaceSource(n ir.Node, iface *types.Type) ir.Node {
+func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 	conv, ok := n.(*ir.ConvExpr)
 	if !ok || conv.Op() != ir.OCONVIFACE || !types.Identical(conv.Type(), iface) ||
 		len(conv.Init()) != 0 || conv.ElemRType != nil || conv.ElemElemRType != nil {
@@ -317,6 +321,14 @@ func interfaceSource(n ir.Node, iface *types.Type) ir.Node {
 			return nil
 		}
 		base = t.Elem()
+	} else if view(t) || t.IsString() {
+		// Specialization removes the box before loan analysis. Keep the
+		// original header visible to that analysis. Saving it in a local
+		// interface would require tracking the backing owner per slot.
+		x, ok := conv.X.(*ir.Name)
+		if !immediate || !ok || len(x.Init()) != 0 || x.Addrtaken() || x.AutoTemp() || x.IsClosureVar() || x.Class != ir.PAUTO && x.Class != ir.PPARAM {
+			return nil
+		}
 	} else if !wordValue(t) && !smallAggregate(t) {
 		return nil
 	}

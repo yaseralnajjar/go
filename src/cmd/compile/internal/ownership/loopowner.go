@@ -46,11 +46,11 @@ func (c *checker) carry(p *ir.Name, depth, slot int) bool {
 
 // Check explicit continues and implicit backedges alike. Breaks from
 // switches and selects have their own join and never arrive here.
-func (c *checker) loopEdge(at ir.Node) {
+func (c *checker) loopEdge(at ir.Node, i int) {
 	if c.dead {
 		return
 	}
-	l := &c.loops[len(c.loops)-1]
+	l := &c.loops[i]
 	for p, state := range l.carried {
 		if c.live[p] == state.depth {
 			continue
@@ -65,7 +65,7 @@ func (c *checker) loopEdge(at ir.Node) {
 }
 
 func (c *checker) loopExit(n ir.Node) {
-	c.loopEdge(n)
+	c.loopEdge(n, len(c.loops)-1)
 	l := &c.loops[len(c.loops)-1]
 	for p, state := range l.carried {
 		if state.lost {

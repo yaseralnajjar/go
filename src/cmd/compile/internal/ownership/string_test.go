@@ -110,3 +110,63 @@ func main(){
 }`)
 	checkProfiles(t, dir, "evaluated\ncaught\nsecond\nsecond\nfirst\nfirst\nfirst\nfirst\n")
 }
+
+func TestPackageText(t *testing.T) {
+	const leaf = `package leaf
+type Label string
+var Caption Label="Go"+"!"
+var Empty string
+var greeting="hello"
+func Greeting() string{return greeting}
+func Emit(c chan int){ c<-len(Caption)+len(greeting) }
+`
+	for _, tc := range []struct{ name, src, want string }{
+		{"import", `import "example.org/check/leaf"
+func main(){println(leaf.Caption, len(leaf.Empty),leaf.Greeting())}`, "Go! 0 hello\n"},
+		{"local", `var tag="go"
+var empty string
+func read() string {return tag}
+func main(){s:=read();println(s,len(empty))}`, "go 0\n"},
+		{"worker", `import "example.org/check/leaf"
+func count(c chan int){c<-len(leaf.Caption)+len(leaf.Empty)}
+func main(){c:=make(chan int);go count(c);go leaf.Emit(c);a:=<-c;b:=<-c;println(a+b)}`, "11\n"},
+		{"init", `import "example.org/check/leaf"
+var number=len(leaf.Caption)
+func init(){println(leaf.Caption)}
+func main(){println(number)}`, "Go!\n3\n"},
+		{"table", `var msg="ok"
+var table=[]uint8{1,2,3}
+func main(){println(msg,table[1])}`, "ok 2\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", leaf)
+			write(t, dir, "main.go", "package main\n"+tc.src)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestPackageTextReject(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"init write", `var T string;func init(){T="b"};func main(){println(T)}`},
+		{"address", `var T="a";func main(){p:=&T;println(*p)}`},
+		{"tuple", `var T="a";func main(){x:="b";T,x=x,T;println(x)}`},
+		{"dynamic", `func text()string{return "s"};var T=text();func main(){println(T)}`},
+		{"owned", `var T string;func main(){b:=[]byte{1,2};T=string(b);println(T)}`},
+		{"imported write", `import "example.org/check/leaf"
+func main(){leaf.T="b"}`},
+		{"imported address", `import "example.org/check/leaf"
+func main(){p:=&leaf.T;*p="b"}`},
+		{"imported worker", `import "example.org/check/leaf"
+func run(c chan int){leaf.T="b";c<-1}
+func main(){c:=make(chan int);go run(c);<-c}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf;var T="a"`)
+			write(t, dir, "main.go", "package main\n"+tc.src)
+			rejectProfiles(t, dir)
+		})
+	}
+}

@@ -37,8 +37,7 @@ type fixedAudit struct {
 	slots       map[*ir.Name]int            // cleanup position of a moved allocation
 	defined     map[*ir.Name]bool
 	exits       int
-	loops       []int // live prefix preserved by break and continue
-	switchScope *switchExit
+	targets     []frameTarget
 	problem     string
 	at          ir.Node
 }
@@ -360,12 +359,12 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			}
 		}
 		switch n.Op() {
-		case ir.ORETURN, ir.OBREAK, ir.OCONTINUE, ir.OBLOCK, ir.OIF, ir.OFOR, ir.ORANGE, ir.OSWITCH, ir.OSELECT:
+		case ir.ORETURN, ir.OBREAK, ir.OCONTINUE, ir.OFALL, ir.OLABEL, ir.OBLOCK, ir.OIF, ir.OFOR, ir.ORANGE, ir.OSWITCH, ir.OSELECT:
 			if a.statements[n] != parent {
 				a.fail(n, "allocation frame control flow outside an audited statement list")
 				return false
 			}
-		case ir.OINLCALL, ir.OGO, ir.ODEFER, ir.OSEND, ir.ORECV, ir.OMAKECHAN, ir.OCLOSE:
+		case ir.OINLCALL, ir.OGOTO, ir.OGO, ir.ODEFER, ir.OSEND, ir.ORECV, ir.OMAKECHAN, ir.OCLOSE:
 			a.fail(n, "unverified control flow in allocation frame")
 			return false
 		}
@@ -382,7 +381,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			}
 			return a.children(n, s.Body, s.Else)
 		case *ir.SwitchStmt:
-			if s.Label != nil || len(s.Compiled) != 0 || s.Tag != nil && !scalar(s.Tag.Type()) {
+			if len(s.Compiled) != 0 || s.Tag != nil && !scalar(s.Tag.Type()) {
 				a.fail(s, "invalid switch in allocation frame")
 				return false
 			}
@@ -723,10 +722,10 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				return false
 			}
 		case *ir.ForStmt:
-			a.loop(s.Body, live)
+			a.loop(s.Label, s.Body, live)
 		case *ir.RangeStmt:
-			a.loop(s.Body, live)
-		case *ir.Decl, *ir.AssignListStmt, *ir.AssignOpStmt, *ir.CallExpr:
+			a.loop(s.Label, s.Body, live)
+		case *ir.Decl, *ir.AssignListStmt, *ir.AssignOpStmt, *ir.CallExpr, *ir.LabelStmt:
 			// These statements have no control-flow successors of their own.
 		case *ir.BinaryExpr:
 			if s.Op() != ir.OCOPY || !view(s.X.Type()) {
@@ -737,17 +736,13 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				a.fail(n, "unsupported unary statement in allocation frame")
 			}
 		case *ir.BranchStmt:
-			switch {
-			case s.Label != nil || len(s.Init()) != 0 || s.Op() != ir.OBREAK && s.Op() != ir.OCONTINUE:
+			t := a.branch(s)
+			if t == nil || len(s.Init()) != 0 || t.entry > len(live) {
 				a.fail(n, "invalid branch in allocation frame")
-			case s.Op() == ir.OBREAK && a.switchScope != nil && a.switchScope.loops == len(a.loops):
-				a.switchScope.broke = true
-				a.releases(body[:i], live[a.switchScope.entry:], firstFree, n)
-			case len(a.loops) != 0:
-				a.releases(body[:i], live[a.loops[len(a.loops)-1]:], firstFree, n)
-			default:
-				a.fail(n, "missing branch target in allocation frame")
+				return false
 			}
+			t.broke = t.broke || s.Op() == ir.OBREAK
+			a.releases(body[:i], live[t.entry:], firstFree, n)
 			return false
 		case *ir.ReturnStmt:
 			var transferred *ir.Name
@@ -799,10 +794,38 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 	return true
 }
 
-func (a *fixedAudit) loop(body ir.Nodes, live []*ir.Name) {
-	a.loops = append(a.loops, len(live))
+// Independently reconstruct branch destinations from the nesting
+// of the lowered statements. The entry prefix includes any switch
+// or loop initializer but excludes allocations in the body.
+type frameTarget struct {
+	label       *types.Sym
+	entry       int
+	loop, broke bool
+}
+
+func (a *fixedAudit) branch(s *ir.BranchStmt) *frameTarget {
+	if s.Op() != ir.OBREAK && s.Op() != ir.OCONTINUE {
+		return nil
+	}
+	for i := len(a.targets) - 1; i >= 0; i-- {
+		t := &a.targets[i]
+		if s.Label != nil && t.label != s.Label {
+			continue
+		}
+		if s.Op() == ir.OBREAK || t.loop {
+			return t
+		}
+		if s.Label != nil {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (a *fixedAudit) loop(label *types.Sym, body ir.Nodes, live []*ir.Name) {
+	a.targets = append(a.targets, frameTarget{label: label, entry: len(live), loop: true})
 	a.flow(body, live, false)
-	a.loops = a.loops[:len(a.loops)-1]
+	a.targets = a.targets[:len(a.targets)-1]
 }
 
 // releases matches an edge against the exact reverse order of outstanding
@@ -823,24 +846,21 @@ func (a *fixedAudit) releases(body ir.Nodes, live []*ir.Name, firstFree int, at 
 	}
 }
 
-// A continue crosses any intervening switch. A break reaches the
-// innermost switch only if no intervening loop shadows it.
-type switchExit struct {
-	loops, entry int
-	broke        bool
-}
-
 func (a *fixedAudit) switchFlow(n *ir.SwitchStmt, live []*ir.Name) bool {
-	outer := a.switchScope
-	s := &switchExit{loops: len(a.loops), entry: len(live)}
-	a.switchScope = s
+	index := len(a.targets)
+	a.targets = append(a.targets, frameTarget{label: n.Label, entry: len(live)})
 	hasDefault, reachesEnd := false, false
-	for _, clause := range n.Cases {
+	for i, clause := range n.Cases {
 		hasDefault = hasDefault || len(clause.List) == 0
-		if a.flow(clause.Body, live, false) {
+		// Verify all case-local releases before the branch. The
+		// following case has a direct dispatch edge too, so it
+		// always starts with the original outer obligations.
+		body, branch := switchBody(n.Cases, i)
+		if a.flow(body, live, false) && branch == nil {
 			reachesEnd = true
 		}
 	}
-	a.switchScope = outer
-	return !hasDefault || reachesEnd || s.broke
+	broke := a.targets[index].broke
+	a.targets = a.targets[:index]
+	return !hasDefault || reachesEnd || broke
 }

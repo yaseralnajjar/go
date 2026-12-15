@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v57 | Required for wider use |
+| Area | Available in v59 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -19,6 +19,24 @@ The entries below report results at each revision. The original [design assessme
 The [Linux CI run for v53](https://github.com/yaseralnajjar/go/actions/runs/49493168907) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [49538162](https://github.com/yaseralnajjar/go/commit/4953816233a955160cc931842cdc4dc1c7a9b66f). Later revisions require their own runs.
 
 The [Linux CI run for v54](https://github.com/yaseralnajjar/go/actions/runs/49501402563) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [188ae1fb](https://github.com/yaseralnajjar/go/commit/188ae1fb5ae13174435796e2d4ea5e5857b3cef5). Later revisions require their own runs.
+
+The [Linux CI run for v57](https://github.com/yaseralnajjar/go/actions/runs/49528983997) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [c2fec176](https://github.com/yaseralnajjar/go/commit/c2fec176d2cac64d0259dcb0485dbe8df427a587). Later revisions require their own runs.
+
+**Control flow, initialized lists and small records on v59.** The [branch tests](branch_internal_test.go) enumerate destinations through six levels of nesting. A native [release trace](fixedslice_linux_amd64_test.go) checks the order of nine payloads across nested switches, loops and labeled exits. The [flow tests](flow_test.go) exercise direct case dispatch, fallthrough and last uses.
+
+The [package tests](init_test.go) exercise imported values, snapshots before worker launch, indirect state access and attempted aliases. The [string tests](string_test.go) cover header replacement as well as safe reads during initialization and on workers. A lock in one importer cannot certify exclusive access from other packages.
+
+The [list tests](chain_test.go) compare 216 orderings of a global read, a call and a nested link against ordinary Go. The [shared evaluation logic](initializednew.go) keeps a group of plain reads in one parallel assignment. The [ledger](ledger_linux_amd64_test.go) recorded all 65,536 payloads retiring in order, with at most nine objects live. It also checked four different interruptions of a partially initialized list.
+
+During qualification, the list transform claimed two fixed subtrees and a generic record replacement that had previously compiled. [List recognition](chain.go) now requires a nil test on the head or traversal cursor before taking over a recursive literal. The [subtree tests](aggregate_linux_amd64_test.go) check reverse release order on return and unwind. Two earlier rejections of scalar initializers became valid under the package rules. The [updated tests](method_test.go) check initialization count, forbidden aliases and worker access. The [append tests](slice_test.go) now compare labeled exits in main and in a worker, and reject a backward goto.
+
+[Packed keys](mapwordkey_test.go) and [values](aggregateword_test.go) use typed projections at their Go layout offsets. [Channel tests](channelword_test.go) cover losing sends, close, cancellation, imported fields and mixed pointer and value selections. A differential test compares 91 integer layouts as keys, values and messages under ordinary and checked compilation. [Map failure traces](pointermap_linux_amd64_test.go) check that an unsuccessful replacement retains the old owner.
+
+A [named slice or string receiver](namedreceiver_test.go) borrows its data, including through direct and forwarded interface calls. [Call validation](interfaceparam.go) checks the enclosing statement because an unnormalized defer can still lack the delayed-call flag. The [method directory](methodsummary.go) distinguishes observing capacity from mutating an element. [Directory tests](methodsummary_test.go) check all four flag combinations and reject malformed records before publishing any facts. A [native snapshot trace](snapshot_linux_amd64_test.go) follows 8,193 bytes across a mutation, a substring and an imported method call.
+
+The [packet reader](testdata/bench/meters/leaf/packet.go) passes a local byte view to checked methods and updates a borrowed map. The [producer](testdata/bench/meters/main.go) selects between a buffered send and a stop signal. The [ledger](ledger_linux_amd64_test.go) measured peaks of two live allocations and 86,016 bytes across 1,024 keys, and two allocations and 344,064 bytes across 4,096 keys in the [replacement workload](testdata/bench/recordmap/main.go). These are logical allocations. The [channel workload](testdata/bench/recordchan/main.go) exchanged 65,536 records without a logical heap allocation.
+
+Seventeen fuzz targets covering [control flow](flow_test.go), [operand order](operand_internal_test.go), [field retirement](recordretire_internal_test.go), [slice access](pointersliceaudit_test.go), [map effects](mapborrow_internal_test.go), [channel joins](channeljoin_internal_test.go), [view lifetimes](frameview_test.go) and [slice method summaries](methodsummary_test.go) each ran at least 250,000 inputs. Both compiler profiles passed 7,338 tests and subtests without skips. All 164 workloads ran at each GOAMD64 level. A [harness test](testdata/bench/test_measure.py) checks that every fixture has one positive operation count, including the two frame benchmarks that previously ran only through the [dedicated script](testdata/bench/measure_fixed_slices.py) for timing. The 656 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v59-results.json) accepted 80 of 81 programs, including a nested generic list using `constraints.Integer`. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Fresh sends, reader pairs and worker launches on v57.** The [allocation ledger](ledger_linux_amd64_test.go) recorded all 8,192 allocations and releases in 4,096 [selects](testdata/bench/freshselect/main.go). At most three objects and 24 bytes were live in either compiler profile. A panic in the third initializer left exactly two payloads to release in reverse order. The [mapping traces](pointerselect_linux_amd64_test.go) cover cancellation before and after matching, including a scalar winner.
 

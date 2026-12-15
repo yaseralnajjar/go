@@ -10,7 +10,7 @@ import "cmd/compile/internal/ir"
 // The caller encloses the slots and select in a single scope, so losing
 // operands are released even on a break, early return or cancellation.
 func (t *temporaryOwners) selectSends(sel *ir.SelectStmt) ir.Nodes {
-	if sel.Label != nil || len(sel.Init()) != 0 {
+	if len(sel.Init()) != 0 {
 		return nil
 	}
 	fresh := false

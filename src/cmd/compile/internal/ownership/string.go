@@ -17,6 +17,22 @@ import (
 // and must not enter the pointer-free allocator or scalar channel ABI.
 func copyValue(t *types.Type) bool { return scalar(t) || t.IsString() }
 
+// A checked package can expose a string initialized from static data.
+// Imported names have no Defn. The defining package checks the initializer,
+// and no package admits these names as writable string slots or places.
+// Even a worker can therefore copy the header without synchronization.
+func packageText(x *ir.Name) bool {
+	if !x.Type().IsString() || !packageStorage(x) {
+		return false
+	}
+	if x.Defn == nil {
+		return true
+	}
+	as, ok := x.Defn.(*ir.AssignStmt)
+	return ok && as.X == x && len(as.Init()) == 0 && as.Y != nil &&
+		len(as.Y.Init()) == 0 && ir.IsConst(as.Y, constant.String)
+}
+
 func (c *checker) stringSlot(v ir.Node) bool {
 	x, ok := v.(*ir.Name)
 	return ok && x.Type().IsString() && x.Curfn == c.fn && !x.IsClosureVar() &&
@@ -44,7 +60,7 @@ func (c *checker) stringValue(v ir.Node) {
 			c.owner(n)
 			return
 		}
-		if c.stringSlot(n) {
+		if c.stringSlot(n) || packageText(n) {
 			return
 		}
 	case *ir.ConvExpr:

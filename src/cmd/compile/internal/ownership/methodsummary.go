@@ -68,6 +68,13 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 				w.WriteByte(fact.WordOrder)
 			}
 		}
+		if count != 0 && sliceReceiverOnly(fn) {
+			if fact.ElementsOnly {
+				w.WriteByte(1)
+			} else {
+				w.WriteByte(0)
+			}
+		}
 		w.Write(fact.ReadOnly)
 		w.Write(fact.ReceiverFields)
 	}
@@ -126,6 +133,13 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 				}
 				fact.WordOrder = order
 			}
+		}
+		if sliceReceiverOnly(fn) {
+			b, err := r.ReadByte()
+			if err != nil || b > 1 {
+				return errors.New("invalid slice receiver capacity flag")
+			}
+			fact.ElementsOnly = b == 1
 		}
 		bits, err := readBitmap(r, len(params))
 		if err != nil {

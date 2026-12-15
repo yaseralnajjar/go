@@ -10,7 +10,9 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A method may borrow its receiver and arguments for the call. Its
+// A method may borrow its receiver and arguments for the call.
+// A slice or string receiver copies only the header. Its backing
+// storage follows the same loan rules as an explicit argument. The
 // results must be pointer-free values or certified static errors, so
 // no borrow of a receiver can follow it out of the frame.
 func supportedMethod(fn *ir.Func) bool {
@@ -25,7 +27,7 @@ func supportedMethod(fn *ir.Func) bool {
 	base := recv.Type
 	if pointer(base) || recordReceiver(base) {
 		base = base.Elem()
-	} else if !plain(base) {
+	} else if !plain(base) && !view(base) && !base.IsString() {
 		return false
 	}
 	if base.Sym() == nil || base.IsFullyInstantiated() {

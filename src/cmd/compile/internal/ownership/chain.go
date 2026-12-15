@@ -186,26 +186,165 @@ func detachHeads(fn *ir.Func, roots map[*ir.Name]*chain) map[*ir.Name]detachedNo
 	return detached
 }
 
+// A declaration cannot refer to its own new head. Visit fields in
+// source order and append nodes in postorder. A chain has either plain
+// fields or one independent owner per node.
+type chainInitializer struct {
+	literalSnapshots
+	body   ir.Nodes
+	owners bool
+}
+
+func (init *chainInitializer) field(fn *ir.Func, kv *ir.StructKeyExpr) bool {
+	v := kv.Value
+	if !kv.Field.Type.IsPtr() {
+		if v.Op() != ir.OLITERAL || len(v.Init()) != 0 {
+			kv.Value = init.snapshot(fn, v)
+		}
+		return true
+	}
+	// A pointer literal contains a plain payload. Capture that value
+	// with its siblings, then construct its owner. A call or new(value)
+	// instead needs an independent binding at the evaluation point.
+	// Mixing the two plans would move calls across the snapshots.
+	if lit := literalInitializer(v); lit != nil {
+		if init.owners {
+			return false
+		}
+		kv.Value = init.owner(fn, v, lit, &init.body)
+		return true
+	}
+	if init.values != nil {
+		return false
+	}
+	init.owners = true
+	as := ir.NewAssignStmt(v.Pos(), nil, v)
+	kv.Value = bindOwnerSlot(fn, as, kv.Field.Type)
+	init.body.Append(typecheck.Stmt(as))
+	return true
+}
+
+// At a panic, the ordinary cleanup path owns exactly the completed
+// suffix and any field owners still awaiting their append.
+func (c *chain) seed(init *chainInitializer, v ir.Node) bool {
+	if ir.IsNil(v) && len(v.Init()) == 0 {
+		return true
+	}
+	ptr, ok := v.(*ir.AddrExpr)
+	if !ok || ptr.Op() != ir.OPTRLIT || ptr.Prealloc != nil || len(ptr.Init()) != 0 ||
+		!types.Identical(ptr.Type(), c.head.Type()) {
+		return false
+	}
+	lit, ok := ptr.X.(*ir.CompLitExpr)
+	if !ok || lit.Op() != ir.OSTRUCTLIT || lit.Prealloc != nil || len(lit.Init()) != 0 {
+		return false
+	}
+	fn := c.head.Curfn
+	var linked bool
+	for _, elem := range lit.List {
+		kv, ok := elem.(*ir.StructKeyExpr)
+		if !ok || len(kv.Init()) != 0 {
+			return false
+		}
+		if kv.Field == c.link {
+			if !c.seed(init, kv.Value) {
+				return false
+			}
+			kv.Value = c.head
+			linked = true
+			continue
+		}
+		if !init.field(fn, kv) {
+			return false
+		}
+	}
+	if !linked {
+		lit.List.Append(ir.NewStructKeyExpr(v.Pos(), c.link, c.head))
+	}
+	init.body.Append(typecheck.Stmt(ir.NewAssignStmt(v.Pos(), c.head, v)))
+	return true
+}
+
+// A recursive literal alone does not imply a list. A fixed tree can
+// have a single recursive field and still move or replace whole subtrees.
+// Leave those literals to the record checker. Only a nil test on the
+// head or traversal cursor needs a variable-length representation.
+func testedHeads(fn *ir.Func) map[*ir.Name]bool {
+	tested := make(map[*ir.Name]bool)
+	mark := func(x, y ir.Node) {
+		if p, ok := x.(*ir.Name); ok && ir.IsNil(y) {
+			tested[p] = true
+		}
+	}
+	ir.Visit(fn, func(n ir.Node) {
+		switch n := n.(type) {
+		case *ir.BinaryExpr:
+			if n.Op() == ir.OEQ || n.Op() == ir.ONE {
+				mark(n.X, n.Y)
+				mark(n.Y, n.X)
+			}
+		case *ir.ForStmt:
+			if len(n.Init()) != 1 {
+				return
+			}
+			init, ok := n.Init()[0].(*ir.AssignStmt)
+			cond, test := n.Cond.(*ir.BinaryExpr)
+			if ok && test && init.Def && cond.Op() == ir.ONE && cond.X == init.X {
+				mark(init.Y, cond.Y)
+			}
+		}
+	})
+	return tested
+}
+
 func lowerChains(fn *ir.Func) {
 	if fn.IsClosure() || fn.Wrapper() || fn.Dupok() && !fn.Type().HasShape() {
 		return
 	}
 	var roots map[*ir.Name]*chain
-	for _, s := range fn.Body {
+	var tested map[*ir.Name]bool
+	var out ir.Nodes
+	start := 0
+	for i, s := range fn.Body {
 		a, ok := s.(*ir.AssignStmt)
-		if !ok || a.Y != nil {
-			continue
-		}
-		x, ok := a.X.(*ir.Name)
 		if !ok {
 			continue
 		}
-		if c := chainRoot(x); c != nil {
-			if roots == nil {
-				roots = make(map[*ir.Name]*chain)
-			}
-			roots[x] = c
+		x, ok := a.X.(*ir.Name)
+		if !ok || a.Y != nil && (!a.Def || x.Defn != a || a.Y.Op() != ir.OPTRLIT && !ir.IsNil(a.Y)) {
+			continue
 		}
+		if a.Y != nil && a.Y.Op() == ir.OPTRLIT {
+			if tested == nil {
+				tested = testedHeads(fn)
+			}
+			if !tested[x] {
+				continue
+			}
+		}
+		c := chainRoot(x)
+		if c == nil {
+			continue
+		}
+		if roots == nil {
+			roots = make(map[*ir.Name]*chain)
+		}
+		roots[x] = c
+		if a.Y != nil {
+			out.Append(fn.Body[start : i+1]...)
+			var init chainInitializer
+			if !c.seed(&init, a.Y) {
+				reject(a, "chain initializer requires a private literal ending in nil with consistent payload construction")
+				return
+			}
+			init.emit(&out)
+			out.Append(init.body...)
+			a.Y = nil
+			start = i + 1
+		}
+	}
+	if out != nil {
+		fn.Body = append(out, fn.Body[start:]...)
 	}
 	if len(roots) == 0 {
 		return

@@ -116,18 +116,22 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 		}
 	case *ir.CallExpr:
 		fn := directTarget(x)
-		if plan.templates[fn] && !interfaceCall(x, fn.Type().NumParams()) {
+		e := plan.entries[fn]
+		if (plan.templates[fn] || e != nil) && !interfaceCall(x, parent, fn.Type().NumParams()) {
 			return true
 		}
-		if e := plan.entries[fn]; e != nil && !e.collect(x, plan.formals) {
+		if e != nil && !e.collect(x, plan.formals) {
 			return true
 		}
 	}
 	return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return plan.invalid(child, n, parent) })
 }
 
-func interfaceCall(call *ir.CallExpr, arity int) bool {
-	if call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 || len(call.Args) != arity {
+func interfaceCall(call *ir.CallExpr, parent ir.Node, arity int) bool {
+	// An unnormalized defer can still have GoDefer clear. The deferred
+	// call saves its operands, even when its ordinary result is empty.
+	delayed, _ := parent.(*ir.GoDeferStmt)
+	if delayed != nil && delayed.Call == call || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 || len(call.Args) != arity {
 		reject(call, "interface arguments require a direct synchronous call")
 		return false
 	}
@@ -135,9 +139,6 @@ func interfaceCall(call *ir.CallExpr, arity int) bool {
 }
 
 func (e *interfaceEntry) collect(call *ir.CallExpr, formals map[*ir.Name]*interfaceParam) bool {
-	if !interfaceCall(call, len(e.params)) {
-		return false
-	}
 	for i, a := range call.Args {
 		x, _ := a.(*ir.Name)
 		dst := e.params[i]
@@ -148,7 +149,7 @@ func (e *interfaceEntry) collect(call *ir.CallExpr, formals map[*ir.Name]*interf
 			}
 			source.forwards = append(source.forwards, dst)
 		} else if dst != nil {
-			arg := interfaceSource(a, dst.name.Type())
+			arg := concreteArgument(a, dst.name.Type(), true)
 			if x != nil && types.Identical(x.Type(), dst.name.Type()) {
 				arg = interfaceInit(x)
 			}

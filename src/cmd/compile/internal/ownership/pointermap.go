@@ -69,8 +69,7 @@ func (c *checker) storeEntry(n *ir.AssignStmt, idx *ir.IndexExpr, direct bool) i
 	} else if c.signals.owner(directTarget(n.Y)) {
 		// A fallible factory needs its own result slot. Only move it ahead
 		// of an index whose evaluation cannot fault or have side effects.
-		x, ok := idx.Index.(*ir.Name)
-		if idx.Index.Op() != ir.OLITERAL && (!ok || x.Curfn != c.fn || x.Addrtaken() || x.IsClosureVar()) {
+		if !stableEntryKey(c.fn, idx.Index) {
 			reject(idx, "fallible entry acquisition requires a stable key")
 			return n
 		}
@@ -80,6 +79,22 @@ func (c *checker) storeEntry(n *ir.AssignStmt, idx *ir.IndexExpr, direct bool) i
 		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{c.guardAcquisition(as, nil), store()}))
 	}
 	return store()
+}
+
+func stableEntryKey(fn *ir.Func, key ir.Node) bool {
+	if len(key.Init()) != 0 {
+		return false
+	}
+	switch key.Op() {
+	case ir.OLITERAL:
+		return true
+	case ir.OSTRUCTLIT, ir.OARRAYLIT:
+		return constantElements(key)
+	case ir.ONAME:
+		x := key.(*ir.Name)
+		return x.Curfn == fn && !x.Addrtaken() && !x.IsClosureVar()
+	}
+	return false
 }
 
 type entryLoan struct {

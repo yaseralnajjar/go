@@ -270,3 +270,38 @@ func main(){c:=make(chan int);go worker(c);if <-c==1024{println("pass")}}`, "A B
 		})
 	}
 }
+
+// Drop the worker's final table whether shutdown cancels a send, a
+// receive, or a pending selection. Only the packed word crosses the
+// channel. The table stays with the suspended worker.
+func TestMapWordCancellation(t *testing.T) {
+	for _, tc := range []struct{ name, wait string }{
+		{"send", "c<-m[126]"},
+		{"receive", "<-c"},
+		{"select", "select{case c<-m[126]:case <-c:}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", recordChannel+`
+func worker(c chan item){
+	m:=make(map[int]item)
+	for i:=range 128{m[i]=value(i)}
+	c<-m[42]
+	`+tc.wait+`
+	println(len(m))
+}
+func main(){
+	c:=make(chan item)
+	go worker(c)
+	v:=<-c
+	if good(v){println("pass")}
+}`)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkWorkerPools(t, filepath.Join(dir, "app"), 0, 1)
+			}
+		})
+	}
+}

@@ -76,6 +76,21 @@ func main(){
 	compareOutputs(t, dir, "ok\n")
 }
 
+func TestScalarMethodInitializer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type N int
+var calls int
+func(n N) M()N{calls++;return n}
+func f()N{return N(2).M()}
+var X=N(1).M()
+var Y=f()
+func main(){
+ if calls==2&&X==1&&Y==2{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestScalarMethodRejections(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"receiver returned", "func(n *N) M()*N{return n};func main(){n:=N(0);_=n.M()}"},
@@ -93,14 +108,14 @@ func TestScalarMethodRejections(t *testing.T) {
 		{"promoted wrapper", "func(n N) M()N{return n};type S struct{N};func main(){var s S;_=S.M(s)}"},
 		{"moved receiver operand", "func(n N) M()N{return n};func main(){p:=new(N);q:=p;c:=make(chan *N,1);c<-q;_=(*p).M()}"},
 		{"moved argument operand", "func(n N) M(x int)int{return x};func main(){p:=new(int);q:=p;c:=make(chan *int,1);c<-q;_=N(7).M(*p)}"},
-		{"method initializer", "func(n N) M()N{return n};var X=N(1).M();func main(){_=X}"},
+		{"method initializer address", "func(n N) M()N{return n};var X=N(1).M();func main(){p:=&X;*p=3}"},
 		{"interface method expression", "func(n N) M()N{return n};type I interface{M()N};func main(){_=I.M(N(3))}"},
 		{"go method", "func(n N) M(){};func main(){n:=N(3);go n.M()}"},
 		{"move in argument", "func(n N) M(x int)int{return x};func main(){p:=new(N);_=(*p).M(func()int{q:=p;return int(*q)}())}"},
 		{"embedded pointer", "func(n N) M()N{return n};type S struct{*N};func main(){n:=N(1);s:=S{&n};_=s.M()}"},
 		{"alias of generic", "type G[T ~int] int;type A=G[int];func(n G[T]) M()int{return int(n)};func main(){_=A(1).M()}"},
 		{"unsupported sibling", "func(n N) M()N{return n};func(n N) String()string{return \"s\"};func main(){_=N(1).M()}"},
-		{"indirect initializer", "func(n N) M()N{return n};func f()N{return N(1).M()};var X=f();func main(){_=X}"},
+		{"indirect initializer worker", "func(n N) M()N{return n};func f()N{return N(1).M()};var X=f();func main(){c:=make(chan N);go func(){c<-X}();<-c}"},
 		{"suspend in method", "func(n N) M(c chan int)int{c<-int(n);return int(n)};func main(){c:=make(chan int);_=N(1).M(c)}"},
 		{"recursive method", "func(n N) M()N{if n==0{return 0};return (n-1).M()};func main(){_=N(32).M()}"},
 		{"deferred method", "func(n N) M(){};func main(){n:=N(3);defer n.M()}"},
@@ -272,4 +287,51 @@ func main(){
 	if n==0 && changed {println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+const loanMethods = `package leaf
+type N int
+func (n *N) Add(p *N) { *n += *p }
+func (n N) Put(b []byte) { if len(b)>0 { b[0]=byte(n) } }
+func (n N) Merge(a,b []byte) { if len(a)>0&&len(b)>0 { a[0]=b[0]+byte(n) } }
+func (n N) Value(p *N)N { return *p+n }
+`
+
+func TestMethodView(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"stack view after growth", `a:=make([]byte,8); b:=a[3:]; a=append(a,9); n.Put(b); if a[3]!=0||b[0]!=7{return}`},
+		{"array", `var a [8]byte; b:=a[:]; n.Put(b); if a[0]!=7{return}`},
+		{"disjoint", `var a [8]byte; x:=a[:4:4]; y:=a[4:]; n.Put(y); n.Merge(x,y); if a[0]!=14{return}`},
+		{"slice", `a:=make([]byte,8); b:=a[3:]; n.Put(b); if a[3]!=7{return}`},
+		{"pointer", `x:=leaf.N(6); p:=&x; n.Add(p); if n!=13||x!=6{return}`},
+		{"read", `p:=new(leaf.N(6)); q:=p; if n.Value(q)!=13||*p!=6{return}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", loanMethods)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){n:=leaf.N(7);`+tc.body+`;println("ok")}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+func TestMethodViewReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"same", `var a [8]byte; b:=a[:]; n.Merge(b,b)`},
+		{"overlap", `var a [8]byte; b:=a[:4]; n.Merge(b,a[3:])`},
+		{"receiver", `p:=&n; n.Add(p)`},
+		{"replaceable view", `a:=make([]byte,8); a=append(a,1); b:=a[3:]; a=append(a,9); n.Put(b)`},
+		{"defer", `var a [8]byte; b:=a[:]; defer n.Put(b)`},
+		{"go", `var a [8]byte; b:=a[:]; go n.Put(b)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", loanMethods)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){n:=leaf.N(7);`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
 }

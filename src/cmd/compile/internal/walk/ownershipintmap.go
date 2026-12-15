@@ -12,13 +12,13 @@ import (
 	"cmd/internal/src"
 )
 
-// Integer keys use a canonical word. String keys stay intact so a hash
+// Integer and aggregate keys use a canonical word. String keys stay intact so a hash
 // collision cannot make distinct keys compare equal.
 func mapKey(n ir.Node) ir.Node {
 	if n.Type().IsString() {
 		return typecheck.Conv(n, types.Types[types.TSTRING])
 	}
-	return ownership.PackScalar(n)
+	return ownership.PackWord(ir.CurFunc, n)
 }
 
 func recordCall(pos src.XPos, op string, m ir.Node, keyType *types.Type, args ...ir.Node) ir.Node {
@@ -70,7 +70,7 @@ func (m localMaps) storeRecord(as ir.Node, idx *ir.IndexExpr, rhs ir.Node, recor
 		list.Append(typecheck.Stmt(ir.NewAssignStmt(pos, ir.BlankNode, value)))
 		value = ir.NewZero(pos, types.Types[types.TUINT64])
 	}
-	args := ir.Nodes{key, ownership.PackScalar(value)}
+	args := ir.Nodes{key, ownership.PackWord(ir.CurFunc, value)}
 	if key.Type().IsString() {
 		args.Append(ir.NewBool(pos, operand.Op() == ir.OLITERAL))
 	}

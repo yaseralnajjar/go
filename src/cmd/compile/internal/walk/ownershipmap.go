@@ -236,7 +236,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 				if storage.Type().IsStruct() {
 					word, ok, read := readRecord(pos, storage, mapKey(m.key(idx)))
 					n.SetOp(ir.OAS2)
-					n.Rhs = ir.Nodes{ownership.UnpackScalar(word, idx.Type()), ok}
+					n.Rhs = ir.Nodes{ownership.UnpackWord(word, idx.Type()), ok}
 					return ir.NewBlockStmt(pos, ir.Nodes{read, n})
 				}
 				slot := boolMapSlot(pos, storage, byteindex(m.key(idx)))
@@ -255,7 +255,16 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 				}
 				if storage.Type().IsStruct() {
 					word, _, read := readRecord(pos, storage, mapKey(m.edit(n.Index)))
-					return ir.InitExpr(ir.Nodes{read}, ownership.UnpackScalar(word, n.Type()))
+					value := ownership.UnpackWord(word, n.Type())
+					if n.Type().IsArray() || n.Type().IsStruct() && !ownership.EmptyStruct(n.Type()) {
+						// walk can expand a literal assignment field by field.
+						// Sequence the load before that expansion, keeping the
+						// initializer on the result, not the composite literal.
+						tmp := typecheck.TempAt(pos, ir.CurFunc, n.Type())
+						save := typecheck.Stmt(ir.NewAssignStmt(pos, tmp, value))
+						return ir.InitExpr(ir.Nodes{read, save}, tmp)
+					}
+					return ir.InitExpr(ir.Nodes{read}, value)
 				}
 				slot := boolMapSlot(pos, storage, byteindex(m.edit(n.Index)))
 				return typecheck.DotField(pos, slot, 0)

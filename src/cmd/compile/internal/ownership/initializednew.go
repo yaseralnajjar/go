@@ -134,3 +134,37 @@ func initializedNew(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	}
 	return out
 }
+
+type literalSnapshots struct {
+	values *ir.AssignListStmt
+}
+
+// Evaluate plain fields in one parallel assignment. This leaves the
+// ordering of calls relative to variable reads to walk, just like a
+// composite literal. In particular a later call can change a global
+// read by an earlier field, even across multiple nested links.
+func (init *literalSnapshots) snapshot(fn *ir.Func, v ir.Node) *ir.Name {
+	if init.values == nil {
+		init.values = ir.NewAssignListStmt(v.Pos(), ir.OAS2, nil, nil)
+	}
+	x := typecheck.TempAt(v.Pos(), fn, v.Type())
+	init.values.Lhs.Append(x)
+	init.values.Rhs.Append(v)
+	return x
+}
+
+func (init *literalSnapshots) emit(out *ir.Nodes) {
+	if init.values != nil {
+		out.Append(typecheck.Stmt(init.values))
+	}
+}
+
+func (init *literalSnapshots) owner(fn *ir.Func, v ir.Node, lit *ir.CompLitExpr, out *ir.Nodes) *ir.Name {
+	value := init.snapshot(fn, lit)
+	alloc := ir.NewUnaryExpr(v.Pos(), ir.ONEW, ir.TypeNode(lit.Type()))
+	as := ir.NewAssignStmt(v.Pos(), nil, alloc)
+	p := bindOwnerSlot(fn, as, v.Type())
+	out.Append(typecheck.Stmt(as))
+	out.Append(typecheck.Stmt(ir.NewAssignStmt(v.Pos(), ir.NewStarExpr(v.Pos(), p), value)))
+	return p
+}

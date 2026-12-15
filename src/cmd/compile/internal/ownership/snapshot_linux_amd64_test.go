@@ -380,3 +380,25 @@ func main(){
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), events, 65537)
 	}
 }
+
+func TestNamedReceiverLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", receiverLibrary+headerInterfaces)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+ b:=make(leaf.Bytes,8193)
+ b.Put(42)
+ w:=leaf.Word(b)
+ leaf.Fill(b,0)
+ s:=w[:1]
+ if s.Count(42)==1&&b.Sum()==0&&leaf.Forward(w,b)==2*8193{println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 write -1 -A", 8193)
+	}
+}

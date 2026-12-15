@@ -454,3 +454,84 @@ func main(){if run(true)==1 && run(false)==7{println("pass")}}`)
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -1 -2 3 4 -3 -4 write", 12289, 12289, 12289, 12289)
 	}
 }
+
+// A fallthrough leaves its case, retaining only the switch initializer.
+// The default is in the middle and can also be reached directly.
+func TestSwitchFallthroughRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", mixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func f(n int)int{
+	switch outer:=leaf.NewPage(); n {
+	case 1:
+		s:=leaf.New()
+		outer[0]=byte(len(s))
+		fallthrough
+	default:
+		t:=leaf.Spare()
+		if cap(t)!=8193{return 0}
+		outer[0]++
+		fallthrough
+	case 3:
+		return int(outer[0])
+	}
+}
+func main(){if f(1)==8 && f(2)==1 && f(3)==0{println("pass")}}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, msg)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 3 -3 -1 4 5 -5 -4 6 -6 write", 12289, 16402, 8193, 12289, 8193, 12289)
+	}
+}
+
+// Continue and break both release three nested owners while retaining
+// the for initializer. A break to the outer switch crosses two loops.
+func TestNamedBranchRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", mixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run()int{
+	n:=0
+Loop:
+	for first:=leaf.NewPage();n<3;{
+		a:=leaf.New()
+		for range 2 {
+			b:=leaf.NewPage()
+			switch len(a){
+			case 7:
+				c:=leaf.Spare()
+				if cap(c)!=8193{return 0}
+				n++
+				first[0]=byte(n)
+				b[0]=first[0]
+				if b[0]==1{continue Loop}
+				break Loop
+			}
+		}
+	}
+Choice:
+	switch n{
+	case 2:
+		for range 2{
+			t:=leaf.Spare()
+			for range 2{
+				p:=leaf.NewPage()
+				p[0]=byte(cap(t)-8192)
+				n+=int(p[0])
+				break Choice
+			}
+		}
+	}
+	return n
+}
+func main(){if run()==3{println("pass")}}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if msg, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, msg)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 -4 -3 -2 5 6 7 -7 -6 -5 -1 8 9 -9 -8 write", 12289, 16402, 12289, 8193, 16402, 12289, 8193, 8193, 12289)
+	}
+}

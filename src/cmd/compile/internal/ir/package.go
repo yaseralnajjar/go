@@ -175,7 +175,7 @@ type OwnershipSummary struct {
 	Frozen                        bool // specialized to package-local immutable data
 	FrozenRow                     bool // private lookup returning a row or nil
 	Unwinds                       bool // propagates failure, via nil for a fresh pointer
-	ElementsOnly                  bool // all slice inputs are read without observing capacity
+	ElementsOnly                  bool // slice inputs expose only elements and length
 	AppendWriter                  bool // writes the suffix into caller scratch and returns its length
 	ErrorResult                   bool // static error text and identity tag
 	BoundedRead                   bool // first result in [0,len(p)] for a nonempty slice argument

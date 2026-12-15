@@ -7,6 +7,7 @@ package ownership
 import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"slices"
 )
 
 // A local borrow retains the source pointer and its Go evaluation order.
@@ -120,8 +121,16 @@ func localBorrowUse(p *ir.Name, def *ir.AssignStmt, parent, grand ir.Node) bool 
 		if d, ok := grand.(*ir.GoDeferStmt); ok && d.Call == n {
 			return false
 		}
+		if n.Op() != ir.OCALLFUNC {
+			return false
+		}
+		if n.Fun.Op() == ir.OMETHEXPR {
+			// methodTarget checks the concrete receiver and signature.
+			// Neither receiver nor arguments can escape in the result.
+			return slices.Contains(n.Args, ir.Node(p))
+		}
 		f, ok := n.Fun.(*ir.Name)
-		return ok && n.Op() == ir.OCALLFUNC && f.Class == ir.PFUNC && relaySource(n) == nil
+		return ok && f.Class == ir.PFUNC && relaySource(n) == nil
 	}
 	return false
 }

@@ -10,7 +10,7 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Save each fresh operand before committing a multi-element append.
+// Save each fresh operand before committing a batch or initialized append.
 // If a later factory panics the ordinary local drop path still owns
 // every earlier result. Keep the original append intact so growth uses
 // the same capacity as Go's single allocation for the whole batch.
@@ -24,16 +24,22 @@ func lowerPointerBatches(fn *ir.Func) {
 		case *ir.CompLitExpr:
 			return pointerSliceLiteral(fn, as, v)
 		case *ir.CallExpr:
-			if as.Def || len(as.Init()) != 0 || v.Op() != ir.OAPPEND || v.IsDDD || len(v.Args) < 3 ||
+			if as.Def || len(as.Init()) != 0 || v.Op() != ir.OAPPEND || v.IsDDD || len(v.Args) < 2 ||
 				v.Args[0] != as.X || len(v.Init()) != 0 {
 				return nil
 			}
+			// A single zero allocation or factory already has a direct
+			// path. Initialized new and composite literals need their
+			// own binding so lowerInitializedNew can check the stores.
+			if len(v.Args) == 2 && v.Args[1].Op() != ir.OADDR && v.Args[1].Op() != ir.OPTRLIT {
+				return nil
+			}
+			var batch pointerBatch
 			var out ir.Nodes
 			for i, x := range v.Args[1:] {
-				if x.Op() != ir.ONAME {
-					v.Args[i+1] = savePointerOperand(fn, x, &out)
-				}
+				v.Args[i+1] = batch.save(fn, x, &out)
 			}
+			batch.commit(&out)
 			if len(out) != 0 {
 				return append(out, stmt)
 			}
@@ -42,14 +48,46 @@ func lowerPointerBatches(fn *ir.Func) {
 	})
 }
 
+type pointerBatch struct {
+	literalSnapshots
+	delayed ir.Nodes
+	ordered bool
+}
+
+func (batch *pointerBatch) commit(out *ir.Nodes) {
+	batch.emit(out)
+	out.Append(batch.delayed...)
+}
+
+// An address-of literal does not read a plain variable until after
+// sibling calls have run. A later factory may therefore be evaluated
+// before a snapshot containing only loads. Do not move a factory past
+// another call, an initializer or an operation that could panic.
+func plainLoads(v ir.Node) bool {
+	return !ir.Any(v, func(n ir.Node) bool {
+		switch n.Op() {
+		case ir.ONAME, ir.OLITERAL, ir.OSTRUCTLIT, ir.OARRAYLIT, ir.OSTRUCTKEY, ir.OKEY, ir.ODOT:
+			return len(n.Init()) != 0
+		}
+		return true
+	})
+}
+
 // Keep a named operand in place. A movable name is private and its
 // address cannot escape. It stays live until the append commits.
-func savePointerOperand(fn *ir.Func, v ir.Node, out *ir.Nodes) ir.Node {
+func (batch *pointerBatch) save(fn *ir.Func, v ir.Node, out *ir.Nodes) ir.Node {
 	if v.Op() == ir.ONAME {
 		return v
 	}
 	switch v.Op() {
-	case ir.ONEW, ir.OPTRLIT, ir.OCALLFUNC:
+	case ir.OPTRLIT:
+		lit := literalInitializer(v)
+		if lit == nil {
+			return v
+		}
+		batch.ordered = batch.ordered || !plainLoads(lit)
+		return batch.owner(fn, v, lit, &batch.delayed)
+	case ir.ONEW, ir.OCALLFUNC:
 		if len(v.Init()) != 0 {
 			return v
 		}
@@ -58,6 +96,10 @@ func savePointerOperand(fn *ir.Func, v ir.Node, out *ir.Nodes) ir.Node {
 			return v
 		}
 	default:
+		return v
+	}
+	if batch.ordered && v.Op() != ir.ONEW {
+		reject(v, "cannot preserve evaluation order of mixed pointer initializers")
 		return v
 	}
 	save := ir.NewAssignStmt(v.Pos(), nil, v)
@@ -105,9 +147,11 @@ func pointerSliceLiteral(fn *ir.Func, as *ir.AssignStmt, lit *ir.CompLitExpr) ir
 	if lit.Len == 0 {
 		return out
 	}
+	var batch pointerBatch
 	for _, k := range order {
-		args[k] = savePointerOperand(fn, args[k], &out)
+		args[k] = batch.save(fn, args[k], &out)
 	}
+	batch.commit(&out)
 	app := ir.NewCallExpr(pos, ir.OAPPEND, nil, args)
 	return append(out, typecheck.Stmt(ir.NewAssignStmt(pos, s, app)))
 }

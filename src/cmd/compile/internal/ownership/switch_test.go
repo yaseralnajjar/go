@@ -90,7 +90,9 @@ func TestSwitchRejections(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"join", "switch n {case 1:q:=p;c:=make(chan *int,1);c<-q};_=*p", "expected a live owner"},
 		{"break", "switch n {case 1:q:=p;c:=make(chan *int,1);c<-q;if n>0 {break};return;default:return};_=*p", "expected a live owner"},
-		{"fallthrough", "switch n {case 1:fallthrough;case 2:_=*p}", "unsupported branch"},
+		{"fallthrough move", "switch n {case 1:q:=p;c:=make(chan *int,1);c<-q;fallthrough;case 2:_=*p}", "expected a live owner"},
+		{"fallthrough chain", "switch n {case 1:q:=p;c:=make(chan *int,1);c<-q;fallthrough;default:fallthrough;case 3:_=*p}", "expected a live owner"},
+		{"fallthrough defer", "switch n {case 1:defer inc(p);fallthrough;case 2:q:=p;_=*q}", "borrowed by defer"},
 		{"defer", "switch n{case 1:defer inc(p);break};q:=p;_=*q", "borrowed by defer"},
 		{"backedge", "for ;n>0;n--{switch n{case 1:q:=p;c:=make(chan *int,1);c<-q;continue}}", "loop backedge"},
 	} {
@@ -102,6 +104,33 @@ func TestSwitchRejections(t *testing.T) {
 			if msg, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(msg, tc.want) || strings.Contains(msg, "internal compiler error") {
 				t.Fatalf("want %q, got %v\n%s", tc.want, err, msg)
 			}
+		})
+	}
+}
+
+func TestSwitchFallthrough(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"direct", `switch n{case 1:fallthrough;case 2:return *p};return 0`},
+		{"default", `switch n{case 1:*p++;fallthrough;default:*p--;fallthrough;case 2:return *p}`},
+		{"empty", `switch n{case 1:fallthrough;case 2:fallthrough;case 3:return *p};return 0`},
+		{"skip test", `switch n{case 1:fallthrough;case step(p):return *p};if n==2{return *p-1};return 0`},
+		{"break", `switch n{case 1:if *p==42{break};*p++;fallthrough;case 2:break};return *p`},
+		{"outer continue", `for i:=range 2{switch n{case 1:fallthrough;case 2:if i==0{continue};return *p}};return 0`},
+		{"nested", `switch n{case 1: switch *p{case 42:fallthrough;case 1:break};fallthrough;case 2:return *p};return 0`},
+		{"last borrow", `q:=p;switch n{case 1:_=*q;fallthrough;case 2:*p=42};return *p`},
+		{"fixed", `switch n{case 1:s:=leaf.New();if len(s)!=7{return 0};fallthrough;case 2:t:=leaf.Spare();if cap(t)==8193{return *p}};return 0`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", mixedLeaf)
+			prefix := "package main\n"
+			if tc.name == "fixed" {
+				prefix += "import \"example.org/check/leaf\"\n"
+			}
+			write(t, dir, "main.go", prefix+`func step(p *int)int{*p++;return 3}
+func test(n int)int{p:=new(42);`+tc.body+`}
+func main(){if test(1)==42&&test(2)==42{println("ok")}}`)
+			checkProfiles(t, dir, "ok\n")
 		})
 	}
 }

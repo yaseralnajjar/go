@@ -231,11 +231,46 @@ func (l loan) field(n *ir.SelectorExpr) loan {
 	return l
 }
 
-// Keep scalar package state private. A pointer to it could hide an
-// alias from a callee or carry storage to another goroutine.
-func packageScalar(x *ir.Name) bool {
-	return x.Class == ir.PEXTERN && x.Sym().Pkg == types.LocalPkg && !types.IsExported(x.Sym().Name) &&
-		!x.Addrtaken() && scalar(x.Type())
+// Package state can cross a call boundary by value. An address would
+// conceal aliases from the callee, including through another package.
+// Workers require a separate synchronization proof in UsesPackageState.
+func packageStorage(x *ir.Name) bool {
+	return x.Class == ir.PEXTERN && !x.Addrtaken() && x.Sym().Linkname == "" &&
+		(x.Sym().Pkg == types.LocalPkg || types.IsExported(x.Sym().Name))
+}
+
+func packageValue(x *ir.Name) bool {
+	return packageStorage(x) && (scalar(x.Type()) || packageAggregate(x))
+}
+
+// Private arrays are read-only tables. An exported array, like a
+// record, can be replaced by an importer and is never a worker constant.
+func packageAggregate(x *ir.Name) bool {
+	t := x.Type()
+	return (t.IsStruct() || t.IsArray() && types.IsExported(x.Sym().Name)) && packageField(t)
+}
+
+// Require scalar leaves throughout, excluding nested synchronization
+// cells and zero-size fields such as noCopy.
+func packageField(t *types.Type) bool {
+	if scalar(t) {
+		return true
+	}
+	if !smallAggregate(t) {
+		return false
+	}
+	if t.IsArray() {
+		return packageField(t.Elem())
+	}
+	if mutexType(t) || waitGroupType(t) || atomicType(t) {
+		return false
+	}
+	for _, f := range t.Fields() {
+		if !packageField(f.Type) {
+			return false
+		}
+	}
+	return true
 }
 
 // place checks an addressable expression. The linker rejects any remaining
@@ -261,7 +296,7 @@ func (c *checker) projection(v ir.Node) loan {
 		if ir.IsBlank(n) {
 			return loan{}
 		}
-		if stackRecord(n.Type()) && c.live[n] > 0 || packageScalar(n) || n.IsClosureVar() && ValueCapture(n.Type()) ||
+		if stackRecord(n.Type()) && c.live[n] > 0 || packageValue(n) || n.IsClosureVar() && ValueCapture(n.Type()) ||
 			(n.Class == ir.PAUTO || n.Class == ir.PPARAM || n.Class == ir.PPARAMOUT) && plain(n.Type()) {
 			return whole(n)
 		}
@@ -275,6 +310,12 @@ func (c *checker) projection(v ir.Node) loan {
 			return c.borrow(n.X).field(n)
 		}
 	case *ir.IndexExpr:
+		// A map read produces a copy. Go permits further field and
+		// element reads but no writes or addresses through this value.
+		if n.Op() == ir.OINDEXMAP && aggregateWord(n.Type()) {
+			c.mapIndex(n)
+			return loan{}
+		}
 		c.value(n.Index)
 		var l loan
 		if n.X.Type().IsArray() {
