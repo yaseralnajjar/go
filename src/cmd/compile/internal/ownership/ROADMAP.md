@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v59 | Required for wider use |
+| Area | Available in v60 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -21,6 +21,16 @@ The [Linux CI run for v53](https://github.com/yaseralnajjar/go/actions/runs/4949
 The [Linux CI run for v54](https://github.com/yaseralnajjar/go/actions/runs/49501402563) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [188ae1fb](https://github.com/yaseralnajjar/go/commit/188ae1fb5ae13174435796e2d4ea5e5857b3cef5). Later revisions require their own runs.
 
 The [Linux CI run for v57](https://github.com/yaseralnajjar/go/actions/runs/49528983997) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [c2fec176](https://github.com/yaseralnajjar/go/commit/c2fec176d2cac64d0259dcb0485dbe8df427a587). Later revisions require their own runs.
+
+The [Linux CI run for v59](https://github.com/yaseralnajjar/go/actions/runs/49548424302) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [d3bdb806](https://github.com/yaseralnajjar/go/commit/d3bdb806165c98c95a526b88562334880b0825ec). Later revisions require their own runs.
+
+**Indexed stores, worker progress and owned copies on v60.** The [assignment matrix](store_test.go) compares 348 combinations of signed and unsigned indices with ordinary Go. The [allocation ledger](ledger_linux_amd64_test.go) verifies 393,216 generations per build across 65,536 attempts in the [partial assignment workload](testdata/bench/partial/main.go). Six payloads totaling 48 bytes were live at peak. Each attempt released its own generations, including values staged for a store that never ran. The [native traces](store_linux_amd64_test.go) also cover a panic while evaluating a later operand.
+
+The [scheduler workload](testdata/bench/helperbatch/main.go) completed 64 times at each of one, two and four CPUs in a local stress run. It exercised 18,432 jobs. [Thread notification tests](parallel_linux_amd64_test.go) delay kernel entry to exercise publication between marking a wait and sleeping. [Cancellation tests](pipeline_linux_amd64_test.go) check payload reclamation before each of two receives in one expression. The [counter fuzzer](counter_test.go) compared the progress check with direct execution on eight-bit counters for 500,000 inputs.
+
+[Clone and repeat tests](copytext_test.go) check nil, empty, malformed UTF-8 and length overflow. The clone ledger matched 1,024 independent byte allocations and 1,024 string allocations per build. [Guard mutations](product_test.go) cover changed comparisons, arguments, reassignment and malformed encodings. The [summary fuzzer](summary_test.go) ran 500,000 inputs.
+
+In each full compiler run the only failure was [TestImportedResultRecord](importrelay_test.go). Its independent archive fixture still used tag 21 for the first returned parameter. The new length product occupies 21, moving that parameter to 22. The updated fixture also checks rejection of a truncated product record. All 13 cases including the parent passed on rerun in both profiles. Across the full runs and targeted reruns, each profile passed 7,529 distinct tests and subtests without skips. All 167 workloads ran at each GOAMD64 level. The 668 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v60-results.json) accepted 85 of 86 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Control flow, initialized lists and small records on v59.** The [branch tests](branch_internal_test.go) enumerate destinations through six levels of nesting. A native [release trace](fixedslice_linux_amd64_test.go) checks the order of nine payloads across nested switches, loops and labeled exits. The [flow tests](flow_test.go) exercise direct case dispatch, fallthrough and last uses.
 

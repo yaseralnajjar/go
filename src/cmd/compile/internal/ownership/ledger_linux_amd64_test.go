@@ -1131,3 +1131,76 @@ func checkTableGrowth(t *testing.T, dir string, limit uint64) {
 		}
 	}
 }
+
+// A clone must own distinct storage even when no mutation of the input
+// is visible. Matching the result length alone would also accept a relay.
+func TestTextCloneLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+import "bytes"
+func main(){
+ src:=make([]byte,3)
+ src[0]=1
+ for range 1024{
+    b:=bytes.Clone(src)
+    x:=strings.Clone("copy")
+    y:=strings.Clone("")
+    if len(b)!=3 || b[0]!=1 || x!="copy" || len(y)!=0{return}
+    b[0]=2
+ }
+ println("ok")
+}`)
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run: %v %q", err, out[:min(len(out), 160)])
+		}
+		sizes := make(map[uint64]int)
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, _ uint64) { sizes[g.size]++ })
+		if err != nil || stats.acquired != 2048 || sizes[8] != 1024 || sizes[4] != 1024 {
+			t.Fatalf("clones: %+v sizes %v: %v", stats, sizes, err)
+		}
+	}
+}
+
+// The first two generations in each frame are live before evaluation.
+// All four new values must exist before a bounds check can fail. At
+// return no generation, including a value that missed its store, survives.
+func TestPartialStoreLedger(t *testing.T) {
+	dir := setup(t)
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "partial", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		cmd := testenv.Command(t, filepath.Join(dir, "app"))
+		pipe, err := cmd.StderrPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		var retired uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			if !t.Failed() && (g.size != 8 || v != (g.id-1)%6+1 || (g.id-1)/6 != retired/6) {
+				t.Errorf("retirement %d: got %+v with value %d", retired, g, v)
+			}
+			retired++
+		})
+		pipe.Close()
+		if wait := cmd.Wait(); wait != nil || err != nil || stats.acquired != 6*65536 || stats.peakObjects != 6 || stats.peakBytes != 48 {
+			t.Fatalf("ledger %+v: %v, wait: %v", stats, err, wait)
+		}
+	}
+}

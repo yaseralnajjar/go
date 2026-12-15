@@ -52,6 +52,13 @@ func TestStoreProofReject(t *testing.T) {
 	const queue = "c:=make(chan *int,1);"
 	const receive = "var a [1]*int;i:=len(a);defer func(){if recover()!=nil && len(c)==0 && a[0]==nil{println(\"x\")}}();"
 	for _, tc := range []struct{ name, body string }{
+		{"success observes literal", "p:=cell(1);a:=[]*int{p};i:=*p-1;defer func(){if recover()!=nil{println(1)}else{println(*a[0])}}();a[i]=cell(3)"},
+		{"wrong guard", "p:=cell(1);a:=[]*int{p};i:=*p-1;defer func(){if recover()==nil && *a[0]==3 {println(1)}}();a[i]=cell(3)"},
+		{"or guard", "p:=cell(1);a:=[]*int{p};i:=*p-1;defer func(){if recover()!=nil || *a[0]==3 {println(1)}}();a[i]=cell(3)"},
+		{"second literal store", "p:=cell(1);a:=[]*int{p};i:=*p-1;j:=i+1;defer func(){if recover()!=nil && *a[0]==3 {println(1)}}();a[i],a[j]=cell(3),cell(4)"},
+		{"slot dereference", "var a [1]*int;i:=0;defer func(){if recover()==nil{println(*a[0])}}();a[i]=cell(1)"},
+		{"aliased index", "var a [1]*int;i:=0;q:=&i;*q=1;defer func(){if recover()!=nil && a[0]==nil {println(1)}}();a[i]=cell(1)"},
+		{"oversized mask", "var a [65]*int;i:=0;defer func(){if recover()==nil && a[64]!=nil {println(1)}}();a[i]=cell(1)"},
 		{"index changed", start + "i=0;" + end},
 		{"owner changed", start + "p=cell(8);" + end},
 		{"aliased", start + "b:=a;_=b;" + end},
@@ -91,4 +98,97 @@ func main(){
     p,a[i]=cell(1),cell(2)
 }`)
 	checkProfiles(t, dir, "commit\n")
+}
+
+func TestStoreDynamic(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func next(v int)*int{println(v);return cell(v)}
+func commit(i int){
+ p:=cell(7);q:=cell(8);a:=[2]*int{p,q}
+ defer func(){if recover()!=nil && *p==1 && *q==8 && *a[0]==7 && *a[1]==8 {println("partial")} else {println(*p,*q)}}()
+ p,a[i],q=next(1),next(2),next(3)
+}
+func repeat(n uint64){
+ p:=cell(7);a:=[]*int{p,p};i:=n
+ defer func(){if err:=recover();err!=nil && *p==1 && *a[0]==7 && *a[1]==7 {println("partial")} else {println(*p)}}()
+ p,a[i],p=cell(1),cell(2),cell(3)
+}
+func receive(i int8){
+ c:=make(chan *int,2); c<-cell(1);c<-cell(2)
+ var a [2]*int
+ defer func(){if recover()!=nil && len(c)==1 && a[1]==nil {println("receive")} else {println(len(c))}}()
+ select{case a[i]=<-c:default:}
+}
+func main(){commit(-1);commit(0);commit(1);commit(2);repeat(0);repeat(1);repeat(2);repeat(1<<64-1);receive(-128);receive(1);receive(2)}`)
+	checkProfiles(t, dir, "1\n2\n3\npartial\n"+strings.Repeat("1\n2\n3\n1 3\n", 2)+"1\n2\n3\npartial\n3\n3\npartial\npartial\nreceive\n1\nreceive\n")
+}
+
+func TestStorePartialInitialization(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func store(i int8,j uint64,k int) {
+ var slots [64]*int
+ p:=cell(7)
+ defer func(){
+    if recover()!=nil {println("partial")} else {println("success")}
+    println(slots[0]!=nil,slots[1]!=nil,slots[63]==nil,*p)
+ }()
+ slots[i],p,slots[j],slots[k]=cell(1),cell(2),cell(3),cell(4)
+}
+func slice(i int) {
+ slots:=make([]*int,2)
+ defer func(){
+    if recover()!=nil && nil!=slots[0] && nil==slots[1] {println("partial")} else if slots[1]!=nil {println("success")}
+ }()
+ slots[0],slots[i]=cell(1),cell(2)
+}
+func main(){
+ store(-1,0,1)
+ store(0,1<<64-1,1)
+ store(63,0,64)
+ store(63,63,63)
+ store(1,0,1)
+ slice(2)
+ slice(1)
+}`)
+	checkProfiles(t, dir, "partial\nfalse false true 7\npartial\ntrue false true 2\npartial\ntrue false false 2\nsuccess\nfalse false false 2\nsuccess\ntrue true true 2\npartial\nsuccess\n")
+}
+
+// Compare every prefix of three indexed stores with ordinary Go.
+// The first two stores may coincide. A failure on the third must
+// preserve their effects and the intervening whole-owner replacement.
+func TestStoreIndexMatrix(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+type Offset int64
+func store(i Offset, j uint64, k int8) {
+ p:=cell(7)
+ var a [3]*int
+ defer func(){
+    if recover()!=nil {print("partial ")} else {print("done ")}
+    println(*p,a[0]!=nil,a[1]!=nil,a[2]!=nil)
+ }()
+ a[i],a[j],p,a[k]=cell(1),cell(2),cell(3),cell(4)
+}
+func main(){
+ for i:=-2;i<=4;i++{
+   for j:=-2;j<=4;j++{
+     for k:=-2;k<=4;k++{
+       store(Offset(i),uint64(j),int8(k))
+     }
+   }
+ }
+ store(-1<<63,1,2)
+ store(1<<63-1,2,0)
+ store(0,1<<64-1,1)
+ store(2,1,-128)
+ store(2,1,127)
+}`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+		out := compareAppendOutput(t, dir, flags...)
+		if strings.Count(out, "\n") != 348 || strings.Count(out, "done ") != 27 {
+			t.Fatalf("unexpected matrix output: %q", out)
+		}
+	}
 }

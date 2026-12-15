@@ -189,3 +189,70 @@ func main(){
 		})
 	}
 }
+
+func TestWorkerCounters(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Up(n uint8)int{
+ k:=0
+ for i:=uint8(0);i<n;i++{if i%2==0{continue};k++}
+ return k
+}
+func Down(n int)int{
+ k:=0
+ for ;n>0;n--{k++}
+ return k
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type Index int8
+func worker(out chan int, n int){
+ k:=leaf.Up(255)+leaf.Down(n)
+ for i:=Index(-128);i<=124;i+=3{k++}
+ for i:=uint64(1<<64-1);i>1<<64-10;i=i-3{k++}
+ for i:=int8(127);i>=-125;i-=3{k++}
+ for i:=uint8(0);i<253;i+=3{k++}
+ for i:=0;i<n;i++{n--;k++}
+ out<-k
+}
+func main(){
+ out:=make(chan int)
+ go worker(out,8)
+ println(<-out)
+}`)
+	checkProfiles(t, dir, "397\n")
+}
+
+func TestWorkerCounterReject(t *testing.T) {
+	for _, tc := range []struct{ name, loop string }{
+		{"unsigned wrap", "for i:=uint8(0);i<=255;i++{}"},
+		{"signed wrap", "for i:=int8(0);i>=-128;i--{}"},
+		{"wide wrap", "for i:=uint64(0);i<1<<64-1;i+=2{}"},
+		{"narrow stride", "for i:=uint8(0);i<254;i+=3{}"},
+		{"negative stride", "for i:=0;i<10;i+=-1{}"},
+		{"backwards", "for i:=0;i<10;i--{}"},
+		{"address", "for i:=0;i<10;i++{dec(&i)}"},
+		{"saved address", "i:=0;p:=&i;for ;i<10;i++{*p=0}"},
+		{"write", "for i:=0;i<10;i++{i=0}"},
+		{"continue", "for i:=0;i<10;i++{i--;continue}"},
+		{"parallel write", "for i:=0;i<10;i++{i,_=0,i}"},
+		{"changing limit", "for i:=uint8(0);i<n;i+=2{}"},
+		{"range write", "for i:=0;i<10;i++{for i=range 2{}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func dec(p *int){*p--}
+func work(c chan int,n uint8){`+tc.loop+`;c<-1}
+func main(){c:=make(chan int);go work(c,255);<-c}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "worker reaches potentially unbounded function") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("expected progress rejection %v: %v %s", flags, err, out)
+				}
+			}
+		})
+	}
+}

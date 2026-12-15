@@ -193,6 +193,7 @@ type OwnershipSummary struct {
 
 // OwnershipRange is a closed, positive interval. Param counts from zero.
 type OwnershipRange struct {
+	Length    int // one plus the string parameter whose length scales the upper bound, or zero
 	Param     int
 	Low, High int64
 }

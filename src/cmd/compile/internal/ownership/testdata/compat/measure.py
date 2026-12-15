@@ -15,6 +15,46 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "bytes.Clone preserves nil and separates backing storage": (
+        "bytes",
+        """func check() bool {
+            var nilInput []byte
+            empty:=make([]byte,0)
+            a:=bytes.Clone(nilInput)
+            b:=bytes.Clone(empty)
+            src:=[]byte{1,2,3}
+            dst:=bytes.Clone(src)
+            if len(dst)!=3{return false}
+            dst[0]=9
+            return a==nil && b!=nil && cap(dst)==8 && src[0]==1
+        }""",
+        "check()",
+    ),
+    "strings.Clone and Repeat across a forwarding call": (
+        "strings",
+        """func copies(n int,s string)string{return strings.Repeat(s,n)}
+        func check()bool{
+            a:=copies(8193,"xy")
+            b:=strings.Clone(a)
+            empty:=strings.Repeat("",1<<63-1)
+            return len(empty)==0 && len(b)==16386 && strings.HasSuffix(b,"yxy")
+        }""",
+        "check()",
+    ),
+    "constraints.Integer partially committed slots": (
+        "golang.org/x/exp/constraints",
+        """var completed int
+        func cell[T constraints.Integer](v T)*T{return new(v)}
+        func commit(i int){
+            var a [2]*int
+            defer func(){
+                if recover()!=nil && a[0]!=nil && a[1]==nil {completed++}
+            }()
+            a[0],a[i]=cell(1),cell(2)
+        }
+        func check()bool{commit(1);commit(-1);commit(2);return completed==2}""",
+        "check()",
+    ),
     "slices.Equal on a named slice receiver": (
         "slices",
         """type Bytes []byte
@@ -873,6 +913,10 @@ def main():
                 source.write_text(f'package main\nimport "{package}"\n{declarations}\n'
                                   f'func main() {{if {predicate} {{println("ok")}}}}\n')
                 report[name] = compare(fork, official, source, app, env)
+            report["constraints.Integer worker counters"] = compare(
+                fork, official, here / "counter.go", app, env)
+            report["bits.RotateLeft64 between channel operations"] = compare(
+                fork, official, here / "relay.go", app, env)
             report["strings.Join in a descendant worker"] = compare(
                 fork, official, here / "descendant.go", app, env)
             report["sync.WaitGroup producer and consumer joins"] = compare(

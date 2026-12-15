@@ -517,6 +517,25 @@ func indexMaximum(index ir.Node) uint64 {
 	return largest >> shift
 }
 
+// In Go a remainder has the sign of its dividend. A positive
+// constant divisor alone cannot justify removing a bounds check.
+// Use the existing range-key proof, which excludes all reassignments.
+func (c *checker) remainderFits(index ir.Node, length int64) bool {
+	mod, ok := index.(*ir.BinaryExpr)
+	if !ok || mod.Op() != ir.OMOD || len(mod.Init()) != 0 || len(mod.Y.Init()) != 0 {
+		return false
+	}
+	d := bound(mod.Y, -1)
+	if d <= 0 || d > length {
+		return false
+	}
+	if mod.X.Type().IsUnsigned() {
+		return true
+	}
+	key, ok := mod.X.(*ir.Name)
+	return ok && c.rangeBounds[key] != nil
+}
+
 func (c *checker) proveIndex(n *ir.IndexExpr) {
 	x, _ := n.X.(*ir.Name)
 	var length int64
@@ -539,7 +558,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 		n.SetBounded(true)
 		return
 	}
-	if indexFits(n.Index, length) {
+	if indexFits(n.Index, length) || c.remainderFits(n.Index, length) {
 		n.SetBounded(true)
 		return
 	}

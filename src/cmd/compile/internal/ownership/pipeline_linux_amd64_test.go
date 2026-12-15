@@ -28,3 +28,35 @@ func TestChannelPipelineCleanup(t *testing.T) {
 		})
 	}
 }
+
+// Cancellation before either receive must still drop the page. The
+// second operand must not commit the expression after cancellation.
+func TestReceiveOperandCancellation(t *testing.T) {
+	for _, tc := range []struct{ name, send string }{
+		{"first", ""},
+		{"second", "in<-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "batch/batch.go", batchFactory+`
+func Worker(in <-chan int,ready chan<- int){
+ p:=New(7)
+ ready<-1
+ v:= <-in + <-in
+ if p[0]==7 {println(v)}
+}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/batch"
+func main(){
+ in:=make(chan int)
+ ready:=make(chan int)
+ go batch.Worker(in,ready)
+ <-ready
+ `+tc.send+`
+ println("pass")
+}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, "A B 1 write -1 -B -A")
+		})
+	}
+}

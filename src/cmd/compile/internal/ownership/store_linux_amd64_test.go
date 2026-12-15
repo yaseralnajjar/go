@@ -62,3 +62,62 @@ func main(){
 		checkUnwindTrace(t, dir, "1 2 write -2 -1")
 	})
 }
+
+func TestStoreDynamicTrace(t *testing.T) {
+	for _, tc := range []struct{ name, index, events string }{
+		{"underflow", "-1", "1 2 3 4 5 write -1 -5 -4 -2 -3"},
+		{"success", "0", "1 2 3 4 5 write -2 -1 -4 -5 -3"},
+		{"overflow", "2", "1 2 3 4 5 write -1 -5 -4 -2 -3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func commit(i int) {
+ p:=leaf.New(1)
+ q:=leaf.New(2)
+ a:=[]*leaf.Page{p,q}
+ defer func(){
+    if recover()!=nil && a[0][0]==1 && a[1][0]==2 && p[0]==3 && q[0]==2 {
+     println("pass")
+    } else if p[0]==3 && q[0]==5 {println("pass")}
+ }()
+ p,a[i],q=leaf.New(3),leaf.New(4),leaf.New(5)
+}
+func main(){commit(`+tc.index+`)}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}
+
+func TestStorePartialTrace(t *testing.T) {
+	for _, tc := range []struct{ name, index, middle, observe, events string }{
+		{"acquisition", "0", "acquire(true)", "slots[0]==nil && slots[1]==nil", "1 2 -2 write -1"},
+		{"first", "-1", "acquire(false)", "slots[0]==nil && slots[1]==nil", "1 2 3 write -3 -2 -1"},
+		{"last", "1", "acquire(false)", "slots[0]!=nil && slots[1]!=nil", "1 2 3 write -3 -2 -1"},
+		{"repeat", "0", "acquire(false)", "slots[0]!=nil && slots[1]==nil", "1 2 3 write -3 -2 -1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+import "example.org/check/leaf"
+func acquire(fail bool)*leaf.Page{
+ p:=leaf.New(8)
+ if fail{panic(1)}
+ return p
+}
+func store(i int) {
+ var slots [2]*leaf.Page
+ j:=len(slots)
+ defer func(){if recover()!=nil && %s {println("pass")}}()
+ slots[i],slots[0],slots[j]=leaf.New(1),%s,leaf.New(3)
+}
+func main(){store(%s)}`, tc.observe, tc.middle, tc.index))
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}

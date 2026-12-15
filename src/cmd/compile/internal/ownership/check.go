@@ -166,6 +166,7 @@ func Check(pkg *ir.Package) {
 			}
 			// Chain literals introduce pointer appends and initialized owners.
 			lowerChains(fn)
+			lowerReceiveValues(fn)
 			lowerPointerBatches(fn)
 			lowerInitializedNew(fn)
 			lowerLocalClones(fn)

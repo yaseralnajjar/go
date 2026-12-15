@@ -27,7 +27,7 @@ type ownershipThread struct {
 	thread m
 	system g
 	tid    uint32
-	job    uint32 // zero while idle, a worker ID, or ownershipStop
+	job    uint32 // idle, worker ID or stop, plus the peer's wait bit
 	stack  [ownershipSystemStack / 8]uint64
 }
 
@@ -125,7 +125,13 @@ func ownershipCompute() bool {
 // G per batch, then returns to its own g0 and acknowledges completion.
 // A worker ID refers to a permanent slot. No pointer into a user stack
 // crosses the thread boundary.
-const ownershipStop = ^uint32(0)
+const (
+	ownershipWaiting uint32 = 1 << 31
+	ownershipStop           = ownershipWaiting - 1
+	// The stop token and every possible worker ID must be distinct
+	// even after stripping the wait bit.
+	_ = uint32(ownershipStop - 1 - ownershipabi.MaxWorkerID)
+)
 
 //go:nosplit
 //go:noinline
@@ -147,14 +153,18 @@ func ownershipServe(t *ownershipThread) {
 	}
 }
 
-// The atomic transition publishes the G or its completed state. The
-// futex only avoids spinning. Exactly one peer can be asleep, and its
-// wait checks the same expected value in the kernel.
+// The atomic transition publishes the G or its completed state. Only
+// the peer waiting for this transition can mark the old value. If it
+// has not done so yet, its later comparison will fail and no wake is
+// needed. Once marked, the kernel rechecks that exact value on entry.
 //
 //go:nosplit
 //go:noinline
 func ownershipSignalThread(t *ownershipThread, old, next uint32) {
-	if !atomic.Cas(&t.job, old, next) {
+	if atomic.Cas(&t.job, old, next) {
+		return
+	}
+	if !atomic.Cas(&t.job, old|ownershipWaiting, next) {
 		ownershipFatal()
 	}
 	if futex(unsafe.Pointer(&t.job), _FUTEX_WAKE_PRIVATE, 1, nil, nil, 0) < 0 {
@@ -165,11 +175,17 @@ func ownershipSignalThread(t *ownershipThread, old, next uint32) {
 //go:nosplit
 //go:noinline
 func ownershipWaitThread(t *ownershipThread, old uint32) uint32 {
+	waiting := old | ownershipWaiting
 	for {
-		if job := atomic.Load(&t.job); job != old {
-			return job
+		job := atomic.Load(&t.job)
+		if job&^ownershipWaiting != old {
+			// The peer may already be waiting for our reply.
+			return job &^ ownershipWaiting
 		}
-		r := futex(unsafe.Pointer(&t.job), _FUTEX_WAIT_PRIVATE, old, nil, nil, 0)
+		if job == old && !atomic.Cas(&t.job, old, waiting) {
+			continue
+		}
+		r := futex(unsafe.Pointer(&t.job), _FUTEX_WAIT_PRIVATE, waiting, nil, nil, 0)
 		if r != 0 && r != -_EINTR && r != -_EAGAIN {
 			ownershipFatal()
 		}

@@ -134,7 +134,7 @@ func TestCompoundReceiveReject(t *testing.T) {
 		{"pointer", "x:=new(int);*x+=<-ch", "requires a named local integer"},
 		{"indexed", "var x [1]int;x[0]+=<-ch", "requires a named local integer"},
 		{"map", "x:=make(map[int]int);x[0]+=<-ch", "requires a named local integer"},
-		{"sibling", "x:=1;x+=1 + <-ch", "unsupported expression RECV"},
+		{"faulting sibling", "x:=1;x+=x/x + <-ch", "unsupported expression RECV"},
 		{"empty", "x:=1;<-ch;x+=<-ch", "channel receive may block"},
 		{"conditional private", "x:=1;if x>0{x+=<-ch}", "direct statement in the defining block"},
 	} {

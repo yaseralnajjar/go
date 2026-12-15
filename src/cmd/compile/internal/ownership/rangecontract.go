@@ -47,11 +47,18 @@ func recordRanges(pkg *ir.Package, funcs []*ir.Func) {
 func validRange(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	sig := fn.Type()
 	r := fact.IntRange
-	return fact.Result == freshResult && fact.MinLength == 0 && freshStringType(sig) && !sig.HasShape() && validIntRange(sig, r)
+	if fact.Result != freshResult || fact.MinLength != 0 || !freshStringType(sig) || sig.HasShape() {
+		return false
+	}
+	if r != nil && r.Length != 0 {
+		return r.Low == 0 && r.High == math.MaxInt64 && r.Length > 0 && r.Length <= sig.NumParams() && sig.Param(r.Length-1).Type.IsString() &&
+			r.Param >= 0 && r.Param < sig.NumParams() && sig.Param(r.Param).Type == types.Types[types.TINT]
+	}
+	return validIntRange(sig, r)
 }
 
 func validIntRange(sig *types.Type, r *ir.OwnershipRange) bool {
-	return r != nil && r.Param >= 0 && r.Param < sig.NumParams() && sig.Param(r.Param).Type == types.Types[types.TINT] &&
+	return r != nil && r.Length == 0 && r.Param >= 0 && r.Param < sig.NumParams() && sig.Param(r.Param).Type == types.Types[types.TINT] &&
 		r.Low > 0 && r.Low <= r.High
 }
 
@@ -66,18 +73,21 @@ func entryRange(fn *ir.Func) *ir.OwnershipRange {
 			len(first.Body) != 1 || len(first.Else) != 0 {
 			return nil
 		}
-		left, okL := cond.X.(*ir.BinaryExpr)
-		right, okR := cond.Y.(*ir.BinaryExpr)
-		if !okL || !okR || left.Op() != ir.OLT || right.Op() != ir.OGT || left.X != right.X ||
-			len(left.Init()) != 0 || len(right.Init()) != 0 || len(left.Y.Init()) != 0 || len(right.Y.Init()) != 0 {
-			return nil
-		}
 		fail, ok := first.Body[0].(*ir.UnaryExpr)
 		if !ok || fail.Op() != ir.OPANIC || len(fail.Init()) != 0 {
 			return nil
 		}
 		message, ok := fail.X.(*ir.ConvExpr)
 		if !ok || message.Op() != ir.OCONVIFACE || len(message.Init()) != 0 || !ir.IsConst(message.X, constant.String) || len(message.X.Init()) != 0 {
+			return nil
+		}
+		if r := entryProduct(fn, cond); r != nil {
+			return r
+		}
+		left, okL := cond.X.(*ir.BinaryExpr)
+		right, okR := cond.Y.(*ir.BinaryExpr)
+		if !okL || !okR || left.Op() != ir.OLT || right.Op() != ir.OGT || left.X != right.X ||
+			len(left.Init()) != 0 || len(right.Init()) != 0 || len(left.Y.Init()) != 0 || len(right.Y.Init()) != 0 {
 			return nil
 		}
 		param, lo, hi = left.X, bound(left.Y, -1), bound(right.Y, -1)
@@ -95,27 +105,91 @@ func entryRange(fn *ir.Func) *ir.OwnershipRange {
 		if r == nil || len(call.Init()) != 0 || call.GoDefer || len(call.Args) <= r.Param {
 			return nil
 		}
+		if r.Length != 0 {
+			if r.Length < 1 || r.Length > len(call.Args) {
+				return nil
+			}
+			n, s := rangeParam(fn, call.Args[r.Param]), rangeParam(fn, call.Args[r.Length-1])
+			if n < 0 || s < 0 {
+				return nil
+			}
+			return productRange(n, s)
+		}
 		param, lo, hi = call.Args[r.Param], r.Low, r.High
 	default:
 		return nil
 	}
+	if i := rangeParam(fn, param); i >= 0 {
+		return &ir.OwnershipRange{Param: i, Low: lo, High: hi}
+	}
+	return nil
+}
+
+func rangeParam(fn *ir.Func, param ir.Node) int {
 	p, ok := param.(*ir.Name)
 	if !ok || p.Class != ir.PPARAM || p.Curfn != fn || p.IsClosureVar() || ir.Reassigned(p) {
-		return nil
+		return -1
 	}
 	for i, f := range fn.Type().Params() {
 		if f.Nname == p {
-			return &ir.OwnershipRange{Param: i, Low: lo, High: hi}
+			return i
 		}
 	}
-	return nil
+	return -1
+}
+
+// Recognize the overflow guard before deleting any source operation.
+// Both length reads must refer to the same unchanged string parameter.
+// The nested comparison skips division for an empty string.
+func entryProduct(fn *ir.Func, cond *ir.LogicalExpr) *ir.OwnershipRange {
+	// n < 0 || len(s) > 0 && n > MaxInt / len(s)
+	neg, ok := cond.X.(*ir.BinaryExpr)
+	if !ok || neg.Op() != ir.OLT || len(neg.Init()) != 0 || !integerLiteral(neg.Y, 0) {
+		return nil
+	}
+	and, ok := cond.Y.(*ir.LogicalExpr)
+	if !ok || and.Op() != ir.OANDAND || len(and.Init()) != 0 {
+		return nil
+	}
+	nonempty, a := and.X.(*ir.BinaryExpr)
+	overflow, b := and.Y.(*ir.BinaryExpr)
+	if !a || !b || nonempty.Op() != ir.OGT || overflow.Op() != ir.OGT || len(nonempty.Init()) != 0 || len(overflow.Init()) != 0 ||
+		!integerLiteral(nonempty.Y, 0) || overflow.X != neg.X {
+		return nil
+	}
+	div, ok := overflow.Y.(*ir.BinaryExpr)
+	if !ok || div.Op() != ir.ODIV || len(div.Init()) != 0 || len(div.X.Init()) != 0 || bound(div.X, -1) != math.MaxInt64 {
+		return nil
+	}
+	x, a := nonempty.X.(*ir.UnaryExpr)
+	y, b := div.Y.(*ir.UnaryExpr)
+	if !a || !b || x.Op() != ir.OLEN || y.Op() != ir.OLEN || len(x.Init()) != 0 || len(y.Init()) != 0 || x.X != y.X || !x.X.Type().IsString() {
+		return nil
+	}
+	n, s := rangeParam(fn, neg.X), rangeParam(fn, x.X)
+	if n < 0 || s < 0 {
+		return nil
+	}
+	return productRange(n, s)
+}
+
+func productRange(n, s int) *ir.OwnershipRange {
+	return &ir.OwnershipRange{Param: n, Length: s + 1, High: math.MaxInt64}
 }
 
 func rangeGuard(fn *ir.Func, r *ir.OwnershipRange) ir.Node {
 	p := fn.Type().Param(r.Param).Nname.(*ir.Name)
 	pos := p.Pos()
 	low := ir.NewBinaryExpr(pos, ir.OLT, p, ir.NewInt(pos, r.Low))
-	high := ir.NewBinaryExpr(pos, ir.OGT, p, ir.NewInt(pos, r.High))
+	var high ir.Node = ir.NewBinaryExpr(pos, ir.OGT, p, ir.NewInt(pos, r.High))
+	if r.Length != 0 {
+		s := fn.Type().Param(r.Length - 1).Nname.(*ir.Name)
+		nonempty := ir.NewBinaryExpr(pos, ir.OGT, ir.NewUnaryExpr(pos, ir.OLEN, s), ir.NewInt(pos, 0))
+		limit := ir.NewBinaryExpr(pos, ir.ODIV, ir.NewInt(pos, r.High), ir.NewUnaryExpr(pos, ir.OLEN, s))
+		// The left side of && checks this same immutable header.
+		limit.SetBounded(true)
+		high = ir.NewLogicalExpr(pos, ir.OANDAND, nonempty, ir.NewBinaryExpr(pos, ir.OGT, p, limit))
+	}
 	invalid := ir.NewLogicalExpr(pos, ir.OOROR, low, high)
 	trap := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false)
 	return typecheck.Stmt(ir.NewIfStmt(pos, invalid, ir.Nodes{trap}, nil))
@@ -230,12 +304,61 @@ func (c *checker) nonzeroDivisor(v ir.Node) bool {
 func (c *checker) checkRange(call *ir.CallExpr, fn *ir.Func, r *ir.OwnershipRange, deferred bool) {
 	if !deferred && r.Param < len(call.Args) {
 		arg := call.Args[r.Param]
-		if c.provesRange(arg, r) || c.provesRange(ir.StaticValue(arg), r) {
-			proof := c.contractCalls[call]
+		proof := c.contractCalls[call]
+		allowed := *r
+		if r.Length != 0 {
+			if r.Length < 1 || r.Length > len(call.Args) {
+				reject(call, "missing string length operand")
+				return
+			}
+			proof.text = call.Args[r.Length-1]
+			// All checked strings fit in one allocation. For a literal
+			// we can prove a tighter bound, including length zero.
+			size := int64(maxOwnedBytes)
+			if v := ir.StaticValue(proof.text); ir.IsConst(v, constant.String) {
+				size = int64(len(ir.StringVal(v)))
+			}
+			allowed.High /= max(1, size)
+		}
+		if c.provesRange(arg, &allowed) || c.provesRange(ir.StaticValue(arg), &allowed) || c.forwardsProduct(proof.text, arg) {
 			proof.target, proof.integer = fn, arg
 			c.contractCalls[call] = proof
 			return
 		}
 	}
 	reject(call, "cannot prove required integer argument range")
+}
+
+// A forwarding call may rely on the same input relation even when
+// neither argument has a useful independent constant bound.
+func (c *checker) forwardsProduct(text, count ir.Node) bool {
+	if text == nil {
+		return false
+	}
+	r := typecheck.Target.OwnershipSummaries[c.fn].IntRange
+	return r != nil && r.Length > 0 && c.fn.Type().Param(r.Length-1).Nname == text && c.fn.Type().Param(r.Param).Nname == count
+}
+
+// A failed entry contract cannot abandon an allocation. Check the
+// complete guard again after inlining, including both parameter ordinals.
+func (a *fixedAudit) productFailure(n, parent ir.Node) bool {
+	fn := a.viewCaller
+	if fn == nil || len(fn.Body) == 0 || fn.Body[0] != parent || a.statements[n] != parent {
+		return false
+	}
+	guard, ok := parent.(*ir.IfStmt)
+	if !ok || len(guard.Init()) != 0 || len(guard.Body) != 1 || guard.Body[0] != n || len(guard.Else) != 0 {
+		return false
+	}
+	call, ok := n.(*ir.CallExpr)
+	if !ok || borrowRuntimeCall(call) != "ownershipFatal" || len(call.Args) != 0 || len(call.Init()) != 0 || call.GoDefer || call.IsDDD {
+		return false
+	}
+	cond, ok := guard.Cond.(*ir.LogicalExpr)
+	if !ok || cond.Op() != ir.OOROR || len(cond.Init()) != 0 {
+		return false
+	}
+	r := typecheck.Target.OwnershipSummaries[fn].IntRange
+	observed := entryProduct(fn, cond)
+	return observed != nil && r != nil && *observed == *r
 }

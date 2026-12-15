@@ -165,6 +165,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, staticErrorResult, []byte{0}))
 	f.Add(uint16(0), trailer(0, fallibleValuesResult, nil))
 	f.Add(uint16(1), trailer(1, fallibleOwnerResult, []byte{0}))
+	f.Add(uint16(2), trailer(2, productStringResult, []byte{1, 0, 0}))
 	f.Add(uint16(2), trailer(2, rangeStringResult, []byte{1, 2, 36, 0}))
 	f.Add(uint16(2), trailer(2, elementsResult, []byte{3}))
 	f.Add(uint16(2), trailer(2, elementsStringResult, []byte{3}))
@@ -207,8 +208,15 @@ func FuzzReadSummary(f *testing.F) {
 			tag = fallibleOwnerResult
 		}
 		if fact.IntRange != nil && !fact.AppendWriter {
-			tag = rangeStringResult
-			tail = append(appendRange(nil, fact.IntRange), tail...)
+			if r := fact.IntRange; r.Length != 0 {
+				tag = productStringResult
+				pair := binary.AppendUvarint(nil, uint64(r.Param))
+				pair = binary.AppendUvarint(pair, uint64(r.Length-1))
+				tail = append(pair, tail...)
+			} else {
+				tag = rangeStringResult
+				tail = append(appendRange(nil, fact.IntRange), tail...)
+			}
 		}
 		if fact.ElementsOnly {
 			tag = elementsResult

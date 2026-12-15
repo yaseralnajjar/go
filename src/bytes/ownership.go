@@ -62,3 +62,12 @@ func Count(s, sep []byte) int { return byteview.Count(string(s), string(sep)) }
 // EqualFold reports whether s and t, interpreted as UTF-8 byte slices,
 // are equal under simple Unicode case-folding.
 func EqualFold(s, t []byte) bool { return byteview.EqualFold(string(s), string(t)) }
+
+// Clone returns a copy of b[:len(b)]. The result may have additional
+// unused capacity. Clone(nil) returns nil.
+func Clone(b []byte) []byte {
+	if b == nil {
+		return nil
+	}
+	return append([]byte{}, b...)
+}

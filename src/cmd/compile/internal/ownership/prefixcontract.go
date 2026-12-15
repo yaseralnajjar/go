@@ -252,6 +252,7 @@ type contractProof struct {
 	argument ir.Node
 	source   ir.Node
 	integer  ir.Node
+	text     ir.Node
 }
 
 type contractCalls map[*ir.CallExpr]contractProof
@@ -306,7 +307,7 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 // needs both slice headers. A bounded encoder may also require an
 // integer argument within a specified interval.
 func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.Nodes) bool {
-	if p.target != fn || (fact.IntRange == nil) != (p.integer == nil) {
+	if p.target != fn || (fact.IntRange == nil) != (p.integer == nil) || (fact.IntRange != nil && fact.IntRange.Length != 0) != (p.text != nil) {
 		return false
 	}
 	if fact.Stride != 0 {
@@ -314,6 +315,9 @@ func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.No
 	}
 	i := fn.Type().NumRecvs()
 	if r := fact.IntRange; r != nil {
+		if r.Length < 0 || r.Length > len(args) || r.Length > 0 && p.text != args[r.Length-1] {
+			return false
+		}
 		if r.Param < 0 || r.Param >= len(args) || p.integer != args[r.Param] {
 			return false
 		}

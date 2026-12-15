@@ -232,9 +232,7 @@ func (c *checker) compoundReceive(n *ir.AssignOpStmt, recv *ir.UnaryExpr, direct
 		reject(n, "compound receive requires a named local integer of the channel element type")
 		return n
 	}
-	switch n.AsOp {
-	case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
-	default:
+	if !receiveArithmetic(n.AsOp) {
 		reject(n, "unsupported compound receive operator; receive into a local first")
 		return n
 	}
@@ -510,11 +508,7 @@ func (c *checker) checkCondition(n *ir.IfStmt) {
 			if !lift(&v.X, init) {
 				return false
 			}
-			switch v.Op() {
-			case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OANDNOT, ir.OOR, ir.OXOR,
-				ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGE, ir.OGT:
-				return scalar(v.Type()) && lift(&v.Y, init)
-			}
+			return receiveBinary(v.Op()) && scalar(v.Type()) && lift(&v.Y, init)
 		case *ir.UnaryExpr:
 			if v.Op() == ir.ONOT {
 				return lift(&v.X, init)

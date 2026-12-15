@@ -45,7 +45,7 @@ func recoveryHandlers(funcs []*ir.Func, late map[*ir.CallExpr]int) recoverySites
 				continue
 			}
 			snapshots := len(call.Args)
-			ir.WithFunc(fn, func() { snapshots += lowerFailingStore(fn, d, lit.Func) })
+			ir.WithFunc(fn, func() { snapshots += lowerTerminalStore(fn, d, lit.Func, cond) })
 			if !bindRecoveryCaptures(fn, call, lit) {
 				continue
 			}

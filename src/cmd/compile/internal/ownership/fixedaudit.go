@@ -328,7 +328,7 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
 	if name := borrowRuntimeCall(n); len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipMakeSlice" {
-		if name == "ownershipFatal" && a.rangeDeferFailure(n, parent) {
+		if name == "ownershipFatal" && (a.rangeDeferFailure(n, parent) || a.productFailure(n, parent)) {
 			return true
 		}
 		if name == "ownershipFreeString" && releasedString(n) != nil && a.statements[n] == parent {

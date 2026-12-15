@@ -8,7 +8,10 @@
 // on the checked runtime.
 package strings
 
-import "internal/byteview"
+import (
+	"internal/byteview"
+	"math/bits"
+)
 
 // Compare compares a and b lexicographically.
 func Compare(a, b string) int { return byteview.Compare(a, b) }
@@ -280,4 +283,36 @@ func explode(s string, n int) []string {
 		a[k] = s[lo:]
 	}
 	return a
+}
+
+// Clone returns a fresh copy of s. Checked concatenation copies even
+// when only one operand is nonempty.
+func Clone(s string) string { return s + "" }
+
+// Repeat returns a new string consisting of count copies of s.
+// It panics if count is negative or the output length overflows.
+func Repeat(s string, count int) string {
+	if count < 0 || len(s) > 0 && count > (1<<63-1)/len(s) {
+		panic("strings: invalid Repeat count")
+	}
+	if count == 0 || len(s) == 0 {
+		return ""
+	}
+	if count == 1 {
+		return s
+	}
+	n := min(max(len(s)*count, 0), 1<<48)
+	b := make([]byte, 0, n)
+	// Read count from the most significant bit down. Each step
+	// doubles the prefix and optionally appends one more copy.
+	// The final append fills the allocation exactly.
+	b = append(b, s...)
+	shifts := bits.Len(uint(count)) - 1
+	for i := range shifts {
+		b = append(b, b...)
+		if count>>uint(shifts-1-i)&1 != 0 {
+			b = append(b, s...)
+		}
+	}
+	return string(b)
 }

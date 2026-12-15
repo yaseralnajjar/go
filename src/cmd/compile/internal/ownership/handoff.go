@@ -477,8 +477,23 @@ func usesChannel(stmt ir.Node) bool {
 
 func largeLoop(stmt ir.Node) bool {
 	const minIterations = 1 << 20
-	loop, ok := stmt.(*ir.RangeStmt)
-	return ok && loop.X.Type().IsInteger() && bound(loop.X, -1) >= minIterations
+	switch loop := stmt.(type) {
+	case *ir.RangeStmt:
+		return loop.X.Type().IsInteger() && bound(loop.X, -1) >= minIterations
+	case *ir.ForStmt:
+		// Give a conventional zero-based counting loop the same
+		// scheduling hint as the corresponding integer range.
+		if len(loop.Init()) != 1 {
+			return false
+		}
+		init, ok := loop.Init()[0].(*ir.AssignStmt)
+		test, cmp := loop.Cond.(*ir.BinaryExpr)
+		post, step := loop.Post.(*ir.AssignOpStmt)
+		return ok && cmp && step && init.Def && init.Y != nil && integerLiteral(init.Y, 0) &&
+			test.X == init.X && test.Op() == ir.OLT && bound(test.Y, -1) >= minIterations &&
+			post.X == init.X && post.AsOp == ir.OADD && integerLiteral(post.Y, 1)
+	}
+	return false
 }
 
 // Plan before checking rewrites any callee. Only look through one direct

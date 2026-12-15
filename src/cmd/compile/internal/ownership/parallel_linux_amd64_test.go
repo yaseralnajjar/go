@@ -9,6 +9,7 @@ import (
 	"internal/testenv"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -548,6 +549,7 @@ func main(){
 	}{
 		{"before", parallelProgram + computeHelper + program, 3},
 		{"after", parallelProgram + program + computeHelper, 3},
+		{"counted", parallelProgram + program + strings.Replace(computeHelper, "i:=range iterations", "i:=0;i<iterations;i++", 1), 3},
 		{"small", strings.Replace(parallelProgram, "1 << 20", "(1 << 20)-1", 1) + program + computeHelper, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -646,5 +648,67 @@ func main(){
 				t.Fatalf("missing %d lines", len(want))
 			}
 		}
+	}
+}
+
+// A waiter can miss the publication between its compare-and-swap and
+// kernel entry. Delay both sides of the handoff. Every private wake must
+// correspond to a marked wait at the same address. A wait may retry when
+// interrupted, so its count is only an upper bound on wakes.
+func TestParallelNotifications(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	src, err := filepath.Abs("testdata/bench/helperbatch/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := build(t, dir, "-ownership", src); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	for _, tc := range []struct{ name, delay string }{{"reuse", ""}, {"racing", "200us"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events")
+			args := []string{"-ff", "-qq", "-e", "trace=futex", "-o", path}
+			if tc.delay != "" {
+				args = append(args, "-e", "inject=futex:delay_enter="+tc.delay)
+			}
+			out, err := testenv.Command(t, "strace", append(args, filepath.Join(dir, "app"))...).CombinedOutput()
+			if err != nil || string(out) != "ok\n" {
+				t.Fatalf("run: %v %q", err, out)
+			}
+			files, err := filepath.Glob(path + ".*")
+			if err != nil || len(files) != 4 {
+				t.Fatalf("traces: %v %q", err, files)
+			}
+			waits, wakes := make(map[string]int), make(map[string]int)
+			for _, file := range files {
+				data, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for line := range strings.Lines(string(data)) {
+					fields := strings.Fields(line)
+					if len(fields) < 3 || !strings.HasPrefix(line, "futex(") {
+						continue
+					}
+					addr := fields[0]
+					switch fields[1] {
+					case "FUTEX_WAIT_PRIVATE,":
+						value, err := strconv.ParseUint(strings.TrimSuffix(fields[2], ","), 0, 32)
+						if err != nil || value&(1<<31) == 0 {
+							t.Fatalf("unmarked wait: %s", line)
+						}
+						waits[addr]++
+					case "FUTEX_WAKE_PRIVATE,":
+						wakes[addr]++
+					}
+				}
+			}
+			for addr, n := range wakes {
+				if waits[addr] < n {
+					t.Fatalf("%s: %d wakes for %d waits", addr, n, waits[addr])
+				}
+			}
+		})
 	}
 }

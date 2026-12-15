@@ -385,7 +385,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"loop defer borrow", factory + "func note(p *[2048]int){};func w(c chan int){a:=page(17);for range 3 {defer note(a)};c<-a[2047];<-c};func main(){c:=make(chan int);go w(c);<-c}", "a deferred call in a loop requires scalar arguments"},
 		{"move across backedge", "func page()*[8]int{p:=new([8]int);return p};func w(c chan int){a:=page();for i:=range 2 {c<-i;if i==0 {q:=a;_=q[0]}}};func main(){c:=make(chan int);go w(c);<-c}", "cannot move an enclosing owner across a loop backedge"},
 		{"aliased worker channels", "func two(a, b chan int){};func main(){a:=make(chan int,1);go two(a,a)}", "worker channel arguments must be distinct"},
-		{"nested receive", worker + "func main(){c:=make(chan int);go w(c);x:=1 + <-c; _=x}", "unsupported expression RECV"},
+		{"conditional receive", worker + "func main(){c:=make(chan int);go w(c);x:=false && <-c==1; _=x}", "unsupported expression RECV"},
 		{"range", worker + "func main(){c:=make(chan int);go w(c);for range c{}}", "unsupported range operand"},
 		{"select", worker + "func main(){c:=make(chan int);go w(c);select{}}", "unsupported statement SELECT"},
 	} {

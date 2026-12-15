@@ -40,7 +40,8 @@ const (
 	strideResult         = 18 // fixed-rate slice writer
 	elementsStringResult = 19 // fresh string from capacity-independent reads
 	rangeWriterResult    = 20 // bounded append with an integer argument contract
-	firstParamResult     = 21
+	productStringResult  = 21 // fresh string with a length times count precondition
+	firstParamResult     = 22
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -250,8 +251,14 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		if !validRange(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid integer contract for %v", fn)
 		}
-		data = binary.AppendUvarint(data, rangeStringResult)
-		data = appendRange(data, r)
+		if r.Length != 0 {
+			data = binary.AppendUvarint(data, productStringResult)
+			data = binary.AppendUvarint(data, uint64(r.Param))
+			data = binary.AppendUvarint(data, uint64(r.Length-1))
+		} else {
+			data = binary.AppendUvarint(data, rangeStringResult)
+			data = appendRange(data, r)
+		}
 	} else if fact.ElementsOnly {
 		if !validElementsSignature(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid slice capacity summary for %v", fn)
@@ -434,6 +441,15 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if result == fallibleOwnerResult {
 		fact.Result = freshResult
 		fact.Unwinds = true
+	}
+	if result == productStringResult {
+		n, okN := summaryUint(r)
+		s, okS := summaryUint(r)
+		if !okN || !okS || n >= count || s >= count || n == s {
+			return nil, errors.New("invalid length product parameters")
+		}
+		fact.Result = freshResult
+		fact.IntRange = productRange(int(n), int(s))
 	}
 	if result == rangeStringResult || result == rangeWriterResult {
 		i, okI := summaryUint(r)

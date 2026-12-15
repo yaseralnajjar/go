@@ -216,6 +216,11 @@ func main(){
 
 func TestRangeIndexReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"negative remainder", `for i:=range s{i=-1;_="ab"[i%2]}`},
+		{"excess modulus", `for i:=range s{_="ab"[i%3]}`},
+		{"changed key", `for i:=range s{_,i=i,-1;_="ab"[i%2]}`},
+		{"unknown sign", `i:=len(t)-len(s);_="ab"[i%2]`},
+		{"variable divisor", `_="ab"[uint(len(s))%uint(len(t))]`},
 		{"excess trip count", "var a [2]int;for i:=range 3{_=a[i]}"},
 		{"short array", "var a [1]int;var b [2]int;for i:=range b{_=a[i]}"},
 		{"increment", "for i:=range s{i++;_=s[i]}"},
@@ -369,4 +374,17 @@ func main(){
 	if read(&a,1,2)==21&&read(&a,-1,2)==-1&&read(&a,2,1)==-1&&read(&a,1,0)==-1&&a[1]==42{println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRemainderIndex(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func last(i uint64)byte{return "abc"[i%3]}
+func main(){
+ a:=[3]int{7,8,9}
+ total:=0
+ for i:=range 12{total+=a[i%3]}
+ println(total,last(1<<64-1),last(5))
+}`)
+	checkProfiles(t, dir, "96 97 99\n")
 }
