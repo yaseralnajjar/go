@@ -192,11 +192,35 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+const sharedFailureLibrary = exportingBorrow + `
+//go:noinline
+func Fresh(n int)*int{p:=new(int);*p=n;return p}
+`
+
+// Both argument positions borrow the same owner. Only the original
+// binding must be dropped on the normal and recovered paths.
+const sharedFailure = `func run(ok bool)(status int){
+	p:=leaf.Fresh(21)
+	defer func(){if recover()!=nil{status=7}}()
+	q:=p
+	return leaf.Read(p,q,ok)
+}
+func main(){if run(true)==42&&run(false)==7{println("pass")}}`
+
+func TestSharedFailureBorrows(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", sharedFailureLibrary)
+	write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\n"+sharedFailure)
+	checkProfiles(t, dir, "pass\n")
+}
+
 func TestRejectImportedFailureBorrows(t *testing.T) {
 	const prefix = "p:=new(int);defer func(){if recover()!=nil{}}();"
 	rejectImportedCalls(t, exportingBorrow, []invalidImportCall{
 		{"alias", prefix + "leaf.Store(p,p,true)"},
-		{"moved", prefix + "q:=p;_=leaf.Read(p,q,false)"},
+		{"write before read", prefix + "q:=p;*p=21;_=leaf.Read(p,q,false)"},
+		{"overlapping store", prefix + "q:=p;leaf.Store(p,q,false)"},
+		{"moved", prefix + "ch:=make(chan *int,1);ch<-p;_=leaf.Read(p,p,false)"},
 		{"deferred", prefix + "defer leaf.Read(p,p,true)"},
 	})
 }

@@ -536,6 +536,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		// attributed to the caller's original backing storage.
 		if !c.functions[fn] && (readsParam(summary.ReadOnly, i) || i == 0 && summary.Result == viewResult) {
 			arg.readOnly = true
+			c.effects.bindRead(n, fn, i, arg, len(c.joined) != 0)
 			seen[l.root] = append(seen[l.root], arg)
 			continue
 		}
@@ -547,6 +548,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		}
 		c.effects.pass(l.root, param)
 		arg.param = param
+		c.effects.bindRead(n, fn, i, arg, len(c.joined) != 0)
 		seen[l.root] = append(seen[l.root], arg)
 	}
 	if !deferred && fn.Type().HasShape() && c.functions[fn] {

@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v44 | Required for wider use |
+| Area | Available in v45 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,16 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Shared reads and recursive descent on v45.** [Call verification](sharedread.go) tracks each occurrence of a pointer in a call. The [fuzzer](sharedread_internal_test.go) compares the proof with argument masks and changes the call or target between checks. It and the [loan fuzzer](joinloanaudit_test.go) completed 250,000 executions each. The [shared-read workload](testdata/bench/sharedread/main.go) performed 2,097,152 calls. Its ledger recorded two allocations and two releases with 16 payload bytes at peak.
+
+The [initializer tests](initializednew_test.go) cover declarations, replacements, repeated destinations and sends. [Failure traces](discard_linux_amd64_test.go) check that no result appears before all initializers succeed. [Generic factories](genericfactory_test.go) now cover simultaneous results, nested calls and discarded owners.
+
+The [worker capture fuzzer](taskread_internal_test.go) compares field selections and argument identities against independent field numbers. It exposed a shared assignment node that counted as a read even when it also appeared as the destination. Both forms of assignment now exclude that case. The corrected check passed 250,000 executions. The [allocation trace](ledger_linux_amd64_test.go) accounted for one 16,400-byte parent object and 4,097 task results with a peak of 65 objects and 17,424 bytes, including the parent.
+
+The [descent check](recursion.go) uses a positive lower bound on each edge. [Arithmetic tests](descent_internal_test.go) checked the byte domain and 250,000 fuzz executions. [Trace tests](recursion_linux_amd64_test.go) found the same reverse release order after division, shifting and linear descent, including panic recovery. The previous stack limit remains in force.
+
+Both profiles passed 5,355 distinct tests and subtests without skips. All 120 workloads passed at each GOAMD64 level. The 480 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency run](testdata/compat/linux-amd64-v45-results.json) passed 43 of 44 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Package errors and methods on v44.** The compiler [checks initialization and import data](sentinel.go) and uses a package-qualified identity for immutable errors. The [tests](sentinel_test.go) distinguish fresh messages, nil, equal text and identical names in separate packages. [Checked comparisons](errorcompare_test.go) reject custom matching and traversal. [Method calls](errormethod_test.go) preserve receiver effects through interface dispatch, imports, named results and reused local variables. [API checks](errorapi_test.go) compare the declarations against ordinary Go. A [million-call read loop](errorflow_linux_amd64_test.go) produced no ownership allocation, resize or free records in either profile. The import, method, sentinel and error-flow fuzzers each ran 250,000 executions.
 

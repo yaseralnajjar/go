@@ -74,6 +74,24 @@ func freshPointerType(sig *types.Type) bool {
 	return sig.NumResults() == 1 && pointer(sig.Result(0).Type) && validOwnedBytes(sig.Result(0).Type.Elem().Size())
 }
 
+// An instantiated factory can be emitted by more than one package.
+// Each copy must be checked locally. Apart from the hidden dictionary,
+// scalar inputs cannot supply an alias to a returned allocation.
+func scalarFactory(fn *ir.Func) bool {
+	sig := fn.Type()
+	if !sig.HasShape() || sig.Recv() != nil || sig.IsVariadic() || fn.OClosure != nil || fn.Wrapper() || len(fn.Body) == 0 ||
+		sig.NumParams() == 0 || sig.Param(0).Sym == nil || sig.Param(0).Sym.Name != typecheck.LocalDictName ||
+		!freshPointerType(sig) || !scalar(sig.Result(0).Type.Elem()) {
+		return false
+	}
+	for _, f := range sig.Params()[1:] {
+		if !scalar(f.Type) {
+			return false
+		}
+	}
+	return true
+}
+
 func validFreshResult(sig *types.Type, readOnly []byte) bool {
 	return freshPointerType(sig) || freshStringType(sig) ||
 		!sig.HasShape() && cloneSignature(sig) && readsParam(readOnly, 0)
@@ -89,7 +107,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 				reject(fn, "returned slice view requires a read-only source during the call")
 			}
 		}
-		if !concreteDeclaration(fn) {
+		if !concreteDeclaration(fn) && !scalarFactory(fn) {
 			continue
 		}
 		sig := fn.Type()

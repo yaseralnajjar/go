@@ -92,6 +92,16 @@ func checkNestedDictionaries(t *testing.T, app string) {
 	}
 }
 
+func TestNestedGenericSharedRead(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func cell()*int{return new(int)}
+func use[T ~int](p *T) T{return *p}
+func outer[T ~int](p *T) T{return use(p)}
+func main(){p:=cell();*p=21;q:=p;if outer(p)+*q==42{println("pass")}}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
 func TestNestedGenericBorrowChecks(t *testing.T) {
 	for _, tc := range []struct{ name, program, want string }{
 		{"overlap", `func use[T ~int](x,y *T){*x+=*y}
@@ -103,7 +113,10 @@ func main(){var p [1]uintptr;outer(&p,1)}`, "overlapping exclusive borrows"},
 		{"moved argument", `func cell()*int{return new(int)}
 func use[T ~int](p *T) T{return *p}
 func outer[T ~int](p *T) T{return use(p)}
-func main(){p:=cell();q:=p;_=outer(p);_=*q}`, "expected a live owner"},
+func main(){p:=cell();ch:=make(chan *int,1);ch<-p;_=outer(p)}`, "expected a live owner"},
+		{"write through nested call", `func use[T ~int](p *T) T{*p++;return *p}
+func outer[T ~int](p *T) T{return use(p)}
+func main(){p:=new(int);q:=p;_=outer(p);_=*q}`, "overlapping exclusive borrows"},
 		{"function value", `func value[T ~int](x T) T{return x}
 func indirect[T ~int](x T) T {f:=value[T];return f(x)}
 func main(){_=indirect(2)}`, "ownership:"},

@@ -29,6 +29,7 @@ type taskGroup struct {
 }
 
 type taskChecks struct {
+	loads      map[ir.Node]*ir.Func // scalar projections created for this task
 	batches    map[*ir.RangeStmt]*taskBatch
 	cycles     map[*ir.RangeStmt]taskCycle
 	launches   map[*ir.GoDeferStmt]*ir.Name // private completion channel
@@ -467,13 +468,13 @@ func capturesLocal(fn *ir.Func, x *ir.Name) bool {
 	return slices.ContainsFunc(fn.ClosureVars, func(v *ir.Name) bool { return v.Canonical() == x })
 }
 
-// When main waits immediately, an unaliased scalar need only be
+// When main waits immediately, a captured scalar or field need only be
 // immutable for the duration of the task. The lifting pass still checks
 // address taking, capture identity and the range's iteration semantics.
 func (c *taskChecks) capture(pkg *ir.Package, task *ir.Func) {
 	for _, v := range task.ClosureVars {
 		x := v.Outer
-		if x == nil || !scalar(v.Type()) || x.Addrtaken() || v.Addrtaken() || writesIndices(task.Body, v, nil) {
+		if x == nil || x.Addrtaken() || v.Addrtaken() || !scalar(v.Type()) && !taskOwner(task, x) || writesIndices(task.Body, v, nil) {
 			continue
 		}
 		if slices.ContainsFunc(pkg.Funcs, func(fn *ir.Func) bool { return fn != task && capturesLocal(fn, x) }) {

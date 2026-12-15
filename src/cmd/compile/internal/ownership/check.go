@@ -146,6 +146,7 @@ func Check(pkg *ir.Package) {
 				saveSummary(pkg, fn, ir.OwnershipSummary{Result: freshResult})
 				return
 			}
+			lowerInitializedNew(fn)
 			lowerLocalClones(fn)
 			lowerReduction(pkg, fn)
 			lowerChains(fn)
@@ -172,6 +173,7 @@ func Check(pkg *ir.Package) {
 	recordStringResults(pkg, checked)
 	protocol := planChannel(checked)
 	var factoryCalls []*ir.CallExpr
+	var joinedLoans map[*ir.Func]map[*ir.Name]*joinedLoan
 	effects := effects{tables: tables, callers: make(map[*ir.Name][]*ir.Name)}
 	contracts := make(contractCalls)
 	functions := make(map[*ir.Func]bool)
@@ -279,7 +281,7 @@ func Check(pkg *ir.Package) {
 		c.protocol = protocol
 		c.ownedMaps = ownedMaps[fn]
 		c.frame = frameBindings(fn)
-		c.reborrows = inferReborrows(fn, c.ownedMaps)
+		c.reborrows = inferReborrows(fn, c.ownedMaps, c.effects)
 		if c.frame != nil {
 			// Keep only borrows whose storage the frame audit
 			// can reconstruct independently after escape analysis.
@@ -421,8 +423,11 @@ func Check(pkg *ir.Package) {
 			if len(c.advances) != 0 && base.Errors() == 0 && !c.verifyAdvances() {
 				reject(fn, "cannot prove remaining length for slice advance")
 			}
-			if len(c.joined) != 0 && base.Errors() == 0 && !verifyJoinedLoans(fn, c.joined) {
-				reject(fn, "cannot verify the lifetime of a joined pointer borrow")
+			if len(c.joined) != 0 {
+				if joinedLoans == nil {
+					joinedLoans = make(map[*ir.Func]map[*ir.Name]*joinedLoan)
+				}
+				joinedLoans[fn] = c.joined
 			}
 			if len(c.strings) != 0 && base.Errors() == 0 {
 				if problem := verifySnapshots(fn, c.strings, ownsString(fn)); problem != "" {
@@ -476,6 +481,14 @@ func Check(pkg *ir.Package) {
 		}
 	}
 	writes := effects.check()
+	if base.Errors() == 0 && len(joinedLoans) > 0 {
+		reads := effects.sharedArguments(writes)
+		for _, fn := range checked {
+			if plans := joinedLoans[fn]; plans != nil && !verifyJoinedLoans(fn, plans, reads) {
+				reject(fn, "cannot verify the lifetime of a joined pointer borrow")
+			}
+		}
+	}
 	if base.Errors() == 0 && base.Flag.LowerL != 0 && len(pkg.OwnershipAppends) != 0 {
 		for _, fn := range pkg.Funcs {
 			checkAppendCapacity(fn, nil)

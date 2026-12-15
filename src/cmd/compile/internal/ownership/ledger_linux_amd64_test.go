@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -285,6 +285,9 @@ func TestOwnershipLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("%d generations, %d resizes, peaks of %d objects and %d bytes", stats.acquired, stats.resizes, stats.peakObjects, stats.peakBytes)
+			if name == "sharedread" && (stats.acquired != 2 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
+				t.Fatalf("shared call storage: %+v", stats)
+			}
 			if name == "recordparse" && (retired != 1<<16 || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0) {
 				t.Fatalf("unexpected record footprint %+v", stats)
 			}
@@ -371,5 +374,46 @@ func main(){
 	}
 	if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
 		t.Fatalf("unexpected allocation or output: %v %q", err, out)
+	}
+}
+
+// One large parent allocation serves all batches. It stays live until
+// the last result has been consumed, including the final short batch.
+func TestTaskOwnerLedger(t *testing.T) {
+	dir := setup(t)
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "taskfields", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run: %v %q", err, out[:min(120, len(out))])
+		}
+		const size = 2050 * 8
+		var seen [4097]bool
+		retired := 0
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+			if g.id == 1 {
+				if g.size != size || v != 18 || retired != len(seen) {
+					t.Fatalf("owner %+v scale %d after %d tasks", g, v, retired)
+				}
+				return
+			}
+			if g.size != 16 || v >= uint64(len(seen)) || seen[v] || (g.id-2)/64 != v/64 {
+				t.Fatalf("result %+v index %d", g, v)
+			}
+			seen[v] = true
+			retired++
+		})
+		if err != nil || stats.acquired != 1+uint64(len(seen)) || stats.peakObjects > 65 || stats.peakBytes > size+64*16 || stats.resizes != 0 {
+			t.Fatalf("task owner storage %+v: %v", stats, err)
+		}
+		t.Logf("%d results, peak %d objects and %d bytes", retired, stats.peakObjects, stats.peakBytes)
 	}
 }

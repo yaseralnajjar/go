@@ -85,7 +85,7 @@ func reset(p *int) {
 }
 ```
 
-[Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. A write through a borrowed pointer requires exclusive access for its live interval. Reads can coexist if all uses through that borrow are scalar reads. Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
+[Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. A write through a borrowed pointer requires exclusive access for its live interval. Reads can coexist when every overlapping use through the borrow is a scalar load or a [verified read-only argument](sharedread.go). Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
 
 A local slice view borrows its source. Its capacity determines the overlap check for a call. The compiler looks for a prior append on any path to the view, including loop backedges. If an append could replace a dynamically allocated buffer while the view is live, compilation fails. The initial stack buffer remains valid across growth. [Length and capacity facts](extent.go) cover constant-size allocations, self-appends in the declaring block, constant slice bounds and length guards on either edge of a branch. Unknown bounds keep Go's checks.
 
@@ -623,6 +623,22 @@ Direct calls returning fresh pointers, owned strings, fixed slices and checked c
 
 [Tests](operand_test.go) cover arithmetic, direct dereferences, length and capacity, nested calls, simple conditions, multiple returns and parallel assignments to scalar names. A failed right side leaves the original destinations intact. For an outer `&&` or `||`, the compiler evaluates the second operand and its cleanup only along the selected branch. An indexed read of a fresh slice or string can be the entire scalar right side. An enclosing expression may also use a constant index into a fresh fixed slice when its certificate proves the index below the length. A larger capacity grants no additional reads. The planner stops at a possible trap or an unknown evaluation order. Loop posts, deferred calls and goroutine launches have separate checks. [Examples](discard_test.go) · [Release tests](discard_linux_amd64_test.go)
 
+### Allocating an initialized value
+
+```go
+func cell[T ~int](n T) *T { return new(n) }
+
+func nextPair() int {
+    a, b := cell(20), cell(22)
+    a, b = new(*b), new(*a)
+    return *a + *b
+}
+```
+
+The [initializer pass](initializednew.go) recognizes the temporary the Go reader creates for `new(value)`. It accepts scalars and small pointer-free aggregates in a local declaration, replacement or single return. A simultaneous assignment can use this form for every operand when the destinations are whole local variables. Initializers run in order before any destination changes. In the [recovery test](discard_linux_amd64_test.go) the second call panics. The first call's side effect remains visible and both old owners are released. An ordinary address of a local still denotes a borrow.
+
+A [generic factory](genericfactory_test.go) with scalar inputs can produce fresh scalar owners for replacement, simultaneous declarations, discarded calls and pointer slices. Every instantiation checks its dictionary, its body and the result. The compiler requires the checked result again after analyzing the package.
+
 ### Replacing an owned pointer
 
 A local pointer can receive another allocation while the previous value is still needed to compute the new one. A move into an existing slot also works. A moved source cannot be used again unless the same assignment gives it a new value.
@@ -840,7 +856,7 @@ The [export record](summary.go) identifies the failure convention. The caller fi
 
 A failure during a parallel assignment releases earlier fresh results in reverse order. Pending transfers still belong to the original variables. No destination has changed when deferred calls begin. [Result checks](acquire.go) · [Release order tests](acquire_linux_amd64_test.go)
 
-Recursive calls can propagate a fault when the [stack check](recursion.go) proves descent and the [call graph](unwind.go) proves protection. Each member must test the same integer parameter type at entry, stop at the base case and pass the unchanged parameter minus one on every recursive edge. A disconnected cycle or a second unprotected caller cannot establish a handler. The failure signal propagates to each caller until a registered handler cuts the path. Each activation runs its defers and releases its own allocations. The [graph fuzzer](unwindgraph_test.go) compares the analysis with transitive closure. [Native tests](recursion_linux_amd64_test.go) trace unwinding through a growing stack.
+Recursive calls can propagate a fault when the [stack check](recursion.go) proves descent and the [call graph](unwind.go) proves protection. Each member must test the same integer parameter type at entry, stop at the base case and strictly decrease that parameter on every recursive edge. A disconnected cycle or a second unprotected caller cannot establish a handler. The failure signal propagates to each caller until a registered handler cuts the path. Each activation runs its defers and releases its own allocations. The [graph fuzzer](unwindgraph_test.go) compares the analysis with transitive closure. [Native tests](recursion_linux_amd64_test.go) trace unwinding through a growing stack.
 
 For one or more pointer-free results the [compiler](unwindvalue.go) adds a final failure bit. It evaluates nested calls in source order for supported arithmetic, comparisons and eager argument expressions. It stops at the first failure. Calls behind a short-circuit operator and calls nested under potentially trapping operations still require a separate statement. A direct assignment or return stores all results in temporaries and checks the bit before writing any destination. A [standalone call](discard_test.go) also checks failure when the caller discards every value. An escaping panic leaves the original variables intact, even for repeated destinations. The [independent check](unwindvalue_test.go) rejects missing or reversed guards, repeated slots, mismatched types and reads of a failed result. [Tuple tests](unwindparallel_test.go) cover calls that forward a result through several frames and implicit division faults.
 
@@ -978,11 +994,11 @@ The [digit workload](testdata/bench/digits/main.go) visits the Unicode range onc
 
 In the digit-only program the stride is always one. The optimized range searches emitted no division instructions on this host. Differences in load between runs prevent isolating the effect of that optimization. The checked executable uses a smaller runtime and omits unused package data. Neither memory nor timing differences measure the cost of collection alone.
 
-The [library qualification run](testdata/compat/linux-amd64-v44-results.json) accepted 42 of 43 programs, including a local `io.Reader`, `errors.Is`, package errors in `io`, `strconv` and `errors`, named error results from `errors.New`, `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 43 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
+The [library qualification run](testdata/compat/linux-amd64-v45-results.json) accepted 43 of 44 programs, including generic owners with `constraints.Integer`, a local `io.Reader`, `errors.Is`, package errors in `io`, `strconv` and `errors`, named error results from `errors.New`, `strings.Index`, `unicode.IsDigit`, `sync.Mutex` and `xxhash.Sum64`. All 44 ordinary binaries matched the official release. The [hash comparison](testdata/compat/measure.py) checks nil input and an aggregate checksum over 32,776 slices at eight offsets, including every length from 0 through 4,096. The [bounds proof](window.go) compares each width against the remaining capacity before adding it to an offset. The compiler still rejects `uuid.MustParse` and its dependency graph.
 
-The 117 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 468 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
+The 120 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 480 ordinary builds matched Go 1.27.5 byte for byte. Four further ordinary programs exercised typed atomics, higher-level synchronization, joined errors and byte I/O at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
-[GOAMD64 v1](testdata/compat/linux-amd64-v44-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v44-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v44-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v44-results-v4-benchmarks.json)
+[GOAMD64 v1](testdata/compat/linux-amd64-v45-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v45-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v45-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v45-results-v4-benchmarks.json)
 
 The [string search workload](testdata/bench/search/main.go) searches a 4,096-byte snapshot 8,192 times. Each search must match the final nine bytes. This exercises the short-pattern filter with many false starts on the first byte. The [51 alternating samples](testdata/bench/results/linux-amd64-v22-search.json) ran after the compiler suites on CPU 4, with `GOMAXPROCS=1` and `GOAMD64=v1`. Compiler time covers the main package alone. Wall time includes startup. Peak RSS is sampled.
 
@@ -1078,6 +1094,26 @@ do
     taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload "$w" --samples 201 --baseline-ownership-go "$BASELINE_GO"
 done
 taskset -c 4 python3 testdata/bench/measure.py "$CURRENT_GO" --workload readloop --samples 201
+```
+
+The [binary tree](testdata/bench/descent/main.go) counts 1,048,576 leaves. The [shared read loop](testdata/bench/sharedread/main.go) makes two calls per iteration for 1,048,576 iterations. Each iteration selects one of two owners as its second argument. The [worker workload](testdata/bench/taskfields/main.go) reads two fields from a 16,400-byte object and verifies 4,097 indexed results after the join. The table reports 201 alternating samples per mode and 95% confidence intervals for median process wall time.
+
+| Workload | Mode | Median wall ms (95% CI) | p95 ms | p99 ms | Median CPU ms | CPU % | Median peak KiB | Iterations/s | Median compile ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [descent](testdata/bench/results/linux-amd64-v45-descent.json) | Ordinary | 5.52 (5.507–5.556) | 6.29 | 7.91 | 4.62 | 83.6 | 1,660 | 189,887,834 | 7.43 |
+| [descent](testdata/bench/results/linux-amd64-v45-descent.json) | Ownership | 7.33 (7.305–7.355) | 8.16 | 10.57 | 6.34 | 86.4 | 32 | 143,086,021 | 7.59 |
+| [sharedread](testdata/bench/results/linux-amd64-v45-sharedread.json) | Ordinary | 5.53 (5.500–5.570) | 6.58 | 12.18 | 4.53 | 81.8 | 1,660 | 189,516,597 | 8.89 |
+| [sharedread](testdata/bench/results/linux-amd64-v45-sharedread.json) | Ownership | 3.81 (3.784–3.828) | 4.67 | 7.49 | 3.15 | 78.1 | 24 | 275,538,259 | 8.95 |
+| [taskfields](testdata/bench/results/linux-amd64-v45-taskfields.json) | Ordinary | 6.80 (6.713–6.922) | 8.20 | 15.40 | 5.71 | 82.5 | 12,464 | 602,305 | 9.26 |
+| [taskfields](testdata/bench/results/linux-amd64-v45-taskfields.json) | Ownership | 2.02 (2.013–2.025) | 2.16 | 2.44 | 1.18 | 58.7 | 184 | 2,029,288 | 10.87 |
+
+In this run, median CPU time fell from 4.53 to 3.15 ms for shared reads and from 5.71 to 1.18 ms for worker results. Worker throughput rose from 602,305 to 2,029,288 launches per second, including process startup, at a median compile cost of 1.61 ms more. Recursive descent regressed. Median wall time rose from 5.52 to 7.33 ms, CPU time rose from 4.62 to 6.34 ms and p99 wall time rose from 7.91 to 10.57 ms. All three programs had lower reported peak resident memory in checked mode. The memory figures measure entire processes, including their different startup paths.
+
+```sh
+for w in descent sharedread taskfields
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 201
+done
 ```
 
 The [parser](testdata/bench/errorflow/main.go) decodes 1,048,576 two-digit numbers through three calls. Half succeed. The first digit fails in one quarter of calls and the second digit fails in the other quarter. The [paired token workload](testdata/bench/recordparse/main.go) visits 32,768 nested records. Half the iterations take an error exit. In the rest it moves the tail into a new binding before reading it. The table reports 201 alternating samples per mode and 95% confidence intervals for median process wall time.
@@ -1752,6 +1788,8 @@ This form supports block and if-initializer declarations. The pointer can be der
 
 ### Selecting a borrow at a branch
 
+[Verified reads](sharedread_test.go) can use the selected pointer alongside its original owner. The compiler checks every argument position, including repeated arguments and method receivers. For a local call it propagates writes through callers. For an imported call it needs the parameter's read-only summary. A [backward check](joinloanaudit.go) on the lowered body rejects a conflicting use on any path back to the binding. A deferred call, worker launch or call that returns a reference needs separate lifetime evidence.
+
 A pointer local can select a live source on each path through a branch, switch or loop. Each source keeps its own cleanup. The selection needs no dynamic tag or reference count.
 
 ```go
@@ -2172,7 +2210,7 @@ The [linker](../../../link/internal/ld/ownership.go) measures the machine-code c
 
 The terminal return slot counts toward each reservation. Sizes round up to a 4 KiB page with a 16 KiB floor and a 1 MiB ceiling. The linker writes the initial size and recursion budget for each kind of stack to a read-only table. Explicit frame locals can use the larger budget. Implicit allocations, variadic packs and individual private channels still have separate limits. All stack addresses remain stable until the goroutine exits.
 
-For [direct and mutual recursion](recursion.go), the compiler can keep real call frames when the first argument is an unchanged integer, a leading `if n <= 0` returns immediately and every recursive call passes `n-1`. Unsigned counts also permit `n == 0`. For example, this function needs to unwind the subtraction in order.
+For [direct and mutual recursion](recursion.go) the first test must return or panic at the base case. The measured integer parameter can occupy a different argument position in each function. The compiler derives the lowest possible positive value from `n < k`, `n <= k` or unsigned `n == 0`. It verifies every edge against this bound. Subtraction by a positive constant must stay nonnegative. Division by a constant greater than one and a right shift by a positive constant also prove progress. [Tests](descent_linux_amd64_test.go) include branching recursion, signed minima and unsigned maxima. For example, this function needs to unwind the subtraction in order.
 
 ```go
 func visit(n int) int {
@@ -2297,6 +2335,26 @@ The [compiler](waitgroup.go) checks that each explicit task has a prior registra
 A variable group can use an immutable local integer `n` with a proven upper bound. Use `wg.Go`, `wg.Add(1)` with a matching task in each iteration, or a preceding `wg.Add(n)` with a nonnegative count. The variable range must occupy its own phase and lead directly to `wg.Wait()`. The generated wait receives exactly as many completions as the original range produced. [Examples](workerlimit_linux_amd64_test.go) include empty and partially filled result arrays.
 
 A single [isolated range](taskbatch.go) followed immediately by its wait may exceed 64 tasks. The maximum count must fit the signed 32-bit group counter. No other worker may be outstanding. The compiler preserves the input range and the original result index, and drains the private completion channel every 64 launches. It receives any remainder at the source wait. Empty ranges perform no receives. The [launch verifier](workeraudit.go) checks that the saved slot used for each capture also selects the worker and triggers the drain.
+
+A [joined task](taskread.go) can read a scalar through an owner or read individual scalar fields of a pointer-free record. Use a direct closure with no parameters and an immediate wait. The compiler checks the owner at launch, copies each distinct field once and passes the value to the task. The closure cannot write through the pointer, take an address, pass the pointer to a function or retain it. This also works in independent task batches.
+
+```go
+type config struct {
+    Bias int
+    Data [2048]int
+}
+p := new(config)
+p.Bias = 7
+var wg sync.WaitGroup
+var result [4]int
+for i := range 4 {
+    wg.Go(func() { result[i] = i + p.Bias })
+}
+wg.Wait()
+p.Bias++
+```
+
+The capture contains the index and bias. The array stays with the owner. [Positive and negative tests](taskread_test.go) exercise mutation before and after the wait. [rustc's closure analysis](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_hir_typeck/src/upvar.rs) informed the choice to track projections separately. The Go lowering uses the existing checked worker value parameters.
 
 The compiler must be able to start a group without waiting on a later group. [Checks](taskbatch_test.go) exclude user channels, aliases of the index, calls in launch arguments, recursive helpers and spins on shared atomics. Workers can use finite ranges, direct local helpers and checked atomic operations. Larger groups inside repeated phases and general concurrent workers retain the 64-slot limit.
 

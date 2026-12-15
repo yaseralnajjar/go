@@ -42,3 +42,25 @@ func statementSlot(parent, expr ir.Node) *ir.Node {
 	})
 	return slot
 }
+
+// rewriteStatements splices replacements into the same lexical list.
+// Returning nil keeps the original statement and its evaluation point.
+func rewriteStatements(fn *ir.Func, rewrite func(ir.Node) ir.Nodes) {
+	lower := func(list *ir.Nodes) {
+		var out ir.Nodes
+		start := 0
+		for i, stmt := range *list {
+			replacement := rewrite(stmt)
+			if len(replacement) == 0 {
+				continue
+			}
+			out = append(out, (*list)[start:i]...)
+			out = append(out, replacement...)
+			start = i + 1
+		}
+		if out != nil {
+			*list = append(out, (*list)[start:]...)
+		}
+	}
+	ir.Visit(fn, func(n ir.Node) { statementLists(n, lower) })
+}

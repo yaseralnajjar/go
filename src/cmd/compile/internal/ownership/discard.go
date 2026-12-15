@@ -15,23 +15,7 @@ import (
 // apply on every exit.
 func lowerTemporaryOwners(fn *ir.Func) []*ir.CallExpr {
 	temps := temporaryOwners{fn: fn}
-	lower := func(list *ir.Nodes) {
-		var out ir.Nodes
-		start := 0
-		for i, stmt := range *list {
-			replacement := temps.statement(stmt)
-			if len(replacement) == 0 {
-				continue
-			}
-			out = append(out, (*list)[start:i]...)
-			out = append(out, replacement...)
-			start = i + 1
-		}
-		if out != nil {
-			*list = append(out, (*list)[start:]...)
-		}
-	}
-	ir.Visit(fn, func(n ir.Node) { statementLists(n, lower) })
+	rewriteStatements(fn, temps.statement)
 	return temps.factories
 }
 

@@ -24,11 +24,15 @@ type flowPoint struct {
 
 type flowAccess struct {
 	loan
-	fields []byte // possible receiver accesses during a direct method call
-	read   bool   // only the scalar value is observed, never its address
+	call   *ir.CallExpr // possible read of this pointer argument
+	fields []byte       // possible receiver accesses during a direct method call
+	read   bool         // only the scalar value is observed, never its address
 }
 
+type callReads func(*ir.CallExpr, *ir.Name) bool
+
 type flowGraph struct {
+	reads callReads // classify calls for a joined loan
 	// Index only the names whose lifetimes are needed by the caller.
 	uses    map[*ir.Name][]*flowPoint
 	valid   bool
@@ -96,8 +100,11 @@ func (g *flowGraph) edge(from, to *flowPoint) {
 
 func (g *flowGraph) access(p *flowPoint, use flowAccess) {
 	x := use.root
-	if _, tracked := g.uses[x]; tracked && x != p.def {
-		g.uses[x] = append(g.uses[x], p)
+	if points, tracked := g.uses[x]; tracked && x != p.def {
+		// Keep all accesses but visit the point only once per name.
+		if len(points) == 0 || points[len(points)-1] != p {
+			g.uses[x] = append(points, p)
+		}
 		p.uses = append(p.uses, use)
 	}
 }
@@ -154,7 +161,15 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 		}
 		if x, ok := n.(*ir.Name); ok {
 			if _, tracked := g.uses[x]; tracked {
-				g.access(p, flowAccess{loan: p.accessedPlace(x, parent), fields: receiverAccess(x, parent), read: scalarRead(parent, grand)})
+				use := flowAccess{loan: p.accessedPlace(x, parent), fields: receiverAccess(x, parent), read: scalarRead(parent, grand)}
+				if g.forward == nil {
+					use.call = readCall(x, parent)
+				} else if g.reads != nil {
+					if call := readCall(x, parent); call != nil {
+						use.read = g.reads(call, x)
+					}
+				}
+				g.access(p, use)
 			}
 			return false
 		}
@@ -179,10 +194,16 @@ func scalarRead(place, context ir.Node) bool {
 	switch n := context.(type) {
 	case *ir.BinaryExpr, *ir.LogicalExpr, *ir.ConvExpr, *ir.CallExpr, *ir.ReturnStmt:
 		return true
+	case *ir.UnaryExpr:
+		return n.X == place && (n.Op() == ir.ONEG || n.Op() == ir.ONOT || n.Op() == ir.OBITNOT || n.Op() == ir.OPLUS)
+	case *ir.SendStmt:
+		return n.Value == place
+	case *ir.AssignListStmt:
+		return n.Op() == ir.OAS2 && slices.Contains(n.Rhs, place) && !slices.Contains(n.Lhs, place)
 	case *ir.AssignStmt:
-		return n.Y == place
+		return n.Y == place && n.X != place
 	case *ir.AssignOpStmt:
-		return n.Y == place
+		return n.Y == place && n.X != place
 	}
 	return false
 }

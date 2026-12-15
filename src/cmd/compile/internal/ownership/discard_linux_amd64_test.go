@@ -31,6 +31,27 @@ func More(i int)*Item{return &Item{Extra:make([]uint16,2,4097)}}`
 		values           []uint64
 		peak             uint64
 	}{
+		{"generic temporary", genericFactoryLibrary, `func main(){
+ a,b:=leaf.Cell(21),leaf.Cell(20)
+ b=leaf.Cell(*a)
+ _=leaf.Cell(7)
+ if leaf.Sum(a,b)==42{println("pass")}
+}`, []generation{{2, 8}, {4, 8}, {3, 8}, {1, 8}}, []uint64{20, 7, 21, 21}, 3},
+		{"initializer panic", newLibrary, `func run()(n int){
+ a,b:=leaf.Cell(20),leaf.Cell(22)
+ defer func(){if recover()!=nil&&*a==21&&*b==22{n=7}}()
+ a,b=new(leaf.Next(a)),new(leaf.Add(b,true))
+ return *a+*b
+}
+func main(){if run()==7{println("pass")}}`, []generation{{2, 8}, {1, 8}}, []uint64{22, 21}, 2},
+		{"initialized replacement", newLibrary, `func run(bad bool)(n int){
+ p:=leaf.Cell(41)
+ defer func(){if recover()!=nil&&*p==41{n=7}}()
+ p=new(leaf.Add(p,bad))
+ return *p
+}
+func main(){if run(true)==7&&run(false)==42{println("pass")}}`, []generation{{1, 8}, {2, 8}, {3, 8}}, []uint64{41, 41, 42}, 2},
+		{"shared failure", sharedFailureLibrary, sharedFailure, []generation{{1, 8}, {2, 8}}, []uint64{21, 21}, 1},
 		{"record iterations", recordData, `func main(){
             for i:=range 3 {
                 x:=leaf.New(i)

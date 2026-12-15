@@ -22,11 +22,13 @@ func (a argument) mayWrite(writes map[*ir.Name]bool) bool {
 }
 
 type effects struct {
-	words   map[*ir.CallExpr]genericRead
-	tables  frozenTables
-	indices indexPlans
-	lookups map[*ir.CallExpr]lookupGuard
-	joined  map[*ir.Name][]*ir.Name // incoming parameters selected by a local loan
+	required map[sharedRead]bool      // loans that require a shared argument
+	reads    map[sharedRead]readProof // overlapping call arguments awaiting write effects
+	words    map[*ir.CallExpr]genericRead
+	tables   frozenTables
+	indices  indexPlans
+	lookups  map[*ir.CallExpr]lookupGuard
+	joined   map[*ir.Name][]*ir.Name // incoming parameters selected by a local loan
 	// callers[p] contains caller parameters passed as p. A write through
 	// p makes all of those parameters writable too. For strings the
 	// disqualifying effect is retaining the header beyond the call.
@@ -80,6 +82,11 @@ func (e *effects) check() map[*ir.Name]bool {
 				writes[caller] = true
 				queue = append(queue, caller)
 			}
+		}
+	}
+	for site := range e.required {
+		if !site.valid(e.reads[site], writes) {
+			reject(site.call, "overlapping exclusive borrows in call")
 		}
 	}
 	for _, group := range e.groups {

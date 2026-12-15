@@ -7,6 +7,7 @@ package ownership
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"maps"
 	"math"
 )
 
@@ -14,16 +15,17 @@ import (
 // source is needed again and the copy never needs an independent owner.
 // The forward checker still requires the source to be live at the copy.
 // No changes to evaluation order or to the pointer representation are needed.
-func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
+func inferReborrows(fn *ir.Func, owners *ownerMapPlan, effects *effects) map[*ir.Name]loan {
 	type candidate struct {
-		place           loan
-		needed, overlap bool
-		exclusive       bool
-		first           *ir.Name // first view copied from the owner
+		place             loan
+		needed, overlap   bool
+		exclusive, shared bool
+		reads             map[sharedRead]bool
+		first             *ir.Name // first view copied from the owner
 	}
 	var copies map[*ir.Name]*candidate
 	for _, q := range fn.Dcl {
-		if maps != nil && maps.entries[q] {
+		if owners != nil && owners.entries[q] {
 			continue
 		}
 		if q.Class != ir.PAUTO || q.AutoTemp() || q.Curfn != fn || q.Addrtaken() || !(pointer(q.Type()) || view(q.Type())) {
@@ -88,7 +90,11 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 				case !reborrowUse(n, parent, grand):
 					delete(copies, n)
 				case parent != n.Defn && parent.Op() != ir.ODCL && !scalarRead(parent, grand):
-					c.exclusive = true
+					if call := readCall(n, parent); call != nil {
+						c.reads = addReads(c.reads, call, n)
+					} else {
+						c.exclusive = true
+					}
 				}
 			}
 			return
@@ -144,8 +150,8 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 		}
 	}
 
-	// A scalar read can coexist with a loan used only for scalar
-	// reads. Any other use requires exclusive access to its interval.
+	// Scalar reads and verified read-only arguments can coexist.
+	// Every other use requires exclusive access to its interval.
 	// Replacing the original slot invalidates the entire generation.
 	// The defining copy itself is the one permitted access to the root.
 	for x, uses := range g.uses {
@@ -164,9 +170,16 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 				if src := copies[use.root]; src != nil && src.first != nil {
 					use.loan = use.loan.relativeTo(src.place)
 				}
-				if (alias.exclusive || !use.read) && use.root == alias.place.root && use.intersects(alias.place) {
+				if use.root != alias.place.root || !use.intersects(alias.place) {
+					continue
+				}
+				if alias.exclusive || !use.read && use.call == nil {
 					alias.overlap = true
 					return
+				}
+				alias.shared = true
+				if use.call != nil {
+					alias.reads = addReads(alias.reads, use.call, use.root)
 				}
 			}
 		}
@@ -187,6 +200,12 @@ func inferReborrows(fn *ir.Func, maps *ownerMapPlan) map[*ir.Name]loan {
 				loans = make(map[*ir.Name]loan)
 			}
 			loans[q] = c.place
+			if c.shared && len(c.reads) > 0 {
+				if effects.required == nil {
+					effects.required = make(map[sharedRead]bool)
+				}
+				maps.Copy(effects.required, c.reads)
+			}
 		}
 	}
 	return loans

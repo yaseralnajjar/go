@@ -264,9 +264,11 @@ func main(){if a(4)==4{println("pass")}}`
 // one page and defers an observation of it. The caller's deferred
 // handler must run after all four pages have been released.
 func TestRecursiveUnwindRelease(t *testing.T) {
-	for _, tc := range []struct{ name, base string }{
-		{"explicit", "panic(from[0])"},
-		{"implicit", "return from[0]/n"},
+	for _, tc := range []struct{ name, base, start, step string }{
+		{"explicit", "panic(from[0])", "4", "n-1"},
+		{"implicit", "return from[0]/n", "4", "n-1"},
+		{"shift", "panic(from[0])", "15", "n>>1"},
+		{"division", "return from[0]/n", "1000", "n/10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -280,14 +282,14 @@ func walk(n int,from *[1024]int)int{
 	frame[0]=n
 	p:=leaf.New(n)
 	defer check(p,n)
-	value:=walk(n-1,&frame)
+	value:=walk(`+tc.step+`,&frame)
 	return value+p[0]+from[0]
 }
 func main(){
 	var root [1024]int
 	x:=42
 	defer func(){if recover()!=nil&&x==42{println("pass")}}()
-	x=walk(4,&root)
+	x=walk(`+tc.start+`,&root)
 }`)
 			compareOutputs(t, dir, "pass\n")
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {

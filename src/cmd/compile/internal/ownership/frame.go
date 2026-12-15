@@ -62,11 +62,19 @@ func freshPointerCall(call *ir.CallExpr, checkingSource bool) bool {
 		return false
 	}
 	fn, sig := f.Func, f.Type()
-	if fn.Inl != nil || fn.Wrapper() || fn.Dupok() || fn.OClosure != nil || sig.HasShape() || sig.Recv() != nil ||
+	if fn.Inl != nil || fn.Wrapper() || fn.OClosure != nil || sig.Recv() != nil ||
 		!freshPointerType(sig) || !types.Identical(call.Type(), sig.Result(0).Type) {
 		return false
 	}
 	fact := typecheck.Target.OwnershipSummaries[fn]
+	if sig.HasShape() || fn.Dupok() {
+		// The regular argument check verifies the dictionary and binds
+		// its exact slot. Require a local body and a final fresh result.
+		if !scalarFactory(fn) || call.Fun != fn.Nname || len(call.Args) != sig.NumParams() || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 {
+			return false
+		}
+		return fact.Result == freshResult || checkingSource && fact.Result == 0
+	}
 	if checkingSource && concreteBody(fn) {
 		return fact.Result == 0 || fact.Result == freshResult
 	}

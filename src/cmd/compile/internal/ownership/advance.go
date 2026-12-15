@@ -109,7 +109,7 @@ func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
 // statement must fit on every incoming continue edge. Only mark a slice
 // bounded after the graph accounts for each approved assignment.
 func (c *checker) verifyAdvances() bool {
-	g, entry := joinedGraph(c.fn, nil)
+	g, entry := joinedGraph(c.fn, nil, nil)
 	if !g.valid {
 		return false
 	}

@@ -27,6 +27,20 @@ func joinedDeclarations(fn *ir.Func) (map[*ir.Name]*joinedLoan, map[*ir.Name]boo
 		}
 	}
 	for _, n := range fn.Body {
+		// A short declaration may introduce several fresh owners.
+		// Only the newly declared slots outlive every following loan.
+		if as, ok := n.(*ir.AssignListStmt); ok && as.Def && pointerAssignment(as) {
+			for i, left := range as.Lhs {
+				x, ok := left.(*ir.Name)
+				if !ok || x.Defn != as || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() || x.Addrtaken() || !pointer(x.Type()) {
+					continue
+				}
+				if freshLoanRoot(as.Rhs[i]) {
+					owners[x] = true
+				}
+			}
+			continue
+		}
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || len(as.Init()) != 1 {
 			continue
@@ -58,7 +72,7 @@ func joinedDeclarations(fn *ir.Func) (map[*ir.Name]*joinedLoan, map[*ir.Name]boo
 			if x.Defn != as {
 				continue
 			}
-			if as.Y.Op() == ir.ONEW || directTarget(as.Y) != nil && relaySource(as.Y) == nil {
+			if freshLoanRoot(as.Y) {
 				owners[x] = true
 				continue
 			}
@@ -72,6 +86,10 @@ func joinedDeclarations(fn *ir.Func) (map[*ir.Name]*joinedLoan, map[*ir.Name]boo
 		candidates[x] = &joinedLoan{decl: as, sources: make(map[*ir.AssignStmt]loan)}
 	}
 	return candidates, owners
+}
+
+func freshLoanRoot(v ir.Node) bool {
+	return v.Op() == ir.ONEW || directTarget(v) != nil && relaySource(v) == nil
 }
 
 func inferJoinedLoans(fn *ir.Func) map[*ir.Name]*joinedLoan {
@@ -152,7 +170,9 @@ func inferJoinedLoans(fn *ir.Func) map[*ir.Name]*joinedLoan {
 	if len(candidates) == 0 {
 		return nil
 	}
-	graph, entry := joinedGraph(fn, candidates)
+	// Infer with provisional reads. The independent check of the
+	// lowered body uses actual effects after all calls have been seen.
+	graph, entry := joinedGraph(fn, candidates, func(*ir.CallExpr, *ir.Name) bool { return true })
 	if !graph.valid {
 		return nil
 	}
@@ -226,8 +246,9 @@ func joinedUse(x *ir.Name, decl *ir.AssignStmt, parent, grand ir.Node) bool {
 	return localBorrowUse(x, decl, parent, grand)
 }
 
-func joinedGraph(fn *ir.Func, plans map[*ir.Name]*joinedLoan) (*flowGraph, *flowPoint) {
+func joinedGraph(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callReads) (*flowGraph, *flowPoint) {
 	g := newForwardGraph()
+	g.reads = reads
 	for x, plan := range plans {
 		g.uses[x] = nil
 		for root := range plan.roots {

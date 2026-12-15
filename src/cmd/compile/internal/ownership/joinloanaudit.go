@@ -9,8 +9,8 @@ import "cmd/compile/internal/ir"
 // Independently walk back from uses in the lowered body. Every path
 // must encounter a binding before the declaration. Check each possible
 // owner separately, so a write on an unrelated arm is harmless.
-func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan) bool {
-	g, entry := joinedGraph(fn, plans)
+func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callReads) bool {
+	g, entry := joinedGraph(fn, plans, reads)
 	if !g.valid {
 		return false
 	}

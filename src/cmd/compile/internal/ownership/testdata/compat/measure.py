@@ -226,6 +226,18 @@ cases = {
         "func maxValue[T constraints.Integer](a, b T) T {if a>b {return a};return b}",
         "maxValue(uint64(41), uint64(7)) == 41 && maxValue(-3, -8) == -3",
     ),
+    "constraints.Integer owners": (
+        "golang.org/x/exp/constraints",
+        """func cell[T constraints.Integer](v T)*T {return new(v)}
+        func sum[T constraints.Integer](a,b *T)T {return *a+*b}
+        func shared()bool {
+            a,b:=cell(20),cell(22)
+            q:=a
+            if *a==20 {q=b}
+            return sum(a,q)==42
+        }""",
+        "shared()",
+    ),
     "xxhash.Sum64": (
         "github.com/cespare/xxhash/v2",
         """func sums() uint64 {

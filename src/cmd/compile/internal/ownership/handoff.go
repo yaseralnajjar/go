@@ -281,7 +281,9 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 				return
 			}
 			for _, arg := range args[1:] {
-				if len(arg.Init()) != 0 || arg.Op() != ir.ONAME && arg.Op() != ir.OLITERAL {
+				// Only lifted immutable reads can add a load to a batch.
+				// The normal launch check verifies its source is still live.
+				if len(arg.Init()) != 0 || arg.Op() != ir.ONAME && arg.Op() != ir.OLITERAL && tasks.loads[arg] != target {
 					reject(s, "batched workers require simple capture arguments")
 					return
 				}
