@@ -162,6 +162,10 @@ func saveSummary(pkg *ir.Package, fn *ir.Func, fact ir.OwnershipSummary) {
 // WriteSummary appends to the standalone ObjFunc extension after SyncEOF.
 // The export linker copies imported extensions and fingerprints their bytes.
 func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
+	if typecheck.Target.OwnershipTemplates[fn] {
+		writeTemplate(w, fn.Type().NumParams())
+		return
+	}
 	fact, ok := typecheck.Target.OwnershipSummaries[fn]
 	if !ok {
 		if concreteBody(fn) {
@@ -280,6 +284,16 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 // ReadSummary installs a proof only after validating the entire record. A
 // direct caller requires a proof even when all values are scalar.
 func ReadSummary(r *strings.Reader, fn *ir.Func) error {
+	if ok, err := readTemplate(r, fn.Type().NumParams()); ok || err != nil {
+		if err != nil {
+			return err
+		}
+		if !interfaceTemplate(fn) {
+			return errors.New("invalid interface template signature")
+		}
+		markTemplate(typecheck.Target, fn)
+		return nil
+	}
 	sig := fn.Type()
 	fact, err := readSummary(r, sig.NumParams())
 	if err != nil || fact == nil {

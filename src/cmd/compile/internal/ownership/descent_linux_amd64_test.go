@@ -76,7 +76,7 @@ func main(){if sum(1,9)==25{println("pass")}}`)
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", 2*ownershipabi.MaxStackSize, page, page, page, page)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MaxStackSize, page, page, page, page)
 	}
 }
 

@@ -417,3 +417,97 @@ func TestTaskOwnerLedger(t *testing.T) {
 		t.Logf("%d results, peak %d objects and %d bytes", retired, stats.peakObjects, stats.peakBytes)
 	}
 }
+
+// The parent owns each new object only after the workers have joined.
+// Continue, break and return must all retire exactly that iteration's
+// allocation. Compact indexed results do not allocate.
+func TestJoinedParentDrops(t *testing.T) {
+	for _, exit := range []string{"break", "return"} {
+		t.Run(exit, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+//go:noinline
+func cell(n int)*[2050]int{
+	p:=new([2050]int)
+	p[0]=n
+	return p
+}
+func main(){
+	var wg sync.WaitGroup
+	var a [4]int32
+	for r:=range 7 {
+		for i:=range a {wg.Go(func(){a[i]=int32(4*r+i)})}
+		wg.Wait()
+		p:=cell(int(a[3]))
+		if p[0]!=4*r+3{return}
+		if r<4{continue}
+		println("ok")
+		`+exit+`
+	}
+}`)
+			overlay := ledgerOverlay(t)
+			for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+				if err != nil {
+					t.Fatalf("run %v: %v", flags, err)
+				}
+				stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+					if g.size != 2050*8 || v != 4*g.id-1 {
+						t.Fatalf("bad parent release %+v value %d", g, v)
+					}
+				})
+				if err != nil || stats.acquired != 5 || stats.released != 5 || stats.peakObjects != 1 {
+					t.Fatalf("parent lifetimes %v: %+v %v", flags, stats, err)
+				}
+			}
+		})
+	}
+}
+
+// Each round produces two full batches and a singleton. Wide results
+// travel in owned messages. Every batch must release all of its messages
+// before a later batch can reuse the capture slots.
+func TestJoinedBatchDrops(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+	var wg sync.WaitGroup
+	var a [129]int
+	for r:=range 7 {
+		for i:=range a {wg.Go(func(){a[i]=129*r+i})}
+		wg.Wait()
+		for i,v:=range a {if v!=129*r+i{return}}
+	}
+	println("ok")
+}`)
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		var seen [7][129]bool
+		var retired uint64
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, index uint64) {
+			round := retired / 129
+			if g.size != 16 || round >= 7 || index >= 129 || seen[round][index] || (g.id-1)/129 != round ||
+				(g.id-1)%129/64 != index/64 || retired%129/64 != index/64 {
+				t.Fatalf("retirement %d result %+v index %d", retired, g, index)
+			}
+			seen[round][index] = true
+			retired++
+		})
+		if err != nil || retired != 7*129 || stats.acquired != retired || stats.peakObjects > 64 || stats.resizes != 0 {
+			t.Fatalf("batch storage %+v: %v", stats, err)
+		}
+		t.Logf("%d results, peak %d objects and %d bytes", retired, stats.peakObjects, stats.peakBytes)
+	}
+}

@@ -19,6 +19,7 @@ type taskCycle struct {
 	wait   *ir.RangeStmt
 	done   *ir.Name
 	count  int64
+	after  ir.Nodes // original parent statements following the join
 }
 
 // The enclosing loop runs sequentially. Its trip count does not
@@ -41,14 +42,14 @@ func liftCycleGroups(fn *ir.Func) {
 	start := 0
 	for i, n := range fn.Body {
 		r, ok := n.(*ir.RangeStmt)
-		if !ok || !cycleRange(r) || len(r.Body) < 3 || len(r.Body) > 4 {
+		if !ok || !cycleRange(r) || len(r.Body) < 3 {
 			continue
 		}
 		x := groupDecl(fn, r.Body[0])
 		if x == nil {
 			continue
 		}
-		if y, op := waitCall(r.Body[len(r.Body)-1]); op != ".Wait" || x != y {
+		if y, _ := cycleJoin(r.Body[1:]); x != y {
 			continue
 		}
 		body = append(body, fn.Body[start:i]...)
@@ -61,36 +62,44 @@ func liftCycleGroups(fn *ir.Func) {
 	}
 }
 
-// Accept a single launch site (possibly an inner range), an optional
-// registration and an unconditional Wait. The group itself was declared
-// outside the loop. Other uses still go through the ordinary group checks.
-func (groups taskGroups) cycle(n ir.Node) (*ir.RangeStmt, *taskGroup) {
-	r, ok := n.(*ir.RangeStmt)
-	if !ok || !cycleRange(r) || len(r.Body) < 2 || len(r.Body) > 3 {
-		return nil, nil
+// The registration (if present), launch and join are an unconditional
+// prefix. The next iteration cannot start until the join completes.
+func cycleJoin(body ir.Nodes) (*ir.Name, int) {
+	if len(body) < 2 {
+		return nil, 0
 	}
-	x, op := waitCall(r.Body[len(r.Body)-1])
-	if op != ".Wait" || groups[x] == nil {
-		return nil, nil
+	i := 1
+	first, op := waitCall(body[0])
+	if op == ".Add" {
+		i++
 	}
-	if len(r.Body) == 3 {
-		y, op := waitCall(r.Body[0])
-		if y != x || op != ".Add" {
-			return nil, nil
-		}
+	if i >= len(body) {
+		return nil, 0
 	}
-	return r, groups[x]
+	x, op := waitCall(body[i])
+	if op != ".Wait" || i == 2 && x != first {
+		return nil, 0
+	}
+	return x, i
 }
 
-func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup) {
-	i := len(r.Body) - 1
-	phase := taskCycle{launch: r.Body[i-1], done: g.done, count: g.launched}
+func (groups taskGroups) cycle(n ir.Node) (*ir.RangeStmt, *taskGroup, int) {
+	r, ok := n.(*ir.RangeStmt)
+	if !ok || !cycleRange(r) {
+		return nil, nil, 0
+	}
+	x, i := cycleJoin(r.Body)
+	return r, groups[x], i
+}
+
+func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup, i int) {
+	phase := taskCycle{launch: r.Body[i-1], done: g.done, count: g.launched, after: slices.Clone(r.Body[i+1:])}
 	wait, ok := g.wait(r.Body[i], c).(*ir.RangeStmt)
 	if !ok {
 		return
 	}
 	phase.wait = wait
-	r.Body = ir.Nodes{phase.launch, phase.wait}
+	r.Body = append(ir.Nodes{phase.launch, phase.wait}, phase.after...)
 	if c.cycles == nil {
 		c.cycles = make(map[*ir.RangeStmt]taskCycle)
 	}
@@ -101,26 +110,50 @@ func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup) {
 // interval. A shorter drain could allow the next iteration to resume
 // while a worker still has access to its argument snapshot.
 func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) bool {
-	if !cycleRange(r) || len(r.Body) != 2 || r.Body[0] != p.launch || r.Body[1] != p.wait ||
+	if !cycleRange(r) || len(r.Body) < 2 || r.Body[0] != p.launch || r.Body[1] != p.wait || !slices.Equal(r.Body[2:], p.after) ||
 		p.done == nil || p.wait == nil || checks.waits[p.wait] != p.done || p.wait.Label != nil ||
-		p.count < 1 || p.count > ownershipabi.MaxWorkers || !p.validDrain(checks) {
+		p.count < 1 || p.count > maxTasks {
 		return false
 	}
+	// Only the parent may run this continuation. It cannot introduce
+	// another launch or access the private completion channel.
+	for _, stmt := range p.after {
+		if ir.Any(stmt, func(n ir.Node) bool { return n == p.done || n.Op() == ir.OGO || n.Op() == ir.OCLOSURE }) {
+			return false
+		}
+	}
 	stmt := p.launch
-	if loop, ok := stmt.(*ir.RangeStmt); ok {
+	loop, ranged := stmt.(*ir.RangeStmt)
+	var trips *ir.Name
+	if ranged {
 		if len(loop.Body) != 1 || loop.Label != nil || loop.X == nil {
 			return false
 		}
-		if n := workerIterations(loop); n >= 0 {
-			if n != p.count || bound(p.wait.X, -1) != n {
+		n := workerIterations(loop)
+		if n < 0 {
+			trips, n = bounds.taskLimit(loop.X)
+			if loop.Value != nil || trips == nil {
 				return false
 			}
-		} else if x, limit := bounds.taskLimit(loop.X); loop.Value != nil || x == nil || p.wait.X != x || limit != p.count {
+		}
+		if n != p.count {
 			return false
 		}
 		stmt = loop.Body[0]
-	} else if p.count != 1 || bound(p.wait.X, -1) != 1 {
+	} else if p.count != 1 {
 		return false
+	}
+	if b := checks.batches[loop]; b != nil {
+		if !ranged || b.done != p.done || b.tail != p.wait || !b.validDrains(loop, p.count, trips != nil, checks) {
+			return false
+		}
+	} else {
+		if p.count > ownershipabi.MaxWorkers || !p.validDrain(checks) {
+			return false
+		}
+		if trips != nil && p.wait.X != trips || trips == nil && bound(p.wait.X, -1) != p.count {
+			return false
+		}
 	}
 	spawn, ok := stmt.(*ir.GoDeferStmt)
 	return ok && spawn.Op() == ir.OGO && len(spawn.Init()) == 0 && checks.launches[spawn] == p.done
@@ -176,7 +209,8 @@ func (p taskCycle) validDrain(checks *taskChecks) bool {
 }
 
 // Every iteration drains its own workers. Bracket the loop, including
-// the zero-trip case, so no stack reservations survive a normal exit.
+// the zero-trip case. A return from the parent after the join can bypass
+// the final call. The scheduler drains an active cache before retiring main.
 func withCycleStacks(r *ir.RangeStmt) ir.Node {
 	pos := r.Pos()
 	set := func(active bool) ir.Node {

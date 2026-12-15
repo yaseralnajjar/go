@@ -26,7 +26,7 @@ func testCycle(sym *types.Sym, typ *types.Type, plan, launch, capacity, drain in
 	wait := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, drain), ir.Nodes{recv}, false)
 	outer := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 3), ir.Nodes{start, wait}, true)
 	checks := taskChecks{launches: map[*ir.GoDeferStmt]*ir.Name{spawn: done}, waits: map[ir.Node]*ir.Name{wait: done}}
-	c := taskCycle{start, wait, done, plan}
+	c := taskCycle{launch: start, wait: wait, done: done, count: plan}
 
 	return c, outer, checks
 }
@@ -37,6 +37,7 @@ func TestCycleAudit(t *testing.T) {
 	pkg := types.NewPkg("task.cycle", "cycle")
 	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
 	for _, which := range []string{
+		"after launch", "after channel", "after changed", "after hidden",
 		"launch count", "wait count", "buffer size", "wrong channel", "empty drain", "extra receive",
 		"missing wait", "skipped wait", "unrelated worker", "wrong launch", "wrong wait", "foreign buffer",
 		"wrong declaration", "injected launch", "injected receive", "injected capacity", "missing count", "missing operand",
@@ -53,6 +54,23 @@ func TestCycleAudit(t *testing.T) {
 				t.Fatal("original cycle rejected")
 			}
 			switch which {
+			case "after launch", "after channel", "after changed", "after hidden":
+				child := ir.NewBlockStmt(pos, nil)
+				c.after = ir.Nodes{child}
+				outer.Body = append(outer.Body, child)
+				if !c.valid(outer, &checks, &checker{}) {
+					t.Fatal("valid parent work rejected")
+				}
+				switch which {
+				case "after launch":
+					child.List = ir.Nodes{spawn}
+				case "after channel":
+					child.List = ir.Nodes{recv}
+				case "after changed":
+					outer.Body[2] = ir.NewBlockStmt(pos, nil)
+				case "after hidden":
+					child.SetInit(ir.Nodes{recv})
+				}
 			case "launch count":
 				start.X = ir.NewInt(pos, 5)
 			case "wait count":

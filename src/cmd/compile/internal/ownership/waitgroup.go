@@ -276,20 +276,22 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			continue
 		}
 		slot := &fn.Body[i]
-		outer, phase := groups.cycle(n)
+		var after ir.Nodes
+		outer, phase, join := groups.cycle(n)
 		if phase != nil {
 			if phase.pending != 0 || phase.launched != 0 {
 				reject(outer, "repeated WaitGroup requires a fresh phase")
 				return
 			}
-			if len(outer.Body) == 3 {
+			if join == 2 {
 				delta := outer.Body[0].(*ir.CallExpr).Args[1]
 				if !phase.add(delta, outer.Body, 0, &bounds) {
 					reject(outer, "repeated WaitGroup requires a bounded registration count")
 					return
 				}
 			}
-			slot = &outer.Body[len(outer.Body)-2]
+			after = outer.Body[join+1:]
+			slot = &outer.Body[join-1]
 			n = *slot
 		}
 		count := int64(1)
@@ -369,7 +371,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			return
 		}
 		if count > ownershipabi.MaxWorkers {
-			if !joined || phase != nil || loop == nil || g.launched != 0 || registered && g.pending != count || !registered && g.pending != 0 {
+			if !joined || loop == nil || g.launched != 0 || registered && g.pending != count || !registered && g.pending != 0 {
 				reject(n, "large WaitGroup requires an isolated range and an immediate Wait")
 				return
 			}
@@ -394,7 +396,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			c.capture(pkg, task)
 		}
 		ir.WithFunc(task, func() {
-			if !joined || !g.result(fn, task, i, loop, count) {
+			if !joined || !g.result(fn, task, i, loop, count, after) {
 				if c.completion == nil {
 					c.completion = make(map[*ir.Func]*ir.Name)
 				}
@@ -402,7 +404,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			}
 		})
 		if phase != nil {
-			c.finishCycle(outer, phase)
+			c.finishCycle(outer, phase, join)
 		}
 	}
 	groups.finish(fn)

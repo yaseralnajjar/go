@@ -66,11 +66,20 @@ func Check(pkg *ir.Package) {
 	}
 	messages := messageFactories(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	if types.LocalPkg.Name != "main" {
+		exportInterfaceTemplates(pkg)
+	}
+	verifyTemplates(pkg)
+	lowerInterfaceParams(pkg)
+	if base.Errors() != 0 {
+		return
+	}
 	// Resolve interfaces with error results before inferring the error
 	// convention. Include synthesized dispatchers in the same proof.
 	traps := make(map[*ir.Func]ir.Node)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
+		proveReadProgress(fn)
 	}
 	if base.Errors() != 0 {
 		return

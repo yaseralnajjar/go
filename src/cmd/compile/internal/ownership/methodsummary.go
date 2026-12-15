@@ -22,6 +22,10 @@ import (
 // the names and arities so a reordering cannot silently rebind effects.
 const methodMagic = "GoM2"
 
+// Only the method directory carries this refinement. A nonempty
+// argument bounds the returned count as well as the next slice offset.
+const boundedReadResult = staticErrorResult | 1<<7
+
 // WriteMethodSummaries binds every supported method to the checked
 // body. A zero arity is reserved for an omitted declaration. Every
 // callable method has at least one argument, the receiver.
@@ -37,7 +41,8 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		count := len(fn.Type().RecvParams())
 		if !ok && len(fn.Body) == 0 {
 			count = 0
-		} else if !ok || fact.ErrorResult != errorSignature(m.Type) || fact.Unwinds || fact.Result != 0 || fact.MinLength != 0 && !validPrefix(fn, fact) || len(fact.ReadOnly) != (count+7)/8 ||
+		} else if !ok || fact.ErrorResult != errorSignature(m.Type) || fact.BoundedRead && !readCountSignature(m.Type) ||
+			fact.Unwinds || fact.Result != 0 || fact.MinLength != 0 && !validPrefix(fn, fact) || len(fact.ReadOnly) != (count+7)/8 ||
 			len(fact.ReceiverFields) != (receiverFieldCount(fn)+7)/8 {
 			base.ErrorfAt(fn.Pos(), 0, "ownership: missing checked method body for %v", fn)
 			base.ErrorExit()
@@ -51,7 +56,11 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		w.WriteString(m.Sym.Name)
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(count)))
 		if count != 0 && fact.ErrorResult {
-			w.WriteByte(staticErrorResult)
+			if fact.BoundedRead {
+				w.WriteByte(boundedReadResult)
+			} else {
+				w.WriteByte(staticErrorResult)
+			}
 		}
 		if count != 0 && prefixCandidate(fn) {
 			w.Write(binary.AppendUvarint(tmp[:0], fact.MinLength))
@@ -98,7 +107,9 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		var fact ir.OwnershipSummary
 		if errorSignature(fn.Type()) {
 			kind, err := r.ReadByte()
-			if err != nil || kind != staticErrorResult {
+			if err == nil && kind == boundedReadResult && readCountSignature(fn.Type()) {
+				fact.BoundedRead = true
+			} else if err != nil || kind != staticErrorResult {
 				return errors.New("invalid method error result")
 			}
 			fact.ErrorResult = true

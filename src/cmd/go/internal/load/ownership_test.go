@@ -114,3 +114,43 @@ func TestOwnershipImportShadow(t *testing.T) {
 		})
 	}
 }
+
+// The receiver package has no direct selector in main. A forwarding
+// cycle must terminate without pulling in an unused method.
+func TestOwnershipTemplateRoots(t *testing.T) {
+	for _, tc := range []struct{ name, imports, body string }{
+		{"alias", `import h "helper"`, `h.Outer(r)`},
+		{"dot", `import . "helper"`, `Outer(r)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pkg := func(name, src string) *Package {
+				t.Helper()
+				file := name + ".go"
+				if err := os.WriteFile(filepath.Join(dir, file), []byte("package "+name+"\n"+src), 0666); err != nil {
+					t.Fatal(err)
+				}
+				p := new(Package)
+				p.Name, p.Dir, p.GoFiles = name, dir, []string{file}
+				return p
+			}
+			app := pkg("main", `import("bridge";"reader")
+func main(){bridge.Fill(reader.Source(0))}`)
+			bridge := pkg("bridge", tc.imports+`
+func Fill(r R){`+tc.body+`}`)
+			helper := pkg("helper", `
+func Outer(r R){Inner(r)}
+func Inner(x R){Outer(x);x.Read()}
+func Unused(r R){r.Omit()}`)
+			reader := pkg("reader", "type Source int")
+			app.Internal.RawImports = []string{"bridge", "reader"}
+			app.Internal.Imports = []*Package{bridge, reader}
+			bridge.Internal.RawImports = []string{"helper"}
+			bridge.Internal.Imports = []*Package{helper}
+			ownershipRoots([]*Package{app}, map[*Package]bool{app: true, bridge: true, helper: true, reader: true})
+			if got, want := reader.Internal.OwnershipRoots, "ownershiproots .Read Source\n"; got != want {
+				t.Fatalf("reader roots = %q, want %q", got, want)
+			}
+		})
+	}
+}

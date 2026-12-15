@@ -113,6 +113,10 @@ type Package struct {
 	// the post-escape allocation audit.
 	OwnershipViews map[*CallExpr]OwnershipViewCall
 
+	// OwnershipTemplates identifies source bodies requiring a concrete
+	// receiver and a new ownership proof in the consuming package.
+	OwnershipTemplates map[*Func]bool
+
 	// OwnershipSentinels records immutable checked error variables.
 	OwnershipSentinels map[*Name]string
 
@@ -163,6 +167,7 @@ type OwnershipSummary struct {
 	ElementsOnly                  bool // all slice inputs are read without observing capacity
 	AppendWriter                  bool // writes the suffix into caller scratch and returns its length
 	ErrorResult                   bool // static error text and identity tag
+	BoundedRead                   bool // first result in [0,len(p)] for a nonempty slice argument
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
 	IntRange                      *OwnershipRange // required interval for one integer parameter

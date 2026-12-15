@@ -9,12 +9,14 @@ package ownershipabi
 import "internal/abi"
 
 // The linker rounds each trampoline's maximum call chain up to a page.
-// The floor keeps small stacks uniform. The ceiling bounds the address
-// space reserved for a single G, with an equal-size guard below it.
+// MaxStackSize bounds the unguarded call chain between checks. Recursive
+// stacks can grow in place up to MaxStackGrowth. The inaccessible guard
+// below their reservation covers the entire unguarded call chain.
 const (
-	StackSize     = 16 << 10
-	StackPageSize = 4 << 10
-	MaxStackSize  = 1 << 20
+	StackSize      = 16 << 10
+	StackPageSize  = 4 << 10
+	MaxStackSize   = 1 << 20
+	MaxStackGrowth = 1 << 30
 )
 
 // Each live worker has a unique physical slot in the local P ring.

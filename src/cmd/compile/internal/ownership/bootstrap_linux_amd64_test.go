@@ -257,7 +257,7 @@ func TestOwnershipStackHelperEdges(t *testing.T) {
 			t.Fatalf("extra reference to %s: %v\n%s", target, err, out)
 		}
 	}
-	for _, helper := range []string{"ownershipStackAlloc", "ownershipStackFree", "ownershipProtectStack", "ownershipOpenStack"} {
+	for _, helper := range []string{"ownershipStackAlloc", "ownershipStackFree", "ownershipProtectStack", "ownershipOpenStack", "ownershipReserveStack", "ownershipStackLimit"} {
 		t.Run(helper, func(t *testing.T) {
 			check(t, "ownership_linux_amd64.s", "CALL runtime·ownershipRunMain<ABIInternal>(SB)", "CALL runtime·"+helper+"<ABIInternal>(SB)", "_rt0_amd64_linux_ownership_stack", helper)
 		})

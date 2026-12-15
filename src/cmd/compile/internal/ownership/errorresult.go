@@ -43,6 +43,7 @@ func lowerErrorResults(pkg *ir.Package) {
 			named[fn] = errorOutput(fn)
 			fact := pkg.OwnershipSummaries[fn]
 			fact.ErrorResult = true
+			fact.BoundedRead = readCountBound(fn)
 			saveSummary(pkg, fn, fact)
 		}
 		replaceResults(fn, 1, types.TSTRING, types.TSTRING)

@@ -26,6 +26,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		}
 	}
 	uses := make(map[*Package]map[string]bool)
+	templates := make(templateGraph)
 	// A standard package can be shared by the application and the
 	// implicit runtime dependency tree. Those importers need the same
 	// archive, including escape information for every function they use.
@@ -47,7 +48,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 				}
 			}
 		}
-		if len(deps) == 0 {
+		if len(deps) == 0 && (!checked[p] || p.Name == "main") {
 			continue
 		}
 		// A method selection can occur in a file with no import of the
@@ -64,11 +65,14 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 			if err != nil {
 				return
 			}
-			ownershipUses(f, deps, uses, methods)
+			ownershipUses(p, f, deps, uses, methods, templates)
 		}
 		for _, dep := range deps {
 			maps.Copy(uses[dep], methods)
 		}
+	}
+	for _, app := range pkgs {
+		templates.retainMethods(app, uses)
 	}
 	for p, names := range uses {
 		fields := append([]string{"ownershiproots"}, slices.Sorted(maps.Keys(names))...)
@@ -79,7 +83,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 // A reference to an exported function is a selector on a file-local import
 // name or an identifier supplied by a dot import. Overestimate shadowed
 // references. Only the compiler can decide which bodies may be omitted.
-func ownershipUses(f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool) {
+func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph) {
 	names := make(map[string]*Package)
 	var dots []*Package
 	for _, spec := range f.Imports {
@@ -99,6 +103,9 @@ func ownershipUses(f *ast.File, deps map[string]*Package, uses map[*Package]map[
 		default:
 			names[name] = dep
 		}
+	}
+	if p.Name != "main" {
+		templates.record(p, f, names, dots)
 	}
 	// A selector on an unshadowed import cannot be a method call.
 	// A binding would need an identifier outside selectors and imports.

@@ -14,7 +14,12 @@ func TestJoinedStackLifetime(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"one", `for range 1024{wg.Go(add);wg.Wait()};if count.Load()==42*1024{println("pass")}`, "A B -B write -A"},
 		{"wide", `for range 2048{wg.Go(add)};wg.Wait();if count.Load()==42*2048{println("pass")}`, "A B -B write -A"},
+		{"nested", `for range 32{for range 129{wg.Go(add)};wg.Wait()};if count.Load()==42*32*129{println("pass")}`, "A B -B write -A"},
+		{"nested return", `for i:=range 8{for range 129{wg.Go(add)};wg.Wait();if i==3&&count.Load()==42*4*129{println("pass");return}}`, "A B write -B -A"},
 		{"many", `for range 32{for range 64{wg.Go(add)};wg.Wait()};if count.Load()==42*32*64{println("pass")}`, "A B -B write -A"},
+		{"return", `for i:=range 8{wg.Go(add);wg.Wait();if i==3&&count.Load()==168{println("pass");return}}`, "A B write -B -A"},
+		{"break", `for i:=range 8{wg.Go(add);wg.Wait();if i==3{break}};if count.Load()==168{println("pass")}`, "A B -B write -A"},
+		{"continue", `for i:=range 8{wg.Go(add);wg.Wait();if i!=7{continue};if count.Load()==336{println("pass")}}`, "A B write -B -A"},
 		{"zero", `for range int(count.Load()){wg.Go(add);wg.Wait()};if count.Load()==0{println("pass")}`, "A write -A"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

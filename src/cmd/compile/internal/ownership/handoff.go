@@ -88,13 +88,12 @@ func workerWrapper(fn *ir.Func, functions map[*ir.Func]bool) *ir.CallExpr {
 // IDs and argument snapshots. A range may use only a prefix of its
 // interval. No worker retains a reference to the caller's stack.
 type workerPlan struct {
-	batches  map[*ir.RangeStmt]*taskBatch
-	cycles   map[*ir.RangeStmt]taskCycle
-	phases   computePhases
-	channels map[*ir.Name]int // stable slot assigned in launch order
-	sites    []workerSite
-	captures *ir.Name
-	next     int
+	stackLoops map[*ir.RangeStmt]bool
+	phases     computePhases
+	channels   map[*ir.Name]int // stable slot assigned in launch order
+	sites      []workerSite
+	captures   *ir.Name
+	next       int
 }
 
 type workerSite struct {
@@ -146,8 +145,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 		return
 	}
 	w := &c.workers
-	w.cycles = tasks.cycles
-	w.batches = tasks.batches
+	w.stackLoops = make(map[*ir.RangeStmt]bool)
 	w.channels = make(map[*ir.Name]int)
 	var fields []*types.Field
 	// Physical slots can be reused only after all previous groups
@@ -210,12 +208,22 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			}
 		}
 		if batch := tasks.batches[loop]; batch != nil {
-			if cyclic || len(unjoined) != 0 || at+1 >= len(c.fn.Body) || !batch.valid(loop, c.fn.Body[at+1], &site, tasks) {
+			var next ir.Node
+			if cyclic {
+				next = cycle.wait
+			} else if at+1 < len(c.fn.Body) {
+				next = c.fn.Body[at+1]
+			}
+			if len(unjoined) != 0 || !batch.valid(loop, next, &site, tasks) {
 				reject(s, "cannot prove complete WaitGroup batch drains")
 				return
 			}
 			site.batch = batch
 			site.count = ownershipabi.MaxWorkers
+		}
+		// One pool per outermost loop, including nested batches.
+		if cyclic || site.batch != nil {
+			w.stackLoops[outer] = true
 		}
 		if site.count > ownershipabi.MaxWorkers-occupied {
 			reject(s, "too many direct worker spawns")
@@ -291,7 +299,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			site.batch.split(c.fn, loop)
 		}
 		if cyclic {
-			if done != cycle.done || site.count != cycle.count || len(site.slots) != 1 {
+			if done != cycle.done || site.count != min(cycle.count, ownershipabi.MaxWorkers) || len(site.slots) != 1 {
 				reject(s, "repeated WaitGroup requires a private completion channel")
 				return
 			}

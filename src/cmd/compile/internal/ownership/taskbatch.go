@@ -102,8 +102,18 @@ func (b *taskBatch) valid(loop *ir.RangeStmt, next ir.Node, site *workerSite, ch
 	key, ok := site.index.(*ir.Name)
 	if !ok || key.Addrtaken() || key.IsClosureVar() || !key.Type().IsInteger() ||
 		loop == nil || loop.X == nil || loop.Label != nil || len(loop.Body) != 1 || loop.Body[0] != site.stmt ||
-		site.index == nil || loop.Key != site.index || b.limit != site.count || b.limit <= ownershipabi.MaxWorkers || b.limit > maxTasks ||
-		b.done == nil || checks.launches[site.stmt] != b.done || b.tail != next || checks.waits[next] != b.done ||
+		loop.Key != key || site.dynamic != nil && site.dynamic != loop ||
+		b.done == nil || checks.launches[site.stmt] != b.done || b.tail != next {
+		return false
+	}
+	return b.validDrains(loop, site.count, site.dynamic != nil, checks)
+}
+
+// A repeated batch has two backedges. The inner one reuses a capture
+// slot after a full drain. The outer one must also account for the tail.
+func (b *taskBatch) validDrains(loop *ir.RangeStmt, count int64, dynamic bool, checks *taskChecks) bool {
+	if b.limit != count || count <= ownershipabi.MaxWorkers || count > maxTasks ||
+		b.done == nil || checks.waits[b.tail] != b.done ||
 		b.full == nil || b.tail == nil || b.full == b.tail || b.full.Label != nil || b.tail.Label != nil {
 		return false
 	}
@@ -116,11 +126,11 @@ func (b *taskBatch) valid(loop *ir.RangeStmt, next ir.Node, site *workerSite, ch
 	if bound(b.full.X, -1) != ownershipabi.MaxWorkers {
 		return false
 	}
-	if site.dynamic == nil {
+	if !dynamic {
 		return workerIterations(loop) == b.limit && bound(b.tail.X, -1) == b.limit%ownershipabi.MaxWorkers
 	}
 	mod, ok := b.tail.X.(*ir.BinaryExpr)
-	return ok && site.dynamic == loop && mod.Y != nil && mod.Op() == ir.OMOD && mod.X == loop.X && mod.X.Op() == ir.ONAME && len(mod.Y.Init()) == 0 && bound(mod.Y, -1) == ownershipabi.MaxWorkers
+	return ok && mod.Y != nil && mod.Op() == ir.OMOD && mod.X == loop.X && mod.X.Op() == ir.ONAME && len(mod.Y.Init()) == 0 && bound(mod.Y, -1) == ownershipabi.MaxWorkers
 }
 
 func batchIndex(index ir.Node) ir.Node {

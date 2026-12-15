@@ -138,6 +138,8 @@ func (ctxt *Link) checkOwnershipText() {
 	stackSizes := ldr.Lookup("runtime.ownershipStackSizes", 0)
 	stackCheck, openStack := lookup("StackCheck"), lookup("OpenStack")
 	stackTarget := lookup("StackTarget")
+	stackLimit, reserveStack := lookup("StackLimit"), lookup("ReserveStack")
+	stackLimits := ldr.Lookup("runtime.ownershipStackLimits", 0)
 	lock, unlock := lookup("MutexLock"), lookup("MutexUnlock")
 	futex := ldr.Lookup("runtime.futex", sym.SymVerABI0)
 	pause := ldr.Lookup("runtime.procyieldAsm", sym.SymVerABI0)
@@ -171,10 +173,11 @@ func (ctxt *Link) checkOwnershipText() {
 	// have separate rules because they are necessarily taken by address.
 	callers := map[loader.Sym][]loader.Sym{
 		gogo: {dispatch, park}, run: {entry}, dispatch: {run},
-		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack}, openStack: {stackCheck}, stackTarget: {stackCheck},
+		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack}, openStack: {allocStack, stackCheck}, stackTarget: {stackCheck},
+		stackLimit: {allocStack, freeStack, stackCheck}, reserveStack: {allocStack},
 	}
 	var dataUsers map[loader.Sym][]loader.Sym
-	mainGUsers := []loader.Sym{run, allocStack, freeStack, stackCheck}
+	mainGUsers := []loader.Sym{run, allocStack, freeStack, stackCheck, stackLimit}
 	var workers []loader.Sym
 	workerID, info, probe := lookup("WorkerID"), lookup("ChanInfo"), lookup("ChanReady")
 	if handoff {
@@ -262,7 +265,7 @@ func (ctxt *Link) checkOwnershipText() {
 			workerG:      {selection, selectPeer, schedule, parallel, serve, compute, workerExchange, ptrWorker, waitMatch, caller},
 			state:        {entry, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan},
 		}
-		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer}
+		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, stackLimit, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer}
 	}
 	var channelReleases int
 	var spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
@@ -359,6 +362,9 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if target == idleStacks && s != allocStack && s != freeStack && (!handoff || s != cycleStacks && s != schedule) {
 				Exitf("ownership: %s references private worker stack storage", ldr.SymName(s))
+			}
+			if target == stackLimits && stackLimits != 0 && s != stackLimit {
+				Exitf("ownership: %s references private stack reservations", ldr.SymName(s))
 			}
 			if target == stackSizes && s != allocStack && s != freeStack && s != stackCheck {
 				Exitf("ownership: %s references private stack sizes", ldr.SymName(s))
@@ -832,9 +838,9 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipRunMain":
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack", "runtime.ownershipOpenStack":
+	case "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack", "runtime.ownershipOpenStack", "runtime.ownershipReserveStack":
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget":
+	case "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget", "runtime.ownershipStackLimit":
 		return ownershipUserStacks() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

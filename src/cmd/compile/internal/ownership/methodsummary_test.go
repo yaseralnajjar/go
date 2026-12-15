@@ -246,3 +246,59 @@ func FuzzErrorMethodDirectory(f *testing.F) {
 		}
 	})
 }
+
+// A receiver and a byte slice have two independent effect bits. The
+// result count proof is valid only for an int first result. Enumerate
+// the complete wire language for both signatures, including omission.
+func FuzzReadCountDirectory(f *testing.F) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("readcount.test", "readcount")
+	makeMethod := func(first *types.Type) *types.Field {
+		recv := types.NewField(pos, pkg.Lookup("self"), types.NewPtr(types.Types[types.TINT]))
+		arg := types.NewField(pos, pkg.Lookup("p"), types.NewSlice(types.Types[types.TUINT8]))
+		sig := types.NewSignature(recv, []*types.Field{arg}, []*types.Field{types.NewField(pos, nil, first), types.NewField(pos, nil, types.ErrorType)})
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("T.Read"), sig)
+		m := types.NewField(pos, pkg.Lookup("Read"), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	word := makeMethod(types.Types[types.TINT])
+	wide := makeMethod(types.Types[types.TINT64])
+	header := methodMagic + string([]byte{objabi.OwnershipVersion, 4}) + "Read"
+	for _, kind := range []byte{staticErrorResult, boundedReadResult} {
+		for bits := range byte(4) {
+			f.Add(header + string([]byte{2, kind, bits}))
+		}
+	}
+	f.Add(header + "\x00")
+	f.Add(header + "\x01")
+	f.Add(header + "\x82\x00" + string([]byte{boundedReadResult, 0}))
+	f.Fuzz(func(t *testing.T, data string) {
+		body, ok := strings.CutPrefix(data, header)
+		for _, m := range []*types.Field{word, wide} {
+			typecheck.Target = &ir.Package{}
+			omitted := body == "\x00"
+			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (body[1] == staticErrorResult || m == word && body[1] == boundedReadResult) && body[2] < 4)
+			methods := []*types.Field{m}
+			err := ReadMethodSummaries(strings.NewReader(data), methods)
+			fact, found := typecheck.Target.OwnershipSummaries[m.Nname.(*ir.Name).Func]
+			if (err == nil) != want || found != (want && !omitted) {
+				t.Fatalf("%s: directory %x, got %v, found %t, want valid %t", m.Type, data, err, found, want)
+			}
+			if !want {
+				continue
+			}
+			if found && (!fact.ErrorResult || fact.BoundedRead != (body[1] == boundedReadResult) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
+				t.Fatalf("wrong facts for %x", data)
+			}
+			var encoded bytes.Buffer
+			WriteMethodSummaries(&encoded, methods)
+			if encoded.String() != data {
+				t.Fatalf("directory changed from %x to %x", data, encoded.Bytes())
+			}
+		}
+	})
+}

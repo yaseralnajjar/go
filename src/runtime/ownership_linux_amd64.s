@@ -103,6 +103,30 @@ TEXT _rt0_amd64_linux_ownership_stack(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 	SYSCALL
 	HLT
 
+// Reserve an inaccessible stack. Only address-space exhaustion can
+// justify retrying with a smaller limit.
+TEXT runtime·ownershipReserveStack<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, SI
+	XORL DI, DI
+	XORL DX, DX // PROT_NONE
+	MOVL $34, R10 // MAP_PRIVATE | MAP_ANONYMOUS
+	MOVQ $-1, R8
+	XORL R9, R9
+	MOVL $9, AX // mmap
+	SYSCALL
+	CMPQ AX, $-12 // ENOMEM
+	JEQ exhausted
+	CMPQ AX, $-4095
+	JCC failed
+	TESTQ AX, AX
+	JE failed
+	RET
+exhausted:
+	XORL AX, AX
+	RET
+failed:
+	JMP runtime·ownershipFatal<ABIInternal>(SB)
+
 TEXT runtime·ownershipProtectStack<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVQ AX, DI
 	MOVQ BX, SI

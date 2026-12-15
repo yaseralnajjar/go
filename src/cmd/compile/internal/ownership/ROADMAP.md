@@ -4,17 +4,27 @@
 
 ## Remaining release work
 
-| Area | Available in v45 | Required for wider use |
+| Area | Available in v46 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
-| Concurrency | Three reusable compute threads in addition to the scheduler, 64 worker slots reusable after full joins and within isolated ranges, a program-sized table of shared channels, checked capacities and mixed selections | Remove fixed launch limits, support concurrent channel mutation, extend stack growth and validate progress, cancellation, I/O and timers under sustained load. |
+| Concurrency | Three reusable compute threads in addition to the scheduler, 64 worker slots reusable after full joins and within isolated ranges, a program-sized table of shared channels, checked capacities and mixed selections | Remove fixed launch limits, support concurrent channel mutation, support larger unguarded frames and validate progress, cancellation, I/O and timers under sustained load. |
 | Compatibility | [Native workloads and dependency comparisons](README.md#dependency-compatibility) | Cover representative services and applications, package initialization, missing library paths and target-specific runtime support. |
 | Validation | Independent checks on lowered code, syscall traces, fuzzers and benchmark comparisons | Complete the [release evidence](#evidence-required-for-release), including full upstream regression testing and sustained load measurements. |
 
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Interface calls on v46.** The [receiver inference tests](interfaceparam_test.go) cover private helpers, mutable cursors, value snapshots and transitive effects. The [inference fuzzer](interfaceparam_internal_test.go) checks the worklist against an independent transitive closure over eight parameters. It and the [archive fuzzer](interfacetemplate_internal_test.go) completed 250,000 executions each. The source reader tracks referenced definitions by function and receiver type, a pattern also used by [rustc's collector](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_monomorphize/src/collector.rs).
+
+[Package tests](interfacetemplate_test.go) include a standalone library build and rechecking in the executable. A 3,040-case matrix varies input lengths, request sizes, delivery of the final error and zero-byte reads. It compares all buffer positions, method call counts and results with independently computed expectations. The [allocation ledger](errorflow_linux_amd64_test.go) reported no dynamic allocations, resizes or frees during 1,048,576 forwarded calls and 131,072 reads of eight-byte buffers followed by a partial read.
+
+[Count summaries](methodsummary.go) extend the bound on nonempty buffers to imported readers. The [archive tests](methodsummary_test.go) check which methods may advertise this result. The count fuzzer completed 250,000 executions.
+
+**Growing stacks and joined batches on v46.** [Stack tests](recursion_linux_amd64_test.go) trace nonmoving growth past 1 MiB, exhaustion, reduced reservations and failed permission changes. The [runtime fuzzer](../../../../runtime/ownership_stack_linux_amd64_test.go) compared 250,000 growth decisions to a closed form. The [joined loop tests](taskcycle_test.go) now include statements after the wait and repeated groups larger than the physical worker count. Both the cycle and batch fuzzers completed 250,000 executions. The [ledger](ledger_linux_amd64_test.go) accounted for all 903 result messages over seven rounds of 129 tasks, with 64 live objects and 1,024 payload bytes at peak. Parent allocations were released across continue, break and return.
+
+Both profiles passed 5,555 distinct tests and subtests without skips, including resumed groups after an executor restart. All 125 workloads passed at each GOAMD64 level. The 500 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency run](testdata/compat/linux-amd64-v46-results.json) passed 45 of 46 programs. The dependencies of `uuid.MustParse` remain unsupported.
 
 **Shared reads and recursive descent on v45.** [Call verification](sharedread.go) tracks each occurrence of a pointer in a call. The [fuzzer](sharedread_internal_test.go) compares the proof with argument masks and changes the call or target between checks. It and the [loan fuzzer](joinloanaudit_test.go) completed 250,000 executions each. The [shared-read workload](testdata/bench/sharedread/main.go) performed 2,097,152 calls. Its ledger recorded two allocations and two releases with 16 payload bytes at peak.
 

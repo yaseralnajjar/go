@@ -64,7 +64,7 @@ func TestLocalScalarInterfaceRejections(t *testing.T) {
 		{"assert", "func main(){var x I=N(1);_=x.(N)}"},
 		{"compare", "func main(){var x I=N(1);_=x==nil}"},
 		{"result", "func f()I{var x I=N(1);return x};func main(){_=f().M()}"},
-		{"argument", "func f(x I)int{return x.M()};func main(){var x I=N(1);_=f(x)}"},
+		{"tagged_argument", "type K int;func(k K)M()int{return int(k)};func f(x I)int{return x.M()};func main(){var x I=N(1);x=K(2);_=f(x)}"},
 		{"multi_assign", "func main(){var x I=N(1);n:=2;x,n=N(3),n;_=x.M()}"},
 		{"pointer_payload", "func main(){n:=N(2);var x I=&n;_=x.M()}"},
 		{"moved_payload", "func main(){p:=new(N);q:=p;c:=make(chan *N,1);c<-q;var x I=*p;_=x.M()}"},

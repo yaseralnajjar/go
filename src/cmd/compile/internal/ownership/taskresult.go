@@ -20,7 +20,7 @@ import (
 // Require an immediate Wait. No observer can distinguish the original
 // store from the write at receipt. Indexed results can arrive in any
 // order because distinct iterations own distinct elements.
-func (g *taskGroup) result(main, task *ir.Func, site int, loop *ir.RangeStmt, count int64) bool {
+func (g *taskGroup) result(main, task *ir.Func, site int, loop *ir.RangeStmt, count int64, after ir.Nodes) bool {
 	if g.launched != count || g.pending != 0 || len(task.Body) == 0 {
 		return false
 	}
@@ -48,7 +48,7 @@ func (g *taskGroup) result(main, task *ir.Func, site int, loop *ir.RangeStmt, co
 		return false
 	}
 	dst := v.Outer
-	if !privateOutput(main, task, site, dst, count) {
+	if !privateOutput(main, task, site, dst, count, after) {
 		return false
 	}
 
@@ -101,9 +101,21 @@ func (g *taskGroup) result(main, task *ir.Func, site int, loop *ir.RangeStmt, co
 // Observing a length or a scalar element cannot leave an alias behind.
 // A launch may range over its own output. Each iteration reads the
 // original element before its task starts. No other task writes it.
-func exposesOutput(stmt ir.Node, task *ir.Func, dst *ir.Name, launching bool) bool {
-	var visit func(ir.Node, ir.Node) bool
-	visit = func(n, parent ir.Node) bool {
+func exposesOutput(stmt ir.Node, task *ir.Func, dst *ir.Name, launching bool, after ir.Nodes) bool {
+	var continuation map[ir.Node]bool
+	if launching && len(after) != 0 {
+		continuation = make(map[ir.Node]bool, len(after))
+		for _, stmt := range after {
+			continuation[stmt] = true
+		}
+	}
+	var visit func(ir.Node, ir.Node, bool) bool
+	visit = func(n, parent ir.Node, joined bool) bool {
+		if parent == stmt && continuation[n] {
+			// A later iteration can still observe a retained alias.
+			// Direct scalar access is safe once the drain is complete.
+			joined = true
+		}
 		switch n := n.(type) {
 		case *ir.ClosureExpr:
 			if n.Func != task && capturesLocal(n.Func, dst) {
@@ -114,7 +126,7 @@ func exposesOutput(stmt ir.Node, task *ir.Func, dst *ir.Name, launching bool) bo
 				return true
 			}
 		case *ir.Name:
-			if n != dst {
+			if n != dst || joined && scalar(dst.Type()) {
 				return false
 			}
 			switch p := parent.(type) {
@@ -123,20 +135,20 @@ func exposesOutput(stmt ir.Node, task *ir.Func, dst *ir.Name, launching bool) bo
 			case *ir.IndexExpr:
 				// An explicit argument is evaluated on every launch. An
 				// earlier task could already be writing that element.
-				return launching || p.Op() != ir.OINDEX || p.X != dst || !scalar(p.Type())
+				return launching && !joined || p.Op() != ir.OINDEX || p.X != dst || !scalar(p.Type())
 			case *ir.UnaryExpr:
 				return p.Op() != ir.OLEN && p.Op() != ir.OCAP
 			}
 			return true
 		}
-		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n) })
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, joined) })
 	}
-	return visit(stmt, nil)
+	return visit(stmt, nil, false)
 }
 
 // Check storage and isolation through the launch. The matching Wait
 // immediately follows, so later uses cannot overlap the task.
-func privateOutput(main, task *ir.Func, site int, dst *ir.Name, count int64) bool {
+func privateOutput(main, task *ir.Func, site int, dst *ir.Name, count int64, after ir.Nodes) bool {
 	if dst.Curfn != main || dst.Class != ir.PAUTO || dst.AutoTemp() || dst.IsClosureVar() || dst.Addrtaken() {
 		return false
 	}
@@ -144,7 +156,7 @@ func privateOutput(main, task *ir.Func, site int, dst *ir.Name, count int64) boo
 	for i, stmt := range main.Body[:site+1] {
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok || as.X != dst {
-			if exposesOutput(stmt, task, dst, i == site) {
+			if exposesOutput(stmt, task, dst, i == site, after) {
 				return false
 			}
 			continue

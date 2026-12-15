@@ -56,6 +56,31 @@ var ownershipIdleStacks struct {
 	stack  [ownershipBatchSize]*notInHeap // first usable byte
 }
 
+// A growing stack keeps a fixed high address throughout its lifetime.
+// The scheduler sets its reservation before starting the G and clears
+// it after detachment. Only the running G reads it in between.
+var ownershipStackLimits struct {
+	main    uintptr
+	workers [ownershipabi.MaxWorkers]uintptr
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipStackLimit(gp *g) *uintptr {
+	if gp == &ownershipMainG {
+		return &ownershipStackLimits.main
+	}
+	if gp.goid == 0 {
+		ownershipFatal()
+	}
+	return &ownershipStackLimits.workers[(gp.goid-1)&ownershipWorkerMask]
+}
+
+// ownershipReserveStack reserves inaccessible address space. On ENOMEM
+// the caller can retry a smaller reservation before publishing the G.
+func ownershipReserveStack(size uintptr) unsafe.Pointer
+
 // ownershipStackAlloc gives a detached G a guarded mapping and returns
 // the usable base for initializing its launch frame. The caller on g0
 // has exclusive access to the descriptor.
@@ -77,24 +102,46 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 	if size < ownershipabi.StackSize || size > ownershipabi.MaxStackSize || size%ownershipabi.StackPageSize != 0 {
 		ownershipFatal()
 	}
-	reserve := size
-	if budget.step != 0 {
-		reserve = ownershipabi.MaxStackSize
-	}
 	var usable unsafe.Pointer
 	idle := &ownershipIdleStacks
-	if gp != &ownershipMainG && reserve == ownershipabi.StackSize && idle.n != 0 {
+	if budget.step != 0 {
+		slot := ownershipStackLimit(gp)
+		if *slot != 0 {
+			ownershipFatal()
+		}
+		// Reserve without charging writable pages for the entire stack.
+		// Open only the linker-sized suffix. Keep a permanent guard even
+		// when an address-space limit forces a smaller reservation.
+		const guard = ownershipabi.MaxStackSize
+		limit := uintptr(ownershipabi.MaxStackGrowth)
+		for {
+			base := ownershipReserveStack(guard + limit)
+			if base != nil {
+				usable = unsafe.Add(base, guard+limit-size)
+				if !ownershipOpenStack(uintptr(usable), size) {
+					ownershipUnmap(uintptr(base), guard+limit)
+					ownershipFatal()
+				}
+				*slot = limit
+				break
+			}
+			if limit == guard {
+				ownershipFatal()
+			}
+			limit /= 2
+		}
+	} else if gp != &ownershipMainG && size == ownershipabi.StackSize && idle.n != 0 {
 		idle.n--
 		i := idle.n % ownershipBatchSize
 		usable = unsafe.Pointer(idle.stack[i])
 		idle.stack[i] = nil
 	} else {
-		base := ownershipMap(2 * reserve)
-		if !ownershipProtectStack(base, 2*reserve-size) {
-			ownershipUnmap(uintptr(base), 2*reserve)
+		base := ownershipMap(2 * size)
+		if !ownershipProtectStack(base, size) {
+			ownershipUnmap(uintptr(base), 2*size)
 			ownershipFatal()
 		}
-		usable = unsafe.Add(base, 2*reserve-size)
+		usable = unsafe.Add(base, size)
 	}
 	lo := uintptr(usable)
 	gp.stack = stack{lo: lo, hi: lo + size}
@@ -116,11 +163,15 @@ func ownershipStackFree(gp *g) {
 	}
 	size := budget.initial
 	stk := gp.stack
-	reserve := size
+	total := 2 * size
+	var slot *uintptr
 	if budget.step != 0 {
-		reserve = ownershipabi.MaxStackSize
+		slot = ownershipStackLimit(gp)
+		limit := *slot
 		size = stk.hi - stk.lo
-		if size < budget.initial || size > reserve || size%ownershipabi.StackPageSize != 0 || stk.hi < 2*reserve {
+		total = ownershipabi.MaxStackSize + limit
+		if limit < ownershipabi.MaxStackSize || limit > ownershipabi.MaxStackGrowth || limit&(limit-1) != 0 ||
+			size < budget.initial || size > limit || size%ownershipabi.StackPageSize != 0 || stk.hi < total {
 			ownershipFatal()
 		}
 	}
@@ -141,7 +192,7 @@ func ownershipStackFree(gp *g) {
 	gp.stack = stack{}
 	*status = _Gidle
 	idle := &ownershipIdleStacks
-	if gp != &ownershipMainG && reserve == ownershipabi.StackSize && idle.active && idle.n < ownershipBatchSize {
+	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && idle.active && idle.n < ownershipBatchSize {
 		// Clear everything, including the saved launch frame. Never
 		// cache a grown stack or one with a different guard size.
 		memclrNoHeapPointers(unsafe.Pointer(stk.lo), size)
@@ -149,10 +200,13 @@ func ownershipStackFree(gp *g) {
 		idle.n++
 		return
 	}
-	ownershipUnmap(stk.hi-2*reserve, 2*reserve)
+	ownershipUnmap(stk.hi-total, total)
+	if slot != nil {
+		*slot = 0
+	}
 }
 
-// ownershipProtectStack protects the guard and unused stack reservation.
+// ownershipProtectStack protects the lower half of a fixed stack.
 //
 //go:noescape
 func ownershipProtectStack(base unsafe.Pointer, size uintptr) bool
@@ -676,7 +730,7 @@ func ownershipStackCheck() {
 	if sp-lo >= need {
 		return
 	}
-	size := ownershipStackTarget(hi-lo, hi-sp, need)
+	size := ownershipStackTarget(hi-lo, hi-sp, need, *ownershipStackLimit(gp))
 	if size == 0 {
 		ownershipFatal()
 		return
@@ -698,13 +752,16 @@ func ownershipOpenStack(base, size uintptr) bool
 // means the request is invalid or would reach the permanent guard.
 //
 //go:nosplit
-func ownershipStackTarget(size, used, need uintptr) uintptr {
-	if size < ownershipabi.StackSize || size > ownershipabi.MaxStackSize || size%ownershipabi.StackPageSize != 0 ||
-		used > size || need == 0 || need > ownershipabi.MaxStackSize-used {
+func ownershipStackTarget(size, used, need, limit uintptr) uintptr {
+	if limit < ownershipabi.MaxStackSize || limit > ownershipabi.MaxStackGrowth || limit&(limit-1) != 0 {
+		return 0
+	}
+	if size < ownershipabi.StackSize || size > limit || size%ownershipabi.StackPageSize != 0 ||
+		used > size || need == 0 || need > limit-used {
 		return 0
 	}
 	for size < used+need {
-		size = min(2*size, ownershipabi.MaxStackSize)
+		size = min(2*size, limit)
 	}
 	return size
 }

@@ -15,6 +15,45 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "io.ReadFull with multiple readers": (
+        "io",
+        """type a int
+        type b int
+        func (a) Read(p []byte)(int,error){return copy(p,"ab"),nil}
+        func (b) Read(p []byte)(int,error){return copy(p,"xyz"),io.EOF}
+        func pairs()bool{
+            var buf [4]byte
+            n,e:=io.ReadFull(a(0),buf[:])
+            if n!=4||e!=nil||buf[0]!='a'||buf[3]!='b'{return false}
+            n,e=io.ReadFull(b(0),buf[:])
+            return n==3&&e==io.ErrUnexpectedEOF&&buf[0]=='x'&&buf[2]=='z'&&buf[3]=='b'
+        }""",
+        "pairs()",
+    ),
+    "io.ReadFull and io.ReadAtLeast": (
+        "io",
+        """type source struct { left int }
+        func (s *source) Read(b []byte)(int,error) {
+            if s.left==0 {return 0,io.EOF}
+            if len(b)==0 {return 0,io.ErrShortBuffer}
+            s.left--
+            b[0]=byte(s.left)
+            return 1,nil
+        }
+        func testReads()bool{
+            x:=new(source)
+            x.left=5
+            var r io.Reader=x
+            b:=make([]byte,4)
+            n,e:=io.ReadAtLeast(r,b,3)
+            if n!=3||e!=nil||b[0]!=4||b[2]!=2{return false}
+            n,e=io.ReadFull(r,b)
+            if n!=2||e!=io.ErrUnexpectedEOF||b[0]!=1||b[1]!=0{return false}
+            n,e=io.ReadFull(r,b)
+            return n==0&&e==io.EOF
+        }""",
+        "testReads()",
+    ),
     "io.Reader and EOF": (
         "io",
         """type counter struct{ n int }

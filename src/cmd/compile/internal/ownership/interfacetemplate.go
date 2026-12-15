@@ -1,0 +1,129 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
+)
+
+func interfaceTemplate(fn *ir.Func) bool {
+	sig := fn.Type()
+	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || !types.IsExported(fn.Sym().Name) ||
+		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !copyResults(sig) && !errorSignature(sig) {
+		return false
+	}
+	found := false
+	for _, f := range sig.Params() {
+		if f.Type.IsInterface() {
+			if f.Sym == nil || f.Sym.IsBlank() || !interfaceParameterType(f.Type) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+func markTemplate(pkg *ir.Package, fn *ir.Func) {
+	if pkg.OwnershipTemplates == nil {
+		pkg.OwnershipTemplates = make(map[*ir.Func]bool)
+	}
+	pkg.OwnershipTemplates[fn] = true
+}
+
+// A library can export a typed body in place of machine
+// code. No borrow facts are available for the original symbol. Only a
+// private copy in the executable can acquire a checked calling convention.
+func exportInterfaceTemplates(pkg *ir.Package) {
+	for _, fn := range pkg.Funcs {
+		if concreteBody(fn) && interfaceTemplate(fn) && !ir.IsIntrinsicSym(fn.Sym()) && !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
+			markTemplate(pkg, fn)
+		}
+	}
+	if len(pkg.OwnershipTemplates) == 0 {
+		return
+	}
+	// Enforce the restrictions on parameter uses before export, even
+	// for a standalone library build with no known callers. A consumer
+	// repeats these checks and must prove all concrete method effects.
+	for _, fn := range pkg.Funcs {
+		if !pkg.OwnershipTemplates[fn] {
+			continue
+		}
+		plan := interfacePlan{templates: pkg.OwnershipTemplates, formals: make(map[*ir.Name]*interfaceParam)}
+		for _, f := range fn.Type().Params() {
+			if f.Type.IsInterface() {
+				name := f.Nname.(*ir.Name)
+				plan.formals[name] = &interfaceParam{name: name}
+			}
+		}
+		if plan.invalid(fn, nil, nil) {
+			return
+		}
+	}
+	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
+		if !pkg.OwnershipTemplates[fn] {
+			return false
+		}
+		fn.Body = nil
+		return true
+	})
+}
+
+// This extension has a distinct magic so that no reader can mistake
+// a request to check a body for a certificate to call it.
+const templateMagic = "GoOT"
+
+func writeTemplate(w *bytes.Buffer, arity int) {
+	w.WriteString(templateMagic)
+	w.WriteByte(objabi.OwnershipVersion)
+	w.Write(binary.AppendUvarint(nil, uint64(arity)))
+}
+
+func readTemplate(r *strings.Reader, arity int) (bool, error) {
+	at := r.Size() - int64(r.Len())
+	var magic [len(templateMagic)]byte
+	if _, err := r.ReadAt(magic[:], at); err != nil || string(magic[:]) != templateMagic {
+		return false, nil
+	}
+	r.Seek(int64(len(magic)), io.SeekCurrent)
+	version, err := r.ReadByte()
+	count, ok := summaryUint(r)
+	if err != nil || version != objabi.OwnershipVersion || !ok || count != uint64(arity) || r.Len() != 0 {
+		return false, errors.New("invalid interface template")
+	}
+	return true, nil
+}
+
+// A template symbol has no callable implementation. Reject residual
+// references after all direct calls have been redirected, including
+// references in function values and in hidden operands.
+func verifyTemplates(pkg *ir.Package) {
+	if len(pkg.OwnershipTemplates) == 0 {
+		return
+	}
+	var visit func(ir.Node) bool
+	visit = func(n ir.Node) bool {
+		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && pkg.OwnershipTemplates[x.Func] {
+			reject(x, "interface template requires a direct call in the executable")
+			return true
+		}
+		return ir.DoChildrenWithHidden(n, visit)
+	}
+	for _, fn := range pkg.Funcs {
+		if visit(fn) {
+			return
+		}
+	}
+}

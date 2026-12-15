@@ -13,6 +13,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/reflectdata"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/goobj"
 	"cmd/internal/obj"
@@ -227,8 +228,8 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 	assert(obj.Op() == ir.ONAME && obj.Class == ir.PFUNC)
 
 	fn := obj.Func
-	if fn.Inl == nil {
-		return // not inlinable anyway
+	if fn.Inl == nil && !(base.Flag.Ownership && local && typecheck.Target.OwnershipTemplates[fn]) {
+		return // neither an inline body nor a checked template
 	}
 
 	// As a simple heuristic, if the function was declared in this

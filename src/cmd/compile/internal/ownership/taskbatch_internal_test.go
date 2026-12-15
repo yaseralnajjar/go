@@ -29,7 +29,7 @@ func FuzzTaskBatch(f *testing.F) {
 	done, i := pkg.Lookup("done"), pkg.Lookup("i")
 	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
 	f.Fuzz(func(t *testing.T, plan, launch, full, tail int64) {
-		c, _, checks := testCycle(done, typ, plan, launch, width, tail)
+		c, outer, checks := testCycle(done, typ, plan, launch, width, tail)
 		r := c.launch.(*ir.RangeStmt)
 		r.Key = ir.NewNameAt(src.NoXPos, i, types.Types[types.TINT])
 		site := workerSite{stmt: r.Body[0].(*ir.GoDeferStmt), index: r.Key, count: plan}
@@ -37,6 +37,10 @@ func FuzzTaskBatch(f *testing.F) {
 		want := launch == plan && plan > width && plan <= math.MaxInt32 && full == width && tail == plan%width
 		if got := b.valid(r, c.wait, &site, &checks); got != want {
 			t.Fatalf("plan=%d launch=%d full=%d tail=%d: got %t", plan, launch, full, tail, got)
+		}
+		checks.batches = map[*ir.RangeStmt]*taskBatch{r: &b}
+		if got := c.valid(outer, &checks, &checker{}); got != want {
+			t.Fatalf("cycle plan=%d launch=%d full=%d tail=%d: got %t", plan, launch, full, tail, got)
 		}
 	})
 }

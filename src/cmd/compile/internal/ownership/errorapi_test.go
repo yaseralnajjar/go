@@ -87,3 +87,35 @@ func TestErrorAPI(t *testing.T) {
 		})
 	}
 }
+
+// Compare complete declarations so changes to error handling in the
+// ordinary library cannot leave a stale checked implementation.
+func TestReaderBodies(t *testing.T) {
+	read := func(name string) map[string]string {
+		fs := token.NewFileSet()
+		path := filepath.Join(testenv.GOROOT(t), "src", "io", name)
+		file, err := parser.ParseFile(fs, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decls := make(map[string]string)
+		for _, d := range file.Decls {
+			f, ok := d.(*ast.FuncDecl)
+			if !ok || f.Recv != nil {
+				continue
+			}
+			var buf strings.Builder
+			if err := format.Node(&buf, fs, f); err != nil {
+				t.Fatal(err)
+			}
+			decls[f.Name.Name] = buf.String()
+		}
+		return decls
+	}
+	want, got := read("io.go"), read("ownership.go")
+	for _, name := range []string{"ReadFull", "ReadAtLeast"} {
+		if want[name] == "" || want[name] != got[name] {
+			t.Errorf("checked %s differs from io.go", name)
+		}
+	}
+}

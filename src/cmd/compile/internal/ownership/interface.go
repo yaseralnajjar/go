@@ -38,6 +38,19 @@ func (v *interfaceLocal) add(t *types.Type) {
 	}
 }
 
+// interfaceInit identifies the concrete value stored at the declaration.
+// Later assignments are checked separately before a slot can be passed.
+func interfaceInit(name *ir.Name) ir.Node {
+	if name == nil || name.Class != ir.PAUTO || name.IsClosureVar() || name.AutoTemp() || name.Addrtaken() || !name.Type().IsInterface() {
+		return nil
+	}
+	as, ok := name.Defn.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != name {
+		return nil
+	}
+	return interfaceSource(as.Y, name.Type())
+}
+
 // lowerLocalInterfaces replaces nonescaping interface bindings with private
 // typed slots. The ordinary ownership pass then checks every receiver,
 // argument, assignment and concrete method, including the new dispatchers.
@@ -49,15 +62,10 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, errorResults 
 	}
 	locals := make(map[*ir.Name]*interfaceLocal)
 	for i, name := range fn.Dcl {
-		if !name.Type().IsInterface() || name.Class != ir.PAUTO || name.Curfn != fn ||
-			name.AutoTemp() || name.Addrtaken() || !localInterfaceType(name.Type(), errorResults) {
+		if name.Curfn != fn || !name.Type().IsInterface() || !localInterfaceType(name.Type(), errorResults) {
 			continue
 		}
-		as, ok := name.Defn.(*ir.AssignStmt)
-		if !ok || !as.Def || as.X != name {
-			continue
-		}
-		if src := interfaceSource(as.Y, name.Type()); src != nil {
+		if src := interfaceInit(name); src != nil {
 			v := &interfaceLocal{name: name, index: i}
 			v.add(src.Type())
 			locals[name] = v
@@ -114,6 +122,17 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, errorResults 
 				return result
 			}
 		case *ir.CallExpr:
+			// A specialized formal now has the exact type of the slot.
+			// Pass the stored value, never re-evaluate its initializer.
+			// A tagged binding stays visible to the rejection pass below.
+			if target := directTarget(n); target != nil && target.Type().NumParams() == len(n.Args) {
+				for i, a := range n.Args {
+					name, _ := a.(*ir.Name)
+					if v := locals[name]; v != nil && v.tag == nil && types.Identical(v.slots[0].Type(), target.Type().Param(i).Type) {
+						n.Args[i] = v.slots[0]
+					}
+				}
+			}
 			if n.Op() == ir.OCALLINTER {
 				sel := n.Fun.(*ir.SelectorExpr)
 				name, _ := sel.X.(*ir.Name)

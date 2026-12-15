@@ -206,6 +206,9 @@ func unified(m posMap, noders []*noder) {
 	r.pkgInit(types.LocalPkg, target)
 
 	readBodies(target, false, nil)
+	if base.Flag.Ownership && types.LocalPkg.Name == "main" && len(target.OwnershipTemplates) != 0 {
+		instantiateOwnershipTemplates(target)
+	}
 
 	// Check that nothing snuck past typechecking.
 	for _, fn := range target.Funcs {

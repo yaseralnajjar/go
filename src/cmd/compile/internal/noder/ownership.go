@@ -67,11 +67,19 @@ func (pw *pkgWriter) workerLaunch(stmt syntax.Stmt, allowJoin bool) syntax.Stmt 
 		return nil
 	}
 	body := loop.Body.List
-	joined := allowJoin && len(body) > 1 && pw.groupCall(body[len(body)-1], "Wait", 0)
-	if joined {
-		body = body[:len(body)-1]
-		if len(body) > 1 && pw.groupDeclaration(body[0]) {
-			body = body[1:]
+	joined := false
+	if allowJoin && len(body) > 1 {
+		prefix := body
+		if pw.groupDeclaration(prefix[0]) {
+			prefix = prefix[1:]
+		}
+		i := 1
+		if pw.groupCall(prefix[0], "Add", 1) {
+			i++
+		}
+		if i < len(prefix) && pw.groupCall(prefix[i], "Wait", 0) {
+			body = prefix[:i]
+			joined = true
 		}
 	}
 	if len(body) == 2 && pw.groupCall(body[0], "Add", 1) {

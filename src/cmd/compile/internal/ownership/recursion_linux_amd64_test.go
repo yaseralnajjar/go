@@ -32,7 +32,7 @@ func TestRecursiveStack(t *testing.T) {
 	write(t, dir, "main.go", recursiveStack+`
 func main(){
 	x:=0
-	if walk(400,&x)==160400 && walk(400,&x)==160400 { println("pass") }
+	if walk(4096,&x)==16781312 && walk(4096,&x)==16781312 { println("pass") }
 }`)
 	checkProfiles(t, dir, "pass\n")
 	testenv.MustHaveExecPath(t, "strace")
@@ -52,9 +52,9 @@ func main(){
 	if err != nil {
 		t.Fatal(err)
 	}
-	const total = 2 * ownershipabi.MaxStackSize
+	const total = ownershipabi.MaxStackGrowth + ownershipabi.MaxStackSize
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) < 5 || !strings.HasPrefix(lines[0], fmt.Sprintf("mmap(NULL, %d, ", total)) {
+	if len(lines) < 5 || !strings.HasPrefix(lines[0], fmt.Sprintf("mmap(NULL, %d, PROT_NONE, ", total)) {
 		t.Fatalf("missing stack reservation or growth: %s", data)
 	}
 	var base uintptr
@@ -69,13 +69,16 @@ func main(){
 		}
 	}
 	size := ownershipabi.StackSize
-	match(1, fmt.Sprintf("mprotect(%#x, %d, PROT_NONE)", base, total-size))
+	match(1, fmt.Sprintf("mprotect(%#x, %d, PROT_READ|PROT_WRITE)", base+uintptr(total-size), size))
 	for i := 2; i < len(lines)-1; i++ {
-		if size >= ownershipabi.MaxStackSize {
+		if size >= ownershipabi.MaxStackGrowth {
 			t.Fatalf("grew through guard: %s", data)
 		}
 		match(i, fmt.Sprintf("mprotect(%#x, %d, PROT_READ|PROT_WRITE)", base+uintptr(total-2*size), size))
 		size *= 2
+	}
+	if size <= ownershipabi.MaxStackSize {
+		t.Fatalf("expected growth past a single activation budget: %s", data)
 	}
 	match(len(lines)-1, fmt.Sprintf("munmap(%#x, %d)", base, total))
 	// A failed extension must stop before the next frame is entered.
@@ -86,15 +89,16 @@ func main(){
 }
 
 func TestRecursiveStackLimit(t *testing.T) {
+	testenv.MustHaveExecPath(t, "prlimit")
 	dir := setup(t)
 	write(t, dir, "main.go", recursiveStack+`
-func main(){x:=0;_=walk(100000,&x);println("bad")}`)
+func main(){x:=0;if walk(2048,&x)==4196352{println("grew")};_=walk(100000,&x);println("bad")}`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build: %v %s", err, out)
 		}
-		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
-		if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 || len(out) != 0 {
+		out, err := testenv.Command(t, "prlimit", "--as=16777216", "--", filepath.Join(dir, "app")).CombinedOutput()
+		if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 || string(out) != "grew\n" {
 			t.Fatalf("stack limit: %v %q", err, out)
 		}
 	}
@@ -103,8 +107,8 @@ func main(){x:=0;_=walk(100000,&x);println("bad")}`)
 func TestRecursiveStackWorker(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", recursiveStack+`
-func w(c chan int){x:=0;c<-walk(400,&x)}
-func main(){c:=make(chan int);go w(c);if <-c==160400 {println("pass")}}
+func w(c chan int){x:=0;c<-walk(4096,&x)}
+func main(){c:=make(chan int);go w(c);if <-c==16781312 {println("pass")}}
 `)
 	checkProfiles(t, dir, "pass\n")
 }
@@ -180,7 +184,7 @@ func main(){
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build: %v %s", err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", 2*ownershipabi.MaxStackSize, page, page, page, page)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MaxStackSize, page, page, page, page)
 	}
 }
 
@@ -231,7 +235,7 @@ func main(){if a(4)==10{println("pass")}}`)
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", 2*ownershipabi.MaxStackSize, page, page, page, page)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MaxStackSize, page, page, page, page)
 	}
 }
 
@@ -297,8 +301,103 @@ func main(){
 					t.Fatalf("build %v: %v %s", flags, err, out)
 				}
 				const page = 16384
-				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", 2*ownershipabi.MaxStackSize, page, page, page, page)
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MaxStackSize, page, page, page, page)
 			}
 		})
 	}
+}
+
+func TestRecursiveStackFaults(t *testing.T) {
+	testenv.MustHaveExecPath(t, "strace")
+	dir := setup(t)
+	write(t, dir, "main.go", recursiveStack+`
+func main(){v:=0;if walk(4096,&v)==16781312{println("pass")}}`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	app := filepath.Join(dir, "app")
+	trace := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "true").CombinedOutput(); err != nil {
+		t.Skipf("ptrace unavailable: %v %s", err, out)
+	}
+	for _, tc := range []struct {
+		name, injection string
+		limit           int
+		success         bool
+	}{
+		{"retry", "mmap:error=ENOMEM:when=1", ownershipabi.MaxStackGrowth / 2, true},
+		{"minimum", "mmap:error=ENOMEM", 0, false},
+		{"denied", "mmap:error=EPERM:when=1", 0, false},
+		{"initial pages", "mprotect:error=ENOMEM:when=1", ownershipabi.MaxStackGrowth, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "-e", "trace=mmap,mprotect,munmap", "-e", "inject="+tc.injection, app).CombinedOutput()
+			if tc.success {
+				if err != nil || string(out) != "pass\n" {
+					t.Fatalf("retry: %v %q", err, out)
+				}
+			} else if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 || len(out) != 0 {
+				t.Fatalf("failure: %v %q", err, out)
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			if tc.limit == 0 {
+				want := 1
+				if tc.name == "minimum" {
+					for size := ownershipabi.MaxStackGrowth; size > ownershipabi.MaxStackSize; size /= 2 {
+						want++
+					}
+				}
+				if len(lines) != want {
+					t.Fatalf("expected %d failed reservations: %s", want, data)
+				}
+				for i, line := range lines {
+					size := ownershipabi.MaxStackSize + (ownershipabi.MaxStackGrowth >> i)
+					if !strings.HasPrefix(line, fmt.Sprintf("mmap(NULL, %d, PROT_NONE,", size)) || !strings.Contains(line, "= -1") {
+						t.Fatalf("unexpected retry: %s", line)
+					}
+				}
+				return
+			}
+			total := tc.limit + ownershipabi.MaxStackSize
+			var base uintptr
+			for _, line := range lines {
+				if strings.HasPrefix(line, fmt.Sprintf("mmap(NULL, %d, PROT_NONE,", total)) {
+					_, result, _ := strings.Cut(line, "= ")
+					if _, err := fmt.Sscanf(result, "0x%x", &base); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			last := lines[len(lines)-1]
+			if base == 0 || !strings.HasPrefix(last, fmt.Sprintf("munmap(%#x, %d)", base, total)) || !strings.HasSuffix(last, "= 0") {
+				t.Fatalf("missing matching release: %s", data)
+			}
+		})
+	}
+}
+
+func TestRecursiveStackReuse(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", "package main\nimport \"sync\"\n"+strings.TrimPrefix(recursiveStack, "package main\n")+`
+func visit(n int)int{v:=0;return walk(n,&v)}
+func main(){
+	var wg sync.WaitGroup
+	var out [4]int
+	for round:=range 17{
+		for i:=range 4{
+			wg.Go(func(){out[i]=visit(1100+round+i)})
+		}
+		wg.Wait()
+		for i,x:=range out{
+			n:=1100+round+i
+			if x!=n*(n+1){return}
+		}
+	}
+	println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
 }

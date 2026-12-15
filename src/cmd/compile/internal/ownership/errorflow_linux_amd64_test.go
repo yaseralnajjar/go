@@ -14,7 +14,7 @@ import (
 // A forwarded literal error has no dynamic payload. Any ownership
 // allocation, resize or free adds a binary record to the result marker.
 func TestErrorFlowLedger(t *testing.T) {
-	for _, name := range []string{"errorflow", "readloop"} {
+	for _, name := range []string{"errorflow", "readloop", "readfull", "interfaceparams", "mixedread"} {
 		t.Run(name, func(t *testing.T) { checkStaticErrors(t, name) })
 	}
 }
