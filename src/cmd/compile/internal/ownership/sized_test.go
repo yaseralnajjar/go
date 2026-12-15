@@ -51,6 +51,11 @@ func main(){
 
 func TestSizedSliceReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
+		{"upper missing", "k:=max(0,n);a:=make([]byte,k);_=a"},
+		{"lower missing", "k:=min(100,max(n,n-1));a:=make([]byte,k);_=a"},
+		{"unbounded arm", "k:=max(0,min(100,n),n);a:=make([]byte,k);_=a"},
+		{"large product", "k:=min(max(0,n),1<<48);a:=make([]int,k);_=a"},
+		{"wrap before clamp", "k:=min(8,max(n,0)*2);a:=make([]byte,k);_=a"},
 		{"arbitrary count", "a:=make([]int,n);_=a"},
 		{"wider result", "a:=make([]uint64,len(s));_=a"},
 		{"unproved capacity", "a:=make([]byte,1,len(s));_=a"},
@@ -363,4 +368,18 @@ func main(){run(nil,-1)}`)
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+func TestClampedCount(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func check(n int) int {
+ k:=min(64,max(n,0))
+ a:=make([]byte,0,k)
+ return cap(a)
+}
+func main(){
+ if check(-1<<63)==0&&check(0)==0&&check(31)==31&&check(1<<63-1)==64{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

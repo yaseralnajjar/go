@@ -87,8 +87,44 @@ func main(){run(16);run(0)}`)
 	checkProfiles(t, dir, ".x.y........!\n")
 }
 
+func TestRangeDeferGuards(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func mark(i int){if i%2==0{print("a")}else{print("b")}}
+func guarded(n int) {
+ if n>64{return}
+ for i:=range n {defer mark(i)}
+ println(".")
+}
+func arm(n uint8){
+ if n<9 {
+  for range n {defer print("x")}
+ }
+}
+func unwind(n int){
+ if 4<n{return}
+ defer func(){if recover()!=nil{println("!")}}()
+ for i:=range n {
+  defer mark(i)
+  if i==2{panic(1)}
+ }
+}
+func main(){
+ guarded(-2);guarded(0);guarded(3);guarded(64);guarded(65)
+ arm(8);arm(9);arm(255)
+ unwind(4);unwind(5)
+}`)
+	checkProfiles(t, dir, ".\n.\n.\naba.\n"+strings.Repeat("ba", 32)+"xxxxxxxxaba!\n")
+}
+
 func TestRangeDeferLimitReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"guard too high", "if n>65{return};for range n{defer print(\"x\")}"},
+		{"stale guard", "if n>64{return};n++;for range n{defer print(\"x\")}"},
+		{"other arm", "if n<=64{return};for range n{defer print(\"x\")}"},
+		{"merged guard", "if n<=64{println(n)};for range n{defer print(\"x\")}"},
+		{"narrow guard", "if uint8(n)>64{return};for range n{defer print(\"x\")}"},
+		{"disjunction", "if n<=64||n==88{for range n{defer print(\"x\")}}"},
 		{"mask", "for range n&127{defer println(\"x\")}"},
 		{"ceiling", "for range min(n,65){defer println(\"x\")}"},
 		{"reassigned", "k:=min(n,8);k=n;for range k{defer println(\"x\")}"},

@@ -26,10 +26,24 @@ type packetLayout struct {
 }
 
 func packetFactory(pkg *ir.Package, fn *ir.Func) *packetLayout {
+	if fn.Sym().Pkg != types.LocalPkg && fn.Type().NumParams() != 0 {
+		return nil
+	}
 	fact := pkg.OwnershipSummaries[fn]
-	// Imported fixed results are already audited zero allocations.
-	// Local factories have not yet passed their post-escape audit.
-	if fact.Result != fixedSliceResult || fact.SliceField == 0 || fn.Sym().Pkg == types.LocalPkg || fn.Type().NumParams() != 0 {
+	if fn.Sym().Pkg == types.LocalPkg {
+		// Only a zeroed record with one constant make is safe to
+		// substitute at the send site. The ordinary factory pass must
+		// independently recover these dimensions before any view is used.
+		field, m := recordConstructor(fn)
+		if m == nil {
+			return nil
+		}
+		length, capacity, ok := fixedDimensions(m)
+		if !ok {
+			return nil
+		}
+		fact = ir.OwnershipSummary{SliceField: field, SliceLen: uint64(length), SliceCap: uint64(capacity)}
+	} else if fact.Result != fixedSliceResult || fact.SliceField == 0 {
 		return nil
 	}
 	f := factoryField(fn, fact.SliceField)
@@ -110,7 +124,7 @@ func packetSource(x ir.Node) (*ir.Name, *ir.CallExpr) {
 		return nil, nil
 	}
 	call, ok := as.Y.(*ir.CallExpr)
-	if !ok || directTarget(call) == nil || len(call.Init()) != 0 || len(call.Args) != 0 || call.GoDefer || !types.Identical(call.Type(), p.Type()) {
+	if !ok || directTarget(call) == nil || len(call.Init()) != 0 || !recordArguments(p.Curfn, call) || call.GoDefer || !types.Identical(call.Type(), p.Type()) {
 		return nil, nil
 	}
 	return p, call

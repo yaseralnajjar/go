@@ -79,6 +79,21 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 	}
 
 	trips := deferTrips(n)
+	if trips > maxDeferTrips {
+		// Keep the proved limit visible to the post-escape check.
+		// For an unchanged count, min(x, high) is x on this edge,
+		// including when x is negative. The ordinal check remains
+		// independent of the range key and the source-level guard.
+		if x, ok := n.X.(*ir.Name); ok && x.Type().IsInteger() && x.Curfn == c.fn &&
+			!x.Addrtaken() && !x.IsClosureVar() && !ir.Reassigned(x) {
+			_, high := c.integerBounds(x)
+			if high > 0 && high <= maxDeferTrips {
+				k := ir.NewBasicLit(x.Pos(), x.Type(), constant.MakeInt64(high))
+				n.X = typecheck.Expr(ir.NewCallExpr(n.Pos(), ir.OMIN, nil, ir.Nodes{x, k}))
+				trips = deferTrips(n)
+			}
+		}
+	}
 	if trips < 0 || trips > maxDeferTrips {
 		return nil
 	}

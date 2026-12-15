@@ -19,6 +19,7 @@ func FuzzJoinedLoans(f *testing.F) {
 	ptr := types.NewPtr(types.Types[types.TINT])
 	slice := types.NewSlice(types.Types[types.TINT])
 	f.Add([]byte{255, 1, 255, 4, 255, 2})
+	f.Add([]byte{255, 1, 255, 2, 255, 4})
 	f.Add([]byte{0, 1, 255, 4})
 	f.Add([]byte{0, 1, 0, 12, 0, 17})
 	f.Add([]byte{4, 1, 4, 2, 0, 64, 3, 4, 2, 2})
@@ -84,7 +85,7 @@ func FuzzJoinedLoans(f *testing.F) {
 		}
 		x.SetType(slice)
 		inferred = plan.safe(&forward, entry, x)
-		audited = audited && plan.singleBinding(&forward)
+		audited = audited && plan.stableAfterUse(&forward, x)
 		if inferred != audited {
 			t.Fatalf("slice inferred=%t audited=%t graph=%x", inferred, audited, b[:2*n])
 		}

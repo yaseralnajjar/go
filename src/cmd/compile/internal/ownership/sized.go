@@ -109,6 +109,20 @@ func countLimit(n ir.Node) int64 {
 			limit = min(limit, countLimit(v))
 		}
 		return limit
+	case ir.OMAX:
+		// One nonnegative argument establishes the lower bound.
+		// Every argument must have a ceiling to keep a finite one.
+		limit := int64(-1)
+		unknown := false
+		for _, v := range n.(*ir.CallExpr).Args {
+			k := countLimit(v)
+			unknown = unknown || k < 0
+			limit = max(limit, k)
+		}
+		if unknown && limit >= 0 {
+			return math.MaxInt64
+		}
+		return limit
 	case ir.OMUL:
 		mul := n.(*ir.BinaryExpr)
 		a, b := countLimit(mul.X), countLimit(mul.Y)

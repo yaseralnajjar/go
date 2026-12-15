@@ -14,11 +14,12 @@ import (
 // One direct launch may forward the parent's original channel handles
 // and scalar arguments. The adapter can then read the same immutable
 // capture record, even after the parent's stack has been reclaimed.
-// A leaf cannot launch again. No join may recycle the capture record
+// The launch graph must be acyclic. No join may recycle the record
 // and no close may depend on a count of direct senders.
 type childLaunch struct {
 	stmt   *ir.GoDeferStmt
 	target *ir.Name
+	depth  int64 // maximum additional slots per invocation
 }
 
 func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) map[*ir.Func]childLaunch {
@@ -36,13 +37,13 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 				continue
 			}
 			child := forwardedChild(fn, stmt)
-			if child == nil || !local[child.Func] || ir.Any(child.Func, func(n ir.Node) bool { return n.Op() == ir.OGO }) {
+			if child == nil || !local[child.Func] {
 				continue
 			}
 			if plans == nil {
 				plans = make(map[*ir.Func]childLaunch)
 			}
-			plans[fn] = childLaunch{stmt, child}
+			plans[fn] = childLaunch{stmt: stmt, target: child}
 			break // every other launch is rejected by spawn
 		}
 	}
@@ -53,7 +54,46 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 			}
 		}
 	}
+	if !childDepths(plans) {
+		return nil
+	}
 	return plans
+}
+
+// Each parent has one outgoing edge. Mark the active path with -1,
+// then propagate depths back from the first leaf or known suffix.
+// Using a work list keeps compiler stack use independent of chain length.
+func childDepths(plans map[*ir.Func]childLaunch) bool {
+	var path []*ir.Func
+	for start := range plans {
+		path = path[:0]
+		fn := start
+		var depth int64
+		for {
+			child, ok := plans[fn]
+			if !ok || child.depth > 0 {
+				depth = child.depth
+				break
+			}
+			if child.depth < 0 {
+				return false
+			}
+			child.depth = -1
+			plans[fn] = child
+			path = append(path, fn)
+			fn = child.target.Func
+		}
+		for i := len(path) - 1; i >= 0; i-- {
+			depth++
+			if depth >= ownershipabi.MaxWorkerID {
+				return false
+			}
+			child := plans[path[i]]
+			child.depth = depth
+			plans[path[i]] = child
+		}
+	}
+	return true
 }
 
 func forwardedChild(parent *ir.Func, stmt *ir.GoDeferStmt) *ir.Name {
@@ -86,7 +126,7 @@ func (w *workerPlan) dispatchSites() []workerSite {
 	var arms []workerSite
 	for _, site := range w.sites {
 		arms = append(arms, site)
-		if child, ok := w.children[site.target.Func]; ok {
+		for child := w.children[site.target.Func]; child.target != nil; child = w.children[site.target.Func] {
 			site.base += ownershipabi.ChildOffset
 			site.target = child.target
 			arms = append(arms, site)

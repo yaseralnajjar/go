@@ -89,7 +89,7 @@ func TestChildLaunchReject(t *testing.T) {
 		{"recursive", "go parent(c,n)"},
 		{"loop", "for range 2{go child(c,n)}"},
 		{"conditional", "if n>0{go child(c,n)}"},
-		{"grandchild", "go other(c,n)"},
+		{"sync_call", "other(c,n)"},
 		{"close", "go child(c,n);close(c)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,4 +102,40 @@ func main(){c:=make(chan int);go parent(c,9);println(<-c)}`)
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+func TestChildChain(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func leaf(c chan int,n int){c<-n}
+func step(c chan int,n int){go leaf(c,n);c<-n+100}
+func parent(c chan int,n int){go step(c,n);c<-n+200}
+func root(c chan int,n int){go parent(c,n);c<-n+300}
+func main(){
+ c:=make(chan int,3)
+ for i:=range 70{go root(c,i)}
+ go step(c,90)
+ go parent(c,91)
+ var seen [400]bool
+ for range 285{
+  n:=<-c
+  if n<0||n>=400||seen[n]{return}
+  seen[n]=true
+ }
+ for i:=range seen{
+  if seen[i]!=(i%100<70 || i%100==90&&i<200 || i%100==91&&i<300){return}
+ }
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestChildCycle(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func first(c chan int){go second(c)}
+func second(c chan int){go third(c)}
+func third(c chan int){go second(c)}
+func main(){c:=make(chan int);go first(c)}`)
+	rejectProfiles(t, dir)
 }

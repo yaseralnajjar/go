@@ -15,6 +15,38 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "strings.Join after a helper starts workers": (
+        "strings",
+        """func leaf(c chan int,i int){
+            a:=[]string{"go","lang","compiler"}
+            s:=strings.Join(a,"-")
+            c<-i+len(s)
+        }
+        func next(c chan int,i int){go leaf(c,i)}
+        func start(c chan int,i int){go next(c,i)}
+        func work()int{
+            c:=make(chan int)
+            go start(c,26)
+            return <-c
+        }""",
+        "work()==42",
+    ),
+    "slices.Reverse with a default borrow": (
+        "slices",
+        """func pick[T ~int](a,b []T,right bool){
+            s:=a
+            if right{s=b}
+            slices.Reverse(s)
+        }
+        func check()bool{
+            a:=[]int{1,2,3}
+            b:=[]int{4,5}
+            pick(a,b,false)
+            pick(a,b,true)
+            return a[0]==3&&b[0]==5
+        }""",
+        "check()",
+    ),
     "strings.Join through resliced headers": (
         "strings",
         """func join(i int)string{
@@ -580,6 +612,8 @@ def main():
                 source.write_text(f'package main\nimport "{package}"\n{declarations}\n'
                                   f'func main() {{if {predicate} {{println("ok")}}}}\n')
                 report[name] = compare(fork, official, source, app, env)
+            report["strings.Join in a descendant worker"] = compare(
+                fork, official, here / "descendant.go", app, env)
             report["sync.WaitGroup producer and consumer joins"] = compare(
                 fork, official, here / "joined.go", app, env)
     print(json.dumps(report, indent=2))

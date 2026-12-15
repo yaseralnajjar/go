@@ -174,6 +174,18 @@ func main(){c:=make(chan *Page);go w(c);v:=<-c;_=v[0]}`)
 func TestWorkerDeadlockCleanup(t *testing.T) {
 	const want = "fatal error: all goroutines are asleep - deadlock!\n"
 	for _, tc := range []struct{ name, code string }{
+		{"single helper", `
+// Exceed the pooled page size so each owner has an observable lifetime.
+type payload [2049]int
+func w(c chan int,d chan *payload){p:=new(payload);v:=<-c;p[0]=v;d<-p;println("late")}
+func start() int {
+ c:=make(chan int)
+ d:=make(chan *payload)
+ for range 64 {go w(c,d)}
+ return <-c
+}
+func main(){if start()==0{println("late")}}
+`},
 		{"full queue", `
 func w(c chan *Page){ defer println("defer"); p:=page(); c<-p; println("late") }
 func main(){
@@ -226,7 +238,16 @@ func page()*Page{return new(Page)}
 				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 || string(out) != want {
 					t.Fatalf("trace %v: %v %q", flags, err, out)
 				}
-				events := workerMappingEvents(t, trace)
+				var sizes []int
+				if tc.name == "single helper" {
+					for range 64 {
+						sizes = append(sizes, 2049*8)
+					}
+				}
+				events := workerMappingEvents(t, trace, sizes...)
+				if len(sizes) != 0 && len(events) != 2*(65+len(sizes)) {
+					t.Fatalf("want 65 stacks and 64 payloads: %v", events)
+				}
 				if len(events) < 2*66 || events[len(events)-1] != "-A" {
 					t.Fatalf("expected 65 retired stacks and overflow storage: %v", events)
 				}

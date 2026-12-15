@@ -261,7 +261,8 @@ func ownershipSpawn(compute bool, entry int) {
 			ownershipFatal()
 		}
 		h.lastEntry = entry
-	} else if entry <= ownershipabi.ChildOffset || entry > ownershipabi.ChildOffset+ownershipabi.MaxWorkerID {
+	} else if record := entry % ownershipabi.ChildOffset; entry <= ownershipabi.ChildOffset ||
+		entry > ownershipabi.MaxWorkerEntry || record < 1 || record > h.lastEntry {
 		ownershipFatal()
 	}
 	if slot >= ownershipabi.InlineWorkers && slot&(slot-1) == 0 {

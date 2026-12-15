@@ -28,7 +28,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 		f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), void)
 		return ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, args)
 	}
-	for _, change := range []string{"valid", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "child index", "child target", "child duplicated", "child parent id", "child omitted"} {
+	for _, change := range []string{"valid", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child omitted"} {
 		t.Run(change, func(t *testing.T) {
 			adapter := ir.NewFunc(pos, pos, pkg.Lookup("adapter"), void)
 			local := func(name string) *ir.Name {
@@ -59,10 +59,10 @@ func TestWorkerAdapterAudit(t *testing.T) {
 			load := ir.NewAssignStmt(pos, id, runtimeCall("ownershipWorkerID"))
 			adapter.Body = ir.Nodes{load, arm, runtimeCall("ownershipFatal")}
 			switch change {
-			case "child", "child index", "child target", "child duplicated", "child parent id", "child omitted":
+			case "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child omitted":
 				const base = 1 + ownershipabi.ChildOffset
 				child := ir.NewFunc(pos, pos, pkg.Lookup("child"), target.Type())
-				plan.children = map[*ir.Func]childLaunch{target: {target: child.Nname}}
+				plan.children = map[*ir.Func]childLaunch{target: {target: child.Nname, depth: 1}}
 				index := ir.NewIndexExpr(pos, field, offset(base))
 				index.SetBounded(true)
 				index.SetType(word)
@@ -82,6 +82,8 @@ func TestWorkerAdapterAudit(t *testing.T) {
 					adapter.Body = ir.Nodes{load, arm, branch, branch, runtimeCall("ownershipFatal")}
 				case "child parent id":
 					key.X = offset(1)
+				case "child depth":
+					plan.children[target] = childLaunch{target: child.Nname, depth: 2}
 				}
 			case "signed":
 				unsigned.SetType(word)

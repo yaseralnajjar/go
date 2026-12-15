@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v51 | Required for wider use |
+| Area | Available in v52 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -15,6 +15,14 @@
 ## Implementation history
 
 The entries below report results at each revision. The original [design assessment](#what-the-audited-revision-supported) refers to [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9).
+
+**Worker chains, record transfers and string joins on v52.** [Worker planning](child.go) assigns disjoint dispatch ranges to descendants of a launch. The verifier checks the maximum depth and each arm. [Tests](child_test.go) include shared descendants and cyclic graphs. A [single-use launcher](launcher.go) shares main's frame and its deadlock exit. Native traces checked cancellation, unavailable helper threads and deadlock with 64 live worker payloads.
+
+[Private record constructors](recordfields.go) can initialize scalar fields alongside fixed backing storage. The [allocation ledger](ledger_linux_amd64_test.go) accounted for 16,384 channel records and 16,384 grown arrays with 1,112 peak live bytes in the tracked allocations. [String joins](../../../../strings/ownership.go) reserve space using the sum of input and separator lengths, following the [Rust slice join implementation](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/alloc/src/str.rs). The large join workload went from 28,672 allocations to 4,096, and from 5,134 peak live bytes to 2,062.
+
+[Selected loans](joinloanaudit.go) support changing the source before the first use. [Deferred loop calls](rangedefer.go) accept an upper bound proved by an earlier return. The count, loan and descendant fuzzers ran 250,000 cases each. Both compiler profiles passed 6,414 tests and subtests without skips. All 144 workloads ran at each GOAMD64 level. The 576 ordinary binaries matched Go 1.27.5 byte for byte. The [dependency comparison](testdata/compat/linux-amd64-v52-results.json) accepted 58 of 59 programs. The dependencies of `uuid.MustParse` remain unsupported.
+
+The [Linux CI run for v51](https://github.com/yaseralnajjar/go/actions/runs/49478742980) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [0f2778ee](https://github.com/yaseralnajjar/go/commit/0f2778ee942ad9d4cdd72791c49442ced291d73a). Later revisions require their own runs.
 
 **Selected borrows, deferred calls and nested workers on v51.** [Slice loans](joinloan.go) distinguish definite initialization from the set of possible owners. This distinction also drives [rustc's initialization dataflow](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_dataflow/src/impls/initialized.rs). A [backward check](joinloanaudit.go) independently recovers possible sources. [Release traces](joinloan_linux_amd64_test.go) cover both outcomes of normal and panicking calls. [Length guards](extent.go) prove fixed-rate output bounds for imported calls. [Read-only string lists](stringlist.go) keep snapshots alive through copies and reslices. A [temporary comparison](operand.go) releases its inputs after computing the result, even in a parallel assignment.
 

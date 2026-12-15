@@ -187,7 +187,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode"} {
+	for _, name := range []string{"replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "recordsend", "workerchain"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -214,11 +214,26 @@ func TestOwnershipLedger(t *testing.T) {
 			}()
 			// The fixture assigns a distinct payload to each logical owner.
 			// Account separately for the initial zero-filled receive slots.
-			n := map[string]int{"threadrelay": 4, "joinrelay": 129, "joinedclose": 129, "replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64, "taskbatch": 4097}[name]
+			n := map[string]int{"recordsend": 16384, "workerchain": 257, "threadrelay": 4, "joinrelay": 129, "joinedclose": 129, "replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64, "taskbatch": 4097}[name]
 			task := name == "threadrelay" || name == "waitgroup" || name == "slicetasks" || name == "repeatjoin" || name == "taskbatch"
 			counts := make([]int, n)
 			var retired uint64
 			stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+				if name == "recordsend" {
+					switch g.size {
+					case 16: // Inline record with its original array.
+						if v >= uint64(n) {
+							t.Fatalf("unexpected record sequence %d", v)
+						}
+						counts[v]++
+					case 8: // Private backing array after the receiver grows it.
+						if v>>8 != 0x04030200 {
+							t.Fatalf("unexpected appended bytes %x", v)
+						}
+						retired++
+					}
+					return
+				}
 				if name == "packetdecode" {
 					want := retired | (1<<17-retired)<<32
 					if g.id != retired+1 || g.size != 8 || v != want {
@@ -381,6 +396,19 @@ func TestOwnershipLedger(t *testing.T) {
 			}
 			if name == "roundtrip" && (stats.acquired != 4097 || stats.peakObjects != 2 || stats.peakBytes != 2*8193 || stats.resizes != 0) {
 				t.Fatalf("unexpected storage for byte conversion %+v", stats)
+			}
+			// The queue holds 64 records. Each of the four readers may
+			// hold a record and a grown array. Main may hold the next send.
+			if name == "recordsend" && (retired != uint64(n) || stats.acquired != 2*uint64(n) || stats.resizes != 0 || stats.peakObjects > 64+4*2+1) {
+				t.Fatalf("retired %d backing arrays for %d items, stats %+v", retired, n, stats)
+			}
+			// Four generations of 257 launches cross the worker table's
+			// growth thresholds at 64, 128, 256, 512 and 1024 slots.
+			if name == "workerchain" && (stats.acquired != uint64(n)+5 || stats.resizes != 0) {
+				t.Fatalf("unexpected worker chain footprint %+v", stats)
+			}
+			if name == "longjoin" && (stats.acquired != 4096 || stats.peakObjects != 1 || stats.peakBytes != 2062 || stats.resizes != 0) {
+				t.Fatalf("unexpected large join footprint %+v", stats)
 			}
 			if name == "join" && (stats.acquired != 300_000 || stats.peakObjects != 3 || stats.peakBytes != 28) {
 				t.Fatalf("unexpected joined row footprint %+v", stats)

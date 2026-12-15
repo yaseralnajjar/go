@@ -340,6 +340,9 @@ func main(){
 
 func TestJoinedSliceReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"old length", "s=a;n:=len(s);if flag{s=b};if n>2{s[2]=9}"},
+		{"old capacity", "s=a;if cap(s)>2{s=b;s[2]=9}"},
+		{"range header", "s=a;for i:=range s{s=b;s[i]=1}"},
 		{"empty", "if flag{s=a}else if len(b)>0{s=b};touch(s)"},
 		{"later_header", "if flag{s=a}else{s=b};if len(s)>2{s=b;s[2]=1}"},
 		{"loop_header", "for i:=range 2{if i==0{s=a}else{s=b};touch(s)}"},
@@ -377,4 +380,40 @@ import "example.org/check/leaf"
 func main(){a:=[]int{1,2,3};println(leaf.Select(a,a,true))}`)
 		rejectProfiles(t, dir)
 	})
+}
+
+func TestJoinedSliceDefault(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "slices"
+func Reverse[T ~int](a,b []T, flag bool) int {
+ s:=a
+ if flag{s=b}
+ slices.Reverse(s)
+ return len(s)
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(n int) int {
+ a:=[]int{1,2,3}
+ b:=[]int{4}
+ c:=[]int{6,7}
+ var s []int
+ s=a
+ for i:=range n {
+  if i==0 {s=b;continue}
+  s=c
+ }
+ if len(s)>1{s[1]++}
+ return a[1]*100+b[0]*10+c[1]
+}
+func main(){
+ a:=[]int{1,2,3}
+ b:=[]int{4,5}
+ if leaf.Reverse(a,b,true)!=2||b[0]!=5||a[0]!=1{return}
+ if leaf.Reverse(a,b,false)!=3||a[0]!=3||b[0]!=5{return}
+ if leaf.Reverse(a,nil,true)!=0{return}
+ if run(0)==347&&run(1)==247&&run(2)==248 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

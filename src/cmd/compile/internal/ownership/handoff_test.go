@@ -373,7 +373,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"function variable", worker + "func main(){c:=make(chan int);f:=w;go f(c);<-c}", "goroutines are unsupported for this worker signature"},
 		{"method", "type t int\nfunc(t) w(c chan int){c<-1}\nfunc main(){c:=make(chan int);go t(1).w(c);<-c}", "goroutines are unsupported for this worker signature"},
 		{"generic pointer capture", "func w[T ~int](c chan T,p *T){c<-*p}\nfunc main(){c:=make(chan int);p:=new(int);go w[int](c,p);<-c}", "goroutines are unsupported for this worker signature"},
-		{"non-main spawn", worker + "func f(){c:=make(chan int);go w(c);<-c}\nfunc main(){f()}", "goroutines are unsupported outside direct worker spawns"},
+		{"repeated helper spawn", worker + "func f(){c:=make(chan int);go w(c);<-c}\nfunc main(){f();f()}", "goroutines are unsupported outside direct worker spawns"},
 		{"init spawn", worker + "func init(){c:=make(chan int);go w(c);<-c}\nfunc main(){}", "goroutines are unsupported outside direct worker spawns"},
 		{"call worker twice", worker + "func main(){c:=make(chan int);go w(c);w(c)}", "expected a scalar value"},
 		{"recursive worker", "func w(c chan int){w(c)};func main(){c:=make(chan int);go w(c);<-c}", "expected a scalar value"},

@@ -33,9 +33,11 @@ const RecursiveGuardOffset = 3 * 8 // linux/amd64
 const (
 	InlineWorkers = 64 // inline storage and independent batch size
 	MaxWorkerID   = 1<<31 - 2
-	// Add this offset to a launch record index for its child's
-	// dispatch arm. Physical worker IDs are always dense and positive.
+	// The low 31 bits identify the launch record. Each descendant
+	// advances one layer while retaining the original record index.
+	// A chain of MaxWorkerID workers has MaxWorkerID-1 edges.
 	ChildOffset       = 1 << 31
+	MaxWorkerEntry    = (MaxWorkerID-1)*ChildOffset + MaxWorkerID
 	MaxWorkerChannels = 7 // three object flag bits
 	MaxChannels       = 1<<31 - 1
 	InlineChannels    = 4

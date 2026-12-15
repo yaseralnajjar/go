@@ -20,13 +20,10 @@ func workerOffset(n ir.Node, id *ir.Name, base int64) bool {
 }
 
 func workerInterval(n ir.Node, id *ir.Name, base, count int64) bool {
-	first := base
-	if first > ownershipabi.ChildOffset {
-		first -= ownershipabi.ChildOffset
-	}
+	first := base % ownershipabi.ChildOffset
 	test, ok := n.(*ir.BinaryExpr)
 	if !ok || len(test.Init()) != 0 || id == nil || id.Type() != types.Types[types.TINT] ||
-		first < 1 || count < 1 || count > ownershipabi.MaxWorkerID || first-1 > ownershipabi.MaxWorkerID-count || len(test.Y.Init()) != 0 {
+		base > ownershipabi.MaxWorkerEntry || first < 1 || count < 1 || count > ownershipabi.MaxWorkerID || first-1 > ownershipabi.MaxWorkerID-count || len(test.Y.Init()) != 0 {
 		return false
 	}
 	if count == 1 {
@@ -61,13 +58,14 @@ func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 			return false
 		}
 		body = body[1:]
-		if child, ok := w.children[site.target.Func]; ok {
-			if id == nil || site.batch != nil || site.dictionary != nil || len(body) == 0 || child.target == nil ||
+		other := site
+		for child := w.children[site.target.Func]; child.target != nil; child = w.children[other.target.Func] {
+			if id == nil || site.batch != nil || site.dictionary != nil || len(body) == 0 ||
+				child.depth < 1 || child.depth != 1+w.children[child.target.Func].depth ||
 				!types.Identical(site.target.Type(), child.target.Type()) {
 				return false
 			}
-			other := site
-			other.base = base + ownershipabi.ChildOffset
+			other.base += ownershipabi.ChildOffset
 			other.target = child.target
 			if !w.validArm(body[0], &other, id) {
 				return false

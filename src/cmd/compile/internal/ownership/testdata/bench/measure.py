@@ -5,6 +5,7 @@
 """Compare the same native workloads with and without ownership on Linux."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -45,7 +46,7 @@ def main():
                         ("deferred", 1_000_000), ("unwind", 1_000_000), ("unwindstack", 1 << 16), ("divmod", 1 << 20), ("blockid", 1 << 18), ("packet", 1 << 22), ("packetpipe", 1 << 18), ("guarded", 1 << 22), ("runerange", 2048 * 8192), ("bulk", 2 * 8192 * (1 << 15)), ("spread", 256 * 65536), ("clone", 4096 * 4096), ("transform", 8192 * 1024), ("digits", 0x110000), ("casefold", 1 << 18), ("encode", 0x110000), ("appendrune", 0x110000), ("appendencoded", 0x110000), ("caseconvert", 3 << 16), ("utf8decode", 32 * (1 << 17)), ("validate", 512 * (1 << 17)), ("unwindheap", 100_000), ("rangedefer", 90_000), ("append", 512 * 4096),
                         ("stackappend", 1024 * 2048), ("fieldcall", 1_000_000), ("snapshot", 100_000), ("varmake", 1 << 15), ("freeze", 4096 * 8193), ("roundtrip", 4096 * 8193), ("trim", 2 << 16), ("bytetrim", 3 << 16), ("clip", 1 << 20), ("cut", 3 << 18), ("messages", 100_000), ("parallel", 32_000_000), ("parallel4", 64_000_000), ("threadbuf", 8 * ((1 << 14) + 1)), ("threadrelay", 8 << 14), ("receivework", 64_000_000), ("waves", 32 << 21), ("queues", 1 << 18), ("waitgroup", 64_000_000), ("slicetasks", 8 << 22), ("signal", 1 << 17), ("aggregate", 100_000), ("recursion", 1_048_576), ("stringresult", 100_000), ("itoa", 100_000), ("join", 100_000), ("keycopy", 65_536), ("checksum", 8 << 20), ("decode", 1 << 22), ("search", 8192 * 4096), ("byteindex", 8192 * 4096), ("byteview", 8192 * 4096),
                         ("variadic", 1_000_000), ("boolmap", 1_000_000), ("intmap", 131_072 + 512), ("maprange", 1024 * 2048), ("mapcopy", 512 * 2048), ("mapequal", 512 * 2048), ("maploan", 1 << 21), ("mainstack", 1_000_000),
-                        ("childworkers", 258), ("defermask", 8192 * 65 // 2), ("listview", 16384), ("guardhex", 4096 * 1024),
+                        ("recordsend", 16384), ("workerchain", 4 * 257), ("longjoin", 4096 * 2062), ("childworkers", 258), ("defermask", 8192 * 65 // 2), ("listview", 16384), ("guardhex", 4096 * 1024),
                         ("hexencode", 4096 * 1024), ("partition", 8192 * 4096), ("joinrelay", 129), ("joinedclose", 129), ("widegate", 257), ("widejoin", 258), ("repeatjoin", 128 * 64), ("postjoin", 129 * 64), ("taskbatch", 4097), ("taskfields", 4097), ("batchjoin", 192 * 65536), ("wideselect", 6 * 16384), ("discard", 200_000),
                         ("channel", 1_000_000), ("handoff", 200_000), ("multiselect", 100_000), ("pointerselect", 200_000), ("pointerdrain", 200_000), ("pointerlist", 65_536), ("pointerreplace", 65_536), ("pointercycle", 128 * 4096), ("subtree", 1_000_000), ("floatmap", 1 << 20), ("boxed", 1_000_000), ("pipeline", 200_000), ("stringmap", 1_000_000), ("pointermap", 65_536), ("chain", 1_048_576), ("traverse", 1 << 19), ("fanin", 200_000), ("ownerfanin", 131_072), ("workerheap", 200_000),
                         ("pointerhandoff", 200_000), ("workerappend", 200_001),
@@ -56,6 +57,8 @@ def main():
     parser.add_argument("go", type=lambda x: Path(x).resolve())
     parser.add_argument("--baseline-ownership-go", type=lambda x: Path(x).resolve(),
                         help="compare against -ownership using a second Go toolchain")
+    parser.add_argument("--stock-go", type=lambda x: Path(x).resolve(),
+                        help="add the official toolchain, verify ordinary binaries and time linking")
     parser.add_argument("--samples", type=int, default=15)
     parser.add_argument("--workload", choices=[name for name, _ in workloads])
     parser.add_argument("--pointer-rounds", type=int, choices=(8, 32, 64, 128),
@@ -81,10 +84,18 @@ def main():
     if args.samples < 2:
         parser.error("--samples must be at least 2")
 
+    if args.stock_go and (args.compare_stack_reuse or args.baseline_ownership_go):
+        parser.error("--stock-go requires an ordinary comparison")
+    # Each go driver must locate its own compiler, standard library and linker.
+    if args.stock_go or args.baseline_ownership_go:
+        os.environ.pop("GOROOT", None)
+        os.environ["GOTOOLCHAIN"] = "local"
     baseline = args.baseline_ownership_go
     modes = {"baseline_ownership": (baseline, ["-ownership"])} if baseline else {"ordinary": (args.go, [])}
     if args.compare_stack_reuse:
         modes = {"fresh_stacks": (args.go, ["-ownership"])}
+    if args.stock_go:
+        modes["stock"] = (args.stock_go, [])
     modes["ownership"] = (args.go, ["-ownership"])
     tools = {}
     for mode, (go, flags) in modes.items():
@@ -99,6 +110,14 @@ def main():
     }
     if baseline:
         report["baseline_toolchain"] = subprocess.check_output([baseline, "version"], text=True).strip()
+    if args.stock_go:
+        report["stock_toolchain"] = subprocess.check_output([args.stock_go, "version"], text=True).strip()
+        report["affinity"] = sorted(os.sched_getaffinity(0))
+        report["cpu"] = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                              if line.startswith("model name")), "unknown")
+        report["tool_sha256"] = {mode: {name: hashlib.sha256(compiler.with_name(name).read_bytes()).hexdigest()
+                                       for name in ("compile", "link")}
+                                 for mode, (_, compiler, _) in tools.items()}
     for name, count in workloads:
         if args.workload and args.workload != name:
             continue
@@ -210,11 +229,15 @@ def measure(tools, source, samples, count):
         directory = Path(tmp)
         runs = {}
         compiles = {}
+        links = {}
+        qualify = "stock" in tools
         for mode, (go, compiler, flags) in tools.items():
             app = directory / mode
             # Multi-package fixtures have a private module and a leaf package.
             module = source.parent if (source.parent / "go.mod").is_file() else None
             build_flags = flags
+            if qualify:
+                build_flags = flags + ["-trimpath", "-ldflags=-buildid="]
             if mode == "fresh_stacks":
                 build_flags = flags + [fresh_stacks(go, directory)]
             subprocess.run([go, "build", *build_flags, "-o", app, source], cwd=module, check=True)
@@ -222,7 +245,7 @@ def measure(tools, source, samples, count):
                 raise RuntimeError(f"{mode} produced an incorrect sum")
             compiles[mode] = [compiler, "-complete", "-p", "main",
                               *flags, "-o", directory / f"{mode}.o", source]
-            if module or subprocess.check_output([go, "list", "-f", "{{len .Imports}}", source], text=True).strip() != "0":
+            if qualify or module or subprocess.check_output([go, "list", "-f", "{{len .Imports}}", source], text=True).strip() != "0":
                 # Keep the executable as the root. A standalone dependency
                 # build cannot select the same verified set of declarations.
                 config = directory / f"{mode}.cfg"
@@ -230,17 +253,35 @@ def measure(tools, source, samples, count):
                 config.write_bytes(subprocess.check_output(
                     [go, "list", *build_flags, "-deps", "-export", "-f", template, source], cwd=module))
                 compiles[mode][1:1] = ["-importcfg", config]
+            if qualify:
+                # Use the actual package graph, including the selected runtime.
+                # Do not charge recompilation of the dependencies to the linker.
+                linked = directory / f"{mode}.linked"
+                links[mode] = [compiler.with_name("link"), "-importcfg", config, "-o", linked,
+                               directory / f"{mode}.o"]
+                subprocess.run(compiles[mode], check=True)
+                subprocess.run(links[mode], check=True)
+                if subprocess.check_output([linked], stderr=subprocess.STDOUT) != b"ok\n":
+                    raise RuntimeError(f"{mode} direct link produced an incorrect result")
             runs[mode] = []
+        if qualify and (directory / "ordinary").read_bytes() != (directory / "stock").read_bytes():
+            raise RuntimeError("ordinary executable differs from stock Go")
         for i in range(samples):
             order = list(tools)
+            if qualify:
+                # Rotate and reverse to cover all six permutations in each block.
+                k = i % 3
+                order = order[k:] + order[:k]
             if i % 2:
                 order.reverse()
             for mode in order:
-                compile_seconds, _, _ = execute(compiles[mode])
+                compiled = execute(compiles[mode])
+                linked = execute(links[mode]) if qualify else None
                 seconds, rss, cpu = execute([directory / mode])
-                runs[mode].append((compile_seconds, seconds, rss, cpu))
+                runs[mode].append((compiled, linked, seconds, rss, cpu))
         for mode, data in runs.items():
-            compile_time, latency, rss, cpu = zip(*data)
+            compiled, linked, latency, rss, cpu = zip(*data)
+            compile_time = [x[0] for x in compiled]
             report[mode] = {
                 "compiler_ms_median": round(1000 * median(compile_time), 2),
                 "process_ms_median": round(1000 * median(latency), 2),
@@ -251,7 +292,17 @@ def measure(tools, source, samples, count):
                 "maxrss_kib_median": median(rss),
                 "executable_bytes": os.path.getsize(directory / mode),
             }
-            if mode != "ordinary" and source.parent.name in {"pipeline", "wideselect", "queues"}:
+            if qualify:
+                report[mode]["executable_sha256"] = hashlib.sha256((directory / mode).read_bytes()).hexdigest()
+                for phase, observations in (("compiler", compiled), ("linker", linked)):
+                    seconds, peak, used = zip(*observations)
+                    report[mode][phase + "_ms_median"] = round(1000 * median(seconds), 2)
+                    report[mode][phase + "_cpu_ms_median"] = round(1000 * median(used), 2)
+                    report[mode][phase + "_peak_kib_median"] = median(peak)
+                    bounds = median_interval(seconds)
+                    if bounds:
+                        report[mode][phase + "_ms_median_ci95"] = [round(1000 * x, 3) for x in bounds]
+            if mode not in ("ordinary", "stock") and source.parent.name in {"pipeline", "wideselect", "queues"}:
                 report[mode]["scheduler_bss_bytes"] = scheduler_storage(tools[mode][0], directory / mode)
             interval = median_interval(latency)
             if interval:

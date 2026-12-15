@@ -29,7 +29,7 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 		}
 	}
 	for x, plan := range plans {
-		if !bindings[plan.decl] || view(x.Type()) && !plan.singleBinding(g.forward) {
+		if !bindings[plan.decl] || view(x.Type()) && !plan.stableAfterUse(g.forward, x) {
 			return false
 		}
 		places := make(map[loan]bool)
@@ -96,10 +96,10 @@ func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origi
 	return true
 }
 
-// Every predecessor path of a slice binding must be free of any other
-// binding, including itself via a loop. A length fact for one header
-// must never reach a use of a different header under the same name.
-func (plan *joinedLoan) singleBinding(f *forwardFlow) bool {
+// A length fact for one header must never reach a use of a
+// different header under the same name. Walk back from all bindings
+// to exclude any earlier observation, including one across a backedge.
+func (plan *joinedLoan) stableAfterUse(f *forwardFlow, x *ir.Name) bool {
 	var work []*flowPoint
 	for p, n := range f.stmt {
 		if as, ok := n.(*ir.AssignStmt); ok && plan.sources[as].root != nil {
@@ -115,12 +115,17 @@ func (plan *joinedLoan) singleBinding(f *forwardFlow) bool {
 		}
 		seen[p] = true
 		as, _ := f.stmt[p].(*ir.AssignStmt)
-		if plan.sources[as].root != nil {
-			return false
+		if as == plan.decl {
+			continue
 		}
-		if as != plan.decl {
-			work = append(work, p.pred...)
+		if plan.sources[as].root == nil {
+			for _, use := range p.uses {
+				if use.root == x {
+					return false
+				}
+			}
 		}
+		work = append(work, p.pred...)
 	}
 	return true
 }

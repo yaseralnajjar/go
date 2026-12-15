@@ -162,7 +162,15 @@ func Join(elems []string, sep string) string {
 	if len(elems) == 1 {
 		return elems[0]
 	}
-	b := make([]byte, 0, 64)
+	// The list of headers fits in a checked stack frame. Even with
+	// maximum-size strings, their total length fits in an int.
+	// Bound the hint by the allocation limit and keep append checked.
+	size := len(sep) * (len(elems) - 1)
+	for _, s := range elems {
+		size += len(s)
+	}
+	n := min(max(size, 0), 1<<48)
+	b := make([]byte, 0, n)
 	for i, s := range elems {
 		if i != 0 {
 			b = append(b, sep...)

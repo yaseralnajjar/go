@@ -300,3 +300,62 @@ func main(){
 		checkProfiles(t, dir, want)
 	}
 }
+
+func TestPacketLocal(t *testing.T) {
+	const source = `package main
+type item struct{seq int;data []byte}
+func makeItem()*item{return &item{data:make([]byte,65537,65538)}}
+func reader(in <-chan *item,out chan<- int){
+ n:=0
+ for p:=range in{
+  p.data=append(p.data,1)
+  p.data=append(p.data,2)
+  n+=p.seq+int(p.data[65536])+int(p.data[65537])+int(p.data[65538])
+ }
+ out<-n
+}
+func main(){
+ in:=make(chan *item,1)
+ out:=make(chan int)
+ go reader(in,out)
+ p:=makeItem()
+ p.seq=38
+ p.data[65536]=1
+ in<-p
+`
+	for _, tc := range []struct{ name, end, events string }{
+		{"drain", `close(in);n:=<-out;if n==42{println("pass")}`, "A 1 B 2 -2 -1 -B write -A"},
+		{"stop", `println("pass")`, "A 1 write -1 -A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", source+tc.end+"}")
+			checkProfiles(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events)
+			}
+		})
+	}
+}
+
+func TestPacketLocalReject(t *testing.T) {
+	for _, tc := range []struct{ name, factory, send string }{
+		{"effect", `println("side effect");return &item{data:make([]byte,4)}`, `in<-p`},
+		{"initializer", `return &item{seq:42,data:make([]byte,4)}`, `in<-p`},
+		{"alias", `return &item{data:make([]byte,4)}`, `a:=p.data;in<-p;_=a[0]`},
+		{"spare", `return &item{data:make([]byte,1,4)}`, `p.data[1]=1;in<-p`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type item struct{seq int;data []byte}
+func makeItem()*item{`+tc.factory+`}
+func reader(in <-chan *item){for p:=range in{_=p.seq}}
+func main(){in:=make(chan *item,1);go reader(in);p:=makeItem();`+tc.send+`;close(in)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

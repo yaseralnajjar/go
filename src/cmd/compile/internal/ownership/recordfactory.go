@@ -29,41 +29,51 @@ func factoryField(fn *ir.Func, index uint64) *types.Field {
 	return f
 }
 
-func recordConstructor(fn *ir.Func) uint64 {
+// Read the original constructor without publishing a result summary.
+// Channel layout planning runs before the signature is rewritten.
+func recordLiteral(fn *ir.Func) *ir.CompLitExpr {
 	if !concreteBody(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !fixedHeader(fn) || len(fn.Body) != 1 {
-		return 0
+		return nil
 	}
 	ret, ok := fn.Body[0].(*ir.ReturnStmt)
 	if !ok || len(ret.Init()) != 0 || len(ret.Results) != 1 {
-		return 0
+		return nil
 	}
 	addr, ok := ret.Results[0].(*ir.AddrExpr)
 	if !ok || addr.Op() != ir.OPTRLIT || len(addr.Init()) != 0 || !types.Identical(addr.Type(), fn.Type().Result(0).Type) {
-		return 0
+		return nil
 	}
 	lit, ok := addr.X.(*ir.CompLitExpr)
-	if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.Init()) != 0 || len(lit.List) != 1 {
-		return 0
+	if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.Init()) != 0 {
+		return nil
+	}
+	return lit
+}
+
+func recordConstructor(fn *ir.Func) (uint64, *ir.MakeExpr) {
+	lit := recordLiteral(fn)
+	if lit == nil || len(lit.List) != 1 {
+		return 0, nil
 	}
 	key, ok := lit.List[0].(*ir.StructKeyExpr)
 	if !ok || len(key.Init()) != 0 || key.Value.Op() != ir.OMAKESLICE || len(key.Value.Init()) != 0 {
-		return 0
+		return 0, nil
 	}
 	for i, f := range lit.Type().Fields() {
 		index := uint64(i + 1)
 		if f == key.Field && factoryField(fn, index) == f && types.Identical(f.Type, key.Value.Type()) {
-			ret.Results[0] = key.Value
-			return index
+			return index, key.Value.(*ir.MakeExpr)
 		}
 	}
-	return 0
+	return 0, nil
 }
 
 // Keep the source type in unified IR. Reconstruct the checked signature
 // after type checking, before processing either local or imported calls.
 func lowerRecordFactories(pkg *ir.Package) {
 	for _, fn := range pkg.Funcs {
-		if i := recordConstructor(fn); i != 0 {
+		if i, m := recordConstructor(fn); i != 0 {
+			fn.Body[0].(*ir.ReturnStmt).Results[0] = m
 			saveSummary(pkg, fn, ir.OwnershipSummary{SliceField: i})
 		}
 	}

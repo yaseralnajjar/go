@@ -115,7 +115,7 @@ func ownershipSpawnChild() bool {
 	}
 	gp := getg()
 	w := ownershipWorkerAt(gp.goid - 1)
-	if gp != &w.g || w.entry < 1 || w.entry > ownershipabi.MaxWorkerID || w.spawned {
+	if gp != &w.g || w.entry < 1 || w.entry > ownershipabi.MaxWorkerEntry-ownershipabi.ChildOffset || w.spawned {
 		ownershipFatal()
 	}
 	w.spawned = true

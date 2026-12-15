@@ -65,9 +65,9 @@ func joinedDeclarations(fn *ir.Func) (map[*ir.Name]*joinedLoan, map[*ir.Name]boo
 			owners[x] = true
 			continue
 		}
-		// A slice selector is initialized once on each incoming path.
+		// A default slice can be replaced before its first use.
 		// No header can be changed after an observation of len or cap.
-		selector := view(x.Type()) && scalar(x.Type().Elem()) && as.Y == nil
+		selector := view(x.Type()) && scalar(x.Type().Elem()) && (as.Y == nil || as.Y.Op() == ir.ONAME)
 		if x.Addrtaken() || !pointer(x.Type()) && !selector {
 			continue
 		}
@@ -316,10 +316,10 @@ func (p *flowPoint) loanAccess(place loan) (used, exclusive bool) {
 // after the last use is harmless and rebinding starts a new lifetime.
 func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool {
 	type state struct {
-		point  *flowPoint
-		source loan
-		shared bool
-		bound  bool // a selected slice header cannot be rebound
+		point    *flowPoint
+		source   loan
+		shared   bool
+		observed bool // a used slice header must remain stable
 	}
 	seen := make(map[state]bool)
 	work := []state{{point: entry}}
@@ -333,13 +333,12 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool 
 		p, origin := s.point, s.source
 		as, _ := f.stmt[p].(*ir.AssignStmt)
 		if src := plan.sources[as]; src.root != nil {
-			if s.bound {
+			if s.observed {
 				return false
 			}
-			s.bound = view(x.Type())
 			origin, s.shared = src, false
 		} else if as == plan.decl {
-			origin, s.shared, s.bound = loan{}, false, false
+			origin, s.shared, s.observed = loan{}, false, false
 		} else {
 			// A scalar read through the owner leaves a shared loan. Only
 			// reads may use the selected pointer until the next definition.
@@ -350,12 +349,18 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool 
 					s.shared = true
 				}
 			}
-			if used, exclusive := p.loanAccess(loan{root: x, hi: -1}); used && (origin.root == nil || s.shared && exclusive) {
-				return false
+			for _, use := range p.uses {
+				if use.root != x {
+					continue
+				}
+				if origin.root == nil || s.shared && !use.read {
+					return false
+				}
+				s.observed = view(x.Type())
 			}
 		}
 		for _, next := range f.next[p] {
-			work = append(work, state{next, origin, s.shared, s.bound})
+			work = append(work, state{next, origin, s.shared, s.observed})
 		}
 	}
 	return true

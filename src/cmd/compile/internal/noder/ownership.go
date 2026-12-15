@@ -15,6 +15,7 @@ import (
 // reference. The ownership pass checks the typed call later.
 func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	allowed := make(map[*syntax.CallStmt]bool)
+	launcher := pw.entryLauncher(noders)
 	for _, p := range noders {
 		syntax.Inspect(p.file, func(n syntax.Node) bool {
 			switch n := n.(type) {
@@ -38,12 +39,12 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 				}
 			case *syntax.FuncDecl:
 				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Body != nil {
-					main := n.Name.Value == "main"
-					if !main && !pw.workerParent(n) {
+					entry := n.Name.Value == "main" || launcher != nil && pw.info.Defs[n.Name] == launcher
+					if !entry && !pw.workerParent(n) {
 						return true
 					}
 					for _, stmt := range n.Body.List {
-						if main {
+						if entry {
 							stmt = pw.workerLaunch(stmt, true)
 						}
 						if call, ok := stmt.(*syntax.CallStmt); ok && call.Tok == syntax.Go {
@@ -201,4 +202,35 @@ func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) {
 			return true
 		})
 	}
+}
+
+// Match the single call that the typed IR can move into main. Keep
+// rejecting launches elsewhere even if later folding removes the call.
+func (pw *pkgWriter) entryLauncher(noders []*noder) types2.Object {
+	if pw.curpkg.Path() != "main" {
+		return nil
+	}
+	for _, p := range noders {
+		for _, d := range p.file.DeclList {
+			fn, ok := d.(*syntax.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Name.Value != "main" || fn.Body == nil || len(fn.Body.List) != 1 {
+				continue
+			}
+			var x syntax.Expr
+			switch s := fn.Body.List[0].(type) {
+			case *syntax.ExprStmt:
+				x = s.X
+			case *syntax.IfStmt:
+				if op, ok := syntax.Unparen(s.Cond).(*syntax.Operation); ok && s.Init == nil && (op.Op == syntax.Eql || op.Op == syntax.Neq) {
+					x = op.X
+				}
+			}
+			if c, ok := x.(*syntax.CallExpr); ok && len(c.ArgList) == 0 {
+				if n, ok := c.Fun.(*syntax.Name); ok {
+					return pw.info.Uses[n]
+				}
+			}
+		}
+	}
+	return nil
 }

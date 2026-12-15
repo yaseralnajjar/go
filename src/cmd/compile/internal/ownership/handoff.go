@@ -239,9 +239,9 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 		}
 		args := call.Args
 		target := directTarget(call)
-		if _, ok := w.children[target]; ok {
-			children += site.count
-		}
+		// Both factors fit in 31 bits. Account for all descendants
+		// before emitting an adapter or allocating a capture record.
+		children += site.count * w.children[target].depth
 		if children > ownershipabi.MaxWorkerID-total {
 			reject(s, "too many worker spawns including child launches")
 			return

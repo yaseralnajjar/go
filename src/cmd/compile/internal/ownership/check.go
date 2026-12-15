@@ -64,6 +64,7 @@ func Check(pkg *ir.Package) {
 		base.Errorf("ownership: cgo directives are unsupported")
 		return
 	}
+	lowerLauncher(pkg)
 	messages := messageFactories(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	if types.LocalPkg.Name != "main" {
@@ -122,6 +123,7 @@ func Check(pkg *ir.Package) {
 	}
 	before := base.Errors()
 	promoted := make(promotedSlices)
+	lowerRecordFields(pkg)
 	packets := lowerPackets(pkg)
 	if base.Errors() != before {
 		return

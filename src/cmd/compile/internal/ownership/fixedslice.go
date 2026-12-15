@@ -59,6 +59,19 @@ func fixedReturn(fn *ir.Func) *ir.ReturnStmt {
 	return ret
 }
 
+func fixedDimensions(m *ir.MakeExpr) (length, capacity int64, ok bool) {
+	if m.Len == nil || len(m.Len.Init()) != 0 || m.Cap != nil && len(m.Cap.Init()) != 0 {
+		return 0, 0, false
+	}
+	length = bound(m.Len, -1)
+	capacity = bound(m.Cap, length)
+	elem := m.Type().Elem()
+	if length < 0 || capacity < length || !validFixedSize(uint64(capacity), uint64(elem.Size())) {
+		return 0, 0, false
+	}
+	return length, capacity, true
+}
+
 func lowerFixedFactory(pkg *ir.Package, fn *ir.Func) bool {
 	ret := fixedReturn(fn)
 	if ret == nil {
@@ -68,15 +81,11 @@ func lowerFixedFactory(pkg *ir.Package, fn *ir.Func) bool {
 	if !ok || m.Op() != ir.OMAKESLICE || !types.Identical(m.Type(), fn.Type().Result(0).Type) {
 		return false
 	}
-	if m.Len == nil || len(m.Len.Init()) != 0 || m.Cap != nil && len(m.Cap.Init()) != 0 {
+	length, capacity, ok := fixedDimensions(m)
+	if !ok {
 		return false
 	}
-	length := bound(m.Len, -1)
-	capacity := bound(m.Cap, length)
 	elem := m.Type().Elem()
-	if length < 0 || capacity < length || !validFixedSize(uint64(capacity), uint64(elem.Size())) {
-		return false
-	}
 	if pkg.OwnershipFixedLengths == nil {
 		pkg.OwnershipFixedLengths = make(map[*ir.Func]int64)
 	}
@@ -131,7 +140,8 @@ func fixedHost(fn *ir.Func) bool {
 		return false
 	}
 	for _, f := range fn.Type().RecvParams() {
-		if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) {
+		// A read-only list of strings can only lend immutable bytes.
+		if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) && !stringList(f.Type) {
 			return false
 		}
 	}

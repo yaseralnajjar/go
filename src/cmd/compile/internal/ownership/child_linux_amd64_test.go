@@ -43,8 +43,13 @@ func main(){
 }
 
 func TestChildCancel(t *testing.T) {
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	for _, tc := range []struct{ name, launch, trace string }{
+		{"child", "go child(c,d)", "A B -B stack3 1 write -1 -stack3 -A"},
+		{"descendant", "go relay(c,d)", "A B -B stack3 -stack3 stack4 1 write -1 -stack4 -A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
 type page [2049]int
 func child(c chan int,d chan *page){
  p:=new(page)
@@ -53,7 +58,8 @@ func child(c chan int,d chan *page){
  d<-p
  println("late")
 }
-func parent(c chan int,d chan *page){go child(c,d)}
+func relay(c chan int,d chan *page){go child(c,d)}
+func parent(c chan int,d chan *page){`+tc.launch+`}
 func main(){
  c:=make(chan int)
  d:=make(chan *page)
@@ -61,10 +67,12 @@ func main(){
  n:=<-c
  if n==9{println("pass")}
 }`)
-	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("%v: %v %s", flags, err, out)
-		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A B -B stack3 1 write -1 -stack3 -A", 16392)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.trace, 16392)
+			}
+		})
 	}
 }
