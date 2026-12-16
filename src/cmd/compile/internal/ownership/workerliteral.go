@@ -105,10 +105,15 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 		switch {
 		case x.Type().IsChan():
 			params[v] = handles.add(fn, index, x)
-		case x.Type().IsPtr():
-			if !tasks.snapshots[v] || writes.Reassigned(x) || !tasks.captureReads(fn, v, index, &values, params) {
+		case x.Type().IsPtr() && tasks.snapshots[v]:
+			if writes.Reassigned(x) || !tasks.captureReads(fn, v, index, &values, params) {
 				return false
 			}
+		case launchOwnerType(x.Type()) && loop == nil && outer == nil:
+			// A single definition fixes the captured value, not its
+			// contents. Pass the name to lowerLaunchOwners. The send
+			// must still prove exclusive access and consume the owner.
+			params[v] = values.add(fn, index, x)
 		case ValueCapture(x.Type()):
 			params[v] = values.add(fn, index, x)
 		default:

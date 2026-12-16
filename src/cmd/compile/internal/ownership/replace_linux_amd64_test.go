@@ -5,7 +5,9 @@
 package ownership_test
 
 import (
+	"fmt"
 	"internal/testenv"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -131,8 +133,8 @@ func TestReplacementLifetimes(t *testing.T) {
 func TestReplacementRejections(t *testing.T) {
 	for _, tc := range []struct{ name, body, diagnostic string }{
 		{"moved source", "p,q:=cell(1),cell(2); p=q; _=*q+*p", "live owner"},
-		{"moved destination", "p:=cell(1); q:=p; p=cell(2); _=*p+*q", "live heap owner"},
-		{"maybe moved", "p,q:=cell(1),cell(2); if *p==1 {p=q}; q=cell(3); _=*q", "live heap owner"},
+		{"moved destination", "p:=cell(1); q:=p; p=cell(*p); _=*p+*q", "live owner"},
+		{"maybe moved", "p,q:=cell(1),cell(2); if *p==1 {p=q}; q=cell(*q); _=*q", "live owner"},
 		{"duplicate source", "p,q:=cell(1),cell(2); p,q=q,q; _=*p", "same owner twice"},
 		{"defer then transfer in loop", "p,q:=cell(1),cell(2);defer use(p);for range 2{p=cell(2);q=p};use(q)", "borrowed by defer"},
 		{"conditional defer and transfer", "p,q:=cell(1),cell(2);if *p==1{defer use(p);q=p};use(q)", "borrowed by defer"},
@@ -147,7 +149,7 @@ func TestReplacementRejections(t *testing.T) {
 		{"stored range view", "p:=new([3]int); s:=p[:]; for range s{p=new([3]int)}", "local slice requires"},
 		{"deferred closure", "p,q:=cell(1),cell(2); defer func(){use(q)}(); p=q; _=*p", "defer requires a named function"},
 		{"relay in parallel", "p,q:=cell(1),cell(2); p,q=relay(q),cell(3); _=*p", "requires a fresh result"},
-		{"relay moved root", "p:=cell(1); b:=relay(p); p=cell(2); _=*b", "live heap owner"},
+		{"relay moved root", "p:=cell(1); b:=relay(p); p=cell(*p); _=*b", "live owner"},
 		{"backedge", "p,q:=cell(1),cell(2); for range 2{p=q}; _=*p", "loop backedge"},
 		{"post consumes external", "p,q:=cell(1),cell(2); for ; *p<2; p=q {}", "loop backedge"},
 		{"address", "p:=cell(1); x:=2; p=&x; _=*p", "fresh allocation"},
@@ -187,4 +189,205 @@ func main() {
 	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "cannot return a borrow") {
 		t.Fatalf("accepted ambiguous pointer result or wrong diagnostic: %v\n%s", err, out)
 	}
+}
+
+// The variable is reusable after a move, but its previous allocation
+// belongs to the destination. Check both paths of a join: the guarded
+// release must free the displaced value only if that path still owns it.
+func TestReinitializeAfterMove(t *testing.T) {
+	for _, tc := range []struct {
+		name, defs, body string
+		values           []uint64
+	}{
+		{"reassigned after move", "func cell()*int{return new(int)};func use(p *int){*p++}", "p:=cell();q:=p;p=cell();use(q);if *p!=0||*q!=1{return}", []uint64{1, 0}},
+		{"deferred owner", cellFactory + "func use(p *int){*p++}", "p:=cell(7);q:=p;defer use(q);p=cell(9);if *p!=9{return}", []uint64{8, 9}},
+		{"relay destination", cellFactory + "func relay(x *int)*int{return x}", "p:=cell(7);q:=p;r:=relay(q);p=cell(9);*r++;if *p+*r!=17{return}", []uint64{8, 9}},
+		{"captured destination", cellFactory, "p:=cell(7);q:=p;f:=func()int{return *q};p=cell(9);if f()!=7||*p!=9{return}", []uint64{7, 9}},
+		{"branch initialization", strings.TrimPrefix(tree, "package main"), "var p *int;if condition(){p=cell(1)}else{p=cell(2)};q:=p;p=cell(3);add(q);if *p!=3||*q!=3{return}", []uint64{3, 3}},
+		{"array element", strings.TrimPrefix(tree, "package main"), "a:=[2]*int{cell(1),cell(2)};p:=a[0];a[0]=cell(3);add(p);if *p!=2||*a[0]!=3||*a[1]!=2{return}", []uint64{2, 2, 3}},
+		{"split field", strings.TrimPrefix(tree, "package main"), "p:=new(node);p.data=cell(1);q:=p.data;p.data=cell(2);add(q);add(q);if *q!=3||*p.data!=2{return}", []uint64{3, 2}},
+		{"ended borrow", cellFactory, "p:=cell(7);q:=p;if *q==6{p=cell(2)};if *p!=7{return}", []uint64{7}},
+		{"moved destination", cellFactory, "p:=cell(1); q:=p; p=cell(2); if *p+*q!=3{return}", []uint64{1, 2}},
+		{"maybe moved", cellFactory, "p,q:=cell(1),cell(2); if *p==1 {p=q}; q=cell(3); if *p+*q!=5{return}", []uint64{1, 2, 3}},
+		{"relay moved root", cellFactory + "func relay(p *int)*int{return p}", "p:=cell(1); b:=relay(p); p=cell(2); if *b+*p!=3{return}", []uint64{1, 2}},
+		{"direct", "", "p:=new(7);q:=p;p=new(11);if *p+*q!=18{return}", []uint64{7, 11}},
+		{"block", "", "p:=new(7);{q:=p;*q++};p=new(11);if *p!=11{return}", []uint64{8, 11}},
+		{"conditional", `func f(b bool)int{p:=new(7);if b{q:=p;*q++};p=new(11);return *p}`, "if f(true)+f(false)!=22{return}", []uint64{8, 11, 7, 11}},
+		{"duplicate destination", cellFactory, "p:=cell(7);q:=p;p,p=cell(9),cell(11);if *q+*p!=18{return}", []uint64{7, 9, 11}},
+		{"worker", `func work(x *int,out chan<- int){*x++;out<-*x}`, "out:=make(chan int);p:=new(7);go work(p,out);p=new(11);n:=<-out;if n+*p!=19{return}", []uint64{8, 11}},
+		{"field", cellFactory + `type pair struct{a,b *int}
+func work(x *int,out chan<- int){*x++;out<-*x}`, "out:=make(chan int);r:=pair{new(7),cell(5)};go work(r.a,out);r.a=new(11);n:=<-out;if n+*r.a+*r.b!=24{return}", []uint64{8, 5, 11}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.defs+"\nfunc main(){"+tc.body+";println(\"ok\")}\n")
+			checkReplacementLedger(t, dir, 8, tc.values, 0)
+		})
+	}
+}
+
+// A move to q preserves the allocation and any subsequent projection
+// of q. Replacing p must neither overwrite nor retire q's storage.
+func TestArrayOwnerReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		original   uint64
+	}{
+		{"move", "q:=p;p=page();return q[0]", 40},
+		{"address", "q:=p;r:=&q[0];p=page();return *r", 40},
+		{"deferred address", "q:=p;defer use(&q[0]);p=page();return p[0]", 41},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func page()*[4]int{p:=new([4]int);p[0]=40;return p}
+func use(p *int){*p++}
+func run()int{p:=page();`+tc.body+`}
+func main(){if run()==40{println("ok")}}`)
+			checkReplacementLedger(t, dir, 32, []uint64{tc.original, 40}, 2)
+		})
+	}
+}
+
+// A failing replacement leaves the previous owner with q. Only the
+// newly acquired temporaries unwind before recover. No store commits.
+func TestReinitializeRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name, step string
+		values     []uint64
+	}{
+		{"first", "p,p=cell(0),cell(23)", []uint64{7, 0}},
+		{"second", "p,p=cell(17),cell(0)", []uint64{7, 17, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func cell(v int)*int{
+ p:=new(v)
+ if v==0{panic(1)}
+ return p
+}
+func main(){
+ p:=new(7)
+ q:=p
+ defer func(){if recover()!=nil && *q==7{println("ok")}}()
+ `+tc.step+`
+ println("wrong")
+}`)
+			checkReplacementLedger(t, dir, 8, tc.values, uint64(len(tc.values)))
+		})
+	}
+}
+
+// Values are indexed by allocation order, independently of the
+// scheduler's release order. A nonzero peak checks simultaneous liveness.
+func checkReplacementLedger(t *testing.T, dir string, size uint64, values []uint64, peak uint64) {
+	t.Helper()
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+		want := uint64(len(values))
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			if g.size != size || g.id == 0 || g.id > want || v != values[g.id-1] {
+				t.Errorf("unexpected release %+v with value %d, want %v", g, v, values)
+			}
+		})
+		if err != nil || stats.acquired != want || stats.released != want || peak != 0 && stats.peakObjects != peak {
+			return fmt.Errorf("ledger %+v, want %v, peak %d: %v", stats, values, peak, err)
+		}
+		return nil
+	})
+}
+
+// A slot must be readable on every path reaching the load. A fresh
+// store at the join can restore even a conditionally moved slot, but
+// cannot read the previous generation while computing its replacement.
+func TestReplacementJoins(t *testing.T) {
+	arms := []struct {
+		code  string
+		empty bool // some continuing path leaves p empty
+	}{
+		{"", false},
+		{"q=p", true},
+		{"q=p;p=cell(3)", false},
+		{"q=p;return *q", false},
+		{"if c{q=p}", true},
+		{"if c{q=p};p=cell(3)", false},
+		{"q=p;if c{p=cell(3)}", true},
+		{"q=p;if c{return *q};p=cell(3)", false},
+	}
+	for _, tc := range []struct {
+		name, body string
+		reads      bool
+	}{
+		{"load", "return *p+*q", true},
+		{"overwrite", "p=cell(4);return *p+*q", false},
+		{"update", "p=cell(*p);return *q", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			var src strings.Builder
+			src.WriteString("package main\nfunc cell(x int)*int{return new(x)}\nfunc main(){}\n")
+			want := make(map[string]bool)
+			for _, left := range arms {
+				for _, right := range arms {
+					line := len(want) + 4
+					want[fmt.Sprintf("joins.go:%d", line)] = left.empty || right.empty
+					fmt.Fprintf(&src, "func f%d(b,c bool)int{p,q:=cell(1),cell(2);if b{%s}else{%s};%s}\n", line, left.code, right.code, tc.body)
+				}
+			}
+			write(t, dir, "joins.go", src.String())
+			if tc.reads {
+				if out, err := build(t, dir); err != nil {
+					t.Fatalf("ordinary: %v %s", err, out)
+				}
+				checkDiagnostics(t, dir, want, "live owner")
+			} else {
+				checkProfiles(t, dir, "")
+			}
+		})
+	}
+}
+
+// Assigning a fresh literal to a moved slot is safe when no field of
+// the old value is read during initialization. Check the original and
+// replacement independently, including their values on release.
+func TestLiteralOwnerReplacement(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", newLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main() {
+	p:=&leaf.Point{X:42}
+	q:=p
+	p=&leaf.Point{X:41}
+	_=q.X
+	if p.X!=41 || q.X!=42 { return }
+	q.X+=10
+	p.X+=20
+	println("ok")
+}`)
+	checkReplacementLedger(t, dir, 16, []uint64{52, 61}, 2)
+}
+
+// An imported constructor must prove the input length again on a later
+// assignment. Moving the first result keeps that snapshot independent.
+func TestPrefixOwnerReplacement(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", ownerDecoder)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main() {
+	b:=make([]byte,6)
+	b[5]=41
+	p:=leaf.Decode(b)
+	q:=p
+	b[5]=42
+	p=leaf.Decode(b)
+	_=q.End
+	if q.End!=41 || p.End!=42 { return }
+	println("ok")
+}`)
+	// The ledger records payload bytes only for objects at least a word
+	// wide. The program itself checks the values of both four-byte headers.
+	checkReplacementLedger(t, dir, 4, []uint64{0, 0}, 2)
 }

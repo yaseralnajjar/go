@@ -81,13 +81,15 @@ func main(){
 	}
 }
 
+// Main is already waiting on c. Neither sender can use its ring,
+// so the length is zero until the scheduler has joined both threads.
 func TestParallelWorkerTransition(t *testing.T) {
 	requireWorkerTrace(t)
 	dir := setup(t)
 	write(t, dir, "main.go", parallelProgram+`func compute(c chan int,n int){
 	for i:=range iterations{n+=i}
 	if n&1!=0 {println("secondary")}
-	if cap(c)==1 && n&1!=0{println("scheduler")}
+	if n&1!=0 && cap(c)==1 && len(c)==0{println("checked")}
 	c<-n
 }
 func main(){
@@ -103,12 +105,12 @@ func main(){
 		}
 		trace := filepath.Join(dir, "trace")
 		app := filepath.Join(dir, "app")
-		if out, err := testenv.Command(t, "strace", "-f", "-qq", "-e", "trace=clone,exit,exit_group,write", "-o", trace, app).CombinedOutput(); err != nil || string(out) != "secondary\nscheduler\npass\n" {
+		if out, err := testenv.Command(t, "strace", "-f", "-qq", "-e", "trace=clone,exit,exit_group,write", "-o", trace, app).CombinedOutput(); err != nil || string(out) != "secondary\nchecked\npass\n" {
 			t.Fatalf("run: %v %q", err, out)
 		}
 		// If Linux cannot allocate a thread, the already prepared G
 		// must run exactly once on the scheduler's M.
-		if out, err := testenv.Command(t, "strace", "-qq", "-o", os.DevNull, "-e", "inject=clone:error=EAGAIN", app).CombinedOutput(); err != nil || string(out) != "secondary\nscheduler\npass\n" {
+		if out, err := testenv.Command(t, "strace", "-qq", "-o", os.DevNull, "-e", "inject=clone:error=EAGAIN", app).CombinedOutput(); err != nil || string(out) != "secondary\nchecked\npass\n" {
 			t.Fatalf("clone failure: %v %q", err, out)
 		}
 		b, err := os.ReadFile(trace)
@@ -128,12 +130,12 @@ func main(){
 				child = f[0]
 			case strings.Contains(line, "secondary"):
 				before = f[0]
-			case strings.Contains(line, "scheduler"):
+			case strings.Contains(line, "checked"):
 				after = f[0]
 			}
 		}
-		if child == "" || parent == "" || child == parent || before != child || after != parent {
-			t.Fatalf("worker did not return to the scheduler before querying the channel:\n%s", b)
+		if child == "" || parent == "" || child == parent || before != child || after != child {
+			t.Fatalf("worker left its helper during an uncontended channel query:\n%s", b)
 		}
 	}
 }
@@ -340,6 +342,27 @@ func main(){
  for range 4{v:=<-out;sum+=v}
  if sum==4*totalWork+6{println("pass")}
 }`)
+	checkFourWorkers(t, dir)
+}
+
+// Report which threads process the four private payloads before any
+// blocking send. Also check partial helper startup and serial execution.
+func TestParallelLaunchOwners(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	data, err := os.ReadFile(filepath.Join("testdata", "bench", "launchbatch", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := strings.Replace(string(data), "out <- p", `println("worker")
+ out <- p`, 1)
+	src = strings.Replace(src, `println("ok")`, `println("pass")`, 1)
+	write(t, dir, "main.go", src)
+	checkFourWorkers(t, dir)
+}
+
+func checkFourWorkers(t *testing.T, dir string) {
+	t.Helper()
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build: %v %s", err, out)

@@ -179,6 +179,22 @@ func FuzzOwnershipSelectors(f *testing.F) {
 					t.Fatalf("step %d: selected %d, want %d", i/2, got, want)
 				}
 			}
+			// Each toggle offers a pair in each direction, possibly
+			// all on the same channel. Recount from the independent FIFO.
+			for _, c := range ids {
+				var want uint64
+				for _, id := range order {
+					if send[id] == c {
+						want += 2
+					}
+					if recv[id] == c {
+						want += 2
+					}
+				}
+				if got := runtime.OwnershipTestSelectArms(c); got != want {
+					t.Fatalf("step %d: channel %d has %d cases, want %d", i/2, c, got, want)
+				}
+			}
 			if !runtime.OwnershipTestSelectOrder(order) {
 				t.Fatalf("step %d: wrong queue links, want %v", i/2, order)
 			}

@@ -367,6 +367,29 @@ A launch can be the first statement of a bounded range with ordinary statements 
 
 A [direct launch](handoff.go) accepts distinct channels and snapshots of scalars or small pointer-free records and arrays in any order. The compiler saves values in source order and builds the call using the declared parameter positions. The [adapter check](workeraudit.go) verifies the channel number and capture slot separately. [Tests](workerparams_test.go) cover imported, generic and nested workers and the effect of closing a channel passed after a scalar. A worker can receive on one channel and send on another. Different workers can share one or more of those channels. The compiler numbers channels by their first launch argument and requires each handle to come from a direct top-level make in main before its first launch. A worker receives only handles for its declared channels.
 
+#### Moving an owner into a worker
+
+```go
+out := make(chan *int)
+p := new(19)
+go pass(p, *p, out)
+q := <-out
+```
+
+For a private `func pass(p *int, n int, out chan<- *int)` that adds `n` to `*p` and sends `p`, the caller receives 38 through `q`. The [launch rewrite](launchowner.go) reads the integer in main. It stages all constructors and scalar reads before the first move. If a constructor panics, earlier arguments are still owned by main and later constructors have not run. The caller cannot use `p` again, even after receiving the result. A deferred read of `p` also conflicts with the move.
+
+Each transfer of an existing owner uses a private, one-place channel. The compiler replaces the parameter with its handle and introduces the original name as a local initialized by the first receive. Ordinary send checks require a live heap owner with no remaining loan. The queue is empty and unpublished at the send. Shutdown releases the queued owner if the worker never runs. After receipt the worker can release it or transfer it again. [Allocation traces](launchowner_linux_amd64_test.go) distinguish shutdown before dispatch, a parked sender, delivery and failure while evaluating arguments. This representation costs a channel slot per owner and counts toward the seven channel parameters per worker.
+
+The [supported launches](launchowner_test.go) are direct statements in main or a bounded range with fresh arguments. Every reference to the private function must be an eligible launch. An ordinary call to the same function would require its original borrowing convention. A [worker literal](workerliteral.go) may capture a single-definition owner outside a loop. The compiler checks the move at the launch, including when the literal only reads through the pointer.
+
+A field or constant array element can move when [record splitting](aggregate.go) gives it a distinct owner slot. For example, after `go work(r.left, out)`, main can still use `r.right`. Two uses of the same field require an intervening [replacement](CHECKING.md#replacing-an-owned-pointer). A dynamic subscript cannot identify an independent slot.
+
+Slices use the existing [packet layout](packetslice.go). Every sender must establish the same scalar element type, constant length and positive capacity for a given input. Main can pass a fresh make or a local slice with its original header. A length, capacity or in-bounds constant element can travel alongside the moved slice as a scalar. Changing the header before the move, keeping an alias or passing two copies of one backing store fails checking. The receiver may grow its local slice or forward an unchanged packet.
+
+For `for i := range n { go work(new(i), out) }`, main stores the value of `i` in the same launch record as the worker's other arguments. The worker creates its own storage before the first user statement. Even a worker starting out of order observes its own value. If the worker never starts, there is no allocation to drop. Small, pointer-free literals can travel in the record. A large `new(T)` needs no input bytes. The [histogram benchmark](testdata/bench/seedhist/main.go) combines both forms in 64 workers. Workers with no explicit channel keep the private inbox representation. A loop cannot repeatedly move an existing owner or rely on one shared inbox to associate arguments with workers.
+
+The [four-worker benchmark](testdata/bench/launchbatch/main.go) transfers two initialized pages and two fresh pages. Each worker overwrites the seed slot and updates the page before sending it back. The caller checks every element and rejects duplicate results regardless of completion order.
+
 The runtime keeps separate buffers and wait queues for each channel. A goroutine can wait on at most one queue at a time. Its mailbox identifies the channel during matching and cancellation. Shutdown detaches waiters from their own queues before releasing blocked transfers and undelivered messages. A worker must have exclusive send rights on every channel it closes, including when the same worker function is used at several stages. See the [pipeline tests](pipeline_test.go) and [transfer traces](pipeline_linux_amd64_test.go).
 
 The [pipeline](testdata/bench/pipeline/main.go) sends 50,000 values through three workers on four unbuffered channels. The [handoff](testdata/bench/handoff/main.go) makes 100,000 round trips on a single channel. Both perform 200,000 transfers. These are 51 alternating samples per mode pinned to one CPU with `GOMAXPROCS=1`. They measure cooperative scheduling on this machine. They do not measure parallel speedup.
@@ -476,7 +499,7 @@ This follows the lifetime rule behind Rust's [scoped threads](https://github.com
 
 #### Captures and generic workers
 
-A [direct literal](workerliteral.go) can capture a channel handle and immutable values. A loop must use per-iteration variables. The compiler lifts the literal to a direct entry, passes the channel handles, preserves explicit argument order and copies the remaining values into the launch record. Mutating a captured variable in another closure, taking its address or capturing a slice fails the [capture checks](workerliteral_test.go). A pointer-free record or array must fit the same 128-byte limit as a value argument.
+A [direct literal](workerliteral.go) can capture a channel handle and immutable values. A loop must use per-iteration variables. The compiler lifts the literal to a direct entry, passes the channel handles, preserves explicit argument order and copies the remaining values into the launch record. Rebinding a captured variable in another closure or taking its address fails the [capture checks](workerliteral_test.go). A pointer-free record or array must fit the same 128-byte limit as a value argument.
 
 ```go
 c := make(chan int)
@@ -542,7 +565,9 @@ taskset -c 2,4 python3 testdata/bench/measure.py "$(command -v go)" --workload p
 
 While the [scheduler](../../../../runtime/ownership_handoff_linux_amd64.go) runs a batch, channel identities, close states and wait queues stay fixed. A worker can claim a ring for a single send or receive. It checks occupancy, updates the indices, and transfers the scalar or pointer before releasing the claim. The next successful claim observes the completed transfer. A pointer receive clears the slot before publishing it for reuse.
 
-A worker makes only one attempt. If the ring is busy, the operation would block, a sender or receiver is waiting, or a selector is registered, the worker yields. This applies to the first worker on the scheduler thread too. The scheduler joins every helper before it resumes the operation. This prevents a new transfer from bypassing a waiting goroutine. [Thread traces](parallelbuffer_linux_amd64_test.go) exercise both paths.
+A worker makes only one attempt. If the ring is busy, the operation would block, a sender or receiver is waiting, or a selector is registered on this channel, the worker yields. This applies to the first worker on the scheduler thread too. The scheduler joins every helper before it resumes the operation. This prevents a new transfer from bypassing a waiting goroutine. [Thread traces](parallelbuffer_linux_amd64_test.go) exercise both paths.
+
+A parked [selection](../../../../runtime/ownership_select_linux_amd64.go) increments a counter on each participating channel, once per active case. Removing it subtracts the same counts, including repeated cases. The scheduler changes these counters only outside a parallel batch. A waiter on one channel therefore leaves unrelated rings available to helpers. Capacity is immutable after publication. Reading the length takes the same exclusive claim as a transfer, with a return to the scheduler on contention. The [independent queue model](../../../../runtime/ownership_waitq_linux_amd64_test.go) checks the counts and membership as selections enter and leave.
 
 A short declaration such as `a, b := make(chan int, 1), make(chan int, 1)` can create several channels in main. All the names must be fresh and each capacity must be constant. The compiler checks each make independently in source order.
 

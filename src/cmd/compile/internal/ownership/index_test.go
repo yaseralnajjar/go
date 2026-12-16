@@ -152,6 +152,60 @@ func FuzzFrozenRange(f *testing.F) {
 	})
 }
 
+// Enumerate the complete product of two short intervals. Shift
+// either interval up to the largest signed integer independently.
+// Neither an unknown lower bound nor an initializer permits the proof.
+func FuzzDifferenceRange(f *testing.F) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = &ir.Package{}
+	defer func() { typecheck.Target = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.difference", "difference")
+	word := types.Types[types.TINT]
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), word)
+	y := ir.NewNameAt(pos, pkg.Lookup("y"), word)
+	for _, flags := range []uint8{0, 1, 2, 3, 4, 8, 16} {
+		f.Add(uint8(1), uint8(3), uint8(1), uint8(0), uint8(4), flags)
+		f.Add(uint8(3), uint8(1), uint8(1), uint8(3), uint8(4), flags)
+	}
+	f.Fuzz(func(t *testing.T, left, dx, right, dy, width, flags uint8) {
+		dx, dy = dx&7, dy&7
+		base := func(v, n uint8, nearLimit bool) int64 {
+			if nearLimit {
+				return 1<<63 - 1 - int64(v) - int64(n)
+			}
+			return int64(v)
+		}
+		a, d := base(left, dx, flags&1 != 0), base(right, dy, flags&2 != 0)
+		var c checker
+		c.intLimits = []intLimit{{x: x, low: a, high: a + int64(dx)}, {x: y, low: d, high: d + int64(dy)}}
+		sub := ir.NewBinaryExpr(pos, ir.OSUB, x, y)
+		sub.SetType(word)
+		if flags&4 != 0 {
+			c.intLimits[0].low = -1
+		}
+		if flags&8 != 0 {
+			c.intLimits[1].low = -1
+		}
+		if flags&16 != 0 {
+			sub.SetInit(ir.Nodes{ir.NewBlockStmt(pos, nil)})
+		}
+		want := flags&28 == 0
+		for i := range dx + 1 {
+			for j := range dy + 1 {
+				k := (a + int64(i)) - (d + int64(j))
+				if k < 0 || k >= int64(width) {
+					want = false
+				}
+			}
+		}
+		if got := c.provesRange(sub, &ir.OwnershipRange{High: int64(width) - 1}); got != want {
+			t.Fatalf("%v width %d flags %d: proof %t, want %t", c.intLimits, width, flags, got, want)
+		}
+	})
+}
+
 // Check both endpoints of a prefix proof against every loop iteration.
 // A changed key has no range fact, and a wrapping sum must never pass.
 func FuzzPrefixEnd(f *testing.F) {

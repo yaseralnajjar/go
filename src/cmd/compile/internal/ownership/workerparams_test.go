@@ -38,6 +38,8 @@ func main(){
 	for range 65{s+=<-out}
 	if s==65*97{println("pass")}
 }`},
+		{"trailing owner", `func w(i int,c chan int,p *int){c<-*p+i}
+func main(){c:=make(chan int);p:=new(int);go w(1,c,p);if <-c==1{println("pass")}}`},
 		{"owner", `
 func w(a int,in <-chan *int,b int,out chan<- int){
  n:=a
@@ -71,7 +73,9 @@ func main(){c:=make(chan int);go w(1,c);close(c)}`},
 		{"close receiver", `func w(i int,c <-chan *int){p:=<-c;*p=i}
 func main(){c:=make(chan *int);go w(1,c);close(c)}`},
 		{"borrow", `func w(i int,c chan int,p *int){c<-*p+i}
-func main(){c:=make(chan int);p:=new(int);go w(1,c,p);_=<-c}`},
+func main(){c:=make(chan int);var n int;go w(1,c,&n);_=<-c}`},
+		{"reuse after launch", `func w(i int,c chan int,p *int){c<-*p+i}
+func main(){c:=make(chan int);p:=new(int);go w(1,c,p);*p++;_=<-c}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

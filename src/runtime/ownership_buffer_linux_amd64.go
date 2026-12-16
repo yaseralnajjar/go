@@ -29,7 +29,7 @@ type ownershipInlineQueue struct {
 //go:nosplit
 //go:noinline
 func ownershipBufferInit(ch *ownershipChannel, capacity, elemBytes uintptr, inline *ownershipInlineQueue) {
-	if ch.initialized || ch.busy != 0 || ch.inline != nil || ch.ring != nil || ch.count != 0 || ch.head != 0 || capacity > ownershipabi.MaxBuffered {
+	if ch.initialized || ch.busy != 0 || ch.selectArms != 0 || ch.inline != nil || ch.ring != nil || ch.count != 0 || ch.head != 0 || capacity > ownershipabi.MaxBuffered {
 		ownershipFatal()
 	}
 	if capacity != 0 && inline != nil && capacity <= ownershipabi.InlineBuffered {
@@ -99,7 +99,7 @@ func ownershipBufferSlot(ch *ownershipChannel, op ownershipBufferOp) *ownershipM
 //go:nosplit
 //go:noinline
 func ownershipBufferRelease(ch *ownershipChannel) {
-	if !ch.initialized || ch.busy != 0 || ch.capacity > ownershipabi.MaxBuffered || ch.count > ch.capacity ||
+	if !ch.initialized || ch.busy != 0 || ch.selectArms != 0 || ch.capacity > ownershipabi.MaxBuffered || ch.count > ch.capacity ||
 		ch.inline != nil && (ch.ring != nil || ch.capacity == 0 || ch.capacity > ownershipabi.InlineBuffered) ||
 		ch.inline == nil && (ch.ring != nil) != (ch.capacity != 0) {
 		ownershipFatal()
@@ -121,6 +121,7 @@ func ownershipBufferRelease(ch *ownershipChannel) {
 // While a batch runs, all wait queues, selectors and close states
 // are frozen. Leave the exchange to the scheduler if a waiter might
 // have priority, including a sender waiting to refill a full buffer.
+// A parked selector on another channel cannot contend for this ring.
 // No worker can register a new waiter until after the batch joins.
 //
 //go:nosplit
@@ -132,10 +133,25 @@ func ownershipTryBuffer(channel unsafe.Pointer, word uint64, payload *notInHeap,
 		ownershipFatal()
 	}
 	h, q := &slot.state, &slot.native.channel
-	if h.capacity == 0 || h.closed || ownershipHandoff.selectors.next != 0 || q.sendq.first != nil || q.recvq.first != nil {
+	if h.capacity == 0 || h.closed || h.selectArms != 0 || q.sendq.first != nil || q.recvq.first != nil {
 		return 0, nil, false
 	}
 	return ownershipTransfer(h, word, payload, sending)
+}
+
+// Use the same claim as a transfer, so len observes either the
+// previous count or the committed message. On contention the caller
+// joins the scheduler instead of spinning on a helper thread.
+//
+//go:nosplit
+//go:noinline
+func ownershipTryCount(h *ownershipChannel) (int, bool) {
+	if !atomic.Cas(&h.busy, 0, 1) {
+		return 0, false
+	}
+	n := int(h.count)
+	atomic.Store(&h.busy, 0)
+	return n, true
 }
 
 // Claim the ring for one immediate transfer. Contention and a full or

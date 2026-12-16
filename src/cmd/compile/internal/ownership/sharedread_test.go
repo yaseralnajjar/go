@@ -41,6 +41,7 @@ func TestSharedCalls(t *testing.T) {
 		{"write other path", `a:=new(int);b:=new(int);q:=a;if *a==0{q=b;mutate(a)}else{mutate(b)};if get(q)!=0||*a+*b!=41{return}`},
 		{"write previous generation", `a:=new(int);b:=new(int);q:=a;mutate(q);q=b;if leaf.Get(b)!=get(q)||*a!=41{return}`},
 		{"joined field", `p:=new(leaf.Box);r:=new(leaf.Box);p.N=21;q:=&r.N;if p.N==21{q=&p.N};if p.Read()+leaf.Get(q)!=42{return}`},
+		{"read after replacement", `p:=new(int);*p=42;q:=p;p=new(int);if get(q)!=42||get(p)!=0{return}`},
 		{"owner call", `p:=new(int);*p=21;q:=p;if get(p)+*q!=42{return}`},
 		{"borrow call", `p:=new(int);*p=21;q:=p;if *p+get(q)!=42{return}`},
 		{"two calls", `p:=new(int);*p=21;q:=p;if relay(p)+imported(q)!=42{return}`},
@@ -84,7 +85,7 @@ func TestSharedCallConflicts(t *testing.T) {
 		{"imported method", `p:=new(leaf.Box);q:=p;p.Change();q.Read()`},
 		{"field", `p:=new(leaf.Box);q:=&p.N;p.Change();leaf.Get(q)`},
 		{"generic", `p:=new(int);q:=p;load(p);inc(q)`},
-		{"replaced", `p:=new(int);q:=p;p=new(int);get(q)`},
+		{"replaced", `p:=new(int);q:=p;mutate(p);p=new(int);get(q)`},
 		{"retained", `p:=new(int);q:=p;f:=func(){get(q)};mutate(p);f()`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

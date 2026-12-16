@@ -53,8 +53,13 @@ func (t *temporaryOwners) selectSends(sel *ir.SelectStmt) ir.Nodes {
 }
 
 func freshSend(fn *ir.Func, send *ir.SendStmt) bool {
-	v := send.Value
-	if len(send.Init()) != 0 || send.Chan.Op() != ir.ONAME || !pointer(v.Type()) || v.Type().Elem().Size() == 0 {
+	return len(send.Init()) == 0 && send.Chan.Op() == ir.ONAME && freshPayload(fn, send.Value)
+}
+
+// A fresh payload can be placed in a new owner slot before transfer.
+// The ordinary assignment checks still have to prove the result of a call.
+func freshPayload(fn *ir.Func, v ir.Node) bool {
+	if !pointer(v.Type()) || v.Type().Elem().Size() == 0 {
 		return false
 	}
 	switch v.Op() {

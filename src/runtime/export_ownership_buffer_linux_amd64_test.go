@@ -38,6 +38,18 @@ func (b *OwnershipTestBuffer) Replace(word uint64) uint64 {
 
 func (b *OwnershipTestBuffer) Len() int { return int(b.ch.count) }
 
+func (b *OwnershipTestBuffer) TryCount() (int, bool) {
+	return ownershipTryCount(&b.ch)
+}
+
+func (b *OwnershipTestBuffer) BusyCount() bool {
+	b.ch.busy = 1
+	_, ok := b.TryCount()
+	held := b.ch.busy == 1
+	b.ch.busy = 0
+	return !ok && held
+}
+
 func (b *OwnershipTestBuffer) Free() bool {
 	ownershipBufferRelease(&b.ch)
 	return !b.ch.initialized && b.ch.inline == nil && b.ch.ring == nil && b.ch.count == 0

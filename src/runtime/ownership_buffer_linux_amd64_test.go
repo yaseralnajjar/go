@@ -163,6 +163,9 @@ func TestOwnershipConcurrentBuffer(t *testing.T) {
 			deadline := time.Now().Add(30 * time.Second)
 			var next [producers]int
 			for range producers * n {
+				if n, ok := b.TryCount(); ok && (n < 0 || n > capacity) {
+					t.Fatalf("count %d outside [0,%d]", n, capacity)
+				}
 				var v uint64
 				for {
 					var ok bool
@@ -203,6 +206,9 @@ func FuzzOwnershipTransfer(f *testing.F) {
 		var b runtime.OwnershipTestBuffer
 		b.InitInline(n)
 		defer b.Free()
+		if !b.BusyCount() {
+			t.Fatal("query stole a busy ring")
+		}
 		var q []uint64
 		for i, op := range ops {
 			sending := op&1 != 0
@@ -219,6 +225,9 @@ func FuzzOwnershipTransfer(f *testing.F) {
 			} else if !sending && len(q) != 0 {
 				want, ready = q[0], true
 				q = q[1:]
+			}
+			if count, claimed := b.TryCount(); !claimed || count != len(q) {
+				t.Fatalf("step %d: query returned %d, %t, want %d, true", i, count, claimed, len(q))
 			}
 			if got != want || ok != ready || b.Len() != len(q) {
 				t.Fatalf("step %d: got (%d,%t) len %d, want (%d,%t) len %d", i, got, ok, b.Len(), want, ready, len(q))

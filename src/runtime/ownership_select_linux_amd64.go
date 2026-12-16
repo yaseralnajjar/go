@@ -57,29 +57,58 @@ func ownershipSelectorLinks(id uint32) *ownershipSelectorQueue {
 	return &ownershipWorkerAt(uint64(id) - 1).selection.links
 }
 
+// Count cases, including duplicates, so a transfer can rule out
+// selectors without scanning other channels' waiters. Only the scheduler
+// publishes or withdraws a selection. No transfer can observe a partial
+// update. A worker or main can publish at most one full mask.
+//
 //go:nosplit
 //go:noinline
-func ownershipSelectPut(id uint32) {
-	q := &ownershipHandoff.selectors
-	tail := q.prev
-	last, node := ownershipSelectorLinks(tail), ownershipSelectorLinks(id)
-	if id == 0 || id > ownershipMainSelector || tail == id || last.next != 0 || node.prev != 0 || node.next != 0 {
+func ownershipIndexSelect(s *ownershipSelection, queued bool) {
+	if s.queued == queued || s.send&s.recv != 0 {
 		ownershipFatal()
 	}
-	node.prev = tail
-	last.next, q.prev = id, id
+	for arms := s.send | s.recv; arms != 0; arms &= arms - 1 {
+		i := uint(sys.TrailingZeros64(arms)) & ownershipCaseMask
+		h := &ownershipChannelAt(s.channels[i]).state
+		if queued {
+			h.selectArms++
+		} else {
+			h.selectArms--
+		}
+		// Underflow also exceeds this bound.
+		if h.selectArms > (ownershipabi.MaxWorkerID+1)*ownershipabi.MaxSelectCases {
+			ownershipFatal()
+		}
+	}
+	s.queued = queued
 }
 
 //go:nosplit
 //go:noinline
-func ownershipUnselect(id uint32) {
+func ownershipSelectPut(id uint32, s *ownershipSelection) {
+	q := &ownershipHandoff.selectors
+	tail := q.prev
+	last, node := ownershipSelectorLinks(tail), ownershipSelectorLinks(id)
+	if id == 0 || id > ownershipMainSelector || tail == id || node != &s.links || last.next != 0 || node.prev != 0 || node.next != 0 {
+		ownershipFatal()
+	}
+	node.prev = tail
+	last.next, q.prev = id, id
+	ownershipIndexSelect(s, true)
+}
+
+//go:nosplit
+//go:noinline
+func ownershipUnselect(id uint32, s *ownershipSelection) {
 	node := ownershipSelectorLinks(id)
 	left, right := ownershipSelectorLinks(node.prev), ownershipSelectorLinks(node.next)
-	if id == 0 || id > ownershipMainSelector || left.next != id || right.prev != id {
+	if id == 0 || id > ownershipMainSelector || node != &s.links || left.next != id || right.prev != id {
 		ownershipFatal()
 	}
 	left.next, right.prev = node.next, node.prev
 	node.prev, node.next = 0, 0
+	ownershipIndexSelect(s, false)
 }
 
 //go:nosplit
@@ -140,14 +169,12 @@ func ownershipAwait() (int, bool) {
 	if own.state != ownershipIdle || s.queued {
 		ownershipFatal()
 	}
-	ownershipSelectPut(id)
-	s.queued = true
+	ownershipSelectPut(id, s)
 	own.state = ownershipSelecting
 	ownershipPark(_Grunnable)
 	if own.state == ownershipCancelled {
 		if s.queued {
-			ownershipUnselect(id)
-			s.queued = false
+			ownershipUnselect(id, s)
 			s.clearOffers()
 			return 0, true
 		}
@@ -188,6 +215,9 @@ func (s *ownershipSelection) clearOffers() {
 //go:noinline
 //go:nowritebarrierrec
 func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox, *g) {
+	if ownershipChannelAt(channel).state.selectArms == 0 {
+		return nil, nil
+	}
 	h := &ownershipHandoff
 	q := &h.selectors
 	for id := q.next; id != 0; id = ownershipSelectorLinks(id).next {
@@ -217,8 +247,7 @@ func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox
 			continue
 		}
 		if claim {
-			ownershipUnselect(id)
-			s.queued = false
+			ownershipUnselect(id, s)
 			s.sending = !sending
 			s.winner = ownershipChoose(cases)
 			peer.channel = channel

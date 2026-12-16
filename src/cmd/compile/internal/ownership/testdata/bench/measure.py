@@ -138,6 +138,8 @@ WORKLOADS = (
     ("stackpause", 64),
     ("prefixinit", 1 << 16),
     ("listborrow", 1 << 18),
+    ("launchbatch", 4 << 20),
+    ("seedhist", 4 << 20),
     ("pickslot", 1 << 16),
     ("tablepick", 1 << 14),
     ("deferpipe", 1 << 15),

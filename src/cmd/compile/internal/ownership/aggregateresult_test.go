@@ -191,9 +191,9 @@ func TestCopiedArrayBorrow(t *testing.T) {
 		{"shared", "q:=p;x:=p[0];return q[1]+x+2", false},
 		{"overlap", "q:=p;p[0]++;q[0]++;return p[0]", true},
 		{"reverse overlap", "q:=p;q[0]++;p[0]++;return q[0]", true},
-		{"stale", "q:=p;p=page();return q[0]", true},
-		{"stale address", "q:=p;r:=&q[0];p=page();return *r", true},
-		{"retained address", "q:=p;defer use(&q[0]);p=page();return p[0]", true},
+		{"stale", "q:=p;p[0]++;p=page();return q[0]", true},
+		{"stale address", "q:=p;r:=&q[0];p[0]++;p=page();return *r", true},
+		{"retained address", "q:=p;defer use(&q[0]);p[0]++;p=page();return p[0]", true},
 		{"header", "q:=p;s:=q[:];p=page();return s[0]", true},
 		{"defer source", "q:=p;defer use(&p[0]);q[0]++;return p[0]", true},
 	} {

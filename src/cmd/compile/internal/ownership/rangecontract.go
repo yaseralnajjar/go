@@ -283,15 +283,24 @@ func (c *checker) provesRange(v ir.Node, r *ir.OwnershipRange) bool {
 	if r.Low <= low && low <= high && high <= r.High {
 		return true
 	}
-	// Adding a constant to a zero-based range key is common. Compare
-	// against the remaining space first so neither sum can wrap.
-	add, ok := v.(*ir.BinaryExpr)
-	if !ok || add.Op() != ir.OADD || add.Type() != types.Types[types.TINT] || len(add.Init()) != 0 {
+	// Combine only known nonnegative intervals. A missing lower
+	// bound has the sentinel -1, not a proof that the value is >= -1.
+	expr, ok := v.(*ir.BinaryExpr)
+	if !ok || expr.Op() != ir.OADD && expr.Op() != ir.OSUB || expr.Type() != types.Types[types.TINT] || len(expr.Init()) != 0 {
 		return false
 	}
-	a, b := c.integerBounds(add.X)
-	d, e := c.integerBounds(add.Y)
-	return a >= 0 && a <= b && d >= 0 && d <= e && b <= r.High-e && a+d >= r.Low
+	a, b := c.integerBounds(expr.X)
+	d, e := c.integerBounds(expr.Y)
+	if a < 0 || a > b || d < 0 || d > e {
+		return false
+	}
+	if expr.Op() == ir.OSUB {
+		// Both operands fit in int. Subtracting two nonnegative
+		// operands cannot wrap, even at the endpoints.
+		return a-e >= r.Low && b-d <= r.High
+	}
+	// Check the room for the largest sum before computing the smallest.
+	return e <= r.High && b <= r.High-e && a+d >= r.Low
 }
 
 // Narrowing can turn a nonzero integer into zero.

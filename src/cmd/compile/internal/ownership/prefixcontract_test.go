@@ -207,7 +207,7 @@ func TestPrefixOwnerReject(t *testing.T) {
 		{"suffix", `b:=make([]byte,6);p:=leaf.Decode(b[1:]);_=p.End`},
 		{"indirect", `f:=leaf.Decode;p:=f([]byte{1,2,3,4,5});_=p.End`},
 		{"moved", `b:=make([]byte,6);p:=leaf.Decode(b);c:=make(chan *leaf.Header,1);c<-p;_=p.End`},
-		{"replacement", `b:=make([]byte,6);p:=leaf.Decode(b);q:=p;p=leaf.Decode(b);_=q.End`},
+		{"replacement", `b:=make([]byte,6);p:=leaf.Decode(b);q:=p;p=leaf.Decode(b[1:]);_=q.End`},
 		{"forwarded", `b:=make([]byte,6);p:=decode(b);_=p.End`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

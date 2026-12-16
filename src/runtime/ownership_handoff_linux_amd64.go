@@ -64,11 +64,11 @@ type ownershipScheduler struct {
 }
 
 type ownershipChannel struct {
-	initialized           bool
+	initialized, closed   bool
 	busy                  uint32 // excludes concurrent buffer transfers within a batch
 	capacity, head, count uintptr
 	elemBytes             uintptr // zero for a scalar channel
-	closed                bool
+	selectArms            uint64  // registered cases, immutable during a parallel batch
 	inline                *ownershipInlineQueue
 	ring                  *notInHeap // owns all slots if inline storage is unavailable
 }
@@ -234,6 +234,20 @@ func ownershipChoose(ready uint64) int {
 //go:nosplit
 //go:noinline
 func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int {
+	if ownershipBatchActive {
+		_, slot := ownershipFindChannel(channel)
+		if slot == nil {
+			ownershipFatal()
+		}
+		// Capacity is fixed before publication. Only a concurrent
+		// buffered transfer can change the count during this batch.
+		if capacity {
+			return int(slot.state.capacity)
+		}
+		if n, ok := ownershipTryCount(&slot.state); ok {
+			return n
+		}
+	}
 	_, slot := ownershipLookupChannel(channel)
 	h := &slot.state
 	if capacity {
@@ -1035,7 +1049,7 @@ func ownershipWaitMatch(current *g, own *ownershipMailbox, sending bool) (*owner
 		setGNoWB(&sg.g, nil)
 	} else if match.last != nil {
 		ownershipFatal()
-	} else if state.selectors.next != 0 {
+	} else if h.selectArms != 0 {
 		peer, waiter = ownershipSelectPeer(i, sending, true)
 	}
 	if peer != nil {

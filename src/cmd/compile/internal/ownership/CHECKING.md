@@ -1038,7 +1038,18 @@ A [generic factory](genericfactory_test.go) with scalar inputs can produce fresh
 
 ## Replacing an owned pointer
 
-A local pointer can receive another allocation while the previous value is still needed to compute the new one. A move into an existing slot also works. A moved source cannot be used again unless the same assignment gives it a new value.
+A local pointer can receive another allocation while the previous value is still needed to compute the new one. A move into an existing slot also works. A move ends read access to the old value. A whole-slot store can give the variable a new value in the same assignment or later.
+
+```go
+p := cell(1)
+q := p
+p = cell(2)
+println(*q, *p) // 1 2
+```
+
+The [move check](check.go) preserves the declaration depth of a replaceable heap slot. It clears the slot on the path that moves. If only one branch moves, a later assignment must still release the earlier allocation on the other branch. A [guarded drop](replace.go) distinguishes these paths. The right-hand side cannot read the old pointer after the move. For example, `p = cell(*p)` at the third line fails if `q` needs exclusive ownership. Loop backedges still require every carried owner to be present.
+
+[Release traces](replace_linux_amd64_test.go) check a move into a nested block, a worker launch, a conditional transfer, a relay and two stores to the same destination. A field assignment using `new(value)` gets the same initializer ordering once [record splitting](aggregate.go) provides a local destination.
 
 ```go
 func cell(v int) *int {
@@ -1058,7 +1069,7 @@ func count(n int) *int {
 
 Each replacement evaluates the operands once, performs the stores from left to right and then releases the displaced allocations. In `p, q = q, p` both allocations survive. In `p, p = cell(1), cell(2)` the original allocation and the first result are both released. A new allocation can also come from a checked imported function borrowing the current value. The old allocation remains available until that call returns. A simultaneous declaration of pointers cannot introduce an owner captured by a stored closure. Use separate declarations for those bindings.
 
-Pointer destinations must be whole local slots with matching types and independent cleanup. This includes simultaneous declarations and loop updates. A range over the backing storage and a stored closure capturing the owner prevent replacement. A deferred argument can retain the old allocation across a single unconditional store in the function body. A source outside the destinations cannot be consumed across a loop backedge. The checker rejects a duplicate transfer, a moved source, a borrowed result used as a fresh allocation, a projected store and replacement in a fixed allocation frame. It can place an otherwise local `new(T)` on the checked heap to give successive occupants the same cleanup convention.
+Pointer destinations must be whole local slots with matching types and independent cleanup. This includes simultaneous declarations and loop updates. A range over the backing storage and a stored closure capturing the owner prevent replacement. A deferred argument can retain the old allocation across a single unconditional store in the function body. A source outside the destinations cannot be consumed across a loop backedge. The checker rejects a duplicate transfer, a moved source, a borrowed result used as a fresh allocation, a projection without an independent slot and replacement in a fixed allocation frame. It can place an otherwise local `new(T)` on the checked heap to give successive occupants the same cleanup convention.
 
 After checking all function bodies, the compiler rechecks that each factory used in a replacement returns fresh storage. A [verifier](replaceaudit.go) interprets the generated assignment before optimization. It checks operand and store order and requires each allocation to be retained by one slot or freed once. Its proof covers the assignment block. The enclosing checker still handles control flow, deferred calls, cancellation and scope exit. [Lowering](replace.go) · [Verifier mutations](replaceaudit_test.go) · [Execution and allocation traces](replace_linux_amd64_test.go) · [Channel delivery and cancellation](pointer_channel_linux_amd64_test.go)
 

@@ -13,8 +13,8 @@ import (
 )
 
 // Main waits on a separate channel. The second worker can receive,
-// change and send a message without returning to the scheduler. With
-// a pending select even the first exchange must return to the primary M.
+// change and send a message without returning to the scheduler. A
+// selector on unrelated channels must not force a scheduler handoff.
 func TestParallelBufferTransfer(t *testing.T) {
 	requireWorkerTrace(t)
 	for _, tc := range []struct{ name, elem, put, move, check string }{
@@ -50,32 +50,65 @@ func main(){
 	if `+tc.check+`{return}
 	println("pass")
 }`)
-				for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-					if out, err := build(t, dir, flags...); err != nil {
-						t.Fatalf("build: %v %s", err, out)
-					}
-					app := filepath.Join(dir, "app")
-					trace := filepath.Join(t.TempDir(), "batch")
-					out, err := testenv.Command(t, "strace", "-ff", "-qq", "-e", "trace=clone,write,exit,exit_group", "-o", trace, app).CombinedOutput()
-					if err != nil || string(out) != "moved\npass\n" {
-						t.Fatalf("run: %v %q", err, out)
-					}
-					files, err := filepath.Glob(trace + ".*")
-					if err != nil || len(files) != 2 {
-						t.Fatalf("threads: %v %q", err, files)
-					}
-					for _, path := range files {
-						b, err := os.ReadFile(path)
-						if err != nil {
-							t.Fatal(err)
-						}
-						primary := strings.Contains(string(b), "exit_group(")
-						if strings.Contains(string(b), "moved") != (primary == selecting) {
-							t.Fatalf("wrong transfer thread: %s", b)
-						}
-					}
-				}
+				checkTransferThread(t, dir, false)
 			})
+		}
+	}
+}
+
+// Main has a pending receive on the very ring the helper would
+// otherwise use. Both arms must detach before the transfer resumes.
+func TestParallelBufferSelectWaiter(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+`func send(c chan *int, done chan int,n int){
+    for i:=range iterations{n+=i}
+    if n==totalWork{return}
+    p:=new(n)
+    c<-p
+    println("moved")
+    done<-n
+}
+func main(){
+    c:=make(chan *int,2)
+    done:=make(chan int)
+    for i:=range 2{go send(c,done,i)}
+    n:=0
+    select{
+    case p:=<-c:n=*p
+    case v:=<-c:n=*v
+    }
+    x:=<-done
+    if n==totalWork+1 && x==n && len(c)==0{println("pass")}
+}`)
+	checkTransferThread(t, dir, true)
+}
+
+func checkTransferThread(t *testing.T, dir string, wantPrimary bool) {
+	t.Helper()
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		app := filepath.Join(dir, "app")
+		trace := filepath.Join(t.TempDir(), "batch")
+		out, err := testenv.Command(t, "strace", "-ff", "-qq", "-e", "trace=clone,write,exit,exit_group", "-o", trace, app).CombinedOutput()
+		if err != nil || string(out) != "moved\npass\n" {
+			t.Fatalf("run: %v %q", err, out)
+		}
+		files, err := filepath.Glob(trace + ".*")
+		if err != nil || len(files) != 2 {
+			t.Fatalf("threads: %v %q", err, files)
+		}
+		for _, path := range files {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			primary := strings.Contains(string(b), "exit_group(")
+			if strings.Contains(string(b), "moved") != (primary == wantPrimary) {
+				t.Fatalf("wrong transfer thread: %s", b)
+			}
 		}
 	}
 }

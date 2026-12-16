@@ -37,7 +37,7 @@ func OwnershipScheduleReady(send bool) bool {
 func OwnershipSchedulePark(id int, send bool) {
 	w := &ownershipWorkerG[id-1]
 	s := &w.selection
-	*s = ownershipSelection{queued: true}
+	*s = ownershipSelection{}
 	const arms = 1<<63 | 1
 	s.recv = arms
 	if send {
@@ -50,7 +50,7 @@ func OwnershipSchedulePark(id int, send bool) {
 		}
 	}
 	w.box.state = ownershipSelecting
-	ownershipSelectPut(uint32(id))
+	ownershipSelectPut(uint32(id), s)
 }
 
 func ownershipScheduleValue(msg *ownershipMailbox) int {
@@ -134,8 +134,7 @@ func OwnershipScheduleCancel(id int) bool {
 	w := &ownershipWorkerG[id-1]
 	ownershipWaitCancel(&w.g, w.box.state, 0)
 	if w.selection.queued {
-		ownershipUnselect(uint32(id))
-		w.selection.queued = false
+		ownershipUnselect(uint32(id), &w.selection)
 		w.selection.clearOffers()
 	}
 	if w.box.state == ownershipSending && ownershipScheduleValue(&w.box) != id {
@@ -153,7 +152,7 @@ func OwnershipScheduleClose() {
 // value. Leave no queue links or G pointers for the next execution.
 func OwnershipScheduleFinish() bool {
 	h := &ownershipScheduleSlot
-	if h.state.count != 0 || ownershipHandoff.selectors != (ownershipSelectorQueue{}) {
+	if h.state.count != 0 || h.state.selectArms != 0 || ownershipHandoff.selectors != (ownershipSelectorQueue{}) {
 		return false
 	}
 	if h.state.closed {

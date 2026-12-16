@@ -1,0 +1,150 @@
+{
+  "toolchain": "go version go1.27.5 linux/amd64",
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "samples": 204,
+  "rss_method": "separate smaps_rollup samples, 100 us sleep between reads",
+  "rss_runs_per_mode": 24,
+  "environment": {
+    "GOGC": null,
+    "GOMEMLIMIT": null,
+    "GOMAXPROCS": "1",
+    "GOAMD64": "v1",
+    "GOFLAGS": "-buildvcs=false"
+  },
+  "sampler_cpu": 1,
+  "stock_toolchain": "go version go1.27.5 linux/amd64",
+  "affinity": [
+    4
+  ],
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "tool_sha256": {
+    "ordinary": {
+      "compile": "c72c1e10814006bd8e40c3fc54266d2bd0a494602b6f5e75d44ababe7f3e206c",
+      "link": "237cc64867bdcb227b4d5ac7a1d8d1b26ec27f4a4f30b53a7dc5486c1d8bbcd5"
+    },
+    "stock": {
+      "compile": "328e7d5a1f90e7d90b553255c1e45ba4196254b2b5fccab2f07bfb5f981faf1f",
+      "link": "b35d073f663d2f22df27e689cebffde722b8df191865efd4e5df0afa3ac9ed6d"
+    },
+    "ownership": {
+      "compile": "c72c1e10814006bd8e40c3fc54266d2bd0a494602b6f5e75d44ababe7f3e206c",
+      "link": "237cc64867bdcb227b4d5ac7a1d8d1b26ec27f4a4f30b53a7dc5486c1d8bbcd5"
+    }
+  },
+  "fieldreturn": {
+    "ordinary": {
+      "compiler_ms_median": 10.43,
+      "process_ms_median": 6.29,
+      "process_ms_p95": 8.11,
+      "operations_per_second_median": 158986998,
+      "cpu_seconds_median": 0.005945,
+      "cpu_percent_over_all_runs": 94.4,
+      "maxrss_kib_median": 1664.0,
+      "rss_observed_runs": 24,
+      "executable_bytes": 1891931,
+      "executable_sha256": "7e67d79748df3bdf2e91eac9795a3782ec5c2bc0e3aac876776bb10b046400f4",
+      "compiler_anonymous_kib_at_peak_median": 3120.0,
+      "compiler_other_kib_at_peak_median": 17408.0,
+      "compiler_breakdown_runs": 24,
+      "compiler_cpu_ms_median": 9.76,
+      "compiler_peak_kib_median": 20552.0,
+      "compiler_rss_observed_runs": 24,
+      "compiler_ms_median_ci95": [
+        10.161,
+        10.684
+      ],
+      "linker_anonymous_kib_at_peak_median": 20292.0,
+      "linker_other_kib_at_peak_median": 23042.0,
+      "linker_breakdown_runs": 24,
+      "linker_ms_median": 73.1,
+      "linker_cpu_ms_median": 71.7,
+      "linker_peak_kib_median": 43324.0,
+      "linker_rss_observed_runs": 24,
+      "linker_ms_median_ci95": [
+        72.249,
+        74.388
+      ],
+      "process_ms_median_ci95": [
+        6.239,
+        6.368
+      ],
+      "process_ms_p99": 9.88
+    },
+    "stock": {
+      "compiler_ms_median": 10.22,
+      "process_ms_median": 6.35,
+      "process_ms_p95": 8.31,
+      "operations_per_second_median": 157409047,
+      "cpu_seconds_median": 0.006021,
+      "cpu_percent_over_all_runs": 94.7,
+      "maxrss_kib_median": 1664.0,
+      "rss_observed_runs": 24,
+      "executable_bytes": 1891931,
+      "executable_sha256": "7e67d79748df3bdf2e91eac9795a3782ec5c2bc0e3aac876776bb10b046400f4",
+      "compiler_anonymous_kib_at_peak_median": 3122.0,
+      "compiler_other_kib_at_peak_median": 16484.0,
+      "compiler_breakdown_runs": 24,
+      "compiler_cpu_ms_median": 9.51,
+      "compiler_peak_kib_median": 19610.0,
+      "compiler_rss_observed_runs": 24,
+      "compiler_ms_median_ci95": [
+        10.048,
+        10.534
+      ],
+      "linker_anonymous_kib_at_peak_median": 20390.0,
+      "linker_other_kib_at_peak_median": 22904.0,
+      "linker_breakdown_runs": 24,
+      "linker_ms_median": 73.43,
+      "linker_cpu_ms_median": 71.71,
+      "linker_peak_kib_median": 43352.0,
+      "linker_rss_observed_runs": 24,
+      "linker_ms_median_ci95": [
+        71.99,
+        74.079
+      ],
+      "process_ms_median_ci95": [
+        6.265,
+        6.434
+      ],
+      "process_ms_p99": 9.5
+    },
+    "ownership": {
+      "compiler_ms_median": 11.08,
+      "process_ms_median": 4.51,
+      "process_ms_p95": 6.01,
+      "operations_per_second_median": 221956147,
+      "cpu_seconds_median": 0.0042664999999999995,
+      "cpu_percent_over_all_runs": 95.1,
+      "maxrss_kib_median": 28.0,
+      "rss_observed_runs": 24,
+      "executable_bytes": 50395,
+      "executable_sha256": "a02908cba30eb9757f8d47df31a2864dc928672cbdfd6281818113a7925ba3c1",
+      "compiler_anonymous_kib_at_peak_median": 3250.0,
+      "compiler_other_kib_at_peak_median": 18940.0,
+      "compiler_breakdown_runs": 24,
+      "compiler_cpu_ms_median": 10.32,
+      "compiler_peak_kib_median": 22192.0,
+      "compiler_rss_observed_runs": 24,
+      "compiler_ms_median_ci95": [
+        10.932,
+        11.427
+      ],
+      "linker_anonymous_kib_at_peak_median": 15346.0,
+      "linker_other_kib_at_peak_median": 16728.0,
+      "linker_breakdown_runs": 24,
+      "linker_ms_median": 26.62,
+      "linker_cpu_ms_median": 25.27,
+      "linker_peak_kib_median": 32046.0,
+      "linker_rss_observed_runs": 24,
+      "linker_ms_median_ci95": [
+        26.017,
+        27.167
+      ],
+      "process_ms_median_ci95": [
+        4.453,
+        4.558
+      ],
+      "process_ms_p99": 6.87
+    }
+  }
+}

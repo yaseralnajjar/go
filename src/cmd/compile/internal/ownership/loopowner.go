@@ -91,7 +91,7 @@ func (c *checker) restoreDepth(p *ir.Name) int {
 	if c.pending[p] {
 		return 1 // reserveOwner only accepts function-scope declarations
 	}
-	return 0
+	return c.slotDepth[p]
 }
 
 // During a blocking receive the old value still belongs to p. A matched

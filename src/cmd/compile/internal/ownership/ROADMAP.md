@@ -6,7 +6,7 @@
 
 Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
 
-| Area | Available in v103 | Required for wider use |
+| Area | Available in v116 | Required for wider use |
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
@@ -80,11 +80,21 @@ The [Linux CI run for v88](https://github.com/yaseralnajjar/go/actions/runs/4980
 
 The [initial CI run for v96](https://github.com/yaseralnajjar/go/actions/runs/49823194370) passed bootstrap and binary comparison, then hit the 40-minute package deadline during `TestOwnershipDispatch/reuse_descriptor`. [c48c5675](https://github.com/yaseralnajjar/go/commit/c48c5675501a52a3673bf37ecedb9fb6762d714b) runs the ownership package separately under the same test name. The [rerun](https://github.com/yaseralnajjar/go/actions/runs/49838336903) with the same compiler and runtime passed bootstrap, binary comparisons, the benchmark corpus and the full distribution tests with an independent timeout for the ownership suite.
 
+**Ownership archive v116.** A [direct launch](RUNTIME.md#moving-an-owner-into-a-worker) can move a pointer, a field or a slice into a goroutine. Main can read a scalar from an outgoing argument before the move. In a bounded loop, workers can start from a fresh allocation initialized with a snapshot of the loop variable. [Release tests](launchowner_linux_amd64_test.go) cover failure before publication, shutdown before the worker starts and cancellation after delivery.
+
+A [replacement](replace.go) can restore a moved owner, even if only some paths moved it. [Generated cases](replace_linux_amd64_test.go) check which operations at the join still require the original value. The [bounds check](rangecontract.go) also handles a preceding element when a guard proves subtraction cannot underflow.
+
+Each shared channel now counts [waiting select cases](../../../../runtime/ownership_select_linux_amd64.go). A selection on an unrelated channel no longer blocks direct buffered transfers. A concurrent length query takes the same lock as a transfer or yields to the scheduler.
+
+Versions 104 through 115 were development builds. The initial runs in both compiler profiles found older tests that required rejection even after a move had given the original allocation a new owner. [Lifetime traces](replace_linux_amd64_test.go) check the two allocations separately. A [worker transfer](launchowner_linux_amd64_test.go) can also move an owner through an alias or after evaluating a scalar argument. The revised negative cases read a moved variable before its next store, send a borrowed address, violate the input length contract or mutate a value while a worker owns it. Including targeted reruns of the updated tests, 11,334 distinct tests and subtests passed in each profile without skips. Five fuzz targets ran 500,000 inputs each during development. All 226 checked benchmarks passed at each of the four GOAMD64 levels. The 904 ordinary executables matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v116-results.json) accepted 176 of 177 programs. The dependency graph of uuid.MustParse remains unsupported.
+
 **Ownership archive v103.** A [borrow of a list node](CHECKING.md#borrowing-and-consuming-a-chain) can end before a pop, including on paths through a switch or loop. A [generic constructor](chainfactory.go) can reuse the same list representation across packages. A worker can consume a private list or [shorten a slice](drainloop.go) when the lowered loop proves progress along every backedge.
 
 A [parent worker](RUNTIME.md#private-child-arguments) can pass two changed scalars to each child. Each child keeps its own arguments across suspension and migration. Parent groups with conditional launches preserve the order of selected calls. The scheduler can [reuse a detached stack](../../../../runtime/ownership_stackrun_linux_amd64.go) after clearing it. [Cancellation and exit tests](workerexit_test.go) include a child that calls Goexit.
 
 Versions 97 through 102 were development builds. Both compiler profiles of v103 passed 11,085 tests and subtests without skips. All 224 checked benchmarks ran at four GOAMD64 levels. The 896 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v103-results.json) accepted 176 of 177 programs, including a [parallel hash](testdata/compat/subrangehash.go) that constructs and consumes a generic list. The dependency graph of uuid.MustParse remains unsupported.
+
+The [Linux CI run for v103](https://github.com/yaseralnajjar/go/actions/runs/49849411996) passed bootstrap, ordinary binary comparisons, the benchmark corpus and the full runtime and toolchain tests at [5165c6f4](https://github.com/yaseralnajjar/go/commit/5165c6f408730d570925ee6dcfd2f76ccd9f5063).
 
 **Ownership archive v96.** A [saved view](CHECKING.md#keeping-a-view-across-append) can outlive two growths of the same slice. The compiler keeps each displaced allocation until its last reader finishes. It rejects transformations that could change observable aliasing. The [independent check](slicesave.go) follows the saved release obligation and subsequent reads in the lowered program. [Worker tests](worker_slice_linux_amd64_test.go) exercise cancellation with a live view.
 

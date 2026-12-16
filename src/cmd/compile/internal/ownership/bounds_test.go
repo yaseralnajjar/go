@@ -338,6 +338,12 @@ func main(){
 
 func TestIndexGuardReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
+		{"difference below", "var a [4]int;if i<=4{_=a[i-1]}"},
+		{"difference above", "var a [4]int;if i>=1{_=a[i-1]}"},
+		{"difference zero", "var a [4]int;if i>=0&&i<=4{_=a[i-1]}"},
+		{"difference past", "var a [4]int;if i>=1&&i<=5{_=a[i-1]}"},
+		{"difference changed", "var a [4]int;if i<1||i>4{return};i--;_=a[i-1]"},
+		{"difference alias", "var a [4]int;if i<1||i>4{return};inc(&i);_=a[i-1]"},
 		{"negative", "if i<len(s){_=s[i]}"},
 		{"one past", "if i>=0&&i<=len(s){_=s[i]}"},
 		{"wrong header", "if i>=0&&i<len(t){_=s[i]}"},

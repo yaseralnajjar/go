@@ -21,6 +21,13 @@ func cell[T ~int|~int64|~uint8](v T) *T {
 // frame. A successful owner is distinct from the nil failure result.
 func TestGenericUnwind(t *testing.T) {
 	for _, tc := range []struct{ name, defs, ok string }{
+		{"replace after move", `func use(n int)(r int){
+			defer func(){if recover()!=nil{r=-1}}()
+			p:=cell(1)
+			q:=p
+			p=cell(n)
+			return *p+*q
+		}`, "use(41)==42 && use(0)==-1"},
 		{"no result", `func require[T ~int](v T){if v==0{panic(1)}}
 		func use(n int)(r int){
 			defer func(){if recover()!=nil{r=-1}}()
@@ -149,7 +156,7 @@ func checked(n int){
 		{"defer", "", "defer cell(0)"},
 		{"earlier call", "", "p:=cell(0);defer func(){recover()}();println(*p)"},
 		{"goroutine", "", "go cell(0)"},
-		{"stale loan", "", "defer func(){recover()}();p:=cell(1);q:=p;p=cell(2);println(*q,*p)"},
+		{"stale loan", "", "defer func(){recover()}();p:=cell(1);q:=p;p=cell(*p);println(*q,*p)"},
 		{"nil success", `func bad[T ~int](n T)*T{if n==1{panic(1)};return nil}`, "defer func(){recover()}();p:=bad(0);println(*p)"},
 		{"stack", `func bad[T ~int](n T)*T{if n==1{panic(1)};return &n}`, "defer func(){recover()}();p:=bad(0);println(*p)"},
 		{"alias", `func bad[T ~int](p *T)*T{if *p==0{panic(1)};return p}`, "defer func(){recover()}();p:=cell(1);q:=bad(p);println(*p,*q)"},

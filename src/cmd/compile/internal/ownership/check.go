@@ -191,6 +191,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	}
 	lowerClosureResults(pkg)
 	lowerWorkerLiterals(pkg, &tasks)
+	lowerLaunchOwners(pkg)
 	late := make(map[*ir.CallExpr]int)
 	handlers := recoveryHandlers(pkg.Funcs, late)
 	discardUnusedRecoveryWrappers(pkg, handlers)
@@ -750,6 +751,7 @@ type checker struct {
 	switchScope     *switchScope
 	dead            bool                        // the current path terminated in return, break, or continue
 	guarded         map[*ir.Name]bool           // cleanup slots that may be empty
+	slotDepth       map[*ir.Name]int            // declaration depth of moved, replaceable slots
 	pending         map[*ir.Name]bool           // deferred initialization candidates
 	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
 	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size
@@ -981,7 +983,7 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		if i < 0 {
 			return n // stack storage needs no cleanup
 		}
-		if depth == c.depth {
+		if depth == c.depth && c.slotDepth[prev] == 0 {
 			c.heap[i] = p
 			if slot := c.captureDrops[prev]; slot != nil {
 				clear := ir.NewAssignStmt(n.Pos(), slot, ir.NewNilExpr(n.Pos(), prev.Type()))
@@ -989,9 +991,10 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			}
 			return n
 		}
-		// The outer cleanup is still needed on paths that bypass this move.
+		// Keep the old slot for paths that bypass this move and
+		// for any later replacement, even within the same scope.
 		// Its pointer doubles as the drop flag. The new owner is released
-		// at the end of the inner scope unless it too is moved or returned.
+		// at the end of its scope unless it too is moved or returned.
 		c.guardDrop(prev)
 		c.heap = append(c.heap, p)
 		clear := ir.NewAssignStmt(n.Pos(), c.dropSlot(prev), ir.NewNilExpr(n.Pos(), prev.Type()))
@@ -1043,6 +1046,14 @@ func (c *checker) move(at ir.Node, p *ir.Name) (depth, slot int, ok bool) {
 	if len(c.loops) != 0 && depth <= c.loops[len(c.loops)-1].depth && !c.carry(p, depth, slot) {
 		reject(at, "cannot move an enclosing owner across a loop backedge")
 		return 0, -1, false
+	}
+	// Keep the declaration depth for a later store. Only a live
+	// cleanup obligation with an empty-slot guard allows reuse.
+	if _, replaceable := c.deferredSlots[p]; replaceable && slot >= 0 && c.frame == nil && c.independentSlot(p) {
+		if c.slotDepth == nil {
+			c.slotDepth = make(map[*ir.Name]int)
+		}
+		c.slotDepth[p] = depth
 	}
 	delete(c.live, p)
 	return depth, slot, true

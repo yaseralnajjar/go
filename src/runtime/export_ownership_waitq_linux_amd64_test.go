@@ -94,15 +94,20 @@ var ownershipTestChannels [1024]ownershipChannelSlot
 
 func OwnershipTestSelectReset() {
 	h := &ownershipHandoff
-	h.selectors = ownershipSelectorQueue{}
 	h.selectState = 1
-	ownershipChannels.base, ownershipChannels.count = nil, 0
 	ownershipTestBindWorkers()
 	for id := uint8(1); id <= ownershipTestMain; id++ {
 		s, box := ownershipTestSelector(id)
+		if s.queued {
+			ownershipUnselect(ownershipTestID(id), s)
+		}
 		*s = ownershipSelection{}
 		*box = ownershipMailbox{}
 	}
+	if h.selectors != (ownershipSelectorQueue{}) {
+		ownershipFatal()
+	}
+	ownershipChannels.base, ownershipChannels.count = nil, 0
 	ownershipWorkerBlocks = [32]*ownershipWorker{}
 }
 
@@ -124,13 +129,12 @@ func OwnershipTestSelectPointers() {
 func OwnershipTestSelectToggle(id uint8, send, recv uint32) bool {
 	s, box := ownershipTestSelector(id)
 	if s.queued {
-		ownershipUnselect(ownershipTestID(id))
-		s.queued = false
+		ownershipUnselect(ownershipTestID(id), s)
 		box.state = ownershipCancelled
 		s.clearOffers()
 		return s.offered == 0 && s.offers[0] == nil && s.offers[63] == nil
 	}
-	*s = ownershipSelection{queued: true}
+	*s = ownershipSelection{}
 	s.channels[0], s.channels[63] = send, send
 	s.channels[1], s.channels[62] = recv, recv
 	s.send = 1 | 1<<63
@@ -142,7 +146,7 @@ func OwnershipTestSelectToggle(id uint8, send, recv uint32) bool {
 		s.values[0], s.values[63] = uint64(id), uint64(id)
 	}
 	box.ownershipWait = ownershipWait{state: ownershipSelecting}
-	ownershipSelectPut(ownershipTestID(id))
+	ownershipSelectPut(ownershipTestID(id), s)
 	return true
 }
 
@@ -187,6 +191,10 @@ func OwnershipTestSelectPeer(channel uint32, sending, claim bool) uint8 {
 		return id
 	}
 	return 255
+}
+
+func OwnershipTestSelectArms(channel uint32) uint64 {
+	return ownershipChannelAt(channel).state.selectArms
 }
 
 func OwnershipTestSelectOrder(order []uint8) bool {

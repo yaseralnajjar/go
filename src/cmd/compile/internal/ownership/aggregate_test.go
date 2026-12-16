@@ -118,7 +118,7 @@ func TestRecordReject(t *testing.T) {
 		{"double move", "p.data=cell(1);p=&node{data:p.data,left:&node{data:p.data}};add(p.data);add(p.left.data)"},
 		{"transfer", "p.data=cell(1);c:=make(chan *int,1);c<-p.data;_=*p.data"},
 		{"conditional pinned transfer", "p.right=new(node);p.data=cell(1);defer add(p.data);if condition(){p.right.data=p.data;add(p.right.data)}"},
-		{"conflict", "p.data=cell(1);q:=p.data;p.data=cell(2);add(q)"},
+		{"conflict", "p.data=cell(1);q:=p.data;p.data=cell(*p.data);add(q)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -174,7 +174,7 @@ func TestAggregateElementReject(t *testing.T) {
 		"var p *int;p,p=p,cell(2)",
 		"var p *int;p=cell(1);if condition(){q:=cell(9);q=p;add(q)};add(p)",
 		"var p *int;if condition(){p=cell(1);defer add(p)};p=cell(2);add(p)",
-		"var p *int;if condition(){p=cell(1)}else{p=cell(2)};q:=p;p=cell(3);add(q)",
+		"var p *int;if condition(){p=cell(1)}else{p=cell(2)};q:=p;p=cell(*p);add(q)",
 		"var p *int;p=cell(1);f:=func(){add(p)};f()",
 		"var p *int;if condition(){p=cell(1)}else{p=cell(2)};c:=make(chan *int,1);c<-p;add(p)",
 		"var a [2]*int;if condition(){a[0]=cell(1)};_=*a[0]",
@@ -185,7 +185,7 @@ func TestAggregateElementReject(t *testing.T) {
 		"a:=[2]*int{cell(1)};f:=func(){add(a[0])};f()",
 		"a:=[2]*int{cell(1)};c:=make(chan *int,1);c<-a[0];_=*a[0]",
 		"p:=cell(1);a:=[2]*int{p,p};c:=make(chan *int,2);c<-a[0];c<-a[1]",
-		"a:=[2]*int{cell(1),cell(2)};p:=a[0];a[0]=cell(3);add(p)",
+		"a:=[2]*int{cell(1),cell(2)};p:=a[0];a[0]=cell(*a[0]);add(p)",
 		"p:=new([2]*int);p[0]=cell(1);q:=p;q[1]=cell(2);_=*p[0]",
 	} {
 		write(t, dir, "main.go", tree+"func main(){"+code+"}")
@@ -193,7 +193,7 @@ func TestAggregateElementReject(t *testing.T) {
 			t.Fatalf("ordinary %s: %v %s", code, err, out)
 		}
 		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
-			t.Fatalf("expected rejection of %s: %v %s", code, err, out)
+			t.Errorf("expected rejection of %s: %v %s", code, err, out)
 		}
 	}
 }

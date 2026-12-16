@@ -144,16 +144,26 @@ func (records localRecords) receiver(x ir.Node) *localRecord {
 }
 
 func (records localRecords) parent(x ir.Node) (*localRecord, recordKey) {
+	base, key := recordStep(x)
+	if base == nil {
+		return nil, recordKey{}
+	}
+	return records.receiver(base), key
+}
+
+// recordStep recognizes one pure projection. The key identifies a
+// distinct field or array element even before slots are assigned.
+func recordStep(x ir.Node) (ir.Node, recordKey) {
 	if len(x.Init()) == 0 {
 		switch n := x.(type) {
 		case *ir.SelectorExpr:
 			if (n.Op() == ir.ODOT || n.Op() == ir.ODOTPTR) && n.Selection != nil && n.Prealloc == nil {
-				return records.receiver(n.X), recordKey{field: n.Selection}
+				return n.X, recordKey{field: n.Selection}
 			}
 		case *ir.IndexExpr:
 			if n.Op() == ir.OINDEX && n.X.Type().IsArray() && n.RType == nil && n.Index.Op() == ir.OLITERAL && len(n.Index.Init()) == 0 {
 				if i := bound(n.Index, -1); i >= 0 && i < n.X.Type().NumElem() {
-					return records.receiver(n.X), recordKey{index: i}
+					return n.X, recordKey{index: i}
 				}
 			}
 		}
@@ -621,6 +631,17 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 				fresh := view(as.X.Type()) && as.Y != nil && (as.Y.Op() == ir.OMAKESLICE || as.Y.Op() == ir.OSLICELIT || as.Y.Op() == ir.OCALLFUNC)
 				if p.fields[key] == nil && (pointer(as.X.Type()) || fresh) {
 					p.fields[key] = promoted.bind(fn, as, as.X.Type())
+				}
+				// An initialized new needs a local destination. The
+				// earlier pass could not see through this projection.
+				if slot := p.fields[key]; slot != nil && pointer(slot.Type()) {
+					as.X = slot
+					if init := initializedNew(fn, as); len(init) != 0 {
+						for _, n := range init {
+							body.Append(edit(n))
+						}
+						continue
+					}
 				}
 			}
 		}

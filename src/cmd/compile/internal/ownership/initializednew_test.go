@@ -60,7 +60,7 @@ func TestRejectInitializedNew(t *testing.T) {
 		{"nested moved", `a:=[1]*int{new(42)};b:=a;_=*a[0]+*b[0]`},
 		{"nested alias", `a:=[1]*int{new(41)};q:=a[0];a=[1]*int{new(*a[0]+1)};_=*q`},
 		{"literal moved", `c:=make(chan *leaf.Point,1);p:=&leaf.Point{X:42};c<-p;_=p.X`},
-		{"literal borrow", `p:=&leaf.Point{X:42};q:=p;p=&leaf.Point{X:41};_=q.X`},
+		{"literal borrow", `p:=&leaf.Point{X:42};q:=p;p=&leaf.Point{X:p.X-1};_=q.X`},
 		{"literal field", `p:=&leaf.Point{X:42};q:=&p.X;p=&leaf.Point{X:41};_=*q`},
 		{"moved", `c:=make(chan *int,1);p:=new(42);c<-p;_=*p`},
 		{"borrow", `p:=new(41);q:=p;p=new(*p+1);_=*q`},

@@ -150,6 +150,17 @@ func (groups taskGroups) finish(fn *ir.Func) {
 	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return groups[x] != nil })
 }
 
+func makeWorkerChannel(ch *ir.Name, capacity int64) ir.Node {
+	start := ch.Pos()
+	mk := ir.NewMakeExpr(start, ir.OMAKECHAN, ir.NewInt(start, capacity), nil)
+	mk.SetType(ch.Type())
+	mk.SetTypecheck(1)
+	as := ir.NewAssignStmt(start, ch, mk)
+	as.Def, ch.Defn = true, as
+	as.SetInit(ir.Nodes{ir.NewDecl(start, ir.ODCL, ch)})
+	return typecheck.Stmt(as)
+}
+
 func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 	pos := call.Pos()
 	count, ok := g.finish()
@@ -160,18 +171,11 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 	if count == 0 {
 		return typecheck.Stmt(ir.NewBlockStmt(pos, nil))
 	}
-	start := g.decl.Pos()
 	capacity := count
 	if g.batch != nil {
 		capacity = ownershipabi.InlineWorkers
 	}
-	mk := ir.NewMakeExpr(start, ir.OMAKECHAN, ir.NewInt(start, capacity), nil)
-	mk.SetType(g.done.Type())
-	mk.SetTypecheck(1)
-	as := ir.NewAssignStmt(start, g.done, mk)
-	as.Def, g.done.Defn = true, as
-	as.SetInit(ir.Nodes{ir.NewDecl(start, ir.ODCL, g.done)})
-	g.inits = append(g.inits, typecheck.Stmt(as))
+	g.inits = append(g.inits, makeWorkerChannel(g.done, capacity))
 	var n ir.Node = ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(count))
 	if g.repeat != nil {
 		// The buffer is sized for the maximum. Wait only for the

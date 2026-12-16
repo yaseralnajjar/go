@@ -13,6 +13,13 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// An independent slot can retain its cleanup obligation across a
+// move and a later store. A capture may have a separate drop location.
+func (c *checker) independentSlot(p *ir.Name) bool {
+	_, captured := c.captureDrops[p]
+	return p.Class == ir.PAUTO && p.Curfn == c.fn && !p.AutoTemp() && !p.Addrtaken() && !p.IsClosureVar() && !captured
+}
+
 // reserveOwner registers a conditional drop without granting read access.
 // Only top-level zero declarations with a later pointer store qualify.
 func (c *checker) reserveOwner(as *ir.AssignStmt) bool {
@@ -24,10 +31,7 @@ func (c *checker) reserveOwner(as *ir.AssignStmt) bool {
 		return false
 	}
 	p := d.X
-	if p.Curfn != c.fn || p.Class != ir.PAUTO || p.AutoTemp() || p.Addrtaken() || p.IsClosureVar() {
-		return false
-	}
-	if _, captured := c.captureDrops[p]; captured {
+	if !c.independentSlot(p) {
 		return false
 	}
 	c.guardDrop(p)
@@ -126,9 +130,8 @@ func (keep retainedOwner) displace(at ir.Node, old *ir.Name) *ir.IfStmt {
 // A live pointer reborrow forbids the store in inferReborrows. Slice
 // assignments cannot retain a view of a pointer's backing array.
 func (c *checker) replaceable(at ir.Node, p *ir.Name, destination bool) bool {
-	_, captured := c.captureDrops[p]
 	switch {
-	case p.Class != ir.PAUTO || p.Curfn != c.fn || p.AutoTemp() || p.Addrtaken() || p.IsClosureVar() || captured:
+	case !c.independentSlot(p):
 		reject(at, "pointer replacement requires an uncaptured local owner")
 	case c.frame != nil:
 		reject(at, "cannot transfer or reassign an owner in a fixed allocation frame")

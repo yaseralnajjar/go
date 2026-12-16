@@ -85,7 +85,7 @@ func returnAlias(p *int)*int{return p}
 	for _, tc := range []struct{ name, code string }{
 		{"owner after send", "p:=cell();q:=p;use(q);c:=make(chan *int,1);c<-q;use(p)"},
 		{"nested assignment", "p:=cell();q:=p;*p,*q=1,2"},
-		{"replacement", "p:=cell();q:=p;p=cell();use(q)"},
+		{"replacement", "p:=cell();q:=p;use(p);p=cell();use(q)"},
 		{"shared write", "p:=cell();q:=p;*p=1;_=*q+*p"},
 		{"shared update", "p:=cell();q:=p;*q+=*p;_=*p"},
 		{"shared address", "p:=cell();q:=p;use(&*p);_=*q+*p"},
@@ -111,9 +111,9 @@ func returnAlias(p *int)*int{return p}
 		{"snapshot unchecked endpoint", "var a [4]byte;i:=cell();*i=4;s:=string(a[:*i]);println(s)"},
 		{"array", "p:=new([4]int);q:=&p[1];p[1]++;use(q)"},
 		{"dynamic index", "p:=new([4]int);q:=&p[1];i:=1;p[i]++;use(q)"},
-		{"deferred pointer", "p:=cell();q:=p;defer use(q);p=cell()"},
-		{"escaping alias", "p:=cell();q:=p;r:=returnAlias(q);p=cell();use(r)"},
-		{"closure", "p:=cell();q:=p;f:=func()int{return *q};p=cell();_=f()"},
+		{"deferred pointer", "p:=cell();q:=p;defer use(q);use(p);p=cell()"},
+		{"escaping alias", "p:=cell();q:=p;r:=returnAlias(q);use(p);p=cell();use(r)"},
+		{"closure", "p:=cell();q:=p;f:=func()int{return *q};use(p);p=cell();_=f()"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
