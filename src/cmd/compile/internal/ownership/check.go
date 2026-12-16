@@ -177,7 +177,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() != before {
 		return
 	}
-	lowerAppendWriters(pkg)
+	// A transformed append or byte conversion can change spare capacity.
+	// Keep the source restrictions through borrow inference, when an
+	// otherwise invisible difference can become observable via an alias.
+	privateCaps := make(map[*ir.Name]bool)
+	lowerAppendWriters(pkg, privateCaps)
 	if base.Errors() != before {
 		return
 	}
@@ -208,7 +212,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			lowerReceiveValues(fn)
 			lowerPointerBatches(fn)
 			lowerInitializedNew(fn)
-			lowerLocalClones(fn)
+			lowerLocalClones(fn, privateCaps)
 			lowerReduction(&reductions, fn)
 			var plan ownerSlotPlan
 			lowerLocalRecords(fn, promoted, &plan)
@@ -396,6 +400,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		c.readGuards = readGuards
 		c.packetSlices = packets
 		c.promoted = promoted
+		c.privateCaps = privateCaps
 		c.contractCalls = contracts
 		c.indexFacts(fn)
 		c.late = late
@@ -407,7 +412,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				c.buffers.bind(x, c.frame)
 			}
 		}
-		c.reborrows = inferReborrows(fn, c.ownerSlots, c.effects)
+		c.reborrows = c.inferReborrows()
 		if c.frame != nil {
 			// Keep only borrows whose storage the frame audit
 			// can reconstruct independently after escape analysis.
@@ -565,6 +570,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				if c.frame == nil && len(c.reborrows) != 0 {
 					c.verifyGrowingViews()
 				}
+				if len(c.retainedSlices) != 0 && !verifySliceSaves(pkg, fn) {
+					reject(fn, "cannot verify retained slice storage")
+				}
 				if problem := verifyHeaderSlices(fn, c.growing, c.takes); problem != "" {
 					reject(fn, "slice lifetime verification failed: "+problem)
 				}
@@ -721,13 +729,17 @@ type checker struct {
 	canRecover      bool
 	guardedLogic    *ir.LogicalExpr
 	termGuards      []termGuard
-	deferInit       ir.Nodes                   // initialize registration flags before any branches
-	late            map[*ir.CallExpr]int       // leading arguments read at exit
-	observed        map[*ir.Name]bool          // slots read by pending defers
-	pinned          map[*ir.Name]bool          // owners needed by a pending call
-	deferredSlots   map[*ir.Name]retainedOwner // replaceable slots and their latest deferred readers
-	deferMarks      ir.Nodes                   // activate borrowed inputs after evaluating this defer's arguments
-	deferredDrops   []*ir.Name                 // function cleanup slots discovered in the current statement
+	deferInit       ir.Nodes                    // initialize registration flags before any branches
+	late            map[*ir.CallExpr]int        // leading arguments read at exit
+	observed        map[*ir.Name]bool           // slots read by pending defers
+	sliceArgs       map[int]*ir.Name            // owner by argument position in the current defer
+	savedViews      map[*ir.AssignStmt]*ir.Name // backing owner for a header live across growth
+	privateCaps     map[*ir.Name]bool           // capacity changed by source lowering
+	retainedSlices  map[*ir.Name]bool           // backing storage saved for a view or deferred argument
+	pinned          map[*ir.Name]bool           // owners needed by a pending call
+	deferredSlots   map[*ir.Name]retainedOwner  // replaceable slots and their latest deferred readers
+	deferMarks      ir.Nodes                    // activate borrowed inputs after evaluating this defer's arguments
+	deferredDrops   []*ir.Name                  // function cleanup slots discovered in the current statement
 	effects         *effects
 	contractCalls   contractCalls
 	fn              *ir.Func
@@ -799,14 +811,17 @@ func (c *checker) planPointerStorage() {
 			c.escaping[v] = true
 		}
 	}
+	reserve := func(p *ir.Name) {
+		if c.deferredSlots == nil {
+			c.deferredSlots = make(map[*ir.Name]retainedOwner)
+		}
+		c.deferredSlots[p] = retainedOwner{}
+	}
 	store := func(at, x ir.Node) {
 		mark(x)
 		if p, ok := x.(*ir.Name); ok {
 			if p.Defn != at {
-				if c.deferredSlots == nil {
-					c.deferredSlots = make(map[*ir.Name]retainedOwner)
-				}
-				c.deferredSlots[p] = retainedOwner{}
+				reserve(p)
 			}
 			if _, declared := c.pending[p]; declared {
 				c.pending[p] = true
@@ -824,6 +839,21 @@ func (c *checker) planPointerStorage() {
 			if p := sentOwner(fn, n); p != nil {
 				mark(p)
 			}
+		case *ir.GoDeferStmt:
+			if n.Op() == ir.ODEFER && c.frame != nil {
+				if call, ok := n.Call.(*ir.CallExpr); ok {
+					for _, arg := range call.Args {
+						if p, ok := arg.(*ir.Name); ok && view(p.Type()) && c.frame[p] != nil {
+							// Use the same record for fixed, sized and cloned
+							// allocations, including those that never grow.
+							if c.growing == nil {
+								c.growing = make(map[*ir.Name]*ir.Name)
+							}
+							c.growing[p] = nil
+						}
+					}
+				}
+			}
 		case *ir.AssignStmt:
 			// A slice backed by a private worker allocation has
 			// the same release obligation even if it is never sent.
@@ -833,8 +863,15 @@ func (c *checker) planPointerStorage() {
 			// A synthetic retirement ends this slot's lifetime. It
 			// never stores another owner, so it cannot by itself
 			// require a common heap representation across stores.
-			if c.ownerSlots != nil && c.ownerSlots.drops[n] != nil {
-				return
+			if c.ownerSlots != nil {
+				if p := c.ownerSlots.drops[n]; p != nil {
+					// A pending argument can outlive the leaf or map
+					// entry without changing its storage class.
+					if pointer(p.Type()) {
+						reserve(p)
+					}
+					return
+				}
 			}
 			// A selected loan cannot turn its source into a heap owner.
 			if p, ok := n.X.(*ir.Name); ok && c.joined[p] != nil {

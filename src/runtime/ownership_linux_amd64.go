@@ -527,7 +527,7 @@ func ownershipAppendSlice(dst slice, src unsafe.Pointer, n int, width uintptr, s
 			retired = *storage
 			*storage = ownershipSliceStorage{}
 		}
-		dst = ownershipGrowSlice(dst.array, newLen, dst.cap, n, width, storage, false)
+		dst = ownershipGrowSlice(dst.array, newLen, dst.cap, n, width, storage, false, 0)
 	} else {
 		dst.len = newLen
 	}
@@ -642,11 +642,16 @@ func ownershipSliceCount(size, width uintptr) int {
 }
 
 //go:nosplit
-func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage, pointers bool) slice {
+func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage, pointers bool, bufferLimit int) slice {
 	if pointers && width != goarch.PtrSize && width != 2*goarch.PtrSize || num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap {
 		ownershipFatal()
 	}
 	capacity := nextslicecap(newLen, oldCap)
+	if newLen <= bufferLimit {
+		// Match growsliceBuf even when the old array cannot
+		// grow in place in the frame buffer.
+		capacity = newLen
+	}
 	size := ownershipRoundSlice(ownershipSliceSize(capacity, width), pointers)
 	// Allocation classes are measured in bytes. A partial trailing
 	// element is not part of the capacity, but is part of the release.

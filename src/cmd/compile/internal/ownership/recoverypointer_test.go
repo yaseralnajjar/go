@@ -161,7 +161,7 @@ func main(){a:=[]byte{40};if calc(a,true)+calc(a,false)==42{println("ok")}}`},
 func TestRecoveryContainerReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"overlap", "a:=[]int{1};defer func(x,y []int){recover();if len(x)>0 && len(y)>0{x[0]=y[0]}}(a,a)"},
-		{"header growth", "a:=[]int{1};defer func(x []int){recover();println(len(x))}(a);a=append(a,4)"},
+		{"header growth", "a:=[]int{1};defer func(x []int){recover();println(len(x))}(a);for range a{a=append(a,4)}"},
 		{"subslice", "a:=[]int{1};defer func(x []int){recover()}(a[:])"},
 		{"temporary", "defer func(x []int){recover()}([]int{1})"},
 		{"map overlap", "m:=make(map[int]int);defer func(a,b map[int]int){recover();a[1]=b[1]}(m,m)"},

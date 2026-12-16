@@ -4050,11 +4050,18 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 	}
 
 	var record *ir.Name
+	var bufferLimit int64
 	if base.Flag.Ownership {
 		record = typecheck.Target.OwnershipAppends[n]
 		// As with growsliceBuf, only a non-inplace append has a frame buffer.
 		if record != nil && info != nil && n.UseBuf {
-			grow = s.ownershipAppendBuffer(grow, assign, info, p, l, c, et)
+			// A literal can start outside the buffer, and a deferred
+			// argument can still point into it. Preserve growsliceBuf's
+			// capacity policy even when growth needs fresh storage.
+			bufferLimit = info.K
+			if !typecheck.Target.OwnershipRetainedAppends[n] {
+				grow = s.ownershipAppendBuffer(grow, assign, info, p, l, c, et)
+			}
 		}
 	}
 
@@ -4076,7 +4083,7 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 	}
 	if record != nil {
 		width := s.constInt(types.Types[types.TUINTPTR], et.Size())
-		r = s.rtcall(ir.Syms.OwnershipGrowSlice, true, []*types.Type{n.Type()}, p, l, c, nargs, width, s.addr(record), s.constBool(et.HasPointers()))
+		r = s.rtcall(ir.Syms.OwnershipGrowSlice, true, []*types.Type{n.Type()}, p, l, c, nargs, width, s.addr(record), s.constBool(et.HasPointers()), s.constInt(types.Types[types.TINT], bufferLimit))
 	} else if info != nil && n.UseBuf {
 		// Use stack-allocated buffer as backing store, if we can.
 		fn := ir.Syms.GrowsliceBuf

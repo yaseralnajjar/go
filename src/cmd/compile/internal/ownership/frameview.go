@@ -4,7 +4,10 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+)
 
 // A view has no release obligation. Its only definition copies a live
 // slice header, adjusts the bounds or takes the address of one element.
@@ -195,7 +198,7 @@ func (a *fixedAudit) viewSource(n, parent ir.Node) bool {
 // Ordinary local slices start with stack storage or a nil header.
 // Fixed allocation frames perform this audit later, after escape analysis.
 func (c *checker) verifyGrowingViews() {
-	a := fixedAudit{storage: c.growing}
+	a := fixedAudit{storage: c.growing, saves: typecheck.Target.OwnershipSliceSaves[c.fn]}
 	a.findViews(c.fn)
 	for x, l := range c.reborrows {
 		if view(x.Type()) && c.growing[l.root] != nil && a.views[x].owner != l.root {
@@ -237,13 +240,14 @@ func (a *fixedAudit) verifyViews(fn *ir.Func) {
 
 // Follow each possible storage generation forward. A view of the
 // original stack buffer survives later growth, even if the view is
-// resliced after that growth. A view of owned storage does not.
+// resliced after that growth. A heap-backed view requires a saved
+// record for its original generation.
 // Read the append operands before invalidating the old allocation.
 func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name, b viewBinding) bool {
 	type state struct {
 		at       *flowPoint
 		dynamic  bool // owner may have acquired replaceable storage
-		stable   bool // first view still refers to the stack buffer
+		stable   bool // first view refers to stack or retained storage
 		released bool // an earlier cleanup retired this owner
 		live     bool
 	}
@@ -288,7 +292,9 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 			s.dynamic = true
 			s.live = s.live && s.stable
 		case binds(b.first):
-			s.stable, s.live = !s.dynamic, v == b.first
+			save := a.saves[b.first]
+			retained := save.Owner == b.owner && save.Record != nil && save.Record == a.storage[b.owner]
+			s.stable, s.live = !s.dynamic || retained, v == b.first
 		case binds(v):
 			s.live = true
 		}

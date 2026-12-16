@@ -224,34 +224,17 @@ type termGuard struct {
 }
 
 func logicalFaults(stmt ir.Node) (*ir.LogicalExpr, []termGuard) {
-	var slot *ir.Node
-	if cond, ok := stmt.(*ir.IfStmt); ok {
-		slot = &cond.Cond
-	} else {
-		slot = valueOperand(stmt)
-	}
-	if slot == nil {
-		return nil, nil
-	}
-	root, ok := (*slot).(*ir.LogicalExpr)
-	if !ok || len(root.Init()) != 0 {
-		return nil, nil
-	}
 	var result []termGuard
-	var visit func(*ir.Node)
-	visit = func(x *ir.Node) {
-		if n, ok := (*x).(*ir.LogicalExpr); ok && len(n.Init()) == 0 {
-			visit(&n.X)
-			visit(&n.Y)
-			return
-		}
+	root := logicalTerms(stmt, func(x *ir.Node) {
 		var sites expressionFaults
 		if sites.collect(*x) && len(sites) != 0 {
 			result = append(result, termGuard{x, sites})
 		}
+	})
+	if root == nil {
+		return nil, nil
 	}
-	visit(slot)
-	return root, result
+	return (*root).(*ir.LogicalExpr), result
 }
 
 // An imported caller can supply any integer or slice length. Look for

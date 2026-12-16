@@ -55,7 +55,7 @@ func validAppendWriter(fn *ir.Func, fact ir.OwnershipSummary, lowered bool) bool
 // keep allocation, growth and cleanup in the caller. Pass a fresh
 // short array to put and receive the number of elements written.
 // The input header is invisible to this function on every path.
-func lowerAppendWriters(pkg *ir.Package) {
+func lowerAppendWriters(pkg *ir.Package, encoded map[*ir.Name]bool) {
 	writers := make(map[*ir.Func]uint64)
 	for fn, fact := range pkg.OwnershipSummaries {
 		if fact.AppendWriter {
@@ -109,7 +109,6 @@ func lowerAppendWriters(pkg *ir.Package) {
 	for fn := range writers {
 		replaceResults(fn, 1, types.TINT)
 	}
-	encoded := make(map[*ir.Name]bool)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
 			var edit func(ir.Node) ir.Node

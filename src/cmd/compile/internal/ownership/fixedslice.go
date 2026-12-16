@@ -167,6 +167,11 @@ func fixedHost(fn *ir.Func) bool {
 				return true
 			}
 			for _, v := range call.Args {
+				if p, ok := v.(*ir.Name); ok && p.Class == ir.PAUTO && p.Curfn == fn && view(p.Type()) {
+					// Only declarations with an independently verified
+					// allocation and an exact saved header can register.
+					continue
+				}
 				if scalar(v.Type()) {
 					continue
 				}
@@ -214,9 +219,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		// A full definition precedes the field stores so the record is
 		// dead on entry even when control returns before the first append.
 		record := c.sliceRecord(p)
-		if dynamic {
-			recordSliceStorage(call, record)
-		}
+		recordSliceStorage(call, record)
 		as.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), record, nil)))
 	}
 	recordFrameCall(c.fn, p, call)

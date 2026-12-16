@@ -133,7 +133,7 @@ func TestAggregateSliceRejections(t *testing.T) {
 		{"empty payload", "", "var a []struct{}; a=append(a,struct{}{})", "append requires a local owner"},
 		{"large payload", "", "var a [][129]byte; var x [129]byte; a=append(a,x)", "append requires a local owner"},
 		{"pointer field", "", "type row struct{p *int}; var a []row; a=append(a,row{new(int)})", "unsupported local type"},
-		{"view after growth", "", "var r record; a:=input(); v:=a[:]; a=append(a,r); if len(v)>0{_=v[0].x}", "cannot prove the slice view ends before growth"},
+		{"repeated view", "", "var r record; a:=input(); for range 2{v:=a[:]; a=append(a,r); if len(v)>0{_=v[0].x}}", "cannot prove the slice view ends before growth"},
 		{"field after growth", "", "var r record; a:=input(); if len(a)>0{p:=&a[0].x; a=append(a,r); *p=1}", "pointer binding requires a fresh owner"},
 		{"field through view", "", "var r record; a:=input(); v:=a[:]; if len(v)>0{p:=&v[0].x; a=append(a,r); *p=1}", "pointer binding requires a fresh owner"},
 		{"oversized factory", "func large()[][129]byte{return make([][129]byte,2)}", "b:=large(); _=len(b)", "cannot return a slice borrow"},

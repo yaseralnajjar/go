@@ -128,6 +128,7 @@ def run_order(tools, i):
 WORKLOADS = (
     ("meters", 1 << 16),
     ("recordmap", 1 << 17),
+    ("guardloop", 1 << 18),
     ("recoverymap", 4096),
     ("recordchan", 1 << 16),
     ("linkinit", 1 << 16),
@@ -154,6 +155,9 @@ WORKLOADS = (
     ("small", 1_000_000),
     ("replace", 1_000_000),
     ("retain", 1_000_000),
+    ("retire", 1 << 17),
+    ("defergrowth", 1 << 16),
+    ("viewgrowth", 1 << 16),
     ("nestedborrow", 1_000_000),
     ("fieldreturn", 1_000_000),
     ("borrowflow", 1_000_000),

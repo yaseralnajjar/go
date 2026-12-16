@@ -58,20 +58,19 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 	a.records = make(map[*ir.Name]*ir.AssignStmt)
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		call, ok := n.(*ir.CallExpr)
-		if !ok || call.Op() != ir.OAPPEND && !cloneCallee(call) && pkg.OwnershipSliceMakes[call] == nil {
+		if !ok || call.Op() != ir.OAPPEND && !cloneCallee(call) && pkg.OwnershipSliceMakes[call] == nil && pkg.OwnershipAppends[call] == nil {
 			return
 		}
 		record := pkg.OwnershipAppends[call]
-		if len(call.Args) == 0 {
-			a.fail(call, "missing append owner")
-			return
+		p := calls[call].Owner
+		if call.Op() == ir.OAPPEND {
+			if len(call.Args) == 0 {
+				a.fail(call, "missing append owner")
+				return
+			}
+			p, _ = call.Args[0].(*ir.Name)
 		}
-		p, ok := call.Args[0].(*ir.Name)
-		if call.Op() != ir.OAPPEND {
-			p = calls[call].Owner
-			ok = p != nil
-		}
-		if !ok || record == nil || record.Curfn != fn || !record.AutoTemp() ||
+		if p == nil || record == nil || record.Curfn != fn || !record.AutoTemp() ||
 			a.storage[p] != nil && a.storage[p] != record || records[record] != nil && records[record] != p {
 			a.fail(call, "inconsistent slice allocation record")
 			return
@@ -86,6 +85,13 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 		}
 		p, ok := as.X.(*ir.Name)
 		if !ok || a.storage[p] == nil || as.Y != nil && as.Y.Op() == ir.OAPPEND {
+			return
+		}
+		// The slice optimizer can adjust capacity just before a header
+		// is copied into a deferred argument. BorrowFrame keeps the
+		// existing storage and does not initialize a new record.
+		if move, ok := as.Y.(*ir.MoveToHeapExpr); ok && move.BorrowFrame && !move.PreserveCapacity &&
+			move.Slice == p && !as.Def && len(as.Init()) == 0 && len(move.Init()) == 0 && types.Identical(move.Type(), p.Type()) {
 			return
 		}
 		for _, init := range as.Init() {
@@ -109,6 +115,13 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 	}
 }
 
+// A generated release has no deferred execution or hidden evaluation.
+func directFree(call *ir.CallExpr) bool {
+	return borrowRuntimeCall(call) == "ownershipFree" && len(call.Init()) == 0 && len(call.Args) == 2 &&
+		!call.GoDefer && !call.IsDDD && !call.Reshape && call.RType == nil && call.DeferAt == nil &&
+		len(call.KeepAlive) == 0 && len(call.Fun.Init()) == 0
+}
+
 // sliceRelease recognizes the exact guarded release emitted by dropSlice.
 // A nil base denotes a slice still backed by its original stack array.
 func sliceRelease(n ir.Node) *ir.Name {
@@ -121,7 +134,7 @@ func sliceRelease(n ir.Node) *ir.Name {
 		return nil
 	}
 	call, ok := guard.Body[0].(*ir.CallExpr)
-	if !ok || borrowRuntimeCall(call) != "ownershipFree" || len(call.Init()) != 0 || len(call.Args) != 2 {
+	if !ok || !directFree(call) {
 		return nil
 	}
 	base, ok := call.Args[0].(*ir.SelectorExpr)

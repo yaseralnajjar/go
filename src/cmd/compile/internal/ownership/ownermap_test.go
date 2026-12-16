@@ -50,7 +50,7 @@ func TestOwnerMapReject(t *testing.T) {
 		{"missing", "_=*m[0]"},
 		{"removed", "m[1]=cell();delete(m,1);_=*m[1]"},
 		{"clear", "m[1]=cell();clear(m);_=*m[1]"},
-		{"deferred", "m[1]=cell();defer read(m[1]);delete(m,1)"},
+		{"defer after delete", "m[1]=cell();defer read(m[1]);delete(m,1);defer read(m[1])"},
 		{"captured", "m[1]=cell();f:=func(){read(m[1])};f()"},
 		{"conditional delete", "m[0]=cell();if len(m)>0{delete(m,0)}"},
 		{"dynamic lookup", "m[1]=cell();n:=1;_=*m[n]"},

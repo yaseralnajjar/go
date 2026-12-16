@@ -84,6 +84,9 @@ func (c *checker) retireOwner(at ir.Node, p *ir.Name) ir.Node {
 			reject(at, "replacement requires an owner in the same scope")
 			return at
 		}
+		if c.pinned[p] && pointer(p.Type()) && c.depth == 1 && c.frame == nil && !c.observed[p] {
+			return c.retireDeferred(at, p)
+		}
 		_, slot, ok := c.move(at, p)
 		if !ok {
 			return at
@@ -123,6 +126,31 @@ func (c *checker) retireOwner(at ir.Node, p *ir.Name) ir.Node {
 	}
 	c.heap = slices.Delete(c.heap, i, i+1)
 	return drop
+}
+
+// A synthetic retirement invalidates the path, not a pointer already
+// saved by defer. Only a function-local owner can reach this point.
+// Its last registration reserves a cleanup slot before the retirement.
+// The slot remains empty on paths where no registration ran.
+func (c *checker) retireDeferred(at ir.Node, p *ir.Name) ir.Node {
+	keep := c.deferredSlots[p]
+	if keep.slot == nil || keep.active == nil || !slices.Contains(c.heap, keep.slot) {
+		reject(at, "missing cleanup slot for a deferred argument")
+		return at
+	}
+	delete(c.live, p)
+	i := slices.Index(c.heap, p)
+	if i < 0 {
+		// The saved pointer keeps its stack allocation live.
+		return ir.NewBlockStmt(at.Pos(), nil)
+	}
+	guard := keep.displace(at, p)
+	if !keep.validGuard(guard, p) {
+		reject(at, "invalid deferred retirement")
+		return at
+	}
+	c.heap = slices.Delete(c.heap, i, i+1)
+	return guard
 }
 
 // Splitting a map replaces m[k] with a local slot. A lookup must never

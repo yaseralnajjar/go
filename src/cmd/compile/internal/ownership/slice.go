@@ -170,7 +170,20 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			c.extend(p, int64(len(call.Args)-1))
 		}
 		recordSliceStorage(call, record)
-		if c.promoted[p] {
+		// A write through either header can reveal whether this
+		// append crossed the original capacity, even without cap.
+		if c.retainedSlices[p] && c.privateCaps[p] {
+			reject(call, "cannot retain a view across growth with a capacity affected by slice lowering")
+			return n
+		}
+		if c.retainedSlices[p] && !call.IsDDD {
+			pkg := typecheck.Target
+			if pkg.OwnershipRetainedAppends == nil {
+				pkg.OwnershipRetainedAppends = make(map[*ir.CallExpr]bool)
+			}
+			pkg.OwnershipRetainedAppends[call] = true
+		}
+		if c.promoted[p] != localSlice {
 			pkg := typecheck.Target
 			if pkg.OwnershipHeapGrowth == nil {
 				pkg.OwnershipHeapGrowth = make(map[*ir.CallExpr]bool)
@@ -200,7 +213,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			}
 			if packet && c.packetReady(v) && v.valid(rhs) && c.borrow(rhs).root == v.owner {
 				delete(c.packetSlices, n)
-				fresh, c.promoted[p] = true, true
+				fresh, c.promoted[p] = true, packetFieldSlice
 				c.setExtent(p, c.viewExtent(rhs))
 			}
 		case *ir.CompLitExpr:

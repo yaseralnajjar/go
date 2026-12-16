@@ -1,0 +1,256 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"slices"
+)
+
+// A saved view copies a single local header, possibly with new
+// bounds. frameViewBinding also recognizes verified view-returning
+// helpers. Their separate call audit checks the callee and bounds.
+func directSliceView(def *ir.AssignStmt, dst, owner *ir.Name) bool {
+	if x, src := frameViewBinding(def); x != dst || src != owner {
+		return false
+	}
+	switch def.Y.Op() {
+	case ir.ONAME, ir.OSLICE, ir.OSLICE3, ir.OCALLFUNC:
+		return true
+	}
+	return false
+}
+
+// Verify the actual transfers, including the guarded releases on
+// exceptional returns. Run on the lowered body and again after escape
+// analysis. The check does not consult the source checker's cleanup stack.
+func verifySliceSaves(pkg *ir.Package, fn *ir.Func) bool {
+	saves := pkg.OwnershipSliceSaves[fn]
+	if len(saves) == 0 {
+		return false
+	}
+	g := newForwardGraph()
+	owners := make(map[*ir.Name]*ir.Name)
+	storage := make(map[*ir.Name]*ir.Name)
+	roots := make(map[*ir.Name]*ir.Name)
+	slots := make(map[*ir.Name]*ir.Name)
+	for arg, b := range saves {
+		if arg == nil || arg.Curfn != fn || b.Owner == nil || !view(b.Owner.Type()) || b.Owner.Curfn != fn {
+			return false
+		}
+		if !arg.AutoTemp() {
+			def, ok := arg.Defn.(*ir.AssignStmt)
+			if !ok || !view(arg.Type()) || !ir.Any(fn, func(n ir.Node) bool { return n == def }) {
+				return false
+			}
+			if !directSliceView(def, arg, b.Owner) {
+				return false
+			}
+		}
+		for _, x := range []*ir.Name{b.Record, b.Slot} {
+			if x == nil || x.Curfn != fn || !x.AutoTemp() || !x.Type().IsStruct() {
+				return false
+			}
+		}
+		if b.Record == b.Slot || !types.Identical(b.Record.Type(), b.Slot.Type()) || slots[b.Slot] != nil || owners[b.Slot] != nil || slots[b.Record] != nil {
+			return false
+		}
+		if p := owners[b.Record]; p != nil && p != b.Owner {
+			return false
+		}
+		if old := storage[b.Owner]; old != nil && old != b.Record {
+			return false
+		}
+		storage[b.Owner] = b.Record
+		roots[arg], roots[b.Owner] = b.Owner, b.Owner
+		owners[b.Record] = b.Owner
+		slots[b.Slot] = b.Record
+	}
+	// A sibling header can share a record with an earlier reader,
+	// even when its own saved slot is empty. Rediscover descendants
+	// after lowering and forbid access through any of these aliases
+	// once the first saved slot for this owner is released.
+	a := fixedAudit{storage: storage}
+	a.findViews(fn)
+	for v, b := range a.views {
+		if roots[v] != nil && roots[v] != b.owner {
+			return false
+		}
+		roots[v] = b.owner
+	}
+	for x := range roots {
+		g.uses[x] = nil
+	}
+	// Compiler-private records are never operands of ordinary expressions.
+	// The append itself refers to its record through OwnershipAppends.
+	var invalid func(ir.Node) bool
+	invalid = func(n ir.Node) bool {
+		if sliceRelease(n) != nil {
+			return false
+		}
+		switch x := n.(type) {
+		case *ir.Name:
+			return slots[x] != nil || owners[x] != nil
+		case *ir.SelectorExpr:
+			// Frame adoption initializes the two fields separately.
+			// The frame audit checks both stores and their position.
+			if r, ok := x.X.(*ir.Name); ok && owners[r] != nil && len(pkg.OwnershipFrameCalls[fn]) != 0 {
+				return false
+			}
+		case *ir.AssignStmt:
+			if dst, ok := x.X.(*ir.Name); ok && (slots[dst] != nil || owners[dst] != nil) {
+				return x.Def || len(x.Init()) != 0 || x.Y != nil && (slots[dst] == nil || x.Y != slots[dst])
+			}
+		}
+		return ir.DoChildrenWithHidden(n, invalid)
+	}
+	if slices.ContainsFunc(fn.Body, invalid) {
+		return false
+	}
+	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	if !g.valid {
+		return false
+	}
+	for arg, b := range saves {
+		if !validSliceSave(pkg, g.forward, entry, arg, b, slots, roots) {
+			return false
+		}
+	}
+	return true
+}
+
+// Follow one argument at a time. Branches can skip a registration, so
+// an empty slot and an occupied slot may reach the same cleanup. Their
+// states stay distinct without enumerating combinations of other defers.
+func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, arg *ir.Name, b ir.OwnershipSliceSave, slots, roots map[*ir.Name]*ir.Name) bool {
+	const (
+		unset = iota
+		empty
+		captured
+		held
+		released
+	)
+	type state struct {
+		at    *flowPoint
+		phase int
+		live  bool // the current allocation record has been initialized
+	}
+	def, _ := b.Owner.Defn.(*ir.AssignStmt)
+	frame := len(pkg.OwnershipFrameCalls[b.Owner.Curfn]) != 0
+	seen := make(map[state]bool)
+	work := []state{{at: entry}}
+	for len(work) > 0 {
+		s := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		p := s.at
+		n := f.stmt[p]
+		if s.phase == released || s.phase == captured {
+			for _, use := range p.uses {
+				if roots[use.root] == b.Owner {
+					return false
+				}
+			}
+		}
+		switch x := n.(type) {
+		case *ir.AssignListStmt:
+			if slices.Contains(x.Lhs, ir.Node(arg)) {
+				if !arg.AutoTemp() || x.Op() != ir.OAS2 || len(x.Lhs) != len(x.Rhs) || s.phase != empty || !s.live {
+					return false
+				}
+				s.phase = captured
+			}
+		case *ir.AssignStmt:
+			switch x.X {
+			case arg:
+				if !arg.AutoTemp() {
+					if x != arg.Defn || s.phase != empty || !s.live {
+						return false
+					}
+					s.phase = captured
+				}
+			case b.Slot:
+				if x.Y == nil {
+					if s.phase != unset {
+						return false
+					}
+					s.phase = empty
+				} else {
+					if s.phase != captured || !s.live {
+						return false
+					}
+					s.phase = held
+				}
+			case b.Record:
+				// A transfer is indivisible. No branch may bypass the copy or
+				// enter between it and the store that disarms the old record.
+				if s.live {
+					if len(p.pred) != 1 || len(f.next[p.pred[0]]) != 1 {
+						return false
+					}
+					prev, ok := f.stmt[p.pred[0]].(*ir.AssignStmt)
+					if !ok || prev.Y != b.Record {
+						return false
+					}
+				} else if frame {
+					if def == nil || !slices.Contains(def.Init(), n) {
+						return false
+					}
+					s.live = true
+				} else {
+					if len(p.pred) != 1 {
+						return false
+					}
+					prev, ok := f.stmt[p.pred[0]].(*ir.AssignStmt)
+					if !ok || prev.X != b.Owner || selfAppend(prev, b.Owner) {
+						return false
+					}
+					s.live = true
+				}
+			case b.Owner:
+				if selfAppend(x, b.Owner) {
+					call := x.Y.(*ir.CallExpr)
+					if !s.live || s.phase == captured || pkg.OwnershipAppends[call] != b.Record || s.phase == held && !call.IsDDD && !pkg.OwnershipRetainedAppends[call] {
+						return false
+					}
+				}
+			}
+			if dst, ok := x.X.(*ir.Name); ok && slots[dst] == b.Record && x.Y != nil {
+				if len(f.next[p]) != 1 {
+					return false
+				}
+				clear, ok := f.stmt[f.next[p][0]].(*ir.AssignStmt)
+				if !ok || clear.X != b.Record || clear.Y != nil || len(f.next[p][0].pred) != 1 {
+					return false
+				}
+			}
+		case *ir.IfStmt:
+			switch sliceRelease(x) {
+			case b.Record:
+				if !s.live || s.phase == captured {
+					return false
+				}
+				s.live = false
+			case b.Slot:
+				if s.phase != empty && s.phase != held {
+					return false
+				}
+				s.phase = released
+			}
+		}
+		if len(f.next[p]) == 0 && (s.live || s.phase == captured || s.phase == held) {
+			return false
+		}
+		for _, next := range f.next[p] {
+			s.at = next
+			work = append(work, s)
+		}
+	}
+	return true
+}

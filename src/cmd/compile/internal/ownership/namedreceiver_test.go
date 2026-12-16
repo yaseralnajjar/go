@@ -37,6 +37,7 @@ func(w Word) Last(x byte)bool{
 func TestNamedReceiver(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"slice", `b:=leaf.Bytes{10,20,30};b.Put(7);if b.Sum()!=57||leaf.Bytes.Sum(b)!=57{return}`},
+		{"retained view", `b:=make(leaf.Bytes,1,2);b[0]=1;x:=b[:];b=append(b,2);if x.Sum()!=1||b.Sum()!=3{return}`},
 		{"view", `b:=make(leaf.Bytes,4);v:=b[1:3];v.Put(7);if b[1]!=7||b.Sum()!=7{return}`},
 		{"copy", `b:=leaf.Bytes{10,20,30,40};d:=b[:2:2];if d.Copy(b[2:])!=2||b[0]!=30||b[1]!=40{return}`},
 		{"read", `b:=leaf.Bytes{10,20,30};if !b.Same(b){return}`},
@@ -61,7 +62,7 @@ func TestNamedReceiverReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"same", `b:=leaf.Bytes{1,2};b.Copy(b)`},
 		{"overlap", `b:=leaf.Bytes{1,2};v:=b[1:];v.Copy(b)`},
-		{"stale", `b:=make(leaf.Bytes,0);b=append(b,1);x:=b[:];b=append(b,2);x.Sum()`},
+		{"overlap after append", `b:=make(leaf.Bytes,0);b=append(b,1);x:=b[:];b=append(b,2);x.Copy(b)`},
 		{"defer", `b:=leaf.Bytes{1,2};defer b.Put(3)`},
 		{"worker", `b:=leaf.Bytes{1,2};go b.Put(3)`},
 		{"method value", `b:=leaf.Bytes{1,2};f:=b.Sum;b=append(b,3);_=f()`},
@@ -79,6 +80,28 @@ func main(){`+tc.body+`}`)
 
 // An inlined borrower can change the ordinary compiler's stack buffer
 // choice. Follow both explicit and forwarded observations of capacity.
+func TestNamedReceiverAppend(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", receiverLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+ b:=make(leaf.Bytes,0)
+ b=append(b,1)
+ x:=b[:]
+ b=append(b,2)
+ println(x.Sum())
+}`)
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "slice capacity depends on inlining") {
+		t.Fatalf("missing capacity rejection: %v %s", err, out)
+	}
+	for _, flag := range []string{"-gcflags=all=-l", "-gcflags=all=-N -l"} {
+		if got := compareAppendOutput(t, dir, flag); got != "1\n" {
+			t.Fatalf("%s: got %q", flag, got)
+		}
+	}
+}
+
 func TestNamedReceiverCapacity(t *testing.T) {
 	for _, use := range []string{"cap(b)", "inspect(b)", "b.limit()"} {
 		t.Run(use, func(t *testing.T) {
@@ -189,7 +212,8 @@ func TestNamedReceiverInterface(t *testing.T) {
 		{"escape", capture, `b:=leaf.Bytes{1,2};c:=capture(b);c()`, true},
 		{"overlap", conflict, `b:=leaf.Bytes{1,2};conflict(b,b)`, true},
 		{"view overlap", conflict, `b:=leaf.Bytes{1,2};v:=b[:1];conflict(v,b)`, true},
-		{"stale", "", `b:=make(leaf.Bytes,0);b=append(b,1);v:=b[:];b=append(b,2);leaf.Fill(v,9)`, true},
+		{"retained view", "", `b:=make(leaf.Bytes,0);b=append(b,1);v:=b[:];b=append(b,2);leaf.Fill(v,9);if v[0]!=9||b[0]!=9{return}`, false},
+		{"moved allocation", "", `b:=make(leaf.Bytes,8);b[0]=1;v:=b[:];b=append(b,b...);leaf.Fill(v,9);if v[0]!=9||b[0]!=1{return}`, false},
 		{"defer", "", `b:=leaf.Bytes{1,2};defer leaf.Fill(b,9)`, true},
 		{"worker", "", `b:=leaf.Bytes{1,2};go leaf.Fill(b,9)`, true},
 	} {

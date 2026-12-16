@@ -60,7 +60,7 @@ func TestSliceLiteralReject(t *testing.T) {
 	for _, tc := range []struct{ name, src string }{
 		{"alias across append", "s:=[]int{1};p:=&s[0];s=append(s,2);*p=3"},
 		{"replace", "s:=[]int{1};s=[]int{2};read(s)"},
-		{"deferred growth", "s:=[]int{1};defer read(s);s=append(s,2)"},
+		{"deferred growth", "s:=[]int{1};defer read(s);for range s{s=append(s,2)}"},
 		{"moved input", "p:=new(int);q:=p;s:=[]int{*p};*q=4;read(s)"},
 		{"outside sparse", "s:=[]int{2:1};_=s[3]"},
 		{"oversize", "s:=[]byte{65536:1};_=len(s)"},

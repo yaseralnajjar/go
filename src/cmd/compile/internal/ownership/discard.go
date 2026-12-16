@@ -74,16 +74,13 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 	if call := temporaryOwner(discard); call != nil {
 		return ir.Nodes{block(ir.Nodes{t.bind(call)})}
 	}
-	operand := valueOperand(stmt)
-	if branch, ok := stmt.(*ir.IfStmt); ok {
-		operand = &branch.Cond
-	}
+	operand := testOperand(stmt)
 	expr := entryExpression(stmt, operand)
 	if expr == nil {
 		return nil
 	}
-	if n, ok := expr.(*ir.LogicalExpr); ok && operand != nil && ir.Any(n, func(v ir.Node) bool { return temporaryOwner(v) != nil }) {
-		return ir.Nodes{block(t.logical(operand, n)), stmt}
+	if root := logicalOperand(operand); root != nil && ir.Any(*root, func(v ir.Node) bool { return temporaryOwner(v) != nil }) {
+		return ir.Nodes{block(splitLogical(t.fn, root)), stmt}
 	}
 	body := t.emit(temporaryInputs(expr))
 	if len(body) == 0 {
@@ -93,22 +90,6 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 		return ir.Nodes{block(append(body, stmt))}
 	}
 	return ir.Nodes{block(append(body, t.save(operand))), stmt}
-}
-
-// Keep the right operand on its original edge. The statement visitor
-// will give each side its own temporary scope. A panic in either side
-// cannot commit the enclosing assignment.
-func (t *temporaryOwners) logical(slot *ir.Node, n *ir.LogicalExpr) ir.Nodes {
-	pos := n.Pos()
-	result := typecheck.TempAt(pos, t.fn, n.Type())
-	first := typecheck.Stmt(ir.NewAssignStmt(pos, result, n.X))
-	second := typecheck.Stmt(ir.NewAssignStmt(n.Y.Pos(), result, n.Y))
-	var cond ir.Node = result
-	if n.Op() == ir.OOROR {
-		cond = typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONOT, result))
-	}
-	*slot = result
-	return ir.Nodes{first, typecheck.Stmt(ir.NewIfStmt(pos, cond, ir.Nodes{second}, nil))}
 }
 
 // Only scalar values leave a temporary scope.

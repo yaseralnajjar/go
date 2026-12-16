@@ -26,13 +26,14 @@ func (pending pendingInitializers) contains(n ir.Node) bool {
 // Check the typed expression before omitting any function bodies.
 func unusedInitializers(pkg *ir.Package, roots map[string]bool) pendingInitializers {
 	var pending pendingInitializers
+	constructors := make(initializerProof)
 	for _, x := range pkg.Externs {
 		if x.Class != ir.PEXTERN || x.Sym().Pkg != types.LocalPkg || x.Sym().Linkname != "" ||
 			x.Embed != nil || x.Addrtaken() || ir.IsBlank(x) || roots[x.Sym().Name] || scalar(x.Type()) || privateTable(x) {
 			continue
 		}
 		def, ok := x.Defn.(*ir.AssignStmt)
-		if !ok || def.X != x || def.Y == nil || len(def.Init()) != 0 || !inertInitializer(def.Y) {
+		if !ok || def.X != x || def.Y == nil || len(def.Init()) != 0 || !constructors.value(def.Y, nil) {
 			continue
 		}
 		if pending == nil {
@@ -43,36 +44,51 @@ func unusedInitializers(pkg *ir.Package, roots map[string]bool) pendingInitializ
 	return pending
 }
 
-// A direct constructor must consist solely of a return of a literal,
-// possibly built from its parameters. Do not follow nested calls or
-// consider arbitrary functions pure merely because their result is unused.
-func inertInitializer(v ir.Node) bool {
-	call, ok := v.(*ir.CallExpr)
-	if !ok {
-		return inertValue(v, nil)
-	}
-	target, ok := call.Fun.(*ir.Name)
-	if call.Op() != ir.OCALLFUNC || !ok || target.Class != ir.PFUNC || target.Func == nil || len(target.Init()) != 0 ||
-		call.GoDefer || call.IsDDD || len(call.Init()) != 0 || len(call.KeepAlive) != 0 || call.RType != nil || call.DeferAt != nil {
+// An omitted global may depend on a tree of direct constructors.
+// Cache only the proof of the function body. A call still evaluates
+// all its arguments, even if the constructor ignores a parameter or
+// another call to the same function already passed the check.
+type initializerProof map[*ir.Func]bool
+
+func (proof initializerProof) call(call *ir.CallExpr, caller *ir.Func) bool {
+	fn := directTarget(call)
+	if fn == nil || len(call.Fun.Init()) != 0 || call.GoDefer || call.IsDDD || call.Reshape ||
+		len(call.KeepAlive) != 0 || call.RType != nil || call.DeferAt != nil ||
+		!concreteBody(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 ||
+		fn.Type().IsVariadic() || fn.Type().NumResults() != 1 || len(fn.Body) != 1 ||
+		len(call.Args) != fn.Type().NumParams() {
 		return false
 	}
-	fn := target.Func
-	if !concreteBody(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || fn.Type().IsVariadic() ||
-		len(fn.Body) != 1 || len(call.Args) != fn.Type().NumParams() {
+	if slices.ContainsFunc(call.Args, func(a ir.Node) bool { return !proof.value(a, caller) }) {
 		return false
 	}
+	if safe, seen := proof[fn]; seen {
+		return safe
+	}
+	// A recursive edge provides no termination proof. A caller may
+	// use the cached positive result only after the entire return
+	// expression has been checked, including hidden operands.
+	proof[fn] = false
 	ret, ok := fn.Body[0].(*ir.ReturnStmt)
-	if !ok || len(ret.Init()) != 0 || len(ret.Results) != 1 || !inertValue(ret.Results[0], fn) {
-		return false
+	if ok && len(ret.Init()) == 0 && len(ret.Results) == 1 && proof.value(ret.Results[0], fn) {
+		proof[fn] = true
 	}
-	return !slices.ContainsFunc(call.Args, func(a ir.Node) bool { return !inertValue(a, nil) })
+	return proof[fn]
 }
 
+// Message lowering also requires an inert expression, but must not
+// remove a call whose result is used. Keep that check call-free.
 func inertValue(v ir.Node, fn *ir.Func) bool {
+	return initializerProof(nil).value(v, fn)
+}
+
+func (proof initializerProof) value(v ir.Node, fn *ir.Func) bool {
 	if len(v.Init()) != 0 {
 		return false
 	}
 	switch v.Op() {
+	case ir.OCALLFUNC:
+		return proof != nil && proof.call(v.(*ir.CallExpr), fn)
 	case ir.ONAME:
 		x := v.(*ir.Name)
 		// A read of another package variable has no effects. Its own
@@ -87,14 +103,21 @@ func inertValue(v ir.Node, fn *ir.Func) bool {
 		return validOwnedBytes(v.Type().Elem().Size()) && plain(v.Type().Elem())
 	case ir.OLITERAL, ir.ONIL:
 		return true
+	case ir.OADD, ir.OSUB, ir.OMUL, ir.OOR, ir.OAND, ir.OXOR, ir.OANDNOT,
+		ir.OPLUS, ir.ONEG, ir.OBITNOT, ir.ONOT, ir.OANDAND, ir.OOROR:
+		// Integer overflow is defined. Leave division, shifts,
+		// indexing and all operations that can trap to the checker.
+		if proof == nil || !scalar(v.Type()) {
+			return false
+		}
 	case ir.OMAPLIT:
 		// Restrict keys to types whose hash and equality cannot panic.
 		if key := v.Type().Key(); !mapKey(key) {
 			return false
 		}
-		fallthrough
 	case ir.OSLICELIT, ir.OCONVIFACE, ir.OCONVNOP, ir.OSTRUCTLIT, ir.OPTRLIT, ir.OSTRUCTKEY, ir.OARRAYLIT, ir.OKEY:
-		return !ir.DoChildrenWithHidden(v, func(child ir.Node) bool { return !inertValue(child, fn) })
+	default:
+		return false
 	}
-	return false
+	return !ir.DoChildrenWithHidden(v, func(child ir.Node) bool { return !proof.value(child, fn) })
 }

@@ -8,10 +8,17 @@ import "testing"
 
 const valueTree = tree + `
 type batch struct{ row [3]node; extra *int }
+func report(v *int){if *v==3{println("pass")}}
 `
 
 func TestRecordValue(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"deferred leaf", `p:=new(batch)
+p.row[0].data=cell(2)
+defer report(p.row[0].data)
+defer add(p.row[0].data)
+p.row[0]=node{data:cell(7)}
+if *p.row[0].data!=7{println("bad")}`},
 		{"taken leaf", `p:=new(batch)
 p.row[0].data=cell(2)
 q:=p.row[0].data
@@ -93,7 +100,7 @@ func TestRecordValueReject(t *testing.T) {
 		{"address source", "q:=&p.row[0].value;v:=p.row[0];v.value++;add(q)"},
 		{"address destination", "q:=&p.row[1].value;p.row[1]=p.row[0];add(q)"},
 		{"address replacement", "q:=&p.row[0].value;p.row[0]=node{value:7};add(q)"},
-		{"deferred loan", "defer add(p.row[0].data);p.row[0]=node{data:cell(7)}"},
+		{"deferred loan", "defer add(p.row[0].data);p.row[0]=node{data:cell(7)};v:=p.row[0];add(p.row[0].data);add(v.data)"},
 		{"cycle", "a:=node{left:&node{data:cell(1)}};a.left.left=&a;add(a.left.data)"},
 		{"hidden reuse", "a:=p.row[0];_=a.value;func(){_=p.row[0].value}()"},
 	} {

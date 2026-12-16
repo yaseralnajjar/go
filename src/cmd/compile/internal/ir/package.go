@@ -98,6 +98,12 @@ type Package struct {
 	// OwnershipAppends associates checked growth and acquisition calls with allocation records.
 	OwnershipAppends map[*CallExpr]*Name
 
+	// OwnershipSliceSaves associates retained views and deferred arguments with their backing records.
+	OwnershipSliceSaves map[*Func]map[*Name]OwnershipSliceSave
+
+	// OwnershipRetainedAppends may grow past an array with a live reader.
+	OwnershipRetainedAppends map[*CallExpr]bool
+
 	// OwnershipHeapGrowth identifies appends to promoted slice fields.
 	// Their source headers were ineligible for a local append buffer.
 	OwnershipHeapGrowth map[*CallExpr]bool
@@ -291,4 +297,10 @@ type OwnershipByteView struct {
 	Source         Node
 	Base           *Name
 	Low, High, Max Node
+}
+
+// OwnershipSliceSave describes the storage borrowed by a view or deferred argument.
+// Registration transfers the current release obligation from Record to Slot.
+type OwnershipSliceSave struct {
+	Owner, Record, Slot *Name
 }

@@ -49,6 +49,28 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+func TestSizedViewGrowth(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func fromLength(s []byte)bool{
+ a:=make([]byte,len(s))
+ v:=a[:]
+ a=append(a,1)
+ if len(a)>0{a[0]=7}
+ return len(v)==len(s)&&(len(v)==0||v[0]==0)
+}
+func main(){
+ for n:=range 9{
+    data:=make([]byte,n)
+    if !fromLength(data){return}
+ }
+ large:=make([]byte,8193)
+ if fromLength(large){println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestSizedSliceReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"upper missing", "k:=max(0,n);a:=make([]byte,k);_=a"},
@@ -61,7 +83,7 @@ func TestSizedSliceReject(t *testing.T) {
 		{"unproved capacity", "a:=make([]byte,1,len(s));_=a"},
 		{"changed source", "var x []byte;a:=make([]byte,len(x));x=append(x,1);for i:=range x{_=a[i]}"},
 		{"empty length", "a:=make([]byte,0,len(s));for i:=range s{_=a[i]}"},
-		{"old view", "a:=make([]byte,len(s));v:=a[:];a=append(a,1);_=len(v)"},
+		{"old view is shorter", "a:=make([]byte,len(s));v:=a[:];a=append(a,1);_=v[len(s)]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -159,7 +181,7 @@ func main(){if full()&&partial(){println("ok")}}`)
 
 func TestLargeSliceReject(t *testing.T) {
 	for _, code := range []string{
-		"s:=make([]byte,65537);v:=s[:];s=append(s,1);_=v[0]",
+		"s:=make([]byte,65537);for range 2{v:=s[:];s=append(s,1);_=v[0]}",
 		"s:=make([]byte,65537);p:=&s[0];s=append(s,1);_=*p",
 		"s:=make([]byte,2,65537);s[2]=3",
 		"s:=make([]byte,0,65537);s[0]=1",

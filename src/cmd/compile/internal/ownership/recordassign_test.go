@@ -126,11 +126,11 @@ func main(){
 		{"repeat source and target", "p.left,p.left=q,q"},
 		{"repeat retains cycle", "p.left,p.left=q,p"},
 		{"repeat retains longer cycle", "p.left,q.left,p.left=r,p,q"},
-		{"repeat with pending loan", "defer add(q.data);p.left,p.left=q,r"},
+		{"repeat with pending loan", "defer add(q.data);p.left,p.left=q,r;add(q.data)"},
 		{"unknown receiver", "var x *node;x.left,p=q,r"},
 		{"inline overlap", "v:=node{data:cell(1)};w:=node{data:cell(2)};v,v.left=w,q"},
 		{"addressed copy", "v:=node{data:cell(1)};w:=node{data:cell(2)};n:=&v.value;v,q=w,r;add(n)"},
-		{"registered borrow", "defer add(p.left.data);p,p.left=q,r"},
+		{"registered borrow", "defer add(p.left.data);p,p.left=q,r;add(r.data)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -191,7 +191,7 @@ if p.value==0 && q.left.value==0{println("pass")}`},
 
 func TestRecordInitializerMoveReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"retained", "defer add(p.data);p,q=&node{},&node{}"},
+		{"retained", "defer add(p.data);p,q=&node{},&node{};add(p.data)"},
 		{"self edge", "p.left,q=p,new(node)"},
 		{"cycle", "q.left,p.left,r=p,q,&node{}"},
 		{"moved", "p,r=&node{},q;add(q.data)"},

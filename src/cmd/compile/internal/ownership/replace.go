@@ -114,11 +114,11 @@ func (c *checker) deferOwner(at ir.Node, p *ir.Name) {
 
 // Publish the displaced owner only on the first store after a
 // registration. A skipped store leaves the bit set for the next one.
-func (keep retainedOwner) displace(at ir.Node, old *ir.Name) ir.Node {
+func (keep retainedOwner) displace(at ir.Node, old *ir.Name) *ir.IfStmt {
 	pos := at.Pos()
 	save := ir.NewAssignStmt(pos, keep.slot, old)
 	clear := ir.NewAssignStmt(pos, keep.active, ir.NewBool(pos, false))
-	return typecheck.Stmt(ir.NewIfStmt(pos, keep.active, ir.Nodes{save, clear}, ir.Nodes{freePointer(pos, old)}))
+	return typecheck.Stmt(ir.NewIfStmt(pos, keep.active, ir.Nodes{save, clear}, ir.Nodes{freePointer(pos, old)})).(*ir.IfStmt)
 }
 
 // replaceable requires an independent cleanup slot. A pending defer or

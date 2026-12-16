@@ -2463,3 +2463,110 @@ func TestLendBytesLedger(t *testing.T) {
 		return nil
 	})
 }
+
+// A retired argument must outlive the next allocation exactly when
+// its defer ran. Check identities and stored values even across reuse.
+func TestDeferredRetirementLedger(t *testing.T) {
+	const calls = 1 << 17
+	benchmarkLedger(t, "retire", func(pipe io.Reader) error {
+		order := [4][3]uint64{
+			{1, 2, 3}, // neither saved
+			{2, 3, 1}, // record only
+			{1, 3, 2}, // map only
+			{3, 2, 1}, // both saved
+		}
+		var retired uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			i := retired / 3
+			want := 3*i + order[i%4][retired%3]
+			if !t.Failed() && (g.id != want || g.size != 8 || v != want) {
+				t.Errorf("release %d: got %+v with value %d, want %d", retired, g, v, want)
+			}
+			retired++
+		})
+		if err != nil || retired != 3*calls || stats.acquired != 3*calls || stats.peakObjects != 3 || stats.peakBytes != 24 || stats.resizes != 0 {
+			return fmt.Errorf("ledger %+v, releases %d: %v", stats, retired, err)
+		}
+		return nil
+	})
+}
+
+// A reader saves the allocation at registration. Readers run before
+// function cleanup. The current owner outlives the saved generations.
+func TestDeferredSliceLedger(t *testing.T) {
+	checkGrowthLedger(t, "defergrowth", [][3]uint64{
+		{1, 2, 3}, // neither saved
+		{2, 1, 3}, // first only
+		{1, 2, 3}, // second only
+		{2, 1, 3}, // both saved
+	})
+}
+
+func TestLiveViewGrowthLedger(t *testing.T) {
+	checkGrowthLedger(t, "viewgrowth", [][3]uint64{{2, 1, 3}})
+}
+
+// Every call grows twice. Check which generations survive the second
+// growth and the order in which each call retires its three arrays.
+func checkGrowthLedger(t *testing.T, workload string, order [][3]uint64) {
+	t.Helper()
+	const calls = 1 << 16
+	benchmarkLedger(t, workload, func(pipe io.Reader) error {
+		var retired uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			i := retired / 3
+			index := order[i%uint64(len(order))][retired%3]
+			want := 3*i + index
+			if !t.Failed() && (g.id != want || g.size != 64<<(index-1) || v != want) {
+				t.Errorf("release %d: got %+v with value %d, want %d", retired, g, v, want)
+			}
+			retired++
+		})
+		if err != nil || retired != 3*calls || stats.acquired != 3*calls || stats.peakObjects != 3 || stats.peakBytes != 448 || stats.resizes != 0 {
+			return fmt.Errorf("ledger %+v, releases %d: %v", stats, retired, err)
+		}
+		return nil
+	})
+}
+
+// Without the saved borrow, growth can reuse the same reserved span
+// or resize a private mapping. Neither is valid while the old header
+// survives. The second append has a disjoint source on both paths.
+func TestDeferredSliceStorage(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+		sizes [2]uint64
+	}{
+		{"pool", 1024, [2]uint64{65536, 65536}},
+		{"mapping", 8192, [2]uint64{73728, 155648}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+func show(s []int){if len(s)>0 && s[0]==1{println("ok")}}
+func main(){
+ var data [%d]int
+ s:=[]int{1}
+ s=append(s,data[:]...)
+ defer show(s)
+ s=append(s,data[:]...)
+ s[0]++
+}`, tc.count))
+			compareOutputs(t, dir, "ok\n")
+			checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+				var released uint64
+				stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+					released++
+					if !t.Failed() && (released > 2 || g.id != released || g.size != tc.sizes[released-1] || v != released) {
+						t.Errorf("release %d: got %+v with value %d", released, g, v)
+					}
+				})
+				if err != nil || released != 2 || stats.peakObjects != 2 || stats.resizes != 0 {
+					return fmt.Errorf("ledger %+v, releases %d: %v", stats, released, err)
+				}
+				return nil
+			})
+		})
+	}
+}

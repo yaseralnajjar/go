@@ -595,7 +595,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 				}
 				c.observed[l.root] = true
 			} else {
-				c.pinDeferred(a, l)
+				c.pinDeferred(i-c.late[n], a, l)
 			}
 		}
 		if len(n.Args) > 1 && l.viaRelay {

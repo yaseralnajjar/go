@@ -37,7 +37,8 @@ func statementLists(n ir.Node, visit func(*ir.Nodes)) {
 // cleanup of its owner. The declaration of the owner must enclose
 // the declaration of the borrower, even if both are in a loop.
 type lexicalScope struct {
-	parent *lexicalScope
+	parent   *lexicalScope
+	repeated bool // a loop can re-enter this block
 }
 
 func (s *lexicalScope) contains(inner *lexicalScope) bool {
@@ -53,14 +54,14 @@ func (s *lexicalScope) contains(inner *lexicalScope) bool {
 // selector. In particular a loop initializer and a select receive have
 // different lifetimes from declarations in their bodies.
 func (s *lexicalScope) walk(body ir.Nodes, visit func(ir.Node, *lexicalScope)) {
-	nested := func(list *ir.Nodes) {
-		if len(*list) != 0 {
-			child := lexicalScope{parent: s}
-			child.walk(*list, visit)
-		}
-	}
 	for _, n := range body {
 		visit(n, s)
+		nested := func(list *ir.Nodes) {
+			if len(*list) != 0 {
+				child := lexicalScope{parent: s, repeated: s.repeated || n.Op() == ir.OFOR || n.Op() == ir.ORANGE}
+				child.walk(*list, visit)
+			}
+		}
 		switch n := n.(type) {
 		case *ir.SwitchStmt:
 			for _, c := range n.Cases {

@@ -40,7 +40,11 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 	// exits through the function boundary reach these pending drops.
 	if from == 0 {
 		for _, slot := range slices.Backward(c.deferredDrops) {
-			list.Append(dropPointer(pos, slot, true))
+			if record := c.growing[slot]; record != nil {
+				list.Append(dropSlice(pos, record))
+			} else {
+				list.Append(dropPointer(pos, slot, true))
+			}
 		}
 	}
 	for i := len(c.heap) - 1; i >= from; i-- {
@@ -176,13 +180,6 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 		} else {
 			list[i] = c.stmt(n, true)
 		}
-		// A nested defer can preserve an argument past the
-		// enclosing block. Publish its cleanup at function scope,
-		// without disturbing the stack indices of nested blocks.
-		if c.depth == 1 && len(c.deferredDrops) != 0 {
-			c.heap = append(c.heap, c.deferredDrops...)
-			c.deferredDrops = nil
-		}
 		// Expose generated failure edges in the same statement list
 		// as their live allocations. Keep the entire initializer in
 		// source order, including declarations and earlier operands.
@@ -191,6 +188,24 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			expanded = append(expanded, list[startList:i]...)
 			expanded = append(expanded, ir.TakeInit(list[i])...)
 			startList = i
+		}
+		if as, ok := n.(*ir.AssignStmt); ok && c.savedViews[as] != nil {
+			root := c.savedViews[as]
+			dst, _ := as.X.(*ir.Name)
+			if len(c.loops) != 0 || c.live[root] != 1 || c.borrowRoots[dst] != root || c.growing[root] == nil || c.promoted[root] != localSlice || list[i] != as {
+				reject(as, "cannot retain slice view across growth")
+			} else {
+				expanded = append(expanded, list[startList:i+1]...)
+				expanded = append(expanded, c.retainSlice(dst, root, c.growing[root])...)
+				startList = i + 1
+			}
+		}
+		// A nested defer can preserve an argument past the
+		// enclosing block. Publish its cleanup at function scope,
+		// without disturbing the stack indices of nested blocks.
+		if c.depth == 1 && len(c.deferredDrops) != 0 {
+			c.heap = append(c.heap, c.deferredDrops...)
+			c.deferredDrops = nil
 		}
 		if drops := buffers[i]; len(drops) != 0 && !c.dead {
 			expanded = append(expanded, list[startList:i+1]...)
@@ -477,7 +492,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	for i, init := range n.Init() {
 		n.Init()[i] = c.stmt(init, false)
 	}
-	c.guardValue(n)
+	c.guardValue(n, allowOwner)
 	n = c.guardFault(n, allowOwner)
 	switch n := n.(type) {
 	case *ir.GoDeferStmt:
@@ -727,6 +742,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		c.switchStmt(n)
 	case *ir.ForStmt:
 		c.loopLengths(n)
+		c.guardLoop(n)
 		if n.Cond != nil {
 			c.value(n.Cond)
 		}

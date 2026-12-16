@@ -311,6 +311,8 @@ func (n N) Value(p *N)N { return *p+n }
 
 func TestMethodView(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"retained view", `a:=make([]byte,8); a=append(a,1); b:=a[3:]; a=append(a,9); n.Put(b); if a[3]!=7||b[0]!=7{return}`},
+		{"moved allocation", `a:=make([]byte,8); a=append(a,1); b:=a[3:]; a=append(a,a...); n.Put(b); if a[3]!=0||b[0]!=7{return}`},
 		{"stack view after growth", `a:=make([]byte,8); b:=a[3:]; a=append(a,9); n.Put(b); if a[3]!=0||b[0]!=7{return}`},
 		{"array", `var a [8]byte; b:=a[:]; n.Put(b); if a[0]!=7{return}`},
 		{"disjoint", `var a [8]byte; x:=a[:4:4]; y:=a[4:]; n.Put(y); n.Merge(x,y); if a[0]!=14{return}`},
@@ -333,7 +335,7 @@ func TestMethodViewReject(t *testing.T) {
 		{"same", `var a [8]byte; b:=a[:]; n.Merge(b,b)`},
 		{"overlap", `var a [8]byte; b:=a[:4]; n.Merge(b,a[3:])`},
 		{"receiver", `p:=&n; n.Add(p)`},
-		{"replaceable view", `a:=make([]byte,8); a=append(a,1); b:=a[3:]; a=append(a,9); n.Put(b)`},
+		{"overlap after append", `a:=make([]byte,8); a=append(a,1); b:=a[3:]; a=append(a,9); n.Merge(b,a[3:])`},
 		{"defer", `var a [8]byte; b:=a[:]; defer n.Put(b)`},
 		{"go", `var a [8]byte; b:=a[:]; go n.Put(b)`},
 	} {

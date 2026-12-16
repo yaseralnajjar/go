@@ -373,12 +373,21 @@ func (r *localRecord) retire(fn *ir.Func, body *ir.Nodes, plan *ownerSlotPlan, a
 
 // Preserve the source append policy when promoting a field to a local.
 // A local stack buffer can change the capacity visible to the program.
-type promotedSlices map[*ir.Name]bool
+type promotedSlices map[*ir.Name]sliceOrigin
+
+type sliceOrigin uint8
+
+const (
+	localSlice sliceOrigin = iota
+	recordFieldSlice
+	// The initial backing array belongs to the enclosing message.
+	packetFieldSlice
+)
 
 func (s promotedSlices) bind(fn *ir.Func, as *ir.AssignStmt, t *types.Type) *ir.Name {
 	x := bindOwnerSlot(fn, as, t)
 	if t.IsSlice() {
-		s[x] = true
+		s[x] = recordFieldSlice
 	}
 	return x
 }

@@ -6,6 +6,8 @@ The [text builder](CHECKING.md#building-a-string) supports private local writes,
 
 A [field getter](CHECKING.md#returning-a-borrow-of-a-field) can lend part of an aggregate to its caller across a package boundary. The caller keeps ownership of the whole allocation.
 
+An [old slice header](CHECKING.md#keeping-a-view-across-append) can survive growth of its owner. A write to the new slice reaches the old view if the two still share the same array. The compiler checks this even when neither header is passed to `cap`. A [short-circuit condition](CHECKING.md#short-circuit-evaluation-and-recovery) can contain a checked call that panics.
+
 A [worker](RUNTIME.md#holding-a-buffer-during-a-channel-operation) can own a buffer while it waits in a select on word channels. A [slice cursor](CHECKING.md#following-a-slice-cursor) can pass short windows of a converted string to a borrower such as `xxhash.Sum64`.
 
 A [deferred reader](CHECKING.md#retaining-a-deferred-argument) can keep the original pointer while a loop replaces the variable. A [worker](RUNTIME.md#conditional-child-launches) can choose a child by branch and forward its original scalar and channel arguments. An immediate read-only call can borrow a [slice of a private array](COMPATIBILITY.md#borrowing-a-package-array).

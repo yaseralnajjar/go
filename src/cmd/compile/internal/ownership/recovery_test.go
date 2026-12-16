@@ -53,7 +53,7 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"deferred before guard", "func fail(){panic(1)};func f(){defer fail();" + guard + "};func main(){" + guard + "f()}", "direct checked call"},
 		{"loop defer result", "func fail()int{panic(1)};func main(){" + guard + "for range 3{defer fail()}}", "direct checked call"},
 		{"worker", "func fail(c chan int){panic(1)};func main(){" + guard + "c:=make(chan int);go fail(c)}", "panic requires"},
-		{"short-circuit result", "func falseVar()bool{return false};func fail()int{panic(1)};func main(){" + guard + "_=falseVar() && fail()==0}", "panicking helper"},
+		{"short-circuit before guard", "func falseVar()bool{return false};func fail()int{panic(1)};func main(){_=falseVar() && fail()==0;" + guard + "}", "ownership:"},
 		{"late", "func main(){panic(1);" + guard + "}", "panic requires"},
 		{"conditional", "func main(){b:=true;if b{" + guard + "};panic(1)}", "panic requires"},
 		{"owner payload", "func main(){" + guard + "p:=new(int); panic(p)}", "scalar or static string"},

@@ -120,6 +120,10 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 				// on the registering path. Give every incoming edge a value.
 				c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(arg.Pos(), tmp, nil)))
 			}
+			if root := c.sliceArgs[i]; root != nil {
+				c.deferMarks.Append(c.retainSlice(tmp, root, c.growing[root])...)
+				delete(c.sliceArgs, i)
+			}
 			values.Append(arg)
 			saved.Append(tmp)
 			args[i] = tmp
@@ -134,6 +138,9 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 	if group != nil {
 		return group.register(n, call, saved, init)
 	}
+	if len(c.sliceArgs) != 0 {
+		reject(n, "missing saved slice argument")
+	}
 	init = append(init, c.deferMarks...)
 	c.deferMarks = nil
 	d := deferredCall{call: call, recovers: c.handlers.source[n]}
@@ -146,14 +153,29 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 	return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), init))
 }
 
-func (c *checker) pinDeferred(arg ir.Node, l loan) {
+func (c *checker) pinDeferred(i int, arg ir.Node, l loan) {
 	if t := l.root.Type(); !pointer(t) && !view(t) && !pointerSlice(t) {
 		return // the captured address keeps the local stack slot live
+	}
+	if c.frame != nil && view(l.root.Type()) && (arg != l.root || c.growing[l.root] == nil || c.promoted[l.root] == packetFieldSlice) {
+		reject(arg, "a deferred frame slice must be a named allocation")
+		return
 	}
 	switch c.live[l.root] {
 	case -1:
 		return // the caller keeps the borrowed storage live through return
 	case 1:
+		if record := c.growing[l.root]; record != nil && view(l.root.Type()) && c.promoted[l.root] != packetFieldSlice {
+			if i < 0 {
+				reject(arg, "deferred slice needs an explicit argument")
+				return
+			}
+			if c.sliceArgs == nil {
+				c.sliceArgs = make(map[int]*ir.Name)
+			}
+			c.sliceArgs[i] = l.root
+			return
+		}
 		if c.pinned == nil {
 			c.pinned = make(map[*ir.Name]bool)
 		}
@@ -164,6 +186,34 @@ func (c *checker) pinDeferred(arg ir.Node, l loan) {
 	default:
 		reject(arg, "deferred borrow must outlive the function body")
 	}
+}
+
+// retainSlice transfers just the release obligation. The saved argument
+// still sees writes to the original array until append exceeds capacity.
+// With an empty record, growth must copy even if the allocator could
+// extend the array in place. More readers of the same generation save
+// empty records, so exactly one exit slot owns each allocation.
+func (c *checker) retainSlice(arg, p, record *ir.Name) ir.Nodes {
+	pos := arg.Pos()
+	saved := typecheck.TempAt(pos, c.fn, record.Type())
+	saved.SetNonMergeable(true)
+	c.deferInit.Append(typecheck.Stmt(ir.NewAssignStmt(pos, saved, nil)))
+	// A saved record is its own cleanup slot. It cannot grow again.
+	c.growing[saved] = saved
+	c.deferredDrops = append(c.deferredDrops, saved)
+	if c.retainedSlices == nil {
+		c.retainedSlices = make(map[*ir.Name]bool)
+	}
+	c.retainedSlices[p] = true
+	pkg := typecheck.Target
+	if pkg.OwnershipSliceSaves == nil {
+		pkg.OwnershipSliceSaves = make(map[*ir.Func]map[*ir.Name]ir.OwnershipSliceSave)
+	}
+	if pkg.OwnershipSliceSaves[c.fn] == nil {
+		pkg.OwnershipSliceSaves[c.fn] = make(map[*ir.Name]ir.OwnershipSliceSave)
+	}
+	pkg.OwnershipSliceSaves[c.fn][arg] = ir.OwnershipSliceSave{Owner: p, Record: record, Slot: saved}
+	return ir.Nodes{typecheck.Stmt(ir.NewAssignStmt(pos, saved, record)), typecheck.Stmt(ir.NewAssignStmt(pos, record, nil))}
 }
 
 func (c *checker) deferredCalls() ir.Nodes {

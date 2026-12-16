@@ -72,6 +72,11 @@ func TestReplacementAudit(t *testing.T) {
 			func(g *ir.IfStmt) { g.Else[0] = drop(slot, 8) },
 			func(g *ir.IfStmt) { g.Else[0] = drop(old, 4) },
 			func(g *ir.IfStmt) { g.Else[0] = drop(a, 8) },
+			func(g *ir.IfStmt) { g.Else[0].(*ir.CallExpr).GoDefer = true },
+			func(g *ir.IfStmt) { g.Else[0].(*ir.CallExpr).KeepAlive = []*ir.Name{a} },
+			func(g *ir.IfStmt) { g.Else[0].(*ir.CallExpr).RType = drop(old, 8) },
+			func(g *ir.IfStmt) { g.Else[0].(*ir.CallExpr).DeferAt = drop(old, 8) },
+			func(g *ir.IfStmt) { g.SetInit(ir.Nodes{drop(old, 8)}) },
 			func(g *ir.IfStmt) { g.Else = append(g.Else, drop(old, 8)) },
 		} {
 			g := good()

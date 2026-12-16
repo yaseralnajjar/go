@@ -145,8 +145,8 @@ func cloneBase(x ir.Node) (nilBase, ok bool) {
 // Split a local clone into a fresh declaration and a copy or self-append
 // before lifetime inference. The new binding is invisible in its own
 // source initializer. No user expression changes order.
-func lowerLocalClones(fn *ir.Func) {
-	var converted map[*ir.Name]bool
+func lowerLocalClones(fn *ir.Func, privateCaps map[*ir.Name]bool) {
+	converted := false
 	expand := func(list ir.Nodes) ir.Nodes {
 		var result ir.Nodes
 		start := 0
@@ -179,10 +179,8 @@ func lowerLocalClones(fn *ir.Func) {
 				mk.SetTypecheck(1)
 				as.Y = mk
 				fill = ir.NewBinaryExpr(pos, ir.OCOPY, x, rhs.X)
-				if converted == nil {
-					converted = make(map[*ir.Name]bool)
-				}
-				converted[x] = true
+				privateCaps[x] = true
+				converted = true
 			case *ir.CallExpr:
 				if rhs.Op() != ir.OAPPEND || !rhs.IsDDD || len(rhs.Args) != 2 || !types.Identical(rhs.Args[0].Type(), x.Type()) {
 					continue
@@ -212,9 +210,9 @@ func lowerLocalClones(fn *ir.Func) {
 	ir.Visit(fn, func(n ir.Node) {
 		statementLists(n, func(body *ir.Nodes) { *body = expand(*body) })
 	})
-	if len(converted) != 0 {
+	if converted {
 		// Ordinary conversions may reserve extra space in the stack
 		// buffer. Only the string's bytes and length are reproducible.
-		checkAppendCapacity(fn, converted)
+		checkAppendCapacity(fn, privateCaps)
 	}
 }

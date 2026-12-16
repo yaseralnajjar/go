@@ -73,12 +73,11 @@ func eagerOperands(v ir.Node, visit func(*ir.Node) bool) bool {
 	return false
 }
 
-// valueCalls returns the call slots of an eagerly evaluated pointer-free
-// expression in lexical order. Only cross operations that cannot fail.
-// A short-circuit operand, an index, or a trapping operation would need
-// its own evaluation point. Stage nested arguments before their
-// caller, leaving other argument lists intact for normal loan checking.
-func valueCalls(stmt ir.Node) []*ir.Node {
+// valueCalls finds direct calls in evaluation order. The first result
+// identifies a short circuit: its calls may be used for planning, but
+// must never be staged as one group. A trapping operation or a nested
+// branch in an argument is left for normal operand checking.
+func valueCalls(stmt ir.Node) (*ir.Node, []*ir.Node) {
 	var calls []*ir.Node
 	var collect func(*ir.Node) bool
 	collect = func(slot *ir.Node) bool {
@@ -103,26 +102,29 @@ func valueCalls(stmt ir.Node) []*ir.Node {
 		}
 		return eagerOperands(v, collect)
 	}
-	if slot := valueOperand(stmt); slot != nil {
+	if root := logicalTerms(stmt, func(slot *ir.Node) {
+		start := len(calls)
 		if !collect(slot) {
-			return nil
+			calls = calls[:start]
 		}
-		return calls
+	}); root != nil {
+		return root, calls
+	}
+	if slot := testOperand(stmt); slot != nil {
+		if !collect(slot) {
+			return nil, nil
+		}
+		return nil, calls
 	}
 	var values ir.Nodes
 	switch n := stmt.(type) {
-	case *ir.IfStmt:
-		if !collect(&n.Cond) {
-			return nil
-		}
-		return calls
 	case *ir.AssignListStmt:
 		if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
-			return nil
+			return nil, nil
 		}
 		for _, dst := range n.Lhs {
 			if dst.Op() != ir.ONAME || !ir.IsBlank(dst) && !plainResult(dst.Type()) {
-				return nil
+				return nil, nil
 			}
 		}
 		values = n.Rhs
@@ -131,20 +133,32 @@ func valueCalls(stmt ir.Node) []*ir.Node {
 	}
 	for i := range values {
 		if !collect(&values[i]) {
-			return nil
+			return nil, nil
 		}
 	}
-	return calls
+	return nil, calls
 }
 
 // Stage every call, including infallible siblings, before committing
 // any destination. As in walk, calls precede ordinary scalar reads.
-func (c *checker) guardValue(stmt ir.Node) {
-	if len(c.signals) == 0 {
+func (c *checker) guardValue(stmt ir.Node, direct bool) {
+	frame := c.frame != nil && direct && c.handlesFault()
+	if len(c.signals) == 0 && !frame {
 		return
 	}
-	calls := valueCalls(stmt)
-	if !slices.ContainsFunc(calls, func(slot *ir.Node) bool { return c.signals.value(directTarget(*slot)) }) {
+	root, calls := valueCalls(stmt)
+	fallible := slices.ContainsFunc(calls, func(slot *ir.Node) bool { return c.signals.value(directTarget(*slot)) })
+	if root != nil {
+		// Expose each exit to the ordinary statement checker, including
+		// the allocation audit. Each side gets its own live prefix and
+		// only a completed evaluation commits the destination.
+		if (fallible || frame && implicitFault(stmt)) && (direct || c.frame == nil) {
+			body := splitLogical(c.fn, root)
+			stmt.(ir.InitNode).PtrInit().Append(c.block(body)...)
+		}
+		return
+	}
+	if !fallible {
 		return
 	}
 	for _, slot := range calls {

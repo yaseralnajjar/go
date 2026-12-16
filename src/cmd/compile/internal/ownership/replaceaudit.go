@@ -15,32 +15,45 @@ import (
 // receive the displaced generation exactly once. Every later store
 // releases its input until another registration sets the flag.
 func checkRetention(g *ir.IfStmt, slots map[*ir.Name]ir.Node, retained map[*ir.Name]retainedOwner) *ir.Name {
-	flag, ok := g.Cond.(*ir.Name)
-	if !ok || !flag.AutoTemp() || !flag.Type().IsBoolean() || slots[flag] != nil || len(g.Body) != 2 || len(g.Else) != 1 {
+	if len(g.Body) != 2 {
 		return nil
+	}
+	save, ok := g.Body[0].(*ir.AssignStmt)
+	if !ok {
+		return nil
+	}
+	old, ok := save.Y.(*ir.Name)
+	if !ok || !old.AutoTemp() {
+		return nil
+	}
+	root, ok := slots[old].(*ir.Name)
+	keep := retained[root]
+	if !ok || !keep.validGuard(g, old) || slots[keep.active] != nil || slots[keep.slot] != nil {
+		return nil
+	}
+	return root
+}
+
+// A replacement saves its input in a temporary before the store.
+// A retirement still has the original name. In either case the same
+// input must reach the reserved slot or the matching release.
+func (keep retainedOwner) validGuard(g *ir.IfStmt, old *ir.Name) bool {
+	flag, slot := keep.active, keep.slot
+	if flag == nil || slot == nil || slot == old || !slot.AutoTemp() || !flag.AutoTemp() ||
+		!pointer(slot.Type()) || !flag.Type().IsBoolean() || !types.Identical(old.Type(), slot.Type()) ||
+		len(g.Init()) != 0 || g.Cond != flag || len(g.Body) != 2 || len(g.Else) != 1 {
+		return false
+	}
+	save, ok := g.Body[0].(*ir.AssignStmt)
+	if !ok || save.Def || len(save.Init()) != 0 || save.X != slot || save.Y != old {
+		return false
 	}
 	clear, ok := g.Body[1].(*ir.AssignStmt)
 	if !ok || clear.Def || len(clear.Init()) != 0 || clear.X != flag || clear.Y == nil ||
 		len(clear.Y.Init()) != 0 || !ir.IsConst(clear.Y, constant.Bool) || ir.BoolVal(clear.Y) {
-		return nil
+		return false
 	}
-	save, ok := g.Body[0].(*ir.AssignStmt)
-	if !ok || save.Def || len(save.Init()) != 0 {
-		return nil
-	}
-	slot, ok := save.X.(*ir.Name)
-	if !ok || !slot.AutoTemp() || slots[slot] != nil || !pointer(slot.Type()) {
-		return nil
-	}
-	old, ok := save.Y.(*ir.Name)
-	if !ok || !old.AutoTemp() || !types.Identical(old.Type(), slot.Type()) {
-		return nil
-	}
-	root, ok := slots[old].(*ir.Name)
-	if !ok || retained[root] != (retainedOwner{active: flag, slot: slot}) || !staticFree(g.Else[0], old, old.Type().Elem().Size()) {
-		return nil
-	}
-	return root
+	return staticFree(g.Else[0], old, old.Type().Elem().Size())
 }
 
 // verifyReplacement interprets the emitted block independently of the

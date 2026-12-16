@@ -30,9 +30,11 @@ type fixedAudit struct {
 	returning    *ir.ReturnStmt
 	epilogue     epilogue
 	owners       map[*ir.Name]frameOwner
-	containers   map[*ir.AssignStmt]*ir.Name // map or growing slice declaration
-	storage      map[*ir.Name]*ir.Name       // growing slice to allocation record
-	records      map[*ir.Name]*ir.AssignStmt // allocation record to initializer
+	containers   map[*ir.AssignStmt]*ir.Name        // map or growing slice declaration
+	storage      map[*ir.Name]*ir.Name              // growing slice to allocation record
+	saves        map[*ir.Name]ir.OwnershipSliceSave // saved argument to verified allocation
+	savedSlots   map[*ir.Name]*ir.Name              // slot to original backing record
+	records      map[*ir.Name]*ir.AssignStmt        // allocation record to initializer
 	statements   map[ir.Node]ir.Node
 	views        map[*ir.Name]viewBinding
 	selections   map[*ir.Name]*joinedLoan // rebinding among stable frame allocations
@@ -58,6 +60,10 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 				report(fn, "list audit: "+reason)
 				continue
 			}
+		}
+		if len(pkg.OwnershipSliceSaves[fn]) > 0 && !verifySliceSaves(pkg, fn) {
+			report(fn, "frame audit: invalid retained slice storage")
+			continue
 		}
 		calls := pkg.OwnershipFrameCalls[fn]
 		if call := cloneWrapper(fn); call != nil && call.NoInline {
@@ -168,6 +174,20 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			}
 		}
 		a.containersIn(pkg, fn, calls)
+		if saves := pkg.OwnershipSliceSaves[fn]; len(saves) > 0 {
+			a.saves = saves
+			a.savedSlots = make(map[*ir.Name]*ir.Name)
+			for arg, b := range saves {
+				def, _ := b.Owner.Defn.(*ir.AssignStmt)
+				if def == nil || a.owners[b.Owner].def != def && a.containers[def] != b.Owner ||
+					a.storage[b.Owner] != b.Record || a.records[b.Record] == nil || a.records[b.Slot] != nil ||
+					arg.Addrtaken() || !types.Identical(arg.Type(), b.Owner.Type()) {
+					a.fail(arg, "invalid saved frame allocation")
+					break
+				}
+				a.savedSlots[b.Slot] = b.Record
+			}
+		}
 		a.verifyLifetimes(fn)
 		if a.problem != "" {
 			report(a.at, "frame audit: "+a.problem)
@@ -176,7 +196,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		if base.Errors() != 0 {
 			continue
 		}
-		if optimize {
+		if optimize && len(a.saves) == 0 {
 			ir.WithFunc(fn, func() {
 				a.scalarize(fn)
 				a.shareReturns(fn)
@@ -439,7 +459,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		case *ir.BlockStmt:
 			return a.children(n, s.List)
 		case *ir.IfStmt:
-			if record := sliceRelease(n); record != nil && a.records[record] != nil {
+			if record := sliceRelease(n); record != nil && (a.records[record] != nil || a.savedSlots[record] != nil) {
 				return true // flow matches the entire guarded release at its edge
 			}
 			return a.children(n, s.Body, s.Else)
@@ -531,6 +551,9 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		a.fail(n, "view of owned storage escapes")
 		return false
 	}
+	if p, ok := n.(*ir.Name); ok && len(a.saves) != 0 && a.savedUse(p, parent) {
+		return a.problem == ""
+	}
 	if p, ok := n.(*ir.Name); ok && a.records[p] != nil {
 		if parent != a.records[p] {
 			a.fail(n, "unexpected access to slice allocation record")
@@ -560,6 +583,13 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		if _, decl := parent.(*ir.Decl); !decl && !a.defined[p] {
 			a.fail(n, "owner used before acquisition")
 			return false
+		}
+		if as, ok := parent.(*ir.AssignListStmt); ok && len(a.saves) != 0 {
+			for arg, b := range a.saves {
+				if b.Owner == p && a.savedArgument(as, arg, p) {
+					return true
+				}
+			}
 		}
 		if allowedFrameUse(p, parent, a.owners[p].def) || a.viewSource(n, parent) {
 			return true
@@ -662,6 +692,62 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 	return !ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return !a.uses(child, n) })
 }
 
+// savedUse recognizes the exact copies, transfers and calls that
+// operate on a deferred header. No user variable names these slots.
+func (a *fixedAudit) savedUse(p *ir.Name, parent ir.Node) bool {
+	if b := a.saves[p]; b.Owner != nil {
+		switch x := parent.(type) {
+		case *ir.AssignStmt:
+			if x.X == p && x.Y == nil && !x.Def && len(x.Init()) == 0 {
+				return true
+			}
+		case *ir.AssignListStmt:
+			if a.savedArgument(x, p, b.Owner) {
+				return true
+			}
+		case *ir.CallExpr:
+			if frameBorrowArg(x, p) {
+				return true
+			}
+		}
+		a.fail(p, "saved frame argument escapes its call")
+		return true
+	}
+	if as, ok := parent.(*ir.AssignStmt); ok && a.records[p] != nil && len(as.Init()) == 0 && !as.Def {
+		// verifySliceSaves checks the complete transfer and the
+		// corresponding clear as one operation on every path.
+		dst, _ := as.X.(*ir.Name)
+		if a.savedSlots[dst] == p && as.Y == p {
+			return true
+		}
+		if as.X == p && as.Y == nil {
+			for _, record := range a.savedSlots {
+				if record == p {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
+}
+
+func (a *fixedAudit) savedArgument(as *ir.AssignListStmt, arg, owner *ir.Name) bool {
+	if as.Op() != ir.OAS2 || len(as.Lhs) != len(as.Rhs) || a.owners[owner].def != nil && !a.defined[owner] {
+		return false
+	}
+	for i, x := range as.Rhs {
+		if x == owner {
+			dst, _ := as.Lhs[i].(*ir.Name)
+			if a.saves[dst].Owner != owner {
+				return false
+			}
+		}
+	}
+	i := slices.Index(as.Lhs, ir.Node(arg))
+	return i >= 0 && as.Rhs[i] == owner
+}
+
 func (a *fixedAudit) free(n ir.Node, p *ir.Name) bool {
 	if p.Type().IsString() {
 		return releasedString(n) == p
@@ -712,11 +798,8 @@ func (a *fixedAudit) returnedSnapshot(ret *ir.ReturnStmt, body ir.Nodes) *ir.Nam
 
 // Neither the address nor the size may carry additional evaluation.
 func staticFree(n ir.Node, p *ir.Name, bytes int64) bool {
-	if borrowRuntimeCall(n) != "ownershipFree" {
-		return false
-	}
-	call := n.(*ir.CallExpr)
-	if len(call.Init()) != 0 || len(call.Args) != 2 {
+	call, ok := n.(*ir.CallExpr)
+	if !ok || !directFree(call) {
 		return false
 	}
 	sig := call.Fun.Type()
@@ -928,17 +1011,33 @@ func (a *fixedAudit) loop(label *types.Sym, body ir.Nodes, live []*ir.Name) {
 // obligations. firstFree prevents skipping a duplicate release before the
 // matched suffix. An ordinary clear may be repeated and reused by the user.
 func (a *fixedAudit) releases(body ir.Nodes, live []*ir.Name, firstFree int, at ir.Node) {
-	start := len(body) - len(live)
-	if start < 0 || firstFree >= 0 && firstFree < start {
-		a.fail(at, "incorrect release count at scope exit")
-		return
-	}
-	for i, p := range live {
-		n := body[len(body)-1-i]
-		if !a.free(n, p) {
-			a.fail(n, "incorrect release address, order or size")
+	// Saved records have path-dependent lifetimes. Their guards
+	// were verified on the forward graph. Match every remaining
+	// release against the ordinary frame stack without reordering.
+	end := len(body)
+	skipSaved := func() {
+		if len(a.savedSlots) == 0 || firstFree < 0 {
 			return
 		}
+		for end > firstFree && a.savedSlots[sliceRelease(body[end-1])] != nil {
+			end--
+		}
+	}
+	for _, p := range live {
+		skipSaved()
+		if end == 0 {
+			a.fail(at, "incorrect release count at scope exit")
+			return
+		}
+		end--
+		if !a.free(body[end], p) {
+			a.fail(body[end], "incorrect release address, order or size")
+			return
+		}
+	}
+	skipSaved()
+	if firstFree >= 0 && firstFree < end {
+		a.fail(at, "incorrect release count at scope exit")
 	}
 }
 

@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v88 | Required for wider use |
+| Area | Available in v96 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -55,6 +55,16 @@ The [Linux CI run for v76](https://github.com/yaseralnajjar/go/actions/runs/4973
 The [Linux CI run for v77](https://github.com/yaseralnajjar/go/actions/runs/49750957693) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [acadff19](https://github.com/yaseralnajjar/go/commit/acadff19fcbc0802d014f64d5c3e73f83478b4dd). Later revisions require their own runs.
 
 The [Linux CI run for v79](https://github.com/yaseralnajjar/go/actions/runs/49768368744) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [5304c293](https://github.com/yaseralnajjar/go/commit/5304c293d8fbd0d7e5e72ec7766ba438205fd91d). Later revisions require their own runs.
+
+The [Linux CI run for v88](https://github.com/yaseralnajjar/go/actions/runs/49801052365) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [ca43fc0d](https://github.com/yaseralnajjar/go/commit/ca43fc0d8204b6bc2020a23c5107d9968d784f6d). Later revisions require their own runs.
+
+**Ownership archive v96.** A [saved view](CHECKING.md#keeping-a-view-across-append) can outlive two growths of the same slice. The compiler keeps each displaced allocation until its last reader finishes. It rejects transformations that could change observable aliasing. The [independent check](slicesave.go) follows the saved release obligation and subsequent reads in the lowered program. [Worker tests](worker_slice_linux_amd64_test.go) exercise cancellation with a live view.
+
+A [deferred reader](CHECKING.md#retaining-a-deferred-argument) can use an old slice, child pointer or fixed-key map entry across a replacement. [Traces](retirement_linux_amd64_test.go) check reclamation after registered and skipped calls. The [generated tests](testdata/guards/defergrowth_test.go) matched 1,080 ordinary traces under each of five flag combinations.
+
+A [short-circuit expression](CHECKING.md#short-circuit-evaluation-and-recovery) preserves the evaluation order of calls that can panic. [Generated inputs](testdata/guards/logical_test.go) matched 4,096 ordinary traces in each of three configurations. [Nested initializers](initpure_test.go) share a checked body while retaining a separate check of every argument. The [hash workload](testdata/compat/guardhash.go) checks recovery and data processing together.
+
+Versions 89 through 95 were development builds. The first full runs found four outdated rejection tests. Both compiler profiles reran every test in the three affected files after updating the fixtures. The combined inventory covers 10,887 passing tests and subtests per profile without skips. [Receiver tests](namedreceiver_test.go) check both the inlining rejection and the result with inlining disabled. [Method tests](method_test.go) check which writes reach a retained slice and reject overlapping arguments. [Size tests](sized_test.go) compare old and new slices across a forced growth and reject indexing beyond the saved length. All 222 checked benchmarks ran at four GOAMD64 levels. The 888 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v96-results.json) accepted 175 of 176 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v88.** [Deferred reads](CHECKING.md#retaining-a-deferred-argument) keep a displaced owner alive only when registration succeeded. In the [retention workload](testdata/bench/retain/main.go), two readers span a million replacements. The [ledger](ledger_linux_amd64_test.go) verifies each release and a peak of four live objects. The compiler distinguishes a temporary array borrow from a transfer across a loop edge. Generated cleanup invalidates outstanding borrows without extending the lifetime inferred from source uses.
 

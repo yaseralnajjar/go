@@ -75,7 +75,7 @@ func TestRejectImportedValues(t *testing.T) {
 		{"stored", guarded + "f:=leaf.Next;_=f(1)"},
 		{"deferred result", guarded + "defer leaf.Next(1)"},
 		{"spawn", guarded + "go leaf.Check(1)"},
-		{"conditional", guarded + "n:=1;_=n==0 && leaf.Next(1)>0"},
+		{"late conditional", "n:=1;_=n==0 && leaf.Next(1)>0;" + guarded},
 	})
 }
 

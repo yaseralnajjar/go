@@ -34,6 +34,13 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 	prefix := make(map[*ir.SliceExpr]bool)
 	shortens := make(map[*ir.Name]bool)
 	exposed := make(map[*ir.Name]bool)
+	// Even without cap, a write after append can reveal whether
+	// the old and new headers still refer to the same array.
+	for arg, b := range typecheck.Target.OwnershipSliceSaves[fn] {
+		if !arg.AutoTemp() {
+			exposed[b.Owner] = true
+		}
+	}
 	borrower := make(map[*ir.Name]ir.Node)
 	expose := func(n ir.Node, call ir.Node, observes bool) {
 		for {

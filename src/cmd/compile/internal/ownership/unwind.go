@@ -60,7 +60,12 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 			}
 			var visit func(ir.Node, ir.Node, ir.Node) bool
 			visit = func(n, parent, outer ir.Node) bool {
-				for _, slot := range valueCalls(n) {
+				site := n
+				if loop, ok := n.(*ir.ForStmt); ok && loop.Cond != nil {
+					site = loopTest(loop)
+				}
+				_, calls := valueCalls(site)
+				for _, slot := range calls {
 					staged[(*slot).(*ir.CallExpr)] = true
 				}
 				if name, ok := n.(*ir.Name); ok && name.Class == ir.PFUNC && allowed[name.Func] {

@@ -464,15 +464,8 @@ func logicalResult(stmt ir.Node) ir.Node {
 			value = n.Y
 		}
 	}
-	for expr := value; expr != nil && len(expr.Init()) == 0; {
-		switch expr.Op() {
-		case ir.OANDAND, ir.OOROR:
-			return value
-		case ir.ONOT:
-			expr = expr.(*ir.UnaryExpr).X
-		default:
-			return nil
-		}
+	if logicalOperand(&value) != nil {
+		return value
 	}
 	return nil
 }

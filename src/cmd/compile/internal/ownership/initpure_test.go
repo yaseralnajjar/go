@@ -1,0 +1,71 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import "testing"
+
+const initializerLeaf = `package leaf
+type Reader interface{Read()int}
+type node struct{fn func()int; value int}
+func (n *node)Read()int{return n.fn()+n.value}
+func source()int{println("source");return 2}
+func box(f func()int, v int)Reader{return &node{f,v}}
+func pair(x int)Reader{return box(source,x*3+2)}
+func wrap(x int)Reader{return pair(x-1)}
+func mark(n int)int{println(n);return n}
+var first=mark(1)
+`
+const initializerTail = `
+var last=mark(3)
+func init(){println("init")}
+func Sum()int{return first+last}
+`
+const initializerMain = `package main
+import "example.org/check/leaf"
+func main(){if leaf.Sum()==4{println("ok")}}
+`
+
+func TestNestedInitializers(t *testing.T) {
+	for _, decl := range []string{
+		"var Unused=wrap(2)",
+		"var Unused=[]Reader{wrap(2),wrap(3),pair(4)}",
+		"var Unused=map[int]Reader{1:wrap(3),2:pair(4)}",
+		"func identity(r Reader)Reader{return r};var Unused=identity(identity(wrap(first)))",
+		"func argument()int{return 3};var Unused=wrap(argument())",
+	} {
+		t.Run(decl, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", initializerLeaf+decl+initializerTail)
+			write(t, dir, "main.go", initializerMain)
+			checkProfiles(t, dir, "1\n3\ninit\nok\n")
+		})
+	}
+}
+
+func TestNestedInitializerReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl string }{
+		{"cached call", "var A=wrap(1);var B=wrap(mark(2))"},
+		{"nested effect", "func call()Reader{return wrap(mark(2))};var A=call()"},
+		{"hidden effect", "func call()Reader{return box(source,source())};var A=call()"},
+		{"unused argument", "func discard(x int)Reader{return pair(3)};var A=discard(mark(2))"},
+		{"panic", "func fail()int{panic(1)};var A=pair(fail())"},
+		{"division", "func ratio(v int)int{return 1/v};var A=wrap(ratio(0))"},
+		{"negative shift", "func shift(v int)int{return 1<<v};var A=wrap(shift(-1))"},
+		{"bounds", "func at(v int)int{return [1]int{1}[v]};var A=wrap(at(1))"},
+		{"self recursion", "func recurse()Reader{return recurse()};var A=recurse()"},
+		{"mutual recursion", "func f()Reader{return g()};func g()Reader{return f()};var A=f()"},
+		{"indirect", "func apply(f func(int)Reader)Reader{return f(2)};var A=apply(wrap)"},
+		{"read in init", "var A=wrap(1);func init(){_=A}"},
+		{"read through alias", "var A=wrap(1);var B=A;func init(){_=B}"},
+		{"write in init", "var A=wrap(1);func init(){A=nil}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", initializerLeaf+tc.decl+initializerTail)
+			write(t, dir, "main.go", initializerMain)
+			rejectProfiles(t, dir)
+		})
+	}
+}

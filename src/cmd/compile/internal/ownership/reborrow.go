@@ -15,7 +15,8 @@ import (
 // source is needed again and the copy never needs an independent owner.
 // The forward checker still requires the source to be live at the copy.
 // No changes to evaluation order or to the pointer representation are needed.
-func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*ir.Name]loan {
+func (ck *checker) inferReborrows() map[*ir.Name]loan {
+	fn, owners, effects := ck.fn, ck.ownerSlots, ck.effects
 	type candidate struct {
 		place             loan
 		needed, overlap   bool
@@ -181,11 +182,19 @@ func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*i
 	// Every other use requires exclusive access to its interval.
 	// Replacing the original slot invalidates the entire generation.
 	// The defining copy itself is the one permitted access to the root.
+	var single map[*ir.AssignStmt]bool
 	for x, uses := range g.uses {
 		alias := copies[x]
 		if view(x.Type()) {
 			if alias != nil && alias.first == x {
-				alias.overlap = g.invalidatesView(x, alias.place.root)
+				root := alias.place.root
+				if g.invalidatesView(x, root) {
+					if single == nil {
+						single = singleViewDefs(fn)
+					}
+					def, _ := x.Defn.(*ir.AssignStmt)
+					alias.overlap = !single[def] || !ck.saveAcrossGrowth(def, x, root)
+				}
 			}
 			continue
 		}
@@ -236,6 +245,38 @@ func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*i
 		}
 	}
 	return loans
+}
+
+// A branch may skip a view. A loop can bind the same header more
+// than once, so it still requires the ordinary last-use proof.
+func singleViewDefs(fn *ir.Func) map[*ir.AssignStmt]bool {
+	single := make(map[*ir.AssignStmt]bool)
+	var scope lexicalScope
+	scope.walk(fn.Body, func(n ir.Node, block *lexicalScope) {
+		if as, ok := n.(*ir.AssignStmt); ok && !block.repeated && as.Def && as.X != nil && view(as.X.Type()) {
+			single[as] = true
+		}
+	})
+	return single
+}
+
+// Keep the original generation through the common cleanup. The owner
+// must live in the outer frame even when the binding is conditional.
+func (c *checker) saveAcrossGrowth(def *ir.AssignStmt, x, root *ir.Name) bool {
+	if root.Class != ir.PAUTO || c.promoted[root] != localSlice {
+		return false
+	}
+	if _, ok := c.growing[root]; !ok || c.frame != nil && c.frame[root] == nil {
+		return false
+	}
+	if !directSliceView(def, x, root) {
+		return false
+	}
+	if c.savedViews == nil {
+		c.savedViews = make(map[*ir.AssignStmt]*ir.Name)
+	}
+	c.savedViews[def] = root
+	return true
 }
 
 // A slice grants access up to its capacity. Only a full slice

@@ -54,10 +54,10 @@ func TestRejectRecordSlice(t *testing.T) {
 		{"captured", "f:=func()int{return len(p.Data)};_=f()"},
 		{"replace live view", "p.Data=append(p.Data,2);v:=p.Data;p=new(Item);_=head(v)"},
 		{"replace child view", "p.Next=new(Item);p.Next.Data=append(p.Next.Data,2);v:=p.Next.Data;p=new(Item);_=head(v)"},
-		{"replace deferred", "p.Data=append(p.Data,2);defer head(p.Data);p=new(Item)"},
+		{"replace deferred", "p.Data=append(p.Data,2);v:=p.Data;defer head(p.Data);p=new(Item);_=head(v)"},
 		{"replace borrowed", "p.Data=append(p.Data,2);p=&Item{Data:p.Data};_=head(p.Data)"},
 		{"double grow", "p.Data=append(p.Data,3);v:=p.Data;p.Data=append(p.Data,7);_=head(v)"},
-		{"deferred", "defer head(p.Data);p.Data=append(p.Data,7)"},
+		{"deferred", "defer head(p.Data);for range p.Data{p.Data=append(p.Data,7)}"},
 		{"traversal", "for range p.Data{p.Data=append(p.Data,7)}"},
 		{"return borrow", "q:=func()[]byte{return p.Data};_=q()"},
 	} {

@@ -208,7 +208,7 @@ A copy such as `q := p` can borrow a pointer to a scalar array. For example, `q[
 
 [Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. A write through a borrowed pointer requires exclusive access for its live interval. Reads can coexist when every overlapping use through the borrow is a scalar load or a [verified read-only argument](sharedread.go). Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
 
-A local slice view borrows its source. Its capacity determines the overlap check for a call. The compiler looks for a prior append on any path to the view, including loop backedges. If an append could replace a dynamically allocated buffer while the view is live, compilation fails. The initial stack buffer remains valid across growth. [Length and capacity facts](extent.go) cover constant-size allocations, self-appends in the declaring block, constant slice bounds and length guards on either edge of a branch. Unknown bounds keep Go's checks.
+A local slice view borrows its source. Its capacity determines the overlap check for a call. The compiler looks for a prior append on any path to the view, including loop backedges. If the view outlives an append that could replace a dynamic allocation, the compiler must prove it can retain the old array through the read. The initial stack buffer remains valid across growth. [Length and capacity facts](extent.go) cover constant-size allocations, self-appends in the declaring block, constant slice bounds and length guards on either edge of a branch. Unknown bounds keep Go's checks.
 
 A [chain of local views](viewchain_test.go) can mix header copies, ordinary slice expressions and calls that return a checked projection. The checker measures length relative to the preceding header and resolves each borrow's byte interval relative to the original allocation. In this example the last two pointers select elements 2 and 3 of the same array.
 
@@ -967,6 +967,8 @@ for range n {
 
 The pointer owner must have an independent function cleanup slot. The replacement may run inside a loop. Registering the pointer argument inside that loop, moving a pinned owner and replacing an array during an active range remain outside this rule. The [independent check](replaceaudit.go) verifies the save, flag reset and release paths. [Native traces](deferowner_linux_amd64_test.go) cover repeated destinations, skipped registrations, early exits, failed acquisition, recovery and cancellation. The [allocation ledger](ledger_linux_amd64_test.go) checks every generation in a [million replacements](testdata/bench/retain/main.go) with two deferred reads. At most four eight-byte objects are live together.
 
+A deferred reader can also hold a displaced [record field or fixed-key entry](ownerslot.go). The [retirement tests](retirement_test.go) cover repeated replacement, deletion and clearing. The original pointer remains readable by the deferred call. Removing the entry still prevents a subsequent lookup from reading it as a live owner.
+
 ## Temporary owners
 
 For multiple inputs, [strings.Join](../../../../strings/ownership.go) computes the total length before allocating. The capacity hint is capped at the checked allocation limit. Appends still check capacity, and the final conversion transfers the private backing store to the string. Empty and single-element lists need no new storage.
@@ -991,6 +993,12 @@ The first two calls to `cell` run from left to right. Both results stay live thr
 Direct calls returning fresh pointers, owned strings, fixed slices and checked clones can stand alone or be assigned to a blank. A direct call with a scalar result or no result can borrow multiple fresh arguments. [Operand planning](operand.go) preserves call order across scalar arguments. In `combine(cell(1), read(cell(2)), cell(3))`, the first owner survives both subsequent arguments. The call to `read` releases its temporary before `cell(3)` runs. Only the computed scalar leaves the nested scope. Ordinary variable reads stay in the original expression.
 
 [Tests](operand_test.go) cover arithmetic, direct dereferences, length and capacity, nested calls, simple conditions, multiple returns and parallel assignments to scalar names. A failed right side leaves the original destinations intact. For an outer `&&` or `||`, the compiler evaluates the second operand and its cleanup only along the selected branch. An indexed read of a fresh slice or string can be the entire scalar right side. An enclosing expression may also use a constant index into a fresh fixed slice when its certificate proves the index below the length. A larger capacity grants no additional reads. The planner stops at a possible trap or an unknown evaluation order. Loop posts, deferred calls and goroutine launches have separate checks. [Examples](discard_test.go) · [Release tests](discard_linux_amd64_test.go)
+
+## Short-circuit evaluation and recovery
+
+The [logical expression pass](logical.go) evaluates eligible Boolean expressions in a branch, a loop condition, a plain assignment or a single return. Each completed operand writes one private Boolean. The next branch reads it before deciding whether to evaluate another operand. A failing call transfers control to cleanup before the enclosing assignment can change its destination. A loop checks its condition again after the post statement, including on a continue edge.
+
+The [generated programs](testdata/guards/logical_test.go) record the order of calls and the result observed after recovery. Varying the failing call independently from the Boolean inputs checks that a skipped operand cannot raise a panic. The [loop workload](testdata/bench/guardloop/main.go) checks normal termination and recovery in the same run.
 
 ## Allocating an initialized value
 
@@ -1047,6 +1055,29 @@ The [replacement benchmark](testdata/bench/replace/main.go) performs one million
 | Compiler invocation | 10.91 / 10.40 ms | 11.60 / 10.85 ms |
 
 These runs include startup and the effect of different runtime sizes. The package compiler timing excludes linking. The RSS sampler can miss short peaks. Reproduce from the repository root on an available CPU with `GOMAXPROCS=1 GOAMD64=v1 CGO_ENABLED=0 GOFLAGS=-buildvcs=false taskset -c 0 python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py bin/go --workload replace --samples 51`. [First run](testdata/bench/results/linux-amd64-v5-replace.json) · [Repeat](testdata/bench/results/linux-amd64-v5-replace-repeat.json)
+
+## Keeping a view across append
+
+```go
+var s []int
+s = append(s, 1, 2, 3, 4, 5, 6, 7, 8)
+v := s[1:3]
+s = append(s, s...)
+s[1] = 42
+println(v[0])
+```
+
+Here the first allocation holds eight integers. The second append outgrows it, so the view reads 2. If the slice had spare capacity for the second append, both headers would still address the same array and the view would read 42.
+
+The [backward walk](reborrow.go) includes reads through derived headers. If the last read precedes growth, the compiler needs no extra cleanup slot. Otherwise a header declared once in a function, block or branch can keep the array alive. The source must be a live function-scope owner. A verified projection helper can supply the view, including through [generic wrappers](viewgrowth_test.go). A skipped branch leaves the slot empty. A repeated declaration in a loop still requires the ordinary last-use proof. A view declared before the loop can survive many appends.
+
+The [transfer](defer.go) copies the two-word release record into an empty slot and clears the current record. It does not copy elements. Another reader of the same generation saves an empty record. If an append actually grows the slice, its new allocation acquires the current record. The original allocation remains live through pending deferred calls, including during recovery. A direct deferred argument uses the same transfer after all arguments have been evaluated.
+
+Rust's [drop elaboration](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/elaborate_drops.rs#L165-L188) distinguishes cleanup that always runs from cleanup that needs a flag because only some paths initialize a place. For these Go slices the release record already carries that information. Its nil base means the slot has nothing to free. The slice itself can still be nonempty.
+
+The [independent verifier](slicesave.go) follows each saved slot through the lowered branches and loops. It verifies that the copy and clear cannot be split by a control transfer. It follows projections and rejects a read through a sibling or descendant after release. [Mutation tests](slicesave_test.go) exercise this check without running the source checker. [Mapping traces](framesave_linux_amd64_test.go) and [cancellation tests](worker_slice_linux_amd64_test.go) check release order on actual exits.
+
+A conversion such as `b := []byte(s)` can reserve more space than a fresh slice of the same length. A view can reveal the difference through a write after append. A checked append helper can also change the capacity policy by moving growth to its caller. The [growth check](slice.go) rejects a retained alias across either transformation. A reader that finishes before growth remains eligible. [Differential tests](testdata/guards/defergrowth_test.go) compare nil slices, literals and constant-size allocations against the ordinary compiler under five combinations of flags.
 
 ## Following a slice cursor
 
@@ -1374,7 +1405,7 @@ A failure during a parallel assignment releases earlier fresh results in reverse
 
 Recursive calls can propagate a fault when the [stack check](recursion.go) proves descent and the [call graph](unwind.go) proves protection. Each member must test the same integer parameter type at entry, stop at the base case and strictly decrease that parameter on every recursive edge. A disconnected cycle or a second unprotected caller cannot establish a handler. The failure signal propagates to each caller until a registered handler cuts the path. Each activation runs its defers and releases its own allocations. The [graph fuzzer](unwindgraph_test.go) compares the analysis with transitive closure. [Native tests](recursion_linux_amd64_test.go) trace unwinding through a growing stack.
 
-For one or more pointer-free results the [compiler](unwindvalue.go) adds a final failure bit. It evaluates nested calls in source order for supported arithmetic, comparisons and eager argument expressions. It stops at the first failure. Calls behind a short-circuit operator and calls nested under potentially trapping operations still require a separate statement. A direct assignment or return stores all results in temporaries and checks the bit before writing any destination. A [standalone call](discard_test.go) also checks failure when the caller discards every value. An escaping panic leaves the original variables intact, even for repeated destinations. The [independent check](unwindvalue_test.go) rejects missing or reversed guards, repeated slots, mismatched types and reads of a failed result. [Tuple tests](unwindparallel_test.go) cover calls that forward a result through several frames and implicit division faults.
+For one or more pointer-free results the [compiler](unwindvalue.go) adds a final failure bit. It evaluates nested calls in source order for supported arithmetic, comparisons and eager argument expressions. It stops at the first failure. A [short-circuit operand](#short-circuit-evaluation-and-recovery) can have its own failure edge. Calls nested under potentially trapping operations still require a separate statement. A direct assignment or return stores all results in temporaries and checks the bit before writing any destination. A [standalone call](discard_test.go) also checks failure when the caller discards every value. An escaping panic leaves the original variables intact, even for repeated destinations. The [independent check](unwindvalue_test.go) rejects missing or reversed guards, repeated slots, mismatched types and reads of a failed result. [Tuple tests](unwindparallel_test.go) cover calls that forward a result through several frames and implicit division faults.
 
 For `p, result = cell(*p+1), adjust(i)`, the [replacement plan](replace.go) stages the new allocation before calling `adjust`. If that call fails, the handler still sees the old `p` and `result`. The caller releases the temporary allocation. Side effects of completed calls remain visible. A parallel assignment or return with several scalar calls also stages the results until all calls succeed. [Evaluation order](unwindparallel_test.go) · [Rollback traces](unwind_linux_amd64_test.go) · [Verifier mutations and fuzzing](replaceaudit_test.go)
 

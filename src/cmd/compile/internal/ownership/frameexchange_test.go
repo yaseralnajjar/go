@@ -8,6 +8,7 @@ import "testing"
 
 func TestWorkerFrameExchange(t *testing.T) {
 	for _, tc := range []struct{ name, body, driver string }{
+		{"borrow across growth", `s:=leaf.New();v:=s[:];ch<-len(s);s=append(s,1);ch<-int(leaf.Sum(v))`, "if <-ch!=7|| <-ch!=0{return}"},
 		{"factory", `s:=leaf.New();ch<-len(s)`, `if <-ch!=7{return}`},
 		{"receive", `s:=leaf.New();i:=<-ch;s[0]=leaf.Word(i);ch<-int(leaf.Sum(s))`, `ch<-42;if <-ch!=42{return}`},
 		{"grow", `s:=leaf.New();for i:=range 8300{s=append(s,leaf.Word(i))};ch<-len(s);<-ch;ch<-int(leaf.Sum(s))`, `if <-ch!=8307{return};ch<-1;if <-ch!=8300*8299/2%65536{return}`},
@@ -28,7 +29,7 @@ func main(){ch:=make(chan int);go worker(ch);`+tc.driver+`;println("pass")}`)
 
 func TestWorkerFrameReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"borrow across growth", `s:=leaf.New();v:=s[:];ch<-len(s);s=append(s,1);ch<-int(leaf.Sum(v))`},
+		{"loop view", `s:=leaf.New();for range 2{v:=s[:];ch<-len(s);s=append(s,1);ch<-int(leaf.Sum(v))}`},
 		{"reassign", `s:=leaf.New();ch<-len(s);s=leaf.New();ch<-len(s)`},
 		{"send address", `s:=leaf.New();ch<-&s[0]`},
 		{"spawn", `s:=leaf.New();go func(){ch<-len(s)}()`},

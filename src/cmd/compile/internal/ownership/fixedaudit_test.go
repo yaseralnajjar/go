@@ -536,6 +536,87 @@ func TestSliceStorageAudit(t *testing.T) {
 			}
 		})
 	}
+	// The same frame now lends the array to a deferred argument.
+	// The forward proof tracks both records. The frame proof checks
+	// which allocation and argument each instruction actually names.
+	for _, mutation := range []string{"valid", "wrong input", "wrong argument", "before capture", "without transfer", "without clear", "hidden clear", "wrong slot", "extra seed", "early drop", "duplicate drop", "missing current", "missing saved", "escaped header"} {
+		t.Run("saved "+mutation, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("saved"), types.NewSignature(nil, nil, nil))
+			arg := ir.NewNameAt(pos, pkg.Lookup("arg"), s.Type())
+			arg.SetAutoTemp(true)
+			for _, x := range []*ir.Name{s, record, other, arg} {
+				x.Curfn, x.Class = fn, ir.PAUTO
+			}
+			init := ir.NewAssignStmt(pos, record, nil)
+			birth := ir.NewAssignStmt(pos, s, nil)
+			birth.SetInit(ir.Nodes{init})
+			s.Defn = birth
+			addr := ir.NewUnaryExpr(pos, ir.OSPTR, s)
+			addr.SetType(ptr)
+			seed := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{field(record, base), field(record, size)}, ir.Nodes{addr, ir.NewUintptr(pos, 17)})
+			save := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{arg}, ir.Nodes{s})
+			move := ir.NewAssignStmt(pos, other, record)
+			clear := ir.NewAssignStmt(pos, record, nil)
+			reader := ir.NewFunc(pos, pos, pkg.Lookup("read"), types.NewSignature(nil, []*types.Field{types.NewField(pos, nil, s.Type())}, nil))
+			read := ir.NewCallExpr(pos, ir.OCALLFUNC, reader.Nname, ir.Nodes{arg})
+			drop := func(r *ir.Name) ir.Node {
+				data := field(r, base)
+				release := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{data, field(r, size)})
+				test := ir.NewBinaryExpr(pos, ir.ONE, data, ir.NewNilExpr(pos, ptr))
+				return ir.NewIfStmt(pos, test, ir.Nodes{release}, nil)
+			}
+			body := ir.Nodes{ir.NewAssignStmt(pos, other, nil), birth, seed, save, move, clear, read, drop(other), drop(record)}
+			switch mutation {
+			case "wrong input":
+				save.Rhs[0] = foreign
+			case "wrong argument":
+				save.Lhs[0] = foreign
+			case "before capture":
+				body[3], body[4] = body[4], body[3]
+			case "without transfer":
+				body = slices.Delete(body, 4, 6)
+			case "without clear":
+				body = slices.Delete(body, 5, 6)
+			case "hidden clear":
+				clear.SetInit(ir.Nodes{drop(record)})
+			case "wrong slot":
+				move.X = record
+			case "extra seed":
+				body = slices.Insert(body, 6, ir.Copy(seed))
+			case "early drop":
+				body[6], body[7] = body[7], body[6]
+			case "duplicate drop":
+				body.Append(drop(other))
+			case "missing current":
+				body = body[:8]
+			case "missing saved":
+				body = slices.Delete(body, 7, 8)
+			case "escaped header":
+				body = slices.Insert(body, 6, ir.Node(ir.NewAssignStmt(pos, foreign, arg)))
+			}
+			fn.Body = body
+			proof := map[*ir.Name]ir.OwnershipSliceSave{arg: {Owner: s, Record: record, Slot: other}}
+			target := &ir.Package{
+				OwnershipSliceSaves: map[*ir.Func]map[*ir.Name]ir.OwnershipSliceSave{fn: proof},
+				OwnershipFrameCalls: map[*ir.Func]map[*ir.CallExpr]ir.OwnershipFrameCall{fn: {read: {Owner: s}}},
+			}
+			a := fixedAudit{
+				owners:  map[*ir.Name]frameOwner{s: {def: birth, bytes: 17}},
+				storage: map[*ir.Name]*ir.Name{s: record},
+				records: map[*ir.Name]*ir.AssignStmt{record: init},
+				defined: make(map[*ir.Name]bool),
+				saves:   proof, savedSlots: map[*ir.Name]*ir.Name{other: record},
+			}
+			ok := verifySliceSaves(target, fn)
+			if ok && a.uses(fn, nil) {
+				a.flow(body, nil, true)
+			}
+			if (ok && a.problem == "") != (mutation == "valid") {
+				t.Fatalf("transfer valid %t, frame problem %q", ok, a.problem)
+			}
+		})
+	}
+
 }
 
 // A runtime termination call is allowed only on the private ordinal

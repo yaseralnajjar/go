@@ -1779,6 +1779,8 @@ def main():
                 fork, official, here / "tablehash.go", app, env)
             report["xxhash.Sum64 with conditional child launches and pointer transfers"] = compare(
                 fork, official, here / "dispatchhash.go", app, env)
+            report["xxhash.Sum64 with a short-circuit call and a recovery counter"] = compare(
+                fork, official, here / "guardhash.go", app, env)
             report["xxhash.Sum64 during recovery with a borrowed slice and map"] = compare(
                 fork, official, here / "recoverhash.go", app, env)
             report["xxhash.Sum64 with worker-owned bytes across two blocking selects"] = compare(
