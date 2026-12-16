@@ -15,7 +15,7 @@ type ownershipStringMap ownershipIntMap
 
 type ownershipStringEntry struct {
 	data  *notInHeap
-	size  int    // negative for an owned copy, positive for a literal
+	size  int    // negative for an owned copy, positive for program-lifetime bytes
 	hash  uint64 // zero denotes an unused slot
 	value uint64
 }
@@ -113,7 +113,7 @@ func ownershipStringMapLoad(m *ownershipStringMap, key string) (uint64, bool) {
 }
 
 //go:nosplit
-func (m *ownershipStringMap) slot(key string, literal bool) *ownershipStringEntry {
+func (m *ownershipStringMap) slot(key string, permanent bool) *ownershipStringEntry {
 	hash := ownershipStringHash(key)
 	if m.capacity == 0 {
 		m.grow()
@@ -130,7 +130,7 @@ func (m *ownershipStringMap) slot(key string, literal bool) *ownershipStringEntr
 	size := len(key)
 	if size != 0 {
 		src := unsafe.Pointer(unsafe.StringData(key))
-		if literal {
+		if permanent {
 			data = src
 		} else {
 			data = ownershipAlloc(uintptr(size))
@@ -144,13 +144,13 @@ func (m *ownershipStringMap) slot(key string, literal bool) *ownershipStringEntr
 }
 
 //go:nosplit
-func ownershipStringMapStore(m *ownershipStringMap, key string, value uint64, literal bool) {
-	m.slot(key, literal).value = value
+func ownershipStringMapStore(m *ownershipStringMap, key string, value uint64, permanent bool) {
+	m.slot(key, permanent).value = value
 }
 
 //go:nosplit
-func ownershipStringMapAdd(m *ownershipStringMap, key string, delta uint64, literal bool) {
-	m.slot(key, literal).value += delta
+func ownershipStringMapAdd(m *ownershipStringMap, key string, delta uint64, permanent bool) {
+	m.slot(key, permanent).value += delta
 }
 
 //go:nosplit

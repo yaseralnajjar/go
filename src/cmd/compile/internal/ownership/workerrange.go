@@ -10,6 +10,37 @@ import (
 	"math"
 )
 
+// Only the first statement in a range may launch. Its capture index
+// comes from the range, before any user code can change the key. A
+// following receive is not a join. Reserve every capture and count all
+// descendants even if a later branch exits the loop.
+func workerLaunch(n ir.Node) (*ir.GoDeferStmt, *ir.RangeStmt) {
+	loop, _ := n.(*ir.RangeStmt)
+	if loop != nil && len(loop.Body) != 0 {
+		n = loop.Body[0]
+	}
+	launch, ok := n.(*ir.GoDeferStmt)
+	if !ok || launch.Op() != ir.OGO {
+		return nil, nil
+	}
+	return launch, loop
+}
+
+// A send or receive after a launch may let workers finish before the
+// next iteration. Cache only stacks the scheduler has already retired.
+// The capture slots and logical worker IDs remain distinct.
+func workerExchangeLoop(loop *ir.RangeStmt) bool {
+	if loop == nil || len(loop.Body) < 2 {
+		return false
+	}
+	for _, stmt := range loop.Body[1:] {
+		if ir.Any(stmt, func(n ir.Node) bool { return n.Op() == ir.OSEND || n.Op() == ir.ORECV }) {
+			return true
+		}
+	}
+	return false
+}
+
 // workerIterations is shared by WaitGroup accounting and the capture
 // layout. Preserve the original range statement so Go still copies an
 // array and reads slice elements at the start of each iteration.

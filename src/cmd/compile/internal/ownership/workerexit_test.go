@@ -200,3 +200,57 @@ func TestWorkerExitHelperReject(t *testing.T) {
 		})
 	}
 }
+
+func TestChildExit(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"forwarded", `func child(c chan int){c<-9;runtime.Goexit();println("wrong")}
+func parent(c chan int){go child(c)}
+func main(){c:=make(chan int);go parent(c);if <-c==9{println("pass")}}`},
+		{"relay", `func quit(){runtime.Goexit()}
+func inner(){quit();println("wrong")}
+func child(c chan int){c<-9;inner();println("wrong")}
+func parent(c chan int){go child(c)}
+func launch(c chan int){go parent(c)}
+func main(){c:=make(chan int);go launch(c);if <-c==9{println("pass")}}`},
+		{"siblings", `func quit(){runtime.Goexit()}
+func child(c chan int){c<-20;quit();println("wrong")}
+func other(c chan int){c<-22}
+func parent(c chan int){go child(c);go other(c)}
+func main(){c:=make(chan int);go parent(c);a:=<-c;b:=<-c;if a+b==42{println("pass")}}`},
+		{"independent", `func quit(){runtime.Goexit()}
+func child(c chan int){c<-20;quit();println("wrong")}
+func parent(c chan int){go child(c);c<-22;quit();println("wrong")}
+func main(){c:=make(chan int);go parent(c);a:=<-c;b:=<-c;if a+b==42{println("pass")}}`},
+		{"conditional", `func stop(n int){if n==0{runtime.Goexit()}}
+func child(c chan int,n int){c<-n;stop(n);c<-3}
+func parent(c chan int,n int){go child(c,n)}
+func main(){c:=make(chan int);go parent(c,0);go parent(c,1);sum:=0;for range 3{sum+=<-c};if sum==4{println("pass")}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"runtime\"\n"+tc.source)
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestChildExitReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"ordinary call", "go child(c, n);child(c,n)"},
+		{"deferred call", "go child(c, n);defer child(c,n)"},
+		{"rebound argument", "n++;go child(c,n)"},
+		{"expression", "go child(c,n+1)"},
+		{"conditional", "if n>0{go child(c,n)}"},
+		{"indirect", "f:=child;go f(c,n)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "runtime"
+func child(c chan int,n int){runtime.Goexit()}
+func parent(c chan int,n int){`+tc.body+`}
+func main(){c:=make(chan int);go parent(c,1)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

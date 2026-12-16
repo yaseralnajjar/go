@@ -1568,6 +1568,39 @@ cases = {
         }""",
         'lookup("delta")==0&&lookup("ς")==1&&lookup("K")==2&&lookup("no")== -1',
     ),
+    "os.Args read in init and in a worker": (
+        "os",
+        """var count int
+        func init(){count=len(os.Args)}
+        func read(c chan int){
+            n:=0
+            for _,arg:=range os.Args{n+=len(arg)}
+            c<-n
+        }
+        func call()bool{
+            c:=make(chan int)
+            go read(c)
+            n:=<-c
+            if count!=1||len(os.Args)!=1{return false}
+            valid:=n==len(os.Args[0])
+            return valid&&n>0
+        }""",
+        "call()",
+    ),
+    "strings.Join on a borrowed table suffix": (
+        "strings",
+        """var parts=[]string{"root","a","b"}
+        func route()bool{
+            if len(parts)>1{
+                path:=parts[1:]
+                names:=path[:]
+                s:=strings.Join(names,"/")
+                return s=="a/b"
+            }
+            return false
+        }""",
+        "route()",
+    ),
     "uuid.MustParse": (
         "github.com/google/uuid", "",
         'uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8") == uuid.NameSpaceDNS',

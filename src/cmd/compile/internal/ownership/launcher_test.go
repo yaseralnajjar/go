@@ -116,3 +116,58 @@ func effect() int{println("effect");return 42}
 		})
 	}
 }
+
+func TestLauncherBranches(t *testing.T) {
+	for _, tc := range []struct{ name, tail, main string }{
+		{"guard", "if n<0{return 0};return <-c+1", "if run(41)==42 && mark(){println(42)}"},
+		{"taken", "if n>0{return <-c};return <-c+1", "if run(42)>=42 && mark(){println(42)}"},
+		{"both", "if n==42{return <-c}else{return 0}", "if !(run(42)<42) && mark(){println(42)}"},
+		{"nested", "if n<1{return 0}else if n<42{return <-c+1}else{return 2}", "if run(41)!=42||!mark(){return};println(42)"},
+		{"dead return", "return <-c;return n", "if run(42)==42&&mark(){println(42)}"},
+		{"scope", "{x:=<-c;if x<42{return 0};return x}", "if run(42)==42&&mark(){println(42)}"},
+		{"guard chain", "if n<0{return 0};if n==42{return <-c};return 1", "if run(42)==42&&mark(){println(42)}"},
+		{"sequence", "x:=<-c;if x<0{return 1};if x>0{return x};return 2", "x:=run(42);if x==42&&mark(){println(x)}"},
+		{"rebind", "if n<0{return 0};n=<-c;if n==42{return n};return 1", "n:=42;if run(n)==n&&mark(){println(n)}"},
+		{"early", "if n==42{return <-c};x:=<-c;return x-1", "if run(42)!=0||mark(){println(42)}"},
+		{"skip", "if <-c==42{return n};return 0", "if run(42)<0&&mark(){return};println(42)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func send(c chan int,n int){c<-n}
+func run(n int) int{c:=make(chan int);go send(c,n);`+tc.tail+`}
+func mark()bool{println("mark");return true}
+func main(){`+tc.main+`}`)
+			want := "mark\n42\n"
+			if tc.name == "early" || tc.name == "skip" {
+				want = "42\n"
+			}
+			checkProfiles(t, dir, want)
+		})
+	}
+}
+
+func TestLauncherBranchesReject(t *testing.T) {
+	const checkResult = "if run(42)==42{println(1)}"
+	for _, tc := range []struct{ name, tail, main string }{
+		{"right conjunction", "return <-c", "if check() && run(42)==42{println(1)}"},
+		{"right disjunction", "return <-c", "if !check() || run(42)==42{println(1)}"},
+		{"right comparison", "return <-c", "if value()==run(42){println(1)}"},
+		{"loop", "for range n{if n>0{return <-c}};return 0", checkResult},
+		{"defer", "if n==42{defer println(1);return <-c};return 2", checkResult},
+		{"nested exit", "if n>1{if n==42{return <-c}};return 2", checkResult},
+		{"fallible", "if n>0{return <-c/n};return n", checkResult},
+		{"second use", "return <-c", "if run(42)==42 && run(43)==43{println(1)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func send(c chan int,n int){c<-n}
+func run(n int) int{c:=make(chan int);go send(c,n);`+tc.tail+`}
+func check()bool{println("check");return false}
+func value()int{println("check");return 42}
+func main(){`+tc.main+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

@@ -57,7 +57,7 @@ func (m localMaps) storeRecord(as ir.Node, idx *ir.IndexExpr, rhs ir.Node, recor
 			if op.AsOp == ir.OSUB {
 				word = typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONEG, word))
 			}
-			list.Append(recordCall(pos, "Add", record, key.Type(), key, word, ir.NewBool(pos, operand.Op() == ir.OLITERAL)))
+			list.Append(recordCall(pos, "Add", record, key.Type(), key, word, ir.NewBool(pos, ownership.PermanentMapKey(operand))))
 			return ir.NewBlockStmt(pos, list)
 		}
 		old, _, read := readRecord(pos, record, key)
@@ -72,7 +72,7 @@ func (m localMaps) storeRecord(as ir.Node, idx *ir.IndexExpr, rhs ir.Node, recor
 	}
 	args := ir.Nodes{key, ownership.PackWord(ir.CurFunc, value)}
 	if key.Type().IsString() {
-		args.Append(ir.NewBool(pos, operand.Op() == ir.OLITERAL))
+		args.Append(ir.NewBool(pos, ownership.PermanentMapKey(operand)))
 	}
 	list = append(list, recordCall(pos, "Store", record, key.Type(), args...))
 	return ir.NewBlockStmt(pos, list)

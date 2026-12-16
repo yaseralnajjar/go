@@ -189,3 +189,55 @@ func TestTextTableCallReject(t *testing.T) {
 		})
 	}
 }
+
+func TestTextTableViews(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"alias", `a:=leaf.Words; if len(a)>1 && a[1]=="one"{println("ok")}`},
+		{"suffix", `if len(leaf.Words)>1 { a:=leaf.Words[1:]; b:=a[:]; if len(b)==2 && b[0]=="one"{println("ok")} }`},
+		{"capacity", `if len(leaf.Words)>=3{a:=leaf.Words[1:2:2];if cap(a)==1&&len(a)==1&&a[0]=="one"{println("ok")}}`},
+		{"range", `if len(leaf.Words)>1 {n:=0;for _,v:=range leaf.Words[1:]{n+=len(v)};if n==6{println("ok")}}`},
+		{"call", `if len(leaf.Words)>1 {if leaf.Count(leaf.Words[1:])==6{println("ok")}}`},
+		{"local", `if len(leaf.Words)>1 {a:=leaf.Words[1:];if total(a)==6{println("ok")}}`},
+		{"chain", `a:=leaf.Words;if len(a)>1{b:=a[1:]; c:=b; if leaf.Count(c)==6{println("ok")}}`},
+		{"empty", `a:=leaf.Missing[:]; if len(a)==0&&cap(a)==0{println("ok")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", textCatalog+`
+func Count(a []string)int{n:=0;for _,v:=range a{n+=len(v)};return n}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func total(a []string)int{n:=0;for _,v:=range a{n+=len(v)};return n}
+func main(){`+tc.body+"}")
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestTextTableViewsReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"store", `a:=leaf.Words[:];if len(a)>0{a[0]="bad"}`},
+		{"header", `a:=leaf.Words; a=nil;println(len(a))`},
+		{"pointer", `a:=leaf.Words[:];if len(a)>0{p:=&a[0];*p="bad"}`},
+		{"chain", `a:=leaf.Words;b:=a[:];c:=b;clear(c)`},
+		{"growth", `a:=leaf.Words[:0];a=append(a,"bad");println(len(a))`},
+		{"unchecked suffix", `a:=leaf.Words[1:];println(len(a))`},
+		{"unchecked range", `for _,v:=range leaf.Words[1:]{println(v)}`},
+		{"unchecked maximum", `a:=leaf.Words[:0:1];println(cap(a))`},
+		{"call", `set(leaf.Words[:])`},
+		{"call alias", `a:=leaf.Words;b:=a[:];set(b)`},
+		{"closure", `a:=leaf.Words;go func(){clear(a)}()`},
+		{"copy", `a:=leaf.Words;b:=a[:];copy(b,[]string{"bad"})`},
+		{"overwrite", `a:=leaf.Words;b:=a[:];for _,b[0]=range a{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", textCatalog)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func set(a []string){if len(a)>0{a[0]="bad"}}
+func main(){`+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

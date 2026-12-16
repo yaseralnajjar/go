@@ -57,3 +57,29 @@ func main(){var wg sync.WaitGroup;wg.Go(task);wg.Wait()}`)
 	compareOutputs(t, dir, "pass\n")
 	checkUnwindTrace(t, dir, "A B 1 2 3 -3 -2 write -1 -B -A")
 }
+
+// Keep the parent frame even under optimization. The child uses two
+// independent mappings. A helper requests exit while its own allocation
+// and the worker's deferred borrow are both live.
+func TestChildExitLifetimes(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import ("runtime";"example.org/check/leaf")
+func finish(p *leaf.Page){if p[0]==42{println("pass")}}
+func stop(){
+	p:=leaf.New(2)
+	if p[0]==2{runtime.Goexit()}
+	println("wrong")
+}
+func child(c chan int){
+	p:=leaf.New(42)
+	defer finish(p)
+	c<-p[0]
+	stop()
+	println("wrong")
+}
+func parent(c chan int){if len(c)>0{return};go child(c)}
+func main(){c:=make(chan int);go parent(c);if <-c!=42{println("wrong")}}`)
+	checkUnwindTrace(t, dir, "A B -B stack3 1 2 -2 write -1 -stack3 -A")
+}

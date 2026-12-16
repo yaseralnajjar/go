@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v76 | Required for wider use |
+| Area | Available in v77 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -49,6 +49,14 @@ The [Linux CI run for v73](https://github.com/yaseralnajjar/go/actions/runs/4970
 The [Linux CI run for v74](https://github.com/yaseralnajjar/go/actions/runs/49716800753) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [997dc1c6](https://github.com/yaseralnajjar/go/commit/997dc1c644eedc7339194b18338f0dfcf9529899). Later revisions require their own runs.
 
 The [Linux CI run for v75](https://github.com/yaseralnajjar/go/actions/runs/49726688777) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [2dc0ab44](https://github.com/yaseralnajjar/go/commit/2dc0ab4468d4fcf3b74ab5c5be1303d41cd48d82). Later revisions require their own runs.
+
+The [Linux CI run for v76](https://github.com/yaseralnajjar/go/actions/runs/49737538713) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [22f91363](https://github.com/yaseralnajjar/go/commit/22f91363ee573f209c44e2240107b69401f94e64). Later revisions require their own runs.
+
+**Ownership archive v77.** The [checked os package](../../../../os/ownership_linux_amd64.go) supplies arguments and read-only environment lookups. Its reachable tables borrow startup bytes until every worker has stopped. The [lifetime tests](processenv_linux_amd64_test.go) check the exact mapping pairs for arguments, environment, both or neither. [Local views](texttable.go) can borrow package string tables through chains of fresh declarations. A [string map](stringkey_linux_amd64_test.go) can retain the bytes of a direct indexed read for the life of an entry. Address-taking, mutations, unproved bounds and escaping headers remain rejected.
+
+A [bounded launch loop](workerrange.go) can continue with ordinary statements after starting a worker. Each possible launch gets its own capture slot. A loop with a subsequent exchange can reuse a retired stack. A [private launcher](launcher.go) can return a scalar through guards and nested branches without duplicating the caller's continuation. The [child exit test](workerexit_linux_amd64_test.go) checks a helper that calls Goexit while the child still owes a deferred read. Child launches require the existing forwarding proof. General nested spawns and mutable shared memory remain unsupported.
+
+Both compiler profiles passed 9,798 tests and subtests without skips. All 209 checked benchmarks ran at four GOAMD64 levels. The 836 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v77-results.json) accepted 162 of 163 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v76.** The [record assignment pass](recordassign.go) stages new literals before the first destination changes. It tracks repeated destinations and separate moves of an ancestor and a child. A [cancellable helper](cancelresult.go) may return unnamed scalar values. Callers publish those results only on the normal edge. [Recursion proofs](recursion.go) allow a signed countdown to zero if every initial argument is nonnegative and no step can cross zero. A direct call through a dependency can now use a verified method body with a concrete receiver.
 

@@ -96,3 +96,32 @@ func (ctxt *Link) prepareOwnershipInits() {
 	sb.AddUint(ctxt.Arch, uint64(len(ctxt.ownershipInitTargets)))
 	sb.AddUint(ctxt.Arch, uint64(len(ctxt.ownershipInitTargets)))
 }
+
+// Bind after dead-code elimination. Only a reachable declaration needs
+// a table. Both ends of the new relocation must already be live.
+func (ctxt *Link) bindOwnershipTable(name, slot string) loader.Sym {
+	ldr := ctxt.loader
+	target := ldr.Lookup(slot, 0)
+	args := ldr.Lookup(name, 0)
+	check := func(s loader.Sym, pkg string, size int64) {
+		if s == 0 {
+			Exitf("ownership: missing %s argument storage", pkg)
+		}
+		unit := ldr.SymUnit(s)
+		rs := ldr.Relocs(s)
+		if !ldr.AttrReachable(s) || unit == nil || unit.Lib.Pkg != pkg || (pkg == "os" && !unit.Lib.Ownership) ||
+			ldr.SymSize(s) != size || ldr.SymType(s) != sym.SBSS || rs.Count() != 0 {
+			Exitf("ownership: invalid %s argument storage", pkg)
+		}
+	}
+	check(target, "runtime", 8)
+	if args == 0 || !ldr.AttrReachable(args) {
+		return target
+	}
+	check(args, "os", 24)
+	sb := ldr.MakeSymbolUpdater(target)
+	sb.SetSize(0)
+	sb.SetType(sym.SNOPTRDATA)
+	sb.AddAddr(ctxt.Arch, args)
+	return target
+}

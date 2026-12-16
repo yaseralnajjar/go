@@ -94,6 +94,14 @@ func (pw *pkgWriter) workerLaunch(stmt syntax.Stmt, allowJoin bool) syntax.Stmt 
 		return nil
 	}
 	body := loop.Body.List
+	// A direct launch can be followed by ordinary statements, such as
+	// receiving a result. Only the first statement is a launch site.
+	// The enclosing inspection still rejects any other go statement.
+	if allowJoin && len(body) != 0 {
+		if call, ok := body[0].(*syntax.CallStmt); ok && call.Tok == syntax.Go {
+			return call
+		}
+	}
 	joined := false
 	if allowJoin && len(body) > 1 {
 		prefix := body
@@ -240,10 +248,7 @@ func (pw *pkgWriter) entryLaunchers(noders []*noder) map[types2.Object]bool {
 					if s.Init != nil {
 						continue
 					}
-					x = syntax.Unparen(s.Cond)
-					if op, ok := x.(*syntax.Operation); ok && (op.Op == syntax.Eql || op.Op == syntax.Neq) {
-						x = op.X
-					}
+					x = launchOperand(s.Cond)
 				default:
 					continue
 				}
@@ -268,4 +273,22 @@ func (pw *pkgWriter) entryLaunchers(noders []*noder) map[types2.Object]bool {
 		}
 	}
 	return nil
+}
+
+// Match launcherCall in the ownership pass. Only the left operand
+// necessarily executes, even in a nested short-circuit condition.
+func launchOperand(x syntax.Expr) syntax.Expr {
+	for {
+		op, ok := syntax.Unparen(x).(*syntax.Operation)
+		if !ok {
+			return x
+		}
+		switch op.Op {
+		case syntax.Not, syntax.AndAnd, syntax.OrOr,
+			syntax.Eql, syntax.Neq, syntax.Lss, syntax.Leq, syntax.Gtr, syntax.Geq:
+			x = op.X
+		default:
+			return x
+		}
+	}
 }

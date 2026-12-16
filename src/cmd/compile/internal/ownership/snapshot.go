@@ -44,7 +44,7 @@ func (c *checker) localStrings() snapshotDefs {
 		}
 		// A map key or list element is borrowed for the current
 		// iteration. Track header copies just as for a string parameter.
-		if r, ok := p.Defn.(*ir.RangeStmt); ok && (r.Key == p && r.X.Type().IsMap() || r.Value == p && stringList(r.X.Type()) && !textTable(r.X)) {
+		if r, ok := p.Defn.(*ir.RangeStmt); ok && (r.Key == p && r.X.Type().IsMap() || r.Value == p && stringList(r.X.Type()) && !c.tableLoans.view(r.X)) {
 			roots = append(roots, p)
 			continue
 		}

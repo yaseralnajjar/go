@@ -37,6 +37,32 @@ go build -o client.bin ./client
 ! go build -ownership -o client.checked ./client
 stderr 'ownership:'
 
+# os.Args is available before user initialization and remains a checked
+# read-only table. Ordinary builds must still see the complete os package.
+go list -ownership -f '{{.Standard}} {{.GoFiles}} {{.Imports}}' os
+stdout '^true \[ownership_linux_amd64.go\] \[\]$'
+go run -ownership ./args first second
+stderr '^first/second$'
+go build -ownership -o $WORK/mixed/ . ./args
+exec $WORK/mixed/args first second
+stderr '^first/second$'
+exec $WORK/mixed/demo
+stderr '^checked$'
+go build -ownership -o $WORK/small .
+go tool nm $WORK/small
+! stdout 'runtime\.ownership(InitArgs|StartTable|ReleaseArgs|DropTable)$'
+go run -ownership ./args first second
+stderr '^first/second$'
+go list -f '{{.GoFiles}}' os
+stdout 'proc.go'
+! stdout 'ownership_linux_amd64.go'
+go run ./args first second
+stderr '^first/second$'
+env GO111MODULE=off
+go run -ownership args/main.go first second
+stderr '^first/second$'
+env GO111MODULE=
+
 # Run and install must select both checked packages and the checked runtime.
 go run -ownership .
 stderr '^checked$'
@@ -160,3 +186,18 @@ import (
 	"example.com/demo/reader"
 )
 func main() { f := extra.Keep(reader.Value()); println(extra.Retain(f)()) }
+
+-- args/main.go --
+package main
+import (
+	"os"
+	"strings"
+)
+func init() {
+	if len(os.Args) > 1 {
+		words := os.Args[1:]
+		joined := strings.Join(words, "/")
+		println(joined)
+	}
+}
+func main() {}

@@ -137,6 +137,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	}
 	tables := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	for _, n := range pkg.Externs {
+		if base.Ctxt.Pkgpath == "os" && (n.Sym().Name == "Args" || n.Sym().Name == "environ") {
+			// The linker binds this exact header to the process entry.
+			if n.Defn != nil || n.Embed != nil || !textTable(n) || !stringList(n.Type()) || n.Type().Sym() != nil {
+				reject(n, "os."+n.Sym().Name+" must be an uninitialized []string")
+			}
+		}
 		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageValue(n) && !packageText(n) && !staticTextTable(n) && !atomicGlobal(n) && !syncCell(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
 			reject(n, "package variables are unsupported")
 		}
@@ -435,7 +441,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 			}
 		}
-		checkStringLists(fn, c.growing)
+		c.checkStringLists()
 		c.recordLoans()
 		c.strings = c.localStrings()
 		c.backingRoots = backingRoots(fn, c.stringRoots)
@@ -675,6 +681,7 @@ type checker struct {
 	promoted     promotedSlices
 	tables       frozenTables
 	strings      snapshotDefs // snapshots and borrowed string results
+	tableLoans   tableLoans
 	listStorage  map[*ir.Name]*ir.AssignStmt
 	backingRoots map[*ir.Name][]*ir.Name
 	buffers      bufferLoans

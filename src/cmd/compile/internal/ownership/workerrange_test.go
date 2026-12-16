@@ -122,3 +122,36 @@ func main(){
 		t.Fatalf("want capture rejection: %v %s", err, out)
 	}
 }
+
+func TestWorkerRangeTail(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"receive", `for range 2{go w(c);<-c};println("pass")`},
+		{"dynamic", `n:=size();if n>12{return};sum:=0;for i:=range n{go send(c,i);sum+=<-c};if sum==21{println("pass")}`},
+		{"array", `a:=[3]int{2,8,32};sum:=0;for _,v:=range a{go send(c,v);sum+=<-c};if sum==42{println("pass")}`},
+		{"closure", `sum:=0;for i:=range 7{go func(){c<-i}();sum+=<-c};if sum==21{println("pass")}`},
+		{"break", `sum:=0;for i:=range 8{go send(c,i);sum+=<-c;if i==2{break}};go send(c,39);sum+=<-c;if sum==42{println("pass")}`},
+		{"continue", `sum:=0;for i:=range 7{go send(c,i);n:=<-c;if i&1!=0{continue};sum+=n};if sum==12{println("pass")}`},
+		{"mutation", `sum:=0;for i:=range 7{go send(c,i);i+=100;sum+=<-c};if sum==21{println("pass")}`},
+		{"late reads", `sum:=0;for i:=range 7{go send(c,i);i=99;sum+=i};for range 7{sum+=<-c};if sum==714{println("pass")}`},
+		{"conditional child exit", `sum:=0;for i:=range 17{go parent(c,i);sum+=<-c;if i&1!=0{sum+=<-c}};if sum==144{println("pass")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			extra := ""
+			if tc.name == "conditional child exit" {
+				extra = `import "runtime"
+func stop(i int){if i&1==0{runtime.Goexit()}}
+func child(c chan int,i int){c<-i;stop(i);c<-1}
+func parent(c chan int,i int){go child(c,i)}
+`
+			}
+			write(t, dir, "main.go", "package main\n"+extra+`
+func w(c chan int){c<-1}
+func send(c chan int,n int){c<-n}
+//go:noinline
+func size()int{return 7}
+func main(){c:=make(chan int);`+tc.body+"}")
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}

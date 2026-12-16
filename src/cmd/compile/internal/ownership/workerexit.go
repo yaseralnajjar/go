@@ -67,8 +67,16 @@ func lowerWorkerExits(pkg *ir.Package, runtimePkg *types.Pkg) bool {
 				u = new(exitUses)
 				uses[name.Func] = u
 			}
-			if d, ok := outer.(*ir.GoDeferStmt); ok && direct && d.Op() == ir.OGO && d.Call == call && fn.Sym().Name == "main" {
-				u.launch = true
+			if d, ok := outer.(*ir.GoDeferStmt); ok && direct && d.Op() == ir.OGO && d.Call == call {
+				// A forwarded child starts a separate exit chain. The
+				// parent's defers belong to the parent, even if the
+				// scheduler can elide its forwarding frame. planChildren
+				// still has to certify the complete launch graph.
+				if fn.Sym().Name == "main" || handoffWorker(fn) && forwardedChild(fn, d) == name {
+					u.launch = true
+				} else {
+					u.other = true
+				}
 			} else if immediate {
 				u.calls = append(u.calls, exitSite{fn, outer, call})
 			} else {

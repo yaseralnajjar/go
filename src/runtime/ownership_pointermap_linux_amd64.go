@@ -198,13 +198,13 @@ func ownershipStringPointerMapLoad(m *ownershipPointerMap, key string) unsafe.Po
 }
 
 //go:nosplit
-func ownershipStringPointerMapStore(m *ownershipPointerMap, key string, p unsafe.Pointer, literal bool, size uintptr) {
+func ownershipStringPointerMapStore(m *ownershipPointerMap, key string, p unsafe.Pointer, permanent bool, size uintptr) {
 	if id, ok := ownershipStringMapLoad((*ownershipStringMap)(&m.index), key); ok {
 		m.replace(id, p, size)
 		return
 	}
 	id := m.insert(p, size)
-	ownershipStringMapStore((*ownershipStringMap)(&m.index), key, id, literal)
+	ownershipStringMapStore((*ownershipStringMap)(&m.index), key, id, permanent)
 }
 
 //go:nosplit

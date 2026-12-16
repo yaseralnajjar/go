@@ -335,6 +335,23 @@ func (ctxt *Link) checkOwnershipText() {
 	var timerParks, timerWakes int
 	timers := ctxt.ownershipTimerPaths()
 	files := ctxt.ownershipFilePaths()
+	tables := ctxt.ownershipPaths("process table")
+	tables.add("runtime.ownershipInitArgs", "runtime.ownershipStartTable", "runtime.ownershipEnvSize", "runtime.ownershipStartTable")
+	tables.add("runtime.ownershipReleaseArgs", "runtime.ownershipDropTable", "runtime.ownershipDropTable")
+	initArgs, releaseArgs := lookup("InitArgs"), lookup("ReleaseArgs")
+	root := main
+	if handoff {
+		root = schedule
+	} else if large {
+		root = run
+	}
+	var argTarget, envTarget loader.Sym
+	argCalls := []loader.Sym{root}
+	if ctxt.LibraryByPkg["os"] != nil || initArgs != 0 && ldr.AttrReachable(initArgs) || releaseArgs != 0 && ldr.AttrReachable(releaseArgs) {
+		argTarget = ctxt.bindOwnershipTable("os.Args", "runtime.ownershipArgTarget")
+		envTarget = ctxt.bindOwnershipTable("os.environ", "runtime.ownershipEnvTarget")
+		argCalls = []loader.Sym{initArgs, root, releaseArgs}
+	}
 	canPark := ctxt.ownershipCanPark()
 	checkedCPU := false
 	// The cancellation result is private to the executable. No data
@@ -400,6 +417,18 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == 0 {
 				continue
 			}
+			if target == initArgs || target == releaseArgs || s == entry && target == root {
+				if s != entry || len(argCalls) == 0 || argCalls[0] != target || !ctxt.ownershipCall(s, r) {
+					Exitf("ownership: invalid argument lifetime transition in %s", ldr.SymName(s))
+				}
+				argCalls = argCalls[1:]
+			}
+			if (target == argTarget || target == envTarget) && s != initArgs && s != releaseArgs {
+				Exitf("ownership: %s references private argument storage", ldr.SymName(s))
+			}
+			if tables.private[target] && (!isText || !ctxt.ownershipCall(s, r) || !tables.consume(s, target)) {
+				Exitf("ownership: unexpected process table operation %s from %s", ldr.SymName(target), ldr.SymName(s))
+			}
 			if timers.private[target] && (!isText || !ctxt.ownershipCall(s, r) || !timers.consume(s, target)) {
 				Exitf("ownership: unexpected timer operation %s from %s", ldr.SymName(target), ldr.SymName(s))
 			}
@@ -448,7 +477,7 @@ func (ctxt *Link) checkOwnershipText() {
 				target == spans && s != claimSpan && s != free {
 				Exitf("ownership: %s references private pool storage %s", ldr.SymName(s), ldr.SymName(target))
 			}
-			if target == process && s != entry && s != testArgs && s != testFail {
+			if target == process && s != entry && s != initArgs && s != testArgs && s != testFail {
 				Exitf("ownership: %s references private process state", ldr.SymName(s))
 			}
 			if target == testArgs || target == testFail {
@@ -530,7 +559,7 @@ func (ctxt *Link) checkOwnershipText() {
 					Exitf("ownership: %s requires private map operation %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
-			if target == round && (s != sliceBytes && s != grow && s != clone || !ctxt.ownershipCall(s, r)) ||
+			if target == round && (s != sliceBytes && s != grow && s != clone && s != initArgs || !ctxt.ownershipCall(s, r)) ||
 				target == sliceSize && (s != clone && s != grow && s != makeSlice || !ctxt.ownershipCall(s, r)) ||
 				(target == sliceBytes || target == sliceCount) && (s != clone && s != grow || !ctxt.ownershipCall(s, r)) ||
 				(target == poolUpdate || target == poolLoad) && (!slices.Contains(bitmapUsers, s) || !ctxt.ownershipCall(s, r)) ||
@@ -732,6 +761,10 @@ func (ctxt *Link) checkOwnershipText() {
 		Exitf("ownership: incomplete timer suspension or wakeup")
 	}
 	files.finish()
+	tables.finish()
+	if len(argCalls) != 0 {
+		Exitf("ownership: incomplete argument lifetime in %s", *flagEntrySymbol)
+	}
 	if unsupported != 0 {
 		Exitf("ownership: generated code requires unsupported function %s", ldr.SymName(unsupported))
 	}
@@ -1057,7 +1090,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipNow", "runtime.ownershipWaitUntil", "runtime.ownershipDelay":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipTestArgs", "runtime.ownershipTestFail":
+	case "runtime.ownershipInitArgs", "runtime.ownershipReleaseArgs", "runtime.ownershipStartTable", "runtime.ownershipDropTable",
+		"runtime.ownershipEnvSize", "runtime.ownershipTestArgs", "runtime.ownershipTestFail":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipClock", "runtime.ownershipClockSleep", "runtime.ownershipSysRead", "runtime.ownershipSysWrite":
 		relocs := ldr.Relocs(s)

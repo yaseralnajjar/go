@@ -934,7 +934,9 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 			p   *build.Package
 			err error
 		}
-		if r.dir != "" {
+		if cfg.BuildOwnership && r.path == "os" && r.err == nil && (r.dir == "" || filepath.Clean(r.dir) == filepath.Join(cfg.GOROOTsrc, "os")) {
+			data.p, data.err = ownershipOS()
+		} else if r.dir != "" {
 			var buildMode build.ImportMode
 			buildContext := cfg.BuildContext
 			if !cfg.ModulesEnabled {
@@ -3276,7 +3278,8 @@ func (e *mainPackageError) ImportPath() string {
 
 func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 	normalizedRuntime := false
-	for _, p := range PackageList(pkgs) {
+	all := PackageList(pkgs)
+	for _, p := range all {
 		p.Internal.Asmflags = BuildAsmflags.For(ld, p)
 		gc := BuildGcflags.forPackage(ld, p)
 		p.Internal.Gcflags = gc.flags
@@ -3331,6 +3334,7 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 			}
 			check(p)
 		}
+		ownershipProcessTables(all)
 		ownershipRoots(pkgs, seen)
 	}
 }

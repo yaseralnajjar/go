@@ -14,6 +14,9 @@ TEXT _rt0_amd64_linux_ownership(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 #include "ownership_g0_amd64.h"
 	MOVB $1, runtime·ownershipSerial(SB)
 	CALL main·main<ABIInternal>(SB)
+#ifdef GOOWNERSHIP_OS
+	CALL runtime·ownershipReleaseArgs<ABIInternal>(SB)
+#endif
 	MOVL runtime·ownershipProcess+ownershipProcessState_status(SB), DI
 	MOVL $231, AX // exit_group
 	SYSCALL
@@ -100,6 +103,9 @@ TEXT _rt0_amd64_linux_ownership_stack(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 #include "ownership_g0_amd64.h"
 	MOVB $1, runtime·ownershipSerial(SB)
 	CALL runtime·ownershipRunMain<ABIInternal>(SB)
+#ifdef GOOWNERSHIP_OS
+	CALL runtime·ownershipReleaseArgs<ABIInternal>(SB)
+#endif
 	MOVL runtime·ownershipProcess+ownershipProcessState_status(SB), DI
 	MOVL $231, AX // exit_group
 	SYSCALL

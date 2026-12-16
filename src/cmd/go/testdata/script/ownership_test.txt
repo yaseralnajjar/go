@@ -20,6 +20,19 @@ stdout 'supports only ordinary Test functions'
 stderr 'ownership:'
 go list -test -export ./bad
 
+# An import only in tests must select the runtime with process tables.
+# A later test invocation must observe its own environment.
+go list -ownership -test -deps -f '{{.ImportPath}} {{.GoFiles}}' ./process
+stdout '^os \[ownership_linux_amd64.go\]$'
+env OWNERSHIP_TEST_VALUE=first
+go test -ownership -v ./process
+stdout '^first$'
+env OWNERSHIP_TEST_VALUE=second
+go test -ownership -v ./process
+stdout '^second$'
+! stdout '^first$'
+env OWNERSHIP_TEST_VALUE=
+
 # Both test packages and imports used exclusively in tests are checked.
 # The test harness itself must link without the ordinary runtime.
 go test -ownership -c -o checked.test ./cell
@@ -257,4 +270,23 @@ package slow
 import "testing"
 func TestSlow(t *testing.T) {
  for i:=0; i<1<<35; i++ {}
+}
+
+-- process/process_test.go --
+package process
+
+import (
+	"os"
+	"testing"
+)
+
+func TestProcess(t *testing.T) {
+	if len(os.Args) != 1 {
+		t.Fail()
+	}
+	value, ok := os.LookupEnv("OWNERSHIP_TEST_VALUE")
+	if !ok {
+		t.Fail()
+	}
+	println(value)
 }

@@ -286,3 +286,51 @@ func main() {
 }`)
 	compareOutputs(t, dir, "pass\n")
 }
+
+// Receiving the first owner is not a join. Each worker keeps a second
+// owner in a pending send while main advances or breaks out of the loop.
+func TestWorkerRangeTailCleanup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Page [12289]byte
+func send(c,d chan *Page,i int){
+	p:=new(Page);p[0]=byte(i);c<-p
+	q:=new(Page);q[0]=byte(i+1);d<-q
+	println("late")
+}
+func main(){
+	c:=make(chan *Page)
+	d:=make(chan *Page)
+	sum:=0
+	for i:=range 5{
+		go send(c,d,i)
+		p:=<-c
+		sum+=int(p[0])
+		if i==0{continue}
+		break
+	}
+	if sum==1{println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "A B 1 2 -1 stack3 3 4 -3 write -2 -B -4 -stack3 -A")
+}
+
+// A completed worker can leave its cleared stack in the loop cache.
+// A return bypasses the ordinary loop epilogue and drains it on g0.
+func TestWorkerRangeStack(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"full", `for i:=range 1024{go send(c,i);sum+=<-c};if sum==523776{println("pass")}`, "A B -B write -A"},
+		{"break", `for i:=range 1024{go send(c,i);sum+=<-c;if i==3{break}};if sum==6{println("pass")}`, "A B -B write -A"},
+		{"return", `for i:=range 1024{go send(c,i);sum+=<-c;if i==3&&sum==6{println("pass");return}}`, "A B write -B -A"},
+		{"continue", `for i:=range 7{go send(c,i);sum+=<-c;if i!=6{continue};if sum==21{println("pass")}}`, "A B write -B -A"},
+		{"successive", `for i:=range 4{go send(c,i);sum+=<-c};for i:=range 9{go send(c,i);sum+=<-c};if sum==42{println("pass")}`, "A B -B stack3 -stack3 write -A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func send(c chan int,i int){c<-i}
+func main(){c:=make(chan int);sum:=0;`+tc.body+"}")
+			checkUnwindTrace(t, dir, tc.want)
+		})
+	}
+}

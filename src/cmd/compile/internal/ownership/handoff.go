@@ -176,12 +176,8 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			}
 			n = cycle.launch
 		}
-		var loop *ir.RangeStmt
-		if r, ok := n.(*ir.RangeStmt); ok && len(r.Body) == 1 {
-			n, loop = r.Body[0], r
-		}
-		s, ok := n.(*ir.GoDeferStmt)
-		if !ok || s.Op() != ir.OGO {
+		s, loop := workerLaunch(n)
+		if s == nil {
 			continue
 		}
 		site := workerSite{stmt: s, count: 1, base: total + 1, field: len(fields)}
@@ -224,7 +220,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			site.count = ownershipabi.InlineWorkers
 		}
 		// One pool per outermost loop, including nested batches.
-		if cyclic || site.batch != nil {
+		if cyclic || site.batch != nil || site.count > 1 && workerExchangeLoop(loop) {
 			w.stackLoops[outer] = true
 		}
 		if site.count > ownershipabi.MaxWorkerID-occupied || site.count > ownershipabi.MaxWorkerID-total {
@@ -361,11 +357,13 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	}
 	site := &w.sites[w.next]
 	if loop := site.dynamic; loop != nil {
-		count, statements := site.count, 1
+		count := site.count
 		if site.batch != nil {
-			count, statements = site.batch.limit, 2
+			count = site.batch.limit
 		}
-		if limit := c.workerLimit(loop.X); limit < 0 || limit > count || len(loop.Body) != statements || loop.Body[0] != n || site.index != nil && site.index != loop.Key {
+		first, _ := workerLaunch(loop)
+		if limit := c.workerLimit(loop.X); limit < 0 || limit > count || first != n ||
+			site.batch != nil && len(loop.Body) != 2 || site.index != nil && site.index != loop.Key {
 			reject(n, "cannot verify worker capture bound")
 			return n
 		}

@@ -713,8 +713,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		var root *ir.Name
 		switch {
-		case textTable(n.X):
+		case c.tableLoans.view(n.X):
 			// Iteration copies a header with a program-lifetime backing string.
+			if _, ok := n.X.(*ir.SliceExpr); ok {
+				c.listView(n.X)
+			}
 		case stringList(n.X.Type()):
 			c.rangeList(n)
 			return n
@@ -746,7 +749,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		for _, dst := range []ir.Node{n.Key, n.Value} {
 			if dst != nil && !ir.IsBlank(dst) {
 				if !scalar(dst.Type()) {
-					if x, ok := dst.(*ir.Name); ok && x == n.Value && n.Def && x.Defn == n && c.stringSlot(x) && !x.Addrtaken() && textTable(n.X) {
+					if x, ok := dst.(*ir.Name); ok && x == n.Value && n.Def && x.Defn == n && c.stringSlot(x) && !x.Addrtaken() && c.tableLoans.view(n.X) {
 						continue
 					}
 					// A new pointer-free iteration value is a copy, even

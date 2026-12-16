@@ -347,7 +347,7 @@ func pointerRecordCall(pos src.XPos, op string, record ir.Node, t *types.Type, a
 	if t.Key().IsString() {
 		name = "ownershipStringPointerMap" + op
 		if op == "Store" {
-			args = append(args, ir.NewBool(pos, args[0].Op() == ir.OLITERAL))
+			args = append(args, ir.NewBool(pos, ownership.PermanentMapKey(args[0])))
 		}
 	}
 	typesArgs := []*types.Type{record.Type()}

@@ -6,17 +6,63 @@ package load
 
 import (
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"internal/lazytemplate"
+	"io/fs"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"cmd/go/internal/cfg"
 	"cmd/go/internal/fsys"
 	"cmd/go/internal/modload"
 )
+
+// The ordinary os package initializes process-wide state using the GC
+// runtime. Select the checked source before following its imports. Keep
+// go/build's platform, tag and overlay handling, without changing the
+// build constraints (or line numbers) in the ordinary package.
+func ownershipOS() (*build.Package, error) {
+	dir := filepath.Join(cfg.GOROOTsrc, "os")
+	ctxt := cfg.BuildContext
+	ctxt.ReadDir = func(path string) ([]fs.FileInfo, error) {
+		files, err := cfg.BuildContext.ReadDir(path)
+		if err == nil && filepath.Clean(path) == dir {
+			files = slices.DeleteFunc(files, func(f fs.FileInfo) bool {
+				return f.Name() != "ownership_linux_amd64.go"
+			})
+		}
+		return files, err
+	}
+	return ctxt.ImportDir(dir, 0)
+}
+
+// Omit both process table calls when the build has no os dependency.
+// Runtime assembler flags are part of the build action ID. A shared
+// runtime can therefore serve a mix of commands, with the linker binding
+// only the tables each executable actually reads.
+func ownershipProcessTables(all []*Package) {
+	var rt *Package
+	var need bool
+	for _, p := range all {
+		if !p.Standard {
+			continue
+		}
+		switch p.ImportPath {
+		case "runtime":
+			rt = p
+		case "os":
+			need = true
+		}
+	}
+	if need && rt != nil {
+		rt.Internal.Asmflags = append(slices.Clip(rt.Internal.Asmflags), "-D", "GOOWNERSHIP_OS")
+	}
+}
 
 // ownershipRoots collects the union of possible uses by direct importers.
 // A requested library has unknown future callers, so check its entire

@@ -292,6 +292,8 @@ WORKLOADS = (
     ("guardtuple", 1 << 18),
     ("retarget", 1 << 19),
     ("catalog", 1 << 16),
+    ("argtable", 1 << 21),
+    ("childexit", 1024),
     ("fdwrite", 1 << 22),
     ("pathvalid", 1 << 17),
     ("filemode", 1 << 16),
@@ -341,11 +343,12 @@ def main():
     parser.add_argument("--workers", type=int, choices=(1, 4, 16, 64),
                         help="worker count per group for 8192 launches in repeatjoin")
     parser.add_argument("--compare-stack-reuse", action="store_true",
-                        help="compare repeatjoin with a runtime that unmaps every stack")
+                        help="compare repeatjoin or childexit with a runtime that unmaps every stack")
     args = parser.parse_args()
-    if args.workers or args.compare_stack_reuse:
-        if args.workload != "repeatjoin" or args.baseline_ownership_go:
-            parser.error("stack measurements require --workload repeatjoin without a baseline")
+    if args.workers and (args.workload != "repeatjoin" or args.baseline_ownership_go):
+        parser.error("--workers requires --workload repeatjoin without a baseline")
+    if args.compare_stack_reuse and (args.workload not in ("repeatjoin", "childexit") or args.baseline_ownership_go):
+        parser.error("--compare-stack-reuse requires repeatjoin or childexit without a baseline")
     if args.zero_iterations and args.workload not in ("scalarresults", "resultlookup"):
         parser.error("--zero-iterations requires --workload scalarresults or resultlookup")
     if args.map_keys is not None and args.workload != "intmap":
@@ -389,7 +392,7 @@ def main():
         report["baseline_toolchain"] = subprocess.check_output([baseline, "version"], text=True).strip()
     if args.stock_go:
         report["stock_toolchain"] = subprocess.check_output([args.stock_go, "version"], text=True).strip()
-    if args.stock_go or baseline:
+    if args.stock_go or baseline or args.compare_stack_reuse:
         report["affinity"] = sorted(os.sched_getaffinity(0))
         report["cpu"] = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                               if line.startswith("model name")), "unknown")
@@ -528,7 +531,7 @@ def measure(tools, source, samples, count, *, sampler_cpu=None):
         runs = {}
         compiles = {}
         links = {}
-        qualify = "stock" in tools or "baseline_ownership" in tools
+        qualify = "stock" in tools or "baseline_ownership" in tools or "fresh_stacks" in tools
         for mode, (go, compiler, flags) in tools.items():
             app = directory / mode
             # Multi-package fixtures have a private module and a leaf package.
@@ -537,7 +540,7 @@ def measure(tools, source, samples, count, *, sampler_cpu=None):
             if qualify:
                 build_flags = flags + ["-trimpath", "-ldflags=-buildid="]
             if mode == "fresh_stacks":
-                build_flags = flags + [fresh_stacks(go, directory)]
+                build_flags = build_flags + [fresh_stacks(go, directory)]
             subprocess.run([go, "build", *build_flags, "-o", app, source], cwd=module, check=True)
             check_output(app, source)
             compiles[mode] = [compiler, "-complete", "-p", "main",
@@ -610,8 +613,9 @@ def measure(tools, source, samples, count, *, sampler_cpu=None):
                 report[mode]["process_ms_median_ci95"] = [round(1000 * x, 3) for x in interval]
             if len(data) >= 100:
                 report[mode]["process_ms_p99"] = round(1000 * sorted(latency)[math.ceil(.99 * len(data)) - 1], 2)
-        if "baseline_ownership" in tools:
-            before, after = runs["baseline_ownership"], runs["ownership"]
+        baseline = "fresh_stacks" if "fresh_stacks" in tools else "baseline_ownership"
+        if baseline in tools:
+            before, after = runs[baseline], runs["ownership"]
             report["ownership"]["paired_ms_change"] = {
                 key: paired_change([row[i] for row in before], [row[i] for row in after])
                 for key, i in (("elapsed", 2), ("cpu", 3))

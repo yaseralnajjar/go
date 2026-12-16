@@ -59,3 +59,7 @@ copy_done:
 	get_tls(CX)
 	MOVQ R14, g(CX)
 	XORPS X15, X15
+#ifdef GOOWNERSHIP_OS
+	LEAQ 8(SP), AX // argv
+	CALL runtime·ownershipInitArgs<ABIInternal>(SB)
+#endif

@@ -34,12 +34,8 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 					outer, stmt = r, phase.launch
 				}
 			}
-			var loop *ir.RangeStmt
-			if r, ok := stmt.(*ir.RangeStmt); ok && len(r.Body) == 1 {
-				loop, stmt = r, r.Body[0]
-			}
-			goStmt, ok := stmt.(*ir.GoDeferStmt)
-			if !ok || goStmt.Op() != ir.OGO {
+			goStmt, loop := workerLaunch(stmt)
+			if goStmt == nil {
 				continue
 			}
 			call, ok := goStmt.Call.(*ir.CallExpr)

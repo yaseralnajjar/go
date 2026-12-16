@@ -132,12 +132,14 @@ func listBinding(as *ir.AssignStmt, v ir.Node) bool {
 
 // Check every reference, including hidden operands. In particular, no
 // element address, mutable destination or captured header can escape.
-func checkStringLists(fn *ir.Func, growing map[*ir.Name]*ir.Name) {
+func (c *checker) checkStringLists() {
+	fn := c.fn
+	c.tableLoans = collectTableLoans(fn)
 	var visit func(ir.Node, ir.Node, ir.Node) bool
 	visit = func(n, parent, grand ir.Node) bool {
 		if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && !ir.IsBlank(x) {
-			if x.Class == ir.PEXTERN && textTableType(x.Type()) {
-				if !textTableUse(fn, x, parent, grand, false) {
+			if c.tableLoans.check(x) {
+				if !c.tableLoans.use(fn, x, parent, grand, false) {
 					reject(x, "package string table requires a read-only access")
 				}
 				return false
@@ -145,7 +147,7 @@ func checkStringLists(fn *ir.Func, growing map[*ir.Name]*ir.Name) {
 			if !stringList(x.Type()) {
 				return false
 			}
-			if x.Curfn != fn || x.IsClosureVar() || x.Addrtaken() || !listUse(x, parent, grand, growing) {
+			if x.Curfn != fn || x.IsClosureVar() || x.Addrtaken() || !listUse(x, parent, grand, c.growing) {
 				reject(x, "string list requires a read-only local or parameter")
 			}
 			return false
@@ -164,6 +166,7 @@ func copyListElements(fn *ir.Func) {
 	if !slices.ContainsFunc(fn.Dcl, func(x *ir.Name) bool { return stringList(x.Type()) }) {
 		return
 	}
+	loans := collectTableLoans(fn)
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		var v *ir.Node
 		switch x := n.(type) {
@@ -180,7 +183,7 @@ func copyListElements(fn *ir.Func) {
 			return
 		}
 		idx, ok := (*v).(*ir.IndexExpr)
-		if ok && idx.Op() == ir.OINDEX && stringList(idx.X.Type()) && !textTable(idx.X) && len(idx.Init()) == 0 {
+		if ok && idx.Op() == ir.OINDEX && stringList(idx.X.Type()) && !loans.table(idx.X) && len(idx.Init()) == 0 {
 			*v = copyString(idx)
 		}
 	})
@@ -282,7 +285,9 @@ func (c *checker) listView(v ir.Node) extent {
 		reject(v, "string list view requires a named list")
 		return extent{}
 	}
-	c.owner(x)
+	if !textTable(x) {
+		c.owner(x)
+	}
 	if s, ok := v.(*ir.SliceExpr); ok {
 		for _, endpoint := range []ir.Node{s.Low, s.High, s.Max} {
 			if endpoint != nil {
@@ -305,10 +310,9 @@ func (c *checker) listArgument(n *ir.CallExpr, fn *ir.Func, i int, deferred bool
 		reject(a, "string list requires an immediate checked read-only call")
 		return
 	}
-	if textTable(a) {
+	if c.tableLoans.view(a) {
 		// The late table audit checks the final read-only summary.
 		n.NoInline = true
-		return
 	}
 	switch a.Op() {
 	case ir.ONIL:

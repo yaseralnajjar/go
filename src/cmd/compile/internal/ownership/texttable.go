@@ -18,7 +18,70 @@ import (
 // A missing definition denotes a zero value or an imported symbol.
 func textTable(n ir.Node) bool {
 	x, ok := n.(*ir.Name)
-	return ok && x.Class == ir.PEXTERN && textTableType(x.Type()) && packageStorage(x)
+	return ok && x != nil && x.Class == ir.PEXTERN && textTableType(x.Type()) && packageStorage(x)
+}
+
+// tableLoans records local string slice headers borrowed from a package
+// table. The headers can have different bounds, but the backing strings
+// share one program lifetime. Reconstruct this set before walk rather
+// than trusting the pre-inlining result.
+type tableLoans map[*ir.Name]bool
+
+// Follow only fresh bindings. Cache each path so a long chain of views
+// takes linear time even when declarations appear in reverse order.
+func collectTableLoans(fn *ir.Func) tableLoans {
+	var loans tableLoans
+	var path []*ir.Name
+	for _, x := range fn.Dcl {
+		if x.Class != ir.PAUTO || !stringList(x.Type()) {
+			continue
+		}
+		path = path[:0]
+		for x != nil && x.Class == ir.PAUTO && x.Curfn == fn && !x.IsClosureVar() && !x.AutoTemp() {
+			if _, seen := loans[x]; seen {
+				break
+			}
+			as, ok := x.Defn.(*ir.AssignStmt)
+			if !ok || as.X != x || !listBinding(as, as.Y) {
+				break
+			}
+			next := listSource(as.Y)
+			if next == nil {
+				break
+			}
+			if loans == nil {
+				loans = make(tableLoans)
+			}
+			loans[x] = false // a cycle cannot establish a loan
+			path = append(path, x)
+			x = next
+		}
+		if loans[x] || textTable(x) {
+			for _, name := range path {
+				loans[name] = true
+			}
+		}
+	}
+	return loans
+}
+
+func (loans tableLoans) table(n ir.Node) bool {
+	x, ok := n.(*ir.Name)
+	return ok && (loans[x] || textTable(x))
+}
+
+// A slice expression can also be consumed directly by a reader or range.
+// Its endpoints still require the same proof as a local string list view.
+func (loans tableLoans) view(n ir.Node) bool {
+	if s, ok := n.(*ir.SliceExpr); ok {
+		return loans.table(listSource(s))
+	}
+	return loans.table(n)
+}
+
+// Check even invalid package declarations, including address-taken ones.
+func (loans tableLoans) check(x *ir.Name) bool {
+	return x.Class == ir.PEXTERN && textTableType(x.Type()) || loans[x]
 }
 
 func textTableType(t *types.Type) bool {
@@ -46,41 +109,40 @@ func staticTextTable(x *ir.Name) bool {
 
 // Check the source and repeat the check before walk. Taking the
 // address of a slice element need not mark the variable address-taken.
-func textTableUse(fn *ir.Func, x *ir.Name, parent, grand ir.Node, final bool) bool {
+func (loans tableLoans) use(fn *ir.Func, x *ir.Name, parent, grand ir.Node, final bool) bool {
 	if x.Addrtaken() || x.Sym().Linkname != "" {
 		return false
 	}
 	switch n := parent.(type) {
+	case *ir.Decl:
+		return x.Class == ir.PAUTO && n.X == x && x.Curfn == fn
 	case *ir.AssignStmt:
-		return n.X == x && n == x.Defn && fn.IsPackageInit() && staticTextTable(x)
+		if n.X != x {
+			return loans.binding(fn, n, x)
+		}
+		if x.Class == ir.PAUTO {
+			return loans.binding(fn, n, n.Y)
+		}
+		return n == x.Defn && fn.IsPackageInit() && staticTextTable(x)
+	case *ir.SliceExpr:
+		if listSource(n) != x || final && !n.Bounded() {
+			return false
+		}
+		switch g := grand.(type) {
+		case *ir.AssignStmt:
+			return loans.binding(fn, g, n)
+		case *ir.CallExpr:
+			return tableCall(g, n, final)
+		case *ir.RangeStmt:
+			return g.X == n
+		}
+		return false
 	case *ir.UnaryExpr:
 		return n.X == x && (n.Op() == ir.OLEN || n.Op() == ir.OCAP)
 	case *ir.RangeStmt:
 		return n.X == x
 	case *ir.CallExpr:
-		// Local summaries are available only after the source pass.
-		// Keep the call boundary and verify every argument position
-		// again once the effects of all callees have been computed.
-		target := directTarget(n)
-		if target == nil || n.GoDefer || n.DeferAt != nil || n.RType != nil ||
-			len(n.KeepAlive) != 0 || len(n.Init()) != 0 || !stringList(x.Type()) ||
-			target.Type().Recv() != nil || len(n.Args) != target.Type().NumParams() {
-			return false
-		}
-		seen := false
-		for i, arg := range n.Args {
-			if arg != x {
-				continue
-			}
-			if !stringList(target.Type().Param(i).Type) {
-				return false
-			}
-			if final && (!n.NoInline || !readsParam(typecheck.Target.OwnershipSummaries[target].ReadOnly, i)) {
-				return false
-			}
-			seen = true
-		}
-		return seen
+		return tableCall(n, x, final)
 	case *ir.IndexExpr:
 		if n.Op() != ir.OINDEX || n.X != x || grand == nil {
 			return false
@@ -100,4 +162,50 @@ func textTableUse(fn *ir.Func, x *ir.Name, parent, grand ir.Node, final bool) bo
 		return true
 	}
 	return false
+}
+
+func (loans tableLoans) binding(fn *ir.Func, as *ir.AssignStmt, v ir.Node) bool {
+	if !listBinding(as, v) || !loans.table(as.X) {
+		return false
+	}
+	x := as.X.(*ir.Name)
+	return x.Curfn == fn && !x.Addrtaken()
+}
+
+func tableCall(n *ir.CallExpr, v ir.Node, final bool) bool {
+	// Local summaries are available only after the source pass.
+	// Keep the call boundary and verify every argument position
+	// again once the effects of all callees have been computed.
+	target := directTarget(n)
+	if target == nil || n.GoDefer || n.DeferAt != nil || n.RType != nil ||
+		len(n.KeepAlive) != 0 || len(n.Init()) != 0 || !stringList(v.Type()) ||
+		target.Type().Recv() != nil || len(n.Args) != target.Type().NumParams() {
+		return false
+	}
+	seen := false
+	for i, arg := range n.Args {
+		if arg != v {
+			continue
+		}
+		if !stringList(target.Type().Param(i).Type) {
+			return false
+		}
+		if final && (!n.NoInline || !readsParam(typecheck.Target.OwnershipSummaries[target].ReadOnly, i)) {
+			return false
+		}
+		seen = true
+	}
+	return seen
+}
+
+// PermanentMapKey reports whether a string map may keep the key bytes
+// without copying them. Check the operand that survived ordering. A local
+// or parameter can also designate shorter-lived storage, even when its
+// initial value came from an immutable table.
+func PermanentMapKey(n ir.Node) bool {
+	if n.Op() == ir.OLITERAL {
+		return true
+	}
+	idx, ok := n.(*ir.IndexExpr)
+	return ok && idx.Op() == ir.OINDEX && textTable(idx.X)
 }

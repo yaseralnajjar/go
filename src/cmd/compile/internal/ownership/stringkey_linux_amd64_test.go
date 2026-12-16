@@ -120,3 +120,35 @@ func main(){
 		checkWorkerPools(t, app, 64, 1)
 	}
 }
+
+func TestTableKeyLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, events string
+		sizes              []int
+	}{
+		{"add", `m:=make(map[string]int);m[words[0]]++;m[words[0]]+=2;if m[input]==3{println("pass")}`, "write", nil},
+		{"store", `m:=make(map[string]int);m[array[0]]=4;delete(m,input);m[words[0]]=5;if m[input]==5{println("pass")}`, "write", nil},
+		{"pointer", `m:=make(map[string]*int);p:=new(int);*p=7;m[words[0]]=p;delete(m,input);if len(m)==0{println("pass")}`, "write", nil},
+		{"duplicate", `m:=make(map[string]int);{x:=s+"";m[x]=2};m[words[0]]++;if m[input]==3{println("pass")}`, "1 2 -1 write -2", []int{8193, 8193}},
+		{"unwind", `defer func(){if recover()!=nil{println("pass")}}();m:=make(map[string]int);m[words[0]]=4;if m[input]==4{panic(1)}`, "write", nil},
+		{"parameter", `m:=make(map[string]int);m[s]++;if m[input]==1{println("pass")}`, "1 write -1", []int{8193}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+const input="`+strings.Repeat("z", 8193)+`"
+var words=[]string{input}
+var array=[1]string{input}
+//go:noinline
+func run(s string){if len(words)==0{return};`+tc.body+`}
+func main(){run(input)}`)
+			compareOutputs(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
+			}
+		})
+	}
+}

@@ -18,6 +18,9 @@ TEXT _rt0_amd64_linux_ownership_handoff(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 	ORQ $1, DX
 	MOVQ DX, runtime·ownershipHandoff+ownershipScheduler_selectState(SB)
 	CALL runtime·ownershipSchedule<ABIInternal>(SB)
+#ifdef GOOWNERSHIP_OS
+	CALL runtime·ownershipReleaseArgs<ABIInternal>(SB)
+#endif
 	MOVL runtime·ownershipProcess+ownershipProcessState_status(SB), DI
 	MOVL $231, AX // exit_group
 	SYSCALL

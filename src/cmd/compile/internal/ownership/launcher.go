@@ -81,14 +81,9 @@ func launchArguments(fn *ir.Func, call *ir.CallExpr) bool {
 
 func moveLauncher(pkg *ir.Package, main, fn *ir.Func, index int, call *ir.CallExpr, use *ir.Node) {
 	body := fn.Body
-	var result ir.Node
-	if ret, ok := body[len(body)-1].(*ir.ReturnStmt); ok && len(ret.Init()) == 0 && len(ret.Results) == 1 && use != nil {
-		result = ret.Results[0]
-		body = body[:len(body)-1]
-	}
 	if use != nil {
-		if result == nil || fn.Type().NumResults() != 1 || fn.Type().Result(0).Sym != nil || !scalar(result.Type()) ||
-			!types.Identical(call.Type(), result.Type()) || !launchResult(result) {
+		if fn.Type().NumResults() != 1 || fn.Type().Result(0).Sym != nil || !scalar(call.Type()) ||
+			launchTail(body, call.Type(), nil) == nil {
 			return
 		}
 	} else if fn.Type().NumResults() != 0 {
@@ -100,7 +95,9 @@ func moveLauncher(pkg *ir.Package, main, fn *ir.Func, index int, call *ir.CallEx
 	for _, n := range body {
 		if ir.Any(n, func(v ir.Node) bool {
 			switch v.Op() {
-			case ir.ORETURN, ir.ODEFER, ir.OCLOSURE, ir.OGOTO, ir.OLABEL:
+			case ir.ORETURN:
+				return use == nil
+			case ir.ODEFER, ir.OCLOSURE, ir.OGOTO, ir.OLABEL:
 				return true
 			}
 			return false
@@ -113,10 +110,10 @@ func moveLauncher(pkg *ir.Package, main, fn *ir.Func, index int, call *ir.CallEx
 		if x.Class == ir.PPARAM {
 			continue
 		}
-		if x.Class == ir.PPARAMOUT && result != nil && x == fn.Type().Result(0).Nname {
+		if x.Class == ir.PPARAMOUT && use != nil && x == fn.Type().Result(0).Nname {
 			continue
 		}
-		if x.Class != ir.PAUTO || x.IsClosureVar() || x.Curfn != fn || (result != nil || index+1 < len(main.Body)) && !scalar(x.Type()) && !x.Type().IsChan() {
+		if x.Class != ir.PAUTO || x.IsClosureVar() || x.Curfn != fn || (use != nil || index+1 < len(main.Body)) && !scalar(x.Type()) && !x.Type().IsChan() {
 			return
 		}
 		locals = append(locals, x)
@@ -125,18 +122,24 @@ func moveLauncher(pkg *ir.Package, main, fn *ir.Func, index int, call *ir.CallEx
 		x.Curfn = main
 	}
 	main.Dcl = append(main.Dcl, locals...)
+	if use != nil {
+		pos := call.Pos()
+		tmp := main.NewLocal(pos, typecheck.LookupNum(".launchResult", len(main.Dcl)), call.Type())
+		body = launchTail(body, call.Type(), tmp)
+		if body == nil {
+			base.FatalfAt(pos, "ownership: launch exits changed during lowering")
+		}
+		*use = tmp
+		decl := ir.NewAssignStmt(pos, tmp, nil)
+		decl.Def = true
+		tmp.Defn = decl
+		decl.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, tmp))
+		body = append(ir.Nodes{typecheck.Stmt(decl)}, body...)
+	}
 	if len(call.Args) != 0 {
-		body, result = bindLaunchArguments(main, fn, call, body, result)
+		body = bindLaunchArguments(main, fn, call, body)
 	}
 	if use != nil {
-		pos := result.Pos()
-		tmp := typecheck.TempAt(pos, main, result.Type())
-		save := ir.NewAssignStmt(pos, tmp, result)
-		save.Def = true
-		tmp.Defn = save
-		save.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, tmp))
-		body = append(body, typecheck.Stmt(save))
-		*use = tmp
 		body = append(body, main.Body[index])
 	}
 	main.Body = slices.Replace(main.Body, index, index+1, body...)
@@ -145,7 +148,7 @@ func moveLauncher(pkg *ir.Package, main, fn *ir.Func, index int, call *ir.CallEx
 
 // Give each formal a fresh local, preserving assignments to a parameter
 // even when the caller uses the same name after the launch.
-func bindLaunchArguments(main, fn *ir.Func, call *ir.CallExpr, body ir.Nodes, result ir.Node) (ir.Nodes, ir.Node) {
+func bindLaunchArguments(main, fn *ir.Func, call *ir.CallExpr, body ir.Nodes) ir.Nodes {
 	var prefix ir.Nodes
 	copies := make(map[*ir.Name]*ir.Name)
 	for i, arg := range call.Args {
@@ -172,10 +175,75 @@ func bindLaunchArguments(main, fn *ir.Func, call *ir.CallExpr, body ir.Nodes, re
 	for i, n := range body {
 		body[i] = bind(n)
 	}
-	if result != nil {
-		result = bind(result)
+	return append(prefix, body...)
+}
+
+// launchTail checks that every exit saves a scalar and reaches the
+// caller's continuation. With dst == nil the tree is left intact.
+// Visit guards backwards so each remaining suffix becomes exactly one
+// else arm. Clip the prefix before appending the continuation to avoid
+// overwriting that arm.
+func launchTail(body ir.Nodes, typ *types.Type, dst *ir.Name) ir.Nodes {
+	if len(body) == 0 {
+		return nil
 	}
-	return append(prefix, body...), result
+	i := len(body) - 1
+	switch last := body[i].(type) {
+	case *ir.ReturnStmt:
+		value := singleReturn(last)
+		if value == nil || !types.Identical(value.Type(), typ) || !launchResult(value) {
+			return nil
+		}
+		if dst != nil {
+			body[i] = typecheck.Stmt(ir.NewAssignStmt(last.Pos(), dst, value))
+		}
+	case *ir.BlockStmt:
+		// The reader preserves explicit blocks, including an else block.
+		if len(last.Init()) != 0 {
+			return nil
+		}
+		inner := launchTail(last.List, typ, dst)
+		if inner == nil {
+			return nil
+		}
+		if dst != nil {
+			last.List = inner
+		}
+	case *ir.IfStmt:
+		if len(last.Init()) != 0 || !launchResult(last.Cond) {
+			return nil
+		}
+		left := launchTail(last.Body, typ, dst)
+		right := launchTail(last.Else, typ, dst)
+		if left == nil || right == nil {
+			return nil
+		}
+		if dst != nil {
+			last.Body, last.Else = left, right
+		}
+	default:
+		return nil
+	}
+	for i--; i >= 0; i-- {
+		if test, ok := body[i].(*ir.IfStmt); ok && exitsOnTrue(test) {
+			if !launchResult(test.Cond) {
+				return nil
+			}
+			left := launchTail(test.Body, typ, dst)
+			if left == nil {
+				return nil
+			}
+			if dst != nil {
+				test.Body, test.Else = left, body[i+1:]
+				body = body[: i+1 : i+1]
+			}
+			continue
+		}
+		if ir.Any(body[i], func(n ir.Node) bool { return n.Op() == ir.ORETURN }) {
+			return nil
+		}
+	}
+	return body
 }
 
 // Evaluate the return expression before entering the continuation.
@@ -188,10 +256,14 @@ func launchResult(n ir.Node) bool {
 	switch n.Op() {
 	case ir.ONAME, ir.OLITERAL:
 		return scalar(n.Type())
+	case ir.OLEN, ir.OCAP:
+		return textTable(n.(*ir.UnaryExpr).X)
 	case ir.ORECV:
 		ch := n.(*ir.UnaryExpr).X
-		return ch.Op() == ir.ONAME && len(ch.Init()) == 0
-	case ir.OEQ, ir.ONE:
+		return scalar(n.Type()) && ch.Op() == ir.ONAME && len(ch.Init()) == 0
+	case ir.ONOT, ir.ONEG, ir.OPLUS:
+		return launchResult(n.(*ir.UnaryExpr).X)
+	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE, ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR:
 		test := n.(*ir.BinaryExpr)
 		return launchResult(test.X) && launchResult(test.Y)
 	case ir.OANDAND, ir.OOROR:
@@ -218,13 +290,28 @@ func launcherCall(n ir.Node) (*ir.CallExpr, *ir.Node) {
 		return call, &as.Y
 	}
 	if test, ok := n.(*ir.IfStmt); ok && len(test.Init()) == 0 {
-		if call, ok := test.Cond.(*ir.CallExpr); ok {
-			return call, &test.Cond
-		}
-		if cmp, ok := test.Cond.(*ir.BinaryExpr); ok && len(cmp.Init()) == 0 && cmp.Y.Op() == ir.OLITERAL &&
-			(cmp.Op() == ir.OEQ || cmp.Op() == ir.ONE) {
-			call, _ := cmp.X.(*ir.CallExpr)
-			return call, &cmp.X
+		operand := &test.Cond
+		for len((*operand).Init()) == 0 {
+			switch v := (*operand).(type) {
+			case *ir.CallExpr:
+				return v, operand
+			case *ir.LogicalExpr:
+				operand = &v.X
+			case *ir.UnaryExpr:
+				if v.Op() != ir.ONOT {
+					return nil, nil
+				}
+				operand = &v.X
+			case *ir.BinaryExpr:
+				switch v.Op() {
+				case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+					operand = &v.X
+				default:
+					return nil, nil
+				}
+			default:
+				return nil, nil
+			}
 		}
 	}
 	call, _ := n.(*ir.CallExpr)
