@@ -30,6 +30,13 @@ func TestRejectImportedReadProgress(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"negative", "return -1,nil"},
 		{"unknown", "return int(r),nil"},
+		{"only upper", "n:=int(r);if n>len(p){return 0,nil};return n,nil"},
+		{"only lower", "n:=int(r);if n<0{return 0,nil};return n,nil"},
+		{"capacity guard", "n:=int(r);if n<0||n>cap(p){return 0,nil};return n,nil"},
+		{"reassigned", "n:=int(r);if n<0||n>len(p){return 0,nil};n++;return n,nil"},
+		{"bad exit", "n:=int(r);if n<0||n>len(p){return n,nil};return 0,nil"},
+		{"other count", "n:=int(r);m:=n+1;if n<0||m>len(p){return 0,nil};return n,nil"},
+		{"branch", "n:=int(r);if len(p)>2{if n<0||n>len(p){return 0,nil}};return n,nil"},
 		{"assigned", "k:=copy(p,\"a\");k=-1;return k,nil"},
 		{"capacity", "return cap(p),nil"},
 		{"other return", "if len(p)==1{return 1,nil};return -1,nil"},
@@ -237,4 +244,28 @@ func bump(p *int){*p++}
 	println(use(b[:n]),e==nil,use(b[0:m]),f==nil)
 }`)
 	checkProfiles(t, dir, "4 true 1 true\n")
+}
+
+func TestReadCountRange(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+type R int
+func(r R)Read(p []byte)(int,error){
+ n:=int(r)
+ if n<0||n>len(p){return 0,io.EOF}
+ return n,nil
+}`)
+	write(t, dir, "main.go", `package main
+import("io";"example.org/check/leaf")
+func main(){
+ b:=make([]byte,3)
+ n,e:=io.ReadFull(leaf.R(-1),b)
+ if n!=0||e!=io.EOF{return}
+ n,e=io.ReadFull(leaf.R(2),b)
+ if n!=2||e!=io.ErrUnexpectedEOF{return}
+ n,e=io.ReadFull(leaf.R(3),b)
+ if n==3&&e==nil{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

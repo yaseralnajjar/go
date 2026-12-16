@@ -370,6 +370,9 @@ func ownershipDropPointers(dst []any, size uintptr)
 func ownershipAppendSlice(dst []any, src *any, n int, width uintptr, storage *any) []any
 func ownershipMakeSlice(length, capacity int, width uintptr) []any
 func ownershipCloneSlice(s []any, width uintptr, nilBase bool) []any
+func ownershipErrnoText(n int, table string) string
+func ownershipReadFD(fd int, p []byte, errors string) (int, string, string)
+func ownershipWriteFD(fd int, p []byte, errors string) (int, string, string)
 func ownershipMutexLock(state *uint32)
 func ownershipMutexUnlock(state *uint32)
 func ownershipCompute() bool

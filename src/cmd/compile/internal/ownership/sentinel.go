@@ -9,9 +9,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"go/constant"
+	"go/token"
 	"io"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
@@ -35,14 +37,14 @@ func sentinelName(n ir.Node) (*ir.Name, bool) {
 }
 
 func sentinelTag(x *ir.Name) string {
-	return x.Sym().Pkg.Path + "." + x.Sym().Name
+	return typecheck.Target.OwnershipSentinels[x].Tag
 }
 
-func saveSentinel(pkg *ir.Package, x *ir.Name, text string) {
+func saveSentinel(pkg *ir.Package, x *ir.Name, fact ir.OwnershipSentinel) {
 	if pkg.OwnershipSentinels == nil {
-		pkg.OwnershipSentinels = make(map[*ir.Name]string)
+		pkg.OwnershipSentinels = make(map[*ir.Name]ir.OwnershipSentinel)
 	}
-	pkg.OwnershipSentinels[x] = text
+	pkg.OwnershipSentinels[x] = fact
 }
 
 // Omit only an exact declaration in the generated initializer. No
@@ -64,11 +66,20 @@ func collectSentinels(pkg *ir.Package) {
 				x.Defn != as || x.Addrtaken() || ir.IsBlank(x) || x.Embed != nil || x.Sym().Linkname != "" {
 				return false
 			}
+			// Go has already ordered initializers by dependency. A direct
+			// copy of a checked error preserves its original identity.
+			if src, ok := sentinelName(as.Y); ok && len(as.Y.Init()) == 0 {
+				saveSentinel(pkg, x, pkg.OwnershipSentinels[src])
+				return true
+			}
 			call := messageCall(as.Y)
 			if call == nil || !staticMessage(call) {
 				return false
 			}
-			saveSentinel(pkg, x, constant.StringVal(call.Args[0].Val()))
+			saveSentinel(pkg, x, ir.OwnershipSentinel{
+				Tag:  x.Sym().Pkg.Path + "." + x.Sym().Name,
+				Text: constant.StringVal(call.Args[0].Val()),
+			})
 			return true
 		})
 	}
@@ -99,19 +110,23 @@ func verifySentinels(pkg *ir.Package) {
 	}
 }
 
-// WriteSentinel appends the verified literal to the variable's object
-// extension. The importing package derives identity from the symbol.
+// WriteSentinel preserves the constructing symbol through each copy.
+// Both lengths are explicit so a truncated or extended payload cannot
+// become a different message. Text can contain arbitrary bytes.
 func WriteSentinel(w *bytes.Buffer, x *ir.Name) {
-	text, ok := typecheck.Target.OwnershipSentinels[x]
+	fact, ok := typecheck.Target.OwnershipSentinels[x]
 	if !ok {
 		return
 	}
 	w.WriteString(summaryMagic)
 	w.WriteByte(objabi.OwnershipVersion)
 	var size [binary.MaxVarintLen64]byte
-	n := binary.PutUvarint(size[:], uint64(len(text)))
+	n := binary.PutUvarint(size[:], uint64(len(fact.Tag)))
 	w.Write(size[:n])
-	w.WriteString(text)
+	n = binary.PutUvarint(size[:], uint64(len(fact.Text)))
+	w.Write(size[:n])
+	w.WriteString(fact.Tag)
+	w.WriteString(fact.Text)
 }
 
 // ReadSentinel validates the complete object extension before recording
@@ -125,13 +140,19 @@ func ReadSentinel(r *strings.Reader, x *ir.Name) error {
 		return errors.New("invalid sentinel header")
 	}
 	size, ok := summaryUint(r)
-	if !ok || size != uint64(r.Len()) {
-		return errors.New("invalid sentinel length")
+	length, valid := summaryUint(r)
+	if !ok || !valid || size < 3 || size > uint64(r.Len()) || length != uint64(r.Len())-size {
+		return errors.New("invalid sentinel lengths")
 	}
 	data := make([]byte, r.Len())
 	if _, err := io.ReadFull(r, data); err != nil {
 		return err
 	}
-	saveSentinel(typecheck.Target, x, string(data))
+	tag := string(data[:size])
+	i := strings.LastIndexByte(tag, '.')
+	if i <= 0 || !utf8.ValidString(tag) || strings.IndexByte(tag, 0) >= 0 || !token.IsIdentifier(tag[i+1:]) || tag[i+1:] == "_" {
+		return errors.New("invalid sentinel identity")
+	}
+	saveSentinel(typecheck.Target, x, ir.OwnershipSentinel{Tag: tag, Text: string(data[size:])})
 	return nil
 }

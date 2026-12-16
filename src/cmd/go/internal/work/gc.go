@@ -93,9 +93,9 @@ func (gcToolchain) gc(b *Builder, a *Action, archive string, importcfg, embedcfg
 			fallthrough
 		case "runtime/metrics", "runtime/pprof", "runtime/trace":
 			fallthrough
-		case "syscall", "time":
+		case "time":
 			extFiles++
-		case "bytes", "sync":
+		case "bytes", "sync", "syscall":
 			// The checked implementations have no runtime forward declarations.
 			if !p.Internal.Ownership {
 				extFiles++

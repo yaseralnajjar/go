@@ -1210,7 +1210,9 @@ func (w *writer) funcExt(obj *types2.Func) {
 					syncOp = decl.Recv != nil
 				}
 			}
-			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp {
+			fileOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" &&
+				decl.Recv == nil && (decl.Name.Value == "Read" || decl.Name.Value == "Write" || decl.Name.Value == "errnoText")
+			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp {
 				w.p.errorf(decl, "missing function body")
 			}
 		}

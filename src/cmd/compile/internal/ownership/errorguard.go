@@ -16,6 +16,7 @@ import (
 // invalidates a fact before the next read. A reference count lets
 // nested guards independently prove the same binding.
 type errorGuards struct {
+	matches errorMatches
 	fn      *ir.Func
 	mutable map[*ir.Name]bool
 	changed map[*ir.Func]bool
@@ -171,17 +172,21 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 		if g.present[x] > 0 {
 			return g.locals[x].text
 		}
-		if text, ok := typecheck.Target.OwnershipSentinels[x]; ok {
-			return ir.NewString(v.Pos(), text)
+		if fact, ok := typecheck.Target.OwnershipSentinels[x]; ok {
+			return ir.NewBasicLit(v.Pos(), v.Type(), constant.MakeString(fact.Text))
 		}
 	case *ir.BinaryExpr:
 		if x, tag, _ := errorTest(v); x != nil {
 			if local := g.locals[x].tag; local != nil {
 				test := typecheck.Expr(ir.NewBinaryExpr(v.Pos(), v.Op(), local, ir.NewString(v.Pos(), tag)))
+				for _, extra := range g.matches[v] {
+					also := ir.NewBinaryExpr(v.Pos(), ir.OEQ, local, ir.NewString(v.Pos(), extra))
+					test = typecheck.Expr(ir.NewLogicalExpr(v.Pos(), ir.OOROR, test, also))
+				}
 				return typecheck.Conv(test, v.Type())
 			}
 			if _, ok := sentinelName(x); ok {
-				match := sentinelTag(x) == tag
+				match := sentinelTag(x) == tag || slices.Contains(g.matches[v], sentinelTag(x))
 				return ir.NewBasicLit(v.Pos(), v.Type(), constant.MakeBool(match == (v.Op() == ir.OEQ)))
 			}
 		}
@@ -208,7 +213,7 @@ func (g *errorGuards) expand(at ir.Node, values ir.Nodes) ir.Nodes {
 		var text ir.Node = ir.NewString(at.Pos(), "")
 		tag := ""
 		if x, ok := sentinelName(last); ok {
-			text = ir.NewString(at.Pos(), typecheck.Target.OwnershipSentinels[x])
+			text = ir.NewString(at.Pos(), typecheck.Target.OwnershipSentinels[x].Text)
 			tag = sentinelTag(x)
 		} else if msg := messageCall(last); msg != nil {
 			text = msg.Args[0]

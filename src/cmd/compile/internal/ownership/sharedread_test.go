@@ -100,13 +100,18 @@ func TestSharedCallConflicts(t *testing.T) {
 // compilation profiles. A compiler crash cannot serve as a rejection.
 func rejectProfiles(t *testing.T, dir string) {
 	t.Helper()
+	rejectProfilesWith(t, dir, "ownership:")
+}
+
+func rejectProfilesWith(t *testing.T, dir, want string) {
+	t.Helper()
 	if out, err := build(t, dir); err != nil {
 		t.Fatalf("ordinary: %v %s", err, out)
 	}
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		out, err := build(t, dir, flags...)
-		if err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") || strings.Contains(out, "panic:") {
-			t.Fatalf("expected ownership rejection for %v: %v %s", flags, err, out)
+		if err == nil || !strings.Contains(out, "ownership:") || !strings.Contains(out, want) || strings.Contains(out, "internal compiler error") || strings.Contains(out, "panic:") {
+			t.Fatalf("expected ownership rejection %q for %v: %v %s", want, flags, err, out)
 		}
 	}
 }

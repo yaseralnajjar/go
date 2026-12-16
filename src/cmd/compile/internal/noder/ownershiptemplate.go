@@ -125,7 +125,7 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 				// A promoted method or implicit receiver conversion
 				// requires the wrapper that a private copy would bypass.
 				if name == nil || name.Func == nil || name.Func.Type().Recv() == nil ||
-					!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) || len(call.Args) != 2 ||
+					!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) || len(call.Args) != len(name.Func.Type().RecvParams()) ||
 					!types.Identical(call.Args[0].Type(), sel.X.Type()) {
 					return
 				}

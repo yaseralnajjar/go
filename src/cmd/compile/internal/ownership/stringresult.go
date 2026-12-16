@@ -106,6 +106,17 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 				copies = append(copies, r)
 			case ir.OADDSTR, ir.OBYTES2STR:
 			default:
+				// A checked, non-retaining function with only scalar
+				// arguments has no caller storage to lend. Its ordinary
+				// string result refers to program-lifetime data.
+				target := directTarget(v)
+				if target != nil && target.Sym().Pkg != types.LocalPkg {
+					fact, ok := pkg.OwnershipSummaries[target]
+					if ok && fact.Result == 0 && !fact.ErrorResult && !fact.Unwinds && freshStringType(target.Type()) && scalarArguments(v.(*ir.CallExpr), target.Type()) {
+						copies = append(copies, r)
+						continue
+					}
+				}
 				if !fresh(directTarget(v)) {
 					return false
 				}

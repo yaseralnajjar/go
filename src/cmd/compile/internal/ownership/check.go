@@ -70,6 +70,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	}
 	pkg.OwnershipPublished = publishedValues(pkg)
 	messages := messageFactories(pkg)
+	// The checked system calls read the target table implicitly.
+	// Consume it before pruning unreferenced package initializers.
+	var errnoTable string
+	if base.Ctxt.Pkgpath == "syscall" && base.Flag.Std {
+		errnoTable = takeErrnos(pkg)
+	}
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	// Expand only retained callers. A library can invoke a local or
 	// imported callback template even when other callers were omitted.
@@ -283,6 +289,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	phases := planCompute(checked, functions)
 	children := planChildren(checked, functions, &tasks)
 	for _, fn := range checked {
+		if base.Ctxt.Pkgpath == "syscall" && !fn.IsPackageInit() && (len(fn.Body) == 0 || descriptorOperation(fn)) {
+			installFileOperation(pkg, fn, &effects, errnoTable)
+			continue
+		}
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
 			checkAtomic(pkg, fn)
 			continue

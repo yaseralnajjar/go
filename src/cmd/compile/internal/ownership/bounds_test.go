@@ -424,3 +424,48 @@ func count(n int)int{
 func main(){if count(0)==0&&count(1)==1&&count(2)==4&&count(3)==10{println("ok")}}`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestPrecedingIndex(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func last(data []byte,i int)byte{
+ if i<=0||i>len(data){return 0}
+ return data[i-1]
+}
+func prior(s string,i int)byte{
+ n:=len(s)
+ if i>=1&&i<=n{return s[i-1]}
+ return 0
+}
+func main(){
+ b:=make([]byte,2,4)
+ b[0]=9
+ b[1]=5
+ if last(b,0)==0&&last(b,-1)==0&&last(b,1)==9&&last(b,2)==5&&last(b,3)==0&&
+    prior("ab",2)=='b'&&prior("ab",0)==0&&prior("ab",3)==0&&prior("ab",-1<<63)==0{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestPrecedingIndexReject(t *testing.T) {
+	for _, tc := range []struct{ name, check string }{
+		{"zero", "if i<0||i>len(a){return 0}"},
+		{"capacity", "if i<=0||i>cap(a){return 0}"},
+		{"other", "if i<=0||i>len(b){return 0}"},
+		{"rebind", "if i<=0||i>len(a){return 0};a=b"},
+		{"reassign", "if i<=0||i>len(a){return 0};i=0"},
+		{"narrow", "if int8(i)<=0||i>len(a){return 0}"},
+		{"sibling", "if i>0&&i<=len(a){return 0}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func at(a,b []byte,i int)byte{
+ `+tc.check+`
+ return a[i-1]
+}
+func main(){a:=make([]byte,1,4);b:=make([]byte,2);println(at(a,b,2))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

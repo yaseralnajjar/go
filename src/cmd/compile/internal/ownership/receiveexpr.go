@@ -49,7 +49,16 @@ func (p *receivePlan) collect(stmt ir.Node) bool {
 	}
 	switch n := stmt.(type) {
 	case *ir.AssignStmt:
-		return n.X.Op() == ir.ONAME && n.Y != nil && n.Y.Op() != ir.ORECV && p.value(&n.Y)
+		if n.Y == nil || n.Y.Op() == ir.ORECV {
+			return false
+		}
+		if n.X.Op() == ir.ONAME {
+			return p.value(&n.Y)
+		}
+		// Evaluate the receives in order before checking the destination
+		// bounds. Neither the header nor the index can change while parked.
+		idx := receiveDestination(n)
+		return idx != nil && scalar(idx.Type()) && stableInput(idx.X) && stableInput(idx.Index) && p.operand(&n.Y)
 	case *ir.AssignListStmt:
 		if n.Op() != ir.OAS2 || len(n.Rhs) != len(n.Lhs) {
 			return false

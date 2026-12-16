@@ -443,11 +443,16 @@ func retargetCallbackDictionary(pkg *ir.Package, c *ir.CallExpr, target, dst *ir
 	return true
 }
 
-// A private copy of an imported callback template may call a dependency
-// of its defining package. Require an imported contract in that case.
-func transitiveCallbackTarget(caller, callee *ir.Func) bool {
-	if typecheck.Target.OwnershipCallbackOrigins[caller] == nil {
-		return false
+// The body of an imported template may refer to a dependency
+// that the current package does not import directly. Require a
+// checked declaration in the transitive package.
+func transitiveTemplateTarget(caller, callee *ir.Func) bool {
+	pkg := typecheck.Target
+	if pkg.OwnershipCallbackOrigins[caller] == nil {
+		original := pkg.OwnershipMethodOrigins[caller]
+		if original == nil || original.Sym().Pkg == types.LocalPkg || !scalarStringMethod(original) {
+			return false
+		}
 	}
 	_, ok := typecheck.Target.OwnershipSummaries[callee]
 	return ok

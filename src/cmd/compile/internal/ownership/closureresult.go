@@ -197,6 +197,14 @@ func lowerClosureBindings(fn *ir.Func, factories map[*ir.Func]*closureFactory) {
 				}
 				x.Fun = b.f.entry.Nname
 				x.Args = append(args, x.Args...)
+				if typecheck.Target.OwnershipClosureCalls == nil {
+					typecheck.Target.OwnershipClosureCalls = make(map[*ir.Func]map[*ir.CallExpr]*ir.Func)
+				}
+				calls := typecheck.Target.OwnershipClosureCalls
+				if calls[fn] == nil {
+					calls[fn] = make(map[*ir.CallExpr]*ir.Func)
+				}
+				calls[fn][x] = b.f.entry
 			}
 		}
 		return ir.DoChildrenWithHidden(n, visit)

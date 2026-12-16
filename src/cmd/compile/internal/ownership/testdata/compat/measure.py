@@ -15,6 +15,48 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "syscall.Read invalid descriptor": (
+        "syscall",
+        """func check()bool{
+            b:=[]byte{1,2,3}
+            n,e:=syscall.Read(-1,b)
+            return n==-1&&e==syscall.EBADF&&e.Error()=="bad file descriptor"&&b[1]==2
+        }""",
+        "check()",
+    ),
+    "syscall.Write zero bytes": (
+        "syscall",
+        """func check()bool{
+            b:=make([]byte,0)
+            n,e:=syscall.Write(syscall.Stdout,b)
+            return n==0&&e==nil
+        }""",
+        "check()",
+    ),
+    "syscall.Errno text": (
+        "syscall",
+        """func check()bool{
+            first:=syscall.EPIPE.Error()
+            last:=syscall.Errno(4095).Error()
+            return first=="broken pipe"&&last=="errno 4095"
+        }""",
+        "check()",
+    ),
+    "strconv.Itoa in scalar value method": (
+        "strconv",
+        """type number int
+        func(n number) String()string{
+            if n==0{return "empty"}
+            text:=strconv.Itoa(int(n))
+            return "n="+text
+        }
+        func check()bool{
+            a:=number(0).String()
+            b:=number(-87).String()
+            return a=="empty"&&b=="n=-87"
+        }""",
+        "check()",
+    ),
     "sort.Search captured slice": (
         "sort",
         """func check()bool{
@@ -1430,8 +1472,8 @@ def main():
             for source in sorted((here.parent / "bench").glob("*/main.go")):
                 report[source.parent.name] = compare(fork, official, source, app, env)
             # Compare ordinary code and debug information for APIs outside
-            # the checked subsets of sync, sync/atomic, errors and bytes.
-            for name in ("typedatomic.go", "typedsync.go", "joinederrors.go", "byteio.go"):
+            # the checked standard library subsets.
+            for name in ("typedatomic.go", "typedsync.go", "joinederrors.go", "byteio.go", "rawfile.go"):
                 source = here / name
                 stock = check(official, source, app, dict(env, GOCACHE=str(root / "stock-cache")))
                 ordinary = check(fork, source, app, dict(env, GOCACHE=str(root / "fork-cache")))
@@ -1447,6 +1489,13 @@ def main():
                 source.write_text(f'package main\nimport "{package}"\n{declarations}\n'
                                   f'func main() {{if {predicate} {{println("ok")}}}}\n')
                 report[name] = compare(fork, official, source, app, env)
+            report["io.Copy with file descriptors"] = compare(
+                fork, official, here / "filecopy.go", app, env)
+            report["errors.Is with system and file system errors"] = compare(
+                fork, official, here / "fileerrors.go", app, env)
+            for name in ("pathvalid", "filemode"):
+                report["io/fs " + name] = compare(
+                    fork, official, here.parent / "bench" / name / "main.go", app, env)
             report["io.ReadFull and io.Copy with two byte readers"] = compare(
                 fork, official, here.parent / "bench" / "readbytes" / "main.go", app, env)
             report["io.ReadFull and io.Copy with two string readers"] = compare(

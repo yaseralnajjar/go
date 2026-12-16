@@ -682,7 +682,11 @@ func main(){
 
 func stackRuntimeOverlay(t *testing.T, edits ...[2]string) string {
 	t.Helper()
-	const file = "ownership_linux_amd64.go"
+	return runtimeSourceOverlay(t, "ownership_linux_amd64.go", edits...)
+}
+
+func runtimeSourceOverlay(t *testing.T, file string, edits ...[2]string) string {
+	t.Helper()
 	original := filepath.Join(testenv.GOROOT(t), "src", "runtime", file)
 	data, err := os.ReadFile(original)
 	if err != nil {
@@ -691,7 +695,7 @@ func stackRuntimeOverlay(t *testing.T, edits ...[2]string) string {
 	source := string(data)
 	for _, edit := range edits {
 		if strings.Count(source, edit[0]) != 1 {
-			t.Fatalf("cannot locate runtime stack edit %q", edit[0])
+			t.Fatalf("cannot locate runtime edit %q", edit[0])
 		}
 		source = strings.Replace(source, edit[0], edit[1], 1)
 	}

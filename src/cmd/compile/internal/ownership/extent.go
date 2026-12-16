@@ -571,10 +571,12 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 		return
 	}
 	if sub, ok := n.Index.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB {
-		// In a descending scan the guard i > 0 proves that i-1
-		// cannot underflow. The upper bound must use this exact header.
-		if i, ok := sub.X.(*ir.Name); ok && len(sub.Init()) == 0 && integerLiteral(sub.Y, 1) && slices.Contains(c.indices, indexFact{i, x}) {
-			if low, _ := c.integerBounds(i); low > 0 {
+		// A preceding element exists for 0 < i <= len(x). A strict
+		// upper bound also works for a header that only grows. A
+		// non-strict bound requires the same stable length as x[:i].
+		if i, ok := sub.X.(*ir.Name); ok && len(sub.Init()) == 0 && integerLiteral(sub.Y, 1) {
+			if low, _ := c.integerBounds(i); low > 0 &&
+				(slices.Contains(c.indices, indexFact{i, x}) || slices.Contains(c.limits, sliceLimit{low: i, header: x})) {
 				n.SetBounded(true)
 				return
 			}

@@ -626,6 +626,7 @@ func ownershipSchedule() {
 	var pending [ownershipBatchSize]*g
 	var head, tail uint
 	var finished uint8
+	ownershipFileState = ownershipFileScheduled
 	ownershipStartMain()
 	ownershipPublish(&ownershipMainG)
 	for {
@@ -639,6 +640,17 @@ func ownershipSchedule() {
 			pending[head%ownershipBatchSize] = nil
 			completed = finished&(1<<head) != 0
 			head++
+		}
+		// All helper batches have joined and the run queue is empty.
+		// A pending file call is an external source of progress. It
+		// belongs to main alone, with no other waiter to wake it.
+		if gp == nil && ownershipFileState == ownershipFileWaiting {
+			gp = &ownershipMainG
+			if h.main.state != ownershipIdle || h.main.payload != nil || atomic.Load(ownershipStatus(gp)) != _Gwaiting {
+				ownershipFatal()
+			}
+			ownershipFileState = ownershipFileScheduled
+			atomic.Store(ownershipStatus(gp), _Grunnable)
 		}
 		if gp == nil {
 			// Diagnose deadlock only after accounting for every live G.
@@ -763,6 +775,11 @@ func ownershipSchedule() {
 				ownershipFatal()
 			}
 			ownershipPublish(gp)
+		} else if gp == &ownershipMainG && ownershipFileState == ownershipFileWaiting {
+			if own.state != ownershipIdle || own.payload != nil {
+				ownershipFatal()
+			}
+			atomic.Store(ownershipStatus(gp), _Gwaiting)
 		} else {
 			if own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
 				ownershipFatal()

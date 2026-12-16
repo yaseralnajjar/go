@@ -144,6 +144,9 @@ func (ctxt *Link) checkOwnershipText() {
 	lock, unlock := lookup("MutexLock"), lookup("MutexUnlock")
 	printLock, printUnlock := lookup("PrintLock"), lookup("PrintUnlock")
 	output := ldr.Lookup("runtime.ownershipOutput", 0)
+	fileState := ldr.Lookup("runtime.ownershipFileState", 0)
+	waitFile := lookup("WaitFile")
+	pipeReady := ldr.Lookup("runtime.ownershipPipeReady", 0)
 	futex := ldr.Lookup("runtime.futex", sym.SymVerABI0)
 	pause := ldr.Lookup("runtime.procyieldAsm", sym.SymVerABI0)
 	gogo := ldr.Lookup("runtime.gogo", sym.SymVerABI0)
@@ -184,7 +187,7 @@ func (ctxt *Link) checkOwnershipText() {
 	// have separate rules because they are necessarily taken by address.
 	callers := map[loader.Sym][]loader.Sym{
 		gogo: {dispatch, park}, run: {entry}, dispatch: {run},
-		park: {tramp}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack}, openStack: {allocStack, stackCheck, takeStack}, stackTarget: {stackCheck},
+		park: {tramp, waitFile}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack}, openStack: {allocStack, stackCheck, takeStack}, stackTarget: {stackCheck},
 		stackGuard: {allocStack, freeStack}, workerAt: {stackLimit}, stackLimit: {allocStack, freeStack, stackCheck}, reserveStack: {allocStack, takeStack},
 		takeStack: {allocStack}, retireStack: {freeStack}, flushStacks: {takeStack, retireStack, schedule}, ldr.Lookup("runtime.(*ownershipStackRange).extend", sym.SymVerABIInternal): {retireStack},
 	}
@@ -229,7 +232,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[threadWait] = []loader.Sym{serve, schedule}
 		callers[threadSignal] = []loader.Sym{serve, parallel, stop}
 		callers[dispatch] = []loader.Sym{schedule, serve}
-		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, lookupChannel, await, compute, spawnChild}
+		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, lookupChannel, await, compute, spawnChild, waitFile}
 		callers[allocStack] = []loader.Sym{startMain, startWorker}
 		callers[freeStack] = []loader.Sym{schedule}
 		callers[adapter] = []loader.Sym{workerTramp}
@@ -300,6 +303,8 @@ func (ctxt *Link) checkOwnershipText() {
 	var forks, joins, childCalls, returns, yields int
 	var serves, stops, requests, waits, completions, acknowledgments, shutdowns int
 	cpuCheck := lookup("CheckCPU")
+	files := ctxt.ownershipFilePaths()
+	canPark := ctxt.ownershipCanPark()
 	checkedCPU := false
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
@@ -350,6 +355,12 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == 0 {
 				continue
 			}
+			if files.private[target] || s == waitFile && target == park {
+				if !isText || !ctxt.ownershipCall(s, r) || !files.consume(s, target) {
+					Exitf("ownership: unexpected file operation %s from %s", ldr.SymName(target), ldr.SymName(s))
+				}
+			}
+
 			// reflectdata emits a two-word equality closure for aggregate
 			// types in generic dictionaries. Only its read-only address
 			// slot may name the leaf. Checked code cannot call it.
@@ -370,6 +381,12 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if target == pause && (s != lock || !isText || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: invalid spin delay in %s", ldr.SymName(s))
+			}
+			if target == fileState && (!isText || s != waitFile && (!handoff || s != schedule)) {
+				Exitf("ownership: private file scheduler state in %s", ldr.SymName(s))
+			}
+			if target == pipeReady && (!isText || ldr.SymName(s) != "runtime.ownershipWriteFD") {
+				Exitf("ownership: %s references private file state", ldr.SymName(s))
 			}
 			if target == output && s != printLock && s != printUnlock {
 				Exitf("ownership: %s references private print state", ldr.SymName(s))
@@ -551,7 +568,9 @@ func (ctxt *Link) checkOwnershipText() {
 				}
 			}
 			allowed, privateCall := callers[target]
-			if large && (privateCall && (!slices.Contains(allowed, s) || !ctxt.ownershipCall(s, r)) ||
+			// The direct file path shares a dormant scheduler check with
+			// the stack entries. Keep the transition private on every entry.
+			if canPark && (privateCall && (!slices.Contains(allowed, s) || !ctxt.ownershipCall(s, r)) ||
 				target == mainG && !slices.Contains(mainGUsers, s) ||
 				target == tramp && (s != run && (!handoff || s != startMain) || r.Type() != objabi.R_PCREL || r.Add() != 0) ||
 				handoff && target == workerTramp && (s != startWorker || r.Type() != objabi.R_PCREL || r.Add() != 0) ||
@@ -608,6 +627,11 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 	if handoff && (waitRemoves != 1 || waitPuts != wantWaitCalls || waitTakes != wantWaitCalls) {
 		Exitf("ownership: incomplete native channel wait queue calls")
+	}
+	for fn, remaining := range files.calls {
+		if len(remaining) != 0 && ldr.AttrReachable(fn) {
+			Exitf("ownership: missing file operation %s in %s", ldr.SymName(remaining[0]), ldr.SymName(fn))
+		}
 	}
 	if unsupported != 0 {
 		Exitf("ownership: generated code requires unsupported function %s", ldr.SymName(unsupported))
@@ -928,6 +952,11 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
 	switch ldr.SymName(s) {
+	case "runtime.ownershipSysRead", "runtime.ownershipSysWrite":
+		relocs := ldr.Relocs(s)
+		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
+	case "runtime.ownershipWaitFile", "runtime.ownershipReadFD", "runtime.ownershipWriteFD", "runtime.ownershipFileResult", "runtime.ownershipErrnoText":
+		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.memclrNoHeapPointers":
 		// The stock amd64 leaf reads only the CPU feature table.
 		rs := ldr.Relocs(s)
@@ -965,20 +994,22 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipRunMain":
 		return *flagEntrySymbol == ownershipStackEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipDispatch", "runtime.ownershipPark", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack", "runtime.ownershipOpenStack", "runtime.ownershipReserveStack":
+	case "runtime.ownershipPark":
+		return ctxt.ownershipCanPark() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipDispatch", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack", "runtime.ownershipOpenStack", "runtime.ownershipReserveStack":
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipTakeFixedStack", "runtime.ownershipRetireFixedStack", "runtime.ownershipFlushStacks", "runtime.(*ownershipStackRange).extend",
 		"runtime.ownershipWorkerAt", "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget", "runtime.ownershipStackGuard", "runtime.ownershipStackLimit":
 		return ownershipUserStacks() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.futex", "runtime.procyieldAsm":
+	case "runtime.futex", "runtime.procyieldAsm", "runtime.rt_sigaction":
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && relocs.Count() == 0
 	case "runtime.gogo":
-		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0
+		return ctxt.ownershipCanPark() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0
 	case "gogo":
-		return ownershipUserStacks() && ctxt.ownershipGogoBody(s)
+		return ctxt.ownershipCanPark() && ctxt.ownershipGogoBody(s)
 	case "runtime.ownershipCheckCPU":
 		return buildcfg.GOAMD64 > 1 && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.settls":

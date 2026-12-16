@@ -91,6 +91,18 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+func TestScalarMethodStringSibling(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type N int
+func(n N) M()N{return n}
+func(n N) String()string{return "s"}
+func main(){
+	if N(1).M()==1 && N(2).String()=="s"{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestScalarMethodRejections(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"receiver returned", "func(n *N) M()*N{return n};func main(){n:=N(0);_=n.M()}"},
@@ -114,7 +126,7 @@ func TestScalarMethodRejections(t *testing.T) {
 		{"move in argument", "func(n N) M(x int)int{return x};func main(){p:=new(N);_=(*p).M(func()int{q:=p;return int(*q)}())}"},
 		{"embedded pointer", "func(n N) M()N{return n};type S struct{*N};func main(){n:=N(1);s:=S{&n};_=s.M()}"},
 		{"alias of generic", "type G[T ~int] int;type A=G[int];func(n G[T]) M()int{return int(n)};func main(){_=A(1).M()}"},
-		{"unsupported sibling", "func(n N) M()N{return n};func(n N) String()string{return \"s\"};func main(){_=N(1).M()}"},
+		{"unsupported sibling", "func(n N) M()N{return n};func(n N) Address()*N{return &n};func main(){_=N(1).M()}"},
 		{"indirect initializer worker", "func(n N) M()N{return n};func f()N{return N(1).M()};var X=f();func main(){c:=make(chan N);go func(){c<-X}();<-c}"},
 		{"suspend in method", "func(n N) M(c chan int)int{c<-int(n);return int(n)};func main(){c:=make(chan int);_=N(1).M(c)}"},
 		{"recursive method", "func(n N) M()N{if n==0{return 0};return (n-1).M()};func main(){_=N(32).M()}"},

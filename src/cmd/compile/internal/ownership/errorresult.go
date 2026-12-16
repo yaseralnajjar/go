@@ -38,7 +38,7 @@ func plainPrefix(fields []*types.Field) bool {
 	return true
 }
 
-func lowerErrorResults(pkg *ir.Package) {
+func lowerErrorResults(pkg *ir.Package, matches errorMatches) {
 	for _, fn := range pkg.Funcs {
 		explicitErrorZeros(fn)
 	}
@@ -67,7 +67,7 @@ func lowerErrorResults(pkg *ir.Package) {
 		}
 	}
 	for _, fn := range pkg.Funcs {
-		ir.WithFunc(fn, func() { lowerErrorBindings(fn, changed, named[fn]) })
+		ir.WithFunc(fn, func() { lowerErrorBindings(fn, changed, named[fn], matches) })
 		if base.Errors() != 0 {
 			return
 		}
@@ -153,7 +153,7 @@ func trailingErrorCall(values ir.Nodes) *ir.CallExpr {
 	return call
 }
 
-func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name) {
+func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name, matches errorMatches) {
 	locals := make(map[*ir.Name]errorBinding)
 	calls := make(map[*ir.CallExpr]bool)
 	if output != nil {
@@ -192,7 +192,7 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name)
 		})
 	})
 	if len(locals) != 0 || changed[fn] || len(typecheck.Target.OwnershipSentinels) != 0 {
-		g := errorGuards{fn: fn, mutable: mutable, changed: changed, calls: calls, locals: locals, present: make(map[*ir.Name]int)}
+		g := errorGuards{fn: fn, matches: matches, mutable: mutable, changed: changed, calls: calls, locals: locals, present: make(map[*ir.Name]int)}
 		g.block(fn.Body)
 	}
 	var audit func(ir.Node, ir.Node) bool
@@ -249,6 +249,9 @@ func errorTest(n ir.Node) (*ir.Name, string, bool) {
 		if name, ok := x.(*ir.Name); ok {
 			if ir.IsNil(y) && len(y.Init()) == 0 {
 				return name, "", v.Op() == ir.ONE
+			}
+			if tag, ok := errnoConstant(y); ok && name.Type() == types.ErrorType {
+				return name, tag, v.Op() == ir.OEQ
 			}
 			if other, ok := sentinelName(y); ok {
 				return name, sentinelTag(other), v.Op() == ir.OEQ

@@ -18,6 +18,10 @@ func receiveIndex(n ir.Node) *ir.IndexExpr {
 	if !ok || as.Def || len(as.Init()) != 0 || as.Y == nil || as.Y.Op() != ir.ORECV || len(as.Y.Init()) != 0 {
 		return nil
 	}
+	return receiveDestination(as)
+}
+
+func receiveDestination(as *ir.AssignStmt) *ir.IndexExpr {
 	idx, ok := as.X.(*ir.IndexExpr)
 	if !ok || idx.Op() != ir.OINDEX || idx.RType != nil || len(idx.Init()) != 0 || !types.Identical(idx.Type(), as.Y.Type()) ||
 		len(idx.Index.Init()) != 0 || idx.Index.Op() != ir.OLITERAL && idx.Index.Op() != ir.ONAME {

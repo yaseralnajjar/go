@@ -429,7 +429,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			c.effects.pass(l.root, nil)
 		}
 	case *ir.Name:
-		if f.Class == ir.PFUNC && (c.functions[f.Func] || f.Sym().Pkg.Direct || transitiveCallbackTarget(c.fn, f.Func)) {
+		if f.Class == ir.PFUNC && (c.functions[f.Func] || f.Sym().Pkg.Direct || transitiveTemplateTarget(c.fn, f.Func)) {
 			fn = f.Func
 		}
 	}

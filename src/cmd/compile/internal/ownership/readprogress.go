@@ -174,7 +174,7 @@ func methodCountBound(fn *ir.Func) countBound {
 	seen := false
 	bound := countAnyLength
 	bad := ir.Any(fn, func(n ir.Node) bool {
-		if n.Op() == ir.OCLOSURE || n.Op() == ir.ODEFER || writesIndex(n, out, nil) {
+		if n.Op() == ir.OCLOSURE || n.Op() == ir.ODEFER || n.Op() == ir.OGOTO || writesIndex(n, out, nil) {
 			return true
 		}
 		ret, ok := n.(*ir.ReturnStmt)
@@ -188,13 +188,56 @@ func methodCountBound(fn *ir.Func) countBound {
 		if len(ret.Results) != 2 {
 			return true
 		}
-		bound = min(bound, resultCountBound(ret.Results[0], p))
+		b := resultCountBound(ret.Results[0], p)
+		if b == countUnknown && guardedCount(fn, ret, p) {
+			b = countAnyLength
+		}
+		bound = min(bound, b)
 		return bound == countUnknown
 	})
 	if !seen || bad {
 		return countUnknown
 	}
 	return bound
+}
+
+// A top-level guard that returns on failure dominates a subsequent
+// top-level return. Neither the count nor the buffer header can change,
+// and methodCountBound excludes jumps past the guard. Check the other
+// returns (including the guard's own return) independently.
+func guardedCount(fn *ir.Func, ret *ir.ReturnStmt, p *ir.Name) bool {
+	n, ok := ret.Results[0].(*ir.Name)
+	if !ok || n.Class != ir.PAUTO || n.Curfn != fn || n.IsClosureVar() || ir.Reassigned(n) {
+		return false
+	}
+	bounded := false
+	for _, stmt := range fn.Body {
+		if stmt == ret {
+			return bounded
+		}
+		guard, ok := stmt.(*ir.IfStmt)
+		if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 || guard.Body[0].Op() != ir.ORETURN {
+			continue
+		}
+		if invalidCount(guard.Cond, n, p) || descriptorCount(n, p, guard.Cond) {
+			bounded = true
+		}
+	}
+	return false
+}
+
+func negativeCount(cond ir.Node, n *ir.Name) bool {
+	b, ok := cond.(*ir.BinaryExpr)
+	return ok && b.Op() == ir.OLT && len(b.Init()) == 0 && b.X == n && integerLiteral(b.Y, 0)
+}
+
+func invalidCount(cond ir.Node, n, p *ir.Name) bool {
+	bad, ok := cond.(*ir.LogicalExpr)
+	if !ok || bad.Op() != ir.OOROR || len(bad.Init()) != 0 || !negativeCount(bad.X, n) {
+		return false
+	}
+	hi, ok := bad.Y.(*ir.BinaryExpr)
+	return ok && hi.Op() == ir.OGT && len(hi.Init()) == 0 && hi.X == n && currentLength(hi.Y, p)
 }
 
 // Either operand of copy bounds its result. Look through a single

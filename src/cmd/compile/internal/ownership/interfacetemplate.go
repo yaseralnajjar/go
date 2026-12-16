@@ -46,10 +46,28 @@ func templateSignature(fn *ir.Func) bool {
 	return found
 }
 
+// A value method on a named scalar can return an owned string. Check
+// its body as a function with an explicit scalar parameter so every
+// return, including one mixing literals and fresh strings, uses the
+// ordinary snapshot analysis. Leave the original method type intact.
+func scalarStringMethod(fn *ir.Func) bool {
+	sig := fn.Type()
+	r := sig.Recv()
+	if r == nil || !scalar(r.Type) || r.Type.Sym() == nil || r.Type.IsFullyInstantiated() || sig.HasShape() || sig.IsVariadic() || sig.NumParams() != 0 ||
+		sig.NumResults() != 1 || sig.Result(0).Sym != nil || sig.Result(0).Type != types.Types[types.TSTRING] {
+		return false
+	}
+	_, name := types.SplitMethSuffix(fn.Sym().Name)
+	return len(name) > 1 && types.IsExported(name[1:])
+}
+
 // An optional method may take one interface argument. The body is
 // specialized with an explicit receiver. The method itself gets neither
 // a callable symbol nor a summary of its effects.
 func methodTemplateSignature(fn *ir.Func) bool {
+	if scalarStringMethod(fn) {
+		return true
+	}
 	sig := fn.Type()
 	r := sig.Recv()
 	if r == nil || sig.HasShape() || sig.IsVariadic() || sig.NumParams() != 1 || !sig.Param(0).Type.IsInterface() ||
@@ -78,7 +96,7 @@ func MethodTemplateBody(fn *ir.Func) bool {
 		return resetBody(fn) != nil
 	}
 	return concreteDeclaration(fn) && methodTemplateSignature(fn) && fn.Sym().Linkname == "" && fn.Pragma&^ir.Noinline == 0 &&
-		fn.Type().Param(0).Sym != nil && !fn.Type().Param(0).Sym.IsBlank() && !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE })
+		(scalarStringMethod(fn) || fn.Type().Param(0).Sym != nil && !fn.Type().Param(0).Sym.IsBlank()) && !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE })
 }
 
 func markTemplate(pkg *ir.Package, fn *ir.Func) {

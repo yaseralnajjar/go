@@ -129,6 +129,10 @@ type Package struct {
 	// OwnershipTemplates identifies source bodies requiring specialization and a new ownership proof in the consuming package.
 	OwnershipTemplates map[*Func]bool
 
+	// OwnershipClosureCalls records lifted calls to returned closures
+	// by enclosing function. Escape analysis may eliminate some sites.
+	OwnershipClosureCalls map[*Func]map[*CallExpr]*Func
+
 	// OwnershipCallbackOrigins identifies copies of imported templates
 	// whose callees can be transitive dependencies of the executable.
 	OwnershipCallbackOrigins map[*Func]*Func
@@ -143,7 +147,7 @@ type Package struct {
 	OwnershipSingletons map[*Name]*types.Type
 
 	// OwnershipSentinels records immutable checked error variables.
-	OwnershipSentinels map[*Name]string
+	OwnershipSentinels map[*Name]OwnershipSentinel
 
 	// OwnershipFixedLengths holds source lengths until the post-escape factory audit.
 	OwnershipFixedLengths map[*Func]int64
@@ -179,6 +183,12 @@ type Package struct {
 	// for -buildmode=plugin (i.e., compiling package main and -dynlink
 	// is set).
 	PluginExports []*Name
+}
+
+// OwnershipSentinel is an immutable error. Aliases share the identity
+// of the declaration that constructed it, including across imports.
+type OwnershipSentinel struct {
+	Tag, Text string
 }
 
 // OwnershipSummary describes a direct call. Result identifies the storage

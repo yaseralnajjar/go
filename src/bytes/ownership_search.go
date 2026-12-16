@@ -35,11 +35,17 @@ func IndexFunc(s []byte, f func(r rune) bool) int {
 func LastIndexFunc(s []byte, f func(r rune) bool) int {
 	for end := len(s); end > 0; {
 		i := end
-		if i < 0 || i > len(s) {
+		if i <= 0 || i > len(s) {
 			break
 		}
-		r, size := byteview.LastRune(string(s[:i]))
-		end = i - size
+		// A trailing ASCII byte always starts a one-byte rune.
+		end = i - 1
+		r := rune(s[i-1])
+		if r >= utf8.RuneSelf {
+			last, size := byteview.LastRune(string(s[:i]))
+			r = last
+			end = i - size
+		}
 		if f(r) {
 			return end
 		}

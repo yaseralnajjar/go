@@ -6,7 +6,10 @@
 
 package strconv
 
-import "errors"
+import (
+	"errors"
+	"internal/strconv/decimal"
+)
 
 // ErrRange indicates that a value is out of range for the target type.
 var ErrRange = errors.New("value out of range")
@@ -39,26 +42,6 @@ func Itoa(i int) string {
 	return FormatInt(int64(i), 10)
 }
 
-// Keep division by ten constant so SSA can use multiplication.
-func decimal(u uint64, neg bool) string {
-	// Fill the buffer from the end. The sign, if needed, occupies
-	// one extra iteration after the last digit.
-	buf := make([]byte, 20)
-	for i := range buf {
-		j := len(buf) - 1 - i
-		if i > 0 && u == 0 {
-			buf[j] = '-'
-			return string(buf[j:])
-		}
-		buf[j] = '0' + byte(u%10)
-		u /= 10
-		if u == 0 && !neg {
-			return string(buf[j:])
-		}
-	}
-	return string(buf)
-}
-
 // FormatInt returns the string representation of i in the given base,
 // for 2 <= base <= 36. The result uses lower-case letters for digits >= 10.
 func FormatInt(i int64, base int) string {
@@ -76,10 +59,7 @@ func formatBits(u uint64, neg bool, base int) string {
 		panic("strconv: illegal AppendInt/FormatInt base")
 	}
 	if base == 10 {
-		if neg {
-			u = -u
-		}
-		return decimal(u, neg)
+		return decimal.Format(u, neg)
 	}
 	buf := make([]byte, 0, 65)
 	buf = appendBits(buf, u, neg, base)

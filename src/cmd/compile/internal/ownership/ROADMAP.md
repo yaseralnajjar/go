@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v67 | Required for wider use |
+| Area | Available in v68 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -37,6 +37,14 @@ The [Linux CI run for v64](https://github.com/yaseralnajjar/go/actions/runs/4962
 The [Linux CI run for v65](https://github.com/yaseralnajjar/go/actions/runs/49646453961) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [d631de8a](https://github.com/yaseralnajjar/go/commit/d631de8a5f3c6f30d63fdbe158dea1effa2d815d). Later revisions require their own runs.
 
 The [Linux CI run for v66](https://github.com/yaseralnajjar/go/actions/runs/49658899308) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [9f029d51](https://github.com/yaseralnajjar/go/commit/9f029d5151d88538248d62645d33cf7e4424c07b). Later revisions require their own runs.
+
+The [Linux CI run for v67](https://github.com/yaseralnajjar/go/actions/runs/49671533933) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [6ceb64de](https://github.com/yaseralnajjar/go/commit/6ceb64dee6d971bf33a5f9d0bd041f40312b8b58). Later revisions require their own runs.
+
+**Synchronous file I/O and error aliases on v68.** The [file runtime](RUNTIME.md#file-descriptor-io) lets main borrow a buffer across a read or write. The linked call graph keeps those operations out of workers. A [count proof](readprogress.go) lets reader and writer methods pass a validated count through io.Copy. The scheduler test withholds input until a worker prints a readiness message. The cancellation test checks the release of 65 messages after a failed read.
+
+[Sentinels](sentinel.go) keep the original package path and declaration name through local and imported copies. The [io/fs subset](../../../../io/fs/ownership.go) reuses the system error declarations. The [comparison tests](filesystem_test.go) check the direction of errors.Is and distinguish it from equality. The compiler can also substitute verified integer operations from [lifted closures](closureinline.go) and comparisons in [callback loops](predicate.go).
+
+The initial runs exposed an outdated rejection test for a scalar type with a String method. The [revised cases](method_test.go) check the method's output and reject a sibling that exposes a receiver address. Both profiles reran the complete rejection group and the new positive test. Across those runs each compiler profile passed 8,652 tests and subtests without skips. All 187 checked benchmarks ran at four GOAMD64 levels. The 748 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v68-results.json) accepted 141 of 142 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Borrowing and transferring records on v67.** A [record constructor](recordfields.go) can initialize scalar fields from parameters alongside a fixed slice allocation in another package. Preserve the original typed body for downstream checks. Evaluate argument effects once, even if a parameter is unused or copied to several fields. [Tests](recordfields_test.go) exercise forwarders, changed archive fingerprints and initialization order. [Release traces](packetreceive_linux_amd64_test.go) include panic while preparing an argument.
 

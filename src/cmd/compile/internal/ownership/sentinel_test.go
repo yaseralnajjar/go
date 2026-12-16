@@ -115,3 +115,45 @@ func TestSentinelReject(t *testing.T) {
 		})
 	}
 }
+
+func TestSentinelAlias(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "errors"
+var Hidden=private
+var private=errors.New("same")
+var Other=errors.New("same")
+func Failure()error{return private}`)
+	write(t, dir, "relay/relay.go", `package relay
+import "example.org/check/leaf"
+var Copy=leaf.Hidden
+var Alias=Copy
+func Failure()error{return Alias}`)
+	write(t, dir, "main.go", `package main
+import("errors";"example.org/check/leaf";"example.org/check/relay")
+var Alias=relay.Alias
+func main(){
+ a:=leaf.Failure()
+ b:=relay.Failure()
+ if a!=Alias||b!=leaf.Hidden||!errors.Is(relay.Copy,leaf.Hidden)||errors.Is(leaf.Other,Alias){return}
+ if Alias==relay.Copy&&Alias!=leaf.Other{println(Alias.Error())}
+}`)
+	checkProfiles(t, dir, "same\n")
+}
+
+func TestSentinelAliasReject(t *testing.T) {
+	for _, body := range []string{"alias=nil", "leaf.Err=nil", "change(&alias)", "change(&leaf.Err)"} {
+		t.Run(body, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+import "errors"
+var Err=errors.New("failure")`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+var alias=leaf.Err
+func change(p *error){*p=nil}
+func main(){`+body+`;println(alias==leaf.Err)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

@@ -61,6 +61,8 @@ b := next(4)
 
 Go leaves the read order in expressions such as `*p + next(1)` unspecified. The [order check](closureorder.go) rejects a read that could observe either value. It conservatively treats captured pointers and slices as writable. The [tests](closureresult_test.go) also cover transfers, rebinding and aliases. Copying a returned function, taking its address, capturing it again or launching it as a goroutine remain unsupported.
 
+After escape and ownership checks the compiler can substitute [small integer closures](closureinline.go) at a direct expression call. Each argument has to be a stable value or an address of a frame-local integer. A temporary saves the result before another call can change the environment. Keeping the updates on the expression preserves short-circuit evaluation. The optimizer also uses [verified comparisons](predicate.go) in specialized callback loops. The [closure tests](closureinline_test.go) and [predicate tests](predicate_test.go) inspect the machine code with inlining enabled and disabled.
+
 ## Passing a callback
 
 A function such as [sort.Search](../../../../sort/search.go) can take a single synchronous callback. Pass a named function or a literal with stable captures. The target must be known at compile time. A local initialized once in the outer block with a named function or literal can serve as a callback across multiple calls.
@@ -979,9 +981,9 @@ After `n, err := read(b)`, callers can test `err != nil` and read `err.Error()` 
 
 ## Package errors and I/O methods
 
-For a declaration such as `var ErrDone = errors.New("done")`, the [compiler](sentinel.go) checks the initializer and consumes each reference. Taking its address, writing through an import or constructing the message with a side effect fails the check. Export data carries the literal. The defining package path and variable name supply identity. This keeps two errors with identical text distinct across packages. [Import tests](sentinel_test.go)
+For a declaration such as `var ErrDone = errors.New("done")`, the [compiler](sentinel.go) checks the initializer and consumes each reference. Taking its address, writing through an import or constructing the message with a side effect fails the check. Export data carries the literal and the original declaring package path and name. Direct copies in package initializers retain that identity through successive imports. The reader checks both lengths before publishing a fact. This keeps two errors with identical text distinct across packages. [Import tests](sentinel_test.go)
 
-A checked local can start with `var err error`, an explicit nil, a package error or a checked call. In `if err == io.EOF`, the true arm proves that `err.Error()` has a receiver. The false arm can still include nil. The same proof applies to [verified comparisons](errorcompare.go) such as `errors.Is(err, io.EOF)`. Only comparable, unwrapped messages qualify. Types with custom matching or traversal methods are outside this subset.
+A checked local can start with `var err error`, an explicit nil, a package error or a checked call. In `if err == io.EOF`, the true arm proves that `err.Error()` has a receiver. The false arm can still include nil. The same proof applies to [verified comparisons](errorcompare.go) such as `errors.Is(err, io.EOF)`. Comparable, unwrapped messages qualify. The compiler also checks the Linux matches of syscall.Errno against supported package errors. For example, errors.Is(syscall.ENOENT, fs.ErrNotExist) succeeds. Reversing the arguments or using == gives false. User-defined matching and traversal methods remain unsupported.
 
 The [checked io declarations](../../../../io/ownership.go) include the package errors and interface definitions. Each interface use must pass the receiver, argument and result checks. The [method tests](errormethod_test.go) exercise calls like these with a local or imported concrete reader.
 
@@ -1048,6 +1050,25 @@ When neither method applies, Copy uses the ordinary 32 KiB buffer size for the s
 A [worker filling a buffer](finitestream.go) with `io.ReadFull` or `io.ReadAtLeast` can also use an endless reader if every successful read makes progress on a nonempty destination. The compiler rechecks the lowered loop, including the remaining suffix, count update and error test. An exclusive finite reader may return zero with nil while consuming its finite budget. A positive count alone cannot justify an unbounded copy to EOF. The [worker tests](finitestream_test.go) cover short input, short buffers, empty requests and readers that can stall.
 
 The [stack test](bootstrap_linux_amd64_test.go) checks that WriterTo can run without reserving the 32 KiB fallback buffer.
+
+The [read count proof](readprogress.go) accepts an early return on `n < 0 || n > len(p)` when the guard dominates the returned count, both bindings stay stable and every other return establishes its own bound. For a direct system call, either a negative count or a non-nil error identifies failure. The compiler checks that both results and the buffer belong to the same call. This allows a [file adapter](testdata/compat/filecopy.go) to satisfy the checked count contract of io.Copy. Raw syscall.Read itself returns −1 on failure.
+
+```go
+type File int
+
+func (fd File) Read(p []byte) (int, error) {
+    n, err := syscall.Read(int(fd), p)
+    if err != nil {
+        return 0, err
+    }
+    if n == 0 && len(p) > 0 {
+        return 0, io.EOF
+    }
+    return n, nil
+}
+```
+
+A [receive expression](receiveexpr.go) can supply a scalar element store such as `b[i] = byte(<-c)`. The private header and index must stay stable while parked. The compiler checks the receives in order and evaluates the destination bounds before committing the store. Select retains its own evaluation rules.
 
 ## Reading borrowed data and discarding output
 

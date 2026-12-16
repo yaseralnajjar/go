@@ -20,10 +20,6 @@ func proveWriteCounts(fn *ir.Func) {
 		if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 {
 			continue
 		}
-		bad, ok := guard.Cond.(*ir.LogicalExpr)
-		if !ok || bad.Op() != ir.OOROR || len(bad.Init()) != 0 {
-			continue
-		}
 		as, ok := fn.Body[i-1].(*ir.AssignListStmt)
 		if !ok || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 {
 			continue
@@ -40,10 +36,7 @@ func proveWriteCounts(fn *ir.Func) {
 		if !ok || !(s.Type().IsString() || view(s.Type())) || s.Curfn != fn || s.Addrtaken() || s.IsClosureVar() || ir.Reassigned(s) {
 			continue
 		}
-		lo, left := bad.X.(*ir.BinaryExpr)
-		hi, right := bad.Y.(*ir.BinaryExpr)
-		if !left || lo.Op() != ir.OLT || len(lo.Init()) != 0 || lo.X != n || !integerLiteral(lo.Y, 0) ||
-			!right || hi.Op() != ir.OGT || len(hi.Init()) != 0 || hi.X != n || !currentLength(hi.Y, s) {
+		if !invalidCount(guard.Cond, n, s) {
 			continue
 		}
 		fail, ok := guard.Body[0].(*ir.UnaryExpr)

@@ -318,6 +318,10 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		base.Timer.Stop()
 		ownership.CheckLocalBorrows(typecheck.Target)
 		base.ExitIfErrors()
+		if optimizeOwnership {
+			ownership.InlinePredicates(typecheck.Target)
+			ownership.InlineClosureCalls(typecheck.Target)
+		}
 	}
 
 	loopvar.LogTransformations(transformed)

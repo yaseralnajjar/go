@@ -43,9 +43,14 @@ func errorComparison(fn *ir.Func) bool {
 	return ok && expr.Op() == ir.OEQ && len(expr.Init()) == 0 && expr.X == fn.Type().Param(0).Nname && expr.Y == fn.Type().Param(1).Nname
 }
 
+// Only errors.Is can match a different identity. Record the extra
+// targets on the exact comparison node so ordinary equality (including
+// helpers that return a == b) stays symmetric.
+type errorMatches map[*ir.BinaryExpr][]string
+
 // Expose comparisons to the same presence and identity checks as ==.
 // Never discard argument evaluations, including on rejected paths.
-func lowerComparisons(fn *ir.Func) {
+func lowerComparisons(fn *ir.Func, matches errorMatches) {
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		ir.EditChildren(n, edit)
@@ -66,6 +71,11 @@ func lowerComparisons(fn *ir.Func) {
 		// bool result so a conversion cannot hide the proof from a guard.
 		test.SetType(n.Type())
 		test.SetTypecheck(1)
+		if target.Sym().Pkg.Path == "errors" && target.Sym().Name == "Is" {
+			if tags := errnoMatches(test); len(tags) != 0 {
+				matches[test] = tags
+			}
+		}
 		return test
 	}
 	for i, s := range fn.Body {

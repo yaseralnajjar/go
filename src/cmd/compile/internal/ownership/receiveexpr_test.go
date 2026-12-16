@@ -39,3 +39,50 @@ func main(){
 }`)
 	checkProfiles(t, dir, "22 304 6 6 7 8 9 10\n123\n")
 }
+
+func TestIndexedReceiveOperands(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func fill(i int)(r int){
+ c:=make(chan int,3)
+ c<-2;c<-1;c<-7
+ defer func(){if recover()!=nil{r=9}}()
+ var a [1]byte
+ a[i]=byte(10*<-c+<-c)
+ last:=<-c
+ return int(a[0])+last
+}
+func produce(c chan int){for i:=range 4{c<-i+1}}
+func main(){
+ c:=make(chan int)
+ go produce(c)
+ b:=make([]byte,2)
+ for i:=range b{b[i]=byte(<-c*10+<-c)}
+ if b[0]==12&&b[1]==34&&fill(0)==28&&fill(1)==9{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestIndexedReceiveOperandReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"index call", "a[index()]=byte(<-c)"},
+		{"unsafe index", "i:=len(a);a[i]=byte(<-c)"},
+		{"operand effect", "a[0]=byte(index()+<-c)"},
+		{"conditional", "var b [1]bool;b[0]=len(a)>0&&<-c==2;println(b[0])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func index()int{println("index");return 0}
+func send(c chan int){c<-2}
+func main(){
+ c:=make(chan int)
+ go send(c)
+ a:=make([]byte,1)
+ `+tc.body+`
+ println(a[0])
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

@@ -105,10 +105,12 @@ func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func) {
 		return true
 	})
 	collectSentinels(pkg)
+	var matches errorMatches
 	for _, fact := range pkg.OwnershipSummaries {
 		if fact.Result == comparisonResult {
+			matches = make(errorMatches)
 			for _, fn := range pkg.Funcs {
-				ir.WithFunc(fn, func() { lowerComparisons(fn) })
+				ir.WithFunc(fn, func() { lowerComparisons(fn, matches) })
 			}
 			break
 		}
@@ -116,7 +118,7 @@ func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func) {
 	if base.Errors() != 0 {
 		return
 	}
-	lowerErrorResults(pkg)
+	lowerErrorResults(pkg, matches)
 	if base.Errors() != 0 {
 		return
 	}

@@ -71,6 +71,7 @@ var depsRules = `
 	internal/goarch < internal/abi < internal/abi/ownershipabi;
 	internal/byteorder, internal/cpu, internal/goarch < internal/chacha8rand;
 	internal/goarch, math/bits < internal/strconv;
+	NONE < internal/strconv/decimal;
 
 	internal/cpu, internal/strconv < simd/archsimd;
 
@@ -147,7 +148,9 @@ var depsRules = `
 
 	# SYSCALL is RUNTIME plus the packages necessary for basic system calls.
 	RUNTIME, unicode/utf8, unicode/utf16, internal/synctest
-	< internal/syscall/windows/sysdll, syscall/js
+	< internal/syscall/windows/sysdll, syscall/js;
+
+	internal/syscall/windows/sysdll, syscall/js, internal/strconv/decimal
 	< syscall
 	< internal/syscall/unix, internal/syscall/windows, internal/syscall/windows/registry
 	< internal/syscall/execenv
@@ -179,7 +182,7 @@ var depsRules = `
 	MATH
 	< runtime/metrics;
 
-	MATH, unicode/utf8
+	MATH, unicode/utf8, internal/strconv/decimal
 	< strconv;
 
 	unicode !< strconv;
