@@ -28,7 +28,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 		f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), void)
 		return ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, args)
 	}
-	for _, change := range []string{"valid", "value first", "misordered", "extra handle", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child tag", "child conflict", "child shared", "child omitted", "group", "group wrong target", "group omitted", "group offset", "group parent", "group descendant", "group count"} {
+	for _, change := range []string{"valid", "value first", "misordered", "extra handle", "signed", "limit", "inclusive", "base", "subscript", "size", "no guard", "wrong id", "channel", "count", "field", "missing return", "extra call", "missing trap", "child", "snapshot", "snapshot wrong slot", "snapshot hidden", "snapshot missing", "snapshot conflict", "child index", "child target", "child duplicated", "child parent id", "child depth", "child tag", "child conflict", "child shared", "child omitted", "group", "group wrong target", "group omitted", "group offset", "group parent", "group descendant", "group count"} {
 		t.Run(change, func(t *testing.T) {
 			adapter := ir.NewFunc(pos, pos, pkg.Lookup("adapter"), void)
 			local := func(name string) *ir.Name {
@@ -69,7 +69,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 				if change == "extra handle" {
 					plan.sites[0].slots = append(plan.sites[0].slots, 258)
 				}
-			case "child", "child index", "child target", "child duplicated", "child parent id", "child depth", "child tag", "child conflict", "child shared", "child omitted", "group", "group wrong target", "group omitted", "group offset", "group parent", "group descendant", "group count":
+			case "child", "snapshot", "snapshot wrong slot", "snapshot hidden", "snapshot missing", "snapshot conflict", "child index", "child target", "child duplicated", "child parent id", "child depth", "child tag", "child conflict", "child shared", "child omitted", "group", "group wrong target", "group omitted", "group offset", "group parent", "group descendant", "group count":
 				const base = 1 + ownershipabi.ChildOffset
 				child := ir.NewFunc(pos, pos, pkg.Lookup("child"), target.Type())
 				plan.children = map[*ir.Func]childLaunch{target: {sites: []childSite{{target: child.Nname, tag: 1}}, count: 1}}
@@ -84,6 +84,22 @@ func TestWorkerAdapterAudit(t *testing.T) {
 					adapter.Body = ir.Nodes{load, arm, branch, runtimeCall("ownershipFatal")}
 				}
 				switch change {
+				case "snapshot", "snapshot wrong slot", "snapshot hidden", "snapshot missing", "snapshot conflict":
+					plan.children[target].sites[0].snapshot = true
+					read := runtimeCall("ownershipChildArg", ir.NewInt(pos, 0))
+					read.SetType(types.Types[types.TUINT64])
+					op.Args[1] = ir.NewConvExpr(pos, ir.OCONVNOP, word, read)
+					switch change {
+					case "snapshot wrong slot":
+						read.Args[0] = ir.NewInt(pos, 1)
+					case "snapshot hidden":
+						read.Args = append(read.Args, ir.NewInt(pos, 0))
+					case "snapshot missing":
+						op.Args[1] = index
+					case "snapshot conflict":
+						plan.children[target] = childLaunch{sites: []childSite{{target: child.Nname, tag: 1, snapshot: true}, {target: child.Nname, tag: 1}}, count: 2}
+					}
+					read.Args[0].SetType(word)
 				case "group", "group wrong target", "group omitted", "group offset", "group parent", "group descendant", "group count":
 					// Both arms invoke the same leaf. They must still have
 					// distinct intervals over one immutable capture.
@@ -153,7 +169,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 			case "missing trap":
 				adapter.Body = adapter.Body[:2]
 			}
-			if plan.validAdapter(adapter, id) != (change == "valid" || change == "group" || change == "child" || change == "child shared" || change == "value first") {
+			if plan.validAdapter(adapter, id) != (change == "valid" || change == "snapshot" || change == "group" || change == "child" || change == "child shared" || change == "value first") {
 				t.Fatal("incorrect dispatch proof")
 			}
 		})
@@ -201,6 +217,100 @@ func TestChannelTableAudit(t *testing.T) {
 			}
 			if tbl.validChannels() != (change == "valid") {
 				t.Fatal("unexpected channel table verdict")
+			}
+		})
+	}
+}
+
+// The first launch is conditional and the second is mandatory. A set
+// bit names a source edge, not the number of workers launched so far.
+func TestGroupMaskAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("worker.mask", "mask")
+	word := types.Types[types.TINT]
+	boolean := types.Types[types.TBOOL]
+	param := types.NewField(pos, pkg.Lookup("n"), word)
+	parent := ir.NewFunc(pos, pos, pkg.Lookup("parent"), types.NewSignature(nil, []*types.Field{types.NewField(pos, nil, types.NewChan(word, types.Cboth)), param}, nil))
+	n := ir.NewNameAt(pos, param.Sym, word)
+	n.Class, n.Curfn = ir.PPARAM, parent
+	param.Nname = n
+	field := types.NewField(pos, pkg.Lookup("ns"), types.NewArray(word, 3))
+	captures := ir.NewNameAt(pos, pkg.Lookup("args"), types.NewStruct([]*types.Field{field}))
+	w := workerPlan{captures: captures}
+	spawn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSpawn"), types.NewSignature(nil, nil, nil))
+	for _, change := range []string{"valid", "fixed", "high", "missing", "repeat", "overflow", "inverted", "wrong constant", "side effect", "field", "index", "unbounded", "wrong bit", "alternate", "mask", "compute", "entry", "slot", "hidden", "address", "zero"} {
+		t.Run(change, func(t *testing.T) {
+			key := ir.NewNameAt(pos, pkg.Lookup("key"), word)
+			mask := ir.NewNameAt(pos, pkg.Lookup("mask"), word)
+			mask.SetAutoTemp(true)
+			site := workerSite{base: 5, count: 3, target: parent.Nname, index: key, group: true}
+			zero := ir.NewInt(pos, 0)
+			zero.SetType(word)
+			guard := ir.NewBinaryExpr(pos, ir.OLT, n, zero)
+			guard.SetType(boolean)
+			plan := childLaunch{sites: make([]childSite, 2), guards: ir.Nodes{guard, nil}, group: true, count: 2}
+			first := ir.NewAssignStmt(pos, mask, ir.NewInt(pos, 2))
+			sel := ir.NewSelectorExpr(pos, ir.ODOT, captures, field.Sym)
+			sel.Selection = field
+			sel.SetType(field.Type)
+			load := ir.NewIndexExpr(pos, sel, key)
+			load.SetBounded(true)
+			load.SetType(word)
+			test := ir.NewBinaryExpr(pos, ir.OLT, load, zero)
+			test.SetType(boolean)
+			bits := ir.NewBinaryExpr(pos, ir.OOR, mask, ir.NewInt(pos, 1))
+			set := ir.NewAssignStmt(pos, mask, bits)
+			branch := ir.NewIfStmt(pos, test, ir.Nodes{set}, nil)
+			entry := ir.NewBinaryExpr(pos, ir.OADD, ir.NewInt(pos, 5), key)
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, spawn.Nname, ir.Nodes{ir.NewBool(pos, false), entry, mask})
+			body := ir.Nodes{first, branch, call}
+			switch change {
+			case "fixed":
+				first.Y = ir.NewInt(pos, 3)
+			case "high":
+				first.Y = ir.NewInt(pos, 6)
+			case "missing":
+				body = ir.Nodes{first, call}
+			case "repeat":
+				body = ir.Nodes{first, branch, branch, call}
+			case "overflow":
+				plan.guards = make(ir.Nodes, 64)
+				plan.sites = make([]childSite, 64)
+			case "inverted":
+				test.SetOp(ir.OGE)
+			case "wrong constant":
+				test.Y = ir.NewInt(pos, 1)
+				test.Y.SetType(word)
+			case "side effect":
+				test.SetInit(ir.Nodes{set})
+			case "field":
+				sel.Selection = nil
+			case "index":
+				load.Index = mask
+			case "unbounded":
+				load.SetBounded(false)
+			case "wrong bit":
+				bits.Y = ir.NewInt(pos, 2)
+			case "alternate":
+				branch.Else = ir.Nodes{set}
+			case "mask":
+				call.Args[2] = key
+			case "compute":
+				call.Args[0] = ir.NewBool(pos, true)
+			case "entry":
+				entry.X = ir.NewInt(pos, 6)
+			case "slot":
+				entry.Y = mask
+			case "hidden":
+				call.KeepAlive = []*ir.Name{mask}
+			case "address":
+				mask.SetAddrtaken(true)
+			case "zero":
+				first.Y = ir.NewInt(pos, 0)
+			}
+			if got := w.validGroupMask(body, &site, key, plan); got != (change == "valid") {
+				t.Fatalf("guarded group accepted: %v", got)
 			}
 		})
 	}

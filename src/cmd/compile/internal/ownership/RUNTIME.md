@@ -200,6 +200,8 @@ A [forwarding worker](child.go) can consist of one direct `go` statement passing
 
 For interleaved parent and child exits, the [runtime](../../../../runtime/ownership_stackrun_linux_amd64.go) tracks two disjoint release ranges. A second range starts only after a single isolated retirement. A longer run ends at a gap so the next full reservation can be released together. Each worker drops its objects and detaches before its stack enters either range. Together the ranges hold at most 64 retired stack slots. They flush on main's resumption, on reservation failure and at shutdown. The [trace tests](workergrowth_linux_amd64_test.go) check each slot and both halves of its mapping.
 
+A newly dispatched worker can take a retired fixed stack after its previous owner has detached. The [scheduler](../../../../runtime/ownership_stackrun_linux_amd64.go) first counts the still unopened slots in the current reservation. Only excess launches can reuse a retired slot. Reuse removes one slot from the release range and clears its entire writable half. The guard remains inaccessible. [Trace tests](workergrowth_linux_amd64_test.go) track individual slots when parent and child exits alternate. The [range tests](../../../../runtime/ownership_stack_linux_amd64_test.go) also check that taking the last slot promotes the other range.
+
 When at least 64 workers are waiting for their first dispatch, the scheduler can [reserve 64 fixed stacks](../../../../runtime/ownership_stackrun_linux_amd64.go) in one inaccessible mapping. Each worker still receives an independent guard. Only the usable half of its slot is opened. If a reservation is refused, the scheduler can still obtain individual stacks. Recursive stacks, larger stacks and the cleared cache for repeated joined loops keep their separate paths.
 
 The scheduler combines adjacent retired ranges in either direction, up to 64 slots. It unmaps them at the next gap, before dispatching main or during shutdown. Shutdown also releases any unopened tail. [Syscall tests](workergrowth_linux_amd64_test.go) reconstruct the individual slots from observed protection and release intervals, including repeated reservation failures, cancellation and deadlock. At the 64-worker boundary the tests require one reservation for the workers and one for main. With two such groups, 128 workers need three reservations including main.
@@ -330,9 +332,26 @@ The compiler reserves capacity in the launch count for both sides of a condition
 
 The [conditional workload](testdata/bench/branchworkers/main.go) creates 192 parents and 288 children. Each child acquires a different payload. The [cancellation test](ledger_linux_amd64_test.go) checks for one release per payload when children are waiting for a start signal, blocked on a send or using a buffered channel. [Exit tests](workerexit_test.go) check that a child calling Goexit does not stop its parent.
 
-A [local worker](child.go) can launch several children directly or inside checked branches. A parent forwards its unchanged channel and scalar parameters in order, each child with the same signature. For example, two launches of the same function may both reach a common consumer through a shared channel. Each invocation receives a separate stack, mailbox and ownership obligations. The only shared argument storage is the original immutable record, which outlives the parent stack.
+A [local worker](child.go) can launch several children directly or inside checked branches. The child has the same signature as the parent and receives the same channel handles in order. If all scalar parameters pass through unchanged, the child can read the original capture. For example, two launches of the same function may both reach a common consumer through a shared channel. Each invocation receives a separate stack, mailbox and ownership obligations. The only shared argument storage is the original immutable record, which outlives the parent stack.
 
 With optimization enabled, a parent that only launches two or more leaf workers can use the original capture to start them directly. Each child still gets its own physical slot. The [adapter check](workeraudit.go) verifies the order and target of every sibling before code generation. The [runtime](../../../../runtime/ownership_handoff_linux_amd64.go) checks the launch ordinal and capture. A noinline parent, extra statement, deferred call or further descendant retains the parent frame.
+
+A conditional forwarding group can have up to 63 launch sites with at least one unconditional launch. Each optional site has one total Boolean guard over immutable integer or Boolean captures. The [compiler](workergroup.go) evaluates the guards against the saved arguments and sets one bit per selected child. The [audit](workeraudit.go) checks every operand and ordinal. The runtime assigns slots only for set bits in source order. Other checked parent bodies retain a frame. [Boundary tests](workergrowth_linux_amd64_test.go) cover groups on both sides of the limit.
+
+#### Private child arguments
+
+```go
+func split(lo, hi int, out chan<- int) {
+    mid := lo + 1
+    go send(lo, mid, out)
+    lo = mid
+    go send(lo, hi, out)
+}
+```
+
+When scalar arguments change, a child can receive up to two scalar values in addition to the channel handles. Each invocation has its own [snapshot](childsnapshot.go). The parent evaluates the arguments at the launch. Calls to the same target use the same layout, even if they arrive through different paths. The compiler propagates the requirement to descendants so that forwarding never reverts to an older argument. [Dispatch tests](childsnapshot_test.go) check signed integers, Boolean values, negative zero and NaN.
+
+The [worker descriptor](../../../../runtime/ownership_workers_linux_amd64.go) reserves two words for the snapshot. This increases the size of every worker slot. The scheduler clears the argument count on each launch and publishes the new values before dispatch. The adapter checks the index against the current count. The [split workload](testdata/bench/splitwork/main.go) starts 128 parents. [Cancellation tests](ledger_linux_amd64_test.go) check each of the 256 payloads with receivers, senders and buffered values pending.
 
 Before shortening any chain the compiler counts every descendant, including repeated paths to the same target. The [runtime](../../../../runtime/ownership_workers_linux_amd64.go) publishes each new worker from the scheduler thread. A target tag selects a [verified dispatch arm](workeraudit.go) within the original capture range. An ordinal checks source order even for repeated launches. [Tests](child_test.go) cover siblings, repeated targets, shared descendants and overflow. Cycles, launches inside loops in a child, WaitGroup tasks and channel closes in main's package remain excluded from this form.
 

@@ -32,7 +32,15 @@ func factoryField(fn *ir.Func, index uint64) *types.Field {
 // Read the original constructor without publishing a result summary.
 // Channel layout planning runs before the signature is rewritten.
 func recordLiteral(fn *ir.Func) *ir.CompLitExpr {
-	if !concreteBody(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !fixedHeader(fn) || len(fn.Body) != 1 {
+	if !fixedHeader(fn) || !concreteBody(fn) {
+		return nil
+	}
+	return returnedLiteral(fn)
+}
+
+// The caller has checked the argument convention and result shape.
+func returnedLiteral(fn *ir.Func) *ir.CompLitExpr {
+	if fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || len(fn.Body) != 1 {
 		return nil
 	}
 	ret, ok := fn.Body[0].(*ir.ReturnStmt)

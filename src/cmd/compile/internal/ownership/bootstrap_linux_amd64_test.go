@@ -637,10 +637,11 @@ func TestProtectedWorkerStack(t *testing.T) {
 		}
 	}
 	`
-	const clearStack = "memclrNoHeapPointers(unsafe.Pointer(stk.hi-n), n)"
+	const clearStack = "memclrNoHeapPointers(unsafe.Pointer(hi-n), n)"
 	const check = `
+		const size = ownershipabi.StackSize
 		for i := (size - n) &^ (ownershipabi.StackPageSize - 1); i < size-n; i++ {
-			if *(*byte)(unsafe.Pointer(stk.lo + i)) != 0xa5 {
+			if *(*byte)(unsafe.Pointer(hi-size+i)) != 0xa5 {
 				ownershipFatal()
 			}
 		}`
@@ -682,7 +683,7 @@ func main(){
 			// Ensure the test actually exercises the cache. A single
 			// additional cleared byte must trip the partial-page check.
 			if width == 256 {
-				const excess = "memclrNoHeapPointers(unsafe.Pointer(stk.hi-n-1), n+1)"
+				const excess = "memclrNoHeapPointers(unsafe.Pointer(hi-n-1), n+1)"
 				bad := stackRuntimeOverlay(t, [2]string{anchor, protect + anchor}, [2]string{clearStack, excess + check})
 				if out, err := build(t, dir, "-ownership", bad); err != nil {
 					t.Fatalf("build control: %v %s", err, out)

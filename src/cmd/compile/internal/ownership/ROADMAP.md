@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v96 | Required for wider use |
+| Area | Available in v103 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -57,6 +57,14 @@ The [Linux CI run for v77](https://github.com/yaseralnajjar/go/actions/runs/4975
 The [Linux CI run for v79](https://github.com/yaseralnajjar/go/actions/runs/49768368744) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [5304c293](https://github.com/yaseralnajjar/go/commit/5304c293d8fbd0d7e5e72ec7766ba438205fd91d). Later revisions require their own runs.
 
 The [Linux CI run for v88](https://github.com/yaseralnajjar/go/actions/runs/49801052365) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [ca43fc0d](https://github.com/yaseralnajjar/go/commit/ca43fc0d8204b6bc2020a23c5107d9968d784f6d). Later revisions require their own runs.
+
+The [initial CI run for v96](https://github.com/yaseralnajjar/go/actions/runs/49823194370) passed bootstrap and binary comparison, then hit the 40-minute package deadline during `TestOwnershipDispatch/reuse_descriptor`. [c48c5675](https://github.com/yaseralnajjar/go/commit/c48c5675501a52a3673bf37ecedb9fb6762d714b) runs the ownership package separately under the same test name. The [new run](https://github.com/yaseralnajjar/go/actions/runs/49838336903) uses the same compiler and runtime with an independent suite timeout.
+
+**Ownership archive v103.** A [borrow of a list node](CHECKING.md#borrowing-and-consuming-a-chain) can end before a pop, including on paths through a switch or loop. A [generic constructor](chainfactory.go) can reuse the same list representation across packages. A worker can consume a private list or [shorten a slice](drainloop.go) when the lowered loop proves progress along every backedge.
+
+A [parent worker](RUNTIME.md#private-child-arguments) can pass two changed scalars to each child. Each child keeps its own arguments across suspension and migration. Parent groups with conditional launches preserve the order of selected calls. The scheduler can [reuse a detached stack](../../../../runtime/ownership_stackrun_linux_amd64.go) after clearing it. [Cancellation and exit tests](workerexit_test.go) include a child that calls Goexit.
+
+Versions 97 through 102 were development builds. Both compiler profiles of v103 passed 11,085 tests and subtests without skips. All 224 checked benchmarks ran at four GOAMD64 levels. The 896 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v103-results.json) accepted 176 of 177 programs, including a [parallel hash](testdata/compat/subrangehash.go) that constructs and consumes a generic list. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v96.** A [saved view](CHECKING.md#keeping-a-view-across-append) can outlive two growths of the same slice. The compiler keeps each displaced allocation until its last reader finishes. It rejects transformations that could change observable aliasing. The [independent check](slicesave.go) follows the saved release obligation and subsequent reads in the lowered program. [Worker tests](worker_slice_linux_amd64_test.go) exercise cancellation with a live view.
 

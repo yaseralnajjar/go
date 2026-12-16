@@ -23,8 +23,10 @@ type ownershipWorker struct {
 	limit     uintptr
 	entry     int
 	compute   bool
-	lastChild uint32 // last source ordinal launched by this worker
-	timer     uint32 // one cell in the scheduler's timer heap, independent of this worker
+	argc      uint8
+	lastChild uint32    // last source ordinal launched by this worker
+	timer     uint32    // one cell in the scheduler's timer heap, independent of this worker
+	args      [2]uint64 // private scalar snapshots, immutable after launch
 }
 
 const ownershipWorkerBytes = unsafe.Sizeof(ownershipWorker{})
@@ -100,7 +102,22 @@ func ownershipReleaseWorkers() {
 	}
 }
 
-// The child reads the same immutable capture record as its parent.
+// Only the generated entry adapter reads a child snapshot. The slot stays
+// attached to this G across suspension, stack growth and migration.
+//
+//go:nosplit
+//go:noinline
+func ownershipChildArg(i int) uint64 {
+	gp := getg()
+	w := ownershipWorkerAt(gp.goid - 1)
+	if gp != &w.g || uint(i) >= uint(w.argc) || uint(i) >= uint(len(w.args)) {
+		ownershipFatal()
+	}
+	return w.args[i&1]
+}
+
+// A child can reuse the original immutable record or take a private
+// snapshot of the arguments evaluated by its immediate parent.
 // Join parallel work before touching the worker directory. Yield after
 // publication so the scheduler sees the new slot before the parent can
 // retire, even if the launch is its last statement.
@@ -108,7 +125,10 @@ func ownershipReleaseWorkers() {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSpawnChild(tag, ordinal int) bool {
+func ownershipSpawnChild(tag, ordinal, count int, first, second uint64) bool {
+	if uint(count) > 2 || count < 2 && second != 0 || count == 0 && first != 0 {
+		ownershipFatal()
+	}
 	if ownershipBatchActive {
 		ownershipPark(_Grunnable)
 		if ownershipBatchActive || ownershipOnHelper() {
@@ -129,6 +149,14 @@ func ownershipSpawnChild(tag, ordinal int) bool {
 		ownershipFatal()
 	}
 	w.lastChild = uint32(ordinal)
-	ownershipSpawn(false, tag*ownershipabi.ChildOffset+record)
+	slot := ownershipHandoff.requested
+	ownershipSpawn(false, tag*ownershipabi.ChildOffset+record, 1)
+	// The scheduler cannot dispatch this slot until ownershipCompute.
+	// No pointer to a parent frame crosses this publication.
+	if count != 0 {
+		child := ownershipWorkerAt(slot)
+		child.args[0], child.args[1] = first, second
+		child.argc = uint8(count)
+	}
 	return ownershipCompute()
 }

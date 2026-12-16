@@ -208,13 +208,14 @@ func childGuardFactory() func(int64, int64) *ir.IfStmt {
 	pos := src.NoXPos
 	integer := types.Types[types.TINT]
 	param := func() *types.Field { return types.NewField(pos, nil, integer) }
-	sig := types.NewSignature(nil, []*types.Field{param(), param()}, []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL])})
+	word := types.Types[types.TUINT64]
+	sig := types.NewSignature(nil, []*types.Field{param(), param(), param(), types.NewField(pos, nil, word), types.NewField(pos, nil, word)}, []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL])})
 	fn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSpawnChild"), sig)
 	return func(tag, ordinal int64) *ir.IfStmt {
 		a, b := ir.NewInt(pos, tag), ir.NewInt(pos, ordinal)
 		a.SetType(integer)
 		b.SetType(integer)
-		call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{a, b})
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{a, b, ir.NewZero(pos, integer), ir.NewZero(pos, word), ir.NewZero(pos, word)})
 		call.SetType(types.Types[types.TBOOL])
 		return ir.NewIfStmt(pos, call, ir.Nodes{ir.NewReturnStmt(pos, nil)}, nil)
 	}
@@ -279,7 +280,7 @@ func TestGroupSpawnOperands(t *testing.T) {
 	initReleaseTestTypes()
 	pos := src.NoXPos
 	word := types.Types[types.TINT]
-	args := []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL]), types.NewField(pos, nil, word)}
+	args := []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL]), types.NewField(pos, nil, word), types.NewField(pos, nil, word)}
 	fn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSpawn"), types.NewSignature(nil, args, nil))
 	local := func(s string) *ir.Name { return ir.NewNameAt(pos, fn.Sym().Pkg.Lookup(s), word) }
 	key, other := local("i"), local("j")
@@ -291,7 +292,7 @@ func TestGroupSpawnOperands(t *testing.T) {
 			v = ir.NewBinaryExpr(pos, ir.OADD, v, x)
 			v.SetType(word)
 		}
-		return ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{ir.NewBool(pos, false), v})
+		return ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{ir.NewBool(pos, false), v, ir.NewInt(pos, 1)})
 	}
 	for _, index := range []ir.Node{nil, key} {
 		primary := spawn(0, 3, index)

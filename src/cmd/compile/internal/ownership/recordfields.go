@@ -51,12 +51,12 @@ func expandRecordInitializers(pkg *ir.Package, read func(*ir.Package, *ir.Func) 
 }
 
 func recordTemplate(fn *ir.Func) bool {
-	return recordInitializers(fn) != nil || treeConstructor(fn) != nil
+	return recordInitializers(fn) != nil || treeConstructor(fn) != nil || chainConstructor(fn) != nil
 }
 
 func initializedRecordSignature(fn *ir.Func) bool {
-	if !types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
-		fn.Pragma&^ir.Noinline != 0 || !fixedHeader(fn) {
+	if fn.Type().HasShape() || !types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
+		fn.Pragma&^ir.Noinline != 0 || !fixedHeader(fn) && chainParam(fn) < 0 {
 		return false
 	}
 	t := fn.Type().Result(0).Type
@@ -150,6 +150,10 @@ func recordCall(fn *ir.Func, as *ir.AssignStmt, target *ir.Func) *ir.CallExpr {
 	if x == nil || x.Defn != as || !recordDecl(as, x) {
 		return nil
 	}
+	return directRecordCall(as, target)
+}
+
+func directRecordCall(as *ir.AssignStmt, target *ir.Func) *ir.CallExpr {
 	call := as.Y.(*ir.CallExpr)
 	if len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil ||
 		len(call.KeepAlive) != 0 || call.Fun != target.Nname || len(call.Args) != target.Type().NumParams() {

@@ -247,7 +247,7 @@ func main(){c:=make(chan int);go work(c,500);go work(c,400);a:= <-c;b:= <-c;if a
 
 func TestChainTraversalReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"copy cursor", "q:=p;_=q.x"},
+		{"redirect cursor", "q:=p;q=q.next;_=q.x"},
 		{"change cursor", "p=p.next"},
 		{"change link", "p.next=nil"},
 		{"cycle", "p.next=p"},

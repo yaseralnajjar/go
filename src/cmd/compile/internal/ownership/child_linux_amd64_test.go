@@ -6,11 +6,18 @@ package ownership_test
 
 import (
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
 func TestChildParallel(t *testing.T) {
 	requireWorkerTrace(t)
+	t.Run("forward", func(t *testing.T) { testChildParallel(t, "n", 28) })
+	t.Run("snapshot", func(t *testing.T) { testChildParallel(t, "n+1", 36) })
+}
+
+func testChildParallel(t *testing.T, arg string, sum int) {
+	t.Helper()
 	dir := setup(t)
 	write(t, dir, "main.go", parallelProgram+`
 func child(c chan int,n int){c<-n}
@@ -19,14 +26,14 @@ func parent(c chan int,n int){
  for j:=range iterations{sum+=j}
  if sum!=totalWork{return}
  println("worker")
- go child(c,n)
+ go child(c,`+arg+`)
 }
 func main(){
  c:=make(chan int)
  for i:=range 8{go parent(c,i)}
  total:=0
  for range 8{x:=<-c;total+=x}
- if total==28{println("pass")}
+ if total==`+strconv.Itoa(sum)+`{println("pass")}
 }`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {

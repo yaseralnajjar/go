@@ -109,6 +109,7 @@ type workerSite struct {
 	target     *ir.Name
 	dictionary ir.Node // static, passed directly by the adapter
 	group      bool    // main publishes all siblings from one capture
+	snapshot   bool    // child uses private scalar arguments
 }
 
 // Only the checker-created interval test and the source range may
@@ -336,13 +337,14 @@ func sharedChan(pos src.XPos, typ *types.Type, index, count int, capacity ir.Nod
 func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	w := &c.workers
 	if plan := w.children[c.fn]; len(plan.sites) != 0 {
-		if w.next >= len(plan.sites) || plan.sites[w.next].stmt != n || plan.sites[w.next].target != forwardedChild(c.fn, n) {
-			reject(n, "child worker requires unchanged launch arguments and source order")
+		target, snapshot := childTarget(c.fn, n)
+		if w.next >= len(plan.sites) || plan.sites[w.next].stmt != n || plan.sites[w.next].target != target || snapshot && !plan.sites[w.next].snapshot {
+			reject(n, "child worker requires checked launch arguments and source order")
 			return n
 		}
-		tag := plan.sites[w.next].tag
+		edge := plan.sites[w.next]
 		w.next++
-		return c.workerGuard(n.Pos(), "ownershipSpawnChild", ir.NewInt(n.Pos(), tag), ir.NewInt(n.Pos(), int64(w.next)))
+		return c.spawnChild(edge, w.next)
 	}
 	call, ok := n.Call.(*ir.CallExpr)
 	if w.next >= len(w.sites) || w.sites[w.next].stmt != n || !ok || call.Op() != ir.OCALLFUNC {
@@ -437,27 +439,35 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	start := w.phases.launch[target.Func]
 	// A short range leaves a gap in the capture record. Pass the
 	// logical slot explicitly so later sites cannot fill that gap.
-	spawn := func(base int64, compute bool) {
+	spawn := func(base int64, compute bool, mask ir.Node) {
 		var entry ir.Node = ir.NewInt(pos, base)
 		if index != nil {
 			entry = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OADD, entry, typecheck.Conv(index, types.Types[types.TINT])))
 		}
-		init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, compute), entry}, false))
+		init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, compute), entry, mask}, false))
 	}
-	if site.group {
+	if plan := w.children[target.Func]; site.group && plan.guards != nil {
+		before := len(init)
+		mask := w.groupMask(pos, c.fn, site, index, plan.guards, &init)
+		spawn(site.base, false, mask)
+		if !w.validGroupMask(init[before:], site, index, plan) {
+			reject(n, "invalid conditional worker launches")
+			return n
+		}
+	} else if site.group {
 		// Prepare the immutable arguments once. The first child opens
 		// the record. Each later sibling refers to that same record.
 		edges := w.children[target.Func].sites
 		before := len(init)
 		for i := range edges {
-			spawn(site.base+int64(i)*ownershipabi.ChildOffset, false)
+			spawn(site.base+int64(i)*ownershipabi.ChildOffset, false, ir.NewInt(pos, 1))
 		}
 		if !validGroupSpawns(init[before:], site.base, index, edges) {
 			reject(n, "invalid forwarded worker launches")
 			return n
 		}
 	} else {
-		spawn(site.base, start)
+		spawn(site.base, start, ir.NewInt(pos, 1))
 	}
 	return typecheck.Stmt(ir.NewBlockStmt(pos, init))
 }
@@ -616,6 +626,12 @@ func (c *checker) finishWorkers() {
 			if param.Type.IsChan() {
 				args = append(args, sharedChan(pos, param.Type, site.slots[handle], 0, ir.NewUintptr(pos, 0), 0))
 				handle++
+				continue
+			}
+			if site.snapshot {
+				word := typecheck.Call(pos, typecheck.LookupRuntime("ownershipChildArg"), ir.Nodes{ir.NewInt(pos, int64(field-site.field))}, false)
+				args = append(args, UnpackScalar(word, param.Type))
+				field++
 				continue
 			}
 			var idx ir.Node

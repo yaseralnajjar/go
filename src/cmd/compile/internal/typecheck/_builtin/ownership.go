@@ -56,7 +56,7 @@ func ownershipChanReady(channel unsafe.Pointer, sending bool) bool
 func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int
 func ownershipWorkerID() int
 func ownershipCycleStacks(active bool)
-func ownershipSpawn(compute bool, entry int)
+func ownershipSpawn(compute bool, entry, mask int)
 func ownershipClose(c unsafe.Pointer, pointer bool)
 func ownershipDrainPointer(c unsafe.Pointer) (*any, bool)
 func ownershipReceive(c unsafe.Pointer) (uint64, bool, bool)
@@ -85,7 +85,8 @@ func ownershipRWMutexRUnlock(state *uint32)
 func ownershipCompute() bool
 func ownershipDelay(ns int64)
 func ownershipSleep(ns int64) bool
-func ownershipSpawnChild(tag, ordinal int) bool
+func ownershipSpawnChild(tag, ordinal, count int, first, second uint64) bool
+func ownershipChildArg(i int) uint64
 func ownershipTakeString(b []byte, storage *any) string
 func ownershipTakePointer(src []any) any
 func ownershipSwapPointers(dst []any, i, j int)

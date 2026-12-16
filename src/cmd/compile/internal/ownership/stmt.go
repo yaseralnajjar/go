@@ -331,6 +331,30 @@ func exitsArm(body ir.Nodes) bool {
 	return false
 }
 
+// A return or continue cannot carry a shortened header to the next
+// statement. A break can carry one past an enclosing switch, even when
+// the arm ends with an unconditional continue on its other paths.
+func leavesIteration(body ir.Nodes) bool {
+	// The front end keeps an explicit block around an else body.
+	tail := body
+	for len(tail) != 0 {
+		block, ok := tail[len(tail)-1].(*ir.BlockStmt)
+		if !ok {
+			break
+		}
+		tail = block.List
+	}
+	if !exitsArm(tail) {
+		return false
+	}
+	for _, stmt := range body {
+		if ir.Any(stmt, func(n ir.Node) bool { return n.Op() == ir.OBREAK }) {
+			return false
+		}
+	}
+	return true
+}
+
 // A name is definitely live after an if when it is live on every incoming
 // path that can reach the following statement. Inner declarations have
 // already been retired by block.
@@ -341,7 +365,23 @@ func (c *checker) branches(n *ir.IfStmt) {
 	if g.owner != nil && !g.negated {
 		c.live[g.owner] = c.depth
 	}
+	// A shortening assignment in one arm cannot affect an index in
+	// its sibling. Save incoming bounds only for mutable headers.
+	var bounds []savedExtent
+	thenLeaves := len(c.resliced) != 0 && leavesIteration(n.Body)
+	elseLeaves := len(c.resliced) != 0 && leavesIteration(n.Else)
+	if len(n.Else) != 0 || thenLeaves {
+		for x := range c.resliced {
+			if e := c.extents[x]; e != (extent{}) {
+				bounds = append(bounds, savedExtent{x, e})
+			}
+		}
+	}
 	n.Body = c.guardedBlock(n.Body, n.Cond, true)
+	for i, s := range bounds {
+		bounds[i].old = c.extents[s.x]
+		c.setExtent(s.x, s.old)
+	}
 	thenLive, thenDead := c.live, c.dead
 	thenPinned := c.pinned
 
@@ -351,6 +391,17 @@ func (c *checker) branches(n *ir.IfStmt) {
 		c.live[g.owner] = c.depth
 	}
 	n.Else = c.guardedBlock(n.Else, n.Cond, false)
+	// Intersect only the paths that can still reach this point.
+	for _, s := range bounds {
+		switch {
+		case thenLeaves && thenDead:
+			// The else path already has the right bounds.
+		case elseLeaves && c.dead:
+			c.setExtent(s.x, s.old)
+		default:
+			c.setExtent(s.x, s.old.common(c.extents[s.x]))
+		}
+	}
 	// Only the continuing edge can reach the rest of this block.
 	if thenDead != c.dead {
 		arm := n.Body

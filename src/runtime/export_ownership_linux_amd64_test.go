@@ -276,3 +276,51 @@ var OwnershipRWMutexUnlock = ownershipRWMutexUnlock
 
 const OwnershipWriter = ownershipWriter
 const OwnershipWaiters = ownershipWaiters
+
+// OwnershipTestStackRun uses the same reservation and retirement
+// operations as the scheduler, without publishing a worker.
+type OwnershipTestStackRun struct{ run ownershipStackRun }
+
+func (s *OwnershipTestStackRun) Queue(n int) { s.run.queued += uint64(n) }
+
+func (s *OwnershipTestStackRun) Take() []byte {
+	if s.run.queued == 0 {
+		return nil
+	}
+	p := ownershipTakeFixedStack(&s.run)
+	if p == nil {
+		return nil
+	}
+	s.run.queued--
+	return unsafe.Slice((*byte)(p), ownershipStackStride/2)
+}
+
+func (s *OwnershipTestStackRun) Retire(b []byte) {
+	ownershipRetireFixedStack(&s.run, uintptr(unsafe.Pointer(&b[0]))-ownershipStackStride/2)
+}
+
+func (s *OwnershipTestStackRun) Finish() {
+	ownershipFlushStacks(&s.run, true)
+}
+
+// Exercise range selection with synthetic addresses, without touching
+// the page contents or using the scheduler's own reservation.
+func OwnershipPopRetired(queued uint64, unused, first, second uintptr, high []uintptr) (uintptr, uintptr, uintptr, uintptr) {
+	const stride = ownershipStackStride
+	r := ownershipStackRun{wide: true, queued: queued, unused: unused * stride}
+	if first > 0 {
+		r.retired = ownershipStackRange{stride, first * stride}
+	}
+	if second > 0 {
+		r.alternate = ownershipStackRange{2 * ownershipStackRunBytes, second * stride}
+	}
+	for i := range high {
+		hi := r.popRetired()
+		if hi == 0 {
+			break
+		}
+		high[i] = hi
+		r.queued--
+	}
+	return r.retired.base, r.retired.size, r.alternate.base, r.alternate.size
+}

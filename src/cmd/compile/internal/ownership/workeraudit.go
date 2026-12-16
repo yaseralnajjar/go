@@ -55,7 +55,7 @@ func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 	}
 	base, field := int64(1), 0
 	for _, site := range w.sites {
-		if site.base != base || base > ownershipabi.MaxWorkerID || site.field != field || (site.count > 1) != (site.index != nil) ||
+		if site.snapshot || site.base != base || base > ownershipabi.MaxWorkerID || site.field != field || (site.count > 1) != (site.index != nil) ||
 			len(body) == 0 {
 			return false
 		}
@@ -70,7 +70,7 @@ func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 				arm := site
 				arm.target = edge.target
 				arm.base += int64(i) * ownershipabi.ChildOffset
-				if arm.target == nil || arm.target.Func == nil || !types.Identical(site.target.Type(), arm.target.Type()) ||
+				if edge.snapshot || arm.target == nil || arm.target.Func == nil || !types.Identical(site.target.Type(), arm.target.Type()) ||
 					len(w.children[arm.target.Func].sites) != 0 || !w.validArm(body[i], &arm, id) {
 					return false
 				}
@@ -103,9 +103,10 @@ func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 // paths to an arm must agree on its target and capture interpretation.
 func (w *workerPlan) childArms(body ir.Nodes, site workerSite, id *ir.Name) (ir.Nodes, bool) {
 	queue := []*ir.Func{site.target.Func}
-	targets := make(map[int64]*ir.Name)
+	targets := make(map[int64]childSite)
 	tags := make(map[*ir.Func]int64)
 	for len(queue) != 0 {
+		incoming := targets[tags[queue[0]]]
 		parent := w.children[queue[0]]
 		queue = queue[1:]
 		left := parent.count
@@ -113,7 +114,7 @@ func (w *workerPlan) childArms(body ir.Nodes, site workerSite, id *ir.Name) (ir.
 			return nil, false
 		}
 		for _, edge := range parent.sites {
-			if edge.tag < 1 || edge.tag >= ownershipabi.MaxWorkerID || edge.target == nil || edge.target.Func == nil ||
+			if incoming.snapshot && !edge.snapshot || edge.tag < 1 || edge.tag >= ownershipabi.MaxWorkerID || edge.target == nil || edge.target.Func == nil ||
 				!types.Identical(site.target.Type(), edge.target.Type()) {
 				return nil, false
 			}
@@ -122,8 +123,8 @@ func (w *workerPlan) childArms(body ir.Nodes, site workerSite, id *ir.Name) (ir.
 				return nil, false
 			}
 			left -= 1 + n
-			if first := targets[edge.tag]; first != nil {
-				if first != edge.target {
+			if first, ok := targets[edge.tag]; ok {
+				if first.target != edge.target || first.snapshot != edge.snapshot {
 					return nil, false
 				}
 				continue
@@ -131,11 +132,12 @@ func (w *workerPlan) childArms(body ir.Nodes, site workerSite, id *ir.Name) (ir.
 			if tags[edge.target.Func] != 0 || len(body) == 0 {
 				return nil, false
 			}
-			targets[edge.tag] = edge.target
+			targets[edge.tag] = edge
 			tags[edge.target.Func] = edge.tag
 			other := site
 			other.base += edge.tag * ownershipabi.ChildOffset
 			other.target = edge.target
+			other.snapshot = edge.snapshot
 			if !w.validArm(body[0], &other, id) {
 				return nil, false
 			}
@@ -255,6 +257,12 @@ func (w *workerPlan) validWorkerArgs(args ir.Nodes, site *workerSite, id *ir.Nam
 			channels++
 			continue
 		}
+		if site.snapshot {
+			if !validChildArg(arg, params[i].Type, i-channels) {
+				return false
+			}
+			continue
+		}
 		field := site.field + i - channels
 		if site.count > 1 {
 			sub, ok := arg.(*ir.IndexExpr)
@@ -303,7 +311,7 @@ func (w *workerPlan) validBatchLaunch(body ir.Nodes, site *workerSite, slot *ir.
 		return false
 	}
 	spawn := body[0].(*ir.CallExpr)
-	if len(spawn.Init()) != 0 || len(spawn.Args) != 2 || len(spawn.Args[0].Init()) != 0 || spawn.Args[0].Op() != ir.OLITERAL {
+	if len(spawn.Init()) != 0 || len(spawn.Args) != 3 || bound(spawn.Args[2], -1) != 1 || len(spawn.Args[2].Init()) != 0 || len(spawn.Args[0].Init()) != 0 || spawn.Args[0].Op() != ir.OLITERAL {
 		return false
 	}
 	add, ok := spawn.Args[1].(*ir.BinaryExpr)
@@ -321,7 +329,7 @@ func validChildGuards(body ir.Nodes, plan childLaunch) bool {
 		if !ok || borrowRuntimeCall(branch.Cond) != "ownershipSpawnChild" {
 			return false
 		}
-		if next >= len(plan.sites) || !validChildGuard(branch, plan.sites[next].tag, int64(next)+1) {
+		if next >= len(plan.sites) || !validChildGuard(branch, plan.sites[next], int64(next)+1) {
 			valid = false
 		}
 		next++
@@ -343,7 +351,7 @@ func validChildGuards(body ir.Nodes, plan childLaunch) bool {
 	return !slices.ContainsFunc(body, count) && next == 0
 }
 
-func validChildGuard(branch *ir.IfStmt, tag, ordinal int64) bool {
+func validChildGuard(branch *ir.IfStmt, edge childSite, ordinal int64) bool {
 	if len(branch.Init()) != 0 || len(branch.Else) != 0 || len(branch.Body) == 0 {
 		return false
 	}
@@ -352,10 +360,10 @@ func validChildGuard(branch *ir.IfStmt, tag, ordinal int64) bool {
 		return false
 	}
 	call, ok := branch.Cond.(*ir.CallExpr)
-	if !ok || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 2 {
+	if !ok || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 5 || !validChildWords(call.Args[2:], edge) {
 		return false
 	}
-	for i, want := range [...]int64{tag, ordinal} {
+	for i, want := range [...]int64{edge.tag, ordinal} {
 		arg := call.Args[i]
 		if arg == nil || len(arg.Init()) != 0 || arg.Type() != types.Types[types.TINT] || bound(arg, -1) != want {
 			return false
@@ -371,40 +379,123 @@ func validGroupSpawns(body ir.Nodes, base int64, index ir.Node, edges []childSit
 		return false
 	}
 	for i, n := range body {
-		if borrowRuntimeCall(n) != "ownershipSpawn" {
-			return false
-		}
-		call := n.(*ir.CallExpr)
-		if len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 2 {
-			return false
-		}
-		compute, entry := call.Args[0], call.Args[1]
-		if len(compute.Init()) != 0 || !ir.IsConst(compute, constant.Bool) || ir.BoolVal(compute) || len(entry.Init()) != 0 {
-			return false
-		}
-		want := base + int64(i)*ownershipabi.ChildOffset
-		if index != nil {
-			add, ok := entry.(*ir.BinaryExpr)
-			if !ok || add.Op() != ir.OADD || len(add.X.Init()) != 0 {
-				return false
-			}
-			offset := add.Y
-			if index.Type() != types.Types[types.TINT] {
-				conv, ok := offset.(*ir.ConvExpr)
-				if !ok || len(conv.Init()) != 0 || conv.Op() != ir.OCONV && conv.Op() != ir.OCONVNOP ||
-					conv.Type() != types.Types[types.TINT] || !index.Type().IsInteger() {
-					return false
-				}
-				offset = conv.X
-			}
-			if offset != index {
-				return false
-			}
-			entry = add.X
-		}
-		if bound(entry, -1) != want {
+		if !validGroupCall(n, base+int64(i)*ownershipabi.ChildOffset, index, nil) {
 			return false
 		}
 	}
 	return true
+}
+
+func validGroupCall(n ir.Node, want int64, index ir.Node, mask *ir.Name) bool {
+	if borrowRuntimeCall(n) != "ownershipSpawn" {
+		return false
+	}
+	call := n.(*ir.CallExpr)
+	if len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 3 || len(call.Args[2].Init()) != 0 {
+		return false
+	}
+	compute, entry := call.Args[0], call.Args[1]
+	if len(compute.Init()) != 0 || !ir.IsConst(compute, constant.Bool) || ir.BoolVal(compute) || len(entry.Init()) != 0 {
+		return false
+	}
+	if mask == nil && bound(call.Args[2], -1) != 1 || mask != nil && call.Args[2] != mask {
+		return false
+	}
+	if index != nil {
+		add, ok := entry.(*ir.BinaryExpr)
+		if !ok || add.Op() != ir.OADD || len(add.X.Init()) != 0 {
+			return false
+		}
+		offset := add.Y
+		if index.Type() != types.Types[types.TINT] {
+			conv, ok := offset.(*ir.ConvExpr)
+			if !ok || len(conv.Init()) != 0 || conv.Op() != ir.OCONV && conv.Op() != ir.OCONVNOP ||
+				conv.Type() != types.Types[types.TINT] || !index.Type().IsInteger() {
+				return false
+			}
+			offset = conv.X
+		}
+		if offset != index {
+			return false
+		}
+		entry = add.X
+	}
+	return bound(entry, -1) == want
+}
+
+// Replay the set of source ordinals. Each optional bit must be set
+// once under exactly its own condition, with no intervening effects.
+func (w *workerPlan) validGroupMask(body ir.Nodes, site *workerSite, index ir.Node, plan childLaunch) bool {
+	if len(body) < 3 || len(plan.guards) < 2 || len(plan.guards) > 63 || len(plan.guards) != len(plan.sites) ||
+		site.base < 1 || site.base > ownershipabi.MaxWorkerID || site.batch != nil || site.dictionary != nil {
+		return false
+	}
+	init, ok := body[0].(*ir.AssignStmt)
+	if !ok || init.Op() != ir.OAS || len(init.Init()) != 0 || len(init.Y.Init()) != 0 {
+		return false
+	}
+	mask, ok := init.X.(*ir.Name)
+	if !ok || !mask.AutoTemp() || mask.Addrtaken() || mask.Type() != types.Types[types.TINT] || mask == index {
+		return false
+	}
+	body = body[1:]
+	fixed := bound(init.Y, -1)
+	if fixed <= 0 || fixed>>len(plan.guards) != 0 {
+		return false
+	}
+	for i, guard := range plan.guards {
+		if (fixed&(1<<i) != 0) != (guard == nil) {
+			return false
+		}
+		if guard == nil {
+			continue
+		}
+		if len(body) < 2 {
+			return false
+		}
+		branch, ok := body[0].(*ir.IfStmt)
+		if !ok || len(branch.Init()) != 0 || len(branch.Else) != 0 || len(branch.Body) != 1 ||
+			!w.validGroupOperand(branch.Cond, guard, site, index) {
+			return false
+		}
+		set, ok := branch.Body[0].(*ir.AssignStmt)
+		if !ok || set.Op() != ir.OAS || len(set.Init()) != 0 || set.X != mask {
+			return false
+		}
+		or, ok := set.Y.(*ir.BinaryExpr)
+		if !ok || or.Op() != ir.OOR || or.X != mask || or.RType != nil || len(or.Init()) != 0 ||
+			len(or.Y.Init()) != 0 || bound(or.Y, -1) != 1<<i {
+			return false
+		}
+		body = body[1:]
+	}
+	return len(body) == 1 && validGroupCall(body[0], site.base, index, mask)
+}
+
+func (w *workerPlan) validGroupOperand(got, src ir.Node, site *workerSite, index ir.Node) bool {
+	if len(got.Init()) != 0 || !types.Identical(got.Type(), src.Type()) {
+		return false
+	}
+	switch src := src.(type) {
+	case *ir.BasicLit:
+		return got == src
+	case *ir.Name:
+		if index != nil {
+			elem, ok := got.(*ir.IndexExpr)
+			if !ok || elem.Index != index || !elem.Bounded() || !elem.X.Type().IsArray() || elem.X.Type().NumElem() != site.count {
+				return false
+			}
+			got = elem.X
+		}
+		field := groupField(site.target.Func, src)
+		return field >= 0 && w.captureField(got, site.field+field)
+	case *ir.UnaryExpr:
+		v, ok := got.(*ir.UnaryExpr)
+		return ok && v.Op() == src.Op() && w.validGroupOperand(v.X, src.X, site, index)
+	case *ir.BinaryExpr:
+		v, ok := got.(*ir.BinaryExpr)
+		return ok && v.Op() == src.Op() && v.RType == nil &&
+			w.validGroupOperand(v.X, src.X, site, index) && w.validGroupOperand(v.Y, src.Y, site, index)
+	}
+	return false
 }

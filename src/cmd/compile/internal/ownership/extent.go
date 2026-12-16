@@ -17,6 +17,10 @@ import (
 // change the caller's header.
 type extent struct{ length, capacity int64 }
 
+func (e extent) common(other extent) extent {
+	return extent{min(e.length, other.length), min(e.capacity, other.capacity)}
+}
+
 func (c *checker) setExtent(p *ir.Name, e extent) {
 	if c.extents == nil {
 		c.extents = make(map[*ir.Name]extent)
@@ -137,8 +141,7 @@ func (c *checker) restoreBounds(mark boundsMark, mayShorten bool) {
 	for i := len(c.extentStack) - 1; i >= mark.lengths; i-- {
 		s := c.extentStack[i]
 		if mayShorten {
-			s.old.length = min(s.old.length, c.extents[s.x].length)
-			s.old.capacity = min(s.old.capacity, c.extents[s.x].capacity)
+			s.old = s.old.common(c.extents[s.x])
 		}
 		c.setExtent(s.x, s.old)
 	}

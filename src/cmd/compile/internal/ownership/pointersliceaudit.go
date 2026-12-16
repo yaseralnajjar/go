@@ -125,30 +125,33 @@ func checkedPointerStore(fn *ir.Func, f *forwardFlow, p *flowPoint, next ir.Node
 
 // An early drain may cover only a suffix. The immediately following
 // assignment must keep the complementary prefix of that same array.
-func checkedPointerCut(fn *ir.Func, f *forwardFlow, p *flowPoint, next ir.Node, storage map[*ir.Name]*ir.Name) bool {
+func pointerCut(fn *ir.Func, f *forwardFlow, p *flowPoint, next ir.Node) ir.Node {
 	call := f.stmt[p].(*ir.CallExpr)
 	if len(call.Args) != 2 || len(call.Init()) != 0 || len(p.pred) != 1 {
-		return false
+		return nil
 	}
 	tail, ok := call.Args[0].(*ir.SliceExpr)
 	if !ok || tail.Op() != ir.OSLICE || !tail.Bounded() || tail.High != nil || tail.Max != nil || len(tail.Init()) != 0 {
-		return false
+		return nil
 	}
 	s, ok := tail.X.(*ir.Name)
 	cut, local := tail.Low.(*ir.Name)
 	save, saved := f.stmt[p.pred[0]].(*ir.AssignStmt)
-	if !ok || storage[s] == nil || !pointerSlice(s.Type()) || bound(call.Args[1], -1) != s.Type().Elem().Elem().Size() ||
+	if !ok || !pointerSlice(s.Type()) || bound(call.Args[1], -1) != s.Type().Elem().Elem().Size() ||
 		!local || !cut.AutoTemp() || cut.Curfn != fn || !saved || save.X != cut || len(save.Init()) != 0 || save.Y == nil || len(save.Y.Init()) != 0 ||
 		bound(save.Y, -1) < 0 && !fromEnd(save.Y, s, maxOwnedBytes) {
-		return false
+		return nil
 	}
 	as, ok := next.(*ir.AssignStmt)
 	if !ok || as.X != s || as.Def || len(as.Init()) != 0 {
-		return false
+		return nil
 	}
 	head, ok := as.Y.(*ir.SliceExpr)
-	return ok && head.Op() == ir.OSLICE && head.Bounded() && head.X == s && head.High == cut && head.Max == nil &&
-		len(head.Init()) == 0 && (head.Low == nil || integerLiteral(head.Low, 0))
+	if ok && head.Op() == ir.OSLICE && head.Bounded() && head.X == s && head.High == cut && head.Max == nil &&
+		len(head.Init()) == 0 && (head.Low == nil || integerLiteral(head.Low, 0)) {
+		return save.Y
+	}
+	return nil
 }
 
 // Reconstruct the lexical drop order from the lowered control flow. The
@@ -310,9 +313,12 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 			args := node.(*ir.CallExpr).Args
 			s := live.top
 			next := following(p)
-			if checkedPointerCut(fn, f, p, next, storage) {
+			if high := pointerCut(fn, f, p, next); high != nil {
 				root := next.(*ir.AssignStmt).X.(*ir.Name)
-				recordCut(root, p, f.stmt[p.pred[0]].(*ir.AssignStmt).Y)
+				if storage[root] == nil {
+					return "invalid element release"
+				}
+				recordCut(root, p, high)
 				return ""
 			}
 			if s == nil || !pointerSlice(s.Type()) || len(args) != 2 || args[0] != s || bound(args[1], -1) != s.Type().Elem().Elem().Size() || len(node.Init()) != 0 ||

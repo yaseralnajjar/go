@@ -1777,6 +1777,8 @@ def main():
                 fork, official, here / "retainedhash.go", app, env)
             report["xxhash.Sum64 over shared package array slices"] = compare(
                 fork, official, here / "tablehash.go", app, env)
+            report["xxhash.Sum64 with private child arguments and a generic result list"] = compare(
+                fork, official, here / "subrangehash.go", app, env)
             report["xxhash.Sum64 with conditional child launches and pointer transfers"] = compare(
                 fork, official, here / "dispatchhash.go", app, env)
             report["xxhash.Sum64 with a short-circuit call and a recovery counter"] = compare(

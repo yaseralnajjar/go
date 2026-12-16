@@ -1,0 +1,87 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"testing"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+)
+
+// Model one iteration forward, tracking only paths that have not yet
+// shortened the slice. Each byte selects two independent branch arms.
+// The compiler instead traces backwards from a synthetic backedge.
+func FuzzWorkerTruncation(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("drain.test", "drain")
+	f.Add(false, []byte{1, 9})
+	f.Add(true, []byte{2})
+	f.Add(false, []byte{1, 2})
+	f.Add(false, []byte{4, 3})
+	f.Fuzz(func(t *testing.T, post bool, branches []byte) {
+		if len(branches) > 12 {
+			return
+		}
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("pop"), types.NewSignature(nil, nil, nil))
+		x := ir.NewNameAt(pos, pkg.Lookup("s"), types.NewSlice(types.Types[types.TINT]))
+		x.Curfn, x.Class = fn, ir.PAUTO
+		length := func() ir.Node { return ir.NewUnaryExpr(pos, ir.OLEN, x) }
+		guard := ir.NewBinaryExpr(pos, ir.ONE, length(), ir.NewInt(pos, 0))
+		loop := ir.NewForStmt(pos, nil, guard, nil, nil, false)
+		cut := func() ir.Node {
+			high := ir.NewBinaryExpr(pos, ir.OSUB, length(), ir.NewInt(pos, 1))
+			v := ir.NewSliceExpr(pos, ir.OSLICE, x, nil, high, nil)
+			v.SetBounded(true)
+			return ir.NewAssignStmt(pos, x, v)
+		}
+		if post {
+			loop.Post = cut()
+		}
+		valid, write, open := true, post, true
+		arm := func(k byte) (ir.Nodes, bool) {
+			switch k & 7 {
+			case 0:
+				return nil, true
+			case 1:
+				write = true
+				return ir.Nodes{cut()}, false
+			case 2:
+				if open && !post {
+					valid = false
+				}
+				return ir.Nodes{ir.NewBranchStmt(pos, ir.OCONTINUE, nil)}, false
+			case 3:
+				return ir.Nodes{ir.NewBranchStmt(pos, ir.OBREAK, nil)}, false
+			case 4:
+				write = true
+				return ir.Nodes{cut(), ir.NewBranchStmt(pos, ir.OCONTINUE, nil)}, false
+			case 5:
+				valid = false
+				return ir.Nodes{ir.NewAssignStmt(pos, x, x)}, false
+			case 6:
+				valid = false
+				return ir.Nodes{ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{x}, ir.Nodes{x})}, false
+			default:
+				valid = false
+				v := cut().(*ir.AssignStmt)
+				v.Y.(*ir.SliceExpr).SetBounded(false)
+				return ir.Nodes{v}, false
+			}
+		}
+		for _, b := range branches {
+			left, l := arm(b)
+			right, r := arm(b >> 3)
+			loop.Body.Append(ir.NewIfStmt(pos, ir.NewBool(pos, true), left, right))
+			open = open && (l || r)
+		}
+		want := valid && write && (post || !open)
+		if boundedTruncation(fn, loop) != want {
+			t.Fatalf("post %v, branches %v: want %v", post, branches, want)
+		}
+	})
+}

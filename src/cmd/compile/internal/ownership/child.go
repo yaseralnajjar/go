@@ -15,17 +15,19 @@ import (
 // already returned. Each invocation gets a distinct worker slot. A tag
 // selects the adapter arm, independent of launch order or worker ID.
 type childSite struct {
-	stmt   *ir.GoDeferStmt
-	target *ir.Name
-	tag    int64
+	stmt     *ir.GoDeferStmt
+	target   *ir.Name
+	tag      int64
+	snapshot bool // pass scalar arguments through the child slot
 }
 
 type childLaunch struct {
-	sites []childSite
-	arms  []childArm
-	count int64    // upper bound including both sides of each branch
-	entry *ir.Name // first worker that does more than forward its arguments
-	group bool     // the entire body launches leaf workers
+	sites  []childSite
+	arms   []childArm
+	count  int64    // upper bound including both sides of each branch
+	entry  *ir.Name // first worker that does more than forward its arguments
+	group  bool     // the entire body launches leaf workers
+	guards ir.Nodes // nil for an unconditional group
 }
 
 // An arm covers a half-open interval of source launch ordinals. Keep
@@ -92,7 +94,7 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 			return true
 		})
 		for _, stmt := range launches {
-			child := forwardedChild(fn, stmt)
+			child, snapshot := childTarget(fn, stmt)
 			if child == nil || !local[child.Func] {
 				return nil
 			}
@@ -108,7 +110,7 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 				}
 				tags[child.Func] = tag
 			}
-			plan.sites = append(plan.sites, childSite{stmt, child, tag})
+			plan.sites = append(plan.sites, childSite{stmt: stmt, target: child, tag: tag, snapshot: snapshot})
 		}
 		if len(plan.sites) != 0 {
 			plans[fn] = plan
@@ -121,6 +123,7 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 			}
 		}
 	}
+	propagateSnapshots(plans)
 	if !childCounts(plans) {
 		return nil
 	}
@@ -170,24 +173,13 @@ func childCounts(plans map[*ir.Func]childLaunch) bool {
 			p.count = top.total
 			// Starting a sole forwarding child directly preserves the
 			// happens-before edge. Never elide a sibling or a defer.
-			if len(p.arms) == 0 && len(p.sites) == 1 && len(fn.Body) == 1 && fn.Body[0] == p.sites[0].stmt && fn.Pragma&ir.Noinline == 0 {
+			if len(p.arms) == 0 && len(p.sites) == 1 && !p.sites[0].snapshot && len(fn.Body) == 1 && fn.Body[0] == p.sites[0].stmt && fn.Pragma&ir.Noinline == 0 {
 				p.entry = p.sites[0].target
 				if next := plans[p.entry.Func].entry; next != nil {
 					p.entry = next
 				}
 			}
-			// Every edge contributes at least one worker. Equality
-			// excludes grandchildren. Require the exact statement list
-			// so an intervening operation can never disappear.
-			if len(p.arms) == 0 && len(p.sites) > 1 && p.count == int64(len(p.sites)) && len(fn.Body) == len(p.sites) && fn.Pragma == 0 {
-				p.group = true
-				for i, site := range p.sites {
-					if site.stmt == nil || fn.Body[i] != site.stmt {
-						p.group = false
-						break
-					}
-				}
-			}
+			p.guards, p.group = forwardingGroup(fn, p)
 			plans[fn] = p
 			path = path[:len(path)-1]
 		}
@@ -195,25 +187,82 @@ func childCounts(plans map[*ir.Func]childLaunch) bool {
 	return true
 }
 
-func forwardedChild(parent *ir.Func, stmt *ir.GoDeferStmt) *ir.Name {
+// A child reuses its parent's channel handles. If any scalar argument
+// differs from the original capture, snapshot all scalar arguments at
+// the launch, before the parent can suspend or change a local.
+func childTarget(parent *ir.Func, stmt *ir.GoDeferStmt) (*ir.Name, bool) {
 	call, ok := stmt.Call.(*ir.CallExpr)
 	if !ok || len(stmt.Init()) != 0 || len(call.Init()) != 0 || call.Op() != ir.OCALLFUNC ||
 		call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 {
-		return nil
+		return nil, false
 	}
 	target, ok := call.Fun.(*ir.Name)
 	if !ok || target.Class != ir.PFUNC || !handoffWorker(target.Func) || target.Func.Wrapper() ||
 		!types.Identical(parent.Type(), target.Type()) || len(call.Args) != parent.Type().NumParams() {
-		return nil
+		return nil, false
 	}
+	snapshot, words := false, 0
 	for i, arg := range call.Args {
+		param := parent.Type().Param(i)
+		if len(arg.Init()) != 0 || !types.IdenticalStrict(param.Type, arg.Type()) {
+			return nil, false
+		}
 		x, ok := arg.(*ir.Name)
-		if !ok || parent.Type().Param(i).Nname != x || x.Curfn != parent || x.Class != ir.PPARAM ||
-			x.Addrtaken() || ir.Reassigned(x) || !x.Type().IsChan() && !scalar(x.Type()) {
-			return nil
+		same := ok && param.Nname == x && x.Curfn == parent && x.Class == ir.PPARAM &&
+			!x.Addrtaken() && !ir.Reassigned(x)
+		if param.Type.IsChan() {
+			if !same {
+				return nil, false
+			}
+			continue
+		}
+		if !scalar(param.Type) {
+			return nil, false
+		}
+		snapshot = snapshot || !same
+		words++
+	}
+	if snapshot && words > 2 {
+		return nil, false
+	}
+	return target, snapshot
+}
+
+// An adapter has one arm per child target. If a target can receive a
+// private snapshot, all calls to it must supply one. A descendant that
+// forwards its parameters must use that snapshot too, even on a path
+// where the immediate parent does not change any of the values.
+func propagateSnapshots(plans map[*ir.Func]childLaunch) {
+	var queue []*ir.Func
+	seen := make(map[*ir.Func]bool)
+	add := func(fn *ir.Func) {
+		if !seen[fn] {
+			seen[fn] = true
+			queue = append(queue, fn)
 		}
 	}
-	return target
+	for _, plan := range plans {
+		for _, edge := range plan.sites {
+			if edge.snapshot {
+				add(edge.target.Func)
+			}
+		}
+	}
+	if len(queue) == 0 {
+		return
+	}
+	for len(queue) != 0 {
+		fn := queue[0]
+		queue = queue[1:]
+		for _, edge := range plans[fn].sites {
+			add(edge.target.Func)
+		}
+	}
+	for _, plan := range plans {
+		for i, edge := range plan.sites {
+			plan.sites[i].snapshot = seen[edge.target.Func]
+		}
+	}
 }
 
 // Traverse one capture record in source order. A diamond needs only
@@ -246,6 +295,7 @@ func (w *workerPlan) dispatchSites() []workerSite {
 					other := site
 					other.base += child.tag * ownershipabi.ChildOffset
 					other.target = child.target
+					other.snapshot = child.snapshot
 					arms = append(arms, other)
 				}
 			}

@@ -73,7 +73,7 @@ func TestTaskBatchAudit(t *testing.T) {
 			dst.SetBounded(true)
 			store := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{dst}, ir.Nodes{key})
 			entry := ir.NewBinaryExpr(pos, ir.OADD, ir.NewInt(pos, 3), slot)
-			start := ir.NewCallExpr(pos, ir.OCALLFUNC, spawn.Nname, ir.Nodes{ir.NewBool(pos, false), entry})
+			start := ir.NewCallExpr(pos, ir.OCALLFUNC, spawn.Nname, ir.Nodes{ir.NewBool(pos, false), entry, ir.NewInt(pos, 1)})
 			body := ir.NewBlockStmt(pos, ir.Nodes{save, store, start})
 			full := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, width), nil, false)
 			cond := ir.NewBinaryExpr(pos, ir.OEQ, slot, ir.NewInt(pos, width-1))

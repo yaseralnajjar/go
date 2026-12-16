@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"math"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -161,6 +163,17 @@ func (sites *expressionFaults) collect(v ir.Node) bool {
 		}
 	case *ir.ConvExpr:
 		return (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && scalar(n.Type()) && sites.collect(n.X)
+	case *ir.StarExpr:
+		// A read of an owned pointer element cannot trap. The ordinary
+		// element check must independently prove the slot live, in
+		// bounds and non-nil. Never repeat this load in the guard.
+		idx, ok := n.X.(*ir.IndexExpr)
+		if n.Op() != ir.ODEREF || !scalar(n.Type()) || !ok || idx.Op() != ir.OINDEX || idx.RType != nil ||
+			len(idx.Init()) != 0 || !pointerSlice(idx.X.Type()) {
+			return false
+		}
+		x, ok := idx.X.(*ir.Name)
+		return ok && (stableOffset(idx.Index) || fromEnd(idx.Index, x, math.MaxInt64))
 	case *ir.IndexExpr:
 		if n.Op() != ir.OINDEX || !stableOffset(n.Index) || !scalar(n.Type()) {
 			return false

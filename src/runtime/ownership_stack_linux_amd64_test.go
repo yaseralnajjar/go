@@ -406,3 +406,139 @@ func TestOwnershipStackResident(t *testing.T) {
 		}
 	}
 }
+
+// Start a single reservation, retire two disjoint ranges, then add
+// launches while much of the reservation is still unopened. Check the
+// exact addresses, guards and full contents on every reuse. The sibling
+// between the two ranges remains live throughout.
+func TestOwnershipDetachedStackReuse(t *testing.T) {
+	const slots = ownershipabi.InlineWorkers
+	var pipe [2]int
+	if err := syscall.Pipe(pipe[:]); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(pipe[0])
+	defer syscall.Close(pipe[1])
+	addr := func(b []byte) uintptr { return uintptr(unsafe.Pointer(&b[0])) }
+	for _, extra := range []int{0, 1, 2, 3, 4} {
+		t.Run(fmt.Sprint(extra), func(t *testing.T) {
+			var run runtime.OwnershipTestStackRun
+			defer run.Finish()
+			run.Queue(slots)
+			take := func() []byte {
+				t.Helper()
+				b := run.Take()
+				if len(b) != ownershipabi.StackSize {
+					t.Fatalf("got %d bytes", len(b))
+				}
+				for i, c := range b {
+					if c != 0 {
+						t.Fatalf("byte %d contains %#x", i, c)
+					}
+				}
+				for _, guard := range []uintptr{addr(b) - ownershipabi.StackSize, addr(b) - 1} {
+					_, _, errno := syscall.Syscall(syscall.SYS_WRITE, uintptr(pipe[1]), guard, 1)
+					if errno != syscall.EFAULT {
+						t.Fatalf("stack guard at %#x: %v", guard, errno)
+					}
+				}
+				return b
+			}
+			var data [slots][]byte
+			for i := range 5 {
+				b := take()
+				for j := range b {
+					b[j] = byte(i + 1)
+				}
+				data[i] = b
+			}
+			for _, i := range []int{0, 3, 1, 4} {
+				run.Retire(data[i])
+			}
+			run.Queue(extra)
+			order := [4]int{1, 0, 4, 3}
+			for _, i := range order[:extra] {
+				b := take()
+				if addr(b) != addr(data[i]) {
+					t.Fatalf("allocated %#x instead of retired slot %d", addr(b), i)
+				}
+				data[i] = b
+			}
+			for i := 5; i < slots; i++ {
+				b := take()
+				if addr(b) != addr(data[0])+uintptr(2*i*ownershipabi.StackSize) {
+					t.Fatalf("slot %d skipped unopened tail", i)
+				}
+				data[i] = b
+			}
+			for j, c := range data[2] {
+				if c != 3 {
+					t.Fatalf("live stack changed at %d", j)
+				}
+			}
+			for _, i := range order[:extra] {
+				run.Retire(data[i])
+			}
+			run.Retire(data[2])
+			for _, b := range data[5:] {
+				run.Retire(b)
+			}
+		})
+	}
+}
+
+// A launch must consume a retired stack at most once, even when it
+// empties one interval and promotes a second. Model the intervals
+// with lists of individual end addresses.
+func FuzzOwnershipPopRetired(f *testing.F) {
+	for _, s := range [][5]uint8{{0, 0, 0, 0, 1}, {64, 0, 64, 0, 64}, {64, 63, 1, 2, 3}, {6, 2, 2, 2, 5}, {2, 2, 1, 1, 2}, {5, 1, 1, 2, 1}} {
+		f.Add(s[0], s[1], s[2], s[3], s[4])
+	}
+	f.Fuzz(func(t *testing.T, queued, unused, first, second, limit uint8) {
+		const max = ownershipabi.InlineWorkers
+		const stride = 2 * ownershipabi.StackSize
+		first %= max + 1
+		second %= max + 1 - first
+		if first == 0 {
+			first, second = second, 0
+		}
+		unused %= max + 1
+		limit %= max + 1
+		ends := func(base uintptr, n uint8) []uintptr {
+			var a []uintptr
+			for i := range n {
+				a = append(a, base+uintptr(i+1)*stride)
+			}
+			return a
+		}
+		a, b := ends(stride, first), ends(2*max*stride, second)
+		got := make([]uintptr, limit)
+		x, n, y, m := runtime.OwnershipPopRetired(uint64(queued), uintptr(unused), uintptr(first), uintptr(second), got)
+		for i, hi := range got {
+			var want uintptr
+			if queued > unused && len(a) > 0 {
+				want = a[len(a)-1]
+				a = a[:len(a)-1]
+				queued--
+				if len(a) == 0 {
+					a, b = b, nil
+				}
+			}
+			if hi != want {
+				t.Fatalf("launch %d: got %#x, want %#x", i, hi, want)
+			}
+		}
+		check := func(base, size uintptr, slots []uintptr) {
+			t.Helper()
+			var lo uintptr
+			if len(slots) > 0 {
+				lo = slots[0] - stride
+			}
+			if base != lo || size != uintptr(len(slots))*stride {
+				t.Fatalf("remaining %#x + %d, want %d slots at %#x", base, size, len(slots), lo)
+			}
+		}
+		check(x, n, a)
+		check(y, m, b)
+	})
+}

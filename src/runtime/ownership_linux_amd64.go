@@ -183,6 +183,20 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 	return usable
 }
 
+// All fixed workers share a single linker-proved depth bound. The
+// lower part of each usable stack has never been touched since mmap.
+//
+//go:nosplit
+//go:noinline
+func ownershipClearFixedStack(hi uintptr) unsafe.Pointer {
+	n := ownershipStackSizes.workerClear
+	if n == 0 || n > ownershipabi.StackSize || n%ownershipabi.StackClearAlign != 0 {
+		ownershipFatal()
+	}
+	memclrNoHeapPointers(unsafe.Pointer(hi-n), n)
+	return unsafe.Pointer(hi - ownershipabi.StackSize)
+}
+
 // ownershipStackFree runs on g0 after the caller has withdrawn gp from
 // runnable and wait queues and released any owners held by its frames.
 // No other goroutine may still use the stack or resume the descriptor.
@@ -227,14 +241,7 @@ func ownershipStackFree(gp *g) {
 	*status = _Gidle
 	idle := &ownershipIdleStacks
 	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && idle.active && idle.n < ownershipBatchSize {
-		// All users of this cache share one immutable depth bound.
-		// The prefix below it has never been touched since mmap.
-		n := ownershipStackSizes.workerClear
-		if n == 0 || n > size || n%ownershipabi.StackClearAlign != 0 {
-			ownershipFatal()
-		}
-		memclrNoHeapPointers(unsafe.Pointer(stk.hi-n), n)
-		idle.stack[idle.n%ownershipBatchSize] = (*notInHeap)(unsafe.Pointer(stk.lo))
+		idle.stack[idle.n%ownershipBatchSize] = (*notInHeap)(ownershipClearFixedStack(stk.hi))
 		idle.n++
 		return
 	}

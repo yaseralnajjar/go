@@ -892,6 +892,10 @@ func TestSiblingCancellation(t *testing.T) {
 	testSiblingCancellation(t, "siblings", 387)
 }
 
+func TestChildSnapshotCancellation(t *testing.T) {
+	testSiblingCancellation(t, "splitwork", 256)
+}
+
 func TestConditionalChildCancellation(t *testing.T) {
 	testSiblingCancellation(t, "branchworkers", 288)
 }
@@ -945,7 +949,7 @@ func testSiblingCancellation(t *testing.T, name string, children int) {
 					seen[v] = true
 					retired++
 				})
-				// Both workloads cross slots 64, 128 and 256. Only
+				// All three workloads cross slots 64, 128 and 256. Only
 				// the unoptimized unconditional siblings retain enough
 				// parents to need a fourth block at slot 512.
 				peak := uint64(len(seen) + 3)
@@ -1051,6 +1055,8 @@ func TestChainLiteralUnwind(t *testing.T) {
 		{"replace", `h:=&Node{new(11),nil};h=&Node{next:&Node{new(33),nil},n:new(22/d)}`, []uint64{11, 33}},
 		// Require real owners in the first case. The second checks that
 		// a panic after replacement also works with inline payloads.
+		{"borrowed head", `var h *Node;h=&Node{cell(11),&Node{cell(22),nil}};p:=h;if p!=nil{q:=p;if *q.n!=11{return};h=h.next};panic(d)`, []uint64{11, 22}},
+		{"borrowed initializer", `var h *Node;h=&Node{cell(11),nil};p:=h;if p!=nil{h=&Node{new(22),&Node{new(*p.n/d),p}}}`, []uint64{11, 22}},
 		{"replace twice", `var h *Node;h=&Node{cell(11),&Node{cell(22),nil}};h=&Node{n:cell(33)};panic(d)`, []uint64{11, 22, 33}},
 		{"inline replacement", `var h *Node;h=&Node{new(11),&Node{new(22),nil}};h=&Node{n:new(33)};panic(d)`, nil},
 	} {
@@ -1533,10 +1539,25 @@ func TestChainReplacementLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := setup(t)
-	write(t, dir, "main.go", strings.ReplaceAll(string(src), "new(", "cell(")+`
- func cell(n int)*int{return new(n)}
- `)
+	for _, tc := range []struct{ name, source string }{
+		{"direct", string(src)},
+		{"reborrow", strings.Replace(string(src), "if *h.data != v+n", "p:=h;q:=p;if *q.data != v+n", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			if tc.name == "reborrow" && tc.source == string(src) {
+				t.Fatal("missing list traversal")
+			}
+			write(t, dir, "main.go", strings.ReplaceAll(tc.source, "new(", "cell(")+`
+func cell(n int)*int{return new(n)}
+`)
+			checkChainReleases(t, dir)
+		})
+	}
+}
+
+func checkChainReleases(t *testing.T, dir string) {
+	t.Helper()
 	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
 		const base = 1 << 52
 		var seen [1 << 16]bool
@@ -2564,6 +2585,43 @@ func main(){
 				})
 				if err != nil || released != 2 || stats.peakObjects != 2 || stats.resizes != 0 {
 					return fmt.Errorf("ledger %+v, releases %d: %v", stats, released, err)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+// A fault in a new argument must leave the old list intact for
+// unwinding. Track the pointer payloads, even when addresses are reused.
+func TestChainFactoryLedger(t *testing.T) {
+	for _, tc := range []struct{ name, tail string }{
+		{"pop", `for h!=nil{p:=h.Value;if *p==0{return};h=h.Next};println("ok")`},
+		{"fault", `d:=0;h=list.Own(33/d,h)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "list/list.go", listPackage)
+			write(t, dir, "main.go", `package main
+import "example.org/check/list"
+func main(){
+    defer func(){if recover()!=nil{println("ok")}}()
+    var h *list.Entry
+    h=list.Own(11,h)
+    h=list.Own(22,h)
+    if h!=nil{p:=h.Value;if *p!=22{return}}
+    `+tc.tail+`
+}`)
+			compareOutputs(t, dir, "ok\n")
+			checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+				var drops []uint64
+				stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+					if g.size == 8 && (v == 11 || v == 22 || v == 33) {
+						drops = append(drops, v)
+					}
+				})
+				if err != nil || len(drops) != 2 || drops[0]+drops[1] != 33 {
+					return fmt.Errorf("released %v, ledger %+v: %v", drops, stats, err)
 				}
 				return nil
 			})

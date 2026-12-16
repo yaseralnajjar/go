@@ -254,10 +254,10 @@ func ownershipWorkerID() int {
 
 //go:nosplit
 //go:noinline
-func ownershipSpawn(compute bool, entry int) {
+func ownershipSpawn(compute bool, entry, mask int) {
 	h := &ownershipHandoff
 	slot := h.requested
-	if slot >= ownershipabi.MaxWorkerID || entry < 1 {
+	if slot >= ownershipabi.MaxWorkerID || entry < 1 || mask <= 0 || mask != 1 && (compute || entry > ownershipabi.MaxWorkerID) {
 		ownershipFatal()
 	}
 	// Child launches may interleave with main and may arrive in any
@@ -280,12 +280,29 @@ func ownershipSpawn(compute bool, entry int) {
 			ownershipFatal()
 		}
 	}
-	if slot >= ownershipabi.InlineWorkers && slot&(slot-1) == 0 {
-		ownershipGrowWorkers(slot)
+	// A main launch can select a nonempty subset of a group of
+	// leaf workers. Iterate in source order. Skipped edges have no
+	// worker slot, but still occupy an ordinal in the adapter.
+	// A single launch (including every child) uses mask 1.
+	for {
+		if mask&1 != 0 {
+			if slot >= ownershipabi.MaxWorkerID {
+				ownershipFatal()
+			}
+			if slot >= ownershipabi.InlineWorkers && slot&(slot-1) == 0 {
+				ownershipGrowWorkers(slot)
+			}
+			w := ownershipWorkerAt(slot)
+			w.entry, w.compute, w.lastChild, w.argc = entry, compute, 0, 0
+			ownershipHandoff.requested++
+			slot++
+		}
+		mask >>= 1
+		if mask == 0 {
+			return
+		}
+		entry += ownershipabi.ChildOffset
 	}
-	w := ownershipWorkerAt(slot)
-	w.entry, w.compute, w.lastChild = entry, compute, 0
-	ownershipHandoff.requested++
 }
 
 //go:nosplit

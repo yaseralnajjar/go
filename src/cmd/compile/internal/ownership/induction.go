@@ -15,7 +15,7 @@ import (
 func BoundedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	c := checker{fn: fn}
 	c.loopIndices(loop)
-	if len(c.indices) != 0 || c.scanCounter(loop) != nil || boundedAdvance(fn, loop) || countedLoop(fn, loop) {
+	if len(c.indices) != 0 || c.scanCounter(loop) != nil || boundedAdvance(fn, loop) || countedLoop(fn, loop) || boundedTruncation(fn, loop) {
 		return true
 	}
 	lo, _, _ := c.bisection(loop)

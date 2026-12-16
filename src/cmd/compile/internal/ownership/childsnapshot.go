@@ -1,0 +1,179 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"go/constant"
+	"go/token"
+)
+
+// Snapshot scalar expressions at the go statement, in their original
+// order. The channel arguments are unchanged names and have no effects.
+// The runtime receives only values, even when an operand reads an owner.
+func (c *checker) spawnChild(edge childSite, ordinal int) ir.Node {
+	pos := edge.stmt.Pos()
+	word := types.Types[types.TUINT64]
+	values := [2]ir.Node{ir.NewZero(pos, word), ir.NewZero(pos, word)}
+	count := 0
+	if edge.snapshot {
+		for _, arg := range edge.stmt.Call.(*ir.CallExpr).Args {
+			if arg.Type().IsChan() {
+				continue
+			}
+			if count == len(values) || !scalar(arg.Type()) {
+				reject(arg, "child snapshot requires at most two scalars")
+				return edge.stmt
+			}
+			c.value(arg)
+			values[count] = PackScalar(arg)
+			count++
+		}
+	}
+	return c.workerGuard(pos, "ownershipSpawnChild", ir.NewInt(pos, edge.tag), ir.NewInt(pos, int64(ordinal)), ir.NewInt(pos, int64(count)), values[0], values[1])
+}
+
+// Check the actual data operands against the original go statement.
+// Constants may have been folded while converting to the ABI word.
+func validChildWords(args ir.Nodes, edge childSite) bool {
+	if len(args) != 3 {
+		return false
+	}
+	count := 0
+	if edge.snapshot {
+		if edge.stmt == nil {
+			return false
+		}
+		call, ok := edge.stmt.Call.(*ir.CallExpr)
+		if !ok {
+			return false
+		}
+		for _, v := range call.Args {
+			if v.Type().IsChan() {
+				continue
+			}
+			count++
+			if count > 2 || !scalar(v.Type()) || !childWord(args[count], v) {
+				return false
+			}
+		}
+		if count == 0 {
+			return false
+		}
+	}
+	if len(args[0].Init()) != 0 || args[0].Type() != types.Types[types.TINT] || bound(args[0], -1) != int64(count) {
+		return false
+	}
+	for _, v := range args[1+count:] {
+		if len(v.Init()) != 0 || v.Type() != types.Types[types.TUINT64] || bound(v, -1) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func childWord(v, arg ir.Node) bool {
+	if len(v.Init()) != 0 || v.Type() != types.Types[types.TUINT64] || len(arg.Init()) != 0 {
+		return false
+	}
+	switch arg.Type().Kind() {
+	case types.TBOOL:
+		conv, ok := v.(*ir.ConvExpr)
+		if !ok || conv.Op() != ir.OCONV || conv.X.Type() != types.Types[types.TUINT8] || len(conv.X.Init()) != 0 {
+			return false
+		}
+		bit, ok := conv.X.(*ir.ConvExpr)
+		return ok && bit.Op() == ir.OCONV && bit.X == arg
+	case types.TFLOAT32, types.TFLOAT64:
+		name := "ownershipFloat32Bits"
+		if arg.Type().Kind() == types.TFLOAT64 {
+			name = "ownershipFloat64Bits"
+		}
+		x := childOperand(v, name)
+		if x == nil || x.Type() != types.Types[arg.Type().Kind()] {
+			return false
+		}
+		if x.Op() == ir.OLITERAL && arg.Op() == ir.OLITERAL {
+			return constant.Compare(x.Val(), token.EQL, arg.Val())
+		}
+		return x == arg || childConversion(x) == arg
+	}
+	if v == arg {
+		return true
+	}
+	if conv, ok := v.(*ir.ConvExpr); ok {
+		return (conv.Op() == ir.OCONV || conv.Op() == ir.OCONVNOP && arg.Type().Size() == 8) && conv.X == arg
+	}
+	if v.Op() != ir.OLITERAL || arg.Op() != ir.OLITERAL {
+		return false
+	}
+	if arg.Type().IsSigned() {
+		return ir.Uint64Val(v) == uint64(ir.Int64Val(arg))
+	}
+	return ir.Uint64Val(v) == ir.Uint64Val(arg)
+}
+
+// Look through exactly one scalar conversion or a single checked
+// runtime call. No auxiliary statement can run while reading a slot.
+func childConversion(v ir.Node) ir.Node {
+	conv, ok := v.(*ir.ConvExpr)
+	if !ok || len(conv.Init()) != 0 || conv.Op() != ir.OCONV && (conv.Op() != ir.OCONVNOP || conv.X.Type().Size() != v.Type().Size()) {
+		return nil
+	}
+	return conv.X
+}
+
+func childOperand(v ir.Node, name string) ir.Node {
+	call, ok := v.(*ir.CallExpr)
+	if !ok || borrowRuntimeCall(call) != name || len(call.Args) != 1 || len(call.Init()) != 0 ||
+		call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args[0].Init()) != 0 {
+		return nil
+	}
+	return call.Args[0]
+}
+
+// Check the inverse conversion at the exact argument position. The
+// adapter can only obtain values from its own slot, once per parameter.
+func validChildArg(v ir.Node, typ *types.Type, index int) bool {
+	if !scalar(typ) || index < 0 || index >= 2 || !types.IdenticalStrict(v.Type(), typ) || len(v.Init()) != 0 {
+		return false
+	}
+	switch typ.Kind() {
+	case types.TBOOL:
+		// The conversion of a comparison to a declared boolean may
+		// still be explicit, even when the destination is bool.
+		if v.Op() != ir.ONE {
+			v = childConversion(v)
+		}
+		test, ok := v.(*ir.BinaryExpr)
+		if !ok || test.Op() != ir.ONE || !test.Type().IsBoolean() || len(test.Init()) != 0 || test.RType != nil ||
+			len(test.Y.Init()) != 0 || bound(test.Y, -1) != 0 {
+			return false
+		}
+		v = test.X
+	case types.TFLOAT32, types.TFLOAT64:
+		if typ != types.Types[typ.Kind()] {
+			v = childConversion(v)
+			if v == nil || v.Type() != types.Types[typ.Kind()] {
+				return false
+			}
+		}
+		name := "ownershipFloat32Value"
+		if typ.Kind() == types.TFLOAT64 {
+			name = "ownershipFloat64Value"
+		}
+		v = childOperand(v, name)
+	default:
+		if typ != types.Types[types.TUINT64] {
+			v = childConversion(v)
+		}
+	}
+	if v == nil || v.Type() != types.Types[types.TUINT64] {
+		return false
+	}
+	i := childOperand(v, "ownershipChildArg")
+	return i != nil && i.Type() == types.Types[types.TINT] && bound(i, -1) == int64(index)
+}

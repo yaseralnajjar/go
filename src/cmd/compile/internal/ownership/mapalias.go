@@ -68,6 +68,12 @@ func foldMapAliases(fn *ir.Func) {
 			p = next
 		}
 	}
+	substituteAliases(fn, aliases)
+}
+
+// Replace a checked local copy with its stable source. The declaration
+// is the only write and evaluating its right side has no effects.
+func substituteAliases(fn *ir.Func, aliases map[*ir.Name]*ir.Name) {
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		switch v := n.(type) {

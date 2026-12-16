@@ -309,8 +309,19 @@ func (c *chain) construct(as *ir.AssignStmt) ir.Nodes {
 func testedHeads(fn *ir.Func) map[*ir.Name]bool {
 	tested := make(map[*ir.Name]bool)
 	mark := func(x, y ir.Node) {
-		if p, ok := x.(*ir.Name); ok && ir.IsNil(y) {
+		if !ir.IsNil(y) {
+			return
+		}
+		// A nil check can use a borrow of the head. Follow simple
+		// declarations only. Substitution still requires a lifetime proof.
+		p, _ := x.(*ir.Name)
+		for p != nil && !tested[p] {
 			tested[p] = true
+			as, ok := p.Defn.(*ir.AssignStmt)
+			if !ok || !as.Def || as.X != p || !recordDecl(as, p) {
+				break
+			}
+			p, _ = as.Y.(*ir.Name)
 		}
 	}
 	ir.Visit(fn, func(n ir.Node) {
@@ -370,6 +381,7 @@ func lowerChains(fn *ir.Func) {
 	if len(roots) == 0 {
 		return
 	}
+	foldChainAliases(fn, roots)
 	inlineChainValues(fn, roots)
 	root := func(n ir.Node) *chain { x, _ := n.(*ir.Name); return roots[x] }
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
@@ -522,10 +534,9 @@ func (c *chain) project(sel *ir.SelectorExpr, elem ir.Node) ir.Node {
 	return nil
 }
 
-// Replace a local cursor with a reverse index. Never copy the header of
-// an owning pointer slice. The induction check verifies its stability
-// throughout the loop, even if it grew before traversal.
-func (c *chain) traversal(loop *ir.ForStmt, init *ir.AssignStmt) ir.Node {
+// The post statement is the only permitted cursor update. The body
+// can observe the current payload through short-lived local copies.
+func (c *chain) cursor(loop *ir.ForStmt, init *ir.AssignStmt) *ir.Name {
 	p, ok := init.X.(*ir.Name)
 	if !ok || !init.Def || p.Defn != init || p.Class != ir.PAUTO || p.Addrtaken() || p.IsClosureVar() || p.Curfn != c.head.Curfn {
 		return nil
@@ -548,6 +559,17 @@ func (c *chain) traversal(loop *ir.ForStmt, init *ir.AssignStmt) ir.Node {
 		return nil
 	}
 
+	return p
+}
+
+// Replace a local cursor with a reverse index. Never copy the header of
+// an owning pointer slice. The induction check verifies its stability
+// throughout the loop, even if it grew before traversal.
+func (c *chain) traversal(loop *ir.ForStmt, init *ir.AssignStmt) ir.Node {
+	p := c.cursor(loop, init)
+	if p == nil {
+		return nil
+	}
 	pos := loop.Pos()
 	fn := c.head.Curfn
 	i := fn.NewLocal(pos, typecheck.LookupNum(".ownershipCursor", len(fn.Dcl)), types.Types[types.TINT])

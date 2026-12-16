@@ -362,16 +362,30 @@ func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid i
 func TestNativeHandoffQueueFailures(t *testing.T) {
 	const handoff = "ownership_handoff_linux_amd64.go"
 	const child = "ownership_workers_linux_amd64.go"
-	const spawn = "ownershipSpawn(false, tag*ownershipabi.ChildOffset+record)"
+	const spawn = "ownershipSpawn(false, tag*ownershipabi.ChildOffset+record, 1)"
+	const startChild = "if uint(count) > 2"
+	const readChild = "if gp != &w.g || uint(i)"
+	const reuse = "incomplete or duplicate worker stack reuse"
 	const nested = "incomplete or duplicate nested worker transitions"
 	const slot = "slot := h.requested"
 	const start = "ownershipPublish(wp)"
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
+		{"zero launch mask", handoff, slot, slot + ";if entry==1 {mask=0}", "", ""},
+		{"negative launch mask", handoff, slot, slot + ";if entry==1 {mask=-1}", "", ""},
+		{"compute launch mask", handoff, slot, slot + ";if entry==1 {mask=2;compute=true}", "", ""},
+		{"sibling launch mask", handoff, slot, slot + ";if entry>ownershipabi.ChildOffset {mask=2}", "", ""},
 		{"duplicate sibling", handoff, slot, slot + ";if entry>=2*ownershipabi.ChildOffset {entry-=ownershipabi.ChildOffset}", "", ""},
 		{"skipped sibling", handoff, slot, slot + ";if entry>ownershipabi.ChildOffset {entry+=ownershipabi.ChildOffset}", "", ""},
 		{"wrong sibling capture", handoff, slot, slot + ";if entry>ownershipabi.ChildOffset {entry++}", "", ""},
+		{"negative snapshot count", child, startChild, "count=-1;" + startChild, "", ""},
+		{"excess snapshot count", child, startChild, "count=3;" + startChild, "", ""},
+		{"missing snapshot", child, "child.argc = uint8(count)", "child.argc=0", "", ""},
+		{"stale snapshot", child, startChild, "count=0;" + startChild, "", ""},
+		{"nonzero snapshot padding", child, startChild, "second=1;" + startChild, "", ""},
+		{"negative snapshot index", child, readChild, "i=-1;" + readChild, "", ""},
+		{"past snapshot end", child, readChild, "i=1;" + readChild, "", ""},
 		{"missing child park", child, "ownershipPark(_Grunnable)", "", nested, ""},
 		{"missing child spawn", child, spawn, "", nested, ""},
 		{"duplicate child spawn", child, spawn, spawn + ";" + spawn, nested, ""},
@@ -388,6 +402,10 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"foreign thread state", handoff, "ownershipHandoff.requested++", "if ownershipAux[0].tid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipAux", ""},
 		{"spawn reads worker", handoff, "ownershipHandoff.requested++", "if ownershipWorkerG[0].goid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipWorkerG", ""},
 		{"cancellation reads worker", handoff, "w := &n.main", "if ownershipWorkerG[0].goid == 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipWorkerG", ""},
+		{"missing stack clear", "ownership_linux_amd64.go", "memclrNoHeapPointers(unsafe.Pointer(hi-n), n)", "", reuse, ""},
+		{"missing joined clear", "ownership_linux_amd64.go", "ownershipClearFixedStack(stk.hi)", "unsafe.Pointer(stk.lo)", reuse, ""},
+		{"missing retired clear", "ownership_stackrun_linux_amd64.go", "return ownershipClearFixedStack(hi)", "return unsafe.Pointer(hi - ownershipabi.StackSize)", reuse, ""},
+		{"duplicate detached stack", "ownership_stackrun_linux_amd64.go", "hi := r.popRetired()", "hi := r.popRetired() + r.popRetired()", reuse, ""},
 		{"missing stack shutdown", handoff, "ownershipFlushStacks(&ownershipIdleStacks.run, true)", "", "incomplete or duplicate worker stack management", ""},
 		{"missing stack retirement", "ownership_linux_amd64.go", "ownershipRetireFixedStack(&idle.run, stk.hi-total)", "", "incomplete or duplicate worker stack management", ""},
 		{"duplicate stack release", "ownership_stackrun_linux_amd64.go", "r.retired = ownershipStackRange{base, ownershipStackStride}", "ownershipFlushStacks(r, false); r.retired = ownershipStackRange{base, ownershipStackStride}", "incomplete or duplicate worker stack management", ""},
@@ -436,12 +454,10 @@ func worker(c chan int,n int){go leaf(c,n);go leaf(c,n);go leaf(c,n)}
 func main(){c:=make(chan int);go worker(c,47);v:=<-c;if v==47{println("pass")}}`
 			}
 			if tc.file == child {
-				// Keep the nested spawn reachable even with forwarding enabled.
 				program = `package main
-func leaf(c chan int){c<-47}
-//go:noinline
-func worker(c chan int){go leaf(c)}
-func main(){c:=make(chan int);go worker(c);v:=<-c;if v==47{println("pass")}}`
+func leaf(c chan int,n int){c<-n}
+func worker(c chan int,n int){go leaf(c,n+1)}
+func main(){c:=make(chan int);go worker(c,46);v:=<-c;if v==47{println("pass")}}`
 			}
 			if tc.file == "ownership_parallel_linux_amd64.go" {
 				program = parallelProgram + `func worker(c chan int){

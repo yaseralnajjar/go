@@ -237,13 +237,44 @@ func main(){c:=make(chan int);go parent(c,0);go parent(c,1);sum:=0;for range 3{s
 	}
 }
 
+// The launch captures its scalar before any suspension. The child's
+// Goexit must not terminate the parent or resume at the next statement.
+func TestChildExitSnapshot(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"rebound argument", "n++;go child(c,n)"},
+		{"expression", "go child(c,n+1)"},
+		{"conditional rebound", "if n>0{n++;go child(c,n)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "runtime"
+func child(c chan int,n int){
+ c<-n
+ runtime.Goexit()
+ println("wrong")
+}
+func parent(c chan int,n int){
+ `+tc.body+`
+ n=20
+ c<-n
+}
+func main(){
+ c:=make(chan int)
+ go parent(c,21)
+ a:=<-c
+ b:=<-c
+ if a+b==42{println("pass")}
+}`)
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
 func TestChildExitReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"ordinary call", "go child(c, n);child(c,n)"},
 		{"deferred call", "go child(c, n);defer child(c,n)"},
-		{"rebound argument", "n++;go child(c,n)"},
-		{"expression", "go child(c,n+1)"},
-		{"conditional rebound", "if n>0{n++;go child(c,n)}"},
 		{"conditional synchronous", "if n>0{go child(c,n)}else{child(c,n)}"},
 		{"conditional loop", "if n>0{for range 2{go child(c,n)}}"},
 		{"indirect", "f:=child;go f(c,n)"},

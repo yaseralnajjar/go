@@ -197,33 +197,67 @@ func main(){
 func TestInterleavedStackReleases(t *testing.T) {
 	requireWorkerTrace(t)
 	for _, tc := range []struct {
-		name         string
-		slots, limit int
+		name                   string
+		capacity, slots, limit int
 	}{
-		{"childworkers", 259, 24},
-		{"widegate", 258, 10},
+		// One parent matches main's receive, then capacity more
+		// publish into the buffer. Each retires a reusable stack
+		// before the first child needs one.
+		{"childworkers", 0, 258, 24},
+		{"childworkers", 1, 257, 24},
+		{"childworkers", 32, 226, 24},
+		{"childworkers", 63, 195, 24},
+		{"childworkers", 64, 194, 24},
+		{"childworkers", 65, 193, 24},
+		{"widegate", -1, 258, 10},
+		{"branchworkers", -1, 289, 20},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		name := tc.name
+		if tc.capacity >= 0 {
+			name += "/" + strconv.Itoa(tc.capacity)
+		}
+		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			source, err := os.ReadFile(filepath.Join("testdata", "bench", tc.name, "main.go"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			write(t, dir, "main.go", string(source))
+			program := string(source)
+			if tc.capacity >= 0 {
+				const makeChan = "make(chan int, 32)"
+				if strings.Count(program, makeChan) != 1 {
+					t.Fatal("missing worker buffer")
+				}
+				program = strings.Replace(program, makeChan, fmt.Sprintf("make(chan int, %d)", tc.capacity), 1)
+			}
+			write(t, dir, "main.go", program)
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-				if out, err := build(t, dir, flags...); err != nil {
-					t.Fatalf("build %v: %v %s", flags, err, out)
+				slots, limit := tc.slots, tc.limit
+				if tc.name == "branchworkers" && len(flags) > 1 {
+					// All parents run when inlining is disabled.
+					// Alternating retirements leave nonadjacent slots.
+					slots, limit = 321, 294
 				}
-				trace := filepath.Join(dir, "trace")
-				if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
-					t.Fatalf("%v: %v %q", flags, err, out)
-				}
-				if count := checkStackRuns(t, trace, tc.slots, 4, 3, 0); count > tc.limit {
-					t.Fatalf("%d stack releases, want at most %d", count, tc.limit)
+				runs := (slots - 1) / ownershipabi.InlineWorkers
+				trace := traceWorkerStacks(t, dir, flags...)
+				if count := checkStackRuns(t, trace, slots, runs, 3, 0); count > limit {
+					t.Fatalf("%d stack releases, want at most %d", count, limit)
 				}
 			}
 		})
 	}
+}
+
+func traceWorkerStacks(t *testing.T, dir string, flags ...string) string {
+	t.Helper()
+	if out, err := build(t, dir, flags...); err != nil {
+		t.Fatalf("build %v: %v %s", flags, err, out)
+	}
+	trace := filepath.Join(dir, "trace")
+	if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+		t.Fatalf("%v: %v %q", flags, err, out)
+	}
+	return trace
 }
 
 // Model each slot independently. A reservation starts inaccessible and
@@ -384,15 +418,88 @@ func main(){
 				{[]string{"-ownership", "-gcflags=all=-N -l"}, 5},
 				{[]string{"-ownership", "-gcflags=all=-l"}, 5},
 			} {
-				if out, err := build(t, dir, cfg.flags...); err != nil {
-					t.Fatalf("build %v: %v %s", cfg.flags, err, out)
-				}
-				trace := filepath.Join(dir, "trace")
-				if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,mprotect,munmap", "-o", trace, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
-					t.Fatalf("%v: %v %q", cfg.flags, err, out)
-				}
+				trace := traceWorkerStacks(t, dir, cfg.flags...)
 				checkStackRuns(t, trace, cfg.slots, 0, 0, 0)
 			}
+		})
+	}
+}
+
+// Both optional launches read the same immutable record as the mandatory
+// launch. Skipping either one must preserve the identity of the other two.
+// In particular a guard may not repeat an effectful argument.
+func TestGuardedGroupStacks(t *testing.T) {
+	requireWorkerTrace(t)
+	for _, tc := range []struct {
+		name, pragma, cond string
+		direct             bool
+	}{
+		{"forward", "", "a&1 == 0", true},
+		{"noinline", "//go:noinline\n", "a&1 == 0", false},
+		{"call", "", "even(a)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+func next(p *int)int{*p++;return *p}
+func even(n int)bool{return n&1==0}
+func left(a int,c chan int,b int){c<-100*a+b}
+func right(a int,c chan int,b int){c<-100*b+a}
+%sfunc launch(a int,c chan int,b int){
+    if %s {go left(a,c,b)}
+    go right(a,c,b)
+    if b>2 {go left(a,c,b)}
+}
+func main(){
+    c:=make(chan int)
+    x:=0
+    go launch(next(&x),c,next(&x))
+    if x!=2{return}
+    for i:=range uint8(4){go launch(int(i),c,int(i)+1)}
+    total:=0
+    for range 9{v:=<-c;total+=v}
+    if total==1918{println("ok")}
+}`, tc.pragma, tc.cond))
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}, {"-gcflags=all=-l"}} {
+				trace := traceWorkerStacks(t, dir, append([]string{"-ownership"}, flags...)...)
+				slots := 15 // main, five parents and nine leaves
+				if tc.direct && len(flags) == 0 {
+					slots -= 5
+				}
+				checkStackRuns(t, trace, slots, 0, 0, 0)
+			}
+		})
+	}
+}
+
+// The last ordinal tests the high bit of a positive signed launch
+// mask. Larger groups keep the parent and take the nested dispatch path.
+func TestGroupWidth(t *testing.T) {
+	requireWorkerTrace(t)
+	for _, width := range []int{2, 3, 31, 32, 62, 63, 64, 65} {
+		t.Run(strconv.Itoa(width), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func first(c chan int,n int){c<-n}
+func last(c chan int,n int){c<-n+1}
+func parent(c chan int,n int){
+    go first(c,n)
+`+strings.Repeat("if n<0{go first(c,n)}\n", width-2)+`
+    if n>0{go last(c,n)}
+}
+func main(){
+    c:=make(chan int)
+    go parent(c,20)
+    x:=<-c
+    y:=<-c
+    if x+y==41{println("ok")}
+}`)
+			slots := 3
+			if width > 63 {
+				slots++
+			}
+			trace := traceWorkerStacks(t, dir, "-ownership")
+			checkStackRuns(t, trace, slots, 0, 0, 0)
 		})
 	}
 }

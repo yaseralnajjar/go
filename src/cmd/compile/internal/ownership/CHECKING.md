@@ -661,6 +661,24 @@ A function can start with a [nested list literal](chain_test.go) such as `head :
 
 A replacement can end in the previous head or in nil. For example, `h = &node{new(3), &node{new(2), h}}` transfers the old list into the suffix. Ending the initializer in nil instead releases the displaced list after the new fields have been evaluated. A field expression can still read the old head. A head declared inside a loop gets a fresh lifetime each iteration. [Tests](chain_test.go) compare the values after mixed operations and [release checks](ledger_linux_amd64_test.go) track each discarded payload. Sharing another list's tail, making a cycle or combining address-of composite literals with other pointer constructors in one initializer is unsupported.
 
+### Borrowing and consuming a chain
+
+```go
+for head != nil {
+    p := head
+    sum += p.Value
+    head = head.Next
+}
+```
+
+The last use of `p` precedes the pop. The [borrow check](chainalias.go) follows the paths from reads back to the binding. A push, pop or reset on any of those paths prevents substitution. A write to the payload is visible through both names. The same check covers a copy of a traversal cursor and a copy of another borrow. It checks the source of every copy before redirecting a later read. [Tests](chainalias_test.go) include a loop backedge and switch fallthrough.
+
+The [rustc analysis](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/dataflow.rs#L299-L339) follows a loan from its origin through successor blocks until it ends. Here the Go compiler can use its existing backward liveness walk because the source of a local copy must remain unchanged up to each read. The [forward model](chainalias_internal_test.go) provides an independent comparison.
+
+A [constructor](chainfactory.go) can return a fresh node with the old head in its only recursive field. The scalar arguments are evaluated in source order before replacing the head. The compiler rechecks the literal in an imported body. For a generic call it verifies the dictionary and matches the fields against the caller's concrete result type. [Examples](chainfactory_test.go) include two named types with the same underlying representation and a generic caller. The [list workload](testdata/bench/listborrow/main.go) changes the payloads during traversal and checks them during removal.
+
+In a concurrent program, the [progress check](drainloop.go) inspects the lowered loop before the linker admits it. A positive length must guard the body. Every write to the private header must shorten it or empty it. A backward walk from the next test must meet such a write before it reaches the start of the iteration. A continue without a cut can violate this rule. A return or break need not make progress. A pointer slice must also [drop exactly the removed suffix](pointersliceaudit.go). [Tests](drainloop_test.go) distinguish a continuing edge from a break that leaves a switch with a shorter slice.
+
 The [compact representation](chainvalue.go) stores scalar values directly when each pointer payload is fresh, its initializer can be evaluated without side effects and only scalar reads can observe it. For example, an accumulator can add `*head.value` before advancing the head. The compiler checks the entire function before changing the representation. When an identity must survive, the ordinary ownership checks still apply to the pointer and its cleanup. The [ledger tests](ledger_linux_amd64_test.go) distinguish the two cases.
 
 ### Resident memory during repeated work

@@ -100,18 +100,14 @@ func main(){
 
 func TestChildLaunchReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"changed", "n++;go child(c,n)"},
-		{"changed_after", "go child(c,n);n++;c<-n"},
-		{"offset", "go child(c,n+1)"},
-		{"stale", "q:=n;go child(c,q)"},
-		{"second_changed", "go child(c,n);go child(c,n+1)"},
+		{"substitute channel", "d:=make(chan int);go child(d,n)"},
+		{"changed channel", "c=make(chan int);go child(c,n)"},
 		{"sibling_cycle", "go child(c,n);go parent(c,n)"},
 		{"indirect", "f:=child;go f(c,n)"},
 		{"recursive", "go parent(c,n)"},
 		{"loop", "for range 2{go child(c,n)}"},
 		{"conditional loop", "for i:=range 2{if i==0{go child(c,n)}}"},
 		{"loop in branch", "if n>0{for range 2{go child(c,n)}}"},
-		{"conditional mutation", "if n>0{go child(c,n)}else{n++}"},
 		{"conditional cycle", "if n>0{go child(c,n)}else{go parent(c,n)}"},
 		{"conditional close", "if n>0{go child(c,n)};close(c)"},
 		{"sync_call", "other(c,n)"},

@@ -72,7 +72,7 @@ func lowerWorkerExits(pkg *ir.Package, runtimePkg *types.Pkg) bool {
 				// parent's defers belong to the parent, even if the
 				// scheduler can elide its forwarding frame. planChildren
 				// still has to certify the complete launch graph.
-				if fn.Sym().Name == "main" || handoffWorker(fn) && forwardedChild(fn, d) == name {
+				if child, _ := childTarget(fn, d); fn.Sym().Name == "main" || handoffWorker(fn) && child == name {
 					u.launch = true
 				} else {
 					u.other = true

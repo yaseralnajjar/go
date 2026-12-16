@@ -14,8 +14,8 @@ import (
 // The scheduler alone manages these ranges. A slot always starts with
 // an inaccessible guard. Take slots in address order, then coalesce
 // adjacent retired slots in either order, even across reservations.
-// Retired slots are never handed out again. The joined-loop stack
-// cache is independent and remains responsible for clearing its slots.
+// An unstarted worker can take a cleared slot from a retired range.
+// The joined-loop stack cache is independent of these reservations.
 const (
 	ownershipStackStride   = 2 * ownershipabi.StackSize
 	ownershipStackRunBytes = ownershipabi.InlineWorkers * ownershipStackStride
@@ -31,6 +31,30 @@ type ownershipStackRun struct {
 
 type ownershipStackRange struct{ base, size uintptr }
 
+// popRetired returns the high address of a detached stack or zero.
+// Each unopened slot still needs a launch. Only launches beyond
+// that tail can use a retired stack. The guard stays closed.
+//
+//go:nosplit
+//go:noinline
+func (r *ownershipStackRun) popRetired() uintptr {
+	if r.retired.size == 0 || r.queued <= uint64(r.unused/ownershipStackStride) {
+		return 0
+	}
+	s := &r.retired
+	if !r.wide || s.base == 0 || s.base%ownershipabi.StackPageSize != 0 ||
+		s.size > ownershipStackRunBytes || s.size%ownershipStackStride != 0 || s.base > ^uintptr(0)-s.size {
+		ownershipFatal()
+	}
+	hi := s.base + s.size
+	s.size -= ownershipStackStride
+	if s.size == 0 {
+		r.retired = r.alternate
+		r.alternate = ownershipStackRange{}
+	}
+	return hi
+}
+
 // Try to reserve only when there are enough launches to consume the
 // entire run. Address-space pressure still permits individual stacks.
 // Opening one slot must not grant access to either adjacent guard.
@@ -38,6 +62,9 @@ type ownershipStackRange struct{ base, size uintptr }
 //go:nosplit
 //go:noinline
 func ownershipTakeFixedStack(r *ownershipStackRun) unsafe.Pointer {
+	if hi := r.popRetired(); hi != 0 {
+		return ownershipClearFixedStack(hi)
+	}
 	if r.unused == 0 {
 		if r.queued < ownershipabi.InlineWorkers {
 			return nil

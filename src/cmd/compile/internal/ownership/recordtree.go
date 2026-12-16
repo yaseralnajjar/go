@@ -101,13 +101,17 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 	return addr
 }
 
-// Reconstruct the literal only at a fresh local definition. The regular
+// Reconstruct a literal at its declaration or a private list push. The
 // record pass checks every later move and schedules each leaf's cleanup.
 // verifyTemplates rejects any other use, including hidden function values.
 func lowerTreeConstructors(pkg *ir.Package) {
 	var trees map[*ir.Func]*ir.AddrExpr
 	for _, fn := range pkg.Funcs {
-		if addr := treeConstructor(fn); addr != nil {
+		addr := treeConstructor(fn)
+		if addr == nil {
+			addr = chainConstructor(fn)
+		}
+		if addr != nil {
 			if trees == nil {
 				trees = make(map[*ir.Func]*ir.AddrExpr)
 			}
@@ -118,11 +122,17 @@ func lowerTreeConstructors(pkg *ir.Package) {
 	if len(trees) == 0 {
 		return
 	}
+	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
+		return ir.Any(fn, func(n ir.Node) bool {
+			target := directTarget(n)
+			return trees[target] != nil && target.Type().HasShape()
+		})
+	})
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
 			rewriteStatements(fn, func(node ir.Node) ir.Nodes {
 				as, ok := node.(*ir.AssignStmt)
-				if !ok || !as.Def {
+				if !ok {
 					return nil
 				}
 				target := directTarget(as.Y)
@@ -130,12 +140,23 @@ func lowerTreeConstructors(pkg *ir.Package) {
 				if addr == nil {
 					return nil
 				}
-				call := recordCall(fn, as, target)
+				link := chainParam(target)
+				var call *ir.CallExpr
+				if link >= 0 {
+					call = chainCall(fn, as, target, link)
+				} else if as.Def {
+					call = recordCall(fn, as, target)
+				}
 				if call == nil {
 					return nil
 				}
-				args, init := bindFactoryArguments(fn, call)
-				as.Y = bindTree(fn, target, addr, call, args)
+				args, init := bindFactory(fn, call, link)
+				result := bindTree(fn, target, addr, call, args)
+				if target.Type().HasShape() && !specializeChain(result.(*ir.AddrExpr), call.Type()) {
+					reject(call, "cannot verify generic chain field types")
+					return nil
+				}
+				as.Y = result
 				return append(init, as)
 			})
 		})
