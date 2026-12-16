@@ -450,3 +450,72 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+// A worker can receive an intact record on one channel and send a
+// detached field from another record on a second channel. The two
+// layouts are discovered at different points in lowering.
+func TestPacketFieldTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", packetLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+`+treeBuffer+`
+func split(in <-chan *leaf.Item, out chan<- []byte) {
+	defer close(out)
+	for p := range in {
+		a := New(p.Seq)
+		a.Next.Data[0] = p.Data[0]
+		a.Next.Data[1] = byte(*a.Id)
+		out <- a.Next.Data
+	}
+}
+func main(){
+	in := make(chan *leaf.Item, 1)
+	out := make(chan []byte, 2)
+	go split(in, out)
+	p := leaf.New()
+	p.Seq = 2
+	p.Data[0] = 40
+	in <- p
+	close(in)
+	sum := 0
+	for data := range out {
+		if len(data) != 2 || cap(data) != 4 {return}
+		sum += int(data[0]) + int(data[1])
+	}
+	if sum == 42 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestPacketFieldReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"duplicate", "out<-p.Data; out<-p.Data"},
+		{"length", "out<-p.Data; println(len(p.Data))"},
+		{"write", "out<-p.Data; p.Data[0]=1"},
+		{"move", "q:=p.Next; out<-q.Data; p.Next.Data[0]++"},
+		{"borrow", "b:=p.Data[:2]; out<-p.Data; println(b[1])"},
+		{"capture", "f:=func(){p.Data[0]++}; out<-p.Data; f()"},
+		{"conflicting layouts", "out<-p.Data; out<-p.Next.Data"},
+		{"replace", "p.Data=make([]byte,1,3); out<-p.Data"},
+		{"grow", "p.Data=append(p.Data,1); out<-p.Data"},
+		{"backedge", "for range 2{out<-p.Data}"},
+		{"conditional", "if *p.Id!=0 {out<-p.Data}; out<-p.Data"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+treeBuffer+`
+func produce(out chan<- []byte){
+	defer close(out)
+	p:=New(42)
+	`+tc.body+`
+}
+func main(){
+	out:=make(chan []byte,2)
+	go produce(out)
+	for b:=range out{println(b[0])}
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

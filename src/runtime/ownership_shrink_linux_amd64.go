@@ -1,0 +1,62 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership
+
+package runtime
+
+import (
+	"internal/abi/ownershipabi"
+	"unsafe"
+)
+
+// Like shrinkstack, shrink only below one quarter occupancy. Include
+// enough space below the saved SP for the entire unchecked call chain,
+// even if the continuation returns without another recursion check.
+// Retain a second such interval to avoid alternating growth and shrink.
+//
+//go:nosplit
+func ownershipStackRetain(size, used uintptr, budget ownershipStackBudget) uintptr {
+	const page = ownershipabi.StackPageSize
+	if budget.step == 0 || used >= size/4 {
+		return size
+	}
+	spare := max(budget.initial, budget.step)
+	if spare >= size/4-used {
+		return size
+	}
+	return (2*(used+spare) + page - 1) &^ (page - 1)
+}
+
+// Only the scheduler can trim a detached continuation. The live suffix
+// stays at the same address, including any interior pointers. Protect
+// the unused pages before advising Linux that it can reclaim them.
+// Future recursion reopens pages through ownershipStackCheck.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipShrinkStack(gp *g) {
+	budget := ownershipStackSizes.worker
+	if gp == &ownershipMainG {
+		budget = ownershipStackSizes.main
+	}
+	if budget.step == 0 {
+		return
+	}
+	lo, hi, sp := gp.stack.lo, gp.stack.hi, gp.sched.sp
+	if getg() != getg().m.g0 || gp.m != nil || sp < lo || sp > hi || hi-lo > ownershipabi.MaxStackGrowth {
+		ownershipFatal()
+	}
+	size := hi - lo
+	keep := ownershipStackRetain(size, hi-sp, budget)
+	base := unsafe.Pointer(lo)
+	if keep == size || !ownershipProtectStack(base, size-keep) {
+		return
+	}
+	madvise(base, size-keep, _MADV_DONTNEED)
+	gp.stack.lo = hi - keep
+	gp.stackguard0 = gp.stack.lo + stackGuard
+	gp.stackguard1 = gp.stack.lo + budget.step
+}

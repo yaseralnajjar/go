@@ -249,7 +249,7 @@ func scalarPlace(n ir.Node) loan {
 	return projectionRange(n, nil)
 }
 
-// For a closure access the supplied local is a value capture. For a
+// A supplied local is a value capture or a fixed stack slot. For a
 // reborrow, only the ordinary pointer and view roots are valid.
 func projectionRange(n ir.Node, local *ir.Name) loan {
 	if len(n.Init()) != 0 {

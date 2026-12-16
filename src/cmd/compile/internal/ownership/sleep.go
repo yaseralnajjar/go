@@ -43,17 +43,16 @@ func installSleep(fn *ir.Func) {
 	})
 }
 
-// Only a scheduler entry may handle cancellation with an immediate
-// return. A helper would return to user code instead of unwinding the
-// suspended worker. The duration is evaluated once before parking.
+// A scheduler entry consumes cancellation. A checked helper passes
+// it on. The duration is evaluated once before parking.
 func (c *checker) sleep(call *ir.CallExpr, fn *ir.Func) ir.Node {
 	if !sleepSignature(fn) || fn.Sym().Linkname != "" || len(call.Args) != 1 || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || !types.Identical(call.Args[0].Type(), fn.Type().Param(0).Type) {
 		reject(call, "time.Sleep requires a direct call with one duration")
 		return call
 	}
-	if len(c.workers.sites) == 0 && !handoffWorker(c.fn) {
+	if len(c.workers.sites) == 0 && !handoffWorker(c.fn) && !typecheck.Target.OwnershipCancel[c.fn] {
 		return call
 	}
 	ns := typecheck.Conv(call.Args[0], types.Types[types.TINT64])
-	return c.workerGuard(call.Pos(), "ownershipSleep", ns)
+	return c.cancelGuard(typecheck.Call(call.Pos(), typecheck.LookupRuntime("ownershipSleep"), ir.Nodes{ns}, false))
 }

@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v74 | Required for wider use |
+| Area | Available in v75 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -45,6 +45,16 @@ The [Linux CI run for v68](https://github.com/yaseralnajjar/go/actions/runs/4968
 The [Linux CI run for v69](https://github.com/yaseralnajjar/go/actions/runs/49694439944) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [0c4bd69a](https://github.com/yaseralnajjar/go/commit/0c4bd69abfe0cc4653158370411f31b2da97f083). Later revisions require their own runs.
 
 The [Linux CI run for v73](https://github.com/yaseralnajjar/go/actions/runs/49705359860) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [a707d13c](https://github.com/yaseralnajjar/go/commit/a707d13c80231c1f433d46e90024707f5b9cdaba). Later revisions require their own runs.
+
+The [Linux CI run for v74](https://github.com/yaseralnajjar/go/actions/runs/49716800753) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [997dc1c6](https://github.com/yaseralnajjar/go/commit/997dc1c644eedc7339194b18338f0dfcf9529899). Later revisions require their own runs.
+
+**Ownership archive v75.** A [record factory](recordtree.go) can construct several owners in a finite tree, including a literal of recursive type. The compiler evaluates scalar arguments once and tracks each field separately. [Slice sends](packet_linux_amd64_test.go) can transfer one field and leave the other fields live. A worker can hold a large fixed-size [scratch buffer](packetslice.go) across suspension. Its backing storage remains private until the enclosing scope exits. A [library example](testdata/compat/packets.go) sends two buffers to a worker that hashes them and forwards the results.
+
+The compiler tracks [local loans](localborrow.go) to individual scalar fields and constant array elements across escape analysis. The scheduler can [return unused stack pages](../../../../runtime/ownership_shrink_linux_amd64.go) to Linux without moving live frames. [Cancellation](cancellation.go) propagates through private helpers that suspend on a timer. One test holds an owner in each of 1,024 suspended frames and verifies the order and contents of every release on shutdown. The [ledger](ledger_linux_amd64_test.go) checks the full live byte ranges of allocations, including resizes.
+
+The [mutex checks](mutex.go) cover whole package records and distinguish read and write access. The [runtime](../../../../runtime/ownership_rwmutex_linux_amd64.go) allows concurrent readers, reserves a waiting writer's turn and wakes waiters on the last reader's departure. Lock upgrades, suspending while holding a lock and unprotected accesses to sibling fields are rejected.
+
+Both compiler profiles passed 9,446 tests and subtests without skips. All 204 checked benchmarks ran at four GOAMD64 levels. The 816 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v75-results.json) accepted 158 of 159 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v74.** The [test driver](../../../go/internal/test/ownership.go) runs top-level tests directly. The [driver scripts](../../../go/testdata/script/ownership_test.txt) cover internal and external tests, packages with shared dependencies, filtering, timeouts, repeated failures and unsupported flags. The [process tests](testmain_linux_amd64_test.go) verify rejection of private state accesses. Both ordinary toolchains must produce the same [test executable](testdata/compat/harness/roundtrip_test.go) before its checked counterpart can qualify.
 

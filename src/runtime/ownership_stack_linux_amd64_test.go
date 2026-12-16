@@ -328,3 +328,81 @@ func FuzzOwnershipGuardBudget(f *testing.F) {
 		}
 	})
 }
+
+func FuzzOwnershipStackRetain(f *testing.F) {
+	const (
+		page    = ownershipabi.StackPageSize
+		minimum = ownershipabi.StackSize
+		maximum = ownershipabi.MaxStackGrowth
+	)
+	for _, used := range []uint32{0, minimum - 1, minimum, minimum + 1, 8 * minimum, maximum} {
+		f.Add(uint32(8*minimum), used, uint32(minimum), uint32(minimum))
+	}
+	f.Add(uint32(maximum), uint32(3*page), uint32(minimum), uint32(0))
+	f.Add(uint32(maximum), uint32(3*page), uint32(minimum), uint32(ownershipabi.MaxStackSize))
+	f.Fuzz(func(t *testing.T, total, depth, start, step uint32) {
+		size := max(min(uintptr(total), maximum)&^(page-1), minimum)
+		initial := max(min(uintptr(start), size, ownershipabi.MaxStackSize)&^(page-1), minimum)
+		step = min(step, ownershipabi.MaxStackSize)
+		depth %= uint32(size) + 1
+		got := runtime.OwnershipStackRetain(size, uintptr(depth), initial, uintptr(step))
+		required := uintptr(depth) + max(initial, uintptr(step))
+		if step == 0 || required*4 >= size {
+			if got != size {
+				t.Fatalf("trimmed fixed or busy stack from %d to %d", size, got)
+			}
+			return
+		}
+		if got%page != 0 || got >= size || got < 2*required || got-2*required >= page {
+			t.Fatalf("retained %d of %d bytes with %d required", got, size, required)
+		}
+		if runtime.OwnershipStackTarget(got, uintptr(depth), uintptr(step), maximum) != got {
+			t.Fatal("resuming the continuation would require immediate growth")
+		}
+	})
+}
+
+// Observe the pages themselves, independently of the trim calculation
+// and the syscall trace. Reopening discarded pages must yield zeros.
+func TestOwnershipStackResident(t *testing.T) {
+	const page = ownershipabi.StackPageSize
+	const size = 256 * page
+	const initial = ownershipabi.StackSize
+	const step = 9*page + 1
+	const used = 17*page + 8
+	b, err := syscall.Mmap(-1, 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Munmap(b)
+	for i := range b {
+		b[i] = 0x7c
+	}
+	var s runtime.OwnershipTestStack
+	base := uintptr(unsafe.Pointer(&b[0]))
+	boundary := s.Shrink(b, used, initial, step)
+	if boundary <= base || boundary%page != 0 || boundary > base+size-used-step {
+		t.Fatalf("bad boundary %#x, base %#x", boundary, base)
+	}
+	var vec [size / page]byte
+	if _, _, errno := syscall.Syscall(syscall.SYS_MINCORE, base, size, uintptr(unsafe.Pointer(&vec[0]))); errno != 0 {
+		t.Fatal(errno)
+	}
+	for i, v := range vec {
+		if (v&1 != 0) != (base+uintptr(i)*page >= boundary) {
+			t.Fatalf("page %d residency %d, retained from page %d", i, v&1, (boundary-base)/page)
+		}
+	}
+	if err := syscall.Mprotect(b, syscall.PROT_READ|syscall.PROT_WRITE); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range b {
+		var want byte
+		if base+uintptr(i) >= boundary {
+			want = 0x7c
+		}
+		if v != want {
+			t.Fatalf("byte %d = %#x, want %#x", i, v, want)
+		}
+	}
+}

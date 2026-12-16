@@ -213,9 +213,13 @@ func packetSource(pkg *ir.Package, x ir.Node) (*ir.Name, *packetLayout) {
 	return nil, nil
 }
 
-func lowerPackets(pkg *ir.Package) map[*ir.AssignStmt]packetView {
+// Each entry associates a synthesized slice header with the allocation
+// that owns it. Record and slice transfers share the same final audit.
+type packetViews map[*ir.AssignStmt]packetView
+
+func (views packetViews) lower(pkg *ir.Package, kind types.Kind) {
 	if base.Ctxt.Pkgpath != "main" {
-		return nil
+		return
 	}
 	var main *ir.Func
 	for _, fn := range pkg.Funcs {
@@ -225,11 +229,11 @@ func lowerPackets(pkg *ir.Package) map[*ir.AssignStmt]packetView {
 		}
 	}
 	if main == nil {
-		return nil
+		return
 	}
-	plan := packetRoutes(pkg, main)
+	plan := packetRoutes(pkg, main, kind)
 	if len(plan.channels) == 0 {
-		return nil
+		return
 	}
 	plan.producers = make(map[*ir.Name]*ir.Nodes)
 	plan.inputs = make(map[*ir.Name]*packetInput)
@@ -239,12 +243,12 @@ func lowerPackets(pkg *ir.Package) map[*ir.AssignStmt]packetView {
 	plan.owners = make(map[*ir.Name]*packetLayout)
 	plan.reads = make(map[*ir.SelectorExpr]bool)
 	plan.headers = make(map[*ir.Name]*ir.Name)
-	plan.bindings = make(map[*ir.AssignStmt]packetView)
+	plan.bindings = views
 	for ch := range plan.channels {
 		as, ok := ch.Defn.(*ir.AssignStmt)
 		if !ok || !as.Def || as.X != ch || as.Y == nil || as.Y.Op() != ir.OMAKECHAN || ch.Addrtaken() || ch.IsClosureVar() {
 			reject(ch, "packet channel requires a fresh local channel")
-			return nil
+			return
 		}
 	}
 	// Bind both ends before checking sends. Package order need not
@@ -255,7 +259,7 @@ func lowerPackets(pkg *ir.Package) map[*ir.AssignStmt]packetView {
 		}
 	})
 	if base.Errors() != 0 {
-		return nil
+		return
 	}
 	for call := range plan.launches {
 		for i, arg := range call.Args {
@@ -264,7 +268,7 @@ func lowerPackets(pkg *ir.Package) map[*ir.AssignStmt]packetView {
 			a, b := plan.channels[param], plan.channels[workerChannel(arg)]
 			if a != b && !a.matches(b) {
 				reject(call, "inconsistent packet channel at launch")
-				return nil
+				return
 			}
 		}
 	}
@@ -282,11 +286,11 @@ func lowerPackets(pkg *ir.Package) map[*ir.AssignStmt]packetView {
 		}
 	}
 	if base.Errors() != 0 {
-		return nil
+		return
 	}
 	for _, fn := range pkg.Funcs {
 		if !plan.check(fn) {
-			return nil
+			return
 		}
 	}
 	for _, fn := range pkg.Funcs {
@@ -294,7 +298,6 @@ func lowerPackets(pkg *ir.Package) map[*ir.AssignStmt]packetView {
 			ir.WithFunc(fn, func() { plan.lower(fn) })
 		}
 	}
-	return plan.bindings
 }
 
 func (p *packetPlan) launch(g *ir.GoDeferStmt) {

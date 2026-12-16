@@ -1672,6 +1672,8 @@ def main():
                 fork, official, here.parent / "bench" / "readtext" / "main.go", app, env)
             report["xxhash.Sum64 over forwarded buffers"] = compare(
                 fork, official, here / "digest.go", app, env)
+            report["xxhash.Sum64 over imported packet pairs"] = compare(
+                fork, official, here / "packets.go", app, env)
             report["constraints.Integer loop borrows"] = compare(
                 fork, official, here / "split.go", app, env)
             report["constraints.Integer recursive chains"] = compare(

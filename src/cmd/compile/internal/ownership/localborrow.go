@@ -7,8 +7,36 @@ package ownership
 import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
 	"slices"
 )
+
+// localPointerSource accepts a stack slot or a scalar inside it.
+// OuterValue walks through fields and array indices. projectionRange
+// additionally requires a constant in-bounds path with no side effects.
+func localPointerSource(fn *ir.Func, def *ir.AssignStmt) (ir.OwnershipLocalBorrow, bool) {
+	addr, ok := def.Y.(*ir.AddrExpr)
+	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil {
+		return ir.OwnershipLocalBorrow{}, false
+	}
+	x, ok := ir.OuterValue(addr.X).(*ir.Name)
+	if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() ||
+		x.Type().HasShape() || fn.Type().HasShape() || !scalar(x.Type()) && !smallAggregate(x.Type()) {
+		return ir.OwnershipLocalBorrow{}, false
+	}
+	b := ir.OwnershipLocalBorrow{Def: def, Root: x}
+	if addr.X != x {
+		if !scalar(addr.X.Type()) || !packageField(x.Type()) || !types.Identical(addr.X.Type(), def.X.Type().Elem()) {
+			return ir.OwnershipLocalBorrow{}, false
+		}
+		l := projectionRange(addr.X, x)
+		if l.root != x || l.lo < 0 || l.hi > x.Type().Size() || l.hi-l.lo != addr.X.Type().Size() {
+			return ir.OwnershipLocalBorrow{}, false
+		}
+		b.Lo, b.Hi = l.lo, l.hi
+	}
+	return b, true
+}
 
 // A local borrow retains the source pointer and its Go evaluation order.
 // Each use borrows the original pointer-free slot. Neither binding owns storage.
@@ -40,19 +68,14 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 		if !ok || !def.Def || def.X != p {
 			continue
 		}
-		addr, ok := def.Y.(*ir.AddrExpr)
-		if !ok || len(addr.Init()) != 0 {
-			continue
-		}
-		x, ok := addr.X.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() ||
-			x.Type().HasShape() || fn.Type().HasShape() || !scalar(x.Type()) && !smallAggregate(x.Type()) {
+		b, ok := localPointerSource(fn, def)
+		if !ok {
 			continue
 		}
 		if borrows == nil {
 			borrows = make(map[*ir.Name]ir.OwnershipLocalBorrow)
 		}
-		borrows[p] = ir.OwnershipLocalBorrow{Def: def, Root: x}
+		borrows[p] = b
 	}
 	if len(borrows) == 0 {
 		return nil
@@ -281,9 +304,11 @@ func CheckLocalBorrows(pkg *ir.Package) {
 				reject(b.Def, "local pointer borrow requires a fixed stack slot")
 				continue
 			}
-			addr, ok := b.Def.Y.(*ir.AddrExpr)
-			if !ok || addr.X != b.Root || b.Def.X != p || p.Defn != b.Def || oracle.Reassigned(p) {
-				base.FatalfAt(b.Def.Pos(), "ownership: local pointer borrow %v lost its defining assignment", p)
+			source, ok := localPointerSource(fn, b.Def)
+			if !ok || source.Root != b.Root || source.Lo != b.Lo || source.Hi != b.Hi ||
+				b.Def.X != p || p.Defn != b.Def || oracle.Reassigned(p) {
+				reject(b.Def, "local pointer borrow requires the original stack location")
+				continue
 			}
 			if base.Flag.LowerM > 1 {
 				base.WarnfAt(b.Def.Pos(), "ownership: verified local borrow %v of %v", p, b.Root)

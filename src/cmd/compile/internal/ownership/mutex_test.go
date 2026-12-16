@@ -180,11 +180,137 @@ func TestMutexInvalidDeclaration(t *testing.T) {
 		"func unlock(p, q *uint32)",
 		"func lock(p uint32)",
 		"func unlock(p ...uint32)",
+		"func rwlock(p *uint32)",
+		"func rlock(p *uint32, try bool)",
+		"func rwunlock(p *uint32) bool",
+		"func runlock(p *int32)",
 	} {
 		write(t, dir, "invalid.go", "package sync\n//go:noescape\n"+decl+"\n")
 		out, err := run(testenv.GoToolPath(t), "tool", "compile", "-ownership", "-std", "-complete", "-p", "sync", "-o", "invalid.a", "invalid.go")
 		if err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
 			t.Errorf("%s: %v %s", decl, err, out)
 		}
+	}
+}
+
+// The lock covers the whole record. Test nested selectors, RMW operations,
+// a deferred unlock after a read, and publication through a package API.
+func TestMutexRecord(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "counter/value.go", `package counter
+import "sync"
+var mu sync.Mutex
+type row struct{ n int; sum int }
+var state struct{ left row; buckets [2]row; last int }
+func Add(i int){
+	mu.Lock()
+	state.left.n++
+	state.buckets[1].sum+=i
+	state.last=state.buckets[1].sum+state.left.n
+	mu.Unlock()
+}
+func Snapshot() int {
+	mu.Lock()
+	defer mu.Unlock()
+	return state.last
+}
+func Try() bool {
+	if mu.TryLock(){
+		state.buckets[0].n++
+		n:=state.buckets[0].n
+		mu.Unlock()
+		return n==1
+	}
+	return false
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/counter"
+func update(c chan<- int,n int) {
+	for range 1024{counter.Add(n)}
+	c<-1
+}
+func main(){
+	c:=make(chan int)
+	for i:=range 16{go update(c,i)}
+	for range 16{<-c}
+	if counter.Snapshot()==136*1024 && counter.Try(){println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// offset is evaluated before any init function runs. It sees either
+// the value from the declaration or the zero value of the record.
+func TestMutexStartup(t *testing.T) {
+	for _, tc := range []struct{ name, decl, want string }{
+		{"literal", "var state = stats{count:40}", "170"},
+		{"init", "var state stats;func init(){state.count=40}", "90"},
+		{"pointer", "var state = &stats{count:40}", "170"},
+		{"call", "var state = stats{count:seed()};func seed()int{return 40}", "170"},
+		{"locked init", "var state stats;func init(){mu.Lock();state.count=40;mu.Unlock()}", "90"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+var mu sync.Mutex
+type stats struct{count int}
+`+tc.decl+`
+var offset=state.count
+func init(){state.count++;offset++}
+func update(c chan<- int){
+	mu.Lock()
+	state.count++
+	offset++
+	v:=state.count+offset
+	mu.Unlock()
+	c<-v
+}
+func main(){
+	c:=make(chan int)
+	go update(c)
+	go update(c)
+	a:= <-c
+	b:= <-c
+	if a+b==`+tc.want+`{println("ok")}
+}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestMutexRecordReject(t *testing.T) {
+	const start = `package main
+import "sync"
+var mu,other sync.Mutex
+type row struct{ n int; buckets [2]int }
+var state row
+`
+	for _, tc := range []struct{ name, decl, body string }{
+		{"init helper", "func setup(){state.n++};func init(){setup()}", "setup()"},
+		{"after init", "func init(){state.n=1}", "state.n++"},
+		{"init alias", "var ref=&state.n", "*ref++"},
+		{"launch in init", "func worker(c chan int){c<-state.n};func init(){c:=make(chan int);go worker(c);state.n= <-c}", ""},
+		{"read outside", "", "println(state.n)"},
+		{"sibling", "", "state.buckets[0]++"},
+		{"other lock", "", "other.Lock();state.buckets[0]++;other.Unlock()"},
+		{"replace", "", "state=row{}"},
+		{"copy", "", "q:=state;println(q.n)"},
+		{"method", "func(r row) load()int{return r.n}", "println(state.load())"},
+		{"alias", "", "p:=&state.n;*p++"},
+		{"slice", "", "b:=state.buckets[:];b[1]++"},
+		{"hidden", "func read()int{return state.n}", "println(read())"},
+		{"nested call", "func read()int{return 1}", "mu.Lock();state.n=read();mu.Unlock()"},
+		{"dynamic index", "", "mu.Lock();state.buckets[state.n]++;mu.Unlock()"},
+		{"divide", "", "mu.Lock();state.n/=state.n;mu.Unlock()"},
+		{"local lock", "", "var m sync.Mutex;m.Lock();state.n++;m.Unlock()"},
+		{"exported", "var State row", "mu.Lock();State.n++;mu.Unlock()"},
+		{"indirect", "var p *row", "mu.Lock();p.n++;mu.Unlock()"},
+		{"channel", "", "c:=make(chan int,1);mu.Lock();c<-state.n;mu.Unlock()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", start+tc.decl+"\nfunc main(){mu.Lock();state.n++;mu.Unlock();"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
 	}
 }

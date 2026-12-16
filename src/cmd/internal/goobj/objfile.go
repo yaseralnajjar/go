@@ -298,6 +298,7 @@ const (
 	SymFlagNoSplit
 	SymFlagReflectMethod
 	SymFlagGoType
+	SymFlagOwnershipCancel // checked helper propagates scheduler cancellation
 )
 
 // Sym.Flag2

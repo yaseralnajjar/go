@@ -78,6 +78,10 @@ func ownershipReadFD(fd int, p []byte, errors string) (int, string, string)
 func ownershipWriteFD(fd int, p []byte, errors string) (int, string, string)
 func ownershipMutexLock(state *uint32)
 func ownershipMutexUnlock(state *uint32)
+func ownershipRWMutexLock(state *uint32, try bool) bool
+func ownershipRWMutexRLock(state *uint32, try bool) bool
+func ownershipRWMutexUnlock(state *uint32)
+func ownershipRWMutexRUnlock(state *uint32)
 func ownershipCompute() bool
 func ownershipDelay(ns int64)
 func ownershipSleep(ns int64) bool

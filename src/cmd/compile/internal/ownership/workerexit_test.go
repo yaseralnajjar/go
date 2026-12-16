@@ -61,6 +61,23 @@ func main(){
 	println("joined")
 }`, "first\ncaught\nlast\njoined\n"},
 		{"literal", `func main(){ch:=make(chan int);go func(){ch<-1;runtime.Goexit()}();if <-ch==1{println("ok")}}`, "ok\n"},
+		{"slice worker", `
+func quit(){runtime.Goexit()}
+func work(in <-chan []byte, done chan<- int){
+	b:= <-in
+	defer close(done)
+	if len(b)==1 && b[0]==42{quit()}
+	done<-1
+}
+func main(){
+	in:=make(chan []byte)
+	done:=make(chan int)
+	go work(in,done)
+	b:=make([]byte,1,8)
+	b[0]=42
+	in<-b
+	if _,ok:= <-done;!ok{println("ok")}
+}`, "ok\n"},
 		{"named", `func w(ch chan int){ch<-42;runtime.Goexit()}
 func main(){ch:=make(chan int);go w(ch);if <-ch==42{println("ok")}}`, "ok\n"},
 	} {

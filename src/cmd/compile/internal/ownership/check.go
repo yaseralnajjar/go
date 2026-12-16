@@ -90,6 +90,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
 	}
 	lowerLauncher(pkg)
+	lowerTreeConstructors(pkg)
 	lowerBorrowedFactories(pkg)
 	lowerRecordResets(pkg)
 	exportCallbacks(pkg)
@@ -159,7 +160,13 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	before := base.Errors()
 	promoted := make(promotedSlices)
 	lowerRecordFields(pkg)
-	packets := lowerPackets(pkg)
+	if base.Errors() != before {
+		return
+	}
+	// Record transfers need the original constructor, before
+	// lowerRecordFactories replaces its result with the slice.
+	packets := make(packetViews)
+	packets.lower(pkg, types.TPTR)
 	if base.Errors() != before {
 		return
 	}
@@ -173,12 +180,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	}
 	lowerClosureResults(pkg)
 	lowerWorkerLiterals(pkg, &tasks)
-	if runtimePkg != nil && base.Errors() == before && !lowerWorkerExits(pkg, runtimePkg) {
-		base.Errorf("ownership: import of %q is unsupported except for direct Goexit calls at worker entries", "runtime")
-	}
-	if base.Errors() != before {
-		return
-	}
 	late := make(map[*ir.CallExpr]int)
 	handlers := recoveryHandlers(pkg.Funcs, late)
 	discardUnusedRecoveryWrappers(pkg, handlers)
@@ -213,6 +214,26 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			lowerLocalInterfaces(fn, traps, false)
 		})
 	}
+	if base.Errors() != before {
+		return
+	}
+	// Split local records before inferring queue layouts. A field
+	// sent by its owner must have a distinct declaration and storage.
+	packets.lower(pkg, types.TSLICE)
+	if base.Errors() != before {
+		return
+	}
+	packets.workerBuffers(pkg)
+	// Both forms of exit propagation need the final worker
+	// signatures. In particular, a channel carrying a slice is
+	// represented by a pointer channel only after packet lowering.
+	if runtimePkg != nil && base.Errors() == before && !lowerWorkerExits(pkg, runtimePkg) {
+		base.Errorf("ownership: import of %q is unsupported except for direct Goexit calls at worker entries", "runtime")
+	}
+	if base.Errors() != before {
+		return
+	}
+	planCancellation(pkg)
 	if base.Errors() != before {
 		return
 	}
@@ -282,6 +303,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() != before {
 		return // lowering requires a complete plan
 	}
+	for _, fn := range checked {
+		if pkg.OwnershipCancel[fn] && signals[fn] != nil {
+			reject(fn, "a cancellable helper cannot also propagate a panic")
+			return
+		}
+	}
 	signals.declare(pkg)
 	if base.Errors() != before {
 		return
@@ -289,6 +316,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	writerPrefixes(pkg)
 	phases := planCompute(checked, functions)
 	children := planChildren(checked, functions, &tasks)
+	cancellation := make(cancellationProof)
 	for _, fn := range checked {
 		if base.Ctxt.Pkgpath == "testing/internal/testdeps" && !fn.IsPackageInit() {
 			installTestOperation(fn)
@@ -351,6 +379,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			}
 		}
 		c := checker{fn: fn, tables: tables, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
+		c.cancellation = cancellation
 		c.readGuards = readGuards
 		c.packetSlices = packets
 		c.promoted = promoted
@@ -542,7 +571,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 			}
 			if plan != nil && base.Errors() == 0 {
-				a := releaseAudit{releasePlan: plan, lowered: true}
+				a := releaseAudit{releasePlan: plan, lowered: true, cancellation: cancellation}
 				a.body(fn.Body)
 				if a.problem != "" {
 					base.FatalfAt(a.at.Pos(), "ownership release verification for %v: %s", plan.owner, a.problem)
@@ -576,6 +605,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		base.Errorf("ownership: use -N -l together to preserve slice capacities across package boundaries")
 	}
 	if base.Errors() == 0 {
+		if (len(cancellation) != 0 || len(pkg.OwnershipCancel) != 0) && !cancellation.verify(pkg.Funcs, pkg.OwnershipCancel) {
+			base.Errorf("ownership: incomplete scheduler cancellation path")
+			return
+		}
 		signals.verify(pkg.Funcs, handlers)
 		contracts.verify(pkg)
 		effects.verifyLookups(pkg.Funcs)
@@ -661,6 +694,7 @@ type checker struct {
 	deferFrameBytes int64 // fixed loop-defer storage reserved in this function
 	defers          []deferredCall
 	handlers        recoverySites
+	cancellation    cancellationProof
 	signals         unwindPlan
 	canRecover      bool
 	guardedLogic    *ir.LogicalExpr
@@ -760,6 +794,11 @@ func (c *checker) planPointerStorage() {
 				mark(p)
 			}
 		case *ir.AssignStmt:
+			// A slice backed by a private worker allocation has
+			// the same release obligation even if it is never sent.
+			if v := c.packetSlices[n]; v.owner != nil && v.input == nil && v.layout.factory == nil {
+				mark(v.owner)
+			}
 			// A synthetic retirement ends this slot's lifetime. It
 			// never stores another owner, so it cannot by itself
 			// require a common heap representation across stores.
@@ -831,6 +870,10 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	if b, found := c.localBorrows[p]; found && b.Def == n {
 		if !allowOwner {
 			reject(n, "local pointer borrow requires a lexical binding")
+			return n
+		}
+		if b.Hi != 0 && c.borrow(n.Y) != (loan{root: b.Root, lo: b.Lo, hi: b.Hi}) {
+			reject(n, "local pointer borrow requires a stable field or array element")
 			return n
 		}
 		c.borrowRoots[p] = b.Root

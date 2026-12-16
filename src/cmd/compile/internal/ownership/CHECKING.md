@@ -367,6 +367,23 @@ p.right = q
 
 [Local records](recordscope_test.go) can belong to an arm, a loop body or the initializer of an `if`, `switch` or `for`. The compiler splits inner scopes first. This keeps moves of a whole subtree within its own scope and leaves accesses to an enclosing record visible for checking. An initializer lives through the whole statement. A record built inside a loop body starts fresh on each iteration. A later field initializer can panic after earlier fields acquired storage. The [ledger](discard_linux_amd64_test.go) checks that only the acquired fields are released on that path.
 
+A [record constructor](recordtree.go) can allocate several independent owners. For example, the two calls to `new(v)` below produce different storage. The argument supplying `v` is evaluated once, even when it appears in both leaves. A failure in an earlier argument prevents evaluation of the later arguments and construction of the tree.
+
+```go
+type Branch struct {
+    Value *int
+    Next  *Branch
+}
+
+func Pair(v int) *Branch {
+    return &Branch{Value: new(v), Next: &Branch{Value: new(v)}}
+}
+```
+
+The constructor must return a single literal. Pointers in the initializer must be fresh and the size of every slice allocation must be constant. Recursive types are allowed when the literal has a finite shape. An importer reads the typed body and checks the initializer again. Bind the result to a new local, for example `p := Pair(41)`. The compiler splits the local into fields. A move of `p.Value` leaves `p.Next.Value` live. Taking the address of the whole record or observing the identity of a node prevents splitting. [Tests](recordtree_test.go) cover multiple calls, arguments with side effects, stale archives and slice growth after a subtree moves.
+
+The distinction between observing a whole aggregate and accessing a field also appears in [rustc’s scalar replacement pass](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/sroa.rs#L80-L125). Here the compiler expands a checked constructor before running Go's existing ownership checks on each field. The argument temporaries and field owners follow separate cleanup paths.
+
 A [constructor](recordfields.go) can copy scalar parameters into fields alongside a fixed slice allocation. Bind its result to a fresh local. The caller evaluates arguments once, including any unused argument, before acquiring the record. When an argument can have effects, a parallel assignment saves the values. This matters if the constructor uses one argument for several fields or if a later argument panics.
 
 ```go
@@ -779,7 +796,7 @@ A private package counter can be shared by workers when every access is a direct
 
 A local or private package variable can also use `atomic.Bool`, `Int32`, `Int64`, `Uint32`, `Uint64` or `Uintptr`. For example, declare `var hits atomic.Uint64` and call `hits.Add(1)` or `hits.Load()`. The [receiver check](typedatomic.go) requires a stable variable, zero initialization and direct calls. It rejects copies even before first use. The [generator](../../../../sync/atomic/genownership.go) derives the integer and Boolean methods from the standard library. [Method tests](atomic_test.go) · [Worker traces](atomic_linux_amd64_test.go)
 
-A private package [mutex](mutex.go) can guard multiple scalar variables. Every access to a given variable must use the same lock, even in a helper or in main.
+A private package [mutex](mutex.go) can guard several scalars and small records with scalar leaves. After package initialization every access to a protected variable must use the same lock, including accesses in helpers and in main. The lock covers the entire record. For example, if a worker changes `stats.bytes[1]` under a lock, reading `stats.count` without that lock is invalid. Constant indices and nested field paths are allowed. A dynamic index could panic while the lock is held. Direct initializers run before any worker starts. Helpers called by an initializer still need the same access checks as other functions.
 
 ```go
 var mu sync.Mutex
@@ -797,7 +814,25 @@ Use a matched `Lock` and `Unlock`, or `if mu.TryLock() { …; mu.Unlock() }`. A 
 
 The compiler checks each section before and after lowering. Successful acquisition must reach release before a worker can yield to the scheduler. The [Linux runtime](../../../../runtime/ownership_mutex_linux_amd64.go) uses a compare-and-swap fast path. A contender spins briefly with the standard runtime's spin budget and sleeps on a private futex if the lock remains unavailable. Observing a lock already marked contended avoids another exchange. A woken owner keeps the obligation to wake the next waiter. A [native test](mutex_linux_amd64_test.go) holds the first acquisition while three workers sleep and checks the wake chain and final sum. As with ordinary Go, no particular order of lock acquisition is guaranteed.
 
-The checked library includes a subset of `sync` and `sync/atomic`. Pointer atomics, `atomic.Value`, reader-writer locks and wait groups are outside this contract.
+The same checks apply to [reader-writer locks](../../../../sync/ownership.go). A successful `RLock` or `TryRLock` starts a read section. It must end in `RUnlock`. Assigning a snapshot to a local is valid. Even an increment of a single protected field requires the write lock. A reader cannot upgrade the lock or acquire a second read lock inside that section.
+
+```go
+var mu sync.RWMutex
+var stats struct {
+    count int
+    bytes [2]int
+}
+
+func size() int {
+    mu.RLock()
+    defer mu.RUnlock()
+    return stats.bytes[1]
+}
+```
+
+The [runtime](../../../../runtime/ownership_rwmutex_linux_amd64.go) counts readers in one word. A writer reserves the lock before waiting for existing readers. Further readers must wait until that writer leaves. A separate bit records the obligation to wake sleepers. Because readers and writers can wait on the same futex, the last departing reader must wake everyone when a writer is waiting. Each thread checks the state again. The [transition test](../../../../runtime/ownership_rwmutex_linux_amd64_test.go) exercises simultaneous reads, a pending writer, failed attempts to bypass it and reuse after the final wake. The [contention test](mutex_linux_amd64_test.go) also checks behavior when Linux refuses to create the helper threads.
+
+The checked library supports a subset of `sync` and `sync/atomic`. Pointer atomics and `atomic.Value` remain unsupported.
 
 ## Deferred arguments and captures
 
@@ -975,6 +1010,8 @@ In a closed dependency, a [receiver identity proof](self.go) also permits compar
 A [method directory](methodsummary.go) follows the ordinary method data in a checked type's export record. It contains the version, method names, arities and read-only bits for every supported declaration. The receiver uses the low bit. Arity zero identifies an omitted method, since a callable method always has a receiver. A pointer to a struct also has a bitmap of top-level fields the body can access. The reader checks the whole directory before publishing any facts. The caller requires a summary for each imported method, including scalar-only calls. [Format tests](methodsummary_test.go) cover reordering, truncation and invalid bits. The [archive test](importrelay_test.go) replaces a read-only implementation with a writer that has the same signature and verifies that the old caller fails to link.
 
 For example, a method that increments `First` and `Last` can use `&p.Middle` as an argument. The [receiver analysis](receiver.go) treats forwarding `p` as access to every field. When it cannot establish the receiver’s identity and exact extent, it checks the entire loan. If the implementation changes to access `Middle`, the [archive test](importrelay_test.go) checks both rejection of the stale caller and rejection on recompilation. The [intersection fuzzer](receiver_test.go) compares the interval calculation to a byte map that includes alignment padding.
+
+A [local pointer](localborrow.go) can point at a scalar field or constant array element inside a small pointer-free local. For example, `p := &a[9]` and `q := &a[10]` may be passed together to a function that writes through both. Two names for the same element may be used for independent reads or successive writes. A simultaneous loan that includes a write requires disjoint storage. The compiler saves the root and byte range and [checks both again](localborrow_test.go) after escape analysis. A changing index, a retained address or a pointer that escapes the frame fails this check.
 
 For local loans such as `v := &p.Rows[1].Right`, the [flow analysis](flow.go) resolves the full field and constant array path. A borrow can remain live across disjoint writes or a method that accesses only `p.Head`. Dynamic indices require a conservative overlap check. When the borrow ends before a channel send, the owner can move. [Transfer tests](pointer_channel_linux_amd64_test.go) check the original allocation address on the round trip and when a reply is cancelled.
 

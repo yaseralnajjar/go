@@ -5,6 +5,7 @@
 package ld
 
 import (
+	"cmd/internal/goobj"
 	"cmd/internal/obj"
 	"cmd/internal/objabi"
 	"cmd/link/internal/loader"
@@ -138,10 +139,14 @@ func (ctxt *Link) checkOwnershipText() {
 	channelTable := ldr.Lookup("runtime.ownershipChannels", 0)
 	stackSizes := ldr.Lookup("runtime.ownershipStackSizes", 0)
 	stackCheck, openStack := lookup("StackCheck"), lookup("OpenStack")
+	shrink := lookup("ShrinkStack")
 	stackTarget, stackGuard := lookup("StackTarget"), lookup("StackGuard")
 	stackLimit, reserveStack := lookup("StackLimit"), lookup("ReserveStack")
 	stackLimits := ldr.Lookup("runtime.ownershipStackLimits", 0)
 	lock, unlock := lookup("MutexLock"), lookup("MutexUnlock")
+	read, readDone := lookup("RWMutexRLock"), lookup("RWMutexRUnlock")
+	write, writeDone := lookup("RWMutexLock"), lookup("RWMutexUnlock")
+	rwWait, rwWake := lookup("RWMutexWait"), lookup("RWMutexWake")
 	printLock, printUnlock := lookup("PrintLock"), lookup("PrintUnlock")
 	process := ldr.Lookup("runtime.ownershipProcess", 0)
 	testArgs, testFail := lookup("TestArgs"), lookup("TestFail")
@@ -243,12 +248,15 @@ func (ctxt *Link) checkOwnershipText() {
 		if reachable(sleep) && reachable(waitFile) {
 			Exitf("ownership: scheduled sleep cannot overlap blocking file operations")
 		}
-		callers[sleep] = callers[info]
 		callers[timerSlot] = []loader.Sym{sleep, setTimer, wakeTimers, popTimer}
 		callers[timerCell] = []loader.Sym{setTimer, popTimer}
 		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, lookupChannel, await, compute, spawnChild, waitFile, sleep}
 		callers[allocStack] = []loader.Sym{startMain, startWorker}
 		callers[freeStack] = []loader.Sym{schedule}
+		callers[shrink] = []loader.Sym{schedule}
+		callers[protectStack] = []loader.Sym{allocStack, shrink}
+		callers[lookup("StackRetain")] = []loader.Sym{shrink}
+		callers[ldr.Lookup("runtime.madvise", sym.SymVerABI0)] = []loader.Sym{shrink}
 		callers[adapter] = []loader.Sym{workerTramp}
 		callers[cycleStacks] = []loader.Sym{main, schedule}
 		callers[spawn] = []loader.Sym{main, spawnChild}
@@ -305,7 +313,7 @@ func (ctxt *Link) checkOwnershipText() {
 			batchActive:  {schedule, lookupChannel, spawnChild, workerExchange, receive, ptrWorker, drainPointer, sleep},
 			state:        {tryBuffer, entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan, timerSlot, setTimer, wakeTimers, timerCell, popTimer},
 		}
-		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, stackLimit, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer, timerSlot, sleep}
+		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, stackLimit, shrink, schedule, parallel, startMain, spawn, shared, exchange, ptrExchange, waitMatch, waitCancel, caller, selection, selectPeer, timerSlot, sleep}
 	}
 	var takes, retirements, retryFlushes, rangeFlushes, schedulerFlushes int
 	var channelReleases, workerReleases, workerGrowth int
@@ -322,6 +330,12 @@ func (ctxt *Link) checkOwnershipText() {
 	files := ctxt.ownershipFilePaths()
 	canPark := ctxt.ownershipCanPark()
 	checkedCPU := false
+	// The cancellation result is private to the executable. No data
+	// reference, foreign caller or initializer can invoke a helper
+	// without an enclosing frame that handles its result.
+	cancelHelper := func(s loader.Sym) bool {
+		return s != 0 && ldr.SymAttr(s)&goobj.SymFlagOwnershipCancel != 0
+	}
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
@@ -331,6 +345,14 @@ func (ctxt *Link) checkOwnershipText() {
 			continue
 		}
 		isText := ldr.SymType(s).IsText()
+		cancel := cancelHelper(s)
+		if cancel {
+			unit := ldr.SymUnit(s)
+			if !handoff || !isText || unit == nil || !unit.Lib.Ownership || unit.Lib.Pkg != "main" ||
+				ldr.IsFromAssembly(s) || ldr.SymVersion(s) != sym.SymVerABIInternal || slices.Contains(callers[info], s) {
+				Exitf("ownership: invalid cancellation helper %s", ldr.SymName(s))
+			}
+		}
 		if isText {
 			if !ctxt.ownershipTextOK(s) {
 				unsupported = s
@@ -395,7 +417,7 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			// Only checked locks and the thread rendezvous use futex.
 			// No checked caller can select its address, operation or count.
-			if target == futex && (s != lock && s != unlock && s != threadWait && s != threadSignal || !isText || !ctxt.ownershipCall(s, r)) {
+			if target == futex && (s != lock && s != unlock && s != rwWait && s != rwWake && s != threadWait && s != threadSignal || !isText || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: invalid futex call in %s", ldr.SymName(s))
 			}
 			if target == pause && (s != lock || !isText || !ctxt.ownershipCall(s, r)) {
@@ -423,13 +445,30 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == output && s != printLock && s != printUnlock {
 				Exitf("ownership: %s references private print state", ldr.SymName(s))
 			}
-			if target == lock || target == unlock {
-				unit := ldr.SymUnit(s)
-				want := "sync.lock"
-				if target == unlock {
-					want = "sync.unlock"
+			if target == rwWait || target == rwWake {
+				ok := target == rwWait && (s == read || s == write) || target == rwWake && (s == readDone || s == writeDone)
+				if !isText || !ok || !ctxt.ownershipCall(s, r) {
+					Exitf("ownership: invalid reader-writer lock transition in %s", ldr.SymName(s))
 				}
-				fromSync := unit != nil && unit.Lib.Pkg == "sync" && unit.Lib.Ownership && ldr.SymName(s) == want
+			}
+			if target == lock || target == unlock || target == read || target == readDone || target == write || target == writeDone {
+				unit := ldr.SymUnit(s)
+				var want string
+				switch target {
+				case lock:
+					want = "sync.lock"
+				case unlock:
+					want = "sync.unlock"
+				case read:
+					want = "sync.rlock"
+				case readDone:
+					want = "sync.runlock"
+				case write:
+					want = "sync.rwlock"
+				case writeDone:
+					want = "sync.rwunlock"
+				}
+				fromSync := unit != nil && unit.Lib.Pkg == "sync" && unit.Lib.Ownership && !ldr.IsFromAssembly(s) && ldr.SymName(s) == want
 				fromPrint := unit != nil && unit.Lib.Pkg == "runtime" && (s == printLock && target == lock || s == printUnlock && target == unlock)
 				if !isText || !ctxt.ownershipCall(s, r) || !fromSync && !fromPrint {
 					Exitf("ownership: invalid mutex call in %s", ldr.SymName(s))
@@ -447,7 +486,7 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == stackLimits && stackLimits != 0 && s != stackLimit {
 				Exitf("ownership: %s references private stack reservations", ldr.SymName(s))
 			}
-			if target == stackSizes && s != allocStack && s != freeStack && s != stackCheck {
+			if target == stackSizes && s != allocStack && s != freeStack && s != stackCheck && (!handoff || s != shrink) {
 				Exitf("ownership: %s references private stack sizes", ldr.SymName(s))
 			}
 			if target == ctxt.ownershipInitRunner && (s != main || !ctxt.ownershipCall(s, r)) ||
@@ -602,6 +641,10 @@ func (ctxt *Link) checkOwnershipText() {
 				if users, private := dataUsers[target]; private && !slices.Contains(users, s) {
 					Exitf("ownership: %s references private worker state %s", ldr.SymName(s), ldr.SymName(target))
 				}
+			}
+			if handoff && (target == sleep || cancelHelper(target)) &&
+				(!isText || !ctxt.ownershipCall(s, r) || !cancel && !slices.Contains(callers[info], s)) {
+				Exitf("ownership: %s cannot propagate cancellation from %s", ldr.SymName(s), ldr.SymName(target))
 			}
 			allowed, privateCall := callers[target]
 			// The direct file path shares a dormant scheduler check with
@@ -802,8 +845,8 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 
 // Each G must return or reach a rendezvous in finite time so that it
 // cannot starve a runnable peer. A suspended worker can also be
-// cancelled when main returns. Only the worker root can suspend, and
-// its generated return path drops every outstanding owner at that site.
+// cancelled when main returns. A helper that sleeps must propagate
+// cancellation to the root. Each frame drops its own outstanding owners.
 // Workers cannot reach unguarded mutable state or unsafe imports. The only
 // mutable capture record contains scalar fields and has pinned callers.
 func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
@@ -840,7 +883,9 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 				continue
 			}
 			switch name {
-			case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
+			case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock",
+				"runtime.ownershipRWMutexLock", "runtime.ownershipRWMutexUnlock",
+				"runtime.ownershipRWMutexRLock", "runtime.ownershipRWMutexRUnlock":
 				// The compiler forbids suspension in a critical section.
 			case "runtime.ownershipSleep", "runtime.ownershipSpawnChild", "runtime.ownershipCompute", "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
 				// Compiler-generated operations on the worker's own storage.
@@ -1028,7 +1073,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.(*ownershipSelection).clearOffers", "runtime.ownershipSelectPut", "runtime.ownershipUnselect", "runtime.ownershipSelectionSlot", "runtime.ownershipSelectPeer", "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipNext", "runtime.ownershipSelectorLinks", "runtime.ownershipGrowWorkers", "runtime.ownershipWaitOwner", "runtime.ownershipReleaseWorkers":
+	case "runtime.ownershipShrinkStack", "runtime.ownershipStackRetain", "runtime.ownershipNext", "runtime.ownershipSelectorLinks", "runtime.ownershipGrowWorkers", "runtime.ownershipWaitOwner", "runtime.ownershipReleaseWorkers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipTake":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
@@ -1043,8 +1088,15 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipTakeFixedStack", "runtime.ownershipRetireFixedStack", "runtime.ownershipFlushStacks", "runtime.(*ownershipStackRange).extend",
 		"runtime.ownershipWorkerAt", "runtime.ownershipStackAlloc", "runtime.ownershipStackFree", "runtime.ownershipStackCheck", "runtime.ownershipStackTarget", "runtime.ownershipStackGuard", "runtime.ownershipStackLimit":
 		return ownershipUserStacks() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock":
+	case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock",
+		"runtime.ownershipRWMutexLock", "runtime.ownershipRWMutexUnlock",
+		"runtime.ownershipRWMutexRLock", "runtime.ownershipRWMutexRUnlock":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipRWMutexWait", "runtime.ownershipRWMutexWake":
+		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.madvise":
+		relocs := ldr.Relocs(s)
+		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && relocs.Count() == 0
 	case "runtime.futex", "runtime.procyieldAsm", "runtime.rt_sigaction":
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && relocs.Count() == 0

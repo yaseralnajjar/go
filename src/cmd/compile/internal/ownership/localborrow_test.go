@@ -210,7 +210,6 @@ type Ref *int
 		{"captured pointer", "func main(){x:=1;p:=&x;f:=func()int{return *p};_=f()}", capture},
 		{"captured root", "func main(){x:=1;p:=&x;f:=func()int{return x};_=*p+f()}", capture},
 		{"transitive capture", "func main(){x:=1;p:=&x;f:=func()int{return func()int{return x}()};_=*p+f()}", capture},
-		{"field root", "func main(){var x struct{v int};p:=&x.v;_=*p}", "pointer binding requires a fresh owner"},
 		{"parameter root", "func f(x int)int{p:=&x;return *p};func main(){_=f(1)}", "pointer binding requires a fresh owner"},
 		{"named result root", "func f()(x int){p:=&x;*p=1;return};func main(){_=f()}", "pointer binding requires a fresh owner"},
 		{"shape", "func f[T ~int](n T)T{x:=n;p:=&x;return *p};func main(){_=f(1)}", "pointer binding requires a fresh owner"},

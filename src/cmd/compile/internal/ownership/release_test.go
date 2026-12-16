@@ -110,6 +110,49 @@ func TestReleaseVerification(t *testing.T) {
 	if plan == nil {
 		t.Fatal("missing source owner")
 	}
+	t.Run("scheduler guard", func(t *testing.T) {
+		flag := types.Types[types.TBOOL]
+		sleep := function("ownershipSleep", ir.Pkgs.Runtime, []*types.Field{field(word)}, []*types.Field{field(flag)})
+		other := function("other", ir.Pkgs.Runtime, []*types.Field{field(word)}, []*types.Field{field(flag)})
+		for _, tc := range []struct{ name, problem string }{
+			{"checked", ""},
+			{"unrecorded", "unexpected call"},
+			{"other caller", "unexpected call"},
+			{"other runtime call", "unexpected call"},
+			{"missing release", "missing release"},
+			{"early argument", "read without a live owner"},
+			{"duplicate release", "duplicate release"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				call := ir.NewCallExpr(pos, ir.OCALLFUNC, sleep.Nname, ir.Nodes{load})
+				call.SetType(flag)
+				guard := ir.NewIfStmt(pos, call, ir.Nodes{drop, ret}, nil)
+				edge := cancelEdge{fn, call, sleep, guard.Body}
+				body := ir.Nodes{birth, guard, drop}
+				switch tc.name {
+				case "other caller":
+					edge.caller = fresh
+				case "other runtime call":
+					call.Fun, edge.target = other.Nname, other
+				case "missing release":
+					guard.Body = ir.Nodes{ret}
+				case "early argument":
+					body[0], body[1] = guard, birth
+					guard.Body = ir.Nodes{ret}
+				case "duplicate release":
+					guard.Body = ir.Nodes{drop, drop, ret}
+				}
+				a := releaseAudit{releasePlan: plan, lowered: true}
+				if tc.name != "unrecorded" {
+					a.cancellation = cancellationProof{guard: edge}
+				}
+				a.body(body)
+				if a.problem != tc.problem || tc.problem == "" && a.exits != 2 {
+					t.Errorf("verified %d exits, got %q, want %q", a.exits, a.problem, tc.problem)
+				}
+			})
+		}
+	})
 	t.Run("word output", func(t *testing.T) {
 		write := ir.NewCallExpr(pos, ir.OPRINTLN, nil, ir.Nodes{ir.NewString(pos, "value"), load})
 		bad := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{p})

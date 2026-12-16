@@ -845,6 +845,11 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			} else {
 				c.copyOperand(v)
 			}
+			// A cancellation flag is a compiler literal. No defer can
+			// observe it. Keep it visible for the final return audit.
+			if typecheck.Target.OwnershipCancel[c.fn] {
+				continue
+			}
 			if len(c.defers) != 0 {
 				// A deferred call may observe or modify a named result.
 				result := c.fn.Type().Result(i).Nname.(*ir.Name)
@@ -881,6 +886,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return c.discardValues(n, fn)
 		}
 		c.call(n, false)
+		if fn := directTarget(n); typecheck.Target.OwnershipCancel[fn] {
+			n.SetType(types.Types[types.TBOOL])
+			return c.cancelGuard(n)
+		}
 		if fn := directTarget(n); sleepFunction(fn) {
 			return c.sleep(n, fn)
 		}

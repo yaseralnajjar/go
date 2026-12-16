@@ -57,3 +57,40 @@ func (wg *WaitGroup) Done()
 
 // Wait blocks until all tasks in wg have completed.
 func (wg *WaitGroup) Wait()
+
+// An RWMutex is a reader/writer mutual exclusion lock. Its zero value
+// is unlocked. An RWMutex must not be copied after first use.
+type RWMutex struct {
+	state uint32
+	_     [5]uint32
+}
+
+// Lock locks rw for writing.
+func (rw *RWMutex) Lock() { rwlock(&rw.state, false) }
+
+// TryLock tries to lock rw for writing and reports whether it succeeded.
+func (rw *RWMutex) TryLock() bool { return rwlock(&rw.state, true) }
+
+// Unlock unlocks rw for writing.
+func (rw *RWMutex) Unlock() { rwunlock(&rw.state) }
+
+// RLock locks rw for reading.
+func (rw *RWMutex) RLock() { rlock(&rw.state, false) }
+
+// TryRLock tries to lock rw for reading and reports whether it succeeded.
+func (rw *RWMutex) TryRLock() bool { return rlock(&rw.state, true) }
+
+// RUnlock undoes a single RLock call on rw.
+func (rw *RWMutex) RUnlock() { runlock(&rw.state) }
+
+//go:noescape
+func rwlock(state *uint32, try bool) bool
+
+//go:noescape
+func rlock(state *uint32, try bool) bool
+
+//go:noescape
+func rwunlock(state *uint32)
+
+//go:noescape
+func runlock(state *uint32)

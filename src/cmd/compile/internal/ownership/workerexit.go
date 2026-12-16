@@ -158,17 +158,23 @@ func propagateExits(pkg *ir.Package, uses map[*ir.Func]*exitUses, exits []exitSi
 	return proof.verify(pkg.Funcs, helper)
 }
 
+// Both Goexit and scheduler cancellation add a boolean result to
+// private helpers. A source return always means that execution continues.
+func ordinaryExitResults(fn *ir.Func) {
+	for _, stmt := range fn.Body {
+		ir.Visit(stmt, func(n ir.Node) {
+			if r, ok := n.(*ir.ReturnStmt); ok {
+				r.Results = ir.Nodes{ir.NewBool(r.Pos(), false)}
+			}
+		})
+	}
+}
+
 func lowerExitSites(fn *ir.Func, slots []*ir.Node, helper map[*ir.Func]bool, proof exitProof) {
 	// Rewrite ordinary returns first. Append the fallthrough after
 	// replacing every slot, since an append may relocate the body.
 	if helper[fn] {
-		for _, stmt := range fn.Body {
-			ir.Visit(stmt, func(n ir.Node) {
-				if r, ok := n.(*ir.ReturnStmt); ok {
-					r.Results = ir.Nodes{ir.NewBool(r.Pos(), false)}
-				}
-			})
-		}
+		ordinaryExitResults(fn)
 	}
 	for _, slot := range slots {
 		call := (*slot).(*ir.CallExpr)

@@ -783,14 +783,18 @@ func ownershipSchedule() {
 				ownershipFatal()
 			}
 			ownershipPublish(gp)
-		} else if gp == &ownershipMainG && ownershipFileState == ownershipFileWaiting {
-			if own.state != ownershipIdle || own.payload != nil {
+		} else {
+			if gp == &ownershipMainG && ownershipFileState == ownershipFileWaiting {
+				if own.state != ownershipIdle || own.payload != nil {
+					ownershipFatal()
+				}
+			} else if own.state != ownershipSleeping && own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
 				ownershipFatal()
 			}
-			atomic.Store(ownershipStatus(gp), _Gwaiting)
-		} else {
-			if own.state != ownershipSleeping && own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
-				ownershipFatal()
+			// All helper threads have returned and no peer can wake
+			// this goroutine before we publish its waiting state.
+			if gp.stack.hi-gp.stack.lo > 4*ownershipabi.StackSize {
+				ownershipShrinkStack(gp)
 			}
 			atomic.Store(ownershipStatus(gp), _Gwaiting)
 		}

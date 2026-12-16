@@ -1204,7 +1204,7 @@ func (w *writer) funcExt(obj *types2.Func) {
 			var syncOp bool
 			if base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync" {
 				switch decl.Name.Value {
-				case "lock", "unlock":
+				case "lock", "unlock", "rwlock", "rwunlock", "rlock", "runlock":
 					syncOp = decl.Recv == nil
 				case "Add", "Done", "Go", "Wait":
 					syncOp = decl.Recv != nil

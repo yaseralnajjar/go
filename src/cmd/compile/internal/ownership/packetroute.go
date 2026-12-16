@@ -14,7 +14,7 @@ import (
 // enters the worklist once, including in cyclic pipelines. A component
 // without a known constructor gets no layout. The checks at each send
 // and launch still have to prove that every path agrees.
-func packetRoutes(pkg *ir.Package, main *ir.Func) packetPlan {
+func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 	next := make(map[*ir.Name][]*ir.Name)
 	output := make(map[*ir.Name]bool)
 	layouts := make(map[*ir.Name]*packetLayout)
@@ -35,7 +35,7 @@ func packetRoutes(pkg *ir.Package, main *ir.Func) packetPlan {
 			if fn == main && ch.Class != ir.PAUTO || fn != main && ch.Class != ir.PPARAM {
 				return
 			}
-			if t := ch.Type().Elem(); !t.IsSlice() && !t.IsPtr() {
+			if ch.Type().Elem().Kind() != kind {
 				return
 			}
 			output[ch] = true
@@ -104,7 +104,6 @@ func propagatePackets(next map[*ir.Name][]*ir.Name, layouts map[*ir.Name]*packet
 			}
 		}
 	}
-
 }
 
 // A forwarded owner must be the original received variable. Do not

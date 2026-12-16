@@ -243,3 +243,36 @@ func OwnershipCancelStacks(n int, interleaved bool) bool {
 func OwnershipStackGuard(initial, step uintptr) uintptr {
 	return ownershipStackGuard(ownershipStackBudget{initial: initial, step: step})
 }
+
+func OwnershipStackRetain(size, used, initial, step uintptr) uintptr {
+	return ownershipStackRetain(size, used, ownershipStackBudget{initial, step})
+}
+
+// Model a suspended worker in the caller's private mapping. Return the
+// new low address only if both guards agree with the remaining stack.
+func (s *OwnershipTestStack) Shrink(mem []byte, used, initial, step uintptr) uintptr {
+	gp := &s.gp
+	lo := uintptr(unsafe.Pointer(&mem[0]))
+	gp.stack = stack{lo: lo, hi: lo + uintptr(len(mem))}
+	gp.sched.sp = gp.stack.hi - used
+	gp.atomicstatus.Store(_Grunnable)
+	systemstack(func() {
+		old := ownershipStackSizes.worker
+		ownershipStackSizes.worker = ownershipStackBudget{initial, step}
+		ownershipShrinkStack(gp)
+		ownershipStackSizes.worker = old
+	})
+	if gp.stackguard0 != gp.stack.lo+stackGuard || gp.stackguard1 != gp.stack.lo+step ||
+		gp.stack.hi != lo+uintptr(len(mem)) || gp.sched.sp != gp.stack.hi-used {
+		return 0
+	}
+	return gp.stack.lo
+}
+
+var OwnershipRWMutexRLock = ownershipRWMutexRLock
+var OwnershipRWMutexRUnlock = ownershipRWMutexRUnlock
+var OwnershipRWMutexLock = ownershipRWMutexLock
+var OwnershipRWMutexUnlock = ownershipRWMutexUnlock
+
+const OwnershipWriter = ownershipWriter
+const OwnershipWaiters = ownershipWaiters

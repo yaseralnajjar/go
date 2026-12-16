@@ -714,6 +714,9 @@ func (c *checker) borrowAt(a, at ir.Node) loan {
 				}
 				return l
 			}
+			if b := c.localBorrows[n]; b.Hi != 0 && b.Root == x {
+				return loan{root: x, lo: b.Lo, hi: b.Hi}
+			}
 			return whole(x)
 		}
 		return c.ownerAt(n, at)

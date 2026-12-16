@@ -56,3 +56,45 @@ func TestArrayViewIdentity(t *testing.T) {
 		})
 	}
 }
+
+// The recorded interval must survive mutation of the IR. In particular,
+// changing only the inner index keeps the same root and element type.
+func TestLocalPointerSource(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("local.source", "source")
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("read"), types.NewSignature(nil, nil, nil))
+	elem := types.Types[types.TUINT16]
+	row := types.NewArray(elem, 4)
+	matrix := types.NewArray(row, 3)
+	types.CalcSize(matrix)
+	root := ir.NewNameAt(pos, pkg.Lookup("a"), matrix)
+	root.Class, root.Curfn = ir.PAUTO, fn
+	p := ir.NewNameAt(pos, pkg.Lookup("p"), types.NewPtr(elem))
+	p.Class, p.Curfn = ir.PAUTO, fn
+	outer := ir.NewIndexExpr(pos, root, ir.NewInt(pos, 1))
+	outer.SetType(row)
+	outer.SetTypecheck(1)
+	inner := ir.NewIndexExpr(pos, outer, ir.NewInt(pos, 2))
+	inner.SetType(elem)
+	inner.SetTypecheck(1)
+	addr := ir.NewAddrExpr(pos, inner)
+	addr.SetType(p.Type())
+	def := ir.NewAssignStmt(pos, p, addr)
+	def.Def, p.Defn = true, def
+	b, ok := localPointerSource(fn, def)
+	if !ok || b.Root != root || b.Lo != 12 || b.Hi != 14 {
+		t.Fatalf("bad range [%d,%d)", b.Lo, b.Hi)
+	}
+	inner.Index = ir.NewInt(pos, 3)
+	c, ok := localPointerSource(fn, def)
+	if !ok || c.Lo != 14 || c.Hi != 16 || c.Lo != b.Hi {
+		t.Fatal("failed to distinguish adjacent elements")
+	}
+	for _, i := range []int64{-1, 4, 1 << 62} {
+		inner.Index = ir.NewInt(pos, i)
+		if _, ok := localPointerSource(fn, def); ok {
+			t.Errorf("accepted index %d", i)
+		}
+	}
+}

@@ -56,3 +56,46 @@ func (p *packetPlan) sliceUse(x *ir.Name, parent ir.Node) ir.Node {
 	}
 	return p.headers[x]
 }
+
+// A worker may park with a fixed-size scratch buffer. Give a large
+// array the same drop slot as a producer, leaving the source header
+// as a borrow. The packet pass has already claimed sent allocations.
+// Keep small buffers on the stack and all other make expressions on
+// their usual paths.
+func (views packetViews) workerBuffers(pkg *ir.Package) {
+	for _, fn := range pkg.Funcs {
+		if !handoffWorker(fn) {
+			continue
+		}
+		ir.WithFunc(fn, func() {
+			rewriteStatements(fn, func(n ir.Node) ir.Nodes {
+				as, ok := n.(*ir.AssignStmt)
+				if !ok || !as.Def {
+					return nil
+				}
+				m, ok := as.Y.(*ir.MakeExpr)
+				if !ok {
+					return nil
+				}
+				if _, large := largeSlice(m); !large {
+					return nil
+				}
+				x := recordLocal(fn, as)
+				if x == nil || x.Defn != as || !recordDecl(as, x) || !types.Identical(x.Type(), m.Type()) {
+					return nil
+				}
+				layout := slicePacket(m)
+				if layout == nil {
+					return nil
+				}
+				pos := as.Pos()
+				def := ir.NewAssignStmt(pos, nil, ir.NewUnaryExpr(pos, ir.ONEW, ir.TypeNode(layout.ptr.Elem())))
+				owner := bindOwnerSlot(fn, def, layout.ptr)
+				typecheck.Stmt(def)
+				as.Y = layout.slice(pos, owner)
+				views[as] = packetView{owner: owner, layout: layout}
+				return ir.Nodes{def, as}
+			})
+		})
+	}
+}

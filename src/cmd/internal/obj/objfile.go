@@ -362,6 +362,9 @@ func (w *writer) Sym(s *LSym) {
 	if s.IsGoType() && s.Type == objabi.SRODATA {
 		flag |= goobj.SymFlagGoType
 	}
+	if w.ctxt.Ownership && s.Type == objabi.STEXT && s.Func() != nil && s.Func().OwnershipCancel {
+		flag |= goobj.SymFlagOwnershipCancel
+	}
 	flag2 := uint8(0)
 	if s.UsedInIface() {
 		flag2 |= goobj.SymFlagUsedInIface

@@ -29,6 +29,12 @@ func main(){
 	delay(d)
 	if d.Nanoseconds()==12000000 && d.Milliseconds()==12 && d.Microseconds()==12000{println("ok")}
 }`},
+		{"nested helper", `
+//go:noinline
+func delay(d time.Duration){if d<=0{return};time.Sleep(d)}
+func visit(n *int){delay(0);delay(12*time.Millisecond);*n+=2}
+func wait(out chan int){n:=40;visit(&n);out<-n}
+func main(){c:=make(chan int);go wait(c);delay(1);if <-c==42{println("ok")}}`},
 		{"worker", `
 func wait(out chan<- int){time.Sleep(12*time.Millisecond);out<-42}
 func main(){out:=make(chan int);go wait(out);if <-out==42{println("ok")}}`},
@@ -147,8 +153,8 @@ func TestSleepReject(t *testing.T) {
 	for _, tc := range []struct{ name, want, src string }{
 		{"helper", "scheduled time.Sleep", `
 //go:noinline
-func delay(){time.Sleep(time.Second)}
-func wait(out chan int){delay();out<-1}
+func delay()int{time.Sleep(time.Second);return 1}
+func wait(out chan int){out<-delay()}
 func main(){c:=make(chan int);go wait(c);x:= <-c;println(x)}`},
 		{"file", "cannot overlap blocking file operations", `
 import "syscall"
@@ -271,4 +277,204 @@ func TestSleepWorkloads(t *testing.T) {
 			checkProfiles(t, dir, "ok\n")
 		})
 	}
+}
+
+// Each of three frames holds one allocation when shutdown interrupts
+// the innermost sleep. Neither normal continuations nor user defers may
+// run after main exits. Every frame still owes one release.
+func TestSleepHelperCancellation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+//go:noinline
+func cell(n int)*int{return new(n)}
+func report(){println("unexpected defer")}
+func pause(){
+	p:=cell(3)
+	defer report()
+	time.Sleep(1<<63-1)
+	println(*p)
+}
+func invoke(f func()){f();println("unexpected callback return")}
+func outer(){
+	p:=cell(2)
+	defer report()
+	invoke(pause)
+	println(*p)
+}
+func wait(ready chan<- int){
+	p:=cell(1)
+	defer report()
+	ready<-1
+	outer()
+	println(*p)
+}
+func main(){
+	ready:=make(chan int,1)
+	go wait(ready)
+	<-ready
+	println("ok")
+}`)
+	checkSleepingFrames(t, dir, 3, func(id uint64) uint64 { return id })
+}
+
+// Each recursive frame retains an allocation across the innermost
+// suspension. The descending parameter is also the expected payload.
+func TestSleepRecursiveCancellation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+//go:noinline
+func cell(n int)*int{return new(n)}
+func descend(n int){
+	if n<=0{return}
+	p:=cell(n)
+	descend(n-1)
+	if n==1{time.Sleep(1<<63-1)}
+	println(*p)
+}
+func wait(ready chan<- int){ready<-1;descend(1024)}
+func main(){
+	ready:=make(chan int,1)
+	go wait(ready)
+	<-ready
+	println("ok")
+}`)
+	checkSleepingFrames(t, dir, 1024, func(id uint64) uint64 { return 1025 - id })
+}
+
+// Recovery resumes the caller, unlike scheduler shutdown. The
+// recovered frame still owes a drop before the worker sends its result.
+func TestSleepHelperRecovery(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+//go:noinline
+func cell(n int)*int{return new(n)}
+func pause() {
+	p:=cell(42)
+	defer func(){if recover()!=nil{println("ok")}}()
+	time.Sleep(1)
+	panic(*p)
+}
+func worker(c chan<-int){pause();c<-1}
+func main(){c:=make(chan int);go worker(c);if <-c!=1{println("wrong")}}`)
+	checkProfiles(t, dir, "ok\n")
+	checkSleepingFrames(t, dir, 1, func(uint64) uint64 { return 42 })
+}
+
+func checkSleepingFrames(t *testing.T, dir string, count uint64, value func(uint64) uint64) {
+	t.Helper()
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		out, err := testenv.CommandContext(t, ctx, filepath.Join(dir, "app")).CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("%v: %v %q", flags, err, out)
+		}
+		want := count
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+			if g.size != 8 || g.id != want || v != value(want) {
+				t.Errorf("expected owner %d, got %+v with value %d", want, g, v)
+			}
+			want--
+		})
+		if err != nil || want != 0 || stats.acquired != count || stats.peakObjects != count {
+			t.Fatalf("missing sleep releases: %+v %v", stats, err)
+		}
+	}
+}
+
+func TestSleepHelperReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl, body string }{
+		{"defer", "", "defer pause()"},
+		{"function value", "", "f:=pause;f()"},
+		{"deferred reference", "", "defer func(){pause()}()"},
+		{"exported", "func Delay(){pause()}", "Delay()"},
+		{"result", "func f()int{pause();return 1}", "println(f())"},
+		{"init", "func init(){pause()}", "pause()"},
+		{"indirect", "func f(p func()){p()};func other(){}", "p:=pause;if len(c)>0{p=other};f(p)"},
+		{"method", "type token int;func(n token) Delay(){pause()}", "token(1).Delay()"},
+		{"mixed exit", "func another(){defer pause()}", "another()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "time"
+func pause(){time.Sleep(1)}
+`+tc.decl+`
+func work(c chan int){`+tc.body+`;c<-42}
+func main(){c:=make(chan int);go work(c);if <-c==42{println("ok")}}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestSleepHelperReturn(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+func inc(p *int){*p++}
+func wait(n *int,stop bool){
+	defer inc(n)
+	if stop{return}
+	time.Sleep(1)
+	*n+=10
+}
+func relay(n *int) {
+	wait(n,true)
+	wait(n,false)
+}
+func work(c chan<-int) {n:=9;relay(&n);c<-n}
+func main(){
+	c:=make(chan int)
+	go work(c)
+	n:=9
+	relay(&n)
+	v:= <-c
+	if n+v==42{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestSleepHelperLink(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+func delay(){time.Sleep(1)}
+func work(c chan int){delay();c<-1}
+func main(){c:=make(chan int);go work(c);if <-c==1{println("ok")}}`)
+	const marker = "func ownershipReady(gp *g) {"
+	overlay := runtimeSourceOverlay(t, "ownership_handoff_linux_amd64.go", [2]string{marker, marker + "\n ownershipSleep(1)"})
+	if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "runtime.ownershipReady cannot propagate cancellation from runtime.ownershipSleep") {
+		t.Fatalf("unexpected linker result: %v %s", err, out)
+	}
+}
+
+// The suspension happens in a helper before either send. Both buffers
+// must still belong to the caller when scheduler shutdown unwinds it.
+func TestSleepPacketFields(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", "package main\nimport \"time\"\n"+pairBuffers+`
+func pause(){time.Sleep(1<<63-1)}
+func produce(out chan<- []byte,ready chan<- int){
+	p:=New()
+	p.Key[0]=41
+	p.Value[0]=42
+	ready<-1
+	pause()
+	out<-p.Key
+	out<-p.Value
+}
+func main(){
+	out:=make(chan []byte)
+	ready:=make(chan int,1)
+	go produce(out,ready)
+	if <-ready==1{println("ok")}
+}`)
+	checkSleepingFrames(t, dir, 2, func(id uint64) uint64 { return 40 + id })
 }

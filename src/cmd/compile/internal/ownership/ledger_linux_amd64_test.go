@@ -7,6 +7,7 @@ package ownership_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -83,12 +85,47 @@ type ledgerStats struct {
 	peakObjects, peakBytes      uint64
 }
 
+// Keep live intervals sorted by base. Checking the immediate neighbors
+// suffices because all existing intervals are disjoint. Track requested
+// sizes independently of the allocator's size classes and pool layout.
+type liveAllocation struct {
+	base uint64
+	generation
+}
+
+type liveRanges []liveAllocation
+
+func (live liveRanges) find(addr uint64) (int, bool) {
+	return slices.BinarySearchFunc(live, addr, func(a liveAllocation, key uint64) int {
+		return cmp.Compare(a.base, key)
+	})
+}
+
+func (live *liveRanges) insert(addr uint64, g generation) error {
+	if addr == 0 || g.size == 0 || addr+g.size < addr {
+		return fmt.Errorf("invalid allocation %x/%d", addr, g.size)
+	}
+	spans := *live
+	i, _ := spans.find(addr)
+	if i > 0 && spans[i-1].base+spans[i-1].size > addr {
+		return fmt.Errorf("allocation %x/%d overlaps live generation %d", addr, g.size, spans[i-1].id)
+	}
+	if i < len(spans) && addr+g.size > spans[i].base {
+		return fmt.Errorf("allocation %x/%d overlaps live generation %d", addr, g.size, spans[i].id)
+	}
+	*live = slices.Insert(spans, i, liveAllocation{addr, g})
+	return nil
+}
+
 // Record numbers are independent of addresses. A successful resize
 // keeps the same generation even if the backing mapping moved.
 func readLedger(input io.Reader, completion string, retired func(generation, uint64)) (ledgerStats, error) {
 	var stats ledgerStats
 	r := bufio.NewReader(input)
-	live := make(map[uint64]generation)
+	if completion == "" {
+		return stats, fmt.Errorf("missing completion marker")
+	}
+	var live liveRanges
 	var liveBytes uint64
 	var completed bool
 	for {
@@ -112,42 +149,39 @@ func readLedger(input io.Reader, completion string, retired func(generation, uin
 		}
 		word := binary.LittleEndian.Uint64
 		op, addr, size, detail := word(buf[:]), word(buf[8:]), word(buf[16:]), word(buf[24:])
-		if addr == 0 || size == 0 {
-			return stats, fmt.Errorf("invalid allocation %x/%d", addr, size)
-		}
 		switch op {
 		case 1:
-			if g, ok := live[addr]; ok {
-				return stats, fmt.Errorf("reuse of live generation %d", g.id)
-			}
 			if detail != 0 {
 				return stats, fmt.Errorf("uncleared allocation %x (%x)", addr, detail)
 			}
 			stats.acquired++
-			live[addr] = generation{stats.acquired, size}
+			if err := live.insert(addr, generation{stats.acquired, size}); err != nil {
+				return stats, err
+			}
 			liveBytes += size
 			stats.peakObjects = max(stats.peakObjects, uint64(len(live)))
 		case 2:
-			g, ok := live[addr]
-			if !ok || g.size != size {
-				return stats, fmt.Errorf("release %x/%d, live generation %+v", addr, size, g)
+			i, ok := live.find(addr)
+			if !ok || live[i].size != size {
+				return stats, fmt.Errorf("release of unknown allocation %x/%d", addr, size)
 			}
 			stats.released++
 			liveBytes -= size
-			delete(live, addr)
+			g := live[i].generation
+			live = slices.Delete(live, i, i+1)
 			retired(g, detail)
 		case 3:
-			g, ok := live[detail]
-			if !ok || size <= g.size {
-				return stats, fmt.Errorf("invalid resize of generation %+v to %d", g, size)
+			i, ok := live.find(detail)
+			if !ok || size <= live[i].size {
+				return stats, fmt.Errorf("invalid resize of %x to %d", detail, size)
 			}
-			delete(live, detail)
-			if prev, ok := live[addr]; ok {
-				return stats, fmt.Errorf("resize overlaps live generation %d", prev.id)
-			}
+			g := live[i].generation
+			live = slices.Delete(live, i, i+1)
 			liveBytes += size - g.size
 			g.size = size
-			live[addr] = g
+			if err := live.insert(addr, g); err != nil {
+				return stats, err
+			}
 			stats.resizes++
 		default:
 			return stats, fmt.Errorf("unexpected event %d after %d allocations", op, stats.acquired)
@@ -164,7 +198,14 @@ func TestLedgerReject(t *testing.T) {
 	type event [4]uint64
 	alloc, free := event{1, 16, 8, 0}, event{2, 16, 8, 0}
 	for name, events := range map[string][]event{
-		"live": {alloc}, "duplicate": {alloc, free, free}, "reuse": {alloc, alloc, free},
+		"wrap":               {{1, ^uint64(3), 8, 0}, {2, ^uint64(3), 8, 0}},
+		"inside":             {alloc, {1, 18, 2, 0}, {2, 18, 2, 0}, free},
+		"contains":           {alloc, {1, 12, 16, 0}, {2, 12, 16, 0}, free},
+		"previous":           {alloc, {1, 23, 8, 0}, {2, 23, 8, 0}, free},
+		"next":               {alloc, {1, 9, 8, 0}, {2, 9, 8, 0}, free},
+		"grow into next":     {alloc, {1, 24, 8, 0}, {3, 16, 9, 16}, {2, 16, 9, 0}, {2, 24, 8, 0}},
+		"move into previous": {alloc, {1, 32, 8, 0}, {3, 22, 12, 32}, {2, 22, 12, 0}, free},
+		"live":               {alloc}, "duplicate": {alloc, free, free}, "reuse": {alloc, alloc, free},
 		"dirty": {{1, 16, 8, 42}, free}, "size": {alloc, {2, 16, 4, 0}},
 		"resize": {alloc, {3, 32, 16, 16}, free}, "overlap": {alloc, {1, 32, 8, 0}, {3, 16, 16, 32}},
 	} {
@@ -1931,4 +1972,332 @@ func main() {
 		}
 		return nil
 	})
+}
+
+func TestRecordTreeLedger(t *testing.T) {
+	benchmarkLedger(t, "treeleaf", func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			if !t.Failed() && (g.size != 8 || v != 2*g.id-1) {
+				t.Errorf("unexpected leaf %+v, value %d", g, v)
+			}
+		})
+		if err != nil || stats.acquired != 65536 || stats.peakObjects != 1 || stats.peakBytes != 8 {
+			return fmt.Errorf("ledger %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
+func TestTreePipelineLedger(t *testing.T) {
+	benchmarkLedger(t, "treepipe", func(pipe io.Reader) error {
+		var n uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, word uint64) {
+			if !t.Failed() && (g.id != n+1 || g.size != 8 || word != n) {
+				t.Errorf("item %d retired as %+v with value %d", n, g, word)
+			}
+			n++
+		})
+		// Three queued, two under construction and one in the receiver.
+		if err != nil || n != 1<<15 || stats.peakObjects > 6 || stats.resizes != 0 {
+			return fmt.Errorf("transferred %d leaves, ledger %+v: %v", n, stats, err)
+		}
+		return nil
+	})
+}
+
+func TestTreePipelineCancel(t *testing.T) {
+	for size := range 3 {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+recordTreeSource+fmt.Sprintf(`
+func produce(out chan<- *int, ready chan<- int) {
+ a:=New(1,41,0)
+ *a.Right.Slot++
+ ready<-1
+ out<-a.Left.Slot
+ out<-a.Right.Slot
+}
+func main(){
+ out:=make(chan *int,%d)
+ ready:=make(chan int)
+ go produce(out,ready)
+ if <-ready==1{println("ok")}
+}`, size))
+			checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+				stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+					if g.size != 8 || v != 40+g.id {
+						t.Errorf("unexpected cancelled leaf %+v, value %d", g, v)
+					}
+				})
+				if err != nil || stats.acquired != 2 || stats.peakObjects != 2 {
+					return fmt.Errorf("ledger %+v: %v", stats, err)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+// Compare the interval index against an independent byte-per-address
+// model. A zero width frees a range only at its original base.
+func FuzzLiveRanges(f *testing.F) {
+	f.Add([]byte{1, 3, 4, 2, 3, 3, 1, 0, 3, 1})
+	f.Add([]byte{127, 1, 128, 1, 1, 64, 63, 4, 58, 0, 128, 0})
+	f.Add([]byte{3, 1, 2, 3, 2, 1, 1, 2, 3, 0, 2, 3})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var owner [256]byte
+		var live liveRanges
+		for len(data) >= 2 {
+			a, width := data[0], data[1]
+			data = data[2:]
+			start := int(a)
+			if width == 0 {
+				i, found := live.find(uint64(a))
+				if found != (a != 0 && owner[a] == a) {
+					t.Fatalf("lookup of %d disagrees with byte model", a)
+				}
+				if found {
+					live = slices.Delete(live, i, i+1)
+					for i := start; i < len(owner) && owner[i] == a; i++ {
+						owner[i] = 0
+					}
+				}
+				continue
+			}
+			end := min(len(owner), start+int(width))
+			want := a != 0
+			for _, v := range owner[start:end] {
+				if v != 0 {
+					want = false
+					break
+				}
+			}
+			err := live.insert(uint64(a), generation{size: uint64(end - start)})
+			if (err == nil) != want {
+				t.Fatalf("inserting [%d,%d) into %v: %v, want success %t", start, end, live, err, want)
+			}
+			if want {
+				for i := start; i < end; i++ {
+					owner[i] = a
+				}
+			}
+		}
+	})
+}
+
+// Adjacent spans may touch. A free ends exactly one generation, so a
+// subsequent allocation at the same address must get a new identifier.
+func TestLedgerFraming(t *testing.T) {
+	var trace bytes.Buffer
+	events := [][4]uint64{
+		{1, 16, 8, 0}, {1, 24, 8, 0}, {2, 16, 8, 1}, {1, 16, 8, 0},
+		{2, 16, 8, 3}, {3, 23, 9, 24}, {2, 23, 9, 2},
+	}
+	if err := binary.Write(&trace, binary.LittleEndian, events); err != nil {
+		t.Fatal(err)
+	}
+	trace.WriteString("ok\n")
+	data := trace.Bytes()
+	for i := 0; i < len(data); i++ {
+		if _, err := readLedger(bytes.NewReader(data[:i]), "ok\n", func(generation, uint64) {}); err == nil {
+			t.Fatalf("accepted truncated stream with %d bytes", i)
+		}
+	}
+	if _, err := readLedger(bytes.NewReader(data), "", func(generation, uint64) {}); err == nil {
+		t.Fatal("accepted empty marker")
+	}
+	got, err := readLedger(bytes.NewReader(data), "ok\n", func(g generation, value uint64) {
+		if g.id != value {
+			t.Fatalf("retired %+v with value %d", g, value)
+		}
+	})
+	want := ledgerStats{acquired: 3, released: 3, resizes: 1, peakObjects: 2, peakBytes: 16}
+	if err != nil || got != want {
+		t.Fatalf("got %+v, %v, want %+v", got, err, want)
+	}
+}
+
+// Shutdown may find both arrays with the producer, both in the
+// queue or one in each place. The detached subtree has its own owner.
+func TestPacketFieldCancel(t *testing.T) {
+	const source = `
+type page struct {
+	id *int
+	data []byte
+	next *page
+}
+func pair(v int)*page{
+	return &page{id:new(v),data:make([]byte,8),next:&page{id:new(v),data:make([]byte,8)}}
+}
+`
+	for size := range 3 {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+source+fmt.Sprintf(`
+func produce(out chan<- []byte, ready chan<- int){
+	p:=pair(40)
+	q:=p.next
+	p.data[0]=byte(*p.id+1)
+	q.data[0]=byte(*q.id+2)
+	ready<-1
+	out<-p.data
+	out<-q.data
+}
+func main(){
+	out:=make(chan []byte,%d)
+	ready:=make(chan int)
+	go produce(out,ready)
+	if <-ready==1{println("ok")}
+}`, size))
+			checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+				stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+					if g.size != 8 || v != 40+g.id {
+						t.Errorf("unexpected cancelled array %+v, value %d", g, v)
+					}
+				})
+				if err != nil || stats.acquired != 2 || stats.peakObjects != 2 {
+					return fmt.Errorf("ledger %+v: %v", stats, err)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+// The first send parks while the producer still owns the second
+// buffer. A small local stays on the stack. A large buffer or
+// one destined for another send requires a separate allocation.
+func TestPacketFieldSiblings(t *testing.T) {
+	for _, tc := range []struct {
+		name, tail       string
+		owners, capacity uint64
+	}{
+		{"stack", "println(p.Value[0])", 1, 8},
+		{"large local", "println(p.Value[0])", 2, 65537},
+		{"second send", "out<-p.Value", 2, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			batch := strings.ReplaceAll(pairBuffers, "1,8", "1,"+fmt.Sprint(tc.capacity))
+			write(t, dir, "main.go", "package main\n"+batch+`
+func send(out chan<- []byte, ready chan<- int){
+	p:=New()
+	p.Key[0]=41
+	p.Value[0]=42
+	ready<-1
+	out<-p.Key
+	`+tc.tail+`
+}
+func main(){
+	out:=make(chan []byte)
+	ready:=make(chan int,1)
+	go send(out,ready)
+	if <-ready==1{println("ok")}
+}`)
+			checkLedgerProfiles(t, dir, func(r io.Reader) error {
+				stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+					if g.size != tc.capacity || v != 40+g.id {
+						t.Errorf("unexpected buffer %+v, value %d", g, v)
+					}
+				})
+				if err != nil || stats.acquired != tc.owners || stats.peakObjects != tc.owners || stats.peakBytes != tc.owners*tc.capacity {
+					return fmt.Errorf("buffer releases: %+v, %v", stats, err)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+// Both buffers exceed the compiler's implicit stack allocation limit.
+// Check their distinct sizes, values and release order across calls.
+func TestRecordTreeLargeBuffers(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Batch struct { Key, Value []byte }
+func New()*Batch{return &Batch{Key:make([]byte,1,65537),Value:make([]byte,1,65539)}}
+func sum()int{
+	b:=New()
+	b.Key[0]=2
+	b.Value[0]=40
+	return int(b.Key[0]+b.Value[0])
+}
+func main(){for range 64{if sum()!=42{return}};println("ok")}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var n uint64
+		stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+			if n%2 == 0 {
+				if g.id != n+2 || g.size != 65539 || v != 40 {
+					t.Errorf("second buffer %+v, value %d", g, v)
+				}
+			} else if g.id != n || g.size != 65537 || v != 2 {
+				t.Errorf("first buffer %+v, value %d", g, v)
+			}
+			n++
+		})
+		if err != nil || n != 128 || stats.peakBytes != 65537+65539 || stats.peakObjects != 2 {
+			return fmt.Errorf("buffer releases: %+v, %v", stats, err)
+		}
+		return nil
+	})
+}
+
+// A fresh buffer must be cleared on reuse, survive suspension and
+// retire at the loop backedge, before the next iteration allocates.
+func TestWorkerScratch(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+func pause(){time.Sleep(1)}
+func run(c chan<- int){
+	sum:=0
+	for i:=range 64{
+		b:=make([]byte,65537)
+		if b[0]!=0 || b[65536]!=0 {return}
+		b[0]=byte(i+1)
+		b[65536]=1
+		pause()
+		sum+=int(b[0])+int(b[65536])
+	}
+	c<-sum
+}
+func main(){
+	c:=make(chan int)
+	go run(c)
+	if <-c==2144{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+			if g.size != 65537 || g.id != v {
+				t.Errorf("unexpected scratch %+v value %d", g, v)
+			}
+		})
+		if err != nil || stats.acquired != 64 || stats.peakObjects != 1 || stats.peakBytes != 65537 {
+			return fmt.Errorf("scratch ledger %+v, %v", stats, err)
+		}
+		return nil
+	})
+}
+
+func TestWorkerScratchReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"address", "var p *byte;{b:=make([]byte,65537);p=&b[0]};println(*p)"},
+		{"escaped view", "var v []byte;{b:=make([]byte,65537);v=b[:2]};println(v[0])"},
+		{"backedge", "var v []byte; for i:=range 2{b:=make([]byte,65537);if i!=0{println(v[0])};v=b}"},
+		{"saved closure", "var f func()byte;{b:=make([]byte,65537);f=func()byte{return b[0]}};println(f())"},
+		{"header address", "b:=make([]byte,65537);p:=&b;*p=nil"},
+		{"failed bounds", "b:=make([]byte,1,65537);println(b[1])"},
+		{"deferred alias", "{b:=make([]byte,65537);defer show(b)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func show(b []byte){println(len(b))}
+func work(c chan<- int){`+tc.body+`;c<-1}
+func main(){c:=make(chan int);go work(c);println(<-c)}`)
+			rejectProfiles(t, dir)
+		})
+	}
 }

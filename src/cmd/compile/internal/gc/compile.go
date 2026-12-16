@@ -115,6 +115,7 @@ func prepareFunc(fn *ir.Func) {
 	// Check each final IR body, including generated functions, before walk
 	// lowers bounded range loops to general for loops.
 	if base.Flag.Ownership {
+		fn.LSym.Func().OwnershipCancel = typecheck.Target.OwnershipCancel[fn]
 		for _, param := range ownership.WorkerParams(fn) {
 			if !param.Type.IsChan() {
 				continue

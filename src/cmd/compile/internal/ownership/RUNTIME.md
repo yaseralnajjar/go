@@ -235,6 +235,12 @@ At `2549d0b6`, a differential check generated 36 acyclic call graphs. Ten progra
 
 The million-replacement benchmark uses a 2 KiB local array. Across 25 alternating samples, median whole-process time was 3.23 ms for ordinary Go and 2.15 ms for ownership mode. The corresponding p95 times were 4.28 and 2.28 ms, and median compilation took 6.02 and 6.11 ms. The checked binary used one stack mapping for the whole run.
 
+### Returning unused stack pages
+
+The scheduler may [shrink a recursive stack](../../../../runtime/ownership_shrink_linux_amd64.go) after the goroutine parks and the thread that ran it has detached. The live frames stay at their original addresses. The scheduler reserves enough space below the saved stack pointer for the larger of the initial call budget and a recursive step. If the frames and reserve occupy less than one quarter of the stack, it keeps twice their size, rounded up to whole pages. Fixed stacks keep their full budget.
+
+The scheduler protects the unused pages before asking Linux to discard their contents. If protection fails, the old stack remains available. If discard fails, the guard still moves. The next descent must reopen the protected pages either way after successful protection. [Tests](shrink_linux_amd64_test.go) inject both failures and check that a pointer into a caller's array survives repeated descent. A [runtime test](../../../../runtime/ownership_stack_linux_amd64_test.go) checks page residency directly. The virtual reservation stays in place until the goroutine exits.
+
 ### Sleep and cancellation
 
 A positive [time.Sleep](sleep.go) computes one absolute deadline from CLOCK_MONOTONIC. The sum of two positive signed 64-bit counts fits in an unsigned 64-bit word. Retrying clock_nanosleep after an interruption uses the same deadline. A nonpositive duration returns without reading the clock. A program without scheduled workers waits directly in the calling thread.
@@ -245,7 +251,9 @@ Each suspended call stores its deadline in the scalar mailbox word. The heap its
 
 On shutdown the scheduler discards the heap before resuming cancelled workers into the same cleanup paths used by channel waits. A resumed wait must preserve its cancellation state until the scheduler verifies termination. The [shutdown test](sleep_linux_amd64_test.go) verifies that 65 workers holding distinct owners release them exactly once without waiting for the maximum duration.
 
-The [linker](../../../link/internal/ld/ownershipfile.go) checks calls to private clock and timer operations. It rejects blocking sleep wrappers in a scheduled program, including ones reached through a helper. A sleeping worker must be able to return directly to cleanup. A blocking file operation could prevent servicing deadlines, so the linker also excludes that combination.
+A [private helper](cancellation.go) in package main can suspend on behalf of a worker or main. Each helper must have no source results and every call must reduce to a direct statement. A compiler-generated boolean tells the caller whether to abandon its continuation. Shutdown drops each frame's live owners and bypasses user defers. Normal returns and locally recovered panics let the caller resume. A helper that also needs to forward a panic or a goroutine exit requires another way to distinguish those outcomes and is rejected.
+
+The compiler checks the lowered calls, cleanup arms and results. The [linker](../../../link/internal/ld/ownership.go) restricts calls to marked helpers and the scheduler sleep operation to checked entries and their helper chains. The [timer checks](../../../link/internal/ld/ownershipfile.go) exclude blocking sleep wrappers and combinations with blocking file operations that could prevent servicing deadlines. A [recursive test](sleep_linux_amd64_test.go) verifies that 1,024 frames release their owners in reverse order when main exits.
 
 ### Native goroutine dispatch
 
@@ -619,6 +627,10 @@ func advance(in <-chan []uint64, out chan<- []uint64) {
 ```
 
 The [digest comparison](testdata/compat/digest.go) forwards 1,024 buffers after computing xxhash.Sum64. The [progress proof](induction.go) permits a positive cut such as `b = b[32:len(b):len(b)]` at the end of a worker loop when its length test covers the cut. No other write to the parameter or jump around the cut is allowed. The [tests](advance_test.go) distinguish this case from a post statement, which still runs on continue.
+
+A worker can use a [private fixed-size buffer](packetslice.go) too large for the stack. The compiler gives the array its own owner and lends the local slice header a view. The declaration must bind a new local of an unnamed slice type with scalar elements, a constant length and a constant capacity. The backing array survives suspension and is released at scope exit or cancellation. [Allocation tests](ledger_linux_amd64_test.go) check reuse, including the first and last bytes, and a blocked sender holding one private array and one pending send.
+
+A [slice field](packet_linux_amd64_test.go) can move out of a local record. The compiler first recognizes channels that carry whole records, then splits local records into independent fields before checking slice channels. A send moves exactly one backing array. Reading its length, sending it again or retaining a view across the send is invalid. An [example with two channels](testdata/compat/packets.go) imports a constructor, sends each of its two buffers separately and forwards the processed buffers after hashing them with xxhash.
 
 The [pipeline](testdata/bench/forwardpipe/main.go) launches this worker twice, connecting three queues. Its producer always makes slices with length two and capacity four. [Layout inference](packetroute.go) follows launches and transfers from a known allocation. Every send and every call site must independently match the proposed layout. Launch order does not affect the proof.
 

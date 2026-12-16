@@ -36,10 +36,11 @@ type OwnershipSubdict struct {
 // OwnershipLocalBorrow identifies a stack slot, a slice supplying a
 // view, or the assignments that select a rebindable pointer's target.
 type OwnershipLocalBorrow struct {
-	Def   *AssignStmt
-	Root  *Name
-	View  *SliceExpr // original array projection, if any
-	Slots map[*AssignStmt]*Name
+	Lo, Hi int64 // exact byte range for a pointer into a local aggregate
+	Def    *AssignStmt
+	Root   *Name
+	View   *SliceExpr // original array projection, if any
+	Slots  map[*AssignStmt]*Name
 }
 
 // OwnershipRelease records one direct ownershipFree obligation.
@@ -58,7 +59,7 @@ type OwnershipEpilogue struct {
 
 // A Package holds information about the package being compiled.
 type Package struct {
-	// OwnershipGuards associates each synchronized scalar with its unique mutex.
+	// OwnershipGuards associates each synchronized package value with its unique mutex.
 	OwnershipGuards map[*Name]*Name
 	// OwnershipPublished records private values fixed at the end of package initialization.
 	OwnershipPublished map[*Name]bool
@@ -151,6 +152,10 @@ type Package struct {
 
 	// OwnershipFixedLengths holds source lengths until the post-escape factory audit.
 	OwnershipFixedLengths map[*Func]int64
+
+	// OwnershipCancel marks private helpers whose last result
+	// propagates scheduler cancellation to the calling frame.
+	OwnershipCancel map[*Func]bool
 
 	// Imports, listed in source order.
 	// See golang.org/issue/31636.

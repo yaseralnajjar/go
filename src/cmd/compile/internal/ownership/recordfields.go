@@ -18,7 +18,7 @@ func expandRecordInitializers(pkg *ir.Package, read func(*ir.Package, *ir.Func) 
 		return
 	}
 	for _, fn := range pkg.Funcs {
-		if initializedRecordSignature(fn) && recordInitializers(fn) != nil {
+		if initializedRecordSignature(fn) && recordTemplate(fn) {
 			markTemplate(pkg, fn)
 		}
 	}
@@ -39,7 +39,7 @@ func expandRecordInitializers(pkg *ir.Package, read func(*ir.Package, *ir.Func) 
 			dst := copies[target]
 			if dst == nil {
 				dst = read(pkg, target)
-				if dst == nil || recordInitializers(dst) == nil {
+				if dst == nil || !recordTemplate(dst) {
 					reject(call, "missing record initializer template")
 					return
 				}
@@ -50,9 +50,13 @@ func expandRecordInitializers(pkg *ir.Package, read func(*ir.Package, *ir.Func) 
 	}
 }
 
+func recordTemplate(fn *ir.Func) bool {
+	return recordInitializers(fn) != nil || treeConstructor(fn) != nil
+}
+
 func initializedRecordSignature(fn *ir.Func) bool {
 	if !types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
-		fn.Pragma&^ir.Noinline != 0 || !fixedHeader(fn) || fn.Type().NumParams() == 0 {
+		fn.Pragma&^ir.Noinline != 0 || !fixedHeader(fn) {
 		return false
 	}
 	t := fn.Type().Result(0).Type
@@ -138,6 +142,22 @@ func recordArguments(fn *ir.Func, call *ir.CallExpr) bool {
 	return true
 }
 
+// Only the declaration of a fresh local can acquire a split record.
+// A replacement needs a separate proof that evaluation and retirement
+// of the old value occur in order.
+func recordCall(fn *ir.Func, as *ir.AssignStmt, target *ir.Func) *ir.CallExpr {
+	x := recordLocal(fn, as)
+	if x == nil || x.Defn != as || !recordDecl(as, x) {
+		return nil
+	}
+	call := as.Y.(*ir.CallExpr)
+	if len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil ||
+		len(call.KeepAlive) != 0 || call.Fun != target.Nname || len(call.Args) != target.Type().NumParams() {
+		return nil
+	}
+	return call
+}
+
 func lowerRecordFields(pkg *ir.Package) {
 	plans := make(map[*ir.Func]*recordFields)
 	for _, fn := range pkg.Funcs {
@@ -164,16 +184,7 @@ func lowerRecordFields(pkg *ir.Package) {
 						continue
 					}
 					target := directTarget(as.Y)
-					if plans[target] == nil {
-						continue
-					}
-					x, ok := as.X.(*ir.Name)
-					if !ok || x.Curfn != fn || x.Defn != as || x.Class != ir.PAUTO || x.Addrtaken() || !recordDecl(as, x) {
-						continue
-					}
-					call := as.Y.(*ir.CallExpr)
-					if len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil ||
-						len(call.KeepAlive) != 0 || call.Fun != target.Nname || len(call.Args) != target.Type().NumParams() {
+					if plans[target] == nil || recordCall(fn, as, target) == nil {
 						continue
 					}
 					sites[as] = target

@@ -74,10 +74,11 @@ const (
 
 type releaseAudit struct {
 	*releasePlan
-	lowered bool
-	problem string
-	at      ir.Node
-	exits   int // reachable normal exits after acquisition
+	cancellation cancellationProof
+	lowered      bool
+	problem      string
+	at           ir.Node
+	exits        int // reachable normal exits after acquisition
 }
 
 func (a *releaseAudit) fail(n ir.Node, msg string) {
@@ -258,7 +259,14 @@ func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 	case *ir.BlockStmt:
 		return a.list(n.List, state, false)
 	case *ir.IfStmt:
-		a.expr(n.Cond, state)
+		// Only a recorded suspension may introduce a runtime call here.
+		// Check its argument in the pre-suspension state, then verify
+		// both exits just as for a source branch.
+		if edge, ok := a.cancellation[n]; ok && edge.caller == a.owner.Curfn && edge.call == n.Cond && edge.sleep() {
+			a.expr(edge.call.(*ir.CallExpr).Args[0], state)
+		} else {
+			a.expr(n.Cond, state)
+		}
 		left := a.list(n.Body, state, false)
 		right := a.list(n.Else, state, false)
 		if left == terminated {

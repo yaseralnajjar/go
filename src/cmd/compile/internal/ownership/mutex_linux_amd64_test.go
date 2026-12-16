@@ -17,20 +17,37 @@ import (
 )
 
 func TestMutexWorkers(t *testing.T) {
+	checkMutexThreads(t, "mutex", func(src []byte) []byte {
+		// Thin out lock traffic for tracing, keeping the same parallel launch
+		// threshold and final result. Exercise serial dispatch as well when
+		// Linux refuses to create the auxiliary threads.
+		probe := bytes.Replace(src, []byte("for range iterations {"), []byte("for i:=range iterations {if i&255!=0{continue}"), 1)
+		probe = bytes.Replace(probe, []byte("total += step"), []byte("total += step*256"), 1)
+		return probe
+	})
+}
+
+func TestRWMutexWorkers(t *testing.T) {
+	checkMutexThreads(t, "rwmutex", func(src []byte) []byte {
+		return bytes.Replace(src, []byte("const stride = 16"), []byte("const stride = 1024"), 1)
+	})
+}
+
+func checkMutexThreads(t *testing.T, name string, thin func([]byte) []byte) {
+	t.Helper()
 	requireWorkerTrace(t)
 	dir := setup(t)
-	src, err := os.ReadFile(filepath.Join("testdata", "bench", "mutex", "main.go"))
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, dir, "main.go", string(src))
 	app := filepath.Join(dir, "app")
 	checkProfiles(t, dir, "ok\n")
-	// Thin out lock traffic for tracing, keeping the same parallel launch
-	// threshold and final result. Exercise serial dispatch as well when
-	// Linux refuses to create the auxiliary threads.
-	probe := bytes.Replace(src, []byte("for range iterations {"), []byte("for i:=range iterations {if i&255!=0{continue}"), 1)
-	probe = bytes.Replace(probe, []byte("total += step"), []byte("total += step*256"), 1)
+	probe := thin(src)
+	if bytes.Equal(probe, src) {
+		t.Fatal("could not reduce lock traffic")
+	}
 	write(t, dir, "main.go", string(probe))
 	if out, err := build(t, dir, "-ownership"); err != nil {
 		t.Fatalf("build: %v %s", err, out)
@@ -65,12 +82,14 @@ func TestMutexWakeChain(t *testing.T) {
 import "sync"
 var mu sync.Mutex
 var counter int
+var stats struct{ sum [2]int }
 func work(c chan int){
  n:=0
  for i:=range 1<<20{n+=i}
  mu.Lock()
  counter++
- x:=counter
+ stats.sum[1]+=counter*counter
+ x:=counter+stats.sum[1]
  mu.Unlock()
  if n>0{c<-x}
 }
@@ -79,7 +98,8 @@ func main(){
  for range 4{go work(c)}
  total:=0
  for range 4{x:=<-c;total+=x}
- if total==10{println("ok")}
+ // Each worker reports the next count plus the running sum of squares.
+ if total==2+7+17+34{println("ok")}
 }`)
 	const name = "ownership_mutex_linux_amd64.go"
 	orig := filepath.Join(testenv.GOROOT(t), "src", "runtime", name)
@@ -181,5 +201,28 @@ func checkMutexWakeChain(t *testing.T, dir, symbol, want string) {
 	}
 	if waits != 3 || wakes != 3 {
 		t.Fatalf("observed %d waits and %d wakes, want three of each", waits, wakes)
+	}
+}
+
+func TestRWMutexPrivateCalls(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+var mu sync.RWMutex
+var v int
+func main(){mu.Lock();v++;mu.Unlock();mu.RLock();n:=v;mu.RUnlock();println(n)}`)
+	const file = "ownership_rwmutex_linux_amd64.go"
+	const marker = "func ownershipRWMutexUnlock(state *uint32) {"
+	for _, tc := range []struct{ name, call, want string }{
+		{"wait", "ownershipRWMutexWait(state,0)", "invalid reader-writer lock transition"},
+		{"runtime", "ownershipRWMutexRUnlock(state)", "invalid mutex call"},
+		{"futex", "futex(nil,0,0,nil,nil,0)", "invalid futex call"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			overlay := runtimeSourceOverlay(t, file, [2]string{marker, marker + "\n " + tc.call})
+			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, tc.want) {
+				t.Fatalf("unexpected link result: %v %s", err, out)
+			}
+		})
 	}
 }

@@ -239,39 +239,55 @@ func TestOwnershipStackHelperEdges(t *testing.T) {
 	if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "pass\n" {
 		t.Fatalf("unoptimized main: %v %q", err, out)
 	}
-	check := func(t *testing.T, file, call, extra, caller, target string) {
-		t.Helper()
-		original := filepath.Join(testenv.GOROOT(t), "src", "runtime", file)
-		data, err := os.ReadFile(original)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Count(string(data), call) != 1 {
-			t.Fatalf("cannot locate %q", call)
-		}
-		overlayDir := t.TempDir()
-		write(t, overlayDir, file, strings.Replace(string(data), call, call+"\n\t"+extra, 1))
-		overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(overlayDir, file)}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(t, overlayDir, "overlay.json", string(overlay))
-		out, err := build(t, dir, "-ownership", "-overlay="+filepath.Join(overlayDir, "overlay.json"))
-		if err == nil || !strings.Contains(out, caller+" requires a private stack transition via runtime."+target) {
-			t.Fatalf("extra reference to %s: %v\n%s", target, err, out)
-		}
-	}
 	for _, helper := range []string{"ownershipStackAlloc", "ownershipStackFree", "ownershipProtectStack", "ownershipOpenStack", "ownershipReserveStack", "ownershipStackLimit", "ownershipStackGuard"} {
 		t.Run(helper, func(t *testing.T) {
-			check(t, "ownership_linux_amd64.s", "CALL runtime·ownershipRunMain<ABIInternal>(SB)", "CALL runtime·"+helper+"<ABIInternal>(SB)", "_rt0_amd64_linux_ownership_stack", helper)
+			checkPrivateStackCall(t, dir, "ownership_linux_amd64.s", "CALL runtime·ownershipRunMain<ABIInternal>(SB)", "CALL runtime·"+helper+"<ABIInternal>(SB)", "_rt0_amd64_linux_ownership_stack", helper)
 		})
 	}
 	t.Run("helper address", func(t *testing.T) {
-		check(t, "ownership_main_linux_amd64.s", "CALL runtime·ownershipStackAlloc<ABIInternal>(SB)", "LEAQ runtime·ownershipStackFree<ABIInternal>(SB), AX", "runtime.ownershipRunMain", "ownershipStackFree")
+		checkPrivateStackCall(t, dir, "ownership_main_linux_amd64.s", "CALL runtime·ownershipStackAlloc<ABIInternal>(SB)", "LEAQ runtime·ownershipStackFree<ABIInternal>(SB), AX", "runtime.ownershipRunMain", "ownershipStackFree")
 	})
 	t.Run("Go caller", func(t *testing.T) {
-		check(t, "ownership_linux_amd64.go", "func ownershipStackFree(gp *g) {", "ownershipStackAlloc(gp)", "runtime.ownershipStackFree", "ownershipStackAlloc")
+		checkPrivateStackCall(t, dir, "ownership_linux_amd64.go", "func ownershipStackFree(gp *g) {", "ownershipStackAlloc(gp)", "runtime.ownershipStackFree", "ownershipStackAlloc")
 	})
+}
+
+func TestStackRetainCallers(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func send(c chan<- int){c<-42}
+func main(){c:=make(chan int);go send(c);if <-c==42{println("ok")}}`)
+	for _, tc := range []struct{ target, call string }{
+		{"ownershipShrinkStack", "ownershipShrinkStack(gp)"},
+		{"madvise", "madvise(nil,0,_MADV_DONTNEED)"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			checkPrivateStackCall(t, dir, "ownership_handoff_linux_amd64.go", "func ownershipReady(gp *g) {", tc.call, "runtime.ownershipReady", tc.target)
+		})
+	}
+}
+
+func checkPrivateStackCall(t *testing.T, dir, file, call, extra, caller, target string) {
+	t.Helper()
+	original := filepath.Join(testenv.GOROOT(t), "src", "runtime", file)
+	data, err := os.ReadFile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), call) != 1 {
+		t.Fatalf("cannot locate %q", call)
+	}
+	overlayDir := t.TempDir()
+	write(t, overlayDir, file, strings.Replace(string(data), call, call+"\n\t"+extra, 1))
+	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(overlayDir, file)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, overlayDir, "overlay.json", string(overlay))
+	out, err := build(t, dir, "-ownership", "-overlay="+filepath.Join(overlayDir, "overlay.json"))
+	if err == nil || !strings.Contains(out, caller+" requires a private stack transition via runtime."+target) {
+		t.Fatalf("extra reference to %s: %v\n%s", target, err, out)
+	}
 }
 
 // Use the Go type descriptions so an assembly offset error cannot also
