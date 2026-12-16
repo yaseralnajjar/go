@@ -5,7 +5,7 @@
 // This file is used with build tag timetzdata to embed tzdata into
 // the binary.
 
-//go:build timetzdata
+//go:build timetzdata && !goownership.std
 
 package time
 

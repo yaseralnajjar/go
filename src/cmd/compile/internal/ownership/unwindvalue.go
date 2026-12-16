@@ -229,14 +229,8 @@ func (signals unwindPlan) checkedValue(block *ir.BlockStmt) *ir.AssignListStmt {
 		slots[name] = true
 	}
 	guard, ok := block.List[1].(*ir.IfStmt)
-	if !ok || guard.Cond != as.Lhs[last] || len(guard.Init()) != 0 || len(guard.Else) != 0 ||
-		len(guard.Body) == 0 || guard.Body[len(guard.Body)-1].Op() != ir.ORETURN {
+	if !ok || guard.Cond != as.Lhs[last] || !failureExit(guard, func(n ir.Node) bool { return slots[n] }) {
 		return nil
-	}
-	for _, stmt := range guard.Body {
-		if ir.Any(stmt, func(n ir.Node) bool { return slots[n] }) {
-			return nil
-		}
 	}
 	return as
 }

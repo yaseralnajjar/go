@@ -45,6 +45,11 @@ func (c *checker) stringValue(v ir.Node) {
 	}
 	switch n := v.(type) {
 	case *ir.IndexExpr:
+		if n.Op() == ir.OINDEX && textTable(n.X) {
+			c.value(n.Index)
+			c.proveIndex(n)
+			return
+		}
 		if n.Op() == ir.OINDEX && stringList(n.X.Type()) {
 			c.owner(n.X)
 			c.value(n.Index)

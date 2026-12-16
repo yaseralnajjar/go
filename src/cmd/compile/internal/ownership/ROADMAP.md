@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v69 | Required for wider use |
+| Area | Available in v73 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -41,6 +41,22 @@ The [Linux CI run for v66](https://github.com/yaseralnajjar/go/actions/runs/4965
 The [Linux CI run for v67](https://github.com/yaseralnajjar/go/actions/runs/49671533933) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [6ceb64de](https://github.com/yaseralnajjar/go/commit/6ceb64dee6d971bf33a5f9d0bd041f40312b8b58). Later revisions require their own runs.
 
 The [Linux CI run for v68](https://github.com/yaseralnajjar/go/actions/runs/49682553469) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [f3323fdf](https://github.com/yaseralnajjar/go/commit/f3323fdf60b7921e60b9f1e194d127c987afe08a). Later revisions require their own runs.
+
+The [Linux CI run for v69](https://github.com/yaseralnajjar/go/actions/runs/49694439944) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [0c4bd69a](https://github.com/yaseralnajjar/go/commit/0c4bd69abfe0cc4653158370411f31b2da97f083). Later revisions require their own runs.
+
+**Ownership archive v73.** Builds 70 through 72 were used during development. This qualification covers the combined changes. A [worker test](ledger_linux_amd64_test.go) transfers a slice, suspends the worker, selects between two buffers and handles a failed generic acquisition. Ten repeated runs checked both the successful and failed acquisitions, the returned payload and all five retirements.
+
+**Scheduled sleep and cancellation.** The [time subset](../../../../time/ownership_linux_amd64.go) adds durations and Sleep. A [monotonic deadline](RUNTIME.md#sleep-and-cancellation) survives interrupted waits. The scheduler stores one heap cell per possible sleeper. The [fuzzer](../../../../runtime/ownership_timer_linux_amd64_test.go) compared removals with the original deadlines for 500,000 inputs, checking identity, uniqueness and order. A shutdown test exposed a premature reset of the cancellation state. The corrected test run accounted for all 65 allocations and completed without waiting for the deadlines.
+
+**Generic recovery and rollback.** Private [generic helpers](recoveryshape.go) in main can return a failure signal to a handler in a caller. The [result check](results.go) protects mixed scalar results before conversion. A [factory](genericunwind_test.go) can return a fresh scalar owner. The failure path cannot inspect or release the uninitialized result. Both result guard fuzzers ran 500,000 cases.
+
+The [replacement test](testdata/bench/guardpair/main.go) checks both positions of a failed assignment. The allocation ledger verified 180,224 releases in each profile, with at most four objects live. Recovery observed the original pair after either failure. The [tuple tests](genericunwind_test.go) cover forwarded calls, mixed widths, discarded results and failures before assignment to named results.
+
+**Successive borrowers.** The [flow check](joinloan.go) permits several borrowers of the same scalar slot or slice when each loan ends before a conflicting binding. A completed call with plain results can precede a change of header. A saved bound or live range still prevents rebinding. Fixed allocation frames [reconstruct](frameview.go) the sources after escape analysis. The [ledger](ledger_linux_amd64_test.go) verified both backing arrays after 524,288 updates per run. The independent flow and connected borrower models ran 500,000 fuzz cases apiece.
+
+**Read-only package string tables.** A [checked table](texttable.go) can supply strings to an importer, a worker or a direct read-only call. The late check verifies each argument against its callee's effect summary. The [argument fuzzer](texttable_internal_test.go) ran 500,000 cases. The [catalog test](ledger_linux_amd64_test.go) verified 65,536 generated keys with a peak of one eight-byte allocation in each build.
+
+Both compiler profiles passed 9,135 tests and subtests without skips. All 199 checked benchmarks ran at four GOAMD64 levels. The 796 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v73-results.json) accepted 152 of 153 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Borrowing across loops, maps and pipelines on v69.** A selected borrow can start inside a branch, case or loop body. Its source must live at least as long as the selection. A [map entry](ownermap.go) supplies a loan that must end before deletion, replacement or clear. A nested [list assignment](chain.go) can extend the old list or replace it after evaluating new payloads. Tests exercise both operations in generic code from another package.
 

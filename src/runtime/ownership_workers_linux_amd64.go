@@ -24,6 +24,7 @@ type ownershipWorker struct {
 	entry     int
 	compute   bool
 	spawned   uint32 // number of source-ordered launches by this worker
+	timer     uint32 // one cell in the scheduler's timer heap, independent of this worker
 }
 
 const ownershipWorkerBytes = unsafe.Sizeof(ownershipWorker{})

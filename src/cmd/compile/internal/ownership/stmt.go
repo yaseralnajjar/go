@@ -535,7 +535,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 		}
 		if name, ok := n.X.(*ir.Name); ok {
-			if c.fn.IsPackageInit() && (privateTable(name) && constantTable(n.Y) || (c.tables[name] != nil || packageText(name)) && name.Defn == n) {
+			if c.fn.IsPackageInit() && (privateTable(name) && constantTable(n.Y) || (c.tables[name] != nil || packageText(name) || staticTextTable(name)) && name.Defn == n) {
 				return n
 			}
 			if p := c.stored[name]; p != nil && n == p.Definition {
@@ -713,6 +713,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		var root *ir.Name
 		switch {
+		case textTable(n.X):
+			// Iteration copies a header with a program-lifetime backing string.
 		case stringList(n.X.Type()):
 			c.rangeList(n)
 			return n
@@ -744,6 +746,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		for _, dst := range []ir.Node{n.Key, n.Value} {
 			if dst != nil && !ir.IsBlank(dst) {
 				if !scalar(dst.Type()) {
+					if x, ok := dst.(*ir.Name); ok && x == n.Value && n.Def && x.Defn == n && c.stringSlot(x) && !x.Addrtaken() && textTable(n.X) {
+						continue
+					}
 					// A new pointer-free iteration value is a copy, even
 					// when the source belongs to a frozen table.
 					if x, ok := dst.(*ir.Name); ok && x == n.Value && n.Def && x.Defn == n &&
@@ -876,6 +881,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return c.discardValues(n, fn)
 		}
 		c.call(n, false)
+		if fn := directTarget(n); sleepFunction(fn) {
+			return c.sleep(n, fn)
+		}
 		if fn := directTarget(n); c.signals[fn] != nil {
 			if c.signals.value(fn) {
 				reject(n, "panicking helper requires a checked value use")

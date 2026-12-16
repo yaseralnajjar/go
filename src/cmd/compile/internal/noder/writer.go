@@ -1212,7 +1212,9 @@ func (w *writer) funcExt(obj *types2.Func) {
 			}
 			fileOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" &&
 				decl.Recv == nil && (decl.Name.Value == "Read" || decl.Name.Value == "Write" || decl.Name.Value == "errnoText")
-			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp {
+			sleep := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "time" &&
+				decl.Recv == nil && decl.Name.Value == "Sleep"
+			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !sleep {
 				w.p.errorf(decl, "missing function body")
 			}
 		}

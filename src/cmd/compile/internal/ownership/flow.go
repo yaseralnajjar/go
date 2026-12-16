@@ -25,9 +25,10 @@ type flowPoint struct {
 
 type flowAccess struct {
 	loan
-	call   *ir.CallExpr // possible read of this pointer argument
-	fields []byte       // possible receiver accesses during a direct method call
-	read   bool         // only the scalar value is observed, never its address
+	call      *ir.CallExpr // possible read of this pointer argument
+	fields    []byte       // possible receiver accesses during a direct method call
+	read      bool         // only the scalar value is observed, never its address
+	transient bool         // this operation cannot establish facts about a later slice header
 }
 
 type callReads func(*ir.CallExpr, *ir.Name) bool
@@ -185,6 +186,7 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 				if g.forward == nil {
 					use.call = readCall(x, parent)
 				} else if g.reads != nil {
+					use.transient = x.Type().IsSlice() && transientSliceUse(x, parent, grand)
 					if call := readCall(x, parent); call != nil {
 						use.read = g.reads(call, x)
 					}

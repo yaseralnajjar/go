@@ -7,6 +7,7 @@ package ownership
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 // The target of the call is a newly declared slot or an isolated
@@ -25,13 +26,42 @@ func checkedAcquisition(b *ir.BlockStmt) bool {
 	}
 	as, ok := b.List[0].(*ir.AssignStmt)
 	guard, yes := b.List[1].(*ir.IfStmt)
-	if !ok || !yes || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) == 0 || guard.Body[len(guard.Body)-1].Op() != ir.ORETURN {
+	if !ok || !yes || as.Op() != ir.OAS {
 		return false
 	}
 	slot, ok := as.X.(*ir.Name)
-	if !ok || slot.Class != ir.PAUTO || !pointer(slot.Type()) || !slot.AutoTemp() && slot.Defn != as || directTarget(as.Y) == nil {
+	if !ok || slot.Class != ir.PAUTO || !pointer(slot.Type()) || !slot.AutoTemp() && slot.Defn != as {
+		return false
+	}
+	fn := directTarget(as.Y)
+	if fn == nil || !freshPointerType(fn.Type()) || !types.Identical(slot.Type(), fn.Type().Result(0).Type) {
+		return false
+	}
+	call := as.Y.(*ir.CallExpr)
+	if call.Fun != fn.Nname || call.GoDefer || !types.Identical(call.Type(), slot.Type()) {
 		return false
 	}
 	test, ok := guard.Cond.(*ir.BinaryExpr)
-	return ok && test.Op() == ir.OEQ && len(test.Init()) == 0 && test.X == as.X && ir.IsNil(test.Y)
+	return ok && test.Op() == ir.OEQ && len(test.Init()) == 0 && test.X == slot && ir.IsNil(test.Y) &&
+		failureExit(guard, func(n ir.Node) bool { return n == slot })
+}
+
+// A fallible call initializes its destinations only along the success
+// edge. No operation on the failure edge may observe or release a result
+// slot, even as a hidden operand of another operation. Older temporaries
+// from a parallel assignment are checked separately by the rollback audit.
+func failureExit(guard *ir.IfStmt, unavailable func(ir.Node) bool) bool {
+	if len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) == 0 || guard.Body[len(guard.Body)-1].Op() != ir.ORETURN {
+		return false
+	}
+	var invalid func(ir.Node) bool
+	invalid = func(n ir.Node) bool {
+		return unavailable(n) || ir.DoChildrenWithHidden(n, invalid)
+	}
+	for _, stmt := range guard.Body {
+		if invalid(stmt) {
+			return false
+		}
+	}
+	return true
 }

@@ -28,7 +28,8 @@ func localShape(fn *ir.Func) bool {
 
 // Direct generic calls invoke the shape with a dictionary. The reader
 // also emits a concrete wrapper for uses as a function value, even if
-// none exist. Such a wrapper is not an unprotected caller. Omit it
+// none exist. An unused wrapper must not introduce an unprotected
+// caller. The handler can live several calls above the shape. Omit it
 // before planning failure edges only when the entire package has no
 // reference, including hidden operands. Keep every addressable wrapper.
 func discardUnusedRecoveryWrappers(pkg *ir.Package, handlers recoverySites) {
@@ -36,11 +37,16 @@ func discardUnusedRecoveryWrappers(pkg *ir.Package, handlers recoverySites) {
 		return
 	}
 	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
-		if fn.Sym().Pkg != types.LocalPkg || types.IsExported(fn.Sym().Name) || fn.Type().NumResults() != 1 || len(fn.Body) != 1 {
+		if fn.Sym().Pkg != types.LocalPkg || types.IsExported(fn.Sym().Name) {
 			return false
 		}
-		target := directTarget(singleReturn(fn.Body[0]))
-		return target != nil && localShape(target) && privateHelper(target) && ir.Any(target, func(n ir.Node) bool { return handlers.source[n] })
+		// The reader emits a bare call, a return or a sequence of
+		// assignments depending on the result count. Only the edge
+		// to the private shape matters for an unreferenced wrapper.
+		return ir.Any(fn, func(n ir.Node) bool {
+			target := directTarget(n)
+			return target != nil && target.Type().NumResults() == fn.Type().NumResults() && localShape(target) && privateHelper(target)
+		})
 	})
 }
 

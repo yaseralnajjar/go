@@ -34,6 +34,7 @@ type fixedAudit struct {
 	records      map[*ir.Name]*ir.AssignStmt // allocation record to initializer
 	statements   map[ir.Node]ir.Node
 	views        map[*ir.Name]viewBinding
+	selections   map[*ir.Name]*joinedLoan // rebinding among stable frame allocations
 	bufferFields map[*ir.StructKeyExpr]*ir.Name
 	stackSlices  map[*ir.Name]*ir.AssignStmt // stack sources for returned or projected views
 	moves        map[*ir.Name]*ir.Name       // destination to previous binding
@@ -158,6 +159,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		if oracle != nil {
 			a.findMoves(fn, oracle)
 		}
+		a.findSelections(fn)
 		a.findViews(fn)
 		for v, b := range pkg.OwnershipLocalBorrows[fn] {
 			if v.Type().IsSlice() && b.View == nil && (a.views[v].owner != b.Root || a.stackSlices[b.Root] == nil && !borrowedSliceParam(b.Root)) {

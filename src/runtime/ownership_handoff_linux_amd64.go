@@ -31,6 +31,7 @@ const (
 	ownershipSelecting
 	ownershipSelectedSend
 	ownershipSelectedRecv
+	ownershipSleeping
 	ownershipComputing // queued independently, with no channel operation in flight
 )
 
@@ -59,6 +60,7 @@ type ownershipScheduler struct {
 	selectState uint64 // accessed on the primary M only
 	selectors   ownershipSelectorQueue
 	mainSelect  ownershipSelection
+	timers      ownershipTimers
 }
 
 type ownershipChannel struct {
@@ -635,6 +637,12 @@ func ownershipSchedule() {
 		if head == tail {
 			head, tail, finished = 0, 0, 0
 			gp = ownershipNext()
+			if h.timers.root != 0 {
+				ownershipWakeTimers(gp == nil)
+				if gp == nil {
+					gp = ownershipNext()
+				}
+			}
 		} else {
 			gp = pending[head%ownershipBatchSize]
 			pending[head%ownershipBatchSize] = nil
@@ -781,7 +789,7 @@ func ownershipSchedule() {
 			}
 			atomic.Store(ownershipStatus(gp), _Gwaiting)
 		} else {
-			if own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
+			if own.state != ownershipSleeping && own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
 				ownershipFatal()
 			}
 			atomic.Store(ownershipStatus(gp), _Gwaiting)
@@ -797,6 +805,9 @@ func ownershipSchedule() {
 	}
 
 	ownershipStopThreads()
+
+	// Discard the timer heap before resuming the cancelled frames.
+	h.timers = ownershipTimers{}
 
 	// First detach all waiters. Matched workers are already runnable and
 	// must not be published twice. A queued but unstarted G has no owners.
@@ -1049,7 +1060,7 @@ func ownershipWaitCancel(gp *g, state uint8, channel uint32) {
 	if gp != &ownershipMainG {
 		w = &ownershipWorkerAt(gp.goid - 1).wait
 	}
-	if state == ownershipMatched || state == ownershipSelecting || state == ownershipComputing {
+	if state == ownershipSleeping || state == ownershipMatched || state == ownershipSelecting || state == ownershipComputing {
 		if !ownershipWaitNodeOK(&w.link, nil) || w.link.next != nil || w.link.prev != nil {
 			ownershipFatal()
 		}

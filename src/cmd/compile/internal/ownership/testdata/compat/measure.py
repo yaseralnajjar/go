@@ -1394,6 +1394,99 @@ cases = {
         }""",
         "check()",
     ),
+    "time.Duration": (
+        "time",
+        """func check(d time.Duration) bool {
+            if d.Nanoseconds()!=-1251789 || d.Microseconds()!=-1251 || d.Milliseconds()!=-1{return false}
+            time.Sleep(d)
+            time.Sleep(time.Microsecond)
+            return time.Hour/time.Minute==60 && 60*time.Second==time.Minute
+        }""",
+        "check(-1251789*time.Nanosecond)",
+    ),
+    "cmp.Less in fallible generic factory": (
+        "cmp",
+        """type Count int
+        func cell[T ~int](v T)*T{
+            if cmp.Less(v,T(0)){panic(1)}
+            return new(v)
+        }
+        func read(n Count)(r Count){
+            defer func(){if recover()!=nil{r=-1}}()
+            p:=cell(n)
+            return *p
+        }""",
+        "read(42)==42 && read(-2)==-1",
+    ),
+    "slices.Index with guarded generic results": (
+        "slices",
+        """type Count int
+        func locate[T ~int](keys []T,v T)(int,T){
+            i:=slices.Index(keys,v)
+            if i<0{panic(1)}
+            return i,v
+        }
+        func find(v Count)(pos int,found Count){
+            defer func(){if recover()!=nil{pos=-1}}()
+            keys:=[]Count{7,42,10}
+            pos,found=locate(keys,v)
+            return
+        }
+        func check()bool{
+            i,x:=find(42)
+            j,y:=find(99)
+            return i==1&&x==42&&j== -1&&y==0
+        }""",
+        "check()",
+    ),
+    "slices.Reverse with successive borrowers": (
+        "slices",
+        """func reverse(flip bool)bool{
+            a:=[]int{1,2,3}
+            b:=[]int{5,6}
+            p:=a
+            if flip{p=b}
+            slices.Reverse(p)
+            q:=b
+            if flip{q=a}
+            slices.Reverse(q)
+            return a[0]==3&&a[2]==1&&b[0]==6&&b[1]==5
+        }""",
+        "reverse(true)&&reverse(false)",
+    ),
+    "xxhash.Sum64 with a changing header": (
+        "github.com/cespare/xxhash/v2",
+        """func sum()uint64{
+            a:=[]byte{97}
+            b:=[]byte{97,98,99}
+            var s []byte
+            var h uint64
+            for i:=range 2{
+                if i==0{s=a}else{s=b}
+                h^=xxhash.Sum64(s)
+            }
+            return h
+        }""",
+        "sum()==0xd24ec4f1a98c6e5b^0x44bc2cf5ad770999",
+    ),
+    "strings.Join on a package string table": (
+        "strings",
+        """var parts=[]string{"north",2:"south"}
+        func route()bool{
+            s:=strings.Join(parts,"/")
+            return s=="north//south"
+        }""",
+        "route()",
+    ),
+    "strings.EqualFold with static names": (
+        "strings",
+        """var names=[...]string{"Delta","Σ","K"}
+        func lookup(s string)int{
+            for i,w:=range names{if strings.EqualFold(w,s){return i}}
+            return -1
+        }""",
+        'lookup("delta")==0&&lookup("ς")==1&&lookup("K")==2&&lookup("no")== -1',
+    ),
     "uuid.MustParse": (
         "github.com/google/uuid", "",
         'uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8") == uuid.NameSpaceDNS',
@@ -1473,7 +1566,7 @@ def main():
                 report[source.parent.name] = compare(fork, official, source, app, env)
             # Compare ordinary code and debug information for APIs outside
             # the checked standard library subsets.
-            for name in ("typedatomic.go", "typedsync.go", "joinederrors.go", "byteio.go", "rawfile.go"):
+            for name in ("typedatomic.go", "typedsync.go", "joinederrors.go", "byteio.go", "rawfile.go", "timefmt.go"):
                 source = here / name
                 stock = check(official, source, app, dict(env, GOCACHE=str(root / "stock-cache")))
                 ordinary = check(fork, source, app, dict(env, GOCACHE=str(root / "fork-cache")))
@@ -1489,6 +1582,8 @@ def main():
                 source.write_text(f'package main\nimport "{package}"\n{declarations}\n'
                                   f'func main() {{if {predicate} {{println("ok")}}}}\n')
                 report[name] = compare(fork, official, source, app, env)
+            report["time.Sleep with forwarded slice"] = compare(
+                fork, official, here / "sleep.go", app, env)
             report["io.Copy with file descriptors"] = compare(
                 fork, official, here / "filecopy.go", app, env)
             report["errors.Is with system and file system errors"] = compare(

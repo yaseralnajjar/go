@@ -235,6 +235,18 @@ At `2549d0b6`, a differential check generated 36 acyclic call graphs. Ten progra
 
 The million-replacement benchmark uses a 2 KiB local array. Across 25 alternating samples, median whole-process time was 3.23 ms for ordinary Go and 2.15 ms for ownership mode. The corresponding p95 times were 4.28 and 2.28 ms, and median compilation took 6.02 and 6.11 ms. The checked binary used one stack mapping for the whole run.
 
+### Sleep and cancellation
+
+A positive [time.Sleep](sleep.go) computes one absolute deadline from CLOCK_MONOTONIC. The sum of two positive signed 64-bit counts fits in an unsigned 64-bit word. Retrying clock_nanosleep after an interruption uses the same deadline. A nonpositive duration returns without reading the clock. A program without scheduled workers waits directly in the calling thread.
+
+With scheduled workers, main and a worker can each suspend at a direct call. A [binary heap](../../../../runtime/ownership_timer_linux_amd64.go) orders sleepers by deadline. The scheduler thread owns it. A parallel worker yields before modifying it, just as it does before entering a channel wait queue. Between batches the scheduler publishes every sleeper due at the time of the clock check. It blocks for the next deadline only when there is no runnable work.
+
+Each suspended call stores its deadline in the scalar mailbox word. The heap itself contains only integer IDs. Main provides the root cell. The worker directory provides one more cell for every possible sleeper. A cell may name a different worker from the one that supplies its storage, so retirement cannot release individual cells. When the final worker retires, only main can remain asleep and its cell stays valid. Insertion and removal take logarithmic time and require no allocation per call.
+
+On shutdown the scheduler discards the heap before resuming cancelled workers into the same cleanup paths used by channel waits. A resumed wait must preserve its cancellation state until the scheduler verifies termination. The [shutdown test](sleep_linux_amd64_test.go) verifies that 65 workers holding distinct owners release them exactly once without waiting for the maximum duration.
+
+The [linker](../../../link/internal/ld/ownershipfile.go) checks calls to private clock and timer operations. It rejects blocking sleep wrappers in a scheduled program, including ones reached through a helper. A sleeping worker must be able to return directly to cleanup. A blocking file operation could prevent servicing deadlines, so the linker also excludes that combination.
+
 ### Native goroutine dispatch
 
 On Linux/amd64, the large-stack launcher now dispatches a runnable G from g0 and receives control again when the G parks or finishes. Dispatch checks the saved SP against the descriptor's current stack bounds and binds the G to the thread. Park saves a runnable G's continuation on its descriptor, detaches it, and resumes g0. A completed G must have unwound to its launch frame. The runtime can reclaim the stack of a completed G or a never-started, detached G. A suspended runnable G keeps its mapping. The large-stack entry uses this path even when the program has no worker. [Launcher](../../../../runtime/ownership_main_linux_amd64.s) · [Native switch](../../../../runtime/ownership_switch_linux_amd64.s)

@@ -345,7 +345,7 @@ func TestJoinedSliceReject(t *testing.T) {
 		{"range header", "s=a;for i:=range s{s=b;s[i]=1}"},
 		{"empty", "if flag{s=a}else if len(b)>0{s=b};touch(s)"},
 		{"later_header", "if flag{s=a}else{s=b};if len(s)>2{s=b;s[2]=1}"},
-		{"loop_header", "for i:=range 2{if i==0{s=a}else{s=b};touch(s)}"},
+		{"loop_header", "for i:=range 2{if i==0{s=a}else{s=b};if len(s)>2{touch(s);s=b;s[2]=9}}"},
 		{"growth", "if flag{s=a}else{s=b};a=append(a,9);touch(s)"},
 		{"range_growth", "if flag{s=a}else{s=b};for _,v:=range s{b=append(b,v)}"},
 		{"alias", "t:=a;if flag{s=a}else{s=b};touch(t);touch(s)"},
@@ -523,6 +523,172 @@ func TestIterationLoanReject(t *testing.T) {
 				println(*a,*b,len(x),len(y))
 			}`)
 			rejectJoined(t, dir, tc.body, "ownership:")
+		})
+	}
+}
+
+// A completed call can modify the elements but cannot change the
+// caller's header. The next binding need not have the same length.
+func TestRebindAfterCall(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"branch", `s=a;touch(s);if flip{s=b};touch(s);return a[0]*10+b[0]`},
+		{"loop", `for i:=range 2{if i==0||!flip{s=a}else{s=b};touch(s)};return a[0]*10+b[0]`},
+		{"import", `s=a;leaf.Touch(s);if flip{s=b};leaf.Touch(s);return a[0]*10+b[0]`},
+		{"result", `s=a;if leaf.Bump(s)!=2{return 0};if flip{s=b};if leaf.Bump(s)==0{return 0};return a[0]*10+b[0]`},
+		{"backedge", `s=a;for i:=range 2{touch(s);if flip&&i==0{s=b;continue};s=a};return a[0]*10+b[0]`},
+		{"clear", `s=a;clear(s);touch(s);touch(s);if flip{s=b};touch(s);return a[0]*10+b[0]`},
+		{"end", `s=a;touch(s);a[1]=7;if flip{s=b}else{s=a};touch(s);return a[0]*10+b[0]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func Touch(s []int){if len(s)>0{s[0]++}}
+func Bump(s []int)int{if len(s)==0{return 0};s[0]++;return s[0]}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func touch(s []int){leaf.Touch(s)}
+func test(flip bool)int{
+ a:=[]int{1,2,3}
+ b:=[]int{4}
+ var s []int
+ `+tc.body+`
+}
+func main(){if test(true)==25&&test(false)==34{println("ok")}}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRebindRetainsConflict(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"read after write", "s=a;touch(s);a[0]++;if flag{s=b};touch(s)"},
+		{"append", "s=a;touch(s);a=append(a,4);if flag{s=b};touch(s)"},
+		{"length before call", "s=a;if len(s)>2{touch(s);s=b;s[2]++}"},
+		{"saved length", "s=a;n:=len(s);touch(s);s=b;if n>2{s[2]++}"},
+		{"range before call", "s=a;for i:=range s{touch(s);s=b;s[i]++}"},
+		{"hidden range use", "s=a;for _,v:=range s{touch(s);s=b;a=append(a,v)}"},
+		{"later use after clear", "s=a;if len(s)>2{clear(s);s=b;s[2]++}"},
+		{"exclusive", "s=a;touch(s);if flag{s=b};both(a,s)"},
+		{"deferred", "s=a;defer touch(s);s=b;touch(s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func touch(s []int){if len(s)>0{s[0]++}}
+func both(a,b []int){touch(a);touch(b)}
+func test(flag bool){
+ a:=[]int{1,2,3}
+ b:=[]int{4}
+ var s []int
+ `+tc.body+`
+}
+func main(){test(true)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestSuccessiveLoans(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"slice", "p:=a;if flag{p=b};touch(p);q:=a;if !flag{q=b};touch(q)"},
+		{"slots", "p:=&x;if flag{p=&y};*p++;q:=&x;if !flag{q=&y};*q++"},
+		{"alternating", "var p []int;var q []int;for range 3{if flag{p=a}else{p=b};touch(p);if flag{q=b}else{q=a};touch(q)}"},
+		{"branch", "p:=&x;if flag{p=&y};if len(a)>0{add(p,2);q:=&x;if !flag{q=&y};add(q,1)}else{add(p,3)}"},
+		{"disjoint arms", "p:=a;if flag{p=b};q:=a;if !flag{q=b};touch(q);if x>0{p=b}else{p=a};touch(p)"},
+		{"grow", "p:=a;if flag{p=b};touch(p);a=append(a,9);q:=b;if flag{q=a};touch(q)"},
+		{"fields", "d:=new(pair);p:=&d.x;if flag{p=&d.y};*p++;q:=&d.y;if flag{q=&d.x};*q++;x=d.x;y=d.y"},
+		{"elements", "p:=&a[0];if flag{p=&a[1]};*p++;q:=&a[1];if flag{q=&a[0]};*q++"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", sequenceProgram(tc.body))
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				compareAppendOutput(t, dir, flags...)
+			}
+		})
+	}
+}
+
+func sequenceProgram(body string) string {
+	return loanHelpers + `
+type pair struct{x,y int}
+func touch(s []int){if len(s)>0{s[0]++}}
+func test(flag bool){
+ x:=1;y:=2
+ a:=[]int{3,4};b:=[]int{5}
+ ` + body + `
+ println(x,y,a[0],a[1],b[0])
+}
+func main(){test(true);test(false)}`
+}
+
+func TestSuccessiveLoanOverlap(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"slice", "p:=a;if flag{p=b};q:=b;if !flag{q=a};touch(p);touch(q)"},
+		{"slots", "p:=&x;if flag{p=&y};q:=&y;if !flag{q=&x};*p++;*q++"},
+		{"branch", "p:=a;if flag{p=b};if x>0{q:=a;if flag{q=b};touch(q)};touch(p)"},
+		{"backedge", "p:=a;if flag{p=b};for range 3{touch(p);q:=a;if flag{q=b};touch(q)}"},
+		{"range", "p:=a;if flag{p=b};for _,v:=range p{q:=b;if flag{q=a};touch(q);x+=v}"},
+		{"old borrow", "q:=a;p:=a;if flag{p=b};touch(q);touch(p)"},
+		{"capture", "p:=&x;if flag{p=&y};q:=&y;if !flag{q=&x};f:=func(){*p++};f();*q++"},
+		{"stale after append", "p:=a;if flag{p=b};q:=b;if flag{q=a};a=append(a,7);touch(q);touch(p)"},
+		{"hidden", "z:=a[:];p:=a;if flag{p=b};touch(p);q:=a;if flag{q=b};touch(z);touch(q)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", sequenceProgram(tc.body))
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestFrameSelections(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"short", "p:=a;if flag{p=b};touch(p);q:=a;if !flag{q=b};touch(q)"},
+		{"local", "for i:=range 2{p:=a;if i==0{p=b};touch(p)}"},
+		{"rebind", "p:=a;touch(p);if flag{p=b};touch(p)"},
+		{"empty", "var p []int;if flag{p=b}else{p=a};clear(p);p=b;touch(p)"},
+		{"early exit", "p:=a;if flag{p=b};touch(p);if flag{return b[0]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", frameSelection(tc.body))
+			for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}} {
+				compareAppendOutput(t, dir, flags...)
+			}
+		})
+	}
+}
+
+func frameSelection(body string) string {
+	return `package main
+//go:noinline
+func touch(p []int){if len(p)>0{p[0]++}}
+func run(flag bool)int{
+ a:=make([]int,8193)
+ b:=make([]int,10241)
+ a[0]=3;b[0]=5
+ ` + body + `
+ return a[0]*10+b[0]
+}
+func main(){println(run(true),run(false))}`
+}
+
+func TestFrameSelectionReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"alias", "p:=a;if flag{p=b};q:=a;if !flag{q=b};touch(p);touch(q)"},
+		{"growth", "p:=a;if flag{p=b};a=append(a,7);touch(p)"},
+		{"old capacity", "p:=b;if len(p)>10000{touch(p);p=a;p[10000]=1}"},
+		{"short root", "p:=a;if flag{c:=make([]int,10001);p=c};touch(p)"},
+		{"carry", "p:=a;for range 2{c:=make([]int,10001);p=c;touch(p)};touch(p)"},
+		{"element", "q:=&a[0];p:=a;if flag{p=b};*q++;touch(p)"},
+		{"saved range", "p:=a;if flag{p=b};for i:=range p{p=a;p[i]=0}"},
+		{"capture", "p:=a;if flag{p=b};defer touch(p)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", frameSelection(tc.body))
+			rejectProfiles(t, dir)
 		})
 	}
 }

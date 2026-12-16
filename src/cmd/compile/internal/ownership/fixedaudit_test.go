@@ -807,3 +807,60 @@ func FuzzFrameUnwind(f *testing.F) {
 		}
 	})
 }
+
+// Start at the point where both fresh acquisitions have been certified.
+// The late audit has to rediscover all of the selector's bindings from
+// the body even if an earlier compiler pass changed just one operand.
+func TestFrameSelectionAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.selection", "selection")
+	typ := types.NewSlice(types.Types[types.TINT])
+	for _, name := range []string{"valid", "early", "missing", "growth", "alias", "capture address", "stale length", "lost binding", "borrower escapes", "outlives"} {
+		t.Run(name, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
+			slot := func(name string) (*ir.Name, *ir.AssignStmt) {
+				x := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+				x.Class, x.Curfn = ir.PAUTO, fn
+				as := ir.NewAssignStmt(pos, x, nil)
+				as.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, x)})
+				fn.Dcl = append(fn.Dcl, x)
+				return x, as
+			}
+			a, left := slot("a")
+			b, right := slot("b")
+			x, decl := slot("x")
+			first := ir.NewAssignStmt(pos, x, a)
+			second := ir.NewAssignStmt(pos, x, b)
+			use := ir.NewUnaryExpr(pos, ir.OCLEAR, x)
+			fn.Body = ir.Nodes{left, right, decl, first, use, second, ir.NewUnaryExpr(pos, ir.OCLEAR, x)}
+			audit := fixedAudit{owners: map[*ir.Name]frameOwner{a: {def: left}, b: {def: right}}}
+			switch name {
+			case "early":
+				audit.early = map[ir.Node]*ir.Name{ir.NewBlockStmt(pos, nil): a}
+			case "missing":
+				delete(audit.owners, b)
+			case "growth":
+				fn.Body[4] = ir.NewAssignStmt(pos, a, ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{a, ir.NewInt(pos, 1)}))
+			case "alias":
+				other, _ := slot("other")
+				fn.Body[4] = ir.NewAssignStmt(pos, other, a)
+			case "capture address":
+				b.SetAddrtaken(true)
+			case "stale length":
+				fn.Body[4] = ir.NewUnaryExpr(pos, ir.OLEN, x)
+			case "lost binding":
+				fn.Body[3] = ir.NewBlockStmt(pos, nil)
+			case "borrower escapes":
+				fn.Body[4] = ir.NewReturnStmt(pos, ir.Nodes{x})
+			case "outlives":
+				fn.Body = ir.Nodes{left, decl, first, ir.NewBlockStmt(pos, ir.Nodes{right, second}), use}
+			}
+			audit.findSelections(fn)
+			want := name == "valid"
+			if audit.viewSource(a, first) != want || audit.viewSource(b, second) != want || audit.viewSource(b, first) || audit.viewSource(a, second) {
+				t.Fatalf("reconstructed selections %v, want valid=%t", audit.selections, want)
+			}
+		})
+	}
+}

@@ -17,49 +17,80 @@ func (ctxt *Link) ownershipCanPark() bool {
 	return ownershipUserStacks() || wait != 0 && ctxt.loader.AttrReachable(wait)
 }
 
-// Check the exact sequence of file runtime calls in each reachable
-// wrapper. The raw operations must follow the wait and pass through the
-// result check. checkOwnershipGoroutine separately excludes workers,
-// including calls through imported wrappers.
-type ownershipFiles struct {
+// ownershipPaths checks direct calls to private runtime operations in
+// relocation order. Each reachable caller must consume its whole list.
+type ownershipPaths struct {
+	ldr     *loader.Loader
+	kind    string
 	private map[loader.Sym]bool
 	calls   map[loader.Sym][]loader.Sym
 }
 
-func (ctxt *Link) ownershipFilePaths() ownershipFiles {
-	ldr := ctxt.loader
-	files := ownershipFiles{make(map[loader.Sym]bool), make(map[loader.Sym][]loader.Sym)}
-	park := ldr.Lookup("runtime.ownershipPark", sym.SymVerABIInternal)
-	add := func(caller string, targets ...string) {
-		fn := ldr.Lookup(caller, sym.SymVerABIInternal)
-		for _, name := range targets {
-			abi := sym.SymVerABIInternal
-			if name == "runtime.rt_sigaction" {
-				abi = sym.SymVerABI0
-			}
-			target := ldr.Lookup(name, abi)
-			if target != 0 && target != park {
-				files.private[target] = true
-			}
-			if fn != 0 && ldr.AttrReachable(fn) {
-				if target == 0 {
-					Exitf("ownership: missing file operation %s in %s", name, caller)
-				}
-				files.calls[fn] = append(files.calls[fn], target)
-			}
-		}
-	}
-	add("syscall.Read", "runtime.ownershipReadFD")
-	add("syscall.Write", "runtime.ownershipWriteFD")
-	add("syscall.errnoText", "runtime.ownershipErrnoText")
-	add("runtime.ownershipReadFD", "runtime.ownershipWaitFile", "runtime.ownershipSysRead", "runtime.ownershipFileResult")
-	add("runtime.ownershipWriteFD", "runtime.ownershipWaitFile", "runtime.rt_sigaction", "runtime.ownershipSysWrite", "runtime.ownershipFileResult")
-	add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
-	add("runtime.ownershipWaitFile", "runtime.ownershipPark")
-	return files
+func (ctxt *Link) ownershipPaths(kind string) ownershipPaths {
+	return ownershipPaths{ldr: ctxt.loader, kind: kind, private: make(map[loader.Sym]bool), calls: make(map[loader.Sym][]loader.Sym)}
 }
 
-func (f ownershipFiles) consume(from, to loader.Sym) bool {
+func (p ownershipPaths) add(caller string, targets ...string) {
+	ldr := p.ldr
+	fn := ldr.Lookup(caller, sym.SymVerABIInternal)
+	for _, name := range targets {
+		abi := sym.SymVerABIInternal
+		if name == "runtime.rt_sigaction" {
+			abi = sym.SymVerABI0
+		}
+		target := ldr.Lookup(name, abi)
+		if target != 0 && name != "runtime.ownershipPark" {
+			p.private[target] = true
+		}
+		if fn != 0 && ldr.AttrReachable(fn) {
+			if target == 0 {
+				Exitf("ownership: missing %s operation %s in %s", p.kind, name, caller)
+			}
+			p.calls[fn] = append(p.calls[fn], target)
+		}
+	}
+}
+
+func (p ownershipPaths) finish() {
+	for fn, remaining := range p.calls {
+		if len(remaining) > 0 {
+			Exitf("ownership: missing %s operation %s in %s", p.kind, p.ldr.SymName(remaining[0]), p.ldr.SymName(fn))
+		}
+	}
+}
+
+// Check the exact sequence of file runtime calls in each reachable
+// wrapper. The raw operations must follow the wait and pass through the
+// result check. checkOwnershipGoroutine separately excludes workers,
+// including calls through imported wrappers.
+func (ctxt *Link) ownershipFilePaths() ownershipPaths {
+	p := ctxt.ownershipPaths("file")
+	p.add("syscall.Read", "runtime.ownershipReadFD")
+	p.add("syscall.Write", "runtime.ownershipWriteFD")
+	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
+	p.add("runtime.ownershipReadFD", "runtime.ownershipWaitFile", "runtime.ownershipSysRead", "runtime.ownershipFileResult")
+	p.add("runtime.ownershipWriteFD", "runtime.ownershipWaitFile", "runtime.rt_sigaction", "runtime.ownershipSysWrite", "runtime.ownershipFileResult")
+	p.add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
+	p.add("runtime.ownershipWaitFile", "runtime.ownershipPark")
+	return p
+}
+
+// Clock access is private to the checked delay and timer transitions.
+// The scheduler can wait for a deadline, but the blocking time.Sleep
+// wrapper must never run while another goroutine can make progress.
+func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
+	p := ctxt.ownershipPaths("timer")
+	p.add("time.Sleep", "runtime.ownershipDelay")
+	p.add("runtime.ownershipDelay", "runtime.ownershipNow", "runtime.ownershipWaitUntil")
+	p.add("runtime.ownershipNow", "runtime.ownershipClock")
+	p.add("runtime.ownershipWaitUntil", "runtime.ownershipClockSleep")
+	p.add("runtime.ownershipSleep", "runtime.ownershipNow", "runtime.ownershipSetTimer")
+	p.add("runtime.ownershipSchedule", "runtime.ownershipWakeTimers")
+	p.add("runtime.ownershipWakeTimers", "runtime.ownershipWaitUntil", "runtime.ownershipNow", "runtime.ownershipPopTimer")
+	return p
+}
+
+func (f ownershipPaths) consume(from, to loader.Sym) bool {
 	want := f.calls[from]
 	if len(want) == 0 || want[0] != to {
 		return false

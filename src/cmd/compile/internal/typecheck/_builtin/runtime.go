@@ -376,6 +376,8 @@ func ownershipWriteFD(fd int, p []byte, errors string) (int, string, string)
 func ownershipMutexLock(state *uint32)
 func ownershipMutexUnlock(state *uint32)
 func ownershipCompute() bool
+func ownershipDelay(ns int64)
+func ownershipSleep(ns int64) bool
 func ownershipSpawnChild(tag, ordinal int) bool
 func ownershipTakeString(b []byte, storage *any) string
 func ownershipTakePointer(src []any) any

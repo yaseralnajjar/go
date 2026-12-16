@@ -124,6 +124,10 @@ func UsesPackageState(fn *ir.Func) bool {
 		if x, ok := n.(*ir.Name); ok {
 			if x.Op() == ir.ONAME && x.Class == ir.PEXTERN {
 				switch {
+				case textTableType(x.Type()):
+					if !textTableUse(fn, x, parent, grand, true) {
+						reject(n, "package string table requires a read-only access")
+					}
 				case published[x] && packageValue(x):
 					return false
 				case atomicGlobal(x):

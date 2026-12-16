@@ -133,12 +133,18 @@ func listBinding(as *ir.AssignStmt, v ir.Node) bool {
 // Check every reference, including hidden operands. In particular, no
 // element address, mutable destination or captured header can escape.
 func checkStringLists(fn *ir.Func, growing map[*ir.Name]*ir.Name) {
-	if !slices.ContainsFunc(fn.Dcl, func(x *ir.Name) bool { return stringList(x.Type()) }) {
-		return
-	}
 	var visit func(ir.Node, ir.Node, ir.Node) bool
 	visit = func(n, parent, grand ir.Node) bool {
-		if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && stringList(x.Type()) && !ir.IsBlank(x) {
+		if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && !ir.IsBlank(x) {
+			if x.Class == ir.PEXTERN && textTableType(x.Type()) {
+				if !textTableUse(fn, x, parent, grand, false) {
+					reject(x, "package string table requires a read-only access")
+				}
+				return false
+			}
+			if !stringList(x.Type()) {
+				return false
+			}
 			if x.Curfn != fn || x.IsClosureVar() || x.Addrtaken() || !listUse(x, parent, grand, growing) {
 				reject(x, "string list requires a read-only local or parameter")
 			}
@@ -174,7 +180,7 @@ func copyListElements(fn *ir.Func) {
 			return
 		}
 		idx, ok := (*v).(*ir.IndexExpr)
-		if ok && idx.Op() == ir.OINDEX && stringList(idx.X.Type()) && len(idx.Init()) == 0 {
+		if ok && idx.Op() == ir.OINDEX && stringList(idx.X.Type()) && !textTable(idx.X) && len(idx.Init()) == 0 {
 			*v = copyString(idx)
 		}
 	})
@@ -297,6 +303,11 @@ func (c *checker) listArgument(n *ir.CallExpr, fn *ir.Func, i int, deferred bool
 	if deferred || n.GoDefer || directTarget(n) != fn || len(a.Init()) != 0 ||
 		!c.functions[fn] && !readsParam(typecheck.Target.OwnershipSummaries[fn].ReadOnly, i) {
 		reject(a, "string list requires an immediate checked read-only call")
+		return
+	}
+	if textTable(a) {
+		// The late table audit checks the final read-only summary.
+		n.NoInline = true
 		return
 	}
 	switch a.Op() {

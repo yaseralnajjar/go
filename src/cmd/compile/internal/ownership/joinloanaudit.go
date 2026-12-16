@@ -106,7 +106,7 @@ func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origi
 
 // A length fact for one header must never reach a use of a
 // different header under the same name. Walk back from all bindings
-// to exclude any earlier observation, including one across a backedge.
+// to exclude any earlier bounds fact, including one across a backedge.
 // A declaration starts with no length facts from a prior iteration.
 func (plan *joinedLoan) stableAfterUse(f *forwardFlow, x *ir.Name) bool {
 	var work []*flowPoint
@@ -129,7 +129,7 @@ func (plan *joinedLoan) stableAfterUse(f *forwardFlow, x *ir.Name) bool {
 		}
 		if plan.sources[as].root == nil {
 			for _, use := range p.uses {
-				if use.root == x {
+				if use.root == x && !use.transient {
 					return false
 				}
 			}

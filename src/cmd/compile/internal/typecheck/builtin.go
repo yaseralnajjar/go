@@ -320,17 +320,19 @@ var runtimeDecls = [...]struct {
 	{"ownershipMutexLock", funcTag, 207},
 	{"ownershipMutexUnlock", funcTag, 207},
 	{"ownershipCompute", funcTag, 208},
-	{"ownershipSpawnChild", funcTag, 209},
-	{"ownershipTakeString", funcTag, 210},
-	{"ownershipTakePointer", funcTag, 211},
-	{"ownershipSwapPointers", funcTag, 212},
-	{"ownershipStoreString", funcTag, 213},
-	{"ownershipFreeList", funcTag, 214},
+	{"ownershipDelay", funcTag, 23},
+	{"ownershipSleep", funcTag, 209},
+	{"ownershipSpawnChild", funcTag, 210},
+	{"ownershipTakeString", funcTag, 211},
+	{"ownershipTakePointer", funcTag, 212},
+	{"ownershipSwapPointers", funcTag, 213},
+	{"ownershipStoreString", funcTag, 214},
+	{"ownershipFreeList", funcTag, 215},
 	{"KeepAlive", funcTag, 11},
 }
 
 func runtimeTypes() []*types.Type {
-	var typs [215]*types.Type
+	var typs [216]*types.Type
 	typs[0] = types.ByteType
 	typs[1] = types.NewPtr(typs[0])
 	typs[2] = types.Types[types.TANY]
@@ -540,12 +542,13 @@ func runtimeTypes() []*types.Type {
 	typs[206] = types.NewPtr(typs[67])
 	typs[207] = newSig(params(typs[206]), nil)
 	typs[208] = newSig(nil, params(typs[6]))
-	typs[209] = newSig(params(typs[13], typs[13]), params(typs[6]))
-	typs[210] = newSig(params(typs[42], typs[3]), params(typs[30]))
-	typs[211] = newSig(params(typs[126]), params(typs[2]))
-	typs[212] = newSig(params(typs[126], typs[13], typs[13]), nil)
-	typs[213] = newSig(params(typs[40], typs[13], typs[30]), nil)
-	typs[214] = newSig(params(typs[40]), nil)
+	typs[209] = newSig(params(typs[22]), params(typs[6]))
+	typs[210] = newSig(params(typs[13], typs[13]), params(typs[6]))
+	typs[211] = newSig(params(typs[42], typs[3]), params(typs[30]))
+	typs[212] = newSig(params(typs[126]), params(typs[2]))
+	typs[213] = newSig(params(typs[126], typs[13], typs[13]), nil)
+	typs[214] = newSig(params(typs[40], typs[13], typs[30]), nil)
+	typs[215] = newSig(params(typs[40]), nil)
 	return typs[:]
 }
 

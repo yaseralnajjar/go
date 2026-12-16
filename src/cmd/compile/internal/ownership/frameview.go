@@ -97,13 +97,35 @@ type viewBinding struct {
 	source, first, owner *ir.Name
 }
 
+// Reconstruct selections from the certified acquisitions after escape
+// analysis. A release before block exit breaks lexical containment.
+// Require the backward proof without assuming that any call is read-only.
+func (a *fixedAudit) findSelections(fn *ir.Func) {
+	frame := make(map[*ir.Name]*ir.AssignStmt)
+	for p, owner := range a.owners {
+		if view(p.Type()) {
+			frame[p] = owner.def
+		}
+	}
+	for _, p := range a.early {
+		delete(frame, p)
+	}
+	if len(frame) == 0 {
+		return
+	}
+	plans := inferJoinedLoans(fn, nil, nil, frame)
+	if len(plans) > 0 && verifyJoinedLoans(fn, plans, func(*ir.CallExpr, *ir.Name) bool { return false }) {
+		a.selections = plans
+	}
+}
+
 // Rediscover the bindings from lowered declarations in source order.
 // No result from backward liveness is used to determine the owner.
 func (a *fixedAudit) findViews(fn *ir.Func) {
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		switch as := n.(type) {
 		case *ir.AssignStmt:
-			if dst, src := frameViewBinding(as); src != nil {
+			if dst, src := frameViewBinding(as); src != nil && a.selections[dst] == nil {
 				if bufferRecord(dst.Type()) {
 					if a.owners[src].def == nil {
 						return
@@ -162,6 +184,9 @@ func (a *fixedAudit) viewSource(n, parent ir.Node) bool {
 	as, ok := parent.(*ir.AssignStmt)
 	if !ok || as.Y != n {
 		return false
+	}
+	if x, ok := as.X.(*ir.Name); ok && a.selections[x] != nil {
+		return a.selections[x].sources[as].root == n
 	}
 	p, root := frameViewBinding(as)
 	return root != nil && a.views[p].source == root

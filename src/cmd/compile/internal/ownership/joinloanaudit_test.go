@@ -19,6 +19,8 @@ func FuzzJoinedLoans(f *testing.F) {
 	ptr := types.NewPtr(types.Types[types.TINT])
 	slice := types.NewSlice(types.Types[types.TINT])
 	f.Add([]byte{255, 1, 255, 4, 255, 2})
+	f.Add([]byte{255, 1, 255, 12, 255, 2})
+	f.Add([]byte{255, 1, 255, 4, 255, 12, 255, 2})
 	f.Add([]byte{255, 1, 255, 2, 255, 4})
 	f.Add([]byte{0, 1, 255, 4})
 	f.Add([]byte{0, 1, 0, 12, 0, 17})
@@ -75,7 +77,7 @@ func FuzzJoinedLoans(f *testing.F) {
 							access.hi = 2
 						}
 					}
-					g.access(p, flowAccess{loan: access, read: bits == 1})
+					g.access(p, flowAccess{loan: access, read: bits == 1, transient: name == x && bits == 3})
 				}
 			}
 		}
@@ -161,7 +163,7 @@ func selectionModel(b []byte) (safe, stable bool) {
 			continue
 		}
 		bit := uint64(1) << i
-		if uses&bit != 0 && reaches[i]&rebinds != 0 {
+		if uses&bit != 0 && flags&12 != 12 && reaches[i]&rebinds != 0 {
 			stable = false
 		}
 		for source := 1; source <= 3; source++ {
@@ -182,4 +184,48 @@ func selectionModel(b []byte) (safe, stable bool) {
 		}
 	}
 	return safe, stable
+}
+
+// Use a bit matrix to compute all connected borrowers independently
+// of the work list used by the checker. A missing plan in any connected
+// component must make that whole component unavailable.
+func FuzzLoanPeers(f *testing.F) {
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7})
+	f.Add([]byte{129, 2, 3, 4, 5, 6, 7, 0})
+	f.Add([]byte{128, 1, 2, 3, 0, 3, 3, 3})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		n := min(len(b), 32)
+		var names [32]ir.Name
+		var reach [32]uint32
+		var missing uint32
+		peers := make(loanPeers)
+		plans := make(map[*ir.Name]*joinedLoan)
+		for i, c := range b[:n] {
+			x := &names[i]
+			if c&128 != 0 {
+				missing |= 1 << i
+			} else {
+				plans[x] = new(joinedLoan)
+			}
+			j := int(c&31) % n
+			y := &names[j]
+			peers[x] = append(peers[x], y)
+			peers[y] = append(peers[y], x)
+			reach[i] |= 1<<i | 1<<j
+			reach[j] |= 1 << i
+		}
+		for k := range n {
+			for i := range n {
+				if reach[i]&(1<<k) != 0 {
+					reach[i] |= reach[k]
+				}
+			}
+		}
+		peers.prune(plans)
+		for i := range n {
+			if (plans[&names[i]] == nil) != (reach[i]&missing != 0) {
+				t.Fatalf("borrower %d, graph %x", i, b[:n])
+			}
+		}
+	})
 }

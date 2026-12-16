@@ -174,7 +174,7 @@ func exportedSignal(fn *ir.Func) bool {
 
 func privateHelper(fn *ir.Func) bool {
 	t := fn.Type()
-	if !concreteBody(fn) && !(localShape(fn) && scalarResults(t)) {
+	if !concreteBody(fn) && !(localShape(fn) && (scalarResults(t) || scalarFactory(fn))) {
 		return false
 	}
 	if t.IsVariadic() || types.IsExported(fn.Sym().Name) ||

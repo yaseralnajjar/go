@@ -134,7 +134,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	}
 	tables := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	for _, n := range pkg.Externs {
-		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageValue(n) && !packageText(n) && !atomicGlobal(n) && !syncCell(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageValue(n) && !packageText(n) && !staticTextTable(n) && !atomicGlobal(n) && !syncCell(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
 			reject(n, "package variables are unsupported")
 		}
 	}
@@ -289,6 +289,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	phases := planCompute(checked, functions)
 	children := planChildren(checked, functions, &tasks)
 	for _, fn := range checked {
+		if base.Ctxt.Pkgpath == "time" && !fn.IsPackageInit() && (len(fn.Body) == 0 || sleepFunction(fn)) {
+			installSleep(fn)
+			continue
+		}
 		if base.Ctxt.Pkgpath == "syscall" && !fn.IsPackageInit() && (len(fn.Body) == 0 || descriptorOperation(fn)) {
 			installFileOperation(pkg, fn, &effects, errnoTable)
 			continue
@@ -370,9 +374,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			checkFrameUses(fn, c.frame, c.buffers.inputs)
 		}
 		before := base.Errors()
-		if c.frame == nil {
-			c.joined = inferJoinedLoans(fn, packets, c.ownerSlots)
-		}
+		c.joined = inferJoinedLoans(fn, packets, c.ownerSlots, c.frame)
 		if c.ownerSlots != nil {
 			c.ownerSlots.checkLookups(c.joined)
 		}

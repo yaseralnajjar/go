@@ -18,7 +18,7 @@ type joinedLoan struct {
 	roots   map[*ir.Name]bool
 }
 
-func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan) (map[*ir.Name]*joinedLoan, map[*ir.Name]*lexicalScope) {
+func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan, frame map[*ir.Name]*ir.AssignStmt) (map[*ir.Name]*joinedLoan, map[*ir.Name]*lexicalScope) {
 	outer := new(lexicalScope)
 	var candidates map[*ir.Name]*joinedLoan
 	owners := make(map[*ir.Name]*lexicalScope)
@@ -51,6 +51,12 @@ func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan) (map[*ir.Name]*joined
 			return
 		}
 		x, ok := as.X.(*ir.Name)
+		// A verified acquisition may also initialize the allocation
+		// record. Match the acquisition by identity even with extra Init statements.
+		if ok && frame[x] == as && view(x.Type()) && !x.Addrtaken() {
+			owners[x] = scope
+			return
+		}
 		if !ok || !recordDecl(as, x) || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() {
 			return
 		}
@@ -89,8 +95,22 @@ func freshLoanRoot(v ir.Node) bool {
 	return v.Op() == ir.ONEW || directTarget(v) != nil && relaySource(v) == nil
 }
 
-func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots *ownerSlotPlan) map[*ir.Name]*joinedLoan {
-	candidates, owners := joinedDeclarations(fn, slots)
+func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots *ownerSlotPlan, frame map[*ir.Name]*ir.AssignStmt) map[*ir.Name]*joinedLoan {
+	candidates, owners := joinedDeclarations(fn, slots, frame)
+	if frame != nil {
+		// In a fixed frame every source must have an independently
+		// verified acquisition and a stable storage generation.
+		for root := range owners {
+			if frame[root] == nil || !view(root.Type()) || root.Addrtaken() {
+				delete(owners, root)
+			}
+		}
+		for x := range candidates {
+			if !view(x.Type()) {
+				delete(candidates, x)
+			}
+		}
+	}
 	if slots != nil {
 		// A synthetic retirement always names an owner. The invalidation
 		// remains visible in the graph until the checker emits the drop.
@@ -98,15 +118,35 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 			delete(candidates, x)
 		}
 	}
-	candidates = packetLoans(fn, packets, candidates)
+	if frame == nil {
+		candidates = packetLoans(fn, packets, candidates)
+	}
 	if len(candidates) == 0 {
 		return nil
 	}
-	var addresses map[*ir.Name]*ir.Name // sole borrower of each scalar slot
-	// A copied slice header can hide a conflicting access through an
-	// alias. Permit copies only to a single tracked selector. Exclude
-	// its sources from all other plans, even if inference later fails.
-	selected := make(map[*ir.Name]*ir.Name)
+	// A copied header or stack address can hide accesses through
+	// another name. Track every borrower. Each binding accesses the
+	// root exclusively, ending earlier loans of the same storage.
+	first := make(map[*ir.Name]*ir.Name)
+	var peers loanPeers
+	track := func(root *ir.Name, value, parent ir.Node) {
+		as, ok := parent.(*ir.AssignStmt)
+		var x *ir.Name
+		if ok && as.Y == value {
+			x, _ = as.X.(*ir.Name)
+		}
+		if candidates[x] == nil {
+			delete(owners, root)
+		} else if prev := first[root]; prev == nil {
+			first[root] = x
+		} else if prev != x {
+			if peers == nil {
+				peers = make(loanPeers)
+			}
+			peers[prev] = append(peers[prev], x)
+			peers[x] = append(peers[x], prev)
+		}
+	}
 	addressed := make(map[*ir.Name]bool)
 	var visit func(ir.Node, ir.Node, ir.Node) bool
 	visit = func(n, parent, grand ir.Node) bool {
@@ -118,20 +158,7 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 				}
 			}
 			if slot, ok := x.X.(*ir.Name); ok && owners[slot] != nil && scalar(slot.Type()) {
-				// Unlike an owned pointer, a stack slot can have other
-				// long-lived local aliases. Require a single borrower.
-				var borrower *ir.Name
-				if as, ok := parent.(*ir.AssignStmt); ok && as.Y == x {
-					borrower, _ = as.X.(*ir.Name)
-				}
-				if prev := addresses[slot]; borrower == nil || prev != nil && prev != borrower {
-					delete(owners, slot)
-				} else {
-					if addresses == nil {
-						addresses = make(map[*ir.Name]*ir.Name)
-					}
-					addresses[slot] = borrower
-				}
+				track(slot, x, parent)
 			}
 		case *ir.ClosureExpr:
 			for _, v := range x.Func.ClosureVars {
@@ -139,15 +166,18 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 				delete(candidates, v.Canonical())
 			}
 		case *ir.Name:
-			if owners[x] != nil && view(x.Type()) && !directSliceUse(x, parent, grand) {
-				var borrower *ir.Name
-				if as, ok := parent.(*ir.AssignStmt); ok && as.Y == x {
-					borrower, _ = as.X.(*ir.Name)
-				}
-				if prev := selected[x]; candidates[borrower] == nil || prev != nil && prev != borrower {
-					delete(owners, x)
-				} else {
-					selected[x] = borrower
+			if owners[x] != nil && view(x.Type()) {
+				switch {
+				case frame[x] != nil && parent != nil && parent.Op() == ir.OSPTR:
+					// The frame audit matches the exact storage record
+					// or free and rejects every other OSPTR.
+				case !directSliceUse(x, parent, grand):
+					track(x, x, parent)
+				case frame[x] != nil:
+					// No replacement or growth in a selected frame slot.
+					if as, ok := parent.(*ir.AssignStmt); ok && as.X == x && as != frame[x] {
+						delete(owners, x)
+					}
 				}
 			}
 			plan := candidates[x]
@@ -195,8 +225,9 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 		plan.roots = make(map[*ir.Name]bool)
 		for _, source := range plan.sources {
 			plan.roots[source.root] = true
-			if owners[source.root] == nil || selected[source.root] != nil && selected[source.root] != x ||
-				view(x.Type()) && (selected[source.root] != x || addressed[source.root]) {
+			if owners[source.root] == nil ||
+				view(x.Type()) && (first[source.root] == nil || addressed[source.root]) ||
+				!view(x.Type()) && view(source.root.Type()) && first[source.root] != nil {
 				delete(candidates, x)
 				break
 			}
@@ -216,7 +247,32 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 			delete(candidates, x)
 		}
 	}
+	peers.prune(candidates)
 	return candidates
+}
+
+// Borrowers sharing a stack address or a slice header must be checked
+// together. If any one is handled outside this proof, its later uses
+// could be invisible to the others. Propagate that loss transitively.
+type loanPeers map[*ir.Name][]*ir.Name
+
+func (peers loanPeers) prune(plans map[*ir.Name]*joinedLoan) {
+	var work []*ir.Name
+	for x := range peers {
+		if plans[x] == nil {
+			work = append(work, x)
+		}
+	}
+	for len(work) != 0 {
+		x := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, y := range peers[x] {
+			if plans[y] != nil {
+				delete(plans, y)
+				work = append(work, y)
+			}
+		}
+	}
 }
 
 func (plan *joinedLoan) borrowsEntry(slots *ownerSlotPlan) bool {
@@ -248,7 +304,7 @@ func joinedSource(n ir.Node) loan {
 }
 
 // A copied slice header could hide an overlapping write from the flow
-// graph. Keep one name for the backing array. A checked synchronous
+// graph. Account for every copy of the header. A checked synchronous
 // call returning only copies cannot retain its argument. Reallocation
 // via append kills the loan, even when the capacity might suffice.
 func directSliceUse(x *ir.Name, parent, grand ir.Node) bool {
@@ -276,6 +332,23 @@ func directSliceUse(x *ir.Name, parent, grand ir.Node) bool {
 		}
 	}
 	return false
+}
+
+// A synchronous call receives a copy of the header. It can use or
+// modify the elements, but the caller gains no bounds from that copy.
+// Clear likewise has no result. Keep tracking the actual backing array
+// access for conflicts. A saved length, range or index must still use
+// one stable header through every later use of the resulting fact.
+func transientSliceUse(x *ir.Name, parent, grand ir.Node) bool {
+	if n, ok := parent.(*ir.UnaryExpr); ok {
+		return n.Op() == ir.OCLEAR && n.X == x
+	}
+	call, ok := parent.(*ir.CallExpr)
+	if !ok || !localBorrowCall(x, call, grand) {
+		return false
+	}
+	fn := directTarget(call)
+	return fn != nil && plainResults(fn.Type())
 }
 
 func joinedUse(x *ir.Name, decl *ir.AssignStmt, parent, grand ir.Node) bool {
@@ -343,7 +416,7 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool 
 		point    *flowPoint
 		source   loan
 		shared   bool
-		observed bool // a used slice header must remain stable
+		observed bool // a slice header may have supplied a bounds fact
 	}
 	seen := make(map[state]bool)
 	work := []state{{point: entry}}
@@ -381,7 +454,9 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool 
 				if origin.root == nil || s.shared && !use.read {
 					return false
 				}
-				s.observed = view(x.Type())
+				if !use.transient && view(x.Type()) {
+					s.observed = true
+				}
 			}
 		}
 		for _, next := range f.next[p] {

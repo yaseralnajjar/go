@@ -1188,6 +1188,11 @@ func benchmarkLedgerFiles(t *testing.T, name string, check func(io.Reader) error
 		}
 		write(t, dir, file, string(src))
 	}
+	checkLedgerProfiles(t, dir, check)
+}
+
+func checkLedgerProfiles(t *testing.T, dir string, check func(io.Reader) error) {
+	t.Helper()
 	overlay := ledgerOverlay(t)
 	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
@@ -1748,4 +1753,156 @@ func main(){
 			})
 		}
 	}
+}
+
+// Every round has a success followed by a fault at each acquisition.
+// The callee owns the failed allocation. Earlier successful calls are
+// rolled back before the recovery guard reads the original pair.
+func TestGenericUnwindLedger(t *testing.T) {
+	benchmarkLedger(t, "guardpair", func(pipe io.Reader) error {
+		order := [...]uint64{1, 2, 4, 3, 7, 6, 5, 11, 10, 9, 8}
+		value := [...]uint64{1, 2, 40, 2, 1, 2, 0, 1, 2, 40, 0}
+		var n uint64
+		const width = uint64(len(order))
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			id := n/width*width + order[n%width]
+			want := value[(id-1)%width]
+			if !t.Failed() && (g.id != id || v != want || g.size != 8) {
+				t.Errorf("retirement %d: got %+v value %d, want id %d value %d", n, g, v, id, want)
+			}
+			n++
+		})
+		if err != nil || n != width<<14 || stats.peakObjects != 4 || stats.peakBytes != 32 || stats.resizes != 0 {
+			return fmt.Errorf("retired %d objects, ledger %+v: %v", n, stats, err)
+		}
+		return nil
+	})
+}
+
+// The two selectors have no cleanup entries. Only the backing arrays
+// may be retired, with all writes visible and in reverse creation order.
+func TestSuccessiveLoanLedger(t *testing.T) {
+	benchmarkLedger(t, "retarget", func(pipe io.Reader) error {
+		want := [...]generation{{2, 10241 * 8}, {1, 8193 * 8}}
+		i := 0
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			if i >= len(want) || g != want[i] || v != 1<<(18+i) {
+				t.Errorf("retirement %d: got %+v value %d", i, g, v)
+			}
+			i++
+		})
+		if err != nil || i != len(want) || stats.peakObjects != 2 || stats.peakBytes != want[0].size+want[1].size || stats.resizes != 0 {
+			return fmt.Errorf("retired %d objects, ledger %+v: %v", i, stats, err)
+		}
+		return nil
+	})
+}
+
+// Reading a package table borrows program-lifetime data. Each key is
+// independent and is the only allocation in its iteration.
+func TestTextTableLedger(t *testing.T) {
+	benchmarkLedger(t, "catalog", func(pipe io.Reader) error {
+		keys := [...]string{"POST red", "HEAD tan", "COPY sky", "MOVE ice"}
+		var n uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			want := keys[n%4]
+			n++
+			if !t.Failed() && (g.id != n || g.size != 8 || v != binary.LittleEndian.Uint64([]byte(want))) {
+				t.Errorf("retirement %d: got %+v value %x, want %q", n, g, v, want)
+			}
+		})
+		if err != nil || n != 1<<16 || stats.peakObjects != 1 || stats.peakBytes != 8 || stats.resizes != 0 {
+			return fmt.Errorf("retired %d objects, ledger %+v: %v", n, stats, err)
+		}
+		return nil
+	})
+}
+
+// A worker owns a slice across sleep, then borrows it on alternate
+// paths. Each pair of calls returns one owner and recovers from one
+// failure. Both objects must retire before the worker sends its reply.
+func TestTimedBorrowRecovery(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+import "time"
+
+var tags = [...]string{"ok", ""}
+
+func acquire[T ~int](v T) *T {
+	p := new(v)
+	if v == 0 {
+		panic(1)
+	}
+	return p
+}
+
+func weight(v int) (w int) {
+	defer func() {
+		if recover() != nil {
+			w = 1
+		}
+	}()
+	p := acquire(v)
+	return *p
+}
+
+func add(b []byte, n int) {
+	if len(b) > 0 {
+		b[0] += byte(n)
+	}
+}
+
+func update(a, b []byte, flip bool) {
+	p := a
+	if flip {
+		p = b
+	}
+	add(p, weight(len(tags[0])))
+	q := b
+	if flip {
+		q = a
+	}
+	add(q, weight(len(tags[1])))
+}
+
+func roundtrip(in <-chan []byte, out chan<- []byte) {
+	b := <-in
+	time.Sleep(time.Microsecond)
+	a := []byte{0, 0}
+	update(a, b, true)
+	update(a, b, false)
+	out <- b
+}
+
+func main() {
+	request := make(chan []byte)
+	reply := make(chan []byte)
+	go roundtrip(request, reply)
+	p := make([]byte, 1, 8)
+	p[0] = 39
+	request <- p
+	time.Sleep(time.Microsecond)
+	q := <-reply
+	if len(q) == 1 && cap(q) == 8 && q[0] == 42 {
+		println("ok")
+	}
+}
+`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+		order := [...]uint64{2, 3, 4, 5, 1}
+		values := [...]uint64{2, 0, 2, 0, 42}
+		i := 0
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			if i >= len(order) || g.id != order[i] || g.size != 8 || v != values[i] {
+				t.Errorf("retirement %d: got %+v value %d", i, g, v)
+			}
+			i++
+		})
+		if err != nil || i != len(order) || stats.peakObjects != 2 || stats.peakBytes != 16 || stats.resizes != 0 {
+			return fmt.Errorf("retired %d objects, ledger %+v: %v", i, stats, err)
+		}
+		return nil
+	})
 }

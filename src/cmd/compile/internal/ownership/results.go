@@ -210,7 +210,29 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 		// read only after the failure edge has returned.
 		decls := ir.TakeInit(inner)
 		holder := values[0].(*ir.ConvExpr)
-		holder.SetInit(append(decls, c.resultGuard(inner, call, fn, nil)))
+		// The reader may have used the caller's concrete types for
+		// the temporaries of a shape call. The guarded tuple must
+		// match the callee's signature exactly, including its final
+		// failure bit. Convert only on the success edge.
+		var copies ir.Nodes
+		for i, dst := range inner.Lhs {
+			result := sig.Result(i).Type
+			if dst.Type() == result {
+				continue
+			}
+			if !localShape(fn) || !result.IsShape() || !scalar(result) {
+				reject(call, "panicking call requires exact result types")
+				return false
+			}
+			tmp := typecheck.TempAt(call.Pos(), c.fn, result)
+			inner.Lhs[i] = tmp
+			tmp.Defn = inner
+			as := ir.NewAssignStmt(call.Pos(), dst, typecheck.ConvNop(tmp, dst.Type()))
+			dst.(*ir.Name).Defn = as
+			copies.Append(typecheck.Stmt(as))
+		}
+		decls.Append(c.resultGuard(inner, call, fn, nil))
+		holder.SetInit(append(decls, copies...))
 	}
 	return true
 }

@@ -121,24 +121,28 @@ func localBorrowUse(p *ir.Name, def *ir.AssignStmt, parent, grand ir.Node) bool 
 	case *ir.StarExpr:
 		return n.X == p && (grand == nil || grand.Op() != ir.OADDR)
 	case *ir.CallExpr:
-		if n.GoDefer || len(n.Init()) != 0 || n.DeferAt != nil || n.RType != nil || len(n.KeepAlive) != 0 {
-			return false
-		}
-		if d, ok := grand.(*ir.GoDeferStmt); ok && d.Call == n {
-			return false
-		}
-		if n.Op() != ir.OCALLFUNC {
-			return false
-		}
-		if n.Fun.Op() == ir.OMETHEXPR {
-			// methodTarget checks the concrete receiver and signature.
-			// Neither receiver nor arguments can escape in the result.
-			return slices.Contains(n.Args, ir.Node(p))
-		}
-		f, ok := n.Fun.(*ir.Name)
-		return ok && f.Class == ir.PFUNC && relaySource(n) == nil
+		return localBorrowCall(p, n, grand)
 	}
 	return false
+}
+
+func localBorrowCall(p *ir.Name, n *ir.CallExpr, grand ir.Node) bool {
+	if n.GoDefer || len(n.Init()) != 0 || n.DeferAt != nil || n.RType != nil || len(n.KeepAlive) != 0 {
+		return false
+	}
+	if d, ok := grand.(*ir.GoDeferStmt); ok && d.Call == n {
+		return false
+	}
+	if n.Op() != ir.OCALLFUNC {
+		return false
+	}
+	if n.Fun.Op() == ir.OMETHEXPR {
+		// methodTarget checks the concrete receiver and signature.
+		// Neither receiver nor arguments can escape in the result.
+		return slices.Contains(n.Args, ir.Node(p))
+	}
+	f, ok := n.Fun.(*ir.Name)
+	return ok && f.Class == ir.PFUNC && relaySource(n) == nil
 }
 
 // Save the expected root independently of the frame audit. For array

@@ -63,6 +63,8 @@ func (c *checker) value(v ir.Node) {
 		x := v.(*ir.UnaryExpr).X
 		if x.Type().IsString() && v.Op() == ir.OLEN {
 			c.value(x)
+		} else if textTable(x) {
+			return
 		} else if stringList(x.Type()) {
 			c.owner(x)
 		} else if x.Type().IsChan() {
