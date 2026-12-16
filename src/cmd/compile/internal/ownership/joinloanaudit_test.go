@@ -24,6 +24,9 @@ func FuzzJoinedLoans(f *testing.F) {
 	f.Add([]byte{0, 1, 0, 12, 0, 17})
 	f.Add([]byte{4, 1, 4, 2, 0, 64, 3, 4, 2, 2})
 	f.Add([]byte{0, 0, 2, 1, 3, 2, 1, 8, 5, 4})
+	// Re-enter a declaration with and without an initial binding.
+	f.Add([]byte{255, 1, 255, 4, 3, 0})
+	f.Add([]byte{255, 1, 255, 4, 3, 1})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		n := min(len(b)/2, 64)
 		if n == 0 {
@@ -37,6 +40,12 @@ func FuzzJoinedLoans(f *testing.F) {
 		points := make([]flowPoint, n+1)
 		forward.stmt[&points[0]] = plan.decl
 		g.edge(&points[0], &points[1])
+		if b[2*n-2] == byte(n) {
+			g.edge(&points[n], &points[0])
+			if b[2*n-1]&1 != 0 {
+				plan.sources[plan.decl] = places[0]
+			}
+		}
 		for i := range n {
 			p := &points[i+1]
 			if i+1 < n {
@@ -80,14 +89,97 @@ func FuzzJoinedLoans(f *testing.F) {
 				break
 			}
 		}
-		if inferred != audited {
-			t.Fatalf("inferred=%t audited=%t graph=%x", inferred, audited, b[:2*n])
+		want, stable := selectionModel(b[:2*n])
+		if inferred != want || audited != want {
+			t.Fatalf("inferred=%t audited=%t want=%t graph=%x", inferred, audited, want, b[:2*n])
 		}
 		x.SetType(slice)
 		inferred = plan.safe(&forward, entry, x)
 		audited = audited && plan.stableAfterUse(&forward, x)
-		if inferred != audited {
-			t.Fatalf("slice inferred=%t audited=%t graph=%x", inferred, audited, b[:2*n])
+		want = want && stable
+		if inferred != want || audited != want {
+			t.Fatalf("slice inferred=%t audited=%t want=%t graph=%x", inferred, audited, want, b[:2*n])
 		}
 	})
+}
+
+// selectionModel computes transitive closure directly from the input
+// bytes. Cut edges into a new binding. The remaining paths describe the
+// lifetime of one selection. Each row fits in a word.
+func selectionModel(b []byte) (safe, stable bool) {
+	n := len(b) / 2
+	var reaches [64]uint64
+	var uses, writes, rebinds uint64
+	for i := range n {
+		bit := uint64(1) << i
+		reaches[i] = bit
+		for _, j := range [...]int{i + 1, int(b[2*i])} {
+			if j >= n {
+				continue
+			}
+			if b[2*j+1]&3 != 0 {
+				rebinds |= bit
+			} else {
+				reaches[i] |= 1 << j
+			}
+		}
+		flags := b[2*i+1]
+		if flags&3 == 0 && flags&12 != 0 {
+			uses |= bit
+			if flags&8 != 0 {
+				writes |= bit
+			}
+		}
+	}
+	for k := range n {
+		for i := range n {
+			if reaches[i]&(1<<k) != 0 {
+				reaches[i] |= reaches[k]
+			}
+		}
+	}
+
+	// Zero means uninitialized. The other three entries stand for
+	// the first and second byte of a, and the only byte of z.
+	var active [4]uint64
+	if b[1]&3 == 0 {
+		start := 0
+		if b[2*n-2] == byte(n) && b[2*n-1]&1 != 0 {
+			start = 1
+		}
+		active[start] = reaches[0]
+	}
+	for i := range n {
+		if source := b[2*i+1] & 3; source != 0 {
+			active[source] |= reaches[i]
+		}
+	}
+	safe, stable = active[0]&uses == 0, true
+	for i := range n {
+		flags := b[2*i+1]
+		if flags&3 != 0 {
+			continue
+		}
+		bit := uint64(1) << i
+		if uses&bit != 0 && reaches[i]&rebinds != 0 {
+			stable = false
+		}
+		for source := 1; source <= 3; source++ {
+			if active[source]&bit == 0 {
+				continue
+			}
+			mode := flags >> 4 & 3
+			if source == 3 {
+				mode = flags >> 6
+			} else if part := int(b[2*i] >> 6); part < 2 && part+1 != source {
+				continue
+			}
+			// A read through the owner conflicts only with an
+			// exclusive use. A write conflicts with every use.
+			if mode == 1 && reaches[i]&writes != 0 || mode > 1 && reaches[i]&uses != 0 {
+				safe = false
+			}
+		}
+	}
+	return safe, stable
 }

@@ -979,13 +979,16 @@ func main(){
 // belong to different cleanup paths. Count each payload on retirement.
 func TestChainLiteralUnwind(t *testing.T) {
 	for _, tc := range []struct {
-		name, expr string
+		name, body string
 		want       []uint64
 	}{
-		{"first", `&Node{new(11/d),&Node{new(22),nil}}`, nil},
-		{"before link", `&Node{new(11),&Node{new(22),&Node{new(33/d),nil}}}`, []uint64{11, 22}},
-		{"after link", `&Node{next:&Node{new(22),&Node{new(33),nil}},n:new(11/d)}`, []uint64{22, 33}},
-		{"both", `&Node{new(11),&Node{next:&Node{new(33),nil},n:new(22/d)}}`, []uint64{11, 33}},
+		{"first", `h:=&Node{new(11/d),&Node{new(22),nil}}`, nil},
+		{"before link", `h:=&Node{new(11),&Node{new(22),&Node{new(33/d),nil}}}`, []uint64{11, 22}},
+		{"after link", `h:=&Node{next:&Node{new(22),&Node{new(33),nil}},n:new(11/d)}`, []uint64{22, 33}},
+		{"both", `h:=&Node{new(11),&Node{next:&Node{new(33),nil},n:new(22/d)}}`, []uint64{11, 33}},
+		{"extend", `h:=&Node{new(11),nil};h=&Node{new(22),&Node{new(33/d),h}}`, []uint64{11, 22}},
+		{"replace", `h:=&Node{new(11),nil};h=&Node{next:&Node{new(33),nil},n:new(22/d)}`, []uint64{11, 33}},
+		{"replace twice", `var h *Node;h=&Node{new(11),&Node{new(22),nil}};h=&Node{n:new(33)};panic(d)`, []uint64{11, 22, 33}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -994,7 +997,7 @@ type Node struct{n *int;next *Node}
 func main(){
 	defer func(){if recover()!=nil{println("ok")}}()
 	d:=0
-	h:=`+tc.expr+`
+	`+tc.body+`
 	if h!=nil{println(*h.n)}
 }`)
 			compareOutputs(t, dir, "ok\n")
@@ -1435,4 +1438,314 @@ func TestSelectedPacketLedger(t *testing.T) {
 		}
 		return nil
 	}, "go.mod", "main.go", "frame/frame.go")
+}
+
+// A list discarded by replacement and the later list consumed by pops
+// both own their payloads. Track the contents independently of address
+// reuse or changes in the capacity of the backing store.
+func TestChainReplacementLedger(t *testing.T) {
+	benchmarkLedger(t, "prefixinit", func(pipe io.Reader) error {
+		const base = 1 << 52
+		var seen [1 << 16]bool
+		retired := 0
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			if g.size != 8 || v < base {
+				return
+			}
+			k := v - base
+			if k >= uint64(len(seen)) || seen[k] || int(k/8) != retired/8 {
+				if !t.Failed() {
+					t.Errorf("retirement %d: got %+v value %d", retired, g, v)
+				}
+				return
+			}
+			seen[k] = true
+			retired++
+		})
+		if err != nil || retired != len(seen) || stats.peakObjects > 7 {
+			return fmt.Errorf("released %d payloads, ledger %+v: %v", retired, stats, err)
+		}
+		t.Logf("released %d payloads, peak %d objects", retired, stats.peakObjects)
+		return nil
+	})
+}
+
+// A loop-local selector has no allocation or release of its own. The
+// modified payload alternates. Both roots retire before the next pair.
+func TestIterationLoanLedger(t *testing.T) {
+	benchmarkLedger(t, "pickslot", func(pipe io.Reader) error {
+		var count uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			i, slot := count/2, 1-count%2
+			want := 4*i + 2*slot
+			if i%2 == slot {
+				want++
+			}
+			if !t.Failed() && (g.size != 8 || v != want || g.id != 2*i+slot+1) {
+				t.Errorf("retirement %d: got %+v with value %d, want %d", count, g, v, want)
+			}
+			count++
+		})
+		if err != nil || count != 1<<17 || stats.peakObjects != 2 || stats.peakBytes != 16 {
+			return fmt.Errorf("released %d objects, ledger %+v: %v", count, stats, err)
+		}
+		return nil
+	})
+}
+
+func TestDeferredCloseLedger(t *testing.T) {
+	benchmarkLedger(t, "deferpipe", func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			if !t.Failed() && (g.size != 8 || g.id != v+1) {
+				t.Errorf("message %d retired as %+v", v, g)
+			}
+		})
+		// One in each frame and up to four queued.
+		if err != nil || stats.acquired != 1<<15 || stats.released != 1<<15 || stats.peakObjects > 6 {
+			return fmt.Errorf("deferred close ledger %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
+// At the signal the queue owns four messages and the producer owns a
+// fifth. When main returns neither a blocked send nor the registered
+// defer can reclaim a message twice.
+func TestDeferredCloseCancellation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func send(out chan<- *int,ready chan<- int){
+	defer close(out)
+	for i:=range 4{p:=new(i);out<-p}
+	p:=new(4)
+	ready<-1
+	out<-p
+}
+func main(){out:=make(chan *int,4);ready:=make(chan int);go send(out,ready);if <-ready==1{println("ok")}}`)
+	checkFiveMessages(t, dir, 8)
+}
+
+func checkFiveMessages(t *testing.T, dir string, size uint64) {
+	t.Helper()
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v %q", flags, err, out)
+		}
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+			if g.size != size || g.id != v+1 {
+				t.Errorf("message %d retired as %+v", v, g)
+			}
+		})
+		if err != nil || stats.acquired != 5 || stats.released != 5 || stats.peakObjects != 5 {
+			t.Fatalf("%v: cancellation ledger %+v: %v", flags, stats, err)
+		}
+	}
+}
+
+// A deletion, a replacement and a clear release four distinct objects
+// in each invocation. Check the original insertion order and exactly
+// which generations changed through the selected pointer.
+func TestEntrySelectionLedger(t *testing.T) {
+	benchmarkLedger(t, "tablepick", func(pipe io.Reader) error {
+		var count uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			frame, index := count/4, count%4
+			want := 8*frame + 2*index
+			if index == frame%2 || index == 2 {
+				want++
+			}
+			if !t.Failed() && (g.id != count+1 || g.size != 8 || v != want) {
+				t.Errorf("release %d: got %+v with value %d, want %d", count, g, v, want)
+			}
+			count++
+		})
+		if err != nil || count != 1<<16 || stats.peakObjects != 3 || stats.peakBytes != 24 {
+			return fmt.Errorf("released %d payloads, ledger %+v: %v", count, stats, err)
+		}
+		return nil
+	})
+}
+
+func TestSliceTransferLedger(t *testing.T) {
+	benchmarkLedger(t, "slicepipe", func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			if !t.Failed() && (g.size != 32 || g.id != v+1) {
+				t.Errorf("slice %d retired as %+v", v, g)
+			}
+		})
+		// One in the sender, four buffered, and one in each receiver.
+		if err != nil || stats.acquired != 1<<15 || stats.released != 1<<15 || stats.peakObjects > 7 || stats.resizes != 0 {
+			return fmt.Errorf("slice ledger %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
+// At shutdown, one slice is held by the worker and four by the channel.
+// A closed or unchosen operation must never gain an extra release.
+func TestSliceTransferCancellation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func worker(in <-chan []uint64,ready chan<- int,stop <-chan int){
+	s:= <-in
+	ready<-int(s[0])
+	<-stop
+	_=s[1]
+}
+func main(){
+	in:=make(chan []uint64,4)
+	ready:=make(chan int)
+	stop:=make(chan int)
+	go worker(in,ready,stop)
+	for i:=range 5{
+		s:=make([]uint64,2,4)
+		s[0]=uint64(i)
+		in<-s
+	}
+	if <-ready==0{println("ok")}
+}`)
+	checkFiveMessages(t, dir, 32)
+}
+
+// Each sequence number travels through two FIFO queues with different
+// element types. Releases within each stream retain their order, even
+// when execution of the two stages interleaves.
+func TestWorkerPipelineLedger(t *testing.T) {
+	benchmarkLedger(t, "workerpipe", func(pipe io.Reader) error {
+		var counts [2]uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			slot := 0
+			if g.size == 32 {
+				slot = 1
+			} else if g.size != 16 {
+				t.Errorf("unexpected allocation %+v", g)
+				return
+			}
+			if !t.Failed() && counts[slot] != v {
+				t.Errorf("stream %d: retired %d, want %d", slot, v, counts[slot])
+			}
+			counts[slot]++
+		})
+		// Up to four records and three slices can be live, counting
+		// both queue slots and the allocation held by each endpoint.
+		if err != nil || counts != [2]uint64{1 << 14, 1 << 14} || stats.peakObjects > 7 || stats.peakBytes > 160 || stats.resizes != 0 {
+			return fmt.Errorf("pipeline counts %v ledger %+v: %v", counts, stats, err)
+		}
+		return nil
+	})
+}
+
+func TestWorkerSliceCancellation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func produce(out chan<- []uint64, ready chan<- int){
+	defer close(out)
+	for i:=range 4{
+		s:=make([]uint64,2,4)
+		s[0]=uint64(i)
+		out<-s
+	}
+	s:=make([]uint64,2,4)
+	s[0]=4
+	ready<-1
+	out<-s
+}
+func main(){
+	out:=make(chan []uint64,4)
+	ready:=make(chan int)
+	go produce(out,ready)
+	if <-ready==1{println("ok")}
+}`)
+	checkFiveMessages(t, dir, 32)
+}
+
+// A single allocation passes through three queues and two invocations
+// of the same worker. The last receiver must see both increments.
+func TestForwardPipelineLedger(t *testing.T) {
+	benchmarkLedger(t, "forwardpipe", func(pipe io.Reader) error {
+		var n uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			n++
+			if !t.Failed() && (g.id != n || g.size != 32 || v != n+1) {
+				t.Errorf("item %d retired as %+v with value %d", n, g, v)
+			}
+		})
+		// Six queue slots and four frames. No intermediate copies.
+		if err != nil || n != 1<<15 || stats.peakObjects > 10 || stats.resizes != 0 {
+			return fmt.Errorf("forwarded %d payloads, ledger %+v: %v", n, stats, err)
+		}
+		return nil
+	})
+}
+
+// Neither stage can make further progress once main observes both
+// signals. Exactly b messages are in the output queue, one has been
+// changed by the forwarder, a are in the input queue and the producer
+// still has its final allocation. Check the ownership boundary by
+// inspecting the contents at release, independently of release order.
+func TestForwardShutdown(t *testing.T) {
+	overlay := ledgerOverlay(t)
+	for a := range 3 {
+		for b := range 3 {
+			t.Run(fmt.Sprintf("%d/%d", a, b), func(t *testing.T) {
+				dir := setup(t)
+				write(t, dir, "main.go", fmt.Sprintf(`package main
+const a,b=%d,%d
+func produce(out chan<- []uint64,ready chan<- int){
+	defer close(out)
+	for i:=range a+b+2{
+		s:=make([]uint64,2,4)
+		s[0]=uint64(i)
+		if i==a+b+1{ready<-1}
+		out<-s
+	}
+}
+func forward(in <-chan []uint64,out chan<- []uint64,ready chan<- int){
+	defer close(out)
+	for s:=range in{
+		s[0]+=100
+		if s[0]==100+b{ready<-2}
+		out<-s
+	}
+}
+func main(){
+	in:=make(chan []uint64,a)
+	out:=make(chan []uint64,b)
+	ready:=make(chan int,2)
+	go forward(in,out,ready)
+	go produce(in,ready)
+	x:= <-ready
+	y:= <-ready
+	if x+y==3{println("ok")}
+}`, a, b))
+				for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+					if out, err := build(t, dir, flags...); err != nil {
+						t.Fatalf("%v: %v %s", flags, err, out)
+					}
+					out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+					if err != nil {
+						t.Fatalf("%v: %v %q", flags, err, out)
+					}
+					stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+						want := g.id - 1
+						if want <= uint64(b) {
+							want += 100
+						}
+						if g.size != 32 || v != want {
+							t.Errorf("release %+v has value %d, want %d", g, v, want)
+						}
+					})
+					n := uint64(a + b + 2)
+					if err != nil || stats.acquired != n || stats.peakObjects != n || stats.resizes != 0 {
+						t.Fatalf("%v: shutdown ledger %+v: %v", flags, stats, err)
+					}
+				}
+			})
+		}
+	}
 }

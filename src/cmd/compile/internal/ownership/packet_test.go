@@ -166,3 +166,73 @@ func FuzzPacketLoan(f *testing.F) {
 		}
 	})
 }
+
+// Compare layout propagation with transitive closure. Distinguish two
+// initial lengths with the same allocation size, so checking just the
+// pointer type would miss a conflict at a join.
+func FuzzPacketRoutes(f *testing.F) {
+	initReleaseTestTypes()
+	ptr := types.NewPtr(types.NewArray(types.Types[types.TUINT8], 8))
+	short, long := &packetLayout{ptr: ptr, length: 1}, &packetLayout{ptr: ptr, length: 8}
+	f.Add([]byte{0x41, 2, 3, 0})
+	f.Add([]byte{0x42, 0x82, 0x23, 3})
+	f.Add([]byte{0, 1})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		n := min(len(data), 32)
+		var names [32]ir.Name
+		var reach [32]uint32
+		var seeds [2]uint32
+		next := make(map[*ir.Name][]*ir.Name)
+		layouts := make(map[*ir.Name]*packetLayout)
+		var work []*ir.Name
+		for i, b := range data[:n] {
+			x := &names[i]
+			j := int(b&31) % n
+			reach[i] = 1<<i | 1<<j
+			next[x] = append(next[x], &names[j])
+			if b&32 != 0 && i+1 < n {
+				next[x] = append(next[x], &names[i+1])
+				reach[i] |= 1 << (i + 1)
+			}
+			if b&0xc0 != 0 {
+				kind := b >> 7
+				seeds[kind] |= 1 << i
+				layouts[x] = [2]*packetLayout{short, long}[kind]
+				work = append(work, x)
+			}
+		}
+		for k := range n {
+			for i := range n {
+				if reach[i]&(1<<k) != 0 {
+					reach[i] |= reach[k]
+				}
+			}
+		}
+		var from [2]uint32
+		for kind, mask := range seeds {
+			for i := range n {
+				if mask&(1<<i) != 0 {
+					from[kind] |= reach[i]
+				}
+			}
+		}
+		propagatePackets(next, layouts, work)
+		conflict := false
+		for i := range n {
+			x := &names[i]
+			got := layouts[x]
+			a, b := from[0]&(1<<i) != 0, from[1]&(1<<i) != 0
+			if got == nil && (a || b) || got == short && !a || got == long && !b {
+				t.Fatalf("graph %x: invalid layout for channel %d", data[:n], i)
+			}
+			for _, dst := range next[x] {
+				if got != nil && !got.matches(layouts[dst]) {
+					conflict = true
+				}
+			}
+		}
+		if conflict != (from[0]&from[1] != 0) {
+			t.Fatalf("graph %x: conflict %t, reachable %x", data[:n], conflict, from)
+		}
+	})
+}

@@ -39,19 +39,42 @@ func sendsTo(n ir.Node, ch *ir.Name) bool {
 	})
 }
 
+// A deferred close uses the handle evaluated at registration. The
+// checker requires an immutable handle and finishChannels verifies that
+// no other reference to it can escape.
+func channelClose(stmt ir.Node) (end *ir.UnaryExpr, deferred bool) {
+	if d, ok := stmt.(*ir.GoDeferStmt); ok {
+		if d.Op() != ir.ODEFER || d.DeferAt != nil || len(d.Init()) != 0 {
+			return nil, false
+		}
+		stmt, deferred = d.Call, true
+	}
+	end, ok := stmt.(*ir.UnaryExpr)
+	if !ok || end.Op() != ir.OCLOSE || len(end.Init()) != 0 {
+		return nil, false
+	}
+	return end, deferred
+}
+
+func closeShared(n *ir.UnaryExpr) ir.Node {
+	ch := typecheck.ConvNop(n.X, types.Types[types.TUNSAFEPTR])
+	return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipClose"), ir.Nodes{ch, ir.NewBool(n.Pos(), n.X.Type().Elem().IsPtr())}, false)
+}
+
 // A bidirectional parameter can still be receive-only in a concrete
 // worker. After a direct close, code using other handles may continue.
 // The checked worker cannot pass the handle on or hide it in an alias.
 func workerEndpoint(fn *ir.Func, ch *ir.Name) (sends bool, end *ir.UnaryExpr, ok bool) {
+	var deferred bool
 	for _, stmt := range fn.Body {
-		if close, ok := stmt.(*ir.UnaryExpr); ok && close.Op() == ir.OCLOSE && close.X == ch {
-			if end != nil || len(close.Init()) != 0 {
+		if close, later := channelClose(stmt); close != nil && close.X == ch {
+			if end != nil {
 				return false, nil, false
 			}
-			end = close
+			end, deferred = close, later
 		}
 		if sendsTo(stmt, ch) {
-			if end != nil {
+			if end != nil && !deferred {
 				return false, nil, false
 			}
 			sends = true
@@ -63,7 +86,7 @@ func workerEndpoint(fn *ir.Func, ch *ir.Name) (sends bool, end *ir.UnaryExpr, ok
 func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 	var joins channelJoins
 	for _, stmt := range main.Body {
-		if stmt.Op() == ir.OCLOSE {
+		if close, _ := channelClose(stmt); close != nil {
 			joins = tasks.channelJoins(main)
 			break
 		}
@@ -161,16 +184,22 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 		// A worker can close at any point after its launch. Only
 		// a close in main orders its preceding one-value receives.
 		after := main.Body
+		var deferred bool
 		for i, stmt := range main.Body {
-			if end != nil && sendsTo(stmt, ch) {
+			if end != nil && !deferred && sendsTo(stmt, ch) {
 				return channelProtocol{}
 			}
-			if close, ok := stmt.(*ir.UnaryExpr); ok && close.Op() == ir.OCLOSE && close.X == ch {
-				if end != nil || i <= u.lastUse || len(close.Init()) != 0 {
+			if close, later := channelClose(stmt); close != nil && close.X == ch {
+				// Require the join before registration too. An earlier
+				// return or panic can otherwise close over a live sender.
+				if end != nil || i <= u.lastUse {
 					return channelProtocol{}
 				}
-				end = close
+				end, deferred = close, later
 				after = main.Body[i+1:]
+				if deferred {
+					after = nil
+				}
 			}
 		}
 		if end != nil {

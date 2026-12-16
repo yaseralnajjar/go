@@ -370,8 +370,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			checkFrameUses(fn, c.frame, c.buffers.inputs)
 		}
 		before := base.Errors()
-		if c.frame == nil && c.ownerSlots == nil {
-			c.joined = inferJoinedLoans(fn, packets)
+		if c.frame == nil {
+			c.joined = inferJoinedLoans(fn, packets, c.ownerSlots)
+		}
+		if c.ownerSlots != nil {
+			c.ownerSlots.checkLookups(c.joined)
 		}
 		c.localBorrows = localBorrows(fn, c.joined)
 		c.recordStackViews()

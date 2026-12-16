@@ -33,6 +33,49 @@ func statementLists(n ir.Node, visit func(*ir.Nodes)) {
 	}
 }
 
+// A path through a branch or a loop must not carry a borrow past
+// cleanup of its owner. The declaration of the owner must enclose
+// the declaration of the borrower, even if both are in a loop.
+type lexicalScope struct {
+	parent *lexicalScope
+}
+
+func (s *lexicalScope) contains(inner *lexicalScope) bool {
+	for ; inner != nil; inner = inner.parent {
+		if s == inner {
+			return true
+		}
+	}
+	return false
+}
+
+// Only complete statements in lexical lists can introduce a root or
+// selector. In particular a loop initializer and a select receive have
+// different lifetimes from declarations in their bodies.
+func (s *lexicalScope) walk(body ir.Nodes, visit func(ir.Node, *lexicalScope)) {
+	nested := func(list *ir.Nodes) {
+		if len(*list) != 0 {
+			child := lexicalScope{parent: s}
+			child.walk(*list, visit)
+		}
+	}
+	for _, n := range body {
+		visit(n, s)
+		switch n := n.(type) {
+		case *ir.SwitchStmt:
+			for _, c := range n.Cases {
+				nested(&c.Body)
+			}
+		case *ir.SelectStmt:
+			for _, c := range n.Cases {
+				nested(&c.Body)
+			}
+		default:
+			statementLists(n, nested)
+		}
+	}
+}
+
 func statementSlot(parent, expr ir.Node) *ir.Node {
 	var slot *ir.Node
 	statementLists(parent, func(list *ir.Nodes) {

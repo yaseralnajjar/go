@@ -192,7 +192,13 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		case *ir.SliceExpr:
 			// The received record owns this array until scope cleanup.
 			// Only subsequent growth can give the slice a separate drop.
-			if v, ok := c.packetSlices[n]; ok && c.packetReady(v) && v.valid(rhs) && c.borrow(rhs).root == v.owner {
+			v, packet := c.packetSlices[n]
+			if packet && v.borrowed() {
+				// A verified borrow takes the bindJoined path instead.
+				reject(n, "cannot prove slice borrow ends before transfer")
+				return n
+			}
+			if packet && c.packetReady(v) && v.valid(rhs) && c.borrow(rhs).root == v.owner {
 				delete(c.packetSlices, n)
 				fresh, c.promoted[p] = true, true
 				c.setExtent(p, c.viewExtent(rhs))

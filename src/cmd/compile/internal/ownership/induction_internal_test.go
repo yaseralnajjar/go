@@ -22,6 +22,7 @@ func TestAdvanceProgress(t *testing.T) {
 		valid bool
 	}{
 		{"strict", true}, {"inclusive", true}, {"empty step", false}, {"unguarded", false}, {"short", false}, {"other header", false}, {"overwritten", false}, {"address", false}, {"missing post", false},
+		{"tail", true}, {"tail guarded", true}, {"tail unchecked", false}, {"tail overwritten", false}, {"tail continue", false}, {"tail goto", false}, {"post continue", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x := ir.NewNameAt(pos, pkg.Lookup("s"), types.Types[types.TSTRING])
@@ -50,6 +51,24 @@ func TestAdvanceProgress(t *testing.T) {
 				x.SetAddrtaken(true)
 			case "missing post":
 				loop.Post = nil
+			case "post continue":
+				loop.Body = ir.Nodes{ir.NewBranchStmt(pos, ir.OCONTINUE, nil)}
+			case "tail", "tail guarded", "tail unchecked", "tail overwritten", "tail continue", "tail goto":
+				loop.Post = nil
+				switch tc.name {
+				case "tail guarded":
+					loop.Body.Append(ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{ir.NewBranchStmt(pos, ir.OBREAK, nil)}, nil))
+				case "tail unchecked":
+					rest.SetBounded(false)
+				case "tail overwritten":
+					loop.Body.Append(ir.NewAssignStmt(pos, x, y))
+				case "tail continue":
+					skip := ir.NewBranchStmt(pos, ir.OCONTINUE, pkg.Lookup("outer"))
+					loop.Body.Append(ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{skip}, nil))
+				case "tail goto":
+					loop.Body.Append(ir.NewBranchStmt(pos, ir.OGOTO, pkg.Lookup("again")))
+				}
+				loop.Body.Append(post)
 			}
 			if got := boundedAdvance(fn, loop); got != tc.valid {
 				t.Fatalf("progress = %t, want %t", got, tc.valid)

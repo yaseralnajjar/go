@@ -659,8 +659,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 					reject(n, "cannot prove exclusive close and safe receives on shared channel")
 					return n
 				}
-				ch := typecheck.ConvNop(n.X, types.Types[types.TUNSAFEPTR])
-				return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipClose"), ir.Nodes{ch, ir.NewBool(n.Pos(), n.X.Type().Elem().IsPtr())}, false)
+				return closeShared(n)
 			}
 			return c.closeLocal(n, allowOwner)
 		case ir.ORECV:

@@ -145,3 +145,54 @@ func main(){
 		t.Fatalf("limited execution: %v %q", err, out)
 	}
 }
+
+// Each selected pointer is a borrow. Rebinding it never changes release
+// order, even if the original table entry or record has disappeared.
+func TestEntrySelectionRelease(t *testing.T) {
+	const header = `package main
+type page struct{value int; pad [2047]int}
+func cell(i int)*page{p:=new(page);p.value=i;return p}
+type root struct{p *page}
+`
+	for _, tc := range []struct{ name, body, events string }{
+		{"reinsert", `func main(){
+			m:=make(map[int]*page)
+			m[1]=cell(1)
+			q:=m[1];q.value++
+			x:=m[1].value
+			delete(m,1)
+			m[1]=cell(3);q=m[1]
+			x+=q.value
+			clear(m)
+			if x==5{println("pass")}
+		}`, "1 -1 2 -2 write"},
+		{"replace", `func main(){
+			m:=make(map[int]*page)
+			m[0]=cell(1);m[1]=cell(2)
+			p:=m[0];m[1]=cell(3);p.value++
+			p=m[1];delete(m,0)
+			if p.value==3{println("pass")}
+		}`, "1 2 3 -2 -1 write -3"},
+		{"panic", `func run(flag bool){
+			m:=make(map[int]*page)
+			m[1]=cell(1);m[2]=cell(2)
+			p:=m[1];if flag{p=m[2]}
+			if p.value==2{panic(1)}
+		}
+		func main(){defer func(){if recover()!=nil{println("pass")}}();run(true)}`, "1 2 -2 -1 write"},
+		{"record", `func run(flag bool){
+			a:=&root{cell(1)};b:=&root{cell(2)}
+			p:=a.p;if flag{p=b.p};p.value++
+			a=&root{cell(3)}
+			if a.p.value+b.p.value==6{println("pass")}
+		}
+		func main(){run(true)}`, "1 2 3 -1 write -3 -2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", header+tc.body)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}

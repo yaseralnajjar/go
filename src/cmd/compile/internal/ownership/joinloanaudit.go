@@ -39,7 +39,7 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 			}
 			if v := plan.packet; v != nil {
 				s, ok := as.Y.(*ir.SliceExpr)
-				if as != plan.decl || !ok || !v.valid(s) || v.loan() != place {
+				if as != plan.decl || !ok || !v.borrowed() || !v.valid(s) || v.loan() != place {
 					return false
 				}
 			} else if joinedSource(as.Y) != place {
@@ -107,10 +107,11 @@ func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origi
 // A length fact for one header must never reach a use of a
 // different header under the same name. Walk back from all bindings
 // to exclude any earlier observation, including one across a backedge.
+// A declaration starts with no length facts from a prior iteration.
 func (plan *joinedLoan) stableAfterUse(f *forwardFlow, x *ir.Name) bool {
 	var work []*flowPoint
 	for p, n := range f.stmt {
-		if as, ok := n.(*ir.AssignStmt); ok && plan.sources[as].root != nil {
+		if as, ok := n.(*ir.AssignStmt); ok && as != plan.decl && plan.sources[as].root != nil {
 			work = append(work, p.pred...)
 		}
 	}

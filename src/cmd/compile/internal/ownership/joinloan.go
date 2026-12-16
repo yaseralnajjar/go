@@ -8,87 +8,80 @@ import "cmd/compile/internal/ir"
 
 // A pointer or slice can select a borrow from several independent owners.
 // Each assignment starts a new loan. Ownership and cleanup stay with the
-// sources. Require parameters or locals from the outer block, so no
-// selected origin can leave scope sooner than the borrower.
+// sources. Every selected origin must outlive the borrowing variable.
 type joinedLoan struct {
+	scope   *lexicalScope
+	depth   int         // checker depth at the declaration
 	packet  *packetView // single binding to a record before transfer
 	decl    *ir.AssignStmt
 	sources map[*ir.AssignStmt]loan
 	roots   map[*ir.Name]bool
 }
 
-// A root must outlive all bindings of the local that selects it. Start
-// with function parameters and direct declarations in the outer block.
-func joinedDeclarations(fn *ir.Func) (map[*ir.Name]*joinedLoan, map[*ir.Name]bool) {
+func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan) (map[*ir.Name]*joinedLoan, map[*ir.Name]*lexicalScope) {
+	outer := new(lexicalScope)
 	var candidates map[*ir.Name]*joinedLoan
-	owners := make(map[*ir.Name]bool)
+	owners := make(map[*ir.Name]*lexicalScope)
 	for _, param := range fn.Type().Params() {
 		if x, ok := param.Nname.(*ir.Name); ok && x != nil && x.Curfn == fn && x.Class == ir.PPARAM && !x.Addrtaken() && !ir.IsBlank(x) && (pointer(x.Type()) || view(x.Type())) {
-			owners[x] = true
+			owners[x] = outer
 		}
 	}
-	for _, n := range fn.Body {
+	stackSlot := func(x *ir.Name) bool {
+		return x.Addrtaken() && scalar(x.Type()) && !x.Type().HasShape() && !fn.Type().HasShape()
+	}
+	outer.walk(fn.Body, func(n ir.Node, scope *lexicalScope) {
 		// A short declaration may introduce several fresh owners.
 		// Only the newly declared slots outlive every following loan.
-		if as, ok := n.(*ir.AssignListStmt); ok && as.Def && pointerAssignment(as) {
+		if as, ok := n.(*ir.AssignListStmt); ok && as.Def && as.Op() == ir.OAS2 {
+			pointers := pointerAssignment(as)
 			for i, left := range as.Lhs {
 				x, ok := left.(*ir.Name)
-				if !ok || x.Defn != as || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() || x.Addrtaken() || !pointer(x.Type()) {
+				if !ok || x.Defn != as || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() {
 					continue
 				}
-				if freshLoanRoot(as.Rhs[i]) {
-					owners[x] = true
+				if stackSlot(x) || pointers && !x.Addrtaken() && pointer(x.Type()) && freshLoanRoot(as.Rhs[i]) {
+					owners[x] = scope
 				}
 			}
-			continue
+			return
 		}
 		as, ok := n.(*ir.AssignStmt)
-		if !ok || len(as.Init()) != 1 {
-			continue
+		if !ok {
+			return
 		}
-		decl, ok := as.Init()[0].(*ir.Decl)
-		if !ok || as.X != decl.X {
-			continue
+		x, ok := as.X.(*ir.Name)
+		if !ok || !recordDecl(as, x) || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() {
+			return
 		}
-		x := decl.X
-		if x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() {
-			continue
+		if x.Addrtaken() {
+			if stackSlot(x) {
+				owners[x] = scope
+			}
+			return
 		}
-		if scalar(x.Type()) && x.Addrtaken() && !x.Type().HasShape() && !fn.Type().HasShape() {
-			owners[x] = true
-			continue
-		}
-		if view(x.Type()) && !x.Addrtaken() && x.Defn == as && as.Y != nil && (as.Y.Op() == ir.OMAKESLICE || as.Y.Op() == ir.OSLICELIT) {
-			owners[x] = true
-			continue
-		}
-		if pointerSlice(x.Type()) && !x.Addrtaken() && emptyPointerSlice(as, x) {
-			owners[x] = true
-			continue
+		switch {
+		case slots != nil && slots.entries[x],
+			view(x.Type()) && x.Defn == as && as.Y != nil && (as.Y.Op() == ir.OMAKESLICE || as.Y.Op() == ir.OSLICELIT),
+			pointerSlice(x.Type()) && emptyPointerSlice(as, x),
+			pointer(x.Type()) && x.Defn == as && as.Y != nil && freshLoanRoot(as.Y):
+			owners[x] = scope
+			return
 		}
 		// A default slice can be replaced before its first use.
 		// No header can be changed after an observation of len or cap.
 		selector := view(x.Type()) && scalar(x.Type().Elem()) && (as.Y == nil || as.Y.Op() == ir.ONAME)
-		if x.Addrtaken() || !pointer(x.Type()) && !selector {
-			continue
+		if !pointer(x.Type()) && !selector {
+			return
 		}
-		if as.Y != nil {
-			if x.Defn != as {
-				continue
-			}
-			if freshLoanRoot(as.Y) {
-				owners[x] = true
-				continue
-			}
-			if as.Y.Op() != ir.ONAME && as.Y.Op() != ir.OADDR && as.Y.Op() != ir.OINDEX {
-				continue
-			}
+		if as.Y != nil && (x.Defn != as || as.Y.Op() != ir.ONAME && as.Y.Op() != ir.OADDR && as.Y.Op() != ir.OINDEX) {
+			return
 		}
 		if candidates == nil {
 			candidates = make(map[*ir.Name]*joinedLoan)
 		}
-		candidates[x] = &joinedLoan{decl: as, sources: make(map[*ir.AssignStmt]loan)}
-	}
+		candidates[x] = &joinedLoan{scope: scope, decl: as, sources: make(map[*ir.AssignStmt]loan)}
+	})
 	return candidates, owners
 }
 
@@ -96,8 +89,15 @@ func freshLoanRoot(v ir.Node) bool {
 	return v.Op() == ir.ONEW || directTarget(v) != nil && relaySource(v) == nil
 }
 
-func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView) map[*ir.Name]*joinedLoan {
-	candidates, owners := joinedDeclarations(fn)
+func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots *ownerSlotPlan) map[*ir.Name]*joinedLoan {
+	candidates, owners := joinedDeclarations(fn, slots)
+	if slots != nil {
+		// A synthetic retirement always names an owner. The invalidation
+		// remains visible in the graph until the checker emits the drop.
+		for _, x := range slots.drops {
+			delete(candidates, x)
+		}
+	}
 	candidates = packetLoans(fn, packets, candidates)
 	if len(candidates) == 0 {
 		return nil
@@ -113,11 +113,11 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView) map[*i
 		switch x := n.(type) {
 		case *ir.AddrExpr:
 			if idx, ok := x.X.(*ir.IndexExpr); ok {
-				if base, ok := idx.X.(*ir.Name); ok && owners[base] {
+				if base, ok := idx.X.(*ir.Name); ok && owners[base] != nil {
 					addressed[base] = true
 				}
 			}
-			if slot, ok := x.X.(*ir.Name); ok && owners[slot] && scalar(slot.Type()) {
+			if slot, ok := x.X.(*ir.Name); ok && owners[slot] != nil && scalar(slot.Type()) {
 				// Unlike an owned pointer, a stack slot can have other
 				// long-lived local aliases. Require a single borrower.
 				var borrower *ir.Name
@@ -139,7 +139,7 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView) map[*i
 				delete(candidates, v.Canonical())
 			}
 		case *ir.Name:
-			if owners[x] && view(x.Type()) && !directSliceUse(x, parent, grand) {
+			if owners[x] != nil && view(x.Type()) && !directSliceUse(x, parent, grand) {
 				var borrower *ir.Name
 				if as, ok := parent.(*ir.AssignStmt); ok && as.Y == x {
 					borrower, _ = as.X.(*ir.Name)
@@ -165,7 +165,7 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView) map[*i
 					return false
 				}
 				origin := joinedSource(as.Y)
-				if !owners[origin.root] || as != plan.decl && len(as.Init()) != 0 {
+				if !owners[origin.root].contains(plan.scope) || as != plan.decl && len(as.Init()) != 0 {
 					delete(candidates, x)
 				} else {
 					plan.sources[as] = origin
@@ -186,14 +186,16 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView) map[*i
 		if plan.packet != nil {
 			continue
 		}
-		if len(plan.sources) < 2 {
+		// Even a single map lookup needs a proof. No subsequent access
+		// through the map is necessary to establish that it owns the slot.
+		if len(plan.sources) < 2 && !plan.borrowsEntry(slots) {
 			delete(candidates, x)
 			continue
 		}
 		plan.roots = make(map[*ir.Name]bool)
 		for _, source := range plan.sources {
 			plan.roots[source.root] = true
-			if !owners[source.root] || selected[source.root] != nil && selected[source.root] != x ||
+			if owners[source.root] == nil || selected[source.root] != nil && selected[source.root] != x ||
 				view(x.Type()) && (selected[source.root] != x || addressed[source.root]) {
 				delete(candidates, x)
 				break
@@ -215,6 +217,17 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView) map[*i
 		}
 	}
 	return candidates
+}
+
+func (plan *joinedLoan) borrowsEntry(slots *ownerSlotPlan) bool {
+	if slots != nil {
+		for as := range plan.sources {
+			if slots.lookups[as] != nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func joinedSource(n ir.Node) loan {
@@ -345,7 +358,7 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool 
 		as, _ := f.stmt[p].(*ir.AssignStmt)
 		if src := plan.sources[as]; src.root != nil {
 			// A loop-local declaration starts a fresh lifetime.
-			if s.observed && plan.packet == nil {
+			if s.observed && as != plan.decl {
 				return false
 			}
 			origin, s.shared, s.observed = src, false, false
@@ -380,6 +393,7 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool 
 
 func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
 	if as == plan.decl {
+		plan.depth = c.depth
 		// The borrow has no independent storage. Calls and writes
 		// through it affect every parameter that it can designate.
 		for root := range plan.roots {
@@ -399,7 +413,7 @@ func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
 	origin := plan.sources[as]
 	if v := plan.packet; v != nil {
 		s, ok := as.Y.(*ir.SliceExpr)
-		if !ok || c.packetSlices[as] != *v || c.live[v.owner] <= 0 || !v.valid(s) {
+		if !ok || c.packetSlices[as] != *v || !v.borrowed() || v.input != nil && !c.packetReady(*v) || c.live[v.owner] <= 0 || !v.valid(s) {
 			reject(as, "invalid record backing array borrow")
 			return
 		}
@@ -408,6 +422,12 @@ func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
 	}
 	if origin.root != nil && pointerSlice(origin.root.Type()) && c.rangeBorrows(origin.root) {
 		reject(as, "indexed borrow overlaps a live range value")
+		return
+	}
+	// Check the lifetime again against the actual cleanup stack. Plain
+	// stack locals have no cleanup slot and rely on lexical containment.
+	if c.live[origin.root] > plan.depth {
+		reject(as, "selected owner leaves scope before the borrow")
 		return
 	}
 	if origin.root == nil || c.borrowRoots[x] != x || c.borrowRoots[origin.root] != nil || c.borrow(as.Y) != origin {

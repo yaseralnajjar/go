@@ -20,6 +20,16 @@ type deferredCall struct {
 }
 
 func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
+	if end, deferred := channelClose(n); deferred {
+		ch, ok := end.X.(*ir.Name)
+		if !ok || !c.shared[ch] || !c.protocol.closes[end] || c.depth != 1 ||
+			ch.Class != ir.PPARAM && ch.Class != ir.PAUTO || ch.Addrtaken() || ir.Reassigned(ch) {
+			reject(n, "deferred close requires an immutable channel and an exclusive closer")
+			return n
+		}
+		c.defers = append(c.defers, deferredCall{call: closeShared(end)})
+		return ir.NewBlockStmt(n.Pos(), nil)
+	}
 	if c.handlers.source[n] {
 		call := n.Call.(*ir.CallExpr)
 		// Captures are now arguments. Use the direct entry so each

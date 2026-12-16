@@ -389,7 +389,26 @@ A function-scope declaration such as `var p *int` can reserve a cleanup slot bef
 
 A maybe-initialized slot uses its zero pointer as a drop flag. A move out of such a slot on one branch clears the source on that path. [Replacement](replace.go) evaluates every operand before storing and conditionally frees any displaced allocation. A [separate check](replaceaudit.go) verifies the guard, the displaced generation, and release order. [Trace tests](aggregate_linux_amd64_test.go) cover cancellation before and after the first store, a failed assignment with repeated destinations, and recovery after the first, middle or last call in a keyed composite literal. Initializers run in source order, so the order of completed acquisitions can differ from the array index order.
 
-The [fixed-key representation](ownermap.go) uses one slot per known entry. This applies to a fresh local map with constant integer, Boolean or string keys, no nonzero size hint and unconditional insertions, replacements and removals in the function body. An insertion transfers the pointer. A lookup borrows it for a direct operation. Reading an absent key, copying out the pointer and capturing the map are rejected. The right side of a replacement can observe the old entry and map length. Deletion ends the entry's lifetime, and clear releases all remaining entries. [Trace tests](flow_linux_amd64_test.go) check the release order using mappings large enough to bypass the allocator pools.
+The [fixed-key representation](ownermap.go) uses one slot per known entry. This applies to a fresh local map with constant integer, Boolean or string keys, no nonzero size hint and unconditional insertions, replacements and removals in the function body. An insertion transfers the pointer. A lookup can borrow it directly or bind it to a local pointer. Reading an absent key, transferring the pointer out of the map and capturing the map are rejected. The right side of a replacement can observe the old entry and map length. Deletion ends the entry's lifetime, and clear releases all remaining entries. [Trace tests](flow_linux_amd64_test.go) check the release order using mappings large enough to bypass the allocator pools.
+
+The [entry check](ownerslot.go) requires a loan even for a single lookup with no subsequent use of the map. A branch can select a different entry. Any path from replacement, deletion or clear to a later access through the old loan must first bind a new value. In this example the assignment to `p` after reinsertion is essential.
+
+```go
+m := make(map[int]*int)
+m[0] = new(int)
+m[1] = new(int)
+p := m[0]
+if odd {
+	p = m[1]
+}
+*p++
+delete(m, 0)
+m[0] = new(int)
+p = m[0]
+*p++
+```
+
+A read through the map can overlap a read through the selection. A write through either argument of an [imported function](ownermap_test.go) needs disjoint entries. The [allocation test](testdata/bench/tablepick/main.go) combines these borrows with deletion, reinsertion, replacement and clear.
 
 ## Floating-point values
 
@@ -531,7 +550,9 @@ A [private chain](chain.go) can use the same representation. Its node type has o
 
 A function can start with a [nested list literal](chain_test.go) such as `head := &node{new(3), &node{new(2), nil}}`. The link may be omitted at the tail. The compiler collects plain fields in one parallel assignment, leaving evaluation order to Go's normal ordering pass. It appends completed nodes from the tail, so the last slot contains the head. Each initialized pointer has its own binding until its node takes ownership. If an initializer panics, cleanup releases the completed suffix and each outstanding binding. The [allocation tests](ledger_linux_amd64_test.go) check failure on both sides of a link.
 
-The initializer must create the whole list. Sharing an existing tail, making a cycle, or combining address-of composite literals with other pointer constructors in one initializer is unsupported. ### Resident memory during repeated work
+A replacement can end in the previous head or in nil. For example, `h = &node{new(3), &node{new(2), h}}` transfers the old list into the suffix. Ending the initializer in nil instead releases the displaced list after the new fields have been evaluated. A field expression can still read the old head. A head declared inside a loop gets a fresh lifetime each iteration. [Tests](chain_test.go) compare the values after mixed operations and [release checks](ledger_linux_amd64_test.go) track each discarded payload. Sharing another list's tail, making a cycle or combining address-of composite literals with other pointer constructors in one initializer is unsupported.
+
+### Resident memory during repeated work
 
 The [sustained benchmark](testdata/bench/steady.py) measures [replacement](testdata/bench/steady/replace.go) in batches of one million operations, [map churn](testdata/bench/steady/churn.go) in batches of 131,072 operations at two working set sizes and [task groups](testdata/bench/steady/workers.go) in batches of 8,192 jobs at two group widths. Each case uses 12 fresh processes per mode and measurement, four warm-up batches and 24 measured batches. Both ordinary builds must match the stock binaries byte for byte. One and four CPUs refer to the process affinity mask and GOMAXPROCS.
 

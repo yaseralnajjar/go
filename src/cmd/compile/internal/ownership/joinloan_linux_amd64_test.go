@@ -17,6 +17,41 @@ func TestJoinedLoanRelease(t *testing.T) {
  func makePage(i int)*page{p:=new(page);p.value=i;return p}
 `
 	for _, tc := range []struct{ name, src, want string }{
+		{"per iteration", `func main(){
+ sum:=0
+ for i:=range 2{
+  a:=makePage(1);b:=makePage(2)
+  q:=a;if i==1{q=b};sum+=q.value
+  if i==0{continue}
+  break
+ }
+ if sum==3{println("pass")}
+ }`, "1 2 -2 -1 3 4 -4 -3 write"},
+		{"unwind iteration", `func run(){
+ for i:=range 2{
+  a:=makePage(1);b:=makePage(2)
+  if i>0{q:=a;if i==1{q=b};if q.value==2{panic(1)}}
+ }
+ }
+ func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 -2 -1 3 4 -4 -3 write"},
+		{"cancel iteration", `func wait(c chan int){
+ for i:=range 2{
+  a:=makePage(1);b:=makePage(2)
+  p:=a;if i==0{p=b}
+  c<-p.value;c<-p.value
+ }
+ }
+ func main(){c:=make(chan int);go wait(c);if <-c==2{println("pass")}}`, "A B 1 2 write -2 -1 -B -A"},
+		{"iteration", `func main(){
+ a:=makePage(1);b:=makePage(2)
+ for i:=range 1024{p:=a;if i%2==0{p=b};p.value++}
+ if a.value==513&&b.value==514{println("pass")}
+ }`, "1 2 write -2 -1"},
+		{"nested panic", `func run(){
+ a:=makePage(1);b:=makePage(2)
+ for i:=range 64{var p *page;if i%2==0{p=a}else{p=b};if p.value==2{panic(1)}}
+ }
+ func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 -2 -1 write"},
 		{"loop", `func main(){
  a:=makePage(1);b:=makePage(2);q:=a
  for i:=range 8{if i%2==0{q=b}else{q=a};q.value++}
@@ -57,7 +92,7 @@ func TestJoinedLoanRelease(t *testing.T) {
 					t.Fatalf("build %v: %v %s", flags, err, out)
 				}
 				sizes := []int{16384, 16384}
-				if tc.name == "replace" {
+				if tc.name == "replace" || tc.name == "per iteration" || tc.name == "unwind iteration" {
 					sizes = append(sizes, 16384, 16384)
 				}
 				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.want, sizes...)

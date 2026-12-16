@@ -140,6 +140,15 @@ func lowerOwnerMaps(fn *ir.Func, plan *ownerSlotPlan) {
 			// A lookup can borrow the pointee. It cannot consume the
 			// entry while the key remains present.
 			switch op := parent.(type) {
+			case *ir.AssignStmt:
+				p, ok := op.X.(*ir.Name)
+				if ok && op.Y == x && p.Class == ir.PAUTO && p.Curfn == fn && !p.AutoTemp() && !p.IsClosureVar() && !p.Addrtaken() {
+					if plan.lookups == nil {
+						plan.lookups = make(map[*ir.AssignStmt]*ir.Name)
+					}
+					plan.lookups[op] = m.slots[k]
+					return m.slots[k]
+				}
 			case *ir.StarExpr:
 				if op.X == x {
 					return m.slots[k]

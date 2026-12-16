@@ -16,11 +16,12 @@ import (
 // A range and a select bind at the head of the receiving body. A
 // two-result receive must first exclude the closed-channel path.
 type packetInput struct {
-	def   ir.Node
-	body  *ir.Nodes
-	after ir.Node
-	recv  *ir.UnaryExpr // nil for range
-	pair  *ir.ConvExpr  // temporary pointer in a two-result assignment
+	forward bool // keep the original header until the next send
+	def     ir.Node
+	body    *ir.Nodes
+	after   ir.Node
+	recv    *ir.UnaryExpr // nil for range
+	pair    *ir.ConvExpr  // temporary pointer in a two-result assignment
 }
 
 func (p *packetPlan) receivers(fn *ir.Func) {
@@ -48,6 +49,9 @@ func (p *packetPlan) receiveList(fn *ir.Func, parent ir.Node, body *ir.Nodes) {
 	for i, node := range *body {
 		switch as := node.(type) {
 		case *ir.AssignStmt:
+			if x, ok := as.X.(*ir.Name); ok && x.Defn == as && as.Y != nil && as.Y.Op() == ir.OMAKESLICE {
+				p.producers[x] = body
+			}
 			if recv, ok := as.Y.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV {
 				ch, _ := recv.X.(*ir.Name)
 				p.receive(fn, ch, as, as.Def, as.X, &packetInput{body: body, after: as, recv: recv})
@@ -64,7 +68,7 @@ func (p *packetPlan) receiveList(fn *ir.Func, parent ir.Node, body *ir.Nodes) {
 			if cc, ok := parent.(*ir.CommClause); ok && i == 0 && cc.Comm != nil && cc.Comm.Op() == ir.OSELRECV2 {
 				comm = cc.Comm
 			}
-			recv := pointerPair(as, comm)
+			recv := typedReceivePair(as, comm)
 			if recv == nil {
 				continue
 			}
@@ -103,15 +107,15 @@ func (p *packetPlan) receive(fn *ir.Func, ch *ir.Name, def ir.Node, fresh bool, 
 	}
 	in.def = def
 	x, ok := dst.(*ir.Name)
-	if !ok || !p.workers[fn] || !fresh || ir.IsBlank(x) || !in.defines(x) ||
+	if !ok || (!p.workers[fn] && !p.outputs[ch]) || !fresh || ir.IsBlank(x) || !in.defines(x) ||
 		x.Curfn != fn || x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() ||
 		!types.Identical(x.Type(), ch.Type().Elem()) || p.owners[x] != nil {
-		reject(def, "record receive requires a fresh worker variable")
+		reject(def, "packet receive requires a fresh variable at a receiving endpoint")
 		return
 	}
 	if in.recv != nil {
 		if len(in.recv.Init()) != 0 || !types.Identical(in.recv.Type(), x.Type()) || p.receives[in.recv] {
-			reject(def, "invalid record receive")
+			reject(def, "invalid packet receive")
 			return
 		}
 		p.receives[in.recv] = true
@@ -129,20 +133,32 @@ func (p *packetPlan) lowerInput(fn *ir.Func, x *ir.Name, in *packetInput) {
 		in.pair.SetType(layout.ptr)
 		in.pair.X.SetType(layout.ptr)
 	}
-	pos := x.Pos()
-	s := layout.slice(pos, x)
-	as := ir.NewAssignStmt(pos, nil, s)
-	p.headers[x] = bindOwnerSlot(fn, as, s.Type())
-	p.bindings[as] = packetView{owner: x, layout: layout, input: in}
+	if !in.forward || layout.factory == nil {
+		p.insertHeader(fn, x, in.body, in.after)
+	}
+}
+
+// A sender borrows at the allocation. A receiver borrows only on
+// the success edge, where the channel's obligation has been acquired.
+func (p *packetPlan) insertHeader(fn *ir.Func, x *ir.Name, body *ir.Nodes, after ir.Node) {
+	if body == nil {
+		reject(x, "slice transfer requires a declaration in a lexical block")
+		return
+	}
 	at := 0
-	if in.after != nil {
-		at = slices.Index(*in.body, in.after) + 1
+	if after != nil {
+		at = slices.Index(*body, after) + 1
 		if at == 0 {
-			reject(x, "missing record receive")
+			reject(x, "missing packet binding")
 			return
 		}
 	}
-	*in.body = slices.Insert(*in.body, at, ir.Node(typecheck.Stmt(as)))
+	layout := p.owners[x]
+	s := layout.slice(x.Pos(), x)
+	as := ir.NewAssignStmt(x.Pos(), nil, s)
+	p.headers[x] = bindOwnerSlot(fn, as, s.Type())
+	p.bindings[as] = packetView{owner: x, layout: layout, input: p.inputs[x]}
+	*body = slices.Insert(*body, at, ir.Node(typecheck.Stmt(as)))
 }
 
 func (c *checker) packetReady(v packetView) bool {

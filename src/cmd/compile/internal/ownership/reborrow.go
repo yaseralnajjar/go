@@ -44,6 +44,11 @@ func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*i
 		if !ok || !def.Def || def.X != q {
 			continue
 		}
+		if owners != nil && owners.lookups[def] != nil {
+			// A lookup always goes through selection analysis. Its
+			// source may change before a later use of the same name.
+			continue
+		}
 		var place loan
 		if view(q.Type()) {
 			src := def.Y

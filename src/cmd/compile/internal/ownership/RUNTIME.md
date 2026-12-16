@@ -69,7 +69,7 @@ Here `all` is disjoint from both possible targets. Writing `p.odd` instead would
 
 The [forward analysis](joinloan.go) follows possible sources and overlapping accesses through control flow. A [second analysis](joinloanaudit.go) walks backward from uses after lowering. Each route must reach a binding without an intervening conflict. A write through the selection counts as a possible write to every incoming parameter it can designate. Callers, including callers in other packages, must respect the resulting exclusive borrow.
 
-The selected pointer and any local sources must be declared directly in the function body. Sources can include incoming pointers, independent owners, scalar stack slots, scalar projections, directly indexed slice storage and objects held in private pointer slices. Selected scalar slots must have a single borrower and survive escape analysis on the stack. A copied slice header can obscure a conflicting write, so the checker requires a direct header. Growing a slice of values invalidates element addresses. Growing a slice of pointers preserves the objects, but replacing or releasing an object invalidates its borrows. The [element audit](pointersliceaudit.go) tracks this distinction independently. Captures, transfers, multiple assignment and deferred uses of the selected pointer are excluded.
+A [lexical scope](statement.go) can introduce a selection in a branch, switch arm or loop body. Each local source must be declared in that scope or an enclosing one. A backedge through the declaration starts another lifetime. An inner allocation cannot supply an outer selection. The checker verifies containment again against cleanup depth. Sources can include incoming pointers, independent owners, scalar stack slots, scalar projections, directly indexed slice storage and objects held in private pointer slices. Selected scalar slots must have a single borrower and survive escape analysis on the stack. A copied slice header can obscure a conflicting write, so the checker requires a direct header. Growing a slice of values invalidates element addresses. Growing a slice of pointers preserves the objects, but replacing or releasing an object invalidates its borrows. The [element audit](pointersliceaudit.go) tracks this distinction independently. Captures, transfers, multiple assignment and deferred uses of the selected pointer are excluded.
 
 ### Returning a parameter
 
@@ -479,6 +479,8 @@ The two workloads exercise cooperative scheduling. The measurements do not estab
 
 A polling loop and a worker cycling messages through its own buffer could starve peers. The linker rejects general loops in either call graph, even if they contain channel operations. A finite range or [verified scan](induction.go) still runs until it finishes or parks, even if a peer is ready. The progress check cannot guarantee fairness. The readiness probe would need synchronization if multiple threads could access the queue. [Selection](select.go) · [Tests](select_test.go)
 
+A worker with sole send access can register `defer close(out)` on its immutable channel parameter. The [close check](drain.go) accepts a single direct registration in the function body. Main can register a close on a local shared handle once all other senders have joined. A possible early exit before a join makes an earlier registration unsafe. A deferred close can follow sends at execution time even when it precedes them in source order. [Tests](drain_test.go) cover repeated launches, reordered registration and competing closes.
+
 Each shared channel has [one closer](drain.go). Main can close at the top level once all workers with send access have joined. No later send or second close is allowed. Alternatively one direct launch of a local worker can close after its last send. It may keep using other channels. In that case main cannot send on the closed channel. The compiler checks concrete local bodies to distinguish receivers from senders even when the parameter is bidirectional. A receiver in an opaque dependency still needs a receive-only parameter.
 
 For a group of senders, [check the join](channeljoin.go) before granting main the right to close. Each group phase has its own private channel. A worker signals completion after its final defer. The compiler checks which argument carries the signal, counts the actual launches, and verifies an unconditional receive for each of them. A bounded variable range must reuse the exact immutable count at the wait. Direct launches outside the group, a wait on another group, and a wait from an earlier phase cannot end the sender's access.
@@ -571,7 +573,7 @@ GOMAXPROCS=1 GOAMD64=v1 taskset -c 2 python3 src/cmd/compile/internal/ownership/
 
 The [pipeline](testdata/bench/packetpipe/main.go) sends 262,144 records to two workers. Each worker appends to the received slice, grows it beyond its initial capacity and calls a sink through an interface. Halfway through, the parent recovers from a failed construction in a separate call. It then finishes sending, closes the input and checks both workers' totals.
 
-The [compiler](packet.go) checks every sender, worker launch and receiver before changing a type. Each channel must have a single checked factory for a named record with one fixed slice allocation and otherwise scalar fields. The factory can [initialize scalar fields](recordfields.go) from arguments, including across packages. The initial backing array travels inside the record. One owned pointer therefore accounts for the record and its data during queuing, delivery and cancellation.
+The [compiler](packet.go) checks every sender, worker launch and receiver before changing a type. A record channel must have a single checked factory for a named record with one fixed slice allocation and otherwise scalar fields. The factory can [initialize scalar fields](recordfields.go) from arguments, including across packages. The initial backing array travels inside the record. One owned pointer therefore accounts for the record and its data during queuing, delivery and cancellation.
 
 ```go
 p := frame.New(i, i == count-1)
@@ -583,11 +585,32 @@ case b <- p:
 }
 ```
 
-Main can lend the data to a synchronous call, copy or clear elements, or iterate over them. A local view borrows the array through its capacity, even when the length is zero. Writing a disjoint scalar field is still possible. The [borrow check](joinloan.go) and [independent audit](joinloanaudit.go) both require the last use of the view to precede a transfer. A send in either arm of the [example](testdata/bench/packetselect/main.go) consumes the same owner exactly once.
+A sender can lend the data to a synchronous call, copy or clear elements, or iterate over them. A local view borrows the array through its capacity, even when the length is zero. Writing a disjoint scalar field is still possible. The [borrow check](joinloan.go) and [independent audit](joinloanaudit.go) both require the last use of the view to precede a transfer. A send in either arm of the [example](testdata/bench/packetselect/main.go) consumes the same owner exactly once.
 
-A private worker can [receive](packetreceive.go) into a fresh local in a range, a direct receive or a select. For a single-result receive the channel protocol must rule out a closed channel. For a two-result receive, use the record inside `if ok` or after `if !ok` exits the current path. Only a successful receive creates the array view. The compiler verifies the owner, field, length and capacity against the factory. Growth acquires separate backing storage. Cleanup releases that storage before the enclosing record.
+Main and private workers can [receive](packetreceive.go) into a fresh local in a range, a direct receive or a select. For a single-result receive the channel protocol must rule out a closed channel. For a two-result receive, use the record inside `if ok` or after `if !ok` exits the current path. Only a successful receive creates the array view. The compiler verifies the owner, field, length and capacity against the factory. Growth acquires separate backing storage. Cleanup releases that storage before the enclosing record.
 
-[Release traces](packet_linux_amd64_test.go) cover queued records, cancellation after growth and recovery during construction. [Selection tests](packetreceive_linux_amd64_test.go) exercise closure, conflicting views and a worker blocked after receiving. [Verifier tests](packet_test.go) change the receiver, field and allocation facts independently. Forwarding the record from the worker, retaining a live alias across a send, mixing factories and passing a worker as a function value remain unsupported.
+[Release traces](packet_linux_amd64_test.go) cover queued records, cancellation after growth and recovery during construction. [Selection tests](packetreceive_linux_amd64_test.go) exercise closure, conflicting views and a worker blocked after receiving. [Verifier tests](packet_test.go) change the receiver, field and allocation facts independently. Retaining a live alias across a send, mixing factories and passing a worker as a function value remain unsupported.
+
+### Forwarding slices and records
+
+A channel can carry an unnamed slice made with constant length and positive constant capacity. All sends must agree on the element type and both dimensions. The [slice representation](packetslice.go) places the scalar array in a single owned allocation. The runtime already knows how to reclaim that allocation while it is queued or held by a parked sender. A zero length preserves a non-nil header and access to the original capacity.
+
+```go
+func advance(in <-chan []uint64, out chan<- []uint64) {
+	defer close(out)
+	for s := range in {
+		s[0]++
+		s[1]++
+		out <- s
+	}
+}
+```
+
+The [digest comparison](testdata/compat/digest.go) forwards 1,024 buffers after computing xxhash.Sum64. The [progress proof](induction.go) permits a positive cut such as `b = b[32:len(b):len(b)]` at the end of a worker loop when its length test covers the cut. No other write to the parameter or jump around the cut is allowed. The [tests](advance_test.go) distinguish this case from a post statement, which still runs on continue.
+
+The [pipeline](testdata/bench/forwardpipe/main.go) launches this worker twice, connecting three queues. Its producer always makes slices with length two and capacity four. [Layout inference](packetroute.go) follows launches and transfers from a known allocation. Every send and every call site must independently match the proposed layout. Launch order does not affect the proof.
+
+A forwarder may modify the elements. Its slice header must still refer to the original array at transfer, and every borrow must end before that transfer. The final receiver can append and take responsibility for separate storage on growth. The same distinction applies to records. A failed loan check cannot grant final-receiver access. [Rejection tests](packetslice_linux_amd64_test.go) cover later reads and writes, competing sends, changed headers, closure and conflicting layouts. The [shutdown test](ledger_linux_amd64_test.go) varies both queue capacities from zero to two and checks which payloads reached the forwarder before cancellation.
 
 ### Transferring a heap owner over a channel
 

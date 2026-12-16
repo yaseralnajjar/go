@@ -362,7 +362,12 @@ func TestChainLiteralReject(t *testing.T) {
 		{"capture", `h:=&Node{new(1),nil};defer func(){_=h==nil}()`},
 		{"interior", `h:=&Node{new(1),nil};if h!=nil{p:=&h.n;_=*p}`},
 		{"cycle", `h:=&Node{new(1),nil};if h!=nil{h.next=h}`},
-		{"reassignment", `h:=&Node{new(1),nil};h=&Node{new(2),nil};_=h==nil`},
+		{"shared replacement", `h:=&Node{new(1),nil};q:=h;h=&Node{new(2),nil};_=q==nil;_=h==nil`},
+		{"old tail", `h:=&Node{new(1),nil};if h!=nil{h=&Node{new(2),&Node{new(3),h.next}}}`},
+		{"replace borrowed", `h:=&Node{new(1),nil};if h!=nil{p:=h.n;h=&Node{new(2),nil};println(*p)}`},
+		{"reuse payload", `h:=&Node{new(1),nil};if h!=nil{h=&Node{new(2),&Node{h.n,h}}}`},
+		{"duplicate prefix", `var h *Node;p:=new(1);h=&Node{p,&Node{p,h}}`},
+		{"foreign prefix", `var h,b *Node;h=&Node{new(2),&Node{new(3),b}};_=h==nil`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -414,13 +419,71 @@ func mark(i int)int{seq=seq*10+i;return seq}
 	}
 }
 
-func TestChainLiteralRejectMixedOrder(t *testing.T) {
-	for _, expr := range []string{`&Node{&T{1},&Node{new(T),nil}}`, `&Node{new(T),&Node{&T{1},nil}}`} {
-		dir := setup(t)
-		write(t, dir, "main.go", `package main
+func TestChainMixedOrder(t *testing.T) {
+	for _, tc := range []struct{ name, expr string }{
+		{"zero after", `&Node{&T{1},&Node{new(T),nil}}`},
+		{"zero before", `&Node{new(T),&Node{&T{1},nil}}`},
+		{"read before", `&Node{&T{seq},&Node{makeT(2),nil}}`},
+		{"read after", `&Node{makeT(2),&Node{&T{seq},nil}}`},
+		{"nested first", `&Node{next:&Node{makeT(3),nil},n:&T{mark(4)}}`},
+		{"multiple", `&Node{&T{seq},&Node{makeT(2),&Node{makeT(3),&Node{&T{mark(4)},nil}}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", chainEffects+`func main(){
+				seq=1
+				h:=`+tc.expr+`
+				for h!=nil{println(h.n.value);h=h.next}
+				println(seq)
+			}`)
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				compareAppendOutput(t, dir, flags...)
+			}
+		})
+	}
+}
+
+const chainEffects = `package main
 type T struct{value int}
 type Node struct{n *T;next *Node}
-func main(){h:=`+expr+`;if h!=nil{println(h.n.value)}}`)
+var seq int
+func mark(i int)int{seq=seq*10+i;return seq}
+func makeT(i int)*T{p:=new(T);p.value=mark(i);return p}
+`
+
+func TestChainLiteralRejectMixedOrder(t *testing.T) {
+	for _, expr := range []string{
+		`&Node{&T{mark(1)},&Node{makeT(2),nil}}`,
+		`&Node{next:&Node{&T{mark(1)},nil},n:new(T{mark(2)})}`,
+	} {
+		dir := setup(t)
+		write(t, dir, "main.go", chainEffects+`func main(){h:=`+expr+`;if h!=nil{println(h.n.value)}}`)
 		rejectProfiles(t, dir)
+	}
+}
+
+func TestChainReplace(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"extend", `for i:=range 4096{h=&Node{new(2*i+1),&Node{new(2*i),h}}}`},
+		{"replace", `for i:=range 128{h=&Node{new(i),&Node{n:new(-i)}}}`},
+		{"conditional", `for i:=range 512{if i%31==0{h=&Node{new(i),nil}}else{h=&Node{new(i),&Node{new(-i),h}}}}`},
+		{"old payload", `h=&Node{new(7),nil};if h!=nil{h=&Node{new(*h.n+1),&Node{new(*h.n+2),h}}}`},
+		{"replace from old", `h=&Node{new(7),nil};if h!=nil{h=&Node{n:new(*h.n+1)}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type Node struct{n *int;next *Node}
+func main(){
+	var h *Node
+	`+tc.body+`
+	n, sum:=0,0
+	for h!=nil{n++;sum=sum*31+*h.n;h=h.next}
+	println(n,sum)
+}`)
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				compareAppendOutput(t, dir, flags...)
+			}
+		})
 	}
 }

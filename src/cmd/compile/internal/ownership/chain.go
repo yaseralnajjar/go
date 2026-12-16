@@ -88,15 +88,26 @@ func (c *chain) last(pos src.XPos) ir.Node {
 	return typecheck.Expr(ir.NewBinaryExpr(pos, ir.OSUB, c.length(pos), ir.NewInt(pos, 1)))
 }
 
-// Return the push operand only when the literal transfers the entire old
-// head. The link expression is just a name, with no intervening effects.
-func (c *chain) push(rhs ir.Node) ir.Node {
-	ptr, ok := rhs.(*ir.AddrExpr)
-	if !ok || ptr.Op() != ir.OPTRLIT || len(ptr.Init()) != 0 {
+// literal returns a private, fully typed node. There must be no
+// preallocated storage or hidden effects on the link itself.
+func (c *chain) literal(v ir.Node) *ir.CompLitExpr {
+	ptr, ok := v.(*ir.AddrExpr)
+	if !ok || ptr.Op() != ir.OPTRLIT || ptr.Prealloc != nil || len(ptr.Init()) != 0 ||
+		!types.Identical(ptr.Type(), c.head.Type()) {
 		return nil
 	}
 	lit, ok := ptr.X.(*ir.CompLitExpr)
-	if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.Init()) != 0 {
+	if !ok || lit.Op() != ir.OSTRUCTLIT || lit.Prealloc != nil || len(lit.Init()) != 0 {
+		return nil
+	}
+	return lit
+}
+
+// Return the push operand only when the literal transfers the entire old
+// head. The link expression is just a name, with no intervening effects.
+func (c *chain) push(rhs ir.Node) ir.Node {
+	lit := c.literal(rhs)
+	if lit == nil {
 		return nil
 	}
 	var value ir.Node
@@ -186,60 +197,49 @@ func detachHeads(fn *ir.Func, roots map[*ir.Name]*chain) map[*ir.Name]detachedNo
 	return detached
 }
 
-// A declaration cannot refer to its own new head. Visit fields in
-// source order and append nodes in postorder. A chain has either plain
-// fields or one independent owner per node.
+// Prepare every payload before changing the original list. Calls and
+// initialized allocations run in source order. Plain fields share a
+// snapshot, as in a slice literal. Once all evaluations succeed the
+// only operations left are truncation and pushes in tail-to-head order.
 type chainInitializer struct {
-	literalSnapshots
-	body   ir.Nodes
-	owners bool
+	pointerBatch
+	eval   ir.Nodes
+	fields []*ir.StructKeyExpr
+	pushes ir.Nodes
+	extend bool
 }
 
-func (init *chainInitializer) field(fn *ir.Func, kv *ir.StructKeyExpr) bool {
+func (init *chainInitializer) field(fn *ir.Func, kv *ir.StructKeyExpr) {
 	v := kv.Value
 	if !kv.Field.Type.IsPtr() {
 		if v.Op() != ir.OLITERAL || len(v.Init()) != 0 {
 			kv.Value = init.snapshot(fn, v)
 		}
-		return true
+		return
 	}
-	// A pointer literal contains a plain payload. Capture that value
-	// with its siblings, then construct its owner. A call or new(value)
-	// instead needs an independent binding at the evaluation point.
-	// Mixing the two plans would move calls across the snapshots.
-	if lit := literalInitializer(v); lit != nil {
-		if init.owners {
-			return false
-		}
-		kv.Value = init.owner(fn, v, lit, &init.body)
-		return true
+	if saved := init.save(fn, v, &init.eval); saved != v {
+		kv.Value = saved
+		return
 	}
-	if init.values != nil {
-		return false
-	}
-	init.owners = true
+	// A moved name still needs a binding at the evaluation point.
+	// The regular owner checks also rule out a borrowed payload here.
 	as := ir.NewAssignStmt(v.Pos(), nil, v)
 	kv.Value = bindOwnerSlot(fn, as, kv.Field.Type)
-	init.body.Append(typecheck.Stmt(as))
-	return true
+	init.eval.Append(typecheck.Stmt(as))
 }
 
-// At a panic, the ordinary cleanup path owns exactly the completed
-// suffix and any field owners still awaiting their append.
 func (c *chain) seed(init *chainInitializer, v ir.Node) bool {
+	if v == c.head {
+		init.extend = true
+		return true
+	}
 	if ir.IsNil(v) && len(v.Init()) == 0 {
 		return true
 	}
-	ptr, ok := v.(*ir.AddrExpr)
-	if !ok || ptr.Op() != ir.OPTRLIT || ptr.Prealloc != nil || len(ptr.Init()) != 0 ||
-		!types.Identical(ptr.Type(), c.head.Type()) {
+	lit := c.literal(v)
+	if lit == nil {
 		return false
 	}
-	lit, ok := ptr.X.(*ir.CompLitExpr)
-	if !ok || lit.Op() != ir.OSTRUCTLIT || lit.Prealloc != nil || len(lit.Init()) != 0 {
-		return false
-	}
-	fn := c.head.Curfn
 	var linked bool
 	for _, elem := range lit.List {
 		kv, ok := elem.(*ir.StructKeyExpr)
@@ -254,15 +254,41 @@ func (c *chain) seed(init *chainInitializer, v ir.Node) bool {
 			linked = true
 			continue
 		}
-		if !init.field(fn, kv) {
-			return false
-		}
+		init.fields = append(init.fields, kv)
 	}
 	if !linked {
 		lit.List.Append(ir.NewStructKeyExpr(v.Pos(), c.link, c.head))
 	}
-	init.body.Append(typecheck.Stmt(ir.NewAssignStmt(v.Pos(), c.head, v)))
+	init.pushes.Append(v)
 	return true
+}
+
+func (c *chain) construct(as *ir.AssignStmt) ir.Nodes {
+	var init chainInitializer
+	if !c.seed(&init, as.Y) || as.Def && init.extend {
+		reject(as, "chain literal must end at nil or the previous head")
+		return nil
+	}
+	// A single push already has the right evaluation order. Leave its
+	// operand intact for the direct append path.
+	if init.extend && len(init.pushes) == 1 {
+		return nil
+	}
+	for _, field := range init.fields {
+		init.field(c.head.Curfn, field)
+	}
+	init.commit(&init.eval)
+	if as.Def {
+		as.Y = nil
+		init.eval = append(ir.Nodes{as}, init.eval...)
+	} else if !init.extend {
+		as.Y = ir.NewNilExpr(as.Pos(), c.head.Type())
+		init.eval.Append(as)
+	}
+	for _, v := range init.pushes {
+		init.eval.Append(typecheck.Stmt(ir.NewAssignStmt(v.Pos(), c.head, v)))
+	}
+	return init.eval
 }
 
 // A recursive literal alone does not imply a list. A fixed tree can
@@ -303,53 +329,48 @@ func lowerChains(fn *ir.Func) {
 	}
 	var roots map[*ir.Name]*chain
 	var tested map[*ir.Name]bool
-	var out ir.Nodes
-	start := 0
-	for i, s := range fn.Body {
+	var outer lexicalScope
+	outer.walk(fn.Body, func(s ir.Node, _ *lexicalScope) {
 		a, ok := s.(*ir.AssignStmt)
 		if !ok {
-			continue
+			return
 		}
 		x, ok := a.X.(*ir.Name)
 		if !ok || a.Y != nil && (!a.Def || x.Defn != a || a.Y.Op() != ir.OPTRLIT && !ir.IsNil(a.Y)) {
-			continue
+			return
 		}
 		if a.Y != nil && a.Y.Op() == ir.OPTRLIT {
 			if tested == nil {
 				tested = testedHeads(fn)
 			}
 			if !tested[x] {
-				continue
+				return
 			}
 		}
 		c := chainRoot(x)
 		if c == nil {
-			continue
+			return
 		}
 		if roots == nil {
 			roots = make(map[*ir.Name]*chain)
 		}
 		roots[x] = c
-		if a.Y != nil {
-			out.Append(fn.Body[start : i+1]...)
-			var init chainInitializer
-			if !c.seed(&init, a.Y) {
-				reject(a, "chain initializer requires a private literal ending in nil with consistent payload construction")
-				return
-			}
-			init.emit(&out)
-			out.Append(init.body...)
-			a.Y = nil
-			start = i + 1
-		}
-	}
-	if out != nil {
-		fn.Body = append(out, fn.Body[start:]...)
-	}
+	})
 	if len(roots) == 0 {
 		return
 	}
 	root := func(n ir.Node) *chain { x, _ := n.(*ir.Name); return roots[x] }
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || as.Y == nil {
+			return nil
+		}
+		c := root(as.X)
+		if c == nil || !as.Def && (len(as.Init()) != 0 || as.Y.Op() != ir.OPTRLIT) {
+			return nil
+		}
+		return c.construct(as)
+	})
 	detached := detachHeads(fn, roots)
 	private := func(n ir.Node) bool {
 		x, _ := n.(*ir.Name)

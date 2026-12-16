@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v68 | Required for wider use |
+| Area | Available in v69 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -39,6 +39,16 @@ The [Linux CI run for v65](https://github.com/yaseralnajjar/go/actions/runs/4964
 The [Linux CI run for v66](https://github.com/yaseralnajjar/go/actions/runs/49658899308) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [9f029d51](https://github.com/yaseralnajjar/go/commit/9f029d5151d88538248d62645d33cf7e4424c07b). Later revisions require their own runs.
 
 The [Linux CI run for v67](https://github.com/yaseralnajjar/go/actions/runs/49671533933) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [6ceb64de](https://github.com/yaseralnajjar/go/commit/6ceb64dee6d971bf33a5f9d0bd041f40312b8b58). Later revisions require their own runs.
+
+The [Linux CI run for v68](https://github.com/yaseralnajjar/go/actions/runs/49682553469) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [f3323fdf](https://github.com/yaseralnajjar/go/commit/f3323fdf60b7921e60b9f1e194d127c987afe08a). Later revisions require their own runs.
+
+**Borrowing across loops, maps and pipelines on v69.** A selected borrow can start inside a branch, case or loop body. Its source must live at least as long as the selection. A [map entry](ownermap.go) supplies a loan that must end before deletion, replacement or clear. A nested [list assignment](chain.go) can extend the old list or replace it after evaluating new payloads. Tests exercise both operations in generic code from another package.
+
+[Packet routes](packetroute.go) carry fixed-layout records and scalar slices across worker launches. The [three-queue example](testdata/bench/forwardpipe/main.go) makes 32,768 allocations in its producer. Two workers update each item in place. The [allocation ledger](ledger_linux_amd64_test.go) checks contents and release order and limits live payloads to the six queue slots and four frames. Shutdown tests cover all nine pairs of queue capacities from zero to two. Deferred close requires a single proven closer. The [digest comparison](testdata/compat/digest.go) forwards bytes through xxhash.Sum64. The compiler rechecks loop progress for a final slice cut before admitting that function on a worker.
+
+Five rejection tests initially exposed a path where a failed forwarding proof let a worker keep using the received slice. The [slice check](slice.go) now permits a growable header only at the final receiver. Every forwarding borrow must survive both the forward and backward checks. Fuzzing compared selected loans, packet lifetimes and channel reachability with independent graph calculations for 500,000 inputs each.
+
+After a workspace restart both profiles reran the last interrupted group and every following group. The combined logs match the compiler test inventory. Both compiler profiles passed 8,919 tests and subtests without skips. All 194 checked benchmarks ran at four GOAMD64 levels. The 776 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v69-results.json) accepted 144 of 145 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Synchronous file I/O and error aliases on v68.** The [file runtime](RUNTIME.md#file-descriptor-io) lets main borrow a buffer across a read or write. The linked call graph keeps those operations out of workers. A [count proof](readprogress.go) lets reader and writer methods pass a validated count through io.Copy. The scheduler test withholds input until a worker prints a readiness message. The cancellation test checks the release of 65 messages after a failed read.
 

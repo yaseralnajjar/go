@@ -1,0 +1,183 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
+
+// Discover allocation layouts by following a value from its creation,
+// through launches and receives, to subsequent sends. Each channel
+// enters the worklist once, including in cyclic pipelines. A component
+// without a known constructor gets no layout. The checks at each send
+// and launch still have to prove that every path agrees.
+func packetRoutes(pkg *ir.Package, main *ir.Func) packetPlan {
+	next := make(map[*ir.Name][]*ir.Name)
+	output := make(map[*ir.Name]bool)
+	layouts := make(map[*ir.Name]*packetLayout)
+	var work []*ir.Name
+	for _, fn := range pkg.Funcs {
+		if fn != main && (!concreteBody(fn) || fn.Type().NumParams() == 0) {
+			continue
+		}
+		ir.VisitList(fn.Body, func(n ir.Node) {
+			send, ok := n.(*ir.SendStmt)
+			if !ok {
+				return
+			}
+			ch, ok := send.Chan.(*ir.Name)
+			if !ok || ch.Curfn != fn || ch.Type().Sym() != nil || !types.Identical(ch.Type().Elem(), send.Value.Type()) {
+				return
+			}
+			if fn == main && ch.Class != ir.PAUTO || fn != main && ch.Class != ir.PPARAM {
+				return
+			}
+			if t := ch.Type().Elem(); !t.IsSlice() && !t.IsPtr() {
+				return
+			}
+			output[ch] = true
+			if src := packetOrigin(send.Value); src != nil {
+				next[src] = append(next[src], ch)
+			} else if layouts[ch] == nil {
+				if _, layout := packetSource(pkg, send.Value); layout != nil {
+					layouts[ch] = layout
+					work = append(work, ch)
+				}
+			}
+		})
+	}
+	if len(work) == 0 {
+		return packetPlan{}
+	}
+	plan := packetPlan{channels: make(map[*ir.Name]*packetLayout), outputs: make(map[*ir.Name]bool)}
+	ir.VisitList(main.Body, func(n ir.Node) {
+		g, ok := n.(*ir.GoDeferStmt)
+		if !ok || g.Op() != ir.OGO {
+			return
+		}
+		fn := directTarget(g.Call)
+		if fn == nil || !concreteBody(fn) {
+			return
+		}
+		call := g.Call.(*ir.CallExpr)
+		if len(call.Args) != fn.Type().NumParams() {
+			return
+		}
+		for i, arg := range call.Args {
+			ch := workerChannel(arg)
+			if ch == nil || ch.Curfn != main || ch.Class != ir.PAUTO || !ch.Type().IsChan() || ch.Type().Sym() != nil {
+				continue
+			}
+			param, _ := fn.Type().Param(i).Nname.(*ir.Name)
+			if param == nil {
+				continue
+			}
+			next[ch] = append(next[ch], param)
+			if output[param] {
+				next[param] = append(next[param], ch)
+				plan.outputs[ch] = true
+			}
+		}
+	})
+	propagatePackets(next, layouts, work)
+	for ch, layout := range layouts {
+		if ch.Curfn == main {
+			plan.channels[ch] = layout
+		}
+	}
+	return plan
+}
+
+// Keep the first candidate. A conflicting edge must be diagnosed at
+// the corresponding launch or send, with the original source position.
+func propagatePackets(next map[*ir.Name][]*ir.Name, layouts map[*ir.Name]*packetLayout, work []*ir.Name) {
+	for len(work) > 0 {
+		ch := work[0]
+		work = work[1:]
+		for _, dst := range next[ch] {
+			if layouts[dst] == nil {
+				layouts[dst] = layouts[ch]
+				work = append(work, dst)
+			}
+		}
+	}
+
+}
+
+// A forwarded owner must be the original received variable. Do not
+// follow aliases or conversions, even if the optimizer could erase them.
+func packetOrigin(value ir.Node) *ir.Name {
+	x, ok := value.(*ir.Name)
+	if !ok || x.Class != ir.PAUTO {
+		return nil
+	}
+	var source ir.Node
+	switch def := x.Defn.(type) {
+	case *ir.RangeStmt:
+		if def.Def && def.Key == x && def.X.Type().IsChan() {
+			source = def.X
+		}
+	case *ir.AssignStmt:
+		if recv, ok := def.Y.(*ir.UnaryExpr); ok && def.Def && def.X == x && recv.Op() == ir.ORECV {
+			source = recv.X
+		}
+	case *ir.AssignListStmt:
+		if len(def.Rhs) != 2 || len(def.Lhs) != 2 || def.Lhs[0] != x {
+			return nil
+		}
+		// A select keeps the temporary assignment on the case, not
+		// in the conversion's initializer. For layout discovery only,
+		// find it through the temporary's definition. receiveList
+		// independently matches the actual communication and guard.
+		var comm ir.Node
+		if first, ok := def.Rhs[0].(*ir.ConvExpr); ok && len(first.Init()) == 0 {
+			if tmp, ok := first.X.(*ir.Name); ok && tmp.AutoTemp() {
+				comm = tmp.Defn
+			}
+		}
+		if recv := typedReceivePair(def, comm); recv != nil {
+			source = recv.X
+		}
+	}
+	ch, _ := source.(*ir.Name)
+	return ch
+}
+
+func (p *packetPlan) checkSends(pkg *ir.Package, fn *ir.Func) {
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		send, ok := n.(*ir.SendStmt)
+		if !ok {
+			return
+		}
+		ch, _ := send.Chan.(*ir.Name)
+		layout := p.channels[ch]
+		if layout == nil {
+			return
+		}
+		x, _ := send.Value.(*ir.Name)
+		if x == nil || x.Curfn != fn || !types.Identical(ch.Type().Elem(), x.Type()) {
+			reject(send, "packet send requires a local owner")
+			return
+		}
+		if in := p.inputs[x]; in != nil {
+			origin := packetOrigin(x)
+			from := p.channels[origin]
+			if in.recv != nil && in.recv.X != origin || !layout.matches(from) || from != p.owners[x] {
+				reject(send, "packet forwarding requires the original receive layout")
+				return
+			}
+			in.forward = true
+		} else {
+			_, source := packetSource(pkg, x)
+			if !layout.matches(source) {
+				reject(send, "packet channel requires one verified allocation layout")
+				return
+			}
+			p.owners[x] = layout
+		}
+		p.sends[send] = true
+	})
+}

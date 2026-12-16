@@ -26,21 +26,30 @@ func BoundedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	return lo != nil || boundedReadLoop(fn, loop) || c.forwardProgress(loop)
 }
 
-// Every backedge, including continue, must consume a nonempty
-// prefix of the same parameter. verifyAdvances has already checked
-// the slice bounds at the post statement. Recheck the step and the
-// length test here and rule out any other write to the header.
+// Every backedge must consume a nonempty prefix of the same
+// parameter. A post statement runs even on continue. A cut at the
+// end of the body is equivalent only if nothing can jump past it.
+// verifyAdvances has already checked the slice bounds. Recheck the
+// step and guard and rule out any other write to the header.
 func boundedAdvance(fn *ir.Func, loop *ir.ForStmt) bool {
-	post, ok := loop.Post.(*ir.AssignStmt)
-	if !ok || len(loop.Init()) != 0 {
+	if len(loop.Init()) != 0 {
 		return false
 	}
-	x, ok := post.X.(*ir.Name)
-	if !ok || x.Curfn != fn || !x.Type().IsString() && !view(x.Type()) {
+	body, step := loop.Body, loop.Post
+	if step == nil && len(body) > 0 {
+		last := len(body) - 1
+		body, step = body[:last], body[last]
+	}
+	cut, ok := step.(*ir.AssignStmt)
+	if !ok {
 		return false
 	}
-	step := advanceBy(post, x)
-	if step <= 0 || !post.Y.(*ir.SliceExpr).Bounded() {
+	x, ok := cut.X.(*ir.Name)
+	if !ok || x.Curfn != fn {
+		return false
+	}
+	width := advanceBy(cut, x)
+	if width <= 0 || !cut.Y.(*ir.SliceExpr).Bounded() {
 		return false
 	}
 	test, ok := loop.Cond.(*ir.BinaryExpr)
@@ -48,7 +57,17 @@ func boundedAdvance(fn *ir.Func, loop *ir.ForStmt) bool {
 		return false
 	}
 	n := bound(test.Y, -1)
-	return (test.Op() == ir.OGE && n >= step || test.Op() == ir.OGT && n >= step-1) && !writesIndices(loop.Body, x, nil)
+	if !(test.Op() == ir.OGE && n >= width || test.Op() == ir.OGT && n >= width-1) {
+		return false
+	}
+	if loop.Post == nil {
+		for _, stmt := range body {
+			if ir.Any(stmt, func(n ir.Node) bool { return n.Op() == ir.OCONTINUE || n.Op() == ir.OGOTO }) {
+				return false
+			}
+		}
+	}
+	return !writesIndices(body, x, nil)
 }
 
 // A private slice may grow before or after traversal. A direct

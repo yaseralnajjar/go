@@ -152,3 +152,67 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+// A cut at the end of the body is also a progress argument for
+// workers, including when the code lives in a separate package.
+func TestWorkerAdvance(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "scan/scan.go", `package scan
+//go:noinline
+func Sum(b []byte)int{
+	n:=0
+	for len(b)>=32{
+		n+=int(b[31])
+		b=b[32:len(b):len(b)]
+	}
+	for len(b)>0{
+		n+=int(b[0])
+		b=b[1:]
+	}
+	return n
+}
+//go:noinline
+func Count(s string)int{
+	n:=0
+	for len(s)>1{
+		if s[0]==0{break}
+		n++
+		s=s[2:]
+	}
+	return n
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/scan"
+func worker(out chan<- int){
+	s:=make([]byte,129)
+	for i:=range s{s[i]=1}
+	n:=0
+	for i:=range 130{
+		if scan.Sum(s[:i])!=i/32+i%32{out<-0;return}
+		n++
+	}
+	out<-n+scan.Count("abcde")
+}
+func main(){out:=make(chan int);go worker(out);if <-out==132{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestWorkerAdvanceReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"continue", "for len(b)>0{if b[0]==0{continue};b=b[1:]}"},
+		{"labeled", "outer:for len(b)>0{for range 1{if b[0]==0{continue outer}};b=b[1:]}"},
+		{"case", "for len(b)>0{switch b[0]{case 0:continue};b=b[1:]}"},
+		{"conditional", "for len(b)>0{if b[0]!=0{b=b[1:]}}"},
+		{"other", "for len(b)>0{if len(s)==0{return};s=s[1:]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func scan(b,s []byte){`+tc.body+`}
+func worker(out chan<- int){b:=make([]byte,4);s:=make([]byte,4);scan(b,s);out<-1}
+func main(){out:=make(chan int);go worker(out);<-out}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

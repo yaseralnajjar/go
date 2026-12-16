@@ -451,3 +451,78 @@ func main(){if run(true)==42&&run(false)==42{println("ok")}}`)
 		})
 	}
 }
+
+// A selector declared in a loop has no prior binding on its next
+// execution. Both owners can be local to the same iteration.
+func TestIterationLoans(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"same scope", `sum:=0
+		for i:=range 12{a:=cell(i);b:=cell(-i);q:=a;if i%2==0{q=b};add(q,1);sum+=*q}
+		println(sum)`},
+		{"nested scope", `sum:=0
+		for i:=range 12{a,b:=cell(i),cell(i+1);if i%3!=0{q:=a;if i%2==0{q=b};sum+=*q}}
+		println(sum)`},
+		{"different scopes", `a:=cell(1)
+		for i:=range 12{b:=cell(i);for j:=range 3{q:=a;if i%3==j{q=b};add(q,1)};*a+=*b}
+		println(*a)`},
+		{"local slices", `sum:=0
+		for i:=range 12{a:=[]int{i,i+1};b:=[]int{i+2};s:=a;if i%2==0{s=b};for _,x:=range s{sum+=x}}
+		println(sum)`},
+		{"local slots", `sum:=0
+		for i:=range 12{a,b:=i,i+1;q:=&a;if i%2==0{q=&b};*q++;sum+=a+2*b}
+		println(sum)`},
+		{"conditional", `a:=cell(10);b:=cell(20)
+		for i:=range 12{if i>1{q:=a;if i%2==0{q=b};add(q,i)}}
+		println(*a,*b)`},
+		{"switch", `a:=cell(10);b:=cell(20)
+		for i:=range 12{switch i%3{case 0,1:var q *int;if i>4{q=b}else{q=a};*q++}}
+		println(*a,*b)`},
+		{"local", `a,b:=1,2
+		for i:=range 12{q:=&a;if i%2==0{q=&b};*q++}
+		println(a,b)`},
+		{"elements", `a:=[]int{10,20}
+		for i:=range 12{q:=&a[0];if i%2==0{q=&a[1]};*q++}
+		println(a[0],a[1])`},
+		{"length", `a:=[]int{10,20};b:=[]int{30}
+		for i:=range 12{s:=a;if i%2==0{s=b};if len(s)>1{s[1]++}else if len(s)>0{s[0]++}}
+		println(a[1],b[0])`},
+		{"empty", `a:=[]int{10,20};b:=[]int{}
+		for i:=range 12{var s []int;if i%2==0{s=b}else{s=a};if len(s)==0{continue};if len(s)>0{s[0]++}}
+		println(a[0])`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", loanHelpers+"func main(){"+tc.body+"}")
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				compareAppendOutput(t, dir, flags...)
+			}
+		})
+	}
+}
+
+func TestIterationLoanReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"short owner", `p:=a;if i!=0{c:=cell(i);p=c};*p++`},
+		{"short slot", `p:=a;if i!=0{c:=i;p=&c};*p++`},
+		{"short slice", `s:=x;if i!=0{c:=[]int{i};s=c};if len(s)>0{s[0]++}`},
+		{"short element", `p:=a;if i!=0{c:=[]int{i};p=&c[0]};*p++`},
+		{"carry to next iteration", `p:=a;for j:=range 3{c:=cell(j);if i==j{p=c};*p++}`},
+		{"missing", `var p *int;if i==0{p=a}else if i==1{p=b};*p++`},
+		{"aliased", `p:=a;if i==1{p=b};add(b,2);*p++`},
+		{"nested", `p:=a;if i==1{p=b};if i>0{q:=b;if i==2{q=a};*q++};*p++`},
+		{"old length", `s:=x;if i>0{s=y};if len(s)>1{s=y;s[1]=0}`},
+		{"old capacity", `s:=x;if i>0{s=y};if cap(s)>1{s=y;s[1]=0}`},
+		{"captured", `p:=a;if i==1{p=b};defer add(p,i)`},
+		{"escape", `p:=a;if i==1{p=b};go add(p,i)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", loanHelpers+`func main(){
+				a:=cell(1);b:=cell(2);x:=[]int{1,2};y:=[]int{}
+				for i:=range 4{`+tc.body+`}
+				println(*a,*b,len(x),len(y))
+			}`)
+			rejectJoined(t, dir, tc.body, "ownership:")
+		})
+	}
+}

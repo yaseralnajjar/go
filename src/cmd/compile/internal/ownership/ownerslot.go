@@ -17,6 +17,7 @@ import (
 // of storage may cease to exist before the end of the lexical scope.
 type ownerSlotPlan struct {
 	entries map[*ir.Name]bool
+	lookups map[*ir.AssignStmt]*ir.Name // these bindings must borrow the entry
 	drops   map[*ir.AssignStmt]*ir.Name
 }
 
@@ -122,4 +123,17 @@ func (c *checker) retireOwner(at ir.Node, p *ir.Name) ir.Node {
 	}
 	c.heap = slices.Delete(c.heap, i, i+1)
 	return drop
+}
+
+// Splitting a map replaces m[k] with a local slot. A lookup must never
+// become a last-use move from that slot, including when the selection
+// analysis rejected the candidate or could not build its graph.
+func (slots *ownerSlotPlan) checkLookups(plans map[*ir.Name]*joinedLoan) {
+	for as, slot := range slots.lookups {
+		x, _ := as.X.(*ir.Name)
+		plan := plans[x]
+		if !slots.entries[slot] || as.Y != slot || plan == nil || plan.sources[as] != whole(slot) {
+			reject(as, "map entry requires a borrow ending before replacement or removal")
+		}
+	}
 }
