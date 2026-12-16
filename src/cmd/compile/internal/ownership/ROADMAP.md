@@ -4,13 +4,33 @@
 
 ## Remaining release work
 
+Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
+
 | Area | Available in v103 | Required for wider use |
 | --- | --- | --- |
-| Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
-| Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
-| Concurrency | Three reusable compute threads in addition to the scheduler, a growing worker table with reuse after complete joins, a program-sized table of shared channels, checked capacities and mixed selections | Support general nested launches and concurrent wait queues, support larger unguarded frames and validate progress, cancellation, I/O and timers under sustained load. |
-| Compatibility | [Native workloads and dependency comparisons](COMPATIBILITY.md#dependency-compatibility) | Cover representative services and applications, package initialization, missing library paths and target-specific runtime support. |
-| Validation | Independent checks on lowered code, syscall traces, fuzzers and benchmark comparisons | Complete the [release evidence](#evidence-required-for-release), including full upstream regression testing and sustained load measurements. |
+| Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
+| GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
+| Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignment, failure during initialization and arbitrary deferred calls and goroutine exits. |
+| Ownership inference | [Control flow](flow.go), conditional moves, loop checks and summaries for imported calls | Carry one model of moves, escapes and initialization across nested values and packages. |
+| Borrowing | [Last use](CHECKING.md#local-borrows-and-slice-views), disjoint fields and selected returned references | Track aliases across dynamic indices, containers, indirect calls and returned views. |
+| Pointer assignment | [Simultaneous replacement](CHECKING.md#replacing-an-owned-pointer) and selected field and element stores | Check partial moves and reinitialization at arbitrary destinations and joins. |
+| Panic and recovery | [Explicit panic and selected implicit failures](CHECKING.md#exceptional-exits) with checked handlers | Verify general unwinding, nested failure and recovery across frames. |
+| Goroutines | [Parallel work](RUNTIME.md#parallel-computation-and-communication) on up to four threads, growing worker table and stack reuse | Generalize nested launch, preemption, blocking I/O and scheduling under sustained load. |
+| Channels | [Multiple channels](RUNTIME.md#shared-channels-and-bounded-workers), mixed select, cancellation and restricted close | Handle concurrent waiter changes and close with outstanding senders. |
+| Slices | [Selected views across append](CHECKING.md#keeping-a-view-across-append), owned elements and fixed results | Track arbitrary returned views and backing stores across repeated growth. |
+| Maps | [Selected keys and owned values](RUNTIME.md#maps-of-owners) | Generalize key and value lifetimes, iteration and nested ownership. |
+| Structs | [Independent fields](CHECKING.md#independent-ownership-of-local-fields-and-entries), nested borrows and checked chains | Verify general recursive layouts and partial destruction. |
+| Interfaces | [Dispatch](CHECKING.md#passing-an-interface) over a bounded set of concrete types | Track dynamic payloads and ownership effects across open sets of implementations. |
+| Closures | [Local captures](CHECKING.md#stored-functions-and-closures) and selected returned environments | Track escaping environments containing mutable owners. |
+| Generics | Checked scalar instantiations, borrowed slices and [generic list construction](chainfactory.go) | Derive and validate ownership for arbitrary instantiations across packages. |
+| Strings | [Snapshots, concatenation, slicing](CHECKING.md#strings-and-package-startup) and builders | Support general sharing and escaping views of dynamic storage. |
+| Globals | [Private cells](CHECKING.md#private-package-storage) and read-only tables | Check mutable shared storage, dynamic initialization and publication. |
+| Recursion | [Direct and mutual calls](recursion.go) with a decreasing argument and checked stack budget | Support more call graphs, frame sizes and stack growth patterns. |
+| Standard library | [Selected APIs](COMPATIBILITY.md#dependency-compatibility) for text, I/O, synchronization and time | Cover network services, timers, cancellation and their runtime dependencies. |
+| Third-party packages | Checked source packages and imported borrow summaries | Support the dependencies of `uuid.MustParse` and test representative applications end to end. |
+| Platforms | Linux/amd64 at GOAMD64 levels v1 through v4 | Validate startup, stacks, calling conventions and system operations on each new target. |
+| Safety | Independent checks on lowered code, [allocation traces](MEASUREMENTS.md#tracking-individual-allocations) and fuzzers | Complete a safety argument across compiler and runtime, independent review and sustained stress testing. |
+| Performance | [Ordinary compiler comparisons, latency, CPU and memory measurements](MEASUREMENTS.md) | Resolve regressions in ordinary builds and checked workloads, including tail latency. |
 
 ## Implementation history
 
@@ -58,7 +78,7 @@ The [Linux CI run for v79](https://github.com/yaseralnajjar/go/actions/runs/4976
 
 The [Linux CI run for v88](https://github.com/yaseralnajjar/go/actions/runs/49801052365) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [ca43fc0d](https://github.com/yaseralnajjar/go/commit/ca43fc0d8204b6bc2020a23c5107d9968d784f6d). Later revisions require their own runs.
 
-The [initial CI run for v96](https://github.com/yaseralnajjar/go/actions/runs/49823194370) passed bootstrap and binary comparison, then hit the 40-minute package deadline during `TestOwnershipDispatch/reuse_descriptor`. [c48c5675](https://github.com/yaseralnajjar/go/commit/c48c5675501a52a3673bf37ecedb9fb6762d714b) runs the ownership package separately under the same test name. The [new run](https://github.com/yaseralnajjar/go/actions/runs/49838336903) uses the same compiler and runtime with an independent suite timeout.
+The [initial CI run for v96](https://github.com/yaseralnajjar/go/actions/runs/49823194370) passed bootstrap and binary comparison, then hit the 40-minute package deadline during `TestOwnershipDispatch/reuse_descriptor`. [c48c5675](https://github.com/yaseralnajjar/go/commit/c48c5675501a52a3673bf37ecedb9fb6762d714b) runs the ownership package separately under the same test name. The [rerun](https://github.com/yaseralnajjar/go/actions/runs/49838336903) with the same compiler and runtime passed bootstrap, binary comparisons, the benchmark corpus and the full distribution tests with an independent timeout for the ownership suite.
 
 **Ownership archive v103.** A [borrow of a list node](CHECKING.md#borrowing-and-consuming-a-chain) can end before a pop, including on paths through a switch or loop. A [generic constructor](chainfactory.go) can reuse the same list representation across packages. A worker can consume a private list or [shorten a slice](drainloop.go) when the lowered loop proves progress along every backedge.
 
@@ -592,6 +612,8 @@ The first capability is **replacing one owned pointer in a loop** using ordinary
 
 ## What the audited revision supported
 
+This section records the **v5 baseline** at [e21e6a7a](https://github.com/yaseralnajjar/go/commit/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9). For the current limits, see [remaining release work](#remaining-release-work).
+
 [Current language subset and measurements](README.md) · [Linux workflow for the audited commit](https://github.com/yaseralnajjar/go/actions/runs/49105715889)
 
 | Requirement | Evidence to date | What remains |
@@ -771,9 +793,9 @@ Run dependency diagnostics, compatibility work, benchmark infrastructure and ord
 
 ### Compatibility targets
 
-Keep the [16 examples](testdata/compat/measure.py) fixed. The three passing entries cover integer `cmp.Or`, `cmp.Compare` and `cmp.Less` together, and the type constraint `constraints.Integer`. The following are investigations for the remaining 13. More than one restriction can apply to a package.
+The compiler accepted three of the [original 16 examples](https://github.com/yaseralnajjar/go/blob/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9/src/cmd/compile/internal/ownership/testdata/compat/measure.py) on v5. The [v103 rerun](testdata/compat/linux-amd64-v103-original.json) passed 15. The dependency graph of `uuid.MustParse` remains unsupported. Keep those inputs separate from the [expanded suite](COMPATIBILITY.md#dependency-compatibility) so changes in test coverage remain visible.
 
-| Next tests | What a pass would establish |
+| Original investigations | Scope of the examples and follow-up tests |
 | --- | --- |
 | `utf16.IsSurrogate`, `utf8.ValidRune`, `bits.OnesCount64` | Scalar dependency calls, separation of unavailable functions and checked resolution of any compiler intrinsic. |
 | `unicode.IsDigit`, `color.Gray.RGBA`, `binary.BigEndian` | Reachable tables or initialization, structured receivers, multiple results and byte views. Include non-ASCII input and a short buffer. |

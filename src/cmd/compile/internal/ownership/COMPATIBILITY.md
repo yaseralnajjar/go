@@ -1492,6 +1492,21 @@ for target in FuzzFlowLiveness FuzzFlowGrowth FuzzReadSummary; do
 done
 ```
 
+The [v103 compiler](https://github.com/yaseralnajjar/go/commit/5165c6f408730d570925ee6dcfd2f76ccd9f5063) passed all 24 language and 10 behavior examples. The [original dependency comparison](testdata/compat/linux-amd64-v103-original.json) used the source, module versions and checks from [v5](https://github.com/yaseralnajjar/go/tree/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9/src/cmd/compile/internal/ownership/testdata/compat). Ownership mode passed 15 of those 16 examples, up from three. The dependency graph of `uuid.MustParse` was still rejected. All 16 ordinary binaries matched Go 1.27.5. The expanded corpus changed the inputs for `unicode.IsDigit` and `xxhash.Sum64`, so the original fixtures were rerun independently.
+
+To repeat that comparison from the fork root, use the v103 toolchain and set `GOROOT_BOOTSTRAP` to the official release. The module cache must contain the versions in the original go.mod.
+
+```sh
+d=$(mktemp -d)
+p=src/cmd/compile/internal/ownership/testdata/compat
+for file in measure.py go.mod go.sum
+do
+    git show "e21e6a7a:$p/$file" > "$d/$file"
+done
+(unset GOROOT
+ GOPROXY=off python3 "$d/measure.py" "$PWD/bin/go" "$GOROOT_BOOTSTRAP/bin/go")
+```
+
 The [version 5 compatibility run](testdata/compat/linux-amd64-v5.json) compared the final compiler and linker with stock Go 1.27.5. Ordinary builds matched for all 16 programs. Ownership mode passed three, covering `cmp.Or`, integer `cmp.Compare` and `cmp.Less`, and a type-only dependency on `constraints.Integer`. The other 13 failed at build time. The checked subset remains unsuitable for general application builds.
 
 At `cadb8bfd`, 10 small programs exercised published standard-library and third-party APIs. All 10 produced the expected output and byte-identical executables in ordinary mode with the fork and official Go 1.27.5. In ownership mode, `cmp.Or` ran, as did a generic integer function using the public `golang.org/x/exp/constraints` constraint. The latter exercises a type-only dependency. The checked builds of integer `cmp.Compare` and `cmp.Less` failed while checking their nested generic helper. The examples using `slices.Contains`, `math/bits`, `encoding/binary`, `strings`, `sync.Mutex`, `xxhash.Sum64` and `uuid.MustParse` also failed to build. [Results and diagnostics](testdata/compat/linux-amd64-cadb8bfd.json)
