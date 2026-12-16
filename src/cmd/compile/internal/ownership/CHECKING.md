@@ -83,6 +83,10 @@ A [generic callback](callbackgeneric_test.go) can receive named scalars or small
 
 [Cross-package tests](callback_test.go) cover repeated calls, multiple targets, forwarding through three packages and searches over malformed UTF-8. A [reverse scan](../../../../internal/byteview/lastrune.go) inspects at most four bytes per rune and consumes one byte for an invalid suffix.
 
+## Private package storage
+
+For `var p = new(41)`, the compiler can store the integer in the program image when all reads and writes use `*p` directly. The same rule applies to a pointer to a small record accessed through its fields or a pointer to a constant array read by index. The compiler rejects a write or slice through the array pointer. [Initialization](staticcell.go) must start with literals or these cells. The analysis rejects publication of the pointer, comparison, replacement and taking the address of a field. It checks uses before omitting unreachable functions. The usual package-state checks still apply to the resulting storage. A worker may read a private value only if writes end during initialization. [Tests](staticcell_test.go) include startup across packages and retained aliases.
+
 ## Package string tables
 
 A [string table](texttable.go) is a package array or slice of strings with a zero value or constant literal initializer. Its elements refer to program-lifetime storage. Code in the defining package, its importers and workers can read individual strings or range over them. A fresh iteration variable holds a copy of the string header. Indexing a slice requires a proof from the actual header. In particular, the initializer's element count cannot justify an access before initialization.
@@ -564,6 +568,8 @@ A function can start with a [nested list literal](chain_test.go) such as `head :
 
 A replacement can end in the previous head or in nil. For example, `h = &node{new(3), &node{new(2), h}}` transfers the old list into the suffix. Ending the initializer in nil instead releases the displaced list after the new fields have been evaluated. A field expression can still read the old head. A head declared inside a loop gets a fresh lifetime each iteration. [Tests](chain_test.go) compare the values after mixed operations and [release checks](ledger_linux_amd64_test.go) track each discarded payload. Sharing another list's tail, making a cycle or combining address-of composite literals with other pointer constructors in one initializer is unsupported.
 
+The [compact representation](chainvalue.go) stores scalar values directly when each pointer payload is fresh, its initializer can be evaluated without side effects and only scalar reads can observe it. For example, an accumulator can add `*head.value` before advancing the head. The compiler checks the entire function before changing the representation. When an identity must survive, the ordinary ownership checks still apply to the pointer and its cleanup. The [ledger tests](ledger_linux_amd64_test.go) distinguish the two cases.
+
 ### Resident memory during repeated work
 
 The [sustained benchmark](testdata/bench/steady.py) measures [replacement](testdata/bench/steady/replace.go) in batches of one million operations, [map churn](testdata/bench/steady/churn.go) in batches of 131,072 operations at two working set sizes and [task groups](testdata/bench/steady/workers.go) in batches of 8,192 jobs at two group widths. Each case uses 12 fresh processes per mode and measurement, four warm-up batches and 24 measured batches. Both ordinary builds must match the stock binaries byte for byte. One and four CPUs refer to the process affinity mask and GOMAXPROCS.
@@ -651,6 +657,8 @@ An immediate call such as `strings.Index(string(b), "go")` can [borrow the bytes
 After escape analysis and before expression ordering, [walk](../walk/walk.go) checks the exact call, parameter, slice and bounds and ensures the conversion occurs only once. SSA then builds a temporary header with the existing `OBYTES2STRTMP` operation. The lifetime follows the shared borrow used by Rust's [slice conversion](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/core/src/str/converts.rs). Go strings preserve arbitrary bytes, including malformed UTF-8.
 
 The checked [bytes package](../../../../bytes/ownership.go) shares [searches](../../../../internal/byteview/search.go) and [Unicode folding](../../../../internal/byteview/fold.go) with strings. Sixteen read-only operations cover equality, ordering, counting, prefix and suffix checks, byte and rune searches. [Differential tests](bytealg_test.go) compare each answer to the ordinary library. Buffers, readers and APIs that retain or return slices remain outside this package subset.
+
+A [wrapper](prefixcontract_test.go) can forward its first slice directly to a writer such as `binary.BigEndian.PutUint64`. Its callers must prove a length of eight. A wrapper that checks the length before calling can instead take a short input. The compiler preserves a recoverable bounds failure on an earlier access.
 
 The [prefix analysis](prefixcontract.go) visits callees before callers. A scalar writer can require space for the largest constant index written by any branch, including a write in a forwarded helper. The original `utf8.EncodeRune` therefore needs a four-byte destination even on an ASCII-only call. The checker requires a bound on the length. Reserving capacity alone cannot satisfy the contract.
 
@@ -946,6 +954,8 @@ For an inlineable factory returning one byte with capacity 184, the median cost 
 To measure compiler scaling across 1, 128, 512 and 1,024 live slice results, run `bin/go test -run=^$ -bench=^BenchmarkFixedSliceAcquisitions$ -count=5 cmd/compile/internal/ownership`. The benchmark starts a fresh compiler for each sample and includes ordinary builds of the same source.
 
 ## Method receivers and arguments
+
+A method on a zero-size struct can return literal text, as in `binary.BigEndian.String()`. The [declaring package](method.go) verifies the single return and the [method directory](methodsummary.go) records whether a body is available. An omitted method cannot shift the effects of the next declaration.
 
 A method on a named integer, Boolean, pointer-free struct or array copies the receiver. A method on a pointer to one of those types borrows it for the call. The checker handles the receiver as argument zero, so the same overlap rules apply to methods and direct calls. The remaining arguments can be scalars, borrowed pointers or borrowed slices. Results can include multiple scalars or small pointer-free aggregates. A checked method can also return a static error alone or after one such value. Local and directly imported methods can use regular call or method-expression syntax.
 

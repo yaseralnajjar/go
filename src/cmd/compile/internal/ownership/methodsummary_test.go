@@ -484,3 +484,50 @@ func TestRecordResetDirectory(t *testing.T) {
 		t.Fatalf("template must request the body without publishing a callable method: %v", err)
 	}
 }
+
+// Omission of a marker method in a reduced archive cannot shift the
+// certificate for the next method, even if they have identical types.
+func TestMarkerDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("marker.test", "marker")
+	receiver := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Order")))
+	receiver.SetUnderlying(types.NewStruct(nil))
+	method := func(name string) *types.Field {
+		recv := types.NewField(pos, nil, receiver)
+		result := types.NewField(pos, nil, types.Types[types.TSTRING])
+		sig := types.NewSignature(recv, nil, []*types.Field{result})
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Order."+name), sig)
+		m := types.NewField(pos, pkg.Lookup(name), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	a, b := method("A"), method("B")
+	methods := []*types.Field{a, b}
+	fn := b.Nname.(*ir.Name).Func
+	typecheck.Target = &ir.Package{}
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{0}})
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	data := buf.String()
+	want := methodMagic + string([]byte{objabi.OwnershipVersion}) + "\x01A\x00\x01B\x01\x00"
+	if data != want {
+		t.Fatalf("got directory %x, want %x", data, want)
+	}
+	for i := range len(data) {
+		typecheck.Target = &ir.Package{}
+		if err := ReadMethodSummaries(strings.NewReader(data[:i]), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Fatalf("accepted or published a truncated directory at byte %d", i)
+		}
+	}
+	typecheck.Target = &ir.Package{}
+	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
+		t.Fatal(err)
+	}
+	facts := typecheck.Target.OwnershipSummaries
+	if len(facts) != 1 || !bytes.Equal(facts[fn].ReadOnly, []byte{0}) {
+		t.Fatal("marker summary bound to wrong declaration")
+	}
+}

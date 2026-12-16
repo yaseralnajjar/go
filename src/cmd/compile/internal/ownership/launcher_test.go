@@ -66,3 +66,53 @@ func main(){if (run()){println("ok")}}`)
 		})
 	}
 }
+
+func TestLauncherParameters(t *testing.T) {
+	const helper = `package main
+func send(c chan int, n int){c<-n}
+func run(a,b int)int {
+ a++
+ c:=make(chan int)
+ go send(c,a+b)
+ return <-c
+}
+`
+	for _, tc := range []struct{ name, source string }{
+		{"condition", `if run(20,21)==42{println("ok")}`},
+		{"new local", `n:=run(20,21);if n==42{println("ok")}`},
+		{"reused local", `n:=20;n=run(n,n+1);if n==42{println("ok")}`},
+		{"copies", `n:=21;v:=run(n,n);if v==43&&n==21{println("ok")}`},
+		{"shadow", `a,b:=20,21;c:=run(a,b);if c==42&&a==20&&b==21{println("ok")}`},
+		{"postlude", `n:=20;if run(n,21)!=42{return};println("ok")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", helper+"func main(){"+tc.source+"}")
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+func TestLauncherParametersReject(t *testing.T) {
+	const helper = `package main
+func send(c chan int,n int){c<-n}
+func run(n int)int{c:=make(chan int);go send(c,n);return <-c}
+func effect() int{println("effect");return 42}
+`
+	for _, tc := range []struct{ name, source string }{
+		{"loop", `for range 2 {v:=run(7);println(v)}`},
+		{"branch", `if effect()==42{v:=run(1);println(v)}`},
+		{"repeated", `v:=run(1);w:=run(2);println(v,w)`},
+		{"address", `n:=42;p:=&n;v:=run(n);println(v,*p)`},
+		{"jump", `n:=2;again:v:=run(n);n--;if n>0{goto again};println(v)`},
+		{"closure", `f:=func(){println("f")};v:=run(1);f();println(v)`},
+		{"defer", `defer println(42);v:=run(1);println(v)`},
+		{"call argument", `v:=run(effect());println(v)`},
+		{"alias", `f:=run;v:=f(1);println(v)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", helper+"func main(){"+tc.source+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

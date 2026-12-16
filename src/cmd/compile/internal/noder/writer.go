@@ -1214,7 +1214,9 @@ func (w *writer) funcExt(obj *types2.Func) {
 				decl.Recv == nil && (decl.Name.Value == "Read" || decl.Name.Value == "Write" || decl.Name.Value == "errnoText")
 			sleep := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "time" &&
 				decl.Recv == nil && decl.Name.Value == "Sleep"
-			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !sleep {
+			testOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "testing/internal/testdeps" &&
+				decl.Recv == nil && (decl.Name.Value == "HasArgs" || decl.Name.Value == "Fail")
+			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !sleep && !testOp {
 				w.p.errorf(decl, "missing function body")
 			}
 		}

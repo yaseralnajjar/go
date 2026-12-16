@@ -988,12 +988,16 @@ func TestChainLiteralUnwind(t *testing.T) {
 		{"both", `h:=&Node{new(11),&Node{next:&Node{new(33),nil},n:new(22/d)}}`, []uint64{11, 33}},
 		{"extend", `h:=&Node{new(11),nil};h=&Node{new(22),&Node{new(33/d),h}}`, []uint64{11, 22}},
 		{"replace", `h:=&Node{new(11),nil};h=&Node{next:&Node{new(33),nil},n:new(22/d)}`, []uint64{11, 33}},
-		{"replace twice", `var h *Node;h=&Node{new(11),&Node{new(22),nil}};h=&Node{n:new(33)};panic(d)`, []uint64{11, 22, 33}},
+		// Require real owners in the first case. The second checks that
+		// a panic after replacement also works with inline payloads.
+		{"replace twice", `var h *Node;h=&Node{cell(11),&Node{cell(22),nil}};h=&Node{n:cell(33)};panic(d)`, []uint64{11, 22, 33}},
+		{"inline replacement", `var h *Node;h=&Node{new(11),&Node{new(22),nil}};h=&Node{n:new(33)};panic(d)`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", `package main
 type Node struct{n *int;next *Node}
+func cell(i int)*int{return new(i)}
 func main(){
 	defer func(){if recover()!=nil{println("ok")}}()
 	d:=0
@@ -1445,11 +1449,33 @@ func TestSelectedPacketLedger(t *testing.T) {
 	}, "go.mod", "main.go", "frame/frame.go")
 }
 
+// The list never exceeds the private eight-word reserve. Neither the
+// scalar payloads nor the backing store should require heap storage.
+func TestChainInlineLedger(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "prefixinit", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", string(src))
+	checkNoAllocations(t, dir, []byte("ok\n"))
+}
+
 // A list discarded by replacement and the later list consumed by pops
 // both own their payloads. Track the contents independently of address
 // reuse or changes in the capacity of the backing store.
 func TestChainReplacementLedger(t *testing.T) {
-	benchmarkLedger(t, "prefixinit", func(pipe io.Reader) error {
+	// Keep the factory boundary so that pointer cleanup is exercised even
+	// when literal new(value) payloads would be stored directly.
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", "prefixinit", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", strings.ReplaceAll(string(src), "new(", "cell(")+`
+ func cell(n int)*int{return new(n)}
+ `)
+	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
 		const base = 1 << 52
 		var seen [1 << 16]bool
 		retired := 0

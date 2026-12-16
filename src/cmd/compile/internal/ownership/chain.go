@@ -18,6 +18,7 @@ import (
 type chain struct {
 	head, values *ir.Name
 	link, data   *types.Field
+	inline       map[*ir.StructKeyExpr]ir.Node
 	fields       map[*types.Field]*types.Field
 }
 
@@ -123,6 +124,12 @@ func (c *chain) push(rhs ir.Node) ir.Node {
 			linked = kv.Value == c.head
 		case c.data:
 			value = kv.Value
+			if c.inline != nil {
+				value = c.inline[kv]
+				if value == nil {
+					return nil
+				}
+			}
 		default:
 			f := c.fields[kv.Field]
 			if f == nil {
@@ -275,7 +282,11 @@ func (c *chain) construct(as *ir.AssignStmt) ir.Nodes {
 		return nil
 	}
 	for _, field := range init.fields {
-		init.field(c.head.Curfn, field)
+		if v := c.inline[field]; v != nil {
+			c.inline[field] = init.snapshot(c.head.Curfn, v)
+		} else {
+			init.field(c.head.Curfn, field)
+		}
 	}
 	init.commit(&init.eval)
 	if as.Def {
@@ -359,6 +370,7 @@ func lowerChains(fn *ir.Func) {
 	if len(roots) == 0 {
 		return
 	}
+	inlineChainValues(fn, roots)
 	root := func(n ir.Node) *chain { x, _ := n.(*ir.Name); return roots[x] }
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 		as, ok := stmt.(*ir.AssignStmt)
@@ -417,6 +429,15 @@ func lowerChains(fn *ir.Func) {
 					}
 				}
 				decl := ir.NewAssignStmt(pos, c.values, ir.NewNilExpr(pos, c.values.Type()))
+				if len(c.inline) > 1 {
+					// A promoted literal has private capacity. Reserve at most eight
+					// words for its syntactic pushes. Loops can still grow the slice.
+					size := int64(min(8, len(c.inline)))
+					mk := ir.NewMakeExpr(pos, ir.OMAKESLICE, ir.NewInt(pos, 0), ir.NewInt(pos, size))
+					mk.SetType(c.values.Type())
+					mk.SetTypecheck(1)
+					decl.Y = mk
+				}
 				decl.Def = true
 				decl.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, c.values))
 				c.values.Defn = decl
@@ -451,6 +472,12 @@ func lowerChains(fn *ir.Func) {
 					test := typecheck.Expr(ir.NewBinaryExpr(pos, n.Op(), c.length(pos), ir.NewInt(pos, 0)))
 					test.SetType(n.Type())
 					return test
+				}
+			}
+		case *ir.StarExpr:
+			if field, ok := n.X.(*ir.SelectorExpr); ok {
+				if c := root(field.X); c != nil && c.inline != nil && field.Selection == c.data {
+					return c.element(field, c.last(pos))
 				}
 			}
 		case *ir.SelectorExpr:

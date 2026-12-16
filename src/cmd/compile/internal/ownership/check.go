@@ -68,6 +68,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() != 0 {
 		return
 	}
+	lowerStaticCells(pkg)
 	pkg.OwnershipPublished = publishedValues(pkg)
 	messages := messageFactories(pkg)
 	// The checked system calls read the target table implicitly.
@@ -289,6 +290,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	phases := planCompute(checked, functions)
 	children := planChildren(checked, functions, &tasks)
 	for _, fn := range checked {
+		if base.Ctxt.Pkgpath == "testing/internal/testdeps" && !fn.IsPackageInit() {
+			installTestOperation(fn)
+			continue
+		}
 		if base.Ctxt.Pkgpath == "time" && !fn.IsPackageInit() && (len(fn.Body) == 0 || sleepFunction(fn)) {
 			installSleep(fn)
 			continue
@@ -312,7 +317,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		if fn.IsPackageInit() && len(fn.Body) == 0 {
 			continue
 		}
-		if fn.RangeParent != nil || fn.Type().Recv() != nil && !supportedMethod(fn) ||
+		if fn.RangeParent != nil || fn.Type().Recv() != nil && (!supportedMethod(fn) || markerSignature(fn.Type()) && !literalMethod(fn)) ||
 			fn.Sym().Linkname != "" ||
 			fn.Pragma&^ir.Noinline != 0 {
 			reject(fn, "unsupported function declaration or initializer")

@@ -257,3 +257,83 @@ func Read()uint16{p:=leaf.Decode([]byte{0,1,2,3,4,5});return p.End}`)
 		})
 	}
 }
+
+const forwardWriter = `package forward
+import (
+ "encoding/binary"
+ "example.org/check/leaf"
+)
+//go:noinline
+func Put(b []byte,v uint16){put(b,v)}
+func put(b []byte,v uint16){leaf.Put(b,v)}
+func Short(b []byte,v uint16){if len(b)>=2{Put(b,v)}}
+func Wide(b []byte,v uint64){binary.LittleEndian.PutUint64(b,v)}
+func Both(b []byte,v uint16){
+ if v==0{b[0]=0}else{Put(b,v)}
+}
+`
+
+func TestPrefixWriterForward(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", prefixLeaf)
+	write(t, dir, "forward/f.go", forwardWriter)
+	write(t, dir, "main.go", `package main
+import "example.org/check/forward"
+func main(){
+ b:=make([]byte,12)
+ forward.Wide(b[2:],0x0201)
+ forward.Both(b[10:],0x0304)
+ forward.Put(b,0x0506)
+ forward.Short(b[:1],0)
+ if b[0]==5 && b[1]==6 && b[2]==1 && b[3]==2 && b[10]==3 && b[11]==4 {println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestPrefixWriterForwardReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"short", "forward.Put(b[:1],1)"},
+		{"method", "forward.Wide(b[1:],2)"},
+		{"max", "forward.Both(b[7:],3)"},
+		{"shrunk", "b=b[:1];forward.Put(b,4)"},
+		{"nil", "_=b;forward.Put(nil,5)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", prefixLeaf)
+			write(t, dir, "forward/f.go", forwardWriter)
+			write(t, dir, "main.go", "package main\nimport \"example.org/check/forward\"\nfunc main(){b:=make([]byte,8);"+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "main.go:") || !strings.Contains(out, "cannot prove required slice length") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want caller length rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestPrefixWriterRecover(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", prefixLeaf)
+	write(t, dir, "forward/f.go", forwardWriter+`
+func Guard(b []byte,v uint16){
+ b[0]=0
+ if len(b)>=2{Put(b,v)}
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/forward"
+func run(b []byte)(failed bool){
+ defer func(){if recover()!=nil{failed=true}}()
+ forward.Guard(b,0x0102)
+ return false
+}
+func main(){
+ b:=make([]byte,2)
+ b[0]=7
+ if !run(b[:0])||b[0]!=7{return}
+ if run(b[:1])||b[0]!=0{return}
+ if !run(b)&&b[0]==1&&b[1]==2{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}

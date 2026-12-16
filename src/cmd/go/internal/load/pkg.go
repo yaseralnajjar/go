@@ -2926,6 +2926,9 @@ type PackageOpts struct {
 	// to be populated on the package.
 	SuppressBuildInfo bool
 
+	// OwnershipTests configures direct calls in checked test executables.
+	OwnershipTests *OwnershipTestOptions
+
 	// SuppressEmbedFiles is true if the caller does not need any embed files to be populated on the
 	// package.
 	SuppressEmbedFiles bool

@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v73 | Required for wider use |
+| Area | Available in v74 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -43,6 +43,16 @@ The [Linux CI run for v67](https://github.com/yaseralnajjar/go/actions/runs/4967
 The [Linux CI run for v68](https://github.com/yaseralnajjar/go/actions/runs/49682553469) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [f3323fdf](https://github.com/yaseralnajjar/go/commit/f3323fdf60b7921e60b9f1e194d127c987afe08a). Later revisions require their own runs.
 
 The [Linux CI run for v69](https://github.com/yaseralnajjar/go/actions/runs/49694439944) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [0c4bd69a](https://github.com/yaseralnajjar/go/commit/0c4bd69abfe0cc4653158370411f31b2da97f083). Later revisions require their own runs.
+
+The [Linux CI run for v73](https://github.com/yaseralnajjar/go/actions/runs/49705359860) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [a707d13c](https://github.com/yaseralnajjar/go/commit/a707d13c80231c1f433d46e90024707f5b9cdaba). Later revisions require their own runs.
+
+**Ownership archive v74.** The [test driver](../../../go/internal/test/ownership.go) runs top-level tests directly. The [driver scripts](../../../go/testdata/script/ownership_test.txt) cover internal and external tests, packages with shared dependencies, filtering, timeouts, repeated failures and unsupported flags. The [process tests](testmain_linux_amd64_test.go) verify rejection of private state accesses. Both ordinary toolchains must produce the same [test executable](testdata/compat/harness/roundtrip_test.go) before its checked counterpart can qualify.
+
+[Private package pointers](staticcell.go) with no observable identity can occupy static storage. A single [launch helper](launcher.go) in main can copy scalar arguments, launch a worker and pass a result to the rest of main. The [list representation](chainvalue.go) can replace a fresh pointer with its value if all observations are scalar reads. A separate path retains ownership of general pointer payloads.
+
+A [writer](prefixcontract_test.go) can delegate the whole operation while preserving the caller’s obligation to supply a long enough buffer. A [method directory](methodsummary_test.go) records a string method even if its body was omitted. A missing entry initially caused subsequent records to be misread. The revised reader and writer agree on the signature before checking the implementation. The [Unicode test](frozen_test.go) checks 13 character predicates over all code points.
+
+Both compiler profiles passed 9,236 tests and subtests without skips. All 200 checked benchmarks ran at four GOAMD64 levels. The 800 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v74-results.json) accepted 157 of 158 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v73.** Builds 70 through 72 were used during development. This qualification covers the combined changes. A [worker test](ledger_linux_amd64_test.go) transfers a slice, suspends the worker, selects between two buffers and handles a failed generic acquisition. Ten repeated runs checked both the successful and failed acquisitions, the returned payload and all five retirements.
 

@@ -347,3 +347,48 @@ func main(){n:=leaf.N(7);`+tc.body+`}`)
 		})
 	}
 }
+
+func TestMarkerMethod(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type tag struct{}
+var Default tag
+func(tag) Label()string{return "answer"}`)
+	write(t, dir, "main.go", `package main
+import "encoding/binary"
+import "example.org/check/leaf"
+type marker struct{}
+func (marker) Key() string {return "ok"}
+func main(){
+ var m marker
+ if binary.LittleEndian.String()=="LittleEndian" && binary.BigEndian.GoString()=="binary.BigEndian" &&
+ binary.NativeEndian.String()=="NativeEndian" && leaf.Default.Label()=="answer" {println(m.Key())}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestMarkerMethodReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"owned", `b:=make([]byte,1);return string(b)`},
+		{"call", `return helper()`},
+		{"effects", `println(1);return "ok"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+type tag struct{}
+var Default tag
+func helper()string{return "ok"}
+func(tag) Label()string{`+tc.body+`}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){println(leaf.Default.Label())}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "unsupported function declaration") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want method rejection: %v %s", err, out)
+			}
+		})
+	}
+}

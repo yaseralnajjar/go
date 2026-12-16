@@ -15,7 +15,7 @@ import (
 // reference. The ownership pass checks the typed call later.
 func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	allowed := make(map[*syntax.CallStmt]bool)
-	launcher := pw.entryLauncher(noders)
+	launchers := pw.entryLaunchers(noders)
 	for _, p := range noders {
 		syntax.Inspect(p.file, func(n syntax.Node) bool {
 			switch n := n.(type) {
@@ -39,7 +39,7 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 				}
 			case *syntax.FuncDecl:
 				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Body != nil {
-					entry := n.Name.Value == "main" || launcher != nil && pw.info.Defs[n.Name] == launcher
+					entry := n.Name.Value == "main" || launchers[pw.info.Defs[n.Name]]
 					if !entry && !pw.workerParent(n) {
 						return true
 					}
@@ -208,36 +208,63 @@ func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) {
 	}
 }
 
-// Match the single call that the typed IR can move into main. Keep
-// rejecting launches elsewhere even if later folding removes the call.
-func (pw *pkgWriter) entryLauncher(noders []*noder) types2.Object {
+// Only consider a private function with one direct call in the outer
+// block of main. Count every use before folding, including aliases and
+// references in dead branches. The IR pass checks the call and the
+// lifetime of every local before moving the body.
+func (pw *pkgWriter) entryLaunchers(noders []*noder) map[types2.Object]bool {
 	if pw.curpkg.Path() != "main" {
 		return nil
 	}
 	for _, p := range noders {
 		for _, d := range p.file.DeclList {
 			fn, ok := d.(*syntax.FuncDecl)
-			if !ok || fn.Recv != nil || fn.Name.Value != "main" || fn.Body == nil || len(fn.Body.List) != 1 {
+			if !ok || fn.Recv != nil || fn.Name.Value != "main" || fn.Body == nil {
 				continue
 			}
-			var x syntax.Expr
-			switch s := fn.Body.List[0].(type) {
-			case *syntax.ExprStmt:
-				x = s.X
-			case *syntax.IfStmt:
-				if s.Init != nil {
+			sites := make(map[types2.Object]bool)
+			for _, stmt := range fn.Body.List {
+				var x syntax.Expr
+				switch s := stmt.(type) {
+				case *syntax.ExprStmt:
+					x = s.X
+				case *syntax.AssignStmt:
+					if s.Op != 0 && s.Op != syntax.Def {
+						continue
+					}
+					if _, ok := s.Lhs.(*syntax.Name); !ok {
+						continue
+					}
+					x = s.Rhs
+				case *syntax.IfStmt:
+					if s.Init != nil {
+						continue
+					}
+					x = syntax.Unparen(s.Cond)
+					if op, ok := x.(*syntax.Operation); ok && (op.Op == syntax.Eql || op.Op == syntax.Neq) {
+						x = op.X
+					}
+				default:
 					continue
 				}
-				x = syntax.Unparen(s.Cond)
-				if op, ok := x.(*syntax.Operation); ok && (op.Op == syntax.Eql || op.Op == syntax.Neq) {
-					x = op.X
+				if c, ok := syntax.Unparen(x).(*syntax.CallExpr); ok {
+					if n, ok := syntax.Unparen(c.Fun).(*syntax.Name); ok {
+						if target, ok := pw.info.Uses[n].(*types2.Func); ok && target.Pkg() == pw.curpkg && !target.Exported() {
+							sites[target] = false
+						}
+					}
 				}
 			}
-			if c, ok := x.(*syntax.CallExpr); ok && len(c.ArgList) == 0 {
-				if n, ok := c.Fun.(*syntax.Name); ok {
-					return pw.info.Uses[n]
+			for _, obj := range pw.info.Uses {
+				if seen, ok := sites[obj]; ok {
+					if seen {
+						delete(sites, obj)
+					} else {
+						sites[obj] = true
+					}
 				}
 			}
+			return sites
 		}
 	}
 	return nil

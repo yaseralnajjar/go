@@ -487,3 +487,42 @@ func main(){
 		})
 	}
 }
+
+func TestChainInline(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"computed", `var h *node
+   for i:=range 2048{h=&node{new(i*7),&node{new(i^5),h}}}
+   for h!=nil{sum=sum*31+*h.n;h=h.next}`},
+		{"fresh snapshot", `v:=3
+   h:=&node{new(v),&node{new(v+1),nil}}
+   v=9
+   h=&node{new(v),h}
+   for nil!=h{sum=sum*31+*h.n;h=h.next}`},
+		{"mixed", `a:=&node{new(1),nil}
+   b:=&node{new(2),nil}
+   for a!=nil{sum=sum*31+*a.n;a=a.next}
+   for b!=nil{old:=b;b=b.next;sum=sum*31+*old.n}`},
+		{"ordered effects", `h:=&node{new(step(2)),&node{new(step(3)),nil}}
+   for h!=nil{sum=sum*31+*h.n;h=h.next}`},
+		{"named", `var h *named
+   for i:=range 256 {x:=word(i);h=&named{new(x),h}}
+   for h!=nil{sum=sum*31+int(*h.n+1);h=h.next}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type word uint16
+type node struct{n *int; next *node}
+type named struct{n *word; next *named}
+func step(i int)int{println(i);return i}
+func main(){
+ sum:=0
+ `+tc.body+`
+ println(sum)
+}`)
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				compareAppendOutput(t, dir, flags...)
+			}
+		})
+	}
+}

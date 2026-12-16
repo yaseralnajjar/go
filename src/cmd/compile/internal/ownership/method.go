@@ -13,7 +13,7 @@ import (
 // A method may borrow its receiver and arguments for the call.
 // A slice or string receiver copies only the header. Its backing
 // storage follows the same loan rules as an explicit argument. The
-// results must be pointer-free values or certified static errors, so
+// results must be pointer-free values, static text or certified errors, so
 // no borrow of a receiver can follow it out of the frame.
 func supportedMethod(fn *ir.Func) bool {
 	t := fn.Type()
@@ -38,8 +38,27 @@ func supportedMethod(fn *ir.Func) bool {
 			return false
 		}
 	}
-	return plainResults(t) || errorSignature(t) ||
+	return plainResults(t) || markerSignature(t) || errorSignature(t) ||
 		checkedErrorSignature(t) && typecheck.Target.OwnershipSummaries[fn].ErrorResult
+}
+
+// A value method describing a zero-size marker (such as a byte order)
+// can return static text. Directory layout depends only on the signature,
+// including for methods omitted from a reduced archive.
+func markerSignature(sig *types.Type) bool {
+	recv := sig.Recv().Type
+	return recv.IsStruct() && recv.Size() == 0 && !recv.HasPointers() && sig.NumParams() == 0 && sig.NumResults() == 1 &&
+		sig.Result(0).Sym == nil && sig.Result(0).Type.IsString()
+}
+
+// Verify the literal in the declaring package. Imported calls also
+// require a checked summary, as for scalar results.
+func literalMethod(fn *ir.Func) bool {
+	if len(fn.Body) != 1 {
+		return false
+	}
+	ret, ok := fn.Body[0].(*ir.ReturnStmt)
+	return ok && len(ret.Init()) == 0 && len(ret.Results) == 1 && ret.Results[0].Op() == ir.OLITERAL && len(ret.Results[0].Init()) == 0
 }
 
 func (c *checker) methodTarget(call *ir.CallExpr, sel *ir.SelectorExpr, deferred bool) *ir.Func {

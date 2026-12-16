@@ -806,6 +806,43 @@ cases = {
         }""",
         "order(3,5)&&order(-1,-3)&&order(4,4)",
     ),
+    "strings.Join in a parameterized launch": (
+        "strings",
+        """func send(c chan int, n int) {
+            parts:=[]string{"go","lang"}
+            s:=strings.Join(parts,"-")
+            c<-n+len(s)
+        }
+        func launch(a,b int)int {
+            c:=make(chan int)
+            n:=a+b
+            go send(c,n)
+            return <-c
+        }""",
+        "launch(16,19)==42",
+    ),
+    "slices.Reverse using initialized private state": (
+        "slices",
+        """type indices struct { start, last int }
+        var cfg=&indices{start:41}
+        func init(){cfg.start++;cfg.last=9}
+        func check() bool {
+            a:=[]int{cfg.start,1,2,cfg.last}
+            slices.Reverse(a)
+            return a[0]==9&&a[3]==42
+        }""",
+        "check()",
+    ),
+    "cmp.Or using package cells": (
+        "cmp",
+        """var first=new(int)
+        var second=new(42)
+        func check() bool {
+            *first,*second=*second,*first
+            return cmp.Or(*second,*first)==42 && *second==0
+        }""",
+        "check()",
+    ),
     "strings.Join after a helper starts workers": (
         "strings",
         """func leaf(c chan int,i int){
@@ -1150,6 +1187,23 @@ cases = {
             return r == 0x1111 && g == r && b == r && a == 0xffff
         }""",
         "grayOK()",
+    ),
+    "binary.PutUint64 through a wrapper": (
+        "encoding/binary",
+        """
+        func put(b []byte, x uint64) { binary.BigEndian.PutUint64(b, x) }
+        func test() bool {
+            dst := make([]byte, 9)
+            put(dst[1:], 0x0102030405060708)
+            return dst[0] == 0 && dst[1] == 1 && dst[8] == 8 &&
+                binary.BigEndian.String() == "BigEndian" && binary.LittleEndian.GoString() == "binary.LittleEndian"
+        }""",
+        "test()",
+    ),
+    "unicode.IsGraphic": (
+        "unicode", "",
+        "unicode.IsGraphic('\\u2002') && !unicode.IsPrint('\\u2002') && unicode.IsPrint('𝄞') && "
+        "unicode.IsPunct('、') && unicode.IsControl('\\u0085') && !unicode.IsGraphic(-1)",
     ),
     "unicode.IsDigit": ("unicode", "", "unicode.IsDigit('7') && unicode.IsDigit('١') && unicode.IsDigit('𝟘') && !unicode.IsDigit('x') && !unicode.IsDigit(-1)"),
     "utf16.IsSurrogate": ("unicode/utf16", "", "utf16.IsSurrogate(0xd801) && !utf16.IsSurrogate(127)"),
@@ -1543,6 +1597,26 @@ def compare(fork, official, source, app, env):
             "ownership": check(fork, source, app, fork_env, ownership=True)}
 
 
+def compare_tests(fork, official, root, env):
+    """Exercise the same tests through both ordinary drivers and the checked driver."""
+    hashes = []
+    for go, cache, flags in ((official, "stock-cache", []), (fork, "fork-cache", []),
+                             (fork, "fork-cache", ["-ownership"])):
+        app = root / "harness.test"
+        subprocess.run(
+            [go, "test", "-mod=readonly", "-buildvcs=false", "-trimpath", "-ldflags=-buildid=",
+             *flags, "-c", "-o", app, "./harness"],
+            cwd=Path(__file__).resolve().parent, env=dict(env, GOCACHE=str(root / cache)), check=True,
+        )
+        result = subprocess.run([app], env=env, capture_output=True, timeout=30, check=True)
+        if result.stdout + result.stderr != b"PASS\n":
+            raise RuntimeError(f"unexpected test output {result.stdout!r} {result.stderr!r}")
+        if not flags:
+            hashes.append(hashlib.sha256(app.read_bytes()).digest())
+    if hashes[0] != hashes[1]:
+        raise SystemExit("ordinary test executable differs from official Go")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fork", type=Path)
@@ -1562,6 +1636,7 @@ def main():
         root = Path(tmp)
         app = root / "app"
         if args.benchmarks:
+            compare_tests(fork, official, root, env)
             for source in sorted((here.parent / "bench").glob("*/main.go")):
                 report[source.parent.name] = compare(fork, official, source, app, env)
             # Compare ordinary code and debug information for APIs outside

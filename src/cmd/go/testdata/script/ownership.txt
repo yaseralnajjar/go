@@ -12,9 +12,9 @@ stdout '^\[checked.go leaf.go\] .+'
 go list -deps -export -f '{{if eq .ImportPath "example.com/demo/leaf"}}{{.GoFiles}} {{.Export}}{{end}}' .
 stdout '^\[leaf.go ordinary.go\] .+'
 ! go list -ownership -m
-stderr 'cannot be used with -m or -test'
-! go list -ownership -test .
-stderr 'cannot be used with -m or -test'
+stderr 'cannot be used with -m'
+go list -ownership -test .
+stdout '^example.com/demo$'
 
 # Build the entire requested library and the declarations it needs.
 # Selecting a dependency explicitly must not reuse its reduced archive.
@@ -58,22 +58,22 @@ go version -m $GOBIN/demo
 exec $GOBIN/demo
 stderr '^ordinary$'
 
-# The test harness cannot link in checked mode, including packages with
-# no test files. Explicit test binary arguments retain their usual meaning.
-! go test -ownership .
-stderr 'does not yet support the go test harness'
+# Packages with no tests still build their checked sources. Explicit
+# test binary arguments retain their usual meaning for ordinary tests.
+go test -ownership .
+stdout '\[no test files\]'
 env GOFLAGS='-buildvcs=false -ownership'
-! go test .
-stderr 'does not yet support the go test harness'
+go test .
+stdout '\[no test files\]'
 env GOFLAGS=-buildvcs=false
 cp test.input main_test.go
-! go test . -ownership
-stderr 'does not yet support the go test harness'
 go test -ownership=false .
 go test . -args -ownership
 
 # Rejection in a dependency must prevent execution and installation.
 cp invalid.input leaf/leaf.go
+! go test -ownership ./leaf
+stderr 'ownership:'
 ! go list -ownership -deps -export .
 stderr 'ownership:'
 go list -deps -export .

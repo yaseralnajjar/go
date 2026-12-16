@@ -13,7 +13,7 @@
 TEXT _rt0_amd64_linux_ownership(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 #include "ownership_g0_amd64.h"
 	CALL main·main<ABIInternal>(SB)
-	XORL DI, DI
+	MOVL runtime·ownershipProcess+ownershipProcessState_status(SB), DI
 	MOVL $231, AX // exit_group
 	SYSCALL
 	HLT
@@ -98,7 +98,7 @@ unmappedZero:
 TEXT _rt0_amd64_linux_ownership_stack(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 #include "ownership_g0_amd64.h"
 	CALL runtime·ownershipRunMain<ABIInternal>(SB)
-	XORL DI, DI
+	MOVL runtime·ownershipProcess+ownershipProcessState_status(SB), DI
 	MOVL $231, AX // exit_group
 	SYSCALL
 	HLT

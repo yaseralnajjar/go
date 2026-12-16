@@ -80,3 +80,24 @@ func (c *checker) wordOperand(v ir.Node) {
 		reject(v, "empty struct requires an empty literal or a local name")
 	}
 }
+
+// localWord reports whether a scalar can be copied into a fresh local
+// without ordering it with other expressions. Exclude aliases, calls
+// and operations that can fail.
+func localWord(v ir.Node) bool {
+	if len(v.Init()) != 0 || !wordScalar(v.Type()) {
+		return false
+	}
+	switch n := v.(type) {
+	case *ir.BasicLit:
+		return true
+	case *ir.Name:
+		return (n.Class == ir.PAUTO || n.Class == ir.PPARAM) && !n.Addrtaken() && !n.IsClosureVar()
+	case *ir.BinaryExpr:
+		switch n.Op() {
+		case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR:
+			return localWord(n.X) && localWord(n.Y)
+		}
+	}
+	return false
+}

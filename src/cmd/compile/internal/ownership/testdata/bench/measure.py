@@ -115,6 +115,7 @@ WORKLOADS = (
     ("recordmap", 1 << 17),
     ("recordchan", 1 << 16),
     ("linkinit", 1 << 16),
+    ("launchsum", 1 << 20),
     ("prefixinit", 1 << 16),
     ("pickslot", 1 << 16),
     ("tablepick", 1 << 14),

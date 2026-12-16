@@ -143,6 +143,8 @@ func (ctxt *Link) checkOwnershipText() {
 	stackLimits := ldr.Lookup("runtime.ownershipStackLimits", 0)
 	lock, unlock := lookup("MutexLock"), lookup("MutexUnlock")
 	printLock, printUnlock := lookup("PrintLock"), lookup("PrintUnlock")
+	process := ldr.Lookup("runtime.ownershipProcess", 0)
+	testArgs, testFail := lookup("TestArgs"), lookup("TestFail")
 	output := ldr.Lookup("runtime.ownershipOutput", 0)
 	fileState := ldr.Lookup("runtime.ownershipFileState", 0)
 	waitFile := lookup("WaitFile")
@@ -404,6 +406,19 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if target == pipeReady && (!isText || ldr.SymName(s) != "runtime.ownershipWriteFD") {
 				Exitf("ownership: %s references private file state", ldr.SymName(s))
+			}
+			if target == process && s != entry && s != testArgs && s != testFail {
+				Exitf("ownership: %s references private process state", ldr.SymName(s))
+			}
+			if target == testArgs || target == testFail {
+				unit := ldr.SymUnit(s)
+				want := "testing/internal/testdeps.HasArgs"
+				if target == testFail {
+					want = "testing/internal/testdeps.Fail"
+				}
+				if !isText || unit == nil || !unit.Lib.Ownership || unit.Lib.Pkg != "testing/internal/testdeps" || ldr.SymName(s) != want || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
+					Exitf("ownership: invalid test operation in %s", ldr.SymName(s))
+				}
 			}
 			if target == output && s != printLock && s != printUnlock {
 				Exitf("ownership: %s references private print state", ldr.SymName(s))
@@ -976,6 +991,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipNow", "runtime.ownershipWaitUntil", "runtime.ownershipDelay":
+		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.ownershipTestArgs", "runtime.ownershipTestFail":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipClock", "runtime.ownershipClockSleep", "runtime.ownershipSysRead", "runtime.ownershipSysWrite":
 		relocs := ldr.Relocs(s)

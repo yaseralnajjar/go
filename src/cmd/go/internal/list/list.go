@@ -443,8 +443,8 @@ func runList(ctx context.Context, cmd *base.Command, args []string) {
 		base.Fatalf("go list -reuse cannot be used inside a module")
 	}
 
-	if cfg.BuildOwnership && (*listM || *listTest) {
-		base.Fatalf("go list -ownership cannot be used with -m or -test")
+	if cfg.BuildOwnership && *listM {
+		base.Fatalf("go list -ownership cannot be used with -m")
 	}
 	work.BuildInit(moduleLoader)
 	out := newTrackingWriter(os.Stdout)
@@ -628,6 +628,10 @@ func runList(ctx context.Context, cmd *base.Command, args []string) {
 		SuppressBuildInfo:  !*listExport && !listJsonFields.needAny("Stale", "StaleReason"),
 		SuppressEmbedFiles: !*listExport && !listJsonFields.needAny("EmbedFiles", "TestEmbedFiles", "XTestEmbedFiles"),
 	}
+	if cfg.BuildOwnership && *listTest {
+		// Match go test -c. There are no test selection flags in list.
+		pkgOpts.OwnershipTests = &load.OwnershipTestOptions{Count: 1, Match: func(string) bool { return true }}
+	}
 	pkgs := load.PackagesAndErrors(moduleLoader, ctx, pkgOpts, args)
 	if !*listE {
 		w := 0
@@ -705,6 +709,9 @@ func runList(ctx context.Context, cmd *base.Command, args []string) {
 		}
 
 		wg.Wait()
+		if cfg.BuildOwnership {
+			load.SetOwnershipTestFlags(moduleLoader, pkgs)
+		}
 	}
 
 	// Remember which packages are named on the command line.

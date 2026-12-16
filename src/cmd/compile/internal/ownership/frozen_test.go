@@ -24,7 +24,9 @@ func TestUnicodeClasses(t *testing.T) {
 		{"IsMark", unicode.IsMark}, {"IsNumber", unicode.IsNumber},
 		{"IsUpper", unicode.IsUpper}, {"IsLower", unicode.IsLower},
 		{"IsTitle", unicode.IsTitle}, {"IsSymbol", unicode.IsSymbol},
-		{"IsSpace", unicode.IsSpace},
+		{"IsSpace", unicode.IsSpace}, {"IsControl", unicode.IsControl},
+		{"IsPunct", unicode.IsPunct}, {"IsPrint", unicode.IsPrint},
+		{"IsGraphic", unicode.IsGraphic},
 	}
 	var src strings.Builder
 	src.WriteString(`package main

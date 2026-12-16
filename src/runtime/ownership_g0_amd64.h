@@ -7,6 +7,10 @@
 #ifndef GOAMD64_v1
 	CALL runtime·ownershipCheckCPU<ABIInternal>(SB)
 #endif
+	// Save the argument count before changing stacks. The checked test
+	// harness never receives pointers into the kernel argument block.
+	MOVQ (SP), AX
+	MOVQ AX, runtime·ownershipProcess+ownershipProcessState_argc(SB)
 	// The ownership entry skips runtime init. Select the stock
 	// memmove and memclr paths before starting any other threads.
 	XORL AX, AX

@@ -391,8 +391,12 @@ func writerLength(pkg *ir.Package, fn *ir.Func) uint64 {
 			need = max(need, uint64(i+1))
 			writes = writes || as.X == use
 		case *ir.CallExpr:
-			target := directTarget(use)
-			if target == nil || target.Type().Recv() != nil || len(use.Args) == 0 || use.Args[0] != p || use.GoDefer {
+			target := staticTarget(use)
+			if target == nil || use.GoDefer {
+				return true
+			}
+			i := target.Type().NumRecvs()
+			if i >= len(use.Args) || use.Args[i] != p {
 				return true
 			}
 			minLength := pkg.OwnershipSummaries[target].MinLength
@@ -400,6 +404,11 @@ func writerLength(pkg *ir.Package, fn *ir.Func) uint64 {
 				return true
 			}
 			need = max(need, minLength)
+			// A wrapper can delegate the entire write. Do not impose
+			// its callee's precondition on a path that skips the call.
+			if len(fn.Body) == 1 && fn.Body[0] == use && len(use.Init()) == 0 && target.Type().NumResults() == 0 {
+				writes = true
+			}
 		default:
 			return true
 		}
