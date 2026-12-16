@@ -275,6 +275,35 @@ func (c *checker) receivePair(at, channel ir.Node) (ir.Nodes, ir.Node, *ir.Name)
 	return body, UnpackWord(word, channel.Type().Elem()), ok
 }
 
+// The final stores must have no address computations to run before
+// the wait. Preserve the parallel assignment even when both results
+// name the same destination.
+func frameReceive(as *ir.AssignListStmt) *ir.UnaryExpr {
+	if as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
+		return nil
+	}
+	recv := receiveTemporaries(as, nil)
+	if recv == nil || !wordValue(recv.Type()) {
+		return nil
+	}
+	if as.Def {
+		if !receiveBindings(as, recv, false) {
+			return nil
+		}
+		return recv
+	}
+	if len(as.Init()) != 0 {
+		return nil
+	}
+	for i, t := range []*types.Type{recv.Type(), types.Types[types.TBOOL]} {
+		x, ok := as.Lhs[i].(*ir.Name)
+		if !ok || !ir.IsBlank(x) && !types.Identical(x.Type(), t) {
+			return nil
+		}
+	}
+	return recv
+}
+
 func (c *checker) commaReceive(n *ir.AssignListStmt, channel ir.Node) ir.Node {
 	for _, dst := range n.Lhs {
 		x, ok := dst.(*ir.Name)
@@ -292,8 +321,14 @@ func (c *checker) commaReceive(n *ir.AssignListStmt, channel ir.Node) ir.Node {
 	n.SetOp(ir.OAS2)
 	n.Rhs = ir.Nodes{value, ready}
 	n.SetTypecheck(0)
-	n.SetInit(append(ir.TakeInit(n), body...))
-	return typecheck.Stmt(n)
+	if len(c.frame) == 0 {
+		n.SetInit(append(ir.TakeInit(n), body...))
+		return typecheck.Stmt(n)
+	}
+	// Keep cancellation as an explicit control-flow edge, just like a
+	// one-value exchange. Only the success path writes the destinations.
+	body = append(ir.TakeInit(n), body...)
+	return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(body, typecheck.Stmt(n))))
 }
 
 // Each continuation either takes a message or waits. This receiver

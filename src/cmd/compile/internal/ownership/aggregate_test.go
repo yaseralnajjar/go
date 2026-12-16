@@ -65,6 +65,29 @@ func main(){
 	checkProfiles(t, dir, "replaced\nok\nok\n")
 }
 
+// The first defer saves the original address. A later conditional store
+// may replace the field, but add still updates the original allocation.
+func TestRecordConditionalDefer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", tree+`
+func check(x *int, want int){if *x==want{println("ok")}}
+func work(replace bool){
+	p:=new(node)
+	p.data=cell(1)
+	defer check(p.data,2)
+	defer add(p.data)
+	if replace { p.data=cell(3) }
+	if replace {
+		defer check(p.data,3)
+	} else {
+		defer check(p.data,1)
+	}
+}
+func main(){work(false);work(true)}
+`)
+	checkProfiles(t, dir, "ok\nok\nok\nok\n")
+}
+
 func TestRecordReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"cycle", "p.left=p"},
@@ -94,7 +117,7 @@ func TestRecordReject(t *testing.T) {
 		{"late field read", "p.left=new(node);p.left.data=cell(1);q:=p.left.data;p.left=new(node);add(q);_=*p.left.data"},
 		{"double move", "p.data=cell(1);p=&node{data:p.data,left:&node{data:p.data}};add(p.data);add(p.left.data)"},
 		{"transfer", "p.data=cell(1);c:=make(chan *int,1);c<-p.data;_=*p.data"},
-		{"conditional pinned replacement", "p.data=cell(1);defer add(p.data);if condition(){p.data=cell(2)}"},
+		{"conditional pinned transfer", "p.right=new(node);p.data=cell(1);defer add(p.data);if condition(){p.right.data=p.data;add(p.right.data)}"},
 		{"conflict", "p.data=cell(1);q:=p.data;p.data=cell(2);add(q)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

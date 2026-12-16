@@ -144,24 +144,28 @@ func (loans tableLoans) use(fn *ir.Func, x *ir.Name, parent, grand ir.Node, fina
 	case *ir.CallExpr:
 		return tableCall(n, x, final)
 	case *ir.IndexExpr:
-		if n.Op() != ir.OINDEX || n.X != x || grand == nil {
-			return false
-		}
-		switch g := grand.(type) {
-		case *ir.AssignStmt:
-			return g.X != n
-		case *ir.AssignListStmt:
-			return !slices.Contains(g.Lhs, ir.Node(n))
-		case *ir.AssignOpStmt:
-			return g.X != n
-		case *ir.RangeStmt:
-			return g.Key != n && g.Value != n
-		case *ir.AddrExpr:
-			return false
-		}
-		return true
+		return tableIndexRead(x, n, grand)
 	}
 	return false
+}
+
+func tableIndexRead(x *ir.Name, n *ir.IndexExpr, grand ir.Node) bool {
+	if n.Op() != ir.OINDEX || n.X != x || grand == nil {
+		return false
+	}
+	switch g := grand.(type) {
+	case *ir.AssignStmt:
+		return g.X != n
+	case *ir.AssignListStmt:
+		return !slices.Contains(g.Lhs, ir.Node(n))
+	case *ir.AssignOpStmt:
+		return g.X != n
+	case *ir.RangeStmt:
+		return g.Key != n && g.Value != n
+	case *ir.AddrExpr:
+		return false
+	}
+	return true
 }
 
 func (loans tableLoans) binding(fn *ir.Func, as *ir.AssignStmt, v ir.Node) bool {
@@ -178,8 +182,13 @@ func tableCall(n *ir.CallExpr, v ir.Node, final bool) bool {
 	// again once the effects of all callees have been computed.
 	target := directTarget(n)
 	if target == nil || n.GoDefer || n.DeferAt != nil || n.RType != nil ||
-		len(n.KeepAlive) != 0 || len(n.Init()) != 0 || !stringList(v.Type()) ||
+		len(n.KeepAlive) != 0 || len(n.Init()) != 0 ||
 		target.Type().Recv() != nil || len(n.Args) != target.Type().NumParams() {
+		return false
+	}
+	list := stringList(v.Type())
+	if !list && (!v.Type().IsSlice() || !scalar(v.Type().Elem()) || target.Sym().Linkname != "" ||
+		target.Type().IsVariadic() || n.IsDDD || !plainResults(target.Type())) {
 		return false
 	}
 	seen := false
@@ -187,7 +196,8 @@ func tableCall(n *ir.CallExpr, v ir.Node, final bool) bool {
 		if arg != v {
 			continue
 		}
-		if !stringList(target.Type().Param(i).Type) {
+		t := target.Type().Param(i).Type
+		if list && !stringList(t) || !list && !types.Identical(t, v.Type()) {
 			return false
 		}
 		if final && (!n.NoInline || !readsParam(typecheck.Target.OwnershipSummaries[target].ReadOnly, i)) {

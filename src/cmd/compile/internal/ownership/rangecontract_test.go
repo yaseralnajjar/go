@@ -187,3 +187,60 @@ func main(){n:=size();`+tc.body+`;println("ok")}`)
 		})
 	}
 }
+
+// Unsigned comparisons supply the lower bound implicitly. Include values
+// outside int64 and both sides of each upper bound.
+func TestUnsignedIndex(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+var table=[...]int{2,3,5,7}
+func read(i uint64)int{
+    if i>=4 || table[i]==2{return -1}
+    return table[i]
+}
+func narrow(i uint16)int{
+    if uint64(i)<=3{return table[i]}
+    return -1
+}
+func update(i uint)int{
+    var seen [4]bool
+    if 4<=i{return -1}
+    seen[i]=true
+    if seen[i]{return table[i]}
+    return -2
+}
+func main(){
+    if read(0)==-1 && read(1)==3 && read(3)==7 && read(4)==-1 && read(1<<63)==-1 &&
+        read(^uint64(0))==-1 && narrow(3)==7 && narrow(65535)==-1 &&
+        update(2)==5 && update(4)==-1 && update(^uint(0))==-1 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestUnsignedIndexReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"narrow", "if uint8(i)<4{return table[i]}"},
+		{"signed", "if int64(i)<4{return table[i]}"},
+		{"upper", "if i<=4{return table[i]}"},
+		{"lower", "if i>=1{return table[i]}"},
+		{"offset", "if i<4{return table[i+1]}"},
+		{"negated", "if !(i<4){return table[i]}"},
+		{"reassigned", "if i<4{i+=4;return table[i]}"},
+		{"init", "if i<4{if i=4;i>0{return table[i]}}"},
+		{"next_iteration", "for i<4{i++;return table[i]}"},
+		{"overflow", "if i+1<=4{return table[i]}"},
+		{"large", "if i<1<<63{return table[i]}"},
+		{"join", "if i<4 && i!=2{return 0};return table[i]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+var table=[...]int{2,3,5,7}
+//go:noinline
+func read(i uint64)int{`+tc.body+`;return -1}
+func main(){println(read(^uint64(0)))}
+`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

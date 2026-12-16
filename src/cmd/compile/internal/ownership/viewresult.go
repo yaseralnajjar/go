@@ -50,6 +50,13 @@ func viewParam(fn *ir.Func) int {
 	return 0
 }
 
+// A view borrows only its first data argument. Other parameters,
+// including lifted callback captures, may borrow pointer-free storage
+// for the duration of the call. Check overlaps at the call site.
+func viewArgument(t *types.Type) bool {
+	return copyValue(t) || view(t) || pointer(t)
+}
+
 // A view never owns its backing storage. Constant projections impose
 // bounds on the caller. Dynamic projections must prove them in the body.
 func viewSignature(fn *ir.Func, dynamic bool) bool {
@@ -82,9 +89,7 @@ func viewSignature(fn *ir.Func, dynamic bool) bool {
 		return false
 	}
 	for _, f := range sig.Params()[i+1:] {
-		// Other borrows, including mutable callback environments,
-		// cannot supply a result. Check aliasing at the call.
-		if !dynamic || !copyValue(f.Type) && !view(f.Type) && !pointer(f.Type) {
+		if !dynamic || !viewArgument(f.Type) {
 			return false
 		}
 	}

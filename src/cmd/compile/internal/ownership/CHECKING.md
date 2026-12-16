@@ -81,6 +81,8 @@ A [search proof](callbackindex.go) matches the integer bound with the captured h
 
 A [generic callback](callbackgeneric_test.go) can receive named scalars or small pointer-free aggregates. The compiler retains the hidden dictionary and verifies any forwarding slot against the original shape before redirecting a call. Different predicates sharing a shape have separate bodies. For `slices.MinFunc` and `slices.MaxFunc`, a [nonempty input proof](bufferparam.go) must cover every caller of the specialization. Capacity alone cannot establish that a first element exists. An unknown or empty input leaves the original panic path in place.
 
+A [callback template](callback.go) with a single unnamed string result is eligible for specialization. The signature gives the caller no ownership rights. The compiler derives them from the specialized body. A [snapshot](stringresult.go) can transfer its allocation to the caller. A [substring](stringview.go) can borrow only the first string argument. Other parameters may include a mutable counter or borrowed slice. The call checks cover these captures, including arguments passed on to another template. An [archive test](callbackstring_test.go) changes which input can escape without changing the signature and verifies rejection at link time and after recompilation.
+
 [Cross-package tests](callback_test.go) cover repeated calls, multiple targets, forwarding through three packages and searches over malformed UTF-8. A [reverse scan](../../../../internal/byteview/lastrune.go) inspects at most four bytes per rune and consumes one byte for an invalid suffix.
 
 ## Private package storage
@@ -201,6 +203,8 @@ func reset(p *int) {
 	*p++ // the borrow through q has ended
 }
 ```
+
+A copy such as `q := p` can borrow a pointer to a scalar array. For example, `q[0]++` needs exclusive access until its last use. A later read of `p` can then proceed, including on the next loop iteration. [Worker tests](handoff_test.go) distinguish that case from sending `q`, which transfers ownership. A [compiler-generated retirement](flow.go) conflicts with a surviving borrow but cannot make an otherwise dead source live. This matters when one field moves before replacement of its parent.
 
 [Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. A write through a borrowed pointer requires exclusive access for its live interval. Reads can coexist when every overlapping use through the borrow is a scalar load or a [verified read-only argument](sharedread.go). Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
 
@@ -727,6 +731,10 @@ message := s + ":" + tail
 println(message) // ab:b
 ```
 
+An [immediate byte reader](lendbytes.go) can take `sum([]byte(s))` with a string variable or literal. The compiler preserves the lifetime of the original bytes through the call. It requires a single parameter, a direct target, scalar results, read-only access and a proof that spare capacity is unobservable. It rejects a second argument, a deferred invocation, an unknown callee or a returned view. Use a named local conversion when the reader needs a mutable copy.
+
+The [final audit](byteview.go) verifies the original operand, target, effects and unique use after escape analysis. The backend handles a nil string data pointer so the empty slice remains non-nil. [Tests](lendbytes_test.go) include changed dependencies and compilation with the ordinary zero-copy optimization disabled. In the [reader workload](testdata/bench/lendbytes/main.go), the ledger checks a single 4 KiB snapshot across 32,768 calls.
+
 A [local conversion](clone.go) from a named string or literal to a byte slice creates independent, mutable storage. Even the empty string produces a non-nil slice. The compiler rejects observations of the slice's spare capacity because the ordinary compiler can choose a different stack buffer. A borrower can still read the data. A [package summary](summary.go) can certify that every slice argument is read-only and that the callee observes only the elements and length. When a generic instantiation has a local body, the [capacity check](slicecap.go) inspects that body directly.
 
 ```go
@@ -941,7 +949,23 @@ defer func(saved *int) {
 p = cell(2)
 ```
 
-The replacement saves the original allocation in a cleanup slot shared by any pending reads of that generation. The deferred call borrows the latest value of `p` when it runs. Moving that variable without replacing it is rejected. A store that must preserve a snapshot needs to be a single, unconditional assignment in the outer function body. The verifier checks the identity of the retained allocation and rejects a premature release. [Capture lowering](deferowner.go) · [Deferred reads](deferowner_test.go) · [Allocation trace](deferowner_linux_amd64_test.go)
+### Retaining a deferred argument
+
+A deferred call receives the pointer saved at registration. A closure that also reads `p` observes its value at the time of the call. The [compiler](replace.go) keeps one activation flag per replaceable owner and reserves a distinct cleanup slot at each eligible registration. The flag becomes true only after argument evaluation. Skipping the registration leaves the flag unchanged.
+
+On the first replacement with the flag set, the old allocation moves to a cleanup slot and the flag clears. Further replacements free the displaced allocation immediately until another registration. Multiple readers of the same value share one release. This follows the [conditional drop flags in rustc](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/elaborate_drops.rs) while respecting Go's deferred argument evaluation and reverse call order.
+
+```go
+p := cell(1)
+if record {
+    defer check(p, 1)
+}
+for range n {
+    p = cell(*p + 1)
+}
+```
+
+The pointer owner must have an independent function cleanup slot. The replacement may run inside a loop. Registering the pointer argument inside that loop, moving a pinned owner and replacing an array during an active range remain outside this rule. The [independent check](replaceaudit.go) verifies the save, flag reset and release paths. [Native traces](deferowner_linux_amd64_test.go) cover repeated destinations, skipped registrations, early exits, failed acquisition, recovery and cancellation. The [allocation ledger](ledger_linux_amd64_test.go) checks every generation in a [million replacements](testdata/bench/retain/main.go) with two deferred reads. At most four eight-byte objects are live together.
 
 ## Temporary owners
 
@@ -1023,6 +1047,26 @@ The [replacement benchmark](testdata/bench/replace/main.go) performs one million
 | Compiler invocation | 10.91 / 10.40 ms | 11.60 / 10.85 ms |
 
 These runs include startup and the effect of different runtime sizes. The package compiler timing excludes linking. The RSS sampler can miss short peaks. Reproduce from the repository root on an available CPU with `GOMAXPROCS=1 GOAMD64=v1 CGO_ENABLED=0 GOFLAGS=-buildvcs=false taskset -c 0 python3 src/cmd/compile/internal/ownership/testdata/bench/measure.py bin/go --workload replace --samples 51`. [First run](testdata/bench/results/linux-amd64-v5-replace.json) · [Repeat](testdata/bench/results/linux-amd64-v5-replace-repeat.json)
+
+## Following a slice cursor
+
+A parameter can advance by a constant distance while its caller retains the allocation base. The [forward pass](slicelength.go) subtracts the distance from the current minimum length. At a join it keeps the weakest incoming bound. A loop backedge, including one through a post statement, must satisfy the same checks as the initial path.
+
+```go
+func scan(p []byte, ready bool) int {
+	if !ready || len(p) < 5 {
+		return 0
+	}
+	p = p[1:]
+	return sum(p[:4])
+}
+```
+
+The comparison belongs to the [operand that actually branches](flow.go). Short circuits may skip a later comparison. Negation swaps the two destinations. If both destinations are the same, neither outcome supplies a bound. An empty `if len(p) >= 4 {}` cannot justify advancing four positions. The [edge tests](capacitywindow_internal_test.go) enumerate the two length intervals and the possible values of an independent flag.
+
+The [source test](testdata/guards/guards_test.go) generates conditions on two headers and an independent flag. It checks each program against every distinct input class. Run it from the repository root with `bin/go test -count=1 -v cmd/compile/internal/ownership/testdata/guards`. The test invokes this toolchain's compiler separately for each example so one prior diagnostic cannot suppress a later audit.
+
+The [capacity check](capacitywindow.go) separately determines whether the borrower can distinguish spare capacity. A two-index slice can expose bytes past the length. A constant high bound must fit within the proved length, and the receiver of an unclipped window must itself ignore spare capacity. With a full slice ending in `:len(p)]`, the new capacity is independent of spare storage. All index expressions still need a bounds check or proof. [Multi-package cases](capacitywindow_test.go) · [Hash tails](testdata/compat/windowhash.go)
 
 ## Fixed slice results
 
@@ -1270,7 +1314,7 @@ A package can start its initializer list with a [stateless interface](singleton.
 
 ## Exceptional exits
 
-A function with no results or only integer, Boolean and static string results can recover an explicit panic. An unconditional handler at the top level protects subsequent operations. A [conditional handler](recoverybranch_test.go) in a block, if or switch runs only if execution registered it. The compiler saves explicit literal or pointer-free local arguments at registration. It reads captured slots at exit. Conditional registrations cannot repeat across loop backedges.
+A function with no results or only integer, Boolean and static string results can recover an explicit panic. An unconditional handler at the top level protects subsequent operations. A [conditional handler](recoverybranch_test.go) in a block, if or switch runs only if execution registered it. The compiler saves explicit arguments at registration, including [borrows from the enclosing function](#borrowing-in-a-recovery-handler). It reads captured slots at exit. Conditional registrations cannot repeat across loop backedges.
 
 On a panic, an active handler consumes the pending failure. An inactive handler leaves it for earlier registrations or a protected caller. The [exit verifier](unwinddefer.go) checks the failure bit and the separate failure return. A failed call cannot commit any of its result values. If a panic could escape every checked handler, compilation fails.
 
@@ -1299,7 +1343,26 @@ func valid(n int) (ok bool) {
 }
 ```
 
-A deferred literal can begin with `recover()` or `_ = recover()` to discard the result. Its remaining statements run on both normal and exceptional exits. The [compiler](recovery.go) saves explicit scalar literals and local slots when registering the handler. It reads captured variables at exit. Argument expressions that could panic during registration, variadic lists and pointer arguments are outside this handler contract. A handler must never intercept failure while its own arguments are evaluated.
+### Borrowing in a recovery handler
+
+The [compiler](recovery.go) evaluates explicit arguments before registration. A handler cannot catch a failure that occurs during its own registration. A direct named pointer, slice or supported scalar map can come from a local or parameter. The argument cannot be a function call, a computed address or a slice expression. Variadic handlers are excluded.
+
+```go
+func decode(data []byte, counts map[int]int) {
+    defer func(record []byte, failures map[int]int) {
+        if recover() != nil {
+            failures[len(record)]++
+        }
+    }(data, counts)
+    if len(data) < 2 {
+        panic("truncated record")
+    }
+}
+```
+
+A saved pointer continues to refer to the original allocation, including after a replacement. A saved slice keeps its length and capacity. The handler sees writes to elements and map entries, including entries added after [table growth](testdata/bench/recoverymap/main.go). The ordinary [call checks](effects.go) reject overlapping mutable arguments. Growing a borrowed slice and moving a pinned owner are rejected. [Tests](recoverypointer_test.go) cover conditional registration, normal returns, later failures and handlers that update named results. The [hashing example](testdata/compat/recoverhash.go) counts truncated records by digest.
+
+A deferred literal can begin with `recover()` or `_ = recover()` to discard the result. Its remaining statements run on both normal and exceptional exits. Captured variables are read at exit.
 
 The handler can test whether a panic occurred. It can read and write scalar locals, parameters, named results and small pointer-free arrays and records in the enclosing frame. The compiler borrows their addresses so the handler observes changes made by later defers. It evaluates a scalar or static string panic argument once. During unwinding each frame runs registered defers in reverse order and releases its remaining owners. Only the innermost active recovery guard succeeds. An earlier handler observes a normal exit once a later handler has recovered. After recovery the function returns the final named results and zero values for unnamed results.
 

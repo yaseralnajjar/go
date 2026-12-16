@@ -221,6 +221,9 @@ func main(){c:=make(chan int);go parent(c);a:=<-c;b:=<-c;if a+b==42{println("pas
 func child(c chan int){c<-20;quit();println("wrong")}
 func parent(c chan int){go child(c);c<-22;quit();println("wrong")}
 func main(){c:=make(chan int);go parent(c);a:=<-c;b:=<-c;if a+b==42{println("pass")}}`},
+		{"conditional launch", `func child(c chan int,n int){c<-n;runtime.Goexit();println("wrong")}
+func parent(c chan int,n int){if n>0{go child(c,n)};c<-20}
+func main(){c:=make(chan int);go parent(c,0);go parent(c,2);total:=0;for range 3{total+=<-c};if total==42{println("pass")}}`},
 		{"conditional", `func stop(n int){if n==0{runtime.Goexit()}}
 func child(c chan int,n int){c<-n;stop(n);c<-3}
 func parent(c chan int,n int){go child(c,n)}
@@ -240,7 +243,9 @@ func TestChildExitReject(t *testing.T) {
 		{"deferred call", "go child(c, n);defer child(c,n)"},
 		{"rebound argument", "n++;go child(c,n)"},
 		{"expression", "go child(c,n+1)"},
-		{"conditional", "if n>0{go child(c,n)}"},
+		{"conditional rebound", "if n>0{n++;go child(c,n)}"},
+		{"conditional synchronous", "if n>0{go child(c,n)}else{child(c,n)}"},
+		{"conditional loop", "if n>0{for range 2{go child(c,n)}}"},
 		{"indirect", "f:=child;go f(c,n)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -579,7 +579,7 @@ func (c *checker) workerGuard(pos src.XPos, name string, args ...ir.Node) ir.Nod
 func (c *checker) finishWorkers() {
 	w := &c.workers
 	if len(w.sites) == 0 {
-		if sites := w.children[c.fn].sites; w.next != len(sites) || len(sites) != 0 && !validChildGuards(c.fn.Body, sites) {
+		if plan := w.children[c.fn]; w.next != len(plan.sites) || len(plan.sites) != 0 && !validChildGuards(c.fn.Body, plan) {
 			reject(c.fn, "incomplete child launch plan")
 		}
 		return

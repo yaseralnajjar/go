@@ -9,6 +9,7 @@ import (
 	"cmd/compile/internal/types"
 	"go/constant"
 	"internal/abi/ownershipabi"
+	"slices"
 )
 
 // The adapter omits bounds checks on capture arrays. Check the
@@ -309,46 +310,58 @@ func (w *workerPlan) validBatchLaunch(body ir.Nodes, site *workerSite, slot *ir.
 	return ok && add.Op() == ir.OADD && len(add.Init()) == 0 && add.Y == slot && bound(add.X, -1) == site.base && len(add.X.Init()) == 0
 }
 
-// Every child launch is a direct cancellation guard in the worker body.
-// The ordinal binds that guard to its position in the source. Do not
-// accept a nested launch even when its target otherwise matches.
-func validChildGuards(body ir.Nodes, sites []childSite) bool {
+// Match every guard against its source arm. Also count runtime calls
+// independently, including hidden operands and guard cleanup, so a call
+// outside the allowed statement lists cannot evade the check.
+func validChildGuards(body ir.Nodes, plan childLaunch) bool {
 	next := 0
-	for _, stmt := range body {
-		branch, _ := stmt.(*ir.IfStmt)
-		var expected ir.Node
-		if branch != nil && borrowRuntimeCall(branch.Cond) == "ownershipSpawnChild" {
-			if next == len(sites) || len(branch.Init()) != 0 || len(branch.Else) != 0 || len(branch.Body) == 0 {
-				return false
-			}
-			ret, ok := branch.Body[len(branch.Body)-1].(*ir.ReturnStmt)
-			if !ok || len(ret.Results) != 0 || len(ret.Init()) != 0 {
-				return false
-			}
-			call := branch.Cond.(*ir.CallExpr)
-			if len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 2 {
-				return false
-			}
-			for i, want := range [...]int64{sites[next].tag, int64(next) + 1} {
-				arg := call.Args[i]
-				if arg == nil || len(arg.Init()) != 0 || arg.Type() != types.Types[types.TINT] || bound(arg, -1) != want {
-					return false
-				}
-			}
-			expected = call
-			next++
+	valid := true
+	arms := childIntervals(body, func(n ir.Node) bool {
+		branch, ok := n.(*ir.IfStmt)
+		if !ok || borrowRuntimeCall(branch.Cond) != "ownershipSpawnChild" {
+			return false
 		}
-		if ir.Any(stmt, func(n ir.Node) bool {
-			if n == expected {
-				expected = nil
-				return false
+		if next >= len(plan.sites) || !validChildGuard(branch, plan.sites[next].tag, int64(next)+1) {
+			valid = false
+		}
+		next++
+		return true
+	})
+	if !valid || next != len(plan.sites) || !slices.Equal(arms, plan.arms) {
+		return false
+	}
+	var count func(ir.Node) bool
+	count = func(n ir.Node) bool {
+		if borrowRuntimeCall(n) == "ownershipSpawnChild" {
+			next--
+			if next < 0 {
+				return true
 			}
-			return borrowRuntimeCall(n) == "ownershipSpawnChild"
-		}) || expected != nil {
+		}
+		return ir.DoChildrenWithHidden(n, count)
+	}
+	return !slices.ContainsFunc(body, count) && next == 0
+}
+
+func validChildGuard(branch *ir.IfStmt, tag, ordinal int64) bool {
+	if len(branch.Init()) != 0 || len(branch.Else) != 0 || len(branch.Body) == 0 {
+		return false
+	}
+	ret, ok := branch.Body[len(branch.Body)-1].(*ir.ReturnStmt)
+	if !ok || len(ret.Results) != 0 || len(ret.Init()) != 0 {
+		return false
+	}
+	call, ok := branch.Cond.(*ir.CallExpr)
+	if !ok || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 2 {
+		return false
+	}
+	for i, want := range [...]int64{tag, ordinal} {
+		arg := call.Args[i]
+		if arg == nil || len(arg.Init()) != 0 || arg.Type() != types.Types[types.TINT] || bound(arg, -1) != want {
 			return false
 		}
 	}
-	return next == len(sites)
+	return true
 }
 
 // Reconstruct the call list from the source edges, including repeated

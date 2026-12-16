@@ -46,6 +46,13 @@ func main(){
  p=leaf.PageOf(2)
  p[1023].B++
 }`, "1 2 write -1 -2", 2},
+		{"retained in loop", `func report(q *int){if *q==42{println("pass")}}
+func main(){
+ p:=leaf.PageOf(42)
+ defer report(leaf.Last(p))
+ for i:=range 2{p=leaf.PageOf(i)}
+ if p[1023].B!=1{println("bad")}
+}`, "1 2 3 -2 write -1 -3", 3},
 		{"array", `func main(){
  p:=leaf.PageOf(40)
  var a [1]*int
@@ -94,7 +101,7 @@ func main(){c:=make(chan int);go wait(c);if <-c==42{println("pass")}}`, "A B 1 w
 			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\n"+tc.src)
 			compareOutputs(t, dir, "pass\n")
 			const size = 1024 * 16
-			sizes := []int{size, size}
+			sizes := []int{size, size, size}
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=example.org/check/leaf=-N -l"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("build %v: %v %s", flags, err, out)

@@ -22,9 +22,53 @@ type childSite struct {
 
 type childLaunch struct {
 	sites []childSite
-	count int64    // all descendants per invocation, including repeated paths
+	arms  []childArm
+	count int64    // upper bound including both sides of each branch
 	entry *ir.Name // first worker that does more than forward its arguments
 	group bool     // the entire body launches leaf workers
+}
+
+// An arm covers a half-open interval of source launch ordinals. Keep
+// the list itself as the identity so that exchanging two arms with
+// identical callees is detectable after inserting cancellation guards.
+type childArm struct {
+	body       *ir.Nodes
+	first, end int
+}
+
+// Only descend through constructs which execute each statement at most
+// once. A switch fallthrough always goes forward. A loop containing a
+// launch, even underneath a conditional, has no interval in this plan.
+func childIntervals(body ir.Nodes, launch func(ir.Node) bool) []childArm {
+	var arms []childArm
+	var next int
+	var visit func(*ir.Nodes)
+	visit = func(list *ir.Nodes) {
+		first := next
+		for _, n := range *list {
+			if launch(n) {
+				next++
+				continue
+			}
+			switch n := n.(type) {
+			case *ir.BlockStmt:
+				// The reader keeps an explicit block for an else body.
+				visit(&n.List)
+			case *ir.IfStmt:
+				visit(&n.Body)
+				visit(&n.Else)
+			case *ir.SwitchStmt:
+				for _, c := range n.Cases {
+					visit(&c.Body)
+				}
+			}
+		}
+		if next > first && list != &body {
+			arms = append(arms, childArm{list, first, next})
+		}
+	}
+	visit(&body)
+	return arms
 }
 
 func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) map[*ir.Func]childLaunch {
@@ -38,11 +82,16 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 			continue
 		}
 		var plan childLaunch
-		for _, n := range fn.Body {
+		var launches []*ir.GoDeferStmt
+		plan.arms = childIntervals(fn.Body, func(n ir.Node) bool {
 			stmt, ok := n.(*ir.GoDeferStmt)
 			if !ok || stmt.Op() != ir.OGO {
-				continue
+				return false
 			}
+			launches = append(launches, stmt)
+			return true
+		})
+		for _, stmt := range launches {
 			child := forwardedChild(fn, stmt)
 			if child == nil || !local[child.Func] {
 				return nil
@@ -121,7 +170,7 @@ func childCounts(plans map[*ir.Func]childLaunch) bool {
 			p.count = top.total
 			// Starting a sole forwarding child directly preserves the
 			// happens-before edge. Never elide a sibling or a defer.
-			if len(p.sites) == 1 && len(fn.Body) == 1 && fn.Body[0] == p.sites[0].stmt && fn.Pragma&ir.Noinline == 0 {
+			if len(p.arms) == 0 && len(p.sites) == 1 && len(fn.Body) == 1 && fn.Body[0] == p.sites[0].stmt && fn.Pragma&ir.Noinline == 0 {
 				p.entry = p.sites[0].target
 				if next := plans[p.entry.Func].entry; next != nil {
 					p.entry = next
@@ -130,7 +179,7 @@ func childCounts(plans map[*ir.Func]childLaunch) bool {
 			// Every edge contributes at least one worker. Equality
 			// excludes grandchildren. Require the exact statement list
 			// so an intervening operation can never disappear.
-			if len(p.sites) > 1 && p.count == int64(len(p.sites)) && len(fn.Body) == len(p.sites) && fn.Pragma == 0 {
+			if len(p.arms) == 0 && len(p.sites) > 1 && p.count == int64(len(p.sites)) && len(fn.Body) == len(p.sites) && fn.Pragma == 0 {
 				p.group = true
 				for i, site := range p.sites {
 					if site.stmt == nil || fn.Body[i] != site.stmt {

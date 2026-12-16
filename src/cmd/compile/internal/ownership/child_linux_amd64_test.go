@@ -52,6 +52,8 @@ func TestChildCancel(t *testing.T) {
 		{"child", "go child(c,d)", direct, one},
 		{"keep parent", "if len(c)>0{return};go child(c,d)", one, one},
 		{"descendant", "go relay(c,d)", direct, two},
+		{"branch", "if len(c)>0{go keep(c,d)}else{go child(c,d)}", one, one},
+		{"skip", "if len(c)>0{go keep(c,d)};go child(c,d)", one, one},
 		{"noinline", "go keep(c,d)", one, two},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

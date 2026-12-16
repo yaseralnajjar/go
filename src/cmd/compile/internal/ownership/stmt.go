@@ -35,6 +35,14 @@ func dropFixedSlice(pos src.XPos, p *ir.Name, bytes int64) ir.Node {
 
 func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 	var list ir.Nodes
+	// A deferred slot belongs to a function-local heap owner. Its
+	// enclosing block therefore has a nonempty cleanup stack. Only
+	// exits through the function boundary reach these pending drops.
+	if from == 0 {
+		for _, slot := range slices.Backward(c.deferredDrops) {
+			list.Append(dropPointer(pos, slot, true))
+		}
+	}
 	for i := len(c.heap) - 1; i >= from; i-- {
 		p := c.heap[i]
 		if p == moved {
@@ -167,6 +175,13 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			list[i] = c.scanStatement(list[i-1], loop)
 		} else {
 			list[i] = c.stmt(n, true)
+		}
+		// A nested defer can preserve an argument past the
+		// enclosing block. Publish its cleanup at function scope,
+		// without disturbing the stack indices of nested blocks.
+		if c.depth == 1 && len(c.deferredDrops) != 0 {
+			c.heap = append(c.heap, c.deferredDrops...)
+			c.deferredDrops = nil
 		}
 		// Expose generated failure edges in the same statement list
 		// as their live allocations. Keep the entire initializer in
@@ -621,6 +636,15 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	case *ir.AssignListStmt:
 		if n.Op() == ir.OAS2RECV {
 			return c.receiveLocal(n, n.Rhs[0].(*ir.UnaryExpr), n.Lhs, allowOwner)
+		}
+		// A comma-ok receive on a worker channel may cancel the
+		// entire frame. Expose that edge in the statement list instead
+		// of burying it in the first result's conversion. Only remove
+		// temporaries proved to have no other evaluation effects.
+		if len(c.frame) != 0 {
+			if recv := frameReceive(n); recv != nil && c.shared[recv.X] {
+				return c.commaReceive(n, recv.X)
+			}
 		}
 		if recv := optionalReceive(n); recv != nil {
 			if allowOwner && ir.IsBlank(n.Lhs[0]) {

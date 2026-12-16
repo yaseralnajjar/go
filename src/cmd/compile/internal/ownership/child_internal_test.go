@@ -203,14 +203,14 @@ func FuzzChildCounts(f *testing.F) {
 	})
 }
 
-func TestChildGuards(t *testing.T) {
+func childGuardFactory() func(int64, int64) *ir.IfStmt {
 	initReleaseTestTypes()
 	pos := src.NoXPos
 	integer := types.Types[types.TINT]
 	param := func() *types.Field { return types.NewField(pos, nil, integer) }
 	sig := types.NewSignature(nil, []*types.Field{param(), param()}, []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL])})
 	fn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSpawnChild"), sig)
-	guard := func(tag, ordinal int64) *ir.IfStmt {
+	return func(tag, ordinal int64) *ir.IfStmt {
 		a, b := ir.NewInt(pos, tag), ir.NewInt(pos, ordinal)
 		a.SetType(integer)
 		b.SetType(integer)
@@ -218,6 +218,11 @@ func TestChildGuards(t *testing.T) {
 		call.SetType(types.Types[types.TBOOL])
 		return ir.NewIfStmt(pos, call, ir.Nodes{ir.NewReturnStmt(pos, nil)}, nil)
 	}
+}
+
+func TestChildGuards(t *testing.T) {
+	guard := childGuardFactory()
+	pos := src.NoXPos
 	sites := []childSite{{tag: 4}, {tag: 1}}
 	a, b := guard(4, 1), guard(1, 2)
 	bad := guard(1, 2)
@@ -236,10 +241,38 @@ func TestChildGuards(t *testing.T) {
 		{"nested", ir.Nodes{a, ir.NewBlockStmt(pos, ir.Nodes{b})}, false},
 		{"hidden", ir.Nodes{a, ir.NewBlockStmt(pos, ir.Nodes{b}), b}, false},
 	} {
-		if validChildGuards(tc.body, sites) != tc.ok {
+		if validChildGuards(tc.body, childLaunch{sites: sites}) != tc.ok {
 			t.Errorf("%s: expected valid=%t", tc.name, tc.ok)
 		}
 	}
+	cond := ir.NewBool(pos, true)
+	outer := ir.NewIfStmt(pos, cond, ir.Nodes{a}, nil)
+	inner := ir.NewIfStmt(pos, cond, nil, ir.Nodes{b})
+	outer.Else = ir.Nodes{inner}
+	plan := childLaunch{sites: sites, arms: []childArm{
+		{&outer.Body, 0, 1}, {&inner.Else, 1, 2}, {&outer.Else, 1, 2},
+	}}
+	check := func(want bool) {
+		t.Helper()
+		if validChildGuards(ir.Nodes{outer}, plan) != want {
+			t.Fatalf("expected valid=%t", want)
+		}
+	}
+	check(true)
+	inner.Body, inner.Else = inner.Else, nil
+	check(false)
+	inner.Body, inner.Else = nil, inner.Body
+	outer.Else = ir.Nodes{b}
+	check(false)
+	outer.Else = ir.Nodes{inner}
+	a.Body = append(ir.Nodes{guard(1, 2)}, a.Body...)
+	check(false)
+	a.Body = a.Body[1:]
+	outer.SetInit(ir.Nodes{guard(4, 1)})
+	check(false)
+	outer.SetInit(nil)
+	check(true)
+
 }
 
 func TestGroupSpawnOperands(t *testing.T) {
@@ -283,4 +316,77 @@ func TestGroupSpawnOperands(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Build the expected intervals directly from four independent lists of
+// launches. A cancellation guard can be correct in isolation but belong
+// to the wrong arm or execute more than once.
+func FuzzChildGuards(f *testing.F) {
+	guard := childGuardFactory()
+	pos := src.NoXPos
+	for bad := range uint8(9) {
+		f.Add(uint8(0xe4), uint8(0x91), bad)
+	}
+	f.Fuzz(func(t *testing.T, widths, tags, mutation uint8) {
+		yes := ir.NewBool(pos, true)
+		branch := ir.NewIfStmt(pos, yes, nil, nil)
+		a, b := ir.NewCaseStmt(pos, ir.Nodes{yes}, nil), ir.NewCaseStmt(pos, nil, nil)
+		sw := ir.NewSwitchStmt(pos, nil, []*ir.CaseClause{a, b})
+		var plan childLaunch
+		body := ir.Nodes{branch}
+		fill := func(list *ir.Nodes) {
+			first := len(plan.sites)
+			for range widths & 3 {
+				tag := int64(1 + tags&3)
+				tags = tags>>2 | tags<<6
+				plan.sites = append(plan.sites, childSite{tag: tag})
+				*list = append(*list, guard(tag, int64(len(plan.sites))))
+			}
+			widths >>= 2
+			if list != &body && first != len(plan.sites) {
+				plan.arms = append(plan.arms, childArm{list, first, len(plan.sites)})
+			}
+		}
+		fill(&branch.Body)
+		first := len(plan.sites)
+		fill(&a.Body)
+		fill(&b.Body)
+		branch.Else = ir.Nodes{sw}
+		if first != len(plan.sites) {
+			plan.arms = append(plan.arms, childArm{&branch.Else, first, len(plan.sites)})
+		}
+		fill(&body)
+		mutation %= 9
+		if len(plan.sites) == 0 {
+			return
+		}
+		switch mutation {
+		case 1:
+			plan.sites[0].tag++
+		case 2:
+			plan.sites = plan.sites[1:]
+		case 3:
+			branch.SetInit(ir.Nodes{guard(1, 1)})
+		case 4:
+			body = ir.Nodes{ir.NewForStmt(pos, nil, yes, nil, body, false)}
+		case 5:
+			body = append(body, guard(1, 1))
+		case 6:
+			body = ir.Nodes{ir.NewBlockStmt(pos, body)}
+		case 7:
+			if len(plan.arms) == 0 {
+				return
+			}
+			plan.arms[0].end++
+		case 8:
+			if len(plan.arms) == 0 {
+				return
+			}
+			clone := *plan.arms[0].body
+			plan.arms[0].body = &clone
+		}
+		if validChildGuards(body, plan) != (mutation == 0) {
+			t.Fatalf("mutation %d, sites %d, arms %d", mutation, len(plan.sites), len(plan.arms))
+		}
+	})
 }

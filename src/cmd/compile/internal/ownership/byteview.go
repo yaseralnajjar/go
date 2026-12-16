@@ -19,6 +19,11 @@ func byteViewCall(call *ir.CallExpr) bool {
 	if directTarget(call) == nil || call.GoDefer || len(call.Init()) != 0 {
 		return false
 	}
+	if len(call.Args) == 1 {
+		if conv, ok := call.Args[0].(*ir.ConvExpr); ok && stringBytes(conv) {
+			return true
+		}
+	}
 	for _, a := range call.Args {
 		if !byteViewOperand(a) {
 			return false
@@ -83,6 +88,10 @@ func (c *checker) byteView(use ir.Node, i int, conv *ir.ConvExpr) {
 		reject(conv, "string view requires a live byte slice")
 		return
 	}
+	c.recordByteView(v, use, i)
+}
+
+func (c *checker) recordByteView(v ir.OwnershipByteView, use ir.Node, i int) {
 	v.Use, v.Index = use, i
 	if call, ok := use.(*ir.CallExpr); ok {
 		v.Target = directTarget(call)
@@ -95,6 +104,9 @@ func (c *checker) byteView(use ir.Node, i int, conv *ir.ConvExpr) {
 }
 
 func validByteView(fn *ir.Func, v ir.OwnershipByteView, summary ir.OwnershipSummary) bool {
+	if v.Conv != nil && stringBytes(v.Conv) {
+		return validStringBytes(fn, v, summary)
+	}
 	if v.Base == nil || v.Base.Curfn != fn || v.Conv == nil {
 		return false
 	}
@@ -126,11 +138,18 @@ func verifyByteViews(fn *ir.Func, views []ir.OwnershipByteView, summaries map[*i
 	for _, v := range views {
 		uses[v.Use], uses[v.Conv] = 0, 0
 	}
-	ir.VisitList(fn.Body, func(n ir.Node) {
+	// Hidden operands are uses too. A second reference through a
+	// descriptor or initializer would outlive the certified operand.
+	var count func(ir.Node) bool
+	count = func(n ir.Node) bool {
 		if _, ok := uses[n]; ok {
 			uses[n]++
 		}
-	})
+		return ir.DoChildrenWithHidden(n, count)
+	}
+	for _, stmt := range fn.Body {
+		count(stmt)
+	}
 	for _, v := range views {
 		if count, ok := uses[v.Use]; ok {
 			if count != 1 {
@@ -149,15 +168,19 @@ func verifyByteViews(fn *ir.Func, views []ir.OwnershipByteView, summaries map[*i
 	return nil
 }
 
-// LowerByteViews lets SSA construct the temporary string header
-// without allocating storage or copying the borrowed bytes.
+// LowerByteViews lets SSA construct temporary headers in either
+// direction without allocating storage or copying the borrowed bytes.
 func LowerByteViews(fn *ir.Func, views []ir.OwnershipByteView) bool {
 	if bad := verifyByteViews(fn, views, typecheck.Target.OwnershipSummaries); bad != nil {
-		reject(bad, "unverified byte slice loan to string operand")
+		reject(bad, "unverified string or byte slice loan")
 		return false
 	}
 	for _, v := range views {
-		v.Conv.SetOp(ir.OBYTES2STRTMP)
+		if stringBytes(v.Conv) {
+			v.Conv.SetOp(ir.OSTR2BYTESTMP)
+		} else {
+			v.Conv.SetOp(ir.OBYTES2STRTMP)
+		}
 	}
 	return true
 }

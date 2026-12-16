@@ -6,6 +6,10 @@ The [text builder](CHECKING.md#building-a-string) supports private local writes,
 
 A [field getter](CHECKING.md#returning-a-borrow-of-a-field) can lend part of an aggregate to its caller across a package boundary. The caller keeps ownership of the whole allocation.
 
+A [worker](RUNTIME.md#holding-a-buffer-during-a-channel-operation) can own a buffer while it waits in a select on word channels. A [slice cursor](CHECKING.md#following-a-slice-cursor) can pass short windows of a converted string to a borrower such as `xxhash.Sum64`.
+
+A [deferred reader](CHECKING.md#retaining-a-deferred-argument) can keep the original pointer while a loop replaces the variable. A [worker](RUNTIME.md#conditional-child-launches) can choose a child by branch and forward its original scalar and channel arguments. An immediate read-only call can borrow a [slice of a private array](COMPATIBILITY.md#borrowing-a-package-array).
+
 A [borrow of a nested field](CHECKING.md#borrowing-nested-fields-and-array-elements) can start in a branch or loop. A [joined task](RUNTIME.md#task-groups-and-results) can read scalar fields and constant array elements through a pointer. Its arguments contain copies of those values.
 
 The [process startup checks](RUNTIME.md#process-arguments-and-environment) support read-only `os.Args`, `os.Getenv` and `os.LookupEnv`. [Package string tables](CHECKING.md#package-string-tables) can lend bounded slices to local code. A worker launched at the start of a bounded range can send a result back in the same iteration.

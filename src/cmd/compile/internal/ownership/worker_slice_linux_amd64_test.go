@@ -294,3 +294,57 @@ func main(){c:=make(chan int);go worker(c);n:=<-c;if n==262144{println("pass")}}
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A B 1 2 -1 write -2 -B -A", size, grown)
 	}
 }
+
+// Main receives the first message in every case. Only the completed exchange permits
+// execution after the second wait. Cancellation drops the two independent
+// allocations while the worker's stack is still mapped.
+func TestWorkerFrameMapping(t *testing.T) {
+	for _, tc := range []struct{ name, exchange, driver, trace string }{
+		{"matched select send", "select{case <-ch:println(1);case ch<-len(s):println(2)}", "if <-ch!=7{return}", "A B 1 2 write -2 -1 -B -A"},
+		{"matched select receive", "select{case <-ch:println(1);case ch<-len(s):println(2)}", "ch<-7", "A B 1 2 write -2 -1 -B -A"},
+		{"matched selected pair", "select{case _,ok:= <-ch:println(ok);case ch<-len(s):println(2)}", "ch<-7", "A B 1 2 write -2 -1 -B -A"},
+		{"matched pair", "_,ok:= <-ch;println(ok)", "ch<-7", "A B 1 2 write -2 -1 -B -A"},
+		{"cancel wait", "select{case <-ch:case ch<-len(s):}", "", "A B 1 2 write -2 -1 -B -A"},
+		{"cancel pair", "if _,ok:= <-ch;!ok{return}", "", "A B 1 2 write -2 -1 -B -A"},
+		{"cancel selected pair", "select{case _,ok:= <-ch:if !ok{return};case <-ch:}", "", "A B 1 2 write -2 -1 -B -A"},
+		{"selected receive", "select{case <-ch:case <-ch:}", "ch<-7;if <-ch!=42{return}", "A B 1 2 -2 -1 -B write -A"},
+		{"selected send", "select{case ch<-len(s):case ch<-len(s):}", "if <-ch!=7{return};if <-ch!=42{return}", "A B 1 2 -2 -1 -B write -A"},
+		{"cancel send", "ch<-len(s)", "", "A B 1 2 write -2 -1 -B -A"},
+		{"cancel receive", "<-ch", "", "A B 1 2 write -2 -1 -B -A"},
+		{"complete send", "ch<-len(s)", "if <-ch!=7{return};if <-ch!=42{return}", "A B 1 2 -2 -1 -B write -A"},
+		{"complete receive", "<-ch", "ch<-7;if <-ch!=42{return}", "A B 1 2 -2 -1 -B write -A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", fixedLeaf)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func worker(ch chan int){
+	result:=0
+	{
+		s:=leaf.New()
+		b:=leaf.Spare()
+		s[0]=40
+		b=append(b,2)
+		ch<-len(b)
+		`+tc.exchange+`
+		result=int(leaf.Sum(s))+int(b[0])
+	}
+	ch<-result
+}
+func main(){
+	ch:=make(chan int)
+	go worker(ch)
+	if <-ch!=1{return}
+	`+tc.driver+`
+	println("pass")
+}`)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.trace, 2*8201, 8193)
+			}
+		})
+	}
+}

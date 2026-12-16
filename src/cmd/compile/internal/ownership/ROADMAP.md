@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v79 | Required for wider use |
+| Area | Available in v88 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -53,6 +53,26 @@ The [Linux CI run for v75](https://github.com/yaseralnajjar/go/actions/runs/4972
 The [Linux CI run for v76](https://github.com/yaseralnajjar/go/actions/runs/49737538713) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [22f91363](https://github.com/yaseralnajjar/go/commit/22f91363ee573f209c44e2240107b69401f94e64). Later revisions require their own runs.
 
 The [Linux CI run for v77](https://github.com/yaseralnajjar/go/actions/runs/49750957693) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [acadff19](https://github.com/yaseralnajjar/go/commit/acadff19fcbc0802d014f64d5c3e73f83478b4dd). Later revisions require their own runs.
+
+The [Linux CI run for v79](https://github.com/yaseralnajjar/go/actions/runs/49768368744) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [5304c293](https://github.com/yaseralnajjar/go/commit/5304c293d8fbd0d7e5e72ec7766ba438205fd91d). Later revisions require their own runs.
+
+**Ownership archive v88.** [Deferred reads](CHECKING.md#retaining-a-deferred-argument) keep a displaced owner alive only when registration succeeded. In the [retention workload](testdata/bench/retain/main.go), two readers span a million replacements. The [ledger](ledger_linux_amd64_test.go) verifies each release and a peak of four live objects. The compiler distinguishes a temporary array borrow from a transfer across a loop edge. Generated cleanup invalidates outstanding borrows without extending the lifetime inferred from source uses.
+
+A [read-only call](COMPATIBILITY.md#borrowing-a-package-array) can take a constant slice of a private scalar array. [Unsigned bounds](rangecontract_test.go) cover values outside the signed range, narrowing and writes after a guard. The [hashing workload](testdata/compat/dispatchhash.go) checks imported read effects, conditional launches and pointer transfers together.
+
+A [worker](RUNTIME.md#conditional-child-launches) can launch children from blocks, conditionals and expression switches. The compiler verifies each guard in its original branch. A skipped branch consumes no runtime slot. Shortening a chain or starting siblings directly still requires an unconditional body. The compiler and runtime must agree on the ordinal check. The version change invalidates earlier archives.
+
+A [recovery handler](CHECKING.md#borrowing-in-a-recovery-handler) can take a named pointer, slice or scalar map as an explicit argument. The [registration tests](recoverypointer_test.go) compare handler order and the values observed through saved and captured pointers. The [map ledger](ledger_linux_amd64_test.go) checks every table release through 4,096 entries.
+
+The [text callbacks](../../../../strings/ownership_map.go) can produce an owned snapshot or a borrow of the first input. The [comparison](callbackstring_test.go) covers every pair of input bytes and checks callback order. A [worker](testdata/compat/maphash.go) consumes the normalized key via a slice channel.
+
+A [worker frame](RUNTIME.md#holding-a-buffer-during-a-channel-operation) can keep a factory result or dynamically sized buffer across a word exchange or selection. [Native traces](worker_slice_linux_amd64_test.go) cover cancellation before and after a match. The histogram ledger checks 8,192 acquisitions and a single live table.
+
+The [length analysis](CHECKING.md#following-a-slice-cursor) uses the comparison at each actual branch. It fixes incorrect acceptance of advances after an empty conditional or under an inverted test. [Regression tests](advance_test.go) cover strings, slices, short circuits, loops and switch cases. The [generated programs](testdata/guards/guards_test.go) cover 5,440 compilation decisions for byte slices and strings. In each of four configurations the compiler accepted 408 safe programs and rejected all 952 unsafe ones. The [hash comparison](testdata/compat/windowhash.go) exercises all tail lengths through 271.
+
+An [immediate loan](lendbytes.go) can supply immutable string bytes to a verified reader. [Tests](lendbytes_test.go) check that changing the dependency to write or inspect capacity invalidates the caller. The [ledger](ledger_linux_amd64_test.go) checks one snapshot for 32,768 calls.
+
+Versions 80 through 87 were development builds. Both compiler profiles of v88 passed 10,631 tests and subtests without skips. All 218 checked benchmarks ran at four GOAMD64 levels. The 872 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v88-results.json) accepted 174 of 175 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v79.** A [local pointer](localborrow.go) can borrow a substructure or array element. The [control-flow analysis](joinloan.go) keeps overlapping stack borrows together across branches and loops. Binding a variable index requires a bounds proof and reserves the containing array for conflict checks. The [reverse check](joinloanaudit.go) follows uses to their possible sources. Escape analysis must preserve the root, byte interval and original index. A [method](receiver.go) can use one field of a nested receiver while another argument borrows a different field.
 

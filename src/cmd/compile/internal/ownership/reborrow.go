@@ -91,8 +91,8 @@ func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*i
 	// Inspect hidden operands and captures before rewriting any source
 	// statement. A retained address could survive the last visible read.
 	captured := make(map[*ir.Name]bool)
-	var scan func(n, parent, grand ir.Node)
-	scan = func(n, parent, grand ir.Node) {
+	var scan func(n, parent, grand, outer ir.Node)
+	scan = func(n, parent, grand, outer ir.Node) {
 		switch n := n.(type) {
 		case *ir.ClosureExpr:
 			for _, v := range n.Func.ClosureVars {
@@ -100,6 +100,12 @@ func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*i
 			}
 		case *ir.Name:
 			if c := copies[n]; c != nil {
+				// Both q[i] and (*q)[i] dereference the array before
+				// indexing it. Classify the scalar element and its use,
+				// keeping the entire array borrowed through the access.
+				if index, ok := grand.(*ir.IndexExpr); ok && index.X == parent && parent.Op() == ir.ODEREF {
+					parent, grand = grand, outer
+				}
 				switch {
 				case !reborrowUse(n, parent, grand):
 					delete(copies, n)
@@ -113,13 +119,16 @@ func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*i
 			}
 			return
 		}
-		ir.DoChildrenWithHidden(n, func(child ir.Node) bool { scan(child, n, parent); return false })
+		ir.DoChildrenWithHidden(n, func(child ir.Node) bool { scan(child, n, parent, grand); return false })
 	}
 	for _, stmt := range fn.Body {
-		scan(stmt, nil, nil)
+		scan(stmt, nil, nil, nil)
 	}
 
 	g := flowGraph{uses: make(map[*ir.Name][]*flowPoint), valid: true}
+	if owners != nil {
+		g.drops = owners.drops
+	}
 	for q, copy := range copies {
 		p := copy.place.root
 		if captured[q] || captured[p] {
@@ -339,6 +348,11 @@ func reborrowUse(q *ir.Name, parent, grand ir.Node) bool {
 		}
 	}
 	switch n := parent.(type) {
+	case *ir.IndexExpr:
+		star, ok := n.X.(*ir.StarExpr)
+		return ok && star.X == q && star.Type().IsArray() && len(star.Init()) == 0 &&
+			n.Op() == ir.OINDEX && scalar(n.Type()) && len(n.Init()) == 0 && n.RType == nil &&
+			grand != nil && grand.Op() != ir.OADDR
 	case *ir.SelectorExpr:
 		return n.Op() == ir.ODOTPTR && n.X == q && scalar(n.Type()) && (grand == nil || grand.Op() != ir.OADDR)
 	case *ir.StarExpr:

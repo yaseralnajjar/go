@@ -165,11 +165,14 @@ func (c *checker) mapIndex(idx *ir.IndexExpr) {
 
 // A map parameter lends the table for this call only. A callee never
 // registers the backing storage for cleanup. Write effects determine
-// whether another argument may borrow the same table.
+// whether another argument may borrow the same table. A registered
+// recovery literal becomes a direct entry after lifting its captures.
+// Only its explicit parameters can borrow a map.
 func (c *checker) mapParameter(f *types.Field) {
 	p, ok := f.Nname.(*ir.Name)
 	if !ok || p == nil || p.Class != ir.PPARAM || p.Curfn != c.fn || p.Addrtaken() ||
-		!borrowFormal(f) || c.fn.Type().Recv() != nil || c.fn.OClosure != nil {
+		!borrowFormal(f) || c.fn.Type().Recv() != nil ||
+		c.fn.OClosure != nil && (!c.handlers.entries[c.fn] || len(c.fn.ClosureVars) != 0) {
 		reject(c.fn, "expected a named map parameter")
 		return
 	}

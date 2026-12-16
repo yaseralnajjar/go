@@ -68,7 +68,7 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"argument panic", "func arg()int{panic(1)};func main(){defer func(x int){recover()}(arg());panic(2)}", "ownership:"},
 		{"index argument", "func main(){i:=1;a:=[1]int{};defer func(x int){recover()}(a[i]);panic(2)}", "ownership:"},
 		{"variadic recovery", "func main(){defer func(x ...int){recover()}(1,2);panic(1)}", "ownership:"},
-		{"pointer argument", "func main(){p:=new(int);defer func(x *int){recover();*x++}(p);panic(1)}", "ownership:"},
+		{"pointer argument call", "func arg()*int{panic(1)};func main(){defer func(x *int){recover();*x++}(arg());panic(1)}", "ownership:"},
 		{"conditional discard", "func main(){b:=false;defer func(){if b{recover()}}();panic(1)}", "ownership:"},
 		{"repeated discard", "func main(){defer func(){recover();recover()}();panic(1)}", "ownership:"},
 		{"discard then panic", "func main(){defer func(){_=recover();panic(1)}();panic(1)}", "ownership:"},

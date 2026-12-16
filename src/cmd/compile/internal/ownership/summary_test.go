@@ -476,3 +476,52 @@ func TestSplitSummary(t *testing.T) {
 		})
 	}
 }
+
+// Specializing a callback can introduce extra borrowed parameters. A
+// returned substring still borrows exactly the first string, and no
+// capture may change the archive's retention mask for that source.
+func FuzzStringViewSummary(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("stringview.summary", "summary")
+	str, integer := types.Types[types.TSTRING], types.Types[types.TINT]
+	ptr := types.NewPtr(integer)
+	kinds := []*types.Type{str, ptr, types.NewSlice(integer), integer, types.NewSlice(str), types.NewPtr(ptr), types.NewMap(integer, integer), types.NewSlice(ptr)}
+	for i := range kinds {
+		for mask := range 4 {
+			f.Add(byte(i), byte(mask), byte(0))
+		}
+	}
+	f.Fuzz(func(t *testing.T, kind, mask, flags byte) {
+		old := typecheck.Target
+		typecheck.Target = new(ir.Package)
+		defer func() { typecheck.Target = old }()
+		first := types.NewField(pos, pkg.Lookup("s"), str)
+		second := types.NewField(pos, pkg.Lookup("capture"), kinds[kind&7])
+		result := types.NewField(pos, nil, str)
+		if flags&1 != 0 {
+			first.Sym = pkg.Lookup("_")
+		}
+		if flags&2 != 0 {
+			second.Sym = nil
+		}
+		if flags&4 != 0 {
+			result.Sym = pkg.Lookup("out")
+		}
+		if flags&8 != 0 {
+			first.Type = integer
+		}
+		if flags&16 != 0 {
+			result.Type = integer
+		}
+		sig := types.NewSignature(nil, []*types.Field{first, second}, []*types.Field{result})
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Trim"), sig)
+		wire := trailer(2, stringViewResult, []byte{mask})
+		err := ReadSummary(strings.NewReader(wire), fn)
+		fact, saved := typecheck.Target.OwnershipSummaries[fn]
+		want := flags&29 == 0 && kind&7 <= 3 && (mask == 0 || mask == 2 && flags&2 == 0 && kind&7 < 3)
+		if saved != want || (err == nil) != want || saved && (fact.Result != stringViewResult || !bytes.Equal(fact.ReadOnly, []byte{mask})) {
+			t.Fatalf("kind %d mask %d flags %d: saved=%v, want %v: %v", kind, mask, flags, saved, want, err)
+		}
+	})
+}

@@ -33,7 +33,13 @@ func CallbackIndex(fn *ir.Func) int {
 		}
 	}
 	if index < 0 || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 ||
-		ir.IsIntrinsicSym(fn.Sym()) || !plainResults(t) && !callbackView(t, index) {
+		ir.IsIntrinsicSym(fn.Sym()) {
+		return -1
+	}
+	// A string signature permits specialization only. Infer the result's
+	// ownership and retention effects from the rewritten body, including
+	// all arguments introduced for captures.
+	if !plainResults(t) && !callbackView(t, index) && !freshStringType(t) {
 		return -1
 	}
 	for i, p := range t.Params() {

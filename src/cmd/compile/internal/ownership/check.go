@@ -657,7 +657,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		for _, fn := range checked {
 			for _, v := range pkg.OwnershipByteViews[fn] {
 				if !validByteView(fn, v, pkg.OwnershipSummaries[v.Target]) {
-					reject(v.Conv, "string parameter may retain borrowed bytes")
+					if stringBytes(v.Conv) {
+						reject(v.Conv, "byte slice parameter may mutate or retain the string bytes or observe capacity")
+					} else {
+						reject(v.Conv, "string parameter may retain borrowed bytes")
+					}
 				}
 			}
 		}
@@ -717,10 +721,13 @@ type checker struct {
 	canRecover      bool
 	guardedLogic    *ir.LogicalExpr
 	termGuards      []termGuard
-	deferInit       ir.Nodes             // initialize registration flags before any branches
-	late            map[*ir.CallExpr]int // leading arguments read at exit
-	observed        map[*ir.Name]bool    // slots read by pending defers
-	pinned          map[*ir.Name]bool    // owners needed by a pending call
+	deferInit       ir.Nodes                   // initialize registration flags before any branches
+	late            map[*ir.CallExpr]int       // leading arguments read at exit
+	observed        map[*ir.Name]bool          // slots read by pending defers
+	pinned          map[*ir.Name]bool          // owners needed by a pending call
+	deferredSlots   map[*ir.Name]retainedOwner // replaceable slots and their latest deferred readers
+	deferMarks      ir.Nodes                   // activate borrowed inputs after evaluating this defer's arguments
+	deferredDrops   []*ir.Name                 // function cleanup slots discovered in the current statement
 	effects         *effects
 	contractCalls   contractCalls
 	fn              *ir.Func
@@ -792,9 +799,15 @@ func (c *checker) planPointerStorage() {
 			c.escaping[v] = true
 		}
 	}
-	store := func(x ir.Node) {
+	store := func(at, x ir.Node) {
 		mark(x)
 		if p, ok := x.(*ir.Name); ok {
+			if p.Defn != at {
+				if c.deferredSlots == nil {
+					c.deferredSlots = make(map[*ir.Name]retainedOwner)
+				}
+				c.deferredSlots[p] = retainedOwner{}
+			}
 			if _, declared := c.pending[p]; declared {
 				c.pending[p] = true
 			}
@@ -845,7 +858,7 @@ func (c *checker) planPointerStorage() {
 				}
 			}
 			if p := replacementSlot(n); p != nil {
-				store(p)
+				store(n, p)
 				mark(n.Y)
 			}
 		case *ir.AssignListStmt:
@@ -854,7 +867,7 @@ func (c *checker) planPointerStorage() {
 					if !pointer(dst.Type()) {
 						continue
 					}
-					store(dst)
+					store(n, dst)
 					mark(n.Rhs[i])
 				}
 			}

@@ -39,6 +39,9 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 		for {
 			switch x := n.(type) {
 			case *ir.SliceExpr:
+				if cappedAtLength(x) {
+					return
+				}
 				n = x.X
 			case *ir.ConvExpr:
 				n = x.X
@@ -97,7 +100,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 			// The implicit high bound in s[lo:] is len(s). Any later
 			// operation that observes the capacity of that view follows
 			// the projection back to its owner through expose.
-			if !prefix[x] && (x.High != nil || x.Max != nil) {
+			if !prefix[x] && (x.High != nil || x.Max != nil) && !cappedAtLength(x) {
 				expose(x.X, nil, true)
 			}
 		case *ir.CallExpr:
@@ -258,6 +261,10 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 	// A generic instantiation can have a local body and a symbol
 	// from another package. Use the proof on the body whenever it
 	// is available. Only declarations need the exported contract.
+	if fact := typecheck.Target.OwnershipSummaries[fn]; fact.WordOrder != 0 && i == fn.Type().NumRecvs() && validPrefix(fn, fact) {
+		// A certified endian decoder reads exactly the specified bytes.
+		return true
+	}
 	if len(fn.Body) == 0 {
 		return typecheck.Target.OwnershipSummaries[fn].ElementsOnly && fn.Type().RecvParams()[i].Type.IsSlice()
 	}
@@ -269,33 +276,23 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 		return yes
 	}
 	checked[p] = false // cycles cannot prove their own preconditions
-	var observes func(ir.Node) bool
-	observes = func(n ir.Node) bool {
+	var windows capacityWindows
+	var observes func(ir.Node, ir.Node) bool
+	observes = func(n, parent ir.Node) bool {
 		if n.Op() == ir.OCLOSURE {
 			return true
 		}
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
 			if child != p {
-				return observes(child)
+				return observes(child, n)
 			}
 			switch n := n.(type) {
+			case *ir.AssignStmt:
+				return n.X != p || advanceBy(n, p) == 0 && !clampCapacity(n, p)
+			case *ir.SliceExpr:
+				return n.X != p || !windows.borrow(checked, p, n, parent)
 			case *ir.CallExpr:
-				if n.Op() != ir.OCALLFUNC || n.GoDefer {
-					return true
-				}
-				if cloneCallee(n) {
-					return false
-				}
-				found := false
-				for index, arg := range n.Args {
-					if arg == p {
-						found = true
-						if !checked.elementsOnly(staticTarget(n), index) {
-							return true
-						}
-					}
-				}
-				return !found
+				return !checked.forwards(n, p)
 			case *ir.ConvExpr:
 				return n.X != p || n.Op() != ir.OBYTES2STR && n.Op() != ir.OBYTES2STRTMP
 			case *ir.BinaryExpr:
@@ -316,10 +313,10 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 		})
 	}
 	for _, stmt := range fn.Body {
-		if observes(stmt) {
+		if observes(stmt, nil) {
 			return false
 		}
 	}
-	checked[p] = true
-	return true
+	checked[p] = windows.valid(fn, p)
+	return checked[p]
 }

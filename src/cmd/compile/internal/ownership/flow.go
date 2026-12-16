@@ -34,7 +34,8 @@ type flowAccess struct {
 type callReads func(*ir.CallExpr, *ir.Name) bool
 
 type flowGraph struct {
-	reads callReads // classify calls for a joined loan
+	reads callReads                   // classify calls for a joined loan
+	drops map[*ir.AssignStmt]*ir.Name // synthetic retirements during move inference
 	// Index only the names whose lifetimes are needed by the caller.
 	uses    map[*ir.Name][]*flowPoint
 	valid   bool
@@ -46,6 +47,7 @@ type flowGraph struct {
 type forwardFlow struct {
 	stmt         map[*flowPoint]ir.Node
 	next         map[*flowPoint][]*flowPoint
+	comparison   map[*flowPoint]*ir.BinaryExpr
 	initializers map[*flowPoint][]flowInit
 }
 
@@ -434,6 +436,15 @@ func (g *flowGraph) condition(p *flowPoint, cond ir.Node, yes, no *flowPoint) *f
 	g.edge(p, yes)
 	if cond != nil && no != yes {
 		g.edge(p, no)
+		// Only this operand determines these two edges. Negation
+		// swaps their destinations, and a short circuit can bypass
+		// later operands. Equal destinations prove neither outcome.
+		if cmp, ok := cond.(*ir.BinaryExpr); ok && g.forward != nil {
+			if g.forward.comparison == nil {
+				g.forward.comparison = make(map[*flowPoint]*ir.BinaryExpr)
+			}
+			g.forward.comparison[p] = cmp
+		}
 	}
 	return g.evaluation(p)
 }
@@ -608,6 +619,17 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 			return eval
 		}
 		if as, ok := stmt.(*ir.AssignStmt); ok {
+			// Retiring a promoted slot invalidates any borrow that is
+			// still live here. It does not read the value and must not
+			// itself turn the last source-level move into a borrow.
+			if x := g.drops[as]; x != nil && as.X == x && as.Y != nil && as.Y.Op() == ir.ONIL &&
+				!as.Def && len(as.Init()) == 0 && len(as.Y.Init()) == 0 {
+				if _, tracked := g.uses[x]; tracked {
+					p.uses = append(p.uses, flowAccess{loan: whole(x)})
+				}
+				g.edge(p, next)
+				return p
+			}
 			if g.forward == nil {
 				if eval := g.elementStore(as, p, next); eval != nil {
 					return eval

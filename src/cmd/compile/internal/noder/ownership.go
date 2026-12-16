@@ -40,16 +40,14 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 			case *syntax.FuncDecl:
 				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Body != nil {
 					entry := n.Name.Value == "main" || launchers[pw.info.Defs[n.Name]]
-					if !entry && !pw.workerParent(n) {
-						return true
-					}
-					for _, stmt := range n.Body.List {
-						if entry {
-							stmt = pw.workerLaunch(stmt, true)
+					if entry {
+						for _, stmt := range n.Body.List {
+							if call, ok := pw.workerLaunch(stmt, true).(*syntax.CallStmt); ok && call.Tok == syntax.Go {
+								allowed[call] = true
+							}
 						}
-						if call, ok := stmt.(*syntax.CallStmt); ok && call.Tok == syntax.Go {
-							allowed[call] = true
-						}
+					} else if pw.workerParent(n) {
+						allowChildLaunches(n.Body, allowed)
 					}
 				}
 			case *syntax.CallStmt:
@@ -62,9 +60,35 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	}
 }
 
-// A parent may start one child directly in its outer block. The IR
-// checker verifies exact argument identity, the child body and the
-// lifetime of the parent's capture record.
+// Only descend through branch arms that cannot repeat a launch.
+// In particular, a loop or a function literal in a condition is not
+// part of the launch plan. The IR pass checks the exact arguments,
+// target and lifetime of the shared capture.
+func allowChildLaunches(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
+	switch n := stmt.(type) {
+	case *syntax.CallStmt:
+		if n.Tok == syntax.Go {
+			allowed[n] = true
+		}
+	case *syntax.BlockStmt:
+		for _, s := range n.List {
+			allowChildLaunches(s, allowed)
+		}
+	case *syntax.IfStmt:
+		allowChildLaunches(n.Then, allowed)
+		allowChildLaunches(n.Else, allowed)
+	case *syntax.SwitchStmt:
+		if _, ok := n.Tag.(*syntax.TypeSwitchGuard); ok {
+			return
+		}
+		for _, c := range n.Body {
+			for _, s := range c.Body {
+				allowChildLaunches(s, allowed)
+			}
+		}
+	}
+}
+
 func (pw *pkgWriter) workerParent(decl *syntax.FuncDecl) bool {
 	fn, ok := pw.info.Defs[decl.Name].(*types2.Func)
 	if !ok {

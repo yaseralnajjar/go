@@ -388,3 +388,60 @@ func FuzzForwardedRecovery(f *testing.F) {
 		}
 	})
 }
+
+// A handler must not run for a failure evaluating its own arguments.
+// Mix immediate slots with operands that require evaluation, and vary
+// the declaration and exact type of each slot independently.
+func FuzzRecoveryArguments(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.recoveryargs", "recoveryargs")
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
+	integer := types.Types[types.TINT]
+	ptr := types.NewPtr(integer)
+	kinds := []*types.Type{ptr, types.NewSlice(integer), types.NewMap(integer, integer), types.NewPtr(ptr), types.NewSlice(ptr), types.NewMap(integer, ptr)}
+	for k := range kinds {
+		for flag := range 8 {
+			f.Add([]byte{byte(k), byte(flag)})
+		}
+	}
+	f.Add([]byte{0, 0, 1, 1, 2, 0})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 64 {
+			return
+		}
+		var args ir.Nodes
+		var fields []*types.Field
+		want := true
+		for len(data) >= 2 {
+			kind, flags := int(data[0])%len(kinds), data[1]
+			data = data[2:]
+			typ := kinds[kind]
+			x := ir.NewNameAt(pos, pkg.Lookup("slot"), typ)
+			x.Curfn = fn
+			x.Class = []ir.Class{ir.PAUTO, ir.PPARAM, ir.PPARAMOUT, ir.PEXTERN}[flags&3]
+			x.SetAutoTemp(flags&4 != 0)
+			x.SetIsClosureVar(flags&8 != 0)
+			x.SetAddrtaken(flags&16 != 0)
+			if flags&32 != 0 {
+				x.Curfn = nil
+			}
+			var arg ir.Node = x
+			if flags&64 != 0 {
+				call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+				call.SetType(typ)
+				arg = call
+			}
+			if flags&128 != 0 {
+				typ = integer
+			}
+			fields = append(fields, types.NewField(pos, nil, typ))
+			args = append(args, arg)
+			want = want && kind < 3 && flags <= 1
+		}
+		sig := types.NewSignature(nil, fields, nil)
+		if recoveryArguments(fn, sig, args) != want {
+			t.Fatalf("argument list %v: want accepted = %t", args, want)
+		}
+	})
+}

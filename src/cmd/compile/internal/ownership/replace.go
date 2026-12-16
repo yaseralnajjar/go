@@ -82,6 +82,45 @@ func stableInput(v ir.Node) bool {
 	return false
 }
 
+// Every deferred argument that can survive replacement has two
+// lifetimes. The flag belongs to the owner variable. The cleanup
+// slot belongs to one generation and must never be overwritten.
+type retainedOwner struct {
+	active *ir.Name
+	slot   *ir.Name
+}
+
+// Register only after argument evaluation. A skipped registration must
+// not prolong the life of the next displaced owner. Multiple readers
+// of the same generation need just one release, even across a join.
+//
+// Pointer arguments cannot be deferred in a loop. Each registration
+// site therefore executes at most once. Give it fresh storage while
+// keeping the same activation flag on all incoming paths.
+func (c *checker) deferOwner(at ir.Node, p *ir.Name) {
+	pos := at.Pos()
+	keep := c.deferredSlots[p]
+	if keep.active == nil {
+		keep.active = typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
+		c.deferInit.Append(typecheck.Stmt(ir.NewAssignStmt(pos, keep.active, ir.NewBool(pos, false))))
+	}
+	c.deferMarks.Append(typecheck.Stmt(ir.NewAssignStmt(pos, keep.active, ir.NewBool(pos, true))))
+	keep.slot = typecheck.TempAt(pos, c.fn, p.Type())
+	c.deferInit.Append(typecheck.Stmt(ir.NewAssignStmt(pos, keep.slot, nil)))
+	c.guardDrop(keep.slot)
+	c.deferredDrops = append(c.deferredDrops, keep.slot)
+	c.deferredSlots[p] = keep
+}
+
+// Publish the displaced owner only on the first store after a
+// registration. A skipped store leaves the bit set for the next one.
+func (keep retainedOwner) displace(at ir.Node, old *ir.Name) ir.Node {
+	pos := at.Pos()
+	save := ir.NewAssignStmt(pos, keep.slot, old)
+	clear := ir.NewAssignStmt(pos, keep.active, ir.NewBool(pos, false))
+	return typecheck.Stmt(ir.NewIfStmt(pos, keep.active, ir.Nodes{save, clear}, ir.Nodes{freePointer(pos, old)}))
+}
+
 // replaceable requires an independent cleanup slot. A pending defer or
 // range may still read the old generation after a store to the variable.
 // A live pointer reborrow forbids the store in inferReborrows. Slice
@@ -99,10 +138,8 @@ func (c *checker) replaceable(at ir.Node, p *ir.Name, destination bool) bool {
 		reject(at, "pointer replacement requires a live heap owner")
 	case !destination && (c.observed[p] || c.pinned[p]):
 		reject(at, "cannot move an owner borrowed by defer")
-	case c.pinned[p] && (at.Op() != ir.OAS || c.depth != 1 || len(c.loops) != 0 || !slices.Contains(c.fn.Body, at)):
-		// A conditional store would need a conditional cleanup record.
-		// A loop could retain an unbounded number of generations.
-		reject(at, "cannot conditionally replace an owner borrowed by defer")
+	case c.pinned[p] && c.deferredSlots[p].slot == nil:
+		reject(at, "cannot prove cleanup for owner borrowed by defer")
 	default:
 		for _, loop := range c.loops {
 			if loop.rangeRoot == p {
@@ -253,7 +290,7 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 
 	// A repeated destination displaces the preceding store, even when
 	// the original generation moved into another operand (as in a swap).
-	var retained *ir.Name
+	var retained map[*ir.Name]retainedOwner
 	for i, x := range lhs {
 		p := x.(*ir.Name)
 		if plainResult(p.Type()) {
@@ -263,13 +300,18 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 		if p.Defn == n {
 			c.declare(p)
 			c.heap = append(c.heap, p)
-		} else if c.pinned[p] {
-			// Save this generation exactly once, even if several defers
-			// refer to it. Later stores can release the next generation
-			// normally until another defer takes a snapshot.
-			retained = save(p)
-			c.heap = append(c.heap, retained)
-			delete(c.pinned, p)
+		} else if c.pinned[p] && retained[p].slot == nil {
+			if retained == nil {
+				retained = make(map[*ir.Name]retainedOwner)
+			}
+			keep := c.deferredSlots[p]
+			retained[p] = keep
+			drops.Append(keep.displace(n, save(p)))
+			// A direct store displaces the entry owner on every
+			// continuing path. Other paths can still need the guard.
+			if c.depth == 1 && len(c.loops) == 0 && slices.Contains(c.fn.Body, n) {
+				delete(c.pinned, p)
+			}
 		} else if !moved[p] {
 			drops = append(drops, dropPointer(pos, save(p), maybe[p] && c.live[p] == 0))
 		}

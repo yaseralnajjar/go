@@ -92,12 +92,13 @@ func TestPointerChannelHandoff(t *testing.T) {
 
 func checkOwnershipMappingTrace(t *testing.T, app, want string, payloadSizes ...int) {
 	t.Helper()
-	if got := ownershipMappingTrace(t, app, payloadSizes...); got != want {
+	output := strings.Repeat("pass\n", strings.Count(want, "write"))
+	if got := ownershipMappingTrace(t, app, output, payloadSizes...); got != want {
 		t.Fatalf("mapping events %q, want %q", got, want)
 	}
 }
 
-func ownershipMappingTrace(t *testing.T, app string, payloadSizes ...int) string {
+func ownershipMappingTrace(t *testing.T, app, output string, payloadSizes ...int) string {
 	t.Helper()
 	testenv.MustHaveExecPath(t, "strace")
 	trace := filepath.Join(t.TempDir(), "trace")
@@ -105,7 +106,7 @@ func ownershipMappingTrace(t *testing.T, app string, payloadSizes ...int) string
 		t.Skipf("ptrace unavailable: %v %s", err, out)
 	}
 	out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,munmap,write", "-o", trace, app).CombinedOutput()
-	if err != nil || string(out) != "pass\n" {
+	if err != nil || string(out) != output {
 		t.Fatalf("trace: %v %q", err, out)
 	}
 	return strings.Join(workerMappingEvents(t, trace, payloadSizes...), " ")

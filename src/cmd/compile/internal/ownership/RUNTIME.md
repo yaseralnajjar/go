@@ -313,11 +313,26 @@ A [private launcher](launcher.go) can supply the body of main. For example, `fun
 
 A guard after launch can return a scalar, as can both arms of a final conditional. The compiler verifies every return before rewriting the helper. It places each suffix in the opposite arm of its guard and preserves explicit blocks. Each path assigns one result and resumes at the original call site. A [fuzz test](launcher_internal_test.go) checks that the first true guard wins even after the caller appends its continuation. A return inside a loop, an unstructured jump, a deferred call or a closure in the helper still prevents this transformation.
 
-A [local worker](child.go) can launch several children in top-level statements. A parent forwards its unchanged channel and scalar parameters in order, each child with the same signature. For example, two launches of the same function may both reach a common consumer through a shared channel. Each invocation receives a separate stack, mailbox and ownership obligations. The only shared argument storage is the original immutable record, which outlives the parent stack.
+#### Conditional child launches
+
+```go
+func launch(i int, out chan<- int) {
+    if i&1 == 0 {
+        go extra(i, out)
+    }
+    go regular(i, out)
+}
+```
+
+The compiler reserves capacity in the launch count for both sides of a conditional. Only executed launches acquire worker slots. The [plan](child.go) records the interval of launch sites in each block, `if` arm and expression-switch case. A fallthrough can reach a later interval. The [second check](workeraudit.go) matches guards against the original lists and counts runtime calls through hidden operands as well. The runtime requires source ordinals to increase, allowing gaps for skipped branches.
+
+The [conditional workload](testdata/bench/branchworkers/main.go) creates 192 parents and 288 children. Each child acquires a different payload. The [cancellation test](ledger_linux_amd64_test.go) checks for one release per payload when children are waiting for a start signal, blocked on a send or using a buffered channel. [Exit tests](workerexit_test.go) check that a child calling Goexit does not stop its parent.
+
+A [local worker](child.go) can launch several children directly or inside checked branches. A parent forwards its unchanged channel and scalar parameters in order, each child with the same signature. For example, two launches of the same function may both reach a common consumer through a shared channel. Each invocation receives a separate stack, mailbox and ownership obligations. The only shared argument storage is the original immutable record, which outlives the parent stack.
 
 With optimization enabled, a parent that only launches two or more leaf workers can use the original capture to start them directly. Each child still gets its own physical slot. The [adapter check](workeraudit.go) verifies the order and target of every sibling before code generation. The [runtime](../../../../runtime/ownership_handoff_linux_amd64.go) checks the launch ordinal and capture. A noinline parent, extra statement, deferred call or further descendant retains the parent frame.
 
-Before shortening any chain the compiler counts every descendant, including repeated paths to the same target. The [runtime](../../../../runtime/ownership_workers_linux_amd64.go) publishes each new worker from the scheduler thread. A target tag selects a [verified dispatch arm](workeraudit.go) within the original capture range. An ordinal checks source order even for repeated launches. [Tests](child_test.go) cover siblings, repeated targets, shared descendants and overflow. Cycles, launches inside branches or loops in a child, WaitGroup tasks and channel closes in main's package remain excluded from this form.
+Before shortening any chain the compiler counts every descendant, including repeated paths to the same target. The [runtime](../../../../runtime/ownership_workers_linux_amd64.go) publishes each new worker from the scheduler thread. A target tag selects a [verified dispatch arm](workeraudit.go) within the original capture range. An ordinal checks source order even for repeated launches. [Tests](child_test.go) cover siblings, repeated targets, shared descendants and overflow. Cycles, launches inside loops in a child, WaitGroup tasks and channel closes in main's package remain excluded from this form.
 
 The compiler assigns a distinct slot to each shared channel in main, including internal completion handles. The [dispatch verifier](workeraudit.go) checks that the constructors agree on the size and that a worker lookup cannot initialize a slot. The count must fit a signed 32-bit integer. Memory and other compiler and linker limits apply well before that maximum.
 
@@ -729,6 +744,16 @@ These timings include process startup. The ordinary binary uses the standard run
 For this pointer workload, ordinary builds using `-trimpath -buildvcs=false` produced byte-identical ELF text sections with this fork and the official Go 1.27.5 toolchain on linux/amd64, linux/386 and linux/arm64. The 386 and arm64 results were cross-compilation checks. In 31 alternating single-CPU compilations of a separate 512-function ordinary package on linux/amd64, median compiler wall time was 173.85 ms upstream and 172.77 ms on the fork. These comparisons cover ordinary code generation and compilation of the measured inputs.
 
 The fresh-owner workload allocates a new 4 KiB page in each of 50,000 iterations, sends it to the worker, and consumes its reply. At `6d15f71f`, 51 alternating runs on one pinned CPU gave median process times of 37.68 ms in ordinary Go and 6.97 ms in ownership mode. The p95 times were 120.78 ms and 10.85 ms, and median CPU times were 32.26 ms and 5.65 ms. Sampled median peak RSS was 6,596 KiB and 40 KiB, respectively. Compiler time for the package was 12.45 ms and 12.07 ms. Reproduce with `--workload newhandoff`. [Source](testdata/bench/newhandoff/main.go) · [Measurements](testdata/bench/results/linux-amd64-6d15f71f-newhandoff.json)
+
+### Holding a buffer during a channel operation
+
+The [histogram worker](testdata/bench/framehist/main.go) acquires a fresh slice from a factory, receives sixteen bytes, sends a count and releases the slice before the next batch. Its word channels carry no addresses. The worker retains the entire backing allocation through each exchange, even if the scheduler parks it. A worker can also allocate a buffer of checked dynamic length. Sending an interior pointer or keeping a view beyond a growth operation is rejected.
+
+The [exchange audit](frameexchange.go) distinguishes a closed receive from cancellation. A closed receive continues with the zero value and false status. Cancellation releases the live owners and returns before writing either destination. When both results name one variable, an ordinary receive still commits both stores in order.
+
+The [select audit](framewait.go) checks the contiguous registration list, directions, indices and absence of pointer payloads. Only an empty readiness mask permits a wait. Both paths must deliver the case number to the same temporary. The [frame audit](fixedaudit.go) independently follows the cancellation edge to check each release. [Native traces](worker_slice_linux_amd64_test.go) cover cancellation while waiting and after matching but before resumption. A [hash worker](testdata/compat/selecthash.go) retains its buffers across both receive and send selection.
+
+These checks cover a worker whose channel parameters all carry words. Sending an owned slice has a separate transfer protocol.
 
 ### Growing a slice in a worker
 

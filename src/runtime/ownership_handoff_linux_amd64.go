@@ -284,7 +284,7 @@ func ownershipSpawn(compute bool, entry int) {
 		ownershipGrowWorkers(slot)
 	}
 	w := ownershipWorkerAt(slot)
-	w.entry, w.compute, w.spawned = entry, compute, 0
+	w.entry, w.compute, w.lastChild = entry, compute, 0
 	ownershipHandoff.requested++
 }
 

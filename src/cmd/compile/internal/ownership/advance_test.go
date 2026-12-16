@@ -64,6 +64,12 @@ func main(){
 func TestAdvanceReject(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, body string }{
+		{"empty", "if len(b)>=4{};b=b[4:]"},
+		{"negated", "if !(len(b)>=4){b=b[4:]}"},
+		{"skipped", "if len(b)==0 || !(len(b)<4) {b=b[4:]}"},
+		{"short circuit", "if len(b)==0 && len(b)>=4{};b=b[4:]"},
+		{"negated loop", "for !(len(b)>=4){b=b[4:]}"},
+		{"negated post", "for ;!(len(b)>=4);b=b[4:]{continue}"},
 		{"unchecked", "b=b[1:]"},
 		{"short", "if len(b)>=3{b=b[4:]}"},
 		{"twice", "if len(b)>=4{b=b[4:];b=b[1:]}"},
@@ -213,6 +219,66 @@ func scan(b,s []byte){`+tc.body+`}
 func worker(out chan<- int){b:=make([]byte,4);s:=make([]byte,4);scan(b,s);out<-1}
 func main(){out:=make(chan int);go worker(out);<-out}`)
 			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestAdvanceConditions(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"negation", "if !(len(b)<4){b=b[4:]}"},
+		{"disjunction", "if !ready || len(b)<4{return len(b)};b=b[4:]"},
+		{"conjunction", "if ready && !(len(b)<4){b=b[4:]}"},
+		{"fallback", "if !ready || !(len(b)>=4){return len(b)}else{b=b[4:]}"},
+		{"nested", "if !(!ready || !(len(b)>=4)){b=b[4:]}"},
+		{"loop", "for ;!(len(b)<4);b=b[4:]{if ready{continue}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func scan(b []byte,ready bool)int{`+tc.body+`;return len(b)}
+func main(){short:=make([]byte,3);full:=make([]byte,5);println(scan(short,true),scan(full,true))}`)
+			checkProfiles(t, dir, "3 1\n")
+		})
+	}
+}
+
+// A header's minimum length must come from the operand actually
+// tested, even for a switch or when two headers advance together.
+func TestAdvanceHeaders(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"independent", "if !(len(s)<3 || len(b)<2){s=s[3:];b=b[2:]}"},
+		{"switch", "switch {case len(s)<3, len(b)<2:return -1;default:s=s[3:];b=b[2:]}"},
+		{"both loops", "for !(len(s)<3){s=s[3:]};for !(len(b)<2){b=b[2:]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func scan(s string,b []byte)int{`+tc.body+`;return 10*len(s)+len(b)}
+func main(){b:=make([]byte,3);println(scan("abcd",b))}`)
+			checkProfiles(t, dir, "11\n")
+		})
+	}
+}
+
+func TestAdvanceHeaderReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"empty string guard", "if len(s)>0{};s=s[1:]"},
+		{"negated string guard", "if !(len(s)>0){s=s[1:]}"},
+		{"other header", "if len(s)>0 {b=b[1:]}"},
+		{"other length", "if len(b)>0 {s=s[1:]}"},
+		{"short circuit", "if len(b)>0 || len(s)>0 {s=s[1:]}"},
+		{"switch", "switch {case len(s)>0,len(b)>0:s=s[1:]}"},
+		{"two steps", "if !(len(b)<2){b=b[2:];b=b[1:]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func scan(s string,b []byte)int{`+tc.body+`;return len(s)+len(b)}
+func main(){b:=make([]byte,3);println(scan("abcd",b))}`)
+			rejectProfilesWith(t, dir, "cannot prove remaining length for slice advance")
 		})
 	}
 }

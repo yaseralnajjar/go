@@ -164,10 +164,10 @@ func shapeFunction(t *types.Type) bool {
 
 // A private table is initialized with constants and can only be read.
 // Never admit it to place, even through an element or field. Doing so
-// would permit writes, slices and address-taking in worker code.
+// would permit writes through aliases in worker code.
 func privateTable(n *ir.Name) bool {
 	return n.Class == ir.PEXTERN && n.Sym().Pkg == types.LocalPkg && !types.IsExported(n.Sym().Name) &&
-		!n.Addrtaken() && n.Type().IsArray() && !n.Type().HasPointers()
+		n.Type().IsArray() && !n.Type().HasPointers() && (!n.Addrtaken() || borrowedTable(n))
 }
 
 func constantTable(lit ir.Node) bool {

@@ -23,7 +23,7 @@ type ownershipWorker struct {
 	limit     uintptr
 	entry     int
 	compute   bool
-	spawned   uint32 // number of source-ordered launches by this worker
+	lastChild uint32 // last source ordinal launched by this worker
 	timer     uint32 // one cell in the scheduler's timer heap, independent of this worker
 }
 
@@ -120,13 +120,15 @@ func ownershipSpawnChild(tag, ordinal int) bool {
 	// Low bits identify the immutable capture. High bits select
 	// a statically verified child target. A second launch of the
 	// same target gets a new slot with the same dispatch entry.
+	// Untaken arms leave gaps. The compiler counts all arms and
+	// verifies that no path can repeat a site or go backwards.
 	record := w.entry % ownershipabi.ChildOffset
 	if gp != &w.g || w.entry < 1 || w.entry > ownershipabi.MaxWorkerEntry ||
 		record < 1 || record > ownershipabi.MaxWorkerID || tag < 1 || tag >= ownershipabi.MaxWorkerID ||
-		ordinal != int(w.spawned)+1 || ordinal >= ownershipabi.MaxWorkerID {
+		ordinal <= int(w.lastChild) || ordinal >= ownershipabi.MaxWorkerID {
 		ownershipFatal()
 	}
-	w.spawned++
+	w.lastChild = uint32(ordinal)
 	ownershipSpawn(false, tag*ownershipabi.ChildOffset+record)
 	return ownershipCompute()
 }

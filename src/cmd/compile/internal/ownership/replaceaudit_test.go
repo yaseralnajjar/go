@@ -40,18 +40,47 @@ func TestReplacementAudit(t *testing.T) {
 	}
 	set := func(x, y ir.Node) ir.Node { return ir.NewAssignStmt(pos, x, y) }
 
-	// An earlier defer can retain only the displaced generation.
+	// A plain copy cannot establish a guarded cleanup obligation.
 	store := ir.NewAssignStmt(pos, p, call)
 	keep := ir.Nodes{set(a, call), set(old, p), set(p, a)}
-	check := func(body ir.Nodes, slot *ir.Name) string {
-		return verifyReplacement(store, ir.Nodes{p}, ir.Nodes{call}, body, slot, nil)
-	}
-	if msg := check(keep, old); msg != "" {
-		t.Fatal(msg)
-	}
-	if check(keep, a) == "" || check(keep, nil) == "" || check(append(keep, drop(old, 8)), old) == "" {
-		t.Fatal("retained generation was not independently verified")
-	}
+	t.Run("retention guard", func(t *testing.T) {
+		slot := name("slot", true)
+		active := ir.NewNameAt(pos, pkg.Lookup("active"), types.Types[types.TBOOL])
+		active.Class = ir.PAUTO
+		active.SetAutoTemp(true)
+		good := func() *ir.IfStmt {
+			return ir.NewIfStmt(pos, active, ir.Nodes{set(slot, old), set(active, ir.NewBool(pos, false))}, ir.Nodes{drop(old, 8)})
+		}
+		verify := func(suffix ...ir.Node) string {
+			plan := map[*ir.Name]retainedOwner{p: {slot: slot, active: active}}
+			return verifyReplacement(store, ir.Nodes{p}, ir.Nodes{call}, append(keep, suffix...), plan, nil)
+		}
+		if msg := verify(good()); msg != "" {
+			t.Fatal(msg)
+		}
+		if verify() == "" || verify(good(), good()) == "" || verify(drop(old, 8)) == "" {
+			t.Fatal("missing or duplicate guard accepted")
+		}
+		for i, mutate := range []func(*ir.IfStmt){
+			func(g *ir.IfStmt) { g.Cond = ir.NewBool(pos, true) },
+			func(g *ir.IfStmt) { g.Cond = old },
+			func(g *ir.IfStmt) { g.Body[0] = set(a, old) },
+			func(g *ir.IfStmt) { g.Body[0] = set(slot, a) },
+			func(g *ir.IfStmt) { g.Body[1] = set(active, ir.NewBool(pos, true)) },
+			func(g *ir.IfStmt) { g.Body = g.Body[:1] },
+			func(g *ir.IfStmt) { g.Else = nil },
+			func(g *ir.IfStmt) { g.Else[0] = drop(slot, 8) },
+			func(g *ir.IfStmt) { g.Else[0] = drop(old, 4) },
+			func(g *ir.IfStmt) { g.Else[0] = drop(a, 8) },
+			func(g *ir.IfStmt) { g.Else = append(g.Else, drop(old, 8)) },
+		} {
+			g := good()
+			mutate(g)
+			if verify(g) == "" {
+				t.Errorf("accepted corrupt guard %d", i)
+			}
+		}
+	})
 
 	t.Run("conditional release", func(t *testing.T) {
 		guard := func(op ir.Op, test, release *ir.Name) ir.Node {
@@ -275,6 +304,74 @@ func FuzzReplacementRollback(f *testing.F) {
 		problem := signals.verifyReplacement(source, lhs, rhs, body, nil, nil)
 		if (problem == "") != (valid && len(stack) == 0) {
 			t.Fatalf("inputs %v, releases %v, remaining %v, verifier %q", inputs, releases, stack, problem)
+		}
+	})
+}
+
+// Every incoming owner has a pending reader. A valid list of guards
+// is any permutation of the owners, each paired with its own slot,
+// its incoming generation and a release of that same generation.
+func FuzzReplacementRetention(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	ptr := types.NewPtr(types.Types[types.TINT64])
+	pkg := types.NewPkg("retention.test", "retention")
+	field := func(t *types.Type) *types.Field { return types.NewField(pos, nil, t) }
+	fresh := ir.NewFunc(pos, pos, pkg.Lookup("make"), types.NewSignature(nil, nil, []*types.Field{field(ptr)}))
+	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFree"), types.NewSignature(nil, []*types.Field{field(ptr), field(types.Types[types.TUINTPTR])}, nil))
+	f.Add(uint8(0), []byte{0, 0, 0})
+	f.Add(uint8(1), []byte{1, 1, 1, 0, 0, 0})
+	f.Add(uint8(1), []byte{0, 0, 0, 0, 0, 0})
+	f.Add(uint8(1), []byte{0, 0, 1, 1, 1, 0})
+	f.Add(uint8(1), []byte{0, 1, 1, 1, 0, 0})
+	f.Add(uint8(3), []byte{})
+	f.Fuzz(func(t *testing.T, width uint8, order []byte) {
+		n := int(width%8) + 1
+		if len(order) > 27 || len(order)%3 != 0 {
+			return
+		}
+		var lhs, rhs, body, stores, slots, old, flags ir.Nodes
+		keep := make(map[*ir.Name]retainedOwner)
+		for i := range n {
+			name := func(prefix string) *ir.Name {
+				x := ir.NewNameAt(pos, pkg.LookupNum(prefix, i), ptr)
+				x.Class = ir.PAUTO
+				x.SetAutoTemp(prefix != "p")
+				return x
+			}
+			p, slot, in, out := name("p"), name("slot"), name("in"), name("out")
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, fresh.Nname, nil)
+			call.SetType(ptr)
+			lhs.Append(p)
+			rhs.Append(call)
+			body.Append(ir.NewAssignStmt(pos, in, call))
+			stores.Append(ir.NewAssignStmt(pos, out, p), ir.NewAssignStmt(pos, p, in))
+			active := ir.NewNameAt(pos, pkg.LookupNum("active", i), types.Types[types.TBOOL])
+			active.Class = ir.PAUTO
+			active.SetAutoTemp(true)
+			flags.Append(active)
+			keep[p] = retainedOwner{slot: slot, active: active}
+			old.Append(out)
+			slots.Append(slot)
+		}
+		body.Append(stores...)
+		seen := make([]bool, n)
+		valid := len(order) == 3*n
+		for i := 0; i < len(order); i += 3 {
+			a, b, c := int(order[i])%n, int(order[i+1])%n, int(order[i+2])%n
+			if a != b || b != c || seen[a] {
+				valid = false
+			}
+			seen[a] = true
+			clear := ir.NewAssignStmt(pos, flags[a], ir.NewBool(pos, false))
+			save := ir.NewAssignStmt(pos, slots[a], old[b])
+			drop := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{old[c], ir.NewUintptr(pos, 8)})
+			body.Append(ir.NewIfStmt(pos, flags[a], ir.Nodes{save, clear}, ir.Nodes{drop}))
+		}
+		src := ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs)
+		problem := unwindPlan(nil).verifyReplacement(src, lhs, rhs, body, keep, nil)
+		if (problem == "") != valid {
+			t.Fatalf("%d owners, order %v: verifier %q, valid %t", n, order, problem, valid)
 		}
 	})
 }

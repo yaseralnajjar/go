@@ -434,8 +434,6 @@ func FuzzGuardedPops(f *testing.F) {
 		g := newForwardGraph()
 		loop, exit := new(flowPoint), new(flowPoint)
 		body := new(flowPoint)
-		g.edge(loop, body)
-		g.edge(loop, exit)
 		length := ir.NewUnaryExpr(pos, ir.OLEN, s)
 		minimum := int(guard & 15)
 		op, n := ir.OGE, minimum
@@ -484,6 +482,7 @@ func FuzzGuardedPops(f *testing.F) {
 			current = join
 		}
 		g.edge(current, loop)
+		g.condition(loop, test, body, exit)
 		g.forward.stmt[loop] = ir.NewForStmt(pos, nil, test, nil, list, false)
 		if got := validPointerCuts(g.forward, loop, s, cuts); got != valid {
 			t.Fatalf("minimum %d, ops %x: validPointerCuts=%t, want %t", minimum, ops, got, valid)

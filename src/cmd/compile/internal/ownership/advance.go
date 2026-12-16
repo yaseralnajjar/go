@@ -135,8 +135,17 @@ func (c *checker) verifyAdvances() bool {
 	}
 	for x, moves := range steps {
 		// Recheck the lowered body independently of the source classification.
-		if x.Type().IsString() && !stringCursor(x) || !validSliceCuts(g.forward, entry, x, nil, moves) {
+		if x.Type().IsString() && !stringCursor(x) {
 			return false
+		}
+		lower := sliceLengths{advances: moves}.minimum(g.forward, entry, x)
+		if lower == nil {
+			return false
+		}
+		if x.Type().IsSlice() {
+			for point, length := range lower {
+				markWindowBounds(g.forward.stmt[point], x, length)
+			}
 		}
 	}
 	for as := range seen {

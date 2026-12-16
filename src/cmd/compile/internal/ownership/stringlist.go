@@ -135,9 +135,15 @@ func listBinding(as *ir.AssignStmt, v ir.Node) bool {
 func (c *checker) checkStringLists() {
 	fn := c.fn
 	c.tableLoans = collectTableLoans(fn)
-	var visit func(ir.Node, ir.Node, ir.Node) bool
-	visit = func(n, parent, grand ir.Node) bool {
+	var visit func(ir.Node, ir.Node, ir.Node, ir.Node) bool
+	visit = func(n, parent, grand, outer ir.Node) bool {
 		if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && !ir.IsBlank(x) {
+			if x.Op() == ir.ONAME && borrowedTable(x) {
+				if !scalarTableUse(fn, x, parent, grand, outer, false) {
+					reject(x, "package array requires a read-only access")
+				}
+				return false
+			}
 			if c.tableLoans.check(x) {
 				if !c.tableLoans.use(fn, x, parent, grand, false) {
 					reject(x, "package string table requires a read-only access")
@@ -152,10 +158,10 @@ func (c *checker) checkStringLists() {
 			}
 			return false
 		}
-		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent) })
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent, grand) })
 	}
 	for _, stmt := range fn.Body {
-		visit(stmt, fn, nil)
+		visit(stmt, fn, nil, nil)
 	}
 }
 

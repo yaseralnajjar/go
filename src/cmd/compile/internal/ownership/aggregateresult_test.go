@@ -82,13 +82,24 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+func TestBorrowedArrayResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func value()[4]int{p:=new([4]int);q:=p;q[0]++;return *p}
+func main(){
+    a:=value()
+    if a[0]==1{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestRejectAggregateResults(t *testing.T) {
 	for _, tc := range []struct{ name, source string }{
 		{"width", "func value()(a [129]byte){return}"},
 		{"pointer", "type T struct{P *int};func value(p *int)T{return T{p}}"},
 		{"nested pointer", "type T [1]struct{P *int};func value(p *int)(T,bool){return T{{p}},true}"},
 		{"slice", "type T struct{B []byte};func value(b []byte)T{return T{b}}"},
-		{"moved", "func value(a *[4]int)[4]int{p:=new([4]int);q:=p;_=q[0];return *p}"},
+		{"moved", "func value(a *[4]int)[4]int{p:=new([4]int);q:=p;z:=*p;q[0]++;return z}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -167,4 +178,77 @@ func main(){
 	if e!=nil && e.Error()=="length" && bad==(ID{}){println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestCopiedArrayBorrow(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		reject     bool
+	}{
+		{"index", "q:=p;q[0]+=2;return p[0]", false},
+		{"explicit", "q:=p;(*q)[0]+=2;return p[0]", false},
+		{"variable", "q:=p;for i:=range 2{q[i]++};return p[0]+p[1]", false},
+		{"shared", "q:=p;x:=p[0];return q[1]+x+2", false},
+		{"overlap", "q:=p;p[0]++;q[0]++;return p[0]", true},
+		{"reverse overlap", "q:=p;q[0]++;p[0]++;return q[0]", true},
+		{"stale", "q:=p;p=page();return q[0]", true},
+		{"stale address", "q:=p;r:=&q[0];p=page();return *r", true},
+		{"retained address", "q:=p;defer use(&q[0]);p=page();return p[0]", true},
+		{"header", "q:=p;s:=q[:];p=page();return s[0]", true},
+		{"defer source", "q:=p;defer use(&p[0]);q[0]++;return p[0]", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func page()*[4]int{p:=new([4]int);p[0]=40;return p}
+func use(p *int){*p++}
+func run()int{p:=page();`+tc.body+`}
+func main(){if run()==42{println("ok")}}`)
+			if !tc.reject {
+				checkProfiles(t, dir, "ok\n")
+				return
+			}
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("expected rejection %v: %v %s", flags, err, out)
+				}
+			}
+		})
+	}
+}
+
+// A copied array pointer still refers to its input. The importer
+// must see a write through the copy, including in a deferred call.
+func TestCopiedArrayEffects(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		reject     bool
+	}{
+		{"read", "q:=p;return q[0]+*v", false},
+		{"both", "q:=p;return q[0]+p[0]", false},
+		{"write", "q:=p;q[0]++;return *v", true},
+		{"explicit write", "q:=p;(*q)[0]++;return *v", true},
+		{"assignment", "q:=p;q[0],q[1]=1,2;return *v", true},
+		{"forward", "q:=p;bump(q);return *v", true},
+		{"deferred", "defer bump(p);q:=p;return q[0]+*v", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func bump(p *[4]int){p[0]++}
+//go:noinline
+func Act(p *[4]int,v *int)int{`+tc.body+"}")
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){p:=new([4]int);p[0]=21;println(leaf.Act(p,&p[0]))}`)
+			if tc.reject {
+				rejectProfiles(t, dir)
+			} else {
+				checkProfiles(t, dir, "42\n")
+			}
+		})
+	}
 }

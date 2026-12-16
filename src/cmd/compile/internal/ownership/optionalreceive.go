@@ -44,6 +44,17 @@ func typedReceivePair(n, selected ir.Node) *ir.UnaryExpr {
 	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
 		return nil
 	}
+	recv := receiveTemporaries(as, selected)
+	if recv == nil || !receiveBindings(as, recv, false) {
+		return nil
+	}
+	return recv
+}
+
+// The frontend stores the receive and its status in two private
+// temporaries. Check the complete definition and both uses before
+// replacing them with a single worker operation.
+func receiveTemporaries(as *ir.AssignListStmt, selected ir.Node) *ir.UnaryExpr {
 	first, ok := as.Rhs[0].(*ir.ConvExpr)
 	if !ok || first.Op() != ir.OCONVNOP {
 		return nil
@@ -67,7 +78,7 @@ func typedReceivePair(n, selected ir.Node) *ir.UnaryExpr {
 		first.X != inner.Lhs[0] || as.Rhs[1] != inner.Lhs[1] || !types.Identical(first.Type(), recv.Type()) {
 		return nil
 	}
-	if !receiveBindings(as, recv, false) || !receiveBindings(inner, recv, true) {
+	if !receiveBindings(inner, recv, true) {
 		return nil
 	}
 	return recv

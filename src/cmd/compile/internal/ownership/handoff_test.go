@@ -385,7 +385,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"temporary send operand", factory + "func w(c chan int){c<-1;c<-page(5)[2047]};func main(){c:=make(chan int);go w(c);<-c}", "expected a borrow of live storage"},
 		{"unassigned owner", factory + "func w(c chan int){var p *[2048]int;c<-1;<-c;_=p[0];p=page(1)};func main(){c:=make(chan int);go w(c);<-c}", "expected a live owner"},
 		{"loop defer borrow", factory + "func note(p *[2048]int){};func w(c chan int){a:=page(17);for range 3 {defer note(a)};c<-a[2047];<-c};func main(){c:=make(chan int);go w(c);<-c}", "a deferred call in a loop requires scalar arguments"},
-		{"move across backedge", "func page()*[8]int{p:=new([8]int);return p};func w(c chan int){a:=page();for i:=range 2 {c<-i;if i==0 {q:=a;_=q[0]}}};func main(){c:=make(chan int);go w(c);<-c}", "cannot move an enclosing owner across a loop backedge"},
+		{"move across backedge", "func page()*[8]int{p:=new([8]int);return p};func w(c chan *[8]int){a:=page();for range 2{q:=a;c<-q}};func main(){c:=make(chan *[8]int);go w(c);<-c}", "cannot move an enclosing owner across a loop backedge"},
 		{"aliased worker channels", "func two(a, b chan int){};func main(){a:=make(chan int,1);go two(a,a)}", "worker channel arguments must be distinct"},
 		{"conditional receive", worker + "func main(){c:=make(chan int);go w(c);x:=false && <-c==1; _=x}", "unsupported expression RECV"},
 		{"range", worker + "func main(){c:=make(chan int);go w(c);for range c{}}", "unsupported range operand"},
@@ -493,4 +493,29 @@ func main(){
 	if k:=4; <-c==k{println("last")}
 }`)
 	checkProfiles(t, dir, "first\nsecond\nlast\n")
+}
+
+// A local copy used only for indexing can borrow the outer array on
+// each iteration. Both the owner and its updated value cross the edge.
+func TestWorkerArrayReborrow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func page()*[8]int{return new([8]int)}
+func w(c chan int){
+    a:=page()
+    for i:=range 2{
+        c<-i
+        if i==0{q:=a;q[0]++}
+    }
+    c<-a[0]
+}
+func main(){
+    c:=make(chan int)
+    go w(c)
+    a:=<-c
+    b:=<-c
+    n:=<-c
+    if a==0&&b==1&&n==1{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

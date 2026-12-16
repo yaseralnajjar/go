@@ -140,7 +140,7 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"mutateHeader", "func reset(p *[]leaf.Word){ *p=nil }", "s:=leaf.New();reset(&s)", "fixed slice result requires a local declaration"},
 		{"closure", "", "s:=leaf.New();func(){_=len(s)}()", "local declaration"},
 		{"global", "var s=leaf.New()", "_=len(s)", "package variables"},
-		{"worker", "func worker(ch chan int){s:=leaf.New();ch<-len(s)}", "c:=make(chan int);go worker(c);_= <-c", "local declaration"},
+		{"worker interior send", "func worker(ch chan *leaf.Word){s:=leaf.New();ch<-&s[0]}", "c:=make(chan *leaf.Word);go worker(c);_= <-c", "local declaration"},
 		{"genericFactory", "func F[T ~int]()[]T{return make([]T,2)}", "s:=F[int]();_=len(s)", "cannot return a slice borrow"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -507,6 +507,12 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 				continue
 			}
 		}
+		if a.Op() == ir.OSTR2BYTES {
+			if deferred || method || stored != nil || !c.lendStringBytes(n, a.(*ir.ConvExpr)) {
+				reject(a, "temporary byte slice requires an immediate read-only call")
+			}
+			continue
+		}
 		if a.Op() == ir.OBYTES2STR {
 			if !byteViews {
 				if deferred || !byteViewCall(n) {
@@ -553,7 +559,11 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			continue
 		}
 		var l loan
-		if a.Type().IsMap() {
+		if x := tableArgument(n, a, false); x != nil && !deferred {
+			a.(*ir.SliceExpr).SetBounded(true)
+			n.NoInline = true
+			l = whole(x)
+		} else if a.Type().IsMap() {
 			l = c.mapArgument(n, fn, i, deferred)
 			if typecheck.Target.OwnershipNilMaps[l.root] {
 				seen[l.root] = append(seen[l.root], argument{loan: l, at: a, readOnly: true})

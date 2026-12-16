@@ -16,7 +16,10 @@ func TestStoreTrace(t *testing.T) {
 	}{
 		{"first", "fail(),leaf.New(3)", "1 2 -2 write -1", 1},
 		{"second", "leaf.New(2),fail()", "1 2 3 -3 write -2 -1", 1},
-		{"commit", "leaf.New(2),leaf.New(3)", "1 2 3 write -1 -3 -2", 2},
+		// The handler saves a[0] at registration, before either RHS.
+		// The uncommitted RHS dies first, then the saved generation
+		// and finally the new value in p's original cleanup slot.
+		{"commit", "leaf.New(2),leaf.New(3)", "1 2 3 write -3 -1 -2", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -63,11 +66,14 @@ func main(){
 	})
 }
 
+// The first store always commits. On failure the pending values
+// for q and a[i] still occupy their newer temporary slots. Only on
+// success does q transfer its old value into a saved argument slot.
 func TestStoreDynamicTrace(t *testing.T) {
 	for _, tc := range []struct{ name, index, events string }{
-		{"underflow", "-1", "1 2 3 4 5 write -1 -5 -4 -2 -3"},
-		{"success", "0", "1 2 3 4 5 write -2 -1 -4 -5 -3"},
-		{"overflow", "2", "1 2 3 4 5 write -1 -5 -4 -2 -3"},
+		{"underflow", "-1", "1 2 3 4 5 write -5 -4 -1 -2 -3"},
+		{"success", "0", "1 2 3 4 5 write -4 -2 -1 -5 -3"},
+		{"overflow", "2", "1 2 3 4 5 write -5 -4 -1 -2 -3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

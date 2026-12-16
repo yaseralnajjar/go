@@ -134,6 +134,8 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 	if group != nil {
 		return group.register(n, call, saved, init)
 	}
+	init = append(init, c.deferMarks...)
+	c.deferMarks = nil
 	d := deferredCall{call: call, recovers: c.handlers.source[n]}
 	if c.depth != 1 {
 		d.active = typecheck.TempAt(n.Pos(), c.fn, types.Types[types.TBOOL])
@@ -156,6 +158,9 @@ func (c *checker) pinDeferred(arg ir.Node, l loan) {
 			c.pinned = make(map[*ir.Name]bool)
 		}
 		c.pinned[l.root] = true
+		if _, ok := c.deferredSlots[l.root]; ok {
+			c.deferOwner(arg, l.root)
+		}
 	default:
 		reject(arg, "deferred borrow must outlive the function body")
 	}

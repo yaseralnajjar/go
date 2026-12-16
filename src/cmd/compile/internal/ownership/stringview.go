@@ -30,7 +30,7 @@ func stringViewType(sig *types.Type) bool {
 		}
 	}
 	for _, p := range sig.Params()[1:] {
-		if !copyValue(p.Type) {
+		if !viewArgument(p.Type) {
 			return false
 		}
 	}

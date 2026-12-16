@@ -109,7 +109,11 @@ func TestChildLaunchReject(t *testing.T) {
 		{"indirect", "f:=child;go f(c,n)"},
 		{"recursive", "go parent(c,n)"},
 		{"loop", "for range 2{go child(c,n)}"},
-		{"conditional", "if n>0{go child(c,n)}"},
+		{"conditional loop", "for i:=range 2{if i==0{go child(c,n)}}"},
+		{"loop in branch", "if n>0{for range 2{go child(c,n)}}"},
+		{"conditional mutation", "if n>0{go child(c,n)}else{n++}"},
+		{"conditional cycle", "if n>0{go child(c,n)}else{go parent(c,n)}"},
+		{"conditional close", "if n>0{go child(c,n)};close(c)"},
 		{"sync_call", "other(c,n)"},
 		{"close", "go child(c,n);close(c)"},
 	} {
@@ -298,4 +302,75 @@ func TestChildBudget(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Skipping a launch site leaves a gap in the source ordinals. Exercise
+// both sides, an early return, a fallthrough, and a common final launch.
+// Check the set of deliveries independently of their schedule.
+func TestConditionalChildren(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func even(c chan int,n int){c<-n}
+func odd(c chan int,n int){c<-128+n}
+func extra(c chan int,n int){c<-256+n}
+func last(c chan int,n int){c<-384+n}
+func branch(c chan int,n int){
+    if n&1==0{
+        go even(c,n)
+    }else if n&3==1{
+        go odd(c,n)
+    }else{
+        go odd(c,n)
+        return
+    }
+    switch n&3{
+    case 0:
+        go extra(c,n)
+        fallthrough
+    case 1:
+        go last(c,n)
+    default:
+        go extra(c,n)
+        go last(c,n)
+    }
+}
+func root(c chan int,n int){
+    if n<64{go branch(c,n)}else{go branch(c,n)}
+}
+func main(){
+    c:=make(chan int,5)
+    for i:=range 128{go root(c,i)}
+    var got [512]bool
+    for range 288 {
+        n:=<-c
+        if n<0||n>=512||got[n]{return}
+        got[n]=true
+    }
+    for i:=range 128{
+        if got[i]!=(i&1==0)||got[128+i]!=(i&1==1)||got[256+i]!=(i&1==0)||got[384+i]!=(i&3!=3){return}
+    }
+    println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestChildAfterBranch(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func reply(c chan int,n int){c<-n}
+func parent(c chan int,n int){
+    if n>1 {
+        if n>2{go reply(c,n)}
+        go reply(c,n)
+    }
+    go reply(c,n)
+}
+func main(){
+    c:=make(chan int)
+    for i:=range 4{go parent(c,i)}
+    n:=0
+    for range 7{v:=<-c;n+=v}
+    if n==14{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

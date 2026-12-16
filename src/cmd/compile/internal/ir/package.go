@@ -120,8 +120,8 @@ type Package struct {
 	// borrowed slice that must supply its bytes after escape analysis.
 	OwnershipByteStrings map[*ConvExpr]OwnershipByteString
 
-	// OwnershipByteViews identifies slices lent to immediate string calls
-	// and comparisons. Verify the projections again before ordering.
+	// OwnershipByteViews identifies temporary string and byte slice loans
+	// in calls and comparisons. Recheck each use before ordering.
 	OwnershipByteViews map[*Func][]OwnershipByteView
 
 	// Only verified concatenations may allocate an owned result.
@@ -282,7 +282,7 @@ type OwnershipByteString struct {
 	Source, Storage *Name
 }
 
-// OwnershipByteView freezes one immediate use and slice projection.
+// OwnershipByteView records one immediate use and its original operand.
 type OwnershipByteView struct {
 	Use            Node // *CallExpr or *BinaryExpr
 	Target         *Func

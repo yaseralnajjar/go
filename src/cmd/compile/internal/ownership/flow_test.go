@@ -435,3 +435,34 @@ func FuzzConditionalFlow(f *testing.F) {
 		}
 	})
 }
+
+// A synthetic retirement is a conflict for a live alias but is not a
+// reason for the source itself to stay live. A source assignment with
+// the same shape must still be checked in full.
+func TestRetirementLiveness(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("retirement.test", "retirement")
+	ptr := types.NewPtr(types.Types[types.TINT64])
+	p := ir.NewNameAt(pos, pkg.Lookup("p"), ptr)
+	p.Class = ir.PAUTO
+	drop := ir.NewAssignStmt(pos, p, ir.NewNilExpr(pos, ptr))
+	for _, synthetic := range []bool{false, true} {
+		g := flowGraph{uses: map[*ir.Name][]*flowPoint{p: nil}, valid: true}
+		if synthetic {
+			g.drops = map[*ir.AssignStmt]*ir.Name{drop: p}
+		}
+		before, after := new(flowPoint), new(flowPoint)
+		point := g.stmt(drop, after, flowTargets{})
+		g.edge(before, point)
+		if !g.valid || len(point.uses) != 1 || point.uses[0].read || point.uses[0].loan != whole(p) ||
+			len(after.pred) != 1 || after.pred[0] != point {
+			t.Fatalf("synthetic %t: missing exclusive access or continuation", synthetic)
+		}
+		live := false
+		g.liveOut(p, func(pt *flowPoint) { live = live || pt == before })
+		if live == synthetic {
+			t.Fatalf("synthetic %t: source live before retirement = %t", synthetic, live)
+		}
+	}
+}

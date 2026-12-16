@@ -140,6 +140,11 @@ func fixedHost(fn *ir.Func) bool {
 		return false
 	}
 	for _, f := range fn.Type().RecvParams() {
+		// A word exchange can suspend the frame, but cannot transfer
+		// any part of its storage. Audit the cancellation exit as well.
+		if f.Type.IsChan() && wordValue(f.Type.Elem()) && handoffWorker(fn) {
+			continue
+		}
 		// A read-only list of strings can only lend immutable bytes.
 		if !copyValue(f.Type) && !EmptyStruct(f.Type) && !pointer(f.Type) && !view(f.Type) && !stringList(f.Type) {
 			return false
@@ -174,7 +179,11 @@ func fixedHost(fn *ir.Func) bool {
 					return true
 				}
 			}
-		case ir.OGO, ir.OSELECT, ir.OGOTO:
+		case ir.OSELECT:
+			// Worker channels above carry words only. The final audit
+			// also checks registration and both cancellation exits.
+			return !handoffWorker(fn)
+		case ir.OGO, ir.OGOTO:
 			return true
 		}
 		return false

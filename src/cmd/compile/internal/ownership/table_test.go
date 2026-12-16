@@ -101,3 +101,94 @@ func TestReadTableReject(t *testing.T) {
 		})
 	}
 }
+
+// The ordinary slice header, including its capacity and nil bit, must
+// survive the call. The package storage is also shared with a worker.
+func TestScalarTableArgument(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "reader/reader.go", `package reader
+func Sum(a []int)int{
+    v:=0
+    for _,x:=range a{v+=x}
+    return v
+}
+func Both(a,b []int)int{return Sum(a)+Sum(b)}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/reader"
+var table=[...]int{1,2,3,4,5}
+var empty [0]int
+func info(a []int)int{
+    if a==nil{return -1}
+    return 100*len(a)+10*cap(a)+reader.Sum(a)
+}
+func worker(c chan int){c<-reader.Both(table[:3],table[1:])}
+func main(){
+    c:=make(chan int)
+    go worker(c)
+    a:=info(table[1:3:4])
+    b:=info(table[5:])
+    if <-c==20 && a==235 && b==0 && info(empty[:])==0 && table[0]==1 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// A generic call also takes the address of a static array: the
+// compiler's type dictionary. Only the user array is a table borrow.
+func TestScalarTableDictionary(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+var table=[...]uintptr{1,2,3}
+func add[T ~uintptr](p *T,n T){*p+=n}
+func sum(a []uintptr)uintptr{
+    var total uintptr
+    for _,n:=range a{add(&total,n)}
+    return total
+}
+func Total()uintptr{return sum(table[:])}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){if leaf.Total()==6{println("ok")}}
+`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestScalarTableReject(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"store", "table[0]=4"},
+		{"increment", "table[0]++"},
+		{"assign", "table[0],table[1]=1,2"},
+		{"range", "for _,table[1]=range table{}"},
+		{"pointer", "p:=&table[1];*p=3"},
+		{"alias", "p:=table[:];println(len(p))"},
+		{"writer", "write(table[:])"},
+		{"indirect", "forward(table[:])"},
+		{"import", "reader.Write(table[:])"},
+		{"second", "reader.Pair(table[:],table[1:2:2])"},
+		{"clear", "clear(table[:])"},
+		{"copy", "copy(table[:],table[1:])"},
+		{"defer", "defer read(table[:])"},
+		{"async", "go read(table[:])"},
+		{"result", "p:=view(table[:]);println(len(p))"},
+		{"bound", "i:=1;read(table[:i])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "reader/reader.go", `package reader
+func Write(a []int){if len(a)>0{a[0]=1}}
+func Pair(a,b []int){if len(a)!=0{Write(b)}}
+`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/reader"
+var table=[...]int{1,2}
+func read(a []int){println(len(a))}
+func write(a []int){if len(a)>0{a[0]=0}}
+func forward(a []int){write(a)}
+func view(a []int)[]int{return a}
+func use(a []int){reader.Write(a)}
+func main(){read(table[:]);`+tc.code+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

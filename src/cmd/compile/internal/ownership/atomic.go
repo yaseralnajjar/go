@@ -113,8 +113,8 @@ func UsesPackageState(fn *ir.Func) bool {
 	loans := collectTableLoans(fn)
 	published := typecheck.Target.OwnershipPublished
 	verify := len(published) != 0 && !slices.Contains(typecheck.Target.Inits, fn)
-	var visit func(ir.Node, ir.Node, ir.Node) bool
-	visit = func(n, parent, grand ir.Node) bool {
+	var visit func(ir.Node, ir.Node, ir.Node, ir.Node) bool
+	visit = func(n, parent, grand, outer ir.Node) bool {
 		if verify {
 			packageWrites(n, func(x *ir.Name) {
 				if published[x] {
@@ -123,6 +123,12 @@ func UsesPackageState(fn *ir.Func) bool {
 			})
 		}
 		if x, ok := n.(*ir.Name); ok {
+			if x.Op() == ir.ONAME && borrowedTable(x) {
+				if !scalarTableUse(fn, x, parent, grand, outer, true) {
+					reject(x, "package array requires a read-only access")
+				}
+				return false
+			}
 			if x.Op() == ir.ONAME && loans.check(x) {
 				if !loans.use(fn, x, parent, grand, true) {
 					reject(n, "package string table requires a read-only access")
@@ -141,10 +147,10 @@ func UsesPackageState(fn *ir.Func) bool {
 			}
 			return false
 		}
-		return ir.DoChildrenWithHidden(n, func(v ir.Node) bool { return visit(v, n, parent) })
+		return ir.DoChildrenWithHidden(n, func(v ir.Node) bool { return visit(v, n, parent, grand) })
 	}
 	for _, n := range fn.Body {
-		visit(n, nil, nil)
+		visit(n, nil, nil, nil)
 	}
 	return private
 }

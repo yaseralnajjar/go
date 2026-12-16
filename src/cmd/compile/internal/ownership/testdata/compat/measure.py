@@ -1773,6 +1773,22 @@ def main():
                 fork, official, here / "digest.go", app, env)
             report["xxhash.Sum64 over imported packet pairs"] = compare(
                 fork, official, here / "packets.go", app, env)
+            report["xxhash.Sum64 with a deferred read across loop replacements"] = compare(
+                fork, official, here / "retainedhash.go", app, env)
+            report["xxhash.Sum64 over shared package array slices"] = compare(
+                fork, official, here / "tablehash.go", app, env)
+            report["xxhash.Sum64 with conditional child launches and pointer transfers"] = compare(
+                fork, official, here / "dispatchhash.go", app, env)
+            report["xxhash.Sum64 during recovery with a borrowed slice and map"] = compare(
+                fork, official, here / "recoverhash.go", app, env)
+            report["xxhash.Sum64 with worker-owned bytes across two blocking selects"] = compare(
+                fork, official, here / "selecthash.go", app, env)
+            report["xxhash.Sum64 across private byte conversion windows"] = compare(
+                fork, official, here / "windowhash.go", app, env)
+            report["xxhash.Sum64 with worker-owned snapshots and sized buffers"] = compare(
+                fork, official, here / "framehash.go", app, env)
+            report["xxhash.Sum64 in a worker after UTF-8 repair, trim and map"] = compare(
+                fork, official, here / "maphash.go", app, env)
             report["xxhash.Sum64 over borrowed record fields"] = compare(
                 fork, official, here / "fieldhash.go", app, env)
             report["constraints.Integer updates to imported field borrows"] = compare(

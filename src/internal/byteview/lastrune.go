@@ -15,8 +15,8 @@ func LastRune(s string) (rune, int) {
 	if len(s) == 0 {
 		return utf8.RuneError, 0
 	}
-	for k := len(s) - 1; k >= 0 && len(s)-k <= utf8.UTFMax; k-- {
-		i := k
+	for k := range utf8.UTFMax {
+		i := len(s) - 1 - k
 		if i < 0 || i >= len(s) {
 			break
 		}

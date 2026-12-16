@@ -104,21 +104,32 @@ func (handlers recoverySites) register(fn *ir.Func, stmt ir.Node, late map[*ir.C
 }
 
 // The handler is not registered until evaluation of every explicit
-// argument succeeds. Only snapshot literals and pointer-free local slots
-// here, so a failure cannot reach its own handler.
+// argument succeeds. Reading a named pointer, slice header or
+// map handle does not access the underlying storage. The deferred
+// call check proves the borrow, checks overlapping arguments and
+// retains the saved generation.
+// Never admit a call, address computation or other fallible expression
+// here: a failure must not reach its own handler.
 func recoveryArguments(host *ir.Func, sig *types.Type, args ir.Nodes) bool {
 	if sig.IsVariadic() || sig.NumResults() != 0 || sig.NumParams() != len(args) {
 		return false
 	}
 	for i, arg := range args {
-		if len(arg.Init()) != 0 || !plainResult(arg.Type()) || !types.Identical(arg.Type(), sig.Param(i).Type) {
+		if len(arg.Init()) != 0 || !types.Identical(arg.Type(), sig.Param(i).Type) {
 			return false
 		}
-		if arg.Op() == ir.OLITERAL {
+		if plainResult(arg.Type()) && arg.Op() == ir.OLITERAL {
 			continue
 		}
 		x, ok := arg.(*ir.Name)
-		if !ok || x.Curfn != host || x.IsClosureVar() || x.Class != ir.PAUTO && x.Class != ir.PPARAM && x.Class != ir.PPARAMOUT {
+		if !ok || x.Op() != ir.ONAME || x.Curfn != host || x.IsClosureVar() {
+			return false
+		}
+		if pointer(x.Type()) || view(x.Type()) || ScalarMapType(x.Type()) {
+			if x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.AutoTemp() || x.Addrtaken() {
+				return false
+			}
+		} else if !plainResult(x.Type()) || x.Class != ir.PAUTO && x.Class != ir.PPARAM && x.Class != ir.PPARAMOUT {
 			return false
 		}
 	}

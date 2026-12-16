@@ -28,7 +28,13 @@ func (c *checker) dictionaryArg(call *ir.CallExpr, fn *ir.Func, arg ir.Node) boo
 		return false
 	}
 	sym, ok := addr.X.(*ir.Name)
-	return ok && sym.Class == ir.PEXTERN && strings.HasPrefix(sym.Sym().Name, objabi.GlobalDictPrefix+".")
+	return ok && staticDictionary(sym)
+}
+
+// A runtime dictionary is also an address-taken array of scalar words.
+// Its compiler-generated name cannot denote a user-declared table.
+func staticDictionary(sym *ir.Name) bool {
+	return sym.Class == ir.PEXTERN && strings.HasPrefix(sym.Sym().Name, objabi.GlobalDictPrefix+".")
 }
 
 // dictionaryBase recognizes one constant word of this function's hidden

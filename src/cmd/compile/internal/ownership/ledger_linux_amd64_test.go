@@ -224,7 +224,7 @@ func TestLedgerReject(t *testing.T) {
 
 func TestOwnershipLedger(t *testing.T) {
 	overlay := ledgerOverlay(t)
-	for _, name := range []string{"formatrows", "status", "siblings", "replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "swapgate", "movebatch", "splitgate", "listgrow", "wordrange", "indexrotate", "fieldsplit", "recordsend", "workerchain"} {
+	for _, name := range []string{"formatrows", "status", "siblings", "branchworkers", "replace", "pointermap", "ownerfanin", "pointerreplace", "stringresult", "itoa", "join", "unwindheap", "workerappend", "workerheap", "pointerhandoff", "commit", "receivework", "waitgroup", "slicetasks", "freeze", "roundtrip", "trim", "bytetrim", "repeatjoin", "taskbatch", "temporaries", "nestedargs", "recordparse", "sharedread", "recordreplace", "take", "popchain", "packetdecode", "widegate", "widejoin", "joinedclose", "joinrelay", "threadrelay", "hexencode", "longjoin", "swapgate", "movebatch", "splitgate", "listgrow", "wordrange", "indexrotate", "fieldsplit", "recordsend", "workerchain"} {
 		t.Run(name, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -251,7 +251,7 @@ func TestOwnershipLedger(t *testing.T) {
 			}()
 			// The fixture assigns a distinct payload to each logical owner.
 			// Account separately for the initial zero-filled receive slots.
-			n := map[string]int{"siblings": 387, "swapgate": 256, "recordsend": 16384, "workerchain": 257, "threadrelay": 4, "joinrelay": 129, "joinedclose": 129, "replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64, "taskbatch": 4097}[name]
+			n := map[string]int{"siblings": 387, "branchworkers": 288, "swapgate": 256, "recordsend": 16384, "workerchain": 257, "threadrelay": 4, "joinrelay": 129, "joinedclose": 129, "replace": 1_000_001, "pointermap": 65_536, "ownerfanin": 131_072, "receivework": 4, "waitgroup": 4, "slicetasks": 4, "repeatjoin": 64, "taskbatch": 4097}[name]
 			task := name == "threadrelay" || name == "waitgroup" || name == "slicetasks" || name == "repeatjoin" || name == "taskbatch"
 			counts := make([]int, n)
 			var retired uint64
@@ -460,7 +460,7 @@ func TestOwnershipLedger(t *testing.T) {
 			}
 			// The 387 direct launches cross 64, 128 and 256 slots.
 			// No parent stack or fourth directory block is needed.
-			if name == "siblings" && (stats.acquired != uint64(n)+3 || stats.peakObjects != stats.acquired || stats.resizes != 0) {
+			if (name == "siblings" || name == "branchworkers") && (stats.acquired != uint64(n)+3 || stats.peakObjects != stats.acquired || stats.resizes != 0) {
 				t.Fatalf("sibling payloads and directory blocks: %+v", stats)
 			}
 			if name == "swapgate" && (stats.acquired != 257 || stats.peakObjects != 257 || stats.resizes != 0) {
@@ -889,7 +889,16 @@ func checkNoAllocations(t *testing.T, dir string, want []byte) {
 // move obligations from local variables into blocked sends and the FIFO.
 // Check the complete set of retired payloads independently of exit order.
 func TestSiblingCancellation(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("testdata", "bench", "siblings", "main.go"))
+	testSiblingCancellation(t, "siblings", 387)
+}
+
+func TestConditionalChildCancellation(t *testing.T) {
+	testSiblingCancellation(t, "branchworkers", 288)
+}
+
+func testSiblingCancellation(t *testing.T, name string, children int) {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -904,8 +913,8 @@ func TestSiblingCancellation(t *testing.T) {
 	}{
 		{"receivers", 0, 0},
 		{"mixed", 17, 0},
-		{"senders", 387, 0},
-		{"buffered", 387, 7},
+		{"senders", children, 0},
+		{"buffered", children, 7},
 		{"partial", 17, 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -924,7 +933,7 @@ func TestSiblingCancellation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var seen [387]bool
+				seen := make([]bool, children)
 				retired := 0
 				stats, err := readLedger(bytes.NewReader(out), "done\n", func(g generation, v uint64) {
 					if g.size != 8 {
@@ -936,10 +945,13 @@ func TestSiblingCancellation(t *testing.T) {
 					seen[v] = true
 					retired++
 				})
-				// The debug binary keeps 129 parent workers and
-				// therefore needs another block at slot 512.
-				// The seven-element channels use the inline queue.
-				peak := uint64(len(seen) + 3 + profile)
+				// Both workloads cross slots 64, 128 and 256. Only
+				// the unoptimized unconditional siblings retain enough
+				// parents to need a fourth block at slot 512.
+				peak := uint64(len(seen) + 3)
+				if name == "siblings" && profile != 0 {
+					peak++
+				}
 				if err != nil || retired != len(seen) || stats.acquired != peak || stats.peakObjects != peak || stats.resizes != 0 {
 					t.Fatalf("%d retired, stats %+v, err %v", retired, stats, err)
 				}
@@ -1141,6 +1153,7 @@ func TestMapWordLedger(t *testing.T) {
 		files    []string
 	}{
 		{"recordmap", 4096, []string{"main.go"}},
+		{"recoverymap", 4096, []string{"main.go"}},
 		{"meters", 1024, []string{"go.mod", "main.go", "leaf/packet.go"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1405,7 +1418,7 @@ func main(){
 		}
 		// Debug code can require a separate main stack. Its 32 KiB
 		// reservation cannot be confused with a 16,384–16,510 byte string.
-		events := ownershipMappingTrace(t, filepath.Join(dir, "app"))
+		events := ownershipMappingTrace(t, filepath.Join(dir, "app"), "pass\n")
 		if events != "write" && events != "A write -A" {
 			t.Fatalf("unexpected mapping events %q", events)
 		}
@@ -2337,6 +2350,115 @@ func main(){for i:=range 64{run(i&1==1)};println("ok")}`)
 		})
 		if err != nil || stats.acquired != stats.released || copies < 64 || stats.peakObjects > 3 {
 			return fmt.Errorf("builder snapshots %d, allocations %+v, error %v", copies, stats, err)
+		}
+		return nil
+	})
+}
+
+// A deferred call holds the first generation of each half of the run.
+// At peak only those two, the current owner and its successor are live.
+func TestDeferredGenerationLedger(t *testing.T) {
+	const half = 500_000
+	benchmarkLedger(t, "retain", func(pipe io.Reader) error {
+		var retired uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			retired++
+			var want uint64
+			switch {
+			case retired < half:
+				want = retired + 1
+			case retired < 2*half-1:
+				want = retired + 2
+			case retired == 2*half-1:
+				want = half + 1
+			case retired == 2*half:
+				want = 1
+			default:
+				want = 2*half + 1
+			}
+			if !t.Failed() && (g.size != 8 || g.id != want || v != want) {
+				t.Errorf("retirement %d: got %+v with value %d, want generation %d", retired, g, v, want)
+			}
+		})
+		if err != nil || stats.acquired != 2*half+1 || stats.peakObjects != 4 || stats.peakBytes != 32 || stats.resizes != 0 {
+			return fmt.Errorf("ledger %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
+// A read-only call borrows the static storage directly, including
+// through forwarding helpers. No backing array needs to be allocated.
+func TestScalarTableLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+var table=[4096]byte{0:1,2047:3,4095:5}
+func count(a []byte)int{n:=0;for _,v:=range a{n+=int(v)};return n}
+func both(a,b []byte)int{return count(a)+count(b)}
+func main(){
+    n:=0
+    for range 1024{n+=both(table[:2048:2048],table[2047:])}
+    if n==12*1024{println("ok")}
+}`)
+	checkNoAllocations(t, dir, []byte("ok\n"))
+}
+
+// Repair shortens an eight-byte buffer and needs a seven-byte snapshot.
+// Trimming borrows it. Mapping fills the four-byte buffer exactly and
+// transfers it to the caller without a copy. Both snapshots must remain
+// valid until the comparison, then retire before the next iteration.
+func TestMapTrimLedger(t *testing.T) {
+	benchmarkLedger(t, "maptrim", func(pipe io.Reader) error {
+		var counts [3]int
+		sizes := [...]uint64{8, 7, 4}
+		stats, err := readLedger(pipe, "ok\n", func(g generation, _ uint64) {
+			i := (g.id - 1) % 3
+			if g.size == sizes[i] {
+				counts[i]++
+			}
+		})
+		if err != nil {
+			return err
+		}
+		const n = 1 << 16
+		if counts != [3]int{n, n, n} || stats.acquired != 3*n || stats.resizes != 0 || stats.peakObjects != 2 || stats.peakBytes != 15 {
+			return fmt.Errorf("mapped and borrowed strings: %+v, releases %v", stats, counts)
+		}
+		return nil
+	})
+}
+
+// A fresh histogram survives sixteen receives and one send. The next
+// iteration cannot acquire its table until the previous one is gone.
+func TestWorkerFrameLedger(t *testing.T) {
+	benchmarkLedger(t, "framehist", func(pipe io.Reader) error {
+		var rows uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, _ uint64) {
+			if g.size == 256*8 && g.id == rows+1 {
+				rows++
+			}
+		})
+		if err != nil {
+			return err
+		}
+		if rows != 8192 || stats.acquired != rows || stats.resizes != 0 || stats.peakObjects != 1 || stats.peakBytes != 256*8 {
+			return fmt.Errorf("worker histogram: %+v, released %d tables", stats, rows)
+		}
+		return nil
+	})
+}
+
+// All calls borrow the same string. Allocating a conversion on each
+// iteration would make the final count differ even if it never leaked.
+func TestLendBytesLedger(t *testing.T) {
+	benchmarkLedger(t, "lendbytes", func(pipe io.Reader) error {
+		var size uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, _ uint64) { size = g.size })
+		if err != nil {
+			return err
+		}
+		if size != 4096 || stats.acquired != 1 || stats.peakObjects != 1 || stats.resizes != 0 || stats.peakBytes != 4096 {
+			return fmt.Errorf("temporary byte views: %+v", stats)
 		}
 		return nil
 	})

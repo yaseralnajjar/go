@@ -241,6 +241,13 @@ func (c *checker) intLimit(v ir.Node, k int64, lower, strict bool) {
 		if strict {
 			k--
 		}
+		// An upper bound established by a representable constant
+		// also proves the full interval for an unsigned operand. Do
+		// not infer an interval from its type alone: a uint64 can
+		// exceed the sentinel MaxInt64 used for an unknown maximum.
+		if x.Type().IsUnsigned() {
+			f.low = 0
+		}
 		f.high = k
 	}
 	c.intLimits = append(c.intLimits, f)

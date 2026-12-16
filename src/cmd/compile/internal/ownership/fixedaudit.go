@@ -26,6 +26,7 @@ type fixedAudit struct {
 	early        map[ir.Node]*ir.Name // candidate releases before the end of the block
 	viewCaller   *ir.Func
 	tuple        *ir.AssignListStmt
+	exchange     *ir.AssignListStmt // word exchange immediately followed by a cancellation exit
 	returning    *ir.ReturnStmt
 	epilogue     epilogue
 	owners       map[*ir.Name]frameOwner
@@ -328,8 +329,21 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 		return false
 	}
 	for _, list := range lists {
+		var wait *ir.AssignListStmt
 		for i := 0; i < len(list); i++ {
 			stmt := list[i]
+			if borrowRuntimeCall(stmt) == "ownershipRegister" && wait == nil {
+				if i == 0 {
+					wait = frameWait(a.viewCaller, n, list)
+				}
+				if wait == nil {
+					a.fail(stmt, "invalid select registration in allocation frame")
+					return false
+				}
+			}
+			if as, ok := stmt.(*ir.AssignListStmt); ok && (as == wait || i+1 < len(list) && frameExchange(a.viewCaller, as, list[i+1])) {
+				a.exchange = as
+			}
 			if !a.uses(stmt, n) {
 				return false
 			}
@@ -374,6 +388,9 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
 	if name := borrowRuntimeCall(n); len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipMakeSlice" {
+		if a.frameWordCall(n.(*ir.CallExpr), name, parent) {
+			return !ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return !a.uses(child, n) })
+		}
 		if name == "ownershipFatal" && (a.rangeDeferFailure(n, parent) || a.productFailure(n, parent)) {
 			return true
 		}

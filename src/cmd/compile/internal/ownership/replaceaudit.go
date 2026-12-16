@@ -5,9 +5,43 @@
 package ownership
 
 import (
+	"go/constant"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 )
+
+// Both arms dispose of the same input. A deferred reader must
+// receive the displaced generation exactly once. Every later store
+// releases its input until another registration sets the flag.
+func checkRetention(g *ir.IfStmt, slots map[*ir.Name]ir.Node, retained map[*ir.Name]retainedOwner) *ir.Name {
+	flag, ok := g.Cond.(*ir.Name)
+	if !ok || !flag.AutoTemp() || !flag.Type().IsBoolean() || slots[flag] != nil || len(g.Body) != 2 || len(g.Else) != 1 {
+		return nil
+	}
+	clear, ok := g.Body[1].(*ir.AssignStmt)
+	if !ok || clear.Def || len(clear.Init()) != 0 || clear.X != flag || clear.Y == nil ||
+		len(clear.Y.Init()) != 0 || !ir.IsConst(clear.Y, constant.Bool) || ir.BoolVal(clear.Y) {
+		return nil
+	}
+	save, ok := g.Body[0].(*ir.AssignStmt)
+	if !ok || save.Def || len(save.Init()) != 0 {
+		return nil
+	}
+	slot, ok := save.X.(*ir.Name)
+	if !ok || !slot.AutoTemp() || slots[slot] != nil || !pointer(slot.Type()) {
+		return nil
+	}
+	old, ok := save.Y.(*ir.Name)
+	if !ok || !old.AutoTemp() || !types.Identical(old.Type(), slot.Type()) {
+		return nil
+	}
+	root, ok := slots[old].(*ir.Name)
+	if !ok || retained[root] != (retainedOwner{active: flag, slot: slot}) || !staticFree(g.Else[0], old, old.Type().Elem().Size()) {
+		return nil
+	}
+	return root
+}
 
 // verifyReplacement interprets the emitted block independently of the
 // checker's move and drop decisions. Each input name denotes its entry
@@ -15,7 +49,7 @@ import (
 // Copies may temporarily share a generation, but each generation must end
 // in exactly one destination or be released exactly once. A possibly empty
 // input may only be saved and conditionally released, never transferred.
-func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained *ir.Name, maybe map[ir.Node]bool) string {
+func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained map[*ir.Name]retainedOwner, maybe map[ir.Node]bool) string {
 	slots := make(map[*ir.Name]ir.Node)
 	live := make(map[ir.Node]bool)
 	want := make(map[*ir.Name]ir.Node)
@@ -39,6 +73,7 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 	}
 
 	var eval, store int
+	var guarded map[*ir.Name]bool
 	for _, stmt := range body {
 		if len(stmt.Init()) != 0 {
 			return "unexpected initializer"
@@ -99,6 +134,20 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 		}
 		var guard ir.Node
 		if g, ok := stmt.(*ir.IfStmt); ok {
+			if len(g.Else) != 0 {
+				root := checkRetention(g, slots, retained)
+				keep := retained[root]
+				if root == nil || store != len(lhs) || maybe[root] || !live[root] || guarded[keep.slot] || guarded[keep.active] {
+					return "invalid guarded retention"
+				}
+				if guarded == nil {
+					guarded = make(map[*ir.Name]bool)
+				}
+				guarded[keep.slot] = true
+				guarded[keep.active] = true
+				delete(live, root)
+				continue
+			}
 			test, ok := g.Cond.(*ir.BinaryExpr)
 			if !ok || test.Op() != ir.ONE || len(test.Init()) != 0 || !ir.IsNil(test.Y) ||
 				len(test.Y.Init()) != 0 || len(g.Body) != 1 || len(g.Else) != 0 || g.Body[0].Op() != ir.OCALLFUNC || len(g.Body[0].Init()) != 0 {
@@ -170,13 +219,14 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 	if eval != len(rhs) || store != len(lhs) {
 		return "incomplete assignment"
 	}
-	// Only the entry generation of one unconditional store can be
-	// retained. The saved slot must still own it after every release.
-	if retained != nil {
-		if len(lhs) != 1 || maybe[lhs[0]] || source.Op() != ir.OAS || !retained.AutoTemp() || slots[retained] != lhs[0] || !live[lhs[0]] {
-			return "invalid retained generation"
+	// The flag and its cleanup slot cannot be operand temporaries.
+	for p, keep := range retained {
+		if want[p] == nil || maybe[p] || p.Defn == source || !guarded[keep.slot] || !guarded[keep.active] ||
+			slots[keep.slot] != nil || slots[keep.active] != nil {
+			return "missing guarded retention"
 		}
-		delete(live, lhs[0])
+		delete(guarded, keep.slot)
+		delete(guarded, keep.active)
 	}
 	for p, generation := range slots {
 		if p.AutoTemp() {
