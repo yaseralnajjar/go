@@ -140,6 +140,8 @@ WORKLOADS = (
     ("listborrow", 1 << 18),
     ("launchbatch", 4 << 20),
     ("seedhist", 4 << 20),
+    ("pairqueue", 1 << 14),
+    ("guardstream", 1 << 15),
     ("pickslot", 1 << 16),
     ("tablepick", 1 << 14),
     ("deferpipe", 1 << 15),

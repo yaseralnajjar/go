@@ -400,6 +400,8 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"foreign batch state", handoff, "ownershipHandoff.requested++", "if ownershipBatchActive { ownershipFatal() };ownershipHandoff.requested++", "references private worker state runtime.ownershipBatchActive", ""},
 		{"missing channel handoff", handoff, "\t\townershipPark(_Grunnable)\n", "", "incomplete or duplicate parallel worker transitions", ""},
 		{"foreign thread state", handoff, "ownershipHandoff.requested++", "if ownershipAux[0].tid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipAux", ""},
+		{"spawn reads selection", handoff, "ownershipHandoff.requested++", "if ownershipWorkerSelections[0].queued { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipWorkerSelections", ""},
+		{"spawn binds selection", handoff, "ownershipHandoff.requested++", "if ownershipSelectionAt(0).queued { ownershipFatal() }; ownershipHandoff.requested++", "runtime.ownershipSelectionAt", ""},
 		{"spawn reads worker", handoff, "ownershipHandoff.requested++", "if ownershipWorkerG[0].goid != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipWorkerG", ""},
 		{"cancellation reads worker", handoff, "w := &n.main", "if ownershipWorkerG[0].goid == 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipWorkerG", ""},
 		{"missing stack clear", "ownership_linux_amd64.go", "memclrNoHeapPointers(unsafe.Pointer(hi-n), n)", "", reuse, ""},

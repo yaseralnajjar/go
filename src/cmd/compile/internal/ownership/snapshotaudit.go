@@ -160,7 +160,7 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 // base and size. A substring or expression with an initializer need not.
 func releasedString(n ir.Node) *ir.Name {
 	call, ok := n.(*ir.CallExpr)
-	if !ok || borrowRuntimeCall(n) != "ownershipFreeString" || len(call.Args) != 1 || len(call.Init()) != 0 {
+	if !ok || !releaseCall(call, "ownershipFreeString", 1) {
 		return nil
 	}
 	v := call.Args[0]

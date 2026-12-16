@@ -62,7 +62,22 @@ func OwnershipChoose(ready, seed uint64) int {
 // selectors across block boundaries, including IDs with equal low bytes.
 const ownershipTestMain = 65
 
-var ownershipTestBlocks [512 - 64]ownershipWorker
+// Use typed arrays so the compiler lays out and aligns the records
+// independently of the scheduler's address arithmetic.
+var ownershipTestBlocks struct {
+	a struct {
+		workers [64]ownershipWorker
+		selects [64]ownershipSelection
+	}
+	b struct {
+		workers [128]ownershipWorker
+		selects [128]ownershipSelection
+	}
+	c struct {
+		workers [256]ownershipWorker
+		selects [256]ownershipSelection
+	}
+}
 
 func ownershipTestID(id uint8) uint32 {
 	if id == ownershipTestMain {
@@ -78,8 +93,10 @@ func ownershipTestSelector(id uint8) (*ownershipSelection, *ownershipMailbox) {
 	if id == ownershipTestMain {
 		return &ownershipHandoff.mainSelect, &ownershipHandoff.main
 	}
-	worker := ownershipWorkerAt(uint64(ownershipTestID(id)) - 1)
-	return &worker.selection, &worker.box
+	slot := uint64(ownershipTestID(id)) - 1
+	worker := ownershipWorkerAt(slot)
+	worker.selection = ownershipSelectionAt(slot)
+	return worker.selection, &worker.box
 }
 
 // Distinct payload addresses let the model check the selected case
@@ -103,6 +120,9 @@ func OwnershipTestSelectReset() {
 		}
 		*s = ownershipSelection{}
 		*box = ownershipMailbox{}
+		if id != ownershipTestMain {
+			ownershipWorkerAt(uint64(ownershipTestID(id)) - 1).selection = nil
+		}
 	}
 	if h.selectors != (ownershipSelectorQueue{}) {
 		ownershipFatal()
@@ -112,9 +132,9 @@ func OwnershipTestSelectReset() {
 }
 
 func ownershipTestBindWorkers() {
-	ownershipWorkerBlocks[6] = &ownershipTestBlocks[0]
-	ownershipWorkerBlocks[7] = &ownershipTestBlocks[64]
-	ownershipWorkerBlocks[8] = &ownershipTestBlocks[192]
+	ownershipWorkerBlocks[6] = &ownershipTestBlocks.a.workers[0]
+	ownershipWorkerBlocks[7] = &ownershipTestBlocks.b.workers[0]
+	ownershipWorkerBlocks[8] = &ownershipTestBlocks.c.workers[0]
 }
 
 func OwnershipTestSelectPointers() {
@@ -262,6 +282,33 @@ func OwnershipTestChannelsRetired() bool {
 	return ownershipChannels.base == nil && ownershipChannels.count == 0
 }
 
+// Exercise every record, including both sides of each power of two.
+// Checking against typed addresses also catches accidental padding in
+// either array without reading a potentially invalid pointer.
+func OwnershipTestSelectionLayout() bool {
+	ownershipTestBindWorkers()
+	defer func() { ownershipWorkerBlocks = [32]*ownershipWorker{} }()
+	b := &ownershipTestBlocks
+	for _, block := range []struct {
+		start   uint64
+		workers []ownershipWorker
+		selects []ownershipSelection
+	}{
+		{0, ownershipWorkerG[:], ownershipWorkerSelections[:]},
+		{64, b.a.workers[:], b.a.selects[:]},
+		{128, b.b.workers[:], b.b.selects[:]},
+		{256, b.c.workers[:], b.c.selects[:]},
+	} {
+		for i := range block.workers {
+			slot := block.start + uint64(i)
+			if ownershipWorkerAt(slot) != &block.workers[i] || ownershipSelectionAt(slot) != &block.selects[i] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Check forward and reverse lookup while extending the table. Retain a
 // reference to each earlier block across all subsequent allocations.
 func OwnershipTestWorkerGrowth() bool {
@@ -270,14 +317,26 @@ func OwnershipTestWorkerGrowth() bool {
 		ownershipGrowWorkers(n)
 		for i := n; i < n*2; i++ {
 			w := ownershipWorkerAt(i)
-			if w.entry != 0 {
+			if w.entry != 0 || w.selection != nil {
 				return false
 			}
 			w.entry = int(i) + 1
+			s := ownershipSelectionAt(i)
+			if s.channels[0] != 0 || s.values[63] != 0 {
+				return false
+			}
+			s.channels[0] = uint32(i)
+			s.values[63] = i + 1
 		}
 		for i := uint64(0); i < n*2; i++ {
 			w := ownershipWorkerAt(i)
-			if i >= 64 && w.entry != int(i)+1 || ownershipWaitOwner(&w.wait.link) != w {
+			if i >= 64 {
+				s := ownershipSelectionAt(i)
+				if w.entry != int(i)+1 || s.channels[0] != uint32(i) || s.values[63] != i+1 {
+					return false
+				}
+			}
+			if ownershipWaitOwner(&w.wait.link) != w {
 				return false
 			}
 		}

@@ -7,6 +7,7 @@ package ownership
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 // Split unconditional receives into ordinary local declarations before
@@ -18,19 +19,55 @@ func lowerReceiveValues(fn *ir.Func) {
 		return
 	}
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		if sel, ok := stmt.(*ir.SelectStmt); ok {
+			for _, cc := range sel.Cases {
+				stageSelectedOwner(fn, cc)
+			}
+			return nil
+		}
 		var plan receivePlan
 		if !plan.collect(stmt) || len(plan.slots) == 0 {
 			return nil
 		}
 		var body ir.Nodes
 		for _, slot := range plan.slots {
-			recv := *slot
-			as := ir.NewAssignStmt(recv.Pos(), ir.BlankNode, recv)
-			*slot = bindOwnerSlot(fn, as, recv.Type())
+			value := *slot
+			as := ir.NewAssignStmt(value.Pos(), ir.BlankNode, value)
+			*slot = bindOwnerSlot(fn, as, value.Type())
 			body.Append(typecheck.Stmt(as))
 		}
 		return append(body, stmt)
 	})
+}
+
+// A select evaluates its receive destination only after choosing the arm.
+// Turn "case p = <-ch:" into "case tmp := <-ch: p = tmp". A losing arm
+// never touches p. A winner uses the usual checked receive and replacement
+// paths, including cleanup of both generations on cancellation.
+func stageSelectedOwner(fn *ir.Func, cc *ir.CommClause) {
+	as, ok := cc.Comm.(*ir.AssignListStmt)
+	if !ok || as.Op() != ir.OSELRECV2 || as.Def || len(as.Init()) != 0 ||
+		len(as.Lhs) != 2 || !ir.IsBlank(as.Lhs[1]) || len(as.Rhs) != 1 {
+		return
+	}
+	p, ok := as.Lhs[0].(*ir.Name)
+	if !ok || ir.IsBlank(p) || p.Class != ir.PAUTO || p.Curfn != fn || !pointer(p.Type()) {
+		return
+	}
+	recv, ok := as.Rhs[0].(*ir.UnaryExpr)
+	if !ok || recv.Op() != ir.ORECV || len(recv.Init()) != 0 || !types.Identical(p.Type(), recv.Type()) {
+		return
+	}
+
+	// Match the original declaration retained by type checking on a
+	// one-result select receive. selectCase restores it on the winning edge.
+	def := ir.NewAssignStmt(as.Pos(), ir.BlankNode, recv)
+	tmp := bindOwnerSlot(fn, def, recv.Type())
+	as.Def = true
+	as.Lhs[0] = tmp
+	as.SetInit(def.Init())
+	store := typecheck.Stmt(ir.NewAssignStmt(as.Pos(), p, tmp))
+	cc.Body = append(ir.Nodes{store}, cc.Body...)
 }
 
 // Only edit the tree once the entire operand list has been checked.
@@ -49,8 +86,20 @@ func (p *receivePlan) collect(stmt ir.Node) bool {
 	}
 	switch n := stmt.(type) {
 	case *ir.AssignStmt:
-		if n.Y == nil || n.Y.Op() == ir.ORECV {
+		if n.Y == nil {
 			return false
+		}
+		if n.Y.Op() == ir.ORECV {
+			// A declaration already owns its incoming result. For a
+			// replacement keep the old owner until the receive succeeds,
+			// just as for one operand of a simultaneous assignment.
+			x, ok := n.X.(*ir.Name)
+			if !ok || n.Def || x.Defn == n || ir.IsBlank(x) || !pointer(n.Y.Type()) ||
+				!types.Identical(x.Type(), n.Y.Type()) || len(n.Y.Init()) != 0 {
+				return false
+			}
+			p.slots = append(p.slots, &n.Y)
+			return true
 		}
 		if n.X.Op() == ir.ONAME {
 			return p.value(&n.Y)
@@ -67,6 +116,9 @@ func (p *receivePlan) collect(stmt ir.Node) bool {
 			if x.Op() != ir.ONAME {
 				return false
 			}
+		}
+		if pointerAssignment(n) {
+			return p.replacement(n.Rhs)
 		}
 		return p.list(n.Rhs)
 	case *ir.AssignOpStmt:
@@ -86,6 +138,55 @@ func (p *receivePlan) collect(stmt ir.Node) bool {
 		return p.call(n)
 	}
 	return false
+}
+
+// Evaluate calls and receives in source order. Each result gets its
+// own local so panic or cancellation releases all earlier acquisitions
+// without writing any destination. The ordinary binding and replacement
+// checks still have to prove result ownership and every move.
+func (p *receivePlan) replacement(rhs ir.Nodes) bool {
+	hasReceive := false
+	for i, v := range rhs {
+		if len(v.Init()) != 0 {
+			return false
+		}
+		switch n := v.(type) {
+		case *ir.BasicLit, *ir.Name:
+			if !stableInput(v) {
+				return false
+			}
+		case *ir.CallExpr:
+			// A scalar argument must be stable across suspension. Keep
+			// nested calls and loads out of this transformation.
+			fn := directTarget(n)
+			if fn == nil || n.GoDefer || n.IsDDD || fn.Type().Recv() != nil ||
+				fn.Type().NumResults() != 1 || !scalarArguments(n, fn.Type()) ||
+				!pointer(n.Type()) && !scalar(n.Type()) {
+				return false
+			}
+			for _, arg := range n.Args {
+				if len(arg.Init()) != 0 || arg.Op() != ir.ONAME && arg.Op() != ir.OLITERAL || !stableInput(arg) {
+					return false
+				}
+			}
+			p.slots = append(p.slots, &rhs[i])
+		case *ir.UnaryExpr:
+			if n.Op() != ir.ORECV || n.X.Op() != ir.ONAME || !stableInput(n.X) ||
+				!pointer(n.Type()) && !scalar(n.Type()) {
+				return false
+			}
+			hasReceive = true
+			p.slots = append(p.slots, &rhs[i])
+		default:
+			return false
+		}
+	}
+	// Leave ordinary assignments on the original replacement path,
+	// even in a function that contains unrelated receives.
+	if !hasReceive {
+		p.slots = nil
+	}
+	return true
 }
 
 func (p *receivePlan) value(slot *ir.Node) bool {

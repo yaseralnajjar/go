@@ -164,35 +164,30 @@ func entryRead(cond *ir.IfStmt) *entryLoan {
 		return nil
 	}
 	var l entryLoan
-	guard := cond.Cond
-	chain := guard.Op()
-	for (chain == ir.OANDAND || chain == ir.OOROR) && guard.Op() == chain && len(guard.Init()) == 0 {
-		next := guard.(*ir.LogicalExpr)
-		l.tests.Append(next.Y)
-		guard = next.X
-	}
-	if len(guard.Init()) != 0 {
-		return nil
-	}
-	slices.Reverse(l.tests)
 	init := cond.Init()[0]
 	var value, lookup ir.Node
 	switch as := init.(type) {
 	case *ir.AssignStmt:
+		guard, tests := guardHead(cond.Cond)
 		test, ok := guard.(*ir.BinaryExpr)
-		if !as.Def || !ok || test.Op() != ir.ONE && test.Op() != ir.OEQ || test.X != as.X || !ir.IsNil(test.Y) || len(test.Y.Init()) != 0 {
+		if !as.Def || !ok || len(test.Init()) != 0 || test.Op() != ir.ONE && test.Op() != ir.OEQ || test.X != as.X || !ir.IsNil(test.Y) || len(test.Y.Init()) != 0 {
 			return nil
 		}
+		l.tests = tests
 		l.inverted = test.Op() == ir.OEQ
+		if len(tests) != 0 && l.inverted != (cond.Cond.Op() == ir.OOROR) {
+			return nil
+		}
 		value, lookup = as.X, as.Y
 	case *ir.AssignListStmt:
-		if guard.Op() == ir.ONOT {
-			l.inverted = true
-			guard = guard.(*ir.UnaryExpr).X
-		}
-		if !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 || guard != as.Lhs[1] {
+		if !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
 			return nil
 		}
+		tests, inverted, ok := statusGuard(cond.Cond, as.Lhs[1])
+		if !ok {
+			return nil
+		}
+		l.tests, l.inverted = tests, inverted
 		first, ok := as.Rhs[0].(*ir.ConvExpr)
 		if !ok || first.Op() != ir.OCONVNOP || len(first.Init()) != 1 {
 			return nil
@@ -217,11 +212,6 @@ func entryRead(cond *ir.IfStmt) *entryLoan {
 	}
 	idx, ok := lookup.(*ir.IndexExpr)
 	if !ok || idx.Op() != ir.OINDEXMAP || !types.Identical(idx.Type(), p.Type()) {
-		return nil
-	}
-	// Every following test must run only when the entry exists.
-	// ok && pred(*p) and !ok || pred(*p) both meet that rule.
-	if len(l.tests) != 0 && l.inverted != (chain == ir.OOROR) {
 		return nil
 	}
 	l.value, l.index = p, idx

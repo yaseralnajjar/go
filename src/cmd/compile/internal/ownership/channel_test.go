@@ -315,7 +315,7 @@ func TestPrivateChannelRejections(t *testing.T) {
 		{"emptyPointer", "c:=make(chan *int,1);close(c);p:=<-c;_=*p", "queued owner"},
 		{"readAfterSend", "c:=make(chan *int,1);p:=new(int);c<-p;_=*p", "expected a live owner"},
 		{"repeatPointer", "c:=make(chan *int,2);p:=new(int);c<-p;c<-p", "requires a live owner"},
-		{"pointerOverwrite", "c:=make(chan *int,1);p:=new(int);q:=new(int);c<-p;q=<-c;_=*q", "fresh local owner"},
+		{"overwriteEmpty", "c:=make(chan *int,1);q:=new(int);q=<-c;_=*q", "queued owner"},
 		{"queueBorrow", "c:=make(chan *int,1);x:=1;c<-&x", "requires a live owner"},
 		{"discardEmpty", "c:=make(chan *int,1);p:=new(int);c<-p;<-c;<-c", "queued owner"},
 		{"double_close", "c:=make(chan bool,1);close(c);close(c)", "already closed"},

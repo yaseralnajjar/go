@@ -25,6 +25,7 @@ func OwnershipScheduleInit(capacity int, pointers bool) {
 	ownershipHandoff.selectState = 1
 	for i := range 4 {
 		ownershipWorkerG[i].goid = uint64(i + 1)
+		ownershipWorkerG[i].selection = ownershipSelectionAt(uint64(i))
 	}
 }
 
@@ -36,7 +37,7 @@ func OwnershipScheduleReady(send bool) bool {
 // both offers and may transfer only the selected address.
 func OwnershipSchedulePark(id int, send bool) {
 	w := &ownershipWorkerG[id-1]
-	s := &w.selection
+	s := w.selection
 	*s = ownershipSelection{}
 	const arms = 1<<63 | 1
 	s.recv = arms
@@ -91,7 +92,7 @@ func OwnershipScheduleMatch(id int, send bool) (peer, value int) {
 		}
 		w := &ownershipWorkerG[peer-1]
 		if msg.state == ownershipSelecting {
-			s := &w.selection
+			s := w.selection
 			if s.queued || s.offered != 0 || s.offers[0] != nil || s.offers[63] != nil || s.sending == send ||
 				s.winner != 0 && s.winner != 63 {
 				return -2, 0
@@ -134,7 +135,7 @@ func OwnershipScheduleCancel(id int) bool {
 	w := &ownershipWorkerG[id-1]
 	ownershipWaitCancel(&w.g, w.box.state, 0)
 	if w.selection.queued {
-		ownershipUnselect(uint32(id), &w.selection)
+		ownershipUnselect(uint32(id), w.selection)
 		w.selection.clearOffers()
 	}
 	if w.box.state == ownershipSending && ownershipScheduleValue(&w.box) != id {
@@ -182,7 +183,8 @@ func OwnershipScheduleFinish() bool {
 		}
 		w.goid = 0
 		w.box = ownershipMailbox{}
-		w.selection = ownershipSelection{}
+		*w.selection = ownershipSelection{}
+		w.selection = nil
 	}
 	ownershipBufferRelease(&h.state)
 	ownershipChannels.base, ownershipChannels.count = nil, 0

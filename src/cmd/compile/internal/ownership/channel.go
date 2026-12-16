@@ -527,7 +527,18 @@ func (c *checker) checkCondition(n *ir.IfStmt) {
 		return false
 	}
 	lift(&n.Cond, n.PtrInit())
+	// optionalPointer proved that the first test reads only the status
+	// and that every later operand requires delivery. The opposite edge
+	// can still be a closed receive. Let branches restore the owner on
+	// just the successful edge.
+	p := c.receiveGuards[n].owner
+	if p != nil {
+		c.live[p] = c.depth
+	}
 	c.value(n.Cond)
+	if p != nil {
+		delete(c.live, p)
+	}
 	// Keep cancellation exits behind the same guard as their receive.
 	// Install the generated prelude after checking the user expression,
 	// ahead of any guard that tests a received operand.

@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -77,6 +78,9 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 			continue
 		}
 		list = append(list, dropPointer(pos, c.dropSlot(p), c.guarded[p]))
+	}
+	if !c.checkCleanup(list, from, moved) {
+		base.ErrorfAt(pos, 0, "ownership: inconsistent release sequence at scope exit")
 	}
 	return list
 }

@@ -5,9 +5,45 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 )
+
+// guardHead separates the first test of a short-circuit chain from
+// the terms it guards. In ok && a && b, both a and b require ok.
+// In !ok || a || b, both require !ok to be false. Do not look through
+// an initializer or a change of operator on the left spine.
+func guardHead(test ir.Node) (ir.Node, ir.Nodes) {
+	var rest ir.Nodes
+	op := test.Op()
+	for (op == ir.OANDAND || op == ir.OOROR) && test.Op() == op && len(test.Init()) == 0 {
+		n := test.(*ir.LogicalExpr)
+		rest.Append(n.Y)
+		test = n.X
+	}
+	slices.Reverse(rest)
+	return test, rest
+}
+
+// statusGuard matches the success edge of a comma-ok operation. All
+// remaining operands must require success, as in ok && pred(p) or
+// !ok || !pred(p). In the second form success reaches the else arm.
+func statusGuard(cond, status ir.Node) (tests ir.Nodes, inverted, ok bool) {
+	head, tests := guardHead(cond)
+	if len(head.Init()) != 0 {
+		return nil, false, false
+	}
+	inverted = head.Op() == ir.ONOT
+	if inverted {
+		head = head.(*ir.UnaryExpr).X
+	}
+	if head != status || len(tests) != 0 && inverted != (cond.Op() == ir.OOROR) {
+		return nil, false, false
+	}
+	return tests, inverted, true
+}
 
 // A branch condition, assignment to a plain name or single return
 // can be evaluated into a temporary without moving any other operand.

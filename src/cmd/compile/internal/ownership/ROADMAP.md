@@ -6,7 +6,7 @@
 
 Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
 
-| Area | Available in v116 | Required for wider use |
+| Area | Available in v125 | Required for wider use |
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
@@ -79,6 +79,14 @@ The [Linux CI run for v79](https://github.com/yaseralnajjar/go/actions/runs/4976
 The [Linux CI run for v88](https://github.com/yaseralnajjar/go/actions/runs/49801052365) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [ca43fc0d](https://github.com/yaseralnajjar/go/commit/ca43fc0d8204b6bc2020a23c5107d9968d784f6d). Later revisions require their own runs.
 
 The [initial CI run for v96](https://github.com/yaseralnajjar/go/actions/runs/49823194370) passed bootstrap and binary comparison, then hit the 40-minute package deadline during `TestOwnershipDispatch/reuse_descriptor`. [c48c5675](https://github.com/yaseralnajjar/go/commit/c48c5675501a52a3673bf37ecedb9fb6762d714b) runs the ownership package separately under the same test name. The [rerun](https://github.com/yaseralnajjar/go/actions/runs/49838336903) with the same compiler and runtime passed bootstrap, binary comparisons, the benchmark corpus and the full distribution tests with an independent timeout for the ownership suite.
+
+The [Linux CI run for v116](https://github.com/yaseralnajjar/go/actions/runs/49876108458) on [3681a704](https://github.com/yaseralnajjar/go/commit/3681a70429178d515413e4e755ae7b81ff6299ea) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+**Ownership archive v125.** A [pointer receive](receiveexpr.go) can replace an existing owner, including in a winning select case. A simultaneous assignment can mix receives and calls with stable scalar arguments. Each result gets its own cleanup slot while later operands run. [Allocation traces](refill_linux_amd64_test.go) cover early failure and rollback. A [separate check](cleanupaudit.go) matches each exit sequence to its pending cleanup obligations.
+
+A [shared guard check](logical.go) covers map lookups and pointer receives. It verifies that a later test such as `*p > 0` in `ok && *p > 0` runs only on success. The runtime keeps [select records](../../../../runtime/ownership_workers_linux_amd64.go) separate from the worker state used on every dispatch. The two arrays share one allocation and retire together.
+
+Versions 117 through 124 were development builds. Both compiler profiles of v125 passed 11,534 tests and subtests without skips. After an interruption, each profile resumed with the first unfinished top-level test. The combined results cover the full inventory. Five fuzz targets completed 500,000 inputs each during development. All 228 checked benchmarks ran at four GOAMD64 levels. The 912 ordinary executables matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v125-results.json) accepted 176 of 177 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v116.** A [direct launch](RUNTIME.md#moving-an-owner-into-a-worker) can move a pointer, a field or a slice into a goroutine. Main can read a scalar from an outgoing argument before the move. In a bounded loop, workers can start from a fresh allocation initialized with a snapshot of the loop variable. [Release tests](launchowner_linux_amd64_test.go) cover failure before publication, shutdown before the worker starts and cancellation after delivery.
 

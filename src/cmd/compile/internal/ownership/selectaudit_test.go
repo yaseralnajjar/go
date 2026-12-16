@@ -94,25 +94,25 @@ func TestSelectPointerAudit(t *testing.T) {
 	as = ir.NewAssignListStmt(pos, ir.OAS2FUNC, ir.Nodes{q, cancelled}, ir.Nodes{exchange})
 	newDrop := call("ownershipFree", q, ir.NewUintptr(pos, 1))
 	newGuard := ir.NewIfStmt(pos, ir.NewBinaryExpr(pos, ir.ONE, q, ir.NewNilExpr(pos, ptr)), ir.Nodes{newDrop}, nil)
-	commit := ir.NewAssignStmt(pos, p, q)
+	// The incoming slot and the displaced owner must both survive to
+	// the cancellation guard. The normal stores are checked separately
+	// by the same replacement verifier as an ordinary assignment.
 	for _, tc := range []struct {
-		name          string
-		cleanup       ir.Nodes
-		retire, store ir.Node
-		want          bool
+		name    string
+		cleanup ir.Nodes
+		want    bool
 	}{
-		{"refill", ir.Nodes{newGuard, guard, ret}, guard, commit, true},
-		{"leak old", ir.Nodes{newGuard, ret}, guard, commit, false},
-		{"leak incoming", ir.Nodes{guard, ret}, guard, commit, false},
-		{"twice", ir.Nodes{newGuard, guard, guard, ret}, guard, commit, false},
-		{"retire incoming", ir.Nodes{newGuard, guard, ret}, newGuard, commit, false},
-		{"unconditional retire", ir.Nodes{newGuard, guard, ret}, drop, commit, false},
-		{"reverse", ir.Nodes{newGuard, guard, ret}, guard, ir.NewAssignStmt(pos, q, p), false},
+		{"refill", ir.Nodes{newGuard, guard, ret}, true},
+		{"leak old", ir.Nodes{newGuard, ret}, false},
+		{"leak incoming", ir.Nodes{guard, ret}, false},
+		{"twice", ir.Nodes{newGuard, guard, guard, ret}, false},
+		{"unconditional retire", ir.Nodes{newGuard, drop, ret}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stop := ir.NewIfStmt(pos, cancelled, tc.cleanup, nil)
-			body := ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{as, stop}), tc.retire, tc.store}
-			if verifiedRefill(body, a, p, q) != tc.want || verifiedRefill(body, a, p, p) || verifiedRefill(body, b, p, q) {
+			body := ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{as, stop})}
+			got := selectedPointer(body, a, q, q, nil, false) && singleGuardedDrop(tc.cleanup, p)
+			if got != tc.want || selectedPointer(body, a, p, p, nil, false) || selectedPointer(body, b, q, q, nil, false) {
 				t.Fatal("incorrect refill proof")
 			}
 		})

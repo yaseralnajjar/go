@@ -216,6 +216,12 @@ func TestOwnershipChannelTable(t *testing.T) {
 	}
 }
 
+func TestOwnershipSelectionLayout(t *testing.T) {
+	if !runtime.OwnershipTestSelectionLayout() {
+		t.Fatal("worker and selection records do not match the typed block layout")
+	}
+}
+
 func TestOwnershipWorkerGrowth(t *testing.T) {
 	for i := range 3 {
 		if !runtime.OwnershipTestWorkerGrowth() {

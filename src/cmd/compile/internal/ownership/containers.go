@@ -116,10 +116,14 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 }
 
 // A generated release has no deferred execution or hidden evaluation.
-func directFree(call *ir.CallExpr) bool {
-	return borrowRuntimeCall(call) == "ownershipFree" && len(call.Init()) == 0 && len(call.Args) == 2 &&
+func releaseCall(call *ir.CallExpr, name string, nargs int) bool {
+	return borrowRuntimeCall(call) == name && len(call.Init()) == 0 && len(call.Args) == nargs &&
 		!call.GoDefer && !call.IsDDD && !call.Reshape && call.RType == nil && call.DeferAt == nil &&
 		len(call.KeepAlive) == 0 && len(call.Fun.Init()) == 0
+}
+
+func directFree(call *ir.CallExpr) bool {
+	return releaseCall(call, "ownershipFree", 2)
 }
 
 // sliceRelease recognizes the exact guarded release emitted by dropSlice.

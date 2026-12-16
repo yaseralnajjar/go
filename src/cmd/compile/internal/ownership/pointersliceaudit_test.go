@@ -47,6 +47,17 @@ func TestPointerSliceAudit(t *testing.T) {
 	backing := ir.NewIfStmt(pos, test, ir.Nodes{release}, nil)
 	drain := call("ownershipDropPointers", s, ir.NewUintptr(pos, 1))
 	wrong := call("ownershipDropPointers", s, ir.NewUintptr(pos, 2))
+	t.Run("exit order", func(t *testing.T) {
+		c := checker{heap: []*ir.Name{s}, growing: map[*ir.Name]*ir.Name{s: record}}
+		if !c.checkCleanup(ir.Nodes{drain, backing}, 0, nil) {
+			t.Fatal("rejected element release before storage release")
+		}
+		for _, body := range []ir.Nodes{{drain}, {backing}, {backing, drain}, {wrong, backing}, {drain, drain, backing}} {
+			if c.checkCleanup(body, 0, nil) {
+				t.Fatal("accepted invalid pointer slice cleanup")
+			}
+		}
+	})
 	birth := ir.NewAssignStmt(pos, s, nil)
 	seed := ir.NewAssignStmt(pos, record, nil)
 	app := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{s, p})

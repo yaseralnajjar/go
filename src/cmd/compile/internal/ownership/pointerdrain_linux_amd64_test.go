@@ -89,6 +89,15 @@ func TestPointerDrainReject(t *testing.T) {
 		{"changed flag", "p,ok:= <-in;ok=true;if ok{_=*p}", "close(c)"},
 		{"condition initializer", "p,ok:= <-in;if ok=true;ok{_=*p}", "close(c)"},
 		{"inverted", "p,ok:= <-in;if ok{_=*p}else{_=*p}", "close(c)"},
+		{"read before status", "p,ok:= <-in;if *p>0 && ok{return}", "close(c)"},
+		{"failed conjunction", "p,ok:= <-in;if !ok && *p==0{return}", "close(c)"},
+		{"failed disjunction", "p,ok:= <-in;if ok || *p==0{return}", "close(c)"},
+		{"unguarded tail", "p,ok:= <-in;if ok && *p>0 || *p<0{return}", "close(c)"},
+		{"failure on join", "p,ok:= <-in;if ok && *p==0{return};_=*p", "close(c)"},
+		{"failure in arm", "p,ok:= <-in;if !ok || *p==0{out<-p}", "close(c)"},
+		{"move in guard arm", "p,ok:= <-in;if ok && *p==0{out<-p;_=*p}", "close(c)"},
+		{"second compound test", "p,ok:= <-in;if ok && *p==0{out<-p};if ok && *p==0{return}", "close(c)"},
+		{"mutated guard", "p,ok:= <-in;ok=true;if ok && *p==0{return}", "close(c)"},
 		{"receive twice", "p,ok:= <-in;if !ok{return};q:= <-in;_=*q+*p", "close(c)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,6 +220,44 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+// A closed receive must skip every remaining test. A non-nil result
+// still belongs to the receiver when a later test fails.
+func TestPointerReceiveCondition(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"and", "p,ok:= <-c;if ok && *p>0 && positive(p){*p+=10}else{return}"},
+		{"or", "p,ok:= <-c;if !ok || *p<0 || !positive(p){return};*p+=10"},
+		{"nested", "p,ok:= <-c;if ok && (*p<0 || positive(p)){*p+=10}else{return}"},
+		{"if init", "if p,ok:= <-c; !ok || !positive(p){return}else{*p+=10}"},
+		{"select", "select{case p,ok:= <-c:if ok && positive(p){*p+=10}else{return};case <-other:return}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func positive(p *int)bool{return *p>0}
+func send(c chan<- *int,other chan<- int){
+ a:=new(1)
+ b:=new(2)
+ c<-a
+ c<-b
+ close(c)
+}
+func main(){
+ c:=make(chan *int,2)
+ other:=make(chan int)
+ go send(c,other)
+ `+tc.body+`
+ x,more:= <-c
+ if more && *x==0{return}
+ y,again:= <-c
+ if again && positive(y){return}
+ z,last:= <-c
+ if !last || positive(z){println("ok")}
+}`)
+			checkReplacementLedger(t, dir, 8, []uint64{11, 2}, 2)
+		})
+	}
+}
+
 // Worker blocks with a live unrelated cell. Main returns before the
 // worker can resume, including after a match or a close notification.
 func TestPointerDrainCancellation(t *testing.T) {
@@ -219,6 +266,7 @@ func TestPointerDrainCancellation(t *testing.T) {
 		{"discard range", `for range c{*keep++}`},
 		{"range", `for p:=range c{*keep+=*p}`},
 		{"status", `p,ok:= <-c;if ok{*keep+=*p}`},
+		{"guard", `p,ok:= <-c;if ok && *p==0{*keep+=*p}`},
 	} {
 		for _, finish := range []struct {
 			name, body string

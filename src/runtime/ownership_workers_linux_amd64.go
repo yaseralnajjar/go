@@ -19,7 +19,7 @@ type ownershipWorker struct {
 	g
 	box       ownershipMailbox
 	wait      ownershipWaitNode
-	selection ownershipSelection
+	selection *ownershipSelection
 	limit     uintptr
 	entry     int
 	compute   bool
@@ -30,12 +30,22 @@ type ownershipWorker struct {
 }
 
 const ownershipWorkerBytes = unsafe.Sizeof(ownershipWorker{})
-const _ = uint64(1<<48 - ownershipabi.MaxWorkerID*ownershipWorkerBytes)
+
+// Each block holds a dense array of workers followed by an equally
+// long array of select records. Both arrays have a single lifetime.
+// Most workers never park in select. Leave their large offer tables on
+// untouched pages and keep the wait nodes close together.
+const (
+	ownershipSelectionBytes  = unsafe.Sizeof(ownershipSelection{})
+	ownershipWorkerSlotBytes = ownershipWorkerBytes + ownershipSelectionBytes
+	_                        = uint64(1<<48 - ownershipabi.MaxWorkerID*ownershipWorkerSlotBytes)
+)
 
 // The first group is static. A subsequent block starting at slot 2^k
 // contains 2^k slots. The high bit of a slot selects its block. The primary M
 // publishes new blocks before dispatch and never relocates earlier ones.
 var ownershipWorkerG [ownershipabi.InlineWorkers]ownershipWorker
+var ownershipWorkerSelections [ownershipabi.InlineWorkers]ownershipSelection
 var ownershipWorkerBlocks [32]*ownershipWorker
 
 //go:nosplit
@@ -48,7 +58,7 @@ func ownershipGrowWorkers(slot uint64) {
 	if ownershipWorkerBlocks[k] != nil {
 		ownershipFatal()
 	}
-	ownershipWorkerBlocks[k] = (*ownershipWorker)(ownershipAlloc(uintptr(slot) * ownershipWorkerBytes))
+	ownershipWorkerBlocks[k] = (*ownershipWorker)(ownershipAlloc(uintptr(slot) * ownershipWorkerSlotBytes))
 }
 
 //go:nosplit
@@ -64,6 +74,26 @@ func ownershipWorkerAt(slot uint64) *ownershipWorker {
 	}
 	index := slot - (uint64(1) << k)
 	return (*ownershipWorker)(add(unsafe.Pointer(block), uintptr(index)*ownershipWorkerBytes))
+}
+
+// The scheduler binds a record on first registration. The offset
+// within the second array uses the same slot as ownershipWorkerAt.
+//
+//go:nosplit
+//go:noinline
+func ownershipSelectionAt(slot uint64) *ownershipSelection {
+	if slot < ownershipabi.InlineWorkers {
+		return &ownershipWorkerSelections[slot&ownershipWorkerMask]
+	}
+	k := uint(sys.Len64(slot)-1) & 31
+	block := ownershipWorkerBlocks[k]
+	if slot >= ownershipabi.MaxWorkerID || block == nil {
+		ownershipFatal()
+	}
+	width := uintptr(1) << k
+	index := uintptr(slot) - width
+	offset := width*ownershipWorkerBytes + index*ownershipSelectionBytes
+	return (*ownershipSelection)(add(unsafe.Pointer(block), offset))
 }
 
 // Check a dequeued sudog by address before following any of its links.
@@ -97,7 +127,7 @@ func ownershipReleaseWorkers() {
 	for k, block := range &ownershipWorkerBlocks {
 		if block != nil {
 			ownershipWorkerBlocks[k] = nil
-			ownershipFree(unsafe.Pointer(block), ownershipWorkerBytes<<k)
+			ownershipFree(unsafe.Pointer(block), ownershipWorkerSlotBytes<<k)
 		}
 	}
 }

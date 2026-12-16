@@ -76,6 +76,10 @@ func main(){
 // Its arm must update the drop slot without entering the user body.
 func TestSelectPointerCancellation(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main, events string }{
+		{"replace waiting", `p:=New(7);select{case p=<-a:case p=<-b:};println(p[0])`, "", "A B 1 write -1 -B -A"},
+		{"replace first", `p:=New(7);select{case p=<-a:case p=<-b:};println(p[0])`, `q:=batch.New(9);a<-q`, "A B 1 2 write -2 -1 -B -A"},
+		{"replace second", `p:=New(7);select{case p=<-a:case p=<-b:};println(p[0])`, `q:=batch.New(9);b<-q`, "A B 1 2 write -2 -1 -B -A"},
+		{"replace mixed", `p:=New(7);select{case p=<-a:case <-ack:};println(p[0])`, `ack<-1`, "A B 1 write -1 -B -A"},
 		{"discard matched", `select{case <-a:case _= <-b:}`, `p:=new(batch.Batch);b<-p`, "A B 1 write -1 -B -A"},
 		{"discard waiting", `select{case <-a:case <-b:}`, "", "A B write -B -A"},
 		{"guarded receiver", `select{case p,ok:= <-a: if ok{_=p[0]};case q,ok:= <-b:if ok{_=q[0]}}`, `p:=new(batch.Batch);b<-p`, "A B 1 write -1 -B -A"},
@@ -178,6 +182,38 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+// A losing receive cannot clobber the destination or retire the old
+// generation. Alternate the active arm, including a default, and check
+// the identity of every allocation through its value at release.
+func TestSelectOwnerReplacement(t *testing.T) {
+	const produce = `func produce(a,b chan *int, ack chan int){p:=cell(2);b<-p;<-ack;q:=cell(3);a<-q;<-ack}
+`
+	for _, tc := range []struct {
+		name, worker, init, body string
+		values                   []uint64
+		peak                     uint64
+	}{
+		{"overwrite", produce, "p:=new(int)", `select{case p=<-a:case p=<-b:};ack<-1;if *p!=2{return};select{case p=<-a:case p=<-b:};ack<-1;*p+=10`, []uint64{0, 2, 13}, 2},
+		{"initialize", produce, "var p *int", `select{case p=<-a:case p=<-b:};ack<-1;*p+=10;select{case p=<-a:case p=<-b:};ack<-1;*p+=20`, []uint64{12, 23}, 2},
+		{"different slots", produce, "p,q:=cell(7),cell(8)", `select{case p=<-a:case q=<-b:};ack<-1;*p+=10;*q+=20;select{case p=<-a:case q=<-b:};ack<-1;*p+=30;*q+=40`, []uint64{17, 8, 62, 33}, 3},
+		{"default", "func produce(a,b chan *int, ack chan int){}\n", "p:=cell(4)", `select{case p=<-a:case p=<-b:default:*p+=10};*p+=20`, []uint64{34}, 1},
+		{"loop", produce, "p:=cell(7)", `for range 2{select{case p=<-a:case p=<-b:};ack<-1;*p+=10}`, []uint64{7, 12, 13}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+cellFactory+tc.worker+`func main(){
+				a:=make(chan *int);b:=make(chan *int)
+				ack:=make(chan int)
+				`+tc.init+`
+				go produce(a,b,ack)
+				`+tc.body+`
+				println("ok")
+			}`)
+			checkReplacementLedger(t, dir, 8, tc.values, tc.peak)
+		})
+	}
+}
+
 func TestSelectPointerReject(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"after send", "p:=new(int); select{case a<-p:_=*p;case b<-p:}", "expected a live owner"},
@@ -190,7 +226,11 @@ func TestSelectPointerReject(t *testing.T) {
 		{"mixed stale input", "p:=new(int);a<-p;select{case a<-new(*p):case b<-new(int):}", "expected a live owner"},
 		{"local address", "x:=1;select{case a<-new(int):case b<-&x:}", "named heap owner"},
 		{"discard stale", "p:=new(int);select{case <-a:case b<-p:_=*p}", "expected a live owner"},
-		{"overwrite", "p:=new(int);select{case p= <-a:case p= <-b:};_=*p", "fresh local owner"},
+		{"overwrite live loan", "p:=new(int);q:=p;*p++;select{case p= <-a:case p= <-b:};println(*p,*q)", "ownership:"},
+		{"overwrite borrowed local", "x:=1;p:=&x;select{case p= <-a:default:};println(*p)", "ownership:"},
+		{"overwrite missed", "p:=new(int);a<-p;select{case p= <-a:default:};println(*p)", "ownership:"},
+		{"overwrite branch", "var p *int;select{case p= <-a:case <-b:};println(*p)", "ownership:"},
+		{"overwrite escaped", "p:=new(int);pp:=&p;select{case p= <-a:default:};println(**pp)", "ownership:"},
 		{"untested pair", "select{case p,ok:= <-a:_=ok;_=*p;default:}", "immediate test"},
 		{"closed arm", "select{case p,ok:= <-a:if !ok{_=*p};default:}", "expected a live owner"},
 		{"retained", "p:=new(int);defer observe(p);select{case a<-p:case b<-p:}", "borrowed by defer"},

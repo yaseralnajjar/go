@@ -761,18 +761,20 @@ func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dir
 			return n
 		}
 		p, ok := dst[0].(*ir.Name)
-		if ok && len(c.loops) != 0 && p.Defn != n && len(n.Init()) == 0 && types.Identical(p.Type(), recv.Type()) {
-			if depth := c.restoreDepth(p); depth != 0 {
-				return c.refill(n, recv.X, p, depth)
-			}
-		}
 		if !ok || ir.IsBlank(p) || p.Class != ir.PAUTO || p.Curfn != c.fn || p.IsClosureVar() || p.Defn != n || !types.Identical(p.Type(), recv.Type()) || c.live[p] != 0 {
 			reject(n, "pointer receive requires a fresh local owner")
 			return n
 		}
 		c.declare(p)
 		c.heap = append(c.heap, p)
-		return c.exchangePointer(n, recv.X, p, false)
+		transfer := c.exchangePointer(n, recv.X, p, false)
+		// A range has a separate closed-channel edge. Every ordinary
+		// receive, including a staged assignment, must prove the same
+		// delivery and cancellation contract as a winning select arm.
+		if n != c.rangeReceive && !selectedPointer(ir.Nodes{transfer}, recv.X, p, c.dropSlot(p), nil, false) {
+			reject(n, "unverified pointer transfer on receive")
+		}
+		return transfer
 	}
 	if len(dst) == 0 {
 		return c.exchange(n, recv.X, nil, nil)

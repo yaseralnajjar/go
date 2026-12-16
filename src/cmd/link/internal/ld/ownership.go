@@ -182,6 +182,7 @@ func (ctxt *Link) checkOwnershipText() {
 	main := ldr.Lookup("main.main", sym.SymVerABIInternal)
 	inits := ldr.Lookup("runtime.ownershipInits", 0)
 	workerG := ldr.Lookup("runtime.ownershipWorkerG", 0)
+	selections := ldr.Lookup("runtime.ownershipWorkerSelections", 0)
 	workerAt, waitOwner := lookup("WorkerAt"), lookup("WaitOwner")
 	growWorkers, releaseWorkers := lookup("GrowWorkers"), lookup("ReleaseWorkers")
 	blocks := ldr.Lookup("runtime.ownershipWorkerBlocks", 0)
@@ -230,6 +231,8 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[lookup("SelectPut")] = []loader.Sym{await}
 		callers[lookup("Unselect")] = []loader.Sym{await, selectPeer}
 		callers[selection] = []loader.Sym{register, await}
+		selectionAt := lookup("SelectionAt")
+		callers[selectionAt] = []loader.Sym{selection}
 		callers[selectPeer] = []loader.Sym{probe, closeChan, waitMatch}
 		callers[workerID] = []loader.Sym{adapter}
 		callers[childArg] = []loader.Sym{adapter}
@@ -322,7 +325,8 @@ func (ctxt *Link) checkOwnershipText() {
 			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel, tryBuffer, info),
 			record:       {main, adapter},
 			workerG:      {workerAt, waitOwner},
-			blocks:       {workerAt, growWorkers, releaseWorkers, waitOwner},
+			blocks:       {workerAt, growWorkers, releaseWorkers, waitOwner, selectionAt},
+			selections:   {selectionAt},
 			overflow:     {publish, next},
 			batchActive:  {schedule, lookupChannel, info, spawnChild, workerExchange, receive, ptrWorker, drainPointer, sleep},
 			state:        {entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, spawnChild, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan, timerSlot, setTimer, wakeTimers, timerCell, popTimer},
@@ -1161,7 +1165,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		"runtime.ownershipSpawnChild", "runtime.ownershipCompute", "runtime.ownershipTryParallel", "runtime.ownershipLookupChannel", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipWorkerID", "runtime.ownershipChildArg", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.(*ownershipSelection).clearOffers", "runtime.ownershipSelectPut", "runtime.ownershipUnselect", "runtime.ownershipIndexSelect", "runtime.ownershipSelectionSlot", "runtime.ownershipSelectPeer", "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":
+	case "runtime.(*ownershipSelection).clearOffers", "runtime.ownershipSelectPut", "runtime.ownershipUnselect", "runtime.ownershipIndexSelect", "runtime.ownershipSelectionSlot", "runtime.ownershipSelectionAt", "runtime.ownershipSelectPeer", "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipShrinkStack", "runtime.ownershipStackRetain", "runtime.ownershipNext", "runtime.ownershipSelectorLinks", "runtime.ownershipGrowWorkers", "runtime.ownershipWaitOwner", "runtime.ownershipReleaseWorkers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

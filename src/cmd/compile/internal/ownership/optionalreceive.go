@@ -140,12 +140,8 @@ func (c *checker) optionalPointer(n, next ir.Node) ir.Node {
 	}
 	as := n.(*ir.AssignListStmt)
 	p, status := as.Lhs[0].(*ir.Name), as.Lhs[1].(*ir.Name)
-	test := cond.Cond
-	negated := test.Op() == ir.ONOT
-	if negated {
-		test = test.(*ir.UnaryExpr).X
-	}
-	if _, captured := c.captureDrops[p]; ir.IsBlank(p) || test != status || p.Curfn != c.fn || status.Curfn != c.fn || captured || c.live[p] != 0 {
+	_, negated, guarded := statusGuard(cond.Cond, status)
+	if _, captured := c.captureDrops[p]; ir.IsBlank(p) || !guarded || p.Curfn != c.fn || status.Curfn != c.fn || captured || c.live[p] != 0 {
 		return nil
 	}
 	if c.receiveGuards == nil {
@@ -160,7 +156,11 @@ func (c *checker) optionalPointer(n, next ir.Node) ir.Node {
 	channel := typecheck.ConvNop(recv.X, types.Types[types.TUNSAFEPTR])
 	call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipDrainPointer", p.Type().Elem()), ir.Nodes{channel}, false)
 	body := append(ir.TakeInit(as), c.checkedExchange(pos, p, call)...)
-	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, receiveStatus(as, p, status))))
+	transfer := typecheck.Stmt(ir.NewBlockStmt(pos, append(body, receiveStatus(as, p, status))))
+	if !selectedPointer(ir.Nodes{transfer}, recv.X, p, p, status, false) {
+		reject(n, "unverified guarded pointer receive")
+	}
+	return transfer
 }
 
 func receiveStatus(as *ir.AssignListStmt, slot, status *ir.Name) *ir.AssignStmt {

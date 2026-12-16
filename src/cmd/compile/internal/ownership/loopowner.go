@@ -4,10 +4,7 @@
 
 package ownership
 
-import (
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/typecheck"
-)
+import "cmd/compile/internal/ir"
 
 // Each iteration starts with the owners visible at the header. Record
 // only slots that actually move in the body. A break may leave one empty,
@@ -86,31 +83,17 @@ func (c *checker) restoreDepth(p *ir.Name) int {
 		return 0
 	}
 	if len(c.loops) != 0 {
-		return c.loops[len(c.loops)-1].carried[p].depth
+		// A local declared inside this iteration has no entry
+		// obligation. For an outer slot, only a move recorded
+		// by this loop can establish a backedge obligation.
+		loop := &c.loops[len(c.loops)-1]
+		if depth := c.slotDepth[p]; depth > loop.depth {
+			return depth
+		}
+		return loop.carried[p].depth
 	}
 	if c.pending[p] {
 		return 1 // reserveOwner only accepts function-scope declarations
 	}
 	return c.slotDepth[p]
-}
-
-// During a blocking receive the old value still belongs to p. A matched
-// cancellation can also deliver the new value. Register both slots before
-// generating the cancellation exit, then commit only on the normal path.
-func (c *checker) refill(n, channel ir.Node, p *ir.Name, depth int) ir.Node {
-	pos := n.Pos()
-	tmp := typecheck.TempAt(pos, c.fn, p.Type())
-	c.heap = append(c.heap, tmp)
-	receive := c.exchangePointer(n, channel, tmp, false)
-	c.heap = c.heap[:len(c.heap)-1]
-	c.live[p] = depth
-	body := ir.Nodes{
-		receive,
-		dropPointer(pos, p, true),
-		ir.NewAssignStmt(pos, p, tmp),
-	}
-	if !verifiedRefill(body, channel, p, tmp) {
-		reject(n, "unverified pointer replacement on receive")
-	}
-	return typecheck.Stmt(ir.NewBlockStmt(pos, body))
 }

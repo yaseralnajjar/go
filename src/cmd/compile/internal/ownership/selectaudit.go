@@ -191,19 +191,3 @@ func guardedDrop(stmt ir.Node, slot *ir.Name) bool {
 	args := guard.Body[0].(*ir.CallExpr).Args
 	return len(args) == 2 && args[0] == slot && bound(args[1], -1) == slot.Type().Elem().Size()
 }
-
-// A refill receives into a distinct slot. Cancellation owns both the old
-// value (if the move was conditional) and the incoming value (if matched).
-// The normal path may drop only the old value before committing the new one.
-func verifiedRefill(body ir.Nodes, channel ir.Node, old, incoming *ir.Name) bool {
-	if old == incoming || !types.Identical(old.Type(), incoming.Type()) || len(body) != 3 ||
-		!selectedPointer(body, channel, incoming, incoming, nil, false) || !guardedDrop(body[1], old) {
-		return false
-	}
-	receive := body[0].(*ir.BlockStmt).List
-	if len(receive) != 2 || !singleGuardedDrop(receive[1].(*ir.IfStmt).Body, old) {
-		return false
-	}
-	store, ok := body[2].(*ir.AssignStmt)
-	return ok && store.Op() == ir.OAS && len(store.Init()) == 0 && store.X == old && store.Y == incoming
-}

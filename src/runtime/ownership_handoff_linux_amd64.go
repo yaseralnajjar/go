@@ -787,9 +787,15 @@ func ownershipSchedule() {
 			// its last dispatch. The scheduler has joined every auxiliary
 			// thread in this batch before it can count the worker dead.
 			worker := ownershipWorkerAt(gp.goid - 1)
-			node, sel := &worker.wait.link, &worker.selection
-			if !ownershipWaitNodeOK(node, nil) || node.next != nil || node.prev != nil || sel.queued || sel.offered != 0 || sel.send|sel.recv != 0 {
+			node := &worker.wait.link
+			if !ownershipWaitNodeOK(node, nil) || node.next != nil || node.prev != nil {
 				ownershipFatal()
+			}
+			if sel := worker.selection; sel != nil {
+				if sel.queued || sel.offered != 0 || sel.send|sel.recv != 0 || sel.links != (ownershipSelectorQueue{}) {
+					ownershipFatal()
+				}
+				worker.selection = nil
 			}
 			own.ownershipWait = ownershipWait{}
 			retired++

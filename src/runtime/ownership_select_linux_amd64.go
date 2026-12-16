@@ -16,7 +16,10 @@ import (
 // occurs on both sides. No pointer into the suspended stack is retained.
 // Queue membership publishes all cases at once. The primary M owns the
 // records from the first readiness probe until completion or shutdown.
+// The record lives in static storage or in the worker block that
+// contains its owner. It is never allocated on the Go heap.
 type ownershipSelection struct {
+	_     sys.NotInHeap
 	links ownershipSelectorQueue
 	// Store channel identities per arm. The size and reset cost of a
 	// selection are independent of the number of program channels.
@@ -54,7 +57,11 @@ func ownershipSelectorLinks(id uint32) *ownershipSelectorQueue {
 	case ownershipMainSelector:
 		return &ownershipHandoff.mainSelect.links
 	}
-	return &ownershipWorkerAt(uint64(id) - 1).selection.links
+	s := ownershipWorkerAt(uint64(id) - 1).selection
+	if s == nil {
+		ownershipFatal()
+	}
+	return &s.links
 }
 
 // Count cases, including duplicates, so a transfer can rule out
@@ -123,7 +130,10 @@ func ownershipSelectionSlot() (*ownershipSelection, *ownershipMailbox) {
 	if gp.goid == 0 || gp.goid > ownershipabi.MaxWorkerID || gp != &worker.g {
 		ownershipFatal()
 	}
-	return &worker.selection, &worker.box
+	if worker.selection == nil {
+		worker.selection = ownershipSelectionAt(gp.goid - 1)
+	}
+	return worker.selection, &worker.box
 }
 
 // Register is called only after all probes failed. Arguments are saved
@@ -224,9 +234,9 @@ func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox
 		s, peer, waiter := &h.mainSelect, &h.main, &ownershipMainG
 		if id != ownershipMainSelector {
 			worker := ownershipWorkerAt(uint64(id) - 1)
-			s, peer, waiter = &worker.selection, &worker.box, &worker.g
+			s, peer, waiter = worker.selection, &worker.box, &worker.g
 		}
-		if id > ownershipMainSelector || !s.queued || peer.state != ownershipSelecting || waiter == getg() {
+		if id > ownershipMainSelector || s == nil || !s.queued || peer.state != ownershipSelecting || waiter == getg() {
 			ownershipFatal()
 		}
 		candidates := s.recv

@@ -1049,6 +1049,16 @@ println(*q, *p) // 1 2
 
 The [move check](check.go) preserves the declaration depth of a replaceable heap slot. It clears the slot on the path that moves. If only one branch moves, a later assignment must still release the earlier allocation on the other branch. A [guarded drop](replace.go) distinguishes these paths. The right-hand side cannot read the old pointer after the move. For example, `p = cell(*p)` at the third line fails if `q` needs exclusive ownership. Loop backedges still require every carried owner to be present.
 
+The compiler [stages the calls and receives](receiveexpr.go) in a simultaneous assignment before updating any local. For example, the following assignment can block twice.
+
+```go
+a, mid, b = <-c, cell(i), <-c
+```
+
+If the second receive blocks, the original three destinations still own their values. Two temporary owners hold the first message and the new cell. If the worker is cancelled after matching the second message, cleanup also owns that delivery. If the call panics, the second receive never runs. [Release tests](refill_linux_amd64_test.go) count allocations and record the payloads at release. The [worker traces](pointer_channel_linux_amd64_test.go) check the order of handoff, cancellation and release.
+
+This form requires named local destinations. A direct call mixed with a receive can take scalar literals and stable local scalars. A call through a function variable or a load through a pointer needs a separate statement. The [replacement check](replace.go) still rejects duplicate moves and a store through a live loan.
+
 [Release traces](replace_linux_amd64_test.go) check a move into a nested block, a worker launch, a conditional transfer, a relay and two stores to the same destination. A field assignment using `new(value)` gets the same initializer ordering once [record splitting](aggregate.go) provides a local destination.
 
 ```go
