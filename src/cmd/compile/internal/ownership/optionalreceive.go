@@ -140,7 +140,7 @@ func (c *checker) optionalPointer(n, next ir.Node) ir.Node {
 	}
 	as := n.(*ir.AssignListStmt)
 	p, status := as.Lhs[0].(*ir.Name), as.Lhs[1].(*ir.Name)
-	_, negated, guarded := statusGuard(cond.Cond, status)
+	_, negated, guarded := presenceGuard(cond.Cond, status)
 	if _, captured := c.captureDrops[p]; ir.IsBlank(p) || !guarded || p.Curfn != c.fn || status.Curfn != c.fn || captured || c.live[p] != 0 {
 		return nil
 	}

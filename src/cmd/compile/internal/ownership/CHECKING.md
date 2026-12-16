@@ -206,7 +206,46 @@ func reset(p *int) {
 
 A copy such as `q := p` can borrow a pointer to a scalar array. For example, `q[0]++` needs exclusive access until its last use. A later read of `p` can then proceed, including on the next loop iteration. [Worker tests](handoff_test.go) distinguish that case from sending `q`, which transfers ownership. A [compiler-generated retirement](flow.go) conflicts with a surviving borrow but cannot make an otherwise dead source live. This matters when one field moves before replacement of its parent.
 
-[Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. A write through a borrowed pointer requires exclusive access for its live interval. Reads can coexist when every overlapping use through the borrow is a scalar load or a [verified read-only argument](sharedread.go). Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
+[Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. Scalar reads and [verified read-only arguments](sharedread.go) can share a live borrow. Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
+
+### Copies of a borrowed pointer
+
+A pointer copy can borrow its source when the source is still needed. Each later copy extends that borrow through its own last use. The extension covers only the bytes reachable through the copy.
+
+```go
+type pair struct{ a, b int }
+
+func update(p *pair) int {
+	q := p
+	r := &q.b
+	s := r
+	p.a = 12
+	*s = 30
+	return p.a + p.b
+}
+```
+
+After the last use of `q`, only `p.b` remains borrowed. Writing `p.a` is safe. Replacing that write with `p.b = 12` would conflict with `*s = 30`. The [projection tests](pointercopy_internal_test.go) compare the computed byte intervals with all pairs of cells in a matrix.
+
+A [scalar store](borrowstore.go) requires exclusive access on the paths where it can run. The checker follows control flow in both directions between a store and a potentially conflicting read, including around loop backedges. A new binding inside a loop starts a fresh lifetime. In this example no path through the read of `*p` in the first return reaches the write through `r`.
+
+```go
+func adjust(p *int, double bool) int {
+	q := p
+	r := q
+	if double {
+		return *p + *r
+	}
+	*r += 21
+	return *p
+}
+```
+
+The checker still requires a read-only proof when a call shares the borrow. A store with no corresponding control-flow point cannot justify shared access. The [branch tests](borrowstore_test.go) exercise both arms of a branch, fallthrough, nested copies and repeated declarations.
+
+The lifetime constraint follows the [reborrow check in rustc](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/type_check/mod.rs#L2347). Go also has to decide when an ordinary assignment transfers ownership. If the old value moves from `p` to `q`, a fresh allocation assigned to `p` has its own lifetime. [Allocation traces](pointercopy_linux_amd64_test.go) verify that both objects are released once on return and on panic.
+
+### Local slice views
 
 A local slice view borrows its source. Its capacity determines the overlap check for a call. The compiler looks for a prior append on any path to the view, including loop backedges. If the view outlives an append that could replace a dynamic allocation, the compiler must prove it can retain the old array through the read. The initial stack buffer remains valid across growth. [Length and capacity facts](extent.go) cover constant-size allocations, self-appends in the declaring block, constant slice bounds and length guards on either edge of a branch. Unknown bounds keep Go's checks.
 

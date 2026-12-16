@@ -17,7 +17,8 @@ import (
 	"testing"
 )
 
-const summaryPrefix = "GoOB" + string(rune(objabi.OwnershipVersion))
+// The wire version is a single byte, even for versions above 127.
+var summaryPrefix = "GoOB" + string([]byte{objabi.OwnershipVersion})
 
 func TestOwnershipLinkHeader(t *testing.T) {
 	dir := setup(t)

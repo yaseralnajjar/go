@@ -92,6 +92,11 @@ func TestPointerDrainReject(t *testing.T) {
 		{"read before status", "p,ok:= <-in;if *p>0 && ok{return}", "close(c)"},
 		{"failed conjunction", "p,ok:= <-in;if !ok && *p==0{return}", "close(c)"},
 		{"failed disjunction", "p,ok:= <-in;if ok || *p==0{return}", "close(c)"},
+		{"negated failure", "p,ok:= <-in;if !(!ok && *p==0){return}", "close(c)"},
+		{"nested tail", "p,ok:= <-in;if !(ok && *p==0) && *p!=1{return}", "close(c)"},
+		{"negated moved", "p,ok:= <-in;if !(ok && *p==0){out<-p}", "close(c)"},
+		{"status comparison", "p,ok:= <-in;if ok==false && *p==0{return}", "close(c)"},
+		{"wrong comparison", "p,ok:= <-in;if false!=ok || *p==0{return}", "close(c)"},
 		{"unguarded tail", "p,ok:= <-in;if ok && *p>0 || *p<0{return}", "close(c)"},
 		{"failure on join", "p,ok:= <-in;if ok && *p==0{return};_=*p", "close(c)"},
 		{"failure in arm", "p,ok:= <-in;if !ok || *p==0{out<-p}", "close(c)"},
@@ -226,6 +231,13 @@ func TestPointerReceiveCondition(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"and", "p,ok:= <-c;if ok && *p>0 && positive(p){*p+=10}else{return}"},
 		{"or", "p,ok:= <-c;if !ok || *p<0 || !positive(p){return};*p+=10"},
+		{"negate chain", "p,ok:= <-c;if !(ok && *p>0){return};*p+=10"},
+		{"double negate", "p,ok:= <-c;if !!ok && *p>0{*p+=10}else{return}"},
+		{"inverted or", "p,ok:= <-c;if !(!ok || *p<1) && positive(p){*p+=10}else{return}"},
+		{"mixed left", "p,ok:= <-c;if !(ok && *p>0) || !positive(p){return};*p+=10"},
+		{"explicit false", "p,ok:= <-c;if ok==false || *p<1{return};*p+=10"},
+		{"explicit true", "p,ok:= <-c;if true==ok && positive(p){*p+=10}else{return}"},
+		{"select negated", "select{case p,ok:= <-c:if !(ok && positive(p)){return};*p+=10;case <-other:return}"},
 		{"nested", "p,ok:= <-c;if ok && (*p<0 || positive(p)){*p+=10}else{return}"},
 		{"if init", "if p,ok:= <-c; !ok || !positive(p){return}else{*p+=10}"},
 		{"select", "select{case p,ok:= <-c:if ok && positive(p){*p+=10}else{return};case <-other:return}"},
@@ -249,7 +261,7 @@ func main(){
  x,more:= <-c
  if more && *x==0{return}
  y,again:= <-c
- if again && positive(y){return}
+ if !(!again || !positive(y)){return}
  z,last:= <-c
  if !last || positive(z){println("ok")}
 }`)

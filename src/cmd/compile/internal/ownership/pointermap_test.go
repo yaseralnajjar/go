@@ -178,6 +178,12 @@ func TestPointerTableReject(t *testing.T) {
 		{"stack", "n:=3;m[k]=&n;_=*p"},
 		{"loop", "for range 2 {m[k]=p}"},
 		{"absent test", "m[k]=p;if v,ok:=m[2];!ok && *v!=0{}"},
+		{"negated missing", "m[k]=p;if v,ok:=m[2];!(ok && *v!=0){_=*v}"},
+		{"missing nil", "m[k]=p;if v:=m[2];!(v!=nil && *v!=0){_=*v}"},
+		{"compared missing", "m[k]=p;if v,ok:=m[2];false==ok && *v!=0{}"},
+		{"guard changed", "m[k]=p;if v,ok:=m[2];!(ok && *v!=0) && *v==1{}"},
+		{"negated clear", "m[k]=p;if v,ok:=m[k];!(ok && *v>0){return}else{clear(m);_=*v}"},
+		{"guard late delete", "m[k]=p;if v:=m[k];!(nil==v || *v<1){delete(m,k);_=*v}"},
 		{"guard disjunction", "m[k]=p;if v,ok:=m[2];ok || *v!=0{}"},
 		{"late guard", "m[k]=p;if v,ok:=m[2];*v!=0 && ok{}"},
 		{"assign after lookup", "m[k]=p;if v,ok:=m[k];ok{v=cell(2);_=*v}"},
@@ -266,6 +272,31 @@ func main(){
 	pairs["key"]=new(Pair)
 	if v,ok:=pairs["key"];ok{v.A=total;v.B++;v.A,v.B=v.B,v.A}
 	if v:=pairs["key"];v!=nil && v.A==1 && v.B==1024 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestPointerTablePresence(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func read(k int)int{
+ m:=make(map[int]*int)
+ m[1]=cell(21)
+ v,ok:=m[k]
+ if !(ok && *v>0) || *v!=21{return 0}
+ return *v
+}
+func main(){
+ m:=make(map[int]*int)
+ m[1]=cell(21)
+ for i:=range 2 {
+  if v,ok:=m[i]; !(ok && *v==21){if i!=0{return}}else if *v!=21{return}
+  if v:=m[i]; !(nil==v || *v<1) && *v<22{if i!=1{return}}else if i!=0{return}
+  if v,ok:=m[i]; false!=ok && *v>0{if i!=1{return}}else if i!=0{return}
+  if v,ok:=m[i]; ok!=true || *v!=21{if i!=0{return}}else if *v!=21{return}
+  if v:=m[i]; !(nil!=v && *v==21){if i!=0{return}}else if *v!=21{return}
+ }
+ if read(0)+read(1)==21{println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
 }

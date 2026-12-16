@@ -34,8 +34,9 @@ type flowAccess struct {
 type callReads func(*ir.CallExpr, *ir.Name) bool
 
 type flowGraph struct {
-	reads callReads                   // classify calls for a joined loan
-	drops map[*ir.AssignStmt]*ir.Name // synthetic retirements during move inference
+	reads  callReads                   // classify calls for a joined loan
+	drops  map[*ir.AssignStmt]*ir.Name // synthetic retirements during move inference
+	stores map[ir.Node]*borrowStore    // optional, for path-sensitive scalar writes
 	// Index only the names whose lifetimes are needed by the caller.
 	uses    map[*ir.Name][]*flowPoint
 	valid   bool
@@ -643,6 +644,14 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 			return g.list(n.Init(), entry, targets)
 		}
 		// Includes the declaration and all expression initializers.
+		if g.stores != nil {
+			if store := g.stores[n]; store != nil {
+				if store.point != nil {
+					g.valid = false
+				}
+				store.point = p
+			}
+		}
 		g.record(p, n)
 		if n.Op() != ir.ORETURN && n.Op() != ir.OPANIC {
 			g.edge(p, next)

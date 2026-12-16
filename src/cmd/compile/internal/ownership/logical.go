@@ -5,44 +5,53 @@
 package ownership
 
 import (
-	"slices"
+	"go/constant"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 )
 
-// guardHead separates the first test of a short-circuit chain from
-// the terms it guards. In ok && a && b, both a and b require ok.
-// In !ok || a || b, both require !ok to be false. Do not look through
-// an initializer or a change of operator on the left spine.
-func guardHead(test ir.Node) (ir.Node, ir.Nodes) {
-	var rest ir.Nodes
-	op := test.Op()
-	for (op == ir.OANDAND || op == ir.OOROR) && test.Op() == op && len(test.Init()) == 0 {
-		n := test.(*ir.LogicalExpr)
-		rest.Append(n.Y)
-		test = n.X
-	}
-	slices.Reverse(rest)
-	return test, rest
-}
-
-// statusGuard matches the success edge of a comma-ok operation. All
-// remaining operands must require success, as in ok && pred(p) or
-// !ok || !pred(p). In the second form success reaches the else arm.
-func statusGuard(cond, status ir.Node) (tests ir.Nodes, inverted, ok bool) {
-	head, tests := guardHead(cond)
-	if len(head.Init()) != 0 {
+// presenceGuard evaluates the condition on a failed receive or lookup.
+// subject is the Boolean status (false) or a missing map value (nil).
+// The only permitted operations on that path are tests of the subject
+// and their negations. Every other operand must be short-circuited.
+//
+// On success, tests lists the remaining operands in evaluation order.
+// The result on failure tells the caller which branch cannot use the
+// value. No part of the condition is rewritten or evaluated eagerly.
+func presenceGuard(cond, subject ir.Node) (tests ir.Nodes, failure, ok bool) {
+	if len(cond.Init()) != 0 {
 		return nil, false, false
 	}
-	inverted = head.Op() == ir.ONOT
-	if inverted {
-		head = head.(*ir.UnaryExpr).X
+	switch cond.Op() {
+	case ir.ONAME:
+		return nil, false, cond == subject && subject.Type().IsBoolean()
+	case ir.OEQ, ir.ONE:
+		n := cond.(*ir.BinaryExpr)
+		x, y := n.X, n.Y
+		if y == subject {
+			x, y = y, x
+		}
+		if x != subject || len(x.Init()) != 0 || len(y.Init()) != 0 {
+			return nil, false, false
+		}
+		switch {
+		case x.Type().IsPtr() && ir.IsNil(y):
+			return nil, n.Op() == ir.OEQ, true
+		case x.Type().IsBoolean() && ir.IsConst(y, constant.Bool):
+			return nil, ir.BoolVal(y) == (n.Op() == ir.ONE), true
+		}
+	case ir.ONOT:
+		tests, failure, ok = presenceGuard(cond.(*ir.UnaryExpr).X, subject)
+		return tests, !failure, ok
+	case ir.OANDAND, ir.OOROR:
+		n := cond.(*ir.LogicalExpr)
+		tests, failure, ok = presenceGuard(n.X, subject)
+		if ok && failure == (n.Op() == ir.OOROR) {
+			return append(tests, n.Y), failure, true
+		}
 	}
-	if head != status || len(tests) != 0 && inverted != (cond.Op() == ir.OOROR) {
-		return nil, false, false
-	}
-	return tests, inverted, true
+	return nil, false, false
 }
 
 // A branch condition, assignment to a plain name or single return

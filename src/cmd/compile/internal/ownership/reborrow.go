@@ -9,7 +9,66 @@ import (
 	"cmd/compile/internal/typecheck"
 	"maps"
 	"math"
+	"slices"
 )
+
+// A reborrow starts in the coordinates of its immediate source.
+// A move gives the source an independent lifetime. Only a proven
+// borrow can extend the chain back to an earlier owner.
+type reborrow struct {
+	place             loan
+	needed, overlap   bool
+	exclusive, shared bool
+	reads             map[sharedRead]bool
+	first             *ir.Name  // first view copied from the owner
+	parent            *reborrow // immediate source of a pointer copy
+	writes            *borrowWrites
+}
+
+// A loan may reach its owner through several pointer copies. Project
+// its interval onto each earlier source once per live range. After
+// q := p and r := &q.a, a last use of r keeps p.a borrowed even when
+// q itself is dead. It does not keep p.b borrowed.
+type loanSource struct {
+	from  *reborrow
+	place loan
+}
+
+func (c *reborrow) sources(path map[*ir.Name]loanSource) map[*ir.Name]loanSource {
+	clear(path)
+	if c == nil || c.parent == nil {
+		return path
+	}
+	if path == nil {
+		path = make(map[*ir.Name]loanSource)
+	}
+	l := c.place
+	for c = c.parent; c != nil; c = c.parent {
+		l = l.relativeTo(c.place)
+		path[l.root] = loanSource{c, l}
+	}
+	return path
+}
+
+func (c *reborrow) observe(p *flowPoint, use flowAccess, l loan) {
+	if c.overlap || !use.intersects(l) {
+		return
+	}
+	if c.exclusive || !use.read && use.call == nil {
+		c.overlap = true
+		return
+	}
+	if w := c.writes; w != nil {
+		if w.readers == nil {
+			w.readers = make(map[*flowPoint]bool)
+		}
+		w.readers[p] = true
+	}
+	c.shared = true
+	if use.call != nil {
+		c.reads = addReads(c.reads, use.call, use.root)
+	}
+}
 
 // A pointer copy can borrow instead of transferring ownership when the
 // source is needed again and the copy never needs an independent owner.
@@ -17,14 +76,7 @@ import (
 // No changes to evaluation order or to the pointer representation are needed.
 func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	fn, owners, effects := ck.fn, ck.ownerSlots, ck.effects
-	type candidate struct {
-		place             loan
-		needed, overlap   bool
-		exclusive, shared bool
-		reads             map[sharedRead]bool
-		first             *ir.Name // first view copied from the owner
-	}
-	var copies map[*ir.Name]*candidate
+	var copies map[*ir.Name]*reborrow
 	for _, q := range fn.Dcl {
 		if owners != nil && owners.entries[q] {
 			continue
@@ -35,9 +87,9 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 		if as, ok := q.Defn.(*ir.AssignListStmt); ok && view(q.Type()) {
 			if call := viewTuple(as); call != nil {
 				if copies == nil {
-					copies = make(map[*ir.Name]*candidate)
+					copies = make(map[*ir.Name]*reborrow)
 				}
-				copies[q] = &candidate{place: whole(viewSource(call)), needed: true}
+				copies[q] = &reborrow{place: whole(viewSource(call)), needed: true}
 			}
 			continue
 		}
@@ -79,21 +131,46 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			continue
 		}
 		if copies == nil {
-			copies = make(map[*ir.Name]*candidate)
+			copies = make(map[*ir.Name]*reborrow)
 		}
 		// A projection or parameter never supplies an independent
 		// owner. For an ordinary copy, prefer a move at last use.
-		copies[q] = &candidate{place: place, needed: view(q.Type()) || pointerSlice(p.Type()) || p.Class == ir.PPARAM || def.Y.Op() == ir.OADDR || place.viaRelay}
+		copies[q] = &reborrow{place: place, needed: view(q.Type()) || pointerSlice(p.Type()) || p.Class == ir.PPARAM || def.Y.Op() == ir.OADDR || place.viaRelay}
 	}
 	if len(copies) == 0 {
 		return nil
 	}
+
+	// Record pointer copies and projections in declaration order.
+	// A short declaration can only copy an earlier binding.
+	type pointerCopy struct{ source, dest *ir.Name }
+	var chain []pointerCopy
+	g := flowGraph{valid: true}
 
 	// Inspect hidden operands and captures before rewriting any source
 	// statement. A retained address could survive the last visible read.
 	captured := make(map[*ir.Name]bool)
 	var scan func(n, parent, grand, outer ir.Node)
 	scan = func(n, parent, grand, outer ir.Node) {
+		// borrowSource has already checked that an address derived
+		// from a pointer is a fixed projection with no other operands.
+		// Record the declaration once, before visiting the source.
+		if as, ok := parent.(*ir.AssignStmt); ok && as.Def && as.Y == n && (n.Op() == ir.ONAME || n.Op() == ir.OADDR) {
+			if child, ok := as.X.(*ir.Name); ok && child.Defn == as && copies[child] != nil {
+				src := copies[child].place.root
+				if pointer(src.Type()) && copies[src] != nil {
+					// A shared definition would splice the same stores
+					// into the chain twice.
+					if copies[child].parent != nil || child == src {
+						g.valid = false
+						return
+					}
+					copies[child].parent = copies[src]
+					chain = append(chain, pointerCopy{src, child})
+					return
+				}
+			}
+		}
 		switch n := n.(type) {
 		case *ir.ClosureExpr:
 			for _, v := range n.Func.ClosureVars {
@@ -113,6 +190,8 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 				case parent != n.Defn && parent.Op() != ir.ODCL && !scalarRead(parent, grand):
 					if call := readCall(n, parent); call != nil {
 						c.reads = addReads(c.reads, call, n)
+					} else if pointer(n.Type()) && scalarStore(parent, grand) {
+						g.recordStore(grand, c)
 					} else {
 						c.exclusive = true
 					}
@@ -126,7 +205,10 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 		scan(stmt, nil, nil, nil)
 	}
 
-	g := flowGraph{uses: make(map[*ir.Name][]*flowPoint), valid: true}
+	if !g.valid {
+		return nil
+	}
+	g.uses = make(map[*ir.Name][]*flowPoint)
 	if owners != nil {
 		g.drops = owners.drops
 	}
@@ -137,6 +219,25 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			continue
 		}
 		g.uses[q], g.uses[p] = nil, nil
+	}
+	// Propagate escapes and writes towards each source before solving
+	// liveness. A second child can rule out a previously eligible parent,
+	// so refresh the parent links after this pass.
+	for _, edge := range slices.Backward(chain) {
+		src, dst := copies[edge.source], copies[edge.dest]
+		if dst == nil {
+			delete(copies, edge.source)
+		} else if src != nil {
+			src.exclusive = src.exclusive || dst.exclusive
+			if w := dst.writes; w != nil {
+				src.addStores(w.first, w.last)
+			}
+		}
+	}
+	for _, edge := range chain {
+		if dst := copies[edge.dest]; dst != nil {
+			dst.parent = copies[edge.source]
+		}
 	}
 	if len(copies) == 0 {
 		return nil
@@ -149,8 +250,8 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	// Resolve each projection once. The source of a short declaration
 	// cannot refer to its own new binding. Header copies and projected
 	// intervals all use the same coordinates as the backing allocation.
-	var resolve func(*ir.Name) *candidate
-	resolve = func(x *ir.Name) *candidate {
+	var resolve func(*ir.Name) *reborrow
+	resolve = func(x *ir.Name) *reborrow {
 		c := copies[x]
 		if c.first == nil {
 			c.first = x
@@ -183,6 +284,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	// Replacing the original slot invalidates the entire generation.
 	// The defining copy itself is the one permitted access to the root.
 	var single map[*ir.AssignStmt]bool
+	var path map[*ir.Name]loanSource
 	for x, uses := range g.uses {
 		alias := copies[x]
 		if view(x.Type()) {
@@ -198,24 +300,25 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			}
 			continue
 		}
+		// The lifetime of each copy must fit inside the lifetime of
+		// every loan that supplied it. Check the same flow point
+		// against each source without copying sets of live points.
+		path = alias.sources(path)
 		check := func(p *flowPoint) {
-			if alias == nil || p.def == x || alias.overlap {
+			if alias == nil || p.def == x {
 				return
 			}
 			for _, use := range p.uses {
+				if use.root == x {
+					continue
+				}
 				if src := copies[use.root]; src != nil && src.first != nil {
 					use.loan = use.loan.relativeTo(src.place)
 				}
-				if use.root != alias.place.root || !use.intersects(alias.place) {
-					continue
-				}
-				if alias.exclusive || !use.read && use.call == nil {
-					alias.overlap = true
-					return
-				}
-				alias.shared = true
-				if use.call != nil {
-					alias.reads = addReads(alias.reads, use.call, use.root)
+				if use.root == alias.place.root {
+					alias.observe(p, use, alias.place)
+				} else if src, ok := path[use.root]; ok {
+					src.from.observe(p, use, src.place)
 				}
 			}
 		}
@@ -228,6 +331,25 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			}
 			check(p)
 		})
+	}
+	var paths borrowPaths
+	for x, c := range copies {
+		if c.writes != nil && !c.overlap {
+			c.overlap = paths.conflict(x, c.writes)
+		}
+	}
+
+	// Decide each source before its copies. A child of a borrow cannot
+	// move the allocation. It inherits the source interval and any
+	// obligation to prove its calls read-only. A child of a move
+	// starts at the new owner instead.
+	for _, edge := range chain {
+		src, dst := copies[edge.source], copies[edge.dest]
+		if src != nil && dst != nil && src.needed && !src.overlap {
+			dst.needed = true
+			dst.place = dst.place.relativeTo(src.place)
+			dst.shared = dst.shared || src.shared
+		}
 	}
 	var loans map[*ir.Name]loan
 	for q, c := range copies {

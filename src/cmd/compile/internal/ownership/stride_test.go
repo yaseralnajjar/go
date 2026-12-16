@@ -126,7 +126,7 @@ func Read()int{a:=make([]int,6);return leaf.Expand(a,[]int{1,2})}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const proof = summaryPrefix + "\x02\x12\x03\x02"
+	proof := summaryPrefix + "\x02\x12\x03\x02"
 	if bytes.Count(data, []byte(proof)) != 1 {
 		t.Fatal("missing unique writer stride")
 	}

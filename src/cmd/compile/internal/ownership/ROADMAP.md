@@ -6,7 +6,7 @@
 
 Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
 
-| Area | Available in v125 | Required for wider use |
+| Area | Available in v132 | Required for wider use |
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
@@ -81,6 +81,14 @@ The [Linux CI run for v88](https://github.com/yaseralnajjar/go/actions/runs/4980
 The [initial CI run for v96](https://github.com/yaseralnajjar/go/actions/runs/49823194370) passed bootstrap and binary comparison, then hit the 40-minute package deadline during `TestOwnershipDispatch/reuse_descriptor`. [c48c5675](https://github.com/yaseralnajjar/go/commit/c48c5675501a52a3673bf37ecedb9fb6762d714b) runs the ownership package separately under the same test name. The [rerun](https://github.com/yaseralnajjar/go/actions/runs/49838336903) with the same compiler and runtime passed bootstrap, binary comparisons, the benchmark corpus and the full distribution tests with an independent timeout for the ownership suite.
 
 The [Linux CI run for v116](https://github.com/yaseralnajjar/go/actions/runs/49876108458) on [3681a704](https://github.com/yaseralnajjar/go/commit/3681a70429178d515413e4e755ae7b81ff6299ea) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+The [Linux CI run for v125](https://github.com/yaseralnajjar/go/actions/runs/49901157678) on [58070ce5](https://github.com/yaseralnajjar/go/commit/58070ce503755c7ee48d64b075245bff1f17627b) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+**Ownership archive v132.** A [pointer copy](CHECKING.md#copies-of-a-borrowed-pointer) can continue an earlier borrow through its own last use. A field or array element keeps only the corresponding part of the original object borrowed when the intermediate names die. The [control-flow check](borrowstore.go) distinguishes a read and a write on mutually exclusive paths from a loop that reaches both during one loan. The compiler retains the ordinary move when the source is no longer needed.
+
+[Runtime traces](pointercopy_linux_amd64_test.go) follow separate generations across replacement, return and panic. A [stream of 32,768 records](testdata/bench/loanstream/main.go) combines channel transfer, field borrowing and a conditional write. Its consumer checks the received pointer only on a successful delivery. The [same analysis](logical.go) checks short-circuit conditions around map lookups.
+
+Versions 126 through 131 were development builds. Tests initially wrote the archive version as a UTF-8 code point instead of the required single byte. After a workspace restart, each compiler profile retained 1,157 completed top-level ownership tests and ran the remaining 680, including every affected archive test, with the corrected fixtures. The combined results covered 11,665 passing tests and subtests per profile without skips. Four fuzz targets completed 500,000 inputs each during development. All 229 checked benchmarks ran at four GOAMD64 levels. The 916 ordinary executables matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v132-results.json) accepted 176 of 177 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v125.** A [pointer receive](receiveexpr.go) can replace an existing owner, including in a winning select case. A simultaneous assignment can mix receives and calls with stable scalar arguments. Each result gets its own cleanup slot while later operands run. [Allocation traces](refill_linux_amd64_test.go) cover early failure and rollback. A [separate check](cleanupaudit.go) matches each exit sequence to its pending cleanup obligations.
 

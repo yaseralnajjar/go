@@ -168,22 +168,17 @@ func entryRead(cond *ir.IfStmt) *entryLoan {
 	var value, lookup ir.Node
 	switch as := init.(type) {
 	case *ir.AssignStmt:
-		guard, tests := guardHead(cond.Cond)
-		test, ok := guard.(*ir.BinaryExpr)
-		if !as.Def || !ok || len(test.Init()) != 0 || test.Op() != ir.ONE && test.Op() != ir.OEQ || test.X != as.X || !ir.IsNil(test.Y) || len(test.Y.Init()) != 0 {
+		tests, inverted, ok := presenceGuard(cond.Cond, as.X)
+		if !as.Def || !ok {
 			return nil
 		}
-		l.tests = tests
-		l.inverted = test.Op() == ir.OEQ
-		if len(tests) != 0 && l.inverted != (cond.Cond.Op() == ir.OOROR) {
-			return nil
-		}
+		l.tests, l.inverted = tests, inverted
 		value, lookup = as.X, as.Y
 	case *ir.AssignListStmt:
 		if !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
 			return nil
 		}
-		tests, inverted, ok := statusGuard(cond.Cond, as.Lhs[1])
+		tests, inverted, ok := presenceGuard(cond.Cond, as.Lhs[1])
 		if !ok {
 			return nil
 		}

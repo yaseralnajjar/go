@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"slices"
 	"testing"
 
 	"cmd/compile/internal/ir"
@@ -47,7 +48,7 @@ func FuzzStatusGuard(f *testing.F) {
 				}
 			}
 		}
-		_, inverted, ok := statusGuard(test, status)
+		_, inverted, ok := presenceGuard(test, status)
 		if !ok {
 			return
 		}
@@ -72,6 +73,66 @@ func FuzzStatusGuard(f *testing.F) {
 		}
 		if eval(test) != inverted {
 			t.Fatalf("failure takes successful edge, input %x", input)
+		}
+	})
+}
+
+// The absence of an entry supplies either nil or false. Compare every
+// intermediate result with a direct evaluation on that input. Once an
+// operand would execute on failure, no enclosing test can undo it.
+func FuzzPresenceGuard(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("test.presence", "presence")
+	status := ir.NewNameAt(pos, pkg.Lookup("ok"), types.Types[types.TBOOL])
+	ptr := ir.NewNameAt(pos, pkg.Lookup("p"), types.NewPtr(types.Types[types.TINT]))
+	f.Add(byte(0), []byte{0, 2, 1, 2, 0})
+	f.Add(byte(3), []byte{1, 2, 0})
+	f.Add(byte(6), []byte{0, 1})
+	f.Add(byte(15), []byte{1, 3})
+	f.Fuzz(func(t *testing.T, mode byte, data []byte) {
+		subject, other, match := status, ir.NewBool(pos, mode&8 != 0), mode&8 == 0
+		if mode&1 != 0 {
+			subject, other, match = ptr, ir.NewNilExpr(pos, ptr.Type()), true
+		}
+		var left, right ir.Node = subject, other
+		if mode&2 != 0 {
+			left, right = right, left
+		}
+		op := ir.OEQ
+		if mode&4 != 0 {
+			op = ir.ONE
+			match = !match
+		}
+		var test ir.Node = ir.NewBinaryExpr(pos, op, left, right)
+		var want ir.Nodes
+		safe := true
+		for _, b := range data[:min(len(data), 40)] {
+			if b%4 == 2 {
+				test = ir.NewUnaryExpr(pos, ir.ONOT, test)
+				match = !match
+				continue
+			}
+			read := ir.NewNameAt(pos, pkg.Lookup("read"), status.Type())
+			want.Append(read)
+			if b%4 == 3 {
+				test = ir.NewLogicalExpr(pos, ir.OANDAND, read, test)
+				safe = false
+			} else if b%4 == 0 {
+				test = ir.NewLogicalExpr(pos, ir.OANDAND, test, read)
+				if match {
+					safe = false
+				}
+			} else {
+				test = ir.NewLogicalExpr(pos, ir.OOROR, test, read)
+				if !match {
+					safe = false
+				}
+			}
+		}
+		got, failure, ok := presenceGuard(test, subject)
+		if ok != safe || ok && (failure != match || !slices.Equal(got, want)) {
+			t.Fatalf("mode %d input %x: accepted %t, failure %t, terms %d; want %t, %t, %d", mode, data, ok, failure, len(got), safe, match, len(want))
 		}
 	})
 }

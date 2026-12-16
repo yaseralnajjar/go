@@ -115,7 +115,7 @@ func Put(p []uint64,v uint64)[]uint64{return append(p,1,2,v)}`)
 	write(t, dir, "use.go", `package use
 import "leaf"
 func last()uint64{var b []uint64;b=leaf.Put(b,3);if len(b)==3{return b[2]};return 0}`)
-	const proof = summaryPrefix + "\x02\x0c\x03\x00"
+	proof := summaryPrefix + "\x02\x0c\x03\x00"
 	checkWriterArchive(t, dir, proof, []writerArchiveCase{
 		{"valid", proof, ""},
 		{"zero", summaryPrefix + "\x02\x0c\x00\x00", "invalid append writer width"},
@@ -136,8 +136,8 @@ func Put(p []byte,v uint64,neg bool,base int)[]byte{
 	write(t, dir, "use.go", `package use
 import "leaf"
 func last()int{var b []byte;b=leaf.Put(b,3,true,36);return len(b)}`)
-	const tag = summaryPrefix + "\x04\x14"
-	const proof = tag + "\x03\x02\x24\x02\x00"
+	tag := summaryPrefix + "\x04\x14"
+	proof := tag + "\x03\x02\x24\x02\x00"
 	checkWriterArchive(t, dir, proof, []writerArchiveCase{
 		{"valid", proof, ""},
 		{"slice", tag + "\x00\x02\x24\x02\x00", "invalid append writer signature"},

@@ -83,8 +83,8 @@ func TestIntervalRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const head = summaryPrefix + "\x02\x07"
-	const proof = head + "\x01\x02\x80\x04\x00"
+	head := summaryPrefix + "\x02\x07"
+	proof := head + "\x01\x02\x80\x04\x00"
 	if bytes.Count(data, []byte(proof)) != 1 {
 		t.Fatal("missing unique interval")
 	}

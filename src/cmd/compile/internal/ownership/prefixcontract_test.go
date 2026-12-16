@@ -95,7 +95,7 @@ func TestPrefixArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const proof = summaryPrefix + "\x01\x04\x02\x00\x01"
+	proof := summaryPrefix + "\x01\x04\x02\x00\x01"
 	if bytes.Count(archive, []byte(proof)) != 1 {
 		t.Fatal("missing unique minimum length record")
 	}
@@ -236,7 +236,7 @@ func Read()uint16{p:=leaf.Decode([]byte{0,1,2,3,4,5});return p.End}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const proof = summaryPrefix + "\x01\x11\x06\x00\x01"
+	proof := summaryPrefix + "\x01\x11\x06\x00\x01"
 	if bytes.Count(data, []byte(proof)) != 1 {
 		t.Fatal("missing unique owner prefix")
 	}

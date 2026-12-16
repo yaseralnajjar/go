@@ -45,7 +45,7 @@ func TestSummaryCheckedBodies(t *testing.T) {
 }
 
 func TestSummary(t *testing.T) {
-	const prefix = summaryMagic + string(rune(objabi.OwnershipVersion))
+	prefix := summaryMagic + string([]byte{objabi.OwnershipVersion})
 	for _, arity := range []int{1, 7, 8, 9, 16, 17, 127, 128, 129} {
 		mask := make([]byte, (arity+7)/8)
 		mask[0] = 1
