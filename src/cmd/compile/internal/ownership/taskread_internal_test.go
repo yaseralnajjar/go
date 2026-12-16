@@ -28,6 +28,7 @@ func FuzzTaskProjection(f *testing.F) {
 		fields = append(fields, types.NewField(pos, pkg.LookupNum("F", i), word))
 	}
 	ptr := types.NewPtr(types.NewStruct(fields))
+	types.CalcSize(ptr.Elem())
 	sig := types.NewSignature(nil, nil, nil)
 	task := ir.NewFunc(pos, pos, pkg.Lookup("task"), sig)
 	root := ir.NewNameAt(pos, pkg.Lookup("p"), ptr)
@@ -112,6 +113,109 @@ func FuzzTaskProjection(f *testing.F) {
 			if !found {
 				t.Fatal("missing parameter")
 			}
+		}
+	})
+}
+
+// Repeated array elements share a field declaration. Each distinct
+// combination of element and field must have its own scalar parameter.
+// An invalid intermediate node must prevent lifting the entire task.
+func FuzzTaskArray(f *testing.F) {
+	initReleaseTestTypes()
+	old := types.LocalPkg
+	defer func() { types.LocalPkg = old }()
+	pkg := types.NewPkg("task.array", "array")
+	types.LocalPkg = pkg
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	row := types.NewStruct([]*types.Field{
+		types.NewField(pos, pkg.Lookup("Tag"), types.Types[types.TUINT8]),
+		types.NewField(pos, pkg.Lookup("X"), word),
+		types.NewField(pos, pkg.Lookup("Y"), word),
+	})
+	array := types.NewArray(row, 4)
+	types.CalcSize(array)
+	task := ir.NewFunc(pos, pos, pkg.Lookup("task"), types.NewSignature(nil, nil, nil))
+	root := ir.NewNameAt(pos, pkg.Lookup("p"), types.NewPtr(array))
+	root.Class = ir.PAUTO
+	v := ir.NewClosureVar(pos, task, root)
+	dst := ir.NewNameAt(pos, pkg.Lookup("dst"), word)
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 0, 1})
+	f.Add([]byte{3, 11})
+	f.Add([]byte{4, 19})
+	f.Fuzz(func(t *testing.T, seq []byte) {
+		if len(seq) > 24 {
+			return
+		}
+		task.Body = nil
+		valid := len(seq) > 0
+		var reads []*ir.SelectorExpr
+		for _, code := range seq {
+			field := row.Field(1 + int(code&1))
+			base := ir.NewStarExpr(pos, v)
+			base.SetType(array)
+			base.SetTypecheck(1)
+			idx := ir.NewIndexExpr(pos, base, ir.NewInt(pos, int64(code>>1&3)))
+			idx.SetType(row)
+			idx.SetTypecheck(1)
+			x := ir.NewSelectorExpr(pos, ir.ODOT, idx, field.Sym)
+			x.Selection = field
+			x.SetType(word)
+			x.SetTypecheck(1)
+			reads = append(reads, x)
+			stmt := ir.NewAssignStmt(pos, dst, x)
+			switch code >> 3 & 7 {
+			case 0:
+				task.Body.Append(stmt)
+				continue
+			case 1:
+				idx.Index = ir.NewInt(pos, 4)
+			case 2:
+				idx.Index = dst
+			case 3:
+				idx.RType = dst
+			case 4:
+				base.SetInit(ir.Nodes{ir.NewAssignStmt(pos, dst, dst)})
+			case 5:
+				x.Prealloc = dst
+			case 6:
+				idx.SetInit(ir.Nodes{ir.NewAssignStmt(pos, dst, dst)})
+			case 7:
+				stmt = ir.NewAssignStmt(pos, x, dst)
+			}
+			valid = false
+			task.Body.Append(stmt)
+		}
+		var c taskChecks
+		var values workerParams
+		params := make(map[ir.Node]*ir.Name)
+		if c.captureReads(task, v, 0, &values, params) != valid {
+			t.Fatalf("wrong admission for %x", seq)
+		}
+		if !valid {
+			return
+		}
+		seen := make(map[byte]*ir.Name)
+		for i, x := range reads {
+			key := seq[i] & 7
+			if seen[key] == nil {
+				k := len(seen)
+				if k >= len(values.args) {
+					t.Fatal("collapsed distinct elements")
+				}
+				arg := values.args[k].(*ir.SelectorExpr)
+				idx := arg.X.(*ir.IndexExpr)
+				if arg.Selection != x.Selection || idx == x.X || bound(idx.Index, -1) != int64(key>>1) || idx.X.(*ir.StarExpr).X != root || c.loads[arg] != task {
+					t.Fatal("wrong array element or field")
+				}
+				seen[key] = values.decls[k]
+			}
+			if params[x] != seen[key] || x.X.(*ir.IndexExpr).X.(*ir.StarExpr).X != v {
+				t.Fatal("changed source or misrouted use")
+			}
+		}
+		if len(seen) != len(values.args) {
+			t.Fatal("duplicated load")
 		}
 	})
 }

@@ -113,6 +113,13 @@ func (g *flowGraph) access(p *flowPoint, use flowAccess) {
 
 func (p *flowPoint) accessedPlace(x *ir.Name, parent ir.Node) loan {
 	l := whole(x)
+	// A verified getter only forms the returned address. Keep the
+	// access narrow when another field is borrowed across the call.
+	if fn := fieldGetter(parent); fn != nil {
+		if r := fieldResultLoan(parent.(*ir.CallExpr), fn); r.root == x {
+			return r
+		}
+	}
 	// Record the base separately so the traversal still visits every
 	// operation in a nonconstant index, including reads through aliases.
 	if idx, ok := parent.(*ir.IndexExpr); ok && idx.X == x && idx.Op() == ir.OINDEX && idx.RType == nil && view(x.Type()) {
@@ -195,9 +202,9 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 			}
 			return false
 		}
-		// A constant scalar projection contains exactly one name and no
+		// A fixed projection contains exactly one name and no
 		// hidden effects. Unknown indices require the full operand walk.
-		if l := scalarPlace(n); l.root != nil {
+		if l := fixedPlace(n); l.root != nil {
 			g.access(p, flowAccess{loan: l, read: scalarRead(n, parent)})
 			return false
 		}
@@ -238,15 +245,26 @@ func scalarProjection(n ir.Node) bool {
 	return false
 }
 
+// Only a pointer-free local can supply a stack region. OuterValue
+// stops at a dereference or slice index, both of which designate
+// separate storage. The selection pass also checks lexical containment.
+func stackPlaceRoot(n ir.Node) *ir.Name {
+	x, ok := ir.OuterValue(n).(*ir.Name)
+	if !ok || x.Class != ir.PAUTO || x.AutoTemp() || x.IsClosureVar() || x.Type().HasShape() || !packageField(x.Type()) {
+		return nil
+	}
+	return x
+}
+
 // Resolve field and constant array or slice projections to one root
 // and a byte interval. Refuse pointer chasing, dynamic offsets and nodes
 // with additional operands. The checker independently recomputes the
 // interval while proving the root live at the borrow.
-func scalarPlace(n ir.Node) loan {
-	if n.Op() != ir.ODOT && n.Op() != ir.ODOTPTR && n.Op() != ir.OINDEX || !scalar(n.Type()) {
+func fixedPlace(n ir.Node) loan {
+	if n.Op() != ir.ODOT && n.Op() != ir.ODOTPTR && n.Op() != ir.OINDEX || !packageField(n.Type()) {
 		return loan{}
 	}
-	return projectionRange(n, nil)
+	return projectionRange(n, stackPlaceRoot(n))
 }
 
 // A supplied local is a value capture or a fixed stack slot. For a
@@ -289,7 +307,7 @@ func projectionRange(n ir.Node, local *ir.Name) loan {
 }
 
 func (a flowAccess) intersects(b loan) bool {
-	return a.loan.overlapsFields(b, a.fields)
+	return a.loan.overlapsFields(b, a.root, a.fields)
 }
 
 // In a single indexed replacement the index and RHS are

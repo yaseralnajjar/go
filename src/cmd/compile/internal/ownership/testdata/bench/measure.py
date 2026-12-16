@@ -30,7 +30,7 @@ def execute(argv):
     return elapsed, peak, cpu
 
 
-def run_once(argv, *, sample=False, sampler_cpu=None):
+def run_once(argv, *, sample=False, sampler_cpu=None, breakdown=False):
     # Never poll the process during a timing run. In particular, polling
     # at a fixed interval quantizes the latency of short-lived binaries.
     args = list(map(str, argv))
@@ -39,7 +39,7 @@ def run_once(argv, *, sample=False, sampler_cpu=None):
     pid = os.posix_spawn(args[0], args, os.environ, file_actions=actions)
     try:
         if sample:
-            peak = sample_peak(pid, sampler_cpu)
+            peak = sample_peak(pid, sampler_cpu, resident_breakdown if breakdown else resident_peak)
     finally:
         _, code, usage = os.wait4(pid, 0)
     elapsed = time.perf_counter() - start
@@ -51,25 +51,30 @@ def run_once(argv, *, sample=False, sampler_cpu=None):
     return elapsed, usage.ru_utime + usage.ru_stime
 
 
-def sample_peak(pid, cpu):
+def sample_peak(pid, cpu, observe):
     # Inherit the requested workload affinity at spawn. Move only the
     # observer, otherwise a short run may finish before we get a timeslice.
     if cpu is None:
-        return resident_peak(pid)
+        return observe(pid)
     original = os.sched_getaffinity(0)
     os.sched_setaffinity(0, {cpu})
     try:
-        return resident_peak(pid)
+        return observe(pid)
     finally:
         os.sched_setaffinity(0, original)
 
 
 def resident_peak(pid):
+    return resident_breakdown(pid)[0]
+
+
+def resident_breakdown(pid):
     # wait4 can include the Python parent's pre-exec RSS. Read the child's
     # page accounting after exec on a separate run. An exited child cannot
     # have its PID reused before we reap it. A missing sample is not zero.
     path = Path(f"/proc/{pid}/smaps_rollup")
     peak = 0
+    anonymous = None
     while True:
         try:
             data = path.read_text()
@@ -77,14 +82,24 @@ def resident_peak(pid):
             break
         if not data:
             break
+        # Keep both counters from the same sample. Anonymous bytes
+        # include stacks and allocator pages and are not a live heap size.
+        rss = anon = None
         for line in data.splitlines():
             if line.startswith("Rss:"):
-                peak = max(peak, int(line.split()[1]))
-                break
-        else:
+                rss = int(line.split()[1])
+            elif line.startswith("Anonymous:"):
+                anon = int(line.split()[1])
+        if rss is None:
             raise RuntimeError(f"no RSS in {path}")
+        if rss > peak:
+            peak, anonymous = rss, anon
         time.sleep(0.0001)
-    return peak or None
+    if anonymous is None:
+        return peak or None, None, None
+    if not 0 <= anonymous <= peak:
+        raise RuntimeError(f"invalid anonymous RSS in {path}")
+    return peak, anonymous, peak - anonymous
 
 
 def memory_stats(values):
@@ -134,6 +149,8 @@ WORKLOADS = (
     ("printrows", 1024),
     ("small", 1_000_000),
     ("replace", 1_000_000),
+    ("nestedborrow", 1_000_000),
+    ("fieldreturn", 1_000_000),
     ("borrowflow", 1_000_000),
     ("choose", 16_000_001),
     ("atomic", 4 * 1024 * 1024),
@@ -254,6 +271,7 @@ WORKLOADS = (
     ("postjoin", 129 * 64),
     ("taskbatch", 4097),
     ("taskfields", 4097),
+    ("taskmatrix", 4097),
     ("batchjoin", 192 * 65536),
     ("helperbatch", 96 * (1 << 20)),
     ("wideselect", 6 * 16384),
@@ -576,8 +594,8 @@ def measure(tools, source, samples, count, *, sampler_cpu=None):
         for i in range(min(samples, RSS_RUNS)):
             for mode in run_order(tools, i):
                 if qualify:
-                    memory[mode]["compiler"].append(sample(compiles[mode]))
-                    memory[mode]["linker"].append(sample(links[mode]))
+                    memory[mode]["compiler"].append(sample(compiles[mode], breakdown=True))
+                    memory[mode]["linker"].append(sample(links[mode], breakdown=True))
                 memory[mode]["process"].append(sample([directory / mode]))
         for mode, data in runs.items():
             compiled, linked, latency, cpu = zip(*data)
@@ -598,7 +616,12 @@ def measure(tools, source, samples, count, *, sampler_cpu=None):
                 report[mode]["executable_sha256"] = hashlib.sha256((directory / mode).read_bytes()).hexdigest()
                 for phase, observations in (("compiler", compiled), ("linker", linked)):
                     seconds, used = zip(*observations)
-                    peak, observed = memory_stats(memory[mode][phase])
+                    totals, anonymous, other = zip(*memory[mode][phase])
+                    peak, observed = memory_stats(totals)
+                    anon, split = memory_stats(anonymous)
+                    report[mode][phase + "_anonymous_kib_at_peak_median"] = anon
+                    report[mode][phase + "_other_kib_at_peak_median"] = memory_stats(other)[0]
+                    report[mode][phase + "_breakdown_runs"] = split
                     report[mode][phase + "_ms_median"] = round(1000 * median(seconds), 2)
                     report[mode][phase + "_cpu_ms_median"] = round(1000 * median(used), 2)
                     report[mode][phase + "_peak_kib_median"] = peak

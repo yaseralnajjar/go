@@ -35,7 +35,7 @@ func frameBindings(fn *ir.Func) map[*ir.Name]*ir.AssignStmt {
 				return
 			}
 			hasSlice = true
-		} else if !p.Type().IsPtr() || relaySource(call) != nil {
+		} else if !p.Type().IsPtr() || relaySource(call) != nil || fieldGetter(call) != nil {
 			return
 		}
 		if defs == nil {

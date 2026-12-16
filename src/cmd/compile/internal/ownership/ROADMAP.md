@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v77 | Required for wider use |
+| Area | Available in v79 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -51,6 +51,18 @@ The [Linux CI run for v74](https://github.com/yaseralnajjar/go/actions/runs/4971
 The [Linux CI run for v75](https://github.com/yaseralnajjar/go/actions/runs/49726688777) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [2dc0ab44](https://github.com/yaseralnajjar/go/commit/2dc0ab4468d4fcf3b74ab5c5be1303d41cd48d82). Later revisions require their own runs.
 
 The [Linux CI run for v76](https://github.com/yaseralnajjar/go/actions/runs/49737538713) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [22f91363](https://github.com/yaseralnajjar/go/commit/22f91363ee573f209c44e2240107b69401f94e64). Later revisions require their own runs.
+
+The [Linux CI run for v77](https://github.com/yaseralnajjar/go/actions/runs/49750957693) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [acadff19](https://github.com/yaseralnajjar/go/commit/acadff19fcbc0802d014f64d5c3e73f83478b4dd). Later revisions require their own runs.
+
+**Ownership archive v79.** A [local pointer](localborrow.go) can borrow a substructure or array element. The [control-flow analysis](joinloan.go) keeps overlapping stack borrows together across branches and loops. Binding a variable index requires a bounds proof and reserves the containing array for conflict checks. The [reverse check](joinloanaudit.go) follows uses to their possible sources. Escape analysis must preserve the root, byte interval and original index. A [method](receiver.go) can use one field of a nested receiver while another argument borrows a different field.
+
+For an [immediately joined task](taskread.go), the parent can supply fixed scalar projections of arrays and nested records, including reads through a fixed local pointer. The [allocation test](ledger_linux_amd64_test.go) checks 4,097 results with the same storage bound as the direct-field workload. Neither a mutable reference across goroutines nor a general-purpose shared heap is supported.
+
+A [field getter](fieldresult.go) can return a fixed subobject of its only pointer parameter. A result borrowed at offset zero still carries no release obligation. The [archive checks](fieldresult_internal_test.go) require an actual subobject of the declared result type. Changing which field is returned [invalidates existing callers](importrelay_test.go). In a caller the same interval participates in direct argument checks, last-use analysis and branch or loop selection.
+
+[Mapping traces](fieldresult_linux_amd64_test.go) check the lifetime of a 16 KiB array across replacement, deferred reads, loop exits, recovery and worker cancellation. The source must be a named live owner or pointer parameter. General returned references, arbitrary accessor bodies and dynamically selected offsets remain outside this contract.
+
+Version 78 was a development build for the local analysis and task changes. Both compiler profiles of v79 passed 10,038 tests and subtests without skips. All 212 checked benchmarks ran at four GOAMD64 levels. The 848 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v79-results.json) accepted 166 of 167 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v77.** The [checked os package](../../../../os/ownership_linux_amd64.go) supplies arguments and read-only environment lookups. Its reachable tables borrow startup bytes until every worker has stopped. The [lifetime tests](processenv_linux_amd64_test.go) check the exact mapping pairs for arguments, environment, both or neither. [Local views](texttable.go) can borrow package string tables through chains of fresh declarations. A [string map](stringkey_linux_amd64_test.go) can retain the bytes of a direct indexed read for the life of an entry. Address-taking, mutations, unproved bounds and escaping headers remain rejected.
 

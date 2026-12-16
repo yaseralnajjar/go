@@ -440,6 +440,10 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		return
 	}
 	summary, certified := typecheck.Target.OwnershipSummaries[fn]
+	if summary.Result == fieldResult {
+		reject(n, "a returned field requires a borrow of a live owner")
+		return
+	}
 	if summary.FrozenRow && c.effects.lookups[n].stmt == nil {
 		reject(n, "frozen table lookup requires a guarded direct call")
 		return
@@ -595,14 +599,8 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			continue
 		}
 		arg := argument{loan: l, at: a}
-		if method && i == 0 && len(summary.ReceiverFields) != 0 && l == whole(l.root) {
-			t := l.root.Type()
-			if t.IsPtr() {
-				t = t.Elem()
-			}
-			if types.Identical(t, fn.Type().Recv().Type.Elem()) {
-				arg.fields = summary.ReceiverFields
-			}
+		if method && i == 0 && len(summary.ReceiverFields) != 0 && types.Identical(a.Type(), fn.Type().Recv().Type) {
+			arg.fields = summary.ReceiverFields
 		}
 		// A certified imported borrow cannot introduce a write into a
 		// wrapper. Keep it in the overlap check against other arguments.
@@ -662,6 +660,9 @@ func (c *checker) borrowAt(a, at ir.Node) loan {
 	}
 	switch n := a.(type) {
 	case *ir.CallExpr:
+		if fn := fieldGetter(n); fn != nil {
+			return c.fieldBorrow(n, fn)
+		}
 		if relaySource(n) != nil {
 			return c.call(n, false)
 		}
@@ -715,7 +716,7 @@ func (c *checker) borrowAt(a, at ir.Node) loan {
 				return l
 			}
 			if b := c.localBorrows[n]; b.Hi != 0 && b.Root == x {
-				return loan{root: x, lo: b.Lo, hi: b.Hi}
+				return stackLoan(b.OwnershipSlotBorrow)
 			}
 			return whole(x)
 		}

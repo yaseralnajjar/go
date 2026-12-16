@@ -606,8 +606,16 @@ func main(){
 // One large parent allocation serves all batches. It stays live until
 // the last result has been consumed, including the final short batch.
 func TestTaskOwnerLedger(t *testing.T) {
+	for _, name := range []string{"taskfields", "taskmatrix"} {
+		t.Run(name, func(t *testing.T) { testTaskOwnerLedger(t, name) })
+	}
+}
+
+// Both transforms keep 2050 words alive until the final batch joins.
+// Only scalar arguments should cross into the tasks.
+func testTaskOwnerLedger(t *testing.T, name string) {
 	dir := setup(t)
-	src, err := os.ReadFile(filepath.Join("testdata", "bench", "taskfields", "main.go"))
+	src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
 	if err != nil {
 		t.Fatal(err)
 	}

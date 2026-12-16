@@ -86,11 +86,52 @@ func TestLocalPointerSource(t *testing.T) {
 	if !ok || b.Root != root || b.Lo != 12 || b.Hi != 14 {
 		t.Fatalf("bad range [%d,%d)", b.Lo, b.Hi)
 	}
+	addr.Prealloc = p
+	if joinedSource(addr).root != nil {
+		t.Fatal("accepted a preallocated address as an ordinary borrow")
+	}
+	addr.Prealloc = nil
 	inner.Index = ir.NewInt(pos, 3)
 	c, ok := localPointerSource(fn, def)
 	if !ok || c.Lo != 14 || c.Hi != 16 || c.Lo != b.Hi {
 		t.Fatal("failed to distinguish adjacent elements")
 	}
+	index := ir.NewNameAt(pos, pkg.Lookup("i"), types.Types[types.TINT])
+	index.Class, index.Curfn = ir.PAUTO, fn
+	inner.Index = index
+	d, ok := localPointerSource(fn, def)
+	if !ok || d.Root != root || d.Lo != 8 || d.Hi != 16 || d.Index != index {
+		t.Fatal("variable index must borrow the complete inner array")
+	}
+	frozen := joinedSlot(addr)
+	if frozen != d.OwnershipSlotBorrow || joinedSource(addr) != stackLoan(frozen) {
+		t.Fatal("inconsistent selection and local borrow regions")
+	}
+	other := ir.NewNameAt(pos, pkg.Lookup("j"), index.Type())
+	other.Class, other.Curfn = ir.PAUTO, fn
+	inner.Index = other
+	if joinedSlot(addr) == frozen || joinedSource(addr) != stackLoan(frozen) {
+		t.Fatal("changing an index must change its identity but not its overlap interval")
+	}
+	inner.Index = index
+	index.SetAddrtaken(true)
+	if joinedSource(addr).root != nil {
+		t.Fatal("selected through an address-taken index")
+	}
+	if _, ok := localPointerSource(fn, def); ok {
+		t.Fatal("accepted an address-taken index")
+	}
+	index.SetAddrtaken(false)
+	outer.Index = index
+	if _, ok := localPointerSource(fn, def); ok {
+		t.Fatal("accepted a second variable projection")
+	}
+	outer.Index = ir.NewInt(pos, 1)
+	inner.RType = index
+	if _, ok := localPointerSource(fn, def); ok {
+		t.Fatal("accepted a hidden type operand")
+	}
+	inner.RType = nil
 	for _, i := range []int64{-1, 4, 1 << 62} {
 		inner.Index = ir.NewInt(pos, i)
 		if _, ok := localPointerSource(fn, def); ok {

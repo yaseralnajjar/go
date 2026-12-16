@@ -99,6 +99,70 @@ The distinction between a local header and the lifetime of its elements follows 
 
 A static lookup has no cleanup entry. In the [catalog workload](testdata/bench/catalog/main.go), concatenation creates a separate string owner. The [allocation test](ledger_linux_amd64_test.go) checks the bytes and retirement of every key.
 
+## Returning a borrow of a field
+
+```go
+type stats struct {
+    total int
+    bins  [2]int
+}
+
+func last(s *stats) *int {
+    return &s.bins[1]
+}
+
+func update(s *stats) int {
+    dst := last(s)
+    s.total++
+    *dst += 2
+    return *dst
+}
+```
+
+The [checker](fieldresult.go) recognizes a direct function with one pointer parameter, a single unnamed pointer result and a single return of an address. The source can be a pointer-free record of at most 128 bytes or a fixed array of supported elements. The result must name a scalar or a small pointer-free aggregate. Indices in the returned address must be constants. Arbitrary function bodies, dynamic offsets and shape-dependent getters are outside this rule.
+
+A call needs a live, named owner or pointer parameter. Its result is a borrow even when the selected field starts at offset zero. In the example, replacing `s.total++` with `s.bins[1]++` conflicts with the later write through `dst`. Separate [tests](fieldresult_test.go) exercise reads and writes in other packages, selections across branches, assignments through local struct and array slots, and invalid transfers into channels. A synchronous read through the projected pointer can preserve a read-only parameter summary. Writes through it also count as writes through the input.
+
+A [summary](summary.go) records the byte offset only after checking the callee. The importer walks the source type to verify the offset and the exact result type. Padding and the interior of a scalar are invalid. The [summary fuzzer](fieldresult_internal_test.go) checks these cases against a 24-byte record with explicit alignment gaps. Changing which field is returned invalidates callers even if the signature stays the same. An [archive test](importrelay_test.go) checks the link failure and the conflict reported on recompilation.
+
+## Borrowing nested fields and array elements
+
+```go
+type counter struct {
+    value, step int
+}
+
+func (c *counter) advance(delta *int) {
+    c.value += *delta
+}
+
+func update(second bool) int {
+    var row struct {
+        hits int
+        cells [2]counter
+    }
+    for i := range row.cells {
+        p := &row.cells[i]
+        p.step = i + 1
+    }
+    row.cells[1].advance(&row.cells[1].step)
+    dst := &row.cells[0]
+    if second {
+        dst = &row.cells[1]
+    }
+    row.hits++
+    return dst.value + row.hits
+}
+```
+
+The [method summary](receiver.go) names fields relative to the receiver. The checker places those fields at the start of the selected element. Here the method writes only `value`, so the caller can lend `step` separately. Passing `&row.cells[1].value` instead would give two arguments overlapping access to a writable field. Passing the receiver to another function in the method body can require borrowing the entire receiver.
+
+The [local analysis](localborrow.go) accepts fixed projections of pointer-free locals with scalar leaves and at most 128 bytes. A final index can be a local integer or parameter if the checker proves the bounds at the binding. It then treats the entire containing array as borrowed. This permits an independent access to `row.hits`. Two different variable names for indices do not prove different elements. A method on an uncertain element cannot use a field mask to narrow the interval.
+
+The [selection check](joinloan.go) includes earlier and later pointers to the same stack storage. Each new binding must be valid on the path that reaches it. A conflicting write to either possible target before the final use of `dst` fails the check. A borrow cannot keep a variable declared inside a branch alive outside that branch. The [escape audit](localborrow.go) checks the source slot, interval and variable index again.
+
+For heap borrows the containing allocation still has a single owner. [Release traces](projected_linux_amd64_test.go) follow an 8,248-byte object through replacement, recovered panic, a loop and worker cancellation. The [receiver fuzzer](projected_internal_test.go) checks offsets against a byte map including padding. The treatment of distinct fields follows the [rustc place conflict analysis](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs#L333-L350). Go uses the target layout and the existing call summaries.
+
 ## Local borrows and slice views
 
 A direct checked [method](method.go) can borrow a local pointer or a saved view in any argument position. The overlap check includes the receiver. Two mutable arguments must have disjoint storage. A borrow cannot escape the call in its result, a goroutine or a deferred call. This includes [named slice and string receivers](namedreceiver_test.go). Calling a method copies the header and borrows the bytes. Passing a converted string to another call checks whether that call could retain the original storage. A [method summary](methodsummary.go) records when a slice receiver with scalar arguments and results only needs its elements and length. The permission to modify those elements remains separate. The [method tests](method_test.go) cover a view of the original stack array across growth and reject a view of replaceable storage across a later append.

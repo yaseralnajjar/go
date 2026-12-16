@@ -82,7 +82,7 @@ func inferReborrows(fn *ir.Func, owners *ownerSlotPlan, effects *effects) map[*i
 		}
 		// A projection or parameter never supplies an independent
 		// owner. For an ordinary copy, prefer a move at last use.
-		copies[q] = &candidate{place: place, needed: view(q.Type()) || pointerSlice(p.Type()) || p.Class == ir.PPARAM || def.Y.Op() == ir.OADDR}
+		copies[q] = &candidate{place: place, needed: view(q.Type()) || pointerSlice(p.Type()) || p.Class == ir.PPARAM || def.Y.Op() == ir.OADDR || place.viaRelay}
 	}
 	if len(copies) == 0 {
 		return nil
@@ -264,6 +264,12 @@ func (l loan) relativeTo(base loan) loan {
 // The forward check independently resolves the address using checker.borrow.
 // Index expressions without a static interval borrow the entire slice.
 func borrowSource(v ir.Node) loan {
+	// A field getter evaluates only a parameter name and forms a
+	// fixed address. It needs the same conflict check as an OADDR,
+	// including on each incoming edge of a selection.
+	if fn := fieldGetter(v); fn != nil {
+		return fieldResultLoan(v.(*ir.CallExpr), fn)
+	}
 	if idx, ok := v.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX && idx.RType == nil && len(idx.Init()) == 0 {
 		if s, ok := idx.X.(*ir.Name); ok && pointerSlice(s.Type()) && !s.IsClosureVar() {
 			return pointerElementLoan(s, idx.Index)
@@ -281,8 +287,9 @@ func borrowSource(v ir.Node) loan {
 			return whole(x).indexed(i.Index, i.Type().Size())
 		}
 	}
-	l := scalarPlace(addr.X)
-	if l.hi <= l.lo {
+	// Stack addresses require their own scope and escape checks.
+	l := fixedPlace(addr.X)
+	if l.hi <= l.lo || plain(l.root.Type()) {
 		return loan{}
 	}
 	return l

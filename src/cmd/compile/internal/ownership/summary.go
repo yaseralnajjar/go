@@ -43,7 +43,8 @@ const (
 	productStringResult   = 21 // fresh string with a length times count precondition
 	writeViewResult       = 22 // dynamic projection with exclusive source access
 	writeLengthViewResult = 23 // length-preserving projection with exclusive source access
-	firstParamResult      = 24
+	fieldResult           = 24 // fixed subobject of the first pointer parameter
+	firstParamResult      = 25
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -108,6 +109,12 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 	capacities := make(capacityProofs)
 	for _, fn := range checked {
 		fact := pkg.OwnershipSummaries[fn]
+		if fact.Result == fieldResult {
+			if off, ok := fieldResultOffset(fn); !ok || off != fact.FieldOffset {
+				reject(fn, "cannot verify returned field after lowering")
+				continue
+			}
+		}
 		if fact.View.Dynamic {
 			p, _ := fn.Type().Param(viewParam(fn)).Nname.(*ir.Name)
 			if p == nil || p.Curfn != fn || p.Class != ir.PPARAM {
@@ -306,6 +313,12 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		data = binary.AppendUvarint(data, fact.Result)
 	}
 	w.Write(data)
+	if fact.Result == fieldResult {
+		if !validFieldResult(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid ownership field result for %v", fn)
+		}
+		w.Write(binary.AppendUvarint(header[:0], fact.FieldOffset))
+	}
 	if fact.Result == viewResult {
 		if fn.Wrapper() || fn.Type().HasShape() || !viewSignature(fn, fact.View.Dynamic) || fact.View.SameLength && fn.Type().NumResults() != 1 || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
 			base.FatalfAt(fn.Pos(), "invalid slice view summary for %v", fn)
@@ -360,6 +373,8 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	validResult := fact.Result == 0 && copyResults(sig)
 	if fact.ErrorResult {
 		validResult = types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" && errorSignature(sig)
+	} else if fact.Result == fieldResult {
+		validResult = validFieldResult(fn, *fact)
 	} else if fact.Result == comparisonResult {
 		validResult = comparisonSignature(sig) && fn.Sym().Linkname == "" && allZero(fact.ReadOnly)
 	} else if fact.Result == messageResult {
@@ -443,6 +458,13 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		return nil, errors.New("invalid result ordinal")
 	}
 	fact := ir.OwnershipSummary{Result: result}
+	if result == fieldResult {
+		offset, ok := summaryUint(r)
+		if !ok || count != 1 || offset >= maxOwnedBytes {
+			return nil, errors.New("invalid field result offset")
+		}
+		fact.FieldOffset = offset
+	}
 	if result == staticErrorResult {
 		fact.Result = 0
 		fact.ErrorResult = true

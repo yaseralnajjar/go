@@ -2236,6 +2236,195 @@ do
 done
 ```
 
+### Resident memory during repeated work on v79
+
+The [sustained benchmark](testdata/bench/steady.py) measures [replacement](testdata/bench/steady/replace.go) in batches of one million operations, [map churn](testdata/bench/steady/churn.go) in batches of 131,072 operations at two working set sizes and [task groups](testdata/bench/steady/workers.go) in batches of 8,192 jobs at two group widths. Each case uses 12 fresh processes per mode and measurement, four warm-up batches and 24 measured batches. Both ordinary builds must match the stock binaries byte for byte. One and four CPUs refer to the process affinity mask and GOMAXPROCS.
+
+Throughput uses the median time for 24 batches. Latency percentiles pool 288 checkpoint intervals and include pipe and scheduling overhead. CPU time covers the entire child process, including startup and warm-up operations. A separate run blocks the child at each checkpoint while the parent reads Linux `smaps_rollup`. RSS is the median of per-process medians. It includes stacks and retained pages. It can miss peaks within a batch.
+
+For each process, fit a line to the 24 resident sizes and report the fitted change over all 23 intervals. The upper limit uses a one-sided 95% sign bound on the median of 12 fitted changes, assuming independent runs. The preselected budget is one 4 KiB page over the measured window. The bound applies to each case separately. A short flat window cannot establish that memory stays bounded indefinitely. The allocation ledger independently checks logical lifetimes.
+
+| Case | CPUs | Mode | Operations/s | CPU ns/op | Batch p50 ms | p95 ms | p99 ms | RSS KiB | Change KiB | Upper KiB | Budget |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| [replace-1](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | ordinary | 92,592,871 | 10.96 | 10.489 | 15.386 | 24.384 | 6,356.0 | 10.20 | 45.88 | over |
+| [replace-1](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | stock | 94,916,783 | 10.74 | 10.366 | 13.164 | 14.870 | 6,472.0 | 6.98 | 133.04 | over |
+| [replace-1](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | ownership | 133,709,327 | 7.52 | 7.331 | 9.680 | 28.166 | 40.0 | 0.00 | 0.00 | pass |
+| [churn-256](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | ordinary | 40,257,679 | 25.06 | 3.098 | 5.016 | 6.515 | 1,660.0 | 0.00 | 0.00 | pass |
+| [churn-256](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | stock | 40,120,405 | 26.16 | 3.123 | 5.444 | 14.137 | 1,664.0 | 0.00 | 6.40 | over |
+| [churn-256](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | ownership | 64,358,962 | 15.46 | 1.979 | 3.373 | 4.487 | 80.0 | 0.00 | 0.00 | pass |
+| [churn-4096](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | ordinary | 34,802,956 | 29.34 | 3.758 | 5.424 | 6.840 | 1,940.0 | 0.00 | 0.00 | pass |
+| [churn-4096](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | stock | 33,938,228 | 29.57 | 3.794 | 5.734 | 18.091 | 1,936.0 | 0.00 | 3.20 | pass |
+| [churn-4096](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | ownership | 45,505,659 | 22.44 | 2.922 | 5.254 | 6.548 | 228.0 | 0.00 | 0.00 | pass |
+| [workers-8](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | ordinary | 5,304,436 | 198.44 | 1.512 | 2.021 | 3.740 | 6,198.0 | 1500.00 | 1864.20 | over |
+| [workers-8](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | stock | 5,203,484 | 201.03 | 1.523 | 2.288 | 6.106 | 6,194.0 | 1383.38 | 1832.00 | over |
+| [workers-8](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | ownership | 9,322,624 | 107.62 | 0.854 | 1.072 | 1.990 | 116.0 | 0.00 | 0.00 | pass |
+| [workers-128](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | ordinary | 5,110,517 | 205.38 | 1.529 | 2.165 | 2.404 | 6,429.0 | 1448.32 | 1906.76 | over |
+| [workers-128](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | stock | 5,064,560 | 206.21 | 1.528 | 2.494 | 3.207 | 6,397.0 | 1399.14 | 1513.32 | over |
+| [workers-128](testdata/bench/results/linux-amd64-v79-steady-1.json) | 1 | ownership | 8,868,328 | 113.15 | 0.883 | 1.180 | 1.720 | 228.0 | 0.00 | 0.00 | pass |
+| [replace-1](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | ordinary | 93,388,918 | 11.93 | 10.550 | 13.167 | 15.442 | 7,054.0 | -65.08 | 146.32 | over |
+| [replace-1](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | stock | 90,674,855 | 12.66 | 10.736 | 16.493 | 23.841 | 7,045.0 | 193.90 | 374.80 | over |
+| [replace-1](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | ownership | 131,089,196 | 7.62 | 7.352 | 9.504 | 11.730 | 40.0 | 0.00 | 0.00 | pass |
+| [churn-256](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | ordinary | 43,166,293 | 24.71 | 2.976 | 3.502 | 5.011 | 1,794.0 | 4.32 | 10.04 | over |
+| [churn-256](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | stock | 43,325,970 | 23.79 | 2.971 | 3.937 | 10.540 | 1,792.0 | 4.54 | 8.12 | over |
+| [churn-256](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | ownership | 66,364,058 | 15.11 | 1.948 | 2.648 | 6.149 | 80.0 | 0.00 | 0.00 | pass |
+| [churn-4096](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | ordinary | 34,491,523 | 30.25 | 3.735 | 4.503 | 6.679 | 2,068.0 | 2.86 | 6.88 | over |
+| [churn-4096](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | stock | 34,928,287 | 30.09 | 3.705 | 5.307 | 7.289 | 2,074.0 | 3.20 | 6.32 | over |
+| [churn-4096](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | ownership | 43,865,909 | 23.12 | 2.749 | 3.867 | 5.401 | 228.0 | 0.00 | 0.00 | pass |
+| [workers-8](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | ordinary | 3,056,487 | 448.47 | 2.584 | 3.645 | 6.592 | 6,977.0 | 1893.12 | 2362.84 | over |
+| [workers-8](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | stock | 3,388,893 | 383.69 | 2.320 | 3.537 | 4.452 | 6,943.0 | 1816.06 | 2179.44 | over |
+| [workers-8](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | ownership | 9,138,841 | 110.28 | 0.865 | 1.159 | 1.665 | 116.0 | 0.00 | 0.00 | pass |
+| [workers-128](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | ordinary | 4,468,736 | 312.58 | 1.761 | 3.805 | 4.658 | 7,292.0 | 1639.42 | 2059.32 | over |
+| [workers-128](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | stock | 4,034,471 | 404.53 | 1.950 | 4.018 | 5.861 | 7,326.0 | 1713.14 | 1893.60 | over |
+| [workers-128](testdata/bench/results/linux-amd64-v79-steady-4.json) | 4 | ownership | 9,578,557 | 106.28 | 0.831 | 1.155 | 1.581 | 228.0 | 0.00 | 0.00 | pass |
+
+All ten v79 ownership cases met the 4 KiB growth budget. The upper bound on growth was zero in each case. Median resident memory ranged from 40 to 228 KiB. Ordinary Go met the same budget in the one-CPU runs with 256 and 4,096 keys. Stock Go met it only with 4,096 keys on one CPU. A result over budget alone does not establish a leak.
+
+Relative to ordinary Go, ownership throughput rose by 27.2% to 199.0% and CPU time per operation fell by 23.5% to 75.4%. Batch p99 times fell in eight cases. Replacement on one CPU took 28.166 ms at p99, compared with 24.384 ms for ordinary Go and 14.870 ms for its byte-identical stock counterpart. With 256 keys on four CPUs, p99 rose from 5.011 to 6.149 ms. Tail latency needs further investigation. The separate replacement runs below show how much it varies.
+
+```sh
+GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/steady.py "$GOROOT/bin/go" "$GOROOT_BOOTSTRAP/bin/go"
+GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=4 taskset -c 1-4 python3 testdata/bench/steady.py "$GOROOT/bin/go" "$GOROOT_BOOTSTRAP/bin/go"
+```
+
+### Whole process and build costs on v79
+
+The [field return workload](testdata/bench/fieldreturn/main.go) calls two functions that borrow different array elements from a 16 KiB owner. Each of the million iterations updates both totals through the returned pointers.
+
+The [nested borrow workload](testdata/bench/nestedborrow/main.go) makes a million calls. Each call borrows array elements in a loop, updates two counters through methods and selects a counter by branch. The [task matrix workload](testdata/bench/taskmatrix/main.go) computes 4,097 results from two rows of a heap allocation and one stack element. Workers receive the selected scalar values. Each result counts as one iteration.
+
+The [staging workload](testdata/bench/recordstage/main.go) runs 262,144 parallel assignments with nested records, fresh literals and repeated destinations. The [sleep workload](testdata/bench/sleepresult/main.go) forwards two results through 64 recursive calls for each of 2,048 waits. The [text workload](testdata/bench/buildtext/main.go) builds 131,072 labels and checks that each snapshot survives a reset and overwrite. The [replacement workload](testdata/bench/replace/main.go) measures one million owner replacements on a single thread.
+
+The [acquisition workload](testdata/bench/guardpair/main.go) counts calls that replace two owners. Each round includes a successful replacement and a failure at each of the two acquisitions.
+
+The [deadline workload](testdata/bench/deadlines/main.go) counts 4,096 sleeps and channel transfers across 64 workers. Each worker requests one to seven microseconds. The receiver checks each worker's sequence independently of the order in which timers expire. The elapsed time includes kernel wakeups and scheduler delays.
+
+The [harness](testdata/bench/measure.py) samples each mode 204 times with one CPU, cycling through all six orders. It requires identical ordinary and stock executables. These whole-process timings include startup and report 95% intervals for the median. Timing uses a blocking wait. Previous versions polled process status while timing, so latency measurements across the change are not directly comparable.
+
+The memory results use 24 separate launches per mode and phase. After each spawn the sampler moves to CPU 1 while the child stays on CPU 4. Earlier runs with both processes pinned to the same CPU could observe only the launch of a short workload. The sampler reads the child's Linux `smaps_rollup` with a 100 µs pause between reads. It can miss brief peaks and may miss very short processes entirely. Parentheses count launches with a reading. The harness omits the median if at most half were observed. The [sampler tests](testdata/bench/test_measure.py) cover missing samples and verify that sampling never runs in the timing pass.
+
+| Workload | Mode | Median wall ms (95% CI) | p95 ms | p99 ms | Median CPU ms | CPU % | Sampled RSS KiB (observed runs) | Iterations/s | Median compile ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [fieldreturn](testdata/bench/results/linux-amd64-v79-fieldreturn.json) | Ordinary | 6.01 (5.951–6.065) | 6.93 | 11.76 | 5.70 | 93.4 | 1,664.0 (24/24) | 166,440,058 | 9.02 |
+| [fieldreturn](testdata/bench/results/linux-amd64-v79-fieldreturn.json) | Stock | 6.01 (5.975–6.052) | 6.85 | 9.53 | 5.73 | 94.4 | 1,664.0 (24/24) | 166,502,384 | 9.28 |
+| [fieldreturn](testdata/bench/results/linux-amd64-v79-fieldreturn.json) | Ownership | 4.33 (4.289–4.369) | 4.79 | 7.08 | 4.15 | 95.3 | 28.0 (24/24) | 230,970,192 | 9.61 |
+| [nestedborrow](testdata/bench/results/linux-amd64-v79-nestedborrow.json) | Ordinary | 7.13 (7.078–7.210) | 8.33 | 10.59 | 6.85 | 95.5 | 1,656.0 (24/24) | 140,180,035 | 10.44 |
+| [nestedborrow](testdata/bench/results/linux-amd64-v79-nestedborrow.json) | Stock | 7.16 (7.085–7.237) | 8.25 | 9.44 | 6.86 | 92.8 | 1,656.0 (24/24) | 139,720,156 | 10.81 |
+| [nestedborrow](testdata/bench/results/linux-amd64-v79-nestedborrow.json) | Ownership | 5.85 (5.795–5.904) | 7.44 | 15.92 | 5.63 | 96.6 | 20.0 (24/24) | 170,963,185 | 11.08 |
+| [taskmatrix](testdata/bench/results/linux-amd64-v79-taskmatrix.json) | Ordinary | 6.85 (6.722–6.944) | 8.23 | 16.08 | 6.27 | 91.4 | 12,552.0 (24/24) | 597,995 | 10.22 |
+| [taskmatrix](testdata/bench/results/linux-amd64-v79-taskmatrix.json) | Stock | 6.82 (6.685–6.900) | 8.76 | 10.57 | 6.25 | 91.9 | 12,552.0 (24/24) | 601,146 | 10.70 |
+| [taskmatrix](testdata/bench/results/linux-amd64-v79-taskmatrix.json) | Ownership | 0.83 (0.817–0.843) | 1.03 | 1.36 | 0.64 | 77.8 | 264.0 (24/24) | 4,940,281 | 12.40 |
+| [recordstage](testdata/bench/results/linux-amd64-v79-recordstage.json) | Ordinary | 12.92 (12.794–13.146) | 15.12 | 21.15 | 12.43 | 94.7 | 6,540.0 (24/24) | 20,289,157 | 9.71 |
+| [recordstage](testdata/bench/results/linux-amd64-v79-recordstage.json) | Stock | 13.09 (12.927–13.262) | 16.29 | 36.63 | 12.61 | 93.0 | 6,424.0 (24/24) | 20,026,533 | 9.87 |
+| [recordstage](testdata/bench/results/linux-amd64-v79-recordstage.json) | Ownership | 0.81 (0.800–0.826) | 1.11 | 1.46 | 0.62 | 76.6 | 20.0 (24/24) | 322,979,043 | 9.53 |
+| [sleepresult](testdata/bench/results/linux-amd64-v79-sleepresult.json) | Ordinary | 2.58 (2.535–2.630) | 3.47 | 7.19 | 2.31 | 81.2 | 1,796.0 (24/24) | 794,743 | 9.84 |
+| [sleepresult](testdata/bench/results/linux-amd64-v79-sleepresult.json) | Stock | 2.58 (2.520–2.615) | 3.23 | 4.89 | 2.30 | 89.4 | 1,796.0 (24/24) | 794,151 | 10.21 |
+| [sleepresult](testdata/bench/results/linux-amd64-v79-sleepresult.json) | Ownership | 2.17 (2.145–2.188) | 2.43 | 3.01 | 1.97 | 91.1 | 404.0 (24/24) | 944,435 | 10.56 |
+| [buildtext](testdata/bench/results/linux-amd64-v79-buildtext.json) | Ordinary | 10.54 (10.434–10.686) | 15.53 | 61.93 | 10.13 | 90.7 | 5,884.0 (24/24) | 12,439,407 | 12.77 |
+| [buildtext](testdata/bench/results/linux-amd64-v79-buildtext.json) | Stock | 10.53 (10.447–10.609) | 12.11 | 18.65 | 10.10 | 95.7 | 5,884.0 (24/24) | 12,450,684 | 13.30 |
+| [buildtext](testdata/bench/results/linux-amd64-v79-buildtext.json) | Ownership | 3.59 (3.552–3.625) | 4.51 | 8.56 | 3.39 | 93.6 | 248.0 (24/24) | 36,510,093 | 14.02 |
+| [replace](testdata/bench/results/linux-amd64-v79-replace.json) | Ordinary | 11.94 (11.863–12.058) | 15.67 | 17.78 | 11.47 | 95.9 | 6,066.0 (24/24) | 83,768,756 | 8.24 |
+| [replace](testdata/bench/results/linux-amd64-v79-replace.json) | Stock | 11.94 (11.848–12.077) | 14.11 | 16.94 | 11.46 | 94.3 | 6,110.0 (24/24) | 83,728,823 | 8.60 |
+| [replace](testdata/bench/results/linux-amd64-v79-replace.json) | Ownership | 7.60 (7.484–7.690) | 8.53 | 11.35 | 7.38 | 94.1 | 24.0 (24/24) | 131,555,804 | 9.23 |
+| [guardpair](testdata/bench/results/linux-amd64-v79-guardpair.json) | Ordinary | 11.63 (11.534–11.777) | 14.30 | 18.01 | 11.25 | 94.8 | 3,100.0 (24/24) | 4,226,698 | 10.73 |
+| [guardpair](testdata/bench/results/linux-amd64-v79-guardpair.json) | Stock | 11.56 (11.417–11.667) | 13.96 | 54.22 | 11.20 | 90.6 | 3,112.0 (24/24) | 4,252,566 | 11.26 |
+| [guardpair](testdata/bench/results/linux-amd64-v79-guardpair.json) | Ownership | 1.63 (1.605–1.646) | 1.97 | 3.67 | 1.42 | 87.8 | 24.0 (24/24) | 30,238,797 | 10.77 |
+| [deadlines](testdata/bench/results/linux-amd64-v79-deadlines.json) | Ordinary | 10.13 (9.543–10.392) | 13.35 | 20.84 | 3.20 | 31.0 | 1,820.0 (24/24) | 404,462 | 10.31 |
+| [deadlines](testdata/bench/results/linux-amd64-v79-deadlines.json) | Stock | 9.83 (9.551–10.320) | 13.61 | 15.34 | 3.20 | 31.8 | 1,820.0 (24/24) | 416,627 | 10.64 |
+| [deadlines](testdata/bench/results/linux-amd64-v79-deadlines.json) | Ownership | 2.77 (2.751–2.795) | 3.23 | 5.47 | 2.44 | 80.6 | 464.0 (24/24) | 1,477,894 | 10.59 |
+| [forwardpipe](testdata/bench/results/linux-amd64-v79-forwardpipe.json) | Ordinary | 11.45 (11.374–11.536) | 13.81 | 17.21 | 11.07 | 96.6 | 2,740.0 (24/24) | 2,862,346 | 11.36 |
+| [forwardpipe](testdata/bench/results/linux-amd64-v79-forwardpipe.json) | Stock | 11.56 (11.451–11.655) | 13.22 | 15.58 | 11.21 | 96.7 | 2,742.0 (24/24) | 2,834,567 | 11.69 |
+| [forwardpipe](testdata/bench/results/linux-amd64-v79-forwardpipe.json) | Ownership | 6.38 (6.335–6.454) | 7.83 | 19.13 | 6.18 | 93.3 | 116 (23/24) | 5,134,449 | 11.59 |
+| [parallel4](testdata/bench/results/linux-amd64-v79-parallel4.json) | Ordinary | 40.18 (39.719–40.471) | 51.71 | 89.42 | 39.64 | 97.0 | 1,672.0 (24/24) | 1,593,012,272 | 10.14 |
+| [parallel4](testdata/bench/results/linux-amd64-v79-parallel4.json) | Stock | 39.97 (39.677–40.350) | 48.44 | 87.27 | 39.44 | 96.5 | 1,668.0 (24/24) | 1,601,123,048 | 10.71 |
+| [parallel4](testdata/bench/results/linux-amd64-v79-parallel4.json) | Ownership | 19.20 (19.084–19.331) | 24.44 | 39.29 | 18.93 | 97.3 | 128.0 (24/24) | 3,333,054,277 | 9.96 |
+
+Across the eleven v79 workloads, median wall time fell by 16% to 94% and median CPU time by 14% to 95% relative to ordinary Go. For recordstage, median wall time fell from 12.92 to 0.81 ms. The p99 fell on nine workloads. It rose from 10.59 to 15.92 ms for nestedborrow and from 17.21 to 19.13 ms for forwardpipe. The median sampled peak RSS fell in all eleven cases. The sampler observed at least 23 of 24 launches in each mode. These whole-process measurements include startup on a single CPU.
+
+The checked compiler took longer on nine main packages. The largest relative increase was for taskmatrix, from 10.22 to 12.40 ms. All eleven checked executables were smaller and linked faster. With ownership disabled, all eleven matched stock Go byte for byte. Compared with stock Go, the fork's ordinary compiler took 1.6% to 5.3% less time but used 1.6% to 4.3% more memory at the median sampled peak. That increase is an open issue. Warm builds of these main packages cannot establish the cost of a full application build.
+
+Compilation covers the main package with dependencies already built. The direct linker uses the same package graph, and the harness runs its output before sampling. Each reported build metric is a median. These are warm measurements. A clean bootstrap and a full rebuild have different costs.
+
+| Workload | Mode | Compile ms | Compiler CPU ms | Compiler KiB | Link ms | Linker CPU ms | Linker KiB | Binary bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fieldreturn | Ordinary | 9.02 | 8.63 | 20,456.0 | 64.03 | 62.67 | 44,368.0 | 1,891,931 |
+| fieldreturn | Stock | 9.28 | 8.76 | 19,622.0 | 63.88 | 62.56 | 43,890.0 | 1,891,931 |
+| fieldreturn | Ownership | 9.61 | 9.16 | 22,014.0 | 23.17 | 22.20 | 32,154.0 | 50,387 |
+| nestedborrow | Ordinary | 10.44 | 9.99 | 20,418.0 | 63.66 | 62.49 | 43,608.0 | 1,892,137 |
+| nestedborrow | Stock | 10.81 | 10.18 | 19,858.0 | 64.79 | 63.61 | 43,470.0 | 1,892,137 |
+| nestedborrow | Ownership | 11.08 | 10.55 | 22,330.0 | 23.55 | 22.49 | 31,506.0 | 42,273 |
+| taskmatrix | Ordinary | 10.22 | 9.73 | 21,236.0 | 65.36 | 63.82 | 45,664.0 | 1,910,117 |
+| taskmatrix | Stock | 10.70 | 10.05 | 20,858.0 | 64.90 | 63.47 | 45,416.0 | 1,910,117 |
+| taskmatrix | Ownership | 12.40 | 11.73 | 22,808.0 | 25.66 | 24.65 | 33,242.0 | 116,024 |
+| recordstage | Ordinary | 9.71 | 9.26 | 20,500.0 | 63.60 | 62.26 | 44,046.0 | 1,891,919 |
+| recordstage | Stock | 9.87 | 9.25 | 19,796.0 | 64.10 | 62.79 | 43,924.0 | 1,891,919 |
+| recordstage | Ownership | 9.53 | 8.98 | 21,932.0 | 23.41 | 22.32 | 31,736.0 | 42,342 |
+| sleepresult | Ordinary | 9.84 | 9.34 | 20,846.0 | 68.63 | 67.37 | 49,376.0 | 1,953,185 |
+| sleepresult | Stock | 10.21 | 9.67 | 20,054.0 | 68.68 | 67.40 | 49,174.0 | 1,953,185 |
+| sleepresult | Ownership | 10.56 | 10.08 | 22,646.0 | 25.61 | 24.62 | 33,388.0 | 116,783 |
+| buildtext | Ordinary | 12.77 | 12.11 | 21,520.0 | 69.56 | 68.01 | 48,016.0 | 1,912,107 |
+| buildtext | Stock | 13.30 | 12.51 | 21,178.0 | 70.84 | 69.35 | 48,036.0 | 1,912,107 |
+| buildtext | Ownership | 14.02 | 13.36 | 22,914.0 | 26.85 | 25.70 | 33,604.0 | 124,007 |
+| replace | Ordinary | 8.24 | 7.73 | 19,776.0 | 67.15 | 65.70 | 43,902.0 | 1,891,570 |
+| replace | Stock | 8.60 | 7.97 | 18,986.0 | 67.88 | 66.35 | 43,226.0 | 1,891,570 |
+| replace | Ownership | 9.23 | 8.61 | 21,872.0 | 24.81 | 23.77 | 32,292.0 | 50,042 |
+| guardpair | Ordinary | 10.73 | 10.18 | 20,722.0 | 64.43 | 63.02 | 43,694.0 | 1,892,486 |
+| guardpair | Stock | 11.26 | 10.54 | 20,092.0 | 67.52 | 65.95 | 43,482.0 | 1,892,486 |
+| guardpair | Ownership | 10.77 | 10.18 | 22,428.0 | 24.13 | 23.07 | 32,304.0 | 50,745 |
+| deadlines | Ordinary | 10.31 | 9.81 | 20,978.0 | 67.57 | 66.17 | 49,266.0 | 1,953,093 |
+| deadlines | Stock | 10.64 | 10.04 | 20,278.0 | 67.97 | 66.63 | 48,368.0 | 1,953,093 |
+| deadlines | Ownership | 10.59 | 10.05 | 22,488.0 | 25.24 | 24.15 | 33,320.0 | 116,047 |
+| forwardpipe | Ordinary | 11.36 | 10.81 | 20,682.0 | 65.11 | 63.76 | 43,554.0 | 1,896,994 |
+| forwardpipe | Stock | 11.69 | 11.02 | 20,114.0 | 65.37 | 64.03 | 43,688.0 | 1,896,994 |
+| forwardpipe | Ownership | 11.59 | 10.94 | 22,570.0 | 26.28 | 25.28 | 33,464.0 | 116,067 |
+| parallel4 | Ordinary | 10.14 | 9.54 | 20,260.0 | 64.98 | 63.57 | 44,188.0 | 1,891,939 |
+| parallel4 | Stock | 10.71 | 9.97 | 19,628.0 | 65.59 | 64.07 | 43,418.0 | 1,891,939 |
+| parallel4 | Ownership | 9.96 | 9.32 | 22,006.0 | 26.58 | 25.47 | 33,178.0 | 115,389 |
+
+The sampler records the anonymous component at the first observed maximum RSS of each compiler and linker run. The other component is that sample's RSS minus its anonymous pages. Anonymous memory includes stacks and allocator pages. Neither component directly measures the Go heap. The two medians can add up to a different number than the median RSS. Counts show how many of the 24 samples contained both counters.
+
+| Workload | Mode | Compiler anonymous KiB | Compiler other KiB | Runs | Linker anonymous KiB | Linker other KiB | Runs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fieldreturn | Ordinary | 3,136.0 | 17,308.0 | 24 | 21,332.0 | 23,088.0 | 24 |
+| fieldreturn | Stock | 3,120.0 | 16,484.0 | 24 | 21,304.0 | 22,894.0 | 24 |
+| fieldreturn | Ownership | 3,236.0 | 18,780.0 | 24 | 15,332.0 | 16,846.0 | 24 |
+| nestedborrow | Ordinary | 3,214.0 | 17,180.0 | 24 | 20,488.0 | 23,098.0 | 24 |
+| nestedborrow | Stock | 3,222.0 | 16,612.0 | 24 | 20,574.0 | 22,900.0 | 24 |
+| nestedborrow | Ownership | 3,422.0 | 18,906.0 | 24 | 15,154.0 | 16,332.0 | 24 |
+| taskmatrix | Ordinary | 3,568.0 | 17,666.0 | 24 | 21,432.0 | 24,202.0 | 24 |
+| taskmatrix | Stock | 3,546.0 | 17,256.0 | 24 | 21,454.0 | 23,998.0 | 24 |
+| taskmatrix | Ownership | 3,898.0 | 18,908.0 | 24 | 15,670.0 | 17,580.0 | 24 |
+| recordstage | Ordinary | 3,198.0 | 17,308.0 | 24 | 21,020.0 | 23,078.0 | 24 |
+| recordstage | Stock | 3,164.0 | 16,608.0 | 24 | 21,012.0 | 22,900.0 | 24 |
+| recordstage | Ownership | 3,212.0 | 18,716.0 | 24 | 15,218.0 | 16,522.0 | 24 |
+| sleepresult | Ordinary | 3,438.0 | 17,408.0 | 24 | 22,356.0 | 27,028.0 | 24 |
+| sleepresult | Stock | 3,408.0 | 16,648.0 | 24 | 22,330.0 | 26,806.0 | 24 |
+| sleepresult | Ownership | 3,372.0 | 19,294.0 | 24 | 15,856.0 | 17,534.0 | 24 |
+| buildtext | Ordinary | 4,176.0 | 17,344.0 | 24 | 22,008.0 | 26,086.0 | 24 |
+| buildtext | Stock | 4,184.0 | 17,026.0 | 24 | 22,140.0 | 25,854.0 | 24 |
+| buildtext | Ownership | 4,476.0 | 18,436.0 | 24 | 15,998.0 | 17,606.0 | 24 |
+| replace | Ordinary | 2,400.0 | 17,376.0 | 24 | 20,834.0 | 23,080.0 | 24 |
+| replace | Stock | 2,370.0 | 16,616.0 | 24 | 20,314.0 | 22,890.0 | 24 |
+| replace | Ownership | 3,024.0 | 18,848.0 | 24 | 15,342.0 | 16,954.0 | 24 |
+| guardpair | Ordinary | 3,346.0 | 17,372.0 | 24 | 20,624.0 | 23,086.0 | 24 |
+| guardpair | Stock | 3,356.0 | 16,740.0 | 24 | 20,570.0 | 22,902.0 | 24 |
+| guardpair | Ownership | 3,422.0 | 19,092.0 | 24 | 15,264.0 | 16,992.0 | 24 |
+| deadlines | Ordinary | 3,484.0 | 17,468.0 | 24 | 22,266.0 | 26,980.0 | 24 |
+| deadlines | Stock | 3,498.0 | 16,776.0 | 24 | 21,618.0 | 26,798.0 | 24 |
+| deadlines | Ownership | 3,410.0 | 19,040.0 | 24 | 15,720.0 | 17,536.0 | 24 |
+| forwardpipe | Ordinary | 3,420.0 | 17,240.0 | 24 | 20,430.0 | 23,110.0 | 24 |
+| forwardpipe | Stock | 3,414.0 | 16,676.0 | 24 | 20,766.0 | 22,914.0 | 24 |
+| forwardpipe | Ownership | 3,586.0 | 19,000.0 | 24 | 15,952.0 | 17,546.0 | 24 |
+| parallel4 | Ordinary | 3,144.0 | 17,116.0 | 24 | 21,122.0 | 23,088.0 | 24 |
+| parallel4 | Stock | 3,144.0 | 16,486.0 | 24 | 20,452.0 | 22,876.0 | 24 |
+| parallel4 | Ownership | 3,124.0 | 18,912.0 | 24 | 15,608.0 | 17,540.0 | 24 |
+
+```sh
+for w in fieldreturn nestedborrow taskmatrix recordstage sleepresult buildtext replace guardpair deadlines forwardpipe parallel4
+do
+    GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --stock-go "$GOROOT_BOOTSTRAP/bin/go" --samples 204 --sampler-cpu 1
+done
+```
+
 ## Validation and measurement
 
 Run from the repository root with the fork's toolchain. For the native lifetime tests, enable tracing of child processes and install `strace`. Set `GO_TEST_OWNERSHIP_STOCK_LINK` to the absolute path of the upstream linker to exercise mixed-toolchain rejection.

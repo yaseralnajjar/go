@@ -5,18 +5,17 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
-	"slices"
 )
 
-// localPointerSource accepts a stack slot or a scalar inside it.
-// OuterValue walks through fields and array indices. projectionRange
-// additionally requires a constant in-bounds path with no side effects.
 func localPointerSource(fn *ir.Func, def *ir.AssignStmt) (ir.OwnershipLocalBorrow, bool) {
 	addr, ok := def.Y.(*ir.AddrExpr)
-	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil {
+	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil || !def.X.Type().IsPtr() ||
+		!types.Identical(addr.X.Type(), def.X.Type().Elem()) {
 		return ir.OwnershipLocalBorrow{}, false
 	}
 	x, ok := ir.OuterValue(addr.X).(*ir.Name)
@@ -24,18 +23,64 @@ func localPointerSource(fn *ir.Func, def *ir.AssignStmt) (ir.OwnershipLocalBorro
 		x.Type().HasShape() || fn.Type().HasShape() || !scalar(x.Type()) && !smallAggregate(x.Type()) {
 		return ir.OwnershipLocalBorrow{}, false
 	}
-	b := ir.OwnershipLocalBorrow{Def: def, Root: x}
-	if addr.X != x {
-		if !scalar(addr.X.Type()) || !packageField(x.Type()) || !types.Identical(addr.X.Type(), def.X.Type().Elem()) {
-			return ir.OwnershipLocalBorrow{}, false
-		}
-		l := projectionRange(addr.X, x)
-		if l.root != x || l.lo < 0 || l.hi > x.Type().Size() || l.hi-l.lo != addr.X.Type().Size() {
-			return ir.OwnershipLocalBorrow{}, false
-		}
-		b.Lo, b.Hi = l.lo, l.hi
+	b := ir.OwnershipLocalBorrow{Def: def}
+	if addr.X == x {
+		b.Root = x
+		return b, true
 	}
-	return b, true
+	if !packageField(x.Type()) {
+		return ir.OwnershipLocalBorrow{}, false
+	}
+	b.OwnershipSlotBorrow = stackRegion(addr.X, x)
+	return b, b.Root != nil
+}
+
+// A stack region has a fixed offset from its root. The last array
+// index may be a variable whose bounds are proved at the binding.
+func stackRegion(part ir.Node, x *ir.Name) ir.OwnershipSlotBorrow {
+	if !packageField(part.Type()) {
+		return ir.OwnershipSlotBorrow{}
+	}
+	var index *ir.Name
+	if idx, ok := part.(*ir.IndexExpr); ok && idx.Index.Op() == ir.ONAME {
+		i, ok := idx.Index.(*ir.Name)
+		if !ok || idx.Op() != ir.OINDEX || idx.RType != nil || len(idx.Init()) != 0 ||
+			!idx.X.Type().IsArray() || !i.Type().IsInteger() || i.Curfn != x.Curfn ||
+			i.Class != ir.PAUTO && i.Class != ir.PPARAM || i.IsClosureVar() || i.AutoTemp() || i.Addrtaken() {
+			return ir.OwnershipSlotBorrow{}
+		}
+		part, index = idx.X, i
+	}
+	l := projectionRange(part, x)
+	if l.root != x || l.lo < 0 || l.hi > x.Type().Size() || l.hi-l.lo != part.Type().Size() {
+		return ir.OwnershipSlotBorrow{}
+	}
+	return ir.OwnershipSlotBorrow{Root: x, Lo: l.lo, Hi: l.hi, Index: index}
+}
+
+func stackLoan(b ir.OwnershipSlotBorrow) loan {
+	return loan{root: b.Root, lo: b.Lo, hi: b.Hi, ranged: b.Index != nil}
+}
+
+// A successful bounds check proves that an element exists. It does
+// not distinguish elements. Any two such borrows of the same array
+// must be treated as overlapping, even if the indices have different names.
+func (c *checker) localProjection(n ir.Node, b ir.OwnershipSlotBorrow) bool {
+	want := loan{root: b.Root, lo: b.Lo, hi: b.Hi}
+	if b.Index == nil {
+		return c.borrow(n) == want
+	}
+	addr, ok := n.(*ir.AddrExpr)
+	if !ok {
+		return false
+	}
+	idx, ok := addr.X.(*ir.IndexExpr)
+	if !ok || idx.Index != b.Index || c.place(idx.X) != want {
+		return false
+	}
+	c.value(idx.Index)
+	c.proveIndex(idx)
+	return idx.Bounded()
 }
 
 // A local borrow retains the source pointer and its Go evaluation order.
@@ -47,13 +92,13 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 			continue
 		}
 		if plan := joined[p]; plan != nil {
-			var slots map[*ir.AssignStmt]*ir.Name
+			var slots map[*ir.AssignStmt]ir.OwnershipSlotBorrow
 			for as, src := range plan.sources {
-				if scalar(src.root.Type()) {
+				if packageField(src.root.Type()) {
 					if slots == nil {
-						slots = make(map[*ir.AssignStmt]*ir.Name)
+						slots = make(map[*ir.AssignStmt]ir.OwnershipSlotBorrow)
 					}
-					slots[as] = src.root
+					slots[as] = joinedSlot(as.Y)
 				}
 			}
 			if slots != nil {
@@ -149,7 +194,7 @@ func localBorrowUse(p *ir.Name, def *ir.AssignStmt, parent, grand ir.Node) bool 
 	return false
 }
 
-func localBorrowCall(p *ir.Name, n *ir.CallExpr, grand ir.Node) bool {
+func localBorrowCall(p ir.Node, n *ir.CallExpr, grand ir.Node) bool {
 	if n.GoDefer || len(n.Init()) != 0 || n.DeferAt != nil || n.RType != nil || len(n.KeepAlive) != 0 {
 		return false
 	}
@@ -162,7 +207,7 @@ func localBorrowCall(p *ir.Name, n *ir.CallExpr, grand ir.Node) bool {
 	if n.Fun.Op() == ir.OMETHEXPR {
 		// methodTarget checks the concrete receiver and signature.
 		// Neither receiver nor arguments can escape in the result.
-		return slices.Contains(n.Args, ir.Node(p))
+		return slices.Contains(n.Args, p)
 	}
 	f, ok := n.Fun.(*ir.Name)
 	return ok && f.Class == ir.PFUNC && relaySource(n) == nil
@@ -185,7 +230,7 @@ func (c *checker) recordStackViews() {
 				if c.localBorrows == nil {
 					c.localBorrows = make(map[*ir.Name]ir.OwnershipLocalBorrow)
 				}
-				c.localBorrows[p] = ir.OwnershipLocalBorrow{Def: def, Root: l.root}
+				c.localBorrows[p] = ir.OwnershipLocalBorrow{Def: def, OwnershipSlotBorrow: ir.OwnershipSlotBorrow{Root: l.root}}
 			}
 			continue
 		}
@@ -206,7 +251,7 @@ func (c *checker) recordArrayView(p, root *ir.Name, def *ir.AssignStmt, slice *i
 	if c.localBorrows == nil {
 		c.localBorrows = make(map[*ir.Name]ir.OwnershipLocalBorrow)
 	}
-	c.localBorrows[p] = ir.OwnershipLocalBorrow{Def: def, Root: root, View: ir.Copy(slice).(*ir.SliceExpr)}
+	c.localBorrows[p] = ir.OwnershipLocalBorrow{Def: def, OwnershipSlotBorrow: ir.OwnershipSlotBorrow{Root: root}, View: ir.Copy(slice).(*ir.SliceExpr)}
 }
 
 func validArrayView(fn *ir.Func, p *ir.Name, b ir.OwnershipLocalBorrow) bool {
@@ -290,10 +335,10 @@ func CheckLocalBorrows(pkg *ir.Package) {
 			if b.Slots != nil {
 				// Reassignment is intentional. The control-flow audit
 				// checked which binding reaches each use. Escape analysis
-				// must still keep every selected scalar on this stack.
-				for as, root := range b.Slots {
-					addr, ok := as.Y.(*ir.AddrExpr)
-					if !ok || addr.X != root || as.X != p || p.Addrtaken() || p.Esc() == ir.EscHeap ||
+				// must still keep every selected region on this stack.
+				for as, slot := range b.Slots {
+					root := slot.Root
+					if root == nil || joinedSlot(as.Y) != slot || as.X != p || p.Addrtaken() || p.Esc() == ir.EscHeap ||
 						root.Class != ir.PAUTO || root.Curfn != fn || root.Esc() == ir.EscHeap {
 						reject(as, "local pointer borrow requires a fixed stack slot")
 					}
@@ -305,7 +350,7 @@ func CheckLocalBorrows(pkg *ir.Package) {
 				continue
 			}
 			source, ok := localPointerSource(fn, b.Def)
-			if !ok || source.Root != b.Root || source.Lo != b.Lo || source.Hi != b.Hi ||
+			if !ok || source.OwnershipSlotBorrow != b.OwnershipSlotBorrow ||
 				b.Def.X != p || p.Defn != b.Def || oracle.Reassigned(p) {
 				reject(b.Def, "local pointer borrow requires the original stack location")
 				continue

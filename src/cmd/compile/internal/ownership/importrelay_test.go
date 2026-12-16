@@ -66,7 +66,7 @@ func TestImportedResultRecord(t *testing.T) {
 	// Pin the archive format independently of the compiler. Pick has
 	// three parameters. Its result aliases parameter 1.
 	formal := func(index, readOnly byte) string {
-		const firstFormal = 24
+		const firstFormal = 25
 		return summaryPrefix + string([]byte{3, firstFormal + index, readOnly})
 	}
 	proof := formal(1, 0)
@@ -318,5 +318,50 @@ func TestImportedMutatingRelayReject(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The return type is unchanged when a getter selects a different int.
+// Its caller may have proved a live borrow of the other field, so
+// the two versions must not link interchangeably.
+func TestStaleFieldResult(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	goTool := testenv.GoToolPath(t)
+	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	write(t, dir, "cfg", cfg+"packagefile example/leaf=leaf.a\n")
+	compile := func(pkg, out, file string) {
+		must(goTool, "tool", "compile", "-d=syncframes=0", "-ownership", "-complete", "-pack", "-p", pkg, "-importcfg", "cfg", "-o", out, file)
+	}
+	leaf := func(field string) {
+		write(t, dir, "leaf.go", `package leaf
+type Pair struct{ Tag byte; Left, Right int }
+//go:noinline
+func Pick(p *Pair)*int{return &p.`+field+"}")
+		compile("example/leaf", "leaf.a", "leaf.go")
+	}
+	leaf("Left")
+	write(t, dir, "main.go", `package main
+import "example/leaf"
+func main(){
+ p:=new(leaf.Pair)
+ q:=leaf.Pick(p)
+ p.Right=2
+ *q=40
+ if *q+p.Right==42{println("pass")}
+}`)
+	compile("main", "main.a", "main.go")
+	link := []string{"tool", "link", "-importcfg", "cfg", "-o", "app", "main.a"}
+	must(goTool, link...)
+	if out := must(filepath.Join(dir, "app")); out != "pass\n" {
+		t.Fatal(out)
+	}
+	leaf("Right")
+	if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "fingerprint mismatch") {
+		t.Fatalf("changed field linked against the old proof: %v\n%s", err, out)
+	}
+	out, err := run(goTool, "tool", "compile", "-ownership", "-complete", "-p", "main", "-importcfg", "cfg", "-o", "main.a", "main.go")
+	if err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+		t.Fatalf("expected the newly conflicting write to fail: %v\n%s", err, out)
 	}
 }

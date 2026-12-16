@@ -33,8 +33,11 @@ func borrowProjection(n ir.Node, borrowed map[*ir.Name]bool) bool {
 		switch x := n.(type) {
 		case *ir.StarExpr:
 			v, _ := x.X.(*ir.Name)
-			return borrowed[v]
+			return x.Op() == ir.ODEREF && borrowed[v]
 		case *ir.SelectorExpr:
+			if x.Selection == nil || x.Prealloc != nil {
+				return false
+			}
 			switch x.Op() {
 			case ir.ODOTPTR:
 				v, _ := x.X.(*ir.Name)
@@ -44,7 +47,7 @@ func borrowProjection(n ir.Node, borrowed map[*ir.Name]bool) bool {
 				continue
 			}
 		case *ir.IndexExpr:
-			if x.Op() == ir.OINDEX && x.X.Type().IsArray() && len(x.Index.Init()) == 0 {
+			if x.Op() == ir.OINDEX && x.RType == nil && x.X.Type().IsArray() && x.Index.Op() == ir.OLITERAL && len(x.Index.Init()) == 0 {
 				if i := bound(x.Index, -1); i >= 0 && i < x.X.Type().NumElem() {
 					n = x.X
 					continue

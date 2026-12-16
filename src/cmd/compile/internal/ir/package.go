@@ -36,11 +36,18 @@ type OwnershipSubdict struct {
 // OwnershipLocalBorrow identifies a stack slot, a slice supplying a
 // view, or the assignments that select a rebindable pointer's target.
 type OwnershipLocalBorrow struct {
-	Lo, Hi int64 // exact byte range for a pointer into a local aggregate
-	Def    *AssignStmt
+	OwnershipSlotBorrow
+	Def   *AssignStmt
+	View  *SliceExpr // original array projection, if any
+	Slots map[*AssignStmt]OwnershipSlotBorrow
+}
+
+// OwnershipSlotBorrow freezes the selected location across escape analysis.
+// A variable index borrows the whole containing array for conflict checks.
+type OwnershipSlotBorrow struct {
 	Root   *Name
-	View   *SliceExpr // original array projection, if any
-	Slots  map[*AssignStmt]*Name
+	Lo, Hi int64
+	Index  *Name
 }
 
 // OwnershipRelease records one direct ownershipFree obligation.
@@ -201,16 +208,17 @@ type OwnershipSentinel struct {
 // Each ReadOnly bit certifies a call-duration borrow that is neither
 // written through nor returned.
 type OwnershipSummary struct {
-	Frozen                        bool // specialized to package-local immutable data
-	FrozenRow                     bool // private lookup returning a row or nil
-	Unwinds                       bool // propagates failure, via nil for a fresh pointer
-	ElementsOnly                  bool // slice inputs expose only elements and length
-	AppendWriter                  bool // writes the suffix into caller scratch and returns its length
-	ErrorResult                   bool // static error text and identity tag
-	CountAllLengths               bool // first result in [0,len(p)] even for empty strings or slices
-	BoundedRead                   bool // first result in [0,len(p)] for a nonempty slice argument
-	FiniteRead                    bool // repeated calls on an exclusive receiver eventually return a non-nil error
-	ProgressRead                  bool // a nonempty buffer receives a positive count or a non-nil error
+	FieldOffset                   uint64 // validated byte offset of a returned field in the first parameter
+	Frozen                        bool   // specialized to package-local immutable data
+	FrozenRow                     bool   // private lookup returning a row or nil
+	Unwinds                       bool   // propagates failure, via nil for a fresh pointer
+	ElementsOnly                  bool   // slice inputs expose only elements and length
+	AppendWriter                  bool   // writes the suffix into caller scratch and returns its length
+	ErrorResult                   bool   // static error text and identity tag
+	CountAllLengths               bool   // first result in [0,len(p)] even for empty strings or slices
+	BoundedRead                   bool   // first result in [0,len(p)] for a nonempty slice argument
+	FiniteRead                    bool   // repeated calls on an exclusive receiver eventually return a non-nil error
+	ProgressRead                  bool   // a nonempty buffer receives a positive count or a non-nil error
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
 	IntRange                      *OwnershipRange // required interval for one integer parameter

@@ -273,7 +273,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range checked {
 		functions[fn] = true
-		recordResultParam(pkg, fn)
+		if offset, ok := fieldResultOffset(fn); ok {
+			saveSummary(pkg, fn, ir.OwnershipSummary{Result: fieldResult, FieldOffset: offset})
+		} else {
+			recordResultParam(pkg, fn)
+		}
 		recordPrefix(pkg, fn)
 		recordStride(pkg, fn)
 		if n := receiverFieldCount(fn); n != 0 {
@@ -886,7 +890,7 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			reject(n, "local pointer borrow requires a lexical binding")
 			return n
 		}
-		if b.Hi != 0 && c.borrow(n.Y) != (loan{root: b.Root, lo: b.Lo, hi: b.Hi}) {
+		if b.Hi != 0 && !c.localProjection(n.Y, b.OwnershipSlotBorrow) {
 			reject(n, "local pointer borrow requires a stable field or array element")
 			return n
 		}
@@ -1024,7 +1028,7 @@ func (c *checker) acquire(v ir.Node, heap bool) bool {
 		}
 		return true
 	case ir.OCALLFUNC:
-		if relaySource(v) != nil {
+		if relaySource(v) != nil || fieldGetter(v) != nil {
 			return false // an alias never establishes a fresh allocation
 		}
 		c.call(v.(*ir.CallExpr), false)

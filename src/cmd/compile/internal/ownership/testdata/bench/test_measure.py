@@ -61,6 +61,22 @@ class MeasurementTest(unittest.TestCase):
             with patch.object(measure.Path, "read_text", side_effect=error):
                 self.assertIsNone(measure.resident_peak(123))
 
+    def test_peak_breakdown(self):
+        # A later anonymous high-water mark and a second, equal RSS
+        # must not replace the accounting for the first RSS peak.
+        reads = ["Rss: 16 kB\nAnonymous: 4 kB", "Rss: 12 kB\nAnonymous: 12 kB",
+                 "Rss: 16 kB\nAnonymous: 8 kB", ProcessLookupError()]
+        with patch.object(measure.Path, "read_text", side_effect=reads):
+            self.assertEqual(measure.resident_breakdown(123), (16, 4, 12))
+        for data, want in [("", (None, None, None)), ("Rss: 8 kB", (8, None, None)),
+                           ("Anonymous: 0 kB\nRss: 8 kB", (8, 0, 8))]:
+            with patch.object(measure.Path, "read_text", side_effect=[data, ""]):
+                self.assertEqual(measure.resident_breakdown(123), want)
+        for data in ["Pss: 8 kB", "Rss: 8 kB\nAnonymous: 12 kB"]:
+            with patch.object(measure.Path, "read_text", side_effect=[data, ""]):
+                with self.assertRaises(RuntimeError):
+                    measure.resident_breakdown(123)
+
     def test_isolation(self):
         with patch.object(measure, "resident_peak", return_value=128) as observe:
             argv = [sys.executable, "-c", "pass"]

@@ -1535,6 +1535,45 @@ cases = {
         }""",
         "reverse(true)&&reverse(false)",
     ),
+    "xxhash.Sum64 with selected counters": (
+        "github.com/cespare/xxhash/v2",
+        """type counter struct { count int; digest uint64 }
+        type table struct { total int; bins [2]counter }
+        func check()bool{
+            a:=[]byte{97}
+            b:=[]byte{97,98,99}
+            var t table
+            for i:=range 30{
+                var data []byte
+                if i%3==0{data=a}else{data=b}
+                h:=xxhash.Sum64(data)
+                var p *counter
+                if h>>63!=0{p=&t.bins[1]}else{p=&t.bins[0]}
+                t.total++
+                p.count++
+                p.digest=h
+            }
+            return t.total==30 && t.bins[0].count==20 && t.bins[1].count==10 &&
+                t.bins[0].digest==0x44bc2cf5ad770999 && t.bins[1].digest==0xd24ec4f1a98c6e5b
+        }""",
+        "check()",
+    ),
+    "cmp.Compare with selected array entries": (
+        "cmp",
+        """type row struct { slots [4]int; high int }
+        func greatest()int{
+            var r row
+            r.slots=[4]int{30,42,34,27}
+            for i:=range r.slots{
+                var p *int
+                if cmp.Compare(r.slots[i],r.high)>0{p=&r.slots[i]}else{p=&r.high}
+                n:=*p
+                r.high=n
+            }
+            return r.high
+        }""",
+        "greatest()==42",
+    ),
     "xxhash.Sum64 with a changing header": (
         "github.com/cespare/xxhash/v2",
         """func sum()uint64{
@@ -1734,6 +1773,10 @@ def main():
                 fork, official, here / "digest.go", app, env)
             report["xxhash.Sum64 over imported packet pairs"] = compare(
                 fork, official, here / "packets.go", app, env)
+            report["xxhash.Sum64 over borrowed record fields"] = compare(
+                fork, official, here / "fieldhash.go", app, env)
+            report["constraints.Integer updates to imported field borrows"] = compare(
+                fork, official, here / "fieldcount.go", app, env)
             report["constraints.Integer loop borrows"] = compare(
                 fork, official, here / "split.go", app, env)
             report["constraints.Integer recursive chains"] = compare(

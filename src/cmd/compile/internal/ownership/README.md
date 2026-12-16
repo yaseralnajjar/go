@@ -4,6 +4,10 @@ On linux/amd64 (GOAMD64=v1 through v4), the fork can build a statically linked e
 
 The [text builder](CHECKING.md#building-a-string) supports private local writes, UTF-8 encoding and snapshots. The [sleep and cancellation checks](RUNTIME.md#sleep-and-cancellation) cover scalar results returned across a suspension. The documentation lists restrictions for each operation.
 
+A [field getter](CHECKING.md#returning-a-borrow-of-a-field) can lend part of an aggregate to its caller across a package boundary. The caller keeps ownership of the whole allocation.
+
+A [borrow of a nested field](CHECKING.md#borrowing-nested-fields-and-array-elements) can start in a branch or loop. A [joined task](RUNTIME.md#task-groups-and-results) can read scalar fields and constant array elements through a pointer. Its arguments contain copies of those values.
+
 The [process startup checks](RUNTIME.md#process-arguments-and-environment) support read-only `os.Args`, `os.Getenv` and `os.LookupEnv`. [Package string tables](CHECKING.md#package-string-tables) can lend bounded slices to local code. A worker launched at the start of a bounded range can send a result back in the same iteration.
 
 See the [architecture roadmap](ROADMAP.md) for the proposed ownership rules, remaining limitations and release criteria.

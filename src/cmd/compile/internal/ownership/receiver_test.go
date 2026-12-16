@@ -43,7 +43,14 @@ func FuzzReceiverIntersection(f *testing.F) {
 			el = types.NewPtr(typ)
 		}
 		root := ir.NewNameAt(src.NoXPos, sym, el)
-		recv := argument{loan: whole(root)}
+		// A field mask belongs to the pointer receiver at the call
+		// site. Its storage root may itself be a value.
+		recv := argument{loan: whole(root), at: root}
+		if !ptr {
+			addr := ir.NewAddrExpr(src.NoXPos, root)
+			addr.SetType(types.NewPtr(typ))
+			recv.at = addr
+		}
 		bits &= 511
 		var used [size]bool
 		if bits == 0 {
@@ -76,6 +83,13 @@ func FuzzReceiverIntersection(f *testing.F) {
 		}
 		if recv.intersects(arg) != want || arg.intersects(recv) != want {
 			t.Fatalf("mask %#x, interval [%d,%d), want overlap %v", bits, arg.lo, arg.hi, want)
+		}
+		// Without the receiver type even padding must be treated as
+		// part of the loan. Never infer a layout from the root alone.
+		recv.at = nil
+		full := hi > size || hi > lo
+		if recv.intersects(arg) != full || arg.intersects(recv) != full {
+			t.Fatal("missing receiver narrowed the loan")
 		}
 	})
 }

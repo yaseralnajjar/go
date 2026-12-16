@@ -150,6 +150,7 @@ func TestFixedSliceSummaryResultType(t *testing.T) {
 func FuzzReadSummary(f *testing.F) {
 	initReleaseTestTypes()
 	f.Add(uint16(1), trailer(1, 0, []byte{1}))
+	f.Add(uint16(1), trailer(1, fieldResult, []byte{8, 0}))
 	f.Add(uint16(8), trailer(8, 1, []byte{0xff}))
 	f.Add(uint16(9), trailer(9, firstParamResult, []byte{0, 1}))
 	f.Add(uint16(0), trailer(0, fixedRecordResult, []byte{1, 4, 8, 2}))
@@ -183,6 +184,9 @@ func FuzzReadSummary(f *testing.F) {
 			return
 		}
 		tail := fact.ReadOnly
+		if fact.Result == fieldResult {
+			tail = append(binary.AppendUvarint(nil, fact.FieldOffset), tail...)
+		}
 		if fact.Result == viewResult && !fact.View.Dynamic {
 			tail = append(appendView(nil, fact.View), tail...)
 		}

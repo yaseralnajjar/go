@@ -4,21 +4,27 @@
 
 package ownership
 
-import (
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/types"
-)
+import "cmd/compile/internal/ir"
 
 // An immediate Wait leaves no parent code between launch and completion.
 // With no explicit arguments, even a repeated launch cannot write via an
 // argument expression. The worker ABI excludes pointer inputs, and the
 // ordinary borrow check must still authorize the load at each launch.
 func taskOwner(task *ir.Func, x *ir.Name) bool {
-	if task.Type().NumParams() != 0 || !pointer(x.Type()) || !scalar(x.Type().Elem()) && !x.Type().Elem().IsStruct() {
+	if task.Type().NumParams() != 0 || !pointer(x.Type()) {
 		return false
 	}
 	as, ok := x.Defn.(*ir.AssignStmt)
-	return ok && as.X == x && as.Y != nil && (freshLoanRoot(as.Y) || newInitializer(x.Curfn, as.Y) != nil || literalInitializer(as.Y) != nil)
+	if !ok || as.X != x || as.Y == nil {
+		return false
+	}
+	// A fixed stack borrow can supply the same scalar snapshot. The
+	// ordinary checker still verifies the address, all uses of the
+	// pointer and the location after escape analysis.
+	if b, ok := localPointerSource(x.Curfn, as); ok {
+		return packageField(b.Root.Type())
+	}
+	return freshLoanRoot(as.Y) || newInitializer(x.Curfn, as.Y) != nil || literalInitializer(as.Y) != nil
 }
 
 // Give each distinct scalar load its own value parameter. For p.X+p.X
@@ -26,49 +32,54 @@ func taskOwner(task *ir.Func, x *ir.Name) bool {
 // in the launching frame. Do not let an address, store, pointer argument
 // or use with an initializer disappear during this rewrite.
 func (c *taskChecks) captureReads(task *ir.Func, v *ir.Name, index int, values *workerParams, params map[ir.Node]*ir.Name) bool {
-	fields := make(map[*types.Field]*ir.Name)
-	var invalid func(ir.Node, ir.Node, ir.Node) bool
-	invalid = func(n, parent, grand ir.Node) bool {
-		if n != v {
-			return ir.DoChildrenWithHidden(n, func(x ir.Node) bool { return invalid(x, n, parent) })
+	borrowed := map[*ir.Name]bool{v: true}
+	loads := make(map[loan]*ir.Name)
+	var invalid func(ir.Node, ir.Node) bool
+	invalid = func(n, parent ir.Node) bool {
+		if n == v {
+			return true // the pointer itself reached an unsupported use
 		}
-		if parent == nil || len(parent.Init()) != 0 || !scalarRead(parent, grand) {
+		if !borrowProjection(n, borrowed) {
+			return ir.DoChildrenWithHidden(n, func(x ir.Node) bool { return invalid(x, n) })
+		}
+		if !scalarRead(n, parent) {
 			return true
 		}
-		var field *types.Field // nil denotes a scalar dereference
-		switch place := parent.(type) {
-		case *ir.StarExpr:
-			if place.Op() != ir.ODEREF || place.X != v {
-				return true
-			}
-		case *ir.SelectorExpr:
-			if place.Op() != ir.ODOTPTR || place.X != v || place.Selection == nil {
-				return true
-			}
-			field = place.Selection
-		default:
+		// The same field declaration can occur at several offsets in
+		// arrays or repeated nested structs. Deduplicate by location.
+		l := projectionRange(n, v)
+		if l.root != v.Outer || l.lo < 0 || l.hi-l.lo != n.Type().Size() {
 			return true
 		}
-		if fields[field] == nil {
-			arg := ir.Copy(parent)
-			if field == nil {
-				arg.(*ir.StarExpr).X = v.Outer
-			} else {
-				arg.(*ir.SelectorExpr).X = v.Outer
-			}
-			fields[field] = values.add(task, index+len(fields), arg)
+		if loads[l] == nil {
+			arg := taskLoad(n, v)
+			loads[l] = values.add(task, index+len(loads), arg)
 			if c.loads == nil {
 				c.loads = make(map[ir.Node]*ir.Func)
 			}
 			c.loads[arg] = task
 		}
-		params[parent] = fields[field]
+		params[n] = loads[l]
 		return false
 	}
 	for _, stmt := range task.Body {
-		if invalid(stmt, nil, nil) {
+		if invalid(stmt, nil) {
 			return false
 		}
 	}
-	return len(fields) != 0
+	return len(loads) != 0
+}
+
+// Copy only a verified projection. Until every capture succeeds the
+// worker body must still refer to its own closure variables.
+func taskLoad(n ir.Node, v *ir.Name) ir.Node {
+	if n == v {
+		return v.Outer
+	}
+	if n.Op() == ir.OLITERAL {
+		return n
+	}
+	arg := ir.Copy(n)
+	ir.EditChildrenWithHidden(arg, func(x ir.Node) ir.Node { return taskLoad(x, v) })
+	return arg
 }

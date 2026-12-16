@@ -106,26 +106,30 @@ func (a argument) intersects(b argument) bool {
 	if len(a.fields) == 0 {
 		a, b = b, a
 	}
-	return a.loan.overlapsFields(b.loan, a.fields)
+	return a.loan.overlapsFields(b.loan, a.at, a.fields)
 }
 
-func (a loan) overlapsFields(b loan, fields []byte) bool {
+// A method's field numbers are relative to the receiver, which may
+// start inside a larger object. An uncertain index or a pointer relayed
+// through a call does not establish a single receiver address.
+func (a loan) overlapsFields(b loan, recv ir.Node, fields []byte) bool {
 	if !a.overlaps(b) {
 		return false
 	}
-	if len(fields) == 0 || b.hi < 0 || a.root.Type().IsSlice() {
+	if len(fields) == 0 || a.ranged || a.viaRelay || a.lo < 0 || a.hi < 0 || b.hi < 0 || recv == nil || !recv.Type().IsPtr() {
 		return true
 	}
-	t := a.root.Type()
-	if t.IsPtr() {
-		t = t.Elem()
+	t := recv.Type().Elem()
+	if !t.IsStruct() || t.Size() != a.hi-a.lo || len(fields) != (t.NumFields()+7)/8 || allZero(fields) {
+		return true
 	}
 	for i, f := range t.Fields() {
 		if !readsParam(fields, i) {
 			continue
 		}
+		start := a.lo + f.Offset
 		width := f.Type.Size()
-		if width == 0 || f.Offset < b.hi && b.lo < f.Offset+width {
+		if width == 0 || start < b.hi && b.lo < start+width {
 			return true
 		}
 	}
