@@ -209,9 +209,7 @@ func unified(m posMap, noders []*noder) {
 	readBodies(target, false, nil)
 	if base.Flag.Ownership {
 		ownership.CollectSingletons(target)
-		if types.LocalPkg.Name == "main" {
-			instantiateOwnershipTemplates(target)
-		}
+		instantiateOwnershipTemplates(target)
 	}
 
 	// Check that nothing snuck past typechecking.

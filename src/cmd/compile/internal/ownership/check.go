@@ -93,6 +93,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	lowerTreeConstructors(pkg)
 	lowerBorrowedFactories(pkg)
 	lowerRecordResets(pkg)
+	encoders := lowerBuilders(pkg)
 	exportCallbacks(pkg)
 	exportInterfaceTemplates(pkg)
 	verifyTemplates(pkg)
@@ -188,6 +189,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		return
 	}
 	// Enroll synthesized dispatchers before collecting the checked call graph.
+	reductions := recursionIndex{funcs: pkg.Funcs}
 	ownerSlots := make(map[*ir.Func]*ownerSlotPlan)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
@@ -201,7 +203,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			lowerPointerBatches(fn)
 			lowerInitializedNew(fn)
 			lowerLocalClones(fn)
-			lowerReduction(pkg, fn)
+			lowerReduction(&reductions, fn)
 			var plan ownerSlotPlan
 			lowerLocalRecords(fn, promoted, &plan)
 			foldMapAliases(fn)
@@ -233,7 +235,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() != before {
 		return
 	}
-	planCancellation(pkg)
+	var results cancelResults
+	planCancellation(pkg, &results)
 	if base.Errors() != before {
 		return
 	}
@@ -259,7 +262,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	protocol := planChannel(checked, &tasks)
 	var factoryCalls []*ir.CallExpr
 	var joinedLoans map[*ir.Func]map[*ir.Name]*joinedLoan
-	effects := effects{tables: tables, callers: make(map[*ir.Name][]*ir.Name)}
+	effects := effects{tables: tables, encoders: encoders, callers: make(map[*ir.Name][]*ir.Name)}
 	contracts := make(contractCalls)
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range checked {
@@ -607,6 +610,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() == 0 {
 		if (len(cancellation) != 0 || len(pkg.OwnershipCancel) != 0) && !cancellation.verify(pkg.Funcs, pkg.OwnershipCancel) {
 			base.Errorf("ownership: incomplete scheduler cancellation path")
+			return
+		}
+		if !results.verify(cancellation) {
+			base.Errorf("ownership: invalid scheduler result storage")
 			return
 		}
 		signals.verify(pkg.Funcs, handlers)

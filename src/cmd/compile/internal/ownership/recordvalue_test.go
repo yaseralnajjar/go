@@ -82,7 +82,7 @@ func TestRecordValueReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"aliased rotation", "q:=&p.row[0].value;p.row[0],p.row[1]=p.row[1],p.row[0];add(q)"},
 		{"duplicate source", "p.row[0],p.row[1]=p.row[0],p.row[0];add(p.row[1].data)"},
-		{"duplicate destination", "p.row[0],p.row[0]=p.row[1],p.row[0];add(p.row[0].data)"},
+		{"overwritten value", "p.row[1].data=cell(3);p.row[0],p.row[0]=p.row[1],p.row[0];add(p.row[1].data)"},
 		{"swap with ancestor", "v:=&node{left:&node{data:cell(2)}};v,v.left=v.left,v;add(v.data)"},
 		{"unproved index", "i:=0;add(&i);p.row[0],p.row[i]=p.row[i],p.row[0];_=p.row[0].value"},
 		{"old scalar", "v:=p.row[0];_=v.value;_=p.row[0].value"},

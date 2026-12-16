@@ -253,6 +253,34 @@ func ownershipStackFree(gp *g) {
 //go:noescape
 func ownershipProtectStack(base unsafe.Pointer, size uintptr) bool
 
+// Only the two entry points without a scheduler set ownershipSerial.
+// The worker entry and ordinary runtime tests always use atomic updates.
+// A successful claim remains live until release in either configuration.
+var ownershipSerial bool
+
+// Each bitmap occupies one aligned machine word. This holds both for
+// the static pools and for the first word of an overflow page.
+type ownershipBitmap uint64
+
+var _ [8]byte = [unsafe.Alignof(ownershipBitmap(0))]byte{}
+
+//go:nosplit
+func (b *ownershipBitmap) load() uint64 {
+	return atomic.Load64((*uint64)(b))
+}
+
+// The caller loaded old and cannot yield between that load and this
+// update. In a single-threaded process no other code can change the word.
+//
+//go:nosplit
+func (b *ownershipBitmap) update(old, next uint64) bool {
+	if ownershipSerial {
+		*b = ownershipBitmap(next)
+		return true
+	}
+	return atomic.Cas64((*uint64)(b), old, next)
+}
+
 // Each set bit denotes a slot with one owner. The owner may transfer the
 // allocation to another worker before release. Slot contents never hold Go
 // pointers, and the pool backing arrays have fixed addresses.
@@ -262,14 +290,14 @@ type ownershipCell [8]uint64
 // at a time, starting with the first so small live sets touch few pages.
 // No separate index or lock is needed when another worker frees a slot.
 var ownershipCells [16][64]ownershipCell
-var ownershipUsed [len(ownershipCells)]atomic.Uint64
+var ownershipUsed [len(ownershipCells)]ownershipBitmap
 
 // Bound medium storage to 512 KiB of zero-initialized static memory.
 // The kernel backs pages on demand. Overflow uses mmap.
 type ownershipPage [pageSize / 8]uint64
 
 var ownershipPages [64]ownershipPage
-var ownershipPagesUsed atomic.Uint64
+var ownershipPagesUsed ownershipBitmap
 
 // Slices can claim a contiguous run of pages from the same pool. A
 // sized make owns exactly its requested bytes. Growth can reserve a full
@@ -291,7 +319,7 @@ func ownershipClaimSpan(size uintptr) unsafe.Pointer {
 	pages := (size + pageSize - 1) / pageSize
 	mask := uint64(1)<<pages - 1
 	for {
-		old := ownershipPagesUsed.Load()
+		old := ownershipPagesUsed.load()
 		// A possible start needs a free bit at every offset. The
 		// shifts also exclude starts too close to the end of the pool.
 		starts := ^old
@@ -306,7 +334,7 @@ func ownershipClaimSpan(size uintptr) unsafe.Pointer {
 			ownershipFatal()
 			return nil
 		}
-		if !ownershipPagesUsed.CompareAndSwap(old, old|mask<<slot) {
+		if !ownershipPagesUsed.update(old, old|mask<<slot) {
 			continue
 		}
 		atomic.Store(&ownershipSpanUsed[slot], uint32(size))
@@ -332,15 +360,15 @@ func ownershipClaimSpan(size uintptr) unsafe.Pointer {
 // Only the successful claimant can access the payload until release.
 //
 //go:nosplit
-func ownershipClaim(used *atomic.Uint64, mask uint64) uint {
+func ownershipClaim(used *ownershipBitmap, mask uint64) uint {
 	for {
-		old := used.Load()
+		old := used.load()
 		free := mask &^ old
 		if free == 0 {
 			return 64
 		}
 		bit := free & -free
-		if used.CompareAndSwap(old, old|bit) {
+		if used.update(old, old|bit) {
 			return uint(sys.TrailingZeros64(bit))
 		}
 	}
@@ -405,7 +433,7 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 	cellOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipCells[0]))
 	bank := cellOffset / unsafe.Sizeof(ownershipCells[0])
 	pageOffset := uintptr(ptr) - uintptr(unsafe.Pointer(&ownershipPages[0]))
-	var used *atomic.Uint64
+	var used *ownershipBitmap
 	var slot, slotSize uintptr
 	mask := uint64(1)
 	switch {
@@ -449,17 +477,17 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 	}
 
 	// End the detector lifetime before releasing the slot. Its next owner
-	// can access the payload immediately after the successful CAS.
+	// can access the payload immediately after the bitmap update.
 	if raceenabled {
 		racefree(ptr, slotSize)
 	}
 	bit := mask << slot
 	for {
-		old := used.Load()
+		old := used.load()
 		if old&bit != bit {
 			ownershipFatal()
 		}
-		if used.CompareAndSwap(old, old&^bit) {
+		if used.update(old, old&^bit) {
 			return
 		}
 	}

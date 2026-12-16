@@ -32,9 +32,9 @@ const OwnershipPageBytes = unsafe.Sizeof(ownershipPage{})
 // have synchronized with the test goroutine.
 func OwnershipPoolBits() (cells [len(ownershipUsed)]uint64, pages uint64) {
 	for i := range ownershipUsed {
-		cells[i] = ownershipUsed[i].Load()
+		cells[i] = ownershipUsed[i].load()
 	}
-	return cells, ownershipPagesUsed.Load()
+	return cells, ownershipPagesUsed.load()
 }
 
 var OwnershipStackTarget = ownershipStackTarget

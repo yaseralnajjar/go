@@ -249,7 +249,7 @@ func main(){if a(4)==4{println("pass")}}`
 		{"same", "a(n-1)", "a(n)"},
 		{"reset", "return a(n-1)", "n=3;return a(n-1)"},
 		{"base", "return 0", "return b(n-1)"},
-		{"signed", "n<=0", "n==0"},
+		{"signed", "n<=0", "n==-1"},
 		{"hidden", "return b(n-1)", "if n>40{return a(n)};return b(n-1)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2301,3 +2301,35 @@ func main(){c:=make(chan int);go work(c);println(<-c)}`)
 		})
 	}
 }
+
+// Each iteration holds an independent snapshot across a reset and
+// an overwrite. The same two allocations must also unwind on panic.
+func TestBuilderLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+func run(fail bool) {
+	defer func(){recover()}()
+	var b strings.Builder
+	for range 4096{b.WriteString("abcd")}
+	v:=b.String()
+	b.Reset()
+	b.WriteString("1234")
+	if len(v)!=16384||v[0]!='a'||v[1]!='b'||b.Len()!=4{println("bad")}
+	if fail{panic(1)}
+}
+func main(){for i:=range 64{run(i&1==1)};println("ok")}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var copies int
+		stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+			if g.size == 16384 && v&0xffff == 0x6261 {
+				copies++
+			}
+		})
+		if err != nil || stats.acquired != stats.released || copies < 64 || stats.peakObjects > 3 {
+			return fmt.Errorf("builder snapshots %d, allocations %+v, error %v", copies, stats, err)
+		}
+		return nil
+	})
+}

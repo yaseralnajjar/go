@@ -303,3 +303,27 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestAppendWriterReset(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		ok         bool
+	}{
+		{"zero", `b=b[:0];if len(b)==0{println("ok")}`, true},
+		{"capacity", `b=b[:0];println(cap(b))`, false},
+		{"past end", `b=b[:5];println(len(b))`, false},
+		{"reveal", `b=b[:0];s:=b[:cap(b)];println(len(s))`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "unicode/utf8"
+func main(){var b []byte;b=utf8.AppendRune(b,'π');`+tc.code+`}`)
+			if tc.ok {
+				checkProfiles(t, dir, "ok\n")
+			} else {
+				rejectProfiles(t, dir)
+			}
+		})
+	}
+}

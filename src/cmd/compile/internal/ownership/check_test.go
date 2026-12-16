@@ -279,7 +279,7 @@ func TestRejections(t *testing.T) {
 		{"deferred_nested_closure", "func main(){x:=1;defer func(){func(){x++}()}()}", "named function"},
 		{"unsafe", "import \"unsafe\"; func main(){_=unsafe.Sizeof(1)}", "unsupported"},
 		{"runtime", "import \"runtime\"; func main(){runtime.GC()}", "unsupported"},
-		{"recursion", "func f(x int)int{if x==0{return 0};return x-f(x-1)};func main(){_=f(3)}", "infinite cycle"},
+		{"recursion", "func f(x int)int{if x==0{return 0};return x-f(x-1)};func main(){_=f(-3)}", "infinite cycle"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\n"+tc.code+"\n")

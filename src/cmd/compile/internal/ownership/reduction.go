@@ -9,7 +9,6 @@ import (
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
-	"cmd/compile/internal/types"
 )
 
 // lowerReduction eliminates the recursive edge of a pure integer fold:
@@ -21,7 +20,7 @@ import (
 // on overflow, as are the bitwise operations below. A constant seed and a
 // non-faulting term let us accumulate in descent order in a single frame.
 // Leave every other call cycle to the ordinary stack verifier.
-func lowerReduction(pkg *ir.Package, fn *ir.Func) {
+func lowerReduction(entries *recursionIndex, fn *ir.Func) {
 	sig := fn.Type()
 	if !concreteBody(fn) || len(fn.Body) != 2 || sig.NumParams() != 1 || sig.NumResults() != 1 ||
 		!sig.Param(0).Type.IsInteger() || !sig.Result(0).Type.IsInteger() {
@@ -64,7 +63,9 @@ func lowerReduction(pkg *ir.Package, fn *ir.Func) {
 	}
 	// Range over a signed integer skips negative inputs. A zero-only
 	// guard permits this transformation only for known nonnegative calls.
-	if test.Op() == ir.OEQ && param.Type().IsSigned() && !nonnegativeEntries(pkg, fn, call) {
+	if test.Op() == ir.OEQ && param.Type().IsSigned() && !entries.nonnegative(fn, 0, func(site recursionSite) bool {
+		return site.call == call
+	}) {
 		return
 	}
 
@@ -105,27 +106,4 @@ func pureTerm(n ir.Node, param *ir.Name) bool {
 		}
 		return true
 	})
-}
-
-// Only the main package has no future importers. Account for every mention
-// of the function, rejecting function values as well as unknown arguments.
-func nonnegativeEntries(pkg *ir.Package, fn *ir.Func, recur *ir.CallExpr) bool {
-	if types.LocalPkg.Name != "main" {
-		return false
-	}
-	var refs, proved int
-	for _, caller := range pkg.Funcs {
-		ir.VisitList(caller.Body, func(n ir.Node) {
-			if name, ok := n.(*ir.Name); ok && name.Class == ir.PFUNC && name.Func == fn {
-				refs++
-			}
-			if directTarget(n) == fn {
-				call := n.(*ir.CallExpr)
-				if call == recur || len(call.Args) == 1 && ir.IsConst(call.Args[0], constant.Int) && constant.Sign(call.Args[0].Val()) >= 0 {
-					proved++
-				}
-			}
-		})
-	}
-	return refs == proved && proved > 1
 }

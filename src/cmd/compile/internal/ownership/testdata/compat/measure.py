@@ -1448,6 +1448,33 @@ cases = {
         }""",
         "check()",
     ),
+    "strings.Builder resets and UTF-8 counts": (
+        "strings",
+        """func check(s string) bool {
+            var b strings.Builder
+            n,err:=b.WriteString(s)
+            if n!=len(s)||err!=nil{return false}
+            b.WriteByte(':')
+            b.WriteRune('π')
+            v:=b.String()
+            b.Reset()
+            p:=[]byte{'a','b'}
+            b.Write(p)
+            p[0]=0
+            w:=b.String()
+            return v=="name:π"&&w=="ab"&&b.Len()==2
+        }""",
+        'check("name")',
+    ),
+    "time.Duration arithmetic and saturation": (
+        "time",
+        """func check(d,limit time.Duration)bool {
+            return d.Hours()==-1.5 && d.Minutes()==-90 && d.Seconds()==-5400 &&
+                d.Truncate(time.Hour)==-time.Hour && d.Round(time.Hour)==-2*time.Hour &&
+                limit.Abs()==1<<63-1 && limit.Round(10)==limit
+        }""",
+        "check(-90*time.Minute, -1<<63)",
+    ),
     "time.Duration": (
         "time",
         """func check(d time.Duration) bool {

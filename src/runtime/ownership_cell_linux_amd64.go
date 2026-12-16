@@ -23,7 +23,7 @@ const ownershipCellPage = 64 * unsafe.Sizeof(ownershipCell{})
 const ownershipCellPages = 16
 
 type ownershipCellHeader struct {
-	used  atomic.Uint64
+	used  ownershipBitmap
 	index int
 	pages atomic.Int32
 }
@@ -38,7 +38,7 @@ func ownershipClaimCell() unsafe.Pointer {
 		page = ownershipMap(ownershipCellPages * ownershipCellPage)
 		h := (*ownershipCellHeader)(page)
 		h.pages.Store(1)
-		h.used.Store(3) // cache and first cell
+		h.used = 3 // cache and first cell
 	} else {
 		h := (*ownershipCellHeader)(page)
 		slot = ownershipClaim(&h.used, ^uint64(1))
@@ -53,7 +53,7 @@ func ownershipClaimCell() unsafe.Pointer {
 			next := add(page, ownershipCellPage)
 			fresh := (*ownershipCellHeader)(next)
 			fresh.index = h.index + 1
-			fresh.used.Store(3)
+			fresh.used = 3
 			ownershipRetireCell(page, 1)
 			page = next
 			slot = 1
@@ -64,7 +64,7 @@ func ownershipClaimCell() unsafe.Pointer {
 	h := (*ownershipCellHeader)(page)
 	// A full page is retired by the last owner. Losing a publication
 	// race is also harmless: the page still belongs to its live cells.
-	if h.index == ownershipCellPages-1 && h.used.Load() == ^uint64(0) || !ownershipSpare.CompareAndSwapNoWB(nil, page) {
+	if h.index == ownershipCellPages-1 && h.used.load() == ^uint64(0) || !ownershipSpare.CompareAndSwapNoWB(nil, page) {
 		ownershipRetireCell(page, 1)
 	}
 	return p
@@ -75,12 +75,12 @@ func ownershipRetireCell(page unsafe.Pointer, bit uint64) {
 	h := (*ownershipCellHeader)(page)
 	used := &h.used
 	for {
-		old := used.Load()
+		old := used.load()
 		if old&bit == 0 {
 			ownershipFatal()
 		}
 		next := old &^ bit
-		if !used.CompareAndSwap(old, next) {
+		if !used.update(old, next) {
 			continue
 		}
 		if next == 0 {

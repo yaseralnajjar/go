@@ -25,7 +25,7 @@ func FuzzRecordPermutation(f *testing.F) {
 	types.CalcSize(elem)
 	array := types.NewArray(elem, 8)
 	types.CalcSize(array)
-	for _, b := range [][]byte{{1, 16}, {1, 18, 32}, {1, 0}, {0, 16}, {1, 18, 35, 52, 69, 86, 103, 112}} {
+	for _, b := range [][]byte{{1, 16}, {1, 0}, {1, 2, 3}, {1, 18, 32}, {0, 16}, {1, 18, 35, 52, 69, 86, 103, 112}} {
 		f.Add(b, uint8(0), uint8(0))
 		f.Add(b, uint8(1), uint8(2))
 	}
@@ -60,7 +60,7 @@ func FuzzRecordPermutation(f *testing.F) {
 			i, j := pair>>4&7, pair&7
 			lhs = append(lhs, slots[i])
 			rhs = append(rhs, slots[j])
-			if left&(1<<i) != 0 || right&(1<<j) != 0 {
+			if right&(1<<j) != 0 {
 				valid = false
 			}
 			left |= 1 << i
@@ -79,7 +79,7 @@ func FuzzRecordPermutation(f *testing.F) {
 			want = paths
 		}
 		as := ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs)
-		displaced, ok := records.assignRecords(as)
+		displaced, ok := records.assignRecords(as, nil)
 		if ok != valid {
 			t.Fatalf("unexpected decision for %x, moved %x, addressed %x", data, moved, addressed)
 		}
@@ -91,8 +91,13 @@ func FuzzRecordPermutation(f *testing.F) {
 			}
 			retired |= 1 << idx
 		}
-		if valid && retired != left&^right || !valid && retired != 0 {
-			t.Fatalf("retired %08b for %x", retired, data)
+		// Every original identity absent from the final array must
+		// have been retired, including overwritten incoming values.
+		for i, r := range paths {
+			dropped := r != nil && !slices.Contains(want[:], r)
+			if (retired&(1<<i) != 0) != dropped {
+				t.Fatalf("retired %08b for %x, slot %d dropped %t", retired, data, i, dropped)
+			}
 		}
 		for i, r := range want {
 			got, ok := tree.children[recordKey{index: int64(i)}]
@@ -111,7 +116,9 @@ func FuzzRecordForest(f *testing.F) {
 	initReleaseTestTypes()
 	pos := src.NoXPos
 	pkg := types.NewPkg("ownership.forest", "forest")
-	node := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Node")))
+	decl := ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Node"))
+	node := types.NewNamed(decl)
+	decl.SetType(node)
 	ptr := types.NewPtr(node)
 	field := types.NewField(pos, pkg.Lookup("Next"), ptr)
 	node.SetUnderlying(types.NewStruct([]*types.Field{field}))
@@ -121,16 +128,23 @@ func FuzzRecordForest(f *testing.F) {
 	for _, moves := range [][]byte{
 		{0x01, 0x82},             // displace root and update old root
 		{0x30, 0x01, 0x82},       // keep old root
+		{0x81, 0x82},             // repeated child
+		{0x81, 0x80},             // final self-link
+		{0x80, 0x81},             // overwritten self-link
+		{0x81, 0x90, 0x82},       // transient cycle
+		{0x01, 0x02, 0x93},       // edit the displaced first source
 		{0x89, 0x98},             // swap children
 		{0x80, 0x12},             // self-link
 		{0x81, 0x92, 0xa0},       // cycle of three
 		{0x10, 0x28},             // move both parent and child
 		{0x81, 0x92, 0xa3, 0xb4}, // chain
 	} {
-		f.Add(moves, uint8(0xff))
-		f.Add(moves, uint8(0))
+		f.Add(moves, uint8(0xff), uint16(0))
+		f.Add(moves, uint8(0), uint16(0))
+		f.Add(moves, uint8(0xff), uint16(0xaaaa))
+		f.Add(moves, uint8(0), uint16(0xffff))
 	}
-	f.Fuzz(func(t *testing.T, moves []byte, children uint8) {
+	f.Fuzz(func(t *testing.T, moves []byte, children uint8, create uint16) {
 		if len(moves) < 2 || len(moves) > 16 {
 			return
 		}
@@ -153,27 +167,47 @@ func FuzzRecordForest(f *testing.F) {
 
 		want := initial
 		var lhs, rhs ir.Nodes
-		var read, written [16]bool
+		var read [16]bool
 		valid := true
-		for _, m := range moves {
+		for k, m := range moves {
 			i, j := m>>4, m&15
-			lhs, rhs = append(lhs, slots[i]), append(rhs, slots[j])
-			if written[i] || read[j] || initial[j] == nil {
+			lhs = append(lhs, slots[i])
+			if create&(1<<k) != 0 {
+				x := ir.NewUnaryExpr(pos, ir.ONEW, decl)
+				x.SetType(ptr)
+				rhs = append(rhs, x)
+				continue
+			}
+			rhs = append(rhs, slots[j])
+			if read[j] || initial[j] == nil {
 				valid = false
 			}
-			written[i], read[j] = true, true
+			read[j] = true
 			want[j] = nil
 		}
+		as := ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs)
+		var staged []*localRecord
+		fresh := stageRecords(nil, as, func(r *localRecord, y ir.Node) *localRecord {
+			staged = append(staged, r)
+			return r
+		})
 		var retired []*localRecord
-		for _, m := range moves {
+		for k, m := range moves {
 			i, j := m>>4, m&15
-			if read[j^8] {
-				valid = false
+			if want[i] != nil {
+				retired = append(retired, want[i])
+			}
+			if create&(1<<k) != 0 {
+				if len(staged) == 0 || staged[0] != fresh[k] {
+					t.Fatal("missing or reordered initializer")
+				}
+				want[i], staged = staged[0], staged[1:]
+				continue
 			}
 			want[i] = initial[j]
-			if !read[i] && initial[i] != nil {
-				retired = append(retired, initial[i])
-			}
+		}
+		if len(staged) != 0 {
+			t.Fatal("extra initializer")
 		}
 		if valid {
 			seen := make(map[*localRecord]bool)
@@ -199,9 +233,9 @@ func FuzzRecordForest(f *testing.F) {
 		if !valid {
 			want, retired = initial, nil
 		}
-		got, ok := records.assignRecords(ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs))
+		got, ok := records.assignRecords(as, fresh)
 		if ok != valid || !slices.Equal(got, retired) {
-			t.Fatalf("moves %x children %08b: ok %v, displaced %v, want %v, %v", moves, children, ok, got, valid, retired)
+			t.Fatalf("moves %x children %08b create %016b: ok %v, displaced %v, want %v, %v", moves, children, create, ok, got, valid, retired)
 		}
 		for _, p := range got {
 			if p.parent != nil {

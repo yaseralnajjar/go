@@ -202,6 +202,16 @@ func TestRecordAssignmentTrace(t *testing.T) {
 		{"retain", `old:=&node{data:leaf.New(6)}
  old,p,p.left=p,q,r
  if p.data[0]==3 && p.left.data[0]==4 && old.data[0]==1 && old.left.data[0]==5{println("pass")}`, "1 2 3 4 5 6 -6 -2 write -5 -4 -3 -1"},
+		{"repeat", `p.left,p.left=q,r
+ if p.left.data[0]==5 {println("pass")}`, "1 2 3 4 5 -2 -4 -3 write -5 -1"},
+		{"overwritten cycle", `p.left,q.left,p.left=q,p,r
+ println("pass")`, "1 2 3 4 5 -2 -4 -5 -3 -1 write"},
+		{"split parent", `q,r=p,p.left
+ if q.data[0]==1 && r.data[0]==2 {println("pass")}`, "1 2 3 4 5 -4 -3 -5 write -2 -1"},
+		{"split and retire parent", `q,r=p,p.left
+ _=q.data[0]
+ q=new(node)
+ if r.data[0]==2 {println("pass")}`, "1 2 3 4 5 -4 -3 -5 -1 write -2"},
 		{"extract", `p,r=q,p.left
  if p.left.data[0]==4 && r.data[0]==2{println("pass")}`, "1 2 3 4 5 -1 -5 write -4 -3 -2"},
 	} {
@@ -217,6 +227,42 @@ func main(){
  r:=&node{data:leaf.New(5)}
  _=r.data[0]
  `+tc.assignment+"}")
+			checkProfiles(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}
+
+// Abort one operand after acquiring its first leaf. All earlier operands
+// and both original trees must still have exactly one live cleanup.
+func TestRecordInitializerTrace(t *testing.T) {
+	for _, tc := range []struct{ name, assignment, events string }{
+		{"success", `p,q=&node{data:checked(3)},&node{left:&node{data:checked(4)}}
+ if p.data[0]==3 && q.left.data[0]==4 {println("pass")}`, "1 2 3 4 -1 -2 write -4 -3"},
+		{"repeated", `p,p=&node{data:checked(3)},&node{data:checked(4)}
+ if p.data[0]==4 && q.data[0]==2 {println("pass")}`, "1 2 3 4 -1 -3 write -4 -2"},
+		{"panic in first", `p,q=&node{data:checked(9)},&node{data:checked(4)}`, "1 2 3 -3 -2 -1 write"},
+		{"panic in second", `p,q=&node{data:checked(3)},&node{data:checked(4),left:&node{data:checked(9)}}`, "1 2 3 4 5 -5 -4 -3 -2 -1 write"},
+		{"panic after move", `p,q=q,&node{data:checked(9)}`, "1 2 3 -3 -2 -1 write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type node struct{data *leaf.Page;left *node}
+func checked(n int)*leaf.Page{
+ p:=leaf.New(n)
+ if p[0]==9{panic(1)}
+ return p
+}
+func work(){
+ p:=&node{data:leaf.New(1)}
+ q:=&node{data:leaf.New(2)}
+ _=p.data[0];_=q.data[0]
+ `+tc.assignment+`
+}
+func main(){defer func(){if recover()!=nil{println("pass")}}();work()}`)
 			checkProfiles(t, dir, "pass\n")
 			checkUnwindTrace(t, dir, tc.events)
 		})

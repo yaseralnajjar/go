@@ -65,7 +65,7 @@ func scalarStringMethod(fn *ir.Func) bool {
 // specialized with an explicit receiver. The method itself gets neither
 // a callable symbol nor a summary of its effects.
 func methodTemplateSignature(fn *ir.Func) bool {
-	if scalarStringMethod(fn) {
+	if scalarStringMethod(fn) || builderMethod(fn) {
 		return true
 	}
 	sig := fn.Type()
@@ -89,9 +89,18 @@ func methodTemplateSignature(fn *ir.Func) bool {
 	return len(name) > 1 && types.IsExported(name[1:]) && t.Sym() != nil && !t.IsFullyInstantiated() && (plain(t) || borrowedRecord(r.Type))
 }
 
+// StandaloneMethodTemplate reports whether a caller can validate a
+// method body without information from the final executable.
+func StandaloneMethodTemplate(fn *ir.Func) bool {
+	return fn != nil && (builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn))
+}
+
 // MethodTemplateBody identifies local methods whose calls need a
 // specialized function with an explicit receiver.
 func MethodTemplateBody(fn *ir.Func) bool {
+	if builderMethod(fn) {
+		return builderOperation(fn) != ir.OXXX
+	}
 	if resetMethod(fn) {
 		return resetBody(fn) != nil
 	}

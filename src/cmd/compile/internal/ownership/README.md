@@ -2,6 +2,8 @@
 
 On linux/amd64 (GOAMD64=v1 through v4), the fork can build a statically linked executable that runs checked Go code. Its heap allocator reclaims objects at checked replacement and scope boundaries. Checked goroutines share a scheduler thread. Up to four workers can compute and transfer buffered messages on separate OS threads. A freestanding runtime supplies guarded stacks and channel rendezvous without a tracing collector or GC heap.
 
+The [text builder](CHECKING.md#building-a-string) supports private local writes, UTF-8 encoding and snapshots. The [sleep and cancellation checks](RUNTIME.md#sleep-and-cancellation) cover scalar results returned across a suspension. The documentation lists restrictions for each operation.
+
 See the [architecture roadmap](ROADMAP.md) for the proposed ownership rules, remaining limitations and release criteria.
 
 Build the release toolchain from the repository root with a suitable Go bootstrap installation, then use its go command.

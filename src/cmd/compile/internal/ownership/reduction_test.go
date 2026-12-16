@@ -47,7 +47,7 @@ func TestIntegerReductionBoundaries(t *testing.T) {
 		{"mutable", "if n<=0{return 0};n++;return f(n-1)", "_=f(4)"},
 		{"recursive base", "if n<=0{return f(n-1)};return f(n-1)", "_=f(4)"},
 		{"negative", "if n==0{return 0};return n+f(n-1)", "_=f(-1)"},
-		{"unknown", "if n==0{return 0};return n+f(n-1)", "i:=2;_=f(i)"},
+		{"unknown", "if n==0{return 0};return n+f(n-1)", "i:=log(2);_=f(i)"},
 		{"skip zero", "if n==0{return 0};return n+f(n-2)", "_=f(3)"},
 		{"division", "if n<=0{return 0};return 5/(n-2)+f(n-1)", "_=f(4)"},
 		{"initializer", "if n=log(n);n<=0{return 0};return n+f(n-1)", "_=f(4)"},

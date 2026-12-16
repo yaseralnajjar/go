@@ -12,6 +12,7 @@
 // its g0/m0 identity as rt0_go does, before entering the internal ABI.
 TEXT _rt0_amd64_linux_ownership(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 #include "ownership_g0_amd64.h"
+	MOVB $1, runtime·ownershipSerial(SB)
 	CALL main·main<ABIInternal>(SB)
 	MOVL runtime·ownershipProcess+ownershipProcessState_status(SB), DI
 	MOVL $231, AX // exit_group
@@ -97,6 +98,7 @@ unmappedZero:
 // The user G owns the mapping, including its inaccessible lower half.
 TEXT _rt0_amd64_linux_ownership_stack(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 #include "ownership_g0_amd64.h"
+	MOVB $1, runtime·ownershipSerial(SB)
 	CALL runtime·ownershipRunMain<ABIInternal>(SB)
 	MOVL runtime·ownershipProcess+ownershipProcessState_status(SB), DI
 	MOVL $231, AX // exit_group

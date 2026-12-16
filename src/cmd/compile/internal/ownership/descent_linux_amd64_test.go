@@ -17,6 +17,7 @@ import (
 
 func TestDecreasingRecursion(t *testing.T) {
 	for _, tc := range []struct{ name, code, check string }{
+		{"base work", `func walk(n int)int{if n<=0{x:=n+1;return x+2};return 1+walk(n-1)}`, `walk(11)==14&&walk(-2)==1`},
 		{"stride", `func walk(seed int,n uint8)int{if n<3{return seed};return walk(seed+1,n-3)}`, `walk(1,255)==86&&walk(2,2)==2`},
 		{"signed", `func walk(n int8)int{if n<=1{return int(n)};return 1+walk(n-2)}`, `walk(-128)==-128&&walk(127)==64`},
 		{"shift", `func depth(n uint64)int{if n==0{return 0};return 1+depth(n>>1)}`, `depth(0)==0&&depth(^uint64(0))==64`},
@@ -43,6 +44,8 @@ func TestRejectNonDecreasing(t *testing.T) {
 		{"variable shift", `if n<2{return 0};return walk(a,n>>a)`},
 		{"wrong parameter", `if n<2{return 0};return walk(n-1,a)`},
 		{"write", `if n<2{return 0};n=a;return walk(a,n-2)`},
+		{"base side effect", `if n<2{a=walk(a,n-2);return a};return walk(a,n/2)`},
+		{"base falls through", `if n<2{a+=n};return walk(a,n-2)`},
 		{"base call", `if n<2{return walk(a,n-2)};return walk(a,n/2)`},
 		{"second edge", `if n<2{return 0};return walk(a,n/2)+walk(a,n-3)`},
 		{"zero guard", `if n<1{return 0};return walk(a,n-2)`},
@@ -214,4 +217,48 @@ func TestRecursiveGuardAlignment(t *testing.T) {
 	src.WriteString("println(\"ok\")}")
 	write(t, dir, "main.go", src.String())
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestSignedRecursionEntry(t *testing.T) {
+	const direct = `func walk(n int)int{if n==0{return 0};return 1+walk(n-1)}`
+	const pair = `func a(n int)int{if n==0{return 0};return b(1,n-1)}
+func b(x,n int)int{if n<=0{return x};return x+a(n-1)}`
+	for _, tc := range []struct {
+		name, decl, body string
+		ok               bool
+	}{
+		{"difference", "func f(x int)int{if x==0{return 0};return x-f(x-1)}", `if f(3)==2{println("ok")}`, true},
+		{"panic", "func fail(i int){if i==0{panic(1)};fail(i-1)}", `defer func(){if recover()!=nil {println("ok")}}();fail(1)`, true},
+		{"original mutual", "func a(n int)int{if n==0{return 0};return b(n-1)+1};func b(n int)int{if n<=0{return 0};return a(n-1)+1}", `if a(4)==4{println("ok")}`, true},
+		{"literal", direct, "if walk(32)==32&&walk(0)==0{println(\"ok\")}", true},
+		{"two entries", pair, "if a(4)==2&&b(1,-1)==1{println(\"ok\")}", true},
+		{"immutable", direct, `i:=2;if walk(i)==2{println("ok")}`, true},
+		{"length", direct + "\nfunc start(x string)int{return walk(len(x))}", `if start("abc")==3{println("ok")}`, true},
+		{"capacity", direct + "\nfunc start(x []int)int{return walk(cap(x))}", `a:=make([]int,3,5);if start(a)==5{println("ok")}`, true},
+		{"mask", direct + "\nfunc start(i int)int{return walk(i&7)}", `if start(-5)==3{println("ok")}`, true},
+		{"widen", direct + "\nfunc start(i uint8)int{return walk(int(i))}", `if start(255)==255{println("ok")}`, true},
+		{"narrow", "func f(n int8)int8{if n==0{return 0};return n+f(n-1)};func start(x []int)int8{return f(int8(len(x)))}", "s:=make([]int,128);_=start(s)", false},
+		{"reinterpret", direct + "\nfunc start(i uint)int{return walk(int(i))}", "_=start(^uint(0))", false},
+		{"sign bit", direct + "\nfunc start(i int)int{return walk(i& -2)}", "_=start(-1)", false},
+		{"mutate", direct, "n:=1;n--;n--;_=walk(n)", false},
+		{"write through pointer", direct, "n:=1;p:=&n;*p= -1;_=walk(n)", false},
+		{"negative local", direct, "n:= -1;_=walk(n)", false},
+		{"negative", direct, "_=walk(-1)", false},
+		{"second negative", direct, "_=walk(2);_=walk(-1)", false},
+		{"mutual negative", pair, "_=b(1,2);_=a(-1)", false},
+		{"unknown", direct + "\nfunc start(x int)int{return walk(x)}", "_=start(2)", false},
+		{"underflow", "func walk(n int)int{if n==0{return 0};return walk(n-2)}", "_=walk(1)", false},
+		{"exported", "func Walk(n int)int{if n==0{return 0};return Walk(n-1)}", "_=Walk(1)", false},
+		{"reassign", "func walk(n int)int{if n==0{return 0};n=-1;return walk(n-1)}", "_=walk(1)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.decl+"\nfunc main(){"+tc.body+"}")
+			if tc.ok {
+				checkProfiles(t, dir, "ok\n")
+			} else {
+				rejectProfilesWith(t, dir, "unbounded call chain")
+			}
+		})
+	}
 }

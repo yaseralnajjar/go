@@ -1,0 +1,121 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import "testing"
+
+func TestBuilder(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"reset", `b.WriteString("abcd");s:=b.String();b.Reset();b.WriteByte(1);t:=b.String();if b.Len()==1&&s=="abcd"&&t=="\x01"{println("ok")}`},
+		{"repeated reset", `for i:=range 2048{b.Reset();b.WriteByte(byte(i));b.WriteString("ab")};s:=b.String();if s=="\xffab"{println("ok")}`},
+		{"conditional", `if n,e:=b.WriteString("abc"); n==3&&e==nil&&b.Len()==3{println("ok")}`},
+		{"prefix", `p:=[]byte{1,2,3};n,e:=b.Write(p[1:]);if n==2&&e==nil&&b.Len()==2{println("ok")}`},
+		{"rune", `n,e:=b.WriteRune('🌍');b.WriteRune(-1);b.WriteRune('π');s:=b.String();if n==4&&e==nil&&s=="🌍�π"{println("ok")}`},
+		{"rune loop", `for i:=range 128{b.WriteRune(rune(i))};if b.Len()==128{println("ok")}`},
+		{"discard", `b.Len();b.String();println("ok")`},
+		{"count", `n,e:=b.WriteString("hello");if e==nil&&n==5&&b.Len()==5{println("ok")}`},
+		{"bytes", `p:=[]byte{1,2,3};n,e:=b.Write(p);if e==nil&&n==3&&b.Len()==3{println("ok")}`},
+		{"blank count", `_,e:=b.WriteString("hello");if e==nil&&b.Len()==5{println("ok")}`},
+		{"blank error", `n,_:=b.WriteString("abc");if n==3&&b.Len()==3{println("ok")}`},
+		{"byte error", `e:=b.WriteByte('a');if e==nil&&b.Len()==1{println("ok")}`},
+		{"if byte", `if err:=b.WriteByte(5);err==nil{if b.Len()==1{println("ok")}}`},
+		{"shadow", `b.WriteByte('x');{var b strings.Builder;b.WriteString("yy");if b.Len()!=2{return}};if b.Len()==1{println("ok")}`},
+		{"branch", `for i:=range 100{if i&1==1{b.Reset()};b.WriteByte('a')};if b.Len()==1{println("ok")}`},
+		{"empty", `s:=b.String();if len(s)==0&&b.Len()==0{println("ok")}`},
+		{"snapshot", `b.WriteString("hello");old:=b.String();b.WriteByte('!');p:=[]byte{1,2};b.Write(p);p[0]=99;now:=b.String();if b.Len()==8&&old=="hello"&&now=="hello!\x01\x02"{println("ok")}`},
+		{"independent", `var a strings.Builder;b.WriteString("ab");s:=b.String();a.WriteString(s);a.WriteString(s);b.WriteString(s);one:=a.String();two:=b.String();if one==two&&one=="abab"{println("ok")}`},
+		{"loop", `for i:=range 10000{b.WriteByte(byte(i))};v:=b.String();if len(v)==10000&&v[9999]==15{println("ok")}`},
+		{"nested length", `b.WriteString("abcd");b.WriteByte(byte(b.Len()));s:=b.String();if s=="abcd\x04"{println("ok")}`},
+		{"repeated writes", `for range 4096{b.WriteString("abc")};if b.Len()==12288{println("ok")}`},
+		{"copy input", `p:=[]byte{1,2,3};b.Write(p);p[0]=9;v:=b.String();if v=="\x01\x02\x03"{println("ok")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "strings"
+func main(){var b strings.Builder;`+tc.body+"}")
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestBuilderReturn(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "strings"
+func Row(s string,n int) string{
+ var b strings.Builder
+ for range n{b.WriteString(s);b.WriteByte(',')}
+ return b.String()
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){s:=leaf.Row("Ω",4096);if len(s)==12288&&s[0]==206&&s[12287]==','{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestBuilderReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"copy", `other:=b;other.WriteByte(1)`},
+		{"alias", `p:=&b;p.WriteByte(1)`},
+		{"address", `p:=&b;if p==&b{println("same")}`},
+		{"capture", `f:=func()int{return b.Len()};println(f())`},
+		{"defer", `defer b.WriteByte(1)`},
+		{"worker", `go b.WriteString("more")`},
+		{"method value", `f:=b.String;s:=f();println(s)`},
+		{"interface", `var w interface{ WriteByte(byte)error }=&b;w.WriteByte(1)`},
+		{"array", `var a [1]strings.Builder;a[0]=b;a[0].Reset()`},
+		{"escape", `_ = any(&b)`},
+		{"late copy", `other:=b;_ = other.Len()`},
+		{"reset copy", `b.Reset();v:=b;v.WriteByte(1)`},
+		{"go closure", `go func(){b.WriteByte(1)}()`},
+		{"deferred closure", `defer func(){b.WriteByte(1)}()`},
+		{"aliased method", `x:=&b;f:=x.Len;println(f())`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "strings"
+func main(){var b strings.Builder;b.WriteString("hello");`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestBuilderLibraryEncoding(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "strings"
+func Encode(r rune)string{
+	var b strings.Builder
+	b.WriteRune(r)
+	return b.String()
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	a:=leaf.Encode(-1)
+	b:=leaf.Encode(0xd800)
+	c:=leaf.Encode(0x10ffff)
+	d:=leaf.Encode(0x110000)
+	if a=="�"&&b==a&&d==a&&c=="\U0010ffff"{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestBuilderArgumentEvaluation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+func next(p *int)byte{*p++;return byte(*p)}
+func main(){
+	var b strings.Builder
+	n:=0
+	err:=b.WriteByte(next(&n))
+	s:=b.String()
+	if err==nil&&n==1&&s=="\x01"{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

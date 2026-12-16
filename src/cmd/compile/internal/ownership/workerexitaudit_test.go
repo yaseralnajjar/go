@@ -153,3 +153,70 @@ func TestCancellationProof(t *testing.T) {
 		})
 	}
 }
+
+func TestCancelResultStorage(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("timer.results", "results")
+	word, flag := types.Types[types.TINT], types.Types[types.TBOOL]
+	ptr := types.NewPtr(word)
+	field := func(t *types.Type) *types.Field { return types.NewField(pos, nil, t) }
+	caller := ir.NewFunc(pos, pos, pkg.Lookup("worker"), types.NewSignature(nil, nil, nil))
+	target := ir.NewFunc(pos, pos, pkg.Lookup("sleep"), types.NewSignature(nil, []*types.Field{field(ptr), field(ptr)}, []*types.Field{field(flag)}))
+	for _, change := range []string{"valid", "user", "missing", "foreign", "alias", "reorder", "wrong type", "missing proof", "added argument", "effect", "reuse", "lost guard", "non-address"} {
+		t.Run(change, func(t *testing.T) {
+			slot := func(name string) *ir.Name {
+				x := ir.NewNameAt(pos, pkg.Lookup(name), word)
+				x.Class, x.Curfn = ir.PAUTO, caller
+				x.SetAutoTemp(true)
+				x.SetTypecheck(1)
+				x.SetAddrtaken(true)
+				return x
+			}
+			a, b := slot("a"), slot("b")
+			address := func(x *ir.Name) *ir.AddrExpr {
+				addr := ir.NewAddrExpr(pos, x)
+				addr.SetType(ptr)
+				return addr
+			}
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, target.Nname, ir.Nodes{address(a), address(b)})
+			call.SetType(flag)
+			r := cancelResults{
+				fields: map[*ir.Func][]*types.Field{target: {field(word), field(word)}},
+				slots:  map[*ir.CallExpr]ir.Nodes{call: {a, b}},
+			}
+			guard := ir.NewIfStmt(pos, call, nil, nil)
+			proof := cancellationProof{guard: {caller: caller, target: target, call: call}}
+			switch change {
+			case "user":
+				a.SetAutoTemp(false)
+			case "missing":
+				call.Args = call.Args[:1]
+			case "foreign":
+				b.Curfn = target
+			case "alias":
+				call.Args[1] = address(a)
+				r.slots[call][1] = a
+			case "reorder":
+				call.Args[0], call.Args[1] = call.Args[1], call.Args[0]
+			case "wrong type":
+				r.fields[target][1] = field(flag)
+			case "missing proof":
+				delete(r.slots, call)
+			case "added argument":
+				call.Args.Append(address(a))
+			case "effect":
+				call.Args[0].(*ir.AddrExpr).SetInit(ir.Nodes{ir.NewAssignStmt(pos, a, b)})
+			case "reuse":
+				proof[ir.NewIfStmt(pos, call, nil, nil)] = proof[guard]
+			case "lost guard":
+				delete(proof, guard)
+			case "non-address":
+				call.Args[0] = a
+			}
+			if got := r.verify(proof); got != (change == "valid") {
+				t.Fatalf("result proof accepted=%t", got)
+			}
+		})
+	}
+}

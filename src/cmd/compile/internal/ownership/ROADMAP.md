@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-| Area | Available in v75 | Required for wider use |
+| Area | Available in v76 | Required for wider use |
 | --- | --- | --- |
 | Ownership | [Control flow](flow.go), checked calls and projected borrows | Unify local and cross-package proofs of moves, escapes and aliases for nested aggregates, recursive structures and interfaces. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignments, arbitrary deferred calls, failure during initialization and all goroutine exits. |
@@ -47,6 +47,14 @@ The [Linux CI run for v69](https://github.com/yaseralnajjar/go/actions/runs/4969
 The [Linux CI run for v73](https://github.com/yaseralnajjar/go/actions/runs/49705359860) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [a707d13c](https://github.com/yaseralnajjar/go/commit/a707d13c80231c1f433d46e90024707f5b9cdaba). Later revisions require their own runs.
 
 The [Linux CI run for v74](https://github.com/yaseralnajjar/go/actions/runs/49716800753) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [997dc1c6](https://github.com/yaseralnajjar/go/commit/997dc1c644eedc7339194b18338f0dfcf9529899). Later revisions require their own runs.
+
+The [Linux CI run for v75](https://github.com/yaseralnajjar/go/actions/runs/49726688777) passed bootstrap, ordinary binary comparisons, benchmarks and the runtime and toolchain job on [2dc0ab44](https://github.com/yaseralnajjar/go/commit/2dc0ab4468d4fcf3b74ab5c5be1303d41cd48d82). Later revisions require their own runs.
+
+**Ownership archive v76.** The [record assignment pass](recordassign.go) stages new literals before the first destination changes. It tracks repeated destinations and separate moves of an ancestor and a child. A [cancellable helper](cancelresult.go) may return unnamed scalar values. Callers publish those results only on the normal edge. [Recursion proofs](recursion.go) allow a signed countdown to zero if every initial argument is nonnegative and no step can cross zero. A direct call through a dependency can now use a verified method body with a concrete receiver.
+
+The [builder tests](builder_test.go) cover private text accumulation, snapshots across reset, UTF-8 encoding and short declarations for write results. The [duration tests](sleep_linux_amd64_test.go) compare conversion, truncation, rounding and saturation with the host library. A [runtime test](pool_linux_amd64_test.go) checks which executables can update allocation bitmaps without atomic instructions. Executors with parallel workers still use the atomic paths.
+
+Both compiler profiles passed 9,670 tests and subtests without skips. All 207 checked benchmarks ran at four GOAMD64 levels. The 828 ordinary builds matched Go 1.27.5. The [library comparison](testdata/compat/linux-amd64-v76-results.json) accepted 160 of 161 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v75.** A [record factory](recordtree.go) can construct several owners in a finite tree, including a literal of recursive type. The compiler evaluates scalar arguments once and tracks each field separately. [Slice sends](packet_linux_amd64_test.go) can transfer one field and leave the other fields live. A worker can hold a large fixed-size [scratch buffer](packetslice.go) across suspension. Its backing storage remains private until the enclosing scope exits. A [library example](testdata/compat/packets.go) sends two buffers to a worker that hashes them and forwards the results.
 

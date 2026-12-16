@@ -102,10 +102,13 @@ func main(){
 
 func TestOwnedMainStackMutualRecursion(t *testing.T) {
 	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	const program = `package main
 func even(n int)bool{if n==0{return true};return odd(n-1)}
 func odd(n int)bool{if n==0{return false};return even(n-1)}
-func main(){if even(6){println("pass")}}`)
+func main(){if even(6){println("pass")}}`
+	write(t, dir, "main.go", program)
+	checkProfiles(t, dir, "pass\n")
+	write(t, dir, "main.go", strings.Replace(program, "even(6)", "even(-6)", 1))
 	out, err := build(t, dir, "-ownership")
 	if err == nil || !strings.Contains(out, "calls main.even") || !strings.Contains(out, "calls main.odd") || !strings.Contains(out, "infinite cycle") {
 		t.Fatalf("expected the mutually recursive call chain: %v\n%s", err, out)

@@ -91,7 +91,8 @@ func ownershipWaitOwner(node *sudog) *ownershipWorker {
 //go:nosplit
 //go:noinline
 func ownershipReleaseWorkers() {
-	for k, block := range ownershipWorkerBlocks {
+	// Avoid copying the entire directory onto the scheduler stack.
+	for k, block := range &ownershipWorkerBlocks {
 		if block != nil {
 			ownershipWorkerBlocks[k] = nil
 			ownershipFree(unsafe.Pointer(block), ownershipWorkerBytes<<k)

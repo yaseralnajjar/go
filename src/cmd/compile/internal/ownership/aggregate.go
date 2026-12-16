@@ -549,18 +549,23 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 	// already acquired by earlier elements.
 	births := make(map[*ir.BlockStmt]bool)
 	var body ir.Nodes
-	initialize := func(r *localRecord, as *ir.AssignStmt) *localRecord {
+	initialize := func(r *localRecord, y ir.Node) *localRecord {
 		births[r.birth] = true
 		body.Append(r.birth)
-		r.initialize(fn, as.Y, &body, edit, promoted)
+		r.initialize(fn, y, &body, edit, promoted)
 		return r
 	}
 	for _, stmt := range *list {
-		if as, ok := stmt.(*ir.AssignListStmt); ok {
-			if displaced, ok := roots.assignRecords(as); ok {
+		if as, ok := stmt.(*ir.AssignListStmt); ok && parallelRecordStore(as) {
+			fresh := stageRecords(fn, as, initialize)
+			if displaced, ok := roots.assignRecords(as, fresh); ok {
 				for _, old := range displaced {
 					old.retire(fn, &body, plan, as)
 				}
+				continue
+			}
+			if fresh != nil {
+				reject(as, "record assignment requires independent moves into direct local paths")
 				continue
 			}
 		}
@@ -571,7 +576,7 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 						reject(init, "unsupported record initializer")
 					}
 				}
-				initialize(roots[x], as)
+				initialize(roots[x], as.Y)
 				continue
 			}
 			if roots.move(fn, as, &body, plan) {
@@ -586,7 +591,7 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 							reject(as, "cannot replace an addressed record field")
 							continue
 						}
-						roots[x] = initialize(newRecord(nil, ir.NewBlockStmt(as.Pos(), nil)), as)
+						roots[x] = initialize(newRecord(nil, ir.NewBlockStmt(as.Pos(), nil)), as.Y)
 						old.retire(fn, &body, plan, as)
 						continue
 					}
@@ -596,7 +601,7 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 						reject(as, "cannot replace an addressed record field")
 						continue
 					}
-					p.children[key] = initialize(newRecord(p, ir.NewBlockStmt(as.Pos(), nil)), as)
+					p.children[key] = initialize(newRecord(p, ir.NewBlockStmt(as.Pos(), nil)), as.Y)
 					old.retire(fn, &body, plan, as)
 					continue
 				}

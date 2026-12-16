@@ -350,7 +350,11 @@ func read() int {
 
 A [whole value move](recordvalue_test.go) transfers the remaining ownership of a local struct or array. For example, `v := rows[2]` leaves the other rows accessible. An uninitialized path and a path that was moved out cannot supply an owner. An omitted scalar in a fresh record still has its Go zero value. [Simultaneous moves](recordassign.go) may also displace owners. The compiler resolves all source and destination paths before changing any links. For example, `old, p, p.next = p, q, r` assigns `r` to the outgoing parent now held in `old`. The child previously at that location is retired after the stores. [Trace tests](aggregate_linux_amd64_test.go) cover both saving and discarding the parent. A synthetic retirement alone does not force a local allocation onto the heap.
 
-The checker rejects repeated sources or targets, a source overlapping a second source inside it, and any final cycle. It also rejects moving an inline record and storing into a field of that record in the same assignment. A [generic record](recordassign_test.go) initialized by `new(R[T])` can use the same move paths when the hidden type lookup is an in-bounds, side-effect-free load from the function's own dictionary. The compiler rejects relocation if an address could expose the difference between the original and destination slots.
+For a parallel assignment the compiler can also [stage fresh record literals](recordassign.go). It builds each new tree in evaluation order. A panic before the first store rolls back the completed acquisitions. Repeated destinations commit left to right. An intermediate owner displaced by the next store is retired exactly once, even when it came from a fresh literal. A pointer and one of its children can move to different destinations. In `q, r = p, p.left`, the path `q.left` then lacks an owner until another store supplies one. The [forest model](recordvalue_internal_test.go) checks parent links and the complete set of retired nodes.
+
+The important distinction in [rustc's drop elaboration](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_transform/src/elaborate_drops.rs#L159-L190) is that initialization can differ between a parent and its children. For these straight-line Go assignments the compiler already knows the remaining children of each moved record. It can retire those paths directly. The simultaneous assignment rules still require saving the original destinations and waiting for every right-hand operand to succeed.
+
+The checker rejects repeated sources and any final cycle. It also rejects moving an inline record and storing into a field of that record in the same assignment. A [generic record](recordassign_test.go) initialized by `new(R[T])` can use the same move paths when the hidden type lookup is an in-bounds, side-effect-free load from the function's own dictionary. The compiler rejects relocation if an address could expose the difference between the original and destination slots.
 
 The [index analysis](indexname.go) can bound a fixed-array access through an immutable local such as `i := (v & 255) >> 1`. The mask clears the sign bit and the shift leaves a maximum of 127. The original expression is evaluated once.
 
@@ -703,6 +707,25 @@ A function can [return a substring](stringview.go) of its first string argument.
 A short declaration may receive one or two views and a Boolean status, as in `name, value, ok := strings.Cut(line, ": ")`. Each string destination must be fresh or blank when the input is borrowed. The [split helpers](../../../../strings/ownership_cut.go) borrow the same source on success and failure. The [lifetime verifier](snapshotaudit.go) traces both results back to the source through the multiple assignment. A [release trace](snapshot_linux_amd64_test.go) verifies that the last use of a derived suffix precedes the single release of the full buffer.
 
 [Concatenation](../../../../runtime/ownership_string_linux_amd64.go) copies operands into a single allocation even when only one operand is nonempty. Empty results require no storage. The compiler attributes reads of every local view to the original storage. After each statement it releases the most recently acquired snapshot if no later statement can read it, repeating while the next pending release is also a dead snapshot. A live owner above a snapshot delays its release. A loop counts as a single statement for storage acquired outside it. An exit from the loop body still has its own cleanup. [System call traces](snapshot_linux_amd64_test.go) cover views, early return, loop exits, handled panic and cancellation. Snapshot reassignment, capture, deferred use of the header, return of a substring as an owner and channel transfer are unsupported. Each operand of an `&&` or `||` chain inherits length bounds from the preceding conditions on the path to that operand. The bounds expire at the join.
+
+### Building a string
+
+A local zero-value [strings.Builder](../../../../strings/ownership_builder.go) has a single private byte slice. Each [checked method](builder.go) must match its typed body in both the original package and the caller. For example, the UTF-8 encoder needs a checked append summary. The method name alone cannot authorize a write.
+
+```go
+var b strings.Builder
+b.WriteString("key=")
+if n, err := b.WriteRune('π'); err != nil || n != 2 {
+    return
+}
+first := b.String()
+b.Reset()
+b.WriteByte('x')
+second := b.String()
+// first == "key=π" and second == "x"
+```
+
+Use `Write`, `WriteByte`, `WriteString` and `WriteRune` as statements or bind the results to fresh names or blanks in a short declaration. Measure each write by the change in length, so the source expression runs once. `Len` observes the current length. `String` returns an immutable snapshot. Since a snapshot owns its bytes, `Reset` can truncate the slice and keep its private capacity for reuse. The [allocation test](ledger_linux_amd64_test.go) checks lifetime and cleanup across resets, returns and panics. A long-lived builder can retain its largest allocation. Copies, escaped addresses, captured receivers, deferred methods, `Cap` and `Grow` are outside this subset.
 
 [Returning a string](stringresult.go) can transfer a complete snapshot through a single unnamed result. For example, the caller owns the concatenation here. Its input goes out of scope in `format`.
 

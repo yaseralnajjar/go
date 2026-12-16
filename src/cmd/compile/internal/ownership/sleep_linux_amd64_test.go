@@ -7,6 +7,7 @@ package ownership_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"internal/testenv"
 	"os"
 	"os/exec"
@@ -151,10 +152,10 @@ func main(){
 
 func TestSleepReject(t *testing.T) {
 	for _, tc := range []struct{ name, want, src string }{
-		{"helper", "scheduled time.Sleep", `
+		{"owner result", "scheduled time.Sleep", `
 //go:noinline
-func delay()int{time.Sleep(time.Second);return 1}
-func wait(out chan int){out<-delay()}
+func delay()*int{time.Sleep(time.Second);return new(1)}
+func wait(out chan int){n:=delay();out<-*n}
 func main(){c:=make(chan int);go wait(c);x:= <-c;println(x)}`},
 		{"file", "cannot overlap blocking file operations", `
 import "syscall"
@@ -395,6 +396,15 @@ func TestSleepHelperReject(t *testing.T) {
 		{"function value", "", "f:=pause;f()"},
 		{"deferred reference", "", "defer func(){pause()}()"},
 		{"exported", "func Delay(){pause()}", "Delay()"},
+		{"signed descent", "func f(n int)int{if n==0{pause();return 1};return f(n-1)}", "n:=f(-1);println(n)"},
+		{"recursive base", "func f(n int)int{if n<=0{pause();return f(n-1)};return f(n-1)}", "n:=f(1);println(n)"},
+		{"deferred value", "func f()int{pause();return 1}", "defer f()"},
+		{"named value", "func f()(n int){pause();return 1}", "x:=f();println(x)"},
+		{"indexed result", "func f()int{pause();return 1}", "a:=[1]int{};a[0]=f();println(a[0])"},
+		{"partial tuple", "func f()int{pause();return 1}", "a,b:=f(),1;println(a,b)"},
+		{"guarded", "func f()bool{pause();return true}", "if len(c)>0 && f(){println(1)}"},
+		{"scalar alias", "func f(x,y *int)int{*x++;pause();return *y}", "x:=1;n:=f(&x,&x);println(n)"},
+		{"escaping", "func f()int{pause();return 1};var fn=f", "n:=fn();println(n)"},
 		{"result", "func f()int{pause();return 1}", "println(f())"},
 		{"init", "func init(){pause()}", "pause()"},
 		{"indirect", "func f(p func()){p()};func other(){}", "p:=pause;if len(c)>0{p=other};f(p)"},
@@ -477,4 +487,92 @@ func main(){
 	if <-ready==1{println("ok")}
 }`)
 	checkSleepingFrames(t, dir, 2, func(id uint64) uint64 { return 40 + id })
+}
+
+func TestSleepResults(t *testing.T) {
+	for _, tc := range []struct{ name, decl, body string }{
+		{"send", `func f()int{time.Sleep(1);return 42}`, "c<-f()"},
+		{"direct return", `func f(n int)int{time.Sleep(1);return n+1}
+func g(n int)int{return f(n)}`, "n:=g(41);c<-n"},
+		{"simultaneous", `func f(n int)(int,int){time.Sleep(1);return n+1,n-1}`, "x:=3;x,x=f(43);c<-x"},
+		{"ignored", `func f(n int)(int,int){time.Sleep(1);return n+1,n-1}`, "_,y:=f(43);c<-y"},
+		{"zero on recovery", `func f(n int)int{defer func(){recover()}();time.Sleep(1);if n<1{panic(1)};return n}`, "v:=f(0);c<-v+42"},
+		{"signed zero", `func f(n int)int{if n==0{time.Sleep(1);return 42};return f(n-1)}`, "v:=f(12);c<-v"},
+		{"recursive", `func f(n int)int{if n<=0{time.Sleep(1);return 42};return f(n-1)}`, "v:=f(1024);c<-v"},
+		{"one", `func f(n int)int{time.Sleep(1);return n+1}`, "n:=f(41);c<-n"},
+		{"borrow", `func f(n *int)int{time.Sleep(1);*n++;return *n}`, "x:=20;n:=f(&x);c<-n+x"},
+		{"two", `func f(n int)(int,bool){time.Sleep(1);return n+1,true}`, "n,ok:=f(41);if ok{c<-n}"},
+		{"forward", `func f(n int)(int,int){time.Sleep(1);return n+1,n-1}
+func g(n int)(int,int){return f(n)}`, "x,y:=g(21);c<-x+y"},
+		{"defer", `func add(n *int){*n++}
+func f(n *int)int{defer add(n);time.Sleep(1);return *n+1}`, "x:=20;n:=f(&x);c<-n+x"},
+		{"discard", `func f(n *int)int{time.Sleep(1);*n++;return 9}`, "x:=41;f(&x);c<-x"},
+		{"loop", `func f(n int)int{time.Sleep(1);if n<42{return n+1};return n}`, "x:=0;for range 44{x=f(x)};c<-x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "time"
+`+tc.decl+`
+func work(c chan int){`+tc.body+`}
+func main(){c:=make(chan int);go work(c);if <-c==42{println("ok")}}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestSleepResultShutdown(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+//go:noinline
+func cell(n int)*int{return new(n)}
+func report(){println("unexpected defer")}
+func pause()(int,bool){
+ p:=cell(3)
+ defer report()
+ time.Sleep(1<<63-1)
+ return *p,true
+}
+func forward()int{
+ p:=cell(2)
+ defer report()
+ v,ok:=pause()
+ if ok{return v+*p}
+ return 0
+}
+func work(c chan int){
+ p:=cell(1)
+ defer report()
+ c<-1
+ n:=forward()
+ println(n,*p)
+}
+func main(){c:=make(chan int,1);go work(c);<-c;println("ok")}`)
+	checkSleepingFrames(t, dir, 3, func(id uint64) uint64 { return id })
+}
+
+// Use the host library as the oracle. In particular, converting the
+// entire duration to float64 before division can lose low bits.
+func TestDurationArithmetic(t *testing.T) {
+	const min, max time.Duration = -1 << 63, 1<<63 - 1
+	var src strings.Builder
+	src.WriteString(`package main
+import "time"
+func check(d,m time.Duration, abs,trunc,round time.Duration, sec,min,hour float64)bool{
+	return d.Abs()==abs && d.Truncate(m)==trunc && d.Round(m)==round &&
+		d.Seconds()==sec && d.Minutes()==min && d.Hours()==hour
+}
+func main(){
+`)
+	for _, d := range []time.Duration{min, min + 1, -60000000001, -15, -5, -1, 0, 1, 5, 15, 3600000000001, max - 1, max} {
+		for _, m := range []time.Duration{min, -1, 0, 1, 2, 10, time.Hour, max} {
+			fmt.Fprintf(&src, "if !check(%d,%d,%d,%d,%d,%x,%x,%x){return}\n", d, m, d.Abs(), d.Truncate(m), d.Round(m), d.Seconds(), d.Minutes(), d.Hours())
+		}
+	}
+	src.WriteString(`println("ok")
+}`)
+	dir := setup(t)
+	write(t, dir, "main.go", src.String())
+	checkProfiles(t, dir, "ok\n")
 }

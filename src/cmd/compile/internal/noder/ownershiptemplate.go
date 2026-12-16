@@ -51,10 +51,16 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 	// forwarding independent of the source declaration order. Reuse
 	// the original body for the first receiver. Subsequent receivers
 	// need fresh names and declarations from the serialized IR.
+	// Operations on a concrete receiver can be checked at a library
+	// boundary. Interface specialization needs the complete program.
+	main := types.LocalPkg.Name == "main"
+	if !main && len(pkg.OwnershipTemplates) == 0 {
+		return
+	}
 	var work []*ir.Func
 	local := make(map[*ir.Func]bool)
 	for _, fn := range pkg.Funcs {
-		if _, ok := bodyReader[fn]; ok {
+		if _, ok := bodyReader[fn]; ok && main {
 			switch {
 			case ownership.LocalInterfaceTemplate(fn):
 				local[fn] = true
@@ -103,16 +109,18 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 		return fn
 	}
 	for i := 0; i < len(work); i++ {
-		if call, method, arg := ownership.OptionalMethod(work[i], bindings); method != nil {
-			key := templateInstance{fn: method, receivers: [2]templateReceiver{{1, arg}}}
-			fn := instance(key, call)
-			if fn == nil {
-				return
+		if main {
+			if call, method, arg := ownership.OptionalMethod(work[i], bindings); method != nil {
+				key := templateInstance{fn: method, receivers: [2]templateReceiver{{1, arg}}}
+				fn := instance(key, call)
+				if fn == nil {
+					return
+				}
+				if pkg.OwnershipMethodCalls == nil {
+					pkg.OwnershipMethodCalls = make(map[*ir.CallExpr]*ir.Func)
+				}
+				pkg.OwnershipMethodCalls[call] = fn
 			}
-			if pkg.OwnershipMethodCalls == nil {
-				pkg.OwnershipMethodCalls = make(map[*ir.CallExpr]*ir.Func)
-			}
-			pkg.OwnershipMethodCalls[call] = fn
 		}
 		ir.Visit(work[i], func(v ir.Node) {
 			call, ok := v.(*ir.CallExpr)
@@ -131,6 +139,9 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 				}
 			}
 			if name == nil || name.Class != ir.PFUNC {
+				return
+			}
+			if !main && !ownership.StandaloneMethodTemplate(name.Func) {
 				return
 			}
 			_, private := local[name.Func]

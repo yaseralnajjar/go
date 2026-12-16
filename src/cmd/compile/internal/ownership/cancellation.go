@@ -17,7 +17,7 @@ import (
 // from a helper would resume user code. Carry that distinction back to
 // the scheduler entry, dropping the live owners of each intervening
 // frame. Unlike Goexit, process shutdown must not run user defers.
-func planCancellation(pkg *ir.Package) {
+func planCancellation(pkg *ir.Package, results *cancelResults) {
 	if base.Ctxt.Pkgpath != "main" || types.PkgMap()["time"] == nil {
 		return
 	}
@@ -52,14 +52,18 @@ func planCancellation(pkg *ir.Package) {
 		if fn == main || handoffWorker(fn) || helpers[fn] {
 			continue
 		}
-		if !privateHelper(fn) || fn.Type().NumResults() != 0 || !concreteBody(fn) {
-			reject(fn, "scheduled time.Sleep requires a private resultless helper")
+		if !privateHelper(fn) || !scalarResults(fn.Type()) || !concreteBody(fn) {
+			reject(fn, "scheduled time.Sleep requires a private helper with scalar results")
 			return
 		}
 		helpers[fn] = true
 		work = append(work, callers[fn]...)
 	}
 	if len(helpers) == 0 {
+		return
+	}
+	results.stage(pkg, helpers)
+	if base.Errors() != 0 {
 		return
 	}
 	// Before changing any signatures, account for all references,
@@ -91,6 +95,9 @@ func planCancellation(pkg *ir.Package) {
 	pkg.OwnershipCancel = helpers
 	for _, fn := range pkg.Funcs {
 		if helpers[fn] {
+			if len(results.fields[fn]) != 0 {
+				ir.WithFunc(fn, func() { lowerCancelReturns(fn, results.fields[fn]) })
+			}
 			replaceResults(fn, 0, types.TBOOL)
 			ordinaryExitResults(fn)
 			ir.WithFunc(fn, func() {
