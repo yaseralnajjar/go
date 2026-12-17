@@ -484,3 +484,40 @@ func main(){a:=make([]byte,1,4);b:=make([]byte,2);println(at(a,b,2))}`)
 		})
 	}
 }
+
+// Extracting a pure subscript into a temporary can hide the proof of
+// its range. Keep it visible in branches and in calls, including when
+// a sibling operation has to be evaluated first.
+func TestOperandIndexProof(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func add(v,w int)int{return v+w}
+func inc(p *int)int{*p++;return *p}
+func at(i uint8)int{
+ a:=[4]int{7,8,9,10}
+ j:=0
+ x:=add(a[i%4],inc(&j))
+ if a[i>>6]==10{x+=a[(i/2)%4]}
+ return x
+}
+func main(){println(at(0),at(255),at(192))}
+`)
+	checkProfiles(t, dir, "8 21 15\n")
+}
+
+// The dividend can be negative. The constant divisor makes it safe
+// to repeat the remainder operation, but its result still needs a
+// bounds check. A changing operand must be evaluated exactly once.
+func TestOperandIndexGuard(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func inc(p *int)int{*p++;print("inc/");return *p}
+func at(i int)(v int){
+ defer func(){if recover()!=nil{v=-1}}()
+ a:=[3]int{10,20,30}
+ return a[i%3]+a[inc(&i)%3]
+}
+func main(){println(at(-2));println(at(-1));println(at(0));println(at(1))}
+`)
+	checkProfiles(t, dir, "inc/-1\ninc/20\ninc/40\ninc/60\n")
+}

@@ -40,6 +40,12 @@ func stableOffset(v ir.Node) bool {
 	case ir.OLEN, ir.OCAP:
 		x := v.(*ir.UnaryExpr).X
 		return x.Op() == ir.ONAME && len(x.Init()) == 0 && (x.Type().IsString() || view(x.Type()))
+	case ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH:
+		// A constant divisor or a nonnegative shift cannot trap.
+		// Keep the original expression so the bounds checker can
+		// still see a mask, shift or remainder in a subscript.
+		n := v.(*ir.BinaryExpr)
+		return !integerTrap(n.Op(), n.Y) && stableOffset(n.X) && stableOffset(n.Y)
 	case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
 		n := v.(*ir.BinaryExpr)
 		return stableOffset(n.X) && stableOffset(n.Y)
