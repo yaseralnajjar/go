@@ -181,7 +181,6 @@ func main(){if full()&&partial(){println("ok")}}`)
 
 func TestLargeSliceReject(t *testing.T) {
 	for _, code := range []string{
-		"s:=make([]byte,65537);for range 2{v:=s[:];s=append(s,1);_=v[0]}",
 		"s:=make([]byte,65537);p:=&s[0];s=append(s,1);_=*p",
 		"s:=make([]byte,2,65537);s[2]=3",
 		"s:=make([]byte,0,65537);s[0]=1",

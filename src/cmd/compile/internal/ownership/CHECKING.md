@@ -1147,7 +1147,7 @@ println(v[0])
 
 Here the first allocation holds eight integers. The second append outgrows it, so the view reads 2. If the slice had spare capacity for the second append, both headers would still address the same array and the view would read 42.
 
-The [backward walk](reborrow.go) includes reads through derived headers. If the last read precedes growth, the compiler needs no extra cleanup slot. Otherwise a header declared once in a function, block or branch can keep the array alive. The source must be a live function-scope owner. A verified projection helper can supply the view, including through [generic wrappers](viewgrowth_test.go). A skipped branch leaves the slot empty. A repeated declaration in a loop still requires the ordinary last-use proof. A view declared before the loop can survive many appends.
+The [backward walk](reborrow.go) includes reads through derived headers. If the last read precedes growth, the compiler needs no extra cleanup slot. Otherwise a header declared once in a function, block or branch can keep the array alive. The source must be a live function-scope owner. A verified projection helper can supply the view, including through [generic wrappers](viewgrowth_test.go). A skipped branch leaves the slot empty. A view declared before the loop can survive many appends.
 
 The [transfer](defer.go) copies the two-word release record into an empty slot and clears the current record. It does not copy elements. Another reader of the same generation saves an empty record. If an append actually grows the slice, its new allocation acquires the current record. The original allocation remains live through pending deferred calls, including during recovery. A direct deferred argument uses the same transfer after all arguments have been evaluated.
 
@@ -1156,6 +1156,27 @@ Rust's [drop elaboration](https://github.com/rust-lang/rust/blob/26ea3e3a208cb50
 The [independent verifier](slicesave.go) follows each saved slot through the lowered branches and loops. It verifies that the copy and clear cannot be split by a control transfer. It follows projections and rejects a read through a sibling or descendant after release. [Mutation tests](slicesave_test.go) exercise this check without running the source checker. [Mapping traces](framesave_linux_amd64_test.go) and [cancellation tests](worker_slice_linux_amd64_test.go) check release order on actual exits.
 
 A conversion such as `b := []byte(s)` can reserve more space than a fresh slice of the same length. A view can reveal the difference through a write after append. A checked append helper can also change the capacity policy by moving growth to its caller. The [growth check](slice.go) rejects a retained alias across either transformation. A reader that finishes before growth remains eligible. [Differential tests](testdata/guards/defergrowth_test.go) compare nil slices, literals and constant-size allocations against the ordinary compiler under five combinations of flags.
+
+### Binding a view on each iteration
+
+```go
+var s []int
+s = append(s, 1, 2, 3, 4, 5, 6, 7, 8)
+for range 3 {
+    old := s
+    s = append(s, 9)
+    s[0]++
+    println(old[0])
+}
+```
+
+The first append in the loop outgrows the array and the old view reads 1. The next two fit. The write reaches both headers, so the view reads 3 and then 4.
+
+The [checker](slice.go) registers an empty cleanup slot with the owner before checking the loop. A return before the declaration on a later iteration still has to release the previous array. At the declaration, a nonempty current allocation record proves that the owner has acquired new storage. The compiler releases any saved array, transfers the current record into the slot and clears the current record. If the record is empty, the headers may still share storage and the slot stays unchanged.
+
+The [verifier](slicesave.go) checks the complete conditional transfer and follows derived views through the next binding. One repeating declaration can retain storage for a given owner. Another saved reader or a deferred argument of the same owner could still need the previous generation, so the compiler rejects that combination. [Tests](loopview_test.go) exercise branches, nested loops and exceptional exits. A [worker test](worker_slice_linux_amd64_test.go) checks both cancellation and resumption after replacement.
+
+A successful append establishes a minimum length within its block. When leaving a block, the [bounds analysis](extent.go) keeps only facts that hold on entry and exit. This prevents a later truncation from restoring a stale length. [Differential tests](testdata/guards/defergrowth_test.go) compare capacities and writes to both headers under five optimization settings.
 
 ## Following a slice cursor
 

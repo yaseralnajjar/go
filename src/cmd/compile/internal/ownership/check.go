@@ -734,6 +734,7 @@ type checker struct {
 	late            map[*ir.CallExpr]int        // leading arguments read at exit
 	observed        map[*ir.Name]bool           // slots read by pending defers
 	sliceArgs       map[int]*ir.Name            // owner by argument position in the current defer
+	loopViews       map[*ir.Name]*loopView      // one reusable release slot per backing owner
 	savedViews      map[*ir.AssignStmt]*ir.Name // backing owner for a header live across growth
 	privateCaps     map[*ir.Name]bool           // capacity changed by source lowering
 	retainedSlices  map[*ir.Name]bool           // backing storage saved for a view or deferred argument

@@ -386,3 +386,50 @@ func main(){ch:=make(chan int);go worker(ch);if <-ch!=262144{return};`+tc.driver
 		})
 	}
 }
+
+// The second registration retires the first mapping. Cancellation
+// while parked must release only the two generations still held.
+func TestLoopViewWorker(t *testing.T) {
+	const size = 1 << 17
+	first := make([]byte, size)
+	second := append(first, first...)
+	third := append(second, second...)
+	for _, tc := range []struct{ name, driver string }{
+		{"cancel", ""},
+		{"resume", "if <-ch!=42{return}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+//go:noinline
+func Full()[]byte{return make([]byte,131072)}
+`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func worker(ch chan int){
+ b:=leaf.Full()
+ b[0]=40
+ for range 2{
+  v:=b[:1]
+  b=append(b,b...)
+  b[0]++
+  ch<-len(b)
+  select{case ch<-int(v[0])+1:case <-ch:}
+ }
+}
+func main(){
+ ch:=make(chan int)
+ go worker(ch)
+ if <-ch!=262144|| <-ch!=41|| <-ch!=524288{return}
+ `+tc.driver+`
+ println("pass")
+}`)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A B 1 2 -1 3 write -2 -3 -B -A", size, cap(second), cap(third))
+			}
+		})
+	}
+}

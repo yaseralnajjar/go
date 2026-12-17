@@ -38,6 +38,8 @@ func main(){
 
 func TestLiveFrameViewGrowth(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"repeated header", "s:=leaf.New();for range 2{t:=s;s=append(s,1);println(len(t))}", "7\n8\n"},
+		{"repeated empty", "s:=leaf.New();for range 2{v:=s[:0];s=append(s,1);println(leaf.Sum(v))}", "0\n0\n"},
 		{"same allocation", "s:=leaf.New();v:=s;s=append(s,9);s[0]=7;show(v)", "7 7\n"},
 		{"spare capacity", "s:=leaf.New();v:=s[:0];s=append(s,9);println(leaf.Sum(v))", "0\n"},
 		{"full allocation", "s:=leaf.Full();s[0]=1;v:=s;s=append(s,9);s[0]=7;show(v)", "8 1\n"},
@@ -69,6 +71,16 @@ func TestLiveViewOperations(t *testing.T) {
 		{"snapshot", "var b []byte;b=append(b,65);v:=b[:];b=append(b,7);s:=string(v);println(s)", "A\n"},
 		{"snapshot loop", "var b []byte;b=append(b,65);v:=b[:];for range 3{s:=string(v);println(s);b=append(b,7)}", "A\nA\nA\n"},
 		{"aggregate", "var r record;a:=input();a[0].x=42;v:=a[:];a=append(a,r);a[0].x=7;if len(v)>0{println(v[0].x)}", "42\n"},
+		{"repeated record", "var r record;a:=input();for range 2{v:=a[:];a=append(a,r);a[0].x++;if len(v)>0{println(v[0].x)}}", "0\n2\n"},
+		{"repeated large", "s:=make([]byte,65537);for range 2{v:=s[:];s=append(s,1);s[0]++;println(v[0])}", "0\n2\n"},
+		{"repeated snapshot", "var b []byte;b=append(b,65);for range 2{if len(b)>0{v:=b[:];b=append(b,66);s:=string(v);println(s)}}", "A\nAB\n"},
+		{"nested snapshot", "var b []byte;b=append(b,65);for range 2{v:=b[:];for range 3{s:=string(v);println(s);b=append(b,66)}}", "A\nA\nA\nABBB\nABBB\nABBB\n"},
+		{"repeated clone", "b:=clone([]int{7});for range 2{v:=b;b=append(b,2);println(v[0])}", "7\n7\n"},
+		{"repeated clone view", "b:=clone([]int{7});for range 2{v:=b[:];b=append(b,2);println(v[0])}", "7\n7\n"},
+		{"nested clone", "b:=clone([]int{7});for range 2{v:=b[:];for range 2{println(v[0]);b=append(b,2)}}", "7\n7\n7\n7\n"},
+		{"repeated copy to view", "var s []byte;s=append(s,1);for range 2{v:=s[:];s=append(s,2);println(copy(v,s))}", "1\n2\n"},
+		{"repeated copy from view", "var s []byte;s=append(s,1);for range 2{v:=s[:];s=append(s,2);println(copy(s,v))}", "1\n2\n"},
+		{"repeated clear", "var s []byte;s=append(s,1);for range 2{v:=s[:];s=append(s,2);clear(v);println(v[0])}", "0\n0\n"},
 		{"clone header", "b:=clone([]int{7});v:=b;b=append(b,2);b[0]=42;println(v[0])", "7\n"},
 		{"clone slice", "b:=clone([]int{7});v:=b[:];b=append(b,2);b[0]=42;println(v[0])", "7\n"},
 		{"clone loop", "b:=clone([]int{7});v:=b[:];for range 2{println(v[0]);b=append(b,2);b[0]++}", "7\n7\n"},
@@ -170,6 +182,13 @@ func TestReturnedViewGrowth(t *testing.T) {
 		{"none", viewWindows, "s:=leaf.Buffer();v:=leaf.Window(s,-1,2);s=append(s,3);if v==nil{println(1)}", "1\n"},
 		{"generic", genericViewLib, "s:=leaf.Buffer();v:=leaf.Tail(s,1);s=append(s,4);s[1]=42;show(v)", "5 42\n"},
 		{"generic wrapper", genericViewLib, "s:=leaf.Buffer();v:=leaf.Trim(s,1,3);s=append(s,4);s[1]=42;show(v)", "2 42\n"},
+		{"repeated fixed", viewLibrary, "s:=leaf.Buffer();for range 2{v:=leaf.Left(s);s=append(s,1);s[0]++;show(v)}", "1 1\n1 2\n"},
+		{"nested fixed", viewLibrary, "s:=leaf.Buffer();for range 2{v:=leaf.Left(s);for range 2{show(v);s=append(s,1);s[0]++}}", "1 0\n1 1\n1 2\n1 3\n"},
+		{"repeated wrapper", viewWindows + "\nfunc Project(s []int)[]int{return Tail(s,1)}", "s:=leaf.Buffer();for range 2{v:=leaf.Project(s);s=append(s,3);s[1]++;show(v)}", "3 1\n4 2\n"},
+		{"repeated window", viewWindows, "s:=leaf.Buffer();for range 2{v:=leaf.Window(s,0,2);s=append(s,3);s[0]++;show(v)}", "2 1\n2 2\n"},
+		{"nested dynamic", viewWindows, "s:=leaf.Buffer();for range 2{v:=leaf.Tail(s,1);for range 2{show(v);s=append(s,1);s[1]++}}", "3 0\n3 1\n5 2\n5 3\n"},
+		{"repeated generic", genericViewLib, "s:=leaf.Buffer();for range 2{v:=leaf.Tail(s,1);s=append(s,4);s[1]++;show(v)}", "5 1\n6 2\n"},
+		{"repeated generic wrapper", genericViewLib, "s:=leaf.Buffer();for range 2{v:=leaf.Trim(s,1,3);s=append(s,4);s[1]++;show(v)}", "2 1\n2 2\n"},
 		{"new array", genericViewLib, "s:=make([]int,16384);s[1]=42;v:=leaf.Tail(s,1);s=append(s,4);s[1]=3;show(v)", "16383 42\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

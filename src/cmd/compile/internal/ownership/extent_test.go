@@ -256,3 +256,71 @@ func FuzzIndexConditions(f *testing.F) {
 		}
 	})
 }
+
+// Each bit represents a concrete slice length. Explore every path
+// through nested optional blocks, including paths where a reset
+// discards the facts established by a dominating append.
+func FuzzScopedLength(f *testing.F) {
+	initReleaseTestTypes()
+	pkg := types.NewPkg("length.scope", "scope")
+	x := ir.NewNameAt(src.NoXPos, pkg.Lookup("s"), types.NewSlice(types.Types[types.TUINT8]))
+	f.Add([]byte{3, 0, 2, 1, 4})
+	f.Add([]byte{3, 1, 3, 2, 4, 4})
+	f.Add([]byte{0, 0, 13, 2, 1, 4, 3, 1, 4})
+	f.Fuzz(func(t *testing.T, input []byte) {
+		// Start at lengths 0 through 3. Each step adds at most two.
+		if len(input) > 30 {
+			return
+		}
+		c := checker{depth: 2, live: map[*ir.Name]int{x: 1}, resliced: map[*ir.Name]bool{x: true}}
+		type arm struct {
+			mark    boundsMark
+			skipped uint64
+		}
+		var stack []arm
+		possible := uint64(15)
+		check := func() {
+			if bound := c.extents[x].length; bound < 0 || possible&(uint64(1)<<bound-1) != 0 {
+				t.Fatalf("%v: inferred minimum %d, possible lengths %b", input, bound, possible)
+			}
+		}
+		closeArm := func() {
+			if len(stack) > 0 {
+				a := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				c.restoreBounds(a.mark)
+				possible |= a.skipped
+				c.depth--
+			}
+		}
+		for _, op := range input {
+			switch op % 5 {
+			case 0, 1:
+				n := int64(op%5 + 1)
+				possible <<= n
+				c.extend(x, n)
+			case 2:
+				if possible != 0 {
+					possible = 1
+				}
+				e := c.extents[x]
+				e.length = 0
+				c.setExtent(x, e)
+			case 3:
+				// Either take this block with len(s)>=k or skip it.
+				k := int64(op / 5 % 9)
+				stack = append(stack, arm{c.markBounds(), possible})
+				c.depth++
+				possible &^= uint64(1)<<k - 1
+				c.scopedLength(x, k)
+			case 4:
+				closeArm()
+			}
+			check()
+		}
+		for len(stack) > 0 {
+			closeArm()
+			check()
+		}
+	})
+}

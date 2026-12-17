@@ -27,6 +27,12 @@ func TestFrameSliceSaveTrace(t *testing.T) {
 		{"returned view", "s:=leaf.New();s[0]=1;v:=leaf.Head(s);s=append(s,0);s[0]=2;show(v)", "1 2 write -1 -2", []int{131072, 172032}},
 		{"recovered view", "defer func(){recover()}();s:=leaf.New();s[0]=1;if yes{v:=s[:1];s=append(s,0);s[0]=2;show(v);panic(1)}", "1 2 write -1 -2", []int{131072, 172032}},
 		{"two frames", "s:=leaf.New();s[0]=1;if yes{v:=s;a:=leaf.New();a[0]=2;s=append(s,0);s[0]=a[0];show(v)}", "1 2 3 write -2 -1 -3", []int{131072, 131072, 172032}},
+		{"exit before refresh", "s:=leaf.New();s[0]=1;for i:=range 3{if i==1{return};v:=s;s=append(s,s...);show(v)}", "1 2 write -1 -2", []int{131072, 327680}},
+		{"panic before refresh", "defer func(){recover()}();s:=leaf.New();s[0]=1;for i:=range 3{if i==1{panic(1)};v:=s;s=append(s,s...);show(v)}", "1 2 write -1 -2", []int{131072, 327680}},
+		{"refresh", "s:=leaf.New();s[0]=1;for range 2{v:=s;s=append(s,s...);show(v)}", "1 2 write -1 3 write -2 -3", []int{131072, 327680, 647168}},
+		{"keep shared", "s:=leaf.New();s[0]=1;for range 3{v:=s;s=append(s,0);show(v)}", "1 2 write -1 write write -2", []int{131072, 172032}},
+		{"skip rebind", "s:=leaf.New();s[0]=1;for i:=range 3{if i==1{continue};v:=s;s=append(s,s...);show(v)}", "1 2 write -1 3 write -2 -3", []int{131072, 327680, 647168}},
+		{"recover after refresh", "defer func(){recover()}();s:=leaf.New();s[0]=1;for i:=range 3{v:=s;s=append(s,s...);show(v);if i==1{panic(1)}}", "1 2 write -1 3 write -2 -3", []int{131072, 327680, 647168}},
 		{"successive", "s:=leaf.New();s[0]=1;defer show(s);s=append(s,s...);defer show(s);s=append(s,s...);s[0]=2", "1 2 3 write write -2 -1 -3", []int{131072, 327680, 647168}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

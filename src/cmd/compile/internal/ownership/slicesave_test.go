@@ -135,6 +135,39 @@ func FuzzSliceSave(f *testing.F) {
 			f.Fatalf("derived view after %c: got %t, want %t", tc.first, got, tc.valid)
 		}
 	}
+	// Re-enter with a previously saved generation. Every path must
+	// retire it under the new record's guard, then disarm that record.
+	// A descendant from the previous iteration cannot be reused.
+	for _, tc := range []struct {
+		name            string
+		guard           *ir.Name
+		transfer, after string
+		valid           bool
+	}{
+		{"refresh", record, "stc", "vgr", true},
+		{"no growth", record, "stc", "vr", true},
+		{"wrong guard", slot, "stc", "vgr", false},
+		{"wrong release", record, "otc", "vgr", false},
+		{"missing release", record, "tc", "vgr", false},
+		{"overwrite", record, "tsc", "vgr", false},
+		{"duplicate release", record, "sstc", "vgr", false},
+		{"hidden operand", record, "htc", "vgr", false},
+		{"clear first", record, "sct", "vgr", false},
+		{"missing clear", record, "st", "vgr", false},
+		{"unverified append", record, "stc", "vur", false},
+		{"stale descendant", record, "stc", "grv", false},
+		{"unguarded transfer", record, "stc", "tcvgr", false},
+	} {
+		ops['v'], ops['r'] = sub, read
+		refresh := ir.NewIfStmt(pos, drop(tc.guard).Cond, decode(tc.transfer), nil)
+		body := append(ir.Nodes{bind, refresh}, decode(tc.after)...)
+		loop := ir.NewForStmt(pos, nil, ir.NewBool(pos, true), nil, body, false)
+		makeBody(view, loop, ops['s'], ops['o'])
+		if got := verifySliceSaves(pkg, fn); got != tc.valid {
+			f.Fatalf("loop %s: got %t, want %t", tc.name, got, tc.valid)
+		}
+	}
+	delete(ops, 'v')
 	for _, input := range [][3]string{
 		{"tc", "tcg", "rso"}, {"tc", "t", "rso"}, {"tc", "ct", "rso"}, {"tc", "tc", "gros"},
 		{"tcr", "tcg", "so"}, {"tcg", "tcu", "rso"}, {"tcr", "tcs", "ro"}, {"tc", "tc", "rho"},

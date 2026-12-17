@@ -56,7 +56,40 @@ func head%[1]s(s []%[1]s){if len(s)>0{print(" ",len(s),"/",s[0])}}
 		}
 	}
 	main.WriteString("}\n")
-	run := traceRunner(t, src.String()+main.String(), len(cases))
+	compareGrowth(t, src.String()+main.String(), cases)
+}
+
+// Rebinding a view must preserve the same growth policy on every
+// iteration, including when an earlier append executes on a backedge.
+func TestLoopViewGrowth(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString("package main\n")
+	main.WriteString("func main(){\n")
+	var cases []string
+	for _, elem := range []string{"byte", "int32", "int"} {
+		for _, start := range []string{"var s []" + elem, "s:=[]" + elem + "{1}", "s:=make([]" + elem + ",0,2)"} {
+			for _, before := range []string{"", "s=append(s,2);", "if i==2{continue};"} {
+				for _, view := range []string{"v:=s", "v:=s[:1]", "w:=s;v:=w[:1:1]"} {
+					for _, grow := range []string{"s=append(s,1)", "s=append(s,s...)", "s=s[:0];s=append(s,7)"} {
+						for _, read := range []string{"print(v[0])", "print(len(v),cap(v),v[0],cap(s))"} {
+							id := len(cases)
+							body := start + ";s=append(s,1);for i:=range 6{_ = i;if len(s)==0{return};" + before + view + ";" + grow + ";if len(v)==0||len(s)==0{return};s[0]++;" + read + ";v[0]++;print(s[0])}"
+							cases = append(cases, body)
+							fmt.Fprintf(&src, "//go:noinline\nfunc f%d(){%s}\n", id, body)
+							fmt.Fprintf(&main, "f%d();println()\n", id)
+						}
+					}
+				}
+			}
+		}
+	}
+	main.WriteString("}\n")
+	compareGrowth(t, src.String()+main.String(), cases)
+}
+
+func compareGrowth(t *testing.T, program string, cases []string) {
+	t.Helper()
+	run := traceRunner(t, program, len(cases))
 	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}, {"-gcflags=all=-N"}, {"-gcflags=all=-d=zerocopy=0"}} {
 		want := run(flags...)
 		got := run(append([]string{"-ownership"}, flags...)...)

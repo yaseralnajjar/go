@@ -459,6 +459,9 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		case *ir.BlockStmt:
 			return a.children(n, s.List)
 		case *ir.IfStmt:
+			if refreshSlot(n, a.savedSlots) != nil {
+				return true // verified as one operation by verifySliceSaves
+			}
 			if record := sliceRelease(n); record != nil && (a.records[record] != nil || a.savedSlots[record] != nil) {
 				return true // flow matches the entire guarded release at its edge
 			}
@@ -889,6 +892,9 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				return false
 			}
 		case *ir.IfStmt:
+			if refreshSlot(s, a.savedSlots) != nil {
+				continue
+			}
 			left := a.flow(s.Body, live, false)
 			right := a.flow(s.Else, live, false)
 			if !left && !right {

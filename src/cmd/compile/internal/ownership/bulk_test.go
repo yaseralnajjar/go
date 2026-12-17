@@ -90,9 +90,6 @@ func main(){`
 	for _, tc := range []struct{ name, body string }{
 		{"write", "var a [8]byte;_=wrap(a[:],a[:])"},
 		{"view", "var a [8]byte;reset(a[:],a[:])"},
-		{"grow destination", "var s []byte;s=append(s,1);for range 2{v:=s[:];s=append(s,2);copy(v,s)}"},
-		{"grow source", "var s []byte;s=append(s,1);for range 2{v:=s[:];s=append(s,2);copy(s,v)}"},
-		{"clear after growth", "var s []byte;s=append(s,1);for range 2{v:=s[:];s=append(s,2);clear(v)}"},
 		{"copy pointers", "var a [2]*int; copy(a[:],a[:])"},
 		{"clear pointers", "var a [2]*int; clear(a[:])"},
 		{"copy strings", "var a [2]string;copy(a[:],a[:])"},

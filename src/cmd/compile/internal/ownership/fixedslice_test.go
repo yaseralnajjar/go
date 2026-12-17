@@ -135,8 +135,6 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"deferInBlock", "func note(s []leaf.Word){}", "if true{s:=leaf.New();defer note(s);_=len(s)}", "outlive"},
 		{"rebind", "", "s:=leaf.New();s=leaf.New();_=len(s)", "local declaration"},
 		{"appendDuringRange", "", "s:=leaf.New();for range s {s=append(s,1)}", "cannot grow a slice borrowed by range"},
-		{"repeatedBorrow", "", "s:=leaf.New();for range 2{v:=s[:0];s=append(s,1);_=leaf.Sum(v)}", "slice view ends before growth"},
-		{"repeatedHeader", "", "s:=leaf.New();for range 2{t:=s;s=append(s,1);_=len(t)}", "slice view ends before growth"},
 		{"mutateHeader", "func reset(p *[]leaf.Word){ *p=nil }", "s:=leaf.New();reset(&s)", "fixed slice result requires a local declaration"},
 		{"closure", "", "s:=leaf.New();func(){_=len(s)}()", "local declaration"},
 		{"global", "var s=leaf.New()", "_=len(s)", "package variables"},

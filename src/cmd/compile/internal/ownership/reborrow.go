@@ -283,7 +283,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	// Every other use requires exclusive access to its interval.
 	// Replacing the original slot invalidates the entire generation.
 	// The defining copy itself is the one permitted access to the root.
-	var single map[*ir.AssignStmt]bool
+	var bindings map[*ir.AssignStmt]bool
 	var path map[*ir.Name]loanSource
 	for x, uses := range g.uses {
 		alias := copies[x]
@@ -291,11 +291,12 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			if alias != nil && alias.first == x {
 				root := alias.place.root
 				if g.invalidatesView(x, root) {
-					if single == nil {
-						single = singleViewDefs(fn)
+					if bindings == nil {
+						bindings = viewBindings(fn)
 					}
 					def, _ := x.Defn.(*ir.AssignStmt)
-					alias.overlap = !single[def] || !ck.saveAcrossGrowth(def, x, root)
+					repeated, ok := bindings[def]
+					alias.overlap = !ok || !ck.saveAcrossGrowth(def, x, root, repeated)
 				}
 			}
 			continue
@@ -369,22 +370,22 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	return loans
 }
 
-// A branch may skip a view. A loop can bind the same header more
-// than once, so it still requires the ordinary last-use proof.
-func singleViewDefs(fn *ir.Func) map[*ir.AssignStmt]bool {
-	single := make(map[*ir.AssignStmt]bool)
+// Only a binding in a statement list has an edge on which to save the
+// allocation. A loop can traverse this edge with a previous save pending.
+func viewBindings(fn *ir.Func) map[*ir.AssignStmt]bool {
+	bindings := make(map[*ir.AssignStmt]bool)
 	var scope lexicalScope
 	scope.walk(fn.Body, func(n ir.Node, block *lexicalScope) {
-		if as, ok := n.(*ir.AssignStmt); ok && !block.repeated && as.Def && as.X != nil && view(as.X.Type()) {
-			single[as] = true
+		if as, ok := n.(*ir.AssignStmt); ok && as.Def && as.X != nil && view(as.X.Type()) {
+			bindings[as] = block.repeated
 		}
 	})
-	return single
+	return bindings
 }
 
 // Keep the original generation through the common cleanup. The owner
 // must live in the outer frame even when the binding is conditional.
-func (c *checker) saveAcrossGrowth(def *ir.AssignStmt, x, root *ir.Name) bool {
+func (c *checker) saveAcrossGrowth(def *ir.AssignStmt, x, root *ir.Name, repeated bool) bool {
 	if root.Class != ir.PAUTO || c.promoted[root] != localSlice {
 		return false
 	}
@@ -398,6 +399,16 @@ func (c *checker) saveAcrossGrowth(def *ir.AssignStmt, x, root *ir.Name) bool {
 		c.savedViews = make(map[*ir.AssignStmt]*ir.Name)
 	}
 	c.savedViews[def] = root
+	if repeated {
+		if c.loopViews == nil {
+			c.loopViews = make(map[*ir.Name]*loopView)
+		}
+		if c.loopViews[root] != nil {
+			reject(root, "cannot retain multiple loop views of the same slice across growth")
+			return false
+		}
+		c.loopViews[root] = &loopView{arg: x}
+	}
 	return true
 }
 

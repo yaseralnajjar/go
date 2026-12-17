@@ -145,7 +145,7 @@ func FuzzFrozenRange(f *testing.F) {
 		if got := c.provesRange(sum, r); got != want {
 			t.Fatalf("range proof %v, want %v", got, want)
 		}
-		c.restoreBounds(mark, false)
+		c.restoreBounds(mark)
 		if c.provesRange(sum, r) {
 			t.Fatal("range proof escaped the loop")
 		}

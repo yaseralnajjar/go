@@ -121,7 +121,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 				c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(arg.Pos(), tmp, nil)))
 			}
 			if root := c.sliceArgs[i]; root != nil {
-				c.deferMarks.Append(c.retainSlice(tmp, root, c.growing[root])...)
+				c.deferMarks.Append(c.retainSlice(tmp, root, c.growing[root], false)...)
 				delete(c.sliceArgs, i)
 			}
 			values.Append(arg)
@@ -193,7 +193,7 @@ func (c *checker) pinDeferred(i int, arg ir.Node, l loan) {
 // With an empty record, growth must copy even if the allocator could
 // extend the array in place. More readers of the same generation save
 // empty records, so exactly one exit slot owns each allocation.
-func (c *checker) retainSlice(arg, p, record *ir.Name) ir.Nodes {
+func (c *checker) retainSlice(arg, p, record *ir.Name, repeated bool) ir.Nodes {
 	pos := arg.Pos()
 	saved := typecheck.TempAt(pos, c.fn, record.Type())
 	saved.SetNonMergeable(true)
@@ -213,7 +213,17 @@ func (c *checker) retainSlice(arg, p, record *ir.Name) ir.Nodes {
 		pkg.OwnershipSliceSaves[c.fn] = make(map[*ir.Name]ir.OwnershipSliceSave)
 	}
 	pkg.OwnershipSliceSaves[c.fn][arg] = ir.OwnershipSliceSave{Owner: p, Record: record, Slot: saved}
-	return ir.Nodes{typecheck.Stmt(ir.NewAssignStmt(pos, saved, record)), typecheck.Stmt(ir.NewAssignStmt(pos, record, nil))}
+	transfer := ir.Nodes{typecheck.Stmt(ir.NewAssignStmt(pos, saved, record)), typecheck.Stmt(ir.NewAssignStmt(pos, record, nil))}
+	if !repeated {
+		return transfer
+	}
+	// The old and new headers may still share a backing array. Only
+	// a nonempty current record proves growth acquired new storage.
+	// Otherwise leave the original release obligation in place.
+	base := typecheck.DotField(pos, record, 0)
+	grown := ir.NewBinaryExpr(pos, ir.ONE, base, ir.NewNilExpr(pos, base.Type()))
+	body := append(ir.Nodes{dropSlice(pos, saved)}, transfer...)
+	return ir.Nodes{typecheck.Stmt(ir.NewIfStmt(pos, grown, body, nil))}
 }
 
 func (c *checker) deferredCalls() ir.Nodes {

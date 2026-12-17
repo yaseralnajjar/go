@@ -165,6 +165,7 @@ WORKLOADS = (
     ("retire", 1 << 17),
     ("defergrowth", 1 << 16),
     ("viewgrowth", 1 << 16),
+    ("loopview", 1 << 16),
     ("nestedborrow", 1_000_000),
     ("fieldreturn", 1_000_000),
     ("borrowflow", 1_000_000),

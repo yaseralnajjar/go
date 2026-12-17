@@ -46,6 +46,7 @@ type flowGraph struct {
 // A forward check needs the statement at each point and its successors.
 // Keep these out of the points used only for backward liveness.
 type forwardFlow struct {
+	atomic       map[ir.Node]bool // independently verified, indivisible statement sequences
 	stmt         map[*flowPoint]ir.Node
 	next         map[*flowPoint][]*flowPoint
 	comparison   map[*flowPoint]*ir.BinaryExpr
@@ -531,6 +532,10 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 	p := new(flowPoint)
 	if g.forward != nil {
 		g.forward.stmt[p] = stmt
+		if g.forward.atomic[stmt] {
+			g.edge(p, next)
+			return p
+		}
 	}
 	switch n := stmt.(type) {
 	case *ir.Decl:

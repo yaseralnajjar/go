@@ -30,8 +30,8 @@ func (c *checker) setExtent(p *ir.Name, e extent) {
 
 // An append dominates the rest of its block. If the declaration is
 // outside that block, discard the improvement on exit: a sibling or
-// the next iteration may have skipped the append. Only restore facts
-// for a header whose length cannot decrease.
+// the next iteration may have skipped the append. A later prefix
+// can weaken even the incoming fact. See restoreBounds.
 func (c *checker) extend(p *ir.Name, count int64) {
 	e := c.extents[p]
 	if count <= 0 || e.length > math.MaxInt64-count {
@@ -39,7 +39,7 @@ func (c *checker) extend(p *ir.Name, count int64) {
 	}
 	if c.live[p] == c.depth {
 		c.requireLength(p, e.length+count)
-	} else if c.live[p] > 0 && c.live[p] < c.depth && view(p.Type()) && !c.resliced[p] {
+	} else if c.live[p] > 0 && c.live[p] < c.depth && view(p.Type()) {
 		c.scopedLength(p, e.length+count)
 	}
 }
@@ -137,13 +137,13 @@ func (c *checker) markBounds() boundsMark {
 	return boundsMark{len(c.extentStack), len(c.lengthOrder), len(c.indices), len(c.windows), len(c.limits), len(c.intLimits)}
 }
 
-func (c *checker) restoreBounds(mark boundsMark, mayShorten bool) {
+// Keep only bounds valid both before and after the block. A prefix
+// can shorten a header even after a dominating append. Unwinding in
+// reverse order preserves that loss through any later improvements.
+func (c *checker) restoreBounds(mark boundsMark) {
 	for i := len(c.extentStack) - 1; i >= mark.lengths; i-- {
 		s := c.extentStack[i]
-		if mayShorten {
-			s.old = s.old.common(c.extents[s.x])
-		}
-		c.setExtent(s.x, s.old)
+		c.setExtent(s.x, s.old.common(c.extents[s.x]))
 	}
 	c.extentStack = c.extentStack[:mark.lengths]
 	c.lengthOrder = c.lengthOrder[:mark.order]
@@ -171,7 +171,7 @@ func (c *checker) logical(n *ir.LogicalExpr) {
 	}
 	prefix(n.X)
 	c.value(n.Y)
-	c.restoreBounds(mark, false)
+	c.restoreBounds(mark)
 	// Analyze user expressions first. InitExpr then keeps a guard behind
 	// the same branch as the checked operand, including nested && and ||.
 	if n == c.guardedLogic {
@@ -459,7 +459,7 @@ func (c *checker) guardedBlock(list ir.Nodes, cond ir.Node, truth bool) ir.Nodes
 	mark := c.markBounds()
 	c.edgeLengths(cond, truth, c.scopedLength)
 	body := c.block(list)
-	c.restoreBounds(mark, true)
+	c.restoreBounds(mark)
 	return body
 }
 
@@ -788,20 +788,16 @@ func (c *checker) survivingLength(x *ir.Name, length int64, arm ir.Nodes) {
 	if length == 0 {
 		return
 	}
-	if c.depth > 1 {
-		// A nested guard dominates only the rest of its block. A
-		// reslice could invalidate the bound restored at block exit.
-		if !c.resliced[x] {
-			c.scopedLength(x, length)
-		}
-		return
-	}
 	if c.resliced[x] {
 		for _, n := range arm {
 			if ir.Any(n, func(v ir.Node) bool { return prefixTarget(v) == x }) {
 				return
 			}
 		}
+	}
+	if c.depth > 1 {
+		c.scopedLength(x, length)
+		return
 	}
 	c.requireLength(x, length)
 }

@@ -6,7 +6,7 @@
 
 Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
 
-| Area | Available in v132 | Required for wider use |
+| Area | Available in v135 | Required for wider use |
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
@@ -17,7 +17,7 @@ Each row describes a checked subset. A successful build of one example does not 
 | Panic and recovery | [Explicit panic and selected implicit failures](CHECKING.md#exceptional-exits) with checked handlers | Verify general unwinding, nested failure and recovery across frames. |
 | Goroutines | [Parallel work](RUNTIME.md#parallel-computation-and-communication) on up to four threads, growing worker table and stack reuse | Generalize nested launch, preemption, blocking I/O and scheduling under sustained load. |
 | Channels | [Multiple channels](RUNTIME.md#shared-channels-and-bounded-workers), mixed select, cancellation and restricted close | Handle concurrent waiter changes and close with outstanding senders. |
-| Slices | [Selected views across append](CHECKING.md#keeping-a-view-across-append), owned elements and fixed results | Track arbitrary returned views and backing stores across repeated growth. |
+| Slices | [Views across append and loop iterations](CHECKING.md#keeping-a-view-across-append), owned elements and fixed results | Track arbitrary returned views and backing stores across repeated growth. |
 | Maps | [Selected keys and owned values](RUNTIME.md#maps-of-owners) | Generalize key and value lifetimes, iteration and nested ownership. |
 | Structs | [Independent fields](CHECKING.md#independent-ownership-of-local-fields-and-entries), nested borrows and checked chains | Verify general recursive layouts and partial destruction. |
 | Interfaces | [Dispatch](CHECKING.md#passing-an-interface) over a bounded set of concrete types | Track dynamic payloads and ownership effects across open sets of implementations. |
@@ -83,6 +83,12 @@ The [initial CI run for v96](https://github.com/yaseralnajjar/go/actions/runs/49
 The [Linux CI run for v116](https://github.com/yaseralnajjar/go/actions/runs/49876108458) on [3681a704](https://github.com/yaseralnajjar/go/commit/3681a70429178d515413e4e755ae7b81ff6299ea) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
 
 The [Linux CI run for v125](https://github.com/yaseralnajjar/go/actions/runs/49901157678) on [58070ce5](https://github.com/yaseralnajjar/go/commit/58070ce503755c7ee48d64b075245bff1f17627b) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+The [Linux CI run for v132](https://github.com/yaseralnajjar/go/actions/runs/49921775027) on [a1a2992c](https://github.com/yaseralnajjar/go/commit/a1a2992cc060da966063508d2d0263c2f82c15ef) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+**Ownership archive v135.** A [view declared inside a loop](CHECKING.md#binding-a-view-on-each-iteration) can keep the previous array live across append. The compiler records the release before checking the loop so an exit before a later binding also discharges the earlier obligation. [Mapping traces](framesave_linux_amd64_test.go) cover shared arrays, replacement, skipped iterations, early returns and recovery. [Worker traces](worker_slice_linux_amd64_test.go) check resumption and cancellation.
+
+Versions 133 and 134 were development builds. The [differential tests](testdata/guards/defergrowth_test.go) compared 486 cases against ordinary Go under each of five compiler configurations. Both compiler profiles passed 11,712 tests and subtests without skips. Three fuzz targets each ran 500,000 inputs. All 230 compatibility workloads passed at all four AMD64 levels. All 920 ordinary binaries matched Go 1.27.5. The [dependency tests](testdata/compat/linux-amd64-v135-results.json) passed 176 of 177 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v132.** A [pointer copy](CHECKING.md#copies-of-a-borrowed-pointer) can continue an earlier borrow through its own last use. A field or array element keeps only the corresponding part of the original object borrowed when the intermediate names die. The [control-flow check](borrowstore.go) distinguishes a read and a write on mutually exclusive paths from a loop that reaches both during one loan. The compiler retains the ordinary move when the source is no longer needed.
 

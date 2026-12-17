@@ -264,6 +264,11 @@ func recordSliceStorage(call *ir.CallExpr, record *ir.Name) {
 	pkg.OwnershipAppends[call] = record
 }
 
+type loopView struct {
+	arg     *ir.Name
+	refresh ir.Nodes
+}
+
 // Layout shared with runtime.ownershipSliceStorage. A nil base means
 // that the compiler supplied the initial backing array, if any.
 func (c *checker) sliceRecord(p *ir.Name) *ir.Name {
@@ -276,6 +281,12 @@ func (c *checker) sliceRecord(p *ir.Name) *ir.Name {
 	record.SetAddrtaken(true)
 	record.SetNonMergeable(true)
 	c.growing[p] = record
+	// An exit before the view declaration can run after a previous
+	// iteration saved storage. Register its cleanup with the owner,
+	// before checking any loop body, condition or post statement.
+	if v := c.loopViews[p]; v != nil {
+		v.refresh = c.retainSlice(v.arg, p, record, true)
+	}
 	return record
 }
 

@@ -196,11 +196,17 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 		if as, ok := n.(*ir.AssignStmt); ok && c.savedViews[as] != nil {
 			root := c.savedViews[as]
 			dst, _ := as.X.(*ir.Name)
-			if len(c.loops) != 0 || c.live[root] != 1 || c.borrowRoots[dst] != root || c.growing[root] == nil || c.promoted[root] != localSlice || list[i] != as {
+			if c.live[root] != 1 || c.borrowRoots[dst] != root || c.growing[root] == nil || c.promoted[root] != localSlice || list[i] != as {
 				reject(as, "cannot retain slice view across growth")
 			} else {
 				expanded = append(expanded, list[startList:i+1]...)
-				expanded = append(expanded, c.retainSlice(dst, root, c.growing[root])...)
+				if len(c.loops) == 0 {
+					expanded = append(expanded, c.retainSlice(dst, root, c.growing[root], false)...)
+				} else if v := c.loopViews[root]; v != nil && v.arg == dst && len(v.refresh) != 0 {
+					expanded = append(expanded, v.refresh...)
+				} else {
+					reject(as, "missing release slot for a repeated slice view")
+				}
 				startList = i + 1
 			}
 		}
@@ -264,7 +270,7 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 		delete(c.borrowRoots, p)
 	}
 	c.bindings = c.bindings[:firstBinding]
-	c.restoreBounds(mark, false)
+	c.restoreBounds(mark)
 	c.depth--
 	return list
 }
@@ -318,7 +324,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 		mark := c.markBounds()
 		c.rangeLengths(n)
 		n.Body = c.block(n.Body)
-		c.restoreBounds(mark, false)
+		c.restoreBounds(mark)
 	}
 	c.loopExit(n)
 	c.dead = dead // the loop may execute zero times

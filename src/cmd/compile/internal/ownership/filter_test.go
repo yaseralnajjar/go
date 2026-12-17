@@ -59,7 +59,6 @@ func TestMutableViewReject(t *testing.T) {
 		{"pointer", "p:=&s[0];v:=relay.Keep(s);read(v);println(*p)"},
 		{"interior", "h:=s[1:];p:=&s[1];v:=leaf.Reset(h);read(v);println(*p)"},
 		{"captured", "p:=&s[0];v:=leaf.Through(s);read(v);*p=7"},
-		{"repeated view", "buf:=make([]int,65537);for range 2{v:=relay.Keep(buf);buf=append(buf,7);read(v)};read(s)"},
 		{"sibling", "v:=leaf.Read(s,s);z:=leaf.Copy(v,s);read(z)"},
 		{"forward", "use(s,s)"},
 		{"view", "project(s,s)"},
@@ -104,6 +103,28 @@ func main(){
  if len(v)==1&&v[0]==7&&b[65537]==9{println("pass")}
 }`)
 	checkProfiles(t, dir, "pass\n")
+}
+
+func TestMutableLoopView(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", mutateViewLib)
+	write(t, dir, "relay/relay.go", `package relay
+import "example.org/check/leaf"
+func Keep(s []int)[]int{return leaf.Keep(s,2)}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/relay"
+func main(){
+ b:=make([]int,65537)
+ b[65536]=7
+ for range 2{
+    v:=relay.Keep(b)
+    b=append(b,9)
+    b[0]++
+    if len(v)>0{println(len(v),v[0])}
+ }
+}`)
+	checkProfiles(t, dir, "1 7\n2 9\n")
 }
 
 // A view of the initial stack buffer needs no extra cleanup slot.

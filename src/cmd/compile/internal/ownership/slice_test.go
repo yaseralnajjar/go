@@ -111,7 +111,7 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"spread_deferred", "var s []int; defer read(s); for range s { s=append(s,s...) }", "borrowed by range"},
 		{"spread_view", "var s []int; s=append(s,s[:1]...)", "ownership:"},
 		{"lower_capacity", "s:=make([]byte,8); s=s[:4:4]; s=append(s,1)", "fresh"},
-		{"repeated alias", "var s []int; s=append(s,1); for range 2{t:=s; s=append(s,1); read(t)}", "fresh"},
+		{"repeated alias", "var s []int; s=append(s,1); for range 2{t:=s; s=append(s,1); read(t)}", "slice capacity depends on inlining"},
 		{"inline alias", "var s []int; s=append(s,1); t:=s; s=append(s,1); read(t)", "slice capacity depends on inlining"},
 		{"reset", "var s []int; s=append(s,1); s=nil", "fresh"},
 		{"shift base", "var s []int; s=append(s,1); s=s[1:]", "fresh"},
