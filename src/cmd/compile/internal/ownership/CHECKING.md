@@ -177,7 +177,7 @@ For a [fixed allocation frame](frameview.go), every selected slice must have a c
 
 For fixed-rate output, `len(src) <= len(dst)/2` can establish the precondition of `hex.Encode(dst, src)`. An equivalent multiplication guard also works when the compiler can exclude overflow. The [length check](extent.go) relies on unchanged slice headers. It rejects a stale comparison after either header changes.
 
-The [index pass](indexname.go) uses Go's reassignment analysis to resolve immutable integer locals to their original constant values. This includes copies and parallel short declarations. A known offset can distinguish two nested array elements or pointer slice entries. Each access still needs a separate bounds proof. Taking the address of the index or changing it in a closure, loop or assignment invalidates this proof.
+The [index pass](indexname.go) uses Go's reassignment analysis to resolve immutable integer locals to their original constant values. This includes copies and parallel short declarations. A known offset can distinguish two nested array elements or pointer slice entries. Each access still needs a separate bounds proof. Taking the address of the index or reassigning it prevents constant substitution. A [separate bounds proof](#reassigning-an-array-index) can still justify an access through a reassigned local.
 
 A guarded call can borrow both sides of a [dynamic cut](slicepartition.go) for writing. For example, the following function gives each argument a disjoint capacity interval.
 
@@ -245,9 +245,33 @@ func total() int {
 }
 ```
 
-The [binding check](localborrow.go) adds the field offset to the start of the selected record. The [forward check](check.go) resolves the expression independently and verifies the original stack location is still live. A chain can contain one variable index with a proven bound. Reassigning the index variable can prevent the bounds proof even if the assignment follows address selection. When that index might select several records, later projections keep the entire range of possible records. They cannot use the first record as a fixed base. A second variable index or a change to a binding requires a separate proof.
+The [binding check](localborrow.go) adds the field offset to the start of the selected record. The [forward check](check.go) resolves the expression independently and verifies the original stack location is still live. A chain can contain one variable index with a proven bound. A [later change of index](#reassigning-an-array-index) leaves the saved address intact. When that index might select several records, later projections keep the entire range of possible records. They cannot use the first record as a fixed base. A second variable index or a change to a binding requires a separate proof.
 
 The [matrix fuzzer](projected_internal_test.go) compares the byte interval for a cell reached directly and through a row pointer. The [call tests](testdata/guards/localcopy_test.go) compute possible overlaps from a four-cell grid and check both forms with the compiler.
+
+### Reassigning an array index
+
+The compiler can prove that an index is valid at the point where Go evaluates it. In this example, changing `i` does not change `p`. Both array accesses are in bounds for every input, including negative values.
+
+```go
+func total(n int) int {
+	var x [2]int
+	i := n & 1
+	p := &x[i]
+	i = 1 - i
+	*p = 40
+	x[i] = 2
+	return x[0] + x[1]
+}
+```
+
+The [analysis](indexflow.go) works backward from an access to a pointer-free array. Each requirement names a point in the [control-flow graph](flow.go), a local integer and an array length. A constant or a masked value can establish the bound. A copy needs the incoming bound of its source. Subtracting a bounded index from the last valid index preserves the bound. A conversion can preserve a masked range only when the destination can represent it. For example, `int8(n & 255)` can be negative.
+
+As in [rustc's statement analysis](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/dataflow.rs#L496-L536), the time at which a statement takes effect matters. Under [Go assignment order](https://go.dev/ref/spec#Assignments), all right sides of a swap see the old values. A repeated destination receives the last store. Every branch reaching a use must establish the bound. A loop must preserve it on every backedge and establish it on entry. A path that returns before the use imposes no requirement.
+
+The analysis shares requirements between uses. It propagates failure through all dependent requirements before marking any access as bounded. A missing definition, address taken, captured local, implicit range or select write, or write inside an operand initializer can prevent the proof. The analysis leaves the original index expression in place. Two pointers selected at different times still overlap for the purpose of an exclusive call, even if the programmer knows their indices are complementary.
+
+The [finite-state test](indexflow_internal_test.go) enumerates the reachable pairs of indices at a loop head for each generated input. The [source tests](testdata/guards/indexflow_test.go) compare both cells and the final indices with ordinary Go.
 
 ### Copies of a borrowed pointer
 

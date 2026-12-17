@@ -468,7 +468,25 @@ func indexFits(index ir.Node, length int64) bool {
 		return false
 	}
 	_, high := indexSpan(index)
-	return high < uint64(length)
+	if high < uint64(length) {
+		return true
+	}
+	// A conversion of a masked index preserves its range only if
+	// every possible value fits in the destination integer type.
+	if c, ok := index.(*ir.ConvExpr); ok && (c.Op() == ir.OCONV || c.Op() == ir.OCONVNOP) &&
+		c.Type().IsInteger() && c.X.Type().IsInteger() {
+		_, high = indexSpan(c.X)
+		return high < uint64(length) && high <= indexTypeMax(c.Type())
+	}
+	return false
+}
+
+func indexTypeMax(t *types.Type) uint64 {
+	width := t.Size() * 8
+	if !t.IsUnsigned() {
+		width--
+	}
+	return uint64(math.MaxUint64) >> (64 - width)
 }
 
 // indexSpan bounds every possible value of an integer subscript,
@@ -486,11 +504,7 @@ func indexSpan(index ir.Node) (low, high uint64) {
 			value, offset = n.Y, bound(n.X, -1)
 		}
 		if offset >= 0 {
-			width := index.Type().Size() * 8
-			if !index.Type().IsUnsigned() {
-				width--
-			}
-			limit := uint64(math.MaxUint64) >> (64 - width)
+			limit := indexTypeMax(index.Type())
 			hi := indexMaximum(value)
 			if hi <= limit && uint64(offset) <= limit-hi {
 				return uint64(offset), hi + uint64(offset)
@@ -520,8 +534,7 @@ func indexMaximum(index ir.Node) uint64 {
 	if !t.IsUnsigned() {
 		return math.MaxUint64
 	}
-	largest := uint64(math.MaxUint64) >> (64 - t.Size()*8)
-	return largest >> shift
+	return indexTypeMax(t) >> shift
 }
 
 // In Go a remainder has the sign of its dividend. A positive

@@ -6,6 +6,8 @@ Measurements refer to the revision identified by each linked result file. Older 
 
 ## Whole process and build costs
 
+The [array index comparison](#reassigning-indices-on-v141) measures the cost of checking 10,000 borrows. The [ordinary build comparison](#matched-ordinary-compiler-builds-on-v141) covers 29 compiler inputs with ownership disabled.
+
 The [field address comparison](#selecting-a-field-through-a-pointer-on-v140) holds the number of pointer declarations constant while varying how each field is selected.
 
 The [local address comparison](#compiling-copies-of-local-addresses-on-v139) measures the cost of compiling 10,000 copies of stack pointers.
@@ -5067,6 +5069,46 @@ do
     GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --stock-go "$GOROOT_BOOTSTRAP/bin/go" --samples 204 --sampler-cpu 1
 done
 ```
+
+### Reassigning indices on v141
+
+The [compiler benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten array borrows each. Each borrow uses `k := x & 1`, `i := k` and `i = 1 - i` after address selection. Only the subscript changes. The stable case takes `&v[k]` and the reassigned case takes `&v[i]`. The v140 compiler rejects the latter.
+
+| Compiler and source | Median CPU (ms) | Median elapsed (ms) | Median peak (KiB) |
+| --- | ---: | ---: | ---: |
+| v140 stable | 3,275 | 5,026 | 176,436 |
+| v141 stable | 3,188 | 4,598 | 175,264 |
+| v141 reassigned | 3,397 | 4,906 | 174,292 |
+
+On v141 the reassigned form used 6.6% more compiler CPU time and 0.6% less sampled peak memory than the stable form. The [15 samples per configuration](testdata/bench/results/array-index-v141.json) followed a warmup. The benchmark shuffled the order and ran on one logical CPU while other tests ran on the host. Peak memory and timing used separate invocations. These numbers measure compilation only.
+
+The [analysis benchmark](indexflow_internal_test.go) repeats assignments to elements selected by one index before a final assignment to that index. Eight runs measured 14,384 bytes per operation for 16 uses, 114,352 for 128 and 924,912 for 1,024. Each operation checks one function. Separate indices can need different proofs at the same point, so this result does not predict the cost of tracking many independent variables.
+
+Use the [v140 compiler](https://github.com/yaseralnajjar/go/commit/537dbd12c0c8d433b5c92b67c1106821c4d44c20) under `BASE` and v141 under `GOROOT`. Choose available CPUs.
+
+```sh
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" --indices --samples 15
+GOMAXPROCS=1 taskset -c 1 "$GOROOT/bin/go" test -run '^$' -count=8 -bench '^BenchmarkArrayIndexFlow$' \
+    -benchtime=400ms -benchmem cmd/compile/internal/ownership
+```
+
+### Matched ordinary compiler builds on v141
+
+All 29 ordinary object files matched stock Go 1.27.5 byte for byte. The [raw samples](testdata/bench/results/linux-amd64-v141-ordinary.json) use the [v135 procedure and commands](#matched-ordinary-compiler-builds-on-v135) with the v141 checkout. The comparison uses the same official bootstrap tools, import archives and build flags for both compilers. Each workload contributed 48 alternating pairs per measure. The table summarizes the change in the workload medians from stock to the fork.
+
+| Measure | Minimum | Median | Maximum | Higher in fork out of 29 |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed time (%) | -19.79 | +0.64 | +40.14 | 18 |
+| CPU time (%) | -3.61 | +2.15 | +8.72 | 21 |
+| Peak RSS (KiB) | +326 | +556 | +784 | 29 |
+| Anonymous at peak (KiB) | -42 | -2 | +56 | 14 |
+| Other at peak (KiB) | +342 | +540 | +786 | 29 |
+| Executable mapping (KiB) | -132 | -68 | +60 | 3 |
+| Writable mapping (KiB) | -20 | -16 | -16 | 0 |
+| Read-only mapping (KiB) | +364 | +588 | +812 | 29 |
+
+Ordinary compiler peak memory increased on every input. Separate samples showed a median increase of 588 KiB in read-only compiler mappings. Those samples cannot be added to the peak measurements. CPU time increased most on `listborrow`. Concurrent test workloads on the host make elapsed times particularly sensitive to scheduling. This comparison covers the entire fork and cannot isolate the effect of a single change.
 
 ### Selecting a field through a pointer on v140
 

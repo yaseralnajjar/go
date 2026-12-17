@@ -6,13 +6,13 @@
 
 Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
 
-| Area | Available in v140 | Required for wider use |
+| Area | Status in v141 | Remaining work |
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignment, failure during initialization and arbitrary deferred calls and goroutine exits. |
 | Ownership inference | [Control flow](flow.go), conditional moves, loop checks and summaries for imported calls | Carry one model of moves, escapes and initialization across nested values and packages. |
-| Borrowing | [Last use](CHECKING.md#local-borrows-and-slice-views), [local pointer copies](CHECKING.md#copies-of-local-addresses), [derived field and array addresses](CHECKING.md#selecting-a-field-through-a-local-pointer), [calls on disjoint paths](CHECKING.md#calls-on-different-paths) and selected returned references | Track aliases across dynamic indices, containers, indirect calls and returned views. |
+| Borrowing | [Last use](CHECKING.md#local-borrows-and-slice-views), [local pointer copies](CHECKING.md#copies-of-local-addresses), [derived addresses](CHECKING.md#selecting-a-field-through-a-local-pointer), [reassigned indices](CHECKING.md#reassigning-an-array-index), [calls on disjoint paths](CHECKING.md#calls-on-different-paths) and selected returned references | Distinguish disjoint dynamic indices and track aliases across containers, indirect calls and returned views. |
 | Pointer assignment | [Simultaneous replacement](CHECKING.md#replacing-an-owned-pointer) and selected field and element stores | Check partial moves and reinitialization at arbitrary destinations and joins. |
 | Panic and recovery | [Explicit panic and selected implicit failures](CHECKING.md#exceptional-exits) with checked handlers | Verify general unwinding, nested failure and recovery across frames. |
 | Goroutines | [Parallel work](RUNTIME.md#parallel-computation-and-communication) on up to four threads, growing worker table and stack reuse | Generalize nested launch, preemption, blocking I/O and scheduling under sustained load. |
@@ -93,6 +93,16 @@ The [Linux CI run for v136](https://github.com/yaseralnajjar/go/actions/runs/499
 The [Linux CI run for v137](https://github.com/yaseralnajjar/go/actions/runs/49960937034) on [fed44c56](https://github.com/yaseralnajjar/go/commit/fed44c568b27c38a940a0065cef75a22412e580a) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
 
 The [Linux CI run for v138](https://github.com/yaseralnajjar/go/actions/runs/49973217365) on [d080bdd2](https://github.com/yaseralnajjar/go/commit/d080bdd2d5a1a7bbd8fb7674353e358fa311ec37) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+The [Linux CI run for v139](https://github.com/yaseralnajjar/go/actions/runs/49990898447) on [58d5ae2a](https://github.com/yaseralnajjar/go/commit/58d5ae2adf457e1d56c210a39203354215104be8) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+The [Linux CI run for v140](https://github.com/yaseralnajjar/go/actions/runs/49995078015) on [537dbd12](https://github.com/yaseralnajjar/go/commit/537dbd12c0c8d433b5c92b67c1106821c4d44c20) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+**Ownership archive v141.** The [array bounds check](CHECKING.md#reassigning-an-array-index) follows incoming assignments to a local index across branches, swaps and loops. A later change to the index leaves an earlier address valid. Knowing that both accesses are in bounds does not establish that their addresses are distinct.
+
+The optimized and debug compiler profiles each passed 11,887 tests and subtests without skips, including 15 positive cases and 18 rejection cases for reassigned indices. Both profiles passed the original 24 language and 10 behavior examples. All [180 generated programs](testdata/guards/indexflow_test.go) matched ordinary Go in five compiler configurations. The [loop model](indexflow_internal_test.go) agreed with the compiler on all 21,296 combinations of initial indices and operations in its finite domain. FuzzArrayIndexFlow, FuzzIndexNames, FuzzMaskedIndexNames and FuzzStackRegion each completed 500,000 executions.
+
+The 230 workloads passed at each of four AMD64 levels. All 920 ordinary executables matched Go 1.27.5. The four workload reports matched v140 byte for byte. The [dependency report](testdata/compat/linux-amd64-v139-results.json) also stayed unchanged, with 178 of 179 programs passing and `uuid.MustParse` still rejected. The [compiler measurements](MEASUREMENTS.md#reassigning-indices-on-v141) include the cost of a reassigned index. The [ordinary build measurements](MEASUREMENTS.md#matched-ordinary-compiler-builds-on-v141) show higher peak compiler memory for all 29 inputs.
 
 **Ownership archive v140.** A [field or array address](CHECKING.md#selecting-a-field-through-a-local-pointer) can be selected through an earlier fixed stack pointer. The checker verifies the offset in the original object even after a chain of copies or a change of pointer name. A projection of a variable element keeps the full uncertain interval. The [compiler comparison](MEASUREMENTS.md#selecting-a-field-through-a-pointer-on-v140) holds the number of pointer declarations constant.
 

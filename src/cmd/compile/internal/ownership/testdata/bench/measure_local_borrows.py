@@ -23,6 +23,14 @@ def source(kind):
             if kind == "scalar":
                 lines.append(f"sum += x + {j}")
                 continue
+            if kind in ("stable", "reassigned"):
+                # Change only the name used in the subscript. Both values
+                # are equal when the address is taken.
+                index = "k" if kind == "stable" else "i"
+                lines.extend([f"v{j} := [2]int{{x, x + {j}}}", f"k{j} := x & 1", f"i{j} := k{j}",
+                              f"p{j} := &v{j}[{index}{j}]", f"i{j} = 1 - i{j}",
+                              f"sum += read(p{j}) + i{j}"])
+                continue
             if kind in ("field", "projection"):
                 # Hold the number of declarations, fields and calls constant.
                 lines.extend([f"var v{j} struct{{ a,b int }}", f"v{j}.b = x + {j}"])
@@ -51,6 +59,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--indices", action="store_true",
+                      help="compare a fixed array index with a copy reassigned after address selection")
     mode.add_argument("--projections", action="store_true",
                       help="compare field addresses taken directly and through a pointer")
     mode.add_argument("--copies", action="store_true",
@@ -64,7 +74,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.projections:
+        if args.indices:
+            kinds = ["stable", "reassigned"]
+        elif args.projections:
             kinds = ["field", "projection"]
         elif args.copies:
             kinds.append("copy")

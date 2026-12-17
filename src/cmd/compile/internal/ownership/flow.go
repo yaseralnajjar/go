@@ -49,6 +49,7 @@ type flowGraph struct {
 // A forward check needs the statement at each point and its successors.
 // Keep these out of the points used only for backward liveness.
 type forwardFlow struct {
+	indices      *indexFlow       // optional, for array bounds at evaluation points
 	atomic       map[ir.Node]bool // independently verified, indivisible statement sequences
 	stmt         map[*flowPoint]ir.Node
 	next         map[*flowPoint][]*flowPoint
@@ -190,6 +191,9 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 		if f := g.forward; f != nil {
 			if parent != nil && slices.Contains(parent.Init(), n) {
 				return false
+			}
+			if f.indices != nil {
+				f.indices.record(n, p, f.stmt[p])
 			}
 			if init := n.Init(); len(init) != 0 {
 				if f.initializers == nil {

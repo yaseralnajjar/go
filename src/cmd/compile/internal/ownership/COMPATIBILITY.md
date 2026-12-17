@@ -103,6 +103,10 @@ The [parallel hash comparison](testdata/compat/subrangehash.go) partitions 128 i
 
 The rejected program compares the result of `uuid.MustParse` with `uuid.NameSpaceDNS`. In [github.com/google/uuid v1.6.0](https://github.com/google/uuid/blob/v1.6.0/hash.go), the namespace itself requires a package initializer that calls Must and Parse. Importing the package also brings in network, time and operating system dependencies. Checked builds reject unsupported initializers, unsafe imports and worker launches in this graph. Dropping package startup just because main calls a single parsing function would change Go semantics.
 
+On v141, the ordinary Linux/amd64 build with cgo disabled listed 123 packages including `github.com/google/uuid`. Running the resulting program with `GODEBUG=inittrace=1` showed initialization in 42 packages, including `crypto/rand`, `encoding/json` and `net`. The trace showed allocations in both `encoding/json` and `net`. The ordinary linker retained all four namespace variables and the package initializer. This matters even though the comparison reads only one namespace.
+
+The checked package list contained 120 packages. The build reported failures in 15 before it could check all importers. Examples include package state in `crypto`, an unsafe import in `internal/abi`, an intrinsic in `crypto/internal/constanttime` and a worker launch in `internal/singleflight`. A complete solution must preserve initialization order and effects, including the lifetime of published values. These counts describe the dependency graph for this program and toolchain.
+
 The 230 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 920 ordinary builds matched Go 1.27.5 byte for byte. Five further ordinary programs exercised typed atomics, higher-level synchronization, joined errors, byte I/O and file metadata at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
 [GOAMD64 v1](testdata/compat/linux-amd64-v137-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v137-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v137-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v137-results-v4-benchmarks.json)
@@ -1499,6 +1503,8 @@ done
 The [v103 compiler](https://github.com/yaseralnajjar/go/commit/5165c6f408730d570925ee6dcfd2f76ccd9f5063) passed all 24 language and 10 behavior examples. The [original dependency comparison](testdata/compat/linux-amd64-v103-original.json) used the source, module versions and checks from [v5](https://github.com/yaseralnajjar/go/tree/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9/src/cmd/compile/internal/ownership/testdata/compat). Ownership mode passed 15 of those 16 examples, up from three. The dependency graph of `uuid.MustParse` was still rejected. All 16 ordinary binaries matched Go 1.27.5. The expanded corpus changed the inputs for `unicode.IsDigit` and `xxhash.Sum64`, so the original fixtures were rerun independently.
 
 On [v137](https://github.com/yaseralnajjar/go/commit/fed44c568b27c38a940a0065cef75a22412e580a) all 24 language and 10 behavior examples passed again. The [original 16 dependency programs](testdata/compat/linux-amd64-v137-original.json) produced the same 15 passes and one rejection. All 16 ordinary binaries matched Go 1.27.5.
+
+The v141 run used the original 16 inputs and module files with [separate compiler caches](testdata/compat/measure.py). The report matched [v137](testdata/compat/linux-amd64-v137-original.json) byte for byte, including the rejection of `uuid.MustParse`.
 
 To repeat that comparison from the fork root, use the toolchain for the revision under test and set `GOROOT_BOOTSTRAP` to the official release. The module cache must contain the versions in the original go.mod.
 

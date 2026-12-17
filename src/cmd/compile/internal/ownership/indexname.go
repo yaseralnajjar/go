@@ -17,6 +17,7 @@ import (
 func resolveIndexNames(fn *ir.Func) {
 	var writes *ir.ReassignOracle
 	var indices map[*ir.IndexExpr]ir.Node
+	var dynamic map[*ir.IndexExpr]*flowPoint
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		at, ok := n.(*ir.IndexExpr)
 		if !ok || at.Op() != ir.OINDEX || at.RType != nil || len(at.Init()) != 0 {
@@ -47,8 +48,18 @@ func resolveIndexNames(fn *ir.Func) {
 			// Keep the original value and its evaluation. The length
 			// of an array cannot change between definition and use.
 			indices[at] = nil
+		} else if t.IsArray() && !t.HasPointers() && t.NumElem() > 0 && v.Op() == ir.ONAME {
+			// Reassignment can change the offset between uses. Prove
+			// only that this particular evaluation stays in bounds.
+			if dynamic == nil {
+				dynamic = make(map[*ir.IndexExpr]*flowPoint)
+			}
+			dynamic[at] = nil
 		}
 	})
+	if len(dynamic) != 0 {
+		boundLocalIndices(fn, dynamic)
+	}
 	for at, k := range indices {
 		if k == nil {
 			at.SetBounded(true)

@@ -1,0 +1,257 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"fmt"
+	"go/constant"
+	"testing"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+)
+
+func indexInt(x int64) ir.Node {
+	return ir.NewBasicLit(src.NoXPos, types.Types[types.TINT], constant.MakeInt64(x))
+}
+
+// Enumerate the exact set of possible (i,j) pairs at a loop head.
+// Every operation maps {-1,0,1,2} into itself. Each iteration can
+// choose either arm and the loop may exit at any visit to the head.
+func FuzzArrayIndexFlow(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.indexflow", "indexflow")
+	word := types.Types[types.TINT]
+	array := types.NewArray(word, 2)
+	types.CalcSize(array)
+	signature := types.NewSignature(nil, nil, nil)
+	for a := range uint8(11) {
+		f.Add(uint8(0), uint8(1), a, 10-a, uint8(6))
+		f.Add(uint8(2), uint8(0), a, uint8(8), uint8(7))
+	}
+	f.Fuzz(func(t *testing.T, startI, startJ, left, right, post uint8) {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), signature)
+		local := func(name string, typ *types.Type) *ir.Name {
+			v := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+			v.Class, v.Curfn = ir.PAUTO, fn
+			return v
+		}
+		i, j := local("i", word), local("j", word)
+		x := local("x", array)
+		flag := local("flag", types.Types[types.TBOOL])
+		type pair struct{ i, j int64 }
+		initial := pair{int64(startI%4) - 1, int64(startJ%4) - 1}
+		step := func(v pair, k uint8) pair {
+			switch k % 11 {
+			case 0, 1, 2, 3:
+				v.i = int64(k%11) - 1
+			case 4, 5:
+				v.j = int64(k%11) - 4
+			case 6:
+				v.i, v.j = v.j, v.i
+			case 7:
+				v.i = v.j
+			case 8:
+				v.i = 1 - v.i
+			case 9:
+				v.j = v.i
+			}
+			return v
+		}
+		inBounds := func(v int64) bool { return v == 0 || v == 1 }
+		reachable := []pair{initial}
+		seen := map[pair]bool{initial: true}
+		head, exit := true, true
+		for k := 0; k < len(reachable); k++ {
+			v := reachable[k]
+			head = head && inBounds(v.i)
+			exit = exit && inBounds(step(v, post).i)
+			for _, arm := range []uint8{left, right} {
+				u := step(v, arm)
+				if !seen[u] {
+					seen[u] = true
+					reachable = append(reachable, u)
+				}
+			}
+		}
+
+		assign := func(dst, src ir.Node) *ir.AssignStmt { return ir.NewAssignStmt(pos, dst, src) }
+		operation := func(k uint8) ir.Node {
+			switch k % 11 {
+			case 0, 1, 2, 3:
+				return assign(i, indexInt(int64(k%11)-1))
+			case 4, 5:
+				return assign(j, indexInt(int64(k%11)-4))
+			case 6:
+				return ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{i, j}, ir.Nodes{j, i})
+			case 7:
+				return assign(i, j)
+			case 8:
+				sub := ir.NewBinaryExpr(pos, ir.OSUB, indexInt(1), i)
+				sub.SetType(word)
+				return assign(i, sub)
+			case 9:
+				return assign(j, i)
+			default:
+				return assign(i, i)
+			}
+		}
+		initI, initJ := assign(i, indexInt(initial.i)), assign(j, indexInt(initial.j))
+		initI.Def, i.Defn = true, initI
+		initJ.Def, j.Defn = true, initJ
+		before, after := ir.NewIndexExpr(pos, x, i), ir.NewIndexExpr(pos, x, i)
+		before.SetType(word)
+		after.SetType(word)
+		choose := ir.NewIfStmt(pos, flag, ir.Nodes{operation(left)}, ir.Nodes{operation(right)})
+		loop := ir.NewForStmt(pos, nil, flag, nil, ir.Nodes{assign(before, indexInt(1)), choose}, false)
+		fn.Body = ir.Nodes{initI, initJ, loop, operation(post), assign(after, indexInt(2)), assign(i, indexInt(3))}
+		resolveIndexNames(fn)
+		if before.Bounded() != head || after.Bounded() != exit || before.Index != i || after.Index != i {
+			t.Fatalf("start %v, arms %d/%d, post %d, reachable %v: got %t/%t want %t/%t", initial, left%11, right%11, post%11, reachable, before.Bounded(), after.Bounded(), head, exit)
+		}
+	})
+}
+
+// A late assignment should not require walking back to the definition
+// independently for each earlier element access.
+func BenchmarkArrayIndexFlow(b *testing.B) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.benchindexflow", "benchindexflow")
+	word := types.Types[types.TINT]
+	array := types.NewArray(word, 2)
+	types.CalcSize(array)
+	for _, count := range []int{16, 128, 1024} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), types.NewSignature(nil, nil, nil))
+			x := ir.NewNameAt(pos, pkg.Lookup("x"), array)
+			i := ir.NewNameAt(pos, pkg.Lookup("i"), word)
+			i.Class, i.Curfn, x.Class, x.Curfn = ir.PAUTO, fn, ir.PAUTO, fn
+			init := ir.NewAssignStmt(pos, i, indexInt(1))
+			init.Def, i.Defn = true, init
+			fn.Body = ir.Nodes{init}
+			var uses []*ir.IndexExpr
+			for range count {
+				idx := ir.NewIndexExpr(pos, x, i)
+				idx.SetType(word)
+				uses = append(uses, idx)
+				fn.Body.Append(ir.NewAssignStmt(pos, idx, indexInt(1)))
+			}
+			fn.Body.Append(ir.NewAssignStmt(pos, i, indexInt(2)))
+			b.ReportAllocs()
+			for b.Loop() {
+				for _, at := range uses {
+					at.SetBounded(false)
+				}
+				resolveIndexNames(fn)
+				if !uses[count-1].Bounded() {
+					b.Fatal("lost array bound")
+				}
+			}
+		})
+	}
+}
+
+func TestArrayIndexConversion(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT]
+	n := ir.NewNameAt(pos, types.NewPkg("ownership.indexwidth", "indexwidth").Lookup("n"), word)
+	for _, tc := range []struct {
+		kind         types.Kind
+		mask, length int64
+		fits         bool
+	}{
+		{types.TINT8, 127, 128, true},
+		{types.TINT8, 127, 127, false},
+		{types.TINT8, 128, 256, false},
+		{types.TINT8, 255, 256, false},
+		{types.TUINT8, 255, 256, true},
+		{types.TUINT8, 255, 255, false},
+		{types.TUINT16, 255, 256, true},
+		{types.TINT16, 32768, 65536, false},
+		{types.TINT64, 255, 256, true},
+		{types.TUINT64, 255, 255, false},
+	} {
+		masked := ir.NewBinaryExpr(pos, ir.OAND, n, indexInt(tc.mask))
+		masked.SetType(word)
+		conv := ir.NewConvExpr(pos, ir.OCONV, types.Types[tc.kind], masked)
+		if got := indexFits(conv, tc.length); got != tc.fits {
+			t.Errorf("%v(n & %d) in [0,%d): got %t, want %t", tc.kind, tc.mask, tc.length, got, tc.fits)
+		}
+	}
+}
+
+// Exercise effects that have no separate store at the surrounding
+// statement's exit. A diagnostic elsewhere must not mask an unsound
+// bounds proof in the IR.
+func TestArrayIndexEffects(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.indexeffects", "indexeffects")
+	word := types.Types[types.TINT]
+	array := types.NewArray(word, 2)
+	types.CalcSize(array)
+	for _, kind := range []string{"select", "range", "initializer", "goto", "shared", "address", "capture", "length", "last store", "last invalid"} {
+		t.Run(kind, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), types.NewSignature(nil, nil, nil))
+			x := ir.NewNameAt(pos, pkg.Lookup("x"), array)
+			i := ir.NewNameAt(pos, pkg.Lookup("i"), word)
+			i.Class, i.Curfn, x.Class, x.Curfn = ir.PAUTO, fn, ir.PAUTO, fn
+			init := ir.NewAssignStmt(pos, i, indexInt(1))
+			init.Def, i.Defn = true, init
+			at := ir.NewIndexExpr(pos, x, i)
+			at.SetType(word)
+			store := ir.NewAssignStmt(pos, at, indexInt(9))
+			bad := ir.NewAssignStmt(pos, i, indexInt(2))
+			fn.Body = ir.Nodes{init}
+			switch kind {
+			case "select":
+				ch := ir.NewNameAt(pos, pkg.Lookup("ch"), types.NewChan(word, types.Cboth))
+				recv := ir.NewUnaryExpr(pos, ir.ORECV, ch)
+				recv.SetType(word)
+				comm := ir.NewCommStmt(pos, ir.NewAssignStmt(pos, i, recv), nil)
+				fn.Body.Append(ir.NewSelectStmt(pos, []*ir.CommClause{comm}))
+			case "range":
+				fn.Body.Append(ir.NewRangeStmt(pos, nil, i, x, nil, false))
+			case "initializer":
+				add := ir.NewBinaryExpr(pos, ir.OADD, indexInt(1), i)
+				add.SetType(word)
+				add.SetInit(ir.Nodes{bad})
+				fn.Body.Append(ir.NewAssignStmt(pos, ir.NewNameAt(pos, pkg.Lookup("sink"), word), add))
+			case "goto":
+				fn.Body.Append(ir.NewBranchStmt(pos, ir.OGOTO, pkg.Lookup("L")))
+			case "shared":
+				fn.Body.Append(ir.NewAssignStmt(pos, at, indexInt(3)), bad)
+			case "address":
+				i.SetAddrtaken(true)
+			case "capture":
+				inner := ir.NewFunc(pos, pos, pkg.Lookup("inner"), types.NewSignature(nil, nil, nil))
+				ir.NewClosureVar(pos, inner, i)
+				cl := &ir.ClosureExpr{Func: inner}
+				cl.SetType(inner.Type())
+				fn.Body.Append(ir.NewAssignStmt(pos, ir.NewNameAt(pos, pkg.Lookup("sinkFunc"), inner.Type()), cl))
+			case "length":
+				y := ir.NewNameAt(pos, pkg.Lookup("y"), types.NewArray(word, 3))
+				other := ir.NewIndexExpr(pos, y, i)
+				other.SetType(word)
+				fn.Body.Append(bad, ir.NewAssignStmt(pos, other, indexInt(4)))
+			case "last store", "last invalid":
+				a, b := indexInt(2), indexInt(0)
+				if kind == "last invalid" {
+					a, b = b, a
+				}
+				fn.Body.Append(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{i, i}, ir.Nodes{a, b}))
+			}
+			fn.Body.Append(store, ir.NewAssignStmt(pos, i, indexInt(3)))
+			resolveIndexNames(fn)
+			if want := kind == "last store"; at.Bounded() != want || at.Index != i {
+				t.Errorf("got bounded=%t, want %t, index retained=%t", at.Bounded(), want, at.Index == i)
+			}
+		})
+	}
+}
