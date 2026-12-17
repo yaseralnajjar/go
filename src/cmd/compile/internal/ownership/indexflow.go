@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"sort"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 )
@@ -42,9 +44,13 @@ func (f *indexFlow) record(n ir.Node, p *flowPoint, stmt ir.Node) {
 }
 
 func (f *indexFlow) blockWrites(n ir.Node) {
+	indexWrites(n, func(x *ir.Name) { f.blocked[x] = true })
+}
+
+func indexWrites(n ir.Node, visit func(*ir.Name)) {
 	block := func(x ir.Node) {
 		if name, ok := x.(*ir.Name); ok {
-			f.blocked[name] = true
+			visit(name)
 		}
 	}
 	switch v := n.(type) {
@@ -88,6 +94,74 @@ func boundLocalIndices(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint) {
 	indices.prove(fn, f, entry)
 }
 
+// A straight-line block has only one way in. Between writes to x,
+// all reads of x can ask the same question at the start of the
+// block or just after the last write. This avoids a proof for
+// every intervening statement for each distinct index.
+type indexBlock struct {
+	start  *flowPoint
+	writes map[*ir.Name][]*flowPoint
+}
+
+type indexPosition struct {
+	*indexBlock
+	order int
+}
+
+type indexPositions map[*flowPoint]indexPosition
+
+func (flow *forwardFlow) indexPositions(entry *flowPoint) indexPositions {
+	at := make(indexPositions)
+	block := func(p *flowPoint) {
+		if at[p].indexBlock != nil {
+			return
+		}
+		b := &indexBlock{start: p}
+		for i := 0; ; i++ {
+			at[p] = indexPosition{b, i}
+			next := flow.next[p]
+			if len(next) != 1 || len(next[0].pred) != 1 || next[0] == entry {
+				return
+			}
+			indexWrites(flow.stmt[p], func(x *ir.Name) {
+				if x.Type() == nil || !x.Type().IsInteger() {
+					return
+				}
+				if b.writes == nil {
+					b.writes = make(map[*ir.Name][]*flowPoint)
+				}
+				b.writes[x] = append(b.writes[x], next[0])
+			})
+			p = next[0]
+		}
+	}
+	block(entry)
+	for _, next := range flow.next {
+		for _, p := range next {
+			if len(next) > 1 || len(p.pred) > 1 {
+				block(p)
+			}
+		}
+	}
+	return at
+}
+
+// Find the point immediately after the last write strictly before p.
+// Questions at the write itself must see the old value.
+func (at indexPositions) before(p *flowPoint, x *ir.Name) *flowPoint {
+	loc, ok := at[p]
+	if !ok {
+		// An unreachable segment need not have a block entry.
+		return p
+	}
+	writes := loc.writes[x]
+	i := sort.Search(len(writes), func(i int) bool { return at[writes[i]].order > loc.order })
+	if i == 0 {
+		return loc.start
+	}
+	return writes[i-1]
+}
+
 // A requirement asks whether x is in [0, length) on entry to a point.
 // All accesses to arrays of the same length can share this proof.
 type indexNeed struct {
@@ -106,6 +180,18 @@ type indexProof struct {
 // around a cycle, but every path into it must establish the bound.
 // Propagate failures to all dependent uses before marking any access.
 func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
+	var positions indexPositions
+	need := func(p *flowPoint, x *ir.Name, length int64) indexNeed {
+		// Directly after a write or at a join there is no point to
+		// skip. Build the block index only for longer paths.
+		if p == entry || len(p.pred) != 1 || writesIndex(flow.stmt[p.pred[0]], x, nil) {
+			return indexNeed{p, x, length}
+		}
+		if positions == nil {
+			positions = flow.indexPositions(entry)
+		}
+		return indexNeed{positions.before(p, x), x, length}
+	}
 	proofs := make(map[indexNeed]*indexProof)
 	var work []indexNeed
 	require := func(q indexNeed) *indexProof {
@@ -119,7 +205,7 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 	}
 	for at, p := range f.points {
 		if p != nil {
-			require(indexNeed{p, at.Index.(*ir.Name), at.X.Type().NumElem()})
+			require(need(p, at.Index.(*ir.Name), at.X.Type().NumElem()))
 		}
 	}
 	var failed []*indexProof
@@ -146,7 +232,7 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 				break
 			}
 			if source != nil {
-				parent := require(indexNeed{prev, source, q.length})
+				parent := require(need(prev, source, q.length))
 				parent.users = append(parent.users, proof)
 			}
 		}
@@ -159,7 +245,7 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 		}
 	}
 	for at, p := range f.points {
-		if p != nil && !proofs[indexNeed{p, at.Index.(*ir.Name), at.X.Type().NumElem()}].failed {
+		if p != nil && !proofs[need(p, at.Index.(*ir.Name), at.X.Type().NumElem())].failed {
 			at.SetBounded(true)
 		}
 	}

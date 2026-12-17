@@ -6,6 +6,8 @@ Measurements refer to the revision identified by each linked result file. Older 
 
 ## Whole process and build costs
 
+The [basic block comparison](#sharing-index-checks-within-basic-blocks) measures how compiler allocations change when definitions and uses are far apart.
+
 The [array index comparison](#reassigning-indices-on-v141) measures the cost of checking 10,000 borrows. The [ordinary build comparison](#matched-ordinary-compiler-builds-on-v141) covers 29 compiler inputs with ownership disabled.
 
 The [field address comparison](#selecting-a-field-through-a-pointer-on-v140) holds the number of pointer declarations constant while varying how each field is selected.
@@ -5070,7 +5072,35 @@ do
 done
 ```
 
+### Sharing index checks within basic blocks
+
+The [width benchmark](indexwidth_internal_test.go) compares two functions that perform the same operations. Each defines separate index variables, uses each one once and then overwrites it. One groups the three statements for each index. The other puts all definitions first, then all uses, then all replacements. The [repeated access benchmark](indexflow_internal_test.go) uses a single index for every store.
+
+| Access pattern | Before (bytes/op) | After (bytes/op) | Before (allocations/op) | After (allocations/op) |
+| --- | ---: | ---: | ---: | ---: |
+| 32 separated | 251,840 | 68,496 | 2,996 | 1,083 |
+| 128 separated | 3,477,408 | 274,768 | 36,450 | 4,089 |
+| 512 separated | 53,286,784 | 1,117,984 | 540,286 | 16,032 |
+| 512 adjacent | 918,352 | 918,352 | 14,969 | 14,969 |
+| 1,024 repeated | 924,912 | 774,032 | 12,422 | 10,372 |
+
+The [eight alternating pairs](testdata/bench/results/array-index-blocks.json) compare [4e83b4e4](https://github.com/yaseralnajjar/go/commit/4e83b4e42847f2b0d13061d69ee766bd9b4eba09) with the block optimization. Each operation analyzes a single function. The new check avoids allocating a proof for each intervening statement and variable. For 512 separated uses, median elapsed time fell from 411 ms to 4.46 ms. The slower version completed only one operation in some samples. The repeated case at 1,024 uses took 3.30 ms versus 3.02 ms before. Other tests ran concurrently, so these timings are sensitive to host scheduling. This experiment does not measure program execution. Joins can still require separate checks for every incoming definition.
+
+To repeat, use the original v141 checkout under `BASE` and the optimized checkout under `GOROOT`. Copy the new benchmark file into the original checkout or use a Go build overlay. Build once per checkout, then run the binaries eight times on one available CPU, alternating which runs first.
+
+```sh
+pkg=cmd/compile/internal/ownership
+for root in "$BASE" "$GOROOT"
+do
+    GOROOT="$root" "$root/bin/go" test -c -o "$root/index.test" "$pkg"
+    GOMAXPROCS=1 taskset -c 1 "$root/index.test" -test.run '^$' \
+        -test.bench '^BenchmarkArrayIndex(Flow|Width)$' -test.benchmem -test.benchtime=250ms
+done
+```
+
 ### Reassigning indices on v141
+
+This comparison and the matched ordinary build comparison below used [4e83b4e4](https://github.com/yaseralnajjar/go/commit/4e83b4e42847f2b0d13061d69ee766bd9b4eba09) before the basic block optimization.
 
 The [compiler benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten array borrows each. Each borrow uses `k := x & 1`, `i := k` and `i = 1 - i` after address selection. Only the subscript changes. The stable case takes `&v[k]` and the reassigned case takes `&v[i]`. The v140 compiler rejects the latter.
 
