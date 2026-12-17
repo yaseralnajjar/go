@@ -164,6 +164,12 @@ func (sites *expressionFaults) collect(v ir.Node) bool {
 	case *ir.ConvExpr:
 		return (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && scalar(n.Type()) && sites.collect(n.X)
 	case *ir.StarExpr:
+		// A direct scalar load through a checked owner or borrow is
+		// non-nil. Leave the load in place. stableOffset still rules
+		// out repeating the load as part of a guard.
+		if n.Op() == ir.ODEREF && scalar(n.Type()) && stable(n.X) && pointer(n.X.Type()) {
+			return true
+		}
 		// A read of an owned pointer element cannot trap. The ordinary
 		// element check must independently prove the slot live, in
 		// bounds and non-nil. Never repeat this load in the guard.

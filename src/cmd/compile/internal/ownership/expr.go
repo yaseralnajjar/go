@@ -547,6 +547,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			c.value(a)
 			continue
 		}
+		if !deferred && a.Type().IsPtr() && c.temporaryPointer(n, fn, i, a) {
+			continue
+		}
 		if (summary.Result != viewResult || i != viewParam(fn)) && c.temporarySlice(a, deferred) {
 			continue
 		}

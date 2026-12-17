@@ -257,13 +257,34 @@ func twiceByCall(p *int) int {
 }
 ```
 
-Use a named owner at the call site, for example `p := new(21)` followed by `twiceByCall(p)`. The checker still rejects `twiceByCall(new(21))` because the temporary has no checked owner for cleanup.
+The caller can pass a named owner or a [fresh temporary](#borrowing-a-fresh-call-argument), as in `twiceByCall(new(21))`.
 
 Here the last mention of `a` precedes the declaration of `b`, but the read through `q` follows it. The checker follows the path back to the copy of `p` that still has a live descendant. This is related to how [rustc compares the common prefix of two places](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs#L25-L43). In Go the two copies must have the same immediate source. That source can itself be a copy or a pointer to a field or element.
 
 For each possible write through a copy or its descendants, the [store check](borrowstore.go) requires a direct call with a known argument. A store through the pointer rules out sharing. For calls, the checker records every matching argument position, including repeated arguments and method receivers. The [effect check](sharedread.go) rechecks the callee and arguments after lowering and requires a read-only proof for each position. A missing summary, changed binding or transitive write fails the check. This rule does not extend the borrow into a returned pointer, deferred call or goroutine.
 
 [Copy tests](readcopies_test.go) exercise both last-use orders, independent sources, branches and writes on loop backedges. The [generation model](readcopies_internal_test.go) counts writes to the source and checks whether each read still sees the generation present at its binding. A [second model](readcalls_internal_test.go) checks that a failed group restores move checks without affecting another group or losing existing read obligations.
+
+### Borrowing a fresh call argument
+
+```go
+func bump(p *int) int {
+	*p++
+	return *p
+}
+
+func answer() int {
+	return bump(new(bump(new(40))))
+}
+```
+
+Each call may mutate its private copy. The two calls above return 41 and 42. A checked direct function or method can borrow `new(T)`, `new(value)` or a pointer to a composite literal when the element is a scalar or a small pointer-free struct or array. This rule allows no results or only pointer-free values of those types. A returned reference, deferred call or goroutine needs its own lifetime proof.
+
+The [argument check](calltemp.go) distinguishes new storage from a borrow of an existing local. The initializer can still read a moved value or write through a live loan, so it gets the usual operand checks. For example, in `f(new(next(p)), new(next(p)))` the two calls to `next` run in order, and each result has separate storage. The checker keeps conditional arguments inside their original branches.
+
+A temporary needs storage until its callee finishes, even when evaluation fails. Compare [rustc's handling of storage and value lifetimes](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_build/src/builder/expr/as_temp.rs#L93-L124). Here Go's own escape analysis must confirm stack placement for the allocation or the reader's private local. The compiler checks the original target, argument position and storage again after escape analysis. The frame reclaims the storage on return or unwind.
+
+For a single argument in a direct call statement, assignment to a name or single return, the compiler can expose nested initializer calls and checked arithmetic or index failures to the ordinary statement guards. It evaluates the innermost initializer first. It cannot move a failing initializer past another argument, a conditional operand or a preceding side effect. A failure edge that cannot be verified still prevents an ownership build. [Allocation tests](calltemp_linux_amd64_test.go) cover both a failing initializer and a failing callee.
 
 ### Copies of local addresses
 

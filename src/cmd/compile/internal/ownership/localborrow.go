@@ -388,6 +388,7 @@ func validArrayView(fn *ir.Func, p *ir.Name, b ir.OwnershipLocalBorrow) bool {
 // transformation and escape analysis. ReassignOracle visits nested closures,
 // so they share their outer function's oracle.
 func CheckLocalBorrows(pkg *ir.Package) {
+	checkCallTemps(pkg)
 	if len(pkg.OwnershipLocalBorrows) == 0 {
 		return
 	}

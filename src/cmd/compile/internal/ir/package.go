@@ -43,6 +43,16 @@ type OwnershipLocalBorrow struct {
 	Slots  map[*AssignStmt]OwnershipSlotBorrow
 }
 
+// OwnershipCallTemp identifies a fresh argument that must remain in
+// the caller's frame until the checked call returns.
+type OwnershipCallTemp struct {
+	Call    *CallExpr
+	Target  *Func
+	Index   int
+	Arg     Node
+	Storage Node
+}
+
 // OwnershipSlotBorrow freezes the selected location across escape analysis.
 // With an index, [Lo, Hi) covers the whole containing array. Offset
 // locates the selected part within each element of size Stride.
@@ -75,6 +85,7 @@ type Package struct {
 	OwnershipPublished map[*Name]bool
 
 	OwnershipEpilogues     map[*Func]OwnershipEpilogue
+	OwnershipCallTemps     []OwnershipCallTemp
 	OwnershipLocalBorrows  map[*Func]map[*Name]OwnershipLocalBorrow
 	OwnershipSubdicts      map[*CallExpr]OwnershipSubdict
 	OwnershipClosures      map[*Func][]*OwnershipClosure

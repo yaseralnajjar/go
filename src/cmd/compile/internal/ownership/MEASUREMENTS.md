@@ -5076,6 +5076,27 @@ do
 done
 ```
 
+### Passing fresh pointers directly to calls
+
+The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions with ten calls to a read-only function apiece. For each call it either names the pointer first, as in `p := new(x)` followed by `read(p)`, or passes `read(new(x))` directly. The [previous compiler](https://github.com/yaseralnajjar/go/commit/647ebefa4b45223433cde7cf28d789a73a8d5aa2) rejects the direct form.
+
+| Compiler and argument | Median CPU (ms) | Median elapsed (ms) | Median peak RSS (KiB) |
+| --- | ---: | ---: | ---: |
+| Before, named | 1,856 | 3,397 | 98,392 |
+| After, named | 1,748 | 3,085 | 99,724 |
+| After, direct | 1,307 | 2,273 | 78,580 |
+
+On the unchanged input median CPU time fell 5.8% and median peak RSS rose by 1,332 KiB. Within the revised compiler, compiling direct arguments used 25.2% less CPU time and 21,144 KiB less peak memory. The direct form also has fewer local declarations to analyze. These numbers measure compiler cost on generated source and say nothing about application speed.
+
+The [raw samples](testdata/bench/results/temporary-calls.json) cover 15 randomized rounds after one warmup. Other jobs ran concurrently on this host. Build the earlier compiler under `BASE` and this compiler under `GOROOT`. Choose an available CPU.
+
+```sh
+cd "$GOROOT"
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --temporary-calls --samples 15
+```
+
 ### Calls through shared pointer copies
 
 The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions, each with ten pairs of calls to a read-only function. For each pair, `q` copies `p`. The second pointer `r` copies either `q` (a chain) or `p` (two copies of the same pointer). The earlier compiler at [4533a090](https://github.com/yaseralnajjar/go/commit/4533a0902bf03a881b9085cdf3fa1d6b1682707c) rejects the second form.

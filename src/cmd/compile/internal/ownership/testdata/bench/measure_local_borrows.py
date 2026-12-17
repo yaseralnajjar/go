@@ -22,6 +22,12 @@ def source(kind):
     for i in range(1000):
         lines.extend([f"func F{i}(x int) int {{", "sum := 0"])
         for j in range(10):
+            if kind in ("named_temp", "call_temp"):
+                if kind == "named_temp":
+                    lines.extend([f"p{j} := new(x + {j})", f"sum += read(p{j})"])
+                else:
+                    lines.append(f"sum += read(new(x + {j}))")
+                continue
             if kind in ("chained_calls", "sibling_calls"):
                 root = "q" if kind == "chained_calls" else "p"
                 lines.extend([f"p{j} := new(x)", f"q{j} := p{j}", f"r{j} := {root}{j}",
@@ -91,6 +97,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--temporary-calls", action="store_true",
+                      help="compare named pointers with fresh allocations passed directly to a call")
     mode.add_argument("--shared-calls", action="store_true",
                       help="compare calls through chained and independent copies of one pointer")
     mode.add_argument("--declarations", action="store_true",
@@ -114,7 +122,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.shared_calls:
+        if args.temporary_calls:
+            kinds = ["named_temp", "call_temp"]
+        elif args.shared_calls:
             kinds = ["chained_calls", "sibling_calls"]
         elif args.declarations:
             kinds = ["separate", "parallel"]
