@@ -126,6 +126,9 @@ func FuzzCallTempOrder(f *testing.F) {
 	f.Add([]byte{division, snapshot, indexCall, twoCalls, nested})
 	f.Add([]byte{ordinary, divideLoad, faultInit, partial})
 	f.Add([]byte{indexCall, division, ordinary})
+	f.Add([]byte{division, divideLoad, nested})
+	f.Add([]byte{ordinary, division, partial})
+	f.Add([]byte{division, name, division})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		data = data[:min(len(data), 32)]
 		args := make(ir.Nodes, len(data))
@@ -223,6 +226,35 @@ func FuzzCallTempOrder(f *testing.F) {
 		if stop == len(data) {
 			for _, s := range late {
 				delayed = append(delayed, s...)
+			}
+		}
+		// A scalar return and a parallel assignment must agree. Both
+		// require a complete plan. Simple checks with no calls can stay
+		// together unless a guard needs a computed input.
+		var scalarWant []*ir.Node
+		if !fresh && len(delayed) > 0 {
+			for _, s := range slots {
+				scalarWant = append(scalarWant, s...)
+			}
+			if len(scalarWant) > 0 || slices.ContainsFunc(data, func(b byte) bool { return b%kinds == divideLoad || b%kinds == nested }) {
+				scalarWant = append(scalarWant, delayed...)
+			}
+		}
+		lhs := make(ir.Nodes, len(args))
+		for i := range lhs {
+			lhs[i] = x
+		}
+		as := ir.NewAssignListStmt(pos, ir.OAS2, lhs, args)
+		ret := ir.NewReturnStmt(pos, args)
+		for _, stmt := range (ir.Nodes{as, ret}) {
+			if got := scalarOperandsInOrder(stmt); !slices.Equal(got, scalarWant) {
+				t.Fatalf("%v operands %v: got %v, want %v", stmt.Op(), data, got, scalarWant)
+			}
+		}
+		if len(lhs) > 0 {
+			lhs[0] = ir.NewStarExpr(pos, x)
+			if got := scalarOperandsInOrder(as); len(got) != 0 {
+				t.Fatalf("staged across indirect store: %v", data)
 			}
 		}
 		if len(delayed) == 0 {

@@ -208,11 +208,64 @@ func main(){
 	checkProfiles(t, dir, "pass\n")
 }
 
+// These operations used to be rejected even with a handler. The call
+// changes the index or dividend before the ordinary read. A failing
+// operation retains the mutation but never reaches the next statement.
+func TestOperandOrder(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"index call", "_=a[step(&i)]", "0\n1\npanic 5\n"},
+		{"denominator call", "_=i/step(&i)", "panic 0\n1\n5\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func step(i *int)int{*i++;return *i}
+func run(i int){
+ defer func(){if recover()!=nil{println("panic",i)}}()
+ a:=make([]int,2)
+ _=len(a)
+ `+tc.body+`
+ println(i)
+}
+func main(){run(-1);run(0);run(4)}`)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestOperandOrderReject(t *testing.T) {
+	const recoverFirst = "defer func(){if recover()!=nil{println(1)}}();"
+	for _, tc := range []struct{ name, body, want string }{
+		{"unprotected index", "_ = a[leaf.Next(p)]", "runtime.panicBounds"},
+		{"unprotected divisor", "_ = n/leaf.Next(p)", "runtime.panicdivide"},
+		{"late handler", "_ = n/leaf.Next(p);defer func(){recover()}()", "runtime.panicdivide"},
+		{"moved divisor", recoverFirst + "c:=make(chan *int,1);c<-p;_ = n/ *p", "expected a live owner or borrowed parameter"},
+		{"moved index", recoverFirst + "c:=make(chan *int,1);c<-p;_ = a[*p]", "expected a live owner or borrowed parameter"},
+		{"overwrite live loan", recoverFirst + "q:=p;_ = n/leaf.Next(p);println(leaf.Next(q))", "overlapping exclusive borrows in call"},
+		{"aliased calls", recoverFirst + "x,y:=p,p;_ = leaf.Next(x)/leaf.Next(y);println(*x,*y)", "overlapping exclusive borrows in call"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", newLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+//go:noinline
+func run(n int){
+ a:=[2]int{7,9}
+ _=a
+ p:=leaf.Cell(n)
+ `+tc.body+`
+}
+func main(){run(-1)}`)
+			rejectProfilesWith(t, dir, tc.want)
+		})
+	}
+}
+
 func TestExpressionFaultReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"index call", "_=a[step(&i)]"},
 		{"bound call", "b:=a[:step(&i)];_=len(b)"},
-		{"denominator call", "_=i/step(&i)"},
 		{"write and read", "a[i]=step(&i)"},
 		{"interleaved stores", "a[0],a[i]=5,6"},
 		{"range key written", "for j:=range 2{j=i;use(a[:j])}"},
@@ -238,6 +291,34 @@ func main(){run(4)}`)
 			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
 				t.Fatalf("want rejection: %v %s", err, out)
 			}
+		})
+	}
+}
+
+// A recovered fault leaves both named results at their pre-statement
+// values. Calls in the operand list still run before a left-hand fault.
+func TestOperandOrderCommit(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"assign", "x,y=step(&n),42/n;return"},
+		{"return", "return step(&n),42/n"},
+		{"inverted", "return 42/n,step(&n)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func step(p *int)int{*p++;print("step/");return *p}
+func run(n int)(x,y int){
+ x,y=3,5
+ defer func(){if recover()!=nil{print("panic/")}}()
+ `+tc.body+`
+}
+func main(){
+ x,y:=run(-1)
+ println(x,y)
+ x,y=run(0)
+ println(x+y)
+}`)
+			checkProfiles(t, dir, "step/panic/3 5\nstep/43\n")
 		})
 	}
 }

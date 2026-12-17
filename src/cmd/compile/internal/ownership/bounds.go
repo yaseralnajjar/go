@@ -54,14 +54,20 @@ func guardCopy(v ir.Node) ir.Node {
 }
 
 func arithmeticFault(op ir.Op, x, y ir.Node) bool {
-	if !x.Type().IsInteger() || y.Op() == ir.OLITERAL {
+	return x.Type().IsInteger() && integerTrap(op, y) && stableOffset(y)
+}
+
+// integerTrap reports whether a typechecked integer operation needs
+// a dynamic check. Only signed shift counts can be negative.
+func integerTrap(op ir.Op, y ir.Node) bool {
+	if y.Op() == ir.OLITERAL {
 		return false
 	}
 	switch op {
 	case ir.ODIV, ir.OMOD:
-		return stableOffset(y)
+		return true
 	case ir.OLSH, ir.ORSH:
-		return y.Type().IsSigned() && stableOffset(y)
+		return y.Type().IsSigned()
 	}
 	return false
 }

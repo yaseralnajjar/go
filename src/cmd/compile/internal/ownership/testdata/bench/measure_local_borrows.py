@@ -18,9 +18,11 @@ from measure import execute
 def source(kind):
     lines = ["package scale", "func read(p *int) int { return *p }"]
     fault = kind in ("named_fault", "call_fault")
+    expression = kind in ("named_expr", "direct_expr")
+    if fault or expression:
+        lines.append("func step(p *int) int { *p++; return *p }")
     if fault:
-        lines.extend(["func step(p *int) int { *p++; return *p }",
-                      "func pair(v int, q *int) int { return v + *q }"])
+        lines.append("func pair(v int, q *int) int { return v + *q }")
     if kind in ("named_order", "call_order"):
         lines.extend(["func step(p *int, fail bool) int { *p++; if fail { panic(1) }; return *p }",
                       "func pair(p,q *int) int { return *p + *q }"])
@@ -28,9 +30,15 @@ def source(kind):
         lines.append("func add(p,q *int) int { *p += *q; return *p }")
     for i in range(1000):
         lines.extend([f"func F{i}(x int) int {{", "sum := 0"])
-        if fault or kind in ("named_order", "call_order"):
+        if fault or expression or kind in ("named_order", "call_order"):
             lines.extend(['defer func() { if recover() != nil { println("stop") } }()', "p := new(x)"])
         for j in range(10):
+            if expression:
+                if kind == "named_expr":
+                    lines.extend([f"v{j} := step(p)", f"d{j} := *p", f"sum += 42 / d{j} + v{j}"])
+                else:
+                    lines.append("sum += 42 / *p + step(p)")
+                continue
             if fault:
                 # The second argument changes the divisor before Go reads it.
                 a, b = "42 / *p", "new(step(p))"
@@ -121,6 +129,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--expression-faults", action="store_true",
+                      help="compare a compound assignment with explicitly ordered calls and loads")
     mode.add_argument("--argument-faults", action="store_true",
                       help="compare explicit temporaries with a divisor changed by a later call")
     mode.add_argument("--argument-order", action="store_true",
@@ -150,7 +160,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.argument_faults:
+        if args.expression_faults:
+            kinds = ["named_expr", "direct_expr"]
+        elif args.argument_faults:
             kinds = ["named_fault", "call_fault"]
         elif args.argument_order:
             kinds = ["named_order", "call_order"]

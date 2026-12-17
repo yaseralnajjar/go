@@ -321,6 +321,24 @@ The checker first records calls and initializer snapshots in evaluation order. W
 
 The plan can move an ordinary guard only after examining all arguments. A conditional expression or an unknown effect cancels that part of the plan. An earlier verified sequence of calls and snapshots can still run at its original evaluation point. Every remaining failure needs a checked exit or the build fails. [Allocation tests](calltemp_linux_amd64_test.go) check the owner's value at release to detect both extra and missing effects on each path.
 
+### Evaluating scalar expressions before committing results
+
+The same [operand planner](operandorder.go) handles selected scalar assignments, compound assignments, branch conditions and returns. It examines the whole operand list before rewriting any part. For example, consider a function with named results `x` and `y` and an active recovery handler.
+
+```go
+func next(p *int) int { *p++; return *p }
+
+// Inside the function
+x, y = 3, 5
+x, y = 42/n, next(&n)
+```
+
+For an initial `n` of zero, `next` sets it to one before the division. The results become 42 and 1. For an initial `n` of −1, the call completes and the divisor becomes zero. The handler sees the previous results 3 and 5. Neither destination changes before the last successful guard. The [commit tests](expressionfault_test.go) check both orders and a multiple return.
+
+The planner keeps each load needed by a guard in a local slot unless it can safely repeat the expression. Like the [rustc MIR builder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_build/src/builder/expr/as_rvalue.rs#L520-L550), it uses the same operand for a zero check and the division. Go defines signed minimum divided by −1 to be the signed minimum, so this case needs no overflow guard.
+
+For a condition such as `skip || data[next(&i)] > 0`, the [short-circuit lowering](logical.go) keeps the call, index check and load inside the right branch. If `skip` is true, none of them run. Direct predicate calls in filter loops keep their original operands so the [filter verifier](filter.go) can still prove their bounds. Indexed destinations, an executable initializer and an unknown effect can each prevent this transformation. An unsupported failure path still prevents a checked build. [Execution traces](testdata/guards/operandorder_test.go) · [Release checks](expressionfault_linux_amd64_test.go)
+
 ### Copies of local addresses
 
 Each [copy of a local address](localcopy_test.go) refers to the original stack slot. For example, both pointers in this function refer to the same array element.
@@ -1777,9 +1795,9 @@ For one or more pointer-free results the [compiler](unwindvalue.go) adds a final
 
 For `p, result = cell(*p+1), adjust(i)`, the [replacement plan](replace.go) stages the new allocation before calling `adjust`. If that call fails, the handler still sees the old `p` and `result`. The caller releases the temporary allocation. Side effects of completed calls remain visible. A parallel assignment or return with several scalar calls also stages the results until all calls succeed. [Evaluation order](unwindparallel_test.go) · [Rollback traces](unwind_linux_amd64_test.go) · [Verifier mutations and fuzzing](replaceaudit_test.go)
 
-In functions that hold slices from checked factories, a [guard](bounds.go) can send a failing operation directly to cleanup. The [frame verifier](fixedaudit.go) checks the releases on this branch independently of the normal exit. A deferred call can borrow a scalar stack slot, including a named result. A pointer to a slice element still requires a separate lifetime proof. These new guards apply to complete statements with eager operands. A nested short-circuit check does not qualify.
+In functions that hold slices from checked factories, a [guard](bounds.go) can send a failing operation directly to cleanup. The [frame verifier](fixedaudit.go) checks the releases on this branch independently of the normal exit. A deferred call can borrow a scalar stack slot, including a named result. A pointer to a slice element still requires a separate lifetime proof. The audit needs a complete statement for each guard. The [operand planner](operandorder.go) can expose a check on a short-circuit path by putting it inside a branch.
 
-The [fault checks](bounds.go) also handle selected array, slice and string bounds failures, division or remainder by zero and negative shift counts. A guard requires stable operands and can include pure integer arithmetic. A guarded scalar store requires a side-effect-free right operand. An implicit fault can cross private call boundaries if every caller provides a proven path to an active handler. An exported function can also propagate selected faults on unchanged input parameters before its first branch or defer. An explicit zero test can establish that a divisor is nonzero, even when negative. Reassignment, passing the variable by address and narrowing conversions prevent that inference. If a guard cannot be emitted, the build still fails when a reachable panic operation remains after optimization. [Failure and success cases](implicit_test.go) · [Rollback and release traces](implicit_linux_amd64_test.go) · [Old-value liveness](guardinit_test.go)
+The [fault checks](bounds.go) also handle selected array, slice and string bounds failures, division or remainder by zero and negative shift counts. A guard requires stable operands and can include pure integer arithmetic. A guarded indexed store requires a side-effect-free right operand. An implicit fault can cross private call boundaries if every caller provides a proven path to an active handler. An exported function can also propagate selected faults on unchanged input parameters before its first branch or defer. An explicit zero test can establish that a divisor is nonzero, even when negative. Reassignment, passing the variable by address and narrowing conversions prevent that inference. If a guard cannot be emitted, the build still fails when a reachable panic operation remains after optimization. [Failure and success cases](implicit_test.go) · [Rollback and release traces](implicit_linux_amd64_test.go) · [Old-value liveness](guardinit_test.go)
 
 A [deferred literal](recovery.go) may start with a direct comparison to nil or name the result of `recover` in a short declaration. The comparison must be its only use. The handler can use either comparison order, a normal branch and statements following the guard.
 

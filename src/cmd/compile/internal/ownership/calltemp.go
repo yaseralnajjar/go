@@ -81,42 +81,6 @@ func validCallTemp(t ir.OwnershipCallTemp) bool {
 	return false
 }
 
-// Expose potentially failing arguments to the ordinary statement
-// guards. Only whole statements with a direct call have an unconditional
-// evaluation point before the call and after all preceding effects.
-func stageCallTemps(fn *ir.Func, stmt ir.Node) ir.Nodes {
-	v := stmt
-	if slot := valueOperand(stmt); slot != nil {
-		v = *slot
-	}
-	if directTarget(v) == nil {
-		return nil
-	}
-	for _, init := range stmt.Init() {
-		if init.Op() != ir.ODCL || len(init.Init()) != 0 {
-			return nil
-		}
-	}
-	staged := stageTempOperands(fn, v, nil)
-	if len(staged) == 0 {
-		return nil
-	}
-	return append(staged, stmt)
-}
-
-// Finish each child before its parent. A failure skips all remaining
-// operations, including the call that would consume the arguments.
-func stageTempOperands(fn *ir.Func, v ir.Node, staged ir.Nodes) ir.Nodes {
-	for _, slot := range tempOperands(fn, v) {
-		rhs := *slot
-		staged = stageTempOperands(fn, rhs, staged)
-		as := ir.NewAssignStmt(rhs.Pos(), nil, rhs)
-		*slot = bindOwnerSlot(fn, as, rhs.Type())
-		staged = append(staged, typecheck.Stmt(as))
-	}
-	return staged
-}
-
 // Match walk's evaluation order. A new(value) initializer runs when
 // walk visits the argument, even if value is just a load. In
 // f(new(*p), new(next(p))) the first value must be saved before next
@@ -133,7 +97,7 @@ func tempOperands(fn *ir.Func, v ir.Node) []*ir.Node {
 	if call.GoDefer || call.DeferAt != nil || len(call.Init()) != 0 || !plainResults(target.Type()) {
 		return nil
 	}
-	var order argumentOrder
+	var order operandOrder
 	var fresh bool
 	end := 0
 	for i, arg := range call.Args {
@@ -168,19 +132,11 @@ func tempOperands(fn *ir.Func, v ir.Node) []*ir.Node {
 	return nil
 }
 
-// Go orders calls and argument initializers before ordinary arithmetic
-// and indexing. For f(42 / *p, new(step(p))) even the zero check must
-// see the value left by step. Keep the IR untouched until the order is
-// known, so a barrier can discard an incomplete plan.
-type argumentOrder struct {
-	early, late []*ir.Node
-}
-
 // new(value) has its own evaluation point. Finish any calls and
 // trapping operations inside value before the next argument. A plain
 // snapshot can stay in place if no later operation moves past it.
-func (o *argumentOrder) initializer(init *ir.AssignStmt) bool {
-	var inner argumentOrder
+func (o *operandOrder) initializer(init *ir.AssignStmt) bool {
+	var inner operandOrder
 	if inner.collect(&init.Y) && (len(inner.early) != 0 || len(inner.late) != 0) {
 		o.early = append(o.early, inner.early...)
 		o.early = append(o.early, inner.late...)
@@ -195,65 +151,4 @@ func (o *argumentOrder) initializer(init *ir.AssignStmt) bool {
 	}
 	_, calls := valueCalls(init)
 	return len(calls) != 0
-}
-
-// Reuse the statement guards for each potentially trapping operation.
-// A divisor, count or index that the guard cannot safely repeat needs
-// its own snapshot unless a child operation already produced one.
-func (o *argumentOrder) guard(slot, operand *ir.Node) {
-	if directTarget(*operand) == nil && !stableOffset(*operand) &&
-		(len(o.late) == 0 || o.late[len(o.late)-1] != operand) {
-		o.late = append(o.late, operand)
-	}
-	o.late = append(o.late, slot)
-}
-
-func (o *argumentOrder) collect(slot *ir.Node) bool {
-	v := *slot
-	if v == nil || v.Type() == nil || len(v.Init()) != 0 {
-		return false
-	}
-	switch v.Op() {
-	case ir.ONAME, ir.OLITERAL, ir.ONIL:
-		return true
-	case ir.OADDR:
-		return v.(*ir.AddrExpr).X.Op() == ir.ONAME
-	case ir.ODEREF:
-		x := v.(*ir.StarExpr).X
-		return scalar(v.Type()) && x.Op() == ir.ONAME && pointer(x.Type())
-	case ir.OCALLFUNC:
-		c := v.(*ir.CallExpr)
-		if directTarget(c) == nil || c.GoDefer || c.DeferAt != nil || !plainResult(c.Type()) {
-			return false
-		}
-		o.early = append(o.early, slot)
-		return true
-	case ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH:
-		n := v.(*ir.BinaryExpr)
-		if !n.X.Type().IsInteger() || !o.collect(&n.X) || !o.collect(&n.Y) {
-			return false
-		}
-		if n.Y.Op() != ir.OLITERAL && (n.Op() == ir.ODIV || n.Op() == ir.OMOD || n.Y.Type().IsSigned()) {
-			o.guard(slot, &n.Y)
-		}
-		return true
-	case ir.OINDEX:
-		n := v.(*ir.IndexExpr)
-		if !scalar(v.Type()) || n.RType != nil || len(n.X.Init()) != 0 {
-			return false
-		}
-		base := n.X
-		if deref, ok := base.(*ir.StarExpr); ok && deref.Op() == ir.ODEREF && base.Type().IsArray() {
-			base = deref.X
-		}
-		if base.Op() != ir.ONAME || !(n.X.Type().IsArray() || view(n.X.Type()) || n.X.Type().IsString()) || !o.collect(&n.Index) {
-			return false
-		}
-		if n.X.Type().IsArray() && n.Index.Op() == ir.OLITERAL {
-			return true // typechecked constant subscript
-		}
-		o.guard(slot, &n.Index)
-		return true
-	}
-	return scalar(v.Type()) && eagerOperands(v, o.collect)
 }

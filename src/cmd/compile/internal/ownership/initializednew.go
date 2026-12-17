@@ -52,7 +52,7 @@ func lowerInitializers(fn *ir.Func) {
 		if as, ok := stmt.(*ir.AssignListStmt); ok && borrowDecls(fn, as) {
 			return splitDecls(as)
 		}
-		if init := stageCallTemps(fn, stmt); len(init) != 0 {
+		if init := stageOperands(fn, stmt); len(init) != 0 {
 			return init
 		}
 		return initializedNew(fn, stmt)

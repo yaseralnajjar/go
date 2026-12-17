@@ -42,3 +42,44 @@ func run(i,j,d int,skip bool){
 		})
 	}
 }
+
+// Verify that the live owner is released once, with exactly the writes
+// performed before each exit. run(1) succeeds and run(0) fails.
+func TestOperandOrderRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+		normal, failed   uint64
+	}{
+		{"late load", "return 42/(*p-20)+leaf.Next(p)", "63", 21, 20},
+		{"loaded divisor", "return 42/(*p-19)", "42", 20, 19},
+		{"remainder", "return 42%(leaf.Next(p)-20)", "0", 21, 20},
+		{"index", "return a[leaf.Next(p)-21]", "7", 21, 20},
+		{"nested index", "return a[1/(leaf.Next(p)-20)]", "9", 21, 20},
+		{"parallel", "x,y:=leaf.Next(p),42/(*p-20);return x+y", "63", 21, 20},
+		{"shift", "x:=2;x<<=leaf.Next(p)-21;return x", "2", 21, 20},
+		{"compound", "x:=42;x/=leaf.Next(p)-20;return x", "42", 21, 20},
+		{"conditional", "if n>0||42/(leaf.Next(p)-20)>0{return *p};return 0", "20", 20, 20},
+		{"logical", "if n==0&&a[leaf.Next(p)-21]!=0{return 0};return *p", "20", 20, 20},
+		{"callee", "return 42/leaf.Add(p,n==0)+leaf.Next(p)", "23", 21, 19},
+		{"later failure", "return 42/(leaf.Next(p)-20)+leaf.Add(p,n==0)", "64", 21, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", newLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(n int)int{
+ p:=leaf.Cell(19+n)
+ a:=[2]int{7,9}
+ _=a
+ `+tc.body+`
+}
+func main(){
+ defer func(){if recover()!=nil{println("ok")}}()
+ x:=run(1)
+ if x==`+tc.want+`{run(0)}
+}`)
+			checkReplacementLedger(t, dir, 8, []uint64{tc.normal, tc.failed}, 1)
+		})
+	}
+}

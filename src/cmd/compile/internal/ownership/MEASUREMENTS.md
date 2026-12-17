@@ -5076,6 +5076,27 @@ do
 done
 ```
 
+### Guarding compound assignments
+
+The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions with recovery handlers. Each function evaluates `sum += 42 / *p + step(p)` ten times. The helper increments the divisor. The equivalent control calls `step` first, then saves `*p` and uses both values in the compound assignment. In a one-function sample, the [previous compiler](https://github.com/yaseralnajjar/go/commit/be95580b668ced31a8db884a092d6da8928ff710) emitted references to `runtime.panicdivide` for the direct form, which the ownership linker rejects. Only the control was timed with that compiler.
+
+| Compiler and arguments | Median CPU (ms) | Median elapsed (ms) | Median peak RSS (KiB) |
+| --- | ---: | ---: | ---: |
+| Before, named | 3,162 | 5,599 | 145,072 |
+| After, named | 3,034 | 6,061 | 144,304 |
+| After, direct | 2,851 | 5,450 | 153,396 |
+
+The [raw samples](testdata/bench/results/expression-faults.json) cover 15 randomized rounds after one warmup. The two named rows compare the same source. On unchanged source, median CPU time fell by 4.0% and peak RSS fell by 768 KiB. With the revised compiler the direct form took 6.0% less CPU time and 9,092 KiB more peak memory than the named form. Other tests ran concurrently, so elapsed time includes contention. These measurements cover compilation only.
+
+Build the previous compiler under `BASE` and this one under `GOROOT`. Choose an available CPU.
+
+```sh
+cd "$GOROOT"
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --expression-faults --samples 15
+```
+
 ### Guarding a divisor changed by a later call
 
 The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions with recovery handlers. Each function calls `pair(42 / *p, new(step(p)))` ten times. The helper increments the divisor. The equivalent control saves the second argument first, then loads the divisor and computes the quotient in separate statements. In a one-function sample, the [previous compiler](https://github.com/yaseralnajjar/go/commit/39a926536862d7335e2c8b3a5e2584650e31b556) emitted references to `runtime.panicdivide` for the direct form, which the ownership linker rejects. Only the control was timed with that compiler.

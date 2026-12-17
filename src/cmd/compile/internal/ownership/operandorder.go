@@ -1,0 +1,198 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+)
+
+// Go orders calls and argument initializers before ordinary arithmetic
+// and indexing. For f(42 / *p, new(step(p))) even the zero check must
+// see the value left by step. Keep the IR untouched until the order is
+// known, so a barrier can discard an incomplete plan.
+type operandOrder struct {
+	early, late []*ir.Node
+	indirect    bool // a guard depends on a load or another checked operation
+}
+
+// Reuse the statement guards for each potentially trapping operation.
+// A divisor, count or index that the guard cannot safely repeat needs
+// its own snapshot unless a child operation already produced one.
+func (o *operandOrder) guard(slot, operand *ir.Node) {
+	o.snapshot(operand)
+	o.late = append(o.late, slot)
+}
+
+func (o *operandOrder) snapshot(operand *ir.Node) {
+	if directTarget(*operand) != nil || stableOffset(*operand) {
+		return
+	}
+	o.indirect = true
+	if len(o.late) == 0 || o.late[len(o.late)-1] != operand {
+		o.late = append(o.late, operand)
+	}
+}
+
+func (o *operandOrder) collect(slot *ir.Node) bool {
+	v := *slot
+	if v == nil || v.Type() == nil || len(v.Init()) != 0 {
+		return false
+	}
+	switch v.Op() {
+	case ir.ONAME, ir.OLITERAL, ir.ONIL:
+		return true
+	case ir.OADDR:
+		return v.(*ir.AddrExpr).X.Op() == ir.ONAME
+	case ir.OLEN, ir.OCAP:
+		return stableOffset(v)
+	case ir.ODEREF:
+		x := v.(*ir.StarExpr).X
+		return scalar(v.Type()) && x.Op() == ir.ONAME && pointer(x.Type())
+	case ir.OCALLFUNC:
+		c := v.(*ir.CallExpr)
+		if directTarget(c) == nil || c.GoDefer || c.DeferAt != nil || !plainResult(c.Type()) {
+			return false
+		}
+		o.early = append(o.early, slot)
+		return true
+	case ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH:
+		n := v.(*ir.BinaryExpr)
+		if !n.X.Type().IsInteger() || !o.collect(&n.X) || !o.collect(&n.Y) {
+			return false
+		}
+		if integerTrap(n.Op(), n.Y) {
+			o.guard(slot, &n.Y)
+		}
+		return true
+	case ir.OINDEX:
+		n := v.(*ir.IndexExpr)
+		if !scalar(v.Type()) || n.RType != nil || len(n.X.Init()) != 0 {
+			return false
+		}
+		base := n.X
+		if deref, ok := base.(*ir.StarExpr); ok && deref.Op() == ir.ODEREF && base.Type().IsArray() {
+			base = deref.X
+		}
+		if base.Op() != ir.ONAME || !(n.X.Type().IsArray() || view(n.X.Type()) || n.X.Type().IsString()) || !o.collect(&n.Index) {
+			return false
+		}
+		if n.X.Type().IsArray() && n.Index.Op() == ir.OLITERAL {
+			return true // typechecked constant subscript
+		}
+		o.guard(slot, &n.Index)
+		return true
+	}
+	return scalar(v.Type()) && eagerOperands(v, o.collect)
+}
+
+// Put calls and guards in the statement list before unwind planning.
+// Never move an operand ahead of an executable initializer, or evaluate
+// a conditional operand on a path that would have skipped it.
+func stageOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
+	for _, init := range stmt.Init() {
+		if init.Op() != ir.ODCL || len(init.Init()) != 0 {
+			return nil
+		}
+	}
+	var split bool
+	if root := logicalTerms(stmt, func(slot *ir.Node) {
+		var order operandOrder
+		if order.collect(slot) && order.needsStaging() {
+			split = true
+		}
+	}); root != nil {
+		if !split {
+			return nil
+		}
+		// rewriteStatements visits the new branches. Handle the first
+		// operand here because it belongs to the list being rewritten.
+		body := splitLogical(fn, root)
+		if first := stageOperands(fn, body[0]); len(first) != 0 {
+			body = append(first, body[1:]...)
+		}
+		return append(body, stmt)
+	}
+	var slots []*ir.Node
+	if directTarget(stmt) != nil {
+		slots = tempOperands(fn, stmt)
+	} else if slot := valueOperand(stmt); slot != nil && directTarget(*slot) != nil {
+		slots = tempOperands(fn, *slot)
+	} else {
+		slots = scalarOperandsInOrder(stmt)
+	}
+	if len(slots) == 0 {
+		return nil
+	}
+	return append(stageSlots(fn, slots, nil), stmt)
+}
+
+// A group of pure checks with repeatable operands can use the existing
+// combined guard. Keep that form for range proofs and loop optimizations.
+func (o *operandOrder) needsStaging() bool {
+	return o.indirect || len(o.early) != 0 && len(o.late) != 0
+}
+
+// A parallel assignment evaluates all calls before the first ordinary
+// load or arithmetic check. Leave the final stores together. A failed
+// guard must not commit even the first destination.
+func scalarOperandsInOrder(stmt ir.Node) []*ir.Node {
+	var order operandOrder
+	collect := func(slot *ir.Node) bool {
+		v := *slot
+		return v != nil && v.Type() != nil && scalar(v.Type()) && order.collect(slot)
+	}
+	var values ir.Nodes
+	switch n := stmt.(type) {
+	case *ir.AssignListStmt:
+		if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
+			return nil
+		}
+		for _, x := range n.Lhs {
+			if x.Op() != ir.ONAME || len(x.Init()) != 0 {
+				return nil
+			}
+		}
+		values = n.Rhs
+	case *ir.ReturnStmt:
+		values = n.Results
+	case *ir.AssignOpStmt:
+		if n.X.Op() != ir.ONAME || len(n.X.Init()) != 0 || !n.X.Type().IsInteger() || !collect(&n.Y) {
+			return nil
+		}
+		if integerTrap(n.AsOp, n.Y) {
+			order.snapshot(&n.Y)
+			return append(order.early, order.late...)
+		}
+	default:
+		if slot := testOperand(stmt); slot == nil || !collect(slot) {
+			return nil
+		}
+	}
+	for i := range values {
+		if !collect(&values[i]) {
+			return nil
+		}
+	}
+	if !order.needsStaging() {
+		return nil
+	}
+	return append(order.early, order.late...)
+}
+
+// Finish each call's own arguments before its result. Failure skips all
+// remaining operations, including any write to the original destination.
+func stageSlots(fn *ir.Func, slots []*ir.Node, staged ir.Nodes) ir.Nodes {
+	for _, slot := range slots {
+		rhs := *slot
+		if nested := tempOperands(fn, rhs); len(nested) != 0 {
+			staged = stageSlots(fn, nested, staged)
+		}
+		as := ir.NewAssignStmt(rhs.Pos(), nil, rhs)
+		*slot = bindOwnerSlot(fn, as, rhs.Type())
+		staged = append(staged, typecheck.Stmt(as))
+	}
+	return staged
+}
