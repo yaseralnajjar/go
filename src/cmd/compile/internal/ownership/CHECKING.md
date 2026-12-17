@@ -284,7 +284,31 @@ The [argument check](calltemp.go) distinguishes new storage from a borrow of an 
 
 A temporary needs storage until its callee finishes, even when evaluation fails. Compare [rustc's handling of storage and value lifetimes](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_build/src/builder/expr/as_temp.rs#L93-L124). Here Go's own escape analysis must confirm stack placement for the allocation or the reader's private local. The compiler checks the original target, argument position and storage again after escape analysis. The frame reclaims the storage on return or unwind.
 
-For a single argument in a direct call statement, assignment to a name or single return, the compiler can expose nested initializer calls and checked arithmetic or index failures to the ordinary statement guards. It evaluates the innermost initializer first. It cannot move a failing initializer past another argument, a conditional operand or a preceding side effect. A failure edge that cannot be verified still prevents an ownership build. [Allocation tests](calltemp_linux_amd64_test.go) cover both a failing initializer and a failing callee.
+### Evaluating temporary arguments in order
+
+```go
+func step(p *int, fail bool) int {
+	*p++
+	if fail {
+		panic(1)
+	}
+	return *p
+}
+
+func sumArgs(a, b *int) int { return *a + *b }
+
+func compute(p *int, fail bool) int {
+	return sumArgs(new(*p), new(step(p, fail)))
+}
+```
+
+Starting with `*p == 20`, the first argument saves 20, the second increments the original to 21, and the call returns 41. If `step` panics, the increment still happens. The caller must have a checked recovery path. No later argument or call to `sumArgs` runs on that path.
+
+For a direct call statement, assignment to a name or single return, the [compiler](calltemp.go) finds the arguments it can safely evaluate before the call. It exposes nested calls and guarded initializer failures to the ordinary statement checker. It finishes each nested argument before its parent and keeps earlier snapshots ahead of later writes. The [rustc call builder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_build/src/builder/expr/into.rs#L489-L516) also prepares operands before emitting a call with a failure edge.
+
+The Go rule follows [walk's handling of expression lists](../walk/order.go). For `new(*p)`, the reader attaches an assignment to the argument. For an ordinary scalar argument such as `*p + step(p, false)`, only the call needs to run early. Moving the entire addition would read `*p` too soon if a later argument also changes it. The [differential tests](testdata/guards/calltemp_test.go) compare both the final results and the sequence of effects.
+
+The checker stops at a conditional expression, an unrecognized initializer or an ordinary operation that could trap. It leaves the remaining operands in place. Each failure still requires a checked exit. [Allocation tests](calltemp_linux_amd64_test.go) check the value recorded when the original owner is released, including failure in the first or second argument and in either branch of a nested call.
 
 ### Copies of local addresses
 

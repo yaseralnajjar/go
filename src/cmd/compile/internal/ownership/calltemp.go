@@ -11,6 +11,12 @@ import (
 	"cmd/compile/internal/typecheck"
 )
 
+// zeroCallTemp recognizes new(T) for the same element types as new(value).
+func zeroCallTemp(v ir.Node) bool {
+	return v.Op() == ir.ONEW && len(v.Init()) == 0 && v.(*ir.UnaryExpr).X.Op() == ir.OTYPE &&
+		pointer(v.Type()) && plainResult(v.Type().Elem())
+}
+
 // A fresh pointer to a plain value cannot alias any other argument.
 // Its initializer can still use existing owners. Check it in place so
 // short-circuit evaluation and the order of calls remain Go's own.
@@ -25,7 +31,7 @@ func (c *checker) temporaryPointer(call *ir.CallExpr, fn *ir.Func, i int, arg ir
 	storage := arg
 	switch arg.Op() {
 	case ir.ONEW:
-		if len(arg.Init()) != 0 || arg.(*ir.UnaryExpr).X.Op() != ir.OTYPE {
+		if !zeroCallTemp(arg) {
 			return false
 		}
 	case ir.OADDR:
@@ -77,10 +83,9 @@ func validCallTemp(t ir.OwnershipCallTemp) bool {
 	return false
 }
 
-// Expose potentially failing initializers to the ordinary statement
-// guards. The sole argument of a direct call has no sibling evaluation
-// to cross. Stop at the first competing effect, including a condition
-// or an executable initializer on the containing statement.
+// Expose potentially failing arguments to the ordinary statement
+// guards. Only whole statements with a direct call have an unconditional
+// evaluation point before the call and after all preceding effects.
 func stageCallTemps(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	v := stmt
 	if slot := valueOperand(stmt); slot != nil {
@@ -94,24 +99,105 @@ func stageCallTemps(fn *ir.Func, stmt ir.Node) ir.Nodes {
 			return nil
 		}
 	}
-	var staged ir.Nodes
-	for directTarget(v) != nil {
-		call := v.(*ir.CallExpr)
-		if len(call.Args) != 1 || call.GoDefer || call.DeferAt != nil || len(call.Init()) != 0 || !plainResults(call.Fun.Type()) {
-			break
-		}
-		init := newInitializer(fn, call.Args[0])
-		if init == nil || directTarget(init.Y) == nil && !implicitFault(init) {
-			break
-		}
-		v = init.Y
-		as := ir.NewAssignStmt(v.Pos(), nil, v)
-		init.Y = bindOwnerSlot(fn, as, v.Type())
-		staged = append(staged, typecheck.Stmt(as))
-	}
+	staged := stageTempOperands(fn, v, nil)
 	if len(staged) == 0 {
 		return nil
 	}
-	slices.Reverse(staged)
 	return append(staged, stmt)
+}
+
+// Finish each child before its parent and each argument before its
+// next sibling. If an assignment fails, no later operand has run.
+func stageTempOperands(fn *ir.Func, v ir.Node, staged ir.Nodes) ir.Nodes {
+	for _, slot := range tempOperands(fn, v) {
+		rhs := *slot
+		staged = stageTempOperands(fn, rhs, staged)
+		as := ir.NewAssignStmt(rhs.Pos(), nil, rhs)
+		*slot = bindOwnerSlot(fn, as, rhs.Type())
+		staged = append(staged, typecheck.Stmt(as))
+	}
+	return staged
+}
+
+// Match walk's evaluation order. A new(value) initializer runs when
+// walk visits the argument, even if value is just a load. In
+// f(new(*p), new(next(p))) the first value must be saved before next
+// changes *p. Ordinary names, on the other hand, stay at the call.
+//
+// Collect the prefix through the last call or fault. Never stage across
+// an argument whose effects we cannot reproduce at this point.
+func tempOperands(fn *ir.Func, v ir.Node) []*ir.Node {
+	target := directTarget(v)
+	if target == nil {
+		return nil
+	}
+	call := v.(*ir.CallExpr)
+	if call.GoDefer || call.DeferAt != nil || len(call.Init()) != 0 || !plainResults(target.Type()) {
+		return nil
+	}
+	if !slices.ContainsFunc(call.Args, func(a ir.Node) bool {
+		return a.Op() == ir.ONEW || a.Op() == ir.OADDR && len(a.Init()) != 0
+	}) {
+		return nil
+	}
+
+	var slots []*ir.Node
+	var fresh bool
+	end := 0
+	for i, arg := range call.Args {
+		if init := newInitializer(fn, arg); init != nil {
+			fresh = true
+			slots = append(slots, &init.Y)
+			if directTarget(init.Y) != nil || implicitFault(init) {
+				end = len(slots)
+			} else if _, calls := valueCalls(init); len(calls) != 0 {
+				end = len(slots)
+			}
+			continue
+		}
+		if zeroCallTemp(arg) {
+			fresh = true
+			continue
+		}
+		start := len(slots)
+		if !collectArgCalls(&call.Args[i], &slots) {
+			break
+		}
+		if len(slots) != start {
+			end = len(slots)
+		}
+	}
+	if !fresh {
+		return nil
+	}
+	return slots[:end]
+}
+
+// For ordinary arguments, isolate only the calls. In particular
+// f(*p+step(p), new(next(p))) still loads *p after both calls.
+// The operand checker independently verifies every pointer access.
+func collectArgCalls(slot *ir.Node, calls *[]*ir.Node) bool {
+	v := *slot
+	if len(v.Init()) != 0 {
+		return false
+	}
+	switch v.Op() {
+	case ir.ONAME, ir.OLITERAL, ir.ONIL:
+		return true
+	case ir.OADDR:
+		return v.(*ir.AddrExpr).X.Op() == ir.ONAME
+	case ir.ODEREF:
+		x := v.(*ir.StarExpr).X
+		return scalar(v.Type()) && x.Op() == ir.ONAME && pointer(x.Type())
+	case ir.OCALLFUNC:
+		c := v.(*ir.CallExpr)
+		if directTarget(c) == nil || c.GoDefer || c.DeferAt != nil || !plainResult(c.Type()) {
+			return false
+		}
+		*calls = append(*calls, slot)
+		return true
+	}
+	return scalar(v.Type()) && eagerOperands(v, func(child *ir.Node) bool {
+		return collectArgCalls(child, calls)
+	})
 }

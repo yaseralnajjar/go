@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"slices"
 	"testing"
 
 	"cmd/compile/internal/ir"
@@ -87,6 +88,123 @@ func FuzzCallTemp(f *testing.F) {
 		}
 		if validCallTemp(proof) != (change == 0) {
 			t.Fatalf("kind %d, change %#x, index %d", kind%3, change, i)
+		}
+	})
+}
+
+// Independently enumerate eager arguments up to the first barrier.
+// A snapshot needs its own statement only if a later call or fault
+// would otherwise pass it. Check the exact operand slots and order.
+func FuzzCallTempOrder(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("temporder.test", "temporder")
+	typ := types.Types[types.TINT]
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("F"), types.NewSignature(nil, nil, nil))
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), typ)
+	x.SetTypecheck(1)
+	const (
+		name byte = iota
+		snapshot
+		ordinary
+		callInit
+		faultInit
+		division
+		twoCalls
+		partial
+		zero
+		hidden
+		kinds
+	)
+	f.Add([]byte{snapshot, ordinary, callInit, snapshot, name})
+	f.Add([]byte{ordinary, snapshot, faultInit, division, twoCalls, callInit})
+	f.Add([]byte{callInit, partial, snapshot, ordinary, name, twoCalls})
+	f.Add([]byte{twoCalls, name, zero, hidden, snapshot})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		data = data[:min(len(data), 32)]
+		args := make(ir.Nodes, len(data))
+		// Map each argument to the slots the checker may have to
+		// extract. Some arguments contain more than one call.
+		slots := make([][]*ir.Node, len(data))
+		call := func() *ir.CallExpr {
+			n := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+			n.SetType(typ)
+			return n
+		}
+		binary := func(op ir.Op, a, b ir.Node) *ir.BinaryExpr {
+			n := ir.NewBinaryExpr(pos, op, a, b)
+			n.SetType(typ)
+			return n
+		}
+		for i, b := range data {
+			switch k := b % kinds; k {
+			case name:
+				args[i] = x
+			case snapshot, callInit, faultInit:
+				tmp := ir.NewNameAt(pos, pkg.Lookup("tmp"), typ)
+				tmp.Curfn, tmp.Class = fn, ir.PAUTO
+				tmp.SetAutoTemp(true)
+				tmp.SetTypecheck(1)
+				as := ir.NewAssignStmt(pos, tmp, x)
+				as.Def, tmp.Defn = true, as
+				if k == callInit {
+					as.Y = call()
+				}
+				if k == faultInit {
+					as.Y = binary(ir.ODIV, x, x)
+				}
+				addr := ir.NewAddrExpr(pos, tmp)
+				addr.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, tmp), as})
+				args[i] = addr
+				slots[i] = []*ir.Node{&as.Y}
+			case ordinary:
+				args[i] = call()
+				slots[i] = []*ir.Node{&args[i]}
+			case division:
+				args[i] = binary(ir.ODIV, x, x)
+			case twoCalls:
+				n := binary(ir.OADD, call(), call())
+				args[i] = n
+				slots[i] = []*ir.Node{&n.X, &n.Y}
+			case partial:
+				// Encounter a call before failing on the right child.
+				args[i] = binary(ir.OADD, call(), binary(ir.ODIV, x, x))
+			case zero:
+				n := ir.NewUnaryExpr(pos, ir.ONEW, ir.TypeNode(typ))
+				n.SetType(types.NewPtr(typ))
+				args[i] = n
+			case hidden:
+				n := call()
+				n.SetInit(ir.Nodes{ir.NewAssignStmt(pos, x, x)})
+				args[i] = n
+			}
+		}
+		stop := 0
+		fresh := false
+		for stop < len(data) {
+			k := data[stop] % kinds
+			if k == division || k == partial || k == hidden {
+				break
+			}
+			fresh = fresh || k == snapshot || k == callInit || k == faultInit || k == zero
+			stop++
+		}
+		for stop > 0 {
+			k := data[stop-1] % kinds
+			if k != name && k != snapshot && k != zero {
+				break
+			}
+			stop--
+		}
+		var want []*ir.Node
+		if fresh {
+			for _, s := range slots[:stop] {
+				want = append(want, s...)
+			}
+		}
+		outer := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, args)
+		if got := tempOperands(fn, outer); !slices.Equal(got, want) {
+			t.Fatalf("operands %v: got %v, want %v", data, got, want)
 		}
 	})
 }

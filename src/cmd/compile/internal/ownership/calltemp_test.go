@@ -65,3 +65,23 @@ func TestCallTempsReject(t *testing.T) {
 		})
 	}
 }
+
+func TestCallTempOrderReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"first writes", "x:=pair(new(leaf.Next(a)),new(*b))"},
+		{"last writes", "x:=pair(new(*b),new(leaf.Next(a)))"},
+		{"eager", "x:=mix(leaf.Next(a)+1,new(*b))"},
+		{"nested", "x:=pair(new(get(new(leaf.Next(a)))),new(*b))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", newLibrary)
+			write(t, dir, "main.go", callTempSource+"p:=new(20);a,b:=p,p;"+tc.body+`
+ println(x,get(a),get(b))
+}
+func mix(n int,p *int)int{return n+*p}
+`)
+			rejectProfilesWith(t, dir, "overlapping exclusive borrows in call")
+		})
+	}
+}

@@ -5076,6 +5076,27 @@ do
 done
 ```
 
+### Evaluating a fallible second argument
+
+The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions with ten calls apiece. Each call saves a value through `p`, then increments that value in a helper that can panic. The function has a recovery handler. The control names both temporary pointers before passing them to the function. The second form passes both directly, as in `pair(new(*p), new(step(p, fail)))`. The [previous compiler](https://github.com/yaseralnajjar/go/commit/e005eb078e4b17b8ec70042d820932894e1bc013) rejects the second form.
+
+| Compiler and arguments | Median CPU (ms) | Median elapsed (ms) | Median peak RSS (KiB) |
+| --- | ---: | ---: | ---: |
+| Before, named | 5,041 | 7,729 | 220,384 |
+| After, named | 5,113 | 7,076 | 218,552 |
+| After, direct | 4,772 | 6,986 | 202,512 |
+
+For unchanged source, median CPU time increased by 1.4% and peak RSS fell by 1,832 KiB. With the revised compiler the direct form took 6.7% less CPU time and 16,040 KiB less peak memory than the named form. The direct form also has fewer declarations to analyze. The [raw samples](testdata/bench/results/argument-order.json) cover 15 randomized compilation rounds after one warmup. Other work ran on this host during the measurement, so elapsed time includes contention.
+
+Build the previous compiler under `BASE` and this one under `GOROOT`. Choose an available CPU.
+
+```sh
+cd "$GOROOT"
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --argument-order --samples 15
+```
+
 ### Passing fresh pointers directly to calls
 
 The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions with ten calls to a read-only function apiece. For each call it either names the pointer first, as in `p := new(x)` followed by `read(p)`, or passes `read(new(x))` directly. The [previous compiler](https://github.com/yaseralnajjar/go/commit/647ebefa4b45223433cde7cf28d789a73a8d5aa2) rejects the direct form.
