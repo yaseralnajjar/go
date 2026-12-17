@@ -28,10 +28,24 @@ func TestBorrowDeclsForm(t *testing.T) {
 		x.Curfn, x.Class = fn, ir.PAUTO
 		return x
 	}
-	for _, test := range []string{"valid", "mixed", "reordered", "hidden init", "unproved", "captured", "wrong type", "self reference", "existing", "extra init"} {
+	for _, test := range []string{
+		"valid", "mixed", "reordered", "hidden init", "unproved", "captured", "wrong type",
+		"self reference", "existing", "extra init", "staged result", "synthetic destination",
+		"synthetic array", "synthetic index",
+	} {
 		t.Run(test, func(t *testing.T) {
 			p, x, i := local("p", ptr), local("x", array), local("i", word)
 			a, b := local("a", ptr), local("b", ptr)
+			switch test {
+			case "staged result":
+				p = local(".ownershipSlot1", ptr)
+			case "synthetic destination":
+				b = local("~result", ptr)
+			case "synthetic array":
+				x = local(".array", array)
+			case "synthetic index":
+				i = local(".index", word)
+			}
 			index := ir.NewIndexExpr(pos, x, i)
 			index.SetType(word)
 			index.SetTypecheck(1)

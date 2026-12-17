@@ -9,6 +9,13 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// A staged receive or call already owns its result. Its compiler-generated
+// slot looks like an ordinary local but does not carry the AutoTemp flag.
+// Keep the whole assignment on the transfer path if any binding is synthetic.
+func sourceName(fn *ir.Func, x *ir.Name) bool {
+	return x.Curfn == fn && !x.IsClosureVar() && !x.AutoTemp() && !ir.IsSynthetic(x) && !ir.IsBlank(x)
+}
+
 // A short declaration can also assign to existing names. Only split
 // declarations where every destination is new and each initializer
 // is just the corresponding declaration, in source order.
@@ -18,7 +25,7 @@ func freshDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 	}
 	for i, lhs := range as.Lhs {
 		x, ok := lhs.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.Defn != as || x.Addrtaken() || x.IsClosureVar() || x.AutoTemp() || ir.IsBlank(x) {
+		if !ok || x.Class != ir.PAUTO || x.Defn != as || x.Addrtaken() || !sourceName(fn, x) {
 			return false
 		}
 		d, ok := as.Init()[i].(*ir.Decl)
@@ -44,7 +51,7 @@ func borrowDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 		}
 		switch v := v.(type) {
 		case *ir.Name:
-			if v.Curfn != fn || v.Class != ir.PAUTO && v.Class != ir.PPARAM || v.AutoTemp() || v.IsClosureVar() || v.Defn == as {
+			if v.Class != ir.PAUTO && v.Class != ir.PPARAM || v.Defn == as || !sourceName(fn, v) {
 				return false
 			}
 			if pointer(v.Type()) || view(v.Type()) {
@@ -57,12 +64,12 @@ func borrowDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 				return false
 			}
 			slot := joinedSlot(v)
-			if slot.Root == nil || slot.Root.Curfn != fn || slot.Root.Defn == as {
+			if slot.Root == nil || !sourceName(fn, slot.Root) || slot.Root.Defn == as {
 				return false
 			}
 			// A dynamic subscript must have a bounds proof before
 			// moving it past any of the new bindings.
-			if slot.Index != nil && (slot.Index.Defn == as || ir.Any(v, func(n ir.Node) bool {
+			if slot.Index != nil && (slot.Index.Defn == as || !sourceName(fn, slot.Index) || ir.Any(v, func(n ir.Node) bool {
 				idx, ok := n.(*ir.IndexExpr)
 				return ok && idx.Index == slot.Index && !idx.Bounded()
 			})) {
