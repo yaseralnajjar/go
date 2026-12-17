@@ -94,7 +94,7 @@ func TestLocalProjectionReject(t *testing.T) {
 		{"effect", "p:=&x.a[index()];println(*p)"},
 		{"capture", "p:=&x.b;f:=func(){*p++};f()"},
 		{"root capture", "p:=&x.b;f:=func(){x.b++};f();println(*p)"},
-		{"copy", "p:=&x.b;q:=p;println(*q)"},
+		{"copy overlaps", "p:=&x.b;q:=p;add(q,&x.b)"},
 		{"replace", "p:=&x.b;p=&x.a[0];x.a[0]++;*p++"},
 		{"defer", "p:=&x.b;defer inc(p)"},
 		{"send", "p:=&x.b;c:=make(chan *int,1);c<-p"},

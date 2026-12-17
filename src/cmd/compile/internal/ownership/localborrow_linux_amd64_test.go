@@ -17,7 +17,7 @@ func TestLocalScalarBorrowPlacement(t *testing.T) {
 	write(t, dir, "main.go", scalarBorrows)
 	for _, flags := range [][]string{{"-ownership", "-gcflags=-m=2"}, {"-ownership", "-gcflags=all=-N -l -m=2"}} {
 		out, err := build(t, dir, flags...)
-		if err != nil || !strings.Contains(out, "verified local borrow p of x") {
+		if err != nil || !strings.Contains(out, "verified local borrow p of x") || !strings.Contains(out, "verified local borrow s of x") {
 			t.Fatalf("%v: %v\n%s", flags, err, out)
 		}
 		app := filepath.Join(dir, "app")

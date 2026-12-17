@@ -28,6 +28,9 @@ func scale[T ~int](p *T){*p*=3}
 	main.WriteString("func main(){\n")
 	var cases []string
 	for _, binding := range []struct{ init, bind, value string }{
+		{"x:=13;p:=&x", "q:=p;r:=q", "x"},
+		{"var x pair;x.b=13;p:=&x.b", "q:=p;r:=q", "x.b"},
+		{"var x [2]int;x[1]=13;p:=&x[1]", "q:=p;r:=q", "x[1]"},
 		{"p:=new(13)", "r:=p", "*p"},
 		{"p:=new(13)", "q:=p;r:=q", "*p"},
 		{"p:=new(13)", "q:=p;u:=q;r:=u", "*p"},

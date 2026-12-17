@@ -34,7 +34,9 @@ func run()bool{
 	x:=21
 	p:=&x
 	q:=&x
-	if *p+leaf.Read(p)!=42 || leaf.Sum(p,q)!=42 || leaf.Sum(p,&x)!=42{return false}
+	r:=q
+	s:=r
+	if *p+leaf.Read(p)!=42 || leaf.Sum(p,s)!=42 || leaf.Sum(p,&x)!=42{return false}
 	y:=2
 	if leaf.Update(p,&y)!=23{return false}
 	*p=20
@@ -173,6 +175,7 @@ func TestLocalScalarBorrowLoops(t *testing.T) {
 		{"1.21", "for i:=0;i<4;i++{p:=&i;s+=*p}"},
 		{"1.22", "for i:=0;i<4;i++{p:=&i;s+=*p}"},
 		{"1.22", "for i:=range 4{p:=&i;s+=*p}"},
+		{"1.22", "for i:=range 4{p:=&i;q:=p;r:=q;s+=*r}"},
 	} {
 		write(t, dir, "go.mod", "module example.org/check\n\ngo "+tc.version+"\n")
 		write(t, dir, "main.go", "package main\nfunc main(){s:=0;"+tc.body+";if s==6{println(\"pass\")}}")
@@ -189,14 +192,14 @@ func keep(p *int)*int{return p}
 func use(p *int,n int){*p=n}
 type Ref *int
 `
-	const use = "local pointer borrow requires a dereference or a direct call argument"
+	const use = "local pointer borrow requires a dereference, a fixed local copy or a direct call argument"
 	const capture = "local pointer borrow and its scalar root cannot be captured"
 	for _, tc := range []struct{ name, code, want string }{
 		{"exclusive root", "func main(){x:=1;p:=&x;_=write(p,&x)}", "overlapping exclusive borrows"},
 		{"exclusive aliases", "func main(){x:=1;p:=&x;q:=&x;_=write(p,q)}", "overlapping exclusive borrows"},
 		{"relay sibling load", "func main(){x:=1;p:=&x;use(keep(&x),*p)}", "sibling computation"},
 		{"relay sibling call", "func main(){x:=1;p:=&x;use(keep(&x),read(p))}", "sibling computation"},
-		{"copy", "func main(){x:=1;p:=&x;q:=p;_=*q}", use},
+		{"copy overlaps", "func main(){x:=1;p:=&x;q:=p;_=write(p,q)}", "overlapping exclusive borrows"},
 		{"return", "func f()*int{x:=1;p:=&x;return p};func main(){_=f()}", use},
 		{"rebind overlapping another loan", "func main(){x:=1;y:=2;p:=&x;q:=&y;p=&y;_=write(p,q)}", use},
 		{"address", "func main(){x:=1;p:=&x;_=**(&p)}", use},
@@ -243,6 +246,13 @@ func F(n int)int{
  p:=&x
  return leaf.Read(p)
 }
+func Copy(n int)int{
+ x:=n
+ p:=&x
+ q:=p
+ r:=q
+ return leaf.Read(r)
+}
 func G(n int)int{
  x:=n
  y:=1
@@ -266,7 +276,7 @@ func G(n int)int{
 		flags := append([]string{}, args...)
 		flags = append(flags, mode...)
 		out, err := run(goTool, append(flags, "-o", "bad.a", "use.go")...)
-		if err == nil || strings.Count(out, "local pointer borrow requires a fixed stack slot") != 3 || strings.Contains(out, "internal compiler error") {
+		if err == nil || strings.Count(out, "local pointer borrow requires a fixed stack slot") != 6 || strings.Contains(out, "internal compiler error") {
 			t.Fatalf("heap-placed scalar: %v\n%s", err, out)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "bad.a")); !os.IsNotExist(err) {

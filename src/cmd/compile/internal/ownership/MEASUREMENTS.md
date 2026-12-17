@@ -6,6 +6,8 @@ Measurements refer to the revision identified by each linked result file. Older 
 
 ## Whole process and build costs
 
+The [local address comparison](#compiling-copies-of-local-addresses-on-v139) measures the cost of compiling 10,000 copies of stack pointers.
+
 The [borrow checker comparison](#checking-pointer-copies-on-v138) measures the compiler cost of following paths through chains of pointers.
 
 The [worker launch comparison](#worker-launches-on-v137) covers two workloads affected by scheduler changes in v137.
@@ -5062,6 +5064,28 @@ for w in loopview loanstream pairqueue guardstream launchbatch seedhist listborr
 do
     GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --stock-go "$GOROOT_BOOTSTRAP/bin/go" --samples 204 --sampler-cpu 1
 done
+```
+
+### Compiling copies of local addresses on v139
+
+The [source generator](testdata/bench/measure_local_borrows.py) compiles 1,000 functions with ten operations each. Each function uses scalar values, passes each address directly to a reader, saves it in a local before the call, or copies that local once before the call. The last form requires v139. This test measures the compiler. It does not run the compiled code.
+
+The [15 samples per configuration](testdata/bench/results/local-copy-v139.json) followed one warmup in randomized order. Each timing used one logical CPU. A separate run sampled peak resident memory. Other tests ran on the host, so wall times are especially sensitive to contention.
+
+| Source | v138 median CPU (ms) | v139 median CPU (ms) | v138 median peak (KiB) | v139 median peak (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Scalars | 389 | 397 | 55,108 | 55,196 |
+| Direct addresses | 1,112 | 1,058 | 80,856 | 79,940 |
+| Saved addresses | 1,278 | 1,286 | 97,820 | 99,060 |
+| Saved addresses with one extra copy | Rejected | 1,473 | Rejected | 112,152 |
+
+On v139 the additional 10,000 bindings cost 14.5% more CPU time and 13.2% more peak resident memory than the saved addresses alone. This includes parsing and compiling the extra declarations. The three controls show mixed changes between versions.
+
+To repeat, use the compiler from [v138](https://github.com/yaseralnajjar/go/commit/d080bdd2d5a1a7bbd8fb7674353e358fa311ec37) under `BASE` and the v139 compiler under `GOROOT`. Choose an available logical CPU for `taskset`.
+
+```sh
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" --copies --samples 15
 ```
 
 ### Checking pointer copies on v138

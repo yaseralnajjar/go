@@ -6,13 +6,13 @@
 
 Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
 
-| Area | Available in v138 | Required for wider use |
+| Area | Available in v139 | Required for wider use |
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignment, failure during initialization and arbitrary deferred calls and goroutine exits. |
 | Ownership inference | [Control flow](flow.go), conditional moves, loop checks and summaries for imported calls | Carry one model of moves, escapes and initialization across nested values and packages. |
-| Borrowing | [Last use](CHECKING.md#local-borrows-and-slice-views), [calls on disjoint paths](CHECKING.md#calls-on-different-paths), independent fields and selected returned references | Track aliases across dynamic indices, containers, indirect calls and returned views. |
+| Borrowing | [Last use](CHECKING.md#local-borrows-and-slice-views), [copies of local addresses](CHECKING.md#copies-of-local-addresses), [calls on disjoint paths](CHECKING.md#calls-on-different-paths), independent fields and selected returned references | Track aliases across dynamic indices, containers, indirect calls and returned views. |
 | Pointer assignment | [Simultaneous replacement](CHECKING.md#replacing-an-owned-pointer) and selected field and element stores | Check partial moves and reinitialization at arbitrary destinations and joins. |
 | Panic and recovery | [Explicit panic and selected implicit failures](CHECKING.md#exceptional-exits) with checked handlers | Verify general unwinding, nested failure and recovery across frames. |
 | Goroutines | [Parallel work](RUNTIME.md#parallel-computation-and-communication) on up to four threads, growing worker table and stack reuse | Generalize nested launch, preemption, blocking I/O and scheduling under sustained load. |
@@ -91,6 +91,18 @@ The [Linux CI run for v135](https://github.com/yaseralnajjar/go/actions/runs/499
 The [Linux CI run for v136](https://github.com/yaseralnajjar/go/actions/runs/49950584315) on [2b716a4e](https://github.com/yaseralnajjar/go/commit/2b716a4e112ec5c65623c1c090699db03dfae36b) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
 
 The [Linux CI run for v137](https://github.com/yaseralnajjar/go/actions/runs/49960937034) on [fed44c56](https://github.com/yaseralnajjar/go/commit/fed44c568b27c38a940a0065cef75a22412e580a) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+The [Linux CI run for v138](https://github.com/yaseralnajjar/go/actions/runs/49973217365) on [d080bdd2](https://github.com/yaseralnajjar/go/commit/d080bdd2d5a1a7bbd8fb7674353e358fa311ec37) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+**Ownership archive v139.** A [copy of a fixed local address](CHECKING.md#copies-of-local-addresses) retains its original stack slot. The checker tracks the byte range and any variable index through a chain of copies. It checks the identity and lifetime of each link after escape analysis. Passing two overlapping copies to a call that writes through either one fails compilation. The [compiler measurements](MEASUREMENTS.md#compiling-copies-of-local-addresses-on-v139) include the extra cost of 10,000 copies.
+
+The first full runs exposed a missing diagnostic for a slice header passed by address. Checking frame uses before loan inference restored the original rejection. All 99 focused checks then passed in each compiler profile.
+
+The corrected compiler passed 11,797 distinct tests and subtests per profile, including reruns. During the full runs a build cache cleanup removed files in use by TestBulkSlices in the optimized profile and two TestRangeIndexReject cases in the debug profile. Both full commands returned failure. Each affected test group passed separately on the same toolchain. The combined inventory has no skips.
+
+The [cell model](testdata/guards/localcopy_test.go) predicted 58 acceptances and 14 rejections in each of two compiler configurations. All predictions matched. The [call tests](testdata/guards/borrowcall_test.go) matched 360 ordinary traces in each of five configurations. FuzzStackRegion, FuzzJoinedLoans, FuzzPointerCopy and FuzzIndexNames each completed 500,000 executions.
+
+All 230 workloads passed at every AMD64 level, and all 920 ordinary executables matched Go 1.27.5. The four reports match v137 byte for byte. The [dependency run](testdata/compat/linux-amd64-v139-results.json) passed 178 of 179 examples. The new [counter example](testdata/compat/tally.go) checks generic writes through copies of independent field addresses in two workers. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v138.** A [call through a pointer copy](CHECKING.md#calls-on-different-paths) may update the value on a branch that cannot reach a shared read within the same borrow. The checker walks both directions from each shared read. It checks the effect of every overlapping argument, including repeated arguments and calls through later copies. [Release traces](pointercopy_linux_amd64_test.go) check normal return and panic after mutation. The [compiler measurements](MEASUREMENTS.md#checking-pointer-copies-on-v138) cover chains of 8 to 512 copies.
 

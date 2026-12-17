@@ -413,6 +413,16 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				c.buffers.bind(x, c.frame)
 			}
 		}
+		if c.frame != nil {
+			// Complete the frame's set of owners before inferring loans.
+			checkFrameUses(fn, c.frame, c.buffers.inputs)
+		}
+		before := base.Errors()
+		c.joined = inferJoinedLoans(fn, packets, c.ownerSlots, c.frame)
+		if c.ownerSlots != nil {
+			c.ownerSlots.checkLookups(c.joined)
+		}
+		c.localBorrows = localBorrows(fn, c.joined)
 		c.reborrows = c.inferReborrows()
 		if c.frame != nil {
 			// Keep only borrows whose storage the frame audit
@@ -424,14 +434,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 					delete(c.reborrows, v)
 				}
 			}
-			checkFrameUses(fn, c.frame, c.buffers.inputs)
 		}
-		before := base.Errors()
-		c.joined = inferJoinedLoans(fn, packets, c.ownerSlots, c.frame)
-		if c.ownerSlots != nil {
-			c.ownerSlots.checkLookups(c.joined)
-		}
-		c.localBorrows = localBorrows(fn, c.joined)
 		c.recordStackViews()
 		if base.Errors() != before {
 			continue
@@ -943,7 +946,14 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			reject(n, "local pointer borrow requires a lexical binding")
 			return n
 		}
-		if b.Hi != 0 && !c.localProjection(n.Y, b.OwnershipSlotBorrow) {
+		if b.Source != nil {
+			// The source already selected the address, including any
+			// variable index. Do not evaluate that projection again.
+			if n.Y != b.Source || c.borrowRoots[b.Source] != b.Root || c.localBorrows[b.Source].OwnershipSlotBorrow != b.OwnershipSlotBorrow {
+				reject(n, "local pointer copy requires its original live source")
+				return n
+			}
+		} else if b.Hi != 0 && !c.localProjection(n.Y, b.OwnershipSlotBorrow) {
 			reject(n, "local pointer borrow requires a stable field or array element")
 			return n
 		}

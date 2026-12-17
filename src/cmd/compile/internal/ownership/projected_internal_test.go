@@ -69,6 +69,7 @@ func FuzzStackRegion(f *testing.F) {
 	initReleaseTestTypes()
 	pos := src.NoXPos
 	pkg := types.NewPkg("audit.matrix", "matrix")
+	names := [...]*types.Sym{pkg.Lookup("p"), pkg.Lookup("q"), pkg.Lookup("r")}
 	fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), types.NewSignature(nil, nil, nil))
 	elem := types.Types[types.TUINT32]
 	var roots [2]*ir.Name
@@ -81,8 +82,7 @@ func FuzzStackRegion(f *testing.F) {
 	}
 	column := ir.NewNameAt(pos, pkg.Lookup("i"), types.Types[types.TINT])
 	column.Class, column.Curfn = ir.PAUTO, fn
-	p := ir.NewNameAt(pos, pkg.Lookup("p"), types.NewPtr(elem))
-	p.Class, p.Curfn = ir.PAUTO, fn
+	ptr := types.NewPtr(elem)
 	f.Add(int64(1), int64(2), uint8(1))
 	f.Add(int64(2), int64(-1), uint8(2))
 	f.Add(int64(0), int64(0), uint8(3))
@@ -102,6 +102,8 @@ func FuzzStackRegion(f *testing.F) {
 		if mode&4 != 0 {
 			cell.RType = column
 		}
+		p := ir.NewNameAt(pos, names[0], ptr)
+		p.Class, p.Curfn = ir.PAUTO, fn
 		addr := ir.NewAddrExpr(pos, cell)
 		addr.SetType(p.Type())
 		as := ir.NewAssignStmt(pos, p, addr)
@@ -126,6 +128,29 @@ func FuzzStackRegion(f *testing.F) {
 		want := ir.OwnershipSlotBorrow{Root: root, Lo: first * 4, Hi: (first + length) * 4, Index: index}
 		if !ok || b.OwnershipSlotBorrow != want || slot != want || src.root != root || src.lo != want.Lo || src.hi != want.Hi || src.ranged != dynamic {
 			t.Fatalf("invalid interval for matrix width %d, indices [%d][%d], mode %d", width, i, j, mode)
+		}
+
+		// Check each link separately. A copy preserves the region even
+		// when the index no longer has its value at address selection.
+		p.Defn = as
+		borrows := map[*ir.Name]ir.OwnershipLocalBorrow{p: b}
+		for _, name := range names[1:] {
+			q := ir.NewNameAt(pos, name, ptr)
+			q.Class, q.Curfn = ir.PAUTO, fn
+			def := ir.NewAssignStmt(pos, q, p)
+			q.Defn = def
+			next, ok := localPointerBinding(fn, def, borrows)
+			if !ok || next.Source != p || next.Def != def || next.OwnershipSlotBorrow != want {
+				t.Fatalf("lost source or region copying %v into %v", p, q)
+			}
+			old := p.Defn
+			p.Defn = nil
+			if _, ok := localPointerBinding(fn, def, borrows); ok {
+				t.Fatal("accepted a copy after removal of its source definition")
+			}
+			p.Defn = old
+			borrows[q] = next
+			p = q
 		}
 	})
 }

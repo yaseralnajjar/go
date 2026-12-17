@@ -4,6 +4,8 @@
 
 ## Dependency compatibility
 
+The [tally example](testdata/compat/tally.go) keeps two counters in separate fields of an imported struct. Each worker copies the field addresses inside a loop, calls one generic function to update both counters and sends only the scalar result to main.
+
 The [balance example](testdata/compat/preview.go) starts two workers. One previews a change by reading through two pointers. The other updates its private value through a generic helper. Each worker transfers the pointer to main, which checks both balances in either arrival order. The [call analysis](CHECKING.md#calls-on-different-paths) keeps the shared reads separate from the update.
 
 The [hash example](testdata/compat/fieldhash.go) updates two records through borrowed pointers supplied by a [separate package](testdata/compat/buckets/buckets.go). The [worker example](testdata/compat/fieldcount.go) uses constraints.Integer to update a nested field of each worker's private record and send the totals back to main.

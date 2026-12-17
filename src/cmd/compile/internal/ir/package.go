@@ -37,9 +37,10 @@ type OwnershipSubdict struct {
 // view, or the assignments that select a rebindable pointer's target.
 type OwnershipLocalBorrow struct {
 	OwnershipSlotBorrow
-	Def   *AssignStmt
-	View  *SliceExpr // original array projection, if any
-	Slots map[*AssignStmt]OwnershipSlotBorrow
+	Def    *AssignStmt
+	Source *Name      // immediate source of a copied stack pointer
+	View   *SliceExpr // original array projection, if any
+	Slots  map[*AssignStmt]OwnershipSlotBorrow
 }
 
 // OwnershipSlotBorrow freezes the selected location across escape analysis.

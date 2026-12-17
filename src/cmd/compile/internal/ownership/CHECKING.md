@@ -208,6 +208,25 @@ A copy such as `q := p` can borrow a pointer to a scalar array. For example, `q[
 
 [Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. Scalar reads and [verified read-only arguments](sharedread.go) can share a live borrow. Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
 
+### Copies of local addresses
+
+Each [copy of a local address](localcopy_test.go) refers to the original stack slot. For example, both pointers in this function refer to the same array element.
+
+```go
+func count(n int) int {
+	var hits [2]int
+	i := n & 1
+	p := &hits[i]
+	q := p
+	*q++
+	return *p
+}
+```
+
+The compiler checks the index when it evaluates `&hits[i]`. Copying `p` preserves the selected address. Unless it can prove which element was selected, the checker assumes that a simultaneous access to any element could overlap. A call may read through both names. A call that writes through one argument needs disjoint storage for the other.
+
+The [local borrow check](localborrow.go) records the immediate source and the original byte range for every copy. After escape analysis it verifies each link against the saved declaration and checks that the root stays on the stack. The source and destination must have identical pointer types and fixed bindings in the same function. Returning the pointer, sending it to a worker or capturing it in a closure needs a longer lifetime than this check establishes.
+
 ### Copies of a borrowed pointer
 
 A pointer copy can borrow its source when the source is still needed. Each later copy extends that borrow through its own last use. The extension covers only the bytes reachable through the copy.

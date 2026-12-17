@@ -77,7 +77,9 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	fn, owners, effects := ck.fn, ck.ownerSlots, ck.effects
 	var copies map[*ir.Name]*reborrow
 	for _, q := range fn.Dcl {
-		if owners != nil && owners.entries[q] {
+		// Copies of a fixed stack address are already bound to their
+		// original slot. They cannot acquire or transfer ownership.
+		if ck.localBorrows[q].Source != nil || owners != nil && owners.entries[q] {
 			continue
 		}
 		if q.Class != ir.PAUTO || q.AutoTemp() || q.Curfn != fn || q.Addrtaken() || !(pointer(q.Type()) || view(q.Type())) {

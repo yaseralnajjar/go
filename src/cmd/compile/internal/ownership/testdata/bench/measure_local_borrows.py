@@ -24,10 +24,14 @@ def source(kind):
                 lines.append(f"sum += x + {j}")
                 continue
             lines.append(f"v{j} := x + {j}")
-            if kind == "borrow":
-                lines.extend([f"p{j} := &v{j}", f"sum += read(p{j})"])
-            else:
+            if kind == "direct":
                 lines.append(f"sum += read(&v{j})")
+                continue
+            lines.append(f"p{j} := &v{j}")
+            if kind == "copy":
+                lines.extend([f"q{j} := p{j}", f"sum += read(q{j})"])
+            else:
+                lines.append(f"sum += read(p{j})")
         lines.extend(["return sum", "}"])
     return "\n".join(lines)
 
@@ -37,6 +41,8 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
+    parser.add_argument("--copies", action="store_true",
+                        help="compare compilers that both support local borrows, adding copies on the newer one")
     args = parser.parse_args()
     if args.samples < 2:
         parser.error("--samples must be at least 2")
@@ -45,12 +51,15 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         inputs = {}
-        for kind in ("scalar", "direct", "borrow"):
+        kinds = ["scalar", "direct", "borrow"]
+        if args.copies:
+            kinds.append("copy")
+        for kind in kinds:
             inputs[kind] = directory / (kind + ".go")
             inputs[kind].write_text(source(kind))
-        # The earlier compiler rejects a bound scalar address.
-        order = [(rev, kind) for rev in compilers for kind in inputs
-                 if (rev, kind) != ("before", "borrow")]
+        # Only the last workload requires the new compiler.
+        order = [(rev, kind) for rev in compilers for kind in kinds
+                 if (rev, kind) != ("before", kinds[-1])]
         rows = {rev + "_" + kind: [] for rev, kind in order}
         rng = random.Random(27)
         for i in range(args.samples + 1):

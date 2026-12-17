@@ -83,6 +83,24 @@ func (c *checker) localProjection(n ir.Node, b ir.OwnershipSlotBorrow) bool {
 	return idx.Bounded()
 }
 
+// A copy of a fixed local address designates the same bytes as its
+// source. Record the immediate predecessor as well as the original
+// slot so the post-escape check can verify each edge in constant time.
+// At discovery only earlier declarations are present in borrows.
+func localPointerBinding(fn *ir.Func, def *ir.AssignStmt, borrows map[*ir.Name]ir.OwnershipLocalBorrow) (ir.OwnershipLocalBorrow, bool) {
+	src, ok := def.Y.(*ir.Name)
+	if !ok {
+		return localPointerSource(fn, def)
+	}
+	parent, ok := borrows[src]
+	if !ok || parent.Def == nil || parent.Def.X != src || parent.Root == nil || parent.Slots != nil || parent.View != nil ||
+		src == def.X || src.Curfn != fn || src.Defn != parent.Def || src.IsClosureVar() ||
+		!src.Type().IsPtr() || !types.Identical(src.Type(), def.X.Type()) {
+		return ir.OwnershipLocalBorrow{}, false
+	}
+	return ir.OwnershipLocalBorrow{Def: def, Source: src, OwnershipSlotBorrow: parent.OwnershipSlotBorrow}, true
+}
+
 // A local borrow retains the source pointer and its Go evaluation order.
 // Each use borrows the original pointer-free slot. Neither binding owns storage.
 func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.OwnershipLocalBorrow {
@@ -113,7 +131,7 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 		if !ok || !def.Def || def.X != p {
 			continue
 		}
-		b, ok := localPointerSource(fn, def)
+		b, ok := localPointerBinding(fn, def, borrows)
 		if !ok {
 			continue
 		}
@@ -143,11 +161,17 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 			}
 		case *ir.Name:
 			if b, ok := borrows[n]; ok && b.Slots == nil && !localBorrowUse(n, b.Def, parent, grand) {
+				if as, ok := parent.(*ir.AssignStmt); ok && as.Y == n {
+					dst, _ := as.X.(*ir.Name)
+					if child := borrows[dst]; child.Def == as && child.Source == n {
+						return
+					}
+				}
 				at := parent
 				if at == nil {
 					at = n
 				}
-				reject(at, "local pointer borrow requires a dereference or a direct call argument")
+				reject(at, "local pointer borrow requires a dereference, a fixed local copy or a direct call argument")
 			}
 		}
 		ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
@@ -349,8 +373,8 @@ func CheckLocalBorrows(pkg *ir.Package) {
 				reject(b.Def, "local pointer borrow requires a fixed stack slot")
 				continue
 			}
-			source, ok := localPointerSource(fn, b.Def)
-			if !ok || source.OwnershipSlotBorrow != b.OwnershipSlotBorrow ||
+			source, ok := localPointerBinding(fn, b.Def, borrows)
+			if !ok || source.Source != b.Source || source.OwnershipSlotBorrow != b.OwnershipSlotBorrow ||
 				b.Def.X != p || p.Defn != b.Def || oracle.Reassigned(p) {
 				reject(b.Def, "local pointer borrow requires the original stack location")
 				continue
