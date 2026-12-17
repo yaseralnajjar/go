@@ -22,6 +22,11 @@ def source(kind):
     for i in range(1000):
         lines.extend([f"func F{i}(x int) int {{", "sum := 0"])
         for j in range(10):
+            if kind in ("chained_calls", "sibling_calls"):
+                root = "q" if kind == "chained_calls" else "p"
+                lines.extend([f"p{j} := new(x)", f"q{j} := p{j}", f"r{j} := {root}{j}",
+                              f"sum += read(q{j}) + read(r{j})"])
+                continue
             if kind in ("separate", "parallel"):
                 lines.append(f"v{j} := x + {j}")
                 if kind == "parallel":
@@ -86,6 +91,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--shared-calls", action="store_true",
+                      help="compare calls through chained and independent copies of one pointer")
     mode.add_argument("--declarations", action="store_true",
                       help="compare separate and parallel declarations of a local address and a scalar")
     mode.add_argument("--intervals", action="store_true",
@@ -107,7 +114,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.declarations:
+        if args.shared_calls:
+            kinds = ["chained_calls", "sibling_calls"]
+        elif args.declarations:
             kinds = ["separate", "parallel"]
         elif args.intervals:
             kinds = ["two_fields", "one_field"]

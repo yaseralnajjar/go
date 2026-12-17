@@ -4,33 +4,31 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"maps"
+
+	"cmd/compile/internal/ir"
+)
 
 // A read-only copy can stay live across another read-only copy of
 // the same pointer, provided neither copy ever moves the allocation.
-// Record the participants. The value is true for a loan
-// that would cross a move if the second copy failed to borrow.
-type sharedCopies map[*reborrow]bool
+type sharedCopies map[*reborrow]sharedUse
 
-func (s *sharedCopies) observe(copies map[*ir.Name]*reborrow, x *ir.Name, p *flowPoint) bool {
-	if p.def == nil || len(p.uses) != 1 {
-		return false
-	}
-	a, b := copies[x], copies[p.def]
-	if b == nil || a.exclusive || b.exclusive || a.writes != nil || b.writes != nil {
-		return false
-	}
-	root := a.place.root
-	if b.place.root != root || copies[root] != nil || !pointer(root.Type()) ||
-		!directPointerCopy(x, root) || !directPointerCopy(p.def, root) {
+type sharedUse struct {
+	crosses bool                // the loan crosses a potential move into another copy
+	reads   map[sharedRead]bool // additional proofs if the group can borrow
+}
+
+func (s *sharedCopies) observe(a, b *reborrow) bool {
+	if b == nil || !a.direct || !b.direct || a.place.root != b.place.root || a.exclusive || b.exclusive {
 		return false
 	}
 	if *s == nil {
 		*s = make(sharedCopies)
 	}
-	(*s)[a] = true
+	(*s)[a] = sharedUse{crosses: true}
 	if _, ok := (*s)[b]; !ok {
-		(*s)[b] = false
+		(*s)[b] = sharedUse{}
 	}
 	return true
 }
@@ -49,19 +47,35 @@ func directPointerCopy(x, root *ir.Name) bool {
 // If any member conflicts, restore the normal move checks for all.
 func (s sharedCopies) resolve() {
 	var conflict map[*ir.Name]bool
-	for c := range s {
-		if c.overlap {
-			if conflict == nil {
-				conflict = make(map[*ir.Name]bool)
+	for c, use := range s {
+		// A sibling can observe a write even if the original
+		// owner is never read again. Check every potential writer.
+		if !c.overlap {
+			if c.writes == nil {
+				continue
 			}
-			conflict[c.place.root] = true
+			if reads, ok := c.writes.readCalls(nil, nil); ok {
+				use.reads = reads
+				s[c] = use
+				continue
+			}
 		}
+		if conflict == nil {
+			conflict = make(map[*ir.Name]bool)
+		}
+		conflict[c.place.root] = true
 	}
-	for c, crosses := range s {
+	for c, use := range s {
 		if conflict[c.place.root] {
-			c.overlap = c.overlap || crosses
-		} else {
-			c.needed = true
+			c.overlap = c.overlap || use.crosses
+			continue
+		}
+		c.needed = true
+		// Commit the additional checks only for a group that borrows.
+		// Preserve any obligations from overlapping reads of the owner.
+		if reads := use.reads; reads != nil {
+			maps.Copy(reads, c.reads)
+			c.reads = reads
 		}
 	}
 }

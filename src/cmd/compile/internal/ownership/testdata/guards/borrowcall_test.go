@@ -61,3 +61,49 @@ func scale[T ~int](p *T){*p*=3}
 	main.WriteString("}\n")
 	compareTraces(t, src.String()+main.String(), cases)
 }
+
+// The last direct use of a name can precede the last use of a pointer
+// derived from it. Vary which copy stays live and which call reads it.
+// Write through the original name once both reads have finished.
+func TestSiblingCalls(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString(`package main
+type pair struct{left,right int}
+func load(p *int)int{return *p}
+func relay(p *int)int{return load(p)}
+func sum(p,q *int)int{return *p+*q}
+func generic[T ~int](p *T)T{return *p}
+`)
+	main.WriteString("func main(){\n")
+	var cases []string
+	for _, root := range []string{
+		"p:=new(n)",
+		"x:=new(n);p:=x",
+		"x:=new(pair);x.left=n;p:=&x.left",
+		"x:=new([2]int);x[1]=n;p:=&x[1]",
+		"x:=make([]int,2);x[1]=n;p:=&x[1]",
+	} {
+		for _, bind := range []string{
+			"a,b:=p,p",
+			"a:=p;b:=p",
+			"q:=p;a:=q;b:=p",
+			"a:=p;q:=p;b:=q",
+			"q:=p;a,b:=q,q",
+		} {
+			for _, read := range []string{
+				"load(a)+*b",
+				"sum(b,a)",
+				"generic(a)+relay(b)",
+				"sum(b,b)+generic(a)",
+			} {
+				id := len(cases)
+				body := root + ";" + bind + ";v:=" + read + ";*p=n+5;return v*100+*p"
+				cases = append(cases, body)
+				fmt.Fprintf(&src, "//go:noinline\nfunc f%d(n int)int{%s}\n", id, body)
+				fmt.Fprintf(&main, "println(f%[1]d(-7),f%[1]d(0),f%[1]d(21))\n", id)
+			}
+		}
+	}
+	main.WriteString("}\n")
+	compareTraces(t, src.String()+main.String(), cases)
+}

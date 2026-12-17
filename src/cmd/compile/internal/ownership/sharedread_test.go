@@ -36,6 +36,22 @@ func(b *box) Change()int{b.N++;return b.N}
 
 func TestSharedCalls(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"sibling calls", `p:=new(21);a,b:=p,p;if relay(a)+imported(b)!=42{return}`},
+		{"sibling pair", `p:=new(21);a:=p;b:=p;if both(a,b)!=42||leaf.Both(b,a)!=42{return}`},
+		{"sibling root", `p:=new(14);a,b:=p,p;if relay(a)+leaf.Get(b)+get(p)!=42{return};*p=7`},
+		{"sibling triple", `p:=new(14);a,b,c:=p,p,p;if both(a,b)+load(c)!=42{return}`},
+		{"sibling descendant", `p:=new(21);a,b:=p,p;c:=a;if get(c)+*b!=42{return}`},
+		{"sibling projection", `p:=new(leaf.Box);p.N=21;a,b:=p,p;x:=&a.N;if leaf.Get(x)+b.Read()!=42{return}`},
+		{"sibling methods", `p:=new(box);p.N=21;a,b:=p,p;if a.Read()+b.Read()!=42{return}`},
+		{"sibling loop", `p:=new(7);s:=0;for range 3{a,b:=p,p;s+=leaf.Both(a,b)};if s!=42{return}`},
+		{"sibling repeated", `p:=new(14);a,b:=p,p;if leaf.Both(a,a)+relay(b)!=42{return}`},
+		{"sibling generations", `p:=new(1);a:=p;p=new(2);b:=p;leaf.Set(b);if *a+*p!=42{return}`},
+		{"sibling early copy", `p:=new(21);a:=p;c:=a;b:=p;if leaf.Both(c,b)!=42{return}`},
+		{"sibling parent", `p:=new(14);q:=p;r:=q;a,b:=r,r;if leaf.Both(a,b)+*p!=42{return}`},
+		{"sibling field", `p:=new(leaf.Box);p.N=21;q:=&p.N;a,b:=q,q;if leaf.Both(a,b)!=42{return}`},
+		{"sibling array", `p:=new([2]int);p[1]=21;q:=&p[1];a,b:=q,q;p[0]=1;if both(a,b)!=42{return}`},
+		{"sibling slice", `s:=make([]int,2);s[1]=21;q:=&s[1];a,b:=q,q;if leaf.Both(a,b)!=42{return}`},
+		{"sibling groups", `p:=new(10);q:=new(11);a,b,c,d:=p,q,p,q;if leaf.Both(a,b)+both(c,d)!=42{return}`},
 		{"branch", `a:=new(int);b:=new(int);*a=21;*b=42;q:=a;if get(a)==21{q=b};if leaf.Get(a)+relay(b)!=63||get(q)!=42{return}`},
 		{"both paths", `a:=new(int);b:=new(int);*a=21;*b=42;var q *int;for i:=range 8{if i&1==0{q=a}else{q=b};if leaf.Both(a,q)+get(b)!=84+21*(i&1){return}}`},
 		{"write other path", `a:=new(int);b:=new(int);q:=a;if *a==0{q=b;mutate(a)}else{mutate(b)};if get(q)!=0||*a+*b!=41{return}`},
@@ -93,6 +109,34 @@ func TestSharedCallConflicts(t *testing.T) {
 			write(t, dir, "leaf/leaf.go", sharedReadLibrary)
 			write(t, dir, "main.go", sharedReadSource+"func main(){"+tc.body+"}")
 			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// Any writing position invalidates sharing, even if the original
+// pointer is never used after the second binding.
+func TestSiblingCallConflicts(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"first", "p:=new(21);a,b:=p,p;println(mutate(a),get(b))"},
+		{"last", "p:=new(21);a,b:=p,p;println(get(a),leaf.Set(b))"},
+		{"repeated", "p:=new(21);a,b:=p,p;println(leaf.Second(a,a),get(b))"},
+		{"third", "p:=new(14);a,b,c:=p,p,p;println(both(a,b),mutate(c))"},
+		{"descendant", "p:=new(21);a,b:=p,p;c:=a;println(mutate(c),*b)"},
+		{"projection", "p:=new(leaf.Box);a,b:=p,p;x:=&a.N;println(mutate(x),b.Read())"},
+		{"method", "p:=new(leaf.Box);a,b:=p,p;println(a.Read(),b.Change())"},
+		{"generic", "p:=new(21);a,b:=p,p;println(inc(a),load(b))"},
+		{"owner", "p:=new(21);a,b:=p,p;leaf.Set(p);println(get(a),get(b))"},
+		{"conditional", "p:=new(21);a,b:=p,p;if get(b)>0{mutate(a)};println(*b)"},
+		{"early descendant", "p:=new(21);a:=p;c:=a;b:=p;println(mutate(c),get(b))"},
+		{"through parent", "p:=new(21);q:=p;a,b:=q,q;println(leaf.Set(a),*b)"},
+		{"through grandchild", "p:=new(21);q:=p;a,b:=q,q;r:=a;println(get(b),mutate(r))"},
+		{"loop", "p:=new(21);a,b:=p,p;for range 2{get(a);mutate(b)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", sharedReadLibrary)
+			write(t, dir, "main.go", sharedReadSource+"func main(){"+tc.body+"}")
+			rejectProfilesWith(t, dir, "overlapping exclusive borrows in call")
 		})
 	}
 }

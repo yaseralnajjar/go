@@ -40,6 +40,10 @@ func TestSharedCopiesReject(t *testing.T) {
 		{"defer", "a,b:=p,p;defer write(a);return *b"},
 		{"move", "a,b:=p,p;c:=make(chan *int,1);c<-a;return *b"},
 		{"captured", "a,b:=p,p;f:=func(){*a=1};f();return *b"},
+		{"parent access", "q:=p;a,b:=q,q;*q=1;return *a+*b"},
+		{"owner access", "q:=p;a,b:=q,q;*p=1;return *a+*b"},
+		{"send parent", "q:=p;a,b:=q,q;c:=make(chan *int,1);c<-q;return *a+*b"},
+		{"send owner", "q:=p;a,b:=q,q;c:=make(chan *int,1);c<-p;return *a+*b"},
 		{"backedge", "a,b:=p,p;t:=0;for range 2{t+=*a+*b;*p=1};return t"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

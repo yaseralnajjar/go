@@ -244,7 +244,26 @@ With either `a, b := p, p` or two separate declarations, both copies can read th
 
 The [lifetime analysis](reborrow.go) normally prefers a move at the last use of a pointer. That decision must account for other live borrowers even when the original name never appears again. When a read-only loan crosses a second direct copy, the checker [records both copies](readcopies.go). It resolves all candidates for a source together after checking the other uses on every path. If any participant conflicts, every loan that crossed a potential move gets its original conflict back. Otherwise even the final copy borrows, leaving one cleanup with the source.
 
-This rule covers direct pointer copies. A stored alias, a write through a copy or a call with possible side effects needs a separate proof. [Tests](readcopies_test.go) exercise both last-use orders, independent sources, branches, writes on loop backedges and hidden writes. An [independent model](readcopies_internal_test.go) counts writes to the source and checks whether each read still sees the generation present at its binding.
+A call can read both copies. A further copy can also keep its parent live across the second declaration.
+
+```go
+func sum(a, b *int) int { return *a + *b }
+
+func twiceByCall(p *int) int {
+	a := p
+	q := a
+	b := p
+	return sum(q, b)
+}
+```
+
+Use a named owner at the call site, for example `p := new(21)` followed by `twiceByCall(p)`. The checker still rejects `twiceByCall(new(21))` because the temporary has no checked owner for cleanup.
+
+Here the last mention of `a` precedes the declaration of `b`, but the read through `q` follows it. The checker follows the path back to the copy of `p` that still has a live descendant. This is related to how [rustc compares the common prefix of two places](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs#L25-L43). In Go the two copies must have the same immediate source. That source can itself be a copy or a pointer to a field or element.
+
+For each possible write through a copy or its descendants, the [store check](borrowstore.go) requires a direct call with a known argument. A store through the pointer rules out sharing. For calls, the checker records every matching argument position, including repeated arguments and method receivers. The [effect check](sharedread.go) rechecks the callee and arguments after lowering and requires a read-only proof for each position. A missing summary, changed binding or transitive write fails the check. This rule does not extend the borrow into a returned pointer, deferred call or goroutine.
+
+[Copy tests](readcopies_test.go) exercise both last-use orders, independent sources, branches and writes on loop backedges. The [generation model](readcopies_internal_test.go) counts writes to the source and checks whether each read still sees the generation present at its binding. A [second model](readcalls_internal_test.go) checks that a failed group restores move checks without affecting another group or losing existing read obligations.
 
 ### Copies of local addresses
 

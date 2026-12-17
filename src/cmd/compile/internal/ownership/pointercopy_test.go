@@ -56,6 +56,9 @@ func TestPointerCopy(t *testing.T) {
 
 func TestPointerCopyReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"shared field", "p:=pairOf(21);q:=&p.a;a,b:=q,q;p.a=1;println(read(a),read(b))"},
+		{"shared array", "p:=new([2]int);q:=&p[1];a,b:=q,q;p[1]++;println(read(a),read(b))"},
+		{"shared slice", "s:=make([]int,2);q:=&s[1];a,b:=q,q;s=append(s,1);println(read(a),read(b))"},
 		{"root write", "p:=cell(1);q:=p;r:=q;*p++;println(*r)"},
 		{"parent write", "p:=cell(1);q:=p;r:=q;*q++;println(*r,*p)"},
 		{"descendant write", "p:=cell(1);q:=p;r:=q;println(*p);*r++"},

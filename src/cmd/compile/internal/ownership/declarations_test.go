@@ -39,7 +39,8 @@ func TestBorrowDeclsReject(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"same cell", "x:=10;a,b:=&x,&x;update(a,b)", "overlapping exclusive borrows"},
 		{"overlap", "var x [4]int;i:=n&1;a,b:=&x[i],&x[0];update(a,b)", "overlapping exclusive borrows"},
-		{"duplicate owner", "p:=new(40);a,b:=p,p;update(a,b)", "cannot move a borrow or a moved owner"},
+		{"duplicate transfer", "p:=new(40);a,b:=p,p;c:=make(chan *int,2);c<-a;c<-b", "cannot move a borrow or a moved owner"},
+		{"duplicate owner", "p:=new(40);a,b:=p,p;update(a,b)", "overlapping exclusive borrows in call"},
 		{"after send", "p:=new(40);q,v:=p,2;c:=make(chan *int,1);c<-q;println(*p,v)", "expected a live owner"},
 		{"escape", "x:=40;q,v:=&x,2;c:=make(chan *int,1);*q+=v;c<-q", "local pointer borrow"},
 		{"existing", "p:=new(40);var q *int;q,v:=p,2;*q+=v;println(*p)", "expected a live owner"},

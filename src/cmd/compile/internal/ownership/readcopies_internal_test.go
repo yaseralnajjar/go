@@ -26,12 +26,15 @@ func FuzzSharedCopies(f *testing.F) {
 	f.Add([]byte{0, 0, 0, 3, 2, 1, 255})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		const limit = 12
-		fn := pointerChain(pkg, limit)
-		decls := fn.Body
-		fn.Body = nil
-		root := fn.Dcl[0]
-		read := func(i int) {
-			load := ir.NewStarExpr(pos, fn.Dcl[i])
+		// Keep the original owner live through a chain of up to three
+		// copies. Every sibling must still resolve to that same owner.
+		depth := len(data) % 4
+		fn := pointerChain(pkg, depth+limit)
+		decls := fn.Body[depth:]
+		fn.Body = fn.Body[:depth:depth]
+		root := fn.Dcl[depth]
+		read := func(x *ir.Name) {
+			load := ir.NewStarExpr(pos, x)
 			load.SetType(word)
 			fn.Body.Append(ir.NewAssignStmt(pos, ir.BlankNode, load))
 		}
@@ -54,24 +57,27 @@ func FuzzSharedCopies(f *testing.F) {
 				saved[n] = version
 			default:
 				i := 1 + (int(b)+n-1)%n
-				read(i)
+				read(fn.Dcl[depth+i])
 				used[i] = true
 				valid = valid && saved[i] == version
 			}
 		}
 		for i := 1; i <= n; i++ {
 			if !used[i] {
-				read(i)
+				read(fn.Dcl[depth+i])
 				valid = valid && saved[i] == version
 			}
 		}
-		read(0)
-		fn.Dcl = fn.Dcl[:n+1]
+		read(root)
+		if depth != 0 {
+			read(fn.Dcl[0])
+		}
+		fn.Dcl = fn.Dcl[:depth+n+1]
 		ck := checker{fn: fn}
 		loans := ck.inferReborrows()
 		all := true
 		for _, x := range fn.Dcl[1:] {
-			all = all && loans[x] == whole(root)
+			all = all && loans[x] == whole(fn.Dcl[0])
 		}
 		if all != valid {
 			t.Fatalf("schedule %x: inferred all loans %t, want %t", data, all, valid)

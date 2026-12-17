@@ -114,3 +114,45 @@ func main(){
 `)
 	checkReplacementLedger(t, dir, 8, []uint64{21, 22, 22}, 1)
 }
+
+// Neither call should acquire the source allocation. The second call
+// can unwind while both arguments are still live.
+func TestSiblingCallLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", sharedReadLibrary+`
+func Sum(a,b *int,fail bool)int{
+ if fail && *a==*b{panic(1)}
+ return *a+*b
+}
+`)
+	write(t, dir, "main.go", sharedReadSource+`
+func cell(n int)*int{p:=new(int);*p=n;return p}
+func run(n int, fail bool)int{
+ p:=cell(n)
+ a,b:=p,p
+ if relay(a)!=n{return 0}
+ return leaf.Sum(a,b,fail)
+}
+func main(){
+ defer func(){if recover()!=nil{println("ok")}}()
+ if run(21,false)==42{run(20,true)}
+}
+`)
+	checkReplacementLedger(t, dir, 8, []uint64{21, 20}, 1)
+}
+
+// The original owner can move to q before the borrows begin. A new
+// generation of p must not invalidate either of q's readers.
+func TestSiblingCallReplacement(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", "package main\n"+copyHelpers+`
+func main(){
+ p:=cell(20)
+ q:=p
+ a,b:=q,q
+ p=cell(2)
+ if read(a)+read(b)+*p==42{println("ok")}
+}
+`)
+	checkReplacementLedger(t, dir, 8, []uint64{20, 2}, 2)
+}

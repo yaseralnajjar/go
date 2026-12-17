@@ -19,6 +19,7 @@ type reborrow struct {
 	place           loan
 	needed, overlap bool
 	exclusive       bool
+	direct          bool // a complete pointer copy from another name
 	reads           map[sharedRead]bool
 	first           *ir.Name  // first view copied from the owner
 	parent          *reborrow // immediate source of a pointer copy
@@ -136,7 +137,11 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 		}
 		// A projection or parameter never supplies an independent
 		// owner. For an ordinary copy, prefer a move at last use.
-		copies[q] = &reborrow{place: place, needed: view(q.Type()) || pointerSlice(p.Type()) || p.Class == ir.PPARAM || def.Y.Op() == ir.OADDR || place.viaRelay}
+		copies[q] = &reborrow{
+			place:  place,
+			needed: view(q.Type()) || pointerSlice(p.Type()) || p.Class == ir.PPARAM || def.Y.Op() == ir.OADDR || place.viaRelay,
+			direct: pointer(q.Type()) && directPointerCopy(q, p),
+		}
 	}
 	if len(copies) == 0 {
 		return nil
@@ -321,13 +326,19 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 				if src := copies[use.root]; src != nil && src.first != nil {
 					use.loan = use.loan.relativeTo(src.place)
 				}
-				if use.root == alias.place.root {
-					if !shared.observe(copies, x, p) {
-						alias.observe(p, use, alias.place)
+				// A descendant can keep its parent live across the
+				// start of a new loan, just as a direct read can.
+				src := loanSource{alias, alias.place}
+				if use.root != alias.place.root {
+					var ok bool
+					if src, ok = path[use.root]; !ok {
+						continue
 					}
-				} else if src, ok := path[use.root]; ok {
-					src.from.observe(p, use, src.place)
 				}
+				if p.def != nil && len(p.uses) == 1 && shared.observe(src.from, copies[p.def]) {
+					continue
+				}
+				src.from.observe(p, use, src.place)
 			}
 		}
 		for _, p := range uses {

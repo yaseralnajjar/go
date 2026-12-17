@@ -5076,6 +5076,27 @@ do
 done
 ```
 
+### Calls through shared pointer copies
+
+The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions, each with ten pairs of calls to a read-only function. For each pair, `q` copies `p`. The second pointer `r` copies either `q` (a chain) or `p` (two copies of the same pointer). The earlier compiler at [4533a090](https://github.com/yaseralnajjar/go/commit/4533a0902bf03a881b9085cdf3fa1d6b1682707c) rejects the second form.
+
+| Compiler and source | Median CPU (ms) | Median elapsed (ms) | Median peak RSS (KiB) |
+| --- | ---: | ---: | ---: |
+| Before, chain | 2,913 | 4,788 | 133,996 |
+| After, chain | 2,956 | 5,015 | 132,928 |
+| After, same pointer | 2,915 | 4,812 | 134,404 |
+
+For the unchanged chain, median CPU time increased by 1.5% and median peak RSS fell by 1,068 KiB. With the new compiler the two copies of the same pointer took 1.4% less CPU time and 1,476 KiB more peak memory than the chain. The [raw samples](testdata/bench/results/shared-calls.json) cover 15 randomized rounds after one warmup. The host ran other tests concurrently, so elapsed times include contention. These measurements cover compilation only.
+
+Build the earlier compiler under `BASE` and the revised one under `GOROOT`. Choose an available CPU.
+
+```sh
+cd "$GOROOT"
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --shared-calls --samples 15
+```
+
 ### Parallel declarations of local borrows
 
 The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions with ten address and scalar pairs each. It changes only whether the pointer and scalar are bound in one declaration or two. The compiler at [bd5421cb](https://github.com/yaseralnajjar/go/commit/bd5421cb84730791b20d24f356e9194cbef8bf05) rejected the parallel form.

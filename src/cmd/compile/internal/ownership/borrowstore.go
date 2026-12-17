@@ -4,7 +4,11 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"slices"
+
+	"cmd/compile/internal/ir"
+)
 
 // A scalar store has a definite point of effect. Other writers still
 // require exclusivity for the whole loan.
@@ -107,18 +111,27 @@ func (s *borrowPaths) conflict(name *ir.Name, c *reborrow) bool {
 	clear(s.seen)
 	s.mark(name, w.readers, false)
 	s.mark(name, w.readers, true)
+	var ok bool
+	c.reads, ok = w.readCalls(c.reads, s.seen)
+	return !ok
+}
+
+// Collect the read proofs needed at the selected points. A nil set
+// selects every use, including calls through copies and projections.
+// Stay within this loan's segment even if a parent added more stores.
+func (w *borrowWrites) readCalls(reads map[sharedRead]bool, points map[*flowPoint]bool) (map[sharedRead]bool, bool) {
 	for store := w.first; ; store = store.next {
 		if store == nil || store.point == nil {
-			return true // the graph must account for every store
+			return nil, false // the graph must account for every store
 		}
-		if _, shared := s.seen[store.point]; shared {
-			if store.call == nil {
-				return true
+		if _, shared := points[store.point]; points == nil || shared {
+			if store.call == nil || store.arg == nil || !slices.Contains(store.call.Args, ir.Node(store.arg)) {
+				return nil, false
 			}
-			c.reads = addReads(c.reads, store.call, store.arg)
+			reads = addReads(reads, store.call, store.arg)
 		}
 		if store == w.last {
-			return false
+			return reads, true
 		}
 	}
 }
