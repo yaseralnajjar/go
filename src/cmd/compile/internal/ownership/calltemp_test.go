@@ -72,6 +72,9 @@ func TestCallTempOrderReject(t *testing.T) {
 		{"last writes", "x:=pair(new(*b),new(leaf.Next(a)))"},
 		{"eager", "x:=mix(leaf.Next(a)+1,new(*b))"},
 		{"nested", "x:=pair(new(get(new(leaf.Next(a)))),new(*b))"},
+		{"load after write", "x:=mix(12/ *b,new(leaf.Next(a)))"},
+		{"call in divisor", "x:=mix(12/leaf.Next(a),new(*b))"},
+		{"index after write", "v:=[2]int{1,2};x:=mix(v[*b-20],new(leaf.Next(a)))"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -82,6 +85,58 @@ func TestCallTempOrderReject(t *testing.T) {
 func mix(n int,p *int)int{return n+*p}
 `)
 			rejectProfilesWith(t, dir, "overlapping exclusive borrows in call")
+		})
+	}
+}
+
+func TestCallArgumentFaults(t *testing.T) {
+	for _, tc := range []struct{ name, setup, expr, want string }{
+		{"slice", "s:=[]int{8,9}", "s[*p]", "10\npanic\n8"},
+		{"pointer to array", "a:=[2]int{8,9};s:=&a", "s[*p]", "10\npanic\n8"},
+		{"string", "s:=\"AB\"", "int(s[*p])", "67\npanic\n65"},
+		{"narrow count", "n:=int8(-1)", "16>>(n+int8(*p))", "17\npanic\npanic"},
+		{"signed overflow", "n:=int64(-1<<63)", "int(n/(-int64(*p)))", "-9223372036854775807\n9223372036854775807\npanic"},
+		{"named", "type count int;n:=count(41)", "int(n/count(*p))", "42\n-42\npanic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", newLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func mix(v int,p *int)int{return v+*p}
+func run(initial int){
+ defer func(){if recover()!=nil{println("panic")}}()
+ p:=new(initial)
+ `+tc.setup+`
+ x:=mix(`+tc.expr+`,new(leaf.Next(p)))
+ println(x)
+}
+func main(){run(0);run(-2);run(-1)}`)
+			checkProfiles(t, dir, tc.want+"\n")
+		})
+	}
+}
+
+func TestCallArgumentReject(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"moved divisor", "c:=make(chan *int,1);c<-p;_ = mix(12/ *p,new(3),true)", "expected a live owner or borrowed parameter"},
+		{"moved index", "a:=[2]int{1,2};c:=make(chan *int,1);c<-p;_ = mix(a[*p],new(3),true)", "expected a live owner or borrowed parameter"},
+		{"conditional effect", "_ = mix(24/n,new(leaf.Next(p)),n>0&&leaf.Next(p)>0)", "runtime.panicdivide"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", newLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func mix(n int,p *int,b bool)int{if b{return n};return *p}
+func run(n int){
+ defer func(){if recover()!=nil{println("panic")}}()
+ p:=new(n)
+ _=leaf.Next(p)
+ `+tc.body+`
+}
+func main(){run(0)}`)
+			rejectProfilesWith(t, dir, tc.want)
 		})
 	}
 }

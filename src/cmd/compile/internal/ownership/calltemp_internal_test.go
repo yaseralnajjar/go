@@ -114,18 +114,25 @@ func FuzzCallTempOrder(f *testing.F) {
 		partial
 		zero
 		hidden
+		divideLoad
+		nested
+		indexCall
 		kinds
 	)
 	f.Add([]byte{snapshot, ordinary, callInit, snapshot, name})
 	f.Add([]byte{ordinary, snapshot, faultInit, division, twoCalls, callInit})
 	f.Add([]byte{callInit, partial, snapshot, ordinary, name, twoCalls})
 	f.Add([]byte{twoCalls, name, zero, hidden, snapshot})
+	f.Add([]byte{division, snapshot, indexCall, twoCalls, nested})
+	f.Add([]byte{ordinary, divideLoad, faultInit, partial})
+	f.Add([]byte{indexCall, division, ordinary})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		data = data[:min(len(data), 32)]
 		args := make(ir.Nodes, len(data))
 		// Map each argument to the slots the checker may have to
 		// extract. Some arguments contain more than one call.
 		slots := make([][]*ir.Node, len(data))
+		late := make([][]*ir.Node, len(data))
 		call := func() *ir.CallExpr {
 			n := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
 			n.SetType(typ)
@@ -162,13 +169,34 @@ func FuzzCallTempOrder(f *testing.F) {
 				slots[i] = []*ir.Node{&args[i]}
 			case division:
 				args[i] = binary(ir.ODIV, x, x)
+				late[i] = []*ir.Node{&args[i]}
+			case divideLoad:
+				p := ir.NewNameAt(pos, pkg.Lookup("p"), types.NewPtr(typ))
+				load := ir.NewStarExpr(pos, p)
+				load.SetType(typ)
+				n := binary(ir.OMOD, x, load)
+				args[i] = n
+				late[i] = []*ir.Node{&n.Y, &args[i]}
+			case nested:
+				n := binary(ir.ODIV, x, binary(ir.ODIV, x, x))
+				args[i] = n
+				late[i] = []*ir.Node{&n.Y, &args[i]}
+			case indexCall:
+				a := ir.NewNameAt(pos, pkg.Lookup("a"), types.NewArray(typ, 4))
+				n := ir.NewIndexExpr(pos, a, call())
+				n.SetType(typ)
+				args[i] = n
+				slots[i] = []*ir.Node{&n.Index}
+				late[i] = []*ir.Node{&args[i]}
 			case twoCalls:
 				n := binary(ir.OADD, call(), call())
 				args[i] = n
 				slots[i] = []*ir.Node{&n.X, &n.Y}
 			case partial:
 				// Encounter a call before failing on the right child.
-				args[i] = binary(ir.OADD, call(), binary(ir.ODIV, x, x))
+				bad := call()
+				bad.GoDefer = true
+				args[i] = binary(ir.OADD, call(), bad)
 			case zero:
 				n := ir.NewUnaryExpr(pos, ir.ONEW, ir.TypeNode(typ))
 				n.SetType(types.NewPtr(typ))
@@ -183,24 +211,34 @@ func FuzzCallTempOrder(f *testing.F) {
 		fresh := false
 		for stop < len(data) {
 			k := data[stop] % kinds
-			if k == division || k == partial || k == hidden {
+			if k == partial || k == hidden {
 				break
 			}
 			fresh = fresh || k == snapshot || k == callInit || k == faultInit || k == zero
 			stop++
 		}
-		for stop > 0 {
-			k := data[stop-1] % kinds
-			if k != name && k != snapshot && k != zero {
-				break
+		// All ordinary faults follow the last eager operation.
+		// A barrier leaves every ordinary fault in the call.
+		var delayed []*ir.Node
+		if stop == len(data) {
+			for _, s := range late {
+				delayed = append(delayed, s...)
 			}
-			stop--
+		}
+		if len(delayed) == 0 {
+			for stop > 0 {
+				if data[stop-1]%kinds != snapshot && len(slots[stop-1]) != 0 {
+					break
+				}
+				stop--
+			}
 		}
 		var want []*ir.Node
-		if fresh {
+		if fresh || len(delayed) > 0 {
 			for _, s := range slots[:stop] {
 				want = append(want, s...)
 			}
+			want = append(want, delayed...)
 		}
 		outer := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, args)
 		if got := tempOperands(fn, outer); !slices.Equal(got, want) {

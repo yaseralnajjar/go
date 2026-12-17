@@ -5,8 +5,6 @@
 package ownership
 
 import (
-	"slices"
-
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 )
@@ -106,8 +104,8 @@ func stageCallTemps(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	return append(staged, stmt)
 }
 
-// Finish each child before its parent and each argument before its
-// next sibling. If an assignment fails, no later operand has run.
+// Finish each child before its parent. A failure skips all remaining
+// operations, including the call that would consume the arguments.
 func stageTempOperands(fn *ir.Func, v ir.Node, staged ir.Nodes) ir.Nodes {
 	for _, slot := range tempOperands(fn, v) {
 		rhs := *slot
@@ -135,23 +133,14 @@ func tempOperands(fn *ir.Func, v ir.Node) []*ir.Node {
 	if call.GoDefer || call.DeferAt != nil || len(call.Init()) != 0 || !plainResults(target.Type()) {
 		return nil
 	}
-	if !slices.ContainsFunc(call.Args, func(a ir.Node) bool {
-		return a.Op() == ir.ONEW || a.Op() == ir.OADDR && len(a.Init()) != 0
-	}) {
-		return nil
-	}
-
-	var slots []*ir.Node
+	var order argumentOrder
 	var fresh bool
 	end := 0
 	for i, arg := range call.Args {
 		if init := newInitializer(fn, arg); init != nil {
 			fresh = true
-			slots = append(slots, &init.Y)
-			if directTarget(init.Y) != nil || implicitFault(init) {
-				end = len(slots)
-			} else if _, calls := valueCalls(init); len(calls) != 0 {
-				end = len(slots)
+			if order.initializer(init) {
+				end = len(order.early)
 			}
 			continue
 		}
@@ -159,26 +148,69 @@ func tempOperands(fn *ir.Func, v ir.Node) []*ir.Node {
 			fresh = true
 			continue
 		}
-		start := len(slots)
-		if !collectArgCalls(&call.Args[i], &slots) {
+		start := len(order.early)
+		if !order.collect(&call.Args[i]) {
+			// A later effect might change any ordinary operand.
+			// Keep only the previously verified eager prefix.
+			order.late = nil
 			break
 		}
-		if len(slots) != start {
-			end = len(slots)
+		if len(order.early) != start {
+			end = len(order.early)
 		}
 	}
-	if !fresh {
-		return nil
+	if len(order.late) != 0 {
+		return append(order.early, order.late...)
 	}
-	return slots[:end]
+	if fresh {
+		return order.early[:end]
+	}
+	return nil
 }
 
-// For ordinary arguments, isolate only the calls. In particular
-// f(*p+step(p), new(next(p))) still loads *p after both calls.
-// The operand checker independently verifies every pointer access.
-func collectArgCalls(slot *ir.Node, calls *[]*ir.Node) bool {
+// Go orders calls and argument initializers before ordinary arithmetic
+// and indexing. For f(42 / *p, new(step(p))) even the zero check must
+// see the value left by step. Keep the IR untouched until the order is
+// known, so a barrier can discard an incomplete plan.
+type argumentOrder struct {
+	early, late []*ir.Node
+}
+
+// new(value) has its own evaluation point. Finish any calls and
+// trapping operations inside value before the next argument. A plain
+// snapshot can stay in place if no later operation moves past it.
+func (o *argumentOrder) initializer(init *ir.AssignStmt) bool {
+	var inner argumentOrder
+	if inner.collect(&init.Y) && (len(inner.early) != 0 || len(inner.late) != 0) {
+		o.early = append(o.early, inner.early...)
+		o.early = append(o.early, inner.late...)
+		if o.early[len(o.early)-1] != &init.Y {
+			o.early = append(o.early, &init.Y)
+		}
+		return true
+	}
+	o.early = append(o.early, &init.Y)
+	if implicitFault(init) {
+		return true
+	}
+	_, calls := valueCalls(init)
+	return len(calls) != 0
+}
+
+// Reuse the statement guards for each potentially trapping operation.
+// A divisor, count or index that the guard cannot safely repeat needs
+// its own snapshot unless a child operation already produced one.
+func (o *argumentOrder) guard(slot, operand *ir.Node) {
+	if directTarget(*operand) == nil && !stableOffset(*operand) &&
+		(len(o.late) == 0 || o.late[len(o.late)-1] != operand) {
+		o.late = append(o.late, operand)
+	}
+	o.late = append(o.late, slot)
+}
+
+func (o *argumentOrder) collect(slot *ir.Node) bool {
 	v := *slot
-	if len(v.Init()) != 0 {
+	if v == nil || v.Type() == nil || len(v.Init()) != 0 {
 		return false
 	}
 	switch v.Op() {
@@ -194,10 +226,34 @@ func collectArgCalls(slot *ir.Node, calls *[]*ir.Node) bool {
 		if directTarget(c) == nil || c.GoDefer || c.DeferAt != nil || !plainResult(c.Type()) {
 			return false
 		}
-		*calls = append(*calls, slot)
+		o.early = append(o.early, slot)
+		return true
+	case ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH:
+		n := v.(*ir.BinaryExpr)
+		if !n.X.Type().IsInteger() || !o.collect(&n.X) || !o.collect(&n.Y) {
+			return false
+		}
+		if n.Y.Op() != ir.OLITERAL && (n.Op() == ir.ODIV || n.Op() == ir.OMOD || n.Y.Type().IsSigned()) {
+			o.guard(slot, &n.Y)
+		}
+		return true
+	case ir.OINDEX:
+		n := v.(*ir.IndexExpr)
+		if !scalar(v.Type()) || n.RType != nil || len(n.X.Init()) != 0 {
+			return false
+		}
+		base := n.X
+		if deref, ok := base.(*ir.StarExpr); ok && deref.Op() == ir.ODEREF && base.Type().IsArray() {
+			base = deref.X
+		}
+		if base.Op() != ir.ONAME || !(n.X.Type().IsArray() || view(n.X.Type()) || n.X.Type().IsString()) || !o.collect(&n.Index) {
+			return false
+		}
+		if n.X.Type().IsArray() && n.Index.Op() == ir.OLITERAL {
+			return true // typechecked constant subscript
+		}
+		o.guard(slot, &n.Index)
 		return true
 	}
-	return scalar(v.Type()) && eagerOperands(v, func(child *ir.Node) bool {
-		return collectArgCalls(child, calls)
-	})
+	return scalar(v.Type()) && eagerOperands(v, o.collect)
 }

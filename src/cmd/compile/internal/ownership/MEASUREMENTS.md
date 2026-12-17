@@ -5076,6 +5076,27 @@ do
 done
 ```
 
+### Guarding a divisor changed by a later call
+
+The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions with recovery handlers. Each function calls `pair(42 / *p, new(step(p)))` ten times. The helper increments the divisor. The equivalent control saves the second argument first, then loads the divisor and computes the quotient in separate statements. In a one-function sample, the [previous compiler](https://github.com/yaseralnajjar/go/commit/39a926536862d7335e2c8b3a5e2584650e31b556) emitted references to `runtime.panicdivide` for the direct form, which the ownership linker rejects. Only the control was timed with that compiler.
+
+| Compiler and arguments | Median CPU (ms) | Median elapsed (ms) | Median peak RSS (KiB) |
+| --- | ---: | ---: | ---: |
+| Before, named | 4,514 | 6,772 | 193,892 |
+| After, named | 4,492 | 7,512 | 196,924 |
+| After, direct | 4,070 | 6,681 | 174,800 |
+
+The [raw samples](testdata/bench/results/argument-faults.json) cover 15 randomized rounds after one warmup. The two named rows compare the same source. On unchanged source, median CPU time fell by 0.5% and peak RSS rose by 3,032 KiB. With the revised compiler, the direct form took 9.4% less CPU time and 22,124 KiB less peak memory than the named form. It also has fewer declarations. Other tests ran concurrently, so elapsed time includes contention. These measurements cover compilation only.
+
+Build the previous compiler under `BASE` and this one under `GOROOT`. Choose an available CPU.
+
+```sh
+cd "$GOROOT"
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --argument-faults --samples 15
+```
+
 ### Evaluating a fallible second argument
 
 The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions with ten calls apiece. Each call saves a value through `p`, then increments that value in a helper that can panic. The function has a recovery handler. The control names both temporary pointers before passing them to the function. The second form passes both directly, as in `pair(new(*p), new(step(p, fail)))`. The [previous compiler](https://github.com/yaseralnajjar/go/commit/e005eb078e4b17b8ec70042d820932894e1bc013) rejects the second form.

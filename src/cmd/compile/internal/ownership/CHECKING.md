@@ -308,7 +308,18 @@ For a direct call statement, assignment to a name or single return, the [compile
 
 The Go rule follows [walk's handling of expression lists](../walk/order.go). For `new(*p)`, the reader attaches an assignment to the argument. For an ordinary scalar argument such as `*p + step(p, false)`, only the call needs to run early. Moving the entire addition would read `*p` too soon if a later argument also changes it. The [differential tests](testdata/guards/calltemp_test.go) compare both the final results and the sequence of effects.
 
-The checker stops at a conditional expression, an unrecognized initializer or an ordinary operation that could trap. It leaves the remaining operands in place. Each failure still requires a checked exit. [Allocation tests](calltemp_linux_amd64_test.go) check the value recorded when the original owner is released, including failure in the first or second argument and in either branch of a nested call.
+For a division, remainder, signed shift or index, the placement of the operation determines when the guard runs. These two expressions have different behavior when `*p` starts at zero.
+
+```go
+func addValue(v int, q *int) int { return v + *q }
+
+addValue(42 / *p, new(step(p, false))) // step runs first, so the divisor is 1
+sumArgs(new(42 / *p), new(step(p, false))) // division fails before step
+```
+
+The checker first records calls and initializer snapshots in evaluation order. Within each initializer it finishes any potentially failing operations before starting the next argument. It then checks the remaining operations from the inside out. For example, in `a[42 / *p]` it saves the load, checks the divisor and uses the quotient to check the index. Each guard can safely repeat simple integer arithmetic. It must never repeat a call.
+
+The plan can move an ordinary guard only after examining all arguments. A conditional expression or an unknown effect cancels that part of the plan. An earlier verified sequence of calls and snapshots can still run at its original evaluation point. Every remaining failure needs a checked exit or the build fails. [Allocation tests](calltemp_linux_amd64_test.go) check the owner's value at release to detect both extra and missing effects on each path.
 
 ### Copies of local addresses
 
