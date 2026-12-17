@@ -289,6 +289,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	// The defining copy itself is the one permitted access to the root.
 	var bindings map[*ir.AssignStmt]bool
 	var path map[*ir.Name]loanSource
+	var shared sharedCopies
 	for x, uses := range g.uses {
 		alias := copies[x]
 		if view(x.Type()) {
@@ -321,7 +322,9 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 					use.loan = use.loan.relativeTo(src.place)
 				}
 				if use.root == alias.place.root {
-					alias.observe(p, use, alias.place)
+					if !shared.observe(copies, x, p) {
+						alias.observe(p, use, alias.place)
+					}
 				} else if src, ok := path[use.root]; ok {
 					src.from.observe(p, use, src.place)
 				}
@@ -343,6 +346,8 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			c.overlap = paths.conflict(x, c)
 		}
 	}
+
+	shared.resolve()
 
 	// Decide each source before its copies. A child of a borrow cannot
 	// move the allocation. It inherits the source interval.

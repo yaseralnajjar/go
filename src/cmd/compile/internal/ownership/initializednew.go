@@ -47,8 +47,11 @@ func literalInitializer(v ir.Node) *ir.CompLitExpr {
 	return lit
 }
 
-func lowerInitializedNew(fn *ir.Func) {
+func lowerInitializers(fn *ir.Func) {
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		if as, ok := stmt.(*ir.AssignListStmt); ok && borrowDecls(fn, as) {
+			return splitDecls(as)
+		}
 		return initializedNew(fn, stmt)
 	})
 }

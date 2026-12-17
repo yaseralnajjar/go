@@ -212,7 +212,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			lowerChains(fn)
 			lowerReceiveValues(fn)
 			lowerPointerBatches(fn)
-			lowerInitializedNew(fn)
+			lowerInitializers(fn)
 			lowerLocalClones(fn, privateCaps)
 			lowerReduction(&reductions, fn)
 			var plan ownerSlotPlan

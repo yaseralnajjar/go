@@ -560,14 +560,7 @@ func splitChannelDecls(fn *ir.Func) {
 			continue
 		}
 		body = append(body, fn.Body[start:i]...)
-		for j, lhs := range as.Lhs {
-			x := lhs.(*ir.Name)
-			init := ir.NewAssignStmt(x.Pos(), x, as.Rhs[j])
-			init.Def, x.Defn = true, init
-			init.SetInit(as.Init()[j : j+1 : j+1])
-			init.SetTypecheck(1)
-			body = append(body, init)
-		}
+		body = append(body, splitDecls(as)...)
 		start = i + 1
 	}
 	if start != 0 {
@@ -576,16 +569,11 @@ func splitChannelDecls(fn *ir.Func) {
 }
 
 func channelDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
-	if as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) || len(as.Init()) != len(as.Lhs) {
+	if !freshDecls(fn, as) {
 		return false
 	}
-	for i, lhs := range as.Lhs {
-		x, ok := lhs.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.Defn != as || x.Addrtaken() || x.IsClosureVar() || !x.Type().IsChan() {
-			return false
-		}
-		d, ok := as.Init()[i].(*ir.Decl)
-		if !ok || d.Op() != ir.ODCL || d.X != x {
+	for i, x := range as.Lhs {
+		if !x.Type().IsChan() {
 			return false
 		}
 		mk, ok := as.Rhs[i].(*ir.MakeExpr)

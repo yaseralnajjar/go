@@ -22,6 +22,14 @@ def source(kind):
     for i in range(1000):
         lines.extend([f"func F{i}(x int) int {{", "sum := 0"])
         for j in range(10):
+            if kind in ("separate", "parallel"):
+                lines.append(f"v{j} := x + {j}")
+                if kind == "parallel":
+                    lines.append(f"p{j}, k{j} := &v{j}, x")
+                else:
+                    lines.extend([f"p{j} := &v{j}", f"k{j} := x"])
+                lines.append(f"sum += read(p{j}) + k{j}")
+                continue
             if kind == "scalar":
                 lines.append(f"sum += x + {j}")
                 continue
@@ -78,6 +86,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--declarations", action="store_true",
+                      help="compare separate and parallel declarations of a local address and a scalar")
     mode.add_argument("--intervals", action="store_true",
                       help="compare borrowing separate fields with using disjoint subscript ranges")
     mode.add_argument("--rows", action="store_true",
@@ -97,7 +107,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.intervals:
+        if args.declarations:
+            kinds = ["separate", "parallel"]
+        elif args.intervals:
             kinds = ["two_fields", "one_field"]
         elif args.rows:
             kinds = ["fixed_rows", "variable_rows"]

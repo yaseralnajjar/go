@@ -208,6 +208,44 @@ A copy such as `q := p` can borrow a pointer to a scalar array. For example, `q[
 
 [Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. Scalar reads and [verified read-only arguments](sharedread.go) can share a live borrow. Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
 
+### Borrows in short declarations
+
+A [short declaration](declarations.go) can introduce several borrows together. The compiler checks the lifetime of each binding separately.
+
+```go
+func total() int {
+	x := new(40)
+	y := new(2)
+	a, b := x, y
+	*a, *b = *b, *a
+	return *x + *y
+}
+```
+
+Both owners are used again, so neither binding needs its own cleanup. With `a, v := x, 2` followed by `x = new(v)`, the old allocation can instead move to `a`. The [release tests](declarations_linux_amd64_test.go) check the lifetime of both allocations after a move and verify that borrowed aliases add no cleanup on return, panic or cancellation.
+
+Go evaluates the right side before assigning to any destination. The compiler checks the whole declaration before splitting it into individual bindings. Each destination must introduce a private local, and each operand must be a copy of a local or parameter, a scalar literal or a proven local address. An indexed address needs a bounds proof. An earlier binding is invisible to every subsequent operand, even when a new local shadows an outer name.
+
+The [general assignment checks](replace.go) still handle updates to existing names. The split excludes calls, conversions, hidden initializers and operations that can fail. The usual [borrow checks](reborrow.go) still reject conflicting access. This division follows [rustc's separation of loans and initialization facts](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/dataflow.rs#L18-L26). The Go compiler can use its existing control-flow analysis for each binding.
+
+### Sharing a pointer for reads
+
+```go
+func twice() int {
+	p := new(21)
+	a, b := p, p
+	total := *a + *b
+	*p = 0
+	return total
+}
+```
+
+With either `a, b := p, p` or two separate declarations, both copies can read the same allocation. The write through `p` is legal after both reads. Moving it before either outstanding read invalidates that loan.
+
+The [lifetime analysis](reborrow.go) normally prefers a move at the last use of a pointer. That decision must account for other live borrowers even when the original name never appears again. When a read-only loan crosses a second direct copy, the checker [records both copies](readcopies.go). It resolves all candidates for a source together after checking the other uses on every path. If any participant conflicts, every loan that crossed a potential move gets its original conflict back. Otherwise even the final copy borrows, leaving one cleanup with the source.
+
+This rule covers direct pointer copies. A stored alias, a write through a copy or a call with possible side effects needs a separate proof. [Tests](readcopies_test.go) exercise both last-use orders, independent sources, branches, writes on loop backedges and hidden writes. An [independent model](readcopies_internal_test.go) counts writes to the source and checks whether each read still sees the generation present at its binding.
+
 ### Copies of local addresses
 
 Each [copy of a local address](localcopy_test.go) refers to the original stack slot. For example, both pointers in this function refer to the same array element.

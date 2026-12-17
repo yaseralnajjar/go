@@ -30,7 +30,7 @@ func lowerPointerBatches(fn *ir.Func) {
 			}
 			// A single zero allocation or factory already has a direct
 			// path. Initialized new and composite literals need their
-			// own binding so lowerInitializedNew can check the stores.
+			// own binding so lowerInitializers can check the stores.
 			if len(v.Args) == 2 && v.Args[1].Op() != ir.OADDR && v.Args[1].Op() != ir.OPTRLIT {
 				return nil
 			}

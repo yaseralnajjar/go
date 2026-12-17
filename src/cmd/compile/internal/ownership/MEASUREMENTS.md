@@ -5076,6 +5076,27 @@ do
 done
 ```
 
+### Parallel declarations of local borrows
+
+The [generator](testdata/bench/measure_local_borrows.py) creates 1,000 functions with ten address and scalar pairs each. It changes only whether the pointer and scalar are bound in one declaration or two. The compiler at [bd5421cb](https://github.com/yaseralnajjar/go/commit/bd5421cb84730791b20d24f356e9194cbef8bf05) rejected the parallel form.
+
+| Compiler and binding | Median CPU (ms) | Median elapsed (ms) | Median peak RSS (KiB) |
+| --- | ---: | ---: | ---: |
+| Before, separate | 1,918 | 2,426 | 115,260 |
+| After, separate | 1,975 | 3,046 | 115,936 |
+| After, parallel | 1,905 | 2,595 | 116,144 |
+
+On the unchanged input median CPU time rose 3.0% and peak RSS rose 676 KiB. Within the revised compiler the parallel form used 3.6% less CPU time and 208 KiB more peak memory than separate declarations. The [raw samples](testdata/bench/results/parallel-declarations.json) come from 15 randomized rounds after one warmup, with memory sampled in separate runs. Other jobs ran on the host. These compilation measurements cannot establish an application speedup.
+
+Build the previous compiler under `BASE` and this compiler under `GOROOT`. Choose an available CPU.
+
+```sh
+cd "$GOROOT"
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --declarations --samples 15
+```
+
 ### Borrowing from disjoint index ranges
 
 The [compiler comparison](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten calls each. Each call takes one pointer from the first half of a four-record array and another from the second half. The two-field case also uses different fields in each record. The one-field case requires the compiler to prove that the row indices cannot coincide. The [earlier v142 compiler](https://github.com/yaseralnajjar/go/commit/e6e8f44ead51484f2f2ef7434b1d2a199e139b8a) rejects the one-field case.
@@ -5117,6 +5138,23 @@ taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_l
     "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
     --rows --samples 15
 ```
+
+### Ordinary builds with shared pointer copies
+
+The [matched ordinary compiler comparison](testdata/bench/results/ordinary-shared-copies.json) used [48 pairs per input](#matched-ordinary-compiler-builds-on-v135). All 29 ordinary objects matched stock Go 1.27.5 byte for byte. These measurements compare the entire fork with stock Go. They cannot attribute a change to a specific compiler pass.
+
+| Measure | Minimum | Median | Maximum | Higher in fork out of 29 |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed time (%) | −24.85 | −1.88 | +23.24 | 13 |
+| CPU time (%) | −4.56 | −0.77 | +8.46 | 11 |
+| Peak RSS (KiB) | +164 | +534 | +1,012 | 29 |
+| Anonymous at peak (KiB) | −80 | −8 | +206 | 12 |
+| Other at peak (KiB) | +198 | +520 | +716 | 29 |
+| Executable mapping (KiB) | −120 | −56 | +72 | 10 |
+| Writable mapping (KiB) | +4 | +8 | +12 | 29 |
+| Read-only mapping (KiB) | +184 | +504 | +760 | 29 |
+
+The median difference in peak memory was 534 KiB, with higher read-only residency on all inputs. Other tests were running on the host. The spread in elapsed time limits conclusions about speed. The memory increase remains a release issue.
 
 ### Ordinary builds with the index range analysis
 
