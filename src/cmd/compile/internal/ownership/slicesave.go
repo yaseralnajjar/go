@@ -57,6 +57,14 @@ func refreshSlot(n ir.Node, slots map[*ir.Name]*ir.Name) *ir.Name {
 	return slot
 }
 
+// One slot has one release obligation. Repeated bindings can refresh
+// the same slot at different points, including on disjoint paths.
+type sliceSaveGroup struct {
+	ir.OwnershipSliceSave
+	args    map[*ir.Name]bool
+	refresh map[ir.Node]bool
+}
+
 // Verify the actual transfers, including the guarded releases on
 // exceptional returns. Run on the lowered body and again after escape
 // analysis. The check does not consult the source checker's cleanup stack.
@@ -70,6 +78,7 @@ func verifySliceSaves(pkg *ir.Package, fn *ir.Func) bool {
 	storage := make(map[*ir.Name]*ir.Name)
 	roots := make(map[*ir.Name]*ir.Name)
 	slots := make(map[*ir.Name]*ir.Name)
+	groups := make(map[*ir.Name]*sliceSaveGroup)
 	for arg, b := range saves {
 		if arg == nil || arg.Curfn != fn || b.Owner == nil || !view(b.Owner.Type()) || b.Owner.Curfn != fn {
 			return false
@@ -88,7 +97,7 @@ func verifySliceSaves(pkg *ir.Package, fn *ir.Func) bool {
 				return false
 			}
 		}
-		if b.Record == b.Slot || !types.Identical(b.Record.Type(), b.Slot.Type()) || slots[b.Slot] != nil || owners[b.Slot] != nil || slots[b.Record] != nil {
+		if b.Record == b.Slot || !types.Identical(b.Record.Type(), b.Slot.Type()) || owners[b.Slot] != nil || slots[b.Record] != nil {
 			return false
 		}
 		if p := owners[b.Record]; p != nil && p != b.Owner {
@@ -97,6 +106,14 @@ func verifySliceSaves(pkg *ir.Package, fn *ir.Func) bool {
 		if old := storage[b.Owner]; old != nil && old != b.Record {
 			return false
 		}
+		group := groups[b.Slot]
+		if group == nil {
+			group = &sliceSaveGroup{OwnershipSliceSave: b, args: make(map[*ir.Name]bool)}
+			groups[b.Slot] = group
+		} else if group.Record != b.Record || group.Owner != b.Owner {
+			return false
+		}
+		group.args[arg] = true
 		storage[b.Owner] = b.Record
 		roots[arg], roots[b.Owner] = b.Owner, b.Owner
 		owners[b.Record] = b.Owner
@@ -119,18 +136,17 @@ func verifySliceSaves(pkg *ir.Package, fn *ir.Func) bool {
 	}
 	// Compiler-private records are never operands of ordinary expressions.
 	// The append itself refers to its record through OwnershipAppends.
-	var refresh map[*ir.Name]ir.Node
 	var invalid func(ir.Node) bool
 	invalid = func(n ir.Node) bool {
 		if slot := refreshSlot(n, slots); slot != nil {
-			if refresh == nil {
-				refresh = make(map[*ir.Name]ir.Node)
+			group := groups[slot]
+			if group.refresh == nil {
+				group.refresh = make(map[ir.Node]bool)
+			}
+			if g.forward.atomic == nil {
 				g.forward.atomic = make(map[ir.Node]bool)
 			}
-			if refresh[slot] != nil {
-				return true
-			}
-			refresh[slot] = n
+			group.refresh[n] = true
 			g.forward.atomic[n] = true
 			return false
 		}
@@ -160,13 +176,21 @@ func verifySliceSaves(pkg *ir.Package, fn *ir.Func) bool {
 	if !g.valid {
 		return false
 	}
-	for arg, b := range saves {
-		if refresh[b.Slot] != nil {
-			// A sibling save or deferred argument might still refer to
-			// the old generation. Descendants of this binding must be
-			// rebound before their first use on the next iteration.
-			if arg.AutoTemp() || a.views[arg].owner != b.Owner {
+	for _, b := range groups {
+		if b.refresh == nil {
+			if len(b.args) != 1 {
 				return false
+			}
+		} else {
+			// A separate saved slot or a deferred argument might
+			// still refer to a generation retired by this group.
+			if len(b.refresh) != len(b.args) {
+				return false
+			}
+			for arg := range b.args {
+				if arg.AutoTemp() || a.views[arg].owner != b.Owner {
+					return false
+				}
 			}
 			for other, record := range slots {
 				if other != b.Slot && record == b.Record {
@@ -179,17 +203,17 @@ func verifySliceSaves(pkg *ir.Package, fn *ir.Func) bool {
 				}
 			}
 		}
-		if !validSliceSave(pkg, g.forward, entry, arg, b, slots, roots, refresh[b.Slot]) {
+		if !validSliceSave(pkg, g.forward, entry, b, slots, roots) {
 			return false
 		}
 	}
 	return true
 }
 
-// Follow one argument at a time. Branches can skip a registration, so
+// Follow one slot at a time. Branches can skip a registration, so
 // an empty slot and an occupied slot may reach the same cleanup. Their
 // states stay distinct without enumerating combinations of other defers.
-func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, arg *ir.Name, b ir.OwnershipSliceSave, slots, roots map[*ir.Name]*ir.Name, refresh ir.Node) bool {
+func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, b *sliceSaveGroup, slots, roots map[*ir.Name]*ir.Name) bool {
 	const (
 		unset = iota
 		empty
@@ -224,34 +248,39 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, arg *ir.N
 		}
 		switch x := n.(type) {
 		case *ir.AssignListStmt:
-			if slices.Contains(x.Lhs, ir.Node(arg)) {
+			for _, lhs := range x.Lhs {
+				arg, _ := lhs.(*ir.Name)
+				if !b.args[arg] {
+					continue
+				}
 				if !arg.AutoTemp() || x.Op() != ir.OAS2 || len(x.Lhs) != len(x.Rhs) || s.phase != empty || !s.live {
 					return false
 				}
 				s.phase = captured
 			}
 		case *ir.AssignStmt:
-			switch x.X {
-			case arg:
-				if !arg.AutoTemp() {
-					if x != arg.Defn || !s.live || s.phase != empty && !(refresh != nil && s.phase == held) {
+			dst, _ := x.X.(*ir.Name)
+			switch {
+			case b.args[dst]:
+				if !dst.AutoTemp() {
+					if x != dst.Defn || !s.live || s.phase != empty && !(b.refresh != nil && s.phase == held) {
 						return false
 					}
 					s.phase = captured
 				}
-			case b.Slot:
+			case dst == b.Slot:
 				if x.Y == nil {
 					if s.phase != unset {
 						return false
 					}
 					s.phase = empty
 				} else {
-					if refresh != nil || s.phase != captured || !s.live {
+					if b.refresh != nil || s.phase != captured || !s.live {
 						return false
 					}
 					s.phase = held
 				}
-			case b.Record:
+			case dst == b.Record:
 				// A transfer is indivisible. No branch may bypass the copy or
 				// enter between it and the store that disarms the old record.
 				if s.live {
@@ -277,7 +306,7 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, arg *ir.N
 					}
 					s.live = true
 				}
-			case b.Owner:
+			case dst == b.Owner:
 				if selfAppend(x, b.Owner) {
 					call := x.Y.(*ir.CallExpr)
 					if !s.live || s.phase == captured || pkg.OwnershipAppends[call] != b.Record || s.phase == held && !call.IsDDD && !pkg.OwnershipRetainedAppends[call] {
@@ -285,7 +314,7 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, arg *ir.N
 					}
 				}
 			}
-			if dst, ok := x.X.(*ir.Name); ok && slots[dst] == b.Record && x.Y != nil {
+			if slots[dst] == b.Record && x.Y != nil {
 				if len(f.next[p]) != 1 {
 					return false
 				}
@@ -295,7 +324,7 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, arg *ir.N
 				}
 			}
 		case *ir.IfStmt:
-			if x == refresh {
+			if b.refresh[x] {
 				if s.phase != captured || !s.live {
 					return false
 				}

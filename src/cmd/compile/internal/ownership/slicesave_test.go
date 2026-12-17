@@ -167,6 +167,43 @@ func FuzzSliceSave(f *testing.F) {
 			f.Fatalf("loop %s: got %t, want %t", tc.name, got, tc.valid)
 		}
 	}
+	// A second binding of the same slot must invalidate every earlier
+	// reader after a possible growth, including the child of a dead name.
+	sibling := local("sibling", owner.Type())
+	sibling.SetAutoTemp(false)
+	next := ir.NewAssignStmt(pos, sibling, owner)
+	next.Def = true
+	sibling.Defn = next
+	refresh := func() ir.Node {
+		return ir.NewIfStmt(pos, drop(record).Cond, decode("stc"), nil)
+	}
+	ops['b'] = next
+	ops['f'] = refresh()
+	ops['a'] = ir.NewUnaryExpr(pos, ir.OCLEAR, view)
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{"vbfgra", true},  // same array when the sibling is bound
+		{"vgrabf", true},  // all old readers finish before replacement
+		{"vgbfr", false},  // child remains live
+		{"vgbfa", false},  // direct reader remains live
+		{"gbfvr", false},  // late projection from stale view
+		{"vbgr", false},   // missing refresh
+		{"vfbgr", false},  // refresh before binding
+		{"vbffgr", false}, // two refreshes
+	} {
+		body := append(ir.Nodes{bind, refresh()}, decode(tc.path)...)
+		loop := ir.NewForStmt(pos, nil, ir.NewBool(pos, true), nil, body, false)
+		makeBody(view, loop, ops['s'], ops['o'])
+		pkg.OwnershipSliceSaves[fn][sibling] = pkg.OwnershipSliceSaves[fn][view]
+		if got := verifySliceSaves(pkg, fn); got != tc.want {
+			f.Fatalf("shared slot %q: got %t, want %t", tc.path, got, tc.want)
+		}
+	}
+	delete(ops, 'a')
+	delete(ops, 'b')
+	delete(ops, 'f')
 	delete(ops, 'v')
 	for _, input := range [][3]string{
 		{"tc", "tcg", "rso"}, {"tc", "t", "rso"}, {"tc", "ct", "rso"}, {"tc", "tc", "gros"},

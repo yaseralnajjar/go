@@ -1174,7 +1174,23 @@ The first append in the loop outgrows the array and the old view reads 1. The ne
 
 The [checker](slice.go) registers an empty cleanup slot with the owner before checking the loop. A return before the declaration on a later iteration still has to release the previous array. At the declaration, a nonempty current allocation record proves that the owner has acquired new storage. The compiler releases any saved array, transfers the current record into the slot and clears the current record. If the record is empty, the headers may still share storage and the slot stays unchanged.
 
-The [verifier](slicesave.go) checks the complete conditional transfer and follows derived views through the next binding. One repeating declaration can retain storage for a given owner. Another saved reader or a deferred argument of the same owner could still need the previous generation, so the compiler rejects that combination. [Tests](loopview_test.go) exercise branches, nested loops and exceptional exits. A [worker test](worker_slice_linux_amd64_test.go) checks both cancellation and resumption after replacement.
+Several declarations inside a loop can use this slot. For example, with the same initial slice, these two views see the same write even when the append moves the owner to a new array.
+
+```go
+for range 3 {
+    old := s
+    head := s[:1]
+    s = append(s, 9)
+    head[0]++
+    println(old[0])
+}
+```
+
+The [view analysis](frameview.go) follows each reader and its projections along every path. Between the two declarations above, no append can change the backing array. If an append occurs between declarations, the later binding might retire the earlier array. In that case every earlier reader must finish before the later binding. The check includes paths through the next iteration. A separate saved argument for a deferred call or a view outside the loop can keep another array live until return. The compiler rejects mixing those saves with the reusable slot.
+
+Rust's [borrow dataflow](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/dataflow.rs#L414-L446) distinguishes the end of a loan from an operation on the borrowed storage. Here an append may change the owner's array while an earlier loan is still live. The [verifier](slicesave.go) checks each guarded transfer separately from the lifetime of each reader. It requires one cleanup per shared slot on each exit.
+
+[Tests](loopview_test.go) exercise branches, nested loops and exceptional exits. A [worker test](worker_slice_linux_amd64_test.go) checks cancellation and resumption while two views share an array.
 
 A successful append establishes a minimum length within its block. When leaving a block, the [bounds analysis](extent.go) keeps only facts that hold on entry and exit. This prevents a later truncation from restoring a stale length. [Differential tests](testdata/guards/defergrowth_test.go) compare capacities and writes to both headers under five optimization settings.
 

@@ -10,6 +10,12 @@ import "testing"
 // on a new allocation, or without any allocation at all.
 func TestLoopView(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"two saves", "for range 2{a:=s;b:=s[:];s=append(s,s...);show(a);show(b)}", "8 1\n8 1\n16 1\n16 1\n"},
+		{"same generation", "for range 3{a:=s;b:=s[:2];c:=s[:1:1];s=append(s,9);s[0]++;b[0]++;show(a);show(c)}", "8 2\n1 2\n9 4\n1 4\n10 6\n1 6\n"},
+		{"last use", "for range 2{a:=s;s=append(s,s...);s[0]++;show(a);b:=s;s=append(s,s...);s[0]++;show(b)}", "8 1\n16 2\n32 3\n64 4\n"},
+		{"alternating", "for i:=range 3{if i%2==0{a:=s;s=append(s,s...);show(a)}else{b:=s[:1];s=append(s,s...);show(b)};s[0]++}", "8 1\n1 2\n32 3\n"},
+		{"nested reader", "for range 2{a:=s;b:=s[:1];v:=b[:];for range 2{s=append(s,s...);s[0]++;show(v)};show(a)}", "1 1\n1 1\n8 1\n1 3\n1 3\n32 3\n"},
+		{"early return between saves", "for i:=range 2{a:=s;s=append(s,s...);show(a);if i==1{return};b:=s;s=append(s,9);show(b)}", "8 1\n16 1\n17 1\n"},
 		{"return before binding", "for i:=range 3{if i==2{return};v:=s;s=append(s,s...);s[0]++;show(v)}", "8 1\n16 2\n"},
 		{"panic before binding", "defer func(){recover()}();for i:=range 3{if i==2{panic(1)};v:=s;s=append(s,s...);s[0]++;show(v)}", "8 1\n16 2\n"},
 		{"shared then split", "for range 3{v:=s;s=append(s,9);s[0]++;show(v)}", "8 1\n9 3\n10 4\n"},
@@ -38,11 +44,15 @@ func main(){
 	}
 }
 
-// A release slot used by a loop cannot also protect an older reader
-// such as a sibling view, a deferred argument or a captured element.
+// Replacing a slot can invalidate a reader of a previous generation,
+// including one that reaches its last use only on a loop backedge.
 func TestLoopViewReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"two saves", "for range 2{a:=s;b:=s[:];s=append(s,s...);show(a);show(b)}"},
+		{"overlap", "for range 2{a:=s;s=append(s,s...);b:=s;s=append(s,s...);show(a);show(b)}"},
+		{"derived overlap", "for range 2{a:=s;v:=a[:1];s=append(s,s...);b:=s;s=append(s,s...);show(v);show(b)}"},
+		{"later projection", "for range 2{a:=s;s=append(s,s...);b:=s;s=append(s,s...);v:=a[:1];show(v);show(b)}"},
+		{"branch overlap", "for i:=range 2{a:=s;if i==1{s=append(s,s...)};b:=s;s=append(s,s...);show(b);show(a)}"},
+		{"loop overlap", "for range 2{a:=s;for range 2{b:=s;s=append(s,s...);show(b);show(a)}}"},
 		{"outer view", "a:=s;for range 2{b:=s;s=append(s,s...);show(b)};show(a)"},
 		{"outer defer", "defer show(s);for range 2{v:=s;s=append(s,s...);show(v)}"},
 		{"defer view", "for range 2{v:=s;defer show(v);s=append(s,s...);show(v)}"},

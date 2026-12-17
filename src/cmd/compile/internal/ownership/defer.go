@@ -121,7 +121,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 				c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(arg.Pos(), tmp, nil)))
 			}
 			if root := c.sliceArgs[i]; root != nil {
-				c.deferMarks.Append(c.retainSlice(tmp, root, c.growing[root], false)...)
+				c.deferMarks.Append(c.retainSlice(tmp, root, c.growing[root], nil)...)
 				delete(c.sliceArgs, i)
 			}
 			values.Append(arg)
@@ -188,13 +188,10 @@ func (c *checker) pinDeferred(i int, arg ir.Node, l loan) {
 	}
 }
 
-// retainSlice transfers just the release obligation. The saved argument
-// still sees writes to the original array until append exceeds capacity.
-// With an empty record, growth must copy even if the allocator could
-// extend the array in place. More readers of the same generation save
-// empty records, so exactly one exit slot owns each allocation.
-func (c *checker) retainSlice(arg, p, record *ir.Name, repeated bool) ir.Nodes {
-	pos := arg.Pos()
+// A loop registers its slot before checking any of its bindings.
+// A one-time capture needs a private slot only at the capture site.
+func (c *checker) newSliceSave(p, record *ir.Name) *ir.Name {
+	pos := p.Pos()
 	saved := typecheck.TempAt(pos, c.fn, record.Type())
 	saved.SetNonMergeable(true)
 	c.deferInit.Append(typecheck.Stmt(ir.NewAssignStmt(pos, saved, nil)))
@@ -205,6 +202,20 @@ func (c *checker) retainSlice(arg, p, record *ir.Name, repeated bool) ir.Nodes {
 		c.retainedSlices = make(map[*ir.Name]bool)
 	}
 	c.retainedSlices[p] = true
+	return saved
+}
+
+// retainSlice transfers just the release obligation. The saved argument
+// still sees writes to the original array until append exceeds capacity.
+// With an empty record, growth must copy even if the allocator could
+// extend the array in place. Readers of the same generation leave
+// the first release obligation in place. Only loop bindings share a slot.
+func (c *checker) retainSlice(arg, p, record, slot *ir.Name) ir.Nodes {
+	pos := arg.Pos()
+	saved := slot
+	if saved == nil {
+		saved = c.newSliceSave(p, record)
+	}
 	pkg := typecheck.Target
 	if pkg.OwnershipSliceSaves == nil {
 		pkg.OwnershipSliceSaves = make(map[*ir.Func]map[*ir.Name]ir.OwnershipSliceSave)
@@ -214,7 +225,7 @@ func (c *checker) retainSlice(arg, p, record *ir.Name, repeated bool) ir.Nodes {
 	}
 	pkg.OwnershipSliceSaves[c.fn][arg] = ir.OwnershipSliceSave{Owner: p, Record: record, Slot: saved}
 	transfer := ir.Nodes{typecheck.Stmt(ir.NewAssignStmt(pos, saved, record)), typecheck.Stmt(ir.NewAssignStmt(pos, record, nil))}
-	if !repeated {
+	if slot == nil {
 		return transfer
 	}
 	// The old and new headers may still share a backing array. Only

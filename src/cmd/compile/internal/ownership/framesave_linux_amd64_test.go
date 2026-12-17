@@ -33,6 +33,10 @@ func TestFrameSliceSaveTrace(t *testing.T) {
 		{"keep shared", "s:=leaf.New();s[0]=1;for range 3{v:=s;s=append(s,0);show(v)}", "1 2 write -1 write write -2", []int{131072, 172032}},
 		{"skip rebind", "s:=leaf.New();s[0]=1;for i:=range 3{if i==1{continue};v:=s;s=append(s,s...);show(v)}", "1 2 write -1 3 write -2 -3", []int{131072, 327680, 647168}},
 		{"recover after refresh", "defer func(){recover()}();s:=leaf.New();s[0]=1;for i:=range 3{v:=s;s=append(s,s...);show(v);if i==1{panic(1)}}", "1 2 write -1 3 write -2 -3", []int{131072, 327680, 647168}},
+		{"sibling views", "s:=leaf.New();s[0]=1;for range 2{a:=s;b:=s[:1];s=append(s,s...);show(a);show(b)}", "1 2 write write -1 3 write write -2 -3", []int{131072, 327680, 647168}},
+		{"last reader", "s:=leaf.New();s[0]=1;for range 1{a:=s;s=append(s,s...);show(a);b:=s;s=append(s,s...);show(b)}", "1 2 write -1 3 write -2 -3", []int{131072, 327680, 647168}},
+		{"alternating readers", "s:=leaf.New();s[0]=1;for i:=range 3{if i==1{a:=s;s=append(s,0);show(a)}else{b:=s;s=append(s,0);show(b)}}", "1 2 write -1 write write -2", []int{131072, 172032}},
+		{"panic between readers", "defer func(){recover()}();s:=leaf.New();s[0]=1;for i:=range 2{a:=s;s=append(s,s...);show(a);if i==0{panic(1)};b:=s;s=append(s,s...);show(b)}", "1 2 write -1 -2", []int{131072, 327680}},
 		{"successive", "s:=leaf.New();s[0]=1;defer show(s);s=append(s,s...);defer show(s);s=append(s,s...);s[0]=2", "1 2 3 write write -2 -1 -3", []int{131072, 327680, 647168}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

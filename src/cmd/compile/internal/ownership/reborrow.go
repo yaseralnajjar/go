@@ -401,13 +401,11 @@ func (c *checker) saveAcrossGrowth(def *ir.AssignStmt, x, root *ir.Name, repeate
 	c.savedViews[def] = root
 	if repeated {
 		if c.loopViews == nil {
-			c.loopViews = make(map[*ir.Name]*loopView)
+			c.loopViews = make(map[*ir.Name]*ir.Name)
 		}
-		if c.loopViews[root] != nil {
-			reject(root, "cannot retain multiple loop views of the same slice across growth")
-			return false
-		}
-		c.loopViews[root] = &loopView{arg: x}
+		// Reserve one release slot when the owner is initialized.
+		// validViewFlow checks each reader before allowing reuse.
+		c.loopViews[root] = nil
 	}
 	return true
 }

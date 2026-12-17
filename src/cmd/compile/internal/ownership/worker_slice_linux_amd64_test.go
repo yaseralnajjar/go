@@ -394,9 +394,11 @@ func TestLoopViewWorker(t *testing.T) {
 	first := make([]byte, size)
 	second := append(first, first...)
 	third := append(second, second...)
-	for _, tc := range []struct{ name, driver string }{
-		{"cancel", ""},
-		{"resume", "if <-ch!=42{return}"},
+	for _, tc := range []struct{ name, bind, send, first, driver string }{
+		{"cancel", "v:=b[:1]", "int(v[0])+1", "41", ""},
+		{"resume", "v:=b[:1]", "int(v[0])+1", "41", "if <-ch!=42{return}"},
+		{"cancel siblings", "v:=b[:1];w:=b", "int(v[0])+int(w[0])", "80", ""},
+		{"resume siblings", "v:=b[:1];w:=b", "int(v[0])+int(w[0])", "80", "if <-ch!=82{return}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -410,17 +412,17 @@ func worker(ch chan int){
  b:=leaf.Full()
  b[0]=40
  for range 2{
-  v:=b[:1]
+  `+tc.bind+`
   b=append(b,b...)
   b[0]++
   ch<-len(b)
-  select{case ch<-int(v[0])+1:case <-ch:}
+  select{case ch<-`+tc.send+`:case <-ch:}
  }
 }
 func main(){
  ch:=make(chan int)
  go worker(ch)
- if <-ch!=262144|| <-ch!=41|| <-ch!=524288{return}
+ if <-ch!=262144|| <-ch!=`+tc.first+`|| <-ch!=524288{return}
  `+tc.driver+`
  println("pass")
 }`)

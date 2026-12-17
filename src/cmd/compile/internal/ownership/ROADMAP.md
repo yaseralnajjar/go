@@ -6,7 +6,7 @@
 
 Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
 
-| Area | Available in v135 | Required for wider use |
+| Area | Available in v136 | Required for wider use |
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
@@ -85,6 +85,12 @@ The [Linux CI run for v116](https://github.com/yaseralnajjar/go/actions/runs/498
 The [Linux CI run for v125](https://github.com/yaseralnajjar/go/actions/runs/49901157678) on [58070ce5](https://github.com/yaseralnajjar/go/commit/58070ce503755c7ee48d64b075245bff1f17627b) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
 
 The [Linux CI run for v132](https://github.com/yaseralnajjar/go/actions/runs/49921775027) on [a1a2992c](https://github.com/yaseralnajjar/go/commit/a1a2992cc060da966063508d2d0263c2f82c15ef) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+The [Linux CI run for v135](https://github.com/yaseralnajjar/go/actions/runs/49938635991) on [71056d46](https://github.com/yaseralnajjar/go/commit/71056d468bf82bdecdbe8a65d58412ade784b631) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+**Ownership archive v136.** Several [slice views in a loop](CHECKING.md#binding-a-view-on-each-iteration) can share a release slot. The compiler follows each view and its descendants across growth, including paths through a later iteration. The [lowered code check](slicesave.go) verifies every binding and the common release. [Worker tests](worker_slice_linux_amd64_test.go) cover resumption and cancellation with two live readers.
+
+Both compiler profiles passed 11,728 tests and subtests without skips. The [growth tests](testdata/guards/defergrowth_test.go) compared 972 loop cases against ordinary Go under five compiler configurations. FuzzSliceSave and FuzzFlowGrowth each ran 500,000 inputs. All 230 compatibility workloads passed at all four AMD64 levels. All 920 ordinary binaries matched Go 1.27.5. The compatibility reports matched v135 byte for byte. The [dependency suite](testdata/compat/linux-amd64-v135-results.json) accepted 176 of 177 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v135.** A [view declared inside a loop](CHECKING.md#binding-a-view-on-each-iteration) can keep the previous array live across append. The compiler records the release before checking the loop so an exit before a later binding also discharges the earlier obligation. [Mapping traces](framesave_linux_amd64_test.go) cover shared arrays, replacement, skipped iterations, early returns and recovery. [Worker traces](worker_slice_linux_amd64_test.go) check resumption and cancellation.
 

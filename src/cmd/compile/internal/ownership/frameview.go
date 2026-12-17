@@ -248,9 +248,11 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 		at       *flowPoint
 		dynamic  bool // owner may have acquired replaceable storage
 		stable   bool // first view refers to stack or retained storage
+		grew     bool // append may have separated the first view from the owner
 		released bool // an earlier cleanup retired this owner
 		live     bool
 	}
+	save := a.saves[b.first]
 	startsDynamic := a.owners[b.owner].def != nil
 	work := []state{{at: entry, dynamic: startsDynamic}}
 	seen := make(map[state]bool)
@@ -290,11 +292,17 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 			return false
 		case p.grow == b.owner:
 			s.dynamic = true
+			s.grew = save.Slot != nil
 			s.live = s.live && s.stable
 		case binds(b.first):
-			save := a.saves[b.first]
+			s.grew = false
 			retained := save.Owner == b.owner && save.Record != nil && save.Record == a.storage[b.owner]
 			s.stable, s.live = !s.dynamic || retained, v == b.first
+		case s.grew && p.def != nil && a.saves[p.def].Slot == save.Slot:
+			// Another binding can replace this slot after growth. A
+			// previous reader (including a derived view) must be dead.
+			// Without growth both headers still share the same array.
+			s.live = false
 		case binds(v):
 			s.live = true
 		}

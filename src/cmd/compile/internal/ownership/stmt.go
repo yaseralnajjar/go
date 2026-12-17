@@ -201,9 +201,9 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			} else {
 				expanded = append(expanded, list[startList:i+1]...)
 				if len(c.loops) == 0 {
-					expanded = append(expanded, c.retainSlice(dst, root, c.growing[root], false)...)
-				} else if v := c.loopViews[root]; v != nil && v.arg == dst && len(v.refresh) != 0 {
-					expanded = append(expanded, v.refresh...)
+					expanded = append(expanded, c.retainSlice(dst, root, c.growing[root], nil)...)
+				} else if slot := c.loopViews[root]; slot != nil {
+					expanded = append(expanded, c.retainSlice(dst, root, c.growing[root], slot)...)
 				} else {
 					reject(as, "missing release slot for a repeated slice view")
 				}

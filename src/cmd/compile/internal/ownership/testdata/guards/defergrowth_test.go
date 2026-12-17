@@ -69,11 +69,18 @@ func TestLoopViewGrowth(t *testing.T) {
 	for _, elem := range []string{"byte", "int32", "int"} {
 		for _, start := range []string{"var s []" + elem, "s:=[]" + elem + "{1}", "s:=make([]" + elem + ",0,2)"} {
 			for _, before := range []string{"", "s=append(s,2);", "if i==2{continue};"} {
-				for _, view := range []string{"v:=s", "v:=s[:1]", "w:=s;v:=w[:1:1]"} {
+				for _, form := range []struct{ bind, after string }{
+					{"v:=s", ""},
+					{"v:=s[:1]", ""},
+					{"w:=s;v:=w[:1:1]", ""},
+					{"w:=s;v:=s[:1]", "w[0]++;print(w[0]);"},
+					{"w:=s;u:=w[:1];v:=s", "u[0]++;print(u[0]);"},
+					{"w:=s;s=append(s,3);print(w[0]);v:=s", ""},
+				} {
 					for _, grow := range []string{"s=append(s,1)", "s=append(s,s...)", "s=s[:0];s=append(s,7)"} {
 						for _, read := range []string{"print(v[0])", "print(len(v),cap(v),v[0],cap(s))"} {
 							id := len(cases)
-							body := start + ";s=append(s,1);for i:=range 6{_ = i;if len(s)==0{return};" + before + view + ";" + grow + ";if len(v)==0||len(s)==0{return};s[0]++;" + read + ";v[0]++;print(s[0])}"
+							body := start + ";s=append(s,1);for i:=range 6{_ = i;if len(s)==0{return};" + before + form.bind + ";" + grow + ";" + form.after + "if len(v)==0||len(s)==0{return};s[0]++;" + read + ";v[0]++;print(s[0])}"
 							cases = append(cases, body)
 							fmt.Fprintf(&src, "//go:noinline\nfunc f%d(){%s}\n", id, body)
 							fmt.Fprintf(&main, "f%d();println()\n", id)
