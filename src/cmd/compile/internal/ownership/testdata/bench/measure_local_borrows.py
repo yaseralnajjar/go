@@ -17,7 +17,7 @@ from measure import execute
 
 def source(kind):
     lines = ["package scale", "func read(p *int) int { return *p }"]
-    if kind in ("fixed_rows", "variable_rows"):
+    if kind in ("fixed_rows", "variable_rows", "two_fields", "one_field"):
         lines.append("func add(p,q *int) int { *p += *q; return *p }")
     for i in range(1000):
         lines.extend([f"func F{i}(x int) int {{", "sum := 0"])
@@ -25,14 +25,21 @@ def source(kind):
             if kind == "scalar":
                 lines.append(f"sum += x + {j}")
                 continue
-            if kind in ("fixed_rows", "variable_rows"):
-                # Both programs update independent fields. Only the
-                # subscripts selecting the two rows change.
-                first, second = ("0", "1") if kind == "fixed_rows" else (f"i{j}", f"k{j}")
-                lines.extend([f"var rows{j} [2]struct{{a,b int}}", f"i{j},k{j} := x&1,(x>>1)&1",
+            if kind in ("fixed_rows", "variable_rows", "two_fields", "one_field"):
+                # --rows varies only the two subscripts. --intervals
+                # keeps both subscripts and changes the second field.
+                first, second = f"i{j}", f"k{j}"
+                count, upper, field = 2, "(x>>1)&1", "b"
+                if kind == "fixed_rows":
+                    first, second = "0", "1"
+                elif kind in ("two_fields", "one_field"):
+                    count, upper = 4, "2+((x>>1)&1)"
+                    if kind == "one_field":
+                        field = "a"
+                lines.extend([f"var rows{j} [{count}]struct{{a,b int}}", f"i{j},k{j} := x&1,{upper}",
                               f"p{j} := &rows{j}[{first}]", f"q{j} := &rows{j}[{second}]",
-                              f"p{j}.a = x+i{j}", f"q{j}.b = x+k{j}",
-                              f"a{j} := &p{j}.a", f"b{j} := &q{j}.b",
+                              f"p{j}.a = x+i{j}", f"q{j}.{field} = x+k{j}",
+                              f"a{j} := &p{j}.a", f"b{j} := &q{j}.{field}",
                               f"sum += add(a{j}, b{j})"])
                 continue
             if kind in ("stable", "reassigned"):
@@ -71,6 +78,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--intervals", action="store_true",
+                      help="compare borrowing separate fields with using disjoint subscript ranges")
     mode.add_argument("--rows", action="store_true",
                       help="compare separate fields at fixed and variable array indices")
     mode.add_argument("--indices", action="store_true",
@@ -88,7 +97,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.rows:
+        if args.intervals:
+            kinds = ["two_fields", "one_field"]
+        elif args.rows:
             kinds = ["fixed_rows", "variable_rows"]
         elif args.indices:
             kinds = ["stable", "reassigned"]

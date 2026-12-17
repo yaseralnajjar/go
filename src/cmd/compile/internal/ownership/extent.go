@@ -635,8 +635,14 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 // another view can be shorter. A range snapshots the original length,
 // so an index does not by itself prove a bound on a resliced header.
 func (c *checker) indexFacts(fn *ir.Func) {
-	var writes ir.ReassignOracle
-	ready := false
+	var writes *ir.ReassignOracle
+	oracle := func() *ir.ReassignOracle {
+		if writes == nil {
+			writes = new(ir.ReassignOracle)
+			writes.Init(fn)
+		}
+		return writes
+	}
 	// Snapshot mutable string headers before taking apart if and
 	// loop initializers. A header assignment can temporarily be absent
 	// from fn.Body while we check a later condition.
@@ -644,11 +650,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 		if x.IsClosureVar() || !x.Type().IsString() {
 			continue
 		}
-		if !ready {
-			writes.Init(fn)
-			ready = true
-		}
-		if writes.Reassigned(x) {
+		if oracle().Reassigned(x) {
 			if c.cursors == nil {
 				c.cursors = make(map[*ir.Name]bool)
 			}
@@ -656,6 +658,11 @@ func (c *checker) indexFacts(fn *ir.Func) {
 		}
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
+		if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X.Type().IsArray() && smallAggregate(at.X.Type()) {
+			if x, ok := at.Index.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == fn && !x.AutoTemp() && !x.IsClosureVar() {
+				c.recordStackIndex(x, oracle())
+			}
+		}
 		if x := prefixTarget(n); x != nil {
 			if c.resliced == nil {
 				c.resliced = make(map[*ir.Name]bool)
@@ -680,16 +687,13 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			return
 		}
 		if c.rangeBounds == nil {
-			if !ready {
-				writes.Init(fn)
-			}
 			c.rangeBounds = make(map[*ir.Name]ir.Node)
 		}
 		if x != nil && (x.Type().IsString() || x.Type().IsInteger()) &&
-			(x.Addrtaken() || x.Curfn != fn || x.IsClosureVar() || writes.Reassigned(x)) {
+			(x.Addrtaken() || x.Curfn != fn || x.IsClosureVar() || oracle().Reassigned(x)) {
 			return
 		}
-		if !writes.Reassigned(key) {
+		if !oracle().Reassigned(key) {
 			c.rangeBounds[key] = source
 		}
 	})

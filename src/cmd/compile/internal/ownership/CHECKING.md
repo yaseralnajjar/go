@@ -276,6 +276,27 @@ The [call check](stackcells.go) compares all possible byte ranges for each pair 
 
 The [rustc place conflict analysis](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs#L1-L36) also examines later field selections when two array indices might coincide. The [byte model](stackcells_internal_test.go) checks the range comparison independently, and [generated programs](testdata/guards/stackcells_test.go) compare writes through saved pointers with ordinary Go.
 
+### Borrowing from separate parts of an array
+
+A call can update one element using a second element of the same local array when the compiler can prove the two indices lie in separate ranges. Using `add` from the previous example, the first index below is zero or one, and the second is two or three.
+
+```go
+func transfer(n, m int) int {
+	var x [4]int
+	i, j := n&1, 2+(m&1)
+	x[i] = 40
+	x[j] = 2
+	add(&x[i], &x[j])
+	return x[i]
+}
+```
+
+With `j := 1 + (m & 1)`, both indices could select element one. The compiler rejects the overlapping call. Proving that each index is in bounds alone would be insufficient.
+
+The [index analysis](extent.go) records the range of a local index with a single definition before the checker rewrites statement lists. A later assignment, a write inside a closure or taking the address of the index prevents this refinement. The [argument check](stackcells.go) uses the range to narrow the set of possible bytes for a synchronous call, including through a copied pointer. Array bounds and the lifetime of the containing storage are still checked separately.
+
+The [matrix tests](testdata/guards/localcopy_test.go) compare the compiler's decisions with explicit sets of possible indices. The [byte model](stackcells_internal_test.go) checks fields in padded records and the final byte of a 128-byte object.
+
 ### Reassigning an array index
 
 The compiler can prove that an index is valid at the point where Go evaluates it. In this example, changing `i` does not change `p`. Both array accesses are in bounds for every input, including negative values.

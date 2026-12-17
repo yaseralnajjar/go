@@ -710,6 +710,7 @@ type checker struct {
 	ownerSlots   *ownerSlotPlan
 	factoryCalls []*ir.CallExpr
 	localBorrows map[*ir.Name]ir.OwnershipLocalBorrow
+	stackIndices map[*ir.Name]stackIndex
 	reborrows    map[*ir.Name]loan
 	joined       map[*ir.Name]*joinedLoan
 	entryLoans   []entryBinding

@@ -6,6 +6,8 @@ Measurements refer to the revision identified by each linked result file. Older 
 
 ## Whole process and build costs
 
+The [index range comparison](#borrowing-from-disjoint-index-ranges) compares accesses to the same field and separate fields in disjoint array regions.
+
 The [variable field comparison](#borrowing-fields-at-variable-indices-on-v142) measures the cost of compiling 10,000 calls with two borrowed fields each.
 
 The [basic block comparison](#sharing-index-checks-within-basic-blocks) measures how compiler allocations change when definitions and uses are far apart.
@@ -5074,6 +5076,27 @@ do
 done
 ```
 
+### Borrowing from disjoint index ranges
+
+The [compiler comparison](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten calls each. Each call takes one pointer from the first half of a four-record array and another from the second half. The two-field case also uses different fields in each record. The one-field case requires the compiler to prove that the row indices cannot coincide. The [earlier v142 compiler](https://github.com/yaseralnajjar/go/commit/e6e8f44ead51484f2f2ef7434b1d2a199e139b8a) rejects the one-field case.
+
+| Compiler and workload | Median CPU (ms) | Median elapsed (ms) | Median peak RSS (KiB) |
+| --- | ---: | ---: | ---: |
+| Before, two fields | 5,383 | 6,427 | 306,468 |
+| After, two fields | 5,302 | 6,641 | 305,064 |
+| After, one field | 5,401 | 6,502 | 289,372 |
+
+On the revised compiler, the one-field case used 1.9% more CPU time and 5.1% less peak resident memory than the two-field case. The [15 samples per configuration](testdata/bench/results/index-intervals.json) followed a warmup. The script shuffled the order each round and sampled memory in separate invocations. Other tests ran concurrently. This measures compilation, including code generation. It cannot isolate time spent in the analysis or establish a change in application performance.
+
+To reproduce, build the earlier v142 compiler under `BASE` and the revised compiler under `GOROOT`. Choose an available CPU.
+
+```sh
+cd "$GOROOT"
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --intervals --samples 15
+```
+
 ### Borrowing fields at variable indices on v142
 
 The [compiler benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten calls each. Each call updates the first field of one record using the second field of another selection from the same array. Both versions compute two masked indices, create two record pointers and pass pointers to their fields. Only the subscripts differ. The fixed case uses rows zero and one. The variable case can select the same row twice. The v141 compiler rejects the latter call because it cannot prove that the fields are separate.
@@ -5094,6 +5117,23 @@ taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_l
     "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
     --rows --samples 15
 ```
+
+### Ordinary builds with the index range analysis
+
+The [ordinary compiler comparison](testdata/bench/results/ordinary-index-intervals.json) used the [same procedure](#matched-ordinary-compiler-builds-on-v135) as the earlier v142 run. For each measure and input, 48 pairs alternated which compiler ran first. All 29 ordinary objects matched stock Go 1.27.5 byte for byte.
+
+| Measure | Minimum | Median | Maximum | Higher in fork out of 29 |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed time (%) | −8.65 | −3.12 | +8.53 | 10 |
+| CPU time (%) | −7.90 | −2.06 | +5.32 | 8 |
+| Peak RSS (KiB) | +182 | +416 | +692 | 29 |
+| Anonymous at peak (KiB) | −48 | −4 | +50 | 10 |
+| Other at peak (KiB) | +188 | +436 | +696 | 29 |
+| Executable mapping (KiB) | −156 | −60 | +4 | 6 |
+| Writable mapping (KiB) | −68 | −64 | −62 | 0 |
+| Read-only mapping (KiB) | +308 | +500 | +820 | 29 |
+
+The measurements compare the entire fork against stock. The direction of the median CPU change differs from the [earlier run](#matched-ordinary-compiler-builds-on-v142). Concurrent tests varied the load on the host, so neither run establishes a consistent speedup. Peak memory increased on every input in this run. Separate mapping samples also showed more read-only pages on every input.
 
 ### Matched ordinary compiler builds on v142
 

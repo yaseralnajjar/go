@@ -27,8 +27,10 @@ func FuzzStackCells(f *testing.F) {
 	f.Add([]byte{0, 63, 1, 63, 0, 127, 0, 0, 0, 0})
 	f.Add([]byte{0, 127, 0, 127, 0, 0, 0, 127, 0, 0})
 	f.Add([]byte{3, 5, 4, 2, 3, 1, 8, 2, 0, 6})
+	f.Add([]byte{0, 15, 7, 3, 1, 0, 0, 0, 15, 7, 3, 1, 0, 2})
+	f.Add([]byte{0, 63, 63, 0, 1, 1, 0, 127, 0, 0, 0, 0, 0, 0})
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) != 10 {
+		if len(data) != 10 && len(data) != 14 {
 			return
 		}
 		model := func(v []byte) (stackCells, [128]bool) {
@@ -41,20 +43,30 @@ func FuzzStackCells(f *testing.F) {
 			if count == 1 && v[0]&128 != 0 {
 				slot = ir.OwnershipSlotBorrow{Root: x, Lo: int64(start + offset), Hi: int64(start + offset + width)}
 			}
-			var bytes [128]bool
-			for k := range count {
-				for j := range width {
-					bytes[start+k*step+offset+j] = true
-				}
-			}
 			cells := slotCells(slot, int64(width))
 			if cells.stride == 0 {
 				t.Fatal("lost a valid slot")
 			}
+			lo, hi := 0, count-1
+			if len(v) == 7 {
+				lo = int(v[5]) % count
+				hi = lo + int(v[6])%(count-lo)
+				if cells.restrict(stackIndex{0, uint8(count)}) != cells || cells.restrict(stackIndex{1, 0}) != cells {
+					t.Fatalf("invalid bound narrowed %+v", cells)
+				}
+				cells = cells.restrict(stackIndex{uint8(lo), uint8(hi)})
+			}
+			var bytes [128]bool
+			for k := lo; k <= hi; k++ {
+				for j := range width {
+					bytes[start+k*step+offset+j] = true
+				}
+			}
 			return cells, bytes
 		}
-		a, left := model(data[:5])
-		b, right := model(data[5:])
+		mid := len(data) / 2
+		a, left := model(data[:mid])
+		b, right := model(data[mid:])
 		want := true
 		for j := range left {
 			if left[j] && right[j] {

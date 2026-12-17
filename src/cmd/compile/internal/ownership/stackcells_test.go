@@ -12,6 +12,7 @@ import "example.org/check/leaf"
 type pair struct{a,b int}
 type row struct{ pad byte; v pair; tail int }
 type table struct{ pad int; rows [2]row }
+func addByte(a,b *byte)int{*a+=*b;return int(*a)}
 func sum(a,b *int)int{return leaf.Sum(a,b)}
 func update[T ~int](a,b *T)int{*a+=*b;return int(*a)}
 func both(a *pair,b *int)int{a.a+=*b;return a.a}
@@ -25,6 +26,13 @@ func run(n,m int)int{
 
 func TestStackCells(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"last half", "var y [128]byte;k:=n&63;l:=64+(m&63);p:=&y[k];q:=&y[l];*p=40;*q=2;return addByte(p,q)"},
+		{"copied array pointer", "var y [4]int;k:=2+(m&1);p:=&y;q:=p;r:=&q[i];*r=40;p[k]=2;return leaf.Update(r,&p[k])"},
+		{"separate halves", "var y [4]int;k:=2+(m&1);y[i]=40;y[k]=2;return leaf.Update(&y[i],&y[k])"},
+		{"separate copies", "var y [4]int;k:=(m&1)+2;a:=&y[i];b:=&y[k];p:=a;q:=b;*p=40;*q=2;return leaf.Update(p,q)"},
+		{"separate rows", "var y [4]row;k:=2+(m&1);p:=&y[i];q:=&y[k];p.tail=40;q.tail=2;return update(&p.tail,&q.tail)"},
+		{"fixed outside", "var y [4]int;y[i]=40;y[2]=2;return leaf.Update(&y[i],&y[2])"},
+		{"unsigned halves", "var y [4]int;a:=uint8(n)&1;b:=uint8(m)&1+2;y[a]=40;y[b]=2;return update(&y[a],&y[b])"},
 		{"direct", "x[i].a=40;x[j].b=2;return leaf.Update(&x[i].a,&x[j].b)"},
 		{"saved", "a:=&x[i].a;b:=&x[j].b;*a=40;*b=2;return leaf.Update(a,b)"},
 		{"copied", "p:=&x[i];q:=&x[j];a:=&p.a;b:=&q.b;r:=a;s:=b;*r=40;*s=2;return leaf.Update(r,s)"},
@@ -48,7 +56,6 @@ func TestStackCells(t *testing.T) {
 			write(t, dir, "leaf/leaf.go", scalarAccess)
 			write(t, dir, "main.go", cellProgram+tc.body+`
 }
-func addByte(a,b *byte)int{*a+=*b;return int(*a)}
 func main(){if run(0,0)==42&&run(0,1)==42&&run(-1,0)==42&&run(1,1)==42{println("ok")}}
 `)
 			checkProfiles(t, dir, "ok\n")
@@ -60,6 +67,16 @@ func TestStackCellsReject(t *testing.T) {
 	const overlap = "overlapping exclusive borrows in call"
 	const bound = "local pointer borrow requires a stable field or array element"
 	for _, tc := range []struct{ name, body, want string }{
+		{"last half overlap", "var y [128]byte;k:=n&63;l:=63+(m&63);p:=&y[k];q:=&y[l];return addByte(p,q)", overlap},
+		{"range overwrite", "var y [4]int;k:=2+(m&1);for i=range 4{};return leaf.Update(&y[i],&y[k])", overlap},
+		{"initializer overwrite", "var y [4]int;k:=2+(m&1);if i=2;n==0{return 0};return leaf.Update(&y[i],&y[k])", overlap},
+		{"tuple overwrite", "var y [4]int;k:=2+(m&1);_,i=0,k;return leaf.Update(&y[i],&y[k])", overlap},
+		{"closure overwrite", "var y [4]int;k:=2+(m&1);func(){i=2}();return leaf.Update(&y[i],&y[k])", overlap},
+		{"shared endpoint", "var y [4]int;k:=1+(m&1);return leaf.Update(&y[i],&y[k])", overlap},
+		{"later assignment", "var y [4]int;k:=2+(m&1);i=2;return leaf.Update(&y[i],&y[k])", overlap},
+		{"conditional assignment", "var y [4]int;k:=2+(m&1);if m==0{k=1};return leaf.Update(&y[i],&y[k])", overlap},
+		{"swapped index", "var y [4]int;k:=2+(m&1);i,k=k,i;return leaf.Update(&y[i],&y[2])", overlap},
+		{"copied after update", "var y [4]int;k:=2+(m&1);i=k;a:=&y[i];q:=a;return leaf.Update(q,&y[k])", overlap},
 		{"same field", "return leaf.Update(&x[i].a,&x[j].a)", overlap},
 		{"fixed overlap", "a:=&x[i].b;return leaf.Update(&x[1].b,a)", overlap},
 		{"whole record", "p:=&x[i];a:=&x[j].b;return both(p,a)", overlap},

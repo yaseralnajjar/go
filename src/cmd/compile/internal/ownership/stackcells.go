@@ -4,7 +4,36 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
+
+// A stackIndex bounds all values of a single-definition subscript.
+// Capture it before the checker starts rewriting statement lists.
+// A copied pointer can use the bound even after leaving the block
+// where it took the address.
+type stackIndex struct {
+	lo, hi uint8 // inclusive
+}
+
+func (c *checker) recordStackIndex(x *ir.Name, writes *ir.ReassignOracle) {
+	if _, seen := c.stackIndices[x]; seen || x.Addrtaken() || writes.Reassigned(x) {
+		return
+	}
+	v := writes.StaticValue(x)
+	if v == nil || len(v.Init()) != 0 || !types.Identical(v.Type(), x.Type()) {
+		return
+	}
+	lo, hi := indexSpan(v)
+	if lo > hi || hi >= 128 {
+		return
+	}
+	if c.stackIndices == nil {
+		c.stackIndices = make(map[*ir.Name]stackIndex)
+	}
+	c.stackIndices[x] = stackIndex{uint8(lo), uint8(hi)}
+}
 
 // A fixed field may be disjoint from another field even when the
 // two indices might select the same record. Keep the possible byte
@@ -26,7 +55,24 @@ func (c *checker) argumentCells(a argument) stackCells {
 	if slot.Root != a.root {
 		return stackCells{}
 	}
-	return slotCells(slot, a.at.Type().Elem().Size())
+	cells := slotCells(slot, a.at.Type().Elem().Size())
+	if span, ok := c.stackIndices[slot.Index]; ok {
+		return cells.restrict(span)
+	}
+	return cells
+}
+
+// Narrow only the argument footprint. The independent bounds check
+// still applies to each access. Widen the arithmetic before applying
+// the stride and keep the full footprint if the range does not fit.
+func (s stackCells) restrict(span stackIndex) stackCells {
+	end := int(s.first) + int(span.hi)*int(s.stride) + int(s.width)
+	if span.lo > span.hi || end > int(s.end) {
+		return s
+	}
+	s.first += span.lo * s.stride
+	s.end = uint8(end)
+	return s
 }
 
 func slotCells(slot ir.OwnershipSlotBorrow, width int64) stackCells {
