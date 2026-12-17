@@ -85,11 +85,35 @@ func main(){
 	checkProfiles(t, dir, "pair\npair\ntriple\ntriple\nduplicate\ndivision\nok\n")
 }
 
+// Even when both results are discarded, a panic in the first call
+// skips the divisor. A panic in the second call or the division keeps
+// both calls' effects. No path may evaluate the divisor twice.
+func TestUnwindDiscardedDivision(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"first", "d:=first();_,_=step(1,1),d/step(2,0)", "panic 11"},
+		{"second", "d:=first();_,_=step(1,0),d/step(2,2)", "panic 112"},
+		{"division", "d:=first();_,_=step(1,0),d/(step(2,0)-12)", "panic 112"},
+		{"success", "d:=first();_,_=step(1,0),d/step(2,0)", "done 112"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", parallelHelpers+`
+func main(){
+ defer func(){if recover()!=nil{println("panic",visited)}}()
+ `+tc.body+`
+ println("done",visited)
+}`)
+			checkProfiles(t, dir, tc.want+"\n")
+		})
+	}
+}
+
 func TestUnwindParallelReject(t *testing.T) {
 	dir := setup(t)
+	write(t, dir, "main.go", parallelHelpers+"func main(){d:=first();_,_=step(1,1),d/step(2,0)}")
+	rejectProfilesWith(t, dir, "panic requires a recovery handler")
 	for _, body := range []string{
 		"var a [1]int;a[first()],_=step(1,1),step(2,0)",
-		"d:=first();_,_=step(1,1),d/step(2,0)",
 		"d:=first();_,_=step(1,1),step(1/d,step(2,0))",
 	} {
 		write(t, dir, "main.go", parallelHelpers+"func main(){defer func(){if recover()!=nil{}}();"+body+"}")
