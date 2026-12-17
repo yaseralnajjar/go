@@ -1797,6 +1797,8 @@ def main():
                 fork, official, here / "fieldhash.go", app, env)
             report["constraints.Integer updates to imported field borrows"] = compare(
                 fork, official, here / "fieldcount.go", app, env)
+            report["constraints.Integer preview and update before owner transfer"] = compare(
+                fork, official, here / "preview.go", app, env)
             report["constraints.Integer loop borrows"] = compare(
                 fork, official, here / "split.go", app, env)
             report["constraints.Integer recursive chains"] = compare(

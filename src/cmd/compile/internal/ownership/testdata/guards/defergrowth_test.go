@@ -56,7 +56,7 @@ func head%[1]s(s []%[1]s){if len(s)>0{print(" ",len(s),"/",s[0])}}
 		}
 	}
 	main.WriteString("}\n")
-	compareGrowth(t, src.String()+main.String(), cases)
+	compareTraces(t, src.String()+main.String(), cases)
 }
 
 // Rebinding a view must preserve the same growth policy on every
@@ -91,10 +91,10 @@ func TestLoopViewGrowth(t *testing.T) {
 		}
 	}
 	main.WriteString("}\n")
-	compareGrowth(t, src.String()+main.String(), cases)
+	compareTraces(t, src.String()+main.String(), cases)
 }
 
-func compareGrowth(t *testing.T, program string, cases []string) {
+func compareTraces(t *testing.T, program string, cases []string) {
 	t.Helper()
 	run := traceRunner(t, program, len(cases))
 	for _, flags := range [][]string{nil, {"-gcflags=all=-l"}, {"-gcflags=all=-N -l"}, {"-gcflags=all=-N"}, {"-gcflags=all=-d=zerocopy=0"}} {

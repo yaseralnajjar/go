@@ -6,6 +6,8 @@ Measurements refer to the revision identified by each linked result file. Older 
 
 ## Whole process and build costs
 
+The [borrow checker comparison](#checking-pointer-copies-on-v138) measures the compiler cost of following paths through chains of pointers.
+
 The [worker launch comparison](#worker-launches-on-v137) covers two workloads affected by scheduler changes in v137.
 
 For v135, start with the [cost of compiling ordinary Go](#matched-ordinary-compiler-builds-on-v135), [repeated work on one and four CPUs](#resident-memory-during-repeated-work-on-v135) or [process latency and build costs](#whole-process-and-build-costs-on-v135). Each section includes the commands to repeat the experiment. See [validation](#validation-and-measurement) for the tests that check the results and allocation lifetimes.
@@ -5059,6 +5061,38 @@ The sampler records the anonymous component at the first observed maximum RSS of
 for w in loopview loanstream pairqueue guardstream launchbatch seedhist listborrow splitwork guardloop retire defergrowth viewgrowth retain branchworkers recoverymap maptrim framehist lendbytes fieldreturn nestedborrow taskmatrix recordstage sleepresult buildtext replace guardpair deadlines forwardpipe parallel4
 do
     GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --stock-go "$GOROOT_BOOTSTRAP/bin/go" --samples 204 --sampler-cpu 1
+done
+```
+
+### Checking pointer copies on v138
+
+The [compiler benchmark](borrowstore_bench_test.go) builds a chain of pointer copies. One branch reads through the chain and the other writes through the final copy. It exercises the graph traversal shared by direct stores and helper calls. It measures inference on prepared IR and excludes parsing, code generation and program execution.
+
+The [ten pairs](testdata/bench/results/borrow-store-v138.csv) used one logical CPU. Each row below gives medians. Other tests ran on the host during sampling, with substantial variation in elapsed time. These measurements do not establish a speedup. The new traversal allocated fewer objects at every depth. At depth eight it used 184 extra bytes.
+
+| Copies | v137 µs/op | v138 µs/op | v137 B/op | v138 B/op | v137 allocs/op | v138 allocs/op |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 76.6 | 71.0 | 19,360 | 19,544 | 361 | 359 |
+| 32 | 601.8 | 525.7 | 88,320 | 87,928 | 1,317 | 1,313 |
+| 128 | 6,622.6 | 4,855.5 | 348,416 | 347,512 | 4,994 | 4,989 |
+| 512 | 89,306.1 | 68,015.3 | 1,406,256 | 1,400,616 | 19,621 | 19,614 |
+
+To repeat, set `BASE` to a built [v137](https://github.com/yaseralnajjar/go/commit/fed44c568b27c38a940a0065cef75a22412e580a) tree and `GOROOT` to v138. Choose an available CPU for `taskset`.
+
+```sh
+d=$(mktemp -d)
+export GOMAXPROCS=1
+GOROOT="$BASE" "$BASE/bin/go" test -c -o "$d/137" cmd/compile/internal/ownership
+"$GOROOT/bin/go" test -c -o "$d/138" cmd/compile/internal/ownership
+for i in $(seq 1 10); do
+    order="138 137"
+    if [ $((i % 2)) = 0 ]; then order="137 138"; fi
+    for revision in $order; do
+        for sample in 8:8000 32:1024 128:128 512:10; do
+            taskset -c 4 "$d/$revision" -test.cpu=1 -test.run '^$' -test.benchmem \
+                -test.bench "^BenchmarkBorrowStore$/^${sample%:*}$" -test.benchtime="${sample#*:}x"
+        done
+    done
 done
 ```
 

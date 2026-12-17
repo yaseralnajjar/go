@@ -274,9 +274,31 @@ func (s *OwnershipTestStack) Shrink(mem []byte, used, initial, step uintptr) uin
 	return gp.stack.lo
 }
 
-var OwnershipRWMutexRLock = ownershipRWMutexRLock
+// The checked runtime can wait in a raw futex. Tests run under the
+// ordinary scheduler, which must be able to stop the world while the
+// waiter sleeps. Give up the P before a potentially blocking call.
+// Both lock routines are nosplit and use only atomics and futex.
+func OwnershipRWMutexRLock(state *uint32, try bool) bool {
+	if try {
+		return ownershipRWMutexRLock(state, true)
+	}
+	entersyscallblock()
+	ok := ownershipRWMutexRLock(state, false)
+	exitsyscall()
+	return ok
+}
+
+func OwnershipRWMutexLock(state *uint32, try bool) bool {
+	if try {
+		return ownershipRWMutexLock(state, true)
+	}
+	entersyscallblock()
+	ok := ownershipRWMutexLock(state, false)
+	exitsyscall()
+	return ok
+}
+
 var OwnershipRWMutexRUnlock = ownershipRWMutexRUnlock
-var OwnershipRWMutexLock = ownershipRWMutexLock
 var OwnershipRWMutexUnlock = ownershipRWMutexUnlock
 
 const OwnershipWriter = ownershipWriter

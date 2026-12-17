@@ -58,3 +58,63 @@ func TestBorrowStoreReject(t *testing.T) {
 		})
 	}
 }
+
+// A helper can write through a copy when every read of the owner that
+// overlaps the loan is on another path. Execute both paths, including
+// the case where the reader is itself a call through the same copy.
+func TestBorrowCallPaths(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"copy", "q:=p;r:=q;if flag{return read(p)+read(r)};inc(r);return *p"},
+		{"import", "q:=p;if flag{return leaf.Both(p,q)};leaf.Set(q);return *p+1"},
+		{"transitive", "q:=p;r:=q;s:=r;if flag{return leaf.Get(p)+read(s)};relay(s);return *p"},
+		{"generic", "q:=p;r:=q;if flag{return read(q)+read(r)};step(r);return *p+20"},
+		{"field", "b:=pairOf(21);q:=b;r:=&q.a;if flag{return b.a+read(r)};inc(r);return b.a"},
+		{"method", "b:=new(leaf.Box);b.N=21;q:=b;if flag{return b.Read()+q.Read()};return q.Change()+20"},
+		{"join", "q:=p;r:=q;n:=0;if flag{n=read(r)+*p}else{inc(r);n=*r};return n"},
+		{"switch", "q:=p;switch{case flag:return read(p)+read(q);default:inc(q)};return *p"},
+		{"fresh loan", "n:=0;for i:=range 2{q:=p;r:=q;if i==0{n=read(p)+read(r)}else{step(r)}};if *p!=22{return 0};return n"},
+		{"conditional writer", "q:=p;if flag{return read(p)+read(q)};if read(q)==21{inc(q)};return *p"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", sharedReadLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+`+copyHelpers+`
+func inc(p *int){*p+=21}
+func relay(p *int){leaf.Set(p);*p++}
+func run(p *int,flag bool)int{`+tc.body+`}
+func main(){a:=cell(21);b:=cell(21);println(run(a,true),run(b,false))}
+`)
+			checkProfiles(t, dir, "42 42\n")
+		})
+	}
+}
+
+func TestBorrowCallPathsReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"before split", "write(r);if flag{println(*p,*r)}"},
+		{"after join", "if flag{println(*p,*r)};write(r)"},
+		{"loop", "for range 2{if flag{println(*p,*r)}else{write(r)};flag=!flag}"},
+		{"outer loan", "for range 2{s:=r;if flag{println(*p,*s)}else{step(s)};flag=!flag}"},
+		{"fallthrough", "switch{case flag:println(*p,*r);fallthrough;default:write(r)}"},
+		{"short circuit", "if flag&&read(p)+read(r)==42{return};write(r)"},
+		{"second argument", "if flag{println(*p);leaf.Second(r,r)}else{write(r)}"},
+		{"same expression", "if flag{println(read(p)+leaf.Set(r))}else{step(r)}"},
+		{"transitive", "if flag{println(*p);relay(r)}else{step(r)}"},
+		{"source call", "if flag{leaf.Set(p);println(*r)}else{step(r)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", sharedReadLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+`+copyHelpers+`
+func relay(p *int){leaf.Set(p)}
+func run(p *int,flag bool){q:=p;r:=q;`+tc.body+`}
+func main(){a:=cell(21);run(a,true);run(a,false)}
+`)
+			rejectProfilesWith(t, dir, "overlapping exclusive borrows in call")
+		})
+	}
+}

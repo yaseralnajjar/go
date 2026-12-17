@@ -21,12 +21,20 @@ func scalarStore(place, stmt ir.Node) bool {
 	return false
 }
 
-type borrowStore struct {
-	point *flowPoint
-	next  *borrowStore
+// The same pointer may occur in multiple argument positions. All of
+// them are evaluated at one point and require separate effect proofs.
+type borrowCall struct {
+	call *ir.CallExpr
+	arg  *ir.Name
 }
 
-// Each statement occurs once in the list. A loan covers a contiguous
+type borrowStore struct {
+	borrowCall // zero for a definite store
+	point      *flowPoint
+	next       *borrowStore
+}
+
+// Each store or possible writer occurs once. A loan covers a contiguous
 // run of stores, including those made through its descendants.
 type borrowWrites struct {
 	first, last *borrowStore
@@ -57,60 +65,86 @@ func (g *flowGraph) recordStore(stmt ir.Node, c *reborrow) {
 	c.addStores(store, store)
 }
 
-// Reuse the traversal storage across loans in the same function.
-type borrowPaths struct {
-	seen         map[*flowPoint]bool
-	points, work []*flowPoint
+func (g *flowGraph) recordCall(call *ir.CallExpr, arg *ir.Name, c *reborrow) {
+	if g.calls == nil {
+		g.calls = make(map[borrowCall]*borrowStore)
+	}
+	key := borrowCall{call, arg}
+	if g.calls[key] == nil {
+		store := &borrowStore{borrowCall: key}
+		g.calls[key] = store
+		c.addStores(store, store)
+	}
 }
 
-func (s *borrowPaths) conflict(name *ir.Name, w *borrowWrites) bool {
+func (g *flowGraph) bindCall(call *ir.CallExpr, arg *ir.Name, p *flowPoint) {
+	if store := g.calls[borrowCall{call, arg}]; store != nil {
+		if store.point != nil && store.point != p {
+			g.valid = false
+		}
+		store.point = p
+	}
+}
+
+// Reuse the traversal storage across loans in the same function.
+type borrowPaths struct {
+	branches map[*flowPoint][]*flowPoint
+	seen     map[*flowPoint]bool
+	work     []*flowPoint
+}
+
+// Every access that can precede or follow a shared read within this
+// loan must be compatible with that read. A direct store conflicts.
+// A call can still qualify if the callee never writes the argument.
+func (s *borrowPaths) conflict(name *ir.Name, c *reborrow) bool {
+	w := c.writes
 	if len(w.readers) == 0 {
 		return false
 	}
-	s.points = s.points[:0]
-	for store := w.first; ; store = store.next {
-		if store == nil || store.point == nil {
-			return true // the graph must account for every store
-		}
-		s.points = append(s.points, store.point)
-		if store == w.last {
-			break
-		}
-	}
-	n := len(s.points)
-	for p := range w.readers {
-		s.points = append(s.points, p)
-	}
-	writes, reads := s.points[:n], s.points[n:]
-	return s.reaches(name, reads, writes) || s.reaches(name, writes, reads)
-}
-
-// A common predecessor alone is harmless. Reject only if an access
-// can reach the other kind within a single loan. Stop at a fresh
-// definition, including on a loop backedge.
-func (s *borrowPaths) reaches(name *ir.Name, from, to []*flowPoint) bool {
 	if s.seen == nil {
 		s.seen = make(map[*flowPoint]bool)
 	}
 	clear(s.seen)
-	for _, p := range from {
-		s.seen[p] = true
+	s.mark(name, w.readers, false)
+	s.mark(name, w.readers, true)
+	for store := w.first; ; store = store.next {
+		if store == nil || store.point == nil {
+			return true // the graph must account for every store
+		}
+		if _, shared := s.seen[store.point]; shared {
+			if store.call == nil {
+				return true
+			}
+			c.reads = addReads(c.reads, store.call, store.arg)
+		}
+		if store == w.last {
+			return false
+		}
 	}
-	s.work = append(s.work[:0], to...)
+}
+
+// Keep the two walks separate. Turning around at a common predecessor
+// would connect disjoint branches. A fresh binding ends both walks,
+// even when a loop reaches the same declaration again.
+func (s *borrowPaths) mark(name *ir.Name, readers map[*flowPoint]bool, forward bool) {
+	for p := range readers {
+		s.work = append(s.work, p)
+	}
 	for len(s.work) > 0 {
 		p := s.work[len(s.work)-1]
 		s.work = s.work[:len(s.work)-1]
 		if p.def == name {
 			continue
 		}
-		if start, ok := s.seen[p]; ok {
-			if start {
-				return true
-			}
+		if dir, ok := s.seen[p]; ok && dir == forward {
 			continue
 		}
-		s.seen[p] = false
-		s.work = append(s.work, p.pred...)
+		s.seen[p] = forward
+		if !forward {
+			s.work = append(s.work, p.pred...)
+		} else if p.succ != nil {
+			s.work = append(s.work, p.succ)
+			s.work = append(s.work, s.branches[p]...)
+		}
 	}
-	return false
 }

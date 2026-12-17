@@ -6,13 +6,13 @@
 
 Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
 
-| Area | Available in v137 | Required for wider use |
+| Area | Available in v138 | Required for wider use |
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignment, failure during initialization and arbitrary deferred calls and goroutine exits. |
 | Ownership inference | [Control flow](flow.go), conditional moves, loop checks and summaries for imported calls | Carry one model of moves, escapes and initialization across nested values and packages. |
-| Borrowing | [Last use](CHECKING.md#local-borrows-and-slice-views), disjoint fields and selected returned references | Track aliases across dynamic indices, containers, indirect calls and returned views. |
+| Borrowing | [Last use](CHECKING.md#local-borrows-and-slice-views), [calls on disjoint paths](CHECKING.md#calls-on-different-paths), independent fields and selected returned references | Track aliases across dynamic indices, containers, indirect calls and returned views. |
 | Pointer assignment | [Simultaneous replacement](CHECKING.md#replacing-an-owned-pointer) and selected field and element stores | Check partial moves and reinitialization at arbitrary destinations and joins. |
 | Panic and recovery | [Explicit panic and selected implicit failures](CHECKING.md#exceptional-exits) with checked handlers | Verify general unwinding, nested failure and recovery across frames. |
 | Goroutines | [Parallel work](RUNTIME.md#parallel-computation-and-communication) on up to four threads, growing worker table and stack reuse | Generalize nested launch, preemption, blocking I/O and scheduling under sustained load. |
@@ -87,6 +87,18 @@ The [Linux CI run for v125](https://github.com/yaseralnajjar/go/actions/runs/499
 The [Linux CI run for v132](https://github.com/yaseralnajjar/go/actions/runs/49921775027) on [a1a2992c](https://github.com/yaseralnajjar/go/commit/a1a2992cc060da966063508d2d0263c2f82c15ef) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
 
 The [Linux CI run for v135](https://github.com/yaseralnajjar/go/actions/runs/49938635991) on [71056d46](https://github.com/yaseralnajjar/go/commit/71056d468bf82bdecdbe8a65d58412ade784b631) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+The [Linux CI run for v136](https://github.com/yaseralnajjar/go/actions/runs/49950584315) on [2b716a4e](https://github.com/yaseralnajjar/go/commit/2b716a4e112ec5c65623c1c090699db03dfae36b) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+The [Linux CI run for v137](https://github.com/yaseralnajjar/go/actions/runs/49960937034) on [fed44c56](https://github.com/yaseralnajjar/go/commit/fed44c568b27c38a940a0065cef75a22412e580a) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+**Ownership archive v138.** A [call through a pointer copy](CHECKING.md#calls-on-different-paths) may update the value on a branch that cannot reach a shared read within the same borrow. The checker walks both directions from each shared read. It checks the effect of every overlapping argument, including repeated arguments and calls through later copies. [Release traces](pointercopy_linux_amd64_test.go) check normal return and panic after mutation. The [compiler measurements](MEASUREMENTS.md#checking-pointer-copies-on-v138) cover chains of 8 to 512 copies.
+
+The ordinary runtime test harness could stall when GC started during a raw futex wait. The [test adapter](../../../../runtime/export_ownership_linux_amd64_test.go) now gives up its processor during blocking lock acquisition. With the previous adapter, both [forced collections](../../../../runtime/ownership_rwmutex_linux_amd64_test.go) timed out. The updated reader and writer cases passed 200 repetitions with GOGC=10, another 90 across one, two and four CPUs, and 30 with the race detector. Checked executables use the same lock implementation as v137.
+
+Each compiler profile passed 11,765 distinct tests and subtests without skips. After a workspace restart, the optimized run retained 974 completed top-level ownership tests and the debug run retained 977. Each resumed with the first unfinished test. The combined logs for each profile cover the entire v137 inventory and 24 new checks. The stricter rejection diagnostics also passed a separate rerun in both profiles.
+
+[Generated programs](testdata/guards/borrowcall_test.go) matched 225 ordinary traces in each of five configurations. Four fuzz targets each completed 500,000 executions. All 230 workloads passed at each of the four AMD64 levels. All 920 ordinary executables matched Go 1.27.5. The four reports matched the v137 results exactly. The [dependency run](testdata/compat/linux-amd64-v138-results.json) passed 177 of 178 examples, including the new [generic worker example](testdata/compat/preview.go). The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v137.** A [parent's final launch](childsnapshot.go) can publish its child at return. A [partial reservation](../../../../runtime/ownership_stackrun_linux_amd64.go) can provide the last 2 to 63 fixed stacks after a full group. [Traces](workergrowth_linux_amd64_test.go) check guard pages, release intervals and retries after allocation failure. [Cancellation tests](../../../../runtime/ownership_stack_linux_amd64_test.go) cover every group size from 2 to 64. The [paired measurements](MEASUREMENTS.md#worker-launches-on-v137) show lower median CPU cost for both worker workloads. Both still took longer than ordinary Go.
 

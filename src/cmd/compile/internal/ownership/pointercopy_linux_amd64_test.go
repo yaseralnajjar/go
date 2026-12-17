@@ -88,3 +88,29 @@ func TestPointerCopyStream(t *testing.T) {
 		return nil
 	})
 }
+
+// The reader and the writer use different paths through the same
+// borrowed argument. Neither call takes ownership, even when a panic
+// after the write bypasses the caller's final read.
+func TestBorrowCallLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", "package main\n"+copyHelpers+`
+func work(shared,fail bool) int {
+ p:=cell(21)
+ q:=p
+ r:=q
+ if shared{return read(p)+read(r)}
+ write(r)
+ if fail{panic(1)}
+ return *p
+}
+func main(){
+ defer func(){if recover()!=nil{println("ok")}}()
+ if work(true,false)!=42{return}
+ if work(false,false)!=22{return}
+ _=work(false,true)
+ println("unexpected return")
+}
+`)
+	checkReplacementLedger(t, dir, 8, []uint64{21, 22, 22}, 1)
+}

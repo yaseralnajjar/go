@@ -16,13 +16,13 @@ import (
 // A move gives the source an independent lifetime. Only a proven
 // borrow can extend the chain back to an earlier owner.
 type reborrow struct {
-	place             loan
-	needed, overlap   bool
-	exclusive, shared bool
-	reads             map[sharedRead]bool
-	first             *ir.Name  // first view copied from the owner
-	parent            *reborrow // immediate source of a pointer copy
-	writes            *borrowWrites
+	place           loan
+	needed, overlap bool
+	exclusive       bool
+	reads           map[sharedRead]bool
+	first           *ir.Name  // first view copied from the owner
+	parent          *reborrow // immediate source of a pointer copy
+	writes          *borrowWrites
 }
 
 // A loan may reach its owner through several pointer copies. Project
@@ -64,7 +64,6 @@ func (c *reborrow) observe(p *flowPoint, use flowAccess, l loan) {
 		}
 		w.readers[p] = true
 	}
-	c.shared = true
 	if use.call != nil {
 		c.reads = addReads(c.reads, use.call, use.root)
 	}
@@ -189,7 +188,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 					delete(copies, n)
 				case parent != n.Defn && parent.Op() != ir.ODCL && !scalarRead(parent, grand):
 					if call := readCall(n, parent); call != nil {
-						c.reads = addReads(c.reads, call, n)
+						g.recordCall(call, n, c)
 					} else if pointer(n.Type()) && scalarStore(parent, grand) {
 						g.recordStore(grand, c)
 					} else {
@@ -241,6 +240,9 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	}
 	if len(copies) == 0 {
 		return nil
+	}
+	if len(g.calls) != 0 || len(g.stores) != 0 {
+		g.branches = make(map[*flowPoint][]*flowPoint)
 	}
 	g.list(fn.Body, nil, flowTargets{})
 	if !g.valid {
@@ -333,23 +335,22 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			check(p)
 		})
 	}
-	var paths borrowPaths
+	paths := borrowPaths{branches: g.branches}
 	for x, c := range copies {
 		if c.writes != nil && !c.overlap {
-			c.overlap = paths.conflict(x, c.writes)
+			c.overlap = paths.conflict(x, c)
 		}
 	}
 
 	// Decide each source before its copies. A child of a borrow cannot
-	// move the allocation. It inherits the source interval and any
-	// obligation to prove its calls read-only. A child of a move
-	// starts at the new owner instead.
+	// move the allocation. It inherits the source interval.
+	// Each ancestor already accounted for calls through its children.
+	// A child of a move starts at the new owner instead.
 	for _, edge := range chain {
 		src, dst := copies[edge.source], copies[edge.dest]
 		if src != nil && dst != nil && src.needed && !src.overlap {
 			dst.needed = true
 			dst.place = dst.place.relativeTo(src.place)
-			dst.shared = dst.shared || src.shared
 		}
 	}
 	var loans map[*ir.Name]loan
@@ -359,7 +360,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 				loans = make(map[*ir.Name]loan)
 			}
 			loans[q] = c.place
-			if c.shared && len(c.reads) > 0 {
+			if len(c.reads) > 0 {
 				if effects.required == nil {
 					effects.required = make(map[sharedRead]bool)
 				}

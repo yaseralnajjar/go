@@ -13,10 +13,7 @@ import (
 	"time"
 )
 
-// Blocking calls wait in the kernel without handing off a P. Leave a P
-// for each of the two waiters and the thread driving the transitions.
 func TestOwnershipReaderDrain(t *testing.T) {
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
 	var state uint32
 	read, write := runtime.OwnershipRWMutexRLock, runtime.OwnershipRWMutexLock
 	done := time.After(20 * time.Second)
@@ -77,5 +74,55 @@ func TestOwnershipReaderDrain(t *testing.T) {
 		if s := atomic.LoadUint32(&state); s != 0 {
 			t.Fatalf("residual state %#x", s)
 		}
+	}
+}
+
+// The ordinary test runtime must be able to stop the world while
+// a checked lock is waiting in the kernel. Keep the conflicting lock
+// held until GC finishes so the waiter cannot return early.
+func TestOwnershipRWMutexWait(t *testing.T) {
+	read, write := runtime.OwnershipRWMutexRLock, runtime.OwnershipRWMutexLock
+	readUnlock, writeUnlock := runtime.OwnershipRWMutexRUnlock, runtime.OwnershipRWMutexUnlock
+	for _, tc := range []struct {
+		name            string
+		hold, wait      func(*uint32, bool) bool
+		release, finish func(*uint32)
+	}{
+		{"reader", write, read, writeUnlock, readUnlock},
+		{"writer", read, write, readUnlock, writeUnlock},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var state uint32
+			if !tc.hold(&state, true) {
+				t.Fatal("failed to acquire uncontended lock")
+			}
+			acquired := make(chan bool, 1)
+			go func() { acquired <- tc.wait(&state, false) }()
+			timeout := time.After(20 * time.Second)
+			for atomic.LoadUint32(&state)&runtime.OwnershipWaiters == 0 {
+				select {
+				case <-acquired:
+					t.Fatal("waiter bypassed holder")
+				case <-timeout:
+					t.Fatal("waiter failed to register")
+				default:
+					runtime.Gosched()
+				}
+			}
+			runtime.GC()
+			tc.release(&state)
+			select {
+			case ok := <-acquired:
+				if !ok {
+					t.Fatal("waiter failed to acquire lock")
+				}
+			case <-timeout:
+				t.Fatal("waiter failed to resume")
+			}
+			tc.finish(&state)
+			if s := atomic.LoadUint32(&state); s != 0 {
+				t.Fatalf("residual state %#x", s)
+			}
+		})
 	}
 }

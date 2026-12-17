@@ -17,6 +17,7 @@ import (
 // (e.g. deferred pointers) are excluded by the borrow eligibility check.
 type flowPoint struct {
 	pred []*flowPoint
+	succ *flowPoint // first successor for borrow checks, others in flowGraph.branches
 	uses []flowAccess
 	def  *ir.Name
 	grow *ir.Name // append can replace and free this backing array
@@ -34,9 +35,11 @@ type flowAccess struct {
 type callReads func(*ir.CallExpr, *ir.Name) bool
 
 type flowGraph struct {
-	reads  callReads                   // classify calls for a joined loan
-	drops  map[*ir.AssignStmt]*ir.Name // synthetic retirements during move inference
-	stores map[ir.Node]*borrowStore    // optional, for path-sensitive scalar writes
+	reads    callReads                   // classify calls for a joined loan
+	drops    map[*ir.AssignStmt]*ir.Name // synthetic retirements during move inference
+	stores   map[ir.Node]*borrowStore    // optional, for path-sensitive scalar writes
+	calls    map[borrowCall]*borrowStore // potential writes through pointer arguments
+	branches map[*flowPoint][]*flowPoint // additional successors for borrow checks
 	// Index only the names whose lifetimes are needed by the caller.
 	uses    map[*ir.Name][]*flowPoint
 	valid   bool
@@ -100,6 +103,13 @@ func (g *flowGraph) edge(from, to *flowPoint) {
 		to.pred = append(to.pred, from)
 		if f := g.forward; f != nil {
 			f.next[from] = append(f.next[from], to)
+		} else if g.branches != nil {
+			// Most statements have just one successor.
+			if from.succ == nil {
+				from.succ = to
+			} else {
+				g.branches[from] = append(g.branches[from], to)
+			}
 		}
 	}
 }
@@ -196,6 +206,9 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 				}
 				if g.forward == nil {
 					use.call = readCall(x, parent)
+					if use.call != nil && g.calls != nil {
+						g.bindCall(use.call, x, p)
+					}
 				} else if g.reads != nil {
 					use.transient = x.Type().IsSlice() && transientSliceUse(x, parent, grand)
 					if call := readCall(x, parent); call != nil {

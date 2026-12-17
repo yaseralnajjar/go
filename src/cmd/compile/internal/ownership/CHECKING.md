@@ -241,9 +241,32 @@ func adjust(p *int, double bool) int {
 }
 ```
 
-The checker still requires a read-only proof when a call shares the borrow. A store with no corresponding control-flow point cannot justify shared access. The [branch tests](borrowstore_test.go) exercise both arms of a branch, fallthrough, nested copies and repeated declarations.
-
 The lifetime constraint follows the [reborrow check in rustc](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/type_check/mod.rs#L2347). Go also has to decide when an ordinary assignment transfers ownership. If the old value moves from `p` to `q`, a fresh allocation assigned to `p` has its own lifetime. [Allocation traces](pointercopy_linux_amd64_test.go) verify that both objects are released once on return and on panic.
+
+### Calls on different paths
+
+A helper may write through a copy when the same borrow cannot reach a shared read on that path. Here both calls to `read` must be read-only. The early return keeps the write in `credit` separate from both reads.
+
+```go
+func read(p *int) int { return *p }
+func credit(p *int)   { *p += 21 }
+
+func balance(p *int, preview bool) int {
+	q := p
+	r := q
+	if preview {
+		return read(p) + read(r)
+	}
+	credit(r)
+	return *p
+}
+```
+
+The final load of `*p` happens after the last use of `r`. Moving `credit(r)` above the branch would let one path both write through the copy and read through the original during the same loan. The checker rejects that change. If a loop can reach both arms before the next definition, the same restriction applies.
+
+The [checker](borrowstore.go) starts at the shared reads of each loan and follows predecessors and successors separately. Each walk stops at the declaration. A call on either walk needs a [read-only proof](sharedread.go) for every occurrence of the borrowed argument, including calls through descendants. The compiler follows [effects](effects.go) through local helpers and checks imported summaries. An unaccounted store or call cannot establish shared access. Calls that retain a reference in a result, a defer or a goroutine need separate lifetime checks.
+
+This follows the principle behind [rustc's dataflow traversal](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/dataflow.rs#L181-L231) of stopping at a lifetime boundary. The [graph tests](borrowstore_internal_test.go) compare each required proof with reachability computed by transitive closure. The [program tests](borrowstore_test.go) cover branch joins, short-circuit evaluation, fallthrough and repeated declarations. An [allocation trace](pointercopy_linux_amd64_test.go) checks release after the reader, after the writer and during panic recovery.
 
 ### Local slice views
 
@@ -987,6 +1010,8 @@ func size() int {
 ```
 
 The [runtime](../../../../runtime/ownership_rwmutex_linux_amd64.go) counts readers in one word. A writer reserves the lock before waiting for existing readers. Further readers must wait until that writer leaves. A separate bit records the obligation to wake sleepers. Because readers and writers can wait on the same futex, the last departing reader must wake everyone when a writer is waiting. Each thread checks the state again. The [transition test](../../../../runtime/ownership_rwmutex_linux_amd64_test.go) exercises simultaneous reads, a pending writer, failed attempts to bypass it and reuse after the final wake. The [contention test](mutex_linux_amd64_test.go) also checks behavior when Linux refuses to create the helper threads.
+
+The [test adapter](../../../../runtime/export_ownership_linux_amd64_test.go) calls these routines from ordinary Go. A test goroutine waiting in a raw futex can prevent the ordinary runtime from stopping the world. The adapter hands back its processor before either blocking acquisition and reenters the scheduler after the wait. The [regression test](../../../../runtime/ownership_rwmutex_linux_amd64_test.go) forces a collection with the conflicting lock still held, once for a waiting reader and once for a waiting writer. These scheduler calls and forced collections exist only in the test binary.
 
 The checked library supports a subset of `sync` and `sync/atomic`. Pointer atomics and `atomic.Value` remain unsupported.
 

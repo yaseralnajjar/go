@@ -4,6 +4,8 @@
 
 ## Dependency compatibility
 
+The [balance example](testdata/compat/preview.go) starts two workers. One previews a change by reading through two pointers. The other updates its private value through a generic helper. Each worker transfers the pointer to main, which checks both balances in either arrival order. The [call analysis](CHECKING.md#calls-on-different-paths) keeps the shared reads separate from the update.
+
 The [hash example](testdata/compat/fieldhash.go) updates two records through borrowed pointers supplied by a [separate package](testdata/compat/buckets/buckets.go). The [worker example](testdata/compat/fieldcount.go) uses constraints.Integer to update a nested field of each worker's private record and send the totals back to main.
 
 Two [nested borrow examples](testdata/compat/measure.py) select an array element while computing a maximum with cmp.Compare and update one of two counters based on the high bit of xxhash.Sum64. They check the resulting values and the number of visits to each counter.
@@ -1494,7 +1496,9 @@ done
 
 The [v103 compiler](https://github.com/yaseralnajjar/go/commit/5165c6f408730d570925ee6dcfd2f76ccd9f5063) passed all 24 language and 10 behavior examples. The [original dependency comparison](testdata/compat/linux-amd64-v103-original.json) used the source, module versions and checks from [v5](https://github.com/yaseralnajjar/go/tree/e21e6a7a6cda373becd0b70c9c0a2d842d3702f9/src/cmd/compile/internal/ownership/testdata/compat). Ownership mode passed 15 of those 16 examples, up from three. The dependency graph of `uuid.MustParse` was still rejected. All 16 ordinary binaries matched Go 1.27.5. The expanded corpus changed the inputs for `unicode.IsDigit` and `xxhash.Sum64`, so the original fixtures were rerun independently.
 
-To repeat that comparison from the fork root, use the v103 toolchain and set `GOROOT_BOOTSTRAP` to the official release. The module cache must contain the versions in the original go.mod.
+On [v137](https://github.com/yaseralnajjar/go/commit/fed44c568b27c38a940a0065cef75a22412e580a) all 24 language and 10 behavior examples passed again. The [original 16 dependency programs](testdata/compat/linux-amd64-v137-original.json) produced the same 15 passes and one rejection. All 16 ordinary binaries matched Go 1.27.5.
+
+To repeat that comparison from the fork root, use the toolchain for the revision under test and set `GOROOT_BOOTSTRAP` to the official release. The module cache must contain the versions in the original go.mod.
 
 ```sh
 d=$(mktemp -d)
