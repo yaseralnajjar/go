@@ -801,9 +801,11 @@ func ownershipSchedule() {
 			retired++
 			// Completion sends use enough buffer space for all launches.
 			// They finish on this M before the awakened main can run.
-			// Reset only after the last stack has been detached.
-			if retired == launched {
-				if h.requested != launched || ownershipIdleStacks.run.queued != 0 || ownershipIdleStacks.run.unused != 0 {
+			// The last running parent may have left a child to publish
+			// below. Keep the directory and its capture records live
+			// until the final requested worker has also retired.
+			if retired == launched && launched == h.requested {
+				if ownershipIdleStacks.run.queued != 0 || ownershipIdleStacks.run.unused != 0 {
 					ownershipFatal()
 				}
 				if launched > ownershipabi.InlineWorkers {
@@ -834,6 +836,9 @@ func ownershipSchedule() {
 				ownershipShrinkStack(gp)
 			}
 			atomic.Store(ownershipStatus(gp), _Gwaiting)
+		}
+		if h.requested < launched {
+			ownershipFatal()
 		}
 		ownershipIdleStacks.run.queued += h.requested - launched
 		for launched < h.requested {

@@ -148,14 +148,14 @@ func ownershipChildArg(i int) uint64 {
 
 // A child can reuse the original immutable record or take a private
 // snapshot of the arguments evaluated by its immediate parent.
-// Join parallel work before touching the worker directory. Yield after
-// publication so the scheduler sees the new slot before the parent can
-// retire, even if the launch is its last statement.
+// Join parallel work before touching the worker directory. Normally
+// the parent yields to publish the child. If the compiler proved that
+// the parent returns immediately, its exit already enters the scheduler.
 //
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSpawnChild(tag, ordinal, count int, first, second uint64) bool {
+func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal bool) bool {
 	if uint(count) > 2 || count < 2 && second != 0 || count == 0 && first != 0 {
 		ownershipFatal()
 	}
@@ -181,12 +181,15 @@ func ownershipSpawnChild(tag, ordinal, count int, first, second uint64) bool {
 	w.lastChild = uint32(ordinal)
 	slot := ownershipHandoff.requested
 	ownershipSpawn(false, tag*ownershipabi.ChildOffset+record, 1)
-	// The scheduler cannot dispatch this slot until ownershipCompute.
+	// The scheduler cannot dispatch this slot until we yield or return.
 	// No pointer to a parent frame crosses this publication.
 	if count != 0 {
 		child := ownershipWorkerAt(slot)
 		child.args[0], child.args[1] = first, second
 		child.argc = uint8(count)
+	}
+	if terminal {
+		return false
 	}
 	return ownershipCompute()
 }

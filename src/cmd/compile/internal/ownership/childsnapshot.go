@@ -33,7 +33,37 @@ func (c *checker) spawnChild(edge childSite, ordinal int) ir.Node {
 			count++
 		}
 	}
-	return c.workerGuard(pos, "ownershipSpawnChild", ir.NewInt(pos, edge.tag), ir.NewInt(pos, int64(ordinal)), ir.NewInt(pos, int64(count)), values[0], values[1])
+	return c.workerGuard(pos, "ownershipSpawnChild", ir.NewInt(pos, edge.tag), ir.NewInt(pos, int64(ordinal)), ir.NewInt(pos, int64(count)), values[0], values[1], ir.NewBool(pos, false))
+}
+
+// After auditing every guard, follow only paths that end at the
+// function exit. A loop backedge, fallthrough, pending cleanup or
+// another statement keeps the ordinary yield. The scheduler can
+// publish a final child directly when the parent returns.
+func markTerminalChildren(body ir.Nodes) {
+	if len(body) == 0 {
+		return
+	}
+	switch last := body[len(body)-1].(type) {
+	case *ir.BlockStmt:
+		markTerminalChildren(last.List)
+	case *ir.SwitchStmt:
+		for _, clause := range last.Cases {
+			markTerminalChildren(clause.Body)
+		}
+	case *ir.IfStmt:
+		if borrowRuntimeCall(last.Cond) != "ownershipSpawnChild" {
+			markTerminalChildren(last.Body)
+			markTerminalChildren(last.Else)
+			return
+		}
+		if len(last.Body) == 1 { // Only the cancellation return.
+			call := last.Cond.(*ir.CallExpr)
+			end := ir.NewBool(call.Pos(), true)
+			end.SetType(types.Types[types.TBOOL])
+			call.Args[5] = end
+		}
+	}
 }
 
 // Check the actual data operands against the original go statement.

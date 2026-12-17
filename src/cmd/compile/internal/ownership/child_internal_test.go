@@ -209,15 +209,70 @@ func childGuardFactory() func(int64, int64) *ir.IfStmt {
 	integer := types.Types[types.TINT]
 	param := func() *types.Field { return types.NewField(pos, nil, integer) }
 	word := types.Types[types.TUINT64]
-	sig := types.NewSignature(nil, []*types.Field{param(), param(), param(), types.NewField(pos, nil, word), types.NewField(pos, nil, word)}, []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL])})
+	sig := types.NewSignature(nil, []*types.Field{param(), param(), param(), types.NewField(pos, nil, word), types.NewField(pos, nil, word), types.NewField(pos, nil, types.Types[types.TBOOL])}, []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL])})
 	fn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSpawnChild"), sig)
 	return func(tag, ordinal int64) *ir.IfStmt {
 		a, b := ir.NewInt(pos, tag), ir.NewInt(pos, ordinal)
 		a.SetType(integer)
 		b.SetType(integer)
-		call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{a, b, ir.NewZero(pos, integer), ir.NewZero(pos, word), ir.NewZero(pos, word)})
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{a, b, ir.NewZero(pos, integer), ir.NewZero(pos, word), ir.NewZero(pos, word), ir.NewZero(pos, types.Types[types.TBOOL])})
 		call.SetType(types.Types[types.TBOOL])
 		return ir.NewIfStmt(pos, call, ir.Nodes{ir.NewReturnStmt(pos, nil)}, nil)
+	}
+}
+
+// A child can rely on its parent's exit only when there is no
+// continuation, including compiler-inserted cleanup. The operand
+// must be false until after the entire body has passed the audit.
+func TestTerminalChild(t *testing.T) {
+	guard := childGuardFactory()
+	pos := src.NoXPos
+	plan := childLaunch{sites: []childSite{{tag: 1}}}
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"last", true},
+		{"another statement", false},
+		{"inside branch", true},
+		{"before join", false},
+		{"inside loop", false},
+		{"case", true},
+		{"fallthrough", false},
+		{"cleanup", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := guard(1, 1)
+			body := ir.Nodes{b}
+			switch tc.name {
+			case "another statement":
+				body.Append(ir.NewReturnStmt(pos, nil))
+			case "inside branch", "before join":
+				block := ir.NewBlockStmt(pos, body)
+				body = ir.Nodes{ir.NewIfStmt(pos, ir.NewBool(pos, true), nil, ir.Nodes{block})}
+				if tc.name == "before join" {
+					body.Append(ir.NewReturnStmt(pos, nil))
+				}
+			case "inside loop":
+				body = ir.Nodes{ir.NewForStmt(pos, nil, nil, nil, body, false)}
+			case "case", "fallthrough":
+				if tc.name == "fallthrough" {
+					body.Append(ir.NewBranchStmt(pos, ir.OFALL, nil))
+				}
+				first := ir.NewCaseStmt(pos, ir.Nodes{ir.NewBool(pos, true)}, body)
+				last := ir.NewCaseStmt(pos, nil, nil)
+				body = ir.Nodes{ir.NewSwitchStmt(pos, nil, []*ir.CaseClause{first, last})}
+			case "cleanup":
+				b.Body = append(ir.Nodes{ir.NewBlockStmt(pos, nil)}, b.Body...)
+			}
+			markTerminalChildren(body)
+			if got := ir.BoolVal(b.Cond.(*ir.CallExpr).Args[5]); got != tc.want {
+				t.Fatalf("terminal = %t, want %t", got, tc.want)
+			}
+			if tc.want && validChildGuards(ir.Nodes{b}, plan) {
+				t.Fatal("accepted a terminal flag before the audit")
+			}
+		})
 	}
 }
 

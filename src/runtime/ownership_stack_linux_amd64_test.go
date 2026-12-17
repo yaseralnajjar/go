@@ -272,9 +272,11 @@ func TestOwnershipStackClearRange(t *testing.T) {
 }
 
 func TestOwnershipCancelStacks(t *testing.T) {
-	for _, n := range []int{1, 2, ownershipabi.InlineWorkers - 1, ownershipabi.InlineWorkers} {
-		if !runtime.OwnershipCancelStacks(n, false) || !runtime.OwnershipCancelStacks(n, true) {
-			t.Fatalf("inconsistent stack reservation after starting %d workers", n)
+	for width := 2; width <= ownershipabi.InlineWorkers; width++ {
+		for _, n := range []int{1, 2, width / 2, width - 1, width} {
+			if !runtime.OwnershipCancelStacks(width, n, false) || !runtime.OwnershipCancelStacks(width, n, true) {
+				t.Fatalf("inconsistent reservation after starting %d of %d workers", n, width)
+			}
 		}
 	}
 }

@@ -6,7 +6,7 @@
 
 Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
 
-| Area | Available in v136 | Required for wider use |
+| Area | Available in v137 | Required for wider use |
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
@@ -87,6 +87,10 @@ The [Linux CI run for v125](https://github.com/yaseralnajjar/go/actions/runs/499
 The [Linux CI run for v132](https://github.com/yaseralnajjar/go/actions/runs/49921775027) on [a1a2992c](https://github.com/yaseralnajjar/go/commit/a1a2992cc060da966063508d2d0263c2f82c15ef) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
 
 The [Linux CI run for v135](https://github.com/yaseralnajjar/go/actions/runs/49938635991) on [71056d46](https://github.com/yaseralnajjar/go/commit/71056d468bf82bdecdbe8a65d58412ade784b631) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+**Ownership archive v137.** A [parent's final launch](childsnapshot.go) can publish its child at return. A [partial reservation](../../../../runtime/ownership_stackrun_linux_amd64.go) can provide the last 2 to 63 fixed stacks after a full group. [Traces](workergrowth_linux_amd64_test.go) check guard pages, release intervals and retries after allocation failure. [Cancellation tests](../../../../runtime/ownership_stack_linux_amd64_test.go) cover every group size from 2 to 64. The [paired measurements](MEASUREMENTS.md#worker-launches-on-v137) show lower median CPU cost for both worker workloads. Both still took longer than ordinary Go.
+
+Both compiler profiles passed 11,741 tests and subtests without skips. FuzzChildGuards and FuzzChildSnapshots each ran 500,000 inputs. All 230 compatibility workloads passed at all four AMD64 levels. All 920 ordinary binaries matched Go 1.27.5. Compared with v136, only ownership binary hashes changed in the reports. The same programs passed and used the same checked startup routines. The [dependency suite](testdata/compat/linux-amd64-v137-results.json) accepted 176 of 177 programs. The dependency graph of uuid.MustParse remains unsupported.
 
 **Ownership archive v136.** Several [slice views in a loop](CHECKING.md#binding-a-view-on-each-iteration) can share a release slot. The compiler follows each view and its descendants across growth, including paths through a later iteration. The [lowered code check](slicesave.go) verifies every binding and the common release. [Worker tests](worker_slice_linux_amd64_test.go) cover resumption and cancellation with two live readers.
 

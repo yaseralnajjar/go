@@ -6,6 +6,8 @@ Measurements refer to the revision identified by each linked result file. Older 
 
 ## Whole process and build costs
 
+The [worker launch comparison](#worker-launches-on-v137) covers two workloads affected by scheduler changes in v137.
+
 For v135, start with the [cost of compiling ordinary Go](#matched-ordinary-compiler-builds-on-v135), [repeated work on one and four CPUs](#resident-memory-during-repeated-work-on-v135) or [process latency and build costs](#whole-process-and-build-costs-on-v135). Each section includes the commands to repeat the experiment. See [validation](#validation-and-measurement) for the tests that check the results and allocation lifetimes.
 
 The [comparison script](testdata/bench/report.py) checks ordinary object and executable hashes, checks the distribution toolchain hashes against the steady runs and recomputes the batch statistics from the recorded samples. It prints the median percentage change across workloads and names the workloads that got worse. These are point estimates. Check the sample counts and uncertainty intervals before attributing a difference to the compiler.
@@ -5057,6 +5059,51 @@ The sampler records the anonymous component at the first observed maximum RSS of
 for w in loopview loanstream pairqueue guardstream launchbatch seedhist listborrow splitwork guardloop retire defergrowth viewgrowth retain branchworkers recoverymap maptrim framehist lendbytes fieldreturn nestedborrow taskmatrix recordstage sleepresult buildtext replace guardpair deadlines forwardpipe parallel4
 do
     GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --stock-go "$GOROOT_BOOTSTRAP/bin/go" --samples 204 --sampler-cpu 1
+done
+```
+
+### Worker launches on v137
+
+The [branch workload](testdata/bench/branchworkers/main.go) launches 288 children. In the optimized build the compiler folds the parent launches into main. Reserving the final 32 stacks together reduced the number of mmap calls for the whole process from 40 to 9 in a syscall trace. Both runs made 289 mprotect calls. In [splitwork](testdata/bench/splitwork/main.go), the 128 parents execute and each passes new bounds to two children. Only the second launch ends the parent. Publishing the last child on return saves a yield. Both builds made eight mmap calls and 257 mprotect calls.
+
+Each workload link opens a paired comparison against [v136](https://github.com/yaseralnajjar/go/commit/2b716a4e112ec5c65623c1c090699db03dfae36b). The [harness](testdata/bench/measure.py) alternated execution order over 408 pairs on one CPU. The table shows whole-process results for those runs. CPU and elapsed times are medians. Throughput counts payloads received. Each RSS median uses 24 separate samples. Compile time covers the main package with warm dependencies.
+
+| Workload | Version | Wall ms | p99 ms | CPU ms | Payloads/s | Peak KiB | Compile ms | Link ms | Bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [branchworkers](testdata/bench/results/worker-launch-v137/branchworkers.json) | [v136](testdata/bench/results/worker-launch-v137/branchworkers-v136.json) | 1.95 | 5.05 | 1.7285 | 147,965 | 1,448 | 12.72 | 28.89 | 122,367 |
+| [branchworkers](testdata/bench/results/worker-launch-v137/branchworkers.json) | [v137](testdata/bench/results/worker-launch-v137/branchworkers-v137.json) | 1.93 | 4.43 | 1.7115 | 149,356 | 1,448 | 13.81 | 29.60 | 122,215 |
+| [splitwork](testdata/bench/results/worker-launch-v137/splitwork.json) | [v136](testdata/bench/results/worker-launch-v137/splitwork-v136.json) | 1.72 | 3.25 | 1.5250 | 148,458 | 1,372 | 11.39 | 26.49 | 123,179 |
+| [splitwork](testdata/bench/results/worker-launch-v137/splitwork.json) | [v137](testdata/bench/results/worker-launch-v137/splitwork-v137.json) | 1.72 | 3.31 | 1.5125 | 149,171 | 1,314 | 12.31 | 27.00 | 123,051 |
+
+For branchworkers the median paired change in elapsed time was −26.7 µs (95% interval −49.8 to −7.6 µs). For splitwork it was −17.5 µs (−35.3 to +0.2 µs). That interval includes zero. The median paired CPU changes were −15 and −22 µs respectively. The p99 for splitwork rose from 3.25 to 3.31 ms. Both main packages took longer to compile.
+
+The version links open separate 204-run comparisons with ordinary and stock Go. All ordinary executables matched stock Go. Both workloads remained slower in ownership mode. The v137 splitwork run took 1.87 ms with ownership and 1.70 ms without it. In the separate v136 run those times were 1.72 and 1.61 ms. Compare versions within the paired run because the ordinary timings also varied between runs.
+
+To repeat from the ownership directory, set `BASE` to the v136 toolchain root and `STOCK` to the Go 1.27.5 distribution. Use a separate v137 root in `GOROOT`.
+
+```sh
+export GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1
+for w in branchworkers splitwork
+do
+    taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --samples 408 --sampler-cpu 1 --baseline-ownership-go "$BASE/bin/go"
+    for root in "$GOROOT" "$BASE"
+    do
+        taskset -c 4 python3 testdata/bench/measure.py "$root/bin/go" --workload "$w" --samples 204 --sampler-cpu 1 --stock-go "$STOCK/bin/go"
+    done
+done
+```
+
+The mapping counts come from separate builds of each benchmark directory. Count only successful calls for the named executable.
+
+```sh
+out=$(mktemp -d)
+for w in branchworkers splitwork
+do
+    for root in "$BASE" "$GOROOT"
+    do
+        (cd "testdata/bench/$w" && GOROOT="$root" "$root/bin/go" build -ownership -trimpath -ldflags=-buildid= -o "$out/worker" .)
+        taskset -c 4 strace -c -e trace=mmap,mprotect,munmap "$out/worker"
+    done
 done
 ```
 

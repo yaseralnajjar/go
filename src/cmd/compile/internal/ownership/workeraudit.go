@@ -360,7 +360,11 @@ func validChildGuard(branch *ir.IfStmt, edge childSite, ordinal int64) bool {
 		return false
 	}
 	call, ok := branch.Cond.(*ir.CallExpr)
-	if !ok || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 5 || !validChildWords(call.Args[2:], edge) {
+	if !ok || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 6 || !validChildWords(call.Args[2:5], edge) {
+		return false
+	}
+	terminal := call.Args[5]
+	if terminal == nil || len(terminal.Init()) != 0 || terminal.Type() != types.Types[types.TBOOL] || !ir.IsConst(terminal, constant.Bool) || ir.BoolVal(terminal) {
 		return false
 	}
 	for i, want := range [...]int64{edge.tag, ordinal} {

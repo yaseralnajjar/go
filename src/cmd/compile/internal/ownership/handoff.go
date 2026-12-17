@@ -591,6 +591,8 @@ func (c *checker) finishWorkers() {
 	if len(w.sites) == 0 {
 		if plan := w.children[c.fn]; w.next != len(plan.sites) || len(plan.sites) != 0 && !validChildGuards(c.fn.Body, plan) {
 			reject(c.fn, "incomplete child launch plan")
+		} else if len(plan.sites) != 0 {
+			markTerminalChildren(c.fn.Body)
 		}
 		return
 	}

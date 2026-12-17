@@ -124,7 +124,7 @@ func main(){
 				if code != tc.code || string(out) != tc.want {
 					t.Fatalf("%v: exit %d, output %q", flags, code, out)
 				}
-				checkStackRuns(t, trace, 258, 4, 260, 0)
+				checkStackRuns(t, trace, 258, stackRuns{full: 4}, 260, 0)
 			}
 		})
 	}
@@ -139,19 +139,23 @@ func TestWorkerStackRunFallback(t *testing.T) {
 	// the first stack reservation. A failed reservation can be retried
 	// if a complete group remains after the individual fallback.
 	for _, tc := range []struct {
-		n, blocks    int
-		inject       string
-		denied, runs int
+		n, blocks          int
+		inject             string
+		denied, full, tail int
 	}{
-		{63, 0, "", 0, 0},
-		{64, 0, "", 0, 1},
-		{64, 0, "2", 1, 0},
-		{65, 1, "", 0, 1},
-		{65, 1, "3", 1, 1},
-		{65, 1, "3..5+2", 2, 0},
-		{127, 1, "", 0, 1},
-		{128, 1, "", 0, 2},
-		{129, 2, "", 0, 2},
+		{63, 0, "", 0, 0, 0},
+		{64, 0, "", 0, 1, 0},
+		{64, 0, "2", 1, 0, 0},
+		{65, 1, "", 0, 1, 0},
+		{65, 1, "3", 1, 1, 0},
+		{65, 1, "3..5+2", 2, 0, 0},
+		{66, 1, "", 0, 1, 2},
+		{66, 1, "4", 1, 1, 0}, // failed tail, two single stacks
+		{67, 1, "4", 1, 1, 2}, // retry after one single stack
+		{127, 1, "", 0, 1, 63},
+		{128, 1, "", 0, 2, 0},
+		{129, 2, "", 0, 2, 0},
+		{130, 2, "", 0, 2, 2},
 	} {
 		t.Run(fmt.Sprintf("%d/deny%d", tc.n, tc.denied), func(t *testing.T) {
 			dir := setup(t)
@@ -185,7 +189,7 @@ func main(){
 				if out, err := testenv.Command(t, "strace", args...).CombinedOutput(); err != nil || string(out) != "ok\n" {
 					t.Fatalf("%v: %v %q", flags, err, out)
 				}
-				checkStackRuns(t, trace, tc.n+1, tc.runs, tc.blocks, tc.denied)
+				checkStackRuns(t, trace, tc.n+1, stackRuns{tc.full, tc.tail}, tc.blocks, tc.denied)
 			}
 		})
 	}
@@ -232,13 +236,14 @@ func TestInterleavedStackReleases(t *testing.T) {
 			}
 			write(t, dir, "main.go", program)
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				// A terminal child launch publishes at the parent's
+				// exit, so the next worker can reuse the retired stack
+				// even when the compiler cannot inline the parent.
 				slots, limit := tc.slots, tc.limit
-				if tc.name == "branchworkers" && len(flags) > 1 {
-					// All parents run when inlining is disabled.
-					// Alternating retirements leave nonadjacent slots.
-					slots, limit = 321, 294
+				runs := stackRuns{(slots - 1) / ownershipabi.InlineWorkers, (slots - 1) % ownershipabi.InlineWorkers}
+				if runs.tail == 1 {
+					runs.tail = 0
 				}
-				runs := (slots - 1) / ownershipabi.InlineWorkers
 				trace := traceWorkerStacks(t, dir, flags...)
 				if count := checkStackRuns(t, trace, slots, runs, 3, 0); count > limit {
 					t.Fatalf("%d stack releases, want at most %d", count, limit)
@@ -260,11 +265,16 @@ func traceWorkerStacks(t *testing.T, dir string, flags ...string) string {
 	return trace
 }
 
+type stackRuns struct {
+	full int // complete reservations
+	tail int // slots in a final partial reservation, if any
+}
+
 // Model each slot independently. A reservation starts inaccessible and
 // must open exactly the upper half. A single stack arrives writable and
 // must protect exactly the lower half. Neither half may be released
 // until its slot has the expected guard.
-func checkStackRuns(t *testing.T, path string, wantSlots, wantRuns, wantOther, wantDenied int) int {
+func checkStackRuns(t *testing.T, path string, wantSlots int, wantRuns stackRuns, wantOther, wantDenied int) int {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -286,12 +296,16 @@ func checkStackRuns(t *testing.T, path string, wantSlots, wantRuns, wantOther, w
 	live := make(map[uint64]string)
 	others := make(map[uint64]uint64)
 	var first, last uint64
-	var slots, runs, extra, releases, denied int
-	rejected := fmt.Sprintf("mmap(NULL, %d, PROT_NONE,", run)
+	var slots, reservations, extra, releases, denied int
+	var runs stackRuns
+	rejected := regexp.MustCompile(`^mmap\(NULL, ([0-9]+), PROT_NONE, .* = -1 ENOMEM .*\(INJECTED\)$`)
 	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 		switch {
 		case strings.HasPrefix(line, "mmap("):
-			if strings.HasPrefix(line, rejected) && strings.Contains(line, "= -1 ENOMEM ") && strings.HasSuffix(line, "(INJECTED)") {
+			if failure := rejected.FindStringSubmatch(line); failure != nil {
+				if n := num(failure[1]); n < 2*stride || n > run || n%stride != 0 {
+					t.Fatalf("unexpected failed reservation: %s", line)
+				}
 				denied++
 				continue
 			}
@@ -303,7 +317,7 @@ func checkStackRuns(t *testing.T, path string, wantSlots, wantRuns, wantOther, w
 			if first == 0 {
 				first = base
 			}
-			if n != stride && n != run {
+			if n != stride && n != run && m[2] != "PROT_NONE" {
 				if others[base] != 0 || live[base] != "" {
 					t.Fatalf("mapping reused: %s", line)
 				}
@@ -311,11 +325,15 @@ func checkStackRuns(t *testing.T, path string, wantSlots, wantRuns, wantOther, w
 				extra++
 				continue
 			}
-			if (n == run) != (m[2] == "PROT_NONE") {
-				t.Fatalf("unexpected permissions: %s", line)
-			}
-			if n == run {
-				runs++
+			reservations++
+			switch {
+			case n == stride && m[2] == "PROT_READ|PROT_WRITE":
+			case n == run && m[2] == "PROT_NONE":
+				runs.full++
+			case n >= 2*stride && n < run && n%stride == 0 && m[2] == "PROT_NONE" && runs.full != 0 && runs.tail == 0:
+				runs.tail = int(n / stride)
+			default:
+				t.Fatalf("unexpected stack reservation: %s", line)
 			}
 			for off := uint64(0); off < n; off += stride {
 				if live[base+off] != "" || others[base+off] != 0 {
@@ -366,10 +384,10 @@ func checkStackRuns(t *testing.T, path string, wantSlots, wantRuns, wantOther, w
 	if denied != wantDenied {
 		t.Errorf("got %d rejected reservations, want %d", denied, wantDenied)
 	}
-	if first != last || len(live) != 0 || len(others) != 0 || slots != wantSlots || runs != wantRuns || extra != wantOther || wantRuns > 0 && releases >= slots {
-		t.Fatalf("first %#x, last %#x, %d live stacks, %d other mappings live, %d slots in %d runs, %d releases, %d other mappings", first, last, len(live), len(others), slots, runs, releases, extra)
+	if first != last || len(live) != 0 || len(others) != 0 || slots != wantSlots || runs != wantRuns || extra != wantOther || wantRuns.full > 0 && releases >= slots {
+		t.Fatalf("first %#x, last %#x, %d live stacks, %d other mappings live, %d slots in %+v runs (want %+v), %d releases, %d other mappings", first, last, len(live), len(others), slots, runs, wantRuns, releases, extra)
 	}
-	t.Logf("%d guarded stacks, %d reservations, %d releases, %d other mappings", slots, slots-runs*(ownershipabi.InlineWorkers-1), releases, extra)
+	t.Logf("%d guarded stacks, %d reservations, %d releases, %d other mappings", slots, reservations, releases, extra)
 	return releases
 }
 
@@ -419,7 +437,7 @@ func main(){
 				{[]string{"-ownership", "-gcflags=all=-l"}, 5},
 			} {
 				trace := traceWorkerStacks(t, dir, cfg.flags...)
-				checkStackRuns(t, trace, cfg.slots, 0, 0, 0)
+				checkStackRuns(t, trace, cfg.slots, stackRuns{}, 0, 0)
 			}
 		})
 	}
@@ -466,7 +484,7 @@ func main(){
 				if tc.direct && len(flags) == 0 {
 					slots -= 5
 				}
-				checkStackRuns(t, trace, slots, 0, 0, 0)
+				checkStackRuns(t, trace, slots, stackRuns{}, 0, 0)
 			}
 		})
 	}
@@ -499,7 +517,7 @@ func main(){
 				slots++
 			}
 			trace := traceWorkerStacks(t, dir, "-ownership")
-			checkStackRuns(t, trace, slots, 0, 0, 0)
+			checkStackRuns(t, trace, slots, stackRuns{}, 0, 0)
 		})
 	}
 }

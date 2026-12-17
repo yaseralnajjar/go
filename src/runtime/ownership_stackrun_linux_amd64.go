@@ -55,8 +55,9 @@ func (r *ownershipStackRun) popRetired() uintptr {
 	return hi
 }
 
-// Try to reserve only when there are enough launches to consume the
-// entire run. Address-space pressure still permits individual stacks.
+// Start grouping stacks once a full run is queued. On the last
+// partial run, reserve only the slots with a pending launch. Under
+// address-space pressure the caller can still map one stack at a time.
 // Opening one slot must not grant access to either adjacent guard.
 //
 //go:nosplit
@@ -66,15 +67,19 @@ func ownershipTakeFixedStack(r *ownershipStackRun) unsafe.Pointer {
 		return ownershipClearFixedStack(hi)
 	}
 	if r.unused == 0 {
+		size := uintptr(ownershipStackRunBytes)
 		if r.queued < ownershipabi.InlineWorkers {
-			return nil
+			if !r.wide || r.queued < 2 {
+				return nil
+			}
+			size = uintptr(r.queued) * ownershipStackStride
 		}
-		base := ownershipReserveStack(ownershipStackRunBytes)
+		base := ownershipReserveStack(size)
 		if base == nil {
 			ownershipFlushStacks(r, false)
 			return nil
 		}
-		r.next, r.unused, r.wide = (*notInHeap)(base), ownershipStackRunBytes, true
+		r.next, r.unused, r.wide = (*notInHeap)(base), size, true
 	}
 	if r.next == nil || r.unused > ownershipStackRunBytes || r.unused%ownershipStackStride != 0 {
 		ownershipFatal()
