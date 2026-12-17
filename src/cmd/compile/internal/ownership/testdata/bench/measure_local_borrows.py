@@ -17,11 +17,23 @@ from measure import execute
 
 def source(kind):
     lines = ["package scale", "func read(p *int) int { return *p }"]
+    if kind in ("fixed_rows", "variable_rows"):
+        lines.append("func add(p,q *int) int { *p += *q; return *p }")
     for i in range(1000):
         lines.extend([f"func F{i}(x int) int {{", "sum := 0"])
         for j in range(10):
             if kind == "scalar":
                 lines.append(f"sum += x + {j}")
+                continue
+            if kind in ("fixed_rows", "variable_rows"):
+                # Both programs update independent fields. Only the
+                # subscripts selecting the two rows change.
+                first, second = ("0", "1") if kind == "fixed_rows" else (f"i{j}", f"k{j}")
+                lines.extend([f"var rows{j} [2]struct{{a,b int}}", f"i{j},k{j} := x&1,(x>>1)&1",
+                              f"p{j} := &rows{j}[{first}]", f"q{j} := &rows{j}[{second}]",
+                              f"p{j}.a = x+i{j}", f"q{j}.b = x+k{j}",
+                              f"a{j} := &p{j}.a", f"b{j} := &q{j}.b",
+                              f"sum += add(a{j}, b{j})"])
                 continue
             if kind in ("stable", "reassigned"):
                 # Change only the name used in the subscript. Both values
@@ -59,6 +71,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--rows", action="store_true",
+                      help="compare separate fields at fixed and variable array indices")
     mode.add_argument("--indices", action="store_true",
                       help="compare a fixed array index with a copy reassigned after address selection")
     mode.add_argument("--projections", action="store_true",
@@ -74,7 +88,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.indices:
+        if args.rows:
+            kinds = ["fixed_rows", "variable_rows"]
+        elif args.indices:
             kinds = ["stable", "reassigned"]
         elif args.projections:
             kinds = ["field", "projection"]

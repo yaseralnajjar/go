@@ -106,7 +106,7 @@ func (a argument) intersects(b argument) bool {
 	if len(a.fields) == 0 {
 		a, b = b, a
 	}
-	return a.loan.overlapsFields(b.loan, a.at, a.fields)
+	return a.loan.overlapsFields(b.loan, a.at, a.fields) && !a.cells.disjoint(b.cells)
 }
 
 // A method's field numbers are relative to the receiver, which may

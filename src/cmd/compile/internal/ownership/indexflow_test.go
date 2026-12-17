@@ -8,6 +8,10 @@ import "testing"
 
 func TestArrayIndexFlow(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"reflected load", "i:=n&1;x[i]=40;x[1-i]=2;return x[0]+x[1]"},
+		{"reflected copy", "i:=n&1;j:=1-i;i=2;x[j]=40;return x[0]+x[1]+i"},
+		{"reflected tuple", "i,j:=n&1,(n>>1)&1;k,l:=1-i,1-j;x[k]+=40;x[l]+=2;return x[0]+x[1]"},
+		{"reflected unsigned", "var y [256]int;i:=uint8(n&255);y[255-i]=42;return y[255-i]"},
 		{"later write", "i:=n&1;p:=&x[i];i=2;*p=40;return x[n&1]+i"},
 		{"nested field", "var rows [2]pair;i:=n&1;p:=&rows[i];q:=&p.b;i=1-i;*q=42;return rows[n&1].b+rows[i].a"},
 		{"reflect", "i:=n&1;p:=&x[i];i=1-i;*p=40;x[i]=2;return x[0]+x[1]"},
@@ -49,6 +53,11 @@ func TestArrayIndexFlowReject(t *testing.T) {
 		{"swap", "i,j:=0,2;for range 2{p:=&x[i];println(*p);i,j=j,i}", bounds},
 		{"signed", "i:=n&1;i=n%2;p:=&x[i];println(*p)", bounds},
 		{"unknown reflection", "i:=n;i=1-i;p:=&x[i];println(*p)", bounds},
+		{"reflected branch", "i:=n&1;if n==0{i=2};j:=1-i;p:=&x[j];println(*p)", bounds},
+		{"reflected unsigned overflow", "i:=uint8(n&3);j:=1-i;p:=&x[j];println(*p)", bounds},
+		{"reflected signed overflow", "var y [128]byte;i:=int8(n&255);j:=127-i;p:=&y[j];println(*p)", bounds},
+		{"reflected wrong pivot", "i:=n&1;j:=2-i;p:=&x[j];println(*p)", bounds},
+		{"reflected midpoint", "var y [3]int;i:=n&1;j:=2-i;p:=&y[i];q:=&y[j];update(p,q)", "overlapping exclusive borrows"},
 		{"wrong pivot", "i:=n&1;i=2-i;p:=&x[i];println(*p)", bounds},
 		{"increment", "i:=n&1;i++;p:=&x[i];println(*p)", bounds},
 		{"copy after write", "i:=n&1;i=2;j:=i;p:=&x[j];println(*p)", bounds},
@@ -63,7 +72,7 @@ func TestArrayIndexFlowReject(t *testing.T) {
 			write(t, dir, "main.go", `package main
 func reset(i *int){*i=2}
 func update(p,q *int){*p+=*q}
-func run(n int){var x [2]int;`+tc.body+`}
+func run(n int){var x [2]int;_=x;`+tc.body+`}
 func main(){run(-1)}
 `)
 			rejectProfilesWith(t, dir, tc.want)

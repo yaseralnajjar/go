@@ -106,10 +106,21 @@ func FuzzArrayIndexFlow(f *testing.F) {
 		before, after := ir.NewIndexExpr(pos, x, i), ir.NewIndexExpr(pos, x, i)
 		before.SetType(word)
 		after.SetType(word)
+		reflected := func() *ir.IndexExpr {
+			sub := ir.NewBinaryExpr(pos, ir.OSUB, indexInt(1), i)
+			sub.SetType(word)
+			at := ir.NewIndexExpr(pos, x, sub)
+			at.SetType(word)
+			return at
+		}
+		mirrorHead, mirrorExit := reflected(), reflected()
 		choose := ir.NewIfStmt(pos, flag, ir.Nodes{operation(left)}, ir.Nodes{operation(right)})
-		loop := ir.NewForStmt(pos, nil, flag, nil, ir.Nodes{assign(before, indexInt(1)), choose}, false)
-		fn.Body = ir.Nodes{initI, initJ, loop, operation(post), assign(after, indexInt(2)), assign(i, indexInt(3))}
+		loop := ir.NewForStmt(pos, nil, flag, nil, ir.Nodes{assign(before, indexInt(1)), assign(mirrorHead, indexInt(1)), choose}, false)
+		fn.Body = ir.Nodes{initI, initJ, loop, operation(post), assign(after, indexInt(2)), assign(mirrorExit, indexInt(2)), assign(i, indexInt(3))}
 		resolveIndexNames(fn)
+		if mirrorHead.Bounded() != head || mirrorExit.Bounded() != exit {
+			t.Fatalf("reflected index: start %v, reachable %v: got %t/%t want %t/%t", initial, reachable, mirrorHead.Bounded(), mirrorExit.Bounded(), head, exit)
+		}
 		if before.Bounded() != head || after.Bounded() != exit || before.Index != i || after.Index != i {
 			t.Fatalf("start %v, arms %d/%d, post %d, reachable %v: got %t/%t want %t/%t", initial, left%11, right%11, post%11, reachable, before.Bounded(), after.Bounded(), head, exit)
 		}

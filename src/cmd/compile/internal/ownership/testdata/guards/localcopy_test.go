@@ -39,6 +39,8 @@ func checkCells(t *testing.T, binding string) {
 		{"[1][0]", 0b0100},
 		{"[1][1]", 0b1000},
 		{"[1][i]", 0b1100},
+		{"[i][0]", 0b0101},
+		{"[i][1]", 0b1010},
 	}
 	dir := t.TempDir()
 	file := filepath.Join(dir, "cells.go")

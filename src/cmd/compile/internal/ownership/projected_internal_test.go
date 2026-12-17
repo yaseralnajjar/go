@@ -126,6 +126,9 @@ func FuzzStackRegion(f *testing.F) {
 			length = 1
 		}
 		want := ir.OwnershipSlotBorrow{Root: root, Lo: first * 4, Hi: (first + length) * 4, Index: index}
+		if dynamic {
+			want.Stride = elem.Size()
+		}
 		if !ok || b.OwnershipSlotBorrow != want || slot != want || src.root != root || src.lo != want.Lo || src.hi != want.Hi || src.ranged != dynamic {
 			t.Fatalf("invalid interval for matrix width %d, indices [%d][%d], mode %d", width, i, j, mode)
 		}

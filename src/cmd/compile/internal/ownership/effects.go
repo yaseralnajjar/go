@@ -14,8 +14,9 @@ type argument struct {
 	partition slicePartition
 	param     *ir.Name
 	at        ir.Node
-	readOnly  bool   // certified by the defining package
-	fields    []byte // set only for an exact pointer receiver
+	readOnly  bool       // certified by the defining package
+	cells     stackCells // possible byte ranges in a local aggregate
+	fields    []byte     // set only for an exact pointer receiver
 }
 
 func (a argument) mayWrite(writes map[*ir.Name]bool) bool {

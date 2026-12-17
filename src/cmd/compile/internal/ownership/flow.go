@@ -291,6 +291,18 @@ func fixedPlace(n ir.Node) loan {
 // A supplied local is a value capture or a fixed stack slot. For a
 // reborrow, only the ordinary pointer and view roots are valid.
 func projectionRange(n ir.Node, local *ir.Name) loan {
+	return projectedRange(n, local, nil)
+}
+
+// A stack address may have one variable subscript. Resolve the suffix
+// relative to element zero and save the enclosing array separately.
+// All other callers require fixed projections throughout.
+type arrayStep struct {
+	index *ir.IndexExpr
+	array loan
+}
+
+func projectedRange(n ir.Node, local *ir.Name, step *arrayStep) loan {
 	if len(n.Init()) != 0 {
 		return loan{}
 	}
@@ -301,17 +313,28 @@ func projectionRange(n ir.Node, local *ir.Name) loan {
 		}
 	case *ir.StarExpr:
 		if x.X.Op() == ir.ONAME {
-			return projectionRange(x.X, local)
+			return projectedRange(x.X, local, step)
 		}
 	case *ir.SelectorExpr:
 		if x.Prealloc != nil || x.Op() != ir.ODOT && !(x.Op() == ir.ODOTPTR && x.X.Op() == ir.ONAME) {
 			break
 		}
-		if l := projectionRange(x.X, local); l.root != nil {
+		if l := projectedRange(x.X, local, step); l.root != nil {
 			return l.field(x)
 		}
 	case *ir.IndexExpr:
-		if x.Op() != ir.OINDEX || x.RType != nil || len(x.Index.Init()) != 0 || x.Index.Op() != ir.OLITERAL {
+		if x.Op() != ir.OINDEX || x.RType != nil || len(x.Index.Init()) != 0 {
+			break
+		}
+		if step != nil && x.Index.Op() == ir.ONAME && x.X.Type().IsArray() {
+			array := projectionRange(x.X, local)
+			if array.root != nil && array.hi-array.lo == x.X.Type().Size() {
+				step.index, step.array = x, array
+				return array.elements(0, 1, x.Type().Size())
+			}
+			break
+		}
+		if x.Index.Op() != ir.OLITERAL {
 			break
 		}
 		i := bound(x.Index, -1)
@@ -319,7 +342,7 @@ func projectionRange(n ir.Node, local *ir.Name) loan {
 			return whole(p).elements(i, i+1, x.Type().Size())
 		}
 		if x.X.Type().IsArray() && i >= 0 && i < x.X.Type().NumElem() {
-			if l := projectionRange(x.X, local); l.root != nil {
+			if l := projectedRange(x.X, local, step); l.root != nil {
 				return l.elements(i, i+1, x.Type().Size())
 			}
 		}

@@ -44,11 +44,13 @@ type OwnershipLocalBorrow struct {
 }
 
 // OwnershipSlotBorrow freezes the selected location across escape analysis.
-// A variable index borrows the whole containing array for conflict checks.
+// With an index, [Lo, Hi) covers the whole containing array. Offset
+// locates the selected part within each element of size Stride.
 type OwnershipSlotBorrow struct {
-	Root   *Name
-	Lo, Hi int64
-	Index  *Name
+	Root           *Name
+	Lo, Hi         int64
+	Index          *Name
+	Stride, Offset int64
 }
 
 // OwnershipRelease records one direct ownershipFree obligation.

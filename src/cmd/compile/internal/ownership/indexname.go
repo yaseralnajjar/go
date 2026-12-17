@@ -18,13 +18,31 @@ func resolveIndexNames(fn *ir.Func) {
 	var writes *ir.ReassignOracle
 	var indices map[*ir.IndexExpr]ir.Node
 	var dynamic map[*ir.IndexExpr]*flowPoint
+	// The proof for a reflected subscript must use the original
+	// operand at the access, even when its definition is immutable.
+	checkDynamic := func(at *ir.IndexExpr, v ir.Node) {
+		t := at.X.Type()
+		if !t.IsArray() || t.NumElem() == 0 || t.HasPointers() || indexOperand(v, t.NumElem()) == nil {
+			return
+		}
+		if dynamic == nil {
+			dynamic = make(map[*ir.IndexExpr]*flowPoint)
+		}
+		dynamic[at] = nil
+	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		at, ok := n.(*ir.IndexExpr)
 		if !ok || at.Op() != ir.OINDEX || at.RType != nil || len(at.Init()) != 0 {
 			return
 		}
 		x, ok := at.Index.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || !x.Type().IsInteger() {
+		if !ok {
+			if at.Index.Op() == ir.OSUB {
+				checkDynamic(at, at.Index)
+			}
+			return
+		}
+		if x.Class != ir.PAUTO || x.Curfn != fn || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || !x.Type().IsInteger() {
 			return
 		}
 		if !at.X.Type().IsArray() && !at.X.Type().IsSlice() {
@@ -48,13 +66,8 @@ func resolveIndexNames(fn *ir.Func) {
 			// Keep the original value and its evaluation. The length
 			// of an array cannot change between definition and use.
 			indices[at] = nil
-		} else if t.IsArray() && !t.HasPointers() && t.NumElem() > 0 && v.Op() == ir.ONAME {
-			// Reassignment can change the offset between uses. Prove
-			// only that this particular evaluation stays in bounds.
-			if dynamic == nil {
-				dynamic = make(map[*ir.IndexExpr]*flowPoint)
-			}
-			dynamic[at] = nil
+		} else {
+			checkDynamic(at, v)
 		}
 	})
 	if len(dynamic) != 0 {

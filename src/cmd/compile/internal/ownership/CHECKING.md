@@ -159,9 +159,9 @@ func update(second bool) int {
 
 The [method summary](receiver.go) names fields relative to the receiver. The checker places those fields at the start of the selected element. Here the method writes only `value`, so the caller can lend `step` separately. Passing `&row.cells[1].value` instead would give two arguments overlapping access to a writable field. Passing the receiver to another function in the method body can require borrowing the entire receiver.
 
-The [local analysis](localborrow.go) accepts fixed projections of pointer-free locals with scalar leaves and at most 128 bytes. A final index can be a local integer or parameter if the checker proves the bounds at the binding. It then treats the entire containing array as borrowed. This permits an independent access to `row.hits`. Two different variable names for indices do not prove different elements. A method on an uncertain element cannot use a field mask to narrow the interval.
+The [local analysis](localborrow.go) accepts fixed projections of pointer-free locals with scalar leaves and at most 128 bytes. One array index can be a local integer or parameter if the checker proves the bounds at the binding. Fixed selectors can follow that index. Liveness still covers the containing array. This permits an independent access to `row.hits`. Two different variable names for indices do not prove different elements. A method on an uncertain element cannot use a field mask to narrow the interval.
 
-The [selection check](joinloan.go) includes earlier and later pointers to the same stack storage. Each new binding must be valid on the path that reaches it. A conflicting write to either possible target before the final use of `dst` fails the check. A borrow cannot keep a variable declared inside a branch alive outside that branch. The [escape audit](localborrow.go) checks the source slot, interval and variable index again.
+The [selection check](joinloan.go) includes earlier and later pointers to the same stack storage. Each new binding must be valid on the path that reaches it. A conflicting write to either possible target before the final use of `dst` fails the check. A borrow cannot keep a variable declared inside a branch alive outside that branch. The [escape audit](localborrow.go) checks the source slot, interval, variable index, element size and field offset again.
 
 For heap borrows the containing allocation still has a single owner. [Release traces](projected_linux_amd64_test.go) follow an 8,248-byte object through replacement, recovered panic, a loop and worker cancellation. The [receiver fuzzer](projected_internal_test.go) checks offsets against a byte map including padding. The treatment of distinct fields follows the [rustc place conflict analysis](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs#L333-L350). Go uses the target layout and the existing call summaries.
 
@@ -249,6 +249,33 @@ The [binding check](localborrow.go) adds the field offset to the start of the se
 
 The [matrix fuzzer](projected_internal_test.go) compares the byte interval for a cell reached directly and through a row pointer. The [call tests](testdata/guards/localcopy_test.go) compute possible overlaps from a four-cell grid and check both forms with the compiler.
 
+### Borrowing separate fields at variable indices
+
+The two arguments to `add` select separate fields even when `i == j`. Both indices are in bounds and the call cannot retain either address.
+
+```go
+type pair struct{ a, b int }
+
+func add(a, b *int) {
+	*a += *b
+}
+
+func total(n, m int) int {
+	var x [2]pair
+	i, j := n&1, m&1
+	x[i].a = 40
+	x[j].b = 2
+	add(&x[i].a, &x[j].b)
+	return x[i].a
+}
+```
+
+With `add(&x[i].a, &x[j].a)`, both arguments could refer to the same integer. The checker rejects that call because `add` writes through the first pointer. Passing a whole record can also conflict with a borrow of one of its fields.
+
+The [call check](stackcells.go) compares all possible byte ranges for each pair of arguments from the same private stack variable. It uses the target layout, including padding. Each element contributes one range at the selected offset. A fixed address contributes one range in total. A saved pointer keeps the same ranges after a copy or an index change. Missing layout information leaves the existing overlap check in force. This extra precision applies to synchronous calls on pointer-free aggregates of at most 128 bytes. It gives no permission to retain an address in a goroutine or deferred call.
+
+The [rustc place conflict analysis](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs#L1-L36) also examines later field selections when two array indices might coincide. The [byte model](stackcells_internal_test.go) checks the range comparison independently, and [generated programs](testdata/guards/stackcells_test.go) compare writes through saved pointers with ordinary Go.
+
 ### Reassigning an array index
 
 The compiler can prove that an index is valid at the point where Go evaluates it. In this example, changing `i` does not change `p`. Both array accesses are in bounds for every input, including negative values.
@@ -265,13 +292,13 @@ func total(n int) int {
 }
 ```
 
-The [analysis](indexflow.go) works backward from an access to a pointer-free array. Each requirement names a point in the [control-flow graph](flow.go), a local integer and an array length. A constant or a masked value can establish the bound. A copy needs the incoming bound of its source. Subtracting a bounded index from the last valid index preserves the bound. A conversion can preserve a masked range only when the destination can represent it. For example, `int8(n & 255)` can be negative.
+The [analysis](indexflow.go) works backward from an access to a pointer-free array. Each requirement names a point in the [control-flow graph](flow.go), a local integer and an array length. A constant or a masked value can establish the bound. A copy needs the incoming bound of its source. Subtracting a bounded index from the last valid index preserves the bound. For an array of length two, the proof applies to both `x[1-i]` and `j := 1-i` followed by `x[j]`. The first expression uses the current value of `i`. The second uses its value at the assignment. The compiler leaves both expressions in place. For an array of length three, `x[i]` and `x[2-i]` could both refer to the middle element. A conversion can preserve a masked range only when the destination can represent it. For example, `int8(n & 255)` can be negative.
 
 As in [rustc's statement analysis](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/dataflow.rs#L496-L536), the time at which a statement takes effect matters. Under [Go assignment order](https://go.dev/ref/spec#Assignments), all right sides of a swap see the old values. A repeated destination receives the last store. Every branch reaching a use must establish the bound. A loop must preserve it on every backedge and establish it on entry. A path that returns before the use imposes no requirement.
 
 When an access immediately follows an assignment to the index, the compiler can check the assignment directly. For longer paths it groups straight-line statements into basic blocks. Within a block, uses of the same index and array length share the requirement at the block entry or just after the last write. A search for that write excludes the current statement. At a join the analysis still checks every predecessor. The [block tests](indexblock_internal_test.go) check each shortcut against a one-statement walk.
 
-The analysis shares requirements between uses. It propagates failure through all dependent requirements before marking any access as bounded. A missing definition, address taken, captured local, implicit range or select write, or write inside an operand initializer can prevent the proof. The analysis leaves the original index expression in place. Two pointers selected at different times still overlap for the purpose of an exclusive call, even if the programmer knows their indices are complementary.
+The analysis shares requirements between uses. It propagates failure through all dependent requirements before marking any access as bounded. A missing definition, address taken, captured local, implicit range or select write, or write inside an operand initializer can prevent the proof. Two pointers to the same field selected at different times still count as overlapping for an exclusive call, even if the programmer knows their indices are complementary.
 
 The [finite-state test](indexflow_internal_test.go) enumerates the reachable pairs of indices at a loop head for each generated input. The [source tests](testdata/guards/indexflow_test.go) compare both cells and the final indices with ordinary Go.
 

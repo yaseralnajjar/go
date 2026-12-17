@@ -35,30 +35,29 @@ func directStackAddress(fn *ir.Func, def *ir.AssignStmt, addr *ir.AddrExpr) (ir.
 	return b, b.Root != nil
 }
 
-// A stack region has a fixed offset from its root. The last array
-// index may be a variable whose bounds are proved at the binding.
-// With x == nil the root must be an earlier pointer binding. The
-// caller checks that binding before translating the relative offsets.
+// Keep the array interval for liveness and the offset within each
+// possible element for checking simultaneous arguments. With x == nil
+// the root must be an earlier pointer binding.
 func stackRegion(part ir.Node, x *ir.Name) ir.OwnershipSlotBorrow {
 	if !packageField(part.Type()) {
 		return ir.OwnershipSlotBorrow{}
 	}
-	var index *ir.Name
-	if idx, ok := part.(*ir.IndexExpr); ok && idx.Index.Op() == ir.ONAME {
+	var step arrayStep
+	l := projectedRange(part, x, &step)
+	if l.root == nil || x != nil && l.root != x || l.lo < 0 || l.hi > whole(l.root).hi || l.hi-l.lo != part.Type().Size() {
+		return ir.OwnershipSlotBorrow{}
+	}
+	slot := ir.OwnershipSlotBorrow{Root: l.root, Lo: l.lo, Hi: l.hi}
+	if idx := step.index; idx != nil {
 		i, ok := idx.Index.(*ir.Name)
-		if !ok || idx.Op() != ir.OINDEX || idx.RType != nil || len(idx.Init()) != 0 ||
-			!idx.X.Type().IsArray() || !i.Type().IsInteger() ||
+		if !ok || !i.Type().IsInteger() || i.Curfn != l.root.Curfn ||
 			i.Class != ir.PAUTO && i.Class != ir.PPARAM || i.IsClosureVar() || i.AutoTemp() || i.Addrtaken() {
 			return ir.OwnershipSlotBorrow{}
 		}
-		part, index = idx.X, i
+		slot.Lo, slot.Hi = step.array.lo, step.array.hi
+		slot.Index, slot.Stride, slot.Offset = i, idx.Type().Size(), l.lo-slot.Lo
 	}
-	l := projectionRange(part, x)
-	if l.root == nil || x != nil && l.root != x || index != nil && index.Curfn != l.root.Curfn ||
-		l.lo < 0 || l.hi > whole(l.root).hi || l.hi-l.lo != part.Type().Size() {
-		return ir.OwnershipSlotBorrow{}
-	}
-	return ir.OwnershipSlotBorrow{Root: l.root, Lo: l.lo, Hi: l.hi, Index: index}
+	return slot
 }
 
 func stackLoan(b ir.OwnershipSlotBorrow) loan {
@@ -68,9 +67,8 @@ func stackLoan(b ir.OwnershipSlotBorrow) loan {
 	return loan{root: b.Root, lo: b.Lo, hi: b.Hi, ranged: b.Index != nil}
 }
 
-// A successful bounds check proves that an element exists. It does
-// not distinguish elements. Any two such borrows of the same array
-// must be treated as overlapping, even if the indices have different names.
+// Prove the actual index at address selection. The suffix consists
+// entirely of fixed field and element projections checked by stackRegion.
 func (c *checker) localProjection(n ir.Node, b ir.OwnershipSlotBorrow) bool {
 	want := loan{root: b.Root, lo: b.Lo, hi: b.Hi}
 	if b.Index == nil {
@@ -80,8 +78,11 @@ func (c *checker) localProjection(n ir.Node, b ir.OwnershipSlotBorrow) bool {
 	if !ok {
 		return false
 	}
-	idx, ok := addr.X.(*ir.IndexExpr)
-	if !ok || idx.Index != b.Index || c.place(idx.X) != want {
+	var step arrayStep
+	l := projectedRange(addr.X, stackPlaceRoot(addr.X), &step)
+	idx := step.index
+	if l.root == nil || idx == nil || idx.Index != b.Index || idx.Type().Size() != b.Stride ||
+		l.lo-step.array.lo != b.Offset || c.place(idx.X) != want {
 		return false
 	}
 	c.value(idx.Index)
@@ -93,19 +94,7 @@ func (c *checker) localProjection(n ir.Node, b ir.OwnershipSlotBorrow) bool {
 // type conversion or projection. Translate each projection once,
 // retaining its immediate source for verification after escape analysis.
 func localPointerBinding(fn *ir.Func, def *ir.AssignStmt, borrows map[*ir.Name]ir.OwnershipLocalBorrow) (ir.OwnershipLocalBorrow, bool) {
-	var src *ir.Name
-	var part ir.OwnershipSlotBorrow
-	switch v := def.Y.(type) {
-	case *ir.Name:
-		src = v
-	case *ir.ConvExpr:
-		if v.Op() != ir.OCONVNOP || len(v.Init()) != 0 || v.TypeWord != nil || v.SrcRType != nil ||
-			v.ElemRType != nil || v.ElemElemRType != nil || !pointer(v.Type()) || !pointer(v.X.Type()) ||
-			!types.Identical(v.Type().Elem(), v.X.Type().Elem()) {
-			return ir.OwnershipLocalBorrow{}, false
-		}
-		src, _ = v.X.(*ir.Name)
-	case *ir.AddrExpr:
+	if v, ok := def.Y.(*ir.AddrExpr); ok {
 		if v.Op() != ir.OADDR || len(v.Init()) != 0 || v.Prealloc != nil ||
 			!def.X.Type().IsPtr() || !types.Identical(v.X.Type(), def.X.Type().Elem()) {
 			return ir.OwnershipLocalBorrow{}, false
@@ -113,34 +102,69 @@ func localPointerBinding(fn *ir.Func, def *ir.AssignStmt, borrows map[*ir.Name]i
 		if b, ok := directStackAddress(fn, def, v); ok || len(borrows) == 0 {
 			return b, ok
 		}
+	}
+	b := derivedPointer(fn, def.Y, borrows)
+	if b.Root == nil || b.Source == def.X || !types.Identical(def.Y.Type(), def.X.Type()) {
+		return ir.OwnershipLocalBorrow{}, false
+	}
+	b.Def = def
+	return b, true
+}
+
+// A call argument and a binding must resolve the same projection.
+// Keep the immediate source so the escape audit can recheck every link.
+func derivedPointer(fn *ir.Func, n ir.Node, borrows map[*ir.Name]ir.OwnershipLocalBorrow) ir.OwnershipLocalBorrow {
+	var src *ir.Name
+	var part ir.OwnershipSlotBorrow
+	switch v := n.(type) {
+	case *ir.Name:
+		src = v
+	case *ir.ConvExpr:
+		if v.Op() != ir.OCONVNOP || len(v.Init()) != 0 || v.TypeWord != nil || v.SrcRType != nil ||
+			v.ElemRType != nil || v.ElemElemRType != nil || !pointer(v.Type()) || !pointer(v.X.Type()) ||
+			!types.Identical(v.Type().Elem(), v.X.Type().Elem()) {
+			return ir.OwnershipLocalBorrow{}
+		}
+		src, _ = v.X.(*ir.Name)
+	case *ir.AddrExpr:
+		if v.Op() != ir.OADDR || len(v.Init()) != 0 || v.Prealloc != nil {
+			return ir.OwnershipLocalBorrow{}
+		}
 		part = stackRegion(v.X, nil)
 		src = part.Root
 	default:
-		return ir.OwnershipLocalBorrow{}, false
+		return ir.OwnershipLocalBorrow{}
 	}
 	parent, ok := borrows[src]
 	if !ok || src == nil || parent.Def == nil || parent.Def.X != src || parent.Root == nil || parent.Slots != nil || parent.View != nil ||
-		src == def.X || src.Curfn != fn || src.Defn != parent.Def || src.IsClosureVar() ||
-		!src.Type().IsPtr() || !types.Identical(def.Y.Type(), def.X.Type()) {
-		return ir.OwnershipLocalBorrow{}, false
+		src.Curfn != fn || src.Defn != parent.Def || src.IsClosureVar() || !src.Type().IsPtr() {
+		return ir.OwnershipLocalBorrow{}
 	}
 	slot := parent.OwnershipSlotBorrow
 	if part.Root != nil {
-		// One variable index can be inherited or introduced here.
-		// Further fixed projections keep the full uncertain interval.
-		if part.Index != nil && slot.Index != nil {
-			return ir.OwnershipLocalBorrow{}, false
-		}
-		l := stackLoan(part).relativeTo(stackLoan(slot))
-		if l.hi <= l.lo {
-			return ir.OwnershipLocalBorrow{}, false
-		}
-		slot.Lo, slot.Hi = l.lo, l.hi
-		if part.Index != nil {
-			slot.Index = part.Index
-		}
+		slot = projectSlot(slot, part)
 	}
-	return ir.OwnershipLocalBorrow{Def: def, Source: src, OwnershipSlotBorrow: slot}, true
+	return ir.OwnershipLocalBorrow{Source: src, OwnershipSlotBorrow: slot}
+}
+
+// Translate from the immediate pointer into the original stack slot.
+// A fixed suffix of an indexed binding advances within each possible
+// element. A second variable index would require another stride.
+func projectSlot(slot, part ir.OwnershipSlotBorrow) ir.OwnershipSlotBorrow {
+	if part.Index != nil && slot.Index != nil {
+		return ir.OwnershipSlotBorrow{}
+	}
+	l := stackLoan(part).relativeTo(stackLoan(slot))
+	if l.hi <= l.lo {
+		return ir.OwnershipSlotBorrow{}
+	}
+	slot.Lo, slot.Hi = l.lo, l.hi
+	if part.Index != nil {
+		slot.Index, slot.Stride, slot.Offset = part.Index, part.Stride, part.Offset
+	} else if slot.Index != nil {
+		slot.Offset += part.Lo
+	}
+	return slot
 }
 
 // A binding either selects an index here or inherits the address
@@ -208,6 +232,13 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 	var visit func(n, parent, grand ir.Node)
 	visit = func(n, parent, grand ir.Node) {
 		switch n := n.(type) {
+		case *ir.AddrExpr, *ir.ConvExpr:
+			// Only the direct argument may use this exception. In
+			// particular a return, go or defer may outlive the source.
+			if call, ok := parent.(*ir.CallExpr); ok && slices.Contains(call.Args, n) &&
+				localBorrowCall(n, call, grand) && derivedPointer(fn, n, borrows).Root != nil {
+				return
+			}
 		case *ir.ClosureExpr:
 			// Unified IR passes a capture through each intervening literal.
 			// Each function checks its own body, including its direct literals.

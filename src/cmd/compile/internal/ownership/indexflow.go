@@ -203,9 +203,13 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 		work = append(work, q)
 		return proof
 	}
+	access := func(at *ir.IndexExpr, p *flowPoint) indexNeed {
+		length := at.X.Type().NumElem()
+		return need(p, indexOperand(at.Index, length), length)
+	}
 	for at, p := range f.points {
 		if p != nil {
-			require(need(p, at.Index.(*ir.Name), at.X.Type().NumElem()))
+			require(access(at, p))
 		}
 	}
 	var failed []*indexProof
@@ -245,7 +249,7 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 		}
 	}
 	for at, p := range f.points {
-		if p != nil && !proofs[need(p, at.Index.(*ir.Name), at.X.Type().NumElem())].failed {
+		if p != nil && !proofs[access(at, p)].failed {
 			at.SetBounded(true)
 		}
 	}
@@ -264,13 +268,27 @@ func indexSource(n ir.Node, x *ir.Name, length int64) (*ir.Name, bool) {
 	if indexFits(rhs, length) {
 		return nil, true
 	}
-	// Reflecting an in-bounds value about the last index preserves
-	// the interval, and subtraction cannot underflow.
-	if sub, ok := rhs.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && bound(sub.X, -1) == length-1 {
-		rhs = sub.Y
+	source := indexOperand(rhs, length)
+	return source, source != nil
+}
+
+// Both i and (length-1)-i are in bounds whenever i is. Subtraction
+// stays within the same integer type and cannot underflow. This only
+// proves a bound. The two expressions may select the same element.
+func indexOperand(n ir.Node, length int64) *ir.Name {
+	if x, ok := n.(*ir.Name); ok {
+		return x
 	}
-	source, ok := rhs.(*ir.Name)
-	return source, ok && types.Identical(source.Type(), x.Type())
+	sub, ok := n.(*ir.BinaryExpr)
+	if !ok || sub.Op() != ir.OSUB || length <= 0 || len(sub.Init()) != 0 ||
+		len(sub.X.Init()) != 0 || bound(sub.X, -1) != length-1 {
+		return nil
+	}
+	x, ok := sub.Y.(*ir.Name)
+	if !ok || !x.Type().IsInteger() || !types.Identical(x.Type(), sub.Type()) {
+		return nil
+	}
+	return x
 }
 
 func indexAssignment(n ir.Node, x *ir.Name) ir.Node {

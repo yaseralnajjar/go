@@ -1,0 +1,90 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import "testing"
+
+const cellProgram = `package main
+import "example.org/check/leaf"
+
+type pair struct{a,b int}
+type row struct{ pad byte; v pair; tail int }
+type table struct{ pad int; rows [2]row }
+func sum(a,b *int)int{return leaf.Sum(a,b)}
+func update[T ~int](a,b *T)int{*a+=*b;return int(*a)}
+func both(a *pair,b *int)int{a.a+=*b;return a.a}
+func three(a,b,c *int)int{*a+=*b+*c;return *a}
+func run(n,m int)int{
+	i,j:=n&1,m&1
+	_,_=i,j
+	var x [2]pair
+	_=x
+`
+
+func TestStackCells(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"direct", "x[i].a=40;x[j].b=2;return leaf.Update(&x[i].a,&x[j].b)"},
+		{"saved", "a:=&x[i].a;b:=&x[j].b;*a=40;*b=2;return leaf.Update(a,b)"},
+		{"copied", "p:=&x[i];q:=&x[j];a:=&p.a;b:=&q.b;r:=a;s:=b;*r=40;*s=2;return leaf.Update(r,s)"},
+		{"same row", "p:=&x[i];p.a=40;p.b=2;return leaf.Update(&p.a,&p.b)"},
+		{"sibling", "p:=&x[i];a:=&p.a;*a=40;p.b=2;return leaf.Update(a,&p.b)"},
+		{"fixed", "a:=&x[i].a;*a=40;x[1].b=2;return leaf.Update(a,&x[1].b)"},
+		{"generic", "a:=&x[i].a;b:=&x[j].b;*a=40;*b=2;return update(a,b)"},
+		{"named", "type ref *int;p:=&x[i].a;var a ref=p;b:=&x[j].b;*a=40;*b=2;return leaf.Update(a,b)"},
+		{"reassigned", "p:=&x[i];i=1-i;q:=&x[i];a:=&p.a;b:=&q.b;*a=40;*b=2;leaf.Update(a,b);return x[n&1].a"},
+		{"matrix", "var y [2][2]int;a:=&y[i][0];b:=&y[j][1];*a=40;*b=2;return leaf.Update(a,b)"},
+		{"row pointers", "var y [2][2]int;p:=&y[i];q:=&y[j];p[0]=40;q[1]=2;return leaf.Update(&p[0],&q[1])"},
+		{"nested", "var y table;a:=&y.rows[i].v.a;b:=&y.rows[j].v.b;*a=40;*b=2;return leaf.Update(a,b)"},
+		{"array pointer", "p:=&x;a:=&p[i].a;b:=&p[j].b;*a=40;*b=2;return leaf.Update(a,b)"},
+		{"nested copies", "var y table;p:=&y.rows[i];q:=&p.v;r:=q;a:=&r.a;b:=&y.rows[j].v.b;*a=40;*b=2;return leaf.Update(a,b)"},
+		{"three arguments", "var y [2]row;a:=&y[i].v.a;b:=&y[j].v.b;c:=&y[i].tail;*a=30;*b=7;*c=5;return three(a,b,c)"},
+		{"last byte", "var y [2][64]byte;a:=&y[i][63];b:=&y[j][62];*a=40;*b=2;return addByte(a,b)"},
+		{"shared", "a:=&x[i].a;b:=&x[j].a;x[0].a=21;x[1].a=21;return sum(a,b)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", scalarAccess)
+			write(t, dir, "main.go", cellProgram+tc.body+`
+}
+func addByte(a,b *byte)int{*a+=*b;return int(*a)}
+func main(){if run(0,0)==42&&run(0,1)==42&&run(-1,0)==42&&run(1,1)==42{println("ok")}}
+`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestStackCellsReject(t *testing.T) {
+	const overlap = "overlapping exclusive borrows in call"
+	const bound = "local pointer borrow requires a stable field or array element"
+	for _, tc := range []struct{ name, body, want string }{
+		{"same field", "return leaf.Update(&x[i].a,&x[j].a)", overlap},
+		{"fixed overlap", "a:=&x[i].b;return leaf.Update(&x[1].b,a)", overlap},
+		{"whole record", "p:=&x[i];a:=&x[j].b;return both(p,a)", overlap},
+		{"whole fixed record", "p:=&x[0];return both(p,&x[i].b)", overlap},
+		{"same row", "p:=&x[i];q:=p;return leaf.Update(&p.a,&q.a)", overlap},
+		{"saved overlap", "p:=&x[i];q:=&p.a;r:=q;return leaf.Update(r,&x[j].a)", overlap},
+		{"named", "type ref *int;p:=&x[i].a;var q ref=p;return leaf.Update(q,&x[j].a)", overlap},
+		{"reassigned", "p:=&x[i];i=j;q:=&x[i];return leaf.Update(&p.b,&q.b)", overlap},
+		{"nested", "var y table;p:=&y.rows[i];q:=&p.v;r:=q;a:=&r.b;return leaf.Update(a,&y.rows[j].v.b)", overlap},
+		{"matrix", "var y [2][2]int;a:=&y[i][0];b:=&y[0][j];return leaf.Update(a,b)", overlap},
+		{"third overlaps", "var y [2]row;a:=&y[i].v.a;b:=&y[j].v.b;c:=&y[1].v.a;return three(a,b,c)", overlap},
+		{"unknown row", "k:=n;a:=&x[k].a;return leaf.Read(a)", bound},
+		{"possible overflow", "if m<0{i=2};a:=&x[i].a;return leaf.Read(a)", bound},
+		{"capture", "p:=&x[i].a;f:=func()int{return *p};return f()", "cannot be captured"},
+		{"defer", "p:=&x[i];defer leaf.Read(&p.b);return 0", "local pointer borrow"},
+		{"goroutine", "p:=&x[i];go leaf.Read(&p.b);return 0", "goroutines are unsupported outside direct worker spawns"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", scalarAccess)
+			write(t, dir, "main.go", cellProgram+tc.body+`
+}
+func main(){println(run(0,0))}
+`)
+			rejectProfilesWith(t, dir, tc.want)
+		})
+	}
+}

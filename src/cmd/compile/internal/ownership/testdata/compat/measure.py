@@ -1801,6 +1801,8 @@ def main():
                 fork, official, here / "preview.go", app, env)
             report["constraints.Integer copies of disjoint local field addresses"] = compare(
                 fork, official, here / "tally.go", app, env)
+            report["constraints.Integer separate fields at variable indices"] = compare(
+                fork, official, here / "rowstats.go", app, env)
             report["constraints.Integer loop borrows"] = compare(
                 fork, official, here / "split.go", app, env)
             report["constraints.Integer recursive chains"] = compare(

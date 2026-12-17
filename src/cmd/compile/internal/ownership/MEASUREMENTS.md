@@ -6,9 +6,11 @@ Measurements refer to the revision identified by each linked result file. Older 
 
 ## Whole process and build costs
 
+The [variable field comparison](#borrowing-fields-at-variable-indices-on-v142) measures the cost of compiling 10,000 calls with two borrowed fields each.
+
 The [basic block comparison](#sharing-index-checks-within-basic-blocks) measures how compiler allocations change when definitions and uses are far apart.
 
-The [array index comparison](#reassigning-indices-on-v141) measures the cost of checking 10,000 borrows. The [ordinary build comparison](#matched-ordinary-compiler-builds-on-v141) covers 29 compiler inputs with ownership disabled.
+The [array index comparison](#reassigning-indices-on-v141) measures the cost of checking 10,000 borrows. The [ordinary build comparison](#matched-ordinary-compiler-builds-on-v142) covers 29 compiler inputs with ownership disabled.
 
 The [field address comparison](#selecting-a-field-through-a-pointer-on-v140) holds the number of pointer declarations constant while varying how each field is selected.
 
@@ -5071,6 +5073,44 @@ do
     GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --stock-go "$GOROOT_BOOTSTRAP/bin/go" --samples 204 --sampler-cpu 1
 done
 ```
+
+### Borrowing fields at variable indices on v142
+
+The [compiler benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten calls each. Each call updates the first field of one record using the second field of another selection from the same array. Both versions compute two masked indices, create two record pointers and pass pointers to their fields. Only the subscripts differ. The fixed case uses rows zero and one. The variable case can select the same row twice. The v141 compiler rejects the latter call because it cannot prove that the fields are separate.
+
+| Compiler and indices | Median CPU (ms) | Median elapsed (ms) | Median peak RSS (KiB) |
+| --- | ---: | ---: | ---: |
+| v141 fixed | 5,069 | 7,936 | 283,148 |
+| v142 fixed | 5,006 | 7,566 | 275,464 |
+| v142 variable | 5,266 | 7,835 | 290,640 |
+
+On v142, the variable case took 5.2% more compiler CPU time and 5.5% more peak memory than the fixed case. The [raw measurements](testdata/bench/results/stack-cells-v142.json) contain 15 samples per configuration after a warmup. The script randomized the order in each round. Separate compiler invocations measured timing and peak memory on one logical CPU. Concurrent tests on this host affected elapsed times. This measures the entire compilation, including code generation for variable indices.
+
+To reproduce, set `BASE` to the [v141 checkout](https://github.com/yaseralnajjar/go/commit/83ea676c6ab42c44761786b99593d7915039a33c) and `GOROOT` to the v142 checkout. Build both toolchains and choose an available CPU.
+
+```sh
+cd "$GOROOT"
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --rows --samples 15
+```
+
+### Matched ordinary compiler builds on v142
+
+All 29 ordinary object files matched stock Go 1.27.5 byte for byte. The [raw observations](testdata/bench/results/linux-amd64-v142-ordinary.json) use the [v135 procedure and commands](#matched-ordinary-compiler-builds-on-v135) with the v142 sources. For each workload and measure, 48 pairs alternated which compiler ran first. The table summarizes the change from stock to the fork across the 29 workload medians.
+
+| Measure | Minimum | Median | Maximum | Higher in fork out of 29 |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed time (%) | −28.28 | +1.14 | +55.80 | 16 |
+| CPU time (%) | −7.65 | +3.55 | +8.60 | 21 |
+| Peak RSS (KiB) | −8 | +410 | +602 | 28 |
+| Anonymous at peak (KiB) | −50 | 0 | +150 | 13 |
+| Other at peak (KiB) | +176 | +434 | +696 | 29 |
+| Executable mapping (KiB) | −188 | −124 | +4 | 3 |
+| Writable mapping (KiB) | −68 | −64 | −62 | 0 |
+| Read-only mapping (KiB) | +308 | +500 | +820 | 29 |
+
+The median increase in compiler CPU time and the higher peak resident memory on 28 inputs remain release concerns. The largest CPU increase was on `nestedborrow`. Read-only pages increased on all inputs in the separate mapping samples. Those samples cannot be added to the peak measurements. Other tests ran concurrently, so elapsed times include substantial scheduling noise. These observations cover the full fork with ownership disabled. They cannot attribute a cost to any one analysis.
 
 ### Sharing index checks within basic blocks
 

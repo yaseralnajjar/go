@@ -6,13 +6,13 @@
 
 Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
 
-| Area | Status in v141 | Remaining work |
+| Area | Status in v142 | Remaining work |
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
 | Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Account for partial assignment, failure during initialization and arbitrary deferred calls and goroutine exits. |
 | Ownership inference | [Control flow](flow.go), conditional moves, loop checks and summaries for imported calls | Carry one model of moves, escapes and initialization across nested values and packages. |
-| Borrowing | [Last use](CHECKING.md#local-borrows-and-slice-views), [local pointer copies](CHECKING.md#copies-of-local-addresses), [derived addresses](CHECKING.md#selecting-a-field-through-a-local-pointer), [reassigned indices](CHECKING.md#reassigning-an-array-index), [calls on disjoint paths](CHECKING.md#calls-on-different-paths) and selected returned references | Distinguish disjoint dynamic indices and track aliases across containers, indirect calls and returned views. |
+| Borrowing | [Last use](CHECKING.md#local-borrows-and-slice-views), [local pointer copies](CHECKING.md#copies-of-local-addresses), [derived addresses](CHECKING.md#selecting-a-field-through-a-local-pointer), [reassigned indices](CHECKING.md#reassigning-an-array-index), [fields at variable indices](CHECKING.md#borrowing-separate-fields-at-variable-indices), [calls on disjoint paths](CHECKING.md#calls-on-different-paths) and selected returned references | Prove when dynamic indices must differ and track aliases across containers, indirect calls and returned views. |
 | Pointer assignment | [Simultaneous replacement](CHECKING.md#replacing-an-owned-pointer) and selected field and element stores | Check partial moves and reinitialization at arbitrary destinations and joins. |
 | Panic and recovery | [Explicit panic and selected implicit failures](CHECKING.md#exceptional-exits) with checked handlers | Verify general unwinding, nested failure and recovery across frames. |
 | Goroutines | [Parallel work](RUNTIME.md#parallel-computation-and-communication) on up to four threads, growing worker table and stack reuse | Generalize nested launch, preemption, blocking I/O and scheduling under sustained load. |
@@ -97,6 +97,18 @@ The [Linux CI run for v138](https://github.com/yaseralnajjar/go/actions/runs/499
 The [Linux CI run for v139](https://github.com/yaseralnajjar/go/actions/runs/49990898447) on [58d5ae2a](https://github.com/yaseralnajjar/go/commit/58d5ae2adf457e1d56c210a39203354215104be8) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
 
 The [Linux CI run for v140](https://github.com/yaseralnajjar/go/actions/runs/49995078015) on [537dbd12](https://github.com/yaseralnajjar/go/commit/537dbd12c0c8d433b5c92b67c1106821c4d44c20) passed bootstrap, ordinary executable comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+The [Linux CI run for v141](https://github.com/yaseralnajjar/go/actions/runs/50011152718) on [83ea676c](https://github.com/yaseralnajjar/go/commit/83ea676c6ab42c44761786b99593d7915039a33c) passed bootstrap, ordinary binary comparisons, ownership benchmarks and the runtime and toolchain tests.
+
+**Ownership archive v142.** A synchronous call can borrow [different fields of indexed records](CHECKING.md#borrowing-separate-fields-at-variable-indices) in a private stack array. The checker compares possible addresses even after a chain of pointer copies. It still rejects conflicting writes when two indices could select the same field. The [array bounds analysis](CHECKING.md#reassigning-an-array-index) handles a subscript formed by subtracting a bounded index from the last valid index, including in debug builds.
+
+The [four-worker example](testdata/compat/rowstats.go) passed 100 runs each with default flags, `-l`, `-N -l`, `-d=zerocopy=0` and `-d=ssa/check/on`. For this package with imports, the driver still requires `-l` with `-N`. In the [overlap matrix](testdata/guards/localcopy_test.go), direct and pointer-based calls each produced 96 acceptances and 32 expected rejections per compiler profile. All 240 [index cases](testdata/guards/indexflow_test.go) and 144 [field cases](testdata/guards/stackcells_test.go) matched ordinary execution in five configurations.
+
+The revised compiler passed 374 targeted tests and subtests without skips. FuzzStackCells, FuzzArrayIndexFlow, FuzzIndexNames, FuzzMaskedIndexNames and FuzzIndexPositions each completed 500,000 executions. The Go command scripts, documentation check, runtime race tests and selected compiler, scheduler, linker and standard library tests passed.
+
+All 230 workloads passed at each of four AMD64 levels. All 920 ordinary executables matched stock Go 1.27.5, and the four reports matched v141 byte for byte.
+
+The [dependency comparison](testdata/compat/linux-amd64-v142-results.json) passed 179 of 180 examples. The new worker case passed and `uuid.MustParse` remains rejected. All 180 ordinary executables matched Go 1.27.5. The [field benchmark](MEASUREMENTS.md#borrowing-fields-at-variable-indices-on-v142) compares compiler costs for fixed and variable indices. With ownership disabled, the [ordinary compiler comparison](MEASUREMENTS.md#matched-ordinary-compiler-builds-on-v142) found a 3.55% median increase in CPU time and higher peak memory on 28 of 29 inputs.
 
 **Compiler cost on v141.** The [block optimization](MEASUREMENTS.md#sharing-index-checks-within-basic-blocks) shares a proof between accesses separated by statements that leave the index unchanged. At 512 independent indices the compiler allocated 1.12 MB per analysis instead of 53.29 MB when all definitions preceded all uses. Allocations for adjacent definitions and uses were unchanged. Timing was mixed on smaller inputs. No archive contract changed.
 

@@ -23,6 +23,7 @@ func TestArrayIndexFlow(t *testing.T) {
 	for _, binding := range []struct{ init, bind, cells string }{
 		{"x:=[2]int{3,5}", "p:=&x[i]", "x[0]*100+x[1]"},
 		{"x:=[2]int{3,5}", "q:=&x[i];p:=q", "x[0]*100+x[1]"},
+		{"x:=[2]int{3,5}", "k:=1-i;p:=&x[k]", "x[1-i]*100+x[i]"},
 		{"var x [2]row;x[0].b=3;x[1].b=5", "q:=&x[i];p:=&q.b", "x[0].b*100+x[1].b"},
 	} {
 		for _, before := range []string{"i=n&1", "if flag{i=j}", "i,j=j,i", "i=1-i"} {

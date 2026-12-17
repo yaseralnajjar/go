@@ -646,6 +646,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			g := argumentGroup{args: group}
 			if !deferred {
 				for i := range group {
+					group[i].cells = c.argumentCells(group[i])
 					group[i].partition = c.slicePartition(group[i].at)
 					if group[i].partition.header != nil && g.limits == nil {
 						g.limits = slices.Clone(c.limits)
