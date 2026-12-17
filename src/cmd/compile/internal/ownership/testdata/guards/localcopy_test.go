@@ -20,16 +20,25 @@ import (
 // independently. A simultaneous write is safe only if no choice of
 // the indices can make the arguments refer to the same cell.
 func TestCopiedCells(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { checkCells(t, "") })
+	t.Run("through pointer", func(t *testing.T) { checkCells(t, "row := &x") })
+}
+
+func checkCells(t *testing.T, binding string) {
+	root := "x"
+	if binding != "" {
+		root = "row"
+	}
 	cells := []struct {
 		expr string
 		mask uint8
 	}{
-		{"x[0][0]", 0b0001},
-		{"x[0][1]", 0b0010},
-		{"x[0][i]", 0b0011},
-		{"x[1][0]", 0b0100},
-		{"x[1][1]", 0b1000},
-		{"x[1][i]", 0b1100},
+		{"[0][0]", 0b0001},
+		{"[0][1]", 0b0010},
+		{"[0][i]", 0b0011},
+		{"[1][0]", 0b0100},
+		{"[1][1]", 0b1000},
+		{"[1][i]", 0b1100},
 	}
 	dir := t.TempDir()
 	file := filepath.Join(dir, "cells.go")
@@ -51,6 +60,7 @@ func use(n, m int) int {
 	var x [2][2]int
 	i, j := n&1, m&1
 	_, _ = i, j
+	%s
 	p := &%s
 	q := p
 	r := q
@@ -58,7 +68,7 @@ func use(n, m int) int {
 	u := t
 	return %s(r, u)
 }
-`, a.expr, strings.ReplaceAll(b.expr, "i", "j"), call)
+`, binding, root+a.expr, root+strings.ReplaceAll(b.expr, "i", "j"), call)
 					if err := os.WriteFile(file, []byte(source), 0600); err != nil {
 						t.Fatal(err)
 					}

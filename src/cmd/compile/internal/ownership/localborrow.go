@@ -12,12 +12,12 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// localPointerSource accepts only a direct address in this frame.
 func localPointerSource(fn *ir.Func, def *ir.AssignStmt) (ir.OwnershipLocalBorrow, bool) {
-	addr, ok := def.Y.(*ir.AddrExpr)
-	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil || !def.X.Type().IsPtr() ||
-		!types.Identical(addr.X.Type(), def.X.Type().Elem()) {
-		return ir.OwnershipLocalBorrow{}, false
-	}
+	return localPointerBinding(fn, def, nil)
+}
+
+func directStackAddress(fn *ir.Func, def *ir.AssignStmt, addr *ir.AddrExpr) (ir.OwnershipLocalBorrow, bool) {
 	x, ok := ir.OuterValue(addr.X).(*ir.Name)
 	if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() ||
 		x.Type().HasShape() || fn.Type().HasShape() || !scalar(x.Type()) && !smallAggregate(x.Type()) {
@@ -37,6 +37,8 @@ func localPointerSource(fn *ir.Func, def *ir.AssignStmt) (ir.OwnershipLocalBorro
 
 // A stack region has a fixed offset from its root. The last array
 // index may be a variable whose bounds are proved at the binding.
+// With x == nil the root must be an earlier pointer binding. The
+// caller checks that binding before translating the relative offsets.
 func stackRegion(part ir.Node, x *ir.Name) ir.OwnershipSlotBorrow {
 	if !packageField(part.Type()) {
 		return ir.OwnershipSlotBorrow{}
@@ -45,20 +47,24 @@ func stackRegion(part ir.Node, x *ir.Name) ir.OwnershipSlotBorrow {
 	if idx, ok := part.(*ir.IndexExpr); ok && idx.Index.Op() == ir.ONAME {
 		i, ok := idx.Index.(*ir.Name)
 		if !ok || idx.Op() != ir.OINDEX || idx.RType != nil || len(idx.Init()) != 0 ||
-			!idx.X.Type().IsArray() || !i.Type().IsInteger() || i.Curfn != x.Curfn ||
+			!idx.X.Type().IsArray() || !i.Type().IsInteger() ||
 			i.Class != ir.PAUTO && i.Class != ir.PPARAM || i.IsClosureVar() || i.AutoTemp() || i.Addrtaken() {
 			return ir.OwnershipSlotBorrow{}
 		}
 		part, index = idx.X, i
 	}
 	l := projectionRange(part, x)
-	if l.root != x || l.lo < 0 || l.hi > x.Type().Size() || l.hi-l.lo != part.Type().Size() {
+	if l.root == nil || x != nil && l.root != x || index != nil && index.Curfn != l.root.Curfn ||
+		l.lo < 0 || l.hi > whole(l.root).hi || l.hi-l.lo != part.Type().Size() {
 		return ir.OwnershipSlotBorrow{}
 	}
-	return ir.OwnershipSlotBorrow{Root: x, Lo: l.lo, Hi: l.hi, Index: index}
+	return ir.OwnershipSlotBorrow{Root: l.root, Lo: l.lo, Hi: l.hi, Index: index}
 }
 
 func stackLoan(b ir.OwnershipSlotBorrow) loan {
+	if b.Hi == 0 && b.Root != nil {
+		return whole(b.Root)
+	}
 	return loan{root: b.Root, lo: b.Lo, hi: b.Hi, ranged: b.Index != nil}
 }
 
@@ -83,22 +89,74 @@ func (c *checker) localProjection(n ir.Node, b ir.OwnershipSlotBorrow) bool {
 	return idx.Bounded()
 }
 
-// A copy of a fixed local address designates the same bytes as its
-// source. Record the immediate predecessor as well as the original
-// slot so the post-escape check can verify each edge in constant time.
-// At discovery only earlier declarations are present in borrows.
+// A pointer can borrow a stack address directly or through a copy,
+// type conversion or projection. Translate each projection once,
+// retaining its immediate source for verification after escape analysis.
 func localPointerBinding(fn *ir.Func, def *ir.AssignStmt, borrows map[*ir.Name]ir.OwnershipLocalBorrow) (ir.OwnershipLocalBorrow, bool) {
-	src, ok := def.Y.(*ir.Name)
-	if !ok {
-		return localPointerSource(fn, def)
-	}
-	parent, ok := borrows[src]
-	if !ok || parent.Def == nil || parent.Def.X != src || parent.Root == nil || parent.Slots != nil || parent.View != nil ||
-		src == def.X || src.Curfn != fn || src.Defn != parent.Def || src.IsClosureVar() ||
-		!src.Type().IsPtr() || !types.Identical(src.Type(), def.X.Type()) {
+	var src *ir.Name
+	var part ir.OwnershipSlotBorrow
+	switch v := def.Y.(type) {
+	case *ir.Name:
+		src = v
+	case *ir.ConvExpr:
+		if v.Op() != ir.OCONVNOP || len(v.Init()) != 0 || v.TypeWord != nil || v.SrcRType != nil ||
+			v.ElemRType != nil || v.ElemElemRType != nil || !pointer(v.Type()) || !pointer(v.X.Type()) ||
+			!types.Identical(v.Type().Elem(), v.X.Type().Elem()) {
+			return ir.OwnershipLocalBorrow{}, false
+		}
+		src, _ = v.X.(*ir.Name)
+	case *ir.AddrExpr:
+		if v.Op() != ir.OADDR || len(v.Init()) != 0 || v.Prealloc != nil ||
+			!def.X.Type().IsPtr() || !types.Identical(v.X.Type(), def.X.Type().Elem()) {
+			return ir.OwnershipLocalBorrow{}, false
+		}
+		if b, ok := directStackAddress(fn, def, v); ok || len(borrows) == 0 {
+			return b, ok
+		}
+		part = stackRegion(v.X, nil)
+		src = part.Root
+	default:
 		return ir.OwnershipLocalBorrow{}, false
 	}
-	return ir.OwnershipLocalBorrow{Def: def, Source: src, OwnershipSlotBorrow: parent.OwnershipSlotBorrow}, true
+	parent, ok := borrows[src]
+	if !ok || src == nil || parent.Def == nil || parent.Def.X != src || parent.Root == nil || parent.Slots != nil || parent.View != nil ||
+		src == def.X || src.Curfn != fn || src.Defn != parent.Def || src.IsClosureVar() ||
+		!src.Type().IsPtr() || !types.Identical(def.Y.Type(), def.X.Type()) {
+		return ir.OwnershipLocalBorrow{}, false
+	}
+	slot := parent.OwnershipSlotBorrow
+	if part.Root != nil {
+		// One variable index can be inherited or introduced here.
+		// Further fixed projections keep the full uncertain interval.
+		if part.Index != nil && slot.Index != nil {
+			return ir.OwnershipLocalBorrow{}, false
+		}
+		l := stackLoan(part).relativeTo(stackLoan(slot))
+		if l.hi <= l.lo {
+			return ir.OwnershipLocalBorrow{}, false
+		}
+		slot.Lo, slot.Hi = l.lo, l.hi
+		if part.Index != nil {
+			slot.Index = part.Index
+		}
+	}
+	return ir.OwnershipLocalBorrow{Def: def, Source: src, OwnershipSlotBorrow: slot}, true
+}
+
+// A binding either selects an index here or inherits the address
+// already evaluated at its source. In the latter case the checker
+// must reproduce the region without evaluating that index again.
+func (c *checker) validLocalBinding(n ir.Node, b ir.OwnershipLocalBorrow) bool {
+	if b.Source == nil {
+		return b.Hi == 0 || c.localProjection(n, b.OwnershipSlotBorrow)
+	}
+	if c.borrowRoots[b.Source] != b.Root {
+		return false
+	}
+	if b.Index != nil && c.localBorrows[b.Source].Index == nil {
+		return c.localProjection(n, b.OwnershipSlotBorrow)
+	}
+	return c.borrow(n) == stackLoan(b.OwnershipSlotBorrow)
 }
 
 // A local borrow retains the source pointer and its Go evaluation order.
@@ -161,12 +219,6 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 			}
 		case *ir.Name:
 			if b, ok := borrows[n]; ok && b.Slots == nil && !localBorrowUse(n, b.Def, parent, grand) {
-				if as, ok := parent.(*ir.AssignStmt); ok && as.Y == n {
-					dst, _ := as.X.(*ir.Name)
-					if child := borrows[dst]; child.Def == as && child.Source == n {
-						return
-					}
-				}
 				at := parent
 				if at == nil {
 					at = n
@@ -175,6 +227,14 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 			}
 		}
 		ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
+			// The binding check accounts for the complete RHS, including
+			// the use of the source pointer in a field or array projection.
+			if as, ok := n.(*ir.AssignStmt); ok && as.Y == child {
+				dst, _ := as.X.(*ir.Name)
+				if b := borrows[dst]; b.Def == as && b.Source != nil {
+					return false
+				}
+			}
 			visit(child, n, parent)
 			return false
 		})

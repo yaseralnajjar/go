@@ -10,6 +10,16 @@ import "testing"
 // overlap with later arguments, even when the original pointer is dead.
 func TestLocalPointerCopy(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"address of dereference", "x:=40;p:=&x;q:=&*p;*q+=2;return x"},
+		{"named pointer", "type ref *int;x:=40;p:=&x;var q ref=p;r:=(*int)(q);*r+=2;return *p"},
+		{"field through pointer", "var x pair;p:=&x;q:=p;r:=&q.a;*r=42;return x.a"},
+		{"nested field through pointer", "var x struct{a,b pair};p:=&x.b;q:=&p.a;r:=q;*r=42;return x.b.a"},
+		{"offset through pointer", "var x [2]pair;p:=&x[1];q:=&p.a;r:=&p.b;*q=40;*r=2;return leaf.Update(q,r)"},
+		{"array through pointer", "var x [2][3]int;p:=&x[1];q:=&p[0];r:=&p[1];*q=40;*r=2;return leaf.Update(q,r)"},
+		{"index through pointer", "var x [2][3]int;i:=n&1;p:=&x[1];q:=&p[i];r:=q;*r=42;return x[1][n&1]"},
+		{"independent rows", "var x [2][3]int;i:=n&1;p:=&x;q:=&p[0][i];r:=&p[1][i];*q=40;*r=2;return leaf.Update(q,r)"},
+		{"variable row", "var x [2]pair;i:=n&1;p:=&x[i];q:=&p.b;r:=q;*r=42;return x[n&1].b"},
+		{"variable row disjoint", "var x [2][2]pair;i:=n&1;p:=&x[1][i];q:=&p.b;r:=&x[0][0].a;*q=40;*r=2;return leaf.Update(q,r)"},
 		{"scalar", "x:=42;p:=&x;q:=p;return *q"},
 		{"assignment", "x:=20;p:=&x;var q *int=p;*q++;return *p+x"},
 		{"siblings", "x:=40;p:=&x;q:=p;r:=p;*r++;*q++;return *p"},
@@ -44,6 +54,16 @@ func main(){x:=run(0);if leaf.Read(&x)==42&&run(1)==42{println("ok")}}
 
 func TestLocalPointerCopyReject(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"nested overlap", "var x struct{a,b pair};p:=&x.b;q:=&p.a;r:=q;leaf.Update(r,&x.b.a)", "overlapping exclusive borrows"},
+		{"array overlap", "var x [2][3]int;p:=&x[1];q:=&p[2];r:=q;leaf.Update(r,&x[1][2])", "overlapping exclusive borrows"},
+		{"uncertain column", "var x [2][3]int;i:=n&1;p:=&x[1];q:=&p[i];r:=q;leaf.Update(r,&x[1][1])", "overlapping exclusive borrows"},
+		{"unknown bounds", "var x [2][3]int;p:=&x[1];q:=&p[n];println(*q)", "local pointer borrow requires a stable field or array element"},
+		{"double index", "var x [2][3]int;i:=n&1;p:=&x[i];q:=&p[i];println(*q)", "pointer binding requires a fresh owner"},
+		{"uncertain row", "var x [2]pair;i:=n&1;p:=&x[i];q:=&p.a;r:=q;leaf.Update(r,&x[1].a)", "overlapping exclusive borrows"},
+		{"named overlap", "type ref *int;x:=40;p:=&x;var q ref=p;r:=(*int)(q);leaf.Update(p,r)", "overlapping exclusive borrows"},
+		{"escape derived field", "var x pair;p:=&x;q:=&p.b;return q", "local pointer borrow"},
+		{"escape conversion", "type ref *int;x:=40;p:=&x;var q ref=p;return q", "local pointer borrow"},
+		{"capture derived field", "var x pair;p:=&x;q:=&p.a;f:=func()int{return *q};println(f())", "cannot be captured"},
 		{"owner overlap", "x:=1;p:=&x;q:=p;r:=q;leaf.Update(r,&x)", "overlapping exclusive borrows"},
 		{"siblings", "x:=1;p:=&x;q:=p;r:=p;leaf.Update(q,r)", "overlapping exclusive borrows"},
 		{"same field", "var x pair;p:=&x.b;q:=p;r:=q;leaf.Update(r,&x.b)", "overlapping exclusive borrows"},

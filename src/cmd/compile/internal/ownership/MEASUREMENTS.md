@@ -6,6 +6,8 @@ Measurements refer to the revision identified by each linked result file. Older 
 
 ## Whole process and build costs
 
+The [field address comparison](#selecting-a-field-through-a-pointer-on-v140) holds the number of pointer declarations constant while varying how each field is selected.
+
 The [local address comparison](#compiling-copies-of-local-addresses-on-v139) measures the cost of compiling 10,000 copies of stack pointers.
 
 The [borrow checker comparison](#checking-pointer-copies-on-v138) measures the compiler cost of following paths through chains of pointers.
@@ -5064,6 +5066,25 @@ for w in loopview loanstream pairqueue guardstream launchbatch seedhist listborr
 do
     GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 4 python3 testdata/bench/measure.py "$GOROOT/bin/go" --workload "$w" --stock-go "$GOROOT_BOOTSTRAP/bin/go" --samples 204 --sampler-cpu 1
 done
+```
+
+### Selecting a field through a pointer on v140
+
+The [compiler benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions, each with ten local two-field records. The direct form uses `p := &v.b` followed by `q := p`. The second form uses `p := &v` followed by `q := &p.b`. Both pass `q` to the same reader. The v139 compiler rejects the second form.
+
+| Compiler and source | Median CPU (ms) | Median elapsed (ms) | Median peak (KiB) |
+| --- | ---: | ---: | ---: |
+| v139 direct | 2,120 | 2,577 | 142,888 |
+| v140 direct | 2,023 | 2,626 | 142,168 |
+| v140 through a pointer | 2,202 | 2,711 | 138,800 |
+
+On v140, selecting the field through a pointer took 8.9% more compiler CPU time and used 2.4% less peak resident memory than taking the field address directly. The [15 samples](testdata/bench/results/local-field-v140.json) per configuration followed a warmup. They ran in randomized order on one logical CPU. Other tests ran concurrently on the host. Timing and memory sampling used separate invocations. These results measure compilation only.
+
+To repeat, use [v139](https://github.com/yaseralnajjar/go/commit/58d5ae2adf457e1d56c210a39203354215104be8) under `BASE` and v140 under `GOROOT`. Select an available logical CPU.
+
+```sh
+taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" --projections --samples 15
 ```
 
 ### Compiling copies of local addresses on v139

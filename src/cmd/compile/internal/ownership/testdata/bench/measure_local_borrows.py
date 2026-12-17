@@ -23,6 +23,15 @@ def source(kind):
             if kind == "scalar":
                 lines.append(f"sum += x + {j}")
                 continue
+            if kind in ("field", "projection"):
+                # Hold the number of declarations, fields and calls constant.
+                lines.extend([f"var v{j} struct{{ a,b int }}", f"v{j}.b = x + {j}"])
+                if kind == "field":
+                    lines.extend([f"p{j} := &v{j}.b", f"q{j} := p{j}"])
+                else:
+                    lines.extend([f"p{j} := &v{j}", f"q{j} := &p{j}.b"])
+                lines.append(f"sum += read(q{j})")
+                continue
             lines.append(f"v{j} := x + {j}")
             if kind == "direct":
                 lines.append(f"sum += read(&v{j})")
@@ -41,8 +50,11 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
-    parser.add_argument("--copies", action="store_true",
-                        help="compare compilers that both support local borrows, adding copies on the newer one")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--projections", action="store_true",
+                      help="compare field addresses taken directly and through a pointer")
+    mode.add_argument("--copies", action="store_true",
+                      help="compare compilers that both support local borrows, adding copies on the newer one")
     args = parser.parse_args()
     if args.samples < 2:
         parser.error("--samples must be at least 2")
@@ -52,7 +64,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.copies:
+        if args.projections:
+            kinds = ["field", "projection"]
+        elif args.copies:
             kinds.append("copy")
         for kind in kinds:
             inputs[kind] = directory / (kind + ".go")

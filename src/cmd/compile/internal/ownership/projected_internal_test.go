@@ -130,6 +130,37 @@ func FuzzStackRegion(f *testing.F) {
 			t.Fatalf("invalid interval for matrix width %d, indices [%d][%d], mode %d", width, i, j, mode)
 		}
 
+		// Derive the same cell through a pointer to its row. This
+		// introduces a nonzero base offset on all but the first row.
+		base := ir.NewNameAt(pos, names[1], types.NewPtr(row.Type()))
+		base.Class, base.Curfn = ir.PAUTO, fn
+		rowAddr := ir.NewAddrExpr(pos, row)
+		rowAddr.SetType(base.Type())
+		bind := ir.NewAssignStmt(pos, base, rowAddr)
+		base.Defn = bind
+		parent, ok := localPointerSource(fn, bind)
+		if !ok {
+			t.Fatal("could not borrow a row")
+		}
+		deref := ir.NewStarExpr(pos, base)
+		deref.SetType(row.Type())
+		deref.SetTypecheck(1)
+		via := ir.NewIndexExpr(pos, deref, cell.Index)
+		via.SetType(elem)
+		via.SetTypecheck(1)
+		project := ir.NewAddrExpr(pos, via)
+		project.SetType(ptr)
+		link := ir.NewAssignStmt(pos, p, project)
+		parents := map[*ir.Name]ir.OwnershipLocalBorrow{base: parent}
+		got, ok := localPointerBinding(fn, link, parents)
+		if !ok || got.Source != base || got.OwnershipSlotBorrow != want {
+			t.Fatal("projection through a row changed the cell interval")
+		}
+		via.RType = column
+		if _, ok := localPointerBinding(fn, link, parents); ok {
+			t.Fatal("accepted a projection with a hidden operand")
+		}
+
 		// Check each link separately. A copy preserves the region even
 		// when the index no longer has its value at address selection.
 		p.Defn = as

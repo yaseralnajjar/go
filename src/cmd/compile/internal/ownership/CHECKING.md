@@ -225,7 +225,29 @@ func count(n int) int {
 
 The compiler checks the index when it evaluates `&hits[i]`. Copying `p` preserves the selected address. Unless it can prove which element was selected, the checker assumes that a simultaneous access to any element could overlap. A call may read through both names. A call that writes through one argument needs disjoint storage for the other.
 
-The [local borrow check](localborrow.go) records the immediate source and the original byte range for every copy. After escape analysis it verifies each link against the saved declaration and checks that the root stays on the stack. The source and destination must have identical pointer types and fixed bindings in the same function. Returning the pointer, sending it to a worker or capturing it in a closure needs a longer lifetime than this check establishes.
+The [local borrow check](localborrow.go) records the immediate source and the original byte range for every copy. After escape analysis it verifies each link against the saved declaration and checks that the root stays on the stack. Both pointers need fixed bindings in the same function. A conversion between pointer names must leave the element type unchanged. Returning the pointer, sending it to a worker or capturing it in a closure needs a longer lifetime than this check establishes.
+
+### Selecting a field through a local pointer
+
+A pointer to a small pointer-free local can supply a field or an array element for another borrow. In the following example, both addresses start in the second record. They select different fields, so a checked call can write through both.
+
+```go
+type pair struct{ a, b int }
+
+func total() int {
+	var values [2]pair
+	row := &values[1]
+	left := &row.a
+	right := &row.b
+	*left = 40
+	*right = 2
+	return *left + *right
+}
+```
+
+The [binding check](localborrow.go) adds the field offset to the start of the selected record. The [forward check](check.go) resolves the expression independently and verifies the original stack location is still live. A chain can contain one variable index with a proven bound. Reassigning the index variable can prevent the bounds proof even if the assignment follows address selection. When that index might select several records, later projections keep the entire range of possible records. They cannot use the first record as a fixed base. A second variable index or a change to a binding requires a separate proof.
+
+The [matrix fuzzer](projected_internal_test.go) compares the byte interval for a cell reached directly and through a row pointer. The [call tests](testdata/guards/localcopy_test.go) compute possible overlaps from a four-cell grid and check both forms with the compiler.
 
 ### Copies of a borrowed pointer
 
