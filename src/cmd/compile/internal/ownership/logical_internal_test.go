@@ -69,6 +69,14 @@ func FuzzLogicalUnwind(f *testing.F) {
 		if slot == nil || len(calls) != len(data) {
 			t.Fatalf("%x: planned %d calls", data, len(calls))
 		}
+		// A surrounding call or parallel assignment must evaluate
+		// the whole logical subtree once. No leaf may appear among
+		// the unconditional calls, loads or checks.
+		var order operandOrder
+		if !order.collect(&as.Y) || !order.conditional || len(order.early) != 1 || order.early[0] != slot ||
+			len(order.late) != 0 || len(order.loads) != 0 {
+			t.Fatalf("%x: split a conditional operand", data)
+		}
 		var trace []ir.Node
 		var failed, result bool
 		var eval func(ir.Node) bool

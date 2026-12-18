@@ -20,6 +20,7 @@ func step(p *int)int{ *p++;print("s",*p,"/");return *p }
 func pair(x,y int)*int{ print("b",x,"/",y,"/");return new(x+y) }
 func bad(i int)*int{p:=cell(21);if i==0{panic(1)};return p}
 func num(i int)int{ print("n",i,"/"); if i==0{panic(2)};return i }
+func show(b bool,i int){print(b,"/",i,"/")}
 `)
 	main.WriteString("func main(){\n")
 	var cases []string
@@ -69,6 +70,26 @@ func num(i int)int{ print("n",i,"/"); if i==0{panic(2)};return i }
 		"n,p,q,n=42/i,q,p,*p+*q", "n,p,n=i+1,cell(2),42/i",
 	} {
 		add(body)
+	}
+	// A logical operand occupies one place among the calls. A failing
+	// arm must skip later factories and stores. A skipped arm must
+	// leave all later operands, including their effects, in place.
+	for _, cond := range []string{
+		"i==0||num(i)>0", "i!=0&&42/i>0", "i==0&&num(i)>0", "i>=0&&a[i]>0",
+		"i==0||a[step(&i)]>0", "i<=0||42/(i-1)>0", "i==0||!(i<0&&num(i+1)>0)",
+		"i==0||step(&i)>0", "n==0||42/i>0", "i==0||step(p)>0", "n>0&&i>0",
+		"42/i>0&&step(&i)>0", "42/step(&i)>0||step(&n)>0",
+		"i!=0&&42/i+step(&i)>0", "i==0||step(&i)>0&&num(i-1)>0",
+	} {
+		add("n,y,b:=5,42/i," + cond + ";show(b,y)")
+		add("n,b,y:=5," + cond + ",42/i;show(b,y)")
+		add("p,b,q:=cell(1)," + cond + ",cell(2);print(b)")
+		add("b,p,q:=" + cond + ",cell(1),cell(2);print(b)")
+		add("p,q,b:=cell(1),cell(2)," + cond + ";print(b)")
+		add("p,b,n:=cell(1)," + cond + ",42/i;print(b)")
+		add("n,b:=step(&i)," + cond + ";print(b)")
+		add("show(" + cond + ",step(&i))")
+		add("show(" + cond + ",42/i)")
 	}
 	// A guard in one factory must observe all its argument calls,
 	// but no call belonging to a later factory.

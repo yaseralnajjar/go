@@ -123,7 +123,7 @@ func (p *storePlan) store(fn *ir.Func, n *ir.AssignListStmt, i int, body ir.Node
 // Affected operands are saved in full. Otherwise the calls have already
 // run and only the intermediate checks need their own statements.
 func (p *storePlan) operand(i int, slot *ir.Node, order operandOrder, save bool) {
-	if directTarget(*slot) != nil || (*slot).Op() == ir.OLITERAL {
+	if (*slot).Op() == ir.OLITERAL || len(order.early) != 0 && order.early[len(order.early)-1] == slot {
 		return
 	}
 	if save {
@@ -222,7 +222,7 @@ func (s *storePlanner) record(writes *ir.AssignmentWrites, stmt *ir.AssignListSt
 }
 
 // Apply walk.ascompatee's alias rules to the expression as it will
-// appear after ordering. Calls, len and cap already have private result
+// appear after ordering. Calls, logical expressions, len and cap have result
 // slots at that point. Their arguments cannot make a later load alias.
 func (s *storePlanner) affected(writes *ir.AssignmentWrites, v ir.Node) bool {
 	var affected func(ir.Node) bool
@@ -233,7 +233,7 @@ func (s *storePlanner) affected(writes *ir.AssignmentWrites, v ir.Node) bool {
 			if shared, ok := s.captures[x]; ok {
 				return writes.AffectsLocal(x, shared)
 			}
-		case ir.OCALLFUNC, ir.OLEN, ir.OCAP:
+		case ir.OCALLFUNC, ir.OANDAND, ir.OOROR, ir.OLEN, ir.OCAP:
 			return false
 		}
 		return writes.Affects(n) || ir.DoChildren(n, affected)

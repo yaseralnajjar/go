@@ -16,6 +16,7 @@ import (
 type operandOrder struct {
 	early, late []*ir.Node
 	indirect    bool       // a guard depends on a load or another checked operation
+	conditional bool       // a branch contains a call or check
 	moves       ir.NameSet // sources consumed by simultaneous pointer stores
 	loads       []*ir.Node // scalar reads of those sources after all calls
 }
@@ -64,6 +65,20 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 		if o.moves.Has(x) {
 			o.loads = append(o.loads, slot)
 		}
+		return true
+	case ir.OANDAND, ir.OOROR:
+		// Like walk.order, evaluate a logical operand at its position
+		// among calls. Its two sides must never join the surrounding
+		// lists of unconditional calls, loads or guards.
+		n := v.(*ir.LogicalExpr)
+		var branch operandOrder
+		if !branch.collect(&n.X) || !branch.collect(&n.Y) {
+			return false
+		}
+		if len(branch.early) != 0 || len(branch.late) != 0 {
+			o.conditional = true
+		}
+		o.early = append(o.early, slot)
 		return true
 	case ir.OCALLFUNC:
 		c := v.(*ir.CallExpr)
@@ -163,7 +178,7 @@ func stageOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
 // A group of pure checks with repeatable operands can use the existing
 // combined guard. Keep that form for range proofs and loop optimizations.
 func (o *operandOrder) needsStaging() bool {
-	return o.indirect || len(o.early) != 0 && len(o.late) != 0
+	return o.indirect || o.conditional || len(o.early) != 0 && len(o.late) != 0
 }
 
 // A parallel assignment evaluates all calls before the first ordinary
@@ -223,7 +238,17 @@ func stageSlots(fn *ir.Func, slots []*ir.Node, staged ir.Nodes) ir.Nodes {
 		}
 		as := ir.NewAssignStmt(rhs.Pos(), nil, rhs)
 		*slot = bindOwnerSlot(fn, as, rhs.Type())
-		staged = append(staged, typecheck.Stmt(as))
+		stmt := typecheck.Stmt(as)
+		// Keep a short circuit intact for the bounds proof in
+		// i < len(s) && s[i] == x. Only split it when a term needs
+		// its own evaluation order, as for a standalone assignment.
+		if rhs.Op() == ir.OANDAND || rhs.Op() == ir.OOROR {
+			if body := stageOperands(fn, stmt); len(body) != 0 {
+				staged = append(staged, body...)
+				continue
+			}
+		}
+		staged = append(staged, stmt)
 	}
 	return staged
 }

@@ -68,6 +68,8 @@ func step(p *int, digit, fail int)int{
 func pair(a,b *int)int{return *a*10000+*b}
 func mix(a int,b *int)int{return a*10000+*b}
 func reverse(a *int,b int)int{return *a*10000+b}
+func first(a *bool,b *int)int{if *a{return *b};return -*b}
+func last(a *int,b *bool)int{if *b{return *a};return -*a}
 `)
 	main.WriteString("func main(){\n")
 	var cases []string
@@ -109,6 +111,18 @@ func reverse(a *int,b int)int{return *a*10000+b}
 	for _, b := range last {
 		for _, a := range []string{"*p", "step(p,1,n)", "*p+step(p,1,n)", "step(p,1,n)+step(p,2,n)"} {
 			add("mix(" + a + "," + b + ")")
+		}
+	}
+	// Short circuiting in a fresh argument must finish before
+	// evaluating the next initializer.
+	for _, test := range []string{
+		"n!=0&&42/n>0", "n==0||step(p,1,n)>0", "n!=2&&step(p,2,n)>0",
+		"step(p,1,n)>0&&step(p,2,n)>0", "n>0&&42/(n-1)>0",
+		"n==1||*p==1&&step(p,2,n)>0", "step(p,1,n)>0||step(p,2,n)>0",
+	} {
+		for _, value := range []string{"*p", "step(p,3,n)", "42/n"} {
+			add("first(new(" + test + "),new(" + value + "))")
+			add("last(new(" + value + "),new(" + test + "))")
 		}
 	}
 	main.WriteString("}\n")

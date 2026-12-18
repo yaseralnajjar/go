@@ -1378,6 +1378,14 @@ Direct calls returning fresh pointers, owned strings, fixed slices and checked c
 
 The [logical expression pass](logical.go) evaluates eligible Boolean expressions in a branch, a loop condition, a plain assignment or a single return. Each completed operand writes one private Boolean. The next branch reads it before deciding whether to evaluate another operand. A failing call transfers control to cleanup before the enclosing assignment can change its destination. A loop checks its condition again after the post statement, including on a continue edge.
 
+In a parallel assignment or call argument a logical expression occupies one position among the calls. The [operand planner](operandorder.go) keeps its branches together until that position. As in [rustc’s MIR builder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_build/src/builder/expr/into.rs#L156-L193), each completed path supplies one Boolean value. The surrounding evaluation order follows [Go’s ordering pass](../walk/order.go).
+
+```go
+p, ok, q := cell(1), i == 0 || check(i), cell(2)
+```
+
+Suppose `p` and `q` already own cells and `ok` is new. The first factory runs before the condition. If `i` is zero, execution skips `check` and calls the second factory. If `check` panics, the compiler releases the first pending allocation before running the handler. Both original pointers remain in place. A check in an ordinary arithmetic operand can still fail [between stores](#recovering-between-named-stores). [Allocation traces](unwind_linux_amd64_test.go) cover skipped, taken and failing arms, including nested conditions.
+
 The [generated programs](testdata/guards/logical_test.go) record the order of calls and the result observed after recovery. Varying the failing call independently from the Boolean inputs checks that a skipped operand cannot raise a panic. The [loop workload](testdata/bench/guardloop/main.go) checks normal termination and recovery in the same run.
 
 ## Allocating an initialized value

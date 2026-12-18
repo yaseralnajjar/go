@@ -117,11 +117,30 @@ func main(){run(0);run(-2);run(-1)}`)
 	}
 }
 
+// The initializer takes its snapshot before the conditional call.
+// Even when the divisor is zero, the initializer runs before recovery.
+func TestCallArgumentConditional(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", newLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func mix(n int,p *int,b bool)int{if b{return n};return *p}
+func run(n int){
+ p:=new(n)
+ defer func(){if recover()!=nil{println("panic",*p)}}()
+ _=leaf.Next(p)
+ x:=mix(24/n,new(leaf.Next(p)),n>0&&leaf.Next(p)>0)
+ println(x,*p)
+}
+func main(){run(-2);run(-1);run(0);run(2)}`)
+	checkProfiles(t, dir, "0 0\n1 1\npanic 2\n12 5\n")
+}
+
 func TestCallArgumentReject(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"moved divisor", "c:=make(chan *int,1);c<-p;_ = mix(12/ *p,new(3),true)", "expected a live owner or borrowed parameter"},
 		{"moved index", "a:=[2]int{1,2};c:=make(chan *int,1);c<-p;_ = mix(a[*p],new(3),true)", "expected a live owner or borrowed parameter"},
-		{"conditional effect", "_ = mix(24/n,new(leaf.Next(p)),n>0&&leaf.Next(p)>0)", "runtime.panicdivide"},
+		{"moved conditional input", "c:=make(chan *int,1);c<-p;_ = mix(24/n,new(3),n>0&&leaf.Next(p)>0)", "expected a live owner or borrowed parameter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

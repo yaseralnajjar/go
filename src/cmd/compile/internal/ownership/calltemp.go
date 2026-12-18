@@ -134,7 +134,7 @@ func tempOperands(fn *ir.Func, v ir.Node) []*ir.Node {
 	if len(order.late) != 0 {
 		return append(order.early, order.late...)
 	}
-	if fresh || factory {
+	if fresh || factory || order.conditional {
 		return order.early[:end]
 	}
 	return nil

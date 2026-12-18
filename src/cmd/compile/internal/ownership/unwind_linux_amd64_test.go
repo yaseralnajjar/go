@@ -155,6 +155,12 @@ func main(){
 // remains owned by its entry slot until every operand has succeeded.
 func TestMixedRollback(t *testing.T) {
 	for _, tc := range []struct{ name, stmt, want string }{
+		{"logical before acquisitions", "i:=0;b,p,q:=i==0&&fail(1)>0,leaf.New(3),leaf.New(4);_=b", "1 2 write -2 -1"},
+		{"logical between acquisitions", "i:=0;p,b,q:=leaf.New(3),i!=0||fail(1)>0,leaf.New(4);_=b", "1 2 3 -3 write -2 -1"},
+		{"logical after acquisitions", "i:=0;p,q,b:=leaf.New(3),leaf.New(4),i==0&&42/i>0;_=b", "1 2 3 4 -4 -3 write -2 -1"},
+		{"logical skips failure", "i:=0;p,b,q:=leaf.New(3),i==0||fail(1)>0,leaf.New(4);if b{panic(1)}", "1 2 3 4 -1 -2 write -4 -3"},
+		{"logical before late division", "i:=0;p,b,m:=leaf.New(3),i==0||fail(1)>0,42/i;_=b;_=m", "1 2 3 -1 write -2 -3"},
+		{"logical nested failure", "i:=0;p,b,q:=leaf.New(3),i==0&&(i>0||fail(1)>0),leaf.New(4);_=b", "1 2 3 -3 write -2 -1"},
 		{"before first store", "i:=0;n,p=42/i,leaf.New(3)", "1 2 3 -3 write -2 -1"},
 		{"new scalar", "i:=0;p,b:=leaf.New(3),42/i;_=b", "1 2 3 -1 write -2 -3"},
 		{"new owner after fault", "i:=0;p,b,c:=leaf.New(3),42/i,leaf.New(4);_=b+c[0]", "1 2 3 4 -1 -4 write -2 -3"},
