@@ -48,9 +48,15 @@ func literalInitializer(v ir.Node) *ir.CompLitExpr {
 }
 
 func lowerInitializers(fn *ir.Func) {
+	stores := storePlanner{fn: fn}
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
-		if as, ok := stmt.(*ir.AssignListStmt); ok && borrowDecls(fn, as) {
-			return splitDecls(as)
+		if as, ok := stmt.(*ir.AssignListStmt); ok {
+			if borrowDecls(fn, as) {
+				return splitDecls(as)
+			}
+			if body := stores.stage(as); len(body) != 0 {
+				return body
+			}
 		}
 		if init := stageOperands(fn, stmt); len(init) != 0 {
 			return init

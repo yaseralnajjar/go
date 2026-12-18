@@ -68,6 +68,26 @@ func run%d(i int){
 	} {
 		add(body)
 	}
+	// Reads through a slice, writes to a named result with a defer,
+	// and writes to the index variable need different snapshots.
+	for _, dst := range []string{"a[0],x", "a[0],a[1]", "x,a[1]", "i,a[1]", "_,a[1]", "a[0],a[1],x"} {
+		values := "=5,"
+		if strings.Count(dst, ",") == 2 {
+			values = "=5,7,"
+		}
+		for _, rhs := range []string{
+			"42/i", "a[i-1]", "42%(-i)", "1<<(i-1)", "a[i-1]+3", "a[42/i]",
+			"42/step(&i,1)", "42/(step(&i,1)-1)", "step(&i,1)/i", "a[step(&i,1)]/i", "42/a[i]",
+		} {
+			add(dst + values + rhs)
+		}
+	}
+	for _, index := range []string{"1/i", "a[i]", "a[step(&i,1)]", "a[i]-7", "i<<(i-1)"} {
+		for _, first := range []string{"a[0]", "x", "i", "_"} {
+			add(first + ",a[" + index + "]=1,2")
+			add(first + ",a[" + index + "]=1,42/step(&i,1)")
+		}
+	}
 	main.WriteString("}\n")
 	compareTraces(t, src.String()+main.String(), cases)
 }

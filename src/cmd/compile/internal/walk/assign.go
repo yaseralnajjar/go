@@ -294,32 +294,14 @@ func ascompatee(op ir.Op, nl, nr []ir.Node) []ir.Node {
 		base.Fatalf("assignment operands mismatch: %+v / %+v", ir.Nodes(nl), ir.Nodes(nr))
 	}
 
-	var assigned ir.NameSet
-	var memWrite, deferResultWrite bool
-
-	// affected reports whether expression n could be affected by
-	// the assignments applied so far.
-	affected := func(n ir.Node) bool {
-		if deferResultWrite {
-			return true
-		}
-		return ir.Any(n, func(n ir.Node) bool {
-			if n.Op() == ir.ONAME && assigned.Has(n.(*ir.Name)) {
-				return true
-			}
-			if memWrite && readsMemory(n) {
-				return true
-			}
-			return false
-		})
-	}
+	var writes ir.AssignmentWrites
 
 	// If a needed expression may be affected by an
 	// earlier assignment, make an early copy of that
 	// expression and use the copy instead.
 	var early ir.Nodes
 	save := func(np *ir.Node) {
-		if n := *np; affected(n) {
+		if n := *np; ir.Any(n, writes.Affects) {
 			*np = copyExpr(n, n.Type(), &early)
 		}
 	}
@@ -385,86 +367,11 @@ func ascompatee(op ir.Op, nl, nr []ir.Node) []ir.Node {
 
 		appendWalkStmt(&late, convas(ir.NewAssignStmt(base.Pos, lorig, r), &late))
 
-		// Check for reasons why we may need to compute later expressions
-		// before this assignment happens.
-
-		if name == nil {
-			// Not a direct assignment to a declared variable.
-			// Conservatively assume any memory access might alias.
-			memWrite = true
-			continue
-		}
-
-		if name.Class == ir.PPARAMOUT && ir.CurFunc.HasDefer() {
-			// Assignments to a result parameter in a function with defers
-			// becomes visible early if evaluation of any later expression
-			// panics (#43835).
-			deferResultWrite = true
-			continue
-		}
-
-		if ir.IsBlank(name) {
-			// We can ignore assignments to blank or anonymous result parameters.
-			// These can't appear in expressions anyway.
-			continue
-		}
-
-		if name.Addrtaken() || !name.OnStack() {
-			// Global variable, heap escaped, or just addrtaken.
-			// Conservatively assume any memory access might alias.
-			memWrite = true
-			continue
-		}
-
-		// Local, non-addrtaken variable.
-		// Assignments can only alias with direct uses of this variable.
-		assigned.Add(name)
+		writes.Record(name, ir.CurFunc.HasDefer())
 	}
 
 	early.Append(late.Take()...)
 	return early
-}
-
-// readsMemory reports whether the evaluation n directly reads from
-// memory that might be written to indirectly.
-func readsMemory(n ir.Node) bool {
-	switch n.Op() {
-	case ir.ONAME:
-		n := n.(*ir.Name)
-		if n.Class == ir.PFUNC {
-			return false
-		}
-		return n.Addrtaken() || !n.OnStack()
-
-	case ir.OADD,
-		ir.OAND,
-		ir.OANDAND,
-		ir.OANDNOT,
-		ir.OBITNOT,
-		ir.OCONV,
-		ir.OCONVIFACE,
-		ir.OCONVNOP,
-		ir.ODIV,
-		ir.ODOT,
-		ir.ODOTTYPE,
-		ir.OLITERAL,
-		ir.OLSH,
-		ir.OMOD,
-		ir.OMUL,
-		ir.ONEG,
-		ir.ONIL,
-		ir.OOR,
-		ir.OOROR,
-		ir.OPAREN,
-		ir.OPLUS,
-		ir.ORSH,
-		ir.OSUB,
-		ir.OXOR:
-		return false
-	}
-
-	// Be conservative.
-	return true
 }
 
 // expand append(l1, l2...) to

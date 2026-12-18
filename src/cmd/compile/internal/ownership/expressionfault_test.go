@@ -238,6 +238,10 @@ func TestOperandOrderReject(t *testing.T) {
 	const recoverFirst = "defer func(){if recover()!=nil{println(1)}}();"
 	for _, tc := range []struct{ name, body, want string }{
 		{"unprotected index", "_ = a[leaf.Next(p)]", "runtime.panicBounds"},
+		{"late store divisor", "a[0],a[1]=*p,6/n;println(a[1])", "runtime.panicdivide"},
+		{"late store index", "a[0],a[n]=*p,6;println(a[0])", "runtime.panicBounds"},
+		{"moved store divisor", recoverFirst + "c:=make(chan *int,1);c<-p;a[0],a[1]=5,n/ *p", "expected a live owner or borrowed parameter"},
+		{"moved store index", recoverFirst + "c:=make(chan *int,1);c<-p;a[0],a[*p]=5,n", "expected a live owner or borrowed parameter"},
 		{"unprotected divisor", "_ = n/leaf.Next(p)", "runtime.panicdivide"},
 		{"late handler", "_ = n/leaf.Next(p);defer func(){recover()}()", "runtime.panicdivide"},
 		{"moved divisor", recoverFirst + "c:=make(chan *int,1);c<-p;_ = n/ *p", "expected a live owner or borrowed parameter"},
@@ -271,6 +275,12 @@ func TestOrderedStore(t *testing.T) {
 		{"interleaved stores", "a[0],a[i]=5,6", "panic 5 0\n6 0\npanic 5 0\n"},
 		{"changing index", "i,a[i]=1,7", "panic 0 0\n7 0\npanic 0 0\n"},
 		{"loaded index", "p:=new(i);a[*p]=step(p)", "0 0\n0 1\npanic 0 0\n"},
+		{"late division", "a[0],a[i]=5,6/i", "panic 5 0\npanic 5 0\npanic 5 0\n"},
+		{"early bounds", "i,a[0]=5,a[i]", "panic 0 0\n0 0\npanic 0 0\n"},
+		{"late shift", "a[0],a[1]=5,1<<i", "panic 5 0\n5 1\n5 16\n"},
+		{"addressed divisor", "a[0],a[1]=step(&i),6/i", "panic 0 0\n1 6\n5 1\n"},
+		{"late index", "a[0],a[1/i]=5,7", "panic 5 0\npanic 5 0\n7 0\n"},
+		{"earlier index write", "i,a[1/i]=5,7", "panic 0 0\npanic 0 0\n7 0\n"},
 		{"narrow shift", "a[i]<<=int8(i-1)", "panic 0 0\npanic 0 0\npanic 0 0\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,8 +306,6 @@ func main(){test(-1);test(0);test(4)}`)
 func TestExpressionFaultReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"bound call", "b:=a[:step(&i)];_=len(b)"},
-		{"late division", "a[0],a[i]=5,6/i"},
-		{"late bounds", "i,a[0]=5,a[i]"},
 		{"range key written", "for j:=range 2{j=i;use(a[:j])}"},
 		{"range too long", "for j:=range 4{use(a[:j])}"},
 	} {

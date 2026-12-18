@@ -113,10 +113,6 @@ func stageOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
 		if idx, ok := n.X.(*ir.IndexExpr); ok {
 			return stageIndexedStore(fn, idx, &n.Y, n.AsOp, stmt)
 		}
-	case *ir.AssignListStmt:
-		if stores := stageParallelStores(fn, n); len(stores) != 0 {
-			return stores
-		}
 	}
 	var split bool
 	if root := logicalTerms(stmt, func(slot *ir.Node) {

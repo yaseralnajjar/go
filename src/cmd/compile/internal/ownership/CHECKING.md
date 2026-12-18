@@ -353,7 +353,16 @@ a[0], a[i] = 5, 6
 * The second assignment uses the original `i` for both the index and the value. A failure of the store leaves `i` equal to zero.
 * For a nonempty slice and an out-of-range `i`, the last assignment stores 5 before the second write fails. If the slice is empty, the first write fails.
 
-The planner saves an index that an earlier assignment could change. It leaves stable subscripts in place so the compiler can still prove bounds from a range or mask. It declines to move a potentially failing operation across a write unless it can establish the same order as the ordinary compiler. In particular, `a[0], x = 5, 42/i` can expose the first write before a division fault. The planner also leaves transfers of owners to their own rollback checks.
+Both compiler paths use the same [assignment rules](../ir/assignment.go) to decide what to save. For example, suppose `a` is a slice with at least two elements and `i` is a local integer whose address is never taken.
+
+```go
+a[0], a[1] = 5, 42/i
+a[0], a[1] = 5, a[i]
+```
+
+In the first assignment, a write through the slice cannot affect `i`. The first store takes effect even if the division then fails. In the second assignment, `a[i]` may be the same element as `a[0]`. The compiler saves the read before either store, so a bad index leaves both elements unchanged. These examples describe the order observed with this Go toolchain. Programs should avoid relying on evaluation order that the language specification leaves open.
+
+The same rule applies to a destination index. If an earlier assignment could change it, the compiler saves the index before the first write. Otherwise a division in the index can fail at its own store. After a write to a named result visible to a defer, all subsequent operands must be saved in advance. The planner checks the entire assignment before changing the IR. Transfers of owners continue to use their own rollback checks.
 
 The [release verifier](release.go) follows failure edges attached to a statement while the owner is live. It checks the cleanup and return on each edge before following the success path. [Trace comparisons](testdata/guards/orderedstore_test.go) exercise call order and partial assignments. [Allocation tests](expressionfault_linux_amd64_test.go) inspect the destination at release, and [verifier tests](release_test.go) remove or duplicate releases and attempt reads after release.
 
