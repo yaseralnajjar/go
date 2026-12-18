@@ -263,11 +263,41 @@ func main(){run(-1)}`)
 	}
 }
 
+// The first store may commit before a later bounds failure. The
+// caller can still inspect the slice after the callee recovers.
+func TestOrderedStore(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"write and read", "a[i]=step(&i)", "0 0\n0 1\npanic 0 0\n"},
+		{"interleaved stores", "a[0],a[i]=5,6", "panic 5 0\n6 0\npanic 5 0\n"},
+		{"changing index", "i,a[i]=1,7", "panic 0 0\n7 0\npanic 0 0\n"},
+		{"loaded index", "p:=new(i);a[*p]=step(p)", "0 0\n0 1\npanic 0 0\n"},
+		{"narrow shift", "a[i]<<=int8(i-1)", "panic 0 0\npanic 0 0\npanic 0 0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func step(i *int)int{*i++;return *i}
+func run(a []int,i int){
+ defer func(){if recover()!=nil{print("panic ")}}()
+ `+tc.body+`
+}
+func test(i int){
+ a:=make([]int,2)
+ run(a,i)
+ println(a[0],a[1])
+}
+func main(){test(-1);test(0);test(4)}`)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
 func TestExpressionFaultReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"bound call", "b:=a[:step(&i)];_=len(b)"},
-		{"write and read", "a[i]=step(&i)"},
-		{"interleaved stores", "a[0],a[i]=5,6"},
+		{"late division", "a[0],a[i]=5,6/i"},
+		{"late bounds", "i,a[0]=5,a[i]"},
 		{"range key written", "for j:=range 2{j=i;use(a[:j])}"},
 		{"range too long", "for j:=range 4{use(a[:j])}"},
 	} {

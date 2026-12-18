@@ -86,23 +86,14 @@ func faultSites(stmt ir.Node) expressionFaults {
 	var sites expressionFaults
 	switch n := stmt.(type) {
 	case *ir.AssignOpStmt:
-		if n.X.Op() != ir.ONAME || len(n.X.Init()) != 0 || !sites.collect(n.Y) {
+		if !sites.store(n.X, n.Y) {
 			return nil
 		}
 		if arithmeticFault(n.AsOp, n.X, n.Y) {
 			sites = append(sites, n)
 		}
 	case *ir.AssignStmt:
-		if !sites.collect(n.Y) {
-			return nil
-		}
-		switch n.X.Op() {
-		case ir.ONAME:
-		case ir.OINDEX:
-			if !sites.collect(n.X) {
-				return nil
-			}
-		default:
+		if !sites.store(n.X, n.Y) {
 			return nil
 		}
 	case *ir.AssignListStmt:
@@ -135,6 +126,13 @@ func faultSites(stmt ir.Node) expressionFaults {
 }
 
 type expressionFaults []ir.Node
+
+func (sites *expressionFaults) store(dst, value ir.Node) bool {
+	if len(dst.Init()) != 0 || !sites.collect(value) {
+		return false
+	}
+	return dst.Op() == ir.ONAME || dst.Op() == ir.OINDEX && sites.collect(dst)
+}
 
 // Failure handlers can observe the pre-statement state, but cannot
 // distinguish different recovered payloads. Every guard operand must
@@ -318,7 +316,7 @@ func implicitFault(stmt ir.Node) bool {
 }
 
 // Use one exceptional edge per eagerly evaluated group. Only expand
-// compound assignments with a plain name on the left.
+// compound assignments whose destination can safely be read twice.
 func (c *checker) guardFault(stmt ir.Node, direct bool) ir.Node {
 	// The frame audit must see every failure exit and the allocation
 	// prefix live at that point. block lifts guards from statement
@@ -338,7 +336,18 @@ func (c *checker) guardFault(stmt ir.Node, direct bool) ir.Node {
 		return stmt
 	}
 	if n, ok := sites[len(sites)-1].(*ir.AssignOpStmt); ok {
-		rhs := ir.NewBinaryExpr(n.Pos(), n.AsOp, n.X, n.Y)
+		x := n.X
+		if idx, ok := x.(*ir.IndexExpr); ok {
+			// sites.store proved that both the base and index are repeatable.
+			// Use a separate read node for the same guarded element.
+			read := guardCopy(idx).(*ir.IndexExpr)
+			read.Assigned = false
+			if len(sites) >= 2 && sites[len(sites)-2] == idx {
+				read.SetBounded(true)
+			}
+			x = read
+		}
+		rhs := ir.NewBinaryExpr(n.Pos(), n.AsOp, x, n.Y)
 		as := ir.NewAssignStmt(n.Pos(), n.X, rhs)
 		as.SetInit(ir.TakeInit(n))
 		stmt = typecheck.Stmt(as)

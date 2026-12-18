@@ -110,6 +110,41 @@ func TestReleaseVerification(t *testing.T) {
 	if plan == nil {
 		t.Fatal("missing source owner")
 	}
+	t.Run("fault before store", func(t *testing.T) {
+		check := function("checked", pkg, nil, []*types.Field{field(word), field(types.Types[types.TBOOL])})
+		p.Curfn = check
+		t.Cleanup(func() { p.Curfn = fn })
+		fail := func(value ir.Node, flag bool) *ir.ReturnStmt {
+			return ir.NewReturnStmt(pos, ir.Nodes{value, ir.NewBool(pos, flag)})
+		}
+		zero := ir.NewZero(pos, word)
+		exit := fail(zero, true)
+		for _, tc := range []struct {
+			name    string
+			body    ir.Nodes
+			problem string
+		}{
+			{"checked", ir.Nodes{drop, exit}, ""},
+			{"missing", ir.Nodes{exit}, "missing release"},
+			{"duplicate", ir.Nodes{drop, drop, exit}, "duplicate release"},
+			{"post-release load", ir.Nodes{drop, fail(load, true)}, "return value evaluated after release"},
+			{"nonzero", ir.Nodes{drop, fail(ir.NewInt(pos, 1), true)}, "return value evaluated after release"},
+			{"wrong type", ir.Nodes{drop, fail(ir.NewBool(pos, false), true)}, "return value evaluated after release"},
+			{"false status", ir.Nodes{drop, fail(zero, false)}, "return value evaluated after release"},
+			{"falls through", ir.Nodes{drop}, "unsupported statement initializer"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				guard := branch(tc.body, nil)
+				stmt := ir.NewAssignStmt(pos, read.X, load)
+				stmt.SetInit(ir.Nodes{guard})
+				a := releaseAudit{releasePlan: plan, lowered: true, signals: unwindPlan{check: guard}}
+				a.body(ir.Nodes{birth, stmt, drop, exit})
+				if a.problem != tc.problem || a.problem == "" && a.exits != 2 {
+					t.Errorf("verified %d exits: %q, want %q", a.exits, a.problem, tc.problem)
+				}
+			})
+		}
+	})
 	t.Run("scheduler guard", func(t *testing.T) {
 		flag := types.Types[types.TBOOL]
 		sleep := function("ownershipSleep", ir.Pkgs.Runtime, []*types.Field{field(word)}, []*types.Field{field(flag)})

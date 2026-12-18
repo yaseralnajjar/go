@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -78,6 +79,46 @@ func main(){
  defer func(){if recover()!=nil{println("ok")}}()
  x:=run(1)
  if x==`+tc.want+`{run(0)}
+}`)
+			checkReplacementLedger(t, dir, 8, []uint64{tc.normal, tc.failed}, 1)
+		})
+	}
+}
+
+// Record the destination itself at release. A failed store leaves the
+// previous value live. Failure of a later store keeps the earlier write.
+func TestOrderedStoreRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name, body     string
+		normal, failed uint64
+	}{
+		{"index", "a[step(&n)-2]=15", 15, 12},
+		{"source", "a[n-2]=step(&n)", 2, 12},
+		{"increment", "a[n-1]++", 13, 12},
+		{"compound", "a[step(&n)-2]+=n", 14, 12},
+		{"divide", "a[0]/=2*(step(&n)-1)", 6, 12},
+		{"shift", "a[0]<<=2*n-1", 24, 12},
+		{"first", "a[n-1],a[0]=7,8", 8, 12},
+		{"second", "a[0],a[n-1]=7,8", 8, 7},
+		{"before stores", "a[0],a[0]=7,checked(n)", 1, 12},
+		{"after calls", "a[0],a[n-2]=step(&n),n+2", 4, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+//go:noinline
+func cell()*[1]int{a:=new([1]int);a[0]=12;return a}
+func step(i *int)int{*i++;return *i}
+func checked(n int)int{return 1/n}
+func run(n int)int{
+ a:=cell()
+ `+tc.body+`
+ return a[0]
+}
+func main(){
+ defer func(){if recover()!=nil{println("ok")}}()
+ x:=run(1)
+ if x==`+fmt.Sprint(tc.normal)+`{run(0)}
 }`)
 			checkReplacementLedger(t, dir, 8, []uint64{tc.normal, tc.failed}, 1)
 		})

@@ -14,7 +14,7 @@ import (
 
 // A releasePlan records a source acquisition independently of the heap list
 // used to insert cleanup. A top-level owner that is never moved must be
-// released on exactly the normal exits dominated by its definition.
+// released on exactly the exits dominated by its definition.
 type releasePlan struct {
 	owner   *ir.Name
 	def     *ir.AssignStmt
@@ -75,6 +75,7 @@ const (
 type releaseAudit struct {
 	*releasePlan
 	cancellation cancellationProof
+	signals      unwindPlan
 	lowered      bool
 	problem      string
 	at           ir.Node
@@ -163,7 +164,7 @@ func (a *releaseAudit) releasedExit(drop ir.Node, prefix, tail ir.Nodes, top boo
 			}
 			// An unwind status is a literal. It cannot observe the owner
 			// or perform work after the release.
-			if len(ret.Results) == 1 && ir.IsConst(ret.Results[0], constant.Bool) && len(ret.Results[0].Init()) == 0 {
+			if a.unwindResults(ret.Results) {
 				a.exits++
 				return
 			}
@@ -187,6 +188,32 @@ func (a *releaseAudit) releasedExit(drop ir.Node, prefix, tail ir.Nodes, top boo
 		}
 	}
 	a.fail(drop, "release before exit")
+}
+
+// An exceptional return may follow the release directly. It can
+// return only the failure bit and zero literals of the declared types.
+// Every normal result must still be staged before the release.
+func (a *releaseAudit) unwindResults(results ir.Nodes) bool {
+	if len(results) == 0 {
+		return false
+	}
+	flag := results[len(results)-1]
+	if !ir.IsConst(flag, constant.Bool) || len(flag.Init()) != 0 {
+		return false
+	}
+	fn := a.owner.Curfn
+	if len(results) == 1 {
+		return !a.signals.value(fn)
+	}
+	if !a.signals.value(fn) || len(results) != fn.Type().NumResults() || fn.Type().Result(len(results)-1).Type != types.Types[types.TBOOL] || !ir.BoolVal(flag) {
+		return false
+	}
+	for i, v := range results[:len(results)-1] {
+		if v.Op() != ir.OLITERAL || len(v.Init()) != 0 || !types.Identical(v.Type(), fn.Type().Result(i).Type) || !ir.IsZero(v) {
+			return false
+		}
+	}
+	return true
 }
 
 // Release plans exclude deferred calls. The result assignment must
@@ -227,6 +254,21 @@ func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 			state = a.stmt(init, state)
 			continue
 		}
+		// Lowering attaches fault checks to the statement they protect.
+		// Reconstruct each failure edge and audit it with the same live
+		// owner as the statement. Only the success path may continue.
+		if a.lowered && a.signals[a.owner.Curfn] != nil {
+			if guard, ok := init.(*ir.IfStmt); ok && failureGuard(guard) {
+				state = a.stmt(guard, state)
+				continue
+			}
+			if block, ok := init.(*ir.BlockStmt); ok && len(block.Init()) == 0 {
+				if as := a.signals.checkedValue(block); as != nil {
+					state = a.checkedCall(block, as, state)
+					continue
+				}
+			}
+		}
 		if init.Op() != ir.ODCL && init.Op() != ir.OAS {
 			a.fail(init, "unsupported statement initializer")
 			return state
@@ -257,6 +299,11 @@ func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 		a.expr(n.X, state)
 		a.expr(n.Y, state)
 	case *ir.BlockStmt:
+		if a.lowered {
+			if as := a.signals.checkedValue(n); as != nil {
+				return a.checkedCall(n, as, state)
+			}
+		}
 		return a.list(n.List, state, false)
 	case *ir.IfStmt:
 		// Only a recorded suspension may introduce a runtime call here.
@@ -288,6 +335,13 @@ func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 		a.fail(n, "unsupported control flow")
 	}
 	return state
+}
+
+// checkedValue verified the result slots and the immediate failure
+// test. Audit the arguments and the cleanup on that edge separately.
+func (a *releaseAudit) checkedCall(block *ir.BlockStmt, as *ir.AssignListStmt, state releaseState) releaseState {
+	a.directCall(as.Rhs[0].(*ir.CallExpr), state)
+	return a.stmt(block.List[1], state)
 }
 
 // A multiple-result assignment can read through the owner in call arguments.

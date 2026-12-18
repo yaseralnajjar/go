@@ -69,14 +69,7 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 		return true
 	case ir.OINDEX:
 		n := v.(*ir.IndexExpr)
-		if !scalar(v.Type()) || n.RType != nil || len(n.X.Init()) != 0 {
-			return false
-		}
-		base := n.X
-		if deref, ok := base.(*ir.StarExpr); ok && deref.Op() == ir.ODEREF && base.Type().IsArray() {
-			base = deref.X
-		}
-		if base.Op() != ir.ONAME || !(n.X.Type().IsArray() || view(n.X.Type()) || n.X.Type().IsString()) || !o.collect(&n.Index) {
+		if !o.index(n) {
 			return false
 		}
 		if n.X.Type().IsArray() && n.Index.Op() == ir.OLITERAL {
@@ -88,6 +81,20 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 	return scalar(v.Type()) && eagerOperands(v, o.collect)
 }
 
+// An index used as a destination has the same operands as a read,
+// but its bounds check belongs to the store. Only a named base can
+// remain in place while calls in the subscript and value are staged.
+func (o *operandOrder) index(n *ir.IndexExpr) bool {
+	if n.Op() != ir.OINDEX || len(n.Init()) != 0 || !scalar(n.Type()) || n.RType != nil || len(n.X.Init()) != 0 {
+		return false
+	}
+	base := n.X
+	if deref, ok := base.(*ir.StarExpr); ok && deref.Op() == ir.ODEREF && base.Type().IsArray() {
+		base = deref.X
+	}
+	return base.Op() == ir.ONAME && (n.X.Type().IsArray() || view(n.X.Type()) || n.X.Type().IsString()) && o.collect(&n.Index)
+}
+
 // Put calls and guards in the statement list before unwind planning.
 // Never move an operand ahead of an executable initializer, or evaluate
 // a conditional operand on a path that would have skipped it.
@@ -95,6 +102,20 @@ func stageOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	for _, init := range stmt.Init() {
 		if init.Op() != ir.ODCL || len(init.Init()) != 0 {
 			return nil
+		}
+	}
+	switch n := stmt.(type) {
+	case *ir.AssignStmt:
+		if idx, ok := n.X.(*ir.IndexExpr); ok {
+			return stageIndexedStore(fn, idx, &n.Y, ir.OXXX, stmt)
+		}
+	case *ir.AssignOpStmt:
+		if idx, ok := n.X.(*ir.IndexExpr); ok {
+			return stageIndexedStore(fn, idx, &n.Y, n.AsOp, stmt)
+		}
+	case *ir.AssignListStmt:
+		if stores := stageParallelStores(fn, n); len(stores) != 0 {
+			return stores
 		}
 	}
 	var split bool

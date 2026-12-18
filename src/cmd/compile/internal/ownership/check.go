@@ -596,7 +596,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 			}
 			if plan != nil && base.Errors() == 0 {
-				a := releaseAudit{releasePlan: plan, lowered: true, cancellation: cancellation}
+				a := releaseAudit{releasePlan: plan, lowered: true, cancellation: cancellation, signals: signals}
 				a.body(fn.Body)
 				if a.problem != "" {
 					base.FatalfAt(a.at.Pos(), "ownership release verification for %v: %s", plan.owner, a.problem)

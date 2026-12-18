@@ -108,22 +108,27 @@ func main(){
 	}
 }
 
+func TestUnwindIndexedCall(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", parallelHelpers+`
+func main(){
+ defer func(){if recover()!=nil{println(visited)}}()
+ var a [1]int
+ a[first()],_=step(1,1),step(2,0)
+}`)
+	checkProfiles(t, dir, "11\n")
+}
+
 func TestUnwindParallelReject(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", parallelHelpers+"func main(){d:=first();_,_=step(1,1),d/step(2,0)}")
 	rejectProfilesWith(t, dir, "panic requires a recovery handler")
-	for _, body := range []string{
-		"var a [1]int;a[first()],_=step(1,1),step(2,0)",
-		"d:=first();_,_=step(1,1),step(1/d,step(2,0))",
-	} {
-		write(t, dir, "main.go", parallelHelpers+"func main(){defer func(){if recover()!=nil{}}();"+body+"}")
-		if out, err := build(t, dir); err != nil {
-			t.Fatal(err, out)
-		}
-		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
-			t.Errorf("%s: %v %s", body, err, out)
-		}
-	}
+	write(t, dir, "main.go", parallelHelpers+`func main(){
+ defer func(){if recover()!=nil{}}()
+ d:=first()
+ _,_=step(1,1),step(1/d,step(2,0))
+}`)
+	rejectProfiles(t, dir)
 }
 
 func TestMixedAssignment(t *testing.T) {

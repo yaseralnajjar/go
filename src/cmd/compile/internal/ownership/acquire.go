@@ -46,12 +46,18 @@ func checkedAcquisition(b *ir.BlockStmt) bool {
 		failureExit(guard, func(n ir.Node) bool { return n == slot })
 }
 
+// A failure edge must leave the function instead of rejoining the
+// path on which the protected operation succeeded.
+func failureGuard(guard *ir.IfStmt) bool {
+	return len(guard.Init()) == 0 && len(guard.Else) == 0 && len(guard.Body) != 0 && guard.Body[len(guard.Body)-1].Op() == ir.ORETURN
+}
+
 // A fallible call initializes its destinations only along the success
 // edge. No operation on the failure edge may observe or release a result
 // slot, even as a hidden operand of another operation. Older temporaries
 // from a parallel assignment are checked separately by the rollback audit.
 func failureExit(guard *ir.IfStmt, unavailable func(ir.Node) bool) bool {
-	if len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) == 0 || guard.Body[len(guard.Body)-1].Op() != ir.ORETURN {
+	if !failureGuard(guard) {
 		return false
 	}
 	var invalid func(ir.Node) bool
