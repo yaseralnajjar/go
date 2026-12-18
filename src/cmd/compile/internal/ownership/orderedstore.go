@@ -52,25 +52,17 @@ func (s *storePlanner) stage(n *ir.AssignListStmt) ir.Nodes {
 	if !ok {
 		return nil
 	}
-	body := stageSlots(s.fn, plan.calls, nil)
-	return plan.commit(s.fn, n, 0, body)
-}
-
-// A prefix of simultaneous owner transfers must pass through replace
-// as a unit. Subsequent independent stores have separate failure edges.
-func (p *storePlan) commit(fn *ir.Func, n *ir.AssignListStmt, end int, body ir.Nodes) ir.Nodes {
-	body = stageSlots(fn, p.saved, body)
-	lhs, rhs := n.Lhs, n.Rhs
-	if end > 0 {
-		n.Lhs, n.Rhs = lhs[:end:end], rhs[:end:end]
-		body = append(body, n)
-	}
-	for i := end; i < len(lhs); i++ {
-		body = stageSlots(fn, p.at[i], body)
-		as := ir.NewAssignStmt(n.Pos(), lhs[i], rhs[i])
-		body = append(body, typecheck.Stmt(as))
+	body := stageSlots(s.fn, append(plan.calls, plan.saved...), nil)
+	for i := range n.Lhs {
+		body = plan.store(s.fn, n, i, body)
 	}
 	return body
+}
+
+func (p *storePlan) store(fn *ir.Func, n *ir.AssignListStmt, i int, body ir.Nodes) ir.Nodes {
+	body = stageSlots(fn, p.at[i], body)
+	as := ir.NewAssignStmt(n.Pos(), n.Lhs[i], n.Rhs[i])
+	return append(body, typecheck.Stmt(as))
 }
 
 // Affected operands are saved in full. Otherwise the calls have already

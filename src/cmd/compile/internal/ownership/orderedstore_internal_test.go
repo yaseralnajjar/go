@@ -139,3 +139,97 @@ func FuzzParallelStore(f *testing.F) {
 		}
 	})
 }
+
+// Each byte transfers a distinct entry allocation to a possibly
+// repeated destination. Its high bit inserts a possible failure after
+// that store. Interpret the resulting groups, tracking allocation IDs
+// independently of the names chosen to hold them.
+func FuzzTransferGroups(f *testing.F) {
+	initReleaseTestTypes()
+	old := types.LocalPkg
+	defer func() { types.LocalPkg = old }()
+	pkg := types.NewPkg("transfer.test", "transfer")
+	types.LocalPkg = pkg
+	pos := src.NoXPos
+	ptr := types.NewPtr(types.Types[types.TINT])
+	sig := types.NewSignature(nil, nil, nil)
+	f.Add([]byte{129, 0})
+	f.Add([]byte{2, 131, 1, 0})
+	f.Add([]byte{129, 130, 0})
+	f.Add([]byte{130, 130, 2})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) == 0 || len(data) > 32 {
+			return
+		}
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("F"), sig)
+		fn.Dcl = make([]*ir.Name, 0, len(data))
+		state := make(map[*ir.Name]int)
+		for i := range data {
+			x := fn.NewLocal(pos, pkg.LookupNum("x", i), ptr)
+			state[x] = i
+		}
+		s := storePlanner{fn: fn, slots: new(ownerSlotPlan)}
+		first := make(map[*ir.Name]*ir.AssignListStmt)
+		var groups []*ir.AssignListStmt
+		var group *ir.AssignListStmt
+		for i, b := range data {
+			if group == nil {
+				group = ir.NewAssignListStmt(pos, ir.OAS2, nil, nil)
+			}
+			group.Lhs.Append(fn.Dcl[int(b&127)%len(data)])
+			group.Rhs.Append(fn.Dcl[i])
+			if b&128 != 0 || i == len(data)-1 {
+				s.transferGroup(first, group)
+				groups = append(groups, group)
+				group = nil
+			}
+		}
+		next := 0
+		for _, as := range groups {
+			values := make([]int, len(as.Rhs))
+			for i, v := range as.Rhs {
+				src := v.(*ir.Name)
+				id, ok := state[src]
+				if !ok {
+					t.Fatalf("read of an empty slot at transfer %d", next)
+				}
+				values[i] = id
+				delete(state, src)
+			}
+			declared := 0
+			for i, dst := range as.Lhs {
+				x := dst.(*ir.Name)
+				if s.slots.pending.Has(x) {
+					if x.Defn != as || !as.Def || as.Init()[declared].(*ir.Decl).X != x || x.Curfn != fn {
+						t.Fatal("invalid temporary declaration")
+					}
+					declared++
+				} else {
+					if values[i] != next || x != fn.Dcl[int(data[next]&127)%len(data)] {
+						t.Fatalf("transfer %d carried allocation %d", next, values[i])
+					}
+					next++
+				}
+				state[x] = values[i]
+			}
+			if declared != len(as.Init()) {
+				t.Fatal("unmatched temporary")
+			}
+			var live uint64
+			for x, id := range state {
+				if live&(1<<id) != 0 || s.slots.pending.Has(x) && id < next {
+					t.Fatalf("duplicate or stale allocation %d at exit %d", id, next)
+				}
+				live |= 1 << id
+			}
+			for i := next; i < len(data); i++ {
+				if live&(1<<i) == 0 {
+					t.Fatalf("lost allocation %d before transfer %d", i, next)
+				}
+			}
+		}
+		if next != len(data) {
+			t.Fatalf("completed %d transfers, want %d", next, len(data))
+		}
+	})
+}

@@ -18,7 +18,7 @@ func (s *storePlanner) mixed(n *ir.AssignListStmt) ir.Nodes {
 		return nil
 	}
 	var moves ir.NameSet
-	expand := false
+	var expand, duplicate bool
 	fresh := n.Def
 	for i, x := range n.Lhs {
 		dst, ok := x.(*ir.Name)
@@ -30,6 +30,7 @@ func (s *storePlanner) mixed(n *ir.AssignListStmt) ir.Nodes {
 		}
 		if pointer(dst.Type()) {
 			if src, ok := n.Rhs[i].(*ir.Name); ok {
+				duplicate = duplicate || moves.Has(src)
 				moves.Add(src)
 			} else if !expand && len(tempOperands(s.fn, n.Rhs[i])) != 0 {
 				// A nested argument must finish at its own call. A
@@ -57,11 +58,6 @@ func (s *storePlanner) mixed(n *ir.AssignListStmt) ir.Nodes {
 		slot := &n.Rhs[i]
 		dst := n.Lhs[i].(*ir.Name)
 		if pointer(dst.Type()) {
-			if i >= end && len(moves) != 0 {
-				// A store could displace an input of a later move.
-				reject(n, "mixed assignment cannot interrupt pointer moves with a failing operand")
-				return nil
-			}
 			if v.Op() != ir.OADDR && len(v.Init()) != 0 {
 				return nil
 			}
@@ -104,6 +100,12 @@ func (s *storePlanner) mixed(n *ir.AssignListStmt) ir.Nodes {
 		}
 		s.record(&writes, n, dst)
 	}
+	// Separate replacement checks cannot detect a source consumed
+	// twice if an intervening write has already refilled the slot.
+	if duplicate && end < len(n.Lhs) {
+		reject(n, "cannot transfer the same owner twice")
+		return nil
+	}
 	var body ir.Nodes
 	for _, slot := range plan.calls {
 		v := *slot
@@ -126,5 +128,74 @@ func (s *storePlanner) mixed(n *ir.AssignListStmt) ir.Nodes {
 			}
 		}
 	}
-	return plan.commit(s.fn, n, end, body)
+	body = stageSlots(s.fn, plan.saved, body)
+	if end == len(n.Lhs) {
+		return append(body, n)
+	}
+	return s.commitTransfers(n, &plan, end, body)
+}
+
+// A split assignment has no declarations or attached initializers.
+// Keep the initial simultaneous stores together. After the first
+// fallible scalar, group adjacent transfers so swaps stay atomic.
+func (s *storePlanner) commitTransfers(n *ir.AssignListStmt, plan *storePlan, prefix int, body ir.Nodes) ir.Nodes {
+	first := make(map[*ir.Name]*ir.AssignListStmt)
+	for i := 0; i < len(n.Lhs); {
+		end := prefix
+		if i >= prefix {
+			if !pointer(n.Lhs[i].Type()) {
+				body = plan.store(s.fn, n, i, body)
+				i++
+				continue
+			}
+			end = i + 1
+			for end < len(n.Lhs) && pointer(n.Lhs[end].Type()) {
+				end++
+			}
+		}
+		// Appending a private slot must not overwrite the next group.
+		group := ir.NewAssignListStmt(n.Pos(), ir.OAS2, n.Lhs[i:end:end], n.Rhs[i:end:end])
+		group.SetTypecheck(1)
+		s.transferGroup(first, group)
+		body = append(body, group)
+		i = end
+	}
+	return body
+}
+
+// A source always denotes the entry generation. If an earlier group
+// replaces it, transfer that generation to a private slot as part of
+// the first replacement. For p,n,q=q,42/i,p the groups become
+//
+//	p,hold = q,p
+//	n = 42/i
+//	q = hold
+//
+// A failing division drops hold. A successful transfer clears it.
+// The existing move checks reject an observed q that cannot be empty
+// on the failure edge. Reads within a group use replace's own snapshots.
+func (s *storePlanner) transferGroup(first map[*ir.Name]*ir.AssignListStmt, group *ir.AssignListStmt) {
+	for i, dst := range group.Lhs {
+		if !pointer(dst.Type()) {
+			continue
+		}
+		x := dst.(*ir.Name)
+		if first[x] == nil {
+			first[x] = group
+		}
+		src, ok := group.Rhs[i].(*ir.Name)
+		if !ok {
+			continue
+		}
+		writer := first[src]
+		if writer == nil || writer == group {
+			continue
+		}
+		hold := declareOwnerSlot(s.fn, writer, src.Type())
+		writer.Def = true
+		writer.Lhs.Append(hold)
+		writer.Rhs.Append(src)
+		s.slots.pending.Add(hold)
+		group.Rhs[i] = hold
+	}
 }

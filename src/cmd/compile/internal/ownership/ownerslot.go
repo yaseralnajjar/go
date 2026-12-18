@@ -23,9 +23,14 @@ type ownerSlotPlan struct {
 }
 
 func bindOwnerSlot(fn *ir.Func, as *ir.AssignStmt, t *types.Type) *ir.Name {
+	slot := declareOwnerSlot(fn, as, t)
+	as.X, as.Def = slot, true
+	return slot
+}
+
+func declareOwnerSlot(fn *ir.Func, as ir.Stmt, t *types.Type) *ir.Name {
 	slot := fn.NewLocal(as.Pos(), typecheck.LookupNum(".ownershipSlot", len(fn.Dcl)), t)
 	slot.Defn = as
-	as.X, as.Def = slot, true
 	as.PtrInit().Append(ir.NewDecl(as.Pos(), ir.ODCL, slot))
 	return slot
 }

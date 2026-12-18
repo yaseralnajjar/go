@@ -115,3 +115,47 @@ func step(p *int)int{*p++;return *p}
 	main.WriteString("}\n")
 	compareTraces(t, src.String()+main.String(), cases)
 }
+
+// A deferred read of p observes exactly the stores preceding a failure.
+// No handler reads a slot while its entry generation is in transit.
+func TestMixedStoreGroups(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString(`package main
+func cell(x int)*int{print("c",x,"/");return new(x)}
+func step(p *int)int{*p++;print("s",*p,"/");return *p}
+`)
+	main.WriteString("func main(){\n")
+	var cases []string
+	id := 0
+	add := func(stmt, observe string) {
+		fmt.Fprintf(&src, `func f%d(i int){
+ p,q,r,s:=cell(7),cell(11),cell(13),cell(17)
+ n,m:=19,23
+ defer func(){if recover()!=nil{print("panic/")};println(%s,n,m)}()
+ %s
+ print(*p,"/",*q,"/",*r,"/",*s,"/")
+}
+`, id, observe, stmt)
+		for _, i := range []int{-2, -1, 0, 1, 2, 3, 11, 65} {
+			fmt.Fprintf(&main, "f%d(%d)\n", id, i)
+			cases = append(cases, fmt.Sprintf("%s observe %s, i=%d", stmt, observe, i))
+		}
+		id++
+	}
+	for _, expr := range []string{"42/i", "42%i", "*q/i", "*p/i", "42/(i-*q)", "*q<<i", "(*q+step(q))/i", "42/step(&i)"} {
+		add("p,n,q=q,"+expr+",p", "*p")
+		add("p,n,q=q,"+expr+",cell(3)", "*p")
+		add("p,n,q=cell(2),"+expr+",p", "*p,*q")
+		add("p,n,p,q=q,"+expr+",cell(2),p", "*p")
+		add("p,n,q,r=q,"+expr+",r,p", "*p")
+		add("p,q,n,r,s=r,s,"+expr+",p,q", "*p,*q")
+		add("p,n,q,m,r=q,"+expr+",r,42/(i-1),p", "*p")
+		add("p,n,q,m,r=cell(2),"+expr+",p,42/(i-1),q", "*p,*q,*r")
+		add("p,n,q,r=cell(2),"+expr+",r,q", "*p,*q,*r")
+	}
+	add("if i<=1{p,n,q=q,42/i,p}", "*p")
+	add("for k:=range 2{p,n,q=q,42/(i-k),p}", "*p")
+	add("p,n,q=q,42/i,p;p,m,q=q,42/(i-1),p", "*p")
+	main.WriteString("}\n")
+	compareTraces(t, src.String()+main.String(), cases)
+}

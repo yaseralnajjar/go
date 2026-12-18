@@ -1443,7 +1443,24 @@ p, n, q = cell(2), 42/i, cell(3)
 
 When `i` is zero the first statement leaves the old `p` in place. Reading `*p` requires saving the whole expression before replacing `p`. The second statement replaces `p` before the division fails. The third calls both factories and replaces `p`, then releases the uncommitted second result. The handler sees the original `q` and `n`. The checker rechecks each staged factory against its return summary to exclude borrowed results.
 
-When `p` and `q` are private, `p, n = q, *q/i` can save the scalar read before consuming `q` and check the division after the move. In contrast, a fault between the two halves of `p, n, q = q, 42/i, p` could expose two slots for the same allocation. The checker rejects a move group that would need to be split. A short declaration that reuses a destination also cannot split at a failing operand.
+When `p` and `q` are private, `p, n = q, *q/i` can save the scalar read before consuming `q` and check the division after the move.
+
+### Interrupting a pointer rotation
+
+Consider `p, n, q = q, 42/i, p` with two private heap owners and an unaddressed integer parameter `i`. The division may fail after the first pointer store. The [planner](mixedstore.go) transfers the original allocation of `p` into a private slot in the same group that replaces it. The ownership state changes as follows.
+
+| Point | `p` | `q` | Private slot |
+| --- | --- | --- | --- |
+| Entry | A | B | Empty |
+| Before division | B | Empty | A |
+| After successful assignment | B | A | Empty |
+| Before recovery if division fails | B | Empty | Empty, A released |
+
+A deferred handler may read `p` and see B. A handler that would read the empty `q` prevents this transformation and the checker rejects the program. A deferred argument that already borrows A can also prevent moving it. The empty state is internal to the checked implementation. No permitted read can observe it.
+
+For longer rotations each source denotes its entry allocation. The first store that would overwrite a later input saves it once. A repeated store cannot change which allocation the later move receives. The checker rejects a duplicate input across the entire assignment, even if an intervening store refills that input. Each group uses the [replacement verifier](replaceaudit.go) and each pending allocation uses the [ordinary unwind checks](recovery.go). A short declaration reusing an existing destination still cannot split at a failing operand.
+
+A [fuzzer](orderedstore_internal_test.go) interprets the generated transfers with allocation numbers and checks that every input needed by a later group remains uniquely owned at each possible exit.
 
 [Execution comparisons](testdata/guards/mixedstore_test.go) · [Release order](unwind_linux_amd64_test.go) · [Rejection tests](replace_linux_amd64_test.go)
 
