@@ -400,7 +400,7 @@ func TestSleepHelperReject(t *testing.T) {
 		{"recursive base", "func f(n int)int{if n<=0{pause();return f(n-1)};return f(n-1)}", "n:=f(1);println(n)"},
 		{"deferred value", "func f()int{pause();return 1}", "defer f()"},
 		{"named value", "func f()(n int){pause();return 1}", "x:=f();println(x)"},
-		{"indexed result", "func f()int{pause();return 1}", "a:=[1]int{};a[0]=f();println(a[0])"},
+		{"indexed tuple", "func f()(int,int){pause();return 1,2}", "var a [2]int;a[0],a[1]=f();println(a[0])"},
 		{"partial tuple", "func f()int{pause();return 1}", "a,b:=f(),1;println(a,b)"},
 		{"guarded", "func f()bool{pause();return true}", "if len(c)>0 && f(){println(1)}"},
 		{"scalar alias", "func f(x,y *int)int{*x++;pause();return *y}", "x:=1;n:=f(&x,&x);println(n)"},
@@ -491,6 +491,10 @@ func main(){
 
 func TestSleepResults(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body string }{
+		{"indexed result", `func pause(){time.Sleep(1)}
+func f()int{pause();return 1}`, "a:=[1]int{};a[0]=f();c<-a[0]+41"},
+		{"indexed compound", `func f()int{time.Sleep(1);return 1}`, "a:=[1]int{41};a[0]+=f();c<-a[0]"},
+		{"indexed parallel", `func f()int{time.Sleep(1);return 2}`, "var a [2]int;a[0],a[1]=40,f();c<-a[0]+a[1]"},
 		{"send", `func f()int{time.Sleep(1);return 42}`, "c<-f()"},
 		{"direct return", `func f(n int)int{time.Sleep(1);return n+1}
 func g(n int)int{return f(n)}`, "n:=g(41);c<-n"},
@@ -517,6 +521,34 @@ import "time"
 func work(c chan int){`+tc.body+`}
 func main(){c:=make(chan int);go work(c);if <-c==42{println("ok")}}`)
 			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+// Shutdown abandons the entire assignment, including a store that
+// precedes the suspended call in the source. Inspect the destination
+// at release to catch a write even if the worker never runs again.
+func TestSleepIndexedShutdown(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"single", "a[0]=pause()"},
+		{"compound", "a[0]*=pause()"},
+		{"parallel", "a[0],a[0]=7,pause()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "time"
+//go:noinline
+func cell()*[1]int{a:=new([1]int);a[0]=12;return a}
+func pause()int{time.Sleep(1<<63-1);return 3}
+func work(c chan int){
+ a:=cell()
+ c<-1
+ `+tc.body+`
+ println(a[0])
+}
+func main(){c:=make(chan int,1);go work(c);<-c;println("ok")}`)
+			checkSleepingFrames(t, dir, 1, func(uint64) uint64 { return 12 })
 		})
 	}
 }
