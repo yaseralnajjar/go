@@ -40,6 +40,13 @@ func TestProjectionLiveness(t *testing.T) {
 						"if flag{p%[1]s=12;q%[2]s=30}else{p%[2]s=4;q%[1]s=17}",
 						"if flag{p%[1]s=12}else{q%[1]s=20};q%[2]s++",
 						"for range 3{p%[1]s+=4;q%[2]s+=10}",
+						"p%[1]s=12;a:=q;b:=a;b%[2]s=30",
+						"if flag{p%[1]s=12;a:=q;a%[2]s=30}else{p%[2]s=4;b:=q;b%[1]s=17}",
+						"for range 3{p%[1]s+=4;a:=q;a%[2]s+=10}",
+						"a,b:=q,q;a%[1]s=12;b%[2]s=30",
+						"a:=q;b:=p;a%[1]s=12;b%[2]s=30",
+						"a:=q;b:=a;c:=p;for range 3{b%[1]s+=4;c%[2]s+=10}",
+						"a,b:=q,q;if flag{a%[1]s++}else{b%[2]s++};a%[1]s++;b%[2]s++",
 					} {
 						id := len(cases)
 						body := "p:=new(" + layout.typ + ");" + bind + ";" + fmt.Sprintf(form, x, y)

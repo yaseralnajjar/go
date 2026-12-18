@@ -10,27 +10,30 @@ import (
 	"cmd/compile/internal/ir"
 )
 
-// A read-only copy can stay live across another read-only copy of
-// the same pointer, provided neither copy ever moves the allocation.
+// Copies of the same pointer can coexist when both only read or
+// when they access disjoint parts. Neither may move the allocation.
 type sharedCopies map[*reborrow]sharedUse
 
 type sharedUse struct {
-	crosses bool                // the loan crosses a potential move into another copy
-	reads   map[sharedRead]bool // additional proofs if the group can borrow
+	crosses  bool                // the loan crosses a potential move into another copy
+	isolated bool                // every sibling crossed so far accesses disjoint parts
+	reads    map[sharedRead]bool // additional proofs if the group can borrow
 }
 
-func (s *sharedCopies) observe(a, b *reborrow) bool {
-	if b == nil || !a.direct || !b.direct || a.place.root != b.place.root || a.exclusive || b.exclusive {
-		return false
-	}
+func (a *reborrow) sibling(b *reborrow) bool {
+	return b != nil && a.direct && b.direct && a.place.root == b.place.root && !a.exclusive && !b.exclusive
+}
+
+func (s *sharedCopies) observe(a, b *reborrow, separate bool) {
 	if *s == nil {
 		*s = make(sharedCopies)
 	}
-	(*s)[a] = sharedUse{crosses: true}
-	if _, ok := (*s)[b]; !ok {
-		(*s)[b] = sharedUse{}
+	for _, c := range []*reborrow{a, b} {
+		use, seen := (*s)[c]
+		use.crosses = use.crosses || c == a
+		use.isolated = separate && (!seen || use.isolated)
+		(*s)[c] = use
 	}
-	return true
 }
 
 func directPointerCopy(x, root *ir.Name) bool {
@@ -54,7 +57,14 @@ func (s sharedCopies) resolve() {
 			if c.writes == nil {
 				continue
 			}
-			if reads, ok := c.writes.readCalls(nil, nil); ok {
+			// Disjoint parts need no additional read proofs. Use the
+			// empty set so readCalls still checks that the graph
+			// accounted for every store, including descendants.
+			var points map[*flowPoint]bool
+			if use.isolated {
+				points = map[*flowPoint]bool{}
+			}
+			if reads, ok := c.writes.readCalls(nil, points); ok {
 				use.reads = reads
 				s[c] = use
 				continue

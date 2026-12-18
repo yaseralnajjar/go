@@ -242,7 +242,7 @@ func twice() int {
 
 With either `a, b := p, p` or two separate declarations, both copies can read the same allocation. The write through `p` is legal after both reads. Moving it before either outstanding read invalidates that loan.
 
-The [lifetime analysis](reborrow.go) normally prefers a move at the last use of a pointer. That decision must account for other live borrowers even when the original name never appears again. When a read-only loan crosses a second direct copy, the checker [records both copies](readcopies.go). It resolves all candidates for a source together after checking the other uses on every path. If any participant conflicts, every loan that crossed a potential move gets its original conflict back. Otherwise even the final copy borrows, leaving one cleanup with the source.
+The [lifetime analysis](reborrow.go) normally prefers a move at the last use of a pointer. That decision must account for other live borrowers even when the original name never appears again. When a loan crosses a second direct copy, the checker [records both copies](readcopies.go). It resolves all candidates for a source together after checking the other uses on every path. If any participant conflicts, every loan that crossed a potential move gets its original conflict back. Otherwise even the final copy borrows, leaving one cleanup with the source.
 
 A call can read both copies. A further copy can also keep its parent live across the second declaration.
 
@@ -261,7 +261,7 @@ The caller can pass a named owner or a [fresh temporary](#borrowing-a-fresh-call
 
 Here the last mention of `a` precedes the declaration of `b`, but the read through `q` follows it. The checker follows the path back to the copy of `p` that still has a live descendant. This is related to how [rustc compares the common prefix of two places](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs#L25-L43). In Go the two copies must have the same immediate source. That source can itself be a copy or a pointer to a field or element.
 
-For each possible write through a copy or its descendants, the [store check](borrowstore.go) requires a direct call with a known argument. A store through the pointer rules out sharing. For calls, the checker records every matching argument position, including repeated arguments and method receivers. The [effect check](sharedread.go) rechecks the callee and arguments after lowering and requires a read-only proof for each position. A missing summary, changed binding or transitive write fails the check. This rule does not extend the borrow into a returned pointer, deferred call or goroutine.
+When two copies can reach the same bytes, the [store check](borrowstore.go) requires a direct call with a known argument for each possible write through either copy or its descendants. A store through the pointer rules out sharing those bytes. Copies with [disjoint accesses](#writing-through-separate-copies) can both write. For calls, the checker records every matching argument position, including repeated arguments and method receivers. The [effect check](sharedread.go) rechecks the callee and arguments after lowering and requires a read-only proof for each position. A missing summary, changed binding or transitive write fails the check. This rule does not extend the borrow into a returned pointer, deferred call or goroutine.
 
 [Copy tests](readcopies_test.go) exercise both last-use orders, independent sources, branches and writes on loop backedges. The [generation model](readcopies_internal_test.go) counts writes to the source and checks whether each read still sees the generation present at its binding. A [second model](readcalls_internal_test.go) checks that a failed group restores move checks without affecting another group or losing existing read obligations.
 
@@ -548,6 +548,25 @@ In the first arm only `q.b` is still needed when the program writes `p.a`. In th
 Like [rustc's place conflict check](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs), the checker distinguishes disjoint projections from potentially overlapping ones. Go's [analysis](projectionlive.go) reuses the byte offsets of fields and fixed array elements. It propagates sets of intervals backwards to the binding, taking the union at joins and including operands used in the same statement. A write between two live elements need not touch either one.
 
 The analysis keeps at most 64 distinct intervals per binding. If that limit is exceeded or the base offset is uncertain, it checks the original loan as a whole. A use of the entire pointer also needs the whole loan. This refinement only affects conflicts. The allocation must remain live through the last use of every derived pointer, even when the accessed fields are disjoint.
+
+#### Writing through separate copies
+
+A direct copy reads the pointer itself. The fields it needs depend on what the program does with it later.
+
+```go
+func updateCells(p *[3]int) int {
+	q := p
+	p[0] = 10
+	a, b := q, q
+	a[1] = 12
+	b[2] = 20
+	return p[0] + p[1] + p[2]
+}
+```
+
+When the program writes `p[0]`, the only remaining uses of `q` are through `a` and `b`. The checker collects the intervals needed by each copy, starting with the last declarations. That leaves element zero free. At the declaration of `b`, the checker compares every element that `b` may use with those still needed by `a` or its descendants. A later read of `b[1]` would conflict with the write through `a`.
+
+All copies must agree on one owner. A third copy that overlaps either writer can invalidate the group. The checker keeps the original uses in the control-flow graph to check moves and releases. After the last use of every copy, the program can transfer the allocation, including through a channel. The [cleanup tests](unwind_linux_amd64_test.go) exercise that handoff and trace releases after return and recovery.
 
 #### Reads and writes on different paths
 

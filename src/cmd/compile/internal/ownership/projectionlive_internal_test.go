@@ -143,3 +143,145 @@ func BenchmarkProjectionLiveness(b *testing.B) {
 		})
 	}
 }
+
+// Build several chains rooted at one array and write through their
+// leaves after all the copies are in scope. Independently mark which
+// chain needs each array element. The original pointer is read last,
+// so every copy must borrow. A write by the owner just after a chain
+// begins must also miss all elements already reserved at that point.
+func FuzzProjectionCopies(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("projection.copies", "copies")
+	word := types.Types[types.TINT]
+	array := types.NewArray(word, 8)
+	types.CalcSize(array)
+	ptr := types.NewPtr(array)
+	f.Add([]byte{0, 1, 1, 2, 3, 4})
+	f.Add([]byte{0, 1, 1, 2, 3, 5})
+	f.Add([]byte{7, 2, 4, 1})
+	f.Add([]byte{15, 1, 4, 1})
+	f.Add([]byte{15, 5, 31, 10})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		n := min(len(data)/2, 8)
+		if n == 0 {
+			return
+		}
+		fn := pointerChain(pkg, 4*n)
+		defs := fn.Body
+		fn.Body = nil
+		for _, x := range fn.Dcl {
+			x.SetType(ptr)
+		}
+		root := fn.Dcl[0]
+		cell := func(p *ir.Name, i int) ir.Node {
+			x := ir.NewStarExpr(pos, p)
+			x.SetType(array)
+			at := ir.NewIndexExpr(pos, x, ir.NewInt(pos, int64(i)))
+			at.SetType(word)
+			at.SetTypecheck(1)
+			return at
+		}
+		var stores ir.Nodes
+		var reserved byte
+		valid := true
+		next := 0
+		for i := range n {
+			flags, mask := data[2*i], data[2*i+1]
+			if mask == 0 {
+				mask = 1
+			}
+			valid = valid && reserved&mask == 0
+			reserved |= mask
+			p := root
+			for j := 0; j <= int(flags&3); j++ {
+				def := defs[next].(*ir.AssignStmt)
+				next++
+				def.Y = p
+				fn.Body.Append(def)
+				p = fn.Dcl[next]
+				if j == 0 && flags&4 != 0 {
+					k := int(flags >> 3 & 7)
+					valid = valid && reserved&(1<<k) == 0
+					fn.Body.Append(ir.NewAssignStmt(pos, cell(root, k), ir.NewInt(pos, 1)))
+				}
+			}
+			for k := range 8 {
+				if mask&(1<<k) != 0 {
+					stores.Append(ir.NewAssignStmt(pos, cell(p, k), ir.NewInt(pos, 2)))
+				}
+			}
+		}
+		fn.Dcl = fn.Dcl[:next+1]
+		fn.Body.Append(stores...)
+		fn.Body.Append(ir.NewAssignStmt(pos, ir.BlankNode, cell(root, 0)))
+		ck := checker{fn: fn}
+		loans := ck.inferReborrows()
+		all := true
+		for _, p := range fn.Dcl[1:] {
+			all = all && loans[p] == whole(root)
+		}
+		if all != valid {
+			t.Fatalf("%x: all copies borrow %v, want %v", data[:2*n], all, valid)
+		}
+	})
+}
+
+// Discard the entire child summary on overflow, even if a non-overlapping
+// part was recorded first. A missing use or broken edge must have the same
+// effect as observing the whole array.
+func TestProjectionCopyLimit(t *testing.T) {
+	initReleaseTestTypes()
+	pkg := types.NewPkg("projection.child", "child")
+	ptr := types.NewPtr(types.NewArray(types.Types[types.TUINT8], 128))
+	root := ir.NewNameAt(src.NoXPos, pkg.Lookup("root"), ptr)
+	x := ir.NewNameAt(src.NoXPos, pkg.Lookup("x"), ptr)
+	y := ir.NewNameAt(src.NoXPos, pkg.Lookup("y"), ptr)
+	for _, n := range []int{0, 1, 64, 65} {
+		g := flowGraph{uses: map[*ir.Name][]*flowPoint{x: nil, y: nil}}
+		at := &flowPoint{def: y}
+		g.access(at, flowAccess{loan: whole(x)})
+		for i := range n {
+			g.access(new(flowPoint), flowAccess{loan: loan{root: y, lo: int64(i), hi: int64(i + 1)}})
+		}
+		a := &reborrow{place: whole(root), direct: true}
+		b := &reborrow{place: whole(x), direct: true, parent: a}
+		copies := map[*ir.Name]*reborrow{x: a, y: b}
+		access := loan{root: root, lo: 64, hi: 65}
+		for _, intact := range []bool{true, false} {
+			if !intact {
+				b.parent = nil
+			}
+			s := liveProjections{chain: []pointerCopy{{x, y}}, copies: copies}
+			want := intact && n > 0 && n <= 64
+			if s.disjoint(&g, x, at, whole(root), access) != want {
+				t.Fatalf("%d parts, intact %v: want disjoint %v", n, intact, want)
+			}
+		}
+	}
+}
+
+// Separation only applies if every observed sibling is disjoint and
+// the graph accounts for all stores. Check both observation orders.
+func TestProjectionCopyGroup(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		for _, overlap := range []int{-1, 0, 1} {
+			root := new(ir.Name)
+			a, b, c := new(reborrow), new(reborrow), new(reborrow)
+			a.place.root, b.place.root, c.place.root = root, root, root
+			store := &borrowStore{point: new(flowPoint)}
+			if missing {
+				store.point = nil
+			}
+			a.addStores(store, store)
+			var group sharedCopies
+			group.observe(a, b, overlap != 0)
+			group.observe(a, c, overlap != 1)
+			group.resolve()
+			want := !missing && overlap == -1
+			if a.needed != want || b.needed != want || c.needed != want || a.overlap == want {
+				t.Fatalf("missing %v overlap %d: want group accepted %v", missing, overlap, want)
+			}
+		}
+	}
+}

@@ -26,6 +26,8 @@ type reborrow struct {
 	writes          *borrowWrites
 }
 
+type pointerCopy struct{ source, dest *ir.Name }
+
 // A loan may reach its owner through several pointer copies. Project
 // its interval onto each earlier source once per live range. After
 // q := p and r := &q.a, a last use of r keeps p.a borrowed even when
@@ -147,7 +149,6 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 
 	// Record pointer copies and projections in declaration order.
 	// A short declaration can only copy an earlier binding.
-	type pointerCopy struct{ source, dest *ir.Name }
 	var chain []pointerCopy
 	g := flowGraph{valid: true}
 
@@ -293,7 +294,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	var bindings map[*ir.AssignStmt]bool
 	var path map[*ir.Name]loanSource
 	var shared sharedCopies
-	var projections liveProjections
+	projections := liveProjections{chain: chain, copies: copies}
 	for x, uses := range g.uses {
 		alias := copies[x]
 		if view(x.Type()) {
@@ -334,8 +335,11 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 						continue
 					}
 				}
-				if p.def != nil && len(p.uses) == 1 && shared.observe(src.from, copies[p.def]) {
-					continue
+				if p.def != nil && len(p.uses) == 1 {
+					if b := copies[p.def]; src.from.sibling(b) {
+						shared.observe(src.from, b, projections.separate(&g, x, p, src.place))
+						continue
+					}
 				}
 				if src.from.overlap || !use.intersects(src.place) || projections.disjoint(&g, x, p, src.place, use.loan) {
 					continue

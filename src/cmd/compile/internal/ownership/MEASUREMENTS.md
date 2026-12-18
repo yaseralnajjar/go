@@ -5223,6 +5223,20 @@ taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_l
     --intervals --samples 15
 ```
 
+### Compiling writes through separate copies
+
+The [local borrow benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten three-element arrays each. Both forms update the first element through the original pointer and the others through two local pointers. The control takes explicit element addresses. The new form copies the array pointer twice. The allocation, stored values and final reads stay the same.
+
+Use [429871f0](https://github.com/yaseralnajjar/go/commit/429871f0703d5c12a32b27186dc521f11bc13103) as `BASE` and the revised checkout as `GOROOT`. Run from this directory on an idle machine with a CPU available for the benchmark.
+
+```sh
+taskset -c 2 python3 testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --projection-copies --samples 21
+```
+
+Compare the control on both compilers to measure the change for existing programs. Compare the two forms on the revised compiler to measure the cost of each spelling. The earlier compiler rejects the second form. The script randomizes the order within each round, discards a warm-up round and reports wall time, CPU time and peak RSS.
+
 ### Borrowing fields at variable indices on v142
 
 The [compiler benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten calls each. Each call updates the first field of one record using the second field of another selection from the same array. Both versions compute two masked indices, create two record pointers and pass pointers to their fields. Only the subscripts differ. The fixed case uses rows zero and one. The variable case can select the same row twice. The v141 compiler rejects the latter call because it cannot prove that the fields are separate.

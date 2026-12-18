@@ -421,3 +421,58 @@ func main(){`+tc.exit+`}`)
 		})
 	}
 }
+
+// A copy made after a write to a disjoint element and a pair of
+// mutable siblings must all leave the original allocation with run.
+// Exercise both normal release and recovery in the caller.
+func TestProjectionCopiesCleanup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(fail bool)int{
+ p:=leaf.New(1)
+ q:=p
+ p[1]=12
+ a,b:=q,q
+ a[2]=10
+ b[2047]=20
+ if fail && a[2]+b[2047]==30 {panic(p[1])}
+ return p[1]+p[2]+p[2047]
+}
+func main(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ if run(false)==42 {run(true)}
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 -1 2 -2 write")
+}
+
+// Once the last borrowed field has been used the whole allocation
+// can change hands. Repeat the split in a worker and send it back.
+func TestProjectionCopiesChannel(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func worker(c chan *leaf.Page){
+ p:=<-c
+ a,b:=p,p
+ a[1]+=2
+ b[2047]+=8
+ c<-p
+}
+func main(){
+ c:=make(chan *leaf.Page)
+ go worker(c)
+ p:=leaf.New(1)
+ q:=p
+ p[1]=12
+ r:=q
+ r[2047]=20
+ c<-p
+ result:=<-c
+ println(result[1]+result[2047])
+}`)
+	checkProfiles(t, dir, "42\n")
+}

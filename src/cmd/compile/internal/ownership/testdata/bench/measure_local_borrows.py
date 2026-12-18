@@ -33,6 +33,15 @@ def source(kind):
         if fault or expression or kind in ("named_order", "call_order"):
             lines.extend(['defer func() { if recover() != nil { println("stop") } }()', "p := new(x)"])
         for j in range(10):
+            if kind in ("element_addresses", "array_copies"):
+                # Hold the allocation, stores and lifetime of p constant.
+                # Only the way we name the two borrowed cells changes.
+                a, b = ("&q[1]", "&q[2]") if kind == "element_addresses" else ("q", "q")
+                left, right = ("*a", "*b") if kind == "element_addresses" else ("a[1]", "b[2]")
+                lines.extend(["{", "p := new([3]int)", "q := p", f"p[0] = x + {j}",
+                              f"a := {a}", f"b := {b}", f"{left} = x", f"{right} = x - {j}",
+                              "sum += p[0] + p[1] + p[2]", "}"])
+                continue
             if expression:
                 if kind == "named_expr":
                     lines.extend([f"v{j} := step(p)", f"d{j} := *p", f"sum += 42 / d{j} + v{j}"])
@@ -129,6 +138,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--projection-copies", action="store_true",
+                      help="compare element addresses with two copies of a pointer to an array")
     mode.add_argument("--expression-faults", action="store_true",
                       help="compare a compound assignment with explicitly ordered calls and loads")
     mode.add_argument("--argument-faults", action="store_true",
@@ -160,7 +171,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.expression_faults:
+        if args.projection_copies:
+            kinds = ["element_addresses", "array_copies"]
+        elif args.expression_faults:
             kinds = ["named_expr", "direct_expr"]
         elif args.argument_faults:
             kinds = ["named_fault", "call_fault"]

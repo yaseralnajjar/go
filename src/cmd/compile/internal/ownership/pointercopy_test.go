@@ -135,6 +135,17 @@ func main(){p:=new(21);if compute(p)==42{println("ok")}}
 // The owner must still be checked for replacement and transfer.
 func TestProjectionLoan(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"later copy", "p:=new(pair);q:=p;p.a=12;r:=q;s:=r;s.b=30;return p.a+p.b"},
+		{"later field", "p:=new(pair);q:=p;p.b=30;r:=q;s:=&r.a;*s=12;return p.a+p.b"},
+		{"later offset", "p:=new(box);q:=&p.a[1];p.a[1].a=12;r:=q;r.b=30;return p.a[1].a+p.a[1].b"},
+		{"later branch", "p:=new(pair);q:=p;if flag{p.a=12;r:=q;r.b=30}else{p.b=12;r:=q;r.a=30};return p.a+p.b"},
+		{"later loop", "p:=new(pair);q:=p;for range 2{p.a+=6;r:=q;r.b+=15};return p.a+p.b"},
+		{"last source", "p:=new(pair);a,b:=p,p;a.a=12;b.b=30;return a.a+b.b"},
+		{"live child", "p:=new(pair);a:=p;x:=a;b:=p;x.a=12;b.b=30;return p.a+p.b"},
+		{"three siblings", "p:=new([3]int);a,b,c:=p,p,p;a[0]=12;b[1]=10;c[2]=20;return p[0]+p[1]+p[2]"},
+		{"mixed sharing", "p:=new(pair);p.a=6;a,b,c:=p,p,p;c.b=30;return a.a+b.a+p.b"},
+		{"sibling gap", "p:=new([3]int);a,b:=p,p;a[0]=10;a[2]=20;b[1]=12;return p[0]+p[1]+p[2]"},
+		{"sibling offset", "p:=new(box);q:=&p.a[1];a,b:=q,q;a.a=12;b.b=30;return p.a[1].a+p.a[1].b"},
 		{"same statement", "p:=new(pair);p.a=21;q:=p;q.b=p.a;return p.a+p.b"},
 		{"nonadjacent", "p:=new([3]int);q:=p;p[1]=12;q[0]=10;q[2]=20;return p[0]+p[1]+p[2]"},
 		{"copy chain", "p:=new(pair);q:=p;r:=q;p.a=12;r.b=30;return p.a+p.b"},
@@ -159,6 +170,21 @@ func TestProjectionLoan(t *testing.T) {
 
 func TestProjectionLoanReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"later copy", "p:=new(pair);q:=p;p.a=1;r:=q;s:=r;s.a=2;println(p.a)"},
+		{"later call", "p:=new(pair);q:=p;p.a=1;r:=q;println(total(r),p.a)"},
+		{"later join", "p:=new(pair);q:=p;p.a++;r:=q;if flag{r.a++}else{r.b++};println(p.b)"},
+		{"later backedge", "p:=new(pair);q:=p;for range 2{if flag{p.a++};r:=q;r.a++;flag=!flag};println(p.a)"},
+		{"later offset", "p:=new(box);q:=&p.a[1];p.a[1].b=12;r:=q;r.b=30;println(p.a[1].b)"},
+		{"sibling write", "p:=new(pair);a,b:=p,p;a.a=1;b.a=2;println(p.a)"},
+		{"sibling read", "p:=new(pair);a,b:=p,p;a.a=1;b.b=2;println(b.a)"},
+		{"sibling child", "p:=new(pair);a:=p;x:=a;b:=p;x.a=1;b.b=2;println(b.a)"},
+		{"sibling call", "p:=new(pair);a,b:=p,p;a.a=1;b.b=2;println(total(a))"},
+		{"sibling third", "p:=new(pair);a,b,c:=p,p,p;a.a=1;b.b=2;c.a=3;println(p.a)"},
+		{"sibling overlap first", "p:=new(pair);a,b,c:=p,p,p;a.a=1;b.a=2;c.b=3;println(p.a)"},
+		{"sibling owner", "p:=new(pair);a,b:=p,p;p.a=5;a.a=1;b.b=2;println(p.a)"},
+		{"sibling send", "p:=new(pair);a,b:=p,p;c:=make(chan *pair,1);c<-p;a.a++;b.b++;println((<-c).a)"},
+		{"sibling move", "p:=new(pair);a,b:=p,p;c:=make(chan *pair,1);c<-a;b.b++;println((<-c).a)"},
+		{"sibling dynamic", "p:=new([2]int);a,b:=p,p;a[0]=4;for i:=range 2{println(b[i])}"},
 		{"same field", "p:=new(pair);q:=p;p.a=4;q.b=2;println(q.a)"},
 		{"same element", "p:=new([2]int);q:=p;p[1]=4;q[0]=2;println(q[1])"},
 		{"same statement", "p:=new(pair);q:=p;q.b=p.b+1;println(p.b)"},
