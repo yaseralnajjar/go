@@ -321,6 +321,15 @@ The checker first records calls and initializer snapshots in evaluation order. W
 
 The plan can move an ordinary guard only after examining all arguments. A conditional expression or an unknown effect cancels that part of the plan. An earlier verified sequence of calls and snapshots can still run at its original evaluation point. Every remaining failure needs a checked exit or the build fails. [Allocation tests](calltemp_linux_amd64_test.go) check the owner's value at release to detect both extra and missing effects on each path.
 
+The same ordering applies to a direct pointer factory with scalar parameters. The checker finishes each factory's arguments before acquiring its result or starting a later factory. Consider these statements independently with `i` initially zero and `step` incrementing its argument.
+
+```go
+p = pair(42/i, step(&i))
+p, q = cell(42/i), cell(step(&i))
+```
+
+The first statement calls `step` before checking the divisor, so `pair` receives 42 and 1. The second fails during the first factory's argument evaluation. Neither factory executes and `i` remains zero. A failure inside a later factory releases earlier uncommitted results before recovery. The usual checks on [fresh results and simultaneous transfers](#mixing-owners-and-scalars) still apply. [Execution tests](testdata/guards/mixedstore_test.go) · [Release tests](unwind_linux_amd64_test.go) · [Argument fuzzer](calltemp_internal_test.go)
+
 ### Evaluating scalar expressions before committing results
 
 The same [operand planner](operandorder.go) handles selected scalar assignments, compound assignments, branch conditions and returns. It examines the whole operand list before rewriting any part. For example, consider a function with named results `x` and `y` and an active recovery handler.

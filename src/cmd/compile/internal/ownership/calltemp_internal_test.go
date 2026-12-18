@@ -129,6 +129,8 @@ func FuzzCallTempOrder(f *testing.F) {
 	f.Add([]byte{division, divideLoad, nested})
 	f.Add([]byte{ordinary, division, partial})
 	f.Add([]byte{division, name, division})
+	f.Add([]byte{ordinary, twoCalls, name})
+	f.Add([]byte{ordinary, twoCalls, partial})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		data = data[:min(len(data), 32)]
 		args := make(ir.Nodes, len(data))
@@ -271,6 +273,25 @@ func FuzzCallTempOrder(f *testing.F) {
 				want = append(want, s...)
 			}
 			want = append(want, delayed...)
+		}
+		// A factory with only scalar inputs needs all calls in the
+		// verified prefix, even if no subsequent operation can trap.
+		if !slices.ContainsFunc(args, func(n ir.Node) bool { return !scalar(n.Type()) }) {
+			params := make([]*types.Field, len(args))
+			for i, arg := range args {
+				params[i] = types.NewField(pos, nil, arg.Type())
+			}
+			result := types.NewField(pos, nil, types.NewPtr(typ))
+			factory := ir.NewFunc(pos, pos, pkg.Lookup("factory"), types.NewSignature(nil, params, []*types.Field{result}))
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, factory.Nname, args)
+			var expected []*ir.Node
+			for _, group := range slots[:stop] {
+				expected = append(expected, group...)
+			}
+			expected = append(expected, delayed...)
+			if got := tempOperands(fn, call); !slices.Equal(got, expected) {
+				t.Fatalf("factory operands %v: got %v, want %v", data, got, expected)
+			}
 		}
 		outer := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, args)
 		if got := tempOperands(fn, outer); !slices.Equal(got, want) {

@@ -94,7 +94,15 @@ func tempOperands(fn *ir.Func, v ir.Node) []*ir.Node {
 		return nil
 	}
 	call := v.(*ir.CallExpr)
-	if call.GoDefer || call.DeferAt != nil || len(call.Init()) != 0 || !plainResults(target.Type()) {
+	if call.GoDefer || call.DeferAt != nil || len(call.Init()) != 0 {
+		return nil
+	}
+	// In a scalar call that returns an owner, evaluate a nested
+	// call before acquiring the result. The argument checks must
+	// still follow all calls, including those in later arguments.
+	sig := target.Type()
+	factory := freshPointerType(sig) && scalarArguments(call, sig)
+	if !factory && !plainResults(sig) {
 		return nil
 	}
 	var order operandOrder
@@ -126,7 +134,7 @@ func tempOperands(fn *ir.Func, v ir.Node) []*ir.Node {
 	if len(order.late) != 0 {
 		return append(order.early, order.late...)
 	}
-	if fresh {
+	if fresh || factory {
 		return order.early[:end]
 	}
 	return nil

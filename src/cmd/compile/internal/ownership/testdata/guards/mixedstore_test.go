@@ -17,6 +17,7 @@ func TestMixedStore(t *testing.T) {
 	src.WriteString(`package main
 func cell(n int)*int{ print("c",n,"/");return new(n) }
 func step(p *int)int{ *p++;print("s",*p,"/");return *p }
+func pair(x,y int)*int{ print("b",x,"/",y,"/");return new(x+y) }
 func bad(i int)*int{p:=cell(21);if i==0{panic(1)};return p}
 func num(i int)int{ print("n",i,"/"); if i==0{panic(2)};return i }
 `)
@@ -59,6 +60,20 @@ func num(i int)int{ print("n",i,"/"); if i==0{panic(2)};return i }
 		"n,p,q,n=42/i,q,p,*p+*q", "n,p,n=i+1,cell(2),42/i",
 	} {
 		add(body)
+	}
+	// A guard in one factory must observe all its argument calls,
+	// but no call belonging to a later factory.
+	for _, rhs := range []string{
+		"cell(num(i))", "cell(42/num(i))", "cell(num(i)/i)", "cell(a[num(i)])",
+		"pair(42/i,step(&i))", "pair(42/i,num(i))", "pair(42/num(i),step(&i))",
+		"pair(*p,num(step(p)))", "cell(num(42/i))", "cell(num(i)+num(i-1))",
+	} {
+		add("p=" + rhs)
+		add("p,q=cell(3)," + rhs)
+		add("p,n=" + rhs + ",0")
+		add("p,q=" + rhs + ",cell(step(&i))")
+		add("p,q=q," + rhs)
+		add("p,n,q=cell(2),*p+1," + rhs)
 	}
 	main.WriteString("}\n")
 	compareTraces(t, src.String()+main.String(), cases)

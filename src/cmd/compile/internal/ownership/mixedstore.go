@@ -31,6 +31,10 @@ func (s *storePlanner) mixed(n *ir.AssignListStmt) ir.Nodes {
 		if pointer(dst.Type()) {
 			if src, ok := n.Rhs[i].(*ir.Name); ok {
 				moves.Add(src)
+			} else if !expand && len(tempOperands(s.fn, n.Rhs[i])) != 0 {
+				// A nested argument must finish at its own call. A
+				// later factory may change the inputs of that check.
+				expand = true
 			}
 		} else if !scalar(dst.Type()) {
 			return nil
