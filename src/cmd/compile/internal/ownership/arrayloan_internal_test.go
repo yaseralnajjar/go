@@ -16,7 +16,8 @@ import (
 
 // Check each inferred interval against the entire input domain. The
 // mask and addition run in the subscript's type, including any wrap.
-// Reassigning a saved subscript can make any element reachable.
+// For range loops, enumerate the actual keys, including the last
+// iteration. A write to the key or saved index can select any element.
 func FuzzArrayLoanRanges(f *testing.F) {
 	initReleaseTestTypes()
 	old := typecheck.Target
@@ -32,9 +33,26 @@ func FuzzArrayLoanRanges(f *testing.F) {
 		f.Add(byte(127), byte(1), byte(127), flags)
 		f.Add(byte(0), byte(0), byte(0), flags)
 	}
+	const (
+		signed = 1 << iota
+		save
+		overwrite
+		loop
+		reverse
+		changeKey
+		shiftKey
+	)
+	for _, flags := range []byte{loop, loop | signed, loop | save, loop | save | overwrite, loop | changeKey, loop | shiftKey} {
+		for _, op := range []byte{flags, flags | reverse} {
+			f.Add(byte(2), byte(2), byte(3), op)
+			f.Add(byte(3), byte(1), byte(3), op)
+			f.Add(byte(2), byte(255), byte(255), op)
+			f.Add(byte(2), byte(127), byte(127), op|signed)
+		}
+	}
 	f.Fuzz(func(t *testing.T, mask, offset, last, flags byte) {
 		typ := types.Types[types.TUINT8]
-		if flags&1 != 0 {
+		if flags&signed != 0 {
 			typ = types.Types[types.TINT8]
 		}
 		length := int64(last) + 1
@@ -63,13 +81,39 @@ func FuzzArrayLoanRanges(f *testing.F) {
 		arg := local("i", typ)
 		arg.Class = ir.PPARAM
 		sub := binary(ir.OADD, binary(ir.OAND, arg, lit(mask)), lit(offset))
-		reassigned := flags&6 == 6
-		if flags&2 != 0 {
+		var r *ir.RangeStmt
+		count := 256
+		if flags&loop != 0 {
+			key := local("key", typ)
+			n := mask
+			if !typ.IsUnsigned() {
+				n &= 127
+			}
+			n = max(1, n)
+			r = ir.NewRangeStmt(pos, key, nil, lit(n), nil, true)
+			r.Def, key.Defn = true, r
+			count = int(n)
+			if flags&changeKey != 0 {
+				fn.Body.Append(ir.NewAssignStmt(pos, key, arg))
+				count = 256
+			}
+			var v ir.Node = key
+			if flags&shiftKey != 0 {
+				v = binary(ir.ORSH, key, lit(1))
+			}
+			sub = binary(ir.OADD, v, lit(offset))
+			if flags&reverse != 0 {
+				sub = binary(ir.OSUB, lit(offset), v)
+			}
+		}
+		reassigned := flags&(save|overwrite) == save|overwrite
+		if flags&save != 0 {
 			saved := local("saved", typ)
 			def := ir.NewAssignStmt(pos, saved, sub)
 			def.Def, saved.Defn = true, def
 			fn.Body.Append(def)
 			if reassigned {
+				count = 256
 				fn.Body.Append(ir.NewAssignStmt(pos, saved, arg))
 			}
 			sub = saved
@@ -80,6 +124,9 @@ func FuzzArrayLoanRanges(f *testing.F) {
 		idx.SetType(word)
 		read := ir.NewAssignStmt(pos, ir.BlankNode, idx)
 		fn.Body.Append(read)
+		if r != nil {
+			r.Body, fn.Body = fn.Body, ir.Nodes{r}
+		}
 		c := checker{fn: fn}
 		c.indexFacts(fn)
 		g := flowGraph{arrayIndices: c.arrayIndices, uses: map[*ir.Name][]*flowPoint{p: nil}}
@@ -89,9 +136,24 @@ func FuzzArrayLoanRanges(f *testing.F) {
 			t.Fatal("lost base or changed bounds while checking the loan")
 		}
 		l := at.uses[0].loan
+		resolveIndexNames(fn)
 		c.proveIndex(idx)
-		for i := range 256 {
+		for i := range count {
 			v := byte(i)&mask + offset
+			if r != nil {
+				key := byte(i)
+				if flags&shiftKey != 0 {
+					if typ.IsUnsigned() {
+						key >>= 1
+					} else {
+						key = byte(int8(key) >> 1)
+					}
+				}
+				v = key + offset
+				if flags&reverse != 0 {
+					v = offset - key
+				}
+			}
 			if reassigned {
 				v = byte(i)
 			}

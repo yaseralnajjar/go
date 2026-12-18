@@ -5223,6 +5223,20 @@ taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_l
     --intervals --samples 15
 ```
 
+### Compiling array borrows in range loops
+
+The [compiler benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten loops each. Every loop fills the lower and upper halves of a 16-element array through separate pointers. The control masks the loop key with `i & 7`. The second program uses `i` directly. Both visit the same elements because the loop runs over `range 8`.
+
+Use [63dce8a9](https://github.com/yaseralnajjar/go/commit/63dce8a9604caefacb767bc73063a15ada6887db) as `BASE` and the revised checkout as `GOROOT`. Choose an available CPU on an idle machine.
+
+```sh
+taskset -c 2 python3 testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --range-keys --samples 21
+```
+
+Compare the two compilers on the masked loop to measure the effect on previously accepted programs. Compare both loop forms on the revised compiler to measure the cost of using the original keys. These measurements cover compilation time, compiler CPU use and peak resident memory. They do not measure executable performance.
+
 ### Compiling bounded array borrows
 
 The [compiler benchmark](testdata/bench/measure_local_borrows.py) builds 1,000 functions with ten pairs of writes each. Each pair of pointers shares a 16-element array. Both programs compute the same sum. The control uses elements 0 and 8. The second program uses `x & 7` and `8 + (x & 7)`, which require the compiler to track a range of indices per pointer.

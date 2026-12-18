@@ -588,6 +588,26 @@ The [index analysis](indexname.go) preserves the range of a single-definition lo
 
 The [flow graph](flow.go) still visits the expression inside the brackets. In `q[2+(q[0]&1)]++`, the read of element zero matters even though the write only changes element two or three. Proving two borrows disjoint does not authorize a bounds check to be removed. The compiler checks the saved range against the length of the particular array. A range that crosses the end still needs a guard or a compile-time rejection.
 
+#### Borrowing in a range loop
+
+A fresh, unchanged range index over a fixed array or a known positive integer count has a bounded set of values. The checker includes every iteration that can use a pointer copy. It can also follow a constant offset, a right shift or a reversed traversal.
+
+```go
+func fillPage(p *[2048]int) {
+	q := p
+	for i := range 1024 {
+		p[i] = 12
+		q[2047-i] = 30
+	}
+}
+```
+
+The two writes cover opposite halves of the page. Replacing `2047-i` with `2046-i` would let both copies write element 1023. The checker rejects that change. A write to `i`, including a second range assigning to it, invalidates the key proof. A channel's capacity and a map's length say nothing about the integers they yield.
+
+The [array loan tests](arrayloan_test.go) exercise overlap, reassignment and arithmetic overflow. The [generated comparisons](testdata/guards/projection_test.go) check all cells after forward and reverse traversal. The [cleanup tests](unwind_linux_amd64_test.go) verify that an invalid index on a later iteration still triggers recovery and releases the allocation.
+
+A stack address retains its original [slot](localborrow.go) throughout a chain of pointer copies. The checker rejects a second variable index through an already indexed stack address because the slot represents only one variable stride.
+
 #### Reads and writes on different paths
 
 A [scalar store](borrowstore.go) requires exclusive access on the paths where it can run. The checker follows control flow in both directions between a store and a potentially conflicting read, including around loop backedges. A new binding inside a loop starts a fresh lifetime. In this example no path through the read of `*p` in the first return reaches the write through `r`.

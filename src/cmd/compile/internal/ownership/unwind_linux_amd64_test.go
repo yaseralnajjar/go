@@ -550,3 +550,62 @@ func main(){
 }`)
 	checkProfiles(t, dir, "42\n")
 }
+
+// The proof needed for a loan is separate from the proof needed to
+// omit a bounds check. Keep the fault on the second iteration, even
+// when the first iteration stayed within the allocation.
+func TestArrayLoanRangeRecovery(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"past end", "for i:=range 2{x:=2047+i;p[x]=42}"},
+		{"negative", "for i:=range 2{p[0-i]=42}"},
+		{"signed wrap", "for i:=range int8(2){x:=i+127;p[x]=42}"},
+		{"changed key", "for i:=range 2{if i==1{i=2048};p[i]=42}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(fail bool)int{
+ p:=leaf.New(1)
+ q:=p
+ for i:=range 1024{p[i]=12;q[2047-i]=30}
+ if fail{`+tc.body+`}
+ return p[1023]+p[1024]
+}
+func main(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ if run(false)==42{run(true)}
+}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, "1 -1 2 -2 write")
+		})
+	}
+}
+
+func TestArrayLoanRangeHandoff(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func worker(c chan *leaf.Page){
+ p:=<-c
+ for i:=range 1024{
+  a,b:=&p[i],&p[2047-i]
+  *a+=2
+  *b+=8
+ }
+ c<-p
+}
+func main(){
+ c:=make(chan *leaf.Page)
+ go worker(c)
+ p:=leaf.New(1)
+ a,b:=p,p
+ for i:=range 1024{a[i]=12;b[1024+i]=20}
+ c<-p
+ result:=<-c
+ println(result[0]+result[2047],result[1023]+result[1024])
+}`)
+	checkProfiles(t, dir, "42 42\n")
+}

@@ -11,14 +11,28 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// Build the reassignment oracle only if this pass needs it. Each
+// pass has its own snapshot because earlier passes can rewrite the IR.
+func indexOracle(fn *ir.Func) func() *ir.ReassignOracle {
+	var writes *ir.ReassignOracle
+	return func() *ir.ReassignOracle {
+		if writes == nil {
+			writes = new(ir.ReassignOracle)
+			writes.Init(fn)
+		}
+		return writes
+	}
+}
+
 // Resolve immutable local offsets before deriving loans. The forward
 // and backward passes then see the same constant projection. Keep
 // bounds checks independent: knowing the index says nothing about the
 // length of a slice. Collect all proofs before changing the IR on which
 // the reassignment oracle depends.
 func resolveIndexNames(fn *ir.Func) {
-	var writes *ir.ReassignOracle
-	var indices map[*ir.IndexExpr]ir.Node
+	var keys indexIntervals
+	oracle := indexOracle(fn)
+	indices := make(map[*ir.IndexExpr]ir.Node)
 	var dynamic map[*ir.IndexExpr]*flowPoint
 	// The proof for a reflected subscript must use the original
 	// operand at the access, even when its definition is immutable.
@@ -33,13 +47,19 @@ func resolveIndexNames(fn *ir.Func) {
 		dynamic[at] = nil
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
+		if r, ok := n.(*ir.RangeStmt); ok && r.Def && r.Key != nil {
+			keys.recordRange(fn, r, oracle())
+			return
+		}
 		at, ok := n.(*ir.IndexExpr)
 		if !ok || at.Op() != ir.OINDEX || at.RType != nil || len(at.Init()) != 0 {
 			return
 		}
 		x, ok := at.Index.(*ir.Name)
 		if !ok {
-			if at.Index.Op() == ir.OSUB {
+			if t := at.X.Type(); t.IsArray() && len(keys) != 0 && keys.fits(at.Index, t.NumElem()) {
+				indices[at] = nil
+			} else if at.Index.Op() == ir.OSUB {
 				checkDynamic(at, at.Index)
 			}
 			return
@@ -50,21 +70,16 @@ func resolveIndexNames(fn *ir.Func) {
 		if !at.X.Type().IsArray() && !at.X.Type().IsSlice() {
 			return
 		}
-		if writes == nil {
-			writes = new(ir.ReassignOracle)
-			writes.Init(fn)
-			indices = make(map[*ir.IndexExpr]ir.Node)
-		}
 		// Follow ordinary copies and individual components of parallel
 		// declarations. Never convert across index types. Treat the
 		// proven value as an offset, without folding the base expression.
-		v := writes.StaticValue(x)
+		v := oracle().StaticValue(x)
 		if v == nil || len(v.Init()) != 0 || !types.Identical(v.Type(), x.Type()) {
 			return
 		}
 		if bound(v, -1) >= 0 {
 			indices[at] = ir.NewBasicLit(at.Pos(), x.Type(), v.Val())
-		} else if t := at.X.Type(); t.IsArray() && indexFits(v, t.NumElem()) {
+		} else if t := at.X.Type(); t.IsArray() && keys.fits(v, t.NumElem()) {
 			// Keep the original value and its evaluation. The length
 			// of an array cannot change between definition and use.
 			indices[at] = nil
@@ -93,6 +108,40 @@ type indexInterval struct {
 
 type indexIntervals map[*ir.Name]indexInterval
 
+// Use the entire set of keys, including later iterations reachable
+// from the borrow. Only integer counts and arrays give a fixed interval.
+// In particular, a channel with a known capacity can yield arbitrary keys.
+func (facts *indexIntervals) recordRange(fn *ir.Func, r *ir.RangeStmt, writes *ir.ReassignOracle) *ir.Name {
+	x, ok := r.Key.(*ir.Name)
+	if !ok || !r.Def || x.Defn != r || x.Curfn != fn || x.Class != ir.PAUTO ||
+		x.IsClosureVar() || ir.IsBlank(x) || x.Addrtaken() || !x.Type().IsInteger() || writes.Reassigned(x) {
+		return nil
+	}
+	var n int64
+	switch t := r.X.Type(); {
+	case t.IsArray():
+		n = t.NumElem()
+	case t.IsPtr() && t.Elem().IsArray():
+		n = t.Elem().NumElem()
+	case t.IsInteger():
+		v := writes.StaticValue(r.X)
+		if v != nil && types.Identical(v.Type(), t) {
+			n = bound(v, -1)
+		}
+	}
+	if n > 0 && uint64(n-1) <= indexTypeMax(x.Type()) {
+		facts.set(x, 0, uint64(n-1))
+	}
+	return x
+}
+
+func (facts *indexIntervals) set(x *ir.Name, lo, hi uint64) {
+	if *facts == nil {
+		*facts = make(indexIntervals)
+	}
+	(*facts)[x] = indexInterval{lo, hi}
+}
+
 // Snapshot the range before the checker rewrites the function. A copy
 // can use the fact after leaving the block where it took the address.
 func (c *checker) recordArrayIndex(x *ir.Name, writes *ir.ReassignOracle) {
@@ -103,24 +152,16 @@ func (c *checker) recordArrayIndex(x *ir.Name, writes *ir.ReassignOracle) {
 	if v == nil || len(v.Init()) != 0 || !types.Identical(v.Type(), x.Type()) {
 		return
 	}
-	lo, hi := indexSpan(v)
+	lo, hi := c.arrayIndices.span(v)
 	if lo > hi || hi >= math.MaxInt64 {
 		return
 	}
-	if c.arrayIndices == nil {
-		c.arrayIndices = make(indexIntervals)
-	}
-	c.arrayIndices[x] = indexInterval{lo, hi}
+	c.arrayIndices.set(x, lo, hi)
 }
 
 func (facts indexIntervals) access(base loan, n *ir.IndexExpr) loan {
-	width := n.Type().Size()
-	if x, ok := n.Index.(*ir.Name); ok {
-		if span, ok := facts[x]; ok {
-			return base.indexedRange(span.lo, span.hi, width)
-		}
-	}
-	return base.indexed(n.Index, width)
+	lo, hi := facts.span(n.Index)
+	return base.indexedRange(lo, hi, n.Type().Size())
 }
 
 // Locate a pointer-backed array before accounting for the subscript.

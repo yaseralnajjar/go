@@ -125,6 +125,12 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			place = borrowSource(def.Y)
 			if place.root == nil {
 				place = ck.arrayIndices.address(def.Y)
+				// A pointer into a stack slot can only be projected by
+				// derivedPointer. In particular a second variable index
+				// cannot turn an unrepresentable slot into a heap loan.
+				if _, local := ck.localBorrows[place.root]; local {
+					continue
+				}
 			}
 		}
 		p := place.root

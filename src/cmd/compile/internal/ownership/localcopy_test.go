@@ -59,6 +59,8 @@ func TestLocalPointerCopyReject(t *testing.T) {
 		{"uncertain column", "var x [2][3]int;i:=n&1;p:=&x[1];q:=&p[i];r:=q;leaf.Update(r,&x[1][1])", "overlapping exclusive borrows"},
 		{"unknown bounds", "var x [2][3]int;p:=&x[1];q:=&p[n];println(*q)", "local pointer borrow requires a stable field or array element"},
 		{"double index", "var x [2][3]int;i:=n&1;p:=&x[i];q:=&p[i];println(*q)", "pointer binding requires a fresh owner"},
+		{"two range indices", "var x [2][3]int;for i:=range 2{p:=&x[i];q:=&p[i];println(*q)}", "pointer binding requires a fresh owner"},
+		{"double index through copy", "var x [2][3]int;i:=n&1;p:=&x[i];r:=p;q:=&r[i];println(*q)", "pointer binding requires a fresh owner"},
 		{"uncertain row", "var x [2]pair;i:=n&1;p:=&x[i];q:=&p.a;r:=q;leaf.Update(r,&x[1].a)", "overlapping exclusive borrows"},
 		{"named overlap", "type ref *int;x:=40;p:=&x;var q ref=p;r:=(*int)(q);leaf.Update(p,r)", "overlapping exclusive borrows"},
 		{"escape derived field", "var x pair;p:=&x;q:=&p.b;return q", "local pointer borrow"},

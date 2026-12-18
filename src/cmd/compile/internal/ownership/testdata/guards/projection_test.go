@@ -123,3 +123,44 @@ func TestArrayLoanRanges(t *testing.T) {
 	main.WriteString("}\n")
 	compareTraces(t, src.String()+main.String(), cases)
 }
+
+// Each row visits the entire key interval, including the last key.
+// Mix adjacent and separated ranges and reverse one traversal. Compare
+// all sixteen cells, since the total alone cannot detect a misplaced store.
+func TestArrayLoanRangeKeys(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString("package main\nfunc set(x,y *int){*x+=11;*y+=29}\n")
+	main.WriteString("func main(){\n")
+	var cases []string
+	for _, n := range []int{1, 2, 3, 7, 8} {
+		for _, count := range []string{fmt.Sprint(n), fmt.Sprintf("int8(%d)", n), fmt.Sprintf("uint8(%d)", n), fmt.Sprintf("[%d]int{}", n)} {
+			for _, high := range []string{fmt.Sprintf("%d+i", n), fmt.Sprintf("i+%d", 16-n), fmt.Sprintf("%d-i", 2*n-1), "15-i"} {
+				for _, pair := range [][2]string{{"i", high}, {high, "i"}} {
+					for _, form := range []string{
+						"p[%[1]s]+=11;q[%[2]s]+=29",
+						"x,y:=%[1]s,%[2]s;p[x]+=11;q[y]+=p[x]+18",
+						"a,b:=&p[%[1]s],&p[%[2]s];*a+=11;*b+=29",
+						"set(&p[%[1]s],&p[%[2]s])",
+						"p[%[1]s]++;if i==0{continue};q[%[2]s]+=29",
+					} {
+						id := len(cases)
+						body := "p:=new([16]int);"
+						if strings.Contains(form, "q[") {
+							body += "q:=p;"
+						}
+						body += "for i:=range " + count + "{" + fmt.Sprintf(form, pair[0], pair[1]) + "}"
+						cases = append(cases, body)
+						fmt.Fprintf(&src, "//go:noinline\nfunc f%d(){%s;println(p[0]", id, body)
+						for i := 1; i < 16; i++ {
+							fmt.Fprintf(&src, ",p[%d]", i)
+						}
+						src.WriteString(")}\n")
+						fmt.Fprintf(&main, "f%d()\n", id)
+					}
+				}
+			}
+		}
+	}
+	main.WriteString("}\n")
+	compareTraces(t, src.String()+main.String(), cases)
+}

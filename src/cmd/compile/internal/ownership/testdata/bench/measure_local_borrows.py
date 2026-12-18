@@ -33,6 +33,13 @@ def source(kind):
         if fault or expression or kind in ("named_order", "call_order"):
             lines.extend(['defer func() { if recover() != nil { println("stop") } }()', "p := new(x)"])
         for j in range(10):
+            if kind in ("masked_keys", "range_keys"):
+                # The mask is redundant for every key the loop can produce.
+                key = "(i & 7)" if kind == "masked_keys" else "i"
+                lines.extend(["{", "p := new([16]int)", "q := p", "for i := range 8 {",
+                              f"p[{key}] = x + {j}", f"q[8 + {key}] = x - {j}",
+                              "}", "sum += p[0] + p[15]", "}"])
+                continue
             if kind in ("fixed_cells", "bounded_cells"):
                 # Both variants compute the same sum. Keep the array and
                 # the two pointer copies identical and vary the subscripts.
@@ -145,6 +152,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--range-keys", action="store_true",
+                      help="compare masked indices with the original range keys")
     mode.add_argument("--array-ranges", action="store_true",
                       help="compare fixed array elements with disjoint ranges of possible indices")
     mode.add_argument("--projection-copies", action="store_true",
@@ -180,7 +189,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.array_ranges:
+        if args.range_keys:
+            kinds = ["masked_keys", "range_keys"]
+        elif args.array_ranges:
             kinds = ["fixed_cells", "bounded_cells"]
         elif args.projection_copies:
             kinds = ["element_addresses", "array_copies"]

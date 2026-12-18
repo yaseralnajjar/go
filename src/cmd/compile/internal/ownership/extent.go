@@ -464,10 +464,14 @@ func (c *checker) guardedBlock(list ir.Nodes, cond ir.Node, truth bool) ir.Nodes
 }
 
 func indexFits(index ir.Node, length int64) bool {
+	return indexIntervals(nil).fits(index, length)
+}
+
+func (facts indexIntervals) fits(index ir.Node, length int64) bool {
 	if length <= 0 {
 		return false
 	}
-	_, high := indexSpan(index)
+	_, high := facts.span(index)
 	if high < uint64(length) {
 		return true
 	}
@@ -475,7 +479,7 @@ func indexFits(index ir.Node, length int64) bool {
 	// every possible value fits in the destination integer type.
 	if c, ok := index.(*ir.ConvExpr); ok && (c.Op() == ir.OCONV || c.Op() == ir.OCONVNOP) &&
 		c.Type().IsInteger() && c.X.Type().IsInteger() {
-		_, high = indexSpan(c.X)
+		_, high = facts.span(c.X)
 		return high < uint64(length) && high <= indexTypeMax(c.Type())
 	}
 	return false
@@ -495,33 +499,64 @@ func indexTypeMax(t *types.Type) uint64 {
 // Offset a bounded interval only if the addition cannot wrap in the
 // expression's own type.
 func indexSpan(index ir.Node) (low, high uint64) {
+	return indexIntervals(nil).span(index)
+}
+
+// Offset a bounded operand in either direction. For k-i the largest
+// input yields the smallest index. The subtraction must stay nonnegative.
+func (facts indexIntervals) span(index ir.Node) (low, high uint64) {
+	if x, ok := index.(*ir.Name); ok {
+		if span, ok := facts[x]; ok {
+			return span.lo, span.hi
+		}
+	}
 	if i := bound(index, -1); i >= 0 {
 		return uint64(i), uint64(i)
 	}
-	if n, ok := index.(*ir.BinaryExpr); ok && n.Op() == ir.OADD {
-		value, offset := n.X, bound(n.Y, -1)
-		if offset < 0 {
-			value, offset = n.Y, bound(n.X, -1)
-		}
-		if offset >= 0 {
-			limit := indexTypeMax(index.Type())
-			hi := indexMaximum(value)
-			if hi <= limit && uint64(offset) <= limit-hi {
-				return uint64(offset), hi + uint64(offset)
+	if n, ok := index.(*ir.BinaryExpr); ok {
+		switch n.Op() {
+		case ir.OADD:
+			value, offset := n.X, bound(n.Y, -1)
+			if offset < 0 {
+				value, offset = n.Y, bound(n.X, -1)
+			}
+			if offset >= 0 {
+				limit := indexTypeMax(index.Type())
+				hi := facts.maximum(value)
+				if hi <= limit && uint64(offset) <= limit-hi {
+					return uint64(offset), hi + uint64(offset)
+				}
+			}
+		case ir.OSUB:
+			if end := bound(n.X, -1); end >= 0 {
+				hi := facts.maximum(n.Y)
+				if hi <= uint64(end) && uint64(end) <= indexTypeMax(index.Type()) {
+					return uint64(end) - hi, uint64(end)
+				}
 			}
 		}
 	}
-	return 0, indexMaximum(index)
+	return 0, facts.maximum(index)
 }
 
 // A nonnegative mask clears the sign bit. A right shift of such a
 // value or of an unsigned integer further reduces its maximum.
-func indexMaximum(index ir.Node) uint64 {
+func (facts indexIntervals) maximum(index ir.Node) uint64 {
 	var shift int64
 	value := index
 	if n, ok := index.(*ir.BinaryExpr); ok && n.Op() == ir.ORSH {
 		shift = max(0, bound(n.Y, 0))
 		value = n.X
+	}
+	// Range keys are known at loop entry. Other named intervals are
+	// collected at individual subscripts. Using them inside arithmetic
+	// would make the result depend on which subscript we visited first.
+	if x, ok := value.(*ir.Name); ok {
+		if r, ok := x.Defn.(*ir.RangeStmt); ok && r.Key == x {
+			if span, ok := facts[x]; ok {
+				return span.hi >> shift
+			}
+		}
 	}
 	if n, ok := value.(*ir.BinaryExpr); ok && n.Op() == ir.OAND {
 		for _, x := range []ir.Node{n.X, n.Y} {
@@ -557,6 +592,7 @@ func (c *checker) remainderFits(index ir.Node, length int64) bool {
 }
 
 func (c *checker) proveIndex(n *ir.IndexExpr) {
+	var facts indexIntervals
 	x, _ := n.X.(*ir.Name)
 	var length int64
 	switch {
@@ -565,12 +601,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 		// Ordering a store can introduce a temporary after the first
 		// bounds pass. Recheck the saved subscript against this array,
 		// independently of whether its loan overlaps another access.
-		if key, ok := n.Index.(*ir.Name); ok {
-			if span, known := c.arrayIndices[key]; known && span.hi < uint64(length) {
-				n.SetBounded(true)
-				return
-			}
-		}
+		facts = c.arrayIndices
 	case ir.IsConst(n.X, constant.String):
 		length = int64(len(constant.StringVal(n.X.Val())))
 	case c.tables.global(n.X):
@@ -587,7 +618,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 		n.SetBounded(true)
 		return
 	}
-	if indexFits(n.Index, length) || c.remainderFits(n.Index, length) {
+	if facts.fits(n.Index, length) || c.remainderFits(n.Index, length) {
 		n.SetBounded(true)
 		return
 	}
@@ -644,14 +675,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 // another view can be shorter. A range snapshots the original length,
 // so an index does not by itself prove a bound on a resliced header.
 func (c *checker) indexFacts(fn *ir.Func) {
-	var writes *ir.ReassignOracle
-	oracle := func() *ir.ReassignOracle {
-		if writes == nil {
-			writes = new(ir.ReassignOracle)
-			writes.Init(fn)
-		}
-		return writes
-	}
+	oracle := indexOracle(fn)
 	// Snapshot mutable string headers before taking apart if and
 	// loop initializers. A header assignment can temporarily be absent
 	// from fn.Body while we check a later condition.
@@ -683,8 +707,8 @@ func (c *checker) indexFacts(fn *ir.Func) {
 		if !ok || !r.Def {
 			return
 		}
-		key, ok := r.Key.(*ir.Name)
-		if !ok || key.Defn != r || key.Curfn != fn || key.Addrtaken() || ir.IsBlank(key) {
+		key := c.arrayIndices.recordRange(fn, r, oracle())
+		if key == nil {
 			return
 		}
 		source := r.X
@@ -702,9 +726,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			(x.Addrtaken() || x.Curfn != fn || x.IsClosureVar() || oracle().Reassigned(x)) {
 			return
 		}
-		if !oracle().Reassigned(key) {
-			c.rangeBounds[key] = source
-		}
+		c.rangeBounds[key] = source
 	})
 	// Only a truncation inside the range can invalidate the snapshot
 	// while its freshly declared key is in scope.
