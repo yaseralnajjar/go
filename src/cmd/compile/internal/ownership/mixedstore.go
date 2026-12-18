@@ -46,12 +46,10 @@ func (s *storePlanner) mixed(n *ir.AssignListStmt) ir.Nodes {
 	if !expand {
 		return nil
 	}
-	for _, init := range n.Init() {
-		if init.Op() != ir.ODCL || len(init.Init()) != 0 {
-			return nil
-		}
+	plan, ok := s.newPlan(n)
+	if !ok {
+		return nil
 	}
-	plan := storePlan{at: make([][]*ir.Node, len(n.Rhs))}
 	var writes ir.AssignmentWrites
 	end := len(n.Lhs)
 	for i, v := range n.Rhs {
@@ -85,10 +83,6 @@ func (s *storePlanner) mixed(n *ir.AssignListStmt) ir.Nodes {
 			plan.calls = append(plan.calls, order.early...)
 			save := s.affected(&writes, v)
 			if len(order.late) != 0 && !save && i != 0 && !fresh {
-				// A short declaration must keep its declaration list.
-				if n.Def || len(n.Init()) != 0 {
-					return nil
-				}
 				end = min(end, i)
 			}
 			if !save && i >= end {
@@ -135,11 +129,11 @@ func (s *storePlanner) mixed(n *ir.AssignListStmt) ir.Nodes {
 	return s.commitTransfers(n, &plan, end, body)
 }
 
-// A split assignment has no declarations or attached initializers.
 // Keep the initial simultaneous stores together. After the first
 // fallible scalar, group adjacent transfers so swaps stay atomic.
 func (s *storePlanner) commitTransfers(n *ir.AssignListStmt, plan *storePlan, prefix int, body ir.Nodes) ir.Nodes {
 	first := make(map[*ir.Name]*ir.AssignListStmt)
+	var publish *ir.AssignListStmt
 	for i := 0; i < len(n.Lhs); {
 		end := prefix
 		if i >= prefix {
@@ -156,9 +150,37 @@ func (s *storePlanner) commitTransfers(n *ir.AssignListStmt, plan *storePlan, pr
 		// Appending a private slot must not overwrite the next group.
 		group := ir.NewAssignListStmt(n.Pos(), ir.OAS2, n.Lhs[i:end:end], n.Rhs[i:end:end])
 		group.SetTypecheck(1)
+		for j, lhs := range group.Lhs {
+			x := lhs.(*ir.Name)
+			if plan.decls[x] == nil {
+				continue
+			}
+			group.Def = true
+			if !pointer(x.Type()) {
+				plan.declare(group, x)
+				continue
+			}
+			// A new owner is out of scope until the declaration
+			// completes. Keep it in the pending suffix so a later
+			// failure rolls it back before running user defers.
+			if publish == nil {
+				publish = ir.NewAssignListStmt(n.Pos(), ir.OAS2, nil, nil)
+				publish.Def = true
+				publish.SetTypecheck(1)
+			}
+			slot := declareOwnerSlot(s.fn, group, x.Type())
+			s.slots.pending.Add(slot)
+			group.Lhs[j] = slot
+			plan.declare(publish, x)
+			publish.Lhs.Append(x)
+			publish.Rhs.Append(slot)
+		}
 		s.transferGroup(first, group)
 		body = append(body, group)
 		i = end
+	}
+	if publish != nil {
+		body = append(body, publish)
 	}
 	return body
 }

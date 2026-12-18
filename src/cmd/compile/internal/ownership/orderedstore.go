@@ -37,6 +37,7 @@ func stageIndexedStore(fn *ir.Func, idx *ir.IndexExpr, value *ir.Node, op ir.Op,
 type storePlan struct {
 	calls, saved []*ir.Node
 	at           [][]*ir.Node // checks local to each store
+	decls        map[*ir.Name]*ir.Decl
 }
 
 type storePlanner struct {
@@ -45,6 +46,57 @@ type storePlanner struct {
 	captures   map[*ir.Name]bool
 	slots      *ownerSlotPlan
 	factories  []*ir.CallExpr
+}
+
+// A short declaration can also replace existing variables. Check the
+// entire initializer list before moving any declaration to its store.
+// No other initializer may be reordered or discarded.
+func (s *storePlanner) newPlan(n *ir.AssignListStmt) (storePlan, bool) {
+	if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
+		return storePlan{}, false
+	}
+	p := storePlan{at: make([][]*ir.Node, len(n.Lhs))}
+	init := n.Init()
+	if !n.Def {
+		return p, len(init) == 0
+	}
+	p.decls = make(map[*ir.Name]*ir.Decl, len(init))
+	for _, lhs := range n.Lhs {
+		x, ok := lhs.(*ir.Name)
+		if !ok {
+			return storePlan{}, false
+		}
+		if x.Defn != n {
+			continue
+		}
+		if len(init) == 0 || x.Class != ir.PAUTO || !sourceName(s.fn, x) {
+			return storePlan{}, false
+		}
+		d, ok := init[0].(*ir.Decl)
+		if !ok || d.Op() != ir.ODCL || d.X != x || len(d.Init()) != 0 || p.decls[x] != nil {
+			return storePlan{}, false
+		}
+		p.decls[x] = d
+		init = init[1:]
+	}
+	return p, len(init) == 0 && len(p.decls) != 0
+}
+
+func (p *storePlan) declare(as ir.Stmt, x *ir.Name) bool {
+	d := p.decls[x]
+	if d == nil {
+		return false
+	}
+	x.Defn = as
+	as.PtrInit().Append(d)
+	return true
+}
+
+// These are the values accepted by scalarAssignment. An aggregate
+// copy or a string literal can be a sibling of a checked expression.
+func copyableStore(x ir.Node) bool {
+	t := x.Type()
+	return t != nil && (copyResult(t) || EmptyStruct(t))
 }
 
 func (s *storePlanner) stage(n *ir.AssignListStmt) ir.Nodes {
@@ -62,6 +114,9 @@ func (s *storePlanner) stage(n *ir.AssignListStmt) ir.Nodes {
 func (p *storePlan) store(fn *ir.Func, n *ir.AssignListStmt, i int, body ir.Nodes) ir.Nodes {
 	body = stageSlots(fn, p.at[i], body)
 	as := ir.NewAssignStmt(n.Pos(), n.Lhs[i], n.Rhs[i])
+	if dst, ok := as.X.(*ir.Name); ok {
+		as.Def = p.declare(as, dst)
+	}
 	return append(body, typecheck.Stmt(as))
 }
 
@@ -85,31 +140,23 @@ func (p *storePlan) operand(i int, slot *ir.Node, order operandOrder, save bool)
 // In particular, a parallel assignment of owners has a different
 // rollback protocol, even if only one destination owns its value.
 func (s *storePlanner) operands(n *ir.AssignListStmt) (storePlan, bool) {
-	if n.Op() != ir.OAS2 || n.Def || len(n.Init()) != 0 || len(n.Lhs) != len(n.Rhs) {
+	plan, ok := s.newPlan(n)
+	if !ok {
 		return storePlan{}, false
 	}
-	indexed := false
-	for _, x := range n.Lhs {
-		if x.Op() == ir.OINDEX {
-			indexed = true
-			break
-		}
-	}
-	if !indexed {
-		return storePlan{}, false
-	}
-	plan := storePlan{at: make([][]*ir.Node, len(n.Lhs))}
+	var split, replaced bool
 	var rhsCalls []*ir.Node
 	var writes ir.AssignmentWrites
 	for i, x := range n.Lhs {
 		var dst *ir.Name
 		switch x := x.(type) {
 		case *ir.Name:
-			if !ir.IsBlank(x) && !scalar(x.Type()) {
+			if !ir.IsBlank(x) && !copyableStore(x) {
 				return storePlan{}, false
 			}
 			dst = x
 		case *ir.IndexExpr:
+			split = true
 			var order operandOrder
 			if !order.index(x) {
 				return storePlan{}, false
@@ -124,17 +171,26 @@ func (s *storePlanner) operands(n *ir.AssignListStmt) (storePlan, bool) {
 			return storePlan{}, false
 		}
 		var order operandOrder
-		if y := n.Rhs[i]; y.Type() == nil || !scalar(y.Type()) || !order.collect(&n.Rhs[i]) {
+		if !copyableStore(n.Rhs[i]) || !order.collect(&n.Rhs[i]) {
 			return storePlan{}, false
 		}
 		rhsCalls = append(rhsCalls, order.early...)
-		plan.operand(i, &n.Rhs[i], order, s.affected(&writes, n.Rhs[i]))
+		save := s.affected(&writes, n.Rhs[i])
+		// Even a named store may be visible to a recovering defer.
+		// Keep the combined guards when no such store can intervene.
+		if replaced && !save && len(order.late) != 0 {
+			split = true
+		}
+		plan.operand(i, &n.Rhs[i], order, save)
+		if dst != nil && !ir.IsBlank(dst) && dst.Defn != n {
+			replaced = true
+		}
 		if i+1 < len(n.Lhs) {
 			s.record(&writes, n, dst)
 		}
 	}
 	plan.calls = append(plan.calls, rhsCalls...)
-	return plan, true
+	return plan, split
 }
 
 // Walk sets HasDefer as it encounters defers. Index the original
@@ -183,4 +239,32 @@ func (s *storePlanner) affected(writes *ir.AssignmentWrites, v ir.Node) bool {
 		return writes.Affects(n) || ir.DoChildren(n, affected)
 	}
 	return affected(v)
+}
+
+// Initializers execute once and a loop post also executes on continue.
+// Keep their stores at those exact points. A short declaration in a
+// header introduces new variables in the implicit block. Leave those
+// declarations intact for loop variable capture analysis.
+func (s *storePlanner) header(stmt ir.Node) {
+	switch stmt.Op() {
+	case ir.OIF, ir.OSWITCH, ir.OFOR:
+	default:
+		return
+	}
+	lower := func(n ir.Node) ir.Node {
+		as, ok := n.(*ir.AssignListStmt)
+		if !ok || as.Def {
+			return n
+		}
+		if body := s.stage(as); len(body) != 0 {
+			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body))
+		}
+		return n
+	}
+	for i, init := range stmt.Init() {
+		stmt.Init()[i] = lower(init)
+	}
+	if loop, ok := stmt.(*ir.ForStmt); ok && loop.Post != nil {
+		loop.Post = lower(loop.Post)
+	}
 }

@@ -50,6 +50,7 @@ func literalInitializer(v ir.Node) *ir.CompLitExpr {
 func lowerInitializers(fn *ir.Func, captures map[*ir.Name]bool, slots *ownerSlotPlan) []*ir.CallExpr {
 	stores := storePlanner{fn: fn, captures: captures, slots: slots}
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		stores.header(stmt)
 		if as, ok := stmt.(*ir.AssignListStmt); ok {
 			if borrowDecls(fn, as) {
 				return splitDecls(as)

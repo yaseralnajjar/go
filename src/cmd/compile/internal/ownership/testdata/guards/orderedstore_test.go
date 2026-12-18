@@ -138,3 +138,75 @@ func run%d(i int){
 	main.WriteString("}\n")
 	compareTraces(t, src.String()+main.String(), cases)
 }
+
+// A defer may observe a named assignment before a later, independent
+// arithmetic check. A read that aliases that first write is saved before
+// either store. The same distinction applies to a redeclaration.
+func TestNamedStoreOrder(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString(`package main
+func step(p *int)int{ *p++;print("step/",*p,"/");return *p }
+func fail(i int)int{ print("call/");if i==0{panic(1)};return i }
+`)
+	main.WriteString("func main(){\n")
+	var cases []string
+	id := 0
+	add := func(body string) {
+		fmt.Fprintf(&src, `func run%d(i int){
+ x,y,z:=7,11,13
+ a:=[3]int{4,5,6}
+ _=a
+ defer func(){if recover()!=nil{print("panic/")};println(x,y,z)}()
+ %s
+}
+`, id, body)
+		for _, i := range []int{-7, -2, -1, 0, 1, 2, 3, 65} {
+			fmt.Fprintf(&main, "run%d(%d)\n", id, i)
+			cases = append(cases, fmt.Sprintf("%s, i=%d", body, i))
+		}
+		id++
+	}
+	for _, expr := range []string{
+		"42/i", "1<<i", "1%i", "42/(i/2)", "42/(i+x)", "x/i", "a[i]",
+		"42/step(&i)", "step(&i)/i", "42/a[i]", "42/(step(&x)+i)",
+		"fail(i)", "42/fail(i)", "42/i+fail(i)", "a[step(&i)]",
+	} {
+		add("x,y=5," + expr)
+		add("x,x=5," + expr)
+		add("x,_=5," + expr)
+		add("x,y,z=5," + expr + ",x+y")
+		add("x,b:=5," + expr + ";z=b")
+		add("x,b,c:=5,6," + expr + ";z=b+c")
+		add("x,b,y:=5," + expr + ",x;z=b")
+	}
+	// A different kind of value in the same assignment must not
+	// cause all guards to run before the first write.
+	for _, value := range []string{"a", `"ok"`, "1.0/float64(i)"} {
+		add("x,y,b:=5,42/i," + value + ";_=b")
+		add("x,y,_=5,42/i," + value)
+	}
+	for _, expr := range []string{"42/i", "x/i", "42/step(&i)", "a[i]", "1<<i"} {
+		as := "x,y=5," + expr
+		add("if " + as + ";x==5{z++}")
+		add("switch " + as + ";x{case 5:z++}")
+		add("for " + as + ";x==5;{z++;break}")
+		add("for j:=0;j==0;" + as + "{j++;continue}")
+		add("for j:=0;j==0;" + as + "{j++;break}")
+	}
+	for _, body := range []string{
+		"x,y,a=5,42/i,a",
+		"u:=0.0;x,y,u=5,42/i,1.0/float64(i);_=u",
+		"x,y,z=5,42/i,int(1.0/float64(i))",
+		"ptrs:=[]*int{new(4),new(6)};x,y,z=5,42/i,*ptrs[0]",
+		"ptrs:=[]*int{new(4),new(6)};x,y,z=5,42/i,*ptrs[1]",
+		"if x,y,z=5,42/i,x;x==5{z++}",
+		"x,i=5,42/i", "i,y=0,42/i", "x,y=step(&i),42/i",
+		"x,y,z=5,6,42/i", "x,b,c:=5,42/i,step(&x);z=b+c",
+		"x,b,c:=5,step(&x),42/i;z=b+c", "x,b,c:=5,42/i,fail(i);z=b+c",
+		"x,b,c:=5,42/i,a[step(&i)];z=b+c", "x,b,y:=5,42/i,42/(x+i);z=b",
+	} {
+		add(body)
+	}
+	main.WriteString("}\n")
+	compareTraces(t, src.String()+main.String(), cases)
+}

@@ -48,8 +48,17 @@ func num(i int)int{ print("n",i,"/"); if i==0{panic(2)};return i }
 		add("p,n,q=cell(2)," + expr + ",cell(3)")
 		add("p,n,p=cell(2)," + expr + ",cell(3)")
 		add("p,q,n=q,p," + expr)
+		add("p,b:=cell(2)," + expr + ";n=b")
+		add("p,b,c:=cell(2)," + expr + ",cell(3);n=b+*c")
+		add("b,p,c:=cell(2),cell(3)," + expr + ";n=*b+c")
+		add("p,b,c:=cell(2)," + expr + ",p;n=b+*c")
 	}
 	for _, body := range []string{
+		"p,b:=new(*p),42/i;n=b", "p,b:=new(int),42/i;n=b",
+		"p,b,q:=cell(2),42/i,p;n=b", "n,b,c:=5,42/i,cell(2);n+=b+*c",
+		"n,b,p:=5,42/i,cell(2);n+=b", "n,p,b:=5,cell(2),42/i;n+=b",
+		"p,b,c,d:=cell(2),42/i,cell(3),42/(i-1);n=b+*c+d",
+		"p,b,c,d:=cell(2),42/i,p,42/(i-1);n=b+*c+d",
 		"p,n=bad(i),42/i", "n,p=42/i,bad(i)", "n,p,q=42/i,q,p",
 		"p,n,q=cell(1),*q+num(i),bad(i)", "p,n,q=q,*p/i,p",
 		"p,n=cell(*p+1),*p+step(p)", "p,n=new(*p+3),*p+1",

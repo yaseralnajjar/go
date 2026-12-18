@@ -13,7 +13,7 @@ import (
 	"cmd/internal/src"
 )
 
-// Model assignments to a scalar, a local array and a slice. Track which
+// Model assignments to scalars, a local array and a slice. Track which
 // storage each source depends on and whether a check must precede the
 // first write or stay at the individual store.
 func FuzzParallelStore(f *testing.F) {
@@ -35,6 +35,8 @@ func FuzzParallelStore(f *testing.F) {
 		n.SetType(typ)
 		return n
 	}
+	f.Add([]byte{67, 12})
+	f.Add([]byte{67, 4, 12})
 	f.Add([]byte{4, 1, 10})
 	f.Add([]byte{1, 2, 5, 6, 8, 9})
 	f.Add([]byte{10, 13})
@@ -46,7 +48,8 @@ func FuzzParallelStore(f *testing.F) {
 			return
 		}
 		i := ir.NewNameAt(pos, pkg.Lookup("i"), typ)
-		i.Class = ir.PAUTO
+		x := ir.NewNameAt(pos, pkg.Lookup("x"), typ)
+		i.Class, x.Class = ir.PAUTO, ir.PAUTO
 		i.SetAddrtaken(data[0]&128 != 0)
 		div := func() ir.Node {
 			n := ir.NewBinaryExpr(pos, ir.ODIV, i, i)
@@ -56,7 +59,7 @@ func FuzzParallelStore(f *testing.F) {
 		lhs, rhs := make(ir.Nodes, len(data)), make(ir.Nodes, len(data))
 		var left, right, save []*ir.Node
 		at := make([][]*ir.Node, len(data))
-		var indexed, scalarWrite, arrayWrite, memoryWrite bool
+		var split, named, scalarWrite, arrayWrite, memoryWrite bool
 		for k, b := range data {
 			changed := scalarWrite || i.Addrtaken() && memoryWrite
 			// Affected values must survive all stores. Other checks
@@ -88,6 +91,9 @@ func FuzzParallelStore(f *testing.F) {
 				left = append(left, &dst.Index)
 			case 3:
 				lhs[k] = ir.BlankNode
+				if b&64 != 0 {
+					lhs[k] = x
+				}
 			}
 			switch b >> 2 & 3 {
 			case 0:
@@ -107,14 +113,20 @@ func FuzzParallelStore(f *testing.F) {
 				rhs[k] = div()
 				expect(&rhs[k], changed, true)
 			}
+			if named && len(at[k]) != 0 {
+				split = true
+			}
 			switch {
+			case lhs[k] == x:
+				named = true
 			case lhs[k] == i:
+				named = true
 				scalarWrite = true
 				if i.Addrtaken() {
 					memoryWrite = true
 				}
 			case lhs[k].Op() == ir.OINDEX:
-				indexed = true
+				split = true
 				if base == a {
 					arrayWrite = true
 				} else {
@@ -125,8 +137,8 @@ func FuzzParallelStore(f *testing.F) {
 		as := ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs)
 		planner := storePlanner{fn: fn}
 		plan, ok := planner.operands(as)
-		if ok != indexed {
-			t.Fatalf("planned %v, want %v", ok, indexed)
+		if ok != split {
+			t.Fatalf("planned %v, want %v", ok, split)
 		}
 		if !ok {
 			return
@@ -232,4 +244,47 @@ func FuzzTransferGroups(f *testing.F) {
 			t.Fatalf("completed %d transfers, want %d", next, len(data))
 		}
 	})
+}
+
+func TestStorePlanDeclarations(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("storedecl.test", "storedecl")
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("F"), types.NewSignature(nil, nil, nil))
+	fn.Dcl = make([]*ir.Name, 0)
+	s := storePlanner{fn: fn}
+	for _, test := range []string{"valid", "missing", "extra", "reversed", "executable", "foreign", "duplicate", "assignment"} {
+		t.Run(test, func(t *testing.T) {
+			x := fn.NewLocal(pos, pkg.Lookup("x"), types.Types[types.TINT])
+			y := fn.NewLocal(pos, pkg.Lookup("y"), x.Type())
+			z := fn.NewLocal(pos, pkg.Lookup("z"), x.Type())
+			as := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{x, y, z}, ir.Nodes{x, x, x})
+			as.Def, y.Defn, z.Defn = true, as, as
+			dy, dz := ir.NewDecl(pos, ir.ODCL, y), ir.NewDecl(pos, ir.ODCL, z)
+			as.SetInit(ir.Nodes{dy, dz})
+			switch test {
+			case "missing":
+				as.SetInit(ir.Nodes{dy})
+			case "extra":
+				as.PtrInit().Append(dz)
+			case "reversed":
+				as.SetInit(ir.Nodes{dz, dy})
+			case "executable":
+				as.Init()[1] = ir.NewAssignStmt(pos, x, x)
+			case "foreign":
+				z.Curfn = nil
+			case "duplicate":
+				as.Lhs[2], as.Init()[1] = y, dy
+			case "assignment":
+				as.Def = false
+			}
+			plan, ok := s.newPlan(as)
+			if ok != (test == "valid") || x.Defn != nil || y.Defn != as || z.Defn != as {
+				t.Fatalf("plan accepted %v, definitions %v %v %v", ok, x.Defn == nil, y.Defn == as, z.Defn == as)
+			}
+			if ok && (len(plan.decls) != 2 || plan.decls[y] != dy || plan.decls[z] != dz) {
+				t.Fatal("lost declaration")
+			}
+		})
+	}
 }

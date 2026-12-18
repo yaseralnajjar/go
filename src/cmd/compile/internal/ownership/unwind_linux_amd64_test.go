@@ -156,6 +156,12 @@ func main(){
 func TestMixedRollback(t *testing.T) {
 	for _, tc := range []struct{ name, stmt, want string }{
 		{"before first store", "i:=0;n,p=42/i,leaf.New(3)", "1 2 3 -3 write -2 -1"},
+		{"new scalar", "i:=0;p,b:=leaf.New(3),42/i;_=b", "1 2 3 -1 write -2 -3"},
+		{"new owner after fault", "i:=0;p,b,c:=leaf.New(3),42/i,leaf.New(4);_=b+c[0]", "1 2 3 4 -1 -4 write -2 -3"},
+		{"new owner before fault", "i:=0;b,p,c:=leaf.New(3),leaf.New(4),42/i;_=b[0]+c", "1 2 3 4 -1 -3 write -2 -4"},
+		{"new owner from displaced slot", "i:=0;p,b,c:=leaf.New(3),42/i,p;_=b+c[0]", "1 2 3 -1 write -2 -3"},
+		{"new owner between faults", "i:=1;p,b,c,d:=leaf.New(3),42/i,p,42/(i-1);_=b+c[0]+d", "1 2 3 -1 write -2 -3"},
+		{"new owner after success", "i:=1;p,b,c:=leaf.New(3),42/i,p;_=b+c[0];panic(1)", "1 2 3 write -1 -2 -3"},
 		{"after first store", "i:=0;p,n=leaf.New(3),42/i", "1 2 3 -1 write -2 -3"},
 		{"between stores", "i:=0;p,n,q=leaf.New(3),42/i,leaf.New(4)", "1 2 3 4 -1 -4 write -2 -3"},
 		{"same destination", "i:=0;p,n,p=leaf.New(3),42/i,leaf.New(4)", "1 2 3 4 -1 -4 write -2 -3"},

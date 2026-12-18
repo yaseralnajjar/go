@@ -482,7 +482,7 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 	// destinations. Keep the assignment intact so order can save indices
 	// and operands before the first store. Map writes have separate lowering.
 	for _, v := range n.Lhs {
-		if !ir.IsBlank(v) && (!copyResult(v.Type()) && !EmptyStruct(v.Type()) || v.Op() == ir.OINDEXMAP) {
+		if !ir.IsBlank(v) && (!copyableStore(v) || v.Op() == ir.OINDEXMAP) {
 			reject(n, "unsupported statement "+n.Op().String())
 			return
 		}

@@ -52,7 +52,13 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 		return stableOffset(v)
 	case ir.ODEREF:
 		x, ok := v.(*ir.StarExpr).X.(*ir.Name)
-		if !ok || x.Op() != ir.ONAME || !scalar(v.Type()) || !pointer(x.Type()) {
+		if !ok {
+			// Reads through owned elements still need the independent
+			// proof of a live, non-nil slot at a valid index.
+			var sites expressionFaults
+			return sites.collect(v) && len(sites) == 0
+		}
+		if x.Op() != ir.ONAME || !scalar(v.Type()) || !pointer(x.Type()) {
 			return false
 		}
 		if o.moves.Has(x) {
@@ -68,10 +74,10 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 		return true
 	case ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH:
 		n := v.(*ir.BinaryExpr)
-		if !n.X.Type().IsInteger() || !o.collect(&n.X) || !o.collect(&n.Y) {
+		if !o.collect(&n.X) || !o.collect(&n.Y) {
 			return false
 		}
-		if integerTrap(n.Op(), n.Y) {
+		if n.X.Type().IsInteger() && integerTrap(n.Op(), n.Y) {
 			o.guard(slot, &n.Y)
 		}
 		return true
@@ -161,8 +167,8 @@ func (o *operandOrder) needsStaging() bool {
 }
 
 // A parallel assignment evaluates all calls before the first ordinary
-// load or arithmetic check. Leave the final stores together. A failed
-// guard must not commit even the first destination.
+// load or arithmetic check. storePlanner handles assignments that need
+// separate stores on either side of a check.
 func scalarOperandsInOrder(stmt ir.Node) []*ir.Node {
 	var order operandOrder
 	collect := func(slot *ir.Node) bool {

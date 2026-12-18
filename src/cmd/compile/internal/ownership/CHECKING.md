@@ -342,11 +342,25 @@ x, y = 3, 5
 x, y = 42/n, next(&n)
 ```
 
-For an initial `n` of zero, `next` sets it to one before the division. The results become 42 and 1. For an initial `n` of −1, the call completes and the divisor becomes zero. The handler sees the previous results 3 and 5. Neither destination changes before the last successful guard. The [commit tests](expressionfault_test.go) check both orders and a multiple return.
+For an initial `n` of zero, `next` sets it to one before the division. The results become 42 and 1. For an initial `n` of −1, the call completes and the divisor becomes zero. The handler sees the previous results 3 and 5. The division guards the first store in this example. The [commit tests](expressionfault_test.go) check both orders and a multiple return.
 
 The planner keeps each load needed by a guard in a local slot unless it can safely repeat the expression. Like the [rustc MIR builder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_build/src/builder/expr/as_rvalue.rs#L520-L550), it uses the same operand for a zero check and the division. Go defines signed minimum divided by −1 to be the signed minimum, so this case needs no overflow guard.
 
 For a condition such as `skip || data[next(&i)] > 0`, the [short-circuit lowering](logical.go) keeps the call, index check and load inside the right branch. If `skip` is true, none of them run. Direct predicate calls in filter loops keep their original operands so the [filter verifier](filter.go) can still prove their bounds. An executable initializer or an unknown effect can prevent this transformation. An unsupported failure path still prevents a checked build. [Execution traces](testdata/guards/operandorder_test.go) · [Release checks](expressionfault_linux_amd64_test.go)
+
+### Recovering between named stores
+
+A recovering defer can also observe a partially completed assignment to ordinary local variables. Suppose `x` and `y` start at 7 and 11, a deferred closure prints both, and `i` is an unaddressed integer parameter. Consider the following statements separately with `i == 0`.
+
+```go
+x, y = 5, 42/i
+x, y = 5, x/i
+x, b := 5, 42/i
+```
+
+The first statement writes 5 to `x` before the division fails. The handler sees 5 and 11. In the second statement the right side reads the old `x`, so Go evaluates the entire division before the first store. The handler sees 7 and 11. In the third statement `x` is reused in its own block and `b` is a new name. The handler again sees 5 and 11.
+
+The [planner](orderedstore.go) uses the same [alias rules](../ir/assignment.go) for named and indexed stores. A named result with an active defer can require an earlier snapshot than a local. Calls still run before stores. A parallel assignment in an `if`, `switch` or `for` initializer stays at its original evaluation point. A loop post runs after a `continue` and is skipped on `break`. Header declarations remain intact for loop variable capture analysis. The planner checks the declaration list before it moves a new name to its individual store. [Execution tests](testdata/guards/orderedstore_test.go) compare repeated destinations, blank identifiers, calls that change their inputs and late failures.
 
 ### Checking indexed writes
 
@@ -1444,6 +1458,8 @@ p, n, q = cell(2), 42/i, cell(3)
 When `i` is zero the first statement leaves the old `p` in place. Reading `*p` requires saving the whole expression before replacing `p`. The second statement replaces `p` before the division fails. The third calls both factories and replaces `p`, then releases the uncommitted second result. The handler sees the original `q` and `n`. The checker rechecks each staged factory against its return summary to exclude borrowed results.
 
 When `p` and `q` are private, `p, n = q, *q/i` can save the scalar read before consuming `q` and check the division after the move.
+
+A short declaration can replace a pointer while introducing another owner. In `b, p, n := cell(3), cell(4), 42/i`, suppose only `p` already exists. The new names enter scope at the end of the declaration. When the division fails after the replacement, the handler sees the new `p`. The compiler keeps the allocation for `b` in a private slot and releases it before the handler runs. When the division succeeds, the final transfer moves the pending allocation to `b`. The [cleanup tests](unwind_linux_amd64_test.go) check both outcomes, including an old allocation transferred to a new name. A live loan or a second move of the same input still prevents the transfer.
 
 ### Interrupting a pointer rotation
 
