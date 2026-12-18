@@ -123,6 +123,9 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			}
 		} else {
 			place = borrowSource(def.Y)
+			if place.root == nil {
+				place = ck.arrayIndices.address(def.Y)
+			}
 		}
 		p := place.root
 		// Slicing takes the array's address. Its storage cannot move
@@ -150,16 +153,16 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	// Record pointer copies and projections in declaration order.
 	// A short declaration can only copy an earlier binding.
 	var chain []pointerCopy
-	g := flowGraph{valid: true}
+	g := flowGraph{valid: true, arrayIndices: ck.arrayIndices}
 
 	// Inspect hidden operands and captures before rewriting any source
 	// statement. A retained address could survive the last visible read.
 	captured := make(map[*ir.Name]bool)
 	var scan func(n, parent, grand, outer ir.Node)
 	scan = func(n, parent, grand, outer ir.Node) {
-		// borrowSource has already checked that an address derived
-		// from a pointer is a fixed projection with no other operands.
-		// Record the declaration once, before visiting the source.
+		// The base is a fixed projection. Record the declaration once,
+		// then scan any computed subscript separately so a use such as
+		// len(s) in a mask still contributes to the lifetime of s.
 		if as, ok := parent.(*ir.AssignStmt); ok && as.Def && as.Y == n && (n.Op() == ir.ONAME || n.Op() == ir.OADDR) {
 			if child, ok := as.X.(*ir.Name); ok && child.Defn == as && copies[child] != nil {
 				src := copies[child].place.root
@@ -172,6 +175,11 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 					}
 					copies[child].parent = copies[src]
 					chain = append(chain, pointerCopy{src, child})
+					if addr, ok := n.(*ir.AddrExpr); ok {
+						if index, ok := addr.X.(*ir.IndexExpr); ok {
+							scan(index.Index, index, addr, as)
+						}
+					}
 					return
 				}
 			}
@@ -465,6 +473,26 @@ func (l loan) relativeTo(base loan) loan {
 	r := base.elements(l.lo, l.hi, 1)
 	r.ranged = r.ranged || l.ranged
 	return r
+}
+
+// A bounded array subscript can borrow any one element of the
+// proven interval. Keep the entire interval reserved for the life
+// of the resulting pointer. The forward check recomputes the range
+// and still verifies that the base is live at the binding.
+func (facts indexIntervals) address(v ir.Node) loan {
+	addr, ok := v.(*ir.AddrExpr)
+	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil {
+		return loan{}
+	}
+	idx, ok := addr.X.(*ir.IndexExpr)
+	if !ok || !stableOffset(idx.Index) {
+		return loan{}
+	}
+	l := facts.element(idx)
+	if l.hi <= l.lo {
+		return loan{}
+	}
+	return l
 }
 
 // The forward check independently resolves the address using checker.borrow.

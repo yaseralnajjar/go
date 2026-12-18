@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"math"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 )
@@ -80,4 +82,66 @@ func resolveIndexNames(fn *ir.Func) {
 			at.Index = k
 		}
 	}
+}
+
+// An indexInterval contains all possible values of a single-definition
+// subscript. Keep the inclusive limits in the same width as indexSpan
+// until the storage access checks them against its own extent.
+type indexInterval struct {
+	lo, hi uint64
+}
+
+type indexIntervals map[*ir.Name]indexInterval
+
+// Snapshot the range before the checker rewrites the function. A copy
+// can use the fact after leaving the block where it took the address.
+func (c *checker) recordArrayIndex(x *ir.Name, writes *ir.ReassignOracle) {
+	if _, seen := c.arrayIndices[x]; seen || x.Addrtaken() || writes.Reassigned(x) {
+		return
+	}
+	v := writes.StaticValue(x)
+	if v == nil || len(v.Init()) != 0 || !types.Identical(v.Type(), x.Type()) {
+		return
+	}
+	lo, hi := indexSpan(v)
+	if lo > hi || hi >= math.MaxInt64 {
+		return
+	}
+	if c.arrayIndices == nil {
+		c.arrayIndices = make(indexIntervals)
+	}
+	c.arrayIndices[x] = indexInterval{lo, hi}
+}
+
+func (facts indexIntervals) access(base loan, n *ir.IndexExpr) loan {
+	width := n.Type().Size()
+	if x, ok := n.Index.(*ir.Name); ok {
+		if span, ok := facts[x]; ok {
+			return base.indexedRange(span.lo, span.hi, width)
+		}
+	}
+	return base.indexed(n.Index, width)
+}
+
+// Locate a pointer-backed array before accounting for the subscript.
+// The base must have a fixed offset and no other operands. The caller
+// is responsible for checking or visiting the index expression.
+func arrayLoanBase(n *ir.IndexExpr) loan {
+	if n.Op() != ir.OINDEX || n.RType != nil || len(n.Init()) != 0 ||
+		!n.X.Type().IsArray() || !scalar(n.Type()) {
+		return loan{}
+	}
+	base := projectionRange(n.X, nil)
+	if base.root == nil || !pointer(base.root.Type()) || base.hi-base.lo != n.X.Type().Size() {
+		return loan{}
+	}
+	return base
+}
+
+func (facts indexIntervals) element(n *ir.IndexExpr) loan {
+	base := arrayLoanBase(n)
+	if base.root == nil {
+		return loan{}
+	}
+	return facts.access(base, n)
 }

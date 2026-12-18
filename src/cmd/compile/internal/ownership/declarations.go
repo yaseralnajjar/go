@@ -63,6 +63,10 @@ func borrowDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 			if !pointer(v.Type()) {
 				return false
 			}
+			if arrayBorrowDecl(fn, as, v) {
+				hasBorrow = true
+				continue
+			}
 			slot := joinedSlot(v)
 			if slot.Root == nil || !sourceName(fn, slot.Root) || slot.Root.Defn == as {
 				return false
@@ -83,6 +87,27 @@ func borrowDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 		}
 	}
 	return hasBorrow
+}
+
+// An address through an array pointer can move past earlier bindings
+// only if the subscript cannot fail or observe a new name. Require a
+// live source in the ordinary borrow check after the split.
+func arrayBorrowDecl(fn *ir.Func, as *ir.AssignListStmt, v *ir.AddrExpr) bool {
+	idx, ok := v.X.(*ir.IndexExpr)
+	if !ok || v.Op() != ir.OADDR || v.Prealloc != nil {
+		return false
+	}
+	p := arrayLoanBase(idx).root
+	if p == nil || !sourceName(fn, p) || p.Defn == as || !stableOffset(idx.Index) {
+		return false
+	}
+	if !idx.Bounded() && !indexFits(idx.Index, idx.X.Type().NumElem()) {
+		return false
+	}
+	return !ir.Any(idx.Index, func(n ir.Node) bool {
+		x, ok := n.(*ir.Name)
+		return ok && (!sourceName(fn, x) || x.Defn == as || !x.Type().IsInteger())
+	})
 }
 
 // Validate the entire declaration before changing any name's Defn.

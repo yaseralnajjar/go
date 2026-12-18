@@ -562,6 +562,15 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	switch {
 	case n.X.Type().IsArray():
 		length = n.X.Type().NumElem()
+		// Ordering a store can introduce a temporary after the first
+		// bounds pass. Recheck the saved subscript against this array,
+		// independently of whether its loan overlaps another access.
+		if key, ok := n.Index.(*ir.Name); ok {
+			if span, known := c.arrayIndices[key]; known && span.hi < uint64(length) {
+				n.SetBounded(true)
+				return
+			}
+		}
 	case ir.IsConst(n.X, constant.String):
 		length = int64(len(constant.StringVal(n.X.Val())))
 	case c.tables.global(n.X):
@@ -658,9 +667,9 @@ func (c *checker) indexFacts(fn *ir.Func) {
 		}
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
-		if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X.Type().IsArray() && smallAggregate(at.X.Type()) {
+		if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X.Type().IsArray() && !at.X.Type().HasPointers() {
 			if x, ok := at.Index.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == fn && !x.AutoTemp() && !x.IsClosureVar() {
-				c.recordStackIndex(x, oracle())
+				c.recordArrayIndex(x, oracle())
 			}
 		}
 		if x := prefixTarget(n); x != nil {

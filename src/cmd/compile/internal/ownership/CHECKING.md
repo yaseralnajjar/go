@@ -206,7 +206,7 @@ func reset(p *int) {
 
 A copy such as `q := p` can borrow a pointer to a scalar array. For example, `q[0]++` needs exclusive access until its last use. A later read of `p` can then proceed, including on the next loop iteration. [Worker tests](handoff_test.go) distinguish that case from sending `q`, which transfers ownership. A [compiler-generated retirement](flow.go) conflicts with a surviving borrow but cannot make an otherwise dead source live. This matters when one field moves before replacement of its parent.
 
-[Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. Scalar reads and [verified read-only arguments](sharedread.go) can share a live borrow. Distinct fields and constant array indices can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
+[Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. Scalar reads and [verified read-only arguments](sharedread.go) can share a live borrow. Distinct fields and [bounded array indices](#borrowing-from-disjoint-array-ranges) can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
 
 ### Borrows in short declarations
 
@@ -224,7 +224,7 @@ func total() int {
 
 Both owners are used again, so neither binding needs its own cleanup. With `a, v := x, 2` followed by `x = new(v)`, the old allocation can instead move to `a`. The [release tests](declarations_linux_amd64_test.go) check the lifetime of both allocations after a move and verify that borrowed aliases add no cleanup on return, panic or cancellation.
 
-Go evaluates the right side before assigning to any destination. The compiler checks the whole declaration before splitting it into individual bindings. Each destination must introduce a private local, and each operand must be a copy of a local or parameter, a scalar literal or a proven local address. An indexed address needs a bounds proof. An earlier binding is invisible to every subsequent operand, even when a new local shadows an outer name.
+Go evaluates the right side before assigning to any destination. The compiler checks the whole declaration before splitting it into individual bindings. Each destination must introduce a private local, and each operand must be a copy of a local or parameter, a scalar literal or a proven address in local storage or through an array pointer. An indexed address needs a bounds proof. An earlier binding is invisible to every subsequent operand, even when a new local shadows an outer name.
 
 The [general assignment checks](replace.go) still handle updates to existing names. The split excludes calls, conversions, hidden initializers and operations that can fail. A [receive](receiveexpr.go) can already have been replaced by a compiler-created local at this point. Any such operand keeps the entire list on the [simultaneous transfer path](refill_linux_amd64_test.go), including sibling copies of ordinary names. The usual [borrow checks](reborrow.go) still reject conflicting access. This division follows [rustc's separation of loans and initialization facts](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/dataflow.rs#L18-L26). The Go compiler can use its existing control-flow analysis for each binding.
 
@@ -567,6 +567,26 @@ func updateCells(p *[3]int) int {
 When the program writes `p[0]`, the only remaining uses of `q` are through `a` and `b`. The checker collects the intervals needed by each copy, starting with the last declarations. That leaves element zero free. At the declaration of `b`, the checker compares every element that `b` may use with those still needed by `a` or its descendants. A later read of `b[1]` would conflict with the write through `a`.
 
 All copies must agree on one owner. A third copy that overlaps either writer can invalidate the group. The checker keeps the original uses in the control-flow graph to check moves and releases. After the last use of every copy, the program can transfer the allocation, including through a channel. The [cleanup tests](unwind_linux_amd64_test.go) exercise that handoff and trace releases after return and recovery.
+
+#### Borrowing from disjoint array ranges
+
+A computed index can bound a borrow even when its exact value is unknown. The checker uses the [range of possible indices](extent.go) to reserve every byte the access might touch.
+
+```go
+func splitPage(p *[2048]int, i int) int {
+	lo, hi := i&1023, 1024+(i&1023)
+	left, right := &p[lo], &p[hi]
+	*left = 12
+	*right = 30
+	return p[lo] + p[hi]
+}
+```
+
+The first address can select elements 0 through 1023 and the second can select elements 1024 through 2047. Changing the second offset to 1023 makes the intervals overlap. The checker rejects the two writes even if the programmer knows the indices will always differ. The same rule applies when writing through two copies of `p`.
+
+The [index analysis](indexname.go) preserves the range of a single-definition local or a temporary introduced to keep Go's evaluation order. Reassignment and taking the address of the index prevent the checker from using the initializer as proof. The checker accounts for the arithmetic width of the subscript. For example, `uint8(i)&1 + 255` can wrap to zero.
+
+The [flow graph](flow.go) still visits the expression inside the brackets. In `q[2+(q[0]&1)]++`, the read of element zero matters even though the write only changes element two or three. Proving two borrows disjoint does not authorize a bounds check to be removed. The compiler checks the saved range against the length of the particular array. A range that crosses the end still needs a guard or a compile-time rejection.
 
 #### Reads and writes on different paths
 

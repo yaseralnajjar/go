@@ -35,11 +35,12 @@ type flowAccess struct {
 type callReads func(*ir.CallExpr, *ir.Name) bool
 
 type flowGraph struct {
-	reads    callReads                   // classify calls for a joined loan
-	drops    map[*ir.AssignStmt]*ir.Name // synthetic retirements during move inference
-	stores   map[ir.Node]*borrowStore    // optional, for path-sensitive scalar writes
-	calls    map[borrowCall]*borrowStore // potential writes through pointer arguments
-	branches map[*flowPoint][]*flowPoint // additional successors for borrow checks
+	arrayIndices indexIntervals              // immutable subscripts for pointer reborrows
+	reads        callReads                   // classify calls for a joined loan
+	drops        map[*ir.AssignStmt]*ir.Name // synthetic retirements during move inference
+	stores       map[ir.Node]*borrowStore    // optional, for path-sensitive scalar writes
+	calls        map[borrowCall]*borrowStore // potential writes through pointer arguments
+	branches     map[*flowPoint][]*flowPoint // additional successors for borrow checks
 	// Index only the names whose lifetimes are needed by the caller.
 	uses    map[*ir.Name][]*flowPoint
 	valid   bool
@@ -228,6 +229,14 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 		if l := fixedPlace(n); l.root != nil {
 			g.access(p, flowAccess{loan: l, read: scalarRead(n, parent)})
 			return false
+		}
+		// Fold only the base of a computed array access. The
+		// subscript may read or call through a different loan.
+		if idx, ok := n.(*ir.IndexExpr); ok && g.forward == nil {
+			if l := g.arrayIndices.element(idx); l.root != nil && l.hi >= 0 {
+				g.access(p, flowAccess{loan: l, read: scalarRead(n, parent)})
+				return visit(idx.Index, idx, parent)
+			}
 		}
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent) })
 	}

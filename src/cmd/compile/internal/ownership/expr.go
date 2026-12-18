@@ -212,7 +212,11 @@ func (l loan) elements(first, limit, width int64) loan {
 // a stable base. An index proof never implies an in-bounds access.
 func (l loan) indexed(index ir.Node, width int64) loan {
 	lo, hi := indexSpan(index)
-	if hi >= math.MaxInt64 {
+	return l.indexedRange(lo, hi, width)
+}
+
+func (l loan) indexedRange(lo, hi uint64, width int64) loan {
+	if lo > hi || hi >= math.MaxInt64 {
 		return l.unknown()
 	}
 	l = l.elements(int64(lo), int64(hi)+1, width)
@@ -328,6 +332,9 @@ func (c *checker) projection(v ir.Node) loan {
 			break
 		}
 		c.proveIndex(n)
+		if n.X.Type().IsArray() {
+			return c.arrayIndices.access(l, n)
+		}
 		return l.indexed(n.Index, n.Type().Size())
 	}
 	reject(v, "unsupported storage location "+v.Op().String())

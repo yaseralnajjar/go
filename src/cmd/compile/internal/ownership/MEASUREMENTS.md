@@ -5223,6 +5223,18 @@ taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_l
     --intervals --samples 15
 ```
 
+### Compiling bounded array borrows
+
+The [compiler benchmark](testdata/bench/measure_local_borrows.py) builds 1,000 functions with ten pairs of writes each. Each pair of pointers shares a 16-element array. Both programs compute the same sum. The control uses elements 0 and 8. The second program uses `x & 7` and `8 + (x & 7)`, which require the compiler to track a range of indices per pointer.
+
+Use [6a72ab90](https://github.com/yaseralnajjar/go/commit/6a72ab90cfe04cc342491dc105ed755ea0207a94) as `BASE` and the revised checkout as `GOROOT`. Choose an available CPU on an idle machine. The first compiler only runs the control. Compare the control across builds and then the two programs on the revised compiler.
+
+```sh
+taskset -c 2 python3 testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --array-ranges --samples 21
+```
+
 ### Compiling writes through separate copies
 
 The [local borrow benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten three-element arrays each. Both forms update the first element through the original pointer and the others through two local pointers. The control takes explicit element addresses. The new form copies the array pointer twice. The allocation, stored values and final reads stay the same.
@@ -5236,6 +5248,16 @@ taskset -c 2 python3 testdata/bench/measure_local_borrows.py \
 ```
 
 Compare the control on both compilers to measure the change for existing programs. Compare the two forms on the revised compiler to measure the cost of each spelling. The earlier compiler rejects the second form. The script randomizes the order within each round, discards a warm-up round and reports wall time, CPU time and peak RSS.
+
+The following medians are from 21 samples per case. The earlier compiler is [429871f0](https://github.com/yaseralnajjar/go/commit/429871f0703d5c12a32b27186dc521f11bc13103) and the revised compiler is [6a72ab90](https://github.com/yaseralnajjar/go/commit/6a72ab90cfe04cc342491dc105ed755ea0207a94).
+
+| Compiler and source | Wall time (ms) | CPU time (ms) | Peak RSS (KiB) |
+| --- | ---: | ---: | ---: |
+| Earlier, element addresses | 3,061 | 3,030 | 228,880 |
+| Revised, element addresses | 3,024 | 2,992 | 226,048 |
+| Revised, array pointer copies | 2,695 | 2,665 | 210,992 |
+
+The pointer-copy form compiled 10.9% faster than explicit addresses on the revised compiler and used 6.7% less peak memory. The comparison measures compilation of these two programs only.
 
 ### Borrowing fields at variable indices on v142
 

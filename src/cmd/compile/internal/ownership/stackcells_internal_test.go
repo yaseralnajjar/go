@@ -51,10 +51,11 @@ func FuzzStackCells(f *testing.F) {
 			if len(v) == 7 {
 				lo = int(v[5]) % count
 				hi = lo + int(v[6])%(count-lo)
-				if cells.restrict(stackIndex{0, uint8(count)}) != cells || cells.restrict(stackIndex{1, 0}) != cells {
+				if cells.restrict(indexInterval{0, uint64(count)}) != cells || cells.restrict(indexInterval{1, 0}) != cells ||
+					cells.restrict(indexInterval{1, 1 << 63}) != cells {
 					t.Fatalf("invalid bound narrowed %+v", cells)
 				}
-				cells = cells.restrict(stackIndex{uint8(lo), uint8(hi)})
+				cells = cells.restrict(indexInterval{uint64(lo), uint64(hi)})
 			}
 			var bytes [128]bool
 			for k := lo; k <= hi; k++ {

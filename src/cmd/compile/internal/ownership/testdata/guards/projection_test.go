@@ -68,3 +68,58 @@ func TestProjectionLiveness(t *testing.T) {
 	main.WriteString("}\n")
 	compareTraces(t, src.String()+main.String(), cases)
 }
+
+// Compare masks, shifts and offsets in both directions. The low and
+// high groups are disjoint for every input. Use the same expressions
+// directly and through locals, including inside a pointer binding.
+func TestArrayLoanRanges(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString("package main\nfunc set(x,y *int){*x+=11;*y+=29}\n")
+	main.WriteString("func main(){\n")
+	var cases []string
+	for _, mask := range []int{1, 3, 7} {
+		for shift := 0; shift <= 2; shift++ {
+			low := fmt.Sprintf("(i&%d)>>%d", mask, shift)
+			for _, start := range []int{(mask >> shift) + 1, 15 - (mask >> shift)} {
+				high := fmt.Sprintf("%d+((i&%d)>>%d)", start, mask, shift)
+				for _, pair := range [][2]string{{low, high}, {high, low}} {
+					for _, named := range []bool{false, true} {
+						x, y := pair[0], pair[1]
+						init := "p:=new([16]int);"
+						if named {
+							init += "l,h:=" + x + "," + y + ";"
+							x, y = "l", "h"
+						}
+						for _, form := range []string{
+							"q:=p;p[%[1]s]=11;q[%[2]s]=29",
+							"q:=p;p[%[1]s]=11;r:=q;r[%[2]s]=p[%[1]s]+18",
+							"a,b:=p,p;a[%[1]s]=11;b[%[2]s]=29",
+							"a:=&p[%[1]s];b:=&p[%[2]s];*a=11;*b=29",
+							"a,b:=&p[%[1]s],&p[%[2]s];*a=11;*b=29",
+							"q,r:=p,p;a,b:=&q[%[1]s],&r[%[2]s];*a=11;*b=29",
+							"q:=p;p[%[1]s]=11;b:=&q[%[2]s];*b=29",
+							"set(&p[%[1]s],&p[%[2]s])",
+							"q:=p;for range 3{p[%[1]s]+=11;q[%[2]s]+=29}",
+							"q:=p;if i<0{p[%[1]s]=11;q[%[2]s]=29}else{p[%[2]s]=11;q[%[1]s]=29}",
+						} {
+							id := len(cases)
+							body := init + fmt.Sprintf(form, x, y)
+							cases = append(cases, body)
+							fmt.Fprintf(&src, "//go:noinline\nfunc f%d(i int)int{%s;return ", id, body)
+							for j := range 16 {
+								if j > 0 {
+									src.WriteByte('+')
+								}
+								fmt.Fprintf(&src, "p[%d]*%d", j, j+1)
+							}
+							src.WriteString("}\n")
+							fmt.Fprintf(&main, "println(f%[1]d(0),f%[1]d(7),f%[1]d(-1),f%[1]d(-6))\n", id)
+						}
+					}
+				}
+			}
+		}
+	}
+	main.WriteString("}\n")
+	compareTraces(t, src.String()+main.String(), cases)
+}

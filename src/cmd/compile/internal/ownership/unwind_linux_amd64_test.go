@@ -476,3 +476,77 @@ func main(){
 }`)
 	checkProfiles(t, dir, "42\n")
 }
+
+// Even when a borrow may name any element of one half, there is one
+// allocation and one release on either exit.
+func TestArrayLoanCleanup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(i int,fail bool)int{
+ p:=leaf.New(1)
+ x,y:=i&1023,1024+(i&1023)
+ a,b:=p,p
+ left,right:=&a[x],&b[y]
+ *left=12
+ *right=30
+ if fail {panic(*left+*right)}
+ return p[x]+p[y]
+}
+func main(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ if run(0,false)==42{run(-1,true)}
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 -1 2 -2 write")
+}
+
+// An index saved in a local must still fault if its inferred
+// interval reaches past the end. Check both the result and cleanup.
+func TestArrayLoanIndexRecovery(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(i int)int{
+ p:=leaf.New(1)
+ x:=2047+(i&1)
+ p[x]=42
+ return p[2047]
+}
+func main(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ if run(0)==42{run(1)}
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 -1 2 -2 write")
+}
+
+func TestArrayLoanTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func worker(c chan *leaf.Page){
+ p:=<-c
+ i:=p[0]
+ left,right:=&p[i&1023],&p[1024+(i&1023)]
+ *left+=2
+ *right+=8
+ c<-p
+}
+func main(){
+ c:=make(chan *leaf.Page)
+ go worker(c)
+ p:=leaf.New(1)
+ i:=p[0]
+ a,b:=p,p
+ a[i&1023]=12
+ b[1024+(i&1023)]=20
+ c<-p
+ result:=<-c
+ println(result[1]+result[1025])
+}`)
+	checkProfiles(t, dir, "42\n")
+}

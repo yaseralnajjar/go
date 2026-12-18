@@ -33,6 +33,13 @@ def source(kind):
         if fault or expression or kind in ("named_order", "call_order"):
             lines.extend(['defer func() { if recover() != nil { println("stop") } }()', "p := new(x)"])
         for j in range(10):
+            if kind in ("fixed_cells", "bounded_cells"):
+                # Both variants compute the same sum. Keep the array and
+                # the two pointer copies identical and vary the subscripts.
+                lo, hi = ("0", "8") if kind == "fixed_cells" else ("x & 7", "8 + (x & 7)")
+                lines.extend(["{", "p := new([16]int)", f"l, h := {lo}, {hi}", "a, b := p, p",
+                              f"a[l] = x + {j}", f"b[h] = x - {j}", "sum += p[l] + p[h]", "}"])
+                continue
             if kind in ("element_addresses", "array_copies"):
                 # Hold the allocation, stores and lifetime of p constant.
                 # Only the way we name the two borrowed cells changes.
@@ -138,6 +145,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--array-ranges", action="store_true",
+                      help="compare fixed array elements with disjoint ranges of possible indices")
     mode.add_argument("--projection-copies", action="store_true",
                       help="compare element addresses with two copies of a pointer to an array")
     mode.add_argument("--expression-faults", action="store_true",
@@ -171,7 +180,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.projection_copies:
+        if args.array_ranges:
+            kinds = ["fixed_cells", "bounded_cells"]
+        elif args.projection_copies:
             kinds = ["element_addresses", "array_copies"]
         elif args.expression_faults:
             kinds = ["named_expr", "direct_expr"]
