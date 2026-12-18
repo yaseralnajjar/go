@@ -15,7 +15,9 @@ import (
 // known, so a barrier can discard an incomplete plan.
 type operandOrder struct {
 	early, late []*ir.Node
-	indirect    bool // a guard depends on a load or another checked operation
+	indirect    bool       // a guard depends on a load or another checked operation
+	moves       ir.NameSet // sources consumed by simultaneous pointer stores
+	loads       []*ir.Node // scalar reads of those sources after all calls
 }
 
 // Reuse the statement guards for each potentially trapping operation.
@@ -49,8 +51,14 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 	case ir.OLEN, ir.OCAP:
 		return stableOffset(v)
 	case ir.ODEREF:
-		x := v.(*ir.StarExpr).X
-		return scalar(v.Type()) && x.Op() == ir.ONAME && pointer(x.Type())
+		x, ok := v.(*ir.StarExpr).X.(*ir.Name)
+		if !ok || x.Op() != ir.ONAME || !scalar(v.Type()) || !pointer(x.Type()) {
+			return false
+		}
+		if o.moves.Has(x) {
+			o.loads = append(o.loads, slot)
+		}
+		return true
 	case ir.OCALLFUNC:
 		c := v.(*ir.CallExpr)
 		if directTarget(c) == nil || c.GoDefer || c.DeferAt != nil || !plainResult(c.Type()) {

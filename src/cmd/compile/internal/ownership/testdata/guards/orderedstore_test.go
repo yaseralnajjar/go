@@ -91,3 +91,50 @@ func run%d(i int){
 	main.WriteString("}\n")
 	compareTraces(t, src.String()+main.String(), cases)
 }
+
+// A defer that only reads i can capture a copy. A later assignment or
+// address use makes the variable shared, which can move a check ahead
+// of the first store. Lifting the handler must preserve that distinction.
+func TestStoreCaptureOrder(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString(`package main
+func touch(p *int){ *p+=0 }
+`)
+	main.WriteString("func main(){\n")
+	var cases []string
+	id := 0
+	for _, tc := range []struct{ before, handler, after, tail string }{
+		{},
+		{before: "i=0"},
+		{after: "i=0"},
+		{tail: "i++"},
+		{before: "touch(&i)"},
+		{handler: "i++"},
+		{before: "defer func(){ print(i,\"/\") }()"},
+	} {
+		for _, body := range []string{"a[0],x=5,42/i", "a[0],a[1/i]=5,1", "a[0],a[1]=5,42/i", "a[0],x=5,a[i]", "x,a[1]=5,42/i"} {
+			fmt.Fprintf(&src, `func f%d(a []int,i int)(x int){
+ x=19
+ %s
+ defer func(){if recover()!=nil{%s;print("panic/",i,"/")}}()
+ %s
+ %s
+ %s
+ return x
+}
+func run%d(i int){
+ a:=[]int{7,9}
+ x:=f%d(a,i)
+ println(x,a[0],a[1])
+}
+`, id, tc.before, tc.handler, tc.after, body, tc.tail, id, id)
+			for _, i := range []int{-1, 0, 1, 2} {
+				fmt.Fprintf(&main, "run%d(%d)\n", id, i)
+				cases = append(cases, fmt.Sprintf("%+v %s, i=%d", tc, body, i))
+			}
+			id++
+		}
+	}
+	main.WriteString("}\n")
+	compareTraces(t, src.String()+main.String(), cases)
+}

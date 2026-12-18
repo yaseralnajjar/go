@@ -155,6 +155,15 @@ func main(){
 // remains owned by its entry slot until every operand has succeeded.
 func TestMixedRollback(t *testing.T) {
 	for _, tc := range []struct{ name, stmt, want string }{
+		{"before first store", "i:=0;n,p=42/i,leaf.New(3)", "1 2 3 -3 write -2 -1"},
+		{"after first store", "i:=0;p,n=leaf.New(3),42/i", "1 2 3 -1 write -2 -3"},
+		{"between stores", "i:=0;p,n,q=leaf.New(3),42/i,leaf.New(4)", "1 2 3 4 -1 -4 write -2 -3"},
+		{"same destination", "i:=0;p,n,p=leaf.New(3),42/i,leaf.New(4)", "1 2 3 4 -1 -4 write -2 -3"},
+		{"saved old value", "i:=0;p,n=leaf.New(3),p[0]/i", "1 2 3 -3 write -2 -1"},
+		{"failed nested call", "p,n,q=leaf.New(3),fail(1)+n,leaf.New(4)", "1 2 3 -3 write -2 -1"},
+		{"failed later owner", "p,n,q=leaf.New(3),n+1,factory(1)", "1 2 3 4 -4 -3 write -2 -1"},
+		{"swap before fault", "i:=0;p,q,n=q,p,42/i", "1 2 write -1 -2"},
+		{"swap after fault", "i:=0;n,p,q=42/i,q,p", "1 2 write -2 -1"},
 		{"scalar first", "n,p=fail(1),leaf.New(3)", "1 2 write -2 -1"},
 		{"scalar middle", "p,n,q=leaf.New(3),fail(1),leaf.New(4)", "1 2 3 -3 write -2 -1"},
 		{"scalar last", "p,q,n=leaf.New(3),leaf.New(4),fail(1)", "1 2 3 4 -4 -3 write -2 -1"},

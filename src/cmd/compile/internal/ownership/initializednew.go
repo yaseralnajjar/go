@@ -47,12 +47,15 @@ func literalInitializer(v ir.Node) *ir.CompLitExpr {
 	return lit
 }
 
-func lowerInitializers(fn *ir.Func) {
-	stores := storePlanner{fn: fn}
+func lowerInitializers(fn *ir.Func, captures map[*ir.Name]bool, slots *ownerSlotPlan) []*ir.CallExpr {
+	stores := storePlanner{fn: fn, captures: captures, slots: slots}
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 		if as, ok := stmt.(*ir.AssignListStmt); ok {
 			if borrowDecls(fn, as) {
 				return splitDecls(as)
+			}
+			if body := stores.mixed(as); len(body) != 0 {
+				return body
 			}
 			if body := stores.stage(as); len(body) != 0 {
 				return body
@@ -63,6 +66,7 @@ func lowerInitializers(fn *ir.Func) {
 		}
 		return initializedNew(fn, stmt)
 	})
+	return stores.factories
 }
 
 // Evaluate each initializer before allocating or replacing any owner.

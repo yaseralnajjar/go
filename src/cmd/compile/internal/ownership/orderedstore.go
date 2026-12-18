@@ -42,6 +42,9 @@ type storePlan struct {
 type storePlanner struct {
 	fn         *ir.Func
 	afterDefer map[*ir.AssignListStmt]bool
+	captures   map[*ir.Name]bool
+	slots      *ownerSlotPlan
+	factories  []*ir.CallExpr
 }
 
 func (s *storePlanner) stage(n *ir.AssignListStmt) ir.Nodes {
@@ -50,10 +53,21 @@ func (s *storePlanner) stage(n *ir.AssignListStmt) ir.Nodes {
 		return nil
 	}
 	body := stageSlots(s.fn, plan.calls, nil)
-	body = stageSlots(s.fn, plan.saved, body)
-	for i, dst := range n.Lhs {
-		body = stageSlots(s.fn, plan.at[i], body)
-		as := ir.NewAssignStmt(n.Pos(), dst, n.Rhs[i])
+	return plan.commit(s.fn, n, 0, body)
+}
+
+// A prefix of simultaneous owner transfers must pass through replace
+// as a unit. Subsequent independent stores have separate failure edges.
+func (p *storePlan) commit(fn *ir.Func, n *ir.AssignListStmt, end int, body ir.Nodes) ir.Nodes {
+	body = stageSlots(fn, p.saved, body)
+	lhs, rhs := n.Lhs, n.Rhs
+	if end > 0 {
+		n.Lhs, n.Rhs = lhs[:end:end], rhs[:end:end]
+		body = append(body, n)
+	}
+	for i := end; i < len(lhs); i++ {
+		body = stageSlots(fn, p.at[i], body)
+		as := ir.NewAssignStmt(n.Pos(), lhs[i], rhs[i])
 		body = append(body, typecheck.Stmt(as))
 	}
 	return body
@@ -61,11 +75,11 @@ func (s *storePlanner) stage(n *ir.AssignListStmt) ir.Nodes {
 
 // Affected operands are saved in full. Otherwise the calls have already
 // run and only the intermediate checks need their own statements.
-func (p *storePlan) operand(i int, slot *ir.Node, order operandOrder, writes *ir.AssignmentWrites) {
+func (p *storePlan) operand(i int, slot *ir.Node, order operandOrder, save bool) {
 	if directTarget(*slot) != nil || (*slot).Op() == ir.OLITERAL {
 		return
 	}
-	if affectedOperand(writes, *slot) {
+	if save {
 		p.saved = append(p.saved, order.late...)
 		if len(order.late) == 0 || order.late[len(order.late)-1] != slot {
 			p.saved = append(p.saved, slot)
@@ -110,7 +124,7 @@ func (s *storePlanner) operands(n *ir.AssignListStmt) (storePlan, bool) {
 			}
 			order.snapshot(&x.Index)
 			plan.calls = append(plan.calls, order.early...)
-			plan.operand(i, &x.Index, order, &writes)
+			plan.operand(i, &x.Index, order, s.affected(&writes, x.Index))
 			if x.X.Type().IsArray() {
 				dst, _ = x.X.(*ir.Name)
 			}
@@ -122,9 +136,9 @@ func (s *storePlanner) operands(n *ir.AssignListStmt) (storePlan, bool) {
 			return storePlan{}, false
 		}
 		rhsCalls = append(rhsCalls, order.early...)
-		plan.operand(i, &n.Rhs[i], order, &writes)
+		plan.operand(i, &n.Rhs[i], order, s.affected(&writes, n.Rhs[i]))
 		if i+1 < len(n.Lhs) {
-			writes.Record(dst, dst != nil && dst.Class == ir.PPARAMOUT && s.deferred(n))
+			s.record(&writes, n, dst)
 		}
 	}
 	plan.calls = append(plan.calls, rhsCalls...)
@@ -150,13 +164,27 @@ func (s *storePlanner) deferred(stmt *ir.AssignListStmt) bool {
 	return s.afterDefer[stmt]
 }
 
+func (s *storePlanner) record(writes *ir.AssignmentWrites, stmt *ir.AssignListStmt, dst *ir.Name) {
+	result := dst != nil && dst.Class == ir.PPARAMOUT && s.deferred(stmt)
+	if shared, ok := s.captures[dst]; ok && !result {
+		writes.RecordLocal(dst, shared)
+	} else {
+		writes.Record(dst, result)
+	}
+}
+
 // Apply walk.ascompatee's alias rules to the expression as it will
 // appear after ordering. Calls, len and cap already have private result
 // slots at that point. Their arguments cannot make a later load alias.
-func affectedOperand(writes *ir.AssignmentWrites, v ir.Node) bool {
+func (s *storePlanner) affected(writes *ir.AssignmentWrites, v ir.Node) bool {
 	var affected func(ir.Node) bool
 	affected = func(n ir.Node) bool {
 		switch n.Op() {
+		case ir.ONAME:
+			x := n.(*ir.Name)
+			if shared, ok := s.captures[x]; ok {
+				return writes.AffectsLocal(x, shared)
+			}
 		case ir.OCALLFUNC, ir.OLEN, ir.OCAP:
 			return false
 		}

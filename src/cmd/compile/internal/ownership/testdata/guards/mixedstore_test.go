@@ -1,0 +1,102 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package guards
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// Observe the old and new generations, including between repeated
+// writes. A call on either side of a guard can change its inputs.
+func TestMixedStore(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString(`package main
+func cell(n int)*int{ print("c",n,"/");return new(n) }
+func step(p *int)int{ *p++;print("s",*p,"/");return *p }
+func bad(i int)*int{p:=cell(21);if i==0{panic(1)};return p}
+func num(i int)int{ print("n",i,"/"); if i==0{panic(2)};return i }
+`)
+	main.WriteString("func main(){\n")
+	var cases []string
+	id := 0
+	add := func(body string) {
+		fmt.Fprintf(&src, `func run%d(i int){
+ p,q:=cell(7),cell(11)
+ n:=19
+ a:=[3]int{5,6,7}
+ _=a
+ defer func(){if recover()!=nil{print("panic/")};println(*p,*q,n)}()
+ %s
+}
+`, id, body)
+		for _, i := range []int{-2, -1, 0, 1, 2, 3, 65} {
+			fmt.Fprintf(&main, "run%d(%d)\n", id, i)
+			cases = append(cases, fmt.Sprintf("%s, i=%d", body, i))
+		}
+		id++
+	}
+	for _, expr := range []string{
+		"*p+1", "n+1", "42/i", "a[i]", "*p/i", "*q/i", "42/step(&i)", "step(p)/i", "*p+step(p)", "num(i)+*p", "42/(i/2)", "a[42/i]", "a[step(&i)]", "42/(i+n)", "step(&n)+n", "n+42/i", "*q/a[i]", "i+step(&i)", "1<<i", "42%i",
+	} {
+		add("p,n=cell(2)," + expr)
+		add("n,p=" + expr + ",cell(2)")
+		add("p,n,q=cell(2)," + expr + ",cell(3)")
+		add("p,n,p=cell(2)," + expr + ",cell(3)")
+		add("p,q,n=q,p," + expr)
+	}
+	for _, body := range []string{
+		"p,n=bad(i),42/i", "n,p=42/i,bad(i)", "n,p,q=42/i,q,p",
+		"p,n,q=cell(1),*q+num(i),bad(i)", "p,n,q=q,*p/i,p",
+		"p,n=cell(*p+1),*p+step(p)", "p,n=new(*p+3),*p+1",
+		"p,n=new(i),step(&i)+*p", "n,p=step(&i)+2,new(42/i)",
+		"p,n=new(n),step(&n)+1", "p,n,q=new(i),step(&i)+1,new(i)",
+		"p,n,q,n=cell(2),42/i,cell(3),*p+*q",
+		"p,n,q,n=cell(2),42/i,cell(3),a[i]",
+		"n,p,q,n=42/i,q,p,*p+*q", "n,p,n=i+1,cell(2),42/i",
+	} {
+		add(body)
+	}
+	main.WriteString("}\n")
+	compareTraces(t, src.String()+main.String(), cases)
+}
+
+// Neither p nor q is captured. A read of q does not by itself require
+// saving the division before the move. The divisor may be updated by a
+// call, and a later check must never read from a retired pointer slot.
+func TestMixedStoreMove(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString(`package main
+func cell(n int)*int{return new(n)}
+func step(p *int)int{*p++;return *p}
+`)
+	main.WriteString("func main(){\n")
+	var cases []string
+	for id, body := range []string{
+		"p,n=q,*q/i", "p,n=q,42/(*q-i)", "p,n=q,(*q+step(q))/i",
+		"p,n=q,*q+*q/i", "p,n=q,*q/(i-*q)", "p,n=q,*q<<i",
+		"p,n=q,*p/i", "p,n=q,42/i", "p,n=q,*q+1",
+		"for j:=range 2{p,n=cell(j),*p/i}",
+		"if i<2{p,n=cell(2),42/i}",
+		"p,n=cell(2),42/i;p,n=cell(3),42/(i-1)",
+	} {
+		fmt.Fprintf(&src, `func f%d(i int){
+ p,q:=cell(7),cell(11)
+ n:=19
+ _=*q
+ defer func(){if recover()!=nil{println("panic")}}()
+ %s
+ println(*p,n)
+}
+`, id, body)
+		for _, i := range []int{-1, 0, 1, 2, 11, 12} {
+			fmt.Fprintf(&main, "f%d(%d)\n", id, i)
+			cases = append(cases, fmt.Sprintf("%s, i=%d", body, i))
+		}
+	}
+	main.WriteString("}\n")
+	compareTraces(t, src.String()+main.String(), cases)
+}

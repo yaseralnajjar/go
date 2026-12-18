@@ -80,7 +80,7 @@ func TestBorrowDeclsForm(t *testing.T) {
 			}
 			old := b.Defn
 			fn.Body = ir.Nodes{as}
-			lowerInitializers(fn)
+			lowerInitializers(fn, nil, new(ownerSlotPlan))
 			if test != "valid" {
 				if len(fn.Body) != 1 || fn.Body[0] != as || a.Defn != as || b.Defn != old {
 					t.Fatal("partially rewrote declaration")

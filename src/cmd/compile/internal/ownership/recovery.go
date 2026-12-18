@@ -289,7 +289,28 @@ func (c *checker) unwind(at ir.Node) ir.Nodes {
 		return nil
 	}
 	pos := at.Pos()
-	body, forwarded := c.replay(true)
+	// Only the compiler can name an uncommitted right-hand side.
+	// Roll back the staged suffix before running user defers. Exclude
+	// it from both normal cleanup and any forwarded panic in replay.
+	var body ir.Nodes
+	if c.ownerSlots != nil && c.ownerSlots.pending != nil {
+		heap := c.heap
+		first := len(heap)
+		for first > 0 && c.ownerSlots.pending.Has(heap[first-1]) {
+			first--
+		}
+		if first < len(heap) {
+			if first == 0 && len(c.deferredDrops) != 0 {
+				reject(at, "cannot separate pending owners from deferred arguments")
+				return nil
+			}
+			body = c.cleanup(pos, first, nil)
+			c.heap = heap[:first]
+			defer func() { c.heap = heap }()
+		}
+	}
+	calls, forwarded := c.replay(true)
+	body = append(body, calls...)
 	body = append(body, c.cleanup(pos, 0, nil)...)
 	var results ir.Nodes
 	if owner {

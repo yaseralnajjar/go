@@ -192,6 +192,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	lowerClosureResults(pkg)
 	lowerWorkerLiterals(pkg, &tasks)
 	lowerLaunchOwners(pkg)
+	captures := assignmentCaptures(pkg.Funcs)
 	late := make(map[*ir.CallExpr]int)
 	handlers := recoveryHandlers(pkg.Funcs, late)
 	discardUnusedRecoveryWrappers(pkg, handlers)
@@ -201,6 +202,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	}
 	// Enroll synthesized dispatchers before collecting the checked call graph.
 	reductions := recursionIndex{funcs: pkg.Funcs}
+	var factoryCalls []*ir.CallExpr
 	ownerSlots := make(map[*ir.Func]*ownerSlotPlan)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
@@ -212,16 +214,16 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			lowerChains(fn)
 			lowerReceiveValues(fn)
 			lowerPointerBatches(fn)
-			lowerInitializers(fn)
+			var plan ownerSlotPlan
+			factoryCalls = append(factoryCalls, lowerInitializers(fn, captures, &plan)...)
 			lowerLocalClones(fn, privateCaps)
 			lowerReduction(&reductions, fn)
-			var plan ownerSlotPlan
 			lowerLocalRecords(fn, promoted, &plan)
 			foldMapAliases(fn)
 			lowerMapLiterals(fn)
 			foldEntryGuards(fn)
 			lowerOwnerMaps(fn, &plan)
-			if plan.entries != nil || plan.drops != nil {
+			if plan.entries != nil || plan.drops != nil || plan.pending != nil {
 				ownerSlots[fn] = &plan
 			}
 			lowerLocalInterfaces(fn, traps, false)
@@ -271,7 +273,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	recordViews(pkg, checked)
 	recordStringResults(pkg, checked)
 	protocol := planChannel(checked, &tasks)
-	var factoryCalls []*ir.CallExpr
 	var joinedLoans map[*ir.Func]map[*ir.Name]*joinedLoan
 	effects := effects{tables: tables, encoders: encoders, callers: make(map[*ir.Name][]*ir.Name)}
 	contracts := make(contractCalls)
@@ -307,7 +308,17 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		}
 	}
 	forwardPrefixes(pkg)
-	before = base.Errors()
+	// Staging happens before local return summaries are available.
+	// Never treat a relay or a field borrow as a private allocation.
+	// The final audit below also requires a verified fresh result.
+	for _, call := range factoryCalls {
+		if !freshPointerCall(call, true) {
+			reject(call, "pointer replacement requires a fresh result")
+		}
+	}
+	if base.Errors() != before {
+		return
+	}
 	for _, fn := range checked {
 		ir.WithFunc(fn, func() {
 			lowerPrivateSends(fn)

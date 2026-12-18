@@ -56,3 +56,21 @@ func TestAssignmentWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestAssignmentCaptureStorage(t *testing.T) {
+	x := NewNameAt(src.NoXPos, &types.Sym{Name: "x"}, nil)
+	x.Class = PAUTO
+	for _, shared := range []bool{false, true} {
+		x.SetAddrtaken(!shared)
+		var writes AssignmentWrites
+		writes.RecordLocal(x, shared)
+		if !writes.AffectsLocal(x, shared) || writes.Affects(NewIndexExpr(src.NoXPos, x, x)) != shared {
+			t.Errorf("incorrect capture write with shared=%v", shared)
+		}
+		var indirect AssignmentWrites
+		indirect.Record(nil, false)
+		if indirect.AffectsLocal(x, shared) != shared {
+			t.Errorf("incorrect capture read with shared=%v", shared)
+		}
+	}
+}
