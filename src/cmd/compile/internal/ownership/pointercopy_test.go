@@ -130,3 +130,54 @@ func main(){p:=new(21);if compute(p)==42{println("ok")}}
 		})
 	}
 }
+
+// Uses before and after a join have different sets of live fields.
+// The owner must still be checked for replacement and transfer.
+func TestProjectionLoan(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"same statement", "p:=new(pair);p.a=21;q:=p;q.b=p.a;return p.a+p.b"},
+		{"nonadjacent", "p:=new([3]int);q:=p;p[1]=12;q[0]=10;q[2]=20;return p[0]+p[1]+p[2]"},
+		{"copy chain", "p:=new(pair);q:=p;r:=q;p.a=12;r.b=30;return p.a+p.b"},
+		{"offset", "p:=new(box);q:=&p.a[1];p.a[1].a=12;q.b=30;return p.a[1].a+p.a[1].b"},
+		{"last read", "p:=pairOf(2);q:=p;x:=q.a;p.a=10;q.b=30;return x+p.a+p.b"},
+		{"last write", "p:=new(pair);q:=p;q.a=2;p.a+=10;q.b=30;return p.a+p.b"},
+		{"branches", "p:=new(pair);q:=p;if flag{p.a=12;q.b=30}else{p.b=12;q.a=30};return p.a+p.b"},
+		{"join", "p:=new(pair);q:=p;if flag{p.a=12}else{q.a=12};q.b=30;return p.a+p.b"},
+		{"switch", "p:=new(pair);q:=p;switch{case flag:p.a=12;q.b=30;default:p.b=12;q.a=30};return p.a+p.b"},
+		{"loop", "p:=new(pair);q:=p;for range 3{p.a+=4;q.b+=10};return p.a+p.b"},
+		{"fresh loop", "p:=new(pair);for range 2{q:=p;if flag{p.a+=6}else{q.a+=6};q.b+=15;flag=!flag};return p.a+p.b"},
+		{"old generation moved", "p:=new(pair);q:=p;p=pairOf(40);q.b=2;return p.a+q.b+p.b"},
+		{"new generation", "p:=new(pair);q:=p;p.a=12;q.b=30;p=pairOf(p.a+p.b);return p.a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+copyHelpers+"func run(flag bool)int{"+tc.body+"}\nfunc main(){println(run(true),run(false))}")
+			checkProfiles(t, dir, "42 42\n")
+		})
+	}
+}
+
+func TestProjectionLoanReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"same field", "p:=new(pair);q:=p;p.a=4;q.b=2;println(q.a)"},
+		{"same element", "p:=new([2]int);q:=p;p[1]=4;q[0]=2;println(q[1])"},
+		{"same statement", "p:=new(pair);q:=p;q.b=p.b+1;println(p.b)"},
+		{"offset", "p:=new(box);q:=&p.a[1];p.a[1].b=12;q.b=30;println(p.a[1].b)"},
+		{"descendant", "p:=new(pair);q:=p;r:=q;p.a=1;r.b=2;println(r.a)"},
+		{"join", "p:=new(pair);q:=p;if flag{p.a=4;q.b=2}else{p.a=5};println(q.a)"},
+		{"backedge", "p:=new(pair);q:=p;for range 2{if flag{p.a=4}else{q.a=2};q.b++;flag=!flag};println(p.b)"},
+		{"continue", "p:=new(pair);q:=p;for range 2{if flag{p.a=4;flag=false;continue};q.a=2};println(p.a)"},
+		{"fallthrough", "p:=new(pair);q:=p;switch{case flag:p.a=4;fallthrough;default:q.a=2};println(p.a)"},
+		{"variable index", "p:=new([2]int);q:=p;p[0]=4;for i:=range 2{println(q[i])}"},
+		{"call", "p:=new(pair);q:=p;p.a=4;q.b=2;println(total(q))"},
+		{"whole value", "p:=new(pair);q:=p;*p=pair{1,2};q.b++;println(p.a)"},
+		{"transfer", "p:=new(pair);q:=p;c:=make(chan *pair,1);c<-p;q.b++;println((<-c).b)"},
+		{"replacement", "p:=new(pair);q:=p;p=pairOf(p.a+4);q.b=2;println(p.a,q.b,p.b)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+copyHelpers+"func total(p *pair)int{return p.a+p.b}\nfunc run(flag bool){"+tc.body+"}\nfunc main(){run(true);run(false)}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

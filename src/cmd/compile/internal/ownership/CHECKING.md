@@ -525,6 +525,32 @@ func update(p *pair) int {
 
 After the last use of `q`, only `p.b` remains borrowed. Writing `p.a` is safe. Replacing that write with `p.b = 12` would conflict with `*s = 30`. The [projection tests](pointercopy_internal_test.go) compare the computed byte intervals with all pairs of cells in a matrix.
 
+#### Live fields of a pointer copy
+
+Even when `q` still points to the whole pair, its remaining uses can require just one field.
+
+```go
+func split(p *pair, left bool) int {
+	q := p
+	if left {
+		p.a = 12
+		q.b = 30
+	} else {
+		p.b = 30
+		q.a = 12
+	}
+	return p.a + p.b
+}
+```
+
+In the first arm only `q.b` is still needed when the program writes `p.a`. In the other arm only `q.a` is needed. Adding a read of `q.a` after the branches would make the first write conflict. A loop can also bring a conflicting access back around to the next iteration.
+
+Like [rustc's place conflict check](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs), the checker distinguishes disjoint projections from potentially overlapping ones. Go's [analysis](projectionlive.go) reuses the byte offsets of fields and fixed array elements. It propagates sets of intervals backwards to the binding, taking the union at joins and including operands used in the same statement. A write between two live elements need not touch either one.
+
+The analysis keeps at most 64 distinct intervals per binding. If that limit is exceeded or the base offset is uncertain, it checks the original loan as a whole. A use of the entire pointer also needs the whole loan. This refinement only affects conflicts. The allocation must remain live through the last use of every derived pointer, even when the accessed fields are disjoint.
+
+#### Reads and writes on different paths
+
 A [scalar store](borrowstore.go) requires exclusive access on the paths where it can run. The checker follows control flow in both directions between a store and a potentially conflicting read, including around loop backedges. A new binding inside a loop starts a fresh lifetime. In this example no path through the read of `*p` in the first return reaches the write through `r`.
 
 ```go

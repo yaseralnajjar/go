@@ -51,10 +51,8 @@ func (c *reborrow) sources(path map[*ir.Name]loanSource) map[*ir.Name]loanSource
 	return path
 }
 
-func (c *reborrow) observe(p *flowPoint, use flowAccess, l loan) {
-	if c.overlap || !use.intersects(l) {
-		return
-	}
+// observe records an overlapping access through the source of this loan.
+func (c *reborrow) observe(p *flowPoint, use flowAccess) {
 	if c.exclusive || !use.read && use.call == nil {
 		c.overlap = true
 		return
@@ -186,7 +184,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			if c := copies[n]; c != nil {
 				// Both q[i] and (*q)[i] dereference the array before
 				// indexing it. Classify the scalar element and its use,
-				// keeping the entire array borrowed through the access.
+				// leaving byte offsets to the flow graph.
 				if index, ok := grand.(*ir.IndexExpr); ok && index.X == parent && parent.Op() == ir.ODEREF {
 					parent, grand = grand, outer
 				}
@@ -295,6 +293,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	var bindings map[*ir.AssignStmt]bool
 	var path map[*ir.Name]loanSource
 	var shared sharedCopies
+	var projections liveProjections
 	for x, uses := range g.uses {
 		alias := copies[x]
 		if view(x.Type()) {
@@ -338,7 +337,10 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 				if p.def != nil && len(p.uses) == 1 && shared.observe(src.from, copies[p.def]) {
 					continue
 				}
-				src.from.observe(p, use, src.place)
+				if src.from.overlap || !use.intersects(src.place) || projections.disjoint(&g, x, p, src.place, use.loan) {
+					continue
+				}
+				src.from.observe(p, use)
 			}
 		}
 		for _, p := range uses {

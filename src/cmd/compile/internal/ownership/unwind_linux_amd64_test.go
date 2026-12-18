@@ -392,3 +392,32 @@ func main(){
 		})
 	}
 }
+
+// The byte ranges affect alias checking only. The backing allocation
+// must be released once on both exits, including after the last read
+// through a copy has switched to another element.
+func TestProjectionLoanCleanup(t *testing.T) {
+	for _, tc := range []struct{ name, exit string }{
+		{"return", "defer func(){if recover()!=nil{println(\"bad\")}}();run(false);println(\"pass\")"},
+		{"panic", "defer func(){if recover()!=nil{println(\"pass\")}}();run(true)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(fail bool){
+ p:=leaf.New(1)
+ q:=p
+ q[1]=12
+ p[1]+=8
+ q[2047]=p[1]+2
+ if p[1]+p[2047]!=42{println("bad")}
+ if fail{panic(p[2047])}
+}
+func main(){`+tc.exit+`}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, "1 -1 write")
+		})
+	}
+}
