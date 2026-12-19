@@ -958,11 +958,19 @@ The map dies before the caller can release either object. A key confers no right
 
 The pointee must have positive size and contain no pointers. The value must fit the copyable map representation. Range can count entries and copy values. It cannot materialize pointer keys. The owner can delete entries or clear the table, including with a loop that only deletes every key.
 
-A direct call can borrow the table for reading, including across packages. A helper may look up its own borrowed inputs, iterate over values and lend the table to another reader. It cannot insert even a nil key, update a value, delete an entry or clear the map. This prevents the helper from leaving a key in the table after its own inputs expire. The caller must retain the table through the last reader, including a deferred call on a panic path.
+A direct call can borrow the table across packages. The compiler tracks which inputs each table can retain. For example, the table below can retain `key`. It copies the value at `delta`, so `delta` may point to a temporary local in the caller.
 
-The compiler requires a read-only effect for each such parameter and checks it again when importing the [function summary](summary.go). After ordering, [map lowering](../walk/ownershipmap.go) verifies the call edge and rejects writes to a borrowed table before substituting its storage. Shared registries and maps that retain keys between calls require a longer lifetime proof.
+```go
+func add(m map[*int]int, key, delta *int) {
+	m[key] += *delta
+}
+```
 
-[Behavior and rejection tests](mapkey_test.go) cover aliasing, the transition to a larger index, deletion and attempted escapes. [Lifetime tests](mapkey_linux_amd64_test.go) follow the caller's pages through normal return and panic recovery. [Verifier tests](mapkey_internal_test.go) vary the ordered conversion, its source and the read-only effects in an imported summary.
+The [effect analysis](keyeffect.go) follows each stored key through forwarding calls, including permutations of the arguments. At the function that owns the table, the key must be nil or an unmodified pointer parameter. A local allocation is rejected even if a helper deletes its entry before returning. Looking up or deleting a key does not retain it. Reading, clearing and inserting nil introduce no lifetime dependency on a pointer argument.
+
+Each [writer summary](keysummary.go) lists the arguments that a map may retain. A reader needs only its read-only bit. The importer checks the indices, types and access modes. After ordering, [map lowering](../walk/ownershipmap.go) checks stores and calls against the recorded effects. A deferred writer sees the same table and pointer value at registration and replay. Both remain live through the call, including during panic recovery. A table that outlives its owner or is shared between workers still requires a separate lifetime proof.
+
+[Behavior and rejection tests](mapkey_test.go) cover aliasing, growth, deletion and forwarding. [Native tests](keyeffect_linux_amd64_test.go) check deferred writes, stale callers and malformed archives. [Verifier tests](keyeffect_internal_test.go) compare inferred key dependencies with graph reachability and check that ordering preserves them.
 
 ### Integer-key maps
 

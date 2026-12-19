@@ -251,6 +251,7 @@ func FuzzReadSummary(f *testing.F) {
 			}
 			tail = append(binary.AppendUvarint(nil, fact.MinLength), append([]byte{fact.WordOrder}, tail...)...)
 		}
+		tail = appendKeySummary(tail, fact.RetainedKeys)
 		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || trailer(int(count), tag, tail) != data {
 			t.Fatalf("noncanonical result for %d formals: %v, %v", count, fact, err)
 		}

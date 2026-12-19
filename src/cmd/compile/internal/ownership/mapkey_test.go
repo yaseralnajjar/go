@@ -60,7 +60,7 @@ func TestBorrowedMapKeyReject(t *testing.T) {
 		{"lookup", `m:=map[*T]int{p:1};println(m[fresh()])`},
 		{"materialize key", `m:=map[*T]int{p:1};for k:=range m{println(*k)}`},
 		{"stored pointer", `m:=map[*T]*T{p:q};println(len(m))`},
-		{"mutating helper", `m:=map[*T]int{p:1};consume(m,q)`},
+		{"mutating helper", `m:=map[*T]int{p:1};short:=fresh();consume(m,short)`},
 		{"zero size", `m:=make(map[*struct{}]int);m[nil]=1;println(len(m))`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -153,11 +153,9 @@ func TestBorrowedMapKeyCallReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"write", "m[p]=2"},
 		{"update", "m[p]++"},
-		{"nil key", "m[nil]=1"},
 		{"alias", "a:=m;a[p]+=1"},
-		{"delete", "delete(m,p)"},
-		{"clear", "clear(m)"},
-		{"clear loop", "for k:=range m{delete(m,k)}"},
+		{"conditional", "if *p!=0{m[p]=3}"},
+		{"temporary store then delete", "m[p]=3;delete(m,p)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := setup(t)
@@ -170,7 +168,86 @@ import "example.org/check/leaf"
 func fresh()*int{return new(int)}
 func main(){p:=fresh();m:=make(map[*int]int);leaf.Forward(m,p)}
 `)
-			rejectProfilesWith(t, d, "borrowed pointer-key map is read-only")
+			rejectProfilesWith(t, d, "retained pointer key must be nil or a stable parameter")
+		})
+	}
+}
+
+// Store retains only p. The other value may be local to the owner.
+// Both wrappers permute the parameters and one aliases the table.
+func TestBorrowedMapKeyWriter(t *testing.T) {
+	d := setup(t)
+	write(t, d, "leaf/leaf.go", `package leaf
+func Store(p,q *int,m map[*int]int) {a:=m;a[p]+=*q}
+func Erase(m map[*int]int,p *int){delete(m,p)}
+func Reset(m map[*int]int){clear(m);m[nil]=1}
+func Drop(m map[*int]int){for p:=range m {delete(m,p)}}
+`)
+	write(t, d, "relay/relay.go", `package relay
+import "example.org/check/leaf"
+func Apply(m map[*int]int,q,p *int){leaf.Store(p,q,m)}
+`)
+	write(t, d, "main.go", `package main
+import "example.org/check/leaf"
+import "example.org/check/relay"
+func forward(p *int,m map[*int]int,q *int){relay.Apply(m,q,p)}
+func fresh()*int{return new(int)}
+func use(p,q *int){
+ m:=map[*int]int{p:40}
+ short:=fresh()
+ *short=2
+ forward(p,m,short)
+ relay.Apply(m,short,q)
+ leaf.Erase(m,short)
+ println(m[p],m[q],len(m))
+ leaf.Erase(m,p)
+ println(len(m))
+ leaf.Reset(m)
+ println(m[nil],len(m))
+ leaf.Drop(m)
+ println(len(m))
+}
+func main(){a:=fresh();b:=fresh();use(a,b);use(a,a)}
+`)
+	checkProfiles(t, d, "42 2 2\n1\n1 1\n0\n44 44 1\n0\n1 1\n0\n")
+}
+
+func TestBorrowedMapKeyPropagation(t *testing.T) {
+	for _, tc := range []struct {
+		name, decl, body string
+		reject           bool
+	}{
+		{"two maps", "", "write(m,n,p,q);println(m[p]+n[q])", false},
+		{"short key in first", "", "write(m,n,x,q);println(len(m))", true},
+		{"short key in second", "", "write(m,n,p,x);println(len(n))", true},
+		{"same map", "", "write(m,m,p,q);println(len(m))", true},
+		{"iteration", "", "for range m{write(m,n,p,q)}", true},
+		{"nil table", "", "write(nil,n,p,q)", true},
+		{"call result", "", "write(m,n,p,fresh())", true},
+		{"short in wrapper", "func wrap(m,n map[*int]int,q *int){x:=fresh();write(m,n,x,q)}", "wrap(m,n,q)", true},
+		{"two steps", "func wrap(n,m map[*int]int,p,q *int){write(m,n,p,q)}", "wrap(n,m,p,x)", true},
+		{"deferred short key", "", "defer write(m,n,x,q)", true},
+		{"deferred reassigned key", "", "defer write(m,n,p,q);p=x", true},
+		{"conditional deferred short key", "", "if *p==0{defer write(m,n,p,x)}", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "main.go", `package main
+func fresh()*int{return new(int)}
+func write(m,n map[*int]int,p,q *int){m[p]=40;n[q]=2}
+`+tc.decl+`
+func use(p,q *int){
+ m:=map[*int]int{p:1};n:=make(map[*int]int);x:=fresh()
+ println(len(m)+len(n)+*x)
+ `+tc.body+`
+}
+func main(){p:=fresh();q:=fresh();use(p,q)}
+`)
+			if tc.reject {
+				rejectProfiles(t, d)
+			} else {
+				checkProfiles(t, d, "1\n42\n")
+			}
 		})
 	}
 }

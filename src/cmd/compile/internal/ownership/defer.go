@@ -108,10 +108,10 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			if literalPrintArg(call, arg) {
 				continue
 			}
-			// A map name always denotes the same descriptor. Keep the
-			// verified name for walk. A later mutation changes the
-			// contents a deferred call sees, just as in ordinary Go.
-			if arg.Type().IsMap() {
+			// Map descriptors and stable pointer inputs have the same
+			// value at registration and replay. Preserve their names so
+			// each exit can verify which keys the table may retain.
+			if arg.Type().IsMap() || len(typecheck.Target.OwnershipMapArgs[call]) != 0 && borrowedKey(c.fn, arg) {
 				continue
 			}
 			tmp := typecheck.TempAt(arg.Pos(), c.fn, arg.Type())

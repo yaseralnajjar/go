@@ -252,7 +252,8 @@ type OwnershipSummary struct {
 	SliceField                    uint64          // one-based field index for a split record result
 	SliceLen, SliceCap, ElemBytes uint64          // present only for a fixed slice result
 	ReadOnly                      []byte
-	ReceiverFields                []byte // top-level fields accessed through a pointer receiver
+	ReceiverFields                []byte        // top-level fields accessed through a pointer receiver
+	RetainedKeys                  map[int][]int // writable pointer-key map parameter to retained key parameters
 }
 
 // OwnershipRange is a closed, positive interval. Param counts from zero.

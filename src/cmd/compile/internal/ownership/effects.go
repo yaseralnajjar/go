@@ -31,14 +31,15 @@ type argumentGroup struct {
 }
 
 type effects struct {
-	encoders builderCalls
-	required map[sharedRead]bool      // loans that require a shared argument
-	reads    map[sharedRead]readProof // overlapping call arguments awaiting write effects
-	words    map[*ir.CallExpr]genericRead
-	tables   frozenTables
-	indices  indexPlans
-	lookups  map[*ir.CallExpr]lookupGuard
-	joined   map[*ir.Name][]*ir.Name // incoming parameters selected by a local loan
+	keyStores []keyStore
+	encoders  builderCalls
+	required  map[sharedRead]bool      // loans that require a shared argument
+	reads     map[sharedRead]readProof // overlapping call arguments awaiting write effects
+	words     map[*ir.CallExpr]genericRead
+	tables    frozenTables
+	indices   indexPlans
+	lookups   map[*ir.CallExpr]lookupGuard
+	joined    map[*ir.Name][]*ir.Name // incoming parameters selected by a local loan
 	// callers[p] contains caller parameters passed as p. A write through
 	// p makes all of those parameters writable too. For strings the
 	// disqualifying effect is retaining the header beyond the call.

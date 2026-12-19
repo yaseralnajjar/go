@@ -178,6 +178,16 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 				}
 			}
 		}
+		// A pointer-key writer needs an explicit effect even if it only
+		// removes entries. The call graph will fill in any retained keys.
+		for i, param := range sig.Params() {
+			if identityMap(param.Type) && !readsParam(fact.ReadOnly, i) {
+				if fact.RetainedKeys == nil {
+					fact.RetainedKeys = make(map[int][]int)
+				}
+				fact.RetainedKeys[i] = nil
+			}
+		}
 		saveSummary(pkg, fn, fact)
 	}
 }
@@ -347,6 +357,12 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		w.Write(data)
 	}
 	w.Write(fact.ReadOnly)
+	if len(fact.RetainedKeys) != 0 {
+		if !validKeySummary(fn.Type(), &fact) {
+			base.FatalfAt(fn.Pos(), "invalid pointer-key map effects for %v", fn)
+		}
+		w.Write(appendKeySummary(nil, fact.RetainedKeys))
+	}
 }
 
 // ReadSummary installs a proof only after validating the entire record. A
@@ -368,7 +384,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		return err
 	}
 	if fact.AppendWriter {
-		if !validAppendWriter(fn, *fact, false) {
+		if len(fact.RetainedKeys) != 0 || !validAppendWriter(fn, *fact, false) {
 			return errors.New("invalid append writer signature")
 		}
 		saveSummary(typecheck.Target, fn, *fact)
@@ -419,12 +435,12 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		if f.Type.IsMap() && (!BorrowableMapType(f.Type) || !borrowFormal(f)) {
 			return errors.New("invalid map parameter")
 		}
-		if identityMap(f.Type) && !readsParam(fact.ReadOnly, i) {
-			return errors.New("missing read-only effect for pointer-key map")
-		}
 		if readsParam(fact.ReadOnly, i) && !borrowFormal(f) {
 			return errors.New("ineligible formal")
 		}
+	}
+	if !validKeySummary(sig, fact) {
+		return errors.New("invalid pointer-key map effects")
 	}
 	saveSummary(typecheck.Target, fn, *fact)
 	return nil
@@ -596,7 +612,9 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 	}
 	n := (arity + 7) / 8
-	if r.Len() != n {
+	// A key extension requires a parameter and at least three bytes
+	// for the row count, first map index and its key count.
+	if r.Len() != n && (arity == 0 || r.Len() < n+3) {
 		return nil, errors.New("invalid bitmap length")
 	}
 	bits, err := readBitmap(r, arity)
@@ -604,6 +622,10 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		return nil, err
 	}
 	fact.ReadOnly = bits
+	fact.RetainedKeys, err = readKeySummary(r, arity)
+	if err != nil {
+		return nil, err
+	}
 	return &fact, nil
 }
 

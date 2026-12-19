@@ -618,9 +618,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			l = whole(x)
 		} else if a.Type().IsMap() {
 			l = c.mapArgument(n, fn, i, deferred)
-			// A borrower must not publish keys that could die before the
-			// table. Require a read-only effect through forwarding calls too.
-			if typecheck.Target.OwnershipNilMaps[l.root] || a.Type().Key().IsPtr() {
+			if typecheck.Target.OwnershipNilMaps[l.root] {
 				seen[l.root] = append(seen[l.root], argument{loan: l, at: a, readOnly: true})
 			}
 			// Model the cursor as another shared use for the duration of

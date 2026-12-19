@@ -74,7 +74,9 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	oldStrings := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v11\n")
 	borrowedKeys := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v12\n")
 	singleProbe := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v13\n")
-	for _, stale := range [][]byte{oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
+	// Version 142 cannot describe which keys a helper can retain.
+	oldMapEffects := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v142\n")
+	for _, stale := range [][]byte{oldMapEffects, oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
 		write(t, dir, "stale.a", string(bytes.Replace(machine, header, stale, 1)))
 		for _, flags := range [][]string{nil, {"-f"}} {
 			args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)

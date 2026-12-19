@@ -25,7 +25,7 @@ func mapKey(t *types.Type) bool {
 
 // BorrowableMapType reports whether a caller can lend the table to a
 // checked function. A pointer key is an identity, never a source of
-// pointers. Only the owner may insert identities into such a table.
+// pointers. Each insertion needs a proof extending to the owner.
 func BorrowableMapType(t *types.Type) bool {
 	return ScalarMapType(t) || identityMap(t)
 }
@@ -141,7 +141,11 @@ func (c *checker) registerNilMap(p *ir.Name) {
 
 // A nil local can be cleared or have a key deleted. A store would
 // panic, and an indirect write may include an insertion.
-func (c *checker) mapStore(m ir.Node) {
+func (c *checker) mapStore(idx *ir.IndexExpr) {
+	m := idx.X
+	if p, ok := m.(*ir.Name); ok && p.Class == ir.PPARAM && identityMap(p.Type()) {
+		c.effects.keyStores = append(c.effects.keyStores, keyStore{p, idx.Index})
+	}
 	if p, ok := m.(*ir.Name); ok && typecheck.Target.OwnershipNilMaps[p] {
 		reject(p, "cannot store into a nil map")
 		return
@@ -240,5 +244,5 @@ func ValidMapArgument(fn *ir.Func, call *ir.CallExpr, arg ir.OwnershipMapArg) bo
 	}
 	sig := arg.Target.Type()
 	return sig.Recv() == nil && i < sig.NumParams() && BorrowableMapType(p.Type()) &&
-		types.Identical(p.Type(), sig.Param(i).Type)
+		types.Identical(p.Type(), sig.Param(i).Type) && validRetainedArgs(call, arg)
 }

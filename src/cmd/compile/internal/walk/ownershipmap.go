@@ -161,15 +161,15 @@ func (m localMaps) storage(n ir.Node) ir.Node {
 }
 
 // The original borrowing edge has been checked but ordering may have
-// introduced new operations. Reject any write through a borrowed identity
-// table before replacing its name with the private descriptor.
-func (m localMaps) mutable(n ir.Node) bool {
+// introduced new operations. Recheck each retained key before replacing
+// the source map with its private descriptor.
+func (m localMaps) mutable(n, key ir.Node) bool {
 	p, ok := n.(*ir.Name)
 	if !ok || m[p] == nil {
 		return false
 	}
-	if p.Class == ir.PPARAM && p.Type().Key().IsPtr() {
-		base.ErrorfAt(n.Pos(), 0, "ownership: write through borrowed pointer-key map after ordering")
+	if !ownership.ValidMapWrite(p, key) {
+		base.ErrorfAt(n.Pos(), 0, "ownership: unverified pointer-key map write after ordering")
 		return false
 	}
 	return true
@@ -219,7 +219,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 			return n
 		}
 	case *ir.AssignStmt:
-		if m.mutable(n.X) {
+		if p, ok := n.X.(*ir.Name); ok && p.Class == ir.PAUTO && m[p] != nil {
 			storage := m.storage(n.X)
 			if p, ok := n.X.(*ir.Name); ok && typecheck.Target.OwnershipNilMaps[p] && (n.Y == nil || ir.IsNil(n.Y) && len(n.Y.Init()) == 0) {
 				return typecheck.Stmt(ir.NewAssignStmt(pos, storage, nil))
@@ -229,11 +229,11 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 				return typecheck.Stmt(ir.NewAssignStmt(pos, storage, nil))
 			}
 		}
-		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && m.mutable(idx.X) {
+		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && m.mutable(idx.X, idx.Index) {
 			return m.store(n, idx, n.Y)
 		}
 	case *ir.AssignOpStmt:
-		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && m.mutable(idx.X) {
+		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && m.mutable(idx.X, idx.Index) {
 			return m.store(n, idx, n.Y)
 		}
 	case *ir.AssignListStmt:
@@ -288,7 +288,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		}
 	case *ir.CallExpr:
 		if n.Op() == ir.ODELETE {
-			if m.mutable(n.Args[0]) {
+			if m.mutable(n.Args[0], nil) {
 				storage := m.storage(n.Args[0])
 				if t := n.Args[0].Type(); t.Elem().IsPtr() {
 					return pointerRecordCall(pos, "Delete", storage, t, mapKey(m.edit(n.Args[1])))
@@ -304,7 +304,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		if storage := m.storage(n.X); storage != nil {
 			switch n.Op() {
 			case ir.OCLEAR:
-				if !m.mutable(n.X) {
+				if !m.mutable(n.X, nil) {
 					break
 				}
 				if t := n.X.Type(); t.Elem().IsPtr() {
