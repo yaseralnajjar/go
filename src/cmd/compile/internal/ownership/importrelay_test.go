@@ -66,7 +66,7 @@ func TestImportedResultRecord(t *testing.T) {
 	// Pin the archive format independently of the compiler. Pick has
 	// three parameters. Its result aliases parameter 1.
 	formal := func(index, readOnly byte) string {
-		const firstFormal = 25
+		const firstFormal = 26
 		return summaryPrefix + string([]byte{3, firstFormal + index, readOnly})
 	}
 	proof := formal(1, 0)
@@ -84,6 +84,8 @@ func TestImportedResultRecord(t *testing.T) {
 		{"incomplete length product", summaryPrefix + string([]byte{3, 21, 0}), "invalid length product parameters"},
 		{"mutable projection", summaryPrefix + string([]byte{3, 22, 0}), "result kind does not match signature"},
 		{"length-preserving mutable projection", summaryPrefix + string([]byte{3, 23, 0}), "result kind does not match signature"},
+		{"static row with pointer inputs", summaryPrefix + string([]byte{3, 25, 0}), "result kind does not match signature"},
+		{"previous formal numbering", "GoOB" + string([]byte{143, 3, 26, 0}), "missing ownership summary"},
 		{"scalar formal", formal(0, 0), "invalid returned formal"},
 		{"wrong pointer type", formal(2, 0), "invalid returned formal"},
 		{"past last formal", formal(3, 0), "invalid result ordinal"},
