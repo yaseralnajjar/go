@@ -18,7 +18,11 @@ func textRecord(t *types.Type) bool {
 	return t.IsPtr() && t.Sym() == nil && textRow(t.Elem())
 }
 
-func textRow(t *types.Type) bool {
+func textRow(t *types.Type) bool { return recordLayout(t, false) }
+
+// Static tables can also contain function values with no environment.
+// This does not make a function field a copyable value or a call target.
+func recordLayout(t *types.Type, table bool) bool {
 	if !stackRecord(t) || t.Size() > ir.MaxImplicitStackVarSize {
 		return false
 	}
@@ -26,7 +30,7 @@ func textRow(t *types.Type) bool {
 	for _, f := range t.Fields() {
 		if f.Type.IsString() {
 			text = true
-		} else if !scalar(f.Type) {
+		} else if !scalar(f.Type) && !(table && f.Type.Kind() == types.TFUNC) {
 			return false
 		}
 	}

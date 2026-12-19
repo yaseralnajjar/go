@@ -105,7 +105,7 @@ func staticTextTable(x *ir.Name) bool {
 		op = ir.OSLICELIT
 	}
 	lit, ok := as.Y.(*ir.CompLitExpr)
-	return ok && lit.Op() == op && lit.Prealloc == nil && lit.RType == nil && constantElements(lit)
+	return ok && lit.Op() == op && lit.Prealloc == nil && lit.RType == nil && staticElements(lit, rowTable(x))
 }
 
 // Check the source and repeat the check before walk. Taking the

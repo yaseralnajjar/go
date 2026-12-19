@@ -94,3 +94,39 @@ func FuzzInitializerProof(f *testing.F) {
 		}
 	})
 }
+
+func TestFunctionInitializer(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("initializer.literal", "literal")
+	old := types.LocalPkg
+	defer func() { types.LocalPkg = old }()
+	types.LocalPkg = pkg
+	sig := types.NewSignature(nil, nil, nil)
+	parent := ir.NewFunc(pos, pos, pkg.Lookup("parent"), sig)
+	value := ir.NewNameAt(pos, pkg.Lookup("value"), types.Types[types.TINT])
+	for i, kind := range []string{"plain", "capture", "wrapper", "storage", "init", "detached"} {
+		t.Run(kind, func(t *testing.T) {
+			fn := ir.NewClosureFunc(pos, pos, ir.OCLOSURE, sig, parent, new(ir.Package), i+1)
+			lit := fn.OClosure
+			switch kind {
+			case "capture":
+				fn.ClosureVars = []*ir.Name{value}
+			case "wrapper":
+				lit.IsGoWrap = true
+			case "storage":
+				lit.Prealloc = value
+			case "init":
+				lit.SetInit(ir.Nodes{ir.NewAssignStmt(pos, value, ir.NewInt(pos, 1))})
+			case "detached":
+				fn.OClosure = nil
+			}
+			if inertValue(lit, nil) {
+				t.Fatal("function literal admitted outside initializer proof")
+			}
+			if got := make(initializerProof).value(lit, nil); got != (kind == "plain") {
+				t.Fatalf("initializer can be omitted = %t", got)
+			}
+		})
+	}
+}

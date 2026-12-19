@@ -89,6 +89,11 @@ func (proof initializerProof) value(v ir.Node, fn *ir.Func) bool {
 	switch v.Op() {
 	case ir.OCALLFUNC:
 		return proof != nil && proof.call(v.(*ir.CallExpr), fn)
+	case ir.OCLOSURE:
+		// Forming a function value with no environment is as inert
+		// as naming a function. Its body runs only on invocation.
+		// Keep the proof local to omitted package initializers.
+		return proof != nil && staticFunction(v)
 	case ir.ONAME:
 		x := v.(*ir.Name)
 		// A read of another package variable has no effects. Its own
@@ -120,4 +125,30 @@ func (proof initializerProof) value(v ir.Node, fn *ir.Func) bool {
 		return false
 	}
 	return !ir.DoChildrenWithHidden(v, func(child ir.Node) bool { return !proof.value(child, fn) })
+}
+
+// A package function or a noncapturing function literal has a
+// static function value. Exclude bound methods, wrappers, closures
+// with environments and references to code outside this package.
+func staticFunction(n ir.Node) bool {
+	if len(n.Init()) != 0 {
+		return false
+	}
+	var fn *ir.Func
+	switch v := n.(type) {
+	case *ir.Name:
+		if v.Class != ir.PFUNC {
+			return false
+		}
+		fn = v.Func
+	case *ir.ClosureExpr:
+		if v.Prealloc != nil || v.IsGoWrap || v.Func == nil || v.Func.OClosure != v {
+			return false
+		}
+		fn = v.Func
+	default:
+		return false
+	}
+	return fn != nil && fn.Sym().Pkg == types.LocalPkg && fn.Sym().Linkname == "" &&
+		!fn.IsClosure() && !fn.Wrapper() && !fn.Dupok() && fn.Type().Recv() == nil && !fn.Type().HasShape()
 }

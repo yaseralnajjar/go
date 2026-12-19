@@ -30,6 +30,10 @@ func main(){if leaf.Sum()==4{println("ok")}}
 func TestNestedInitializers(t *testing.T) {
 	for _, decl := range []string{
 		"var Unused=wrap(2)",
+		"var Unused=func()int{panic(2)}",
+		"var Unused=[]struct{f func()int}{{source},{func()int{return mark(2)}}}",
+		"var Unused=box(func()int{return source()},2)",
+		"func literal()func()int{return func()int{return mark(2)}};var Unused=literal()",
 		"var Unused=[]Reader{wrap(2),wrap(3),pair(4)}",
 		"var Unused=map[int]Reader{1:wrap(3),2:pair(4)}",
 		"func identity(r Reader)Reader{return r};var Unused=identity(identity(wrap(first)))",
@@ -46,6 +50,11 @@ func TestNestedInitializers(t *testing.T) {
 
 func TestNestedInitializerReject(t *testing.T) {
 	for _, tc := range []struct{ name, decl string }{
+		{"called literal", "var A=pair(func()int{return mark(2)}())"},
+		{"captured", "func literal(n int)func()int{return func()int{return n}};var A=literal(2)"},
+		{"live value", "var A=[]func()int{func()int{return mark(2)}};func init(){println(A[0]())}"},
+		{"sibling effect", "var A=box(func()int{return 2},mark(2))"},
+		{"called through slot", "var A=func()int{return mark(2)};var B=pair(A())"},
 		{"cached call", "var A=wrap(1);var B=wrap(mark(2))"},
 		{"nested effect", "func call()Reader{return wrap(mark(2))};var A=call()"},
 		{"hidden effect", "func call()Reader{return box(source,source())};var A=call()"},

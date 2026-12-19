@@ -15,7 +15,7 @@ import (
 // lifetime. Every checked package must preserve the same contents.
 func packageRows(x *ir.Name) bool {
 	return x != nil && x.Class == ir.PEXTERN && x.Type() != nil && (x.Type().IsSlice() || x.Type().IsArray()) &&
-		textRow(x.Type().Elem())
+		recordLayout(x.Type().Elem(), true)
 }
 
 func rowTable(n ir.Node) bool {
@@ -70,7 +70,18 @@ func (reads *rowReads) checkRowUse(fn *ir.Func, x *ir.Name, w *nodeWalk) bool {
 		return false
 	}
 	if !rowUse(fn, x, w.parent, w.grand, w.outer) {
+		// A function stored in static data does not confer permission
+		// to call it. Check the selector on both a row copy and a
+		// direct index before diagnosing the surrounding operation.
 		at := w.parent
+		field := at
+		if index, ok := at.(*ir.IndexExpr); ok && index.X == x {
+			field = w.grand
+		}
+		if sel, ok := field.(*ir.SelectorExpr); ok && sel.Type() != nil && sel.Type().Kind() == types.TFUNC && sel.Op() == ir.ODOT {
+			reject(sel, "cannot call, copy or modify a function field of a read-only table")
+			return true
+		}
 		if at == nil {
 			at = x
 		}

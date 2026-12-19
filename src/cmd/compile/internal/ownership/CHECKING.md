@@ -109,6 +109,10 @@ A static lookup has no cleanup entry. In the [catalog workload](testdata/bench/c
 
 A [record table](rowtable.go) can be a package array or slice of small structs containing strings and scalars. The initializer must use static values. The checker proves each index against the array bound or the observed slice length. A field read can outlive the lookup because the table and all its strings have program lifetime.
 
+A named row may also contain a function field. The [initializer check](initpure.go) accepts local package functions and function literals with no captures or additional initialization. Creating these function values does not invoke the body. A closed build may omit an unused initializer only if the rest of the expression is also inert. Any retained initializer keeps the functions reachable for checking.
+
+A read-only table can expose its string and scalar fields without exposing a callback. The checker rejects calls, copies, writes and addresses of function fields. These restrictions also apply to the range variable. The [settings test](testdata/settings/main.go) reads the current and removed settings from `internal/godebugs` without invoking a predicate. The ordinary runtime also imports that package, so its use of the removed settings must participate in dependency selection.
+
 In `for _, row := range rows`, the iteration variable is a fresh copy. Changing a scalar or assigning static text to a field of that copy preserves the table. The checker rejects writes to the table itself, aliases of the slice, untracked element addresses and captures of the copy. It checks uses in the defining package and importers, then repeats the check before walk. [Source tests](rowtable_test.go) cover worker reads and attempted writes. [IR tests](rowtable_internal_test.go) check the identity of the table, selected field and range binding.
 
 A [lookup](rowlookup.go) can return `&rows[i]` or `nil`. Every non-nil return must address a checked table at a proven index. The function takes scalar or string arguments and has one unnamed pointer result. A caller can read the fields only after testing the result.

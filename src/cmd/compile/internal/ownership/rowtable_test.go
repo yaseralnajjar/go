@@ -4,7 +4,11 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"internal/testenv"
+	"path/filepath"
+	"testing"
+)
 
 const rowLibrary = `package leaf
 type Row struct { Name string; Value int; Enabled bool }
@@ -95,5 +99,90 @@ import "example.org/check/leaf"
 func main(){println(len(leaf.Rows))}`)
 			rejectProfiles(t, d)
 		})
+	}
+}
+
+const functionTable = `package leaf
+type Rule struct {Name string; Test func(string)bool; Version int}
+func ok(k string)bool{return k=="ok"}
+var Rules=[]Rule{{"old",ok,1},{"new",func(k string)bool{return k=="new"||k=="alt"},3},{Name:"none"}}
+var Fixed=[...]Rule{{"copy",ok,4}}
+`
+
+func TestRowTableFunctions(t *testing.T) {
+	d := setup(t)
+	write(t, d, "leaf/leaf.go", functionTable)
+	write(t, d, "main.go", `package main
+import "example.org/check/leaf"
+func sum(c chan int) {
+ v:=0
+ for _,r:=range leaf.Rules{v+=r.Version}
+ c<-v
+}
+func main(){
+ c:=make(chan int)
+ go sum(c)
+ println(<-c)
+ for i:=range leaf.Rules {println(leaf.Rules[i].Name)}
+ println(leaf.Fixed[0].Version)
+}`)
+	checkProfiles(t, d, "4\nold\nnew\nnone\n4\n")
+}
+
+func TestRowTableFunctionReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"call", `if leaf.Fixed[0].Test("ok"){println(1)}`},
+		{"copy", `for _,r:=range leaf.Rules{f:=r.Test;println(f("ok"))}`},
+		{"borrow", `p:=&leaf.Fixed[0].Test;println((*p)("ok"))`},
+		{"write", `leaf.Fixed[0].Test=nil`},
+		{"iteration", `for _,r:=range leaf.Rules{r.Test=nil}`},
+		{"method", `for _,r:=range leaf.Rules{println(r.Check())}`},
+		{"tuple", `leaf.Fixed[0].Test,leaf.Fixed[0].Name=nil,"x"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			decl := functionTable
+			want := "function field of a read-only table"
+			if tc.name == "method" {
+				decl += `func (r Rule)Check()bool{return r.Test(r.Name)}`
+				want = "unsupported function declaration"
+			}
+			write(t, d, "leaf/leaf.go", decl)
+			write(t, d, "main.go", `package main
+import "example.org/check/leaf"
+func main(){`+tc.body+`}`)
+			rejectProfilesWith(t, d, want)
+		})
+	}
+}
+
+func TestRowTableFunctionSourceReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl string }{
+		{"bound", `type T int;func(t T)check(s string)bool{return t==1};var Bad=[]Rule{{Test:T(1).check}}`},
+		{"capture", `func capture(x string)func(string)bool{return func(k string)bool{return k==x}};var Bad=[]Rule{{Test:capture("x")}}`},
+		{"variable", `var f=ok;var Bad=[]Rule{{Test:f}}`},
+		{"side effect", `func initRule()func(string)bool{println("init");return ok};var Bad=[]Rule{{Test:initRule()}}`},
+		{"mutation", `var Bad=[]Rule{{Test:ok}};func init(){Bad[0].Test=nil}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "leaf/leaf.go", functionTable+tc.decl)
+			write(t, d, "main.go", `package main
+import "example.org/check/leaf"
+func main(){println(len(leaf.Bad))}`)
+			rejectProfiles(t, d)
+		})
+	}
+}
+
+func TestRowTableSettings(t *testing.T) {
+	d := setup(t)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, d, append(flags, "cmd/compile/internal/ownership/testdata/settings")...); err != nil {
+			t.Fatalf("build %q: %v\n%s", flags, err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(d, "app")).CombinedOutput(); err != nil || string(out) != "ok\n" {
+			t.Fatalf("run %q: %v\n%s", flags, err, out)
+		}
 	}
 }
