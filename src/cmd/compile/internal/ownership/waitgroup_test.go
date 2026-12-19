@@ -137,3 +137,28 @@ func TestWaitGroupDeclaration(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitGroupDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"reused count", `n:=2;for range n{wg.Go(add)};go func(){wg.Wait()}();n=0`, "immutable integer count"},
+		{"unbounded", `n:=int(count.Load());for range n{wg.Go(add)};wg.Wait()`, "proven upper bound"},
+		{"done", `n:=int(count.Load());for range n{wg.Add(1);go func(){defer wg.Done();add()}()};wg.Wait()`, "proven upper bound"},
+		{"registration", `wg.Add(-1);wg.Wait()`, "positive bounded task count"},
+		{"alias", `w:=&wg;w.Wait()`, "local group"},
+		{"missing wait", `wg.Go(add)`, "matching Wait"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				out, err := build(t, dir, flags...)
+				if err == nil || !strings.Contains(out, tc.want) || !strings.Contains(out, "ownership:") || strings.Contains(out, "mutex operation") || strings.Contains(out, "panic:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("%v: expected WaitGroup diagnostic containing %q, got %v %s", flags, tc.want, err, out)
+				}
+			}
+		})
+	}
+}

@@ -282,6 +282,7 @@ WORKLOADS = (
     ("hexencode", 4096 * 1024),
     ("partition", 8192 * 4096),
     ("joinrelay", 129),
+    ("streamjoin", 16 * 1024),
     ("joinedclose", 129),
     ("widegate", 257),
     ("widejoin", 258),

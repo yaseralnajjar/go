@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 )
@@ -190,4 +191,62 @@ func TestChannelWaiterAudit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A bounded launch count and the capacity bound are distinct facts.
+// Compare the lifted arguments and the drain against the launch operand,
+// even when several equal-typed scalar captures could be confused.
+func FuzzWaiterCount(f *testing.F) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = new(ir.Package)
+	f.Cleanup(func() { typecheck.Target = old })
+	pos := src.NoXPos
+	pkg := types.NewPkg("channel.waitercount", "waitercount")
+	ch := types.NewChan(types.Types[types.TINT], types.Cboth)
+	for _, capacity := range []int64{126, 127, 128, 254, 255, 256} {
+		for i := range 4 {
+			f.Add(capacity, uint8(i), uint8(i), uint8(i), false, false)
+		}
+	}
+	f.Fuzz(func(t *testing.T, capacity int64, launch, argument, receive uint8, signed, mutate bool) {
+		typ := types.Types[types.TUINT8]
+		limit := int64(255)
+		if signed {
+			typ = types.Types[types.TINT8]
+			limit = 127
+		}
+		main, producer, c := testChannelJoin(pkg, ch, limit, capacity, limit)
+		waiter := testWaiter(pkg, main, &c)
+		call := waiter.Call.(*ir.CallExpr)
+		fn := directTarget(call)
+		var locals, params [4]*ir.Name
+		fields := []*types.Field{fn.Type().Param(0)}
+		for i := range locals {
+			x := ir.NewNameAt(pos, pkg.Lookup("n"), typ)
+			x.Class, x.Curfn = ir.PAUTO, main
+			locals[i] = x
+			y := ir.NewNameAt(pos, pkg.Lookup("capture"), typ)
+			y.Class, y.Curfn = ir.PPARAM, fn
+			params[i] = y
+			field := types.NewField(pos, y.Sym(), typ)
+			field.Nname = y
+			fields = append(fields, field)
+		}
+		fn.Nname.SetType(types.NewSignature(nil, fields, nil))
+		for i := range locals {
+			call.Args = append(call.Args, locals[(i+int(argument))%len(locals)])
+		}
+		original := locals[launch%4]
+		main.Body[1].(*ir.RangeStmt).X = original
+		c.waiters[waiter].X = params[receive%4]
+		if mutate {
+			main.Body = append(main.Body, ir.NewAssignStmt(pos, original, locals[(launch+1)%4]))
+		}
+		point := c.channelJoins(main).end(producer, 1, len(main.Body))
+		want := !mutate && capacity == limit && launch%4 == (argument+receive)%4
+		if point.before(2, waiter) != want || point.before(2, producer) || point.before(3, waiter) {
+			t.Fatalf("capacity %d, launch %d, rotation %d, receiver %d, signed %t, changed %t: got %+v, want ordered %t", capacity, launch, argument, receive, signed, mutate, point, want)
+		}
+	})
 }

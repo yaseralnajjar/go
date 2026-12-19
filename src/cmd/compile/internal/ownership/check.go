@@ -160,6 +160,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	var tasks taskChecks
 	if checkLocks {
 		tasks.lowerWaitGroups(pkg)
+		// A failed lowering can leave sync calls in the body. They are
+		// not mutex operations and cannot be audited as critical sections.
+		if base.Errors() != 0 {
+			return
+		}
 		for _, fn := range pkg.Funcs {
 			ir.WithFunc(fn, func() { lowerDeferredUnlock(fn) })
 		}

@@ -108,7 +108,7 @@ func size() int{return %d}
 // three checked build profiles. A receiver that refills its own channel
 // would not qualify as a read-only participant.
 func TestJoinedClosePipeline(t *testing.T) {
-	for _, path := range []string{"compat/joined.go", "bench/joinrelay/main.go", "bench/joinedclose/main.go"} {
+	for _, path := range []string{"compat/joined.go", "bench/joinrelay/main.go", "bench/streamjoin/main.go", "bench/joinedclose/main.go"} {
 		t.Run(path, func(t *testing.T) {
 			dir := setup(t)
 			src, err := os.ReadFile(filepath.Join("testdata", path))

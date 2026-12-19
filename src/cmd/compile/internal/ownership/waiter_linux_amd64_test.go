@@ -168,3 +168,61 @@ func main(){
 }`)
 	checkFiveMessages(t, dir, 8)
 }
+
+func TestChannelWaiterCount(t *testing.T) {
+	for _, test := range []struct{ name, launch string }{
+		{"go", `for i:=range n{wg.Go(func(){out<-i+1})}`},
+		{"add", `wg.Add(n);for i:=range n{go func(){defer wg.Done();out<-i+1}()}`},
+		{"individual", `for i:=range n{wg.Add(1);go func(){defer wg.Done();out<-i+1}()}`},
+	} {
+		for _, n := range []int{0, 1, 65, 129} {
+			t.Run(fmt.Sprintf("%s/%d", test.name, n), func(t *testing.T) {
+				dir := setup(t)
+				write(t, dir, "main.go", fmt.Sprintf(`package main
+import "sync"
+//go:noinline
+func size()int{return %d}
+func main(){
+ var wg sync.WaitGroup
+ n:=size()
+ if n<0||n>129{return}
+ out:=make(chan int)
+ %s
+ go func(){wg.Wait();out<-n;close(out)}()
+ sum,count:=0,0
+ for v:=range out{sum+=v;count++}
+ if count==n+1&&sum==n+n*(n+1)/2{println("ok")}
+}`, n, test.launch))
+				checkProfiles(t, dir, "ok\n")
+			})
+		}
+	}
+}
+
+func TestChannelWaiterCountReject(t *testing.T) {
+	for _, test := range []struct{ name, body string }{
+		{"reassign", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();close(out)}();n=1`},
+		{"reassign in worker", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();n=1;close(out)}()`},
+		{"unbounded", `for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();close(out)}()`},
+		{"negative add", `if n>129{return};wg.Add(n);for i:=range n{go func(){defer wg.Done();out<-i}()};go func(){wg.Wait();close(out)}()`},
+		{"wrong count", `if n<0||n>129{return};wg.Add(n);for i:=range 129{go func(){defer wg.Done();out<-i}()};go func(){wg.Wait();close(out)}()`},
+		{"intervening", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};println(n);go func(){wg.Wait();close(out)}()`},
+		{"wrong waiter", `var b sync.WaitGroup;if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){b.Wait();close(out)}();wg.Wait()`},
+		{"concurrent", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait()}();close(out)`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+//go:noinline
+func size()int{return 2}
+func main(){
+ var wg sync.WaitGroup
+ n:=size()
+ out:=make(chan int)
+ `+test.body+`
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

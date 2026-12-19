@@ -131,11 +131,8 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 	return joins
 }
 
-// A private completion must reach exactly one parameter of this
-// launch. Producers never mention it in their body. The compiler adds
-// the signal on exit. A waiter consumes it in exactly one receive
-// statement. Count hidden operands as well as ordinary uses.
-func completionParam(spawn *ir.GoDeferStmt, done *ir.Name, want int) *ir.Name {
+// Match a single argument to the exact parameter of a direct launch.
+func launchParam(spawn *ir.GoDeferStmt, source *ir.Name) *ir.Name {
 	if spawn.Op() != ir.OGO || len(spawn.Init()) != 0 {
 		return nil
 	}
@@ -149,18 +146,28 @@ func completionParam(spawn *ir.GoDeferStmt, done *ir.Name, want int) *ir.Name {
 	}
 	var param *ir.Name
 	for i, arg := range call.Args {
-		if arg != done {
+		if arg != source {
 			continue
 		}
 		x, _ := fn.Type().Param(i).Nname.(*ir.Name)
-		if param != nil || x == nil || x.Curfn != fn || x.Class != ir.PPARAM || x.Addrtaken() || x.Type() != done.Type() {
+		if param != nil || x == nil || x.Curfn != fn || x.Class != ir.PPARAM || x.Addrtaken() || x.Type() != source.Type() {
 			return nil
 		}
 		param = x
 	}
+	return param
+}
+
+// A private completion must reach exactly one parameter of this
+// launch. Producers never mention it in their body. The compiler adds
+// the signal on exit. A waiter consumes it in exactly one receive
+// statement. Count hidden operands as well as ordinary uses.
+func completionParam(spawn *ir.GoDeferStmt, done *ir.Name, want int) *ir.Name {
+	param := launchParam(spawn, done)
 	if param == nil {
 		return nil
 	}
+	fn := param.Curfn
 	refs := 0
 	var visit func(ir.Node) bool
 	visit = func(n ir.Node) bool {
@@ -217,6 +224,11 @@ func (p *joinPhase) complete(tasks *taskChecks, done *ir.Name) bool {
 		return false
 	}
 	if p.repeat != nil {
+		if p.end.waiter != nil {
+			// The receive loop must use the original count, not the capacity
+			// bound or a different scalar passed to the same worker.
+			return p.wait.X == launchParam(p.end.waiter, p.repeat)
+		}
 		return p.wait.X == p.repeat
 	}
 	return bound(p.wait.X, -1) == p.count

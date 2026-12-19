@@ -141,6 +141,7 @@ func TestChannelMoveLedger(t *testing.T) {
 		{"pointerselect", 16384, 1, 200000, false},
 		{"threadrelay", 16, 4, 4 + (4 << 14), false},
 		{"deferpipe", 8, 1 << 15, 1 << 15, true},
+		{"streamjoin", 8, 1 << 14, 2 << 14, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

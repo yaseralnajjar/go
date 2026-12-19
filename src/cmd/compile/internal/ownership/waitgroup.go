@@ -45,7 +45,11 @@ func (c *taskChecks) lowerWaitGroups(pkg *ir.Package) {
 	if base.Ctxt.Pkgpath == "main" {
 		for _, fn := range pkg.Funcs {
 			if fn.Sym().Name == "main" && concreteBody(fn) {
+				before := base.Errors()
 				ir.WithFunc(fn, func() { c.lowerTasks(pkg, fn) })
+				if base.Errors() != before {
+					return
+				}
 				break
 			}
 		}
@@ -200,6 +204,20 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 	return wait
 }
 
+// Identify the phase for diagnostics before repeated discards a loop
+// whose trip count could not be proved. Leave unrelated loops alone.
+func (groups taskGroups) launchLoop(loop *ir.RangeStmt, fn *ir.Func) bool {
+	if len(loop.Body) != 1 && len(loop.Body) != 2 {
+		return false
+	}
+	last := loop.Body[len(loop.Body)-1]
+	if x, op := waitCall(last); op == ".Go" {
+		return groups[x] != nil
+	}
+	_, v := doneTask(last, fn)
+	return v != nil && groups[v.Outer] != nil
+}
+
 // A repeated launch may have a single Add(1) in the loop. Keep the
 // index declaration and source range intact for worker validation.
 func (groups taskGroups) repeated(r *ir.RangeStmt, count int64) (int64, *taskGroup) {
@@ -335,6 +353,10 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			if count < 0 && loop.Value == nil && loop.Label == nil {
 				repeat, count = bounds.taskLimit(loop.X)
 			}
+			if count < 0 && loop.X.Type().IsInteger() && groups.launchLoop(loop, fn) {
+				reject(loop.X, "WaitGroup range requires an immutable integer count with a proven upper bound")
+				return
+			}
 			count, paired = groups.repeated(loop, count)
 			if count == 0 {
 				continue
@@ -394,7 +416,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		joined := phase != nil || g.immediateWait(fn, i)
 		registered := op != ".Go" && paired == nil
 		if repeat != nil {
-			if g.launched != 0 || !joined ||
+			if g.launched != 0 || !joined && !g.immediateWaiter(fn, i) ||
 				registered && (g.reserved != repeat || g.pending != count) || !registered && g.pending != 0 {
 				reject(n, "variable WaitGroup range requires matching registrations and an immediate Wait")
 				return
@@ -503,25 +525,43 @@ func doneTask(n ir.Node, fn *ir.Func) (*ir.Func, *ir.Name) {
 	return task, v
 }
 
+func waiterTask(n ir.Node, fn *ir.Func) (*ir.Func, *ir.Name) {
+	task := taskLiteral(n, fn)
+	if task == nil {
+		return nil, nil
+	}
+	v, op := waitCall(task.Body[0])
+	if op != ".Wait" || !v.IsClosureVar() || v.Outer == nil || v.Canonical() != v.Outer {
+		return nil, nil
+	}
+	return task, v
+}
+
+// A variable phase must be drained immediately. Starting the waiter
+// satisfies that requirement but does not make this a join in main.
+func (g *taskGroup) immediateWaiter(fn *ir.Func, i int) bool {
+	if i+1 >= len(fn.Body) {
+		return false
+	}
+	_, v := waiterTask(fn.Body[i+1], fn)
+	return v != nil && v.Outer == g.decl.X
+}
+
 // A worker can wait for an entire phase before it starts using its
 // other captures. Pass the private completion channel by value, just
 // like a captured application channel. Never pass a pointer to the
 // WaitGroup in the launching frame.
 func (c *taskChecks) delegateWait(fn *ir.Func, n ir.Node, groups taskGroups) *ir.Name {
-	task := taskLiteral(n, fn)
+	task, v := waiterTask(n, fn)
 	if task == nil {
-		return nil
-	}
-	v, op := waitCall(task.Body[0])
-	if op != ".Wait" || !v.IsClosureVar() || v.Outer == nil || v.Canonical() != v.Outer {
 		return nil
 	}
 	x := v.Outer
 	g := groups[x]
-	if g == nil || g.done == nil || g.pending != 0 || g.repeat != nil || g.batch != nil || g.output != nil {
+	if g == nil || g.done == nil || g.pending != 0 || g.batch != nil || g.output != nil {
 		return nil
 	}
-	done := g.done
+	done, repeat := g.done, g.repeat
 	wait, ok := g.wait(task.Body[0], c).(*ir.RangeStmt)
 	if !ok {
 		return nil
@@ -529,6 +569,21 @@ func (c *taskChecks) delegateWait(fn *ir.Func, n ir.Node, groups taskGroups) *ir
 	task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(y *ir.Name) bool { return y == v })
 	recv := wait.Body[0].(*ir.UnaryExpr)
 	recv.X = ir.NewClosureVar(recv.Pos(), task, done)
+	if repeat != nil {
+		// Reuse the capture when the worker also reads the count after
+		// waiting. The caller has proved the operand immutable.
+		var count *ir.Name
+		for _, y := range task.ClosureVars {
+			if y.Outer == repeat {
+				count = y
+				break
+			}
+		}
+		if count == nil {
+			count = ir.NewClosureVar(wait.Pos(), task, repeat)
+		}
+		wait.X = count
+	}
 	task.Body[0] = wait
 	if c.waiters == nil {
 		c.waiters = make(map[*ir.GoDeferStmt]*ir.RangeStmt)
