@@ -222,3 +222,101 @@ func TestComposedArrayIndices(t *testing.T) {
 	main.WriteString("}\n")
 	compareTraces(t, src.String()+main.String(), cases)
 }
+
+// Vary both subscripts independently, including equal indices in
+// different fields. Weights distinguish which field and which element
+// each store reached, including padding between the fields.
+func TestStridedArrayAccess(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString("package main\ntype pair struct{a int; pad byte; b int}\nfunc set(x,y *int){*x+=37;*y+=41}\n")
+	main.WriteString("func main(){\n")
+	var cases []string
+	for _, indices := range [][2]string{
+		{"j", "k"},
+		{"j*2", "1+2*k"},
+		{"j<<1", "7-(k<<1)"},
+		{"j*3", "2+3*k"},
+		{"3*j", "10-3*k"},
+		{"j*4", "k*2+1"},
+	} {
+		for _, order := range [][2]string{indices, {indices[1], indices[0]}} {
+			for _, fields := range [][2]string{{"a", "b"}, {"b", "a"}, {"a", "a"}, {"b", "b"}} {
+				if indices[0] == "j" && fields[0] == fields[1] {
+					continue
+				}
+				for _, saved := range []bool{false, true} {
+					x, y := order[0], order[1]
+					prefix := "p:=new([16]pair);j,k:=i&3,(i>>2)&3;"
+					if saved {
+						prefix += "l,h:=" + x + "," + y + ";"
+						x, y = "l", "h"
+					}
+					for _, form := range []string{
+						"q:=p;p%[1]s=37;q%[2]s=41",
+						"q,r:=p,p;q%[1]s=37;r%[2]s=q%[1]s+4",
+						"a,b:=&p%[1]s,&p%[2]s;*a=37;*b=41",
+						"set(&p%[1]s,&p%[2]s)",
+						"q:=p;for range 2{p%[1]s+=37;q%[2]s+=41}",
+					} {
+						id := len(cases)
+						body := prefix + fmt.Sprintf(form, "["+x+"]."+fields[0], "["+y+"]."+fields[1])
+						cases = append(cases, body)
+						fmt.Fprintf(&src, "//go:noinline\nfunc f%d(i int)int{%s;return 0", id, body)
+						for i := range 16 {
+							fmt.Fprintf(&src, "+p[%d].a*%d+p[%d].b*%d", i, 2*i+1, i, 2*i+2)
+						}
+						src.WriteString("}\n")
+						main.WriteString("println(")
+						for i := range 16 {
+							if i != 0 {
+								main.WriteByte(',')
+							}
+							fmt.Fprintf(&main, "f%d(%d)", id, i)
+						}
+						main.WriteString(")\n")
+					}
+				}
+			}
+		}
+	}
+	main.WriteString("}\n")
+	compareTraces(t, src.String()+main.String(), cases)
+}
+
+// Generate only conflicting pairs. Determine the intersection by
+// enumerating all sixteen input pairs, independently of the compiler.
+func TestStridedArrayConflicts(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("package writes\ntype pair struct{a int; pad byte; b int}\nfunc set(x,y *int){*x+=37;*y+=41}\n")
+	first := strings.Count(src.String(), "\n") + 1
+	var cases []string
+	for a := 1; a <= 4; a++ {
+		for b := 1; b <= 4; b++ {
+			for x := range 4 {
+				for y := range 4 {
+					overlap := false
+					for i := range 4 {
+						for j := range 4 {
+							if a*i+x == b*j+y {
+								overlap = true
+							}
+						}
+					}
+					if !overlap {
+						continue
+					}
+					for _, field := range []string{"", ".a", ".b"} {
+						typ := "pair"
+						if field == "" {
+							typ = "int"
+						}
+						body := fmt.Sprintf("p:=new([16]%s);j,k:=i&3,(i>>2)&3;l,h:=%d*j+%d,%d*k+%d;set(&p[l]%s,&p[h]%s)", typ, a, x, b, y, field, field)
+						fmt.Fprintf(&src, "func f%d(i int){%s}\n", len(cases), body)
+						cases = append(cases, body)
+					}
+				}
+			}
+		}
+	}
+	checkOverlappingWrites(t, src.String(), first, cases)
+}

@@ -46,6 +46,11 @@ func (s stackCells) restrict(span indexInterval) stackCells {
 	}
 	s.first += uint8(span.lo) * s.stride
 	s.end = uint8(end)
+	// With two or more possible starts the distance between
+	// adjacent starts is smaller than the size of the slot.
+	if span.step > 1 && span.step <= span.hi-span.lo {
+		s.stride *= uint8(span.step)
+	}
 	return s
 }
 

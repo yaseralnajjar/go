@@ -61,8 +61,13 @@ func sum(a, b *int) int { return *a + *b }
 		}
 	}
 
+	checkOverlappingWrites(t, src.String(), first, cases)
+}
+
+func checkOverlappingWrites(t *testing.T, src string, first int, cases []string) {
+	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "write.go"), []byte(src.String()), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "write.go"), []byte(src), 0600); err != nil {
 		t.Fatal(err)
 	}
 	compiler := filepath.Join(testenv.GOROOT(t), "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "compile")

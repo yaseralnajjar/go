@@ -47,18 +47,24 @@ func FuzzStackCells(f *testing.F) {
 			if cells.stride == 0 {
 				t.Fatal("lost a valid slot")
 			}
-			lo, hi := 0, count-1
+			lo, hi, delta := 0, count-1, 1
 			if len(v) == 7 {
 				lo = int(v[5]) % count
 				hi = lo + int(v[6])%(count-lo)
-				if cells.restrict(indexInterval{0, uint64(count)}) != cells || cells.restrict(indexInterval{1, 0}) != cells ||
-					cells.restrict(indexInterval{1, 1 << 63}) != cells {
+				if cells.restrict(interval(0, uint64(count))) != cells || cells.restrict(interval(1, 0)) != cells ||
+					cells.restrict(interval(1, 1<<63)) != cells {
 					t.Fatalf("invalid bound narrowed %+v", cells)
 				}
-				cells = cells.restrict(indexInterval{uint64(lo), uint64(hi)})
+				delta = 1 + int(v[6]>>4)%(hi-lo+1)
+				hi -= (hi - lo) % delta
+				r := interval(uint64(lo), uint64(hi))
+				if hi != lo {
+					r.step = uint64(delta)
+				}
+				cells = cells.restrict(r)
 			}
 			var bytes [128]bool
-			for k := lo; k <= hi; k++ {
+			for k := lo; k <= hi; k += delta {
 				for j := range width {
 					bytes[start+k*step+offset+j] = true
 				}

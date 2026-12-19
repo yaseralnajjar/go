@@ -164,8 +164,8 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	// Inspect hidden operands and captures before rewriting any source
 	// statement. A retained address could survive the last visible read.
 	captured := make(map[*ir.Name]bool)
-	var scan func(n, parent, grand, outer ir.Node)
-	scan = func(n, parent, grand, outer ir.Node) {
+	var scan func(n, parent, grand ir.Node)
+	scan = func(n, parent, grand ir.Node) {
 		// The base is a fixed projection. Record the declaration once,
 		// then scan any computed subscript separately so a use such as
 		// len(s) in a mask still contributes to the lifetime of s.
@@ -182,10 +182,29 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 					copies[child].parent = copies[src]
 					chain = append(chain, pointerCopy{src, child})
 					if addr, ok := n.(*ir.AddrExpr); ok {
-						if index, ok := addr.X.(*ir.IndexExpr); ok {
-							scan(index.Index, index, addr, as)
+						if index := arraySubscript(addr.X); index != nil {
+							scan(index.Index, index, addr)
 						}
 					}
+					return
+				}
+			}
+		}
+		// Classify the whole projection, including any fields after
+		// the subscript. Inspect the subscript separately: it can
+		// contain arbitrary expressions, even another use of q.
+		if n.Op() == ir.ODOT || n.Op() == ir.OINDEX {
+			if base, idx := scalarArrayAccess(n); idx != nil {
+				if c := copies[base.root]; c != nil {
+					switch {
+					case parent == nil || parent.Op() == ir.OADDR:
+						delete(copies, base.root)
+					case scalarStore(n, parent):
+						g.recordStore(parent, c)
+					case !scalarRead(n, parent):
+						c.exclusive = true
+					}
+					scan(idx.Index, idx, n)
 					return
 				}
 			}
@@ -197,12 +216,6 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			}
 		case *ir.Name:
 			if c := copies[n]; c != nil {
-				// Both q[i] and (*q)[i] dereference the array before
-				// indexing it. Classify the scalar element and its use,
-				// leaving byte offsets to the flow graph.
-				if index, ok := grand.(*ir.IndexExpr); ok && index.X == parent && parent.Op() == ir.ODEREF {
-					parent, grand = grand, outer
-				}
 				switch {
 				case !reborrowUse(n, parent, grand):
 					delete(copies, n)
@@ -218,10 +231,10 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			}
 			return
 		}
-		ir.DoChildrenWithHidden(n, func(child ir.Node) bool { scan(child, n, parent, grand); return false })
+		ir.DoChildrenWithHidden(n, func(child ir.Node) bool { scan(child, n, parent); return false })
 	}
 	for _, stmt := range fn.Body {
-		scan(stmt, nil, nil, nil)
+		scan(stmt, nil, nil)
 	}
 
 	if !g.valid {
@@ -477,6 +490,9 @@ func (l loan) relativeTo(base loan) loan {
 		return base
 	}
 	r := base.elements(l.lo, l.hi, 1)
+	if !base.ranged && r.hi >= 0 {
+		r.width, r.stride = l.width, l.stride
+	}
 	r.ranged = r.ranged || l.ranged
 	return r
 }
@@ -490,12 +506,8 @@ func (facts indexIntervals) address(v ir.Node) loan {
 	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil {
 		return loan{}
 	}
-	idx, ok := addr.X.(*ir.IndexExpr)
-	if !ok || !stableOffset(idx.Index) {
-		return loan{}
-	}
-	l := facts.element(idx)
-	if l.hi <= l.lo {
+	l, idx := facts.element(addr.X)
+	if idx == nil || !stableOffset(idx.Index) || l.hi <= l.lo {
 		return loan{}
 	}
 	return l
@@ -579,11 +591,6 @@ func reborrowUse(q *ir.Name, parent, grand ir.Node) bool {
 		}
 	}
 	switch n := parent.(type) {
-	case *ir.IndexExpr:
-		star, ok := n.X.(*ir.StarExpr)
-		return ok && star.X == q && star.Type().IsArray() && len(star.Init()) == 0 &&
-			n.Op() == ir.OINDEX && scalar(n.Type()) && len(n.Init()) == 0 && n.RType == nil &&
-			grand != nil && grand.Op() != ir.OADDR
 	case *ir.SelectorExpr:
 		return n.Op() == ir.ODOTPTR && n.X == q && scalar(n.Type()) && (grand == nil || grand.Op() != ir.OADDR)
 	case *ir.StarExpr:

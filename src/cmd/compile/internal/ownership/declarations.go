@@ -93,12 +93,12 @@ func borrowDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 // only if the subscript cannot fail or observe a new name. Require a
 // live source in the ordinary borrow check after the split.
 func arrayBorrowDecl(fn *ir.Func, as *ir.AssignListStmt, v *ir.AddrExpr) bool {
-	idx, ok := v.X.(*ir.IndexExpr)
-	if !ok || v.Op() != ir.OADDR || v.Prealloc != nil {
+	base, idx := scalarArrayAccess(v.X)
+	if idx == nil || v.Op() != ir.OADDR || v.Prealloc != nil {
 		return false
 	}
-	p := arrayLoanBase(idx).root
-	if p == nil || !sourceName(fn, p) || p.Defn == as || !stableOffset(idx.Index) {
+	p := base.root
+	if !sourceName(fn, p) || p.Defn == as || !stableOffset(idx.Index) {
 		return false
 	}
 	if !idx.Bounded() && !indexFits(idx.Index, idx.X.Type().NumElem()) {

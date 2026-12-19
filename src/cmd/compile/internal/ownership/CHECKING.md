@@ -602,11 +602,31 @@ func fillPair(p *[16]int, i int) {
 }
 ```
 
-Here `k` is between 0 and 3, so the first address can touch elements 0 through 6 and the second 8 through 14. Both subscript orders have the same result. The analysis uses intervals, so it cannot use parity alone to separate even and odd elements.
+Here `k` is between 0 and 3, so the first address can touch elements 0, 2, 4 and 6 and the second can touch elements 8, 10, 12 and 14. Both subscript orders have the same result.
 
 The [arithmetic checks](indexspan.go) test the endpoints before adding, subtracting, multiplying or shifting. A positive divisor and a nonnegative dividend permit a quotient or remainder bound. A conversion keeps the interval only if every value fits. When a proof fails, an unsigned result still has the full bound of its type. For example, `uint8(255+j)` can select element zero when `j` is one.
 
 A bound describes a successfully evaluated expression. It does not suppress failures in operands. The [recovery tests](unwind_linux_amd64_test.go) cover negative shifts, zero divisors, overflow and invalid subscripts.
+
+#### Borrowing interleaved elements and fields
+
+Two mutable borrows can coexist when their possible byte ranges are disjoint. Here one address is always in an even element and the other in an odd one. The two inputs may vary independently.
+
+```go
+func writePair(p *[16]int, i, j int) {
+	even, odd := 2*(i&7), 2*(j&7)+1
+	left, right := &p[even], &p[odd]
+	*left, *right = 12, 30
+}
+```
+
+The [index analysis](indexspan.go) records an inclusive lower and upper bound and a step. A single value has a step of zero. Addition and subtraction retain the greatest common divisor of the operand steps. Multiplication expands the product of the two progressions. The analysis discards the step when a conversion could truncate or an operation could wrap.
+
+The [borrow check](expr.go) converts the step to a byte stride. A field selection changes the start and width of each access, preserving its stride. This lets `&p[i&3].X` and `&p[j&3].Y` coexist for distinct integer fields, even if the indices select the same record. The [rustc place conflict check](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs) also continues past a potentially equal array index to compare later projections.
+
+Every difference between two starts has the same remainder modulo the greatest common divisor of their strides. Checking the nearest possible start in each direction can prove separation without enumerating an array. This can retain a conflict beyond the ends of two finite progressions. A second variable dimension, a stride larger than 32 bits or an element width larger than 16 bits keeps the enclosing range. No proof changes how often the index runs or permits transferring the array while a loan is live.
+
+The [generated comparisons](testdata/guards/projection_test.go) vary both indices and the order of accesses. The rejection cases enumerate the actual index pairs to find conflicts independently. [Traced tests](unwind_linux_amd64_test.go) exercise a fault between writes and [the handoff test](unwind_linux_amd64_test.go) transfers a page after the last access.
 
 #### Borrowing in a range loop
 

@@ -232,8 +232,8 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 		}
 		// Fold only the base of a computed array access. The
 		// subscript may read or call through a different loan.
-		if idx, ok := n.(*ir.IndexExpr); ok && g.forward == nil {
-			if l := g.arrayIndices.element(idx); l.root != nil && l.hi >= 0 {
+		if g.forward == nil && (n.Op() == ir.OINDEX || n.Op() == ir.ODOT) {
+			if l, idx := g.arrayIndices.element(n); idx != nil && l.hi >= 0 {
 				g.access(p, flowAccess{loan: l, read: scalarRead(n, parent)})
 				return visit(idx.Index, idx, parent)
 			}

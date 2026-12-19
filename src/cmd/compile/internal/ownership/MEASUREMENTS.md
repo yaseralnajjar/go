@@ -5223,6 +5223,20 @@ taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_l
     --intervals --samples 15
 ```
 
+### Compiling borrows of interleaved elements
+
+The [compiler benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten pairs of writes each. Both variants use two pointers to a 16-element array. The control accesses the lower and upper halves. The second variant uses even and odd elements. Both return the same sum.
+
+Use [9ab9e859](https://github.com/yaseralnajjar/go/commit/9ab9e8593d1f7964649f0999285a6a49b988afdd) as `BASE` and the revised tree as `GOROOT`. Choose an available CPU on an idle machine.
+
+```sh
+taskset -c 2 python3 testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --interleaved --samples 21
+```
+
+Compare the halves across revisions, then compare both layouts on the revised compiler. Each sample measures compile time, CPU time and peak resident memory.
+
 ### Compiling borrows with saved indices
 
 The [compiler benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten pairs of writes each. Both programs compute `l := x & 7`. The control computes the second index as `8 + (x & 7)`. The other form uses `8 + l`. The array, pointers, writes and final reads are identical.

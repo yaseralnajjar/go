@@ -100,13 +100,6 @@ func resolveIndexNames(fn *ir.Func) {
 	}
 }
 
-// An indexInterval contains all possible values of a single-definition
-// subscript. Keep the inclusive limits in the same width as indexSpan
-// until the storage access checks them against its own extent.
-type indexInterval struct {
-	lo, hi uint64
-}
-
 type indexIntervals map[*ir.Name]indexInterval
 
 // Use the entire set of keys, including later iterations reachable
@@ -132,16 +125,16 @@ func (facts *indexIntervals) recordRange(fn *ir.Func, r *ir.RangeStmt, writes *i
 		}
 	}
 	if n > 0 && uint64(n-1) <= indexTypeMax(x.Type()) {
-		facts.set(x, 0, uint64(n-1))
+		facts.set(x, interval(0, uint64(n-1)))
 	}
 	return x
 }
 
-func (facts *indexIntervals) set(x *ir.Name, lo, hi uint64) {
+func (facts *indexIntervals) set(x *ir.Name, r indexInterval) {
 	if *facts == nil {
 		*facts = make(indexIntervals)
 	}
-	(*facts)[x] = indexInterval{lo, hi}
+	(*facts)[x] = r
 }
 
 // Record intervals at definitions, never at uses. A saved offset can
@@ -156,9 +149,9 @@ func (facts *indexIntervals) recordDefinition(fn *ir.Func, n ir.Node, oracle fun
 			value == nil || len(value.Init()) != 0 || !types.Identical(value.Type(), x.Type()) {
 			return
 		}
-		lo, hi := facts.span(value)
-		if lo <= hi && hi < math.MaxInt64 && !oracle().Reassigned(x) {
-			facts.set(x, lo, hi)
+		r := facts.interval(value)
+		if r.hi < math.MaxInt64 && !oracle().Reassigned(x) {
+			facts.set(x, r)
 		}
 	}
 	switch a := n.(type) {
@@ -174,29 +167,70 @@ func (facts *indexIntervals) recordDefinition(fn *ir.Func, n ir.Node, oracle fun
 }
 
 func (facts indexIntervals) access(base loan, n *ir.IndexExpr) loan {
-	lo, hi := facts.span(n.Index)
-	return base.indexedRange(lo, hi, n.Type().Size())
+	r := facts.interval(n.Index)
+	width := n.Type().Size()
+	l := base.indexedRange(r.lo, r.hi, width)
+	// A second dynamic dimension needs more than one stride.
+	// Keep the enclosing footprint in that case. Large strides
+	// and wide elements can always use the full interval.
+	if !base.ranged && l.ranged && l.hi >= 0 && width > 0 && width <= math.MaxUint16 &&
+		r.step <= math.MaxUint32/uint64(width) && (r.step > 1 || n.Type().IsStruct()) {
+		l.width = uint16(width)
+		l.stride = uint32(r.step * uint64(width))
+	}
+	return l
 }
 
-// Locate a pointer-backed array before accounting for the subscript.
-// The base must have a fixed offset and no other operands. The caller
-// is responsible for checking or visiting the index expression.
-func arrayLoanBase(n *ir.IndexExpr) loan {
-	if n.Op() != ir.OINDEX || n.RType != nil || len(n.Init()) != 0 ||
-		!n.X.Type().IsArray() || !scalar(n.Type()) {
-		return loan{}
+// Peel fixed field selections without looking through a dereference
+// or skipping a hidden operand.
+func arraySubscript(v ir.Node) *ir.IndexExpr {
+	for {
+		switch n := v.(type) {
+		case *ir.IndexExpr:
+			return n
+		case *ir.SelectorExpr:
+			if n.Op() != ir.ODOT || n.Prealloc != nil || len(n.Init()) != 0 {
+				return nil
+			}
+			v = n.X
+		default:
+			return nil
+		}
+	}
+}
+
+// Locate a scalar within a pointer-backed array. The base must have
+// a fixed offset and no other operands. The caller must still visit the
+// subscript, which may access a different loan or require a check.
+func scalarArrayAccess(v ir.Node) (loan, *ir.IndexExpr) {
+	if !scalar(v.Type()) {
+		return loan{}, nil
+	}
+	n := arraySubscript(v)
+	if n == nil || n.Op() != ir.OINDEX || n.RType != nil || len(n.Init()) != 0 ||
+		!n.X.Type().IsArray() || !plain(n.Type()) {
+		return loan{}, nil
 	}
 	base := projectionRange(n.X, nil)
 	if base.root == nil || !pointer(base.root.Type()) || base.hi-base.lo != n.X.Type().Size() {
-		return loan{}
+		return loan{}, nil
 	}
-	return base
+	return base, n
 }
 
-func (facts indexIntervals) element(n *ir.IndexExpr) loan {
-	base := arrayLoanBase(n)
-	if base.root == nil {
-		return loan{}
+func (facts indexIntervals) element(v ir.Node) (loan, *ir.IndexExpr) {
+	base, idx := scalarArrayAccess(v)
+	if idx == nil {
+		return loan{}, nil
 	}
-	return facts.access(base, n)
+	return facts.access(base, idx).fields(v, idx), idx
+}
+
+// Apply the field selections peeled by arraySubscript, innermost first.
+func (l loan) fields(v ir.Node, idx *ir.IndexExpr) loan {
+	if v == idx {
+		return l
+	}
+	field := v.(*ir.SelectorExpr)
+	return l.fields(field.X, idx).field(field)
 }

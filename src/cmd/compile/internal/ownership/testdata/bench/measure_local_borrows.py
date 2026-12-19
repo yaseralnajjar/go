@@ -33,6 +33,11 @@ def source(kind):
         if fault or expression or kind in ("named_order", "call_order"):
             lines.extend(['defer func() { if recover() != nil { println("stop") } }()', "p := new(x)"])
         for j in range(10):
+            if kind in ("split", "interleaved"):
+                lo, hi = ("i", "8 + i") if kind == "split" else ("2*i", "2*i + 1")
+                lines.extend(["{", "p := new([16]int)", "q := p", "i := x & 7", f"l, h := {lo}, {hi}",
+                              f"p[l] = x + {j}", f"q[h] = x - {j}", "sum += p[l] + p[h]", "}"])
+                continue
             if kind in ("repeat_mask", "saved_mask"):
                 # Hold the accesses constant and vary only the source
                 # of the offset used for the second half.
@@ -159,6 +164,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--interleaved", action="store_true",
+                      help="compare split and interleaved array writes")
     mode.add_argument("--saved-indices", action="store_true",
                       help="compare repeated masks with offsets based on a saved index")
     mode.add_argument("--range-keys", action="store_true",
@@ -198,7 +205,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.saved_indices:
+        if args.interleaved:
+            kinds = ["split", "interleaved"]
+        elif args.saved_indices:
             kinds = ["repeat_mask", "saved_mask"]
         elif args.range_keys:
             kinds = ["masked_keys", "range_keys"]

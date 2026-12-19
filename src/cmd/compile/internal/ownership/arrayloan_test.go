@@ -7,6 +7,8 @@ package ownership_test
 import "testing"
 
 const arrayLoanHelpers = `
+type record struct{ a,b int }
+type padded struct{ before byte; inner record; after byte }
 func set(x,y *int){*x=12;*y=30}
 func head(p *[4]int)int{return p[0]}
 func change(i *int){*i=0}
@@ -15,6 +17,19 @@ func advance(i *int){*i=2}
 
 func TestArrayLoan(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"even odd", "p:=new([8]int);q:=p;j,k:=i&3,(i>>2)&3;p[j*2]=12;q[k*2+1]=30;return p[j*2]+p[k*2+1]"},
+		{"mask stride", "p:=new([8]int);x,y:=i&6,(i>>1)&6+1;left,right:=&p[x],&p[y];*left=12;*right=30;return p[x]+p[y]"},
+		{"unequal strides", "p:=new([16]int);j,k:=i&3,(i>>2)&3;x,y:=4*j,1+(k<<1);set(&p[x],&p[y]);return p[x]+p[y]"},
+		{"reverse stride", "p:=new([16]int);j,k:=i&3,(i>>2)&3;x,y:=3*j,10-3*k;set(&p[x],&p[y]);return p[x]+p[y]"},
+		{"constant in gap", "p:=new([16]int);j:=i&3;set(&p[3],&p[2*j]);return p[3]+p[2*j]"},
+		{"stack stride", "var p [8]int;x,y:=(i&3)*2,(i&3)*2+1;set(&p[x],&p[y]);return p[x]+p[y]"},
+		{"pointer fields", "p:=new([4]record);j,k:=i&3,(i>>2)&3;q:=p;p[j].a=12;q[k].b=30;return p[j].a+p[k].b"},
+		{"record addresses", "p:=new([4]record);j,k:=i&3,(i>>2)&3;left,right:=&p[j].a,&p[k].b;*left=12;*right=30;return p[j].a+p[k].b"},
+		{"nested padded fields", "p:=new([4]padded);j,k:=i&3,(i>>2)&3;set(&p[j].inner.a,&p[k].inner.b);return p[j].inner.a+p[k].inner.b"},
+		{"projected copies", "p:=new([4]record);q,r:=p,p;j,k:=i&3,(i>>2)&3;a:=&q[j].a;b:=&r[k].b;*a=12;*b=30;return p[j].a+p[k].b"},
+		{"strided fields", "p:=new([8]record);j,k:=i&3,(i>>2)&3;set(&p[j*2].a,&p[2*k+1].a);return p[j*2].a+p[2*k+1].a"},
+		{"loop stride", "p:=new([8]int);q:=p;for j:=range 4{p[2*j]=12;q[2*j+1]=30};return p[6]+p[7]"},
+		{"stride in field", "p:=new(struct{pad int;v [8]int});q:=&p.v;j:=i&3;p.v[2*j]=12;q[2*j+1]=30;return p.v[2*j]+p.v[2*j+1]"},
 		{"halves", "p:=new([4]int);q:=p;p[i&1]=12;q[2+(i&1)]=30;return p[i&1]+p[2+(i&1)]"},
 		{"named", "p:=new([4]int);x,y:=i&1,2+(i&1);a,b:=p,p;a[x]=12;b[y]=30;return p[x]+p[y]"},
 		{"copied index", "p:=new([4]int);x:=i&1;y:=2+(i&1);k:=y;q:=p;p[x]=12;r:=q;r[k]=30;return p[x]+p[y]"},
@@ -73,6 +88,18 @@ func TestArrayLoan(t *testing.T) {
 
 func TestArrayLoanReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"intersecting strides", "p:=new([16]int);j,k:=i&3,(i>>2)&3;set(&p[2*j],&p[3*k+1])"},
+		{"stride hits fixed cell", "p:=new([16]int);j:=i&3;set(&p[6],&p[2*j])"},
+		{"stride becomes odd", "p:=new([8]int);x:=2*(i&3);if i==0{x=3};set(&p[x],&p[3])"},
+		{"stride truncated", "p:=new([256]int);x:=uint8(i&3);set(&p[uint8(255)+x*3],&p[2])"},
+		{"reused field", "p:=new([4]record);j,k:=i&3,(i>>2)&3;set(&p[j].a,&p[k].a)"},
+		{"shared record cell", "p:=new([8]record);q:=p;j,k:=i&3,(i>>2)&3;p[j*2].a=12;q[2+k*2].a=30;println(p[0].a)"},
+		{"copied record cell", "p:=new([4]record);q,r:=p,p;j,k:=i&3,(i>>2)&3;a:=&q[j].a;b:=&r[k].a;*a=12;*b=30;println(p[0].a)"},
+		{"whole record", "p:=new([4]record);j:=i&3;a:=&p[j].a;p[2]=record{};*a=12;println(p[0].a)"},
+		{"later use of field", "p:=new([4]record);q:=p;j,k:=i&3,(i>>2)&3;p[j].a=12;q[k].b=30;println(q[j].a,p[k].b)"},
+		{"hidden field read", "p:=new([4]record);q:=p;j:=i&3;p[j].a=1;q[q[j].a&3].b++;println(p[0].a)"},
+		{"address captured by call", "p:=new([4]record);j:=i&3;q:=p;a:=&q[j].a;p[0].a++;set(a,&p[1].b);println(p[0].a)"},
+		{"element owner sent", "p:=new([8]int);j:=i&3;a,b:=&p[2*j],&p[2*j+1];c:=make(chan *[8]int,1);c<-p;*a=12;*b=30;println((<-c)[0])"},
 		{"one shared cell", "p:=new([4]int);q:=p;p[i&1]++;q[1+(i&1)]++;println(p[0])"},
 		{"later read", "p:=new([4]int);q:=p;p[i&1]++;q[2+(i&1)]++;println(q[i&1],p[0])"},
 		{"nested operand", "p:=new([4]int);q:=p;p[0]=1;q[2+(q[0]&1)]++;println(p[0])"},

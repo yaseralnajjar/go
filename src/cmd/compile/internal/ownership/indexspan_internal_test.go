@@ -41,10 +41,20 @@ func checkIndexArithmetic[T int8 | uint8 | int64 | uint64](t *testing.T, pkg *ty
 	facts := make(indexIntervals)
 	inputs := func(name *ir.Name, lo, hi T) [3]T {
 		lo, hi = min(lo, hi), max(lo, hi)
+		mid := lo + T((uint64(hi)-uint64(lo))/2)
 		if lo >= 0 {
-			facts.set(name, uint64(lo), uint64(hi))
+			r := interval(uint64(lo), uint64(hi))
+			// Exercise sparse inputs as well as dense ones. Round
+			// the last input down to the last reachable value.
+			if r.lo < r.hi {
+				r.step = 1 + (r.lo^r.hi)%(r.hi-r.lo)
+				r.hi -= (r.hi - r.lo) % r.step
+				hi = T(r.hi)
+				mid = T(r.lo + (r.hi-r.lo)/r.step/2*r.step)
+			}
+			facts.set(name, r)
 		}
-		return [3]T{lo, lo + T((uint64(hi)-uint64(lo))/2), hi}
+		return [3]T{lo, mid, hi}
 	}
 	left, right := inputs(x, T(a), T(b)), inputs(y, T(c), T(d))
 	for _, op := range []ir.Op{ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH, ir.OAND} {
@@ -54,7 +64,7 @@ func checkIndexArithmetic[T int8 | uint8 | int64 | uint64](t *testing.T, pkg *ty
 		}
 		expr := ir.NewBinaryExpr(pos, op, x, rhs)
 		expr.SetType(typ)
-		lo, hi := facts.span(expr)
+		r := facts.interval(expr)
 		for _, m := range left {
 			for _, n := range right {
 				var v T
@@ -82,15 +92,15 @@ func checkIndexArithmetic[T int8 | uint8 | int64 | uint64](t *testing.T, pkg *ty
 				case ir.OAND:
 					v = m & n
 				}
-				if uint64(v) < lo || uint64(v) > hi {
-					t.Fatalf("%v %v on %v and %v yields %d outside [%d,%d]", typ, op, left, right, v, lo, hi)
+				if !containsIndex(r, uint64(v)) {
+					t.Fatalf("%v %v on %v and %v yields %d outside %+v", typ, op, left, right, v, r)
 				}
 			}
 		}
 	}
 	for _, to := range []types.Kind{types.TINT8, types.TUINT8, types.TINT64, types.TUINT64} {
 		conv := ir.NewConvExpr(pos, ir.OCONV, types.Types[to], x)
-		lo, hi := facts.span(conv)
+		r := facts.interval(conv)
 		for _, m := range left {
 			var got uint64
 			switch to {
@@ -103,8 +113,8 @@ func checkIndexArithmetic[T int8 | uint8 | int64 | uint64](t *testing.T, pkg *ty
 			case types.TUINT64:
 				got = uint64(m)
 			}
-			if got < lo || got > hi {
-				t.Fatalf("%v to %v on %v yields %d outside [%d,%d]", typ, to, left, got, lo, hi)
+			if !containsIndex(r, got) {
+				t.Fatalf("%v to %v on %v yields %d outside %+v", typ, to, left, got, r)
 			}
 		}
 	}
@@ -120,4 +130,11 @@ func TestIndexLiteralBounds(t *testing.T) {
 			t.Fatalf("literal %d: unexpected interval [%d,%d]", v, lo, hi)
 		}
 	}
+}
+
+func containsIndex(r indexInterval, v uint64) bool {
+	if r.lo == r.hi {
+		return r.step == 0 && v == r.lo
+	}
+	return r.step > 0 && r.lo <= v && v <= r.hi && (r.hi-r.lo)%r.step == 0 && (v-r.lo)%r.step == 0
 }

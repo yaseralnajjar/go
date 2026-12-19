@@ -641,3 +641,59 @@ func main(){
 		})
 	}
 }
+
+// The second index has a known parity and bound, but computing it
+// can still panic. Keep the owner live until both writes finish.
+func TestArrayLoanStrideRecovery(t *testing.T) {
+	for _, index := range []string{"7>>i", "7/(i+1)", "lookup(i)"} {
+		t.Run(index, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func lookup(i int)int{var a [2]int;return a[-2*i]}
+func run(i int)int{
+ p:=leaf.New(1)
+ q:=p
+ j:=2*(i&1023)
+ p[j]=12
+ k:=2*((`+index+`)&1023)+1
+ q[k]=30
+ return p[j]+p[k]
+}
+func main(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ if run(0)==42{run(-1)}
+}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, "1 -1 2 -2 write")
+		})
+	}
+}
+
+func TestArrayLoanStrideHandoff(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func worker(c chan *leaf.Page){
+ p:=<-c
+ for i:=range 1024{
+  a,b:=&p[2*i],&p[2047-2*i]
+  *a+=2
+  *b+=8
+ }
+ c<-p
+}
+func main(){
+ c:=make(chan *leaf.Page)
+ go worker(c)
+ p:=leaf.New(1)
+ a,b:=p,p
+ for i:=range 1024{a[2*i]=12;b[2*i+1]=20}
+ c<-p
+ result:=<-c
+ println(result[0]+result[2047],result[1023]+result[1024])
+}`)
+	checkProfiles(t, dir, "42 42\n")
+}

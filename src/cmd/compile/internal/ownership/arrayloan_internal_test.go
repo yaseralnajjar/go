@@ -165,7 +165,7 @@ func FuzzArrayLoanRanges(f *testing.F) {
 				if idx.Bounded() {
 					t.Fatalf("%v: removed bounds check for %d of %d", typ, k, length)
 				}
-			} else if l.hi >= 0 && (l.lo > k*4 || l.hi < (k+1)*4) {
+			} else if !l.overlaps(loan{lo: k * 4, hi: (k + 1) * 4}) {
 				t.Fatalf("%v: element %d outside [%d,%d)", typ, k, l.lo, l.hi)
 			}
 		}
@@ -220,4 +220,53 @@ func TestArrayLoanDeclaration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Compare against an independent enumeration of the bytes touched by
+// each projection. The arithmetic check is allowed to retain a conflict
+// between finite progressions whose first intersection lies past an end.
+func FuzzStridedLoans(f *testing.F) {
+	f.Add(uint32(0x07070800), uint32(0x07070804), uint64(0))
+	f.Add(uint32(0x03010610), uint32(0x02020416), uint64(1<<63-1))
+	f.Add(uint32(0x00010100), uint32(0x03010200), uint64(1<<62))
+	f.Fuzz(func(t *testing.T, a, b uint32, offset uint64) {
+		base := int64(offset % (1<<63 - 8192))
+		parts := func(v uint32) (loan, []int64) {
+			start := base + int64(v&255)
+			stride := int64(1 + (v>>8)&255)
+			width := 1 + int64(v>>16&255)%stride
+			count := int64(1 + (v>>24)&15)
+			l := loan{lo: start, hi: start + (count-1)*stride + width}
+			if count > 1 {
+				l.ranged = true
+				l.stride = uint32(stride)
+				l.width = uint16(width)
+			}
+			var bytes []int64
+			for k := range count {
+				for i := range width {
+					bytes = append(bytes, start+k*stride+i)
+				}
+			}
+			return l, bytes
+		}
+		x, left := parts(a)
+		y, right := parts(b)
+		if x.overlaps(y) != y.overlaps(x) {
+			t.Fatalf("asymmetric overlap for %+v and %+v", x, y)
+		}
+		if x.overlaps(y) {
+			return
+		}
+		for i, j := 0, 0; i < len(left) && j < len(right); {
+			switch {
+			case left[i] < right[j]:
+				i++
+			case left[i] > right[j]:
+				j++
+			default:
+				t.Fatalf("missed shared byte %d of %+v and %+v", left[i], x, y)
+			}
+		}
+	})
 }
