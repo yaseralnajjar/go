@@ -548,7 +548,7 @@ func borrowSource(v ir.Node) loan {
 	// fixed address. It needs the same conflict check as an OADDR,
 	// including on each incoming edge of a selection.
 	if fn := fieldGetter(v); fn != nil {
-		return fieldResultLoan(v.(*ir.CallExpr), fn)
+		return fieldResultLoan(v.(*ir.CallExpr), nil)
 	}
 	if idx, ok := v.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX && idx.RType == nil && len(idx.Init()) == 0 {
 		if s, ok := idx.X.(*ir.Name); ok && pointerSlice(s.Type()) && !s.IsClosureVar() {

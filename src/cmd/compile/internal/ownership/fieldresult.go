@@ -16,25 +16,26 @@ import (
 // Rebuild the graph after lowering without using any local summaries.
 func fieldResults(pkg *ir.Package, funcs []*ir.Func) map[*ir.Func]uint64 {
 	offsets := make(map[*ir.Func]uint64)
-	// An edge selects a subobject within another getter's result.
-	// Until the callee is proven its offset is relative to that result.
-	type edge struct {
-		caller *ir.Func
-		result *types.Type
-		suffix uint64
+	// A returned expression can compose several getters. Its offset
+	// is the sum of their offsets and the final selector. Publish it
+	// only after every call has been proved in its own input layout.
+	type pending struct {
+		fn      *ir.Func
+		offset  uint64
+		missing int
 	}
-	resolve := func(e edge, offset uint64) bool {
-		// Check both the intermediate and final subobjects in the
-		// caller's layout, including at generic shape boundaries.
-		sig := e.caller.Type()
-		base := sig.Param(firstDataParam(e.caller)).Type.Elem()
-		if !validFieldOffset(base, e.result, offset) || !fieldResultLayout(e.caller, offset+e.suffix) {
-			return false
-		}
-		offsets[e.caller] = offset + e.suffix
-		return true
+	type edge struct {
+		caller *pending
+		step   fieldStep
 	}
 	callers := make(map[*ir.Func][]edge)
+	var work []*ir.Func
+	resolve := func(c *pending) {
+		if c.missing == 0 && fieldResultLayout(c.fn, c.offset) {
+			offsets[c.fn] = c.offset
+			work = append(work, c.fn)
+		}
+	}
 	for _, fn := range funcs {
 		p, result := fieldReturn(fn)
 		if p == nil {
@@ -46,36 +47,37 @@ func fieldResults(pkg *ir.Package, funcs []*ir.Func) map[*ir.Func]uint64 {
 		}
 		if call == nil {
 			offsets[fn] = suffix
+			work = append(work, fn)
 			continue
 		}
-		target := directTarget(call)
-		if target == nil || !fieldResultSignature(target) || fieldArgument(call, target) != p {
+		root, steps := fieldChain(call, make([]fieldStep, 0, 1))
+		if root != p {
 			continue
 		}
-		e := edge{fn, call.Type().Elem(), suffix}
-		if target.Sym().Pkg == types.LocalPkg || !exportableGetter(target) {
-			callers[target] = append(callers[target], e)
-			continue
+		c := &pending{fn: fn, offset: suffix, missing: len(steps)}
+		for _, step := range steps {
+			target := step.fn
+			if target.Sym().Pkg == types.LocalPkg || !exportableGetter(target) {
+				callers[target] = append(callers[target], edge{c, step})
+				continue
+			}
+			fact := pkg.OwnershipSummaries[target]
+			if target.Sym().Pkg.Direct && step.valid(fact) {
+				c.offset += fact.FieldOffset
+				c.missing--
+			}
 		}
-		fact := pkg.OwnershipSummaries[target]
-		if target.Sym().Pkg.Direct && fact.Result == fieldResult && validFieldResult(target, fact) {
-			resolve(e, fact.FieldOffset)
-		}
+		resolve(c)
 	}
-	if len(callers) == 0 {
-		return offsets
-	}
-	// Every caller has exactly one edge. A work list keeps the cost
-	// linear even when the wrappers occur in reverse dependency order.
-	var work []*ir.Func
-	for fn := range offsets {
-		work = append(work, fn)
-	}
+	// Visit each dependency once. A missing proof or a cycle leaves
+	// at least one outstanding edge, regardless of declaration order.
 	for i := 0; i < len(work); i++ {
 		fn := work[i]
 		for _, e := range callers[fn] {
-			if resolve(e, offsets[fn]) {
-				work = append(work, e.caller)
+			if e.step.matches(offsets[fn]) {
+				e.caller.offset += offsets[fn]
+				e.caller.missing--
+				resolve(e.caller)
 			}
 		}
 	}
@@ -225,43 +227,81 @@ func fieldGetter(v ir.Node) *ir.Func {
 	return nil
 }
 
-// Inference and checking both require a direct call on a named owner.
-func fieldArgument(call *ir.CallExpr, fn *ir.Func) *ir.Name {
-	i := firstDataParam(fn)
-	if len(call.Args) != i+1 || call.IsDDD || call.GoDefer || call.RType != nil || call.DeferAt != nil ||
-		len(call.KeepAlive) != 0 || len(call.Init()) != 0 || call.Fun != fn.Nname {
-		return nil
-	}
-	p, ok := call.Args[i].(*ir.Name)
-	if !ok || p.IsClosureVar() || p.Addrtaken() || !types.Identical(p.Type(), fn.Type().Param(i).Type) ||
-		!types.Identical(call.Type(), fn.Type().Result(0).Type) {
-		return nil
-	}
-	if fn.Type().HasShape() {
-		if p.Curfn == nil || !fieldTypes(p.Type(), call.Type()) || !(&checker{fn: p.Curfn}).dictionaryArg(call, fn, call.Args[0]) {
-			return nil
+// A fieldStep projects a fixed subobject from its only data argument.
+type fieldStep struct {
+	call *ir.CallExpr
+	fn   *ir.Func
+}
+
+// Trace only direct, effect-free address calculations. A call in the
+// chain still needs its own proof. Neither a pointer-producing factory
+// nor a relay is a getter merely because the result types line up.
+func fieldChain(call *ir.CallExpr, steps []fieldStep) (*ir.Name, []fieldStep) {
+	for {
+		fn := directTarget(call)
+		if fn == nil || !fieldResultSignature(fn) || call.Fun != fn.Nname || call.IsDDD ||
+			call.GoDefer || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Init()) != 0 {
+			return nil, nil
+		}
+		i := firstDataParam(fn)
+		if len(call.Args) != i+1 || !types.Identical(call.Args[i].Type(), fn.Type().Param(i).Type) ||
+			!types.Identical(call.Type(), fn.Type().Result(0).Type) {
+			return nil, nil
+		}
+		steps = append(steps, fieldStep{call, fn})
+		switch x := call.Args[i].(type) {
+		case *ir.CallExpr:
+			call = x
+		case *ir.Name:
+			if x.IsClosureVar() || x.Addrtaken() {
+				return nil, nil
+			}
+			// A reshaped result has its concrete type at the call.
+			// Validate the dictionary in the enclosing function and
+			// check that concrete layout when applying the offset.
+			for _, s := range steps {
+				if s.fn.Type().HasShape() && (x.Curfn == nil || !fieldTypes(s.call.Args[1].Type(), s.call.Type()) ||
+					!(&checker{fn: x.Curfn}).dictionaryArg(s.call, s.fn, s.call.Args[0])) {
+					return nil, nil
+				}
+			}
+			return x, steps
+		default:
+			return nil, nil
 		}
 	}
-	return p
+}
+
+// Check each concrete layout even when several instantiations share a
+// shape. Each offset fits within the previous subobject, so the sum
+// cannot exceed the size of the original object.
+func (s fieldStep) matches(offset uint64) bool {
+	arg := s.call.Args[firstDataParam(s.fn)]
+	return validFieldOffset(arg.Type().Elem(), s.call.Type().Elem(), offset)
+}
+
+func (s fieldStep) valid(fact ir.OwnershipSummary) bool {
+	return fact.Result == fieldResult && validFieldResult(s.fn, fact) && s.matches(fact.FieldOffset)
 }
 
 // Keeping this separate from relaySource prevents a projected pointer
 // from acquiring the right to move or release the containing object.
-func fieldResultLoan(call *ir.CallExpr, fn *ir.Func) loan {
-	p := fieldArgument(call, fn)
+func fieldResultLoan(call *ir.CallExpr, c *checker) loan {
+	p, steps := fieldChain(call, make([]fieldStep, 0, 1))
 	if p == nil {
 		return loan{}
 	}
-	fact := typecheck.Target.OwnershipSummaries[fn]
-	if !validFieldResult(fn, fact) {
-		return loan{}
+	var start int64
+	for _, s := range steps {
+		if c != nil && !c.functions[s.fn] && (!exportableGetter(s.fn) || !s.fn.Sym().Pkg.Direct) {
+			return loan{}
+		}
+		fact := typecheck.Target.OwnershipSummaries[s.fn]
+		if !s.valid(fact) {
+			return loan{}
+		}
+		start += int64(fact.FieldOffset)
 	}
-	// A shape describes a family of instantiations. Check the offset
-	// again in the caller's actual type before lending the field.
-	if fn.Type().HasShape() && !validFieldOffset(p.Type().Elem(), call.Type().Elem(), fact.FieldOffset) {
-		return loan{}
-	}
-	start := int64(fact.FieldOffset)
 	return loan{root: p, lo: start, hi: start + call.Type().Elem().Size(), viaRelay: true}
 }
 
@@ -269,9 +309,9 @@ func fieldResultLoan(call *ir.CallExpr, fn *ir.Func) loan {
 // The getter itself only computes an address. Preserve the original
 // root so writes and argument effects flow through it just as they
 // would through an explicit field projection.
-func (c *checker) fieldBorrow(call *ir.CallExpr, fn *ir.Func) loan {
-	l := fieldResultLoan(call, fn)
-	if !c.functions[fn] && (!exportableGetter(fn) || !fn.Sym().Pkg.Direct) || l.root == nil || l.root.Curfn != c.fn || c.borrowRoots[l.root] != nil {
+func (c *checker) fieldBorrow(call *ir.CallExpr) loan {
+	l := fieldResultLoan(call, c)
+	if l.root == nil || l.root.Curfn != c.fn || c.borrowRoots[l.root] != nil {
 		reject(call, "returned field requires a direct call on a named owner or parameter")
 		return loan{}
 	}

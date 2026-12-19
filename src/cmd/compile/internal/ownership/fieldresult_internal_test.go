@@ -257,3 +257,71 @@ func FuzzFieldResultComposition(f *testing.F) {
 		}
 	})
 }
+
+// Even when their sum happens to name a real word, two offsets need
+// separate proofs. The inner address must be the start of a whole row.
+func FuzzFieldResultChain(f *testing.F) {
+	initReleaseTestTypes()
+	old := types.LocalPkg
+	types.LocalPkg = types.NewPkg("test.fieldchain", "fieldchain")
+	f.Cleanup(func() { types.LocalPkg = old })
+	leaf := types.NewPkg("test.fieldchain.leaf", "leaf")
+	leaf.Direct = true
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	row := types.NewArray(word, 3)
+	matrix := types.NewArray(row, 4)
+	types.CalcSize(matrix)
+	getter := func(pkg *types.Pkg, name string, in, out *types.Type) *ir.Func {
+		p := types.NewField(pos, pkg.Lookup("p"), types.NewPtr(in))
+		result := types.NewField(pos, nil, types.NewPtr(out))
+		return ir.NewFunc(pos, pos, pkg.Lookup(name), types.NewSignature(nil, []*types.Field{p}, []*types.Field{result}))
+	}
+	rows := getter(leaf, "Rows", matrix, row)
+	col := getter(leaf, "Col", row, word)
+	caller := getter(types.LocalPkg, "Pick", matrix, word)
+	caller.DeclareParams(true)
+	call := func(fn *ir.Func, arg ir.Node) *ir.CallExpr {
+		c := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{arg})
+		c.SetType(fn.Type().Result(0).Type)
+		return c
+	}
+	for _, a := range []uint64{0, 8, 24, 72, 96, ^uint64(0)} {
+		for _, b := range []uint64{0, 1, 8, 16, 24, ^uint64(0)} {
+			f.Add(a, b, uint8(0))
+		}
+	}
+	for bit := range 8 {
+		f.Add(uint64(24), uint64(8), uint8(1)<<bit)
+	}
+	f.Fuzz(func(t *testing.T, a, b uint64, flags uint8) {
+		inner := call(rows, caller.Dcl[0])
+		outer := call(col, inner)
+		caller.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{outer})}
+		for i, c := range []*ir.CallExpr{inner, outer} {
+			bits := flags >> (4 * i)
+			if bits&1 != 0 {
+				c.SetInit(ir.Nodes{ir.NewReturnStmt(pos, nil)})
+			}
+			if bits&2 != 0 {
+				c.RType = caller.Dcl[0]
+			}
+			if bits&4 != 0 {
+				c.KeepAlive = []*ir.Name{caller.Dcl[0]}
+			}
+			if bits&8 != 0 {
+				c.GoDefer = true
+			}
+		}
+		facts := map[*ir.Func]ir.OwnershipSummary{
+			rows:   {Result: fieldResult, FieldOffset: a},
+			col:    {Result: fieldResult, FieldOffset: b},
+			caller: {Result: fieldResult, FieldOffset: 0},
+		}
+		got, ok := fieldResults(&ir.Package{OwnershipSummaries: facts}, []*ir.Func{caller})[caller]
+		want := flags == 0 && a%24 == 0 && a < 96 && b%8 == 0 && b < 24
+		if ok != want || ok && got != a+b {
+			t.Fatalf("offsets %d, %d flags %02x: got (%d, %v), want valid %v", a, b, flags, got, ok, want)
+		}
+	})
+}

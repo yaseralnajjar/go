@@ -749,7 +749,7 @@ func (c *checker) borrowAt(a, at ir.Node) loan {
 	switch n := a.(type) {
 	case *ir.CallExpr:
 		if fn := fieldGetter(n); fn != nil {
-			return c.fieldBorrow(n, fn)
+			return c.fieldBorrow(n)
 		}
 		if relaySource(n) != nil {
 			return c.call(n, false)

@@ -25,6 +25,7 @@ func PageOf(n int)*Page{
 //go:noinline
 func Last(p *Page)*int{return &p[1023].B}
 func PairAtEnd(p *Page)*Pair{return &p[1023]}
+func Right(p *Pair)*int{return &p.B}
 //go:noinline
 func Start(p *Page)*int{return &p[0].A}
 type Block[T any] [2048]T
@@ -44,6 +45,13 @@ func Forward[T any](p *Block[T])*T{return End(p)}
  r:=leaf.Start(p)
  if n+*r==42{println("pass")}
 }`, "1 2 -1 write -2", 2},
+		{"nested defer", `func report(q *int){if *q==42{println("pass")}}
+func main(){
+ p:=leaf.PageOf(42)
+ defer report(leaf.Right(leaf.PairAtEnd(p)))
+ p=leaf.PageOf(1)
+ p[1023].B++
+}`, "1 2 write -1 -2", 2},
 		{"composed panic", `func tail(p *leaf.Page)*int{return &leaf.PairAtEnd(p).B}
 func report(a *int){if *a==42{println("pass")}}
 func main(){

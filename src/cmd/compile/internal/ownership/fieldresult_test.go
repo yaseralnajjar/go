@@ -443,3 +443,62 @@ func TestFieldResultOwners(t *testing.T) {
 		})
 	}
 }
+
+// Projecting through several calls must preserve the original root and
+// borrow just the final field. End exports a composed offset from the middle package.
+func TestFieldResultChainCalls(t *testing.T) {
+	const leaf = `package leaf
+type Block[T any] struct { N int; Values [3][2]T }
+func Values[T any](p *Block[T]) *[3][2]T { return &p.Values }
+func Row[T any](p *[3][2]T) *[2]T { return &p[2] }
+func Tail[T any](p *[2]T) *T { return &p[1] }
+func Head[T any](p *[2]T) *T { return &p[0] }
+`
+	const middle = `package middle
+import "example.org/check/leaf"
+type Score int
+func End(p *leaf.Block[Score]) *Score { return leaf.Tail(leaf.Row(leaf.Values(p))) }
+`
+	const main = `package main
+import (
+ "example.org/check/leaf"
+ "example.org/check/middle"
+)
+type Block = leaf.Block[middle.Score]
+func add(a,b *middle.Score){*a+=*b}
+func tail[T any](p *leaf.Block[T]) *T {return leaf.Tail(leaf.Row(leaf.Values(p)))}
+func main(){
+ p:=new(Block)
+ p.Values[2][1]=40
+ p.Values[2][0]=2
+`
+	for _, tc := range []struct {
+		name, body string
+		reject     bool
+	}{
+		{"disjoint", "a:=middle.End(p);b:=leaf.Head(leaf.Row(leaf.Values(p)));add(a,b);println(*a)", false},
+		{"reverse", "a:=leaf.Head(leaf.Row(leaf.Values(p)));b:=middle.End(p);add(b,a);println(*b)", false},
+		{"direct", "add(leaf.Tail(leaf.Row(leaf.Values(p))),leaf.Head(leaf.Row(leaf.Values(p))));println(*middle.End(p))", false},
+		{"generic", "a:=tail(p);p.Values[2][0]++;*a+=2;println(*a)", false},
+		{"replace after last use", "a:=leaf.Tail(leaf.Row(leaf.Values(p)));x:=*a;p=new(Block);p.N=2;println(int(x)+p.N)", false},
+		{"overlap", "a:=middle.End(p);b:=leaf.Tail(leaf.Row(leaf.Values(p)));add(a,b);println(*a)", true},
+		{"enclosing write", "a:=leaf.Tail(leaf.Row(leaf.Values(p)));p.Values[2]=[2]middle.Score{};println(*a)", true},
+		{"direct alias", "add(leaf.Tail(leaf.Row(leaf.Values(p))),middle.End(p))", true},
+		{"replace", "a:=leaf.Tail(leaf.Row(leaf.Values(p)));p=new(Block);println(*a,p.N)", true},
+		{"move", "a:=leaf.Tail(leaf.Row(leaf.Values(p)));c:=make(chan *Block,1);c<-p;println(*a)", true},
+		{"publish", "c:=make(chan *middle.Score,1);c<-leaf.Head(leaf.Row(leaf.Values(p)))", true},
+		{"temporary", "a:=leaf.Head(leaf.Row(leaf.Values(new(Block))));println(*a)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "leaf/leaf.go", leaf)
+			write(t, d, "middle/middle.go", middle)
+			write(t, d, "main.go", main+tc.body+"\n}")
+			if tc.reject {
+				rejectProfiles(t, d)
+			} else {
+				checkProfiles(t, d, "42\n")
+			}
+		})
+	}
+}

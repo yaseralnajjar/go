@@ -35,8 +35,9 @@ type flowAccess struct {
 type callReads func(*ir.CallExpr, *ir.Name) bool
 
 type flowGraph struct {
-	walk  nodeWalk
-	point *flowPoint // current destination of the operand walk
+	walk   nodeWalk
+	point  *flowPoint   // current destination of the operand walk
+	getter *ir.CallExpr // outermost call in a chain of field getters
 
 	keys         entryKeys                   // optional, for independent map entries
 	arrayIndices indexIntervals              // immutable subscripts for pointer reborrows
@@ -143,13 +144,6 @@ func (g *flowGraph) access(p *flowPoint, use flowAccess) {
 
 func (p *flowPoint) accessedPlace(x *ir.Name, parent ir.Node) loan {
 	l := whole(x)
-	// A verified getter only forms the returned address. Keep the
-	// access narrow when another field is borrowed across the call.
-	if fn := fieldGetter(parent); fn != nil {
-		if r := fieldResultLoan(parent.(*ir.CallExpr), fn); r.root == x {
-			return r
-		}
-	}
 	// Record the base separately so the traversal still visits every
 	// operation in a nonconstant index, including reads through aliases.
 	if idx, ok := parent.(*ir.IndexExpr); ok && idx.X == x && idx.Op() == ir.OINDEX && idx.RType == nil && view(x.Type()) {
@@ -230,6 +224,11 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 	if x, ok := n.(*ir.Name); ok {
 		if _, tracked := g.uses[x]; tracked {
 			use := flowAccess{loan: p.accessedPlace(x, parent), fields: receiverAccess(x, parent), read: scalarRead(parent, grand)}
+			if g.getter != nil && fieldGetter(parent) != nil {
+				if l := fieldResultLoan(g.getter, nil); l.root == x {
+					use.loan = l
+				}
+			}
 			if parent != nil && parent.Op() == ir.OLEN && x.Type().IsMap() {
 				use.read = true
 			}
@@ -254,6 +253,15 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 			}
 		}
 		return false
+	}
+	// Forming each intermediate address does not read the enclosing
+	// object. Record only the final subobject, but still visit every
+	// operand, including dictionary arguments.
+	if g.getter == nil && fieldGetter(n) != nil {
+		g.getter = n.(*ir.CallExpr)
+		stop := g.walk.children(n)
+		g.getter = nil
+		return stop
 	}
 	// A fixed projection contains exactly one name and no
 	// hidden effects. Unknown indices require the full operand walk.

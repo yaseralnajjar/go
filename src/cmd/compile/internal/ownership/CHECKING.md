@@ -172,6 +172,10 @@ func Last(r *Row[int]) *int { return right(r) }
 
 A generic declaration alone proves no offset. Each package checks the instantiated body, including the generated adapter and hidden dictionary arguments. The offset must name a field of the result type in the caller's layout. In this example on amd64, `Right` starts at byte 16 for `Row[int]` and byte 2 for `Row[byte]`. A concrete function like `Last` can export its checked offset. An importer cannot supply a proof for a shared generic body. Pointer-bearing rows, dynamic indices, arbitrary bodies and cycles without a known source are outside this rule.
 
+Direct getters can also be nested. In `col(row(cells(p)))`, each call must return a fixed part of its input. The compiler checks each offset against the corresponding input type before combining the offsets. A valid final address alone would be insufficient. For example, an offset beyond the end of one row could select a real cell of the next row.
+
+Only the final cell is borrowed. A disjoint cell in the same row remains available. Replacing the whole row with the loan still live conflicts. If a defer retains the cell, the original allocation must survive through that call even if the variable is reassigned. The [cross-package tests](fieldresult_test.go) exercise generic getters and the [archive tests](importrelay_test.go) change an inner getter without changing its signature.
+
 Two direct getters can supply separate arguments of the same call. Forming an address only borrows its field. The usual overlap and write checks apply to the resulting arguments. A sibling computation that could access the root while arguments are being evaluated still requires a separate proof.
 
 A [two-package example](fieldresult_test.go) splits a local generic box into two owning fields. Each field owns a block. Borrowing a block element keeps that block live. Its last use can precede a move, replacement or channel send of the block. This relies on splitting the box into local variables. It does not describe an arbitrary graph of heap objects.
