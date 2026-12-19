@@ -967,9 +967,9 @@ func local() int {
 }
 ```
 
-The [storage pass](keyaddress.go) follows direct calls and imported escape information to place a named allocation on the ownership heap when it needs a stable address. A checked factory returning a fresh pointer can also supply the owner. The [lifetime check](mapkeyaudit.go) verifies that the table and its keys are live at each access. It checks release order across branches, loop edges and exits, then repeats the check after ordering. The checker rejects moved or reassigned owners and stores of local pointers in a caller's table.
+The [storage pass](keyaddress.go) follows direct calls and imported escape information to place a named allocation on the ownership heap when it needs a stable address. A checked factory returning a fresh pointer can also supply the owner. The [lifetime check](mapkeyaudit.go) verifies that the table and its keys are live at each access. It checks release order across branches, loop edges and exits, then repeats the check after ordering. The checker rejects moved or reassigned owners.
 
-A key may have a shorter lifetime than a local table. For example, the next iteration can safely reuse the address of `p` here.
+A key may have a shorter lifetime than its table. For example, the next iteration can safely reuse the address of `p` here.
 
 ```go
 func sum(n int) int {
@@ -986,6 +986,8 @@ func sum(n int) int {
 ```
 
 The [removal check](keyremoval.go) walks back from every release of `p`. Each path to a possible insertion must first cross a deletion of that key from the same table or a clear of the table. A later insertion creates a new obligation. A return, panic or loop exit that can bypass removal makes the store invalid. A lookup alone never extends the lifetime. See the [local key examples](mapkeylocal_test.go), [cleanup tests](mapkeyaudit_test.go) and [iteration tests](keyremoval_test.go).
+
+The same proof applies when a helper inserts a fresh local key in a [borrowed table](keyborrow_test.go). The caller keeps the table live across the call. The helper must remove its local key on every path to release, including any [exceptional exit](keyborrow_linux_amd64_test.go). It may clear the table explicitly, with the usual observable effects on the caller's other entries. The compiler never inserts a deletion or clear to make a borrow safe.
 
 The pointee must have positive size and contain no pointers. The value must fit the copyable map representation. Range can count entries and copy values. It cannot materialize pointer keys. The owner can delete entries or clear the table, including with a loop that only deletes every key.
 

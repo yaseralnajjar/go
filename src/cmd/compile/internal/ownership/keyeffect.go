@@ -16,9 +16,9 @@ type keyStore struct {
 }
 
 // A key stored by a helper can outlive the helper. Substitute the actual key
-// at each call until reaching the function owning the table. There
-// the key must outlive the table, just as for a local
-// insertion. A helper may query with shorter-lived pointers.
+// at each call until reaching the owner of the key or table. A local
+// key in a borrowed table must be removed before its owner expires.
+// A parameter stored in a local table already lives long enough.
 func recordKeyEffects(pkg *ir.Package, checked []*ir.Func, stores []keyStore) {
 	if len(stores) == 0 && len(pkg.OwnershipMapArgs) == 0 {
 		return
@@ -65,7 +65,7 @@ func recordKeyEffects(pkg *ir.Package, checked []*ir.Func, stores []keyStore) {
 			if recordLocalKey(pkg, m, key, true) {
 				return
 			}
-			reject(key, "retained pointer key must be nil or a stable parameter or local owner that outlives the table")
+			reject(key, "retained pointer key must be nil or a stable parameter or local owner")
 			return
 		}
 		if m.Class == ir.PAUTO || ir.IsNil(key) {
@@ -112,8 +112,9 @@ func recordKeyEffects(pkg *ir.Package, checked []*ir.Func, stores []keyStore) {
 	}
 }
 
-// Re-derive the relation after ordering. The actual key must still
-// outlive a local table, or match an exported dependency for a caller.
+// Re-derive the relation after ordering. A local key must have a
+// lifetime proof. A parameter retained in a caller's table must
+// match an exported dependency.
 func permitsKey(m *ir.Name, key ir.Node) bool {
 	if !borrowedKey(m.Curfn, key) {
 		return verifiedLocalKey(m.Curfn, m, key, true)

@@ -46,7 +46,7 @@ func (c *checker) checkMapKey(table, key ir.Node) {
 	if m, ok := table.(*ir.Name); ok && p != nil && c.live[p] > 0 && recordLocalKey(typecheck.Target, m, p, false) {
 		return
 	}
-	reject(key, "pointer map key requires nil, a stable borrowed parameter or a local owner that outlives the table")
+	reject(key, "pointer map key requires nil, a stable borrowed parameter or a stable local owner")
 }
 
 // ValidPointerMapKey checks the conversion inserted by mapKeyTemp.

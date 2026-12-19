@@ -57,10 +57,10 @@ func (c *checker) fixedLocalKey(arg ir.Node) bool {
 
 // A lookup or deletion needs the address only at the access. An
 // insertion, including one through a helper, extends the obligation
-// through table cleanup. An incoming table can outlive this frame.
+// until the entry or the table is gone.
 func recordLocalKey(pkg *ir.Package, m *ir.Name, key ir.Node, store bool) bool {
 	p, ok := key.(*ir.Name)
-	if !ok || m.Class != ir.PAUTO && (store || m.Class != ir.PPARAM) ||
+	if !ok || m.Class != ir.PAUTO && m.Class != ir.PPARAM ||
 		!identityMap(m.Type()) || !types.Identical(m.Type().Key(), p.Type()) || !localIdentity(m.Curfn, p, true) {
 		return false
 	}
@@ -75,7 +75,7 @@ func recordLocalKey(pkg *ir.Package, m *ir.Name, key ir.Node, store bool) bool {
 func verifiedLocalKey(fn *ir.Func, table, key ir.Node, store bool) bool {
 	m, ok := table.(*ir.Name)
 	p, owner := key.(*ir.Name)
-	if !ok || !owner || m.Curfn != fn || m.Class != ir.PAUTO && (store || m.Class != ir.PPARAM) || m.Addrtaken() || m.IsClosureVar() ||
+	if !ok || !owner || m.Curfn != fn || m.Class != ir.PAUTO && m.Class != ir.PPARAM || m.Addrtaken() || m.IsClosureVar() ||
 		!identityMap(m.Type()) || !localIdentity(fn, p, false) || !types.Identical(m.Type().Key(), p.Type()) {
 		return false
 	}
@@ -134,11 +134,19 @@ func verifyKeyLifetimes(fn *ir.Func, tables map[*ir.Name]*ir.OwnershipMapKeys, m
 			if !ok || !as.Def || as.X != m || as.Y == nil || as.Y.Op() != ir.OMAKEMAP || !types.Identical(as.Y.Type(), m.Type()) {
 				return "invalid local map acquisition"
 			}
+		} else if m.Class == ir.PPARAM {
+			// The caller keeps the table live. Track its uses for the
+			// removal proof, but never push it on the local cleanup stack.
+			if rangeParam(fn, m) < 0 || len(keys.Drops) != 0 {
+				return "invalid borrowed table for a local pointer key"
+			}
+		}
+		if owned || m.Class == ir.PPARAM {
 			g.uses[m] = nil
 		}
 		for p, retained := range keys.Uses {
-			if retained && !owned {
-				return "cannot store a local pointer key in a borrowed or nil map"
+			if retained && typecheck.Target.OwnershipNilMaps[m] {
+				return "cannot store a local pointer key in a nil map"
 			}
 			if !types.Identical(m.Type().Key(), p.Type()) {
 				return "incorrect pointer type for a local map key"
@@ -169,14 +177,14 @@ func verifyKeyLifetimes(fn *ir.Func, tables map[*ir.Name]*ir.OwnershipMapKeys, m
 	}
 	problem := verifyObligations(g.forward, entry, "missing release of a local pointer key or map", func(point *flowPoint, top **ir.Name) string {
 		for _, u := range point.uses {
-			if !live(*top, u.root) {
+			if u.root.Class != ir.PPARAM && !live(*top, u.root) {
 				return "map or local pointer key used outside its lifetime"
 			}
 		}
 		n := g.forward.stmt[point]
 		x := point.def
 		if _, tracked := g.uses[x]; tracked {
-			if _, seen := parent[x]; seen || n != x.Defn {
+			if _, seen := parent[x]; seen || x.Class != ir.PAUTO || n != x.Defn {
 				return "invalid definition of a local pointer key or map"
 			}
 			parent[x] = *top
