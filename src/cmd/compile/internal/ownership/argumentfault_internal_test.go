@@ -70,6 +70,7 @@ func TestAppendFaultSites(t *testing.T) {
 		name   string
 		change func(*ir.CallExpr)
 	}{
+		{"invalid spread", func(c *ir.CallExpr) { c.IsDDD = true }},
 		{"different base", func(c *ir.CallExpr) { c.Args[0] = ir.NewNameAt(pos, pkg.Lookup("q"), p.Type()) }},
 		{"initializer", func(c *ir.CallExpr) { c.SetInit(ir.Nodes{ir.NewAssignStmt(pos, d, ir.NewInt(pos, 0))}) }},
 		{"later call", func(c *ir.CallExpr) { c.Args[2] = auditRuntimeCall("change", d) }},

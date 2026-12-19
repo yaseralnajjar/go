@@ -86,3 +86,18 @@ func main(){
 		})
 	}
 }
+
+func TestAppendArgumentFault(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func run(i,j,d int) {
+	p:=[]byte{'x','y'}
+	q:=make([]byte,0)
+	q=append(q,'!')
+	defer func(){if recover()!=nil{println("recovered")}}()
+	q=append(q,p[i],p[j],byte(42/d))
+	if len(q)==4&&q[0]=='!'&&q[1]=='x'&&q[2]=='y'&&q[3]==21{println("ok")}
+}
+func main(){run(-1,1,2);run(0,1,2);run(0,2,2);run(0,1,0);run(-1,2,0)}`)
+	checkProfiles(t, dir, "recovered\nok\nrecovered\nrecovered\nrecovered\n")
+}

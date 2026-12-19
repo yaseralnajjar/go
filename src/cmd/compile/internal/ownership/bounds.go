@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
@@ -93,13 +94,7 @@ func faultSites(stmt ir.Node) expressionFaults {
 			sites = append(sites, n)
 		}
 	case *ir.AssignStmt:
-		// In s = append(s, ...), all arguments must succeed before
-		// growth can replace the backing store. Only guard the complete
-		// argument list. A nested append could itself mutate an input.
-		if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND &&
-			n.X.Op() == ir.ONAME && len(n.X.Init()) == 0 && len(call.Args) > 1 && call.Args[0] == n.X &&
-			len(call.Init()) == 0 && call.Fun == nil && !call.GoDefer && call.DeferAt == nil &&
-			!call.Reshape && call.RType == nil && len(call.KeepAlive) == 0 {
+		if call, ok := n.Y.(*ir.CallExpr); ok && eagerAppend(n.X, call) {
 			return eagerFaults(call.Args[1:])
 		}
 		if !sites.store(n.X, n.Y) {
@@ -129,6 +124,21 @@ func faultSites(stmt ir.Node) expressionFaults {
 		}
 	}
 	return sites
+}
+
+// In s = append(s, ...), all arguments must succeed before growth
+// can replace the backing store. Only guard the complete argument list.
+// A nested append could itself mutate an input. A source append carries
+// an element descriptor while a synthesized append can omit it.
+func eagerAppend(dst ir.Node, call *ir.CallExpr) bool {
+	if call.Op() != ir.OAPPEND || dst.Op() != ir.ONAME || len(dst.Init()) != 0 ||
+		len(call.Args) < 2 || call.Args[0] != dst || call.IsDDD && len(call.Args) != 2 ||
+		len(call.Init()) != 0 || call.Fun != nil || call.GoDefer || call.DeferAt != nil ||
+		call.Reshape || len(call.KeepAlive) != 0 {
+		return false
+	}
+	t := dst.Type()
+	return t.IsSlice() && !t.HasShape() && (call.RType == nil || staticAddr(call.RType, reflectdata.TypeLinksym(t.Elem())))
 }
 
 // Only standalone calls evaluate the entire argument list here. A
