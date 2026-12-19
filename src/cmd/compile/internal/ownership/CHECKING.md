@@ -1473,6 +1473,31 @@ The checked library supports a subset of `sync` and `sync/atomic`. Pointer atomi
 
 ## Deferred arguments and captures
 
+A [forwarding iterator](../noder/ownershiprange.go) can use the same cleanup as an ordinary range. For example, the deferred calls below print 2, 1 and 0 when the caller returns.
+
+```go
+func indices(yield func(int) bool) {
+	for i := range 4 {
+		if !yield(i) {
+			return
+		}
+	}
+}
+
+func visit() {
+	for i := range indices {
+		defer println(i)
+		if i == 2 {
+			break
+		}
+	}
+}
+```
+
+The compiler checks the original source and its dependencies before replacing the iterator call with its underlying loop. The iterator must be a direct literal or a local non-generic function. It can only pass the range variables to its callback in order, once per iteration, and immediately stop on false. The check compares bindings and types, preserves discarded positions and requires a simple range operand. No callback can escape. The caller still has to satisfy the ordinary ownership and trip count checks.
+
+[Frame tests](../noder/ownershiprange_test.go) cover two cases where the rewrite would change Go semantics. Omitting an array element read can suppress a nil pointer panic. Moving a call to `recover` out of the implicit loop closure can change which panic is recovered. [Behavior tests](forwardrange_test.go) compare array copies and slice views, shadowing, loop exits and deferred calls. [Lifetime tests](forwardrange_linux_amd64_test.go) count releases during return and nested panic recovery. Indirect callbacks and arbitrary iterator bodies do not qualify for this rewrite.
+
 A [range defer](rangedefer.go) reserves a frame for the maximum trip count. An early return on `n > 64` also proves the limit for a later `range n` if n cannot change. Other examples include `range min(n, 64)`, `range (n & 63)`, arrays and local slices of known length. Each defer site records which iterations executed it. A registration uses one bit, so up to eight iterations need one byte and larger loops use a 64-bit mask. Arguments count against the frame limit. [Replay tests](rangedefer_test.go) exercise negative counts, early exits, skipped registrations and panics.
 
 An explicit argument is evaluated at registration. A top-level deferred literal can also read and update captured integer or Boolean locals, parameters and named results in its enclosing function. It observes those slots when it runs. It can read the current value of a local owner through a read-only capture. [Tests with both kinds of capture](implicit_test.go)

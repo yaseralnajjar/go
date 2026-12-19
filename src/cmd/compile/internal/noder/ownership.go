@@ -25,8 +25,6 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 				// every use of Goexit before eliminating the runtime import.
 				if pw.curpkg.Path() == "main" {
 					obj := pw.info.Uses[n]
-					// Rewriting range-over-func can already have inserted
-					// private runtime names that are not source imports.
 					if obj != nil && obj.Exported() && obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && obj != obj.Pkg().Scope().Lookup("Goexit") {
 						pw.errorf(n, "ownership: runtime.%s is unsupported", obj.Name())
 					}

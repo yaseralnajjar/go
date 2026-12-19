@@ -19,6 +19,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
+	"cmd/compile/internal/syntax"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/types2"
@@ -324,7 +325,11 @@ func readBodies(target *ir.Package, duringInlining bool, profile *pgoir.Profile)
 // writes an export data package stub representing them,
 // and returns the result.
 func writePkgStub(m posMap, noders []*noder) string {
-	pkg, info, otherInfo := checkFiles(m, noders)
+	pkg, info, files := checkFiles(m, noders)
+	var otherInfo map[*syntax.FuncLit]bool
+	if !base.Flag.Ownership {
+		otherInfo = rewriteRangeFuncs(pkg, info, files)
+	}
 
 	pw := newPkgWriter(m, pkg, info, otherInfo)
 
@@ -332,7 +337,11 @@ func writePkgStub(m posMap, noders []*noder) string {
 	var omitted map[string]bool
 	if base.Flag.Ownership {
 		omitted = pw.selectOwnershipDecls(noders, base.Flag.Cfg.OwnershipRoots)
+		// Source restrictions and dependency selection must see the
+		// original iterator, including types that disappear during fusion.
 		pw.checkOwnershipSyntax(noders)
+		pw.lowerForwardingRanges(files)
+		pw.rangeFuncBodyClosures = rewriteRangeFuncs(pkg, info, files)
 	}
 	if base.Flag.Ownership && base.Flag.Cfg.OwnershipRoots != nil {
 		pw.keepOwnershipHelpers(base.Flag.Cfg.OwnershipRoots)
