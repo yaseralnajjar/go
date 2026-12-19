@@ -268,11 +268,13 @@ func main(){if a(4)==4{println("pass")}}`
 // one page and defers an observation of it. The caller's deferred
 // handler must run after all four pages have been released.
 func TestRecursiveUnwindRelease(t *testing.T) {
-	for _, tc := range []struct{ name, base, start, step string }{
-		{"explicit", "panic(from[0])", "4", "n-1"},
-		{"implicit", "return from[0]/n", "4", "n-1"},
-		{"shift", "panic(from[0])", "15", "n>>1"},
-		{"division", "return from[0]/n", "1000", "n/10"},
+	for _, tc := range []struct{ name, base, start, setup, step string }{
+		{"explicit", "panic(from[0])", "4", "", "n-1"},
+		{"implicit", "return from[0]/n", "4", "", "n-1"},
+		{"shift", "panic(from[0])", "15", "", "n>>1"},
+		{"copied step", "panic(from[0])", "4", "x:=n-1;next:=x", "next"},
+		{"copied division", "return from[0]/n", "1000", "x:=n;next:=x/10", "next"},
+		{"division", "return from[0]/n", "1000", "", "n/10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -286,6 +288,7 @@ func walk(n int,from *[1024]int)int{
 	frame[0]=n
 	p:=leaf.New(n)
 	defer check(p,n)
+	`+tc.setup+`
 	value:=walk(`+tc.step+`,&frame)
 	return value+p[0]+from[0]
 }

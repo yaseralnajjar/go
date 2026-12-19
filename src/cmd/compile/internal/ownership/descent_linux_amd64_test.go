@@ -25,6 +25,11 @@ func TestDecreasingRecursion(t *testing.T) {
 		{"binary tree", `func leaves(n int)int{if n<=1{return 1};return leaves(n/2)+leaves(n>>1)}`, `leaves(4096)==4096`},
 		{"different positions", `func first(sum,n uint)uint{if n<2{return sum};return second(n-2,sum+1)}
 		func second(n,sum uint)uint{if n==0{return sum};return first(sum+1,n>>1)}`, `first(0,10)==4`},
+		{"local stride", `func walk(n int)int{if n<3{return n};a:=n;b:=a-3;next:=b;return 1+walk(next)}`, `walk(20)==8&&walk(-2)==-2`},
+		{"local step", `func walk(n uint)uint{if n<2{return n};stride:=uint(2);next:=n-stride;return 1+walk(next)}`, `walk(19)==10`},
+		{"shared step", `func walk(n uint)uint{if n<2{return 1};half:=n>>1;return walk(half)+walk(half)}`, `walk(256)==256`},
+		{"local mutual", `func first(n uint)uint{if n==0{return 0};q:=n-1;return second(1,q)}
+		func second(k,n uint)uint{if n==0{return k};v:=n/2;return k+first(v)}`, `first(15)==4`},
 		{"two edges", `func fib(n uint)uint{if n<2{return n};return fib(n-1)+fib(n-2)}`, `fib(20)==6765`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -37,6 +42,13 @@ func TestDecreasingRecursion(t *testing.T) {
 
 func TestRejectNonDecreasing(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
+		{"local underflow", `if n<2{return 0};v:=n-3;return walk(a,v)`},
+		{"changed step", `if n<2{return 0};k:=uint(1);k=a;return walk(a,n-k)`},
+		{"changed source", `if n<2{return 0};x:=n;x=a;return walk(a,x-1)`},
+		{"reassigned copy", `if n<2{return 0};x:=n-1;y:=x;y=n;return walk(a,y)`},
+		{"address taken", `if n<2{return 0};x:=n-1;ptr:=&x;*ptr=n;return walk(a,x)`},
+		{"second local edge", `if n<2{return 0};x:=n-1;y:=n;return walk(a,x)+walk(a,y)`},
+		{"narrowed copy", `if n<2{return 0};x:=uint8(n-1);y:=uint(x);return walk(a,y)`},
 		{"underflow", `if n<2{return 0};return walk(a,n-3)`},
 		{"zero stride", `if n<2{return 0};return walk(a,n-0)`},
 		{"zero shift", `if n<2{return 0};return walk(a,n>>0)`},
@@ -232,6 +244,11 @@ func b(x,n int)int{if n<=0{return x};return x+a(n-1)}`
 		{"original mutual", "func a(n int)int{if n==0{return 0};return b(n-1)+1};func b(n int)int{if n<=0{return 0};return a(n-1)+1}", `if a(4)==4{println("ok")}`, true},
 		{"literal", direct, "if walk(32)==32&&walk(0)==0{println(\"ok\")}", true},
 		{"two entries", pair, "if a(4)==2&&b(1,-1)==1{println(\"ok\")}", true},
+		{"copied entry", direct, `x:=10;y:=x;z:=y;if walk(z)==10{println("ok")}`, true},
+		{"copied length", direct + "\nfunc start(s string)int{x:=len(s);n:=x;return walk(n)}", `if start("abc")==3{println("ok")}`, true},
+		{"negative copy", direct, "n:= -1;x:=n;y:=x;_=walk(y)", false},
+		{"mutated copy", direct, "n:=1;x:=n;x= -1;y:=x;_=walk(y)", false},
+		{"sign change", direct + "\nfunc start(i uint)int{x:=int(i);n:=x;return walk(n)}", "_=start(^uint(0))", false},
 		{"immutable", direct, `i:=2;if walk(i)==2{println("ok")}`, true},
 		{"length", direct + "\nfunc start(x string)int{return walk(len(x))}", `if start("abc")==3{println("ok")}`, true},
 		{"capacity", direct + "\nfunc start(x []int)int{return walk(cap(x))}", `a:=make([]int,3,5);if start(a)==5{println("ok")}`, true},

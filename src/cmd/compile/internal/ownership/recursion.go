@@ -53,7 +53,7 @@ func recursiveEntries(funcs []*ir.Func) recursionPlan {
 			measures[fn] = m
 		}
 		for _, fn := range group {
-			if !descendingRecursion(fn, measures) {
+			if !entries.descendingRecursion(fn, measures) {
 				return
 			}
 			m := measures[fn]
@@ -132,29 +132,41 @@ func (idx *recursionIndex) nonnegative(fn *ir.Func, index int, internal func(rec
 	return len(idx.sites[fn]) != 0
 }
 
-// Follow one immutable local definition. In particular, don't strip
-// integer conversions. Narrowing a length or reinterpreting an unsigned
-// value of the same width can set the sign bit.
-func (idx *recursionIndex) nonnegativeArgument(caller *ir.Func, v ir.Node) bool {
-	if x, ok := v.(*ir.Name); ok {
+// operand follows immutable copies without stripping conversions.
+// A narrower length or a change of signedness can change the measure.
+// Stop at any unproved name. The declaration count bounds the walk
+// even if a malformed definition refers back to itself.
+func (idx *recursionIndex) operand(fn *ir.Func, v ir.Node) ir.Node {
+	if fn == nil {
+		return v
+	}
+	for range fn.Dcl {
+		x, ok := v.(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() {
+			return v
+		}
 		def, ok := x.Defn.(*ir.AssignStmt)
-		if !ok || !def.Def || def.X != x || def.Y == nil || def.Y.Type() != x.Type() ||
-			x.Class != ir.PAUTO || x.Curfn != caller || x.Addrtaken() || x.IsClosureVar() {
-			return false
+		if !ok || !def.Def || def.X != x || def.Y == nil || def.Y.Type() != x.Type() {
+			return v
 		}
 		if idx.writes == nil {
 			idx.writes = make(map[*ir.Func]*ir.ReassignOracle)
 		}
-		if idx.writes[caller] == nil {
+		if idx.writes[fn] == nil {
 			var writes ir.ReassignOracle
-			writes.Init(caller)
-			idx.writes[caller] = &writes
+			writes.Init(fn)
+			idx.writes[fn] = &writes
 		}
-		if idx.writes[caller].Reassigned(x) {
-			return false
+		if idx.writes[fn].Reassigned(x) {
+			return v
 		}
 		v = def.Y
 	}
+	return v
+}
+
+func (idx *recursionIndex) nonnegativeArgument(caller *ir.Func, v ir.Node) bool {
+	v = idx.operand(caller, v)
 	switch v.Op() {
 	case ir.OLEN, ir.OCAP:
 		return true
@@ -256,7 +268,7 @@ func decreasingStep(op ir.Op, least, step uint64) bool {
 	return false
 }
 
-func descendingRecursion(fn *ir.Func, measures map[*ir.Func]recursionMeasure) bool {
+func (idx *recursionIndex) descendingRecursion(fn *ir.Func, measures map[*ir.Func]recursionMeasure) bool {
 	m := measures[fn]
 	seen := false
 	for i, stmt := range fn.Body {
@@ -270,11 +282,11 @@ func descendingRecursion(fn *ir.Func, measures map[*ir.Func]recursionMeasure) bo
 			if i == 0 || len(call.Args) <= callee.index || len(call.Init()) != 0 || call.GoDefer {
 				return true
 			}
-			step, ok := call.Args[callee.index].(*ir.BinaryExpr)
-			if !ok || len(step.Init()) != 0 || step.X != m.param || step.Type() != m.param.Type() {
+			step, ok := idx.operand(fn, call.Args[callee.index]).(*ir.BinaryExpr)
+			if !ok || len(step.Init()) != 0 || idx.operand(fn, step.X) != m.param || step.Type() != m.param.Type() {
 				return true
 			}
-			k, ok := recursionConstant(step.Y)
+			k, ok := recursionConstant(idx.operand(fn, step.Y))
 			seen = true
 			return !ok || !decreasingStep(step.Op(), m.least, k)
 		}) {

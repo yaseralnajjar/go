@@ -137,3 +137,55 @@ func FuzzRecursionEntry(f *testing.F) {
 		check(ir.NewConvExpr(pos, ir.OCONV, i64, wide), int64(uint64(value)), false)
 	})
 }
+
+// The definition nearest the use can hide an earlier mutation or a
+// conversion. Check the whole chain against the original integer.
+func FuzzRecursionCopies(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	pkg := types.NewPkg("descent.copy", "copy")
+	for _, n := range []int64{-1, 0, 1, math.MaxInt64, math.MinInt64} {
+		for mode := range uint8(6) {
+			f.Add(n, uint8(5), uint8(2), mode)
+		}
+	}
+	f.Fuzz(func(t *testing.T, n int64, depth, at, mode uint8) {
+		count := int(depth)%32 + 1
+		bad := int(at) % count
+		mode %= 6
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("walk"), types.NewSignature(nil, nil, nil))
+		value := ir.NewBasicLit(pos, word, constant.MakeInt64(n))
+		var v ir.Node = value
+		for i := range count {
+			x := ir.NewNameAt(pos, pkg.LookupNum("v", i), word)
+			x.Class, x.Curfn = ir.PAUTO, fn
+			fn.Dcl = append(fn.Dcl, x)
+			as := ir.NewAssignStmt(pos, x, v)
+			as.Def, x.Defn = true, as
+			fn.Body.Append(as)
+			if i == bad {
+				switch mode {
+				case 1:
+					fn.Body.Append(ir.NewAssignStmt(pos, x, ir.NewBasicLit(pos, word, constant.MakeInt64(-1))))
+				case 2:
+					x.SetAddrtaken(true)
+				case 3:
+					as.Y = x
+				case 4:
+					as.Def = false
+				case 5:
+					as.Y = ir.NewConvExpr(pos, ir.OCONVNOP, word, v)
+				}
+			}
+			v = x
+		}
+		var idx recursionIndex
+		if got := idx.operand(fn, v); (got == value) != (mode == 0) {
+			t.Fatalf("depth %d at %d mode %d: resolved to %v", count, bad, mode, got.Op())
+		}
+		if got := idx.nonnegativeArgument(fn, v); got != (mode == 0 && n >= 0) {
+			t.Fatalf("depth %d at %d mode %d: accepted %d = %v", count, bad, mode, n, got)
+		}
+	})
+}
