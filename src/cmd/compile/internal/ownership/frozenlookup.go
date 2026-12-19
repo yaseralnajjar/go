@@ -118,14 +118,14 @@ func (c *checker) bindRow(p *ir.Name, as *ir.AssignStmt) bool {
 	return true
 }
 
-// A nullable lookup is borrowed only on the non-nil edge of the if
+// A private lookup is borrowed only on the non-nil edge of the if
 // that declares it. No other call context may treat the result as fresh.
 func (c *checker) borrowLookup(n *ir.IfStmt) bool {
 	if len(n.Init()) != 1 {
 		return false
 	}
 	as, ok := n.Init()[0].(*ir.AssignStmt)
-	if !ok || !as.Def || !guardedLookup(directTarget(as.Y)) {
+	if !ok || !as.Def || !frozenLookup(directTarget(as.Y)) {
 		return false
 	}
 	call := as.Y.(*ir.CallExpr)
@@ -147,18 +147,8 @@ func (c *checker) borrowLookup(n *ir.IfStmt) bool {
 		reject(n, "absent table row cannot be borrowed")
 		return true
 	}
-	if c.effects.lookups == nil {
-		c.effects.lookups = make(map[*ir.CallExpr]lookupGuard)
-	}
-	target := directTarget(call)
-	c.effects.lookups[call] = lookupGuard{n, p, target}
-	c.call(call, false)
-	if rowLookup(target) {
-		// Keep the defining call visible to the pre-walk audit.
-		call.NoInline = true
-	} else {
-		c.tables[p] = frozenSet{}
-	}
+	c.checkLookup(call, n, p)
+	c.tables[p] = frozenSet{}
 	c.live[p] = -1
 	c.branches(n)
 	delete(c.live, p)
@@ -177,23 +167,32 @@ func absentRowUnused(stmt *ir.IfStmt, row *ir.Name) bool {
 // Keep the identities checked before rewriting. A call can retain its
 // address even when moved out of the conditional or retargeted.
 type lookupGuard struct {
-	stmt   *ir.IfStmt
+	stmt   ir.Node
 	row    *ir.Name
 	target *ir.Func
 }
 
-func (g lookupGuard) valid(call *ir.CallExpr, assignment, guard ir.Node) bool {
-	if g.stmt == nil || guard != g.stmt || len(g.stmt.Init()) != 1 || g.stmt.Init()[0] != assignment {
+func (g lookupGuard) valid(call *ir.CallExpr, use, guard ir.Node) bool {
+	if call.GoDefer || call.IsDDD || len(call.Init()) != 0 || directTarget(call) != g.target {
 		return false
 	}
-	as, ok := assignment.(*ir.AssignStmt)
-	if !ok || !as.Def || as.X != g.row || as.Y != call || g.row.Defn != as || g.row.Addrtaken() ||
-		call.GoDefer || call.IsDDD || len(call.Init()) != 0 || directTarget(call) != g.target {
+	if test, ok := g.stmt.(*ir.BinaryExpr); ok {
+		return test == use && call.NoInline && nilOperand(test) == call
+	}
+	as, ok := use.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != g.row || as.Y != call || g.row == nil || g.row.Defn != as || g.row.Addrtaken() {
 		return false
 	}
-	test, ok := g.stmt.Cond.(*ir.BinaryExpr)
-	return ok && test.Op() == ir.ONE && test.X == g.row && ir.IsNil(test.Y) &&
-		len(test.Init()) == 0 && len(test.Y.Init()) == 0 && absentRowUnused(g.stmt, g.row)
+	if g.stmt == as {
+		// Individual field reads are checked against the control-flow graph.
+		return call.NoInline
+	}
+	stmt, ok := g.stmt.(*ir.IfStmt)
+	if !ok || guard != stmt || len(stmt.Init()) != 1 || stmt.Init()[0] != as {
+		return false
+	}
+	test, ok := stmt.Cond.(*ir.BinaryExpr)
+	return ok && test.Op() == ir.ONE && test.X == g.row && nilOperand(test) == g.row && absentRowUnused(stmt, g.row)
 }
 
 // Do not let a new lowering turn a lookup into a factory, capture a

@@ -605,7 +605,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.spawn(n)
 	case *ir.Decl:
-		if c.stored[n.X] != nil {
+		if c.stored[n.X] != nil || rowBinding(n.X) != nil {
 			return n
 		}
 		if n.X.Type().IsChan() {
@@ -642,6 +642,10 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
+		if x, ok := n.X.(*ir.Name); ok && rowBinding(x) == n {
+			c.bindLookup(x, n)
+			return n
+		}
 		if x, ok := n.X.(*ir.Name); ok && c.cursors[x] && advanceBy(n, x) > 0 {
 			if !c.advance(n, x) {
 				reject(n, "cannot prove string cursor movement")

@@ -64,3 +64,107 @@ func TestRowLookupSummary(t *testing.T) {
 		})
 	}
 }
+
+// Compare the backwards proof with forward reachability of a nil
+// value. Each of three points can test either polarity, test another
+// name, or define a new value. Both edges may lead to any of the
+// points, including the read, the point itself, or a common join.
+func TestRowLookupPresence(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("lookup.presence", "presence")
+	ptr := types.NewPtr(types.Types[types.TINT])
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), ptr)
+	y := ir.NewNameAt(pos, pkg.Lookup("y"), ptr)
+	zero := ir.NewNilExpr(pos, ptr)
+	tests := [...]*ir.BinaryExpr{
+		ir.NewBinaryExpr(pos, ir.OEQ, x, zero),
+		ir.NewBinaryExpr(pos, ir.ONE, zero, x),
+		ir.NewBinaryExpr(pos, ir.ONE, y, zero),
+		nil,
+	}
+	var points [4]flowPoint
+	f := forwardFlow{comparison: make(map[*flowPoint]*ir.BinaryExpr), next: make(map[*flowPoint][]*flowPoint)}
+	for graph := range 1 << 18 {
+		for i := range points {
+			p := &points[i]
+			p.seen, p.def = nil, nil
+			p.pred = p.pred[:0]
+			f.next[p] = f.next[p][:0]
+		}
+		var edges [3]int
+		reachable := 1
+		for i := range edges {
+			p := &points[i]
+			bits := graph >> (6 * i)
+			yes, no, kind := bits&3, bits>>2&3, bits>>4&3
+			f.comparison[p] = tests[kind]
+			for _, j := range []int{yes, no} {
+				q := &points[j]
+				f.next[p] = append(f.next[p], q)
+				q.pred = append(q.pred, p)
+			}
+			switch kind {
+			case 0:
+				edges[i] = 1 << yes
+			case 1:
+				edges[i] = 1 << no
+			default:
+				edges[i] = 1<<yes | 1<<no
+				if kind == 3 {
+					p.def = x
+					reachable |= 1 << i
+				}
+			}
+		}
+		for range edges {
+			for i, mask := range edges {
+				if reachable&(1<<i) != 0 {
+					reachable |= mask
+				}
+			}
+		}
+		want := reachable&(1<<3) == 0
+		if got := f.provesPresent(&points[0], &points[3], x); got != want {
+			t.Fatalf("graph %#x: proved presence = %t, want %t", graph, got, want)
+		}
+	}
+}
+
+// A rewrite must preserve the identity of the defining expression,
+// even if the replacement has the same type and calls the same helper.
+func TestRowLookupGuard(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("lookup.binding", "binding")
+	ptr := types.NewPtr(types.Types[types.TINT])
+	sig := types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, ptr)})
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("find"), sig)
+	call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+	call.NoInline = true
+	x := ir.NewNameAt(pos, pkg.Lookup("row"), ptr)
+	as := ir.NewAssignStmt(pos, x, call)
+	as.Def = true
+	x.Defn = as
+	test := ir.NewBinaryExpr(pos, ir.ONE, call, ir.NewNilExpr(pos, ptr))
+	binding := lookupGuard{as, x, fn}
+	direct := lookupGuard{test, nil, fn}
+	if !binding.valid(call, as, nil) || !direct.valid(call, test, nil) {
+		t.Fatal("lost original lookup")
+	}
+	if binding.valid(call, test, nil) || direct.valid(call, as, nil) {
+		t.Fatal("accepted a different use")
+	}
+	call.NoInline = false
+	if binding.valid(call, as, nil) || direct.valid(call, test, nil) {
+		t.Fatal("accepted an unprotected origin")
+	}
+	call.NoInline = true
+	other := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+	other.NoInline = true
+	as.Y = other
+	test.X = other
+	if binding.valid(call, as, nil) || direct.valid(call, test, nil) {
+		t.Fatal("accepted a detached lookup")
+	}
+}

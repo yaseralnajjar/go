@@ -134,12 +134,13 @@ func listBinding(as *ir.AssignStmt, v ir.Node) bool {
 // element address, mutable destination or captured header can escape.
 func (c *checker) checkStringLists() {
 	fn := c.fn
+	var reads rowReads
 	c.tableLoans = collectTableLoans(fn)
 	w := nodeWalk{parent: fn}
 	w.visit = func(n ir.Node) bool {
 		parent, grand, outer := w.parent, w.grand, w.outer
 		if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && !ir.IsBlank(x) {
-			if x.Op() == ir.ONAME && checkRowUse(fn, x, &w) {
+			if x.Op() == ir.ONAME && reads.checkRowUse(fn, x, &w) {
 				return false
 			}
 			if x.Op() == ir.ONAME && borrowedTable(x) {
@@ -167,6 +168,7 @@ func (c *checker) checkStringLists() {
 	for _, stmt := range fn.Body {
 		w.visit(stmt)
 	}
+	reads.verify(fn)
 }
 
 // A direct comparison, byte copy or concatenation finishes while

@@ -114,12 +114,18 @@ In `for _, row := range rows`, the iteration variable is a fresh copy. Changing 
 A [lookup](rowlookup.go) can return `&rows[i]` or `nil`. Every non-nil return must address a checked table at a proven index. The function takes scalar or string arguments and has one unnamed pointer result. A caller can read the fields only after testing the result.
 
 ```go
-if row := catalog.Lookup(key); row != nil {
-    return row.Name
+row := catalog.Lookup(key)
+if row == nil || !row.Active {
+    return ""
 }
+return row.Name
 ```
 
-The [guard check](frozenlookup.go) records the call, target, binding and condition. It verifies their identities again after ownership lowering and rejects reads on the absent path. No caller can write through the pointer, capture it, give it to a mutating method or free it. A borrowed string key need only survive the call. Returning a string from the selected row is safe because its storage belongs to the table.
+The [guard check](frozenlookup.go) records the call, target and binding or direct comparison. It verifies their identities after ownership lowering. A caller that needs only a presence test can use `catalog.Lookup(key) != nil` directly.
+
+For each field read, the [presence check](rowlookup.go) walks the [control-flow graph](flow.go) backwards. Every path to the definition or function entry must cross a non-nil edge for that binding. Short-circuit operators, early returns, loop backedges and joins use the same rule. A new lookup in the next iteration needs a new proof. The checker repeats the analysis before walk. A [forward reachability test](rowlookup_internal_test.go) checks the backwards proof on every three-point graph in its model.
+
+No caller can write through the pointer, capture it, give it to a mutating method or free it. A borrowed string key need only survive the call. Returning a string from the selected row is safe because its storage belongs to the table.
 
 [Summary version 144](summary.go) assigns a separate result kind to these borrows and moves the first parameter ordinal from 25 to 26. Rebuild the compiler, driver, linker and checked archives together. The [archive test](rowlookup_test.go) changes a private constructor to a table lookup without changing its Go type. The linker rejects the stale caller and the compiler rejects the invalid write on rebuild.
 

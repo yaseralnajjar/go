@@ -117,6 +117,7 @@ func UsesPackageState(fn *ir.Func) bool {
 	loans := collectTableLoans(fn)
 	published := typecheck.Target.OwnershipPublished
 	verify := len(published) != 0 && !slices.Contains(typecheck.Target.Inits, fn)
+	var reads rowReads
 	var w nodeWalk
 	w.visit = func(n ir.Node) bool {
 		parent, grand, outer := w.parent, w.grand, w.outer
@@ -131,7 +132,7 @@ func UsesPackageState(fn *ir.Func) bool {
 			if x.Class == ir.PEXTERN && (guards[x] != nil || len(ranks) != 0 && mutexType(x.Type())) {
 				guarded = true
 			}
-			if x.Op() == ir.ONAME && checkRowUse(fn, x, &w) {
+			if x.Op() == ir.ONAME && reads.checkRowUse(fn, x, &w) {
 				return false
 			}
 			if x.Op() == ir.ONAME && borrowedTable(x) {
@@ -163,6 +164,7 @@ func UsesPackageState(fn *ir.Func) bool {
 	for _, n := range fn.Body {
 		w.visit(n)
 	}
+	reads.verify(fn)
 	if guarded && !slices.Contains(typecheck.Target.Inits, fn) && !verifyMutexes(fn, guards, ranks) {
 		reject(fn, "cannot verify mutex protection after lowering")
 	}

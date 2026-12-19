@@ -101,6 +101,9 @@ func (c *checker) value(v ir.Node) {
 			return
 		}
 		if n.Op() == ir.OEQ || n.Op() == ir.ONE {
+			if c.testLookup(n) {
+				return
+			}
 			if p := nilTest(n); p != nil {
 				if !c.nullable.Has(p) {
 					reject(n, "nil test requires a local pointer with no transfers or aliases")

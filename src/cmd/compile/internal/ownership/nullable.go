@@ -18,15 +18,21 @@ func zeroSlot(v ir.Node) *ir.Name {
 }
 
 func nilTest(n ir.Node) *ir.Name {
+	return zeroSlot(nilOperand(n))
+}
+
+// nilOperand returns the value compared to nil, in either order.
+// A comparison with additional effects cannot establish a fact.
+func nilOperand(n ir.Node) ir.Node {
 	b, ok := n.(*ir.BinaryExpr)
 	if !ok || b.Op() != ir.OEQ && b.Op() != ir.ONE || len(b.Init()) != 0 || len(b.X.Init()) != 0 || len(b.Y.Init()) != 0 {
 		return nil
 	}
 	if ir.IsNil(b.Y) {
-		return zeroSlot(b.X)
+		return b.X
 	}
 	if ir.IsNil(b.X) {
-		return zeroSlot(b.Y)
+		return b.Y
 	}
 	return nil
 }
