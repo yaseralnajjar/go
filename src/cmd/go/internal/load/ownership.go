@@ -197,11 +197,18 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[*ast.BlockStmt]bool) {
 	names := make(map[string]*Package)
 	var dots []*Package
+	var signatures map[*Package]bool
 	for _, spec := range f.Imports {
 		path, _ := strconv.Unquote(spec.Path.Value)
 		dep := deps[path]
 		if dep == nil {
 			continue
+		}
+		if len(unused) != 0 && ownershipMayOmitDecls(dep) {
+			if signatures == nil {
+				signatures = make(map[*Package]bool)
+			}
+			signatures[dep] = true
 		}
 		name := dep.Name
 		if spec.Name != nil {
@@ -237,27 +244,44 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 		return len(unshadowed) != 0
 	})
 
-	ast.Inspect(f, func(n ast.Node) bool {
+	// Only the compiler can prune declarations. Collect references
+	// from dead bodies separately, without requesting method bodies or
+	// adding roots to dependencies that keep all signatures.
+	record := func(n ast.Node, live bool) {
 		switch n := n.(type) {
-		case *ast.BlockStmt:
-			return !unused[n]
 		case *ast.SelectorExpr:
 			if x, ok := n.X.(*ast.Ident); ok && names[x.Name] != nil {
-				uses[names[x.Name]][n.Sel.Name] = true
+				dep := names[x.Name]
+				if live || signatures[dep] {
+					uses[dep][n.Sel.Name] = true
+				}
 				if unshadowed[x.Name] != nil {
-					return true
+					return
 				}
 			}
-			if n.Sel.IsExported() {
+			if live && n.Sel.IsExported() {
 				methods["."+n.Sel.Name] = true
 			}
 		case *ast.Ident:
 			if len(dots) != 0 && n.IsExported() {
 				for _, dep := range dots {
-					uses[dep][n.Name] = true
+					if live || signatures[dep] {
+						uses[dep][n.Name] = true
+					}
 				}
 			}
 		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if body, ok := n.(*ast.BlockStmt); ok && unused[body] {
+			if len(signatures) != 0 {
+				for node := range ast.Preorder(body) {
+					record(node, false)
+				}
+			}
+			return false
+		}
+		record(n, true)
 		return true
 	})
 }

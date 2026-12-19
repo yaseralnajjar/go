@@ -45,3 +45,32 @@ func main(){if bridge.`+name+`() == 42 {println("pass")}}
 		rejectProfilesWith(t, dir, "leaf/leaf.go:")
 	}
 }
+
+// The type checker still visits the body of Hidden. Dependencies that
+// omit whole declarations must supply every signature needed there.
+func TestDependencySignatures(t *testing.T) {
+	for _, tc := range []struct{ name, alias, call string }{
+		{"qualified", "", "leaf.Value"},
+		{"renamed", "dep", "dep.Value"},
+		{"dot", ".", "Value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+import "unsafe"
+func Value[T ~int](x T) T { return x }
+func Unused(p *int) unsafe.Pointer { return unsafe.Pointer(p) }
+`)
+			write(t, dir, "bridge/bridge.go", `package bridge
+import `+tc.alias+` "example.org/check/leaf"
+func Live()int{return 42}
+func Hidden()int{return `+tc.call+`(1)}
+`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/bridge"
+func main(){println(bridge.Live())}
+`)
+			checkProfiles(t, dir, "42\n")
+		})
+	}
+}

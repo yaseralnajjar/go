@@ -67,3 +67,16 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 	}
 	return unused
 }
+
+// The importer is type checked in full, even where no code will be
+// emitted. Most dependencies export every signature. When noder can
+// remove an import (see selectOwnershipDecls), it can also omit whole
+// functions. Keep names used only for type checking in those packages.
+func ownershipMayOmitDecls(p *Package) bool {
+	for _, path := range p.Internal.RawImports {
+		if path == "unsafe" || p.Standard && (path == "runtime" || path == "internal/race") {
+			return true
+		}
+	}
+	return false
+}

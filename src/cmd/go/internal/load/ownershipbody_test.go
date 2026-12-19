@@ -123,3 +123,53 @@ func FuzzOwnershipBodies(f *testing.F) {
 		}
 	})
 }
+
+// A selector in an unused function requires a package declaration
+// only if the compiler can omit it. Methods always keep signatures.
+func TestOwnershipSignatureRoots(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"main.go": `package main
+import "bridge"
+func main(){bridge.Live()}`,
+		"bridge.go": `package bridge
+import ("leaf"; "other")
+func Live(){}
+func hidden(){leaf.Unused().Read(); other.Dead()}`,
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		path           string
+		standard, keep bool
+	}{
+		{"unsafe", false, true},
+		{"runtime", true, true},
+		{"internal/race", true, true},
+		{"runtime", false, false},
+		{"internal/race", false, false},
+		{"math", true, false},
+	} {
+		var app, bridge, leaf, other, dep Package
+		app.Dir, app.Name, app.GoFiles = dir, "main", []string{"main.go"}
+		bridge.Dir, bridge.Name, bridge.GoFiles = dir, "bridge", []string{"bridge.go"}
+		leaf.Name, leaf.Standard, other.Name = "leaf", tc.standard, "other"
+		app.Internal.RawImports = []string{"bridge"}
+		app.Internal.Imports = []*Package{&bridge}
+		bridge.Internal.RawImports = []string{"leaf", "other"}
+		bridge.Internal.Imports = []*Package{&leaf, &other}
+		leaf.Internal.RawImports = []string{tc.path}
+		leaf.Internal.Imports = []*Package{&dep}
+		ownershipRoots([]*Package{&app}, map[*Package]bool{&app: true, &bridge: true, &leaf: true, &other: true})
+		want := "ownershiproots"
+		if tc.keep {
+			want += " Unused"
+		}
+		if leaf.Internal.OwnershipRoots != want+"\n" || other.Internal.OwnershipRoots != "ownershiproots\n" {
+			t.Errorf("import %s (standard %t): roots %q, %q, want %q and no roots for other", tc.path, tc.standard, leaf.Internal.OwnershipRoots, other.Internal.OwnershipRoots, want)
+		}
+	}
+}
