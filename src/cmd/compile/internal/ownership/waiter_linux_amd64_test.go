@@ -123,6 +123,42 @@ func main(){
  for p:=range out{n++;sum+=*p}
  if n==16384&&sum==n*(n+1)/2{println("ok")}
 }`)
+	checkWaiterStream(t, dir)
+}
+
+func TestChannelWaiterGroupsLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+ var a,b sync.WaitGroup
+ out:=make(chan *int,3)
+ for i:=range 2{
+  a.Go(func(){
+   for j:=range 4096{
+    p:=new(4096*i+j+1)
+    out<-p
+   }
+  })
+ }
+ for i:=range 2{
+  b.Go(func(){
+   for j:=range 4096{
+    p:=new(8192+4096*i+j+1)
+    out<-p
+   }
+  })
+ }
+ go func(){b.Wait();a.Wait();close(out)}()
+ n,sum:=0,0
+ for p:=range out{n++;sum+=*p}
+ if n==16384&&sum==n*(n+1)/2{println("ok")}
+}`)
+	checkWaiterStream(t, dir)
+}
+
+func checkWaiterStream(t *testing.T, dir string) {
+	t.Helper()
 	checkProfiles(t, dir, "ok\n")
 	checkLedgerOverlay(t, dir, runtimeLedger(t, true), func(input io.Reader) error {
 		moves := newChannelMoves(8)
@@ -150,23 +186,32 @@ func main(){
 // Shutdown interrupts both the fifth send and the wait. The waiter
 // cannot reach user code after its cancelled receive.
 func TestChannelWaiterCancel(t *testing.T) {
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	for _, tc := range []struct{ name, start, before, after string }{
+		{"single", "", "", ""},
+		{"first", "var other sync.WaitGroup;other.Go(func(){})", "", "other.Wait();"},
+		{"second", "var other sync.WaitGroup;other.Go(func(){})", "other.Wait();", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
 import "sync"
 func main(){
  var wg sync.WaitGroup
  out:=make(chan *int,4)
  ready:=make(chan int)
+ `+tc.start+`
  wg.Go(func(){
   for i:=range 4{p:=new(i);out<-p}
   p:=new(4)
   ready<-1
   out<-p
  })
- go func(){wg.Wait();close(out);println("unexpected completion")}()
+ go func(){`+tc.before+`wg.Wait();`+tc.after+`close(out);println("unexpected completion")}()
  if <-ready==1{println("ok")}
 }`)
-	checkFiveMessages(t, dir, 8)
+			checkFiveMessages(t, dir, 8)
+		})
+	}
 }
 
 func TestChannelWaiterCount(t *testing.T) {
@@ -221,6 +266,67 @@ func main(){
  n:=size()
  out:=make(chan int)
  `+test.body+`
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestChannelWaiterGroups(t *testing.T) {
+	for _, tc := range []struct {
+		name, waits string
+	}{
+		{"forward", "a.Wait(); b.Wait(); c.Wait()"},
+		{"reverse", "c.Wait(); b.Wait(); a.Wait()"},
+		{"interleaved", "b.Wait(); c.Wait(); a.Wait()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+//go:noinline
+func size() int { return 3 }
+func main(){
+ var a,b,c sync.WaitGroup
+ n:=size()
+ if n<0||n>7{return}
+ out:=make(chan *int)
+ a.Go(func(){out<-new(1)})
+ b.Add(1)
+ go func(){defer b.Done();out<-new(2)}()
+ for i:=range n { c.Go(func(){out<-new(3+i)}) }
+ go func(){`+tc.waits+`;close(out)}()
+ sum:=0
+ for p:=range out{sum+=*p}
+ if sum==15{println("ok")}
+}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestChannelWaiterGroupsReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"different waiters", "go func(){a.Wait();b.Wait();close(out)}();go func(){c.Wait()}()"},
+		{"early close", "go func(){a.Wait();close(out);b.Wait();c.Wait()}()"},
+		{"extra wait", "go func(){a.Wait();b.Wait();c.Wait();b.Wait();close(out)}()"},
+		{"duplicate phase", "go func(){a.Wait();b.Wait();a.Wait();close(out)}();c.Wait()"},
+		{"late producer", "go func(){a.Wait();b.Wait();c.Wait();close(out)}();c.Go(func(){out<-4})"},
+		{"unmatched add", "c.Add(1);go func(){a.Wait();b.Wait();c.Wait();close(out)}()"},
+		{"unrelated sender", "go func(){out<-4}();go func(){a.Wait();b.Wait();c.Wait();close(out)}()"},
+		{"main closes", "go func(){a.Wait();b.Wait();c.Wait()}();close(out)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+ var a,b,c sync.WaitGroup
+ out:=make(chan int,4)
+ a.Go(func(){out<-1})
+ b.Go(func(){out<-2})
+ c.Go(func(){out<-3})
+ `+tc.body+`
 }`)
 			rejectProfiles(t, dir)
 		})

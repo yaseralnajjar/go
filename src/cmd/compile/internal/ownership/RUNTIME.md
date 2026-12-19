@@ -653,11 +653,13 @@ for v := range out {
 }
 ```
 
-The [waiter](waitgroup.go) must be a direct goroutine literal launched once in main. Its first statement waits on a local group with a known or bounded number of launches. All registrations must already have matching launches. The group cannot be reused or waited on elsewhere. A cancellation during the wait bypasses the remaining statements.
+The [waiter](waitgroup.go) must be a direct goroutine literal launched once in main. It can start with one or more consecutive calls to `Wait` on distinct local groups. Each group needs a known or bounded number of launches and a matching launch for every registration. The group cannot be reused or waited on elsewhere. A cancellation during any wait bypasses the remaining statements.
+
+For example, when two groups send to the same output, `go func() { a.Wait(); b.Wait(); close(out) }()` can close the channel after both groups finish. The waits can occur in either order. Splitting the waits across two goroutines does not establish that either one has seen both groups finish.
 
 For a variable number of workers, use a single range over an immutable local integer with a proven upper bound and launch the waiter immediately afterwards. For example, after `if n < 0 || n > 129 { return }`, the loop above can use `for i := range n`. Passing the count by value lets the waiter drain exactly the signals for this run, including zero when no workers start. The upper bound determines storage capacity only. An explicit `wg.Add(n)` also needs a nonnegative count.
 
-Only the waiter observes completion. Launching it gives main no permission to close the channel or reuse worker storage. The [join check](channeljoin.go) matches the private signal to a parameter at each launch, then verifies the sole receive in the waiter's first loop and its exact count. A producer outside the group still needs a separate join before the waiter launches. [Tests](waiter_linux_amd64_test.go) cover concurrent drains, multiple groups, buffered transfers, cancellation and incorrect closes.
+Only the waiter observes completion. Launching it gives main no permission to close the channel or reuse worker storage. The [join check](channeljoin.go) matches each private signal to a parameter at every launch, then verifies the position, receiver and exact count of each wait loop before the first user operation. A producer outside these groups still needs a separate join before the waiter launches. [Tests](waiter_linux_amd64_test.go) cover concurrent drains, multiple groups, buffered transfers, cancellation and incorrect closes.
 
 In this [pipeline](testdata/bench/joinrelay/main.go), four relays are already draining `in` when the writers start. The output buffer has space for all the messages.
 

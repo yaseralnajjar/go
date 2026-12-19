@@ -33,9 +33,9 @@ type taskChecks struct {
 	loads      map[ir.Node]*ir.Func // scalar projections created for this task
 	batches    map[*ir.RangeStmt]*taskBatch
 	cycles     map[*ir.RangeStmt]taskCycle
-	launches   map[*ir.GoDeferStmt]*ir.Name      // private completion channel
-	waits      map[ir.Node]*ir.Name              // matching complete drain
-	waiters    map[*ir.GoDeferStmt]*ir.RangeStmt // drains in a separate goroutine
+	launches   map[*ir.GoDeferStmt]*ir.Name        // private completion channel
+	waits      map[ir.Node]*ir.Name                // matching complete drain
+	waiters    map[*ir.GoDeferStmt][]*ir.RangeStmt // drains in a separate goroutine
 	completion map[*ir.Func]*ir.Name
 	stores     []*ir.AssignStmt
 	snapshots  map[*ir.Name]bool
@@ -289,7 +289,7 @@ func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bo
 func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 	liftCycleGroups(fn)
 	groups := make(taskGroups)
-	var delegated taskGroups
+	delegated := make(taskGroups)
 	bounds := checker{fn: fn}
 	// Track which completions are still outstanding when choosing a
 	// batch. A direct launch has no Wait and pins its slots for the
@@ -315,14 +315,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		if len(groups) == 0 {
 			continue
 		}
-		if x := c.delegateWait(fn, n, groups); x != nil {
-			// This wait does not synchronize main. Its captures and worker
-			// slots remain live. Main cannot start a new phase on this group.
-			if delegated == nil {
-				delegated = make(taskGroups)
-			}
-			delegated[x] = groups[x]
-			delete(groups, x)
+		if c.delegateWaits(fn, n, groups, delegated) {
 			continue
 		}
 		slot := &fn.Body[i]
@@ -525,44 +518,78 @@ func doneTask(n ir.Node, fn *ir.Func) (*ir.Func, *ir.Name) {
 	return task, v
 }
 
-func waiterTask(n ir.Node, fn *ir.Func) (*ir.Func, *ir.Name) {
-	task := taskLiteral(n, fn)
-	if task == nil {
-		return nil, nil
-	}
-	v, op := waitCall(task.Body[0])
+func waiterGroup(n ir.Node) *ir.Name {
+	v, op := waitCall(n)
 	if op != ".Wait" || !v.IsClosureVar() || v.Outer == nil || v.Canonical() != v.Outer {
-		return nil, nil
+		return nil
 	}
-	return task, v
+	return v
 }
 
-// A variable phase must be drained immediately. Starting the waiter
-// satisfies that requirement but does not make this a join in main.
+// A variable phase must be handed to the next statement. Only other
+// waits may precede its drain in the new goroutine.
 func (g *taskGroup) immediateWaiter(fn *ir.Func, i int) bool {
 	if i+1 >= len(fn.Body) {
 		return false
 	}
-	_, v := waiterTask(fn.Body[i+1], fn)
-	return v != nil && v.Outer == g.decl.X
+	task := taskLiteral(fn.Body[i+1], fn)
+	if task == nil {
+		return false
+	}
+	for _, stmt := range task.Body {
+		v := waiterGroup(stmt)
+		if v == nil {
+			break
+		}
+		if v.Outer == g.decl.X {
+			return true
+		}
+	}
+	return false
 }
 
-// A worker can wait for an entire phase before it starts using its
-// other captures. Pass the private completion channel by value, just
-// like a captured application channel. Never pass a pointer to the
-// WaitGroup in the launching frame.
-func (c *taskChecks) delegateWait(fn *ir.Func, n ir.Node, groups taskGroups) *ir.Name {
-	task, v := waiterTask(n, fn)
+// A leading sequence of waits orders the rest of this worker after
+// each producer group. None of the waits synchronize main, so keep
+// the captures and worker slots live and prohibit group reuse.
+func (c *taskChecks) delegateWaits(fn *ir.Func, n ir.Node, groups, delegated taskGroups) bool {
+	task := taskLiteral(n, fn)
 	if task == nil {
-		return nil
+		return false
 	}
-	x := v.Outer
-	g := groups[x]
-	if g == nil || g.done == nil || g.pending != 0 || g.batch != nil || g.output != nil {
-		return nil
+	var waits []*ir.RangeStmt
+	for i, stmt := range task.Body {
+		v := waiterGroup(stmt)
+		if v == nil {
+			break
+		}
+		g := groups[v.Outer]
+		if g == nil || g.done == nil || g.pending != 0 || g.batch != nil || g.output != nil {
+			break
+		}
+		wait := g.workerWait(c, task, stmt, v)
+		if wait == nil {
+			break
+		}
+		task.Body[i] = wait
+		waits = append(waits, wait)
+		delegated[v.Outer] = g
+		delete(groups, v.Outer)
 	}
+	if len(waits) == 0 {
+		return false
+	}
+	if c.waiters == nil {
+		c.waiters = make(map[*ir.GoDeferStmt][]*ir.RangeStmt)
+	}
+	c.waiters[n.(*ir.GoDeferStmt)] = waits
+	return true
+}
+
+// Pass the private completion channel by value. Never pass a pointer
+// to the WaitGroup in the launching frame.
+func (g *taskGroup) workerWait(c *taskChecks, task *ir.Func, stmt ir.Node, v *ir.Name) *ir.RangeStmt {
 	done, repeat := g.done, g.repeat
-	wait, ok := g.wait(task.Body[0], c).(*ir.RangeStmt)
+	wait, ok := g.wait(stmt, c).(*ir.RangeStmt)
 	if !ok {
 		return nil
 	}
@@ -584,12 +611,7 @@ func (c *taskChecks) delegateWait(fn *ir.Func, n ir.Node, groups taskGroups) *ir
 		}
 		wait.X = count
 	}
-	task.Body[0] = wait
-	if c.waiters == nil {
-		c.waiters = make(map[*ir.GoDeferStmt]*ir.RangeStmt)
-	}
-	c.waiters[n.(*ir.GoDeferStmt)] = wait
-	return x
+	return wait
 }
 
 func (g *taskGroup) immediateWait(fn *ir.Func, i int) bool {

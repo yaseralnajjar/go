@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"maps"
 	"testing"
 
 	"cmd/compile/internal/ir"
@@ -130,7 +131,7 @@ func testWaiter(pkg *types.Pkg, main *ir.Func, c *taskChecks) *ir.GoDeferStmt {
 	call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{done})
 	launch := ir.NewGoDeferStmt(pos, ir.OGO, call)
 	main.Body[2] = launch
-	c.waiters = map[*ir.GoDeferStmt]*ir.RangeStmt{launch: wait}
+	c.waiters = map[*ir.GoDeferStmt][]*ir.RangeStmt{launch: {wait}}
 	return launch
 }
 
@@ -148,7 +149,7 @@ func TestChannelWaiterAudit(t *testing.T) {
 				t.Fatal("join must order only this waiter")
 			}
 			fn := directTarget(launch.Call)
-			w := c.waiters[launch]
+			w := c.waiters[launch][0]
 			recv := w.Body[0].(*ir.UnaryExpr)
 			param := recv.X.(*ir.Name)
 			other := ir.NewNameAt(pos, pkg.Lookup("other"), typ)
@@ -239,7 +240,7 @@ func FuzzWaiterCount(f *testing.F) {
 		}
 		original := locals[launch%4]
 		main.Body[1].(*ir.RangeStmt).X = original
-		c.waiters[waiter].X = params[receive%4]
+		c.waiters[waiter][0].X = params[receive%4]
 		if mutate {
 			main.Body = append(main.Body, ir.NewAssignStmt(pos, original, locals[(launch+1)%4]))
 		}
@@ -247,6 +248,66 @@ func FuzzWaiterCount(f *testing.F) {
 		want := !mutate && capacity == limit && launch%4 == (argument+receive)%4
 		if point.before(2, waiter) != want || point.before(2, producer) || point.before(3, waiter) {
 			t.Fatalf("capacity %d, launch %d, rotation %d, receiver %d, signed %t, changed %t: got %+v, want ordered %t", capacity, launch, argument, receive, signed, mutate, point, want)
+		}
+	})
+}
+
+// Build two phases independently, then route both private channels
+// through a single worker. Change its body, captures and receive counts
+// without changing the producer registrations.
+func FuzzWaiterGroups(f *testing.F) {
+	initReleaseTestTypes()
+	for _, n := range []uint8{1, 64, 129} {
+		for i := uint8(0); i < 8; i++ {
+			f.Add(n, n, i)
+		}
+		f.Add(n, n-1, uint8(0))
+		f.Add(n, n+1, uint8(0))
+	}
+	pos := src.NoXPos
+	pkg := types.NewPkg("channel.waiter.groups", "groups")
+	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+	f.Fuzz(func(t *testing.T, count, drain, change uint8) {
+		main, a, c := testChannelJoin(pkg, typ, 3, 3, 3)
+		launch := testWaiter(pkg, main, &c)
+		n := int64(count) + 1
+		other, b, d := testChannelJoin(pkg, typ, n, n, int64(drain)+1)
+		maps.Copy(c.launches, d.launches)
+		maps.Copy(c.waits, d.waits)
+		maps.Copy(c.completion, d.completion)
+		main.Body = ir.Nodes{main.Body[0], main.Body[1], other.Body[0], other.Body[1], launch}
+		call := launch.Call.(*ir.CallExpr)
+		fn := directTarget(call)
+		wait := other.Body[2].(*ir.RangeStmt)
+		x := ir.NewNameAt(pos, pkg.Lookup("second"), typ)
+		x.Class, x.Curfn = ir.PPARAM, fn
+		field := types.NewField(pos, x.Sym(), typ)
+		field.Nname = x
+		fn.Nname.SetType(types.NewSignature(nil, []*types.Field{fn.Type().Param(0), field}, nil))
+		call.Args = append(call.Args, c.waits[wait])
+		wait.Body[0].(*ir.UnaryExpr).X = x
+		fn.Body = append(fn.Body, wait)
+		c.waiters[launch] = append(c.waiters[launch], wait)
+		switch change % 8 {
+		case 1:
+			fn.Body = ir.Nodes{fn.Body[0], ir.NewBlockStmt(pos, nil), wait}
+		case 2:
+			call.Args[0], call.Args[1] = call.Args[1], call.Args[0]
+		case 3:
+			c.waiters[launch][1] = c.waiters[launch][0]
+		case 4:
+			fn.Body[0], fn.Body[1] = fn.Body[1], fn.Body[0]
+		case 5:
+			fn.Body = fn.Body[:1]
+		case 6:
+			wait.Body[0].(*ir.UnaryExpr).X = fn.Type().Param(0).Nname.(*ir.Name)
+		case 7:
+			main.Body[3], main.Body[4] = launch, main.Body[3]
+		}
+		joins := c.channelJoins(main)
+		ordered := joins.end(a, 1, 5).before(4, launch) && joins.end(b, 3, 5).before(4, launch)
+		if ordered != (count == drain && change%8 == 0) {
+			t.Fatalf("count %d, drain %d, change %d: ordered %t", count, drain, change%8, ordered)
 		}
 	})
 }

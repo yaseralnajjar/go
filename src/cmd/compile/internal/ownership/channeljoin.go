@@ -98,20 +98,23 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 		if !ok {
 			continue
 		}
-		if w := tasks.waiters[spawn]; w != nil {
-			done := tasks.waits[w]
-			p := phases[done]
-			if p == nil {
+		if waits := tasks.waiters[spawn]; len(waits) != 0 {
+			if ranged || tasks.launches[spawn] != nil {
 				return nil
 			}
-			if ranged || p.wait != nil || p.count == 0 || tasks.launches[spawn] != nil {
-				p.invalid = true
-				continue
-			}
-			p.wait, p.end = w, joinPoint{at: i, waiter: spawn}
-			p.receiver = completionParam(spawn, done, 1)
-			if x := p.receiver; x == nil || len(x.Curfn.Body) == 0 || x.Curfn.Body[0] != w {
-				p.invalid = true
+			// Match the entire prefix. A statement before any drain
+			// could use a channel while its producers are still active.
+			for k, w := range waits {
+				done := tasks.waits[w]
+				p := phases[done]
+				if p == nil || p.wait != nil || p.count == 0 {
+					return nil
+				}
+				x := completionParam(spawn, done, 1)
+				if x == nil || k >= len(x.Curfn.Body) || x.Curfn.Body[k] != w {
+					return nil
+				}
+				p.wait, p.receiver, p.end = w, x, joinPoint{at: i, waiter: spawn}
 			}
 			continue
 		}
