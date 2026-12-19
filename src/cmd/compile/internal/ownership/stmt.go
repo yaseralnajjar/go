@@ -205,10 +205,12 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 		// as their live allocations. Keep the entire initializer in
 		// source order, including declarations and earlier operands.
 		// A loop post or a short-circuit operand is not a list entry.
-		if c.frame != nil && hasFrameGuard(list[i]) {
-			expanded = append(expanded, list[startList:i]...)
-			expanded = append(expanded, ir.TakeInit(list[i])...)
-			startList = i
+		if c.frame != nil {
+			if prefix := takeFrameGuards(list[i]); len(prefix) != 0 {
+				expanded = append(expanded, list[startList:i]...)
+				expanded = append(expanded, prefix...)
+				startList = i
+			}
 		}
 		if as, ok := n.(*ir.AssignStmt); ok && c.savedViews[as] != nil {
 			root := c.savedViews[as]
@@ -292,16 +294,21 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	return list
 }
 
-func hasFrameGuard(n ir.Node) bool {
+// Keep setup after the last guard attached to its operation. In
+// particular, the record for a runtime-sized slice is initialized
+// only on the success edge and belongs to that exact acquisition.
+func takeFrameGuards(n ir.Node) ir.Nodes {
 	switch n.Op() {
 	case ir.OAS, ir.OAS2, ir.OASOP, ir.OIF, ir.OSWITCH:
-		for _, init := range n.Init() {
-			if init.Op() == ir.OBLOCK || init.Op() == ir.OIF {
-				return true
+		init := n.Init()
+		for i := len(init); i > 0; i-- {
+			if op := init[i-1].Op(); op == ir.OBLOCK || op == ir.OIF {
+				n.(ir.InitNode).SetInit(init[i:])
+				return init[:i:i]
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
@@ -571,13 +578,17 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		n.Init()[i] = c.stmt(init, false)
 	}
 	if call, ok := n.(*ir.CallExpr); ok {
-		if c.canGuard(allowOwner) {
-			if sites := faultSites(call); len(sites) != 0 {
-				// Call lowering can replace the original statement. Keep
-				// its argument check outside the replacement so that both
-				// the failure edge and the call remain visible to the audit.
-				guard := c.faultGuard(sites)
-				return typecheck.Stmt(ir.NewBlockStmt(call.Pos(), ir.Nodes{guard, c.callStmt(call)}))
+		if c.canGuard(allowOwner) && eagerCall(call) {
+			// A fallible value and every earlier call must complete
+			// before checking ordinary arguments. Keep both kinds of
+			// exit visible even when lowering replaces the final call.
+			c.guardValue(call, allowOwner)
+			prefix := ir.TakeInit(call)
+			if sites := eagerFaults(call.Args); len(sites) != 0 {
+				prefix = append(prefix, c.faultGuard(sites))
+			}
+			if len(prefix) != 0 {
+				return typecheck.Stmt(ir.NewBlockStmt(call.Pos(), append(prefix, c.callStmt(call))))
 			}
 		}
 		return c.callStmt(call)

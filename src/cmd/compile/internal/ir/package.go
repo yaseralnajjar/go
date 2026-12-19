@@ -280,7 +280,8 @@ type OwnershipView struct {
 // OwnershipFrameCall records the binding and the facts used to prove
 // slice bounds. Recheck them against the final call after escape analysis.
 type OwnershipFrameCall struct {
-	EarlyDrop                      Node // optional release of a displaced record field
+	SizeGuard                      *IfStmt // optional failure edge before a runtime-sized slice allocation
+	EarlyDrop                      Node    // optional release of a displaced record field
 	Owner                          *Name
 	Callee                         *Func
 	SliceLen, SliceCap, SliceField uint64

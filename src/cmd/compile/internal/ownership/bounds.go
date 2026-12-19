@@ -306,6 +306,9 @@ func entryFault(fn *ir.Func) ir.Node {
 		return ok && p.Class == ir.PPARAM && p.Curfn == fn && !ir.Reassigned(p)
 	}
 	for _, stmt := range fn.Body {
+		if m := sizeFault(stmt); m != nil && (input(m.Len) || input(m.Cap)) {
+			return m
+		}
 		for _, site := range faultSites(stmt) {
 			switch n := site.(type) {
 			case *ir.BinaryExpr:
@@ -338,7 +341,7 @@ func entryFault(fn *ir.Func) ir.Node {
 }
 
 func implicitFault(stmt ir.Node) bool {
-	if faultSites(stmt) != nil || receiveIndex(stmt) != nil {
+	if faultSites(stmt) != nil || receiveIndex(stmt) != nil || sizeFault(stmt) != nil {
 		return true
 	}
 	_, terms := logicalFaults(stmt)

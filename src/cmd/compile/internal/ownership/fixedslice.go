@@ -212,6 +212,23 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		reject(as, "fixed slice result requires a local declaration in a synchronous scalar function")
 		return
 	}
+	// An invalid size fails before adoption. Only earlier owners belong
+	// to the unwind suffix, even on a later iteration of the same loop.
+	var guard *ir.IfStmt
+	var initial extent
+	n, k := variableSlice(sized)
+	if n != nil {
+		var ok bool
+		initial, ok = c.allocationBounds(n, k, p.Type().Elem().Size())
+		if !ok {
+			if !c.canGuard(direct) {
+				reject(sized, "cannot prove nonnegative slice length, sufficient capacity and bounded allocation size")
+				return
+			}
+			guard = c.sizeGuard(sized, n, k)
+			as.PtrInit().Append(guard)
+		}
+	}
 	if _, grows := c.growing[p]; grows || dynamic {
 		if c.growing == nil {
 			c.growing = make(map[*ir.Name]*ir.Name)
@@ -222,7 +239,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		recordSliceStorage(call, record)
 		as.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), record, nil)))
 	}
-	recordFrameCall(c.fn, p, call)
+	recordFrameCall(c.fn, p, call, guard)
 	if sized != nil {
 		c.value(call.Args[0])
 		c.value(call.Args[1])
@@ -236,13 +253,8 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 	c.fixed[p] = int64(fact.SliceCap * fact.ElemBytes)
 	if size, large := largeSlice(sized); large {
 		c.setExtent(p, size)
-	} else if n, k := variableSlice(sized); n != nil {
-		e, ok := c.allocationBounds(n, k, p.Type().Elem().Size())
-		if !ok {
-			reject(sized, "cannot prove nonnegative slice length, sufficient capacity and bounded allocation size")
-			return
-		}
-		c.setExtent(p, e)
+	} else if n != nil {
+		c.setExtent(p, initial)
 	} else if dynamic {
 		source := call.Args[len(call.Args)-1]
 		empty := false

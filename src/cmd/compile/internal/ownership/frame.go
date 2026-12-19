@@ -105,7 +105,7 @@ func frameCall(pkg *ir.Package, p *ir.Name, call *ir.CallExpr) ir.OwnershipFrame
 	}
 }
 
-func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr) {
+func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr, guard *ir.IfStmt) {
 	pkg := typecheck.Target
 	if pkg.OwnershipFrameCalls == nil {
 		pkg.OwnershipFrameCalls = make(map[*ir.Func]map[*ir.CallExpr]ir.OwnershipFrameCall)
@@ -115,7 +115,9 @@ func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr) {
 		calls = make(map[*ir.CallExpr]ir.OwnershipFrameCall)
 		pkg.OwnershipFrameCalls[fn] = calls
 	}
-	calls[call] = frameCall(pkg, p, call)
+	fact := frameCall(pkg, p, call)
+	fact.SizeGuard = guard
+	calls[call] = fact
 	call.NoInline = true
 }
 

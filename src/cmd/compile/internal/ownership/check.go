@@ -1061,7 +1061,7 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 				reject(n, "pointer ownership in a fixed allocation frame requires a fresh factory with scalar arguments")
 				return n
 			}
-			recordFrameCall(c.fn, p, call)
+			recordFrameCall(c.fn, p, call, nil)
 		}
 		c.heap = append(c.heap, p)
 	}

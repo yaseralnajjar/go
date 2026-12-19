@@ -82,7 +82,7 @@ func valueCalls(stmt ir.Node) (*ir.Node, []*ir.Node) {
 	var collect func(*ir.Node) bool
 	collect = func(slot *ir.Node) bool {
 		v := *slot
-		if v == nil || len(v.Init()) != 0 || v.Type() == nil || !plainResult(v.Type()) {
+		if v == nil || len(v.Init()) != 0 || v.Type() == nil || !plainResult(v.Type()) && !(v.Op() == ir.OLITERAL && v.Type().IsString()) {
 			return false
 		}
 		switch n := v.(type) {
@@ -118,6 +118,11 @@ func valueCalls(stmt ir.Node) (*ir.Node, []*ir.Node) {
 	}
 	var values ir.Nodes
 	switch n := stmt.(type) {
+	case *ir.CallExpr:
+		if !eagerCall(n) {
+			return nil, nil
+		}
+		values = n.Args
 	case *ir.AssignListStmt:
 		if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
 			return nil, nil

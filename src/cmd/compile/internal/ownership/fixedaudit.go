@@ -17,9 +17,10 @@ import (
 // Each binding has a single definition in its block. A loop reuses a slot
 // only after the previous iteration has discharged all its local owners.
 type frameOwner struct {
-	def    *ir.AssignStmt
-	bytes  int64
-	length int64 // confirmed initial slice length, zero if unavailable
+	sizeGuard *ir.IfStmt
+	def       *ir.AssignStmt
+	bytes     int64
+	length    int64 // confirmed initial slice length, zero if unavailable
 }
 
 type fixedAudit struct {
@@ -105,6 +106,14 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 				return
 			}
 			fact := calls[call]
+			guard := fact.SizeGuard
+			if guard != nil {
+				if !verifiedSizeGuard(guard, pkg.OwnershipSliceMakes[call]) {
+					report(as, "frame audit: invalid slice size guard")
+					return
+				}
+				fact.SizeGuard = nil
+			}
 			if drop := fact.EarlyDrop; drop != nil {
 				if a.early[drop] != nil {
 					report(as, "frame audit: shared early release")
@@ -155,7 +164,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 				report(as, "frame audit: unsupported allocation kind")
 				return
 			}
-			a.owners[p] = frameOwner{def: as, bytes: bytes, length: length}
+			a.owners[p] = frameOwner{def: as, bytes: bytes, length: length, sizeGuard: guard}
 			if base.Flag.LowerM > 1 && bytes != 0 {
 				base.WarnfAt(as.Pos(), "ownership: verified allocation of %d bytes for %v", bytes, p)
 			}
@@ -881,6 +890,11 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			if container := a.containers[s]; container != nil {
 				live = append(live, container)
 			} else if p, ok := s.X.(*ir.Name); ok && a.owners[p].def == s {
+				if guard := a.owners[p].sizeGuard; guard != nil && (i == 0 || body[i-1] != guard ||
+					len(s.Init()) != 1 || s.Init()[0] != a.records[a.storage[p]]) {
+					a.fail(s, "slice size guard separated from allocation")
+					return false
+				}
 				if src := a.moves[p]; src != nil {
 					slot, ok := a.slots[src]
 					if !ok || slot < entry || slot >= len(live) || live[slot] != src {

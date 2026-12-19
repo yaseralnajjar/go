@@ -418,7 +418,7 @@ func TestFrameReconstruction(t *testing.T) {
 				as := ir.NewAssignStmt(pos, p, call)
 				p.Defn = as
 				fn.Body = append(fn.Body, as)
-				recordFrameCall(fn, p, call)
+				recordFrameCall(fn, p, call, nil)
 				return p, call
 			}
 			pType := ptr
