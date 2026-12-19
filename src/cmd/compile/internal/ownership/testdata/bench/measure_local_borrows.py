@@ -164,6 +164,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--traversal", action="store_true",
+                      help="compare both compilers on identical inputs and verify the object files")
     mode.add_argument("--interleaved", action="store_true",
                       help="compare split and interleaved array writes")
     mode.add_argument("--saved-indices", action="store_true",
@@ -205,7 +207,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.interleaved:
+        if args.traversal:
+            kinds = ["scalar", "split", "interleaved", "call_fault"]
+        elif args.interleaved:
             kinds = ["split", "interleaved"]
         elif args.saved_indices:
             kinds = ["repeat_mask", "saved_mask"]
@@ -240,9 +244,11 @@ def main():
         for kind in kinds:
             inputs[kind] = directory / (kind + ".go")
             inputs[kind].write_text(source(kind))
-        # Only the last workload requires the new compiler.
+        # Except for the traversal comparison the last workload
+        # requires the new compiler.
+        objects = {}
         order = [(rev, kind) for rev in compilers for kind in kinds
-                 if (rev, kind) != ("before", kinds[-1])]
+                 if args.traversal or (rev, kind) != ("before", kinds[-1])]
         rows = {rev + "_" + kind: [] for rev, kind in order}
         rng = random.Random(27)
         for i in range(args.samples + 1):
@@ -250,6 +256,10 @@ def main():
             for rev, kind in order:
                 wall, rss, cpu = execute([compilers[rev], "-c", "1", "-ownership", "-complete",
                                           "-p", "scale", "-o", directory / "out.a", inputs[kind]])
+                if args.traversal:
+                    obj = (directory / "out.a").read_bytes()
+                    if objects.setdefault(kind, obj) != obj:
+                        raise RuntimeError(f"different compiler output for {kind} in round {i}")
                 if i:
                     rows[rev + "_" + kind].append({"wall_ms": wall * 1000,
                                                    "cpu_ms": cpu * 1000, "rss_KiB": rss})

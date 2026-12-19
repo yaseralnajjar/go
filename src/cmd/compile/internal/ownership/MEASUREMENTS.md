@@ -5223,6 +5223,27 @@ taskset -c 2 python3 src/cmd/compile/internal/ownership/testdata/bench/measure_l
     --intervals --samples 15
 ```
 
+### Measuring the cost of ownership traversal
+
+The [compiler benchmark](testdata/bench/measure_local_borrows.py) builds identical inputs with both compilers. It checks object bytes after each memory run, including warmup. Each input has 1,000 functions with ten operations per function. The cases cover scalar expressions, writes to two halves of an array, interleaved writes and call arguments that can fail. Timing runs and peak memory runs are separate. The benchmark randomizes their order by compiler and input within each round.
+
+Use [930f5242](https://github.com/yaseralnajjar/go/commit/930f52426afac5b1829ea594bc837e1fd8a88f50) as `BASE` and the revised tree as `GOROOT`. Run from this directory on an idle machine with an available logical CPU.
+
+```sh
+taskset -c 2 python3 testdata/bench/measure_local_borrows.py \
+    "$BASE/pkg/tool/linux_amd64/compile" "$GOROOT/pkg/tool/linux_amd64/compile" \
+    --traversal --samples 21
+```
+
+To locate allocation sites, generate one input and profile each compiler separately. The allocation profile estimates cumulative allocated bytes. Use the benchmark above for peak resident memory and timing.
+
+```sh
+PYTHONPATH=testdata/bench python3 -c 'from measure_local_borrows import source; print(source("interleaved"))' > /tmp/ownership-walk.go
+GOMAXPROCS=1 "$GOROOT/pkg/tool/linux_amd64/compile" -c 1 -ownership -complete -p scale \
+    -o /tmp/ownership-walk.a -memprofile /tmp/ownership-walk.mem -memprofilerate=65536 /tmp/ownership-walk.go
+"$GOROOT/bin/go" tool pprof -top -alloc_space "$GOROOT/pkg/tool/linux_amd64/compile" /tmp/ownership-walk.mem
+```
+
 ### Compiling borrows of interleaved elements
 
 The [compiler benchmark](testdata/bench/measure_local_borrows.py) generates 1,000 functions with ten pairs of writes each. Both variants use two pointers to a 16-element array. The control accesses the lower and upper halves. The second variant uses even and odd elements. Both return the same sum.

@@ -314,8 +314,9 @@ func expandCallbacks(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *
 
 func (plan *callbackPlan) expand(h *callbackHost) bool {
 	env := plan.bindings[h.fn]
-	var visit func(ir.Node, ir.Node) bool
-	visit = func(n, parent ir.Node) bool {
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		parent := w.parent
 		switch c := n.(type) {
 		case *ir.Name:
 			if env != nil && c == env.param || h.locals[c] != nil {
@@ -334,9 +335,9 @@ func (plan *callbackPlan) expand(h *callbackHost) bool {
 				return true
 			}
 		}
-		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n) })
+		return w.children(n)
 	}
-	return !visit(h.fn, nil)
+	return !w.visit(h.fn)
 }
 
 // A lifted local borrows its environment independently at each call.

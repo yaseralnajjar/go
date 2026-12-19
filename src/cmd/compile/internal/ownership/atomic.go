@@ -113,8 +113,9 @@ func UsesPackageState(fn *ir.Func) bool {
 	loans := collectTableLoans(fn)
 	published := typecheck.Target.OwnershipPublished
 	verify := len(published) != 0 && !slices.Contains(typecheck.Target.Inits, fn)
-	var visit func(ir.Node, ir.Node, ir.Node, ir.Node) bool
-	visit = func(n, parent, grand, outer ir.Node) bool {
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		parent, grand, outer := w.parent, w.grand, w.outer
 		if verify {
 			packageWrites(n, func(x *ir.Name) {
 				if published[x] {
@@ -147,10 +148,10 @@ func UsesPackageState(fn *ir.Func) bool {
 			}
 			return false
 		}
-		return ir.DoChildrenWithHidden(n, func(v ir.Node) bool { return visit(v, n, parent, grand) })
+		return w.children(n)
 	}
 	for _, n := range fn.Body {
-		visit(n, nil, nil, nil)
+		w.visit(n)
 	}
 	return private
 }

@@ -164,8 +164,9 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	// Inspect hidden operands and captures before rewriting any source
 	// statement. A retained address could survive the last visible read.
 	captured := make(map[*ir.Name]bool)
-	var scan func(n, parent, grand ir.Node)
-	scan = func(n, parent, grand ir.Node) {
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		parent, grand := w.parent, w.grand
 		// The base is a fixed projection. Record the declaration once,
 		// then scan any computed subscript separately so a use such as
 		// len(s) in a mask still contributes to the lifetime of s.
@@ -177,16 +178,16 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 					// into the chain twice.
 					if copies[child].parent != nil || child == src {
 						g.valid = false
-						return
+						return false
 					}
 					copies[child].parent = copies[src]
 					chain = append(chain, pointerCopy{src, child})
 					if addr, ok := n.(*ir.AddrExpr); ok {
 						if index := arraySubscript(addr.X); index != nil {
-							scan(index.Index, index, addr)
+							return w.subscript(index, addr)
 						}
 					}
-					return
+					return false
 				}
 			}
 		}
@@ -204,8 +205,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 					case !scalarRead(n, parent):
 						c.exclusive = true
 					}
-					scan(idx.Index, idx, n)
-					return
+					return w.subscript(idx, n)
 				}
 			}
 		}
@@ -229,12 +229,12 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 					}
 				}
 			}
-			return
+			return false
 		}
-		ir.DoChildrenWithHidden(n, func(child ir.Node) bool { scan(child, n, parent); return false })
+		return w.children(n)
 	}
 	for _, stmt := range fn.Body {
-		scan(stmt, nil, nil)
+		w.visit(stmt)
 	}
 
 	if !g.valid {

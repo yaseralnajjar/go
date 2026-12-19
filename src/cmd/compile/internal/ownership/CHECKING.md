@@ -208,6 +208,14 @@ A copy such as `q := p` can borrow a pointer to a scalar array. For example, `q[
 
 [Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. Scalar reads and [verified read-only arguments](sharedread.go) can share a live borrow. Distinct fields and [bounded array indices](#borrowing-from-disjoint-array-ranges) can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
 
+### Visiting the operands of a loan
+
+A pointer can appear at several places in a function's intermediate representation. In `q[2+(p[0]&1)]++` the outer access may write through `q`, while the subscript reads through `p`. Each occurrence needs its own enclosing expression and statement. The [rustc use classifier](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/def_use.rs) also distinguishes uses by their context.
+
+The [ownership visitor](nodewalk.go) saves ancestor nodes on the call stack. Each pass can stop at a known projection or descend through all operands, including hidden runtime types. When the pass has already recorded the base of an indexed projection, it visits the subscript alone. Returning from that visit restores the enclosing context for the next operand, including when an error stops the walk.
+
+[Flow analysis](flow.go) records each operand at the current control-flow point. The forward audit puts initializers on separate edges so their stores and failures remain visible in order. The [traversal tests](nodewalk_internal_test.go) check shared nodes, hidden operands, early stops and reuse at successive points against an independent recursive walk.
+
 ### Borrows in short declarations
 
 A [short declaration](declarations.go) can introduce several borrows together. The compiler checks the lifetime of each binding separately.

@@ -249,8 +249,9 @@ func (c *checker) recordLoans() {
 		}
 	}
 	var exposed, forwarded map[*ir.Name]bool
-	var visit func(ir.Node, ir.Node) bool
-	visit = func(n, parent ir.Node) bool {
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		parent := w.parent
 		if p := bufferProjection(n); p != nil {
 			if exposed[p] || forwarded[p] || !c.buffers.project(c.fn, p, n, parent) {
 				reject(n, "a receiver buffer requires one exclusive local binding")
@@ -323,9 +324,9 @@ func (c *checker) recordLoans() {
 				}
 			}
 		}
-		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n) })
+		return w.children(n)
 	}
-	if !visit(c.fn, nil) && !c.buffers.check(c.fn, false) {
+	if !w.visit(c.fn) && !c.buffers.check(c.fn, false) {
 		reject(c.fn, "backing slice conflicts with a live record borrow")
 	}
 }

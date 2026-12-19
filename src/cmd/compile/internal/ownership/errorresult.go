@@ -195,8 +195,9 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name,
 		g := errorGuards{fn: fn, matches: matches, mutable: mutable, changed: changed, calls: calls, locals: locals, present: make(map[*ir.Name]int)}
 		g.block(fn.Body)
 	}
-	var audit func(ir.Node, ir.Node) bool
-	audit = func(n, parent ir.Node) bool {
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		parent := w.parent
 		if x, ok := n.(*ir.Name); ok {
 			if locals[x.Canonical()].text != nil {
 				reject(n, "error result requires a nil test or guarded Error call")
@@ -227,10 +228,10 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name,
 				}
 			}
 		}
-		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return audit(child, n) })
+		return w.children(n)
 	}
 	for _, n := range fn.Body {
-		if audit(n, nil) {
+		if w.visit(n) {
 			return
 		}
 	}

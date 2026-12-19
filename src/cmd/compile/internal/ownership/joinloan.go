@@ -148,8 +148,9 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 		}
 	}
 	addressed := make(map[*ir.Name]bool)
-	var visit func(ir.Node, ir.Node, ir.Node) bool
-	visit = func(n, parent, grand ir.Node) bool {
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		parent, grand := w.parent, w.grand
 		switch x := n.(type) {
 		case *ir.AddrExpr:
 			if idx, ok := x.X.(*ir.IndexExpr); ok {
@@ -207,10 +208,10 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 			}
 			return false
 		}
-		return ir.DoChildrenWithHidden(n, func(v ir.Node) bool { return visit(v, n, parent) })
+		return w.children(n)
 	}
 	for _, stmt := range fn.Body {
-		visit(stmt, nil, nil)
+		w.visit(stmt)
 	}
 	selected := peers.selectedSlots(candidates)
 	for x, plan := range candidates {

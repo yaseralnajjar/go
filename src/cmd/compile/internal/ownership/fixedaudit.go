@@ -23,6 +23,7 @@ type frameOwner struct {
 }
 
 type fixedAudit struct {
+	useWalk      nodeWalk
 	early        map[ir.Node]*ir.Name // candidate releases before the end of the block
 	viewCaller   *ir.Func
 	tuple        *ir.AssignListStmt
@@ -406,10 +407,18 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 	return true
 }
 
+func (a *fixedAudit) usesChildren(n ir.Node) bool {
+	w := &a.useWalk
+	if w.visit == nil {
+		w.visit = func(child ir.Node) bool { return !a.uses(child, w.parent) }
+	}
+	return !w.children(n)
+}
+
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
 	if name := borrowRuntimeCall(n); len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipMakeSlice" {
 		if a.frameWordCall(n.(*ir.CallExpr), name, parent) {
-			return !ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return !a.uses(child, n) })
+			return a.usesChildren(n)
 		}
 		if name == "ownershipFatal" && (a.rangeDeferFailure(n, parent) || a.productFailure(n, parent)) {
 			return true
@@ -517,7 +526,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 				a.fail(as, "invalid stack slice declaration")
 				return false
 			}
-			if ir.DoChildrenWithHidden(as, func(child ir.Node) bool { return !a.uses(child, as) }) {
+			if !a.usesChildren(as) {
 				return false
 			}
 			a.defined[p] = true
@@ -692,7 +701,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		a.tuple = as
 		defer func() { a.tuple = prev }()
 	}
-	return !ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return !a.uses(child, n) })
+	return a.usesChildren(n)
 }
 
 // savedUse recognizes the exact copies, transfers and calls that

@@ -135,8 +135,9 @@ func listBinding(as *ir.AssignStmt, v ir.Node) bool {
 func (c *checker) checkStringLists() {
 	fn := c.fn
 	c.tableLoans = collectTableLoans(fn)
-	var visit func(ir.Node, ir.Node, ir.Node, ir.Node) bool
-	visit = func(n, parent, grand, outer ir.Node) bool {
+	w := nodeWalk{parent: fn}
+	w.visit = func(n ir.Node) bool {
+		parent, grand, outer := w.parent, w.grand, w.outer
 		if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && !ir.IsBlank(x) {
 			if x.Op() == ir.ONAME && borrowedTable(x) {
 				if !scalarTableUse(fn, x, parent, grand, outer, false) {
@@ -158,10 +159,10 @@ func (c *checker) checkStringLists() {
 			}
 			return false
 		}
-		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent, grand) })
+		return w.children(n)
 	}
 	for _, stmt := range fn.Body {
-		visit(stmt, fn, nil, nil)
+		w.visit(stmt)
 	}
 }
 

@@ -35,6 +35,9 @@ type flowAccess struct {
 type callReads func(*ir.CallExpr, *ir.Name) bool
 
 type flowGraph struct {
+	walk  nodeWalk
+	point *flowPoint // current destination of the operand walk
+
 	arrayIndices indexIntervals              // immutable subscripts for pointer reborrows
 	reads        callReads                   // classify calls for a joined loan
 	drops        map[*ir.AssignStmt]*ir.Name // synthetic retirements during move inference
@@ -187,60 +190,69 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 	if n == nil {
 		return
 	}
-	var visit func(n, parent, grand ir.Node) bool
-	visit = func(n, parent, grand ir.Node) bool {
-		if f := g.forward; f != nil {
-			if parent != nil && slices.Contains(parent.Init(), n) {
-				return false
-			}
-			if f.indices != nil {
-				f.indices.record(n, p, f.stmt[p])
-			}
-			if init := n.Init(); len(init) != 0 {
-				if f.initializers == nil {
-					f.initializers = make(map[*flowPoint][]flowInit)
-				}
-				f.initializers[p] = append(f.initializers[p], flowInit{init, n != f.stmt[p]})
-			}
-		}
-		if x, ok := n.(*ir.Name); ok {
-			if _, tracked := g.uses[x]; tracked {
-				use := flowAccess{loan: p.accessedPlace(x, parent), fields: receiverAccess(x, parent), read: scalarRead(parent, grand)}
-				if parent != nil && parent.Op() == ir.OLEN && x.Type().IsMap() {
-					use.read = true
-				}
-				if g.forward == nil {
-					use.call = readCall(x, parent)
-					if use.call != nil && g.calls != nil {
-						g.bindCall(use.call, x, p)
-					}
-				} else if g.reads != nil {
-					use.transient = x.Type().IsSlice() && transientSliceUse(x, parent, grand)
-					if call := readCall(x, parent); call != nil {
-						use.read = g.reads(call, x)
-					}
-				}
-				g.access(p, use)
-			}
-			return false
-		}
-		// A fixed projection contains exactly one name and no
-		// hidden effects. Unknown indices require the full operand walk.
-		if l := fixedPlace(n); l.root != nil {
-			g.access(p, flowAccess{loan: l, read: scalarRead(n, parent)})
-			return false
-		}
-		// Fold only the base of a computed array access. The
-		// subscript may read or call through a different loan.
-		if g.forward == nil && (n.Op() == ir.OINDEX || n.Op() == ir.ODOT) {
-			if l, idx := g.arrayIndices.element(n); idx != nil && l.hi >= 0 {
-				g.access(p, flowAccess{loan: l, read: scalarRead(n, parent)})
-				return visit(idx.Index, idx, parent)
-			}
-		}
-		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent) })
+	// A graph records many statements. Keep one visitor and change
+	// only the destination when beginning the next operand.
+	if g.walk.visit == nil {
+		g.walk.visit = g.recordNode
 	}
-	visit(n, nil, nil)
+	g.point = p
+	g.walk.visit(n)
+	g.point = nil
+}
+
+func (g *flowGraph) recordNode(n ir.Node) bool {
+	p := g.point
+	parent, grand := g.walk.parent, g.walk.grand
+	if f := g.forward; f != nil {
+		if parent != nil && slices.Contains(parent.Init(), n) {
+			return false
+		}
+		if f.indices != nil {
+			f.indices.record(n, p, f.stmt[p])
+		}
+		if init := n.Init(); len(init) != 0 {
+			if f.initializers == nil {
+				f.initializers = make(map[*flowPoint][]flowInit)
+			}
+			f.initializers[p] = append(f.initializers[p], flowInit{init, n != f.stmt[p]})
+		}
+	}
+	if x, ok := n.(*ir.Name); ok {
+		if _, tracked := g.uses[x]; tracked {
+			use := flowAccess{loan: p.accessedPlace(x, parent), fields: receiverAccess(x, parent), read: scalarRead(parent, grand)}
+			if parent != nil && parent.Op() == ir.OLEN && x.Type().IsMap() {
+				use.read = true
+			}
+			if g.forward == nil {
+				use.call = readCall(x, parent)
+				if use.call != nil && g.calls != nil {
+					g.bindCall(use.call, x, p)
+				}
+			} else if g.reads != nil {
+				use.transient = x.Type().IsSlice() && transientSliceUse(x, parent, grand)
+				if call := readCall(x, parent); call != nil {
+					use.read = g.reads(call, x)
+				}
+			}
+			g.access(p, use)
+		}
+		return false
+	}
+	// A fixed projection contains exactly one name and no
+	// hidden effects. Unknown indices require the full operand walk.
+	if l := fixedPlace(n); l.root != nil {
+		g.access(p, flowAccess{loan: l, read: scalarRead(n, parent)})
+		return false
+	}
+	// Fold only the base of a computed array access. The
+	// subscript may read or call through a different loan.
+	if g.forward == nil && (n.Op() == ir.OINDEX || n.Op() == ir.ODOT) {
+		if l, idx := g.arrayIndices.element(n); idx != nil && l.hi >= 0 {
+			g.access(p, flowAccess{loan: l, read: scalarRead(n, parent)})
+			return g.walk.subscript(idx, parent)
+		}
+	}
+	return g.walk.children(n)
 }
 
 // A scalar load cannot extend the lifetime of an alias. Classify
