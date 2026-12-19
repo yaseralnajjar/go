@@ -6,7 +6,6 @@ package ownership
 
 import (
 	"go/token"
-	"slices"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
@@ -30,7 +29,7 @@ func (pending pendingInitializers) contains(n ir.Node) bool {
 // Check the typed expression before omitting any function bodies.
 func unusedInitializers(pkg *ir.Package, roots map[string]bool) pendingInitializers {
 	var pending pendingInitializers
-	constructors := make(initializerProof)
+	constructors := initializerScope{proof: make(initializerProof)}
 	for _, x := range pkg.Externs {
 		if x.Class != ir.PEXTERN || x.Sym().Pkg != types.LocalPkg || x.Sym().Linkname != "" ||
 			x.Embed != nil || x.Addrtaken() || ir.IsBlank(x) || roots[x.Sym().Name] || scalar(x.Type()) || privateTable(x) {
@@ -45,7 +44,7 @@ func unusedInitializers(pkg *ir.Package, roots map[string]bool) pendingInitializ
 			}
 		} else {
 			as, ok := x.Defn.(*ir.AssignStmt)
-			if !ok || as.X != x || as.Y == nil || len(as.Init()) != 0 || !constructors.value(as.Y, nil) {
+			if !ok || as.X != x || as.Y == nil || len(as.Init()) != 0 || !constructors.value(as.Y) {
 				continue
 			}
 			def = as
@@ -64,56 +63,75 @@ func unusedInitializers(pkg *ir.Package, roots map[string]bool) pendingInitializ
 // another call to the same function already passed the check.
 type initializerProof map[*ir.Func]bool
 
-func (proof initializerProof) call(call *ir.CallExpr, caller *ir.Func) bool {
+// Each call starts a fresh scope. Only completed definitions in this
+// invocation can supply a local operand, even when two constructors
+// share the same proof cache.
+type initializerScope struct {
+	proof  initializerProof
+	fn     *ir.Func
+	locals map[*ir.Name]bool
+}
+
+func (s initializerScope) call(call *ir.CallExpr) bool {
 	fn := directTarget(call)
 	if fn == nil || len(call.Fun.Init()) != 0 || call.GoDefer || call.IsDDD || call.Reshape ||
 		len(call.KeepAlive) != 0 || call.RType != nil || call.DeferAt != nil ||
 		!concreteBody(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 ||
-		fn.Type().IsVariadic() || fn.Type().NumResults() != 1 || len(fn.Body) != 1 ||
+		fn.Type().IsVariadic() || fn.Type().NumResults() != 1 ||
 		len(call.Args) != fn.Type().NumParams() {
 		return false
 	}
-	if slices.ContainsFunc(call.Args, func(a ir.Node) bool { return !proof.value(a, caller) }) {
-		return false
+	for _, a := range call.Args {
+		if !s.value(a) {
+			return false
+		}
 	}
-	if safe, seen := proof[fn]; seen {
+	if safe, seen := s.proof[fn]; seen {
 		return safe
 	}
-	// A recursive edge provides no termination proof. A caller may
-	// use the cached positive result only after the entire return
-	// expression has been checked, including hidden operands.
-	proof[fn] = false
-	ret, ok := fn.Body[0].(*ir.ReturnStmt)
-	if ok && len(ret.Init()) == 0 && len(ret.Results) == 1 && proof.value(ret.Results[0], fn) {
-		proof[fn] = true
+	// Mark the function before visiting any definition. A recursive
+	// cycle cannot establish its own termination.
+	s.proof[fn] = false
+	body := initializerScope{proof: s.proof, fn: fn}
+	if len(fn.Body) > 1 {
+		body.locals = make(map[*ir.Name]bool, len(fn.Body)-1)
 	}
-	return proof[fn]
+	for _, stmt := range fn.Body[:len(fn.Body)-1] {
+		x, v := shortDefinition(fn, stmt)
+		if x == nil || body.locals[x] || !body.value(v) {
+			return false
+		}
+		body.locals[x] = true
+	}
+	v := singleReturn(fn.Body[len(fn.Body)-1])
+	s.proof[fn] = v != nil && body.value(v)
+	return s.proof[fn]
 }
 
 // Message lowering also requires an inert expression, but must not
 // remove a call whose result is used. Keep that check call-free.
 func inertValue(v ir.Node, fn *ir.Func) bool {
-	return initializerProof(nil).value(v, fn)
+	return initializerScope{fn: fn}.value(v)
 }
 
-func (proof initializerProof) value(v ir.Node, fn *ir.Func) bool {
+func (s initializerScope) value(v ir.Node) bool {
 	if len(v.Init()) != 0 {
 		return false
 	}
 	switch v.Op() {
 	case ir.OCALLFUNC:
-		return proof != nil && proof.call(v.(*ir.CallExpr), fn)
+		return s.proof != nil && s.call(v.(*ir.CallExpr))
 	case ir.OCLOSURE:
 		// Forming a function value with no environment is as inert
 		// as naming a function. Its body runs only on invocation.
 		// Keep the proof local to omitted package initializers.
-		return proof != nil && staticFunction(v)
+		return s.proof != nil && staticFunction(v)
 	case ir.ONAME:
 		x := v.(*ir.Name)
 		// A read of another package variable has no effects. Its own
 		// initializer is checked separately, even if this read is dropped.
-		return x.Class == ir.PFUNC || fn != nil && x.Class == ir.PPARAM && x.Curfn == fn ||
-			fn == nil && x.Class == ir.PEXTERN && x.Sym().Pkg == types.LocalPkg && x.Sym().Linkname == ""
+		return x.Class == ir.PFUNC || s.locals[x] || s.fn != nil && x.Class == ir.PPARAM && x.Curfn == s.fn ||
+			s.fn == nil && x.Class == ir.PEXTERN && x.Sym().Pkg == types.LocalPkg && x.Sym().Linkname == ""
 	case ir.OADDR:
 		// Interface conversions carry static type and itab addresses.
 		x := v.(*ir.AddrExpr).X
@@ -126,7 +144,7 @@ func (proof initializerProof) value(v ir.Node, fn *ir.Func) bool {
 		ir.OPLUS, ir.ONEG, ir.OBITNOT, ir.ONOT, ir.OANDAND, ir.OOROR:
 		// Integer overflow is defined. Leave division, shifts,
 		// indexing and all operations that can trap to the checker.
-		if proof == nil || !scalar(v.Type()) {
+		if s.proof == nil || !scalar(v.Type()) {
 			return false
 		}
 	case ir.OMAPLIT:
@@ -138,7 +156,7 @@ func (proof initializerProof) value(v ir.Node, fn *ir.Func) bool {
 	default:
 		return false
 	}
-	return !ir.DoChildrenWithHidden(v, func(child ir.Node) bool { return !proof.value(child, fn) })
+	return !ir.DoChildrenWithHidden(v, func(child ir.Node) bool { return !s.value(child) })
 }
 
 // A package function or a noncapturing function literal has a

@@ -30,6 +30,9 @@ func main(){if leaf.Sum()==4{println("ok")}}
 func TestNestedInitializers(t *testing.T) {
 	for _, decl := range []string{
 		"var Unused=wrap(2)",
+		"func construct(n int)Reader{x:=n+1;y:=x*x;v:=pair(x+y);return v};var Unused=construct(2)",
+		"func construct(n int)Reader{f:=source;v:=box(f,n);return v};var Unused=construct(first)",
+		"func construct(n int)[]Reader{v:=pair(n);r:=[]Reader{v,wrap(n)};return r};var Unused=construct(1)",
 		"var Unused=func()int{panic(2)}",
 		"var Unused=[]struct{f func()int}{{source},{func()int{return mark(2)}}}",
 		"var Unused=box(func()int{return source()},2)",
@@ -55,6 +58,12 @@ func TestNestedInitializerReject(t *testing.T) {
 		{"live value", "var A=[]func()int{func()int{return mark(2)}};func init(){println(A[0]())}"},
 		{"sibling effect", "var A=box(func()int{return 2},mark(2))"},
 		{"called through slot", "var A=func()int{return mark(2)};var B=pair(A())"},
+		{"local call", "func f(n int)Reader{v:=mark(n);return wrap(v)};var A=f(2)"},
+		{"ignored local", "func ignore(n int)Reader{return wrap(1)};func f()Reader{x:=mark(2);return ignore(x)};var A=f()"},
+		{"cached local", "func f(n int)Reader{x:=n+2;return wrap(x)};var A=f(1);var B=f(mark(2))"},
+		{"local panic", "func f(n int)Reader{x:=1/n;return wrap(x)};var A=f(0)"},
+		{"local cycle", "func f(n int)Reader{x:=g(n);return x};func g(n int)Reader{y:=f(n);return y};var A=g(1)"},
+		{"retained local", "func f(n int)Reader{x:=wrap(n);return x};var A=f(2);func init(){_=A}"},
 		{"cached call", "var A=wrap(1);var B=wrap(mark(2))"},
 		{"nested effect", "func call()Reader{return wrap(mark(2))};var A=call()"},
 		{"hidden effect", "func call()Reader{return box(source,source())};var A=call()"},

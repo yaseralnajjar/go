@@ -33,6 +33,8 @@ func FuzzInitializerProof(f *testing.F) {
 	f.Add([]byte{0, 0, 0, 1, 0, 1, 2, 0, 1})
 	f.Add([]byte{1, 1, 1, 1, 0, 0, 3, 0, 0})
 	f.Add([]byte{0, 0, 0, 1, 0, 0, 2, 0, 1, 2, 1, 2})
+	f.Add([]byte{8, 0, 0, 9, 0, 1, 10, 1, 0})
+	f.Add([]byte{24, 0, 0, 40, 0, 0, 10, 0, 1})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		n := len(data) / 3
 		if n < 1 || n > 32 {
@@ -49,6 +51,7 @@ func FuzzInitializerProof(f *testing.F) {
 			switch data[3*i] % 8 {
 			case 0:
 				v = ir.NewInt(pos, 1)
+				v.SetType(word)
 			case 1:
 			case 2:
 				v = ir.NewBinaryExpr(pos, ir.OADD, x, call(funcs[b]))
@@ -65,12 +68,30 @@ func FuzzInitializerProof(f *testing.F) {
 				v = ir.NewBinaryExpr(pos, ir.ODIV, x, call(funcs[b]))
 				v.SetType(word)
 			}
-			fn.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{v})}
+			if data[3*i]&8 != 0 {
+				local := ir.NewNameAt(pos, types.LocalPkg.Lookup("local"), word)
+				local.Curfn, local.Class = fn, ir.PAUTO
+				as := ir.NewAssignStmt(pos, local, v)
+				as.Def, local.Defn = true, as
+				as.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, local)})
+				if data[3*i]&16 != 0 {
+					as.SetInit(ir.Nodes{call(funcs[b])})
+				}
+				if data[3*i]&32 != 0 {
+					as.Y = local
+				}
+				fn.Body.Append(as)
+				v = local
+			}
+			fn.Body.Append(ir.NewReturnStmt(pos, ir.Nodes{v}))
 		}
 		safe := make([]bool, n)
 		for range n {
 			for i := range funcs {
 				a, b := int(data[3*i+1])%n, int(data[3*i+2])%n
+				if data[3*i]&8 != 0 && data[3*i]&(16|32) != 0 {
+					continue
+				}
 				switch data[3*i] % 8 {
 				case 0:
 					safe[i] = true
@@ -81,14 +102,14 @@ func FuzzInitializerProof(f *testing.F) {
 				}
 			}
 		}
-		proof := make(initializerProof)
+		scope := initializerScope{proof: make(initializerProof)}
 		for j := range funcs {
 			i := (j + int(data[0])) % n
 			v := call(wrap, call(funcs[i]))
 			if inertValue(v, nil) {
 				t.Fatal("a call was admitted outside package initialization")
 			}
-			if got := proof.value(v, nil); got != safe[i] {
+			if got := scope.value(v); got != safe[i] {
 				t.Fatalf("%x root %d: got %v, want %v", data, i, got, safe[i])
 			}
 		}
@@ -124,7 +145,7 @@ func TestFunctionInitializer(t *testing.T) {
 			if inertValue(lit, nil) {
 				t.Fatal("function literal admitted outside initializer proof")
 			}
-			if got := make(initializerProof).value(lit, nil); got != (kind == "plain") {
+			if got := (initializerScope{proof: make(initializerProof)}).value(lit); got != (kind == "plain") {
 				t.Fatalf("initializer can be omitted = %t", got)
 			}
 		})

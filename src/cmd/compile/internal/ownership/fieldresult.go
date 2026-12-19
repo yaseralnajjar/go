@@ -119,16 +119,10 @@ func returnedField(fn *ir.Func) (uint64, []fieldStep, bool) {
 		v := result
 		var next *ir.Name
 		if i < len(fn.Body)-1 {
-			as, ok := stmt.(*ir.AssignStmt)
-			if !ok || as.Op() != ir.OAS || !as.Def || as.Y == nil || len(as.Y.Init()) != 0 {
+			next, v = shortDefinition(fn, stmt)
+			if next == nil || !pointer(next.Type()) {
 				return 0, nil, false
 			}
-			next = recordLocal(fn, as)
-			if next == nil || next.Defn != as || !simpleDefinition(as, next) ||
-				!pointer(next.Type()) || !types.Identical(next.Type(), as.Y.Type()) {
-				return 0, nil, false
-			}
-			v = as.Y
 		}
 		call, part, ok := fieldProjection(v, p)
 		if !ok {
@@ -160,21 +154,20 @@ func fieldBindings(fn *ir.Func) map[*ir.Name]loan {
 	}}
 	bindings := make(map[*ir.Name]loan, len(fn.Body)-1)
 	for _, stmt := range fn.Body[:len(fn.Body)-1] {
-		as, ok := stmt.(*ir.AssignStmt)
-		if !ok {
+		x, v := shortDefinition(fn, stmt)
+		if x == nil || !pointer(x.Type()) {
 			return nil
 		}
 		var l loan
-		if addr, ok := as.Y.(*ir.AddrExpr); ok {
+		if addr, ok := v.(*ir.AddrExpr); ok {
 			l = path.resolve(addr.X)
 		} else {
-			l = borrowSource(as.Y)
+			l = borrowSource(v)
 		}
 		if base, ok := bindings[l.root]; ok {
 			l = l.relativeTo(base)
 		}
-		x := recordLocal(fn, as)
-		if x == nil || l.root == nil || l.root != fn.Type().Param(firstDataParam(fn)).Nname ||
+		if l.root == nil || l.root != fn.Type().Param(firstDataParam(fn)).Nname ||
 			l.hi-l.lo != x.Type().Elem().Size() {
 			return nil
 		}

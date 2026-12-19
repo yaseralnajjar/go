@@ -108,6 +108,21 @@ func terminalStore(stmt ir.Node) *indexedStore {
 	return &p
 }
 
+// shortDefinition recognizes a single new local with no hidden
+// statements besides its declaration. The caller must still prove
+// that evaluating the right-hand side is safe.
+func shortDefinition(fn *ir.Func, stmt ir.Node) (*ir.Name, ir.Node) {
+	as, ok := stmt.(*ir.AssignStmt)
+	if !ok || as.Op() != ir.OAS || !as.Def || as.Y == nil || len(as.Y.Init()) != 0 {
+		return nil, nil
+	}
+	x := recordLocal(fn, as)
+	if x == nil || x.Defn != as || !simpleDefinition(as, x) || !types.Identical(x.Type(), as.Y.Type()) {
+		return nil, nil
+	}
+	return x, as.Y
+}
+
 func simpleDefinition(as *ir.AssignStmt, name *ir.Name) bool {
 	switch init := as.Init(); len(init) {
 	case 0:
