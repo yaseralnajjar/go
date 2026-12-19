@@ -332,6 +332,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	}
 	tables.recordLookups(pkg)
 	effects.indices = planIndices(pkg)
+	stable := stableAddresses(pkg, checked, functions)
 	recursive := recursiveEntries(checked)
 	signals := planUnwind(pkg, handlers, functions, recursive)
 	if base.Errors() != before {
@@ -458,7 +459,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		if base.Errors() != before {
 			continue
 		}
-		c.planPointerStorage()
+		c.planPointerStorage(stable)
 		if (c.localBorrows != nil || len(c.reborrows) != 0 || len(c.joined) != 0) && c.borrowRoots == nil {
 			c.borrowRoots = make(map[*ir.Name]*ir.Name)
 		}
@@ -690,6 +691,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		recordSummaries(pkg, checked, writes)
 		recordKeyEffects(pkg, checked, effects.keyStores)
 		for _, fn := range checked {
+			checkLocalKeys(fn, pkg.OwnershipMaps[fn], effects.keyMoves)
 			for _, v := range pkg.OwnershipByteViews[fn] {
 				if !validByteView(fn, v, pkg.OwnershipSummaries[v.Target]) {
 					if stringBytes(v.Conv) {
@@ -811,10 +813,10 @@ type loopScope struct {
 	defers            *rangeDefers
 }
 
-// Follow returns, sends, and the original occupants of replaceable slots
-// to their allocations. All generations of a replaceable slot use the same
-// cleanup convention. The forward check validates each transfer.
-func (c *checker) planPointerStorage() {
+// Follow returns, sends, keys that need a stable address and the original
+// occupants of replaceable slots to their allocations. Each generation of
+// a slot uses the same cleanup convention. Check transfers separately.
+func (c *checker) planPointerStorage(stable ir.NameSet) {
 	fn := c.fn
 	c.escaping = make(map[ir.Node]bool)
 	visited := make(map[*ir.Name]bool)
@@ -886,6 +888,9 @@ func (c *checker) planPointerStorage() {
 				}
 			}
 		case *ir.AssignStmt:
+			if p, ok := n.X.(*ir.Name); ok && p.Defn == n && stable.Has(p) {
+				mark(p)
+			}
 			// A slice backed by a private worker allocation has
 			// the same release obligation even if it is never sent.
 			if v := c.packetSlices[n]; v.owner != nil && v.input == nil && v.layout.factory == nil {
@@ -1088,6 +1093,9 @@ func (c *checker) move(at ir.Node, p *ir.Name) (depth, slot int, ok bool) {
 			c.slotDepth = make(map[*ir.Name]int)
 		}
 		c.slotDepth[p] = depth
+	}
+	if c.effects != nil && len(typecheck.Target.OwnershipMaps[c.fn]) != 0 && p.Type().IsPtr() {
+		c.effects.keyMoves.Add(p)
 	}
 	delete(c.live, p)
 	return depth, slot, true

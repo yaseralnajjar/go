@@ -131,6 +131,9 @@ type Package struct {
 	// OwnershipMapArgs tracks synchronous map borrows for validation after ordering.
 	OwnershipMapArgs map[*CallExpr][]OwnershipMapArg
 
+	// OwnershipMapKeys records local pointer keys and their lifetime requirements.
+	OwnershipMapKeys map[*Name]*OwnershipMapKeys
+
 	// OwnershipNilMaps identifies zero maps that can only be lent for reading.
 	OwnershipNilMaps map[*Name]bool
 
@@ -293,6 +296,13 @@ type OwnershipViewCall struct {
 	Source, Destination *Name
 	Return              *ReturnStmt
 	Bounds              OwnershipView
+}
+
+// OwnershipMapKeys distinguishes generated releases from user calls to clear.
+// A user may clear a map and then insert another key in the same table.
+type OwnershipMapKeys struct {
+	Uses  map[*Name]bool // local pointer to whether the table can retain it
+	Drops map[*UnaryExpr]bool
 }
 
 // OwnershipMapArg binds a synchronous borrow to the exact checked argument

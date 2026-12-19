@@ -66,9 +66,9 @@ func Save(m map[*int]int,p,q *int){m[`+k+`]=*p+*q}
 import "leaf"
 func fresh()*int{return new(int)}
 func use(p *int){
+ m:=make(map[*int]int)
  q:=fresh()
  *q=42
- m:=make(map[*int]int)
  leaf.Save(m,p,q)
  println(m[p])
 }
@@ -106,7 +106,7 @@ func main(){use(fresh())}
 			t.Fatalf("unexpected object: %v", err)
 		}
 	}
-	reject("retained pointer key must be nil or a stable parameter")
+	reject("must outlive its map")
 	for _, tc := range []struct{ tail, diagnostic string }{
 		{"\x07\x01\x00\x01\x01", "invalid pointer-key map effects"},
 		{"\x06\x01\x00\x02\x01", "invalid retained key count"},
@@ -119,4 +119,31 @@ func main(){use(fresh())}
 		write(t, dir, "leaf.a", string(modified))
 		reject(tc.diagnostic)
 	}
+}
+
+// The same frame owns both the table and its key. Each invocation
+// releases its own page after replay and before its caller resumes.
+func TestLocalIdentityUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary+`
+func Save(m map[*Page]int,p *Page){m[p]=p[0]}
+func Read(m map[*Page]int,p *Page){if m[p]==42 && p[0]==42 {println("pass")}}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func use(fail bool){
+ p:=leaf.New(42)
+ m:=make(map[*leaf.Page]int)
+ defer leaf.Read(m,p)
+ defer leaf.Save(m,p)
+ if fail{panic(1)}
+}
+func main(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ use(false)
+ use(true)
+ println("wrong")
+}`)
+	compareOutputs(t, dir, "pass\npass\npass\n")
+	checkUnwindTrace(t, dir, "1 write -1 2 write -2 write")
 }

@@ -943,7 +943,7 @@ The [benchmark](testdata/bench/stringmap/main.go) counts one million labels usin
 | Ordinary | 14.41 | 18.64 | 30.95 | 16.40 | 1,680 | 53,649,358 |
 | Ownership | 13.26 | 13.15 | 15.99 | 11.60 | 44 | 76,065,445 |
 
-### Pointer keys borrowed from a caller
+### Borrowed pointer keys
 
 A [local map](mapkey.go) can use an unmodified pointer parameter or nil as a key. For example, this function returns one when both arguments identify the same object and two when they are distinct.
 
@@ -954,7 +954,20 @@ func count(a, b *int) int {
 }
 ```
 
-The map dies before the caller can release either object. A key confers no right to read, change or free that object. The table stores the entire address for equality, including zero for nil. Existing [escape analysis](../escape/assign.go) still requires addresses used by a store to remain stable. A caller that would need an unsupported heap allocation is rejected. The [lowering pass](../walk/ownershipintmap.go) rechecks the original parameter underneath the conversion introduced by ordering. It never converts an integer back to a pointer.
+The map dies before the caller can release either object. A key confers no right to read, change or free that object. The table stores the entire address for equality, including zero for nil. Existing [escape analysis](../escape/assign.go) still requires addresses used by a store to remain stable. A caller that would need an unsupported heap allocation is rejected. The [lowering pass](../walk/ownershipintmap.go) rechecks the original binding underneath the conversion introduced by ordering. It never converts an integer back to a pointer.
+
+A map can retain a local pointer when its owner outlives the map. For example, the change to the value stored at `p` leaves its identity intact.
+
+```go
+func local() int {
+	p := new(int)
+	seen := map[*int]int{p: 42}
+	*p = 1
+	return seen[p]
+}
+```
+
+The [storage pass](keyaddress.go) follows direct calls and imported escape information to place a named allocation on the ownership heap when it needs a stable address. A checked factory returning a fresh pointer can also supply the owner. The [lifetime check](mapkeyaudit.go) requires every owner of a retained key to be live when the map is created. It verifies the reverse release order across branches, loop edges and exits. It runs again after ordering. A source call to `clear` can be followed by more insertions and therefore cannot discharge the obligation. The checker rejects a moved or reassigned owner. It also rejects a store of a shorter-lived pointer or a store of a local pointer in a caller's table. The checker does not yet shorten this lifetime based on deletion or last use. See the [examples](mapkeylocal_test.go) and [cleanup tests](mapkeyaudit_test.go).
 
 The pointee must have positive size and contain no pointers. The value must fit the copyable map representation. Range can count entries and copy values. It cannot materialize pointer keys. The owner can delete entries or clear the table, including with a loop that only deletes every key.
 
@@ -966,7 +979,7 @@ func add(m map[*int]int, key, delta *int) {
 }
 ```
 
-The [effect analysis](keyeffect.go) follows each stored key through forwarding calls, including permutations of the arguments. At the function that owns the table, the key must be nil or an unmodified pointer parameter. A local allocation is rejected even if a helper deletes its entry before returning. Looking up or deleting a key does not retain it. Reading, clearing and inserting nil introduce no lifetime dependency on a pointer argument.
+The [effect analysis](keyeffect.go) follows each stored key through forwarding calls, including permutations of the arguments. At the function that owns the table, the key must be nil, an unmodified pointer parameter or a verified local owner. A helper that stores a key and deletes it before returning still reports the store. Looking up or deleting a key needs the address only for that operation. For example, a loop can query an older map with a new local pointer on each iteration, even when the map belongs to a caller. An update such as `m[p]++` can insert a missing key and needs the longer lifetime. Reading, clearing and inserting nil introduce no lifetime dependency on a pointer argument.
 
 Each [writer summary](keysummary.go) lists the arguments that a map may retain. A reader needs only its read-only bit. The importer checks the indices, types and access modes. After ordering, [map lowering](../walk/ownershipmap.go) checks stores and calls against the recorded effects. A deferred writer sees the same table and pointer value at registration and replay. Both remain live through the call, including during panic recovery. A table that outlives its owner or is shared between workers still requires a separate lifetime proof.
 

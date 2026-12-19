@@ -143,7 +143,7 @@ func (c *checker) registerNilMap(p *ir.Name) {
 // panic, and an indirect write may include an insertion.
 func (c *checker) mapStore(idx *ir.IndexExpr) {
 	m := idx.X
-	if p, ok := m.(*ir.Name); ok && p.Class == ir.PPARAM && identityMap(p.Type()) {
+	if p, ok := m.(*ir.Name); ok && identityMap(p.Type()) {
 		c.effects.keyStores = append(c.effects.keyStores, keyStore{p, idx.Index})
 	}
 	if p, ok := m.(*ir.Name); ok && typecheck.Target.OwnershipNilMaps[p] {
@@ -178,7 +178,7 @@ func (c *checker) mapIndex(idx *ir.IndexExpr) {
 	}
 	c.localMap(idx.X)
 	c.mapMetadata(idx.X, &idx.RType)
-	c.checkMapKey(idx.Index)
+	c.checkMapKey(idx.X, idx.Index)
 }
 
 // A map parameter lends the table for this call only. A callee never

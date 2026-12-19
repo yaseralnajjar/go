@@ -32,6 +32,7 @@ type argumentGroup struct {
 
 type effects struct {
 	keyStores []keyStore
+	keyMoves  ir.NameSet
 	encoders  builderCalls
 	required  map[sharedRead]bool      // loans that require a shared argument
 	reads     map[sharedRead]readProof // overlapping call arguments awaiting write effects

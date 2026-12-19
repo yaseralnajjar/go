@@ -106,7 +106,7 @@ func (c *checker) checkRelease(n ir.Node, p *ir.Name) bool {
 		return ok && clear.Op() == ir.OCLEAR && clear.X == p
 	case c.listStorage[p] != nil:
 		call, ok := n.(*ir.CallExpr)
-		return ok && releaseCall(call, "ownershipFreeList", 1) && call.Args[0] == p
+		return ok && plainRuntimeCall(call, "ownershipFreeList", 1) && call.Args[0] == p
 	case c.growing[p] != nil:
 		return sliceRelease(n) == c.growing[p]
 	default:
@@ -117,6 +117,6 @@ func (c *checker) checkRelease(n ir.Node, p *ir.Name) bool {
 
 func elementRelease(n ir.Node, p *ir.Name) bool {
 	call, ok := n.(*ir.CallExpr)
-	return ok && releaseCall(call, "ownershipDropPointers", 2) && call.Args[0] == p && len(call.Args[1].Init()) == 0 &&
+	return ok && plainRuntimeCall(call, "ownershipDropPointers", 2) && call.Args[0] == p && len(call.Args[1].Init()) == 0 &&
 		bound(call.Args[1], -1) == p.Type().Elem().Elem().Size()
 }

@@ -17,7 +17,7 @@ type keyStore struct {
 
 // A key stored by a helper can outlive the helper. Substitute the actual key
 // at each call until reaching the function owning the table. There
-// the key must be a stable input of the owner, just as for a local
+// the key must outlive the table, just as for a local
 // insertion. A helper may query with shorter-lived pointers.
 func recordKeyEffects(pkg *ir.Package, checked []*ir.Func, stores []keyStore) {
 	if len(stores) == 0 && len(pkg.OwnershipMapArgs) == 0 {
@@ -62,7 +62,10 @@ func recordKeyEffects(pkg *ir.Package, checked []*ir.Func, stores []keyStore) {
 			return
 		}
 		if !borrowedKey(m.Curfn, key) {
-			reject(key, "retained pointer key must be nil or a stable parameter of the map owner")
+			if recordLocalKey(pkg, m, key, true) {
+				return
+			}
+			reject(key, "retained pointer key must be nil or a stable parameter or local owner that outlives the table")
 			return
 		}
 		if m.Class == ir.PAUTO || ir.IsNil(key) {
@@ -113,7 +116,7 @@ func recordKeyEffects(pkg *ir.Package, checked []*ir.Func, stores []keyStore) {
 // outlive a local table, or match an exported dependency for a caller.
 func permitsKey(m *ir.Name, key ir.Node) bool {
 	if !borrowedKey(m.Curfn, key) {
-		return false
+		return verifiedLocalKey(m.Curfn, m, key, true)
 	}
 	if m.Class == ir.PAUTO || ir.IsNil(key) {
 		return true
@@ -124,20 +127,22 @@ func permitsKey(m *ir.Name, key ir.Node) bool {
 	return j >= 0 && ok
 }
 
-// ValidMapWrite checks stores, deletion and clear through a parameter.
+// ValidMapWrite checks stores, deletion and clear after ordering.
 // A nil operand means that the operation introduces no key.
 func ValidMapWrite(m *ir.Name, key ir.Node) bool {
-	if m.Class != ir.PPARAM || !m.Type().Key().IsPtr() {
+	if !m.Type().Key().IsPtr() {
 		return true
 	}
-	rows := typecheck.Target.OwnershipSummaries[m.Curfn].RetainedKeys
-	if _, ok := rows[rangeParam(m.Curfn, m)]; !ok {
-		return false
+	if m.Class == ir.PPARAM {
+		rows := typecheck.Target.OwnershipSummaries[m.Curfn].RetainedKeys
+		if _, ok := rows[rangeParam(m.Curfn, m)]; !ok {
+			return false
+		}
 	}
 	if key == nil {
 		return true
 	}
-	return ValidPointerMapKey(m.Curfn, key) && permitsKey(m, key.(*ir.ConvExpr).X)
+	return ValidPointerMapKey(m.Curfn, m, key) && permitsKey(m, key.(*ir.ConvExpr).X)
 }
 
 func validRetainedArgs(call *ir.CallExpr, a ir.OwnershipMapArg) bool {

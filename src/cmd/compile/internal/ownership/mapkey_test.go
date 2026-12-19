@@ -52,7 +52,7 @@ func main(){a:=fresh();b:=fresh();apply(a,b);apply(a,a)}`)
 
 func TestBorrowedMapKeyReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"local", `a:=fresh();m:=map[*T]int{a:1};println(len(m))`},
+		{"short local", `m:=make(map[*T]int);a:=fresh();m[a]=1;println(len(m))`},
 		{"replace", `m:=map[*T]int{p:1};p=q;println(m[p])`},
 		{"factory", `m:=make(map[*T]int);m[fresh()]=1;println(len(m))`},
 		{"temporary", `m:=make(map[*T]int);m[new(T)]=1;println(len(m))`},
@@ -166,9 +166,9 @@ func Forward(m map[*int]int,p *int){Write(m,p)}
 			write(t, d, "main.go", `package main
 import "example.org/check/leaf"
 func fresh()*int{return new(int)}
-func main(){p:=fresh();m:=make(map[*int]int);leaf.Forward(m,p)}
+func main(){m:=make(map[*int]int);p:=fresh();leaf.Forward(m,p)}
 `)
-			rejectProfilesWith(t, d, "retained pointer key must be nil or a stable parameter")
+			rejectProfilesWith(t, d, "must outlive its map")
 		})
 	}
 }

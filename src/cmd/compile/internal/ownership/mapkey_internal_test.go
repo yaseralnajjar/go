@@ -88,7 +88,7 @@ func FuzzBorrowedMapKey(f *testing.F) {
 		// Bits 10 through 15 affect the formal only, not a nil key.
 		const sourceMask = 1<<10 - 1
 		want := mask == 0 || mask&sourceMask == 1
-		if got := ValidPointerMapKey(fn, conv); got != want {
+		if got := ValidPointerMapKey(fn, nil, conv); got != want {
 			t.Fatalf("mask %016b: valid=%t, want %t", mask, got, want)
 		}
 	})

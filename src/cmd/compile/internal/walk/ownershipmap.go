@@ -39,6 +39,9 @@ func survivingMapRType(fn *ir.Func) ir.Node {
 type localMaps map[*ir.Name]*ir.Name
 
 func lowerLocalMaps(fn *ir.Func, names []*ir.Name) {
+	if !ownership.CheckMapKeys(fn, names) {
+		return
+	}
 	maps := make(localMaps, len(names))
 	for _, p := range names {
 		if p.Class != ir.PAUTO && (p.Class != ir.PPARAM || !ownership.BorrowableMapType(p.Type())) || p.Addrtaken() || p.Esc() == ir.EscHeap {
@@ -242,7 +245,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 			if storage := m.storage(idx.X); storage != nil {
 				if idx.Type().IsPtr() {
 					tmp := typecheck.TempAt(pos, ir.CurFunc, idx.Type())
-					load := pointerRecordCall(pos, "Load", storage, idx.X.Type(), mapKey(m.key(idx)))
+					load := pointerRecordCall(pos, "Load", storage, idx.X.Type(), mapKey(idx.X, m.key(idx)))
 					save := typecheck.Stmt(ir.NewAssignStmt(pos, tmp, load))
 					n.SetOp(ir.OAS2)
 					ok := typecheck.Expr(ir.NewBinaryExpr(pos, ir.ONE, tmp, ir.NewNilExpr(pos, tmp.Type())))
@@ -250,7 +253,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 					return ir.NewBlockStmt(pos, ir.Nodes{save, n})
 				}
 				if storage.Type().IsStruct() {
-					word, ok, read := readRecord(pos, storage, mapKey(m.key(idx)))
+					word, ok, read := readRecord(pos, storage, mapKey(idx.X, m.key(idx)))
 					n.SetOp(ir.OAS2)
 					n.Rhs = ir.Nodes{ownership.UnpackWord(word, idx.Type()), ok}
 					return ir.NewBlockStmt(pos, ir.Nodes{read, n})
@@ -267,10 +270,10 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		if n.Op() == ir.OINDEXMAP && !n.Assigned {
 			if storage := m.storage(n.X); storage != nil {
 				if n.Type().IsPtr() {
-					return pointerRecordCall(pos, "Load", storage, n.X.Type(), mapKey(m.edit(n.Index)))
+					return pointerRecordCall(pos, "Load", storage, n.X.Type(), mapKey(n.X, m.edit(n.Index)))
 				}
 				if storage.Type().IsStruct() {
-					word, _, read := readRecord(pos, storage, mapKey(m.edit(n.Index)))
+					word, _, read := readRecord(pos, storage, mapKey(n.X, m.edit(n.Index)))
 					value := ownership.UnpackWord(word, n.Type())
 					if n.Type().IsArray() || n.Type().IsStruct() && !ownership.EmptyStruct(n.Type()) {
 						// walk can expand a literal assignment field by field.
@@ -291,10 +294,10 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 			if m.mutable(n.Args[0], nil) {
 				storage := m.storage(n.Args[0])
 				if t := n.Args[0].Type(); t.Elem().IsPtr() {
-					return pointerRecordCall(pos, "Delete", storage, t, mapKey(m.edit(n.Args[1])))
+					return pointerRecordCall(pos, "Delete", storage, t, mapKey(n.Args[0], m.edit(n.Args[1])))
 				}
 				if storage.Type().IsStruct() {
-					return recordCall(pos, "Delete", storage, n.Args[0].Type().Key(), mapKey(m.edit(n.Args[1])))
+					return recordCall(pos, "Delete", storage, n.Args[0].Type().Key(), mapKey(n.Args[0], m.edit(n.Args[1])))
 				}
 				slot := boolMapSlot(pos, storage, byteindex(m.edit(n.Args[1])))
 				return typecheck.Stmt(ir.NewAssignStmt(pos, slot, nil))
@@ -342,7 +345,7 @@ func (m localMaps) store(as ir.Node, idx *ir.IndexExpr, rhs ir.Node) ir.Node {
 	pos := as.Pos()
 	storage := m.storage(idx.X)
 	if idx.Type().IsPtr() {
-		return pointerRecordCall(pos, "Store", storage, idx.X.Type(), mapKey(m.key(idx)), m.edit(rhs))
+		return pointerRecordCall(pos, "Store", storage, idx.X.Type(), mapKey(idx.X, m.key(idx)), m.edit(rhs))
 	}
 	if storage.Type().IsStruct() {
 		return m.storeRecord(as, idx, rhs, storage)

@@ -71,7 +71,15 @@ func (c *checker) cleanup(pos src.XPos, exit cleanupExit) ir.Nodes {
 			continue
 		}
 		if p.Type().IsMap() {
-			list = append(list, typecheck.Stmt(ir.NewUnaryExpr(pos, ir.OCLEAR, p)))
+			drop := ir.NewUnaryExpr(pos, ir.OCLEAR, p)
+			list = append(list, typecheck.Stmt(drop))
+			if identityMap(p.Type()) {
+				keys := localKeys(typecheck.Target, p)
+				if keys.Drops == nil {
+					keys.Drops = make(map[*ir.UnaryExpr]bool)
+				}
+				keys.Drops[drop] = true
+			}
 			continue
 		}
 		if record := c.growing[p]; record != nil {
@@ -993,7 +1001,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			c.mapMutation(n.Args[0])
 			c.localMap(n.Args[0])
 			c.mapMetadata(n.Args[0], &n.RType)
-			c.checkMapKey(n.Args[1])
+			c.checkMapKey(n.Args[0], n.Args[1])
 			return n
 		}
 		if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {

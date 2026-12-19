@@ -108,10 +108,10 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			if literalPrintArg(call, arg) {
 				continue
 			}
-			// Map descriptors and stable pointer inputs have the same
+			// Map descriptors and stable pointer bindings have the same
 			// value at registration and replay. Preserve their names so
 			// each exit can verify which keys the table may retain.
-			if arg.Type().IsMap() || len(typecheck.Target.OwnershipMapArgs[call]) != 0 && borrowedKey(c.fn, arg) {
+			if arg.Type().IsMap() || len(typecheck.Target.OwnershipMapArgs[call]) != 0 && (borrowedKey(c.fn, arg) || c.fixedLocalKey(arg)) {
 				continue
 			}
 			tmp := typecheck.TempAt(arg.Pos(), c.fn, arg.Type())

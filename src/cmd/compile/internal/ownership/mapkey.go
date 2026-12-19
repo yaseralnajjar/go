@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
@@ -33,23 +34,27 @@ func borrowedKey(fn *ir.Func, key ir.Node) bool {
 	return false
 }
 
-func (c *checker) checkMapKey(key ir.Node) {
+func (c *checker) checkMapKey(table, key ir.Node) {
 	if !key.Type().IsPtr() {
 		c.wordOperand(key)
 		return
 	}
 	p, _ := key.(*ir.Name)
-	if !borrowedKey(c.fn, key) || p != nil && c.live[p] != -1 {
-		reject(key, "pointer map key requires nil or a stable borrowed parameter")
+	if borrowedKey(c.fn, key) && (p == nil || c.live[p] == -1) {
+		return
 	}
+	if m, ok := table.(*ir.Name); ok && p != nil && c.live[p] > 0 && recordLocalKey(typecheck.Target, m, p, false) {
+		return
+	}
+	reject(key, "pointer map key requires nil, a stable borrowed parameter or a local owner that outlives the table")
 }
 
 // ValidPointerMapKey checks the conversion inserted by mapKeyTemp.
-// The representation must still come directly from a borrowed input
+// The representation must still come directly from a verified key
 // or nil, with no new effects or descriptor operands.
-func ValidPointerMapKey(fn *ir.Func, key ir.Node) bool {
+func ValidPointerMapKey(fn *ir.Func, table, key ir.Node) bool {
 	conv, ok := key.(*ir.ConvExpr)
 	return ok && conv.Op() == ir.OCONVNOP && conv.Type() == types.Types[types.TUNSAFEPTR] &&
 		len(conv.Init()) == 0 && conv.TypeWord == nil && conv.SrcRType == nil && conv.ElemRType == nil && conv.ElemElemRType == nil &&
-		borrowedKey(fn, conv.X)
+		(borrowedKey(fn, conv.X) || verifiedLocalKey(fn, table, conv.X, false))
 }
