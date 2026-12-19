@@ -241,13 +241,13 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 				use.read = mapLookup(idx, grand)
 			}
 			if g.forward == nil {
-				use.call = readCall(x, parent)
+				use.call = immediateCall(x, parent)
 				if use.call != nil && g.calls != nil {
 					g.bindCall(use.call, x, p)
 				}
 			} else if g.reads != nil {
 				use.transient = x.Type().IsSlice() && transientSliceUse(x, parent, grand)
-				if call := readCall(x, parent); call != nil {
+				if call := immediateCall(x, parent); call != nil {
 					use.read = g.reads(call, x)
 				}
 			}

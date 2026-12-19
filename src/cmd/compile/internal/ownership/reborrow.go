@@ -21,7 +21,7 @@ type reborrow struct {
 	exclusive       bool
 	projection      bool // a field or element address cannot become a move
 	direct          bool // a complete pointer copy from another name
-	reads           map[sharedRead]bool
+	reads           map[borrowSite]bool
 	first           *ir.Name  // first view copied from the owner
 	parent          *reborrow // immediate source of a pointer copy
 	writes          *borrowWrites
@@ -76,7 +76,7 @@ func (c *reborrow) observe(p *flowPoint, use flowAccess) {
 		w.readers[p] = true
 	}
 	if use.call != nil {
-		c.reads = addReads(c.reads, use.call, use.root)
+		c.reads = addBorrowSites(c.reads, use.call, use.root)
 	}
 }
 
@@ -232,7 +232,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 				case !reborrowUse(n, parent, grand):
 					delete(copies, n)
 				case parent != n.Defn && parent.Op() != ir.ODCL && !scalarRead(parent, grand):
-					if call := readCall(n, parent); call != nil {
+					if call := immediateCall(n, parent); call != nil {
 						g.recordCall(call, n, c)
 					} else if pointer(n.Type()) && scalarStore(parent, grand) {
 						g.recordStore(grand, c)
@@ -441,7 +441,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			loans[q] = c.place
 			if len(c.reads) > 0 {
 				if effects.required == nil {
-					effects.required = make(map[sharedRead]bool)
+					effects.required = make(map[borrowSite]bool)
 				}
 				maps.Copy(effects.required, c.reads)
 			}

@@ -16,7 +16,9 @@ import (
 
 // Compare the recorded sites and the post-lowering check with an
 // independent mask of all arguments requiring a read-only contract.
-// The remaining arguments are unrelated and may write freely.
+// Check the same calls as exclusive entry borrows. Unlike a shared
+// read, an individual binding can be valid even when the callee writes.
+// The separate argument group check rejects overlapping writers.
 func FuzzSharedRead(f *testing.F) {
 	initReleaseTestTypes()
 	prev := typecheck.Target
@@ -44,7 +46,8 @@ func FuzzSharedRead(f *testing.F) {
 	for _, p := range params {
 		p.Curfn = fn
 	}
-	for change := range 7 {
+	const changes = 12
+	for change := range changes {
 		for _, imported := range []bool{false, true} {
 			f.Add(byte(0xa5), byte(0xff), byte(0x5a), imported, byte(change))
 		}
@@ -67,12 +70,14 @@ func FuzzSharedRead(f *testing.F) {
 			saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{^writers}})
 		}
 		call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, args)
-		sites := addReads(nil, call, x)
-		sites = addReads(sites, call, x)
+		sites := addBorrowSites(nil, call, x)
+		sites = addBorrowSites(sites, call, x)
 		if len(sites) != bits.OnesCount8(shared) {
 			t.Fatal("missing or duplicate read")
 		}
-		e := effects{required: sites, reads: make(map[sharedRead]readProof)}
+		e := effects{required: sites, bindings: make(map[borrowSite]argumentProof)}
+		entries := effects{entryArgs: sites, bindings: make(map[borrowSite]argumentProof)}
+		change %= changes
 		for i, p := range params {
 			if observed&(1<<i) == 0 {
 				continue
@@ -82,10 +87,15 @@ func FuzzSharedRead(f *testing.F) {
 				arg.param = nil
 				arg.readOnly = !writes[p]
 			}
-			e.bindRead(call, fn, i, arg, false)
+			e.bindBorrow(call, fn, i, arg, false)
+			arg.root = args[i].(*ir.Name)
+			if change == 11 {
+				arg.root = y
+			}
+			entries.bindBorrow(call, fn, i, arg, false)
 		}
 		i := bits.TrailingZeros8(shared)
-		change %= 7
+
 		switch change {
 		case 1:
 			call.Args[i] = y
@@ -98,15 +108,32 @@ func FuzzSharedRead(f *testing.F) {
 		case 5:
 			delete(typecheck.Target.OwnershipSummaries, fn)
 		case 6:
-			e.reads[sharedRead{call, x, i}] = readProof{fn, params[(i+1)%len(params)]}
+			site := borrowSite{call, x, i}
+			wrong := argumentProof{fn, params[(i+1)%len(params)]}
+			e.bindings[site], entries.bindings[site] = wrong, wrong
+		case 7:
+			call.KeepAlive = []*ir.Name{x}
+		case 8:
+			call.RType = x
+		case 9:
+			call.Args = append(call.Args, x)
+		case 10:
+			call.DeferAt = x
 		}
-		got := true
+		got, bound := true, true
 		for site := range sites {
-			if !site.valid(e.reads[site], writes) {
+			if !site.bound(entries.bindings[site]) {
+				bound = false
+			}
+			if !site.readOnly(e.bindings[site], writes) {
 				got = false
 			}
 		}
-		want := shared&^observed == 0 && shared&writers == 0 && (change == 0 || change == 5 && !imported)
+		unchanged := change == 0 || change == 5 && !imported
+		if want := shared&^observed == 0 && unchanged; bound != want {
+			t.Fatalf("bound=%v, want %v for sites %08b, observed %08b, imported %v, change %d", bound, want, shared, observed, imported, change)
+		}
+		want := shared&^observed == 0 && shared&writers == 0 && (unchanged || change == 11)
 		if got != want {
 			t.Fatalf("read=%v, want %v for shared %08b, observed %08b, writers %08b, imported %v, change %d", got, want, shared, observed, writers, imported, change)
 		}

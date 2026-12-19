@@ -119,7 +119,7 @@ func (s *borrowPaths) conflict(name *ir.Name, c *reborrow) bool {
 // Collect the read proofs needed at the selected points. A nil set
 // selects every use, including calls through copies and projections.
 // Stay within this loan's segment even if a parent added more stores.
-func (w *borrowWrites) readCalls(reads map[sharedRead]bool, points map[*flowPoint]bool) (map[sharedRead]bool, bool) {
+func (w *borrowWrites) readCalls(reads map[borrowSite]bool, points map[*flowPoint]bool) (map[borrowSite]bool, bool) {
 	for store := w.first; ; store = store.next {
 		if store == nil || store.point == nil {
 			return nil, false // the graph must account for every store
@@ -128,7 +128,7 @@ func (w *borrowWrites) readCalls(reads map[sharedRead]bool, points map[*flowPoin
 			if store.call == nil || store.arg == nil || !slices.Contains(store.call.Args, ir.Node(store.arg)) {
 				return nil, false
 			}
-			reads = addReads(reads, store.call, store.arg)
+			reads = addBorrowSites(reads, store.call, store.arg)
 		}
 		if store == w.last {
 			return reads, true

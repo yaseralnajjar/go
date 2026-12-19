@@ -391,8 +391,8 @@ func (c *checker) borrowEntry(n *ir.IfStmt) bool {
 		present, absent = absent, present
 	}
 	uses := append(loan.tests[:len(loan.tests):len(loan.tests)], present...)
-	if !projectedUses(uses, map[*ir.Name]bool{v: true}, true) {
-		reject(n, "map entry loan requires scalar projections")
+	if !c.entryUses(uses, v) {
+		reject(n, "map entry loan requires scalar projections or immediate checked calls")
 		return true
 	}
 	if stmt := entryConflict(uses, v, idx.X); stmt != nil {

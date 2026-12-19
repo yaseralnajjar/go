@@ -17,7 +17,7 @@ type sharedCopies map[*reborrow]sharedUse
 type sharedUse struct {
 	crosses  bool                // the loan crosses a potential move into another copy
 	isolated bool                // every sibling crossed so far accesses disjoint parts
-	reads    map[sharedRead]bool // additional proofs if the group can borrow
+	reads    map[borrowSite]bool // additional proofs if the group can borrow
 }
 
 func (a *reborrow) sibling(b *reborrow) bool {

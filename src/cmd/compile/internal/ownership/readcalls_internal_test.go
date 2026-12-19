@@ -22,12 +22,12 @@ func FuzzSharedCopyCalls(f *testing.F) {
 		var roots [2]ir.Name
 		var loans [6]reborrow
 		var failed [2]bool
-		var want [6]map[sharedRead]bool
+		var want [6]map[borrowSite]bool
 		s := make(sharedCopies)
 		for i := range loans {
 			c := &loans[i]
 			c.place.root = &roots[i/3]
-			c.reads = map[sharedRead]bool{{index: -1}: true}
+			c.reads = map[borrowSite]bool{{index: -1}: true}
 			want[i] = maps.Clone(c.reads)
 			s[c] = sharedUse{crosses: i%3 != 2}
 		}
@@ -50,8 +50,8 @@ func FuzzSharedCopyCalls(f *testing.F) {
 			case 5:
 				store.arg = nil
 			default:
-				want[i][sharedRead{call, v, 0}] = true
-				want[i][sharedRead{call, v, 2}] = true
+				want[i][borrowSite{call, v, 0}] = true
+				want[i][borrowSite{call, v, 2}] = true
 				c.addStores(store, store)
 				continue
 			}
@@ -62,7 +62,7 @@ func FuzzSharedCopyCalls(f *testing.F) {
 		for i := range loans {
 			c := &loans[i]
 			if failed[i/3] {
-				if c.needed || i%3 != 2 && !c.overlap || len(c.reads) != 1 || !c.reads[sharedRead{index: -1}] {
+				if c.needed || i%3 != 2 && !c.overlap || len(c.reads) != 1 || !c.reads[borrowSite{index: -1}] {
 					t.Fatalf("copy %d: did not roll back", i)
 				}
 			} else if !c.needed || c.overlap || !maps.Equal(c.reads, want[i]) {

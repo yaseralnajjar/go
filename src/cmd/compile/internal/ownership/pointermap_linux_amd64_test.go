@@ -13,6 +13,23 @@ import (
 
 func TestPointerTableRelease(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
+		{"helper replacement", `
+ m:=make(map[int]*leaf.Page)
+ m[1]=leaf.New(1)
+ if p,ok:=m[1];ok{leaf.Bump(p);m[1]=leaf.New(leaf.Read(p))}
+ if v:=m[1];v!=nil&&leaf.Read(v)==2{delete(m,1);println("pass")}`, "1 2 -1 -2 write"},
+		{"helper panic", `
+ defer func(){if recover()!=nil{println("pass")}}()
+ m:=make(map[int]*leaf.Page)
+ m[1]=leaf.New(1)
+ if p,ok:=m[1];ok{stop(p)}`, "1 write -1"},
+		{"helper range", `
+ m:=make(map[int]*leaf.Page)
+ m[1]=leaf.New(1)
+ sum:=0
+ for _,p:=range m{leaf.Bump(p);sum+=leaf.Read(p)}
+ clear(m)
+ if sum==2{println("pass")}`, "1 -1 write"},
 		{"delayed guard", `
  m:=make(map[int]*leaf.Page)
  m[1]=leaf.New(1)
@@ -136,10 +153,16 @@ func TestPointerTableRelease(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "leaf/leaf.go", relayLibrary+`
+func Read(p *Page)int{return p[0]}
+func Bump(p *Page){p[0]++}
+`)
 			src := `package main
 import "example.org/check/leaf"
 func main(){` + tc.body + "}\n"
+			if strings.Contains(tc.body, "stop(p)") {
+				src += `func stop(p *leaf.Page){leaf.Bump(p);if p[0]==2{panic(1)}}`
+			}
 			if strings.Contains(tc.body, "fail()") {
 				src += `func fail()*leaf.Page{p:=leaf.New(2);if p[0]==2{panic(1)};return p}`
 			}

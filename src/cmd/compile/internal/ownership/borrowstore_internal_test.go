@@ -103,7 +103,7 @@ func FuzzBorrowStorePaths(f *testing.F) {
 		for i := range calls {
 			for arg := range calls[i].Args {
 				want := shared&(1<<i) != 0
-				if got := root.reads[sharedRead{&calls[i], name, arg}]; got != want {
+				if got := root.reads[borrowSite{&calls[i], name, arg}]; got != want {
 					t.Fatalf("edges %x, reads %b, writes %b: call %d argument %d needs proof %t, want %t", data[:2*n], reads, writes, i, arg, got, want)
 				}
 			}

@@ -67,17 +67,37 @@ func readOnlyCaptures(fn *ir.Func, borrowed map[*ir.Name]bool) bool {
 // loan may also write those projections. A direct use (including rebinding
 // the pointer) always fails, as does taking the address of a projection.
 func projectedUses(body ir.Nodes, borrowed map[*ir.Name]bool, exclusive bool) bool {
+	return checkProjections(body, borrowed, exclusive, nil)
+}
+
+// A map lends its entry exclusively until the last use. A synchronous
+// call may reborrow it if the ordinary argument checker proves the
+// binding. Keep closure captures and method bodies projection-only.
+func (c *checker) entryUses(body ir.Nodes, v *ir.Name) bool {
+	return checkProjections(body, map[*ir.Name]bool{v: true}, true, c.effects)
+}
+
+func checkProjections(body ir.Nodes, borrowed map[*ir.Name]bool, exclusive bool, entries *effects) bool {
 	mentions := func(n ir.Node) bool {
 		return n != nil && ir.Any(n, func(n ir.Node) bool {
 			v, _ := n.(*ir.Name)
 			return borrowed[v]
 		})
 	}
-	var invalid func(ir.Node) bool
-	invalid = func(n ir.Node) bool {
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
 		switch x := n.(type) {
 		case *ir.Name:
-			return borrowed[x]
+			if !borrowed[x] {
+				return false
+			}
+			if entries != nil {
+				if call := immediateCall(x, w.parent); call != nil {
+					entries.entryArgs = addBorrowSites(entries.entryArgs, call, x)
+					return false
+				}
+			}
+			return true
 		case *ir.AddrExpr:
 			if mentions(x.X) {
 				return true
@@ -104,9 +124,9 @@ func projectedUses(body ir.Nodes, borrowed map[*ir.Name]bool, exclusive bool) bo
 		if exclusive && (borrowed[textProjection(n)] || borrowed[bufferProjection(n)]) {
 			return false
 		}
-		return !borrowProjection(n, borrowed) && ir.DoChildrenWithHidden(n, invalid)
+		return !borrowProjection(n, borrowed) && w.children(n)
 	}
-	return !slices.ContainsFunc(body, invalid)
+	return !slices.ContainsFunc(body, w.visit)
 }
 
 // CheckBorrowCaptures checks the frozen identities after escape chose the

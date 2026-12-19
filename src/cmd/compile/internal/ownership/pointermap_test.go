@@ -252,6 +252,85 @@ func main(){println(update(0),update(1),update(65536))}`)
 	checkProfiles(t, dir, "0 1 65536\n")
 }
 
+// Every argument position needs a checked binding, including duplicate
+// reads and the receiver. A helper may write through an exclusive loan.
+func TestPointerTableCall(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Value(p *int)int{return *p}
+func Sum(p,q *int)int{return Value(p)+Value(q)}
+func Add(p *int,n int){*p+=n}
+type Pair struct{X,Y int}
+func (p *Pair) Scale(n int){p.X*=n;p.Y*=n}
+func (p *Pair) Total()int{return p.X+p.Y}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func cell(i int)*int{return new(i)}
+func add(p *int){leaf.Add(p,1)}
+func read(*int){}
+func main(){
+ m:=make(map[int]*int)
+ m[1]=cell(12)
+ m[2]=cell(18)
+ for i:=range 3{
+  v,ok:=m[i]
+  n:=len(m)
+  if ok && leaf.Value(v)>0{read(v);add(v);leaf.Add(v,n);println(leaf.Sum(v,v))}
+ }
+ sum:=0
+ for _,v:=range m{add(v);sum+=leaf.Value(v)}
+ println(sum)
+ if v:=m[1];v!=nil{m[1]=cell(leaf.Value(v)+1)}
+ if v:=m[1];v!=nil{println(leaf.Value(v));delete(m,1)}
+ pairs:=make(map[int]*leaf.Pair)
+ pairs[1]=new(leaf.Pair)
+ if p,ok:=pairs[1];ok{p.X=3;p.Y=4;p.Scale(6);println(p.Total())}
+}`)
+	checkProfiles(t, dir, "30\n42\n38\n17\n42\n")
+}
+
+func TestPointerTableCallReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"multiple arguments", "if v,ok:=m[k];ok{leaf.Set(v,v)}"},
+		{"forwarded write", "if v:=m[k];v!=nil{pass(v,v)}"},
+		{"write in range", "for _,v:=range m{leaf.Set(v,v)}"},
+		{"returned loan", "if v:=m[k];v!=nil{q:=leaf.Keep(v);println(*q)}"},
+		{"returned in range", "for _,v:=range m{q:=leaf.Keep(v);println(*q)}"},
+		{"retained key", "t:=make(map[*int]int);if v:=m[k];v!=nil{leaf.Save(t,v)};clear(m);println(len(t))"},
+		{"forwarded key", "t:=make(map[*int]int);for _,v:=range m{save(t,v)};clear(m);println(len(t))"},
+		{"gap", "p,ok:=m[k];leaf.Value(p);if ok{println(*p)}"},
+		{"condition", "if v,ok:=m[k];ok || leaf.Value(v)>0{}"},
+		{"call after delete", "if v:=m[k];v!=nil{delete(m,k);println(leaf.Value(v))}"},
+		{"call across replacement", "if v,ok:=m[k];ok{for range 2{m[k]=cell(leaf.Value(v))}}"},
+		{"late argument", "if v,ok:=m[k];ok{if k>0{clear(m)};println(leaf.Value(v))}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func Value(p *int)int{return *p}
+func Set(p,q *int){*p=*q}
+func Save(t map[*int]int,p *int){t[p]=1}
+func Keep(p *int)*int{return p}
+`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func cell(i int)*int{return new(i)}
+func save(t map[*int]int,p *int){leaf.Save(t,p)}
+func pass(p,q *int){leaf.Set(p,q)}
+func main(){m:=make(map[int]*int);k:=1;m[k]=cell(42);`+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flag := range []string{"-gcflags=all=", "-gcflags=all=-N -l"} {
+				if out, err := build(t, dir, "-ownership", flag); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("want rejection: %v %s", err, out)
+				}
+			}
+		})
+	}
+}
+
 func TestPointerTableReject(t *testing.T) {
 	const table = "m:=make(map[int]*int);k:=1;p:=cell(42);"
 	for _, tc := range []struct{ name, body string }{
@@ -302,7 +381,9 @@ func TestPointerTableReject(t *testing.T) {
 		{"move loan", "m[k]=p;if v,ok:=m[k];ok{q:=v;_=*q}"},
 		{"capture", "m[k]=p;if v,ok:=m[k];ok{defer func(){_=*v}()}"},
 		{"address", "m[k]=p;if v,ok:=m[k];ok{read(&*v)}"},
-		{"return via loan", "m[k]=p;if v,ok:=m[k];ok{read(v)}"},
+		{"deferred loan", "m[k]=p;if v,ok:=m[k];ok{defer read(v)}"},
+		{"async loan", "m[k]=p;if v,ok:=m[k];ok{go read(v)}"},
+		{"indirect loan", "m[k]=p;if v,ok:=m[k];ok{f:=read;f(v)}"},
 		{"invalidating parallel assignment", "m[k]=p;if v,ok:=m[k];ok{*v,m[k]=0,cell(2)}"},
 		{"invalid disjunction", "m[k]=p;if v,ok:=m[2];!ok || *v==0{*v=1}"},
 		{"different guard", "m[k]=p;if v,ok:=m[2];k==0 || !ok || *v==0{}"},

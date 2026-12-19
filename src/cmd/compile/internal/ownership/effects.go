@@ -34,8 +34,9 @@ type effects struct {
 	keyStores []keyStore
 	keyMoves  ir.NameSet
 	encoders  builderCalls
-	required  map[sharedRead]bool      // loans that require a shared argument
-	reads     map[sharedRead]readProof // overlapping call arguments awaiting write effects
+	entryArgs map[borrowSite]bool          // synchronous reborrows of exclusive map entries
+	required  map[borrowSite]bool          // loans that require a shared argument
+	bindings  map[borrowSite]argumentProof // argument bindings checked after lowering
 	words     map[*ir.CallExpr]genericRead
 	tables    frozenTables
 	indices   indexPlans
@@ -96,8 +97,15 @@ func (e *effects) check() map[*ir.Name]bool {
 			}
 		}
 	}
+	// An exclusive loan may grant write access to one argument.
+	// Overlapping arguments still require the ordinary group proof.
+	for site := range e.entryArgs {
+		if !site.bound(e.bindings[site]) {
+			reject(site.call, "map entry requires an immediate call with a checked pointer parameter")
+		}
+	}
 	for site := range e.required {
-		if !site.valid(e.reads[site], writes) {
+		if !site.readOnly(e.bindings[site], writes) {
 			reject(site.call, "overlapping exclusive borrows in call")
 		}
 	}
