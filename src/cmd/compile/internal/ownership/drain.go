@@ -13,8 +13,8 @@ import (
 )
 
 // Identify a unique closer per channel before lowering the launches.
-// Main can close after joining every sender. A worker can close only
-// if it is the sole producer and closes after its last send.
+// Main may close or give a worker the right to close once every
+// other use that requires an open channel has finished.
 // finishChannels rejects aliases and operations through them.
 type channelProtocol struct {
 	closes map[*ir.UnaryExpr]bool
@@ -61,46 +61,87 @@ func closeShared(n *ir.UnaryExpr) ir.Node {
 	return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipClose"), ir.Nodes{ch, ir.NewBool(n.Pos(), n.X.Type().Elem().IsPtr())}, false)
 }
 
-// A bidirectional parameter can still be receive-only in a concrete
-// worker. After a direct close, code using other handles may continue.
-// The checked worker cannot pass the handle on or hide it in an alias.
-func workerEndpoint(fn *ir.Func, ch *ir.Name) (sends bool, end *ir.UnaryExpr, ok bool) {
-	var deferred bool
-	for _, stmt := range fn.Body {
-		if close, later := channelClose(stmt); close != nil && close.X == ch {
-			if end != nil {
-				return false, nil, false
-			}
-			end, deferred = close, later
+// A close takes effect after a direct call or on exit for a defer.
+// Launching a closer gives it the right to close immediately, so in
+// the caller even the launch statement is part of the restricted suffix.
+type closeSite struct {
+	call  *ir.UnaryExpr
+	at    int // statement that must follow all required joins
+	after ir.Nodes
+}
+
+// Only a top-level close can establish a boundary here. The statement
+// checker rejects any other close because it is absent from the plan.
+func findClose(body ir.Nodes, ch *ir.Name) (closeSite, bool) {
+	var site closeSite
+	for i, stmt := range body {
+		end, deferred := channelClose(stmt)
+		if end == nil || end.X != ch {
+			continue
 		}
-		if sendsTo(stmt, ch) {
-			if end != nil && !deferred {
-				return false, nil, false
-			}
-			sends = true
+		if site.call != nil {
+			return closeSite{}, false
+		}
+		site.call, site.at = end, i
+		if !deferred {
+			site.after = body[i+1:]
 		}
 	}
-	return sends, end, true
+	return site, true
+}
+
+// A single pointer receive assumes a non-nil owner. A range or guarded
+// pair checks for closure first. Word receives can use the zero value.
+func channelAccess(fn *ir.Func, body ir.Nodes, ch *ir.Name) (sends, needsOpen bool) {
+	for _, stmt := range body {
+		if sendsTo(stmt, ch) {
+			return true, true
+		}
+	}
+	return false, ch.Type().Elem().IsPtr() && receivesFrom(fn, body, ch)
+}
+
+// A worker may need the channel to stay open even if it never sends.
+// Conversely, a lifted bidirectional capture may only drain the channel.
+type channelEndpoint struct {
+	close     *ir.UnaryExpr
+	drain     *ir.Name
+	needsOpen bool
+}
+
+func workerEndpoint(fn *ir.Func, param *types.Field) (channelEndpoint, bool) {
+	ch, _ := param.Nname.(*ir.Name)
+	if !concreteBody(fn) || ch == nil {
+		// Assume every operation permitted by the parameter type.
+		open := param.Type.ChanDir() != types.Crecv || param.Type.Elem().IsPtr()
+		return channelEndpoint{needsOpen: open}, true
+	}
+	site, ok := findClose(fn.Body, ch)
+	if !ok {
+		return channelEndpoint{}, false
+	}
+	if site.call != nil {
+		_, needsOpen := channelAccess(fn, site.after, ch)
+		return channelEndpoint{close: site.call}, !needsOpen
+	}
+	sends, needsOpen := channelAccess(fn, fn.Body, ch)
+	end := channelEndpoint{needsOpen: needsOpen}
+	if !sends {
+		end.drain = ch
+	}
+	return end, true
 }
 
 func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
-	var joins channelJoins
-	for _, stmt := range main.Body {
-		if close, _ := channelClose(stmt); close != nil {
-			joins = tasks.channelJoins(main)
-			break
-		}
-	}
+	joins := tasks.channelJoins(main)
 	plan := channelProtocol{drains: make(map[ir.Node]bool)}
 
 	// Collect all send capabilities before certifying any close. A worker
 	// body can be reached by several launches with different bindings. If
 	// one binding cannot authorize its close, the entire plan is invalid.
 	type uses struct {
-		senders      int
-		end          *ir.UnaryExpr
-		requiresOpen bool
-		lastUse      int // last join required before main can close, or exit
+		closer  closeSite
+		lastUse int // last join needed by any other worker, or main's exit
 	}
 	channels := make(map[*ir.Name]*uses)
 	for index, stmt := range main.Body {
@@ -136,37 +177,22 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 					u = &uses{lastUse: -1}
 					channels[ch] = u
 				}
-				// A one-value pointer receive assumes a non-nil owner.
-				// A range or a guarded pair checks closure before use.
-				binding, _ := param.Nname.(*ir.Name)
-				if param.Type.Elem().IsPtr() && param.Type.ChanDir() != types.Csend &&
-					(!concreteBody(worker) || receivesFrom(worker, worker.Body, binding)) {
-					u.requiresOpen = true
+				end, ok := workerEndpoint(worker, param)
+				if !ok {
+					return true
+				}
+				if end.close != nil {
+					// Only a single, top-level launch can take over closing.
+					if launch != stmt || u.closer.call != nil {
+						return true
+					}
+					u.closer = closeSite{end.close, index, main.Body[index:]}
+				}
+				if end.needsOpen {
 					u.lastUse = max(u.lastUse, last)
 				}
-				if param.Type.ChanDir() == types.Crecv {
-					continue
-				}
-				if !concreteBody(worker) || binding == nil {
-					u.senders++ // no proof that the worker only receives
-					u.lastUse = max(u.lastUse, last)
-					continue
-				}
-				sends, end, ok := workerEndpoint(worker, binding)
-				if !ok || end != nil && launch != stmt {
-					return true // A range may run the closing site more than once.
-				}
-				if sends || end != nil {
-					u.senders++
-					u.lastUse = max(u.lastUse, last)
-				} else {
-					// Lifting a captured channel preserves its original type.
-					// A worker that never writes to this parameter has
-					// the same drain rights as an explicit <-chan parameter.
-					plan.drains[binding] = true
-				}
-				if end != nil {
-					u.end = end
+				if end.drain != nil {
+					plan.drains[end.drain] = true
 				}
 			}
 			return false
@@ -177,41 +203,29 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 	}
 
 	for ch, u := range channels {
-		end := u.end
-		if end != nil && (u.senders != 1 || u.requiresOpen) {
+		site, ok := findClose(main.Body, ch)
+		if !ok || site.call != nil && u.closer.call != nil {
 			return channelProtocol{}
 		}
-		// A worker can close at any point after its launch. Only
-		// a close in main orders its preceding one-value receives.
-		after := main.Body
-		var deferred bool
-		for i, stmt := range main.Body {
-			if end != nil && !deferred && sendsTo(stmt, ch) {
-				return channelProtocol{}
-			}
-			if close, later := channelClose(stmt); close != nil && close.X == ch {
-				// Require the join before registration too. An earlier
-				// return or panic can otherwise close over a live sender.
-				if end != nil || i <= u.lastUse {
-					return channelProtocol{}
-				}
-				end, deferred = close, later
-				after = main.Body[i+1:]
-				if deferred {
-					after = nil
-				}
-			}
+		if site.call == nil {
+			site = u.closer
 		}
-		if end != nil {
-			if ch.Type().Elem().IsPtr() && receivesFrom(main, after, ch) {
-				return channelProtocol{}
-			}
-			if plan.closes == nil {
-				plan.closes = make(map[*ir.UnaryExpr]bool)
-			}
-			plan.closes[end] = true
-			plan.drains[ch] = true
+		if site.call == nil {
+			continue
 		}
+		// Even a deferred close needs all joins before registration.
+		// An earlier exit could otherwise run it with a live sender.
+		if site.at <= u.lastUse {
+			return channelProtocol{}
+		}
+		if _, needsOpen := channelAccess(main, site.after, ch); needsOpen {
+			return channelProtocol{}
+		}
+		if plan.closes == nil {
+			plan.closes = make(map[*ir.UnaryExpr]bool)
+		}
+		plan.closes[site.call] = true
+		plan.drains[ch] = true
 	}
 	return plan
 }

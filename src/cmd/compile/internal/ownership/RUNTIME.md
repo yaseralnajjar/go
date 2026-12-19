@@ -604,7 +604,34 @@ A polling loop and a worker cycling messages through its own buffer could starve
 
 A worker with sole send access can register `defer close(out)` on its immutable channel parameter. The [close check](drain.go) accepts a single direct registration in the function body. Main can register a close on a local shared handle once all other senders have joined. A possible early exit before a join makes an earlier registration unsafe. A deferred close can follow sends at execution time even when it precedes them in source order. [Tests](drain_test.go) cover repeated launches, reordered registration and competing closes.
 
-Each shared channel has [one closer](drain.go). Main can close at the top level once all workers with send access have joined. No later send or second close is allowed. Alternatively one direct launch of a local worker can close after its last send. It may keep using other channels. In that case main cannot send on the closed channel. The compiler checks concrete local bodies to distinguish receivers from senders even when the parameter is bidirectional. A receiver in an opaque dependency still needs a receive-only parameter.
+Each shared channel has [one closer](drain.go). Main can close the channel itself or launch a local worker that takes over closing it. In both cases, every other worker that can send or needs a non-nil one-value pointer receive must have joined first. A worker may close at any time after launch. Even if it defers the close, main loses the right to send as soon as it launches that worker.
+
+```go
+package main
+
+import "sync"
+
+func finish(out chan<- int) {
+	defer close(out)
+	out <- 3
+}
+
+func main() {
+	out := make(chan int, 3)
+	out <- 1
+	var writers sync.WaitGroup
+	writers.Go(func() { out <- 2 })
+	writers.Wait()
+	go finish(out)
+	for v := range out {
+		println(v)
+	}
+}
+```
+
+This prints 1, 2 and 3 in order. Moving the wait below the launch would allow the closer to run before the second send. The compiler rejects that ordering, a second closer, a repeated closing launch and a send in a later select. A distinct channel can still be used. A guarded pointer receive or range can drain the closed channel. An unguarded receive that expects a non-nil owner cannot.
+
+The [handoff tests](closehandoff_linux_amd64_test.go) follow a stream from main to a group of writers and a final producer. The [protocol fuzzer](closehandoff_internal_test.go) compares the compiler with a model of sends, receives, waits and launches. Opaque worker bodies retain every capability their parameter types allow.
 
 For a group of senders, [check the join](channeljoin.go) before granting main the right to close. Each group phase has its own private channel. A worker signals completion after its final defer. The compiler checks which argument carries the signal, counts the actual launches, and verifies an unconditional receive for each of them. A bounded variable range must reuse the exact immutable count at the wait. Direct launches outside the group, a wait on another group, and a wait from an earlier phase cannot end the sender's access.
 
