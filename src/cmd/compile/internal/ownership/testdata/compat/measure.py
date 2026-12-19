@@ -1448,6 +1448,23 @@ cases = {
         }""",
         "check()",
     ),
+    "bytes.Buffer snapshots across writes": (
+        "bytes",
+        """func check() bool {
+            var b bytes.Buffer
+            p:=[]byte{'a','b','c'}
+            n,err:=b.Write(p[1:])
+            p[1]='x'
+            b.WriteRune(-1)
+            first:=b.String()
+            b.Reset()
+            b.WriteString("row")
+            b.WriteByte('!')
+            second:=b.String()
+            return n==2&&err==nil&&first=="bc�"&&second=="row!"&&b.Len()==4
+        }""",
+        "check()",
+    ),
     "strings.Builder resets and UTF-8 counts": (
         "strings",
         """func check(s string) bool {

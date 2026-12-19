@@ -1376,7 +1376,7 @@ A short declaration may receive one or two views and a Boolean status, as in `na
 
 ### Building a string
 
-A local zero-value [strings.Builder](../../../../strings/ownership_builder.go) has a single private byte slice. Each [checked method](builder.go) must match its typed body in both the original package and the caller. For example, the UTF-8 encoder needs a checked append summary. The method name alone cannot authorize a write.
+A local zero-value [strings.Builder](../../../../strings/ownership_builder.go) or [bytes.Buffer](../../../../bytes/ownership_buffer.go) owns one private byte slice. The types remain distinct. Each [checked method](builder.go) must match its typed body in both the original package and the caller. For example, the UTF-8 encoder needs a checked append summary. The method name alone cannot authorize a write.
 
 ```go
 var b strings.Builder
@@ -1391,7 +1391,7 @@ second := b.String()
 // first == "key=π" and second == "x"
 ```
 
-Use `Write`, `WriteByte`, `WriteString` and `WriteRune` as statements or bind the results to fresh names or blanks in a short declaration. Measure each write by the change in length, so the source expression runs once. `Len` observes the current length. `String` returns an immutable snapshot. Since a snapshot owns its bytes, `Reset` can truncate the slice and keep its private capacity for reuse. The [allocation test](ledger_linux_amd64_test.go) checks lifetime and cleanup across resets, returns and panics. A long-lived builder can retain its largest allocation. Copies, escaped addresses, captured receivers, deferred methods, `Cap` and `Grow` are outside this subset.
+Use `Write`, `WriteByte`, `WriteString` and `WriteRune` as statements or bind the results to fresh names or blanks in a short declaration. Measure each write by the change in length, so the source expression runs once. `Len` observes the current length. `String` returns an immutable snapshot. Since a snapshot owns its bytes, `Reset` can truncate the slice and keep its private capacity for reuse. The [allocation test](ledger_linux_amd64_test.go) checks lifetime and cleanup across resets, returns and panics. A long-lived builder can retain its largest allocation. Copies, escaped addresses, captured receivers, deferred methods, `Cap` and `Grow` are outside this subset. A buffer cannot expose a mutable view through `Bytes`, advance a read offset or serve as an interface argument. Calls require the address of a local, so a nil receiver is rejected even for `bytes.Buffer.String`.
 
 [Returning a string](stringresult.go) can transfer a complete snapshot through a single unnamed result. For example, the caller owns the concatenation here. Its input goes out of scope in `format`.
 

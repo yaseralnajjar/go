@@ -4,9 +4,8 @@
 
 //go:build goownership.std
 
-// Package bytes provides read-only byte slice comparisons and searches
-// on the checked runtime. String conversions in these calls borrow the
-// slice for the duration of a non-retaining call.
+// Package bytes provides functions for the manipulation of byte slices.
+// Comparisons and searches borrow their inputs for the duration of the call.
 package bytes
 
 import "internal/byteview"

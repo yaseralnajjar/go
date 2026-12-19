@@ -12,12 +12,18 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Builder methods have no callable entry point. The receiver type
-// selects a template, never an effect. Verify the typed body in both
-// the defining package and the package that uses it.
+// A private strings.Builder or bytes.Buffer owns exactly one byte slice.
+// The type selects a template, never an effect. Verify the typed body
+// in both the defining package and the package that uses it.
 func builderType(t *types.Type) bool {
-	return t.IsStruct() && t.Sym() != nil && t.Sym().Pkg.Path == "strings" && t.Sym().Name == "Builder" &&
-		t.NumFields() == 1 && types.Identical(t.Field(0).Type, types.NewSlice(types.ByteType))
+	if !t.IsStruct() || t.Sym() == nil || t.NumFields() != 1 {
+		return false
+	}
+	sym := t.Sym()
+	if !(sym.Pkg.Path == "strings" && sym.Name == "Builder" || sym.Pkg.Path == "bytes" && sym.Name == "Buffer") {
+		return false
+	}
+	return types.Identical(t.Field(0).Type, types.NewSlice(types.ByteType))
 }
 
 func builderMethod(fn *ir.Func) bool {

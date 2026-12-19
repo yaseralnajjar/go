@@ -7,6 +7,14 @@ package ownership_test
 import "testing"
 
 func TestBuilder(t *testing.T) {
+	testBuilder(t, "strings", "strings.Builder")
+}
+
+func TestBytesBuffer(t *testing.T) {
+	testBuilder(t, "bytes", "bytes.Buffer")
+}
+
+func testBuilder(t *testing.T, pkg, typ string) {
 	for _, tc := range []struct{ name, body string }{
 		{"reset", `b.WriteString("abcd");s:=b.String();b.Reset();b.WriteByte(1);t:=b.String();if b.Len()==1&&s=="abcd"&&t=="\x01"{println("ok")}`},
 		{"repeated reset", `for i:=range 2048{b.Reset();b.WriteByte(byte(i));b.WriteString("ab")};s:=b.String();if s=="\xffab"{println("ok")}`},
@@ -21,21 +29,23 @@ func TestBuilder(t *testing.T) {
 		{"blank error", `n,_:=b.WriteString("abc");if n==3&&b.Len()==3{println("ok")}`},
 		{"byte error", `e:=b.WriteByte('a');if e==nil&&b.Len()==1{println("ok")}`},
 		{"if byte", `if err:=b.WriteByte(5);err==nil{if b.Len()==1{println("ok")}}`},
-		{"shadow", `b.WriteByte('x');{var b strings.Builder;b.WriteString("yy");if b.Len()!=2{return}};if b.Len()==1{println("ok")}`},
+		{"shadow", `b.WriteByte('x');{var b accumulator;b.WriteString("yy");if b.Len()!=2{return}};if b.Len()==1{println("ok")}`},
 		{"branch", `for i:=range 100{if i&1==1{b.Reset()};b.WriteByte('a')};if b.Len()==1{println("ok")}`},
 		{"empty", `s:=b.String();if len(s)==0&&b.Len()==0{println("ok")}`},
 		{"snapshot", `b.WriteString("hello");old:=b.String();b.WriteByte('!');p:=[]byte{1,2};b.Write(p);p[0]=99;now:=b.String();if b.Len()==8&&old=="hello"&&now=="hello!\x01\x02"{println("ok")}`},
-		{"independent", `var a strings.Builder;b.WriteString("ab");s:=b.String();a.WriteString(s);a.WriteString(s);b.WriteString(s);one:=a.String();two:=b.String();if one==two&&one=="abab"{println("ok")}`},
+		{"independent", `var a accumulator;b.WriteString("ab");s:=b.String();a.WriteString(s);a.WriteString(s);b.WriteString(s);one:=a.String();two:=b.String();if one==two&&one=="abab"{println("ok")}`},
 		{"loop", `for i:=range 10000{b.WriteByte(byte(i))};v:=b.String();if len(v)==10000&&v[9999]==15{println("ok")}`},
 		{"nested length", `b.WriteString("abcd");b.WriteByte(byte(b.Len()));s:=b.String();if s=="abcd\x04"{println("ok")}`},
 		{"repeated writes", `for range 4096{b.WriteString("abc")};if b.Len()==12288{println("ok")}`},
+		{"empty writes", `p:=[]byte{};n,e:=b.Write(p);m,f:=b.WriteString("");if n==0&&m==0&&e==nil&&f==nil&&b.Len()==0{println("ok")}`},
 		{"copy input", `p:=[]byte{1,2,3};b.Write(p);p[0]=9;v:=b.String();if v=="\x01\x02\x03"{println("ok")}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", `package main
-import "strings"
-func main(){var b strings.Builder;`+tc.body+"}")
+import "`+pkg+`"
+type accumulator = `+typ+`
+func main(){var b accumulator;`+tc.body+"}")
 			checkProfiles(t, dir, "ok\n")
 		})
 	}
@@ -57,16 +67,25 @@ func main(){s:=leaf.Row("Ω",4096);if len(s)==12288&&s[0]==206&&s[12287]==','{pr
 }
 
 func TestBuilderReject(t *testing.T) {
+	testBuilderReject(t, "strings", "strings.Builder")
+}
+
+func TestBytesBufferReject(t *testing.T) {
+	testBuilderReject(t, "bytes", "bytes.Buffer")
+}
+
+func testBuilderReject(t *testing.T, pkg, typ string) {
 	for _, tc := range []struct{ name, body string }{
 		{"copy", `other:=b;other.WriteByte(1)`},
 		{"alias", `p:=&b;p.WriteByte(1)`},
 		{"address", `p:=&b;if p==&b{println("same")}`},
 		{"capture", `f:=func()int{return b.Len()};println(f())`},
+		{"nil pointer", `var p *accumulator;println(p.String())`},
 		{"defer", `defer b.WriteByte(1)`},
 		{"worker", `go b.WriteString("more")`},
 		{"method value", `f:=b.String;s:=f();println(s)`},
 		{"interface", `var w interface{ WriteByte(byte)error }=&b;w.WriteByte(1)`},
-		{"array", `var a [1]strings.Builder;a[0]=b;a[0].Reset()`},
+		{"array", `var a [1]accumulator;a[0]=b;a[0].Reset()`},
 		{"escape", `_ = any(&b)`},
 		{"late copy", `other:=b;_ = other.Len()`},
 		{"reset copy", `b.Reset();v:=b;v.WriteByte(1)`},
@@ -77,8 +96,9 @@ func TestBuilderReject(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", `package main
-import "strings"
-func main(){var b strings.Builder;b.WriteString("hello");`+tc.body+`}`)
+import "`+pkg+`"
+type accumulator = `+typ+`
+func main(){var b accumulator;b.WriteString("hello");`+tc.body+`}`)
 			rejectProfiles(t, dir)
 		})
 	}
@@ -116,6 +136,36 @@ func main(){
 	err:=b.WriteByte(next(&n))
 	s:=b.String()
 	if err==nil&&n==1&&s=="\x01"{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestBytesBufferSnapshot(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "bytes"
+func Row(s string) string {
+	var b bytes.Buffer
+	b.WriteString(s)
+	b.WriteRune(-1)
+	v:=b.String()
+	b.Reset()
+	b.WriteByte(1)
+	return v
+}`)
+	write(t, dir, "main.go", `package main
+import ("bytes";"strings";"example.org/check/leaf")
+func main(){
+	var a strings.Builder
+	var b bytes.Buffer
+	s:=leaf.Row("row")
+	a.WriteString(s)
+	b.WriteString(s)
+	a.WriteRune('π')
+	b.WriteRune('π')
+	x:=a.String()
+	y:=b.String()
+	if x==y&&x=="row�π"{println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
 }

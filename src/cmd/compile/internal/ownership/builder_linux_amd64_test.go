@@ -11,11 +11,19 @@ import (
 
 // Method names and signatures cannot certify the effects of a body.
 func TestBuilderTemplateReject(t *testing.T) {
+	testBuilderTemplateReject(t, "strings", "strings.Builder", "ownership_builder.go")
+}
+
+func TestBytesBufferTemplateReject(t *testing.T) {
+	testBuilderTemplateReject(t, "bytes", "bytes.Buffer", "ownership_buffer.go")
+}
+
+func testBuilderTemplateReject(t *testing.T, pkg, typ, file string) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
-import "strings"
+import "`+pkg+`"
 func main(){
-	var b strings.Builder
+	var b `+typ+`
 	n,e:=b.WriteString("abc")
 	b.WriteRune('π')
 	b.WriteByte(1)
@@ -33,7 +41,7 @@ func main(){
 		{"short rune count", "len(b.buf) - n", "len(b.buf) - n - 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			overlay := packageSourceOverlay(t, "strings", "ownership_builder.go", [2]string{tc.old, tc.new})
+			overlay := packageSourceOverlay(t, pkg, file, [2]string{tc.old, tc.new})
 			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") || strings.Contains(out, "panic:") {
 				t.Fatalf("expected a checked rejection, got %v %s", err, out)
 			}
