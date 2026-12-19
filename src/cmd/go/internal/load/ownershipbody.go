@@ -62,9 +62,9 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 				continue
 			}
 			if fn.Recv != nil {
-				// Exported selectors can still arrive through a template in
-				// another package. Instantiations can need any generic body.
-				if fn.Name.IsExported() || roots["."+name] || len(fn.Recv.List) != 1 {
+				// Error can be required implicitly by a conversion to error.
+				// Keep methods on generic receivers for later instantiation.
+				if name == "Error" || roots["."+name] || len(fn.Recv.List) != 1 {
 					continue
 				}
 				recv := ast.Unparen(fn.Recv.List[0].Type)

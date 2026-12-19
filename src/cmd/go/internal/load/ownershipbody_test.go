@@ -23,6 +23,7 @@ func TestOwnershipBodyRoots(t *testing.T) {
 		{"method expression", "type S int;func(S) read()int{return hidden()};var f=S.read", true},
 		{"method value", "type S int;func(*S) read()int{return hidden()};var s S;var f=s.read", true},
 		{"interface", "type S int;func(S) read()int{return hidden()};type I interface{read()int}", true},
+		{"unused forwarded call", "type S int;func(S) read()int{return hidden()};func(s S) Forward()int{return s.read()}", false},
 		{"forwarded call", "type S int;func(S) read()int{return hidden()};func(s S) Forward()int{return s.read()}", true},
 		{"another receiver", "type S int;type T int;func(S) read()int{return hidden()};func(T) read()int{return 0};var f=T.read", true},
 		{"generic receiver", "type S[T any] int;func(S[T]) read()int{return hidden()}", true},
@@ -34,7 +35,9 @@ func TestOwnershipBodyRoots(t *testing.T) {
 		{"initializer", "var data=hidden()", true},
 		{"callback", "var callback=hidden", true},
 		{"literal", "var callback=func()int{return hidden()}", true},
-		{"method", "type S int;func(S) M()int{return hidden()}", true},
+		{"unused exported method", "type S int;func(S) M()int{return hidden()}", false},
+		{"selected method", "type S int;func(S) M()int{return hidden()}", true},
+		{"error method", "type S int;func(S) Error()string{hidden();return \"error\"}", true},
 		{"generic", "func F[T any](x T)int{return hidden()}", true},
 		{"indirect", "func Indirect()func()int{return hidden}", true},
 		{"other file directive", "//go:linkname hidden other.hidden", true},
@@ -43,6 +46,12 @@ func TestOwnershipBodyRoots(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			use := "bridge.Live()"
+			if tc.name == "forwarded call" {
+				use += ";bridge.S(0).Forward()"
+			}
+			if tc.name == "selected method" {
+				use += ";bridge.S(0).M()"
+			}
 			if tc.name == "indirect" {
 				use += ";_=bridge.Indirect"
 			}

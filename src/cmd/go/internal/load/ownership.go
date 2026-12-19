@@ -79,111 +79,41 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 	// archive, including escape information for every function they use.
 	// Only add roots to checked packages.
 	all := PackageList(pkgs)
-	// Visit importers before their dependencies. All incoming package
-	// selectors are then known when we consider a function body. Method
-	// selection is refined later, so retain all exported methods.
 	explicit := make(map[*Package]bool)
 	for _, p := range pkgs {
 		explicit[p] = true
 	}
-	for _, p := range slices.Backward(all) {
-		if len(p.CgoFiles)+len(p.SwigFiles)+len(p.SwigCXXFiles) != 0 {
-			return
-		}
-		deps := make(map[string]*Package)
-		add := func(path string, dep *Package) {
-			if checked[dep] && dep.Name != "main" {
-				deps[path] = dep
-				if uses[dep] == nil {
-					uses[dep] = make(map[string]bool)
-				}
-			}
-		}
-		if p.Internal.TestmainGo != nil {
-			// Generated imports use canonical paths and sort independently
-			// of the package list, which also contains linker dependencies.
-			for _, dep := range p.Internal.Imports {
-				if slices.Contains(p.Imports, dep.ImportPath) {
-					add(dep.ImportPath, dep)
-				}
-			}
-		} else {
-			for i, path := range p.Internal.RawImports {
-				if i >= len(p.Internal.Imports) {
-					return
-				}
-				add(path, p.Internal.Imports[i])
-			}
-		}
-		if len(deps) == 0 && (!checked[p] || p.Name == "main") {
-			continue
-		}
-		// A method selection can occur in a file with no import of the
-		// receiver's package. Collect the names across the caller, keeping
-		// them distinct from package-level identifiers. The compiler
-		// resolves the receiver and validates the selected declaration.
-		methods := make(map[string]bool)
-		// Keep at most one package of syntax. Collect all its files
-		// if local calls can affect the selected imports.
-		var files []*ast.File
-		var directives map[*ast.File]bool
-		var linked map[string]bool
-		prune := checked[p] && !explicit[p] && uses[p] != nil && len(deps) != 0
-		for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
-			var src []byte
-			if p.Internal.TestmainGo != nil {
-				src = *p.Internal.TestmainGo
-			} else {
-				var err error
-				src, err = fsys.ReadFile(file)
-				if err != nil {
-					return
-				}
-			}
-			f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
-			if err != nil {
-				return
-			}
-			if !prune && len(files) == 0 {
-				ownershipUses(p, f, deps, uses, methods, templates, nil)
+	// Visit importers first, then resolve indirect method selections in
+	// dependency order. A template can select a method after its package
+	// has been scanned. Its body may in turn request more imports. Rescan
+	// only packages where a previously unused body was requested. Each
+	// such scan makes at least one additional declaration live.
+	pending := make(map[*Package][]string)
+	for first := true; ; first = false {
+		advanced := false
+		for _, p := range slices.Backward(all) {
+			if !first && !slices.ContainsFunc(pending[p], func(name string) bool { return uses[p][name] }) {
 				continue
 			}
-			files = append(files, f)
-			if prune && bytes.Contains(src, []byte("//go:")) {
-				if bytes.Contains(src, []byte("//go:linkname")) {
-					if linked == nil {
-						linked = make(map[string]bool)
-					}
-					prune = ownershipLinknames(src, linked)
-				}
-				if directives == nil {
-					directives = make(map[*ast.File]bool)
-				}
-				directives[f] = true
+			// Record the template graph once. It includes unused declarations.
+			var record templateGraph
+			if first {
+				record = templates
 			}
-		}
-		var unused map[*ast.BlockStmt]bool
-		if prune {
-			roots := uses[p]
-			if len(linked) != 0 {
-				roots = maps.Clone(roots)
-				maps.Copy(roots, linked)
+			names, ok := ownershipPackageUses(p, explicit[p], checked, uses, record)
+			if !ok {
+				return
 			}
-			unused = unusedOwnershipBodies(files, directives, roots)
+			pending[p] = names
+			advanced = true
 		}
-		for _, f := range files {
-			ownershipUses(p, f, deps, uses, methods, templates, unused)
+		if !advanced {
+			break
 		}
-		for _, dep := range deps {
-			maps.Copy(uses[dep], methods)
-		}
-	}
-	// An imported helper can supply a receiver from one of its own
-	// dependencies, even when the command never imports that package.
-	// Resolve selectors at each call boundary in dependency order.
-	for _, p := range all {
-		if checked[p] {
-			templates.retainMethods(p, uses)
+		for _, p := range all {
+			if checked[p] {
+				templates.retainMethods(p, uses)
+			}
 		}
 	}
 	// A library can be both an explicit target and a dependency.
@@ -195,6 +125,118 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		fields := append([]string{"ownershiproots"}, slices.Sorted(maps.Keys(names))...)
 		p.Internal.OwnershipRoots = strings.Join(fields, " ") + "\n"
 	}
+}
+
+// ownershipPackageUses adds selectors from the current roots and
+// returns the exported declarations that could become live later.
+// Keep syntax for at most one package and discard it before returning.
+func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, uses map[*Package]map[string]bool, templates templateGraph) ([]string, bool) {
+	if len(p.CgoFiles)+len(p.SwigFiles)+len(p.SwigCXXFiles) != 0 {
+		return nil, false
+	}
+	deps := make(map[string]*Package)
+	add := func(path string, dep *Package) {
+		if checked[dep] && dep.Name != "main" {
+			deps[path] = dep
+			if uses[dep] == nil {
+				uses[dep] = make(map[string]bool)
+			}
+		}
+	}
+	if p.Internal.TestmainGo != nil {
+		// Generated imports use canonical paths and sort independently
+		// of the package list, which also contains linker dependencies.
+		for _, dep := range p.Internal.Imports {
+			if slices.Contains(p.Imports, dep.ImportPath) {
+				add(dep.ImportPath, dep)
+			}
+		}
+	} else {
+		for i, path := range p.Internal.RawImports {
+			if i >= len(p.Internal.Imports) {
+				return nil, false
+			}
+			add(path, p.Internal.Imports[i])
+		}
+	}
+	if len(deps) == 0 && (!checked[p] || p.Name == "main") {
+		return nil, true
+	}
+	// A method selection can occur in a file with no import of the
+	// receiver's package. Collect the names across the caller, keeping
+	// them distinct from package-level identifiers. The compiler
+	// resolves the receiver and validates the selected declaration.
+	methods := make(map[string]bool)
+	// Keep at most one package of syntax. Collect all its files
+	// if local calls can affect the selected imports.
+	var files []*ast.File
+	var directives map[*ast.File]bool
+	var linked map[string]bool
+	prune := checked[p] && !explicit && uses[p] != nil && len(deps) != 0
+	for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
+		var src []byte
+		if p.Internal.TestmainGo != nil {
+			src = *p.Internal.TestmainGo
+		} else {
+			var err error
+			src, err = fsys.ReadFile(file)
+			if err != nil {
+				return nil, false
+			}
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, false
+		}
+		if !prune && len(files) == 0 {
+			ownershipUses(p, f, deps, uses, methods, templates, nil)
+			continue
+		}
+		files = append(files, f)
+		if prune && bytes.Contains(src, []byte("//go:")) {
+			if bytes.Contains(src, []byte("//go:linkname")) {
+				if linked == nil {
+					linked = make(map[string]bool)
+				}
+				prune = ownershipLinknames(src, linked)
+			}
+			if directives == nil {
+				directives = make(map[*ast.File]bool)
+			}
+			directives[f] = true
+		}
+	}
+	var unused map[*ast.BlockStmt]bool
+	if prune {
+		roots := uses[p]
+		if len(linked) != 0 {
+			roots = maps.Clone(roots)
+			maps.Copy(roots, linked)
+		}
+		unused = unusedOwnershipBodies(files, directives, roots)
+	}
+	var pending []string
+	for _, f := range files {
+		ownershipUses(p, f, deps, uses, methods, templates, unused)
+		if len(unused) == 0 {
+			continue
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || !fn.Name.IsExported() || !unused[fn.Body] {
+				continue
+			}
+			key := fn.Name.Name
+			if fn.Recv != nil {
+				key = "." + key
+			}
+			pending = append(pending, key)
+		}
+	}
+	for _, dep := range deps {
+		maps.Copy(uses[dep], methods)
+	}
+	return pending, true
 }
 
 // A reference to an exported function is a selector on a file-local import
@@ -228,7 +270,7 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 			names[name] = dep
 		}
 	}
-	if p.Name != "main" {
+	if templates != nil && p.Name != "main" {
 		templates.record(p, f, names, dots)
 	}
 	// A selector on an unshadowed import cannot be a method call.

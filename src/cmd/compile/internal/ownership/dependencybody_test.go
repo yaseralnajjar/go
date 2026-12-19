@@ -106,3 +106,33 @@ func main(){println(bridge.`+which+`())}
 	choose("Read")
 	checkProfiles(t, dir, "leaf\n42\n")
 }
+
+// Choosing an exported method activates dependencies through a private
+// method. Switching back must not reuse the expanded archive.
+func TestDependencyExportedMethods(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func init(){println("leaf")}
+func Value()int{return 42}
+func Unsupported()int{m:=make(map[float64]int);m[0]=1;return m[0]}
+`)
+	write(t, dir, "bridge/bridge.go", `package bridge
+import "example.org/check/leaf"
+type Data int
+func(d Data) Read()int{return leaf.Value()}
+func(d Data) unused()int{return leaf.Unsupported()}
+func(d Data) ReadOther()int{return d.unused()}
+`)
+	choose := func(method string) {
+		write(t, dir, "main.go", `package main
+import "example.org/check/bridge"
+func main(){var d bridge.Data;println(d.`+method+`())}
+`)
+	}
+	choose("Read")
+	checkProfiles(t, dir, "leaf\n42\n")
+	choose("ReadOther")
+	rejectProfilesWith(t, dir, "leaf/leaf.go:")
+	choose("Read")
+	checkProfiles(t, dir, "leaf\n42\n")
+}

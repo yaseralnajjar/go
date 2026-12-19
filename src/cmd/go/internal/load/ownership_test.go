@@ -218,3 +218,53 @@ func main(){bridge.Relay(writer{})}`, bridge)
 		t.Fatalf("sink roots = %q, want %q", got, want)
 	}
 }
+
+// Run and Step are selected only by helpers in other packages. Keeping
+// Run makes Route live, which in turn selects Step. Its helper adds
+// another package-level root that was absent on the original walk.
+func TestOwnershipLateMethodRoots(t *testing.T) {
+	dir := t.TempDir()
+	checked := make(map[*Package]bool)
+	file := func(name, src string, deps ...*Package) *Package {
+		p := new(Package)
+		p.Dir, p.Name, p.GoFiles = dir, name, []string{name + ".go"}
+		if err := os.WriteFile(filepath.Join(dir, p.GoFiles[0]), []byte("package "+name+"\n"+src), 0666); err != nil {
+			t.Fatal(err)
+		}
+		for _, dep := range deps {
+			p.Internal.RawImports = append(p.Internal.RawImports, dep.Name)
+			p.Internal.Imports = append(p.Internal.Imports, dep)
+		}
+		checked[p] = true
+		return p
+	}
+	leaf := file("leaf", `func Value()int{return 1}
+func Unused()int{return 2}`)
+	mid := file("mid", `import "leaf"
+func Transfer()int{return leaf.Value()}
+func Dead()int{return leaf.Unused()}`, leaf)
+	b := file("b", `import "mid"
+type B int
+func(B) Step()int{return mid.Transfer()}
+func(B) Dead()int{return mid.Dead()}`, mid)
+	box := file("box", `type I interface{Step()int}
+func Route(v I)int{return v.Step()}`)
+	a := file("a", `import("b";"box")
+type A int
+func(A) Run()int{return box.Route(b.B(0))}`, box, b)
+	outer := file("outer", `type I interface{Run()int}
+func Call(v I)int{return v.Run()}`)
+	for _, deps := range [][]*Package{{a, outer}, {outer, a}} {
+		app := file("main", `import("a";"outer")
+func main(){println(outer.Call(a.A(0)))}`, deps...)
+		for p := range checked {
+			p.Internal.OwnershipRoots = ""
+		}
+		ownershipRoots([]*Package{app}, checked)
+		for p, want := range map[*Package]string{a: ".Run A", b: ".Step B", mid: "Transfer", leaf: "Value"} {
+			if got := p.Internal.OwnershipRoots; got != "ownershiproots "+want+"\n" {
+				t.Errorf("%s roots = %q, want %s", p.Name, got, want)
+			}
+		}
+	}
+}
