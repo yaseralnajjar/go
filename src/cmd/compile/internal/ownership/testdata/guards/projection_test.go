@@ -320,3 +320,58 @@ func TestStridedArrayConflicts(t *testing.T) {
 	}
 	checkOverlappingWrites(t, src.String(), first, cases)
 }
+
+// Field zero, padding and adjacent array elements exercise different
+// offsets as T changes. Compare both orders for every pair of getters.
+// For a repeated field, require the conflict at that exact call.
+func TestForwardedFields(t *testing.T) {
+	var good, bad, main strings.Builder
+	good.WriteString("package main\n")
+	bad.WriteString("package writes\n")
+	parts := []string{"a", "b[0]", "b[1]", "c"}
+	var decl strings.Builder
+	decl.WriteString(`type score int64
+type row[T any] struct { a T; pad byte; b [2]T; c T }
+func set[T ~uint8|~int16|~int64](x,y *T){*x+=5;*y+=9}
+`)
+	for i, part := range parts {
+		fmt.Fprintf(&decl, "func field%d[T any](r *row[T])*T{return &r.%s}\n", i, part)
+		fmt.Fprintf(&decl, "func via%d[T any](r *row[T])*T{return field%d(r)}\n", i, i)
+	}
+	good.WriteString(decl.String())
+	bad.WriteString(decl.String())
+	first := strings.Count(bad.String(), "\n") + 1
+	main.WriteString("func main(){\n")
+	var accepted, rejected []string
+	for _, typ := range []string{"byte", "int16", "int64", "score"} {
+		start := "p:=new(row[" + typ + "]);p.a=1;p.b[0]=2;p.b[1]=3;p.c=4;"
+		for i := range parts {
+			for j := range parts {
+				x, y := fmt.Sprintf("via%d(p)", i), fmt.Sprintf("field%d(p)", j)
+				if i == j {
+					for _, other := range []string{x, y, "&p." + parts[j]} {
+						body := start + "set(" + x + "," + other + ")"
+						fmt.Fprintf(&bad, "func f%d(){%s}\n", len(rejected), body)
+						rejected = append(rejected, body)
+					}
+					continue
+				}
+				for _, form := range []string{
+					"if flag{set(%[1]s,%[2]s)}else{set(%[2]s,%[1]s)}",
+					"q:=%[1]s;r:=%[2]s;*q+=7;*r+=*q",
+					"q:=%[1]s;if flag{q=%[2]s};*q+=11",
+					"for range 3{q:=%[1]s;*q++;r:=%[2]s;*r+=2}",
+				} {
+					id := len(accepted)
+					body := start + fmt.Sprintf(form, x, y)
+					accepted = append(accepted, body)
+					fmt.Fprintf(&good, "//go:noinline\nfunc f%d(flag bool)int{%s;return int(p.a)|int(p.b[0])<<8|int(p.b[1])<<16|int(p.c)<<24}\n", id, body)
+					fmt.Fprintf(&main, "println(f%d(true),f%d(false))\n", id, id)
+				}
+			}
+		}
+	}
+	main.WriteString("}\n")
+	compareTraces(t, good.String()+main.String(), accepted)
+	checkOverlappingWrites(t, bad.String(), first, rejected)
+}

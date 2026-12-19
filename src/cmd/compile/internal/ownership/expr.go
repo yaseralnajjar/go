@@ -595,7 +595,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		if !deferred && a.Type().IsPtr() && c.temporaryPointer(n, fn, i, a) {
 			continue
 		}
-		if (summary.Result != viewResult || i != viewParam(fn)) && c.temporarySlice(a, deferred) {
+		if (summary.Result != viewResult || i != firstDataParam(fn)) && c.temporarySlice(a, deferred) {
 			continue
 		}
 		if method && i == 0 && !deferred {

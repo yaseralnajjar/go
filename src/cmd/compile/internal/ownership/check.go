@@ -276,10 +276,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	var joinedLoans map[*ir.Func]map[*ir.Name]*joinedLoan
 	effects := effects{tables: tables, encoders: encoders, callers: make(map[*ir.Name][]*ir.Name)}
 	contracts := make(contractCalls)
+	fields := fieldResults(pkg, checked)
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range checked {
 		functions[fn] = true
-		if offset, ok := fieldResultOffset(fn); ok {
+		if offset, ok := fields[fn]; ok {
 			saveSummary(pkg, fn, ir.OwnershipSummary{Result: fieldResult, FieldOffset: offset})
 		} else {
 			recordResultParam(pkg, fn)

@@ -149,6 +149,12 @@ func (roots *relayRoots) check(call *ir.CallExpr, borrowRoots map[*ir.Name]*ir.N
 // indices and slice bounds are separate scalar evaluations, as are arguments
 // evaluated by a call that supplies the base of the borrow.
 func siblingUses(a ir.Node, usesRoot func(ir.Node) bool) bool {
+	// A checked getter only takes a fixed address. Its sole operand
+	// is a name, so there is no sibling computation to inspect.
+	// The enclosing call still checks the two borrowed ranges.
+	if fn := fieldGetter(a); fn != nil && fieldArgument(a.(*ir.CallExpr), fn) != nil {
+		return false
+	}
 	if !a.Type().IsPtr() && !view(a.Type()) {
 		return ir.Any(a, usesRoot)
 	}

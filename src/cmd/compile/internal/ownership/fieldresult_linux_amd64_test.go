@@ -26,6 +26,10 @@ func PageOf(n int)*Page{
 func Last(p *Page)*int{return &p[1023].B}
 //go:noinline
 func Start(p *Page)*int{return &p[0].A}
+type Block[T any] [2048]T
+func BlockOf(n int)*Block[int]{p:=new(Block[int]);p[2047]=n;return p}
+func End[T any](p *Block[T])*T{return &p[2047]}
+func Forward[T any](p *Block[T])*T{return End(p)}
 `
 	for _, tc := range []struct {
 		name, src, want string
@@ -39,6 +43,24 @@ func Start(p *Page)*int{return &p[0].A}
  r:=leaf.Start(p)
  if n+*r==42{println("pass")}
 }`, "1 2 -1 write -2", 2},
+		{"forwarded", `func start(p *leaf.Page)*int{return leaf.Start(p)}
+func last(p *leaf.Page)*int{return leaf.Last(p)}
+func tail(p *leaf.Page)*int{return last(p)}
+func report(a,b *int){if *a+*b==42{println("pass")}}
+func main(){
+ p:=leaf.PageOf(20)
+ p[1023].B+=2
+ defer report(start(p),tail(p))
+ p=leaf.PageOf(0)
+ p[1023].B++
+}`, "1 2 write -1 -2", 2},
+		{"generic", `func report(q *int){if *q==42{println("pass")}}
+func main(){
+ p:=leaf.BlockOf(42)
+ defer report(leaf.Forward(p))
+ p=leaf.BlockOf(2)
+ p[2047]++
+}`, "1 2 write -1 -2", 2},
 		{"retained", `func report(q *int){if *q==42{println("pass")}}
 func main(){
  p:=leaf.PageOf(42)
@@ -109,5 +131,35 @@ func main(){c:=make(chan int);go wait(c);if <-c==42{println("pass")}}`, "A B 1 w
 				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.want, sizes[:tc.count]...)
 			}
 		})
+	}
+}
+
+// Each Box field owns a separate block. After both borrows end,
+// replacing Spare drops its previous block and transfers Current's
+// obligation. Sum uses its own stack frame for both blocks.
+func TestFieldResultBoxRelease(t *testing.T) {
+	d := setup(t)
+	write(t, d, "leaf/leaf.go", fieldBox)
+	write(t, d, "main.go", fieldBoxMain+`
+ leaf.Add(p,q)
+ n:=*p
+ c.Spare=c.Current
+ if n==42 && c.Spare[2047]==n && leaf.Sum(score(39),score(3))==n {println("pass")}
+}`)
+	compareOutputs(t, d, "pass\n")
+	const size = 2048 * 8
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=example.org/check/leaf=-N -l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, d, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		app := filepath.Join(d, "app")
+		// The first mapping is the guarded main stack. Only the two
+		// fields participating in the move require heap storage.
+		budgets, _ := readStackBudgets(t, app)
+		stack := int(budgets[0][0])
+		if stack < 2*size {
+			t.Fatalf("stack of %d bytes cannot hold both local blocks", stack)
+		}
+		checkOwnershipMappingTrace(t, app, "1 2 3 -3 write -2 -1", 2*stack, size, size)
 	}
 }

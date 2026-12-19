@@ -325,6 +325,29 @@ func TestImportedMutatingRelayReject(t *testing.T) {
 // Its caller may have proved a live borrow of the other field, so
 // the two versions must not link interchangeably.
 func TestStaleFieldResult(t *testing.T) {
+	const pair = `type Pair struct{ Tag byte; Left, Right int }
+//go:noinline
+`
+	t.Run("direct", func(t *testing.T) {
+		checkFieldChange(t, pair+"func Pick(p *Pair)*int{return &p.")
+	})
+	t.Run("forwarded", func(t *testing.T) {
+		checkFieldChange(t, pair+`func Pick(p *Pair)*int{return pick(p)}
+//go:noinline
+func pick(p *Pair)*int{return &p.`)
+	})
+	t.Run("generic", func(t *testing.T) {
+		checkFieldChange(t, `type pair[T any] struct{ Tag byte; Left, Right T }
+type Pair = pair[int]
+//go:noinline
+func Pick(p *Pair)*int{return pick(p)}
+//go:noinline
+func pick[T any](p *pair[T])*T{return &p.`)
+	})
+}
+
+func checkFieldChange(t *testing.T, prefix string) {
+	t.Helper()
 	dir := setup(t)
 	run, must := archiveCommands(t, dir)
 	goTool := testenv.GoToolPath(t)
@@ -334,10 +357,7 @@ func TestStaleFieldResult(t *testing.T) {
 		must(goTool, "tool", "compile", "-d=syncframes=0", "-ownership", "-complete", "-pack", "-p", pkg, "-importcfg", "cfg", "-o", out, file)
 	}
 	leaf := func(field string) {
-		write(t, dir, "leaf.go", `package leaf
-type Pair struct{ Tag byte; Left, Right int }
-//go:noinline
-func Pick(p *Pair)*int{return &p.`+field+"}")
+		write(t, dir, "leaf.go", "package leaf\n"+prefix+field+"}")
 		compile("example/leaf", "leaf.a", "leaf.go")
 	}
 	leaf("Left")

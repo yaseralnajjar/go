@@ -43,7 +43,7 @@ const (
 	productStringResult   = 21 // fresh string with a length times count precondition
 	writeViewResult       = 22 // dynamic projection with exclusive source access
 	writeLengthViewResult = 23 // length-preserving projection with exclusive source access
-	fieldResult           = 24 // fixed subobject of the first pointer parameter
+	fieldResult           = 24 // fixed subobject of the first data parameter
 	firstParamResult      = 25
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
@@ -82,6 +82,15 @@ func freshPointerType(sig *types.Type) bool {
 	return sig.NumResults() == 1 && pointer(sig.Result(0).Type) && validOwnedBytes(sig.Result(0).Type.Elem().Size())
 }
 
+// A shape body receives a hidden dictionary before its data arguments.
+// The dictionary cannot supply the storage of a returned borrow.
+func firstDataParam(fn *ir.Func) int {
+	if fn.Type().HasShape() {
+		return 1
+	}
+	return 0
+}
+
 // An instantiated factory can be emitted by more than one package.
 // Each copy must be checked locally. Apart from the hidden dictionary,
 // scalar inputs cannot supply an alias to a returned allocation.
@@ -107,16 +116,17 @@ func validFreshResult(sig *types.Type, readOnly []byte) bool {
 
 func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
 	capacities := make(capacityProofs)
+	fields := fieldResults(pkg, checked)
 	for _, fn := range checked {
 		fact := pkg.OwnershipSummaries[fn]
 		if fact.Result == fieldResult {
-			if off, ok := fieldResultOffset(fn); !ok || off != fact.FieldOffset {
+			if off, ok := fields[fn]; !ok || off != fact.FieldOffset {
 				reject(fn, "cannot verify returned field after lowering")
 				continue
 			}
 		}
 		if fact.View.Dynamic {
-			p, _ := fn.Type().Param(viewParam(fn)).Nname.(*ir.Name)
+			p, _ := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
 			if p == nil || p.Curfn != fn || p.Class != ir.PPARAM {
 				reject(fn, "returned slice view requires a known source")
 				continue
@@ -314,7 +324,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	}
 	w.Write(data)
 	if fact.Result == fieldResult {
-		if !validFieldResult(fn, fact) {
+		if !exportableGetter(fn) || !validFieldResult(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid ownership field result for %v", fn)
 		}
 		w.Write(binary.AppendUvarint(header[:0], fact.FieldOffset))
@@ -374,7 +384,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if fact.ErrorResult {
 		validResult = types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" && errorSignature(sig)
 	} else if fact.Result == fieldResult {
-		validResult = validFieldResult(fn, *fact)
+		validResult = exportableGetter(fn) && validFieldResult(fn, *fact)
 	} else if fact.Result == comparisonResult {
 		validResult = comparisonSignature(sig) && fn.Sym().Linkname == "" && allZero(fact.ReadOnly)
 	} else if fact.Result == messageResult {

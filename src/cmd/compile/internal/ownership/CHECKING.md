@@ -121,11 +121,28 @@ func update(s *stats) int {
 }
 ```
 
-The [checker](fieldresult.go) recognizes a direct function with one pointer parameter, a single unnamed pointer result and a single return of an address. The source can be a pointer-free record of at most 128 bytes or a fixed array of supported elements. The result must name a scalar or a small pointer-free aggregate. Indices in the returned address must be constants. Arbitrary function bodies, dynamic offsets and shape-dependent getters are outside this rule.
+The [checker](fieldresult.go) follows direct returns in functions with one pointer parameter and one unnamed pointer result. A function either takes a fixed address or returns the result of another checked getter on the same parameter. The source can be a pointer-free record of at most 128 bytes or a fixed array of supported elements. The result must name a scalar or a small pointer-free aggregate. Indices in the returned address must be constants.
+
+```go
+type Row[T any] struct {
+    Tag byte
+    Left, Right T
+}
+
+func right[T any](r *Row[T]) *T { return &r.Right }
+
+func Last(r *Row[int]) *int { return right(r) }
+```
+
+A generic declaration alone proves no offset. Each package checks the instantiated body, including the generated adapter and hidden dictionary arguments. The offset must name a field of the result type in the caller's layout. In this example on amd64, `Right` starts at byte 16 for `Row[int]` and byte 2 for `Row[byte]`. A concrete function like `Last` can export its checked offset. An importer cannot supply a proof for a shared generic body. Pointer-bearing rows, dynamic indices, arbitrary bodies and cycles without a known source are outside this rule.
+
+Two direct getters can supply separate arguments of the same call. Forming an address only borrows its field. The usual overlap and write checks apply to the resulting arguments. A sibling computation that could access the root while arguments are being evaluated still requires a separate proof.
+
+A [two-package example](fieldresult_test.go) splits a local generic box into two owning fields. Each field owns a block. Borrowing a block element keeps that block live. Its last use can precede a move, replacement or channel send of the block. This relies on splitting the box into local variables. It does not describe an arbitrary graph of heap objects.
 
 A call needs a live, named owner or pointer parameter. Its result is a borrow even when the selected field starts at offset zero. In the example, replacing `s.total++` with `s.bins[1]++` conflicts with the later write through `dst`. Separate [tests](fieldresult_test.go) exercise reads and writes in other packages, selections across branches, assignments through local struct and array slots, and invalid transfers into channels. A synchronous read through the projected pointer can preserve a read-only parameter summary. Writes through it also count as writes through the input.
 
-A [summary](summary.go) records the byte offset only after checking the callee. The importer walks the source type to verify the offset and the exact result type. Padding and the interior of a scalar are invalid. The [summary fuzzer](fieldresult_internal_test.go) checks these cases against a 24-byte record with explicit alignment gaps. Changing which field is returned invalidates callers even if the signature stays the same. An [archive test](importrelay_test.go) checks the link failure and the conflict reported on recompilation.
+The compiler propagates offsets back from projections and checked imports. It repeats this analysis after lowering without using earlier local proofs. A [graph fuzzer](fieldresult_internal_test.go) follows each return chain independently, including cycles and invalid imports. A [summary](summary.go) records the checked byte offset. The importer walks the source type to verify the offset and the exact result type. Padding and the interior of a scalar are invalid. The [summary fuzzer](fieldresult_internal_test.go) checks these cases against a 24-byte record with explicit alignment gaps. Changing which field is returned invalidates callers even if the signature stays the same. An [archive test](importrelay_test.go) checks the link failure and the conflict reported on recompilation.
 
 ## Borrowing nested fields and array elements
 

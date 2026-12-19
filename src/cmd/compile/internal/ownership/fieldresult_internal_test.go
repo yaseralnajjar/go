@@ -76,3 +76,112 @@ func FuzzFieldResultSummary(f *testing.F) {
 		}
 	})
 }
+
+// Compare propagation from checked imports with following every return
+// independently. Seed all local functions with plausible but stale facts:
+// the post-lowering check must rediscover the origin from the body.
+func FuzzFieldResultGraph(f *testing.F) {
+	local, imported := fieldGraph(f, 64)
+	facts := make(map[*ir.Func]ir.OwnershipSummary)
+	for _, fn := range local {
+		facts[fn] = ir.OwnershipSummary{Result: fieldResult, FieldOffset: 8}
+	}
+	// Two valid fields, an interior byte, and an unknown result.
+	for i, offset := range []uint64{0, 8, 1} {
+		facts[imported[i]] = ir.OwnershipSummary{Result: fieldResult, FieldOffset: offset}
+	}
+	pkg := &ir.Package{OwnershipSummaries: facts}
+	f.Add([]byte{1, 2, 3, 4})
+	f.Add([]byte{1, 2, 0, 1})
+	f.Add([]byte{4, 5, 6, 7})
+	f.Add([]byte{1, 5, 1, 3})
+	f.Fuzz(func(t *testing.T, edges []byte) {
+		n := len(edges)
+		if n > len(local) {
+			return
+		}
+		next := func(i int) int { return int(edges[i]) % (n + len(imported)) }
+		nodes := append(local[:n:n], imported[:]...)
+		for i, fn := range local[:n] {
+			forwardField(fn, nodes[next(i)])
+		}
+		fields := fieldResults(pkg, local[:n])
+		for i, fn := range local[:n] {
+			j := i
+			for hops := 0; j < n && hops < n; hops++ {
+				j = next(j)
+			}
+			want := j == n || j == n+1
+			if off, ok := fields[fn]; ok != want || ok && off != uint64(j-n)*8 {
+				t.Fatalf("edges %v, node %d ends at %d: got offset %d, found %t", edges, i, j, off, ok)
+			}
+		}
+	})
+}
+
+func fieldGraph(t testing.TB, n int) (local, imported []*ir.Func) {
+	t.Helper()
+	initReleaseTestTypes()
+	old := types.LocalPkg
+	types.LocalPkg = types.NewPkg("test.fieldgraph", "graph")
+	t.Cleanup(func() { types.LocalPkg = old })
+	leaf := types.NewPkg("test.fieldgraph.leaf", "leaf")
+	leaf.Direct = true
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	array := types.NewArray(word, 2)
+	types.CalcSize(array)
+	in, out := types.NewPtr(array), types.NewPtr(word)
+	makeFunc := func(pkg *types.Pkg, i int) *ir.Func {
+		p := types.NewField(pos, pkg.Lookup("p"), in)
+		r := types.NewField(pos, nil, out)
+		sig := types.NewSignature(nil, []*types.Field{p}, []*types.Field{r})
+		return ir.NewFunc(pos, pos, pkg.LookupNum("At", i), sig)
+	}
+	for i := range n {
+		fn := makeFunc(types.LocalPkg, i)
+		fn.DeclareParams(true)
+		local = append(local, fn)
+	}
+	for i := range 4 {
+		imported = append(imported, makeFunc(leaf, i))
+	}
+	return local, imported
+}
+
+func forwardField(fn, to *ir.Func) *ir.CallExpr {
+	pos := src.NoXPos
+	call := ir.NewCallExpr(pos, ir.OCALLFUNC, to.Nname, ir.Nodes{fn.Dcl[0]})
+	call.SetType(fn.Type().Result(0).Type)
+	fn.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{call})}
+	return call
+}
+
+// A long chain must terminate even if lowering replaces its only
+// independent proof with a cycle or introduces a hidden computation.
+func TestFieldResultChain(t *testing.T) {
+	const n = 4096
+	local, imported := fieldGraph(t, n)
+	fact := ir.OwnershipSummary{Result: fieldResult, FieldOffset: 8}
+	pkg := &ir.Package{OwnershipSummaries: map[*ir.Func]ir.OwnershipSummary{imported[0]: fact}}
+	for i := range n - 1 {
+		forwardField(local[i], local[i+1])
+	}
+	last := local[n-1]
+	call := forwardField(last, imported[0])
+	fields := fieldResults(pkg, local)
+	if len(fields) != n || fields[local[0]] != 8 {
+		t.Fatal("lost the end of the chain")
+	}
+	for _, fn := range local {
+		pkg.OwnershipSummaries[fn] = fact
+	}
+	call.SetInit(ir.Nodes{ir.NewReturnStmt(src.NoXPos, nil)})
+	if len(fieldResults(pkg, local)) != 0 {
+		t.Fatal("accepted a hidden initializer")
+	}
+	forwardField(last, local[n/2])
+	if len(fieldResults(pkg, local)) != 0 {
+		t.Fatal("accepted a recursive proof")
+	}
+}

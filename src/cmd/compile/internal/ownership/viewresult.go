@@ -41,15 +41,6 @@ func recordViews(pkg *ir.Package, funcs []*ir.Func) {
 	})
 }
 
-// The compiler supplies a hidden leading dictionary to a shape body.
-// It cannot be the backing storage of a returned view.
-func viewParam(fn *ir.Func) int {
-	if fn.Type().HasShape() {
-		return 1
-	}
-	return 0
-}
-
 // A view borrows only its first data argument. Other parameters,
 // including lifted callback captures, may borrow pointer-free storage
 // for the duration of the call. Check overlaps at the call site.
@@ -61,7 +52,7 @@ func viewArgument(t *types.Type) bool {
 // bounds on the caller. Dynamic projections must prove them in the body.
 func viewSignature(fn *ir.Func, dynamic bool) bool {
 	sig := fn.Type()
-	i := viewParam(fn)
+	i := firstDataParam(fn)
 	if sig.Recv() != nil || sig.NumParams() <= i || sig.NumResults() == 0 || sig.IsVariadic() || fn.OClosure != nil {
 		return false
 	}
@@ -171,7 +162,7 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 	if !viewSignature(fn, true) || pkg.OwnershipSummaries[fn].Result != 0 {
 		return
 	}
-	first, ok := fn.Type().Param(viewParam(fn)).Nname.(*ir.Name)
+	first, ok := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
 	if !ok || first == nil || first.Curfn != fn || first.Class != ir.PPARAM || first.Addrtaken() || ir.Reassigned(first) {
 		return
 	}
@@ -227,7 +218,7 @@ func viewOf(v ir.Node, first *ir.Name) bool {
 }
 
 func (c *checker) returnView(ret *ir.ReturnStmt, v ir.Node) {
-	first := c.fn.Type().Param(viewParam(c.fn)).Nname.(*ir.Name)
+	first := c.fn.Type().Param(firstDataParam(c.fn)).Nname.(*ir.Name)
 	if !viewOf(v, first) {
 		reject(v, "returned view must borrow the first argument")
 		return
@@ -252,7 +243,7 @@ func viewSource(call *ir.CallExpr) *ir.Name {
 	if fn == nil || len(call.Init()) != 0 || typecheck.Target.OwnershipSummaries[fn].Result != viewResult {
 		return nil
 	}
-	i := viewParam(fn)
+	i := firstDataParam(fn)
 	if len(call.Args) <= i || len(call.Args) != fn.Type().NumParams() {
 		return nil
 	}
@@ -326,7 +317,7 @@ func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call
 			forward, inner := forwardTuple(fn, ret)
 			return ret == a.returning && parent == inner && forward == call && proof.Tuple == nil &&
 				proof.Def == nil && proof.Destination == nil && proof.Outputs == [2]*ir.Name{} &&
-				typecheck.Target.OwnershipSummaries[fn].View.Dynamic && fn.Type().Param(viewParam(fn)).Nname == proof.Source
+				typecheck.Target.OwnershipSummaries[fn].View.Dynamic && fn.Type().Param(firstDataParam(fn)).Nname == proof.Source
 		}
 		return a.validViewTuple(proof, call, parent)
 	}
@@ -336,7 +327,7 @@ func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call
 	if ret := proof.Return; ret != nil {
 		return proof.Def == nil && proof.Destination == nil && parent == ret && len(ret.Results) == 1 &&
 			ret.Results[0] == call && typecheck.Target.OwnershipSummaries[fn].View.Dynamic &&
-			fn.Type().Param(viewParam(fn)).Nname == proof.Source
+			fn.Type().Param(firstDataParam(fn)).Nname == proof.Source
 	}
 	return proof.Def != nil && parent == proof.Def && proof.Def.Y == call && proof.Destination != nil &&
 		proof.Def.X == proof.Destination && proof.Destination.Defn == proof.Def && proof.Destination.Curfn == fn
@@ -349,7 +340,7 @@ func validDynamicView(fn *ir.Func, sameLength bool) bool {
 	if !viewSignature(fn, true) {
 		return false
 	}
-	first, ok := fn.Type().Param(viewParam(fn)).Nname.(*ir.Name)
+	first, ok := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
 	if !ok || first == nil || first.Class != ir.PPARAM || first.Curfn != fn || first.Addrtaken() {
 		return false
 	}
@@ -391,11 +382,11 @@ func lowerViewClips(fn *ir.Func) {
 			return
 		}
 		target := directTarget(call)
-		if target.Pragma&ir.Noinline != 0 || len(target.Body) != 1 || len(call.Args) != viewParam(target)+1 ||
+		if target.Pragma&ir.Noinline != 0 || len(target.Body) != 1 || len(call.Args) != firstDataParam(target)+1 ||
 			!typecheck.Target.OwnershipSummaries[target].View.SameLength {
 			return
 		}
-		p, ok := target.Type().Param(viewParam(target)).Nname.(*ir.Name)
+		p, ok := target.Type().Param(firstDataParam(target)).Nname.(*ir.Name)
 		if !ok || p == nil || !clipsToLength(singleReturn(target.Body[0]), p) {
 			return
 		}

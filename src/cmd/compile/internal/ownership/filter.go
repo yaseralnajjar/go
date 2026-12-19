@@ -18,7 +18,7 @@ func proveFilter(fn *ir.Func) {
 	if len(body) < 3 || len(body) > 5 || !viewSignature(fn, true) {
 		return
 	}
-	s, _ := fn.Type().Param(viewParam(fn)).Nname.(*ir.Name)
+	s, _ := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
 	if s == nil || s.Curfn != fn || ir.Reassigned(s) {
 		return
 	}
@@ -180,7 +180,7 @@ func indexOrMissing(v ir.Node, s *ir.Name) bool {
 		return false
 	}
 	c := v.(*ir.CallExpr)
-	p := viewParam(fn)
+	p := firstDataParam(fn)
 	if !synchronousCallback(c, nil) || p >= len(c.Args) || c.Args[p] != s {
 		return false
 	}

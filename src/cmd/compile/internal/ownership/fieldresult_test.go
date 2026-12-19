@@ -110,7 +110,13 @@ func TestFieldResultLifetime(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body string }{
 		{"borrowed return", "func leak(p *leaf.Row)*int{q:=leaf.Tail(p);return q}", "q:=leak(p);println(*q)"},
 		{"fresh return", "func leak(p *leaf.Row)*int{r:=leaf.New(40);return leaf.First(r)}", "q:=leak(p);println(*q)"},
-		{"wrapper", "func leak(p *leaf.Row)*int{return leaf.Tail(p)}", "q:=leak(p);println(*q)"},
+		{"wrapper escape", "func leak(p *leaf.Row)*int{return leaf.Tail(p)}", "q:=leak(p);c:=make(chan *int,1);c<-q"},
+		{"wrapper owner replaced", "func leak(p *leaf.Row)*int{return leaf.Tail(p)}", "q:=leak(p);p=leaf.New(0);println(*q+p.N)"},
+		{"wrapper zero offset", "func leak(p *leaf.Row)*int{return leaf.First(p)}", "c:=make(chan *int,1);c<-leak(p)"},
+		{"wrapper moved root", "func leak(p *leaf.Row)*int{return leaf.Tail(p)}", "q:=leak(p);c:=make(chan *leaf.Row,1);c<-p;println(*q)"},
+		{"wrapper cycle", "func a(p *leaf.Row)*int{return b(p)};func b(p *leaf.Row)*int{return a(p)}", "println(*a(p))"},
+		{"wrapper self", "func a(p *leaf.Row)*int{return a(p)}", "println(*a(p))"},
+		{"wrapper temporary", "func a(p *leaf.Row)*int{return leaf.Tail(leaf.New(42))}", "println(*a(p))"},
 		{"parameter by value", "func leak(r leaf.Row)*int{return &r.N}", "q:=leak(*p);println(*q)"},
 		{"conditional", "func leak(r *leaf.Row)*int{if r.N==40{return &r.N};return &r.Values[0].A}", "q:=leak(p);println(*q)"},
 		{"dynamic", "func leak(r *leaf.Row,i int)*int{return &r.Values[i].A}", "q:=leak(p,1);println(*q)"},
@@ -180,6 +186,204 @@ func main(){p:=leaf.New(40);println(leaf.Act(p,&p.Values[1].A))}`)
 				rejectProfiles(t, d)
 			} else {
 				checkProfiles(t, d, "42\n")
+			}
+		})
+	}
+}
+
+// Run through two package boundaries and a local chain in reverse
+// declaration order. The outer caller must see the exact field.
+func TestFieldResultForward(t *testing.T) {
+	const middle = `package middle
+
+import "example.org/check/leaf"
+
+func Tail(p *leaf.Row) *int { return inside(p) }
+func inside(p *leaf.Row) *int { return leaf.Tail(p) }
+func First(p *leaf.Row) *int { return leaf.First(p) }
+func Pair(p *leaf.Row) *leaf.Pair { return leaf.PairAt(p) }
+func Last(p *[3]int) *int { return leaf.Element(p) }
+`
+	const main = `package main
+import (
+ "example.org/check/leaf"
+ "example.org/check/middle"
+)
+
+func forward(p *leaf.Row) *int { return step(p) }
+func step(p *leaf.Row) *int { return middle.Tail(p) }
+func touch(p *leaf.Row) int { p.Values[1].A++; return 2 }
+func add(p *int, n int) { *p+=n }
+func sum(a,b *int) int { return *a+*b }
+
+func run(p *leaf.Row) int {
+`
+	for _, tc := range []struct {
+		name, body string
+		reject     bool
+	}{
+		{"two fields", "p.N=2;leaf.Add(forward(p),middle.First(p));return p.Values[1].A", false},
+		{"same shared field", "p.Values[1].A=21;return sum(forward(p),leaf.Tail(p))", false},
+		{"overlap via forwarding", "leaf.Add(forward(p),middle.Tail(p));return 42", true},
+		{"sibling write", "add(forward(p),touch(p));return 42", true},
+		{"deferred overlap", "defer leaf.Add(forward(p),middle.Tail(p));return 42", true},
+		{"direct wrapper", "q:=step(p);return *q+2", false},
+		{"sibling", "q:=forward(p);p.Values[1].B=2;*q+=p.Values[1].B;return *q", false},
+		{"offset zero", "q:=middle.First(p);p.Values[1].A=2;*q+=p.Values[1].A;return *q", false},
+		{"pair", "q:=middle.Pair(p);q.B=2;return q.A+q.B", false},
+		{"array", "v:=new([3]int);v[2]=40;q:=middle.Last(v);*q+=2;return v[2]", false},
+		{"join", "q:=forward(p);if p.N==40{q=middle.First(p)};return *q+2", false},
+		{"last use", "q:=forward(p);n:=*q;p.Values[1].A=2;return n+p.Values[1].A", false},
+		{"overlap", "q:=forward(p);p.Values[1].A++;return *q", true},
+		{"whole pair", "q:=middle.Pair(p);p.Values[1].B++;return q.A", true},
+		{"overlapping call", "leaf.Add(forward(p),&p.Values[1].A);return 42", true},
+		{"retain", "q:=forward(p);m:=make(map[int]*int);m[0]=q;return 42", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "leaf/leaf.go", fieldLeaf)
+			write(t, d, "middle/middle.go", middle)
+			write(t, d, "main.go", main+tc.body+`
+}
+func main(){p:=leaf.New(40);println(run(p))}
+`)
+			if tc.reject {
+				rejectProfiles(t, d)
+			} else {
+				checkProfiles(t, d, "42\n")
+			}
+		})
+	}
+}
+
+// The same shape may be emitted in the middle package and in main.
+// Offsets depend on the alignment of T. A wrapper must preserve the
+// root and must not export an unchecked dictionary-dependent offset.
+func TestFieldResultGeneric(t *testing.T) {
+	const leaf = `package leaf
+type Row[T any] struct { Tag byte; Left, Right T }
+//go:noinline
+func Left[T any](p *Row[T]) *T { return &p.Left }
+func Right[T any](p *Row[T]) *T { return &p.Right }
+func Forward[T any](p *Row[T]) *T { return Right(p) }
+func Last[T any](p *[4]T) *T { return &p[3] }
+func At[T any](p *[4]T, i int) *T { return &p[i] }
+`
+	const middle = `package middle
+import "example.org/check/leaf"
+type Score int
+func Get(p *leaf.Row[Score]) *Score { return leaf.Right(p) }
+func Add(x,y *Score) { *x+=*y }
+`
+	const main = `package main
+import (
+ "example.org/check/leaf"
+ "example.org/check/middle"
+)
+type Row = leaf.Row[middle.Score]
+func forward[T any](p *leaf.Row[T]) *T { return leaf.Forward(p) }
+func main() {
+ p:=new(Row)
+ p.Right=40
+`
+	for _, tc := range []struct {
+		name, body string
+		reject     bool
+	}{
+		{"instantiation", "q:=leaf.Right(p);p.Left=2;*q+=p.Left;println(p.Right)", false},
+		{"exported wrapper", "q:=middle.Get(p);p.Left=2;*q+=p.Left;println(p.Right)", false},
+		{"subdictionary", "q:=forward(p);*q+=2;println(p.Right)", false},
+		{"separate fields", "p.Left=2;middle.Add(middle.Get(p),leaf.Left(p));println(p.Right)", false},
+		{"aggregate", "a:=new(leaf.Row[[2]middle.Score]);a.Right[1]=2;q:=leaf.Right(a);a.Left[1]++;println(p.Right+q[1])", false},
+		{"overlapping aggregate", "a:=new(leaf.Row[[2]middle.Score]);q:=leaf.Right(a);a.Right[0]++;println(q[1])", true},
+		{"same shape", "a:=new(leaf.Row[int]);a.Right=2;q:=leaf.Right(a);r:=leaf.Right(p);println(*r+middle.Score(*q))", false},
+		{"different widths", "b:=new(leaf.Row[byte]);b.Right=2;q:=leaf.Right(b);r:=leaf.Right(p);println(*r+middle.Score(*q))", false},
+		{"array", "a:=new([4]middle.Score);a[3]=2;q:=leaf.Last(a);println(p.Right+*q)", false},
+		{"overlap", "q:=leaf.Right(p);p.Right++;println(*q)", true},
+		{"overlap across packages", "middle.Add(middle.Get(p),leaf.Right(p))", true},
+		{"overlap via dictionary", "q:=forward(p);p.Right++;println(*q)", true},
+		{"owner replacement", "q:=leaf.Right(p);p=new(Row);println(p.Right+*q)", true},
+		{"move", "q:=leaf.Right(p);c:=make(chan *Row,1);c<-p;println(*q)", true},
+		{"publish", "c:=make(chan *middle.Score,1);c<-leaf.Right(p)", true},
+		{"dynamic index", "a:=new([4]middle.Score);q:=leaf.At(a, int(p.Left));println(*q)", true},
+		{"pointer element", "r:=new(leaf.Row[*int]);q:=leaf.Right(r);println(**q)", true},
+		{"dynamic element", "b:=new(leaf.Row[string]);q:=leaf.Right(b);println(*q)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "leaf/leaf.go", leaf)
+			write(t, d, "middle/middle.go", middle)
+			write(t, d, "main.go", main+tc.body+"\n}")
+			if tc.reject {
+				rejectProfiles(t, d)
+			} else {
+				checkProfiles(t, d, "42\n")
+			}
+		})
+	}
+}
+
+// Both fields of Box own separate allocations. Last and First only
+// borrow elements, including across the hidden dictionary in Sum.
+const fieldBox = `package leaf
+type Block[T any] [2048]T
+type Box[T any] struct {
+ Current *Block[T]
+ Spare *Block[T]
+}
+func Last[T any](p *Block[T]) *T {return &p[2047]}
+func First[T any](p *Block[T]) *T {return &p[0]}
+func Add[T ~int](dst,src *T) {*dst+=*src}
+func Sum[T ~int](a,b T) T {
+ var c Box[T]
+ c.Current=new(Block[T])
+ c.Spare=new(Block[T])
+ c.Current[2047]=a
+ c.Spare[0]=b
+ p:=Last(c.Current)
+ q:=First(c.Spare)
+ Add(p,q)
+ return *p
+}
+`
+
+const fieldBoxMain = `package main
+import "example.org/check/leaf"
+type score int
+func main(){
+ var c leaf.Box[score]
+ c.Current=new(leaf.Block[score])
+ c.Spare=new(leaf.Block[score])
+ c.Current[2047]=40
+ c.Spare[0]=2
+ p:=leaf.Last(c.Current)
+ q:=leaf.First(c.Spare)
+`
+
+func TestFieldResultOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		reject     bool
+	}{
+		{"generic body", "leaf.Add(p,q);if *p==42 && leaf.Sum(score(39),score(3))==42{println(\"pass\")}", false},
+		{"disjoint", "leaf.Add(p,q);c.Current[0]++;if *p==42{println(\"pass\")}", false},
+		{"after last use", "leaf.Add(p,q);n:=*p;c.Current=new(leaf.Block[score]);if n+c.Current[0]==42{println(\"pass\")}", false},
+		{"transfer", "leaf.Add(p,q);n:=*p;ch:=make(chan *leaf.Block[score],1);ch<-c.Current;r:=<-ch;if n==42 && r[2047]==n{println(\"pass\")}", false},
+		{"overwrite", "c.Current=new(leaf.Block[score]);println(*p+*q+c.Current[0])", true},
+		{"move", "c.Spare=c.Current;println(*p+c.Spare[2047]+*q)", true},
+		{"overlap", "leaf.Add(p,leaf.Last(c.Current));println(*q)", true},
+		{"send field", "ch:=make(chan *score,1);ch<-p;println(*q)", true},
+		{"send owner", "ch:=make(chan *leaf.Block[score],1);ch<-c.Current;println(*q+*p)", true},
+		{"replace source", "c.Spare=new(leaf.Block[score]);leaf.Add(p,q);println(*p)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "leaf/leaf.go", fieldBox)
+			write(t, d, "main.go", fieldBoxMain+tc.body+"\n}")
+			if tc.reject {
+				rejectProfiles(t, d)
+			} else {
+				checkProfiles(t, d, "pass\n")
 			}
 		})
 	}

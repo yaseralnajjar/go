@@ -928,7 +928,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				}
 			} else if fact := typecheck.Target.OwnershipSummaries[c.fn]; v.Type().IsPtr() && fact.Result == fieldResult {
 				l := c.borrow(v)
-				if l.root == nil || l.root != c.fn.Type().Param(0).Nname || l.lo != int64(fact.FieldOffset) || l.hi-l.lo != v.Type().Elem().Size() {
+				if l.root == nil || l.root != c.fn.Type().Param(firstDataParam(c.fn)).Nname || l.lo != int64(fact.FieldOffset) || l.hi-l.lo != v.Type().Elem().Size() {
 					reject(v, "invalid returned field borrow")
 				}
 			} else if v.Type().IsPtr() {

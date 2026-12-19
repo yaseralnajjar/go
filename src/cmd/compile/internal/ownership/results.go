@@ -141,7 +141,7 @@ func (c *checker) forwardResults(ret *ir.ReturnStmt, inner *ir.AssignListStmt, f
 	var tuple *ir.CallExpr
 	if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic {
 		tuple, _ = forwardTuple(c.fn, ret)
-		if tuple == nil || viewSource(tuple) != c.fn.Type().Param(viewParam(c.fn)).Nname {
+		if tuple == nil || viewSource(tuple) != c.fn.Type().Param(firstDataParam(c.fn)).Nname {
 			reject(ret, "returned views require the original slice parameter")
 			return
 		}
