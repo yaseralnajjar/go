@@ -30,7 +30,8 @@ func TestEntryAuditPresence(t *testing.T) {
 	m := local("m", types.NewMap(word, ptr))
 	v, ok := local("v", ptr), local("ok", boolean)
 	other := local("ok", boolean)
-	idx := ir.NewIndexExpr(pos, m, ir.NewInt(pos, 0))
+	key := func(k int64) ir.Node { x := ir.NewInt(pos, k); x.SetType(word); return x }
+	idx := ir.NewIndexExpr(pos, m, key(0))
 	idx.SetOp(ir.OINDEXMAP)
 	idx.SetType(ptr)
 	idx.SetTypecheck(1)
@@ -61,6 +62,13 @@ func TestEntryAuditPresence(t *testing.T) {
 	set := ir.NewAssignStmt(pos, ok, ir.NewBool(pos, true))
 	hidden := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
 	hidden.KeepAlive = []*ir.Name{v}
+	remove := func(key ir.Node) *ir.CallExpr { return ir.NewCallExpr(pos, ir.ODELETE, nil, ir.Nodes{m, key}) }
+	same := remove(key(0))
+	distinct := remove(key(1))
+	dynamic := remove(local("k", word))
+	kept := remove(key(1))
+	kept.KeepAlive = []*ir.Name{m}
+
 	for _, tc := range []struct {
 		name          string
 		def           ir.Node
@@ -69,6 +77,11 @@ func TestEntryAuditPresence(t *testing.T) {
 		yes, no, tail ir.Nodes
 		valid         bool
 	}{
+		{"distinct key", lookup, ir.Nodes{distinct}, present, use, nil, nil, true},
+		{"same key", lookup, ir.Nodes{same}, present, use, nil, nil, false},
+		{"unknown key", lookup, ir.Nodes{dynamic}, present, use, nil, nil, false},
+		{"hidden table", lookup, ir.Nodes{kept}, present, use, nil, nil, false},
+		{"changed key", pair, nil, ok, ir.Nodes{distinct, same, printValue}, nil, nil, false},
 		{"nil", lookup, nil, present, use, nil, nil, true},
 		{"reversed", lookup, nil, absent, nil, use, nil, true},
 		{"swapped branches", lookup, nil, absent, use, nil, nil, false},
@@ -186,7 +199,7 @@ func FuzzEntryGuard(f *testing.F) {
 		gate := g.stmt(b.stmt, new(flowPoint), flowTargets{})
 		def := new(flowPoint)
 		g.edge(def, gate)
-		if got := g.validEntry(b, def, def, gate); got == invalid {
+		if got := g.validEntry(b, def, def, gate, nil, false); got == invalid {
 			t.Fatalf("mode %d operands %x: valid = %v, want %v", mode, data, got, !invalid)
 		}
 	})

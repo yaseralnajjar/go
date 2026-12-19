@@ -332,7 +332,7 @@ func main(){m:=make(map[int]*int);k:=1;m[k]=cell(42);`+tc.body+"}")
 }
 
 func TestPointerTableReject(t *testing.T) {
-	const table = "m:=make(map[int]*int);k:=1;p:=cell(42);"
+	const table = "m:=make(map[int]*int);k:=1;_=k;p:=cell(42);"
 	for _, tc := range []struct{ name, body string }{
 		{"after transfer", "m[k]=p;_=*p"},
 		{"duplicate", "m[k]=p;m[2]=p"},
@@ -370,6 +370,15 @@ func TestPointerTableReject(t *testing.T) {
 		{"fallthrough delete", "m[k]=p;if v:=m[k];v!=nil{switch k{case 1:delete(m,k);fallthrough;case 2:_=*v}}"},
 		{"switch exit", "m[k]=p;if v:=m[k];v!=nil{switch k{case 1:clear(m);break};_=*v}"},
 		{"loop exit", "m[k]=p;if v:=m[k];v!=nil{for range 1{clear(m);break};_=*v}"},
+		{"folded key", "m[3]=p;if v:=m[1+2];v!=nil{delete(m,3);_=*v}"},
+		{"folded replacement", "m[3]=p;if v:=m[3];v!=nil{m[6/2]=cell(1);_=*v}"},
+		{"unknown deletion", "m[1]=p;if v:=m[1];v!=nil{delete(m,k);_=*v}"},
+		{"unknown borrow", "m[1]=p;if v:=m[k];v!=nil{delete(m,1);_=*v}"},
+		{"same lookup after different key", "m[1]=p;if v:=m[1];v!=nil{m[2]=cell(5);if q:=m[1];q!=nil{*q++};_=*v}"},
+		{"conditional deletion", "m[1]=p;v:=m[1];if k>0{delete(m,2)}else{delete(m,1)};if v!=nil{_=*v}"},
+		{"backedge after other key", "m[1]=p;if v:=m[1];v!=nil{for range 2{delete(m,2);*v++;delete(m,1)}}"},
+		{"delayed same key", "m[1]=p;v:=m[1];m[2]=cell(1);delete(m,1);if v!=nil{_=*v}"},
+		{"table clear after other key", "m[1]=p;if v:=m[1];v!=nil{delete(m,2);clear(m);_=*v}"},
 		{"nested lookup", "m[k]=p;if v:=m[k];v!=nil{if q:=m[k];q!=nil{*q=42};_=*v}"},
 		{"switch init", "m[k]=p;if v:=m[k];v!=nil{switch delete(m,k);k{case 1:_=*v}}"},
 		{"delete during loan", "m[k]=p;if v,ok:=m[k];ok{delete(m,k);_=*v}"},
@@ -512,4 +521,44 @@ func main(){
  if read(0)+read(1)==21{println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+// Two different keys have distinct owners. Keep an inline value live
+// across several growth boundaries, including a store before its test.
+func TestPointerTableDisjoint(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+type Key uint64
+const last Key = 1<<64-1
+func main(){
+ m:=make(map[Key]*int)
+ m[last]=cell(1)
+ p,ok:=m[last]
+ m[0]=cell(2)
+ if ok{
+  if q:=m[0];q!=nil{*p+=*q;*q+=*p}
+  m[1]=cell(1);m[2]=cell(2);m[3]=cell(3);m[4]=cell(4)
+  m[5]=cell(5);m[6]=cell(6);m[7]=cell(7);m[8]=cell(8)
+  m[9]=cell(9);m[10]=cell(10);m[11]=cell(11);m[12]=cell(12)
+  delete(m,3)
+  if q,found:=m[0];found{*p+=*q}
+  for range 3{m[2]=cell(*p);*p++}
+  println(*p)
+ }
+ if x:=m[last];x!=nil{println(*x)}
+ flags:=make(map[bool]*int)
+ flags[false]=cell(7)
+ if x:=flags[false];x!=nil{
+  flags[true]=cell(2)
+  if y:=flags[true];y!=nil{*x+=*y}
+  delete(flags,true)
+  println(*x)
+ }
+ words:=make(map[string]*int)
+ words["a"]=cell(13)
+ a:=words["a"]
+ words["a\x00"]=cell(21)
+ if a!=nil{if b:=words["a\x00"];b!=nil{*a+=*b};println(*a)}
+}`)
+	checkProfiles(t, dir, "11\n11\n9\n34\n")
 }

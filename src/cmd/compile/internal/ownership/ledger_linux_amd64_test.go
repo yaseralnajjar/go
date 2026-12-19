@@ -2666,3 +2666,68 @@ func main(){
 		})
 	}
 }
+
+// A borrow ending before a store needs no promotion. Successive
+// borrows across growth share a single promoted payload. The table
+// still owns it on deletion, panic and worker cancellation.
+func TestEntryPinLedger(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want []uint64
+		src  string
+	}{
+		{"delete", []uint64{10, 41, 2, 3, 43}, `
+func main(){
+ m:=make(map[int]*int)
+ m[0]=cell(10)
+ if a:=m[0];a!=nil{*a++;m[1]=cell(41)}
+ if p,ok:=m[1];ok{m[2]=cell(2);*p++}
+ if p:=m[1];p!=nil{m[3]=cell(3);*p++}
+ if p:=m[1];p!=nil && *p==43{delete(m,1);println("ok")}
+}`},
+		{"panic", []uint64{41, 7, 42}, `
+func fail(){panic(1)}
+func main(){
+ defer func(){if recover()!=nil{println("ok")}}()
+ m:=make(map[int]*int)
+ m[1]=cell(41)
+ if p:=m[1];p!=nil{
+  m[2]=cell(7)
+  *p++
+  if *p==42{fail()}
+ }
+}`},
+		{"cancel", []uint64{41, 7, 42}, `
+func worker(c chan int){
+ m:=make(map[int]*int)
+ m[1]=cell(41)
+ if p,ok:=m[1];ok{
+  m[2]=cell(7)
+  *p++
+  c<-*p
+  <-c
+ }
+}
+func main(){c:=make(chan int);go worker(c);v:=<-c;if v==42{println("ok")}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", selectFactory+tc.src)
+			checkLedgerProfiles(t, dir, func(r io.Reader) error {
+				var got []uint64
+				_, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+					if g.size == 8 {
+						got = append(got, v)
+					}
+				})
+				if err != nil {
+					return err
+				}
+				if !slices.Equal(got, tc.want) {
+					return fmt.Errorf("retired payloads %v, want %v", got, tc.want)
+				}
+				return nil
+			})
+		})
+	}
+}

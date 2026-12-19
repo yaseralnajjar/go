@@ -10,9 +10,9 @@ import "unsafe"
 
 // Keep the scalar tables pointer-free. Their values are one-based slot
 // numbers, never pointer bits. Only private, non-nil allocations can
-// enter the table. While an entry is borrowed, the checker forbids
-// table access, pointer identity observations and retaining the borrow.
-// Thus the payload may move on insertion or growth.
+// enter the table. A plain lookup can borrow a slot only until a
+// possible insertion. A borrow across growth first moves an inline
+// value into its own allocation. Both forms have the same owner.
 type ownershipPointerMap struct {
 	index       ownershipIntMap // same layout for the string index
 	slots       *notInHeap
@@ -145,6 +145,24 @@ func (m *ownershipPointerMap) clear(size uintptr) {
 	}
 }
 
+// A slot address cannot survive growth. Promote an inline value only
+// when a checked loan can cross an insertion at a different key. The
+// ordinary replacement, deletion and clear paths release the allocation.
+//
+//go:nosplit
+func (s *ownershipPointerSlot) pin(size uintptr) unsafe.Pointer {
+	if s.owner == nil || size == 0 || size > unsafe.Sizeof(s.word) {
+		ownershipFatal()
+	}
+	if s.owner == &ownershipInline {
+		p := ownershipAlloc(size)
+		memmove(p, unsafe.Pointer(&s.word), size)
+		s.owner = (*ownershipPayload)(p)
+		s.word = 0
+	}
+	return unsafe.Pointer(s.owner)
+}
+
 // Resolve a live slot from either a successful lookup or the current
 // cursor. No slot address survives a mutation of the table.
 //
@@ -161,6 +179,14 @@ func ownershipPointerMapValue(m *ownershipPointerMap, id uint64) unsafe.Pointer 
 func ownershipIntPointerMapLoad(m *ownershipPointerMap, key uint64) unsafe.Pointer {
 	if id, ok := ownershipIntMapLoad(&m.index, key); ok {
 		return ownershipPointerMapValue(m, id)
+	}
+	return nil
+}
+
+//go:nosplit
+func ownershipIntPointerMapPin(m *ownershipPointerMap, key uint64, size uintptr) unsafe.Pointer {
+	if id, ok := ownershipIntMapLoad(&m.index, key); ok {
+		return m.slot(uintptr(id)).pin(size)
 	}
 	return nil
 }
@@ -193,6 +219,14 @@ func ownershipIntPointerMapClear(m *ownershipPointerMap, size uintptr) {
 func ownershipStringPointerMapLoad(m *ownershipPointerMap, key string) unsafe.Pointer {
 	if id, ok := ownershipStringMapLoad((*ownershipStringMap)(&m.index), key); ok {
 		return ownershipPointerMapValue(m, id)
+	}
+	return nil
+}
+
+//go:nosplit
+func ownershipStringPointerMapPin(m *ownershipPointerMap, key string, size uintptr) unsafe.Pointer {
+	if id, ok := ownershipStringMapLoad((*ownershipStringMap)(&m.index), key); ok {
+		return m.slot(uintptr(id)).pin(size)
 	}
 	return nil
 }

@@ -55,7 +55,7 @@ func (c *checker) rangeMap(n *ir.RangeStmt) {
 		if want.IsPtr() {
 			// The index and payload slots stay put. This iteration
 			// lends one pointee, without exporting its identity.
-			if !c.entryUses(n.Body, x) || entryConflict(n.Body, x, m) != nil {
+			if !c.entryUses(n.Body, x) || entryConflict(n.Body, x, m, nil) != nil {
 				reject(n, "map range requires exclusive access to the borrowed entry through projections or immediate checked calls")
 				return
 			}

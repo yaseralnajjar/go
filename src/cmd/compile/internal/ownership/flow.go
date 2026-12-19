@@ -38,6 +38,7 @@ type flowGraph struct {
 	walk  nodeWalk
 	point *flowPoint // current destination of the operand walk
 
+	keys         entryKeys                   // optional, for independent map entries
 	arrayIndices indexIntervals              // immutable subscripts for pointer reborrows
 	reads        callReads                   // classify calls for a joined loan
 	drops        map[*ir.AssignStmt]*ir.Name // synthetic retirements during move inference
@@ -189,12 +190,7 @@ func (p *flowPoint) accessedPlace(x *ir.Name, parent ir.Node) loan {
 // map only copies a value and cannot retain its key. A lookup in a
 // map of pointers can expose the payload and must remain visible.
 func (p *flowPoint) accessesTable(table *ir.Name) bool {
-	for _, u := range p.uses {
-		if u.root == table && !u.read {
-			return true
-		}
-	}
-	return false
+	return entryKeys(nil).conflict(p, table, nil, false)
 }
 
 func (g *flowGraph) record(p *flowPoint, n ir.Node) {
@@ -251,7 +247,11 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 					use.read = g.reads(call, x)
 				}
 			}
-			g.access(p, use)
+			if idx, ok := parent.(*ir.IndexExpr); ok && g.keys != nil && idx.Op() == ir.OINDEXMAP && idx.X == x && mapLookup(idx, grand) {
+				g.keyedAccess(p, use, idx.Index, false)
+			} else {
+				g.access(p, use)
+			}
 		}
 		return false
 	}
@@ -500,7 +500,7 @@ func (g *flowGraph) mapUpdate(n ir.Node, commit, next *flowPoint) *flowPoint {
 	g.record(eval, key)
 	g.record(eval, value)
 	g.edge(eval, commit)
-	g.access(commit, flowAccess{loan: whole(m)})
+	g.keyedAccess(commit, flowAccess{loan: whole(m)}, key, value != nil)
 	g.edge(commit, next)
 	return g.evaluation(eval)
 }

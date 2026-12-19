@@ -60,6 +60,10 @@ func lowerLocalMaps(fn *ir.Func, names []*ir.Name) {
 		maps[p] = local
 	}
 	maps.editList(fn.Body)
+	if len(typecheck.Target.OwnershipMapPins[fn]) != 0 {
+		base.ErrorfAt(fn.Pos(), 0, "ownership: lost a stable map lookup during ordering")
+		return
+	}
 	maps.lowerBorrows(fn)
 }
 
@@ -245,7 +249,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 			if storage := m.storage(idx.X); storage != nil {
 				if idx.Type().IsPtr() {
 					tmp := typecheck.TempAt(pos, ir.CurFunc, idx.Type())
-					load := pointerRecordCall(pos, "Load", storage, idx.X.Type(), mapKey(idx.X, m.key(idx)))
+					load := m.pointerLoad(idx, storage)
 					save := typecheck.Stmt(ir.NewAssignStmt(pos, tmp, load))
 					n.SetOp(ir.OAS2)
 					ok := typecheck.Expr(ir.NewBinaryExpr(pos, ir.ONE, tmp, ir.NewNilExpr(pos, tmp.Type())))
@@ -270,7 +274,7 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		if n.Op() == ir.OINDEXMAP && !n.Assigned {
 			if storage := m.storage(n.X); storage != nil {
 				if n.Type().IsPtr() {
-					return pointerRecordCall(pos, "Load", storage, n.X.Type(), mapKey(n.X, m.edit(n.Index)))
+					return m.pointerLoad(n, storage)
 				}
 				if storage.Type().IsStruct() {
 					word, _, read := readRecord(pos, storage, mapKey(n.X, m.edit(n.Index)))
@@ -363,6 +367,21 @@ func (m localMaps) store(as ir.Node, idx *ir.IndexExpr, rhs ir.Node) ir.Node {
 	return ir.NewBlockStmt(pos, ir.Nodes{save, as, insert})
 }
 
+// A loan crossing a possible insertion must not point inside the
+// relocatable slot array. Consume the proof at the exact ordered lookup.
+func (m localMaps) pointerLoad(idx *ir.IndexExpr, storage ir.Node) ir.Node {
+	op := "Load"
+	pins := typecheck.Target.OwnershipMapPins[ir.CurFunc]
+	if pin, ok := pins[idx]; ok {
+		if pin.Table != idx.X || idx.Assigned {
+			base.ErrorfAt(idx.Pos(), 0, "ownership: stable map lookup changed during ordering")
+		}
+		delete(pins, idx)
+		op = "Pin"
+	}
+	return pointerRecordCall(idx.Pos(), op, storage, idx.X.Type(), mapKey(idx.X, m.key(idx)))
+}
+
 // The pointee size comes from the map's static element type. No source
 // expression supplies the allocation size or a raw payload address.
 func pointerRecordCall(pos src.XPos, op string, record ir.Node, t *types.Type, args ...ir.Node) ir.Node {
@@ -375,7 +394,7 @@ func pointerRecordCall(pos src.XPos, op string, record ir.Node, t *types.Type, a
 	}
 	typesArgs := []*types.Type{record.Type()}
 	elem := t.Elem().Elem()
-	if op == "Load" || op == "Store" {
+	if op == "Load" || op == "Pin" || op == "Store" {
 		typesArgs = append(typesArgs, elem)
 	}
 	if op != "Load" {

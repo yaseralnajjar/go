@@ -137,6 +137,10 @@ type Package struct {
 	// OwnershipNilMaps identifies zero maps that can only be lent for reading.
 	OwnershipNilMaps map[*Name]bool
 
+	// OwnershipMapPins binds each lookup requiring a stable payload to
+	// its checked table and key. Ordering may convert the key.
+	OwnershipMapPins map[*Func]map[*IndexExpr]OwnershipMapPin
+
 	// OwnershipMaps lists local and borrowed maps lowered after ordering.
 	OwnershipMaps map[*Func][]*Name
 
@@ -297,6 +301,11 @@ type OwnershipViewCall struct {
 	Source, Destination *Name
 	Return              *ReturnStmt
 	Bounds              OwnershipView
+}
+
+type OwnershipMapPin struct {
+	Table *Name
+	Key   Node
 }
 
 // OwnershipMapKeys distinguishes generated releases from user calls to clear.

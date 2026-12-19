@@ -8,6 +8,8 @@ import (
 	"go/constant"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 // Keep the binding and its guard through cleanup and channel lowering.
@@ -18,26 +20,27 @@ type entryBinding struct {
 	status       *ir.Name // comma-ok result, if any
 }
 
-func (b entryBinding) definition() ir.Node {
+func (b entryBinding) definition() (ir.Node, *ir.IndexExpr) {
 	switch n := b.stmt.(type) {
 	case *ir.IfStmt:
 		def := b.value.Defn
 		if def == nil || len(n.Init()) > 1 || len(n.Init()) == 1 && n.Init()[0] != def {
-			return nil
+			return nil, nil
 		}
 		if loan := entrySource(def); loan != nil && loan.status == b.status && loan.value == b.value && loan.index.X == b.table {
-			return def
+			return def, loan.index
 		}
 	case *ir.RangeStmt:
 		if n.Def && n.X == b.table && n.Value == b.value {
-			return n
+			return n, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func verifyEntries(fn *ir.Func, entries []entryBinding) bool {
 	g := newForwardGraph()
+	g.keys = make(entryKeys)
 	for _, b := range entries {
 		g.uses[b.value] = nil
 		g.uses[b.table] = nil
@@ -59,10 +62,32 @@ func verifyEntries(fn *ir.Func, entries []entryBinding) bool {
 		}
 	}
 	for _, b := range entries {
-		def := b.definition()
-		if def == nil || defs[b.stmt] == nil || defs[def] == nil || !g.validEntry(b, start, defs[def], defs[b.stmt]) {
+		def, idx := b.definition()
+		if def == nil || defs[b.stmt] == nil || defs[def] == nil {
 			return false
 		}
+		var key constant.Value
+		if idx != nil {
+			key = entryKey(b.table, idx.Index)
+		}
+		// Try the ordinary lookup first. A payload larger than a word
+		// already has its own allocation. For an inline payload repeat
+		// the proof with a fixed address only if growth could matter.
+		external := b.value.Type().Elem().Size() > int64(types.PtrSize)
+		if g.validEntry(b, start, defs[def], defs[b.stmt], key, external) {
+			continue
+		}
+		if external || key == nil || !g.validEntry(b, start, defs[def], defs[b.stmt], key, true) {
+			return false
+		}
+		pkg := typecheck.Target
+		if pkg.OwnershipMapPins == nil {
+			pkg.OwnershipMapPins = make(map[*ir.Func]map[*ir.IndexExpr]ir.OwnershipMapPin)
+		}
+		if pkg.OwnershipMapPins[fn] == nil {
+			pkg.OwnershipMapPins[fn] = make(map[*ir.IndexExpr]ir.OwnershipMapPin)
+		}
+		pkg.OwnershipMapPins[fn][idx] = ir.OwnershipMapPin{Table: b.table, Key: idx.Index}
 	}
 	return true
 }
@@ -130,7 +155,7 @@ func (f *forwardFlow) pendingEntry(b entryBinding, def, test *flowPoint) bool {
 // cross a fresh binding first. Include the invalidating point itself to
 // exclude unordered uses in the same statement. The source check instead
 // follows predecessors from each projection.
-func (g *flowGraph) validEntry(b entryBinding, start, def, test *flowPoint) bool {
+func (g *flowGraph) validEntry(b entryBinding, start, def, test *flowPoint, key constant.Value, stable bool) bool {
 	work := []*flowPoint{start}
 	if _, ok := b.stmt.(*ir.IfStmt); ok {
 		f := g.forward
@@ -148,7 +173,7 @@ func (g *flowGraph) validEntry(b entryBinding, start, def, test *flowPoint) bool
 		work = append(work, failed)
 	}
 	for _, p := range g.uses[b.table] {
-		if p.accessesTable(b.table) {
+		if g.keys.conflict(p, b.table, key, stable) {
 			work = append(work, p)
 		}
 	}

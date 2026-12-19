@@ -13,6 +13,21 @@ import (
 
 func TestPointerTableRelease(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
+		{"disjoint keys", `
+ m:=make(map[int]*leaf.Page)
+ m[1]=leaf.New(1)
+ if p,ok:=m[1];ok{
+  m[2]=leaf.New(2)
+  if q:=m[2];q!=nil{p[0]+=leaf.Read(q)}
+  m[2]=leaf.New(3)
+  delete(m,2)
+  if leaf.Read(p)==3{println("pass")}
+ }`, "1 2 3 -2 -3 write -1"},
+		{"disjoint panic", `
+ defer func(){if recover()!=nil{println("pass")}}()
+ m:=make(map[int]*leaf.Page)
+ m[1]=leaf.New(1)
+ if p:=m[1];p!=nil{m[2]=fail();println(leaf.Read(p))}`, "1 2 -2 write -1"},
 		{"helper replacement", `
  m:=make(map[int]*leaf.Page)
  m[1]=leaf.New(1)

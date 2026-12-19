@@ -10,6 +10,8 @@ import "unsafe"
 
 type OwnershipTestPointerMap = ownershipPointerMap
 
+var OwnershipIntPointerMapPin = ownershipIntPointerMapPin
+var OwnershipStringPointerMapPin = ownershipStringPointerMapPin
 var OwnershipIntPointerMapLoad = ownershipIntPointerMapLoad
 var OwnershipIntPointerMapStore = ownershipIntPointerMapStore
 var OwnershipIntPointerMapDelete = ownershipIntPointerMapDelete

@@ -906,13 +906,26 @@ if p, ok := m[k]; ok && *p == 0 {
 delete(m, k)
 ```
 
-The guard establishes presence before the first scalar read. A nil test also works. A loan cannot be captured, retained or moved out. Only length queries can observe the table during a loan. The exclusive pointer permits scalar field and element updates.
+The guard establishes presence before the first scalar read. A nil test also works. A loan cannot be captured, retained or moved out. Reading the table length is always allowed. The exclusive pointer permits scalar field and element updates.
+
+A [constant key](entrykey.go) can distinguish two entries in the same table. The keys must be unequal after conversion to the map's integer, Boolean or string key type. The compiler can then permit a second lookup, deletion or assignment at the other key while a loan is live. A range variable has no fixed key. An unknown key, an equal key or a clear still conflicts with a live loan.
+
+```go
+if p, ok := m[1]; ok {
+    m[2] = new(5)
+    if q := m[2]; q != nil {
+        *p += *q
+    }
+}
+```
+
+Inserting another key can move the slots. A pointer into an inline slot would then dangle. The [forward audit](entryaudit.go) first tries the existing representation. If the proof succeeds only with a stable address, the compiler requests a pin for that exact lookup. It checks the source key before ordering converts it and checks the lookup and table again during [lowering](../walk/ownershipmap.go). A missing key still returns nil. For a present key the [runtime](../../../../runtime/ownership_pointermap_linux_amd64.go) copies the inline payload into a separate allocation once. The table owns it until replacement, deletion, clear or scope exit. This costs one extra allocation per promoted value. Existing external payloads already have stable addresses. [Allocation tests](ledger_linux_amd64_test.go) check that a loan ending before a store needs no promotion and successive pins reuse the allocation.
 
 A guarded lookup or range iteration can lend its entry to an immediate call. For example, `add(v, 1)` can update the value through a checked pointer parameter. A helper that reads both arguments can accept `sum(v, v)`. If either argument may write overlapping storage, the [call checker](effects.go) rejects the alias. The compiler checks the exact target and each argument position again after lowering, including a method receiver. Results must be pointer-free. Calls that return the loan, retain it as a map key or pass it to a deferred call or goroutine are unsupported. [Call tests](pointermap_test.go) cover forwarding and imported methods.
 
 The [flow graph](flow.go) checks the last projection on each path, including loop backedges and switch fallthrough. A single replacement or deletion can use the old value while evaluating its operands. For example, a guarded lookup may end in `m[k] = cell(*p + 1)` if `cell` returns a fresh pointer and the old `p` cannot be used again. Parallel assignments do not get this exception. After lowering, the [forward audit](entryaudit.go) follows the edge a missing key would take at the first test. Every path from that edge or a conflicting table access to a projection must cross a fresh binding. The audit also checks that no intervening statement reads or changes the results before the test. [Tests of the lowered graph](entryaudit_internal_test.go) change the branch direction, status and placement of reads independently of the source checks.
 
-The guard can follow a separate lookup in the same block. The lookup evaluates the key once, at the original statement. Intervening statements may change the key or read `len(m)`, but must leave the entries alone. Neither result can be read, overwritten or captured before the guard. A delayed test requires fresh local bindings.
+The guard can follow a separate lookup in the same block. The lookup evaluates the key once, at the original statement. Intervening statements may change the key variable, read `len(m)` or access a provably distinct entry. Neither result can be read, overwritten or captured before the guard. A delayed test requires fresh local bindings.
 
 ```go
 p, ok := m[k]
@@ -923,7 +936,7 @@ if ok {
 clear(m)
 ```
 
-If neither result is used after the guard, the entry borrow can end at the join. The next statement can then delete, clear or replace entries. If the guard exits on a missing key with return, break or continue, the remaining statements can instead use the entry on the successful path. The guard may be inverted, including a condition such as `!ok || *p < 0` where the pointer is available in the else arm. The [runtime](../../../../runtime/ownership_pointermap_linux_amd64.go) uses the scalar index to find a numbered payload slot. Payloads up to one machine word move into that slot because their pointer identity cannot be observed. Larger values stay in their original allocations. Deletion recycles a slot. Clear and scope exit release occupied slots and both storage arrays.
+If neither result is used after the guard, the entry borrow can end at the join. The next statement can then delete, clear or replace entries. If the guard exits on a missing key with return, break or continue, the remaining statements can instead use the entry on the successful path. The guard may be inverted, including a condition such as `!ok || *p < 0` where the pointer is available in the else arm. The [runtime](../../../../runtime/ownership_pointermap_linux_amd64.go) uses the scalar index to find a numbered payload slot. Payloads up to one machine word initially move into that slot because their pointer identity cannot be observed. Larger values stay in their original allocations. Deletion recycles a slot. Clear and scope exit release occupied slots and both storage arrays.
 
 [Compiler tests](pointermap_test.go) cover missing keys, invalid transfers, short-circuit order, reuse and growth. [Native tests](pointermap_linux_amd64_test.go) trace releases on replacement, recovery, a failed acquisition and worker cancellation. A separate test processes 192 MiB of payloads under a 32 MiB address-space limit. The [runtime fuzzer](../../../../runtime/ownership_pointermap_linux_amd64_test.go) compares values against ordinary maps and checks the free list, external pointer identities and pool occupancy.
 

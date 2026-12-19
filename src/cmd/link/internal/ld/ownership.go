@@ -1047,6 +1047,8 @@ func ownershipIndexCall(from, to string) bool {
 		index := "runtime.ownership" + kind + "Map"
 		owner := "runtime.ownership" + kind + "PointerMap"
 		switch from {
+		case owner + "Pin":
+			return to == index+"Load"
 		case owner + "Load":
 			return to == index+"Load" || to == "runtime.ownershipPointerMapValue"
 		case owner + "Store":
@@ -1071,8 +1073,8 @@ func ownershipStringEntryPoint(name string) bool {
 func ownershipMapEntry(name string) bool {
 	switch name {
 	case "runtime.ownershipPointerMapValue",
-		"runtime.ownershipIntPointerMapLoad", "runtime.ownershipIntPointerMapStore", "runtime.ownershipIntPointerMapDelete", "runtime.ownershipIntPointerMapClear",
-		"runtime.ownershipStringPointerMapLoad", "runtime.ownershipStringPointerMapStore", "runtime.ownershipStringPointerMapDelete", "runtime.ownershipStringPointerMapClear",
+		"runtime.ownershipIntPointerMapPin", "runtime.ownershipIntPointerMapLoad", "runtime.ownershipIntPointerMapStore", "runtime.ownershipIntPointerMapDelete", "runtime.ownershipIntPointerMapClear",
+		"runtime.ownershipStringPointerMapPin", "runtime.ownershipStringPointerMapLoad", "runtime.ownershipStringPointerMapStore", "runtime.ownershipStringPointerMapDelete", "runtime.ownershipStringPointerMapClear",
 		"runtime.ownershipIntMapLoad", "runtime.ownershipIntMapNext", "runtime.ownershipIntMapStore", "runtime.ownershipIntMapDelete", "runtime.ownershipIntMapClear", "runtime.ownershipIntMapCopy",
 		"runtime.ownershipStringMapLoad", "runtime.ownershipStringMapNext", "runtime.ownershipStringMapStore", "runtime.ownershipStringMapAdd", "runtime.ownershipStringMapDelete", "runtime.ownershipStringMapClear":
 		return true
@@ -1082,7 +1084,7 @@ func ownershipMapEntry(name string) bool {
 
 func ownershipPrivateMapText(name string) bool {
 	switch name {
-	case "runtime.(*ownershipPointerSlot).load", "runtime.(*ownershipPointerSlot).store", "runtime.(*ownershipPointerSlot).release",
+	case "runtime.(*ownershipPointerSlot).pin", "runtime.(*ownershipPointerSlot).load", "runtime.(*ownershipPointerSlot).store", "runtime.(*ownershipPointerSlot).release",
 		"runtime.(*ownershipPointerMap).slot", "runtime.(*ownershipPointerMap).grow", "runtime.(*ownershipPointerMap).insert",
 		"runtime.(*ownershipPointerMap).replace", "runtime.(*ownershipPointerMap).remove", "runtime.(*ownershipPointerMap).clear",
 		"runtime.ownershipStringHash", "runtime.(*ownershipStringEntry).equal", "runtime.(*ownershipStringEntry).dropKey", "runtime.(*ownershipStringMap).entry",

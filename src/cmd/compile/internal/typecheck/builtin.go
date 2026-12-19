@@ -504,10 +504,12 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipSwapPointers", funcTag, 75},
 	{"ownershipStoreString", funcTag, 76},
 	{"ownershipFreeList", funcTag, 77},
+	{"ownershipIntPointerMapPin", funcTag, 78},
+	{"ownershipStringPointerMapPin", funcTag, 79},
 }
 
 func ownershipTypes() []*types.Type {
-	var typs [78]*types.Type
+	var typs [80]*types.Type
 	typs[0] = types.Types[types.TUINTPTR]
 	typs[1] = types.Types[types.TANY]
 	typs[2] = types.NewPtr(typs[1])
@@ -586,6 +588,8 @@ func ownershipTypes() []*types.Type {
 	typs[75] = newSig(params(typs[56], typs[36], typs[36]), nil)
 	typs[76] = newSig(params(typs[25], typs[36], typs[9]), nil)
 	typs[77] = newSig(params(typs[25]), nil)
+	typs[78] = newSig(params(typs[2], typs[5], typs[0]), params(typs[2]))
+	typs[79] = newSig(params(typs[2], typs[9], typs[0]), params(typs[2]))
 	return typs[:]
 }
 

@@ -55,6 +55,8 @@ func FuzzOwnershipPointerMap(f *testing.F) {
 		grow = append(grow, byte(i*4))
 	}
 	f.Add(grow)
+	f.Add(append([]byte{0, 3, 3}, grow[1:]...))
+	f.Add([]byte{3, 0, 3, 3, 0, 3, 2, 3, 0, 3, 255})
 	f.Add([]byte{0, 4, 8, 12, 0, 1, 2, 2, 8, 42, 60, 255, 4})
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		var keys [64]string
@@ -104,6 +106,8 @@ func FuzzOwnershipPointerMap(f *testing.F) {
 						want[k] = v
 						if size > 8 {
 							stable[k] = p
+						} else {
+							delete(stable, k)
 						}
 					case 2:
 						if text {
@@ -116,6 +120,19 @@ func FuzzOwnershipPointerMap(f *testing.F) {
 					case 3:
 						if b == 255 {
 							reset()
+						} else if size <= 8 {
+							var addr unsafe.Pointer
+							if text {
+								addr = runtime.OwnershipStringPointerMapPin(&m, keys[k], size)
+							} else {
+								addr = runtime.OwnershipIntPointerMapPin(&m, uint64(k), size)
+							}
+							if v, ok := want[k]; !match(addr, v, ok, stable[k]) {
+								t.Fatalf("pin key %d after op %d", k, i)
+							}
+							if addr != nil {
+								stable[k] = addr
+							}
 						}
 					}
 					if v, ok := want[k]; !match(load(k), v, ok, stable[k]) {
@@ -142,4 +159,67 @@ func FuzzOwnershipPointerMap(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Promotion takes one copy regardless of subsequent growth or the
+// number of borrows. The map must retain writes through that copy.
+func TestOwnershipPinnedSlot(t *testing.T) {
+	beforeCells, beforePages := runtime.OwnershipPoolBits()
+	for size := uintptr(1); size <= 8; size++ {
+		var m runtime.OwnershipTestPointerMap
+		pin := func() unsafe.Pointer { return runtime.OwnershipIntPointerMapPin(&m, 0, size) }
+		if pin() != nil {
+			t.Fatal("missing key acquired a value")
+		}
+		put := func(k uint64) {
+			p := runtime.OwnershipAlloc(size)
+			for i := range size {
+				*(*byte)(unsafe.Add(p, i)) = byte(i + 1)
+			}
+			runtime.OwnershipIntPointerMapStore(&m, k, p, size)
+		}
+		put(0)
+		old := runtime.OwnershipIntPointerMapLoad(&m, 0)
+		stable := pin()
+		if stable == nil || stable == old || stable != pin() {
+			t.Fatalf("size %d: promotion", size)
+		}
+		for i := range size {
+			p := (*byte)(unsafe.Add(stable, i))
+			if *p != byte(i+1) {
+				t.Fatalf("size %d: byte %d", size, i)
+			}
+			*p += 10
+		}
+		for k := uint64(1); k <= 8192; k++ {
+			put(k)
+			if got := runtime.OwnershipIntPointerMapLoad(&m, 0); got != stable {
+				t.Fatalf("size %d: moved at %d", size, k)
+			}
+		}
+		if pin() != stable {
+			t.Fatal("promoted twice")
+		}
+		for i := range size {
+			if *(*byte)(unsafe.Add(stable, i)) != byte(i+11) {
+				t.Fatalf("size %d: lost write at %d", size, i)
+			}
+		}
+		put(0)
+		if pin() == nil {
+			t.Fatal("missing replacement")
+		}
+		runtime.OwnershipIntPointerMapDelete(&m, 0, size)
+		if pin() != nil {
+			t.Fatal("present after deletion")
+		}
+		put(0)
+		if pin() == nil {
+			t.Fatal("missing reused slot")
+		}
+		runtime.OwnershipIntPointerMapClear(&m, size)
+		if cells, pages := runtime.OwnershipPoolBits(); cells != beforeCells || pages != beforePages {
+			t.Fatalf("size %d: leaked storage", size)
+		}
+	}
 }

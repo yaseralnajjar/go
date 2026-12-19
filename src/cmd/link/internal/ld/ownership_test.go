@@ -31,8 +31,21 @@ func TestOwnershipMapCalls(t *testing.T) {
 		if !ownershipMapEntry(index + "Next") {
 			t.Errorf("missing %s iterator", kind)
 		}
-		for _, op := range []string{"Load", "Store", "Delete", "Clear"} {
+		for _, op := range []string{"Load", "Pin", "Store", "Delete", "Clear"} {
 			from := owner + op
+			if !ownershipMapEntry(from) {
+				t.Errorf("missing %s", from)
+			}
+			if op == "Pin" {
+				for _, other := range []string{"Int", "String"} {
+					for _, action := range []string{"Load", "Next", "Store", "Delete", "Clear", "Copy"} {
+						to := "runtime.ownership" + other + "Map" + action
+						if ownershipIndexCall(from, to) != (kind == other && action == "Load") {
+							t.Errorf("unexpected pin policy for %s to %s", from, to)
+						}
+					}
+				}
+			}
 			if got := ownershipIndexCall(from, value); got != (op == "Load") {
 				t.Errorf("%s may resolve a slot: %t", from, got)
 			}

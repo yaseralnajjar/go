@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"go/constant"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
@@ -302,6 +304,11 @@ func FuzzEntryLifetime(f *testing.F) {
 		def := int(binding) % n
 		b := entryBinding{value: new(ir.Name), table: new(ir.Name)}
 		g := newForwardGraph()
+		g.keys = make(entryKeys)
+		var key constant.Value
+		if binding&128 != 0 {
+			key = constant.MakeInt64(1)
+		}
 		g.uses[b.value] = nil
 		g.uses[b.table] = nil
 		points := make([]flowPoint, n)
@@ -327,8 +334,14 @@ func FuzzEntryLifetime(f *testing.F) {
 				uses |= 1 << i
 				g.access(p, flowAccess{loan: loan{root: b.value}})
 			}
-			if flags&2 != 0 || i == 0 {
+			if flags&2 != 0 || flags&8 != 0 && (key == nil || flags&32 != 0 && binding&64 == 0) || flags&16 != 0 || i == 0 {
 				invalid |= 1 << i
+			}
+			for _, mask := range []byte{8, 16} {
+				if flags&mask != 0 {
+					g.keys[entryOperand{p, len(p.uses)}] = entryAccess{constant.MakeInt64(int64(mask/8 - 1)), flags&32 != 0}
+					g.access(p, flowAccess{loan: loan{root: b.table}})
+				}
 			}
 			for _, mask := range []byte{2, 4} {
 				if flags&mask != 0 {
@@ -349,7 +362,7 @@ func FuzzEntryLifetime(f *testing.F) {
 				want = false
 			}
 		}
-		if got := g.validEntry(b, &points[0], &points[def], nil); got != want {
+		if got := g.validEntry(b, &points[0], &points[def], nil, key, binding&64 != 0); got != want {
 			t.Fatalf("graph %x with binding at %d: valid %v, want %v", data[:3*n], def, got, want)
 		}
 	})

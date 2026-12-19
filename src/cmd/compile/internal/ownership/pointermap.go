@@ -303,7 +303,7 @@ func accessesEntries(n, table ir.Node) bool {
 // extend the loan. Reading the table length cannot invalidate an entry.
 // The straight-line test is sufficient when the loan ends before the
 // first table operation. Split compound statements only on a conflict.
-func entryConflict(uses ir.Nodes, entry *ir.Name, table ir.Node) ir.Node {
+func entryConflict(uses ir.Nodes, entry *ir.Name, table, key ir.Node) ir.Node {
 	live := false
 	var mentions func(ir.Node) bool
 	mentions = func(n ir.Node) bool { return n == entry || ir.DoChildrenWithHidden(n, mentions) }
@@ -311,7 +311,7 @@ func entryConflict(uses ir.Nodes, entry *ir.Name, table ir.Node) ir.Node {
 		live = live || mentions(stmt)
 		if live && accessesEntries(stmt, table) {
 			m, ok := table.(*ir.Name)
-			if !ok || entryOverlap(uses, entry, m) {
+			if !ok || entryOverlap(uses, entry, m, key) {
 				return stmt
 			}
 			return nil
@@ -323,25 +323,54 @@ func entryConflict(uses ir.Nodes, entry *ir.Name, table ir.Node) ir.Node {
 // entryOverlap checks both the last projection itself and its predecessors.
 // A mutation on a disjoint branch can proceed, but a backedge can extend
 // the loan through a mutation even after the last textual use.
-func entryOverlap(body ir.Nodes, entry, table *ir.Name) bool {
+func entryOverlap(body ir.Nodes, entry, table *ir.Name, index ir.Node) bool {
+	key := entryKey(table, index)
 	g := flowGraph{valid: true, uses: map[*ir.Name][]*flowPoint{entry: nil, table: nil}}
+	if key != nil {
+		g.keys = make(entryKeys)
+	}
 	g.list(body, nil, flowTargets{})
 	if !g.valid {
 		return true
 	}
 	for _, p := range g.uses[entry] {
-		if p.accessesTable(table) {
+		if g.keys.conflict(p, table, key, true) {
 			return true
 		}
 	}
 	conflict := false
-	g.liveOut(entry, func(p *flowPoint) { conflict = conflict || p.accessesTable(table) })
+	g.liveOut(entry, func(p *flowPoint) { conflict = conflict || g.keys.conflict(p, table, key, true) })
 	return conflict
+}
+
+// A lookup awaiting its test must survive every intervening operation.
+// Include the entire statement, even paths that bypass the test. Captures
+// can outlive a statement and cannot be described by its direct accesses.
+func (l *entryLoan) disjointAccess(n ir.Node) bool {
+	m, ok := l.index.X.(*ir.Name)
+	if !ok {
+		return false
+	}
+	key := entryKey(m, l.index.Index)
+	if key == nil || ir.Any(n, func(v ir.Node) bool { return v.Op() == ir.OCLOSURE }) {
+		return false
+	}
+	g := flowGraph{valid: true, uses: map[*ir.Name][]*flowPoint{m: nil}, keys: make(entryKeys)}
+	g.list(ir.Nodes{n}, nil, flowTargets{})
+	if !g.valid || len(g.uses[m]) == 0 {
+		return false
+	}
+	for _, p := range g.uses[m] {
+		if g.keys.conflict(p, m, key, true) {
+			return false
+		}
+	}
+	return true
 }
 
 // Check the key at its original evaluation point. Do not make the
 // pointer live until the matching test. The block pass has checked
-// for earlier uses again after lowering. The table must stay intact
+// for earlier uses again after lowering. The selected entry must stay intact
 // across the intervening statements, even on a loop backedge.
 func (c *checker) holdEntry(init ir.Node, gap ir.Nodes, cond *ir.IfStmt) bool {
 	if len(cond.Init()) != 0 {
@@ -352,7 +381,7 @@ func (c *checker) holdEntry(init ir.Node, gap ir.Nodes, cond *ir.IfStmt) bool {
 		return false
 	}
 	for _, n := range gap {
-		if accessesEntries(n, l.index.X) {
+		if accessesEntries(n, l.index.X) && !l.disjointAccess(n) {
 			reject(n, "cannot access the table before testing the borrowed entry")
 			return true
 		}
@@ -395,7 +424,7 @@ func (c *checker) borrowEntry(n *ir.IfStmt) bool {
 		reject(n, "map entry loan requires scalar projections or immediate checked calls")
 		return true
 	}
-	if stmt := entryConflict(uses, v, idx.X); stmt != nil {
+	if stmt := entryConflict(uses, v, idx.X, idx.Index); stmt != nil {
 		reject(stmt, "cannot access the table while borrowing an entry")
 		return true
 	}

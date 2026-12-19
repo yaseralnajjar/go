@@ -92,3 +92,6 @@ func ownershipTakePointer(src []any) any
 func ownershipSwapPointers(dst []any, i, j int)
 func ownershipStoreString(dst []string, i int, s string)
 func ownershipFreeList(a []string)
+
+func ownershipIntPointerMapPin(m *any, key uint64, size uintptr) *any
+func ownershipStringPointerMapPin(m *any, key string, size uintptr) *any
