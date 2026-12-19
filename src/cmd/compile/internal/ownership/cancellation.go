@@ -118,7 +118,7 @@ func (c *checker) cancelGuard(call ir.Node) ir.Node {
 		reject(call, "cancellation must propagate to a scheduler entry")
 		return call
 	}
-	body := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, results))
+	body := append(c.cleanup(pos, frameExit(nil)), ir.NewReturnStmt(pos, results))
 	guard := ir.NewIfStmt(pos, call, body, nil)
 	typecheck.Stmt(guard)
 	if c.cancellation != nil {

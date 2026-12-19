@@ -324,7 +324,7 @@ func (c *checker) replay(unwinding bool) (ir.Nodes, bool) {
 		}
 		pos := pending.Pos()
 		fail := append(c.currentResults(pos, false), ir.NewBool(pos, true))
-		body := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, fail))
+		body := append(c.cleanup(pos, frameExit(nil)), ir.NewReturnStmt(pos, fail))
 		group.Append(ir.NewIfStmt(pos, pending, body, nil))
 		block := ir.NewBlockStmt(pos, group)
 		c.handlers.groups[block] = c.fn

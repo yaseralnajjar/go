@@ -34,12 +34,21 @@ func dropFixedSlice(pos src.XPos, p *ir.Name, bytes int64) ir.Node {
 	return typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", p.Type().Elem()), []ir.Node{addr, ir.NewUintptr(pos, bytes)}, false)
 }
 
-func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
+// A scope can own the entire current stack without leaving the
+// function. Only a frame exit discharges pending deferred arguments
+// or transfers a result to the caller.
+type cleanupExit struct {
+	first int
+	frame bool
+	moved ir.Node
+}
+
+func scopeExit(first int) cleanupExit     { return cleanupExit{first: first} }
+func frameExit(moved ir.Node) cleanupExit { return cleanupExit{frame: true, moved: moved} }
+
+func (c *checker) cleanup(pos src.XPos, exit cleanupExit) ir.Nodes {
 	var list ir.Nodes
-	// A deferred slot belongs to a function-local heap owner. Its
-	// enclosing block therefore has a nonempty cleanup stack. Only
-	// exits through the function boundary reach these pending drops.
-	if from == 0 {
+	if exit.frame {
 		for _, slot := range slices.Backward(c.deferredDrops) {
 			if record := c.growing[slot]; record != nil {
 				list.Append(dropSlice(pos, record))
@@ -48,9 +57,9 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 			}
 		}
 	}
-	for i := len(c.heap) - 1; i >= from; i-- {
+	for i := len(c.heap) - 1; i >= exit.first; i-- {
 		p := c.heap[i]
-		if p == moved {
+		if p == exit.moved {
 			continue
 		}
 		if p.Type().IsString() {
@@ -79,7 +88,7 @@ func (c *checker) cleanup(pos src.XPos, from int, moved ir.Node) ir.Nodes {
 		}
 		list = append(list, dropPointer(pos, c.dropSlot(p), c.guarded[p]))
 	}
-	if !c.checkCleanup(list, from, moved) {
+	if !c.checkCleanup(list, exit) {
 		base.ErrorfAt(pos, 0, "ownership: inconsistent release sequence at scope exit")
 	}
 	return list
@@ -237,7 +246,7 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			}
 			if end < len(c.heap) {
 				expanded = append(expanded, list[startList:i+1]...)
-				expanded = append(expanded, c.cleanup(n.Pos(), end, nil)...)
+				expanded = append(expanded, c.cleanup(n.Pos(), scopeExit(end))...)
 				c.heap = c.heap[:end]
 				startList = i + 1
 			}
@@ -260,7 +269,7 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 		list = append(list, c.deferredCalls()...)
 	}
 	if len(c.heap) > start {
-		list = append(list, c.cleanup(list[len(list)-1].Pos(), start, nil)...)
+		list = append(list, c.cleanup(list[len(list)-1].Pos(), cleanupExit{first: start, frame: c.depth == 1})...)
 		c.heap = c.heap[:start]
 	}
 	// Retire stack owners and slice views as well as heap owners. A later
@@ -884,7 +893,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			return n
 		}
 		c.dead = true
-		if drops := c.cleanup(n.Pos(), first, nil); len(drops) != 0 {
+		if drops := c.cleanup(n.Pos(), scopeExit(first)); len(drops) != 0 {
 			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(append(ir.TakeInit(n), drops...), n)))
 		}
 	case *ir.BlockStmt:
@@ -974,7 +983,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			reject(n, "a result must be returned explicitly")
 		}
 		prefix = append(prefix, c.deferredCalls()...)
-		prefix = append(prefix, c.cleanup(n.Pos(), 0, moved)...)
+		prefix = append(prefix, c.cleanup(n.Pos(), frameExit(moved))...)
 		if len(prefix) != 0 {
 			prefix = append(prefix, n)
 			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(ir.TakeInit(n), prefix...)))

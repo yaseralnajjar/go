@@ -580,7 +580,7 @@ func (c *checker) computeGuard(pos src.XPos) ir.Node {
 
 func (c *checker) workerGuard(pos src.XPos, name string, args ...ir.Node) ir.Node {
 	cancelled := typecheck.Call(pos, typecheck.LookupRuntime(name), args, false)
-	drops := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, nil))
+	drops := append(c.cleanup(pos, frameExit(nil)), ir.NewReturnStmt(pos, nil))
 	return typecheck.Stmt(ir.NewIfStmt(pos, cancelled, drops, nil))
 }
 
@@ -701,7 +701,7 @@ func (c *checker) exchange(n, channel, value ir.Node, dst *ir.AssignStmt) ir.Nod
 func (c *checker) checkedExchange(pos src.XPos, dst, call ir.Node, extra ...ir.Node) ir.Nodes {
 	cancelled := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
 	assign := ir.NewAssignListStmt(pos, ir.OAS2, append(ir.Nodes{dst, cancelled}, extra...), ir.Nodes{call})
-	drops := append(c.cleanup(pos, 0, nil), ir.NewReturnStmt(pos, nil))
+	drops := append(c.cleanup(pos, frameExit(nil)), ir.NewReturnStmt(pos, nil))
 	return ir.Nodes{typecheck.Stmt(assign), typecheck.Stmt(ir.NewIfStmt(pos, cancelled, drops, nil))}
 }
 

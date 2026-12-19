@@ -79,6 +79,8 @@ func main(){
 
 // Rollback must leave the retention slots alone. Exercise the first
 // store with both slots empty and a second store with both occupied.
+// Inside the conditional the slots still belong to pending defers.
+// At top level the same slots have joined the ordinary drop stack.
 func TestDeferredGenerationRollback(t *testing.T) {
 	const program = `package main
 import "example.org/check/leaf"
@@ -92,22 +94,29 @@ func next(i int)*leaf.Page{
 func main(){
  p,q:=leaf.New(1),leaf.New(2)
  defer func(){if recover()!=nil && p[0]==current && q[0]==current+1{println("pass")}}()
- defer check(p,1)
- defer check(q,2)
- for i:=range 2{p,q=leaf.New(3),next(index)}
+ stores
  println("bad")
 }`
+	const stores = `defer check(p,1)
+ defer check(q,2)
+ for i:=range 2{p,q=leaf.New(3),next(index)}`
 	for _, tc := range []struct{ name, index, current, events string }{
 		{"first", "i+1", "1", "1 2 3 4 -4 -3 write -2 -1"},
 		{"second", "i", "3", "1 2 3 4 5 6 -6 -5 write -2 -1 -4 -3"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := setup(t)
-			write(t, dir, "leaf/leaf.go", relayLibrary)
-			write(t, dir, "main.go", strings.NewReplacer("current", tc.current, "index", tc.index).Replace(program))
-			compareOutputs(t, dir, "pass\n")
-			checkUnwindTrace(t, dir, tc.events)
-		})
+		for _, scope := range []struct{ name, body string }{
+			{"frame", stores},
+			{"pending", "if p[0]==1{" + stores + "}"},
+		} {
+			t.Run(tc.name+"/"+scope.name, func(t *testing.T) {
+				dir := setup(t)
+				write(t, dir, "leaf/leaf.go", relayLibrary)
+				src := strings.Replace(program, "stores", scope.body, 1)
+				write(t, dir, "main.go", strings.NewReplacer("current", tc.current, "index", tc.index).Replace(src))
+				compareOutputs(t, dir, "pass\n")
+				checkUnwindTrace(t, dir, tc.events)
+			})
+		}
 	}
 }
 

@@ -134,7 +134,7 @@ func sliceRelease(n ir.Node) *ir.Name {
 		return nil
 	}
 	test, ok := guard.Cond.(*ir.BinaryExpr)
-	if !ok || test.Op() != ir.ONE || !ir.IsNil(test.Y) || len(test.Init()) != 0 || len(test.Y.Init()) != 0 {
+	if !ok || test.Op() != ir.ONE || !plainNil(test.Y) || len(test.Init()) != 0 {
 		return nil
 	}
 	call, ok := guard.Body[0].(*ir.CallExpr)

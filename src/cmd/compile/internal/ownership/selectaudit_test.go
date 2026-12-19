@@ -12,7 +12,17 @@ import (
 	"cmd/internal/src"
 )
 
-// Keep all types correct while changing one part of the transfer.
+func auditRuntimeCall(s string, args ...ir.Node) *ir.CallExpr {
+	pos := src.NoXPos
+	var params []*types.Field
+	for _, arg := range args {
+		params = append(params, types.NewField(pos, nil, arg.Type()))
+	}
+	f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(s), types.NewSignature(nil, params, nil))
+	return ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, args)
+}
+
+// Change one part of the transfer or cancellation sequence at a time.
 func TestSelectPointerAudit(t *testing.T) {
 	initReleaseTestTypes()
 	pos := src.NoXPos
@@ -30,26 +40,32 @@ func TestSelectPointerAudit(t *testing.T) {
 	p, q := name("p", ptr), name("q", ptr)
 	cancelled := name("cancelled", types.Types[types.TBOOL])
 	address := func(x ir.Node) ir.Node { return ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUNSAFEPTR], x) }
-	call := func(s string, args ...ir.Node) *ir.CallExpr {
-		f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(s), sig)
-		return ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, args)
-	}
-	reg := call("ownershipRegister", address(a), ir.NewInt(pos, 3), ir.NewBool(pos, true), ir.NewInt(pos, 0), address(p))
+
+	reg := auditRuntimeCall("ownershipRegister", address(a), ir.NewInt(pos, 3), ir.NewBool(pos, true), ir.NewInt(pos, 0), address(p))
 	if !registeredPointer(reg, a, p, 3, true) || registeredPointer(reg, b, p, 3, true) || registeredPointer(reg, a, q, 3, true) || registeredPointer(reg, a, p, 4, true) || registeredPointer(reg, a, p, 3, false) {
 		t.Fatal("registration must identify the exact transfer")
 	}
-	exchange := call("ownershipExchangePointer", address(a), p, ir.NewBool(pos, true))
+	exchange := auditRuntimeCall("ownershipExchangePointer", address(a), p, ir.NewBool(pos, true))
 	as := ir.NewAssignListStmt(pos, ir.OAS2FUNC, ir.Nodes{p, cancelled}, ir.Nodes{exchange})
-	drop := call("ownershipFree", p, ir.NewUintptr(pos, 1))
+	drop := auditRuntimeCall("ownershipFree", p, ir.NewUintptr(pos, 1))
 	test := ir.NewBinaryExpr(pos, ir.ONE, p, ir.NewNilExpr(pos, ptr))
 	guard := ir.NewIfStmt(pos, test, ir.Nodes{drop}, nil)
 	ret := ir.NewReturnStmt(pos, nil)
+	hidden := ir.NewNilExpr(pos, ptr)
+	hidden.SetInit(ir.Nodes{drop})
+	badTest := ir.NewBinaryExpr(pos, ir.ONE, p, hidden)
+	late := auditRuntimeCall("ownershipFree", p, ir.NewUintptr(pos, 1))
+	late.GoDefer = true
+	wrong := auditRuntimeCall("ownershipFree", p, ir.NewInt(pos, 1))
 	for _, tc := range []struct {
 		name    string
 		cleanup ir.Nodes
 		want    bool
 	}{
 		{"guarded", ir.Nodes{guard, ret}, true},
+		{"hidden release", ir.Nodes{ir.NewIfStmt(pos, badTest, ir.Nodes{drop}, nil), ret}, false},
+		{"deferred release", ir.Nodes{ir.NewIfStmt(pos, test, ir.Nodes{late}, nil), ret}, false},
+		{"wrong size type", ir.Nodes{ir.NewIfStmt(pos, test, ir.Nodes{wrong}, nil), ret}, false},
 		{"missing", ir.Nodes{ret}, false},
 		{"unconditional", ir.Nodes{drop, ret}, false},
 		{"duplicate", ir.Nodes{guard, guard, ret}, false},
@@ -72,12 +88,13 @@ func TestSelectPointerAudit(t *testing.T) {
 		want  bool
 	}{
 		{"selected pair", test, true},
+		{"hidden status effect", badTest, false},
 		{"wrong slot", ir.NewBinaryExpr(pos, ir.ONE, q, ir.NewNilExpr(pos, ptr)), false},
 		{"inverted status", ir.NewBinaryExpr(pos, ir.OEQ, p, ir.NewNilExpr(pos, ptr)), false},
 		{"fabricated status", ir.NewBool(pos, true), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			take := call("ownershipDrainPointer", address(a))
+			take := auditRuntimeCall("ownershipDrainPointer", address(a))
 			receive := ir.NewAssignListStmt(pos, ir.OAS2FUNC, ir.Nodes{p, cancelled}, ir.Nodes{take})
 			stop := ir.NewIfStmt(pos, cancelled, ir.Nodes{guard, ret}, nil)
 			ready := ir.NewAssignStmt(pos, status, tc.value)
@@ -90,9 +107,9 @@ func TestSelectPointerAudit(t *testing.T) {
 		})
 	}
 
-	exchange = call("ownershipExchangePointer", address(a), ir.NewNilExpr(pos, ptr), ir.NewBool(pos, false))
+	exchange = auditRuntimeCall("ownershipExchangePointer", address(a), ir.NewNilExpr(pos, ptr), ir.NewBool(pos, false))
 	as = ir.NewAssignListStmt(pos, ir.OAS2FUNC, ir.Nodes{q, cancelled}, ir.Nodes{exchange})
-	newDrop := call("ownershipFree", q, ir.NewUintptr(pos, 1))
+	newDrop := auditRuntimeCall("ownershipFree", q, ir.NewUintptr(pos, 1))
 	newGuard := ir.NewIfStmt(pos, ir.NewBinaryExpr(pos, ir.ONE, q, ir.NewNilExpr(pos, ptr)), ir.Nodes{newDrop}, nil)
 	// The incoming slot and the displaced owner must both survive to
 	// the cancellation guard. The normal stores are checked separately
@@ -148,7 +165,7 @@ func TestSelectPointerAudit(t *testing.T) {
 		{"wrong rollback", dst, i, q, check(dst, i, guard), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := call("ownershipReplacePointer", tc.target, tc.index, q, ir.NewUintptr(pos, 1))
+			store := auditRuntimeCall("ownershipReplacePointer", tc.target, tc.index, q, ir.NewUintptr(pos, 1))
 			clear := ir.NewAssignStmt(pos, tc.clear, ir.NewNilExpr(pos, ptr))
 			body := ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{fetch, tc.check, ir.NewBlockStmt(pos, ir.Nodes{store, clear})})}
 			slot, operations := selectedStore(body, idx)
@@ -180,14 +197,11 @@ func TestDiscardPointerAudit(t *testing.T) {
 	cancelled := name("cancelled", types.Types[types.TBOOL])
 	cancelled.SetAutoTemp(true)
 	status := name("status", types.Types[types.TBOOL])
-	call := func(s string, args ...ir.Node) *ir.CallExpr {
-		f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(s), sig)
-		return ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, args)
-	}
+
 	handle := ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUNSAFEPTR], a)
-	recv := call("ownershipDrainPointer", handle)
+	recv := auditRuntimeCall("ownershipDrainPointer", handle)
 	as := ir.NewAssignListStmt(pos, ir.OAS2FUNC, ir.Nodes{slot, cancelled}, ir.Nodes{recv})
-	drop := call("ownershipFree", slot, ir.NewUintptr(pos, 1))
+	drop := auditRuntimeCall("ownershipFree", slot, ir.NewUintptr(pos, 1))
 	full := ir.NewBinaryExpr(pos, ir.ONE, slot, ir.NewNilExpr(pos, ptr))
 	empty := ir.NewBinaryExpr(pos, ir.OEQ, slot, ir.NewNilExpr(pos, ptr))
 	guard := ir.NewIfStmt(pos, full, ir.Nodes{drop}, nil)

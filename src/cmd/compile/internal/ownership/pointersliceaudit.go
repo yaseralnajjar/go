@@ -40,7 +40,7 @@ func pointerAppend(fn *ir.Func, as *ir.AssignStmt, record *ir.Name) ir.Nodes {
 
 func clearedPointer(n ir.Node, src *ir.Name) bool {
 	as, ok := n.(*ir.AssignStmt)
-	return ok && as != nil && src != nil && as.X == src && as.Y != nil && ir.IsNil(as.Y) && len(as.Init()) == 0
+	return ok && as != nil && src != nil && as.X == src && as.Y != nil && plainNil(as.Y) && len(as.Init()) == 0
 }
 
 // An unnamed element must come from the immediately preceding allocation

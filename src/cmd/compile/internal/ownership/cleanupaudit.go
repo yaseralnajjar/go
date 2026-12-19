@@ -4,24 +4,23 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
 
 // checkCleanup reads the generated instructions backwards, in acquisition
 // order. Every exit must discharge exactly the suffix it leaves behind.
 // A returned owner keeps its slot, and a pending deferred argument belongs
 // to the function even if its registration was inside a nested statement.
-func (c *checker) checkCleanup(body ir.Nodes, from int, moved ir.Node) bool {
-	if from < 0 || from > len(c.heap) || moved != nil && from != 0 {
+func (c *checker) checkCleanup(body ir.Nodes, exit cleanupExit) bool {
+	if exit.first < 0 || exit.first > len(c.heap) || exit.frame && exit.first != 0 || !exit.frame && exit.moved != nil {
 		return false
 	}
-	// Track physical storage too. Distinct names can designate the same
-	// captured pointer or backing array record.
+	moved := exit.moved
 	seen := make(map[*ir.Name]bool)
-	for _, p := range c.heap[from:] {
-		slot := c.dropSlot(p)
-		if record := c.growing[p]; record != nil {
-			slot = record
-		}
+	for _, p := range c.heap[exit.first:] {
+		slot := c.cleanupSlot(p)
 		if seen[slot] {
 			return false
 		}
@@ -42,17 +41,49 @@ func (c *checker) checkCleanup(body ir.Nodes, from int, moved ir.Node) bool {
 			body = body[:len(body)-1]
 		}
 	}
-	if from == 0 {
-		for _, p := range c.deferredDrops {
-			if seen[p] || len(body) == 0 || !c.checkRelease(body[len(body)-1], p) {
+	// No release may also discharge a slot that survives this exit.
+	if !exit.frame {
+		if len(seen) == 0 {
+			return len(body) == 0
+		}
+		for _, p := range c.heap[:exit.first] {
+			if seen[c.cleanupSlot(p)] {
 				return false
 			}
-			seen[p] = true
-			body = body[:len(body)-1]
 		}
+	}
+	for _, p := range c.deferredDrops {
+		slot := c.cleanupSlot(p)
+		if seen[slot] {
+			return false
+		}
+		if !exit.frame {
+			continue
+		}
+		// A conditional registration can leave its saved pointer nil.
+		// Slice saves guard the base in the record itself.
+		if slot != p || c.growing[p] == nil && !c.guarded[p] {
+			return false
+		}
+		if len(body) == 0 || !c.checkRelease(body[len(body)-1], p) {
+			return false
+		}
+		seen[slot] = true
+		body = body[:len(body)-1]
 	}
 	return len(body) == 0 && moved == nil
 }
+
+// Distinct names can refer to one captured pointer or backing record.
+func (c *checker) cleanupSlot(p *ir.Name) *ir.Name {
+	if record := c.growing[p]; record != nil {
+		return record
+	}
+	return c.dropSlot(p)
+}
+
+// A nil operand in generated control flow must not execute any code.
+func plainNil(n ir.Node) bool { return ir.IsNil(n) && len(n.Init()) == 0 }
 
 func (c *checker) checkRelease(n ir.Node, p *ir.Name) bool {
 	if n == nil || len(n.Init()) != 0 {
@@ -61,11 +92,11 @@ func (c *checker) checkRelease(n ir.Node, p *ir.Name) bool {
 	switch {
 	case p.Type().IsPtr():
 		slot := c.dropSlot(p)
+		if !types.Identical(p.Type(), slot.Type()) {
+			return false
+		}
 		if c.guarded[p] {
-			if !guardedDrop(n, slot) {
-				return false
-			}
-			n = n.(*ir.IfStmt).Body[0]
+			return guardedDrop(n, slot)
 		}
 		return staticFree(n, slot, p.Type().Elem().Size())
 	case p.Type().IsString():

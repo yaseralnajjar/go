@@ -302,7 +302,7 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 		ret.Results = slices.Clone(dst)
 	}
 	body = append(body, c.deferredCalls()...)
-	body = append(body, c.cleanup(pos, 0, nil)...)
+	body = append(body, c.cleanup(pos, frameExit(nil))...)
 	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, ret)))
 }
 

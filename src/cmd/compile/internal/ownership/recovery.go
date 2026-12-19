@@ -300,18 +300,14 @@ func (c *checker) unwind(at ir.Node) ir.Nodes {
 			first--
 		}
 		if first < len(heap) {
-			if first == 0 && len(c.deferredDrops) != 0 {
-				reject(at, "cannot separate pending owners from deferred arguments")
-				return nil
-			}
-			body = c.cleanup(pos, first, nil)
+			body = c.cleanup(pos, scopeExit(first))
 			c.heap = heap[:first]
 			defer func() { c.heap = heap }()
 		}
 	}
 	calls, forwarded := c.replay(true)
 	body = append(body, calls...)
-	body = append(body, c.cleanup(pos, 0, nil)...)
+	body = append(body, c.cleanup(pos, frameExit(nil))...)
 	var results ir.Nodes
 	if owner {
 		results = ir.Nodes{ir.NewNilExpr(pos, c.fn.Type().Result(0).Type)}

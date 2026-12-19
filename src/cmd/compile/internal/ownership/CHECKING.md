@@ -33,6 +33,10 @@ A [fallthrough](switch.go) runs the outgoing case's cleanup before entering the 
 
 For [labeled exits](branch_test.go) the destination determines which scopes end. A continue to an enclosing loop drops the owners created in the current iteration and keeps the loop initializer alive. A break can also end that initializer's lifetime. The [independent check](fixedaudit.go) reconstructs the target stack and verifies live allocations at each exit. The [control flow workload](testdata/bench/jumpframe/main.go) combines a switch, a labeled break, a labeled continue and imported counters. Arbitrary jumps remain unsupported.
 
+A [cleanup plan](stmt.go) identifies the first owner leaving a scope and whether control leaves the function. Those are separate decisions. A failed assignment can roll back every temporary on the stack and still have pending deferred arguments. Those arguments must survive until the deferred calls run. Returning an owner transfers its release obligation to the caller.
+
+The [exit check](cleanupaudit.go) follows physical storage as well as variable names. Releasing an inner owner cannot also release a pointer held by an enclosing scope or the backing record of a saved slice. A conditional release must compare against nil without hidden work and free the expected slot with the correct size. [Generated sequences](cleanupaudit_test.go) vary the exit, the assignment of slots to owners and the emitted releases independently. [System call traces](deferowner_linux_amd64_test.go) check rollback before and after a successful replacement, with both top-level and conditional registrations.
+
 ## Returning a closure
 
 A factory can return one function literal capturing its parameters. Bind the result directly in the outer block of a nongeneric function. The [compiler](closureresult.go) gives each binding a separate environment in the caller. A factory can also live in an imported package. Its exported body is checked again in the importing package.

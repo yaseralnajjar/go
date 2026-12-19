@@ -99,7 +99,7 @@ func discardedPointer(n, channel ir.Node, drain bool, status *ir.Name) *ir.Name 
 			return nil
 		}
 		test, ok := empty.Cond.(*ir.BinaryExpr)
-		if !ok || test.Op() != ir.OEQ || test.X != slot || !ir.IsNil(test.Y) || len(test.Init()) != 0 {
+		if !ok || test.Op() != ir.OEQ || test.X != slot || !plainNil(test.Y) || len(test.Init()) != 0 {
 			return nil
 		}
 		br, ok := empty.Body[0].(*ir.BranchStmt)

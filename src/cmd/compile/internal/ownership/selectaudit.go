@@ -105,7 +105,7 @@ func registeredPointer(n, channel ir.Node, owner *ir.Name, index int, sending bo
 	args := n.(*ir.CallExpr).Args
 	return len(args) == 5 && selectAddress(args[0], channel) && bound(args[1], -1) == int64(index) &&
 		ir.IsConst(args[2], constant.Bool) && ir.BoolVal(args[2]) == sending && bound(args[3], -1) == 0 &&
-		(sending && selectAddress(args[4], owner) || !sending && ir.IsNil(args[4]))
+		(sending && selectAddress(args[4], owner) || !sending && plainNil(args[4]))
 }
 
 func selectedPointer(body ir.Nodes, channel ir.Node, owner, slot, status *ir.Name, sending bool) bool {
@@ -161,7 +161,7 @@ func validReceiveStatus(n ir.Node, slot, status *ir.Name, declared bool) bool {
 		return false
 	}
 	test, ok := ready.Y.(*ir.BinaryExpr)
-	return ok && test.Op() == ir.ONE && test.X == slot && ir.IsNil(test.Y) && len(test.Init()) == 0
+	return ok && test.Op() == ir.ONE && test.X == slot && plainNil(test.Y) && len(test.Init()) == 0
 }
 
 func singleGuardedDrop(body ir.Nodes, slot *ir.Name) bool {
@@ -184,10 +184,6 @@ func guardedDrop(stmt ir.Node, slot *ir.Name) bool {
 		return false
 	}
 	test, ok := guard.Cond.(*ir.BinaryExpr)
-	if !ok || test.X != slot || len(test.Init()) != 0 || test.Op() != ir.ONE || !ir.IsNil(test.Y) || len(guard.Body) != 1 ||
-		borrowRuntimeCall(guard.Body[0]) != "ownershipFree" || len(guard.Body[0].Init()) != 0 {
-		return false
-	}
-	args := guard.Body[0].(*ir.CallExpr).Args
-	return len(args) == 2 && args[0] == slot && bound(args[1], -1) == slot.Type().Elem().Size()
+	return ok && test.X == slot && len(test.Init()) == 0 && test.Op() == ir.ONE && plainNil(test.Y) &&
+		len(guard.Body) == 1 && staticFree(guard.Body[0], slot, slot.Type().Elem().Size())
 }

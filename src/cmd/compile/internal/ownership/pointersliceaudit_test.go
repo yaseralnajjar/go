@@ -49,13 +49,25 @@ func TestPointerSliceAudit(t *testing.T) {
 	wrong := call("ownershipDropPointers", s, ir.NewUintptr(pos, 2))
 	t.Run("exit order", func(t *testing.T) {
 		c := checker{heap: []*ir.Name{s}, growing: map[*ir.Name]*ir.Name{s: record}}
-		if !c.checkCleanup(ir.Nodes{drain, backing}, 0, nil) {
+		if !c.checkCleanup(ir.Nodes{drain, backing}, frameExit(nil)) {
 			t.Fatal("rejected element release before storage release")
 		}
 		for _, body := range []ir.Nodes{{drain}, {backing}, {backing, drain}, {wrong, backing}, {drain, drain, backing}} {
-			if c.checkCleanup(body, 0, nil) {
+			if c.checkCleanup(body, frameExit(nil)) {
 				t.Fatal("accepted invalid pointer slice cleanup")
 			}
+		}
+	})
+	t.Run("retained backing", func(t *testing.T) {
+		prev := local("prev", s.Type())
+		c := checker{heap: []*ir.Name{prev, s}, growing: map[*ir.Name]*ir.Name{s: record, prev: record}}
+		if c.checkCleanup(ir.Nodes{drain, backing}, scopeExit(1)) {
+			t.Fatal("released the backing record of an outer slice")
+		}
+		c.heap = c.heap[1:]
+		c.deferredDrops = []*ir.Name{record}
+		if c.checkCleanup(ir.Nodes{drain, backing}, scopeExit(0)) {
+			t.Fatal("released a deferred backing record during rollback")
 		}
 	})
 	birth := ir.NewAssignStmt(pos, s, nil)

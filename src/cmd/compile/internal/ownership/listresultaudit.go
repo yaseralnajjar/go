@@ -90,7 +90,7 @@ func verifyListResults(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt) string {
 					return "invalid saved list result"
 				}
 				s.result = dst
-				if ir.IsNil(n.Y) {
+				if plainNil(n.Y) {
 					break
 				}
 				src := listPrefix(n.Y)
@@ -127,7 +127,7 @@ func verifyListResults(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt) string {
 				s.top = parent[s.top]
 			}
 		case *ir.ReturnStmt:
-			if returnsList(fn) && (len(n.Results) != 1 || s.result != nil && n.Results[0] != s.result || s.result == nil && !ir.IsNil(n.Results[0])) {
+			if returnsList(fn) && (len(n.Results) != 1 || s.result != nil && n.Results[0] != s.result || s.result == nil && !plainNil(n.Results[0])) {
 				return "unverified list result"
 			}
 			if s.moved != nil && s.top == s.moved {

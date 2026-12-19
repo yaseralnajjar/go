@@ -162,8 +162,8 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 				continue
 			}
 			test, ok := g.Cond.(*ir.BinaryExpr)
-			if !ok || test.Op() != ir.ONE || len(test.Init()) != 0 || !ir.IsNil(test.Y) ||
-				len(test.Y.Init()) != 0 || len(g.Body) != 1 || len(g.Else) != 0 || g.Body[0].Op() != ir.OCALLFUNC || len(g.Body[0].Init()) != 0 {
+			if !ok || test.Op() != ir.ONE || len(test.Init()) != 0 || !plainNil(test.Y) ||
+				len(g.Body) != 1 || len(g.Else) != 0 || g.Body[0].Op() != ir.OCALLFUNC || len(g.Body[0].Init()) != 0 {
 				return "invalid conditional release"
 			}
 			guard, stmt = test.X, g.Body[0]
@@ -182,7 +182,7 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 				eval++
 				continue
 			}
-			if ir.IsNil(n.Y) {
+			if plainNil(n.Y) {
 				if p.AutoTemp() || want[p] != nil || slots[p] != p {
 					return "unexpected clear"
 				}
