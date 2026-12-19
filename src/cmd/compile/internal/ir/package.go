@@ -82,6 +82,8 @@ type OwnershipEpilogue struct {
 type Package struct {
 	// OwnershipGuards associates each synchronized package value with its unique mutex.
 	OwnershipGuards map[*Name]*Name
+	// OwnershipLockRanks strictly increase across nested package mutexes.
+	OwnershipLockRanks map[*Name]int
 	// OwnershipPublished records private values fixed at the end of package initialization.
 	OwnershipPublished map[*Name]bool
 

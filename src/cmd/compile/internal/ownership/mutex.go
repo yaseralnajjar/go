@@ -97,8 +97,8 @@ func mutexCall(n ir.Node) (*ir.Name, string) {
 }
 
 // The scheduler can hand a worker back to g0 at a channel operation.
-// Every path under a lock must reach its matching release. Neither arm
-// of a conditional may call, trap, suspend, or leave the region.
+// Every path under a lock must reach its matching release. Only ordered
+// mutex calls may block, without returning control to the scheduler.
 // Check every occurrence of a protected global, including in helpers.
 type mutexAudit struct {
 	startup bool
@@ -108,6 +108,8 @@ type mutexAudit struct {
 	uses    map[*ir.Name]int
 	guards  map[*ir.Name]*ir.Name
 	calls   map[*ir.CallExpr]bool
+	order   []lockEdge
+	ranks   map[*ir.Name]int
 }
 
 // The audit sees all accesses only for a private value. A lock in
@@ -138,6 +140,7 @@ func (a *mutexAudit) fail(n ir.Node, reason string) {
 
 func auditMutexes(pkg *ir.Package) {
 	a := newMutexAudit(pkg.OwnershipGuards)
+	a.ranks = pkg.OwnershipLockRanks
 	for _, fn := range pkg.Funcs {
 		// Initializers run before any launch. Still audit lock pairing.
 		a.startup = slices.Contains(pkg.Inits, fn)
@@ -147,13 +150,23 @@ func auditMutexes(pkg *ir.Package) {
 		reject(a.bad, a.reason)
 		return
 	}
-	pkg.OwnershipGuards = a.guards
+	if !a.fixed {
+		ranks, bad := lockRanks(a.order)
+		if bad != nil {
+			reject(bad, "cannot establish an acyclic acquisition order for nested mutexes")
+			return
+		}
+		pkg.OwnershipLockRanks = ranks
+		pkg.OwnershipGuards = a.guards
+	}
 }
 
 // Recheck every access against the original lock identity. This includes
 // hidden operands and code introduced after the package audit.
-func verifyMutexes(fn *ir.Func, guards map[*ir.Name]*ir.Name) bool {
+func verifyMutexes(fn *ir.Func, guards map[*ir.Name]*ir.Name, ranks map[*ir.Name]int) bool {
 	a := newMutexAudit(guards)
+	a.fixed = true
+	a.ranks = ranks
 	a.inspect(fn)
 	return a.valid()
 }
@@ -241,24 +254,115 @@ func (a *mutexAudit) list(body ir.Nodes) {
 	}
 }
 
-func (a *mutexAudit) section(x *ir.Name, start ir.Node, body ir.Nodes, read bool) {
-	release := "Unlock"
-	if read {
-		release = "RUnlock"
+// Every blocking acquisition under another mutex must increase in rank.
+// Both locks are private to this package and no other calls are allowed
+// while holding one. Immediate nesting therefore captures every wait chain.
+type lockEdge struct {
+	outer, inner *ir.Name
+	at           ir.Node
+}
+
+// Assign the same ranks regardless of the traversal order. Removing all
+// sources succeeds exactly when there is no cycle. Repeated edges count
+// once per acquisition site on both sides of the algorithm.
+func lockRanks(edges []lockEdge) (map[*ir.Name]int, ir.Node) {
+	if len(edges) == 0 {
+		return nil, nil
 	}
+	after := make(map[*ir.Name][]*ir.Name)
+	pending := make(map[*ir.Name]int)
+	for _, e := range edges {
+		after[e.outer] = append(after[e.outer], e.inner)
+		pending[e.inner]++
+	}
+	ranks := make(map[*ir.Name]int)
+	ready := make([]*ir.Name, 0, len(after))
+	for x := range after {
+		if pending[x] == 0 {
+			ranks[x] = 1
+			ready = append(ready, x)
+		}
+	}
+	for i := 0; i < len(ready); i++ {
+		x := ready[i]
+		for _, y := range after[x] {
+			ranks[y] = max(ranks[y], ranks[x]+1)
+			pending[y]--
+			if pending[y] == 0 {
+				ready = append(ready, y)
+			}
+		}
+	}
+	for _, e := range edges {
+		if pending[e.inner] != 0 && pending[e.outer] != 0 {
+			return nil, e.at
+		}
+	}
+	return ranks, nil
+}
+
+type heldMutex struct {
+	name  *ir.Name
+	start *ir.CallExpr // nil for an enclosing section that must remain held
+	read  bool
+}
+
+func (a *mutexAudit) section(x *ir.Name, start ir.Node, body ir.Nodes, read bool) {
+	call := start.(*ir.CallExpr)
+	// The full walk also visits blocks checked as part of an outer section.
+	if a.bad == nil && !a.calls[call] {
+		a.region(heldMutex{x, call, read}, body)
+	}
+}
+
+// A nested section must release in reverse order. Branches and blocks
+// inherit their enclosing guard and must restore it on fallthrough.
+// Only the innermost mutex may guard an access.
+func (a *mutexAudit) region(held heldMutex, body ir.Nodes) bool {
+	var stack []heldMutex
 	for _, stmt := range body {
-		if y, op := mutexCall(stmt); op == release && x == y {
-			a.calls[start.(*ir.CallExpr)] = true
+		x, op := mutexCall(stmt)
+		switch op {
+		case "Lock", "RLock":
+			if held.name.Class != ir.PEXTERN || x.Class != ir.PEXTERN {
+				a.fail(stmt, "nested locks require private package mutexes")
+				return false
+			}
+			if a.fixed {
+				if r := a.ranks[held.name]; r == 0 || a.ranks[x] <= r {
+					a.fail(stmt, "nested mutex acquisition violates the checked lock order")
+					return false
+				}
+			} else {
+				a.order = append(a.order, lockEdge{held.name, x, stmt})
+			}
+			stack = append(stack, held)
+			held = heldMutex{x, stmt.(*ir.CallExpr), op == "RLock"}
+		case "Unlock", "RUnlock":
+			if held.start == nil || x != held.name || (op == "RUnlock") != held.read {
+				a.fail(stmt, "mutex unlock does not match the innermost acquisition")
+				return false
+			}
+			a.calls[held.start] = true
 			a.calls[stmt.(*ir.CallExpr)] = true
 			a.uses[x] -= 2
-			return
-		}
-		if !a.statement(x, stmt, read) {
-			a.fail(stmt, "critical section requires nonblocking scalar operations and matching unlock")
-			return
+			if len(stack) == 0 {
+				return true
+			}
+			held = stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+		default:
+			if !a.statement(held.name, stmt, held.read) {
+				a.fail(stmt, "critical section requires nonblocking scalar operations and matching unlock")
+				return false
+			}
 		}
 	}
-	a.fail(start, "missing mutex unlock")
+	if held.start != nil {
+		a.fail(held.start, "missing mutex unlock")
+		return false
+	}
+	return true
 }
 
 func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {
@@ -300,12 +404,7 @@ func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {
 }
 
 func (a *mutexAudit) statements(lock *ir.Name, body ir.Nodes, read bool) bool {
-	for _, stmt := range body {
-		if !a.statement(lock, stmt, read) {
-			return false
-		}
-	}
-	return true
+	return a.region(heldMutex{name: lock, read: read}, body)
 }
 
 func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
@@ -372,21 +471,32 @@ func mutexOp(op ir.Op) bool {
 	return false
 }
 
-// Move a deferred unlock to the common exit of a function tail. The checked
-// receiver has a fixed address, so saving a second pointer is unnecessary.
-// Evaluate the return value under the lock. The section audit still has
-// to prove that no intervening assignment can panic or suspend.
+// The receiver of an immediately deferred unlock has a fixed address.
+// Recognize the pair before moving either statement.
+func deferredUnlock(acquire, stmt ir.Node) (*ir.Name, ir.Node) {
+	d, ok := stmt.(*ir.GoDeferStmt)
+	if !ok || d.Op() != ir.ODEFER || d.DeferAt != nil || len(d.Init()) != 0 {
+		return nil, nil
+	}
+	x, lock := mutexCall(acquire)
+	y, unlock := mutexCall(d.Call)
+	if x != nil && x == y && (lock == "Lock" && unlock == "Unlock" || lock == "RLock" && unlock == "RUnlock") {
+		return x, d.Call
+	}
+	return nil, nil
+}
+
+// Evaluate the return value once before releasing the locks in LIFO order.
+// The section audit must still prove that no intervening statement can
+// trap, yield to the scheduler, or bypass any of these releases.
 func lowerDeferredUnlock(fn *ir.Func) {
-	for i, n := range fn.Body {
-		d, ok := n.(*ir.GoDeferStmt)
-		if !ok || i == 0 || d.Op() != ir.ODEFER || d.DeferAt != nil || len(d.Init()) != 0 {
+	for i := 1; i < len(fn.Body); i++ {
+		first, release := deferredUnlock(fn.Body[i-1], fn.Body[i])
+		if release == nil {
 			continue
 		}
-		x, acquire := mutexCall(fn.Body[i-1])
-		y, release := mutexCall(d.Call)
-		if x == nil || x != y || !(acquire == "Lock" && release == "Unlock" || acquire == "RLock" && release == "RUnlock") {
-			continue
-		}
+		releases := ir.Nodes{release}
+		pending := map[*ir.Name]bool{first: true}
 		tail := fn.Body[i+1:]
 		var ret *ir.ReturnStmt
 		if len(tail) > 0 {
@@ -398,21 +508,44 @@ func lowerDeferredUnlock(fn *ir.Func) {
 				tail = tail[:len(tail)-1]
 			}
 		}
-		for _, stmt := range tail {
+		for j, stmt := range tail {
 			switch stmt.(type) {
 			case *ir.AssignStmt, *ir.AssignOpStmt, *ir.IfStmt, *ir.BlockStmt:
+			case *ir.CallExpr:
+				// An explicit unlock followed by reacquisition could let
+				// a return or panic bypass a moved defer in the gap.
+				if lock, _ := mutexCall(stmt); lock == nil || pending[lock] {
+					return
+				}
+			case *ir.GoDeferStmt:
+				if j == 0 {
+					return
+				}
+				lock, call := deferredUnlock(tail[j-1], stmt)
+				if call == nil {
+					return
+				}
+				pending[lock] = true
+				releases = append(releases, call)
 			default:
 				return
 			}
 		}
-		body := append(fn.Body[:i], tail...)
+		body := fn.Body[:i]
+		for _, stmt := range tail {
+			if stmt.Op() != ir.ODEFER {
+				body = append(body, stmt)
+			}
+		}
 		if ret != nil && len(ret.Results) == 1 {
 			v := ret.Results[0]
 			tmp := typecheck.TempAt(v.Pos(), fn, v.Type())
 			body = append(body, typecheck.Stmt(ir.NewAssignStmt(v.Pos(), tmp, v)))
 			ret.Results[0] = tmp
 		}
-		body = append(body, d.Call)
+		for _, call := range slices.Backward(releases) {
+			body = append(body, call)
+		}
 		if ret != nil {
 			body = append(body, ret)
 		}

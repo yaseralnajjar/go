@@ -11,7 +11,7 @@ import (
 	"unsafe"
 )
 
-// The checked program cannot suspend or park while holding the lock.
+// A holder cannot yield its M and can wait only on a higher-ranked mutex.
 // Only a different OS thread can own a contended lock. State 0 means
 // unlocked, 1 means locked and 2 means locked with possible waiters.
 // A waiter that acquires by exchange keeps the obligation to wake a

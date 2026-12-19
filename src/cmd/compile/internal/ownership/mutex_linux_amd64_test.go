@@ -33,14 +33,53 @@ func TestRWMutexWorkers(t *testing.T) {
 	})
 }
 
+// Readers hold the shared lock while contending for the inner mutex.
+func TestMutexOrderWorkers(t *testing.T) {
+	const source = `package main
+import "sync"
+const iterations = 1<<20
+var outer sync.RWMutex
+var inner sync.Mutex
+var total int
+func work(done chan int,step int){
+ for i:=range iterations {
+  if i&63!=0 {continue}
+  outer.RLock()
+  inner.Lock()
+  total+=step
+  inner.Unlock()
+  outer.RUnlock()
+ }
+ done<-step
+}
+func main(){
+ done:=make(chan int)
+ for i:=range 4 {go work(done,i+1)}
+ for range 4 {<-done}
+ inner.Lock()
+ n:=total
+ inner.Unlock()
+ if n==10*(iterations/64){println("ok")}
+}`
+	checkMutexProgram(t, []byte(source), func(src []byte) []byte {
+		probe := bytes.Replace(src, []byte("i&63"), []byte("i&1023"), 1)
+		return bytes.Replace(probe, []byte("iterations/64"), []byte("iterations/1024"), 1)
+	})
+}
+
 func checkMutexThreads(t *testing.T, name string, thin func([]byte) []byte) {
 	t.Helper()
-	requireWorkerTrace(t)
-	dir := setup(t)
 	src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkMutexProgram(t, src, thin)
+}
+
+func checkMutexProgram(t *testing.T, src []byte, thin func([]byte) []byte) {
+	t.Helper()
+	requireWorkerTrace(t)
+	dir := setup(t)
 	write(t, dir, "main.go", string(src))
 	app := filepath.Join(dir, "app")
 	checkProfiles(t, dir, "ok\n")

@@ -85,7 +85,8 @@ func use(m *sync.Mutex){m.Lock();m.Unlock()}
 		{"unpaired", "mu.Lock()"},
 		{"unlock", "mu.Unlock()"},
 		{"wrong mutex", "mu.Lock();other.Unlock()"},
-		{"nested", "mu.Lock();other.Lock();other.Unlock();mu.Unlock()"},
+		{"crossed unlock", "mu.Lock();other.Lock();mu.Unlock();other.Unlock()"},
+		{"recursive", "mu.Lock();mu.Lock();mu.Unlock();mu.Unlock()"},
 		{"read outside", "mu.Lock();count++;mu.Unlock();_=count"},
 		{"inconsistent", "mu.Lock();count++;mu.Unlock();other.Lock();count++;other.Unlock()"},
 		{"write outside", "mu.Lock();count++;mu.Unlock();count++"},
@@ -112,7 +113,7 @@ func use(m *sync.Mutex){m.Lock();m.Unlock()}
 		{"branch unlock", "mu.Lock();if count==0{mu.Unlock()};mu.Unlock()"},
 		{"branch suspend", "c:=make(chan int,1);mu.Lock();if count!=0{c<-1};mu.Unlock()"},
 		{"branch call", "mu.Lock();if count==0{add()};mu.Unlock()"},
-		{"branch nested lock", "mu.Lock();if count>0{other.Lock();other.Unlock()};mu.Unlock()"},
+		{"branch missing unlock", "mu.Lock();if count>0{other.Lock()};mu.Unlock()"},
 		{"branch panic", "mu.Lock();defer mu.Unlock();if count==0{panic(1)}"},
 		{"branch return", "mu.Lock();if count==0{count++}else{return};mu.Unlock()"},
 		{"try failure", "if mu.TryLock(){count++;mu.Unlock()}else{count++}"},
@@ -391,4 +392,95 @@ func main(){
  if quota.Count()==192 && quota.Reset() && quota.Empty(){println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestMutexOrderPackage(t *testing.T) {
+	d := setup(t)
+	write(t, d, "stats/stats.go", `package stats
+import "sync"
+var first,last sync.Mutex
+var middle sync.RWMutex
+var x,y,z int
+
+func Update(delta int) {
+ first.Lock()
+ defer first.Unlock()
+ x+=delta
+ if x>0 {
+  middle.Lock()
+  y+=delta
+  last.Lock()
+  z+=delta
+  last.Unlock()
+  middle.Unlock()
+ }
+}
+func Read() int {
+ first.Lock()
+ defer first.Unlock()
+ a:=x
+ middle.RLock()
+ defer middle.RUnlock()
+ b:=y
+ last.Lock()
+ defer last.Unlock()
+ return a+b+z
+}
+func Try() {
+ if first.TryLock() {
+  last.Lock()
+  z++
+  last.Unlock()
+  first.Unlock()
+ }
+}
+`)
+	write(t, d, "main.go", `package main
+import "example.org/check/stats"
+func main(){
+ stats.Update(12)
+ stats.Update(1)
+ stats.Try()
+ println(stats.Read())
+}`)
+	checkProfiles(t, d, "40\n")
+}
+
+func TestMutexOrderReject(t *testing.T) {
+	const head = `package main
+import "sync"
+var a,b,c sync.Mutex
+var r sync.RWMutex
+var x int
+`
+	for _, tc := range []struct{ name, helper, body string }{
+		{"opposite functions", "func f(){a.Lock();b.Lock();b.Unlock();a.Unlock()}", "f();b.Lock();a.Lock();a.Unlock();b.Unlock()"},
+		{"indirect cycle", "func f(){c.Lock();a.Lock();a.Unlock();c.Unlock()}", "f();a.Lock();b.Lock();b.Unlock();a.Unlock();b.Lock();c.Lock();c.Unlock();b.Unlock()"},
+		{"conditional cycle", "", "a.Lock();if x>0{b.Lock();b.Unlock()};a.Unlock();b.Lock();a.Lock();a.Unlock();b.Unlock()"},
+		{"reader cycle", "", "r.RLock();a.Lock();a.Unlock();r.RUnlock();a.Lock();r.Lock();r.Unlock();a.Unlock()"},
+		{"try cycle", "", "if a.TryLock(){b.Lock();b.Unlock();a.Unlock()};b.Lock();a.Lock();a.Unlock();b.Unlock()"},
+		{"outer guard", "", "a.Lock();x++;b.Lock();x++;b.Unlock();a.Unlock()"},
+		{"read only", "", "a.Lock();r.RLock();x++;r.RUnlock();a.Unlock()"},
+		{"wrong mode", "", "a.Lock();r.RLock();r.Unlock();a.Unlock()"},
+		{"nested local", "", "var m sync.Mutex;a.Lock();m.Lock();m.Unlock();a.Unlock()"},
+		{"unpaired", "", "a.Lock();b.Lock();b.Unlock()"},
+		{"suspend", "", "ch:=make(chan int,1);a.Lock();b.Lock();ch<-1;b.Unlock();a.Unlock()"},
+		{"trap", "", "a.Lock();b.Lock();x/=x;b.Unlock();a.Unlock()"},
+		{"return", "", "a.Lock();b.Lock();if x==0{return};b.Unlock();a.Unlock()"},
+		{"release gap", "", "a.Lock();defer a.Unlock();a.Unlock();if true{return};a.Lock()"},
+		{"inner release gap", "", "a.Lock();defer a.Unlock();b.Lock();defer b.Unlock();b.Unlock();b.Lock()"},
+		{"crossed defer", "", "a.Lock();b.Lock();defer b.Unlock();a.Unlock()"},
+		{"mismatched defer", "", "a.Lock();defer a.Unlock();r.RLock();defer r.Unlock()"},
+		{"return before defer", "", "a.Lock();defer a.Unlock();if x==0{return};b.Lock();defer b.Unlock()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "main.go", head+tc.helper+"\nfunc main(){"+tc.body+"}")
+			if strings.Contains(tc.name, "cycle") || tc.name == "opposite functions" {
+				rejectProfilesWith(t, d, "acyclic acquisition order")
+			} else {
+				rejectProfiles(t, d)
+			}
+		})
+	}
 }

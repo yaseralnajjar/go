@@ -14,8 +14,9 @@ import (
 // The low bits count active readers. A writer reserves the high bit
 // before waiting for the current readers. This prevents a stream of
 // new readers from delaying a writer that has already claimed the lock.
-// All holders must be running on an M. The compiler rules out parking,
-// nesting and panics inside each section.
+// Each holder stays on its M until release. The compiler rules out
+// scheduler handoffs and panics and requires a strictly increasing
+// order for nested acquisitions, including read locks.
 const (
 	ownershipWriter  uint32 = 1 << 31
 	ownershipWaiters uint32 = 1 << 30

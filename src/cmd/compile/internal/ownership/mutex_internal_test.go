@@ -56,6 +56,7 @@ func FuzzMutexGuards(f *testing.F) {
 	for _, seed := range [][]byte{
 		{}, {0, 4, 5, 2}, {1, 4, 3}, {8, 13, 10}, {0, 12, 2}, {1, 5, 3}, {4}, {5}, {0, 4}, {4, 2}, {0, 4, 3}, {0, 4, 10},
 		{0, 6, 2}, {1, 7, 3}, {0, 6, 15, 2}, {0, 5, 2, 1, 4, 3}, {0, 4, 2, 4}, {0, 4, 0, 2, 2},
+		{0, 8, 13, 10, 5, 2}, {1, 8, 13, 10, 4, 3}, {0, 9, 13, 11, 2}, {8, 0, 5, 2, 10}, {0, 8, 2, 10}, {0, 8, 5, 10, 2},
 		{16, 5, 2}, {0, 5, 18}, {0, 20, 2}, {1, 22, 3},
 	} {
 		f.Add(seed)
@@ -66,16 +67,20 @@ func FuzzMutexGuards(f *testing.F) {
 		}
 		fn := ir.NewFunc(pos, pos, pkg.Lookup("work"), sig)
 		want := true
-		held := -1
-		read := false
+		// The verified order permits only lock 0 followed by lock 1.
+		var held [2]bool
+		var readers [2]bool
+		nested := false
 		for _, op := range ops {
 			i := int(op >> 3 & 1)
 			v := data[i]
 			var n ir.Node
 			switch op & 7 {
 			case 0, 1:
-				want = want && held < 0
-				held, read = i, op&1 != 0
+				want = want && !held[i] && (i == 1 || !held[1])
+				nested = nested || held[0] || held[1]
+				read := op&1 != 0
+				held[i], readers[i] = true, read
 				name := "Lock"
 				if read {
 					name = "RLock"
@@ -83,8 +88,8 @@ func FuzzMutexGuards(f *testing.F) {
 				n = call(locks[i], name)
 			case 2, 3:
 				reader := op&1 != 0
-				want = want && held == i && read == reader
-				held = -1
+				want = want && held[i] && (i == 1 || !held[1]) && readers[i] == reader
+				held[i] = false
 				name := "Unlock"
 				if reader {
 					name = "RUnlock"
@@ -92,7 +97,7 @@ func FuzzMutexGuards(f *testing.F) {
 				n = call(locks[i], name)
 			default:
 				write := op&1 != 0
-				want = want && held == i && (!write || !read)
+				want = want && held[i] && (i == 1 || !held[1]) && (!write || !readers[i])
 				if write {
 					n = ir.NewAssignStmt(pos, v, lit)
 				} else {
@@ -115,12 +120,77 @@ func FuzzMutexGuards(f *testing.F) {
 			}
 			fn.Body = append(fn.Body, n)
 		}
-		want = want && held < 0
-		if got := verifyMutexes(fn, guards); got != want {
+		want = want && !held[0] && !held[1]
+		if got := verifyMutexes(fn, guards, nil); got != (want && !nested) {
+			t.Fatalf("operations %v without lock ranks: valid = %v, want %v", ops, got, want && !nested)
+		}
+		ranks := map[*ir.Name]int{locks[0]: 1, locks[1]: 2}
+		if got := verifyMutexes(fn, guards, ranks); got != want {
 			t.Fatalf("operations %v: valid = %v, want %v", ops, got, want)
 		}
 		if len(guards) != 2 || guards[data[0]] != locks[0] || guards[data[1]] != locks[1] {
 			t.Fatal("changed inferred guards")
 		}
 	})
+}
+
+// Compare all directed graphs on four locks with an independent
+// transitive closure, including self-edges and disconnected cycles.
+func TestMutexOrder(t *testing.T) {
+	const n = 4
+	var locks [n]ir.Name
+	for mask := 0; mask < 1<<(n*n); mask++ {
+		var path [n][n]bool
+		var edges []lockEdge
+		for i := range n {
+			for j := range n {
+				if mask&(1<<(i*n+j)) != 0 {
+					path[i][j] = true
+					edges = append(edges, lockEdge{&locks[i], &locks[j], &locks[j]})
+				}
+			}
+		}
+		for k := range n {
+			for i := range n {
+				for j := range n {
+					path[i][j] = path[i][j] || path[i][k] && path[k][j]
+				}
+			}
+		}
+		cycle := false
+		for i := range n {
+			cycle = cycle || path[i][i]
+		}
+		ranks, bad := lockRanks(edges)
+		if cycle != (bad != nil) {
+			t.Fatalf("graph %#x: rejection = %v, cycle = %v", mask, bad != nil, cycle)
+		}
+		if cycle {
+			continue
+		}
+		for _, e := range edges {
+			if ranks[e.outer] == 0 || ranks[e.inner] <= ranks[e.outer] {
+				t.Fatalf("graph %#x: inconsistent ranks", mask)
+			}
+		}
+	}
+}
+
+// The same order may be observed in many functions. Repeated edges
+// must not change the ranks or consume the compiler's call stack.
+func TestMutexOrderChain(t *testing.T) {
+	locks := make([]ir.Name, 4096)
+	edges := make([]lockEdge, 0, 2*len(locks))
+	for i := len(locks) - 1; i > 0; i-- {
+		edge := lockEdge{&locks[i-1], &locks[i], &locks[i]}
+		edges = append(edges, edge, edge)
+	}
+	ranks, bad := lockRanks(edges)
+	if bad != nil || ranks[&locks[len(locks)-1]] != len(locks) {
+		t.Fatal("lost a repeated lock dependency")
+	}
+	edges = append(edges, lockEdge{&locks[len(locks)-1], &locks[0], &locks[0]})
+	if _, bad := lockRanks(edges); bad == nil {
+		t.Fatal("missed a long cycle")
+	}
 }

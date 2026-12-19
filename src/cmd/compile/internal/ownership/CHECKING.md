@@ -1445,13 +1445,28 @@ func add(x float64) float64 {
 
 Use a matched `Lock` and `Unlock`, or `if mu.TryLock() { …; mu.Unlock() }`. A deferred unlock can follow acquisition when every path through the rest of the function reaches the same exit. The compiler evaluates the return value before releasing the lock. A local mutex cannot protect shared package data. A mutex cannot be copied or passed by pointer.
 
-Inside the section the compiler accepts scalar assignments, simple arithmetic, comparisons and nested conditionals. Both arms must fall through to the same unlock. For example, a [quota check](mutex_test.go) can update several fields together. Reading or changing the fields in the failure arm of `TryLock` would run without the lock. Calls, early returns, blocking operations and operations that might panic are excluded, even on one arm of a short-circuit expression.
+Inside the section the compiler accepts scalar assignments, simple arithmetic, comparisons and nested conditionals. Both arms must fall through to the same unlock. For example, a [quota check](mutex_test.go) can update several fields together. Reading or changing the fields in the failure arm of `TryLock` would run without the lock. Except for the ordered mutex operations below, calls and blocking operations are excluded. Early returns and operations that might panic are also excluded, even on one arm of a short-circuit expression.
+
+A section may take another private package mutex with `Lock` or `RLock`. Release locks in reverse order. Each branch must leave the same locks held as on entry. The innermost lock must guard every shared access, so save any value needed from an outer section in a local first.
+
+```go
+outer.RLock()
+n := limit
+inner.Lock()
+total += n
+inner.Unlock()
+outer.RUnlock()
+```
+
+The compiler records each acquisition under the immediately enclosing lock. The resulting graph must be acyclic across the entire package. A second function that takes `outer` under `inner` would conflict with this example. Self-acquisition also forms a cycle. [The checker](mutex.go) assigns increasing ranks along each path and verifies the ranks again after lowering. The ranks require no runtime storage. A waiter can block its thread only on a higher-ranked mutex. No holder may yield to the Go scheduler before releasing its locks.
+
+A function can also defer each unlock immediately after the corresponding acquisition. In a straight-line sequence with one exit, the compiler evaluates a scalar result once under the locks and releases them in reverse order. It rejects an explicit unlock and reacquisition that could let an exit bypass a pending release.
 
 The compiler infers the lock for a private variable before ownership lowering. It checks the transformed package and rechecks each [final function](atomic.go) that uses the variable against the original lock. [Generated lock sequences](mutex_internal_test.go) exercise missing and mismatched locks, writes under a read lock and altered method calls.
 
 Successful acquisition must reach release before a worker can yield to the scheduler. The [Linux runtime](../../../../runtime/ownership_mutex_linux_amd64.go) uses a compare-and-swap fast path. A contender spins briefly with the standard runtime's spin budget and sleeps on a private futex if the lock remains unavailable. Observing a lock already marked contended avoids another exchange. A woken owner keeps the obligation to wake the next waiter. A [native test](mutex_linux_amd64_test.go) holds the first acquisition while three workers sleep and checks the wake chain and final sum. As with ordinary Go, no particular order of lock acquisition is guaranteed.
 
-The same checks apply to [reader-writer locks](../../../../sync/ownership.go). A successful `RLock` or `TryRLock` starts a read section. It must end in `RUnlock`. Assigning a snapshot to a local is valid. Even an increment of a single protected field requires the write lock. A reader cannot upgrade the lock or acquire a second read lock inside that section.
+The same checks apply to [reader-writer locks](../../../../sync/ownership.go). A successful `RLock` or `TryRLock` starts a read section. It must end in `RUnlock`. Assigning a snapshot to a local is valid. Even an increment of a single protected field requires the write lock. A reader cannot upgrade the lock or acquire the same read lock again inside that section.
 
 ```go
 var mu sync.RWMutex
