@@ -79,7 +79,7 @@ func integerTrap(op ir.Op, y ir.Node) bool {
 }
 
 // faultSites collects the operations that must succeed before a store,
-// return or branch. Use the same analysis when planning propagation
+// return, branch or call. Use the same analysis when planning propagation
 // through callers and when emitting the guard. Do not move a check past a
 // call, a write or a short-circuit edge.
 func faultSites(stmt ir.Node) expressionFaults {
@@ -106,19 +106,42 @@ func faultSites(stmt ir.Node) expressionFaults {
 				return nil
 			}
 		}
-		for _, x := range n.Rhs {
-			if !sites.collect(x) {
-				return nil
-			}
-		}
+		return eagerFaults(n.Rhs)
 	case *ir.ReturnStmt:
-		for _, x := range n.Results {
-			if !sites.collect(x) {
+		return eagerFaults(n.Results)
+	case *ir.CallExpr:
+		// Only standalone calls evaluate the entire list here. A
+		// deferred call or a goroutine has a separate registration edge.
+		if len(n.Init()) != 0 || n.GoDefer || n.DeferAt != nil || n.IsDDD || n.Reshape || n.RType != nil || len(n.KeepAlive) != 0 {
+			return nil
+		}
+		switch n.Op() {
+		case ir.OPRINT, ir.OPRINTLN:
+			if n.Fun != nil {
 				return nil
 			}
+		case ir.OCALLFUNC:
+			if n.Type() != nil || directTarget(n) == nil || len(n.Fun.Init()) != 0 {
+				return nil
+			}
+		default:
+			return nil
 		}
+		return eagerFaults(n.Args)
 	case *ir.IfStmt:
 		if !sites.collect(n.Cond) {
+			return nil
+		}
+	}
+	return sites
+}
+
+// Guard the list as a unit. Even a later operand can invalidate an
+// earlier check if it calls a function or has an initializer.
+func eagerFaults(values ir.Nodes) expressionFaults {
+	var sites expressionFaults
+	for _, v := range values {
+		if !sites.collect(v) {
 			return nil
 		}
 	}
@@ -167,6 +190,9 @@ func (sites *expressionFaults) collect(v ir.Node) bool {
 		case ir.ONEG, ir.ONOT, ir.OBITNOT, ir.OPLUS:
 			return sites.collect(n.X)
 		case ir.OLEN, ir.OCAP:
+			if _, ok := n.X.(*ir.SliceExpr); ok {
+				return sites.collect(n.X)
+			}
 			return stable(n.X) && (view(n.X.Type()) || n.X.Type().IsString())
 		default:
 			return false
@@ -315,14 +341,17 @@ func implicitFault(stmt ir.Node) bool {
 	return len(terms) != 0
 }
 
+// The frame audit must see every failure exit and the allocation
+// prefix live at that point. A guard inside a nested expression or a
+// loop post would be invisible to that audit.
+func (c *checker) canGuard(direct bool) bool {
+	return c.handlesFault() && (direct || c.frame == nil)
+}
+
 // Use one exceptional edge per eagerly evaluated group. Only expand
 // compound assignments whose destination can safely be read twice.
 func (c *checker) guardFault(stmt ir.Node, direct bool) ir.Node {
-	// The frame audit must see every failure exit and the allocation
-	// prefix live at that point. block lifts guards from statement
-	// initializers. A guard inside a nested expression or a loop post
-	// would be invisible to that audit.
-	if !c.handlesFault() || c.frame != nil && !direct {
+	if !c.canGuard(direct) {
 		return stmt
 	}
 	sites := faultSites(stmt)

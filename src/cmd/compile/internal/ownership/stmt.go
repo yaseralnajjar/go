@@ -570,6 +570,18 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	for i, init := range n.Init() {
 		n.Init()[i] = c.stmt(init, false)
 	}
+	if call, ok := n.(*ir.CallExpr); ok {
+		if c.canGuard(allowOwner) {
+			if sites := faultSites(call); len(sites) != 0 {
+				// Call lowering can replace the original statement. Keep
+				// its argument check outside the replacement so that both
+				// the failure edge and the call remain visible to the audit.
+				guard := c.faultGuard(sites)
+				return typecheck.Stmt(ir.NewBlockStmt(call.Pos(), ir.Nodes{guard, c.callStmt(call)}))
+			}
+		}
+		return c.callStmt(call)
+	}
 	c.guardValue(n, allowOwner)
 	n = c.guardFault(n, allowOwner)
 	switch n := n.(type) {
@@ -996,46 +1008,49 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			prefix = append(prefix, n)
 			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(ir.TakeInit(n), prefix...)))
 		}
-	case *ir.CallExpr:
-		if n.Op() == ir.ODELETE {
-			c.mapMutation(n.Args[0])
-			c.localMap(n.Args[0])
-			c.mapMetadata(n.Args[0], &n.RType)
-			c.checkMapKey(n.Args[0], n.Args[1])
-			return n
-		}
-		if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {
-			c.printValues(n)
-			return n
-		}
-		if fn := directTarget(n); fn != nil && !n.GoDefer && len(n.Init()) == 0 && fn.Type().NumResults() > 1 && plainResults(fn.Type()) {
-			return c.discardValues(n, fn)
-		}
-		c.call(n, false)
-		if fn := directTarget(n); typecheck.Target.OwnershipCancel[fn] {
-			n.SetType(types.Types[types.TBOOL])
-			return c.cancelGuard(n)
-		}
-		if fn := directTarget(n); sleepFunction(fn) {
-			return c.sleep(n, fn)
-		}
-		if fn := directTarget(n); c.signals[fn] != nil {
-			if c.signals.value(fn) {
-				reject(n, "panicking helper requires a checked value use")
-				return n
-			}
-			if c.signals.owner(fn) {
-				reject(n, "discarded owner")
-				return n
-			}
-			n.SetType(fn.Type().Result(0).Type)
-			return typecheck.Stmt(ir.NewIfStmt(n.Pos(), n, c.unwind(n), nil))
-		}
-		if n.Type() != nil && n.Type().IsPtr() && relaySource(n) == nil {
-			reject(n, "discarded owner")
-		}
 	default:
 		reject(n, "unsupported statement "+n.Op().String())
+	}
+	return n
+}
+
+func (c *checker) callStmt(n *ir.CallExpr) ir.Node {
+	if n.Op() == ir.ODELETE {
+		c.mapMutation(n.Args[0])
+		c.localMap(n.Args[0])
+		c.mapMetadata(n.Args[0], &n.RType)
+		c.checkMapKey(n.Args[0], n.Args[1])
+		return n
+	}
+	if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {
+		c.printValues(n)
+		return n
+	}
+	if fn := directTarget(n); fn != nil && !n.GoDefer && len(n.Init()) == 0 && fn.Type().NumResults() > 1 && plainResults(fn.Type()) {
+		return c.discardValues(n, fn)
+	}
+	c.call(n, false)
+	if fn := directTarget(n); typecheck.Target.OwnershipCancel[fn] {
+		n.SetType(types.Types[types.TBOOL])
+		return c.cancelGuard(n)
+	}
+	if fn := directTarget(n); sleepFunction(fn) {
+		return c.sleep(n, fn)
+	}
+	if fn := directTarget(n); c.signals[fn] != nil {
+		if c.signals.value(fn) {
+			reject(n, "panicking helper requires a checked value use")
+			return n
+		}
+		if c.signals.owner(fn) {
+			reject(n, "discarded owner")
+			return n
+		}
+		n.SetType(fn.Type().Result(0).Type)
+		return typecheck.Stmt(ir.NewIfStmt(n.Pos(), n, c.unwind(n), nil))
+	}
+	if n.Type() != nil && n.Type().IsPtr() && relaySource(n) == nil {
+		reject(n, "discarded owner")
 	}
 	return n
 }

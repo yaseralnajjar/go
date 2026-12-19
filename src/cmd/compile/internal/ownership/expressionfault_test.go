@@ -5,7 +5,6 @@
 package ownership_test
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -306,8 +305,7 @@ func main(){test(-1);test(0);test(4)}`)
 func TestExpressionFaultReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"bound call", "b:=a[:step(&i)];_=len(b)"},
-		{"range key written", "for j:=range 2{j=i;use(a[:j])}"},
-		{"range too long", "for j:=range 4{use(a[:j])}"},
+		{"argument bound call", "use(a[:step(&i)])"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -323,12 +321,36 @@ func run(i int){
  `+tc.body+`
 }
 func main(){run(4)}`)
-			if out, err := build(t, dir); err != nil {
-				t.Fatalf("ordinary build: %v %s", err, out)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// These loop keys do not provide a static bound. With a handler the
+// dynamic check must precede the call on every iteration. Without a
+// handler the same invalid argument still has no supported unwind path.
+func TestArgumentFaultRange(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"range key written", "for j:=range 2{j=i;use(a[:j])}", "caught\n"},
+		{"range too long", "for j:=range 4{use(a[:j])}", "0\n1\n2\ncaught\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			program := func(handler string) {
+				write(t, dir, "main.go", `package main
+//go:noinline
+func use(a []int){println(len(a))}
+func run(i int){
+ `+handler+`
+ a:=make([]int,2)
+ `+tc.body+`
+}
+func main(){run(4)}`)
 			}
-			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
-				t.Fatalf("want rejection: %v %s", err, out)
-			}
+			program(`defer func(){if recover()!=nil{println("caught")}}()`)
+			checkProfiles(t, dir, tc.want)
+			program("")
+			rejectProfiles(t, dir)
 		})
 	}
 }
