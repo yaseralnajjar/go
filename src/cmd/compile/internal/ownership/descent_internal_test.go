@@ -54,7 +54,7 @@ func TestRecursionByteDomain(t *testing.T) {
 					next = n >> step
 				}
 				safe = safe && next >= 0 && next < n
-				if decreasingStep(op, uint64(n), uint64(step)) != safe {
+				if _, ok := stepInput(op, uint64(step), 0, uint64(n)); ok != safe {
 					t.Fatalf("n %v %d for n >= %d: want safe=%v", op, step, n, safe)
 				}
 			}
@@ -81,7 +81,7 @@ func FuzzRecursionDescent(f *testing.F) {
 				t.Fatalf("guard n %v %d admits %d below %d", guard, k, n, least)
 			}
 			for _, op := range []ir.Op{ir.OSUB, ir.ODIV, ir.ORSH, ir.OADD} {
-				if !decreasingStep(op, least, step) {
+				if _, ok := stepInput(op, step, 0, least); !ok {
 					continue
 				}
 				var next uint64
@@ -188,4 +188,77 @@ func FuzzRecursionCopies(f *testing.F) {
 			t.Fatalf("depth %d at %d mode %d: accepted %d = %v", count, bad, mode, n, got)
 		}
 	})
+}
+
+// Compare the backward proof with forward evaluation at the smallest
+// possible input. Every allowed operation is monotone, so this input
+// also gives the smallest intermediate values.
+func FuzzRecursionSteps(f *testing.F) {
+	for _, n := range []uint64{0, 1, 2, 3, 6, 63, 64, math.MaxInt64, math.MaxUint64} {
+		f.Add(n, uint8(1), uint64(2), uint64(1), uint64(1))
+		f.Add(n, uint8(3), uint64(1), uint64(2), uint64(1))
+		f.Add(n, uint8(2), uint64(64), uint64(1), uint64(1))
+		f.Add(n, uint8(0), n, uint64(1), uint64(1))
+		f.Add(n, uint8(1), uint64(1<<63), uint64(2), uint64(1))
+	}
+	f.Fuzz(func(t *testing.T, least uint64, code uint8, a, b, c uint64) {
+		ops := [...]ir.Op{ir.OSUB, ir.ODIV, ir.ORSH}
+		args := [...]uint64{a, b, c}
+		var steps [len(args)]ir.Op
+		for i := range steps {
+			steps[i] = ops[code%3]
+			code /= 3
+		}
+		value := least
+		want := least > 0
+		for i, op := range steps {
+			k := args[i]
+			switch op {
+			case ir.OSUB:
+				want = want && k > 0 && value >= k
+				value -= k
+			case ir.ODIV:
+				want = want && k > 1
+				if k != 0 {
+					value /= k
+				}
+			case ir.ORSH:
+				want = want && k > 0
+				value >>= k
+			}
+		}
+		var need uint64
+		ok := true
+		for i := len(steps) - 1; i >= 0 && ok; i-- {
+			need, ok = stepInput(steps[i], args[i], need, least)
+		}
+		if ok != want || ok && (need > least || value >= least) {
+			t.Fatalf("input %d, ops %v, args %v: need %d, accepted %t, result %d, want %t", least, steps, args, need, ok, value, want)
+		}
+	})
+}
+
+// A cycle through binary expressions must stop even when following
+// each individual chain of local copies would terminate.
+func TestRecursionStepCycle(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TUINT]
+	pkg := types.NewPkg("descent.cycle", "cycle")
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("walk"), types.NewSignature(nil, nil, nil))
+	param := ir.NewNameAt(pos, pkg.Lookup("n"), word)
+	param.Class, param.Curfn = ir.PPARAM, fn
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), word)
+	x.Class, x.Curfn = ir.PAUTO, fn
+	fn.Dcl = append(fn.Dcl, param, x)
+	one := ir.NewBasicLit(pos, word, constant.MakeUint64(1))
+	step := ir.NewBinaryExpr(pos, ir.OSUB, x, one)
+	step.SetType(word)
+	as := ir.NewAssignStmt(pos, x, step)
+	as.Def, x.Defn = true, as
+	fn.Body.Append(as)
+	var idx recursionIndex
+	if idx.decreases(fn, recursionMeasure{param: param, least: math.MaxUint64}, x) {
+		t.Fatal("accepted cyclic definition")
+	}
 }

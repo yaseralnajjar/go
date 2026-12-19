@@ -27,6 +27,10 @@ func TestDecreasingRecursion(t *testing.T) {
 		func second(n,sum uint)uint{if n==0{return sum};return first(sum+1,n>>1)}`, `first(0,10)==4`},
 		{"local stride", `func walk(n int)int{if n<3{return n};a:=n;b:=a-3;next:=b;return 1+walk(next)}`, `walk(20)==8&&walk(-2)==-2`},
 		{"local step", `func walk(n uint)uint{if n<2{return n};stride:=uint(2);next:=n-stride;return 1+walk(next)}`, `walk(19)==10`},
+		{"parent", `func depth(n uint64)int{if n==0{return 0};return 1+depth((n-1)/2)}`, `depth(1)==1&&depth(15)==4&&depth(^uint64(0))==64`},
+		{"half minus one", `func depth(n int)int{if n<2{return 0};return 1+depth(n/2-1)}`, `depth(-1)==0&&depth(2)==1&&depth(8)==2`},
+		{"intermediates", `func depth(n uint8)int{if n<6{return 0};x:=n/3;y:=x-2;z:=y>>1;return 1+depth(z)}`, `depth(6)==1&&depth(42)==2`},
+		{"two paths", `func size(n uint)int{if n==0{return 0};return 1+size((n-1)>>1)+size(n/2)}`, `size(0)==0&&size(1024)==1024`},
 		{"shared step", `func walk(n uint)uint{if n<2{return 1};half:=n>>1;return walk(half)+walk(half)}`, `walk(256)==256`},
 		{"local mutual", `func first(n uint)uint{if n==0{return 0};q:=n-1;return second(1,q)}
 		func second(k,n uint)uint{if n==0{return k};v:=n/2;return k+first(v)}`, `first(15)==4`},
@@ -42,6 +46,13 @@ func TestDecreasingRecursion(t *testing.T) {
 
 func TestRejectNonDecreasing(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
+		{"division then subtraction", `if n==0{return 0};return walk(a,n/2-1)`},
+		{"inner underflow", `if n<2{return 0};return walk(a,(n-3)/2)`},
+		{"middle underflow", `if n<5{return 0};x:=n/3;y:=x-2;return walk(a,y>>1)`},
+		{"sum overflow", `if n<2{return 0};return walk(a,(n-^uint(0))-1)`},
+		{"product overflow", `if n<2{return 0};return walk(a,n/(1<<63)-2)`},
+		{"shift overflow", `if n<2{return 0};return walk(a,(n>>64)-1)`},
+		{"changed intermediate", `if n<2{return 0};x:=n/2;x=0;return walk(a,x-1)`},
 		{"local underflow", `if n<2{return 0};v:=n-3;return walk(a,v)`},
 		{"changed step", `if n<2{return 0};k:=uint(1);k=a;return walk(a,n-k)`},
 		{"changed source", `if n<2{return 0};x:=n;x=a;return walk(a,x-1)`},

@@ -253,17 +253,59 @@ func recursionFloor(op ir.Op, signed bool, k uint64) uint64 {
 	return 0
 }
 
-func decreasingStep(op ir.Op, least, step uint64) bool {
-	if least == 0 || step == 0 {
-		return false
+// stepInput computes the least input for which x op k is at least
+// need. Work from the outside in: (n/2)-1 needs n/2 >= 1 and thus
+// n >= 2. Check against the guard before doing any arithmetic, so
+// neither a large divisor nor a wide shift can wrap the proof.
+func stepInput(op ir.Op, k, need, least uint64) (uint64, bool) {
+	if least == 0 || need > least || k == 0 {
+		return 0, false
 	}
 	switch op {
 	case ir.OSUB:
-		return step <= least // cannot underflow
+		if k <= least-need {
+			return need + k, true
+		}
 	case ir.ODIV:
-		return step > 1
+		if k > 1 && need <= least/k {
+			return need * k, true
+		}
 	case ir.ORSH:
-		return true
+		if need <= least>>k {
+			return need << k, true
+		}
+	}
+	return 0, false
+}
+
+// Every accepted operation strictly decreases a positive input and
+// cannot increase zero. Starting at the measured parameter, the first
+// operation therefore makes progress even if a later one receives zero.
+func (idx *recursionIndex) decreases(fn *ir.Func, m recursionMeasure, arg ir.Node) bool {
+	var need uint64
+	x := idx.operand(fn, arg)
+	// Only a jump to a local definition can leave the expression tree.
+	// Bound these jumps even for malformed cyclic definitions.
+	for jumps := 0; jumps <= len(fn.Dcl); {
+		step, ok := x.(*ir.BinaryExpr)
+		if !ok || len(step.Init()) != 0 || step.Type() != m.param.Type() {
+			return false
+		}
+		k, ok := recursionConstant(idx.operand(fn, step.Y))
+		if !ok {
+			return false
+		}
+		need, ok = stepInput(step.Op(), k, need, m.least)
+		if !ok {
+			return false
+		}
+		x = idx.operand(fn, step.X)
+		if x == m.param {
+			return true
+		}
+		if x != step.X {
+			jumps++
+		}
 	}
 	return false
 }
@@ -282,13 +324,8 @@ func (idx *recursionIndex) descendingRecursion(fn *ir.Func, measures map[*ir.Fun
 			if i == 0 || len(call.Args) <= callee.index || len(call.Init()) != 0 || call.GoDefer {
 				return true
 			}
-			step, ok := idx.operand(fn, call.Args[callee.index]).(*ir.BinaryExpr)
-			if !ok || len(step.Init()) != 0 || idx.operand(fn, step.X) != m.param || step.Type() != m.param.Type() {
-				return true
-			}
-			k, ok := recursionConstant(idx.operand(fn, step.Y))
 			seen = true
-			return !ok || !decreasingStep(step.Op(), m.least, k)
+			return !idx.decreases(fn, m, call.Args[callee.index])
 		}) {
 			return false
 		}

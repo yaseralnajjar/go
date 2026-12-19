@@ -272,6 +272,8 @@ func TestRecursiveUnwindRelease(t *testing.T) {
 		{"explicit", "panic(from[0])", "4", "", "n-1"},
 		{"implicit", "return from[0]/n", "4", "", "n-1"},
 		{"shift", "panic(from[0])", "15", "", "n>>1"},
+		{"parent", "panic(from[0])", "15", "", "(n-1)/2"},
+		{"saved parent", "return from[0]/n", "15", "x:=n-1;next:=x>>1", "next"},
 		{"copied step", "panic(from[0])", "4", "x:=n-1;next:=x", "next"},
 		{"copied division", "return from[0]/n", "1000", "x:=n;next:=x/10", "next"},
 		{"division", "return from[0]/n", "1000", "", "n/10"},
