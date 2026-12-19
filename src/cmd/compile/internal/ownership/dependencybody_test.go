@@ -74,3 +74,35 @@ func main(){println(bridge.Live())}
 		})
 	}
 }
+
+// A selector in an unused private method does not require code in the
+// next package. Selecting that method must invalidate the old archive
+// and check the now reachable leaf, even with an unchanged signature.
+func TestDependencyPrivateMethods(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func init(){println("leaf")}
+func Value()int{return 42}
+func Bad()int{m:=make(map[float64]int);m[0]=1;return m[0]}
+`)
+	write(t, dir, "bridge/bridge.go", `package bridge
+import "example.org/check/leaf"
+type data int
+func (d data) hidden() int{return leaf.Bad()}
+func (d *data) call() int{return d.hidden()}
+func Read()int{return leaf.Value()}
+func Other()int{var d data;return d.call()}
+`)
+	choose := func(which string) {
+		write(t, dir, "main.go", `package main
+import "example.org/check/bridge"
+func main(){println(bridge.`+which+`())}
+`)
+	}
+	choose("Read")
+	checkProfiles(t, dir, "leaf\n42\n")
+	choose("Other")
+	rejectProfilesWith(t, dir, "leaf/leaf.go:")
+	choose("Read")
+	checkProfiles(t, dir, "leaf\n42\n")
+}

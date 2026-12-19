@@ -81,7 +81,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 	all := PackageList(pkgs)
 	// Visit importers before their dependencies. All incoming package
 	// selectors are then known when we consider a function body. Method
-	// selection is refined later, so keep every method as a possible root.
+	// selection is refined later, so retain all exported methods.
 	explicit := make(map[*Package]bool)
 	for _, p := range pkgs {
 		explicit[p] = true
@@ -127,6 +127,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		// if local calls can affect the selected imports.
 		var files []*ast.File
 		var directives map[*ast.File]bool
+		var linked map[string]bool
 		prune := checked[p] && !explicit[p] && uses[p] != nil && len(deps) != 0
 		for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
 			var src []byte
@@ -149,11 +150,11 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 			}
 			files = append(files, f)
 			if prune && bytes.Contains(src, []byte("//go:")) {
-				// A linkname can refer to a declaration in another file.
-				// Keep the entire package in that case. Other directives
-				// can only affect the current file.
 				if bytes.Contains(src, []byte("//go:linkname")) {
-					prune = false
+					if linked == nil {
+						linked = make(map[string]bool)
+					}
+					prune = ownershipLinknames(src, linked)
 				}
 				if directives == nil {
 					directives = make(map[*ast.File]bool)
@@ -163,7 +164,12 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		}
 		var unused map[*ast.BlockStmt]bool
 		if prune {
-			unused = unusedOwnershipBodies(files, directives, uses[p])
+			roots := uses[p]
+			if len(linked) != 0 {
+				roots = maps.Clone(roots)
+				maps.Copy(roots, linked)
+			}
+			unused = unusedOwnershipBodies(files, directives, roots)
 		}
 		for _, f := range files {
 			ownershipUses(p, f, deps, uses, methods, templates, unused)

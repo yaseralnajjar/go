@@ -17,6 +17,19 @@ func TestOwnershipBodyRoots(t *testing.T) {
 		keep        bool
 	}{
 		{"unused cycle", "", false},
+		{"private method", "type S int;func(S) read()int{return hidden()}", false},
+		{"private pointer method", "type S int;func(*S) read()int{return hidden()}", false},
+		{"recursive methods", "type S int;func(s S) read()int{return s.loop()};func(s S) loop()int{return s.read()+hidden()}", false},
+		{"method expression", "type S int;func(S) read()int{return hidden()};var f=S.read", true},
+		{"method value", "type S int;func(*S) read()int{return hidden()};var s S;var f=s.read", true},
+		{"interface", "type S int;func(S) read()int{return hidden()};type I interface{read()int}", true},
+		{"forwarded call", "type S int;func(S) read()int{return hidden()};func(s S) Forward()int{return s.read()}", true},
+		{"another receiver", "type S int;type T int;func(S) read()int{return hidden()};func(T) read()int{return 0};var f=T.read", true},
+		{"generic receiver", "type S[T any] int;func(S[T]) read()int{return hidden()}", true},
+		{"generic pointer", "type S[T any] int;func(*S[T]) read()int{return hidden()}", true},
+		{"independent linkname", "//go:linkname helper other.helper", false},
+		{"other linknamestd", "//go:linknamestd hidden other.hidden", true},
+		{"ambiguous directive", "//go:linkname", true},
 		{"startup", "func init(){hidden()}", true},
 		{"initializer", "var data=hidden()", true},
 		{"callback", "var callback=hidden", true},
@@ -170,6 +183,92 @@ func hidden(){leaf.Unused().Read(); other.Dead()}`,
 		}
 		if leaf.Internal.OwnershipRoots != want+"\n" || other.Internal.OwnershipRoots != "ownershiproots\n" {
 			t.Errorf("import %s (standard %t): roots %q, %q, want %q and no roots for other", tc.path, tc.standard, leaf.Internal.OwnershipRoots, other.Internal.OwnershipRoots, want)
+		}
+	}
+}
+
+// The driver deliberately cannot disambiguate receivers. Compute the
+// closure of the possible methods directly over the individual bodies.
+// A live selector reaches every receiver with that method spelling.
+func FuzzOwnershipMethodBodies(f *testing.F) {
+	f.Add([]byte{1, 3, 0, 2}, byte(1))
+	f.Add([]byte{2, 3, 1, 7, 4, 6, 5, 0}, byte(8))
+	f.Add([]byte{4, 3, 2, 1}, byte(0))
+	f.Fuzz(func(t *testing.T, data []byte, roots byte) {
+		const n = 8
+		if len(data) > n*n {
+			return
+		}
+		var reach [n]byte
+		var bodies [n]*ast.BlockStmt
+		file := new(ast.File)
+		var live byte
+		selected := make(map[string]bool)
+		name := func(i int) string { return string(rune('a' + i/2)) }
+		group := func(i int) byte { return 3 << (i &^ 1) }
+		for i := range n {
+			reach[i] = 1 << i
+			if roots>>i&1 != 0 {
+				selected["."+name(i)] = true
+				live |= group(i)
+			}
+			recv := &ast.FieldList{List: []*ast.Field{{Type: ast.NewIdent(string(rune('A' + i)))}}}
+			bodies[i] = new(ast.BlockStmt)
+			file.Decls = append(file.Decls, &ast.FuncDecl{Name: ast.NewIdent(name(i)), Recv: recv, Type: &ast.FuncType{Params: new(ast.FieldList)}, Body: bodies[i]})
+		}
+		for i, v := range data {
+			src, dst := i%n, int(v)%n
+			reach[src] |= group(dst)
+			selector := &ast.SelectorExpr{X: ast.NewIdent("s"), Sel: ast.NewIdent(name(dst))}
+			bodies[src].List = append(bodies[src].List, &ast.ExprStmt{X: &ast.CallExpr{Fun: selector}})
+		}
+		for k := range n {
+			for i := range n {
+				if reach[i]>>k&1 != 0 {
+					reach[i] |= reach[k]
+				}
+			}
+		}
+		for i := range n {
+			if live>>i&1 != 0 {
+				live |= reach[i]
+			}
+		}
+		unused := unusedOwnershipBodies([]*ast.File{file}, nil, selected)
+		for i, body := range bodies {
+			if unused[body] != (live>>i&1 == 0) {
+				t.Fatalf("edges %x roots %08b: wrong reachability for %d, live %08b", data, roots, i, live)
+			}
+		}
+	})
+}
+
+func TestOwnershipLinknames(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		want []string
+	}{
+		{"//go:linkname fn", []string{"fn"}},
+		{"//go:linkname varName pkg.Name\r\n//go:linknamestd π other.π\n", []string{"varName", "π"}},
+		{"//go:linkname a p.a\n//go:linkname a p.a", []string{"a"}},
+		{"//go:linkname", nil},
+		{"//go:linkname a b c", nil},
+		{"//go:linkname *invalid p.target", nil},
+		{"//go:linknamefuture fn", nil},
+		{"// comment //go:linkname fn", nil},
+	} {
+		linked := make(map[string]bool)
+		if ok := ownershipLinknames([]byte(tc.src), linked); ok != (tc.want != nil) {
+			t.Errorf("%q: recognized = %v", tc.src, ok)
+		} else if ok {
+			if len(linked) != len(tc.want) {
+				t.Errorf("%q: linked %v, want %v", tc.src, linked, tc.want)
+			}
+			for _, name := range tc.want {
+				if !linked[name] {
+					t.Errorf("%q: missing %s", tc.src, name)
+				}
+			}
 		}
 	}
 }
