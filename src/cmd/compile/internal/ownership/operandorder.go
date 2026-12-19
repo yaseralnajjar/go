@@ -62,6 +62,9 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 		if x.Op() != ir.ONAME || !scalar(v.Type()) || !pointer(x.Type()) {
 			return false
 		}
+		if zeroSlot(x) != nil {
+			o.late = append(o.late, slot)
+		}
 		if o.moves.Has(x) {
 			o.loads = append(o.loads, slot)
 		}

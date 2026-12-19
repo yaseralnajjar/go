@@ -396,6 +396,7 @@ func (c *checker) branches(n *ir.IfStmt) {
 	entry, dead := maps.Clone(c.live), c.dead
 	entryPinned := maps.Clone(c.pinned)
 	g := c.receiveGuards[n]
+	c.presentOn(n.Cond, true, func(p *ir.Name) { c.live[p] = 1 })
 	if g.owner != nil && !g.negated {
 		c.live[g.owner] = c.depth
 	}
@@ -421,6 +422,7 @@ func (c *checker) branches(n *ir.IfStmt) {
 
 	c.live, c.dead = entry, dead
 	c.pinned = entryPinned
+	c.presentOn(n.Cond, false, func(p *ir.Name) { c.live[p] = 1 })
 	if g.owner != nil && g.negated {
 		c.live[g.owner] = c.depth
 	}
@@ -585,6 +587,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			c.guardValue(call, allowOwner)
 			prefix := ir.TakeInit(call)
 			if sites := eagerFaults(call.Args); len(sites) != 0 {
+				c.recordDerefs(sites)
 				prefix = append(prefix, c.faultGuard(sites))
 			}
 			if len(prefix) != 0 {

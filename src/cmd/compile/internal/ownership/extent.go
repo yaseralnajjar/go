@@ -159,6 +159,12 @@ func (c *checker) restoreBounds(mark boundsMark) {
 // expression can change a caller's slice or string header.
 func (c *checker) logical(n *ir.LogicalExpr) {
 	mark := c.markBounds()
+	var present []*ir.Name
+	if n == c.guardedLogic {
+		for _, term := range c.termGuards {
+			c.recordDerefs(term.sites)
+		}
+	}
 	var prefix func(ir.Node)
 	prefix = func(v ir.Node) {
 		if m, ok := v.(*ir.LogicalExpr); ok && m.Op() == n.Op() && len(m.Init()) == 0 {
@@ -167,10 +173,17 @@ func (c *checker) logical(n *ir.LogicalExpr) {
 			return
 		}
 		c.value(v)
+		c.presentOn(v, n.Op() == ir.OANDAND, func(p *ir.Name) {
+			present = append(present, p)
+			c.live[p] = 1
+		})
 		c.edgeLengths(v, n.Op() == ir.OANDAND, c.scopedLength)
 	}
 	prefix(n.X)
 	c.value(n.Y)
+	for _, p := range present {
+		delete(c.live, p)
+	}
 	c.restoreBounds(mark)
 	// Analyze user expressions first. InitExpr then keeps a guard behind
 	// the same branch as the checked operand, including nested && and ||.

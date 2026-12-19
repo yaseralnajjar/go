@@ -1639,6 +1639,22 @@ println(*q, *p) // 1 2
 
 The [move check](check.go) preserves the declaration depth of a replaceable heap slot. It clears the slot on the path that moves. If only one branch moves, a later assignment must still release the earlier allocation on the other branch. A [guarded drop](replace.go) distinguishes these paths. The right-hand side cannot read the old pointer after the move. For example, `p = cell(*p)` at the third line fails if `q` needs exclusive ownership. Loop backedges still require every carried owner to be present.
 
+A zero-initialized pointer can also be empty on one branch. For example, the following code uses `cell` as defined below.
+
+```go
+var p *int
+if n != 0 {
+	p = cell(n)
+}
+if p != nil && *p > 0 {
+	println(*p)
+}
+```
+
+The [nil check](nullable.go) proves that the slot holds an allocation on the right side of `&&` and in the body. The false edge of `||` works the same way. A scalar access without such a proof needs a [checked panic path](nullable_test.go), including cleanup of any earlier owners. A recovered nil dereference does not free an empty slot.
+
+The checker distinguishes an empty slot from a moved value. This rule requires a zero declaration with only whole-slot stores, nil comparisons and scalar accesses. Taking an address, creating an alias, capturing the slot or transferring the pointer disqualifies it. A nil comparison cannot restore access after a move.
+
 The compiler [stages the calls and receives](receiveexpr.go) in a simultaneous assignment before updating any local. For example, the following assignment can block twice.
 
 ```go

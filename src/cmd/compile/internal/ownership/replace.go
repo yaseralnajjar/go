@@ -21,18 +21,21 @@ func (c *checker) independentSlot(p *ir.Name) bool {
 }
 
 // reserveOwner registers a conditional drop without granting read access.
-// Only top-level zero declarations with a later pointer store qualify.
+// Only independent, function-scope zero declarations qualify.
 func (c *checker) reserveOwner(as *ir.AssignStmt) bool {
 	if c.depth != 1 || c.frame != nil || len(as.Init()) != 1 {
 		return false
 	}
 	d, ok := as.Init()[0].(*ir.Decl)
-	if !ok || d.X != as.X || len(d.Init()) != 0 || !c.pending[d.X] {
+	if !ok || d.X != as.X || len(d.Init()) != 0 || !c.pending[d.X] && !c.nullable.Has(d.X) {
 		return false
 	}
 	p := d.X
 	if !c.independentSlot(p) {
 		return false
+	}
+	if !c.pending[p] {
+		return true // never assigned, so there is no release obligation
 	}
 	c.guardDrop(p)
 	c.heap = append(c.heap, p)

@@ -155,6 +155,9 @@ func (sites *expressionFaults) store(dst, value ir.Node) bool {
 	if len(dst.Init()) != 0 || !sites.collect(value) {
 		return false
 	}
+	if p, ok := dst.(*ir.StarExpr); ok && zeroSlot(p.X) != nil {
+		return sites.collect(p)
+	}
 	return dst.Op() == ir.ONAME || dst.Op() == ir.OINDEX && sites.collect(dst)
 }
 
@@ -201,10 +204,12 @@ func (sites *expressionFaults) collect(v ir.Node) bool {
 	case *ir.ConvExpr:
 		return (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && scalar(n.Type()) && sites.collect(n.X)
 	case *ir.StarExpr:
-		// A direct scalar load through a checked owner or borrow is
-		// non-nil. Leave the load in place. stableOffset still rules
-		// out repeating the load as part of a guard.
+		// A zero-declared slot may not have received an owner yet.
+		// Never repeat the load itself in the guard.
 		if n.Op() == ir.ODEREF && scalar(n.Type()) && stable(n.X) && pointer(n.X.Type()) {
+			if zeroSlot(n.X) != nil {
+				*sites = append(*sites, v)
+			}
 			return true
 		}
 		// A read of an owned pointer element cannot trap. The ordinary
@@ -382,6 +387,10 @@ func (c *checker) guardFault(stmt ir.Node, direct bool) ir.Node {
 				read.SetBounded(true)
 			}
 			x = read
+		} else if dst, ok := x.(*ir.StarExpr); ok && len(sites) >= 2 && sites[len(sites)-2] == dst {
+			// Both the read and the store use the same checked slot.
+			x = guardCopy(dst)
+			c.recordDerefs(expressionFaults{x})
 		}
 		rhs := ir.NewBinaryExpr(n.Pos(), n.AsOp, x, n.Y)
 		as := ir.NewAssignStmt(n.Pos(), n.X, rhs)
@@ -389,6 +398,7 @@ func (c *checker) guardFault(stmt ir.Node, direct bool) ir.Node {
 		stmt = typecheck.Stmt(as)
 		sites[len(sites)-1] = as.Y
 	}
+	c.recordDerefs(sites)
 	stmt.(ir.InitNode).PtrInit().Append(c.faultGuard(sites))
 	return stmt
 }
@@ -423,6 +433,8 @@ func guardCondition(v ir.Node) ir.Node {
 			// Nonnegative counts are legal even above the operand width.
 			n.Y = typecheck.Conv(n.Y, n.Y.Type().ToUnsigned())
 		}
+	case *ir.StarExpr:
+		invalid = ir.NewBinaryExpr(pos, ir.OEQ, n.X, ir.NewNilExpr(pos, n.X.Type()))
 	case *ir.IndexExpr:
 		invalid = invalidIndex(n)
 		n.SetBounded(true)

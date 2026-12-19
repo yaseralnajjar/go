@@ -460,6 +460,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			continue
 		}
 		c.planPointerStorage(stable)
+		c.nullable = nullableSlots(fn, c.pending)
 		if (c.localBorrows != nil || len(c.reborrows) != 0 || len(c.joined) != 0) && c.borrowRoots == nil {
 			c.borrowRoots = make(map[*ir.Name]*ir.Name)
 		}
@@ -780,9 +781,11 @@ type checker struct {
 	controlDepth    int // start of the current straight-line region
 	loops           []loopScope
 	switchScope     *switchScope
-	dead            bool                        // the current path terminated in return, break, or continue
-	guarded         map[*ir.Name]bool           // cleanup slots that may be empty
-	slotDepth       map[*ir.Name]int            // declaration depth of moved, replaceable slots
+	dead            bool              // the current path terminated in return, break, or continue
+	guarded         map[*ir.Name]bool // cleanup slots that may be empty
+	slotDepth       map[*ir.Name]int  // declaration depth of moved, replaceable slots
+	nullable        ir.NameSet
+	checkedDeref    map[*ir.StarExpr]*ir.Name
 	pending         map[*ir.Name]bool           // deferred initialization candidates
 	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
 	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size

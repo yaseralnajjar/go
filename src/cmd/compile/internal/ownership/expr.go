@@ -98,6 +98,12 @@ func (c *checker) value(v ir.Node) {
 			return
 		}
 		if n.Op() == ir.OEQ || n.Op() == ir.ONE {
+			if p := nilTest(n); p != nil {
+				if !c.nullable.Has(p) {
+					reject(n, "nil test requires a local pointer with no transfers or aliases")
+				}
+				return
+			}
 			if smallAggregate(n.X.Type()) && smallAggregate(n.Y.Type()) {
 				c.copyOperand(n.X)
 				c.copyOperand(n.Y)
@@ -150,6 +156,10 @@ func (c *checker) ownerAt(v, at ir.Node) loan {
 	if p, ok := v.(*ir.Name); ok {
 		if c.live[p] != 0 {
 			return whole(p)
+		}
+		if c.nullable.Has(p) {
+			reject(at, "pointer binding may be nil; test the pointer before dereferencing it")
+			return loan{}
 		}
 		if conflict, failed := c.conflicts[p]; failed && conflict.at == nil {
 			return loan{} // the binding already diagnosed the conflicting access
@@ -350,6 +360,10 @@ func (c *checker) projection(v ir.Node) loan {
 			return whole(n)
 		}
 	case *ir.StarExpr:
+		if p := c.checkedDeref[n]; p != nil && n.X == p {
+			delete(c.checkedDeref, n)
+			return whole(p)
+		}
 		return c.borrow(n.X)
 	case *ir.SelectorExpr:
 		switch n.Op() {
