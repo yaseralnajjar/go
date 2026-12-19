@@ -71,22 +71,40 @@ func mutexType(t *types.Type) bool {
 
 func mutexCall(n ir.Node) (*ir.Name, string) {
 	call, ok := n.(*ir.CallExpr)
-	if !ok || len(call.Args) != 1 || len(call.Init()) != 0 {
+	if !ok || len(call.Args) != 1 || len(call.Init()) != 0 || call.DeferAt != nil || call.RType != nil || call.IsDDD {
 		return nil, ""
 	}
-	x, op := syncReceiver(call)
-	if x == nil || !mutexType(x.Type()) {
+	x, sel := directSyncCall(call)
+	if x == nil || !syncCell(x) || !mutexType(x.Type()) || sel.Selection == nil ||
+		sel.Sel == nil || sel.Sel.IsBlank() || sel.Selection.Sym != sel.Sel ||
+		sel.Prealloc != nil || sel.X == nil || sel.X.Op() != ir.OTYPE || len(sel.X.Init()) != 0 {
 		return nil, ""
 	}
-	return x, op
+	// A selector alone cannot establish the lock mode. Check the selected
+	// method and receiver against the declaration that will be called.
+	name := ir.MethodExprName(sel)
+	if name == nil || name.Func == nil || name.Sym().Pkg != x.Type().Sym().Pkg || name.Sym().Linkname != "" {
+		return nil, ""
+	}
+	sig := name.Func.Type()
+	r := sig.Recv()
+	if r == nil || !r.Type.IsPtr() || !types.Identical(r.Type.Elem(), x.Type()) ||
+		!types.Identical(sel.X.Type(), r.Type) || !types.Identical(call.Args[0].Type(), r.Type) ||
+		sig.NumParams() != 0 || name.Sym() != ir.MethodSymSuffix(r.Type, sel.Sel, "") {
+		return nil, ""
+	}
+	return x, sel.Sel.Name
 }
 
 // The scheduler can hand a worker back to g0 at a channel operation.
-// A mutex holder must run straight through to the release. Restrict the
-// region to scalar assignments with no calls, traps or control transfers.
+// Every path under a lock must reach its matching release. Neither arm
+// of a conditional may call, trap, suspend, or leave the region.
 // Check every occurrence of a protected global, including in helpers.
 type mutexAudit struct {
 	startup bool
+	fixed   bool // the guard for each shared location is already known
+	bad     ir.Node
+	reason  string
 	uses    map[*ir.Name]int
 	guards  map[*ir.Name]*ir.Name
 	calls   map[*ir.CallExpr]bool
@@ -99,73 +117,120 @@ func guardableValue(x *ir.Name) bool {
 		!types.IsExported(x.Sym().Name) && packageValue(x)
 }
 
-func auditMutexes(pkg *ir.Package) map[*ir.Name]*ir.Name {
-	a := mutexAudit{
+func newMutexAudit(guards map[*ir.Name]*ir.Name) *mutexAudit {
+	a := &mutexAudit{
 		uses:   make(map[*ir.Name]int),
-		guards: make(map[*ir.Name]*ir.Name),
 		calls:  make(map[*ir.CallExpr]bool),
+		guards: guards,
+		fixed:  guards != nil,
 	}
+	if !a.fixed {
+		a.guards = make(map[*ir.Name]*ir.Name)
+	}
+	return a
+}
+
+func (a *mutexAudit) fail(n ir.Node, reason string) {
+	if a.bad == nil {
+		a.bad, a.reason = n, reason
+	}
+}
+
+func auditMutexes(pkg *ir.Package) {
+	a := newMutexAudit(pkg.OwnershipGuards)
 	for _, fn := range pkg.Funcs {
-		// As in publishedValues, initializers run before any launch.
-		// Still audit lock pairing and every non-initializer helper.
+		// Initializers run before any launch. Still audit lock pairing.
 		a.startup = slices.Contains(pkg.Inits, fn)
-		a.list(fn.Body)
-		var visit func(ir.Node, ir.Node) bool
-		visit = func(n, parent ir.Node) bool {
-			switch v := n.(type) {
-			case *ir.Name:
-				if v.Op() == ir.ONAME && (mutexType(v.Type()) || !a.startup && guardableValue(v)) {
-					if decl, ok := parent.(*ir.Decl); ok && decl.X == v {
-						return false
-					}
-					if as, ok := parent.(*ir.AssignStmt); ok && as.X == v && as.Y == nil && v.Class == ir.PAUTO && mutexType(v.Type()) {
-						return false
-					}
-					a.uses[v]++
-				}
-				return false
-			case *ir.CallExpr:
-				var target *ir.Func
-				if sel, ok := v.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR {
-					if name := ir.MethodExprName(sel); name != nil {
-						target = name.Func
-					}
-				} else {
-					target = directTarget(v)
-				}
-				if target != nil && target.Sym().Pkg != nil && target.Sym().Pkg.Path == "sync" && !a.calls[v] {
-					reject(v, "mutex operation outside a balanced critical section")
-				}
-			case *ir.BlockStmt:
-				a.list(v.List)
-			case *ir.ForStmt:
-				a.list(v.Body)
-			case *ir.RangeStmt:
-				a.list(v.Body)
-			case *ir.IfStmt:
-				if x, op := mutexCall(v.Cond); op == "TryLock" || op == "TryRLock" {
-					a.section(x, v.Cond, v.Body, op == "TryRLock")
-				} else {
-					a.list(v.Body)
-				}
-				a.list(v.Else)
-			case *ir.CaseClause:
-				a.list(v.Body)
-			case *ir.CommClause:
-				a.list(v.Body)
-			}
-			return ir.DoChildrenWithHidden(n, func(c ir.Node) bool { return visit(c, n) })
-		}
-		for _, n := range fn.Body {
-			visit(n, nil)
-		}
+		a.inspect(fn)
 	}
+	if !a.valid() {
+		reject(a.bad, a.reason)
+		return
+	}
+	pkg.OwnershipGuards = a.guards
+}
+
+// Recheck every access against the original lock identity. This includes
+// hidden operands and code introduced after the package audit.
+func verifyMutexes(fn *ir.Func, guards map[*ir.Name]*ir.Name) bool {
+	a := newMutexAudit(guards)
+	a.inspect(fn)
+	return a.valid()
+}
+
+// Each recognized section accounts for its own uses. The full walk
+// sees every use, including those outside the section and in helpers.
+func (a *mutexAudit) valid() bool {
 	for x, n := range a.uses {
 		if n != 0 && (mutexType(x.Type()) || a.guards[x] != nil) {
-			reject(x, "mutex or protected variable used outside its critical section")
+			a.fail(x, "mutex or protected variable used outside its critical section")
 		}
 	}
-	return a.guards
+	return a.bad == nil
+}
+
+func (a *mutexAudit) inspect(fn *ir.Func) {
+	a.list(fn.Body)
+	var visit func(ir.Node, ir.Node) bool
+	visit = func(n, parent ir.Node) bool {
+		switch v := n.(type) {
+		case *ir.Name:
+			if v.Op() != ir.ONAME {
+				return false
+			}
+			if a.guards[v] != nil && !guardableValue(v) {
+				a.fail(v, "protected variable no longer has private storage")
+				return false
+			}
+			if mutexType(v.Type()) || !a.startup && guardableValue(v) {
+				if decl, ok := parent.(*ir.Decl); ok && decl.X == v {
+					return false
+				}
+				if as, ok := parent.(*ir.AssignStmt); ok && as.X == v && as.Y == nil && v.Class == ir.PAUTO && mutexType(v.Type()) {
+					return false
+				}
+				a.uses[v]++
+			}
+			return false
+		case *ir.CallExpr:
+			var target *ir.Func
+			if sel, ok := v.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR {
+				if sel.Selection == nil {
+					a.fail(v, "missing method selection")
+					return false
+				}
+				if name := ir.MethodExprName(sel); name != nil {
+					target = name.Func
+				}
+			} else {
+				target = directTarget(v)
+			}
+			if target != nil && target.Sym().Pkg != nil && target.Sym().Pkg.Path == "sync" && !a.calls[v] {
+				a.fail(v, "mutex operation outside a balanced critical section")
+			}
+		case *ir.BlockStmt:
+			a.list(v.List)
+		case *ir.ForStmt:
+			a.list(v.Body)
+		case *ir.RangeStmt:
+			a.list(v.Body)
+		case *ir.IfStmt:
+			if x, op := mutexCall(v.Cond); op == "TryLock" || op == "TryRLock" {
+				a.section(x, v.Cond, v.Body, op == "TryRLock")
+			} else {
+				a.list(v.Body)
+			}
+			a.list(v.Else)
+		case *ir.CaseClause:
+			a.list(v.Body)
+		case *ir.CommClause:
+			a.list(v.Body)
+		}
+		return ir.DoChildrenWithHidden(n, func(c ir.Node) bool { return visit(c, n) })
+	}
+	for _, n := range fn.Body {
+		visit(n, nil)
+	}
 }
 
 func (a *mutexAudit) list(body ir.Nodes) {
@@ -188,47 +253,79 @@ func (a *mutexAudit) section(x *ir.Name, start ir.Node, body ir.Nodes, read bool
 			a.uses[x] -= 2
 			return
 		}
-		if !a.assignment(x, stmt, read) {
-			reject(stmt, "critical section requires nonblocking scalar assignments and matching unlock")
+		if !a.statement(x, stmt, read) {
+			a.fail(stmt, "critical section requires nonblocking scalar operations and matching unlock")
 			return
 		}
 	}
-	reject(start, "missing mutex unlock")
+	a.fail(start, "missing mutex unlock")
 }
 
-func (a *mutexAudit) assignment(lock *ir.Name, n ir.Node, read bool) bool {
-	if len(n.Init()) != 0 {
-		if as, ok := n.(*ir.AssignStmt); !ok || !as.Def || len(n.Init()) != 1 {
+func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {
+	if n == nil || len(n.Init()) != 0 || n.Type() == nil || !scalar(n.Type()) {
+		return false
+	}
+	switch v := n.(type) {
+	case *ir.Name:
+		if v.Class == ir.PEXTERN {
+			return a.access(lock, v)
+		}
+		return (v.Class == ir.PAUTO || v.Class == ir.PPARAM || v.Class == ir.PPARAMOUT) && !v.IsClosureVar() && !v.Addrtaken()
+	case *ir.SelectorExpr, *ir.IndexExpr:
+		// A fixed path to a scalar in a private record cannot
+		// call, trap or hide another access. Protect the whole
+		// record, including overlapping stores and sibling fields.
+		x, ok := ir.OuterValue(n).(*ir.Name)
+		return ok && x.Type().IsStruct() && projectionRange(n, x).root == x && a.access(lock, x)
+	case *ir.BasicLit:
+		return true
+	case *ir.BinaryExpr:
+		if v.RType != nil {
 			return false
 		}
-		decl, ok := n.Init()[0].(*ir.Decl)
-		if !ok || decl.X != n.(*ir.AssignStmt).X {
+		switch v.Op() {
+		case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+		default:
+			if !mutexOp(v.Op()) {
+				return false
+			}
+		}
+		return a.expr(lock, v.X) && a.expr(lock, v.Y)
+	case *ir.LogicalExpr:
+		return a.expr(lock, v.X) && a.expr(lock, v.Y)
+	case *ir.UnaryExpr:
+		return v.Op() == ir.ONOT && a.expr(lock, v.X)
+	}
+	return false
+}
+
+func (a *mutexAudit) statements(lock *ir.Name, body ir.Nodes, read bool) bool {
+	for _, stmt := range body {
+		if !a.statement(lock, stmt, read) {
 			return false
 		}
 	}
-	var expr func(ir.Node) bool
-	expr = func(n ir.Node) bool {
-		if n == nil || len(n.Init()) != 0 || n.Type() == nil || !scalar(n.Type()) {
+	return true
+}
+
+func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
+	if len(n.Init()) != 0 {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok || !as.Def || len(n.Init()) != 1 {
 			return false
 		}
-		switch v := n.(type) {
-		case *ir.Name:
-			if v.Class == ir.PEXTERN {
-				return a.access(lock, v)
-			}
-			return (v.Class == ir.PAUTO || v.Class == ir.PPARAM || v.Class == ir.PPARAMOUT) && !v.IsClosureVar() && !v.Addrtaken()
-		case *ir.SelectorExpr, *ir.IndexExpr:
-			// A fixed path to a scalar in a private record cannot
-			// call, trap or hide another access. Protect the whole
-			// record, including overlapping stores and sibling fields.
-			x, ok := ir.OuterValue(n).(*ir.Name)
-			return ok && x.Type().IsStruct() && projectionRange(n, x).root == x && a.access(lock, x)
-		case *ir.BasicLit:
-			return true
-		case *ir.BinaryExpr:
-			return mutexOp(v.Op()) && expr(v.X) && expr(v.Y)
+		decl, ok := n.Init()[0].(*ir.Decl)
+		if !ok || decl.X != as.X {
+			return false
 		}
-		return false
+	}
+	// A branch rejoins the same critical section only if every path
+	// falls through. In particular, neither arm can release the lock.
+	switch s := n.(type) {
+	case *ir.IfStmt:
+		return a.expr(lock, s.Cond) && a.statements(lock, s.Body, read) && a.statements(lock, s.Else, read)
+	case *ir.BlockStmt:
+		return a.statements(lock, s.List, read)
 	}
 	// A reader can compute a local result but must never store to
 	// shared state. Check the root even for a field or element store.
@@ -239,7 +336,7 @@ func (a *mutexAudit) assignment(lock *ir.Name, n ir.Node, read bool) bool {
 				return false
 			}
 		}
-		return expr(x) && expr(y)
+		return a.expr(lock, x) && a.expr(lock, y)
 	}
 	switch s := n.(type) {
 	case *ir.AssignStmt:
@@ -257,10 +354,12 @@ func (a *mutexAudit) access(lock, x *ir.Name) bool {
 	if a.startup {
 		return true
 	}
-	if prev := a.guards[x]; prev != nil && prev != lock {
+	if a.guards[x] == nil && !a.fixed {
+		a.guards[x] = lock
+	}
+	if a.guards[x] != lock {
 		return false
 	}
-	a.guards[x] = lock
 	a.uses[x]--
 	return true
 }
@@ -273,7 +372,7 @@ func mutexOp(op ir.Op) bool {
 	return false
 }
 
-// Move a deferred unlock to the end of a straight-line tail. The checked
+// Move a deferred unlock to the common exit of a function tail. The checked
 // receiver has a fixed address, so saving a second pointer is unnecessary.
 // Evaluate the return value under the lock. The section audit still has
 // to prove that no intervening assignment can panic or suspend.
@@ -301,7 +400,7 @@ func lowerDeferredUnlock(fn *ir.Func) {
 		}
 		for _, stmt := range tail {
 			switch stmt.(type) {
-			case *ir.AssignStmt, *ir.AssignOpStmt:
+			case *ir.AssignStmt, *ir.AssignOpStmt, *ir.IfStmt, *ir.BlockStmt:
 			default:
 				return
 			}

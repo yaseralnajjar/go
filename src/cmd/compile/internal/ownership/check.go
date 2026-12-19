@@ -655,7 +655,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		effects.verifyLookups(pkg.Funcs)
 		effects.indices.verify(pkg)
 		if checkLocks {
-			pkg.OwnershipGuards = auditMutexes(pkg)
+			auditMutexes(pkg)
 		}
 		if checkAtomics {
 			auditAtomics(pkg)

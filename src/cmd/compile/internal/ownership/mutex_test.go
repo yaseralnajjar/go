@@ -76,6 +76,7 @@ func TestMutexReject(t *testing.T) {
 	const start = `package main
 import "sync"
 var mu,other sync.Mutex
+var rw sync.RWMutex
 var count int
 func add(){count++}
 func use(m *sync.Mutex){m.Lock();m.Unlock()}
@@ -105,6 +106,18 @@ func use(m *sync.Mutex){m.Lock();m.Unlock()}
 		{"discard try", "mu.TryLock()"},
 		{"conditional", "mu.Lock();if count==1{return};mu.Unlock()"},
 		{"trap", "mu.Lock();count/=count;mu.Unlock()"},
+		{"condition trap", "mu.Lock();if count/count>0{count++};mu.Unlock()"},
+		{"short circuit trap", "mu.Lock();if count!=0 && 1/count>0{count++};mu.Unlock()"},
+		{"branch trap", "mu.Lock();if count>0{count++}else{count/=count};mu.Unlock()"},
+		{"branch unlock", "mu.Lock();if count==0{mu.Unlock()};mu.Unlock()"},
+		{"branch suspend", "c:=make(chan int,1);mu.Lock();if count!=0{c<-1};mu.Unlock()"},
+		{"branch call", "mu.Lock();if count==0{add()};mu.Unlock()"},
+		{"branch nested lock", "mu.Lock();if count>0{other.Lock();other.Unlock()};mu.Unlock()"},
+		{"branch panic", "mu.Lock();defer mu.Unlock();if count==0{panic(1)}"},
+		{"branch return", "mu.Lock();if count==0{count++}else{return};mu.Unlock()"},
+		{"try failure", "if mu.TryLock(){count++;mu.Unlock()}else{count++}"},
+		{"reader store", "rw.RLock();if count!=0{count++};rw.RUnlock()"},
+		{"different condition lock", "mu.Lock();count++;mu.Unlock();other.Lock();if count>0{n:=1;n++};other.Unlock()"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -313,4 +326,69 @@ var state row
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+// The winner is scheduling dependent. The counts and the final balance
+// must agree for every order of the workers and for both lock modes.
+func TestMutexConditional(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "quota/quota.go", `package quota
+import "sync"
+var mu sync.RWMutex
+var state struct{ used int; full bool; calls [2]int }
+func Take(n int) {
+ mu.Lock()
+ defer mu.Unlock()
+ if !state.full && n > 0 {
+  if state.used+n <= 64 {
+   state.used+=n
+   state.calls[0]++
+   state.full=state.used==64
+  } else {state.calls[1]++}
+ } else {state.calls[1]++}
+}
+func Count() int {
+ mu.RLock()
+ defer mu.RUnlock()
+ n:=0
+ if state.full {
+  if state.calls[0]==state.used {n=state.calls[1]}
+ } else if state.used>0 {n=state.used}
+ return n
+}
+func Reset() bool {
+ if mu.TryLock() {
+  ok:=false
+  if state.full && state.used==64 {
+   state.used=0
+   state.full=false
+   ok=true
+  }
+  mu.Unlock()
+  return ok
+ }
+ return false
+}
+func Empty() bool {
+ if mu.TryRLock() {
+  empty:=false
+  if !state.full {empty=state.used==0}
+  mu.RUnlock()
+  return empty
+ }
+ return false
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/quota"
+func worker(done chan int) {
+ for range 32 {quota.Take(1)}
+ done<-1
+}
+func main(){
+ done:=make(chan int)
+ for range 8 {go worker(done)}
+ for range 8 {<-done}
+ if quota.Count()==192 && quota.Reset() && quota.Empty(){println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

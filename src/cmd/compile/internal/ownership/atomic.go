@@ -110,6 +110,8 @@ func atomicAddress(call *ir.CallExpr, a ir.Node) *ir.Name {
 // propagates ordinary state access through the entire worker call graph.
 func UsesPackageState(fn *ir.Func) bool {
 	private := false
+	guarded := false
+	guards := typecheck.Target.OwnershipGuards
 	loans := collectTableLoans(fn)
 	published := typecheck.Target.OwnershipPublished
 	verify := len(published) != 0 && !slices.Contains(typecheck.Target.Inits, fn)
@@ -124,6 +126,9 @@ func UsesPackageState(fn *ir.Func) bool {
 			})
 		}
 		if x, ok := n.(*ir.Name); ok {
+			if x.Class == ir.PEXTERN && guards[x] != nil {
+				guarded = true
+			}
 			if x.Op() == ir.ONAME && borrowedTable(x) {
 				if !scalarTableUse(fn, x, parent, grand, outer, true) {
 					reject(x, "package array requires a read-only access")
@@ -143,7 +148,7 @@ func UsesPackageState(fn *ir.Func) bool {
 						reject(n, "package atomic requires a direct integer atomic operation")
 					}
 				case scalar(x.Type()), packageAggregate(x):
-					private = private || !guardableValue(x) || typecheck.Target.OwnershipGuards[x] == nil
+					private = private || !guardableValue(x) || guards[x] == nil
 				}
 			}
 			return false
@@ -152,6 +157,9 @@ func UsesPackageState(fn *ir.Func) bool {
 	}
 	for _, n := range fn.Body {
 		w.visit(n)
+	}
+	if guarded && !slices.Contains(typecheck.Target.Inits, fn) && !verifyMutexes(fn, guards) {
+		reject(fn, "cannot verify mutex protection after lowering")
 	}
 	return private
 }
