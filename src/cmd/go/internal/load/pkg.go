@@ -231,6 +231,7 @@ type PackageInternal struct {
 	LocalPrefix       string              // interpret ./ and ../ imports relative to this prefix
 	ExeName           string              // desired name for temporary executable
 	Ownership         bool                // the driver requires a checked object for this package
+	InheritFlags      bool                // use the checked tool flags inherited from the package under test
 	OwnershipRoots    string              // optional importcfg directive for a checked dependency
 	FuzzInstrument    bool                // package should be instrumented for fuzzing
 	Cover             CoverSetup          // coverage mode and other setup info of -cover is being applied to this package
@@ -3280,6 +3281,13 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 	normalizedRuntime := false
 	all := PackageList(pkgs)
 	for _, p := range all {
+		if cfg.BuildOwnership && p.Internal.InheritFlags {
+			// Matching patterns against the generated name would
+			// discard the flags selected for the package under test.
+			// Only the roots depend on the combined test graph.
+			p.Internal.OwnershipRoots = ""
+			continue
+		}
 		p.Internal.Asmflags = BuildAsmflags.For(ld, p)
 		gc := BuildGcflags.forPackage(ld, p)
 		p.Internal.Gcflags = gc.flags
@@ -3311,8 +3319,10 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 				return
 			}
 			seen[p] = true
-			p.Internal.Ownership = true
-			p.Internal.Gcflags = append(slices.Clip(p.Internal.Gcflags), "-ownership")
+			if !p.Internal.Ownership {
+				p.Internal.Ownership = true
+				p.Internal.Gcflags = append(slices.Clip(p.Internal.Gcflags), "-ownership")
+			}
 			// Internal.Imports also contains implicit toolchain dependencies.
 			for _, dep := range p.Internal.Imports {
 				if dep.Standard && dep.ImportPath == "internal/race" {

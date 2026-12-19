@@ -49,6 +49,24 @@ stderr '^PASS$'
 stderr 'does not support test binary arguments'
 ! stderr '^internal$'
 
+# The generated main and external tests inherit the tested package's
+# tool flags. Rechecking the combined graph must not match the flags
+# against the generated package names or add a second -ownership.
+go test -ownership -n -c -gcflags=-dwarf=false ./cell
+stderr ' -p example.org/checked/cell .* -dwarf=false -ownership '
+stderr ' -p example.org/checked/cell_test .* -dwarf=false -ownership '
+stderr ' -p main .* -dwarf=false -ownership '
+! stderr ' -ownership .*?-ownership '
+go test -ownership -n -c -gcflags=example.org/checked/cell=-dwarf=false ./cell
+stderr ' -p example.org/checked/cell_test .* -dwarf=false -ownership '
+stderr ' -p main .* -dwarf=false -ownership '
+go test -ownership -c -o flags.test -ldflags=-buildid= ./cell
+go tool buildid flags.test
+! stdout '\S'
+go test -ownership -c -o flags.test -ldflags=example.org/checked/cell=-buildid= ./cell
+go tool buildid flags.test
+! stdout '\S'
+
 # The two packages share a dependency and use distinct functions in it.
 go test -ownership -v ./cell ./other
 stdout '^internal$'
