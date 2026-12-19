@@ -125,7 +125,9 @@ func update(s *stats) int {
 }
 ```
 
-The [checker](fieldresult.go) follows direct returns in functions with one pointer parameter and one unnamed pointer result. A function either takes a fixed address or returns the result of another checked getter on the same parameter. The source can be a pointer-free record of at most 128 bytes or a fixed array of supported elements. The result must name a scalar or a small pointer-free aggregate. Indices in the returned address must be constants.
+The [checker](fieldresult.go) follows direct returns in functions with one pointer parameter and one unnamed pointer result. A function can take a fixed address, forward the result of a checked getter on its parameter or select another fixed subobject of that result. The source can be a pointer-free record of at most 128 bytes or a fixed array of supported elements. The result must name a scalar or a small pointer-free aggregate. Indices in the returned address must be constants.
+
+For example, `return &rows(p)[1].B` can borrow a field through a function that returns a pointer to an array inside `p`. The compiler validates the index and field within that array before adding the offset of the array itself. It checks both locations against the caller's layout, including across generic instantiations. Only the final interval is borrowed. A write to a disjoint sibling can proceed. A write to the enclosing row still conflicts. A cycle, an unproven result, a different argument or a dynamic index cannot establish this origin. The [graph tests](fieldresult_internal_test.go) check the two offsets independently and the [release tests](fieldresult_linux_amd64_test.go) follow a deferred reader across replacement and panic.
 
 ```go
 type Row[T any] struct {

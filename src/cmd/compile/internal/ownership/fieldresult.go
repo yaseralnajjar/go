@@ -16,30 +16,50 @@ import (
 // Rebuild the graph after lowering without using any local summaries.
 func fieldResults(pkg *ir.Package, funcs []*ir.Func) map[*ir.Func]uint64 {
 	offsets := make(map[*ir.Func]uint64)
-	callers := make(map[*ir.Func][]*ir.Func)
+	// An edge selects a subobject within another getter's result.
+	// Until the callee is proven its offset is relative to that result.
+	type edge struct {
+		caller *ir.Func
+		result *types.Type
+		suffix uint64
+	}
+	resolve := func(e edge, offset uint64) bool {
+		// Check both the intermediate and final subobjects in the
+		// caller's layout, including at generic shape boundaries.
+		sig := e.caller.Type()
+		base := sig.Param(firstDataParam(e.caller)).Type.Elem()
+		if !validFieldOffset(base, e.result, offset) || !fieldResultLayout(e.caller, offset+e.suffix) {
+			return false
+		}
+		offsets[e.caller] = offset + e.suffix
+		return true
+	}
+	callers := make(map[*ir.Func][]edge)
 	for _, fn := range funcs {
 		p, result := fieldReturn(fn)
 		if p == nil {
 			continue
 		}
-		switch v := result.(type) {
-		case *ir.AddrExpr:
-			if off, ok := fieldResultOffset(v, p); ok {
-				offsets[fn] = off
-			}
-		case *ir.CallExpr:
-			target := directTarget(v)
-			if target == nil || !fieldResultSignature(target) || fieldArgument(v, target) != p {
-				continue
-			}
-			if target.Sym().Pkg == types.LocalPkg || !exportableGetter(target) {
-				callers[target] = append(callers[target], fn)
-				continue
-			}
-			fact := pkg.OwnershipSummaries[target]
-			if target.Sym().Pkg.Direct && fact.Result == fieldResult && validFieldResult(target, fact) {
-				offsets[fn] = fact.FieldOffset
-			}
+		call, suffix, ok := fieldProjection(result, p)
+		if !ok {
+			continue
+		}
+		if call == nil {
+			offsets[fn] = suffix
+			continue
+		}
+		target := directTarget(call)
+		if target == nil || !fieldResultSignature(target) || fieldArgument(call, target) != p {
+			continue
+		}
+		e := edge{fn, call.Type().Elem(), suffix}
+		if target.Sym().Pkg == types.LocalPkg || !exportableGetter(target) {
+			callers[target] = append(callers[target], e)
+			continue
+		}
+		fact := pkg.OwnershipSummaries[target]
+		if target.Sym().Pkg.Direct && fact.Result == fieldResult && validFieldResult(target, fact) {
+			resolve(e, fact.FieldOffset)
 		}
 	}
 	if len(callers) == 0 {
@@ -53,13 +73,10 @@ func fieldResults(pkg *ir.Package, funcs []*ir.Func) map[*ir.Func]uint64 {
 	}
 	for i := 0; i < len(work); i++ {
 		fn := work[i]
-		for _, caller := range callers[fn] {
-			// In particular, check the concrete layout at a shape boundary.
-			if !fieldResultLayout(caller, offsets[fn]) {
-				continue
+		for _, e := range callers[fn] {
+			if resolve(e, offsets[fn]) {
+				work = append(work, e.caller)
 			}
-			offsets[caller] = offsets[fn]
-			work = append(work, caller)
 		}
 	}
 	return offsets
@@ -98,18 +115,34 @@ func fieldReturn(fn *ir.Func) (*ir.Name, ir.Node) {
 	return p, result
 }
 
-// A projected pointer cannot stand in for the containing allocation,
-// even for a field at offset zero.
-func fieldResultOffset(addr *ir.AddrExpr, p *ir.Name) (uint64, bool) {
-	if addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil {
-		return 0, false
+// fieldProjection checks the path from p or the result of a direct
+// call to the returned address. In the latter case compute the suffix
+// relative to the call result. The caller must still prove the edge.
+// Both parts are bounded by verified Go object sizes before addition.
+func fieldProjection(result ir.Node, p *ir.Name) (*ir.CallExpr, uint64, bool) {
+	if call, ok := result.(*ir.CallExpr); ok {
+		return call, 0, true
 	}
-	l := projectionRange(addr.X, nil)
+	addr, ok := result.(*ir.AddrExpr)
+	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil {
+		return nil, 0, false
+	}
+	base := p.Type().Elem()
+	var call *ir.CallExpr
+	path := projectionPath{fromCall: func(x *ir.CallExpr) loan {
+		if !pointer(x.Type()) {
+			return loan{}
+		}
+		call = x
+		base = x.Type().Elem()
+		return loan{root: p, hi: base.Size()}
+	}}
+	l := path.resolve(addr.X)
 	if l.root != p || l.lo < 0 || l.hi-l.lo != addr.X.Type().Size() {
-		return 0, false
+		return nil, 0, false
 	}
 	offset := uint64(l.lo)
-	return offset, validFieldOffset(p.Type().Elem(), addr.X.Type(), offset)
+	return call, offset, validFieldOffset(base, addr.X.Type(), offset)
 }
 
 func fieldResultSignature(fn *ir.Func) bool {

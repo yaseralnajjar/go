@@ -324,31 +324,62 @@ type arrayStep struct {
 }
 
 func projectedRange(n ir.Node, local *ir.Name, step *arrayStep) loan {
+	return projectionPath{local: local, step: step}.resolve(n)
+}
+
+// A pointer base must be a name. Only the field-result analysis can
+// substitute a direct call, after checking its source independently.
+type projectionPath struct {
+	local    *ir.Name
+	step     *arrayStep
+	fromCall func(*ir.CallExpr) loan
+}
+
+func (path projectionPath) deref(base ir.Node) loan {
+	switch x := base.(type) {
+	case *ir.Name:
+		return path.resolve(x)
+	case *ir.CallExpr:
+		if path.fromCall != nil {
+			return path.fromCall(x)
+		}
+	}
+	return loan{}
+}
+
+func (path projectionPath) resolve(n ir.Node) loan {
 	if len(n.Init()) != 0 {
 		return loan{}
 	}
 	switch x := n.(type) {
 	case *ir.Name:
-		if x == local || !x.IsClosureVar() && (pointer(x.Type()) || recordReceiver(x.Type())) {
+		if x == path.local || !x.IsClosureVar() && (pointer(x.Type()) || recordReceiver(x.Type())) {
 			return whole(x)
 		}
 	case *ir.StarExpr:
-		if x.X.Op() == ir.ONAME {
-			return projectedRange(x.X, local, step)
+		if x.Op() == ir.ODEREF {
+			return path.deref(x.X)
 		}
 	case *ir.SelectorExpr:
-		if x.Prealloc != nil || x.Op() != ir.ODOT && !(x.Op() == ir.ODOTPTR && x.X.Op() == ir.ONAME) {
+		if x.Prealloc != nil {
 			break
 		}
-		if l := projectedRange(x.X, local, step); l.root != nil {
+		var l loan
+		switch x.Op() {
+		case ir.ODOT:
+			l = path.resolve(x.X)
+		case ir.ODOTPTR:
+			l = path.deref(x.X)
+		}
+		if l.root != nil {
 			return l.field(x)
 		}
 	case *ir.IndexExpr:
 		if x.Op() != ir.OINDEX || x.RType != nil || len(x.Index.Init()) != 0 {
 			break
 		}
-		if step != nil && x.Index.Op() == ir.ONAME && x.X.Type().IsArray() {
-			array := projectionRange(x.X, local)
+		if step := path.step; step != nil && x.Index.Op() == ir.ONAME && x.X.Type().IsArray() {
+			array := projectionRange(x.X, path.local)
 			if array.root != nil && array.hi-array.lo == x.X.Type().Size() {
 				step.index, step.array = x, array
 				return array.elements(0, 1, x.Type().Size())
@@ -363,7 +394,7 @@ func projectedRange(n ir.Node, local *ir.Name, step *arrayStep) loan {
 			return whole(p).elements(i, i+1, x.Type().Size())
 		}
 		if x.X.Type().IsArray() && i >= 0 && i < x.X.Type().NumElem() {
-			if l := projectedRange(x.X, local, step); l.root != nil {
+			if l := path.resolve(x.X); l.root != nil {
 				return l.elements(i, i+1, x.Type().Size())
 			}
 		}

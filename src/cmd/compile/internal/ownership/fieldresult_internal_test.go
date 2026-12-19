@@ -185,3 +185,75 @@ func TestFieldResultChain(t *testing.T) {
 		t.Fatal("accepted a recursive proof")
 	}
 }
+
+// The imported result addresses a row of three words. Recompute the
+// caller's byte interval from the two indices independently. An invalid
+// inner index must fail even when it would land inside an adjacent row.
+func FuzzFieldResultComposition(f *testing.F) {
+	initReleaseTestTypes()
+	old := types.LocalPkg
+	types.LocalPkg = types.NewPkg("test.composition", "composition")
+	f.Cleanup(func() { types.LocalPkg = old })
+	leaf := types.NewPkg("test.composition.leaf", "leaf")
+	leaf.Direct = true
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	row := types.NewArray(word, 3)
+	matrix := types.NewArray(row, 4)
+	types.CalcSize(matrix)
+	makeFunc := func(pkg *types.Pkg, name string, out *types.Type) *ir.Func {
+		in := types.NewField(pos, pkg.Lookup("p"), types.NewPtr(matrix))
+		result := types.NewField(pos, nil, types.NewPtr(out))
+		return ir.NewFunc(pos, pos, pkg.Lookup(name), types.NewSignature(nil, []*types.Field{in}, []*types.Field{result}))
+	}
+	imported := makeFunc(leaf, "Row", row)
+	caller := makeFunc(types.LocalPkg, "Pick", word)
+	caller.DeclareParams(true)
+	for _, off := range []uint64{0, 8, 24, 72, 96, ^uint64(0)} {
+		for _, i := range []int64{-1, 0, 1, 2, 3} {
+			f.Add(off, i, uint8(0))
+		}
+	}
+	for bit := range 6 {
+		f.Add(uint64(24), int64(2), uint8(1)<<bit)
+	}
+	f.Fuzz(func(t *testing.T, off uint64, i int64, flags uint8) {
+		p := caller.Dcl[0]
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, imported.Nname, ir.Nodes{p})
+		call.SetType(imported.Type().Result(0).Type)
+		star := ir.NewStarExpr(pos, call)
+		star.SetType(row)
+		idx := ir.NewIndexExpr(pos, star, ir.NewInt(pos, i))
+		idx.SetType(word)
+		idx.SetTypecheck(1)
+		addr := ir.NewAddrExpr(pos, idx)
+		addr.SetType(caller.Type().Result(0).Type)
+		caller.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{addr})}
+		hidden := ir.Nodes{ir.NewReturnStmt(pos, nil)}
+		if flags&1 != 0 {
+			call.SetInit(hidden)
+		}
+		if flags&2 != 0 {
+			star.SetInit(hidden)
+		}
+		if flags&4 != 0 {
+			idx.SetInit(hidden)
+		}
+		if flags&8 != 0 {
+			idx.RType = p
+		}
+		if flags&16 != 0 {
+			call.RType = p
+		}
+		if flags&32 != 0 {
+			addr.SetInit(hidden)
+		}
+		facts := map[*ir.Func]ir.OwnershipSummary{imported: {Result: fieldResult, FieldOffset: off}, caller: {Result: fieldResult, FieldOffset: 0}}
+		fields := fieldResults(&ir.Package{OwnershipSummaries: facts}, []*ir.Func{caller})
+		got, ok := fields[caller]
+		want := flags&63 == 0 && off%24 == 0 && off < 96 && i >= 0 && i < 3
+		if ok != want || ok && got != off+uint64(i)*8 {
+			t.Fatalf("offset %d index %d flags %02x: got (%d, %v), want valid %v", off, i, flags, got, ok, want)
+		}
+	})
+}

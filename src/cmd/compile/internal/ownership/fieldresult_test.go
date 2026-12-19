@@ -15,6 +15,7 @@ func New(n int)*Row{p:=new(Row);p.N=n;p.Values[1].A=n;return p}
 func Tail(p *Row)*int{return &p.Values[1].A}
 func First(p *Row)*int{return &p.N}
 func PairAt(p *Row)*Pair{return &p.Values[1]}
+func Values(p *Row)*[2]Pair{return &p.Values}
 func Element(p *[3]int)*int{return &p[2]}
 func Add(a,b *int){*a+=*b}
 `
@@ -108,6 +109,11 @@ func main(){p:=leaf.New(40);println(run(p))}`)
 // a wrapper as well as escape through a container or a call.
 func TestFieldResultLifetime(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body string }{
+		{"composed replacement", "func pick(p *leaf.Row)*int{return &leaf.PairAt(p).B}", "q:=pick(p);p=leaf.New(0);println(*q+p.N)"},
+		{"composed dynamic", "func pick(p *leaf.Row)*int{return &leaf.Values(p)[p.N].B}", "println(*pick(p))"},
+		{"composed temporary", "func pick(p *leaf.Row)*int{return &leaf.PairAt(leaf.New(42)).A}", "println(*pick(p))"},
+		{"composed escape", "func pick(p *leaf.Row)*int{return &leaf.PairAt(p).B}", "q:=pick(p);c:=make(chan *int,1);c<-q"},
+		{"composed side effect", "func part(p *leaf.Row)*leaf.Pair{p.N++;return &p.Values[1]};func pick(p *leaf.Row)*int{return &part(p).A}", "println(*pick(p))"},
 		{"borrowed return", "func leak(p *leaf.Row)*int{q:=leaf.Tail(p);return q}", "q:=leak(p);println(*q)"},
 		{"fresh return", "func leak(p *leaf.Row)*int{r:=leaf.New(40);return leaf.First(r)}", "q:=leak(p);println(*q)"},
 		{"wrapper escape", "func leak(p *leaf.Row)*int{return leaf.Tail(p)}", "q:=leak(p);c:=make(chan *int,1);c<-q"},
@@ -202,6 +208,9 @@ func Tail(p *leaf.Row) *int { return inside(p) }
 func inside(p *leaf.Row) *int { return leaf.Tail(p) }
 func First(p *leaf.Row) *int { return leaf.First(p) }
 func Pair(p *leaf.Row) *leaf.Pair { return leaf.PairAt(p) }
+func Element(p *leaf.Row) *leaf.Pair { return &leaf.Values(p)[1] }
+func Left(p *leaf.Row) *int { return &Element(p).A }
+func Right(p *leaf.Row) *int { return &leaf.PairAt(p).B }
 func Last(p *[3]int) *int { return leaf.Element(p) }
 `
 	const main = `package main
@@ -212,6 +221,7 @@ import (
 
 func forward(p *leaf.Row) *int { return step(p) }
 func step(p *leaf.Row) *int { return middle.Tail(p) }
+func composed(p *leaf.Row) *int { return &(*middle.Element(p)).B }
 func touch(p *leaf.Row) int { p.Values[1].A++; return 2 }
 func add(p *int, n int) { *p+=n }
 func sum(a,b *int) int { return *a+*b }
@@ -222,6 +232,13 @@ func run(p *leaf.Row) int {
 		name, body string
 		reject     bool
 	}{
+		{"array then field", "q:=middle.Left(p);p.Values[1].B=2;return *q+p.Values[1].B", false},
+		{"independent fields", "p.Values[1].B=2;leaf.Add(composed(p),middle.Left(p));return *middle.Right(p)", false},
+		{"sibling across calls", "q:=middle.Right(p);*middle.Left(p)+=2;*q=2;return p.Values[1].A", false},
+		{"composed overlap", "leaf.Add(composed(p),middle.Right(p));return 42", true},
+		{"composed local write", "q:=composed(p);p.Values[1].B++;return *q", true},
+		{"composed parent", "q:=middle.Element(p);*middle.Right(p)++;return q.A", true},
+		{"composed deferred", "defer leaf.Add(middle.Left(p),leaf.Tail(p));return 42", true},
 		{"two fields", "p.N=2;leaf.Add(forward(p),middle.First(p));return p.Values[1].A", false},
 		{"same shared field", "p.Values[1].A=21;return sum(forward(p),leaf.Tail(p))", false},
 		{"overlap via forwarding", "leaf.Add(forward(p),middle.Tail(p));return 42", true},
