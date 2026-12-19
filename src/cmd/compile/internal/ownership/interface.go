@@ -356,17 +356,19 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 	if base.Sym() == nil || base.HasShape() || base.IsFullyInstantiated() {
 		return nil
 	}
-	staticAddr := func(x ir.Node, sym *obj.LSym) bool {
-		p, ok := x.(*ir.AddrExpr)
-		if !ok || p.Op() != ir.OADDR || len(p.Init()) != 0 {
-			return false
-		}
-		v, ok := p.X.(*ir.LinksymOffsetExpr)
-		return ok && v.Offset_ == 0 && v.Linksym == sym && len(v.Init()) == 0
-	}
 	if !staticAddr(conv.TypeWord, reflectdata.ITabLsym(t, iface)) ||
 		!staticAddr(conv.SrcRType, reflectdata.TypeLinksym(t)) {
 		return nil
 	}
 	return conv.X
+}
+
+// staticAddr checks a compiler-supplied symbol address with no extra evaluation.
+func staticAddr(x ir.Node, sym *obj.LSym) bool {
+	p, ok := x.(*ir.AddrExpr)
+	if !ok || p.Op() != ir.OADDR || len(p.Init()) != 0 {
+		return false
+	}
+	v, ok := p.X.(*ir.LinksymOffsetExpr)
+	return ok && v.Offset_ == 0 && v.Linksym == sym && len(v.Init()) == 0
 }

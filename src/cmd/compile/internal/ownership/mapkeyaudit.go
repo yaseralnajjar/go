@@ -116,9 +116,9 @@ func checkLocalKeys(fn *ir.Func, names []*ir.Name, moved ir.NameSet) bool {
 }
 
 // Project the cleanup stack onto tables and their identity owners. A
-// table requires all retained owners on entry and must be released before
-// any of them. Only the generated clear discharges a table. All keys in
-// the function share one control-flow graph.
+// table nested inside a key's lifetime needs no per-entry proof. For
+// the opposite order, check that the entry ends before the key. Only
+// the generated clear discharges the table itself.
 func verifyKeyLifetimes(fn *ir.Func, tables map[*ir.Name]*ir.OwnershipMapKeys, moved ir.NameSet) string {
 	var oracle ir.ReassignOracle
 	oracle.Init(fn)
@@ -167,7 +167,7 @@ func verifyKeyLifetimes(fn *ir.Func, tables map[*ir.Name]*ir.OwnershipMapKeys, m
 		}
 		return false
 	}
-	return verifyObligations(g.forward, entry, "missing release of a local pointer key or map", func(point *flowPoint, top **ir.Name) string {
+	problem := verifyObligations(g.forward, entry, "missing release of a local pointer key or map", func(point *flowPoint, top **ir.Name) string {
 		for _, u := range point.uses {
 			if !live(*top, u.root) {
 				return "map or local pointer key used outside its lifetime"
@@ -178,13 +178,6 @@ func verifyKeyLifetimes(fn *ir.Func, tables map[*ir.Name]*ir.OwnershipMapKeys, m
 		if _, tracked := g.uses[x]; tracked {
 			if _, seen := parent[x]; seen || n != x.Defn {
 				return "invalid definition of a local pointer key or map"
-			}
-			if keys := tables[x]; keys != nil {
-				for p, retained := range keys.Uses {
-					if retained && !live(*top, p) {
-						return "local pointer key must outlive its map (declare the owner before " + x.Sym().Name + ")"
-					}
-				}
 			}
 			parent[x] = *top
 			*top = x
@@ -218,4 +211,15 @@ func verifyKeyLifetimes(fn *ir.Func, tables map[*ir.Name]*ir.OwnershipMapKeys, m
 		}
 		return ""
 	})
+	if problem != "" {
+		return problem
+	}
+	for m, keys := range tables {
+		for p, retained := range keys.Uses {
+			if retained && !live(parent[m], p) && !keyRemoved(g, m, p) {
+				return "local pointer key must outlive its map or be removed before release"
+			}
+		}
+	}
+	return ""
 }

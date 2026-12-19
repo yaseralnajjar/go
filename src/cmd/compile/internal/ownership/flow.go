@@ -176,8 +176,9 @@ func (p *flowPoint) accessedPlace(x *ir.Name, parent ir.Node) loan {
 	return l
 }
 
-// Length sees only the number of entries. It cannot invalidate an
-// outstanding loan or access the borrowed payload.
+// Length cannot access a borrowed payload. A lookup in an identity
+// map only copies a value and cannot retain its key. A lookup in a
+// map of pointers can expose the payload and must remain visible.
 func (p *flowPoint) accessesTable(table *ir.Name) bool {
 	for _, u := range p.uses {
 		if u.root == table && !u.read {
@@ -224,6 +225,9 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 			if parent != nil && parent.Op() == ir.OLEN && x.Type().IsMap() {
 				use.read = true
 			}
+			if idx, ok := parent.(*ir.IndexExpr); ok && g.forward != nil && idx.Op() == ir.OINDEXMAP && idx.X == x && identityMap(x.Type()) {
+				use.read = mapLookup(idx, grand)
+			}
 			if g.forward == nil {
 				use.call = readCall(x, parent)
 				if use.call != nil && g.calls != nil {
@@ -254,6 +258,23 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 		}
 	}
 	return g.walk.children(n)
+}
+
+// A lookup reads a copy. Check the enclosing assignment as well as
+// the frontend mark so a rewritten store cannot masquerade as a read.
+func mapLookup(idx *ir.IndexExpr, parent ir.Node) bool {
+	if idx.Assigned {
+		return false
+	}
+	switch n := parent.(type) {
+	case *ir.AssignStmt:
+		return n.X != idx
+	case *ir.AssignOpStmt:
+		return n.X != idx
+	case *ir.AssignListStmt:
+		return !slices.Contains(n.Lhs, ir.Node(idx))
+	}
+	return true
 }
 
 // A scalar load cannot extend the lifetime of an alias. Classify
