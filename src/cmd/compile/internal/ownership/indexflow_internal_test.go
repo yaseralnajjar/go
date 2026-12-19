@@ -114,10 +114,31 @@ func FuzzArrayIndexFlow(f *testing.F) {
 			return at
 		}
 		mirrorHead, mirrorExit := reflected(), reflected()
+		// At the same program points the value can fit the array
+		// without being constant enough to replace a slice endpoint.
+		buf := local("buf", types.NewSlice(word))
+		window := func() *ir.SliceExpr {
+			v := ir.NewSliceExpr(pos, ir.OSLICE, buf, nil, i, nil)
+			v.SetType(buf.Type())
+			return v
+		}
+		headView, exitView := window(), window()
 		choose := ir.NewIfStmt(pos, flag, ir.Nodes{operation(left)}, ir.Nodes{operation(right)})
-		loop := ir.NewForStmt(pos, nil, flag, nil, ir.Nodes{assign(before, indexInt(1)), assign(mirrorHead, indexInt(1)), choose}, false)
-		fn.Body = ir.Nodes{initI, initJ, loop, operation(post), assign(after, indexInt(2)), assign(mirrorExit, indexInt(2)), assign(i, indexInt(3))}
+		loop := ir.NewForStmt(pos, nil, flag, nil, ir.Nodes{assign(before, indexInt(1)), assign(mirrorHead, indexInt(1)), assign(buf, headView), choose}, false)
+		fn.Body = ir.Nodes{initI, initJ, loop, operation(post), assign(after, indexInt(2)), assign(mirrorExit, indexInt(2)), assign(buf, exitView), assign(i, indexInt(3))}
 		resolveIndexNames(fn)
+		checkView := func(view *ir.SliceExpr, want int64) {
+			if view.Bounded() {
+				t.Fatal("a constant endpoint cannot prove the slice capacity")
+			}
+			if view.High != i && (!ir.IsConst(view.High, constant.Int) || ir.Int64Val(view.High) != want) {
+				t.Fatalf("endpoint %v excludes reachable value %d (states %v)", view.High, want, reachable)
+			}
+		}
+		for _, v := range reachable {
+			checkView(headView, v.i)
+			checkView(exitView, step(v, post).i)
+		}
 		if mirrorHead.Bounded() != head || mirrorExit.Bounded() != exit {
 			t.Fatalf("reflected index: start %v, reachable %v: got %t/%t want %t/%t", initial, reachable, mirrorHead.Bounded(), mirrorExit.Bounded(), head, exit)
 		}
@@ -207,7 +228,7 @@ func TestArrayIndexEffects(t *testing.T) {
 	word := types.Types[types.TINT]
 	array := types.NewArray(word, 2)
 	types.CalcSize(array)
-	for _, kind := range []string{"select", "range", "initializer", "goto", "shared", "address", "capture", "length", "last store", "last invalid"} {
+	for _, kind := range []string{"unchanged", "select", "range", "initializer", "goto", "shared", "address", "capture", "length", "last store", "last invalid"} {
 		t.Run(kind, func(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), types.NewSignature(nil, nil, nil))
 			x := ir.NewNameAt(pos, pkg.Lookup("x"), array)
@@ -219,6 +240,10 @@ func TestArrayIndexEffects(t *testing.T) {
 			at.SetType(word)
 			store := ir.NewAssignStmt(pos, at, indexInt(9))
 			bad := ir.NewAssignStmt(pos, i, indexInt(2))
+			buf := ir.NewNameAt(pos, pkg.Lookup("buf"), types.NewSlice(word))
+			buf.Class, buf.Curfn = ir.PAUTO, fn
+			view := ir.NewSliceExpr(pos, ir.OSLICE, buf, nil, i, nil)
+			view.SetType(buf.Type())
 			fn.Body = ir.Nodes{init}
 			switch kind {
 			case "select":
@@ -237,7 +262,7 @@ func TestArrayIndexEffects(t *testing.T) {
 			case "goto":
 				fn.Body.Append(ir.NewBranchStmt(pos, ir.OGOTO, pkg.Lookup("L")))
 			case "shared":
-				fn.Body.Append(ir.NewAssignStmt(pos, at, indexInt(3)), bad)
+				fn.Body.Append(ir.NewAssignStmt(pos, at, indexInt(3)), ir.NewAssignStmt(pos, buf, view), bad)
 			case "address":
 				i.SetAddrtaken(true)
 			case "capture":
@@ -258,9 +283,16 @@ func TestArrayIndexEffects(t *testing.T) {
 				}
 				fn.Body.Append(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{i, i}, ir.Nodes{a, b}))
 			}
-			fn.Body.Append(store, ir.NewAssignStmt(pos, i, indexInt(3)))
+			fn.Body.Append(store, ir.NewAssignStmt(pos, buf, view), ir.NewAssignStmt(pos, i, indexInt(3)))
 			resolveIndexNames(fn)
-			if want := kind == "last store"; at.Bounded() != want || at.Index != i {
+			if kind == "unchanged" {
+				if bound(view.High, -1) != 1 || view.Bounded() {
+					t.Error("expected an exact endpoint with an independent capacity check")
+				}
+			} else if view.High != i || view.Bounded() {
+				t.Error("an unproven endpoint was folded or marked in bounds")
+			}
+			if want := kind == "last store" || kind == "unchanged"; at.Bounded() != want || at.Index != i {
 				t.Errorf("got bounded=%t, want %t, index retained=%t", at.Bounded(), want, at.Index == i)
 			}
 		})

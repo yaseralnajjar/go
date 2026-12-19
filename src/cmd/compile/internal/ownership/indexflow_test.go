@@ -79,3 +79,26 @@ func main(){run(-1)}
 		})
 	}
 }
+
+func TestSliceEndpointFlow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"before store", "hi:=2;v:=p[1:hi];hi=3;return len(v)==1&&v[0]==2&&hi==3"},
+		{"all endpoints", "lo,hi,limit:=1,2,3;v:=p[lo:hi:limit];lo,hi,limit=0,0,0;return len(v)==1&&v[0]==2&&cap(v)==2"},
+		{"equal paths", "hi:=2;if n>0{hi=2};v:=p[:hi];hi=1;return len(v)==2&&hi==1"},
+		{"different paths", "hi:=2;if n>0{hi=1};return len(p[:hi])==hi"},
+		{"swap", "i,j:=1,2;i,j=j,i;return len(p[:i])==2&&len(p[:j])==1"},
+		{"backedge", "hi:=1;sum:=0;for range 4{sum+=len(p[:hi]);hi=3-hi};return sum==6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func run(n int)bool{
+	defer func(){recover()}()
+	p:=[]byte{1,2,3}
+	`+tc.body+`
+}
+func main(){if run(-1)&&run(1){println("ok")}}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}

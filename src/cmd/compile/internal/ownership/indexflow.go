@@ -15,21 +15,29 @@ import (
 // commits. Prove a bound at that point, without changing the expression
 // or using the value to distinguish two possibly overlapping borrows.
 type indexFlow struct {
-	points  map[*ir.IndexExpr]*flowPoint
-	blocked map[*ir.Name]bool
+	points    map[*ir.IndexExpr]*flowPoint
+	endpoints map[*ir.SliceExpr]*flowPoint
+	blocked   map[*ir.Name]bool
+}
+
+// A shared node needs a proof at every occurrence. Drop it from the
+// candidates when a second occurrence prevents a unique evaluation point.
+func recordIndexPoint[T comparable](points map[T]*flowPoint, n T, p *flowPoint) {
+	if prev, ok := points[n]; ok {
+		if prev != nil {
+			delete(points, n)
+		} else {
+			points[n] = p
+		}
+	}
 }
 
 func (f *indexFlow) record(n ir.Node, p *flowPoint, stmt ir.Node) {
 	switch v := n.(type) {
 	case *ir.IndexExpr:
-		if prev, ok := f.points[v]; ok {
-			if prev != nil {
-				// A shared node must have a proof for every occurrence.
-				delete(f.points, v)
-			} else {
-				f.points[v] = p
-			}
-		}
+		recordIndexPoint(f.points, v, p)
+	case *ir.SliceExpr:
+		recordIndexPoint(f.endpoints, v, p)
 	case *ir.ClosureExpr:
 		for _, x := range v.Func.ClosureVars {
 			f.blocked[x.Canonical()] = true
@@ -68,10 +76,10 @@ func indexWrites(n ir.Node, visit func(*ir.Name)) {
 	}
 }
 
-func boundLocalIndices(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint) {
+func boundLocalIndices(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, endpoints map[*ir.SliceExpr]*flowPoint) {
 	g := newForwardGraph()
 	f := g.forward
-	indices := &indexFlow{points: points, blocked: make(map[*ir.Name]bool)}
+	indices := &indexFlow{points: points, endpoints: endpoints, blocked: make(map[*ir.Name]bool)}
 	f.indices = indices
 	entry := g.list(fn.Body, nil, flowTargets{})
 	if !g.valid || entry == nil {
@@ -162,12 +170,31 @@ func (at indexPositions) before(p *flowPoint, x *ir.Name) *flowPoint {
 	return writes[i-1]
 }
 
-// A requirement asks whether x is in [0, length) on entry to a point.
-// All accesses to arrays of the same length can share this proof.
+// Array indices need only be in [0, length). A slice endpoint can
+// affect the resulting view, so replacing it requires an exact value.
+type indexGoal struct {
+	length  int64
+	literal *ir.BasicLit
+}
+
+// A literal at the declaration is a candidate, not a proof. Every
+// reaching assignment must produce that value at the slice expression.
+func endpointLiteral(n ir.Node) *ir.BasicLit {
+	x, ok := n.(*ir.Name)
+	if !ok || x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() || !x.Type().IsInteger() {
+		return nil
+	}
+	lit, ok := indexAssignment(x.Defn, x).(*ir.BasicLit)
+	if !ok || len(lit.Init()) != 0 || !types.Identical(lit.Type(), x.Type()) || bound(lit, -1) < 0 {
+		return nil
+	}
+	return lit
+}
+
 type indexNeed struct {
 	before *flowPoint
 	x      *ir.Name
-	length int64
+	goal   indexGoal
 }
 
 type indexProof struct {
@@ -181,16 +208,16 @@ type indexProof struct {
 // Propagate failures to all dependent uses before marking any access.
 func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 	var positions indexPositions
-	need := func(p *flowPoint, x *ir.Name, length int64) indexNeed {
+	need := func(p *flowPoint, x *ir.Name, goal indexGoal) indexNeed {
 		// Directly after a write or at a join there is no point to
 		// skip. Build the block index only for longer paths.
 		if p == entry || len(p.pred) != 1 || writesIndex(flow.stmt[p.pred[0]], x, nil) {
-			return indexNeed{p, x, length}
+			return indexNeed{p, x, goal}
 		}
 		if positions == nil {
 			positions = flow.indexPositions(entry)
 		}
-		return indexNeed{positions.before(p, x), x, length}
+		return indexNeed{positions.before(p, x), x, goal}
 	}
 	proofs := make(map[indexNeed]*indexProof)
 	var work []indexNeed
@@ -205,11 +232,28 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 	}
 	access := func(at *ir.IndexExpr, p *flowPoint) indexNeed {
 		length := at.X.Type().NumElem()
-		return need(p, indexOperand(at.Index, length), length)
+		return need(p, indexOperand(at.Index, length), indexGoal{length: length})
 	}
 	for at, p := range f.points {
 		if p != nil {
 			require(access(at, p))
+		}
+	}
+	type endpoint struct {
+		slot  *ir.Node
+		lit   *ir.BasicLit
+		proof *indexProof
+	}
+	var endpoints []endpoint
+	for at, p := range f.endpoints {
+		if p == nil {
+			continue
+		}
+		for _, slot := range []*ir.Node{&at.Low, &at.High, &at.Max} {
+			if lit := endpointLiteral(*slot); lit != nil {
+				q := need(p, (*slot).(*ir.Name), indexGoal{literal: lit})
+				endpoints = append(endpoints, endpoint{slot, lit, require(q)})
+			}
 		}
 	}
 	var failed []*indexProof
@@ -230,13 +274,13 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 			continue
 		}
 		for _, prev := range p.pred {
-			source, ok := indexSource(flow.stmt[prev], x, q.length)
+			source, ok := q.goal.source(flow.stmt[prev], x)
 			if !ok {
 				fail(proof)
 				break
 			}
 			if source != nil {
-				parent := require(need(prev, source, q.length))
+				parent := require(need(prev, source, q.goal))
 				parent.users = append(parent.users, proof)
 			}
 		}
@@ -253,11 +297,17 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 			at.SetBounded(true)
 		}
 	}
+	for _, e := range endpoints {
+		if !e.proof.failed {
+			x := *e.slot
+			*e.slot = ir.NewBasicLit(x.Pos(), x.Type(), e.lit.Val())
+		}
+	}
 }
 
 // Return the name whose incoming bound suffices for x after n.
 // A nil name with ok means the assignment establishes the bound itself.
-func indexSource(n ir.Node, x *ir.Name, length int64) (*ir.Name, bool) {
+func (g indexGoal) source(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	if !writesIndex(n, x, nil) {
 		return x, true
 	}
@@ -265,10 +315,16 @@ func indexSource(n ir.Node, x *ir.Name, length int64) (*ir.Name, bool) {
 	if rhs == nil || len(rhs.Init()) != 0 || !types.Identical(rhs.Type(), x.Type()) {
 		return nil, false
 	}
-	if indexFits(rhs, length) {
+	if g.literal != nil {
+		if source, ok := rhs.(*ir.Name); ok {
+			return source, true
+		}
+		return nil, bound(rhs, -1) == bound(g.literal, -1)
+	}
+	if indexFits(rhs, g.length) {
 		return nil, true
 	}
-	source := indexOperand(rhs, length)
+	source := indexOperand(rhs, g.length)
 	return source, source != nil
 }
 

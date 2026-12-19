@@ -38,6 +38,14 @@ func testBuilder(t *testing.T, pkg, typ string) {
 		{"nested length", `b.WriteString("abcd");b.WriteByte(byte(b.Len()));s:=b.String();if s=="abcd\x04"{println("ok")}`},
 		{"repeated writes", `for range 4096{b.WriteString("abc")};if b.Len()==12288{println("ok")}`},
 		{"empty writes", `p:=[]byte{};n,e:=b.Write(p);m,f:=b.WriteString("");if n==0&&m==0&&e==nil&&f==nil&&b.Len()==0{println("ok")}`},
+		{"reassign", `n,e:=b.WriteString("ab");if e!=nil||n!=2{return};n,e=b.WriteRune('π');if e==nil&&n==2&&b.Len()==4{println("ok")}`},
+		{"declared", `var n int;var e error;n,e=b.WriteRune(-1);if e==nil&&n==3&&b.Len()==3{println("ok")}`},
+		{"mixed error", `e:=b.WriteByte('a');if e!=nil{return};n,e:=b.WriteString("bc");if n==2&&e==nil&&b.Len()==3{println("ok")}`},
+		{"mixed count", `n:=2;p:=[]byte{1,2,3};n,e:=b.Write(p[1:n]);if e==nil&&n==1&&b.Len()==1{println("ok")}`},
+		{"byte reassign", `e:=b.WriteByte('a');if e!=nil{return};e=b.WriteByte('b');if e==nil&&b.Len()==2{println("ok")}`},
+		{"discard writes", `_,_=b.WriteRune('π');_=b.WriteByte(1);if b.Len()==3{println("ok")}`},
+		{"if reassign", `var e error;for range 8{if _,e=b.WriteString("abc");e!=nil{return}};if b.Len()==24{println("ok")}`},
+		{"loop count", `n:=0;for range 8{if n,_=b.WriteString("abc");n!=3{return}};if n==3&&b.Len()==24{println("ok")}`},
 		{"copy input", `p:=[]byte{1,2,3};b.Write(p);p[0]=9;v:=b.String();if v=="\x01\x02\x03"{println("ok")}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,6 +88,10 @@ func testBuilderReject(t *testing.T, pkg, typ string) {
 		{"alias", `p:=&b;p.WriteByte(1)`},
 		{"address", `p:=&b;if p==&b{println("same")}`},
 		{"capture", `f:=func()int{return b.Len()};println(f())`},
+		{"indexed count", `var a [8]int;a[b.Len()],_=b.WriteRune('a')`},
+		{"field count", `var s struct{N int};s.N,_=b.WriteRune('a')`},
+		{"indirect count", `n:=0;p:=&n;*p,_=b.WriteRune('a')`},
+		{"boxed error", `var v any;v=b.WriteByte(1);println(v==nil)`},
 		{"nil pointer", `var p *accumulator;println(p.String())`},
 		{"defer", `defer b.WriteByte(1)`},
 		{"worker", `go b.WriteString("more")`},
@@ -168,4 +180,23 @@ func main(){
 	if x==y&&x=="row�π"{println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+// A failing source expression must leave both the receiver and the
+// destination count unmodified. The defer observes the old count.
+func TestBuilderWriteRecovery(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func run(i int) {
+	var b bytes.Buffer
+	n,err:=b.WriteString("abc")
+	if err!=nil || n!=3 {return}
+	defer func(){if recover()!=nil && n==3 {println("recovered")}}()
+	p:=[]byte{65,66}
+	n,err=b.Write(p[:i])
+	if err==nil && n==1 && b.Len()==4 {println("ok")}
+}
+func main(){run(-1);run(1);run(3)}`)
+	checkProfiles(t, dir, "recovered\nok\nrecovered\n")
 }

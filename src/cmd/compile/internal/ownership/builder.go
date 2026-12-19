@@ -300,7 +300,7 @@ func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls build
 				return typecheck.Conv(b, types.Types[types.TSTRING])
 			case ir.OAPPEND, ir.OCALLFUNC:
 				if len(v.Args) != 2 || statementSlot(parent, n) == nil {
-					reject(n, "builder write requires a standalone statement")
+					reject(n, "builder write requires a statement or assignment to private local results")
 					return n
 				}
 				arg := child(v.Args[1])
@@ -334,13 +334,10 @@ func builderResults(fn *ir.Func, stmt ir.Node, plans map[*ir.Func]builderPlan, s
 	var lhs ir.Nodes
 	switch as := stmt.(type) {
 	case *ir.AssignStmt:
-		if !as.Def {
-			return nil
-		}
 		call, _ = as.Y.(*ir.CallExpr)
 		lhs = ir.Nodes{as.X}
 	case *ir.AssignListStmt:
-		if as.Op() != ir.OAS2 || !as.Def || len(as.Rhs) != 2 || len(as.Lhs) != 2 {
+		if as.Op() != ir.OAS2 || len(as.Rhs) != 2 || len(as.Lhs) != 2 {
 			return nil
 		}
 		inner := resultCallInit(as.Rhs[0])
@@ -367,8 +364,11 @@ func builderResults(fn *ir.Func, stmt ir.Node, plans map[*ir.Func]builderPlan, s
 	if b == nil {
 		return nil
 	}
-	var fresh []*ir.Name
-	for _, v := range lhs {
+	// Plain local destinations have no address computation to evaluate
+	// before the call. Preserve existing bindings in mixed declarations
+	// and commit all results only after the write succeeds.
+	decls := stmt.Init()
+	for i, v := range lhs {
 		x, ok := v.(*ir.Name)
 		if !ok {
 			return nil
@@ -376,19 +376,24 @@ func builderResults(fn *ir.Func, stmt ir.Node, plans map[*ir.Func]builderPlan, s
 		if ir.IsBlank(x) {
 			continue
 		}
-		if x.Class != ir.PAUTO || x.Curfn != fn || x.Defn != stmt || x.Addrtaken() || x.IsClosureVar() {
+		if x.Class != ir.PAUTO || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() ||
+			!types.Identical(x.Type(), call.Fun.Type().Result(i).Type) {
 			return nil
 		}
-		fresh = append(fresh, x)
+		if x.Defn != stmt {
+			continue
+		}
+		if len(decls) == 0 {
+			return nil
+		}
+		d, ok := decls[0].(*ir.Decl)
+		if !ok || d.X != x || len(d.Init()) != 0 {
+			return nil
+		}
+		decls = decls[1:]
 	}
-	if len(fresh) != len(stmt.Init()) {
+	if len(decls) != 0 {
 		return nil
-	}
-	for i, init := range stmt.Init() {
-		d, ok := init.(*ir.Decl)
-		if !ok || d.X != fresh[i] || len(d.Init()) != 0 {
-			return nil
-		}
 	}
 	pos := stmt.Pos()
 	var out ir.Nodes
@@ -408,9 +413,11 @@ func builderResults(fn *ir.Func, stmt ir.Node, plans map[*ir.Func]builderPlan, s
 			rhs = ir.NewBinaryExpr(pos, ir.OSUB, ir.NewUnaryExpr(pos, ir.OLEN, b), before)
 		}
 		as := ir.NewAssignStmt(pos, x, rhs)
-		as.Def = true
-		x.Defn = as
-		as.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, x))
+		if x.Defn == stmt {
+			as.Def = true
+			x.Defn = as
+			as.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, x))
+		}
 		out.Append(typecheck.Stmt(as))
 	}
 	return out

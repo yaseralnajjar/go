@@ -34,6 +34,7 @@ func resolveIndexNames(fn *ir.Func) {
 	oracle := indexOracle(fn)
 	indices := make(map[*ir.IndexExpr]ir.Node)
 	var dynamic map[*ir.IndexExpr]*flowPoint
+	var endpoints map[*ir.SliceExpr]*flowPoint
 	// The proof for a reflected subscript must use the original
 	// operand at the access, even when its definition is immutable.
 	checkDynamic := func(at *ir.IndexExpr, v ir.Node) {
@@ -52,6 +53,15 @@ func resolveIndexNames(fn *ir.Func) {
 			return
 		}
 		facts.recordDefinition(fn, n, oracle)
+		if s, ok := n.(*ir.SliceExpr); ok && len(s.Init()) == 0 {
+			if endpointLiteral(s.Low) != nil || endpointLiteral(s.High) != nil || endpointLiteral(s.Max) != nil {
+				if endpoints == nil {
+					endpoints = make(map[*ir.SliceExpr]*flowPoint)
+				}
+				endpoints[s] = nil
+			}
+			return
+		}
 		at, ok := n.(*ir.IndexExpr)
 		if !ok || at.Op() != ir.OINDEX || at.RType != nil || len(at.Init()) != 0 {
 			return
@@ -88,8 +98,8 @@ func resolveIndexNames(fn *ir.Func) {
 			checkDynamic(at, v)
 		}
 	})
-	if len(dynamic) != 0 {
-		boundLocalIndices(fn, dynamic)
+	if len(dynamic) != 0 || len(endpoints) != 0 {
+		boundLocalIndices(fn, dynamic, endpoints)
 	}
 	for at, k := range indices {
 		if k == nil {
