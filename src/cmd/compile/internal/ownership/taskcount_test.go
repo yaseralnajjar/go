@@ -7,6 +7,8 @@ package ownership
 import (
 	"math"
 	"testing"
+
+	"cmd/compile/internal/ir"
 )
 
 // Model each explicit Add as a stack of individual tickets. A Go
@@ -74,4 +76,37 @@ func FuzzTaskCount(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A variable phase has a single producer range. Try all pairs of
+// registration and range operands, including distinct names with the
+// same upper bound. A failed transition must leave the phase intact.
+func TestVariablePhase(t *testing.T) {
+	x, y := new(ir.Name), new(ir.Name)
+	for _, reserved := range []*ir.Name{nil, x, y} {
+		for _, repeat := range []*ir.Name{x, y} {
+			for _, pending := range []int64{0, 1, 2, 3} {
+				for _, registered := range []bool{false, true} {
+					g := taskGroup{reserved: reserved}
+					g.pending = pending
+					want := reserved == nil && !registered && pending == 0 || reserved == repeat && registered && pending == 2
+					if got := g.start(2, registered, repeat); got != want {
+						t.Fatalf("reserve %p, range %p, pending %d, registered %t: got %t", reserved, repeat, pending, registered, got)
+					}
+					if !want {
+						if g.reserved != reserved || g.repeat != nil || g.launched != 0 || g.pending != pending {
+							t.Fatal("changed rejected phase")
+						}
+						continue
+					}
+					if g.start(1, false, nil) || g.start(2, false, repeat) || g.start(2, false, y) {
+						t.Fatal("accepted another launch before Wait")
+					}
+					if g.repeat != repeat || g.reserved != nil || g.pending != 0 || g.launched != 2 {
+						t.Fatal("lost exact wait operand")
+					}
+				}
+			}
+		}
+	}
 }

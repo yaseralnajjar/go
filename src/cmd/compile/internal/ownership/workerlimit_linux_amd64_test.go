@@ -99,6 +99,7 @@ func TestVariableGroup(t *testing.T) {
 		{"new group task", `for i:=range n{wg.Go(func(){count.Add(int64(i+1))})};wg.Wait()`},
 		{"per iteration", `for i:=range n{wg.Add(1);go func(){defer wg.Done();count.Add(int64(i+1))}()};wg.Wait()`},
 		{"preceding add", `wg.Add(n);for i:=range n{go func(){defer wg.Done();count.Add(int64(i+1))}()};wg.Wait()`},
+		{"overlapping groups", `var b sync.WaitGroup;for i:=range n{wg.Go(func(){count.Add(int64(i+1))})};for range n{b.Go(func(){count.Add(1)})};b.Wait();wg.Wait();count.Add(-int64(n))`},
 		{"bounded result", `var a [8]int;for i:=range n{wg.Go(func(){a[i]=i+1})};wg.Wait();for _,v:=range a{count.Add(int64(v))}`},
 	} {
 		for _, size := range []int{0, 3, 8} {
@@ -129,6 +130,9 @@ func TestVariableGroupReject(t *testing.T) {
 		{"changed after launch", `if n>8{return};for range n{wg.Go(add)};n++;wg.Wait()`},
 		{"mutated during launch", `if n>8{return};for range n{wg.Go(func(){n--})};wg.Wait()`},
 		{"result too short", `if n>8{return};var a [7]int;for i:=range n{wg.Go(func(){a[i]=1})};wg.Wait();_=a[0]`},
+		{"later fixed", `if n>8{return};for range n{wg.Go(add)};wg.Go(add);wg.Wait()`},
+		{"later variable", `if n>8{return};for range n{wg.Go(add)};for range n{wg.Go(add)};wg.Wait()`},
+		{"delayed write", `if n>8{return};x:=0;for range n{wg.Go(func(){x=1})};println(x);wg.Wait()`},
 		{"mixed phase", `if n>8{return};wg.Go(add);for range n{wg.Go(add)};wg.Wait()`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

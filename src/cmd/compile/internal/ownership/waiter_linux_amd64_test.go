@@ -157,6 +157,38 @@ func main(){
 	checkWaiterStream(t, dir)
 }
 
+func TestChannelWaiterRangesLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+//go:noinline
+func size(n int)int{return n}
+func main(){
+ var a,b sync.WaitGroup
+ n,m:=size(1),size(3)
+ if n<0||n>4{return}
+ if m<0||m>4{return}
+ out:=make(chan *int,3)
+ for i:=range n{
+  a.Go(func(){
+   for j:=range 4096{p:=new(4096*i+j+1);out<-p}
+  })
+ }
+ for i:=range m{
+  b.Add(1)
+  go func(){
+   defer b.Done()
+   for j:=range 4096{p:=new(4096*(n+i)+j+1);out<-p}
+  }()
+ }
+ go func(){b.Wait();a.Wait();close(out)}()
+ count,sum:=0,0
+ for p:=range out{count++;sum+=*p}
+ if count==16384&&sum==count*(count+1)/2{println("ok")}
+}`)
+	checkWaiterStream(t, dir)
+}
+
 func checkWaiterStream(t *testing.T, dir string) {
 	t.Helper()
 	checkProfiles(t, dir, "ok\n")
@@ -190,11 +222,14 @@ func TestChannelWaiterCancel(t *testing.T) {
 		{"single", "", "", ""},
 		{"first", "var other sync.WaitGroup;other.Go(func(){})", "", "other.Wait();"},
 		{"second", "var other sync.WaitGroup;other.Go(func(){})", "other.Wait();", ""},
+		{"bounded", "var other sync.WaitGroup;n:=size();if n<0||n>3{return};for range n{other.Go(func(){})}", "other.Wait();", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", `package main
 import "sync"
+//go:noinline
+func size()int{return 2}
 func main(){
  var wg sync.WaitGroup
  out:=make(chan *int,4)
@@ -251,7 +286,9 @@ func TestChannelWaiterCountReject(t *testing.T) {
 		{"unbounded", `for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();close(out)}()`},
 		{"negative add", `if n>129{return};wg.Add(n);for i:=range n{go func(){defer wg.Done();out<-i}()};go func(){wg.Wait();close(out)}()`},
 		{"wrong count", `if n<0||n>129{return};wg.Add(n);for i:=range 129{go func(){defer wg.Done();out<-i}()};go func(){wg.Wait();close(out)}()`},
-		{"intervening", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};println(n);go func(){wg.Wait();close(out)}()`},
+		{"extra launch", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};wg.Go(func(){out<-1});go func(){wg.Wait();close(out)}()`},
+		{"extra registration", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};wg.Add(1);go func(){defer wg.Done();out<-1}();go func(){wg.Wait();close(out)}()`},
+		{"second range", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();close(out)}()`},
 		{"wrong waiter", `var b sync.WaitGroup;if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){b.Wait();close(out)}();wg.Wait()`},
 		{"concurrent", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait()}();close(out)`},
 	} {
@@ -331,4 +368,65 @@ func main(){
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+// The two counts have the same type and capacity bound. Replaying
+// either bound or swapping the counts can strand the closer.
+func TestChannelWaiterRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		n, m  int
+		waits string
+	}{
+		{"empty", 0, 0, "a.Wait(); b.Wait()"},
+		{"left empty", 0, 7, "b.Wait(); a.Wait()"},
+		{"right empty", 7, 0, "a.Wait(); b.Wait()"},
+		{"forward", 3, 7, "a.Wait(); b.Wait()"},
+		{"reverse", 7, 3, "b.Wait(); a.Wait()"},
+		{"overlap", 65, 66, "b.Wait(); a.Wait()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+import "sync"
+//go:noinline
+func size(n int)int{return n}
+func main(){
+ var a,b sync.WaitGroup
+ n,m:=size(%d),size(%d)
+ if n<0||n>66{return}
+ if m<0||m>66{return}
+ out:=make(chan *int)
+ for i:=range n{a.Go(func(){out<-new(i+1)})}
+ b.Add(m)
+ for i:=range m{go func(){defer b.Done();out<-new(n+i+1)}()}
+ go func(){%s;close(out)}()
+ sum,count:=0,0
+ for p:=range out{sum+=*p;count++}
+ if count==n+m&&sum==count*(count+1)/2{println("ok")}
+}`, tc.n, tc.m, tc.waits))
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestChannelWaiterAfterPrint(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+//go:noinline
+func size()int{return 2}
+func main(){
+ var wg sync.WaitGroup
+ n:=size()
+ out:=make(chan int)
+ if n<0||n>129{return}
+ for i:=range n{wg.Go(func(){out<-i})}
+ println(n)
+ go func(){wg.Wait();close(out)}()
+ sum:=0
+ for x:=range out{sum+=x}
+ if sum==1{println("ok")}
+}`)
+	checkProfiles(t, dir, "2\nok\n")
 }

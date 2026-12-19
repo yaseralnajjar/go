@@ -256,7 +256,7 @@ func (c *checker) taskLimit(v ir.Node) (*ir.Name, int64) {
 // following range. It can panic for a negative n even when a range
 // over that same n would simply execute zero iterations.
 func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bool {
-	if len(delta.Init()) != 0 || g.reserved != nil {
+	if len(delta.Init()) != 0 || g.reserved != nil || g.repeat != nil {
 		return false
 	}
 	if k := bound(delta, -1); k >= 0 {
@@ -283,6 +283,34 @@ func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bo
 		return false
 	}
 	g.reserved = x
+	return true
+}
+
+// A variable range occupies a phase by itself. Its bound sizes the
+// completion channel, but only the original range operand tells Wait
+// how many signals to receive. Keep that operand until this group
+// drains, even when other groups launch or finish in the meantime.
+func (g *taskGroup) start(n int64, registered bool, repeat *ir.Name) bool {
+	if g.repeat != nil {
+		return false
+	}
+	if repeat == nil {
+		return g.reserved == nil && g.launch(n, registered)
+	}
+	if g.launched != 0 {
+		return false
+	}
+	if registered {
+		if g.reserved != repeat || g.pending != n {
+			return false
+		}
+	} else if g.reserved != nil || g.pending != 0 {
+		return false
+	}
+	if !g.launch(n, registered) {
+		return false
+	}
+	g.reserved, g.repeat = nil, repeat
 	return true
 }
 
@@ -408,18 +436,6 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		}
 		joined := phase != nil || g.immediateWait(fn, i)
 		registered := op != ".Go" && paired == nil
-		if repeat != nil {
-			if g.launched != 0 || !joined && !g.immediateWaiter(fn, i) ||
-				registered && (g.reserved != repeat || g.pending != count) || !registered && g.pending != 0 {
-				reject(n, "variable WaitGroup range requires matching registrations and an immediate Wait")
-				return
-			}
-			g.repeat = repeat
-			g.reserved = nil
-		} else if g.reserved != nil {
-			reject(n, "variable WaitGroup.Add requires the same launch count")
-			return
-		}
 		// Batching is an optimization for an isolated, finite group.
 		// A task that needs another channel may depend on a later
 		// launch. Give such tasks separate worker slots and defer the
@@ -429,7 +445,11 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			independentTask(task) {
 			g.batch = loop
 		}
-		if !g.launch(count, registered) {
+		if !g.start(count, registered, repeat) {
+			if repeat != nil || g.repeat != nil || g.reserved != nil {
+				reject(n, "variable WaitGroup range requires its own phase and matching registrations")
+				return
+			}
 			reject(n, "WaitGroup requires a bounded launch and a preceding Add for each Done")
 			return
 		}
@@ -524,28 +544,6 @@ func waiterGroup(n ir.Node) *ir.Name {
 		return nil
 	}
 	return v
-}
-
-// A variable phase must be handed to the next statement. Only other
-// waits may precede its drain in the new goroutine.
-func (g *taskGroup) immediateWaiter(fn *ir.Func, i int) bool {
-	if i+1 >= len(fn.Body) {
-		return false
-	}
-	task := taskLiteral(fn.Body[i+1], fn)
-	if task == nil {
-		return false
-	}
-	for _, stmt := range task.Body {
-		v := waiterGroup(stmt)
-		if v == nil {
-			break
-		}
-		if v.Outer == g.decl.X {
-			return true
-		}
-	}
-	return false
 }
 
 // A leading sequence of waits orders the rest of this worker after
