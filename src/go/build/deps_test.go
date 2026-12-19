@@ -68,14 +68,15 @@ var depsRules = `
 	  unicode/utf8,
 	  unicode/utf16;
 
-	internal/goarch < internal/abi;
+	internal/goarch < internal/abi < internal/abi/ownershipabi;
 	internal/byteorder, internal/cpu, internal/goarch < internal/chacha8rand;
 	internal/goarch, math/bits < internal/strconv;
+	NONE < internal/strconv/decimal;
 
 	internal/cpu, internal/strconv < simd/archsimd;
 
 	# RUNTIME is the core runtime group of packages, all of them very light-weight.
-	internal/abi,
+	internal/abi/ownershipabi,
 	internal/chacha8rand,
 	internal/coverage/rtcov,
 	internal/cpu,
@@ -147,7 +148,9 @@ var depsRules = `
 
 	# SYSCALL is RUNTIME plus the packages necessary for basic system calls.
 	RUNTIME, unicode/utf8, unicode/utf16, internal/synctest
-	< internal/syscall/windows/sysdll, syscall/js
+	< internal/syscall/windows/sysdll, syscall/js;
+
+	internal/syscall/windows/sysdll, syscall/js, internal/strconv/decimal
 	< syscall
 	< internal/syscall/unix, internal/syscall/windows, internal/syscall/windows/registry
 	< internal/syscall/execenv
@@ -179,13 +182,16 @@ var depsRules = `
 	MATH
 	< runtime/metrics;
 
-	MATH, unicode/utf8
+	MATH, unicode/utf8, internal/strconv/decimal
 	< strconv;
 
 	unicode !< strconv;
 
 	# STR is basic string and buffer manipulation.
-	RUNTIME, io, unicode/utf8, unicode/utf16, unicode
+	unicode/utf8, unicode
+	< internal/byteview;
+
+	RUNTIME, io, unicode/utf16, internal/byteview
 	< bytes, strings
 	< bufio;
 

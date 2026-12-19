@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 // Package time provides functionality for measuring and displaying time.
 //
 // The calendrical calculations always assume a Gregorian calendar, with
@@ -90,6 +92,7 @@
 // a higher resolution may be requested using [golang.org/x/sys/windows.TimeBeginPeriod].
 package time
 
+//line time.go:93:1
 import (
 	"errors"
 	"math/bits"

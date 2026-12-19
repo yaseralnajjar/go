@@ -117,6 +117,7 @@ type CmdFlags struct {
 	NoLocalImports     bool         "help:\"reject local (relative) imports\""
 	CoverageCfg        func(string) "help:\"read coverage configuration from `file`\""
 	Pack               bool         "help:\"write to file.a instead of file.o\""
+	Ownership          bool         "help:\"check ownership and emit a GC-free executable (experimental)\""
 	Race               bool         "help:\"enable race detector\""
 	Shared             *bool        "help:\"generate code that can be linked into a shared library\"" // &Ctxt.Flag_shared, set below
 	SmallFrames        bool         "help:\"reduce the size limit for stack allocated objects\""      // small stacks, to diagnose GC latency; see golang.org/issue/27732
@@ -135,11 +136,12 @@ type CmdFlags struct {
 			Patterns map[string][]string
 			Files    map[string]string
 		}
-		ImportDirs   []string                 // appended to by -I
-		ImportMap    map[string]string        // set by -importcfg
-		PackageFile  map[string]string        // set by -importcfg; nil means not in use
-		CoverageInfo *covcmd.CoverFixupConfig // set by -coveragecfg
-		SpectreIndex bool                     // set by -spectre=index or -spectre=all
+		OwnershipRoots map[string]bool          // nil for complete packages
+		ImportDirs     []string                 // appended to by -I
+		ImportMap      map[string]string        // set by -importcfg
+		PackageFile    map[string]string        // set by -importcfg; nil means not in use
+		CoverageInfo   *covcmd.CoverFixupConfig // set by -coveragecfg
+		SpectreIndex   bool                     // set by -spectre=index or -spectre=all
 		// Whether we are adding any sort of code instrumentation, such as
 		// when the race detector is enabled.
 		Instrumenting bool
@@ -514,6 +516,7 @@ func readImportCfg(file string) {
 		Flag.Cfg.ImportMap = make(map[string]string)
 	}
 	Flag.Cfg.PackageFile = map[string]string{}
+	Flag.Cfg.OwnershipRoots = nil
 	data, err := os.ReadFile(file)
 	if err != nil {
 		log.Fatalf("-importcfg: %v", err)
@@ -535,6 +538,14 @@ func readImportCfg(file string) {
 		switch verb {
 		default:
 			log.Fatalf("%s:%d: unknown directive %q", file, lineNum, verb)
+		case "ownershiproots":
+			if Flag.Cfg.OwnershipRoots != nil {
+				log.Fatalf("%s:%d: duplicate ownershiproots directive", file, lineNum)
+			}
+			Flag.Cfg.OwnershipRoots = make(map[string]bool)
+			for _, name := range strings.Fields(args) {
+				Flag.Cfg.OwnershipRoots[name] = true
+			}
 		case "importmap":
 			if !hasEq || before == "" || after == "" {
 				log.Fatalf(`%s:%d: invalid importmap: syntax is "importmap old=new"`, file, lineNum)

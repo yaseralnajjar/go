@@ -121,6 +121,18 @@ func MakeTask() {
 		return // nothing to initialize
 	}
 
+	// The ownership entry bypasses runtime.main. Use the ordinary task
+	// records and let the linker supply their ordered function list.
+	if base.Flag.Ownership && types.LocalPkg.Path == "main" && (len(deps) != 0 || len(fns) != 0) {
+		if entry, ok := typecheck.Lookup("main").Def.(*ir.Name); ok && entry.Class == ir.PFUNC {
+			fn := entry.Func
+			ir.WithFunc(fn, func() {
+				call := typecheck.Call(fn.Pos(), typecheck.LookupRuntime("ownershipRunInits"), nil, false)
+				fn.Body.Prepend(call)
+			})
+		}
+	}
+
 	// Make an .inittask structure.
 	sym := typecheck.Lookup(".inittask")
 	task := ir.NewNameAt(base.Pos, sym, types.Types[types.TUINT8]) // fake type

@@ -1,0 +1,228 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"fmt"
+	"io"
+	"testing"
+)
+
+func TestChannelWaiter(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"unbuffered", `c:=make(chan int)
+ for i:=range 9{wg.Go(func(){c<-i})}
+ go func(){wg.Wait();close(c)}()
+ sum:=0
+ for v:=range c{sum+=v}
+ if sum!=36{return}`},
+		{"registered", `c:=make(chan int,1)
+ wg.Add(3)
+ for i:=range 3{go func(){defer wg.Done();c<-i}()}
+ go func(){wg.Wait();defer close(c);c<-39}()
+ n,sum:=0,0
+ for v:=range c{n++;sum+=v;if n==4&&v!=39{return}}
+ if n!=4||sum!=42{return}`},
+		{"two groups", `var first sync.WaitGroup
+ c:=make(chan int,1)
+ first.Go(func(){c<-40})
+ first.Wait()
+ wg.Go(func(){c<-2})
+ go func(){wg.Wait();close(c)}()
+ if <-c!=40||<-c!=2{return}
+ for range c{return}`},
+		{"two channels", `c,d:=make(chan int),make(chan int,1)
+ wg.Go(func(){c<-40})
+ wg.Go(func(){d<-2})
+ go func(){wg.Wait();close(c);close(d)}()
+ s:=0
+ for v:=range c{s+=v}
+ for v:=range d{s+=v}
+ if s!=42{return}`},
+		{"independent", `var other sync.WaitGroup
+ a,b:=make(chan int),make(chan int)
+ wg.Go(func(){a<-40})
+ other.Go(func(){b<-2})
+ go func(){wg.Wait();close(a)}()
+ go func(){other.Wait();close(b)}()
+ s:=0
+ for v:=range a{s+=v}
+ for v:=range b{s+=v}
+ if s!=42{return}`},
+		{"notification", `c,d:=make(chan int),make(chan int)
+ wg.Go(func(){c<-40})
+ go func(){wg.Wait();d<-2}()
+ if <-c+<-d!=42{return}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+func main(){var wg sync.WaitGroup
+`+tc.body+`
+println("ok")}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestChannelWaiterReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"main closes", `go func(){wg.Wait()}();close(c)`},
+		{"another closer", `go func(){wg.Wait()}();go func(){close(c)}()`},
+		{"other group", `var b sync.WaitGroup;b.Go(func(){c<-2});go func(){wg.Wait();close(c)}();b.Wait()`},
+		{"different waiters", `var b sync.WaitGroup;b.Go(func(){c<-2});go func(){b.Wait()}();go func(){wg.Wait();close(c)}()`},
+		{"other sender", `go func(){c<-2}();go func(){wg.Wait();close(c)}()`},
+		{"late send", `go func(){wg.Wait();close(c)}();c<-2`},
+		{"after close", `go func(){wg.Wait();close(c);c<-2}()`},
+		{"early close", `go func(){close(c);wg.Wait()}()`},
+		{"conditional", `go func(){if len(c)>0{wg.Wait()};close(c)}()`},
+		{"deferred wait", `go func(){defer wg.Wait();close(c)}()`},
+		{"second wait", `go func(){wg.Wait();close(c)}();wg.Wait()`},
+		{"two workers", `go func(){wg.Wait();close(c)}();go func(){wg.Wait()}()`},
+		{"repeated wait", `go func(){wg.Wait();wg.Wait();close(c)}()`},
+		{"reused group", `go func(){wg.Wait();close(c)}();wg.Go(func(){});wg.Wait()`},
+		{"unmatched", `wg.Add(1);go func(){wg.Wait();close(c)}()`},
+		{"double close", `go func(){wg.Wait();close(c)}();close(c)`},
+		{"later select", `go func(){wg.Wait();close(c)}();select{case c<-2:default:}`},
+		{"loop", `for range 2{go func(){wg.Wait();close(c)}()}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+func main(){var wg sync.WaitGroup
+c:=make(chan int,2)
+wg.Go(func(){c<-1})
+`+tc.body+`
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestChannelWaiterLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+ var wg sync.WaitGroup
+ out:=make(chan *int,3)
+ for i:=range 4{
+  wg.Go(func(){
+   for j:=range 4096{
+    p:=new(4096*i+j+1)
+    out<-p
+   }
+  })
+ }
+ go func(){wg.Wait();close(out)}()
+ n,sum:=0,0
+ for p:=range out{n++;sum+=*p}
+ if n==16384&&sum==n*(n+1)/2{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerOverlay(t, dir, runtimeLedger(t, true), func(input io.Reader) error {
+		moves := newChannelMoves(8)
+		const count = 4 * 4096
+		var seen [count + 1]bool
+		stats, err := readLifetimeEvents(input, "ok\n", func(g generation, v uint64) {
+			if v == 0 || v > count || seen[v] {
+				if !t.Failed() {
+					t.Errorf("generation %d retired with out-of-range or duplicate value %d", g.id, v)
+				}
+				return
+			}
+			seen[v] = true
+		}, moves)
+		if err != nil {
+			return err
+		}
+		if stats.acquired != count || stats.peakObjects > 4+3+1 {
+			return fmt.Errorf("unexpected stream ledger %+v", stats)
+		}
+		return moves.check(count)
+	})
+}
+
+// Shutdown interrupts both the fifth send and the wait. The waiter
+// cannot reach user code after its cancelled receive.
+func TestChannelWaiterCancel(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+ var wg sync.WaitGroup
+ out:=make(chan *int,4)
+ ready:=make(chan int)
+ wg.Go(func(){
+  for i:=range 4{p:=new(i);out<-p}
+  p:=new(4)
+  ready<-1
+  out<-p
+ })
+ go func(){wg.Wait();close(out);println("unexpected completion")}()
+ if <-ready==1{println("ok")}
+}`)
+	checkFiveMessages(t, dir, 8)
+}
+
+func TestChannelWaiterCount(t *testing.T) {
+	for _, test := range []struct{ name, launch string }{
+		{"go", `for i:=range n{wg.Go(func(){out<-i+1})}`},
+		{"add", `wg.Add(n);for i:=range n{go func(){defer wg.Done();out<-i+1}()}`},
+		{"individual", `for i:=range n{wg.Add(1);go func(){defer wg.Done();out<-i+1}()}`},
+	} {
+		for _, n := range []int{0, 1, 65, 129} {
+			t.Run(fmt.Sprintf("%s/%d", test.name, n), func(t *testing.T) {
+				dir := setup(t)
+				write(t, dir, "main.go", fmt.Sprintf(`package main
+import "sync"
+//go:noinline
+func size()int{return %d}
+func main(){
+ var wg sync.WaitGroup
+ n:=size()
+ if n<0||n>129{return}
+ out:=make(chan int)
+ %s
+ go func(){wg.Wait();out<-n;close(out)}()
+ sum,count:=0,0
+ for v:=range out{sum+=v;count++}
+ if count==n+1&&sum==n+n*(n+1)/2{println("ok")}
+}`, n, test.launch))
+				checkProfiles(t, dir, "ok\n")
+			})
+		}
+	}
+}
+
+func TestChannelWaiterCountReject(t *testing.T) {
+	for _, test := range []struct{ name, body string }{
+		{"reassign", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();close(out)}();n=1`},
+		{"reassign in worker", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();n=1;close(out)}()`},
+		{"unbounded", `for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();close(out)}()`},
+		{"negative add", `if n>129{return};wg.Add(n);for i:=range n{go func(){defer wg.Done();out<-i}()};go func(){wg.Wait();close(out)}()`},
+		{"wrong count", `if n<0||n>129{return};wg.Add(n);for i:=range 129{go func(){defer wg.Done();out<-i}()};go func(){wg.Wait();close(out)}()`},
+		{"intervening", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};println(n);go func(){wg.Wait();close(out)}()`},
+		{"wrong waiter", `var b sync.WaitGroup;if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){b.Wait();close(out)}();wg.Wait()`},
+		{"concurrent", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait()}();close(out)`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+//go:noinline
+func size()int{return 2}
+func main(){
+ var wg sync.WaitGroup
+ n:=size()
+ out:=make(chan int)
+ `+test.body+`
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

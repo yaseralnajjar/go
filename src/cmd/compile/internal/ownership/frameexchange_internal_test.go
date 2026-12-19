@@ -1,0 +1,212 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"testing"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+)
+
+// Corrupt the assignment, channel, cancellation flag and successor
+// independently. A matched send discards its payload result. A receive
+// may discard it or save it in an unaliased compiler temporary.
+func FuzzFrameExchange(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.exchange", "exchange")
+	word, flag := types.Types[types.TUINT64], types.Types[types.TBOOL]
+	sig := types.NewSignature(nil, nil, nil)
+	target := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipWorkerExchange"), sig)
+	for i := range 16 {
+		f.Add(uint16(1)<<i, byte(0))
+	}
+	for i := range 16 {
+		f.Add(uint16(0), byte(i))
+	}
+	f.Fuzz(func(t *testing.T, corrupt uint16, mode byte) {
+		send, discard := mode&1 != 0, mode&2 != 0
+		dir := types.ChanDir(mode >> 2 & 3)
+		elem := word
+		if corrupt&1 != 0 {
+			elem = types.NewPtr(word)
+		}
+		typ := types.NewChan(elem, dir)
+		ch := ir.NewNameAt(pos, pkg.Lookup("ch"), typ)
+		field := types.NewField(pos, ch.Sym(), typ)
+		field.Nname = ch
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("worker"), types.NewSignature(nil, []*types.Field{field}, nil))
+		ch.Class, ch.Curfn = ir.PPARAM, fn
+		temp := func(s string, typ *types.Type) *ir.Name {
+			x := ir.NewNameAt(pos, pkg.Lookup(s), typ)
+			x.Class, x.Curfn = ir.PAUTO, fn
+			x.SetAutoTemp(true)
+			return x
+		}
+		conv := ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUNSAFEPTR], ch)
+		args := ir.Nodes{conv, ir.NewZero(pos, word), ir.NewBool(pos, send)}
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, target.Nname, args)
+		payload := temp("payload", word)
+		cancel := temp("cancel", flag)
+		as := ir.NewAssignListStmt(pos, ir.OAS2FUNC, ir.Nodes{payload, cancel}, ir.Nodes{call})
+		if discard {
+			as.Lhs[0] = ir.BlankNode
+		}
+		ret := ir.NewReturnStmt(pos, nil)
+		guard := ir.NewIfStmt(pos, cancel, ir.Nodes{ret}, nil)
+		if corrupt&2 != 0 {
+			ch.Curfn = nil
+		}
+		if corrupt&4 != 0 {
+			conv.SetOp(ir.OCONV)
+		}
+		if corrupt&8 != 0 {
+			call.GoDefer = true
+		}
+		if corrupt&16 != 0 {
+			call.Args[1] = ir.NewZero(pos, flag)
+		}
+		if corrupt&32 != 0 {
+			call.Args[2] = cancel
+		}
+		if corrupt&64 != 0 {
+			call.Args = call.Args[:2]
+		}
+		if corrupt&128 != 0 {
+			cancel.SetAddrtaken(true)
+		}
+		if corrupt&256 != 0 {
+			cancel.SetAutoTemp(false)
+		}
+		if corrupt&512 != 0 {
+			guard.Cond = temp("other", flag)
+		}
+		if corrupt&1024 != 0 {
+			guard.Else = ir.Nodes{ret}
+		}
+		if corrupt&2048 != 0 {
+			ret.Results = ir.Nodes{cancel}
+		}
+		if corrupt&4096 != 0 {
+			guard.Body = append(ir.Nodes{as}, guard.Body...)
+		}
+		if corrupt&8192 != 0 {
+			guard.Body = nil
+		}
+		if corrupt&16384 != 0 {
+			as.Lhs = as.Lhs[:1]
+		}
+		if corrupt&32768 != 0 {
+			as.Rhs = nil
+		}
+		want := corrupt == 0 && (send && discard && dir.CanSend() || !send && dir.CanRecv())
+		if frameExchange(fn, as, guard) != want {
+			t.Fatalf("send %v discard %v direction %d edits %#x: want %t", send, discard, dir, corrupt, want)
+		}
+	})
+}
+
+// Build a word-only select with distinct ready and waiting paths.
+// Change one obligation at a time, including the last registration.
+func FuzzFrameWait(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.wait", "wait")
+	word, flag := types.Types[types.TUINT64], types.Types[types.TBOOL]
+	ptr := types.Types[types.TUNSAFEPTR]
+	typ := types.NewChan(word, types.Cboth)
+	ch := ir.NewNameAt(pos, pkg.Lookup("ch"), typ)
+	field := types.NewField(pos, ch.Sym(), typ)
+	field.Nname = ch
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("worker"), types.NewSignature(nil, []*types.Field{field}, nil))
+	ch.Class, ch.Curfn = ir.PPARAM, fn
+	temp := func(name string, t *types.Type) *ir.Name {
+		x := ir.NewNameAt(pos, pkg.Lookup(name), t)
+		x.Class, x.Curfn = ir.PAUTO, fn
+		x.SetAutoTemp(true)
+		return x
+	}
+	target := func(name string) *ir.Name {
+		return ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), types.NewSignature(nil, nil, nil)).Nname
+	}
+	register, await, choose := target("ownershipRegister"), target("ownershipAwait"), target("ownershipChoose")
+	for mode := range 22 {
+		f.Add(byte(2), byte(1), byte(mode))
+	}
+	f.Add(byte(1), byte(0), byte(0))
+	f.Add(byte(64), byte(63), byte(0))
+	f.Add(byte(65), byte(64), byte(0))
+	f.Fuzz(func(t *testing.T, n, index, mode byte) {
+		count := 1 + int((n-1)%65)
+		selected := int(index) % count
+		mask, cancel, tag := temp("mask", word), temp("cancel", flag), temp("tag", types.Types[types.TINT])
+		var ops ir.Nodes
+		for i := range count {
+			handle := ir.NewConvExpr(pos, ir.OCONVNOP, ptr, ch)
+			args := ir.Nodes{handle, ir.NewInt(pos, int64(i)), ir.NewBool(pos, i%2 == 0), ir.NewZero(pos, word), ir.NewNilExpr(pos, ptr)}
+			ops = append(ops, ir.NewCallExpr(pos, ir.OCALLFUNC, register, args))
+		}
+		call := ops[selected].(*ir.CallExpr)
+		park := ir.NewCallExpr(pos, ir.OCALLFUNC, await, nil)
+		as := ir.NewAssignListStmt(pos, ir.OAS2FUNC, ir.Nodes{tag, cancel}, ir.Nodes{park})
+		guard := ir.NewIfStmt(pos, cancel, ir.Nodes{ir.NewReturnStmt(pos, nil)}, nil)
+		test := ir.NewBinaryExpr(pos, ir.OEQ, mask, ir.NewZero(pos, word))
+		fast := ir.NewCallExpr(pos, ir.OCALLFUNC, choose, ir.Nodes{mask})
+		pick := ir.NewAssignStmt(pos, tag, fast)
+		branch := ir.NewIfStmt(pos, test, append(ops, as, guard), ir.Nodes{pick})
+		other := temp("other", word)
+		switch mode % 22 {
+		case 1:
+			call.Args[0] = ir.NewConvExpr(pos, ir.OCONVNOP, ptr, other)
+		case 2:
+			call.Args[1] = ir.NewInt(pos, int64(selected+1))
+		case 3:
+			call.Args[2] = cancel
+		case 4:
+			call.Args[3] = cancel
+		case 5:
+			call.Args[4] = call.Args[0]
+		case 6:
+			call.Args = call.Args[:4]
+		case 7:
+			call.GoDefer = true
+		case 8:
+			branch.Body[selected] = pick
+		case 9:
+			park.Args = ir.Nodes{mask}
+		case 10:
+			as.Lhs[0] = other
+		case 11:
+			tag.SetAddrtaken(true)
+		case 12:
+			guard.Cond = ir.NewBool(pos, false)
+		case 13:
+			guard.Body = nil
+		case 14:
+			branch.Else = nil
+		case 15:
+			test.SetOp(ir.ONE)
+		case 16:
+			pick.X = temp("different", types.Types[types.TINT])
+		case 17:
+			fast.Args[0] = other
+		case 18:
+			call.Args[2] = ir.NewBool(pos, false)
+			call.Args[3] = other
+		case 19:
+			test.Y = other
+		case 20:
+			branch.Body = append(branch.Body, pick)
+		case 21:
+			cancel.SetAutoTemp(false)
+		}
+		want := mode%22 == 0 && count >= 2 && count <= 64
+		if (frameWait(fn, branch, branch.Body) == as) != want {
+			t.Fatalf("registrations %d, changed %d, mode %d: want %v", count, selected, mode%22, want)
+		}
+	})
+}

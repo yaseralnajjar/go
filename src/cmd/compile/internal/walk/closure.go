@@ -37,6 +37,12 @@ func directClosureCall(n *ir.CallExpr) {
 		return // leave for walkClosure to handle
 	}
 
+	hoistClosureCaptures(clofn)
+	bindClosureCall(n, clo)
+}
+
+// hoistClosureCaptures prepares the direct entry once per function literal.
+func hoistClosureCaptures(clofn *ir.Func) {
 	// We are going to insert captured variables before input args.
 	var params []*types.Field
 	var decls []*ir.Name
@@ -71,8 +77,16 @@ func directClosureCall(n *ir.CallExpr) {
 	f.SetType(typ)
 	clofn.Dcl = append(decls, clofn.Dcl...)
 
+	// Add to Closures for enqueueFunc. It's no longer a proper
+	// closure, but we may have already skipped over it in the
+	// functions list, so this just ensures it's compiled.
+	ir.CurFunc.Closures = append(ir.CurFunc.Closures, clofn)
+}
+
+func bindClosureCall(n *ir.CallExpr, clo *ir.ClosureExpr) {
 	// Rewrite call.
-	n.Fun = f
+	n.Fun = clo.Func.Nname
+	typ := n.Fun.Type()
 	n.Args.Prepend(closureArgs(clo)...)
 
 	// Update the call expression's type. We need to do this
@@ -84,11 +98,6 @@ func directClosureCall(n *ir.CallExpr) {
 	} else {
 		n.SetType(typ.ResultsTuple())
 	}
-
-	// Add to Closures for enqueueFunc. It's no longer a proper
-	// closure, but we may have already skipped over it in the
-	// functions list, so this just ensures it's compiled.
-	ir.CurFunc.Closures = append(ir.CurFunc.Closures, clofn)
 }
 
 func walkClosure(clo *ir.ClosureExpr, init *ir.Nodes) ir.Node {

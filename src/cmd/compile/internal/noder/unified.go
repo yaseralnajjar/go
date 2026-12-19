@@ -17,7 +17,9 @@ import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/inline"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
+	"cmd/compile/internal/syntax"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/types2"
@@ -206,6 +208,10 @@ func unified(m posMap, noders []*noder) {
 	r.pkgInit(types.LocalPkg, target)
 
 	readBodies(target, false, nil)
+	if base.Flag.Ownership {
+		ownership.CollectSingletons(target)
+		instantiateOwnershipTemplates(target)
+	}
 
 	// Check that nothing snuck past typechecking.
 	for _, fn := range target.Funcs {
@@ -319,11 +325,27 @@ func readBodies(target *ir.Package, duringInlining bool, profile *pgoir.Profile)
 // writes an export data package stub representing them,
 // and returns the result.
 func writePkgStub(m posMap, noders []*noder) string {
-	pkg, info, otherInfo := checkFiles(m, noders)
+	pkg, info, files := checkFiles(m, noders)
+	var otherInfo map[*syntax.FuncLit]bool
+	if !base.Flag.Ownership {
+		otherInfo = rewriteRangeFuncs(pkg, info, files)
+	}
 
 	pw := newPkgWriter(m, pkg, info, otherInfo)
 
 	pw.collectDecls(noders)
+	var omitted map[string]bool
+	if base.Flag.Ownership {
+		omitted = pw.selectOwnershipDecls(noders, base.Flag.Cfg.OwnershipRoots)
+		// Source restrictions and dependency selection must see the
+		// original iterator, including types that disappear during fusion.
+		pw.checkOwnershipSyntax(noders)
+		pw.lowerForwardingRanges(files)
+		pw.rangeFuncBodyClosures = rewriteRangeFuncs(pkg, info, files)
+	}
+	if base.Flag.Ownership && base.Flag.Cfg.OwnershipRoots != nil {
+		pw.keepOwnershipHelpers(base.Flag.Cfg.OwnershipRoots)
+	}
 
 	publicRootWriter := pw.newWriter(pkgbits.SectionMeta, pkgbits.SyncPublic)
 	privateRootWriter := pw.newWriter(pkgbits.SectionMeta, pkgbits.SyncPrivate)
@@ -341,6 +363,9 @@ func writePkgStub(m posMap, noders []*noder) string {
 
 		scope := pkg.Scope()
 		names := scope.Names()
+		if len(omitted) != 0 {
+			names = slices.DeleteFunc(names, func(name string) bool { return omitted[name] })
+		}
 		w.Len(len(names))
 		for _, name := range names {
 			w.obj(scope.Lookup(name), nil)

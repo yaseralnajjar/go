@@ -1,0 +1,290 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// proveReadProgress checks a loop of the form used by io.ReadAtLeast.
+// The named result starts at zero. Every iteration enters with
+// n < min <= len(buf), so returning any count in [0, len(buf[n:])] preserves
+// 0 <= n <= len(buf) without overflow. A zero count need not terminate.
+// Never assume a method follows the io.Reader contract based on its name.
+func (reads readCounts) proveReadProgress(fn *ir.Func) {
+	loop, n, buf := readWindow(fn)
+	if loop == nil {
+		return
+	}
+	tail := progressSlice(loop, n)
+	if tail == nil || tail.X != buf {
+		return
+	}
+	tail.SetBounded(true)
+
+	// Bounding the projection alone says nothing about the result.
+	// A later return could substitute a different count, or a deferred
+	// call could change it during recovery.
+	sig := fn.Type()
+	if sig.Recv() != nil || sig.NumResults() != 2 || !errorSignature(sig) || sig.Result(0).Nname != n {
+		return
+	}
+	if !ir.Any(fn, func(v ir.Node) bool {
+		if ret, ok := v.(*ir.ReturnStmt); ok && len(ret.Results) != 0 {
+			return len(ret.Results) != 2 || ret.Results[0] != n && !integerLiteral(ret.Results[0], 0)
+		}
+		return v.Op() == ir.ODEFER
+	}) {
+		reads.record(fn, buf)
+	}
+}
+
+// readWindow establishes the initial bounds and the identity of the
+// only possible update. Both the source analysis and the final worker
+// check verify that this update adds the count read into buf[n:].
+func readWindow(fn *ir.Func) (*ir.ForStmt, *ir.Name, *ir.Name) {
+	if len(fn.Body) < 2 {
+		return nil, nil, nil
+	}
+	guard, ok := fn.Body[0].(*ir.IfStmt)
+	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 || guard.Body[0].Op() != ir.ORETURN {
+		return nil, nil, nil
+	}
+	check, ok := guard.Cond.(*ir.BinaryExpr)
+	if !ok || check.Op() != ir.OLT || len(check.Init()) != 0 {
+		return nil, nil, nil
+	}
+	limit, ok := check.Y.(*ir.Name)
+	if !ok || limit.Class != ir.PPARAM || limit.Curfn != fn || limit.Type() != types.Types[types.TINT] || ir.Reassigned(limit) {
+		return nil, nil, nil
+	}
+	loop, ok := fn.Body[1].(*ir.ForStmt)
+	if !ok || len(loop.Init()) != 0 || loop.Post != nil || len(loop.Body) < 2 {
+		return nil, nil, nil
+	}
+	cond := loop.Cond
+	if and, ok := cond.(*ir.LogicalExpr); ok && and.Op() == ir.OANDAND {
+		cond = and.X
+	}
+	test, ok := cond.(*ir.BinaryExpr)
+	if !ok || test.Op() != ir.OLT || len(test.Init()) != 0 || test.Y != limit {
+		return nil, nil, nil
+	}
+	n, ok := test.X.(*ir.Name)
+	if !ok || n.Class != ir.PPARAMOUT || n.Curfn != fn || n.Addrtaken() || n.Type() != types.Types[types.TINT] {
+		return nil, nil, nil
+	}
+	length, ok := check.X.(*ir.UnaryExpr)
+	if !ok {
+		return nil, nil, nil
+	}
+	buf, ok := length.X.(*ir.Name)
+	if !ok || buf.Class != ir.PPARAM || buf.Curfn != fn || !view(buf.Type()) || !currentLength(check.X, buf) || ir.Reassigned(buf) {
+		return nil, nil, nil
+	}
+	add := loop.Body[len(loop.Body)-1]
+	if ir.Any(fn, func(v ir.Node) bool {
+		return v.Op() == ir.OCLOSURE || v.Op() == ir.OGOTO || v != add && writesIndex(v, n, nil)
+	}) {
+		return nil, nil, nil
+	}
+	return loop, n, buf
+}
+
+// The assignment and the addition must be adjacent. Both the checked
+// return count and the slice projection must belong to the same call.
+func progressSlice(loop *ir.ForStmt, n *ir.Name) *ir.SliceExpr {
+	body := loop.Body
+	add, ok := body[len(body)-1].(*ir.AssignOpStmt)
+	if !ok || add.X != n || add.AsOp != ir.OADD || len(add.Init()) != 0 {
+		return nil
+	}
+	count, ok := add.Y.(*ir.Name)
+	if !ok || count.Class != ir.PAUTO || count.Curfn != n.Curfn || count.Addrtaken() {
+		return nil
+	}
+	as, ok := body[len(body)-2].(*ir.AssignListStmt)
+	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != count {
+		return nil
+	}
+	call := errorTuple(as.Rhs)
+	if !directErrorCall(call) || len(call.Args) != 2 || !readCountBound(errorTarget(call)) {
+		return nil
+	}
+	tail, ok := call.Args[1].(*ir.SliceExpr)
+	if !ok || tail.Op() != ir.OSLICE || tail.Low != n || tail.High != nil || tail.Max != nil || len(tail.Init()) != 0 {
+		return nil
+	}
+	return tail
+}
+
+// A result is in [0,len(p)] under the indicated precondition.
+// At control-flow joins the weaker bound wins.
+type countBound uint8
+
+const (
+	countUnknown countBound = iota
+	countNonempty
+	countAnyLength
+)
+
+func countSignature(sig *types.Type) bool {
+	return sig.Recv() != nil && sig.NumParams() == 1 && (view(sig.Param(0).Type) || sig.Param(0).Type.IsString()) &&
+		errorSignature(sig) && sig.NumResults() == 2 && sig.Result(0).Type == types.Types[types.TINT]
+}
+
+func readCountSignature(sig *types.Type) bool {
+	return countSignature(sig) && view(sig.Param(0).Type)
+}
+
+func readCountBound(fn *ir.Func) bool {
+	return fn != nil && readCountSignature(fn.Type()) && methodCountBound(fn) != countUnknown
+}
+
+// A local method must establish the bound on every path. A bare return
+// uses the zero result if no assignment, alias or deferred call can alter
+// it. Imported methods require the same proof from their defining package.
+func methodCountBound(fn *ir.Func) countBound {
+	if fn == nil || !countSignature(fn.Type()) {
+		return countUnknown
+	}
+	if fn.Sym().Pkg != types.LocalPkg {
+		fact := typecheck.Target.OwnershipSummaries[fn]
+		if fact.ErrorResult && fact.CountAllLengths {
+			return countAnyLength
+		}
+		if fact.ErrorResult && fact.BoundedRead {
+			return countNonempty
+		}
+		return countUnknown
+	}
+	if !concreteDeclaration(fn) {
+		return countUnknown
+	}
+	sig := fn.Type()
+	p, _ := sig.Param(0).Nname.(*ir.Name)
+	out, _ := sig.Result(0).Nname.(*ir.Name)
+	if p == nil || out == nil || out.Addrtaken() || ir.Reassigned(p) {
+		return countUnknown
+	}
+	seen := false
+	bound := countAnyLength
+	bad := ir.Any(fn, func(n ir.Node) bool {
+		if n.Op() == ir.OCLOSURE || n.Op() == ir.ODEFER || n.Op() == ir.OGOTO || writesIndex(n, out, nil) {
+			return true
+		}
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok {
+			return false
+		}
+		seen = true
+		if len(ret.Results) == 0 {
+			return false
+		}
+		if len(ret.Results) != 2 {
+			return true
+		}
+		b := resultCountBound(ret.Results[0], p)
+		if b == countUnknown && guardedCount(fn, ret, p) {
+			b = countAnyLength
+		}
+		bound = min(bound, b)
+		return bound == countUnknown
+	})
+	if !seen || bad {
+		return countUnknown
+	}
+	return bound
+}
+
+// A top-level guard that returns on failure dominates a subsequent
+// top-level return. Neither the count nor the buffer header can change,
+// and methodCountBound excludes jumps past the guard. Check the other
+// returns (including the guard's own return) independently.
+func guardedCount(fn *ir.Func, ret *ir.ReturnStmt, p *ir.Name) bool {
+	n, ok := ret.Results[0].(*ir.Name)
+	if !ok || n.Class != ir.PAUTO || n.Curfn != fn || n.IsClosureVar() || ir.Reassigned(n) {
+		return false
+	}
+	bounded := false
+	for _, stmt := range fn.Body {
+		if stmt == ret {
+			return bounded
+		}
+		guard, ok := stmt.(*ir.IfStmt)
+		if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 || guard.Body[0].Op() != ir.ORETURN {
+			continue
+		}
+		if invalidCount(guard.Cond, n, p) || descriptorCount(n, p, guard.Cond) {
+			bounded = true
+		}
+	}
+	return false
+}
+
+func negativeCount(cond ir.Node, n *ir.Name) bool {
+	b, ok := cond.(*ir.BinaryExpr)
+	return ok && b.Op() == ir.OLT && len(b.Init()) == 0 && b.X == n && integerLiteral(b.Y, 0)
+}
+
+func invalidCount(cond ir.Node, n, p *ir.Name) bool {
+	bad, ok := cond.(*ir.LogicalExpr)
+	if !ok || bad.Op() != ir.OOROR || len(bad.Init()) != 0 || !negativeCount(bad.X, n) {
+		return false
+	}
+	hi, ok := bad.Y.(*ir.BinaryExpr)
+	return ok && hi.Op() == ir.OGT && len(hi.Init()) == 0 && hi.X == n && currentLength(hi.Y, p)
+}
+
+// Either operand of copy bounds its result. Look through a single
+// unmodified binding, preserving effects.
+func resultCountBound(v ir.Node, p *ir.Name) countBound {
+	if x, ok := v.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == p.Curfn {
+		if as, ok := x.Defn.(*ir.AssignStmt); ok && as.Def && as.X == x && as.Y != nil && !ir.Reassigned(x) {
+			v = as.Y
+		}
+	}
+	if integerLiteral(v, 0) || currentLength(v, p) {
+		return countAnyLength
+	}
+	if integerLiteral(v, 1) {
+		return countNonempty
+	}
+	if b, ok := v.(*ir.BinaryExpr); ok && b.Op() == ir.OCOPY && (b.X == p || b.Y == p) {
+		return countAnyLength
+	}
+	return countUnknown
+}
+
+// A checked read into a nonempty slice permits buf[:n] when the
+// method proves its count and neither name can be reassigned.
+// Both bindings may be inside a loop. A fresh iteration must execute
+// the same declarations before either name is in scope.
+func proveReadPrefixes(fn *ir.Func, buffers map[*ir.Name]bool) {
+	ir.Visit(fn, func(v ir.Node) {
+		s, ok := v.(*ir.SliceExpr)
+		if !ok || s.Op() != ir.OSLICE || s.Low != nil && !integerLiteral(s.Low, 0) || s.Max != nil || len(s.Init()) != 0 {
+			return
+		}
+		n, ok := s.High.(*ir.Name)
+		if !ok || n.Curfn != fn || n.Class != ir.PAUTO || n.IsClosureVar() {
+			return
+		}
+		as, ok := n.Defn.(*ir.AssignListStmt)
+		if !ok || as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) != 2 || as.Lhs[0] != n || ir.Reassigned(n) {
+			return
+		}
+		call := errorTuple(as.Rhs)
+		if call == nil || len(call.Args) != 2 || call.Args[1] != s.X {
+			return
+		}
+		buf, ok := s.X.(*ir.Name)
+		if ok && buf.Curfn == fn && (buffers[buf] || exactSliceLength(buf) > 0) && readCountBound(errorTarget(call)) {
+			s.SetBounded(true)
+		}
+	})
+}

@@ -1,0 +1,186 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package noder
+
+import (
+	"slices"
+	"strconv"
+
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/syntax"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/compile/internal/types2"
+	"cmd/internal/goobj"
+)
+
+// A closed dependency can contain generic functions
+// whose bodies would carry unsupported imports into an importer. Select
+// declarations after type checking, before serializing any generic body.
+// Keep the complete method set, types, variables, constants, init functions
+// and all references from retained code. An unused concrete method may lose
+// its body, never its signature.
+func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool) map[string]bool {
+	if roots == nil || pw.curpkg.Name() == "main" {
+		return nil
+	}
+	remove := make(map[string]bool)
+	for _, imp := range pw.curpkg.Imports() {
+		switch imp.Path() {
+		case "unsafe":
+			remove[imp.Path()] = true
+		case "runtime", "internal/race":
+			if base.Flag.Std {
+				remove[imp.Path()] = true
+			}
+		}
+	}
+	if len(remove) == 0 {
+		return nil
+	}
+
+	// Check every use before constant folding. Do not infer anything
+	// about an import's effects from the absence of a selector alone.
+	seen := make(map[*types2.Func]bool)
+	var work []*types2.Func
+	add := func(fn *types2.Func) {
+		fn = fn.Origin()
+		if !seen[fn] && pw.funDecls[fn] != nil {
+			seen[fn] = true
+			work = append(work, fn)
+		}
+	}
+	// A call through an interface or type parameter may use any local
+	// method of that name. Follow all matching bodies once.
+	methods := make(map[string][]*types2.Func)
+	for fn, decl := range pw.funDecls {
+		if decl.Recv != nil {
+			methods[fn.Name()] = append(methods[fn.Name()], fn)
+		}
+	}
+	visit := func(decl syntax.Decl) {
+		syntax.Inspect(decl, func(n syntax.Node) bool {
+			if x, ok := n.(*syntax.Name); ok {
+				obj := pw.info.Uses[x]
+				if obj != nil && obj.Pkg() != nil {
+					delete(remove, obj.Pkg().Path())
+				}
+				switch obj := obj.(type) {
+				case *types2.Func:
+					if obj.Signature().Recv() != nil {
+						for _, method := range methods[obj.Name()] {
+							add(method)
+						}
+						delete(methods, obj.Name())
+					}
+					if obj.Pkg() == pw.curpkg {
+						add(obj)
+					}
+				case *types2.PkgName:
+					delete(remove, obj.Imported().Path())
+				}
+			}
+			return true
+		})
+	}
+	for _, p := range noders {
+		for _, decl := range p.file.DeclList {
+			switch d := decl.(type) {
+			case *syntax.ImportDecl:
+				if id := d.LocalPkgName; id != nil && (id.Value == "_" || id.Value == ".") {
+					path, _ := strconv.Unquote(d.Path.Value)
+					// A blank unsafe import in the standard library
+					// may exist only to declare external functions.
+					// Check all their references below, including
+					// references from instantiated generic bodies.
+					if path == "unsafe" && id.Value == "_" && base.Flag.Std && len(pw.linknames) != 0 {
+						continue
+					}
+					delete(remove, path)
+				}
+			case *syntax.FuncDecl:
+				fn, ok := pw.info.Defs[d.Name].(*types2.Func)
+				if !ok {
+					visit(d)
+					continue
+				}
+				link, linked := pw.linknames[fn]
+				// Only an unreferenced, private standard library
+				// declaration can lose its link to a runtime symbol.
+				external := linked && base.Flag.Std && !fn.Exported() && d.Body == nil &&
+					(link.std || link.remote == pw.curpkg.Path()+"."+fn.Name())
+				key := fn.Name()
+				if d.Recv != nil {
+					key = "." + key
+					// Retain all signature dependencies, even if a caller
+					// needs the method only to satisfy a constraint.
+					sig := *d
+					sig.Body = nil
+					visit(&sig)
+				}
+				// The ownership pass needs concrete Error bodies to
+				// validate constructors returning the built-in error.
+				sig := fn.Signature()
+				if key == "init" || roots[key] || key == ".Error" ||
+					d.Recv != nil && (sig.RecvTypeParams().Len() != 0 || sig.TypeParams().Len() != 0) ||
+					!external && (linked || d.Body == nil || asPragmaFlag(d.Pragma) != 0) {
+					add(fn)
+				}
+			default:
+				visit(decl)
+			}
+		}
+	}
+	for len(work) > 0 {
+		fn := work[len(work)-1]
+		work = work[:len(work)-1]
+		visit(pw.funDecls[fn])
+	}
+	for obj := range pw.linknames {
+		fn, ok := obj.(*types2.Func)
+		if !ok || seen[fn] {
+			delete(remove, "unsafe")
+			break
+		}
+	}
+	if len(remove) == 0 {
+		return nil
+	}
+	omitted := make(map[string]bool)
+	for fn := range pw.funDecls {
+		if !seen[fn] {
+			if decl := pw.funDecls[fn]; decl.Recv != nil {
+				if pw.omittedMethods == nil {
+					pw.omittedMethods = make(map[*types2.Func]bool)
+				}
+				pw.omittedMethods[fn] = true
+				continue
+			}
+			omitted[fn.Name()] = true
+			delete(pw.funDecls, fn)
+			delete(pw.linknames, fn)
+		}
+	}
+	for _, p := range noders {
+		p.file.DeclList = slices.DeleteFunc(p.file.DeclList, func(decl syntax.Decl) bool {
+			switch d := decl.(type) {
+			case *syntax.ImportDecl:
+				path, _ := strconv.Unquote(d.Path.Value)
+				return remove[path]
+			case *syntax.FuncDecl:
+				return d.Recv == nil && omitted[d.Name.Value]
+			}
+			return false
+		})
+	}
+	// unsafe has no initializer. runtime and internal/race are already
+	// dependencies of the bootstrap runtime. They must supply neither
+	// data nor calls to the checked package. Preserve all other imports,
+	// including those used only in omitted declarations, for their init.
+	pw.curpkg.SetImports(slices.DeleteFunc(pw.curpkg.Imports(), func(p *types2.Package) bool { return remove[p.Path()] }))
+	typecheck.Target.Imports = slices.DeleteFunc(typecheck.Target.Imports, func(p *types.Pkg) bool { return remove[p.Path] })
+	base.Ctxt.Imports = slices.DeleteFunc(base.Ctxt.Imports, func(p goobj.ImportedPkg) bool { return remove[p.Pkg] })
+	return omitted
+}

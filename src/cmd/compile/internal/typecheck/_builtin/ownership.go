@@ -1,0 +1,97 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Run go generate in cmd/compile/internal/typecheck after editing.
+
+//go:build ignore
+
+package runtime
+
+import "unsafe"
+
+// Freestanding ownership runtime (linux/amd64).
+func ownershipAlloc(size uintptr) *any
+func ownershipFree(ptr *any, size uintptr)
+func ownershipPointerMapValue(m *any, id uint64) *any
+func ownershipIntPointerMapLoad(m *any, key uint64) *any
+func ownershipIntPointerMapStore(m *any, key uint64, p *any, size uintptr)
+func ownershipIntPointerMapDelete(m *any, key uint64, size uintptr)
+func ownershipIntPointerMapClear(m *any, size uintptr)
+func ownershipStringPointerMapLoad(m *any, key string) *any
+func ownershipStringPointerMapStore(m *any, key string, p *any, literal bool, size uintptr)
+func ownershipStringPointerMapDelete(m *any, key string, size uintptr)
+func ownershipStringPointerMapClear(m *any, size uintptr)
+func ownershipIntMapLoad(m *any, key uint64) (uint64, bool)
+func ownershipIntMapNext(m *any, cursor uintptr) (uintptr, uint64, uint64)
+func ownershipIntMapStore(m *any, key, value uint64)
+func ownershipIntMapDelete(m *any, key uint64)
+func ownershipIntMapClear(m *any)
+func ownershipIntMapCopy(dst, src *any)
+func ownershipStringMapLoad(m *any, key string) (uint64, bool)
+func ownershipStringMapNext(m *any, cursor uintptr) (uintptr, string, uint64)
+func ownershipStringMapAdd(m *any, key string, delta uint64, literal bool)
+func ownershipStringMapStore(m *any, key string, value uint64, literal bool)
+func ownershipStringMapDelete(m *any, key string)
+func ownershipStringMapClear(m *any)
+func ownershipRunInits()
+func ownershipStackCheck()
+func ownershipConcat(parts []string) string
+func ownershipBytesString(b []byte) string
+func ownershipFreeString(s string)
+func ownershipPrintLock()
+func ownershipPrintUnlock()
+func ownershipWrite(s string)
+func ownershipWriteln(s string)
+func ownershipWriteInt(v uint64, signed, newline bool)
+func ownershipWriteBool(v, newline bool)
+func ownershipTestArgs() bool
+func ownershipTestFail()
+func ownershipFatal()
+func ownershipSharedChan(index, count, capacity, elemBytes uintptr) unsafe.Pointer
+func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value uint64, payload unsafe.Pointer)
+func ownershipAwait() (int, bool)
+func ownershipChoose(ready uint64) int
+func ownershipChanReady(channel unsafe.Pointer, sending bool) bool
+func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int
+func ownershipWorkerID() int
+func ownershipCycleStacks(active bool)
+func ownershipSpawn(compute bool, entry, mask int)
+func ownershipClose(c unsafe.Pointer, pointer bool)
+func ownershipDrainPointer(c unsafe.Pointer) (*any, bool)
+func ownershipReceive(c unsafe.Pointer) (uint64, bool, bool)
+func ownershipExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)
+func ownershipWorkerExchange(c unsafe.Pointer, value uint64, sending bool) (uint64, bool)
+func ownershipExchangePointer(channel unsafe.Pointer, value *any, sending bool) (*any, bool)
+func ownershipWorkerExchangePointer(channel unsafe.Pointer, value *any, sending bool) (*any, bool)
+func ownershipFloat32Bits(x float32) uint64
+func ownershipFloat64Bits(x float64) uint64
+func ownershipFloat32Value(bits uint64) float32
+func ownershipFloat64Value(bits uint64) float64
+func ownershipReplacePointer(dst []any, i int, value any, size uintptr)
+func ownershipDropPointers(dst []any, size uintptr)
+func ownershipAppendSlice(dst []any, src *any, n int, width uintptr, storage *any) []any
+func ownershipMakeSlice(length, capacity int, width uintptr) []any
+func ownershipCloneSlice(s []any, width uintptr, nilBase bool) []any
+func ownershipErrnoText(n int, table string) string
+func ownershipReadFD(fd int, p []byte, errors string) (int, string, string)
+func ownershipWriteFD(fd int, p []byte, errors string) (int, string, string)
+func ownershipMutexLock(state *uint32)
+func ownershipMutexUnlock(state *uint32)
+func ownershipRWMutexLock(state *uint32, try bool) bool
+func ownershipRWMutexRLock(state *uint32, try bool) bool
+func ownershipRWMutexUnlock(state *uint32)
+func ownershipRWMutexRUnlock(state *uint32)
+func ownershipCompute() bool
+func ownershipDelay(ns int64)
+func ownershipSleep(ns int64) bool
+func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal bool) bool
+func ownershipChildArg(i int) uint64
+func ownershipTakeString(b []byte, storage *any) string
+func ownershipTakePointer(src []any) any
+func ownershipSwapPointers(dst []any, i, j int)
+func ownershipStoreString(dst []string, i int, s string)
+func ownershipFreeList(a []string)
+
+func ownershipIntPointerMapPin(m *any, key uint64, size uintptr) *any
+func ownershipStringPointerMapPin(m *any, key string, size uintptr) *any

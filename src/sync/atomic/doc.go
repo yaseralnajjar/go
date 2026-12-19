@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 // Package atomic provides low-level atomic memory primitives
 // useful for implementing synchronization algorithms.
 //
@@ -52,6 +54,7 @@
 // [the Go memory model]: https://go.dev/ref/mem
 package atomic
 
+//line doc.go:55:1
 import (
 	"unsafe"
 )
@@ -220,3 +223,5 @@ func StoreUintptr(addr *uintptr, val uintptr)
 // StorePointer atomically stores val into *addr.
 // Consider using the more ergonomic and less error-prone [Pointer.Store] instead.
 func StorePointer(addr *unsafe.Pointer, val unsafe.Pointer)
+
+//go:generate go run genownership.go

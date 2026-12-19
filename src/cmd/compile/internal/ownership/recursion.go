@@ -1,0 +1,339 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"go/constant"
+	"slices"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// A missing entry is acyclic. A false entry belongs to a cycle for which
+// no safe descent was found. Only a true entry can grow the stack.
+type recursionPlan map[*ir.Func]bool
+
+// The first test of each function identifies its measure and the
+// least possible value on the recursive path. The argument position
+// can differ between members of a mutually recursive component.
+type recursionMeasure struct {
+	param      *ir.Name
+	index      int
+	least      uint64
+	signedZero bool // requires nonnegative inputs on entry to the component
+}
+
+// Prove strict descent on every edge, using the same integer type
+// throughout the component so a conversion cannot wrap on a cycle.
+func recursiveEntries(funcs []*ir.Func) recursionPlan {
+	var guarded recursionPlan
+	entries := recursionIndex{funcs: funcs}
+	ir.VisitFuncsBottomUp(funcs, func(group []*ir.Func, recursive bool) {
+		if !recursive {
+			return
+		}
+		if guarded == nil {
+			guarded = make(recursionPlan)
+		}
+		for _, fn := range group {
+			guarded[fn] = false
+		}
+		var typ *types.Type
+		measures := make(map[*ir.Func]recursionMeasure, len(group))
+		for _, fn := range group {
+			m := measureOf(fn)
+			if m.param == nil || typ != nil && m.param.Type() != typ {
+				return
+			}
+			typ = m.param.Type()
+			measures[fn] = m
+		}
+		for _, fn := range group {
+			if !descendingRecursion(fn, measures) {
+				return
+			}
+			m := measures[fn]
+			if m.signedZero && !entries.nonnegative(fn, m.index, func(site recursionSite) bool {
+				_, internal := measures[site.caller]
+				return internal
+			}) {
+				return
+			}
+		}
+		for _, fn := range group {
+			guarded[fn] = true
+		}
+	})
+	return guarded
+}
+
+// Build once per pass. Reductions replace recursive calls with loops,
+// so the stack analysis indexes the resulting bodies independently.
+type recursionIndex struct {
+	funcs  []*ir.Func
+	sites  map[*ir.Func][]recursionSite
+	writes map[*ir.Func]*ir.ReassignOracle
+}
+
+type recursionSite struct {
+	caller *ir.Func
+	call   *ir.CallExpr // nil for a reference other than a direct call
+}
+
+// Index references once, and only if a component needs a proof at its
+// callers. An indirect use makes the entry argument unknown.
+func recursionSites(funcs []*ir.Func) map[*ir.Func][]recursionSite {
+	sites := make(map[*ir.Func][]recursionSite)
+	for _, caller := range funcs {
+		var visit func(ir.Node, ir.Node)
+		visit = func(n, parent ir.Node) {
+			if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && x.Func != nil && x.Sym().Pkg == types.LocalPkg {
+				site := recursionSite{caller: caller}
+				if call, ok := parent.(*ir.CallExpr); ok && directTarget(call) == x.Func && call.Fun == x && !call.GoDefer && !slices.Contains(call.Args, n) {
+					site.call = call
+				}
+				sites[x.Func] = append(sites[x.Func], site)
+				return
+			}
+			ir.DoChildrenWithHidden(n, func(child ir.Node) bool { visit(child, n); return false })
+		}
+		for _, stmt := range caller.Body {
+			visit(stmt, caller)
+		}
+	}
+	return sites
+}
+
+// Only the main package has no future importers. Internal edges have
+// a separate proof of descent. Check every other argument at its use.
+func (idx *recursionIndex) nonnegative(fn *ir.Func, index int, internal func(recursionSite) bool) bool {
+	if types.LocalPkg.Name != "main" || fn.Sym().Pkg != types.LocalPkg || !privateHelper(fn) || fn.Type().Recv() != nil {
+		return false
+	}
+	if idx.sites == nil {
+		idx.sites = recursionSites(idx.funcs)
+	}
+	for _, site := range idx.sites[fn] {
+		if site.call == nil || len(site.call.Args) <= index {
+			return false
+		}
+		if internal(site) {
+			continue
+		}
+		arg := site.call.Args[index]
+		if arg.Type() != fn.Type().Param(index).Type || !idx.nonnegativeArgument(site.caller, arg) {
+			return false
+		}
+	}
+	return len(idx.sites[fn]) != 0
+}
+
+// Follow one immutable local definition. In particular, don't strip
+// integer conversions. Narrowing a length or reinterpreting an unsigned
+// value of the same width can set the sign bit.
+func (idx *recursionIndex) nonnegativeArgument(caller *ir.Func, v ir.Node) bool {
+	if x, ok := v.(*ir.Name); ok {
+		def, ok := x.Defn.(*ir.AssignStmt)
+		if !ok || !def.Def || def.X != x || def.Y == nil || def.Y.Type() != x.Type() ||
+			x.Class != ir.PAUTO || x.Curfn != caller || x.Addrtaken() || x.IsClosureVar() {
+			return false
+		}
+		if idx.writes == nil {
+			idx.writes = make(map[*ir.Func]*ir.ReassignOracle)
+		}
+		if idx.writes[caller] == nil {
+			var writes ir.ReassignOracle
+			writes.Init(caller)
+			idx.writes[caller] = &writes
+		}
+		if idx.writes[caller].Reassigned(x) {
+			return false
+		}
+		v = def.Y
+	}
+	switch v.Op() {
+	case ir.OLEN, ir.OCAP:
+		return true
+	case ir.OAND:
+		mask := v.(*ir.BinaryExpr)
+		_, left := recursionConstant(mask.X)
+		_, right := recursionConstant(mask.Y)
+		return left || right
+	case ir.OCONV:
+		src := v.(*ir.ConvExpr).X.Type()
+		return src.IsInteger() && !src.IsSigned() && src.Size() < v.Type().Size()
+	}
+	_, ok := recursionConstant(v)
+	return ok
+}
+
+func recursionConstant(n ir.Node) (uint64, bool) {
+	if len(n.Init()) != 0 || !ir.IsConst(n, constant.Int) {
+		return 0, false
+	}
+	return constant.Uint64Val(n.Val())
+}
+
+func measureOf(fn *ir.Func) recursionMeasure {
+	if !concreteBody(fn) || len(fn.Body) < 2 {
+		return recursionMeasure{}
+	}
+	first, ok := fn.Body[0].(*ir.IfStmt)
+	if !ok || len(first.Init()) != 0 || len(first.Body) == 0 || len(first.Else) != 0 {
+		return recursionMeasure{}
+	}
+	// The base case may do work before returning. It cannot jump
+	// past the exit, and descendingRecursion checks the entire arm
+	// for calls back into the recursive component.
+	if len(first.Body) > 1 && ir.Any(first, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
+		return recursionMeasure{}
+	}
+	if op := first.Body[len(first.Body)-1].Op(); op != ir.ORETURN && op != ir.OPANIC {
+		return recursionMeasure{}
+	}
+	test, ok := first.Cond.(*ir.BinaryExpr)
+	if !ok || len(test.Init()) != 0 {
+		return recursionMeasure{}
+	}
+	p, ok := test.X.(*ir.Name)
+	if !ok || p.Class != ir.PPARAM || !p.Type().IsInteger() || ir.Reassigned(p) {
+		return recursionMeasure{}
+	}
+	k, ok := recursionConstant(test.Y)
+	if !ok {
+		return recursionMeasure{}
+	}
+	// Signed equality is provisional. A strict decrease from a
+	// positive input never goes below zero. Check the initial inputs
+	// only after all parameter positions in the component are known.
+	signedZero := test.Op() == ir.OEQ && k == 0 && p.Type().IsSigned()
+	least := recursionFloor(test.Op(), p.Type().IsSigned(), k)
+	if signedZero {
+		least = 1 // conditional on the entry proof
+	}
+	if least != 0 {
+		for i, f := range fn.Type().Params() {
+			if f.Nname == p {
+				return recursionMeasure{p, i, least, signedZero}
+			}
+		}
+	}
+	return recursionMeasure{}
+}
+
+// Zero denotes no proof. On a signed argument a test for equality
+// with zero would still admit negative values on the recursive path.
+func recursionFloor(op ir.Op, signed bool, k uint64) uint64 {
+	switch op {
+	case ir.OLE:
+		return k + 1 // overflow also gives no proof
+	case ir.OLT:
+		return k
+	case ir.OEQ:
+		if !signed && k == 0 {
+			return 1
+		}
+	}
+	return 0
+}
+
+func decreasingStep(op ir.Op, least, step uint64) bool {
+	if least == 0 || step == 0 {
+		return false
+	}
+	switch op {
+	case ir.OSUB:
+		return step <= least // cannot underflow
+	case ir.ODIV:
+		return step > 1
+	case ir.ORSH:
+		return true
+	}
+	return false
+}
+
+func descendingRecursion(fn *ir.Func, measures map[*ir.Func]recursionMeasure) bool {
+	m := measures[fn]
+	seen := false
+	for i, stmt := range fn.Body {
+		if ir.Any(stmt, func(n ir.Node) bool {
+			callee, ok := measures[directTarget(n)]
+			if !ok {
+				return false
+			}
+			call := n.(*ir.CallExpr)
+			// No recursive edge may precede the base-case return.
+			if i == 0 || len(call.Args) <= callee.index || len(call.Init()) != 0 || call.GoDefer {
+				return true
+			}
+			step, ok := call.Args[callee.index].(*ir.BinaryExpr)
+			if !ok || len(step.Init()) != 0 || step.X != m.param || step.Type() != m.param.Type() {
+				return true
+			}
+			k, ok := recursionConstant(step.Y)
+			seen = true
+			return !ok || !decreasingStep(step.Op(), m.least, k)
+		}) {
+			return false
+		}
+	}
+	return seen
+}
+
+// The caller already reserved room for the current activation. A base
+// case that returns immediately needs no space for a successor. Inspect
+// the final IR so cleanup, result conversions and hidden calls cannot
+// run ahead of the first stack check. Keep the entry check for every
+// form other than returning constants and unmodified scalar arguments.
+func skipLeafCheck(fn *ir.Func) bool {
+	if measureOf(fn).param == nil {
+		return false
+	}
+	first := fn.Body[0].(*ir.IfStmt)
+	if len(first.Body) != 1 {
+		return false
+	}
+	ret, ok := first.Body[0].(*ir.ReturnStmt)
+	if !ok || len(ret.Init()) != 0 || len(ret.Results) != fn.Type().NumResults() {
+		return false
+	}
+	for _, x := range ret.Results {
+		if len(x.Init()) != 0 || !scalar(x.Type()) {
+			return false
+		}
+		if x.Op() != ir.OLITERAL {
+			p, ok := x.(*ir.Name)
+			if !ok || p.Class != ir.PPARAM || p.Curfn != fn {
+				return false
+			}
+		}
+	}
+	// Linear descent saves just one check over the entire chain. Keep
+	// its original spill placement. Branching descent can avoid a check
+	// on every leaf, a substantial fraction of all activations.
+	calls := 0
+	return ir.Any(fn, func(n ir.Node) bool {
+		if directTarget(n) == fn {
+			calls++
+		}
+		return calls >= 2
+	})
+}
+
+// The linker measures one activation with recursive edges cut and
+// requires the check to precede all calls, including recursive calls.
+func guardRecursion(fn *ir.Func) {
+	ir.WithFunc(fn, func() {
+		check := typecheck.Call(fn.Pos(), typecheck.LookupRuntime("ownershipStackCheck"), nil, false)
+		at := 0
+		if skipLeafCheck(fn) {
+			at = 1
+		}
+		fn.Body = slices.Insert(fn.Body, at, check)
+	})
+	fn.Pragma |= ir.Noinline
+}

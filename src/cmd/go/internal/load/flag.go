@@ -30,8 +30,9 @@ type PerPackageFlag struct {
 
 // A ppfValue is a single <pattern>=<flags> per-package flag value.
 type ppfValue struct {
-	match func(*modload.Loader, *Package) bool // compiled pattern
-	flags []string
+	pattern string
+	match   func(*modload.Loader, *Package) bool // compiled pattern
+	flags   []string
 }
 
 // Set is called each time the flag is encountered on the command line.
@@ -45,11 +46,12 @@ func (f *PerPackageFlag) set(v, cwd string) error {
 	f.present = true
 	match := func(_ *modload.Loader, p *Package) bool { return p.Internal.CmdlinePkg || p.Internal.CmdlineFiles } // default predicate with no pattern
 	// For backwards compatibility with earlier flag splitting, ignore spaces around flags.
+	var pattern string
 	v = strings.TrimSpace(v)
 	if v == "" {
 		// Special case: -gcflags="" means no flags for command-line arguments
 		// (overrides previous -gcflags="-whatever").
-		f.values = append(f.values, ppfValue{match, []string{}})
+		f.values = append(f.values, ppfValue{match: match, flags: []string{}})
 		return nil
 	}
 	if !strings.HasPrefix(v, "-") {
@@ -63,7 +65,7 @@ func (f *PerPackageFlag) set(v, cwd string) error {
 		if v[0] == '\'' || v[0] == '"' {
 			return fmt.Errorf("parameter may not start with quote character %c", v[0])
 		}
-		pattern := strings.TrimSpace(v[:i])
+		pattern = strings.TrimSpace(v[:i])
 		match = MatchPackage(pattern, cwd)
 		v = v[i+1:]
 	}
@@ -74,7 +76,7 @@ func (f *PerPackageFlag) set(v, cwd string) error {
 	if flags == nil {
 		flags = []string{}
 	}
-	f.values = append(f.values, ppfValue{match, flags})
+	f.values = append(f.values, ppfValue{pattern: pattern, match: match, flags: flags})
 	return nil
 }
 
@@ -90,11 +92,14 @@ func (f *PerPackageFlag) Present() bool {
 // The module loader state is used by the matcher to know if certain
 // patterns match packages within the state's MainModules.
 func (f *PerPackageFlag) For(s *modload.Loader, p *Package) []string {
-	flags := []string{}
-	for _, v := range f.values {
-		if v.match(s, p) {
-			flags = v.flags
+	return f.forPackage(s, p).flags
+}
+
+func (f *PerPackageFlag) forPackage(s *modload.Loader, p *Package) ppfValue {
+	for i := len(f.values) - 1; i >= 0; i-- {
+		if v := f.values[i]; v.match(s, p) {
+			return v
 		}
 	}
-	return flags
+	return ppfValue{flags: []string{}}
 }

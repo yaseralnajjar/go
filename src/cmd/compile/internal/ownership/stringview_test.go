@@ -1,0 +1,259 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+const stringViews = `package leaf
+func Tail(s string) string {
+ if len(s)>0{return s[1:]}
+ return s
+}
+func Short(s string)string{return s[:0]}
+func Strip(s,t string)string{
+ if len(t)<=len(s)&&s[:len(t)]==t{return s[len(t):]}
+ return s
+}
+`
+
+func TestStringViews(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", stringViews)
+	write(t, dir, "main.go", `package main
+import (
+ "example.org/check/leaf"
+ "strings"
+)
+func tail(s string) string{
+ if len(s)>=2{return s[2:]}
+ return s
+}
+func main(){
+ x:="λ"
+ prefix:=x+x
+ s:=prefix+"π"+prefix
+ left:=strings.TrimPrefix(s,prefix)
+ right:=strings.TrimSuffix(left,prefix)
+ if right!="π"||strings.TrimPrefix(s,"x")!=s||strings.TrimSuffix(s,"")!=s{return}
+ if leaf.Strip(s,prefix)!=left||leaf.Strip(s,s)!=""||leaf.Tail("")!=""{return}
+ for range 3{
+  v:=tail(left)
+  w:=leaf.Tail(v)
+  if v!="λλ"||len(w)!=3||leaf.Short(w)!=""{return}
+ }
+ if strings.Index(left,"π")==0&&strings.LastIndex(s,prefix)==6{println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestStringViewReject(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"escape", `func main(){x:="hi";var dst string;{s:=x+x;dst=leaf.Tail(s)};println(dst)}`},
+		{"return", `func f(x string)string{s:=x+x;y:=leaf.Tail(s);return y};func main(){println(f("hi"))}`},
+		{"capture", `func main(){x:="hi";s:=x+x;y:=leaf.Tail(s);f:=func(){println(y)};f()}`},
+		{"replace", `func main(){x:="hi";s:=x+x;y:=leaf.Tail(s);y=x;println(y)}`},
+		{"length", `func main(){b:=make([]byte,8);s:=string(b);v:=leaf.Short(s);if v[0]==0{println("wrong")}}`},
+		{"other parameter", `func f(x,y string)string{if len(x)>1{return x[1:]};return y};func main(){x:="a";s:=x+x;v:=f("",s);println(leaf.Tail(v))}`},
+		{"forward other", `func f(x,y string)string{return leaf.Tail(y)};func main(){x:="a";s:=x+x;v:=f("",s);println(v)}`},
+		{"reassign", `func f(x,y string)string{x=y;return leaf.Tail(x)};func main(){x:="a";s:=x+x;v:=f("",s);println(v)}`},
+		{"temporary", `func f(x string)string{y:=x+x;return leaf.Tail(y)};func main(){println(f("ab"))}`},
+		{"borrow after scope", `func f(s string)string{return leaf.Tail(s)};func main(){var v string;{x:="a";s:=x+x;v=f(s)};println(v)}`},
+		{"defer", `func main(){x:="hi";s:=x+x;defer leaf.Tail(s)}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", stringViews)
+			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\n"+tc.src)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flag := range []string{"-gcflags=all=-N -l", "-gcflags=all=-l"} {
+				if out, err := build(t, dir, "-ownership", flag); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("%s: want rejection: %v %s", flag, err, out)
+				}
+			}
+		})
+	}
+}
+
+// The wrappers deliberately precede their callees. A view may be
+// forwarded across packages, but neither the cutset nor a local copy
+// may become the source of the result.
+func TestTrimStringViews(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "strings"
+func Trim(s,t string)string{return trim(s,t)}
+func trim(s,t string)string{return strings.Trim(s,t)}
+func Space(s string)string{return strings.TrimSpace(s)}
+`)
+	var src strings.Builder
+	src.WriteString(`package main
+import ("strings";"example.org/check/leaf")
+//go:noinline
+func check(s,t,left,right,both,space string) bool {
+    a:=strings.TrimLeft(s,t)
+    b:=strings.TrimRight(s,t)
+    c:=leaf.Trim(s,t)
+    d:=leaf.Space(s)
+    return a==left && b==right && c==both && d==space
+}
+func main(){
+    x:="π"
+    input:=x+"abc"+x
+    cut:=x+"k"
+    if leaf.Trim(input,cut)!="abc" {return}
+`)
+	for _, s := range []string{"", "a", "aaaa", " a b ", "a価a", "価a価", "\x00a\x00", "\xffa\x80", "\xffa�", "�ab\x80\xc0", "\u0085\u2002X\t\r\n", "\u00a0\u3000\u2028", "\t\r\n\v\f\x00 ", "\u200b a \u200b"} {
+		for _, cut := range []string{"", "a", " 価a", "価", "�", "\xff", "\x00", "\t\r\n "} {
+			fmt.Fprintf(&src, "if !check(%q,%q,%q,%q,%q,%q){return}\n", s, cut, strings.TrimLeft(s, cut), strings.TrimRight(s, cut), strings.Trim(s, cut), strings.TrimSpace(s))
+		}
+	}
+	src.WriteString("println(\"pass\")}")
+	write(t, dir, "main.go", src.String())
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestArraySnapshots(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+//go:noinline
+func slice(a [4]byte)string{
+    return string(a[1:3:3])
+}
+func main(){
+    var a [4]byte
+    a[0]=' '
+    a[1]='a'
+    a[2]='b'
+    a[3]=' '
+    full:=string(a[:])
+    short:=slice(a)
+    v:=a[1:3]
+    named:=string(v)
+    empty:=string(a[2:2])
+    a[1]='c'
+    out:=strings.TrimSpace(full)
+    if out=="ab"&&short==out&&named==out&&full==" ab "&&empty==""&&a[1]=='c'{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// A stack array stays live through sequential writes and growth. The
+// snapshot observes earlier writes, but no write after the conversion.
+func TestStackSnapshots(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){
+    var a [2]byte
+    v:=a[:]
+    a[0]='a'
+    v[1]='b'
+    s:=string(v)
+    t:=string(a[:])
+    v[0]='c'
+    if s!="ab"||t!="ab"||a[0]!='c'{return}
+    b:=make([]byte,1)
+    b[0]='x'
+    x:=b[:]
+    b=append(b,'y')
+    u:=string(x)
+    if u=="x" && len(b)==2{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// Include every pair of adjacent bytes at both ends. A malformed
+// sequence may border an encoded RuneError, an incomplete lead byte
+// or a valid four-byte rune that starts at the edge of the search.
+func TestTrimBytePairs(t *testing.T) {
+	const cut = " \x00�\u0085\u00a0\u3000🕓"
+	var want uint64
+	for i := range 1 << 16 {
+		x, y := byte(i), byte(i>>8)
+		s := string([]byte{x, y}) + "🕓�a�🕓" + string([]byte{x, y})
+		want = want*257 + uint64(len(strings.TrimLeft(s, cut)))
+		want = want*257 + uint64(len(strings.TrimRight(s, cut)))
+		want = want*257 + uint64(len(strings.Trim(s, cut)))
+		want = want*257 + uint64(len(strings.TrimSpace(s)))
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", fmt.Sprintf(`package main
+import "strings"
+func main(){
+    const cut=%q
+    b:=make([]byte,2)
+    var sum uint64
+    for i:=range 1<<16 {
+        b[0]=byte(i)
+        b[1]=byte(i>>8)
+        edge:=string(b)
+        s:=edge+"🕓�a�🕓"+edge
+        a:=strings.TrimLeft(s,cut)
+        c:=strings.TrimRight(s,cut)
+        d:=strings.Trim(s,cut)
+        e:=strings.TrimSpace(s)
+        sum=sum*257+uint64(len(a))
+        sum=sum*257+uint64(len(c))
+        sum=sum*257+uint64(len(d))
+        sum=sum*257+uint64(len(e))
+    }
+    if sum==%d{println("ok")}
+}`, cut, want))
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestCutViews(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+func main(){
+    x:="π"
+    sep:=x+x
+    s:="begin"+sep+"end"
+    left,right,ok:=strings.Cut(s,sep)
+    if !ok||left!="begin"||right!="end"{return}
+    suffix,a:=strings.CutPrefix(right,"e")
+    prefix,b:=strings.CutSuffix(left,"in")
+    if !a||!b||suffix!="nd"||prefix!="beg"{return}
+    whole,none,c:=strings.Cut(s,"missing")
+    if c||whole!=s||none!=""{return}
+    empty,rest,d:=strings.Cut(s,"")
+    if !d||empty!=""||rest!=s{return}
+    _,last,e:=strings.Cut(s,"begin")
+    if e&&len(last)==7&&right=="end"{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestCutViewReject(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"local result", `func f(x string)string{s:=x+x;l,_,_:=strings.Cut(s,".");return l};func main(){println(f("a."))}`},
+		{"escape suffix", `func main(){x:="a.";var v string;{s:=x+x;_,w,_:=strings.Cut(s,".");v=w};println(v)}`},
+		{"existing name", `func main(){x:="a.";var l string;{s:=x+x;var ok bool;l,_,ok=strings.Cut(s,".");println(ok)};println(l)}`},
+		{"reassigned", `func main(){x:="a.";s:=x+x;l,r,_:=strings.Cut(s,".");l=r;println(l)}`},
+		{"capture", `func main(){x:="a.";s:=x+x;_,r,_:=strings.Cut(s,".");f:=func(){println(r)};f()}`},
+		{"unknown length", `func main(){x:="a.";s:=x+x;l,_,_:=strings.Cut(s,"");println(l[0])}`},
+		{"mixed sources", `func f(x,y string)(string,string,bool){return x[:0],y[:0],true};func main(){x:=".";s:=x+x;_,r,_:=f(x,s);println(strings.TrimSpace(r))}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"strings\"\n"+tc.src)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, opt := range []string{"-l", "-N -l"} {
+				if out, err := build(t, dir, "-ownership", "-gcflags=all="+opt); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("%s: want rejection: %v %s", opt, err, out)
+				}
+			}
+		})
+	}
+}

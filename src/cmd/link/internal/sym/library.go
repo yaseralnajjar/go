@@ -15,6 +15,7 @@ type Library struct {
 	Fingerprint goobj.FingerprintType
 	Autolib     []goobj.ImportedPkg
 	Imports     []*Library
+	Ownership   bool // all compiled objects use ownership checking
 	Main        bool
 	Units       []*CompilationUnit
 

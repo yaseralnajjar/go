@@ -1,0 +1,168 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"go/token"
+	"slices"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
+
+// Membership means the declaration has no known users yet. A nil
+// assignment denotes a variable with only its implicit zero value.
+type pendingInitializers map[*ir.Name]*ir.AssignStmt
+
+func (pending pendingInitializers) contains(n ir.Node) bool {
+	def, ok := n.(*ir.AssignStmt)
+	if !ok {
+		return false
+	}
+	x, _ := def.X.(*ir.Name)
+	return pending[x] == def
+}
+
+// A closed build need not construct an unused package value if its
+// initializer can neither execute user code with effects nor panic.
+// Check the typed expression before omitting any function bodies.
+func unusedInitializers(pkg *ir.Package, roots map[string]bool) pendingInitializers {
+	var pending pendingInitializers
+	constructors := make(initializerProof)
+	for _, x := range pkg.Externs {
+		if x.Class != ir.PEXTERN || x.Sym().Pkg != types.LocalPkg || x.Sym().Linkname != "" ||
+			x.Embed != nil || x.Addrtaken() || ir.IsBlank(x) || roots[x.Sym().Name] || scalar(x.Type()) || privateTable(x) {
+			continue
+		}
+		var def *ir.AssignStmt
+		if x.Defn == nil {
+			// Only source variables are candidates. Keep immutable tables:
+			// the linker can populate their headers at process entry.
+			if x.AutoTemp() || x.Readonly() || !token.IsIdentifier(x.Sym().Name) || staticTextTable(x) {
+				continue
+			}
+		} else {
+			as, ok := x.Defn.(*ir.AssignStmt)
+			if !ok || as.X != x || as.Y == nil || len(as.Init()) != 0 || !constructors.value(as.Y, nil) {
+				continue
+			}
+			def = as
+		}
+		if pending == nil {
+			pending = make(pendingInitializers)
+		}
+		pending[x] = def
+	}
+	return pending
+}
+
+// An omitted global may depend on a tree of direct constructors.
+// Cache only the proof of the function body. A call still evaluates
+// all its arguments, even if the constructor ignores a parameter or
+// another call to the same function already passed the check.
+type initializerProof map[*ir.Func]bool
+
+func (proof initializerProof) call(call *ir.CallExpr, caller *ir.Func) bool {
+	fn := directTarget(call)
+	if fn == nil || len(call.Fun.Init()) != 0 || call.GoDefer || call.IsDDD || call.Reshape ||
+		len(call.KeepAlive) != 0 || call.RType != nil || call.DeferAt != nil ||
+		!concreteBody(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 ||
+		fn.Type().IsVariadic() || fn.Type().NumResults() != 1 || len(fn.Body) != 1 ||
+		len(call.Args) != fn.Type().NumParams() {
+		return false
+	}
+	if slices.ContainsFunc(call.Args, func(a ir.Node) bool { return !proof.value(a, caller) }) {
+		return false
+	}
+	if safe, seen := proof[fn]; seen {
+		return safe
+	}
+	// A recursive edge provides no termination proof. A caller may
+	// use the cached positive result only after the entire return
+	// expression has been checked, including hidden operands.
+	proof[fn] = false
+	ret, ok := fn.Body[0].(*ir.ReturnStmt)
+	if ok && len(ret.Init()) == 0 && len(ret.Results) == 1 && proof.value(ret.Results[0], fn) {
+		proof[fn] = true
+	}
+	return proof[fn]
+}
+
+// Message lowering also requires an inert expression, but must not
+// remove a call whose result is used. Keep that check call-free.
+func inertValue(v ir.Node, fn *ir.Func) bool {
+	return initializerProof(nil).value(v, fn)
+}
+
+func (proof initializerProof) value(v ir.Node, fn *ir.Func) bool {
+	if len(v.Init()) != 0 {
+		return false
+	}
+	switch v.Op() {
+	case ir.OCALLFUNC:
+		return proof != nil && proof.call(v.(*ir.CallExpr), fn)
+	case ir.OCLOSURE:
+		// Forming a function value with no environment is as inert
+		// as naming a function. Its body runs only on invocation.
+		// Keep the proof local to omitted package initializers.
+		return proof != nil && staticFunction(v)
+	case ir.ONAME:
+		x := v.(*ir.Name)
+		// A read of another package variable has no effects. Its own
+		// initializer is checked separately, even if this read is dropped.
+		return x.Class == ir.PFUNC || fn != nil && x.Class == ir.PPARAM && x.Curfn == fn ||
+			fn == nil && x.Class == ir.PEXTERN && x.Sym().Pkg == types.LocalPkg && x.Sym().Linkname == ""
+	case ir.OADDR:
+		// Interface conversions carry static type and itab addresses.
+		x := v.(*ir.AddrExpr).X
+		return x.Op() == ir.OLINKSYMOFFSET && len(x.Init()) == 0
+	case ir.ONEW:
+		return validOwnedBytes(v.Type().Elem().Size()) && plain(v.Type().Elem())
+	case ir.OLITERAL, ir.ONIL:
+		return true
+	case ir.OADD, ir.OSUB, ir.OMUL, ir.OOR, ir.OAND, ir.OXOR, ir.OANDNOT,
+		ir.OPLUS, ir.ONEG, ir.OBITNOT, ir.ONOT, ir.OANDAND, ir.OOROR:
+		// Integer overflow is defined. Leave division, shifts,
+		// indexing and all operations that can trap to the checker.
+		if proof == nil || !scalar(v.Type()) {
+			return false
+		}
+	case ir.OMAPLIT:
+		// Restrict keys to types whose hash and equality cannot panic.
+		if key := v.Type().Key(); !mapKey(key) {
+			return false
+		}
+	case ir.OSLICELIT, ir.OCONVIFACE, ir.OCONVNOP, ir.OSTRUCTLIT, ir.OPTRLIT, ir.OSTRUCTKEY, ir.OARRAYLIT, ir.OKEY:
+	default:
+		return false
+	}
+	return !ir.DoChildrenWithHidden(v, func(child ir.Node) bool { return !proof.value(child, fn) })
+}
+
+// A package function or a noncapturing function literal has a
+// static function value. Exclude bound methods, wrappers, closures
+// with environments and references to code outside this package.
+func staticFunction(n ir.Node) bool {
+	if len(n.Init()) != 0 {
+		return false
+	}
+	var fn *ir.Func
+	switch v := n.(type) {
+	case *ir.Name:
+		if v.Class != ir.PFUNC {
+			return false
+		}
+		fn = v.Func
+	case *ir.ClosureExpr:
+		if v.Prealloc != nil || v.IsGoWrap || v.Func == nil || v.Func.OClosure != v {
+			return false
+		}
+		fn = v.Func
+	default:
+		return false
+	}
+	return fn != nil && fn.Sym().Pkg == types.LocalPkg && fn.Sym().Linkname == "" &&
+		!fn.IsClosure() && !fn.Wrapper() && !fn.Dupok() && fn.Type().Recv() == nil && !fn.Type().HasShape()
+}

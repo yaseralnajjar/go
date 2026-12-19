@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 // Package testdeps provides access to dependencies needed by test execution.
 //
 // This package is imported by the generated main package, which passes
@@ -10,6 +12,7 @@
 // Direct dependencies of package testing are harder to write tests for.
 package testdeps
 
+//line deps.go:13:1
 import (
 	"bufio"
 	"context"

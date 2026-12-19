@@ -1,0 +1,487 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"bytes"
+	"context"
+	"internal/testenv"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Check the data stream separately from diagnostics. A successful
+// write to stderr could otherwise conceal a write to the wrong fd.
+func TestFileBuffers(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "relay/relay.go", `package relay
+import "syscall"
+func Get(fd int,b []byte)(int,error){return syscall.Read(fd,b)}
+func Put(fd int,b []byte)(int,error){return syscall.Write(fd,b)}
+`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/relay";"syscall")
+func main(){
+ p:=make([]byte,8)
+ p[7]='!'
+ a,e:=relay.Get(syscall.Stdin,p[:0])
+ if a!=0||e!=nil{return}
+ n,r:=relay.Get(syscall.Stdin,p)
+ if r!=nil||n!=5||p[0]!='x'||p[4]!=255||p[7]!='!'{return}
+ k,w:=relay.Put(syscall.Stdout,p)
+ if w!=nil||k!=8{return}
+ b,f:=relay.Get(syscall.Stdin,p)
+ if b!=0||f!=nil||p[7]!='!'{return}
+ println("ok")
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		cmd := testenv.Command(t, filepath.Join(dir, "app"))
+		cmd.Stdin = bytes.NewReader([]byte{'x', 0, 1, 2, 255})
+		var buf bytes.Buffer
+		cmd.Stderr = &buf
+		out, err := cmd.Output()
+		if err != nil || !bytes.Equal(out, []byte{'x', 0, 1, 2, 255, 0, 0, '!'}) || buf.String() != "ok\n" {
+			t.Fatalf("%v: %v stdout %q stderr %q", flags, err, out, buf.String())
+		}
+	}
+}
+
+func TestFileError(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ p:=make([]byte,1)
+ p[0]=42
+ n,e:=syscall.Read(-1,p)
+ if n==-1&&e!=nil {println(e.Error())}
+ m,w:=syscall.Write(-1,p[:0])
+ if m==-1&&w!=nil&&p[0]==42 {println(w.Error())}
+}`)
+	checkProfiles(t, dir, "bad file descriptor\nbad file descriptor\n")
+}
+
+func TestFileErrorIdentity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("syscall";"errors")
+var same=errors.New("bad file descriptor")
+func main(){
+ p:=make([]byte,2)
+ n,e:=syscall.Read(-1,p)
+ if n==-1&&e==syscall.EBADF&&syscall.EINTR!=e&&e!=same&&errors.Is(e,syscall.EBADF){println(e.Error())}
+}`)
+	checkProfiles(t, dir, "bad file descriptor\n")
+}
+
+func TestScalarStringMethod(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "code/code.go", `package code
+type Code int
+func(c Code)String()string{
+ if c==0{return "none"}
+ p:=make([]byte,1)
+ p[0]=byte(c)
+ return string(p)
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/code"
+func main(){
+ a:=code.Code(0).String()
+ b:=code.Code('X').String()
+ println(a)
+ println(b)
+}`)
+	checkProfiles(t, dir, "none\nX\n")
+}
+
+func TestErrnoMethod(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func show(n uintptr){s:=syscall.Errno(n).Error();println(s)}
+func main(){show(0);show(1);show(41);show(133);show(4095);show(4096);show(^uintptr(0))}`)
+	var want string
+	for _, n := range []uintptr{0, 1, 41, 133, 4095, 4096, ^uintptr(0)} {
+		want += syscall.Errno(n).Error() + "\n"
+	}
+	checkProfiles(t, dir, want)
+}
+
+func TestFileNonblocking(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ p:=make([]byte,1)
+ n,e:=syscall.Read(3,p)
+ if n==-1&&e==syscall.EAGAIN&&e==syscall.EWOULDBLOCK{println("ok")}
+}`)
+	// Preserve nonblocking mode across the Fd calls in StartProcess.
+	var pair [2]int
+	if err := syscall.Pipe2(pair[:], syscall.O_NONBLOCK|syscall.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	r := os.NewFile(uintptr(pair[0]), "reader")
+	defer r.Close()
+	defer syscall.Close(pair[1])
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := testenv.CommandContext(t, ctx, filepath.Join(dir, "app"))
+		cmd.ExtraFiles = []*os.File{r}
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != "ok\n" {
+			t.Fatalf("%v: %v %q", flags, err, out)
+		}
+	}
+}
+
+func TestFileReject(t *testing.T) {
+	for _, tc := range []struct{ name, want, body string }{
+		{"read alias", "overlapping exclusive borrows", `func main(){p:=make([]byte,4);f(p,p)}
+func f(p,q []byte){n,e:=syscall.Read(0,p);if len(q)>0{println(n,e==nil,q[0])}}`},
+		{"worker", "worker reaches unsupported operation runtime.ownershipReadFD", `func work(out chan int){p:=make([]byte,4);n,e:=syscall.Read(0,p);if e!=nil{return};out<-n}
+func main(){c:=make(chan int,1);go work(c);x:=<-c;println(x)}`},
+		{"indirect worker write", "worker reaches unsupported operation runtime.ownershipWriteFD", `func write(p []byte)int{n,e:=syscall.Write(1,p);if e!=nil{return 0};return n}
+func work(out chan int){p:=make([]byte,1);x:=write(p);out<-x}
+func main(){c:=make(chan int,1);go work(c);x:=<-c;println(x)}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"syscall\"\n"+tc.body)
+			rejectProfilesWith(t, dir, tc.want)
+		})
+	}
+}
+
+// syscall.Write exposes EPIPE. The higher level os.File.Write has a
+// separate policy for stdout and stderr. Check both a standard descriptor
+// and one passed through ExtraFiles.
+func TestFileBrokenPipe(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func send(fd int){
+ p:=make([]byte,16)
+ n,e:=syscall.Write(fd,p)
+ if n==-1&&e==syscall.EPIPE{println(e.Error())}
+}
+func main(){send(3);send(1)}
+`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+		cmd := testenv.Command(t, filepath.Join(dir, "app"))
+		cmd.Stdout = w
+		cmd.ExtraFiles = []*os.File{w}
+		var buf bytes.Buffer
+		cmd.Stderr = &buf
+		err = cmd.Run()
+		w.Close()
+		if err != nil || buf.String() != "broken pipe\nbroken pipe\n" {
+			t.Fatalf("%v: %v %q", flags, err, buf.String())
+		}
+	}
+}
+
+// Both methods normalize negative results. io.Copy must see the
+// sentinel at EOF, and must never pass bytes beyond the read prefix
+// to Write. Check reclamation at each exit, even after a short read.
+func TestFileCopy(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "stream/stream.go", `package stream
+import ("io";"syscall")
+type FD int
+func(f FD)Read(p []byte)(int,error){
+ n,err:=syscall.Read(int(f),p)
+ if err!=nil{return 0,err}
+ if n==0&&len(p)>0{return 0,io.EOF}
+ return n,nil
+}
+func(f FD)Write(p []byte)(int,error){
+ n,err:=syscall.Write(int(f),p)
+ if n<0{return 0,err}
+ return n,err
+}`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/stream";"io";"syscall")
+func transfer(dst,src int)(int64,error){
+ b:=make([]byte,65537)
+ return io.CopyBuffer(stream.FD(dst),stream.FD(src),b)
+}
+func main(){
+ a,r:=transfer(1,-1)
+ if a!=0||r!=syscall.EBADF{return}
+ n,e:=transfer(1,0)
+ if e!=nil||n!=1048577{return}
+ m,w:=transfer(-1,3)
+ if m!=0||w!=syscall.EBADF{return}
+ k,err:=io.Copy(stream.FD(1),stream.FD(0))
+ if k==0&&err==nil{println("ok")}
+}`)
+	data := make([]byte, 1048577)
+	for i := range data {
+		data[i] = byte(i ^ (i >> 9))
+	}
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{nil, {"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		func() {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			_, err = w.Write([]byte{42})
+			w.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := testenv.CommandContext(t, ctx, filepath.Join(dir, "app"))
+			cmd.Stdin = bytes.NewReader(data)
+			cmd.ExtraFiles = []*os.File{r}
+			var log bytes.Buffer
+			cmd.Stderr = &log
+			out, err := cmd.Output()
+			if err != nil || !bytes.Equal(out, data) {
+				t.Fatalf("%v: %v copied %d bytes, stderr %q", flags, err, len(out), log.Bytes())
+			}
+			if flags == nil {
+				if log.String() != "ok\n" {
+					t.Fatalf("ordinary stderr %q", log.Bytes())
+				}
+				return
+			}
+			stats, err := readLedger(&log, "ok\n", func(g generation, _ uint64) {
+				if g.size != 65537 {
+					t.Errorf("unexpected allocation %+v", g)
+				}
+			})
+			if err != nil || stats.acquired != 3 || stats.peakObjects != 1 || stats.peakBytes != 65537 {
+				t.Fatalf("%v: %+v %v", flags, stats, err)
+			}
+		}()
+	}
+}
+
+func TestFileCountReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"raw", "n,e:=syscall.Read(-1,p);return n,e"},
+		{"wrong error", "n,e:=syscall.Read(-1,p);_,w:=syscall.Write(1,p);if w!=nil{return 0,w};return n,e"},
+		{"partial error", "n,e:=syscall.Read(-1,p);if e==syscall.EAGAIN{return 0,e};return n,e"},
+		{"other slice", "b:=make([]byte,32);n,e:=syscall.Read(-1,b);if e!=nil{return 0,e};return n,nil"},
+		{"overwrite", "n,e:=syscall.Read(-1,p);if e!=nil{return 0,e};n=-1;return n,nil"},
+		{"sibling", "n,e:=syscall.Read(-1,p);if len(p)>2{if e!=nil{return 0,e}};return n,nil"},
+		{"fake", "n,e:=read(-1,p);if e!=nil{return 0,e};return n,nil"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import("io";"syscall")
+type R int
+func read(fd int,p []byte)(int,error){return -1,nil}
+func(R)Read(p []byte)(int,error){`+tc.body+`}
+func main(){b:=make([]byte,2);io.ReadFull(R(syscall.Stdin),b)}
+`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// The parent sends nothing until the worker has made progress. A raw
+// blocking read on the scheduler thread would strand both processes.
+// Keep the worker blocked on a channel across the first read and let it
+// finish during a later file operation.
+func TestFileScheduler(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "relay/read.go", `package relay
+import "syscall"
+func Read(b []byte)(int,error){return syscall.Read(0,b)}`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/relay";"syscall")
+func worker(c chan int){
+ println("ready")
+ n:=<-c
+ c<-n+1
+}
+func main(){
+ c:=make(chan int)
+ go worker(c)
+ b:=make([]byte,1)
+ n,e:=relay.Read(b)
+ if n!=1||e!=nil{return}
+ c<-int(b[0])
+ b[0]=byte(<-c)
+ m,w:=syscall.Write(1,b)
+ if w!=nil||m!=1{return}
+ k,r:=relay.Read(b)
+ if k==0&&r==nil{println("done")}
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		func() {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := testenv.CommandContext(t, ctx, filepath.Join(dir, "app"))
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			log, err := cmd.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			var first [6]byte
+			_, readErr := io.ReadFull(log, first[:])
+			_, writeErr := in.Write([]byte{41})
+			in.Close()
+			tail, tailErr := io.ReadAll(log)
+			err = cmd.Wait()
+			if readErr != nil || writeErr != nil || tailErr != nil || err != nil || string(first[:]) != "ready\n" || string(tail) != "done\n" || out.String() != "*" {
+				t.Fatalf("%v: ready %q stdin %v stderr %q stdout %q read %v/%v wait %v", flags, first, writeErr, tail, out.Bytes(), readErr, tailErr, err)
+			}
+		}()
+	}
+}
+
+// A failed file operation returns through main's ordinary error path.
+// The scheduler still owns every blocked sender and every buffered
+// message. No sender may lose its payload at the file wait boundary.
+func TestFileCancellation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func deliver(out chan *int,i int){
+ p:=new(int)
+ *p=i+1
+ out<-p
+}
+func main(){
+ out:=make(chan *int,3)
+ for i:=range 65{go deliver(out,i)}
+ b:=make([]byte,1)
+ n,e:=syscall.Read(-1,b)
+ if n==-1&&e==syscall.EBADF{println("ok")}
+}`)
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		out, err := testenv.CommandContext(t, ctx, filepath.Join(dir, "app")).CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("%v: %v %q", flags, err, out)
+		}
+		var seen [65]bool
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, value uint64) {
+			if g.size != 8 {
+				return
+			}
+			if value == 0 || value > uint64(len(seen)) || seen[value-1] {
+				t.Fatalf("invalid or duplicate payload %d", value)
+			}
+			seen[value-1] = true
+		})
+		if err != nil || stats.peakObjects < uint64(len(seen)) {
+			t.Fatalf("%v: %+v %v", flags, stats, err)
+		}
+		for i, released := range seen {
+			if !released {
+				t.Errorf("missing release for payload %d", i+1)
+			}
+		}
+	}
+}
+
+func TestFileTransitions(t *testing.T) {
+	const wait = "ownershipWaitFile()\n\treturn ownershipFileResult(ownershipSysRead(fd, p), len(p), table)"
+	const park = "ownershipPark(_Grunnable)"
+	for _, tc := range []struct{ name, old, replacement, want string }{
+		{"missing wait", wait, "return ownershipFileResult(ownershipSysRead(fd,p),len(p),table)", "unexpected file operation runtime.ownershipSysRead"},
+		{"duplicate wait", wait, "ownershipWaitFile();" + wait, "unexpected file operation runtime.ownershipWaitFile"},
+		{"wrong operation", wait, "ownershipWaitFile();return ownershipFileResult(ownershipSysWrite(fd,p),len(p),table)", "unexpected file operation runtime.ownershipSysWrite"},
+		{"missing result", wait, `ownershipWaitFile();return ownershipSysRead(fd,p),"",""`, "missing file operation runtime.ownershipFileResult"},
+		{"missing park", park, "", "missing file operation runtime.ownershipPark"},
+		{"duplicate park", park, park + ";" + park, "unexpected file operation runtime.ownershipPark"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "syscall"
+func main(){p:=make([]byte,1);n,e:=syscall.Read(-1,p);println(n,e==nil)}`)
+			overlay := runtimeSourceOverlay(t, "ownership_file_linux_amd64.go", [2]string{tc.old, tc.replacement})
+			out, err := build(t, dir, "-ownership", overlay)
+			if err == nil || !strings.Contains(out, "ownership: "+tc.want) {
+				t.Fatalf("want %q: %v %s", tc.want, err, out)
+			}
+		})
+	}
+}
+
+func TestErrnoMatch(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/target.go", `package leaf
+import "errors"
+func Target(ok bool)error{if ok{return errors.ErrUnsupported};return nil}
+func Equal(a,b error)bool{return a==b}`)
+	write(t, dir, "main.go", `package main
+import("errors";"syscall";"example.org/check/leaf")
+func main(){
+ t:=leaf.Target(true)
+ u:=leaf.Target(false)
+ p:=make([]byte,1)
+ _,err:=syscall.Read(-1,p)
+ if !errors.Is(syscall.ENOSYS,errors.ErrUnsupported)||errors.Is(errors.ErrUnsupported,syscall.ENOSYS){return}
+ if !errors.Is(syscall.ENOTSUP,t)||!errors.Is(syscall.EOPNOTSUPP,t)||errors.Is(syscall.EOPNOTSUPP,u){return}
+ if t==syscall.ENOTSUP||leaf.Equal(syscall.ENOSYS,t)||errors.Is(err,errors.ErrUnsupported){return}
+ if !errors.Is(t,errors.ErrUnsupported)||errors.Is(u,errors.ErrUnsupported){return}
+ if errors.Is(syscall.ENOSYS,t){println(t.Error())}
+}`)
+	checkProfiles(t, dir, "unsupported operation\n")
+}
+
+func TestErrnoStatus(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ for i:=range 4096{
+ e:=syscall.Errno(i)
+ if e.Temporary(){println(i,e.Timeout())}
+ }
+}`)
+	checkProfiles(t, dir, "4 false\n11 true\n23 false\n24 false\n110 true\n")
+}

@@ -2,9 +2,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package strings implements simple functions to manipulate UTF-8 encoded strings.
-//
-// For information about UTF-8 strings in Go, see https://blog.golang.org/strings.
+//go:build !goownership.std
+
+// Package strings manipulates UTF-8 encoded strings. See https://go.dev/blog/strings.
 package strings
 
 import (

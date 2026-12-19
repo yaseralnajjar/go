@@ -28,6 +28,7 @@ type symsStruct struct {
 	Duffzero                  *obj.LSym
 	GCWriteBarrier            [8]*obj.LSym
 	Goschedguarded            *obj.LSym
+	OwnershipGrowSlice        *obj.LSym
 	Growslice                 *obj.LSym
 	GrowsliceBuf              *obj.LSym
 	GrowsliceBufNoAlias       *obj.LSym

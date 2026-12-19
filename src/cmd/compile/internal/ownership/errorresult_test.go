@@ -1,0 +1,162 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"strings"
+	"testing"
+)
+
+const readWithError = `package main
+import "errors"
+
+var calls int
+//go:noinline
+func read(i int)(int,error){
+ calls++
+ if i==0{return 1,errors.New("")}
+ if i<0{return 2,errors.New("negative")}
+ return i,nil
+}
+func validate(i int)error{
+ if i<0{return errors.New("invalid")}
+ return nil
+}
+`
+
+func TestPrivateErrorResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", readWithError+`
+func main(){
+ n,e:=read(0)
+ if e==nil||e.Error()!=""||n!=1{return}
+ k,f:=read(-1)
+ if f!=nil{if f.Error()!="negative"||k!=2{return}}else{return}
+ if m,g:=read(4);m!=4||g!=nil{return}
+ if err:=validate(-1);nil!=err{if err.Error()!="invalid"{return}}else{return}
+ if calls!=3{return}
+ for i:=range 10 {
+  v,err:=read(i-5)
+  if nil==err{if v!=i-5{return}}else{if v==2&&err.Error()!="negative"{return}}
+ }
+ _,bad:=read(-1)
+ if bad==nil{return}
+ if bad.Error()=="negative"&&calls==14{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestPrivateNilError(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func read()(int,error){return 7,nil}
+func main(){if n,err:=read();err==nil&&n==7{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestPrivateErrorReject(t *testing.T) {
+	dir := setup(t)
+	for _, tc := range []struct{ name, src string }{
+		{"unchecked", "func main(){_,e:=read(1);println(e.Error())}"},
+		{"escaped arm", "func main(){_,e:=read(1);if e!=nil{println(e.Error())};println(e.Error())}"},
+		{"conditional exit", "func main(){_,e:=read(1);if e==nil{if calls==5{return}};println(e.Error())}"},
+		{"wrong arm", "func main(){_,e:=read(1);if e==nil{println(e.Error())}}"},
+		{"wrong condition", "func main(){_,e:=read(1);if e!=nil||e.Error()==\"\"{println(\"bad\")}}"},
+		{"wrong error", "func main(){_,e:=read(-1);_,f:=read(1);if e!=nil{println(f.Error())}}"},
+		{"reassigned", "func main(){_,e:=read(1);if e!=nil{e=nil;println(e.Error())}}"},
+		{"escape", "func main(){_,e:=read(1);p:=&e;_=p}"},
+		{"copy", "func main(){_,e:=read(1);f:=e;_=f}"},
+		{"defer", "func main(){_,e:=read(-1);if e!=nil{defer e.Error()}}"},
+		{"capture", "func main(){_,e:=read(1);f:=func()bool{return e!=nil};_=f()}"},
+		{"indirect", "func main(){f:=read;_,e:=f(1);_=e}"},
+		{"exported generic", "func Escape[T any](x T)error{return validate(3)};func main(){}"},
+		{"discard through variable", "func main(){f:=read;f(1)}"},
+		{"forward alias", "func wrap()(int,error){n,e:=read(1);f:=e;return n,f};func main(){_,e:=wrap();_=e}"},
+		{"dynamic", "func wrap(s string)error{return errors.New(s)};func main(){e:=wrap(\"test\");_=e}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", readWithError+tc.src)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			want := "ownership:"
+			if tc.name == "exported generic" {
+				want = "cannot appear in package export data"
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, want) || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("%v %s", err, out)
+			}
+		})
+	}
+}
+
+const exportedErrors = `package leaf
+import "errors"
+type ID [16]byte
+func Parse(s string)(ID,error){
+	var id ID
+	if len(s)!=16{return id,errors.New("length")}
+	for i:=range 16{id[i]=s[i]}
+	return id,nil
+}
+func Validate(v int)error{
+	if v<0{return errors.New("")}
+	return nil
+}
+func Count(a,b *int)(int,error){
+	if *a<0{return 0,errors.New("negative")}
+	return *a+*b,nil
+}
+func Change(a,b *int)(int,error){
+	*a=*b+1
+	if *a==0{return 0,errors.New("zero")}
+	return *a,nil
+}`
+
+func TestImportedErrorResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", exportedErrors)
+	write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+func Decode(s string)(leaf.ID,bool){
+	id,err:=leaf.Parse(s)
+	return id,err==nil
+}
+func Sum(a,b *int)int{
+	n,e:=leaf.Count(a,b)
+	if e!=nil{return -1}
+	return n
+}`)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/leaf";"example.org/check/mid")
+func main(){
+	id,err:=leaf.Parse("abcdefghijklmnop")
+	if err!=nil || id[0]!='a' || id[15]!='p'{return}
+	bad,e:=leaf.Parse("short")
+	if e==nil || e.Error()!="length" || bad!=(leaf.ID{}){return}
+	if v:=leaf.Validate(-1);v==nil || v.Error()!=""{return}
+	if ok:=leaf.Validate(0);ok!=nil{return}
+	a,b:=2,-1
+	if mid.Sum(&a,&a)!=4{return}
+	x,c:=leaf.Change(&a,&b)
+	if c==nil || c.Error()!="zero" || x!=0 || a!=0{return}
+	val,ok:=mid.Decode("abcdefghijklmnop")
+	if ok && val==id{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRejectImportedErrorResult(t *testing.T) {
+	rejectImportedCalls(t, exportedErrors, []invalidImportCall{
+		{"unguarded", "e:=leaf.Validate(1);println(e.Error())"},
+		{"escape", "e:=leaf.Validate(1);_= &e"},
+		{"wrong branch", "e:=leaf.Validate(1);if e==nil{println(e.Error())}"},
+		{"deferred discard", "defer leaf.Parse(\"\")"},
+		{"indirect", "f:=leaf.Validate;e:=f(0);if e!=nil{return}"},
+		{"defer", "defer leaf.Validate(-1)"},
+		{"overlap", "a:=1;_,e:=leaf.Change(&a,&a);if e!=nil{return}"},
+		{"copy", "id,e:=leaf.Parse(\"\");_=id;f:=e;_=f"},
+	})
+}

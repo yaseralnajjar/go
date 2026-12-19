@@ -660,6 +660,9 @@ func walkPrint(nn *ir.CallExpr, init *ir.Nodes) ir.Node {
 	}
 	nn.Args = t
 
+	if base.Flag.Ownership {
+		return walkOwnershipPrint(nn, init)
+	}
 	calls := []ir.Node{mkcall("printlock", nil, init)}
 	for i, n := range nn.Args {
 		if n.Op() == ir.OLITERAL {

@@ -1,0 +1,264 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"internal/abi/ownershipabi"
+	"internal/testenv"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDecreasingRecursion(t *testing.T) {
+	for _, tc := range []struct{ name, code, check string }{
+		{"base work", `func walk(n int)int{if n<=0{x:=n+1;return x+2};return 1+walk(n-1)}`, `walk(11)==14&&walk(-2)==1`},
+		{"stride", `func walk(seed int,n uint8)int{if n<3{return seed};return walk(seed+1,n-3)}`, `walk(1,255)==86&&walk(2,2)==2`},
+		{"signed", `func walk(n int8)int{if n<=1{return int(n)};return 1+walk(n-2)}`, `walk(-128)==-128&&walk(127)==64`},
+		{"shift", `func depth(n uint64)int{if n==0{return 0};return 1+depth(n>>1)}`, `depth(0)==0&&depth(^uint64(0))==64`},
+		{"divide", `func digits(base int,n int)int{if n<10{return base};return digits(base+1,n/10)}`, `digits(1,1234567)==7&&digits(1,0)==1`},
+		{"binary tree", `func leaves(n int)int{if n<=1{return 1};return leaves(n/2)+leaves(n>>1)}`, `leaves(4096)==4096`},
+		{"different positions", `func first(sum,n uint)uint{if n<2{return sum};return second(n-2,sum+1)}
+		func second(n,sum uint)uint{if n==0{return sum};return first(sum+1,n>>1)}`, `first(0,10)==4`},
+		{"two edges", `func fib(n uint)uint{if n<2{return n};return fib(n-1)+fib(n-2)}`, `fib(20)==6765`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.code+"\nfunc main(){if "+tc.check+`{println("ok")}}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRejectNonDecreasing(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"underflow", `if n<2{return 0};return walk(a,n-3)`},
+		{"zero stride", `if n<2{return 0};return walk(a,n-0)`},
+		{"zero shift", `if n<2{return 0};return walk(a,n>>0)`},
+		{"unit divisor", `if n<2{return 0};return walk(a,n/1)`},
+		{"variable shift", `if n<2{return 0};return walk(a,n>>a)`},
+		{"wrong parameter", `if n<2{return 0};return walk(n-1,a)`},
+		{"write", `if n<2{return 0};n=a;return walk(a,n-2)`},
+		{"base side effect", `if n<2{a=walk(a,n-2);return a};return walk(a,n/2)`},
+		{"base falls through", `if n<2{a+=n};return walk(a,n-2)`},
+		{"base call", `if n<2{return walk(a,n-2)};return walk(a,n/2)`},
+		{"second edge", `if n<2{return 0};return walk(a,n/2)+walk(a,n-3)`},
+		{"zero guard", `if n<1{return 0};return walk(a,n-2)`},
+		{"different source", `if n<2{return 0};return walk(a,a/2)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc walk(a,n uint)uint{"+tc.code+"}\nfunc main(){_=walk(1,42)}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "unbounded call chain") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("missing descent rejection: %v %s", err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestRecursiveStrideRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func sum(total int,n uint)int{
+ if n<2{return total}
+ p:=leaf.New(int(n))
+ v:=sum(total,n-2)
+ return v+p[0]
+}
+func main(){if sum(1,9)==25{println("pass")}}`)
+	const page = 2048 * 8
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MinStackGrowth, page, page, page, page)
+	}
+}
+
+func TestRecursiveStrideWorker(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func walk(p *int,n int)int{
+ if n<2{return *p}
+ var frame [128]int
+ frame[37]=n
+ v:=walk(&frame[37],n-2)
+ return v+*p+frame[37]
+}
+func worker(c chan int){x:=0;c<-walk(&x,800)}
+func main(){c:=make(chan int);go worker(c);if <-c==320800{println("pass")}}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+// Force the slow path to count executed checks, then restore the real
+// limit and require zero slow calls on the same inputs. The leaves of a
+// branching recursion returning a literal or a parameter have no successor.
+// Returning a call still requires the entry check, even on the last edge.
+func TestRecursiveCheckPlacement(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func nLeaves(n int)int{if n<=1{return 1};return nLeaves(n/2)+nLeaves(n/2)}
+func sum(n,x int)int{if n<=0{return x};return sum(n-1,x+n)}
+func weight(n,x int)int{if n<=1{return x};return weight(n/2,x)+weight(n/2,x+1)}
+//go:noinline
+func answer()int{return 42}
+func fallback(n int)int{if n<=0{return answer()};return fallback(n-1)+fallback(n-1)}
+func main(){
+	if nLeaves(8)!=8{return}
+	println("tree")
+	if sum(3,0)!=6{return}
+	println("sum")
+	if weight(4,1)!=8{return}
+	println("weight")
+	if fallback(2)!=168{return}
+	println("call")
+}`)
+	const file = "ownership_linux_amd64.go"
+	src := filepath.Join(testenv.GOROOT(t), "src", "runtime", file)
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const entry = "func ownershipStackCheck() {"
+	if strings.Count(string(data), entry) != 1 {
+		t.Fatal("missing stack check")
+	}
+	const guard = "gp.stackguard1 = lo + budget.step"
+	if strings.Count(string(data), guard) != 1 {
+		t.Fatal("missing recursive limit")
+	}
+	for _, tc := range []struct{ name, limit, want string }{
+		{"slow", "gp.stackguard1 = ^uintptr(0)", "+++++++tree\n++++sum\n+++weight\n+++++++call\n"},
+		{"fast", guard, "tree\nsum\nweight\ncall\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srcText := strings.Replace(string(data), guard, tc.limit, 1)
+			work := t.TempDir()
+			write(t, work, file, strings.Replace(srcText, entry, entry+`ownershipWrite("+");`, 1))
+			config, err := json.Marshal(map[string]map[string]string{"Replace": {src: filepath.Join(work, file)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, work, "checks.json", string(config))
+			overlay := "-overlay=" + filepath.Join(work, "checks.json")
+			for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != tc.want {
+					t.Fatalf("checks %v: %v %q, want %q", flags, err, out, tc.want)
+				}
+				if tc.limit == guard {
+					checkRecursiveRefresh(t, flags)
+				}
+			}
+		})
+	}
+}
+
+// A stale limit after growth would send the second descent back through
+// the slow path even though the first one opened enough stack pages.
+func checkRecursiveRefresh(t *testing.T, flags []string) {
+	t.Helper()
+	dir := setup(t)
+	write(t, dir, "main.go", recursiveStack+`
+func main(){
+	x:=0
+	for range 2{
+		if walk(4096,&x)!=16781312{return}
+		println("done")
+	}
+}`)
+	if out, err := build(t, dir, flags...); err != nil {
+		t.Fatalf("build %v: %v %s", flags, err, out)
+	}
+	out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+	checks, after, ok := strings.Cut(string(out), "done\n")
+	if err != nil || !ok || len(checks) == 0 || len(checks) > 16 || strings.Trim(checks, "+") != "" || after != "done\n" {
+		t.Fatalf("repeated descent %v: %v %.90q", flags, err, out)
+	}
+}
+
+// Vary the number of live arguments across the internal ABI register
+// boundary. Spills change the alignment of the guard and its slow call.
+// Each function has two successors and a constant-time base case.
+func TestRecursiveGuardAlignment(t *testing.T) {
+	dir := setup(t)
+	var src, main strings.Builder
+	src.WriteString("package main\n")
+	main.WriteString("func main(){\n")
+	for i := 1; i <= 12; i++ {
+		var params, args, sum strings.Builder
+		for j := range i {
+			fmt.Fprintf(&params, ",a%d int", j)
+			fmt.Fprintf(&args, ",a%d", j)
+			fmt.Fprintf(&sum, "+a%d", j)
+		}
+		fmt.Fprintf(&src, `func probe%d(n,x int%s) int {
+ if n<=%d{return x}
+ return probe%d(n-1,x%s%s)+probe%d(n-1,x%s)
+}
+`, i, params.String(), i, i, sum.String(), args.String(), i, args.String())
+		fmt.Fprintf(&main, "if probe%d(%d,1%s)!=%d{return}\n", i, i+1, strings.Repeat(",1", i), 2+i)
+	}
+	src.WriteString(main.String())
+	src.WriteString("println(\"ok\")}")
+	write(t, dir, "main.go", src.String())
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestSignedRecursionEntry(t *testing.T) {
+	const direct = `func walk(n int)int{if n==0{return 0};return 1+walk(n-1)}`
+	const pair = `func a(n int)int{if n==0{return 0};return b(1,n-1)}
+func b(x,n int)int{if n<=0{return x};return x+a(n-1)}`
+	for _, tc := range []struct {
+		name, decl, body string
+		ok               bool
+	}{
+		{"difference", "func f(x int)int{if x==0{return 0};return x-f(x-1)}", `if f(3)==2{println("ok")}`, true},
+		{"panic", "func fail(i int){if i==0{panic(1)};fail(i-1)}", `defer func(){if recover()!=nil {println("ok")}}();fail(1)`, true},
+		{"original mutual", "func a(n int)int{if n==0{return 0};return b(n-1)+1};func b(n int)int{if n<=0{return 0};return a(n-1)+1}", `if a(4)==4{println("ok")}`, true},
+		{"literal", direct, "if walk(32)==32&&walk(0)==0{println(\"ok\")}", true},
+		{"two entries", pair, "if a(4)==2&&b(1,-1)==1{println(\"ok\")}", true},
+		{"immutable", direct, `i:=2;if walk(i)==2{println("ok")}`, true},
+		{"length", direct + "\nfunc start(x string)int{return walk(len(x))}", `if start("abc")==3{println("ok")}`, true},
+		{"capacity", direct + "\nfunc start(x []int)int{return walk(cap(x))}", `a:=make([]int,3,5);if start(a)==5{println("ok")}`, true},
+		{"mask", direct + "\nfunc start(i int)int{return walk(i&7)}", `if start(-5)==3{println("ok")}`, true},
+		{"widen", direct + "\nfunc start(i uint8)int{return walk(int(i))}", `if start(255)==255{println("ok")}`, true},
+		{"narrow", "func f(n int8)int8{if n==0{return 0};return n+f(n-1)};func start(x []int)int8{return f(int8(len(x)))}", "s:=make([]int,128);_=start(s)", false},
+		{"reinterpret", direct + "\nfunc start(i uint)int{return walk(int(i))}", "_=start(^uint(0))", false},
+		{"sign bit", direct + "\nfunc start(i int)int{return walk(i& -2)}", "_=start(-1)", false},
+		{"mutate", direct, "n:=1;n--;n--;_=walk(n)", false},
+		{"write through pointer", direct, "n:=1;p:=&n;*p= -1;_=walk(n)", false},
+		{"negative local", direct, "n:= -1;_=walk(n)", false},
+		{"negative", direct, "_=walk(-1)", false},
+		{"second negative", direct, "_=walk(2);_=walk(-1)", false},
+		{"mutual negative", pair, "_=b(1,2);_=a(-1)", false},
+		{"unknown", direct + "\nfunc start(x int)int{return walk(x)}", "_=start(2)", false},
+		{"underflow", "func walk(n int)int{if n==0{return 0};return walk(n-2)}", "_=walk(1)", false},
+		{"exported", "func Walk(n int)int{if n==0{return 0};return Walk(n-1)}", "_=Walk(1)", false},
+		{"reassign", "func walk(n int)int{if n==0{return 0};n=-1;return walk(n-1)}", "_=walk(1)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.decl+"\nfunc main(){"+tc.body+"}")
+			if tc.ok {
+				checkProfiles(t, dir, "ok\n")
+			} else {
+				rejectProfilesWith(t, dir, "unbounded call chain")
+			}
+		})
+	}
+}

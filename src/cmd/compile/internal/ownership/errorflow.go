@@ -1,0 +1,244 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// Infer the static error convention before changing any signature.
+// Each return must supply a literal, nil, or a result with the same
+// certificate. Count edges, including distinct returns of the same
+// binding. A cycle or an unknown source never proves itself.
+func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
+	users := make(map[*ir.Func][]*ir.Func)
+	pending := make(map[*ir.Func]int)
+	var ready []*ir.Func
+	for fn, fact := range pkg.OwnershipSummaries {
+		if fact.ErrorResult {
+			ready = append(ready, fn)
+		}
+	}
+	for _, fn := range pkg.Funcs {
+		if !concreteDeclaration(fn) || fn.Type().Recv() != nil && !supportedMethod(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !errorSignature(fn.Type()) {
+			continue
+		}
+		out := errorOutput(fn)
+		if out != nil && out.Addrtaken() {
+			continue
+		}
+		var sources []*ir.Func
+		returns := 0
+		invalid := ir.Any(fn, func(v ir.Node) bool {
+			// Every subsequent write to a binding must have a
+			// proven source, including calls on loop backedges.
+			dst, values := errorWrite(v)
+			if dst != nil && dst != out && errorDefinition(dst) == nil && !staticErrorLocal(dst) {
+				return false
+			}
+			if ret, ok := v.(*ir.ReturnStmt); ok {
+				returns++
+				if len(ret.Init()) != 0 {
+					return true
+				}
+				values = ret.Results
+				if len(values) == 0 {
+					return out == nil
+				}
+				if len(values) != fn.Type().NumResults() {
+					return true
+				}
+			}
+			if len(values) == 0 {
+				return false
+			}
+			last := values[len(values)-1]
+			x, _ := last.(*ir.Name)
+			if last == out || staticMessage(last) || staticErrorLocal(x) {
+				return false
+			}
+			call := errorSource(values)
+			if !directErrorCall(call) {
+				return true
+			}
+			target := errorTarget(call)
+			if !errorSignature(target.Type()) {
+				return true
+			}
+			sources = append(sources, target)
+			return false
+		})
+		if invalid || returns == 0 {
+			continue
+		}
+		if len(sources) == 0 {
+			ready = append(ready, fn)
+		} else {
+			pending[fn] = len(sources)
+			for _, source := range sources {
+				users[source] = append(users[source], fn)
+			}
+		}
+	}
+	changed := make(map[*ir.Func]bool)
+	for len(ready) > 0 {
+		fn := ready[0]
+		ready = ready[1:]
+		if changed[fn] {
+			continue
+		}
+		changed[fn] = true
+		for _, user := range users[fn] {
+			pending[user]--
+			if pending[user] == 0 {
+				ready = append(ready, user)
+			}
+		}
+	}
+	return changed
+}
+
+// The receiver is argument zero of a direct method expression. Leave
+// implicit wrappers and promoted methods to the ordinary rejection path.
+func errorTarget(call *ir.CallExpr) *ir.Func {
+	if call.Op() != ir.OCALLFUNC {
+		return nil
+	}
+	sel, ok := call.Fun.(*ir.SelectorExpr)
+	if !ok {
+		return directTarget(call)
+	}
+	if sel.Op() != ir.OMETHEXPR || sel.Selection == nil || len(sel.Init()) != 0 {
+		return nil
+	}
+	name := ir.MethodExprName(sel)
+	if name == nil || name.Func == nil || !supportedMethod(name.Func) ||
+		!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) || len(call.Args) != 1+name.Func.Type().NumParams() {
+		return nil
+	}
+	return name.Func
+}
+
+func directErrorCall(call *ir.CallExpr) bool {
+	return call != nil && errorTarget(call) != nil && !call.GoDefer && len(call.Init()) == 0 &&
+		len(call.KeepAlive) == 0 && !call.IsDDD && call.DeferAt == nil
+}
+
+// Only a direct call may be moved into result temporaries. A reference
+// to an earlier binding must read its slots without replaying the call.
+func forwardedCall(values ir.Nodes) *ir.CallExpr {
+	if len(values) == 1 {
+		call, _ := values[0].(*ir.CallExpr)
+		return call
+	}
+	return trailingErrorCall(values)
+}
+
+// For inference alone, follow a local binding back to its definition.
+// The function scan checks later writes separately.
+func errorSource(values ir.Nodes) *ir.CallExpr {
+	if call := forwardedCall(values); call != nil {
+		return call
+	}
+	x, ok := values[len(values)-1].(*ir.Name)
+	if !ok {
+		return nil
+	}
+	return errorDefinition(x)
+}
+
+func errorLocal(x *ir.Name) bool {
+	return x != nil && x.Class == ir.PAUTO && !x.AutoTemp() && !x.Addrtaken() && !x.IsClosureVar() && x.Type() == types.ErrorType
+}
+
+// A local initially holding nil or a sentinel needs no call edge.
+// Its other writes still participate in inference and the final audit.
+func staticErrorLocal(x *ir.Name) bool {
+	if !errorLocal(x) {
+		return false
+	}
+	as, ok := x.Defn.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != x || as.Y == nil {
+		return false
+	}
+	_, sentinel := sentinelName(as.Y)
+	return sentinel || ir.IsNil(as.Y) && len(as.Y.Init()) == 0
+}
+
+// For var err error the reader emits a declaration and an implicit zero
+// without setting Defn. Give just that shape the explicit nil initializer
+// so loop iterations, shadowing and subsequent writes use the same rules
+// as var err error = nil.
+func explicitErrorZeros(fn *ir.Func) {
+	ir.Visit(fn, func(n ir.Node) {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok || as.Y != nil || as.Def || len(as.Init()) != 1 {
+			return
+		}
+		x, _ := as.X.(*ir.Name)
+		if !errorLocal(x) || x.Curfn != fn || x.Defn != nil {
+			return
+		}
+		d, ok := as.Init()[0].(*ir.Decl)
+		if !ok || d.Op() != ir.ODCL || d.X != x || len(d.Init()) != 0 {
+			return
+		}
+		as.Def, x.Defn = true, as
+		as.Y = ir.NewZero(as.Pos(), x.Type())
+	})
+}
+
+func errorDefinition(x *ir.Name) *ir.CallExpr {
+	if !errorLocal(x) {
+		return nil
+	}
+	dst, call := errorAssignment(x.Defn)
+	if dst != x {
+		return nil
+	}
+	return call
+}
+
+// Discarding a static message drops no storage. Preserve the original
+// call and any simultaneous assignment of the leading results.
+func discardError(fn *ir.Func, stmt ir.Node, changed map[*ir.Func]bool, locals map[*ir.Name]errorBinding) (ir.Node, *ir.CallExpr) {
+	var call *ir.CallExpr
+	var as *ir.AssignListStmt
+	switch n := stmt.(type) {
+	case *ir.CallExpr:
+		call = n
+	case *ir.AssignStmt:
+		if n.Def || !ir.IsBlank(n.X) || len(n.Init()) != 0 {
+			return nil, nil
+		}
+		if x, ok := n.Y.(*ir.Name); ok && locals[x].tag != nil {
+			n.Y = locals[x].tag
+			return n, nil
+		}
+		call, _ = n.Y.(*ir.CallExpr)
+	case *ir.AssignListStmt:
+		if !errorDestinations(n) || !ir.IsBlank(n.Lhs[len(n.Lhs)-1]) {
+			return nil, nil
+		}
+		call = trailingErrorCall(n.Rhs)
+		as = n
+	}
+	if !directErrorCall(call) || !changed[errorTarget(call)] {
+		return nil, nil
+	}
+	if as == nil {
+		as = ir.NewAssignListStmt(stmt.Pos(), ir.OAS2, nil, nil)
+	} else {
+		as.Lhs = as.Lhs[:len(as.Lhs)-1]
+	}
+	as.Rhs = checkedErrorValues(fn, call)
+	for len(as.Lhs) < len(as.Rhs) {
+		as.Lhs.Append(ir.BlankNode)
+	}
+	as.SetTypecheck(0)
+	return typecheck.Stmt(as), call
+}

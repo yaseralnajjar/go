@@ -1,0 +1,127 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import "testing"
+
+func TestStaticCell(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"zero", `var count=new(int)
+func init(){*count=40}
+func add(n int){*count+=n}
+func main(){add(2);if *count==42{println("ok")}}`},
+		{"literal", `var count=new(41)
+var after=*count+1
+func main(){*count=1;if after==42&&*count==1{println("ok")}}`},
+		{"record", `type record struct{value int; live bool}
+var item=&record{41,true}
+func main(){item.value++;if item.live&&item.value==42{println("ok")}}`},
+		{"two", `var left=new(10)
+var right=new(32)
+func main(){*left,*right=*right,*left;if *left==32&&*right==10{println("ok")}}`},
+		{"record value", `type R struct{X int}
+var p=new(R{X:40})
+func init(){p.X++}
+func main(){p.X++;if p.X==42{println("ok")}}`},
+		{"table", `var data=&[3]int{1:2,2:40}
+func main(){if data[0]==0&&data[1]+(*data)[2]==42{println("ok")}}`},
+		{"table value", `var data=new([2]int{1,41})
+func main(){if data[0]+data[1]==42{println("ok")}}`},
+		{"table worker", `type R struct{val int}
+var data=&[2]R{{42},{}}
+func worker(c chan int){c<-data[0].val}
+func main(){c:=make(chan int);go worker(c);x:=<-c;if x==42{println("ok")}}`},
+		{"publish", `type label struct{value int}
+var item=&label{value:42}
+func send(c chan int){c<-item.value}
+func main(){c:=make(chan int);go send(c);x:=<-c;if x==42{println("ok")}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.source)
+			checkProfiles(t, dir, "ok\n")
+			checkNoAllocations(t, dir, []byte("ok\n"))
+		})
+	}
+}
+
+func TestStaticCellImport(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "counter/value.go", `package counter
+type cfg struct{ X int }
+var limit=&cfg{X:41}
+func init(){limit.X++}
+func Value()int{return limit.X}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/counter"
+func worker(c chan int){c<-counter.Value()}
+func main(){c:=make(chan int);go worker(c);i:=<-c;if i==42{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+	checkNoAllocations(t, dir, []byte("ok\n"))
+}
+
+func TestStaticCellReject(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"table write", `var p=&[2]int{1,2};func main(){p[1]=4;println(p[1])}`},
+		{"table slice", `var p=&[2]int{1,2};func main(){q:=p[:];println(q[1])}`},
+		{"table element", `var p=new([2]int{1,2});func main(){q:=&p[0];println(*q)}`},
+		{"computed field", `type R struct{X int};func calc()int{println(1);return 2};var p=new(R{calc()});func main(){println(p.X)}`},
+		{"exported", `var Count=new(1);func main(){println(*Count)}`},
+		{"alias", `var p=new(int);func main(){q:=p;println(*q)}`},
+		{"address", `var p=new(int);func main(){q:=&p;println(**q)}`},
+		{"replace", `var p=new(int);func main(){p=new(int);println(*p)}`},
+		{"field borrow", `type R struct{X int};var p=&R{42};func main(){q:=&p.X;println(*q)}`},
+		{"nested field", `type V struct{X int};type R struct{v V};var p=&R{V{42}};func main(){q:=&p.v.X;println(*q)}`},
+		{"array view", `type R struct{a [2]int};var p=&R{[2]int{42,1}};func main(){s:=p.a[:];println(s[0])}`},
+		{"closure alias", `var p=new(42);func main(){q:=p;f:=func()int{return *q};println(f())}`},
+		{"receiver pointer", `type R struct{x int};func (r *R)value()int{return r.x};var p=&R{42};func main(){println(p.value())}`},
+		{"indirect replacement", `var p=new(42);func replace(){p=new(0)};func main(){replace();println(*p)}`},
+		{"initializer argument", `func seed()int{println(1);return 42};var p=new(seed());func main(){println(*p)}`},
+		{"nil test", `var p=new(int);func main(){if p!=nil{println(*p)}}`},
+		{"publish write", `var p=new(42)
+func send(c chan int){c<-*p}
+func main(){*p=8;c:=make(chan int);go send(c);println(<-c)}`},
+		{"worker write", `var p=new(42)
+func send(c chan int){*p=1;c<-*p}
+func main(){c:=make(chan int);go send(c);println(<-c)}`},
+		{"early effect", `func early()int{println("early");return 1}
+var value=early()
+var p=new(42)
+func main(){println(*p)}`},
+		{"retained", `var p=new(42);func hold()*int{return p};func main(){q:=hold();println(*q)}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.source)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestStaticCellPublication(t *testing.T) {
+	for _, tc := range []struct{ name, decl, use string }{
+		{"worker write", "func Value()int{*slot++;return *slot}", ""},
+		{"ordinary write", "func Value()int{return *slot};func Change(){*slot=0}", "store.Change()"},
+		{"deferred write", "func Value()int{return *slot};func Change(){*slot=0}", "defer store.Change()"},
+		{"alias return", "func Value()int{return *slot};func Ptr()*int{return slot}", "p:=store.Ptr();*p=0"},
+		{"generic alias", "func Value()int{return *slot};func Ptr[T any](v T)*int{return slot}", "p:=store.Ptr(1);*p=0"},
+		{"generic write", "func Value()int{return *slot};func Change[T any](v T){*slot=0}", "store.Change(1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "store/state.go", "package store\nvar slot=new(42)\n"+tc.decl)
+			write(t, dir, "main.go", `package main
+import "example.org/check/store"
+func worker(c chan int){c<-store.Value()}
+func main(){
+ `+tc.use+`
+ c:=make(chan int)
+ go worker(c)
+ println(<-c)
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

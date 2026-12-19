@@ -81,6 +81,10 @@ type pkgWriter struct {
 	typsIdx     map[types2.Type]index
 	objsIdx     map[types2.Object]index
 
+	// In checked builds an unused method can retain its signature
+	// without encoding or exporting its implementation.
+	omittedMethods map[*types2.Func]bool
+
 	// Maps from types2.Objects back to their syntax.Decl.
 
 	funDecls  map[*types2.Func]*syntax.FuncDecl
@@ -1193,13 +1197,35 @@ func (w *writer) funcExt(obj *types2.Func) {
 			// Linknamed functions are allowed to have no body. Hopefully
 			// the linkname target has a body. See issue 23311.
 			// Wasmimport functions are also allowed to have no body.
-			if _, ok := w.p.linknames[obj]; !ok && wi == nil {
+			// The back end supplies bodies for checked integer atomics.
+			// The ownership pass verifies each declaration and effect.
+			atomic := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync/atomic" &&
+				ir.IsIntrinsicSym(types.LocalPkg.Lookup(decl.Name.Value))
+			var syncOp bool
+			if base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync" {
+				switch decl.Name.Value {
+				case "lock", "unlock", "rwlock", "rwunlock", "rlock", "runlock":
+					syncOp = decl.Recv == nil
+				case "Add", "Done", "Go", "Wait":
+					syncOp = decl.Recv != nil
+				}
+			}
+			fileOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" &&
+				decl.Recv == nil && (decl.Name.Value == "Read" || decl.Name.Value == "Write" || decl.Name.Value == "errnoText")
+			sleep := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "time" &&
+				decl.Recv == nil && decl.Name.Value == "Sleep"
+			testOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "testing/internal/testdeps" &&
+				decl.Recv == nil && (decl.Name.Value == "HasArgs" || decl.Name.Value == "Fail")
+			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !sleep && !testOp {
 				w.p.errorf(decl, "missing function body")
 			}
 		}
 	}
 
 	sig, block := obj.Type().(*types2.Signature), decl.Body
+	if base.Flag.Ownership && w.p.omittedMethods[obj] {
+		block = nil
+	}
 	body, closureVars := w.p.bodyIdx(sig, block, w.dict)
 	if len(closureVars) > 0 {
 		fmt.Fprintln(os.Stderr, "CLOSURE", closureVars)

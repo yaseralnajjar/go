@@ -331,7 +331,7 @@ const verifyTimers = false
 
 // timeSleep puts the current goroutine to sleep for at least ns nanoseconds.
 //
-//go:linkname timeSleep time.Sleep
+// The ordinary time.Sleep binding is in time_sleep.go.
 func timeSleep(ns int64) {
 	if ns <= 0 {
 		return

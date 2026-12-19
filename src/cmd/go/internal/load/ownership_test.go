@@ -1,0 +1,270 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package load
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestOwnershipRoots(t *testing.T) {
+	dir := t.TempDir()
+	data := map[string]string{
+		"a.go": `package main
+import x "lib"
+import _ "boot"
+func main(){x.Z();x.A()}`,
+		"b.go": `package main
+import x "other"
+import "lib"
+func b(){x.Z();alt.B()}`,
+		"c.go": `package main
+func h(obj interface{Read()}){obj.Read()}`,
+	}
+	for name, src := range data {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var app, lib, other, boot Package
+	app.Dir, app.Name, app.GoFiles = dir, "main", []string{"b.go", "a.go", "c.go"}
+	lib.Name, other.Name, boot.Name = "alt", "other", "boot"
+	app.Internal.RawImports = []string{"boot", "lib", "other"}
+	app.Internal.Imports = []*Package{&boot, &lib, &other}
+	checked := map[*Package]bool{&app: true, &lib: true, &other: true, &boot: true}
+
+	// A library requested alongside its client keeps its full archive.
+	ownershipRoots([]*Package{&app, &other}, checked)
+	if other.Internal.OwnershipRoots != "" {
+		t.Fatal("partial archive for an explicit library")
+	}
+	lib.Internal.OwnershipRoots = ""
+	// Incomplete source sets need complete archives.
+	app.GoFiles = append(app.GoFiles, "missing.go")
+	ownershipRoots([]*Package{&app}, checked)
+	if lib.Internal.OwnershipRoots != "" {
+		t.Fatal("partial archive despite unreadable source")
+	}
+	app.GoFiles = app.GoFiles[:3]
+	ownershipRoots([]*Package{&app}, checked)
+	for p, want := range map[*Package]string{
+		&app:   "",
+		&lib:   "ownershiproots .Read A B Z\n",
+		&other: "ownershiproots .Read Z\n",
+		&boot:  "ownershiproots .Read\n",
+	} {
+		if got := p.Internal.OwnershipRoots; got != want {
+			t.Errorf("%s roots = %q, want %q", p.Name, got, want)
+		}
+	}
+}
+
+func TestOwnershipSharedRoots(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"app.go": `package main; import "bits"; func main(){bits.Read()}`,
+		"rt.go":  `package runtime; import b "bits"; func f(){b.Write()}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var app, rt, lib Package
+	app.Dir, app.Name, app.GoFiles = dir, "main", []string{"app.go"}
+	rt.Dir, rt.Name, rt.GoFiles = dir, "runtime", []string{"rt.go"}
+	lib.Name = "bits"
+	app.Internal.RawImports = []string{"bits"}
+	app.Internal.Imports = []*Package{&lib, &rt}
+	rt.Internal.RawImports = []string{"bits"}
+	rt.Internal.Imports = []*Package{&lib}
+	ownershipRoots([]*Package{&app}, map[*Package]bool{&app: true, &lib: true})
+	if got, want := lib.Internal.OwnershipRoots, "ownershiproots Read Write\n"; got != want || rt.Internal.OwnershipRoots != "" {
+		t.Fatalf("shared roots = %q, want %q, runtime roots = %q", got, want, rt.Internal.OwnershipRoots)
+	}
+}
+
+func TestOwnershipImportShadow(t *testing.T) {
+	for _, tc := range []struct {
+		name, src, want string
+	}{
+		{"package", "func f(){x.Hash(nil)}", "Hash"},
+		{"parameter", "func f(x T){x.Hash(nil)}", ".Hash Hash"},
+		{"short", "func f(){x:=get();x.Hash(nil)}", ".Hash Hash"},
+		{"range", "func f(){for _,x:=range xs{x.Hash(nil)}}", ".Hash Hash"},
+		{"generic", "func f[x T](){x.Hash(nil)}", ".Hash Hash"},
+		{"nested", "func f(){x.New().Hash(nil)}", ".Hash New"},
+		{"other", "func f(){x.Hash(nil);y.Hash(nil)}", ".Hash Hash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := "package main; import x \"lib\"; " + tc.src
+			if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0666); err != nil {
+				t.Fatal(err)
+			}
+			var app, lib Package
+			app.Dir, app.Name, app.GoFiles = dir, "main", []string{"main.go"}
+			lib.Name = "lib"
+			app.Internal.RawImports = []string{"lib"}
+			app.Internal.Imports = []*Package{&lib}
+			ownershipRoots([]*Package{&app}, map[*Package]bool{&app: true, &lib: true})
+			if got, want := lib.Internal.OwnershipRoots, "ownershiproots "+tc.want+"\n"; got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The receiver package has no direct selector in main. A forwarding
+// cycle must terminate without pulling in an unused method.
+func TestOwnershipTemplateRoots(t *testing.T) {
+	for _, tc := range []struct{ name, imports, body string }{
+		{"alias", `import h "helper"`, `h.Outer(r)`},
+		{"dot", `import . "helper"`, `Outer(r)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pkg := func(name, src string) *Package {
+				t.Helper()
+				file := name + ".go"
+				if err := os.WriteFile(filepath.Join(dir, file), []byte("package "+name+"\n"+src), 0666); err != nil {
+					t.Fatal(err)
+				}
+				p := new(Package)
+				p.Name, p.Dir, p.GoFiles = name, dir, []string{file}
+				return p
+			}
+			app := pkg("main", `import("bridge";"reader")
+func main(){bridge.Fill(reader.Source(0))}`)
+			bridge := pkg("bridge", tc.imports+`
+func Fill(r R){`+tc.body+`}`)
+			helper := pkg("helper", `
+func Outer(r R){private(r)}
+func private(r R){Inner(r);r.FromPrivate()}
+func Inner(x R){if s,ok:=x.(Fast);ok{return s.ReadString()};if r,ok:=x.(Next);ok{return r.Step()};Outer(x);x.Read()}
+func Unused(r R){r.Omit()}`)
+			reader := pkg("reader", `type Source int
+type Other int
+func (Source) Step(r R){r.SourceStep()}
+func (Other) Step(r R){r.OtherStep()}
+func (Other) OtherStep(r R){r.Step()}
+func (Source) Unused(r R){r.Dead()}`)
+			app.Internal.RawImports = []string{"bridge", "reader"}
+			app.Internal.Imports = []*Package{bridge, reader}
+			bridge.Internal.RawImports = []string{"helper"}
+			bridge.Internal.Imports = []*Package{helper}
+			ownershipRoots([]*Package{app}, map[*Package]bool{app: true, bridge: true, helper: true, reader: true})
+			if got, want := reader.Internal.OwnershipRoots, "ownershiproots .FromPrivate .OtherStep .Read .ReadString .SourceStep .Step Source\n"; got != want {
+				t.Fatalf("reader roots = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestOwnershipLibraryRoots(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "lib.go"), []byte(`package lib; import "dep"; func Use(){dep.A()}; func unused(){dep.B()}`), 0666); err != nil {
+		t.Fatal(err)
+	}
+	for _, explicit := range []bool{false, true} {
+		var lib, dep Package
+		lib.Dir, lib.Name, lib.GoFiles = dir, "lib", []string{"lib.go"}
+		dep.Name = "dep"
+		lib.Internal.RawImports = []string{"dep"}
+		lib.Internal.Imports = []*Package{&dep}
+		pkgs := []*Package{&lib}
+		want := "ownershiproots A B\n"
+		if explicit {
+			pkgs = append(pkgs, &dep)
+			want = ""
+		}
+		ownershipRoots(pkgs, map[*Package]bool{&dep: true, &lib: true})
+		if got := dep.Internal.OwnershipRoots; got != want || lib.Internal.OwnershipRoots != "" {
+			t.Errorf("explicit %t: lib %q, dep %q, want full library and dep %q", explicit, lib.Internal.OwnershipRoots, got, want)
+		}
+	}
+}
+
+func TestOwnershipIndirectReceiver(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name, source string, imports ...*Package) *Package {
+		t.Helper()
+		file := name + ".go"
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("package "+name+"\n"+source), 0666); err != nil {
+			t.Fatal(err)
+		}
+		p := new(Package)
+		p.Dir, p.Name, p.GoFiles = dir, name, []string{file}
+		for _, dep := range imports {
+			p.Internal.RawImports = append(p.Internal.RawImports, dep.Name)
+		}
+		p.Internal.Imports = imports
+		return p
+	}
+	sink := file("sink", "var Writer W = private{}")
+	helper := file("helper", `func Send(w W) {
+ if sw,ok:=w.(StringWriter);ok {sw.WriteString("text");return}
+ w.Write(nil)
+}
+func Unused(w W){w.Other()}`)
+	bridge := file("bridge", `import("sink";"helper")
+func Relay(w W) {helper.Send(sink.Writer);helper.Send(w)}`, sink, helper)
+	app := file("main", `import "bridge"
+func main(){bridge.Relay(writer{})}`, bridge)
+	ownershipRoots([]*Package{app}, map[*Package]bool{app: true, bridge: true, helper: true, sink: true})
+	if got, want := sink.Internal.OwnershipRoots, "ownershiproots .Write .WriteString Writer\n"; got != want {
+		t.Fatalf("sink roots = %q, want %q", got, want)
+	}
+}
+
+// Run and Step are selected only by helpers in other packages. Keeping
+// Run makes Route live, which in turn selects Step. Its helper adds
+// another package-level root that was absent on the original walk.
+func TestOwnershipLateMethodRoots(t *testing.T) {
+	dir := t.TempDir()
+	checked := make(map[*Package]bool)
+	file := func(name, src string, deps ...*Package) *Package {
+		p := new(Package)
+		p.Dir, p.Name, p.GoFiles = dir, name, []string{name + ".go"}
+		if err := os.WriteFile(filepath.Join(dir, p.GoFiles[0]), []byte("package "+name+"\n"+src), 0666); err != nil {
+			t.Fatal(err)
+		}
+		for _, dep := range deps {
+			p.Internal.RawImports = append(p.Internal.RawImports, dep.Name)
+			p.Internal.Imports = append(p.Internal.Imports, dep)
+		}
+		checked[p] = true
+		return p
+	}
+	leaf := file("leaf", `func Value()int{return 1}
+func Unused()int{return 2}`)
+	mid := file("mid", `import "leaf"
+func Transfer()int{return leaf.Value()}
+func Dead()int{return leaf.Unused()}`, leaf)
+	b := file("b", `import "mid"
+type B int
+func(B) Step()int{return mid.Transfer()}
+func(B) Dead()int{return mid.Dead()}`, mid)
+	box := file("box", `type I interface{Step()int}
+func Route(v I)int{return v.Step()}`)
+	a := file("a", `import("b";"box")
+type A int
+func(A) Run()int{return box.Route(b.B(0))}`, box, b)
+	outer := file("outer", `type I interface{Run()int}
+func Call(v I)int{return v.Run()}`)
+	for _, deps := range [][]*Package{{a, outer}, {outer, a}} {
+		app := file("main", `import("a";"outer")
+func main(){println(outer.Call(a.A(0)))}`, deps...)
+		for p := range checked {
+			p.Internal.OwnershipRoots = ""
+		}
+		ownershipRoots([]*Package{app}, checked)
+		for p, want := range map[*Package]string{a: ".Run A", b: ".Step B", mid: "Transfer", leaf: "Value"} {
+			if got := p.Internal.OwnershipRoots; got != "ownershiproots "+want+"\n" {
+				t.Errorf("%s roots = %q, want %s", p.Name, got, want)
+			}
+		}
+	}
+}

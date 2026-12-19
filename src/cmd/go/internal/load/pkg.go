@@ -230,6 +230,8 @@ type PackageInternal struct {
 	Local             bool                // imported via local path (./ or ../)
 	LocalPrefix       string              // interpret ./ and ../ imports relative to this prefix
 	ExeName           string              // desired name for temporary executable
+	Ownership         bool                // the driver requires a checked object for this package
+	OwnershipRoots    string              // optional importcfg directive for a checked dependency
 	FuzzInstrument    bool                // package should be instrumented for fuzzing
 	Cover             CoverSetup          // coverage mode and other setup info of -cover is being applied to this package
 	OmitDebug         bool                // tell linker not to write debug information
@@ -932,7 +934,9 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 			p   *build.Package
 			err error
 		}
-		if r.dir != "" {
+		if cfg.BuildOwnership && r.path == "os" && r.err == nil && (r.dir == "" || filepath.Clean(r.dir) == filepath.Join(cfg.GOROOTsrc, "os")) {
+			data.p, data.err = ownershipOS()
+		} else if r.dir != "" {
 			var buildMode build.ImportMode
 			buildContext := cfg.BuildContext
 			if !cfg.ModulesEnabled {
@@ -2486,6 +2490,9 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 		appendSetting("-msan", "true")
 	}
 	// N.B. -pgo added later by setPGOProfilePath.
+	if cfg.BuildOwnership {
+		appendSetting("-ownership", "true")
+	}
 	if cfg.BuildRace {
 		appendSetting("-race", "true")
 	}
@@ -2921,6 +2928,9 @@ type PackageOpts struct {
 	// to be populated on the package.
 	SuppressBuildInfo bool
 
+	// OwnershipTests configures direct calls in checked test executables.
+	OwnershipTests *OwnershipTestOptions
+
 	// SuppressEmbedFiles is true if the caller does not need any embed files to be populated on the
 	// package.
 	SuppressEmbedFiles bool
@@ -3267,11 +3277,65 @@ func (e *mainPackageError) ImportPath() string {
 }
 
 func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
-	for _, p := range PackageList(pkgs) {
+	normalizedRuntime := false
+	all := PackageList(pkgs)
+	for _, p := range all {
 		p.Internal.Asmflags = BuildAsmflags.For(ld, p)
-		p.Internal.Gcflags = BuildGcflags.For(ld, p)
+		gc := BuildGcflags.forPackage(ld, p)
+		p.Internal.Gcflags = gc.flags
+		if cfg.BuildOwnership && p.Standard && (p.ImportPath == "runtime" || p.ImportPath == "internal/runtime/atomic") {
+			// Native queue admission checks the optimized upstream machine code.
+			// Keep ordinary debug settings on all checked application packages.
+			// The channel dequeue also needs the atomic CAS inline body.
+			disablesOptimization := func(flag string) bool {
+				return flag == "-l" || flag == "-N" && p.ImportPath == "runtime"
+			}
+			if slices.ContainsFunc(gc.flags, disablesOptimization) {
+				if gc.pattern == p.ImportPath {
+					base.Fatalf("go: -ownership requires optimized runtime code in %s; apply -N and -l to application packages", p.ImportPath)
+				}
+				p.Internal.Gcflags = slices.DeleteFunc(slices.Clone(gc.flags), disablesOptimization)
+				normalizedRuntime = true
+			}
+		}
+		p.Internal.Ownership = false
+		p.Internal.OwnershipRoots = ""
 		p.Internal.Ldflags = BuildLdflags.For(ld, p)
 		p.Internal.Gccgoflags = BuildGccgoflags.For(ld, p)
+	}
+	if cfg.BuildOwnership {
+		seen := make(map[*Package]bool)
+		var check func(*Package)
+		check = func(p *Package) {
+			if seen[p] {
+				return
+			}
+			seen[p] = true
+			p.Internal.Ownership = true
+			p.Internal.Gcflags = append(slices.Clip(p.Internal.Gcflags), "-ownership")
+			// Internal.Imports also contains implicit toolchain dependencies.
+			for _, dep := range p.Internal.Imports {
+				if dep.Standard && dep.ImportPath == "internal/race" {
+					continue // bootstrap dependency, never a checked call target
+				}
+				if dep.ImportPath != "runtime" && dep.ImportPath != "unsafe" && slices.Contains(p.Imports, dep.ImportPath) {
+					check(dep)
+				}
+			}
+		}
+		for _, p := range pkgs {
+			if info := p.Internal.BuildInfo; normalizedRuntime && info != nil {
+				// The -gcflags setting records the user's request. Record when
+				// the implicit runtime used different optimization settings.
+				setting := debug.BuildSetting{Key: "OwnershipRuntimeOptimized", Value: "true"}
+				if !slices.Contains(info.Settings, setting) {
+					info.Settings = append(info.Settings, setting)
+				}
+			}
+			check(p)
+		}
+		ownershipProcessTables(all)
+		ownershipRoots(pkgs, seen)
 	}
 }
 

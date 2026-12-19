@@ -1,0 +1,42 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"strings"
+	"testing"
+)
+
+// Method names and signatures cannot certify the effects of a body.
+func TestBuilderTemplateReject(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+func main(){
+	var b strings.Builder
+	n,e:=b.WriteString("abc")
+	b.WriteRune('π')
+	b.WriteByte(1)
+	s:=b.String()
+	b.Reset()
+	if n==3&&e==nil&&len(s)==6&&b.Len()==0{println("ok")}
+}`)
+	for _, tc := range []struct{ name, old, new string }{
+		{"effect", "b.buf = append(b.buf, c)", "println(c);b.buf = append(b.buf, c)"},
+		{"altered byte", "append(b.buf, c)", "append(b.buf, c+1)"},
+		{"altered count", "return len(s), nil", "return len(s)+1, nil"},
+		{"altered reset", "b.buf[:0]", "b.buf[:1]"},
+		{"altered result", "return string(b.buf)", `return "wrong"`},
+		{"altered rune", "utf8.AppendRune(b.buf, r)", "utf8.AppendRune(b.buf, r+1)"},
+		{"short rune count", "len(b.buf) - n", "len(b.buf) - n - 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			overlay := packageSourceOverlay(t, "strings", "ownership_builder.go", [2]string{tc.old, tc.new})
+			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") || strings.Contains(out, "panic:") {
+				t.Fatalf("expected a checked rejection, got %v %s", err, out)
+			}
+		})
+	}
+}

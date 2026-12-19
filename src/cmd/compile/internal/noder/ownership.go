@@ -1,0 +1,316 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package noder
+
+import (
+	"strconv"
+
+	"cmd/compile/internal/syntax"
+	"cmd/compile/internal/types2"
+)
+
+// Check imports and direct spawns before constant folding can erase a
+// reference. The ownership pass checks the typed call later.
+func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
+	allowed := make(map[*syntax.CallStmt]bool)
+	launchers := pw.entryLaunchers(noders)
+	for _, p := range noders {
+		syntax.Inspect(p.file, func(n syntax.Node) bool {
+			switch n := n.(type) {
+			case *syntax.Name:
+				// Check the original source before folding constants or
+				// dropping type references. The IR pass separately checks
+				// every use of Goexit before eliminating the runtime import.
+				if pw.curpkg.Path() == "main" {
+					obj := pw.info.Uses[n]
+					if obj != nil && obj.Exported() && obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && obj != obj.Pkg().Scope().Lookup("Goexit") {
+						pw.errorf(n, "ownership: runtime.%s is unsupported", obj.Name())
+					}
+				}
+			case *syntax.ImportDecl:
+				// A blank import can accompany unused linkname declarations.
+				// It cannot supply an identifier, including to generic bodies.
+				if path, err := strconv.Unquote(n.Path.Value); err == nil && path == "unsafe" && (n.LocalPkgName == nil || n.LocalPkgName.Value != "_") {
+					pw.errorf(n, "ownership: import of %q is unsupported", path)
+				}
+			case *syntax.FuncDecl:
+				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Body != nil {
+					entry := n.Name.Value == "main" || launchers[pw.info.Defs[n.Name]]
+					if entry {
+						for _, stmt := range n.Body.List {
+							if call, ok := pw.workerLaunch(stmt, true).(*syntax.CallStmt); ok && call.Tok == syntax.Go {
+								allowed[call] = true
+							}
+						}
+					} else if pw.workerParent(n) {
+						allowChildLaunches(n.Body, allowed)
+					}
+				}
+			case *syntax.CallStmt:
+				if n.Tok == syntax.Go && !allowed[n] {
+					pw.errorf(n, "ownership: goroutines are unsupported outside direct worker spawns in main or a checked parent")
+				}
+			}
+			return true
+		})
+	}
+}
+
+// Only descend through branch arms that cannot repeat a launch.
+// In particular, a loop or a function literal in a condition is not
+// part of the launch plan. The IR pass checks the exact arguments,
+// target and lifetime of the shared capture.
+func allowChildLaunches(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
+	switch n := stmt.(type) {
+	case *syntax.CallStmt:
+		if n.Tok == syntax.Go {
+			allowed[n] = true
+		}
+	case *syntax.BlockStmt:
+		for _, s := range n.List {
+			allowChildLaunches(s, allowed)
+		}
+	case *syntax.IfStmt:
+		allowChildLaunches(n.Then, allowed)
+		allowChildLaunches(n.Else, allowed)
+	case *syntax.SwitchStmt:
+		if _, ok := n.Tag.(*syntax.TypeSwitchGuard); ok {
+			return
+		}
+		for _, c := range n.Body {
+			for _, s := range c.Body {
+				allowChildLaunches(s, allowed)
+			}
+		}
+	}
+}
+
+func (pw *pkgWriter) workerParent(decl *syntax.FuncDecl) bool {
+	fn, ok := pw.info.Defs[decl.Name].(*types2.Func)
+	if !ok {
+		return false
+	}
+	sig := fn.Signature()
+	if sig.TypeParams().Len() != 0 || sig.Results().Len() != 0 {
+		return false
+	}
+	for i := range sig.Params().Len() {
+		if _, ok := sig.Params().At(i).Type().Underlying().(*types2.Chan); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// Inspect one launch range and, optionally, an enclosing group that
+// waits on every iteration. The typed pass still has to match the group,
+// registration count, deferred Done and complete drain.
+func (pw *pkgWriter) workerLaunch(stmt syntax.Stmt, allowJoin bool) syntax.Stmt {
+	loop, ok := stmt.(*syntax.ForStmt)
+	if !ok {
+		return stmt
+	}
+	if _, ok := loop.Init.(*syntax.RangeClause); !ok {
+		return nil
+	}
+	body := loop.Body.List
+	// A direct launch can be followed by ordinary statements, such as
+	// receiving a result. Only the first statement is a launch site.
+	// The enclosing inspection still rejects any other go statement.
+	if allowJoin && len(body) != 0 {
+		if call, ok := body[0].(*syntax.CallStmt); ok && call.Tok == syntax.Go {
+			return call
+		}
+	}
+	joined := false
+	if allowJoin && len(body) > 1 {
+		prefix := body
+		if pw.groupDeclaration(prefix[0]) {
+			prefix = prefix[1:]
+		}
+		i := 1
+		if pw.groupCall(prefix[0], "Add", 1) {
+			i++
+		}
+		if i < len(prefix) && pw.groupCall(prefix[i], "Wait", 0) {
+			body = prefix[:i]
+			joined = true
+		}
+	}
+	if len(body) == 2 && pw.groupCall(body[0], "Add", 1) {
+		body = body[1:]
+	}
+	if len(body) != 1 {
+		return nil
+	}
+	if joined {
+		return pw.workerLaunch(body[0], false)
+	}
+	return body[0]
+}
+
+// Recognize a local group by identity. The typed IR pass also checks
+// that the initializer is empty and that Wait uses this exact variable.
+func (pw *pkgWriter) groupDeclaration(stmt syntax.Stmt) bool {
+	var name *syntax.Name
+	switch d := stmt.(type) {
+	case *syntax.DeclStmt:
+		if len(d.DeclList) != 1 {
+			return false
+		}
+		v, ok := d.DeclList[0].(*syntax.VarDecl)
+		if !ok || len(v.NameList) != 1 {
+			return false
+		}
+		name = v.NameList[0]
+	case *syntax.AssignStmt:
+		if d.Op != syntax.Def {
+			return false
+		}
+		name, _ = d.Lhs.(*syntax.Name)
+	}
+	if name == nil {
+		return false
+	}
+	x, ok := pw.info.Defs[name].(*types2.Var)
+	if !ok {
+		return false
+	}
+	t, ok := types2.Unalias(x.Type()).(*types2.Named)
+	return ok && t.Obj().Pkg() != nil && t.Obj().Pkg().Path() == "sync" && t.Obj() == t.Obj().Pkg().Scope().Lookup("WaitGroup")
+}
+
+func (pw *pkgWriter) groupCall(stmt syntax.Stmt, method string, arity int) bool {
+	expr, ok := stmt.(*syntax.ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := expr.X.(*syntax.CallExpr)
+	if !ok || len(call.ArgList) != arity {
+		return false
+	}
+	sel, ok := call.Fun.(*syntax.SelectorExpr)
+	if !ok || sel.Sel.Value != method {
+		return false
+	}
+	fn, ok := pw.info.Uses[sel.Sel].(*types2.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "sync" || fn.Signature().Recv() == nil {
+		return false
+	}
+	ptr, ok := fn.Signature().Recv().Type().(*types2.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := ptr.Elem().(*types2.Named)
+	return ok && named.Obj() == fn.Pkg().Scope().Lookup("WaitGroup")
+}
+
+// A generic body may first be instantiated in a different package. Retain
+// the local callees it references even when there is no local IR for the
+// caller. The ownership pass follows the rest of the call graph.
+func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) {
+	for fn, decl := range pw.funDecls {
+		sig := fn.Signature()
+		if decl.Body == nil || sig.TypeParams().Len()+sig.RecvTypeParams().Len() == 0 {
+			continue
+		}
+		syntax.Inspect(decl.Body, func(n syntax.Node) bool {
+			if name, ok := n.(*syntax.Name); ok {
+				switch obj := pw.info.Uses[name].(type) {
+				case *types2.Func:
+					if obj.Pkg() == pw.curpkg {
+						key := obj.Name()
+						if obj.Signature().Recv() != nil {
+							key = "." + key
+						}
+						roots[key] = true
+					}
+				case *types2.Var:
+					if obj.Parent() == pw.curpkg.Scope() {
+						roots[obj.Name()] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+}
+
+// Only consider a private function with one direct call in the outer
+// block of main. Count every use before folding, including aliases and
+// references in dead branches. The IR pass checks the call and the
+// lifetime of every local before moving the body.
+func (pw *pkgWriter) entryLaunchers(noders []*noder) map[types2.Object]bool {
+	if pw.curpkg.Path() != "main" {
+		return nil
+	}
+	for _, p := range noders {
+		for _, d := range p.file.DeclList {
+			fn, ok := d.(*syntax.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Name.Value != "main" || fn.Body == nil {
+				continue
+			}
+			sites := make(map[types2.Object]bool)
+			for _, stmt := range fn.Body.List {
+				var x syntax.Expr
+				switch s := stmt.(type) {
+				case *syntax.ExprStmt:
+					x = s.X
+				case *syntax.AssignStmt:
+					if s.Op != 0 && s.Op != syntax.Def {
+						continue
+					}
+					if _, ok := s.Lhs.(*syntax.Name); !ok {
+						continue
+					}
+					x = s.Rhs
+				case *syntax.IfStmt:
+					if s.Init != nil {
+						continue
+					}
+					x = launchOperand(s.Cond)
+				default:
+					continue
+				}
+				if c, ok := syntax.Unparen(x).(*syntax.CallExpr); ok {
+					if n, ok := syntax.Unparen(c.Fun).(*syntax.Name); ok {
+						if target, ok := pw.info.Uses[n].(*types2.Func); ok && target.Pkg() == pw.curpkg && !target.Exported() {
+							sites[target] = false
+						}
+					}
+				}
+			}
+			for _, obj := range pw.info.Uses {
+				if seen, ok := sites[obj]; ok {
+					if seen {
+						delete(sites, obj)
+					} else {
+						sites[obj] = true
+					}
+				}
+			}
+			return sites
+		}
+	}
+	return nil
+}
+
+// Match launcherCall in the ownership pass. Only the left operand
+// necessarily executes, even in a nested short-circuit condition.
+func launchOperand(x syntax.Expr) syntax.Expr {
+	for {
+		op, ok := syntax.Unparen(x).(*syntax.Operation)
+		if !ok {
+			return x
+		}
+		switch op.Op {
+		case syntax.Not, syntax.AndAnd, syntax.OrOr,
+			syntax.Eql, syntax.Neq, syntax.Lss, syntax.Leq, syntax.Gtr, syntax.Geq:
+			x = op.X
+		default:
+			return x
+		}
+	}
+}

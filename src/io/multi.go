@@ -2,8 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 package io
 
+//line multi.go:7:1
 type eofReader struct{}
 
 func (eofReader) Read([]byte) (int, error) {

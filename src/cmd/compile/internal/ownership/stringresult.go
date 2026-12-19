@@ -1,0 +1,210 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+func freshStringType(sig *types.Type) bool {
+	return sig.Recv() == nil && (!sig.IsVariadic() || stringList(sig.Param(sig.NumParams()-1).Type)) && sig.NumResults() == 1 && sig.Result(0).Sym == nil && sig.Result(0).Type.IsString()
+}
+
+func ownsString(fn *ir.Func) bool {
+	return fn != nil && typecheck.Target.OwnershipSummaries[fn].Result == freshResult && freshStringType(fn.Type())
+}
+
+func stringRelayType(sig *types.Type) bool {
+	return freshStringType(sig) && sig.NumParams() == 1 && types.Identical(sig.Param(0).Type, sig.Result(0).Type)
+}
+
+// A direct return of the sole formal preserves both words of its
+// header. No other code in the function can retain a copy.
+func recordStringRelay(pkg *ir.Package, fn *ir.Func) {
+	if !concreteBody(fn) || fn.Sym().Linkname != "" || !stringRelayType(fn.Type()) || len(fn.Body) != 1 {
+		return
+	}
+	r, ok := fn.Body[0].(*ir.ReturnStmt)
+	if !ok || len(r.Init()) != 0 || len(r.Results) != 1 || r.Results[0] != fn.Type().Param(0).Nname {
+		return
+	}
+	p, ok := r.Results[0].(*ir.Name)
+	if ok && p.Class == ir.PPARAM && p.Curfn == fn && !p.Addrtaken() && !ir.IsBlank(p) {
+		saveSummary(pkg, fn, ir.OwnershipSummary{Result: firstParamResult})
+	}
+}
+
+// Only a named input can be the source of a tracked loan.
+func stringRelay(call *ir.CallExpr) *ir.Name {
+	fn := directTarget(call)
+	if fn == nil || len(call.Args) != 1 || len(call.Init()) != 0 || call.GoDefer || !stringRelayType(fn.Type()) ||
+		typecheck.Target.OwnershipSummaries[fn].Result != firstParamResult {
+		return nil
+	}
+	x, _ := call.Args[0].(*ir.Name)
+	return x
+}
+
+// Checked concatenation gives even a single nonempty operand
+// independent storage. Construct it after type checking so the empty
+// operand cannot be folded away.
+func copyString(v ir.Node) ir.Node {
+	copy := ir.NewAddStringExpr(v.Pos(), ir.Nodes{v, ir.NewString(v.Pos(), "")})
+	copy.SetType(v.Type())
+	copy.SetTypecheck(1)
+	return copy
+}
+
+// A result may transfer only an entire snapshot. Returning a view could
+// lose its allocation base or size. When a function returns either
+// fresh storage or an input or literal, copy the latter on that path.
+// The caller always receives one transferable snapshot.
+func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
+	// Prove callees before their callers. A cycle cannot certify itself.
+	seen := make(map[*ir.Func]bool)
+	var fresh func(*ir.Func) bool
+	fresh = func(fn *ir.Func) bool {
+		if ownsString(fn) {
+			return true
+		}
+		if fn == nil || seen[fn] || !freshStringType(fn.Type()) || !concreteBody(fn) {
+			return false
+		}
+		seen[fn] = true
+		var returns []*ir.ReturnStmt
+		ir.VisitList(fn.Body, func(n ir.Node) {
+			if r, ok := n.(*ir.ReturnStmt); ok {
+				returns = append(returns, r)
+			}
+		})
+		var copies []*ir.ReturnStmt
+		for _, r := range returns {
+			if len(r.Init()) != 0 || len(r.Results) != 1 {
+				return false
+			}
+			v := r.Results[0]
+			if len(v.Init()) != 0 {
+				return false
+			}
+			if x, ok := v.(*ir.Name); ok {
+				if x.Class == ir.PPARAM && x.Curfn == fn && !x.IsClosureVar() && !ir.Reassigned(x) {
+					copies = append(copies, r)
+					continue
+				}
+				root := stringOwner(fn, x)
+				if root == nil {
+					return false
+				}
+				v = root.Defn.(*ir.AssignStmt).Y
+			}
+			switch v.Op() {
+			case ir.OLITERAL:
+				copies = append(copies, r)
+			case ir.OADDSTR, ir.OBYTES2STR:
+			default:
+				// A checked, non-retaining function with only scalar
+				// arguments has no caller storage to lend. Its ordinary
+				// string result refers to program-lifetime data.
+				target := directTarget(v)
+				if target != nil && target.Sym().Pkg != types.LocalPkg {
+					fact, ok := pkg.OwnershipSummaries[target]
+					if ok && fact.Result == 0 && !fact.ErrorResult && !fact.Unwinds && freshStringType(target.Type()) && scalarArguments(v.(*ir.CallExpr), target.Type()) {
+						copies = append(copies, r)
+						continue
+					}
+				}
+				if !fresh(directTarget(v)) {
+					return false
+				}
+			}
+		}
+		if len(copies) == len(returns) {
+			// No owned path. Preserve the existing result and its
+			// argument retention effects, including for a pure relay.
+			return false
+		}
+		for _, r := range copies {
+			r.Results[0] = copyString(r.Results[0])
+		}
+		fact := pkg.OwnershipSummaries[fn]
+		fact.Result = freshResult
+		saveSummary(pkg, fn, fact)
+		fn.Pragma |= ir.Noinline
+		return true
+	}
+	for _, fn := range funcs {
+		fresh(fn)
+	}
+	recordRanges(pkg, funcs)
+	for _, fn := range funcs {
+		ir.WithFunc(fn, func() { lowerStringTemps(fn) })
+	}
+}
+
+// Follow only immutable full-header copies. A view, even of the entire
+// string, needs a separate proof of allocation base and size.
+func stringOwner(fn *ir.Func, x *ir.Name) *ir.Name {
+	for {
+		as, ok := x.Defn.(*ir.AssignStmt)
+		if !ok || !as.Def || as.X != x || as.Y == nil || len(as.Y.Init()) != 0 || x.Curfn != fn ||
+			x.Class != ir.PAUTO || x.Addrtaken() || x.AutoTemp() || x.IsClosureVar() || !x.Type().IsString() {
+			return nil
+		}
+		p, _ := as.Y.(*ir.Name)
+		if call, ok := as.Y.(*ir.CallExpr); ok {
+			p = stringRelay(call)
+		}
+		if p == nil {
+			return x
+		}
+		x = p
+	}
+}
+
+// Bind a temporary owner where its expression is evaluated. A print
+// consumes its operand immediately, a return transfers the result, and
+// a range borrows the array until the loop exits. Each uses the normal
+// block cleanup rules, including for breaks and early returns.
+func lowerStringTemps(fn *ir.Func) {
+	var edit func(ir.Node) ir.Node
+	edit = func(n ir.Node) ir.Node {
+		var operand *ir.Node
+		switch x := n.(type) {
+		case *ir.GoDeferStmt:
+			return n
+		case *ir.RangeStmt:
+			if listCall(x.X) != nil && listRangeDecls(x) {
+				// Lower nested loops before wrapping this one.
+				ir.EditChildrenWithHidden(n, edit)
+				operand = &x.X
+			}
+		case *ir.ReturnStmt:
+			if len(x.Results) == 1 && (ownsString(fn) && x.Results[0].Op() != ir.ONAME ||
+				returnsList(fn) && listCall(x.Results[0]) != nil && len(x.Init()) == 0) {
+				operand = &x.Results[0]
+			}
+		case *ir.CallExpr:
+			if (x.Op() == ir.OPRINT || x.Op() == ir.OPRINTLN) && len(x.Args) == 1 && len(x.Init()) == 0 && !x.GoDefer {
+				v := x.Args[0]
+				if v.Op() == ir.OBYTES2STR || v.Op() == ir.OADDSTR || ownsString(directTarget(v)) {
+					operand = &x.Args[0]
+				}
+			}
+		}
+		if operand != nil {
+			v := *operand
+			as := ir.NewAssignStmt(v.Pos(), nil, v)
+			*operand = bindOwnerSlot(fn, as, v.Type())
+			return ir.NewBlockStmt(n.Pos(), ir.Nodes{typecheck.Stmt(as), n})
+		}
+		ir.EditChildrenWithHidden(n, edit)
+		return n
+	}
+	for i, n := range fn.Body {
+		fn.Body[i] = edit(n)
+	}
+}

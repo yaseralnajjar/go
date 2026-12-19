@@ -1,0 +1,1139 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership
+
+package runtime
+
+import (
+	"internal/abi/ownershipabi"
+	"internal/runtime/atomic"
+	"unsafe"
+)
+
+// One exchange can be outstanding per G. In particular a second send must
+// not overwrite a value matched to a receiver that has yet to resume.
+type ownershipWait struct {
+	word     uint64
+	channel  uint32 // index of the queue holding this waiter
+	state    uint8
+	stopping bool // complete a selected pointer transfer before shutdown
+	closed   bool // a blocked receiver was woken without a value
+}
+
+const (
+	ownershipIdle = iota
+	ownershipSending
+	ownershipReceiving
+	ownershipMatched
+	ownershipCancelled
+	ownershipSelecting
+	ownershipSelectedSend
+	ownershipSelectedRecv
+	ownershipSleeping
+	ownershipComputing // queued independently, with no channel operation in flight
+)
+
+// A non-nil payload is an allocator object owned by this mailbox.
+// Scalar exchanges only access the embedded wait record.
+type ownershipMailbox struct {
+	ownershipWait
+	payload *notInHeap
+}
+
+const (
+	ownershipQueueLimit = ownershipabi.InlineWorkers + 1
+	ownershipWorkerMask = ownershipabi.InlineWorkers - 1
+	ownershipBufferMask = ownershipabi.InlineBuffered - 1
+)
+
+// Each G has one mailbox because it can have only one pending operation.
+// Buffers and native wait queues are independent for each shared channel.
+type ownershipScheduler struct {
+	main ownershipMailbox
+
+	requested uint64
+	lastEntry int // most recent main launch in this group
+
+	inline      [ownershipabi.InlineChannels]ownershipInlineQueue
+	selectState uint64 // accessed on the primary M only
+	selectors   ownershipSelectorQueue
+	mainSelect  ownershipSelection
+	timers      ownershipTimers
+}
+
+type ownershipChannel struct {
+	initialized, closed   bool
+	busy                  uint32 // excludes concurrent buffer transfers within a batch
+	capacity, head, count uintptr
+	elemBytes             uintptr // zero for a scalar channel
+	selectArms            uint64  // registered cases, immutable during a parallel batch
+	inline                *ownershipInlineQueue
+	ring                  *notInHeap // owns all slots if inline storage is unavailable
+}
+
+var ownershipHandoff ownershipScheduler
+
+// Written only by the scheduler before publishing the first job or
+// after the last helper has acknowledged its return. Keep this flag
+// separate from the queues and mailboxes it protects.
+var ownershipBatchActive bool
+
+// One OS thread has exclusive access to this P's local run queue. No syscall,
+// preemption, background runtime worker or work stealer can publish to it.
+var ownershipP p
+
+func ownershipStartMain()
+func ownershipStartWorker(gp *g)
+func ownershipDispatch(gp *g)
+func ownershipPark(status uint32)
+
+// The assembly loop issues synchronous writes and retains no pointer.
+//
+//go:noescape
+func ownershipWrite(s string)
+
+// Main brackets each checked loop. On an exceptional exit the
+// scheduler drains outstanding workers before closing the pool on g0.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipCycleStacks(active bool) {
+	idle := &ownershipIdleStacks
+	if getg() != &ownershipMainG && (active || getg() != getg().m.g0) || idle.active == active {
+		ownershipFatal()
+	}
+	idle.active = active
+	if !active {
+		for idle.n != 0 {
+			idle.n--
+			i := idle.n % ownershipBatchSize
+			lo := uintptr(unsafe.Pointer(idle.stack[i]))
+			idle.stack[i] = nil
+			ownershipUnmap(lo-ownershipabi.StackSize, 2*ownershipabi.StackSize)
+		}
+	}
+}
+
+//go:nosplit
+//go:noinline
+func ownershipSharedChan(index, count, capacity, elemBytes uintptr) unsafe.Pointer {
+	main := getg() == &ownershipMainG
+	if main {
+		if ownershipChannels.base == nil {
+			ownershipReserveChannels(count)
+		}
+		if count != ownershipChannels.count {
+			ownershipFatal()
+		}
+	} else if count != 0 || capacity != 0 || elemBytes != 0 {
+		ownershipFatal()
+	}
+	if index >= ownershipChannels.count {
+		ownershipFatal()
+	}
+	h := &ownershipChannelAt(uint32(index)).state
+	if main {
+		var inline *ownershipInlineQueue
+		if index < ownershipabi.InlineChannels {
+			inline = &ownershipHandoff.inline[index&(ownershipabi.InlineChannels-1)]
+		}
+		ownershipBufferInit(h, capacity, elemBytes, inline)
+	} else if !h.initialized {
+		ownershipFatal()
+	}
+	return unsafe.Pointer(h)
+}
+
+// Verify membership and alignment before accessing the channel. A worker
+// can only receive handles reconstructed from a checked launch site.
+//
+//go:nosplit
+//go:noinline
+func ownershipLookupChannel(channel unsafe.Pointer) (uint32, *ownershipChannelSlot) {
+	// Wait queues, selectors and close still belong to the scheduler.
+	// Even the primary G must yield until all concurrent transfers
+	// have finished. It resumes here before any pending worker runs.
+	if ownershipBatchActive {
+		ownershipPark(_Grunnable)
+		if ownershipBatchActive || ownershipOnHelper() {
+			ownershipFatal()
+		}
+	}
+	index, slot := ownershipFindChannel(channel)
+	if slot == nil {
+		ownershipFatal()
+	}
+	return index, slot
+}
+
+//go:nosplit
+//go:noinline
+func ownershipChanReady(channel unsafe.Pointer, sending bool) bool {
+	i, slot := ownershipLookupChannel(channel)
+	h, q := &slot.state, &slot.native.channel
+	if sending {
+		if h.count < h.capacity || q.recvq.first != nil {
+			return true
+		}
+	} else if h.closed || h.count != 0 || q.sendq.first != nil {
+		return true
+	}
+	peer, _ := ownershipSelectPeer(i, sending, false)
+	return peer != nil
+}
+
+// ownershipChoose returns the ordinal of a ready case, or -1 for
+// default. Each case has its own bit, including duplicate channels.
+// The first readiness probe already moved this G to the primary M.
+// No other G can change the queues until the selected exchange.
+//
+//go:nosplit
+//go:noinline
+func ownershipChoose(ready uint64) int {
+	if ready == 0 {
+		return -1
+	}
+	n := uint64(0)
+	for bits := ready; bits != 0; bits &= bits - 1 {
+		n++
+	}
+	var rank uint64
+	if n > 1 {
+		// Sample a rank with xorshift64*. Reject the unused tail of
+		// the smallest power of two covering n to avoid modulo bias.
+		mask := uint64(1)
+		for mask < n-1 {
+			mask = mask<<1 | 1
+		}
+		for {
+			x := ownershipHandoff.selectState
+			x ^= x >> 12
+			x ^= x << 25
+			x ^= x >> 27
+			ownershipHandoff.selectState = x
+			rank = (x * 2685821657736338717 >> 32) & mask
+			if rank < n {
+				break
+			}
+		}
+	}
+	for i := 0; ; i++ {
+		if ready&1 != 0 {
+			if rank == 0 {
+				return i
+			}
+			rank--
+		}
+		ready >>= 1
+	}
+}
+
+//go:nosplit
+//go:noinline
+func ownershipChanInfo(channel unsafe.Pointer, capacity bool) int {
+	if ownershipBatchActive {
+		_, slot := ownershipFindChannel(channel)
+		if slot == nil {
+			ownershipFatal()
+		}
+		// Capacity is fixed before publication. Only a concurrent
+		// buffered transfer can change the count during this batch.
+		if capacity {
+			return int(slot.state.capacity)
+		}
+		if n, ok := ownershipTryCount(&slot.state); ok {
+			return n
+		}
+	}
+	_, slot := ownershipLookupChannel(channel)
+	h := &slot.state
+	if capacity {
+		return int(h.capacity)
+	}
+	return int(h.count)
+}
+
+//go:nosplit
+//go:noinline
+func ownershipWorkerID() int {
+	id := getg().goid
+	if id == 0 || id > ownershipabi.MaxWorkerID {
+		ownershipFatal()
+	}
+	return ownershipWorkerAt(id - 1).entry
+}
+
+//go:nosplit
+//go:noinline
+func ownershipSpawn(compute bool, entry, mask int) {
+	h := &ownershipHandoff
+	slot := h.requested
+	if slot >= ownershipabi.MaxWorkerID || entry < 1 || mask <= 0 || mask != 1 && (compute || entry > ownershipabi.MaxWorkerID) {
+		ownershipFatal()
+	}
+	// Child launches may interleave with main and may arrive in any
+	// order. Only main initializes capture slots, in increasing order.
+	main := getg() == &ownershipMainG
+	if entry <= ownershipabi.MaxWorkerID {
+		if !main || slot != 0 && entry <= h.lastEntry {
+			ownershipFatal()
+		}
+		h.lastEntry = entry
+	} else {
+		record := entry % ownershipabi.ChildOffset
+		if slot == 0 || compute || entry > ownershipabi.MaxWorkerEntry || record < 1 || record > h.lastEntry {
+			ownershipFatal()
+		}
+		// A group opened by main is contiguous. Each following
+		// sibling advances its ordinal and reuses the same record.
+		// Child launches from workers can arrive in any order.
+		if main && (record != h.lastEntry || ownershipWorkerAt(slot-1).entry != entry-ownershipabi.ChildOffset) {
+			ownershipFatal()
+		}
+	}
+	// A main launch can select a nonempty subset of a group of
+	// leaf workers. Iterate in source order. Skipped edges have no
+	// worker slot, but still occupy an ordinal in the adapter.
+	// A single launch (including every child) uses mask 1.
+	for {
+		if mask&1 != 0 {
+			if slot >= ownershipabi.MaxWorkerID {
+				ownershipFatal()
+			}
+			if slot >= ownershipabi.InlineWorkers && slot&(slot-1) == 0 {
+				ownershipGrowWorkers(slot)
+			}
+			w := ownershipWorkerAt(slot)
+			w.entry, w.compute, w.lastChild, w.argc = entry, compute, 0, 0
+			ownershipHandoff.requested++
+			slot++
+		}
+		mask >>= 1
+		if mask == 0 {
+			return
+		}
+		entry += ownershipabi.ChildOffset
+	}
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipExchange(channel unsafe.Pointer, value uint64, sending bool) (uint64, bool) {
+	if getg() != &ownershipMainG {
+		ownershipFatal()
+	}
+	word, cancelled, _ := ownershipExchangeCore(ownershipCaller(channel, false), value, sending)
+	return word, cancelled
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipWorkerExchange(channel unsafe.Pointer, value uint64, sending bool) (uint64, bool) {
+	worker := ownershipWorkerAt(getg().goid - 1)
+	if getg() != &worker.g {
+		ownershipFatal()
+	}
+	if ownershipBatchActive {
+		if word, _, ok := ownershipTryBuffer(channel, value, nil, sending, false); ok {
+			return word, false
+		}
+	}
+	word, cancelled, _ := ownershipExchangeCore(ownershipCaller(channel, false), value, sending)
+	return word, cancelled
+}
+
+//go:nosplit
+//go:noinline
+func ownershipCaller(channel unsafe.Pointer, pointer bool) *ownershipMailbox {
+	index, ch := ownershipLookupChannel(channel)
+	h := &ownershipHandoff
+	if pointer != (ch.state.elemBytes != 0) {
+		ownershipFatal()
+	}
+	own := &h.main
+	if gp := getg(); gp != &ownershipMainG {
+		worker := ownershipWorkerAt(gp.goid - 1)
+		if gp != &worker.g {
+			ownershipFatal()
+		}
+		own = &worker.box
+	}
+	if (own.state == ownershipSelectedSend || own.state == ownershipSelectedRecv) && own.channel != index {
+		ownershipFatal()
+	}
+	own.channel = index
+	return own
+}
+
+// The checked sender has exclusive close rights. All queued receivers
+// are waiting on an empty channel. Preserve matched values and let later
+// receives drain any buffered messages before observing the closed state.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipClose(channel unsafe.Pointer, pointer bool) {
+	own := ownershipCaller(channel, pointer)
+	i := own.channel
+	slot := ownershipChannelAt(i)
+	h, q := &slot.state, &slot.native.channel
+	if h.closed || own.state != ownershipIdle || q.sendq.first != nil || q.recvq.first != nil && h.count != 0 {
+		ownershipFatal()
+	}
+	h.closed = true
+	for {
+		if q.recvq.first == nil {
+			if peer, _ := ownershipSelectPeer(i, true, false); peer == nil {
+				break
+			}
+		}
+		peer, gp := ownershipWaitMatch(getg(), own, true)
+		if gp == nil || peer == nil {
+			ownershipFatal()
+		}
+		peer.word, peer.closed, peer.state = 0, true, ownershipMatched
+		ownershipReady(gp)
+	}
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipReceive(channel unsafe.Pointer) (uint64, bool, bool) {
+	if ownershipBatchActive {
+		if word, _, ok := ownershipTryBuffer(channel, 0, nil, false, false); ok {
+			return word, false, true
+		}
+	}
+	return ownershipExchangeCore(ownershipCaller(channel, false), 0, false)
+}
+
+// Return the value, cancellation status and receive success separately.
+// A matched receive remains successful even if close precedes resumption.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (uint64, bool, bool) {
+	h := &ownershipChannelAt(own.channel).state
+	if own.state == ownershipSelectedSend || own.state == ownershipSelectedRecv {
+		if sending != (own.state == ownershipSelectedSend) {
+			ownershipFatal()
+		}
+		result, ok := own.word, !sending && !own.closed
+		own.ownershipWait = ownershipWait{}
+		return result, false, ok
+	}
+	if own.state != ownershipIdle || sending && h.closed {
+		ownershipFatal()
+	}
+	if h.closed && h.count == 0 {
+		return 0, false, false
+	}
+	if peer, gp := ownershipWaitMatch(getg(), own, sending); peer != nil {
+		if sending {
+			peer.word = value
+			value = 0
+		} else {
+			value = peer.word
+		}
+		if gp != nil {
+			peer.state = ownershipMatched
+			ownershipReady(gp)
+		}
+		return value, false, !sending
+	}
+	own.state = ownershipReceiving
+	if sending {
+		own.state, own.word = ownershipSending, value
+	}
+	ownershipPark(_Grunnable)
+	if own.state == ownershipCancelled {
+		return 0, true, false
+	}
+	if own.state != ownershipMatched {
+		ownershipFatal()
+	}
+	result, ok := own.word, !sending && !own.closed
+	own.ownershipWait = ownershipWait{}
+	return result, false, ok
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipExchangePointer(channel unsafe.Pointer, value *notInHeap, sending bool) (*notInHeap, bool) {
+	if getg() != &ownershipMainG {
+		ownershipFatal()
+	}
+	return ownershipExchangePointerCore(ownershipCaller(channel, true), value, sending, false)
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipWorkerExchangePointer(channel unsafe.Pointer, value *notInHeap, sending bool) (*notInHeap, bool) {
+	worker := ownershipWorkerAt(getg().goid - 1)
+	if getg() != &worker.g {
+		ownershipFatal()
+	}
+	if ownershipBatchActive {
+		if _, ptr, ok := ownershipTryBuffer(channel, 0, value, sending, true); ok {
+			return ptr, false
+		}
+	}
+	return ownershipExchangePointerCore(ownershipCaller(channel, true), value, sending, false)
+}
+
+// A range or a guarded comma-ok receive can observe a closed pointer
+// channel. A nil payload never introduces a live owner.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipDrainPointer(channel unsafe.Pointer) (*notInHeap, bool) {
+	if ownershipBatchActive {
+		if _, ptr, ok := ownershipTryBuffer(channel, 0, nil, false, true); ok {
+			return ptr, false
+		}
+	}
+	return ownershipExchangePointerCore(ownershipCaller(channel, true), nil, false, true)
+}
+
+// Transfer each payload by taking and clearing the same slot. A matched
+// sender can still be suspended while its receiver has already freed or
+// forwarded the object. Its mailbox must then hold nil.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipExchangePointerCore(own *ownershipMailbox, value *notInHeap, sending, draining bool) (*notInHeap, bool) {
+	h := &ownershipChannelAt(own.channel).state
+	if draining && (sending || own.state != ownershipIdle && own.state != ownershipSelectedRecv) || sending && h.closed {
+		ownershipFatal()
+	}
+	if own.state == ownershipSelectedSend || own.state == ownershipSelectedRecv {
+		// The match removed all other offers. A selected sender has
+		// already lost the object, even if the receiver has freed it.
+		result, cancelled := own.payload, own.stopping
+		if sending != (own.state == ownershipSelectedSend) || own.closed && (!draining || !h.closed) ||
+			(sending || own.closed) != (result == nil) {
+			ownershipFatal()
+		}
+		own.payload = nil
+		own.ownershipWait = ownershipWait{}
+		if cancelled {
+			own.state = ownershipCancelled
+		}
+		return result, cancelled
+	}
+	if own.state != ownershipIdle || own.payload != nil || sending != (value != nil) {
+		ownershipFatal()
+	}
+	if h.closed && h.count == 0 {
+		if !draining {
+			ownershipFatal()
+		}
+		return nil, false
+	}
+	if peer, gp := ownershipWaitMatch(getg(), own, sending); peer != nil {
+		result := peer.payload
+		if sending != (result == nil) {
+			ownershipFatal()
+		}
+		// A parked sender gives up its payload. A parked receiver acquires
+		// the supplied one. Publish the match only after that move.
+		peer.payload = value
+		if gp != nil {
+			peer.state = ownershipMatched
+			ownershipReady(gp)
+		}
+		return result, false
+	}
+	own.state = ownershipReceiving
+	if sending {
+		own.payload, own.state = value, ownershipSending
+	}
+	ownershipPark(_Grunnable)
+	result := own.payload
+	own.payload = nil
+	if own.state == ownershipCancelled {
+		return result, true
+	}
+	if own.state != ownershipMatched || own.closed && !draining || (sending || own.closed) != (result == nil) {
+		ownershipFatal()
+	}
+	own.ownershipWait = ownershipWait{}
+	return result, false
+}
+
+// Use the atomic primitives directly. Their amd64 operations do not
+// depend on inline bodies exported by a separately built atomic package.
+func ownershipStatus(gp *g) *uint32 { return (*uint32)(unsafe.Pointer(&gp.atomicstatus)) }
+
+// The waiter cannot be running: g0 marked it waiting after saving the
+// continuation. Publish on this thread before the matching exchange returns.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipReady(gp *g) {
+	if gp == nil || gp == getg() || gp.m != nil || gp.sched.sp == 0 || gp.sched.pc == 0 ||
+		atomic.Load(ownershipStatus(gp)) != _Gwaiting {
+		ownershipFatal()
+	}
+	atomic.Store(ownershipStatus(gp), _Grunnable)
+	ownershipPublish(gp)
+}
+
+// Keep the oldest runnable goroutines in the native P ring. Each
+// additional ready G contributes its own link to the FIFO suffix.
+// Only the scheduler M publishes or consumes this queue.
+var ownershipOverflow gQueue
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipPublish(gp *g) {
+	head, tail := ownershipP.runqhead, ownershipP.runqtail
+	if gp == nil || gp.schedlink != 0 || atomic.Load(ownershipStatus(gp)) != _Grunnable ||
+		tail-head > ownershipQueueLimit || ownershipP.runnext != 0 {
+		ownershipFatal()
+	}
+	if tail-head == ownershipQueueLimit {
+		q := &ownershipOverflow
+		if q.size < 0 || q.size >= ownershipabi.MaxWorkerID || q.tail == gp.guintptr() {
+			ownershipFatal()
+		}
+		q.pushBack(gp)
+		return
+	}
+	u := gp.guintptr()
+	q := gQueue{head: u, tail: u, size: 1}
+	runqputbatch(&ownershipP, &q)
+	if q.size != 0 || q.head != 0 || q.tail != 0 || ownershipP.runqhead != head || ownershipP.runqtail != tail+1 ||
+		ownershipP.runq[tail%uint32(len(ownershipP.runq))] != u {
+		ownershipFatal()
+	}
+}
+
+// ownershipTake calls the audited upstream entry directly, including in
+// builds where the compiler would inline it into a Go caller.
+func ownershipTake() *g
+
+// Refill a vacated ring position before the caller can publish another
+// goroutine. The overflow queue cannot be nonempty with an empty ring.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipNext() *g {
+	gp := ownershipTake()
+	q := &ownershipOverflow
+	if q.head != 0 {
+		next := q.pop()
+		if gp == nil || gp == next || q.size < 0 || (q.size == 0) != (q.head == 0) || (q.head == 0) != (q.tail == 0) {
+			ownershipFatal()
+		}
+		next.schedlink = 0
+		ownershipPublish(next)
+	} else if q.size != 0 || q.tail != 0 {
+		ownershipFatal()
+	}
+	return gp
+}
+
+//go:nosplit
+//go:nowritebarrierrec
+func ownershipSchedule() {
+	h := &ownershipHandoff
+	var launched, retired uint64
+	var deadlocked bool
+	// Keep dequeued launches in FIFO order. Only this M may dispatch
+	// a continuation or reclaim an exited worker's stack after joining.
+	var pending [ownershipBatchSize]*g
+	var head, tail uint
+	var finished uint8
+	ownershipFileState = ownershipFileScheduled
+	ownershipStartMain()
+	ownershipPublish(&ownershipMainG)
+	for {
+		var gp *g
+		completed := false
+		if head == tail {
+			head, tail, finished = 0, 0, 0
+			gp = ownershipNext()
+			if h.timers.root != 0 {
+				ownershipWakeTimers(gp == nil)
+				if gp == nil {
+					gp = ownershipNext()
+				}
+			}
+		} else {
+			gp = pending[head%ownershipBatchSize]
+			pending[head%ownershipBatchSize] = nil
+			completed = finished&(1<<head) != 0
+			head++
+		}
+		// All helper batches have joined and the run queue is empty.
+		// A pending file call is an external source of progress. It
+		// belongs to main alone, with no other waiter to wake it.
+		if gp == nil && ownershipFileState == ownershipFileWaiting {
+			gp = &ownershipMainG
+			if h.main.state != ownershipIdle || h.main.payload != nil || atomic.Load(ownershipStatus(gp)) != _Gwaiting {
+				ownershipFatal()
+			}
+			ownershipFileState = ownershipFileScheduled
+			atomic.Store(ownershipStatus(gp), _Grunnable)
+		}
+		if gp == nil {
+			// Diagnose deadlock only after accounting for every live G.
+			if atomic.Load(ownershipStatus(&ownershipMainG)) != _Gwaiting {
+				ownershipFatal()
+			}
+			for i := uint64(0); i < launched; i++ {
+				status := atomic.Load(ownershipStatus(&ownershipWorkerAt(i).g))
+				if status != _Gidle && status != _Gwaiting {
+					ownershipFatal()
+				}
+			}
+			deadlocked = true
+			break
+		}
+		if gp == &ownershipMainG && ownershipIdleStacks.run.retired.size != 0 {
+			ownershipFlushStacks(&ownershipIdleStacks.run, false)
+		}
+		own := &h.main
+		var parallel uint
+		if gp != &ownershipMainG {
+			worker := ownershipWorkerAt(gp.goid - 1)
+			if gp.goid == 0 || gp.goid > launched || gp != &worker.g {
+				ownershipFatal()
+			}
+			own = &worker.box
+			compute := own.state == ownershipComputing
+			if gp.stack.lo == 0 {
+				// A queued launch owns no stack until its first dispatch.
+				if atomic.Load(ownershipStatus(gp)) != _Grunnable || own.state != ownershipIdle {
+					ownershipFatal()
+				}
+				atomic.Store(ownershipStatus(gp), _Gidle)
+				ownershipStartWorker(gp)
+				compute = worker.compute
+			}
+			// Finish an existing batch before dequeuing more work. A
+			// failed clone leaves an initialized continuation in pending.
+			if compute && tail == 0 {
+				// Publish the batch mode before the first job. No thread
+				// may change it while a helper is running.
+				ownershipBatchActive = true
+				for parallel < ownershipHelpers {
+					next := ownershipNext()
+					if next == nil {
+						break
+					}
+					pending[parallel] = next
+					tail++
+					if !ownershipTryParallel(gp, next, launched, parallel) {
+						break
+					}
+					parallel++
+				}
+				if parallel == 0 {
+					ownershipBatchActive = false
+				}
+			}
+		}
+		for !completed {
+			ownershipDispatch(gp)
+			if parallel == 0 {
+				break
+			}
+			for i := uint(0); i < parallel; i++ {
+				next := pending[i%ownershipBatchSize]
+				if ownershipWaitThread(&ownershipAux[i%ownershipHelpers], uint32(next.goid)) != 0 {
+					ownershipFatal()
+				}
+				status := atomic.Load(ownershipStatus(next))
+				if next.m != nil || status != _Grunnable && status != _Gdead {
+					ownershipFatal()
+				}
+				if status == _Gdead {
+					finished |= 1 << i
+				}
+			}
+			ownershipBatchActive = false
+			// A failed buffer attempt parks before touching a wait
+			// queue. Retry on the primary M after joining the helpers.
+			if atomic.Load(ownershipStatus(gp)) != _Grunnable || own.state != ownershipIdle {
+				break
+			}
+			parallel = 0
+		}
+		if atomic.Load(ownershipStatus(gp)) == _Gdead {
+			if own.state != ownershipIdle || own.payload != nil {
+				ownershipFatal()
+			}
+			if gp == &ownershipMainG {
+				break
+			}
+			ownershipStackFree(gp)
+			// No worker may retain a queue link or borrowed offer after
+			// its last dispatch. The scheduler has joined every auxiliary
+			// thread in this batch before it can count the worker dead.
+			worker := ownershipWorkerAt(gp.goid - 1)
+			node := &worker.wait.link
+			if !ownershipWaitNodeOK(node, nil) || node.next != nil || node.prev != nil {
+				ownershipFatal()
+			}
+			if sel := worker.selection; sel != nil {
+				if sel.queued || sel.offered != 0 || sel.send|sel.recv != 0 || sel.links != (ownershipSelectorQueue{}) {
+					ownershipFatal()
+				}
+				worker.selection = nil
+			}
+			own.ownershipWait = ownershipWait{}
+			retired++
+			// Completion sends use enough buffer space for all launches.
+			// They finish on this M before the awakened main can run.
+			// The last running parent may have left a child to publish
+			// below. Keep the directory and its capture records live
+			// until the final requested worker has also retired.
+			if retired == launched && launched == h.requested {
+				if ownershipIdleStacks.run.queued != 0 || ownershipIdleStacks.run.unused != 0 {
+					ownershipFatal()
+				}
+				if launched > ownershipabi.InlineWorkers {
+					ownershipReleaseWorkers()
+				}
+				ownershipIdleStacks.run.wide = false
+				h.requested = 0
+				launched, retired = 0, 0
+			}
+		} else if own.state == ownershipComputing {
+			// A compute boundary has no wait node or unmatched payload.
+			// Requeue once, behind workers that can join this batch.
+			if gp == &ownershipMainG || own.payload != nil {
+				ownershipFatal()
+			}
+			ownershipPublish(gp)
+		} else {
+			if gp == &ownershipMainG && ownershipFileState == ownershipFileWaiting {
+				if own.state != ownershipIdle || own.payload != nil {
+					ownershipFatal()
+				}
+			} else if own.state != ownershipSleeping && own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
+				ownershipFatal()
+			}
+			// All helper threads have returned and no peer can wake
+			// this goroutine before we publish its waiting state.
+			if gp.stack.hi-gp.stack.lo > 4*ownershipabi.StackSize {
+				ownershipShrinkStack(gp)
+			}
+			atomic.Store(ownershipStatus(gp), _Gwaiting)
+		}
+		if h.requested < launched {
+			ownershipFatal()
+		}
+		ownershipIdleStacks.run.queued += h.requested - launched
+		for launched < h.requested {
+			wp := &ownershipWorkerAt(launched).g
+			launched++
+			wp.goid = launched
+			atomic.Store(ownershipStatus(wp), _Grunnable)
+			ownershipPublish(wp)
+		}
+	}
+
+	ownershipStopThreads()
+
+	// Discard the timer heap before resuming the cancelled frames.
+	h.timers = ownershipTimers{}
+
+	// First detach all waiters. Matched workers are already runnable and
+	// must not be published twice. A queued but unstarted G has no owners.
+	// Main also has a suspended exchange when the program deadlocks.
+	for i := uint64(0); i <= launched; i++ {
+		wp, own := &ownershipMainG, &h.main
+		if i == 0 {
+			if !deadlocked {
+				continue
+			}
+		} else {
+			worker := ownershipWorkerAt(i - 1)
+			wp, own = &worker.g, &worker.box
+			if wp.stack.lo == 0 {
+				continue
+			}
+		}
+		state := own.state
+		ownershipWaitCancel(wp, state, own.channel)
+		own.state = ownershipCancelled
+		if state != ownershipMatched && state != ownershipComputing {
+			ownershipReady(wp)
+		} else if atomic.Load(ownershipStatus(wp)) != _Grunnable {
+			ownershipFatal()
+		}
+	}
+
+	// Resume suspended exchanges solely into compiler-generated cleanup.
+	// Do not start new user code after main returns.
+	for {
+		wp := ownershipNext()
+		if wp == nil {
+			break
+		}
+		if atomic.Load(ownershipStatus(wp)) != _Grunnable {
+			ownershipFatal()
+		}
+		own := &h.main
+		if wp != &ownershipMainG {
+			worker := ownershipWorkerAt(wp.goid - 1)
+			if wp.goid == 0 || wp.goid > launched || wp != &worker.g {
+				ownershipFatal()
+			}
+			if wp.stack.lo == 0 {
+				atomic.Store(ownershipStatus(wp), _Gidle)
+				continue
+			}
+			own = &worker.box
+		} else if !deadlocked {
+			ownershipFatal()
+		}
+		if own.state != ownershipCancelled {
+			ownershipFatal()
+		}
+		ownershipDispatch(wp)
+		if atomic.Load(ownershipStatus(wp)) != _Gdead || own.state != ownershipCancelled || own.payload != nil {
+			ownershipFatal()
+		}
+		if wp != &ownershipMainG {
+			ownershipStackFree(wp)
+		}
+	}
+	if atomic.Load(ownershipStatus(&ownershipMainG)) != _Gdead || h.main.payload != nil || h.selectors.next != 0 || h.selectors.prev != 0 {
+		ownershipFatal()
+	}
+	h.main.ownershipWait = ownershipWait{}
+	n := &ownershipNativeWait
+	if !ownershipWaitNodeOK(&n.main.link, nil) || n.main.link.next != nil || n.main.link.prev != nil {
+		ownershipFatal()
+	}
+	for i := uint64(0); i < launched; i++ {
+		worker := ownershipWorkerAt(i)
+		wp, node := &worker.g, &worker.wait.link
+		if atomic.Load(ownershipStatus(wp)) != _Gidle || wp.stack.lo != 0 || worker.box.payload != nil ||
+			!ownershipWaitNodeOK(node, nil) || node.next != nil || node.prev != nil {
+			ownershipFatal()
+		}
+		worker.box.ownershipWait = ownershipWait{}
+	}
+	ownershipFlushStacks(&ownershipIdleStacks.run, true)
+	ownershipReleaseChannels()
+	ownershipReleaseWorkers()
+	if ownershipIdleStacks.active {
+		ownershipCycleStacks(false)
+	}
+	ownershipStackFree(&ownershipMainG)
+	if deadlocked {
+		ownershipWrite("fatal error: all goroutines are asleep - deadlock!\n")
+		ownershipFatal()
+	}
+}
+
+// Every node linked into these two queues belongs to the checked runtime.
+// The channel and node fields give the upstream channel methods their native layout.
+// The wrappers keep a managed channel or sudog from entering this API.
+type ownershipNativeChannel struct {
+	_       notInHeap
+	channel hchan
+}
+
+type ownershipWaitNode struct {
+	_    notInHeap
+	link sudog
+}
+
+func ownershipWaitQueue(c *ownershipNativeChannel, send bool) *waitq {
+	if send {
+		return &c.channel.sendq
+	}
+	return &c.channel.recvq
+}
+
+// A raw tagged runtime may contain ordinary barriered wrappers when its
+// dependencies were built without inline bodies. The ownership linker
+// admits only the exact relocation-free specialization of each wrapper.
+//
+//go:nosplit
+//go:noinline
+//go:yeswritebarrierrec
+func ownershipWaitPut(c *ownershipNativeChannel, send bool, s *ownershipWaitNode) {
+	ownershipWaitQueue(c, send).enqueue(&s.link)
+}
+
+//go:nosplit
+//go:noinline
+//go:yeswritebarrierrec
+func ownershipWaitTake(c *ownershipNativeChannel, send bool) *sudog {
+	return ownershipWaitQueue(c, send).dequeue()
+}
+
+//go:nosplit
+//go:noinline
+//go:yeswritebarrierrec
+func ownershipWaitRemove(c *ownershipNativeChannel, send bool, s *ownershipWaitNode) {
+	ownershipWaitQueue(c, send).dequeueSudoG(&s.link)
+}
+
+// The mailboxes hold data and cancellation state. The native channel
+// queues hold the corresponding waiters, one stable sudog per goroutine.
+type ownershipWaitState struct {
+	main ownershipWaitNode
+}
+
+var ownershipNativeWait ownershipWaitState
+
+// The table and sudog nodes have stable addresses. Neither stack addresses
+// nor application data enter the native wait queues.
+func ownershipWaitNodeOK(n *sudog, gp *g) bool {
+	return n.g == gp && !n.isSelect && n.elem.vp == nil && n.elem.vu == 0 && n.c.vp == nil && n.c.vu == 0
+}
+
+func ownershipWaitLinks(q *waitq, first, last *sudog) bool {
+	return q.first == first && q.last == last && (first == nil) == (last == nil) &&
+		(first == nil || first.prev == nil && last.next == nil)
+}
+
+// Return a mailbox and its waiter, a buffer slot with no waiter, or nil
+// after linking the current G. No scheduling occurs until the caller has
+// finished transferring the value and publishing any matched G.
+//
+//go:noinline
+//go:nosplit
+//go:nowritebarrierrec
+func ownershipWaitMatch(current *g, own *ownershipMailbox, sending bool) (*ownershipMailbox, *g) {
+	n, state := &ownershipNativeWait, &ownershipHandoff
+	i := own.channel
+	ch := ownershipChannelAt(i)
+	q, h := &ch.native, &ch.state
+	self, gp := &n.main, &ownershipMainG
+	if own != &state.main {
+		worker := ownershipWorkerAt(current.goid - 1)
+		self, gp = &worker.wait, &worker.g
+		if own != &worker.box {
+			ownershipFatal()
+		}
+	}
+	if current != gp || !ownershipWaitNodeOK(&self.link, nil) || self.link.next != nil || self.link.prev != nil {
+		ownershipFatal()
+	}
+	match := ownershipWaitQueue(q, !sending)
+	block := ownershipWaitQueue(q, sending)
+	var peer *ownershipMailbox
+	var waiter *g
+	if match.first != nil {
+		// Identify a peer from its stable node address before dereferencing
+		// its g. No other runtime goroutine can enter these queues.
+		opposite := match.first
+		peer, waiter = &state.main, &ownershipMainG
+		if opposite != &n.main.link {
+			owner := ownershipWaitOwner(opposite)
+			peer, waiter = &owner.box, &owner.g
+		}
+		if peer.channel != own.channel || waiter == gp || !ownershipWaitNodeOK(opposite, waiter) || opposite.prev != nil ||
+			(sending && peer.state != ownershipReceiving) || (!sending && peer.state != ownershipSending) ||
+			!ownershipWaitLinks(block, nil, nil) {
+			ownershipFatal()
+		}
+		next := opposite.next
+		sg := ownershipWaitTake(q, !sending)
+		if sg != opposite || match.first != next || (next == nil) != (match.last == nil) ||
+			next != nil && next.prev != nil || sg.next != nil || sg.prev != nil {
+			ownershipFatal()
+		}
+		setGNoWB(&sg.g, nil)
+	} else if match.last != nil {
+		ownershipFatal()
+	} else if h.selectArms != 0 {
+		peer, waiter = ownershipSelectPeer(i, sending, true)
+	}
+	if peer != nil {
+		if h.capacity != 0 && !sending {
+			// A sender blocked on a full buffer. Give the receiver the
+			// oldest item and install that sender's payload at the tail.
+			msg := ownershipBufferSlot(h, ownershipRotate)
+			peer.word, msg.word = msg.word, peer.word
+			peer.payload, msg.payload = msg.payload, peer.payload
+		}
+		return peer, waiter
+	}
+	if sending && h.count < h.capacity {
+		return ownershipBufferSlot(h, ownershipEnqueue), nil
+	}
+	if !sending && h.count != 0 {
+		return ownershipBufferSlot(h, ownershipDequeue), nil
+	}
+	first, last := block.first, block.last
+	if !ownershipWaitLinks(block, first, last) {
+		ownershipFatal()
+	}
+	setGNoWB(&self.link.g, gp)
+	ownershipWaitPut(q, sending, self)
+	if first == nil {
+		first = &self.link
+	}
+	if !ownershipWaitLinks(block, first, &self.link) || self.link.prev != last || last != nil && last.next != &self.link {
+		ownershipFatal()
+	}
+	return nil, nil
+}
+
+// A matched G is already out of its queue. Remove an unmatched G from
+// exactly its own queue before returning its undelivered payload.
+//
+//go:noinline
+//go:nosplit
+//go:nowritebarrierrec
+func ownershipWaitCancel(gp *g, state uint8, channel uint32) {
+	n := &ownershipNativeWait
+	w := &n.main
+	if gp != &ownershipMainG {
+		w = &ownershipWorkerAt(gp.goid - 1).wait
+	}
+	if state == ownershipSleeping || state == ownershipMatched || state == ownershipSelecting || state == ownershipComputing {
+		if !ownershipWaitNodeOK(&w.link, nil) || w.link.next != nil || w.link.prev != nil {
+			ownershipFatal()
+		}
+		return
+	}
+	send := state == ownershipSending
+	if !send && state != ownershipReceiving || !ownershipWaitNodeOK(&w.link, gp) {
+		ownershipFatal()
+	}
+	ch := &ownershipChannelAt(channel).native
+	q := ownershipWaitQueue(ch, send)
+	first, last := q.first, q.last
+	prev, next := w.link.prev, w.link.next
+	if (prev == nil) != (first == &w.link) || (next == nil) != (last == &w.link) ||
+		prev != nil && prev.next != &w.link || next != nil && next.prev != &w.link {
+		ownershipFatal()
+	}
+	if first == &w.link {
+		first = next
+	}
+	if last == &w.link {
+		last = prev
+	}
+	ownershipWaitRemove(ch, send, w)
+	if !ownershipWaitLinks(q, first, last) || w.link.prev != nil || w.link.next != nil ||
+		prev != nil && prev.next != next || next != nil && next.prev != prev {
+		ownershipFatal()
+	}
+	setGNoWB(&w.link.g, nil)
+}

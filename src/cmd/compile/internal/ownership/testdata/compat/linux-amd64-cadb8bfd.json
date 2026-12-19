@@ -1,0 +1,127 @@
+{
+  "cmp.Or": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4575b1d7d040e4aece051d4de10eb66694b8587bbc5f989344f885b11e3386da"
+    }
+  },
+  "cmp.Compare and Less": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "expected a borrow of live storage"
+      ]
+    }
+  },
+  "slices.Contains": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "import of \"unsafe\" is unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation"
+      ]
+    }
+  },
+  "bits.OnesCount64": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "import of \"unsafe\" is unsupported"
+      ]
+    }
+  },
+  "binary.BigEndian": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported function declaration or initializer",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported storage location INDEX",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "strings.Index": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported function declaration or initializer",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported storage location INDEX",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "sync.Mutex": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation"
+      ]
+    }
+  },
+  "constraints.Integer": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "fd9f1ead292a2bc1cc774dba34a790c2391a637998f2f26a81a986503fc37fde"
+    }
+  },
+  "xxhash.Sum64": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported function declaration or initializer",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported storage location INDEX",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "uuid.MustParse": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "local slice requires a fresh constant-size make or nil declaration",
+        "package variables are unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported function declaration or initializer",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported statement PANIC",
+        "unsupported statement SWITCH",
+        "unsupported storage location INDEX",
+        "unsupported storage location NAME"
+      ]
+    }
+  }
+}

@@ -19,6 +19,7 @@ import (
 	"cmd/compile/internal/inline/interleaved"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/objw"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/staticinit"
@@ -837,6 +838,11 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 		}
 
 		rext.funcExt(name, sel)
+		if base.Flag.Ownership && sel == nil && !r.hasTypeParams() && rext.Data.Len() != 0 {
+			if err := ownership.ReadSummary(&rext.Data, fn); err != nil {
+				base.ErrorfAt(fn.Pos(), 0, "ownership: invalid borrow summary for %v: %v", sym, err)
+			}
+		}
 		return name, nil
 
 	case pkgbits.ObjType:
@@ -868,6 +874,11 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 		}
 		if len(methods) != 0 {
 			typ.SetMethods(methods)
+			if base.Flag.Ownership && !r.hasTypeParams() && rext.Data.Len() != 0 {
+				if err := ownership.ReadMethodSummaries(&rext.Data, methods); err != nil {
+					base.ErrorfAt(name.Pos(), 0, "ownership: invalid method summaries for %v: %v", sym, err)
+				}
+			}
 		}
 
 		if !r.dict.shaped {
@@ -880,6 +891,15 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 		name := do(ir.ONAME, false)
 		setType(name, r.typ())
 		rext.varExt(name)
+		if base.Flag.Ownership && rext.Data.Len() != 0 {
+			if name.Type() != types.ErrorType {
+				if !rext.readSingleton(name) {
+					base.ErrorfAt(name.Pos(), 0, "ownership: invalid stateless interface for %v", sym)
+				}
+			} else if err := ownership.ReadSentinel(&rext.Data, name); err != nil {
+				base.ErrorfAt(name.Pos(), 0, "ownership: invalid error sentinel for %v: %v", sym, err)
+			}
+		}
 		return name, nil
 	}
 }
@@ -1292,6 +1312,23 @@ func (r *reader) typeExt(name *ir.Name) {
 	typecheck.SetBaseTypeIndex(typ, r.Int64(), r.Int64())
 }
 
+func (r *reader) readSingleton(name *ir.Name) bool {
+	if r.Uint64() != objabi.OwnershipVersion {
+		return false
+	}
+	idx := r.Reloc(pkgbits.SectionObj)
+	path, _, tag := r.p.PeekObj(idx)
+	if r.Data.Len() != 0 || path != name.Sym().Pkg.Path || tag != pkgbits.ObjType {
+		return false
+	}
+	typ, err := r.p.objIdxMayFail(idx, nil, nil, false)
+	if err != nil || typ.Op() != ir.OTYPE || typ.Type() == nil {
+		return false
+	}
+	ownership.SaveSingleton(typecheck.Target, name, typ.Type())
+	return true
+}
+
 func (r *reader) varExt(name *ir.Name) {
 	r.Sync(pkgbits.SyncVarExt)
 	r.linkname(name)
@@ -1559,6 +1596,13 @@ func (pr *pkgReader) dictNameOf(dict *readerDict) *ir.Name {
 	assertOffset("rtypes", dict.rtypesOffset())
 	for _, info := range dict.rtypes {
 		typ := pr.typIdx(info, dict, true)
+		if base.Flag.Ownership && ownership.ScalarMapType(typ) {
+			// Checked map operations use their owner's native record. An
+			// ordinary map descriptor would retain the GC runtime hasher.
+			// Keep slot offsets identical in every instantiating package.
+			ot += types.PtrSize
+			continue
+		}
 		ot = objw.SymPtr(lsym, ot, reflectdata.TypeLinksym(typ), 0)
 
 		// TODO(mdempsky): Double check this.
@@ -1822,7 +1866,13 @@ func (r *reader) stmt1(tag codeStmt, out *ir.Nodes) ir.Node {
 		return n
 
 	case stmtBlock:
-		out.Append(r.blockStmt()...)
+		body := r.blockStmt()
+		// An explicit block ends the lifetime of its local owners.
+		// Preserve this boundary until the checked cleanup pass.
+		if base.Flag.Ownership && len(body) != 0 {
+			return ir.NewBlockStmt(body[0].Pos(), body)
+		}
+		out.Append(body...)
 		return nil
 
 	case stmtBranch:
@@ -2224,7 +2274,7 @@ func (r *reader) expr() (res ir.Node) {
 
 	case exprFuncInst:
 		origPos, pos := r.origPos()
-		wrapperFn, baseFn, dictPtr := r.funcInst(pos)
+		wrapperFn, baseFn, dictPtr, _ := r.funcInst(pos)
 		if wrapperFn != nil {
 			return wrapperFn
 		}
@@ -2443,6 +2493,7 @@ func (r *reader) expr() (res ir.Node) {
 		return x
 
 	case exprCall:
+		subdictSlot := -1
 		var fun ir.Node
 		var args ir.Nodes
 		if r.Bool() { // method call
@@ -2478,7 +2529,8 @@ func (r *reader) expr() (res ir.Node) {
 			}
 		} else if r.Bool() { // call to instanced function
 			pos := r.pos()
-			_, shapedFn, dictPtr := r.funcInst(pos)
+			_, shapedFn, dictPtr, slot := r.funcInst(pos)
+			subdictSlot = slot
 			fun = shapedFn
 			args.Append(dictPtr)
 		} else {
@@ -2488,6 +2540,15 @@ func (r *reader) expr() (res ir.Node) {
 		args.Append(r.multiExpr()...)
 		dots := r.Bool()
 		n := typecheck.Call(pos, fun, args, dots)
+		if base.Flag.Ownership && subdictSlot >= 0 && r.dictParam.Class == ir.PPARAM && !r.dictParam.IsClosureVar() {
+			pkg := typecheck.Target
+			if pkg.OwnershipSubdicts == nil {
+				pkg.OwnershipSubdicts = make(map[*ir.CallExpr]ir.OwnershipSubdict)
+			}
+			pkg.OwnershipSubdicts[n.(*ir.CallExpr)] = ir.OwnershipSubdict{
+				Argument: args[0], Formal: r.dictParam, Target: fun.(*ir.Name), Slot: int64(subdictSlot),
+			}
+		}
 		switch n.Op() {
 		case ir.OAPPEND:
 			n := n.(*ir.CallExpr)
@@ -2673,6 +2734,8 @@ func (r *reader) expr() (res ir.Node) {
 // to pass dictPtr. (wrapperFn is nil when dictPtr is an expression
 // that needs to be computed dynamically.)
 //
+// subdictSlot is the word index in the caller's dictionary, or -1 for a static dictionary.
+//
 // For callers that are creating a call to the returned function, it's
 // best to emit a call to baseFn, and include dictPtr in the arguments
 // list as appropriate.
@@ -2680,7 +2743,7 @@ func (r *reader) expr() (res ir.Node) {
 // For callers that want to return the function without invoking it,
 // they may return wrapperFn if it's non-nil; but otherwise, they need
 // to create their own wrapper.
-func (r *reader) funcInst(pos src.XPos) (wrapperFn, baseFn, dictPtr ir.Node) {
+func (r *reader) funcInst(pos src.XPos) (wrapperFn, baseFn, dictPtr ir.Node, subdictSlot int) {
 	// Like in methodExpr, I'm pretty sure this isn't needed.
 	var implicits []*types.Type
 	if r.dict != nil {
@@ -2697,7 +2760,8 @@ func (r *reader) funcInst(pos src.XPos) (wrapperFn, baseFn, dictPtr ir.Node) {
 		// TODO(mdempsky): Is there a more robust way to get the
 		// dictionary pointer type here?
 		dictPtrType := baseFn.Type().Param(0).Type
-		dictPtr = typecheck.Expr(ir.NewConvExpr(pos, ir.OCONVNOP, dictPtrType, r.dictWord(pos, r.dict.subdictsOffset()+idx)))
+		subdictSlot = r.dict.subdictsOffset() + idx
+		dictPtr = typecheck.Expr(ir.NewConvExpr(pos, ir.OCONVNOP, dictPtrType, r.dictWord(pos, subdictSlot)))
 
 		return
 	}
@@ -2710,6 +2774,7 @@ func (r *reader) funcInst(pos src.XPos) (wrapperFn, baseFn, dictPtr ir.Node) {
 
 	dictName := r.p.objDictName(info.idx, implicits, explicits)
 	dictPtr = typecheck.Expr(ir.NewAddrExpr(pos, dictName))
+	subdictSlot = -1
 
 	return
 }
@@ -3413,6 +3478,9 @@ func (r *reader) rtype0(pos src.XPos) (typ *types.Type, rtype ir.Node) {
 		info := r.dict.rtypes[idx]
 		typ = r.p.typIdx(info, r.dict, true)
 		rtype = r.rttiWord(pos, r.dict.rtypesOffset()+idx)
+		if base.Flag.Ownership && ownership.ScalarMapType(typ) {
+			rtype.(*ir.ConvExpr).SetOwnershipMapRType()
+		}
 		return
 	}
 
@@ -3591,8 +3659,11 @@ func (r *reader) pkgInitOrder(target *ir.Package) {
 	r.curfn = nil
 	r.locals = nil
 
-	// Outline (if legal/profitable) global map inits.
-	staticinit.OutlineMapInits(fn)
+	// The ownership checker needs the original literals to decide
+	// whether an unused map can be omitted from a closed build.
+	if !base.Flag.Ownership {
+		staticinit.OutlineMapInits(fn)
+	}
 
 	target.Inits = append(target.Inits, fn)
 }
@@ -4120,6 +4191,18 @@ func methodWrapper(derefs int, tbase *types.Type, method *types.Field, target *i
 		!types.IsMethodApplicable(wrapper, method) ||
 		!reflectdata.NeedEmit(tbase) {
 		return
+	}
+
+	// Ownership rejects indirect and promoted method calls. Do not
+	// synthesize a callable entry for an omitted implementation.
+	if base.Flag.Ownership {
+		name, _ := method.Nname.(*ir.Name)
+		if name == nil || name.Func == nil {
+			return
+		}
+		if _, ok := target.OwnershipSummaries[name.Func]; !ok {
+			return
+		}
 	}
 
 	// TODO(mdempsky): Use method.Pos instead?

@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 // Package testing provides support for automated testing of Go packages.
 // It is intended to be used in concert with the "go test" command, which automates
 // execution of any function of the form
@@ -398,6 +400,7 @@
 // [go help testflag]: https://pkg.go.dev/cmd/go#hdr-Testing_flags
 package testing
 
+//line testing.go:401:1
 import (
 	"bytes"
 	"context"

@@ -1,0 +1,127 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
+
+// A staged receive or call already owns its result. Its compiler-generated
+// slot looks like an ordinary local but does not carry the AutoTemp flag.
+// Keep the whole assignment on the transfer path if any binding is synthetic.
+func sourceName(fn *ir.Func, x *ir.Name) bool {
+	return x.Curfn == fn && !x.IsClosureVar() && !x.AutoTemp() && !ir.IsSynthetic(x) && !ir.IsBlank(x)
+}
+
+// A short declaration can also assign to existing names. Only split
+// declarations where every destination is new and each initializer
+// is just the corresponding declaration, in source order.
+func freshDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
+	if as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) || len(as.Init()) != len(as.Lhs) {
+		return false
+	}
+	for i, lhs := range as.Lhs {
+		x, ok := lhs.(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || x.Defn != as || x.Addrtaken() || !sourceName(fn, x) {
+			return false
+		}
+		d, ok := as.Init()[i].(*ir.Decl)
+		if !ok || d.Op() != ir.ODCL || d.X != x {
+			return false
+		}
+	}
+	return true
+}
+
+// The new names are out of scope on the right. Restrict operands to
+// copies and non-failing local addresses so no operand can observe an
+// earlier binding or interrupt the declaration. Each resulting binding
+// still goes through ordinary move, borrow and escape analysis.
+func borrowDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
+	if !freshDecls(fn, as) {
+		return false
+	}
+	hasBorrow := false
+	for i, v := range as.Rhs {
+		if len(v.Init()) != 0 || !types.Identical(v.Type(), as.Lhs[i].Type()) {
+			return false
+		}
+		switch v := v.(type) {
+		case *ir.Name:
+			if v.Class != ir.PAUTO && v.Class != ir.PPARAM || v.Defn == as || !sourceName(fn, v) {
+				return false
+			}
+			if pointer(v.Type()) || view(v.Type()) {
+				hasBorrow = true
+			} else if !scalar(v.Type()) {
+				return false
+			}
+		case *ir.AddrExpr:
+			if !pointer(v.Type()) {
+				return false
+			}
+			if arrayBorrowDecl(fn, as, v) {
+				hasBorrow = true
+				continue
+			}
+			slot := joinedSlot(v)
+			if slot.Root == nil || !sourceName(fn, slot.Root) || slot.Root.Defn == as {
+				return false
+			}
+			// A dynamic subscript must have a bounds proof before
+			// moving it past any of the new bindings.
+			if slot.Index != nil && (slot.Index.Defn == as || !sourceName(fn, slot.Index) || ir.Any(v, func(n ir.Node) bool {
+				idx, ok := n.(*ir.IndexExpr)
+				return ok && idx.Index == slot.Index && !idx.Bounded()
+			})) {
+				return false
+			}
+			hasBorrow = true
+		default:
+			if v.Op() != ir.OLITERAL || !scalar(v.Type()) {
+				return false
+			}
+		}
+	}
+	return hasBorrow
+}
+
+// An address through an array pointer can move past earlier bindings
+// only if the subscript cannot fail or observe a new name. Require a
+// live source in the ordinary borrow check after the split.
+func arrayBorrowDecl(fn *ir.Func, as *ir.AssignListStmt, v *ir.AddrExpr) bool {
+	base, idx := scalarArrayAccess(v.X)
+	if idx == nil || v.Op() != ir.OADDR || v.Prealloc != nil {
+		return false
+	}
+	p := base.root
+	if !sourceName(fn, p) || p.Defn == as || !stableOffset(idx.Index) {
+		return false
+	}
+	if !idx.Bounded() && !indexFits(idx.Index, idx.X.Type().NumElem()) {
+		return false
+	}
+	return !ir.Any(idx.Index, func(n ir.Node) bool {
+		x, ok := n.(*ir.Name)
+		return ok && (!sourceName(fn, x) || x.Defn == as || !x.Type().IsInteger())
+	})
+}
+
+// Validate the entire declaration before changing any name's Defn.
+// Give each declaration its own init slice so later passes can append
+// work without overwriting another binding's declaration.
+func splitDecls(as *ir.AssignListStmt) ir.Nodes {
+	out := make(ir.Nodes, len(as.Lhs))
+	for i, lhs := range as.Lhs {
+		x := lhs.(*ir.Name)
+		init := ir.NewAssignStmt(x.Pos(), x, as.Rhs[i])
+		init.Def, x.Defn = true, init
+		init.SetInit(as.Init()[i : i+1 : i+1])
+		init.SetTypecheck(1)
+		out[i] = init
+	}
+	return out
+}

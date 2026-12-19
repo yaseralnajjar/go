@@ -1,0 +1,648 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
+	"strings"
+
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
+)
+
+const (
+	summaryMagic          = "GoOB"
+	freshResult           = 1
+	fixedSliceResult      = 2
+	viewResult            = 3
+	prefixResult          = 4  // scalar or void, with a slice length precondition
+	stringViewResult      = 5  // substring borrowed from the first string parameter
+	messageResult         = 6  // fresh error carrying the input string
+	rangeStringResult     = 7  // fresh string with an integer argument contract
+	fallibleOwnerResult   = 8  // fresh owner on success, nil on failure
+	fallibleValuesResult  = 9  // pointer-free results followed by a failure bit
+	staticErrorResult     = 10 // plain results, literal text and error identity tag
+	fixedRecordResult     = 11 // record split at its only initialized slice field
+	appendWriterResult    = 12 // append-only function lowered to a bounded writer
+	elementsResult        = 13 // read-only slices whose spare capacity is unobservable
+	dynamicViewResult     = 14 // projection with callee-checked bounds
+	lengthViewResult      = 15 // same start and length, possibly reduced capacity
+	comparisonResult      = 16 // equality of two static error values
+	prefixOwnerResult     = 17 // fresh pointer with a slice length precondition
+	strideResult          = 18 // fixed-rate slice writer
+	elementsStringResult  = 19 // fresh string from capacity-independent reads
+	rangeWriterResult     = 20 // bounded append with an integer argument contract
+	productStringResult   = 21 // fresh string with a length times count precondition
+	writeViewResult       = 22 // dynamic projection with exclusive source access
+	writeLengthViewResult = 23 // length-preserving projection with exclusive source access
+	fieldResult           = 24 // fixed subobject of the first data parameter
+	rowResult             = 25 // immutable package row or nil
+	firstParamResult      = 26
+	// The maximum allocation size on the checked linux/amd64 runtime.
+	maxOwnedBytes = 1 << 48
+)
+
+func readsParam(bits []byte, i int) bool {
+	return i/8 < len(bits) && bits[i/8]&(1<<uint(i%8)) != 0
+}
+
+func resultParam(fn *ir.Func) (int, bool) {
+	r := typecheck.Target.OwnershipSummaries[fn].Result
+	if r < firstParamResult || stringRelayType(fn.Type()) {
+		return 0, false
+	}
+	return int(r - firstParamResult), true
+}
+
+func borrowFormal(f *types.Field) bool {
+	return f.Sym != nil && !f.Sym.IsBlank() && (pointer(f.Type) || view(f.Type) || recordReceiver(f.Type) || BorrowableMapType(f.Type) || f.Type.IsString() || stringList(f.Type))
+}
+
+func concreteDeclaration(fn *ir.Func) bool {
+	return fn.Sym().Pkg == types.LocalPkg && fn.OClosure == nil && !fn.Dupok() && !fn.Wrapper() &&
+		!fn.Type().HasShape() && len(fn.Body) != 0
+}
+
+func concreteBody(fn *ir.Func) bool {
+	return fn.Type().Recv() == nil && concreteDeclaration(fn)
+}
+
+// A fresh pointer names one positive-sized allocation. A returned formal
+// is a borrow and need not own any storage, even when its element is empty.
+func validOwnedBytes(n int64) bool { return n > 0 && n <= maxOwnedBytes }
+
+func freshPointerType(sig *types.Type) bool {
+	return sig.NumResults() == 1 && pointer(sig.Result(0).Type) && validOwnedBytes(sig.Result(0).Type.Elem().Size())
+}
+
+// A shape body receives a hidden dictionary before its data arguments.
+// The dictionary cannot supply the storage of a returned borrow.
+func firstDataParam(fn *ir.Func) int {
+	if fn.Type().HasShape() {
+		return 1
+	}
+	return 0
+}
+
+// An instantiated factory can be emitted by more than one package.
+// Each copy must be checked locally. Apart from the hidden dictionary,
+// scalar inputs cannot supply an alias to a returned allocation.
+func scalarFactory(fn *ir.Func) bool {
+	sig := fn.Type()
+	if !sig.HasShape() || sig.Recv() != nil || sig.IsVariadic() || fn.OClosure != nil || fn.Wrapper() || len(fn.Body) == 0 ||
+		sig.NumParams() == 0 || sig.Param(0).Sym == nil || sig.Param(0).Sym.Name != typecheck.LocalDictName ||
+		!freshPointerType(sig) || !scalar(sig.Result(0).Type.Elem()) {
+		return false
+	}
+	for _, f := range sig.Params()[1:] {
+		if !scalar(f.Type) {
+			return false
+		}
+	}
+	return true
+}
+
+func validFreshResult(sig *types.Type, readOnly []byte) bool {
+	return freshPointerType(sig) || freshStringType(sig) || listResultType(sig) && !readsParam(readOnly, 0) ||
+		!sig.HasShape() && cloneSignature(sig) && readsParam(readOnly, 0)
+}
+
+func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
+	capacities := make(capacityProofs)
+	fields := fieldResults(pkg, checked)
+	for _, fn := range checked {
+		fact := pkg.OwnershipSummaries[fn]
+		if fact.Result == fieldResult {
+			if off, ok := fields[fn]; !ok || off != fact.FieldOffset {
+				reject(fn, "cannot verify returned field after lowering")
+				continue
+			}
+		}
+		if fact.View.Dynamic {
+			p, _ := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
+			if p == nil || p.Curfn != fn || p.Class != ir.PPARAM {
+				reject(fn, "returned slice view requires a known source")
+				continue
+			}
+			fact.WritesView = writes[p]
+		}
+		if !concreteDeclaration(fn) && !scalarFactory(fn) {
+			continue
+		}
+		sig := fn.Type()
+		params := sig.RecvParams()
+		fact.ReadOnly = make([]byte, (len(params)+7)/8)
+		if fact.Result < viewResult || fact.Result == rowResult || fact.Result == stringViewResult || fact.View.Dynamic {
+			if !fact.FrozenRow && sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
+				if !freshPointerType(sig) {
+					reject(fn, "invalid allocation size for a fresh pointer result")
+					continue
+				}
+				fact.Result = freshResult
+			}
+			for i, f := range params {
+				p, ok := f.Nname.(*ir.Name)
+				if i == 0 && fact.View.Dynamic {
+					// The result outlives the call. Record writes separately
+					// so a shared view cannot pass as a non-retaining read.
+					continue
+				}
+				if i == 0 && (fact.Result == stringViewResult || fact.Result == freshResult && listResultType(sig)) {
+					if !ok || p == nil || writes[p] {
+						reject(fn, "string view may retain its input beyond the returned borrow")
+					}
+					continue
+				}
+				if borrowFormal(f) && ok && p != nil && p.Curfn == fn && p.Class == ir.PPARAM && !writes[p] {
+					fact.ReadOnly[i/8] |= 1 << uint(i%8)
+				}
+			}
+		}
+		if sliceReceiverOnly(fn) {
+			fact.ElementsOnly = capacities.elementsOnly(fn, 0)
+		} else if fact.ErrorResult && errorBufferMethod(fn.Type()) {
+			fact.ElementsOnly = capacities.elementsOnly(fn, 1)
+		} else if validElementsSignature(fn, fact) {
+			fact.ElementsOnly = true
+			for i, f := range sig.Params() {
+				if f.Type.IsSlice() && !capacities.elementsOnly(fn, i) {
+					fact.ElementsOnly = false
+					break
+				}
+			}
+		}
+		// A pointer-key writer needs an explicit effect even if it only
+		// removes entries. The call graph will fill in any retained keys.
+		for i, param := range sig.Params() {
+			if identityMap(param.Type) && !readsParam(fact.ReadOnly, i) {
+				if fact.RetainedKeys == nil {
+					fact.RetainedKeys = make(map[int][]int)
+				}
+				fact.RetainedKeys[i] = nil
+			}
+		}
+		saveSummary(pkg, fn, fact)
+	}
+}
+
+func saveSummary(pkg *ir.Package, fn *ir.Func, fact ir.OwnershipSummary) {
+	if pkg.OwnershipSummaries == nil {
+		pkg.OwnershipSummaries = make(map[*ir.Func]ir.OwnershipSummary)
+	}
+	pkg.OwnershipSummaries[fn] = fact
+}
+
+// WriteSummary appends to the standalone ObjFunc extension after SyncEOF.
+// The export linker copies imported extensions and fingerprints their bytes.
+func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
+	if typecheck.Target.OwnershipTemplates[fn] {
+		writeTemplate(w, fn.Type().NumParams())
+		return
+	}
+	fact, ok := typecheck.Target.OwnershipSummaries[fn]
+	if !ok {
+		if concreteBody(fn) {
+			base.FatalfAt(fn.Pos(), "missing ownership export summary for %v", fn)
+		}
+		return
+	}
+	if fact.Frozen {
+		base.ErrorfAt(fn.Pos(), 0, "ownership: table-specific helper %v cannot appear in package export data", fn.Sym())
+		base.ErrorExit()
+	}
+	if fact.ErrorResult && !types.IsExported(fn.Sym().Name) {
+		base.ErrorfAt(fn.Pos(), 0, "ownership: private error result %v cannot appear in package export data", fn.Sym())
+		base.ErrorExit()
+	}
+	if fact.Unwinds && !exportedSignal(fn) {
+		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
+		base.ErrorExit()
+	}
+	if fact.Result == comparisonResult && (!comparisonSignature(fn.Type()) || !allZero(fact.ReadOnly)) {
+		base.FatalfAt(fn.Pos(), "invalid error comparison summary for %v", fn)
+	}
+	if fact.Result == messageResult && (!messageSignature(fn.Type()) || readsParam(fact.ReadOnly, 0)) {
+		base.FatalfAt(fn.Pos(), "invalid error message summary for %v", fn)
+	}
+	if fact.Result == stringViewResult && (!stringViewType(fn.Type()) || readsParam(fact.ReadOnly, 0)) {
+		base.FatalfAt(fn.Pos(), "invalid string view summary for %v", fn)
+	}
+	if fact.Result == rowResult && !rowLookupSignature(fn) {
+		base.FatalfAt(fn.Pos(), "invalid record lookup summary for %v", fn)
+	}
+	if fact.Result == freshResult && !validFreshResult(fn.Type(), fact.ReadOnly) {
+		base.FatalfAt(fn.Pos(), "invalid fresh ownership summary for %v", fn)
+	}
+	if len(fact.ReadOnly) != (fn.Type().NumParams()+7)/8 {
+		base.FatalfAt(fn.Pos(), "invalid ownership export bitmap length for %v", fn)
+	}
+	if fact.Result >= firstParamResult && !stringRelayType(fn.Type()) && !types.IsExported(fn.Sym().Name) {
+		base.ErrorfAt(fn.Pos(), 0, "ownership: private pointer relay %v cannot appear in package export data", fn.Sym())
+		base.ErrorExit()
+	}
+	w.WriteString(summaryMagic)
+	w.WriteByte(objabi.OwnershipVersion)
+	var header [2 * binary.MaxVarintLen64]byte
+	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
+	if fact.ErrorResult {
+		if fact.Result != 0 || fact.Unwinds || fact.MinLength != 0 || !checkedErrorSignature(fn.Type()) {
+			base.FatalfAt(fn.Pos(), "invalid checked error signature for %v", fn)
+		}
+		data = binary.AppendUvarint(data, staticErrorResult)
+	} else if fact.SliceField != 0 {
+		if fact.Result != fixedSliceResult || fact.Unwinds || !types.IsExported(fn.Sym().Name) {
+			base.ErrorfAt(fn.Pos(), 0, "ownership: cannot export split record factory %v", fn.Sym())
+			base.ErrorExit()
+		}
+		data = binary.AppendUvarint(data, fixedRecordResult)
+		data = binary.AppendUvarint(data, fact.SliceField)
+	} else if fact.Unwinds {
+		switch {
+		case fact.Result == freshResult && freshPointerType(fn.Type()):
+			data = binary.AppendUvarint(data, fallibleOwnerResult)
+		case fact.Result == 0 && fn.Type().NumResults() != 0 && fn.Type().Result(fn.Type().NumResults()-1).Type == types.Types[types.TBOOL]:
+			data = binary.AppendUvarint(data, fallibleValuesResult)
+		default:
+			base.FatalfAt(fn.Pos(), "invalid failure result for %v", fn)
+		}
+	} else if fact.AppendWriter {
+		if !validAppendWriter(fn, fact, true) {
+			base.FatalfAt(fn.Pos(), "invalid append writer for %v", fn)
+		}
+		if fact.IntRange != nil {
+			data = binary.AppendUvarint(data, rangeWriterResult)
+			data = appendRange(data, fact.IntRange)
+		} else {
+			data = binary.AppendUvarint(data, appendWriterResult)
+		}
+		data = binary.AppendUvarint(data, fact.MinLength)
+	} else if r := fact.IntRange; r != nil {
+		if !validRange(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid integer contract for %v", fn)
+		}
+		if r.Length != 0 {
+			data = binary.AppendUvarint(data, productStringResult)
+			data = binary.AppendUvarint(data, uint64(r.Param))
+			data = binary.AppendUvarint(data, uint64(r.Length-1))
+		} else {
+			data = binary.AppendUvarint(data, rangeStringResult)
+			data = appendRange(data, r)
+		}
+	} else if fact.ElementsOnly {
+		if !validElementsSignature(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid slice capacity summary for %v", fn)
+		}
+		if fact.Result == freshResult {
+			data = binary.AppendUvarint(data, elementsStringResult)
+		} else {
+			data = binary.AppendUvarint(data, elementsResult)
+		}
+	} else if fact.Stride != 0 {
+		if !validStride(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid writer stride for %v", fn)
+		}
+		data = binary.AppendUvarint(data, strideResult)
+		data = binary.AppendUvarint(data, fact.Stride)
+	} else if fact.MinLength != 0 {
+		if fact.Result != 0 && fact.Result != freshResult || !validPrefix(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid length contract for %v", fn)
+		}
+		kind := uint64(prefixResult)
+		if fact.Result == freshResult {
+			kind = prefixOwnerResult
+		}
+		data = binary.AppendUvarint(data, kind)
+		data = binary.AppendUvarint(data, fact.MinLength)
+		data = append(data, fact.WordOrder)
+	} else if fact.View.Dynamic {
+		kind := uint64(dynamicViewResult)
+		switch {
+		case fact.WritesView && fact.View.SameLength:
+			kind = writeLengthViewResult
+		case fact.WritesView:
+			kind = writeViewResult
+		case fact.View.SameLength:
+			kind = lengthViewResult
+		}
+		data = binary.AppendUvarint(data, kind)
+	} else {
+		data = binary.AppendUvarint(data, fact.Result)
+	}
+	w.Write(data)
+	if fact.Result == fieldResult {
+		if !exportableGetter(fn) || !validFieldResult(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid ownership field result for %v", fn)
+		}
+		w.Write(binary.AppendUvarint(header[:0], fact.FieldOffset))
+	}
+	if fact.Result == viewResult {
+		if fn.Wrapper() || fn.Type().HasShape() || !viewSignature(fn, fact.View.Dynamic) || fact.View.SameLength && fn.Type().NumResults() != 1 || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
+			base.FatalfAt(fn.Pos(), "invalid slice view summary for %v", fn)
+		}
+		if !fact.View.Dynamic {
+			w.Write(appendView(nil, fact.View))
+		}
+	}
+	if fact.Result == fixedSliceResult {
+		if _, pending := typecheck.Target.OwnershipFixedLengths[fn]; pending || !validFixedSummary(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid verified slice summary for %v", fn)
+		}
+		data = binary.AppendUvarint(header[:0], fact.SliceCap)
+		data = binary.AppendUvarint(data, fact.ElemBytes)
+		data = binary.AppendUvarint(data, fact.SliceLen)
+		w.Write(data)
+	}
+	w.Write(fact.ReadOnly)
+	if len(fact.RetainedKeys) != 0 {
+		if !validKeySummary(fn.Type(), &fact) {
+			base.FatalfAt(fn.Pos(), "invalid pointer-key map effects for %v", fn)
+		}
+		w.Write(appendKeySummary(nil, fact.RetainedKeys))
+	}
+}
+
+// ReadSummary installs a proof only after validating the entire record. A
+// direct caller requires a proof even when all values are scalar.
+func ReadSummary(r *strings.Reader, fn *ir.Func) error {
+	if ok, err := readTemplate(r, fn.Type().NumParams()); ok || err != nil {
+		if err != nil {
+			return err
+		}
+		if !interfaceTemplate(fn) && !recordFactorySignature(fn) && !initializedRecordSignature(fn) && !closureFactorySignature(fn) && CallbackIndex(fn) < 0 {
+			return errors.New("invalid interface template signature")
+		}
+		markTemplate(typecheck.Target, fn)
+		return nil
+	}
+	sig := fn.Type()
+	fact, err := readSummary(r, sig.NumParams())
+	if err != nil || fact == nil {
+		return err
+	}
+	if fact.AppendWriter {
+		if len(fact.RetainedKeys) != 0 || !validAppendWriter(fn, *fact, false) {
+			return errors.New("invalid append writer signature")
+		}
+		saveSummary(typecheck.Target, fn, *fact)
+		return nil
+	}
+	if fact.Stride != 0 && !validStride(fn, *fact) {
+		return errors.New("invalid fixed-rate writer signature")
+	}
+	if fact.ElementsOnly && !validElementsSignature(fn, *fact) {
+		return errors.New("invalid slice capacity signature")
+	}
+	validResult := fact.Result == 0 && copyResults(sig)
+	if fact.ErrorResult {
+		validResult = types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" && errorSignature(sig)
+	} else if fact.Result == rowResult {
+		validResult = rowLookupSignature(fn)
+	} else if fact.Result == fieldResult {
+		validResult = exportableGetter(fn) && validFieldResult(fn, *fact)
+	} else if fact.Result == comparisonResult {
+		validResult = comparisonSignature(sig) && fn.Sym().Linkname == "" && allZero(fact.ReadOnly)
+	} else if fact.Result == messageResult {
+		validResult = messageSignature(sig) && !readsParam(fact.ReadOnly, 0)
+	} else if fact.Result == viewResult {
+		validResult = !fn.Wrapper() && !sig.HasShape() && viewSignature(fn, fact.View.Dynamic) && (!fact.View.SameLength || sig.NumResults() == 1) && !readsParam(fact.ReadOnly, 0)
+	} else if fact.Result == stringViewResult {
+		validResult = stringViewType(sig) && !readsParam(fact.ReadOnly, 0)
+	} else if fact.SliceField != 0 {
+		f := factoryField(fn, fact.SliceField)
+		validResult = f != nil && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" &&
+			uint64(f.Type.Elem().Size()) == fact.ElemBytes
+	} else if fact.Result == fixedSliceResult {
+		validResult = validFixedSummary(fn, *fact)
+	} else if fact.Result == freshResult {
+		validResult = validFreshResult(sig, fact.ReadOnly)
+	} else if fact.Result != 0 {
+		validResult = sig.NumResults() == 1 && (pointer(sig.Result(0).Type) || stringRelayType(sig))
+	}
+	if !validResult || fact.Unwinds && !exportedSignal(fn) || fact.IntRange != nil && !validRange(fn, *fact) || fact.MinLength != 0 && !validPrefix(fn, *fact) {
+		return errors.New("result kind does not match signature")
+	}
+	if fact.Result >= firstParamResult {
+		i := int(fact.Result - firstParamResult)
+		f := sig.Param(i)
+		if !types.IsExported(fn.Sym().Name) && !stringRelayType(sig) || sig.Result(0).Sym != nil || !borrowFormal(f) ||
+			!types.Identical(f.Type, sig.Result(0).Type) || readsParam(fact.ReadOnly, i) {
+			return errors.New("invalid returned formal")
+		}
+	}
+	for i, f := range sig.Params() {
+		if f.Type.IsMap() && (!BorrowableMapType(f.Type) || !borrowFormal(f)) {
+			return errors.New("invalid map parameter")
+		}
+		if readsParam(fact.ReadOnly, i) && !borrowFormal(f) {
+			return errors.New("ineligible formal")
+		}
+	}
+	if !validKeySummary(sig, fact) {
+		return errors.New("invalid pointer-key map effects")
+	}
+	saveSummary(typecheck.Target, fn, *fact)
+	return nil
+}
+
+func appendRange(buf []byte, r *ir.OwnershipRange) []byte {
+	buf = binary.AppendUvarint(buf, uint64(r.Param))
+	buf = binary.AppendUvarint(buf, uint64(r.Low))
+	return binary.AppendUvarint(buf, uint64(r.High))
+}
+
+// Shift the optional bounds by one so zero denotes an omitted index.
+func appendView(buf []byte, v ir.OwnershipView) []byte {
+	buf = binary.AppendUvarint(buf, uint64(v.Low))
+	buf = binary.AppendUvarint(buf, uint64(v.High+1))
+	return binary.AppendUvarint(buf, uint64(v.Max+1))
+}
+
+func summaryUint(r *strings.Reader) (uint64, bool) {
+	before := r.Len()
+	v, err := binary.ReadUvarint(r)
+	var buf [binary.MaxVarintLen64]byte
+	return v, err == nil && binary.PutUvarint(buf[:], v) == before-r.Len()
+}
+
+func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
+	var magic [len(summaryMagic)]byte
+	if _, err := io.ReadFull(r, magic[:]); err != nil || string(magic[:]) != summaryMagic {
+		return nil, nil
+	}
+	version, err := r.ReadByte()
+	if err != nil {
+		return nil, err
+	}
+	if version != objabi.OwnershipVersion {
+		return nil, nil
+	}
+	count, ok := summaryUint(r)
+	if !ok || count != uint64(arity) {
+		return nil, errors.New("invalid formal count")
+	}
+	result, ok := summaryUint(r)
+	if !ok || result >= firstParamResult && result-firstParamResult >= count {
+		return nil, errors.New("invalid result ordinal")
+	}
+	fact := ir.OwnershipSummary{Result: result}
+	if result == fieldResult {
+		offset, ok := summaryUint(r)
+		if !ok || count != 1 || offset >= maxOwnedBytes {
+			return nil, errors.New("invalid field result offset")
+		}
+		fact.FieldOffset = offset
+	}
+	if result == staticErrorResult {
+		fact.Result = 0
+		fact.ErrorResult = true
+	}
+	if result == fallibleValuesResult {
+		fact.Result = 0
+		fact.Unwinds = true
+	}
+	if result == fallibleOwnerResult {
+		fact.Result = freshResult
+		fact.Unwinds = true
+	}
+	if result == productStringResult {
+		n, okN := summaryUint(r)
+		s, okS := summaryUint(r)
+		if !okN || !okS || n >= count || s >= count || n == s {
+			return nil, errors.New("invalid length product parameters")
+		}
+		fact.Result = freshResult
+		fact.IntRange = productRange(int(n), int(s))
+	}
+	if result == rangeStringResult || result == rangeWriterResult {
+		i, okI := summaryUint(r)
+		lo, okLow := summaryUint(r)
+		hi, okHigh := summaryUint(r)
+		if !okI || !okLow || !okHigh || i >= count || lo == 0 || lo > hi || int64(hi) < 0 {
+			return nil, errors.New("invalid integer parameter interval")
+		}
+		if result == rangeStringResult {
+			fact.Result = freshResult
+		}
+		fact.IntRange = &ir.OwnershipRange{Param: int(i), Low: int64(lo), High: int64(hi)}
+	}
+	if result == elementsResult || result == elementsStringResult {
+		if arity == 0 {
+			return nil, errors.New("missing slice argument")
+		}
+		fact.Result = 0
+		if result == elementsStringResult {
+			fact.Result = freshResult
+		}
+		fact.ElementsOnly = true
+	}
+	if result == strideResult {
+		n, ok := summaryUint(r)
+		if !ok || arity != 2 || n < 2 || n > maxStride {
+			return nil, errors.New("invalid writer stride")
+		}
+		fact.Result = 0
+		fact.Stride = n
+	}
+	if result == appendWriterResult || result == rangeWriterResult {
+		n, ok := summaryUint(r)
+		if !ok || arity == 0 || n == 0 || n > maxAppendWidth {
+			return nil, errors.New("invalid append writer width")
+		}
+		fact.Result = 0
+		fact.AppendWriter = true
+		fact.MinLength = n
+	}
+	if result == prefixResult || result == prefixOwnerResult {
+		n, ok := summaryUint(r)
+		if !ok || arity == 0 || n == 0 || n > maxOwnedBytes {
+			return nil, errors.New("invalid minimum slice length")
+		}
+		fact.Result = 0
+		fact.MinLength = n
+		order, err := r.ReadByte()
+		if result == prefixOwnerResult {
+			fact.Result = freshResult
+		}
+		if err != nil || order > bigEndian || result == prefixOwnerResult && order != 0 {
+			return nil, errors.New("invalid word order")
+		}
+		fact.WordOrder = order
+	}
+	switch result {
+	case dynamicViewResult, lengthViewResult, writeViewResult, writeLengthViewResult:
+		if arity == 0 {
+			return nil, errors.New("missing slice view source")
+		}
+		fact.Result = viewResult
+		fact.View.Dynamic = true
+		fact.View.SameLength = result == lengthViewResult || result == writeLengthViewResult
+		fact.WritesView = result == writeViewResult || result == writeLengthViewResult
+	}
+	if result == viewResult {
+		low, okLow := summaryUint(r)
+		high, okHigh := summaryUint(r)
+		limit, okMax := summaryUint(r)
+		v := ir.OwnershipView{Low: int64(low), High: int64(high) - 1, Max: int64(limit) - 1}
+		if arity != 1 || !okLow || !okHigh || !okMax || !validView(v) {
+			return nil, errors.New("invalid slice view bounds")
+		}
+		fact.View = v
+	}
+	if result == fixedRecordResult {
+		fact.Result = fixedSliceResult
+		fact.SliceField, ok = summaryUint(r)
+		if !ok || fact.SliceField == 0 {
+			return nil, errors.New("invalid record field")
+		}
+	}
+	if fact.Result == fixedSliceResult {
+		fact.SliceCap, ok = summaryUint(r)
+		if !ok {
+			return nil, errors.New("invalid slice capacity")
+		}
+		fact.ElemBytes, ok = summaryUint(r)
+		if !ok || !validFixedSize(fact.SliceCap, fact.ElemBytes) {
+			return nil, errors.New("invalid slice allocation size")
+		}
+		fact.SliceLen, ok = summaryUint(r)
+		if !ok || fact.SliceLen > fact.SliceCap {
+			return nil, errors.New("invalid slice length")
+		}
+	}
+	n := (arity + 7) / 8
+	// A key extension requires a parameter and at least three bytes
+	// for the row count, first map index and its key count.
+	if r.Len() != n && (arity == 0 || r.Len() < n+3) {
+		return nil, errors.New("invalid bitmap length")
+	}
+	bits, err := readBitmap(r, arity)
+	if err != nil {
+		return nil, err
+	}
+	fact.ReadOnly = bits
+	fact.RetainedKeys, err = readKeySummary(r, arity)
+	if err != nil {
+		return nil, err
+	}
+	return &fact, nil
+}
+
+func readBitmap(r *strings.Reader, arity int) ([]byte, error) {
+	n := (arity + 7) / 8
+	bits := make([]byte, n)
+	if _, err := io.ReadFull(r, bits); err != nil {
+		return nil, err
+	}
+	if arity%8 != 0 && bits[n-1]>>uint(arity%8) != 0 {
+		return nil, errors.New("invalid bitmap")
+	}
+	return bits, nil
+}

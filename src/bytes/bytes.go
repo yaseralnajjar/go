@@ -2,10 +2,13 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 // Package bytes implements functions for the manipulation of byte slices.
 // It is analogous to the facilities of the [strings] package.
 package bytes
 
+//line bytes.go:9:1
 import (
 	"internal/bytealg"
 	"math/bits"

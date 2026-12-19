@@ -87,6 +87,7 @@ var (
 	BuildP                 = runtime.GOMAXPROCS(0) // -p flag
 	BuildPGO               string                  // -pgo flag
 	BuildPkgdir            string                  // -pkgdir flag
+	BuildOwnership         bool                    // -ownership flag
 	BuildRace              bool                    // -race flag
 	BuildToolexec          []string                // -toolexec flag
 	BuildToolchainName     string

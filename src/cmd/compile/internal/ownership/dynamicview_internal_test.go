@@ -1,0 +1,250 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+	"strings"
+	"testing"
+)
+
+func TestDynamicViewAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("dynamic.view", "view")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	for _, which := range []string{"wrong header", "missing bounds", "replacement", "address", "lost return", "extra result"} {
+		t.Run(which, func(t *testing.T) {
+			arg := types.NewField(pos, pkg.Lookup("s"), buf)
+			sig := types.NewSignature(nil, []*types.Field{arg}, []*types.Field{types.NewField(pos, nil, buf)})
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("View"), sig)
+			x := ir.NewNameAt(pos, arg.Sym, buf)
+			x.Class, x.Curfn, arg.Nname = ir.PPARAM, fn, x
+			y := ir.NewNameAt(pos, pkg.Lookup("y"), buf)
+			y.Class, y.Curfn = ir.PAUTO, fn
+			s := ir.NewSliceExpr(pos, ir.OSLICE, x, nil, ir.NewInt(pos, 0), nil)
+			s.SetType(buf)
+			s.SetBounded(true)
+			ret := ir.NewReturnStmt(pos, ir.Nodes{s})
+			fn.Body = ir.Nodes{ret}
+			if !validDynamicView(fn, false) {
+				t.Fatal("rejected original projection")
+			}
+			if validDynamicView(fn, true) {
+				t.Fatal("accepted length proof for a zero prefix")
+			}
+			switch which {
+			case "wrong header":
+				s.X = y
+			case "missing bounds":
+				s.SetBounded(false)
+			case "replacement":
+				fn.Body = ir.Nodes{ir.NewAssignStmt(pos, x, y), ret}
+			case "address":
+				x.SetAddrtaken(true)
+			case "lost return":
+				fn.Body = nil
+			case "extra result":
+				ret.Results = append(ret.Results, y)
+			}
+			if validDynamicView(fn, false) {
+				t.Fatal("accepted changed projection")
+			}
+		})
+	}
+}
+
+func TestDynamicViewSummary(t *testing.T) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = new(ir.Package)
+	defer func() { typecheck.Target = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("dynamic.summary", "summary")
+	word := types.Types[types.TINT]
+	buf := types.NewSlice(word)
+	input := types.NewField(pos, pkg.Lookup("s"), buf)
+	other := types.NewField(pos, pkg.Lookup("t"), buf)
+	index := types.NewField(pos, pkg.Lookup("i"), word)
+	result := types.NewField(pos, nil, buf)
+	for _, tc := range []struct {
+		name   string
+		params []*types.Field
+		out    *types.Field
+		mask   []byte
+		valid  bool
+	}{
+		{"window", []*types.Field{input, index}, result, []byte{0}, true},
+		{"second input", []*types.Field{input, other}, result, []byte{2}, true},
+		{"no source", nil, result, nil, false},
+		{"wrong source", []*types.Field{index, input}, result, []byte{0}, false},
+		{"read only", []*types.Field{input, other}, result, []byte{1}, false},
+		{"named result", []*types.Field{input}, other, []byte{0}, false},
+		{"mismatched result", []*types.Field{input}, types.NewField(pos, nil, types.NewSlice(types.Types[types.TUINT8])), []byte{0}, false},
+		{"missing bitmap", []*types.Field{input}, result, nil, false},
+		{"trailing data", []*types.Field{input}, result, []byte{0, 0}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sig := types.NewSignature(nil, tc.params, []*types.Field{tc.out})
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("View"), sig)
+			wire := trailer(len(tc.params), dynamicViewResult, tc.mask)
+			err := ReadSummary(strings.NewReader(wire), fn)
+			fact, ok := typecheck.Target.OwnershipSummaries[fn]
+			if (err == nil) != tc.valid || ok != tc.valid || ok && (fact.Result != viewResult || fact.View != (ir.OwnershipView{Dynamic: true})) {
+				t.Fatalf("valid=%t, fact=%+v: %v", tc.valid, fact, err)
+			}
+		})
+	}
+}
+
+func TestTupleViewAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("tuple.audit", "audit")
+	buf := types.NewSlice(types.Types[types.TINT])
+	for _, which := range []string{"source", "bounds", "status", "replacement", "lost result", "header"} {
+		t.Run(which, func(t *testing.T) {
+			param := types.NewField(pos, pkg.Lookup("s"), buf)
+			results := []*types.Field{types.NewField(pos, nil, buf), types.NewField(pos, nil, buf), types.NewField(pos, nil, types.Types[types.TBOOL])}
+			sig := types.NewSignature(nil, []*types.Field{param}, results)
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("Parts"), sig)
+			x := ir.NewNameAt(pos, param.Sym, buf)
+			x.Class, x.Curfn, param.Nname = ir.PPARAM, fn, x
+			y := ir.NewNameAt(pos, pkg.Lookup("other"), buf)
+			y.Class, y.Curfn = ir.PAUTO, fn
+			part := ir.NewSliceExpr(pos, ir.OSLICE, x, ir.NewInt(pos, 0), nil, nil)
+			part.SetType(buf)
+			part.SetBounded(true)
+			ret := ir.NewReturnStmt(pos, ir.Nodes{x, part, ir.NewBool(pos, true)})
+			ret.Results[2].SetType(types.Types[types.TBOOL])
+			fn.Body = ir.Nodes{ret}
+			if !validDynamicView(fn, false) || validDynamicView(fn, true) {
+				t.Fatal("incorrect split bounds")
+			}
+			switch which {
+			case "source":
+				part.X = y
+			case "bounds":
+				part.SetBounded(false)
+			case "status":
+				ret.Results[2] = x
+			case "replacement":
+				fn.Body = ir.Nodes{ir.NewAssignStmt(pos, x, y), ret}
+			case "lost result":
+				ret.Results = ret.Results[1:]
+			case "header":
+				ret.Results[0] = y
+			}
+			if validDynamicView(fn, false) {
+				t.Fatal("accepted invalid tuple")
+			}
+		})
+	}
+}
+
+// Build declarations independently of their wire data. Only a dynamic
+// projection can represent two headers. A full-length fact is insufficient.
+func FuzzTupleViewSummary(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("tuple.summary", "summary")
+	buf := types.NewSlice(types.Types[types.TINT])
+	choices := []*types.Type{buf, types.Types[types.TBOOL], types.Types[types.TINT], types.NewSlice(types.Types[types.TUINT8])}
+	for _, fields := range [][]byte{{0, 1}, {0, 0, 1}, {0, 0}, {0, 3, 1}, {0, 0, 0, 1}} {
+		f.Add(fields, byte(0), byte(0))
+	}
+	f.Fuzz(func(t *testing.T, fields []byte, mask, tag byte) {
+		if len(fields) < 2 || len(fields) > 6 {
+			return
+		}
+		old := typecheck.Target
+		typecheck.Target = new(ir.Package)
+		defer func() { typecheck.Target = old }()
+		var results []*types.Field
+		for _, which := range fields {
+			var sym *types.Sym
+			if which&4 != 0 {
+				sym = pkg.Lookup("named")
+			}
+			results = append(results, types.NewField(pos, sym, choices[which%4]))
+		}
+		sig := types.NewSignature(nil, []*types.Field{types.NewField(pos, pkg.Lookup("s"), buf)}, results)
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Split"), sig)
+		kind := [4]uint64{dynamicViewResult, lengthViewResult, writeViewResult, writeLengthViewResult}[tag&3]
+		wire := trailer(1, kind, []byte{mask})
+		err := ReadSummary(strings.NewReader(wire), fn)
+		fact, saved := typecheck.Target.OwnershipSummaries[fn]
+		want := len(fields) <= 3 && fields[0]%8 == 0 && fields[len(fields)-1]%8 == 1 &&
+			(len(fields) == 2 || fields[1]%8 == 0) && mask == 0 && tag&1 == 0
+		if saved != want || (err == nil) != want || saved && fact.WritesView != (tag&2 != 0) {
+			t.Fatalf("fields %v, mask %d, tag %d: saved=%v, want %v: %v", fields, mask, tag, saved, want, err)
+		}
+	})
+}
+
+func TestVerifiedResultTemps(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("tuple.temps", "temps")
+	buf := types.NewSlice(types.Types[types.TINT])
+	fields := []*types.Field{types.NewField(pos, nil, buf), types.NewField(pos, nil, buf), types.NewField(pos, nil, types.Types[types.TBOOL])}
+	sig := types.NewSignature(nil, nil, fields)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), sig)
+	for _, which := range []string{"order", "repeated", "declaration", "address", "definition", "escaped", "caller", "holder", "status", "wrapper"} {
+		t.Run(which, func(t *testing.T) {
+			inner := ir.NewAssignListStmt(pos, ir.OAS2FUNC, nil, nil)
+			inner.Def = true
+			for i, f := range fields {
+				x := ir.NewNameAt(pos, pkg.LookupNum("tmp", i), f.Type)
+				x.SetAutoTemp(true)
+				x.Class, x.Curfn, x.Defn = ir.PAUTO, fn, inner
+				inner.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, x))
+				inner.Lhs.Append(x)
+			}
+			a, b := inner.Lhs[0].(*ir.Name), inner.Lhs[1].(*ir.Name)
+			holder := ir.InitExpr(ir.Nodes{inner}, a).(*ir.ConvExpr)
+			values := ir.Nodes{holder, b, inner.Lhs[2]}
+			if !verifiedResultTemps(fn, sig, inner, values) {
+				t.Fatal("original rejected")
+			}
+			switch which {
+			case "order":
+				holder.X, values[1] = b, a
+			case "repeated":
+				inner.Lhs[1], values[1], inner.Init()[1].(*ir.Decl).X = a, a, a
+			case "declaration":
+				inner.SetInit(inner.Init()[:2])
+			case "address":
+				b.SetAddrtaken(true)
+			case "definition":
+				b.Defn = nil
+			case "escaped":
+				b.SetEsc(ir.EscHeap)
+			case "caller":
+				b.Curfn = nil
+			case "holder":
+				holder.SetInit(nil)
+			case "status":
+				inner.Lhs[2].(*ir.Name).SetType(buf)
+			case "wrapper":
+				inner.Def = false
+				values[0] = a
+				for _, v := range inner.Lhs {
+					v.(*ir.Name).Defn = nil
+				}
+				if !verifiedResultTemps(fn, sig, inner, values) {
+					t.Fatal("wrapper rejected")
+				}
+				b.Defn = inner
+			}
+			if verifiedResultTemps(fn, sig, inner, values) {
+				t.Fatal("accepted changed temporaries")
+			}
+		})
+	}
+}

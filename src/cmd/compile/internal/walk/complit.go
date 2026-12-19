@@ -267,6 +267,26 @@ func slicelit(n *ir.CompLitExpr, var_ ir.Node, init *ir.Nodes) {
 	t := types.NewArray(n.Type().Elem(), n.Len)
 	types.CalcSize(t)
 
+	if base.Flag.Ownership && t.Elem().IsString() {
+		// Checked lists initialize every slot and cannot escape the call
+		// or local scope. As for concatenation, write directly to the
+		// array so unoptimized stores need no write barrier.
+		buf := n.Prealloc
+		if buf == nil && n.Esc() == ir.EscNone {
+			buf = typecheck.TempAt(n.Pos(), ir.CurFunc, t)
+		}
+		if buf == nil || !types.Identical(t, buf.Type()) || int64(len(n.List)) != n.Len {
+			base.ErrorfAt(n.Pos(), 0, "ownership: string list needs a complete stack array")
+			return
+		}
+		// Establish the whole variable before the first partial store.
+		appendWalkStmt(init, ir.NewAssignStmt(n.Pos(), buf, nil))
+		fixedlit(initKindLocalCode, n, buf, init)
+		view := ir.NewSliceExpr(n.Pos(), ir.OSLICE, buf, nil, nil, nil)
+		appendWalkStmt(init, ir.NewAssignStmt(n.Pos(), var_, view))
+		return
+	}
+
 	// recipe for var = []t{...}
 	// 1. make a static array
 	//	var vstat [...]t
@@ -309,6 +329,9 @@ func slicelit(n *ir.CompLitExpr, var_ ir.Node, init *ir.Nodes) {
 		a = initStackTemp(init, x, vstat)
 	} else if n.Esc() == ir.EscNone {
 		a = initStackTemp(init, typecheck.TempAt(base.Pos, ir.CurFunc, t), vstat)
+	} else if base.Flag.Ownership {
+		base.ErrorfAt(n.Pos(), 0, "ownership: slice literal backing array requires heap allocation")
+		return
 	} else {
 		a = ir.NewUnaryExpr(base.Pos, ir.ONEW, ir.TypeNode(t))
 	}
@@ -495,6 +518,18 @@ func anylit(n ir.Node, var_ ir.Node, init *ir.Nodes) {
 		n := n.(*ir.AddrExpr)
 		if !t.IsPtr() {
 			base.Fatalf("anylit: not ptr")
+		}
+
+		// Initialize the stack object directly before publishing its
+		// address. With optimizations off, an indirect field store can
+		// hide the stack destination from write barrier analysis.
+		if base.Flag.Ownership && n.Esc() == ir.EscNone && n.Prealloc == nil &&
+			n.X.Op() == ir.OSTRUCTLIT && n.X.Type().HasPointers() && len(n.X.Init()) == 0 {
+			tmp := typecheck.TempAt(base.Pos, ir.CurFunc, n.X.Type())
+			tmp.SetNonMergeable(true)
+			anylit(n.X, tmp, init)
+			appendWalkStmt(init, ir.NewAssignStmt(base.Pos, var_, typecheck.NodAddr(tmp)))
+			break
 		}
 
 		var r ir.Node

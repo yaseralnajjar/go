@@ -1,0 +1,279 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// A split can distinguish nil and empty results. Even an empty prefix
+// can retain enough capacity to reach the rest of the source.
+func TestSliceTupleCut(t *testing.T) {
+	dir := setup(t)
+	var src, want strings.Builder
+	src.WriteString(`package main
+import "bytes"
+func show(s []byte) {
+	text:=string(s);println(len(s),cap(s),s==nil,text)
+}
+func check(s,sep []byte) {
+	a,b,ok:=bytes.Cut(s,sep)
+	println(ok)
+	show(a)
+	show(b)
+	c,d,ok:=bytes.CutLast(s,sep)
+	println(ok)
+	show(c)
+	show(d)
+	e,ok:=bytes.CutPrefix(s,sep)
+	println(ok)
+	show(e)
+	f,ok:=bytes.CutSuffix(s,sep)
+	println(ok)
+	show(f)
+}
+func main(){
+	var empty []byte
+	check(empty,empty)
+`)
+	show := func(s []byte) {
+		fmt.Fprintln(&want, len(s), cap(s), s == nil, string(s))
+	}
+	check := func(s, sep []byte) {
+		a, b, ok := bytes.Cut(s, sep)
+		fmt.Fprintln(&want, ok)
+		show(a)
+		show(b)
+		c, d, ok := bytes.CutLast(s, sep)
+		fmt.Fprintln(&want, ok)
+		show(c)
+		show(d)
+		e, ok := bytes.CutPrefix(s, sep)
+		fmt.Fprintln(&want, ok)
+		show(e)
+		f, ok := bytes.CutSuffix(s, sep)
+		fmt.Fprintln(&want, ok)
+		show(f)
+	}
+	check(nil, nil)
+	for _, text := range []string{"", "a", "aaaa", "aba", "one::two::", "::", "\x00\xff\x00", "🌏界🌏"} {
+		for _, sep := range []string{"", "a", "aa", "::", "aba", "\x00", "\xff", "🌏", "missing"} {
+			data := make([]byte, len(text), len(text)+5)
+			copy(data, text)
+			check(data, []byte(sep))
+			fmt.Fprintf(&src, "{ s:=make([]byte,%d,%d);copy(s,%q);sep:=%#v;check(s,sep) }\n", len(data), cap(data), text, []byte(sep))
+		}
+	}
+	src.WriteString("}")
+	write(t, dir, "main.go", src.String())
+	checkProfiles(t, dir, want.String())
+}
+
+const tupleLibrary = `package leaf
+func Parts(s []int)([]int,[]int,bool){
+	if len(s)>1{return s[:1],s[1:],true}
+	return s,nil,false
+}
+func Either(s []int, flag bool)([]int,bool) {
+	if flag{return s,true}
+	return nil,false
+}
+func Write(a,b []int){if len(a)>0 && len(b)>0 {a[0]=1;b[0]=2}}
+`
+
+func TestSliceTupleBindings(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", tupleLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func edit(s []int){
+	a,b,ok:=leaf.Parts(s)
+	if !ok{return}
+	if len(a)>0 && len(b)>0 {a[0]=7;b[0]=8}
+	_,c,ok:=leaf.Parts(s)
+	if ok && len(c)>0 {c[0]+=1}
+}
+func main(){
+	s:=make([]int,3,8)
+	edit(s)
+	x,ok:=leaf.Either(s,true)
+	println(ok,len(x),cap(x),s[0],s[1])
+	y,ok:=leaf.Either(s,false)
+	println(ok,y==nil)
+}`)
+	checkProfiles(t, dir, "true 3 8 7 9\nfalse true\n")
+}
+
+func TestChainedSliceTuples(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func main(){
+	line:=[]byte{'a',':','b',':','c',':','d'}
+	sep:=[]byte{':'}
+	a,tail,ok:=bytes.Cut(line,sep)
+	b,rest,ok2:=bytes.Cut(tail,sep)
+	c,d,ok3:=bytes.CutLast(rest,sep)
+	if ok && ok2 && ok3 && len(a)==1 && len(b)==1 && len(c)==1 && len(d)==1 {
+		a[0]='A'
+		b[0]='B'
+		c[0]='C'
+		d[0]='D'
+		out:=string(line)
+		println(out,cap(a),cap(b),cap(c),cap(d))
+	}
+}`)
+	checkProfiles(t, dir, "A:B:C:D 7 5 3 1\n")
+}
+
+func TestProjectedTupleSource(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func main(){
+	line:=[]byte{'[','a','=', 'b',':','c',']'}
+	content:=line[1:6:6]
+	eq:=[]byte{'='}
+	colon:=[]byte{':'}
+	key,tail,ok:=bytes.Cut(content,eq)
+	rest:=tail[:]
+	a,b,end:=bytes.Cut(rest,colon)
+	if ok && end && len(key)==1 && len(a)==1 && len(b)==1{
+		key[0]='A'
+		a[0]='B'
+		b[0]='C'
+		out:=string(line)
+		println(out,cap(key),cap(a),cap(b))
+	}
+}`)
+	checkProfiles(t, dir, "[A=B:C] 5 3 1\n")
+}
+
+func TestSliceTupleReject(t *testing.T) {
+	const start = "s:=make([]int,3);"
+	const split = start + "a,b,_:=leaf.Parts(s);"
+	for _, tc := range []struct{ name, body string }{
+		{"projected overlap", start + "x:=s[1:];a,_,_:=leaf.Parts(x);leaf.Write(a,s)"},
+		{"projected growth", start + "x:=s[1:];a,_,_:=leaf.Parts(x);s=append(s,1);println(len(a))"},
+		{"transitive overlap", split + "c,_,_:=leaf.Parts(b);leaf.Write(a,c)"},
+		{"transitive source overlap", split + "c,_,_:=leaf.Parts(b);_=len(a);leaf.Write(c,s)"},
+		{"overlapping views", split + "leaf.Write(a,b)"},
+		{"root and suffix", split + "_=len(a);leaf.Write(b,s)"},
+		{"same view", split + "_=len(b);leaf.Write(a,a)"},
+		{"shared pointer", start + "p:=&s[0];a,_,_:=leaf.Parts(s);if len(a)>0{a[0]=9};_=*p"},
+		{"late pointer", split + "_=len(a);p:=&s[1];if len(b)>0{b[0]=9};_=*p"},
+		{"rebind", split + "a=b;_=len(a)"},
+		{"replace root", split + "s=make([]int,4);println(len(a),len(b),len(s))"},
+		{"grow root", split + "s=append(s,5);println(len(a),len(b))"},
+		{"grow owned root", "s:=make([]int,131073);a,b,_:=leaf.Parts(s);s=append(s,1);println(len(a),len(b))"},
+		{"grow view", split + "a=append(a,1);println(len(a),len(b))"},
+		{"retained", split + "defer func(){println(len(a),len(b))}()"},
+		{"worker", split + "go func(){println(len(a),len(b))}()"},
+		{"temporary", "a,_,_:=leaf.Parts(make([]int,3));println(len(a))"},
+		{"reused result", start + "a:=s; a,b,_:=leaf.Parts(s);println(len(a),len(b))"},
+		{"no guard", split + "println(a[0],b[0])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", tupleLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){`+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected ownership rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestGenericTupleSource(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Split[S ~[]T, T any](s S, i int) (S,S,bool) {
+	if i>=0 && i<=len(s) {return s[:i:i],s[i:],true}
+	return s,nil,false
+}
+func Forward[S ~[]T,T any](s S,i int) (S,S,bool) { return Split(s,i) }
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type block []byte
+func main(){
+	s:=make(block,4,6)
+	left,right,ok:=leaf.Forward(s,2)
+	if !ok || len(left)!=2 || len(right)!=2{return}
+	left[0]=5
+	right[0]=7
+	a,b,miss:=leaf.Split(right,-1)
+	if !miss && b==nil && len(a)==2{
+		println(s[0],a[0],cap(left),cap(right))
+	}
+	t:=make([]int,3,4)
+	x,y,again:=leaf.Split(t,3)
+	println(len(x),len(y),cap(x),cap(y),again)
+}`)
+	checkProfiles(t, dir, "5 7 2 4\n3 0 3 1 true\n")
+}
+
+func TestForwardTupleSource(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "bytes"
+func Cut(s,sep []byte)([]byte,[]byte,bool){return bytes.Cut(s,sep)}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func split(s,sep []byte)([]byte,[]byte,bool){
+	if len(s)==0{return s,nil,false}
+	return leaf.Cut(s,sep)
+}
+func main(){
+	s:=[]byte{1,2,3,4}
+	sep:=[]byte{2}
+	a,b,ok:=split(s,sep)
+	if ok && len(a)>0 && len(b)>0{
+		a[0]=5
+		b[0]=6
+		println(s[0],s[2],cap(a),cap(b))
+	}
+}`)
+	checkProfiles(t, dir, "5 6 4 2\n")
+}
+
+func TestForwardTupleReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl string }{
+		{"second parameter", "func f(s,t []int) ([]int,[]int,bool){return cut(t)}"},
+		{"reassigned input", "func f(s,t []int) ([]int,[]int,bool){s=t;return cut(s)}"},
+		{"one wrong branch", "func f(s,t []int) ([]int,[]int,bool){if len(t)>0{return cut(t)};return cut(s)}"},
+		{"fresh source", "func f(s,t []int) ([]int,[]int,bool){x:=make([]int,4);return cut(x)}"},
+		{"generic second", "func f[T any](s,t []T) ([]T,[]T,bool){return cut(t)}"},
+		{"generic mixed", "func f[T any](s,t []T) ([]T,[]T,bool){return s,t,true}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func cut[T any](s []T)([]T,[]T,bool){return s,nil,false}
+`+tc.decl+`
+func main(){
+	s:=make([]int,2)
+	t:=make([]int,4)
+	a,b,ok:=f(s,t)
+	println(len(a),len(b),ok)
+}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected ownership rejection: %v %s", err, out)
+			}
+		})
+	}
+}

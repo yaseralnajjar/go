@@ -115,6 +115,7 @@ import (
 	"cmd/compile/internal/escape"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/reflectdata"
+	"cmd/compile/internal/typecheck"
 )
 
 func Funcs(all []*ir.Func) {
@@ -386,6 +387,10 @@ func analyze(fn *ir.Func) {
 			n := n.(*ir.CallExpr)
 			for idx, arg := range n.Args {
 				if i := tracking(arg); i != nil {
+					if base.Flag.Ownership && idx == 0 && n.Fun.Op() == ir.ONAME && ir.IsOwnershipSliceMutator(n.Fun.Sym()) {
+						i.okUses++
+						continue
+					}
 					if !argLeak(n, idx) {
 						// Passing s to a nonescaping arg is ok.
 						i.okUses++
@@ -447,15 +452,44 @@ func analyze(fn *ir.Func) {
 		// At this point, we've decided that we *can* do
 		// the optimization.
 
+		if i.appendWeight < 2 {
+			// This optimization only really helps if there is
+			// (dynamically) more than one append.
+			continue
+		}
+
+		borrowFrame := false
+		if base.Flag.Ownership && len(i.appends) != 0 {
+			record := typecheck.Target.OwnershipAppends[i.appends[0]]
+			for _, a := range i.appends {
+				if typecheck.Target.OwnershipAppends[a] != record {
+					base.FatalfAt(a.Pos(), "inconsistent ownership of append backing store")
+				}
+			}
+			if record != nil {
+				// The checked frame owns the backing storage until its lexical
+				// drop, including when a deferred call saves the slice header.
+				if i.transition != nil && i.capUsed {
+					for _, a := range i.appends {
+						if a.Esc() != ir.EscNone {
+							base.ErrorfAt(a.Pos(), 0, "ownership: capacity-preserving append requires frame-local storage")
+						}
+						a.UseBuf = true
+					}
+				}
+				// A borrowed copy of the slice header can expose the smaller
+				// capacity of an ordinary move even if this function never
+				// reads cap. A range only copies the pointer and length.
+				if i.capUsed || i.transition == nil || i.transition.Op() == ir.ORANGE {
+					continue
+				}
+				borrowFrame = true
+			}
+		}
 		if i.transition == nil {
 			// Exclusive for its whole lifetime. That means it
 			// didn't escape. We can already handle nonescaping
 			// slices without this pass.
-			continue
-		}
-		if i.appendWeight < 2 {
-			// This optimization only really helps if there is
-			// (dynamically) more than one append.
 			continue
 		}
 
@@ -465,6 +499,7 @@ func analyze(fn *ir.Func) {
 		// Insert a move2heap operation before the exclusive->nonexclusive
 		// transition.
 		move := ir.NewMoveToHeapExpr(i.transition.Pos(), i.s)
+		move.BorrowFrame = borrowFrame
 		if i.capUsed {
 			move.PreserveCapacity = true
 		}

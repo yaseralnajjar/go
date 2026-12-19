@@ -1,0 +1,533 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
+	"cmd/internal/src"
+)
+
+// Two same-arity methods have distinct effects, including the receiver.
+// A malformed second record must not publish the first method's proof.
+func TestMethodDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("method.test", "method")
+	word := types.Types[types.TINT]
+	ptr := types.NewPtr(word)
+	method := func(name string) *types.Field {
+		recv := types.NewField(pos, pkg.Lookup("self"), ptr)
+		x := types.NewField(pos, pkg.Lookup("x"), ptr)
+		y := types.NewField(pos, pkg.Lookup("y"), word)
+		sig := types.NewSignature(recv, []*types.Field{x, y}, nil)
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("T."+name), sig)
+		m := types.NewField(pos, pkg.Lookup(name), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	a, b := method("A"), method("B")
+	methods := []*types.Field{a, b}
+	fnA, fnB := a.Nname.(*ir.Name).Func, b.Nname.(*ir.Name).Func
+	typecheck.Target = &ir.Package{}
+	saveSummary(typecheck.Target, fnA, ir.OwnershipSummary{ReadOnly: []byte{1}})
+	saveSummary(typecheck.Target, fnB, ir.OwnershipSummary{ReadOnly: []byte{2}})
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	data := buf.String()
+	want := methodMagic + string([]byte{objabi.OwnershipVersion, 1, 'A', 3, 1, 1, 'B', 3, 2})
+	if data != want {
+		t.Fatalf("got directory %x, want %x", data, want)
+	}
+	reject := func(data string, methods []*types.Field) {
+		t.Helper()
+		typecheck.Target = &ir.Package{}
+		if err := ReadMethodSummaries(strings.NewReader(data), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Fatalf("accepted or partially published invalid method data %x: %v", data, err)
+		}
+	}
+	for i := range len(data) {
+		reject(data[:i], methods)
+	}
+	reject(data, []*types.Field{b, a})
+	reject(data+"\x00", methods)
+	for _, c := range []byte{4, 8, 128} {
+		reject(data[:len(data)-1]+string([]byte{c}), methods)
+	}
+	reject(data[:len(data)-2]+"\x04\x02", methods)
+	reject(data[:len(data)-2]+"\x83\x00\x02", methods)
+	reject(data[:len(data)-2]+"\x80\x00", methods)
+	reject(data[:len(data)-2]+"\x00\x00", methods)
+	reject(data[:4]+"\x00"+data[5:], methods)
+	typecheck.Target = &ir.Package{}
+	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
+		t.Fatal(err)
+	}
+	got := typecheck.Target.OwnershipSummaries
+	if len(got) != 2 || !bytes.Equal(got[fnA].ReadOnly, []byte{1}) || !bytes.Equal(got[fnB].ReadOnly, []byte{2}) {
+		t.Fatal("method facts changed on import")
+	}
+
+	// An omitted body occupies its ordinal but contributes no facts.
+	for _, keepB := range []bool{false, true} {
+		typecheck.Target = &ir.Package{}
+		if keepB {
+			saveSummary(typecheck.Target, fnB, got[fnB])
+		}
+		buf.Reset()
+		WriteMethodSummaries(&buf, methods)
+		typecheck.Target = &ir.Package{}
+		if err := ReadMethodSummaries(strings.NewReader(buf.String()), methods); err != nil {
+			t.Fatal(err)
+		}
+		got := typecheck.Target.OwnershipSummaries
+		if _, ok := got[fnA]; ok {
+			t.Fatal("summary for omitted method A")
+		}
+		if fact, ok := got[fnB]; ok != keepB || ok && !bytes.Equal(fact.ReadOnly, []byte{2}) {
+			t.Fatalf("method B after omitted method A: %v, %v", fact, ok)
+		}
+	}
+}
+
+func TestReceiverDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("field.test", "field")
+	typ := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("S")))
+	var fields []*types.Field
+	for _, name := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
+		fields = append(fields, types.NewField(pos, pkg.Lookup(name), types.Types[types.TINT]))
+	}
+	typ.SetUnderlying(types.NewStruct(fields))
+	recv := types.NewField(pos, pkg.Lookup("s"), types.NewPtr(typ))
+	sig := types.NewSignature(recv, nil, nil)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("S.M"), sig)
+	method := types.NewField(pos, pkg.Lookup("M"), sig)
+	method.Nname = fn.Nname
+	methods := []*types.Field{method}
+	typecheck.Target = &ir.Package{}
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{0}, ReceiverFields: []byte{1, 1}})
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	data := buf.String()
+	if !strings.HasSuffix(data, "\x01M\x01\x00\x01\x01") {
+		t.Fatalf("unexpected method record %x", data)
+	}
+	for _, tail := range []string{"", "\x01", "\x00\x00", "\x00\x02", "\x01\x01\x00"} {
+		typecheck.Target = &ir.Package{}
+		if err := ReadMethodSummaries(strings.NewReader(data[:len(data)-2]+tail), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Errorf("accepted malformed receiver mask %x", tail)
+		}
+	}
+	typecheck.Target = &ir.Package{}
+	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
+		t.Fatal(err)
+	}
+	if got := typecheck.Target.OwnershipSummaries[fn].ReceiverFields; !bytes.Equal(got, []byte{1, 1}) {
+		t.Fatalf("field mask changed: %x", got)
+	}
+}
+
+func TestWordMethodDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("word.test", "word")
+	receiver := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Order")))
+	receiver.SetUnderlying(types.NewStruct(nil))
+	recv := types.NewField(pos, pkg.Lookup("o"), receiver)
+	b := types.NewField(pos, pkg.Lookup("b"), types.NewSlice(types.Types[types.TUINT8]))
+	result := types.NewField(pos, nil, types.Types[types.TUINT32])
+	sig := types.NewSignature(recv, []*types.Field{b}, []*types.Field{result})
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("Order.Word"), sig)
+	method := types.NewField(pos, pkg.Lookup("Word"), sig)
+	method.Nname = fn.Nname
+	methods := []*types.Field{method}
+	typecheck.Target = &ir.Package{}
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{2}, MinLength: 4, WordOrder: bigEndian})
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	data := buf.String()
+	if !strings.HasSuffix(data, "\x04Word\x02\x04\x02\x02") {
+		t.Fatalf("unexpected method record %x", data)
+	}
+	for _, tail := range []string{"", "\x04", "\x04\x02", "\x04\x02\x00", "\x04\x03\x02", "\x08\x01\x02", "\x00\x02\x02"} {
+		typecheck.Target = &ir.Package{}
+		if err := ReadMethodSummaries(strings.NewReader(data[:len(data)-3]+tail), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Errorf("accepted invalid length, order or effects %x", tail)
+		}
+	}
+	typecheck.Target = &ir.Package{}
+	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
+		t.Fatal(err)
+	}
+	if got := typecheck.Target.OwnershipSummaries[fn]; got.MinLength != 4 || got.WordOrder != bigEndian || !bytes.Equal(got.ReadOnly, []byte{2}) {
+		t.Fatalf("changed decoder summary: %v", got)
+	}
+}
+
+// Each method can be omitted, mutating, or read-only. Only the second
+// method carries an error result. Enumerate the nine valid directories
+// independently of the encoder and check atomic publication on failure.
+func FuzzErrorMethodDirectory(f *testing.F) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("errmethod.test", "method")
+	ptr := types.NewPtr(types.Types[types.TINT])
+	method := func(name string, result *types.Type) *types.Field {
+		recv := types.NewField(pos, pkg.Lookup("self"), ptr)
+		sig := types.NewSignature(recv, nil, []*types.Field{types.NewField(pos, nil, result)})
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("T."+name), sig)
+		m := types.NewField(pos, pkg.Lookup(name), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	methods := []*types.Field{method("A", types.Types[types.TINT]), method("B", types.ErrorType)}
+	header := methodMagic + string([]byte{objabi.OwnershipVersion})
+	valid := make(map[string][2]int)
+	for a := -1; a <= 1; a++ {
+		for b := -1; b <= 1; b++ {
+			data := header + "\x01A"
+			if a < 0 {
+				data += "\x00"
+			} else {
+				data += string([]byte{1, byte(a)})
+			}
+			data += "\x01B"
+			if b < 0 {
+				data += "\x00"
+			} else {
+				data += string([]byte{1, staticErrorResult, byte(b)})
+			}
+			valid[data] = [2]int{a, b}
+			f.Add(data)
+		}
+	}
+	f.Add(header + "\x01A\x00\x01B\x01" + string([]byte{staticErrorResult | 64, 0}))
+	f.Add(header + "\x01A\x01\x01\x01B\x01\x00")
+	f.Add(header + "\x01A\x00\x01B\x01\x00\x01")
+	f.Add(header + "\x01A\x00\x01B\x81\x00" + string([]byte{staticErrorResult, 1}))
+	f.Fuzz(func(t *testing.T, data string) {
+		typecheck.Target = &ir.Package{}
+		want, ok := valid[data]
+		err := ReadMethodSummaries(strings.NewReader(data), methods)
+		got := typecheck.Target.OwnershipSummaries
+		if (err == nil) != ok || !ok && len(got) != 0 {
+			t.Fatalf("accepted or partially installed %x: %v", data, err)
+		}
+		if !ok {
+			return
+		}
+		for i, m := range methods {
+			fact, installed := got[m.Nname.(*ir.Name).Func]
+			if installed != (want[i] >= 0) || installed && (fact.ErrorResult != (i == 1) || !bytes.Equal(fact.ReadOnly, []byte{byte(want[i])})) {
+				t.Fatalf("method %d, wrong facts for %x", i, data)
+			}
+		}
+		var buf bytes.Buffer
+		WriteMethodSummaries(&buf, methods)
+		if buf.String() != data {
+			t.Fatalf("changed directory %x to %x", data, buf.String())
+		}
+	})
+}
+
+// A receiver and a byte slice have two independent effect bits. The
+// result count proof is valid only for an int first result. Enumerate
+// the complete wire language for both signatures, including omission.
+func FuzzReadCountDirectory(f *testing.F) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("readcount.test", "readcount")
+	makeMethod := func(first, argType *types.Type) *types.Field {
+		recv := types.NewField(pos, pkg.Lookup("self"), types.NewPtr(types.Types[types.TINT]))
+		arg := types.NewField(pos, pkg.Lookup("p"), argType)
+		sig := types.NewSignature(recv, []*types.Field{arg}, []*types.Field{types.NewField(pos, nil, first), types.NewField(pos, nil, types.ErrorType)})
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("T.Read"), sig)
+		m := types.NewField(pos, pkg.Lookup("Read"), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	word := makeMethod(types.Types[types.TINT], buf)
+	wide := makeMethod(types.Types[types.TINT64], buf)
+	text := makeMethod(types.Types[types.TINT], types.Types[types.TSTRING])
+	header := methodMagic + string([]byte{objabi.OwnershipVersion, 4}) + "Read"
+	for _, kind := range []byte{staticErrorResult, staticErrorResult | 1, boundedReadResult | 1, boundedReadResult | 113, boundedReadResult, staticErrorResult | 64, boundedReadResult | 64, boundedReadResult | 32, boundedReadResult | 96, boundedReadResult | 16, boundedReadResult | 112, staticErrorResult | 16, staticErrorResult | 32} {
+		for bits := range byte(4) {
+			f.Add(header + string([]byte{2, kind, bits}))
+		}
+	}
+	f.Add(header + "\x00")
+	f.Add(header + "\x01")
+	f.Add(header + "\x82\x00" + string([]byte{boundedReadResult, 0}))
+	f.Fuzz(func(t *testing.T, data string) {
+		body, ok := strings.CutPrefix(data, header)
+		for _, m := range []*types.Field{word, wide, text} {
+			typecheck.Target = &ir.Package{}
+			omitted := body == "\x00"
+			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (m == text && body[1]&^1 == staticErrorResult || m != text && body[1]&^64 == staticErrorResult || m == word && body[1]&^113 == boundedReadResult) && body[2] < 4)
+			methods := []*types.Field{m}
+			err := ReadMethodSummaries(strings.NewReader(data), methods)
+			fact, found := typecheck.Target.OwnershipSummaries[m.Nname.(*ir.Name).Func]
+			if (err == nil) != want || found != (want && !omitted) {
+				t.Fatalf("%s: directory %x, got %v, found %t, want valid %t", m.Type, data, err, found, want)
+			}
+			if !want {
+				continue
+			}
+			if found && (!fact.ErrorResult || fact.CountAllLengths != (body[1]&1 != 0) || fact.BoundedRead != (body[1]&128 != 0) || fact.FiniteRead != (body[1]&32 != 0) || fact.ProgressRead != (body[1]&16 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
+				t.Fatalf("wrong facts for %x", data)
+			}
+			var encoded bytes.Buffer
+			WriteMethodSummaries(&encoded, methods)
+			if encoded.String() != data {
+				t.Fatalf("directory changed from %x to %x", data, encoded.Bytes())
+			}
+		}
+	})
+}
+
+func sliceTestMethod() *types.Field {
+	pos := src.NoXPos
+	pkg := types.NewPkg("slice.test", "slice")
+	receiver := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Bytes")))
+	receiver.SetUnderlying(types.NewSlice(types.Types[types.TUINT8]))
+	recv := types.NewField(pos, pkg.Lookup("b"), receiver)
+	sig := types.NewSignature(recv, nil, nil)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("Bytes.Touch"), sig)
+	m := types.NewField(pos, pkg.Lookup("Touch"), sig)
+	m.Nname = fn.Nname
+	return m
+}
+
+// Length-only access and mutability are independent. A method that
+// writes an element can still be insensitive to capacity.
+func TestSliceMethodDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	m := sliceTestMethod()
+	fn := m.Nname.(*ir.Name).Func
+	methods := []*types.Field{m}
+	for _, only := range []bool{true, false} {
+		for _, read := range []byte{0, 1} {
+			typecheck.Target = &ir.Package{}
+			saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{read}, ElementsOnly: only})
+			var buf bytes.Buffer
+			WriteMethodSummaries(&buf, methods)
+			data := buf.String()
+			typecheck.Target = &ir.Package{}
+			if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
+				t.Fatal(err)
+			}
+			fact := typecheck.Target.OwnershipSummaries[fn]
+			if fact.ElementsOnly != only || !bytes.Equal(fact.ReadOnly, []byte{read}) {
+				t.Fatalf("receiver facts changed, got %+v, want elementsOnly=%v, readOnly=%d", fact, only, read)
+			}
+			for _, tail := range []string{"", "\x00", "\x02\x00", "\xff\x01", "\x01\x02", "\x00\x00\x00"} {
+				typecheck.Target = &ir.Package{}
+				if err := ReadMethodSummaries(strings.NewReader(data[:len(data)-2]+tail), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+					t.Fatalf("accepted invalid receiver facts %x", tail)
+				}
+			}
+		}
+	}
+}
+
+// The method has exactly five encodings: omitted, or the Cartesian
+// product of its capacity and read-only flags. Derive this set without
+// using the encoder and require exact round trips.
+func FuzzSliceMethodDirectory(f *testing.F) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	m := sliceTestMethod()
+	fn := m.Nname.(*ir.Name).Func
+	methods := []*types.Field{m}
+	header := methodMagic + string([]byte{objabi.OwnershipVersion}) + "\x05Touch"
+	for _, suffix := range []string{"\x00", "\x01\x00\x00", "\x01\x00\x01", "\x01\x01\x00", "\x01\x01\x01", "\x01\x02\x00", "\x01\x00", "\x00\x00"} {
+		f.Add(header + suffix)
+	}
+	f.Fuzz(func(t *testing.T, data string) {
+		typecheck.Target = &ir.Package{}
+		suffix, found := strings.CutPrefix(data, header)
+		omitted := suffix == "\x00"
+		valid := found && (omitted || len(suffix) == 3 && suffix[0] == 1 && suffix[1] <= 1 && suffix[2] <= 1)
+		err := ReadMethodSummaries(strings.NewReader(data), methods)
+		facts := typecheck.Target.OwnershipSummaries
+		if (err == nil) != valid || (!valid || omitted) && len(facts) != 0 {
+			t.Fatalf("invalid outcome for %x: %v, %d summaries", data, err, len(facts))
+		}
+		if !valid {
+			return
+		}
+		if !omitted {
+			fact, ok := facts[fn]
+			if !ok || fact.ElementsOnly != (suffix[1] == 1) || !bytes.Equal(fact.ReadOnly, []byte{suffix[2]}) {
+				t.Fatalf("wrong facts for %x: %+v", data, fact)
+			}
+		}
+		var buf bytes.Buffer
+		WriteMethodSummaries(&buf, methods)
+		if buf.String() != data {
+			t.Fatalf("wrote %x for %x", buf.Bytes(), data)
+		}
+	})
+}
+
+// Mix an optional method with a regular effect record. A malformed
+// suffix must leave neither an effect nor a request to read a body.
+func FuzzOptionalMethodDirectory(f *testing.F) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	f.Cleanup(func() { typecheck.Target = prev })
+	pos := src.NoXPos
+	pkg := types.NewPkg("optional.test", "optional")
+	word := types.Types[types.TINT]
+	recv := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Sink")))
+	recv.SetUnderlying(word)
+	iface := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Source")))
+	iface.SetUnderlying(types.NewInterface([]*types.Field{types.NewField(pos, pkg.Lookup("Read"), types.NewSignature(types.FakeRecv(), nil, nil))}))
+	types.CalcSize(iface)
+	method := func(name string, arg *types.Type) *types.Field {
+		r := types.NewField(pos, pkg.Lookup("s"), recv)
+		p := types.NewField(pos, pkg.Lookup("x"), arg)
+		sig := types.NewSignature(r, []*types.Field{p}, nil)
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Sink."+name), sig)
+		m := types.NewField(pos, pkg.Lookup(name), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	a, b := method("A", iface), method("B", types.NewPtr(word))
+	methods := []*types.Field{a, b}
+	fnA, fnB := a.Nname.(*ir.Name).Func, b.Nname.(*ir.Name).Func
+	header := methodMagic + string([]byte{objabi.OwnershipVersion, 1, 'A'})
+	for _, body := range []string{"\x00\x01B\x00", "\x01\x01B\x00", "\x00\x01B\x02\x00", "\x01\x01B\x02\x02", "\x02\x01B\x00", "\x81\x00\x01B\x00", "\x01\x01B\x02\x03"} {
+		f.Add(header + body)
+	}
+	f.Fuzz(func(t *testing.T, data string) {
+		body, ok := strings.CutPrefix(data, header)
+		valid := ok && len(body) >= 4 && body[0] <= 1 && body[1:3] == "\x01B" && (body[3:] == "\x00" || body[3:] == "\x02\x00" || body[3:] == "\x02\x02")
+		typecheck.Target = &ir.Package{}
+		err := ReadMethodSummaries(strings.NewReader(data), methods)
+		wantTemplate := valid && body[0] == 1
+		wantSummary := valid && body[3] == 2
+		templates, facts := typecheck.Target.OwnershipTemplates, typecheck.Target.OwnershipSummaries
+		_, published := facts[fnB]
+		if (err == nil) != valid || templates[fnA] != wantTemplate || templates[fnB] || published != wantSummary {
+			t.Fatalf("directory %x: %v, templates %v, effects %v", data, err, templates, facts)
+		}
+		if _, ok := facts[fnA]; ok {
+			t.Fatal("template has callable summary")
+		}
+		if valid {
+			var buf bytes.Buffer
+			WriteMethodSummaries(&buf, methods)
+			if buf.String() != data {
+				t.Fatalf("changed %x to %x", data, buf.Bytes())
+			}
+		}
+	})
+}
+
+func TestRecordResetDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	p := types.NewPkg("reset.test", "reset")
+	pos := src.NoXPos
+	text := types.Types[types.TSTRING]
+	typ := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, p.Lookup("R")))
+	typ.SetUnderlying(types.NewStruct([]*types.Field{types.NewField(pos, p.Lookup("s"), text)}))
+	types.CalcSize(typ)
+	recv := types.NewField(pos, p.Lookup("r"), types.NewPtr(typ))
+	sig := types.NewSignature(recv, []*types.Field{types.NewField(pos, p.Lookup("input"), text)}, nil)
+	fn := ir.NewFunc(pos, pos, p.Lookup("R.Reset"), sig)
+	method := types.NewField(pos, p.Lookup("Reset"), sig)
+	method.Nname = fn.Nname
+	methods := []*types.Field{method}
+	typecheck.Target = &ir.Package{}
+	markTemplate(typecheck.Target, fn)
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	header := methodMagic + string([]byte{objabi.OwnershipVersion, 5}) + "Reset"
+	if buf.String() != header+"\x01" {
+		t.Fatalf("invalid replacement record %x", buf.String())
+	}
+	for _, tail := range []string{"", "\x81\x00", "\x01\x00", "\x02", "\x03"} {
+		typecheck.Target = &ir.Package{}
+		if err := ReadMethodSummaries(strings.NewReader(header+tail), methods); err == nil || len(typecheck.Target.OwnershipTemplates) != 0 || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Fatalf("accepted invalid template record %x: %v", tail, err)
+		}
+	}
+	typecheck.Target = &ir.Package{}
+	if err := ReadMethodSummaries(strings.NewReader(buf.String()), methods); err != nil || !typecheck.Target.OwnershipTemplates[fn] || len(typecheck.Target.OwnershipSummaries) != 0 {
+		t.Fatalf("template must request the body without publishing a callable method: %v", err)
+	}
+}
+
+// Omission of a marker method in a reduced archive cannot shift the
+// certificate for the next method, even if they have identical types.
+func TestMarkerDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("marker.test", "marker")
+	receiver := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Order")))
+	receiver.SetUnderlying(types.NewStruct(nil))
+	method := func(name string) *types.Field {
+		recv := types.NewField(pos, nil, receiver)
+		result := types.NewField(pos, nil, types.Types[types.TSTRING])
+		sig := types.NewSignature(recv, nil, []*types.Field{result})
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Order."+name), sig)
+		m := types.NewField(pos, pkg.Lookup(name), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	a, b := method("A"), method("B")
+	methods := []*types.Field{a, b}
+	fn := b.Nname.(*ir.Name).Func
+	typecheck.Target = &ir.Package{}
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{0}})
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	data := buf.String()
+	want := methodMagic + string([]byte{objabi.OwnershipVersion}) + "\x01A\x00\x01B\x01\x00"
+	if data != want {
+		t.Fatalf("got directory %x, want %x", data, want)
+	}
+	for i := range len(data) {
+		typecheck.Target = &ir.Package{}
+		if err := ReadMethodSummaries(strings.NewReader(data[:i]), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Fatalf("accepted or published a truncated directory at byte %d", i)
+		}
+	}
+	typecheck.Target = &ir.Package{}
+	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
+		t.Fatal(err)
+	}
+	facts := typecheck.Target.OwnershipSummaries
+	if len(facts) != 1 || !bytes.Equal(facts[fn].ReadOnly, []byte{0}) {
+		t.Fatal("marker summary bound to wrong declaration")
+	}
+}

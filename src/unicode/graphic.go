@@ -2,7 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 package unicode
+
+//line graphic.go:6:1
 
 // Bit masks for each code point under U+0100, for fast lookup.
 const (

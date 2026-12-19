@@ -1,0 +1,135 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import "cmd/compile/internal/ir"
+
+// The final bound fixes the result capacity independently of any
+// spare storage in the source. An outer cap need not expose that
+// storage. The expressions for the bounds are still checked.
+func cappedAtLength(v *ir.SliceExpr) bool {
+	x, ok := v.X.(*ir.Name)
+	return ok && v.Op() == ir.OSLICE3 && !x.Addrtaken() && !x.IsClosureVar() && currentLength(v.Max, x)
+}
+
+func (checked capacityProofs) forwards(call *ir.CallExpr, v ir.Node) bool {
+	if call.Op() != ir.OCALLFUNC || call.GoDefer {
+		return false
+	}
+	if cloneCallee(call) {
+		return true
+	}
+	found := false
+	for i, arg := range call.Args {
+		if arg == v {
+			found = true
+			if !checked.elementsOnly(staticTarget(call), i) {
+				return false
+			}
+		}
+	}
+	return found
+}
+
+// A two-index slice can reach beyond len even when the compiler has
+// proved it is in bounds. Track those reads against length alone, before
+// allowing a borrower to receive a header with a different capacity.
+type capacityWindows map[*ir.SliceExpr]int64
+
+func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.SliceExpr, parent ir.Node) bool {
+	if len(v.Init()) != 0 {
+		return false
+	}
+	switch use := parent.(type) {
+	case *ir.AssignStmt:
+		return use.Y == v && (advanceBy(use, p) > 0 || clampCapacity(use, p))
+	case *ir.CallExpr:
+		if cappedAtLength(v) {
+			return true
+		}
+		if v.Op() != ir.OSLICE || v.Max != nil || !checked.forwards(use, v) {
+			return false
+		}
+		if v.High == nil || currentLength(v.High, p) {
+			return true
+		}
+		hi := bound(v.High, -1)
+		if hi < 0 {
+			return false
+		}
+		if *w == nil {
+			*w = make(capacityWindows)
+		}
+		(*w)[v] = hi
+		return true
+	}
+	return false
+}
+
+func (w capacityWindows) valid(fn *ir.Func, p *ir.Name) bool {
+	if len(w) == 0 {
+		return true
+	}
+	g, entry := joinedGraph(fn, nil, nil)
+	if !g.valid {
+		return false
+	}
+	proof := sliceLengths{reads: make(map[*flowPoint]int64), advances: make(map[*flowPoint]int64)}
+	seen := make(map[*ir.SliceExpr]bool)
+	for point, stmt := range g.forward.stmt {
+		switch s := stmt.(type) {
+		case *ir.AssignStmt:
+			if s.X == p {
+				proof.advances[point] = advanceBy(s, p)
+			}
+		case *ir.AssignOpStmt, *ir.ReturnStmt, *ir.CallExpr:
+		default:
+			continue
+		}
+		ir.Visit(stmt, func(n ir.Node) {
+			if v, ok := n.(*ir.SliceExpr); ok {
+				if high, tracked := w[v]; tracked {
+					seen[v] = true
+					proof.reads[point] = max(proof.reads[point], high)
+				}
+			}
+		})
+	}
+	return len(seen) == len(w) && proof.minimum(g.forward, entry, p) != nil
+}
+
+// An advance invalidates the source checker's local extent. Once all
+// incoming paths agree on a minimum, a call can borrow a constant
+// interval within it. Restrict the proof to direct operands at this
+// point. Never push a bound into an initializer or nested statement.
+func markWindowBounds(stmt ir.Node, p *ir.Name, minimum int64) {
+	var value ir.Node
+	switch s := stmt.(type) {
+	case *ir.AssignStmt:
+		value = s.Y
+	case *ir.AssignOpStmt:
+		value = s.Y
+	case *ir.ReturnStmt:
+		if len(s.Results) == 1 {
+			value = s.Results[0]
+		}
+	case *ir.CallExpr:
+		value = s
+	}
+	call, ok := value.(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC || call.GoDefer || len(call.Init()) != 0 || len(stmt.Init()) != 0 {
+		return
+	}
+	for _, arg := range call.Args {
+		v, ok := arg.(*ir.SliceExpr)
+		if !ok || v.Op() != ir.OSLICE || v.X != p || v.Max != nil || len(v.Init()) != 0 || v.High == nil {
+			continue
+		}
+		lo, hi := bound(v.Low, 0), bound(v.High, -1)
+		if 0 <= lo && lo <= hi && hi <= minimum {
+			v.SetBounded(true)
+		}
+	}
+}

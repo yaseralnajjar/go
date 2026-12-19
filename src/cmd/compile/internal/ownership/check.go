@@ -1,0 +1,1157 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package ownership checks a closed subset of typed Go IR.
+// A pointer owns an object or borrows from a live root. Checked calls
+// and local projections preserve that root. Channel sends transfer owners.
+package ownership
+
+import (
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"internal/buildcfg"
+	"slices"
+)
+
+func reject(n ir.Node, message string) {
+	base.ErrorfAt(n.Pos(), 0, "ownership: %s", message)
+}
+
+// wordScalar values can be encoded as integers without changing Go
+// equality. Floating-point values need ordinary typed operations for
+// signed zero, infinities and NaNs.
+func wordScalar(t *types.Type) bool { return t.IsInteger() || t.IsBoolean() }
+
+func scalar(t *types.Type) bool { return wordScalar(t) || t.IsFloat() }
+
+func plain(t *types.Type) bool {
+	return scalar(t) || ((t.IsArray() || t.IsStruct()) && !t.HasPointers())
+}
+
+// A small pointer-free aggregate is copied in full across the call.
+// The caller and callee have distinct storage, with no alias to track.
+func smallAggregate(t *types.Type) bool {
+	return t != nil && (t.IsStruct() || t.IsArray()) && !t.HasPointers() && t.Size() > 0 && t.Size() <= 128
+}
+
+func view(t *types.Type) bool { return t.IsSlice() && plain(t.Elem()) }
+
+func pointer(t *types.Type) bool { return t.IsPtr() && plain(t.Elem()) }
+
+// Check runs before inlining so ownership rules hold at source call boundaries.
+func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
+	// A checked body must use the same small-buffer policy as every ordinary
+	// inlining of its source, including in a package built with other flags.
+	if base.Debug.VariableMakeThreshold != 32 || base.VariableMakeHash != nil {
+		base.Errorf("ownership: requires the default stack-buffer policy")
+		return
+	}
+	if base.Flag.B != 0 {
+		base.Errorf("ownership: bounds checks must be enabled")
+		return
+	}
+	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 < 1 || buildcfg.GOAMD64 > 4 ||
+		!base.Flag.Complete ||
+		len(pkg.Embeds) != 0 || base.Flag.Cfg.Instrumenting ||
+		base.Flag.Cfg.CoverageInfo != nil {
+		base.Errorf("ownership: requires linux/amd64, complete Go sources, and no instrumentation")
+		return
+	}
+	if len(pkg.CgoPragmas) != 0 {
+		base.Errorf("ownership: cgo directives are unsupported")
+		return
+	}
+	validateSingletons(pkg)
+	if base.Errors() != 0 {
+		return
+	}
+	lowerStaticCells(pkg)
+	pkg.OwnershipPublished = publishedValues(pkg)
+	messages := messageFactories(pkg)
+	// The checked system calls read the target table implicitly.
+	// Consume it before pruning unreferenced package initializers.
+	var errnoTable string
+	if base.Ctxt.Pkgpath == "syscall" && base.Flag.Std {
+		errnoTable = takeErrnos(pkg)
+	}
+	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	intrinsic := takeIntrinsicStub(pkg)
+	if base.Errors() != 0 {
+		return
+	}
+	// Expand only retained callers. A library can invoke a local or
+	// imported callback template even when other callers were omitted.
+	expandCallbacks(pkg, readTemplate)
+	expandRecordInitializers(pkg, readTemplate)
+	if base.Errors() != 0 {
+		return
+	}
+	pkg.OwnershipSourceNoInline = make(map[*ir.Func]bool, len(pkg.Funcs))
+	for _, fn := range pkg.Funcs {
+		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
+	}
+	lowerLauncher(pkg)
+	lowerTreeConstructors(pkg)
+	lowerBorrowedFactories(pkg)
+	lowerRecordResets(pkg)
+	encoders := lowerBuilders(pkg)
+	exportCallbacks(pkg)
+	exportInterfaceTemplates(pkg)
+	verifyTemplates(pkg)
+	buffers := lowerInterfaceParams(pkg)
+	if base.Errors() != 0 {
+		return
+	}
+	// Resolve interfaces with error results before inferring the error
+	// convention. Include synthesized dispatchers in the same proof.
+	traps := make(map[*ir.Func]ir.Node)
+	reads := make(readCounts)
+	for _, fn := range pkg.Funcs {
+		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
+		resolveIndexNames(fn)
+		proveFilter(fn)
+		reads.proveReadProgress(fn)
+		proveReadPrefixes(fn, buffers)
+	}
+	if base.Errors() != 0 {
+		return
+	}
+	lowerSingletonCalls(pkg)
+	if base.Errors() != 0 {
+		return
+	}
+	for _, fn := range pkg.Funcs {
+		proveWriteCounts(fn)
+	}
+	readGuards := reads.guards(pkg.Funcs)
+	lowerMessages(pkg, messages)
+	verifySentinels(pkg)
+	var runtimePkg *types.Pkg
+	for _, dep := range pkg.Imports {
+		if dep.Path == "runtime" {
+			runtimePkg = dep
+		}
+		if dep.Path == "unsafe" && !droppedAliases || dep.Path == "internal/race" {
+			base.Errorf("ownership: import of %q is unsupported", dep.Path)
+			return
+		}
+	}
+	tables, lengths := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
+	for _, n := range pkg.Externs {
+		if base.Ctxt.Pkgpath == "os" && (n.Sym().Name == "Args" || n.Sym().Name == "environ") {
+			// The linker binds this exact header to the process entry.
+			if n.Defn != nil || n.Embed != nil || !textTable(n) || !stringList(n.Type()) || n.Type().Sym() != nil {
+				reject(n, "os."+n.Sym().Name+" must be an uninitialized []string")
+			}
+		}
+		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageValue(n) && !packageText(n) && !staticTextTable(n) && !atomicGlobal(n) && !syncCell(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
+			reject(n, "package variables are unsupported")
+		}
+	}
+	// A type alias can name sync.Mutex without a direct import of sync.
+	checkLocks := types.PkgMap()["sync"] != nil && base.Ctxt.Pkgpath != "sync"
+	checkAtomics := types.PkgMap()["sync/atomic"] != nil && base.Ctxt.Pkgpath != "sync/atomic"
+	if checkAtomics {
+		auditAtomics(pkg)
+	}
+	var tasks taskChecks
+	if checkLocks {
+		tasks.lowerWaitGroups(pkg)
+		// A failed lowering can leave sync calls in the body. They are
+		// not mutex operations and cannot be audited as critical sections.
+		if base.Errors() != 0 {
+			return
+		}
+		for _, fn := range pkg.Funcs {
+			ir.WithFunc(fn, func() { lowerDeferredUnlock(fn) })
+		}
+		auditMutexes(pkg)
+	}
+	if base.Errors() != 0 {
+		return
+	}
+	before := base.Errors()
+	promoted := make(promotedSlices)
+	lowerRecordFields(pkg)
+	if base.Errors() != before {
+		return
+	}
+	// Record transfers need the original constructor, before
+	// lowerRecordFactories replaces its result with the slice.
+	packets := make(packetViews)
+	packets.lower(pkg, types.TPTR)
+	if base.Errors() != before {
+		return
+	}
+	// A transformed append or byte conversion can change spare capacity.
+	// Keep the source restrictions through borrow inference, when an
+	// otherwise invisible difference can become observable via an alias.
+	privateCaps := make(map[*ir.Name]bool)
+	lowerAppendWriters(pkg, privateCaps)
+	if base.Errors() != before {
+		return
+	}
+	lowerRecordFactories(pkg)
+	if base.Errors() != before {
+		return
+	}
+	lowerClosureResults(pkg)
+	lowerWorkerLiterals(pkg, &tasks)
+	lowerLaunchOwners(pkg)
+	captures := assignmentCaptures(pkg.Funcs)
+	late := make(map[*ir.CallExpr]int)
+	handlers := recoveryHandlers(pkg.Funcs, late)
+	discardUnusedRecoveryWrappers(pkg, handlers)
+	deferredOwners(pkg.Funcs, handlers, late)
+	if base.Errors() != before {
+		return
+	}
+	// Enroll synthesized dispatchers before collecting the checked call graph.
+	reductions := recursionIndex{funcs: pkg.Funcs}
+	var factoryCalls []*ir.CallExpr
+	ownerSlots := make(map[*ir.Func]*ownerSlotPlan)
+	for _, fn := range pkg.Funcs {
+		ir.WithFunc(fn, func() {
+			if isClone(fn) {
+				saveSummary(pkg, fn, ir.OwnershipSummary{Result: freshResult})
+				return
+			}
+			// Chain literals introduce pointer appends and initialized owners.
+			lowerChains(fn)
+			lowerReceiveValues(fn)
+			lowerPointerBatches(fn)
+			var plan ownerSlotPlan
+			factoryCalls = append(factoryCalls, lowerInitializers(fn, captures, &plan)...)
+			lowerLocalClones(fn, privateCaps)
+			lowerReduction(&reductions, fn)
+			lowerLocalRecords(fn, promoted, &plan)
+			foldMapAliases(fn)
+			lowerMapLiterals(fn)
+			guarded := plan.guards.collect(fn)
+			lowerOwnerMaps(fn, &plan)
+			if guarded {
+				foldEntryKeys(fn)
+			}
+			if plan.entries != nil || plan.drops != nil || plan.pending != nil || plan.guards != nil {
+				ownerSlots[fn] = &plan
+			}
+			lowerLocalInterfaces(fn, traps, false)
+		})
+	}
+	if base.Errors() != before {
+		return
+	}
+	// Split local records before inferring queue layouts. A field
+	// sent by its owner must have a distinct declaration and storage.
+	packets.lower(pkg, types.TSLICE)
+	if base.Errors() != before {
+		return
+	}
+	packets.workerBuffers(pkg)
+	// Both forms of exit propagation need the final worker
+	// signatures. In particular, a channel carrying a slice is
+	// represented by a pointer channel only after packet lowering.
+	if runtimePkg != nil && base.Errors() == before && !lowerWorkerExits(pkg, runtimePkg) {
+		base.Errorf("ownership: import of %q is unsupported except for direct Goexit calls at worker entries", "runtime")
+	}
+	if base.Errors() != before {
+		return
+	}
+	var results cancelResults
+	planCancellation(pkg, &results)
+	if base.Errors() != before {
+		return
+	}
+	// Range-defer lowering appends drain functions while checking these bodies.
+	// Only this original set participates in write-effect inference.
+	checked := pkg.Funcs
+	for _, fn := range checked {
+		if concreteBody(fn) && listResultType(fn.Type()) {
+			if x, ok := fn.Type().Param(0).Nname.(*ir.Name); !ok || x == nil || ir.Reassigned(x) || x.Addrtaken() {
+				reject(fn, "string list result requires an immutable first parameter")
+			} else {
+				fact := pkg.OwnershipSummaries[fn]
+				fact.Result = freshResult
+				saveSummary(pkg, fn, fact)
+				fn.Pragma |= ir.Noinline
+			}
+		}
+		copyListElements(fn)
+		recordStringRelay(pkg, fn)
+	}
+	recordViews(pkg, checked)
+	recordStringResults(pkg, checked)
+	protocol := planChannel(checked, &tasks)
+	var joinedLoans map[*ir.Func]map[*ir.Name]*joinedLoan
+	effects := effects{tables: tables, encoders: encoders, callers: make(map[*ir.Name][]*ir.Name)}
+	contracts := make(contractCalls)
+	fields := fieldResults(pkg, checked)
+	functions := make(map[*ir.Func]bool)
+	for _, fn := range checked {
+		functions[fn] = true
+		if offset, ok := fields[fn]; ok {
+			saveSummary(pkg, fn, ir.OwnershipSummary{Result: fieldResult, FieldOffset: offset})
+		} else {
+			recordResultParam(pkg, fn)
+		}
+		recordPrefix(pkg, fn)
+		recordStride(pkg, fn)
+		if n := receiverFieldCount(fn); n != 0 {
+			fact := pkg.OwnershipSummaries[fn]
+			fact.ReceiverFields = receiverFields(fn, n)
+			saveSummary(pkg, fn, fact)
+		}
+		if fn.Sym().Linkname == "" && fn.Pragma&^ir.Noinline == 0 && concreteBody(fn) {
+			ir.WithFunc(fn, func() {
+				if pkg.OwnershipSummaries[fn].Result != viewResult && lowerFixedFactory(pkg, fn) {
+					fact, ok := fixedFactorySummary(fn)
+					if !ok {
+						reject(fn, "cannot verify fixed slice factory")
+						return
+					}
+					fact.SliceField = pkg.OwnershipSummaries[fn].SliceField
+					saveSummary(pkg, fn, fact)
+				} else if pkg.OwnershipSummaries[fn].SliceField != 0 {
+					reject(fn, "record factory requires a fixed slice allocation")
+				}
+			})
+		}
+	}
+	forwardPrefixes(pkg)
+	// Staging happens before local return summaries are available.
+	// Never treat a relay or a field borrow as a private allocation.
+	// The final audit below also requires a verified fresh result.
+	for _, call := range factoryCalls {
+		if !freshPointerCall(call, true) {
+			reject(call, "pointer replacement requires a fresh result")
+		}
+	}
+	if base.Errors() != before {
+		return
+	}
+	for _, fn := range checked {
+		ir.WithFunc(fn, func() {
+			lowerPrivateSends(fn)
+			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn)...)
+		})
+	}
+	tables.recordLookups(pkg, checked)
+	effects.indices = planIndices(pkg)
+	stable := stableAddresses(pkg, checked, functions)
+	recursive := recursiveEntries(checked)
+	signals := planUnwind(pkg, handlers, functions, recursive)
+	if base.Errors() != before {
+		return // lowering requires a complete plan
+	}
+	for _, fn := range checked {
+		if pkg.OwnershipCancel[fn] && signals[fn] != nil {
+			reject(fn, "a cancellable helper cannot also propagate a panic")
+			return
+		}
+	}
+	signals.declare(pkg)
+	if base.Errors() != before {
+		return
+	}
+	writerPrefixes(pkg)
+	phases := planCompute(checked, functions)
+	children := planChildren(checked, functions, &tasks)
+	cancellation := make(cancellationProof)
+	for _, fn := range checked {
+		if fn == intrinsic {
+			continue
+		}
+		if base.Ctxt.Pkgpath == "testing/internal/testdeps" && !fn.IsPackageInit() {
+			installTestOperation(fn)
+			continue
+		}
+		if base.Ctxt.Pkgpath == "time" && !fn.IsPackageInit() && (len(fn.Body) == 0 || sleepFunction(fn)) {
+			installSleep(fn)
+			continue
+		}
+		if base.Ctxt.Pkgpath == "syscall" && !fn.IsPackageInit() && (len(fn.Body) == 0 || descriptorOperation(fn)) {
+			installFileOperation(pkg, fn, &effects, errnoTable)
+			continue
+		}
+		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
+			checkAtomic(pkg, fn)
+			continue
+		}
+		if base.Ctxt.Pkgpath == "sync" && waitMethod(fn) != "" {
+			checkWaitMethod(pkg, fn)
+			continue
+		}
+		if base.Ctxt.Pkgpath == "sync" && len(fn.Body) == 0 && !fn.IsPackageInit() {
+			installMutexOperation(fn, &effects)
+			continue
+		}
+		if fn.IsPackageInit() && len(fn.Body) == 0 {
+			continue
+		}
+		if fn.RangeParent != nil || fn.Type().Recv() != nil && (!supportedMethod(fn) || markerSignature(fn.Type()) && !literalMethod(fn)) ||
+			fn.Sym().Linkname != "" ||
+			fn.Pragma&^ir.Noinline != 0 {
+			reject(fn, "unsupported function declaration or initializer")
+			continue
+		}
+		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || !copyResults(fn.Type()) && !pkg.OwnershipSummaries[fn].View.Dynamic) {
+			reject(fn, "multiple results require a named function returning scalars, static strings or small pointer-free aggregates")
+			continue
+		}
+		if call := workerWrapper(fn, functions); call != nil {
+			call.NoInline = true
+			fn.Pragma |= ir.Nosplit
+			continue
+		}
+		if call := cloneWrapper(fn); call != nil {
+			call.NoInline = true
+			fn.Pragma |= ir.Nosplit
+			continue
+		}
+		summary := pkg.OwnershipSummaries[fn]
+		switch summary.Result {
+		case freshResult:
+			if cloneResult(fn) {
+				fn.Pragma |= ir.Nosplit
+				continue
+			}
+		case fixedSliceResult, viewResult:
+			if !summary.View.Dynamic {
+				fn.Pragma |= ir.Nosplit
+				continue // the entire body is a verified allocation or projection
+			}
+		}
+		c := checker{fn: fn, tables: tables, tableLengths: lengths, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
+		c.cancellation = cancellation
+		c.readGuards = readGuards
+		c.packetSlices = packets
+		c.promoted = promoted
+		c.privateCaps = privateCaps
+		c.contractCalls = contracts
+		c.indexFacts(fn)
+		c.late = late
+		c.protocol = protocol
+		c.ownerSlots = ownerSlots[fn]
+		c.frame = frameBindings(fn, stable)
+		for _, x := range fn.Dcl {
+			if x.Class == ir.PAUTO && x.Curfn == fn && bufferRecord(x.Type()) {
+				c.buffers.bind(x, c.frame)
+			}
+		}
+		if c.frame != nil {
+			// Complete the frame's set of owners before inferring loans.
+			checkFrameUses(fn, c.frame, c.buffers.inputs)
+		}
+		before := base.Errors()
+		c.joined = inferJoinedLoans(fn, packets, c.ownerSlots, c.frame)
+		if c.ownerSlots != nil {
+			c.ownerSlots.checkLookups(c.joined)
+		}
+		c.localBorrows = localBorrows(fn, c.joined)
+		c.reborrows = c.inferReborrows()
+		if c.frame != nil {
+			// Keep only borrows whose storage the frame audit
+			// can reconstruct independently after escape analysis.
+			for v, l := range c.reborrows {
+				frameLoan := view(l.root.Type()) && c.frame[l.root] != nil
+				localView := view(v.Type()) && (l.root.Type().IsArray() || borrowedSliceParam(l.root) || stackSliceDef(l.root) != nil)
+				if !frameLoan && !localView {
+					delete(c.reborrows, v)
+				}
+			}
+		}
+		c.recordStackViews()
+		if base.Errors() != before {
+			continue
+		}
+		c.planPointerStorage(stable)
+		c.nullable = nullableSlots(fn, c.pending)
+		if (c.localBorrows != nil || len(c.reborrows) != 0 || len(c.joined) != 0) && c.borrowRoots == nil {
+			c.borrowRoots = make(map[*ir.Name]*ir.Name)
+		}
+		c.stored = planClosures(fn)
+		for _, plan := range c.stored {
+			for _, cap := range plan.Captures {
+				if pointer(cap.Type) && cap.Outer.Class == ir.PAUTO {
+					if c.captureDrops == nil {
+						c.captureDrops = make(map[*ir.Name]*ir.Name)
+					}
+					c.captureDrops[cap.Outer] = nil
+				}
+			}
+		}
+		c.checkStringLists()
+		c.recordLoans()
+		c.strings = c.localStrings()
+		c.backingRoots = backingRoots(fn, c.stringRoots)
+		c.checkRecordReceiver()
+		c.workers.phases = phases
+		c.workers.children = children
+		c.initHandoff(&tasks)
+		if ch := tasks.completion[fn]; ch != nil {
+			if !c.shared[ch] {
+				reject(fn, "missing WaitGroup completion channel")
+			}
+			c.completion = ch
+		}
+		if base.Errors() != before {
+			continue
+		}
+		for i, f := range fn.Type().ParamsResults() {
+			if smallAggregate(f.Type) || stringList(f.Type) && returnsList(fn) || i < fn.Type().NumParams() && (stringList(f.Type) || EmptyStruct(f.Type)) {
+				continue
+			}
+			if x, ok := f.Nname.(*ir.Name); ok && c.shared[x] {
+				continue
+			}
+			if x, ok := f.Nname.(*ir.Name); ok && tables[x] != nil {
+				continue
+			}
+			if i < fn.Type().NumParams() && borrowedRecord(f.Type) {
+				// recordLoans has checked this exclusive parameter.
+				continue
+			}
+			if i < fn.Type().NumParams() && BorrowableMapType(f.Type) && localMapType(f.Type) {
+				c.mapParameter(f)
+				continue
+			}
+			if i >= fn.Type().NumParams() && summary.Result == rowResult {
+				continue
+			}
+			if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) {
+				reject(fn, "unsupported parameter or result type")
+			}
+		}
+		for _, f := range fn.Type().Results() {
+			if view(f.Type) && !summary.View.Dynamic {
+				reject(fn, "cannot return a slice borrow")
+			}
+		}
+		for _, n := range fn.Dcl {
+			if n.Class == ir.PPARAM && (pointer(n.Type()) || view(n.Type()) || stringList(n.Type())) {
+				c.live[n] = -1 // borrowed from caller
+			}
+		}
+		for _, captured := range fn.ClosureVars {
+			switch {
+			case pointer(captured.Type()) || view(captured.Type()):
+				c.live[captured] = -1
+			case captured.Type().IsChan():
+				// ClosureVars is available before walk constructs fn.Closures.
+				reject(captured, "private channel cannot be captured")
+			case !ValueCapture(captured.Type()):
+				reject(captured, "unsupported closure capture")
+			}
+		}
+		ir.WithFunc(fn, func() {
+			var plan *releasePlan
+			if c.frame == nil {
+				plan = planRelease(fn)
+			}
+			var guards ir.Nodes
+			if guard := c.prefixGuard(); guard != nil {
+				guards.Append(guard)
+			}
+			if r := pkg.OwnershipSummaries[fn].IntRange; r != nil {
+				guards.Append(rangeGuard(fn, r))
+			}
+			fn.Body = c.block(fn.Body)
+			verifyAppendReturns(pkg, fn)
+			if len(guards) != 0 {
+				fn.Body = append(guards, fn.Body...)
+			}
+			if signals[fn] != nil && !signals.owner(fn) && !signals.value(fn) && !c.dead {
+				fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, ir.Nodes{ir.NewBool(fn.Endlineno, false)})))
+			}
+			factoryCalls = append(factoryCalls, c.factoryCalls...)
+			if trap := traps[fn]; trap != nil {
+				// The final (unreachable) return provides the declared result.
+				// Every invalid tag terminates first, including zero.
+				fn.Body = slices.Insert(fn.Body, len(fn.Body)-1, trap)
+			}
+			fn.Body = append(c.deferInit, fn.Body...)
+			if len(c.captureDrops) != 0 {
+				if pkg.OwnershipBorrowDrops == nil {
+					pkg.OwnershipBorrowDrops = make(map[*ir.Func]map[*ir.Name]*ir.Name)
+				}
+				pkg.OwnershipBorrowDrops[fn] = c.captureDrops
+				if base.Errors() == 0 {
+					checkCaptureBindings(fn, c.captureDrops)
+				}
+			}
+			if base.Errors() == 0 {
+				if len(tasks.stores) != 0 && fn.Sym().Name == "main" {
+					tasks.guard(fn)
+				}
+				c.finishWorkers()
+				c.finishChannels()
+			}
+			if base.Errors() == 0 && !c.buffers.check(fn, true) {
+				reject(fn, "cannot verify the backing array borrow after lowering")
+			}
+			if base.Errors() == 0 && (len(c.heldEntries) != 0 || len(c.entryLoans) != 0 && !verifyEntries(fn, c.entryLoans)) {
+				reject(fn, "cannot verify map entry lifetime")
+			}
+			if len(c.listStorage) != 0 && base.Errors() == 0 {
+				if pkg.OwnershipLists == nil {
+					pkg.OwnershipLists = make(map[*ir.Func]map[*ir.Name]*ir.AssignStmt)
+				}
+				pkg.OwnershipLists[fn] = c.listStorage
+				fn.Pragma |= ir.Noinline
+			}
+			if len(c.growing) != 0 && base.Errors() == 0 {
+				if c.frame == nil && len(c.reborrows) != 0 {
+					c.verifyGrowingViews()
+				}
+				if len(c.retainedSlices) != 0 && !verifySliceSaves(pkg, fn) {
+					reject(fn, "cannot verify retained slice storage")
+				}
+				if problem := verifyHeaderSlices(fn, c.growing, c.takes); problem != "" {
+					reject(fn, "slice lifetime verification failed: "+problem)
+				}
+			}
+			if len(c.advances) != 0 && base.Errors() == 0 && !c.verifyAdvances() {
+				reject(fn, "cannot prove remaining length for slice advance")
+			}
+			if len(c.joined) != 0 {
+				if joinedLoans == nil {
+					joinedLoans = make(map[*ir.Func]map[*ir.Name]*joinedLoan)
+				}
+				joinedLoans[fn] = c.joined
+			}
+			if len(c.strings) != 0 && base.Errors() == 0 {
+				if problem := verifySnapshots(fn, c.strings, ownsString(fn)); problem != "" {
+					reject(fn, "string lifetime verification failed: "+problem)
+				}
+			}
+			if plan != nil && base.Errors() == 0 {
+				a := releaseAudit{releasePlan: plan, lowered: true, cancellation: cancellation, signals: signals}
+				a.body(fn.Body)
+				if a.problem != "" {
+					base.FatalfAt(a.at.Pos(), "ownership release verification for %v: %s", plan.owner, a.problem)
+				}
+				if base.Flag.LowerM > 1 {
+					base.WarnfAt(plan.def.Pos(), "ownership: verified release of %v in %v on %d exits", plan.owner, fn, a.exits)
+				}
+			}
+		})
+		if c.localBorrows != nil {
+			if pkg.OwnershipLocalBorrows == nil {
+				pkg.OwnershipLocalBorrows = make(map[*ir.Func]map[*ir.Name]ir.OwnershipLocalBorrow)
+			}
+			pkg.OwnershipLocalBorrows[fn] = c.localBorrows
+		}
+		if recursive[fn] && base.Errors() == 0 {
+			guardRecursion(fn)
+		}
+		fn.Pragma |= ir.Nosplit
+	}
+	if base.Errors() == 0 {
+		for as := range packets {
+			reject(as, "missing record backing array after channel lowering")
+		}
+	}
+	// An ordinary compiler can inline even with -N. An importing caller
+	// could then select a different buffer policy from the callee, or
+	// another package could inline this package's unoptimized append.
+	if base.Flag.N != 0 && base.Flag.LowerL != 0 &&
+		(len(pkg.Imports) != 0 || types.LocalPkg.Name != "main" && len(pkg.OwnershipAppends) != 0) {
+		base.Errorf("ownership: use -N -l together to preserve slice capacities across package boundaries")
+	}
+	if base.Errors() == 0 {
+		if (len(cancellation) != 0 || len(pkg.OwnershipCancel) != 0) && !cancellation.verify(pkg.Funcs, pkg.OwnershipCancel) {
+			base.Errorf("ownership: incomplete scheduler cancellation path")
+			return
+		}
+		if !results.verify(cancellation) {
+			base.Errorf("ownership: invalid scheduler result storage")
+			return
+		}
+		signals.verify(pkg.Funcs, handlers)
+		if intrinsic != nil {
+			verifyIntrinsicCalls(pkg, intrinsic)
+		}
+		contracts.verify(pkg)
+		effects.verifyLookups(pkg)
+		effects.indices.verify(pkg)
+		if checkLocks {
+			auditMutexes(pkg)
+		}
+		if checkAtomics {
+			auditAtomics(pkg)
+		}
+	}
+	writes := effects.check()
+	if base.Errors() == 0 && len(joinedLoans) > 0 {
+		reads := effects.sharedArguments(writes)
+		for _, fn := range checked {
+			if plans := joinedLoans[fn]; plans != nil && !verifyJoinedLoans(fn, plans, reads) {
+				reject(fn, "cannot verify the lifetime of a joined borrow")
+			}
+		}
+	}
+	if base.Errors() == 0 && base.Flag.LowerL != 0 && len(pkg.OwnershipAppends) != 0 {
+		for _, fn := range pkg.Funcs {
+			checkAppendCapacity(fn, nil)
+		}
+	}
+	base.Ctxt.Ownership = base.Errors() == 0
+	if base.Ctxt.Ownership {
+		recordSummaries(pkg, checked, writes)
+		recordKeyEffects(pkg, checked, effects.keyStores)
+		for _, fn := range checked {
+			checkLocalKeys(fn, pkg.OwnershipMaps[fn], effects.keyMoves)
+			for _, v := range pkg.OwnershipByteViews[fn] {
+				if !validByteView(fn, v, pkg.OwnershipSummaries[v.Target]) {
+					if stringBytes(v.Conv) {
+						reject(v.Conv, "byte slice parameter may mutate or retain the string bytes or observe capacity")
+					} else {
+						reject(v.Conv, "string parameter may retain borrowed bytes")
+					}
+				}
+			}
+		}
+		// Recheck provisional local facts after every body has been
+		// checked. A borrowed result cannot replace its own backing owner.
+		for _, call := range factoryCalls {
+			if !freshPointerCall(call, false) {
+				reject(call, "unverified pointer factory result")
+			}
+		}
+	}
+	if base.Errors() == 0 && len(effects.words) != 0 {
+		for _, fn := range pkg.Funcs {
+			ir.WithFunc(fn, func() { effects.expandGenericReads(fn) })
+		}
+	}
+	if base.Errors() == 0 && base.Flag.N == 0 && base.Flag.LowerL != 0 {
+		contracts.expandWords(pkg)
+	}
+}
+
+type checker struct {
+	takes        pointerTakes
+	packetSlices map[*ir.AssignStmt]packetView
+	promoted     promotedSlices
+	tables       frozenTables
+	tableLengths tableLengths
+	strings      snapshotDefs // snapshots and borrowed string results
+	tableLoans   tableLoans
+	listStorage  map[*ir.Name]*ir.AssignStmt
+	backingRoots map[*ir.Name][]*ir.Name
+	buffers      bufferLoans
+	textInputs   map[*ir.StructKeyExpr]bool // fields borrowing a caller-owned string
+	stringRoots  map[*ir.Name]*ir.Name      // storage backing each immutable view
+	ownerSlots   *ownerSlotPlan
+	factoryCalls []*ir.CallExpr
+	localBorrows map[*ir.Name]ir.OwnershipLocalBorrow
+	arrayIndices indexIntervals
+	reborrows    map[*ir.Name]loan
+	conflicts    map[*ir.Name]borrowConflict
+	joined       map[*ir.Name]*joinedLoan
+	entryLoans   []entryBinding
+	heldEntries  map[*ir.IfStmt]*entryLoan
+	borrowRoots  map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
+	stored       map[*ir.Name]*ir.OwnershipClosure
+	captureDrops map[*ir.Name]*ir.Name
+
+	completion      *ir.Name // private WaitGroup channel, signaled last
+	protocol        channelProtocol
+	rangeReceive    *ir.AssignStmt // synthetic receive of the innermost pointer drain
+	receiveGuards   map[*ir.IfStmt]receiveGuard
+	workers         workerPlan
+	shared          map[ir.Node]bool // initialized channel locals or worker formals
+	channels        map[*ir.Name]*localChannel
+	channelQueries  map[ir.Node]int64
+	deferFrameBytes int64 // fixed loop-defer storage reserved in this function
+	defers          []deferredCall
+	handlers        recoverySites
+	cancellation    cancellationProof
+	signals         unwindPlan
+	canRecover      bool
+	guardedLogic    *ir.LogicalExpr
+	termGuards      []termGuard
+	deferInit       ir.Nodes                    // initialize registration flags before any branches
+	late            map[*ir.CallExpr]int        // leading arguments read at exit
+	observed        map[*ir.Name]bool           // slots read by pending defers
+	sliceArgs       map[int]*ir.Name            // owner by argument position in the current defer
+	loopViews       map[*ir.Name]*ir.Name       // one reusable release slot per backing owner
+	savedViews      map[*ir.AssignStmt]*ir.Name // backing owner for a header live across growth
+	privateCaps     map[*ir.Name]bool           // capacity changed by source lowering
+	retainedSlices  map[*ir.Name]bool           // backing storage saved for a view or deferred argument
+	pinned          map[*ir.Name]bool           // owners needed by a pending call
+	deferredSlots   map[*ir.Name]retainedOwner  // replaceable slots and their latest deferred readers
+	deferMarks      ir.Nodes                    // activate borrowed inputs after evaluating this defer's arguments
+	deferredDrops   []*ir.Name                  // function cleanup slots discovered in the current statement
+	effects         *effects
+	contractCalls   contractCalls
+	fn              *ir.Func
+	functions       map[*ir.Func]bool
+	depth           int
+	controlDepth    int // start of the current straight-line region
+	loops           []loopScope
+	switchScope     *switchScope
+	dead            bool              // the current path terminated in return, break, or continue
+	guarded         map[*ir.Name]bool // cleanup slots that may be empty
+	slotDepth       map[*ir.Name]int  // declaration depth of moved, replaceable slots
+	nullable        ir.NameSet
+	checkedDeref    map[*ir.StarExpr]*ir.Name
+	pending         map[*ir.Name]bool           // deferred initialization candidates
+	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
+	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size
+	readGuards      map[*ir.BinaryExpr]*ir.Name
+	extents         map[*ir.Name]extent
+	extentStack     []savedExtent // bounds valid only in the current block or expression
+	resliced        map[*ir.Name]bool
+	cursors         map[*ir.Name]bool // mutable strings, true for checked suffix advances
+	advances        map[*ir.AssignStmt]int64
+	indices         []indexFact
+	limits          []sliceLimit
+	intLimits       []intLimit
+	windows         []windowBound
+	lengthOrder     []lengthPair          // stable rate*len(short) <= len(long) in the current scope
+	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or stable trip count
+	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
+	escaping        map[ir.Node]bool
+	live            map[*ir.Name]int // initialized owners and incoming exclusive borrows
+	bindings        []*ir.Name       // declarations to retire when leaving a block
+	heap            []*ir.Name       // owners to release in reverse acquisition order
+}
+
+type loopScope struct {
+	label             *types.Sym
+	carried           map[*ir.Name]carriedOwner
+	depth, firstOwner int
+	rangeRoot         *ir.Name // backing array borrowed for the entire iteration
+	defers            *rangeDefers
+}
+
+// Follow returns, sends, keys that need a stable address and the original
+// occupants of replaceable slots to their allocations. Each generation of
+// a slot uses the same cleanup convention. Check transfers separately.
+func (c *checker) planPointerStorage(stable ir.NameSet) {
+	fn := c.fn
+	c.escaping = make(map[ir.Node]bool)
+	visited := make(map[*ir.Name]bool)
+	mark := func(v ir.Node) {
+		for {
+			if arg := relaySource(v); arg != nil {
+				v = arg
+				continue
+			}
+			p, ok := v.(*ir.Name)
+			if !ok {
+				break
+			}
+			if visited[p] {
+				return
+			}
+			visited[p] = true
+			as, ok := p.Defn.(*ir.AssignStmt)
+			if !ok || as.Y == nil {
+				return
+			}
+			v = as.Y
+		}
+		if v.Op() == ir.ONEW {
+			c.escaping[v] = true
+		}
+	}
+	reserve := func(p *ir.Name) {
+		if c.deferredSlots == nil {
+			c.deferredSlots = make(map[*ir.Name]retainedOwner)
+		}
+		c.deferredSlots[p] = retainedOwner{}
+	}
+	store := func(at, x ir.Node) {
+		mark(x)
+		if p, ok := x.(*ir.Name); ok {
+			if p.Defn != at {
+				reserve(p)
+			}
+			if _, declared := c.pending[p]; declared {
+				c.pending[p] = true
+			}
+		}
+	}
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		switch n := n.(type) {
+		case *ir.ReturnStmt:
+			if len(n.Results) != 1 || !n.Results[0].Type().IsPtr() {
+				return
+			}
+			mark(n.Results[0])
+		case *ir.SendStmt:
+			if p := sentOwner(fn, n); p != nil {
+				mark(p)
+			}
+		case *ir.GoDeferStmt:
+			if n.Op() == ir.ODEFER && c.frame != nil {
+				if call, ok := n.Call.(*ir.CallExpr); ok {
+					for _, arg := range call.Args {
+						if p, ok := arg.(*ir.Name); ok && view(p.Type()) && c.frame[p] != nil {
+							// Use the same record for fixed, sized and cloned
+							// allocations, including those that never grow.
+							if c.growing == nil {
+								c.growing = make(map[*ir.Name]*ir.Name)
+							}
+							c.growing[p] = nil
+						}
+					}
+				}
+			}
+		case *ir.AssignStmt:
+			if p, ok := n.X.(*ir.Name); ok && p.Defn == n && stable.Has(p) {
+				mark(p)
+			}
+			// A slice backed by a private worker allocation has
+			// the same release obligation even if it is never sent.
+			if v := c.packetSlices[n]; v.owner != nil && v.input == nil && v.layout.factory == nil {
+				mark(v.owner)
+			}
+			// A synthetic retirement ends this slot's lifetime. It
+			// never stores another owner, so it cannot by itself
+			// require a common heap representation across stores.
+			if c.ownerSlots != nil {
+				if p := c.ownerSlots.drops[n]; p != nil {
+					// A pending argument can outlive the leaf or map
+					// entry without changing its storage class.
+					if pointer(p.Type()) {
+						reserve(p)
+					}
+					return
+				}
+			}
+			// A selected loan cannot turn its source into a heap owner.
+			if p, ok := n.X.(*ir.Name); ok && c.joined[p] != nil {
+				return
+			}
+			if n.Y == nil && len(n.Init()) == 1 {
+				if p, ok := n.X.(*ir.Name); ok && p.Type() != nil && pointer(p.Type()) {
+					if c.pending == nil {
+						c.pending = make(map[*ir.Name]bool)
+					}
+					c.pending[p] = false
+				}
+			}
+			if idx, ok := n.X.(*ir.IndexExpr); ok && pointer(idx.Type()) &&
+				(idx.Op() == ir.OINDEXMAP || idx.Op() == ir.OINDEX && pointerSlice(idx.X.Type()) && !reusePointerElement(idx)) {
+				mark(n.Y)
+			}
+			if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND && len(call.Args) > 1 && !call.IsDDD && pointerSlice(call.Type()) {
+				for _, arg := range call.Args[1:] {
+					mark(arg)
+				}
+			}
+			if p := replacementSlot(n); p != nil {
+				store(n, p)
+				mark(n.Y)
+			}
+		case *ir.AssignListStmt:
+			if pointerAssignment(n) {
+				for i, dst := range n.Lhs {
+					if !pointer(dst.Type()) {
+						continue
+					}
+					store(n, dst)
+					mark(n.Rhs[i])
+				}
+			}
+		}
+	})
+}
+
+func heapNew(v ir.Node) ir.Node {
+	t := v.Type().Elem()
+	return typecheck.Call(v.Pos(), typecheck.LookupRuntime("ownershipAlloc", t), []ir.Node{ir.NewUintptr(v.Pos(), t.Size())}, false)
+}
+
+func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
+	p, ok := n.X.(*ir.Name)
+	if ok && allowOwner && c.bindRow(p, n) {
+		return n
+	}
+	if l, ok := c.reborrows[p]; ok && p.Defn == n && allowOwner {
+		if pointerSlice(l.root.Type()) && c.rangeBorrows(l.root) {
+			reject(n, "indexed borrow overlaps a live range value")
+			return n
+		}
+		if c.borrow(n.Y) != l {
+			reject(n, "cannot establish the source of this pointer borrow")
+			return n
+		}
+		c.borrowRoots[p] = l.root
+		c.bindings = append(c.bindings, p)
+		return n
+	}
+	if b, found := c.localBorrows[p]; found && b.Def == n {
+		if !allowOwner {
+			reject(n, "local pointer borrow requires a lexical binding")
+			return n
+		}
+		if !c.validLocalBinding(n.Y, b) {
+			reject(n, "local pointer borrow requires a stable field or array element")
+			return n
+		}
+		c.borrowRoots[p] = b.Root
+		c.bindings = append(c.bindings, p)
+		return n
+	}
+	source := n.Y
+	if arg := relaySource(n.Y); arg != nil {
+		if root, ok := arg.(*ir.Name); ok && c.frame[root] != nil && movedPointer(n) != root {
+			reject(n, "cannot transfer or reassign an owner in a fixed allocation frame")
+			return n
+		}
+		if !ok || len(n.Y.Init()) != 0 {
+			reject(n, "pointer relay requires a named owner destination")
+			return n
+		}
+		c.call(n.Y.(*ir.CallExpr), false)
+		source = arg
+		if arg == p && p.Class == ir.PAUTO && p.Curfn == c.fn && c.live[p] > 0 {
+			return n // the call executes, but the owner and its drop do not move
+		}
+	}
+	if !allowOwner || !ok || p.Class != ir.PAUTO || p.Defn != n || n.Y == nil || !pointer(p.Type()) {
+		reject(n, "pointer binding requires a fresh owner")
+		return n
+	}
+	if prev, ok := source.(*ir.Name); ok {
+		if c.frame[prev] != nil && (c.frame[p] != n || c.live[prev] != c.depth || p.Addrtaken()) {
+			reject(n, "cannot transfer or reassign an owner in a fixed allocation frame")
+			return n
+		}
+		depth, i, ok := c.move(n, prev)
+		if !ok {
+			return n
+		}
+		c.declare(p)
+		if i < 0 {
+			return n // stack storage needs no cleanup
+		}
+		if depth == c.depth && c.slotDepth[prev] == 0 {
+			c.heap[i] = p
+			if slot := c.captureDrops[prev]; slot != nil {
+				clear := ir.NewAssignStmt(n.Pos(), slot, ir.NewNilExpr(n.Pos(), prev.Type()))
+				return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), ir.Nodes{n, clear}))
+			}
+			return n
+		}
+		// Keep the old slot for paths that bypass this move and
+		// for any later replacement, even within the same scope.
+		// Its pointer doubles as the drop flag. The new owner is released
+		// at the end of its scope unless it too is moved or returned.
+		c.guardDrop(prev)
+		c.heap = append(c.heap, p)
+		clear := ir.NewAssignStmt(n.Pos(), c.dropSlot(prev), ir.NewNilExpr(n.Pos(), prev.Type()))
+		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), ir.Nodes{n, clear}))
+	}
+	if !c.acquire(n.Y, c.escaping[n.Y]) {
+		if conflict := c.conflicts[p]; conflict.at != nil {
+			reject(conflict.at, "access to "+conflict.root.Sym().Name+" conflicts with live borrow "+p.Sym().Name+" declared at "+base.FmtPos(n.Pos()))
+			c.conflicts[p] = borrowConflict{}
+			return n
+		}
+		reject(n, "pointer binding requires a fresh owner")
+		return n
+	}
+	if c.escaping[n.Y] {
+		n.Y = heapNew(n.Y)
+	}
+	var result ir.Node = n
+	if n.Y.Op() == ir.OCALLFUNC {
+		if c.signals.owner(directTarget(n.Y)) {
+			if c.frame != nil {
+				reject(n, "cannot unwind into a fixed allocation frame")
+				return n
+			}
+			result = c.guardAcquisition(n, nil)
+		}
+		if c.frame != nil {
+			call := n.Y.(*ir.CallExpr)
+			if c.frame[p] != n || p.Addrtaken() || !framePointer(call, true) {
+				reject(n, "pointer ownership in a fixed allocation frame requires a stable allocation or a fresh factory with scalar arguments")
+				return n
+			}
+			recordFrameCall(c.fn, p, call, nil)
+		}
+		c.heap = append(c.heap, p)
+	}
+	c.declare(p)
+	return result
+}
+
+// move removes a name from the set of usable owners. Its destination
+// determines what happens to the corresponding lexical drop slot.
+func (c *checker) move(at ir.Node, p *ir.Name) (depth, slot int, ok bool) {
+	if c.pinned[p] || c.observed[p] {
+		reject(at, "cannot move an owner borrowed by defer")
+		return 0, -1, false
+	}
+	depth = c.live[p]
+	if depth <= 0 {
+		reject(at, "cannot move a borrow or a moved owner")
+		return 0, -1, false
+	}
+	slot = slices.Index(c.heap, p)
+	if len(c.loops) != 0 && depth <= c.loops[len(c.loops)-1].depth && !c.carry(p, depth, slot) {
+		reject(at, "cannot move an enclosing owner across a loop backedge")
+		return 0, -1, false
+	}
+	// Keep the declaration depth for a later store. Only a live
+	// cleanup obligation with an empty-slot guard allows reuse.
+	if _, replaceable := c.deferredSlots[p]; replaceable && slot >= 0 && c.frame == nil && c.independentSlot(p) {
+		if c.slotDepth == nil {
+			c.slotDepth = make(map[*ir.Name]int)
+		}
+		c.slotDepth[p] = depth
+	}
+	if c.effects != nil && len(typecheck.Target.OwnershipMaps[c.fn]) != 0 && p.Type().IsPtr() {
+		c.effects.keyMoves.Add(p)
+	}
+	delete(c.live, p)
+	return depth, slot, true
+}
+
+func (c *checker) guardDrop(p *ir.Name) {
+	if c.guarded == nil {
+		c.guarded = make(map[*ir.Name]bool)
+	}
+	c.guarded[p] = true
+}
+
+func (c *checker) declare(p *ir.Name) {
+	c.live[p] = c.depth
+	c.bindings = append(c.bindings, p)
+}
+
+// A literal new that stays in the function uses Go's normal stack placement.
+// Returning or sending that owner requires storage from the ownership allocator.
+func (c *checker) acquire(v ir.Node, heap bool) bool {
+	if !pointer(v.Type()) || len(v.Init()) != 0 {
+		return false
+	}
+	switch v.Op() {
+	case ir.ONEW:
+		if heap && !validOwnedBytes(v.Type().Elem().Size()) {
+			if v.Type().Elem().Size() == 0 {
+				reject(v, "zero-sized heap ownership is unsupported")
+			} else {
+				reject(v, "allocation exceeds the ownership runtime size limit")
+			}
+			return false
+		}
+		return true
+	case ir.OCALLFUNC:
+		if relaySource(v) != nil || fieldGetter(v) != nil {
+			return false // an alias never establishes a fresh allocation
+		}
+		c.call(v.(*ir.CallExpr), false)
+		return true
+	}
+	return false
+}

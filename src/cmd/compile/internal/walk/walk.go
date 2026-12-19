@@ -10,6 +10,7 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/rttype"
 	"cmd/compile/internal/ssagen"
 	"cmd/compile/internal/typecheck"
@@ -22,6 +23,30 @@ const tmpstringbufsize = 32
 
 func Walk(fn *ir.Func) {
 	ir.CurFunc = fn
+	if base.Flag.Ownership {
+		if plan, ok := typecheck.Target.OwnershipEpilogues[fn]; ok {
+			ownership.LowerReturns(fn, plan)
+		}
+		if plans := typecheck.Target.OwnershipClosures[fn]; len(plans) != 0 && !lowerStoredClosures(fn, plans) {
+			return
+		}
+		if views := typecheck.Target.OwnershipByteViews[fn]; len(views) != 0 && !ownership.LowerByteViews(fn, views) {
+			return
+		}
+		// order can replace a literal by the runtime key representation.
+		// Check the original key before that conversion. The lookup and
+		// its table must still match when lowerLocalMaps consumes the pin.
+		for idx, pin := range typecheck.Target.OwnershipMapPins[fn] {
+			if idx.Index != pin.Key || idx.X != pin.Table || idx.Assigned || idx.Op() != ir.OINDEXMAP {
+				base.ErrorfAt(idx.Pos(), 0, "ownership: changed stable map lookup before ordering")
+				return
+			}
+		}
+		if rt := survivingMapRType(fn); rt != nil {
+			base.ErrorfAt(rt.Pos(), 0, "ownership: unsupported use of a scalar map type descriptor")
+			return
+		}
+	}
 
 	// Build pre-walk analysis caches with a single AST traversal.
 	// (At some point, it might be worthwhile to have a walkState structure
@@ -33,6 +58,18 @@ func Walk(fn *ir.Func) {
 	order(fn)
 	if base.Errors() > errorsBefore {
 		return
+	}
+
+	if base.Flag.Ownership {
+		if len(typecheck.Target.OwnershipByteStrings) != 0 {
+			ownership.FreezeByteStrings(fn)
+		}
+		if names := typecheck.Target.OwnershipMaps[fn]; len(names) != 0 {
+			lowerLocalMaps(fn, names)
+			if base.Errors() > errorsBefore {
+				return
+			}
+		}
 	}
 
 	if base.Flag.W != 0 {

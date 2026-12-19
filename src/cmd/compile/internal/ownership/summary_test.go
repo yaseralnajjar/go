@@ -1,0 +1,529 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"bytes"
+	"encoding/binary"
+	"strings"
+	"testing"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
+	"cmd/internal/src"
+)
+
+func trailer(arity int, result uint64, mask []byte) string {
+	data := append([]byte(summaryMagic), objabi.OwnershipVersion)
+	data = binary.AppendUvarint(data, uint64(arity))
+	data = binary.AppendUvarint(data, result)
+	return string(append(data, mask...))
+}
+
+// Helpers appended during lowering have no entry in the write-effect graph.
+// Absence of a write is evidence for a checked body only.
+func TestSummaryCheckedBodies(t *testing.T) {
+	frame := types.NewPtr(types.NewStruct(nil))
+	makeFunc := func(name string) *ir.Func {
+		param := types.NewField(src.NoXPos, &types.Sym{Name: "frame", Pkg: types.LocalPkg}, frame)
+		fn := ir.NewFunc(src.NoXPos, src.NoXPos, &types.Sym{Name: name, Pkg: types.LocalPkg}, types.NewSignature(nil, []*types.Field{param}, nil))
+		fn.DeclareParams(true)
+		fn.Body = ir.Nodes{ir.NewReturnStmt(src.NoXPos, nil)}
+		return fn
+	}
+	reader, writer, drain := makeFunc("read"), makeFunc("write"), makeFunc(".ownershipDefer2")
+	checked := []*ir.Func{reader, writer}
+	pkg := &ir.Package{Funcs: append(checked, drain)}
+	recordSummaries(pkg, checked, map[*ir.Name]bool{writer.Dcl[0]: true})
+	if len(pkg.OwnershipSummaries) != 2 || !readsParam(pkg.OwnershipSummaries[reader].ReadOnly, 0) || readsParam(pkg.OwnershipSummaries[writer].ReadOnly, 0) {
+		t.Fatalf("want a read-only summary for the checked reader alone")
+	}
+}
+
+func TestSummary(t *testing.T) {
+	prefix := summaryMagic + string([]byte{objabi.OwnershipVersion})
+	for _, arity := range []int{1, 7, 8, 9, 16, 17, 127, 128, 129} {
+		mask := make([]byte, (arity+7)/8)
+		mask[0] = 1
+		mask[(arity-1)/8] |= 1 << ((arity - 1) % 8)
+		wire := trailer(arity, 0, mask)
+		fact, err := readSummary(strings.NewReader(wire), arity)
+		if err != nil || fact == nil {
+			t.Fatalf("missing summary for arity %d: %v", arity, err)
+		}
+		bits := fact.ReadOnly
+		if err != nil || !bytes.Equal(bits, mask) || !readsParam(bits, 0) || !readsParam(bits, arity-1) || readsParam(bits, arity) {
+			t.Errorf("arity %d: got %x, %v", arity, bits, err)
+		}
+		for i := range len(wire) {
+			got, err := readSummary(strings.NewReader(wire[:i]), arity)
+			if got != nil || i >= len(summaryMagic) && err == nil {
+				t.Errorf("arity %d truncated to %d: got %v, %v", arity, i, got, err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		arity int
+		tag   uint64
+		mask  []byte
+	}{
+		{0, 0, nil}, {0, freshResult, nil}, {1, 0, []byte{0}}, {2, firstParamResult + 1, []byte{0}},
+	} {
+		fact, err := readSummary(strings.NewReader(trailer(tc.arity, tc.tag, tc.mask)), tc.arity)
+		if err != nil || fact == nil || fact.Result != tc.tag || !bytes.Equal(fact.ReadOnly, tc.mask) {
+			t.Errorf("arity %d tag %d: %v, %v", tc.arity, tc.tag, fact, err)
+		}
+	}
+	for _, wire := range []string{
+		trailer(0, 0, nil), trailer(1, 0, nil), trailer(2, 0, []byte{1}), trailer(1, 0, []byte{2}), trailer(1, 0, []byte{1, 0}),
+		trailer(1, firstParamResult+1, []byte{0}), prefix + "\x81\x00\x00\x01", prefix + "\x01\x80\x00\x01",
+		prefix + strings.Repeat("\xff", 10),
+	} {
+		if got, err := readSummary(strings.NewReader(wire), 1); got != nil || err == nil {
+			t.Errorf("invalid %x: got %v, %v", wire, got, err)
+		}
+	}
+	for _, wire := range []string{"", "other", summaryMagic + "\x03\x01\xff"} {
+		if got, err := readSummary(strings.NewReader(wire), 1); got != nil || err != nil {
+			t.Errorf("unknown %x: got %v, %v", wire, got, err)
+		}
+	}
+}
+
+// A scalar/void tag cannot certify an owning slice or one part of a tuple.
+func TestUnsupportedSummaryResults(t *testing.T) {
+	pos := src.NoXPos
+	plain := types.NewStruct(nil)
+	field := func(typ *types.Type) *types.Field { return types.NewField(pos, nil, typ) }
+	for _, results := range [][]*types.Field{
+		{field(types.NewSlice(plain))},
+		{field(types.NewPtr(plain)), field(plain)},
+	} {
+		fn := ir.NewFunc(pos, pos, &types.Sym{Name: "F", Pkg: types.LocalPkg}, types.NewSignature(nil, nil, results))
+		wire := strings.NewReader(trailer(0, 0, nil))
+		if err := ReadSummary(wire, fn); err == nil || err.Error() != "result kind does not match signature" {
+			t.Fatalf("unexpected summary validation: %v", err)
+		}
+	}
+}
+
+func TestFixedSliceSummarySize(t *testing.T) {
+	initReleaseTestTypes()
+	for width := uint64(1); width <= 129; width++ {
+		const maxBytes = 1 << 48
+		limit := maxBytes / width
+		for _, capacity := range []uint64{0, 1, limit, limit + 1, ^uint64(0)} {
+			payload := binary.AppendUvarint(nil, capacity)
+			payload = binary.AppendUvarint(payload, width)
+			payload = binary.AppendUvarint(payload, capacity)
+			wire := trailer(0, fixedSliceResult, payload)
+			fact, err := readSummary(strings.NewReader(wire), 0)
+			if width > 128 || capacity == 0 || capacity > limit {
+				if err == nil || fact != nil {
+					t.Errorf("accepted %d elements of width %d", capacity, width)
+				}
+				continue
+			}
+			if err != nil || fact == nil || fact.SliceCap != capacity || fact.SliceLen != capacity || fact.ElemBytes != width {
+				t.Errorf("capacity %d, width %d: got %v, %v", capacity, width, fact, err)
+			}
+		}
+	}
+}
+
+func TestFixedSliceSummaryResultType(t *testing.T) {
+	initReleaseTestTypes()
+	word := types.Types[types.TINT64]
+	for _, typ := range []*types.Type{word, types.NewPtr(word)} {
+		result := types.NewField(src.NoXPos, nil, typ)
+		fn := ir.NewFunc(src.NoXPos, src.NoXPos, &types.Sym{Name: "F", Pkg: types.LocalPkg}, types.NewSignature(nil, nil, []*types.Field{result}))
+		if err := ReadSummary(strings.NewReader(trailer(0, fixedSliceResult, []byte{1, 8, 0})), fn); err == nil || err.Error() != "result kind does not match signature" {
+			t.Errorf("fixed slice record with result %v: %v", typ, err)
+		}
+	}
+}
+
+func FuzzReadSummary(f *testing.F) {
+	initReleaseTestTypes()
+	f.Add(uint16(1), trailer(1, 0, []byte{1}))
+	f.Add(uint16(1), trailer(1, fieldResult, []byte{8, 0}))
+	f.Add(uint16(1), trailer(1, rowResult, []byte{1}))
+	f.Add(uint16(8), trailer(8, 1, []byte{0xff}))
+	f.Add(uint16(9), trailer(9, firstParamResult, []byte{0, 1}))
+	f.Add(uint16(0), trailer(0, fixedRecordResult, []byte{1, 4, 8, 2}))
+	f.Add(uint16(0), trailer(0, fixedSliceResult, []byte{4, 8, 2}))
+	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0, 0}))
+	f.Add(uint16(1), trailer(1, lengthViewResult, []byte{0}))
+	f.Add(uint16(1), trailer(1, writeLengthViewResult, []byte{0}))
+	f.Add(uint16(2), trailer(2, writeViewResult, []byte{2}))
+	f.Add(uint16(2), trailer(2, dynamicViewResult, []byte{2}))
+	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
+	f.Add(uint16(2), trailer(2, stringViewResult, []byte{2}))
+	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
+	f.Add(uint16(2), trailer(2, comparisonResult, []byte{0}))
+	f.Add(uint16(0), summaryMagic)
+	f.Add(uint16(1), trailer(1, staticErrorResult, []byte{0}))
+	f.Add(uint16(0), trailer(0, fallibleValuesResult, nil))
+	f.Add(uint16(1), trailer(1, fallibleOwnerResult, []byte{0}))
+	f.Add(uint16(2), trailer(2, productStringResult, []byte{1, 0, 0}))
+	f.Add(uint16(2), trailer(2, rangeStringResult, []byte{1, 2, 36, 0}))
+	f.Add(uint16(2), trailer(2, elementsResult, []byte{3}))
+	f.Add(uint16(2), trailer(2, elementsStringResult, []byte{3}))
+	f.Add(uint16(2), trailer(2, strideResult, []byte{2, 2}))
+	f.Add(uint16(2), trailer(2, appendWriterResult, []byte{4, 0}))
+	f.Add(uint16(4), trailer(4, rangeWriterResult, []byte{3, 2, 36, 65, 0}))
+	f.Add(uint16(2), trailer(2, rangeWriterResult, []byte{1, 2, 36, 65, 0}))
+	f.Add(uint16(1), trailer(1, prefixOwnerResult, []byte{6, 0, 1}))
+	f.Add(uint16(1), trailer(1, prefixResult, []byte{4, littleEndian, 1}))
+	f.Fuzz(func(t *testing.T, count uint16, data string) {
+		fact, err := readSummary(strings.NewReader(data), int(count))
+		if fact == nil {
+			return
+		}
+		tail := fact.ReadOnly
+		if fact.Result == fieldResult {
+			tail = append(binary.AppendUvarint(nil, fact.FieldOffset), tail...)
+		}
+		if fact.Result == viewResult && !fact.View.Dynamic {
+			tail = append(appendView(nil, fact.View), tail...)
+		}
+		if fact.Result == fixedSliceResult {
+			tail = binary.AppendUvarint(nil, fact.SliceCap)
+			tail = binary.AppendUvarint(tail, fact.ElemBytes)
+			tail = binary.AppendUvarint(tail, fact.SliceLen)
+			tail = append(tail, fact.ReadOnly...)
+		}
+		tag := fact.Result
+		if fact.WritesView {
+			tag = writeViewResult
+			if fact.View.SameLength {
+				tag = writeLengthViewResult
+			}
+		} else if fact.View.SameLength {
+			tag = lengthViewResult
+		} else if fact.View.Dynamic {
+			tag = dynamicViewResult
+		}
+		if fact.SliceField != 0 {
+			tag = fixedRecordResult
+			tail = append(binary.AppendUvarint(nil, fact.SliceField), tail...)
+		}
+		if fact.ErrorResult {
+			tag = staticErrorResult
+		} else if fact.Unwinds && fact.Result == 0 {
+			tag = fallibleValuesResult
+		} else if fact.Unwinds {
+			tag = fallibleOwnerResult
+		}
+		if fact.IntRange != nil && !fact.AppendWriter {
+			if r := fact.IntRange; r.Length != 0 {
+				tag = productStringResult
+				pair := binary.AppendUvarint(nil, uint64(r.Param))
+				pair = binary.AppendUvarint(pair, uint64(r.Length-1))
+				tail = append(pair, tail...)
+			} else {
+				tag = rangeStringResult
+				tail = append(appendRange(nil, fact.IntRange), tail...)
+			}
+		}
+		if fact.ElementsOnly {
+			tag = elementsResult
+			if fact.Result == freshResult {
+				tag = elementsStringResult
+			}
+		} else if fact.Stride != 0 {
+			tag = strideResult
+			tail = append(binary.AppendUvarint(nil, fact.Stride), tail...)
+		} else if fact.AppendWriter {
+			tag = appendWriterResult
+			tail = append(binary.AppendUvarint(nil, fact.MinLength), tail...)
+			if fact.IntRange != nil {
+				tag = rangeWriterResult
+				tail = append(appendRange(nil, fact.IntRange), tail...)
+			}
+		} else if fact.MinLength != 0 {
+			tag = prefixResult
+			if fact.Result == freshResult {
+				tag = prefixOwnerResult
+			}
+			tail = append(binary.AppendUvarint(nil, fact.MinLength), append([]byte{fact.WordOrder}, tail...)...)
+		}
+		tail = appendKeySummary(tail, fact.RetainedKeys)
+		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || trailer(int(count), tag, tail) != data {
+			t.Fatalf("noncanonical result for %d formals: %v, %v", count, fact, err)
+		}
+	})
+}
+
+func TestFreshPointerSummarySize(t *testing.T) {
+	initReleaseTestTypes()
+	byteType := types.Types[types.TUINT8]
+	for _, size := range []int64{0, 1, maxOwnedBytes, maxOwnedBytes + 1} {
+		ptr := types.NewPtr(types.NewArray(byteType, size))
+		result := types.NewField(src.NoXPos, nil, ptr)
+		fn := ir.NewFunc(src.NoXPos, src.NoXPos, &types.Sym{Name: "F", Pkg: types.LocalPkg}, types.NewSignature(nil, nil, []*types.Field{result}))
+		if valid := freshPointerType(fn.Type()); valid != (size > 0 && size <= maxOwnedBytes) {
+			t.Fatalf("fresh pointer to %d bytes: valid=%t", size, valid)
+		}
+		if !validOwnedBytes(size) {
+			err := ReadSummary(strings.NewReader(trailer(0, freshResult, nil)), fn)
+			if err == nil || err.Error() != "result kind does not match signature" {
+				t.Errorf("fresh pointer to %d bytes: %v", size, err)
+			}
+		}
+	}
+}
+
+func TestViewSummary(t *testing.T) {
+	for _, tc := range []struct {
+		v  ir.OwnershipView
+		ok bool
+	}{
+		{ir.OwnershipView{Low: 0, High: -1, Max: -1}, true},
+		{ir.OwnershipView{Low: 7, High: 7, Max: 8}, true},
+		{ir.OwnershipView{Low: 7, High: 8, Max: -1}, true},
+		{ir.OwnershipView{Low: 1, High: 0, Max: 1}, false},
+		{ir.OwnershipView{Low: 0, High: 1, Max: 0}, false},
+		{ir.OwnershipView{Low: 0, High: -1, Max: 0}, false},
+		{ir.OwnershipView{Low: 0, High: 1, Max: maxOwnedBytes + 1}, false},
+		{ir.OwnershipView{Low: -1, High: 0, Max: 0}, false},
+		{ir.OwnershipView{Low: 0, High: -2, Max: 0}, false},
+	} {
+		body := append(appendView(nil, tc.v), 0)
+		for _, arity := range []int{0, 1, 2} {
+			wire := trailer(arity, viewResult, body)
+			fact, err := readSummary(strings.NewReader(wire), arity)
+			if tc.ok && arity == 1 {
+				if err != nil || fact == nil || fact.View != tc.v {
+					t.Fatalf("view %v: got %v, %v", tc.v, fact, err)
+				}
+			} else if err == nil || fact != nil {
+				t.Fatalf("accepted view %v with %d parameters", tc.v, arity)
+			}
+		}
+	}
+}
+
+func TestStringResultSummaryReject(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	str := types.Types[types.TSTRING]
+	sym := func(name string) *types.Sym { return &types.Sym{Name: name, Pkg: types.LocalPkg} }
+	f := func(name string, t *types.Type) *types.Field { return types.NewField(pos, sym(name), t) }
+	x, y, out := f("x", str), f("y", str), types.NewField(pos, nil, str)
+	for _, tc := range []struct {
+		name   string
+		params []*types.Field
+		result *types.Field
+		tag    uint64
+		mask   byte
+	}{
+		{"message read only", []*types.Field{x}, f("r", types.ErrorType), messageResult, 1},
+		{"message wrong output", []*types.Field{x}, out, messageResult, 0},
+		{"message extra parameter", []*types.Field{x, y}, f("r", types.ErrorType), messageResult, 0},
+		{"message wrong storage", []*types.Field{f("x", types.Types[types.TINT])}, f("r", types.ErrorType), messageResult, 0},
+		{"message blank", []*types.Field{f("_", str)}, f("r", types.ErrorType), messageResult, 0},
+		{"view returns read only parameter", []*types.Field{x, y}, out, stringViewResult, 1},
+		{"view missing source", []*types.Field{f("_", str)}, out, stringViewResult, 0},
+		{"view wrong source", []*types.Field{f("i", types.Types[types.TINT])}, out, stringViewResult, 0},
+		{"view named result", []*types.Field{x}, f("r", str), stringViewResult, 0},
+		{"list retained input marked read only", []*types.Field{x}, types.NewField(pos, nil, types.NewSlice(str)), freshResult, 1},
+		{"list missing source", []*types.Field{f("x", types.Types[types.TINT])}, types.NewField(pos, nil, types.NewSlice(str)), freshResult, 0},
+		{"list named result", []*types.Field{x}, f("a", types.NewSlice(str)), freshResult, 0},
+		{"list no slice", []*types.Field{x}, out, elementsStringResult, 1},
+		{"list writes", []*types.Field{f("a", types.NewSlice(str))}, out, elementsStringResult, 0},
+		{"list wrong result", []*types.Field{f("a", types.NewSlice(str))}, types.NewField(pos, nil, types.Types[types.TINT]), elementsStringResult, 1},
+		{"named fresh", []*types.Field{x}, f("r", str), freshResult, 0},
+		{"named relay", []*types.Field{x}, f("r", str), firstParamResult, 0},
+		{"ambiguous relay", []*types.Field{x, y}, out, firstParamResult, 0},
+		{"read only relay", []*types.Field{x}, out, firstParamResult, 1},
+		{"different types", []*types.Field{f("x", types.Types[types.TINT])}, out, firstParamResult, 0},
+		{"blank", []*types.Field{f("_", str)}, out, firstParamResult, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, sym("F"), types.NewSignature(nil, tc.params, []*types.Field{tc.result}))
+			wire := trailer(len(tc.params), tc.tag, []byte{tc.mask})
+			if err := ReadSummary(strings.NewReader(wire), fn); err == nil {
+				t.Fatal("accepted inconsistent string result")
+			}
+		})
+	}
+}
+
+func TestInvalidCloneSummary(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	buf := types.NewSlice(word)
+	ptrs := types.NewSlice(types.NewPtr(word))
+	for _, tc := range []struct {
+		name    string
+		in, out *types.Type
+		mask    byte
+	}{
+		{"mutable", buf, buf, 0},
+		{"different elements", buf, types.NewSlice(types.Types[types.TUINT8]), 1},
+		{"pointers", ptrs, ptrs, 1},
+		{"not a slice", word, buf, 1},
+	} {
+		in := types.NewField(pos, types.LocalPkg.Lookup("source"), tc.in)
+		out := types.NewField(pos, nil, tc.out)
+		sig := types.NewSignature(nil, []*types.Field{in}, []*types.Field{out})
+		fn := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("Clone"), sig)
+		wire := trailer(1, freshResult, []byte{tc.mask})
+		if err := ReadSummary(strings.NewReader(wire), fn); err == nil || err.Error() != "result kind does not match signature" {
+			t.Errorf("%s: unexpected summary validation: %v", tc.name, err)
+		}
+	}
+}
+
+func TestRejectFallibleSummary(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	ptr := types.NewPtr(word)
+	for _, tc := range []struct {
+		name     string
+		arg, out *types.Type
+		named    bool
+	}{
+		{"unexported", word, ptr, false},
+		{"NamedResult", word, ptr, true},
+		{"Scalar", word, word, false},
+		{"FreshString", word, types.Types[types.TSTRING], false},
+		{"Alias", ptr, ptr, false},
+		{"ZeroSized", word, types.NewPtr(types.NewArray(word, 0)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := types.NewPkg("test/factory", "factory")
+			arg := types.NewField(pos, pkg.Lookup("arg"), tc.arg)
+			var result *types.Sym
+			if tc.named {
+				result = pkg.Lookup("result")
+			}
+			out := types.NewField(pos, result, tc.out)
+			fn := ir.NewFunc(pos, pos, pkg.Lookup(tc.name), types.NewSignature(nil, []*types.Field{arg}, []*types.Field{out}))
+			wire := trailer(1, fallibleOwnerResult, []byte{0})
+			if err := ReadSummary(strings.NewReader(wire), fn); err == nil {
+				t.Fatal("accepted incompatible failure effect")
+			}
+		})
+	}
+}
+
+func TestRejectFailureValuesSummary(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	for _, tc := range []struct {
+		name string
+		out  *types.Type
+		mask byte
+	}{
+		{"private", word, 0},
+		{"Pointer", types.NewPtr(word), 0},
+		{"String", types.Types[types.TSTRING], 0},
+		{"Array", types.NewArray(word, 17), 0},
+		{"ScalarMask", word, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := types.NewPkg("test/values", "values")
+			arg := types.NewField(pos, pkg.Lookup("n"), word)
+			out := types.NewField(pos, nil, tc.out)
+			fn := ir.NewFunc(pos, pos, pkg.Lookup(tc.name), types.NewSignature(nil, []*types.Field{arg}, []*types.Field{out}))
+			wire := trailer(1, fallibleValuesResult, []byte{tc.mask})
+			if err := ReadSummary(strings.NewReader(wire), fn); err == nil {
+				t.Fatal("accepted incompatible result or loan")
+			}
+		})
+	}
+}
+
+func TestSplitSummary(t *testing.T) {
+	old := typecheck.Target
+	typecheck.Target = new(ir.Package)
+	defer func() { typecheck.Target = old }()
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	sym := func(name string) *types.Sym { return &types.Sym{Name: name, Pkg: types.LocalPkg} }
+	text := types.NewField(pos, nil, types.Types[types.TSTRING])
+	status := types.NewField(pos, nil, types.Types[types.TBOOL])
+	named := types.NewField(pos, sym("part"), text.Type)
+	params := []*types.Field{types.NewField(pos, sym("s"), text.Type), types.NewField(pos, sym("sep"), text.Type)}
+	for _, tc := range []struct {
+		name    string
+		results []*types.Field
+		mask    byte
+		valid   bool
+	}{
+		{"prefix", []*types.Field{text, status}, 2, true},
+		{"split", []*types.Field{text, text, status}, 2, true},
+		{"claimed independent", []*types.Field{text, text, status}, 3, false},
+		{"wrong source", []*types.Field{status, text, status}, 2, false},
+		{"missing status", []*types.Field{text, text}, 2, false},
+		{"extra status", []*types.Field{text, status, status}, 2, false},
+		{"extra result", []*types.Field{text, text, text, status}, 2, false},
+		{"named", []*types.Field{text, named, status}, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, sym("Split"), types.NewSignature(nil, params, tc.results))
+			wire := trailer(len(params), stringViewResult, []byte{tc.mask})
+			if err := ReadSummary(strings.NewReader(wire), fn); (err == nil) != tc.valid {
+				t.Fatalf("valid=%t: %v", tc.valid, err)
+			}
+		})
+	}
+}
+
+// Specializing a callback can introduce extra borrowed parameters. A
+// returned substring still borrows exactly the first string, and no
+// capture may change the archive's retention mask for that source.
+func FuzzStringViewSummary(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("stringview.summary", "summary")
+	str, integer := types.Types[types.TSTRING], types.Types[types.TINT]
+	ptr := types.NewPtr(integer)
+	kinds := []*types.Type{str, ptr, types.NewSlice(integer), integer, types.NewSlice(str), types.NewPtr(ptr), types.NewMap(integer, integer), types.NewSlice(ptr)}
+	for i := range kinds {
+		for mask := range 4 {
+			f.Add(byte(i), byte(mask), byte(0))
+		}
+	}
+	f.Fuzz(func(t *testing.T, kind, mask, flags byte) {
+		old := typecheck.Target
+		typecheck.Target = new(ir.Package)
+		defer func() { typecheck.Target = old }()
+		first := types.NewField(pos, pkg.Lookup("s"), str)
+		second := types.NewField(pos, pkg.Lookup("capture"), kinds[kind&7])
+		result := types.NewField(pos, nil, str)
+		if flags&1 != 0 {
+			first.Sym = pkg.Lookup("_")
+		}
+		if flags&2 != 0 {
+			second.Sym = nil
+		}
+		if flags&4 != 0 {
+			result.Sym = pkg.Lookup("out")
+		}
+		if flags&8 != 0 {
+			first.Type = integer
+		}
+		if flags&16 != 0 {
+			result.Type = integer
+		}
+		sig := types.NewSignature(nil, []*types.Field{first, second}, []*types.Field{result})
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Trim"), sig)
+		wire := trailer(2, stringViewResult, []byte{mask})
+		err := ReadSummary(strings.NewReader(wire), fn)
+		fact, saved := typecheck.Target.OwnershipSummaries[fn]
+		want := flags&29 == 0 && kind&7 <= 3 && (mask == 0 || mask == 2 && flags&2 == 0 && kind&7 < 3)
+		if saved != want || (err == nil) != want || saved && (fact.Result != stringViewResult || !bytes.Equal(fact.ReadOnly, []byte{mask})) {
+			t.Fatalf("kind %d mask %d flags %d: saved=%v, want %v: %v", kind, mask, flags, saved, want, err)
+		}
+	})
+}

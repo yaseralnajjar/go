@@ -1,0 +1,164 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"internal/testenv"
+	"strings"
+	"testing"
+)
+
+const waitGroupSource = `package main
+import "sync"
+import "sync/atomic"
+var count atomic.Int64
+func add() { count.Add(42) }
+func main() {
+	var wg sync.WaitGroup
+`
+
+func TestWaitGroup(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"scalar result", `var n int; wg.Go(func(){n=42});wg.Wait();count.Store(int64(n))`},
+		{"scalar call", `n:=0;wg.Add(1);go func(){defer wg.Done();n=int(count.Load()+42)}();wg.Wait();count.Store(int64(n))`},
+		{"array result", `var a [7]int;for i:=range 7{wg.Go(func(){a[i]=2*i})};wg.Wait();for i:=range 7{count.Add(int64(a[i]))}`},
+		{"slice result", `a:=make([]int64,7);wg.Add(7);for i:=range 7{go func(){defer wg.Done();a[i]=2*int64(i)}()};wg.Wait();for i:=range 7{count.Add(a[i])}`},
+		{"named mixed", `wg.Go(add);wg.Go(func(){count.Add(0)});wg.Wait()`},
+		{"boolean result", `a:=make([]bool,64);for i:=range 64{wg.Go(func(){a[i]=i<42})};wg.Wait();for i:=range 64{if a[i]{count.Add(1)}}`},
+		{"floating point", `var a [3]float64;for i:=range 3{wg.Go(func(){a[i]=float64(14*i)})};wg.Wait();for i:=range 3{count.Add(int64(a[i]))}`},
+		{"empty", `wg.Wait();add()`},
+		{"literal", `wg.Wait();other:=sync.WaitGroup{};other.Go(add);other.Wait()`},
+		{"reused", `wg.Go(func(){count.Add(40)});wg.Wait();wg.Add(1);go func(){defer wg.Done();count.Add(2)}();wg.Wait()`},
+		{"result phases", `var x int;wg.Go(func(){x=20});wg.Wait();var a [2]int;for i:=range 2{wg.Go(func(){a[i]=x/2+i*2})};wg.Wait();count.Store(int64(x+a[0]+a[1]))`},
+		{"deferred call", `wg.Go(func(){defer add()});wg.Wait()`},
+		{"empty body", `wg.Go(func(){});wg.Wait();add()`},
+		{"explicit done", `wg.Add(1);go func(){defer wg.Done()}();wg.Wait();add()`},
+		{"deferred on return", `wg.Add(1);go func(){defer wg.Done();defer add();return}();wg.Wait()`},
+		{"conditional defer", `for i:=range 8{wg.Go(func(){if i==3{defer add();return}})};wg.Wait()`},
+		{"immutable during task", `x:=1;x=41;wg.Go(func(){count.Store(int64(x))});wg.Wait();x=1;count.Add(int64(x))`},
+		{"read after wait", `var x int;wg.Go(func(){x=42});wg.Wait();f:=func()int{return x};count.Store(int64(f()))`},
+		{"single", `wg.Go(func(){add()});wg.Wait()`},
+		{"named", `wg.Go(add);wg.Wait()`},
+		{"mixed", `for i:=range 4{wg.Go(func(){count.Add(int64(i+1))})};wg.Add(1);go func(){defer wg.Done();count.Add(32)}();wg.Wait()`},
+		{"capture", `for i:=range 7{wg.Go(func(){count.Add(2*int64(i))})};wg.Wait()`},
+		{"group", `wg.Add(7);for i:=range 7{go func(){defer wg.Done();count.Add(2*int64(i))}()};wg.Wait()`},
+		{"explicit", `wg.Add(7);for i:=range 7{go func(x int){defer wg.Done();count.Add(2*int64(x))}(i)};wg.Wait()`},
+		{"per launch", `for i:=range 7{wg.Add(1);go func(){defer wg.Done();count.Add(2*int64(i))}()};wg.Wait()`},
+		{"early exit", `for i:=range 64{wg.Go(func(){if i>=42{return};count.Add(1)})};wg.Wait()`},
+		{"explicit return", `wg.Add(1);go func(){defer wg.Done();add();return}();wg.Wait()`},
+		{"two groups", `var other sync.WaitGroup;wg.Go(func(){count.Add(2)});other.Go(func(){count.Add(40)});other.Wait();wg.Wait()`},
+		{"already done", `wg.Go(add);wg.Wait();wg.Wait()`},
+		{"owner", `c:=make(chan *int,1);wg.Go(func(){x:=new(int);*x=42;c<-x});wg.Wait();p:=<-c;count.Store(int64(*p))`},
+		{"before wait", `c:=make(chan int);wg.Go(func(){x:=<-c;count.Store(int64(x))});c<-42;wg.Wait()`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+`;if count.Load()==42{println("pass")}}`)
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestWaitGroupReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"shared result", `var x int;for i:=range 2{wg.Go(func(){x=i})};wg.Wait();count.Store(int64(x))`},
+		{"multiple writers", `var x int;wg.Go(func(){x=42});wg.Go(func(){x=41});wg.Wait();count.Store(int64(x))`},
+		{"too short", `var a [2]int;for i:=range 3{wg.Go(func(){a[i]=i})};wg.Wait();count.Store(int64(a[0]))`},
+		{"wrong index", `var a [3]int;for i:=range 3{wg.Go(func(){a[0]=i})};wg.Wait();count.Store(int64(a[0]))`},
+		{"slice alias", `a:=make([]int,3);b:=a;for i:=range 3{wg.Go(func(){a[i]=i})};wg.Wait();count.Store(int64(b[0]))`},
+		{"another capture", `a:=make([]int,3);f:=func()int{return a[0]};for i:=range 3{wg.Go(func(){a[i]=i})};wg.Wait();count.Store(int64(f()))`},
+		{"modified index", `var a [3]int;for i:=range 3{wg.Go(func(){i=0;a[i]=1})};wg.Wait();count.Store(int64(a[0]))`},
+		{"read before wait", `var n int;wg.Go(func(){n=42});count.Store(int64(n));wg.Wait()`},
+		{"early return", `var n int;wg.Go(func(){if count.Load()==0{return};n=42});wg.Wait();count.Store(int64(n))`},
+		{"implicit read", `var n int;wg.Go(func(){n=n+1});wg.Wait();count.Store(int64(n))`},
+		{"incomplete reuse", `wg.Go(add);wg.Wait();wg.Add(1);wg.Wait()`},
+		{"unbalanced reuse", `wg.Go(add);wg.Wait();go func(){defer wg.Done();add()}();wg.Wait()`},
+		{"unjoined write", `x:=0;wg.Go(func(){count.Store(int64(x))});x=1;wg.Wait()`},
+		{"write in task", `x:=0;wg.Go(func(){x=1;count.Store(int64(x))});wg.Wait()`},
+		{"write via range", `x:=0;wg.Go(func(){for x=range 3{count.Store(int64(x))}});wg.Wait()`},
+		{"captured borrow", `x:=0;wg.Go(func(){p:=&x;*p=1});wg.Wait();count.Store(int64(x))`},
+		{"destination argument", `a:=make([]int,4);wg.Add(4);for i:=range 4{go func(v int){defer wg.Done();a[i]=v}(a[0])};wg.Wait()`},
+		{"destination closure", `a:=make([]int,4);wg.Add(4);for i:=range 4{go func(v int){defer wg.Done();a[i]=v}(func()int{return a[0]}())};wg.Wait()`},
+		{"negative", `wg.Add(-1);wg.Wait()`},
+		{"too many", `wg.Add(65);wg.Wait()`},
+		{"unmatched", `wg.Add(2);go func(){defer wg.Done();add()}();wg.Wait()`},
+		{"overcommit", `wg.Add(1);for range 2{go func(){defer wg.Done();add()}()};wg.Wait()`},
+		{"late add", `go func(){defer wg.Done();add()}();wg.Add(1);wg.Wait()`},
+		{"double done", `wg.Add(1);go func(){defer wg.Done();wg.Done()}();wg.Wait()`},
+		{"done in Go", `wg.Go(func(){defer wg.Done();add()});wg.Wait()`},
+		{"missing wait", `wg.Go(add)`},
+		{"unconditional done", `wg.Add(1);go func(){add();wg.Done()}();wg.Wait()`},
+		{"conditional", `if count.Load()==0{wg.Go(add)};wg.Wait()`},
+		{"changed count", `n:=4;wg.Add(n);n--;for range n{go func(){defer wg.Done();add()}()};wg.Wait()`},
+		{"other group", `var other sync.WaitGroup;wg.Add(1);go func(){defer other.Done();add()}();wg.Wait()`},
+		{"nested", `wg.Go(func(){wg.Go(add)});wg.Wait()`},
+		{"copied", `wg.Go(add);x:=wg;x.Wait();wg.Wait()`},
+		{"address", `wg.Go(add);p:=&wg;p.Wait();wg.Wait()`},
+		{"method value", `f:=wg.Wait;wg.Go(add);f();wg.Wait()`},
+		{"mutable", `n:=1;wg.Go(func(){n++});wg.Wait();count.Store(int64(n))`},
+		{"owner alias", `p:=new(int);wg.Go(func(){*p=42});wg.Wait();count.Store(int64(*p))`},
+		{"nil task", `var f func();wg.Go(f);wg.Wait()`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestWaitGroupDeclaration(t *testing.T) {
+	dir := setup(t)
+	run, _ := archiveCommands(t, dir)
+	for _, tc := range []struct{ fields, method string }{
+		{"state uint64; sema uint32", "Add(delta int32)"},
+		{"state uint64; sema uint32", "Add(delta ...int)"},
+		{"state uint64; sema uint32", "Go(f func(int))"},
+		{"state uint64; sema uint32", "Go(f func() int)"},
+		{"state uint64; sema uint32", "Wait() bool"},
+		{"state uint64; sema uint32", "Done(delta int)"},
+		{"state uint64; sema uint32", "Wait() {println(1)}"},
+		{"state uint64; sema uint32", "Wait() {}"},
+		{"state uint32; sema uint64", "Wait()"},
+		{"state uint64", "Done()"},
+		{"state *int; sema uint32", "Go(f func())"},
+	} {
+		write(t, dir, "invalid.go", "package sync\ntype WaitGroup struct{"+tc.fields+"}\nfunc(w *WaitGroup) "+tc.method+"\n")
+		out, err := run(testenv.GoToolPath(t), "tool", "compile", "-ownership", "-std", "-complete", "-p", "sync", "-o", "invalid.a", "invalid.go")
+		if err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+			t.Errorf("%s, %s: %v %s", tc.fields, tc.method, err, out)
+		}
+	}
+}
+
+func TestWaitGroupDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"reused count", `n:=2;for range n{wg.Go(add)};go func(){wg.Wait()}();n=0`, "immutable integer count"},
+		{"unbounded", `n:=int(count.Load());for range n{wg.Go(add)};wg.Wait()`, "proven upper bound"},
+		{"done", `n:=int(count.Load());for range n{wg.Add(1);go func(){defer wg.Done();add()}()};wg.Wait()`, "proven upper bound"},
+		{"registration", `wg.Add(-1);wg.Wait()`, "positive bounded task count"},
+		{"alias", `w:=&wg;w.Wait()`, "local group"},
+		{"missing wait", `wg.Go(add)`, "matching Wait"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				out, err := build(t, dir, flags...)
+				if err == nil || !strings.Contains(out, tc.want) || !strings.Contains(out, "ownership:") || strings.Contains(out, "mutex operation") || strings.Contains(out, "panic:") || strings.Contains(out, "internal compiler error") {
+					t.Fatalf("%v: expected WaitGroup diagnostic containing %q, got %v %s", flags, tc.want, err, out)
+				}
+			}
+		})
+	}
+}

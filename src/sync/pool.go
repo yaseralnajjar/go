@@ -2,8 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 package sync
 
+//line pool.go:7:1
 import (
 	"internal/race"
 	rtatomic "internal/runtime/atomic"

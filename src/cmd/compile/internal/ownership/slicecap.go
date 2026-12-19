@@ -1,0 +1,329 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// SourcePragmas removes a noinline barrier introduced by the ownership
+// pass. It prevents inlining of this body, but says nothing about the
+// ordinary program's stack buffer. Importers need the same distinction.
+// The checked function has no exported inline body in either case.
+func SourcePragmas(fn *ir.Func) ir.PragmaFlag {
+	if explicit, local := typecheck.Target.OwnershipSourceNoInline[fn]; local && !explicit {
+		return fn.Pragma &^ ir.Noinline
+	}
+	return fn.Pragma
+}
+
+// Ordinary append can use its full small buffer once per stack frame.
+// Inlining an owner into a loop shares that one use between iterations.
+// A checked call keeps its own frame, so its cap can agree on the first
+// invocation and differ on the next one. Inlining a borrower can also
+// change which growth strategy the ordinary slice optimizer selects.
+func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
+	checked := make(capacityProofs)
+	stableFrame := SourcePragmas(fn)&ir.Noinline != 0 || entryFrame(fn)
+	var candidates []*ir.CallExpr
+	prefix := make(map[*ir.SliceExpr]bool)
+	shortens := make(map[*ir.Name]bool)
+	exposed := make(map[*ir.Name]bool)
+	// Even without cap, a write after append can reveal whether
+	// the old and new headers still refer to the same array.
+	for arg, b := range typecheck.Target.OwnershipSliceSaves[fn] {
+		if !arg.AutoTemp() {
+			exposed[b.Owner] = true
+		}
+	}
+	borrower := make(map[*ir.Name]ir.Node)
+	expose := func(n ir.Node, call ir.Node, observes bool) {
+		for {
+			switch x := n.(type) {
+			case *ir.SliceExpr:
+				if cappedAtLength(x) {
+					return
+				}
+				n = x.X
+			case *ir.ConvExpr:
+				n = x.X
+			case *ir.Name:
+				if observes {
+					exposed[x] = true
+				}
+				if call != nil {
+					borrower[x] = call
+				}
+				// A view exposes the capacity policy of its source.
+				if def, ok := x.Defn.(*ir.AssignStmt); ok && def.Def && def.X == x && def.Y != nil && x.Type().IsSlice() {
+					switch rhs := def.Y.(type) {
+					case *ir.Name, *ir.SliceExpr:
+						n = rhs
+						continue
+					case *ir.CallExpr:
+						if source := viewSource(rhs); source != nil {
+							n = source
+							continue
+						}
+					}
+				}
+				return
+			default:
+				return
+			}
+		}
+	}
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		switch x := n.(type) {
+		case *ir.AssignStmt:
+			// A proved self-truncation observes length alone. It may
+			// leave even a previously nonempty slice empty on reentry.
+			if p := prefixTarget(x); p != nil && !x.Def {
+				// The early append-writer pass runs before bounds
+				// inference. A reset to s[:0] is valid even for nil.
+				v := x.Y.(*ir.SliceExpr)
+				reset := v.Low == nil && v.Max == nil && v.High != nil && integerLiteral(v.High, 0)
+				if v.Op() == ir.OSLICE && (v.Bounded() || reset) {
+					prefix[v] = true
+					shortens[p] = true
+				}
+			}
+		case *ir.ClosureExpr:
+			for _, v := range x.Func.ClosureVars {
+				if v.Type().IsSlice() {
+					expose(v.Outer, x, true)
+				}
+			}
+		case *ir.UnaryExpr:
+			if x.Op() == ir.OCAP && x.X.Type().IsSlice() && typecheck.Target.OwnershipStorageCaps[x] != x.X {
+				expose(x.X, nil, true)
+			}
+		case *ir.SliceExpr:
+			// The implicit high bound in s[lo:] is len(s). Any later
+			// operation that observes the capacity of that view follows
+			// the projection back to its owner through expose.
+			if !prefix[x] && (x.High != nil || x.Max != nil) && !cappedAtLength(x) {
+				expose(x.X, nil, true)
+			}
+		case *ir.CallExpr:
+			if x.Op() == ir.OCALLFUNC && x.Fun.Op() == ir.ONAME && ir.IsOwnershipSliceMutator(x.Fun.Sym()) {
+				return
+			}
+			if x.Op() == ir.OCALLFUNC {
+				var call ir.Node
+				callee := ir.StaticCalleeName(ir.StaticValue(x.Fun))
+				if callee == nil || callee.Func == nil || SourcePragmas(callee.Func)&ir.Noinline == 0 {
+					call = x
+				}
+				for i, arg := range x.Args {
+					if arg.Type().IsSlice() {
+						// Even a length-only borrower can change stack
+						// placement if another use observes capacity.
+						observes := !cloneCallee(x) && !checked.elementsOnly(staticTarget(x), i)
+						expose(arg, call, observes)
+					}
+				}
+			} else if x.Op() == ir.OAPPEND && !x.IsDDD && typecheck.Target.OwnershipAppends[x] != nil {
+				candidates = append(candidates, x)
+			}
+		}
+	})
+	// Moving an append from a helper to its caller can change the
+	// ordinary compiler's choice of stack buffer, even without inlining.
+	if privateCap != nil {
+		for _, p := range fn.Dcl {
+			if privateCap[p] && exposed[p] {
+				reject(p, "cannot observe a capacity affected by slice lowering")
+			}
+		}
+		return
+	}
+	for _, a := range candidates {
+		p := a.Args[0].(*ir.Name)
+		if !exposed[p] || typecheck.Target.OwnershipHeapGrowth[a] || !canUseAppendBuffer(a, shortens[p]) {
+			continue
+		}
+		if call := borrower[p]; call != nil {
+			base.ErrorfAt(call.Pos(), 0, "ownership: slice capacity depends on inlining this borrow (use -l or a //go:noinline borrower)")
+		} else if !stableFrame {
+			base.ErrorfAt(a.Pos(), 0, "ownership: slice capacity may change if %v is inlined into a loop (use -l or //go:noinline)", fn.Sym())
+		}
+		delete(exposed, p)
+	}
+}
+
+// The full-buffer path requires an empty slice, an insufficient old cap,
+// and a requested length no larger than the full buffer.
+func canUseAppendBuffer(a *ir.CallExpr, shortens bool) bool {
+	p := a.Args[0].(*ir.Name)
+	width := p.Type().Elem().Size()
+	count := int64(len(a.Args) - 1)
+	if width == 0 || count*width > int64(base.Debug.VariableMakeThreshold) {
+		return false
+	}
+	if as, ok := p.Defn.(*ir.AssignStmt); ok {
+		if call, ok := as.Y.(*ir.CallExpr); ok {
+			if size, large := largeSlice(typecheck.Target.OwnershipSliceMakes[call]); large && size.capacity >= count {
+				// Even an initially empty slice has room for this many
+				// elements. No growth here can fit in the small buffer.
+				return false
+			}
+			if _, fixed := fixedCallee(call); fixed {
+				// A certified owner always starts with non-zero capacity.
+				return false
+			}
+		}
+		if lit, ok := as.Y.(*ir.CompLitExpr); ok && lit.Op() == ir.OSLICELIT && (!shortens && lit.Len != 0 || lit.Len >= count) {
+			return false
+		}
+		if m, ok := as.Y.(*ir.MakeExpr); ok && m.Op() == ir.OMAKESLICE {
+			if !shortens && ir.Int64Val(m.Len) != 0 || bound(m.Cap, ir.Int64Val(m.Len)) >= count {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Go may also inline main into an explicit caller. Only the program entry
+// itself is guaranteed a fresh frame without a noinline directive.
+func entryFrame(fn *ir.Func) bool {
+	if fn.Sym().Name != "main" || fn.Sym().Pkg.Name != "main" {
+		return false
+	}
+	for _, caller := range typecheck.Target.Funcs {
+		for _, stmt := range caller.Body {
+			if ir.Any(stmt, func(n ir.Node) bool { return n == fn.Nname }) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// A single bit suffices when every slice in a scalar or fresh-string call is
+// read-only and no argument can transmit a slice header to the caller.
+// Any one unverified argument leaves the whole call conservative.
+func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
+	sig := fn.Type()
+	scalarCall := fact.Result == 0 && scalarResults(sig)
+	stringCall := fact.Result == freshResult && freshStringType(sig)
+	if !scalarCall && !stringCall || requiresContract(fact) || fact.Unwinds || fact.Frozen || fact.ErrorResult || fact.AppendWriter ||
+		sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() {
+		return false
+	}
+	found := false
+	for i, f := range sig.Params() {
+		if scalar(f.Type) || f.Type.IsString() {
+			continue
+		}
+		if !view(f.Type) && !stringList(f.Type) || !borrowFormal(f) || !readsParam(fact.ReadOnly, i) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// A slice receiver may read or modify elements without observing
+// capacity. Keep this fact separate from read-only access. Restrict the
+// method to a single header so the proof applies only to argument zero.
+func sliceReceiverOnly(fn *ir.Func) bool {
+	sig := fn.Type()
+	recv := sig.Recv()
+	if recv == nil || !view(recv.Type) || !scalarResults(sig) {
+		return false
+	}
+	for _, p := range sig.Params() {
+		if !scalar(p.Type) {
+			return false
+		}
+	}
+	return true
+}
+
+// An error-returning method with one slice parameter can certify
+// that its behavior depends only on the visible elements. In particular,
+// a writer may change those bytes while respecting this contract.
+// Do not export the bit when it could refer to two slice headers.
+func errorBufferMethod(sig *types.Type) bool {
+	return sig.Recv() != nil && !sig.Recv().Type.IsSlice() && sig.NumParams() == 1 && view(sig.Param(0).Type) &&
+		(errorSignature(sig) || checkedErrorSignature(sig))
+}
+
+type capacityProofs map[*ir.Name]bool
+
+// elementsOnly proves a borrower cannot distinguish two slices with
+// identical elements, length and nilness but different capacities.
+// A direct call may forward the header only if its callee does too.
+func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
+	if fn == nil || i >= len(fn.Type().RecvParams()) {
+		return false
+	}
+	// A generic instantiation can have a local body and a symbol
+	// from another package. Use the proof on the body whenever it
+	// is available. Only declarations need the exported contract.
+	if fact := typecheck.Target.OwnershipSummaries[fn]; fact.WordOrder != 0 && i == fn.Type().NumRecvs() && validPrefix(fn, fact) {
+		// A certified endian decoder reads exactly the specified bytes.
+		return true
+	}
+	if len(fn.Body) == 0 {
+		return typecheck.Target.OwnershipSummaries[fn].ElementsOnly && fn.Type().RecvParams()[i].Type.IsSlice()
+	}
+	p, ok := fn.Type().RecvParams()[i].Nname.(*ir.Name)
+	if !ok || p == nil || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) && !stringList(p.Type()) {
+		return false
+	}
+	if yes, seen := checked[p]; seen {
+		return yes
+	}
+	checked[p] = false // cycles cannot prove their own preconditions
+	var windows capacityWindows
+	var observes func(ir.Node, ir.Node) bool
+	observes = func(n, parent ir.Node) bool {
+		if n.Op() == ir.OCLOSURE {
+			return true
+		}
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
+			if child != p {
+				return observes(child, n)
+			}
+			switch n := n.(type) {
+			case *ir.AssignStmt:
+				return n.X != p || advanceBy(n, p) == 0 && !clampCapacity(n, p)
+			case *ir.SliceExpr:
+				return n.X != p || !windows.borrow(checked, p, n, parent)
+			case *ir.CallExpr:
+				return !checked.forwards(n, p)
+			case *ir.ConvExpr:
+				return n.X != p || n.Op() != ir.OBYTES2STR && n.Op() != ir.OBYTES2STRTMP
+			case *ir.BinaryExpr:
+				// copy uses the two lengths and the elements. Neither
+				// operand exposes capacity, even for overlapping slices.
+				if n.Op() == ir.OCOPY && (n.X == p || n.Y == p) {
+					return false
+				}
+				return n.Op() != ir.OEQ && n.Op() != ir.ONE || !(n.X == p && ir.IsNil(n.Y) || n.Y == p && ir.IsNil(n.X))
+			case *ir.IndexExpr:
+				return n.X != p
+			case *ir.RangeStmt:
+				return n.X != p
+			case *ir.UnaryExpr:
+				return n.Op() != ir.OLEN
+			}
+			return true
+		})
+	}
+	for _, stmt := range fn.Body {
+		if observes(stmt, nil) {
+			return false
+		}
+	}
+	checked[p] = windows.valid(fn, p)
+	return checked[p]
+}

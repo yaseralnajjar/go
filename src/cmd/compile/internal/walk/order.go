@@ -951,6 +951,18 @@ func (o *orderState) stmt(n ir.Node) {
 			n.X = o.copyExpr(r)
 
 		case k == types.TMAP:
+			if base.Flag.Ownership {
+				// lowerLocalMaps needs the original name. Its iterator
+				// uses a scalar cursor and no runtime map descriptor.
+				if len(typecheck.Target.OwnershipMaps[ir.CurFunc]) == 0 {
+					base.ErrorfAt(n.Pos(), 0, "ownership: map range without local storage")
+				}
+				// Preserve the direct key and value names for the bulk
+				// copy. mapKeyTemp would convert the key or take its
+				// address even though no individual stores remain.
+				orderBody = intMapCopyTarget(n) == nil
+				break
+			}
 			if isMapClear(n) {
 				// Preserve the body of the map clear pattern so it can
 				// be detected during walk. The loop body will not be used
@@ -1201,9 +1213,9 @@ func (o *orderState) expr1(n, lhs ir.Node) ir.Node {
 		n := n.(*ir.AddStringExpr)
 		o.exprList(n.List)
 
-		if len(n.List) > 5 {
+		if len(n.List) > 5 || base.Flag.Ownership {
 			t := types.NewArray(types.Types[types.TSTRING], int64(len(n.List)))
-			n.Prealloc = o.newTemp(t, false)
+			n.Prealloc = o.newTemp(t, base.Flag.Ownership)
 		}
 
 		// Mark string(byteSlice) arguments to reuse byteSlice backing

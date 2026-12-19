@@ -1,0 +1,315 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+)
+
+// A view has no release obligation. Its only definition copies a live
+// slice header, adjusts the bounds or takes the address of one element.
+// Return the immediate source so every link can be checked separately.
+func frameViewBinding(as *ir.AssignStmt) (dst, root *ir.Name) {
+	if !as.Def || as.Y == nil || len(as.Y.Init()) != 0 {
+		return nil, nil
+	}
+	dst, ok := as.X.(*ir.Name)
+	if !ok || dst.Defn != as || dst.Class != ir.PAUTO || dst.AutoTemp() || dst.Addrtaken() || dst.IsClosureVar() {
+		return nil, nil
+	}
+	if bufferRecord(dst.Type()) {
+		v, _, src := bufferBinding(as)
+		return v, src
+	}
+	if pointer(dst.Type()) {
+		addr, ok := as.Y.(*ir.AddrExpr)
+		if !ok || addr.Op() != ir.OADDR {
+			return nil, nil
+		}
+		idx, ok := addr.X.(*ir.IndexExpr)
+		if !ok || idx.Op() != ir.OINDEX || !scalar(idx.Type()) || len(idx.Init()) != 0 {
+			return nil, nil
+		}
+		root, ok := idx.X.(*ir.Name)
+		if !ok || !view(root.Type()) || root.Curfn != dst.Curfn {
+			return nil, nil
+		}
+		return dst, root
+	}
+	if !view(dst.Type()) {
+		return nil, nil
+	}
+	src := as.Y
+	switch v := src.(type) {
+	case *ir.SliceExpr:
+		src = v.X
+	case *ir.CallExpr:
+		// The call audit separately verifies the exact callee, source,
+		// destination and projected bounds recorded by the front end.
+		if x := viewSource(v); x != nil {
+			src = x
+		}
+	}
+	root, ok = src.(*ir.Name)
+	if !ok || !view(root.Type()) || root.Curfn != dst.Curfn || root == dst {
+		return nil, nil
+	}
+	return dst, root
+}
+
+// A parameter's backing storage is already borrowed for this call.
+// Its original header must be the only one reaching a projection.
+func borrowedSliceParam(x *ir.Name) bool {
+	return x.Class == ir.PPARAM && view(x.Type()) && !x.Addrtaken() && !x.IsClosureVar() && !ir.Reassigned(x)
+}
+
+// An immutable local header initialized from fresh stack storage has
+// the lifetime of its declaration. No allocation record is involved.
+func stackSliceDef(x *ir.Name) *ir.AssignStmt {
+	if x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || !view(x.Type()) {
+		return nil
+	}
+	as, ok := x.Defn.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != x || as.Y == nil || len(as.Y.Init()) != 0 {
+		return nil
+	}
+	switch v := as.Y.(type) {
+	case *ir.MakeExpr:
+		if v.Op() != ir.OMAKESLICE || bound(v.Len, -1) < 0 || bound(v.Cap, 0) < 0 || ownedMake(v) {
+			return nil
+		}
+	case *ir.CompLitExpr:
+		if v.Op() != ir.OSLICELIT || v.Prealloc != nil {
+			return nil
+		}
+	default:
+		return nil
+	}
+	if ir.Reassigned(x) {
+		return nil
+	}
+	return as
+}
+
+// Each projection borrows its immediate source, but only the first
+// view takes a snapshot of the owner's current storage generation.
+type viewBinding struct {
+	source, first, owner *ir.Name
+}
+
+// Reconstruct selections from the certified acquisitions after escape
+// analysis. A release before block exit breaks lexical containment.
+// Require the backward proof without assuming that any call is read-only.
+func (a *fixedAudit) findSelections(fn *ir.Func) {
+	frame := make(map[*ir.Name]*ir.AssignStmt)
+	for p, owner := range a.owners {
+		if view(p.Type()) {
+			frame[p] = owner.def
+		}
+	}
+	for _, p := range a.early {
+		delete(frame, p)
+	}
+	if len(frame) == 0 {
+		return
+	}
+	plans := inferJoinedLoans(fn, nil, nil, frame)
+	if len(plans) > 0 && verifyJoinedLoans(fn, plans, func(*ir.CallExpr, *ir.Name) bool { return false }) {
+		a.selections = plans
+	}
+}
+
+// Rediscover the bindings from lowered declarations in source order.
+// No result from backward liveness is used to determine the owner.
+func (a *fixedAudit) findViews(fn *ir.Func) {
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		switch as := n.(type) {
+		case *ir.AssignStmt:
+			if dst, src := frameViewBinding(as); src != nil && a.selections[dst] == nil {
+				if bufferRecord(dst.Type()) {
+					if a.owners[src].def == nil {
+						return
+					}
+					_, field, _ := bufferBinding(as)
+					if a.bufferFields == nil {
+						a.bufferFields = make(map[*ir.StructKeyExpr]*ir.Name)
+					}
+					a.bufferFields[field] = src
+				}
+				a.addView(dst, src)
+			}
+		case *ir.AssignListStmt:
+			if call := viewTuple(as); call != nil {
+				for _, v := range as.Lhs[:len(as.Lhs)-1] {
+					if !ir.IsBlank(v) {
+						a.addView(v.(*ir.Name), viewSource(call))
+					}
+				}
+			}
+		}
+	})
+}
+
+func (a *fixedAudit) addView(dst, src *ir.Name) {
+	b := viewBinding{src, dst, src}
+	if parent, ok := a.views[src]; ok {
+		b.first, b.owner = parent.first, parent.owner
+	} else if a.owners[src].def == nil && a.storage[src] == nil {
+		if a.defined == nil || !view(dst.Type()) {
+			return
+		}
+		if borrowedSliceParam(src) {
+			a.defined[src] = true
+		} else {
+			def := stackSliceDef(src)
+			if def == nil || def.Y.Esc() != ir.EscNone {
+				return
+			}
+			if a.stackSlices == nil {
+				a.stackSlices = make(map[*ir.Name]*ir.AssignStmt)
+			}
+			a.stackSlices[src] = def
+		}
+	}
+	if a.views == nil {
+		a.views = make(map[*ir.Name]viewBinding)
+	}
+	a.views[dst] = b
+}
+
+func (a *fixedAudit) viewSource(n, parent ir.Node) bool {
+	if k, ok := parent.(*ir.StructKeyExpr); ok {
+		return k.Value == n && a.bufferFields[k] != nil && a.bufferFields[k] == n
+	}
+	as, ok := parent.(*ir.AssignStmt)
+	if !ok || as.Y != n {
+		return false
+	}
+	if x, ok := as.X.(*ir.Name); ok && a.selections[x] != nil {
+		return a.selections[x].sources[as].root == n
+	}
+	p, root := frameViewBinding(as)
+	return root != nil && a.views[p].source == root
+}
+
+// Ordinary local slices start with stack storage or a nil header.
+// Fixed allocation frames perform this audit later, after escape analysis.
+func (c *checker) verifyGrowingViews() {
+	a := fixedAudit{storage: c.growing, saves: typecheck.Target.OwnershipSliceSaves[c.fn]}
+	a.findViews(c.fn)
+	for x, l := range c.reborrows {
+		if view(x.Type()) && c.growing[l.root] != nil && a.views[x].owner != l.root {
+			reject(x, "slice view lost its backing owner")
+			return
+		}
+	}
+	a.verifyViews(c.fn)
+	if a.problem != "" {
+		reject(a.at, a.problem)
+	}
+}
+
+func (a *fixedAudit) verifyViews(fn *ir.Func) {
+	if len(a.views) == 0 || a.problem != "" {
+		return
+	}
+	g := newForwardGraph()
+	f := g.forward
+	for v := range a.views {
+		g.uses[v] = nil
+	}
+	entry := g.list(fn.Body, nil, flowTargets{})
+	if !g.valid {
+		a.fail(fn, "unknown control flow for slice view")
+		return
+	}
+	for v, b := range a.views {
+		if a.statements != nil && a.statements[v.Defn] == nil {
+			a.fail(v, "missing view declaration")
+			return
+		}
+		if !a.validViewFlow(f, entry, v, b) {
+			a.fail(v, "slice view used outside its backing allocation lifetime")
+			return
+		}
+	}
+}
+
+// Follow each possible storage generation forward. A view of the
+// original stack buffer survives later growth, even if the view is
+// resliced after that growth. A heap-backed view requires a saved
+// record for its original generation.
+// Read the append operands before invalidating the old allocation.
+func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name, b viewBinding) bool {
+	type state struct {
+		at       *flowPoint
+		dynamic  bool // owner may have acquired replaceable storage
+		stable   bool // first view refers to stack or retained storage
+		grew     bool // append may have separated the first view from the owner
+		released bool // an earlier cleanup retired this owner
+		live     bool
+	}
+	save := a.saves[b.first]
+	startsDynamic := a.owners[b.owner].def != nil
+	work := []state{{at: entry, dynamic: startsDynamic}}
+	seen := make(map[state]bool)
+	for len(work) > 0 {
+		s := work[len(work)-1]
+		work = work[:len(work)-1]
+		p := s.at
+		if p == nil || seen[s] {
+			continue
+		}
+		seen[s] = true
+		// A tuple has several defining names at the same statement.
+		// Its only RHS is the checked call, evaluated in an initializer
+		// before any result becomes live.
+		binds := func(x *ir.Name) bool {
+			if p.def == x {
+				return true
+			}
+			as, ok := f.stmt[p].(*ir.AssignListStmt)
+			return ok && as == x.Defn && as.Def
+		}
+		if !s.live && !binds(v) {
+			for _, use := range p.uses {
+				if use.root == v {
+					return false
+				}
+			}
+		}
+		// A zero-value declaration has no Def bit on its implicit store.
+		as, _ := f.stmt[p].(*ir.AssignStmt)
+		switch {
+		case p.def == b.owner || as != nil && as.X == b.owner && as.Y == nil:
+			s = state{dynamic: startsDynamic}
+		case a.free(f.stmt[p], b.owner):
+			s.live, s.released = false, true
+		case s.released && (binds(v) || binds(b.first)):
+			return false
+		case p.grow == b.owner:
+			s.dynamic = true
+			s.grew = save.Slot != nil
+			s.live = s.live && s.stable
+		case binds(b.first):
+			s.grew = false
+			retained := save.Owner == b.owner && save.Record != nil && save.Record == a.storage[b.owner]
+			s.stable, s.live = !s.dynamic || retained, v == b.first
+		case s.grew && p.def != nil && a.saves[p.def].Slot == save.Slot:
+			// Another binding can replace this slot after growth. A
+			// previous reader (including a derived view) must be dead.
+			// Without growth both headers still share the same array.
+			s.live = false
+		case binds(v):
+			s.live = true
+		}
+		for _, next := range f.next[p] {
+			s.at = next
+			work = append(work, s)
+		}
+	}
+	return true
+}

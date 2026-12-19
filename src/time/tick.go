@@ -2,8 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 package time
 
+//line tick.go:7:1
 import "unsafe"
 
 // Note: The runtime knows the layout of struct Ticker, since newTimer allocates it.

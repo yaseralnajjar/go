@@ -1,0 +1,342 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"slices"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+)
+
+func plainResult(t *types.Type) bool { return scalar(t) || smallAggregate(t) }
+
+func copyResult(t *types.Type) bool { return plainResult(t) || t.IsString() }
+
+func resultsMatch(sig *types.Type, match func(*types.Type) bool) bool {
+	for _, f := range sig.Results() {
+		if !match(f.Type) {
+			return false
+		}
+	}
+	return true
+}
+
+func copyResults(sig *types.Type) bool   { return resultsMatch(sig, copyResult) }
+func plainResults(sig *types.Type) bool  { return resultsMatch(sig, plainResult) }
+func scalarResults(sig *types.Type) bool { return resultsMatch(sig, scalar) }
+
+// replaceResults changes the checked calling convention only after
+// type checking. Keep the leading result fields and parameter names
+// referenced by the body. Imported declarations have no local slots.
+func replaceResults(fn *ir.Func, drop int, extra ...types.Kind) {
+	var fields []*types.Type
+	for _, kind := range extra {
+		fields = append(fields, types.Types[kind])
+	}
+	replaceResultTypes(fn, drop, fields...)
+}
+
+func replaceResultTypes(fn *ir.Func, drop int, extra ...*types.Type) {
+	// SSA substitutes intrinsics by symbol and assumes their original
+	// result shape even when their fallback Go bodies contain a panic.
+	if ir.IsIntrinsicSym(fn.Sym()) {
+		reject(fn, "cannot change the result convention of an intrinsic")
+		return
+	}
+	sig := fn.Type()
+	keep := sig.NumResults() - drop
+	results := slices.Clone(sig.Results()[:keep])
+	local := fn.Sym().Pkg == types.LocalPkg
+	firstResult := len(sig.RecvParams())
+	if local && drop != 0 {
+		fn.Dcl = slices.Delete(fn.Dcl, firstResult+keep, firstResult+sig.NumResults())
+	}
+	for _, t := range extra {
+		f := types.NewField(fn.Pos(), nil, t)
+		if local {
+			out := ir.NewNameAt(f.Pos, fn.Sym().Pkg.LookupNum("~r", len(results)), f.Type)
+			out.Class, out.Curfn = ir.PPARAMOUT, fn
+			f.Nname = out
+			fn.Dcl = slices.Insert(fn.Dcl, firstResult+len(results), out)
+		}
+		results = append(results, f)
+	}
+	fn.Pragma |= ir.Noinline
+	fn.Nname.SetType(types.NewSignature(sig.Recv(), sig.Params(), results))
+}
+
+// multiExpr in noder assigns the call to temporaries in the initializer
+// of its first result. Keep that assignment at its original evaluation point.
+func resultCallInit(v ir.Node) *ir.AssignListStmt {
+	if init := v.Init(); len(init) == 1 && init[0].Op() == ir.OAS2FUNC {
+		return init[0].(*ir.AssignListStmt)
+	}
+	return nil
+}
+
+func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
+	if len(n.Rhs) != len(n.Lhs) || !inner.Def {
+		reject(n, "invalid multiple-result assignment")
+		return
+	}
+	holder, ok := n.Rhs[0].(*ir.ConvExpr)
+	if !ok || holder.Op() != ir.OCONVNOP || holder.Type() != holder.X.Type() {
+		reject(n, "unsupported multiple-result conversion")
+		return
+	}
+	tuple := viewTuple(n)
+	if !c.checkResultTemps(inner, n.Rhs, holder.X, tuple) {
+		return
+	}
+	if tuple != nil && !c.bindViewTuple(n, tuple) {
+		return
+	}
+	for i, dst := range n.Lhs {
+		if ir.IsBlank(dst) {
+			continue
+		}
+		name, ok := dst.(*ir.Name)
+		if !ok || !types.Identical(name.Type(), inner.Lhs[i].Type()) || !copyResult(name.Type()) && (tuple == nil || !view(name.Type())) {
+			reject(dst, "multiple results require plain variable destinations")
+			return
+		}
+		if tuple != nil && view(name.Type()) {
+			continue
+		}
+		if c.strings[name] == n {
+			if c.live[name] != 0 || splitSource(n) == nil {
+				reject(n, "invalid string view result binding")
+				return
+			}
+			c.declare(name)
+			c.setExtent(name, extent{})
+		} else {
+			c.write(name)
+		}
+	}
+}
+
+// A concrete instantiation wrapper returns its shaped function's results.
+// RewriteMultiValueCall puts the assignment on the return, rather than on
+// the first operand. It declares its temporaries without setting Defn.
+func (c *checker) resultWrapper(ret *ir.ReturnStmt) bool {
+	if !c.fn.Wrapper() || !c.fn.Dupok() || c.fn.Type().NumResults() < 2 {
+		return false
+	}
+	inner := resultCallInit(ret)
+	if len(c.fn.Body) != 1 || c.fn.Body[0] != ret || inner == nil || inner.Def || len(ret.Results) != c.fn.Type().NumResults() {
+		reject(ret, "invalid multiple-result instantiation wrapper")
+		return true
+	}
+	c.forwardResults(ret, inner, ret.Results[0])
+	return true
+}
+
+func (c *checker) forwardResults(ret *ir.ReturnStmt, inner *ir.AssignListStmt, first ir.Node) {
+	var tuple *ir.CallExpr
+	if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic {
+		tuple, _ = forwardTuple(c.fn, ret)
+		if tuple == nil || viewSource(tuple) != c.fn.Type().Param(firstDataParam(c.fn)).Nname {
+			reject(ret, "returned views require the original slice parameter")
+			return
+		}
+	}
+	if c.checkResultTemps(inner, ret.Results, first, tuple) && tuple != nil {
+		c.recordViewCall(tuple, ir.OwnershipViewCall{Source: viewSource(tuple), Return: ret})
+	}
+}
+
+// first is the first temporary without the InitExpr holder. Both frontend
+// forms preserve the call and the simultaneous assignment in the original IR.
+func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, first ir.Node, tuple *ir.CallExpr) bool {
+	count := len(values)
+	if count < 2 || len(inner.Lhs) != count || len(inner.Init()) != count || len(inner.Rhs) != 1 {
+		reject(inner, "invalid multiple-result assignment")
+		return false
+	}
+	call, ok := inner.Rhs[0].(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 {
+		reject(inner, "multiple results require a direct function call")
+		return false
+	}
+	// A method expression includes its receiver in the callable
+	// signature. checkedCall verifies the concrete method and receiver
+	// after we have checked the ordinary result temporaries.
+	sig := call.Fun.Type()
+	direct := false
+	switch fn := call.Fun.(type) {
+	case *ir.Name:
+		direct = fn.Class == ir.PFUNC && fn.Func != nil && sig.Recv() == nil
+	case *ir.SelectorExpr:
+		direct = fn.Op() == ir.OMETHEXPR && inner.Def
+	}
+	fn := directTarget(call)
+	fallible := c.signals.value(fn)
+	matches := call.Type() == sig.ResultsTuple() && sig.NumResults() == count
+	if fallible {
+		// declare appended a bit to the function signature. The call
+		// still carries the tuple of the original result fields.
+		matches = inner.Def && !call.GoDefer && sig.NumResults() == count+1 &&
+			call.Type() != nil && call.Type().IsFuncArgStruct() && slices.Equal(call.Type().Fields(), sig.Results()[:count])
+	}
+	if !direct || !matches || !copyResults(sig) && call != tuple || !inner.Def && !sig.HasShape() {
+		reject(call, "multiple results require a direct function with copyable results")
+		return false
+	}
+	seen := make(map[*ir.Name]bool, count)
+	for i, src := range values {
+		if i == 0 {
+			src = first
+		}
+		tmp, ok := src.(*ir.Name)
+		decl, declared := inner.Init()[i].(*ir.Decl)
+		if !ok || !declared || decl.Op() != ir.ODCL || decl.X != tmp || len(decl.Init()) != 0 || seen[tmp] ||
+			tmp != inner.Lhs[i] || tmp.Curfn != c.fn || !tmp.AutoTemp() || tmp.Class != ir.PAUTO ||
+			tmp.Addrtaken() || inner.Def && tmp.Defn != inner || !inner.Def && tmp.Defn != nil ||
+			!types.Identical(tmp.Type(), sig.Result(i).Type) {
+			reject(src, "invalid temporary for multiple-result assignment")
+			return false
+		}
+		seen[tmp] = true
+	}
+	c.checkedCall(call, false)
+	if fallible {
+		// Keep the declarations outside the guard block. The values are
+		// read only after the failure edge has returned.
+		decls := ir.TakeInit(inner)
+		holder := values[0].(*ir.ConvExpr)
+		// The reader may have used the caller's concrete types for
+		// the temporaries of a shape call. The guarded tuple must
+		// match the callee's signature exactly, including its final
+		// failure bit. Convert only on the success edge.
+		var copies ir.Nodes
+		for i, dst := range inner.Lhs {
+			result := sig.Result(i).Type
+			if dst.Type() == result {
+				continue
+			}
+			if !localShape(fn) || !result.IsShape() || !scalar(result) {
+				reject(call, "panicking call requires exact result types")
+				return false
+			}
+			tmp := typecheck.TempAt(call.Pos(), c.fn, result)
+			inner.Lhs[i] = tmp
+			tmp.Defn = inner
+			as := ir.NewAssignStmt(call.Pos(), dst, typecheck.ConvNop(tmp, dst.Type()))
+			dst.(*ir.Name).Defn = as
+			copies.Append(typecheck.Stmt(as))
+		}
+		decls.Append(c.resultGuard(inner, call, fn, nil))
+		holder.SetInit(append(decls, copies...))
+	}
+	return true
+}
+
+// currentResults reads the source-level result slots, excluding any
+// private failure bit. A failed call must not expose a partial result.
+func (c *checker) currentResults(pos src.XPos, success bool) ir.Nodes {
+	fields := c.fn.Type().Results()
+	if c.signals[c.fn] != nil {
+		fields = fields[:len(fields)-1]
+	}
+	values := make(ir.Nodes, len(fields))
+	for i, f := range fields {
+		if !success || f.Sym == nil || f.Sym.IsBlank() {
+			values[i] = ir.NewZero(pos, f.Type)
+		} else {
+			values[i] = f.Nname.(*ir.Name)
+		}
+	}
+	return values
+}
+
+// tupleReturn preserves Go's parallel return assignment. Evaluate the
+// operands together before running any deferred calls or releasing storage.
+// A deferred callee may read or change a named result.
+func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
+	if len(ret.Results) > 0 && resultCallInit(ret.Results[0]) != nil {
+		// As in a short declaration, noder attached the call and all
+		// output temporaries to the first value.
+		first, ok := ret.Results[0].(*ir.ConvExpr)
+		inner := resultCallInit(ret.Results[0])
+		if !ok || first.Op() != ir.OCONVNOP || first.Type() != first.X.Type() || !inner.Def {
+			reject(ret, "invalid forwarded call results")
+			return ret
+		}
+		c.forwardResults(ret, inner, first.X)
+	} else {
+		for _, v := range ret.Results {
+			if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic && v.Type().IsSlice() {
+				c.returnView(ret, v)
+			} else {
+				c.copyOperand(v)
+			}
+		}
+	}
+	if c.signals.value(c.fn) {
+		if len(ret.Results) == 0 {
+			ret.Results = c.currentResults(ret.Pos(), true)
+		}
+		ret.Results = append(ret.Results, ir.NewZero(ret.Pos(), types.Types[types.TBOOL]))
+	}
+	if len(c.heap) == 0 && len(c.defers) == 0 {
+		return ret
+	}
+	pos := ret.Pos()
+	body := ir.TakeInit(ret)
+	if len(ret.Results) > 0 {
+		dst := make(ir.Nodes, len(ret.Results))
+		for i, result := range c.fn.Type().Results() {
+			if len(c.defers) != 0 {
+				dst[i] = result.Nname.(*ir.Name)
+			} else {
+				dst[i] = typecheck.TempAt(pos, c.fn, result.Type)
+			}
+		}
+		body = append(body, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, ret.Results)))
+		ret.Results = slices.Clone(dst)
+	}
+	body = append(body, c.deferredCalls()...)
+	body = append(body, c.cleanup(pos, frameExit(nil))...)
+	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, ret)))
+}
+
+// Reconstruct the result-to-temporary correspondence independently of
+// checkResultTemps. No declaration, conversion or use may be substituted.
+func verifiedResultTemps(fn *ir.Func, sig *types.Type, inner *ir.AssignListStmt, values ir.Nodes) bool {
+	return verifiedTemps(fn, sig.Results(), inner, values)
+}
+
+// A tuple can still have its original type when we have already
+// changed the callee's result convention. Verify the temporaries
+// against the fields that were used when the tuple was formed.
+func verifiedTemps(fn *ir.Func, fields []*types.Field, inner *ir.AssignListStmt, values ir.Nodes) bool {
+	if len(inner.Lhs) != len(values) || len(inner.Init()) != len(values) || len(fields) != len(values) {
+		return false
+	}
+	for i, v := range values {
+		if i == 0 && inner.Def {
+			conv, ok := v.(*ir.ConvExpr)
+			if !ok || conv.Op() != ir.OCONVNOP || conv.Type() != conv.X.Type() || resultCallInit(conv) != inner {
+				return false
+			}
+			v = conv.X
+		}
+		tmp, ok := v.(*ir.Name)
+		if !ok || tmp != inner.Lhs[i] || tmp.Curfn != fn || !tmp.AutoTemp() || tmp.Class != ir.PAUTO ||
+			tmp.Addrtaken() || tmp.Esc() == ir.EscHeap || !types.Identical(tmp.Type(), fields[i].Type) {
+			return false
+		}
+		decl, ok := inner.Init()[i].(*ir.Decl)
+		if !ok || decl.Op() != ir.ODCL || decl.X != tmp || len(decl.Init()) != 0 || slices.Contains(inner.Lhs[:i], v) ||
+			inner.Def && tmp.Defn != inner || !inner.Def && tmp.Defn != nil {
+			return false
+		}
+	}
+	return true
+}

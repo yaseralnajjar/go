@@ -2,10 +2,13 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build !goownership.std
+
 // Netlink sockets and messages
 
 package syscall
 
+//line netlink_linux.go:9:1
 import (
 	"sync"
 	"unsafe"

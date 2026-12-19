@@ -1,0 +1,423 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package load
+
+import (
+	"bytes"
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
+	"internal/lazytemplate"
+	"io/fs"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"cmd/go/internal/cfg"
+	"cmd/go/internal/fsys"
+	"cmd/go/internal/modload"
+)
+
+// The ordinary os package initializes process-wide state using the GC
+// runtime. Select the checked source before following its imports. Keep
+// go/build's platform, tag and overlay handling, without changing the
+// build constraints (or line numbers) in the ordinary package.
+func ownershipOS() (*build.Package, error) {
+	dir := filepath.Join(cfg.GOROOTsrc, "os")
+	ctxt := cfg.BuildContext
+	ctxt.ReadDir = func(path string) ([]fs.FileInfo, error) {
+		files, err := cfg.BuildContext.ReadDir(path)
+		if err == nil && filepath.Clean(path) == dir {
+			files = slices.DeleteFunc(files, func(f fs.FileInfo) bool {
+				return f.Name() != "ownership_linux_amd64.go"
+			})
+		}
+		return files, err
+	}
+	return ctxt.ImportDir(dir, 0)
+}
+
+// Omit both process table calls when the build has no os dependency.
+// Runtime assembler flags are part of the build action ID. A shared
+// runtime can therefore serve a mix of commands, with the linker binding
+// only the tables each executable actually reads.
+func ownershipProcessTables(all []*Package) {
+	var rt *Package
+	var need bool
+	for _, p := range all {
+		if !p.Standard {
+			continue
+		}
+		switch p.ImportPath {
+		case "runtime":
+			rt = p
+		case "os":
+			need = true
+		}
+	}
+	if need && rt != nil {
+		rt.Internal.Asmflags = append(slices.Clip(rt.Internal.Asmflags), "-D", "GOOWNERSHIP_OS")
+	}
+}
+
+// ownershipRoots collects the union of possible uses by direct importers.
+// A requested library has unknown future callers, so check its entire
+// body. Its dependencies, like those of a command, are built for the
+// current graph. A later client gets its own set of import roots, which
+// participates in the action ID of every selected dependency.
+// On incomplete input, leave every package complete.
+func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
+	uses := make(map[*Package]map[string]bool)
+	templates := make(templateGraph)
+	// A standard package can be shared by the application and the
+	// implicit runtime dependency tree. Those importers need the same
+	// archive, including escape information for every function they use.
+	// Only add roots to checked packages.
+	all := PackageList(pkgs)
+	explicit := make(map[*Package]bool)
+	for _, p := range pkgs {
+		explicit[p] = true
+	}
+	// Visit importers first, then resolve indirect method selections in
+	// dependency order. A template can select a method after its package
+	// has been scanned. Its body may in turn request more imports. Rescan
+	// only packages where a previously unused body was requested. Each
+	// such scan makes at least one additional declaration live.
+	pending := make(map[*Package][]string)
+	for first := true; ; first = false {
+		advanced := false
+		for _, p := range slices.Backward(all) {
+			if !first && !slices.ContainsFunc(pending[p], func(name string) bool { return uses[p][name] }) {
+				continue
+			}
+			// Record the template graph once. It includes unused declarations.
+			var record templateGraph
+			if first {
+				record = templates
+			}
+			names, ok := ownershipPackageUses(p, explicit[p], checked, uses, record)
+			if !ok {
+				return
+			}
+			pending[p] = names
+			advanced = true
+		}
+		if !advanced {
+			break
+		}
+		for _, p := range all {
+			if checked[p] {
+				templates.retainMethods(p, uses)
+			}
+		}
+	}
+	// A library can be both an explicit target and a dependency.
+	// Keep its full archive even when another target imports it.
+	for _, p := range pkgs {
+		delete(uses, p)
+	}
+	for p, names := range uses {
+		fields := append([]string{"ownershiproots"}, slices.Sorted(maps.Keys(names))...)
+		p.Internal.OwnershipRoots = strings.Join(fields, " ") + "\n"
+	}
+}
+
+// ownershipPackageUses adds selectors from the current roots and
+// returns the exported declarations that could become live later.
+// Keep syntax for at most one package and discard it before returning.
+func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, uses map[*Package]map[string]bool, templates templateGraph) ([]string, bool) {
+	if len(p.CgoFiles)+len(p.SwigFiles)+len(p.SwigCXXFiles) != 0 {
+		return nil, false
+	}
+	deps := make(map[string]*Package)
+	add := func(path string, dep *Package) {
+		if checked[dep] && dep.Name != "main" {
+			deps[path] = dep
+			if uses[dep] == nil {
+				uses[dep] = make(map[string]bool)
+			}
+		}
+	}
+	if p.Internal.TestmainGo != nil {
+		// Generated imports use canonical paths and sort independently
+		// of the package list, which also contains linker dependencies.
+		for _, dep := range p.Internal.Imports {
+			if slices.Contains(p.Imports, dep.ImportPath) {
+				add(dep.ImportPath, dep)
+			}
+		}
+	} else {
+		for i, path := range p.Internal.RawImports {
+			if i >= len(p.Internal.Imports) {
+				return nil, false
+			}
+			add(path, p.Internal.Imports[i])
+		}
+	}
+	if len(deps) == 0 && (!checked[p] || p.Name == "main") {
+		return nil, true
+	}
+	// A method selection can occur in a file with no import of the
+	// receiver's package. Collect the names across the caller, keeping
+	// them distinct from package-level identifiers. The compiler
+	// resolves the receiver and validates the selected declaration.
+	methods := make(map[string]bool)
+	// Keep at most one package of syntax. Collect all its files
+	// if local calls can affect the selected imports.
+	var files []*ast.File
+	var directives map[*ast.File]bool
+	var linked map[string]bool
+	prune := checked[p] && !explicit && uses[p] != nil && len(deps) != 0
+	for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
+		var src []byte
+		if p.Internal.TestmainGo != nil {
+			src = *p.Internal.TestmainGo
+		} else {
+			var err error
+			src, err = fsys.ReadFile(file)
+			if err != nil {
+				return nil, false
+			}
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, false
+		}
+		if !prune && len(files) == 0 {
+			ownershipUses(p, f, deps, uses, methods, templates, nil)
+			continue
+		}
+		files = append(files, f)
+		if prune && bytes.Contains(src, []byte("//go:")) {
+			if bytes.Contains(src, []byte("//go:linkname")) {
+				if linked == nil {
+					linked = make(map[string]bool)
+				}
+				prune = ownershipLinknames(src, linked)
+			}
+			if directives == nil {
+				directives = make(map[*ast.File]bool)
+			}
+			directives[f] = true
+		}
+	}
+	var unused map[*ast.BlockStmt]bool
+	if prune {
+		roots := uses[p]
+		if len(linked) != 0 {
+			roots = maps.Clone(roots)
+			maps.Copy(roots, linked)
+		}
+		unused = unusedOwnershipBodies(files, directives, roots)
+	}
+	var pending []string
+	for _, f := range files {
+		ownershipUses(p, f, deps, uses, methods, templates, unused)
+		if len(unused) == 0 {
+			continue
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || !fn.Name.IsExported() || !unused[fn.Body] {
+				continue
+			}
+			key := fn.Name.Name
+			if fn.Recv != nil {
+				key = "." + key
+			}
+			pending = append(pending, key)
+		}
+	}
+	for _, dep := range deps {
+		maps.Copy(uses[dep], methods)
+	}
+	return pending, true
+}
+
+// A reference to an exported function is a selector on a file-local import
+// name or an identifier supplied by a dot import. Overestimate shadowed
+// references. Only the compiler can decide which bodies may be omitted.
+func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[*ast.BlockStmt]bool) {
+	names := make(map[string]*Package)
+	var dots []*Package
+	var signatures map[*Package]bool
+	for _, spec := range f.Imports {
+		path, _ := strconv.Unquote(spec.Path.Value)
+		dep := deps[path]
+		if dep == nil {
+			continue
+		}
+		if len(unused) != 0 && ownershipMayOmitDecls(dep) {
+			if signatures == nil {
+				signatures = make(map[*Package]bool)
+			}
+			signatures[dep] = true
+		}
+		name := dep.Name
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		switch name {
+		case "_":
+		case ".":
+			dots = append(dots, dep)
+		default:
+			names[name] = dep
+		}
+	}
+	if templates != nil && p.Name != "main" {
+		templates.record(p, f, names, dots)
+	}
+	// A selector on an unshadowed import cannot be a method call.
+	// A binding would need an identifier outside selectors and imports.
+	// Count any such occurrence as possible shadowing, even when the
+	// declaration would only affect part of the file.
+	unshadowed := maps.Clone(names)
+	ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
+		if body, ok := n.(*ast.BlockStmt); ok && unused[body] {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok && unshadowed[id.Name] != nil {
+			switch stack[len(stack)-1].(type) {
+			case *ast.ImportSpec, *ast.SelectorExpr:
+			default:
+				delete(unshadowed, id.Name)
+			}
+		}
+		return len(unshadowed) != 0
+	})
+
+	// Only the compiler can prune declarations. Collect references
+	// from dead bodies separately, without requesting method bodies or
+	// adding roots to dependencies that keep all signatures.
+	record := func(n ast.Node, live bool) {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if x, ok := n.X.(*ast.Ident); ok && names[x.Name] != nil {
+				dep := names[x.Name]
+				if live || signatures[dep] {
+					uses[dep][n.Sel.Name] = true
+				}
+				if unshadowed[x.Name] != nil {
+					return
+				}
+			}
+			if live && n.Sel.IsExported() {
+				methods["."+n.Sel.Name] = true
+			}
+		case *ast.Ident:
+			if len(dots) != 0 && n.IsExported() {
+				for _, dep := range dots {
+					if live || signatures[dep] {
+						uses[dep][n.Name] = true
+					}
+				}
+			}
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if body, ok := n.(*ast.BlockStmt); ok && unused[body] {
+			if len(signatures) != 0 {
+				for node := range ast.Preorder(body) {
+					record(node, false)
+				}
+			}
+			return false
+		}
+		record(n, true)
+		return true
+	})
+}
+
+// OwnershipTestOptions specifies which top-level tests to invoke.
+type OwnershipTestOptions struct {
+	Match    func(string) bool
+	Count    int
+	Verbose  bool
+	List     bool
+	FailFast bool
+}
+
+// SetOwnershipTestFlags checks the union of all test graphs. In particular,
+// two different packages can exercise different functions in a shared
+// dependency. Gather their roots before the builder computes action IDs.
+func SetOwnershipTestFlags(ld *modload.Loader, pkgs []*Package) {
+	setToolFlags(ld, pkgs...)
+}
+
+// Use direct calls so the compiler can prove that no test retains its T.
+// Give each invocation a fresh frame and report all failures before exiting.
+var ownershipTestmainTmpl = lazytemplate.New("ownership", `
+// Code generated by 'go test'. DO NOT EDIT.
+
+package main
+
+import (
+ {{if .Tests}}"testing"{{else}}_ "testing"{{end}}
+ "testing/internal/testdeps"
+{{if .ImportTest}}
+ {{if .NeedTest}}_test{{else}}_{{end}} {{.Package.ImportPath | printf "%q"}}
+{{end}}
+{{if .ImportXtest}}
+ {{if .NeedXtest}}_xtest{{else}}_{{end}} {{.Package.ImportPath | printf "%s_test" | printf "%q"}}
+{{end}}
+)
+
+{{range $i, $test := .Tests}}
+func run{{$i}}() bool {
+ var t testing.T
+ {{$test.Package}}.{{$test.Name}}(&t)
+ return t.Failed()
+}
+{{end}}
+
+func main() {
+ if testdeps.HasArgs() {
+  println("testing: -ownership does not support test binary arguments")
+  testdeps.Fail()
+  return
+ }
+ {{if .Ownership.List}}
+ {{range .Tests}}{{if call $.Ownership.Match .Name}}
+ println("{{.Name}}")
+ {{end}}{{end}}
+ {{else}}
+ failed := false
+ {{- $selected := false}}
+ {{if ne .Ownership.Count 1}}for range {{.Ownership.Count}} { {{end}}
+ {{range $i, $test := .Tests}}
+ {{if call $.Ownership.Match $test.Name}}
+ {{$selected = true}}
+ {{if $.Ownership.Verbose}}println("=== RUN   {{$test.Name}}"){{end}}
+ if run{{$i}}() {
+  println("--- FAIL: {{$test.Name}}")
+  {{if $.Ownership.FailFast}}
+  println("FAIL")
+  testdeps.Fail()
+  return
+  {{else}}
+  failed = true
+  {{end}}
+ }{{if $.Ownership.Verbose}} else {
+  println("--- PASS: {{$test.Name}}")
+ }{{end}}
+ {{end}}
+ {{end}}
+ {{if ne .Ownership.Count 1}}}{{end}}
+ {{if or (not $selected) (eq .Ownership.Count 0)}}
+ println("testing: warning: no tests to run")
+ {{end}}
+ if failed {
+  println("FAIL")
+  testdeps.Fail()
+  return
+ }
+ println("PASS")
+ {{end}}
+}
+`)

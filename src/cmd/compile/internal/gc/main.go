@@ -19,6 +19,7 @@ import (
 	"cmd/compile/internal/logopt"
 	"cmd/compile/internal/loopvar"
 	"cmd/compile/internal/noder"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/pkginit"
 	"cmd/compile/internal/reflectdata"
@@ -36,6 +37,7 @@ import (
 	"cmd/internal/telemetry/counter"
 	"flag"
 	"fmt"
+	"internal/abi/ownershipabi"
 	"internal/buildcfg"
 	"log"
 	"os"
@@ -147,6 +149,11 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	if base.Flag.SmallFrames {
 		ir.MaxStackVarSize = 64 * 1024
 		ir.MaxImplicitStackVarSize = 16 * 1024
+	} else if base.Flag.Ownership {
+		// The checked linker sizes each user stack from the final call
+		// chain. Keep explicit locals eligible for that stack up to its
+		// ceiling. Implicit placement still follows the standard policy.
+		ir.MaxStackVarSize = ownershipabi.MaxStackSize
 	}
 
 	if base.Flag.Dwarf {
@@ -226,6 +233,17 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		types.LocalPkg.Prefix = "main"
 	}
 
+	var optimizeOwnership bool
+	if base.Flag.Ownership {
+		optimizeOwnership = base.Flag.N == 0 && base.Flag.LowerL != 0
+		// The inliner reloads bodies from unified IR, before ownership drops.
+		base.Timer.Start("fe", "ownership-check")
+		ownership.Check(typecheck.Target, noder.ReadOwnershipTemplate)
+		base.Timer.Stop()
+		base.ExitIfErrors()
+		base.Flag.LowerL = 0
+	}
+
 	dwarfgen.RecordPackageName()
 
 	// Prepare for backend processing.
@@ -294,6 +312,17 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	escape.Funcs(typecheck.Target.Funcs)
 
 	slice.Funcs(typecheck.Target.Funcs)
+	if base.Flag.Ownership {
+		base.Timer.Start("fe", "ownership-frames")
+		ownership.CheckFixedSlices(typecheck.Target, optimizeOwnership)
+		base.Timer.Stop()
+		ownership.CheckLocalBorrows(typecheck.Target)
+		base.ExitIfErrors()
+		if optimizeOwnership {
+			ownership.InlinePredicates(typecheck.Target)
+			ownership.InlineClosureCalls(typecheck.Target)
+		}
+	}
 
 	loopvar.LogTransformations(transformed)
 
@@ -375,6 +404,19 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	}
 
 	// Write object data to disk.
+	if base.Flag.Ownership {
+		// Backend workers have joined. Report failures before writing any object.
+		noder.CheckOwnershipFingerprints()
+		for _, fn := range typecheck.Target.Funcs {
+			for _, p := range typecheck.Target.OwnershipClosures[fn] {
+				entry := p.Literal.Func.LSym
+				if p.BorrowSSAError != "" && (len(p.Calls) != 0 || entry != nil && entry.Size != 0) {
+					base.ErrorfAt(p.Literal.Pos(), 0, "ownership: unverified pointer use in stored closure: %s", p.BorrowSSAError)
+				}
+			}
+		}
+		base.ExitIfErrors()
+	}
 	base.Timer.Start("be", "dumpobj")
 	dumpdata()
 	base.Ctxt.NumberSyms()
