@@ -908,7 +908,9 @@ delete(m, k)
 
 The guard establishes presence before the first scalar read. A nil test also works. A loan cannot be captured, retained or moved out. Reading the table length is always allowed. The exclusive pointer permits scalar field and element updates.
 
-A [constant key](entrykey.go) can distinguish two entries in the same table. The keys must be unequal after conversion to the map's integer, Boolean or string key type. The compiler can then permit a second lookup, deletion or assignment at the other key while a loan is live. A range variable has no fixed key. An unknown key, an equal key or a clear still conflicts with a live loan.
+A [constant key](entrykey.go) can distinguish two entries in the same table. The keys must be unequal after conversion to the map's integer, Boolean or string key type. The compiler can then permit a second lookup, deletion or assignment at the other key while a loan is live. An unknown key, an equal key or a clear still conflicts with a live loan.
+
+A local key can stand for a constant, including through copies. The [reassignment analysis](../ir/reassignment.go) follows each definition back to a literal of the key type. Taking the address of a binding or assigning to it again anywhere in the function prevents that proof, even if the assignment is inside a closure. Range variables have no fixed key. The compiler keeps the original assignments and their evaluation order.
 
 ```go
 if p, ok := m[1]; ok {

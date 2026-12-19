@@ -225,8 +225,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			lowerLocalRecords(fn, promoted, &plan)
 			foldMapAliases(fn)
 			lowerMapLiterals(fn)
-			plan.guards.collect(fn)
+			guarded := plan.guards.collect(fn)
 			lowerOwnerMaps(fn, &plan)
+			if guarded {
+				foldEntryKeys(fn)
+			}
 			if plan.entries != nil || plan.drops != nil || plan.pending != nil || plan.guards != nil {
 				ownerSlots[fn] = &plan
 			}

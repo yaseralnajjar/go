@@ -204,3 +204,88 @@ func FuzzEntryGuard(f *testing.F) {
 		}
 	})
 }
+
+// Model copies in declaration order. Give each binding the same spelling
+// to make shadowed locals indistinguishable by symbol. Any write or
+// exposure of an address removes the proof for all downstream copies.
+func FuzzEntryKeys(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("entry.keys", "keys")
+	word := types.Types[types.TINT]
+	ptr := types.NewPtr(word)
+	table := types.NewMap(word, ptr)
+	for _, data := range [][]byte{{1}, {0, 0, 0, 0}, {2, 0, 4, 1, 0}, {8, 1, 2, 4, 0}, {4, 2, 8, 1, 1, 1}} {
+		f.Add(data)
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("run"), types.NewSignature(nil, nil, nil))
+		local := func(name string, typ *types.Type) *ir.Name {
+			x := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+			x.Class, x.Curfn = ir.PAUTO, fn
+			fn.Dcl = append(fn.Dcl, x)
+			return x
+		}
+		literal := func(n int64) ir.Node {
+			v := ir.NewInt(pos, n)
+			v.SetType(word)
+			return v
+		}
+		m := local("m", table)
+		type query struct {
+			index    *ir.IndexExpr
+			remove   *ir.CallExpr
+			original *ir.Name
+			known    bool
+			value    int64
+		}
+		var queries []query
+		var prev *ir.Name
+		var value int64
+		known := false
+		for i, code := range data[:min(len(data), 24)] {
+			name := local("k", word)
+			var rhs ir.Node
+			if i == 0 || code&1 != 0 {
+				value = int64(int8(code))
+				rhs = literal(value)
+				known = true
+			} else {
+				rhs = prev
+			}
+			as := ir.NewAssignStmt(pos, name, rhs)
+			as.Def = true
+			name.Defn = as
+			fn.Body.Append(as)
+			if code&2 != 0 {
+				fn.Body.Append(ir.NewAssignStmt(pos, name, literal(1000)))
+			}
+			if code&4 != 0 {
+				name.SetAddrtaken(true)
+			}
+			if code&8 != 0 {
+				fn.Body.Append(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{name}, ir.Nodes{literal(2000)}))
+			}
+			known = known && code&14 == 0
+			idx := ir.NewIndexExpr(pos, m, name)
+			idx.SetOp(ir.OINDEXMAP)
+			idx.SetType(ptr)
+			remove := ir.NewCallExpr(pos, ir.ODELETE, nil, ir.Nodes{m, name})
+			fn.Body.Append(ir.NewAssignStmt(pos, local("out", ptr), idx), remove)
+			queries = append(queries, query{idx, remove, name, known, value})
+			prev = name
+		}
+		foldEntryKeys(fn)
+		for i, q := range queries {
+			for _, v := range []ir.Node{q.index.Index, q.remove.Args[1]} {
+				if q.known {
+					if v.Op() != ir.OLITERAL || v.Type() != word || ir.Int64Val(v) != q.value {
+						t.Fatalf("key %d: want %d", i, q.value)
+					}
+				} else if v != q.original {
+					t.Fatalf("variable key %d replaced", i)
+				}
+			}
+		}
+	})
+}

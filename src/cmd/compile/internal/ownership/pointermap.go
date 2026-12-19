@@ -101,16 +101,18 @@ func stableEntryKey(fn *ir.Func, key ir.Node) bool {
 // its presence test. Never move the key expression or intervening work.
 type entryGuards map[ir.Node]*ir.IfStmt
 
-func (guards *entryGuards) collect(fn *ir.Func) {
+func (guards *entryGuards) collect(fn *ir.Func) bool {
 	if !slices.ContainsFunc(fn.Dcl, func(v *ir.Name) bool { return v.Type().IsMap() && pointer(v.Type().Elem()) }) {
-		return
+		return false
 	}
+	var guarded bool
 	fn.Body = guards.fold(fn.Body)
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		switch v := n.(type) {
 		case *ir.BlockStmt:
 			v.List = guards.fold(v.List)
 		case *ir.IfStmt:
+			guarded = guarded || entryRead(v) != nil
 			v.Body = guards.fold(v.Body)
 			v.Else = guards.fold(v.Else)
 		case *ir.RangeStmt:
@@ -123,6 +125,7 @@ func (guards *entryGuards) collect(fn *ir.Func) {
 			v.Body = guards.fold(v.Body)
 		}
 	})
+	return guarded || len(*guards) != 0
 }
 
 // A separate lookup can share the guard's scope when its results

@@ -66,3 +66,59 @@ func (keys entryKeys) conflict(p *flowPoint, table *ir.Name, key constant.Value,
 	}
 	return false
 }
+
+// foldEntryKeys propagates constants into the key operands of dynamic
+// maps of owners. Leave the original assignment and its effects in
+// place. In particular, do not turn a dynamic map into a set of local
+// owner slots by changing its keys before lowerOwnerMaps.
+//
+// Collect the operands before consulting the oracle and finish all
+// queries before changing the body it describes.
+func foldEntryKeys(fn *ir.Func) {
+	var keys []*ir.Node
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		var table ir.Node
+		var key *ir.Node
+		switch n := n.(type) {
+		case *ir.IndexExpr:
+			if n.Op() != ir.OINDEXMAP {
+				return
+			}
+			table, key = n.X, &n.Index
+		case *ir.CallExpr:
+			if n.Op() != ir.ODELETE || len(n.Args) != 2 {
+				return
+			}
+			table, key = n.Args[0], &n.Args[1]
+		default:
+			return
+		}
+		x, ok := (*key).(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() {
+			return
+		}
+		t := table.Type()
+		if t.IsMap() && pointer(t.Elem()) && (wordScalar(t.Key()) || t.Key().IsString()) && types.Identical(t.Key(), x.Type()) {
+			keys = append(keys, key)
+		}
+	})
+	if len(keys) == 0 {
+		return
+	}
+	var writes ir.ReassignOracle
+	writes.Init(fn)
+	values := make(map[ir.Node]ir.Node)
+	for _, key := range keys {
+		x := *key
+		if _, seen := values[x]; !seen {
+			values[x] = writes.StaticValue(x)
+		}
+	}
+	for _, key := range keys {
+		x := *key
+		v := values[x]
+		if v != nil && v.Op() == ir.OLITERAL && len(v.Init()) == 0 && types.Identical(v.Type(), x.Type()) {
+			*key = ir.NewBasicLit(x.Pos(), x.Type(), v.Val())
+		}
+	}
+}

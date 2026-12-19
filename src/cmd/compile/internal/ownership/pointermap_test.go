@@ -370,6 +370,18 @@ func TestPointerTableReject(t *testing.T) {
 		{"fallthrough delete", "m[k]=p;if v:=m[k];v!=nil{switch k{case 1:delete(m,k);fallthrough;case 2:_=*v}}"},
 		{"switch exit", "m[k]=p;if v:=m[k];v!=nil{switch k{case 1:clear(m);break};_=*v}"},
 		{"loop exit", "m[k]=p;if v:=m[k];v!=nil{for range 1{clear(m);break};_=*v}"},
+		{"local alias", "m[k]=p;other:=k;if v:=m[k];v!=nil{delete(m,other);_=*v}"},
+		{"local reassigned", "m[k]=p;other:=2;other=1;if v:=m[k];v!=nil{delete(m,other);_=*v}"},
+		{"local increment", "m[k]=p;other:=0;other++;if v:=m[k];v!=nil{delete(m,other);_=*v}"},
+		{"local parallel", "m[k]=p;other:=2;x:=1;other,x=x,other;_=x;if v:=m[k];v!=nil{delete(m,other);_=*v}"},
+		{"local branch", "m[k]=p;other:=2;if k==1{other=1};if v:=m[k];v!=nil{delete(m,other);_=*v}"},
+		{"local range", "m[k]=p;other:=2;for other=range 2{};if v:=m[k];v!=nil{delete(m,other);_=*v}"},
+		{"local indirect", "m[k]=p;other:=2;r:=&other;*r=1;if v:=m[k];v!=nil{delete(m,other);_=*v}"},
+		{"local capture", "m[k]=p;other:=2;func(){other=1}();if v:=m[k];v!=nil{delete(m,other);_=*v}"},
+		{"local copy after change", "m[k]=p;other:=2;other=k;q:=other;if v:=m[k];v!=nil{delete(m,q);_=*v}"},
+		{"local key before lookup", "m[k]=p;a:=2;a=k;if v:=m[a];v!=nil{delete(m,k);_=*v}"},
+		{"local second iteration", "m[k]=p;other:=2;for range 2{if v:=m[k];v!=nil{delete(m,other);_=*v};other=1}"},
+		{"local shadow", "m[k]=p;other:=2;if v:=m[k];v!=nil{if other==2{other:=1;delete(m,other)};_=*v}"},
 		{"folded key", "m[3]=p;if v:=m[1+2];v!=nil{delete(m,3);_=*v}"},
 		{"folded replacement", "m[3]=p;if v:=m[3];v!=nil{m[6/2]=cell(1);_=*v}"},
 		{"unknown deletion", "m[1]=p;if v:=m[1];v!=nil{delete(m,k);_=*v}"},
@@ -561,4 +573,41 @@ func main(){
  if a!=nil{if b:=words["a\x00"];b!=nil{*a+=*b};println(*a)}
 }`)
 	checkProfiles(t, dir, "11\n11\n9\n34\n")
+}
+
+// Copies of an immutable local have the same key. The key proof must
+// not release a borrowed inline slot when insertion grows the table.
+func TestPointerTableLocalKeys(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+type Key int
+func main(){
+ m:=make(map[Key]*int)
+ a,b:=Key(1),Key(-1)
+ x:=a
+ y:=b
+ m[x]=cell(20)
+ p,ok:=m[x]
+ m[y]=cell(22)
+ if ok{
+  m[2]=cell(0);m[3]=cell(0);m[4]=cell(0)
+  if q:=m[b];q!=nil{*p+=*q}
+  delete(m,y)
+  println(*p)
+ }
+ words:=make(map[string]*int)
+ left,right:="abc","ab"
+ words[left]=cell(3)
+ if v:=words[left];v!=nil{words[right]=cell(4);println(*v)}
+ flags:=make(map[bool]*int)
+ yes,no:=true,false
+ flags[no]=cell(5)
+ if v:=flags[no];v!=nil{flags[yes]=cell(6);println(*v)}
+ for range 3{
+  k:=Key(10)
+  if v,ok:=m[x];ok{m[k]=cell(*v);*v++}
+ }
+ if v,ok:=m[a];ok{println(*v)}
+}`)
+	checkProfiles(t, dir, "42\n3\n5\n45\n")
 }
