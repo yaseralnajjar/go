@@ -908,7 +908,18 @@ delete(m, k)
 
 The guard establishes presence before the first scalar read. A nil test also works. A loan cannot be captured, retained or moved out. Only length queries can observe the table during a loan. The exclusive pointer permits scalar field and element updates. The [flow graph](flow.go) checks the last projection on each path, including loop backedges and switch fallthrough. A single replacement or deletion can use the old value while evaluating its operands. For example, a guarded lookup may end in `m[k] = cell(*p + 1)` if `cell` returns a fresh pointer and the old `p` cannot be used again. Parallel assignments do not get this exception. The [forward audit](entryaudit.go) checks that every path from a conflicting table access to a projection crosses a fresh binding.
 
-When the lookup and the guard are separate statements, the guard must immediately follow the lookup. If neither result is used after the guard, the entry borrow can end at the join. The next statement can then delete, clear or replace entries. If the guard exits on a missing key with return, break or continue, the remaining statements can instead use the entry on the successful path. The guard may be inverted, including a condition such as `!ok || *p < 0` where the pointer is available in the else arm. The [runtime](../../../../runtime/ownership_pointermap_linux_amd64.go) uses the scalar index to find a numbered payload slot. Payloads up to one machine word move into that slot because their pointer identity cannot be observed. Larger values stay in their original allocations. Deletion recycles a slot. Clear and scope exit release occupied slots and both storage arrays.
+The guard can follow a separate lookup in the same block. The lookup evaluates the key once, at the original statement. Intervening statements may change the key or read `len(m)`, but must leave the entries alone. Neither result can be read, overwritten or captured before the guard. A delayed test requires fresh local bindings.
+
+```go
+p, ok := m[k]
+k++
+if ok {
+	println(*p) // the entry for the previous key
+}
+clear(m)
+```
+
+If neither result is used after the guard, the entry borrow can end at the join. The next statement can then delete, clear or replace entries. If the guard exits on a missing key with return, break or continue, the remaining statements can instead use the entry on the successful path. The guard may be inverted, including a condition such as `!ok || *p < 0` where the pointer is available in the else arm. The [runtime](../../../../runtime/ownership_pointermap_linux_amd64.go) uses the scalar index to find a numbered payload slot. Payloads up to one machine word move into that slot because their pointer identity cannot be observed. Larger values stay in their original allocations. Deletion recycles a slot. Clear and scope exit release occupied slots and both storage arrays.
 
 [Compiler tests](pointermap_test.go) cover missing keys, invalid transfers, short-circuit order, reuse and growth. [Native tests](pointermap_linux_amd64_test.go) trace releases on replacement, recovery, a failed acquisition and worker cancellation. A separate test processes 192 MiB of payloads under a 32 MiB address-space limit. The [runtime fuzzer](../../../../runtime/ownership_pointermap_linux_amd64_test.go) compares values against ordinary maps and checks the free list, external pointer identities and pool occupancy.
 

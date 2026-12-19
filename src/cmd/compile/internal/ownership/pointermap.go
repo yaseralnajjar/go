@@ -97,73 +97,82 @@ func stableEntryKey(fn *ir.Func, key ir.Node) bool {
 	return false
 }
 
-// Give a separate lookup followed immediately by a presence test the
-// same representation as an if initializer. Either the borrow ends at
-// the join, or the missing arm exits and the suffix is the present arm.
-func foldEntryGuards(fn *ir.Func) {
-	if !slices.ContainsFunc(fn.Dcl, func(v *ir.Name) bool {
-		return v.Type().IsMap() && pointer(v.Type().Elem())
-	}) {
+// Retain the original evaluation point for a lookup separated from
+// its presence test. Never move the key expression or intervening work.
+type entryGuards map[ir.Node]*ir.IfStmt
+
+func (guards *entryGuards) collect(fn *ir.Func) {
+	if !slices.ContainsFunc(fn.Dcl, func(v *ir.Name) bool { return v.Type().IsMap() && pointer(v.Type().Elem()) }) {
 		return
 	}
-	fn.Body = foldEntries(fn.Body)
+	fn.Body = guards.fold(fn.Body)
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		switch v := n.(type) {
 		case *ir.BlockStmt:
-			v.List = foldEntries(v.List)
+			v.List = guards.fold(v.List)
 		case *ir.IfStmt:
-			v.Body = foldEntries(v.Body)
-			v.Else = foldEntries(v.Else)
+			v.Body = guards.fold(v.Body)
+			v.Else = guards.fold(v.Else)
 		case *ir.RangeStmt:
-			v.Body = foldEntries(v.Body)
+			v.Body = guards.fold(v.Body)
 		case *ir.ForStmt:
-			v.Body = foldEntries(v.Body)
+			v.Body = guards.fold(v.Body)
 		case *ir.CaseClause:
-			v.Body = foldEntries(v.Body)
+			v.Body = guards.fold(v.Body)
 		case *ir.CommClause:
-			v.Body = foldEntries(v.Body)
+			v.Body = guards.fold(v.Body)
 		}
 	})
 }
 
-// Walk backwards so an early exit can take the already checked tail.
-// Leave a gap for each absorbed declaration. Compact each disjoint
-// slice once, without shifting a long suffix for every lookup.
-func foldEntries(body ir.Nodes) ir.Nodes {
-	var last map[*ir.Name]int
-	compact := func(list ir.Nodes) ir.Nodes {
-		return slices.DeleteFunc(list, func(n ir.Node) bool { return n == nil })
+// A separate lookup can share the guard's scope when its results
+// are dead at the join. If the missing arm exits, the suffix can
+// instead become the present arm. Walk backwards and compact each
+// disjoint slice once, without shifting a long suffix for every lookup.
+func (guards *entryGuards) fold(body ir.Nodes) ir.Nodes {
+	tests := firstBindingTests(body, entryResults)
+	if len(tests) == 0 {
+		return body
 	}
+	var last map[*ir.Name]int
+	compact := func(list ir.Nodes) ir.Nodes { return slices.DeleteFunc(list, func(n ir.Node) bool { return n == nil }) }
 	for i := len(body) - 2; i >= 0; i-- {
-		cond, ok := body[i+1].(*ir.IfStmt)
-		if !ok || len(cond.Init()) != 0 || body[i].Op() != ir.OAS && body[i].Op() != ir.OAS2 {
+		j := tests[i]
+		if j == 0 || j >= len(body) {
 			continue
 		}
-		cond.SetInit(ir.Nodes{body[i]})
-		loan := entryRead(cond)
+		cond := body[j].(*ir.IfStmt)
+		if len(cond.Init()) != 0 {
+			continue
+		}
+		loan := guardedEntry(body[i], cond)
 		if loan == nil {
-			cond.SetInit(nil)
 			continue
 		}
-		tail := body[i+2:]
+		tail := body[j+1:]
 		switch {
 		case len(tail) == 0:
-			// No later uses.
+			// The guard already ends the block.
 		case loan.inverted && len(cond.Else) == 0 && exitsArm(cond.Body) && tail[len(tail)-1].Op() != ir.OFALL:
 			cond.Else = compact(tail)
-			body = body[: i+2 : i+2]
+			body = body[: j+1 : j+1]
 		default:
-			// Later folds preserve the order of the remaining guards.
-			// Index the enclosing statements once, including captures.
 			if last == nil {
 				last = lastBindingUses(body)
 			}
-			if last[loan.value] > i+1 || last[loan.status] > i+1 {
-				cond.SetInit(nil)
+			if last[loan.value] > j || last[loan.status] > j {
 				continue
 			}
 		}
-		body[i] = nil
+		if j == i+1 {
+			cond.SetInit(ir.Nodes{body[i]})
+			body[i] = nil
+		} else {
+			if *guards == nil {
+				*guards = make(entryGuards)
+			}
+			(*guards)[body[i]] = cond
+		}
 	}
 	return compact(body)
 }
@@ -188,23 +197,48 @@ type entryLoan struct {
 	inverted      bool     // the else block holds the loan
 }
 
-// entryRead accepts the two private declarations "p := m[k]" and
-// "p, ok := m[k]". For the second, unified IR stores the actual lookup
-// in the first operand's initializer and copies both results to locals.
 func entryRead(cond *ir.IfStmt) *entryLoan {
-	if len(cond.Init()) != 1 || len(cond.Cond.Init()) != 0 {
+	if len(cond.Init()) != 1 {
 		return nil
 	}
+	return guardedEntry(cond.Init()[0], cond)
+}
+
+func guardedEntry(init ir.Node, cond *ir.IfStmt) *entryLoan {
+	l := entrySource(init)
+	if l == nil {
+		return nil
+	}
+	subject := l.value
+	if l.status != nil {
+		subject = l.status
+	}
+	tests, inverted, ok := presenceGuard(cond.Cond, subject)
+	if !ok {
+		return nil
+	}
+	l.tests, l.inverted = tests, inverted
+	return l
+}
+
+func entryResults(n ir.Node) (*ir.Name, *ir.Name) {
+	if x := entrySource(n); x != nil {
+		return x.value, x.status
+	}
+	return nil, nil
+}
+
+// entrySource accepts the two private declarations "p := m[k]" and
+// "p, ok := m[k]". For the second, unified IR stores the actual lookup
+// in the first operand's initializer and copies both results to locals.
+func entrySource(init ir.Node) *entryLoan {
 	var l entryLoan
-	init := cond.Init()[0]
 	var value, lookup ir.Node
 	switch as := init.(type) {
 	case *ir.AssignStmt:
-		tests, inverted, ok := presenceGuard(cond.Cond, as.X)
-		if !as.Def || !ok {
+		if !as.Def || as.Y == nil || as.Y.Op() != ir.OINDEXMAP {
 			return nil
 		}
-		l.tests, l.inverted = tests, inverted
 		value, lookup = as.X, as.Y
 	case *ir.AssignListStmt:
 		if !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
@@ -215,11 +249,6 @@ func entryRead(cond *ir.IfStmt) *entryLoan {
 			return nil
 		}
 		l.status = status
-		tests, inverted, ok := presenceGuard(cond.Cond, status)
-		if !ok {
-			return nil
-		}
-		l.tests, l.inverted = tests, inverted
 		first, ok := as.Rhs[0].(*ir.ConvExpr)
 		if !ok || first.Op() != ir.OCONVNOP || len(first.Init()) != 1 {
 			return nil
@@ -250,6 +279,25 @@ func entryRead(cond *ir.IfStmt) *entryLoan {
 	return &l
 }
 
+// len(m) observes the header without exposing or invalidating an entry.
+func accessesEntries(n, table ir.Node) bool {
+	var visit func(ir.Node) bool
+	visit = func(n ir.Node) bool {
+		if length, ok := n.(*ir.UnaryExpr); ok && length.Op() == ir.OLEN && length.X == table && len(length.Init()) == 0 {
+			return false
+		}
+		if lit, ok := n.(*ir.ClosureExpr); ok {
+			for _, v := range lit.Func.ClosureVars {
+				if v.Canonical() == table {
+					return true
+				}
+			}
+		}
+		return n == table || ir.DoChildrenWithHidden(n, visit)
+	}
+	return visit(n)
+}
+
 // An entry borrow can end at its last scalar projection. projectedUses
 // excludes addresses, captures and transfers, so no other reference can
 // extend the loan. Reading the table length cannot invalidate an entry.
@@ -257,18 +305,11 @@ func entryRead(cond *ir.IfStmt) *entryLoan {
 // first table operation. Split compound statements only on a conflict.
 func entryConflict(uses ir.Nodes, entry *ir.Name, table ir.Node) ir.Node {
 	live := false
-	var visit func(ir.Node) bool
-	visit = func(n ir.Node) bool {
-		if length, ok := n.(*ir.UnaryExpr); ok && length.Op() == ir.OLEN && length.X == table && len(length.Init()) == 0 {
-			return false
-		}
-		return n == table || ir.DoChildrenWithHidden(n, visit)
-	}
 	var mentions func(ir.Node) bool
 	mentions = func(n ir.Node) bool { return n == entry || ir.DoChildrenWithHidden(n, mentions) }
 	for _, stmt := range slices.Backward(uses) {
 		live = live || mentions(stmt)
-		if live && visit(stmt) {
+		if live && accessesEntries(stmt, table) {
 			m, ok := table.(*ir.Name)
 			if !ok || entryOverlap(uses, entry, m) {
 				return stmt
@@ -298,19 +339,53 @@ func entryOverlap(body ir.Nodes, entry, table *ir.Name) bool {
 	return conflict
 }
 
-func (c *checker) borrowEntry(n *ir.IfStmt) bool {
-	loan := entryRead(n)
-	if loan == nil {
+// Check the key at its original evaluation point. Do not make the
+// pointer live until the matching test. The block pass has checked
+// for earlier uses again after lowering. The table must stay intact
+// across the intervening statements, even on a loop backedge.
+func (c *checker) holdEntry(init ir.Node, gap ir.Nodes, cond *ir.IfStmt) bool {
+	if len(cond.Init()) != 0 {
 		return false
 	}
-	v, idx := loan.value, loan.index
-	c.mapIndex(idx)
-	for _, d := range n.Init()[0].Init() {
-		if d.Op() != ir.ODCL || len(d.Init()) != 0 {
-			reject(d, "unexpected initialization of map borrow")
+	l := guardedEntry(init, cond)
+	if l == nil || l.status != nil && (l.status.Defn != init || l.status.Addrtaken()) {
+		return false
+	}
+	for _, n := range gap {
+		if accessesEntries(n, l.index.X) {
+			reject(n, "cannot access the table before testing the borrowed entry")
 			return true
 		}
 	}
+	c.checkEntry(init, l)
+	if c.heldEntries == nil {
+		c.heldEntries = make(map[*ir.IfStmt]*entryLoan)
+	}
+	c.heldEntries[cond] = l
+	return true
+}
+
+func (c *checker) checkEntry(init ir.Node, l *entryLoan) {
+	c.mapIndex(l.index)
+	for _, d := range init.Init() {
+		if d.Op() != ir.ODCL || len(d.Init()) != 0 {
+			reject(d, "unexpected initialization of map borrow")
+		}
+	}
+}
+
+func (c *checker) borrowEntry(n *ir.IfStmt) bool {
+	loan := c.heldEntries[n]
+	if loan != nil {
+		delete(c.heldEntries, n)
+	} else {
+		loan = entryRead(n)
+		if loan == nil {
+			return false
+		}
+		c.checkEntry(n.Init()[0], loan)
+	}
+	v, idx := loan.value, loan.index
 	present, absent := n.Body, n.Else
 	if loan.inverted {
 		present, absent = absent, present

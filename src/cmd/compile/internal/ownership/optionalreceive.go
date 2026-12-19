@@ -126,51 +126,17 @@ type receiveGuard struct {
 	negated bool
 }
 
-// A shared pointer receive can be followed by unrelated work before
-// either binding is used. Find the first statement touching each pair
-// in a single pass over the block. A reference in a nested statement,
-// a hidden operand or a closure counts as a use of the enclosing
-// statement. Never look past an earlier use to find a better guard.
-func (c *checker) receiveTests(body ir.Nodes) map[ir.Node]*ir.IfStmt {
-	if len(c.shared) == 0 && len(c.workers.channels) == 0 {
-		return nil
+// Shared receives need a test before their first use. A discard
+// consumes the pointer directly and leaves only a boolean.
+func receiveResults(n ir.Node) (*ir.Name, *ir.Name) {
+	if n.Op() != ir.OAS2 || optionalReceive(n) == nil {
+		return nil, nil
 	}
-	var tests map[ir.Node]*ir.IfStmt
-	var pending map[*ir.Name]*ir.AssignListStmt
-	for _, stmt := range body {
-		if len(pending) != 0 {
-			for x := range referencedBindings(stmt) {
-				pair := pending[x]
-				if pair == nil {
-					continue
-				}
-				delete(pending, pair.Lhs[0].(*ir.Name))
-				delete(pending, pair.Lhs[1].(*ir.Name))
-				if cond, ok := stmt.(*ir.IfStmt); ok {
-					if tests == nil {
-						tests = make(map[ir.Node]*ir.IfStmt)
-					}
-					tests[pair] = cond
-				}
-				if len(pending) == 0 {
-					break
-				}
-			}
-		}
-		if stmt.Op() == ir.OAS2 && optionalReceive(stmt) != nil {
-			as := stmt.(*ir.AssignListStmt)
-			if ir.IsBlank(as.Lhs[0]) {
-				continue
-			}
-			if pending == nil {
-				pending = make(map[*ir.Name]*ir.AssignListStmt)
-			}
-			for _, v := range as.Lhs {
-				pending[v.(*ir.Name)] = as
-			}
-		}
+	as := n.(*ir.AssignListStmt)
+	if ir.IsBlank(as.Lhs[0]) {
+		return nil, nil
 	}
-	return tests
+	return as.Lhs[0].(*ir.Name), as.Lhs[1].(*ir.Name)
 }
 
 // The conditional drop is registered at the receive, including for

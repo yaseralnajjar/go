@@ -155,6 +155,57 @@ func main(){run(0)}`)
 	checkProfiles(t, dir, "3 2\n")
 }
 
+// Evaluate the key before the intervening writes. The entry remains
+// unavailable until the first test of its value or status succeeds.
+func TestPointerTableDelayedGuard(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func probe(k int){
+ m:=make(map[int]*int)
+ m[1]=cell(9)
+ m[2]=cell(37)
+ p,ok:=m[k]
+ k=2
+ if ok && *p>0 {println(*p,k)}else{println("miss")}
+ q:=m[2]
+ n:=len(m)
+ if nil!=q{println(*q,n)}
+ a:=m[k]
+ b:=cell(6)
+ if a==nil{return}
+ println(*a+*b)
+ clear(m)
+}
+func main(){probe(1);probe(0)}`)
+	checkProfiles(t, dir, "9 2\n37 2\n43\nmiss\n37 2\n43\n")
+}
+
+func TestPointerTablePending(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func main(){
+ m:=make(map[int]*int)
+ n:=make(map[int]*int)
+ m[1]=cell(9)
+ n[2]=cell(7)
+ p,ok:=m[1]
+ q,found:=n[2]
+ k:=1
+ {ok:=false;if ok{k++}}
+ if found{println(*q,k)}
+ if ok{println(*p)}
+ for i:=range 3{
+  v,hit:=m[i]
+  count:=len(m)
+  if !hit || *v==0{continue}
+  println(*v,count)
+  delete(m,i)
+ }
+ println(len(m))
+}`)
+	checkProfiles(t, dir, "7 1\n9\n9 1\n0\n")
+}
+
 func TestPointerTableEarlyExit(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", selectFactory+`
@@ -209,6 +260,16 @@ func TestPointerTableReject(t *testing.T) {
 		{"nil", "m[k]=nil;_=*p"},
 		{"unchecked", "m[k]=p;_=*m[k]"},
 		{"absent", "m[k]=p;if v:=m[0];v!=nil{}else{_=*v}"},
+		{"key deleted before guard", "m[k]=p;v,ok:=m[k];delete(m,k);if ok{_=*v}"},
+		{"overwrite before guard", "m[k]=p;v:=m[k];m[k]=cell(2);if v!=nil{_=*v}"},
+		{"branch invalidation", "m[k]=p;v,ok:=m[k];if k>0{clear(m)};if ok{_=*v}"},
+		{"capture table before guard", "m[k]=p;v,ok:=m[k];func(){delete(m,k)}();if ok{_=*v}"},
+		{"capture value before guard", "m[k]=p;v,ok:=m[k];func(){_=*v}();if ok{_=*v}"},
+		{"interleaved entries", "m[k]=p;v:=m[k];q:=m[k];if q!=nil{*q=1};if v!=nil{_=*v}"},
+		{"status overwritten", "m[k]=p;v,ok:=m[k+1];ok=true;if ok{_=*v}"},
+		{"different status", "m[k]=p;v,ok:=m[k+1];{ok:=true;if ok{_=*v}};if ok{_=*v}"},
+		{"guarded transfer", "m[k]=p;v,ok:=m[k];k++;if ok{m[k]=v}"},
+		{"closed borrow", "m[k]=p;v,ok:=m[k];k++;if ok{_=*v};clear(m);if ok{_=*v}"},
 		{"missing exit", "m[k]=p;v,ok:=m[k];if !ok{println(1)};_=*v"},
 		{"unguarded after join", "m[k]=p;v,ok:=m[k];if ok{_=*v};_=*v"},
 		{"unguarded after nested join", "m[k]=p;v:=m[k];if v!=nil{_=*v};if k>0{_=*v}"},

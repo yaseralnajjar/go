@@ -16,7 +16,8 @@ import (
 // local identities. Map insertion always transfers the owner. Both kinds
 // of storage may cease to exist before the end of the lexical scope.
 type ownerSlotPlan struct {
-	pending ir.NameSet // private owners awaiting a parallel store
+	guards  entryGuards // explicit lookups with a later guard
+	pending ir.NameSet  // private owners awaiting a parallel store
 	entries map[*ir.Name]bool
 	lookups map[*ir.AssignStmt]*ir.Name // these bindings must borrow the entry
 	drops   map[*ir.AssignStmt]*ir.Name

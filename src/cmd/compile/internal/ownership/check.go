@@ -225,9 +225,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			lowerLocalRecords(fn, promoted, &plan)
 			foldMapAliases(fn)
 			lowerMapLiterals(fn)
-			foldEntryGuards(fn)
+			plan.guards.collect(fn)
 			lowerOwnerMaps(fn, &plan)
-			if plan.entries != nil || plan.drops != nil || plan.pending != nil {
+			if plan.entries != nil || plan.drops != nil || plan.pending != nil || plan.guards != nil {
 				ownerSlots[fn] = &plan
 			}
 			lowerLocalInterfaces(fn, traps, false)
@@ -584,7 +584,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			if base.Errors() == 0 && !c.buffers.check(fn, true) {
 				reject(fn, "cannot verify the backing array borrow after lowering")
 			}
-			if len(c.entryLoans) != 0 && base.Errors() == 0 && !verifyEntries(fn, c.entryLoans) {
+			if base.Errors() == 0 && (len(c.heldEntries) != 0 || len(c.entryLoans) != 0 && !verifyEntries(fn, c.entryLoans)) {
 				reject(fn, "cannot verify map entry lifetime")
 			}
 			if len(c.listStorage) != 0 && base.Errors() == 0 {
@@ -745,6 +745,7 @@ type checker struct {
 	conflicts    map[*ir.Name]borrowConflict
 	joined       map[*ir.Name]*joinedLoan
 	entryLoans   []entryBinding
+	heldEntries  map[*ir.IfStmt]*entryLoan
 	borrowRoots  map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
 	stored       map[*ir.Name]*ir.OwnershipClosure
 	captureDrops map[*ir.Name]*ir.Name

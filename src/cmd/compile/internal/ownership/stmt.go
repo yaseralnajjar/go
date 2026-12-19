@@ -175,15 +175,9 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	var expanded ir.Nodes
 	startList := 0
 	last, buffers := c.lastUses(list)
-	tests := c.receiveTests(list)
+	tests := c.bindingTests(list)
 	for i := 0; i < len(list); i++ {
 		n := list[i]
-		if cond := tests[n]; cond != nil {
-			if receive := c.optionalPointer(n, cond); receive != nil {
-				list[i] = receive
-				continue
-			}
-		}
 		if c.workers.phases.resume[n] {
 			// Cancellation precedes argument evaluation and any new
 			// owners introduced by this statement.
@@ -191,16 +185,30 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			expanded = append(expanded, c.computeGuard(n.Pos()))
 			startList = i
 		}
-		if n.Op() == ir.OAS && i+1 < len(list) && list[i+1].Op() == ir.OAS {
-			if c.takePointer(n.(*ir.AssignStmt), list[i+1].(*ir.AssignStmt), list[:i]) {
-				i++
+		// Check standalone lookups at their original position. They
+		// still participate in frame and last-use cleanup below.
+		held := false
+		if j := tests[i]; j != 0 {
+			cond := list[j].(*ir.IfStmt)
+			if c.ownerSlots != nil && c.ownerSlots.guards[n] == cond {
+				held = c.holdEntry(n, list[i+1:j], cond)
+			} else if receive := c.optionalPointer(n, cond); receive != nil {
+				list[i] = receive
 				continue
 			}
 		}
-		if loop, ok := n.(*ir.ForStmt); ok && i > 0 {
-			list[i] = c.scanStatement(list[i-1], loop)
-		} else {
-			list[i] = c.stmt(n, true)
+		if !held {
+			if n.Op() == ir.OAS && i+1 < len(list) && list[i+1].Op() == ir.OAS {
+				if c.takePointer(n.(*ir.AssignStmt), list[i+1].(*ir.AssignStmt), list[:i]) {
+					i++
+					continue
+				}
+			}
+			if loop, ok := n.(*ir.ForStmt); ok && i > 0 {
+				list[i] = c.scanStatement(list[i-1], loop)
+			} else {
+				list[i] = c.stmt(n, true)
+			}
 		}
 		// Expose generated failure edges in the same statement list
 		// as their live allocations. Keep the entire initializer in

@@ -66,6 +66,15 @@ func lowerOwnerMaps(fn *ir.Func, plan *ownerSlotPlan) {
 	// Never distribute one map between static slots and dynamic storage.
 	if len(maps) != 0 {
 		ir.VisitList(fn.Body, func(n ir.Node) {
+			if plan.guards[n] != nil {
+				// A delayed guard still needs to distinguish a missing
+				// key from a present entry at the original lookup.
+				if l := entrySource(n); l != nil {
+					if m, ok := l.index.X.(*ir.Name); ok {
+						delete(maps, m)
+					}
+				}
+			}
 			var base, key ir.Node
 			switch x := n.(type) {
 			case *ir.RangeStmt:

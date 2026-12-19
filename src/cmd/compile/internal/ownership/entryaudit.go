@@ -16,9 +16,12 @@ type entryBinding struct {
 func (b entryBinding) definition() ir.Node {
 	switch n := b.stmt.(type) {
 	case *ir.IfStmt:
-		loan := entryRead(n)
-		if loan != nil && loan.value == b.value && loan.index.X == b.table {
-			return n.Init()[0]
+		def := b.value.Defn
+		if def == nil || len(n.Init()) > 1 || len(n.Init()) == 1 && n.Init()[0] != def {
+			return nil
+		}
+		if loan := guardedEntry(def, n); loan != nil && loan.value == b.value && loan.index.X == b.table {
+			return def
 		}
 	case *ir.RangeStmt:
 		if n.Def && n.X == b.table && n.Value == b.value {
