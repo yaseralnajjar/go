@@ -59,7 +59,7 @@ func (e *effects) pass(root, param *ir.Name) {
 }
 
 func (c *checker) write(n ir.Node) {
-	if !c.stringSlot(n) {
+	if !c.stringSlot(n) && !copiedRowField(c.fn, n) {
 		c.effects.pass(c.place(n).root, nil)
 	}
 }

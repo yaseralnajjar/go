@@ -131,6 +131,9 @@ func UsesPackageState(fn *ir.Func) bool {
 			if x.Class == ir.PEXTERN && (guards[x] != nil || len(ranks) != 0 && mutexType(x.Type())) {
 				guarded = true
 			}
+			if x.Op() == ir.ONAME && checkRowUse(fn, x, &w) {
+				return false
+			}
 			if x.Op() == ir.ONAME && borrowedTable(x) {
 				if !scalarTableUse(fn, x, parent, grand, outer, true) {
 					reject(x, "package array requires a read-only access")

@@ -229,7 +229,7 @@ func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 		return nil, 0, 0
 	}
 	x, ok = length.X.(*ir.Name)
-	if !ok || !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !textTable(x) && !(x.Type().IsString() && !x.IsClosureVar()) {
+	if !ok || !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !immutableTable(x) && !(x.Type().IsString() && !x.IsClosureVar()) {
 		return nil, 0, 0
 	}
 	return lengthLimit(x, op, k)
@@ -331,7 +331,7 @@ func (c *checker) stableHeader(v ir.Node) *ir.Name {
 	// A package string table may still be zero during initialization.
 	// Reuse only a fact about the observed header. Never infer its
 	// current length from the number of entries in the initializer.
-	if c.tables.global(x) || textTable(x) {
+	if c.tables.global(x) || immutableTable(x) {
 		return x
 	}
 	if x.Type().IsString() {
@@ -616,7 +616,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			source = length.X
 		}
 		x, ok := source.(*ir.Name)
-		if bound(source, -1) <= 0 && (!ok || !x.Type().IsInteger() && !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !textTable(x) && !x.Type().IsArray() && !x.Type().IsString()) {
+		if bound(source, -1) <= 0 && (!ok || !x.Type().IsInteger() && !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !immutableTable(x) && !x.Type().IsArray() && !x.Type().IsString()) {
 			return
 		}
 		if c.rangeBounds == nil {

@@ -874,7 +874,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		case pointerSlice(n.X.Type()):
 			c.rangePointers(n)
 			return n
-		case c.tables.global(n.X):
+		case c.tables.global(n.X) || rowTable(n.X):
 			// A frozen slice and its backing array live for the
 			// whole program. No local owner needs to be pinned.
 		case view(n.X.Type()):
@@ -894,6 +894,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			if dst != nil && !ir.IsBlank(dst) {
 				if !scalar(dst.Type()) {
 					if x, ok := dst.(*ir.Name); ok && x == n.Value && n.Def && x.Defn == n && c.stringSlot(x) && !x.Addrtaken() && c.tableLoans.view(n.X) {
+						continue
+					}
+					if x, ok := dst.(*ir.Name); ok && rowIteration(x) == n {
 						continue
 					}
 					// A new pointer-free iteration value is a copy, even

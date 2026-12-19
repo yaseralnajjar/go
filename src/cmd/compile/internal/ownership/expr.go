@@ -31,6 +31,9 @@ func (c *checker) value(v ir.Node) {
 		reject(v, "expected a scalar value")
 		return
 	}
+	if field, ok := v.(*ir.SelectorExpr); ok && c.readRowField(field) {
+		return
+	}
 	if v.Type().IsString() {
 		c.stringValue(v)
 		return
@@ -63,7 +66,7 @@ func (c *checker) value(v ir.Node) {
 		x := v.(*ir.UnaryExpr).X
 		if x.Type().IsString() && v.Op() == ir.OLEN {
 			c.value(x)
-		} else if textTable(x) {
+		} else if immutableTable(x) {
 			return
 		} else if stringList(x.Type()) {
 			c.owner(x)

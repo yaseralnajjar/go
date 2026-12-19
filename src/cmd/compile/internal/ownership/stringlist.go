@@ -139,6 +139,9 @@ func (c *checker) checkStringLists() {
 	w.visit = func(n ir.Node) bool {
 		parent, grand, outer := w.parent, w.grand, w.outer
 		if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && !ir.IsBlank(x) {
+			if x.Op() == ir.ONAME && checkRowUse(fn, x, &w) {
+				return false
+			}
 			if x.Op() == ir.ONAME && borrowedTable(x) {
 				if !scalarTableUse(fn, x, parent, grand, outer, false) {
 					reject(x, "package array requires a read-only access")

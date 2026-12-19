@@ -88,8 +88,9 @@ func textTableType(t *types.Type) bool {
 	return t != nil && (t.IsArray() || t.IsSlice()) && t.Elem().IsString()
 }
 
+// String lists and record tables share the same constant-data rule.
 func staticTextTable(x *ir.Name) bool {
-	if !textTable(x) || x.Embed != nil {
+	if !immutableTable(x) || x.Embed != nil {
 		return false
 	}
 	if x.Defn == nil {
@@ -150,14 +151,21 @@ func (loans tableLoans) use(fn *ir.Func, x *ir.Name, parent, grand ir.Node, fina
 }
 
 func tableIndexRead(x *ir.Name, n *ir.IndexExpr, grand ir.Node) bool {
-	if n.Op() != ir.OINDEX || n.X != x || grand == nil {
+	if n.Op() != ir.OINDEX || n.X != x {
+		return false
+	}
+	return tableValueRead(n, grand)
+}
+
+func tableValueRead(n, grand ir.Node) bool {
+	if grand == nil {
 		return false
 	}
 	switch g := grand.(type) {
 	case *ir.AssignStmt:
 		return g.X != n
 	case *ir.AssignListStmt:
-		return !slices.Contains(g.Lhs, ir.Node(n))
+		return !slices.Contains(g.Lhs, n)
 	case *ir.AssignOpStmt:
 		return g.X != n
 	case *ir.RangeStmt:

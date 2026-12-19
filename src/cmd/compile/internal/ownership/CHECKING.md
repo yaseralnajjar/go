@@ -105,6 +105,12 @@ The distinction between a local header and the lifetime of its elements follows 
 
 A static lookup has no cleanup entry. In the [catalog workload](testdata/bench/catalog/main.go), concatenation creates a separate string owner. The [allocation test](ledger_linux_amd64_test.go) checks the bytes and retirement of every key.
 
+## Read-only tables of records
+
+A [record table](rowtable.go) can be a package array or slice of small structs containing strings and scalars. The initializer must use static values. The checker proves each index against the array bound or the observed slice length. A field read can outlive the lookup because the table and all its strings have program lifetime.
+
+In `for _, row := range rows`, the iteration variable is a fresh copy. Changing a scalar or assigning static text to a field of that copy preserves the table. The checker rejects writes to the table itself, aliases of the slice, element addresses and captures of the copy. It checks uses in the defining package and importers, then repeats the check before walk. [Source tests](rowtable_test.go) cover worker reads and attempted writes. [IR tests](rowtable_internal_test.go) check the identity of the table, selected field and range binding.
+
 ## Returning a borrow of a field
 
 ```go

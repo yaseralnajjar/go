@@ -15,11 +15,15 @@ import (
 // A text record stores immutable string views alongside a private
 // cursor. Only scalar fields may change.
 func textRecord(t *types.Type) bool {
-	if !recordReceiver(t) || t.Sym() != nil || t.Elem().Size() > ir.MaxImplicitStackVarSize {
+	return t.IsPtr() && t.Sym() == nil && textRow(t.Elem())
+}
+
+func textRow(t *types.Type) bool {
+	if !stackRecord(t) || t.Size() > ir.MaxImplicitStackVarSize {
 		return false
 	}
 	text := false
-	for _, f := range t.Elem().Fields() {
+	for _, f := range t.Fields() {
 		if f.Type.IsString() {
 			text = true
 		} else if !scalar(f.Type) {
