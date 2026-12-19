@@ -24,7 +24,7 @@ Each row describes a checked subset. A successful build of one example does not 
 | Closures | [Local captures](CHECKING.md#stored-functions-and-closures) and selected returned environments | Track escaping environments containing mutable owners. |
 | Generics | Checked scalar instantiations, borrowed slices and [generic list construction](chainfactory.go) | Derive and validate ownership for arbitrary instantiations across packages. |
 | Strings | [Snapshots, concatenation, slicing](CHECKING.md#strings-and-package-startup) and builders | Support general sharing and escaping views of dynamic storage. |
-| Globals | [Private cells](CHECKING.md#private-package-storage), read-only tables and [conditional updates under a lock](mutex.go) | Prove lifetimes across shared pointer replacement, dynamic initialization and publication. |
+| Globals | [Private cells](CHECKING.md#private-package-storage), [read-only record tables and guarded lookups](CHECKING.md#read-only-tables-of-records) and [conditional updates under a lock](mutex.go) | Prove lifetimes across shared pointer replacement, dynamic initialization and publication. |
 | Recursion | [Direct and mutual calls](recursion.go) with a decreasing argument and checked stack budget | Support more call graphs, frame sizes and stack growth patterns. |
 | Standard library | [Selected APIs](COMPATIBILITY.md#dependency-compatibility) for text, I/O, synchronization and time | Cover network services, timers, cancellation and their runtime dependencies. |
 | Third-party packages | Checked source packages and imported borrow summaries | Support the dependencies of `uuid.MustParse` and test representative applications end to end. |

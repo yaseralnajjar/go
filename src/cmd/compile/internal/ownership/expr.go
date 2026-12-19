@@ -511,7 +511,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "a returned field requires a borrow of a live owner")
 		return
 	}
-	if summary.FrozenRow && c.effects.lookups[n].stmt == nil {
+	if guardedLookup(fn) && c.effects.lookups[n].stmt == nil {
 		reject(n, "frozen table lookup requires a guarded direct call")
 		return
 	}

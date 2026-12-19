@@ -966,6 +966,8 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 					continue
 				}
 				moved = root
+			} else if v.Type().IsPtr() && rowLookup(c.fn) {
+				c.returnRow(v)
 			} else if v.Type().IsPtr() && frozenLookup(c.fn) {
 				if !ir.IsNil(v) {
 					if p, ok := v.(*ir.Name); !ok || c.live[p] != -1 || c.tables.row(c.fn, v) == nil || c.tables[p] == nil {

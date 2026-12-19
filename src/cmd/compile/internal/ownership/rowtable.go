@@ -37,8 +37,12 @@ func rowIteration(x *ir.Name) *ir.RangeStmt {
 
 func rowField(n, base ir.Node) bool {
 	s, ok := n.(*ir.SelectorExpr)
-	return ok && s.Op() == ir.ODOT && s.X == base && len(s.Init()) == 0 &&
-		s.Selection != nil && base.Type().IsStruct() && slices.Contains(base.Type().Fields(), s.Selection) &&
+	t, op := base.Type(), ir.ODOT
+	if t.IsPtr() {
+		t, op = t.Elem(), ir.ODOTPTR
+	}
+	return ok && s.Op() == op && s.X == base && len(s.Init()) == 0 &&
+		s.Selection != nil && t.IsStruct() && slices.Contains(t.Fields(), s.Selection) &&
 		s.Selection.Sym == s.Sel && types.Identical(s.Selection.Type, s.Type()) && copyValue(s.Type())
 }
 
@@ -54,6 +58,12 @@ func copiedRowField(fn *ir.Func, n ir.Node) bool {
 // Check the same storage rule before lowering and again before walk.
 // Addressing an element need not mark its slice header address-taken.
 func checkRowUse(fn *ir.Func, x *ir.Name, w *nodeWalk) bool {
+	if as := rowBinding(x); as != nil {
+		if !rowBorrowUse(fn, x, as, w.parent, w.grand) {
+			reject(x, "lookup permits only reads of a present row")
+		}
+		return true
+	}
 	if !packageRows(x) && rowIteration(x) == nil {
 		return false
 	}
@@ -118,6 +128,10 @@ func rowUse(fn *ir.Func, x *ir.Name, parent, grand, outer ir.Node) bool {
 		p, ok := n.Value.(*ir.Name)
 		return ok && p.Curfn == fn && rowIteration(p) == n
 	case *ir.IndexExpr:
+		if addr, ok := grand.(*ir.AddrExpr); ok {
+			ret, ok := outer.(*ir.ReturnStmt)
+			return ok && len(ret.Results) == 1 && ret.Results[0] == addr && n.X == x && rowLookup(fn) && returnedRow(fn, addr) == n
+		}
 		return n.Op() == ir.OINDEX && n.X == x && !n.Assigned && types.Identical(n.Type(), x.Type().Elem()) &&
 			rowField(grand, n) && tableValueRead(grand, outer)
 	}
@@ -127,17 +141,21 @@ func rowUse(fn *ir.Func, x *ir.Name, parent, grand, outer ir.Node) bool {
 func (c *checker) readRowField(field *ir.SelectorExpr) bool {
 	switch row := field.X.(type) {
 	case *ir.Name:
-		return copiedRowField(c.fn, field)
+		return copiedRowField(c.fn, field) || c.live[row] == -1 && rowBinding(row) != nil && rowField(field, row)
 	case *ir.IndexExpr:
 		if row.Op() != ir.OINDEX || row.Assigned || len(row.Init()) != 0 || !rowTable(row.X) || !rowField(field, row) {
 			return false
 		}
-		c.value(row.Index)
-		c.proveIndex(row)
-		if !row.Bounded() {
-			reject(row, "record table requires a proven index")
-		}
+		c.checkRowIndex(row)
 		return true
 	}
 	return false
+}
+
+func (c *checker) checkRowIndex(row *ir.IndexExpr) {
+	c.value(row.Index)
+	c.proveIndex(row)
+	if !row.Bounded() {
+		reject(row, "record table requires a proven index")
+	}
 }

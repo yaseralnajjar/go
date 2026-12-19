@@ -116,7 +116,7 @@ func TestFrozenLookupGuard(t *testing.T) {
 	sig := types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, ptr)})
 	fn := ir.NewFunc(pos, pos, pkg.Lookup("find"), sig)
 	other := ir.NewFunc(pos, pos, pkg.Lookup("other"), sig)
-	for _, name := range []string{"valid", "detached", "moved", "renamed", "different definition", "retargeted", "deferred", "inverted", "other row", "extra init", "missing init", "unguarded"} {
+	for _, name := range []string{"valid", "detached", "moved", "renamed", "different definition", "retargeted", "deferred", "inverted", "other row", "extra init", "missing init", "absent use", "unguarded"} {
 		t.Run(name, func(t *testing.T) {
 			p := ir.NewNameAt(pos, pkg.Lookup("row"), ptr)
 			q := ir.NewNameAt(pos, pkg.Lookup("otherRow"), ptr)
@@ -149,6 +149,8 @@ func TestFrozenLookupGuard(t *testing.T) {
 				cond.SetInit(ir.Nodes{ir.NewAssignStmt(pos, p, q)})
 			case "missing init":
 				stmt.SetInit(nil)
+			case "absent use":
+				stmt.Else = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{p})}
 			case "unguarded":
 				g = lookupGuard{}
 			}

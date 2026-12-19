@@ -109,7 +109,19 @@ A static lookup has no cleanup entry. In the [catalog workload](testdata/bench/c
 
 A [record table](rowtable.go) can be a package array or slice of small structs containing strings and scalars. The initializer must use static values. The checker proves each index against the array bound or the observed slice length. A field read can outlive the lookup because the table and all its strings have program lifetime.
 
-In `for _, row := range rows`, the iteration variable is a fresh copy. Changing a scalar or assigning static text to a field of that copy preserves the table. The checker rejects writes to the table itself, aliases of the slice, element addresses and captures of the copy. It checks uses in the defining package and importers, then repeats the check before walk. [Source tests](rowtable_test.go) cover worker reads and attempted writes. [IR tests](rowtable_internal_test.go) check the identity of the table, selected field and range binding.
+In `for _, row := range rows`, the iteration variable is a fresh copy. Changing a scalar or assigning static text to a field of that copy preserves the table. The checker rejects writes to the table itself, aliases of the slice, untracked element addresses and captures of the copy. It checks uses in the defining package and importers, then repeats the check before walk. [Source tests](rowtable_test.go) cover worker reads and attempted writes. [IR tests](rowtable_internal_test.go) check the identity of the table, selected field and range binding.
+
+A [lookup](rowlookup.go) can return `&rows[i]` or `nil`. Every non-nil return must address a checked table at a proven index. The function takes scalar or string arguments and has one unnamed pointer result. A caller can read the fields only after testing the result.
+
+```go
+if row := catalog.Lookup(key); row != nil {
+    return row.Name
+}
+```
+
+The [guard check](frozenlookup.go) records the call, target, binding and condition. It verifies their identities again after ownership lowering and rejects reads on the absent path. No caller can write through the pointer, capture it, give it to a mutating method or free it. A borrowed string key need only survive the call. Returning a string from the selected row is safe because its storage belongs to the table.
+
+[Summary version 144](summary.go) assigns a separate result kind to these borrows and moves the first parameter ordinal from 25 to 26. Rebuild the compiler, driver, linker and checked archives together. The [archive test](rowlookup_test.go) changes a private constructor to a table lookup without changing its Go type. The linker rejects the stale caller and the compiler rejects the invalid write on rebuild.
 
 ## Returning a borrow of a field
 

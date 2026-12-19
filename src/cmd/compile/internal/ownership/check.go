@@ -330,7 +330,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn)...)
 		})
 	}
-	tables.recordLookups(pkg)
+	tables.recordLookups(pkg, checked)
 	effects.indices = planIndices(pkg)
 	stable := stableAddresses(pkg, checked, functions)
 	recursive := recursiveEntries(checked)
@@ -510,6 +510,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				c.mapParameter(f)
 				continue
 			}
+			if i >= fn.Type().NumParams() && summary.Result == rowResult {
+				continue
+			}
 			if !copyValue(f.Type) && !pointer(f.Type) && !view(f.Type) {
 				reject(fn, "unsupported parameter or result type")
 			}
@@ -664,7 +667,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			verifyIntrinsicCalls(pkg, intrinsic)
 		}
 		contracts.verify(pkg)
-		effects.verifyLookups(pkg.Funcs)
+		effects.verifyLookups(pkg)
 		effects.indices.verify(pkg)
 		if checkLocks {
 			auditMutexes(pkg)

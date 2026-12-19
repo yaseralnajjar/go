@@ -44,7 +44,8 @@ const (
 	writeViewResult       = 22 // dynamic projection with exclusive source access
 	writeLengthViewResult = 23 // length-preserving projection with exclusive source access
 	fieldResult           = 24 // fixed subobject of the first data parameter
-	firstParamResult      = 25
+	rowResult             = 25 // immutable package row or nil
+	firstParamResult      = 26
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -139,7 +140,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 		sig := fn.Type()
 		params := sig.RecvParams()
 		fact.ReadOnly = make([]byte, (len(params)+7)/8)
-		if fact.Result < viewResult || fact.Result == stringViewResult || fact.View.Dynamic {
+		if fact.Result < viewResult || fact.Result == rowResult || fact.Result == stringViewResult || fact.View.Dynamic {
 			if !fact.FrozenRow && sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
 				if !freshPointerType(sig) {
 					reject(fn, "invalid allocation size for a fresh pointer result")
@@ -233,6 +234,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	}
 	if fact.Result == stringViewResult && (!stringViewType(fn.Type()) || readsParam(fact.ReadOnly, 0)) {
 		base.FatalfAt(fn.Pos(), "invalid string view summary for %v", fn)
+	}
+	if fact.Result == rowResult && !rowLookupSignature(fn) {
+		base.FatalfAt(fn.Pos(), "invalid record lookup summary for %v", fn)
 	}
 	if fact.Result == freshResult && !validFreshResult(fn.Type(), fact.ReadOnly) {
 		base.FatalfAt(fn.Pos(), "invalid fresh ownership summary for %v", fn)
@@ -399,6 +403,8 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	validResult := fact.Result == 0 && copyResults(sig)
 	if fact.ErrorResult {
 		validResult = types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" && errorSignature(sig)
+	} else if fact.Result == rowResult {
+		validResult = rowLookupSignature(fn)
 	} else if fact.Result == fieldResult {
 		validResult = exportableGetter(fn) && validFieldResult(fn, *fact)
 	} else if fact.Result == comparisonResult {

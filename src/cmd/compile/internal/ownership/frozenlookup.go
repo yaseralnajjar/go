@@ -37,40 +37,62 @@ func (t frozenTables) row(fn *ir.Func, v ir.Node) frozenSet {
 	return t[rows]
 }
 
-func (t frozenTables) recordLookups(pkg *ir.Package) {
-	if len(t) == 0 {
-		return
-	}
-	for _, fn := range pkg.Funcs {
-		fact := pkg.OwnershipSummaries[fn]
+// Both forms of lookup return nil or a borrow of static storage.
+// A private helper may depend on its closed set of callers. An
+// exported lookup must establish the lifetime from its own body.
+func (t frozenTables) recordLookups(pkg *ir.Package, checked []*ir.Func) {
+	for _, fn := range checked {
 		sig := fn.Type()
-		if !fact.Frozen || !concreteBody(fn) || types.IsExported(fn.Sym().Name) || fact.Result != 0 || !freshPointerType(sig) || sig.Result(0).Sym != nil {
+		if sig.NumResults() != 1 || sig.Result(0).Sym != nil || !sig.Result(0).Type.IsPtr() || !concreteBody(fn) {
 			continue
 		}
-		found := false
-		invalid := ir.Any(fn, func(n ir.Node) bool {
-			ret, ok := n.(*ir.ReturnStmt)
-			if !ok {
-				return false
+		fact, known := pkg.OwnershipSummaries[fn]
+		switch {
+		case fact.Frozen && !types.IsExported(fn.Sym().Name) && fact.Result == 0 && freshPointerType(sig):
+			if !lookupReturns(fn, func(v ir.Node) bool { return t.row(fn, v) != nil }) {
+				continue
 			}
-			if len(ret.Results) != 1 || len(ret.Results[0].Init()) != 0 {
-				return true
-			}
-			x := ret.Results[0]
-			if ir.IsNil(x) {
-				return false
-			}
-			if t.row(fn, x) == nil {
-				return true
-			}
-			found = true
-			return false
-		})
-		if found && !invalid {
 			fact.FrozenRow = true
-			saveSummary(pkg, fn, fact)
+		case !known && rowLookupSignature(fn):
+			if !lookupReturns(fn, func(v ir.Node) bool { return returnedRow(fn, v) != nil }) {
+				continue
+			}
+			fact.Result = rowResult
+		default:
+			continue
 		}
+		saveSummary(pkg, fn, fact)
 	}
+}
+
+// At least one return must establish the origin of a non-nil row.
+// Check the actual bounds at each return in the statement pass.
+func lookupReturns(fn *ir.Func, row func(ir.Node) bool) bool {
+	found := false
+	invalid := ir.Any(fn, func(n ir.Node) bool {
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok {
+			return false
+		}
+		if len(ret.Results) != 1 || len(ret.Results[0].Init()) != 0 {
+			return true
+		}
+		v := ret.Results[0]
+		if ir.IsNil(v) {
+			return false
+		}
+		found = true
+		return !row(v)
+	})
+	return found && !invalid
+}
+
+func guardedLookup(fn *ir.Func) bool {
+	if fn == nil {
+		return false
+	}
+	fact := typecheck.Target.OwnershipSummaries[fn]
+	return fact.FrozenRow || fact.Result == rowResult
 }
 
 func frozenLookup(fn *ir.Func) bool {
@@ -99,11 +121,11 @@ func (c *checker) bindRow(p *ir.Name, as *ir.AssignStmt) bool {
 // A nullable lookup is borrowed only on the non-nil edge of the if
 // that declares it. No other call context may treat the result as fresh.
 func (c *checker) borrowLookup(n *ir.IfStmt) bool {
-	if len(c.tables) == 0 || len(n.Init()) != 1 {
+	if len(n.Init()) != 1 {
 		return false
 	}
 	as, ok := n.Init()[0].(*ir.AssignStmt)
-	if !ok || !as.Def || !frozenLookup(directTarget(as.Y)) {
+	if !ok || !as.Def || !guardedLookup(directTarget(as.Y)) {
 		return false
 	}
 	call := as.Y.(*ir.CallExpr)
@@ -121,21 +143,34 @@ func (c *checker) borrowLookup(n *ir.IfStmt) bool {
 			return true
 		}
 	}
-	for _, stmt := range n.Else {
-		if ir.Any(stmt, func(v ir.Node) bool { return v == p || v.Op() == ir.OCLOSURE }) {
-			reject(stmt, "absent table row cannot be borrowed")
-			return true
-		}
+	if !absentRowUnused(n, p) {
+		reject(n, "absent table row cannot be borrowed")
+		return true
 	}
 	if c.effects.lookups == nil {
 		c.effects.lookups = make(map[*ir.CallExpr]lookupGuard)
 	}
-	c.effects.lookups[call] = lookupGuard{n, p, directTarget(call)}
+	target := directTarget(call)
+	c.effects.lookups[call] = lookupGuard{n, p, target}
 	c.call(call, false)
-	c.tables[p] = frozenSet{}
+	if rowLookup(target) {
+		// Keep the defining call visible to the pre-walk audit.
+		call.NoInline = true
+	} else {
+		c.tables[p] = frozenSet{}
+	}
 	c.live[p] = -1
 	c.branches(n)
 	delete(c.live, p)
+	return true
+}
+
+func absentRowUnused(stmt *ir.IfStmt, row *ir.Name) bool {
+	for _, s := range stmt.Else {
+		if ir.Any(s, func(n ir.Node) bool { return n == row || n.Op() == ir.OCLOSURE }) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -158,20 +193,30 @@ func (g lookupGuard) valid(call *ir.CallExpr, assignment, guard ir.Node) bool {
 	}
 	test, ok := g.stmt.Cond.(*ir.BinaryExpr)
 	return ok && test.Op() == ir.ONE && test.X == g.row && ir.IsNil(test.Y) &&
-		len(test.Init()) == 0 && len(test.Y.Init()) == 0
+		len(test.Init()) == 0 && len(test.Y.Init()) == 0 && absentRowUnused(g.stmt, g.row)
 }
 
 // Do not let a new lowering turn a lookup into a factory, capture a
 // borrowed row in a closure or bypass the source-level nil check.
-func (e *effects) verifyLookups(funcs []*ir.Func) {
-	if len(e.tables) == 0 {
-		return
+func (e *effects) verifyLookups(pkg *ir.Package) {
+	if len(e.tables) == 0 && len(e.lookups) == 0 {
+		found := false
+		for _, fact := range pkg.OwnershipSummaries {
+			if fact.Result == rowResult {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return
+		}
 	}
+
 	var visit func(ir.Node, ir.Node, ir.Node, ir.Node) bool
 	visit = func(n, parent, assignment, guard ir.Node) bool {
 		switch v := n.(type) {
 		case *ir.Name:
-			if v.Class == ir.PFUNC && frozenLookup(v.Func) {
+			if v.Class == ir.PFUNC && guardedLookup(v.Func) {
 				call, ok := parent.(*ir.CallExpr)
 				if !ok || call.Fun != v || call.Op() != ir.OCALLFUNC || !e.lookups[call].valid(call, assignment, guard) {
 					reject(v, "frozen table lookup requires a guarded direct call")
@@ -181,7 +226,7 @@ func (e *effects) verifyLookups(funcs []*ir.Func) {
 			}
 		case *ir.ClosureExpr:
 			for _, x := range v.Func.ClosureVars {
-				if p := x.Canonical(); e.tables[p] != nil && pointer(p.Type()) {
+				if p := x.Canonical(); e.tables[p] != nil && pointer(p.Type()) || rowBinding(p) != nil {
 					reject(n, "cannot capture a frozen table row")
 					return true
 				}
@@ -189,7 +234,7 @@ func (e *effects) verifyLookups(funcs []*ir.Func) {
 		}
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return visit(child, n, parent, assignment) })
 	}
-	for _, fn := range funcs {
+	for _, fn := range pkg.Funcs {
 		for _, stmt := range fn.Body {
 			if visit(stmt, nil, nil, nil) {
 				return
