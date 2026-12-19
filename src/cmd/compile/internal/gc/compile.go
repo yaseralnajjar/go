@@ -53,11 +53,10 @@ func enqueueFunc(fn *ir.Func, symABIs *ssagen.SymABIs) {
 
 	if len(fn.Body) == 0 {
 		if ir.IsIntrinsicSym(fn.Sym()) && fn.Sym().Linkname == "" && !symABIs.HasDef(fn.Sym()) {
-			// Checked atomics can only be called directly. An addressable
-			// copy would also define entry points that ordinary runtime
-			// pointer operations reference via linkname. Keep those out
-			// of the checked archive.
-			if base.Flag.Ownership && base.Ctxt.Pkgpath == "sync/atomic" {
+			// Checked direct-only intrinsics have no addressable copy.
+			// In particular, do not define atomic entry points that the
+			// ordinary runtime also references via linkname.
+			if base.Flag.Ownership && typecheck.Target.OwnershipIntrinsics[fn] {
 				return
 			}
 			// Generate the function body for a bodyless intrinsic, in case it

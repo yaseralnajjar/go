@@ -1488,6 +1488,14 @@ The [test adapter](../../../../runtime/export_ownership_linux_amd64_test.go) cal
 
 The checked library supports a subset of `sync` and `sync/atomic`. Pointer atomics and `atomic.Value` remain unsupported.
 
+## Compiler intrinsics
+
+The compiler must keep the result types that the SSA builder expects. For example, the [standard library conversion](../../../../crypto/internal/constanttime/constant_time.go) from bool to uint8 has a panic in its Go body. A direct call compiles to a single conversion. Adding a panic status to that call would make the caller expect a pair of values from an operation that produces one byte.
+
+The [checker](intrinsic.go) verifies the standard package, the signature, the panic stub and the availability of the conversion on the target. It checks every reference before and after ownership lowering. Taking the function as a value, deferring it, launching it as a worker or disabling the required intrinsic prevents the transformation. Other intrinsics may call their Go implementation on some processors and require separate analysis.
+
+The declaration stays in the compiler's call graph. As with checked integer atomics, [code generation](../gc/compile.go) emits no callable copy. A missed substitution would leave an unresolved reference. The [integration tests](intrinsic_test.go) inspect the archive and run a checked importer over all pairs of bytes.
+
 ## Deferred arguments and captures
 
 A [forwarding iterator](../noder/ownershiprange.go) can use the same cleanup as an ordinary range. For example, the deferred calls below print 2, 1 and 0 when the caller returns.

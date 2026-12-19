@@ -111,6 +111,8 @@ On v141, the ordinary Linux/amd64 build with cgo disabled listed 123 packages in
 
 The checked package list contained 120 packages. The build reported failures in 15 before it could check all importers. Examples include package state in `crypto`, an unsafe import in `internal/abi`, an intrinsic in `crypto/internal/constanttime` and a worker launch in `internal/singleflight`. A complete solution must preserve initialization order and effects, including the lifetime of published values. These counts describe the dependency graph for this program and toolchain.
 
+A subsequent comparison on Linux/amd64 used separate, empty build caches on either side of the [intrinsic change](CHECKING.md#compiler-intrinsics). The standard package `crypto/internal/constanttime` compiled in ownership mode. The `uuid.MustParse` build still failed in 14 packages. The list of diagnostics can grow as more dependencies compile and their importers become reachable.
+
 The 230 benchmark programs passed in checked mode at all four GOAMD64 levels on a v4-capable host. All 920 ordinary builds matched Go 1.27.5 byte for byte. Five further ordinary programs exercised typed atomics, higher-level synchronization, joined errors, byte I/O and file metadata at each level. The comparison script checks these separately. The reports record executable digests and checked startup symbols. These tests do not qualify other operating systems or architectures.
 
 [GOAMD64 v1](testdata/compat/linux-amd64-v137-results-v1-benchmarks.json) · [v2](testdata/compat/linux-amd64-v137-results-v2-benchmarks.json) · [v3](testdata/compat/linux-amd64-v137-results-v3-benchmarks.json) · [v4](testdata/compat/linux-amd64-v137-results-v4-benchmarks.json)

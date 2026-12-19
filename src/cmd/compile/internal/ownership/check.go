@@ -78,6 +78,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		errnoTable = takeErrnos(pkg)
 	}
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	intrinsic := takeIntrinsicStub(pkg)
+	if base.Errors() != 0 {
+		return
+	}
 	// Expand only retained callers. A library can invoke a local or
 	// imported callback template even when other callers were omitted.
 	expandCallbacks(pkg, readTemplate)
@@ -348,6 +352,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	children := planChildren(checked, functions, &tasks)
 	cancellation := make(cancellationProof)
 	for _, fn := range checked {
+		if fn == intrinsic {
+			continue
+		}
 		if base.Ctxt.Pkgpath == "testing/internal/testdeps" && !fn.IsPackageInit() {
 			installTestOperation(fn)
 			continue
@@ -651,6 +658,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			return
 		}
 		signals.verify(pkg.Funcs, handlers)
+		if intrinsic != nil {
+			verifyIntrinsicCalls(pkg, intrinsic)
+		}
 		contracts.verify(pkg)
 		effects.verifyLookups(pkg.Funcs)
 		effects.indices.verify(pkg)

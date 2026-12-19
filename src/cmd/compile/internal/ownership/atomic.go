@@ -23,6 +23,7 @@ func checkAtomic(pkg *ir.Package, fn *ir.Func) {
 		reject(fn, "expected a compiler intrinsic with an integer atomic signature")
 		return
 	}
+	markIntrinsic(pkg, fn)
 	readOnly := []byte{0}
 	if strings.HasPrefix(fn.Sym().Name, "Load") {
 		readOnly[0] = 1
