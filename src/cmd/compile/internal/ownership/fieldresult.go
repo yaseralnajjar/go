@@ -309,11 +309,23 @@ func fieldResultLoan(call *ir.CallExpr, c *checker) loan {
 // The getter itself only computes an address. Preserve the original
 // root so writes and argument effects flow through it just as they
 // would through an explicit field projection.
-func (c *checker) fieldBorrow(call *ir.CallExpr) loan {
+func (c *checker) fieldBorrow(call *ir.CallExpr, def *ir.AssignStmt) loan {
 	l := fieldResultLoan(call, c)
-	if l.root == nil || l.root.Curfn != c.fn || c.borrowRoots[l.root] != nil {
+	if l.root == nil || l.root.Curfn != c.fn {
 		reject(call, "returned field requires a direct call on a named owner or parameter")
 		return loan{}
+	}
+	// A short declaration can project an existing loan. Inference
+	// must have included this edge in the copy graph. Check the
+	// source again against the binding active at this exact point.
+	if root := c.borrowRoots[l.root]; root != nil {
+		base, ok := c.reborrows[l.root]
+		if def == nil || !def.Def || def.Y != call || !ok || base.root != root ||
+			!pointer(root.Type()) || base.ranged || base.stride != 0 || base.hi-base.lo != l.root.Type().Elem().Size() {
+			reject(call, "projecting a borrowed field requires a fixed pointer source and a short declaration")
+			return loan{}
+		}
+		l = l.relativeTo(base)
 	}
 	if c.tables[l.root] != nil {
 		reject(call, "cannot return a field of a frozen table row")

@@ -206,6 +206,12 @@ func TestFieldResultEffects(t *testing.T) {
 		name, body string
 		reject     bool
 	}{
+		{"nested read", "return *left(PairAt(p))+*v-38", false},
+		{"named read", "r:=PairAt(p);q:=left(r);return *q+*v-38", false},
+		{"nested write", "*left(PairAt(p))=2;return *v", true},
+		{"named write", "r:=PairAt(p);q:=left(r);*q++;return *v", true},
+		{"copied write", "r:=PairAt(p);q:=left(r);s:=q;*s++;return *v", true},
+		{"named helper", "r:=PairAt(p);q:=left(r);Add(q,&p.N);return *v", true},
 		{"direct read", "return *Tail(p)+*v-38", false},
 		{"local read", "q:=Tail(p);return *q+*v-38", false},
 		{"aggregate read", "q:=PairAt(p);return q.A+*v-38", false},
@@ -222,7 +228,10 @@ func TestFieldResultEffects(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := setup(t)
-			write(t, d, "leaf/leaf.go", fieldLeaf+"\n//go:noinline\nfunc Act(p *Row,v *int)int{"+tc.body+"}")
+			write(t, d, "leaf/leaf.go", fieldLeaf+`
+func left(p *Pair)*int{return &p.A}
+//go:noinline
+func Act(p *Row,v *int)int{`+tc.body+"}")
 			write(t, d, "main.go", `package main
 import "example.org/check/leaf"
 func main(){p:=leaf.New(40);println(leaf.Act(p,&p.Values[1].A))}`)
@@ -472,10 +481,32 @@ func main(){
  p.Values[2][1]=40
  p.Values[2][0]=2
 `
+	const named = "a:=leaf.Values(p);b:=leaf.Row(a);q:=leaf.Tail(b);"
 	for _, tc := range []struct {
 		name, body string
 		reject     bool
 	}{
+		{"named siblings", named + "r:=leaf.Head(b);add(q,r);println(*q)", false},
+		{"named parent", named + "b[0]++;println(*q+2)", false},
+		{"named last use", named + "x:=*q;p=new(Block);p.N=2;println(int(x)+p.N)", false},
+		{"named copy", "a:=p;q:=middle.End(a);p.N=2;println(int(*q)+p.N)", false},
+		// The first copy may move the old allocation when p is only
+		// reassigned. Reading or writing through p first requires a
+		// borrow. Replacing p would then invalidate the field.
+		{"moved original", "a:=p;q:=middle.End(a);p=new(Block);p.N=2;println(int(*q)+p.N)", false},
+		{"borrowed original", "a:=p;q:=middle.End(a);p.N++;p=new(Block);p.N=2;println(int(*q)+p.N)", true},
+		{"named address", "b:=&p.Values[2];q:=leaf.Tail(b);println(*q+2)", false},
+		{"named loop", named + "for i:=range 2{*q+=middle.Score(i+1)};println(*q-1)", false},
+		{"named overlap", named + "r:=leaf.Tail(b);*q++;*r++;println(*q)", true},
+		{"named parent write", named + "b[1]++;println(*q)", true},
+		{"named row write", named + "a[2]=[2]middle.Score{};println(*q)", true},
+		{"named owner write", named + "p.Values[2][1]++;println(*q)", true},
+		{"named alias", named + "r:=middle.End(p);*r++;println(*q)", true},
+		{"named transfer", named + "c:=make(chan *Block,1);c<-p;println(*q)", true},
+		{"named branch", named + "if *q==40{p=new(Block)};println(*q,p.N)", true},
+		{"named backedge", named + "for i:=range 2{println(*q);p=new(Block);p.N=i}", true},
+		{"named capture", named + "f:=func(){*q++};p=new(Block);f();println(p.N)", true},
+		{"named publish", named + "c:=make(chan *middle.Score,1);c<-q", true},
 		{"disjoint", "a:=middle.End(p);b:=leaf.Head(leaf.Row(leaf.Values(p)));add(a,b);println(*a)", false},
 		{"reverse", "a:=leaf.Head(leaf.Row(leaf.Values(p)));b:=middle.End(p);add(b,a);println(*b)", false},
 		{"direct", "add(leaf.Tail(leaf.Row(leaf.Values(p))),leaf.Head(leaf.Row(leaf.Values(p))));println(*middle.End(p))", false},

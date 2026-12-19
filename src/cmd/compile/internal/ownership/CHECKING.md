@@ -176,6 +176,10 @@ Direct getters can also be nested. In `col(row(cells(p)))`, each call must retur
 
 Only the final cell is borrowed. A disjoint cell in the same row remains available. Replacing the whole row with the loan still live conflicts. If a defer retains the cell, the original allocation must survive through that call even if the variable is reassigned. The [cross-package tests](fieldresult_test.go) exercise generic getters and the [archive tests](importrelay_test.go) change an inner getter without changing its signature.
 
+A short declaration can name an intermediate pointer. For example, `r := row(cells(p))` followed by `q := col(r)` keeps the source of `r` live through the last use of `q`. The [borrow checker](reborrow.go) tracks the selected interval through every copy. The forward check recomputes the field location from the active binding. The intermediate borrow must identify a fixed part of a live pointer. A variable range, stack-slot borrow or retained function argument needs a separate lifetime proof.
+
+Reassigning a variable can be safe when the old allocation has already moved to another owner. In `a := p; q := field(a); p = new(Row)`, the copy can move ownership to `a` if the old value of `p` is no longer used. The [release test](fieldresult_linux_amd64_test.go) reads both allocations before either is released. If an intervening use of `p` requires the copy to borrow, replacing `p` while `q` is live conflicts.
+
 Two direct getters can supply separate arguments of the same call. Forming an address only borrows its field. The usual overlap and write checks apply to the resulting arguments. A sibling computation that could access the root while arguments are being evaluated still requires a separate proof.
 
 A [two-package example](fieldresult_test.go) splits a local generic box into two owning fields. Each field owns a block. Borrowing a block element keeps that block live. Its last use can precede a move, replacement or channel send of the block. This relies on splitting the box into local variables. It does not describe an arbitrary graph of heap objects.

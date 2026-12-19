@@ -979,7 +979,7 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			reject(n, "indexed borrow overlaps a live range value")
 			return n
 		}
-		if c.borrow(n.Y) != l {
+		if c.borrowAt(n.Y, n) != l {
 			reject(n, "cannot establish the source of this pointer borrow")
 			return n
 		}

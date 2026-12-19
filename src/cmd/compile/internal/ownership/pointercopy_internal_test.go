@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 	"strconv"
@@ -144,7 +145,20 @@ func TestPointerCopyProjection(t *testing.T) {
 	grid := types.NewArray(types.NewArray(word, cols), rows)
 	types.CalcSize(grid)
 	sig := types.NewSignature(nil, nil, nil)
-	check := func(i, j int64, after bool) {
+	// Alternate between direct addresses and calls with independently
+	// supplied offsets at each level. Both forms must have the same
+	// overlap behavior and retain the original allocation.
+	old := typecheck.Target
+	t.Cleanup(func() { typecheck.Target = old })
+	facts := make(map[*ir.Func]ir.OwnershipSummary)
+	typecheck.Target = &ir.Package{OwnershipSummaries: facts}
+	getter := func(name string, in *types.Type) *ir.Func {
+		p := types.NewField(pos, pkg.Lookup("input"), types.NewPtr(in))
+		result := types.NewField(pos, nil, types.NewPtr(in.Elem()))
+		return ir.NewFunc(pos, pos, pkg.Lookup(name), types.NewSignature(nil, []*types.Field{p}, []*types.Field{result}))
+	}
+	row, col := getter("row", grid), getter("column", grid.Elem())
+	check := func(i, j int64, after bool, calls int) {
 		fn := ir.NewFunc(pos, pos, pkg.Lookup("check"), sig)
 		bind := func(name string, rhs ir.Node) *ir.Name {
 			typ := types.NewPtr(grid)
@@ -173,16 +187,23 @@ func TestPointerCopyProjection(t *testing.T) {
 			idx.SetTypecheck(1)
 			return idx
 		}
-		address := func(x ir.Node) ir.Node {
-			addr := ir.NewAddrExpr(pos, x)
-			addr.SetType(types.NewPtr(x.Type()))
+		project := func(x *ir.Name, i int64, getter *ir.Func, call bool) ir.Node {
+			t := x.Type().Elem().Elem()
+			if call {
+				facts[getter] = ir.OwnershipSummary{Result: fieldResult, FieldOffset: uint64(i * t.Size())}
+				c := ir.NewCallExpr(pos, ir.OCALLFUNC, getter.Nname, ir.Nodes{x})
+				c.SetType(types.NewPtr(t))
+				return c
+			}
+			addr := ir.NewAddrExpr(pos, index(x, i))
+			addr.SetType(types.NewPtr(t))
 			return addr
 		}
 
 		p := bind("p", nil)
 		q := bind("q", p)
-		r := bind("r", address(index(q, i/cols)))
-		s := bind("s", address(index(r, i%cols)))
+		r := bind("r", project(q, i/cols, row, calls&1 != 0))
+		s := bind("s", project(r, i%cols, col, calls&2 != 0))
 		last := bind("last", s)
 		load := ir.NewStarExpr(pos, last)
 		load.SetType(word)
@@ -197,20 +218,22 @@ func TestPointerCopyProjection(t *testing.T) {
 		loans := ck.inferReborrows()
 		if !after && i == j {
 			if _, ok := loans[q]; ok {
-				t.Fatalf("missed overlapping store to cell %d", i)
+				t.Fatalf("missed overlapping store to cell %d, calls %d", i, calls)
 			}
 			return
 		}
 		size := word.Size()
-		want := loan{root: p, lo: i * size, hi: (i + 1) * size}
+		want := loan{root: p, lo: i * size, hi: (i + 1) * size, viaRelay: calls != 0}
 		if loans[q] != whole(p) || loans[s] != want || loans[last] != want {
-			t.Fatalf("borrow %d, store %d, after %t: got %v, want cell %+v", i, j, after, loans, want)
+			t.Fatalf("borrow %d, store %d, after %t, calls %d: got %v, want cell %+v", i, j, after, calls, loans, want)
 		}
 	}
 	for i := range int64(rows * cols) {
 		for j := range int64(rows * cols) {
-			check(i, j, false)
-			check(i, j, true)
+			for calls := range 4 {
+				check(i, j, false, calls)
+				check(i, j, true, calls)
+			}
 		}
 	}
 }

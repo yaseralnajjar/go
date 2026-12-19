@@ -45,6 +45,28 @@ func Forward[T any](p *Block[T])*T{return End(p)}
  r:=leaf.Start(p)
  if n+*r==42{println("pass")}
 }`, "1 2 -1 write -2", 2},
+		{"named replacement", `func main(){
+ p:=leaf.PageOf(40)
+ pair:=leaf.PairAtEnd(p)
+ q:=leaf.Right(pair)
+ n:=*q
+ p=leaf.PageOf(2)
+ if n+p[0].A==42{println("pass")}
+}`, "1 2 -1 write -2", 2},
+		{"moved source", `func main(){
+ p:=leaf.PageOf(40)
+ owner:=p
+ q:=leaf.Right(leaf.PairAtEnd(owner))
+ p=leaf.PageOf(2)
+ if *q+p[0].A==42{println("pass")}
+}`, "1 2 write -1 -2", 2},
+		{"named panic", `func work(){
+ p:=leaf.PageOf(42)
+ pair:=leaf.PairAtEnd(p)
+ q:=leaf.Right(pair)
+ if *q==42{panic(1)}
+}
+func main(){defer func(){if recover()!=nil{println("pass")}}();work()}`, "1 -1 write", 1},
 		{"nested defer", `func report(q *int){if *q==42{println("pass")}}
 func main(){
  p:=leaf.PageOf(42)

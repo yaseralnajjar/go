@@ -179,10 +179,11 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	var w nodeWalk
 	w.visit = func(n ir.Node) bool {
 		parent, grand := w.parent, w.grand
-		// The base is a fixed projection. Record the declaration once,
-		// then scan any computed subscript separately so a use such as
-		// len(s) in a mask still contributes to the lifetime of s.
-		if as, ok := parent.(*ir.AssignStmt); ok && as.Def && as.Y == n && (n.Op() == ir.ONAME || n.Op() == ir.OADDR) {
+		// Record the copy edge once. For a getter, borrowSource has
+		// checked the entire chain, including hidden arguments. For
+		// an address, still visit the index: a use such as len(s)
+		// in a mask contributes to the lifetime of s.
+		if as, ok := parent.(*ir.AssignStmt); ok && as.Def && as.Y == n && (n.Op() == ir.ONAME || n.Op() == ir.OADDR || fieldGetter(n) != nil) {
 			if child, ok := as.X.(*ir.Name); ok && child.Defn == as && copies[child] != nil {
 				src := copies[child].place.root
 				if pointer(src.Type()) && copies[src] != nil {
@@ -522,6 +523,7 @@ func (l loan) relativeTo(base loan) loan {
 		r.width, r.stride = l.width, l.stride
 	}
 	r.ranged = r.ranged || l.ranged
+	r.viaRelay = r.viaRelay || l.viaRelay
 	return r
 }
 
