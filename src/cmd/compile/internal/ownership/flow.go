@@ -54,9 +54,9 @@ type flowGraph struct {
 // A forward check needs the statement at each point and its successors.
 // Keep these out of the points used only for backward liveness.
 type forwardFlow struct {
-	sites        map[ir.Node][]*flowPoint // optional evaluation points for individual operands
-	indices      *indexFlow               // optional, for array bounds at evaluation points
-	atomic       map[ir.Node]bool         // independently verified, indivisible statement sequences
+	presence     *presenceFlow    // optional, for nullable operands
+	indices      *indexFlow       // optional, for array bounds at evaluation points
+	atomic       map[ir.Node]bool // independently verified, indivisible statement sequences
 	stmt         map[*flowPoint]ir.Node
 	next         map[*flowPoint][]*flowPoint
 	comparison   map[*flowPoint]*ir.BinaryExpr
@@ -92,6 +92,14 @@ func (g *flowGraph) evaluation(p *flowPoint) *flowPoint {
 		return p
 	}
 	lists := g.forward.initializers[p]
+	if a := g.forward.presence; a != nil {
+		// A boolean used as an argument or nested value rejoins
+		// before the statement. The result conveys no fact to
+		// sibling operands. Only its own right side is conditional.
+		for _, cond := range a.nested[p] {
+			p = g.condition(new(flowPoint), cond, p, p)
+		}
+	}
 	for i := len(lists) - 1; i >= 0; i-- {
 		before := g.list(lists[i].body, p, flowTargets{})
 		if lists[i].optional && before != p {
@@ -210,8 +218,8 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 		if parent != nil && slices.Contains(parent.Init(), n) {
 			return false
 		}
-		if _, tracked := f.sites[n]; tracked {
-			f.sites[n] = append(f.sites[n], p)
+		if f.presence != nil && f.presence.record(n, p) {
+			return false
 		}
 		if f.indices != nil {
 			f.indices.record(n, p, f.stmt[p])

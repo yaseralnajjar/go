@@ -57,12 +57,12 @@ func copiedRowField(fn *ir.Func, n ir.Node) bool {
 
 // Check the same storage rule before lowering and again before walk.
 // Addressing an element need not mark its slice header address-taken.
-func (reads *rowReads) checkRowUse(fn *ir.Func, x *ir.Name, w *nodeWalk) bool {
+func (reads *presenceReads) checkRowUse(fn *ir.Func, x *ir.Name, w *nodeWalk) bool {
 	if as := rowBinding(x); as != nil {
 		if !rowBorrowUse(fn, x, as, w.parent, w.grand) {
 			reject(x, "lookup permits only reads of a present row")
 		} else if field, ok := w.parent.(*ir.SelectorExpr); ok {
-			*reads = append(*reads, field)
+			*reads = append(*reads, presenceRead{field, x})
 		}
 		return true
 	}

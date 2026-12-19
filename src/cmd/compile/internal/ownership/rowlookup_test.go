@@ -35,6 +35,13 @@ func main(){println(get("c"),get("d"))}`, "x -\n"},
  println(p.Name,p.Number)
 }
 func main(){show("z");show("c")}`, "-\nc 7\n"},
+		{"arguments", `func show(a,b bool){println(a,b)}
+func check(k string) {
+ p:=leaf.Lookup(k)
+ show(p!=nil&&p.Active,p==nil||!p.Active)
+ println(!(nil==p||!p.Active))
+}
+func main(){check("c");check("a");check("-")}`, "true false\ntrue\nfalse true\nfalse\nfalse true\nfalse\n"},
 		{"short circuit", `func active(k string)bool{p:=leaf.Lookup(k);return p!=nil && p.Active}
 func main(){println(active("c"),active("a"),active("-"))}`, "true false false\n"},
 		{"negated", `func show(k string){if p:=leaf.Lookup(k);!(nil==p||!p.Active){println(p.Name)}}
@@ -71,6 +78,10 @@ import "example.org/check/leaf"
 func TestRowLookupNil(t *testing.T) {
 	for _, tt := range []struct{ name, body string }{
 		{"unguarded", `p:=leaf.Lookup("c");println(p.Name)`},
+		{"sibling", `p:=leaf.Lookup("z");println(p!=nil&&p.Active,p.Name)`},
+		{"other operand", `p:=leaf.Lookup("z");println(p!=nil,p.Active)`},
+		{"nested argument", `p:=leaf.Lookup("z");println(!(nil!=p||p.Active))`},
+		{"mixed argument", `p:=leaf.Lookup("z");q:=leaf.Lookup("a");println((q!=nil||p!=nil)&&p.Active)`},
 		{"wrong edge", `p:=leaf.Lookup("z");if p!=nil{return};println(p.Name)`},
 		{"same target", `p:=leaf.Lookup("z");if p!=nil{};println(p.Name)`},
 		{"different results", `p:=leaf.Lookup("z");if leaf.Lookup("a")!=nil{println(p.Name)}`},

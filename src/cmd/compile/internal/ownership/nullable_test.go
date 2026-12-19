@@ -25,6 +25,10 @@ func TestNullableSlot(t *testing.T) {
 		{"disjunction", "if p==nil||*p<0{return};println(*p)", "1\n"},
 		{"early", "if p==nil{return};println(*p)", "1\n-1\n"},
 		{"checked write", "if p!=nil{*p=42;println(*p)}", "42\n42\n"},
+		{"both alternatives", "if (n==1&&p!=nil)||(n!=1&&nil!=p){println(*p)}", "1\n-1\n"},
+		{"switch", "switch {case p==nil:println(0);default:println(*p)}", "1\n0\n-1\n"},
+		{"switch store", "switch {case p==nil:return;default:*p+=5;println(*p)}", "6\n4\n"},
+		{"loop", "for i:=0;p!=nil&&i<2;i++{println(*p)}", "1\n1\n-1\n-1\n"},
 		{"overwrite", "p=fresh(n+1);println(*p)", "2\n1\n0\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,6 +72,10 @@ func TestNullableSlotReject(t *testing.T) {
 		{"wrong branch", "if n!=0{p=fresh(n)};if p==nil{println(*p)}", "pointer binding may be nil"},
 		{"or", "if n!=0{p=fresh(n)};if p!=nil||*p>0{println(1)}", "pointer binding may be nil"},
 		{"join", "if n!=0{p=fresh(n)};if p!=nil{println(*p)};println(*p)", "pointer binding may be nil"},
+		{"partial alternatives", "if n!=0{p=fresh(n)};if n==0||p!=nil{println(*p)}", "pointer binding may be nil"},
+		{"fallthrough", "if n!=0{p=fresh(n)};switch{case p==nil:fallthrough;default:println(*p)}", "pointer binding may be nil"},
+		{"optional loop", "if n!=0{p=fresh(n)};for i:=0;p!=nil&&i<2;i++{};println(*p)", "pointer binding may be nil"},
+		{"sibling", "if n!=0{p=fresh(n)};println(p!=nil&&*p==1,*p)", "pointer binding may be nil"},
 		{"move", guard + "p=fresh(n);q:=fresh(9);q=p;println(*p,*q)", moved},
 		{"conditional move", guard + "p=fresh(n);q:=fresh(9);if n>0{q=p};println(*p,*q)", moved},
 		{"send", guard + "p=fresh(n);c:=make(chan *int,1);c<-p;println(*p)", moved},

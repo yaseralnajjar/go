@@ -168,3 +168,29 @@ func TestRowLookupGuard(t *testing.T) {
 		t.Fatal("accepted a detached lookup")
 	}
 }
+
+// An incomplete walk (for instance, before lowering an implicit
+// nil fault) must never prove a subsequent dereference safe.
+func TestRowLookupPresenceQueries(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	ptr := types.NewPtr(types.Types[types.TINT])
+	pkg := types.NewPkg("lookup.queries", "queries")
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), ptr)
+	y := ir.NewNameAt(pos, pkg.Lookup("y"), ptr)
+	g := newForwardGraph()
+	entry, guard, fail, ok, write, read := new(flowPoint), new(flowPoint), new(flowPoint), new(flowPoint), new(flowPoint), new(flowPoint)
+	g.edge(entry, guard)
+	g.condition(guard, ir.NewBinaryExpr(pos, ir.ONE, x, ir.NewNilExpr(pos, ptr)), ok, fail)
+	g.edge(ok, write)
+	g.edge(write, read)
+	g.forward.stmt[write] = ir.NewAssignStmt(pos, x, y)
+	for range 2 {
+		if g.forward.provesPresent(entry, fail, x) || g.forward.provesPresent(entry, read, x) || g.forward.provesPresent(entry, ok, y) {
+			t.Fatal("failed query, write or different binding established presence")
+		}
+		if !g.forward.provesPresent(entry, ok, x) {
+			t.Fatal("lost non-nil edge")
+		}
+	}
+}

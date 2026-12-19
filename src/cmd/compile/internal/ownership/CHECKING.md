@@ -127,7 +127,7 @@ return row.Name
 
 The [guard check](frozenlookup.go) records the call, target and binding or direct comparison. It verifies their identities after ownership lowering. A caller that needs only a presence test can use `catalog.Lookup(key) != nil` directly.
 
-For each field read, the [presence check](rowlookup.go) walks the [control-flow graph](flow.go) backwards. Every path to the definition or function entry must cross a non-nil edge for that binding. Short-circuit operators, early returns, loop backedges and joins use the same rule. A new lookup in the next iteration needs a new proof. The checker repeats the analysis before walk. A [forward reachability test](rowlookup_internal_test.go) checks the backwards proof on every three-point graph in its model.
+For each field read, the [presence check](presence.go) walks the [control-flow graph](flow.go) backwards. Every path to the definition or function entry must cross a non-nil edge for that binding. Short-circuit operators, early returns, loop backedges and joins use the same rule. A new lookup in the next iteration needs a new proof. The checker repeats the analysis before walk. A [forward reachability test](rowlookup_internal_test.go) checks the backwards proof on every three-point graph in its model.
 
 No caller can write through the pointer, capture it, give it to a mutating method or free it. A borrowed string key need only survive the call. Returning a string from the selected row is safe because its storage belongs to the table.
 
@@ -1682,6 +1682,8 @@ if p != nil && *p > 0 {
 ```
 
 The [nil check](nullable.go) proves that the slot holds an allocation on the right side of `&&` and in the body. The false edge of `||` works the same way. A scalar access without such a proof needs a [checked panic path](nullable_test.go), including cleanup of any earlier owners. A recovered nil dereference does not free an empty slot.
+
+The [presence analysis](presence.go) also checks individual reads and writes along switch cases, loop conditions and joins. It stops at every assignment to the slot. A logical expression inside a call can establish a fact for the right operand but both paths rejoin before the next argument. For example, `show(p != nil && *p > 0)` is safe. In `showPair(p != nil, *p)` the first argument does not protect the second. The [truth-table test](nullable_internal_test.go) compares inferred facts with the possible states of three pointers.
 
 The checker distinguishes an empty slot from a moved value. This rule requires a zero declaration with only whole-slot stores, nil comparisons and scalar accesses. Taking an address, creating an alias, capturing the slot or transferring the pointer disqualifies it. A nil comparison cannot restore access after a move.
 

@@ -117,7 +117,7 @@ func UsesPackageState(fn *ir.Func) bool {
 	loans := collectTableLoans(fn)
 	published := typecheck.Target.OwnershipPublished
 	verify := len(published) != 0 && !slices.Contains(typecheck.Target.Inits, fn)
-	var reads rowReads
+	var reads presenceReads
 	var w nodeWalk
 	w.visit = func(n ir.Node) bool {
 		parent, grand, outer := w.parent, w.grand, w.outer
@@ -164,7 +164,7 @@ func UsesPackageState(fn *ir.Func) bool {
 	for _, n := range fn.Body {
 		w.visit(n)
 	}
-	reads.verify(fn)
+	reads.verify(fn, nil)
 	if guarded && !slices.Contains(typecheck.Target.Inits, fn) && !verifyMutexes(fn, guards, ranks) {
 		reject(fn, "cannot verify mutex protection after lowering")
 	}

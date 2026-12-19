@@ -97,10 +97,18 @@ func FuzzNullableEdges(f *testing.F) {
 				cond, mask = ir.NewUnaryExpr(pos, ir.ONOT, cond), ^mask
 			}
 		}
+		g := newForwardGraph()
+		yes, no := new(flowPoint), new(flowPoint)
+		entry := g.condition(new(flowPoint), cond, yes, no)
 		for _, truth := range []bool{true, false} {
-			states := mask
+			dest, states := yes, mask
 			if !truth {
-				states = ^states
+				dest, states = no, ^mask
+			}
+			for _, p := range names {
+				if g.forward.provesPresent(entry, dest, p) && states&^masks[p] != 0 {
+					t.Fatalf("graph for %v on %v edge: %v can be nil", data, truth, p)
+				}
 			}
 			c.presentOn(cond, truth, func(p *ir.Name) {
 				if states&^masks[p] != 0 {
