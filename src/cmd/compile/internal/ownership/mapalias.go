@@ -21,7 +21,7 @@ func foldMapAliases(fn *ir.Func) {
 	var aliases map[*ir.Name]*ir.Name
 	var oracle ir.ReassignOracle
 	for _, p := range fn.Dcl {
-		if p.Class != ir.PAUTO || p.IsClosureVar() || p.Addrtaken() || p.Curfn != fn || !ScalarMapType(p.Type()) {
+		if p.Class != ir.PAUTO || p.IsClosureVar() || p.Addrtaken() || p.Curfn != fn || !BorrowableMapType(p.Type()) {
 			continue
 		}
 		as, ok := p.Defn.(*ir.AssignStmt)

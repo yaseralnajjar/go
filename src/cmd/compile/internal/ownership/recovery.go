@@ -125,7 +125,7 @@ func recoveryArguments(host *ir.Func, sig *types.Type, args ir.Nodes) bool {
 		if !ok || x.Op() != ir.ONAME || x.Curfn != host || x.IsClosureVar() {
 			return false
 		}
-		if pointer(x.Type()) || view(x.Type()) || ScalarMapType(x.Type()) {
+		if pointer(x.Type()) || view(x.Type()) || BorrowableMapType(x.Type()) {
 			if x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.AutoTemp() || x.Addrtaken() {
 				return false
 			}

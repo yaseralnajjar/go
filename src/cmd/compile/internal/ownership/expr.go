@@ -103,11 +103,11 @@ func (c *checker) value(v ir.Node) {
 				c.copyOperand(n.Y)
 				return
 			}
-			if ir.IsNil(n.Y) && len(n.Y.Init()) == 0 && ScalarMapType(n.X.Type()) {
+			if ir.IsNil(n.Y) && len(n.Y.Init()) == 0 && BorrowableMapType(n.X.Type()) {
 				c.localMap(n.X)
 				return
 			}
-			if ir.IsNil(n.X) && len(n.X.Init()) == 0 && ScalarMapType(n.Y.Type()) {
+			if ir.IsNil(n.X) && len(n.X.Init()) == 0 && BorrowableMapType(n.Y.Type()) {
 				c.localMap(n.Y)
 				return
 			}
@@ -618,7 +618,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			l = whole(x)
 		} else if a.Type().IsMap() {
 			l = c.mapArgument(n, fn, i, deferred)
-			if typecheck.Target.OwnershipNilMaps[l.root] {
+			// A borrower must not publish keys that could die before the
+			// table. Require a read-only effect through forwarding calls too.
+			if typecheck.Target.OwnershipNilMaps[l.root] || a.Type().Key().IsPtr() {
 				seen[l.root] = append(seen[l.root], argument{loan: l, at: a, readOnly: true})
 			}
 			// Model the cursor as another shared use for the duration of

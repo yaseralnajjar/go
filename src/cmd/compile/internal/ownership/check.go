@@ -497,7 +497,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				// recordLoans has checked this exclusive parameter.
 				continue
 			}
-			if i < fn.Type().NumParams() && ScalarMapType(f.Type) && localMapType(f.Type) {
+			if i < fn.Type().NumParams() && BorrowableMapType(f.Type) && localMapType(f.Type) {
 				c.mapParameter(f)
 				continue
 			}

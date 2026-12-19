@@ -5,9 +5,11 @@
 package ownership
 
 import (
+	"strings"
 	"testing"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 )
@@ -88,6 +90,41 @@ func FuzzBorrowedMapKey(f *testing.F) {
 		want := mask == 0 || mask&sourceMask == 1
 		if got := ValidPointerMapKey(fn, conv); got != want {
 			t.Fatalf("mask %016b: valid=%t, want %t", mask, got, want)
+		}
+	})
+}
+
+// Only the parameter holding the table needs the shared effect. A
+// read-only bit on a neighboring parameter must not substitute for it.
+func FuzzBorrowedMapKeySummary(f *testing.F) {
+	initReleaseTestTypes()
+	for _, seed := range []byte{0, 1, 3, 7, 8, 15, 63, 127, 255} {
+		f.Add(seed)
+	}
+	pos := src.NoXPos
+	pkg := types.NewPkg("map.reader", "reader")
+	ptr := types.NewPtr(types.Types[types.TINT])
+	table := types.NewMap(ptr, types.Types[types.TINT])
+	f.Fuzz(func(t *testing.T, mask byte) {
+		old := typecheck.Target
+		typecheck.Target = new(ir.Package)
+		defer func() { typecheck.Target = old }()
+		params := make([]*types.Field, 8)
+		for i := range params {
+			typ := ptr
+			if i == 0 || i == 5 || i == 7 {
+				typ = table
+			}
+			params[i] = types.NewField(pos, pkg.Lookup(string(rune('a'+i))), typ)
+		}
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Read"), types.NewSignature(nil, params, nil))
+		wire := trailer(len(params), 0, []byte{mask})
+		err := ReadSummary(strings.NewReader(wire), fn)
+		_, saved := typecheck.Target.OwnershipSummaries[fn]
+		const required = 1<<0 | 1<<5 | 1<<7
+		want := mask&required == required
+		if (err == nil) != want || saved != want {
+			t.Fatalf("mask %08b: error %v, saved %v, want acceptance %v", mask, err, saved, want)
 		}
 	})
 }

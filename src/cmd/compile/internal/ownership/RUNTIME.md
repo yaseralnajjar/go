@@ -956,9 +956,13 @@ func count(a, b *int) int {
 
 The map dies before the caller can release either object. A key confers no right to read, change or free that object. The table stores the entire address for equality, including zero for nil. Existing [escape analysis](../escape/assign.go) still requires addresses used by a store to remain stable. A caller that would need an unsupported heap allocation is rejected. The [lowering pass](../walk/ownershipintmap.go) rechecks the original parameter underneath the conversion introduced by ordering. It never converts an integer back to a pointer.
 
-The pointee must have positive size and contain no pointers. The value must fit the copyable map representation. The map cannot leave the function or be lent to another call. Range can count entries and copy values. It cannot materialize pointer keys. A loop that only deletes every key can still lower to clear. Shared registries and maps that retain keys between calls require a longer lifetime proof.
+The pointee must have positive size and contain no pointers. The value must fit the copyable map representation. Range can count entries and copy values. It cannot materialize pointer keys. The owner can delete entries or clear the table, including with a loop that only deletes every key.
 
-[Behavior and rejection tests](mapkey_test.go) cover aliasing, the transition to a larger index, deletion and attempted escapes. [Lifetime tests](mapkey_linux_amd64_test.go) follow the caller's pages through normal return and panic recovery. [Verifier tests](mapkey_internal_test.go) vary the ordered conversion and its source independently.
+A direct call can borrow the table for reading, including across packages. A helper may look up its own borrowed inputs, iterate over values and lend the table to another reader. It cannot insert even a nil key, update a value, delete an entry or clear the map. This prevents the helper from leaving a key in the table after its own inputs expire. The caller must retain the table through the last reader, including a deferred call on a panic path.
+
+The compiler requires a read-only effect for each such parameter and checks it again when importing the [function summary](summary.go). After ordering, [map lowering](../walk/ownershipmap.go) verifies the call edge and rejects writes to a borrowed table before substituting its storage. Shared registries and maps that retain keys between calls require a longer lifetime proof.
+
+[Behavior and rejection tests](mapkey_test.go) cover aliasing, the transition to a larger index, deletion and attempted escapes. [Lifetime tests](mapkey_linux_amd64_test.go) follow the caller's pages through normal return and panic recovery. [Verifier tests](mapkey_internal_test.go) vary the ordered conversion, its source and the read-only effects in an imported summary.
 
 ### Integer-key maps
 

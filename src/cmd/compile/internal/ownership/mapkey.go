@@ -12,8 +12,8 @@ import (
 // A caller keeps its borrowed inputs live until this frame has dropped
 // its local maps. A pointer key records identity only. It gives the table
 // no right to read the pointee, free it or hand the pointer back to Go.
-// Keep such maps out of ScalarMapType: even a synchronous call must not
-// be able to extend the lifetime of its keys by writing a caller's map.
+// A callee borrowing the table can query it with its own live inputs
+// but must never leave a reference to them in the caller's storage.
 func borrowedKey(fn *ir.Func, key ir.Node) bool {
 	if fn == nil || key == nil || key.Type() == nil || !pointer(key.Type()) || key.Type().HasShape() || key.Type().Elem().Size() == 0 || len(key.Init()) != 0 {
 		return false

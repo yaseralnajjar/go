@@ -62,7 +62,7 @@ func resultParam(fn *ir.Func) (int, bool) {
 }
 
 func borrowFormal(f *types.Field) bool {
-	return f.Sym != nil && !f.Sym.IsBlank() && (pointer(f.Type) || view(f.Type) || recordReceiver(f.Type) || ScalarMapType(f.Type) || f.Type.IsString() || stringList(f.Type))
+	return f.Sym != nil && !f.Sym.IsBlank() && (pointer(f.Type) || view(f.Type) || recordReceiver(f.Type) || BorrowableMapType(f.Type) || f.Type.IsString() || stringList(f.Type))
 }
 
 func concreteDeclaration(fn *ir.Func) bool {
@@ -416,8 +416,11 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		}
 	}
 	for i, f := range sig.Params() {
-		if f.Type.IsMap() && (!ScalarMapType(f.Type) || !borrowFormal(f)) {
+		if f.Type.IsMap() && (!BorrowableMapType(f.Type) || !borrowFormal(f)) {
 			return errors.New("invalid map parameter")
+		}
+		if identityMap(f.Type) && !readsParam(fact.ReadOnly, i) {
+			return errors.New("missing read-only effect for pointer-key map")
 		}
 		if readsParam(fact.ReadOnly, i) && !borrowFormal(f) {
 			return errors.New("ineligible formal")

@@ -23,9 +23,20 @@ func mapKey(t *types.Type) bool {
 	return wordScalar(t) || t.IsString() || aggregateWord(t) && types.IsReflexive(t)
 }
 
+// BorrowableMapType reports whether a caller can lend the table to a
+// checked function. A pointer key is an identity, never a source of
+// pointers. Only the owner may insert identities into such a table.
+func BorrowableMapType(t *types.Type) bool {
+	return ScalarMapType(t) || identityMap(t)
+}
+
+func identityMap(t *types.Type) bool {
+	return t.IsMap() && !t.HasShape() && pointer(t.Key()) && t.Key().Elem().Size() > 0 && wordValue(t.Elem())
+}
+
 func localMapType(t *types.Type) bool {
-	if t.IsMap() && !t.HasShape() && pointer(t.Key()) {
-		return t.Key().Elem().Size() > 0 && wordValue(t.Elem())
+	if identityMap(t) {
+		return true
 	}
 	if t.IsMap() && !t.HasShape() && mapKey(t.Key()) && pointer(t.Elem()) {
 		return validOwnedBytes(t.Elem().Elem().Size())
@@ -92,7 +103,7 @@ func (c *checker) makeLocalMap(as *ir.AssignStmt, allowOwner bool) {
 		reject(as, "map requires a fresh local make with supported key and value types")
 		return
 	}
-	if ScalarMapType(p.Type()) && (as.Y == nil || nilMapValue(as.Y)) {
+	if BorrowableMapType(p.Type()) && (as.Y == nil || nilMapValue(as.Y)) {
 		as.Y = nil
 		c.declare(p)
 		c.registerNilMap(p)
@@ -149,7 +160,7 @@ func (c *checker) registerMap(p *ir.Name) {
 func (c *checker) localMap(v ir.Node) {
 	p, ok := v.(*ir.Name)
 	if ok && p.Curfn == c.fn && !p.IsClosureVar() && localMapType(p.Type()) {
-		if p.Class == ir.PAUTO && c.live[p] > 0 || p.Class == ir.PPARAM && c.live[p] == -1 && ScalarMapType(p.Type()) {
+		if p.Class == ir.PAUTO && c.live[p] > 0 || p.Class == ir.PPARAM && c.live[p] == -1 && BorrowableMapType(p.Type()) {
 			return
 		}
 	}
@@ -187,7 +198,7 @@ func (c *checker) mapArgument(call *ir.CallExpr, fn *ir.Func, i int, deferred bo
 	arg := call.Args[i]
 	sig := fn.Type()
 	if call.GoDefer || directTarget(call) != fn || sig.Recv() != nil ||
-		i >= sig.NumParams() || !ScalarMapType(sig.Param(i).Type) {
+		i >= sig.NumParams() || !BorrowableMapType(sig.Param(i).Type) {
 		reject(arg, "map requires a synchronous direct call")
 		return loan{}
 	}
@@ -199,7 +210,7 @@ func (c *checker) mapArgument(call *ir.CallExpr, fn *ir.Func, i int, deferred bo
 		call.Args[i] = p
 		c.registerNilMap(p)
 	} else {
-		if !ok || !ScalarMapType(p.Type()) || !types.Identical(p.Type(), sig.Param(i).Type) {
+		if !ok || !BorrowableMapType(p.Type()) || !types.Identical(p.Type(), sig.Param(i).Type) {
 			reject(arg, "expected a direct map argument")
 			return loan{}
 		}
@@ -228,6 +239,6 @@ func ValidMapArgument(fn *ir.Func, call *ir.CallExpr, arg ir.OwnershipMapArg) bo
 		return false
 	}
 	sig := arg.Target.Type()
-	return sig.Recv() == nil && i < sig.NumParams() && ScalarMapType(p.Type()) &&
+	return sig.Recv() == nil && i < sig.NumParams() && BorrowableMapType(p.Type()) &&
 		types.Identical(p.Type(), sig.Param(i).Type)
 }

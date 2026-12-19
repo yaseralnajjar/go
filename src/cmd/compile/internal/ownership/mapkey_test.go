@@ -60,14 +60,14 @@ func TestBorrowedMapKeyReject(t *testing.T) {
 		{"lookup", `m:=map[*T]int{p:1};println(m[fresh()])`},
 		{"materialize key", `m:=map[*T]int{p:1};for k:=range m{println(*k)}`},
 		{"stored pointer", `m:=map[*T]*T{p:q};println(len(m))`},
-		{"export table", `m:=map[*T]int{p:1};consume(m)`},
+		{"mutating helper", `m:=map[*T]int{p:1};consume(m,q)`},
 		{"zero size", `m:=make(map[*struct{}]int);m[nil]=1;println(len(m))`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			helper := ""
-			if tc.name == "export table" {
-				helper = "func consume(m map[*T]int){println(len(m))}"
+			if tc.name == "mutating helper" {
+				helper = "func consume(m map[*T]int,k *T){m[k]=2}"
 			}
 			write(t, dir, "main.go", `package main
 type T int
@@ -101,4 +101,76 @@ func main(){
  println(index.Sum(a,b,c,d,e,f,g,h,i,b))
 }`)
 	checkProfiles(t, dir, "39\n31\n")
+}
+
+// The table is local to use. Both Read and Lookup borrow it. The
+// query need not be one of the stored keys, or even a distinct pointer.
+func TestBorrowedMapKeyCalls(t *testing.T) {
+	d := setup(t)
+	write(t, d, "leaf/leaf.go", `package leaf
+type Key struct{N int}
+func Lookup(m map[*Key]int,k *Key) int {
+ if m==nil{return -1}
+ v,ok:=m[k]
+ if !ok{return -2}
+ return v
+}
+func Sum(m map[*Key]int)int{
+ n:=0
+ for _,v:=range m{n+=v}
+ return n
+}
+`)
+	write(t, d, "relay/relay.go", `package relay
+import "example.org/check/leaf"
+func Read(m map[*leaf.Key]int,k *leaf.Key)int {
+ a:=m
+ return leaf.Lookup(a,k)
+}
+func Both(m,n map[*leaf.Key]int) int {return leaf.Sum(m)+leaf.Sum(n)}
+`)
+	write(t, d, "main.go", `package main
+import "example.org/check/leaf"
+import "example.org/check/relay"
+func fresh()*leaf.Key{return new(leaf.Key)}
+func use(p,q,r *leaf.Key){
+ m:=map[*leaf.Key]int{p:21,q:12,nil:9}
+ println(relay.Read(m,p),relay.Read(m,q),relay.Read(m,r),relay.Both(m,m))
+ n:=0
+ for range m{n+=relay.Read(m,p)}
+ delete(m,p)
+ println(n,relay.Read(m,p),relay.Read(nil,p))
+}
+func main(){
+ p:=fresh();q:=fresh();r:=fresh()
+ use(p,q,r)
+ use(p,p,q)
+}`)
+	checkProfiles(t, d, "21 12 -2 84\n63 -2 -1\n12 12 -2 42\n24 -2 -1\n")
+}
+
+func TestBorrowedMapKeyCallReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"write", "m[p]=2"},
+		{"update", "m[p]++"},
+		{"nil key", "m[nil]=1"},
+		{"alias", "a:=m;a[p]+=1"},
+		{"delete", "delete(m,p)"},
+		{"clear", "clear(m)"},
+		{"clear loop", "for k:=range m{delete(m,k)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "leaf/leaf.go", `package leaf
+func Write(m map[*int]int,p *int){`+tc.body+`}
+func Forward(m map[*int]int,p *int){Write(m,p)}
+`)
+			write(t, d, "main.go", `package main
+import "example.org/check/leaf"
+func fresh()*int{return new(int)}
+func main(){p:=fresh();m:=make(map[*int]int);leaf.Forward(m,p)}
+`)
+			rejectProfilesWith(t, d, "borrowed pointer-key map is read-only")
+		})
+	}
 }

@@ -41,7 +41,7 @@ type localMaps map[*ir.Name]*ir.Name
 func lowerLocalMaps(fn *ir.Func, names []*ir.Name) {
 	maps := make(localMaps, len(names))
 	for _, p := range names {
-		if p.Class != ir.PAUTO && (p.Class != ir.PPARAM || !ownership.ScalarMapType(p.Type())) || p.Addrtaken() || p.Esc() == ir.EscHeap {
+		if p.Class != ir.PAUTO && (p.Class != ir.PPARAM || !ownership.BorrowableMapType(p.Type())) || p.Addrtaken() || p.Esc() == ir.EscHeap {
 			base.ErrorfAt(p.Pos(), 0, "ownership: map storage must stay local")
 			return
 		}
@@ -160,6 +160,21 @@ func (m localMaps) storage(n ir.Node) ir.Node {
 	return local
 }
 
+// The original borrowing edge has been checked but ordering may have
+// introduced new operations. Reject any write through a borrowed identity
+// table before replacing its name with the private descriptor.
+func (m localMaps) mutable(n ir.Node) bool {
+	p, ok := n.(*ir.Name)
+	if !ok || m[p] == nil {
+		return false
+	}
+	if p.Class == ir.PPARAM && p.Type().Key().IsPtr() {
+		base.ErrorfAt(n.Pos(), 0, "ownership: write through borrowed pointer-key map after ordering")
+		return false
+	}
+	return true
+}
+
 func boolMapSlot(pos src.XPos, storage ir.Node, index ir.Node) ir.Node {
 	slot := ir.NewIndexExpr(pos, storage, index)
 	slot.SetBounded(true) // index is a converted bool or one of the constants 0 and 1
@@ -204,7 +219,8 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 			return n
 		}
 	case *ir.AssignStmt:
-		if storage := m.storage(n.X); storage != nil {
+		if m.mutable(n.X) {
+			storage := m.storage(n.X)
 			if p, ok := n.X.(*ir.Name); ok && typecheck.Target.OwnershipNilMaps[p] && (n.Y == nil || ir.IsNil(n.Y) && len(n.Y.Init()) == 0) {
 				return typecheck.Stmt(ir.NewAssignStmt(pos, storage, nil))
 			}
@@ -213,11 +229,11 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 				return typecheck.Stmt(ir.NewAssignStmt(pos, storage, nil))
 			}
 		}
-		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && m.storage(idx.X) != nil {
+		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && m.mutable(idx.X) {
 			return m.store(n, idx, n.Y)
 		}
 	case *ir.AssignOpStmt:
-		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && m.storage(idx.X) != nil {
+		if idx, ok := n.X.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEXMAP && m.mutable(idx.X) {
 			return m.store(n, idx, n.Y)
 		}
 	case *ir.AssignListStmt:
@@ -272,7 +288,8 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		}
 	case *ir.CallExpr:
 		if n.Op() == ir.ODELETE {
-			if storage := m.storage(n.Args[0]); storage != nil {
+			if m.mutable(n.Args[0]) {
+				storage := m.storage(n.Args[0])
 				if t := n.Args[0].Type(); t.Elem().IsPtr() {
 					return pointerRecordCall(pos, "Delete", storage, t, mapKey(m.edit(n.Args[1])))
 				}
@@ -287,6 +304,9 @@ func (m localMaps) replace(n ir.Node) ir.Node {
 		if storage := m.storage(n.X); storage != nil {
 			switch n.Op() {
 			case ir.OCLEAR:
+				if !m.mutable(n.X) {
+					break
+				}
 				if t := n.X.Type(); t.Elem().IsPtr() {
 					return pointerRecordCall(pos, "Clear", storage, t)
 				}

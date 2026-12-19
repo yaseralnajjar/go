@@ -15,6 +15,10 @@ import (
 // borrow back to the caller for every write through a parameter.
 func (c *checker) mapMutation(m ir.Node) {
 	if p, ok := m.(*ir.Name); ok && p.Class == ir.PPARAM {
+		if p.Type().Key().IsPtr() {
+			reject(m, "borrowed pointer-key map is read-only")
+			return
+		}
 		c.effects.pass(p, nil)
 	}
 	for _, loop := range c.loops {
