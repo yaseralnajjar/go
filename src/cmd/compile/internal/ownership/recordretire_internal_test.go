@@ -20,10 +20,11 @@ func FuzzRecordRetirement(f *testing.F) {
 	f.Add([]byte{0, 0, 1, 0, 3}, uint32(2), uint32(0), uint8(0))
 	f.Add([]byte{0, 0, 0, 0}, uint32(0), uint32(3), uint8(1))
 	f.Add([]byte{0, 1, 2, 3, 4}, uint32(8), uint32(0), uint8(2))
+	f.Add([]byte{0x80, 0, 0, 0x81}, uint32(0), uint32(9), uint8(0))
 	pkg := types.NewPkg("record.retire.fuzz", "recordfuzz")
 	ptr := types.NewPtr(types.Types[types.TINT])
 	sig := types.NewSignature(nil, nil, nil)
-	f.Fuzz(func(t *testing.T, parents []byte, cut, scalarMask uint32, target uint8) {
+	f.Fuzz(func(t *testing.T, parents []byte, cut, copyMask uint32, target uint8) {
 		if len(parents) == 0 {
 			return
 		}
@@ -42,8 +43,13 @@ func FuzzRecordRetirement(f *testing.F) {
 				parent.children[recordKey{index: int64(i)}] = r
 			}
 			typ := ptr
-			if scalarMask>>i&1 != 0 {
+			if copyMask>>i&1 != 0 {
+				// Neither integer fields nor static string headers
+				// should cause a drop during replacement.
 				typ = types.Types[types.TINT]
+				if p&0x80 != 0 {
+					typ = types.Types[types.TSTRING]
+				}
 			}
 			field := fn.NewLocal(src.NoXPos, pkg.Lookup("slot"), typ)
 			r.fields[recordKey{index: 17}] = field
@@ -54,7 +60,7 @@ func FuzzRecordRetirement(f *testing.F) {
 		records[root].retire(fn, &body, &plan, fn)
 		k := 0
 		for i := len(parents) - 1; i >= 0; i-- {
-			if scalarMask>>i&1 != 0 {
+			if copyMask>>i&1 != 0 {
 				continue
 			}
 			j := i

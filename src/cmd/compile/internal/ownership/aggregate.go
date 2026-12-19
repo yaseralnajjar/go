@@ -361,7 +361,7 @@ func (r *localRecord) retire(fn *ir.Func, body *ir.Nodes, plan *ownerSlotPlan, a
 				slots = make(map[*ir.Name]bool)
 			}
 			slots[p] = true
-		case !scalar(p.Type()):
+		case !copyValue(p.Type()):
 			reject(at, "cannot determine record leaf storage")
 			return
 		}
@@ -533,7 +533,7 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 			return n
 		case *ir.SelectorExpr, *ir.IndexExpr:
 			if p, f := roots.parent(n); p != nil {
-				if p.fields[f] == nil && scalar(n.Type()) {
+				if p.fields[f] == nil && copyValue(n.Type()) {
 					slot := typecheck.TempAt(n.Pos(), fn, n.Type())
 					p.birth.List.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), slot, nil)))
 					p.fields[f] = slot
@@ -659,6 +659,10 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 	}
 }
 
+// A split string field is an ordinary string slot. Each assignment
+// remains visible to the string analysis, including the initial
+// store emitted here. A header with a shorter lifetime cannot
+// become a freely copyable field.
 func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit func(ir.Node) ir.Node, promoted promotedSlices) {
 	if v == nil || v.Op() == ir.ONEW {
 		return
@@ -709,7 +713,7 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 			child := newRecord(p, p.birth)
 			p.children[key] = child
 			child.initialize(fn, elt, body, edit, promoted)
-		case pointer(elt.Type()), view(elt.Type()), scalar(elt.Type()):
+		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()):
 			as := ir.NewAssignStmt(elt.Pos(), nil, elt)
 			if pointer(elt.Type()) || view(elt.Type()) {
 				p.fields[key] = promoted.bind(fn, as, elt.Type())
