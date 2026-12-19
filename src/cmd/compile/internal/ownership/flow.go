@@ -44,6 +44,7 @@ type flowGraph struct {
 	stores       map[ir.Node]*borrowStore    // optional, for path-sensitive scalar writes
 	calls        map[borrowCall]*borrowStore // potential writes through pointer arguments
 	branches     map[*flowPoint][]*flowPoint // additional successors for borrow checks
+	sites        map[*flowPoint]ir.Node      // optional, source statements for borrow diagnostics
 	// Index only the names whose lifetimes are needed by the caller.
 	uses    map[*ir.Name][]*flowPoint
 	valid   bool
@@ -750,6 +751,9 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 			}
 		}
 		g.record(p, n)
+		if g.sites != nil && len(p.uses) > 0 {
+			g.sites[p] = stmt
+		}
 		if n.Op() != ir.ORETURN && n.Op() != ir.OPANIC {
 			g.edge(p, next)
 		}

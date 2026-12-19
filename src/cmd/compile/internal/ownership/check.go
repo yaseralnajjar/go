@@ -724,6 +724,7 @@ type checker struct {
 	localBorrows map[*ir.Name]ir.OwnershipLocalBorrow
 	arrayIndices indexIntervals
 	reborrows    map[*ir.Name]loan
+	conflicts    map[*ir.Name]borrowConflict
 	joined       map[*ir.Name]*joinedLoan
 	entryLoans   []entryBinding
 	borrowRoots  map[*ir.Name]*ir.Name // live local borrows in the current lexical scope
@@ -1018,6 +1019,11 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), ir.Nodes{n, clear}))
 	}
 	if !c.acquire(n.Y, c.escaping[n.Y]) {
+		if conflict := c.conflicts[p]; conflict.at != nil {
+			reject(conflict.at, "access to "+conflict.root.Sym().Name+" conflicts with live borrow "+p.Sym().Name+" declared at "+base.FmtPos(n.Pos()))
+			c.conflicts[p] = borrowConflict{}
+			return n
+		}
 		reject(n, "pointer binding requires a fresh owner")
 		return n
 	}

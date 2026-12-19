@@ -19,11 +19,17 @@ type reborrow struct {
 	place           loan
 	needed, overlap bool
 	exclusive       bool
+	projection      bool // a field or element address cannot become a move
 	direct          bool // a complete pointer copy from another name
 	reads           map[sharedRead]bool
 	first           *ir.Name  // first view copied from the owner
 	parent          *reborrow // immediate source of a pointer copy
 	writes          *borrowWrites
+}
+
+type borrowConflict struct {
+	root *ir.Name
+	at   ir.Node // nil after reporting
 }
 
 type pointerCopy struct{ source, dest *ir.Name }
@@ -53,9 +59,13 @@ func (c *reborrow) sources(path map[*ir.Name]loanSource) map[*ir.Name]loanSource
 	return path
 }
 
+func (c *reborrow) conflicts(use flowAccess) bool {
+	return c.exclusive || !use.read && use.call == nil
+}
+
 // observe records an overlapping access through the source of this loan.
 func (c *reborrow) observe(p *flowPoint, use flowAccess) {
-	if c.exclusive || !use.read && use.call == nil {
+	if c.conflicts(use) {
 		c.overlap = true
 		return
 	}
@@ -146,10 +156,12 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 		}
 		// A projection or parameter never supplies an independent
 		// owner. For an ordinary copy, prefer a move at last use.
+		projection := def.Y.Op() == ir.OADDR || place.viaRelay
 		copies[q] = &reborrow{
-			place:  place,
-			needed: view(q.Type()) || pointerSlice(p.Type()) || p.Class == ir.PPARAM || def.Y.Op() == ir.OADDR || place.viaRelay,
-			direct: pointer(q.Type()) && directPointerCopy(q, p),
+			place:      place,
+			projection: projection,
+			needed:     view(q.Type()) || pointerSlice(p.Type()) || p.Class == ir.PPARAM || projection,
+			direct:     pointer(q.Type()) && directPointerCopy(q, p),
 		}
 	}
 	if len(copies) == 0 {
@@ -251,6 +263,11 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			continue
 		}
 		g.uses[q], g.uses[p] = nil, nil
+		// A projection cannot fall back to a move. Keep its conflicting
+		// statement for the diagnostic if the forward check rejects it.
+		if g.sites == nil && copy.projection {
+			g.sites = make(map[*flowPoint]ir.Node)
+		}
 	}
 	// Propagate escapes and writes towards each source before solving
 	// liveness. A second child can rule out a previously eligible parent,
@@ -368,10 +385,21 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 						continue
 					}
 				}
-				if src.from.overlap || !use.intersects(src.place) || projections.disjoint(&g, x, p, src.place, use.loan) {
+				// A descendant may already have ruled out the borrow.
+				// Still find the same direct conflict in any map order.
+				report := src.from == alias && alias.projection && g.sites[p] != nil && ck.conflicts[x].at == nil
+				if src.from.overlap && !report || !use.intersects(src.place) || projections.disjoint(&g, x, p, src.place, use.loan) {
 					continue
 				}
-				src.from.observe(p, use)
+				if report && alias.conflicts(use) {
+					if ck.conflicts == nil {
+						ck.conflicts = make(map[*ir.Name]borrowConflict)
+					}
+					ck.conflicts[x] = borrowConflict{alias.place.root, g.sites[p]}
+				}
+				if !src.from.overlap {
+					src.from.observe(p, use)
+				}
 			}
 		}
 		for _, p := range uses {

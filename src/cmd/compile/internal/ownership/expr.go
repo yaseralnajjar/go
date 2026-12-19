@@ -147,8 +147,13 @@ func (c *checker) value(v ir.Node) {
 func (c *checker) owner(v ir.Node) loan { return c.ownerAt(v, v) }
 
 func (c *checker) ownerAt(v, at ir.Node) loan {
-	if p, ok := v.(*ir.Name); ok && c.live[p] != 0 {
-		return whole(p)
+	if p, ok := v.(*ir.Name); ok {
+		if c.live[p] != 0 {
+			return whole(p)
+		}
+		if conflict, failed := c.conflicts[p]; failed && conflict.at == nil {
+			return loan{} // the binding already diagnosed the conflicting access
+		}
 	}
 	reject(at, "expected a live owner or borrowed parameter")
 	return loan{}

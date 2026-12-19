@@ -94,7 +94,7 @@ func main(){c:=make(chan int);go w(c);n:=<-c;if n==3{println("ok")}}`,
 func TestOwnedAppendRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code, want string }{
-		{"element_alias", "s:=make([]int,1); p:=&s[0]; s=append(s,2); use(p)", "fresh owner"},
+		{"element_alias", "s:=make([]int,1); p:=&s[0]; s=append(s,2); use(p)", "access to s conflicts with live borrow p declared at"},
 		{"tuple", "s:=make([]int,1); s[0],s=1,append(s,2)", "unsupported statement"},
 		{"nested", "var s []int; s=append(append(s,1),2)", "local owner"},
 		{"conditional_defer", "if true { var s []int; if len(s)==0 { defer read(s) }; s=append(s,1) }", "outlive"},

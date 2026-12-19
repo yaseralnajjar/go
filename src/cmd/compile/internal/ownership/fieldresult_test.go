@@ -4,7 +4,10 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const fieldLeaf = `package leaf
 type Pair struct{ A,B int }
@@ -62,6 +65,41 @@ func TestFieldResult(t *testing.T) {
 			write(t, d, "main.go", fieldMain+tc.body+`}
 func main(){p:=leaf.New(40);println(run(p))}`)
 			checkProfiles(t, d, "42\n")
+		})
+	}
+}
+
+func TestFieldResultConflict(t *testing.T) {
+	for _, tc := range []struct{ name, source, access string }{
+		{"direct", "&p.Values[1].A", "p.Values[1].A++"},
+		{"call", "leaf.Tail(p)", "p.Values[1].A++"},
+		{"composed", "pick(p)", "p.Values[1].A++"},
+		{"replace", "pick(p)", "p=leaf.New(2)"},
+		{"conditional", "pick(p)", "if p.N>1 { p.Values[1].A++ }"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "leaf/leaf.go", fieldLeaf)
+			write(t, d, "main.go", `package main
+import "example.org/check/leaf"
+func pick(p *leaf.Row)*int { return &leaf.PairAt(p).A }
+func main() {
+ p:=leaf.New(40)
+ q:=`+tc.source+`
+ `+tc.access+`
+ println(*q,p.N)
+}`)
+			if out, err := build(t, d); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				out, err := build(t, d, flags...)
+				if err == nil || strings.Count(out, "ownership:") != 1 ||
+					!strings.Contains(out, "main.go:7:") || !strings.Contains(out, "access to p conflicts with live borrow q declared at ") ||
+					!strings.Contains(out, "main.go:6:") || strings.Contains(out, "internal compiler error") || strings.Contains(out, "panic:") {
+					t.Fatalf("%v: expected one conflict on line 7 referring to line 6: %v %s", flags, err, out)
+				}
+			}
 		})
 	}
 }
