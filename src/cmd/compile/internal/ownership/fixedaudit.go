@@ -29,7 +29,7 @@ type fixedAudit struct {
 	tuple        *ir.AssignListStmt
 	exchange     *ir.AssignListStmt // word exchange immediately followed by a cancellation exit
 	returning    *ir.ReturnStmt
-	epilogue     epilogue
+	returns      []ir.OwnershipEpilogue
 	owners       map[*ir.Name]frameOwner
 	containers   map[*ir.AssignStmt]*ir.Name        // map or growing slice declaration
 	storage      map[*ir.Name]*ir.Name              // growing slice to allocation record
@@ -949,9 +949,9 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				live = slices.Delete(slices.Clone(live), index, index+1)
 			}
 			a.releases(body[:i], live, firstFree, n)
-			if len(live) >= 2 && len(live) == len(a.owners) && len(a.containers) == 0 && len(a.storage) == 0 && len(s.Results) == 1 && i == len(body)-1 {
+			if len(live) >= 2 && len(a.containers) == 0 && len(a.storage) == 0 && len(s.Results) == 1 && i == len(body)-1 {
 				if block, ok := a.statements[s].(*ir.BlockStmt); ok {
-					a.epilogue.consider(block, live)
+					a.recordReturn(block, s.Results[0], live)
 				}
 			}
 			if len(live) != 0 {

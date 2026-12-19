@@ -1776,7 +1776,11 @@ With the 64-slot pool, [nine simultaneous owners](testdata/bench/results/linux-a
 
 To reproduce the table, replace `--calls 100000` in the first command below with `--calls 10000 --owners 3`, then repeat with 8 and 9 owners.
 
-A function returning one scalar can share a terminal release sequence across exits when every path owns the same static allocations in the same order. The compiler evaluates the result and runs defers on the original path. Walk emits forward jumps to a common exit after the worker progress check. The native trace test includes a return before the last acquisition and a conditional defer. [Test](fixedslice_linux_amd64_test.go) · [Implementation](epilogue.go)
+A function returning one scalar can share the final releases of fixed allocations even when different paths acquire different owners. For example, suppose two exits release `c, b, a` and another releases `d, b, a`. The first two can jump to the release of `c`. The last releases `d` locally. All three finish at the same releases of `b` and `a`. Result evaluation and deferred calls stay on their original paths.
+
+The [frame audit](fixedaudit.go) records the staged result, owner identities, sizes and order at each exit. Before rewriting a return, [walk](epilogue.go) verifies that each block still occurs once and matches its record. A release can share code only with a release of the same owner and size followed by the same remaining actions. The compiler emits only forward jumps after the worker progress check. It keeps guards and dynamic release protocols separate.
+
+[Generated checks](epilogue_test.go) follow the emitted jumps and compare the returned value and release order with the original list at every exit. The [native trace](fixedslice_linux_amd64_test.go) checks allocations, deferred output and releases with and without optimization.
 
 For 64 interleaved owners and 64 exits, sharing reduced the checked function’s native text from 79,141 to 4,194 bytes. In 21 randomized rounds the checked package took 39.93 ms median to compile compared with 14.44 ms in ordinary Go. With 1,024 owners and one exit, compilation took 197.2 ms and 72.4 ms respectively. The compiler still checks each exit separately. [Samples and native text sizes](testdata/bench/results/linux-amd64-shared-cleanup.json)
 

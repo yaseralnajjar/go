@@ -70,10 +70,11 @@ type OwnershipRelease struct {
 	Bytes int64
 }
 
-// OwnershipEpilogue identifies return blocks ending in the same sequence
-// of verified releases. Walk redirects them to one shared exit.
+// OwnershipEpilogue records the staged scalar and the live owners at
+// one return. The last owner acquired must be released first.
 type OwnershipEpilogue struct {
-	Blocks   []*BlockStmt
+	Block    *BlockStmt
+	Result   *Name
 	Releases []OwnershipRelease
 }
 
@@ -84,7 +85,7 @@ type Package struct {
 	// OwnershipPublished records private values fixed at the end of package initialization.
 	OwnershipPublished map[*Name]bool
 
-	OwnershipEpilogues     map[*Func]OwnershipEpilogue
+	OwnershipEpilogues     map[*Func][]OwnershipEpilogue
 	OwnershipCallTemps     []OwnershipCallTemp
 	OwnershipLocalBorrows  map[*Func]map[*Name]OwnershipLocalBorrow
 	OwnershipSubdicts      map[*CallExpr]OwnershipSubdict

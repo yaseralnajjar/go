@@ -279,12 +279,41 @@ func TestMixedDropAudit(t *testing.T) {
 			{"unstaged", ir.Nodes{sdrop, pdrop, ir.NewReturnStmt(pos, ir.Nodes{deref})}, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				plan := ir.OwnershipEpilogue{
-					Blocks:   []*ir.BlockStmt{first, ir.NewBlockStmt(pos, tc.tail)},
-					Releases: []ir.OwnershipRelease{{Owner: p, Bytes: 8}, {Owner: s, Bytes: 16}},
-				}
+				second := ir.NewBlockStmt(pos, tc.tail)
+				host.Body = ir.Nodes{first, second}
+				releases := []ir.OwnershipRelease{{Owner: p, Bytes: 8}, {Owner: s, Bytes: 16}}
+				plan := []ir.OwnershipEpilogue{{Block: first, Result: result, Releases: releases}, {Block: second, Result: result, Releases: releases}}
 				if validEpilogue(host, plan) != tc.valid {
 					t.Fatalf("expected valid=%v", tc.valid)
+				}
+				if !tc.valid {
+					return
+				}
+				replacement := ir.NewNameAt(pos, pkg.Lookup("different"), elem)
+				replacement.SetAutoTemp(true)
+				plan[1].Result = replacement
+				if validEpilogue(host, plan) {
+					t.Fatal("accepted a different staged result")
+				}
+				plan[1].Result = result
+				plan[1].Block = first
+				if validEpilogue(host, plan) {
+					t.Fatal("rewrote one block twice")
+				}
+				plan[1].Block = second
+				host.Body = ir.Nodes{first, first, second}
+				if validEpilogue(host, plan) {
+					t.Fatal("accepted two edges with the same exit block")
+				}
+				host.Body = ir.Nodes{first}
+				if validEpilogue(host, plan) {
+					t.Fatal("accepted detached exit")
+				}
+				host.Body = ir.Nodes{first, second}
+				second.List = ir.Nodes{drop(p, 8), drop(p, 8), end}
+				plan[1].Releases = []ir.OwnershipRelease{{Owner: p, Bytes: 8}, {Owner: p, Bytes: 8}}
+				if validEpilogue(host, plan) {
+					t.Fatal("accepted repeated release of the same owner")
 				}
 			})
 		}

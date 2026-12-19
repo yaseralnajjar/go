@@ -326,6 +326,52 @@ func main(){
 	}
 }
 
+// Four returns share two releases. Only the last two share the third.
+// One branch has an unrelated temporary, and one defer prints before
+// the final cleanup. Check both the order and the size of each release.
+func TestSharedCleanupSuffixes(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", mixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+
+func report(n int) {if n==3 {println("pass")}}
+func work(n int) int {
+ s:=leaf.New()
+ p:=leaf.NewPage()
+ p[0]=byte(n)
+ defer report(n)
+ if n==0 {return len(s)}
+ if n==1 {
+  q:=leaf.Spare()
+  return int(p[0])+len(s)+cap(q)
+ }
+ t:=leaf.NewPage()
+ t[0]=byte(n+1)
+ if n==2 {return int(t[0])+len(s)}
+ return int(p[0])+int(t[0])+len(s)
+}
+func main(){
+ if work(0)!=7 || work(1)!=8201 || work(2)!=10 || work(3)!=14 {println("bad")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+	for _, flags := range []string{"-m=2 -d=ssa/check/on", "-N -l"} {
+		msg, err := build(t, dir, "-ownership", "-gcflags="+flags)
+		if err != nil {
+			t.Fatalf("build %s: %v\n%s", flags, err, msg)
+		}
+		if flags != "-N -l" {
+			for _, proof := range []string{"shared cleanup of 2 allocations across 4 returns in work", "shared cleanup of 3 allocations across 2 returns in work"} {
+				if !strings.Contains(msg, proof) {
+					t.Fatalf("missing %q in %s", proof, msg)
+				}
+			}
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 -1 3 4 5 -5 -4 -3 6 7 8 -8 -7 -6 9 10 11 write -11 -10 -9",
+			16402, 12289, 16402, 12289, 8193, 16402, 12289, 12289, 16402, 12289, 12289)
+	}
+}
+
 func TestSharedCleanupLoopAndClosure(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", mixedLeaf)
