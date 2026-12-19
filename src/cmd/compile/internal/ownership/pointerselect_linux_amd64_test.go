@@ -231,7 +231,7 @@ func TestSelectPointerReject(t *testing.T) {
 		{"overwrite missed", "p:=new(int);a<-p;select{case p= <-a:default:};println(*p)", "ownership:"},
 		{"overwrite branch", "var p *int;select{case p= <-a:case <-b:};println(*p)", "ownership:"},
 		{"overwrite escaped", "p:=new(int);pp:=&p;select{case p= <-a:default:};println(**pp)", "ownership:"},
-		{"untested pair", "select{case p,ok:= <-a:_=ok;_=*p;default:}", "immediate test"},
+		{"untested pair", "select{case p,ok:= <-a:_=ok;_=*p;default:}", "test the receive status before using either binding"},
 		{"closed arm", "select{case p,ok:= <-a:if !ok{_=*p};default:}", "expected a live owner"},
 		{"retained", "p:=new(int);defer observe(p);select{case a<-p:case b<-p:}", "borrowed by defer"},
 		{"backedge", "p:=new(int);for range 2{select{case a<-p:case b<-p:}}", "loop backedge"},

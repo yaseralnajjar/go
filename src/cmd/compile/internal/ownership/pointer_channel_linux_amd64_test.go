@@ -164,7 +164,7 @@ func TestPointerChannelRejections(t *testing.T) {
 		{"blank resend", "_=<-c", "p:=batch.New(1);c<-p;c<-p", "cannot move a borrow or a moved owner"},
 		{"overwrite then send retained", "p:=New(1);defer note(p);c<-p;p=<-c;_=p[0]", "p:=batch.New(1);c<-p", "cannot move an owner borrowed by defer"},
 		{"overwrite held by range", "p:=New(1);for range p[:1]{p=<-c;_=p[0]}", "p:=batch.New(1);c<-p", "cannot replace an owner borrowed by range"},
-		{"unchecked comma ok", "p,ok:=<-c;_=ok;_=p[0]", "p:=batch.New(1);c<-p", "pointer receive requires an immediate test of its status"},
+		{"unchecked comma ok", "p,ok:=<-c;_=ok;_=p[0]", "p:=batch.New(1);c<-p", "test the receive status before using either binding"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

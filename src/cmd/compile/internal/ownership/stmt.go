@@ -175,10 +175,11 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	var expanded ir.Nodes
 	startList := 0
 	last, buffers := c.lastUses(list)
+	tests := c.receiveTests(list)
 	for i := 0; i < len(list); i++ {
 		n := list[i]
-		if c.shared != nil && n.Op() == ir.OAS2 && i+1 < len(list) {
-			if receive := c.optionalPointer(n, list[i+1]); receive != nil {
+		if cond := tests[n]; cond != nil {
+			if receive := c.optionalPointer(n, cond); receive != nil {
 				list[i] = receive
 				continue
 			}
@@ -777,7 +778,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 				return c.receiveLocal(n, recv, n.Lhs, true)
 			}
 			if c.shared[recv.X] {
-				reject(n, "pointer receive requires an immediate test of its status")
+				reject(n, "test the receive status before using either binding")
 				return n
 			}
 		}

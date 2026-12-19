@@ -86,6 +86,15 @@ func TestPointerDrainReject(t *testing.T) {
 		{"after join", "p,ok:= <-in;if ok{_=*p};_=*p", "close(c)"},
 		{"second test", "p,ok:= <-in;if ok{out<-p};if ok{_=*p}", "close(c)"},
 		{"failure send", "p,ok:= <-in;if ok{return};out<-p", "close(c)"},
+		{"delayed read", "p,ok:= <-in;println(1);_=*p;if ok{return}", "close(c)"},
+		{"delayed move", "p,ok:= <-in;println(1);out<-p;if ok{return}", "close(c)"},
+		{"delayed mutation", "p,ok:= <-in;println(1);ok=true;if ok{_=*p}", "close(c)"},
+		{"delayed shadow", "p,ok:= <-in;{ok:=true;if ok{_=*p}};if ok{return}", "close(c)"},
+		{"status capture", "p,ok:= <-in;f:=func(){ok=true};f();if ok{_=*p}", "close(c)"},
+		{"owner capture", "p,ok:= <-in;f:=func(){_=*p};f();if ok{return}", "close(c)"},
+		{"unrelated guard", "p,ok:= <-in;q,ready:= <-in;if ready{_=*p};if ok{_=*q}", "close(c)"},
+		{"delayed retest", "p,ok:= <-in;println(1);if ok{out<-p};println(2);if ok{_=*p}", "close(c)"},
+		{"delayed failure", "p,ok:= <-in;println(1);if !ok{_=*p}", "close(c)"},
 		{"changed flag", "p,ok:= <-in;ok=true;if ok{_=*p}", "close(c)"},
 		{"condition initializer", "p,ok:= <-in;if ok=true;ok{_=*p}", "close(c)"},
 		{"inverted", "p,ok:= <-in;if ok{_=*p}else{_=*p}", "close(c)"},
@@ -229,6 +238,10 @@ func main(){
 // still belongs to the receiver when a later test fails.
 func TestPointerReceiveCondition(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"delayed", "p,ok:= <-c;v:=10;if ok{*p+=v}else{return}"},
+		{"delayed negated", "p,ok:= <-c;v:=10;if !ok||!positive(p){return};*p+=v"},
+		{"select delayed", "select{case p,ok:= <-c:v:=10;if ok{*p+=v}else{return};case <-other:return}"},
+		{"shadow", "p,ok:= <-c;v:=10;{ok:=true;if !ok{return}};if ok{*p+=v}else{return}"},
 		{"and", "p,ok:= <-c;if ok && *p>0 && positive(p){*p+=10}else{return}"},
 		{"or", "p,ok:= <-c;if !ok || *p<0 || !positive(p){return};*p+=10"},
 		{"negate chain", "p,ok:= <-c;if !(ok && *p>0){return};*p+=10"},
@@ -316,5 +329,87 @@ func main(){
 				}
 			})
 		}
+	}
+}
+
+// Both pointers have conditional cleanup from their respective
+// receive sites. Test in reverse order and cross a second receive
+// before the first value is available to user code.
+func TestPointerReceivePending(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"two", `p,ok:= <-c;q,ready:= <-c;if !ready{return};*q+=20;if !ok{return};*p+=10`},
+		{"closed", `p,ok:= <-c;q,ready:= <-c;r,last:= <-c;if last{_=*r;return};if !ready{return};*q+=20;if !ok{return};*p+=10`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "main.go", `package main
+func send(c chan<- *int){a:=new(1);b:=new(2);c<-a;c<-b;close(c)}
+func main(){
+ c:=make(chan *int,2)
+ go send(c)
+ `+tc.body+`
+ println("ok")
+}`)
+			checkReplacementLedger(t, d, 8, []uint64{11, 22}, 2)
+		})
+	}
+}
+
+// A return between receipt and the status test must drop exactly the
+// delivered values. Receiving from a drained channel adds no owner.
+func TestPointerReceiveEarlyExit(t *testing.T) {
+	for _, body := range []string{
+		"p,ok:= <-c;if done(){println(\"ok\");return};if ok{*p=9}",
+		"p,ok:= <-c;q,more:= <-c;if done(){println(\"ok\");return};if more{*q=4};if ok{*p=9}",
+	} {
+		d := setup(t)
+		write(t, d, "main.go", `package main
+//go:noinline
+func done()bool{return true}
+func send(c chan<- *int){p:=new(7);c<-p;close(c)}
+func main(){
+ c:=make(chan *int,1)
+ go send(c)
+ `+body+`
+}`)
+		checkReplacementLedger(t, d, 8, []uint64{7}, 1)
+	}
+}
+
+// The rendezvous tells main that the worker has finished its receive.
+// Keep the worker blocked until process exit, before it tests the status.
+func TestPointerReceivePendingCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, send string
+		cells      int
+	}{
+		{"delivered", "p:=new(7);c<-p", 1},
+		{"closed", "close(c)", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "main.go", `package main
+func consume(c <-chan *int,ready chan<- int,stop <-chan int){
+ p,ok:= <-c
+ ready<-1
+ <-stop
+ if ok{println(*p)}
+}
+func main(){
+ c:=make(chan *int)
+ ready:=make(chan int)
+ stop:=make(chan int)
+ go consume(c,ready,stop)
+ `+tc.send+`
+ <-ready
+ println("pass")
+}`)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, d, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkWorkerPools(t, filepath.Join(d, "app"), tc.cells, 0)
+			}
+		})
 	}
 }
