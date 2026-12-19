@@ -10,12 +10,18 @@ import (
 )
 
 func TestFrameMapRelease(t *testing.T) {
+	t.Run("factory", func(t *testing.T) { testFrameMapRelease(t, "leaf.New(42)") })
+	t.Run("direct", func(t *testing.T) { testFrameMapRelease(t, "new(leaf.Page)") })
+}
+
+func testFrameMapRelease(t *testing.T, init string) {
 	d := setup(t)
 	write(t, d, "leaf/leaf.go", relayLibrary)
 	write(t, d, "main.go", `package main
 import "example.org/check/leaf"
 func use(m map[*leaf.Page]int,n int){
-	p:=leaf.New(42)
+	p:=`+init+`
+	p[0]=42
 	m[p]=p[0]
 	if m[p]==42{println("pass")}
 	delete(m,p)

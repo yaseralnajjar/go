@@ -180,16 +180,26 @@ func TestLocalIdentityOrdering(t *testing.T) {
 	if !recordLocalKey(typecheck.Target, m, p, true) || !recordLocalKey(typecheck.Target, m, p, false) || !ValidMapWrite(m, key(p)) {
 		t.Fatal("later query lost an earlier store")
 	}
-	if !frameMapKey(p, index, false) {
+	if !frameMapKey(p, index, false) || !framePointer(call, false) {
 		t.Fatal("missing frame key for store")
 	}
+	// The runtime allocation is valid only as the initializer
+	// of the recorded owner, even if another call is identical.
+	def := p.Defn.(*ir.AssignStmt)
+	a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {def: def, bytes: 8}}}
+	if !a.uses(call, def) {
+		t.Fatalf("recorded allocation rejected: %s", a.problem)
+	}
+	if a.uses(call, ir.NewAssignStmt(pos, p, call)) || a.problem == "" {
+		t.Fatal("untracked allocation accepted")
+	}
 	call.Args[0] = ir.NewUintptr(pos, 1)
-	if ValidPointerMapKey(fn, m, key(p)) {
+	if ValidPointerMapKey(fn, m, key(p)) || framePointer(call, false) {
 		t.Fatal("changed allocation size accepted")
 	}
 	call.Args[0] = size
 	call.GoDefer = true
-	if ValidPointerMapKey(fn, m, key(p)) {
+	if ValidPointerMapKey(fn, m, key(p)) || framePointer(call, false) {
 		t.Fatal("deferred allocation accepted")
 	}
 }

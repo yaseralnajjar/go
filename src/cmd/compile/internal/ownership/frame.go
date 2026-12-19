@@ -13,7 +13,7 @@ import (
 // frameBindings collects declarations before rewriting any control flow.
 // Only fresh results have independent storage. A returned formal borrows
 // the caller's existing storage and is checked at the point of use.
-func frameBindings(fn *ir.Func) map[*ir.Name]*ir.AssignStmt {
+func frameBindings(fn *ir.Func, stable ir.NameSet) map[*ir.Name]*ir.AssignStmt {
 	var defs map[*ir.Name]*ir.AssignStmt
 	hasSlice := false
 	ir.VisitList(fn.Body, func(n ir.Node) {
@@ -25,17 +25,31 @@ func frameBindings(fn *ir.Func) map[*ir.Name]*ir.AssignStmt {
 		if !local || p.Defn != as {
 			return
 		}
-		call, ok := as.Y.(*ir.CallExpr)
-		if m, sized := as.Y.(*ir.MakeExpr); sized && ownedMake(m) {
-			hasSlice = true
-		} else if !ok || call.Op() != ir.OCALLFUNC || call.Type() == nil {
-			return
-		} else if call.Type().IsSlice() {
-			if _, ok := fixedCallee(call); !ok && !cloneCallee(call) {
+		switch v := as.Y.(type) {
+		case *ir.MakeExpr:
+			if !ownedMake(v) {
 				return
 			}
 			hasSlice = true
-		} else if !p.Type().IsPtr() || relaySource(call) != nil || fieldGetter(call) != nil {
+		case *ir.UnaryExpr:
+			// Only a defining new marked for stable storage
+			// becomes a call to ownershipAlloc in bind.
+			if !stable.Has(p) || !localNew(p) {
+				return
+			}
+		case *ir.CallExpr:
+			if v.Op() != ir.OCALLFUNC || v.Type() == nil {
+				return
+			}
+			if v.Type().IsSlice() {
+				if _, ok := fixedCallee(v); !ok && !cloneCallee(v) {
+					return
+				}
+				hasSlice = true
+			} else if !p.Type().IsPtr() || relaySource(v) != nil || fieldGetter(v) != nil {
+				return
+			}
+		default:
 			return
 		}
 		if defs == nil {
@@ -47,6 +61,25 @@ func frameBindings(fn *ir.Func) map[*ir.Name]*ir.AssignStmt {
 		return nil
 	}
 	return defs
+}
+
+// Verify the allocator signature as well as the byte count. A
+// different instantiation can have the same machine representation.
+func directAllocation(call *ir.CallExpr) bool {
+	if !plainRuntimeCall(call, "ownershipAlloc", 1) || call.Type() == nil || !pointer(call.Type()) {
+		return false
+	}
+	t := call.Type()
+	sig, size := call.Fun.Type(), call.Args[0]
+	return sig.NumParams() == 1 && sig.NumResults() == 1 && sig.Param(0).Type.IsUintptr() &&
+		types.Identical(sig.Result(0).Type, t) && len(size.Init()) == 0 && size.Type().IsUintptr() &&
+		validOwnedBytes(t.Elem().Size()) && bound(size, -1) == t.Elem().Size()
+}
+
+// A frame acquires a pointer either from a checked factory or
+// from the exact typed allocation emitted for a stable address.
+func framePointer(call *ir.CallExpr, provisional bool) bool {
+	return directAllocation(call) || pointerFactory(call, provisional)
 }
 
 func pointerFactory(call *ir.CallExpr, checkingSource bool) bool {
@@ -154,7 +187,7 @@ func frameMapKey(p *ir.Name, parent ir.Node, provisional bool) bool {
 		return false
 	}
 	if provisional {
-		return localIdentity(p.Curfn, p, true)
+		return localNew(p) || localIdentity(p.Curfn, p, true)
 	}
 	return verifiedLocalKey(p.Curfn, m, p, store)
 }

@@ -427,7 +427,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		c.late = late
 		c.protocol = protocol
 		c.ownerSlots = ownerSlots[fn]
-		c.frame = frameBindings(fn)
+		c.frame = frameBindings(fn, stable)
 		for _, x := range fn.Dcl {
 			if x.Class == ir.PAUTO && x.Curfn == fn && bufferRecord(x.Type()) {
 				c.buffers.bind(x, c.frame)
@@ -1060,8 +1060,8 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		}
 		if c.frame != nil {
 			call := n.Y.(*ir.CallExpr)
-			if c.frame[p] != n || p.Addrtaken() || !pointerFactory(call, true) {
-				reject(n, "pointer ownership in a fixed allocation frame requires a fresh factory with scalar arguments")
+			if c.frame[p] != n || p.Addrtaken() || !framePointer(call, true) {
+				reject(n, "pointer ownership in a fixed allocation frame requires a stable allocation or a fresh factory with scalar arguments")
 				return n
 			}
 			recordFrameCall(c.fn, p, call, nil)

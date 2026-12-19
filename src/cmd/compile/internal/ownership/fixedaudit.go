@@ -155,7 +155,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 					oracle = new(ir.ReassignOracle)
 					oracle.Init(fn)
 				}
-				if !pointerFactory(call, false) || oracle.Reassigned(p) {
+				if !framePointer(call, false) || oracle.Reassigned(p) {
 					report(as, "frame audit: invalid fresh pointer acquisition")
 					return
 				}
@@ -426,6 +426,16 @@ func (a *fixedAudit) usesChildren(n ir.Node) bool {
 
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
 	if name := borrowRuntimeCall(n); len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipMakeSlice" {
+		if name == "ownershipAlloc" {
+			// Only the recorded initializer may create storage.
+			// Matching the allocator and byte count alone would
+			// also accept a second call without a release.
+			if as, ok := parent.(*ir.AssignStmt); ok && as.Y == n {
+				if p, ok := as.X.(*ir.Name); ok && a.owners[p].def == as && directAllocation(n.(*ir.CallExpr)) {
+					return a.usesChildren(n)
+				}
+			}
+		}
 		if a.frameWordCall(n.(*ir.CallExpr), name, parent) {
 			return a.usesChildren(n)
 		}

@@ -9,6 +9,11 @@ import (
 	"cmd/compile/internal/ir"
 )
 
+func localNew(p *ir.Name) bool {
+	as, ok := p.Defn.(*ir.AssignStmt)
+	return ok && p.Class == ir.PAUTO && p.Type().IsPtr() && as.X == p && as.Y != nil && as.Y.Op() == ir.ONEW
+}
+
 // A table stores an address as a word. Ordinary escape analysis forces
 // stored keys off a movable stack, but that happens after we have chosen
 // the allocator and emitted drops. Propagate this storage requirement
@@ -21,10 +26,7 @@ func stableAddresses(pkg *ir.Package, funcs []*ir.Func, local map[*ir.Func]bool)
 	var candidates ir.NameSet
 	for _, fn := range funcs {
 		for _, p := range fn.Dcl {
-			if p.Class != ir.PAUTO || !p.Type().IsPtr() {
-				continue
-			}
-			if as, ok := p.Defn.(*ir.AssignStmt); ok && as.X == p && as.Y != nil && as.Y.Op() == ir.ONEW {
+			if localNew(p) {
 				candidates.Add(p)
 			}
 		}

@@ -38,14 +38,7 @@ func localIdentity(fn *ir.Func, p *ir.Name, provisional bool) bool {
 	if !ok || !types.Identical(call.Type(), p.Type()) {
 		return false
 	}
-	if plainRuntimeCall(call, "ownershipAlloc", 1) {
-		size := call.Args[0]
-		sig := call.Fun.Type()
-		return sig.NumParams() == 1 && sig.NumResults() == 1 && sig.Param(0).Type.IsUintptr() &&
-			types.Identical(sig.Result(0).Type, p.Type()) && len(size.Init()) == 0 &&
-			size.Type().IsUintptr() && bound(size, -1) == p.Type().Elem().Size()
-	}
-	return freshPointerCall(call, provisional)
+	return directAllocation(call) || freshPointerCall(call, provisional)
 }
 
 // Keep an immutable argument in place during deferred replay. Like the

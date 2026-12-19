@@ -993,7 +993,7 @@ A function can also borrow a table while owning a slice. The [frame audit](conta
 
 ```go
 func count(m map[*int]int, n int) int {
-	p := cell(42)
+	p := new(int)
 	m[p]++
 	v := m[p]
 	delete(m, p)
@@ -1002,7 +1002,7 @@ func count(m map[*int]int, n int) int {
 }
 ```
 
-Here `cell` returns a fresh owner. The caller must handle an invalid size. Moving the deletion below `make` would let a failed allocation bypass it and leave the caller with a dangling key. [Tests](framemap_test.go) check the caller's other entries and the timing of reads around calls. [Native traces](framemap_linux_amd64_test.go) check release on both exits.
+The compiler gives this key a stable address. The [allocation check](frame.go) verifies the exact typed allocator and byte count. A checked factory returning a fresh owner also works. The caller must handle an invalid size. Moving the deletion below `make` would let a failed allocation bypass it and leave the caller with a dangling key. [Tests](framemap_test.go) check the caller's other entries and the timing of reads around calls. [Native traces](framemap_linux_amd64_test.go) check release on both exits.
 
 The pointee must have positive size and contain no pointers. The value must fit the copyable map representation. Range can count entries and copy values. It cannot materialize pointer keys. The owner can delete entries or clear the table, including with a loop that only deletes every key.
 

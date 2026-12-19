@@ -126,3 +126,39 @@ func run(a,b int){
 func main(){run(1,2);run(-1,2);run(1,-1)}`)
 	checkProfiles(t, d, "15 12 15 15\n15\ncaught\n11\ncaught\n13\n")
 }
+
+// The direct allocation needs a stable address even when only the
+// imported writer inserts the pointer. It must be absent at release.
+func TestFrameMapNew(t *testing.T) {
+	d := setup(t)
+	write(t, d, "leaf/leaf.go", `package leaf
+func Store(m map[*int]int,p *int){m[p]++}
+`)
+	program := func(early, late string) {
+		write(t, d, "main.go", `package main
+import "example.org/check/leaf"
+func use(m map[*int]int,n int){
+	p:=new(int)
+	leaf.Store(m,p)
+	println(m[p])
+	`+early+`
+	b:=make([]byte,n)
+	`+late+`
+	println(len(b))
+}
+func run(m map[*int]int,n int){
+	defer func(){if recover()!=nil{println("caught")}}()
+	use(m,n)
+}
+func main(){
+	m:=make(map[*int]int)
+	run(m,42)
+	run(m,-1)
+	println(len(m))
+}`)
+	}
+	program("delete(m,p)", "")
+	checkProfiles(t, d, "1\n42\n1\ncaught\n0\n")
+	program("", "delete(m,p)")
+	rejectProfilesWith(t, d, "must outlive its map")
+}
