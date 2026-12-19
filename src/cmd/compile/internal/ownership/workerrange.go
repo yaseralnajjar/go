@@ -59,11 +59,8 @@ func workerIterations(r *ir.RangeStmt) int64 {
 	if !t.IsArray() && !t.IsSlice() || !scalar(t.Elem()) {
 		return -1
 	}
-	if r.Value != nil && !ir.IsBlank(r.Value) {
-		v, ok := r.Value.(*ir.Name)
-		if !ok || !r.Def || v.Defn != r || v.Addrtaken() || v.IsClosureVar() {
-			return -1
-		}
+	if !workerValue(r) {
+		return -1
 	}
 	if t.IsArray() {
 		return t.NumElem()
@@ -75,6 +72,51 @@ func workerIterations(r *ir.RangeStmt) int64 {
 		return -1
 	}
 	return taskSliceLength(as.Y)
+}
+
+func workerValue(r *ir.RangeStmt) bool {
+	if r.Value == nil || ir.IsBlank(r.Value) {
+		return true
+	}
+	v, ok := r.Value.(*ir.Name)
+	return ok && r.Def && v.Defn == r && !v.Addrtaken() && !v.IsClosureVar()
+}
+
+func stableWorkerLocal(x *ir.Name) bool {
+	return x.Class == ir.PAUTO && x.Curfn != nil && !x.Addrtaken() && !x.IsClosureVar() && !x.AutoTemp() && !ir.Reassigned(x)
+}
+
+// workerTrips identifies the integer that determines the number of
+// launches. A successful range over buf[:n] has exactly n iterations.
+// The ordinary slice checks still validate the bounds and keep buf live.
+// For a saved view both its header and the original count must be stable.
+func workerTrips(r *ir.RangeStmt) ir.Node {
+	if r.Label != nil || r.X == nil || len(r.X.Init()) != 0 {
+		return nil
+	}
+	if r.X.Type().IsInteger() && r.Value == nil {
+		return r.X
+	}
+	if !r.X.Type().IsSlice() || !scalar(r.X.Type().Elem()) || !workerValue(r) {
+		return nil
+	}
+	v := r.X
+	if x, ok := v.(*ir.Name); ok {
+		as, ok := x.Defn.(*ir.AssignStmt)
+		if !ok || !as.Def || as.X != x || !stableWorkerLocal(x) {
+			return nil
+		}
+		v = as.Y
+	}
+	s, ok := v.(*ir.SliceExpr)
+	if !ok || s.Op() != ir.OSLICE && s.Op() != ir.OSLICEARR || len(s.Init()) != 0 || bound(s.Low, 0) != 0 || s.Max != nil {
+		return nil
+	}
+	n, ok := s.High.(*ir.Name)
+	if !ok || !n.Type().IsInteger() || !stableWorkerLocal(n) {
+		return nil
+	}
+	return n
 }
 
 func taskSliceLength(n ir.Node) int64 {

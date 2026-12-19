@@ -246,7 +246,7 @@ func (groups taskGroups) repeated(r *ir.RangeStmt, count int64) (int64, *taskGro
 // function or a read of a reassigned name is not a completion count.
 func (c *checker) taskLimit(v ir.Node) (*ir.Name, int64) {
 	x, ok := v.(*ir.Name)
-	if !ok || x.Class != ir.PAUTO || x.Curfn != c.fn || x.Addrtaken() || x.IsClosureVar() || x.AutoTemp() || !x.Type().IsInteger() || ir.Reassigned(x) {
+	if !ok || x.Curfn != c.fn || !x.Type().IsInteger() || !stableWorkerLocal(x) {
 		return nil, -1
 	}
 	return x, c.workerLimit(x)
@@ -266,7 +266,7 @@ func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bo
 		return false
 	}
 	r, ok := body[i+1].(*ir.RangeStmt)
-	if !ok || r.X != delta {
+	if !ok || workerTrips(r) != delta {
 		return false
 	}
 	x, k := bounds.taskLimit(delta)
@@ -371,11 +371,15 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		loop, repeated := n.(*ir.RangeStmt)
 		if repeated {
 			count = workerIterations(loop)
-			if count < 0 && loop.Value == nil && loop.Label == nil {
-				repeat, count = bounds.taskLimit(loop.X)
+			if count < 0 {
+				repeat, count = bounds.taskLimit(workerTrips(loop))
 			}
-			if count < 0 && loop.X.Type().IsInteger() && groups.launchLoop(loop, fn) {
-				reject(loop.X, "WaitGroup range requires an immutable integer count with a proven upper bound")
+			if count < 0 && groups.launchLoop(loop, fn) {
+				if loop.X.Type().IsSlice() {
+					reject(loop.X, "WaitGroup slice range requires a fixed length or a stable prefix with a bounded immutable count")
+				} else {
+					reject(loop.X, "WaitGroup range requires an immutable integer count with a proven upper bound")
+				}
 				return
 			}
 			count, paired = groups.repeated(loop, count)

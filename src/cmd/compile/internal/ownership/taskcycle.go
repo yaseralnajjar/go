@@ -131,8 +131,8 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 		}
 		n := workerIterations(loop)
 		if n < 0 {
-			trips, n = bounds.taskLimit(loop.X)
-			if loop.Value != nil || trips == nil {
+			trips, n = bounds.taskLimit(workerTrips(loop))
+			if trips == nil {
 				return false
 			}
 		}

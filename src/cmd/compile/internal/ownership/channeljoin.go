@@ -207,10 +207,10 @@ func (p *joinPhase) add(tasks *taskChecks, done *ir.Name, spawn *ir.GoDeferStmt,
 		}
 		n = workerIterations(loop)
 		if n < 0 {
-			if p.count != 0 || loop.Value != nil {
+			if p.count != 0 {
 				return false
 			}
-			p.repeat, n = bounds.taskLimit(loop.X)
+			p.repeat, n = bounds.taskLimit(workerTrips(loop))
 		}
 	}
 	if n < 1 || n > maxTasks-p.count {

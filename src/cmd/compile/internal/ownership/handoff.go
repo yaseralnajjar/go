@@ -184,8 +184,8 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 		site := workerSite{stmt: s, count: 1, base: total + 1, field: len(fields)}
 		if loop != nil {
 			site.count = workerIterations(loop)
-			if site.count < 0 && loop.Label == nil && loop.Value == nil && loop.X.Type().IsInteger() {
-				site.count = bounds.workerLimit(loop.X)
+			if site.count < 0 {
+				site.count = bounds.workerLimit(workerTrips(loop))
 				site.dynamic = loop
 			}
 			if site.count < 1 {
@@ -364,7 +364,7 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 			count = site.batch.limit
 		}
 		first, _ := workerLaunch(loop)
-		if limit := c.workerLimit(loop.X); limit < 0 || limit > count || first != n ||
+		if limit := c.workerLimit(workerTrips(loop)); limit < 0 || limit > count || first != n ||
 			site.batch != nil && len(loop.Body) != 2 || site.index != nil && site.index != loop.Key {
 			reject(n, "cannot verify worker capture bound")
 			return n

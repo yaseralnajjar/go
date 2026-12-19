@@ -221,3 +221,92 @@ func main(){c:=make(chan *int);go w(c,true);p:=new(int);c<-p}`},
 		})
 	}
 }
+
+func TestWorkerPrefix(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"direct", `for _,v:=range a[:n]{go send(out,v)};for range n{total+=<-out}`},
+		{"joined", `var wg sync.WaitGroup;for _,v:=range a[:n]{wg.Go(func(){out<-v})};wg.Wait();close(out);for v:=range out{total+=v}`},
+		{"saved", `var wg sync.WaitGroup;part:=a[:n];wg.Add(n);for _,v:=range part{go func(){defer wg.Done();out<-v}()};go func(){wg.Wait();close(out)}();for v:=range out{total+=v}`},
+		{"shared count", `var x,y sync.WaitGroup;for _,v:=range a[:n]{x.Go(func(){out<-v})};for i:=range a[0:n]{y.Go(func(){out<-i+1})};go func(){y.Wait();x.Wait();close(out)}();for v:=range out{total+=v};total-=n*(n+1)/2`},
+	} {
+		for _, n := range []int{0, 5, 65} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, n), func(t *testing.T) {
+				dir := setup(t)
+				imports := ""
+				if tc.name != "direct" {
+					imports = `import "sync"`
+				}
+				write(t, dir, "main.go", fmt.Sprintf(`package main
+%s
+//go:noinline
+func size()int{return %d}
+func send(out chan int,v int){out<-v}
+func main(){
+ n:=size()
+ if n<0||n>65{return}
+ var a [65]int
+ for i:=range a{a[i]=i+1}
+ out:=make(chan int,65)
+ total:=0
+ %s
+ if total==n*(n+1)/2{println("ok")}
+}`, imports, n, tc.body))
+				checkProfiles(t, dir, "ok\n")
+			})
+		}
+	}
+}
+
+func TestWorkerPrefixRounds(t *testing.T) {
+	for _, n := range []int{0, 1, 63, 64, 65, 129} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+fmt.Sprintf(`
+ n:=size()
+ if n<0||n>129{return}
+ a:=make([]int,129)
+ for i:=range a{a[i]=i+1}
+ part:=a[:n]
+ for range 3{
+  for _,v:=range part{wg.Go(func(){count.Add(int64(v))})}
+  wg.Wait()
+ }
+ if count.Load()==int64(3*n*(n+1)/2){println("ok")}
+}
+//go:noinline
+func size()int{return %d}`, n))
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestWorkerPrefixReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"offset", `for _,v:=range a[1:n]{wg.Go(func(){out<-v})}`},
+		{"change count", `p:=a[:n];n--;for _,v:=range p{wg.Go(func(){out<-v})}`},
+		{"change header", `p:=a[:n];p=p[:1];for _,v:=range p{wg.Go(func(){out<-v})}`},
+		{"change through address", `p:=a[:n];q:=&n;*q=1;for _,v:=range p{wg.Go(func(){out<-v})}`},
+		{"extra registration", `wg.Add(n+1);for _,v:=range a[:n]{go func(){defer wg.Done();out<-v}()}`},
+		{"different registration", `m:=size();if m<0||m>8{return};wg.Add(m);for _,v:=range a[:n]{go func(){defer wg.Done();out<-v}()}`},
+		{"reused value", `var v int;for _,v=range a[:n]{wg.Go(func(){out<-v})}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+//go:noinline
+func size()int{return 5}
+func main(){
+ n:=size()
+ if n<1||n>8{return}
+ var a [8]int
+ out:=make(chan int,8)
+ var wg sync.WaitGroup
+ `+tc.body+`
+ wg.Wait()
+ close(out)
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

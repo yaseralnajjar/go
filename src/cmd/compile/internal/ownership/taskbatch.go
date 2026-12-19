@@ -130,7 +130,8 @@ func (b *taskBatch) validDrains(loop *ir.RangeStmt, count int64, dynamic bool, c
 		return workerIterations(loop) == b.limit && bound(b.tail.X, -1) == b.limit%ownershipabi.InlineWorkers
 	}
 	mod, ok := b.tail.X.(*ir.BinaryExpr)
-	return ok && mod.Y != nil && mod.Op() == ir.OMOD && mod.X == loop.X && mod.X.Op() == ir.ONAME && len(mod.Y.Init()) == 0 && bound(mod.Y, -1) == ownershipabi.InlineWorkers
+	return ok && mod.Op() == ir.OMOD && mod.X != nil && mod.X.Op() == ir.ONAME && mod.X == workerTrips(loop) &&
+		mod.Y != nil && len(mod.Y.Init()) == 0 && bound(mod.Y, -1) == ownershipabi.InlineWorkers
 }
 
 func batchIndex(index ir.Node) ir.Node {

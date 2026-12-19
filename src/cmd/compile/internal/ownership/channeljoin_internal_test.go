@@ -311,3 +311,53 @@ func FuzzWaiterGroups(f *testing.F) {
 		}
 	})
 }
+
+// Check the lowered join independently of the launch plan. The bound
+// sizes the queue. Only the endpoint of the original prefix can supply
+// the number of messages consumed by the wait.
+func FuzzWorkerPrefix(f *testing.F) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = new(ir.Package)
+	f.Cleanup(func() { typecheck.Target = old })
+	pos := src.NoXPos
+	pkg := types.NewPkg("channel.prefix", "prefix")
+	typ := types.Types[types.TUINT8]
+	ch := types.NewChan(types.Types[types.TINT], types.Cboth)
+	buf := types.NewSlice(typ)
+	for _, capacity := range []int64{254, 255, 256} {
+		for mode := range uint8(5) {
+			f.Add(capacity, uint8(0), mode)
+		}
+	}
+	f.Fuzz(func(t *testing.T, capacity int64, low, mode uint8) {
+		main, producer, c := testChannelJoin(pkg, ch, 255, capacity, 255)
+		x := ir.NewNameAt(pos, pkg.Lookup("x"), buf)
+		n := ir.NewNameAt(pos, pkg.Lookup("n"), typ)
+		m := ir.NewNameAt(pos, pkg.Lookup("m"), typ)
+		for _, v := range []*ir.Name{x, n, m} {
+			v.Class, v.Curfn = ir.PAUTO, main
+		}
+		prefix := ir.NewSliceExpr(pos, ir.OSLICE, x, ir.NewInt(pos, int64(low)), n, nil)
+		prefix.SetType(buf)
+		loop := main.Body[1].(*ir.RangeStmt)
+		wait := main.Body[2].(*ir.RangeStmt)
+		loop.X, wait.X = prefix, n
+		mode %= 5
+		switch mode {
+		case 1:
+			wait.X = m
+		case 2:
+			main.Body.Append(ir.NewAssignStmt(pos, n, m))
+		case 3:
+			n.SetAddrtaken(true)
+		case 4:
+			prefix.High = m
+		}
+		_, joined := c.channelJoins(main)[producer]
+		want := capacity == 255 && low == 0 && mode == 0
+		if joined != want {
+			t.Fatalf("capacity %d low %d mode %d: joined %t", capacity, low, mode, joined)
+		}
+	})
+}
