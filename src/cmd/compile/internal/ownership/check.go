@@ -139,7 +139,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			return
 		}
 	}
-	tables := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
+	tables, lengths := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	for _, n := range pkg.Externs {
 		if base.Ctxt.Pkgpath == "os" && (n.Sym().Name == "Args" || n.Sym().Name == "environ") {
 			// The linker binds this exact header to the process entry.
@@ -416,7 +416,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				continue // the entire body is a verified allocation or projection
 			}
 		}
-		c := checker{fn: fn, tables: tables, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
+		c := checker{fn: fn, tables: tables, tableLengths: lengths, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
 		c.cancellation = cancellation
 		c.readGuards = readGuards
 		c.packetSlices = packets
@@ -729,6 +729,7 @@ type checker struct {
 	packetSlices map[*ir.AssignStmt]packetView
 	promoted     promotedSlices
 	tables       frozenTables
+	tableLengths tableLengths
 	strings      snapshotDefs // snapshots and borrowed string results
 	tableLoans   tableLoans
 	listStorage  map[*ir.Name]*ir.AssignStmt

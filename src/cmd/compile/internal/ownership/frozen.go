@@ -53,14 +53,19 @@ func frozenLiteral(n ir.Node) *ir.CompLitExpr {
 	return lit
 }
 
+// tableLengths records only slice headers whose initialization cannot
+// race a read in this package. Imported headers have no local proof.
+type tableLengths map[*ir.Name]int64
+
 // Restrict table dependencies to static initialization. No call can
 // observe a zero pointer or header before its initializer executes.
-func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
+func collectTables(pkg *ir.Package, roots map[string]bool) (frozenTables, tableLengths) {
 	// Without a selection of dependency roots every exported name
 	// is visible. Keep the same restriction for executables so a table
 	// never depends on whether its package can be imported.
 	full := roots == nil || types.LocalPkg.Name == "main"
 	var tables frozenTables
+	var lengths tableLengths
 	for _, fn := range pkg.Inits {
 		if !fn.IsPackageInit() {
 			continue
@@ -68,18 +73,30 @@ func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
 		for _, stmt := range fn.Body {
 			as, ok := stmt.(*ir.AssignStmt)
 			if !ok || as.Y == nil || len(as.Init()) != 0 {
-				return nil
+				return nil, nil
 			}
 			v, ok := as.X.(*ir.Name)
 			if !ok || v.Class != ir.PEXTERN || v.Sym().Pkg != types.LocalPkg || v.Defn != as {
-				return nil
+				return nil, nil
 			}
-			if constantTable(as.Y) || packageText(v) || staticTextTable(v) || scalar(v.Type()) && as.Y.Op() == ir.OLITERAL {
+			if staticTextTable(v) {
+				if v.Type().IsSlice() {
+					// Keep these proofs separate from the private tables.
+					// Their elements can contain static pointers and they
+					// need not be private to the package.
+					if lengths == nil {
+						lengths = make(tableLengths)
+					}
+					lengths[v] = as.Y.(*ir.CompLitExpr).Len
+				}
+				continue
+			}
+			if constantTable(as.Y) || packageText(v) || scalar(v.Type()) && as.Y.Op() == ir.OLITERAL {
 				continue
 			}
 			if v.Addrtaken() || v.Sym().Linkname != "" ||
 				roots[v.Sym().Name] || full && types.IsExported(v.Sym().Name) {
-				return nil
+				return nil, nil
 			}
 			lit := frozenLiteral(as.Y)
 			if view(v.Type()) && as.Y.Op() == ir.OSLICELIT && constantElements(as.Y) {
@@ -91,7 +108,7 @@ func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
 				}
 			}
 			if lit == nil {
-				return nil
+				return nil, nil
 			}
 			if tables == nil {
 				tables = make(frozenTables)
@@ -100,7 +117,7 @@ func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
 		}
 	}
 	if len(tables) == 0 {
-		return nil
+		return nil, lengths
 	}
 	// A private parameter is specialized only if every call supplies a
 	// known table. Check the arguments again in the ordinary call pass.
@@ -172,7 +189,7 @@ func collectTables(pkg *ir.Package, roots map[string]bool) frozenTables {
 			saveSummary(pkg, fn, fact)
 		}
 	}
-	return tables
+	return tables, lengths
 }
 
 func (t frozenTables) collect(p *ir.Name, args ir.Nodes, source func(ir.Node) frozenSet) {

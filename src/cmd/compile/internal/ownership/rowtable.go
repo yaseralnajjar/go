@@ -20,7 +20,13 @@ func packageRows(x *ir.Name) bool {
 
 func rowTable(n ir.Node) bool {
 	x, ok := n.(*ir.Name)
-	return ok && packageRows(x) && packageStorage(x)
+	if !ok || !packageRows(x) {
+		return false
+	}
+	// Unlike a slice header, an array is itself marked address-taken
+	// by &table[i]. For a local array check each address in rowUse.
+	// An importer must still treat the entire array as read-only.
+	return packageStorage(x) || x.Type().IsArray() && x.Sym().Pkg == types.LocalPkg && x.Sym().Linkname == ""
 }
 
 func immutableTable(n ir.Node) bool { return textTable(n) || rowTable(n) }

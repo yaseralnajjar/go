@@ -107,7 +107,9 @@ A static lookup has no cleanup entry. In the [catalog workload](testdata/bench/c
 
 ## Read-only tables of records
 
-A [record table](rowtable.go) can be a package array or slice of small structs containing strings and scalars. The initializer must use static values. The checker proves each index against the array bound or the observed slice length. A field read can outlive the lookup because the table and all its strings have program lifetime.
+A [record table](rowtable.go) can be a package array or slice of small structs containing strings and scalars. The initializer must use static values. The checker proves each index against the array bound, an observed slice length or a [verified static length](frozen.go). A field read can outlive the lookup because the table and all its strings have program lifetime.
+
+The defining package can rely on the length of a read-only slice literal only when its variable initialization is static. The checker discards all such lengths if any initializer can run code before the headers are set. A literal with keyed elements uses its Go length, including holes. Importers must still prove bounds from the header they observe. This rule also applies to string tables. Fixed arrays carry their lengths in their types. Taking a checked element address marks the local array as address-taken, so the compiler checks each use and rejects any other escape.
 
 A named row may also contain a function field. The [initializer check](initpure.go) accepts local package functions and function literals with no captures or additional initialization. Creating these function values does not invoke the body. A closed build may omit an unused initializer only if the rest of the expression is also inert. Any retained initializer keeps the functions reachable for checking.
 

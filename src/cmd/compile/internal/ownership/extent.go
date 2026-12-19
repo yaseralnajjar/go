@@ -329,8 +329,8 @@ func (c *checker) stableHeader(v ir.Node) *ir.Name {
 		return nil
 	}
 	// A package string table may still be zero during initialization.
-	// Reuse only a fact about the observed header. Never infer its
-	// current length from the number of entries in the initializer.
+	// Use only the observed header here. collectTables separately
+	// establishes literal lengths if all initialization is static.
 	if c.tables.global(x) || immutableTable(x) {
 		return x
 	}
@@ -511,7 +511,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	case c.tables.global(n.X):
 		length = rowCount(c.tables[x][0])
 	case x != nil:
-		length = c.extents[x].length
+		length = max(c.extents[x].length, c.tableLengths[x])
 		if i := bound(n.Index, -1); i >= length {
 			length = max(length, c.impliedLength(x))
 		}

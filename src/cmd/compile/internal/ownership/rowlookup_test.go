@@ -174,3 +174,72 @@ func Find(key string)*Row{
 }`
 	checkStaleEffect(t, private, shared, `p:=leaf.Find("a");if p.Advance()==1`, "lookup permits only reads of a present row")
 }
+
+// A known slice length is local to the defining package. A fixed
+// array carries its length in its type, even in an importing package.
+func TestRowLookupStaticBounds(t *testing.T) {
+	d := setup(t)
+	write(t, d, "leaf/leaf.go", `package leaf
+type Row struct{Name string; Active bool}
+var Rules=[]Row{0:{"a",true},3:{"d",true}}
+var Fixed=[...]Row{{Name:"x"},{Name:"y"}}
+var Labels=[]string{2:"ok"}
+func First()*Row{return &Rules[0]}
+func Last()*Row{return &Rules[3]}
+func Other()*Row{return &Fixed[1]}
+func Label()string{return Labels[2]}`)
+	write(t, d, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+ a:=leaf.First()
+ b:=leaf.Last()
+ c:=leaf.Other()
+ if a!=nil&&b!=nil&&c!=nil{println(a.Name,b.Name,c.Name,leaf.Label())}
+}`)
+	checkProfiles(t, d, "a d y ok\n")
+}
+
+func TestRowLookupStaticBoundsReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl, expr string }{
+		{"at end", `var rows=[]Row{{"x"}}`, `&rows[1]`},
+		{"nil", `var rows []Row`, `&rows[0]`},
+		{"empty", `var rows=[]Row{}`, `&rows[0]`},
+		{"sparse", `var rows=[]Row{3:{"x"}}`, `&rows[4]`},
+		{"variable", `var rows=[]Row{{"x"}}`, `&rows[i]`},
+		{"negative", `var rows=[]Row{{"x"}}`, `&rows[-i]`},
+		{"array", `var rows=[1]Row{{"x"}}`, `&rows[i]`},
+		{"other header", `var rows=[]Row{{"x"}};var other=[]Row{{"x"},{"y"}}`, `&rows[len(other)-1]`},
+		{"initializer", `var rows=[]Row{{"x"}};func mark()int{println(1);return 1};var total=mark()`, `&rows[0]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "main.go", `package main
+type Row struct{Name string}
+`+tc.decl+`
+func get(i int)*Row{return `+tc.expr+`}
+func main(){p:=get(1);if p!=nil{println(p.Name)}}`)
+			rejectProfilesWith(t, d, "record table requires a proven index")
+		})
+	}
+}
+
+func TestRowLookupArrayAddress(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"field", `p:=&rows[0].Name;*p="y"`},
+		{"element", `p:=&rows[0];p.Name="y"`},
+		{"array", `p:=&rows;p[0].Name="y"`},
+		{"slice", `s:=rows[:];s[0].Name="y"`},
+		{"copy", `a:=rows;println(a[0].Name)`},
+		{"closure", `f:=func(){rows[0].Name="y"};f()`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "main.go", `package main
+type Row struct{Name string}
+var rows=[1]Row{{"x"}}
+func get()*Row{return &rows[0]}
+func main(){found:=get();if found!=nil{println(found.Name)};`+tc.body+`}`)
+			rejectProfiles(t, d)
+		})
+	}
+}
