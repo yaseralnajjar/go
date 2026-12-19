@@ -33,6 +33,13 @@ def source(kind):
         if fault or expression or kind in ("named_order", "call_order"):
             lines.extend(['defer func() { if recover() != nil { println("stop") } }()', "p := new(x)"])
         for j in range(10):
+            if kind in ("repeat_mask", "saved_mask"):
+                # Hold the accesses constant and vary only the source
+                # of the offset used for the second half.
+                low = "(x & 7)" if kind == "repeat_mask" else "l"
+                lines.extend(["{", "p := new([16]int)", "q := p", "l := x & 7", f"h := 8 + {low}",
+                              f"p[l] = x + {j}", f"q[h] = x - {j}", "sum += p[l] + p[h]", "}"])
+                continue
             if kind in ("masked_keys", "range_keys"):
                 # The mask is redundant for every key the loop can produce.
                 key = "(i & 7)" if kind == "masked_keys" else "i"
@@ -152,6 +159,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--samples", type=int, default=15)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--saved-indices", action="store_true",
+                      help="compare repeated masks with offsets based on a saved index")
     mode.add_argument("--range-keys", action="store_true",
                       help="compare masked indices with the original range keys")
     mode.add_argument("--array-ranges", action="store_true",
@@ -189,7 +198,9 @@ def main():
         directory = Path(tmp)
         inputs = {}
         kinds = ["scalar", "direct", "borrow"]
-        if args.range_keys:
+        if args.saved_indices:
+            kinds = ["repeat_mask", "saved_mask"]
+        elif args.range_keys:
             kinds = ["masked_keys", "range_keys"]
         elif args.array_ranges:
             kinds = ["fixed_cells", "bounded_cells"]

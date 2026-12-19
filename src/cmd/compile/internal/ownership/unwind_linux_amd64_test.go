@@ -609,3 +609,35 @@ func main(){
 }`)
 	checkProfiles(t, dir, "42 42\n")
 }
+
+// An index may be bounded even though its evaluation can fail. Preserve
+// the exceptional edge before the store and release exactly one page.
+func TestComposedIndexRecovery(t *testing.T) {
+	for _, tc := range []struct{ name, calc string }{
+		{"negative shift", "k:=7>>i; x:=4+k"},
+		{"zero divisor", "k:=(i&3)%(i+1); x:=4+k"},
+		{"signed left shift", "k:=int8(i)&1; x:=int(k<<7)"},
+		{"signed multiplication", "k:=int8(i)&1; x:=int((k+1)*64)"},
+		{"past end", "k:=1024+(i&1); x:=2*k-1"},
+		{"underflow", "k:=uint16(i)&1; x:=int(0-k)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(i int)int{
+ p:=leaf.New(1)
+ `+tc.calc+`
+ p[x]=42
+ return p[x]
+}
+func main(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ if run(0)==42{run(-1)}
+}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, "1 -1 2 -2 write")
+		})
+	}
+}

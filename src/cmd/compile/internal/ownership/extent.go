@@ -463,115 +463,6 @@ func (c *checker) guardedBlock(list ir.Nodes, cond ir.Node, truth bool) ir.Nodes
 	return body
 }
 
-func indexFits(index ir.Node, length int64) bool {
-	return indexIntervals(nil).fits(index, length)
-}
-
-func (facts indexIntervals) fits(index ir.Node, length int64) bool {
-	if length <= 0 {
-		return false
-	}
-	_, high := facts.span(index)
-	if high < uint64(length) {
-		return true
-	}
-	// A conversion of a masked index preserves its range only if
-	// every possible value fits in the destination integer type.
-	if c, ok := index.(*ir.ConvExpr); ok && (c.Op() == ir.OCONV || c.Op() == ir.OCONVNOP) &&
-		c.Type().IsInteger() && c.X.Type().IsInteger() {
-		_, high = facts.span(c.X)
-		return high < uint64(length) && high <= indexTypeMax(c.Type())
-	}
-	return false
-}
-
-func indexTypeMax(t *types.Type) uint64 {
-	width := t.Size() * 8
-	if !t.IsUnsigned() {
-		width--
-	}
-	return uint64(math.MaxUint64) >> (64 - width)
-}
-
-// indexSpan bounds every possible value of an integer subscript,
-// independently of the length of the object being indexed. Use an
-// inclusive upper bound so MaxUint64 can represent an unknown index.
-// Offset a bounded interval only if the addition cannot wrap in the
-// expression's own type.
-func indexSpan(index ir.Node) (low, high uint64) {
-	return indexIntervals(nil).span(index)
-}
-
-// Offset a bounded operand in either direction. For k-i the largest
-// input yields the smallest index. The subtraction must stay nonnegative.
-func (facts indexIntervals) span(index ir.Node) (low, high uint64) {
-	if x, ok := index.(*ir.Name); ok {
-		if span, ok := facts[x]; ok {
-			return span.lo, span.hi
-		}
-	}
-	if i := bound(index, -1); i >= 0 {
-		return uint64(i), uint64(i)
-	}
-	if n, ok := index.(*ir.BinaryExpr); ok {
-		switch n.Op() {
-		case ir.OADD:
-			value, offset := n.X, bound(n.Y, -1)
-			if offset < 0 {
-				value, offset = n.Y, bound(n.X, -1)
-			}
-			if offset >= 0 {
-				limit := indexTypeMax(index.Type())
-				hi := facts.maximum(value)
-				if hi <= limit && uint64(offset) <= limit-hi {
-					return uint64(offset), hi + uint64(offset)
-				}
-			}
-		case ir.OSUB:
-			if end := bound(n.X, -1); end >= 0 {
-				hi := facts.maximum(n.Y)
-				if hi <= uint64(end) && uint64(end) <= indexTypeMax(index.Type()) {
-					return uint64(end) - hi, uint64(end)
-				}
-			}
-		}
-	}
-	return 0, facts.maximum(index)
-}
-
-// A nonnegative mask clears the sign bit. A right shift of such a
-// value or of an unsigned integer further reduces its maximum.
-func (facts indexIntervals) maximum(index ir.Node) uint64 {
-	var shift int64
-	value := index
-	if n, ok := index.(*ir.BinaryExpr); ok && n.Op() == ir.ORSH {
-		shift = max(0, bound(n.Y, 0))
-		value = n.X
-	}
-	// Range keys are known at loop entry. Other named intervals are
-	// collected at individual subscripts. Using them inside arithmetic
-	// would make the result depend on which subscript we visited first.
-	if x, ok := value.(*ir.Name); ok {
-		if r, ok := x.Defn.(*ir.RangeStmt); ok && r.Key == x {
-			if span, ok := facts[x]; ok {
-				return span.hi >> shift
-			}
-		}
-	}
-	if n, ok := value.(*ir.BinaryExpr); ok && n.Op() == ir.OAND {
-		for _, x := range []ir.Node{n.X, n.Y} {
-			if mask := bound(x, -1); mask >= 0 {
-				return uint64(mask) >> shift
-			}
-		}
-	}
-	t := index.Type()
-	if !t.IsUnsigned() {
-		return math.MaxUint64
-	}
-	return indexTypeMax(t) >> shift
-}
-
 // In Go a remainder has the sign of its dividend. A positive
 // constant divisor alone cannot justify removing a bounds check.
 // Use the existing range-key proof, which excludes all reassignments.
@@ -691,11 +582,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 		}
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
-		if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X.Type().IsArray() && !at.X.Type().HasPointers() {
-			if x, ok := at.Index.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == fn && !x.AutoTemp() && !x.IsClosureVar() {
-				c.recordArrayIndex(x, oracle())
-			}
-		}
+		c.arrayIndices.recordDefinition(fn, n, oracle)
 		if x := prefixTarget(n); x != nil {
 			if c.resliced == nil {
 				c.resliced = make(map[*ir.Name]bool)

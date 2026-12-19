@@ -164,3 +164,61 @@ func TestArrayLoanRangeKeys(t *testing.T) {
 	main.WriteString("}\n")
 	compareTraces(t, src.String()+main.String(), cases)
 }
+
+// The order of the first uses of two indices cannot affect disjointness.
+// Weight the two writes by position. Their coprime values (11 and
+// 29) distinguish every ordered pair among the sixteen cells.
+func TestComposedArrayIndices(t *testing.T) {
+	var src, main strings.Builder
+	src.WriteString("package main\nfunc set(x,y *int){*x+=11;*y+=29}\n")
+	main.WriteString("func main(){\n")
+	var cases []string
+	for _, key := range []string{
+		"i&3",
+		"(i&15)>>2",
+		"uint8(i)%4",
+		"(i&15)/4",
+		"int8(i&3)",
+		"uint64(i&3)",
+		"(i&1)+((i>>1)&1)",
+	} {
+		for _, expr := range [][2]string{
+			{"k", "k+4"},
+			{"k", "7-k"},
+			{"2*k", "8+2*k"},
+			{"k<<1", "8+(k<<1)"},
+			{"k+4", "k+12"},
+			{"k", "(k+12)-4"},
+		} {
+			for _, pair := range [][2]string{expr, {expr[1], expr[0]}} {
+				for _, decl := range []string{"", "l,h:=%[1]s,%[2]s;", "a:=%[1]s;b:=%[2]s;l,h:=a,b;"} {
+					x, y := pair[0], pair[1]
+					prefix := "p:=new([16]int);k:=" + key + ";"
+					if decl != "" {
+						prefix += fmt.Sprintf(decl, x, y)
+						x, y = "l", "h"
+					}
+					for _, form := range []string{
+						"q:=p;p[%[1]s]=11;q[%[2]s]=29",
+						"q,r:=p,p;q[%[1]s]=11;r[%[2]s]=q[%[1]s]+18",
+						"left,right:=&p[%[1]s],&p[%[2]s];*left=11;*right=29",
+						"set(&p[%[1]s],&p[%[2]s])",
+						"q:=p;for range 3{p[%[1]s]+=11;q[%[2]s]+=29}",
+					} {
+						id := len(cases)
+						body := prefix + fmt.Sprintf(form, x, y)
+						cases = append(cases, body)
+						fmt.Fprintf(&src, "//go:noinline\nfunc f%d(i int)int{%s;return p[0]", id, body)
+						for i := 1; i < 16; i++ {
+							fmt.Fprintf(&src, "+p[%d]*%d", i, i+1)
+						}
+						src.WriteString("}\n")
+						fmt.Fprintf(&main, "println(f%[1]d(0),f%[1]d(1),f%[1]d(7),f%[1]d(-1),f%[1]d(-2))\n", id)
+					}
+				}
+			}
+		}
+	}
+	main.WriteString("}\n")
+	compareTraces(t, src.String()+main.String(), cases)
+}

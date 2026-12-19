@@ -30,7 +30,7 @@ func indexOracle(fn *ir.Func) func() *ir.ReassignOracle {
 // length of a slice. Collect all proofs before changing the IR on which
 // the reassignment oracle depends.
 func resolveIndexNames(fn *ir.Func) {
-	var keys indexIntervals
+	var facts indexIntervals
 	oracle := indexOracle(fn)
 	indices := make(map[*ir.IndexExpr]ir.Node)
 	var dynamic map[*ir.IndexExpr]*flowPoint
@@ -48,16 +48,17 @@ func resolveIndexNames(fn *ir.Func) {
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		if r, ok := n.(*ir.RangeStmt); ok && r.Def && r.Key != nil {
-			keys.recordRange(fn, r, oracle())
+			facts.recordRange(fn, r, oracle())
 			return
 		}
+		facts.recordDefinition(fn, n, oracle)
 		at, ok := n.(*ir.IndexExpr)
 		if !ok || at.Op() != ir.OINDEX || at.RType != nil || len(at.Init()) != 0 {
 			return
 		}
 		x, ok := at.Index.(*ir.Name)
 		if !ok {
-			if t := at.X.Type(); t.IsArray() && len(keys) != 0 && keys.fits(at.Index, t.NumElem()) {
+			if t := at.X.Type(); t.IsArray() && facts.fits(at.Index, t.NumElem()) {
 				indices[at] = nil
 			} else if at.Index.Op() == ir.OSUB {
 				checkDynamic(at, at.Index)
@@ -79,7 +80,7 @@ func resolveIndexNames(fn *ir.Func) {
 		}
 		if bound(v, -1) >= 0 {
 			indices[at] = ir.NewBasicLit(at.Pos(), x.Type(), v.Val())
-		} else if t := at.X.Type(); t.IsArray() && keys.fits(v, t.NumElem()) {
+		} else if t := at.X.Type(); t.IsArray() && facts.fits(v, t.NumElem()) {
 			// Keep the original value and its evaluation. The length
 			// of an array cannot change between definition and use.
 			indices[at] = nil
@@ -109,7 +110,7 @@ type indexInterval struct {
 type indexIntervals map[*ir.Name]indexInterval
 
 // Use the entire set of keys, including later iterations reachable
-// from the borrow. Only integer counts and arrays give a fixed interval.
+// from the borrow. Only integer counts and arrays give a numeric bound here.
 // In particular, a channel with a known capacity can yield arbitrary keys.
 func (facts *indexIntervals) recordRange(fn *ir.Func, r *ir.RangeStmt, writes *ir.ReassignOracle) *ir.Name {
 	x, ok := r.Key.(*ir.Name)
@@ -124,9 +125,10 @@ func (facts *indexIntervals) recordRange(fn *ir.Func, r *ir.RangeStmt, writes *i
 	case t.IsPtr() && t.Elem().IsArray():
 		n = t.Elem().NumElem()
 	case t.IsInteger():
-		v := writes.StaticValue(r.X)
-		if v != nil && types.Identical(v.Type(), t) {
-			n = bound(v, -1)
+		// Range evaluates the count once. Even when the count varies
+		// between invocations, the key is strictly below its upper bound.
+		if _, hi := facts.span(r.X); hi <= math.MaxInt64 {
+			n = int64(hi)
 		}
 	}
 	if n > 0 && uint64(n-1) <= indexTypeMax(x.Type()) {
@@ -142,21 +144,33 @@ func (facts *indexIntervals) set(x *ir.Name, lo, hi uint64) {
 	(*facts)[x] = indexInterval{lo, hi}
 }
 
-// Snapshot the range before the checker rewrites the function. A copy
-// can use the fact after leaving the block where it took the address.
-func (c *checker) recordArrayIndex(x *ir.Name, writes *ir.ReassignOracle) {
-	if _, seen := c.arrayIndices[x]; seen || x.Addrtaken() || writes.Reassigned(x) {
-		return
+// Record intervals at definitions, never at uses. A saved offset can
+// depend on a previous local even if that local never appears in an
+// index itself. In a parallel declaration the new names are not in
+// scope on the right. Ignore existing names and all later writes.
+func (facts *indexIntervals) recordDefinition(fn *ir.Func, n ir.Node, oracle func() *ir.ReassignOracle) {
+	record := func(dst, value ir.Node) {
+		x, ok := dst.(*ir.Name)
+		if !ok || x.Defn != n || x.Class != ir.PAUTO || x.Curfn != fn ||
+			x.AutoTemp() || x.IsClosureVar() || x.Addrtaken() || !x.Type().IsInteger() ||
+			value == nil || len(value.Init()) != 0 || !types.Identical(value.Type(), x.Type()) {
+			return
+		}
+		lo, hi := facts.span(value)
+		if lo <= hi && hi < math.MaxInt64 && !oracle().Reassigned(x) {
+			facts.set(x, lo, hi)
+		}
 	}
-	v := writes.StaticValue(x)
-	if v == nil || len(v.Init()) != 0 || !types.Identical(v.Type(), x.Type()) {
-		return
+	switch a := n.(type) {
+	case *ir.AssignStmt:
+		record(a.X, a.Y)
+	case *ir.AssignListStmt:
+		if a.Op() == ir.OAS2 && len(a.Lhs) == len(a.Rhs) {
+			for i, x := range a.Lhs {
+				record(x, a.Rhs[i])
+			}
+		}
 	}
-	lo, hi := c.arrayIndices.span(v)
-	if lo > hi || hi >= math.MaxInt64 {
-		return
-	}
-	c.arrayIndices.set(x, lo, hi)
 }
 
 func (facts indexIntervals) access(base loan, n *ir.IndexExpr) loan {

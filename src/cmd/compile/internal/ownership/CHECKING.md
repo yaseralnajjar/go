@@ -570,7 +570,7 @@ All copies must agree on one owner. A third copy that overlaps either writer can
 
 #### Borrowing from disjoint array ranges
 
-A computed index can bound a borrow even when its exact value is unknown. The checker uses the [range of possible indices](extent.go) to reserve every byte the access might touch.
+A computed index can bound a borrow even when its exact value is unknown. The checker uses the [range of possible indices](indexspan.go) to reserve every byte the access might touch.
 
 ```go
 func splitPage(p *[2048]int, i int) int {
@@ -588,9 +588,29 @@ The [index analysis](indexname.go) preserves the range of a single-definition lo
 
 The [flow graph](flow.go) still visits the expression inside the brackets. In `q[2+(q[0]&1)]++`, the read of element zero matters even though the write only changes element two or three. Proving two borrows disjoint does not authorize a bounds check to be removed. The compiler checks the saved range against the length of the particular array. A range that crosses the end still needs a guard or a compile-time rejection.
 
+#### Computing offsets from saved indices
+
+The checker records the interval of a local integer at its definition if the value cannot change. This allows the same bounds to reach a later expression even when the first variable is never used directly as a subscript.
+
+```go
+func fillPair(p *[16]int, i int) {
+	k := i & 3
+	lo, hi := 2*k, 8+2*k
+	left, right := &p[lo], &p[hi]
+	*left = 12
+	*right = 30
+}
+```
+
+Here `k` is between 0 and 3, so the first address can touch elements 0 through 6 and the second 8 through 14. Both subscript orders have the same result. The analysis uses intervals, so it cannot use parity alone to separate even and odd elements.
+
+The [arithmetic checks](indexspan.go) test the endpoints before adding, subtracting, multiplying or shifting. A positive divisor and a nonnegative dividend permit a quotient or remainder bound. A conversion keeps the interval only if every value fits. When a proof fails, an unsigned result still has the full bound of its type. For example, `uint8(255+j)` can select element zero when `j` is one.
+
+A bound describes a successfully evaluated expression. It does not suppress failures in operands. The [recovery tests](unwind_linux_amd64_test.go) cover negative shifts, zero divisors, overflow and invalid subscripts.
+
 #### Borrowing in a range loop
 
-A fresh, unchanged range index over a fixed array or a known positive integer count has a bounded set of values. The checker includes every iteration that can use a pointer copy. It can also follow a constant offset, a right shift or a reversed traversal.
+A fresh, unchanged range index over a fixed array or a bounded integer count has a bounded set of values. The count may vary between calls. The loop body can only run for keys strictly below the largest possible count. The checker includes every iteration that can use a pointer copy. It can also follow a constant offset, a right shift or a reversed traversal.
 
 ```go
 func fillPage(p *[2048]int) {
