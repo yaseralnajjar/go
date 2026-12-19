@@ -667,6 +667,8 @@ Here `k` is between 0 and 3, so the first address can touch elements 0, 2, 4 and
 
 The [arithmetic checks](indexspan.go) test the endpoints before adding, subtracting, multiplying or shifting. A positive divisor and a nonnegative dividend permit a quotient or remainder bound. A conversion keeps the interval only if every value fits. When a proof fails, an unsigned result still has the full bound of its type. For example, `uint8(255+j)` can select element zero when `j` is one.
 
+The same intervals can prove a [signed shift count](bounds_test.go) nonnegative. For example, when `i` ranges over an eight-byte array, `8*i` lies between zero and 56. The compiler can then use an unsigned count of the same width. Counts at or above the operand width keep their usual Go meaning. A narrower calculation such as `int8(i)*8` can overflow at `i == 16`, so it needs a separate proof or a checked panic path.
+
 A bound describes a successfully evaluated expression. It does not suppress failures in operands. The [recovery tests](unwind_linux_amd64_test.go) cover negative shifts, zero divisors, overflow and invalid subscripts.
 
 #### Borrowing interleaved elements and fields

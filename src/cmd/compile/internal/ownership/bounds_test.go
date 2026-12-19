@@ -521,3 +521,59 @@ func main(){println(at(-2));println(at(-1));println(at(0));println(at(1))}
 `)
 	checkProfiles(t, dir, "inc/-1\ninc/20\ninc/40\ninc/60\n")
 }
+
+func TestDerivedShiftCount(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type count int8
+func split(x uint64) uint64 {
+	var b [8]byte
+	for i := range b {
+		b[i] = byte(x >> (8*i))
+	}
+	var y uint64
+	for i := range b {
+		n := count(i*8)
+		y |= uint64(b[i]) << n
+	}
+	return y
+}
+func wide(x int64) int64 {
+	var y int64
+	for i := range 3 {
+		v := x
+		v >>= 64+i
+		y += v
+	}
+	return y
+}
+func main() {
+	const x = 0xfedcba9876543210
+	if split(x) == x && wide(-2) == -3 && wide(2) == 0 {
+		println("ok")
+	}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestDerivedShiftPanic(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func overflow() {
+	defer func(){ if recover() != nil { println("overflow") } }()
+	for i := range 17 {
+		n := int8(i)*8
+		_ = 1 << n
+	}
+}
+func change() {
+	defer func(){ if recover() != nil { println("changed") } }()
+	for i := range 2 {
+		n := 8*i
+		if i != 0 { n = -1 }
+		_ = 1 >> n
+	}
+}
+func main(){overflow(); change()}`)
+	checkProfiles(t, dir, "overflow\nchanged\n")
+}
