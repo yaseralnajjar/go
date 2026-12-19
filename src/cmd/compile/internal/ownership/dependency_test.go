@@ -273,3 +273,48 @@ func main(){if leaf.`+name+`() == 42 { println("pass") }}`)
 	write(t, dir, "leaf/leaf.go", leaf+"func init(){ Hidden() }")
 	rejectProfiles(t, dir)
 }
+
+// Vary only the importer. An omitted global must not survive in
+// the archive or be mistaken for a checked definition on a cache hit.
+func TestDependencyZeroRoots(t *testing.T) {
+	dir := setup(t)
+	const leaf = `package leaf
+var Hook func()int
+func Read() int {return Hook()}
+func Kept() int {return 42}`
+	const main = `package main
+import "example.org/check/leaf"
+func main(){println(leaf.Kept())}`
+	write(t, dir, "leaf/leaf.go", leaf)
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, "42\n")
+	for _, call := range []string{"leaf.Hook()", "leaf.Read()"} {
+		write(t, dir, "main.go", strings.Replace(main, "leaf.Kept()", call, 1))
+		rejectProfilesWith(t, dir, "package variables are unsupported")
+	}
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, "42\n")
+	if out, err := build(t, dir, "-ownership", "./leaf"); err == nil || !strings.Contains(out, "package variables are unsupported") {
+		t.Fatalf("explicit package: %v %s", err, out)
+	}
+}
+
+func TestDependencyZeroArchive(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	tool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", "package leaf\nvar Hook func()int;func Kept()int{return 41}")
+	write(t, dir, "roots", "ownershiproots Kept\n")
+	write(t, dir, "imports", "packagefile leaf=leaf.a\n")
+	must(tool, "tool", "compile", "-complete", "-ownership", "-p", "leaf", "-importcfg", "roots", "-o", "leaf.a", "leaf.go")
+	if out := must(tool, "tool", "nm", "leaf.a"); strings.Contains(out, "leaf.Hook") || !strings.Contains(out, "leaf.Kept") {
+		t.Fatalf("unexpected archive globals:\n%s", out)
+	}
+	write(t, dir, "main.go", `package main
+import "leaf"
+func main(){println(leaf.Hook())}`)
+	out, err := run(tool, "tool", "compile", "-complete", "-ownership", "-p", "main", "-importcfg", "imports", "main.go")
+	if err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+		t.Fatalf("omitted global: %v %s", err, out)
+	}
+}

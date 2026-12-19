@@ -5,11 +5,15 @@
 package ownership
 
 import (
+	"go/token"
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
-	"slices"
 )
 
+// Membership means the declaration has no known users yet. A nil
+// assignment denotes a variable with only its implicit zero value.
 type pendingInitializers map[*ir.Name]*ir.AssignStmt
 
 func (pending pendingInitializers) contains(n ir.Node) bool {
@@ -32,9 +36,19 @@ func unusedInitializers(pkg *ir.Package, roots map[string]bool) pendingInitializ
 			x.Embed != nil || x.Addrtaken() || ir.IsBlank(x) || roots[x.Sym().Name] || scalar(x.Type()) || privateTable(x) {
 			continue
 		}
-		def, ok := x.Defn.(*ir.AssignStmt)
-		if !ok || def.X != x || def.Y == nil || len(def.Init()) != 0 || !constructors.value(def.Y, nil) {
-			continue
+		var def *ir.AssignStmt
+		if x.Defn == nil {
+			// Only source variables are candidates. Keep immutable tables:
+			// the linker can populate their headers at process entry.
+			if x.AutoTemp() || x.Readonly() || !token.IsIdentifier(x.Sym().Name) || staticTextTable(x) {
+				continue
+			}
+		} else {
+			as, ok := x.Defn.(*ir.AssignStmt)
+			if !ok || as.X != x || as.Y == nil || len(as.Init()) != 0 || !constructors.value(as.Y, nil) {
+				continue
+			}
+			def = as
 		}
 		if pending == nil {
 			pending = make(pendingInitializers)

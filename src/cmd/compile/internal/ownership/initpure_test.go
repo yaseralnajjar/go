@@ -78,3 +78,42 @@ func TestNestedInitializerReject(t *testing.T) {
 		})
 	}
 }
+
+// Unselected declarations with no initializer require neither a store
+// nor a slot. Keep every call to user code in initialization order.
+func TestZeroValueDependencies(t *testing.T) {
+	for _, decl := range []string{
+		"var Hook func(any,error)error",
+		"var data []*int;var index map[int]*int",
+		"var a,b *int;var ch chan *int",
+		"var reader Reader;var Another=reader",
+		"var Φ func(int)int;func unused()int{return Φ(2)}",
+	} {
+		t.Run(decl, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", initializerLeaf+decl+initializerTail)
+			write(t, dir, "main.go", initializerMain)
+			checkProfiles(t, dir, "1\n3\ninit\nok\n")
+		})
+	}
+}
+
+func TestZeroValueDependencyReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl string }{
+		{"read", "func init(){println(Hook==nil)}"},
+		{"write", "func init(){Hook=source}"},
+		{"closure", "func init(){func(){println(Hook==nil)}()}"},
+		{"called", "var value=Hook()"},
+		{"through alias", "var another=Hook;func init(){println(another==nil)}"},
+		{"generic", "func get[T any]()func()int{return Hook}"},
+		{"address", "func unused() *func()int{return &Hook}"},
+		{"named blank", "var _=Hook()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", initializerLeaf+"var Hook func()int\n"+tc.decl+initializerTail)
+			write(t, dir, "main.go", initializerMain)
+			rejectProfiles(t, dir)
+		})
+	}
+}

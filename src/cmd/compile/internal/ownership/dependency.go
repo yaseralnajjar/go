@@ -79,9 +79,11 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		switch n := n.(type) {
 		case *ir.Name:
 			delete(unused, n)
-			if def := pending[n]; def != nil {
+			if def, ok := pending[n]; ok {
 				delete(pending, n)
-				visit(def.Y)
+				if def != nil {
+					visit(def.Y)
+				}
 			}
 			if n.Class == ir.PFUNC && (n.Sym().Pkg == types.LocalPkg || instances[n.Func]) {
 				add(n.Func)
@@ -136,7 +138,10 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		}
 	}
 	if len(unused)+len(pending) != 0 {
-		pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return unused[x] || pending[x] != nil })
+		pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool {
+			_, unreferenced := pending[x]
+			return unused[x] || unreferenced
+		})
 	}
 	return len(unused) != 0
 }
