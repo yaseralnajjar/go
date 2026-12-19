@@ -153,8 +153,35 @@ func TestLocalIdentityOrdering(t *testing.T) {
 	if ValidMapWrite(m, key(p)) {
 		t.Fatal("query upgraded to a store")
 	}
+	// The frame audit sees the unconverted operand. Substituting
+	// another table, a store or a deferred delete invalidates the loan.
+	index := ir.NewIndexExpr(pos, m, p)
+	index.SetOp(ir.OINDEXMAP)
+	if !frameMapKey(p, index, false) || frameMapKey(q, index, false) {
+		t.Fatal("wrong frame key")
+	}
+	index.X = n
+	if frameMapKey(p, index, false) {
+		t.Fatal("changed frame table accepted")
+	}
+	index.X = m
+	index.Assigned = true
+	if frameMapKey(p, index, false) {
+		t.Fatal("frame read upgraded to store")
+	}
+	del := ir.NewCallExpr(pos, ir.ODELETE, nil, ir.Nodes{m, p})
+	if !frameMapKey(p, del, false) {
+		t.Fatal("missing frame key for delete")
+	}
+	del.GoDefer = true
+	if frameMapKey(p, del, false) {
+		t.Fatal("deferred removal accepted")
+	}
 	if !recordLocalKey(typecheck.Target, m, p, true) || !recordLocalKey(typecheck.Target, m, p, false) || !ValidMapWrite(m, key(p)) {
 		t.Fatal("later query lost an earlier store")
+	}
+	if !frameMapKey(p, index, false) {
+		t.Fatal("missing frame key for store")
 	}
 	call.Args[0] = ir.NewUintptr(pos, 1)
 	if ValidPointerMapKey(fn, m, key(p)) {

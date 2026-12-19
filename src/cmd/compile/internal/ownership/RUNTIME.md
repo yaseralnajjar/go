@@ -989,6 +989,21 @@ The [removal check](keyremoval.go) walks back from every release of `p`. Each pa
 
 The same proof applies when a helper inserts a fresh local key in a [borrowed table](keyborrow_test.go). The caller keeps the table live across the call. The helper must remove its local key on every path to release, including any [exceptional exit](keyborrow_linux_amd64_test.go). It may clear the table explicitly, with the usual observable effects on the caller's other entries. The compiler never inserts a deletion or clear to make a borrow safe.
 
+A function can also borrow a table while owning a slice. The [frame audit](containers.go) distinguishes borrowed and nil tables from local storage. The [key check](frame.go) requires the same table, pointer and operation recorded for the loan. A lookup cannot authorize a later insertion.
+
+```go
+func count(m map[*int]int, n int) int {
+	p := cell(42)
+	m[p]++
+	v := m[p]
+	delete(m, p)
+	b := make([]byte, n)
+	return v + len(b)
+}
+```
+
+Here `cell` returns a fresh owner. The caller must handle an invalid size. Moving the deletion below `make` would let a failed allocation bypass it and leave the caller with a dangling key. [Tests](framemap_test.go) check the caller's other entries and the timing of reads around calls. [Native traces](framemap_linux_amd64_test.go) check release on both exits.
+
 The pointee must have positive size and contain no pointers. The value must fit the copyable map representation. Range can count entries and copy values. It cannot materialize pointer keys. The owner can delete entries or clear the table, including with a loop that only deletes every key.
 
 A direct call can borrow the table across packages. The compiler tracks which inputs each table can retain. For example, the table below can retain `key`. It copies the value at `delta`, so `delta` may point to a temporary local in the caller.

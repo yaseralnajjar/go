@@ -336,8 +336,16 @@ func entryFault(fn *ir.Func) ir.Node {
 				}
 			}
 		}
+		// A synchronous call or a table update can precede a
+		// fault on the same straight-line path. Neither registers
+		// a handler nor tests the incoming argument.
 		switch stmt.Op() {
-		case ir.ODCL, ir.OAS, ir.OASOP, ir.OAS2:
+		case ir.ODCL, ir.OAS, ir.OASOP, ir.OAS2, ir.OCALLFUNC, ir.ODELETE, ir.OCLEAR, ir.OCOPY:
+		case ir.OBLOCK:
+			// Folding an alias can leave an empty declaration.
+			if len(stmt.Init()) != 0 || len(stmt.(*ir.BlockStmt).List) != 0 {
+				return nil
+			}
 		default:
 			return nil
 		}

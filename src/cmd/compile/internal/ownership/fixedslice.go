@@ -145,6 +145,11 @@ func fixedHost(fn *ir.Func) bool {
 		if f.Type.IsChan() && wordValue(f.Type.Elem()) && handoffWorker(fn) {
 			continue
 		}
+		// A borrowed table is never acquired by this frame. The
+		// separate key proof must cover all exits from the frame.
+		if f.Type.IsMap() && mapFormal(fn, f) != nil {
+			continue
+		}
 		// A read-only list of strings can only lend immutable bytes.
 		if !copyValue(f.Type) && !EmptyStruct(f.Type) && !pointer(f.Type) && !view(f.Type) && !stringList(f.Type) {
 			return false

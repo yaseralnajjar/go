@@ -40,6 +40,26 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 		}
 	}
 	for _, p := range pkg.OwnershipMaps[fn] {
+		// Borrowed tables participate in the key audit, but their
+		// storage must never enter this frame's cleanup list.
+		if p.Class == ir.PPARAM {
+			if i := rangeParam(fn, p); i < 0 || mapFormal(fn, fn.Type().Param(i)) != p {
+				a.fail(p, "invalid map loan")
+				return
+			}
+			continue
+		}
+		if pkg.OwnershipNilMaps[p] {
+			// A nil argument may be a synthesized zero descriptor.
+			// Never discard an actual allocation as an empty map.
+			as, ok := p.Defn.(*ir.AssignStmt)
+			if p.Class != ir.PAUTO || p.Curfn != fn || !BorrowableMapType(p.Type()) ||
+				p.Addrtaken() || p.IsClosureVar() || p.Defn != nil && (!ok || !as.Def || as.X != p || as.Y != nil) {
+				a.fail(p, "invalid nil map")
+				return
+			}
+			continue
+		}
 		if p.Type().Key().IsBoolean() {
 			continue // both slots are in the stack frame
 		}

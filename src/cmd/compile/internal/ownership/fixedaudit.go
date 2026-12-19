@@ -612,7 +612,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 				}
 			}
 		}
-		if allowedFrameUse(p, parent, a.owners[p].def) || a.viewSource(n, parent) {
+		if allowedFrameUse(p, parent, a.owners[p].def) || frameMapKey(p, parent, false) || a.viewSource(n, parent) {
 			return true
 		}
 		a.fail(parent, "unsupported use of a fixed allocation owner")

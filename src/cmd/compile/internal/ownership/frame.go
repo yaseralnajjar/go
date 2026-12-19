@@ -121,6 +121,44 @@ func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr, guard *ir.IfStm
 	call.NoInline = true
 }
 
+// A frame pointer can supply a map identity, never a pointer value.
+// Before checking the body, require the exact key operand of a local or
+// borrowed table. After escape analysis, require the recorded lifetime
+// proof for that same pair. Ordering verifies it a final time.
+func frameMapKey(p *ir.Name, parent ir.Node, provisional bool) bool {
+	if !pointer(p.Type()) {
+		return false
+	}
+	var table ir.Node
+	var store bool
+	switch n := parent.(type) {
+	case *ir.IndexExpr:
+		if n.Op() != ir.OINDEXMAP || n.Index != p || len(n.Init()) != 0 {
+			return false
+		}
+		table, store = n.X, n.Assigned
+	case *ir.CallExpr:
+		if n.Op() != ir.ODELETE || len(n.Args) != 2 || n.Args[1] != p {
+			return false
+		}
+		table = n.Args[0]
+	default:
+		return false
+	}
+	m, ok := table.(*ir.Name)
+	if !ok || m.Curfn != p.Curfn || m.Class != ir.PPARAM && m.Class != ir.PAUTO ||
+		!identityMap(m.Type()) || !types.Identical(m.Type().Key(), p.Type()) {
+		return false
+	}
+	if parent.Op() == ir.ODELETE && !removesKey(parent, m, p) {
+		return false
+	}
+	if provisional {
+		return localIdentity(p.Curfn, p, true)
+	}
+	return verifiedLocalKey(p.Curfn, m, p, store)
+}
+
 // allowedFrameUse checks a use of the binding itself. The usual borrow
 // checker separately validates the projections and the callee's effects.
 func allowedFrameUse(p *ir.Name, parent ir.Node, def *ir.AssignStmt) bool {
@@ -303,7 +341,7 @@ func checkFrameUses(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, inputs map[*i
 				reject(n, "a view of an owned allocation must be borrowed immediately")
 			}
 		}
-		if p, ok := n.(*ir.Name); ok && defs[p] != nil && !allowedFrameUse(p, parent, defs[p]) {
+		if p, ok := n.(*ir.Name); ok && defs[p] != nil && !allowedFrameUse(p, parent, defs[p]) && !frameMapKey(p, parent, true) {
 			if k, ok := parent.(*ir.StructKeyExpr); ok && inputs[k] == p && k.Value == p {
 				return
 			}

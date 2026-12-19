@@ -181,15 +181,26 @@ func (c *checker) mapIndex(idx *ir.IndexExpr) {
 	c.checkMapKey(idx.X, idx.Index)
 }
 
+// A map loan is always attached to one named, unaliased parameter
+// in a synchronous function. The caller retains the release obligation.
+func mapFormal(fn *ir.Func, f *types.Field) *ir.Name {
+	p, ok := f.Nname.(*ir.Name)
+	if !ok || p == nil || p.Class != ir.PPARAM || p.Curfn != fn || p.Addrtaken() || p.IsClosureVar() ||
+		!BorrowableMapType(f.Type) || !localMapType(f.Type) || !types.Identical(p.Type(), f.Type) ||
+		!borrowFormal(f) || fn.Type().Recv() != nil {
+		return nil
+	}
+	return p
+}
+
 // A map parameter lends the table for this call only. A callee never
 // registers the backing storage for cleanup. Write effects determine
 // whether another argument may borrow the same table. A registered
 // recovery literal becomes a direct entry after lifting its captures.
 // Only its explicit parameters can borrow a map.
 func (c *checker) mapParameter(f *types.Field) {
-	p, ok := f.Nname.(*ir.Name)
-	if !ok || p == nil || p.Class != ir.PPARAM || p.Curfn != c.fn || p.Addrtaken() ||
-		!borrowFormal(f) || c.fn.Type().Recv() != nil ||
+	p := mapFormal(c.fn, f)
+	if p == nil ||
 		c.fn.OClosure != nil && (!c.handlers.entries[c.fn] || len(c.fn.ClosureVars) != 0) {
 		reject(c.fn, "expected a named map parameter")
 		return

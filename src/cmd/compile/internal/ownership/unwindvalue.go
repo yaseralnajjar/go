@@ -86,6 +86,13 @@ func valueCalls(stmt ir.Node) (*ir.Node, []*ir.Node) {
 			return false
 		}
 		switch n := v.(type) {
+		case *ir.IndexExpr:
+			// Like walk.order, leave a simple table read in place.
+			// Neither a named base nor a scalar constant key can
+			// introduce a call, a panic or a borrowed temporary.
+			return n.Op() == ir.OINDEXMAP && !n.Assigned && n.X.Op() == ir.ONAME &&
+				len(n.X.Init()) == 0 && n.Index.Op() == ir.OLITERAL && len(n.Index.Init()) == 0 &&
+				wordScalar(n.Index.Type()) && ScalarMapType(n.X.Type())
 		case *ir.CallExpr:
 			if directTarget(n) == nil || n.GoDefer {
 				return false
