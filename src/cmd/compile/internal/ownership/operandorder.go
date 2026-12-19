@@ -124,6 +124,105 @@ func (o *operandOrder) index(n *ir.IndexExpr) bool {
 	return base.Op() == ir.ONAME && (n.X.Type().IsArray() || view(n.X.Type()) || n.X.Type().IsString()) && o.collect(&n.Index)
 }
 
+// A slice and its measured length or capacity have the same ordering
+// point. Keep len or cap on the saved header, as in walk.order.
+func sliceOperand(slot *ir.Node) *ir.Node {
+	v := *slot
+	if v == nil || len(v.Init()) != 0 {
+		return nil
+	}
+	if n, ok := v.(*ir.UnaryExpr); ok && (n.Op() == ir.OLEN || n.Op() == ir.OCAP) {
+		slot = &n.X
+	}
+	if _, ok := (*slot).(*ir.SliceExpr); ok {
+		return slot
+	}
+	return nil
+}
+
+// In f(a[:i], step(&i)), even a failed slice check precedes step.
+// Ordinary division and indexing wait until after the calls. If an
+// argument is outside this model, discard the entire plan.
+func orderedArguments(call *ir.CallExpr) []*ir.Node {
+	var o operandOrder
+	var slices, effects bool
+	for i := range call.Args {
+		slot := &call.Args[i]
+		if arg := sliceOperand(slot); arg != nil {
+			if !o.bounds((*arg).(*ir.SliceExpr)) {
+				return nil
+			}
+			o.early = append(o.early, arg)
+			slices = true
+			continue
+		}
+		before := len(o.early)
+		if !o.collect(slot) {
+			return nil
+		}
+		if len(o.early) != before {
+			effects = true
+		}
+	}
+	if slices {
+		// Preserve statically bounded slices for range proofs.
+		if !effects && !o.indirect {
+			return nil
+		}
+	} else if call.Op() == ir.OCALLFUNC || !o.needsStaging() {
+		// tempOperands also handles new(value) in direct calls.
+		return nil
+	}
+	return append(o.early, o.late...)
+}
+
+func (o *operandOrder) bounds(s *ir.SliceExpr) bool {
+	if !guardableSlice(s) {
+		return false
+	}
+	for _, slot := range []*ir.Node{&s.Low, &s.High, &s.Max} {
+		if *slot == nil {
+			continue
+		}
+		if !stableOffset(*slot) {
+			o.indirect = true
+		}
+		if !o.bound(slot) {
+			return false
+		}
+	}
+	return true
+}
+
+// Match walk.cheapExpr. Names, constants and their lengths or capacities
+// remain on the slice. Finish every other bound before the next one.
+func (o *operandOrder) bound(slot *ir.Node) bool {
+	v := *slot
+	if len(v.Init()) != 0 || !v.Type().IsInteger() {
+		return false
+	}
+	switch v.Op() {
+	case ir.ONAME, ir.OLITERAL:
+		return true
+	case ir.OLEN, ir.OCAP:
+		return stableOffset(v)
+	}
+	var inner operandOrder
+	if !inner.collect(slot) {
+		return false
+	}
+	o.finish(inner, slot)
+	return true
+}
+
+func (o *operandOrder) finish(inner operandOrder, slot *ir.Node) {
+	o.early = append(o.early, inner.early...)
+	o.early = append(o.early, inner.late...)
+	if len(o.early) == 0 || o.early[len(o.early)-1] != slot {
+		o.early = append(o.early, slot)
+	}
+}
+
 // Put calls and guards in the statement list before unwind planning.
 // Never move an operand ahead of an executable initializer, or evaluate
 // a conditional operand on a path that would have skipped it.
@@ -137,6 +236,14 @@ func stageOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	case *ir.AssignStmt:
 		if idx, ok := n.X.(*ir.IndexExpr); ok {
 			return stageIndexedStore(fn, idx, &n.Y, ir.OXXX, stmt)
+		}
+		if n.X != nil && n.X.Op() == ir.ONAME && len(n.X.Init()) == 0 {
+			if slot := sliceOperand(&n.Y); slot != nil {
+				var o operandOrder
+				if o.bounds((*slot).(*ir.SliceExpr)) && o.indirect {
+					return append(stageSlots(fn, o.early, nil), stmt)
+				}
+			}
 		}
 	case *ir.AssignOpStmt:
 		if idx, ok := n.X.(*ir.IndexExpr); ok {
@@ -160,6 +267,11 @@ func stageOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
 			body = append(first, body[1:]...)
 		}
 		return append(body, stmt)
+	}
+	if call, ok := stmt.(*ir.CallExpr); ok && eagerCall(call) {
+		if slots := orderedArguments(call); len(slots) != 0 {
+			return append(stageSlots(fn, slots, nil), stmt)
+		}
 	}
 	var slots []*ir.Node
 	if directTarget(stmt) != nil {

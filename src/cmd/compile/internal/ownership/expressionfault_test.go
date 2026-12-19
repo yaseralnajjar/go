@@ -212,6 +212,8 @@ func main(){
 // operation retains the mutation but never reaches the next statement.
 func TestOperandOrder(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"bound call", "b:=a[:step(&i)];_=len(b)", "0\n1\npanic 5\n"},
+		{"length", "n:=len(a[:step(&i)]);_=n", "0\n1\npanic 5\n"},
 		{"index call", "_=a[step(&i)]", "0\n1\npanic 5\n"},
 		{"denominator call", "_=i/step(&i)", "panic 0\n1\n5\n"},
 	} {
@@ -302,10 +304,15 @@ func main(){test(-1);test(0);test(4)}`)
 	}
 }
 
+// An effectful bound may still fail. Reject the operation without a
+// handler and reject a moved source even when a handler is present.
 func TestExpressionFaultReject(t *testing.T) {
-	for _, tc := range []struct{ name, body string }{
-		{"bound call", "b:=a[:step(&i)];_=len(b)"},
-		{"argument bound call", "use(a[:step(&i)])"},
+	for _, tc := range []struct{ name, body, want string }{
+		{"bound call", "b:=a[:step(&i)];_=len(b)", "runtime.panicBounds"},
+		{"argument bound call", "use(a[:step(&i)])", "runtime.panicBounds"},
+		{"measured bound", "println(len(a[:step(&i)]))", "runtime.panicBounds"},
+		{"late handler", "use(a[:step(&i)]);defer func(){recover()}()", "runtime.panicBounds"},
+		{"moved bound", "defer func(){recover()}();p:=new(int);c:=make(chan *int,1);c<-p;use(a[*p:step(&i)])", "expected a live owner or borrowed parameter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -315,13 +322,11 @@ func step(i *int)int{*i++;return *i}
 //go:noinline
 func use(a []int){if len(a)>2{println("bad")}}
 func run(i int){
- defer func(){if recover()!=nil{println("pass")}}()
  a:=make([]int,2)
- _=len(a)
  `+tc.body+`
 }
 func main(){run(4)}`)
-			rejectProfiles(t, dir)
+			rejectProfilesWith(t, dir, tc.want)
 		})
 	}
 }

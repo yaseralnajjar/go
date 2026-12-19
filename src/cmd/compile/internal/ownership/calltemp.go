@@ -146,11 +146,7 @@ func tempOperands(fn *ir.Func, v ir.Node) []*ir.Node {
 func (o *operandOrder) initializer(init *ir.AssignStmt) bool {
 	var inner operandOrder
 	if inner.collect(&init.Y) && (len(inner.early) != 0 || len(inner.late) != 0) {
-		o.early = append(o.early, inner.early...)
-		o.early = append(o.early, inner.late...)
-		if o.early[len(o.early)-1] != &init.Y {
-			o.early = append(o.early, &init.Y)
-		}
+		o.finish(inner, &init.Y)
 		return true
 	}
 	o.early = append(o.early, &init.Y)

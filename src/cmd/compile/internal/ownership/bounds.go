@@ -110,21 +110,7 @@ func faultSites(stmt ir.Node) expressionFaults {
 	case *ir.ReturnStmt:
 		return eagerFaults(n.Results)
 	case *ir.CallExpr:
-		// Only standalone calls evaluate the entire list here. A
-		// deferred call or a goroutine has a separate registration edge.
-		if len(n.Init()) != 0 || n.GoDefer || n.DeferAt != nil || n.IsDDD || n.Reshape || n.RType != nil || len(n.KeepAlive) != 0 {
-			return nil
-		}
-		switch n.Op() {
-		case ir.OPRINT, ir.OPRINTLN:
-			if n.Fun != nil {
-				return nil
-			}
-		case ir.OCALLFUNC:
-			if n.Type() != nil || directTarget(n) == nil || len(n.Fun.Init()) != 0 {
-				return nil
-			}
-		default:
+		if !eagerCall(n) {
 			return nil
 		}
 		return eagerFaults(n.Args)
@@ -134,6 +120,21 @@ func faultSites(stmt ir.Node) expressionFaults {
 		}
 	}
 	return sites
+}
+
+// Only standalone calls evaluate the entire argument list here. A
+// deferred call or a goroutine has a separate registration edge.
+func eagerCall(n *ir.CallExpr) bool {
+	if len(n.Init()) != 0 || n.GoDefer || n.DeferAt != nil || n.IsDDD || n.Reshape || n.RType != nil || len(n.KeepAlive) != 0 {
+		return false
+	}
+	switch n.Op() {
+	case ir.OPRINT, ir.OPRINTLN:
+		return n.Fun == nil
+	case ir.OCALLFUNC:
+		return n.Type() == nil && directTarget(n) != nil && len(n.Fun.Init()) == 0
+	}
+	return false
 }
 
 // Guard the list as a unit. Even a later operand can invalidate an
@@ -233,20 +234,8 @@ func (sites *expressionFaults) collect(v ir.Node) bool {
 			return false
 		}
 	case *ir.SliceExpr:
-		if !stable(n.X) || n.High == nil && n.Low == nil || n.Low != nil && !stableOffset(n.Low) ||
+		if !guardableSlice(n) || n.Low != nil && !stableOffset(n.Low) ||
 			n.High != nil && !stableOffset(n.High) || n.Max != nil && !stableOffset(n.Max) {
-			return false
-		}
-		switch n.Op() {
-		case ir.OSLICESTR:
-			if n.Max != nil {
-				return false
-			}
-		case ir.OSLICE, ir.OSLICE3:
-			if !view(n.X.Type()) {
-				return false
-			}
-		default:
 			return false
 		}
 	default:
@@ -254,6 +243,21 @@ func (sites *expressionFaults) collect(v ir.Node) bool {
 	}
 	*sites = append(*sites, v)
 	return true
+}
+
+// Guarding or ordering the bounds must not repeat an effectful base.
+func guardableSlice(s *ir.SliceExpr) bool {
+	if len(s.Init()) != 0 || len(s.X.Init()) != 0 || s.X.Op() != ir.ONAME && s.X.Op() != ir.OLITERAL ||
+		s.Low == nil && s.High == nil {
+		return false
+	}
+	switch s.Op() {
+	case ir.OSLICE, ir.OSLICE3:
+		return view(s.X.Type())
+	case ir.OSLICESTR:
+		return s.X.Type().IsString() && s.Max == nil
+	}
+	return false
 }
 
 // Unsigned comparison at full width also detects negative signed
