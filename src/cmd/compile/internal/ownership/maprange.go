@@ -32,6 +32,10 @@ func (c *checker) rangeMap(n *ir.RangeStmt) {
 		reject(n, "range requires a supported local map")
 		return
 	}
+	if m.Type().Key().IsPtr() && n.Key != nil && !ir.IsBlank(n.Key) {
+		reject(n, "cannot recover a pointer from a borrowed map key")
+		return
+	}
 	c.localMap(m)
 	c.mapMetadata(m, &n.RType)
 	for i, dst := range []ir.Node{n.Key, n.Value} {

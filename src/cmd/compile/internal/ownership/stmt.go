@@ -993,7 +993,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			c.mapMutation(n.Args[0])
 			c.localMap(n.Args[0])
 			c.mapMetadata(n.Args[0], &n.RType)
-			c.wordOperand(n.Args[1])
+			c.checkMapKey(n.Args[1])
 			return n
 		}
 		if n.Op() == ir.OPRINT || n.Op() == ir.OPRINTLN {

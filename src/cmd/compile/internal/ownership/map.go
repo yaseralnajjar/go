@@ -24,6 +24,9 @@ func mapKey(t *types.Type) bool {
 }
 
 func localMapType(t *types.Type) bool {
+	if t.IsMap() && !t.HasShape() && pointer(t.Key()) {
+		return t.Key().Elem().Size() > 0 && wordValue(t.Elem())
+	}
 	if t.IsMap() && !t.HasShape() && mapKey(t.Key()) && pointer(t.Elem()) {
 		return validOwnedBytes(t.Elem().Elem().Size())
 	}
@@ -160,7 +163,7 @@ func (c *checker) mapIndex(idx *ir.IndexExpr) {
 	}
 	c.localMap(idx.X)
 	c.mapMetadata(idx.X, &idx.RType)
-	c.wordOperand(idx.Index)
+	c.checkMapKey(idx.Index)
 }
 
 // A map parameter lends the table for this call only. A callee never

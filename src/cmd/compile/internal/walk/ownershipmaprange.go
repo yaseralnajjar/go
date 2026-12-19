@@ -70,7 +70,12 @@ func (m localMaps) rangeMap(n *ir.RangeStmt, storage ir.Node) ir.Node {
 		v := typecheck.TempAt(pos, ir.CurFunc, types.Types[types.TUINT64])
 		next := recordCall(pos, "Next", storage, t.Key(), cursor)
 		prefix.Append(typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{cursor, k, v}, ir.Nodes{next})))
-		if t.Key().IsString() {
+		if t.Key().IsPtr() {
+			if key != nil && !ir.IsBlank(key) {
+				base.ErrorfAt(pos, 0, "ownership: cannot reconstruct a pointer key")
+				return n
+			}
+		} else if t.Key().IsString() {
 			bind(key, typecheck.Conv(k, t.Key()))
 		} else {
 			bind(key, ownership.UnpackWord(k, t.Key()))

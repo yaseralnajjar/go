@@ -5,6 +5,7 @@
 package walk
 
 import (
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/typecheck"
@@ -15,6 +16,15 @@ import (
 // Integer and aggregate keys use a canonical word. String keys stay intact so a hash
 // collision cannot make distinct keys compare equal.
 func mapKey(n ir.Node) ir.Node {
+	if n.Type().Kind() == types.TUNSAFEPTR {
+		// As for ordinary pointer keys, escape analysis keeps stored
+		// addresses stable. Use the whole address, never a partial hash.
+		if !ownership.ValidPointerMapKey(ir.CurFunc, n) {
+			base.ErrorfAt(n.Pos(), 0, "ownership: changed borrowed key after ordering")
+			return ir.NewZero(n.Pos(), types.Types[types.TUINT64])
+		}
+		return typecheck.Conv(typecheck.Conv(n, types.Types[types.TUINTPTR]), types.Types[types.TUINT64])
+	}
 	if n.Type().IsString() {
 		return typecheck.Conv(n, types.Types[types.TSTRING])
 	}

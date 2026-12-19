@@ -943,6 +943,23 @@ The [benchmark](testdata/bench/stringmap/main.go) counts one million labels usin
 | Ordinary | 14.41 | 18.64 | 30.95 | 16.40 | 1,680 | 53,649,358 |
 | Ownership | 13.26 | 13.15 | 15.99 | 11.60 | 44 | 76,065,445 |
 
+### Pointer keys borrowed from a caller
+
+A [local map](mapkey.go) can use an unmodified pointer parameter or nil as a key. For example, this function returns one when both arguments identify the same object and two when they are distinct.
+
+```go
+func count(a, b *int) int {
+	seen := map[*int]struct{}{a: {}, b: {}}
+	return len(seen)
+}
+```
+
+The map dies before the caller can release either object. A key confers no right to read, change or free that object. The table stores the entire address for equality, including zero for nil. Existing [escape analysis](../escape/assign.go) still requires addresses used by a store to remain stable. A caller that would need an unsupported heap allocation is rejected. The [lowering pass](../walk/ownershipintmap.go) rechecks the original parameter underneath the conversion introduced by ordering. It never converts an integer back to a pointer.
+
+The pointee must have positive size and contain no pointers. The value must fit the copyable map representation. The map cannot leave the function or be lent to another call. Range can count entries and copy values. It cannot materialize pointer keys. A loop that only deletes every key can still lower to clear. Shared registries and maps that retain keys between calls require a longer lifetime proof.
+
+[Behavior and rejection tests](mapkey_test.go) cover aliasing, the transition to a larger index, deletion and attempted escapes. [Lifetime tests](mapkey_linux_amd64_test.go) follow the caller's pages through normal return and panic recovery. [Verifier tests](mapkey_internal_test.go) vary the ordered conversion and its source independently.
+
 ### Integer-key maps
 
 A fresh local integer-key map grows on demand. Reads of pointer-free values return a copy. An absent key yields the zero value and a false presence bit. Arithmetic uses the declared value width. The compiler preserves Go's ordering of key and value expressions before lowering map operations. The declaring function owns the table across synchronous calls. Checked scalar-map operations use the instantiated key and value representations. Their generic dictionaries omit the ordinary map descriptor, which also limits debugger access to these locals. The checker accepts declarations in loop initializers. A capacity hint is evaluated once. Storage grows on demand. The whole map can be a type parameter when its instantiated representation and dictionary slots are verified. Captured or reassigned headers and map results remain unsupported.
