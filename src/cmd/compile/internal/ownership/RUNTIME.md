@@ -604,7 +604,7 @@ A polling loop and a worker cycling messages through its own buffer could starve
 
 A worker with sole send access can register `defer close(out)` on its immutable channel parameter. The [close check](drain.go) accepts a single direct registration in the function body. Main can register a close on a local shared handle once all other senders have joined. A possible early exit before a join makes an earlier registration unsafe. A deferred close can follow sends at execution time even when it precedes them in source order. [Tests](drain_test.go) cover repeated launches, reordered registration and competing closes.
 
-Each shared channel has [one closer](drain.go). Main can close the channel itself or launch a local worker that takes over closing it. In both cases, every other worker that can send or needs a non-nil one-value pointer receive must have joined first. A worker may close at any time after launch. Even if it defers the close, main loses the right to send as soon as it launches that worker.
+Each shared channel has [one closer](drain.go). Main can close the channel itself or launch a local worker that takes over closing it. Every other worker that can send or needs a non-nil one-value pointer receive must finish before the close. Ordinarily the closer can run as soon as it launches. A verified wait at the start of its body can establish the required ordering inside the closer. Even if it defers the close, main loses the right to send as soon as it launches that worker.
 
 ```go
 package main
@@ -634,6 +634,28 @@ This prints 1, 2 and 3 in order. Moving the wait below the launch would allow th
 The [handoff tests](closehandoff_linux_amd64_test.go) follow a stream from main to a group of writers and a final producer. The [protocol fuzzer](closehandoff_internal_test.go) compares the compiler with a model of sends, receives, waits and launches. Opaque worker bodies retain every capability their parameter types allow.
 
 For a group of senders, [check the join](channeljoin.go) before granting main the right to close. Each group phase has its own private channel. A worker signals completion after its final defer. The compiler checks which argument carries the signal, counts the actual launches, and verifies an unconditional receive for each of them. A bounded variable range must reuse the exact immutable count at the wait. Direct launches outside the group, a wait on another group, and a wait from an earlier phase cannot end the sender's access.
+
+Main can drain an unbuffered stream while a separate goroutine waits for the producers.
+
+```go
+var wg sync.WaitGroup
+out := make(chan int)
+for i := range 4 {
+    wg.Go(func() { out <- i })
+}
+go func() {
+    wg.Wait()
+    close(out)
+}()
+sum := 0
+for v := range out {
+    sum += v
+}
+```
+
+The [waiter](waitgroup.go) must be a direct goroutine literal launched once in main. Its first statement waits on a local group with a fixed, positive number of launches. All registrations must already have matching launches. The group cannot be reused or waited on elsewhere. A cancellation during the wait bypasses the remaining statements.
+
+Only the waiter observes completion. Launching it gives main no permission to close the channel or reuse worker storage. The [join check](channeljoin.go) matches the private signal to a parameter at each launch, then verifies the sole receive in the waiter's first loop and its exact count. A producer outside the group still needs a separate join before the waiter launches. [Tests](waiter_linux_amd64_test.go) cover concurrent drains, multiple groups, buffered transfers, cancellation and incorrect closes.
 
 In this [pipeline](testdata/bench/joinrelay/main.go), four relays are already draining `in` when the writers start. The output buffer has space for all the messages.
 

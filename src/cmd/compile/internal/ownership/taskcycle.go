@@ -163,6 +163,12 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 // iteration receives unconditionally, optionally unpacking an indexed
 // result. No other operation can advance the drain or bypass the receive.
 func (p taskCycle) validDrain(checks *taskChecks) bool {
+	return p.validReceiver(checks, p.done)
+}
+
+// The receiver is the channel itself in main, or its verified parameter
+// in a worker. In both cases the allocation belongs to main.
+func (p taskCycle) validReceiver(checks *taskChecks, receiver *ir.Name) bool {
 	as, ok := p.done.Defn.(*ir.AssignStmt)
 	if !ok || !as.Def || as.X != p.done || len(as.Init()) != 1 {
 		return false
@@ -182,7 +188,7 @@ func (p taskCycle) validDrain(checks *taskChecks) bool {
 	rhs := w.Body[0]
 	if bind, ok := rhs.(*ir.AssignStmt); ok {
 		dst, ok := bind.X.(*ir.Name)
-		if !ok || dst == p.done {
+		if !ok || dst == p.done || receiver != p.done {
 			return false
 		}
 		if len(w.Body) == 2 {
@@ -205,7 +211,7 @@ func (p taskCycle) validDrain(checks *taskChecks) bool {
 		return false
 	}
 	recv, ok := rhs.(*ir.UnaryExpr)
-	return ok && recv.Op() == ir.ORECV && recv.X == p.done && len(recv.Init()) == 0
+	return ok && recv.Op() == ir.ORECV && recv.X == receiver && len(recv.Init()) == 0
 }
 
 // Every iteration drains its own workers. Bracket the loop, including

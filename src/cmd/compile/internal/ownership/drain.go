@@ -140,8 +140,8 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 	// body can be reached by several launches with different bindings. If
 	// one binding cannot authorize its close, the entire plan is invalid.
 	type uses struct {
-		closer  closeSite
-		lastUse int // last join needed by any other worker, or main's exit
+		closer   closeSite
+		required []joinPoint // workers that require an open channel
 	}
 	channels := make(map[*ir.Name]*uses)
 	for index, stmt := range main.Body {
@@ -174,7 +174,7 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 					if len(channels) >= ownershipabi.MaxChannels {
 						return true
 					}
-					u = &uses{lastUse: -1}
+					u = new(uses)
 					channels[ch] = u
 				}
 				end, ok := workerEndpoint(worker, param)
@@ -189,7 +189,7 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 					u.closer = closeSite{end.close, index, main.Body[index:]}
 				}
 				if end.needsOpen {
-					u.lastUse = max(u.lastUse, last)
+					u.required = append(u.required, last)
 				}
 				if end.drain != nil {
 					plan.drains[end.drain] = true
@@ -215,8 +215,10 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 		}
 		// Even a deferred close needs all joins before registration.
 		// An earlier exit could otherwise run it with a live sender.
-		if site.at <= u.lastUse {
-			return channelProtocol{}
+		for _, join := range u.required {
+			if !join.before(site.at, main.Body[site.at]) {
+				return channelProtocol{}
+			}
 		}
 		if _, needsOpen := channelAccess(main, site.after, ch); needsOpen {
 			return channelProtocol{}

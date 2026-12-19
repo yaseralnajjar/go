@@ -6,16 +6,27 @@ package ownership
 
 import "cmd/compile/internal/ir"
 
-// Each nonempty WaitGroup phase has a distinct private completion
-// channel. Only a top-level, complete drain ends the worker's access.
-// An unjoined worker keeps access until main exits.
-type channelJoins map[*ir.GoDeferStmt]int
+// A complete drain orders the waiter after the producers. If another
+// goroutine waits, only that goroutine can use the ordering.
+type joinPoint struct {
+	at     int
+	waiter *ir.GoDeferStmt // nil for a synchronous wait in main
+}
 
-func (joins channelJoins) end(site *ir.GoDeferStmt, launch, exit int) int {
-	if wait, ok := joins[site]; ok && wait > launch {
+type channelJoins map[*ir.GoDeferStmt]joinPoint
+
+func (joins channelJoins) end(site *ir.GoDeferStmt, launch, exit int) joinPoint {
+	if wait, ok := joins[site]; ok && wait.at > launch {
 		return wait
 	}
-	return exit
+	return joinPoint{at: exit}
+}
+
+func (j joinPoint) before(at int, stmt ir.Node) bool {
+	if j.waiter != nil {
+		return j.at == at && stmt == j.waiter
+	}
+	return j.at < at
 }
 
 type joinPhase struct {
@@ -25,13 +36,15 @@ type joinPhase struct {
 	declared bool
 	refs     int
 	wait     *ir.RangeStmt
-	end      int
+	end      joinPoint
+	receiver *ir.Name
 	invalid  bool
 }
 
 // Verify the lowered program before using Wait to shorten a channel
 // lifetime. The private name may occur only in its declaration and
-// definition, once per launch site, and once in the final receive.
+// definition, once per launch site, and once in the final receive or
+// the argument of the unique waiter.
 // Batches, nested cycles and result messages have different protocols
 // and cannot establish a close right here.
 func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
@@ -71,7 +84,7 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 				p.invalid = true
 				continue
 			}
-			p.wait, p.end = w, i
+			p.wait, p.receiver, p.end = w, done, joinPoint{at: i}
 			continue
 		}
 		loop, ranged := n.(*ir.RangeStmt)
@@ -83,6 +96,23 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 		}
 		spawn, ok := n.(*ir.GoDeferStmt)
 		if !ok {
+			continue
+		}
+		if w := tasks.waiters[spawn]; w != nil {
+			done := tasks.waits[w]
+			p := phases[done]
+			if p == nil {
+				return nil
+			}
+			if ranged || p.wait != nil || p.count == 0 || tasks.launches[spawn] != nil {
+				p.invalid = true
+				continue
+			}
+			p.wait, p.end = w, joinPoint{at: i, waiter: spawn}
+			p.receiver = completionParam(spawn, done, 1)
+			if x := p.receiver; x == nil || len(x.Curfn.Body) == 0 || x.Curfn.Body[0] != w {
+				p.invalid = true
+			}
 			continue
 		}
 		done := tasks.launches[spawn]
@@ -101,32 +131,60 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 	return joins
 }
 
+// A private completion must reach exactly one parameter of this
+// launch. Producers never mention it in their body. The compiler adds
+// the signal on exit. A waiter consumes it in exactly one receive
+// statement. Count hidden operands as well as ordinary uses.
+func completionParam(spawn *ir.GoDeferStmt, done *ir.Name, want int) *ir.Name {
+	if spawn.Op() != ir.OGO || len(spawn.Init()) != 0 {
+		return nil
+	}
+	fn := directTarget(spawn.Call)
+	if fn == nil {
+		return nil
+	}
+	call := spawn.Call.(*ir.CallExpr)
+	if len(call.Init()) != 0 || len(call.Args) != fn.Type().NumParams() {
+		return nil
+	}
+	var param *ir.Name
+	for i, arg := range call.Args {
+		if arg != done {
+			continue
+		}
+		x, _ := fn.Type().Param(i).Nname.(*ir.Name)
+		if param != nil || x == nil || x.Curfn != fn || x.Class != ir.PPARAM || x.Addrtaken() || x.Type() != done.Type() {
+			return nil
+		}
+		param = x
+	}
+	if param == nil {
+		return nil
+	}
+	refs := 0
+	var visit func(ir.Node) bool
+	visit = func(n ir.Node) bool {
+		if n == param {
+			refs++
+		}
+		return refs > want || ir.DoChildrenWithHidden(n, visit)
+	}
+	ir.DoChildrenWithHidden(fn, visit)
+	if refs != want {
+		return nil
+	}
+	return param
+}
+
 // A worker signals its private parameter after its final defer. Check
 // the argument at that exact parameter, independently of the range
 // count that was used when the completion channel was constructed.
 func (p *joinPhase) add(tasks *taskChecks, done *ir.Name, spawn *ir.GoDeferStmt, loop *ir.RangeStmt, bounds *checker) bool {
-	if !p.declared || p.wait != nil || p.repeat != nil || spawn.Op() != ir.OGO || len(spawn.Init()) != 0 {
+	if !p.declared || p.wait != nil || p.repeat != nil {
 		return false
 	}
-	fn := directTarget(spawn.Call)
-	signal := tasks.completion[fn]
-	if fn == nil || signal == nil || ir.Any(fn, func(n ir.Node) bool { return n == signal }) {
-		return false
-	}
-	call := spawn.Call.(*ir.CallExpr)
-	if len(call.Init()) != 0 || len(call.Args) != fn.Type().NumParams() {
-		return false
-	}
-	found := false
-	for i, arg := range call.Args {
-		if arg == done {
-			if found || fn.Type().Param(i).Nname != signal {
-				return false
-			}
-			found = true
-		}
-	}
-	if !found {
+	signal := completionParam(spawn, done, 0)
+	if signal == nil || tasks.completion[signal.Curfn] != signal {
 		return false
 	}
 	n := int64(1)
@@ -155,7 +213,7 @@ func (p *joinPhase) complete(tasks *taskChecks, done *ir.Name) bool {
 		return false
 	}
 	d := taskCycle{done: done, wait: p.wait, count: p.count}
-	if !d.validDrain(tasks) {
+	if p.receiver == nil || !d.validReceiver(tasks, p.receiver) {
 		return false
 	}
 	if p.repeat != nil {

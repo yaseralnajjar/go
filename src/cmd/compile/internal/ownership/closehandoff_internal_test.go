@@ -14,14 +14,15 @@ import (
 
 // Compare the close plan with a sequential model. One group starts with
 // send access. Wait returns it to main. Launching the closer relinquishes
-// it permanently. A one-value pointer receive also requires an open channel.
+// it permanently. A delegated waiter both joins the writers and closes
+// the channel. A one-value pointer receive also requires an open channel.
 func FuzzChannelCloseHandoff(f *testing.F) {
 	initReleaseTestTypes()
 	old := types.LocalPkg
 	pkg := types.NewPkg("close.handoff", "handoff")
 	types.LocalPkg = pkg
 	f.Cleanup(func() { types.LocalPkg = old })
-	for _, seq := range []string{"swc", "wcs", "cws", "wcr", "wcw", "wcc", "cc", "sc", "swrcx"} {
+	for _, seq := range []string{"swc", "wcs", "cws", "wcr", "wcw", "wcc", "cc", "sc", "swrcx", "d", "sd", "ds", "dw", "wd", "dr", "dd", "dc", "cd"} {
 		f.Add(seq, true, false)
 		f.Add(seq, false, true)
 	}
@@ -43,6 +44,14 @@ func FuzzChannelCloseHandoff(f *testing.F) {
 
 		main, spawn, tasks := testChannelJoin(pkg, types.NewChan(word, types.Cboth), 2, 2, 2)
 		wait := main.Body[2]
+		// Give the delegated drain a distinct statement. A second
+		// consumer of the same phase must invalidate the close.
+		done := tasks.waits[wait]
+		recv := ir.NewUnaryExpr(pos, ir.ORECV, done)
+		drain := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 2), ir.Nodes{recv}, false)
+		tasks.waits[drain] = done
+		main.Body[2] = drain
+		delegated := testWaiter(pkg, main, &tasks)
 		main.Body = main.Body[:2]
 		// Add a user channel alongside the private completion argument.
 		call := spawn.Call.(*ir.CallExpr)
@@ -64,6 +73,16 @@ func FuzzChannelCloseHandoff(f *testing.F) {
 		if deferred {
 			closer.Body[0] = ir.NewGoDeferStmt(pos, ir.ODEFER, end)
 		}
+		worker := directTarget(delegated.Call)
+		dstWait := param("dstWait")
+		worker.Nname.SetType(types.NewSignature(nil, []*types.Field{worker.Type().Param(0), dstWait}, nil))
+		finish := ir.NewUnaryExpr(pos, ir.OCLOSE, dstWait.Nname.(*ir.Name))
+		var closeStmt ir.Node = finish
+		if deferred {
+			closeStmt = ir.NewGoDeferStmt(pos, ir.ODEFER, finish)
+		}
+		worker.Body = append(worker.Body, closeStmt)
+		delegated.Call.(*ir.CallExpr).Args = append(delegated.Call.(*ir.CallExpr).Args, ch)
 		var joined, closed, invalid bool
 		for _, op := range []byte(seq) {
 			var stmt ir.Node
@@ -72,6 +91,10 @@ func FuzzChannelCloseHandoff(f *testing.F) {
 				invalid = invalid || joined
 				joined = true
 				stmt = wait
+			case 'd':
+				invalid = invalid || joined || closed
+				joined, closed = true, true
+				stmt = delegated
 			case 'c':
 				invalid = invalid || !joined || closed
 				closed = true
@@ -87,7 +110,8 @@ func FuzzChannelCloseHandoff(f *testing.F) {
 			}
 			main.Body = append(main.Body, stmt)
 		}
-		got := mainProtocol(main, &tasks).closes[end]
+		closes := mainProtocol(main, &tasks).closes
+		got := closes[end] || closes[finish]
 		if want := closed && !invalid; got != want {
 			t.Fatalf("sequence %q, pointers %t, deferred %t: close = %t, want %t", seq, pointers, deferred, got, want)
 		}

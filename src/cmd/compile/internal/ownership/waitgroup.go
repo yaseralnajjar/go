@@ -7,6 +7,7 @@ package ownership
 import (
 	"go/constant"
 	"internal/abi/ownershipabi"
+	"maps"
 	"slices"
 
 	"cmd/compile/internal/base"
@@ -32,8 +33,9 @@ type taskChecks struct {
 	loads      map[ir.Node]*ir.Func // scalar projections created for this task
 	batches    map[*ir.RangeStmt]*taskBatch
 	cycles     map[*ir.RangeStmt]taskCycle
-	launches   map[*ir.GoDeferStmt]*ir.Name // private completion channel
-	waits      map[ir.Node]*ir.Name         // matching complete drain
+	launches   map[*ir.GoDeferStmt]*ir.Name      // private completion channel
+	waits      map[ir.Node]*ir.Name              // matching complete drain
+	waiters    map[*ir.GoDeferStmt]*ir.RangeStmt // drains in a separate goroutine
 	completion map[*ir.Func]*ir.Name
 	stores     []*ir.AssignStmt
 	snapshots  map[*ir.Name]bool
@@ -269,6 +271,7 @@ func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bo
 func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 	liftCycleGroups(fn)
 	groups := make(taskGroups)
+	var delegated taskGroups
 	bounds := checker{fn: fn}
 	// Track which completions are still outstanding when choosing a
 	// batch. A direct launch has no Wait and pins its slots for the
@@ -292,6 +295,16 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			continue
 		}
 		if len(groups) == 0 {
+			continue
+		}
+		if x := c.delegateWait(fn, n, groups); x != nil {
+			// This wait does not synchronize main. Its captures and worker
+			// slots remain live. Main cannot start a new phase on this group.
+			if delegated == nil {
+				delegated = make(taskGroups)
+			}
+			delegated[x] = groups[x]
+			delete(groups, x)
 			continue
 		}
 		slot := &fn.Body[i]
@@ -430,6 +443,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			c.finishCycle(outer, phase, join)
 		}
 	}
+	maps.Copy(groups, delegated)
 	groups.finish(fn)
 }
 
@@ -456,21 +470,29 @@ func groupTask(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr) *ir.Func {
 	return nil
 }
 
-// An explicit goroutine must register its Done before any user code.
-func doneTask(n ir.Node, fn *ir.Func) (*ir.Func, *ir.Name) {
+func taskLiteral(n ir.Node, fn *ir.Func) *ir.Func {
 	s, ok := n.(*ir.GoDeferStmt)
 	if !ok || s.Op() != ir.OGO || len(s.Init()) != 0 {
-		return nil, nil
+		return nil
 	}
 	call, ok := s.Call.(*ir.CallExpr)
 	if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.IsDDD {
-		return nil, nil
+		return nil
 	}
 	lit, ok := call.Fun.(*ir.ClosureExpr)
 	if !ok || len(lit.Init()) != 0 || lit.Func.ClosureParent != fn || lit.Func.OClosure != lit || len(lit.Func.Body) == 0 {
+		return nil
+	}
+	return lit.Func
+}
+
+// An explicit goroutine must register its Done before any user code.
+func doneTask(n ir.Node, fn *ir.Func) (*ir.Func, *ir.Name) {
+	task := taskLiteral(n, fn)
+	if task == nil {
 		return nil, nil
 	}
-	d, ok := lit.Func.Body[0].(*ir.GoDeferStmt)
+	d, ok := task.Body[0].(*ir.GoDeferStmt)
 	if !ok || d.Op() != ir.ODEFER || d.DeferAt != nil || len(d.Init()) != 0 {
 		return nil, nil
 	}
@@ -478,7 +500,41 @@ func doneTask(n ir.Node, fn *ir.Func) (*ir.Func, *ir.Name) {
 	if op != ".Done" || !v.IsClosureVar() || v.Outer == nil || v.Canonical() != v.Outer {
 		return nil, nil
 	}
-	return lit.Func, v
+	return task, v
+}
+
+// A worker can wait for an entire phase before it starts using its
+// other captures. Pass the private completion channel by value, just
+// like a captured application channel. Never pass a pointer to the
+// WaitGroup in the launching frame.
+func (c *taskChecks) delegateWait(fn *ir.Func, n ir.Node, groups taskGroups) *ir.Name {
+	task := taskLiteral(n, fn)
+	if task == nil {
+		return nil
+	}
+	v, op := waitCall(task.Body[0])
+	if op != ".Wait" || !v.IsClosureVar() || v.Outer == nil || v.Canonical() != v.Outer {
+		return nil
+	}
+	x := v.Outer
+	g := groups[x]
+	if g == nil || g.done == nil || g.pending != 0 || g.repeat != nil || g.batch != nil || g.output != nil {
+		return nil
+	}
+	done := g.done
+	wait, ok := g.wait(task.Body[0], c).(*ir.RangeStmt)
+	if !ok {
+		return nil
+	}
+	task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(y *ir.Name) bool { return y == v })
+	recv := wait.Body[0].(*ir.UnaryExpr)
+	recv.X = ir.NewClosureVar(recv.Pos(), task, done)
+	task.Body[0] = wait
+	if c.waiters == nil {
+		c.waiters = make(map[*ir.GoDeferStmt]*ir.RangeStmt)
+	}
+	c.waiters[n.(*ir.GoDeferStmt)] = wait
+	return x
 }
 
 func (g *taskGroup) immediateWait(fn *ir.Func, i int) bool {
