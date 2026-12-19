@@ -49,7 +49,7 @@ func main(){c:=make(chan int);go w(c,c);<-c}`, "worker channel arguments must be
 		{"unbounded", `func w[T ~int](c chan T){for {c<-1}}
 func main(){c:=make(chan int);go w(c);<-c}`, "worker reaches potentially unbounded function"},
 		{"direct call", `func w[T ~int](c chan T){c<-1}
-func main(){c:=make(chan int);go w(c);w(c)}`, "expected a scalar value"},
+func main(){c:=make(chan int);go w(c);w(c)}`, "channel arguments require a direct worker launch"},
 		{"moved", `func w[T ~int](c chan *T){p:=new(T);c<-p;c<-p}
 func main(){c:=make(chan *int);go w(c);p:=<-c;_=*p}`, "cannot move a borrow or a moved owner"},
 		{"state", `var x int

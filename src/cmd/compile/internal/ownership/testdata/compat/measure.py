@@ -1793,6 +1793,8 @@ def main():
                 fork, official, here / "framehash.go", app, env)
             report["xxhash.Sum64 in a worker after UTF-8 repair, trim and map"] = compare(
                 fork, official, here / "maphash.go", app, env)
+            report["xxhash.Sum64 with two producer groups and a shared waiter"] = compare(
+                fork, official, here / "joinedhash.go", app, env)
             report["xxhash.Sum64 over borrowed record fields"] = compare(
                 fork, official, here / "fieldhash.go", app, env)
             report["constraints.Integer updates to imported field borrows"] = compare(

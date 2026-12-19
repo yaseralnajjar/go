@@ -27,6 +27,7 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 		}
 		splitChannelDecls(fn)
 		var writes *ir.ReassignOracle
+		var forwarders []workerForwarder
 		for _, stmt := range fn.Body {
 			var outer *ir.RangeStmt
 			if r, ok := stmt.(*ir.RangeStmt); ok {
@@ -50,9 +51,20 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 				writes = new(ir.ReassignOracle)
 				writes.Init(fn)
 			}
+			capturesOnly := len(call.Args) == 0
 			if !liftWorker(call, lit.Func, loop, outer, writes, tasks) {
 				reject(goStmt, "goroutines are unsupported for this worker signature or capture")
+				continue
 			}
+			if capturesOnly {
+				if f, ok := tasks.planForwarder(call, lit.Func); ok {
+					forwarders = append(forwarders, f)
+				}
+			}
+		}
+		if len(forwarders) != 0 {
+			tasks.forwardWorkers(pkg, forwarders)
+			return
 		}
 	}
 }

@@ -505,6 +505,10 @@ This follows the lifetime rule behind Rust's [scoped threads](https://github.com
 
 A [direct literal](workerliteral.go) can capture a channel handle and immutable values. A loop must use per-iteration variables. The compiler lifts the literal to a direct entry, passes the channel handles, preserves explicit argument order and copies the remaining values into the launch record. Rebinding a captured variable in another closure or taking its address fails the [capture checks](workerliteral_test.go). A pointer-free record or array must fit the same 128-byte limit as a value argument.
 
+A literal with no arguments can call a local worker directly as its only statement. For example, in a range with a fresh `i`, `wg.Go(func() { produce(out, i+1) })` can use `produce` as the worker entry. The [compiler](workerforward.go) forwards captured handles, immutable values and integer expressions it can evaluate safely at launch. Reading the current channel length, calling another function to compute an argument or evaluating a division that might panic would change what the parent does. Those calls remain unsupported.
+
+A joined worker receives the private completion handle for its own launch. The compiler checks all uses of the function before adding that parameter. The [hash pipeline](testdata/compat/joinedhash.go) uses the same producer for two independent groups. The [lifetime tests](workerforward_linux_amd64_test.go) cover normal delivery and cancellation with a pending send.
+
 ```go
 c := make(chan int)
 for i := range 8 {

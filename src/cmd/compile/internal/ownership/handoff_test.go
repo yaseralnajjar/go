@@ -225,7 +225,7 @@ func TestSharedChannelReject(t *testing.T) {
 		{"two producers", "close(c)", "go w(c);go w(c); <-c", "cannot prove exclusive close"},
 		{"repeated producer", "close(c)", "for range 2{go w(c)}; <-c", "cannot prove exclusive close"},
 		{"conditional close", "if len(c)==0{close(c)}", "go w(c); <-c", "cannot prove exclusive close"},
-		{"channel forwarded from closure", "c<-1", "go func(){w(c)}()", "expected a scalar value"},
+		{"channel forwarded after user code", "c<-1", "go func(){println(0);w(c)}()", "channel arguments require a direct worker launch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -377,9 +377,9 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"generic pointer capture", "func w[T ~int](c chan T,p *T){c<-*p}\nfunc main(){c:=make(chan int);p:=new(int);go w[int](c,p);<-c}", "goroutines are unsupported for this worker signature"},
 		{"repeated helper spawn", worker + "func f(){c:=make(chan int);go w(c);<-c}\nfunc main(){f();f()}", "goroutines are unsupported outside direct worker spawns"},
 		{"init spawn", worker + "func init(){c:=make(chan int);go w(c);<-c}\nfunc main(){}", "goroutines are unsupported outside direct worker spawns"},
-		{"call worker twice", worker + "func main(){c:=make(chan int);go w(c);w(c)}", "expected a scalar value"},
-		{"recursive worker", "func w(c chan int){w(c)};func main(){c:=make(chan int);go w(c);<-c}", "expected a scalar value"},
-		{"forward channel", "func h(c chan int){c<-1};func w(c chan int){h(c)};func main(){c:=make(chan int);go w(c);h(c)}", "expected a scalar value"},
+		{"call worker twice", worker + "func main(){c:=make(chan int);go w(c);w(c)}", "channel arguments require a direct worker launch"},
+		{"recursive worker", "func w(c chan int){w(c)};func main(){c:=make(chan int);go w(c);<-c}", "channel arguments require a direct worker launch"},
+		{"forward channel", "func h(c chan int){c<-1};func w(c chan int){h(c)};func main(){c:=make(chan int);go w(c);h(c)}", "channel arguments require a direct worker launch"},
 		{"capture worker channel", "func w(c chan int){func(){c<-1}()};func main(){c:=make(chan int);go w(c);<-c}", "private channel cannot be captured"},
 		{"send from receive", "func w(c chan int){c<- <-c};func main(){c:=make(chan int);go w(c);<-c}", "unsupported expression RECV"},
 		{"temporary send operand", factory + "func w(c chan int){c<-1;c<-page(5)[2047]};func main(){c:=make(chan int);go w(c);<-c}", "expected a borrow of live storage"},
@@ -454,7 +454,7 @@ func main(){n:=2;_=n;c:=make(chan int,`+capExpr+`);go w(c);c<-1;c<-2}`)
 func TestWorkerCallEdges(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code, want string }{
-		{"nil helper", `func w(c chan int){<-c};func h(){w(nil)};func main(){c:=make(chan int);go w(c);h()}`, "expected a scalar value"},
+		{"nil helper", `func w(c chan int){<-c};func h(){w(nil)};func main(){c:=make(chan int);go w(c);h()}`, "channel arguments require a direct worker launch"},
 		{"reenter main", `func w(c chan int){c<-1;main()};func main(){c:=make(chan int);go w(c);<-c}`, "worker may not call main.main"},
 		{"spin in parent", `func w(c chan int){println("worker started")};func spin(){for{}};func main(){c:=make(chan int);go w(c);spin()}`, "main reaches potentially unbounded function main.spin"},
 		{"unused spawn", `func w(c chan int){<-c};func main(){c:=make(chan int);x:=1;if x==1{return};go w(c)}`, "no reachable worker launch in main"},

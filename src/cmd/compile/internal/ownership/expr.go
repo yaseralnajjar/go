@@ -562,6 +562,10 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	var relays relayRoots
 	carrier, relay := resultParam(fn)
 	for i, a := range n.Args {
+		if a.Type() != nil && a.Type().IsChan() {
+			reject(a, "channel arguments require a direct worker launch or a single worker call on immutable captures")
+			return
+		}
 		// Unified IR passes a read-only type dictionary in a hidden first
 		// argument. Its symbols and formal name cannot be spelled in Go.
 		if i == 0 && fn.Type().HasShape() && fn.Type().NumParams() > 0 &&

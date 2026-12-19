@@ -4,7 +4,10 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
 
 // A complete drain orders the waiter after the producers. If another
 // goroutine waits, only that goroutine can use the ordering.
@@ -153,7 +156,7 @@ func launchParam(spawn *ir.GoDeferStmt, source *ir.Name) *ir.Name {
 			continue
 		}
 		x, _ := fn.Type().Param(i).Nname.(*ir.Name)
-		if param != nil || x == nil || x.Curfn != fn || x.Class != ir.PPARAM || x.Addrtaken() || x.Type() != source.Type() {
+		if param != nil || x == nil || x.Curfn != fn || x.Class != ir.PPARAM || x.Addrtaken() || !types.Identical(x.Type(), source.Type()) {
 			return nil
 		}
 		param = x
