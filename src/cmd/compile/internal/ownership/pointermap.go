@@ -406,7 +406,7 @@ func (c *checker) borrowEntry(n *ir.IfStmt) bool {
 		}
 	}
 	if m, ok := idx.X.(*ir.Name); ok {
-		c.entryLoans = append(c.entryLoans, entryBinding{n, v, m})
+		c.entryLoans = append(c.entryLoans, entryBinding{stmt: n, value: v, table: m, status: loan.status})
 	}
 	c.live[v] = -1
 	for _, test := range loan.tests {

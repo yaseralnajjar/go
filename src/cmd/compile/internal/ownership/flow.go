@@ -59,7 +59,7 @@ type forwardFlow struct {
 	atomic       map[ir.Node]bool // independently verified, indivisible statement sequences
 	stmt         map[*flowPoint]ir.Node
 	next         map[*flowPoint][]*flowPoint
-	comparison   map[*flowPoint]*ir.BinaryExpr
+	predicate    map[*flowPoint]ir.Node // actual operand controlling the outgoing edges
 	initializers map[*flowPoint][]flowInit
 }
 
@@ -564,14 +564,18 @@ func (g *flowGraph) condition(p *flowPoint, cond ir.Node, yes, no *flowPoint) *f
 	g.edge(p, yes)
 	if cond != nil && no != yes {
 		g.edge(p, no)
-		// Only this operand determines these two edges. Negation
-		// swaps their destinations, and a short circuit can bypass
-		// later operands. Equal destinations prove neither outcome.
-		if cmp, ok := cond.(*ir.BinaryExpr); ok && g.forward != nil {
-			if g.forward.comparison == nil {
-				g.forward.comparison = make(map[*flowPoint]*ir.BinaryExpr)
+	}
+	// Record the controlling operand after splitting short circuits
+	// and negations. Only tracked booleans need a name predicate.
+	if f := g.forward; f != nil {
+		_, cmp := cond.(*ir.BinaryExpr)
+		x, _ := cond.(*ir.Name)
+		_, tracked := g.uses[x]
+		if cmp || x != nil && tracked {
+			if f.predicate == nil {
+				f.predicate = make(map[*flowPoint]ir.Node)
 			}
-			g.forward.comparison[p] = cmp
+			f.predicate[p] = cond
 		}
 	}
 	return g.evaluation(p)

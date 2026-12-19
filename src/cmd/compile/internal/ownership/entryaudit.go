@@ -4,13 +4,18 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"go/constant"
+
+	"cmd/compile/internal/ir"
+)
 
 // Keep the binding and its guard through cleanup and channel lowering.
 // A range rebinds its value at the start of every iteration.
 type entryBinding struct {
 	stmt         ir.Node
 	value, table *ir.Name
+	status       *ir.Name // comma-ok result, if any
 }
 
 func (b entryBinding) definition() ir.Node {
@@ -20,7 +25,7 @@ func (b entryBinding) definition() ir.Node {
 		if def == nil || len(n.Init()) > 1 || len(n.Init()) == 1 && n.Init()[0] != def {
 			return nil
 		}
-		if loan := guardedEntry(def, n); loan != nil && loan.value == b.value && loan.index.X == b.table {
+		if loan := entrySource(def); loan != nil && loan.status == b.status && loan.value == b.value && loan.index.X == b.table {
 			return def
 		}
 	case *ir.RangeStmt:
@@ -36,8 +41,12 @@ func verifyEntries(fn *ir.Func, entries []entryBinding) bool {
 	for _, b := range entries {
 		g.uses[b.value] = nil
 		g.uses[b.table] = nil
+		if b.status != nil {
+			g.uses[b.status] = nil
+		}
 	}
-	start := g.list(fn.Body, nil, flowTargets{})
+	// Preserve both outcomes even if one leaves the function.
+	start := g.list(fn.Body, new(flowPoint), flowTargets{})
 	if !g.valid || start == nil {
 		return false
 	}
@@ -51,19 +60,93 @@ func verifyEntries(fn *ir.Func, entries []entryBinding) bool {
 	}
 	for _, b := range entries {
 		def := b.definition()
-		if def == nil || defs[b.stmt] == nil || defs[def] == nil || !g.validEntry(b, start, defs[def]) {
+		if def == nil || defs[b.stmt] == nil || defs[def] == nil || !g.validEntry(b, start, defs[def], defs[b.stmt]) {
 			return false
 		}
 	}
 	return true
 }
 
-// Walk forward from function entry and from every table access. Each
-// path to a projection must cross a fresh binding first. Checking the
-// invalidating point itself excludes unordered uses in the same statement.
-// The source check instead follows predecessors from each projection.
-func (g *flowGraph) validEntry(b entryBinding, start, def *flowPoint) bool {
+// missingOutcome interprets just the first branch instruction, independently
+// of the source condition. The graph has already inverted the destinations
+// for ! and represented the remaining operands by their own control flow.
+func (b entryBinding) missingOutcome(test ir.Node) (bool, bool) {
+	if b.status == nil {
+		if nilOperand(test) != b.value {
+			return false, false
+		}
+		return test.Op() == ir.OEQ, true
+	}
+	if test == b.status {
+		return false, true
+	}
+	cmp, ok := test.(*ir.BinaryExpr)
+	if !ok || (cmp.Op() != ir.OEQ && cmp.Op() != ir.ONE) || len(cmp.Init()) != 0 {
+		return false, false
+	}
+	x, y := cmp.X, cmp.Y
+	if y == b.status {
+		x, y = y, x
+	}
+	if x != b.status || len(y.Init()) != 0 || !ir.IsConst(y, constant.Bool) {
+		return false, false
+	}
+	// The status of a missing entry is false.
+	return (cmp.Op() == ir.OEQ) != ir.BoolVal(y), true
+}
+
+// Before the first test, neither result may be read or changed. Walk
+// from the actual definition, stopping at the test or a fresh lookup.
+// Paths that return early need not reach the test at all.
+func (f *forwardFlow) pendingEntry(b entryBinding, def, test *flowPoint) bool {
+	next := f.next[def]
+	if len(next) == 1 && next[0] == test {
+		return true
+	}
+	work := append([]*flowPoint(nil), next...)
+	seen := make(map[*flowPoint]bool)
+	for len(work) > 0 {
+		p := work[len(work)-1]
+		work = work[:len(work)-1]
+		if p == test || p == def || seen[p] {
+			continue
+		}
+		seen[p] = true
+		if p.def != nil && (p.def == b.value || p.def == b.status) {
+			return false
+		}
+		for _, u := range p.uses {
+			if u.root == b.value || u.root == b.status {
+				return false
+			}
+		}
+		work = append(work, f.next[p]...)
+	}
+	return true
+}
+
+// Walk forward from function entry, table accesses and the edge taken
+// on a failed lookup. Each path from these points to a projection must
+// cross a fresh binding first. Include the invalidating point itself to
+// exclude unordered uses in the same statement. The source check instead
+// follows predecessors from each projection.
+func (g *flowGraph) validEntry(b entryBinding, start, def, test *flowPoint) bool {
 	work := []*flowPoint{start}
+	if _, ok := b.stmt.(*ir.IfStmt); ok {
+		f := g.forward
+		miss, ok := b.missingOutcome(f.predicate[test])
+		next := f.next[test]
+		if !ok || len(next) == 0 || len(next) > 2 || !f.pendingEntry(b, def, test) {
+			return false
+		}
+		// With a single successor the two outcomes have rejoined.
+		// The graph has an explicit exit, so no edge was discarded.
+		failed := next[0]
+		if !miss && len(next) == 2 {
+			failed = next[1]
+		}
+		work = append(work, failed)
+	}
 	for _, p := range g.uses[b.table] {
 		if p.accessesTable(b.table) {
 			work = append(work, p)

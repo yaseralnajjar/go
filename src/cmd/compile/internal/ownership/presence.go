@@ -90,7 +90,7 @@ func (f *forwardFlow) provesPresent(entry, read *flowPoint, x *ir.Name) bool {
 			return false
 		}
 		for _, pred := range p.pred {
-			if test := f.comparison[pred]; test != nil && nilOperand(test) == x {
+			if test, _ := f.predicate[pred].(*ir.BinaryExpr); test != nil && nilOperand(test) == x {
 				next := f.next[pred]
 				// Only the edge taken when x is non-nil proves presence.
 				if len(next) == 2 && next[0] != next[1] &&

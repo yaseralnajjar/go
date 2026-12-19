@@ -349,7 +349,7 @@ func FuzzEntryLifetime(f *testing.F) {
 				want = false
 			}
 		}
-		if got := g.validEntry(b, &points[0], &points[def]); got != want {
+		if got := g.validEntry(b, &points[0], &points[def], nil); got != want {
 			t.Fatalf("graph %x with binding at %d: valid %v, want %v", data[:3*n], def, got, want)
 		}
 	})

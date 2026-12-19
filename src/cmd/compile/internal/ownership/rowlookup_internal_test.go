@@ -84,7 +84,7 @@ func TestRowLookupPresence(t *testing.T) {
 		nil,
 	}
 	var points [4]flowPoint
-	f := forwardFlow{comparison: make(map[*flowPoint]*ir.BinaryExpr), next: make(map[*flowPoint][]*flowPoint)}
+	f := forwardFlow{predicate: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
 	for graph := range 1 << 18 {
 		for i := range points {
 			p := &points[i]
@@ -98,7 +98,7 @@ func TestRowLookupPresence(t *testing.T) {
 			p := &points[i]
 			bits := graph >> (6 * i)
 			yes, no, kind := bits&3, bits>>2&3, bits>>4&3
-			f.comparison[p] = tests[kind]
+			f.predicate[p] = tests[kind]
 			for _, j := range []int{yes, no} {
 				q := &points[j]
 				f.next[p] = append(f.next[p], q)
