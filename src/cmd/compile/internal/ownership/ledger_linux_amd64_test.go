@@ -20,11 +20,30 @@ import (
 	"testing"
 )
 
+const ledgerWrite = `
+ header := stringStruct{unsafe.Pointer(&event), int(unsafe.Sizeof(event))}
+ ownershipWrite(*(*string)(unsafe.Pointer(&header)))
+`
+
+const (
+	ledgerAcquire = 1 + iota
+	ledgerRelease
+	ledgerResize
+	ledgerPut
+	ledgerTake
+	ledgerRotate
+)
+
 // Record each logical allocation, even when the backing page remains
 // mapped across thousands of lifetimes. Keep all instrumentation out of
 // the installed runtime and check the event stream in the parent process.
 // Each write fits in PIPE_BUF, so parallel workers cannot mix records.
 func ledgerOverlay(t *testing.T) string {
+	t.Helper()
+	return runtimeLedger(t, false)
+}
+
+func runtimeLedger(t *testing.T, transfers bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{}
@@ -43,11 +62,13 @@ func ledgerOverlay(t *testing.T) string {
 		}
 		return strings.Replace(src, old, new, 1)
 	}
-	const log = `
- event := [4]uintptr{operation, uintptr(address), length, detail}
- header := stringStruct{unsafe.Pointer(&event), int(unsafe.Sizeof(event))}
- ownershipWrite(*(*string)(unsafe.Pointer(&header)))
- `
+	// Include the G only when tracking channel transfers.
+	log := "event := [4]uintptr{operation, uintptr(address), length, detail}\n"
+	if transfers {
+		log = "event := [5]uintptr{operation, uintptr(address), length, detail, uintptr(unsafe.Pointer(getg()))}\n"
+		traceChannelMoves(patch, replace)
+	}
+	log += ledgerWrite
 	patch("ownership_linux_amd64.go", func(src string) string {
 		for _, expr := range []string{"unsafe.Pointer(cell)", "ownershipClaimCell()", "unsafe.Pointer(page)", "p", "ownershipMap(size)"} {
 			src = replace(src, "return "+expr+"\n", `
@@ -120,6 +141,10 @@ func (live *liveRanges) insert(addr uint64, g generation) error {
 // Record numbers are independent of addresses. A successful resize
 // keeps the same generation even if the backing mapping moved.
 func readLedger(input io.Reader, completion string, retired func(generation, uint64)) (ledgerStats, error) {
+	return readLifetimeEvents(input, completion, retired, nil)
+}
+
+func readLifetimeEvents(input io.Reader, completion string, retired func(generation, uint64), moves *channelMoves) (ledgerStats, error) {
 	var stats ledgerStats
 	r := bufio.NewReader(input)
 	if completion == "" {
@@ -128,6 +153,11 @@ func readLedger(input io.Reader, completion string, retired func(generation, uin
 	var live liveRanges
 	var liveBytes uint64
 	var completed bool
+	var buf [40]byte
+	event := buf[:32]
+	if moves != nil {
+		event = buf[:]
+	}
 	for {
 		tag, err := r.Peek(1)
 		if err == io.EOF {
@@ -143,14 +173,21 @@ func readLedger(input io.Reader, completion string, retired func(generation, uin
 			completed = true
 			continue
 		}
-		var buf [32]byte
-		if _, err := io.ReadFull(r, buf[:]); err != nil {
+		if _, err := io.ReadFull(r, event); err != nil {
 			return stats, fmt.Errorf("truncated allocation log: %w", err)
 		}
 		word := binary.LittleEndian.Uint64
 		op, addr, size, detail := word(buf[:]), word(buf[8:]), word(buf[16:]), word(buf[24:])
+		if moves != nil {
+			if err := moves.record(op, addr, size, detail, word(buf[32:])); err != nil {
+				return stats, err
+			}
+			if op >= ledgerPut {
+				continue
+			}
+		}
 		switch op {
-		case 1:
+		case ledgerAcquire:
 			if detail != 0 {
 				return stats, fmt.Errorf("uncleared allocation %x (%x)", addr, detail)
 			}
@@ -160,7 +197,7 @@ func readLedger(input io.Reader, completion string, retired func(generation, uin
 			}
 			liveBytes += size
 			stats.peakObjects = max(stats.peakObjects, uint64(len(live)))
-		case 2:
+		case ledgerRelease:
 			i, ok := live.find(addr)
 			if !ok || live[i].size != size {
 				return stats, fmt.Errorf("release of unknown allocation %x/%d", addr, size)
@@ -170,7 +207,7 @@ func readLedger(input io.Reader, completion string, retired func(generation, uin
 			g := live[i].generation
 			live = slices.Delete(live, i, i+1)
 			retired(g, detail)
-		case 3:
+		case ledgerResize:
 			i, ok := live.find(detail)
 			if !ok || size <= live[i].size {
 				return stats, fmt.Errorf("invalid resize of %x to %d", detail, size)
@@ -1265,7 +1302,11 @@ func benchmarkLedgerFiles(t *testing.T, name string, check func(io.Reader) error
 
 func checkLedgerProfiles(t *testing.T, dir string, check func(io.Reader) error) {
 	t.Helper()
-	overlay := ledgerOverlay(t)
+	checkLedgerOverlay(t, dir, ledgerOverlay(t), check)
+}
+
+func checkLedgerOverlay(t *testing.T, dir, overlay string, check func(io.Reader) error) {
+	t.Helper()
 	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build: %v %s", err, out)
@@ -1641,24 +1682,21 @@ func main(){out:=make(chan *int,4);ready:=make(chan int);go send(out,ready);if <
 
 func checkFiveMessages(t *testing.T, dir string, size uint64) {
 	t.Helper()
-	overlay := ledgerOverlay(t)
-	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("%v: %v %s", flags, err, out)
-		}
-		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
-		if err != nil {
-			t.Fatalf("%v: %v %q", flags, err, out)
-		}
-		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
+	checkLedgerOverlay(t, dir, runtimeLedger(t, true), func(input io.Reader) error {
+		moves := newChannelMoves(size)
+		stats, err := readLifetimeEvents(input, "ok\n", func(g generation, v uint64) {
 			if g.size != size || g.id != v+1 {
 				t.Errorf("message %d retired as %+v", v, g)
 			}
-		})
-		if err != nil || stats.acquired != 5 || stats.released != 5 || stats.peakObjects != 5 {
-			t.Fatalf("%v: cancellation ledger %+v: %v", flags, stats, err)
+		}, moves)
+		if err != nil {
+			return err
 		}
-	}
+		if stats.acquired != 5 || stats.released != 5 || stats.peakObjects != 5 {
+			return fmt.Errorf("cancellation ledger %+v", stats)
+		}
+		return moves.check(5)
+	})
 }
 
 // A deletion, a replacement and a clear release four distinct objects

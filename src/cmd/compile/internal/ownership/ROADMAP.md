@@ -4,7 +4,7 @@
 
 ## Remaining release work
 
-Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [release criteria](#evidence-required-for-release) apply across all rows.
+Each row describes a checked subset. A successful build of one example does not establish support for every use of the feature. The [ownership contract](CONTRACT.md) and [release criteria](#evidence-required-for-release) apply across all rows.
 
 | Area | Current support | Remaining work |
 | --- | --- | --- |

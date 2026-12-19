@@ -5673,6 +5673,10 @@ The separate native wait queue measurements at `1607099c` include a comparison t
 
 ### Tracking individual allocations
 
+The [channel transfer tests](channelmoves_linux_amd64_test.go) follow each fixed-size payload through its allocating goroutine, mailbox slots and final release. The test overlay adds a goroutine identity to the allocation records. It records puts, takes and full-buffer rotations at the runtime operations that change the slots. Each transfer record fits in one pipe write. The parent checks that the sending goroutine owns the payload, the destination slot is free and the receiver takes the exact published value. A rotation must exchange two occupied slots. A goroutine can release only an object it currently owns.
+
+These tests cover repeated selection, a parallel queue, a deferred close and cancellation with undelivered pointers or slices. Deliberately incorrect traces keep the allocation and release counts balanced. They exercise wrong owners, duplicate publication, missing transfers, slot substitution and address reuse. The optional format is for flat fixed-size objects in these programs. It does not observe arbitrary loads, nested payload ownership, or every possible schedule. Neither trace changes the installed runtime.
+
 The [allocation ledger](ledger_linux_amd64_test.go) keeps live address ranges in order. A new or resized range must fit between its neighbors without wrapping. Adjacent allocations may touch and a retired address may be reused. Tests supply truncated logs, duplicate releases and ranges that overlap only at one byte. The range fuzzer compares insertion and removal with an independent byte map.
 
 
@@ -5681,7 +5685,7 @@ The [allocation ledger](ledger_linux_amd64_test.go) uses a test overlay to recor
 The nine workloads cover replacement, maps, pointer transfers, owned slices, string results, recovery, growth and cancellation. Three check released payloads against input sequences. Replacement must retire 1,000,001 generations and use at most two live eight-byte allocations. A worker exchanging a pointer 100,000 times must use a single allocation. Separate tests feed the ledger invalid traces. The log covers allocator operations. It cannot observe every ordinary load or distinguish stale reads that leave results unchanged. System call traces separately cover stack and backing mappings.
 
 ```sh
-go test -count=1 -v -run '^Test(OwnershipLedger|LedgerReject)$' .
+go test -count=1 -v -run '^Test(OwnershipLedger|LedgerReject|ChannelMoveLedger|ChannelMoveReject|DeferredCloseCancellation|SliceTransferCancellation|WorkerSliceCancellation)$' .
 ```
 
 ### Regression results
