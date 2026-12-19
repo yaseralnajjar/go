@@ -98,62 +98,94 @@ func stableEntryKey(fn *ir.Func, key ir.Node) bool {
 }
 
 // Give a separate lookup followed immediately by a presence test the
-// same representation as an if initializer. When the missing arm exits,
-// the rest of the block belongs to the successful edge. Keep each suffix
-// in place, with disjoint slice capacities for subsequent rewrites.
+// same representation as an if initializer. Either the borrow ends at
+// the join, or the missing arm exits and the suffix is the present arm.
 func foldEntryGuards(fn *ir.Func) {
 	if !slices.ContainsFunc(fn.Dcl, func(v *ir.Name) bool {
 		return v.Type().IsMap() && pointer(v.Type().Elem())
 	}) {
 		return
 	}
-	fold := func(body ir.Nodes) ir.Nodes {
-		for i := len(body) - 2; i >= 0; i-- {
-			cond, ok := body[i+1].(*ir.IfStmt)
-			if !ok || len(cond.Init()) != 0 || body[i].Op() != ir.OAS && body[i].Op() != ir.OAS2 {
-				continue
-			}
-			cond.SetInit(ir.Nodes{body[i]})
-			loan := entryRead(cond)
-			tail := body[i+2:]
-			if loan == nil || len(tail) != 0 && (!loan.inverted || len(cond.Else) != 0 ||
-				!exitsArm(cond.Body) || tail[len(tail)-1].Op() == ir.OFALL) {
-				cond.SetInit(nil)
-				continue
-			}
-			if len(tail) != 0 {
-				cond.Else = tail
-			}
-			body[i] = cond
-			body = body[: i+1 : i+1]
-		}
-		return body
-	}
-	fn.Body = fold(fn.Body)
+	fn.Body = foldEntries(fn.Body)
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		switch v := n.(type) {
 		case *ir.BlockStmt:
-			v.List = fold(v.List)
+			v.List = foldEntries(v.List)
 		case *ir.IfStmt:
-			v.Body = fold(v.Body)
-			v.Else = fold(v.Else)
+			v.Body = foldEntries(v.Body)
+			v.Else = foldEntries(v.Else)
 		case *ir.RangeStmt:
-			v.Body = fold(v.Body)
+			v.Body = foldEntries(v.Body)
 		case *ir.ForStmt:
-			v.Body = fold(v.Body)
+			v.Body = foldEntries(v.Body)
 		case *ir.CaseClause:
-			v.Body = fold(v.Body)
+			v.Body = foldEntries(v.Body)
 		case *ir.CommClause:
-			v.Body = fold(v.Body)
+			v.Body = foldEntries(v.Body)
 		}
 	})
 }
 
+// Walk backwards so an early exit can take the already checked tail.
+// Leave a gap for each absorbed declaration. Compact each disjoint
+// slice once, without shifting a long suffix for every lookup.
+func foldEntries(body ir.Nodes) ir.Nodes {
+	var last map[*ir.Name]int
+	compact := func(list ir.Nodes) ir.Nodes {
+		return slices.DeleteFunc(list, func(n ir.Node) bool { return n == nil })
+	}
+	for i := len(body) - 2; i >= 0; i-- {
+		cond, ok := body[i+1].(*ir.IfStmt)
+		if !ok || len(cond.Init()) != 0 || body[i].Op() != ir.OAS && body[i].Op() != ir.OAS2 {
+			continue
+		}
+		cond.SetInit(ir.Nodes{body[i]})
+		loan := entryRead(cond)
+		if loan == nil {
+			cond.SetInit(nil)
+			continue
+		}
+		tail := body[i+2:]
+		switch {
+		case len(tail) == 0:
+			// No later uses.
+		case loan.inverted && len(cond.Else) == 0 && exitsArm(cond.Body) && tail[len(tail)-1].Op() != ir.OFALL:
+			cond.Else = compact(tail)
+			body = body[: i+2 : i+2]
+		default:
+			// Later folds preserve the order of the remaining guards.
+			// Index the enclosing statements once, including captures.
+			if last == nil {
+				last = lastBindingUses(body)
+			}
+			if last[loan.value] > i+1 || last[loan.status] > i+1 {
+				cond.SetInit(nil)
+				continue
+			}
+		}
+		body[i] = nil
+	}
+	return compact(body)
+}
+
+func lastBindingUses(body ir.Nodes) map[*ir.Name]int {
+	last := make(map[*ir.Name]int)
+	for i, stmt := range body {
+		if stmt == nil {
+			continue
+		}
+		for x := range referencedBindings(stmt) {
+			last[x] = i
+		}
+	}
+	return last
+}
+
 type entryLoan struct {
-	value    *ir.Name
-	index    *ir.IndexExpr
-	tests    ir.Nodes // short-circuit operands dominated by a successful lookup
-	inverted bool     // the else block holds the loan
+	value, status *ir.Name
+	index         *ir.IndexExpr
+	tests         ir.Nodes // short-circuit operands dominated by a successful lookup
+	inverted      bool     // the else block holds the loan
 }
 
 // entryRead accepts the two private declarations "p := m[k]" and
@@ -178,7 +210,12 @@ func entryRead(cond *ir.IfStmt) *entryLoan {
 		if !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
 			return nil
 		}
-		tests, inverted, ok := presenceGuard(cond.Cond, as.Lhs[1])
+		status, named := as.Lhs[1].(*ir.Name)
+		if !named {
+			return nil
+		}
+		l.status = status
+		tests, inverted, ok := presenceGuard(cond.Cond, status)
 		if !ok {
 			return nil
 		}

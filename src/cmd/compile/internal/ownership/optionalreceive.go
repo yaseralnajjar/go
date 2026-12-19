@@ -137,35 +137,25 @@ func (c *checker) receiveTests(body ir.Nodes) map[ir.Node]*ir.IfStmt {
 	}
 	var tests map[ir.Node]*ir.IfStmt
 	var pending map[*ir.Name]*ir.AssignListStmt
-	var current *ir.IfStmt
-	use := func(x *ir.Name) {
-		if pair := pending[x]; pair != nil {
-			delete(pending, pair.Lhs[0].(*ir.Name))
-			delete(pending, pair.Lhs[1].(*ir.Name))
-			if current != nil {
-				if tests == nil {
-					tests = make(map[ir.Node]*ir.IfStmt)
-				}
-				tests[pair] = current
-			}
-		}
-	}
-	var visit func(ir.Node) bool
-	visit = func(n ir.Node) bool {
-		switch v := n.(type) {
-		case *ir.Name:
-			use(v)
-		case *ir.ClosureExpr:
-			for _, x := range v.Func.ClosureVars {
-				use(x.Canonical())
-			}
-		}
-		return len(pending) == 0 || ir.DoChildrenWithHidden(n, visit)
-	}
 	for _, stmt := range body {
 		if len(pending) != 0 {
-			current, _ = stmt.(*ir.IfStmt)
-			visit(stmt)
+			for x := range referencedBindings(stmt) {
+				pair := pending[x]
+				if pair == nil {
+					continue
+				}
+				delete(pending, pair.Lhs[0].(*ir.Name))
+				delete(pending, pair.Lhs[1].(*ir.Name))
+				if cond, ok := stmt.(*ir.IfStmt); ok {
+					if tests == nil {
+						tests = make(map[ir.Node]*ir.IfStmt)
+					}
+					tests[pair] = cond
+				}
+				if len(pending) == 0 {
+					break
+				}
+			}
 		}
 		if stmt.Op() == ir.OAS2 && optionalReceive(stmt) != nil {
 			as := stmt.(*ir.AssignListStmt)

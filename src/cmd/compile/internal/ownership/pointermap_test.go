@@ -90,6 +90,71 @@ func main(){for i:=range 5 {println(update(i))}}`)
 	checkProfiles(t, dir, "0\n11\n110\n100\n13\n")
 }
 
+// The initializer and the following guard can share a scope even
+// when unrelated operations follow. Keep each statement in source
+// order and allow a new borrow after the previous guard has ended.
+func TestPointerTableGuardScope(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func probe(k int){
+ m:=make(map[int]*int)
+ m[k]=cell(10)
+ p,ok:=m[k]
+ if ok && *p>0 {*p+=2}
+ q:=m[k]
+ if nil!=q{println(*q)}
+ delete(m,k)
+ v,found:=m[k]
+ if !found {println("missing")} else {println(*v)}
+ m[k]=cell(7)
+ w:=m[k]
+ if w==nil{return}
+ sum:=*w
+ for i:=range 3{
+  v,found:=m[k+i]
+  if found{sum+=*v}
+  m[k+i+1]=cell(i)
+ }
+ switch k{
+ case 1:
+  a:=m[k]
+  if a!=nil{sum+=*a}
+  fallthrough
+ default:
+  z,ok:=m[k+3]
+  if !ok || *z<0{return}
+  sum+=*z
+ }
+ clear(m)
+ println(sum,len(m))
+}
+func main(){probe(1);probe(3)}`)
+	checkProfiles(t, dir, "12\nmissing\n24 0\n12\nmissing\n17 0\n")
+}
+
+func TestPointerTableAdjacentGuards(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", selectFactory+`
+func run(k int) {
+ m:=make(map[int]*int)
+ m[k]=cell(1)
+ a,ok:=m[k]
+ if !ok{return}
+ b:=*a
+ p,has:=m[k]
+ if has{*p+=b}
+ q:=m[k]
+ if q!=nil{b+=*q}
+ r,valid:=m[k]
+ if !valid{return}
+ s:=*r
+ delete(m,k)
+ println(b,s)
+}
+func main(){run(0)}`)
+	checkProfiles(t, dir, "3 2\n")
+}
+
 func TestPointerTableEarlyExit(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", selectFactory+`
@@ -145,6 +210,12 @@ func TestPointerTableReject(t *testing.T) {
 		{"unchecked", "m[k]=p;_=*m[k]"},
 		{"absent", "m[k]=p;if v:=m[0];v!=nil{}else{_=*v}"},
 		{"missing exit", "m[k]=p;v,ok:=m[k];if !ok{println(1)};_=*v"},
+		{"unguarded after join", "m[k]=p;v,ok:=m[k];if ok{_=*v};_=*v"},
+		{"unguarded after nested join", "m[k]=p;v:=m[k];if v!=nil{_=*v};if k>0{_=*v}"},
+		{"stale after guard", "m[k]=p;v,ok:=m[k];if ok{_=*v};clear(m);if ok{_=*v}"},
+		{"stale in another guard", "m[k]=p;v:=m[k];if v!=nil{_=*v};delete(m,k);q:=m[k];if q!=nil{*q=*v}"},
+		{"capture after guard", "m[k]=p;v:=m[k];if v!=nil{_=*v};clear(m);defer func(){_=*v}()"},
+		{"earlier borrow in tail", "m[k]=p;v:=m[k];if v==nil{return};q,ok:=m[k];if ok{_=*q};clear(m);_=*v"},
 		{"stale after exit", "m[k]=p;v:=m[k];if v==nil{return};delete(m,k);_=*v"},
 		{"intervening clear", "m[k]=p;v,ok:=m[k];clear(m);if !ok{return};_=*v"},
 		{"wrong exit", "m[k]=p;v,ok:=m[k];if ok{return};_=*v"},

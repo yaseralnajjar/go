@@ -13,6 +13,25 @@ import (
 
 func TestPointerTableRelease(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
+		{"separate guards", `
+ m:=make(map[int]*leaf.Page)
+ k:=1
+ m[k]=leaf.New(1)
+ p,ok:=m[k]
+ if ok && p[0]==1{p[1]=2}
+ n:=0
+ q:=m[k]
+ if q!=nil{n=q[1]}
+ m[k]=leaf.New(3)
+ delete(m,k)
+ if n==2{println("pass")}`, "1 2 -1 -2 write"},
+		{"panic after guard", `
+ defer func(){if recover()!=nil{println("pass")}}()
+ m:=make(map[int]*leaf.Page)
+ m[1]=leaf.New(1)
+ p,ok:=m[1]
+ if ok{p[1]=1}
+ m[1]=fail()`, "1 2 -2 write -1"},
 		{"projected replacement", `
 	m:=make(map[int]*leaf.Page)
 	m[1]=leaf.New(1)
