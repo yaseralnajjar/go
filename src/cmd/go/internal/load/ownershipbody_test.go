@@ -1,0 +1,125 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package load
+
+import (
+	"go/ast"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestOwnershipBodyRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra string
+		keep        bool
+	}{
+		{"unused cycle", "", false},
+		{"startup", "func init(){hidden()}", true},
+		{"initializer", "var data=hidden()", true},
+		{"callback", "var callback=hidden", true},
+		{"literal", "var callback=func()int{return hidden()}", true},
+		{"method", "type S int;func(S) M()int{return hidden()}", true},
+		{"generic", "func F[T any](x T)int{return hidden()}", true},
+		{"indirect", "func Indirect()func()int{return hidden}", true},
+		{"other file directive", "//go:linkname hidden other.hidden", true},
+		{"compiler directive", "//go:noinline\nfunc other()int{return hidden()}", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			use := "bridge.Live()"
+			if tc.name == "indirect" {
+				use += ";_=bridge.Indirect"
+			}
+			files := map[string]string{
+				"main.go": `package main
+import "bridge"
+func main(){` + use + `}`,
+				"bridge.go": `package bridge
+import x "leaf"
+func Live()int{return helper()}
+func hidden()int{if x.Unused()>0{return peer()};return 0}
+func peer()int{return hidden()}
+`,
+				"other.go": `package bridge
+import y "leaf"
+func helper()int{return y.Answer()}
+` + tc.extra,
+			}
+			for name, s := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var app, bridge, leaf Package
+			app.Dir, app.Name, app.GoFiles = dir, "main", []string{"main.go"}
+			bridge.Dir, bridge.Name, bridge.GoFiles = dir, "bridge", []string{"bridge.go", "other.go"}
+			leaf.Name = "leaf"
+			app.Internal.RawImports = []string{"bridge"}
+			app.Internal.Imports = []*Package{&bridge}
+			bridge.Internal.RawImports = []string{"leaf"}
+			bridge.Internal.Imports = []*Package{&leaf}
+			ownershipRoots([]*Package{&app}, map[*Package]bool{&app: true, &bridge: true, &leaf: true})
+			want := "ownershiproots Answer"
+			if tc.keep {
+				want += " Unused"
+			}
+			if got := leaf.Internal.OwnershipRoots; got != want+"\n" {
+				t.Fatalf("leaf roots %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Compute the reachable set independently by transitive closure. The
+// generator includes recursive components with no incoming live edge.
+func FuzzOwnershipBodies(f *testing.F) {
+	f.Add([]byte{1, 2, 3, 0, 5, 4}, byte(1))
+	f.Add([]byte{2, 0, 1}, byte(0))
+	f.Add([]byte{0, 0, 0, 0, 0, 0, 0, 1}, byte(128))
+	f.Fuzz(func(t *testing.T, edges []byte, roots byte) {
+		const n = 8
+		if len(edges) > n*n {
+			return
+		}
+		var reach [n]byte
+		var bodies [n]*ast.BlockStmt
+		file := new(ast.File)
+		selected := make(map[string]bool)
+		name := func(i int) string { return string(rune('A' + i)) }
+		for i := range n {
+			reach[i] = 1 << i
+			if roots>>i&1 != 0 {
+				selected[name(i)] = true
+			}
+			bodies[i] = new(ast.BlockStmt)
+			file.Decls = append(file.Decls, &ast.FuncDecl{Name: ast.NewIdent(name(i)), Type: &ast.FuncType{Params: new(ast.FieldList)}, Body: bodies[i]})
+		}
+		for j, b := range edges {
+			x, y := j%n, int(b%n)
+			reach[x] |= 1 << y
+			bodies[x].List = append(bodies[x].List, &ast.ExprStmt{X: &ast.CallExpr{Fun: ast.NewIdent(name(y))}})
+		}
+		for k := range reach {
+			for i := range reach {
+				if reach[i]>>k&1 != 0 {
+					reach[i] |= reach[k]
+				}
+			}
+		}
+		var live byte
+		for i := range reach {
+			if roots>>i&1 != 0 {
+				live |= reach[i]
+			}
+		}
+		unused := unusedOwnershipBodies([]*ast.File{file}, nil, selected)
+		for i, body := range bodies {
+			if unused[body] != (live>>i&1 == 0) {
+				t.Fatalf("edges %x roots %08b: wrong reachability for %d, live %08b", edges, roots, i, live)
+			}
+		}
+	})
+}

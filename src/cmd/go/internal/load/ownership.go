@@ -5,6 +5,7 @@
 package load
 
 import (
+	"bytes"
 	"go/ast"
 	"go/build"
 	"go/parser"
@@ -78,7 +79,14 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 	// archive, including escape information for every function they use.
 	// Only add roots to checked packages.
 	all := PackageList(pkgs)
-	for _, p := range all {
+	// Visit importers before their dependencies. All incoming package
+	// selectors are then known when we consider a function body. Method
+	// selection is refined later, so keep every method as a possible root.
+	explicit := make(map[*Package]bool)
+	for _, p := range pkgs {
+		explicit[p] = true
+	}
+	for _, p := range slices.Backward(all) {
 		if len(p.CgoFiles)+len(p.SwigFiles)+len(p.SwigCXXFiles) != 0 {
 			return
 		}
@@ -115,6 +123,11 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		// them distinct from package-level identifiers. The compiler
 		// resolves the receiver and validates the selected declaration.
 		methods := make(map[string]bool)
+		// Keep at most one package of syntax. Collect all its files
+		// if local calls can affect the selected imports.
+		var files []*ast.File
+		var directives map[*ast.File]bool
+		prune := checked[p] && !explicit[p] && uses[p] != nil && len(deps) != 0
 		for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
 			var src []byte
 			if p.Internal.TestmainGo != nil {
@@ -130,7 +143,30 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 			if err != nil {
 				return
 			}
-			ownershipUses(p, f, deps, uses, methods, templates)
+			if !prune && len(files) == 0 {
+				ownershipUses(p, f, deps, uses, methods, templates, nil)
+				continue
+			}
+			files = append(files, f)
+			if prune && bytes.Contains(src, []byte("//go:")) {
+				// A linkname can refer to a declaration in another file.
+				// Keep the entire package in that case. Other directives
+				// can only affect the current file.
+				if bytes.Contains(src, []byte("//go:linkname")) {
+					prune = false
+				}
+				if directives == nil {
+					directives = make(map[*ast.File]bool)
+				}
+				directives[f] = true
+			}
+		}
+		var unused map[*ast.BlockStmt]bool
+		if prune {
+			unused = unusedOwnershipBodies(files, directives, uses[p])
+		}
+		for _, f := range files {
+			ownershipUses(p, f, deps, uses, methods, templates, unused)
 		}
 		for _, dep := range deps {
 			maps.Copy(uses[dep], methods)
@@ -158,7 +194,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 // A reference to an exported function is a selector on a file-local import
 // name or an identifier supplied by a dot import. Overestimate shadowed
 // references. Only the compiler can decide which bodies may be omitted.
-func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph) {
+func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[*ast.BlockStmt]bool) {
 	names := make(map[string]*Package)
 	var dots []*Package
 	for _, spec := range f.Imports {
@@ -188,6 +224,9 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 	// declaration would only affect part of the file.
 	unshadowed := maps.Clone(names)
 	ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
+		if body, ok := n.(*ast.BlockStmt); ok && unused[body] {
+			return false
+		}
 		if id, ok := n.(*ast.Ident); ok && unshadowed[id.Name] != nil {
 			switch stack[len(stack)-1].(type) {
 			case *ast.ImportSpec, *ast.SelectorExpr:
@@ -198,13 +237,15 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 		return len(unshadowed) != 0
 	})
 
-	for n := range ast.Preorder(f) {
+	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
+		case *ast.BlockStmt:
+			return !unused[n]
 		case *ast.SelectorExpr:
 			if x, ok := n.X.(*ast.Ident); ok && names[x.Name] != nil {
 				uses[names[x.Name]][n.Sel.Name] = true
 				if unshadowed[x.Name] != nil {
-					continue
+					return true
 				}
 			}
 			if n.Sel.IsExported() {
@@ -217,7 +258,8 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 				}
 			}
 		}
-	}
+		return true
+	})
 }
 
 // OwnershipTestOptions specifies which top-level tests to invoke.
