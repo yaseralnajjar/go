@@ -86,6 +86,9 @@ func (c *reborrow) observe(p *flowPoint, use flowAccess) {
 // No changes to evaluation order or to the pointer representation are needed.
 func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	fn, owners, effects := ck.fn, ck.ownerSlots, ck.effects
+	if returnsField(fn) {
+		return fieldBindings(fn)
+	}
 	var copies map[*ir.Name]*reborrow
 	for _, q := range fn.Dcl {
 		// Copies of a fixed stack address are already bound to their

@@ -288,16 +288,43 @@ func FuzzFieldResultChain(f *testing.F) {
 	}
 	for _, a := range []uint64{0, 8, 24, 72, 96, ^uint64(0)} {
 		for _, b := range []uint64{0, 1, 8, 16, 24, ^uint64(0)} {
-			f.Add(a, b, uint8(0))
+			f.Add(a, b, uint8(0), uint8(0))
 		}
 	}
 	for bit := range 8 {
-		f.Add(uint64(24), uint64(8), uint8(1)<<bit)
+		f.Add(uint64(24), uint64(8), uint8(1)<<bit, uint8(0x11))
+		f.Add(uint64(24), uint64(8), uint8(0), uint8(1)<<bit|0x11)
 	}
-	f.Fuzz(func(t *testing.T, a, b uint64, flags uint8) {
+	f.Fuzz(func(t *testing.T, a, b uint64, flags, locals uint8) {
+		caller.Body = nil
+		// The layout is independent of whether a call result has a
+		// name. Corrupt either declaration and the proof must fail
+		// even when the old summary still describes a valid offset.
+		bind := func(name string, c *ir.CallExpr, bits uint8) ir.Node {
+			if bits == 0 {
+				return c
+			}
+			x := ir.NewNameAt(pos, types.LocalPkg.Lookup(name), c.Type())
+			x.Class, x.Curfn = ir.PAUTO, caller
+			as := ir.NewAssignStmt(pos, x, c)
+			as.Def, x.Defn = true, as
+			as.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, x)})
+			if bits&2 != 0 {
+				as.SetInit(ir.Nodes{ir.NewReturnStmt(pos, nil)})
+			}
+			if bits&4 != 0 {
+				x.SetAddrtaken(true)
+			}
+			if bits&8 != 0 {
+				x.Defn = nil
+			}
+			caller.Body.Append(as)
+			return x
+		}
 		inner := call(rows, caller.Dcl[0])
-		outer := call(col, inner)
-		caller.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{outer})}
+		outer := call(col, bind("r", inner, locals&15))
+		result := bind("v", outer, locals>>4)
+		caller.Body.Append(ir.NewReturnStmt(pos, ir.Nodes{result}))
 		for i, c := range []*ir.CallExpr{inner, outer} {
 			bits := flags >> (4 * i)
 			if bits&1 != 0 {
@@ -319,9 +346,10 @@ func FuzzFieldResultChain(f *testing.F) {
 			caller: {Result: fieldResult, FieldOffset: 0},
 		}
 		got, ok := fieldResults(&ir.Package{OwnershipSummaries: facts}, []*ir.Func{caller})[caller]
-		want := flags == 0 && a%24 == 0 && a < 96 && b%8 == 0 && b < 24
+		valid := locals&15 <= 1 && locals>>4 <= 1
+		want := valid && flags == 0 && a%24 == 0 && a < 96 && b%8 == 0 && b < 24
 		if ok != want || ok && got != a+b {
-			t.Fatalf("offsets %d, %d flags %02x: got (%d, %v), want valid %v", a, b, flags, got, ok, want)
+			t.Fatalf("offsets %d, %d flags %02x locals %02x: got (%d, %v), want valid %v", a, b, flags, locals, got, ok, want)
 		}
 	})
 }

@@ -152,7 +152,9 @@ func TestFieldResultLifetime(t *testing.T) {
 		{"composed temporary", "func pick(p *leaf.Row)*int{return &leaf.PairAt(leaf.New(42)).A}", "println(*pick(p))"},
 		{"composed escape", "func pick(p *leaf.Row)*int{return &leaf.PairAt(p).B}", "q:=pick(p);c:=make(chan *int,1);c<-q"},
 		{"composed side effect", "func part(p *leaf.Row)*leaf.Pair{p.N++;return &p.Values[1]};func pick(p *leaf.Row)*int{return &part(p).A}", "println(*pick(p))"},
-		{"borrowed return", "func leak(p *leaf.Row)*int{q:=leaf.Tail(p);return q}", "q:=leak(p);println(*q)"},
+		{"mutating return", "func leak(p *leaf.Row)*int{q:=leaf.Tail(p);p.N++;return q}", "q:=leak(p);println(*q)"},
+		{"rebound return", "func leak(p *leaf.Row)*int{q:=leaf.Tail(p);q=leaf.First(p);return q}", "q:=leak(p);println(*q)"},
+		{"local cycle", "func a(p *leaf.Row)*int{q:=b(p);return q};func b(p *leaf.Row)*int{q:=a(p);return q}", "println(*a(p))"},
 		{"fresh return", "func leak(p *leaf.Row)*int{r:=leaf.New(40);return leaf.First(r)}", "q:=leak(p);println(*q)"},
 		{"wrapper escape", "func leak(p *leaf.Row)*int{return leaf.Tail(p)}", "q:=leak(p);c:=make(chan *int,1);c<-q"},
 		{"wrapper owner replaced", "func leak(p *leaf.Row)*int{return leaf.Tail(p)}", "q:=leak(p);p=leaf.New(0);println(*q+p.N)"},
@@ -455,6 +457,29 @@ func TestFieldResultOwners(t *testing.T) {
 
 // Projecting through several calls must preserve the original root and
 // borrow just the final field. End exports a composed offset from the middle package.
+func TestFieldResultLocals(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"return name", "q:=leaf.Tail(p);return q"},
+		{"return selector", "q:=leaf.PairAt(p);return &q.A"},
+		{"name selector", "q:=&leaf.PairAt(p).A;return q"},
+		{"name index", "q:=&leaf.Values(p)[1].A;return q"},
+		{"copy selector", "r:=p;q:=&leaf.PairAt(r).A;return q"},
+		{"return call", "q:=p;return leaf.Tail(q)"},
+		{"copy", "r:=&p.Values[1];q:=&r.A;s:=q;return s"},
+		{"mixed", "a:=leaf.Values(p);b:=&a[1];c:=b;return &c.A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", fieldLeaf)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func pick(p *leaf.Row)*int{`+tc.body+`}
+func main(){p:=leaf.New(40);q:=pick(p);p.Values[1].B=2;*q+=p.Values[1].B;println(*q)}`)
+			compareOutputs(t, dir, "42\n")
+		})
+	}
+}
+
 func TestFieldResultChainCalls(t *testing.T) {
 	const leaf = `package leaf
 type Block[T any] struct { N int; Values [3][2]T }
@@ -467,6 +492,17 @@ func Head[T any](p *[2]T) *T { return &p[0] }
 import "example.org/check/leaf"
 type Score int
 func End(p *leaf.Block[Score]) *Score { return leaf.Tail(leaf.Row(leaf.Values(p))) }
+func Local(p *leaf.Block[Score]) *Score {
+ cells:=leaf.Values(p)
+ row:=leaf.Row(cells)
+ v:=leaf.Tail(row)
+ return v
+}
+func Tail[T any](p *leaf.Block[T]) *T {
+ cells:=leaf.Values(p)
+ row:=leaf.Row(cells)
+ return leaf.Tail(row)
+}
 `
 	const main = `package main
 import (
@@ -486,6 +522,11 @@ func main(){
 		name, body string
 		reject     bool
 	}{
+		{"local result", "q:=middle.Local(p);p.N=2;println(int(*q)+p.N)", false},
+		{"generic local result", "q:=middle.Tail(p);*q+=p.Values[2][0];println(*q)", false},
+		{"overlapping result", "q:=middle.Local(p);p.Values[2][1]++;println(*q)", true},
+		{"replaced result", "q:=middle.Tail(p);p=new(Block);println(*q+middle.Score(p.N))", true},
+		{"send result", "q:=middle.Local(p);c:=make(chan *middle.Score,1);c<-q", true},
 		{"named siblings", named + "r:=leaf.Head(b);add(q,r);println(*q)", false},
 		{"named parent", named + "b[0]++;println(*q+2)", false},
 		{"named last use", named + "x:=*q;p=new(Block);p.N=2;println(int(x)+p.N)", false},

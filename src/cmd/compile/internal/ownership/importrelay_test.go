@@ -338,6 +338,11 @@ func TestStaleFieldResult(t *testing.T) {
 //go:noinline
 func pick(p *Pair)*int{return &p.`)
 	})
+	t.Run("local", func(t *testing.T) {
+		checkFieldChange(t, pair+`func Pick(p *Pair)*int{q:=pick(p);return q}
+//go:noinline
+func pick(p *Pair)*int{return &p.`)
+	})
 	t.Run("nested", func(t *testing.T) {
 		checkFieldChange(t, `type Fields struct{ Left, Right int }
 type Pair struct{ Tag byte; Fields }

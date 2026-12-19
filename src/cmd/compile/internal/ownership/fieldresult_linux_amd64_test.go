@@ -27,6 +27,12 @@ func Last(p *Page)*int{return &p[1023].B}
 func PairAtEnd(p *Page)*Pair{return &p[1023]}
 func Right(p *Pair)*int{return &p.B}
 //go:noinline
+func LastLocal(p *Page)*int{
+ pair:=PairAtEnd(p)
+ q:=Right(pair)
+ return q
+}
+//go:noinline
 func Start(p *Page)*int{return &p[0].A}
 type Block[T any] [2048]T
 func BlockOf(n int)*Block[int]{p:=new(Block[int]);p[2047]=n;return p}
@@ -59,6 +65,15 @@ func Forward[T any](p *Block[T])*T{return End(p)}
  q:=leaf.Right(leaf.PairAtEnd(owner))
  p=leaf.PageOf(2)
  if *q+p[0].A==42{println("pass")}
+}`, "1 2 write -1 -2", 2},
+		{"local return panic", `func report(q *int){if *q==42{println("pass")}}
+func main(){
+ p:=leaf.PageOf(42)
+ defer report(leaf.LastLocal(p))
+ defer func(){recover()}()
+ p=leaf.PageOf(1)
+ p[0].A++
+ panic(1)
 }`, "1 2 write -1 -2", 2},
 		{"named panic", `func work(){
  p:=leaf.PageOf(42)

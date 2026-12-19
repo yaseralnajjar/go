@@ -16,8 +16,8 @@ import (
 // Rebuild the graph after lowering without using any local summaries.
 func fieldResults(pkg *ir.Package, funcs []*ir.Func) map[*ir.Func]uint64 {
 	offsets := make(map[*ir.Func]uint64)
-	// A returned expression can compose several getters. Its offset
-	// is the sum of their offsets and the final selector. Publish it
+	// A getter can mix calls and selectors. Its offset is the
+	// sum of all the individual projections. Publish it
 	// only after every call has been proved in its own input layout.
 	type pending struct {
 		fn      *ir.Func
@@ -37,24 +37,11 @@ func fieldResults(pkg *ir.Package, funcs []*ir.Func) map[*ir.Func]uint64 {
 		}
 	}
 	for _, fn := range funcs {
-		p, result := fieldReturn(fn)
-		if p == nil {
-			continue
-		}
-		call, suffix, ok := fieldProjection(result, p)
+		offset, steps, ok := returnedField(fn)
 		if !ok {
 			continue
 		}
-		if call == nil {
-			offsets[fn] = suffix
-			work = append(work, fn)
-			continue
-		}
-		root, steps := fieldChain(call, make([]fieldStep, 0, 1))
-		if root != p {
-			continue
-		}
-		c := &pending{fn: fn, offset: suffix, missing: len(steps)}
+		c := &pending{fn: fn, offset: offset, missing: len(steps)}
 		for _, step := range steps {
 			target := step.fn
 			if target.Sym().Pkg == types.LocalPkg || !exportableGetter(target) {
@@ -90,8 +77,8 @@ func exportableGetter(fn *ir.Func) bool {
 	return !fn.Type().HasShape() && !fn.Wrapper()
 }
 
-func fieldReturn(fn *ir.Func) (*ir.Name, ir.Node) {
-	if len(fn.Body) != 1 || !fieldResultSignature(fn) {
+func fieldEndpoints(fn *ir.Func) (*ir.Name, ir.Node) {
+	if len(fn.Body) == 0 || !fieldResultSignature(fn) {
 		return nil, nil
 	}
 	if exportableGetter(fn) {
@@ -105,16 +92,95 @@ func fieldReturn(fn *ir.Func) (*ir.Name, ir.Node) {
 	if p == nil || p.Class != ir.PPARAM || p.Curfn != fn || p.Addrtaken() {
 		return nil, nil
 	}
-	result := singleReturn(fn.Body[0])
+	result := singleReturn(fn.Body[len(fn.Body)-1])
 	if result == nil || !types.Identical(result.Type(), fn.Type().Result(0).Type) {
 		return nil, nil
 	}
 	if fn.Wrapper() {
-		if target := directTarget(result); target == nil || !target.Type().HasShape() {
+		if target := directTarget(result); len(fn.Body) != 1 || target == nil || !target.Type().HasShape() {
 			return nil, nil
 		}
 	}
 	return p, result
+}
+
+// returnedField traces one chain from the parameter to the return.
+// Each short declaration must name the preceding pointer or a fixed
+// part of it. No statement can change a binding or observe a sibling.
+// Keep call edges unresolved until fieldResults proves their callees.
+func returnedField(fn *ir.Func) (uint64, []fieldStep, bool) {
+	p, result := fieldEndpoints(fn)
+	if p == nil {
+		return 0, nil, false
+	}
+	var offset uint64
+	var steps []fieldStep
+	for i, stmt := range fn.Body {
+		v := result
+		var next *ir.Name
+		if i < len(fn.Body)-1 {
+			as, ok := stmt.(*ir.AssignStmt)
+			if !ok || as.Op() != ir.OAS || !as.Def || as.Y == nil || len(as.Y.Init()) != 0 {
+				return 0, nil, false
+			}
+			next = recordLocal(fn, as)
+			if next == nil || next.Defn != as || !simpleDefinition(as, next) ||
+				!pointer(next.Type()) || !types.Identical(next.Type(), as.Y.Type()) {
+				return 0, nil, false
+			}
+			v = as.Y
+		}
+		call, part, ok := fieldProjection(v, p)
+		if !ok {
+			return 0, nil, false
+		}
+		if call != nil {
+			var root *ir.Name
+			root, steps = fieldChain(call, steps)
+			if root != p {
+				return 0, nil, false
+			}
+		}
+		offset += part
+		p = next
+	}
+	return offset, steps, true
+}
+
+// In a checked getter, each declaration borrows from the previous
+// pointer and the only remaining use is the return. Compute the
+// intervals in one pass. As for other reborrows, the forward checker
+// independently checks each binding and the final return.
+func fieldBindings(fn *ir.Func) map[*ir.Name]loan {
+	if len(fn.Body) <= 1 {
+		return nil
+	}
+	path := projectionPath{fromCall: func(call *ir.CallExpr) loan {
+		return fieldResultLoan(call, nil)
+	}}
+	bindings := make(map[*ir.Name]loan, len(fn.Body)-1)
+	for _, stmt := range fn.Body[:len(fn.Body)-1] {
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok {
+			return nil
+		}
+		var l loan
+		if addr, ok := as.Y.(*ir.AddrExpr); ok {
+			l = path.resolve(addr.X)
+		} else {
+			l = borrowSource(as.Y)
+		}
+		if base, ok := bindings[l.root]; ok {
+			l = l.relativeTo(base)
+		}
+		x := recordLocal(fn, as)
+		if x == nil || l.root == nil || l.root != fn.Type().Param(firstDataParam(fn)).Nname ||
+			l.hi-l.lo != x.Type().Elem().Size() {
+			return nil
+		}
+		bindings[x] = l
+	}
+	return bindings
 }
 
 // fieldProjection checks the path from p or the result of a direct
@@ -122,6 +188,9 @@ func fieldReturn(fn *ir.Func) (*ir.Name, ir.Node) {
 // relative to the call result. The caller must still prove the edge.
 // Both parts are bounded by verified Go object sizes before addition.
 func fieldProjection(result ir.Node, p *ir.Name) (*ir.CallExpr, uint64, bool) {
+	if result == p {
+		return nil, 0, true
+	}
 	if call, ok := result.(*ir.CallExpr); ok {
 		return call, 0, true
 	}
@@ -220,8 +289,12 @@ func fieldResultLayout(fn *ir.Func, offset uint64) bool {
 	return validFieldOffset(sig.Param(firstDataParam(fn)).Type.Elem(), sig.Result(0).Type.Elem(), offset)
 }
 
+func returnsField(fn *ir.Func) bool {
+	return typecheck.Target != nil && typecheck.Target.OwnershipSummaries[fn].Result == fieldResult
+}
+
 func fieldGetter(v ir.Node) *ir.Func {
-	if fn := directTarget(v); fn != nil && typecheck.Target != nil && typecheck.Target.OwnershipSummaries[fn].Result == fieldResult {
+	if fn := directTarget(v); fn != nil && returnsField(fn) {
 		return fn
 	}
 	return nil
@@ -237,6 +310,7 @@ type fieldStep struct {
 // chain still needs its own proof. Neither a pointer-producing factory
 // nor a relay is a getter merely because the result types line up.
 func fieldChain(call *ir.CallExpr, steps []fieldStep) (*ir.Name, []fieldStep) {
+	start := len(steps)
 	for {
 		fn := directTarget(call)
 		if fn == nil || !fieldResultSignature(fn) || call.Fun != fn.Nname || call.IsDDD ||
@@ -259,7 +333,7 @@ func fieldChain(call *ir.CallExpr, steps []fieldStep) (*ir.Name, []fieldStep) {
 			// A reshaped result has its concrete type at the call.
 			// Validate the dictionary in the enclosing function and
 			// check that concrete layout when applying the offset.
-			for _, s := range steps {
+			for _, s := range steps[start:] {
 				if s.fn.Type().HasShape() && (x.Curfn == nil || !fieldTypes(s.call.Args[1].Type(), s.call.Type()) ||
 					!(&checker{fn: x.Curfn}).dictionaryArg(s.call, s.fn, s.call.Args[0])) {
 					return nil, nil
@@ -315,12 +389,13 @@ func (c *checker) fieldBorrow(call *ir.CallExpr, def *ir.AssignStmt) loan {
 		reject(call, "returned field requires a direct call on a named owner or parameter")
 		return loan{}
 	}
-	// A short declaration can project an existing loan. Inference
-	// must have included this edge in the copy graph. Check the
-	// source again against the binding active at this exact point.
+	// Projecting an existing loan requires a checked getter body
+	// or a short declaration in the copy graph. Check the source
+	// again against the binding active at this exact point.
 	if root := c.borrowRoots[l.root]; root != nil {
 		base, ok := c.reborrows[l.root]
-		if def == nil || !def.Def || def.Y != call || !ok || base.root != root ||
+		binding := def != nil && def.Def && def.Y == call
+		if (!binding && !returnsField(c.fn)) || !ok || base.root != root ||
 			!pointer(root.Type()) || base.ranged || base.stride != 0 || base.hi-base.lo != l.root.Type().Elem().Size() {
 			reject(call, "projecting a borrowed field requires a fixed pointer source and a short declaration")
 			return loan{}
