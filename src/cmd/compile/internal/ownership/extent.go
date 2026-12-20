@@ -195,10 +195,27 @@ func (c *checker) logical(n *ir.LogicalExpr) {
 	}
 }
 
+// A limit must be exact. For example, a test against an interval
+// containing zero cannot imply a nonempty header on the unequal edge.
+// The interval arithmetic accounts for the width of each operation.
+func (facts indexIntervals) exactLimit(n ir.Node) int64 {
+	if len(facts) == 0 || n.Type() != types.Types[types.TINT] || len(n.Init()) != 0 {
+		return bound(n, -1)
+	}
+	if lo, hi := facts.span(n); lo == hi && hi <= math.MaxInt64 {
+		return int64(lo)
+	}
+	return -1
+}
+
+func limitOperands(cmp *ir.BinaryExpr) (ir.Node, ir.Op, int64) {
+	return indexIntervals(nil).limitOperands(cmp)
+}
+
 // limitOperands puts the constant on the right without changing
 // evaluation order in the program. A negative limit gives no fact.
-func limitOperands(cmp *ir.BinaryExpr) (ir.Node, ir.Op, int64) {
-	if k := bound(cmp.X, -1); k >= 0 {
+func (facts indexIntervals) limitOperands(cmp *ir.BinaryExpr) (ir.Node, ir.Op, int64) {
+	if k := facts.exactLimit(cmp.X); k >= 0 {
 		op := cmp.Op()
 		switch op {
 		case ir.OLT:
@@ -212,7 +229,7 @@ func limitOperands(cmp *ir.BinaryExpr) (ir.Node, ir.Op, int64) {
 		}
 		return cmp.Y, op, k
 	}
-	return cmp.X, cmp.Op(), bound(cmp.Y, -1)
+	return cmp.X, cmp.Op(), facts.exactLimit(cmp.Y)
 }
 
 // lengthBounds returns lower bounds on the true and false edges of a
@@ -448,7 +465,7 @@ func (c *checker) edgeLengths(cond ir.Node, truth bool, use func(*ir.Name, int64
 			return
 		}
 		if x == nil {
-			v, op, k := limitOperands(n)
+			v, op, k := c.arrayIndices.limitOperands(n)
 			if buf := c.readGuards[n]; buf != nil {
 				x, yes, no = lengthLimit(buf, op, k)
 			} else if header := c.stableHeader(v); header != nil {
@@ -496,16 +513,11 @@ func (c *checker) remainderFits(index ir.Node, length int64) bool {
 }
 
 func (c *checker) proveIndex(n *ir.IndexExpr) {
-	var facts indexIntervals
 	x, _ := n.X.(*ir.Name)
 	var length int64
 	switch {
 	case n.X.Type().IsArray():
 		length = n.X.Type().NumElem()
-		// Ordering a store can introduce a temporary after the first
-		// bounds pass. Recheck the saved subscript against this array,
-		// independently of whether its loan overlaps another access.
-		facts = c.arrayIndices
 	case ir.IsConst(n.X, constant.String):
 		length = int64(len(constant.StringVal(n.X.Val())))
 	case c.tables.global(n.X):
@@ -522,7 +534,9 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 		n.SetBounded(true)
 		return
 	}
-	if facts.fits(n.Index, length) || c.remainderFits(n.Index, length) {
+	// The offset proof is independent of the header. Recheck the
+	// original or saved index against the length known on this edge.
+	if c.arrayIndices.fits(n.Index, length) || c.remainderFits(n.Index, length) {
 		n.SetBounded(true)
 		return
 	}

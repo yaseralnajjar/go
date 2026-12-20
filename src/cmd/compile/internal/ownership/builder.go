@@ -308,7 +308,9 @@ func (s *storePlanner) lowerBuilderLocals(plans map[*ir.Func]builderPlan, calls 
 		if branch, ok := stmt.(*ir.IfStmt); ok && len(branch.Init()) == 1 {
 			if init := s.builderResults(branch.Init()[0], plans, slots); len(init) > 0 {
 				branch.SetInit(nil)
-				return append(init, branch)
+				// Preserve the implicit scope of the initializer, including
+				// cleanup of any snapshots after the selected branch.
+				return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(branch.Pos(), append(init, branch)))}
 			}
 		}
 		return s.builderResults(stmt, plans, slots)
@@ -425,13 +427,22 @@ func privateBuilderResult(fn *ir.Func, x *ir.Name, t *types.Type) bool {
 		!x.Addrtaken() && !x.IsClosureVar() && types.Identical(x.Type(), t)
 }
 
+// String creates a snapshot. Bytes borrows the backing array.
+// Both need a declaration at the call site to track their lifetime.
+func builderBinding(op ir.Op) bool { return op == ir.OBYTES2STR || op == ir.ODOTPTR }
+
 // In a parallel assignment each write has its own position among the
 // calls. In particular b.Len() must observe the writes to its left and
-// none to its right. Only commit the destinations once all calls return.
+// none to its right. Only commit existing destinations once all calls
+// return. A fresh snapshot or view can use its final slot immediately.
+// Its name is out of scope throughout the right-hand side, and normal
+// declaration lowering tracks the lifetime even on an exceptional exit.
 func (s *storePlanner) parallelBuilderResults(as *ir.AssignListStmt, plans map[*ir.Func]builderPlan, slots builderSlots) ir.Nodes {
 	fn := s.fn
-	isWrite := func(v ir.Node) bool { return builderWrite(plans[directTarget(v)].op) }
-	if !slices.ContainsFunc(as.Rhs, isWrite) {
+	if !slices.ContainsFunc(as.Rhs, func(v ir.Node) bool {
+		op := plans[directTarget(v)].op
+		return builderWrite(op) || builderBinding(op)
+	}) {
 		return nil
 	}
 	plan, ok := s.newPlan(as)
@@ -439,40 +450,60 @@ func (s *storePlanner) parallelBuilderResults(as *ir.AssignListStmt, plans map[*
 		return nil
 	}
 	var writes ir.AssignmentWrites
+	type operand struct {
+		op    ir.Op
+		calls []*ir.Node
+	}
+	operands := make([]operand, len(as.Rhs))
 	for i, v := range as.Rhs {
 		x, ok := as.Lhs[i].(*ir.Name)
 		if !ok || !privateBuilderResult(fn, x, v.Type()) {
 			return nil
 		}
-		if isWrite(v) {
+		op := plans[directTarget(v)].op
+		operands[i].op = op
+		switch {
+		case builderWrite(op):
 			call := v.(*ir.CallExpr)
 			if v.Type() != types.ErrorType || len(call.Args) != 2 || slots.receiver(call.Args[0]) == nil {
 				return nil
 			}
-			plan.calls = append(plan.calls, &as.Rhs[i])
-		} else {
+		case builderBinding(op):
+			call := v.(*ir.CallExpr)
+			if !ir.IsBlank(x) && plan.decls[x] == nil || len(call.Args) != 1 || slots.receiver(call.Args[0]) == nil {
+				return nil
+			}
+		default:
 			var order operandOrder
 			if !scalar(v.Type()) || !order.collect(&as.Rhs[i]) {
 				return nil
 			}
-			plan.calls = append(plan.calls, order.early...)
+			operands[i].calls = order.early
 			plan.operand(i, &as.Rhs[i], order, s.affected(&writes, v))
 		}
 		s.record(&writes, as, x)
 	}
 
 	var body ir.Nodes
-	for _, slot := range plan.calls {
-		if isWrite(*slot) {
-			body.Append(*slot)
-			*slot = ir.NewNilExpr((*slot).Pos(), types.ErrorType)
-		} else {
-			body = stageSlots(fn, []*ir.Node{slot}, body)
+	for i, arg := range operands {
+		switch {
+		case builderWrite(arg.op):
+			call := as.Rhs[i]
+			body.Append(call)
+			as.Rhs[i] = ir.NewNilExpr(call.Pos(), types.ErrorType)
+		case builderBinding(arg.op):
+			if ir.IsBlank(as.Lhs[i]) {
+				body.Append(as.Rhs[i])
+			} else {
+				body = plan.store(fn, as, i, body)
+			}
+		default:
+			body = stageSlots(fn, arg.calls, body)
 		}
 	}
 	body = stageSlots(fn, plan.saved, body)
-	for i, x := range as.Lhs {
-		if ir.IsBlank(x) && ir.IsNil(as.Rhs[i]) {
+	for i, arg := range operands {
+		if builderBinding(arg.op) || ir.IsBlank(as.Lhs[i]) && ir.IsNil(as.Rhs[i]) {
 			continue
 		}
 		body = plan.store(fn, as, i, body)

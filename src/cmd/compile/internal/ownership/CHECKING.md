@@ -1413,7 +1413,17 @@ A synchronous helper such as `io.WriteString(&b, text)` may [forward a write](bu
 
 In `dst.WriteString(src.String())`, a snapshot used only by this write need not survive it. The [compiler](clone.go) handles the equivalent `dst = append(dst, string(src)...)` when the destination is a private local and the source is a checked byte view. Ordinary spread append handles overlap, including a write to the same buffer. A saved string still owns its snapshot.
 
-A parallel assignment may combine `WriteByte` with other checked byte writes and scalar expressions. In `err, n := p.WriteByte(c), p.Len()`, the length includes the new byte. Reversing the calls gives the previous length. The [assignment planner](orderedstore.go) saves any input that an earlier store could overwrite. If a call panics, all destinations retain their old values. A variable shared with a deferred closure also forces a later slice read to run before that variable is updated, just as in ordinary Go. A fault during a later store can leave earlier stores visible to a recovering defer. Combining a write with an owning result, such as a string snapshot, requires a separate cleanup plan and is rejected.
+A parallel assignment may combine `WriteByte` with other checked byte writes and scalar expressions. In `err, n := p.WriteByte(c), p.Len()`, the length includes the new byte. Reversing the calls gives the previous length. The [assignment planner](orderedstore.go) saves any input that an earlier store could overwrite. If a call panics, all destinations retain their old values. A variable shared with a deferred closure also forces a later slice read to run before that variable is updated, just as in ordinary Go. A fault during a later store can leave earlier stores visible to a recovering defer. A short declaration can also bind a fresh string snapshot or byte view at its call position. The new name is out of scope until the declaration ends. Its slot can therefore hold the result immediately, with the usual cleanup if a later operand fails. Rebinding an existing string or slice this way is rejected.
+
+```go
+b.WriteString("abc")
+before, err, after := b.String(), b.WriteByte('d'), b.String()
+// before == "abc", err == nil, after == "abcd"
+```
+
+For a buffer, `err, v := b.WriteByte(c), b.Bytes()` borrows the bytes after the write. Reversing the calls and then reading the view would retain a borrow across possible growth and is rejected. A snapshot in an `if` initializer belongs to the implicit block and is released when that block ends unless ownership leaves it.
+
+For `len(s) == k+1 && s[k] == c`, the [bounds check](extent.go) can use an immutable integer offset such as `k := 3`. The [interval analysis](indexspan.go) must establish a single, nonnegative value for the comparison limit and prove the index is below the length on the taken edge. A range of possible limits is insufficient for this rule. In particular, a comparison with a value that might be zero cannot prove a nonempty string on the unequal edge.
 
 The result of `bytes.Buffer.Bytes` borrows the underlying byte slice. A write through that view updates the buffer. A string snapshot or a clone keeps its own contents after the buffer changes.
 

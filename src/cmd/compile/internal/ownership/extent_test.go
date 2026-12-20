@@ -324,3 +324,59 @@ func FuzzScopedLength(f *testing.F) {
 		}
 	})
 }
+
+// Compare a computed length guard with native int64 arithmetic, including
+// wraparound. A non-singleton interval must cover the actual index.
+func FuzzIndexLimit(f *testing.F) {
+	old := typecheck.Target
+	typecheck.Target = new(ir.Package)
+	f.Cleanup(func() { typecheck.Target = old })
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("index.limit", "limit")
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("read"), types.NewSignature(nil, nil, nil))
+	word := types.Types[types.TINT]
+	i := ir.NewNameAt(pos, pkg.Lookup("i"), word)
+	s := ir.NewNameAt(pos, pkg.Lookup("s"), types.Types[types.TSTRING])
+	i.Curfn, s.Curfn = fn, fn
+	for _, v := range [][4]int64{
+		{4, 3, 1, 4}, {12, 0, 1, 1}, {21, 1, 0, 0},
+		{4, -1, 1, 0}, {1, 1<<63 - 1, 1, 0}, {8, 3, -1, 2},
+	} {
+		f.Add(v[0], v[1], v[2], v[3])
+	}
+	f.Fuzz(func(t *testing.T, flags, index, delta, length int64) {
+		if length < 0 {
+			return
+		}
+		c := checker{fn: fn}
+		if index >= 0 {
+			lo := index
+			if flags&16 != 0 {
+				lo = 0
+			}
+			c.arrayIndices.set(i, interval(uint64(lo), uint64(index)))
+		}
+		sum := ir.NewBinaryExpr(pos, ir.OADD, i, ir.NewInt(pos, delta))
+		sum.SetType(word)
+		size := ir.NewUnaryExpr(pos, ir.OLEN, s)
+		size.SetType(word)
+		var x, y ir.Node = size, sum
+		a, b := length, index+delta
+		if flags&8 != 0 {
+			x, y, a, b = y, x, b, a
+		}
+		op := [...]ir.Op{ir.OLT, ir.OLE, ir.OGT, ir.OGE, ir.OEQ, ir.ONE}[uint64(flags)%6]
+		truth := [...]bool{a < b, a <= b, a > b, a >= b, a == b, a != b}[uint64(flags)%6]
+		cond := ir.NewBinaryExpr(pos, op, x, y)
+		c.edgeLengths(cond, truth, c.scopedLength)
+		if min := c.extents[s].length; min > length {
+			t.Fatalf("len=%d i=%d delta=%d, %v is %t, inferred minimum %d", length, index, delta, cond, truth, min)
+		}
+		at := ir.NewIndexExpr(pos, s, i)
+		c.proveIndex(at)
+		if at.Bounded() && (index < 0 || index >= length) {
+			t.Fatalf("len=%d i=%d delta=%d, %v is %t, marked bounded", length, index, delta, cond, truth)
+		}
+	})
+}

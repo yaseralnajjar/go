@@ -2409,6 +2409,41 @@ func TestBuilderParallelLifetime(t *testing.T) {
 		`_,_,_,_=p.WriteByte('a'),b.WriteByte('b'),p.WriteByte('c'),b.WriteByte('d')`)
 }
 
+// The first snapshot is acquired even if the write fails. The second
+// exists only on success. Neither may survive the implicit if scope.
+func TestBuilderParallelSnapshotLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func run(i int) {
+	defer func(){recover()}()
+	var b bytes.Buffer
+	b.WriteString("reserve capacity for all writes")
+	b.Reset()
+	b.WriteString("abcdefghijk")
+	p:=&b
+	if s,e,t:=p.String(),b.WriteByte(byte(65/i)),b.String();e!=nil||s!="abcdefghijk"||t!="abcdefghijkA"{println("bad")}
+	b.Reset()
+	p.WriteString("ABCDEFGHIJKLM")
+	last:=b.String()
+	if last!="ABCDEFGHIJKLM"{println("bad")}
+}
+func main(){for i:=range 64{run(i%2)};println("ok")}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var counts [3]int
+		stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+			if g.size >= 11 && g.size <= 13 {
+				counts[g.size-11]++
+			}
+		})
+		if err != nil || counts != [3]int{64, 32, 32} || stats.acquired != stats.released || stats.peakObjects > 3 {
+			return fmt.Errorf("snapshot counts %v, allocations %+v, error %v", counts, stats, err)
+		}
+		return nil
+	})
+}
+
 func testBuilderLifetime(t *testing.T, declarations, binding, writeCall string) {
 	t.Helper()
 	dir := setup(t)
