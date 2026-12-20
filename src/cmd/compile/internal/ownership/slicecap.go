@@ -117,6 +117,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 	prefix := make(map[*ir.SliceExpr]bool)
 	shortens := make(map[*ir.Name]bool)
 	var flow capacityFlow
+	windows := make(map[*ir.Name]*capacityWindows)
 	// Even without cap, a write after append can reveal whether
 	// the old and new headers still refer to the same array.
 	for arg, b := range typecheck.Target.OwnershipSliceSaves[fn] {
@@ -163,9 +164,18 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 			// A view within len(s) cannot read spare capacity. Any later
 			// operation that observes the capacity of that view follows
 			// the projection back to its owner through capacitySource.
-			if !prefix[x] && !withinLength(x) && !cappedAtLength(x) {
-				flow.mark(capacitySource(x.X), capacityUse{observed: true})
+			if prefix[x] || withinLength(x) || cappedAtLength(x) {
+				return
 			}
+			if p, ok := x.X.(*ir.Name); ok && privateCap[p] {
+				if windows[p] == nil {
+					windows[p] = new(capacityWindows)
+				}
+				if windows[p].record(x) {
+					return
+				}
+			}
+			flow.mark(capacitySource(x.X), capacityUse{observed: true})
 		case *ir.CallExpr:
 			if x.Op() == ir.OCALLFUNC && x.Fun.Op() == ir.ONAME && ir.IsOwnershipSliceMutator(x.Fun.Sym()) {
 				return
@@ -189,6 +199,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 			}
 		}
 	})
+	flow.checkWindows(fn, windows)
 	flow.propagate()
 	// Moving an append from a helper to its caller can change the
 	// ordinary compiler's choice of stack buffer, even without inlining.

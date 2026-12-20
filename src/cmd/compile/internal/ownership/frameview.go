@@ -305,10 +305,18 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 		s := work[len(work)-1]
 		work = work[:len(work)-1]
 		p := s.at
-		if p == nil || seen[s] {
+		if p == nil {
 			continue
 		}
-		seen[s] = true
+		// Every reachable cycle passes through the entry or a join.
+		// Between them each point has one predecessor, so remembering
+		// states there cannot prevent another trip around a cycle.
+		if p == entry || len(p.pred) != 1 {
+			if seen[s] {
+				continue
+			}
+			seen[s] = true
+		}
 		// A tuple has several defining names at the same statement.
 		// Its only RHS is the checked call, evaluated in an initializer
 		// before any result becomes live.

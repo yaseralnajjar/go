@@ -11,6 +11,7 @@ import "cmd/compile/internal/ir"
 // elements from the front. A read requires the given length on every
 // path, but leaves the header unchanged.
 type sliceLengths struct {
+	origin   *ir.AssignStmt // start of a fresh local lifetime, if any
 	cuts     map[*flowPoint]ir.Node
 	advances map[*flowPoint]int64
 	reads    map[*flowPoint]int64
@@ -58,7 +59,12 @@ func (proof sliceLengths) minimum(f *forwardFlow, entry *flowPoint, s *ir.Name) 
 		switch n := f.stmt[p].(type) {
 		case *ir.AssignStmt:
 			if n.X == s {
-				if advances != nil {
+				if n == proof.origin {
+					length = 0
+					if mk, ok := n.Y.(*ir.MakeExpr); ok && mk.Op() == ir.OMAKESLICE {
+						length = max(0, bound(mk.Len, 0))
+					}
+				} else if advances != nil {
 					if advances[p] == 0 && !clampCapacity(n, s) {
 						return nil
 					}

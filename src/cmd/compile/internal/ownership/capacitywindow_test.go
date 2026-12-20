@@ -130,3 +130,74 @@ func main(){b:=[]byte("abc");x:=[]byte("abcde");s:=leaf.Copy(b,x);println(s)}`)
 		})
 	}
 }
+
+// Each conversion has a fresh header. Bounds on one must not carry over
+// to a shorter input or to a different conversion in the same invocation.
+func TestLocalCapacityWindow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", windowLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func check(s string){
+	b:=[]byte(s)
+	empty:=string(b[:0])
+	if empty!="" {println("unexpected")}
+	if len(b)<3{return}
+	prefix:=string(b[:2])
+	q:=b[1:3]
+	middle:=string(q)
+	n:=leaf.Sum(b[1:3])
+	for _,c:=range b[:2]{n+=int(c)}
+	b[1]='!'
+	println(prefix,middle,n)
+}
+func main(){
+	literal:=[]byte("xyz")
+	part:=string(literal[1:3])
+	println(part)
+	check("")
+	check("a")
+	check("abc")
+	check("012345")
+}`)
+	checkProfiles(t, dir, "yz\nab bc 392\n01 12 196\n")
+}
+
+func TestLocalCapacityWindowLoop(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func check(s string) {
+	for i:=0;i<3;i++ {
+		b:=[]byte(s)
+		if len(b)<2 {continue}
+		t:=string(b[:2])
+		b[0]++
+		println(t)
+	}
+}
+func main(){check("abc");check("a")}`)
+	checkProfiles(t, dir, "ab\nab\nab\n")
+}
+
+func TestLocalCapacityWindowReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"short", `if len(b)>=1 {t:=string(b[:2]);println(t)}`},
+		{"other", `x:=[]byte("abc");if len(x)>=2{t:=string(b[:2]);println(t)}`},
+		{"join", `if len(b)==0{return};if len(b)==2{println(1)};t:=string(b[:2]);println(t)`},
+		{"either", `if len(b)>=2||len(s)==0{t:=string(b[:2]);println(t)}`},
+		{"replaced", `if len(b)>=2 {b=b[:0];t:=string(b[:2]);println(t)}`},
+		{"multiple", `if len(b)>=2 {x:=string(b[:2]);y:=string(b[:3]);println(x,y)}`},
+		{"alias", `if len(b)>=2 {q:=b[:2];println(cap(q))}`},
+		{"borrower", `if len(b)>=2 {println(space(b[:2]))}`},
+		{"range", `if len(b)>0 {for _,c:=range b[:2]{println(c)}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func space(p []byte)int{return cap(p)}
+func run(s string){b:=[]byte(s);`+tc.body+`}
+func main(){run("abc")}`)
+			rejectProfilesWith(t, dir, "cannot observe a capacity")
+		})
+	}
+}

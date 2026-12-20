@@ -331,3 +331,55 @@ func FuzzVisibleBytes(f *testing.F) {
 		}
 	})
 }
+
+// A length fact about an old header cannot cross a fresh definition.
+// Compare against the shortest new slice that reaches the read. Even
+// when make reserves a larger capacity, only its length counts.
+func FuzzLocalWindowLength(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("window.local", "local")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	s := ir.NewNameAt(pos, pkg.Lookup("s"), buf)
+	size := ir.NewNameAt(pos, pkg.Lookup("size"), types.Types[types.TINT])
+	for mode := range 8 {
+		f.Add(byte(8), byte(2), byte(3), byte(mode))
+		f.Add(byte(1), byte(2), byte(2), byte(mode))
+	}
+	f.Fuzz(func(t *testing.T, prior, minimum, width, mode byte) {
+		g := newForwardGraph()
+		start, def, test, read, end := new(flowPoint), new(flowPoint), new(flowPoint), new(flowPoint), new(flowPoint)
+		guard := func(p *flowPoint, n byte, yes, no *flowPoint) {
+			count := ir.NewUnaryExpr(pos, ir.OLEN, s)
+			count.SetType(types.Types[types.TINT])
+			cmp := ir.NewBinaryExpr(pos, ir.OGE, count, ir.NewInt(pos, int64(n)))
+			g.condition(p, cmp, yes, no)
+		}
+		guard(start, prior, def, end)
+		var length ir.Node = size
+		shortest := byte(0)
+		if mode&1 != 0 {
+			shortest = minimum
+			length = ir.NewInt(pos, int64(shortest))
+		}
+		mk := ir.NewMakeExpr(pos, ir.OMAKESLICE, length, ir.NewInt(pos, 256))
+		mk.SetType(buf)
+		as := ir.NewAssignStmt(pos, s, mk)
+		as.Def = true
+		g.forward.stmt[def] = as
+		g.edge(def, test)
+		if mode&2 != 0 {
+			guard(test, minimum, read, end)
+			shortest = minimum
+		} else {
+			g.edge(test, read)
+		}
+		if mode&4 != 0 {
+			g.edge(read, start)
+		}
+		proof := sliceLengths{origin: as, advances: make(map[*flowPoint]int64), reads: map[*flowPoint]int64{read: int64(width)}}
+		if (proof.minimum(g.forward, start, s) != nil) != (width <= shortest) {
+			t.Fatalf("prior=%d minimum=%d width=%d mode=%d: shortest=%d", prior, minimum, width, mode, shortest)
+		}
+	})
+}

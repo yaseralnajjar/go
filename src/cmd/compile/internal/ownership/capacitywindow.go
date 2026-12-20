@@ -96,11 +96,14 @@ func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.Slice
 	default:
 		return false
 	}
-	if withinLength(v) {
-		return true
-	}
+	return withinLength(v) || w.record(v)
+}
+
+// record defers a constant high bound to the length proof at the use.
+// Even an in-bounds slice can reach spare capacity.
+func (w *capacityWindows) record(v *ir.SliceExpr) bool {
 	hi := bound(v.High, -1)
-	if v.Op() != ir.OSLICE || v.Max != nil || hi < 0 {
+	if v.Op() != ir.OSLICE || v.Max != nil || hi < 0 || len(v.Init()) != 0 {
 		return false
 	}
 	if w.reads == nil {
@@ -148,17 +151,43 @@ func (w capacityWindows) valid(fn *ir.Func, p *ir.Name) bool {
 		return true
 	}
 	g, entry := joinedGraph(fn, nil, nil)
-	if !g.valid {
-		return false
+	return g.valid && w.prove(g.forward, entry, p, nil)
+}
+
+// Local conversions can share the graph and the reassignment check.
+// A guard on a copied header says nothing about its source. Check the
+// exact header at the use and leave capacity propagation to the caller.
+func (f *capacityFlow) checkWindows(fn *ir.Func, windows map[*ir.Name]*capacityWindows) {
+	if len(windows) == 0 {
+		return
 	}
-	proof := sliceLengths{reads: make(map[*flowPoint]int64), advances: make(map[*flowPoint]int64)}
+	var writes ir.ReassignOracle
+	writes.Init(fn)
+	g, entry := joinedGraph(fn, nil, nil)
+	for p, w := range windows {
+		def, ok := p.Defn.(*ir.AssignStmt)
+		if !ok || !def.Def || def.X != p || p.Class != ir.PAUTO || p.Curfn != fn || p.IsClosureVar() ||
+			writes.Reassigned(p) || !g.valid || !w.prove(g.forward, entry, p, def) {
+			f.mark(p, capacityUse{observed: true})
+		}
+	}
+}
+
+// A parameter may advance through a series of checked suffixes. A local
+// starts a fresh lifetime whenever control returns to its declaration.
+func (w capacityWindows) prove(f *forwardFlow, entry *flowPoint, p *ir.Name, origin *ir.AssignStmt) bool {
+	proof := sliceLengths{origin: origin, reads: make(map[*flowPoint]int64), advances: make(map[*flowPoint]int64)}
 	seen := make(map[*ir.SliceExpr]bool)
-	for point, stmt := range g.forward.stmt {
+	for point, stmt := range f.stmt {
 		switch s := stmt.(type) {
 		case *ir.AssignStmt:
 			if s.X == p {
 				proof.advances[point] = advanceBy(s, p)
 			}
+		case *ir.RangeStmt:
+			// Only the range expression is evaluated on entry. The
+			// body may have its own guards and new declarations.
+			stmt = s.X
 		case *ir.AssignOpStmt, *ir.ReturnStmt, *ir.CallExpr:
 		default:
 			continue
@@ -172,7 +201,7 @@ func (w capacityWindows) valid(fn *ir.Func, p *ir.Name) bool {
 			}
 		})
 	}
-	return len(seen) == len(w.reads) && proof.minimum(g.forward, entry, p) != nil
+	return len(seen) == len(w.reads) && proof.minimum(f, entry, p) != nil
 }
 
 // An advance invalidates the source checker's local extent. Once all

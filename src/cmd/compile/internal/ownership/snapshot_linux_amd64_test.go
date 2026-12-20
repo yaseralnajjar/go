@@ -579,30 +579,36 @@ func main(){
 // Use a dynamic length beyond the byte buffer pool. The original and
 // the returned snapshot must have distinct, observable lifetimes.
 func TestCapacityWindowRelease(t *testing.T) {
-	for _, tc := range []struct{ name, expr, exit string }{
-		{"local", "string(p[1:len(p)-1])", `println("pass")`},
-		{"imported", "leaf.Middle(p)", `println("pass")`},
-		{"panic", "leaf.Middle(p)", `panic(1)`},
+	for _, tc := range []struct {
+		name, expr, minimum string
+		panics              bool
+	}{
+		{"local", "string(p[1:len(p)-1])", "3", false},
+		{"imported", "leaf.Middle(p)", "3", false},
+		{"panic", "leaf.Middle(p)", "3", true},
+		{"constant", "string(p[1:65536])", "65536", false},
+		{"constant panic", "string(p[:65535])", "65535", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "leaf/windows.go", snapshotWindows)
-			preamble, imports := "", ""
-			if tc.name != "local" {
+			preamble, imports, exit := "", "", `println("pass")`
+			if strings.HasPrefix(tc.expr, "leaf.") {
+				write(t, dir, "leaf/windows.go", snapshotWindows)
 				imports = `import "example.org/check/leaf"`
 			}
-			if tc.name == "panic" {
+			if tc.panics {
 				preamble = `defer func(){if recover()!=nil{println("pass")}}()`
+				exit = "panic(1)"
 			}
 			write(t, dir, "main.go", `package main
 `+imports+`
 func run(input string) {
 	`+preamble+`
 	p:=[]byte(input)
-	if len(p)<3{return}
+	if len(p)<`+tc.minimum+`{return}
 	s:=`+tc.expr+`
 	p[1]='x'
-	if len(s)==65535 && s[0]=='a' && p[1]=='x'{`+tc.exit+`}
+	if len(s)==65535 && s[0]=='a' && p[1]=='x'{`+exit+`}
 }
 func main(){run("`+strings.Repeat("a", 65537)+`")}`)
 			compareOutputs(t, dir, "pass\n")

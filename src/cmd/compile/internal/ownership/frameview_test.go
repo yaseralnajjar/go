@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"fmt"
 	"testing"
 
 	"cmd/compile/internal/ir"
@@ -159,6 +160,8 @@ func TestFrameViewAudit(t *testing.T) {
 func FuzzViewGenerations(f *testing.F) {
 	initReleaseTestTypes()
 	slice := types.NewSlice(types.Types[types.TUINT8])
+	// The only incoming edge to the entry is the loop backedge.
+	f.Add(true, []byte{1, 1, 255, 2, 2, 255, 4, 0, 255}, uint64(0))
 	f.Add(false, []byte{1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4}, uint64(0))
 	f.Add(true, []byte{1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4}, uint64(0))
 	f.Add(false, []byte{1, 1, 1, 2, 2, 2, 4, 3, 3, 3, 0, 2}, uint64(1<<3))
@@ -383,6 +386,42 @@ func TestConvertedViewBinding(t *testing.T) {
 				}
 			} else if dst != nil || root != nil {
 				t.Fatal("invalid converted view")
+			}
+		})
+	}
+}
+
+// Measure the lifetime walk separately from building the graph. Each
+// diamond reads the same view on either path before the next join.
+func BenchmarkViewFlow(b *testing.B) {
+	initReleaseTestTypes()
+	slice := types.NewSlice(types.Types[types.TUINT8])
+	owner, v := new(ir.Name), new(ir.Name)
+	owner.SetType(slice)
+	v.SetType(slice)
+	binding := viewBinding{owner, v, owner}
+	var a fixedAudit
+	for _, size := range []int{16, 128, 1024} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			g := newForwardGraph()
+			g.uses[v] = nil
+			entry := &flowPoint{def: v}
+			prev := entry
+			for range size {
+				join := new(flowPoint)
+				for range 2 {
+					read := new(flowPoint)
+					g.access(read, flowAccess{loan: whole(v)})
+					g.edge(prev, read)
+					g.edge(read, join)
+				}
+				prev = join
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if !a.validViewFlow(g.forward, entry, v, binding) {
+					b.Fatal("lost live view at a join")
+				}
 			}
 		})
 	}
