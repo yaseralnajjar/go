@@ -22,6 +22,89 @@ func SourcePragmas(fn *ir.Func) ir.PragmaFlag {
 	return fn.Pragma
 }
 
+// A local header may be assigned from different owners on different
+// paths. Keep all the sources, including assignments on loop backedges.
+// This proof concerns observable capacity, independently of which loans
+// the lifetime analysis can establish.
+type capacityFlow struct {
+	sources map[*ir.Name][]*ir.Name
+	uses    map[*ir.Name]capacityUse
+	work    []*ir.Name
+}
+
+type capacityUse struct {
+	observed bool
+	borrower ir.Node // a call or closure that may affect stack placement
+}
+
+// capacitySource follows operations that preserve a dependency on the
+// original capacity. A full slice capped at len breaks the dependency.
+func capacitySource(n ir.Node) *ir.Name {
+	for {
+		switch v := n.(type) {
+		case *ir.Name:
+			return v
+		case *ir.SliceExpr:
+			if cappedAtLength(v) {
+				return nil
+			}
+			n = v.X
+		case *ir.ConvExpr:
+			if v.Op() != ir.OCONVNOP || !v.X.Type().IsSlice() {
+				return nil
+			}
+			n = v.X
+		case *ir.CallExpr:
+			return viewSource(v)
+		default:
+			return nil
+		}
+	}
+}
+
+func (f *capacityFlow) assign(dst, src ir.Node) {
+	x, ok := dst.(*ir.Name)
+	if !ok || ir.IsBlank(x) || x.Type() == nil || !x.Type().IsSlice() {
+		return
+	}
+	if y := capacitySource(src); y != nil && y != x {
+		if f.sources == nil {
+			f.sources = make(map[*ir.Name][]*ir.Name)
+		}
+		f.sources[x] = append(f.sources[x], y)
+	}
+}
+
+// Each name can gain two facts. Propagate them separately since an
+// inlinable borrower and a capacity read can occur on different paths.
+func (f *capacityFlow) mark(x *ir.Name, use capacityUse) {
+	if x == nil {
+		return
+	}
+	old := f.uses[x]
+	use.observed = use.observed || old.observed
+	if old.borrower != nil {
+		use.borrower = old.borrower
+	}
+	if use != old {
+		if f.uses == nil {
+			f.uses = make(map[*ir.Name]capacityUse)
+		}
+		f.uses[x] = use
+		f.work = append(f.work, x)
+	}
+}
+
+func (f *capacityFlow) propagate() {
+	for len(f.work) != 0 {
+		x := f.work[len(f.work)-1]
+		f.work = f.work[:len(f.work)-1]
+		for _, y := range f.sources[x] {
+			f.mark(y, f.uses[x])
+		}
+	}
+}
+
 // Ordinary append can use its full small buffer once per stack frame.
 // Inlining an owner into a loop shares that one use between iterations.
 // A checked call keeps its own frame, so its cap can agree on the first
@@ -33,54 +116,28 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 	var candidates []*ir.CallExpr
 	prefix := make(map[*ir.SliceExpr]bool)
 	shortens := make(map[*ir.Name]bool)
-	exposed := make(map[*ir.Name]bool)
+	var flow capacityFlow
 	// Even without cap, a write after append can reveal whether
 	// the old and new headers still refer to the same array.
 	for arg, b := range typecheck.Target.OwnershipSliceSaves[fn] {
 		if !arg.AutoTemp() {
-			exposed[b.Owner] = true
-		}
-	}
-	borrower := make(map[*ir.Name]ir.Node)
-	expose := func(n ir.Node, call ir.Node, observes bool) {
-		for {
-			switch x := n.(type) {
-			case *ir.SliceExpr:
-				if cappedAtLength(x) {
-					return
-				}
-				n = x.X
-			case *ir.ConvExpr:
-				n = x.X
-			case *ir.Name:
-				if observes {
-					exposed[x] = true
-				}
-				if call != nil {
-					borrower[x] = call
-				}
-				// A view exposes the capacity policy of its source.
-				if def, ok := x.Defn.(*ir.AssignStmt); ok && def.Def && def.X == x && def.Y != nil && x.Type().IsSlice() {
-					switch rhs := def.Y.(type) {
-					case *ir.Name, *ir.SliceExpr:
-						n = rhs
-						continue
-					case *ir.CallExpr:
-						if source := viewSource(rhs); source != nil {
-							n = source
-							continue
-						}
-					}
-				}
-				return
-			default:
-				return
-			}
+			flow.mark(b.Owner, capacityUse{observed: true})
 		}
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		switch x := n.(type) {
+		case *ir.AssignListStmt:
+			if x.Op() == ir.OAS2 && len(x.Lhs) == len(x.Rhs) {
+				for i, dst := range x.Lhs {
+					flow.assign(dst, x.Rhs[i])
+				}
+			} else if x.Op() == ir.OAS2FUNC && len(x.Rhs) == 1 {
+				for _, dst := range x.Lhs {
+					flow.assign(dst, x.Rhs[0])
+				}
+			}
 		case *ir.AssignStmt:
+			flow.assign(x.X, x.Y)
 			// A proved self-truncation observes length alone. It may
 			// leave even a previously nonempty slice empty on reentry.
 			if p := prefixTarget(x); p != nil && !x.Def {
@@ -96,19 +153,19 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 		case *ir.ClosureExpr:
 			for _, v := range x.Func.ClosureVars {
 				if v.Type().IsSlice() {
-					expose(v.Outer, x, true)
+					flow.mark(v.Outer, capacityUse{observed: true, borrower: x})
 				}
 			}
 		case *ir.UnaryExpr:
 			if x.Op() == ir.OCAP && x.X.Type().IsSlice() && typecheck.Target.OwnershipStorageCaps[x] != x.X {
-				expose(x.X, nil, true)
+				flow.mark(capacitySource(x.X), capacityUse{observed: true})
 			}
 		case *ir.SliceExpr:
 			// The implicit high bound in s[lo:] is len(s). Any later
 			// operation that observes the capacity of that view follows
-			// the projection back to its owner through expose.
+			// the projection back to its owner through capacitySource.
 			if !prefix[x] && (x.High != nil || x.Max != nil) && !cappedAtLength(x) {
-				expose(x.X, nil, true)
+				flow.mark(capacitySource(x.X), capacityUse{observed: true})
 			}
 		case *ir.CallExpr:
 			if x.Op() == ir.OCALLFUNC && x.Fun.Op() == ir.ONAME && ir.IsOwnershipSliceMutator(x.Fun.Sym()) {
@@ -125,7 +182,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 						// Even a length-only borrower can change stack
 						// placement if another use observes capacity.
 						observes := !cloneCallee(x) && !checked.elementsOnly(staticTarget(x), i)
-						expose(arg, call, observes)
+						flow.mark(capacitySource(arg), capacityUse{observed: observes, borrower: call})
 					}
 				}
 			} else if x.Op() == ir.OAPPEND && !x.IsDDD && typecheck.Target.OwnershipAppends[x] != nil {
@@ -133,11 +190,12 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 			}
 		}
 	})
+	flow.propagate()
 	// Moving an append from a helper to its caller can change the
 	// ordinary compiler's choice of stack buffer, even without inlining.
 	if privateCap != nil {
 		for _, p := range fn.Dcl {
-			if privateCap[p] && exposed[p] {
+			if privateCap[p] && flow.uses[p].observed {
 				reject(p, "cannot observe a capacity affected by slice lowering")
 			}
 		}
@@ -145,15 +203,15 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 	}
 	for _, a := range candidates {
 		p := a.Args[0].(*ir.Name)
-		if !exposed[p] || typecheck.Target.OwnershipHeapGrowth[a] || !canUseAppendBuffer(a, shortens[p]) {
+		if !flow.uses[p].observed || typecheck.Target.OwnershipHeapGrowth[a] || !canUseAppendBuffer(a, shortens[p]) {
 			continue
 		}
-		if call := borrower[p]; call != nil {
+		if call := flow.uses[p].borrower; call != nil {
 			base.ErrorfAt(call.Pos(), 0, "ownership: slice capacity depends on inlining this borrow (use -l or a //go:noinline borrower)")
 		} else if !stableFrame {
 			base.ErrorfAt(a.Pos(), 0, "ownership: slice capacity may change if %v is inlined into a loop (use -l or //go:noinline)", fn.Sym())
 		}
-		delete(exposed, p)
+		delete(flow.uses, p)
 	}
 }
 

@@ -121,3 +121,36 @@ type record struct{p []byte}
 func main(){b:=[]byte("abc");r:=record{b};if len(r.p)==3{println("ok")}}`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestStringBytesSelectedHeader(t *testing.T) {
+	const program = `package main
+func space(s []byte)int{return cap(s)}
+func choose(text string,flag bool){
+	a:=[]byte(text)
+	b:=[]byte(text)
+	`
+	const main = `
+}
+func main(){choose("abc",true);choose("abc",false)}`
+	for _, tc := range []struct{ name, body string }{
+		{"branch", `var p []byte;if flag{p=a}else{p=b};println(cap(p))`},
+		{"call", `var p []byte;if flag{p=a}else{p=b};println(space(p))`},
+		{"reassignment", `p:=a;if flag{p=b};println(cap(p))`},
+		{"mutated", `var p []byte;if flag{p=a}else{p=b};if len(p)>0{p[0]++};println(cap(p))`},
+		{"suffix", `var p []byte;if flag{p=a}else{p=b};q:=p[1:];println(cap(q))`},
+		{"reslice", `var p []byte;if flag{p=a}else{p=b};println(len(p[:4]))`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", program+tc.body+main)
+			rejectProfilesWith(t, dir, "cannot observe a capacity")
+		})
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", program+`
+	var p []byte
+	if flag{p=a}else{p=b}
+	if len(p)>0{p[0]++;println(len(p),p[0])}
+`+main)
+	checkProfiles(t, dir, "3 98\n3 98\n")
+}

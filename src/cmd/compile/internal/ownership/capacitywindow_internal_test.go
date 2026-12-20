@@ -191,3 +191,69 @@ func FuzzLengthEdges(f *testing.F) {
 		}
 	})
 }
+
+// Compare worklist propagation with the transitive closure of a small
+// header graph. Repeated assignments, cycles and independent sources of
+// the two facts must give the same answer in either traversal order.
+func FuzzCapacityFlow(f *testing.F) {
+	initReleaseTestTypes()
+	pkg := types.NewPkg("capacity.flow", "flow")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	var names [8]*ir.Name
+	for i := range names {
+		names[i] = ir.NewNameAt(src.NoXPos, pkg.Lookup(string(rune('a'+i))), buf)
+	}
+	f.Add([]byte{1, 10, 16, 19, 28, 37, 46, 55}, byte(1), byte(2))
+	f.Add([]byte{1, 2, 11, 19, 28, 29, 37, 46, 55}, byte(3), byte(0x80))
+	f.Add([]byte(nil), byte(0), byte(0))
+	f.Fuzz(func(t *testing.T, edges []byte, reads, calls byte) {
+		if len(edges) > 64 {
+			return
+		}
+		var reach [8]byte
+		for i := range names {
+			reach[i] = 1 << i
+		}
+		for _, edge := range edges {
+			reach[edge>>3&7] |= 1 << (edge & 7)
+		}
+		for k := range names {
+			for i := range names {
+				if reach[i]&(1<<k) != 0 {
+					reach[i] |= reach[k]
+				}
+			}
+		}
+		for _, reverse := range []bool{false, true} {
+			var flow capacityFlow
+			for i, n := range names {
+				if reads&(1<<i) != 0 {
+					flow.mark(n, capacityUse{observed: true})
+				}
+				if calls&(1<<i) != 0 {
+					flow.mark(n, capacityUse{borrower: n})
+				}
+			}
+			for j := range edges {
+				if reverse {
+					j = len(edges) - 1 - j
+				}
+				e := edges[j]
+				flow.assign(names[e>>3&7], names[e&7])
+			}
+			flow.propagate()
+			for i, n := range names {
+				var from byte
+				for j, set := range reach {
+					if set&(1<<i) != 0 {
+						from |= 1 << j
+					}
+				}
+				got := flow.uses[n]
+				if got.observed != (reads&from != 0) || (got.borrower != nil) != (calls&from != 0) {
+					t.Fatalf("header %d, reachable from %08b, reads %08b, calls %08b, got %+v", i, from, reads, calls, got)
+				}
+			}
+		}
+	})
+}
