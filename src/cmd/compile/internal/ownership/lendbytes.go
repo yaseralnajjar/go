@@ -15,15 +15,22 @@ func stringBytes(conv *ir.ConvExpr) bool {
 	return conv.Op() == ir.OSTR2BYTES || conv.Op() == ir.OSTR2BYTESTMP
 }
 
+// A string conversion with no hidden work can expose its operand to
+// a synchronous reader. A named slice must still have byte elements.
+func byteConversion(conv *ir.ConvExpr) bool {
+	return stringBytes(conv) && len(conv.Init()) == 0 && !conv.NonNil() &&
+		conv.TypeWord == nil && conv.SrcRType == nil && conv.ElemRType == nil && conv.ElemElemRType == nil &&
+		conv.Type().IsSlice() && types.Identical(conv.Type().Elem(), types.Types[types.TUINT8]) &&
+		conv.X.Type().IsString() && len(conv.X.Init()) == 0
+}
+
 // A string's bytes can serve as the only argument to an immediate
 // reader. With no other arguments there is no sibling evaluation or
 // second projection through which the callee could observe aliasing.
 func immediateBytes(fn *ir.Func, call *ir.CallExpr, conv *ir.ConvExpr) bool {
 	if directTarget(call) == nil || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil ||
 		len(call.KeepAlive) != 0 || len(call.Init()) != 0 || len(call.Args) != 1 || call.Args[0] != conv ||
-		!stringBytes(conv) || len(conv.Init()) != 0 || conv.NonNil() || conv.TypeWord != nil || conv.SrcRType != nil || conv.ElemRType != nil ||
-		!conv.Type().IsSlice() ||
-		!types.Identical(conv.Type().Elem(), types.Types[types.TUINT8]) || !conv.X.Type().IsString() || len(conv.X.Init()) != 0 {
+		!byteConversion(conv) {
 		return false
 	}
 	if x, ok := conv.X.(*ir.Name); ok {

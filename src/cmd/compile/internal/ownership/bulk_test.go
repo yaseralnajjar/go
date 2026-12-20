@@ -106,3 +106,30 @@ func main(){`
 		})
 	}
 }
+
+// The converted header is invisible to these two builtins. The input
+// expression must still run once, in order, even for an empty copy.
+func TestBulkStringBytes(t *testing.T) {
+	for _, tc := range []struct{ name, decl, body, want string }{
+		{"named", "", `type text string;type data []byte;var b data;s:=text("abc");b=append(b,data(s)...);n:=copy(b,data("123"));if len(b)==3{println(n,b[1])}`, "3 50"},
+		{"empty", "", `p:=append([]byte(nil),[]byte("")...);q:=append([]byte{},[]byte("")...);println(p==nil,q==nil)`, "true false"},
+		{"snapshot", `import "strings"`, `s:=strings.Repeat("abc",40);var b []byte;b=append(b,[]byte(s)...);if len(s)<1{return};n:=copy(b,[]byte(s[1:]));if len(b)==120{println(n,b[0],len(b),s[0])}`, "119 98 120 97"},
+		{"order", `func low()int{println("low");return 1}
+func text()string{println("text");return "abc"}`, `var a [4]byte;n:=copy(a[low()&1:],[]byte(text()));println(n,a[1]);var b []byte;m:=copy(b,[]byte(text()));b=append(b,[]byte(text())...);println(m,len(b))`, "low\ntext\n3 97\ntext\ntext\n0 3"},
+		{"retain", "", `var b []byte;b=append(b,[]byte("abc")...);p:=b;b=append(b,[]byte("0123456789")...);b[0]=65;println(string(p))`, "abc"},
+		{"recovery", `func run(s string,i int){
+ defer func(){if recover()!=nil{println("panic")}}()
+ var b []byte
+ b=append(b,[]byte(s[i:])...)
+ println(string(b))
+}`, `run("abc",1);run("abc",4)`, "bc\npanic"},
+		{"writer", `import ("bytes";"io")
+func send(w io.Writer,p []byte)(int,error){return w.Write(p)}`, `var b bytes.Buffer;n,e:=send(&b,[]byte("a\x00\xff"));v:=b.String();if v=="a\x00\xff"{println(n,e==nil)}`, "3 true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.decl+"\nfunc main(){"+tc.body+"}")
+			checkProfiles(t, dir, tc.want+"\n")
+		})
+	}
+}

@@ -117,3 +117,32 @@ func TestByteComparisonProof(t *testing.T) {
 		})
 	}
 }
+
+func TestBulkOperand(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	text := ir.NewString(pos, "x")
+	for _, tc := range []struct {
+		name  string
+		alter func(*ir.ConvExpr)
+	}{
+		{"plain", nil},
+		{"initializer", func(x *ir.ConvExpr) { x.SetInit(ir.Nodes{ir.NewBlockStmt(pos, nil)}) }},
+		{"type operand", func(x *ir.ConvExpr) { x.TypeWord = text }},
+		{"element operand", func(x *ir.ConvExpr) { x.ElemElemRType = text }},
+		{"different element", func(x *ir.ConvExpr) { x.SetType(types.NewSlice(types.Types[types.TINT8])) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := ir.NewConvExpr(pos, ir.OSTR2BYTES, buf, text)
+			var want ir.Node = text
+			if tc.alter != nil {
+				tc.alter(x)
+				want = x
+			}
+			if bulkOperand(x) != want {
+				t.Fatal("incorrect source for byte copy")
+			}
+		})
+	}
+}

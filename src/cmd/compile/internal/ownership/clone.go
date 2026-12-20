@@ -199,6 +199,29 @@ func lowerLocalClones(fn *ir.Func, privateCaps map[*ir.Name]bool) {
 		return append(result, list[start:]...)
 	}
 	ir.Visit(fn, func(n ir.Node) {
+		// A byte conversion consumed by copy or spread append has
+		// no observable slice header. Expose the original operand to
+		// lifetime and panic analysis before either records its uses.
+		switch v := n.(type) {
+		case *ir.BinaryExpr:
+			if v.Op() == ir.OCOPY {
+				v.Y = bulkOperand(v.Y)
+			}
+		case *ir.CallExpr:
+			if v.Op() == ir.OAPPEND && v.IsDDD && len(v.Args) == 2 {
+				v.Args[1] = bulkOperand(v.Args[1])
+			}
+		}
 		statementLists(n, func(body *ir.Nodes) { *body = expand(*body) })
 	})
+}
+
+// The string forms of both operations read the same bytes once,
+// including when the destination has length zero. No loan of the
+// source can escape in the result.
+func bulkOperand(src ir.Node) ir.Node {
+	if conv, ok := src.(*ir.ConvExpr); ok && byteConversion(conv) {
+		return conv.X
+	}
+	return src
 }

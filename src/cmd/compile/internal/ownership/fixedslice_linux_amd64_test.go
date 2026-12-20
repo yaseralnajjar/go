@@ -415,11 +415,12 @@ func main() {
 
 func TestBulkReleasePaths(t *testing.T) {
 	for _, tc := range []struct {
-		name, decl, events string
-		sizes              []int
+		name, decl, source, events string
+		sizes                      []int
 	}{
-		{"string first", "s:=x+x; a:=buf()", "1 2 -2 -1 write", []int{16386, 8193}},
-		{"slice first", "a:=buf();s:=x+x", "1 2 -2 -1 write", []int{8193, 16386}},
+		{"string first", "s:=x+x; a:=buf()", "s", "1 2 -2 -1 write", []int{16386, 8193}},
+		{"slice first", "a:=buf();s:=x+x", "s", "1 2 -2 -1 write", []int{8193, 16386}},
+		{"converted source", "s:=x+x; a:=buf()", "[]byte(s)", "1 2 -2 -1 write", []int{16386, 8193}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -427,7 +428,7 @@ func TestBulkReleasePaths(t *testing.T) {
 func buf()[]byte{return make([]byte,8193)}
 func fill(x string)bool{
 	`+tc.decl+`
-	if len(a)<8193||copy(a,s)!=8193||a[8192]!='a'{return false}
+	if len(a)<8193||copy(a,`+tc.source+`)!=8193||a[8192]!='a'{return false}
 	clear(a)
 	return a[8192]==0
 }

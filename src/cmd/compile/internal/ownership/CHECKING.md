@@ -1826,6 +1826,8 @@ Rust's [drop elaboration](https://github.com/rust-lang/rust/blob/26ea3e3a208cb50
 
 The [independent verifier](slicesave.go) follows each saved slot through the lowered branches and loops. It verifies that the copy and clear cannot be split by a control transfer. It follows projections and rejects a read through a sibling or descendant after release. [Mutation tests](slicesave_test.go) exercise this check without running the source checker. [Mapping traces](framesave_linux_amd64_test.go) and [cancellation tests](worker_slice_linux_amd64_test.go) check release order on actual exits.
 
+In `copy(dst, []byte(s))` and `append(dst, []byte(s)...)` only the bytes are observable. The [compiler](clone.go) uses the string form of the builtin before checking lifetimes and panic paths. The string expression still runs once in argument order. A conversion used as a destination or stored for later access needs a separate proof.
+
 A conversion such as `b := []byte(s)` can reserve more space than a fresh slice of the same length. A view can reveal the difference through a write after append. A checked append helper can also change the capacity policy by moving growth to its caller. The [growth check](slice.go) rejects a retained alias across either transformation. A reader that finishes before growth remains eligible. [Differential tests](testdata/guards/defergrowth_test.go) compare nil slices, literals and constant-size allocations against the ordinary compiler under five combinations of flags.
 
 ### Binding a view on each iteration
