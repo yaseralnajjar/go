@@ -878,6 +878,50 @@ func (g *flowGraph) invalidatesView(view, root *ir.Name) bool {
 	return false
 }
 
+// directWrites visits names assigned by n itself. It does not follow
+// pointers, descend into operands or count writes to fields and elements.
+func directWrites(n ir.Node, visit func(*ir.Name)) {
+	target := func(x ir.Node) {
+		if name, ok := x.(*ir.Name); ok {
+			visit(name)
+		}
+	}
+	switch v := n.(type) {
+	case *ir.AssignStmt:
+		target(v.X)
+	case *ir.AssignListStmt:
+		for _, x := range v.Lhs {
+			target(x)
+		}
+	case *ir.AssignOpStmt:
+		target(v.X)
+	case *ir.RangeStmt:
+		target(v.Key)
+		target(v.Value)
+	}
+}
+
+// A snapshot or string list and its views retain their original headers.
+// Once a result has been saved for transfer, its slot is also immutable.
+// Select communications share the dispatch point in the forward graph,
+// so check every possible receive destination there.
+func overwritesHeader(stmt ir.Node, roots map[*ir.Name]*ir.Name, result *ir.Name) bool {
+	changed := false
+	check := func(x *ir.Name) {
+		if x == result || roots[x] != nil && x.Defn != stmt {
+			changed = true
+		}
+	}
+	if sel, ok := stmt.(*ir.SelectStmt); ok {
+		for _, c := range sel.Cases {
+			directWrites(c.Comm, check)
+		}
+	} else {
+		directWrites(stmt, check)
+	}
+	return changed
+}
+
 // Each reachable point has one incoming set of cleanup obligations. A
 // join, including a backedge, must agree exactly. No outstanding obligation
 // may reach a return, panic or fallthrough. The zero value denotes empty.

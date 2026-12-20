@@ -30,6 +30,9 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 	// header copies may also be used for a transfer.
 	roots := make(map[*ir.Name]*ir.Name)
 	for x := range defs {
+		if x.Defn != defs[x] {
+			return "inconsistent snapshot declaration"
+		}
 		g.uses[x] = nil
 		root := x
 		for steps := 0; ; steps++ {
@@ -92,18 +95,12 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 				}
 			}
 		}
+		if overwritesHeader(f.stmt[p], roots, s.result) {
+			return "overwritten snapshot or result"
+		}
 		switch n := f.stmt[p].(type) {
-		case *ir.AssignListStmt:
-			for _, dst := range n.Lhs {
-				if x, ok := dst.(*ir.Name); ok && defs[x] != nil && defs[x] != n {
-					return "reassigned snapshot"
-				}
-			}
 		case *ir.AssignStmt:
 			x, _ := n.X.(*ir.Name)
-			if x != nil && x == s.result {
-				return "overwritten result"
-			}
 			if defs[x] != nil {
 				if defs[x] != n || p.def != x {
 					return "unexpected assignment"

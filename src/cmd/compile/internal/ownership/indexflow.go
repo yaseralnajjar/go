@@ -52,28 +52,7 @@ func (f *indexFlow) record(n ir.Node, p *flowPoint, stmt ir.Node) {
 }
 
 func (f *indexFlow) blockWrites(n ir.Node) {
-	indexWrites(n, func(x *ir.Name) { f.blocked[x] = true })
-}
-
-func indexWrites(n ir.Node, visit func(*ir.Name)) {
-	block := func(x ir.Node) {
-		if name, ok := x.(*ir.Name); ok {
-			visit(name)
-		}
-	}
-	switch v := n.(type) {
-	case *ir.AssignStmt:
-		block(v.X)
-	case *ir.AssignListStmt:
-		for _, x := range v.Lhs {
-			block(x)
-		}
-	case *ir.AssignOpStmt:
-		block(v.X)
-	case *ir.RangeStmt:
-		block(v.Key)
-		block(v.Value)
-	}
+	directWrites(n, func(x *ir.Name) { f.blocked[x] = true })
 }
 
 func boundLocalIndices(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, endpoints map[*ir.SliceExpr]*flowPoint) {
@@ -131,7 +110,7 @@ func (flow *forwardFlow) indexPositions(entry *flowPoint) indexPositions {
 			if len(next) != 1 || len(next[0].pred) != 1 || next[0] == entry {
 				return
 			}
-			indexWrites(flow.stmt[p], func(x *ir.Name) {
+			directWrites(flow.stmt[p], func(x *ir.Name) {
 				if x.Type() == nil || !x.Type().IsInteger() {
 					return
 				}

@@ -73,12 +73,12 @@ func verifyListResults(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt) string {
 				}
 			}
 		}
+		if overwritesHeader(f.stmt[p], roots, s.result) {
+			return "overwritten list or result"
+		}
 		switch n := f.stmt[p].(type) {
 		case *ir.AssignStmt:
 			dst, _ := n.X.(*ir.Name)
-			if dst != nil && dst == s.result {
-				return "overwritten list result"
-			}
 			if defs[dst] != nil {
 				if _, seen := parent[dst]; seen || defs[dst] != n || p.def != dst || s.moved != nil {
 					return "invalid list definition"

@@ -25,7 +25,7 @@ func FuzzListResultAudit(f *testing.F) {
 	alloc := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipMakeSlice"), sig)
 	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFreeList"), sig)
 	defs := make(map[*ir.Name]*ir.AssignStmt)
-	var ops [2][6]ir.Node
+	var ops [2][8]ir.Node
 	for i, name := range []string{"a", "b"} {
 		local := func(name string) *ir.Name {
 			x := ir.NewNameAt(pos, pkg.Lookup(name), list)
@@ -47,19 +47,25 @@ func FuzzListResultAudit(f *testing.F) {
 		alias := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{y})
 		drop := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{x})
 		optional := func(stmt ir.Node) ir.Node { return ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{stmt}, nil) }
-		ops[i] = [6]ir.Node{ir.NewBlockStmt(pos, ir.Nodes{as, view}), read, alias, drop, optional(alias), optional(drop)}
+		replace := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{x, ir.BlankNode}, ir.Nodes{ir.NewNilExpr(pos, list), ir.NewInt(pos, 0)})
+		ops[i] = [8]ir.Node{
+			ir.NewBlockStmt(pos, ir.Nodes{as, view}), read, alias, drop, optional(alias), optional(drop),
+			replace, optional(ir.NewAssignStmt(pos, y, ir.NewNilExpr(pos, list))),
+		}
 	}
 	f.Add([]byte{0, 1, 4, 9, 6})
 	f.Add([]byte{0, 1, 6, 9})
 	f.Add([]byte{0, 6, 4})
 	f.Add([]byte{0, 10, 6})
+	f.Add([]byte{0, 12, 6})
+	f.Add([]byte{0, 14, 6})
 	f.Fuzz(func(t *testing.T, program []byte) {
 		fn.Body = nil
 		var live, seen [2]bool
 		var stack []int
 		ok := true
 		for _, op := range program[:min(32, len(program))] {
-			i, k := int(op&1), int(op>>1)%6
+			i, k := int(op&1), int(op>>1)%len(ops[0])
 			fn.Body = append(fn.Body, ops[i][k])
 			switch k {
 			case 0:
@@ -75,7 +81,7 @@ func FuzzListResultAudit(f *testing.F) {
 				}
 				stack = stack[:len(stack)-1]
 				live[i] = false
-			case 5:
+			case 5, 6, 7:
 				ok = false
 			}
 		}

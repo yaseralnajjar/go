@@ -38,7 +38,7 @@ func assignmentCaptures(funcs []*ir.Func) map[*ir.Name]bool {
 					}
 				}
 				ir.Visit(lit.Func, func(op ir.Node) {
-					indexWrites(op, func(v *ir.Name) {
+					directWrites(op, func(v *ir.Name) {
 						x := v.Canonical()
 						if _, ok := shared[x]; ok {
 							shared[x] = true
@@ -47,7 +47,7 @@ func assignmentCaptures(funcs []*ir.Func) map[*ir.Name]bool {
 				})
 			}
 			ir.DoChildren(n, visit)
-			indexWrites(n, func(x *ir.Name) {
+			directWrites(n, func(x *ir.Name) {
 				if _, ok := shared[x]; ok && x.Defn != n {
 					shared[x] = true
 				}

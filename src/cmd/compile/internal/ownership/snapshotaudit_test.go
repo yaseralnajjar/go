@@ -91,6 +91,21 @@ func TestSnapshotAudit(t *testing.T) {
 	save := ir.NewAssignStmt(pos, tmp, alias)
 	ret := ir.NewReturnStmt(pos, ir.Nodes{tmp})
 	end := ir.NewReturnStmt(pos, nil)
+	overwrite := func(x *ir.Name) ir.Node {
+		return ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{ir.BlankNode, x}, ir.Nodes{ir.NewInt(pos, 0), ir.NewString(pos, "")})
+	}
+	ch := ir.NewNameAt(pos, pkg.Lookup("ch"), types.NewChan(str, types.Cboth))
+	ch.Curfn, ch.Class = fn, ir.PPARAM
+	receive := ir.NewUnaryExpr(pos, ir.ORECV, ch)
+	receive.SetType(str)
+	choose := ir.NewSelectStmt(pos, []*ir.CommClause{
+		ir.NewCommStmt(pos, ir.NewAssignStmt(pos, tmp, receive), nil),
+		ir.NewCommStmt(pos, nil, nil),
+	})
+	values := ir.NewCompLitExpr(pos, ir.OSLICELIT, list.Type(), ir.Nodes{ir.NewString(pos, "x")})
+	replace := ir.NewRangeStmt(pos, ir.BlankNode, alias, values, nil, false)
+	extend := ir.NewAssignOpStmt(pos, ir.OADD, b, ir.NewString(pos, "x"))
+
 	// Reconstruct just the outgoing transfer from the frame epilogue.
 	// Only storage with a known acquisition can leave this frame.
 	t.Run("frame result", func(t *testing.T) {
@@ -158,6 +173,13 @@ func TestSnapshotAudit(t *testing.T) {
 		{"moved and dropped", ir.Nodes{defs[b], defs[alias], save, drop(b), ret}, true, false},
 		{"moved view", ir.Nodes{defs[b], defs[sub], ir.NewAssignStmt(pos, tmp, sub), ret}, true, false},
 		{"overwritten", ir.Nodes{defs[b], defs[alias], save, ir.NewAssignStmt(pos, tmp, ir.NewString(pos, "")), ret}, true, false},
+		{"other destination", ir.Nodes{defs[b], defs[alias], save, overwrite(name("other")), ret}, true, true},
+		{"overwritten in parallel", ir.Nodes{defs[b], defs[alias], save, overwrite(tmp), ret}, true, false},
+		{"overwritten on branch", ir.Nodes{defs[b], defs[alias], save, branch(ir.Nodes{overwrite(tmp)}, nil), ret}, true, false},
+		{"overwritten in initializer", ir.Nodes{defs[b], defs[alias], save, guarded(true, overwrite(tmp), ret), ret}, true, false},
+		{"overwritten by receive", ir.Nodes{defs[b], defs[alias], save, choose, ret}, true, false},
+		{"overwritten view", ir.Nodes{defs[b], defs[alias], replace, drop(b)}, false, false},
+		{"compound write", ir.Nodes{defs[b], extend, drop(b)}, false, false},
 		{"wrong result", ir.Nodes{defs[b], defs[alias], save, ir.NewReturnStmt(pos, ir.Nodes{alias})}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
