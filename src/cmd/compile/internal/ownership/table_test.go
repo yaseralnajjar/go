@@ -154,6 +154,24 @@ func main(){if leaf.Total()==6{println("ok")}}
 	checkProfiles(t, dir, "ok\n")
 }
 
+// A local endpoint can supply the same bound as a literal when all
+// reaching definitions agree. The table must still be read-only.
+func TestScalarTableEndpoints(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+var table=[...]int{1,2}
+func read(a []int){println(len(a),cap(a))}
+func main(){
+	read(table[:])
+	i:=1
+	read(table[:i])
+	j:=2
+	read(table[i:j:j])
+	read(table[j:])
+}`)
+	checkProfiles(t, dir, "2 2\n1 2\n1 1\n0 0\n")
+}
+
 func TestScalarTableReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"store", "table[0]=4"},
@@ -171,7 +189,12 @@ func TestScalarTableReject(t *testing.T) {
 		{"defer", "defer read(table[:])"},
 		{"async", "go read(table[:])"},
 		{"result", "p:=view(table[:]);println(len(p))"},
-		{"bound", "i:=1;read(table[:i])"},
+		{"changed bound", "i:=1;i=3;read(table[:i])"},
+		{"negative bound", "i:=-1;read(table[:i])"},
+		{"past end", "i:=3;read(table[:i])"},
+		{"inverted bounds", "i:=2;j:=1;read(table[i:j])"},
+		{"invalid maximum", "i:=1;j:=3;read(table[:i:j])"},
+		{"writer with bound", "i:=1;write(table[:i])"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
