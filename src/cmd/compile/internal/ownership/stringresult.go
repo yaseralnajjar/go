@@ -22,18 +22,21 @@ func stringRelayType(sig *types.Type) bool {
 	return freshStringType(sig) && sig.NumParams() == 1 && types.Identical(sig.Param(0).Type, sig.Result(0).Type)
 }
 
-// A direct return of the sole formal preserves both words of its
-// header. No other code in the function can retain a copy.
+// A direct return of the sole data parameter preserves both words of
+// the header. No other code in the function can retain a copy.
+func stringRelayBody(fn *ir.Func) bool {
+	sig := fn.Type()
+	i := firstDataParam(fn)
+	if fn.Sym().Linkname != "" || fn.OClosure != nil || fn.Wrapper() || len(fn.Body) != 1 ||
+		!freshStringType(sig) || sig.NumParams() != i+1 || !types.Identical(sig.Param(i).Type, sig.Result(0).Type) {
+		return false
+	}
+	p, ok := singleReturn(fn.Body[0]).(*ir.Name)
+	return ok && p == sig.Param(i).Nname && p.Class == ir.PPARAM && p.Curfn == fn && !p.Addrtaken() && !ir.IsBlank(p)
+}
+
 func recordStringRelay(pkg *ir.Package, fn *ir.Func) {
-	if !concreteBody(fn) || fn.Sym().Linkname != "" || !stringRelayType(fn.Type()) || len(fn.Body) != 1 {
-		return
-	}
-	r, ok := fn.Body[0].(*ir.ReturnStmt)
-	if !ok || len(r.Init()) != 0 || len(r.Results) != 1 || r.Results[0] != fn.Type().Param(0).Nname {
-		return
-	}
-	p, ok := r.Results[0].(*ir.Name)
-	if ok && p.Class == ir.PPARAM && p.Curfn == fn && !p.Addrtaken() && !ir.IsBlank(p) {
+	if concreteBody(fn) && stringRelayBody(fn) {
 		saveSummary(pkg, fn, ir.OwnershipSummary{Result: firstParamResult})
 	}
 }
@@ -41,11 +44,24 @@ func recordStringRelay(pkg *ir.Package, fn *ir.Func) {
 // Only a named input can be the source of a tracked loan.
 func stringRelay(call *ir.CallExpr) *ir.Name {
 	fn := directTarget(call)
-	if fn == nil || len(call.Args) != 1 || len(call.Init()) != 0 || call.GoDefer || !stringRelayType(fn.Type()) ||
-		typecheck.Target.OwnershipSummaries[fn].Result != firstParamResult {
+	if fn == nil || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.DeferAt != nil {
 		return nil
 	}
-	x, _ := call.Args[0].(*ir.Name)
+	i := firstDataParam(fn)
+	if len(call.Args) != i+1 {
+		return nil
+	}
+	if fn.Type().HasShape() {
+		// Check the instantiated body in this package. An exported
+		// summary for a concrete function cannot certify a shared shape.
+		// The normal call checker verifies the hidden dictionary.
+		if !shapeFunction(fn.Type()) || !stringRelayBody(fn) || !types.Identical(call.Args[i].Type(), call.Type()) {
+			return nil
+		}
+	} else if !stringRelayType(fn.Type()) || typecheck.Target.OwnershipSummaries[fn].Result != firstParamResult {
+		return nil
+	}
+	x, _ := call.Args[i].(*ir.Name)
 	return x
 }
 

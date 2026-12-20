@@ -227,6 +227,9 @@ func TestReturnedStringTrace(t *testing.T) {
 		sizes              []int
 	}{
 		{"relay", `x:=leaf.Join(input,"");y:=leaf.Same(x);if leaf.Same(y)==input{println("pass")}`, "1 write -1", []int{8193}},
+		{"generic relay", `x:=leaf.Join(input,"");y:=leaf.Relay(x);if y==input{println("pass")}`, "1 write -1", []int{8193}},
+		{"generic view", `x:=leaf.Join(input,"!");if len(x)>0{part:=x[1:];v:=leaf.Relay(part);if len(v)==8193{println("pass")}}`, "1 write -1", []int{8194}},
+		{"generic unwind", `defer func(){if recover()!=nil{println("pass")}}();x:=leaf.Join(input,"");y:=leaf.Relay(x);if y==input{panic(1)}`, "1 write -1", []int{8193}},
 		{"mixed", `x:=leaf.Join(input,"");y:=leaf.Maybe(0,x);if y==x{println("pass")}`, "1 2 write -2 -1", []int{8193, 8193}},
 		{"forward", `x:=leaf.Forward(input,input);if len(x)==16386{println("pass")}`, "1 write -1", []int{16386}},
 		{"copy", `x:=leaf.Join(input,"");y:=leaf.Join("",x);if y==x{println("pass")}`, "1 2 write -2 -1", []int{8193, 8193}},

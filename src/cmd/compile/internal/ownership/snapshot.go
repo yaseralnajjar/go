@@ -201,7 +201,7 @@ func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs snapshotDefs, ca
 				continue
 			}
 		}
-		if i == 0 && a == x && borrowedStringArg(call) == x && (relayBorrowUse(defs, call, parent) || stringViewReturn(x, call, parent) || split != nil && resultCallInit(split.Rhs[0]) == parent) {
+		if i == firstDataParam(fn) && a == x && borrowedStringArg(call) == x && (relayBorrowUse(defs, call, parent) || stringViewReturn(x, call, parent) || split != nil && resultCallInit(split.Rhs[0]) == parent) {
 			continue
 		}
 		// A view returns the first argument even if the callee has no

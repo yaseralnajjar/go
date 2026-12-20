@@ -11,6 +11,7 @@ import (
 
 const stringFactories = `package leaf
 func Same(s string)string{return s}
+func Relay[T ~string](s T) T {return s}
 func Copy(b []byte) string{return string(b)}
 func Join(a,b string)string{return a+b}
 func Forward(a,b string)string{return Join(a,b)}
@@ -175,4 +176,53 @@ func main(){
 	}
 }`)
 	checkProfiles(t, dir, "abab\n")
+}
+
+func TestGenericStringRelay(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", stringFactories)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type label string
+func identity[T any](v T) T {return v}
+func makeText(s string) string {
+	x:=s+s
+	y:=leaf.Relay(x)
+	z:=identity(y)
+	return z
+}
+func main(){
+	x:=makeText("ab")
+	y:=label(x)
+	z:=leaf.Relay(y)
+	if len(z)!=4 || z[3]!='b' {return}
+	for range 4 {
+		part:=z[1:3]
+		v:=identity(part)
+		if leaf.Relay(v)!="ba" {return}
+	}
+	if identity(42)==42 {println(z)}
+}`)
+	checkProfiles(t, dir, "abab\n")
+}
+
+func TestGenericStringRelayReject(t *testing.T) {
+	for _, tc := range []struct{ name, helper, body string }{
+		{"escape", "", `var out string;{s:=leaf.Join("a","b");out=leaf.Relay(s)};println(out)`},
+		{"reassign", "", `s:=leaf.Join("a","b");v:=leaf.Relay(s);v="c";println(v)`},
+		{"capture", "", `s:=leaf.Join("a","b");v:=leaf.Relay(s);f:=func(){println(v)};f()`},
+		{"different result", `func shorter[T ~string](s T) T {return s[:0]}`, `s:=leaf.Join("a","b");x:=shorter(s);println(x[1])`},
+		{"other input", `func second[T ~string](a,b T) T {return b}`, `s:=leaf.Join("a","b");x:=second(s,"");println(x[1])`},
+		{"partial return", `func partial() string {s:=leaf.Join("a","b");v:=s[1:];w:=leaf.Relay(v);return w}`, `println(partial())`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", stringFactories)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+`+tc.helper+`
+func main(){`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
 }
