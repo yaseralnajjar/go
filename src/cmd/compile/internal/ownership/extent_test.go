@@ -380,3 +380,67 @@ func FuzzIndexLimit(f *testing.F) {
 		}
 	})
 }
+
+// Evaluate each pair of endpoints at the minimum and at a larger
+// length. A proof must be valid for both, including at MaxInt.
+func FuzzEndWindow(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("window.end", "window")
+	const maxInt = int64(1<<63 - 1)
+	for mode := range byte(16) {
+		f.Add(int64(3), int64(2), int64(1), mode)
+		f.Add(maxInt, maxInt, int64(1), mode)
+		f.Add(int64(0), int64(0), int64(0), mode)
+	}
+	f.Fuzz(func(t *testing.T, minimum, left, right int64, mode byte) {
+		if minimum < 0 || left < 0 || right < 0 {
+			return
+		}
+		op, typ := ir.OSLICE, types.NewSlice(types.Types[types.TUINT8])
+		if mode&1 != 0 {
+			op, typ = ir.OSLICESTR, types.Types[types.TSTRING]
+		}
+		x := ir.NewNameAt(pos, pkg.Lookup("x"), typ)
+		x.Class = ir.PPARAM
+		sub := func(x *ir.Name, k int64) ir.Node {
+			size := ir.NewUnaryExpr(pos, ir.OLEN, x)
+			size.SetType(types.Types[types.TINT])
+			v := ir.NewBinaryExpr(pos, ir.OSUB, size, ir.NewInt(pos, k))
+			v.SetType(size.Type())
+			return v
+		}
+		var low ir.Node = ir.NewInt(pos, left)
+		if mode&2 != 0 {
+			low = sub(x, left)
+		}
+		base := x
+		if mode&4 != 0 {
+			base = ir.NewNameAt(pos, pkg.Lookup("y"), typ)
+		}
+		win := ir.NewSliceExpr(pos, op, x, low, sub(base, right), nil)
+		if mode&8 != 0 {
+			win.Max = ir.NewInt(pos, minimum)
+		}
+		got, ok := endWindow(win, x, extent{minimum, minimum})
+		for _, size := range []int64{minimum, maxInt} {
+			lo, hi := left, size-right
+			if mode&2 != 0 {
+				lo = size - left
+			}
+			valid := mode&12 == 0 && lo >= 0 && lo <= hi
+			if ok && !valid || size == minimum && ok != valid {
+				t.Fatalf("mode %d, length >= %d, left %d, right %d: bounded = %t", mode, minimum, left, right, ok)
+			}
+			if ok {
+				capacity := size - lo
+				if typ.IsString() {
+					capacity = hi - lo
+				}
+				if got.length < 0 || got.length > hi-lo || got.capacity < got.length || got.capacity > capacity {
+					t.Fatalf("mode %d, length %d, [%d:%d]: got %+v", mode, size, lo, hi, got)
+				}
+			}
+		}
+	})
+}

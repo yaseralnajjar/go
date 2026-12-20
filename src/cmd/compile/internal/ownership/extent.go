@@ -65,6 +65,12 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 	default:
 		return extent{}
 	}
+	if x != nil && (t.IsString() || t.IsSlice()) {
+		if window, ok := endWindow(n, x, e); ok {
+			n.SetBounded(true)
+			return window
+		}
+	}
 	lo := bound(n.Low, 0)
 	if x != nil && lo < 0 {
 		if e, ok := c.tables.suffix(n, x); ok {
@@ -699,16 +705,18 @@ func (c *checker) rangeLengths(loop *ir.RangeStmt) {
 // fromEnd proves len(x)-k is an index in x. The subtraction must be
 // in int, with no conversion that could wrap the length.
 func fromEnd(n ir.Node, x *ir.Name, length int64) bool {
-	sub, ok := n.(*ir.BinaryExpr)
-	if !ok || sub.Op() != ir.OSUB || len(sub.Init()) != 0 || len(sub.Y.Init()) != 0 {
-		return false
-	}
-	size, ok := sub.X.(*ir.UnaryExpr)
-	if !ok || size.Op() != ir.OLEN || size.X != x || len(size.Init()) != 0 {
-		return false
-	}
-	k := bound(sub.Y, -1)
+	k := endOffset(n, x)
 	return k > 0 && k <= length
+}
+
+// endOffset returns k for len(x)-k, or a negative value otherwise.
+// A zero offset is a valid slice endpoint but never an element index.
+func endOffset(n ir.Node, x *ir.Name) int64 {
+	sub, ok := n.(*ir.BinaryExpr)
+	if !ok || sub.Op() != ir.OSUB || len(sub.Init()) != 0 || len(sub.Y.Init()) != 0 || !currentLength(sub.X, x) {
+		return -1
+	}
+	return bound(sub.Y, -1)
 }
 
 // prefixTarget recognizes the only assignment that may shorten an

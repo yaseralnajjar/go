@@ -324,3 +324,59 @@ func main(){x:=leaf.Tail("ab");`+tc.body+`}`)
 		})
 	}
 }
+
+func TestEndWindow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Trim[T ~string](s T) T {
+	if len(s)>=3 { return s[1:len(s)-2] }
+	return s
+}
+func Last(s string) string {
+	if len(s)>=3 { return s[len(s)-3:len(s)-1] }
+	return s
+}
+func Copy(p []byte) string {
+	if len(p)>=3 { return string(p[len(p)-3:]) }
+	return ""
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type label string
+func main(){
+	b:=make([]byte,5,8)
+	copy(b,"abcde")
+	s:=string(b)
+	x:=label(s)
+	t:=leaf.Trim(x)
+	u:=leaf.Last(s)
+	v:=leaf.Copy(b)
+	b[2]='X'
+	if t=="bc" && u=="cd" && v=="cde" && leaf.Trim("abc")=="" && leaf.Trim("ab")=="ab" && leaf.Last("")=="" {
+		println("pass")
+	}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestEndWindowReject(t *testing.T) {
+	for _, tc := range []struct{ name, expr string }{
+		{"too short", "s[2:len(s)-2]"},
+		{"reversed", "s[len(s)-1:len(s)-2]"},
+		{"negative", "s[len(s)-4:]"},
+		{"different header", "s[:len(t)-1]"},
+		{"overflow", "s[1:len(s)-9223372036854775807]"},
+		{"narrowed", "s[:int8(len(s))-1]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func bad(s,t string)int {
+	if len(s)>=3 { return len(`+tc.expr+`) }
+	return 0
+}
+func main(){println(bad("abc",""))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
