@@ -15,6 +15,7 @@ import (
 // A two-slot model tracks the exact release order. An optional read
 // cannot alter it. An optional release of a live array makes at least
 // one path invalid, regardless of the following operations.
+// A conditional binding cannot establish a view on every path.
 func FuzzListResultAudit(f *testing.F) {
 	initReleaseTestTypes()
 	pos := src.NoXPos
@@ -25,7 +26,7 @@ func FuzzListResultAudit(f *testing.F) {
 	alloc := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipMakeSlice"), sig)
 	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFreeList"), sig)
 	defs := make(map[*ir.Name]*ir.AssignStmt)
-	var ops [2][8]ir.Node
+	var ops [2][10]ir.Node
 	for i, name := range []string{"a", "b"} {
 		local := func(name string) *ir.Name {
 			x := ir.NewNameAt(pos, pkg.Lookup(name), list)
@@ -48,9 +49,10 @@ func FuzzListResultAudit(f *testing.F) {
 		drop := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{x})
 		optional := func(stmt ir.Node) ir.Node { return ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{stmt}, nil) }
 		replace := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{x, ir.BlankNode}, ir.Nodes{ir.NewNilExpr(pos, list), ir.NewInt(pos, 0)})
-		ops[i] = [8]ir.Node{
+		ops[i] = [10]ir.Node{
 			ir.NewBlockStmt(pos, ir.Nodes{as, view}), read, alias, drop, optional(alias), optional(drop),
 			replace, optional(ir.NewAssignStmt(pos, y, ir.NewNilExpr(pos, list))),
+			as, ir.NewBlockStmt(pos, ir.Nodes{as, optional(view)}),
 		}
 	}
 	f.Add([]byte{0, 1, 4, 9, 6})
@@ -59,21 +61,27 @@ func FuzzListResultAudit(f *testing.F) {
 	f.Add([]byte{0, 10, 6})
 	f.Add([]byte{0, 12, 6})
 	f.Add([]byte{0, 14, 6})
+	f.Add([]byte{16, 4, 6})
+	f.Add([]byte{18, 8, 6})
+	f.Add([]byte{18, 2, 6})
 	f.Fuzz(func(t *testing.T, program []byte) {
 		fn.Body = nil
-		var live, seen [2]bool
+		var live, seen, bound [2]bool
 		var stack []int
 		ok := true
 		for _, op := range program[:min(32, len(program))] {
 			i, k := int(op&1), int(op>>1)%len(ops[0])
 			fn.Body = append(fn.Body, ops[i][k])
 			switch k {
-			case 0:
+			case 0, 8, 9:
+				bound[i] = k == 0
 				ok = ok && !seen[i]
 				seen[i], live[i] = true, true
 				stack = append(stack, i)
-			case 1, 2, 4:
+			case 1:
 				ok = ok && live[i]
+			case 2, 4:
+				ok = ok && live[i] && bound[i]
 			case 3:
 				if len(stack) == 0 || stack[len(stack)-1] != i {
 					ok = false

@@ -84,34 +84,40 @@ func boundLocalIndices(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, endpoin
 // A straight-line block has only one way in. Between writes to x,
 // all reads of x can ask the same question at the start of the
 // block or just after the last write. This avoids a proof for
-// every intervening statement for each distinct index.
-type indexBlock struct {
+// every intervening statement for each distinct name.
+type writeBlock struct {
 	start  *flowPoint
 	writes map[*ir.Name][]*flowPoint
 }
 
-type indexPosition struct {
-	*indexBlock
+type writePosition struct {
+	*writeBlock
 	order int
 }
 
-type indexPositions map[*flowPoint]indexPosition
+type writePositions map[*flowPoint]writePosition
 
-func (flow *forwardFlow) indexPositions(entry *flowPoint) indexPositions {
-	at := make(indexPositions)
+func (flow *forwardFlow) indexPositions(entry *flowPoint) writePositions {
+	return flow.writePositions(entry, func(x *ir.Name) bool {
+		return x.Type() != nil && x.Type().IsInteger()
+	})
+}
+
+func (flow *forwardFlow) writePositions(entry *flowPoint, track func(*ir.Name) bool) writePositions {
+	at := make(writePositions)
 	block := func(p *flowPoint) {
-		if at[p].indexBlock != nil {
+		if at[p].writeBlock != nil {
 			return
 		}
-		b := &indexBlock{start: p}
+		b := &writeBlock{start: p}
 		for i := 0; ; i++ {
-			at[p] = indexPosition{b, i}
+			at[p] = writePosition{b, i}
 			next := flow.next[p]
 			if len(next) != 1 || len(next[0].pred) != 1 || next[0] == entry {
 				return
 			}
 			directWrites(flow.stmt[p], func(x *ir.Name) {
-				if x.Type() == nil || !x.Type().IsInteger() {
+				if !track(x) {
 					return
 				}
 				if b.writes == nil {
@@ -133,20 +139,28 @@ func (flow *forwardFlow) indexPositions(entry *flowPoint) indexPositions {
 	return at
 }
 
-// Find the point immediately after the last write strictly before p.
+// Find the point immediately after the last write to x or any of its
+// backing owners strictly before p.
 // Questions at the write itself must see the old value.
-func (at indexPositions) before(p *flowPoint, x *ir.Name) *flowPoint {
+func (at writePositions) before(p *flowPoint, x *ir.Name, owners ...*ir.Name) *flowPoint {
 	loc, ok := at[p]
 	if !ok {
 		// An unreachable segment need not have a block entry.
 		return p
 	}
-	writes := loc.writes[x]
-	i := sort.Search(len(writes), func(i int) bool { return at[writes[i]].order > loc.order })
-	if i == 0 {
-		return loc.start
+	start := loc.start
+	consider := func(x *ir.Name) {
+		writes := loc.writes[x]
+		i := sort.Search(len(writes), func(i int) bool { return at[writes[i]].order > loc.order })
+		if i > 0 && at[writes[i-1]].order > at[start].order {
+			start = writes[i-1]
+		}
 	}
-	return writes[i-1]
+	consider(x)
+	for _, owner := range owners {
+		consider(owner)
+	}
+	return start
 }
 
 // Array indices need only be in [0, length). A slice endpoint can
@@ -186,7 +200,7 @@ type indexProof struct {
 // around a cycle, but every path into it must establish the bound.
 // Propagate failures to all dependent uses before marking any access.
 func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
-	var positions indexPositions
+	var positions writePositions
 	need := func(p *flowPoint, x *ir.Name, goal indexGoal) indexNeed {
 		// Directly after a write or at a join there is no point to
 		// skip. Build the block index only for longer paths.

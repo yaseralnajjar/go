@@ -479,3 +479,85 @@ func TestRetirementLiveness(t *testing.T) {
 		}
 	}
 }
+
+// Compare backward binding checks with a forward simulation. A view
+// becomes usable at its declaration. Reacquiring either backing object
+// invalidates the old value, even if the new owner has the same name.
+func FuzzViewBindings(f *testing.F) {
+	f.Add([]byte{1, 2, 3}, false)
+	f.Add([]byte{1, 2, 4, 3}, true)
+	f.Add([]byte{1, 2, 4, 3}, false)
+	f.Add([]byte{1, 2, 3, 17}, true)
+	f.Add([]byte{17, 2, 3}, false)
+	f.Fuzz(func(t *testing.T, data []byte, pair bool) {
+		n := min(len(data), 32)
+		if n == 0 {
+			return
+		}
+		var first, second, view ir.Name
+		roots := map[*ir.Name]*ir.Name{&view: &first}
+		var containers map[*ir.Name][]*ir.Name
+		view.Defn = ir.NewAssignStmt(src.NoXPos, &view, &first)
+		if pair {
+			roots = nil
+			containers = map[*ir.Name][]*ir.Name{&view: {&first, &second}}
+			view.Defn = ir.NewAssignListStmt(src.NoXPos, ir.OAS2, ir.Nodes{&view}, ir.Nodes{&first})
+		}
+		g := newForwardGraph()
+		g.uses[&first], g.uses[&second] = nil, nil
+		points := make([]flowPoint, n)
+		for i, b := range data[:n] {
+			p := &points[i]
+			switch b & 7 {
+			case 1:
+				p.def = &first
+				g.forward.stmt[p] = ir.NewAssignStmt(src.NoXPos, &first, nil)
+			case 2:
+				g.forward.stmt[p] = view.Defn
+				if pair {
+					g.uses[&view] = append(g.uses[&view], p)
+				} else {
+					p.def = &view
+				}
+			case 3:
+				g.uses[&view] = append(g.uses[&view], p)
+			case 4:
+				p.def = &second
+				g.forward.stmt[p] = ir.NewAssignStmt(src.NoXPos, &second, nil)
+			}
+			if i+1 < n {
+				g.edge(p, &points[i+1])
+			}
+			if j := int(b >> 3); j < n {
+				g.edge(p, &points[j])
+			}
+		}
+
+		var visited [32][2]bool
+		var valid func(int, int) bool
+		valid = func(i, bound int) bool {
+			if i >= n || visited[i][bound] {
+				return true
+			}
+			visited[i][bound] = true
+			switch data[i] & 7 {
+			case 1:
+				bound = 0
+			case 2:
+				bound = 1
+			case 3:
+				if bound == 0 {
+					return false
+				}
+			case 4:
+				if pair {
+					bound = 0
+				}
+			}
+			return valid(i+1, bound) && valid(int(data[i]>>3), bound)
+		}
+		if got, want := g.boundViews(&points[0], roots, containers), valid(0, 0); got != want {
+			t.Fatalf("bindings %v, pair=%v: got %v, want %v", data[:n], pair, got, want)
+		}
+	})
+}

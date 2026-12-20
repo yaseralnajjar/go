@@ -901,6 +901,59 @@ func directWrites(n ir.Node, visit func(*ir.Name)) {
 	}
 }
 
+// boundViews checks initialization separately from the lifetime of the
+// backing storage. On every path to a read, the binding must have run
+// since the latest acquisition of each owner. An acquisition in a loop
+// reuses a name but starts a new generation.
+//
+// Walk backwards from all reads of one view together. Stop at the exact
+// declaration, including a tuple assignment whose destinations share a
+// flow point. Such a destination is recorded as an access at that point.
+func (g *flowGraph) boundViews(entry *flowPoint, roots map[*ir.Name]*ir.Name, containers map[*ir.Name][]*ir.Name) bool {
+	var at writePositions
+	var work []*flowPoint
+	for x, uses := range g.uses {
+		root, backing := roots[x], containers[x]
+		if root == x || root == nil && len(backing) == 0 {
+			continue
+		}
+		if root != nil {
+			backing = []*ir.Name{root}
+		}
+		work = append(work, uses...)
+		for len(work) != 0 {
+			p := work[len(work)-1]
+			work = work[:len(work)-1]
+			if p.seen == x {
+				continue
+			}
+			p.seen = x
+			if x.Defn != nil && g.forward.stmt[p] == x.Defn {
+				continue
+			}
+			if p == entry || p.def != nil && slices.Contains(backing, p.def) {
+				return false
+			}
+			// Many views may span the same straight-line code. Skip to
+			// the most recent write to the view or one of its owners.
+			if len(p.pred) == 1 && g.forward.stmt[p.pred[0]] != x.Defn {
+				if at == nil {
+					at = g.forward.writePositions(entry, func(name *ir.Name) bool {
+						_, tracked := g.uses[name]
+						return tracked
+					})
+				}
+				if before := at.before(p, x, backing...); before != p {
+					work = append(work, before)
+					continue
+				}
+			}
+			work = append(work, p.pred...)
+		}
+	}
+	return true
+}
+
 // A snapshot or string list and its views retain their original headers.
 // Once a result has been saved for transfer, its slot is also immutable.
 // Select communications share the dispatch point in the forward graph,

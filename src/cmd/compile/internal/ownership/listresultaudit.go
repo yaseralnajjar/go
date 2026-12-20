@@ -63,6 +63,9 @@ func verifyListResults(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt) string {
 	if !g.valid {
 		return "unverified list control flow"
 	}
+	if !g.boundViews(entry, roots, nil) {
+		return "list view may be read before initialization"
+	}
 	parent := make(map[*ir.Name]*ir.Name)
 	type state struct{ top, moved, result *ir.Name }
 	return verifyObligations(f, entry, "outstanding list at exit", func(p *flowPoint, s *state) string {

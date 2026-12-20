@@ -70,6 +70,7 @@ func TestSnapshotAudit(t *testing.T) {
 	bind.Def = true
 	cursor.Defn = bind
 	fn.Dcl = append(fn.Dcl, cursor)
+	readAlias := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{alias})
 	readCursor := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{cursor})
 	readList := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{list})
 	header := func(s string, source ir.Node) *ir.Name {
@@ -145,6 +146,18 @@ func TestSnapshotAudit(t *testing.T) {
 		body           ir.Nodes
 		returns, valid bool
 	}{
+		{"missing binding", ir.Nodes{defs[b], readAlias, drop(b)}, false, false},
+		{"early read", ir.Nodes{defs[b], readAlias, defs[alias], drop(b)}, false, false},
+		{"missing transfer source", ir.Nodes{defs[b], save, ret}, true, false},
+		{"conditional binding", ir.Nodes{defs[b], branch(ir.Nodes{defs[alias]}, nil), readAlias, drop(b)}, false, false},
+		{"conditional read", ir.Nodes{defs[b], branch(ir.Nodes{defs[alias], readAlias}, nil), drop(b)}, false, true},
+		{"loop binding", ir.Nodes{loop(defs[b], defs[alias], readAlias, drop(b))}, false, true},
+		{"loop invariant", ir.Nodes{defs[b], defs[alias], loop(readAlias), drop(b)}, false, true},
+		{"previous iteration", ir.Nodes{loop(defs[b], readAlias, defs[alias], drop(b))}, false, false},
+		{"zero iterations", ir.Nodes{defs[b], loop(defs[alias]), readAlias, drop(b)}, false, false},
+		{"missing record", ir.Nodes{defs[a], defs[b], readCursor, drop(b), drop(a)}, false, false},
+		{"missing list", ir.Nodes{defs[a], defs[b], readList, drop(b), drop(a)}, false, false},
+		{"missing list view", ir.Nodes{defs[a], defs[b], defs[sub], pack, head.Defn, tail.Defn, readTail, drop(b), drop(a)}, false, false},
 		{"cursor fields", ir.Nodes{defs[a], defs[b], bind, readCursor, drop(b), drop(a)}, false, true},
 		{"expired cursor view", ir.Nodes{defs[a], defs[b], bind, drop(b), readCursor, drop(a)}, false, false},
 		{"expired cursor field", ir.Nodes{defs[b], defs[a], bind, drop(a), readCursor, drop(b)}, false, false},
@@ -281,6 +294,71 @@ func FuzzTextRecordLifetimes(f *testing.F) {
 		}
 		if problem := verifySnapshots(fn, defs, false); (problem == "") != (live >= required) {
 			t.Fatalf("live=%d, required=%d, verification=%q", live, required, problem)
+		}
+	})
+}
+
+// Compare cached origins with an independent walk from each name.
+// A view can precede its source in the declaration table. Missing
+// sources and cycles must fail even when no read reaches them.
+func FuzzSnapshotOrigins(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	str := types.Types[types.TSTRING]
+	pkg := types.NewPkg("snapshot.origins", "origins")
+	f.Add([]byte{0, 1, 2, 3})
+	f.Add([]byte{2, 3, 4, 0, 2, 1})
+	f.Add([]byte{0, 3, 2})
+	f.Add([]byte{1})
+	f.Add([]byte{0, 1, 4})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		data = data[:min(64, len(data))]
+		names := make([]*ir.Name, len(data)+1)
+		for i := range names {
+			names[i] = ir.NewNameAt(pos, pkg.Lookup("s"), str)
+		}
+		defs := make(snapshotDefs)
+		for i, b := range data {
+			var value ir.Node
+			if b == 0 {
+				v := ir.NewAddStringExpr(pos, ir.Nodes{ir.NewString(pos, "a"), ir.NewString(pos, "b")})
+				v.SetType(str)
+				value = v
+			} else {
+				value = names[min(int(b)-1, len(data))]
+				if i%2 != 0 {
+					view := ir.NewSliceExpr(pos, ir.OSLICESTR, value, ir.NewInt(pos, 0), nil, nil)
+					view.SetType(str)
+					value = view
+				}
+			}
+			as := ir.NewAssignStmt(pos, names[i], value)
+			as.Def = true
+			names[i].Defn, defs[names[i]] = as, as
+		}
+		got, problem := defs.origins()
+		for i := range data {
+			j := i
+			var seen uint64
+			for {
+				if j >= len(data) || seen&(1<<j) != 0 {
+					if problem == "" {
+						t.Fatalf("accepted invalid chain from %d in %v", i, data)
+					}
+					return
+				}
+				if data[j] == 0 {
+					break
+				}
+				seen |= 1 << j
+				j = int(data[j]) - 1
+			}
+			if problem == "" && got[names[i]] != names[j] {
+				t.Fatalf("wrong origin for %d in %v, want %d", i, data, j)
+			}
+		}
+		if problem != "" {
+			t.Fatalf("rejected valid chains %v: %s", data, problem)
 		}
 	})
 }

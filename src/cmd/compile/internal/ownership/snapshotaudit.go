@@ -20,53 +20,77 @@ type snapshotState struct {
 	result *ir.Name
 }
 
-// verifySnapshots reads the lowered control flow, independently of the
-// checker's heap list. Require the same obligations on every incoming
-// edge. A loop must restore its entry state before the next iteration.
-func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
-	g := newForwardGraph()
-	f := g.forward
-	// Resolve storage for reads, including views. Only a chain of full
-	// header copies may also be used for a transfer.
-	roots := make(map[*ir.Name]*ir.Name)
-	for x := range defs {
-		if x.Defn != defs[x] {
-			return "inconsistent snapshot declaration"
+// origins resolves each header to the acquisition that keeps its bytes
+// alive. Cache every step of a chain, even when the declaration table
+// starts with the last alias. A nil entry marks the path in progress:
+// encountering it again would make the view its own source.
+func (defs snapshotDefs) origins() (map[*ir.Name]*ir.Name, string) {
+	roots := make(map[*ir.Name]*ir.Name, len(defs))
+	var path []*ir.Name
+	for x, def := range defs {
+		if x.Defn != def {
+			return nil, "inconsistent snapshot declaration"
 		}
-		g.uses[x] = nil
+		path = path[:0]
 		root := x
-		for steps := 0; ; steps++ {
-			if steps >= len(defs) {
-				return "invalid snapshot origin"
+		for {
+			if known, ok := roots[root]; ok {
+				if known == nil {
+					return nil, "cycle in snapshot views"
+				}
+				root = known
+				break
 			}
+			roots[root] = nil
+			path = append(path, root)
 			var src *ir.Name
 			switch as := defs[root].(type) {
 			case *ir.AssignStmt:
 				if as.X != root || !as.Def || as.Y == nil {
-					return "invalid declaration"
+					return nil, "invalid declaration"
 				}
 				src = stringSource(as.Y)
 				if src == nil && as.Y.Op() != ir.OADDSTR && as.Y.Op() != ir.OBYTES2STR && !ownsString(directTarget(as.Y)) {
-					return "unknown acquisition"
+					return nil, "unknown acquisition"
 				}
 			case *ir.AssignListStmt:
 				call := splitSource(as)
 				if call == nil || !slices.Contains(as.Lhs, ir.Node(root)) {
-					return "invalid string view assignment"
+					return nil, "invalid string view assignment"
 				}
 				src = borrowedStringArg(call)
 				if src == nil {
-					return "missing string view source"
+					return nil, "missing string view source"
 				}
 			default:
-				return "invalid snapshot origin"
+				return nil, "invalid snapshot origin"
 			}
 			if src == nil {
 				break
 			}
 			root = src
 		}
-		roots[x] = root
+		for _, name := range path {
+			roots[name] = root
+		}
+	}
+	return roots, ""
+}
+
+// verifySnapshots reads the lowered control flow, independently of the
+// checker's heap list. Require the same obligations on every incoming
+// edge. A loop must restore its entry state before the next iteration.
+func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
+	g := newForwardGraph()
+	f := g.forward
+	// Views share storage for reads. A transfer still requires a chain
+	// of full header copies, checked by stringOwner at the store.
+	roots, problem := defs.origins()
+	if problem != "" {
+		return problem
+	}
+	for x := range roots {
+		g.uses[x] = nil
 	}
 	// Rebuild the backing set from the declarations after lowering.
 	lists := backingRoots(fn, roots)
@@ -77,6 +101,9 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 	entry := g.list(fn.Body, exit, flowTargets{})
 	if !g.valid {
 		return "unknown control flow"
+	}
+	if !g.boundViews(entry, roots, lists) {
+		return "snapshot view may be read before initialization"
 	}
 	// No reference to the checker's declaration order is needed. Recover
 	// it from the order in which the generated program acquires storage.
