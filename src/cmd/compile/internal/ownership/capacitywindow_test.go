@@ -19,6 +19,8 @@ func TestCapacityWindows(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"blocks", `n:=0;for len(p)>=4{n+=leaf.Sum(p[:4]);p=p[4:]};return n+leaf.Sum(p)`, "15"},
 		{"suffix", `if len(p)>1{return leaf.Sum(p[1:])};return 0`, "14"},
+		{"trim", `if len(p)>=3{return leaf.Sum(p[1:len(p)-2])};return 0`, "5"},
+		{"relative", `if len(p)>=4{return leaf.Sum(p[len(p)-4:len(p)-1])};return 0`, "9"},
 		{"branch", `if len(p)<3{return 0};return leaf.Sum(p[1:3])`, "5"},
 		{"clamped", `return leaf.Space(p[:len(p):len(p)])`, "5"},
 		{"clipped tail", `if len(p)>=4{return leaf.Space(p[2:4:len(p)])};return -1`, "3"},
@@ -46,6 +48,7 @@ func TestCapacityWindowReject(t *testing.T) {
 		{"suffix", `if len(p)>1{return leaf.Space(p[1:])};return 0`},
 		{"prefix", `if len(p)>1{return leaf.Space(p[:1])};return 0`},
 		{"offset", `if len(p)>1{p=p[1:]};return leaf.Space(p)`},
+		{"tail space", `if len(p)>=3{return leaf.Space(p[1:len(p)-2])};return 0`},
 		{"clipped elsewhere", `n:=leaf.Space(p[:len(p):len(p)]);return n+cap(p)`},
 		{"result", `if cap(p)>=6{return leaf.Sum(p[:6])};return 0`},
 		{"unguarded", `return leaf.Sum(p[:4])`},
@@ -62,6 +65,67 @@ import "example.org/check/leaf"
 func read(p []byte)int{`+tc.body+`}
 func check(s string)int{p:=[]byte(s);return read(p)}
 func main(){println(check("abcde"))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+const snapshotWindows = `package leaf
+func Tail(p []byte) string {
+	if len(p)>=3 { return string(p[len(p)-3:]) }
+	return ""
+}
+func Middle(p []byte) string {
+	if len(p)>=2 { return string(p[1:len(p)-1]) }
+	return ""
+}
+func LastPair(p []byte) string {
+	if len(p)>=2 { q:=p[len(p)-2:]; return string(q) }
+	return ""
+}
+func Prefix(p []byte) string {
+	if len(p)>=2 { return string(p[:2]) }
+	return ""
+}`
+
+func TestCapacityWindowSnapshot(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", snapshotWindows)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func check(s string)bool{
+	b:=[]byte(s)
+	tail:=leaf.Tail(b)
+	mid:=leaf.Middle(b)
+	prefix:=leaf.Prefix(b)
+	pair:=leaf.LastPair(b)
+	if len(b)==0 {return tail=="" && mid=="" && prefix=="" && pair==""}
+	if len(b)<3{return false}
+	local:=string(b[1:len(b)-1])
+	b[1]='X'
+	b[2]='Y'
+	return tail=="cde" && mid=="bcd" && prefix=="ab" && pair=="de" && local==mid
+}
+func main(){if check("abcde")&&check(""){println("pass")}}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestCapacityWindowSnapshotReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"capacity", `if cap(p)>len(p){return string(p[:len(p)])};return ""`},
+		{"spare", `return string(p[:4])`},
+		{"upper", `return string(p[:len(p)+1])`},
+		{"other", `return string(p[:len(other)-1])`},
+		{"alias", `if len(p)>0 {q:=p[:len(p)-1];if cap(q)==0{return ""}};return string(p)`},
+		{"stale", `if len(p)>=3 {p=p[1:];return string(p[:3])};return ""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func Copy(p,other []byte) string {`+tc.body+`}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){b:=[]byte("abc");x:=[]byte("abcde");s:=leaf.Copy(b,x);println(s)}`)
 			rejectProfiles(t, dir)
 		})
 	}

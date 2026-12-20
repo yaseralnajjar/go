@@ -398,6 +398,39 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 	return false
 }
 
+// A window of a frame allocation needs an ordinary view binding so
+// that the final audit can reconstruct its owner. Split a declaration
+// s := string(b[i:j]) into v := b[i:j] and s := string(v). Evaluate
+// both bounds once, in the same block, before the copy. No initializer
+// with effects may move across the new declaration.
+func bindSnapshotWindows(fn *ir.Func, owners map[*ir.Name]*ir.AssignStmt) {
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || !as.Def {
+			return nil
+		}
+		dst, ok := as.X.(*ir.Name)
+		if !ok || dst.Curfn != fn || dst.Defn != as || !recordDecl(as, dst) {
+			return nil
+		}
+		conv, ok := as.Y.(*ir.ConvExpr)
+		if !ok || conv.Op() != ir.OBYTES2STR || len(conv.Init()) != 0 {
+			return nil
+		}
+		window, ok := conv.X.(*ir.SliceExpr)
+		if !ok || window.Op() != ir.OSLICE || len(window.Init()) != 0 {
+			return nil
+		}
+		src, ok := window.X.(*ir.Name)
+		if !ok || owners[src] == nil {
+			return nil
+		}
+		def := ir.NewAssignStmt(window.Pos(), nil, window)
+		conv.X = bindOwnerSlot(fn, def, window.Type())
+		return ir.Nodes{typecheck.Stmt(def), as}
+	})
+}
+
 func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 	if len(n.Y.Init()) != 0 || c.live[p] != 0 {
 		reject(n, "invalid string initializer")

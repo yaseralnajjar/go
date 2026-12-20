@@ -1333,6 +1333,8 @@ The [final audit](byteview.go) verifies the original operand, target, effects an
 
 A [local conversion](clone.go) from a named string or literal to a byte slice creates independent, mutable storage. Even the empty string produces a non-nil slice. The compiler rejects observations of the slice's spare capacity because the ordinary compiler can choose a different stack buffer. A borrower can still read the data. A [package summary](summary.go) can certify that every slice argument is read-only and that the callee observes only the elements and length. When a generic instantiation has a local body, the [capacity check](slicecap.go) inspects that body directly.
 
+A [borrower](capacitywindow.go) may copy a window of visible bytes into a string. For example, after checking `len(p) >= 3`, it can return `string(p[len(p)-3:])`. A constant upper bound needs a length proof on every path. An upper bound of `len(p)-k` with a nonnegative constant `k` cannot reach spare capacity. The compiler still checks the slice bounds separately and follows the capacity of any resulting slice through later uses. A call that reads `cap` through a second header still prevents the original conversion.
+
 ```go
 func redact(s string) string {
 	b := []byte(s)

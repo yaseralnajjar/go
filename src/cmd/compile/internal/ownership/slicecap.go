@@ -160,10 +160,10 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 				flow.mark(capacitySource(x.X), capacityUse{observed: true})
 			}
 		case *ir.SliceExpr:
-			// The implicit high bound in s[lo:] is len(s). Any later
+			// A view within len(s) cannot read spare capacity. Any later
 			// operation that observes the capacity of that view follows
 			// the projection back to its owner through capacitySource.
-			if !prefix[x] && (x.High != nil || x.Max != nil) && !cappedAtLength(x) {
+			if !prefix[x] && !withinLength(x) && !cappedAtLength(x) {
 				flow.mark(capacitySource(x.X), capacityUse{observed: true})
 			}
 		case *ir.CallExpr:
@@ -358,7 +358,7 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 			case *ir.CallExpr:
 				return !checked.forwards(n, p)
 			case *ir.ConvExpr:
-				return n.X != p || n.Op() != ir.OBYTES2STR && n.Op() != ir.OBYTES2STRTMP
+				return !readsBytes(n, p)
 			case *ir.BinaryExpr:
 				// copy uses the two lengths and the elements. Neither
 				// operand exposes capacity, even for overlapping slices.

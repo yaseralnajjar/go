@@ -14,6 +14,27 @@ func cappedAtLength(v *ir.SliceExpr) bool {
 	return ok && v.Op() == ir.OSLICE3 && !x.Addrtaken() && !x.IsClosureVar() && currentLength(v.Max, x)
 }
 
+// withinLength reports whether slicing stays within the visible bytes
+// whenever it succeeds. An omitted high bound, len(p), and len(p)-k for
+// nonnegative k cannot exceed len(p). An invalid bound can still panic.
+// The resulting header can still expose capacity to its users.
+func withinLength(v *ir.SliceExpr) bool {
+	if v.Op() != ir.OSLICE || v.Max != nil {
+		return false
+	}
+	if v.High == nil {
+		return true
+	}
+	x, ok := v.X.(*ir.Name)
+	return ok && (x.Class == ir.PAUTO || x.Class == ir.PPARAM) && !x.Addrtaken() && !x.IsClosureVar() &&
+		(currentLength(v.High, x) || endOffset(v.High, x) >= 0)
+}
+
+// A byte-to-string conversion needs only the visible bytes.
+func readsBytes(v *ir.ConvExpr, src ir.Node) bool {
+	return v.X == src && (v.Op() == ir.OBYTES2STR || v.Op() == ir.OBYTES2STRTMP)
+}
+
 func (checked capacityProofs) forwards(call *ir.CallExpr, v ir.Node) bool {
 	if call.Op() != ir.OCALLFUNC || call.GoDefer {
 		return false
@@ -36,7 +57,10 @@ func (checked capacityProofs) forwards(call *ir.CallExpr, v ir.Node) bool {
 // A two-index slice can reach beyond len even when the compiler has
 // proved it is in bounds. Track those reads against length alone, before
 // allowing a borrower to receive a header with a different capacity.
-type capacityWindows map[*ir.SliceExpr]int64
+type capacityWindows struct {
+	reads  map[*ir.SliceExpr]int64
+	copies map[*ir.Name]*ir.AssignStmt
+}
 
 func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.SliceExpr, parent ir.Node) bool {
 	if len(v.Init()) != 0 {
@@ -44,32 +68,83 @@ func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.Slice
 	}
 	switch use := parent.(type) {
 	case *ir.AssignStmt:
-		return use.Y == v && (advanceBy(use, p) > 0 || clampCapacity(use, p))
+		if use.Y != v {
+			return false
+		}
+		if use.X == p {
+			return advanceBy(use, p) > 0 || clampCapacity(use, p)
+		}
+		x, ok := use.X.(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || x.Curfn != p.Curfn || x.Addrtaken() || x.IsClosureVar() || w.copies[x] != nil {
+			return false
+		}
+		if w.copies == nil {
+			w.copies = make(map[*ir.Name]*ir.AssignStmt)
+		}
+		w.copies[x] = use
 	case *ir.CallExpr:
 		if cappedAtLength(v) {
 			return true
 		}
-		if v.Op() != ir.OSLICE || v.Max != nil || !checked.forwards(use, v) {
+		if !checked.forwards(use, v) {
 			return false
 		}
-		if v.High == nil || currentLength(v.High, p) {
-			return true
-		}
-		hi := bound(v.High, -1)
-		if hi < 0 {
+	case *ir.ConvExpr:
+		if !readsBytes(use, v) {
 			return false
 		}
-		if *w == nil {
-			*w = make(capacityWindows)
-		}
-		(*w)[v] = hi
+	default:
+		return false
+	}
+	if withinLength(v) {
 		return true
 	}
-	return false
+	hi := bound(v.High, -1)
+	if v.Op() != ir.OSLICE || v.Max != nil || hi < 0 {
+		return false
+	}
+	if w.reads == nil {
+		w.reads = make(map[*ir.SliceExpr]int64)
+	}
+	w.reads[v] = hi
+	return true
+}
+
+// bindString evaluates a window into a local before copying it.
+// Check every use of that header, including uses on other paths.
+// Captures have already been excluded by elementsOnly.
+func (w capacityWindows) copiesOnly(fn *ir.Func) bool {
+	var exposes func(ir.Node) bool
+	exposes = func(n ir.Node) bool {
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
+			x, ok := child.(*ir.Name)
+			if !ok || w.copies[x] == nil {
+				return exposes(child)
+			}
+			switch use := n.(type) {
+			case *ir.Decl:
+				return use.X != x
+			case *ir.AssignStmt:
+				return use != w.copies[x] || use.X != x
+			case *ir.ConvExpr:
+				return !readsBytes(use, x)
+			}
+			return true
+		})
+	}
+	for _, stmt := range fn.Body {
+		if exposes(stmt) {
+			return false
+		}
+	}
+	return true
 }
 
 func (w capacityWindows) valid(fn *ir.Func, p *ir.Name) bool {
-	if len(w) == 0 {
+	if len(w.copies) != 0 && !w.copiesOnly(fn) {
+		return false
+	}
+	if len(w.reads) == 0 {
 		return true
 	}
 	g, entry := joinedGraph(fn, nil, nil)
@@ -90,14 +165,14 @@ func (w capacityWindows) valid(fn *ir.Func, p *ir.Name) bool {
 		}
 		ir.Visit(stmt, func(n ir.Node) {
 			if v, ok := n.(*ir.SliceExpr); ok {
-				if high, tracked := w[v]; tracked {
+				if high, tracked := w.reads[v]; tracked {
 					seen[v] = true
 					proof.reads[point] = max(proof.reads[point], high)
 				}
 			}
 		})
 	}
-	return len(seen) == len(w) && proof.minimum(g.forward, entry, p) != nil
+	return len(seen) == len(w.reads) && proof.minimum(g.forward, entry, p) != nil
 }
 
 // An advance invalidates the source checker's local extent. Once all

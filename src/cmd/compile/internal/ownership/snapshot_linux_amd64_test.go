@@ -575,3 +575,43 @@ func main(){
 		})
 	}
 }
+
+// Use a dynamic length beyond the byte buffer pool. The original and
+// the returned snapshot must have distinct, observable lifetimes.
+func TestCapacityWindowRelease(t *testing.T) {
+	for _, tc := range []struct{ name, expr, exit string }{
+		{"local", "string(p[1:len(p)-1])", `println("pass")`},
+		{"imported", "leaf.Middle(p)", `println("pass")`},
+		{"panic", "leaf.Middle(p)", `panic(1)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/windows.go", snapshotWindows)
+			preamble, imports := "", ""
+			if tc.name != "local" {
+				imports = `import "example.org/check/leaf"`
+			}
+			if tc.name == "panic" {
+				preamble = `defer func(){if recover()!=nil{println("pass")}}()`
+			}
+			write(t, dir, "main.go", `package main
+`+imports+`
+func run(input string) {
+	`+preamble+`
+	p:=[]byte(input)
+	if len(p)<3{return}
+	s:=`+tc.expr+`
+	p[1]='x'
+	if len(s)==65535 && s[0]=='a' && p[1]=='x'{`+tc.exit+`}
+}
+func main(){run("`+strings.Repeat("a", 65537)+`")}`)
+			compareOutputs(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 write -2 -1", 65537, 65535)
+			}
+		})
+	}
+}

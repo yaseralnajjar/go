@@ -352,6 +352,7 @@ func frameViewUse(n, parent ir.Node) bool {
 }
 
 func checkFrameUses(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, inputs map[*ir.StructKeyExpr]*ir.Name) {
+	bindSnapshotWindows(fn, defs)
 	var visit func(ir.Node, ir.Node)
 	visit = func(n, parent ir.Node) {
 		if as, ok := n.(*ir.AssignStmt); ok {
