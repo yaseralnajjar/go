@@ -119,20 +119,12 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 		}
 		var place loan
 		if view(q.Type()) {
-			src := def.Y
-			if expr, ok := src.(*ir.SliceExpr); ok {
-				src = expr.X
+			if _, root := frameViewBinding(def); root != nil {
+				place = whole(root)
+			} else if expr, ok := def.Y.(*ir.SliceExpr); ok {
 				if root := arrayViewRoot(expr); root != nil {
 					place = whole(root)
 				}
-			}
-			if call, ok := src.(*ir.CallExpr); ok {
-				if x := viewSource(call); x != nil {
-					src = x
-				}
-			}
-			if root, ok := src.(*ir.Name); ok && view(root.Type()) {
-				place = whole(root)
 			}
 		} else {
 			place = borrowSource(def.Y)
@@ -233,7 +225,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 		case *ir.Name:
 			if c := copies[n]; c != nil {
 				switch {
-				case !reborrowUse(n, parent, grand):
+				case !w.reborrowUse(n):
 					delete(copies, n)
 				case parent != n.Defn && parent.Op() != ir.ODCL && !scalarRead(parent, grand):
 					if call := immediateCall(n, parent); call != nil {
@@ -593,13 +585,24 @@ func arrayViewRoot(s *ir.SliceExpr) *ir.Name {
 	return x
 }
 
-func reborrowUse(q *ir.Name, parent, grand ir.Node) bool {
+func (w *nodeWalk) reborrowUse(q *ir.Name) bool {
+	parent, grand := w.parent, w.grand
 	if view(q.Type()) {
 		if spreadSource(parent, q) {
 			return true
 		}
 		switch n := parent.(type) {
 		case *ir.ConvExpr:
+			if n.Op() == ir.OCONVNOP {
+				switch use := grand.(type) {
+				case *ir.AssignStmt:
+					_, source := frameViewBinding(use)
+					return use.Y == n && source == q
+				case *ir.CallExpr:
+					return convertedView(n) == q && localBorrowCall(n, use, w.outer) &&
+						frameBorrowArg(use, n) && plainResults(use.Fun.Type())
+				}
+			}
 			// A copied snapshot does not retain its source. For calls
 			// and comparisons the byte-view proof checks retention.
 			return n.Op() == ir.OBYTES2STR && frameViewUse(q, n)

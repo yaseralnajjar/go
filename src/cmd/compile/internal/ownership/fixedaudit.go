@@ -204,7 +204,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 				def, _ := b.Owner.Defn.(*ir.AssignStmt)
 				if def == nil || a.owners[b.Owner].def != def && a.containers[def] != b.Owner ||
 					a.storage[b.Owner] != b.Record || a.records[b.Record] == nil || a.records[b.Slot] != nil ||
-					arg.Addrtaken() || !types.Identical(arg.Type(), b.Owner.Type()) {
+					arg.Addrtaken() || !a.savedHeader(arg, b.Owner) {
 					a.fail(arg, "invalid saved frame allocation")
 					break
 				}
@@ -734,6 +734,16 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		defer func() { a.tuple = prev }()
 	}
 	return a.usesChildren(n)
+}
+
+// Deferred arguments must have the owner's exact type. A local view
+// may instead change the slice name at its checked definition.
+func (a *fixedAudit) savedHeader(arg, owner *ir.Name) bool {
+	if types.Identical(arg.Type(), owner.Type()) {
+		return true
+	}
+	def, ok := arg.Defn.(*ir.AssignStmt)
+	return ok && a.views[arg].source == owner && directSliceView(def, arg, owner) && def.Y.Op() == ir.OCONVNOP
 }
 
 // savedUse recognizes the exact copies, transfers and calls that

@@ -335,3 +335,55 @@ func TestFrameViewZeroDeclaration(t *testing.T) {
 		})
 	}
 }
+
+// The frame audit must recover the same immediate source without
+// consulting the loans inferred by the front end.
+func TestConvertedViewBinding(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("frame.convert", "convert")
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
+	slice := types.NewSlice(types.Types[types.TUINT8])
+	data := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("data")))
+	data.SetUnderlying(slice)
+	types.CalcSize(data)
+	s := ir.NewNameAt(pos, pkg.Lookup("s"), slice)
+	v := ir.NewNameAt(pos, pkg.Lookup("v"), data)
+	s.Class, s.Curfn = ir.PAUTO, fn
+	v.Class, v.Curfn = ir.PAUTO, fn
+	other := ir.NewNameAt(pos, pkg.Lookup("other"), types.NewSlice(types.Types[types.TINT8]))
+	other.Class, other.Curfn = ir.PAUTO, fn
+	for _, tc := range []struct {
+		name string
+		edit func(*ir.ConvExpr)
+	}{
+		{"header", nil},
+		{"different element", func(c *ir.ConvExpr) { c.X = other }},
+		{"different destination", func(c *ir.ConvExpr) { c.SetType(slice) }},
+		{"initializer", func(c *ir.ConvExpr) { c.SetInit(ir.Nodes{ir.NewUnaryExpr(pos, ir.OCLEAR, s)}) }},
+		{"hidden operand", func(c *ir.ConvExpr) { c.ElemRType = s }},
+		{"nested", func(c *ir.ConvExpr) { c.X = ir.NewConvExpr(pos, ir.OCONVNOP, slice, s) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := ir.NewConvExpr(pos, ir.OCONVNOP, data, s)
+			if tc.edit != nil {
+				tc.edit(c)
+			}
+			as := ir.NewAssignStmt(pos, v, c)
+			as.Def = true
+			v.Defn = as
+			dst, root := frameViewBinding(as)
+			a := fixedAudit{views: map[*ir.Name]viewBinding{v: {s, v, s}}}
+			if a.savedHeader(v, s) != (tc.edit == nil) || a.savedHeader(v, other) {
+				t.Fatal("incorrect saved header verdict")
+			}
+			if tc.edit == nil {
+				if dst != v || root != s || !directSliceView(as, v, s) {
+					t.Fatal("missing converted view")
+				}
+			} else if dst != nil || root != nil {
+				t.Fatal("invalid converted view")
+			}
+		})
+	}
+}

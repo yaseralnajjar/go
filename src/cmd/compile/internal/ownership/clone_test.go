@@ -206,21 +206,41 @@ func main(){
 // A conversion copies the slice header. Treating that copy as a fresh
 // nil slice would let append retire storage still in use by the copy.
 func TestCloneConvertedAlias(t *testing.T) {
-	for _, tc := range []struct{ name, body string }{
-		{"growth", `p:=data(b);b=append(b,"abcdefgh"...);println(string(p))`},
-		{"fixed arguments", `p:=data(b);b=append(b,1,2,3,4,5,6,7,8,9);println(string(p))`},
-		{"view", `p:=data(b[:]);b=append(b,"abcdefgh"...);println(string(p))`},
-		{"alias", `p:=data(b);q:=p;b=append(b,"abcdefgh"...);println(string(q))`},
-		{"field", `p:=data(b);r:=struct{p data}{p};b=append(b,"abcdefgh"...);println(string(r.p))`},
-		{"write", `p:=data(b);b=append(b,"abcdefgh"...);copy(p,"xyz");println(string(b))`},
-		{"loop", `p:=data(b);for range 16{b=append(b,b...)};println(string(p))`},
-		{"second append", `p:=data(b);p=append(p,"xyz"...);println(string(b),string(p))`},
+	const program = `package main
+type data []byte
+func main(){var b []byte;b=append(b,"abc"...);`
+	for _, tc := range []struct{ name, body, want string }{
+		{"growth", `p:=data(b);b=append(b,"abcdefgh"...);println(string(p))`, "abc"},
+		{"fixed arguments", `p:=data(b);b=append(b,1,2,3,4,5,6,7,8,9);println(string(p))`, "abc"},
+		{"alias", `p:=data(b);q:=p;b=append(b,"abcdefgh"...);println(string(q))`, "abc"},
+		{"round trip", `p:=data(b);q:=[]byte(p);b=append(b,"abcdefgh"...);println(string(q))`, "abc"},
+		{"field", `p:=data(b);r:=struct{p data}{p};b=append(b,"abcdefgh"...);println(string(r.p))`, "abc"},
+		{"shared write", `p:=data(b);copy(p,"xyz");println(string(b))`, "xyz"},
+		{"write after growth", `p:=data(b);b=append(b,"abcdefgh"...);copy(p,"xyz");println(string(b))`, "abcabcdefgh"},
+		{"loop", `p:=data(b);for range 16{b=append(b,b...)};println(string(p))`, "abc"},
+		{"preserve capacity", `p:=data(b);q:=[]byte(p);println(len(q),cap(q)==cap(b))`, "3 true"},
+		{"limited", `v:=b[:1:1];p:=data(v);b=append(b,"abcdefgh"...);println(len(p),cap(p),p[0])`, "1 1 97"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "main.go", `package main
-type data []byte
-func main(){var b []byte;b=append(b,"abc"...);`+tc.body+`}`)
+			write(t, dir, "main.go", program+tc.body+"}")
+			checkProfiles(t, dir, tc.want+"\n")
+		})
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"view", `p:=data(b[:]);b=append(b,"abcdefgh"...);println(string(p))`},
+		{"second append", `p:=data(b);p=append(p,"xyz"...);println(string(b),string(p))`},
+		{"reassigned", `p:=data(b);p=nil;println(len(p))`},
+		{"overlap", `p:=data(b);mutate(p,b)`},
+		{"implicit overlap", `p:=data(b);mutate(b,p)`},
+		{"deferred conversion", `p:=data(b);defer consume(p);b=append(b,"abcdefgh"...)`},
+		{"worker conversion", `p:=data(b);go consume(p);b=append(b,"abcdefgh"...)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", program+tc.body+`}
+func mutate(a data,b []byte){clear(a);clear(b)}
+func consume(a []byte){clear(a)}`)
 			rejectProfiles(t, dir)
 		})
 	}

@@ -7,6 +7,7 @@ package ownership
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 // A view has no release obligation. Its only definition copies a live
@@ -42,22 +43,39 @@ func frameViewBinding(as *ir.AssignStmt) (dst, root *ir.Name) {
 	if !view(dst.Type()) {
 		return nil, nil
 	}
-	src := as.Y
-	switch v := src.(type) {
+	switch v := as.Y.(type) {
+	case *ir.Name:
+		root = v
+	case *ir.ConvExpr:
+		if !types.Identical(v.Type(), dst.Type()) {
+			return nil, nil
+		}
+		root = convertedView(v)
 	case *ir.SliceExpr:
-		src = v.X
+		root, _ = v.X.(*ir.Name)
 	case *ir.CallExpr:
 		// The call audit separately verifies the exact callee, source,
 		// destination and projected bounds recorded by the front end.
-		if x := viewSource(v); x != nil {
-			src = x
-		}
+		root = viewSource(v)
 	}
-	root, ok = src.(*ir.Name)
-	if !ok || !view(root.Type()) || root.Curfn != dst.Curfn || root == dst {
+	if root == nil || !view(root.Type()) || root.Curfn != dst.Curfn || root == dst {
 		return nil, nil
 	}
 	return dst, root
+}
+
+// A change of slice name copies the header. Require a single named
+// source so the generation proof sees the entire loan.
+func convertedView(v *ir.ConvExpr) *ir.Name {
+	if v.Op() != ir.OCONVNOP || len(v.Init()) != 0 || v.TypeWord != nil || v.SrcRType != nil ||
+		v.ElemRType != nil || v.ElemElemRType != nil || !view(v.Type()) {
+		return nil
+	}
+	x, ok := v.X.(*ir.Name)
+	if !ok || !view(x.Type()) || !types.Identical(x.Type().Elem(), v.Type().Elem()) {
+		return nil
+	}
+	return x
 }
 
 // A parameter's backing storage is already borrowed for this call.

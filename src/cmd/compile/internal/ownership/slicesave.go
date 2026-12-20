@@ -18,7 +18,7 @@ func directSliceView(def *ir.AssignStmt, dst, owner *ir.Name) bool {
 		return false
 	}
 	switch def.Y.Op() {
-	case ir.ONAME, ir.OSLICE, ir.OSLICE3, ir.OCALLFUNC:
+	case ir.ONAME, ir.OCONVNOP, ir.OSLICE, ir.OSLICE3, ir.OCALLFUNC:
 		return true
 	}
 	return false

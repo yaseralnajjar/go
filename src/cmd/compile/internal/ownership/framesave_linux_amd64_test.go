@@ -25,6 +25,8 @@ func TestFrameSliceSaveTrace(t *testing.T) {
 		{"branch view", "s:=leaf.New();s[0]=1;if yes{v:=s;s=append(s,0);s[0]=2;show(v)}", "1 2 write -1 -2", []int{131072, 172032}},
 		{"skipped view", "s:=leaf.New();s[0]=1;if !yes{v:=s;s=append(s,0);s[0]=2;show(v)};show(s)", "1 write -1", []int{131072}},
 		{"returned view", "s:=leaf.New();s[0]=1;v:=leaf.Head(s);s=append(s,0);s[0]=2;show(v)", "1 2 write -1 -2", []int{131072, 172032}},
+		{"converted view", "type data []byte;s:=leaf.New();s[0]=1;v:=data(s);s=append(s,0);s[0]=2;show(v)", "1 2 write -1 -2", []int{131072, 172032}},
+		{"converted recovery", "type data []byte;defer func(){recover()}();s:=leaf.New();s[0]=1;v:=data(s);w:=[]byte(v);s=append(s,0);s[0]=2;show(w);panic(1)", "1 2 write -1 -2", []int{131072, 172032}},
 		{"recovered view", "defer func(){recover()}();s:=leaf.New();s[0]=1;if yes{v:=s[:1];s=append(s,0);s[0]=2;show(v);panic(1)}", "1 2 write -1 -2", []int{131072, 172032}},
 		{"two frames", "s:=leaf.New();s[0]=1;if yes{v:=s;a:=leaf.New();a[0]=2;s=append(s,0);s[0]=a[0];show(v)}", "1 2 3 write -2 -1 -3", []int{131072, 131072, 172032}},
 		{"exit before refresh", "s:=leaf.New();s[0]=1;for i:=range 3{if i==1{return};v:=s;s=append(s,s...);show(v)}", "1 2 write -1 -2", []int{131072, 327680}},
