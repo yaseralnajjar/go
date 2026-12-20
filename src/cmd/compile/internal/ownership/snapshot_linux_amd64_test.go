@@ -227,6 +227,9 @@ func TestReturnedStringTrace(t *testing.T) {
 		sizes              []int
 	}{
 		{"relay", `x:=leaf.Join(input,"");y:=leaf.Same(x);if leaf.Same(y)==input{println("pass")}`, "1 write -1", []int{8193}},
+		{"generic skip", `x:=leaf.Join(input,"");v:=leaf.Skip(x,1);if len(v)==8192{println("pass")}`, "1 write -1", []int{8193}},
+		{"generic split", `x:=leaf.Join(input,"");a,b,ok:=leaf.Split(x);if ok && a=="a" && len(b)==8192{println("pass")}`, "1 write -1", []int{8193}},
+		{"generic split panic", `defer func(){if recover()!=nil{println("pass")}}();x:=leaf.Join(input,"");_,b,ok:=leaf.Split(x);if ok && len(b)==8192{panic(1)}`, "1 write -1", []int{8193}},
 		{"generic relay", `x:=leaf.Join(input,"");y:=leaf.Relay(x);if y==input{println("pass")}`, "1 write -1", []int{8193}},
 		{"generic view", `x:=leaf.Join(input,"!");if len(x)>0{part:=x[1:];v:=leaf.Relay(part);if len(v)==8193{println("pass")}}`, "1 write -1", []int{8194}},
 		{"generic unwind", `defer func(){if recover()!=nil{println("pass")}}();x:=leaf.Join(input,"");y:=leaf.Relay(x);if y==input{panic(1)}`, "1 write -1", []int{8193}},
@@ -238,7 +241,7 @@ func TestReturnedStringTrace(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "leaf/leaf.go", stringFactories)
+			write(t, dir, "leaf/leaf.go", stringFactories+genericStringViews)
 			write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
 const input="`+strings.Repeat("a", 8193)+`"

@@ -134,6 +134,15 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 			}
 			fact.WritesView = writes[p]
 		}
+		borrowsString := fact.Result == stringViewResult || fact.Result == freshResult && listResultType(fn.Type())
+		if borrowsString {
+			// Validate the source effect for every checked body, including
+			// instantiations that never export a summary.
+			p, _ := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
+			if p == nil || writes[p] {
+				reject(fn, "string view may retain its input beyond the returned borrow")
+			}
+		}
 		if !concreteDeclaration(fn) && !scalarFactory(fn) {
 			continue
 		}
@@ -155,10 +164,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 					// so a shared view cannot pass as a non-retaining read.
 					continue
 				}
-				if i == 0 && (fact.Result == stringViewResult || fact.Result == freshResult && listResultType(sig)) {
-					if !ok || p == nil || writes[p] {
-						reject(fn, "string view may retain its input beyond the returned borrow")
-					}
+				if i == 0 && borrowsString {
 					continue
 				}
 				if borrowFormal(f) && ok && p != nil && p.Curfn == fn && p.Class == ir.PPARAM && !writes[p] {

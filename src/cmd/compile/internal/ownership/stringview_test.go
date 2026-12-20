@@ -257,3 +257,70 @@ func TestCutViewReject(t *testing.T) {
 		})
 	}
 }
+
+const genericStringViews = `
+func Skip[T ~string](s T, n int) T {
+	if n>=0 && n<=len(s) {return s[n:]}
+	return s
+}
+func Split[T ~string](s T)(T,T,bool){
+	if len(s)>0 {return s[:1],s[1:],true}
+	return s,s,false
+}
+`
+
+func TestGenericStringView(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", stringViews+genericStringViews)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type title string
+func last[T ~string](s T) T {return leaf.Skip(s,2)}
+func tail(s string) string {return leaf.Skip(s,1)}
+func main(){
+	b:=make([]byte,4)
+	b[0]='a'
+	b[1]='b'
+	b[2]='c'
+	b[3]='d'
+	s:=string(b)
+	x:=title(s)
+	b[0]='z'
+	for range 3 {
+		v:=last(x)
+		a,c,ok:=leaf.Split(x)
+		if v!="cd" || a!="a" || c!="bcd" || !ok || tail(s)!="bcd" {return}
+		_,d,ok:=leaf.Split(c)
+		if !ok || d!=v {return}
+	}
+	e:=leaf.Skip(s,len(s))
+	l,r,ok:=leaf.Split(e)
+	if !ok && l=="" && r=="" {println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestGenericStringViewReject(t *testing.T) {
+	for _, tc := range []struct{ name, helper, body string }{
+		{"escape", "", `var v string;{s:=x+x;v=leaf.Skip(s,1)};println(v)`},
+		{"return", `func bad(x string) string{s:=x+x;v:=leaf.Skip(s,1);return v}`, `println(bad(x))`},
+		{"defer", "", `s:=x+x;defer println(leaf.Skip(s,1))`},
+		{"overwrite", "", `s:=x+x;_,v,_:=leaf.Split(s);v="";println(v)`},
+		{"retained tuple", "", `s:=x+x;_,v,_:=leaf.Split(s);f:=func(){println(v)};f()`},
+		{"source", `func other[T ~string](a,b T) T {if len(b)>0{return b[1:]};return a}`, `s:=x+x;v:=other(x,s);println(v)`},
+		{"mixed tuple", `func pair[T ~string](a,b T)(T,T,bool){return a[:0],b,true}`, `s:=x+x;_,v,_:=pair(x,s);println(v)`},
+		{"changed input", `func changed[T ~string](a,b T) T {a=b;return a[:0]}`, `s:=x+x;v:=changed(x,s);println(v)`},
+		{"stored", `var sink string;func store[T ~string](s T) T {sink=string(s);return s[:0]}`, `s:=x+x;v:=store(s);println(v,sink)`},
+		{"bounds", "", `s:=x+x;v:=leaf.Skip(s,len(s));println(v[0])`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", stringViews+genericStringViews)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+`+tc.helper+`
+func main(){x:=leaf.Tail("ab");`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

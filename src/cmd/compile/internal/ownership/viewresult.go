@@ -23,6 +23,11 @@ func recordViews(pkg *ir.Package, funcs []*ir.Func) {
 			}
 			// Instantiated bodies run the full checker in this package.
 			// A shared body never relies on a particular caller's bounds.
+			shape := shapeFunction(fn.Type()) && !fn.Wrapper() && fn.OClosure == nil && fn.Pragma&^ir.Noinline == 0
+			if (concreteBody(fn) || shape) && stringViewSignature(fn.Type(), firstDataParam(fn)) && returnsStringView(fn) {
+				saveSummary(pkg, fn, ir.OwnershipSummary{Result: stringViewResult})
+				continue
+			}
 			if fn.Type().HasShape() || fn.Wrapper() && fn.Dupok() {
 				if len(fn.Body) != 0 && fn.Pragma&^ir.Noinline == 0 {
 					recordDynamicView(pkg, fn)
@@ -32,9 +37,7 @@ func recordViews(pkg *ir.Package, funcs []*ir.Func) {
 			if !concreteBody(fn) {
 				continue
 			}
-			if stringViewType(fn.Type()) && returnsStringView(fn) {
-				saveSummary(pkg, fn, ir.OwnershipSummary{Result: stringViewResult})
-			} else if fn.Pragma&^ir.Noinline == 0 && !recordView(pkg, fn) {
+			if fn.Pragma&^ir.Noinline == 0 && !recordView(pkg, fn) {
 				recordDynamicView(pkg, fn)
 			}
 		}

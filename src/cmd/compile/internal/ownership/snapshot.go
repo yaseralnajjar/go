@@ -207,7 +207,7 @@ func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs snapshotDefs, ca
 		// A view returns the first argument even if the callee has no
 		// other retention effect. A result outside the tracked uses above
 		// can outlive its source, including for calls within this package.
-		if i == 0 && (typecheck.Target.OwnershipSummaries[fn].Result == stringViewResult || returnsList(fn)) {
+		if i == firstDataParam(fn) && (typecheck.Target.OwnershipSummaries[fn].Result == stringViewResult || returnsList(fn)) {
 			c.effects.stringUse(root, nil)
 			continue
 		}
@@ -408,7 +408,7 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 		length := c.extents[source].length
 		if view, ok := n.Y.(*ir.SliceExpr); ok {
 			length = c.viewExtent(view).length
-		} else if call, ok := n.Y.(*ir.CallExpr); ok && stringViewCall(call) {
+		} else if call, ok := n.Y.(*ir.CallExpr); ok && stringViewInput(call) != nil {
 			length = 0
 		}
 		// A substring cannot be extended back into the original string.
