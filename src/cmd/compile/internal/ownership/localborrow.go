@@ -438,12 +438,12 @@ func CheckLocalBorrows(pkg *ir.Package) {
 			}
 			if p.Type().IsSlice() {
 				// The frame audit checked the source of each projection.
-				// The original storage must remain valid throughout the call.
+				// For a growing local it also checked each storage generation.
 				root := b.Root
 				def := stackSliceDef(root)
 				if p.Curfn != fn || root.Curfn != fn || p.Defn != b.Def || b.Def.X != p ||
 					p.Esc() == ir.EscHeap || root.Esc() == ir.EscHeap || oracle.Reassigned(p) ||
-					!borrowedSliceParam(root) && (def == nil || def.Y.Esc() != ir.EscNone) {
+					!borrowedSliceParam(root) && !zeroSliceLocal(root) && (def == nil || def.Y.Esc() != ir.EscNone) {
 					reject(b.Def, "local slice view requires a stable source")
 				}
 				continue

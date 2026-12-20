@@ -9,10 +9,14 @@ package bytes
 import "unicode/utf8"
 
 // A Buffer is a variable-sized buffer of bytes. Its zero value is ready for use.
-// Only writes, resets and snapshots of a private local are supported.
+// The ownership checker requires an uncopied local receiver.
 type Buffer struct {
 	buf []byte
 }
+
+// Bytes returns a slice of the unread bytes. The slice aliases the
+// buffer and is valid only until the next buffer modification.
+func (b *Buffer) Bytes() []byte { return b.buf }
 
 // Len returns the number of accumulated bytes.
 func (b *Buffer) Len() int { return len(b.buf) }

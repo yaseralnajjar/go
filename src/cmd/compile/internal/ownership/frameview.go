@@ -66,6 +66,33 @@ func borrowedSliceParam(x *ir.Name) bool {
 	return x.Class == ir.PPARAM && view(x.Type()) && !x.Addrtaken() && !x.IsClosureVar() && !ir.Reassigned(x)
 }
 
+// A zero-declared slice has no defining expression. Its first append
+// can acquire storage. The frame must also prove the initial empty
+// record and follow each generation through the last use of the view.
+func zeroSliceLocal(x *ir.Name) bool {
+	return x.Class == ir.PAUTO && view(x.Type()) && x.Defn == nil && !x.Addrtaken() && !x.IsClosureVar()
+}
+
+func (a *fixedAudit) zeroSliceDecl(as *ir.AssignStmt, x *ir.Name) bool {
+	if as.X != x || as.Y != nil || as.Def || !zeroSliceLocal(x) {
+		return false
+	}
+	record := a.storage[x]
+	zero := a.records[record]
+	if record == nil || zero == nil || zero.Def || zero.X != record || zero.Y != nil || len(zero.Init()) != 0 {
+		return false
+	}
+	init := as.Init()
+	if len(init) == 2 {
+		d, ok := init[0].(*ir.Decl)
+		if !ok || d.X != x || len(d.Init()) != 0 {
+			return false
+		}
+		init = init[1:]
+	}
+	return len(init) == 1 && init[0] == zero
+}
+
 // An immutable local header initialized from fresh stack storage has
 // the lifetime of its declaration. No allocation record is involved.
 func stackSliceDef(x *ir.Name) *ir.AssignStmt {
@@ -168,10 +195,10 @@ func (a *fixedAudit) addView(dst, src *ir.Name) {
 			if def == nil || def.Y.Esc() != ir.EscNone {
 				return
 			}
-			if a.stackSlices == nil {
-				a.stackSlices = make(map[*ir.Name]*ir.AssignStmt)
+			if a.localSlices == nil {
+				a.localSlices = make(map[*ir.Name]*ir.AssignStmt)
 			}
-			a.stackSlices[src] = def
+			a.localSlices[src] = def
 		}
 	}
 	if a.views == nil {

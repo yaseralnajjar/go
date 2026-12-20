@@ -2772,3 +2772,38 @@ func main(){for range 32{run(-1);run(2);run(3)};println("ok")}`)
 		return nil
 	})
 }
+
+// A view has no release obligation. The clone and the reset buffer must
+// keep separate records until cleanup on ordinary and recovered exits.
+func TestBytesBufferViewLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func run(fail bool){
+	defer func(){recover()}()
+	var b bytes.Buffer
+	b.WriteString("abcd")
+	for range 4095{b.WriteString("abcd")}
+	v:=b.Bytes()
+	v[0]='A'
+	p:=bytes.Clone(v)
+	b.Reset()
+	b.WriteByte(1)
+	if len(p)!=16384||p[0]!='A'||p[1]!='b'||b.Len()!=1{println("bad")}
+	if fail{panic(1)}
+}
+func main(){for i:=range 64{run(i&1==1)};println("ok")}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		copies := 0
+		stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+			if g.size == 16384 && v&0xffff == 0x6241 {
+				copies++
+			}
+		})
+		if err != nil || stats.acquired != stats.released || copies != 64 || stats.peakObjects > 3 {
+			return fmt.Errorf("buffer clones %d, allocations %+v, error %v", copies, stats, err)
+		}
+		return nil
+	})
+}

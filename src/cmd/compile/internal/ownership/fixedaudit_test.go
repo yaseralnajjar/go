@@ -974,3 +974,51 @@ func TestFrameSelectionAudit(t *testing.T) {
 		})
 	}
 }
+
+// A reset can reuse an allocation record only if the header still
+// starts at the same base. Recheck the entire assignment in the audit.
+func TestSliceResetAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.reset", "reset")
+	typ := types.NewSlice(types.Types[types.TUINT8])
+	s := ir.NewNameAt(pos, pkg.Lookup("s"), typ)
+	other := ir.NewNameAt(pos, pkg.Lookup("t"), typ)
+	for _, change := range []string{"valid", "base", "target", "definition", "offset", "length", "capacity", "statement init", "slice init", "bound init", "type"} {
+		t.Run(change, func(t *testing.T) {
+			zero := ir.NewInt(pos, 0)
+			v := ir.NewSliceExpr(pos, ir.OSLICE, s, nil, zero, nil)
+			v.SetType(typ)
+			as := ir.NewAssignStmt(pos, s, v)
+			init := ir.Nodes{ir.NewAssignStmt(pos, s, other)}
+			switch change {
+			case "base":
+				v.X = other
+			case "target":
+				as.X = other
+			case "definition":
+				as.Def = true
+			case "offset":
+				v.Low = ir.NewInt(pos, 1)
+			case "length":
+				v.High = ir.NewInt(pos, 1)
+			case "capacity":
+				v.Max = zero
+			case "statement init":
+				as.SetInit(init)
+			case "slice init":
+				v.SetInit(init)
+			case "bound init":
+				zero.(*ir.BasicLit).SetInit(init)
+			case "type":
+				v.SetType(types.NewSlice(types.Types[types.TUINT16]))
+			}
+			if change == "valid" && len(faultSites(as)) != 0 {
+				t.Fatal("reset needs no bounds guard")
+			}
+			if selfReset(as, s) != (change == "valid") {
+				t.Fatalf("unexpected reset proof for %s", change)
+			}
+		})
+	}
+}

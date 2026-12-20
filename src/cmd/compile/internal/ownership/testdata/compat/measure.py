@@ -1448,6 +1448,19 @@ cases = {
         }""",
         "check()",
     ),
+    "bytes.Buffer mutable view and independent clone": (
+        "bytes",
+        """func check() bool {
+            var b bytes.Buffer
+            b.WriteString("abc")
+            b.Bytes()[0]='A'
+            p:=bytes.Clone(b.Bytes())
+            b.Reset()
+            b.WriteByte('x')
+            return len(p)==3&&p[0]=='A'&&p[2]=='c'&&b.Len()==1&&b.Bytes()[0]=='x'
+        }""",
+        "check()",
+    ),
     "bytes.Buffer snapshots across writes": (
         "bytes",
         """func check() bool {

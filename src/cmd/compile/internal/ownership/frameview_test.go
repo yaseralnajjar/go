@@ -288,3 +288,50 @@ func FuzzViewIntervals(f *testing.F) {
 		}
 	})
 }
+
+// A local header and its record must start empty in the same declaration.
+// The post-escape proof must detect a detached or substituted initializer.
+func TestFrameViewZeroDeclaration(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("frame.zero", "zero")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	for _, change := range []string{"valid", "with declaration", "missing zero", "hidden zero", "unrelated declaration", "wrong record", "nonzero record", "record init", "definition", "address", "nonzero header"} {
+		t.Run(change, func(t *testing.T) {
+			x := ir.NewNameAt(pos, pkg.Lookup("x"), buf)
+			x.Class = ir.PAUTO
+			y := ir.NewNameAt(pos, pkg.Lookup("y"), buf)
+			slot := ir.NewNameAt(pos, pkg.Lookup("slot"), types.Types[types.TUINTPTR])
+			zero := ir.NewAssignStmt(pos, slot, nil)
+			start := ir.NewAssignStmt(pos, x, nil)
+			start.SetInit(ir.Nodes{zero})
+			a := fixedAudit{storage: map[*ir.Name]*ir.Name{x: slot}, records: map[*ir.Name]*ir.AssignStmt{slot: zero}}
+			switch change {
+			case "with declaration":
+				start.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, x), zero})
+			case "missing zero":
+				start.SetInit(nil)
+			case "hidden zero":
+				start.SetInit(ir.Nodes{ir.NewBlockStmt(pos, ir.Nodes{zero})})
+			case "unrelated declaration":
+				start.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, y), zero})
+			case "wrong record":
+				zero.X = ir.NewNameAt(pos, pkg.Lookup("other"), slot.Type())
+			case "nonzero record":
+				zero.Y = ir.NewUintptr(pos, 1)
+			case "record init":
+				zero.SetInit(ir.Nodes{ir.NewAssignStmt(pos, x, y)})
+			case "definition":
+				start.Def = true
+			case "address":
+				x.SetAddrtaken(true)
+			case "nonzero header":
+				start.Y = y
+			}
+			want := change == "valid" || change == "with declaration"
+			if got := a.zeroSliceDecl(start, x); got != want {
+				t.Fatalf("zero declaration = %v, want %v", got, want)
+			}
+		})
+	}
+}

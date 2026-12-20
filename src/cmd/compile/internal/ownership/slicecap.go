@@ -144,8 +144,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 				// The early append-writer pass runs before bounds
 				// inference. A reset to s[:0] is valid even for nil.
 				v := x.Y.(*ir.SliceExpr)
-				reset := v.Low == nil && v.Max == nil && v.High != nil && integerLiteral(v.High, 0)
-				if v.Op() == ir.OSLICE && (v.Bounded() || reset) {
+				if v.Op() == ir.OSLICE && (v.Bounded() || resetBase(v) == p) {
 					prefix[v] = true
 					shortens[p] = true
 				}

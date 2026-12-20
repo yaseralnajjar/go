@@ -97,7 +97,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	lowerTreeConstructors(pkg)
 	lowerBorrowedFactories(pkg)
 	lowerRecordResets(pkg)
-	encoders := lowerBuilders(pkg)
+	// Lowering a buffer, append or byte conversion can change spare capacity.
+	// Keep the source restrictions through borrow inference, when an
+	// otherwise invisible difference can become observable via an alias.
+	privateCaps := make(map[*ir.Name]bool)
+	encoders := lowerBuilders(pkg, privateCaps)
 	exportCallbacks(pkg)
 	exportInterfaceTemplates(pkg)
 	verifyTemplates(pkg)
@@ -186,10 +190,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() != before {
 		return
 	}
-	// A transformed append or byte conversion can change spare capacity.
-	// Keep the source restrictions through borrow inference, when an
-	// otherwise invisible difference can become observable via an alias.
-	privateCaps := make(map[*ir.Name]bool)
 	lowerAppendWriters(pkg, privateCaps)
 	if base.Errors() != before {
 		return
@@ -469,7 +469,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			for v, l := range c.reborrows {
 				frameLoan := view(l.root.Type()) && c.frame[l.root] != nil
 				localView := view(v.Type()) && (l.root.Type().IsArray() || borrowedSliceParam(l.root) || stackSliceDef(l.root) != nil)
-				if !frameLoan && !localView {
+				_, grows := c.growing[l.root]
+				growingView := grows && view(v.Type()) && c.promoted[l.root] == localSlice && zeroSliceLocal(l.root)
+				if !frameLoan && !localView && !growingView {
 					delete(c.reborrows, v)
 				}
 			}

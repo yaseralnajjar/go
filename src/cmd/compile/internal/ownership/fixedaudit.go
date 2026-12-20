@@ -41,7 +41,7 @@ type fixedAudit struct {
 	views        map[*ir.Name]viewBinding
 	selections   map[*ir.Name]*joinedLoan // rebinding among stable frame allocations
 	bufferFields map[*ir.StructKeyExpr]*ir.Name
-	stackSlices  map[*ir.Name]*ir.AssignStmt // stack sources for returned or projected views
+	localSlices  map[*ir.Name]*ir.AssignStmt // local sources for returned or projected views
 	moves        map[*ir.Name]*ir.Name       // destination to previous binding
 	slots        map[*ir.Name]int            // cleanup position of a moved allocation
 	defined      map[*ir.Name]bool
@@ -80,6 +80,11 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			continue
 		}
 		if len(calls) == 0 {
+			for v, b := range pkg.OwnershipLocalBorrows[fn] {
+				if v.Type().IsSlice() && b.View == nil {
+					report(v, "frame audit: missing consumer for local slice view")
+				}
+			}
 			// Inlining and other rewrites can introduce a call in a function
 			// the source checker never recorded. Check those bodies as well.
 			a := fixedAudit{viewCaller: fn}
@@ -177,13 +182,21 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			a.findMoves(fn, oracle)
 		}
 		a.findSelections(fn)
+		a.containersIn(pkg, fn, calls)
+		for as, p := range a.containers {
+			if a.zeroSliceDecl(as, p) {
+				if a.localSlices == nil {
+					a.localSlices = make(map[*ir.Name]*ir.AssignStmt)
+				}
+				a.localSlices[p] = as
+			}
+		}
 		a.findViews(fn)
 		for v, b := range pkg.OwnershipLocalBorrows[fn] {
-			if v.Type().IsSlice() && b.View == nil && (a.views[v].owner != b.Root || a.stackSlices[b.Root] == nil && !borrowedSliceParam(b.Root)) {
+			if v.Type().IsSlice() && b.View == nil && (a.views[v].owner != b.Root || a.localSlices[b.Root] == nil && !borrowedSliceParam(b.Root)) {
 				report(v, "frame audit: missing local slice source")
 			}
 		}
-		a.containersIn(pkg, fn, calls)
 		if saves := pkg.OwnershipSliceSaves[fn]; len(saves) > 0 {
 			a.saves = saves
 			a.savedSlots = make(map[*ir.Name]*ir.Name)
@@ -407,7 +420,7 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 				}
 			}
 			if as, ok := stmt.(*ir.AssignStmt); ok {
-				if p, ok := as.X.(*ir.Name); ok && (a.owners[p].def == as || a.stackSlices[p] == as || a.views[p].source != nil && p.Defn == as) {
+				if p, ok := as.X.(*ir.Name); ok && (a.owners[p].def == as || a.localSlices[p] == as || a.views[p].source != nil && p.Defn == as) {
 					a.defined[p] = false
 				}
 			}
@@ -540,9 +553,9 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		}
 	}
 	if as, ok := n.(*ir.AssignStmt); ok {
-		if p, ok := as.X.(*ir.Name); ok && a.stackSlices[p] == as {
+		if p, ok := as.X.(*ir.Name); ok && a.localSlices[p] == as {
 			if _, seen := a.defined[p]; seen || a.statements[as] != parent {
-				a.fail(as, "invalid stack slice declaration")
+				a.fail(as, "invalid local slice declaration")
 				return false
 			}
 			if !a.usesChildren(as) {

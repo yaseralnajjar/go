@@ -107,6 +107,9 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 		if !ok || a.storage[p] == nil || as.Y != nil && as.Y.Op() == ir.OAPPEND {
 			return
 		}
+		if selfReset(as, p) {
+			return
+		}
 		// The slice optimizer can adjust capacity just before a header
 		// is copied into a deferred argument. BorrowFrame keeps the
 		// existing storage and does not initialize a new record.
@@ -174,6 +177,23 @@ func sliceRelease(n ir.Node) *ir.Name {
 		return nil
 	}
 	return record
+}
+
+// resetBase recognizes s[:0]. It preserves both the storage base and
+// capacity and cannot panic or evaluate any other expression.
+func resetBase(n ir.Node) ir.Node {
+	s, ok := n.(*ir.SliceExpr)
+	if !ok || s.Op() != ir.OSLICE || len(s.Init()) != 0 || s.Low != nil || s.Max != nil || s.High == nil || !integerLiteral(s.High, 0) {
+		return nil
+	}
+	return s.X
+}
+
+// A reset changes only the length. The existing allocation record
+// still describes the storage that must be released.
+func selfReset(as *ir.AssignStmt, p *ir.Name) bool {
+	return as.X == p && !as.Def && len(as.Init()) == 0 && view(p.Type()) &&
+		resetBase(as.Y) == p && types.Identical(as.Y.Type(), p.Type())
 }
 
 func selfAppend(as *ir.AssignStmt, p *ir.Name) bool {

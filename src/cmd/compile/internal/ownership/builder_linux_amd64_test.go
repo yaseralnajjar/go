@@ -48,3 +48,16 @@ func main(){
 		})
 	}
 }
+
+func TestBytesBufferViewBody(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func main(){var b bytes.Buffer;b.WriteByte(1);println(len(b.Bytes()))}`)
+	for _, body := range []string{"return b.buf[:0]", "println(1); return b.buf", "return nil"} {
+		overlay := packageSourceOverlay(t, "bytes", "ownership_buffer.go", [2]string{"return b.buf }", body + " }"})
+		if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") || strings.Contains(out, "panic:") {
+			t.Fatalf("expected rejection of %q, got %v %s", body, err, out)
+		}
+	}
+}

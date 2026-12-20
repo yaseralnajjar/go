@@ -200,3 +200,98 @@ func run(i int) {
 func main(){run(-1);run(1);run(3)}`)
 	checkProfiles(t, dir, "recovered\nok\nrecovered\n")
 }
+
+func TestBytesBufferView(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"nil", `b.WriteString("");b.Write(nil);if b.Bytes()==nil{println("ok")}`},
+		{"empty", `b.WriteByte(1);b.Reset();p:=b.Bytes();if p!=nil&&len(p)==0{println("ok")}`},
+		{"snapshot", `b.WriteString("abc");s:=b.String();p:=b.Bytes();p[0]='A';if s=="abc"&&b.String()=="Abc"{println("ok")}`},
+		{"direct", `b.WriteString("abc");b.Bytes()[1]='A';if b.String()=="aAc"{println("ok")}`},
+		{"views", `b.WriteString("abc");p:=b.Bytes();q:=b.Bytes();q[1]='A';if p[1]=='A'{println("ok")}`},
+		{"range", `b.WriteString("abc");n:=0;for _,c:=range b.Bytes(){n+=int(c)};if n==294{println("ok")}`},
+		{"copy", `b.WriteString("abc");copy(b.Bytes(),[]byte{65});p:=make([]byte,3);copy(p,b.Bytes());if string(p)=="Abc"{println("ok")}`},
+		{"clear", `b.WriteString("abc");clear(b.Bytes());if b.Bytes()[0]==0{println("ok")}`},
+		{"bounded", `b.WriteString("abc");p:=b.Bytes();q:=p[:len(p):len(p)];if cap(q)==3{println("ok")}`},
+		{"read", `b.WriteString("abc");if bytes.Equal(b.Bytes(),[]byte{97,98,99}){println("ok")}`},
+		{"end of borrow", `b.WriteString("abc");p:=b.Bytes();p[0]=65;b.WriteByte(68);if b.String()=="AbcD"{println("ok")}`},
+		{"overlap", `b.WriteString("abc");n,e:=b.Write(b.Bytes());if n==3&&e==nil&&b.String()=="abcabc"{println("ok")}`},
+		{"growth", `b.WriteString("abc");for range 16{b.Write(b.Bytes())};if b.Len()==196608{println("ok")}`},
+		{"clone", `b.WriteString("abc");p:=bytes.Clone(b.Bytes());b.Reset();b.WriteByte(1);if string(p)=="abc"{println("ok")}`},
+		{"discard", `b.Bytes();println("ok")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "bytes"
+func main(){var b bytes.Buffer;`+tc.body+`}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestBytesBufferViewReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"capacity", `println(cap(b.Bytes()))`},
+		{"suffix", `p:=b.Bytes();q:=p[1:];println(cap(q))`},
+		{"field", `type record struct{p []byte};r:=record{b.Bytes()};println(cap(r.p))`},
+		{"callee", `p:=b.Bytes();println(spare(p))`},
+		{"returned header", `p:=b.Bytes();q:=suffix(p);println(cap(q))`},
+		{"bounds", `p:=b.Bytes();q:=p[:32];println(q[27])`},
+		{"maximum", `p:=b.Bytes();q:=p[:1:32];println(cap(q))`},
+		{"growth", `p:=b.Bytes();b.WriteByte(1);p[0]=1;println(b.Bytes()[0])`},
+		{"encoded growth", `p:=b.Bytes();b.WriteRune(256);p[0]=1;println(b.Bytes()[0])`},
+		{"converted header", `type data []byte;p:=data(b.Bytes());b.WriteString("abcdefgh");println(string(p))`},
+		{"field growth", `type record struct{p []byte};r:=record{b.Bytes()};b.WriteString("abcdefgh");println(string(r.p))`},
+		{"alias", `p:=b.Bytes();q:=p;b.Reset();b.WriteByte(1);println(q[0])`},
+		{"address", `p:=&b.Bytes()[0];b.WriteByte(1);*p=1;println(b.Bytes()[0])`},
+		{"append", `p:=b.Bytes();p=append(p,1);println(len(p))`},
+		{"capture", `p:=b.Bytes();f:=func()int{return cap(p)};println(f())`},
+		{"defer", `defer use(b.Bytes());b.WriteString("abcdefgh")`},
+		{"nil receiver", `var p *bytes.Buffer;println(p.Bytes()==nil)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "bytes"
+func use(p []byte){println(p[0])}
+func spare(p []byte)int{return cap(p)}
+func suffix(p []byte)[]byte{return p[1:]}
+func main(){var b bytes.Buffer;b.WriteString("abc");`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestBytesBufferViewWithClone(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func main(){
+	var b bytes.Buffer
+	b.WriteString("abc")
+	p:=b.Bytes()
+	p[0]='A'
+	q:=bytes.Clone(b.Bytes())
+	b.Reset()
+	b.WriteByte('x')
+	println(string(q))
+}`)
+	checkProfiles(t, dir, "Abc\n")
+}
+
+// The same rule must apply to a growing local without a method call.
+func TestLiveViewWithClone(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func main(){
+	var s []byte
+	s=append(s,"abcdef"...)
+	p:=s[1:]
+	q:=bytes.Clone(p)
+	s=s[:0]
+	s=append(s,"uvwxyz"...)
+	if string(q)=="bcdef"&&string(s)=="uvwxyz"{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

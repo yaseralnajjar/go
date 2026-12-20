@@ -48,13 +48,17 @@ func builderOperation(fn *ir.Func) ir.Op {
 	}
 	if len(params) == 1 && len(fn.Body) == 1 && sig.NumResults() == 0 {
 		if as, ok := fn.Body[0].(*ir.AssignStmt); ok && !as.Def && len(as.Init()) == 0 && buf(as.X) {
-			if s, ok := as.Y.(*ir.SliceExpr); ok && s.Op() == ir.OSLICE && len(s.Init()) == 0 && buf(s.X) && s.Low == nil && s.High != nil && integerLiteral(s.High, 0) && s.Max == nil {
+			if base := resetBase(as.Y); base != nil && buf(base) {
 				return ir.OSLICE
 			}
 		}
 	}
 	if len(params) == 1 && len(fn.Body) == 1 && sig.NumResults() == 1 {
 		switch result := singleReturn(fn.Body[0]).(type) {
+		case *ir.SelectorExpr:
+			if buf(result) {
+				return ir.ODOTPTR
+			}
 		case *ir.ConvExpr:
 			if result.Op() == ir.OBYTES2STR && buf(result.X) && result.Type() == types.Types[types.TSTRING] {
 				return ir.OBYTES2STR
@@ -156,7 +160,7 @@ func (calls builderCalls) valid(call *ir.CallExpr, fn *ir.Func) bool {
 	return fact.AppendWriter && validAppendWriter(fn, fact, true)
 }
 
-func lowerBuilders(pkg *ir.Package) builderCalls {
+func lowerBuilders(pkg *ir.Package, privateCaps map[*ir.Name]bool) builderCalls {
 	var plans map[*ir.Func]builderPlan
 	var calls builderCalls
 	for fn, original := range pkg.OwnershipMethodOrigins {
@@ -199,7 +203,7 @@ func lowerBuilders(pkg *ir.Package) builderCalls {
 	})
 	for _, fn := range pkg.Funcs {
 		if concreteBody(fn) {
-			ir.WithFunc(fn, func() { lowerBuilderLocals(fn, plans, calls) })
+			ir.WithFunc(fn, func() { lowerBuilderLocals(fn, plans, calls, privateCaps) })
 		}
 	}
 	return calls
@@ -208,7 +212,7 @@ func lowerBuilders(pkg *ir.Package) builderCalls {
 // Replace a private zero-value receiver with its one owned slice.
 // Every reference must be either its declaration or the receiver of a
 // verified operation. The slice and snapshot passes handle all drops.
-func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls builderCalls) {
+func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls builderCalls, privateCaps map[*ir.Name]bool) {
 	var slots map[*ir.Name]*ir.Name
 	for _, x := range fn.Dcl {
 		if x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.Defn != nil || x.IsClosureVar() || !builderType(x.Type()) {
@@ -281,8 +285,8 @@ func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls build
 				reject(n, "invalid builder argument count")
 				return n
 			}
-			if (op == ir.OLEN || op == ir.OBYTES2STR) && statementSlot(parent, n) != nil {
-				// A private receiver is always non-nil and neither query
+			if (op == ir.OLEN || op == ir.OBYTES2STR || op == ir.ODOTPTR) && statementSlot(parent, n) != nil {
+				// A private receiver is always non-nil and no query
 				// has any effect when its result is discarded.
 				return typecheck.Stmt(ir.NewBlockStmt(pos, nil))
 			}
@@ -296,6 +300,11 @@ func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls build
 				return typecheck.Stmt(ir.NewAssignStmt(pos, b, prefix))
 			case ir.OLEN:
 				return typecheck.Expr(ir.NewUnaryExpr(pos, ir.OLEN, b))
+			case ir.ODOTPTR:
+				// Bytes copies the header. Borrow checking tracks the
+				// shared array, and aliases must hide spare capacity.
+				privateCaps[b] = true
+				return b
 			case ir.OBYTES2STR:
 				return typecheck.Conv(b, types.Types[types.TSTRING])
 			case ir.OAPPEND, ir.OCALLFUNC:

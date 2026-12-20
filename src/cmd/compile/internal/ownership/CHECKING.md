@@ -1395,7 +1395,22 @@ second := b.String()
 // first == "key=π" and second == "x"
 ```
 
-Use `Write`, `WriteByte`, `WriteString` and `WriteRune` as statements or assign the results to ordinary private locals and blanks. A short declaration can reuse an existing count or error. Each destination must have the exact result type. Indexed and indirect destinations require separate address evaluation and are rejected. Measure each write by the change in length, so the source expression runs once. `Len` observes the current length. `String` returns an immutable snapshot. Since a snapshot owns its bytes, `Reset` can truncate the slice and keep its private capacity for reuse. The [allocation test](ledger_linux_amd64_test.go) checks lifetime and cleanup across resets, returns and panics. A long-lived builder can retain its largest allocation. Copies, escaped addresses, captured receivers, deferred methods, `Cap` and `Grow` are outside this subset. A buffer cannot expose a mutable view through `Bytes`, advance a read offset or serve as an interface argument. Calls require the address of a local, so a nil receiver is rejected even for `bytes.Buffer.String`.
+Use `Write`, `WriteByte`, `WriteString` and `WriteRune` as statements or assign the results to ordinary private locals and blanks. A short declaration can reuse an existing count or error. Each destination must have the exact result type. Indexed and indirect destinations require separate address evaluation and are rejected. Measure each write by the change in length, so the source expression runs once. `Len` observes the current length. `String` returns an immutable snapshot. Since a snapshot owns its bytes, `Reset` can truncate the slice and keep its private capacity for reuse. The [allocation test](ledger_linux_amd64_test.go) checks lifetime and cleanup across resets, returns and panics. A long-lived builder can retain its largest allocation. Copies, escaped addresses, captured receivers, deferred methods, `Cap` and `Grow` are outside this subset. A buffer cannot advance a read offset or serve as an interface argument. Calls require the address of a local, so a nil receiver is rejected even for `bytes.Buffer.String`.
+
+The result of `bytes.Buffer.Bytes` borrows the underlying byte slice. A write through that view updates the buffer. A string snapshot or a clone keeps its own contents after the buffer changes.
+
+```go
+var b bytes.Buffer
+b.WriteString("abc")
+p := b.Bytes()
+p[0] = 'A'
+copyOfBytes := bytes.Clone(b.Bytes())
+b.Reset()
+b.WriteByte('x')
+println(string(copyOfBytes)) // Abc
+```
+
+Use a view only until the next buffer modification. The compiler rejects a live view across growth and any observation of spare capacity through a header or its aliases, since the allocation strategy can differ from ordinary Go. A three-index slice limited to its current length can expose that length as capacity. When a clone shares the function with a growing local slice, the frame audit checks the initial empty storage record and follows the original allocation through the last view use. An independent clone does not prolong the borrow. Resetting a buffer keeps the same array and allocation record. The [frame audit](containers.go) checks that the reset assigns the same base sliced to zero, without other evaluation.
 
 In `n, err = b.Write(p[:n])`, the source uses the previous value of `n`. The [index analysis](indexflow.go) can replace a local slice endpoint with its initial integer literal only if every reaching assignment proves that same value. The slice still needs a separate bounds proof. In a function with a checked recovery path, [append guards](bounds.go) can check the entire argument list before the write. A failing argument leaves the previous count in place. A nested append or an effectful operand prevents this grouping.
 

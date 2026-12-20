@@ -262,6 +262,11 @@ func (sites *expressionFaults) collect(v ir.Node) bool {
 			n.High != nil && !stableOffset(n.High) || n.Max != nil && !stableOffset(n.Max) {
 			return false
 		}
+		// Even a nil slice admits [:0]. A redundant guard here would
+		// turn a reset into a spurious observation of spare capacity.
+		if resetBase(n) != nil {
+			return true
+		}
 	default:
 		return false
 	}
