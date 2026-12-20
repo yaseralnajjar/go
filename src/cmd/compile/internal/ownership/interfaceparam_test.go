@@ -112,3 +112,32 @@ func main(){
 `)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestUnusedInterfaceHelper(t *testing.T) {
+	const src = `package main
+type source interface{ Value() int }
+type item int
+func (x item) Value()int{return int(x)}
+func value(x source)int{return x.Value()}
+`
+	for _, tc := range []struct {
+		name, body string
+		reject     bool
+	}{
+		{"unused", `println(7)`, false},
+		{"direct", `println(value(item(7)))`, false},
+		{"function value", `f:=value;println(f(item(7)))`, true},
+		{"deferred", `defer value(item(7))`, true},
+		{"goroutine", `go value(item(7))`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", src+"func main(){"+tc.body+"}")
+			if tc.reject {
+				rejectProfiles(t, dir)
+			} else {
+				checkProfiles(t, dir, "7\n")
+			}
+		})
+	}
+}

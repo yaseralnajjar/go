@@ -2385,21 +2385,30 @@ func main(){c:=make(chan int);go work(c);println(<-c)}`)
 // Each iteration holds an independent snapshot across a reset and
 // an overwrite. The same two allocations must also unwind on panic.
 func TestBuilderLifetime(t *testing.T) {
-	testBuilderLifetime(t, "strings", "strings.Builder")
+	testBuilderLifetime(t, `import "strings"
+type buffer = strings.Builder`, `b.WriteString("abcd")`)
 }
 
 func TestBytesBufferLifetime(t *testing.T) {
-	testBuilderLifetime(t, "bytes", "bytes.Buffer")
+	testBuilderLifetime(t, `import "bytes"
+type buffer = bytes.Buffer`, `b.WriteString("abcd")`)
 }
 
-func testBuilderLifetime(t *testing.T, pkg, typ string) {
+func TestBuilderForwardLifetime(t *testing.T) {
+	testBuilderLifetime(t, `import ("bytes";"io")
+type buffer = bytes.Buffer
+func write(w io.Writer,s string)(int,error){return io.WriteString(w,s)}`, `write(&b,"abcd")`)
+}
+
+func testBuilderLifetime(t *testing.T, declarations, writeCall string) {
+	t.Helper()
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
-import "`+pkg+`"
+`+declarations+`
 func run(fail bool) {
 	defer func(){recover()}()
-	var b `+typ+`
-	for range 4096{b.WriteString("abcd")}
+	var b buffer
+	for range 4096{`+writeCall+`}
 	v:=b.String()
 	b.Reset()
 	b.WriteString("1234")

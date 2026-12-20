@@ -295,3 +295,93 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+// The same template has independent specializations. A writer without
+// WriteString must still use Write and preserve its actual count and error.
+func TestBuilderForward(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "bridge/bridge.go", `package bridge
+import "io"
+func Write(w io.Writer,s string)(int,error){return io.WriteString(w,s)}
+func Bytes(w io.Writer,p []byte)(int,error){return w.Write(p)}`)
+	write(t, dir, "main.go", `package main
+import (
+ "bytes"
+ "io"
+ "strings"
+ "example.org/check/bridge"
+)
+type short int
+func(short) Write(p []byte)(int,error){return 1,io.ErrShortWrite}
+func send(w io.Writer,s string)(int,error){return bridge.Write(w,s)}
+func input()string{println("once");return "aπ"}
+func main(){
+ var a bytes.Buffer
+ var b strings.Builder
+ n,e:=send(&a,input())
+ m,f:=send(&b,"b")
+ k,g:=send(short(0),"abc")
+ p:=[]byte{67,68}
+ i,h:=bridge.Bytes(&a,p)
+ p[0]=0
+ j,z:=io.WriteString(&b,"")
+ s:=a.String()
+ t:=b.String()
+ if e==nil&&f==nil&&g==io.ErrShortWrite&&h==nil&&z==nil&&s=="aπCD"&&t=="b"{println(n,m,k,i,j)}
+}`)
+	checkProfiles(t, dir, "once\n3 1 1 2 0\n")
+}
+
+func TestBuilderForwardUse(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"only call", `n,e:=io.WriteString(&b,"hi");if e==nil&&n==2{println("ok")}`},
+		{"conditional", `if n,e:=io.WriteString(&b,"hi");e==nil&&n==2&&b.Len()==2{println("ok")}`},
+		{"loop", `for range 64{io.WriteString(&b,"hi")};if b.Len()==128{println("ok")}`},
+		{"snapshot", `io.WriteString(&b,"hi");s:=b.String();io.WriteString(&b,s);b.Reset();io.WriteString(&b,"!");if s=="hi"&&b.Len()==1{println("ok")}`},
+		{"guard", `n,e:=send(&b,"hi");if e==nil&&n==2&&b.Len()==2{println("ok")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import("io";"bytes")
+func send(w io.Writer,s string)(int,error){
+ if x,ok:=w.(io.StringWriter);ok{return x.WriteString(s)}
+ return 0,io.ErrShortWrite
+}
+func main(){var b bytes.Buffer;`+tc.body+`}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestBuilderForwardReject(t *testing.T) {
+	for _, tc := range []struct{ name, helper, body string }{
+		{"unused", "return 0,nil", "send(&b,s)"},
+		{"alias", "", "p:=&b;io.WriteString(p,s)"},
+		{"stored", "", "var w io.Writer=&b;io.WriteString(w,s)"},
+		{"defer", "", "defer io.WriteString(&b,s)"},
+		{"worker", "", "go io.WriteString(&b,s)"},
+		{"nil", "", "var p *bytes.Buffer;io.WriteString(p,s);println(b.Len())"},
+		{"twice", "io.WriteString(w,s);return io.WriteString(w,s)", "send(&b,s)"},
+		{"substitution", "return io.WriteString(w,s[1:])", "send(&b,s)"},
+		{"initializer", "println(s);return io.WriteString(w,s)", "send(&b,s)"},
+		{"altered count", "n,e:=io.WriteString(w,s);return n-1,e", "send(&b,s)"},
+		{"altered error", "n,_:=io.WriteString(w,s);return n,io.EOF", "send(&b,s)"},
+		{"deferred effect", "defer println(s);return io.WriteString(w,s)", "send(&b,s)"},
+		{"cycle", "return send(w,s)", "send(&b,s)"},
+		{"function value", "return io.WriteString(w,s)", "f:=send;f(&b,s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			helper := tc.helper
+			if helper != "" {
+				helper = "func send(w io.Writer,s string)(int,error){" + helper + "}"
+			}
+			write(t, dir, "main.go", `package main
+import ("io";"bytes")
+`+helper+`
+func main(){var b bytes.Buffer;s:="abc";`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

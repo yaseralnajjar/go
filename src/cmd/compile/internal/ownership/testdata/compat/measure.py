@@ -1788,6 +1788,8 @@ def main():
                 report[name] = compare(fork, official, source, app, env)
             report["time.Sleep with forwarded slice"] = compare(
                 fork, official, here / "sleep.go", app, env)
+            report["io.WriteString with a private buffer and builder"] = compare(
+                fork, official, here / "writebuffers.go", app, env)
             report["io.Copy with file descriptors"] = compare(
                 fork, official, here / "filecopy.go", app, env)
             report["errors.Is with system and file system errors"] = compare(

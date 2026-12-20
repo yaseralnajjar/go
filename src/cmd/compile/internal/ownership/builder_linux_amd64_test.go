@@ -61,3 +61,27 @@ func main(){var b bytes.Buffer;b.WriteByte(1);println(len(b.Bytes()))}`)
 		}
 	}
 }
+
+func TestBuilderForwardBody(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("io";"bytes")
+func main(){
+ var b bytes.Buffer
+ n,e:=io.WriteString(&b,"abc")
+ if n==3&&e==nil{println("ok")}
+}`)
+	for _, tc := range []struct{ name, pkg, file, from, to string }{
+		{"write count", "bytes", "ownership_buffer.go", "return len(s), nil", "return len(s)+1, nil"},
+		{"write payload", "bytes", "ownership_buffer.go", "append(b.buf, s...)", "append(b.buf, s[1:]...)"},
+		{"changed argument", "io", "ownership.go", "return sw.WriteString(s)", "return sw.WriteString(s[1:])"},
+		{"extra effect", "io", "ownership.go", "return sw.WriteString(s)", "println(s);return sw.WriteString(s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			overlay := packageSourceOverlay(t, tc.pkg, tc.file, [2]string{tc.from, tc.to})
+			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") || strings.Contains(out, "panic:") {
+				t.Fatalf("expected a checked rejection, got %v %s", err, out)
+			}
+		})
+	}
+}

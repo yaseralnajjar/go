@@ -7,6 +7,7 @@ package ownership
 import (
 	"slices"
 
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -160,7 +161,8 @@ func (calls builderCalls) valid(call *ir.CallExpr, fn *ir.Func) bool {
 	return fact.AppendWriter && validAppendWriter(fn, fact, true)
 }
 
-func lowerBuilders(pkg *ir.Package, privateCaps map[*ir.Name]bool) builderCalls {
+func lowerBuilders(pkg *ir.Package, privateCaps map[*ir.Name]bool, read func(*ir.Package, *ir.Func) *ir.Func) builderCalls {
+	users := builderDelegates(pkg, read)
 	var plans map[*ir.Func]builderPlan
 	var calls builderCalls
 	for fn, original := range pkg.OwnershipMethodOrigins {
@@ -189,15 +191,18 @@ func lowerBuilders(pkg *ir.Package, privateCaps map[*ir.Name]bool) builderCalls 
 			}
 		}
 		plans[fn] = plan
-		markTemplate(pkg, fn)
 	}
-	if len(plans) == 0 {
+	// Even when the executable never calls a write, an address
+	// passed through an interface must still pass the local-use check.
+	if len(plans) == 0 && base.Ctxt.Pkgpath != "main" {
 		return nil
 	}
+	forwardBuilderWrites(plans, users)
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
 		if plans[fn].op == ir.OXXX {
 			return false
 		}
+		markTemplate(pkg, fn)
 		fn.Body = nil
 		return true
 	})

@@ -39,6 +39,13 @@ func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 	if base.Ctxt.Pkgpath != "main" {
 		return nil
 	}
+	// An unreferenced private helper has no concrete receiver to
+	// infer. Optional method instances can still be reached through
+	// guard metadata before their direct calls have been installed.
+	discardUnreferenced(pkg, func(fn *ir.Func) bool {
+		return pkg.OwnershipMethodOrigins[fn] == nil && LocalInterfaceTemplate(fn) &&
+			!ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE })
+	})
 	plan := interfacePlan{entries: make(map[*ir.Func]*interfaceEntry), formals: make(map[*ir.Name]*interfaceParam)}
 	for _, fn := range pkg.Funcs {
 		sig := fn.Type()

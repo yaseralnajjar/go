@@ -53,9 +53,18 @@ func discardUnusedRecoveryWrappers(pkg *ir.Package, handlers recoverySites) {
 // A generated wrapper for a generic function can disappear only when
 // no reference to it survives, including hidden operands.
 func discardUnusedWrappers(pkg *ir.Package, candidate func(*ir.Func) bool) {
+	discardUnreferenced(pkg, func(fn *ir.Func) bool {
+		return fn.Wrapper() && fn.Dupok() && candidate(fn)
+	})
+}
+
+// Only private, ordinary function declarations can be candidates.
+// All remaining bodies, including the candidates themselves, contribute
+// references. An indirect use or a cycle keeps the declaration.
+func discardUnreferenced(pkg *ir.Package, candidate func(*ir.Func) bool) {
 	var unused map[*ir.Func]bool
 	for _, fn := range pkg.Funcs {
-		if !fn.Wrapper() || !fn.Dupok() || fn.Sym().Linkname != "" || fn.Nname.Addrtaken() || fn.Type().Recv() != nil || !candidate(fn) {
+		if fn.Sym().Linkname != "" || fn.Nname.Addrtaken() || fn.Type().Recv() != nil || !candidate(fn) {
 			continue
 		}
 		if unused == nil {

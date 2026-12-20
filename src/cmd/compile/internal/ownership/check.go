@@ -97,15 +97,20 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	lowerTreeConstructors(pkg)
 	lowerBorrowedFactories(pkg)
 	lowerRecordResets(pkg)
+	exportCallbacks(pkg)
+	exportInterfaceTemplates(pkg)
 	// Lowering a buffer, append or byte conversion can change spare capacity.
 	// Keep the source restrictions through borrow inference, when an
 	// otherwise invisible difference can become observable via an alias.
 	privateCaps := make(map[*ir.Name]bool)
-	encoders := lowerBuilders(pkg, privateCaps)
-	exportCallbacks(pkg)
-	exportInterfaceTemplates(pkg)
-	verifyTemplates(pkg)
+	// Resolve optional methods and concrete argument types before
+	// checking whether a helper forwards a private builder write.
 	buffers := lowerInterfaceParams(pkg)
+	if base.Errors() != 0 {
+		return
+	}
+	encoders := lowerBuilders(pkg, privateCaps, readTemplate)
+	verifyTemplates(pkg)
 	if base.Errors() != 0 {
 		return
 	}
