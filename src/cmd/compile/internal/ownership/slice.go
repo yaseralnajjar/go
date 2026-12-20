@@ -230,8 +230,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 				c.setExtent(p, extent{rhs.Len, rhs.Len})
 			}
 		default:
-			nilBase, _ := cloneBase(rhs)
-			fresh = ir.IsNil(rhs) || nilBase
+			fresh = nilSlice(rhs)
 		}
 	}
 	if !fresh || c.live[p] != 0 {
@@ -327,6 +326,19 @@ func dropSlice(pos src.XPos, record *ir.Name) ir.Node {
 	return typecheck.Stmt(ir.NewIfStmt(pos, live, ir.Nodes{free}, nil))
 }
 
+// An explicit []T(nil) retains a no-op conversion in typed IR.
+// Any other slice conversion may still alias live storage.
+func nilSlice(x ir.Node) bool {
+	if len(x.Init()) != 0 {
+		return false
+	}
+	if n, ok := x.(*ir.ConvExpr); ok {
+		return n.Op() == ir.OCONVNOP && ir.IsNil(n.X) && len(n.X.Init()) == 0 &&
+			n.TypeWord == nil && n.SrcRType == nil && n.ElemRType == nil && n.ElemElemRType == nil
+	}
+	return ir.IsNil(x)
+}
+
 // bulkSlice checks a temporary slice operand. The source may overlap
 // the destination within one operation. A write through a parameter
 // still requires exclusive access from the caller.
@@ -335,8 +347,7 @@ func (c *checker) bulkSlice(x ir.Node, write bool) {
 		reject(x, "bulk operation requires pointer-free slice elements")
 		return
 	}
-	// An explicit []T(nil) retains a no-op conversion in typed IR.
-	if n, ok := x.(*ir.ConvExpr); ok && n.Op() == ir.OCONVNOP && len(n.Init()) == 0 && ir.IsNil(n.X) && len(n.X.Init()) == 0 {
+	if nilSlice(x) {
 		return
 	}
 	if c.temporarySlice(x, false) {

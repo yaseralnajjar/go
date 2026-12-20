@@ -228,6 +228,17 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			lowerLocalClones(fn, privateCaps)
 			lowerReduction(&reductions, fn)
 			lowerLocalRecords(fn, promoted, &plan)
+			// Splitting a record can expose a header copied into a
+			// field. Check those aliases before allocation lowering
+			// adds its own capacity queries for cleanup.
+			if len(privateCaps) != 0 {
+				for _, p := range fn.Dcl {
+					if privateCaps[p] {
+						checkAppendCapacity(fn, privateCaps)
+						break
+					}
+				}
+			}
 			foldMapAliases(fn)
 			lowerMapLiterals(fn)
 			guarded := plan.guards.collect(fn)

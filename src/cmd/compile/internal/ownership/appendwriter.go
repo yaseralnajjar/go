@@ -145,16 +145,6 @@ func lowerAppendWriters(pkg *ir.Package, encoded map[*ir.Name]bool) {
 			visit(stmt, fn)
 		}
 	}
-	// Check source observations before allocation lowering adds its
-	// own cap calls to initialize the cleanup record.
-	for _, fn := range pkg.Funcs {
-		for _, p := range fn.Dcl {
-			if encoded[p] {
-				checkAppendCapacity(fn, encoded)
-				break
-			}
-		}
-	}
 }
 
 func appendAssignment(fn *ir.Func, n ir.Node) (*ir.Name, *ir.CallExpr) {

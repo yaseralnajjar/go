@@ -68,8 +68,7 @@ func isClone(fn *ir.Func) bool {
 	if app == nil || app.Op() != ir.OAPPEND || !app.IsDDD || len(app.Args) != 2 || app.Args[1] != x {
 		return false
 	}
-	_, ok := cloneBase(app.Args[0])
-	return ok && types.Identical(app.Args[0].Type(), x.Type())
+	return cloneBase(app.Args[0]) && types.Identical(app.Args[0].Type(), x.Type())
 }
 
 // Leave the append visible to escape analysis. Its second operand
@@ -79,7 +78,7 @@ func lowerClone(fn *ir.Func) bool {
 		return false
 	}
 	x, app := cloneBody(fn)
-	nilBase, _ := cloneBase(app.Args[0])
+	nilBase := nilSlice(app.Args[0])
 	elem := x.Type().Elem()
 	clone := typecheck.LookupRuntime("ownershipCloneSlice", elem, elem)
 	call := typecheck.Call(app.Pos(), clone, ir.Nodes{x, ir.NewUintptr(app.Pos(), elem.Size()), ir.NewBool(app.Pos(), nilBase)}, false)
@@ -125,28 +124,22 @@ func cloneWrapper(fn *ir.Func) *ir.CallExpr {
 	return call
 }
 
-// cloneBase distinguishes the two empty append targets. With no source
-// elements, append preserves the original nil or non-nil header.
-func cloneBase(x ir.Node) (nilBase, ok bool) {
+// cloneBase accepts only a nil slice or a fresh empty slice literal.
+// Appending zero elements preserves the distinction between the two.
+func cloneBase(x ir.Node) bool {
 	if len(x.Init()) != 0 || !view(x.Type()) || !appendElement(x.Type().Elem()) {
-		return false, false
+		return false
 	}
-	switch n := x.(type) {
-	case *ir.NilExpr:
-		return true, true
-	case *ir.ConvExpr:
-		return true, n.Op() == ir.OCONVNOP && ir.IsNil(n.X) && len(n.X.Init()) == 0
-	case *ir.CompLitExpr:
-		return false, n.Op() == ir.OSLICELIT && n.Len == 0 && len(n.List) == 0 && n.Prealloc == nil
+	if lit, ok := x.(*ir.CompLitExpr); ok {
+		return lit.Op() == ir.OSLICELIT && lit.Len == 0 && len(lit.List) == 0 && lit.Prealloc == nil
 	}
-	return false, false
+	return nilSlice(x)
 }
 
 // Split a local clone into a fresh declaration and a copy or self-append
 // before lifetime inference. The new binding is invisible in its own
 // source initializer. No user expression changes order.
 func lowerLocalClones(fn *ir.Func, privateCaps map[*ir.Name]bool) {
-	converted := false
 	expand := func(list ir.Nodes) ir.Nodes {
 		var result ir.Nodes
 		start := 0
@@ -180,17 +173,15 @@ func lowerLocalClones(fn *ir.Func, privateCaps map[*ir.Name]bool) {
 				as.Y = mk
 				fill = ir.NewBinaryExpr(pos, ir.OCOPY, x, rhs.X)
 				privateCaps[x] = true
-				converted = true
 			case *ir.CallExpr:
 				if rhs.Op() != ir.OAPPEND || !rhs.IsDDD || len(rhs.Args) != 2 || !types.Identical(rhs.Args[0].Type(), x.Type()) {
 					continue
 				}
-				nilBase, ok := cloneBase(rhs.Args[0])
-				if !ok {
+				if !cloneBase(rhs.Args[0]) {
 					continue
 				}
 				as.Y = rhs.Args[0]
-				if nilBase {
+				if nilSlice(as.Y) {
 					as.Y = ir.NewNilExpr(as.Pos(), x.Type())
 				}
 				rhs.Args[0] = x
@@ -210,9 +201,4 @@ func lowerLocalClones(fn *ir.Func, privateCaps map[*ir.Name]bool) {
 	ir.Visit(fn, func(n ir.Node) {
 		statementLists(n, func(body *ir.Nodes) { *body = expand(*body) })
 	})
-	if converted {
-		// Ordinary conversions may reserve extra space in the stack
-		// buffer. Only the string's bytes and length are reproducible.
-		checkAppendCapacity(fn, privateCaps)
-	}
 }

@@ -95,3 +95,29 @@ func main(){println(run("ab"))}`)
 		t.Fatalf("want capacity rejection: %v %s", err, out)
 	}
 }
+
+// The capacity check must see the aliases introduced when the compiler
+// splits a record into local variables, even for nested fields.
+func TestStringBytesRecordCapacity(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"field", `r:=record{b};println(cap(r.p))`},
+		{"nested", `r:=outer{record{b}};println(cap(r.inner.p))`},
+		{"call", `r:=record{b};println(spare(r.p))`},
+		{"alias", `r:=record{b};p:=r.p;println(cap(p))`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type record struct{p []byte}
+type outer struct{inner record}
+func spare(b []byte)int{return cap(b)}
+func main(){b:=[]byte("abc");`+tc.body+`}`)
+			rejectProfilesWith(t, dir, "cannot observe a capacity")
+		})
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type record struct{p []byte}
+func main(){b:=[]byte("abc");r:=record{b};if len(r.p)==3{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}

@@ -202,3 +202,44 @@ func main(){
 		t.Fatalf("unexpected equality lowering: %v\\n%s", err, out)
 	}
 }
+
+// A conversion copies the slice header. Treating that copy as a fresh
+// nil slice would let append retire storage still in use by the copy.
+func TestCloneConvertedAlias(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"growth", `p:=data(b);b=append(b,"abcdefgh"...);println(string(p))`},
+		{"fixed arguments", `p:=data(b);b=append(b,1,2,3,4,5,6,7,8,9);println(string(p))`},
+		{"view", `p:=data(b[:]);b=append(b,"abcdefgh"...);println(string(p))`},
+		{"alias", `p:=data(b);q:=p;b=append(b,"abcdefgh"...);println(string(q))`},
+		{"field", `p:=data(b);r:=struct{p data}{p};b=append(b,"abcdefgh"...);println(string(r.p))`},
+		{"write", `p:=data(b);b=append(b,"abcdefgh"...);copy(p,"xyz");println(string(b))`},
+		{"loop", `p:=data(b);for range 16{b=append(b,b...)};println(string(p))`},
+		{"second append", `p:=data(b);p=append(p,"xyz"...);println(string(b),string(p))`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type data []byte
+func main(){var b []byte;b=append(b,"abc"...);`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestCloneTypedNil(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type data []byte
+func main(){
+	n:=data(nil)
+	e:=data{}
+	p:=append(data(nil),e...)
+	q:=append(data{},n...)
+	if n!=nil||e==nil||p!=nil||q==nil{return}
+	n=append(n,"abc"...)
+	r:=append(data(nil),n...)
+	n[0]='x'
+	if string(r)=="abc"&&string(n)=="xbc"{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
