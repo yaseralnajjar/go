@@ -5,12 +5,14 @@
 package ownership
 
 import (
+	"encoding/binary"
+	"strings"
+	"testing"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
-	"strings"
-	"testing"
 )
 
 func TestDynamicViewAudit(t *testing.T) {
@@ -32,10 +34,10 @@ func TestDynamicViewAudit(t *testing.T) {
 			s.SetBounded(true)
 			ret := ir.NewReturnStmt(pos, ir.Nodes{s})
 			fn.Body = ir.Nodes{ret}
-			if !validDynamicView(fn, false) {
+			if !validDynamicView(fn, ir.OwnershipView{Dynamic: true}) {
 				t.Fatal("rejected original projection")
 			}
-			if validDynamicView(fn, true) {
+			if validDynamicView(fn, ir.OwnershipView{Dynamic: true, BoundedTrim: true}) {
 				t.Fatal("accepted length proof for a zero prefix")
 			}
 			switch which {
@@ -52,7 +54,7 @@ func TestDynamicViewAudit(t *testing.T) {
 			case "extra result":
 				ret.Results = append(ret.Results, y)
 			}
-			if validDynamicView(fn, false) {
+			if validDynamicView(fn, ir.OwnershipView{Dynamic: true}) {
 				t.Fatal("accepted changed projection")
 			}
 		})
@@ -123,7 +125,7 @@ func TestTupleViewAudit(t *testing.T) {
 			ret := ir.NewReturnStmt(pos, ir.Nodes{x, part, ir.NewBool(pos, true)})
 			ret.Results[2].SetType(types.Types[types.TBOOL])
 			fn.Body = ir.Nodes{ret}
-			if !validDynamicView(fn, false) || validDynamicView(fn, true) {
+			if !validDynamicView(fn, ir.OwnershipView{Dynamic: true}) || validDynamicView(fn, ir.OwnershipView{Dynamic: true, BoundedTrim: true}) {
 				t.Fatal("incorrect split bounds")
 			}
 			switch which {
@@ -140,7 +142,7 @@ func TestTupleViewAudit(t *testing.T) {
 			case "header":
 				ret.Results[0] = y
 			}
-			if validDynamicView(fn, false) {
+			if validDynamicView(fn, ir.OwnershipView{Dynamic: true}) {
 				t.Fatal("accepted invalid tuple")
 			}
 		})
@@ -176,7 +178,11 @@ func FuzzTupleViewSummary(f *testing.F) {
 		sig := types.NewSignature(nil, []*types.Field{types.NewField(pos, pkg.Lookup("s"), buf)}, results)
 		fn := ir.NewFunc(pos, pos, pkg.Lookup("Split"), sig)
 		kind := [4]uint64{dynamicViewResult, lengthViewResult, writeViewResult, writeLengthViewResult}[tag&3]
-		wire := trailer(1, kind, []byte{mask})
+		data := []byte{mask}
+		if tag&1 != 0 {
+			data = []byte{tag >> 2, mask}
+		}
+		wire := trailer(1, kind, data)
 		err := ReadSummary(strings.NewReader(wire), fn)
 		fact, saved := typecheck.Target.OwnershipSummaries[fn]
 		want := len(fields) <= 3 && fields[0]%8 == 0 && fields[len(fields)-1]%8 == 1 &&
@@ -247,4 +253,82 @@ func TestVerifiedResultTemps(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBoundedTrimWire(t *testing.T) {
+	for _, tag := range []uint64{lengthViewResult, writeLengthViewResult} {
+		for _, n := range []uint64{0, 1, 127, 128, maxOwnedBytes, maxOwnedBytes + 1, ^uint64(0)} {
+			payload := append(binary.AppendUvarint(nil, n), 0)
+			v, err := readSummary(strings.NewReader(trailer(1, tag, payload)), 1)
+			if n > maxOwnedBytes {
+				if err == nil || v != nil {
+					t.Errorf("accepted trim %d", n)
+				}
+				continue
+			}
+			want := ir.OwnershipView{Dynamic: true, BoundedTrim: true, MaxTrim: int64(n)}
+			if err != nil || v == nil || v.View != want || v.WritesView != (tag == writeLengthViewResult) {
+				t.Fatalf("tag %d trim %d: %+v, %v", tag, n, v, err)
+			}
+		}
+		for _, data := range [][]byte{nil, {0}, {128, 0, 0}, {1, 0, 0}} {
+			if v, err := readSummary(strings.NewReader(trailer(1, tag, data)), 1); err == nil || v != nil {
+				t.Errorf("accepted %x", data)
+			}
+		}
+	}
+}
+
+// Check the inferred lower bound against actual slices on both paths.
+// A bound on the count alone must never establish element coordinates.
+func FuzzBoundedTrim(f *testing.F) {
+	initReleaseTestTypes()
+	f.Add(uint8(4), uint8(1), uint8(2), uint8(0))
+	f.Add(uint8(0), uint8(2), uint8(1), uint8(1))
+	f.Add(uint8(5), uint8(0), uint8(0), uint8(0))
+	pos := src.NoXPos
+	pkg := types.NewPkg("view.trim", "trim")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	f.Fuzz(func(t *testing.T, size, head, tail, other uint8) {
+		arg := types.NewField(pos, pkg.Lookup("s"), buf)
+		sig := types.NewSignature(nil, []*types.Field{arg}, []*types.Field{types.NewField(pos, nil, buf)})
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Trim"), sig)
+		x := ir.NewNameAt(pos, arg.Sym, buf)
+		x.Class, x.Curfn, arg.Nname = ir.PPARAM, fn, x
+		result := func(i, j uint8) ir.Node {
+			high := ir.NewBinaryExpr(pos, ir.OSUB, ir.NewUnaryExpr(pos, ir.OLEN, x), ir.NewInt(pos, int64(j)))
+			s := ir.NewSliceExpr(pos, ir.OSLICE, x, ir.NewInt(pos, int64(i)), high, nil)
+			s.SetType(buf)
+			s.SetBounded(true)
+			return ir.NewReturnStmt(pos, ir.Nodes{s})
+		}
+		fn.Body = ir.Nodes{result(head, tail), result(other, 0)}
+		trim := max(int64(head)+int64(tail), int64(other))
+		v := ir.OwnershipView{Dynamic: true, BoundedTrim: true, MaxTrim: trim}
+		if !validDynamicView(fn, v) {
+			t.Fatal("rejected valid trim")
+		}
+		base := whole(x)
+		l, e := projectView(base, extent{int64(size), int64(size) + 8}, v)
+		if (trim == 0 && l != base) || (trim != 0 && l.hi >= 0) || e.capacity != e.length {
+			t.Fatalf("loan %+v, extent %+v", l, e)
+		}
+		b := make([]byte, int(size), int(size)+8)
+		a, c := b, b
+		if int(head)+int(tail) <= len(b) {
+			a = b[head : len(b)-int(tail)]
+		}
+		if int(other) <= len(b) {
+			c = b[other:]
+		}
+		if e.length < 0 || int(e.length) > min(len(a), len(c)) || trim <= int64(size) && int(e.length) != min(len(a), len(c)) {
+			t.Fatalf("extent %+v, lengths %d and %d", e, len(a), len(c))
+		}
+		if trim > 0 {
+			v.MaxTrim--
+			if validDynamicView(fn, v) {
+				t.Fatal("accepted a stronger bound than the body proves")
+			}
+		}
+	})
 }

@@ -129,9 +129,6 @@ func Bump[T ~uint16](x T) T {
 	p.Data = make([]T, 3)
 	p.Data[1] = x
 	p.View = leaf.Tail(p.Data)
-	if len(p.View) == 0 {
-		return 0
-	}
 	p.View[0] += 2
 	y := p.View[0]
 	p = leaf.Pair[T]{}

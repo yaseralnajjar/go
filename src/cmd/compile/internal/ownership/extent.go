@@ -710,8 +710,11 @@ func fromEnd(n ir.Node, x *ir.Name, length int64) bool {
 }
 
 // endOffset returns k for len(x)-k, or a negative value otherwise.
-// A zero offset is a valid slice endpoint but never an element index.
+// Treat len(x) itself as offset zero, a valid endpoint but never an index.
 func endOffset(n ir.Node, x *ir.Name) int64 {
+	if currentLength(n, x) {
+		return 0
+	}
 	sub, ok := n.(*ir.BinaryExpr)
 	if !ok || sub.Op() != ir.OSUB || len(sub.Init()) != 0 || len(sub.Y.Init()) != 0 || !currentLength(sub.X, x) {
 		return -1

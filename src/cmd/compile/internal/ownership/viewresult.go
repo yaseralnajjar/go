@@ -111,9 +111,10 @@ func viewAdapter(fn *ir.Func, call *ir.CallExpr) bool {
 
 func validView(v ir.OwnershipView) bool {
 	if v.Dynamic {
-		return v.Low == 0 && v.High == 0 && v.Max == 0
+		return v.Low == 0 && v.High == 0 && v.Max == 0 &&
+			(v.MaxTrim == 0 || v.BoundedTrim && 0 < v.MaxTrim && v.MaxTrim <= maxOwnedBytes)
 	}
-	if v.SameLength || v.Low < 0 || v.Low > maxOwnedBytes || v.High > maxOwnedBytes || v.Max > maxOwnedBytes {
+	if v.BoundedTrim || v.MaxTrim != 0 || v.Low < 0 || v.Low > maxOwnedBytes || v.High > maxOwnedBytes || v.Max > maxOwnedBytes {
 		return false
 	}
 	if v.High == -1 {
@@ -169,7 +170,8 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 	if !ok || first == nil || first.Curfn != fn || first.Class != ir.PPARAM || first.Addrtaken() || ir.Reassigned(first) {
 		return
 	}
-	seen, sameLength := false, true
+	seen := false
+	v := ir.OwnershipView{Dynamic: true, BoundedTrim: fn.Type().NumResults() == 1}
 	for _, stmt := range fn.Body {
 		if ir.Any(stmt, func(n ir.Node) bool {
 			switch n := n.(type) {
@@ -178,7 +180,13 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 					return true
 				}
 				seen = true
-				sameLength = sameLength && len(n.Results) == 1 && preservesLength(n.Results[0], first)
+				if v.BoundedTrim {
+					if trim, ok := viewTrim(n.Results[0], first); ok {
+						v.MaxTrim = max(v.MaxTrim, trim)
+					} else {
+						v.BoundedTrim, v.MaxTrim = false, 0
+					}
+				}
 			case *ir.ClosureExpr, *ir.GoDeferStmt:
 				return true
 			}
@@ -190,20 +198,36 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 	if !seen {
 		return
 	}
-	saveSummary(pkg, fn, ir.OwnershipSummary{Result: viewResult, View: ir.OwnershipView{Dynamic: true, SameLength: sameLength}})
+	saveSummary(pkg, fn, ir.OwnershipSummary{Result: viewResult, View: v})
 }
 
-// A full-length projection keeps the original element coordinates,
-// even when a third index discards spare capacity. Require this fact
-// on every return, including returns through a wrapper.
-func preservesLength(v ir.Node, first *ir.Name) bool {
+// viewTrim bounds the total number of elements removed by a projection.
+// Every return must refer to the unchanged input. Bounds safety is
+// checked separately, including any third index that limits capacity.
+func viewTrim(v ir.Node, first *ir.Name) (int64, bool) {
+	if v == first {
+		return 0, true
+	}
 	switch n := v.(type) {
 	case *ir.SliceExpr:
-		return n.X == first && n.Low == nil && (n.High == nil || currentLength(n.High, first))
+		low := bound(n.Low, 0)
+		if n.X != first || low < 0 || low > maxOwnedBytes {
+			return 0, false
+		}
+		if n.High == nil {
+			return low, true
+		}
+		tail := endOffset(n.High, first)
+		if tail >= 0 && tail <= maxOwnedBytes-low {
+			return low + tail, true
+		}
 	case *ir.CallExpr:
-		return viewSource(n) == first && typecheck.Target.OwnershipSummaries[directTarget(n)].View.SameLength
+		if viewSource(n) == first {
+			bounds := typecheck.Target.OwnershipSummaries[directTarget(n)].View
+			return bounds.MaxTrim, bounds.BoundedTrim
+		}
 	}
-	return v == first
+	return 0, false
 }
 
 func viewOf(v ir.Node, first *ir.Name) bool {
@@ -286,13 +310,17 @@ func (c *checker) checkViewCall(call *ir.CallExpr, v ir.OwnershipView) {
 
 func projectView(l loan, e extent, v ir.OwnershipView) (loan, extent) {
 	if v.Dynamic {
-		if v.SameLength {
-			// The high bound of the loan can overestimate accessible
-			// storage. Only the original length is a capacity guarantee.
-			return l, extent{e.length, e.length}
+		if !v.BoundedTrim {
+			return l.unknown(), extent{}
 		}
-		// A later constant subview must not restore a known offset.
-		return l.unknown(), extent{}
+		// The result may have been capped at its length. A nonzero
+		// trim can also change its origin, even if every return
+		// removes exactly the same number of elements.
+		length := max(0, e.length-v.MaxTrim)
+		if v.MaxTrim != 0 {
+			l = l.unknown()
+		}
+		return l, extent{length, length}
 	}
 	width := l.root.Type().Elem().Size()
 	limit := (l.hi - l.lo) / width
@@ -339,8 +367,8 @@ func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call
 // Re-establish the source on the final IR after escape analysis.
 // No call-site proof can rescue a projection of a different allocation
 // or a header that was replaced after entry.
-func validDynamicView(fn *ir.Func, sameLength bool) bool {
-	if !viewSignature(fn, true) {
+func validDynamicView(fn *ir.Func, v ir.OwnershipView) bool {
+	if !v.Dynamic || !validView(v) || !viewSignature(fn, true) || v.BoundedTrim && fn.Type().NumResults() != 1 {
 		return false
 	}
 	first, ok := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
@@ -353,7 +381,13 @@ func validDynamicView(fn *ir.Func, sameLength bool) bool {
 			switch n := n.(type) {
 			case *ir.ReturnStmt:
 				seen = true
-				return !viewResults(fn, n, first, true) || sameLength && (len(n.Results) != 1 || !preservesLength(n.Results[0], first))
+				if !viewResults(fn, n, first, true) {
+					return true
+				}
+				if v.BoundedTrim {
+					trim, ok := viewTrim(n.Results[0], first)
+					return !ok || trim > v.MaxTrim
+				}
 			case *ir.AddrExpr:
 				return n.X == first
 			case *ir.ClosureExpr, *ir.GoDeferStmt:
@@ -385,8 +419,9 @@ func lowerViewClips(fn *ir.Func) {
 			return
 		}
 		target := directTarget(call)
+		v := typecheck.Target.OwnershipSummaries[target].View
 		if target.Pragma&ir.Noinline != 0 || len(target.Body) != 1 || len(call.Args) != firstDataParam(target)+1 ||
-			!typecheck.Target.OwnershipSummaries[target].View.SameLength {
+			!v.BoundedTrim || v.MaxTrim != 0 {
 			return
 		}
 		p, ok := target.Type().Param(firstDataParam(target)).Nname.(*ir.Name)

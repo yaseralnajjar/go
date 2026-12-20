@@ -50,13 +50,8 @@ func sizedSource(m *ir.MakeExpr) *ir.Name {
 // limit. Keep ordinary stack placement for smaller arrays. A large
 // owner can lose its initial backing store on its very first append.
 func largeSlice(m *ir.MakeExpr) (extent, bool) {
-	if m == nil || m.Op() != ir.OMAKESLICE || len(m.Init()) != 0 || !view(m.Type()) || m.Len == nil || len(m.Len.Init()) != 0 || m.Cap != nil && len(m.Cap.Init()) != 0 {
-		return extent{}, false
-	}
-	length := bound(m.Len, -1)
-	capacity := bound(m.Cap, length)
-	width := m.Type().Elem().Size()
-	if length < 0 || capacity < length || !validFixedSize(uint64(capacity), uint64(width)) || capacity*width <= ir.MaxImplicitStackVarSize {
+	length, capacity, ok := fixedDimensions(m)
+	if !ok || capacity*m.Type().Elem().Size() <= ir.MaxImplicitStackVarSize {
 		return extent{}, false
 	}
 	return extent{length, capacity}, true

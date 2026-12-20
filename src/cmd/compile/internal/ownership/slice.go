@@ -197,10 +197,10 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	if n.Y != nil && p.Defn == n && len(n.Y.Init()) == 0 {
 		switch rhs := n.Y.(type) {
 		case *ir.MakeExpr:
-			fresh = rhs.Op() == ir.OMAKESLICE && ir.IsConst(rhs.Len, constant.Int) && (rhs.Cap == nil || ir.IsConst(rhs.Cap, constant.Int))
+			var size extent
+			size, fresh = constantMake(rhs)
 			if fresh {
-				length := bound(rhs.Len, 0)
-				c.setExtent(p, extent{length, bound(rhs.Cap, length)})
+				c.setExtent(p, size)
 			}
 		case *ir.SliceExpr:
 			// The received record owns this array until scope cleanup.

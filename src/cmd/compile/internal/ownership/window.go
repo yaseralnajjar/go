@@ -191,20 +191,19 @@ func (c *checker) offsetWindow(n *ir.SliceExpr, capacity int64) (extent, bool) {
 	return extent{length: size, capacity: left}, size >= 0 && size <= left
 }
 
-// endWindow handles two-index slices with an endpoint measured from
-// the end. Both length reads must refer to the same header. Neither
-// endpoint can call out or change it. Subtract from the proven minimum
-// instead of adding offsets, whose sum could overflow int.
+// endWindow proves endpoints measured from the end of one stable
+// header. Subtract from the minimum length instead of adding offsets,
+// whose sum could overflow int.
 func endWindow(n *ir.SliceExpr, x *ir.Name, e extent) (extent, bool) {
-	if n.Max != nil || len(n.Init()) != 0 || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() {
+	if len(n.Init()) != 0 || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() {
 		return extent{}, false
 	}
 	left, right := endOffset(n.Low, x), endOffset(n.High, x)
-	if right < 0 {
-		if left < 0 || n.High != nil && !currentLength(n.High, x) {
-			return extent{}, false
-		}
+	if n.High == nil && left >= 0 {
 		right = 0
+	}
+	if right < 0 {
+		return extent{}, false
 	}
 	var length, capacity int64
 	if left >= 0 {
@@ -220,7 +219,16 @@ func endWindow(n *ir.SliceExpr, x *ir.Name, e extent) (extent, bool) {
 		}
 		length, capacity = e.length-right-lo, e.capacity-lo
 	}
-	if x.Type().IsString() {
+	if n.Max != nil {
+		// For high = len(x)-right and max = len(x)-limit,
+		// high <= max precisely when limit <= right. Only the
+		// difference remains as spare capacity in the result.
+		limit := endOffset(n.Max, x)
+		if n.Op() != ir.OSLICE3 || n.High == nil || limit < 0 || limit > right {
+			return extent{}, false
+		}
+		capacity = length + (right - limit)
+	} else if x.Type().IsString() {
 		capacity = length
 	}
 	return extent{length, capacity}, true

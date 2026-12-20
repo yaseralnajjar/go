@@ -617,3 +617,50 @@ func main(){if filter(true)&&filter(false){println("pass")}}`)
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 65537, 65537)
 	}
 }
+
+// Each argument must stay live until its consumer returns or unwinds.
+// An argument after a failed one must never acquire storage.
+func TestTemporaryMakeRelease(t *testing.T) {
+	const recoverPanic = `defer func(){if recover()!=nil{println("pass")}}();`
+
+	for _, tc := range []struct {
+		name, helpers, body, events string
+		sizes                       []int
+	}{
+		{"two", "", "n:=pair(make([]byte,65537),make([]byte,65539));if n==42{println(\"pass\")}", "1 2 -2 -1 write", []int{65537, 65539}},
+		{"nested", "", "n:=take(make([]byte,65537),first(make([]byte,65539)));if n==42{println(\"pass\")}", "1 2 -2 -1 write", []int{65537, 65539}},
+		{"loop", "", "for range 2 { n:=take(make([]byte,65537),2);if n==42{println(\"pass\")} }", "1 -1 write 2 -2 write", []int{65537, 65537}},
+		{"skip", "func yes() bool { return true }", "if yes() || take(make([]byte,65537),2)>0 {println(\"pass\")}", "write", []int{}},
+		{"trailing failure", "func fail() int { panic(1) }", recoverPanic + "take(make([]byte,65537),fail())", "1 write -1", []int{65537}},
+		{"argument failure", `
+func fail() int { panic(1) }
+func consume(a []byte, n int, b []byte) { println(n) }
+`, recoverPanic + "consume(make([]byte,65537),fail(),make([]byte,65539))", "1 write -1", []int{65537}},
+		{"callee failure", `
+func stop(a,b []byte) { if len(a)>0 && len(b)>0 {panic(1)} }
+`, recoverPanic + "stop(make([]byte,65537),make([]byte,65539))", "1 2 write -2 -1", []int{65537, 65539}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func first(s []byte)int { if len(s)>0 { return int(s[0])+2 };return 0 }
+func take(s []byte,n int)int { if len(s)>0 { s[0]=40;return int(s[0])+n };return 0 }
+func pair(a,b []byte)int {
+	if len(a)>0 && len(b)>0 {
+		a[0]=40
+		b[0]+=2
+		return int(a[0])+int(b[0])
+	}
+	return 0
+}
+`+tc.helpers+"\nfunc main(){"+tc.body+"}")
+			checkProfiles(t, dir, strings.Repeat("pass\n", strings.Count(tc.events, "write")))
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
+			}
+		})
+	}
+}

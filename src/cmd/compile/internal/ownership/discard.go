@@ -55,7 +55,7 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 			return inputs
 		}
 	}
-	if values := scalarOperands(stmt); len(values) > 1 {
+	if values := scalarOperands(stmt); len(values) != 0 {
 		var plan operandPlan
 		for i := range values {
 			if !plan.scalar(&values[i]) {
@@ -71,8 +71,8 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 	if as, ok := stmt.(*ir.AssignStmt); ok && !as.Def && ir.IsBlank(as.X) && len(as.Init()) == 0 {
 		discard = as.Y
 	}
-	if call := temporaryOwner(discard); call != nil {
-		return ir.Nodes{block(ir.Nodes{t.bind(call)})}
+	if owner := temporaryOwner(discard); owner != nil {
+		return ir.Nodes{block(ir.Nodes{t.bind(owner)})}
 	}
 	operand := testOperand(stmt)
 	expr := entryExpression(stmt, operand)
@@ -106,7 +106,7 @@ func (t *temporaryOwners) save(slot *ir.Node) ir.Node {
 // storage before the next argument starts.
 type operandStep struct {
 	slot   *ir.Node
-	owner  *ir.CallExpr
+	owner  ir.Node
 	inputs []operandStep
 }
 
@@ -149,9 +149,9 @@ func entryExpression(stmt ir.Node, operand *ir.Node) ir.Node {
 	return v
 }
 
-// Evaluate calls on the right before committing any destination. An
-// indexed or indirect left side can itself contain earlier operations.
-// Leave such assignments to the general assignment checks.
+// Evaluate scalar operands before printing, returning or committing
+// any destination. Leave single returns to testOperand and assignments
+// with indexed or indirect destinations to the general store checks.
 func scalarOperands(stmt ir.Node) ir.Nodes {
 	var values ir.Nodes
 	switch n := stmt.(type) {
@@ -172,10 +172,15 @@ func scalarOperands(stmt ir.Node) ir.Nodes {
 		}
 		values = n.Rhs
 	case *ir.ReturnStmt:
-		if len(n.Init()) != 0 {
+		if len(n.Init()) != 0 || len(n.Results) < 2 {
 			return nil
 		}
 		values = n.Results
+	case *ir.CallExpr:
+		if n.Op() != ir.OPRINT && n.Op() != ir.OPRINTLN || !eagerCall(n) {
+			return nil
+		}
+		values = n.Args
 	}
 	for _, v := range values {
 		if v.Type() == nil || !scalar(v.Type()) {
@@ -188,7 +193,13 @@ func scalarOperands(stmt ir.Node) ir.Nodes {
 // Leave returned formals and borrowed views with their original owners.
 // A pointer result with a provisional local fact is audited once all
 // functions have final summaries.
-func temporaryOwner(n ir.Node) *ir.CallExpr {
+func temporaryOwner(n ir.Node) ir.Node {
+	if m, ok := n.(*ir.MakeExpr); ok {
+		if _, ok := constantMake(m); ok {
+			return m
+		}
+		return nil
+	}
 	call, ok := n.(*ir.CallExpr)
 	if !ok || call.Op() != ir.OCALLFUNC || call.GoDefer || len(call.Init()) != 0 || call.Type() == nil {
 		return nil

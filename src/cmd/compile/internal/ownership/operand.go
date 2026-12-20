@@ -29,12 +29,22 @@ func (p *operandPlan) scalar(slot *ir.Node) bool {
 		// index below its length cannot trap or depend on a later
 		// call. Capacity alone is insufficient.
 		ix := n.(*ir.IndexExpr)
-		call, ok := ix.X.(*ir.CallExpr)
-		if !ok || len(ix.Index.Init()) != 0 {
+		if len(ix.Index.Init()) != 0 {
 			return false
 		}
-		fact, ok := fixedCallee(call)
-		if !ok || uint64(bound(ix.Index, -1)) >= fact.SliceLen {
+		index := uint64(bound(ix.Index, -1))
+		switch x := ix.X.(type) {
+		case *ir.CallExpr:
+			fact, ok := fixedCallee(x)
+			if !ok || index >= fact.SliceLen {
+				return false
+			}
+		case *ir.MakeExpr:
+			size, ok := constantMake(x)
+			if !ok || index >= uint64(size.length) {
+				return false
+			}
+		default:
 			return false
 		}
 	case ir.ODEREF, ir.OLEN, ir.OCAP:
@@ -60,11 +70,16 @@ func (p *operandPlan) scalar(slot *ir.Node) bool {
 }
 
 func (p *operandPlan) owner(slot *ir.Node) bool {
-	call := temporaryOwner(*slot)
-	if call == nil {
+	// Preserve a change of slice name at the call. The ordinary
+	// conversion checks still see its source and destination types.
+	if v, ok := (*slot).(*ir.ConvExpr); ok && v.Op() == ir.OCONVNOP && len(v.Init()) == 0 && view(v.Type()) && view(v.X.Type()) {
+		slot = &v.X
+	}
+	owner := temporaryOwner(*slot)
+	if owner == nil {
 		return false
 	}
-	p.steps = append(p.steps, operandStep{slot: slot, owner: call})
+	p.steps = append(p.steps, operandStep{slot: slot, owner: owner})
 	p.keep = len(p.steps)
 	return true
 }
@@ -102,10 +117,19 @@ func temporaryInputs(v ir.Node) []operandStep {
 		if sig.Recv() != nil || sig.HasShape() || sig.NumResults() > 1 || sig.NumResults() == 1 && !scalar(sig.Result(0).Type) {
 			return nil
 		}
+		live := false
 		for i := range n.Args {
-			if !p.owner(&n.Args[i]) && !p.scalar(&n.Args[i]) {
+			if p.owner(&n.Args[i]) {
+				live = true
+			} else if !p.scalar(&n.Args[i]) {
 				break
 			}
+		}
+		// A direct temporary remains live while later arguments run.
+		// Give their calls a statement boundary so an unwind can
+		// release the acquired prefix before leaving this scope.
+		if live {
+			return p.steps
 		}
 	default:
 		eagerOperands(v, func(slot *ir.Node) bool {

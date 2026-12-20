@@ -44,6 +44,7 @@ func FuzzOperandOrder(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var want []ir.Node
 		keep := 0
+		live := false
 		stopped := false
 		args := make(ir.Nodes, min(len(data), 32))
 		for i, b := range data[:len(args)] {
@@ -81,7 +82,8 @@ func FuzzOperandOrder(f *testing.F) {
 			args[i] = action
 			if !stopped {
 				want = append(want, action)
-				if b%8 != 2 {
+				live = live || action.(*ir.CallExpr).Fun == factory.Nname
+				if live || b%8 != 2 {
 					keep = len(want)
 				}
 			}

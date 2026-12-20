@@ -251,3 +251,140 @@ func main() {
 }`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+const trimLibrary = `package leaf
+
+//go:noinline
+func Crop(s []byte, left bool) []byte {
+	if len(s) >= 2 {
+		if left { return s[1:] }
+		return s[:len(s)-2]
+	}
+	return s
+}
+
+//go:noinline
+func Middle(s []byte) []byte {
+	if len(s) >= 3 { return s[1:len(s)-2:len(s)-1] }
+	return s
+}
+
+//go:noinline
+func Clip(s []byte) []byte {
+	if len(s) >= 2 { return s[2:len(s):len(s)] }
+	return s
+}
+
+//go:noinline
+func Step(s []byte) []byte {
+	if len(s) > 0 { s[0]++; return s[1:] }
+	return s
+}
+
+func Need(s []byte) byte { _ = s[1]; return s[1] }
+`
+
+func TestBoundedTrim(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", trimLibrary)
+	write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+//go:noinline
+func Wrap(s []byte, left bool) []byte { return leaf.Crop(s, left) }
+`)
+	write(t, dir, "main.go", `package main
+import (
+	"example.org/check/leaf"
+	"example.org/check/mid"
+)
+func main() {
+	s := make([]byte, 4, 7)
+	s[0], s[1], s[2] = 12, 20, 30
+	a := mid.Wrap(s, true)
+	b := mid.Wrap(s, false)
+	println(a[0], leaf.Need(b), len(a), cap(b))
+	c := leaf.Middle(s)
+	d := leaf.Clip(s)
+	println(c[0], d[1], len(c), cap(c), cap(d))
+	v := leaf.Step(s)
+	w := leaf.Step(v)
+	println(s[0], s[1], w[0])
+}`)
+	checkProfiles(t, dir, "20 20 3 7\n20 0 1 2 2\n13 21 30\n")
+}
+
+func TestRejectBoundedTrim(t *testing.T) {
+	for _, tc := range []struct{ name, view, want string }{
+		{"short", "v := leaf.Crop(s, true); println(leaf.Need(v))", "cannot prove required slice length"},
+		{"unknown origin", "v := leaf.Crop(s, true); a := v[:1:1]; leaf.Add(a,s[1:2:2])", "overlapping exclusive"},
+		{"nil return", "v := leaf.Maybe(s, true); println(leaf.Need(v))", "cannot prove required slice length"},
+		{"zero return", "v := leaf.Prefix(s, true); println(leaf.Need(v))", "cannot prove required slice length"},
+		{"variable trim", "v := leaf.Tail(s, 1); println(leaf.Need(v))", "cannot prove required slice length"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", trimLibrary+`
+func Maybe(s []byte, yes bool) []byte { if yes { return s }; return nil }
+func Prefix(s []byte, yes bool) []byte { if yes { return s }; return s[:0] }
+func Tail(s []byte, i int) []byte { if i >= 0 && i <= len(s) { return s[i:] }; return s }
+func Add(a,b []byte) { if len(a)>0 && len(b)>0 { a[0] += b[0] } }
+`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main() { s := make([]byte, 3, 10); `+tc.view+` }`)
+			rejectProfilesWith(t, dir, tc.want)
+		})
+	}
+}
+
+func TestStaleBoundedTrim(t *testing.T) {
+	const decl = `
+func Need(s []byte) byte { _ = s[1]; return s[1] }
+//go:noinline
+func Tail(s []byte) []byte {
+	if len(s) >= 2 { return s[`
+	const end = `:] }
+	return s
+}`
+	checkStaleEffect(t, decl+"1"+end, decl+"2"+end,
+		"s:=make([]byte,3);s[2]=42;v:=leaf.Tail(s);if leaf.Need(v)==42", "cannot prove required slice length")
+}
+
+func TestFullEndWindow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func run(s []byte) {
+	if len(s) < 5 {return}
+	a:=s[len(s)-5:len(s)-3:len(s)-1]
+	b:=s[2:len(s)-1:len(s)-1]
+	c:=s[len(s):len(s):len(s)]
+	d:=s[1:len(s)-2:len(s)]
+	a[1]=21
+	b[1]=42
+	println(d[0],b[1],len(a),cap(a),len(b),cap(b),len(c),cap(c),len(d),cap(d))
+}
+func main(){run(make([]byte,5,13))}`)
+	checkProfiles(t, dir, "21 42 2 4 2 2 0 0 2 4\n")
+}
+
+func TestRejectFullEndWindow(t *testing.T) {
+	for _, tc := range []struct{ name, expr string }{
+		{"high exceeds max", "s[:len(s)-1:len(s)-2]"},
+		{"reversed", "s[len(s)-1:len(s)-2:len(s)]"},
+		{"other header", "s[1:len(s)-1:len(t)]"},
+		{"unknown offset", "s[1:len(s)-1:len(s)-n]"},
+		{"insufficient length", "s[2:len(s)-2:len(s)-1]"},
+		{"maximum offset", "s[:len(s)-1:len(s)-9223372036854775807]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func sub(s,t []byte,n int) []byte {
+	if len(s)>=3 {return `+tc.expr+`}
+	return s
+}
+func main(){s:=make([]byte,3);r:=sub(s,nil,2);println(len(r))}`)
+			rejectProfilesWith(t, dir, "without proven bounds")
+		})
+	}
+}

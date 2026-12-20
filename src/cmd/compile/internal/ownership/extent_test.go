@@ -444,3 +444,58 @@ func FuzzEndWindow(f *testing.F) {
 		}
 	})
 }
+
+// A full slice must remain in bounds for any actual length at least
+// minimum, even when the underlying allocation is larger still.
+func FuzzFullEndWindow(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("window.full", "window")
+	const maxInt = int64(1<<63 - 1)
+	for mode := range byte(4) {
+		f.Add(int64(5), int64(3), int64(2), int64(1), mode)
+		f.Add(maxInt, maxInt, maxInt, int64(0), mode)
+		f.Add(int64(0), int64(0), int64(0), int64(0), mode)
+	}
+	f.Fuzz(func(t *testing.T, minimum, left, right, limit int64, mode byte) {
+		if minimum < 0 || left < 0 || right < 0 || limit < 0 {
+			return
+		}
+		buf := types.NewSlice(types.Types[types.TUINT8])
+		x := ir.NewNameAt(pos, pkg.Lookup("s"), buf)
+		x.Class = ir.PPARAM
+		end := func(src *ir.Name, k int64) ir.Node {
+			size := ir.NewUnaryExpr(pos, ir.OLEN, src)
+			size.SetType(types.Types[types.TINT])
+			if k == 0 {
+				return size
+			}
+			sub := ir.NewBinaryExpr(pos, ir.OSUB, size, ir.NewInt(pos, k))
+			sub.SetType(size.Type())
+			return sub
+		}
+		var lo ir.Node = ir.NewInt(pos, left)
+		if mode&1 != 0 {
+			lo = end(x, left)
+		}
+		y := x
+		if mode&2 != 0 {
+			y = ir.NewNameAt(pos, pkg.Lookup("t"), buf)
+		}
+		s := ir.NewSliceExpr(pos, ir.OSLICE3, x, lo, end(x, right), end(y, limit))
+		got, ok := endWindow(s, x, extent{minimum, maxInt})
+		for _, size := range []int64{minimum, maxInt} {
+			l, h, m := left, size-right, size-limit
+			if mode&1 != 0 {
+				l = size - left
+			}
+			valid := x == y && 0 <= l && l <= h && h <= m && m <= size
+			if ok && !valid || size == minimum && ok != valid {
+				t.Fatalf("mode %d, size %d, [%d:%d:%d]: bounded = %t", mode, size, l, h, m, ok)
+			}
+			if ok && (got.length < 0 || got.capacity < got.length || got.length > h-l || got.capacity > m-l || size == minimum && got != (extent{h - l, m - l})) {
+				t.Fatalf("size %d, [%d:%d:%d]: got %+v", size, l, h, m, got)
+			}
+		}
+	})
+}

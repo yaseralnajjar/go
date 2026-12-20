@@ -34,7 +34,7 @@ const (
 	appendWriterResult    = 12 // append-only function lowered to a bounded writer
 	elementsResult        = 13 // read-only slices whose spare capacity is unobservable
 	dynamicViewResult     = 14 // projection with callee-checked bounds
-	lengthViewResult      = 15 // same start and length, possibly reduced capacity
+	lengthViewResult      = 15 // dynamic projection with a bound on total trim
 	comparisonResult      = 16 // equality of two static error values
 	prefixOwnerResult     = 17 // fresh pointer with a slice length precondition
 	strideResult          = 18 // fixed-rate slice writer
@@ -42,7 +42,7 @@ const (
 	rangeWriterResult     = 20 // bounded append with an integer argument contract
 	productStringResult   = 21 // fresh string with a length times count precondition
 	writeViewResult       = 22 // dynamic projection with exclusive source access
-	writeLengthViewResult = 23 // length-preserving projection with exclusive source access
+	writeLengthViewResult = 23 // bounded trim with exclusive source access
 	fieldResult           = 24 // fixed subobject of the first data parameter
 	rowResult             = 25 // immutable package row or nil
 	firstParamResult      = 26
@@ -331,14 +331,17 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	} else if fact.View.Dynamic {
 		kind := uint64(dynamicViewResult)
 		switch {
-		case fact.WritesView && fact.View.SameLength:
+		case fact.WritesView && fact.View.BoundedTrim:
 			kind = writeLengthViewResult
 		case fact.WritesView:
 			kind = writeViewResult
-		case fact.View.SameLength:
+		case fact.View.BoundedTrim:
 			kind = lengthViewResult
 		}
 		data = binary.AppendUvarint(data, kind)
+		if fact.View.BoundedTrim {
+			data = binary.AppendUvarint(data, uint64(fact.View.MaxTrim))
+		}
 	} else {
 		data = binary.AppendUvarint(data, fact.Result)
 	}
@@ -350,7 +353,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		w.Write(binary.AppendUvarint(header[:0], fact.FieldOffset))
 	}
 	if fact.Result == viewResult {
-		if fn.Wrapper() || fn.Type().HasShape() || !viewSignature(fn, fact.View.Dynamic) || fact.View.SameLength && fn.Type().NumResults() != 1 || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
+		if fn.Wrapper() || fn.Type().HasShape() || !viewSignature(fn, fact.View.Dynamic) || fact.View.BoundedTrim && fn.Type().NumResults() != 1 || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
 			base.FatalfAt(fn.Pos(), "invalid slice view summary for %v", fn)
 		}
 		if !fact.View.Dynamic {
@@ -418,7 +421,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	} else if fact.Result == messageResult {
 		validResult = messageSignature(sig) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == viewResult {
-		validResult = !fn.Wrapper() && !sig.HasShape() && viewSignature(fn, fact.View.Dynamic) && (!fact.View.SameLength || sig.NumResults() == 1) && !readsParam(fact.ReadOnly, 0)
+		validResult = !fn.Wrapper() && !sig.HasShape() && viewSignature(fn, fact.View.Dynamic) && (!fact.View.BoundedTrim || sig.NumResults() == 1) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == stringViewResult {
 		validResult = stringViewType(sig) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.SliceField != 0 {
@@ -589,8 +592,15 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.Result = viewResult
 		fact.View.Dynamic = true
-		fact.View.SameLength = result == lengthViewResult || result == writeLengthViewResult
+		fact.View.BoundedTrim = result == lengthViewResult || result == writeLengthViewResult
 		fact.WritesView = result == writeViewResult || result == writeLengthViewResult
+		if fact.View.BoundedTrim {
+			trim, ok := summaryUint(r)
+			if !ok || trim > maxOwnedBytes {
+				return nil, errors.New("invalid slice view trim")
+			}
+			fact.View.MaxTrim = int64(trim)
+		}
 	}
 	if result == viewResult {
 		low, okLow := summaryUint(r)

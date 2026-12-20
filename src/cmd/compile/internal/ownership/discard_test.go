@@ -172,3 +172,44 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestTemporaryMake(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+//go:noinline
+func Fill(s []byte, n byte) int {
+	if s == nil { return -1 }
+	if len(s) == 0 { return cap(s) }
+	s[0] += n
+	return int(s[0]) + len(s) + cap(s)
+}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type Buffer []byte
+func main() {
+	println(leaf.Fill(make([]byte,0), 0),leaf.Fill(make([]byte,0,7), 0))
+	println(leaf.Fill(make(Buffer,5,13), 24))
+	x := leaf.Fill(make([]byte,3),make([]byte,4)[3])
+	println(x)
+	for range 3 { println(leaf.Fill(make([]byte,1),40)) }
+}`)
+	checkProfiles(t, dir, "0 7\n42\n6\n42\n42\n42\n")
+}
+
+func TestRejectTemporaryMake(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"borrowed result", "v:=view(make([]byte,3));println(len(v))"},
+		{"deferred", "defer use(make([]byte,3))"},
+		{"capacity only", "use(make([]byte,0,1));println(make([]byte,0,1)[0])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func view(s []byte) []byte { return s }
+func use(s []byte) { println(len(s)) }
+func main() {`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

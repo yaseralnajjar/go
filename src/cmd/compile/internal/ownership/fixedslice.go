@@ -59,17 +59,28 @@ func fixedReturn(fn *ir.Func) *ir.ReturnStmt {
 	return ret
 }
 
+// constantMake recognizes a fresh slice with no operand evaluation
+// to order or repeat. An empty slice can still be a valid local even
+// when it needs no allocation record.
+func constantMake(m *ir.MakeExpr) (extent, bool) {
+	if m == nil || m.Op() != ir.OMAKESLICE || len(m.Init()) != 0 || !view(m.Type()) ||
+		m.Len == nil || len(m.Len.Init()) != 0 || m.Cap != nil && len(m.Cap.Init()) != 0 {
+		return extent{}, false
+	}
+	length := bound(m.Len, -1)
+	capacity := bound(m.Cap, length)
+	if length < 0 || capacity < length {
+		return extent{}, false
+	}
+	return extent{length, capacity}, true
+}
+
 func fixedDimensions(m *ir.MakeExpr) (length, capacity int64, ok bool) {
-	if m.Len == nil || len(m.Len.Init()) != 0 || m.Cap != nil && len(m.Cap.Init()) != 0 {
+	size, ok := constantMake(m)
+	if !ok || !validFixedSize(uint64(size.capacity), uint64(m.Type().Elem().Size())) {
 		return 0, 0, false
 	}
-	length = bound(m.Len, -1)
-	capacity = bound(m.Cap, length)
-	elem := m.Type().Elem()
-	if length < 0 || capacity < length || !validFixedSize(uint64(capacity), uint64(elem.Size())) {
-		return 0, 0, false
-	}
-	return length, capacity, true
+	return size.length, size.capacity, true
 }
 
 func lowerFixedFactory(pkg *ir.Package, fn *ir.Func) bool {

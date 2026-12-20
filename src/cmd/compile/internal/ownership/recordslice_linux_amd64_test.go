@@ -151,7 +151,6 @@ func work() leaf.Word {
 	p.Data = leaf.New()
 	p.Data[1] = 40
 	p.View = leaf.Tail(p.Data)
-	if len(p.View) == 0 { return 0 }
 	p.View[0] += 2
 	`+tc.body+`
 }

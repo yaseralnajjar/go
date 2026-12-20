@@ -27,7 +27,7 @@ func withinLength(v *ir.SliceExpr) bool {
 	}
 	x, ok := v.X.(*ir.Name)
 	return ok && (x.Class == ir.PAUTO || x.Class == ir.PPARAM) && !x.Addrtaken() && !x.IsClosureVar() &&
-		(currentLength(v.High, x) || endOffset(v.High, x) >= 0)
+		endOffset(v.High, x) >= 0
 }
 
 // A byte-to-string conversion needs only the visible bytes.

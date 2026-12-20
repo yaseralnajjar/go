@@ -274,11 +274,13 @@ type OwnershipRange struct {
 }
 
 // OwnershipView describes a borrow of the first parameter. Constant views
-// use -1 for omitted bounds. Dynamic views carry no bounds.
+// use -1 for omitted bounds. A dynamic view can guarantee a minimum
+// length without identifying the first element of the result.
 type OwnershipView struct {
 	Low, High, Max int64
 	Dynamic        bool
-	SameLength     bool // dynamic projection retaining the original start and length
+	BoundedTrim    bool
+	MaxTrim        int64 // at most this many elements removed from both ends combined
 }
 
 // OwnershipFrameCall records the binding and the facts used to prove

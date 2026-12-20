@@ -53,7 +53,7 @@ type fixedAudit struct {
 
 func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, string)) {
 	for _, fn := range pkg.Funcs {
-		if view := pkg.OwnershipSummaries[fn].View; view.Dynamic && !validDynamicView(fn, view.SameLength) {
+		if view := pkg.OwnershipSummaries[fn].View; view.Dynamic && !validDynamicView(fn, view) {
 			report(fn, "frame audit: invalid returned slice projection")
 			continue
 		}

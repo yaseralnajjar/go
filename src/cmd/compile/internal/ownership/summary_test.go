@@ -157,8 +157,8 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(0), trailer(0, fixedRecordResult, []byte{1, 4, 8, 2}))
 	f.Add(uint16(0), trailer(0, fixedSliceResult, []byte{4, 8, 2}))
 	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0, 0}))
-	f.Add(uint16(1), trailer(1, lengthViewResult, []byte{0}))
-	f.Add(uint16(1), trailer(1, writeLengthViewResult, []byte{0}))
+	f.Add(uint16(1), trailer(1, lengthViewResult, []byte{0, 0}))
+	f.Add(uint16(1), trailer(1, writeLengthViewResult, []byte{2, 0}))
 	f.Add(uint16(2), trailer(2, writeViewResult, []byte{2}))
 	f.Add(uint16(2), trailer(2, dynamicViewResult, []byte{2}))
 	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
@@ -200,13 +200,16 @@ func FuzzReadSummary(f *testing.F) {
 		tag := fact.Result
 		if fact.WritesView {
 			tag = writeViewResult
-			if fact.View.SameLength {
+			if fact.View.BoundedTrim {
 				tag = writeLengthViewResult
 			}
-		} else if fact.View.SameLength {
+		} else if fact.View.BoundedTrim {
 			tag = lengthViewResult
 		} else if fact.View.Dynamic {
 			tag = dynamicViewResult
+		}
+		if fact.View.BoundedTrim {
+			tail = append(binary.AppendUvarint(nil, uint64(fact.View.MaxTrim)), tail...)
 		}
 		if fact.SliceField != 0 {
 			tag = fixedRecordResult
