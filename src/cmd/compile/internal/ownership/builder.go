@@ -206,9 +206,18 @@ func lowerBuilders(pkg *ir.Package, privateCaps map[*ir.Name]bool, read func(*ir
 		fn.Body = nil
 		return true
 	})
+	// A recovering defer can observe a partial store. Preserve the
+	// original capture mode before splitting parallel assignments.
+	var captures map[*ir.Name]bool
+	if len(plans) != 0 {
+		captures = assignmentCaptures(pkg.Funcs)
+	}
 	for _, fn := range pkg.Funcs {
 		if concreteBody(fn) {
-			ir.WithFunc(fn, func() { lowerBuilderLocals(fn, plans, calls, privateCaps) })
+			ir.WithFunc(fn, func() {
+				s := storePlanner{fn: fn, captures: captures}
+				s.lowerBuilderLocals(plans, calls, privateCaps)
+			})
 		}
 	}
 	return calls
@@ -289,19 +298,20 @@ func localBuilders(fn *ir.Func) builderSlots {
 	return slots
 }
 
-func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls builderCalls, privateCaps map[*ir.Name]bool) {
+func (s *storePlanner) lowerBuilderLocals(plans map[*ir.Func]builderPlan, calls builderCalls, privateCaps map[*ir.Name]bool) {
+	fn := s.fn
 	slots := localBuilders(fn)
 	if len(slots) == 0 {
 		return
 	}
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 		if branch, ok := stmt.(*ir.IfStmt); ok && len(branch.Init()) == 1 {
-			if init := builderResults(fn, branch.Init()[0], plans, slots); len(init) > 0 {
+			if init := s.builderResults(branch.Init()[0], plans, slots); len(init) > 0 {
 				branch.SetInit(nil)
 				return append(init, branch)
 			}
 		}
-		return builderResults(fn, stmt, plans, slots)
+		return s.builderResults(stmt, plans, slots)
 	})
 	var edit func(ir.Node, ir.Node) ir.Node
 	edit = func(n, parent ir.Node) ir.Node {
@@ -410,10 +420,71 @@ func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls build
 
 func builderWrite(op ir.Op) bool { return op == ir.OCALLFUNC || op == ir.OAPPEND }
 
+func privateBuilderResult(fn *ir.Func, x *ir.Name, t *types.Type) bool {
+	return ir.IsBlank(x) || x.Class == ir.PAUTO && x.Curfn == fn &&
+		!x.Addrtaken() && !x.IsClosureVar() && types.Identical(x.Type(), t)
+}
+
+// In a parallel assignment each write has its own position among the
+// calls. In particular b.Len() must observe the writes to its left and
+// none to its right. Only commit the destinations once all calls return.
+func (s *storePlanner) parallelBuilderResults(as *ir.AssignListStmt, plans map[*ir.Func]builderPlan, slots builderSlots) ir.Nodes {
+	fn := s.fn
+	isWrite := func(v ir.Node) bool { return builderWrite(plans[directTarget(v)].op) }
+	if !slices.ContainsFunc(as.Rhs, isWrite) {
+		return nil
+	}
+	plan, ok := s.newPlan(as)
+	if !ok {
+		return nil
+	}
+	var writes ir.AssignmentWrites
+	for i, v := range as.Rhs {
+		x, ok := as.Lhs[i].(*ir.Name)
+		if !ok || !privateBuilderResult(fn, x, v.Type()) {
+			return nil
+		}
+		if isWrite(v) {
+			call := v.(*ir.CallExpr)
+			if v.Type() != types.ErrorType || len(call.Args) != 2 || slots.receiver(call.Args[0]) == nil {
+				return nil
+			}
+			plan.calls = append(plan.calls, &as.Rhs[i])
+		} else {
+			var order operandOrder
+			if !scalar(v.Type()) || !order.collect(&as.Rhs[i]) {
+				return nil
+			}
+			plan.calls = append(plan.calls, order.early...)
+			plan.operand(i, &as.Rhs[i], order, s.affected(&writes, v))
+		}
+		s.record(&writes, as, x)
+	}
+
+	var body ir.Nodes
+	for _, slot := range plan.calls {
+		if isWrite(*slot) {
+			body.Append(*slot)
+			*slot = ir.NewNilExpr((*slot).Pos(), types.ErrorType)
+		} else {
+			body = stageSlots(fn, []*ir.Node{slot}, body)
+		}
+	}
+	body = stageSlots(fn, plan.saved, body)
+	for i, x := range as.Lhs {
+		if ir.IsBlank(x) && ir.IsNil(as.Rhs[i]) {
+			continue
+		}
+		body = plan.store(fn, as, i, body)
+	}
+	return body
+}
+
 // A write always returns nil. Compute the count from the change in
 // length so that arguments, including slice bounds, run exactly once.
 // The receiver cannot be modified through another alias during the call.
-func builderResults(fn *ir.Func, stmt ir.Node, plans map[*ir.Func]builderPlan, slots builderSlots) ir.Nodes {
+func (s *storePlanner) builderResults(stmt ir.Node, plans map[*ir.Func]builderPlan, slots builderSlots) ir.Nodes {
+	fn := s.fn
 	var call *ir.CallExpr
 	var lhs ir.Nodes
 	switch as := stmt.(type) {
@@ -421,11 +492,14 @@ func builderResults(fn *ir.Func, stmt ir.Node, plans map[*ir.Func]builderPlan, s
 		call, _ = as.Y.(*ir.CallExpr)
 		lhs = ir.Nodes{as.X}
 	case *ir.AssignListStmt:
-		if as.Op() != ir.OAS2 || len(as.Rhs) != 2 || len(as.Lhs) != 2 {
+		if as.Op() != ir.OAS2 || len(as.Rhs) < 2 || len(as.Lhs) != len(as.Rhs) {
 			return nil
 		}
 		inner := resultCallInit(as.Rhs[0])
-		if inner == nil || !inner.Def || len(inner.Rhs) != 1 {
+		if inner == nil {
+			return s.parallelBuilderResults(as, plans, slots)
+		}
+		if len(as.Rhs) != 2 || !inner.Def || len(inner.Rhs) != 1 {
 			return nil
 		}
 		call, _ = inner.Rhs[0].(*ir.CallExpr)
@@ -449,15 +523,11 @@ func builderResults(fn *ir.Func, stmt ir.Node, plans map[*ir.Func]builderPlan, s
 	decls := stmt.Init()
 	for i, v := range lhs {
 		x, ok := v.(*ir.Name)
-		if !ok {
+		if !ok || !privateBuilderResult(fn, x, call.Fun.Type().Result(i).Type) {
 			return nil
 		}
 		if ir.IsBlank(x) {
 			continue
-		}
-		if x.Class != ir.PAUTO || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() ||
-			!types.Identical(x.Type(), call.Fun.Type().Result(i).Type) {
-			return nil
 		}
 		if x.Defn != stmt {
 			continue

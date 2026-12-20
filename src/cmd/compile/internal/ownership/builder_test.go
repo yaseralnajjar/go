@@ -35,6 +35,11 @@ func testBuilder(t *testing.T, pkg, typ string) {
 		{"blank count", `_,e:=b.WriteString("hello");if e==nil&&b.Len()==5{println("ok")}`},
 		{"blank error", `n,_:=b.WriteString("abc");if n==3&&b.Len()==3{println("ok")}`},
 		{"byte error", `e:=b.WriteByte('a');if e==nil&&b.Len()==1{println("ok")}`},
+		{"parallel order", `p:=&b;before,e,mid,f,after:=p.Len(),b.WriteByte('a'),b.Len(),p.WriteByte('b'),p.Len();if before==0&&e==nil&&mid==1&&f==nil&&after==2&&b.String()=="ab"{println("ok")}`},
+		{"parallel mixed", `b.WriteByte('a');n:=98;n,e,old:=b.Len(),b.WriteByte(byte(n)),n+1;if e==nil&&n==1&&old==99&&b.String()=="ab"{println("ok")}`},
+		{"parallel repeated", `n:=9;n,_,n=b.Len(),b.WriteByte(65),b.Len();if n==1{println("ok")}`},
+		{"parallel conditional", `if e,n:=b.WriteByte('a'),b.Len()+b.Len();e==nil&&n==2{println("ok")}`},
+		{"parallel buffers", `var a accumulator;_,_,_=a.WriteByte('a'),b.WriteByte(byte(a.Len())),a.WriteByte('b');if b.String()=="\x01"&&a.String()=="ab"{println("ok")}`},
 		{"if byte", `if err:=b.WriteByte(5);err==nil{if b.Len()==1{println("ok")}}`},
 		{"shadow", `b.WriteByte('x');{var b accumulator;b.WriteString("yy");if b.Len()!=2{return}};if b.Len()==1{println("ok")}`},
 		{"branch", `for i:=range 100{if i&1==1{b.Reset()};b.WriteByte('a')};if b.Len()==1{println("ok")}`},
@@ -105,6 +110,10 @@ func testBuilderReject(t *testing.T, pkg, typ string) {
 		{"pointer escape", `p:=new(accumulator);_ = any(p)`},
 		{"address", `p:=&b;if p==&b{println("same")}`},
 		{"capture", `f:=func()int{return b.Len()};println(f())`},
+		{"parallel indexed", `var a [8]int;_,a[0]=b.WriteByte(1),b.Len()`},
+		{"parallel indirect", `var e error;p:=&e;*p,_=b.WriteByte(1),b.Len()`},
+		{"parallel address", `var n int;p:=&n;n,_=b.Len(),b.WriteByte(1);println(*p)`},
+		{"parallel owner", `e,s:=b.WriteByte(1),b.String();if e==nil{println(s)}`},
 		{"indexed count", `var a [8]int;a[b.Len()],_=b.WriteRune('a')`},
 		{"field count", `var s struct{N int};s.N,_=b.WriteRune('a')`},
 		{"indirect count", `n:=0;p:=&n;*p,_=b.WriteRune('a')`},
@@ -218,6 +227,35 @@ func main(){run(-1);run(1);run(3)}`)
 	checkProfiles(t, dir, "recovered\nok\nrecovered\n")
 }
 
+// A failing call precedes all stores. Since the defer captures n by
+// reference, walk also saves the later slice read before writing n.
+// A division on independent scalars can fail after n has changed.
+func TestBuilderParallelRecovery(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func divide(i int) int { return 16/i }
+func run(i int, mode int) {
+	var b bytes.Buffer
+	b.WriteString("abc")
+	n:=17
+	var err error
+	var m int
+	defer func(){if recover()!=nil {println("recovered",n)}}()
+	p:=[]byte{65,66}
+	if mode==0 {
+		n,err,m=b.Len(),b.WriteByte(p[i]),divide(i)
+	} else if mode==1 {
+		n,err,m=b.Len(),b.WriteByte(65),int(p[i])
+	} else {
+		n,err,m=b.Len(),b.WriteByte(p[i]),16/i
+	}
+	if err==nil {println(n,b.Len(),m)}
+}
+func main(){run(0,0);run(2,1);run(0,2);run(2,2);run(1,0)}`)
+	checkProfiles(t, dir, "recovered 17\nrecovered 17\nrecovered 3\nrecovered 17\n3 4 16\n")
+}
+
 func TestBytesBufferView(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"nil", `b.WriteString("");b.Write(nil);if b.Bytes()==nil{println("ok")}`},
@@ -249,6 +287,7 @@ func main(){var b bytes.Buffer;`+tc.body+`}`)
 
 func TestBytesBufferViewReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"parallel growth", `v:=b.Bytes();e,n:=b.WriteByte(1),b.Len();if e==nil{println(n,v[0])}`},
 		{"capacity", `println(cap(b.Bytes()))`},
 		{"suffix", `p:=b.Bytes();q:=p[1:];println(cap(q))`},
 		{"field", `type record struct{p []byte};r:=record{b.Bytes()};println(cap(r.p))`},

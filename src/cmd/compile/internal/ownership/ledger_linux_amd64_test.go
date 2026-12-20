@@ -2404,6 +2404,11 @@ func TestBuilderPointerLifetime(t *testing.T) {
 	testBuilderLifetime(t, `import ("bytes";"io")`, `p:=new(bytes.Buffer);b:=p;q:=b`, `io.WriteString(q,"abcd")`)
 }
 
+func TestBuilderParallelLifetime(t *testing.T) {
+	testBuilderLifetime(t, `import "bytes"`, `var b bytes.Buffer;p:=&b`,
+		`_,_,_,_=p.WriteByte('a'),b.WriteByte('b'),p.WriteByte('c'),b.WriteByte('d')`)
+}
+
 func testBuilderLifetime(t *testing.T, declarations, binding, writeCall string) {
 	t.Helper()
 	dir := setup(t)
