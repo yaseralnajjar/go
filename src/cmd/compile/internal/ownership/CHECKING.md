@@ -1395,9 +1395,23 @@ second := b.String()
 // first == "key=π" and second == "x"
 ```
 
-Use `Write`, `WriteByte`, `WriteString` and `WriteRune` as statements or assign the results to ordinary private locals and blanks. A short declaration can reuse an existing count or error. Each destination must have the exact result type. Indexed and indirect destinations require separate address evaluation and are rejected. Measure each write by the change in length, so the source expression runs once. `Len` observes the current length. `String` returns an immutable snapshot. Since a snapshot owns its bytes, `Reset` can truncate the slice and keep its private capacity for reuse. The [allocation test](ledger_linux_amd64_test.go) checks lifetime and cleanup across resets, returns and panics. A long-lived builder can retain its largest allocation. Copies, escaped addresses, captured receivers, deferred methods, `Cap` and `Grow` are outside this subset. A buffer cannot advance a read offset. Calls require the address of a local, so a nil receiver is rejected even for `bytes.Buffer.String`.
+Use `Write`, `WriteByte`, `WriteString` and `WriteRune` as statements or assign the results to ordinary private locals and blanks. A short declaration can reuse an existing count or error. Each destination must have the exact result type. Indexed and indirect destinations require separate address evaluation and are rejected. Measure each write by the change in length, so the source expression runs once. `Len` observes the current length. `String` returns an immutable snapshot. Since a snapshot owns its bytes, `Reset` can truncate the slice and keep its private capacity for reuse. The [allocation test](ledger_linux_amd64_test.go) checks lifetime and cleanup across resets, returns and panics. A long-lived builder can retain its largest allocation. Copies of a builder value, escaped addresses, captured receivers, deferred methods, `Cap` and `Grow` are outside this subset. A buffer cannot advance a read offset. A nil receiver is rejected even for `bytes.Buffer.String`.
+
+A private pointer can name a local buffer or builder. Use `p := &b`, `p := new(bytes.Buffer)` or `p := &strings.Builder{}`. Further pointer copies share the same slice. The [compiler](builder.go) checks that each pointer keeps its original target and that every use is a verified call or another local binding. A fresh buffer starts empty each time its declaration runs. Copying its pointer adds no allocation or release. Borrowing bytes through one pointer and growing the buffer through another still requires the borrow to end before growth.
+
+```go
+p := new(bytes.Buffer)
+q := p
+io.WriteString(q, "abc")
+view := p.Bytes()
+view[0] = 'A'
+q.WriteByte('!')
+println(p.String()) // Abc!
+```
 
 A synchronous helper such as `io.WriteString(&b, text)` may [forward a write](builderforward.go). First resolve optional methods in source order using the concrete receiver. Each helper on the selected path must return the checked call unchanged, with the same receiver, input and result order. The compiler verifies the selected method body before replacing the chain with a write to the private slice. A writer that lacks the optional method still runs its own fallback. Storing the interface, changing the arguments or results, and adding other effects are outside this rule.
+
+In `dst.WriteString(src.String())`, a snapshot used only by this write need not survive it. The [compiler](clone.go) handles the equivalent `dst = append(dst, string(src)...)` when the destination is a private local and the source is a checked byte view. Ordinary spread append handles overlap, including a write to the same buffer. A saved string still owns its snapshot. An assignment combining independent calls such as `err, n := p.WriteByte(c), p.Len()` remains unsupported.
 
 The result of `bytes.Buffer.Bytes` borrows the underlying byte slice. A write through that view updates the buffer. A string snapshot or a clone keeps its own contents after the buffer changes.
 

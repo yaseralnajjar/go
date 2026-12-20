@@ -214,20 +214,83 @@ func lowerBuilders(pkg *ir.Package, privateCaps map[*ir.Name]bool, read func(*ir
 	return calls
 }
 
-// Replace a private zero-value receiver with its one owned slice.
-// Every reference must be either its declaration or the receiver of a
-// verified operation. The slice and snapshot passes handle all drops.
-func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls builderCalls, privateCaps map[*ir.Name]bool) {
-	var slots map[*ir.Name]*ir.Name
+// A builder has one slice slot. A local pointer can name the same
+// slot, but cannot introduce a second owner or a separate drop.
+type builderSlots map[*ir.Name]*ir.Name
+
+func (slots builderSlots) receiver(n ir.Node) *ir.Name {
+	if n == nil || len(n.Init()) != 0 || !n.Type().IsPtr() {
+		return nil
+	}
+	if addr, ok := n.(*ir.AddrExpr); ok && addr.Op() == ir.OADDR && addr.Prealloc == nil {
+		n = addr.X
+	}
+	x, _ := n.(*ir.Name)
+	return slots[x]
+}
+
+// Only the type form of new and an empty literal create a fresh
+// zero value. In particular new(expr) may copy a nonempty builder.
+func freshBuilder(n ir.Node) bool {
+	if n == nil || len(n.Init()) != 0 {
+		return false
+	}
+	switch v := n.(type) {
+	case *ir.UnaryExpr:
+		return v.Op() == ir.ONEW && v.X.Op() == ir.OTYPE && len(v.X.Init()) == 0
+	case *ir.AddrExpr:
+		lit, ok := v.X.(*ir.CompLitExpr)
+		return v.Op() == ir.OPTRLIT && v.Prealloc == nil && ok && lit.Op() == ir.OSTRUCTLIT &&
+			len(lit.Init()) == 0 && len(lit.List) == 0 && lit.RType == nil && lit.Prealloc == nil
+	}
+	return false
+}
+
+// Local declarations precede their uses. Resolve each immutable
+// pointer directly to its original slot, including copies of pointers.
+// Every remaining use must be a checked receiver. The final walk also
+// checks hidden operands and closure captures.
+func localBuilders(fn *ir.Func) builderSlots {
+	var slots builderSlots
+	var oracle *ir.ReassignOracle
 	for _, x := range fn.Dcl {
-		if x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.Defn != nil || x.IsClosureVar() || !builderType(x.Type()) {
+		if x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() {
+			continue
+		}
+		t := x.Type()
+		if t.IsPtr() && builderType(t.Elem()) {
+			as, ok := x.Defn.(*ir.AssignStmt)
+			if !ok || !as.Def || as.X != x || x.Addrtaken() || !recordDecl(as, x) || as.Y == nil || !types.IdenticalStrict(as.Y.Type(), t) {
+				continue
+			}
+			if oracle == nil {
+				oracle = new(ir.ReassignOracle)
+				oracle.Init(fn)
+			}
+			if oracle.Reassigned(x) {
+				continue
+			}
+			if slot := slots.receiver(as.Y); slot != nil {
+				slots[x] = slot
+				continue
+			}
+			if !freshBuilder(as.Y) {
+				continue
+			}
+			t = t.Elem()
+		} else if x.Defn != nil || !builderType(t) {
 			continue
 		}
 		if slots == nil {
-			slots = make(map[*ir.Name]*ir.Name)
+			slots = make(builderSlots)
 		}
-		slots[x] = fn.NewLocal(x.Pos(), typecheck.LookupNum(".builder", len(fn.Dcl)), x.Type().Field(0).Type)
+		slots[x] = fn.NewLocal(x.Pos(), typecheck.LookupNum(".builder", len(fn.Dcl)), t.Field(0).Type)
 	}
+	return slots
+}
+
+func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls builderCalls, privateCaps map[*ir.Name]bool) {
+	slots := localBuilders(fn)
 	if len(slots) == 0 {
 		return
 	}
@@ -261,8 +324,17 @@ func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls build
 				return n
 			}
 		case *ir.AssignStmt:
-			if x, ok := v.X.(*ir.Name); ok && slots[x] != nil && v.Y == nil {
-				v.X = slots[x]
+			if x, ok := v.X.(*ir.Name); ok && slots[x] != nil {
+				switch {
+				case x.Type().IsPtr() && x.Defn == v:
+					if slots.receiver(v.Y) != nil {
+						return typecheck.Stmt(ir.NewBlockStmt(v.Pos(), nil))
+					}
+					// Keep the declaration and zero its slot at the allocation site.
+					v.X, v.Y, v.Def = slots[x], nil, false
+				case !x.Type().IsPtr() && v.Y == nil:
+					v.X = slots[x]
+				}
 			}
 		case *ir.CallExpr:
 			plan := plans[directTarget(v)]
@@ -274,13 +346,7 @@ func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls build
 				reject(v, "builder requires a direct call")
 				return n
 			}
-			addr, ok := v.Args[0].(*ir.AddrExpr)
-			if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 {
-				reject(v, "builder requires a local receiver")
-				return n
-			}
-			x, _ := addr.X.(*ir.Name)
-			b := slots[x]
+			b := slots.receiver(v.Args[0])
 			if b == nil {
 				reject(v, "builder requires a zero-value local")
 				return n
@@ -336,6 +402,10 @@ func lowerBuilderLocals(fn *ir.Func, plans map[*ir.Func]builderPlan, calls build
 	for i, v := range fn.Body {
 		fn.Body[i] = edit(v, fn)
 	}
+	// No definition or use of the original locals survives lowering.
+	if base.Errors() == 0 {
+		fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return slots[x] != nil })
+	}
 }
 
 func builderWrite(op ir.Op) bool { return op == ir.OCALLFUNC || op == ir.OAPPEND }
@@ -343,7 +413,7 @@ func builderWrite(op ir.Op) bool { return op == ir.OCALLFUNC || op == ir.OAPPEND
 // A write always returns nil. Compute the count from the change in
 // length so that arguments, including slice bounds, run exactly once.
 // The receiver cannot be modified through another alias during the call.
-func builderResults(fn *ir.Func, stmt ir.Node, plans map[*ir.Func]builderPlan, slots map[*ir.Name]*ir.Name) ir.Nodes {
+func builderResults(fn *ir.Func, stmt ir.Node, plans map[*ir.Func]builderPlan, slots builderSlots) ir.Nodes {
 	var call *ir.CallExpr
 	var lhs ir.Nodes
 	switch as := stmt.(type) {
@@ -369,12 +439,7 @@ func builderResults(fn *ir.Func, stmt ir.Node, plans map[*ir.Func]builderPlan, s
 	if call == nil || !builderWrite(plans[directTarget(call)].op) || len(call.Args) != 2 || call.Fun.Type().NumResults() != len(lhs) {
 		return nil
 	}
-	addr, ok := call.Args[0].(*ir.AddrExpr)
-	if !ok {
-		return nil
-	}
-	owner, _ := addr.X.(*ir.Name)
-	b := slots[owner]
+	b := slots.receiver(call.Args[0])
 	if b == nil {
 		return nil
 	}

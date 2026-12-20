@@ -15,13 +15,19 @@ func stringBytes(conv *ir.ConvExpr) bool {
 	return conv.Op() == ir.OSTR2BYTES || conv.Op() == ir.OSTR2BYTESTMP
 }
 
+// A conversion can be removed only when its operand is the entire
+// computation. In particular, do not drop an implicit type operand.
+func bareConversion(conv *ir.ConvExpr) bool {
+	return len(conv.Init()) == 0 && !conv.NonNil() && len(conv.X.Init()) == 0 &&
+		conv.TypeWord == nil && conv.SrcRType == nil && conv.ElemRType == nil && conv.ElemElemRType == nil
+}
+
 // A string conversion with no hidden work can expose its operand to
 // a synchronous reader. A named slice must still have byte elements.
 func byteConversion(conv *ir.ConvExpr) bool {
-	return stringBytes(conv) && len(conv.Init()) == 0 && !conv.NonNil() &&
-		conv.TypeWord == nil && conv.SrcRType == nil && conv.ElemRType == nil && conv.ElemElemRType == nil &&
+	return stringBytes(conv) && bareConversion(conv) &&
 		conv.Type().IsSlice() && types.Identical(conv.Type().Elem(), types.Types[types.TUINT8]) &&
-		conv.X.Type().IsString() && len(conv.X.Init()) == 0
+		conv.X.Type().IsString()
 }
 
 // A string's bytes can serve as the only argument to an immediate

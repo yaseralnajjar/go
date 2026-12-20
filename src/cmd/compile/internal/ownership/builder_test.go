@@ -16,6 +16,13 @@ func TestBytesBuffer(t *testing.T) {
 
 func testBuilder(t *testing.T, pkg, typ string) {
 	for _, tc := range []struct{ name, body string }{
+		{"alias", `p:=&b;p.WriteByte(1);if b.Len()==1{println("ok")}`},
+		{"chain", `p:=&b;q:=p;r:=q;q.WriteString("abc");n,e:=r.WriteRune('π');if n==2&&e==nil&&b.Len()==5&&p.String()=="abcπ"{println("ok")}`},
+		{"new", `p:=new(accumulator);q:=p;p.WriteString("abc");s:=q.String();q.Reset();p.WriteByte(65);if s=="abc"&&q.String()=="A"&&b.Len()==0{println("ok")}`},
+		{"literal", `p:=&accumulator{};p.WriteString("xy");b.WriteString(p.String());if p.Len()==2&&b.String()=="xy"{println("ok")}`},
+		{"loop binding", `for i:=range 64{p:=new(accumulator);p.WriteByte(byte(i));if p.Len()!=1{return};b.WriteByte(1)};if b.Len()==64{println("ok")}`},
+		{"mixed", `p:=&b;b.WriteByte(65);if n,e:=p.WriteString("xy");n==2&&e==nil&&b.String()=="Axy"{println("ok")}`},
+		{"shadow pointer", `p:=&b;{p:=new(accumulator);p.WriteByte(1);if p.Len()!=1{return}};if p.Len()==0{println("ok")}`},
 		{"reset", `b.WriteString("abcd");s:=b.String();b.Reset();b.WriteByte(1);t:=b.String();if b.Len()==1&&s=="abcd"&&t=="\x01"{println("ok")}`},
 		{"repeated reset", `for i:=range 2048{b.Reset();b.WriteByte(byte(i));b.WriteString("ab")};s:=b.String();if s=="\xffab"{println("ok")}`},
 		{"conditional", `if n,e:=b.WriteString("abc"); n==3&&e==nil&&b.Len()==3{println("ok")}`},
@@ -85,7 +92,17 @@ func TestBytesBufferReject(t *testing.T) {
 func testBuilderReject(t *testing.T, pkg, typ string) {
 	for _, tc := range []struct{ name, body string }{
 		{"copy", `other:=b;other.WriteByte(1)`},
-		{"alias", `p:=&b;p.WriteByte(1)`},
+		{"reassign", `p:=&b;var a accumulator;p=&a;p.WriteByte(1)`},
+		{"reassign source", `p:=&b;q:=p;p=new(accumulator);p.WriteByte(1);q.WriteByte(2)`},
+		{"set nil", `p:=new(accumulator);p=nil;p.WriteByte(1)`},
+		{"indirect store", `p:=&b;q:=&p;*q=new(accumulator);p.WriteByte(1)`},
+		{"copy through pointer", `p:=&b;v:=*p;v.WriteByte(1)`},
+		{"initialized copy", `p:=new(b);p.WriteByte(1)`},
+		{"pointer worker", `p:=new(accumulator);go p.WriteByte(1)`},
+		{"pointer defer", `p:=&accumulator{};defer p.WriteByte(1)`},
+		{"pointer capture", `p:=&b;f:=func(){p.WriteByte(1)};f()`},
+		{"pointer identity", `p:=new(accumulator);q:=p;println(p==q)`},
+		{"pointer escape", `p:=new(accumulator);_ = any(p)`},
 		{"address", `p:=&b;if p==&b{println("same")}`},
 		{"capture", `f:=func()int{return b.Len()};println(f())`},
 		{"indexed count", `var a [8]int;a[b.Len()],_=b.WriteRune('a')`},
@@ -213,6 +230,7 @@ func TestBytesBufferView(t *testing.T) {
 		{"clear", `b.WriteString("abc");clear(b.Bytes());if b.Bytes()[0]==0{println("ok")}`},
 		{"bounded", `b.WriteString("abc");p:=b.Bytes();q:=p[:len(p):len(p)];if cap(q)==3{println("ok")}`},
 		{"read", `b.WriteString("abc");if bytes.Equal(b.Bytes(),[]byte{97,98,99}){println("ok")}`},
+		{"pointer view", `p:=&b;q:=p;q.WriteString("abc");a:=p.Bytes();a[1]=65;b.WriteByte(68);if q.String()=="aAcD"{println("ok")}`},
 		{"end of borrow", `b.WriteString("abc");p:=b.Bytes();p[0]=65;b.WriteByte(68);if b.String()=="AbcD"{println("ok")}`},
 		{"overlap", `b.WriteString("abc");n,e:=b.Write(b.Bytes());if n==3&&e==nil&&b.String()=="abcabc"{println("ok")}`},
 		{"growth", `b.WriteString("abc");for range 16{b.Write(b.Bytes())};if b.Len()==196608{println("ok")}`},
@@ -242,6 +260,9 @@ func TestBytesBufferViewReject(t *testing.T) {
 		{"encoded growth", `p:=b.Bytes();b.WriteRune(256);p[0]=1;println(b.Bytes()[0])`},
 		{"converted header", `type data []byte;p:=data(b.Bytes());b.WriteString("abcdefgh");println(string(p))`},
 		{"field growth", `type record struct{p []byte};r:=record{b.Bytes()};b.WriteString("abcdefgh");println(string(r.p))`},
+		{"self snapshot growth", `p:=&b;a:=p.Bytes();b.WriteString(p.String());println(string(a))`},
+		{"pointer growth", `p:=&b;a:=p.Bytes();b.WriteByte(1);println(a[0])`},
+		{"pointer cap", `p:=&b;println(cap(p.Bytes()))`},
 		{"alias", `p:=b.Bytes();q:=p;b.Reset();b.WriteByte(1);println(q[0])`},
 		{"address", `p:=&b.Bytes()[0];b.WriteByte(1);*p=1;println(b.Bytes()[0])`},
 		{"append", `p:=b.Bytes();p=append(p,1);println(len(p))`},
@@ -334,6 +355,8 @@ func main(){
 
 func TestBuilderForwardUse(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"alias", `p:=&b;n,e:=io.WriteString(p,"hi");if n==2&&e==nil&&b.String()=="hi"{println("ok")}`},
+		{"fresh", `p:=new(bytes.Buffer);q:=p;n,e:=send(q,"hi");if b.Len()==0&&e==nil&&n==2&&p.String()=="hi"{println("ok")}`},
 		{"only call", `n,e:=io.WriteString(&b,"hi");if e==nil&&n==2{println("ok")}`},
 		{"conditional", `if n,e:=io.WriteString(&b,"hi");e==nil&&n==2&&b.Len()==2{println("ok")}`},
 		{"loop", `for range 64{io.WriteString(&b,"hi")};if b.Len()==128{println("ok")}`},
@@ -357,7 +380,7 @@ func main(){var b bytes.Buffer;`+tc.body+`}`)
 func TestBuilderForwardReject(t *testing.T) {
 	for _, tc := range []struct{ name, helper, body string }{
 		{"unused", "return 0,nil", "send(&b,s)"},
-		{"alias", "", "p:=&b;io.WriteString(p,s)"},
+		{"reassigned", "", "p:=&b;p=nil;io.WriteString(p,s)"},
 		{"stored", "", "var w io.Writer=&b;io.WriteString(w,s)"},
 		{"defer", "", "defer io.WriteString(&b,s)"},
 		{"worker", "", "go io.WriteString(&b,s)"},
@@ -384,4 +407,33 @@ func main(){var b bytes.Buffer;s:="abc";`+tc.body+`}`)
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+// A pointer copy does not create another release obligation. The
+// last use of the view must precede the write through the other pointer.
+func TestBuilderPointer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bytes";"io")
+func main(){
+ p:=new(bytes.Buffer)
+ q:=p
+ io.WriteString(q,"abc")
+ view:=p.Bytes()
+ view[0]='A'
+ q.WriteByte('!')
+ println(p.String())
+}`)
+	checkProfiles(t, dir, "Abc!\n")
+}
+
+// new(expr) evaluates its argument. Even if the result happens to be
+// empty, it cannot be replaced by a fresh zero value.
+func TestBuilderPointerInitializer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func makeBuffer()bytes.Buffer{println("called");return bytes.Buffer{}}
+func main(){p:=new(makeBuffer());p.WriteByte(1);println(p.Len())}`)
+	rejectProfiles(t, dir)
 }

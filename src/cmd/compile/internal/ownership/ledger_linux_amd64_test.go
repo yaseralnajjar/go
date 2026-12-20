@@ -2386,28 +2386,32 @@ func main(){c:=make(chan int);go work(c);println(<-c)}`)
 // an overwrite. The same two allocations must also unwind on panic.
 func TestBuilderLifetime(t *testing.T) {
 	testBuilderLifetime(t, `import "strings"
-type buffer = strings.Builder`, `b.WriteString("abcd")`)
+type buffer = strings.Builder`, `var b buffer`, `b.WriteString("abcd")`)
 }
 
 func TestBytesBufferLifetime(t *testing.T) {
 	testBuilderLifetime(t, `import "bytes"
-type buffer = bytes.Buffer`, `b.WriteString("abcd")`)
+type buffer = bytes.Buffer`, `var b buffer`, `b.WriteString("abcd")`)
 }
 
 func TestBuilderForwardLifetime(t *testing.T) {
 	testBuilderLifetime(t, `import ("bytes";"io")
 type buffer = bytes.Buffer
-func write(w io.Writer,s string)(int,error){return io.WriteString(w,s)}`, `write(&b,"abcd")`)
+func write(w io.Writer,s string)(int,error){return io.WriteString(w,s)}`, `var b buffer`, `write(&b,"abcd")`)
 }
 
-func testBuilderLifetime(t *testing.T, declarations, writeCall string) {
+func TestBuilderPointerLifetime(t *testing.T) {
+	testBuilderLifetime(t, `import ("bytes";"io")`, `p:=new(bytes.Buffer);b:=p;q:=b`, `io.WriteString(q,"abcd")`)
+}
+
+func testBuilderLifetime(t *testing.T, declarations, binding, writeCall string) {
 	t.Helper()
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
 `+declarations+`
 func run(fail bool) {
 	defer func(){recover()}()
-	var b buffer
+	`+binding+`
 	for range 4096{`+writeCall+`}
 	v:=b.String()
 	b.Reset()

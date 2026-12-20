@@ -133,3 +133,30 @@ func send(w io.Writer,p []byte)(int,error){return w.Write(p)}`, `var b bytes.Buf
 		})
 	}
 }
+
+// A conversion consumed by spread append is not a saved snapshot.
+// Check overlap both when growth is necessary and with capacity to spare.
+func TestAppendStringView(t *testing.T) {
+	for _, tc := range []struct{ name, decl, body, want string }{
+		{"same slice", "", "s:=[]byte{65,66,67};s=append(s,string(s)...);println(string(s))", "ABCABC"},
+		{"subslice", "", "s:=[]byte{65,66,67};s=append(s,string(s[1:])...);println(string(s))", "ABCBC"},
+		{"in place", "", `s:=make([]byte,4,8);copy(s,"abcd");s=append(s,string(s[1:])...);println(string(s))`, "abcdbcd"},
+		{"named", "", "type from []byte;type to []byte;var d to;s:=from{65,66};d=append(d,string(s)...);println(string(d))", "AB"},
+		{"nil", "", "var s,d []byte;d=append(d,string(s)...);println(d==nil)", "true"},
+		{"saved", "", "s:=[]byte{65,66,67};saved:=string(s);var d []byte;d=append(d,string(s)...);s[0]=68;println(saved);println(string(d));println(string(s))", "ABC\nABC\nDBC"},
+		{"round trip", "", "s:=[]byte{65,66,67};var d []byte;d=append(d,[]byte(string(s))...);println(string(d))", "ABC"},
+		{"recovery", `func run(i int){
+    defer func(){if recover()!=nil{println("panic")}}()
+    s:=[]byte{65,66,67}
+    var d []byte
+    d=append(d,string(s[i:])...)
+    println(string(d))
+  }`, "run(1);run(4)", "BC\npanic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.decl+"\nfunc main(){"+tc.body+"}")
+			checkProfiles(t, dir, tc.want+"\n")
+		})
+	}
+}

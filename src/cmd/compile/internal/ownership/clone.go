@@ -209,7 +209,7 @@ func lowerLocalClones(fn *ir.Func, privateCaps map[*ir.Name]bool) {
 			}
 		case *ir.CallExpr:
 			if v.Op() == ir.OAPPEND && v.IsDDD && len(v.Args) == 2 {
-				v.Args[1] = bulkOperand(v.Args[1])
+				v.Args[1] = appendOperand(fn, v.Args[0], bulkOperand(v.Args[1]))
 			}
 		}
 		statementLists(n, func(body *ir.Nodes) { *body = expand(*body) })
@@ -222,6 +222,25 @@ func lowerLocalClones(fn *ir.Func, privateCaps map[*ir.Name]bool) {
 func bulkOperand(src ir.Node) ir.Node {
 	if conv, ok := src.(*ir.ConvExpr); ok && byteConversion(conv) {
 		return conv.X
+	}
+	return src
+}
+
+// In dst = append(dst, string(src)...), the snapshot cannot be observed
+// separately. A local destination has no evaluation effects. Spread
+// append reads the source before replacing the destination, including
+// when their arrays overlap. A saved string still needs its own storage.
+func appendOperand(fn *ir.Func, dst, src ir.Node) ir.Node {
+	conv, ok := src.(*ir.ConvExpr)
+	if !ok || conv.Op() != ir.OBYTES2STR || !bareConversion(conv) {
+		return src
+	}
+	x, ok := dst.(*ir.Name)
+	if !ok || x.Curfn != fn || x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() {
+		return src
+	}
+	if v, ok := byteViewSource(conv); ok && v.Base.Curfn == fn && !v.Base.Addrtaken() {
+		return v.Source
 	}
 	return src
 }

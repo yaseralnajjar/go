@@ -146,3 +146,44 @@ func TestBulkOperand(t *testing.T) {
 		})
 	}
 }
+
+func TestAppendOperand(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("append.operand", "operand")
+	sig := types.NewSignature(nil, nil, nil)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), sig)
+	other := ir.NewFunc(pos, pos, pkg.Lookup("g"), sig)
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	for _, name := range []string{"plain", "initializer", "hidden", "other frame", "addressed", "other element", "nonlocal destination", "addressed destination"} {
+		t.Run(name, func(t *testing.T) {
+			dst := ir.NewNameAt(pos, pkg.Lookup("dst"), buf)
+			src := ir.NewNameAt(pos, pkg.Lookup("src"), buf)
+			dst.Class, dst.Curfn = ir.PAUTO, fn
+			src.Class, src.Curfn = ir.PAUTO, fn
+			x := ir.NewConvExpr(pos, ir.OBYTES2STR, types.Types[types.TSTRING], src)
+			var want ir.Node = x
+			switch name {
+			case "plain":
+				want = src
+			case "initializer":
+				x.SetInit(ir.Nodes{ir.NewBlockStmt(pos, nil)})
+			case "hidden":
+				x.SrcRType = dst
+			case "other frame":
+				src.Curfn = other
+			case "addressed":
+				src.SetAddrtaken(true)
+			case "other element":
+				src.SetType(types.NewSlice(types.Types[types.TINT8]))
+			case "nonlocal destination":
+				dst.Curfn = other
+			case "addressed destination":
+				dst.SetAddrtaken(true)
+			}
+			if appendOperand(fn, dst, x) != want {
+				t.Fatal("incorrect source for spread append")
+			}
+		})
+	}
+}
