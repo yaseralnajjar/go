@@ -83,7 +83,11 @@ func TestImportedResultRecord(t *testing.T) {
 		{"string capacity tag", summaryPrefix + string([]byte{3, 19, 0}), "invalid slice capacity signature"},
 		{"incomplete length product", summaryPrefix + string([]byte{3, 21, 0}), "invalid length product parameters"},
 		{"mutable projection", summaryPrefix + string([]byte{3, 22, 0}), "result kind does not match signature"},
-		{"length-preserving mutable projection", summaryPrefix + string([]byte{3, 23, 0}), "result kind does not match signature"},
+		// A bounded projection consumes the last byte as its trim count.
+		{"missing projection bitmap", summaryPrefix + string([]byte{3, 15, 0}), "invalid bitmap length"},
+		{"missing mutable projection bitmap", summaryPrefix + string([]byte{3, 23, 0}), "invalid bitmap length"},
+		{"truncated projection trim", summaryPrefix + string([]byte{3, 15, 128}), "invalid slice view trim"},
+		{"truncated mutable projection trim", summaryPrefix + string([]byte{3, 23, 128}), "invalid slice view trim"},
 		{"static row with pointer inputs", summaryPrefix + string([]byte{3, 25, 0}), "result kind does not match signature"},
 		{"previous formal numbering", "GoOB" + string([]byte{143, 3, 26, 0}), "missing ownership summary"},
 		{"scalar formal", formal(0, 0), "invalid returned formal"},
