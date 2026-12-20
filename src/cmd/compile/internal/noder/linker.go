@@ -249,7 +249,9 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 
 	fn := obj.Func
 	template := base.Flag.Ownership && typecheck.Target.OwnershipTemplates[fn]
-	if fn.Inl == nil && !template {
+	// An ownership inline copy is local to its checked caller. Keep
+	// the metadata for DWARF, but never export an unchecked body.
+	if (fn.Inl == nil || base.Flag.Ownership) && !template {
 		return // neither an inline body nor a checked template
 	}
 
@@ -301,7 +303,9 @@ func (l *linker) relocFuncExt(w *pkgbits.Encoder, name *ir.Name) {
 	w.Sync(pkgbits.SyncFuncExt)
 
 	pragma := name.Func.Pragma
+	inl := name.Func.Inl
 	if base.Flag.Ownership {
+		inl = nil
 		pragma = ownership.SourcePragmas(name.Func)
 	}
 	l.pragmaFlag(w, pragma)
@@ -335,7 +339,7 @@ func (l *linker) relocFuncExt(w *pkgbits.Encoder, name *ir.Name) {
 		w.String(f.Note)
 	}
 
-	if inl := name.Func.Inl; w.Bool(inl != nil) {
+	if w.Bool(inl != nil) {
 		w.Len(int(inl.Cost))
 		w.Bool(inl.CanDelayResults)
 		if buildcfg.Experiment.NewInliner {

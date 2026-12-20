@@ -236,11 +236,15 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	var optimizeOwnership bool
 	if base.Flag.Ownership {
 		optimizeOwnership = base.Flag.N == 0 && base.Flag.LowerL != 0
-		// The inliner reloads bodies from unified IR, before ownership drops.
+		// The general inliner reloads bodies from unified IR, before
+		// ownership drops. Only substitute independently checked copies.
 		base.Timer.Start("fe", "ownership-check")
 		ownership.Check(typecheck.Target, noder.ReadOwnershipTemplate)
 		base.Timer.Stop()
 		base.ExitIfErrors()
+		if optimizeOwnership {
+			ownership.InlineStringViews(typecheck.Target)
+		}
 		base.Flag.LowerL = 0
 	}
 
