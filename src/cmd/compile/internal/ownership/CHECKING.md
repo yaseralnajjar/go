@@ -1056,6 +1056,20 @@ An imported factory exports its original typed body. The compiler checks a priva
 
 A [slice field](recordslice_test.go) can start nil, receive a literal or acquire backing storage from a checked factory. Moving a subtree preserves the field's growth and release obligations. A promoted slice field keeps the source growth policy. Enabling a local append buffer could change the observed capacity after growth from length zero. [Differential tests](recordfactory_test.go) compare length, capacity and contents for 23 starting states. A local or imported [record factory](recordfactory.go) can return `&T{Data: make([]byte, 2, 4)}` with all other fields at their zero values. The checked call returns the owned slice. The caller reconstructs the remaining fields and checks them like a local literal. A direct field read can consume the initialized slice alone. A discard runs the call and ends its ownership at the statement. Function values and observations of record identity remain unsupported. The [release tests](recordslice_linux_amd64_test.go) verify that a borrowing call retains storage while constant-index operations can use scalar slots alone.
 
+A field can also borrow a sibling's storage. The first unconditional store to an unobserved slice field defines its local header. The compiler resolves reads on the right first, so `p.Data = append(p.Data, x)` sees the original nil slice. A [generic container](recordslice_test.go) can use a checked view returned by another package.
+
+```go
+var p Pair[byte] // Data and View are []byte
+p.Data = make([]byte, 3)
+p.View = p.Data[1:]
+p.View[0] = 42
+n := p.Data[1]
+p = Pair[byte]{}
+println(n)
+```
+
+The [retirement](ownerslot.go) of a checked pointer or slice borrow ends the field's binding. Only the backing owner can release the allocation. A copy of the view can survive replacement of the borrowing record if its original owner stays live. Replacing that owner before the copy's last use is rejected. These roles are inferred for individual promoted fields within a function, including generic instantiations. They do not describe arbitrary records passed across package boundaries. A conditional first store or a second assignment cannot establish a new borrowing field this way.
+
 [Tests](aggregate_test.go) exercise nested moves in generic records with integer type parameters, including calls across packages. A type parameter instantiated with an arbitrary pointer cannot supply a concrete field layout. [Release traces](aggregate_linux_amd64_test.go) check normal and exceptional exits after a move and a second allocation at the same path.
 
 ```go

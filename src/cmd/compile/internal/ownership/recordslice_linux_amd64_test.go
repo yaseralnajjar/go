@@ -130,3 +130,42 @@ func main(){if run()==42{println("pass")}}`)
 		})
 	}
 }
+
+func TestRecordViewRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, events string
+		sizes              []int
+	}{
+		{"return", "return p.View[0]", "1 -1 write", []int{16402}},
+		{"retire", "n := p.View[0]; p = leaf.Pair[leaf.Word]{}; if n == 42 { println(\"pass\") }; return 0", "1 -1 write", []int{16402}},
+		{"replace", "p = leaf.Pair[leaf.Word]{Data: leaf.New()}; p.Data[1] = 42; return p.Data[1]", "1 2 -1 -2 write", []int{16402, 16402}},
+		{"panic", "if p.View[0] == 42 { panic(1) }; return 0", "1 -1 write", []int{16402}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", fixedLeaf+recordViews)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func work() leaf.Word {
+	var p leaf.Pair[leaf.Word]
+	p.Data = leaf.New()
+	p.Data[1] = 40
+	p.View = leaf.Tail(p.Data)
+	if len(p.View) == 0 { return 0 }
+	p.View[0] += 2
+	`+tc.body+`
+}
+func main() {
+	defer func(){ if recover() != nil { println("pass") } }()
+	if work() == 42 { println("pass") }
+}`)
+			checkProfiles(t, dir, "pass\n")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v\n%s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
+			}
+		})
+	}
+}

@@ -168,11 +168,20 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	var chain []pointerCopy
 	g := flowGraph{valid: true, arrayIndices: ck.arrayIndices}
 
+	if owners != nil {
+		g.drops = owners.drops
+	}
+
 	// Inspect hidden operands and captures before rewriting any source
 	// statement. A retained address could survive the last visible read.
 	captured := make(map[*ir.Name]bool)
 	var w nodeWalk
 	w.visit = func(n ir.Node) bool {
+		// A synthetic retirement invalidates the slot in the flow
+		// graph. It never assigns a second value to a borrower.
+		if as, ok := n.(*ir.AssignStmt); ok && g.drops.slot(as) != nil {
+			return false
+		}
 		parent, grand := w.parent, w.grand
 		// Record the copy edge once. For a getter, borrowSource has
 		// checked the entire chain, including hidden arguments. For
@@ -249,9 +258,6 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 		return nil
 	}
 	g.uses = make(map[*ir.Name][]*flowPoint)
-	if owners != nil {
-		g.drops = owners.drops
-	}
 	for q, copy := range copies {
 		p := copy.place.root
 		if captured[q] || captured[p] {

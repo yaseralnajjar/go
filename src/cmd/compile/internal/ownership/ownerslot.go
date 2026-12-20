@@ -20,7 +20,7 @@ type ownerSlotPlan struct {
 	pending ir.NameSet  // private owners awaiting a parallel store
 	entries map[*ir.Name]bool
 	lookups map[*ir.AssignStmt]*ir.Name // these bindings must borrow the entry
-	drops   map[*ir.AssignStmt]*ir.Name
+	drops   slotRetirements
 }
 
 func bindOwnerSlot(fn *ir.Func, as *ir.AssignStmt, t *types.Type) *ir.Name {
@@ -38,7 +38,7 @@ func declareOwnerSlot(fn *ir.Func, as ir.Stmt, t *types.Type) *ir.Name {
 
 func (plan *ownerSlotPlan) retire(body *ir.Nodes, slot *ir.Name, at ir.Node) {
 	if plan.drops == nil {
-		plan.drops = make(map[*ir.AssignStmt]*ir.Name)
+		plan.drops = make(slotRetirements)
 	}
 	// Keep the invalidation visible to ordinary liveness analysis.
 	// Only this exact synthetic statement is a release instruction.
@@ -47,13 +47,30 @@ func (plan *ownerSlotPlan) retire(body *ir.Nodes, slot *ir.Name, at ir.Node) {
 	body.Append(typecheck.Stmt(as))
 }
 
-// The synthetic assignment kills both the loan and the drop obligation.
-// A conditional first store can leave a reserved slot empty. Its nil
-// guard is the same one used on exceptional exits before the replacement.
+// A retirement has the shape of a nil assignment, but only the exact
+// statement emitted for this slot may end its lifetime without a read.
+type slotRetirements map[*ir.AssignStmt]*ir.Name
+
+func (drops slotRetirements) slot(as *ir.AssignStmt) *ir.Name {
+	p := drops[as]
+	if p == nil || as.X != p || as.Def || len(as.Init()) != 0 ||
+		as.Y == nil || as.Y.Op() != ir.ONIL || as.Y.Type() != p.Type() || len(as.Y.Init()) != 0 {
+		return nil
+	}
+	return p
+}
+
 func (c *checker) dropOwnerSlot(as *ir.AssignStmt, p *ir.Name) ir.Node {
-	if as.X != p || as.Y == nil || as.Y.Op() != ir.ONIL || len(as.Y.Init()) != 0 || as.Y.Type() != p.Type() || as.Def || len(as.Init()) != 0 {
+	if c.ownerSlots.drops.slot(as) != p {
 		reject(as, "invalid ownership slot retirement")
 		return as
+	}
+	// A checked reborrow has no drop obligation. Invalidate only this
+	// name. Descendants still refer to the original backing owner.
+	if root := c.borrowRoots[p]; root != nil && c.reborrows[p].root == root &&
+		c.live[p] == 0 && c.frame[p] == nil && c.growing[p] == nil && c.fixed[p] == 0 {
+		delete(c.borrowRoots, p)
+		return ir.NewBlockStmt(as.Pos(), nil)
 	}
 	return c.retireOwner(as, p)
 }

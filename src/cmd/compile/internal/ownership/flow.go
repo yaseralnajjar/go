@@ -42,7 +42,7 @@ type flowGraph struct {
 	keys         entryKeys                   // optional, for independent map entries
 	arrayIndices indexIntervals              // immutable subscripts for pointer reborrows
 	reads        callReads                   // classify calls for a joined loan
-	drops        map[*ir.AssignStmt]*ir.Name // synthetic retirements during move inference
+	drops        slotRetirements             // synthetic retirements during move inference
 	stores       map[ir.Node]*borrowStore    // optional, for path-sensitive scalar writes
 	calls        map[borrowCall]*borrowStore // potential writes through pointer arguments
 	branches     map[*flowPoint][]*flowPoint // additional successors for borrow checks
@@ -759,8 +759,7 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 			// Retiring a promoted slot invalidates any borrow that is
 			// still live here. It does not read the value and must not
 			// itself turn the last source-level move into a borrow.
-			if x := g.drops[as]; x != nil && as.X == x && as.Y != nil && as.Y.Op() == ir.ONIL &&
-				!as.Def && len(as.Init()) == 0 && len(as.Y.Init()) == 0 {
+			if x := g.drops.slot(as); x != nil {
 				if _, tracked := g.uses[x]; tracked {
 					p.uses = append(p.uses, flowAccess{loan: whole(x)})
 				}

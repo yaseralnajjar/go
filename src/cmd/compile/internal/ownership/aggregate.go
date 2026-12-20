@@ -626,10 +626,21 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 				}
 			}
 			if p, key := roots.parent(as.X); p != nil && len(as.Init()) == 0 && !as.Def {
-				// Keep a fresh allocation at the original statement.
-				// A self-append needs the original zero header instead.
-				fresh := view(as.X.Type()) && as.Y != nil && (as.Y.Op() == ir.OMAKESLICE || as.Y.Op() == ir.OSLICELIT || as.Y.Op() == ir.OCALLFUNC)
-				if p.fields[key] == nil && (pointer(as.X.Type()) || fresh) {
+				// Resolve reads before publishing a slice field. A self-read
+				// (including append) materializes its original nil header.
+				// Otherwise the first store is a declaration, so the usual
+				// loan analysis can distinguish a view from a fresh owner.
+				if p.fields[key] == nil && view(as.X.Type()) && as.Y != nil {
+					as.Y = edit(as.Y)
+					if slot := p.fields[key]; slot != nil {
+						as.X = slot
+					} else {
+						p.fields[key] = promoted.bind(fn, as, as.X.Type())
+					}
+					body.Append(as)
+					continue
+				}
+				if p.fields[key] == nil && pointer(as.X.Type()) {
 					p.fields[key] = promoted.bind(fn, as, as.X.Type())
 				}
 				// An initialized new needs a local destination. The
