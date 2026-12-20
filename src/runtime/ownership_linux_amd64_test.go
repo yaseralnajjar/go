@@ -91,12 +91,16 @@ func TestOwnershipPoolSaturation(t *testing.T) {
 // relinquishes the allocation on send. Only the receiver may then release it.
 func TestOwnershipPoolHandoff(t *testing.T) {
 	const workers, rounds = 8, 2048
+	const limit = runtime.OwnershipSpanBytes
+	sizes := [...]uintptr{
+		1, 64, 65, 256, 257, 4096, 4097, 8192, 8193,
+		16384, 16385, 32769, 65535, 65536, 65537, limit - 1, limit, limit + 1,
+	}
 	jobs := make(chan ownedBlock, workers)
 	var producers, consumers sync.WaitGroup
 	for id := range workers {
 		producers.Go(func() {
 			for i := range rounds {
-				sizes := [...]uintptr{1, 64, 65, 256, 257, 4096, 4097, 8192, 8193, 16384, 16385, 32769, 65535, 65536, 65537}
 				size := sizes[(id+i)%len(sizes)]
 				b := ownedBlock{runtime.OwnershipMakeBytes(size), size, byte(1 + (i+id)%255)}
 				data := b.bytes()
@@ -254,7 +258,8 @@ func TestOwnershipSpanReuse(t *testing.T) {
 					b.size = runtime.OwnershipPageBytes
 					b.ptr = runtime.OwnershipAlloc(b.size)
 				} else {
-					b.size = runtime.OwnershipPageBytes*(1+uintptr(j+i)%7) + 1
+					const pages = runtime.OwnershipSpanBytes / runtime.OwnershipPageBytes
+					b.size = runtime.OwnershipPageBytes*(1+uintptr(j+i)%(pages-1)) + 1
 					b.ptr = runtime.OwnershipClaimSpan(b.size)
 					if b.ptr == nil {
 						continue

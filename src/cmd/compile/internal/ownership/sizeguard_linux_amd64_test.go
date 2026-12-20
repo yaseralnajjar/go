@@ -16,18 +16,18 @@ func TestSliceSizeGuardRelease(t *testing.T) {
 	write(t, dir, "main.go", `package main
 //go:noinline
 func run(n int){
- a:=make([]byte,65537)
+ a:=make([]byte,131073)
  a[0]=1
  defer func(){if recover()!=nil{println("pass")}}()
  b:=make([]byte,n)
- if len(b)==65539&&a[0]==1{println("pass")}
+ if len(b)==131075&&a[0]==1{println("pass")}
 }
-func main(){run(-1);run(65539);run(1<<48+1)}`)
+func main(){run(-1);run(131075);run(1<<48+1)}`)
 	checkProfiles(t, dir, "pass\npass\npass\n")
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v\n%s", flags, err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 write -1 2 3 write -3 -2 4 write -4", 65537, 65537, 65539, 65537)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 write -1 2 3 write -3 -2 4 write -4", 131073, 131073, 131075, 131073)
 	}
 }

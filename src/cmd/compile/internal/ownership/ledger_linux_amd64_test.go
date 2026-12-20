@@ -2796,34 +2796,53 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==42{println("ok")}}`},
 // Only the successful spread may grow the destination. Invalid source
 // bounds must leave the original allocation for the unwinder to retire.
 func TestAppendArgumentLifetime(t *testing.T) {
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	for _, tc := range []struct {
+		name          string
+		size          int
+		peak, resizes uint64
+	}{
+		{"pooled", 131072, 2, 0},
+		{"mapped", 131073, 1, 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+const n = %d
 func run(i int) {
 	defer func(){recover()}()
 	p:=[]byte{65,66}
-	q:=make([]byte,131072)
+	q:=make([]byte,n)
 	q[0]=57
 	q=append(q,p[:i]...)
-	if i!=2||len(q)!=131074||q[0]!=57||q[131073]!=66{println("bad")}
+	if i!=2||len(q)!=n+2||q[0]!=57||q[n+1]!=66{println("bad")}
 }
-func main(){for range 32{run(-1);run(2);run(3)};println("ok")}`)
-	checkProfiles(t, dir, "ok\n")
-	checkLedgerProfiles(t, dir, func(r io.Reader) error {
-		var retired uint64
-		stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
-			retired++
-			// Each group is a lower-bound failure, a successful
-			// append, then an upper-bound failure.
-			success := retired%3 == 2
-			if !t.Failed() && (g.id != retired || v != 57 || g.size < 131072 || (g.size > 131072) != success) {
-				t.Errorf("release %d: %+v with value %d", retired, g, v)
+func main(){for range 32{run(-1);run(2);run(3)};println("ok")}`, tc.size))
+			checkProfiles(t, dir, "ok\n")
+			// The two failures release the original array. The successful
+			// append can resize a private mapping, but a pooled span must
+			// survive until its contents have been copied to a new owner.
+			n := uint64(tc.size)
+			grown := uint64(cap(append(make([]byte, tc.size), 65, 66)))
+			want := []uint64{n, grown, n}
+			if tc.peak == 2 {
+				want = []uint64{n, n, grown, n}
 			}
+			checkLedgerProfiles(t, dir, func(r io.Reader) error {
+				var retired uint64
+				stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+					size := want[retired%uint64(len(want))]
+					retired++
+					if !t.Failed() && (g.id != retired || v != 57 || g.size != size) {
+						t.Errorf("release %d: %+v with value %d, want %d bytes", retired, g, v, size)
+					}
+				})
+				if err != nil || retired != 32*uint64(len(want)) || stats.resizes != tc.resizes || stats.peakObjects != tc.peak {
+					return fmt.Errorf("retired %d, allocations %+v: %v", retired, stats, err)
+				}
+				return nil
+			})
 		})
-		if err != nil || retired != 96 || stats.resizes != 32 || stats.peakObjects != 1 {
-			return fmt.Errorf("retired %d, allocations %+v: %v", retired, stats, err)
-		}
-		return nil
-	})
+	}
 }
 
 // A view has no release obligation. The clone and the reset buffer must

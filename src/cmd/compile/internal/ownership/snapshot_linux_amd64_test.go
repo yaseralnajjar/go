@@ -288,12 +288,12 @@ func TestSizedSnapshotRelease(t *testing.T) {
  b:=make([]byte,len(s))
  copy(b,s)
  return string(b)
- }`, "1 write -1", []int{65537}},
+ }`, "1 write -1", []int{131073}},
 		{"spare", `func copyBytes(s string)string{
  b:=make([]byte,0,len(s))
- if len(s)>65537{b=append(b,s[:65537]...)}
+ if len(s)>131073{b=append(b,s[:131073]...)}
  return string(b)
- }`, "1 2 -1 write -2", []int{65538, 65537}},
+ }`, "1 2 -1 write -2", []int{131074, 131073}},
 		{"source", `func copyBytes(s string)string{
  b:=make([]byte,len(s))
  copy(b,s)
@@ -301,26 +301,26 @@ func TestSizedSnapshotRelease(t *testing.T) {
  y:=x
  if len(b)>0{b[0]='b'}
  return y
- }`, "1 2 -1 write -2", []int{65537, 65537}},
+ }`, "1 2 -1 write -2", []int{131073, 131073}},
 		{"branch", `func copyBytes(s string)string{
  b:=make([]byte,0,len(s))
- if len(s)==65537{return s}
+ if len(s)==131073{return s}
  b=append(b,s...)
  return string(b)
- }`, "1 2 -1 write -2", []int{65537, 65537}},
+ }`, "1 2 -1 write -2", []int{131073, 131073}},
 		{"replace", `import "strings"
- func copyBytes(s string)string{return strings.ReplaceAll(s,"a","b")}`, "1 write -1", []int{65537}},
+ func copyBytes(s string)string{return strings.ReplaceAll(s,"a","b")}`, "1 write -1", []int{131073}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := "a"
 			if tc.name == "replace" {
 				text = "b"
 			}
-			size := 65537
+			size := 131073
 			if tc.name == "spare" {
 				size++
 			}
-			src := "package main\n" + tc.src + "\nfunc main(){x:=copyBytes(\"" + strings.Repeat("a", size) + "\");if x==\"" + strings.Repeat(text, 65537) + "\"{println(\"pass\")}}"
+			src := "package main\n" + tc.src + "\nfunc main(){x:=copyBytes(\"" + strings.Repeat("a", size) + "\");if x==\"" + strings.Repeat(text, 131073) + "\"{println(\"pass\")}}"
 			write(t, dir, "main.go", src)
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
@@ -349,15 +349,15 @@ func run(s string)string{
 	return string(b)
 }
 func main(){
-	s:="`+strings.Repeat("a", 65537)+`"
+	s:="`+strings.Repeat("a", 131073)+`"
 	t:=run(s)
-	if len(s)==65537&&len(t)==65537&&s[0]=='a'&&t[0]=='b'&&t[65536]=='a'{println("pass")}
+	if len(s)==131073&&len(t)==131073&&s[0]=='a'&&t[0]=='b'&&t[131072]=='a'{println("pass")}
 }`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v %s", flags, err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 write -1", 65537)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 write -1", 131073)
 	}
 }
 
@@ -505,18 +505,18 @@ func TestReaderResetLifetime(t *testing.T) {
  r.Reset(s)
  println("pass")
  if r.Len()!=16386{println("bad")}`, "1 write -1", 16386},
-		{"discardBuffer", "bytes", "s:=make([]byte,65537)", `
+		{"discardBuffer", "bytes", "s:=make([]byte,131073)", `
  r:=bytes.NewReader(s)
- if r.Len()!=65537{return}
+ if r.Len()!=131073{return}
  r.Reset(nil)
  println("pass")
- if r.Len()!=0{println("bad")}`, "1 -1 write", 65537},
-		{"retainBuffer", "bytes", "s:=make([]byte,65537)", `
+ if r.Len()!=0{println("bad")}`, "1 -1 write", 131073},
+		{"retainBuffer", "bytes", "s:=make([]byte,131073)", `
  r:=bytes.NewReader(nil)
  if r.Len()!=0{return}
  r.Reset(s)
  println("pass")
- if r.Len()!=65537{println("bad")}`, "1 write -1", 65537},
+ if r.Len()!=131073{println("bad")}`, "1 write -1", 131073},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -542,15 +542,15 @@ func main(){check("`+strings.Repeat("q", 8193)+`")}`)
 func TestReaderResetOrder(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
 		{"replace", `println("pass")
- if r.Len()!=65538{println("bad")}`, "1 2 -1 write -2"},
+ if r.Len()!=131074{println("bad")}`, "1 2 -1 write -2"},
 		{"reuse", `println("pass")
- if r.Len()!=65538{return}
+ if r.Len()!=131074{return}
  r.Reset(a)
- if r.Len()!=65537{println("bad")}`, "1 2 write -2 -1"},
+ if r.Len()!=131073{println("bad")}`, "1 2 write -2 -1"},
 		{"write", `a[1]=42
  println("pass")
- if r.Len()!=65538||a[1]!=42{println("bad")}`, "1 2 write -2 -1"},
-		{"loop", `for range 2 {if r.Len()!=65538||a[1]!=0{return}}
+ if r.Len()!=131074||a[1]!=42{println("bad")}`, "1 2 write -2 -1"},
+		{"loop", `for range 2 {if r.Len()!=131074||a[1]!=0{return}}
  println("pass")`, "1 2 -2 -1 write"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -558,10 +558,10 @@ func TestReaderResetOrder(t *testing.T) {
 			write(t, dir, "main.go", `package main
 import "bytes"
 func main(){
- a:=make([]byte,65537)
- b:=make([]byte,65538)
+ a:=make([]byte,131073)
+ b:=make([]byte,131074)
  r:=bytes.NewReader(a)
- if r.Len()!=65537{return}
+ if r.Len()!=131073{return}
  r.Reset(b)
  `+tc.body+`
 }`)
@@ -570,7 +570,7 @@ func main(){
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("build %v: %v %s", flags, err, out)
 				}
-				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, 65537, 65538)
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, 131073, 131074)
 			}
 		})
 	}
@@ -586,8 +586,8 @@ func TestCapacityWindowRelease(t *testing.T) {
 		{"local", "string(p[1:len(p)-1])", "3", false},
 		{"imported", "leaf.Middle(p)", "3", false},
 		{"panic", "leaf.Middle(p)", "3", true},
-		{"constant", "string(p[1:65536])", "65536", false},
-		{"constant panic", "string(p[:65535])", "65535", true},
+		{"constant", "string(p[1:131072])", "131072", false},
+		{"constant panic", "string(p[:131071])", "131071", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -608,15 +608,15 @@ func run(input string) {
 	if len(p)<`+tc.minimum+`{return}
 	s:=`+tc.expr+`
 	p[1]='x'
-	if len(s)==65535 && s[0]=='a' && p[1]=='x'{`+exit+`}
+	if len(s)==131071 && s[0]=='a' && p[1]=='x'{`+exit+`}
 }
-func main(){run("`+strings.Repeat("a", 65537)+`")}`)
+func main(){run("`+strings.Repeat("a", 131073)+`")}`)
 			compareOutputs(t, dir, "pass\n")
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("build %v: %v %s", flags, err, out)
 				}
-				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 write -2 -1", 65537, 65535)
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 write -2 -1", 131073, 131071)
 			}
 		})
 	}

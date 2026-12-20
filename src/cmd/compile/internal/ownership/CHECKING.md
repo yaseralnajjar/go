@@ -970,9 +970,11 @@ done
 
 ### Reusing adjacent pool pages
 
-A runtime-sized make above 8 KiB and up to 64 KiB can claim two through eight consecutive pages from the existing 512 KiB pool. A single atomic update reserves the run. The first marker records the exact requested size and each interior marker prevents a partial release. A slice crossing the page boundary during growth can reserve eight pages. In either case the runtime clears the entire run before handing it to the caller. The program sees only the requested or rounded Go capacity. Only a private mapping can be resized by the kernel.
+A slice allocated by `ownershipMakeSlice` can claim two through sixteen consecutive 8 KiB pages from the existing 512 KiB pool. The 128 KiB limit leaves room for four maximum-size claims in an empty pool. The first marker records the requested byte count and the interior markers prevent partial releases. A single bitmap update claims the run before zeroing. The caller sees only the requested capacity. If no run fits, the slice gets a private mapping.
 
-The [pool tests](../../../../runtime/ownership_linux_amd64_test.go) check every placement of a two- through eight-page run, malformed releases, cross-worker reuse and contention with single pages. The [pressure test](sized_linux_amd64_test.go) holds 34 two-page spans live. On both invocations the first 32 fit in the pool and the last two require private mappings with matching unmaps.
+Growth keeps its own eight-page reserve. This bounds the clearing cost when a small append first exceeds one page. If a larger pooled slice outgrows its capacity, the runtime copies the live elements into new storage. Only a private mapping can be resized by the kernel. The [allocation ledger](ledger_linux_amd64_test.go) checks both paths, including interrupted appends.
+
+The [pool tests](../../../../runtime/ownership_linux_amd64_test.go) check every placement from two through sixteen pages, malformed releases, cross-worker reuse and contention with single pages. The [compiled programs](sized_linux_amd64_test.go) check occupancy, fallback and cleanup at the size boundaries. They also fill the pool with temporary arguments, force a fifth argument into a mapping and repeat the call after recovery.
 
 | Workload | Mode | Compile ms | Elapsed ms | P95 ms | CPU ms | Peak RSS KiB | Operations/s |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |

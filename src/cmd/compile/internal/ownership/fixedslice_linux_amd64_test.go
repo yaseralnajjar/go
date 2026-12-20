@@ -601,12 +601,12 @@ func TestFilterRelease(t *testing.T) {
 	write(t, dir, "main.go", `package main
 import "slices"
 func filter(drop bool)bool{
- data:=make([]byte,65537)
+ data:=make([]byte,131073)
  for i:=range data{data[i]=byte(i&1)}
  kept:=slices.DeleteFunc(data,func(v byte)bool{return drop||v==0})
  unique:=slices.CompactFunc(kept,func(a,b byte)bool{return a==b})
- if drop{return unique!=nil&&len(unique)==0&&cap(unique)==65537}
- return len(kept)==32768&&len(unique)==1&&unique[0]==1&&data[1]==0
+ if drop{return unique!=nil&&len(unique)==0&&cap(unique)==131073}
+ return len(kept)==65536&&len(unique)==1&&unique[0]==1&&data[1]==0
 }
 func main(){if filter(true)&&filter(false){println("pass")}}`)
 	checkProfiles(t, dir, "pass\n")
@@ -614,7 +614,7 @@ func main(){if filter(true)&&filter(false){println("pass")}}`)
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v %s", flags, err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 65537, 65537)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 131073, 131073)
 	}
 }
 
@@ -627,18 +627,18 @@ func TestTemporaryMakeRelease(t *testing.T) {
 		name, helpers, body, events string
 		sizes                       []int
 	}{
-		{"two", "", "n:=pair(make([]byte,65537),make([]byte,65539));if n==42{println(\"pass\")}", "1 2 -2 -1 write", []int{65537, 65539}},
-		{"nested", "", "n:=take(make([]byte,65537),first(make([]byte,65539)));if n==42{println(\"pass\")}", "1 2 -2 -1 write", []int{65537, 65539}},
-		{"loop", "", "for range 2 { n:=take(make([]byte,65537),2);if n==42{println(\"pass\")} }", "1 -1 write 2 -2 write", []int{65537, 65537}},
-		{"skip", "func yes() bool { return true }", "if yes() || take(make([]byte,65537),2)>0 {println(\"pass\")}", "write", []int{}},
-		{"trailing failure", "func fail() int { panic(1) }", recoverPanic + "take(make([]byte,65537),fail())", "1 write -1", []int{65537}},
+		{"two", "", "n:=pair(make([]byte,131073),make([]byte,131075));if n==42{println(\"pass\")}", "1 2 -2 -1 write", []int{131073, 131075}},
+		{"nested", "", "n:=take(make([]byte,131073),first(make([]byte,131075)));if n==42{println(\"pass\")}", "1 2 -2 -1 write", []int{131073, 131075}},
+		{"loop", "", "for range 2 { n:=take(make([]byte,131073),2);if n==42{println(\"pass\")} }", "1 -1 write 2 -2 write", []int{131073, 131073}},
+		{"skip", "func yes() bool { return true }", "if yes() || take(make([]byte,131073),2)>0 {println(\"pass\")}", "write", []int{}},
+		{"trailing failure", "func fail() int { panic(1) }", recoverPanic + "take(make([]byte,131073),fail())", "1 write -1", []int{131073}},
 		{"argument failure", `
 func fail() int { panic(1) }
 func consume(a []byte, n int, b []byte) { println(n) }
-`, recoverPanic + "consume(make([]byte,65537),fail(),make([]byte,65539))", "1 write -1", []int{65537}},
+`, recoverPanic + "consume(make([]byte,131073),fail(),make([]byte,131075))", "1 write -1", []int{131073}},
 		{"callee failure", `
 func stop(a,b []byte) { if len(a)>0 && len(b)>0 {panic(1)} }
-`, recoverPanic + "stop(make([]byte,65537),make([]byte,65539))", "1 2 write -2 -1", []int{65537, 65539}},
+`, recoverPanic + "stop(make([]byte,131073),make([]byte,131075))", "1 2 write -2 -1", []int{131073, 131075}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

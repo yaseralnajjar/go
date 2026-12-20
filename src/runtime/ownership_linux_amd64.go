@@ -306,12 +306,14 @@ type ownershipPage [pageSize / 8]uint64
 var ownershipPages [64]ownershipPage
 var ownershipPagesUsed ownershipBitmap
 
-// Slices can claim a contiguous run of pages from the same pool. A
-// sized make owns exactly its requested bytes. Growth can reserve a full
-// span to amortize copies without changing the capacity visible to Go.
-const ownershipSpanPages = 8
-
-type ownershipSpan [ownershipSpanPages]ownershipPage
+// A sized make can claim up to a quarter of the page pool. It owns
+// exactly the requested bytes, even if the last page is only partly used.
+// Growth has a separate reserve so a small append need not claim and
+// clear the largest possible span.
+const (
+	ownershipMaxSpan  = unsafe.Sizeof(ownershipPages) / 4
+	ownershipGrowSpan = 8 * unsafe.Sizeof(ownershipPage{})
+)
 
 // Zero denotes a single page or a free slot. A run records its byte
 // count at the first slot and 1 in every interior slot. Only the owner
@@ -320,7 +322,7 @@ var ownershipSpanUsed [len(ownershipPages)]uint32
 
 //go:nosplit
 func ownershipClaimSpan(size uintptr) unsafe.Pointer {
-	if size <= pageSize || size > unsafe.Sizeof(ownershipSpan{}) {
+	if size <= pageSize || size > ownershipMaxSpan {
 		return nil
 	}
 	pages := (size + pageSize - 1) / pageSize
@@ -455,7 +457,7 @@ func ownershipFree(ptr unsafe.Pointer, size uintptr) {
 		}
 		used, slot, slotSize = &ownershipPagesUsed, pageOffset/pageSize, pageSize
 		if span := uintptr(atomic.Load(&ownershipSpanUsed[slot])); span != 0 {
-			if span != size || size <= pageSize || size > unsafe.Sizeof(ownershipSpan{}) {
+			if span != size || size <= pageSize || size > ownershipMaxSpan {
 				ownershipFatal()
 			}
 			pages := (size + pageSize - 1) / pageSize
@@ -664,9 +666,8 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 	// element is not part of the capacity, but is part of the release.
 	count := ownershipSliceCount(size, width)
 	const pageBytes = unsafe.Sizeof(ownershipPage{})
-	const spanBytes = unsafe.Sizeof(ownershipSpan{})
 	pooled := uintptr(old)-uintptr(unsafe.Pointer(&ownershipPages)) < unsafe.Sizeof(ownershipPages)
-	inSpan := pooled && storage.bytes == spanBytes
+	inSpan := pooled && storage.bytes == ownershipGrowSpan
 	oldSize := uintptr(oldCap) * width
 	if size > maxAlloc || storage.base != nil && (unsafe.Pointer(storage.base) != old ||
 		oldSize > storage.bytes || !inSpan && storage.bytes-oldSize >= width) {
@@ -675,7 +676,7 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 
 	// The span is zeroed on acquisition. Only the Go capacity has
 	// been accessible to the program, including through earlier views.
-	if inSpan && size <= spanBytes {
+	if inSpan && size <= ownershipGrowSpan {
 		return slice{old, newLen, count}
 	}
 	// Resizing is valid only for a private mapping. On failure the
@@ -690,11 +691,11 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 
 	reserve := size
 	var p unsafe.Pointer
-	if (pooled || storage.bytes <= pageBytes) && size > pageBytes && size <= spanBytes {
-		p = ownershipClaimSpan(spanBytes)
+	if (pooled || storage.bytes <= pageBytes) && size > pageBytes && size <= ownershipGrowSpan {
+		p = ownershipClaimSpan(ownershipGrowSpan)
 	}
 	if p != nil {
-		reserve = spanBytes
+		reserve = ownershipGrowSpan
 	} else {
 		p = ownershipAlloc(size)
 	}

@@ -26,11 +26,11 @@ func use(m map[*leaf.Page]int,n int){
 	if m[p]==42{println("pass")}
 	delete(m,p)
 	b:=make([]byte,n)
-	if len(b)==65537{println("pass")}
+	if len(b)==131073{println("pass")}
 }
 func run(m map[*leaf.Page]int){
 	defer func(){if recover()!=nil{println("pass")}}()
-	use(m,65537)
+	use(m,131073)
 	use(m,-1)
 }
 func main(){m:=make(map[*leaf.Page]int);run(m);if len(m)!=0{println("stale")}}`)
@@ -39,6 +39,6 @@ func main(){m:=make(map[*leaf.Page]int);run(m);if len(m)!=0{println("stale")}}`)
 		if out, err := build(t, d, flags...); err != nil {
 			t.Fatalf("build %v: %v\n%s", flags, err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(d, "app"), "1 write 2 write -2 -1 3 write -3 write", 16384, 65537, 16384)
+		checkOwnershipMappingTrace(t, filepath.Join(d, "app"), "1 write 2 write -2 -1 3 write -3 write", 16384, 131073, 16384)
 	}
 }

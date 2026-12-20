@@ -20,7 +20,7 @@ func TestFrameSliceSaveTrace(t *testing.T) {
 		{"conditional", "s:=leaf.New();s[0]=1;if yes{defer show(s)};s=append(s,0);s[0]=2", "1 2 write -1 -2", []int{131072, 172032}},
 		{"nested", "s:=leaf.New();s[0]=1;if yes{defer show(s);s=append(s,0);s[0]=2;return}", "1 2 write -1 -2", []int{131072, 172032}},
 		{"failure", "defer func(){recover()}();s:=leaf.New();s[0]=1;defer show(s);s=append(s,0);s[0]=2;panic(1)", "1 2 write -1 -2", []int{131072, 172032}},
-		{"sized", "a:=leaf.New();b:=make([]byte,len(a));if len(b)>0{b[0]=1};defer show(b);b=append(b,0);if len(b)>0{b[0]=2}", "1 2 3 write -2 -3 -1", []int{131072, 131072, 172032}},
+		{"sized", "a:=leaf.Large();b:=make([]byte,len(a));if len(b)>0{b[0]=1};defer show(b);b=append(b,0);if len(b)>0{b[0]=2}", "1 2 3 write -2 -3 -1", []int{131073, 131073, 172032}},
 		{"clone", "a:=leaf.New();a[0]=1;b:=append([]byte(nil),a...);defer show(b);b=append(b,0);if len(b)>0{b[0]=2}", "1 2 3 write -2 -3 -1", []int{131072, 131072, 172032}},
 		{"branch view", "s:=leaf.New();s[0]=1;if yes{v:=s;s=append(s,0);s[0]=2;show(v)}", "1 2 write -1 -2", []int{131072, 172032}},
 		{"skipped view", "s:=leaf.New();s[0]=1;if !yes{v:=s;s=append(s,0);s[0]=2;show(v)};show(s)", "1 write -1", []int{131072}},
@@ -46,6 +46,8 @@ func TestFrameSliceSaveTrace(t *testing.T) {
 			write(t, dir, "leaf/main.go", `package leaf
 //go:noinline
 func New()[]byte{return make([]byte,131072)}
+//go:noinline
+func Large()[]byte{return make([]byte,131073)}
 func Head(b []byte)[]byte{return b[:1:1]}`)
 			write(t, dir, "main.go", `package main
 import "example.org/check/leaf"

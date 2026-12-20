@@ -25,7 +25,7 @@ var OwnershipConcat = ownershipConcat
 var OwnershipBytesString = ownershipBytesString
 var OwnershipFreeString = ownershipFreeString
 
-const OwnershipSpanBytes = unsafe.Sizeof(ownershipSpan{})
+const OwnershipSpanBytes = ownershipMaxSpan
 const OwnershipPageBytes = unsafe.Sizeof(ownershipPage{})
 
 // OwnershipPoolBits is called after all concurrent allocators and releasers

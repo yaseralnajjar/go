@@ -273,7 +273,7 @@ func TestSizedSpanGrowth(t *testing.T) {
 	write(t, dir, "main.go", `package main
 //go:noinline
 func grow(n int)bool{
-    if n<8193 || n>65537{return false}
+    if n<8193 || n>131073{return false}
     a:=make([]byte,n)
     b:=make([]byte,n)
     for i:=range a { a[i]=byte(i) }
@@ -293,7 +293,7 @@ func grow(n int)bool{
 }
 func worker(c chan int){
     for range 8{
-        if !grow(8193)||!grow(16384)||!grow(16385)||!grow(32769)||!grow(65535)||!grow(65536)||!grow(65537){c<-0;return}
+        if !grow(8193)||!grow(16384)||!grow(16385)||!grow(32769)||!grow(65535)||!grow(65536)||!grow(65537)||!grow(131071)||!grow(131072)||!grow(131073){c<-0;return}
     }
     c<-1
 }
