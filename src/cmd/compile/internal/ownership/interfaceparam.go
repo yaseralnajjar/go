@@ -39,7 +39,7 @@ func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 	if base.Ctxt.Pkgpath != "main" {
 		return nil
 	}
-	// An unreferenced private helper has no concrete receiver to
+	// An unreachable private helper has no concrete receiver to
 	// infer. Optional method instances can still be reached through
 	// guard metadata before their direct calls have been installed.
 	discardUnreferenced(pkg, func(fn *ir.Func) bool {

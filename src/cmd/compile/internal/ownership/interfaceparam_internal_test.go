@@ -5,9 +5,12 @@
 package ownership
 
 import (
+	"slices"
 	"testing"
 
+	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 // Compare the worklist with transitive closure. Every slot needs
@@ -70,6 +73,69 @@ func FuzzInterfaceParams(f *testing.F) {
 					t.Fatalf("wrong type for parameter %d", i)
 				}
 			}
+		}
+	})
+}
+
+// Compare retained declarations with the transitive closure of a
+// reference graph. Some edges are visible only in hidden operands.
+func FuzzHelperReachability(f *testing.F) {
+	initReleaseTestTypes()
+	for _, edges := range []uint64{0, 1, 0x0180402010080402, 0x0204081020408001, 0x8040201008040201, ^uint64(0)} {
+		f.Add(edges, uint8(0), uint64(0))
+		f.Add(edges, uint8(1), ^uint64(0))
+		f.Add(edges, uint8(42), uint64(0x5555555555555555))
+	}
+	pos := src.NoXPos
+	pkg := types.NewPkg("helper.reach", "reach")
+	sig := types.NewSignature(nil, nil, nil)
+	f.Fuzz(func(t *testing.T, edges uint64, roots uint8, hidden uint64) {
+		var funcs [8]*ir.Func
+		var paths [8]uint8
+		for i := range funcs {
+			funcs[i] = ir.NewFunc(pos, pos, pkg.Lookup(string(rune('a'+i))), sig)
+			paths[i] = uint8(edges>>(8*i)) | 1<<i
+		}
+		var p ir.Package
+		candidates := make(map[*ir.Func]bool)
+		for i, fn := range funcs {
+			p.Funcs = append(p.Funcs, fn)
+			candidates[fn] = roots>>i&1 == 0
+			for j, target := range funcs {
+				bit := uint64(1) << (8*i + j)
+				if edges&bit == 0 {
+					continue
+				}
+				call := ir.NewCallExpr(pos, ir.OCALLFUNC, target.Nname, nil)
+				if hidden&bit != 0 {
+					call.Fun = fn.Nname
+					call.KeepAlive = []*ir.Name{target.Nname}
+				}
+				fn.Body = append(fn.Body, call)
+			}
+		}
+		for k := range paths {
+			for i := range paths {
+				if paths[i]>>k&1 != 0 {
+					paths[i] |= paths[k]
+				}
+			}
+		}
+		var live uint8
+		for i, row := range paths {
+			if roots>>i&1 != 0 {
+				live |= row
+			}
+		}
+		var want []*ir.Func
+		for i, fn := range funcs {
+			if live>>i&1 != 0 {
+				want = append(want, fn)
+			}
+		}
+		discardUnreferenced(&p, func(fn *ir.Func) bool { return candidates[fn] })
+		if !slices.Equal(p.Funcs, want) {
+			t.Fatalf("edges %x roots %x hidden %x: got %v, want %v", edges, roots, hidden, p.Funcs, want)
 		}
 	})
 }

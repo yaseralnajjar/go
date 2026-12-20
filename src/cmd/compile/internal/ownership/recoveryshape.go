@@ -59,12 +59,13 @@ func discardUnusedWrappers(pkg *ir.Package, candidate func(*ir.Func) bool) {
 }
 
 // Only private, ordinary function declarations can be candidates.
-// All remaining bodies, including the candidates themselves, contribute
-// references. An indirect use or a cycle keeps the declaration.
+// Start at every other body and follow all references, including hidden
+// operands and function values. A chain or cycle of unused helpers cannot
+// make itself reachable. Each body enters the worklist at most once.
 func discardUnreferenced(pkg *ir.Package, candidate func(*ir.Func) bool) {
 	var unused map[*ir.Func]bool
 	for _, fn := range pkg.Funcs {
-		if fn.Sym().Linkname != "" || fn.Nname.Addrtaken() || fn.Type().Recv() != nil || !candidate(fn) {
+		if fn.IsPackageInit() || fn.Sym().Linkname != "" || fn.Nname.Addrtaken() || fn.Type().Recv() != nil || !candidate(fn) {
 			continue
 		}
 		if unused == nil {
@@ -75,14 +76,23 @@ func discardUnreferenced(pkg *ir.Package, candidate func(*ir.Func) bool) {
 	if len(unused) == 0 {
 		return
 	}
+	var work []*ir.Func
+	for _, fn := range pkg.Funcs {
+		if !unused[fn] {
+			work = append(work, fn)
+		}
+	}
 	var visit func(ir.Node) bool
 	visit = func(n ir.Node) bool {
-		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC {
+		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && unused[x.Func] {
 			delete(unused, x.Func)
+			work = append(work, x.Func)
 		}
 		return ir.DoChildrenWithHidden(n, visit)
 	}
-	for _, fn := range pkg.Funcs {
+	for len(work) > 0 && len(unused) > 0 {
+		fn := work[len(work)-1]
+		work = work[:len(work)-1]
 		visit(fn)
 	}
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool { return unused[fn] })

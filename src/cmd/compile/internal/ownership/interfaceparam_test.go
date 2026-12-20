@@ -141,3 +141,38 @@ func value(x source)int{return x.Value()}
 		})
 	}
 }
+
+func TestInterfaceHelperReachability(t *testing.T) {
+	const src = `package main
+type source interface{ Value() int }
+type item int
+func (x item) Value()int{return int(x)}
+func entry(x source)int{return forward(x)}
+func forward(x source)int{return value(x)}
+func value(x source)int{return x.Value()}
+func left(x source)int{return right(x)}
+func right(x source)int{return left(x)}
+`
+	for _, tc := range []struct {
+		name, decl, body string
+		reject           bool
+	}{
+		{"unused", "", "println(7)", false},
+		{"leaf", "", "println(value(item(7)))", false},
+		{"chain", "", "println(entry(item(7)))", false},
+		{"init", "func init(){println(entry(item(7)))}", "", false},
+		{"indirect", "", "f:=entry;println(f(item(7)))", true},
+		{"live cycle", "", "println(left(item(7)))", true},
+		{"stored in init", "func init(){f:=entry;println(f(item(7)))}", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", src+tc.decl+"\nfunc main(){"+tc.body+"}")
+			if tc.reject {
+				rejectProfiles(t, dir)
+			} else {
+				checkProfiles(t, dir, "7\n")
+			}
+		})
+	}
+}
