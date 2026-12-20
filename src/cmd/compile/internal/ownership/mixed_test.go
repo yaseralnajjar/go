@@ -79,19 +79,38 @@ func second(k int)int {
 	if k==0{return int(c.B)}
 	*q=int(leaf.Sum(s))+cap(t);return leaf.Read(leaf.Id(q))+int(c.A)
 }
+// A named conversion borrows the same array, even with a separate
+// pointer allocation in the frame. It must not create a third owner.
+func named(stop bool) int {
+	p := leaf.NewInt()
+	s := leaf.New()
+	v := leaf.Words(s)
+	*p = leaf.Count(v)
+	if stop {
+		return *p
+	}
+	v[0] = 13
+	return *p + int(s[0])
+}
 func local() *int {return new(int)}
 func withArgument(n int)*int{p:=new(int);*p=n;return p}
 func stackMap(n int)int{m:=make(map[bool]int);m[true]=n;p:=withArgument(n+1);s:=leaf.New();return m[true]+*p+len(s)}
 func normal(k int){p:=local();s:=leaf.New();if k==0{return};*p=len(s)}
 func stack(n int)int {r:=new(int);*r=n;q:=leaf.Id(r);s:=leaf.New();p:=local();*p=len(s);return *q+*p}
-func main(){normal(0);normal(1);if first(-1)==-1 && first(99)==0 && first(1)==15 && second(0)==1 && second(1)==8200 && stack(3)==10 && stackMap(2)==12{println("pass")}}`)
+func main(){normal(0);normal(1);if first(-1)==-1 && first(99)==0 && first(1)==15 && second(0)==1 && second(1)==8200 && named(true)==7 && named(false)==20 && stack(3)==10 && stackMap(2)==12{println("pass")}}`)
 	for _, flags := range [][]string{nil, {"-ownership", "-gcflags=-m=2"}, {"-ownership", "-gcflags=all=-N -l", "-gcflags=-N -l -m=2"}} {
 		msg, err := build(t, dir, flags...)
 		if err != nil {
 			t.Fatalf("build %v: %v\n%s", flags, err, msg)
 		}
 		if len(flags) > 0 {
-			for _, want := range []string{"verified 2 fixed allocations in first on 3 exits", "verified 4 fixed allocations in second on 2 exits", "verified 2 fixed allocations in normal on 2 exits", "verified allocation of 16 bytes for c"} {
+			for _, want := range []string{
+				"verified 2 fixed allocations in first on 3 exits",
+				"verified 4 fixed allocations in second on 2 exits",
+				"verified 2 fixed allocations in normal on 2 exits",
+				"verified 2 fixed allocations in named on 2 exits",
+				"verified allocation of 16 bytes for c",
+			} {
 				if !strings.Contains(msg, want) {
 					t.Errorf("missing %q\n%s", want, msg)
 				}
@@ -115,7 +134,8 @@ func TestMixedAllocationRejections(t *testing.T) {
 		{"crossDepth", "", "p:=leaf.NewInt();if n>0{q:=p;_=*q};s:=leaf.New();_=len(s)", "cannot transfer"},
 		{"pointerFormal", "", "p:=leaf.NewInt();q:=leaf.Clone(p);s:=leaf.New();_=len(s)+*q", "fresh factory"},
 		{"generic", "func number[T ~int]() *T{return new(T)}", "s:=leaf.New();p:=number[int]();_=len(s)+*p", "fresh factory"},
-		{"namedSlice", "", "p:=leaf.NewInt();s:=leaf.New();v:=leaf.Words(s);*p=leaf.Count(v)", "must be borrowed immediately"},
+		{"namedSliceAddress", "", "p:=leaf.NewInt();s:=leaf.New();v:=leaf.Words(s);q:=&v;*p=leaf.Count(*q)", "must be borrowed immediately"},
+		{"namedSliceRebind", "", "p:=leaf.NewInt();s:=leaf.New();v:=leaf.Words(s);v=leaf.Words(s);*p=leaf.Count(v)", "cannot prove the slice view ends"},
 		{"projectedSlice", "", "p:=leaf.NewPage();s:=leaf.New();v:=p[:];_=len(v)+len(s)", "must be borrowed immediately"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

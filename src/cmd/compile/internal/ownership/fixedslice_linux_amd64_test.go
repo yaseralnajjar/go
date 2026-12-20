@@ -80,8 +80,18 @@ func TestMixedAllocationReleasePaths(t *testing.T) {
 	write(t, dir, "leaf/factory.go", mixedLeaf)
 	const prefix = `package main
 import "example.org/check/leaf"
-func host(k int)int{p:=leaf.NewPage();s:=leaf.New();q:=leaf.NewPage()
-	p[0]=1;q[12288]=2;if k==0{return int(p[0])};return len(s)+int(q[12288])}
+func host(k int) int {
+	p := leaf.NewPage()
+	s := leaf.New()
+	q := leaf.NewPage()
+	v := leaf.Words(s)
+	p[0] = 1
+	q[12288] = 2
+	if k == 0 {
+		return int(p[0])
+	}
+	return leaf.Count(v) + int(q[12288])
+}
 `
 	for _, tc := range []struct {
 		name, body, events string
