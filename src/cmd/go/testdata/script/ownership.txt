@@ -6,6 +6,18 @@ env CGO_ENABLED=0
 env GOFLAGS=-buildvcs=false
 env GOBIN=$WORK/bin
 
+# Flag diagnostics identify the option incompatible with checked code.
+! go build -ownership -compiler=gccgo
+stderr 'go: -ownership requires -compiler=gc, got gccgo'
+! go build -ownership -race
+stderr 'go: -ownership cannot be used with -race'
+! go build -ownership -msan
+stderr 'go: -ownership cannot be used with -msan'
+! go build -ownership -asan
+stderr 'go: -ownership cannot be used with -asan'
+! go build -ownership -buildmode=pie
+stderr 'go: -ownership requires an executable build, got -buildmode=pie'
+
 # Checked dependency selection and export files follow the build mode.
 go list -ownership -deps -export -f '{{if eq .ImportPath "example.com/demo/leaf"}}{{.GoFiles}} {{.Export}}{{end}}' .
 stdout '^\[checked.go leaf.go\] .+'

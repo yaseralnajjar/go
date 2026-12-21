@@ -164,7 +164,7 @@ stderr 'invalid negative test count|invalid value'
 ! go test -ownership -args -test.timeout=1s
 stderr 'does not support test binary arguments'
 ! go test -ownership -cover ./cell
-stderr 'requires the Go compiler and an uninstrumented executable build'
+stderr '-ownership cannot be used with -cover'
 ! go test -ownership -bench . ./cell
 stderr 'unsupported test flag -bench'
 ! go test -ownership -json ./cell

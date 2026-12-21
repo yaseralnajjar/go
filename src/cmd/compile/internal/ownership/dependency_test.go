@@ -166,8 +166,20 @@ func Kept() int{return 42}
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "roots", "ownershiproots "+tc.roots+"\n")
 			write(t, dir, "leaf.go", tc.src)
-			if out, err := run(goTool, args...); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+			out, err := run(goTool, args...)
+			if err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
 				t.Fatalf("expected ownership diagnostic: %v\n%s", err, out)
+			}
+			switch tc.name {
+			case "read", "live sibling":
+				if !strings.Contains(out, "leaf.go:4:5: ownership: cannot verify package variable local linked to other.Value by //go:linkname") ||
+					strings.Contains(out, "another.Value") || strings.Contains(out, "import of") {
+					t.Fatalf("expected only the retained alias: %s", out)
+				}
+			case "named", "dot":
+				if !strings.Contains(out, `ownership: import of "unsafe" is unsupported`) {
+					t.Fatalf("missing unsafe import diagnostic: %s", out)
+				}
 			}
 		})
 	}
@@ -290,11 +302,11 @@ func main(){println(leaf.Kept())}`
 	checkProfiles(t, dir, "42\n")
 	for _, call := range []string{"leaf.Hook()", "leaf.Read()"} {
 		write(t, dir, "main.go", strings.Replace(main, "leaf.Kept()", call, 1))
-		rejectProfilesWith(t, dir, "package variables are unsupported")
+		rejectProfilesWith(t, dir, "package variable Hook of type func() int")
 	}
 	write(t, dir, "main.go", main)
 	checkProfiles(t, dir, "42\n")
-	if out, err := build(t, dir, "-ownership", "./leaf"); err == nil || !strings.Contains(out, "package variables are unsupported") {
+	if out, err := build(t, dir, "-ownership", "./leaf"); err == nil || !strings.Contains(out, "package variable Hook of type func() int") {
 		t.Fatalf("explicit package: %v %s", err, out)
 	}
 }

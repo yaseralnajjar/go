@@ -59,10 +59,7 @@ func BuildInit(ld *modload.Loader) {
 
 	modload.Init(ld)
 	if cfg.BuildOwnership {
-		if cfg.BuildContext.Compiler != "gc" || cfg.BuildRace || cfg.BuildCover || cfg.BuildASan || cfg.BuildMSan ||
-			(cfg.BuildBuildmode != "default" && cfg.BuildBuildmode != "exe") {
-			base.Fatalf("go: -ownership requires the Go compiler and an uninstrumented executable build")
-		}
+		checkOwnershipFlags()
 		// Shared libraries retain every runtime text symbol. Keep the process
 		// entry and allocator out of ordinary runtime archives altogether.
 		// Runtime tests enable goownership alone against the ordinary

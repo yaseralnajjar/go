@@ -368,7 +368,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 	const worker = "func w(c chan int){c<-1}\n"
 	const factory = "func page(v int)*[2048]int{p:=new([2048]int);p[2047]=v;return p}\n"
 	for _, tc := range []struct{ name, source, want string }{
-		{"global borrow", "var shared *int\nfunc w(c chan int){c<-*shared}\nfunc main(){c:=make(chan int); go w(c); <-c}", "package variables are unsupported"},
+		{"global borrow", "var shared *int\nfunc w(c chan int){c<-*shared}\nfunc main(){c:=make(chan int); go w(c); <-c}", "package variable shared of type *int"},
 		{"pointer capture", "func w(c chan int,p *int){c<-*p}\nfunc main(){c:=make(chan int); x:=1;go w(c,&x);<-c}", "goroutines are unsupported for this worker signature"},
 		{"second channel", worker + "func main(){a:=make(chan int);b:=make(chan int);go w(b);<-a}", "channel capacity must be a positive constant"},
 		{"backward goto", worker + "func main(){c:=make(chan int); L: println(\"again\");go w(c); <-c;goto L}", "unsupported branch"},

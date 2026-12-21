@@ -261,7 +261,7 @@ func main(){
 `
 	for _, tc := range []struct{ name, tail, want string }{
 		{"call position", "go fail()}", "main.go:5:"},
-		{"unrelated error", "fail()}\nvar g *int", "package variables are unsupported"},
+		{"unrelated error", "fail()}\nvar g *int", "package variable g of type *int"},
 		{"invalid sibling", "fail()}\nfunc Bad(){panic(2)}", "main.go:6:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

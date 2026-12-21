@@ -45,6 +45,12 @@ The build flag enables the compiler flag of the same name in the selected packag
 
 The linker also enforces the input boundary for direct tool invocations. It rejects native object members anywhere in an ownership link, including unused data-only members. Checked Go packages can contribute compiler-produced text. The runtime contributes only the named routines accepted by the linker. Builds assume a trusted toolchain and intact Go object metadata.
 
+### Diagnosing a rejected build
+
+The driver identifies incompatible options such as `-race`, `-cover` and `-buildmode=pie`. For a compiler error under a dependency’s package heading, check the selected implementation on the target platform. A package that needs assembly, C code or externally supplied definitions cannot provide complete Go sources. The driver determines whether to pass `-complete`. Forcing it on a mixed package would invalidate that check.
+
+The [package checks](package.go) identify embedded variables and package storage whose lifetime cannot be established. A retained `//go:linkname` declaration names both the local declaration and the linker symbol. For example, a checked build can use `math/bits.OnesCount64`, while `math/bits.Div64` needs the runtime’s division and overflow errors. Use `go list -ownership -deps` to inspect the selected graph. Package initialization and other reachable callers may keep a declaration live.
+
 ## Where to start
 
 | Question | Guide |

@@ -12,7 +12,6 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
-	"internal/buildcfg"
 	"slices"
 )
 
@@ -43,25 +42,8 @@ func pointer(t *types.Type) bool { return t.IsPtr() && plain(t.Elem()) }
 
 // Check runs before inlining so ownership rules hold at source call boundaries.
 func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
-	// A checked body must use the same small-buffer policy as every ordinary
-	// inlining of its source, including in a package built with other flags.
-	if base.Debug.VariableMakeThreshold != 32 || base.VariableMakeHash != nil {
-		base.Errorf("ownership: requires the default stack-buffer policy")
-		return
-	}
-	if base.Flag.B != 0 {
-		base.Errorf("ownership: bounds checks must be enabled")
-		return
-	}
-	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 < 1 || buildcfg.GOAMD64 > 4 ||
-		!base.Flag.Complete ||
-		len(pkg.Embeds) != 0 || base.Flag.Cfg.Instrumenting ||
-		base.Flag.Cfg.CoverageInfo != nil {
-		base.Errorf("ownership: requires linux/amd64, complete Go sources, and no instrumentation")
-		return
-	}
-	if len(pkg.CgoPragmas) != 0 {
-		base.Errorf("ownership: cgo directives are unsupported")
+	checkInputs(pkg)
+	if base.Errors() != 0 {
 		return
 	}
 	validateSingletons(pkg)
@@ -138,27 +120,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	readGuards := reads.guards(pkg.Funcs)
 	lowerMessages(pkg, messages)
 	verifySentinels(pkg)
-	var runtimePkg *types.Pkg
-	for _, dep := range pkg.Imports {
-		if dep.Path == "runtime" {
-			runtimePkg = dep
-		}
-		if dep.Path == "unsafe" && !droppedAliases || dep.Path == "internal/race" {
-			base.Errorf("ownership: import of %q is unsupported", dep.Path)
-			return
-		}
-	}
 	tables, lengths := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
-	for _, n := range pkg.Externs {
-		if base.Ctxt.Pkgpath == "os" && (n.Sym().Name == "Args" || n.Sym().Name == "environ") {
-			// The linker binds this exact header to the process entry.
-			if n.Defn != nil || n.Embed != nil || !textTable(n) || !stringList(n.Type()) || n.Type().Sym() != nil {
-				reject(n, "os."+n.Sym().Name+" must be an uninitialized []string")
-			}
-		}
-		if n.Op() == ir.ONAME && n.Class == ir.PEXTERN && (n.Sym().Linkname != "" || !packageValue(n) && !packageText(n) && !staticTextTable(n) && !atomicGlobal(n) && !syncCell(n) && !emptyReceiver(n) && !privateTable(n) && tables[n] == nil) {
-			reject(n, "package variables are unsupported")
-		}
+	checkPackageVariables(pkg, tables)
+	runtimePkg := checkPackageImports(pkg, droppedAliases)
+	if base.Errors() != 0 {
+		return
 	}
 	// A type alias can name sync.Mutex without a direct import of sync.
 	checkLocks := types.PkgMap()["sync"] != nil && base.Ctxt.Pkgpath != "sync"

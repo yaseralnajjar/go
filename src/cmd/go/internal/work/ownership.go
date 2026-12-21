@@ -22,6 +22,24 @@ import (
 	"cmd/internal/objabi"
 )
 
+// Check before instrumentInit and buildModeInit change the tool flags.
+func checkOwnershipFlags() {
+	switch {
+	case cfg.BuildContext.Compiler != "gc":
+		base.Fatalf("go: -ownership requires -compiler=gc, got %s", cfg.BuildContext.Compiler)
+	case cfg.BuildRace:
+		base.Fatalf("go: -ownership cannot be used with -race")
+	case cfg.BuildCover:
+		base.Fatalf("go: -ownership cannot be used with -cover")
+	case cfg.BuildASan:
+		base.Fatalf("go: -ownership cannot be used with -asan")
+	case cfg.BuildMSan:
+		base.Fatalf("go: -ownership cannot be used with -msan")
+	case cfg.BuildBuildmode != "default" && cfg.BuildBuildmode != "exe":
+		base.Fatalf("go: -ownership requires an executable build, got -buildmode=%s", cfg.BuildBuildmode)
+	}
+}
+
 // Consult the compiler only for raw options mixed with an ownership flag.
 // The surrounding spaces keep names such as -I and -importcfg distinct.
 func (b *Builder) compilerFlagTakesValue(name string) bool {

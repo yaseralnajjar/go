@@ -137,7 +137,7 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"appendDuringRange", "", "s:=leaf.New();for range s {s=append(s,1)}", "cannot grow a slice borrowed by range"},
 		{"mutateHeader", "func reset(p *[]leaf.Word){ *p=nil }", "s:=leaf.New();reset(&s)", "fixed slice result requires a local declaration"},
 		{"closure", "", "s:=leaf.New();func(){_=len(s)}()", "local declaration"},
-		{"global", "var s=leaf.New()", "_=len(s)", "package variables"},
+		{"global", "var s=leaf.New()", "_=len(s)", "package variable s of type []leaf.Word"},
 		{"worker interior send", "func worker(ch chan *leaf.Word){s:=leaf.New();ch<-&s[0]}", "c:=make(chan *leaf.Word);go worker(c);_= <-c", "local declaration"},
 		{"genericFactory", "func F[T ~int]()[]T{return make([]T,2)}", "s:=F[int]();_=len(s)", "cannot return a slice borrow"},
 	} {
