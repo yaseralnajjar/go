@@ -102,7 +102,7 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 		}
 		name, ok := dst.(*ir.Name)
 		if !ok || !types.Identical(name.Type(), inner.Lhs[i].Type()) || !copyResult(name.Type()) && (tuple == nil || !view(name.Type())) {
-			reject(dst, "multiple results require plain variable destinations")
+			reject(dst, "unsupported multiple-result destination, assign the results to plain variables first")
 			return
 		}
 		if tuple != nil && view(name.Type()) {

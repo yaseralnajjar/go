@@ -433,6 +433,12 @@ The first statement writes 5 to `x` before the division fails. The handler sees 
 
 The [planner](orderedstore.go) uses the same [alias rules](../ir/assignment.go) for named and indexed stores. A named result with an active defer can require an earlier snapshot than a local. Calls still run before stores. A parallel assignment in an `if`, `switch` or `for` initializer stays at its original evaluation point. A loop post runs after a `continue` and is skipped on `break`. Header declarations remain intact for loop variable capture analysis. The planner checks the declaration list before it moves a new name to its individual store. [Execution tests](testdata/guards/orderedstore_test.go) compare repeated destinations, blank identifiers, calls that change their inputs and late failures.
 
+### Assigning call results to fields and elements
+
+In `a[next()], ok = decode(x)`, Go calls `next` before `decode`. The [store planner](orderedstore.go) keeps the [checked call](results.go) intact and saves its results together. If either call panics, neither destination changes. Once the calls return, the planner saves any index that an earlier store could change. For example, `i, a[i] = update(&i)` uses the value of `i` left by `update`, before assigning the first result to `i`.
+
+Each store then runs its own checks. A bad index or nil pointer leaves earlier writes visible to a recovering defer. The same write effects reach callers through fields, dereferences and indexed stores. This path accepts pointer-free results of matching types, including small aggregate copies. Array and slice elements must be scalar. Field paths and dereferences require a named base. Map insertion, owner transfers and borrowed results require separate proofs and cannot use this path. [Execution and rejection tests](results_test.go) · [Release traces](store_linux_amd64_test.go) · [Ordering fuzzer](orderedstore_internal_test.go)
+
 ### Checking indexed writes
 
 The [store planner](orderedstore.go) separates evaluation of scalar operands from writes to an array or slice. As in the [rustc MIR assignment builder](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_mir_build/src/builder/expr/stmt.rs), an evaluated value and the location it will update have distinct roles. The order here follows Go's [expression ordering](../walk/order.go) and [parallel assignment lowering](../walk/assign.go).

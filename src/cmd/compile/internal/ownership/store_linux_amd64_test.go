@@ -127,3 +127,32 @@ func main(){store(%s)}`, tc.observe, tc.middle, tc.index))
 		})
 	}
 }
+
+func TestProjectedResultTrace(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+
+import "example.org/check/leaf"
+
+func pair(stop bool) (int, int) {
+	p := leaf.New(2)
+	if stop && p[0] == 2 { panic(1) }
+	return 5, 6
+}
+func run(stop bool, want int) {
+	p := leaf.New(1)
+	a := [2]int{7, 8}
+	i := len(a)
+	defer func() {
+		if recover() != nil && p[0] == 1 && a[0] == want && a[1] == 8 { println("pass") }
+	}()
+	a[0], a[i] = pair(stop)
+}
+func main() {
+	run(true, 7)
+	run(false, 5)
+}`)
+	compareOutputs(t, dir, "pass\npass\n")
+	checkUnwindTrace(t, dir, "1 2 -2 write -1 3 4 -4 write -3")
+}

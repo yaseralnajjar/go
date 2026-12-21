@@ -43,6 +43,9 @@ func FuzzParallelStore(f *testing.F) {
 	f.Add([]byte{1, 12})
 	f.Add([]byte{17, 13, 33, 9, 65, 11})
 	f.Add([]byte{145, 13, 33, 9, 65, 11})
+	f.Add([]byte{0, 129})
+	f.Add([]byte{2, 162, 0, 33})
+	f.Add([]byte{145, 161, 3, 2})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) == 0 || len(data) > 32 {
 			return
@@ -57,6 +60,7 @@ func FuzzParallelStore(f *testing.F) {
 			return n
 		}
 		lhs, rhs := make(ir.Nodes, len(data)), make(ir.Nodes, len(data))
+		tuple := len(data) > 1 && data[1]&128 != 0
 		var left, right, save []*ir.Node
 		at := make([][]*ir.Node, len(data))
 		var split, named, scalarWrite, arrayWrite, memoryWrite bool
@@ -95,21 +99,25 @@ func FuzzParallelStore(f *testing.F) {
 					lhs[k] = x
 				}
 			}
-			switch b >> 2 & 3 {
-			case 0:
+			switch op := b >> 2 & 3; {
+			case tuple:
+				// Model noder's result temporaries. Only destination
+				// operands can require snapshots in this case.
+				rhs[k] = ir.NewNameAt(pos, pkg.LookupNum("r", k), typ)
+			case op == 0:
 				rhs[k] = i
 				expect(&rhs[k], changed, false)
-			case 1:
+			case op == 1:
 				rhs[k] = call()
 				right = append(right, &rhs[k])
-			case 2:
+			case op == 2:
 				if b&64 != 0 {
 					rhs[k] = index(s, i)
 				} else {
 					rhs[k] = index(a, i)
 				}
 				expect(&rhs[k], changed || memoryWrite || b&64 == 0 && arrayWrite, true)
-			case 3:
+			default:
 				rhs[k] = div()
 				expect(&rhs[k], changed, true)
 			}
@@ -134,6 +142,13 @@ func FuzzParallelStore(f *testing.F) {
 				}
 			}
 		}
+		if tuple {
+			inner := ir.NewAssignListStmt(pos, ir.OAS2FUNC, slices.Clone(rhs), ir.Nodes{call()})
+			inner.Def = true
+			first := ir.NewConvExpr(pos, ir.OCONVNOP, typ, rhs[0])
+			first.SetInit(ir.Nodes{inner})
+			rhs[0] = first
+		}
 		as := ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs)
 		planner := storePlanner{fn: fn}
 		plan, ok := planner.operands(as)
@@ -143,7 +158,7 @@ func FuzzParallelStore(f *testing.F) {
 		if !ok {
 			return
 		}
-		if !slices.Equal(plan.calls, slices.Concat(left, right)) || !slices.Equal(plan.saved, save) {
+		if plan.tuple != tuple || !slices.Equal(plan.calls, slices.Concat(left, right)) || !slices.Equal(plan.saved, save) {
 			t.Fatal("incorrect call or snapshot order")
 		}
 		if !slices.EqualFunc(plan.at, at, slices.Equal[[]*ir.Node]) {

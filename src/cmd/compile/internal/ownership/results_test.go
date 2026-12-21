@@ -90,6 +90,119 @@ func main() {
 	}
 }
 
+func TestProjectedCallResults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", resultLeaf+`
+func Change(i *int) (int, int) { *i = 2; return 1, 88 }
+func Pair(i int) (int, int) { return i+1, i+10 }
+`)
+	write(t, dir, "main.go", `package main
+
+import "example.org/check/leaf"
+
+type N int
+type status struct { n N; ok bool }
+type record struct { field status }
+
+func put(p *status, x *int, a []int) {
+	p.n, p.ok = leaf.Count(N(2))
+	*x, a[*x] = leaf.Pair(0)
+}
+
+func main() {
+	defer func(){ recover() }()
+	var r record
+	var a [3]int
+	var ns [3]N
+	for i := range ns {
+		ns[i], r.field.ok = leaf.Count(N(i))
+		if ns[i] != N(i+1) || r.field.ok != (i == 2) { return }
+	}
+	a[0], _, _ = leaf.Three(3)
+	if a[0] != 3 { return }
+
+	// Save the index after Change but before the assignment to i.
+	i := 0
+	i, a[i] = leaf.Change(&i)
+	if i != 1 || a[2] != 88 { return }
+
+	x := 0
+	put(&r.field, &x, a[:])
+	if r.field.n != 3 || !r.field.ok || x != 1 || a[0] != 10 { return }
+	a[0], a[0] = leaf.Pair(5)
+	if a[0] != 15 { return }
+
+	for k := 0; k < 2; k, a[k] = leaf.Pair(k) { continue }
+	if a[0] != 10 || a[1] != 11 { return }
+	if a[1], r.field.ok = leaf.Count(2); !r.field.ok || a[1] != 3 { return }
+	println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestProjectedResultOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+func at(i int) int {
+	println("at")
+	if i < 0 { panic(1) }
+	return i
+}
+func values(stop bool) (int, int) {
+	println("call")
+	if stop { panic(2) }
+	return 41, 3
+}
+func run(i int, stop bool) (x int) {
+	defer func(){ recover() }()
+	var a [2]int
+	x = 7
+	x, a[at(i)] = values(stop)
+	return x+a[0]
+}
+func main() {
+	println(run(-1, false))
+	println(run(3, true))
+	println(run(3, false))
+	println(run(0, false))
+}`)
+	checkProfiles(t, dir, "at\n7\nat\ncall\n7\nat\ncall\n41\nat\ncall\n44\n")
+}
+
+func TestProjectedResultFailures(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+type N int
+type record struct{ x int }
+
+func values[T ~int](i T) (T, bool) {
+	if i == 3 { panic(1) }
+	return i+4, true
+}
+func generic(i N) {
+	a := [2]N{7, 8}
+	ok := false
+	defer func(){ if recover() != nil { println(a[1], ok) } }()
+	a[1], ok = values(i)
+	println(a[1], ok)
+}
+func pair() (record, int) { return record{41}, 2 }
+func partial() {
+	var r record
+	var p *int
+	defer func(){ if recover() != nil { println(r.x) } }()
+	r, *p = pair()
+}
+func main() {
+	generic(3)
+	generic(0)
+	partial()
+}`)
+	checkProfiles(t, dir, "8 false\n4 true\n41\n")
+}
+
 func TestScalarResultLookup(t *testing.T) {
 	dir := setup(t)
 	for _, name := range []string{"go.mod", "main.go", "leaf/leaf.go"} {
@@ -119,7 +232,11 @@ func TestScalarCallResultRejections(t *testing.T) {
 		{"rangeDefer", "", "for range 2 {defer leaf.Three(0)}", "must be assigned to scalar variables"},
 		{"aliasBlank", "", "x:=3; _,_=leaf.Write(&x,&x)", "overlapping exclusive borrows"},
 		{"overlappingStores", "func update(p,q *int){ *p,*q=1,2 }", "n:=0; update(&n,&n)", "overlapping exclusive borrows"},
-		{"projection", "", "var a [1]int; a[0],_,_=leaf.Three(0)", "plain variable destinations"},
+		{"projected alias", "", "x:=3;var a [1]int;a[0],_=leaf.Write(&x,&x)", "overlapping exclusive borrows"},
+		{"projected writes", "func update(p,q []int){p[0],_,q[0]=leaf.Three(1)}", "s:=[]int{0};update(s,s)", "overlapping exclusive borrows"},
+		{"field writes", "type cell struct{n int;ok bool};func update(p,q *cell){p.n,q.ok=leaf.Count(2)}", "var x cell;update(&x,&x)", "overlapping exclusive borrows"},
+		{"map destination", "", "m:=make(map[int]int);m[0],_,_=leaf.Three(0)", "unsupported multiple-result destination"},
+		{"string sibling", `func pair()(int,string){return 7,"x"}`, "var a [1]int;var s string;a[0],s=pair();println(s)", "unsupported multiple-result destination"},
 		{"argument", "func use(a int,b byte,c int){}", "use(leaf.Three(0))", "assigned before use"},
 		{"spawn", "", "go leaf.Three(0)", "worker"},
 		{"immediate", "", "_,_=func()(int,bool){return 1,true}()", "multiple results require"},
