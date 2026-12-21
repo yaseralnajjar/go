@@ -172,7 +172,7 @@ func TestReplacementRejections(t *testing.T) {
 		{"address", "p:=cell(1); x:=2; p=&x; _=*p", "fresh allocation"},
 		{"capture", "p:=cell(1); f:=func()int{return *p}; p=cell(2); _=f()", "stable read-only pointers"},
 		{"zero size", "p:=new(struct{}); p=new(struct{}); _=p", "zero-sized"},
-		{"nil", "p:=cell(1); p=nil; _=*p", "fresh allocation"},
+		{"nil", "p:=cell(1); p=nil; _=*p", "live owner"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

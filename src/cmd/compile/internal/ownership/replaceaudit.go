@@ -115,7 +115,7 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 			guard := b.List[1].(*ir.IfStmt)
 			k := 0
 			for i := eval - 1; i >= 0; i-- {
-				if plainResult(lhs[i].Type()) || rhs[i].Op() == ir.ONAME {
+				if plainResult(lhs[i].Type()) || rhs[i].Op() == ir.ONAME || plainNil(rhs[i]) {
 					continue
 				}
 				if k >= len(guard.Body) {
@@ -221,7 +221,7 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 				return "early or malformed release"
 			}
 			p, ok := n.Args[0].(*ir.Name)
-			if !ok || !p.AutoTemp() || !live[slots[p]] || !staticFree(n, p, p.Type().Elem().Size()) {
+			if !ok || !p.AutoTemp() || !live[slots[p]] || plainNil(slots[p]) || !staticFree(n, p, p.Type().Elem().Size()) {
 				return "invalid or repeated release"
 			}
 			if maybe[slots[p]] != (guard != nil) || guard != nil && guard != p {

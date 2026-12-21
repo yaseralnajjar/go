@@ -117,13 +117,24 @@ func recordAllocation(fn *ir.Func, x ir.Node) bool {
 
 type localRecords map[*ir.Name]*localRecord
 
-// Materialize nil at the record's birth, even for a first use in a
-// nested block. The initializer of an error field is a write to this
-// binding, just like every later update to its message and tag.
-func (r *localRecord) nilField(fn *ir.Func, key recordKey, t *types.Type, promoted promotedSlices) *ir.Name {
+// Materialize implicit zero values at the record's birth. The slot
+// must dominate every store, including conditional first writes. A
+// pointer reservation registers cleanup without granting read access.
+func (r *localRecord) zeroField(fn *ir.Func, key recordKey, t *types.Type, promoted promotedSlices) *ir.Name {
+	if x := r.fields[key]; x != nil {
+		return x
+	}
 	pos := r.birth.Pos()
-	zero := ir.NewAssignStmt(pos, nil, ir.NewNilExpr(pos, t))
-	x := promoted.bind(fn, zero, t)
+	zero := ir.NewAssignStmt(pos, nil, nil)
+	if copyValue(t) {
+		zero.X = typecheck.TempAt(pos, fn, t)
+	} else {
+		if !pointer(t) {
+			zero.Y = ir.NewNilExpr(pos, t)
+		}
+		promoted.bind(fn, zero, t)
+	}
+	x := zero.X.(*ir.Name)
 	r.fields[key] = x
 	r.birth.List.Append(typecheck.Stmt(zero))
 	return x
@@ -510,18 +521,24 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, promote
 			return
 		}
 		p, key := roots.parent(x)
-		if p == nil || p.fields[key] != nil {
-			return
+		if p != nil {
+			p.zeroField(fn, key, x.Type(), promoted)
 		}
-		zero := ir.NewAssignStmt(p.birth.Pos(), nil, nil)
-		p.fields[key] = promoted.bind(fn, zero, x.Type())
-		p.birth.List.Append(typecheck.Stmt(zero))
 	}
+	var stores []*recordStore
 	var edit func(ir.Node) ir.Node
 	edit = func(node ir.Node) ir.Node {
 		switch n := node.(type) {
 		case *ir.AssignStmt:
 			if !n.Def && len(n.Init()) == 0 {
+				if recordLiteralValue(n.Y) && n.X.Type() == n.Y.Type() {
+					if dst := roots.receiver(n.X); dst != nil {
+						store := &recordStore{dst: dst, typ: n.X.Type(), block: ir.NewBlockStmt(n.Pos(), nil)}
+						store.stage(fn, n.Y, edit, promoted)
+						stores = append(stores, store)
+						return store.block
+					}
+				}
 				reserve(n.X)
 			}
 		case *ir.AssignListStmt:
@@ -549,13 +566,8 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, promote
 			return n
 		case *ir.SelectorExpr, *ir.IndexExpr:
 			if p, f := roots.parent(n); p != nil {
-				if p.fields[f] == nil && copyValue(n.Type()) {
-					slot := typecheck.TempAt(n.Pos(), fn, n.Type())
-					p.birth.List.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), slot, nil)))
-					p.fields[f] = slot
-				}
-				if p.fields[f] == nil && (view(n.Type()) || n.Type() == types.ErrorType) {
-					return p.nilField(fn, f, n.Type(), promoted)
+				if copyValue(n.Type()) || view(n.Type()) || n.Type() == types.ErrorType {
+					return p.zeroField(fn, f, n.Type(), promoted)
 				}
 				if slot := p.fields[f]; slot != nil {
 					return slot
@@ -668,6 +680,10 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, promote
 			}
 		}
 		body.Append(edit(stmt))
+		for _, store := range stores {
+			store.commit(store.dst, store.typ)
+		}
+		stores = stores[:0]
 	}
 	// Declarations created on demand have the lifetime of the record.
 	// Only flatten our own birth blocks, never a source lexical scope.
@@ -736,7 +752,7 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 			p.children[key] = child
 			child.initialize(fn, elt, body, edit, promoted)
 		case elt.Type() == types.ErrorType:
-			slot := p.nilField(fn, key, elt.Type(), promoted)
+			slot := p.zeroField(fn, key, elt.Type(), promoted)
 			body.Append(edit(typecheck.Stmt(ir.NewAssignStmt(elt.Pos(), slot, elt))))
 		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()):
 			as := ir.NewAssignStmt(elt.Pos(), nil, elt)

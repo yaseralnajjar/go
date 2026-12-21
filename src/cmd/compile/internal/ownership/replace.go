@@ -170,9 +170,10 @@ func (c *checker) replaceable(at ir.Node, p *ir.Name, destination bool) bool {
 	return false
 }
 
-// replace handles whole pointer slots. On every continuing edge, including
-// a loop backedge, each destination owns exactly one allocation. Only a
-// source outside the destination set loses its lexical cleanup obligation.
+// replace handles whole pointer slots. A destination either owns one
+// allocation or is empty after an explicit nil store. Its cleanup slot
+// survives both states. The usual join and loop checks require definite
+// initialization before a subsequent read.
 func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 	pos := n.Pos()
 	dst := make(map[*ir.Name]bool)
@@ -208,6 +209,7 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 	// nor a synchronous borrower consumes a sibling's input.
 	before := base.Errors()
 	moved := make(map[*ir.Name]bool)
+	var cleared ir.NameSet
 	for i, v := range rhs {
 		if !types.Identical(lhs[i].Type(), v.Type()) || len(v.Init()) != 0 {
 			reject(n, "pointer replacement requires matching operand types")
@@ -219,6 +221,19 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 				return n
 			}
 			c.copyOperand(v)
+			continue
+		}
+		p := lhs[i].(*ir.Name)
+		if cleared.Has(p) {
+			reject(n, "an empty store must be the final assignment to its slot")
+			return n
+		}
+		if plainNil(v) {
+			if p.Defn == n || c.observed[p] {
+				reject(n, "cannot clear a new or deferred capture slot")
+				return n
+			}
+			cleared.Add(p)
 			continue
 		}
 		switch v := v.(type) {
@@ -274,7 +289,7 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 			for j := i - 1; j >= 0; j-- {
 				// Names still belong to their original slots. No store has
 				// occurred yet, even for a repeated destination.
-				if pointer(lhs[j].Type()) && rhs[j].Op() != ir.ONAME {
+				if pointer(lhs[j].Type()) && rhs[j].Op() != ir.ONAME && !plainNil(rhs[j]) {
 					rollback.Append(freePointer(pos, temps[j]))
 				}
 			}
@@ -334,6 +349,11 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 			c.live[p] = c.restoreDepth(p)
 		}
 		delete(moved, p)
+		if plainNil(rhs[i]) {
+			c.trackSlot(p, c.live[p])
+			c.guardDrop(p)
+			delete(c.live, p)
+		}
 		assign(p, temps[i])
 	}
 	body = append(body, drops...)
