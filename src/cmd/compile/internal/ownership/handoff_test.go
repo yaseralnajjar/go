@@ -223,7 +223,12 @@ func TestSharedChannelReject(t *testing.T) {
 		{"competing select", "close(c)", "go w(c); select{case c<-1:default:}", "cannot prove exclusive close"},
 		{"two producers", "close(c)", "go w(c);go w(c); <-c", "cannot prove exclusive close"},
 		{"repeated producer", "close(c)", "for range 2{go w(c)}; <-c", "cannot prove exclusive close"},
-		{"conditional close", "if len(c)==0{close(c)}", "go w(c); <-c", "cannot prove exclusive close"},
+		{"overlapping closes", "if len(c)==0{close(c)};close(c)", "go w(c); <-c", "cannot prove exclusive close"},
+		{"backedge", "for range 2 {close(c);continue}", "go w(c); <-c", "cannot prove exclusive close"},
+		{"fallthrough", "switch len(c){case 0:close(c);fallthrough;default:c<-1}", "go w(c); <-c", "cannot prove exclusive close"},
+		{"late select", "if len(c)==0{close(c)};select{case c<-1:default:}", "go w(c); <-c", "cannot prove exclusive close"},
+		{"late main send", "if len(c)==0{close(c)}", "go w(c);if len(c)==0{c<-1}", "cannot prove exclusive close"},
+		{"live sender", "c<-1", "go w(c);if len(c)==0{close(c)}", "cannot prove exclusive close"},
 		{"channel forwarded after user code", "c<-1", "go func(){println(0);w(c)}()", "channel arguments require a direct worker launch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

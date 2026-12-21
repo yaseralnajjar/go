@@ -60,6 +60,8 @@ Checked error-returning functions export two independent facts. The first says e
 
 The [streamwc command](testdata/streamwc/main.go) reads standard input in blocks and sends ownership to a counting goroutine. It counts lines, words and bytes using the six ASCII whitespace bytes as separators. From this directory, run `go build -ownership -o /tmp/streamwc ./testdata/streamwc` with the fork toolchain. Compare its output with `LC_ALL=C POSIXLY_CORRECT=1 wc -lwc` on the same input.
 
+The [bytefreq command](testdata/bytefreq/main.go) counts every byte value in a binary stream. Four workers take ownership of 8 KiB blocks and return separate histograms. On a read error the reader closes the cancellation channel, leaves the loop and closes the input. It collects all four histograms before reporting the error. The [allocation test](bytefreq_linux_amd64_test.go) checks both exits and bounds the number of live objects by the queue capacity, worker count and reader slot. Coverage includes empty input, NUL bytes and a short final block.
+
 [Integration tests](fileio_linux_amd64_test.go) delay input until a worker has printed a readiness message, account for 65 live messages on cancellation and check release of the original copy buffer at EOF and at read and write failures. The tests also remove, replace and duplicate individual runtime calls to check the linker diagnostics.
 
 ## Lifetimes and code generation
@@ -627,6 +629,8 @@ This is cooperative scheduling. Finite loops can still run until completion or a
 A worker with sole send access can register `defer close(out)` on its immutable channel parameter. The [close check](drain.go) accepts a single direct registration in the function body. Main can register a close on a local shared handle once all other senders have joined. A possible early exit before a join makes an earlier registration unsafe. A deferred close can follow sends at execution time even when it precedes them in source order. [Tests](drain_test.go) cover repeated launches, reordered registration and competing closes.
 
 Each shared channel has [one closer](drain.go). Main can close the channel itself or launch a local worker that takes over closing it. Every other worker that can send or needs a non-nil one-value pointer receive must finish before the close. Ordinarily the closer can run as soon as it launches. A verified wait at the start of its body can establish the required ordering inside the closer. Even if it defers the close, main loses the right to send as soon as it launches that worker.
+
+The [control-flow check](closeflow.go) allows the closer to choose among several direct closes, including a close on a loop exit. Starting just before every send, unchecked pointer receive and direct close, it follows predecessors looking for a close of the same channel. A path back to the same close fails this check. A guarded receive or a discarded result can still observe closure. All required joins must precede the earliest top-level statement containing a close or the launch that transfers the right to close. The check permits a path with no close and gives no guarantee of communication progress. [Path tests](closeflow_test.go)
 
 ```go
 package main

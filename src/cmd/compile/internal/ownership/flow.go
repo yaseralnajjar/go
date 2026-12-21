@@ -56,6 +56,7 @@ type flowGraph struct {
 // A forward check needs the statement at each point and its successors.
 // Keep these out of the points used only for backward liveness.
 type forwardFlow struct {
+	events       map[ir.Node]*flowPoint // selected operations, including select communications
 	headers      map[*flowPoint]ir.Node // loop entries before the condition or range step
 	presence     *presenceFlow          // optional, for nullable operands
 	indices      *indexFlow             // optional, for array bounds at evaluation points
@@ -224,6 +225,14 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 	if f := g.forward; f != nil {
 		if parent != nil && slices.Contains(parent.Init(), n) {
 			return false
+		}
+		if f.events != nil {
+			if prior, tracked := f.events[n]; tracked {
+				if prior != nil {
+					g.valid = false
+				}
+				f.events[n] = p
+			}
 		}
 		if f.presence != nil && f.presence.record(n, p) {
 			return false

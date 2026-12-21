@@ -61,72 +61,39 @@ func closeShared(n *ir.UnaryExpr) ir.Node {
 	return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipClose"), ir.Nodes{ch, ir.NewBool(n.Pos(), n.X.Type().Elem().IsPtr())}, false)
 }
 
-// A close takes effect after a direct call or on exit for a defer.
-// Launching a closer gives it the right to close immediately, so in
-// the caller even the launch statement is part of the restricted suffix.
+// A single goroutine can close a channel at alternative sites. Every
+// join protecting the right to close must precede the earliest site.
+// A worker takes this right at launch, including the launch statement
+// in the restricted suffix of the caller.
 type closeSite struct {
-	call  *ir.UnaryExpr
-	at    int // statement that must follow all required joins
-	after ir.Nodes
-}
-
-// Only a top-level close can establish a boundary here. The statement
-// checker rejects any other close because it is absent from the plan.
-func findClose(body ir.Nodes, ch *ir.Name) (closeSite, bool) {
-	var site closeSite
-	for i, stmt := range body {
-		end, deferred := channelClose(stmt)
-		if end == nil || end.X != ch {
-			continue
-		}
-		if site.call != nil {
-			return closeSite{}, false
-		}
-		site.call, site.at = end, i
-		if !deferred {
-			site.after = body[i+1:]
-		}
-	}
-	return site, true
-}
-
-// A single pointer receive assumes a non-nil owner. A range or guarded
-// pair checks for closure first. Word receives can use the zero value.
-func channelAccess(fn *ir.Func, body ir.Nodes, ch *ir.Name) (sends, needsOpen bool) {
-	for _, stmt := range body {
-		if sendsTo(stmt, ch) {
-			return true, true
-		}
-	}
-	return false, ch.Type().Elem().IsPtr() && receivesFrom(fn, body, ch)
+	calls []*ir.UnaryExpr
+	at    int
 }
 
 // A worker may need the channel to stay open even if it never sends.
 // Conversely, a lifted bidirectional capture may only drain the channel.
 type channelEndpoint struct {
-	close     *ir.UnaryExpr
+	closes    []*ir.UnaryExpr
 	drain     *ir.Name
 	needsOpen bool
 }
 
-func workerEndpoint(fn *ir.Func, param *types.Field) (channelEndpoint, bool) {
+func (flows channelFlows) workerEndpoint(fn *ir.Func, param *types.Field) (channelEndpoint, bool) {
 	ch, _ := param.Nname.(*ir.Name)
 	if !concreteBody(fn) || ch == nil {
 		// Assume every operation permitted by the parameter type.
 		open := param.Type.ChanDir() != types.Crecv || param.Type.Elem().IsPtr()
 		return channelEndpoint{needsOpen: open}, true
 	}
-	site, ok := findClose(fn.Body, ch)
-	if !ok {
+	u := flows.lookup(fn, ch)
+	if u.invalid {
 		return channelEndpoint{}, false
 	}
-	if site.call != nil {
-		_, needsOpen := channelAccess(fn, site.after, ch)
-		return channelEndpoint{close: site.call}, !needsOpen
+	if len(u.closer.calls) != 0 {
+		return channelEndpoint{closes: u.closer.calls}, true
 	}
-	sends, needsOpen := channelAccess(fn, fn.Body, ch)
-	end := channelEndpoint{needsOpen: needsOpen}
-	if !sends {
+	end := channelEndpoint{needsOpen: u.lastOpen != 0}
+	if !u.sends {
 		end.drain = ch
 	}
 	return end, true
@@ -134,6 +101,7 @@ func workerEndpoint(fn *ir.Func, param *types.Field) (channelEndpoint, bool) {
 
 func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 	joins := tasks.channelJoins(main)
+	flows := make(channelFlows)
 	plan := channelProtocol{drains: make(map[ir.Node]bool)}
 
 	// Collect all send capabilities before certifying any close. A worker
@@ -177,16 +145,16 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 					u = new(uses)
 					channels[ch] = u
 				}
-				end, ok := workerEndpoint(worker, param)
+				end, ok := flows.workerEndpoint(worker, param)
 				if !ok {
 					return true
 				}
-				if end.close != nil {
+				if len(end.closes) != 0 {
 					// Only a single, top-level launch can take over closing.
-					if launch != stmt || u.closer.call != nil {
+					if launch != stmt || len(u.closer.calls) != 0 {
 						return true
 					}
-					u.closer = closeSite{end.close, index, main.Body[index:]}
+					u.closer = closeSite{end.closes, index}
 				}
 				if end.needsOpen {
 					u.required = append(u.required, last)
@@ -203,14 +171,18 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 	}
 
 	for ch, u := range channels {
-		site, ok := findClose(main.Body, ch)
-		if !ok || site.call != nil && u.closer.call != nil {
+		use := flows.lookup(main, ch)
+		if use.invalid || len(u.closer.calls) != 0 && use.lastOpen > u.closer.at {
 			return channelProtocol{}
 		}
-		if site.call == nil {
+		site := use.closer
+		if len(u.closer.calls) != 0 {
+			if len(site.calls) != 0 {
+				return channelProtocol{}
+			}
 			site = u.closer
 		}
-		if site.call == nil {
+		if len(site.calls) == 0 {
 			continue
 		}
 		// Even a deferred close needs all joins before registration.
@@ -220,62 +192,15 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 				return channelProtocol{}
 			}
 		}
-		if _, needsOpen := channelAccess(main, site.after, ch); needsOpen {
-			return channelProtocol{}
-		}
 		if plan.closes == nil {
 			plan.closes = make(map[*ir.UnaryExpr]bool)
 		}
-		plan.closes[site.call] = true
+		for _, call := range site.calls {
+			plan.closes[call] = true
+		}
 		plan.drains[ch] = true
 	}
 	return plan
-}
-
-// Inspect each concrete body before rewriting range statements. Aliases
-// and captures of channel handles are rejected by finishChannels.
-func receivesFrom(fn *ir.Func, body ir.Nodes, channel ir.Node) bool {
-	var single func(ir.Node, ir.Node) bool
-	single = func(n, parent ir.Node) bool {
-		if recv, ok := n.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV && recv.X == channel {
-			if len(recv.Init()) == 0 {
-				if statementSlot(parent, recv) != nil {
-					return false
-				}
-				switch as := parent.(type) {
-				case *ir.AssignStmt:
-					if as.Y == recv && ir.IsBlank(as.X) && len(as.Init()) == 0 {
-						return false
-					}
-				case *ir.AssignListStmt:
-					if as.Op() == ir.OSELRECV2 && len(as.Lhs) == 2 && ir.IsBlank(as.Lhs[0]) && ir.IsBlank(as.Lhs[1]) && len(as.Init()) == 0 {
-						return false
-					}
-				}
-			}
-			return true
-		}
-		if optionalReceive(n) != nil {
-			return false
-		}
-		if cc, ok := n.(*ir.CommClause); ok && selectedPair(cc) != nil {
-			// Only the verified communication is optional. Inspect all
-			// following uses, including another receive in this arm.
-			for _, stmt := range cc.Body[1:] {
-				if single(stmt, cc) {
-					return true
-				}
-			}
-			return false
-		}
-		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return single(child, n) })
-	}
-	for _, stmt := range body {
-		if single(stmt, fn) {
-			return true
-		}
-	}
-	return false
 }
 
 // A closed receive and a cancelled goroutine take different exits.
