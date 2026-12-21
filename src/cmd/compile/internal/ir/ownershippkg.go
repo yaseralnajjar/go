@@ -218,6 +218,7 @@ type OwnershipSentinel struct {
 // Each ReadOnly bit certifies a call-duration borrow that is neither
 // written through nor returned.
 type OwnershipSummary struct {
+	Work                          uint32 // scheduling estimate only, never a progress or safety proof
 	FieldOffset                   uint64 // validated byte offset of a returned field in the first parameter
 	Frozen                        bool   // specialized to package-local immutable data
 	FrozenRow                     bool   // private lookup returning a row or nil

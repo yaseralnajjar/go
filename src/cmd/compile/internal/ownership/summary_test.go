@@ -209,6 +209,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, comparisonResult, []byte{0}))
 	f.Add(uint16(0), summaryMagic)
+	f.Add(uint16(1), workMagic+"\x40"+trailer(1, 0, []byte{1}))
 	for flags := byte(0); flags <= errorElements|errorSchedules; flags++ {
 		f.Add(uint16(1), trailer(1, staticErrorResult, []byte{flags, 0}))
 		f.Add(uint16(2), trailer(2, staticErrorResult, []byte{flags | errorCount, 2, 0}))
@@ -306,7 +307,11 @@ func FuzzReadSummary(f *testing.F) {
 			tail = append(binary.AppendUvarint(nil, fact.MinLength), append([]byte{fact.WordOrder}, tail...)...)
 		}
 		tail = appendKeySummary(tail, fact.RetainedKeys)
-		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || trailer(int(count), tag, tail) != data {
+		want := trailer(int(count), tag, tail)
+		if fact.Work != 0 {
+			want = workMagic + string(binary.AppendUvarint(nil, uint64(fact.Work))) + want
+		}
+		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || want != data {
 			t.Fatalf("noncanonical result for %d formals: %v, %v", count, fact, err)
 		}
 	})
@@ -579,4 +584,36 @@ func FuzzStringViewSummary(f *testing.F) {
 			t.Fatalf("kind %d mask %d flags %d: saved=%v, want %v: %v", kind, mask, flags, saved, want, err)
 		}
 	})
+}
+
+func TestWorkEstimate(t *testing.T) {
+	const huge = 1<<63 - 1
+	for _, tc := range []struct{ trips, work, want int64 }{
+		{huge, huge, parallelWork},
+		{0, parallelWork, 0},
+		{1, 0, 1},
+		{1023, 1024, 1023 * 1024},
+		{1024, 1024, parallelWork},
+	} {
+		if got := repeatedWork(tc.trips, tc.work); got != tc.want {
+			t.Errorf("%d trips of %d: got %d want %d", tc.trips, tc.work, got, tc.want)
+		}
+	}
+	// A cost on its own cannot certify a function. A prefix with a
+	// corrupt mask must fail the ordinary validation too.
+	wire := trailer(1, 0, []byte{1})
+	for _, input := range []string{
+		workMagic + "\x00" + wire, workMagic + string(binary.AppendUvarint(nil, parallelWork+1)) + wire,
+		workMagic + "\x80\x00" + wire, workMagic + "\x01", workMagic + "\x01" + trailer(1, 0, []byte{2}),
+	} {
+		if fact, err := readSummary(strings.NewReader(input), 1); fact != nil || err == nil {
+			t.Errorf("accepted invalid work summary %x: %v, %v", input, fact, err)
+		}
+	}
+	pkg := ir.NewPackage(true)
+	fn := new(ir.Func)
+	workEstimates{fn: parallelWork}.publish(pkg)
+	if _, ok := pkg.OwnershipSummaries[fn]; ok {
+		t.Fatal("work estimate created a borrow summary")
+	}
 }

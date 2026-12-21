@@ -735,3 +735,56 @@ func TestParallelNotifications(t *testing.T) {
 		})
 	}
 }
+
+// The innermost operation crosses two package boundaries. Neither loop
+// reaches the dispatch threshold on its own. Check the actual threads
+// that executed the workers and retry with no helper threads available.
+func TestParallelImportedWork(t *testing.T) {
+	requireWorkerTrace(t)
+	for _, tc := range []struct {
+		name           string
+		trips, helpers int
+	}{
+		{"below", 1023, 0},
+		{"threshold", 1024, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func sum(n int)int {for j:=range 1024{n+=j};return n}
+func Sum(n int)int{return sum(n)}`)
+			write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+func Add(n int)int{return leaf.Sum(n)}`)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+import "example.org/check/mid"
+const trips=%d
+func work(out chan<- int,n int){
+ for range trips {n=mid.Add(n)}
+ println("worker")
+ out<-n
+}
+func main(){
+ out:=make(chan int)
+ for i:=range 4 {go work(out,i)}
+ sum:=0
+ for range 4{v:=<-out;sum+=v}
+ if sum==4*trips*(1024*1023/2)+6{println("pass")}
+}`, tc.trips))
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				app := filepath.Join(dir, "app")
+				if got := traceWorkerBatch(t, app, "", 4); got != tc.helpers {
+					t.Fatalf("%v: got %d helper jobs, want %d", flags, got, tc.helpers)
+				}
+				if tc.helpers != 0 {
+					if got := traceWorkerBatch(t, app, "clone:error=EAGAIN:when=1+", 4); got != 0 {
+						t.Fatalf("%v: got %d helper jobs after failed clone", flags, got)
+					}
+				}
+			}
+		})
+	}
+}

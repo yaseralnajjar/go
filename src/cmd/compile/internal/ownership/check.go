@@ -697,6 +697,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	base.Ctxt.Ownership = base.Errors() == 0
 	if base.Ctxt.Ownership {
 		recordSummaries(pkg, checked, writes)
+		phases.work.publish(pkg)
 		recordKeyEffects(pkg, checked, effects.keyStores)
 		for _, fn := range checked {
 			checkLocalKeys(fn, pkg.OwnershipMaps[fn], effects.keyMoves)

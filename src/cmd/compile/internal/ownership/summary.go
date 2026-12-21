@@ -20,6 +20,7 @@ import (
 
 const (
 	summaryMagic          = "GoOB"
+	workMagic             = "GoOW" // optional scheduling estimate before an ordinary summary
 	freshResult           = 1
 	fixedSliceResult      = 2
 	viewResult            = 3
@@ -258,9 +259,13 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: private pointer relay %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
+	var header [2 * binary.MaxVarintLen64]byte
+	if fact.Work != 0 {
+		w.WriteString(workMagic)
+		w.Write(binary.AppendUvarint(header[:0], uint64(fact.Work)))
+	}
 	w.WriteString(summaryMagic)
 	w.WriteByte(objabi.OwnershipVersion)
-	var header [2 * binary.MaxVarintLen64]byte
 	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
 	if fact.ErrorResult {
 		if fact.Result != 0 || fact.Unwinds || fact.MinLength != 0 || !checkedErrorSignature(fn.Type()) || !validCountParam(fn.Type(), fact.CountParam, 3) {
@@ -516,7 +521,21 @@ func errorEffects(fact ir.OwnershipSummary) byte {
 
 func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	var magic [len(summaryMagic)]byte
-	if _, err := io.ReadFull(r, magic[:]); err != nil || string(magic[:]) != summaryMagic {
+	if _, err := io.ReadFull(r, magic[:]); err != nil {
+		return nil, nil
+	}
+	var work uint64
+	if string(magic[:]) == workMagic {
+		n, ok := summaryUint(r)
+		if !ok || n == 0 || n > parallelWork {
+			return nil, errors.New("invalid work estimate")
+		}
+		work = n
+		if _, err := io.ReadFull(r, magic[:]); err != nil {
+			return nil, err
+		}
+	}
+	if string(magic[:]) != summaryMagic {
 		return nil, nil
 	}
 	version, err := r.ReadByte()
@@ -534,7 +553,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if !ok || result >= firstParamResult && result-firstParamResult >= count {
 		return nil, errors.New("invalid result ordinal")
 	}
-	fact := ir.OwnershipSummary{Result: result}
+	fact := ir.OwnershipSummary{Result: result, Work: uint32(work)}
 	if result == fieldResult {
 		offset, ok := summaryUint(r)
 		if !ok || count != 1 || offset >= maxOwnedBytes {
