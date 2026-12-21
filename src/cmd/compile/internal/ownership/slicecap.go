@@ -466,7 +466,11 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 	}
 	for _, stmt := range fn.Body {
 		if observes(stmt, nil) {
-			return false
+			// A projection may carry spare capacity back into this body.
+			// When no header can leave in a result, checking every slice
+			// use, including uses of those projections, also suffices.
+			checked.memo[p] = scalarResults(fn.Type()) && checked.lengths.visibleOnly(fn, checked, typecheck.Target)
+			return checked.memo[p]
 		}
 	}
 	checked.memo[p] = windows.valid(fn, p)

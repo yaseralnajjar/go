@@ -607,6 +607,7 @@ func TestViewCapacityReject(t *testing.T) {
 		{"second", "_,b,_:=leaf.Parts(s);println(cap(b))"},
 		{"nested", "v:=leaf.Tail(s);w:=leaf.Tail(v);println(cap(w))"},
 		{"observed by callee", "v:=leaf.Test(s);println(len(v))"},
+		{"observed projection", "println(leaf.Space(s))"},
 		{"other input", "v:=leaf.Pick(s,t);println(len(v))"},
 		{"local", "v:=local(s);println(cap(v))"},
 		{"spare", "v:=leaf.Head(s);println(len(v))"},
@@ -618,6 +619,7 @@ func Tail(s []byte)[]byte{if len(s)>0{return s[1:]};return s}
 func Parts(s []byte)([]byte,[]byte,bool){if len(s)>0{return s[:1],s[1:],true};return s,s,false}
 func Test(s []byte)[]byte{if cap(s)>len(s){return nil};return s}
 func Pick(t,s []byte)[]byte{if cap(t)>len(t){return nil};return s}
+func Space(s []byte)int{v:=Tail(s);return cap(v)}
 func Head(s []byte)[]byte{return s[:2]}`)
 			write(t, dir, "main.go", `package main
 import "example.org/check/leaf"

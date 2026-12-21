@@ -59,6 +59,26 @@ func byteViewComparison(cmp *ir.BinaryExpr) bool {
 		cmp.X.Type().IsString() && cmp.Y.Type().IsString()
 }
 
+// A string switch compares its tag before entering any case body.
+// Match walk's constant-case optimization and also rule out hidden
+// initializers, which could change the bytes during dispatch.
+func byteViewSwitch(sw *ir.SwitchStmt, conv *ir.ConvExpr) bool {
+	if sw.Tag != conv || conv.Op() != ir.OBYTES2STR || len(conv.Init()) != 0 || len(sw.Compiled) != 0 {
+		return false
+	}
+	for _, clause := range sw.Cases {
+		if clause.Var != nil || len(clause.Init()) != 0 || len(clause.RTypes) != 0 {
+			return false
+		}
+		for _, v := range clause.List {
+			if v.Op() != ir.OLITERAL || !v.Type().IsString() || len(v.Init()) != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func byteViewSource(conv *ir.ConvExpr) (ir.OwnershipByteView, bool) {
 	v := ir.OwnershipByteView{Conv: conv, Source: conv.X}
 	x := conv.X
@@ -122,6 +142,8 @@ func validByteView(fn *ir.Func, v ir.OwnershipByteView, summary ir.OwnershipSumm
 		}
 		sig := v.Target.Type()
 		return sig.Recv() == nil && sig.NumParams() == len(n.Args) && types.Identical(sig.Param(v.Index).Type, v.Conv.Type())
+	case *ir.SwitchStmt:
+		return v.Target == nil && v.Index == 0 && byteViewSwitch(n, v.Conv)
 	case *ir.BinaryExpr:
 		return v.Target == nil && byteViewComparison(n) &&
 			(v.Index == 0 && n.X == v.Conv || v.Index == 1 && n.Y == v.Conv)
@@ -131,7 +153,7 @@ func validByteView(fn *ir.Func, v ir.OwnershipByteView, summary ir.OwnershipSumm
 
 // Recheck the final projections just before order splits slices into
 // reusable temporaries. Each conversion must have exactly one use,
-// in the original call or comparison. Check the other
+// in the original call, comparison or switch. Check the other
 // operands only once per call, even for long argument lists.
 func verifyByteViews(fn *ir.Func, views []ir.OwnershipByteView, summaries map[*ir.Func]ir.OwnershipSummary) *ir.ConvExpr {
 	uses := make(map[ir.Node]int)

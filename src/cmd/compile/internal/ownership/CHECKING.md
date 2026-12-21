@@ -29,6 +29,10 @@ The [meter example](testdata/bench/meters/main.go) sends eight-byte readings thr
 
 ## Switches and labeled exits
 
+A [string switch](switch.go) can read a local string snapshot or use a temporary view of a byte slice. The latter requires constant cases without side effects. The [byte-view verifier](byteview.go) checks the exact source, tag and case expressions again before lowering. The loan ends before the case body starts, so that body can change the bytes.
+
+A direct match on an unchanged string or byte slice establishes the shortest byte length among the matching literals. Neither a default case nor a case reached through fallthrough can use that fact. [Tests](byteview_test.go) include malformed UTF-8, snapshot mutation and cases of different lengths.
+
 A [fallthrough](switch.go) runs the outgoing case's cleanup before entering the following body. Go skips the next case's test on this path. The checker considers both direct entry and fallthrough, retaining an owner only if both paths have it and preserving loans from either path. The [liveness analysis](flow.go) follows the same edges.
 
 For [labeled exits](branch_test.go) the destination determines which scopes end. A continue to an enclosing loop drops the owners created in the current iteration and keeps the loop initializer alive. A break can also end that initializer's lifetime. The [independent check](fixedaudit.go) reconstructs the target stack and verifies live allocations at each exit. The [control flow workload](testdata/bench/jumpframe/main.go) combines a switch, a labeled break, a labeled continue and imported counters. Arbitrary jumps remain unsupported.

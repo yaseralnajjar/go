@@ -122,3 +122,77 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestByteSwitch(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func tag(p []byte)int{
+ switch string(p) {
+ case "": return 0
+ case "x","y": p[0]='z';return 1
+ case "abc":return 2
+ case "a\xffb":return 3
+ default:return 4
+ }
+}
+func window(p []byte)int{
+ if len(p)<3{return -1}
+ switch string(p[1:3]){
+ case "bc":return 2
+ }
+ return 0
+}
+func snapshot(p []byte)bool{
+ s:=string(p)
+ if len(p)>0{p[0]='x'}
+ switch s{
+ case "abc":
+  switch "abc"{case s:return true}
+ }
+ return false
+}
+func main(){
+ p:=make([]byte,3);copy(p,"abc")
+ if tag(p)!=2||tag(p[:0])!=0||window(p)!=2||!snapshot(p){return}
+ if tag(p[:1])!=1||p[0]!='z'{return}
+ copy(p,"a\xffb")
+ if tag(p)==3{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestByteSwitchReject(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func mutate(p []byte)string{if len(p)>0{p[0]='y'};return "x"}
+func match(p []byte)bool{switch string(p){case mutate(p):return true};return false}
+func main(){p:=make([]byte,1);p[0]='x';println(match(p))}`)
+	rejectProfiles(t, dir)
+}
+
+func TestSwitchLength(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func code(s string)byte{
+ switch s {case "π","word":return s[1];case "X":return s[0]}
+ return 0
+}
+func main(){if code("π")==0x80&&code("word")=='o'&&code("X")=='X'&&code("")==0{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestSwitchLengthReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"fallthrough", `switch string(p){case "":fallthrough;case "abc":return p[2]}`},
+		{"shorter", `switch string(p){case "abc","a":return p[2]}`},
+		{"default", `switch string(p){case "abc":return p[2];default:return p[0]}`},
+		{"after", `switch string(p){case "abc":return p[2]};return p[1]`},
+		{"replacement", `switch string(p){case "abc":p=p[:0];return p[0]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc code(p []byte)byte{"+tc.body+";return 0}\nfunc main(){p:=make([]byte,0);println(code(p))}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

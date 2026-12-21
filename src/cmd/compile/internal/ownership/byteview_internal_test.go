@@ -187,3 +187,46 @@ func TestAppendOperand(t *testing.T) {
 		})
 	}
 }
+
+func TestByteSwitchProof(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("view.switch", "test")
+	str := types.Types[types.TSTRING]
+	for _, which := range []string{"valid", "new tag", "call", "init", "duplicate", "different base", "already compiled"} {
+		t.Run(which, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("dispatch"), types.NewSignature(nil, nil, nil))
+			p := ir.NewNameAt(pos, pkg.Lookup("p"), types.NewSlice(types.Types[types.TUINT8]))
+			p.Class, p.Curfn = ir.PAUTO, fn
+			conv := ir.NewConvExpr(pos, ir.OBYTES2STR, str, p)
+			lit := ir.NewString(pos, "a")
+			cc := ir.NewCaseStmt(pos, ir.Nodes{lit}, nil)
+			sw := ir.NewSwitchStmt(pos, conv, []*ir.CaseClause{cc})
+			fn.Body = ir.Nodes{sw}
+			v, ok := byteViewSource(conv)
+			if !ok {
+				t.Fatal("bad conversion")
+			}
+			v.Use = sw
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+			call.SetType(str)
+			switch which {
+			case "new tag":
+				sw.Tag = lit
+			case "call":
+				cc.List[0] = call
+			case "init":
+				conv.PtrInit().Append(call)
+			case "duplicate":
+				cc.Body = ir.Nodes{conv}
+			case "different base":
+				conv.X = ir.NewNameAt(pos, pkg.Lookup("q"), p.Type())
+			case "already compiled":
+				sw.Compiled = ir.Nodes{call}
+			}
+			if got := verifyByteViews(fn, []ir.OwnershipByteView{v}, nil); (got == nil) != (which == "valid") {
+				t.Fatalf("bad conversion = %v", got)
+			}
+		})
+	}
+}

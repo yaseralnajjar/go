@@ -16,10 +16,10 @@ import (
 	"time"
 )
 
-func streamProgram(t *testing.T) string {
+func streamProgram(t *testing.T, name string) string {
 	t.Helper()
 	dir := setup(t)
-	src, err := os.ReadFile("testdata/streamwc/main.go")
+	src, err := os.ReadFile(filepath.Join("testdata", name, "main.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func streamProgram(t *testing.T) string {
 // a worker draining pointer messages. A word can span any number of
 // short reads, including a run longer than the channel's whole buffer.
 func TestStreamWC(t *testing.T) {
-	dir := streamProgram(t)
+	dir := streamProgram(t, "streamwc")
 	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("%v: %v %s", flags, err, out)
@@ -54,14 +54,24 @@ func TestStreamWC(t *testing.T) {
 	}
 }
 
+const streamBlocks = 128
+
+func TestStreamWCRelease(t *testing.T) {
+	checkStreamRelease(t, "streamwc", fmt.Sprintf("0 1 %d\n", streamBlocks*4096))
+}
+
+func TestLogstatRelease(t *testing.T) {
+	checkStreamRelease(t, "logstat", "0 0 1\n")
+}
+
 // A full block crosses the channel exactly once. The final empty
 // block belongs to the reader. An input error cancels the waiting
 // worker and leaves that same unsent block with the reader.
-func TestStreamWCRelease(t *testing.T) {
-	dir := streamProgram(t)
-	const blocks = 128
+func checkStreamRelease(t *testing.T, name, want string) {
+	t.Helper()
+	dir := streamProgram(t, name)
 	input := filepath.Join(dir, "input")
-	if err := os.WriteFile(input, bytes.Repeat([]byte{'x'}, blocks*4096), 0600); err != nil {
+	if err := os.WriteFile(input, bytes.Repeat([]byte{'x'}, streamBlocks*4096), 0600); err != nil {
 		t.Fatal(err)
 	}
 	overlay := ledgerOverlay(t)
@@ -73,8 +83,8 @@ func TestStreamWCRelease(t *testing.T) {
 			path, output string
 			full         int
 		}{
-			{input, fmt.Sprintf("0 1 %d\n", blocks*4096), blocks},
-			{dir, "streamwc: read failed\n", 0},
+			{input, want, streamBlocks},
+			{dir, name + ": read failed\n", 0},
 		} {
 			file, err := os.Open(tc.path)
 			if err != nil {
@@ -566,6 +576,41 @@ func TestMandelbrot(t *testing.T) {
 		checkLoopPoll(t, dir, false)
 		if !bytes.Equal(out, want) {
 			t.Fatalf("%v: pixel data differs from ordinary Go", flags)
+		}
+	}
+}
+
+func TestLogstat(t *testing.T) {
+	dir := streamProgram(t, "logstat")
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, data := range []string{
+			"", "\n\r\n\t\v \n", "ERROR\tbad\r\nWARN\nERR\n ERROR\xff\nWARN",
+			"\u3000ERROR\u00a0record\nWARN\u0085a\n\xff message\n\x00\n",
+			strings.Repeat(" ", 4095) + "\u3000WARN x\n" + strings.Repeat(" ", 65531) + "ERROR",
+			strings.Repeat("WARN\tdata\nINFO\nERROR\n\n", 4097),
+		} {
+			var nerr, nwarn, other int
+			for line := range strings.SplitSeq(data, "\n") {
+				if fields := strings.Fields(line); len(fields) > 0 {
+					switch fields[0] {
+					case "ERROR":
+						nerr++
+					case "WARN":
+						nwarn++
+					default:
+						other++
+					}
+				}
+			}
+			want := fmt.Sprintf("%d %d %d\n", nerr, nwarn, other)
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = strings.NewReader(data)
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+				t.Fatalf("%v %d bytes: got %q, %v, want %q", flags, len(data), out, err, want)
+			}
 		}
 	}
 }

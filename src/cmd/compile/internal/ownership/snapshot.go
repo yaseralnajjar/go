@@ -312,6 +312,10 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 			return directTarget(dst) != nil && !dst.GoDefer && slices.Contains(dst.Args, ir.Node(n))
 		}
 		return false
+	case *ir.SwitchStmt:
+		return n.Tag == x
+	case *ir.CaseClause:
+		return slices.Contains(n.List, ir.Node(x))
 	case *ir.RangeStmt:
 		// The iterator borrows the bytes until the loop exits. A rune
 		// or a byte offset cannot carry that borrow out of the loop.

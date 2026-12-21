@@ -334,7 +334,7 @@ type OwnershipByteString struct {
 
 // OwnershipByteView records one immediate use and its original operand.
 type OwnershipByteView struct {
-	Use            Node // *CallExpr or *BinaryExpr
+	Use            Node // *CallExpr, *BinaryExpr or *SwitchStmt
 	Target         *Func
 	Index          int
 	Conv           *ConvExpr

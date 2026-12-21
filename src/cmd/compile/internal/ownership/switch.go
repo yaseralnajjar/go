@@ -31,12 +31,46 @@ func switchBody(cases []*ir.CaseClause, i int) (ir.Nodes, *ir.BranchStmt) {
 	return body, nil
 }
 
+// A matching string case gives a byte length for its tag. The same
+// length holds for the source of a direct byte-to-string conversion.
+// A slice projection or a reassigned header needs a different proof.
+func switchHeader(fn *ir.Func, tag ir.Node) *ir.Name {
+	if tag == nil || !tag.Type().IsString() {
+		return nil
+	}
+	if conv, ok := tag.(*ir.ConvExpr); ok && conv.Op() == ir.OBYTES2STR {
+		tag = conv.X
+	}
+	x, ok := tag.(*ir.Name)
+	if !ok || x.Curfn != fn || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.IsClosureVar() || x.Addrtaken() || ir.Reassigned(x) {
+		return nil
+	}
+	return x
+}
+
+// Every expression on a multi-value case can select the same body.
+func caseLength(list ir.Nodes) int64 {
+	var length int64
+	for i, v := range list {
+		if v.Op() != ir.OLITERAL || !v.Type().IsString() || len(v.Init()) != 0 {
+			return 0
+		}
+		n := int64(len(ir.StringVal(v)))
+		if i == 0 || n < length {
+			length = n
+		}
+	}
+	return length
+}
+
 func (c *checker) switchStmt(n *ir.SwitchStmt) {
 	if len(n.Compiled) != 0 || n.Tag != nil && n.Tag.Op() == ir.OTYPESW {
 		reject(n, "expected a scalar switch")
 		return
 	}
-	if n.Tag != nil {
+	if conv, ok := n.Tag.(*ir.ConvExpr); ok && byteViewSwitch(n, conv) {
+		c.byteView(n, 0, conv)
+	} else if n.Tag != nil {
 		c.value(n.Tag)
 	}
 	// Keep the original IR so walk preserves evaluation order, short
@@ -58,15 +92,22 @@ func (c *checker) switchStmt(n *ir.SwitchStmt) {
 	if !hasDefault {
 		s.exit.join(c.ownerState, s.depth)
 	}
+	header := switchHeader(c.fn, n.Tag)
 	entry := c.ownerState
 	var incoming ownerState
 	for i, clause := range n.Cases {
 		c.ownerState = entry.clone()
 		// Direct dispatch and fallthrough both enter this body.
+		mark := c.markBounds()
+		// A fallthrough reaches the body without comparing the tag.
+		if header != nil && incoming.live == nil {
+			c.scopedLength(header, caseLength(clause.List))
+		}
 		c.ownerState.join(incoming, c.depth)
 		incoming = ownerState{}
 		body, branch := switchBody(n.Cases, i)
 		clause.Body = c.block(body)
+		c.restoreBounds(mark)
 		if branch == nil {
 			s.exit.join(c.ownerState, s.depth)
 			continue
