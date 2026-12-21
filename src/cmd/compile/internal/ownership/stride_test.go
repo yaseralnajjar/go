@@ -47,7 +47,7 @@ func TestStrideWriterReject(t *testing.T) {
 		{"short", `a:=make([]int,5,8);leaf.Expand(a,[]int{1,2})`},
 		{"aliased", `a:=make([]int,8);leaf.Expand(a,a[:2])`},
 		{"changed", `a:=make([]int,3);b:=[]int{1};b=append(b,2);leaf.Expand(a,b)`},
-		{"indirect", `a:=make([]int,6);f:=leaf.Expand;f(a,[]int{3})`},
+		{"indirect", `a:=make([]int,6);f:=leaf.Expand;fp:=&f;(*fp)(a,[]int{3})`},
 		{"deferred", `a:=make([]int,3);defer leaf.Expand(a,[]int{1})`},
 		{"resliced", `a:=make([]int,6);a=a[:5];leaf.Expand(a,[]int{1,2})`},
 		{"loop", `a:=make([]int,3);b:=[]int{1};for range 2{leaf.Expand(a,b);b=append(b,2)}`},

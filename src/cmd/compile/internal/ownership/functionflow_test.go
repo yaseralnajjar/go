@@ -1,0 +1,128 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import "testing"
+
+func TestFunctionFlow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"copy before write", "f:=inc;g:=f;f=dec;return g(20)+f(22)"},
+		{"same target", "var f func(int)int;if n>0{f=inc}else{g:=inc;f=g};return f(41)"},
+		{"different calls", "f:=inc;if n>0{f=dec;return f(43)};return f(41)"},
+		{"loop header", "f:=inc;g:=inc;v:=40;for range 2{v=f(v);f,g=g,f};return v"},
+		{"loop reset", "f:=dec;v:=40;for range 2{f=inc;v=f(v);f=dec};return v"},
+		{"swap", "f,g:=inc,dec;f,g=g,f;return f(23)+g(19)"},
+		{"callback", "f:=inc;return twice(f,40)"},
+		{"shadow", "f:=inc;if n>0{f:=dec;return f(43)};return f(41)"},
+		{"borrowed result", "f:=tail;p:=make([]byte,131073);p[1]=42;q:=f(p);return int(q[0])"},
+		{"owned result", "f:=fresh;p:=f(42);return *p"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func inc(n int)int{return n+1}
+func dec(n int)int{return n-1}
+func twice(f func(int)int,n int)int{return f(f(n))}
+func tail(s []byte)[]byte{if len(s)>0{return s[1:]};return s}
+func fresh(n int)*int{p:=new(int);*p=n;return p}
+func run(n int)int{`+tc.body+`}
+func main(){if run(-1)==42&&run(1)==42{println("ok")}}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRejectFunctionFlow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"branch", "f:=inc;if n>0{f=dec};return f(41)"},
+		{"nil", "var f func(int)int;if n>0{f=inc};return f(41)"},
+		{"zero trips", "var f func(int)int;for range n{f=inc};return f(41)"},
+		{"backedge", "f:=inc;v:=40;for range 2{v=f(v);f=dec};return v"},
+		{"swap backedge", "f,g:=inc,dec;v:=40;for range 2{v=f(v);f,g=g,f};return v"},
+		{"captured", "f:=inc;g:=func(){f=dec};g();return f(41)"},
+		{"address", "f:=inc;p:=&f;*p=dec;return f(41)"},
+		{"call effect", "f:=inc;f=other();return f(41)"},
+		{"break", "f:=inc;for range 2{if n>0{f=nil;break}};return f(41)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func inc(n int)int{return n+1}
+func dec(n int)int{return n-1}
+func other()func(int)int{println("effect");return dec}
+func run(n int)int{`+tc.body+`}
+func main(){println(run(1))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// Resolve before specialization, unwind planning and worker analysis so
+// each direct call still has to satisfy the original target's contract.
+func TestFunctionFlowEffects(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"worker transfer", `func work(p *int, out chan<- *int){*p+=2;out<-p}
+func main(){
+	out:=make(chan *int)
+	p:=new(40)
+	send:=work
+	go send(p,out)
+	q:=<-out
+	if *q==42{println("ok")}
+}`},
+		{"recursive unwind", `func walk(n int){if n==0{panic(1)};walk(n-1)}
+func main(){
+	defer func(){if recover()!=nil{println("ok")}}()
+	f:=walk
+	g:=f
+	g(512)
+	println("bad")
+}`},
+		{"imported reader", `import "io"
+type reader int
+func(reader)Read(p []byte)(int,error){return copy(p,"abc"),nil}
+func main(){
+	read:=io.ReadFull
+	b:=make([]byte,5)
+	n,err:=read(reader(0),b)
+	if n==5&&err==nil&&b[3]=='a'&&b[4]=='b'{println("ok")}
+}`},
+		{"generic callback", `import "slices"
+func cmp(a,b int)int{return a-b}
+func main(){a:=[]int{12,42,16};f:=cmp;f=cmp;if slices.MaxFunc(a,f)==42{println("ok")}}`},
+		{"imported callback", `import "example.org/check/leaf"
+func main(){f:=leaf.Inc;apply:=leaf.Apply;g:=f;if apply(g,41)==42{println("ok")}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func inc(x int)int{return x+1}
+var Inc=inc
+func Apply(f func(int)int,x int)int{return f(x)}`)
+			write(t, dir, "main.go", "package main\n"+tc.source)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRejectFunctionFlowEffects(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"overlap", `func pair(a,b []byte){if len(a)>0&&len(b)>0{a[0]=1;b[0]=2}}
+func choose(a,b []byte)[]byte{return b}
+func main(){a:=make([]byte,1);b:=make([]byte,1);f:=choose;v:=f(a,b);pair(v,b)}`},
+		{"worker use after transfer", `func work(p *int,out chan<- *int){*p+=2;out<-p}
+func main(){out:=make(chan *int);p:=new(40);send:=work;go send(p,out);println(*p);q:=<-out;println(*q)}`},
+		{"invalid read count", `import "io"
+type reader int
+func(reader)Read(p []byte)(int,error){return -1,nil}
+func main(){read:=io.ReadFull;p:=make([]byte,3);read(reader(1),p)}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.source)
+			rejectProfiles(t, dir)
+		})
+	}
+}

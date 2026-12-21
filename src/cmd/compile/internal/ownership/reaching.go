@@ -1,0 +1,364 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"sort"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
+
+// A use reads a value before the surrounding assignment commits.
+// Each analysis records its own evaluation sites on the same graph.
+type valueFlow struct {
+	points    map[*ir.IndexExpr]*flowPoint
+	endpoints map[*ir.SliceExpr]*flowPoint
+	blocked   map[*ir.Name]bool
+	counts    *countSites
+	functions *functionSites
+}
+
+// A shared node needs a proof at every occurrence. Drop it from the
+// candidates when a second occurrence prevents a unique evaluation point.
+func recordValuePoint[T comparable](points map[T]*flowPoint, n T, p *flowPoint) {
+	if prev, ok := points[n]; ok {
+		if prev != nil {
+			delete(points, n)
+		} else {
+			points[n] = p
+		}
+	}
+}
+
+func (f *valueFlow) record(n ir.Node, p *flowPoint, stmt ir.Node) {
+	if call, ok := n.(*ir.CallExpr); ok && f.functions != nil {
+		recordValuePoint(f.functions.points, call, p)
+	}
+	if f.counts != nil {
+		recordValuePoint(f.counts.points, n, p)
+	}
+	switch v := n.(type) {
+	case *ir.IndexExpr:
+		recordValuePoint(f.points, v, p)
+	case *ir.SliceExpr:
+		recordValuePoint(f.endpoints, v, p)
+	case *ir.ClosureExpr:
+		for _, x := range v.Func.ClosureVars {
+			f.blocked[x.Canonical()] = true
+		}
+	case *ir.AssignStmt, *ir.AssignListStmt, *ir.AssignOpStmt:
+		if n != stmt {
+			// A receive in a select clause, for example, writes on just one
+			// outgoing edge. It has no independent assignment point here.
+			f.blockWrites(n)
+		}
+	}
+}
+
+func (f *valueFlow) blockWrites(n ir.Node) {
+	directWrites(n, func(x *ir.Name) { f.blocked[x] = true })
+}
+
+func boundLocalIndices(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, endpoints map[*ir.SliceExpr]*flowPoint) {
+	values := valueFlow{points: points, endpoints: endpoints}
+	values.analyze(fn)
+}
+
+func (values *valueFlow) analyze(fn *ir.Func) {
+	g := newForwardGraph()
+	f := g.forward
+	values.blocked = make(map[*ir.Name]bool)
+	f.values = values
+	entry := g.list(fn.Body, nil, flowTargets{})
+	if !g.valid || entry == nil {
+		return
+	}
+	// An initializer inside an operand may run after an earlier operand
+	// has read the same local. Do not assume it runs before every read.
+	for _, lists := range f.initializers {
+		for _, init := range lists {
+			ir.VisitList(init.body, values.blockWrites)
+		}
+	}
+	r := &reachingValues{fn: fn, flow: f, entry: entry, blocked: values.blocked, proofs: make(map[valueNeed]*valueProof)}
+	switch {
+	case values.functions != nil:
+		values.functions.resolve(r)
+	case values.counts != nil:
+		values.counts.resolve(r)
+	default:
+		values.proveIndices(r)
+	}
+}
+
+// A straight-line block has only one way in. Between writes to x,
+// all reads of x can ask the same question at the start of the
+// block or just after the last write. This avoids a proof for
+// every intervening statement for each distinct name.
+type writeBlock struct {
+	start  *flowPoint
+	writes map[*ir.Name][]*flowPoint
+}
+
+type writePosition struct {
+	*writeBlock
+	order int
+}
+
+type writePositions map[*flowPoint]writePosition
+
+func (flow *forwardFlow) indexPositions(entry *flowPoint) writePositions {
+	return flow.writePositions(entry, func(x *ir.Name) bool {
+		return x.Type() != nil && x.Type().IsInteger()
+	})
+}
+
+func (flow *forwardFlow) writePositions(entry *flowPoint, track func(*ir.Name) bool) writePositions {
+	at := make(writePositions)
+	block := func(p *flowPoint) {
+		if at[p].writeBlock != nil {
+			return
+		}
+		b := &writeBlock{start: p}
+		for i := 0; ; i++ {
+			at[p] = writePosition{b, i}
+			next := flow.next[p]
+			if len(next) != 1 || len(next[0].pred) != 1 || next[0] == entry {
+				return
+			}
+			directWrites(flow.stmt[p], func(x *ir.Name) {
+				if !track(x) {
+					return
+				}
+				if b.writes == nil {
+					b.writes = make(map[*ir.Name][]*flowPoint)
+				}
+				b.writes[x] = append(b.writes[x], next[0])
+			})
+			p = next[0]
+		}
+	}
+	block(entry)
+	for _, next := range flow.next {
+		for _, p := range next {
+			if len(next) > 1 || len(p.pred) > 1 {
+				block(p)
+			}
+		}
+	}
+	return at
+}
+
+// Find the point immediately after the last write to x or any of its
+// backing owners strictly before p.
+// Questions at the write itself must see the old value.
+func (at writePositions) before(p *flowPoint, x *ir.Name, owners ...*ir.Name) *flowPoint {
+	loc, ok := at[p]
+	if !ok {
+		// An unreachable segment need not have a block entry.
+		return p
+	}
+	start := loc.start
+	consider := func(x *ir.Name) {
+		writes := loc.writes[x]
+		i := sort.Search(len(writes), func(i int) bool { return at[writes[i]].order > loc.order })
+		if i > 0 && at[writes[i-1]].order > at[start].order {
+			start = writes[i-1]
+		}
+	}
+	consider(x)
+	for _, owner := range owners {
+		consider(owner)
+	}
+	return start
+}
+
+// Array indices need only be in [0, length). A slice endpoint can
+// affect the resulting view, so replacing it requires an exact value.
+// A count keeps its runtime value. Prove it is at most len(header),
+// optionally excluding negative values on failure. A function operand
+// requires the same declaration on every incoming path.
+type valueGoal struct {
+	length      int64
+	literal     *ir.BasicLit
+	header      *ir.Name
+	nonnegative bool
+	target      *ir.Name
+}
+
+type valueNeed struct {
+	before *flowPoint
+	x      *ir.Name
+	goal   valueGoal
+}
+
+type valueProof struct {
+	users  []*valueProof
+	failed bool
+}
+
+type reachingValues struct {
+	fn        *ir.Func
+	flow      *forwardFlow
+	entry     *flowPoint
+	blocked   map[*ir.Name]bool
+	positions writePositions
+	proofs    map[valueNeed]*valueProof
+	work      []valueNeed
+}
+
+// A straight-line block can skip the intervening statements. The
+// index must include writes to the backing header as well as x.
+func (r *reachingValues) need(p *flowPoint, x *ir.Name, goal valueGoal) valueNeed {
+	if p != r.entry && len(p.pred) == 1 && !writesIndex(r.flow.stmt[p.pred[0]], x, goal.header) {
+		if r.positions == nil {
+			r.positions = r.flow.indexPositions(r.entry)
+		}
+		p = r.positions.before(p, x, goal.header)
+	}
+	return valueNeed{p, x, goal}
+}
+
+func (r *reachingValues) require(q valueNeed) *valueProof {
+	if proof := r.proofs[q]; proof != nil {
+		return proof
+	}
+	proof := new(valueProof)
+	r.proofs[q] = proof
+	r.work = append(r.work, q)
+	return proof
+}
+
+// Walk backwards only as far as the reaching assignments. A copy needs
+// the incoming value of its source. A loop can carry a requirement
+// around a cycle, but every path into it must establish the bound.
+// Propagate failures to all dependent uses before marking any access.
+func (r *reachingValues) solve() {
+	var failed []*valueProof
+	fail := func(proof *valueProof) {
+		if !proof.failed {
+			proof.failed = true
+			failed = append(failed, proof)
+		}
+	}
+	for len(r.work) > 0 {
+		q := r.work[len(r.work)-1]
+		r.work = r.work[:len(r.work)-1]
+		proof := r.proofs[q]
+		p, x := q.before, q.x
+		if p == r.entry || len(p.pred) == 0 || x.Curfn != r.fn || x.Class != ir.PAUTO ||
+			x.IsClosureVar() || x.Addrtaken() || x.AutoTemp() || r.blocked[x] {
+			fail(proof)
+			continue
+		}
+		for _, prev := range p.pred {
+			source, ok := q.goal.source(r.flow.stmt[prev], x)
+			if !ok {
+				fail(proof)
+				break
+			}
+			if source != nil {
+				parent := r.require(r.need(prev, source, q.goal))
+				parent.users = append(parent.users, proof)
+			}
+		}
+	}
+	for len(failed) != 0 {
+		proof := failed[len(failed)-1]
+		failed = failed[:len(failed)-1]
+		for _, user := range proof.users {
+			fail(user)
+		}
+	}
+}
+
+// Return the name whose incoming value suffices for x after n.
+// A nil name with ok means the assignment establishes the fact itself.
+func (g valueGoal) source(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+	if g.header != nil && writesIndex(n, g.header, nil) {
+		return nil, false
+	}
+	if !writesIndex(n, x, nil) {
+		return x, true
+	}
+	if g.header != nil {
+		buf, all := assignedCount(n, x)
+		if buf != nil {
+			return nil, buf == g.header && (all || !g.nonnegative)
+		}
+		name := copiedName(n, x)
+		return name, name != nil
+	}
+	if g.target != nil {
+		y := copiedName(n, x)
+		if y == nil || y.Class == ir.PFUNC {
+			return nil, y == g.target
+		}
+		return y, true
+	}
+	return g.indexSource(n, x)
+}
+
+func assignmentValue(n ir.Node, x *ir.Name) ir.Node {
+	switch a := n.(type) {
+	case *ir.AssignStmt:
+		return a.Y
+	case *ir.AssignListStmt:
+		if a.Op() == ir.OAS2 && len(a.Lhs) == len(a.Rhs) {
+			// The last assignment wins. All RHS values are evaluated before
+			// any store, so a swap must use the incoming values.
+			for i := len(a.Lhs) - 1; i >= 0; i-- {
+				if a.Lhs[i] == x {
+					return a.Rhs[i]
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func copiedName(stmt ir.Node, x *ir.Name) *ir.Name {
+	y, _ := assignmentValue(stmt, x).(*ir.Name)
+	if y == nil || !types.Identical(y.Type(), x.Type()) {
+		return nil
+	}
+	return y
+}
+
+// Follow a single acyclic path to nominate an origin. The solver must
+// still prove that candidate on all incoming paths, including backedges.
+func (flow *forwardFlow) predecessorTree(entry *flowPoint) map[*flowPoint]*flowPoint {
+	parent := map[*flowPoint]*flowPoint{entry: nil}
+	queue := []*flowPoint{entry}
+	for i := 0; i < len(queue); i++ {
+		p := queue[i]
+		for _, v := range flow.next[p] {
+			if _, seen := parent[v]; !seen {
+				parent[v] = p
+				queue = append(queue, v)
+			}
+		}
+	}
+	return parent
+}
+
+func (flow *forwardFlow) candidate(parent map[*flowPoint]*flowPoint, positions writePositions, p *flowPoint, x *ir.Name, origin func(ir.Node, *ir.Name) *ir.Name) *ir.Name {
+	for x != nil {
+		p = parent[positions.before(p, x)]
+		if p == nil {
+			return nil
+		}
+		stmt := flow.stmt[p]
+		if !writesIndex(stmt, x, nil) {
+			continue
+		}
+		if root := origin(stmt, x); root != nil {
+			return root
+		}
+		x = copiedName(stmt, x)
+	}
+	return nil
+}

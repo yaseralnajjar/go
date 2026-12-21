@@ -92,7 +92,7 @@ func TestMapBorrowReject(t *testing.T) {
 		{"repeated defer", "for range 2{defer read(m)}"},
 		{"deferred writer", "defer useNil(nil)"},
 		{"task", "go read(m)"},
-		{"indirect", "f:=read;f(m)"},
+		{"indirect", "f:=read;fp:=&f;(*fp)(m)"},
 		{"nil", "useNil(nil)"},
 		{"global", "saved=m"},
 	} {

@@ -80,7 +80,7 @@ func retain(s string)string{return s}
 `
 	for _, src := range []string{
 		"func main(){go makeText(\"a\")}",
-		"func main(){f:=makeText;_=f(\"a\")}",
+		"func main(){f:=makeText;fp:=&f;_=(*fp)(\"a\")}",
 		"func main(){defer makeText(\"a\")}",
 		"func main(){var s string;s=makeText(\"a\");println(s)}",
 		"func main(){s:=makeText(\"a\");s=\"b\";println(s)}",

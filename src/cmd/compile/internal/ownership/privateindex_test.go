@@ -62,7 +62,7 @@ func TestPrivateIndexReject(t *testing.T) {
 		{"upper boundary", privateColumns, "i>=3", "i>3"},
 		{"bad second caller", privateColumns, "column(&x,0)", "column(&x,3)"},
 		{"reassigned index", privateColumns, "return p[i]", "i++;return p[i]"},
-		{"indirect", privateColumns, "return column", "f:=column;return f"},
+		{"indirect", privateColumns, "return column", "f:=column;fp:=&f;return (*fp)"},
 		{"different guard", privateColumns, "if i<0", "j:=i+1;if j<0"},
 		{"mutable copy", privateColumns, "x:=[3]int", "i++;x:=[3]int"},
 		{"zero width", packedWidth, "2,3,0xf0", "0,3,0xf0"},

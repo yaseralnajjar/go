@@ -252,7 +252,7 @@ func TestRejections(t *testing.T) {
 		{"defer_goto_back", "func f(i int){}; func main(){i:=0; L: defer f(i);i++;if i<3 {goto L}}", "unsupported branch"},
 		{"range_defer_goto_within", "func f(i int){};func main(){for i:=range 2 {L: defer f(i);if i==1 {goto L}}}", "unsupported branch"},
 		{"range_defer_goto_region", "func f(i int){};func main(){i:=0;L: for j:=range 2 {defer f(j)};i++;if i<2 {goto L}}", "unsupported branch"},
-		{"range_defer_func_value", "func f(i int){};func main(){g:=f;for i:=range 2 {defer g(i)}}", "named function"},
+		{"range_defer_func_value", "func f(i int){};func main(){g:=f;fp:=&g;for i:=range 2 {defer (*fp)(i)}}", "named function"},
 		{"range_defer_literal", "func main(){for i:=range 2 {defer func(n int){}(i)}}", "named function"},
 		{"range_defer_method_value", "type T int;func (t T) F(){};func main(){var t T;g:=t.F;for range 2 {defer g()}}", "named function"},
 		{"range_defer_indirect_recursion", "var g func();func loop(){g()};func main(){g=loop;for range 2 {defer g()}}", "package variable g of type func()"},

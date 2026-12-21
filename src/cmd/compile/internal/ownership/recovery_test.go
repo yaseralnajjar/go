@@ -48,7 +48,7 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"method boundary", "type I int;func fail(){panic(1)};func (I)f(){fail()};func main(){" + guard + "I(1).f()}", "call to panicking helper requires"},
 		{"conditional defer without local guard", "func fail(){panic(1)};func f(b bool){if b{defer fail()}};func main(){" + guard + "f(true)}", "direct checked call"},
 		{"goroutine", "func fail(){panic(1)};func main(){" + guard + "go fail()}", "goroutines are unsupported"},
-		{"indirect", "func fail(){panic(1)};func main(){" + guard + "f:=fail;f();fail()}", "ownership:"},
+		{"indirect", "func fail(){panic(1)};func main(){" + guard + "f:=fail;fp:=&f;(*fp)();fail()}", "ownership:"},
 		{"unused", "func fail(){panic(1)};func main(){}", "panic requires"},
 		{"deferred before guard", "func fail(){panic(1)};func f(){defer fail();" + guard + "};func main(){" + guard + "f()}", "direct checked call"},
 		{"loop defer result", "func fail()int{panic(1)};func main(){" + guard + "for range 3{defer fail()}}", "direct checked call"},

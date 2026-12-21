@@ -17,11 +17,9 @@ import (
 func ImportStaticFunction(pkg *ir.Package, x, target *ir.Name) bool {
 	if x == nil || x.Type() == nil || x.Type().Kind() != types.TFUNC || x.Sym() == nil ||
 		target == nil || target.Type() == nil || target.Type().Kind() != types.TFUNC || target.Sym() == nil ||
-		target.Class != ir.PFUNC || target.Func == nil || target.Func.Nname != target ||
 		x.Class != ir.PEXTERN || !types.IsExported(x.Sym().Name) || x.Sym().Pkg != target.Sym().Pkg ||
 		x.Sym().Pkg == nil || x.Sym().Pkg == types.LocalPkg || x.Sym().Linkname != "" || target.Sym().Linkname != "" ||
-		target.Func.Wrapper() || target.Func.Dupok() || target.Func.OClosure != nil ||
-		target.Type().Recv() != nil || target.Type().HasShape() || !types.Identical(x.Type(), target.Type()) {
+		!directFunction(target) || target.Func.OClosure != nil || !types.Identical(x.Type(), target.Type()) {
 		return false
 	}
 	if _, ok := pkg.OwnershipSummaries[target.Func]; !ok && !pkg.OwnershipTemplates[target.Func] {
@@ -29,6 +27,15 @@ func ImportStaticFunction(pkg *ir.Package, x, target *ir.Name) bool {
 	}
 	saveStaticFunction(pkg, x, target)
 	return true
+}
+
+// Intrinsics can have deliberately different indirect-call behavior.
+// In particular, a mandatory intrinsic may have a panic stub as its
+// Go implementation. Preserve the original use for verifyIntrinsicCalls.
+func directFunction(x *ir.Name) bool {
+	return x.Class == ir.PFUNC && x.Func != nil && x.Func.Nname == x && x.Sym().Linkname == "" &&
+		!x.Func.IsClosure() && !x.Func.Wrapper() && !x.Func.Dupok() &&
+		x.Type().Recv() == nil && !x.Type().HasShape() && !ir.IsIntrinsicSym(x.Sym())
 }
 
 func saveStaticFunction(pkg *ir.Package, x, target *ir.Name) {
@@ -52,12 +59,12 @@ func ResolveStaticFunctions(pkg *ir.Package) {
 			break
 		}
 	}
-	if len(bindings) == 0 {
-		return
-	}
-	bindings.checkUses(pkg)
 	if len(bindings) != 0 {
+		bindings.checkUses(pkg)
 		bindings.replace(pkg, initializer)
+	}
+	for _, fn := range pkg.Funcs {
+		resolveLocalFunctions(fn)
 	}
 }
 
@@ -165,7 +172,7 @@ func staticBindings(init *ir.Func, bindings staticFunctions) staticFunctions {
 		if types.IsExported(x.Sym().Name) && (target.Sym().Pkg != types.LocalPkg || target.Func.OClosure != nil) {
 			continue
 		}
-		if x.Addrtaken() || ir.IsBlank(x) || !types.Identical(x.Type(), target.Type()) {
+		if !directFunction(target) || x.Addrtaken() || ir.IsBlank(x) || !types.Identical(x.Type(), target.Type()) {
 			continue
 		}
 		if bindings == nil {

@@ -75,7 +75,7 @@ func main(){c:=make(chan int);go w(c);<-c}`)
 func TestImportedSuspensionReject(t *testing.T) {
 	for _, tc := range []struct{ name, leaf, caller string }{
 		{"defer", "func Wait(){for{}}", "defer leaf.Wait()"},
-		{"variable", "func Wait(){for{}}", "f:=leaf.Wait;f()"},
+		{"variable", "func Wait(){for{}}", "f:=leaf.Wait;fp:=&f;(*fp)()"},
 		{"aliased arguments", "func Wait(p,q *int)int{for *p>0{*p--};return *q}", "n:=1;x:=leaf.Wait(&n,&n);println(x)"},
 		{"package state", "var n int;func Wait(){for n==0{}}", "leaf.Wait()"},
 	} {

@@ -122,7 +122,7 @@ func TestTextRecordReject(t *testing.T) {
 		{"borrow twice", `p:=newCursor("abc");two(p,p)`},
 		{"capture", `p:=newCursor("abc");f:=func(){println(p.Len())};f()`},
 		{"delayed", `p:=newCursor("abc");defer p.Len()`},
-		{"indirect", `f:=newCursor;p:=f("abc");println(p.Len())`},
+		{"indirect", `f:=newCursor;fp:=&f;p:=(*fp)("abc");println(p.Len())`},
 		{"returned", `p:=newCursor("abc");q:=escape(p);println(q.Len())`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

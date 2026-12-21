@@ -123,7 +123,7 @@ func TestWorkerExitPositions(t *testing.T) {
 		{"post", "for i:=0;i<1;runtime.Goexit(){i++}"},
 		{"deferred helper", "defer finish()"},
 		{"closure", "func(){runtime.Goexit()}()"},
-		{"indirect", "f:=runtime.Goexit;f()"},
+		{"indirect", "f:=runtime.Goexit;fp:=&f;(*fp)()"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -277,7 +277,7 @@ func TestChildExitReject(t *testing.T) {
 		{"deferred call", "go child(c, n);defer child(c,n)"},
 		{"conditional synchronous", "if n>0{go child(c,n)}else{child(c,n)}"},
 		{"conditional loop", "if n>0{for range 2{go child(c,n)}}"},
-		{"indirect", "f:=child;go f(c,n)"},
+		{"indirect", "f:=child;fp:=&f;go (*fp)(c,n)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

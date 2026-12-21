@@ -29,7 +29,7 @@ func TestImportedInterfaceParameters(t *testing.T) {
 func TestRejectImportedInterfaceParameters(t *testing.T) {
 	const read = "func Read(r io.Reader,p []byte)(int,error){return r.Read(p)}"
 	for _, tc := range []struct{ name, decl, body string }{
-		{"indirect", read, `f:=leaf.Read;f(Source(1),b)`},
+		{"indirect", read, `f:=leaf.Read;fp:=&f;(*fp)(Source(1),b)`},
 		{"moved", read, `c:=make(chan *Cursor,1);r:=new(Cursor);c<-r;leaf.Read(r,b)`},
 		{"alias", read, `r:=new(Cursor);x:=&r.N;leaf.Read(r,b);_=*x`},
 		{"assert", `func Read(r io.Reader,p []byte)(int,error){return r.(io.ReadCloser).Read(p)}`, `leaf.Read(Source(1),b)`},
@@ -250,7 +250,7 @@ func main(){
 func TestLibraryInterfaceInstancesReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"unknown", "var v dispatch.Value;return dispatch.Get(v)"},
-		{"call alias", "f:=dispatch.Get;return f(N(2))"},
+		{"call alias", "f:=dispatch.Get;fp:=&f;return (*fp)(N(2))"},
 		{"different receivers", "var x dispatch.Value=N(1);if flag{x=other(2)};return dispatch.Get(x)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -314,7 +314,7 @@ func TestRejectInterfaceViews(t *testing.T) {
 		{"different sources", "if e!=nil{return q,e};return p,e", "v,_:=leaf.F(r,p,q);println(len(v))"},
 		{"overlap", "return p,e", "v,_:=leaf.F(r,p,q);pair(v,p)"},
 		{"ignored error", "return p,e", "v,_:=leaf.F(r,p,q);p=append(p,1);println(len(v))"},
-		{"indirect", "return p,e", "f:=leaf.F;v,_:=f(r,p,q);println(len(v))"},
+		{"indirect", "return p,e", "f:=leaf.F;fp:=&f;v,_:=(*fp)(r,p,q);println(len(v))"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

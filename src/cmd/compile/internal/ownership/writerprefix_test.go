@@ -58,7 +58,7 @@ func TestWriterPrefixReject(t *testing.T) {
 		{"narrowed", "if 4<=uint8(n)&&uint8(n)<=5{leaf.Put(a[:n],1)}"},
 		{"wrong edge", "if 4<=n&&n<=5{}else{leaf.Put(a[:n],1)}"},
 		{"unknown high", "if 4<=n{leaf.Put(a[:n],1)}"},
-		{"indirect", "f:=leaf.Put;f(a[:],1)"},
+		{"indirect", "f:=leaf.Put;fp:=&f;(*fp)(a[:],1)"},
 		{"deferred", "defer leaf.Put(a[:],1)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

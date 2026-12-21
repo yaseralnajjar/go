@@ -69,9 +69,9 @@ func main(){
 func TestFallibleUseRejections(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"discard in post", "for i:=0;i<1;cell(0){i++}"},
-		{"indirect", "f:=cell;p:=f(0);_=*p"},
+		{"indirect", "f:=cell;fp:=&f;p:=(*fp)(0);_=*p"},
 		{"defer", "defer cell(0)"},
-		{"conditional indirect call", "f:=cell;_=true || *f(0)==0"},
+		{"conditional indirect call", "f:=cell;fp:=&f;_=true || *(*fp)(0)==0"},
 		{"invalid alias", "p:=new(int);defer func(){if recover()!=nil{*p++}}();q:=cell(0);_=*q"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

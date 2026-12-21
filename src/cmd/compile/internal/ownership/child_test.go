@@ -103,7 +103,7 @@ func TestChildLaunchReject(t *testing.T) {
 		{"substitute channel", "d:=make(chan int);go child(d,n)"},
 		{"changed channel", "c=make(chan int);go child(c,n)"},
 		{"sibling_cycle", "go child(c,n);go parent(c,n)"},
-		{"indirect", "f:=child;go f(c,n)"},
+		{"indirect", "f:=child;fp:=&f;go (*fp)(c,n)"},
 		{"recursive", "go parent(c,n)"},
 		{"loop", "for range 2{go child(c,n)}"},
 		{"conditional loop", "for i:=range 2{if i==0{go child(c,n)}}"},

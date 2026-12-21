@@ -84,7 +84,7 @@ func TestAppendWriterReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"capacity", "b=leaf.Put(b,0);println(cap(b))"},
 		{"slice beyond length", "b=leaf.Put(b,0);println(len(b[:2]))"},
-		{"indirect", "f:=leaf.Put;b=f(b,0)"},
+		{"indirect", "f:=leaf.Put;fp:=&f;b=(*fp)(b,0)"},
 		{"discard", "leaf.Put(b,1)"},
 		{"defer", "defer leaf.Put(b,1)"},
 		{"goroutine", "go leaf.Put(b,1)"},

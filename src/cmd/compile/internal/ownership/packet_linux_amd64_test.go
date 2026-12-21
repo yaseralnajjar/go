@@ -142,7 +142,7 @@ func TestPacketReject(t *testing.T) {
 		{"nil", "p:=leaf.New();in<-p;in<-nil"},
 		{"alias", "p:=leaf.New();other:=in;in<-p;close(other)"},
 		{"another launch", "p:=leaf.New();in<-p;go consume(make(chan *leaf.Item))"},
-		{"worker value", "p:=leaf.New();in<-p;f:=consume;go f(in)"},
+		{"worker value", "p:=leaf.New();in<-p;f:=consume;fp:=&f;go (*fp)(in)"},
 		{"closure", "p:=leaf.New();in<-p;f:=func()int{return p.Seq};_=f()"},
 		{"identity", "p:=leaf.New();if p!=nil{in<-p}"},
 		{"raw receive", "p:=leaf.New();in<-p;q:=<-in;_=q.Seq"},

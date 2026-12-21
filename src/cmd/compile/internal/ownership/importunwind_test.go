@@ -57,7 +57,7 @@ func TestRejectImportedAcquisition(t *testing.T) {
 
 		{"unprotected", "p:=leaf.Cell(1);_=*p"},
 		{"late", "p:=leaf.Cell(1);defer func(){if recover()!=nil{}}();_=*p"},
-		{"stored", "defer func(){if recover()!=nil{}}();f:=leaf.Cell;p:=f(1);_=*p"},
+		{"stored", "defer func(){if recover()!=nil{}}();f:=leaf.Cell;fp:=&f;p:=(*fp)(1);_=*p"},
 		{"deferred", "defer func(){if recover()!=nil{}}();defer leaf.Cell(1)"},
 		{"discard before handler", "leaf.Cell(1);defer func(){if recover()!=nil{}}()"},
 		{"spawn", "go leaf.Cell(1)"},
@@ -72,7 +72,7 @@ func TestRejectImportedValues(t *testing.T) {
 		{"unprotected", "leaf.Check(1)"},
 		{"ignored", "leaf.Pair(1)"},
 		{"late", "x:=leaf.Next(1);" + guarded + "_=x"},
-		{"stored", guarded + "f:=leaf.Next;_=f(1)"},
+		{"stored", guarded + "f:=leaf.Next;fp:=&f;_=(*fp)(1)"},
 		{"deferred result", guarded + "defer leaf.Next(1)"},
 		{"spawn", guarded + "go leaf.Check(1)"},
 		{"late conditional", "n:=1;_=n==0 && leaf.Next(1)>0;" + guarded},

@@ -89,7 +89,7 @@ func TestRejectMixedReadInstances(t *testing.T) {
 		`io.ReadFull(Bad(1),b)`,
 		`var x io.Reader=Good(1);x=Bad(1);io.ReadFull(x,b)`,
 		`var x io.Reader=Bad(1);x=Good(1);io.ReadFull(x,b)`,
-		`f:=io.ReadFull;f(Good(1),b)`,
+		`f:=io.ReadFull;fp:=&f;(*fp)(Good(1),b)`,
 	} {
 		t.Run(bad, func(t *testing.T) {
 			dir := setup(t)

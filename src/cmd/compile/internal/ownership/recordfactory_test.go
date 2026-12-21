@@ -58,7 +58,7 @@ func main(){
 func TestRejectRecordFactory(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"discard function value", "_=leaf.New"},
-		{"indirect", "f:=leaf.New;p:=f();_=len(p.Data)"},
+		{"indirect", "f:=leaf.New;fp:=&f;p:=(*fp)();_=len(p.Data)"},
 		{"field address", "p:=&leaf.New().Data;_=p"},
 		{"field assignment", "leaf.New().Data=nil"},
 		{"outside length", "if leaf.New().Data[3]==0{println(1)}"},

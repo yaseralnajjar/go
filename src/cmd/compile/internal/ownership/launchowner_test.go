@@ -164,7 +164,7 @@ func bump(s []byte,n int){s[0]+=byte(n)}
 		{"unrelated read", "p:=new(1);q:=new(2);go add(p,*q)"},
 		{"call observes owner", "p:=new(1);go add(p,get(p))"},
 		{"repeated launch", "p:=new(1);for range 2 {go use(p)}"},
-		{"indirect", "p:=new(1);f:=use;go f(p)"},
+		{"indirect", "p:=new(1);f:=use;fp:=&f;go (*fp)(p)"},
 		{"borrow return", "x:=1;go use(identity(&x))"},
 		{"expression changes binding", "p:=new(2);go both(p,new(func()int{p=new(4);return 3}()))"},
 		{"slice spare capacity", "s:=make([]byte,1,2);go bump(s,int(s[1]))"},

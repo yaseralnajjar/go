@@ -130,7 +130,7 @@ func TestChainFactoryReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"alias", `h=list.Push(h,1);p:=h;h=list.Push(h,2);if p!=nil{println(p.Value)}`},
 		{"shared tail", `h=list.Push(h,1);q:=list.Push(h,2);if h!=nil && q!=nil{println(h.Value)}`},
-		{"function", `push:=list.Push;h=push(h,1);if h!=nil{println(h.Value)}`},
+		{"function", `push:=list.Push;fp:=&push;h=(*fp)(h,1);if h!=nil{println(h.Value)}`},
 		{"escape", `h=list.Push(h,1);defer func(){if h!=nil{println(h.Value)}}()`},
 		{"unguarded", `if h!=nil{h=list.Push(h,2)};println(h.Value)`},
 		{"effectful head", `h=list.Push(h,1);h=list.Push(h,replace(&h));if h!=nil{println(h.Value)}`},

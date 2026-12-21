@@ -446,7 +446,7 @@ func TestBuilderForwardReject(t *testing.T) {
 		{"altered error", "n,_:=io.WriteString(w,s);return n,io.EOF", "send(&b,s)"},
 		{"deferred effect", "defer println(s);return io.WriteString(w,s)", "send(&b,s)"},
 		{"cycle", "return send(w,s)", "send(&b,s)"},
-		{"function value", "return io.WriteString(w,s)", "f:=send;f(&b,s)"},
+		{"function value", "return io.WriteString(w,s)", "f:=send;fp:=&f;(*fp)(&b,s)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

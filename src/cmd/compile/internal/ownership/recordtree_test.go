@@ -93,7 +93,7 @@ func main(){
 
 func TestRecordTreeReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"function value", "f:=New;n:=f(0,42,0);println(n.Label)"},
+		{"function value", "f:=New;fp:=&f;n:=(*fp)(0,42,0);println(n.Label)"},
 		{"alias", "n:=New(0,42,0);q:=n;println(*q.Left.Slot,*n.Left.Slot)"},
 		{"moved leaf", "n:=New(0,42,0);p:=n.Left.Slot;n.Right.Slot=p;println(*n.Left.Slot)"},
 		{"cycle", "n:=New(0,42,0);n.Left.Left=n;println(n.Label)"},

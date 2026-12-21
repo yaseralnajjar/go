@@ -37,7 +37,7 @@ func TestErrorComparisonReject(t *testing.T) {
 		rejectMessageProgram(t, dir, src)
 	}
 	for _, tc := range []struct{ name, src string }{
-		{"indirect", `func main(){f:=errors.Is;println(f(io.EOF,nil))}`},
+		{"indirect", `func main(){f:=errors.Is;fp:=&f;println((*fp)(io.EOF,nil))}`},
 		{"unguarded", `func main(){var e error;if !errors.Is(e,io.EOF){println(e.Error())}}`},
 		{"different fresh", `func get()error{return errors.New("EOF")};func main(){a,b:=get(),get();if errors.Is(a,b){println(io.EOF.Error())}}`},
 		{"deferred", `func main(){defer errors.Is(io.EOF,nil)}`},

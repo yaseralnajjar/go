@@ -111,7 +111,7 @@ func inc(p *int)int{*p++;return *p}
 		{"escaping_element", "func leak(s ...int)*int{return &s[0]};func main(){p:=leak(1);_=*p}", "cannot return"},
 		{"escaping_slice", "func leak(s ...int)[]int{return s};func main(){_=leak(1)}", "cannot return a slice"},
 		{"pointer_elements", "func ptrs(s ...*int){};func main(){var x int;ptrs(&x)}", "unsupported parameter"},
-		{"indirect", "func main(){g:=f;g(2)}", "ownership:"},
+		{"indirect", "func main(){g:=f;fp:=&g;(*fp)(2)}", "ownership:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", decls+tc.code)

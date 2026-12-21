@@ -99,7 +99,7 @@ func TestGenericCallbackReject(t *testing.T) {
 		{"shared", `a:=[]int{1};b:=make([]int,0);println(slices.MinFunc(a,cmp),slices.MinFunc(b,cmp))`},
 		{"nilCallback", `a:=[]int{1};println(slices.IndexFunc(a,nil))`},
 		{"alias", `a:=[]int{1};println(slices.IndexFunc(a,func(v int)bool{if len(a)>0{a[0]++};return v==0}))`},
-		{"variable", `a:=[]int{1};f:=cmp;f=cmp;println(slices.MaxFunc(a,f))`},
+		{"variable", `a:=[]int{1};f:=cmp;f=nil;println(slices.MaxFunc(a,f))`},
 		{"wrapper", `a:=[]int{1};f:=slices.IndexFunc[[]int,int];println(f(a,func(v int)bool{return v==1}))`},
 		{"reassign", `a:=[]int{1};_=slices.ContainsFunc(a,func(v int)bool{a=a[:0];return v==1})`},
 		{"defer", `a:=[]int{1};defer slices.MinFunc(a,cmp)`},

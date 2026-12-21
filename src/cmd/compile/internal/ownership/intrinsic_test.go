@@ -102,6 +102,8 @@ func boolToUint8(b bool) uint8{panic("no implementation")}
 		{"other body", strings.Replace(stub, `panic("no implementation")`, "return 1", 1), false},
 		{"side effect", strings.Replace(stub, "panic", "println(1);panic", 1), false},
 		{"indirect", stub + "func F(b bool)uint8{f:=boolToUint8;return f(b)}", false},
+		{"package binding", stub + "var f=boolToUint8;func F(b bool)uint8{return f(b)}", false},
+		{"alias", stub + "func F(b bool)uint8{f:=boolToUint8;g:=f;return g(b)}", false},
 		{"deferred", stub + "func F(b bool){defer boolToUint8(b)}", false},
 		{"worker", stub + "func F(b bool){go boolToUint8(b)}", false},
 	} {

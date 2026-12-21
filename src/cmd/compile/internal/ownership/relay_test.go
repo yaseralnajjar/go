@@ -175,7 +175,7 @@ func fresh()*int{return new(int)}
 		{"two_results", "func two(p *int)(*int,*int){return id(p),id(p)};func main(){}", "returning scalars"},
 		{"moved_selector", "type T struct{n int};func main(){p:=new(T);q:=p;q.n=2;c:=make(chan *T,1);c<-q;p.n=1}", "live owner"},
 		{"moved_self", "func main(){p:=fresh();q:=p;p=id(p);use(q)}", "live owner"},
-		{"indirect", "func main(){f:=id;var x int;use(f(&x))}", "ownership:"},
+		{"indirect", "func main(){f:=id;fp:=&f;var x int;use((*fp)(&x))}", "ownership:"},
 		{"exported_generic", "func private[T ~int](p *int,t T)*int{return id(p)};func Leaks[T ~int](p *int,t T)*int{return private(p,t)};func main(){}", "cannot appear in package export data"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

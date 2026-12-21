@@ -43,14 +43,6 @@ func assignedCount(stmt ir.Node, x *ir.Name) (*ir.Name, bool) {
 	return tupleCount(as.Rhs)
 }
 
-func countCopy(stmt ir.Node, x *ir.Name) *ir.Name {
-	y, _ := indexAssignment(stmt, x).(*ir.Name)
-	if y == nil || y.Type() != x.Type() {
-		return nil
-	}
-	return y
-}
-
 type countSites struct {
 	countProofs
 	points map[ir.Node]*flowPoint
@@ -60,7 +52,7 @@ type countSites struct {
 type countUse struct {
 	site  ir.Node
 	buf   *ir.Name
-	proof *indexProof
+	proof *valueProof
 }
 
 func (c countProofs) recordUses(funcs []*ir.Func) {
@@ -82,8 +74,8 @@ func (c countProofs) recordUses(funcs []*ir.Func) {
 			}
 		})
 		if len(sites.points) != 0 {
-			indices := indexFlow{counts: sites}
-			indices.analyze(fn)
+			values := valueFlow{counts: sites}
+			values.analyze(fn)
 		}
 	}
 }
@@ -120,22 +112,12 @@ func countOperand(n ir.Node) (x, buf *ir.Name, nonnegative bool) {
 	return
 }
 
-// For a comparison with no explicit buffer, use a single path to
-// nominate a candidate. The predecessor tree is acyclic even in loops.
-// The index solver must then prove that same origin on every path,
-// including backedges, before any use is marked.
-func (sites *countSites) require(fn *ir.Func, flow *forwardFlow, entry *flowPoint, positions writePositions, require func(*flowPoint, *ir.Name, indexGoal) *indexProof) {
-	parent := map[*flowPoint]*flowPoint{entry: nil}
-	queue := []*flowPoint{entry}
-	for i := 0; i < len(queue); i++ {
-		p := queue[i]
-		for _, v := range flow.next[p] {
-			if _, seen := parent[v]; !seen {
-				parent[v] = p
-				queue = append(queue, v)
-			}
-		}
-	}
+func (sites *countSites) resolve(r *reachingValues) {
+	r.positions = r.flow.writePositions(r.entry, func(x *ir.Name) bool {
+		return x.Type() != nil && (x.Type().IsInteger() || x.Type().IsSlice())
+	})
+	parent := r.flow.predecessorTree(r.entry)
+	fn := r.fn
 	oracle := indexOracle(fn)
 	for site, p := range sites.points {
 		if p == nil || parent[p] == nil {
@@ -143,35 +125,15 @@ func (sites *countSites) require(fn *ir.Func, flow *forwardFlow, entry *flowPoin
 		}
 		x, buf, both := countOperand(site)
 		if buf == nil {
-			buf = flow.countCandidate(parent, positions, p, x)
+			buf = r.flow.candidate(parent, r.positions, p, x, func(n ir.Node, x *ir.Name) *ir.Name { buf, _ := assignedCount(n, x); return buf })
 		}
 		if buf == nil || buf.Curfn != fn || buf.IsClosureVar() || buf.Class != ir.PPARAM && buf.Class != ir.PAUTO || buf.Addrtaken() || oracle().Reassigned(buf) {
 			continue
 		}
-		goal := indexGoal{header: buf, nonnegative: both}
-		sites.uses = append(sites.uses, countUse{site, buf, require(p, x, goal)})
+		goal := valueGoal{header: buf, nonnegative: both}
+		sites.uses = append(sites.uses, countUse{site, buf, r.require(r.need(p, x, goal))})
 	}
-}
-
-func (flow *forwardFlow) countCandidate(parent map[*flowPoint]*flowPoint, positions writePositions, p *flowPoint, x *ir.Name) *ir.Name {
-	for x != nil {
-		p = parent[positions.before(p, x)]
-		if p == nil {
-			return nil
-		}
-		stmt := flow.stmt[p]
-		if !writesIndex(stmt, x, nil) {
-			continue
-		}
-		if buf, _ := assignedCount(stmt, x); buf != nil {
-			return buf
-		}
-		x = countCopy(stmt, x)
-	}
-	return nil
-}
-
-func (sites *countSites) apply() {
+	r.solve()
 	for _, use := range sites.uses {
 		if use.proof.failed {
 			continue

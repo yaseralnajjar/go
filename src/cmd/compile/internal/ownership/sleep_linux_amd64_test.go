@@ -396,7 +396,7 @@ func checkSuspendedFrames(t *testing.T, dir string, count uint64, value func(uin
 func TestSleepHelperReject(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body string }{
 		{"defer", "", "defer pause()"},
-		{"function value", "", "f:=pause;f()"},
+		{"function value", "", "f:=pause;fp:=&f;(*fp)()"},
 		{"deferred reference", "", "defer func(){pause()}()"},
 		{"exported", "func Delay(){pause()}", "Delay()"},
 		{"signed descent", "func f(n int)int{if n==0{pause();return 1};return f(n-1)}", "n:=f(-1);println(n)"},

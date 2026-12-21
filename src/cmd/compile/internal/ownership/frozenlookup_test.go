@@ -94,7 +94,7 @@ func TestFrozenLookupReject(t *testing.T) {
 		{"unguarded", "if p:=find(alias,key);p!=nil{return value(p)}", "p:=find(alias,key);return p.id"},
 		{"captured result", "return value(p)", "return func()int{return p.value}()"},
 		{"mutable argument", "if p:=find", "local:=make([]row,1);if q:=find(local,key);q!=nil{return q.id};if p:=find"},
-		{"indirect", "if p:=find", "f:=find;if p:=f"},
+		{"indirect", "if p:=find", "f:=find;fp:=&f;if p:=(*fp)"},
 		{"owned result", "func Read", "func escape()*row{return find(rows,1)};func Read"},
 		{"exported lookup", "find", "Find"},
 		{"local return", "return nil", "x:=row{};return &x"},

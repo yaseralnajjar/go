@@ -53,7 +53,7 @@ func TestRejectInterval(t *testing.T) {
 		{"changed", "", "b:=36;b=1;println(leaf.Encode(7,b))", "cannot prove required integer"},
 		{"dynamic", "func use(b int){println(leaf.Encode(7,b))}", "use(3)", "cannot prove required integer"},
 		{"weaker", `func use(b int)string{if b<1||b>36{panic("bad")};return leaf.Encode(7,b)}`, "println(use(3))", "cannot prove required integer"},
-		{"indirect", "", "f:=leaf.Encode;println(f(7,2))", "ownership:"},
+		{"indirect", "", "f:=leaf.Encode;fp:=&f;println((*fp)(7,2))", "ownership:"},
 		{"deferred", "", "defer leaf.Encode(7,2)", "ownership:"},
 		{"truncated", `func use(b int)string{if b<2||b>512{panic("bad")};v:=make([]byte,1);v[0]=7%byte(b);return string(v)}`, "println(leaf.Encode(7,2));println(use(256))", "panicdivide"},
 	} {

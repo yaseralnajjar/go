@@ -50,7 +50,7 @@ func TestRejectInterfaceParameters(t *testing.T) {
 		{"method value", `func relay(r io.Reader,b []byte){f:=r.Read;f(b);read(r,b)}`, `relay(Source(1),b)`},
 		{"nil", "", "read(nil,b)"},
 		{"transitive nil", `func relay(r io.Reader,b []byte)(int,error){return read(r,b)}`, `relay(nil,b);read(Source(2),b)`},
-		{"indirect", "", "f:=read;f(Source(1),b)"},
+		{"indirect", "", "f:=read;fp:=&f;(*fp)(Source(1),b)"},
 		{"defer", "", "defer read(Source(1),b)"},
 		{"worker", "", "go read(Source(1),b)"},
 		{"moved", "", "c:=make(chan *Cursor,1);r:=new(Cursor);c<-r;read(r,b)"},
@@ -126,7 +126,7 @@ func value(x source)int{return x.Value()}
 	}{
 		{"unused", `println(7)`, false},
 		{"direct", `println(value(item(7)))`, false},
-		{"function value", `f:=value;println(f(item(7)))`, true},
+		{"function value", `f:=value;fp:=&f;println((*fp)(item(7)))`, true},
 		{"deferred", `defer value(item(7))`, true},
 		{"goroutine", `go value(item(7))`, true},
 	} {
@@ -161,9 +161,9 @@ func right(x source)int{return left(x)}
 		{"leaf", "", "println(value(item(7)))", false},
 		{"chain", "", "println(entry(item(7)))", false},
 		{"init", "func init(){println(entry(item(7)))}", "", false},
-		{"indirect", "", "f:=entry;println(f(item(7)))", true},
+		{"indirect", "", "f:=entry;fp:=&f;println((*fp)(item(7)))", true},
 		{"live cycle", "", "println(left(item(7)))", true},
-		{"stored in init", "func init(){f:=entry;println(f(item(7)))}", "", true},
+		{"stored in init", "func init(){f:=entry;fp:=&f;println((*fp)(item(7)))}", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

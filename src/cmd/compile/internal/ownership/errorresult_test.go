@@ -72,7 +72,7 @@ func TestPrivateErrorReject(t *testing.T) {
 		{"capture", "func main(){_,e:=read(1);f:=func()bool{return e!=nil};_=f()}"},
 		{"indirect", "func main(){f:=read;_,e:=f(1);_=e}"},
 		{"exported generic", "func Escape[T any](x T)error{return validate(3)};func main(){}"},
-		{"discard through variable", "func main(){f:=read;f(1)}"},
+		{"discard through variable", "func main(){f:=read;fp:=&f;(*fp)(1)}"},
 		{"forward alias", "func wrap()(int,error){n,e:=read(1);f:=e;return n,f};func main(){_,e:=wrap();_=e}"},
 		{"dynamic", "func wrap(s string)error{return errors.New(s)};func main(){e:=wrap(\"test\");_=e}"},
 	} {
@@ -154,7 +154,7 @@ func TestRejectImportedErrorResult(t *testing.T) {
 		{"escape", "e:=leaf.Validate(1);_= &e"},
 		{"wrong branch", "e:=leaf.Validate(1);if e==nil{println(e.Error())}"},
 		{"deferred discard", "defer leaf.Parse(\"\")"},
-		{"indirect", "f:=leaf.Validate;e:=f(0);if e!=nil{return}"},
+		{"indirect", "f:=leaf.Validate;fp:=&f;e:=(*fp)(0);if e!=nil{return}"},
 		{"defer", "defer leaf.Validate(-1)"},
 		{"overlap", "a:=1;_,e:=leaf.Change(&a,&a);if e!=nil{return}"},
 		{"copy", "id,e:=leaf.Parse(\"\");_=id;f:=e;_=f"},

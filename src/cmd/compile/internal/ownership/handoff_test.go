@@ -383,7 +383,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"pointer capture", "func w(c chan int,p *int){c<-*p}\nfunc main(){c:=make(chan int); x:=1;go w(c,&x);<-c}", "goroutines are unsupported for this worker signature"},
 		{"second channel", worker + "func main(){a:=make(chan int);b:=make(chan int);go w(b);<-a}", "channel capacity must be a positive constant"},
 		{"backward goto", worker + "func main(){c:=make(chan int); L: println(\"again\");go w(c); <-c;goto L}", "unsupported branch"},
-		{"function variable", worker + "func main(){c:=make(chan int);f:=w;go f(c);<-c}", "goroutines are unsupported for this worker signature"},
+		{"function variable", worker + "func main(){c:=make(chan int);f:=w;fp:=&f;go (*fp)(c);<-c}", "goroutines are unsupported for this worker signature"},
 		{"method", "type t int\nfunc(t) w(c chan int){c<-1}\nfunc main(){c:=make(chan int);go t(1).w(c);<-c}", "goroutines are unsupported for this worker signature"},
 		{"generic pointer capture", "func w[T ~int](c chan T,p *T){c<-*p}\nfunc main(){c:=make(chan int);p:=new(int);go w[int](c,p);<-c}", "goroutines are unsupported for this worker signature"},
 		{"repeated helper spawn", worker + "func f(){c:=make(chan int);go w(c);<-c}\nfunc main(){f();f()}", "goroutines are unsupported outside direct worker spawns"},

@@ -125,7 +125,7 @@ func TestRowLookupReject(t *testing.T) {
 		{"closure", guard + `{f:=func(){p.Active=true};f()}`},
 		{"defer", guard + `{defer mutate(p)}`},
 		{"worker", guard + `{go mutate(p)}`},
-		{"indirect", `f:=leaf.Lookup;if p:=f("a");p!=nil{println(p.Name)}`},
+		{"indirect", `f:=leaf.Lookup;fp:=&f;if p:=(*fp)("a");p!=nil{println(p.Name)}`},
 		{"discard", `leaf.Lookup("a")`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

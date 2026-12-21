@@ -112,7 +112,7 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"nestedArgument", "", "_=leaf.Sum(leaf.New()[1:])+1", "expected a borrow"},
 		{"rangeCall", "", "for range leaf.New(){}", "expected a borrow"},
 		{"spawnFactory", "", "go leaf.New()", "goroutine"},
-		{"indirect", "", "f:=leaf.New;s:=f();_=len(s)", "unsupported local type"},
+		{"indirect", "", "f:=leaf.New;fp:=&f;s:=(*fp)();_=len(s)", "unsupported local type"},
 		{"gotoHost", "", "s:=leaf.New();goto L;L:_=len(s)", "local declaration"},
 		{"method", "type V int;func (V) F()[]byte{return make([]byte,1)}", "", "unsupported function declaration"},
 		{"extraStatement", "func F()[]byte{println(1);return make([]byte,1)}", "", "cannot return a slice borrow"},

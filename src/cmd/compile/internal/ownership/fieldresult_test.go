@@ -130,7 +130,7 @@ func TestRejectFieldResult(t *testing.T) {
 		{"aggregate into owner", "var s *leaf.Pair;s=leaf.PairAt(p);return s.A"},
 		{"returned into replacement", "x:=new(int);x=leaf.First(p);return *x"},
 		{"tuple", "a,b:=leaf.First(p),new(int);return *a+*b"},
-		{"convert", "f:=leaf.Tail;q:=f(p);return *q"},
+		{"convert", "f:=leaf.Tail;fp:=&f;q:=(*fp)(p);return *q"},
 		{"defer getter", "defer leaf.Tail(p);return 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

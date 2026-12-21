@@ -61,7 +61,7 @@ type forwardFlow struct {
 	events       map[ir.Node]*flowPoint    // selected operations, including select communications
 	headers      map[*flowPoint]ir.Node    // loop entries before the condition or range step
 	presence     *presenceFlow             // optional, for nullable operands
-	indices      *indexFlow                // optional, for array bounds at evaluation points
+	values       *valueFlow                // optional, for facts at operand evaluation points
 	atomic       map[ir.Node]bool          // independently verified, indivisible statement sequences
 	stmt         map[*flowPoint]ir.Node
 	next         map[*flowPoint][]*flowPoint
@@ -242,8 +242,8 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 		if f.presence != nil && f.presence.record(n, p) {
 			return false
 		}
-		if f.indices != nil {
-			f.indices.record(n, p, f.stmt[p])
+		if f.values != nil {
+			f.values.record(n, p, f.stmt[p])
 		}
 		if init := n.Init(); len(init) != 0 {
 			if f.initializers == nil {
@@ -774,7 +774,7 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 			g.forward.headers[head] = n
 		}
 		step := p
-		if g.forward != nil && g.forward.indices != nil {
+		if g.forward != nil && g.forward.values != nil {
 			// Only a successful step writes the range variables. The
 			// exit edge carries their previous values, including when
 			// the loop executes zero times.
