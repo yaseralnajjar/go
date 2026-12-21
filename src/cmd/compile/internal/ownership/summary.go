@@ -263,7 +263,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	var header [2 * binary.MaxVarintLen64]byte
 	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
 	if fact.ErrorResult {
-		if fact.Result != 0 || fact.Unwinds || fact.MinLength != 0 || !checkedErrorSignature(fn.Type()) {
+		if fact.Result != 0 || fact.Unwinds || fact.MinLength != 0 || !checkedErrorSignature(fn.Type()) || !validCountParam(fn.Type(), fact.CountParam, 3) {
 			base.FatalfAt(fn.Pos(), "invalid checked error signature for %v", fn)
 		}
 		if fact.ElementsOnly && !validElementsSignature(fn, fact) {
@@ -271,6 +271,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 		data = binary.AppendUvarint(data, staticErrorResult)
 		data = append(data, errorEffects(fact))
+		if fact.CountParam != 0 {
+			data = binary.AppendUvarint(data, uint64(fact.CountParam))
+		}
 	} else if fact.SliceField != 0 {
 		if fact.Result != fixedSliceResult || fact.Unwinds || !types.IsExported(fn.Sym().Name) {
 			base.ErrorfAt(fn.Pos(), 0, "ownership: cannot export split record factory %v", fn.Sym())
@@ -419,7 +422,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	}
 	validResult := fact.Result == 0 && copyResults(sig)
 	if fact.ErrorResult {
-		validResult = types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" && errorSignature(sig)
+		validResult = types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" && errorSignature(sig) && validCountParam(sig, fact.CountParam, 2)
 	} else if fact.Result == rowResult {
 		validResult = rowLookupSignature(fn)
 	} else if fact.Result == fieldResult {
@@ -489,11 +492,12 @@ func summaryUint(r *strings.Reader) (uint64, bool) {
 	return v, err == nil && binary.PutUvarint(buf[:], v) == before-r.Len()
 }
 
-// Error results describe independent properties of the call. Neither
-// one implies that the argument is read-only or that the stream ends.
+// Error results describe independent properties of the call. None
+// implies that the argument is read-only or that the stream ends.
 const (
 	errorElements byte = 1 << iota
 	errorSchedules
+	errorCount
 )
 
 func errorEffects(fact ir.OwnershipSummary) byte {
@@ -503,6 +507,9 @@ func errorEffects(fact ir.OwnershipSummary) byte {
 	}
 	if fact.Schedules {
 		flags |= errorSchedules
+	}
+	if fact.CountParam != 0 {
+		flags |= errorCount
 	}
 	return flags
 }
@@ -537,13 +544,20 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	}
 	if result == staticErrorResult {
 		flags, err := r.ReadByte()
-		if err != nil || flags&^(errorElements|errorSchedules) != 0 || arity == 0 && flags&errorElements != 0 {
+		if err != nil || flags&^(errorElements|errorSchedules|errorCount) != 0 || arity == 0 && flags&errorElements != 0 {
 			return nil, errors.New("invalid error result effects")
 		}
 		fact.Result = 0
 		fact.ErrorResult = true
 		fact.ElementsOnly = flags&errorElements != 0
 		fact.Schedules = flags&errorSchedules != 0
+		if flags&errorCount != 0 {
+			param, ok := summaryUint(r)
+			if !ok || param == 0 || param > count {
+				return nil, errors.New("invalid count parameter")
+			}
+			fact.CountParam = int(param)
+		}
 	}
 	if result == fallibleValuesResult {
 		fact.Result = 0

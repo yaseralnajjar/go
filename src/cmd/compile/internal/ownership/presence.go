@@ -72,6 +72,15 @@ func (reads presenceReads) verify(fn *ir.Func, c *checker) {
 // function entry must cross a non-nil edge for this exact binding.
 // Reaching the definition again in a loop invalidates the old fact.
 func (f *forwardFlow) provesPresent(entry, read *flowPoint, x *ir.Name) bool {
+	return f.provesGuard(entry, read, x, func(test *ir.BinaryExpr, yes bool) bool {
+		return nilOperand(test) == x && (test.Op() == ir.ONE && yes || test.Op() == ir.OEQ && !yes)
+	})
+}
+
+// provesGuard checks a fact about a binding on every path reaching a
+// use. Each graph must ask the same question for all uses of a name.
+// A join with only one successor cannot convey a branch predicate.
+func (f *forwardFlow) provesGuard(entry, read *flowPoint, x *ir.Name, proves func(*ir.BinaryExpr, bool) bool) bool {
 	// Cache only completed proofs. A failed query for a local
 	// slot must not establish presence for a subsequent query.
 	seen := make(map[*flowPoint]bool)
@@ -83,20 +92,17 @@ func (f *forwardFlow) provesPresent(entry, read *flowPoint, x *ir.Name) bool {
 			continue
 		}
 		seen[p] = true
-		if p == entry || p.def == x {
+		if p == entry || p.def == x || x.Defn != nil && f.stmt[p] == x.Defn {
 			return false
 		}
 		if as, ok := f.stmt[p].(*ir.AssignStmt); ok && as.X == x {
 			return false
 		}
 		for _, pred := range p.pred {
-			if test, _ := f.predicate[pred].(*ir.BinaryExpr); test != nil && nilOperand(test) == x {
-				next := f.next[pred]
-				// Only the edge taken when x is non-nil proves presence.
-				if len(next) == 2 && next[0] != next[1] &&
-					(test.Op() == ir.ONE && next[0] == p || test.Op() == ir.OEQ && next[1] == p) {
-					continue
-				}
+			test, _ := f.predicate[pred].(*ir.BinaryExpr)
+			next := f.next[pred]
+			if test != nil && len(next) == 2 && next[0] != next[1] && proves(test, next[0] == p) {
+				continue
 			}
 			work = append(work, pred)
 		}

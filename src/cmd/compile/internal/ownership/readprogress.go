@@ -219,11 +219,25 @@ func guardedCount(fn *ir.Func, ret *ir.ReturnStmt, p *ir.Name) bool {
 		if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 || guard.Body[0].Op() != ir.ORETURN {
 			continue
 		}
-		if invalidCount(guard.Cond, n, p) || descriptorCount(n, p, guard.Cond) {
+		if invalidCount(guard.Cond, n, p) || checkedCount(n, p, guard.Cond) {
 			bounded = true
 		}
 	}
 	return false
+}
+
+// A certified count can be negative on failure. A guard on the count
+// itself or on its matching error excludes that case on the next path.
+func checkedCount(n, p *ir.Name, cond ir.Node) bool {
+	as, ok := n.Defn.(*ir.AssignListStmt)
+	if !ok || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != n || countBuffer(errorTuple(as.Rhs)) != p {
+		return false
+	}
+	if negativeCount(cond, n) {
+		return true
+	}
+	err, tag, nonNil := errorTest(cond)
+	return nonNil && tag == "" && err != nil && err == as.Lhs[1] && err.Defn == as && !ir.Reassigned(err)
 }
 
 func negativeCount(cond ir.Node, n *ir.Name) bool {

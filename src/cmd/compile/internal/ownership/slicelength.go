@@ -28,7 +28,9 @@ func (proof sliceLengths) minimum(f *forwardFlow, entry *flowPoint, s *ir.Name) 
 		if proof.reads[p] > length {
 			return nil
 		}
-		if step := advances[p]; step > 0 {
+		if step := advances[p]; step == variableAdvance {
+			length = 0
+		} else if step > 0 {
 			if step > length {
 				return nil
 			}

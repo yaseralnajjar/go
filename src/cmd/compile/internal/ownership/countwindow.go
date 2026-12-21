@@ -1,0 +1,223 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"go/constant"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// A count result never exceeds the length of its input. It may be
+// negative on failure. The error ABI adds one result during lowering.
+func validCountParam(sig *types.Type, param, results int) bool {
+	return param == 0 || param > 0 && param <= sig.NumParams() && sig.Recv() == nil &&
+		sig.NumResults() == results && sig.Result(0).Type == types.Types[types.TINT] && view(sig.Param(param-1).Type)
+}
+
+// countBuffer returns the exact header passed to the certified parameter.
+// A caller must also establish that this header is unchanged at the use.
+func countBuffer(call *ir.CallExpr) *ir.Name {
+	if call == nil {
+		return nil
+	}
+	i := typecheck.Target.OwnershipSummaries[directTarget(call)].CountParam
+	if i <= 0 || i > len(call.Args) {
+		return nil
+	}
+	p, _ := call.Args[i-1].(*ir.Name)
+	return p
+}
+
+// A count may be forwarded directly or as two unchanged local names.
+// Never pair a count from one operation with the status of another.
+func countSource(fn *ir.Func, results ir.Nodes) *ir.Name {
+	if len(results) != 2 {
+		return nil
+	}
+	if n, ok := results[0].(*ir.Name); ok {
+		as, _ := n.Defn.(*ir.AssignListStmt)
+		err, ok := results[1].(*ir.Name)
+		if !ok || as == nil || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != n || as.Lhs[1] != err ||
+			err.Defn != as || !stableCountLocal(fn, n) || !stableCountLocal(fn, err) {
+			return nil
+		}
+		results = as.Rhs
+	}
+	return countBuffer(errorTuple(results))
+}
+
+func stableCountLocal(fn *ir.Func, x *ir.Name) bool {
+	return x.Class == ir.PAUTO && x.Curfn == fn && !x.IsClosureVar() && !ir.IsBlank(x) && !ir.Reassigned(x)
+}
+
+// Infer the same relationship on all returns before error tuples are
+// split into their lower-level representation. A recursive group cannot
+// certify its own results.
+func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
+	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
+		if recursive {
+			return
+		}
+		for _, fn := range group {
+			sig := fn.Type()
+			if !checked[fn] || !concreteBody(fn) || sig.NumResults() != 2 || sig.Result(0).Type != types.Types[types.TINT] {
+				continue
+			}
+			var returns []*ir.ReturnStmt
+			if ir.Any(fn, func(n ir.Node) bool {
+				if ret, ok := n.(*ir.ReturnStmt); ok {
+					if len(ret.Results) != 2 || len(ret.Init()) != 0 {
+						return true
+					}
+					returns = append(returns, ret)
+				}
+				return n.Op() == ir.ODEFER || n.Op() == ir.OCLOSURE
+			}) || len(returns) == 0 {
+				continue
+			}
+		params:
+			for i, param := range sig.Params() {
+				p, _ := param.Nname.(*ir.Name)
+				if p == nil || p.Class != ir.PPARAM || p.Curfn != fn || !view(param.Type) || ir.Reassigned(p) {
+					continue
+				}
+				for _, ret := range returns {
+					if resultCountBound(ret.Results[0], p) != countAnyLength && countSource(fn, ret.Results) != p {
+						continue params
+					}
+				}
+				fact := pkg.OwnershipSummaries[fn]
+				fact.CountParam = i + 1
+				saveSummary(pkg, fn, fact)
+				break
+			}
+		}
+	})
+}
+
+// A slice passed by value can change between reading a count and
+// applying it. Check the path up to the tuple assignment, excluding the
+// store at the use itself. A loop may execute that store more than once.
+func (f *forwardFlow) unchangedSince(entry, use *flowPoint, def ir.Node, p *ir.Name) bool {
+	if use == entry {
+		return false
+	}
+	seen := make(map[*flowPoint]bool)
+	work := append([]*flowPoint(nil), use.pred...)
+	for len(work) != 0 {
+		at := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[at] || f.stmt[at] == def {
+			continue
+		}
+		if at == entry || overwritesHeader(f.stmt[at], nil, p) {
+			return false
+		}
+		seen[at] = true
+		work = append(work, at.pred...)
+	}
+	return true
+}
+
+// Each result must still be bound to the exact temporaries from the
+// checked call. The third result is the identity tag, empty on success.
+type countBinding struct {
+	def         *ir.AssignListStmt
+	n, buf, tag *ir.Name
+}
+
+func windowCount(fn *ir.Func, s *ir.SliceExpr) (countBinding, bool) {
+	var b countBinding
+	if s.Op() != ir.OSLICE || s.Max != nil || len(s.Init()) != 0 {
+		return b, false
+	}
+	end := s.High
+	if end == nil {
+		end = s.Low
+	} else if s.Low != nil && !integerLiteral(s.Low, 0) {
+		return b, false
+	}
+	n, ok := end.(*ir.Name)
+	if !ok || n.Type() != types.Types[types.TINT] {
+		return b, false
+	}
+	as, ok := n.Defn.(*ir.AssignListStmt)
+	if !ok || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 3 || len(as.Rhs) != 3 || as.Lhs[0] != n || !stableCountLocal(fn, n) {
+		return b, false
+	}
+	inner := resultCallInit(as.Rhs[0])
+	if inner == nil || !inner.Def || len(inner.Rhs) != 1 {
+		return b, false
+	}
+	call, _ := inner.Rhs[0].(*ir.CallExpr)
+	buf := countBuffer(call)
+	if buf == nil || buf != s.X || buf.Curfn != fn || buf.IsClosureVar() || buf.Addrtaken() ||
+		buf.Class != ir.PPARAM && buf.Class != ir.PAUTO ||
+		buf.Class != ir.PPARAM && ir.Reassigned(buf) || !verifiedResultTemps(fn, call.Fun.Type(), inner, as.Rhs) {
+		return b, false
+	}
+	tag, _ := as.Lhs[2].(*ir.Name)
+	if tag != nil && (tag.Defn != as || !stableCountLocal(fn, tag)) {
+		tag = nil
+	}
+	return countBinding{as, n, buf, tag}, true
+}
+
+// A successful status test and a nonnegative count test may establish
+// the same fact on different incoming edges.
+func (b countBinding) nonnegative(test *ir.BinaryExpr, yes bool) bool {
+	if b.tag != nil && test.X == b.tag && (test.Op() == ir.OEQ || test.Op() == ir.ONE) &&
+		ir.IsConst(test.Y, constant.String) && ir.StringVal(test.Y) == "" {
+		return yes == (test.Op() == ir.OEQ)
+	}
+	x, op, k := limitOperands(test)
+	if x != b.n || k < 0 {
+		return false
+	}
+	if yes {
+		return op == ir.OGE || op == ir.OGT || op == ir.OEQ
+	}
+	return op == ir.OLT || op == ir.OLE || op == ir.ONE
+}
+
+// Prefixes and suffixes require the same proof. Reconstruct it from
+// checked tuples so it can be repeated after statement lowering.
+func countWindows(fn *ir.Func) map[*ir.SliceExpr]bool {
+	var windows map[*ir.SliceExpr]countBinding
+	ir.Visit(fn, func(node ir.Node) {
+		if s, ok := node.(*ir.SliceExpr); ok {
+			if b, ok := windowCount(fn, s); ok {
+				if windows == nil {
+					windows = make(map[*ir.SliceExpr]countBinding)
+				}
+				windows[s] = b
+			}
+		}
+	})
+	if len(windows) == 0 || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE || n.Op() == ir.OGOTO }) {
+		return nil
+	}
+	g := newForwardGraph()
+	f := g.forward
+	f.events = make(map[ir.Node]*flowPoint, len(windows))
+	for s := range windows {
+		f.events[s] = nil
+	}
+	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	if !g.valid {
+		return nil
+	}
+	valid := make(map[*ir.SliceExpr]bool)
+	for s, b := range windows {
+		at := f.events[s]
+		if at != nil && f.unchangedSince(entry, at, b.def, b.buf) && f.provesGuard(entry, at, b.n, b.nonnegative) {
+			valid[s] = true
+		}
+	}
+	return valid
+}

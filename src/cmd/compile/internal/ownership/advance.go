@@ -75,8 +75,28 @@ func advanceBy(as *ir.AssignStmt, x *ir.Name) int64 {
 	return max(0, bound(s.Low, -1))
 }
 
+// A variable step discards all known minimum length. It cannot
+// prove termination since a successful call may return zero.
+const variableAdvance = -1
+
+func advanceStep(as *ir.AssignStmt, x *ir.Name) int64 {
+	if step := advanceBy(as, x); step != 0 {
+		return step
+	}
+	s, ok := as.Y.(*ir.SliceExpr)
+	if !ok || !s.Bounded() || s.Op() != ir.OSLICE || s.X != x || s.High != nil || s.Max != nil ||
+		as.X != x || as.Def || x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() ||
+		!view(x.Type()) || len(as.Init()) != 0 || len(s.Init()) != 0 {
+		return 0
+	}
+	if _, ok := s.Low.(*ir.Name); ok {
+		return variableAdvance
+	}
+	return 0
+}
+
 func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
-	step := advanceBy(as, p)
+	step := advanceStep(as, p)
 	if step == 0 || p.Curfn != c.fn || !p.Type().IsString() && c.live[p] != -1 {
 		return false
 	}
@@ -115,14 +135,23 @@ func (c *checker) verifyAdvances() bool {
 	}
 	steps := make(map[*ir.Name]map[*flowPoint]int64)
 	seen := make(map[*ir.AssignStmt]bool)
+	var windows map[*ir.SliceExpr]bool
 	for point, n := range g.forward.stmt {
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || c.advances[as] == 0 {
 			continue
 		}
 		x, ok := as.X.(*ir.Name)
-		if !ok || seen[as] || advanceBy(as, x) != c.advances[as] {
+		if !ok || seen[as] || advanceStep(as, x) != c.advances[as] {
 			return false
+		}
+		if c.advances[as] == variableAdvance {
+			if windows == nil {
+				windows = countWindows(c.fn)
+			}
+			if !windows[as.Y.(*ir.SliceExpr)] {
+				return false
+			}
 		}
 		seen[as] = true
 		if steps[x] == nil {

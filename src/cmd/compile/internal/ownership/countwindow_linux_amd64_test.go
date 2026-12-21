@@ -1,0 +1,185 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"bytes"
+	"encoding/csv"
+	"fmt"
+	"internal/testenv"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCountWindowStream(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "relay/relay.go", `package relay
+import "syscall"
+
+func Read(fd int, p []byte) (int, error) {
+	if len(p) == 0 { return 0, nil }
+	n, err := syscall.Read(fd, p)
+	return n, err
+}
+func Write(p []byte) (int, error) { return syscall.Write(syscall.Stdout, p) }
+`)
+	write(t, dir, "main.go", `package main
+
+import (
+	"syscall"
+
+	"example.org/check/relay"
+)
+
+func read(p []byte) (int, error) { return relay.Read(syscall.Stdin, p) }
+
+func write(p []byte) bool {
+	for len(p) > 0 {
+		n, err := relay.Write(p)
+		if err != nil || n == 0 {return false}
+		p = p[n:]
+	}
+	return true
+}
+
+func main() {
+	buf:=make([]byte,4096)
+	for {
+		n,err:=read(buf)
+		if err!=nil || n==0 {break}
+		if !write(buf[:n]) {println("short");return}
+	}
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, data := range [][]byte{nil, []byte("x"), bytes.Repeat([]byte("a\x00b\xffc"), 16385)} {
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = bytes.NewReader(data)
+			out, err := cmd.CombinedOutput()
+			if err != nil || !bytes.Equal(out, data) {
+				t.Fatalf("%v: %v, got %d bytes, want %d", flags, err, len(out), len(data))
+			}
+		}
+	}
+}
+
+func TestCountWindow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"success", "if e==nil {return len(p[:n])};return -1"},
+		{"count", "_=e;if n<0{return -1};return len(p[:n])"},
+		{"alternative", "if e==nil||n>=0{return len(p[:n])};return -1"},
+		{"inverted", "if !(e!=nil){return len(p[:n])};return -1"},
+		{"joined", "if len(p)>0{if e!=nil{return -1}}else if n<0{return -1};return len(p[:n])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func size(p []byte)(int,error){return len(p),nil}
+func checked(p []byte)int{n,e:=size(p);`+tc.body+`}
+func main(){p:=make([]byte,5);if checked(p)==5&&checked(p[:0])==0{println("pass")}}`)
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+// copy proves a count for either of its inputs. Consume the caller's
+// header a few bytes at a time and check that the original is intact.
+func TestCountWindowCursor(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "part/part.go", `package part
+func Step(p []byte)(int,error){buf:=make([]byte,3);return copy(buf,p),nil}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/part"
+func parts(p []byte)int{
+	total:=0
+	for len(p)>0{
+		n,e:=part.Step(p)
+		if e!=nil||n==0{return -1}
+		p=p[n:]
+		total++
+	}
+	return total
+}
+func main(){p:=make([]byte,17);if parts(p)==6&&len(p)==17&&parts(p[:0])==0{println("pass")}}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestCountWindowReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"unchecked", "n,_:=read(p);return len(p[:n])"},
+		{"error edge", "n,e:=read(p);if e!=nil{return len(p[:n])};return 0"},
+		{"sibling", "n,e:=read(p);if len(p)>1{if e!=nil{return 0}};return len(p[:n])"},
+		{"unrelated", "n,_:=read(p);_,e:=read(p);if e!=nil{return 0};return len(p[:n])"},
+		{"rebound count", "n,e:=read(p);if e!=nil{return 0};n=-1;return len(p[:n])"},
+		{"rebound status", "n,e:=read(p);_,e=read(p);if e!=nil{return 0};return len(p[:n])"},
+		{"other header", "q:=make([]byte,16);n,e:=read(q);if e!=nil{return 0};return len(p[:n])"},
+		{"advanced", "n,e:=read(p);if e!=nil||len(p)==0{return 0};p=p[1:];return len(p[:n])"},
+		{"second advance", "n,e:=read(p);if e!=nil{return 0};p=p[n:];p=p[n:];return len(p)"},
+		{"loop", "n,e:=read(p);if e!=nil{return 0};for range 2 {p=p[n:]};return len(p)"},
+		{"skip guard", "n,e:=read(p);if e!=nil&&n==0{return 0};return len(p[:n])"},
+		{"wrong tuple", "n,e:=mixed(p);if e!=nil{return 0};return len(p[:n])"},
+		{"wrong bound", "n,e:=large(p);if e!=nil{return 0};return len(p[:n])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "syscall"
+func read(p []byte)(int,error){return syscall.Read(syscall.Stdin,p)}
+func mixed(p []byte)(int,error){n,_:=read(p);_,e:=read(p);return n,e}
+func large(p []byte)(int,error){if len(p)==0{return 1,nil};return read(p)}
+func checked(p []byte)int{`+tc.body+`}
+func main(){p:=make([]byte,4);println(checked(p))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// Use the ordinary library as the oracle. A quoted line, a doubled
+// quote, and CRLF may each straddle the command's 4096-byte buffer.
+func TestCSVStat(t *testing.T) {
+	dir := setup(t)
+	for _, f := range []string{"go.mod", "main.go", "csv/csv.go"} {
+		data, err := os.ReadFile(filepath.Join("testdata/csvstat", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, f, string(data))
+	}
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for i, input := range []string{
+			"", "\n\r\n", "\r", ",,", "a,b\n1,2", "a,b\n1", "a\x00b,\xff\n",
+			"a,b\r\n\"first\nsecond\",\"a\"\"b\"\r\n", "a\"b", "\"abc", "\"a\"b",
+			strings.Repeat("a", 4095) + "\r\nb\r",
+			"\"" + strings.Repeat("a", 4094) + "\"\"x\",z\n",
+			"\"" + strings.Repeat("a", 4094) + "\nend\",\r\n",
+			strings.Repeat(",,\"x,y\"\n", 32769),
+		} {
+			records, err := csv.NewReader(strings.NewReader(input)).ReadAll()
+			want, diagnostic := "", "csvstat: invalid CSV\n"
+			if err == nil {
+				width := 0
+				if len(records) > 0 {
+					width = len(records[0])
+				}
+				want, diagnostic = fmt.Sprintf("%d %d\n", len(records), width), ""
+			}
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = strings.NewReader(input)
+			var log bytes.Buffer
+			cmd.Stderr = &log
+			got, err := cmd.Output()
+			if err != nil || string(got) != want || log.String() != diagnostic {
+				t.Fatalf("%v input %d: got %q, %q, %v, want %q, %q", flags, i, got, &log, err, want, diagnostic)
+			}
+		}
+	}
+}

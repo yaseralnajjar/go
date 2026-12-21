@@ -603,6 +603,16 @@ func (g *flowGraph) condition(p *flowPoint, cond ir.Node, yes, no *flowPoint) *f
 	// Record the controlling operand after splitting short circuits
 	// and negations. Only tracked booleans need a name predicate.
 	if f := g.forward; f != nil {
+		// Lowering a comparison can introduce a conversion between
+		// boolean types. Keep its operands at the original evaluation
+		// point and propagate the predicate through the conversion.
+		for {
+			v, ok := cond.(*ir.ConvExpr)
+			if !ok || v.Op() != ir.OCONVNOP || !v.Type().IsBoolean() || !v.X.Type().IsBoolean() || len(v.Init()) != 0 {
+				break
+			}
+			cond = v.X
+		}
 		_, cmp := cond.(*ir.BinaryExpr)
 		x, _ := cond.(*ir.Name)
 		_, tracked := g.uses[x]

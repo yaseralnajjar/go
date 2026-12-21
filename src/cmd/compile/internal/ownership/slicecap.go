@@ -364,7 +364,7 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 			}
 			switch n := n.(type) {
 			case *ir.AssignStmt:
-				return n.X != p || advanceBy(n, p) == 0 && !clampCapacity(n, p)
+				return n.X != p || advanceStep(n, p) == 0 && !clampCapacity(n, p)
 			case *ir.SliceExpr:
 				return n.X != p || !windows.borrow(checked, p, n, parent)
 			case *ir.CallExpr:

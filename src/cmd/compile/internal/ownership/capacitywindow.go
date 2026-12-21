@@ -72,7 +72,7 @@ func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.Slice
 			return false
 		}
 		if use.X == p {
-			return advanceBy(use, p) > 0 || clampCapacity(use, p)
+			return advanceStep(use, p) != 0 || clampCapacity(use, p)
 		}
 		x, ok := use.X.(*ir.Name)
 		if !ok || x.Class != ir.PAUTO || x.Curfn != p.Curfn || x.Addrtaken() || x.IsClosureVar() || w.copies[x] != nil {
@@ -182,7 +182,7 @@ func (w capacityWindows) prove(f *forwardFlow, entry *flowPoint, p *ir.Name, ori
 		switch s := stmt.(type) {
 		case *ir.AssignStmt:
 			if s.X == p {
-				proof.advances[point] = advanceBy(s, p)
+				proof.advances[point] = advanceStep(s, p)
 			}
 		case *ir.RangeStmt:
 			// Only the range expression is evaluated on entry. The

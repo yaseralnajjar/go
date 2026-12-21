@@ -43,6 +43,7 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches) {
 		explicitErrorZeros(fn)
 	}
 	changed := errorFunctions(pkg)
+	inferCountParams(pkg, changed)
 	named := make(map[*ir.Func]*ir.Name)
 	for fn := range changed {
 		if fn.Sym().Pkg == types.LocalPkg {
@@ -70,6 +71,11 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches) {
 		ir.WithFunc(fn, func() { lowerErrorBindings(fn, changed, named[fn], matches) })
 		if base.Errors() != 0 {
 			return
+		}
+	}
+	for _, fn := range pkg.Funcs {
+		for s := range countWindows(fn) {
+			s.SetBounded(true)
 		}
 	}
 }

@@ -151,16 +151,22 @@ func TestFixedSliceSummaryResultType(t *testing.T) {
 func TestErrorEffectsSummary(t *testing.T) {
 	for i := range 256 {
 		flags := byte(i)
-		wire := trailer(1, staticErrorResult, []byte{flags, 0})
+		data := []byte{flags, 0}
+		param := 0
+		if flags&errorCount != 0 {
+			data = []byte{flags, 1, 0}
+			param = 1
+		}
+		wire := trailer(1, staticErrorResult, data)
 		fact, err := readSummary(strings.NewReader(wire), 1)
-		if i > 3 {
+		if flags & ^(errorElements|errorSchedules|errorCount) != 0 {
 			if err == nil || fact != nil {
 				t.Fatalf("accepted unknown effects %#x", flags)
 			}
 			continue
 		}
 		if err != nil || fact == nil || !fact.ErrorResult || fact.ElementsOnly != (flags&1 != 0) ||
-			fact.Schedules != (flags&2 != 0) || readsParam(fact.ReadOnly, 0) {
+			fact.Schedules != (flags&2 != 0) || fact.CountParam != param || readsParam(fact.ReadOnly, 0) {
 			t.Fatalf("effects %#x: got %+v, %v", flags, fact, err)
 		}
 	}
@@ -171,6 +177,11 @@ func TestErrorEffectsSummary(t *testing.T) {
 		{1, nil},
 		{1, []byte{errorSchedules}},
 		{0, []byte{errorElements}},
+		{0, []byte{errorCount, 1}},
+		{1, []byte{errorCount, 0, 0}},
+		{1, []byte{errorCount, 2, 0}},
+		{1, []byte{errorCount, 1}},
+		{1, []byte{errorCount, 0x81, 0, 0}},
 	} {
 		wire := trailer(tc.arity, staticErrorResult, tc.data)
 		if fact, err := readSummary(strings.NewReader(wire), tc.arity); err == nil || fact != nil {
@@ -200,6 +211,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(0), summaryMagic)
 	for flags := byte(0); flags <= errorElements|errorSchedules; flags++ {
 		f.Add(uint16(1), trailer(1, staticErrorResult, []byte{flags, 0}))
+		f.Add(uint16(2), trailer(2, staticErrorResult, []byte{flags | errorCount, 2, 0}))
 	}
 	f.Add(uint16(0), trailer(0, fallibleValuesResult, nil))
 	f.Add(uint16(1), trailer(1, fallibleOwnerResult, []byte{0}))
@@ -251,6 +263,9 @@ func FuzzReadSummary(f *testing.F) {
 		}
 		if fact.ErrorResult {
 			tag = staticErrorResult
+			if fact.CountParam != 0 {
+				tail = append(binary.AppendUvarint(nil, uint64(fact.CountParam)), tail...)
+			}
 			tail = append([]byte{errorEffects(*fact)}, tail...)
 		} else if fact.Unwinds && fact.Result == 0 {
 			tag = fallibleValuesResult

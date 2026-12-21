@@ -218,6 +218,7 @@ type OwnershipSummary struct {
 	AppendWriter                  bool   // writes the suffix into caller scratch and returns its length
 	Schedules                     bool   // every normal return passes through the scheduler in a worker executable
 	ErrorResult                   bool   // static error text and identity tag
+	CountParam                    int    // one-based slice parameter bounding an int result, nonnegative on success
 	CountAllLengths               bool   // first result in [0,len(p)] even for empty strings or slices
 	BoundedRead                   bool   // first result in [0,len(p)] for a nonempty slice argument
 	FiniteRead                    bool   // repeated calls on an exclusive receiver eventually return a non-nil error

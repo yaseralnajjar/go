@@ -129,29 +129,6 @@ func descriptorOperation(fn *ir.Func) bool {
 	return fn.Sym().Pkg.Path == "syscall" && (fn.Sym().Name == "Read" || fn.Sym().Name == "Write")
 }
 
-// A successful system call returns a count in [0,len(p)]. On error
-// the result is -1. Both facts are checked by runtime.ownershipFileResult.
-// Match the original result tuple, never a similarly named user function.
-func descriptorCount(n, p *ir.Name, cond ir.Node) bool {
-	as, ok := n.Defn.(*ir.AssignListStmt)
-	if !ok || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != n {
-		return false
-	}
-	call := errorTuple(as.Rhs)
-	if call == nil || len(call.Args) != 2 || call.Args[1] != p {
-		return false
-	}
-	fn := directTarget(call)
-	if fn == nil || !descriptorOperation(fn) || !typecheck.Target.OwnershipSummaries[fn].ErrorResult {
-		return false
-	}
-	if negativeCount(cond, n) {
-		return true
-	}
-	err, tag, nonNil := errorTest(cond)
-	return nonNil && tag == "" && err != nil && err == as.Lhs[1] && err.Defn == as && !ir.Reassigned(err)
-}
-
 // All three declarations use the same static target-specific table.
 // Only the two descriptor operations have a buffer and an error result.
 func installFileOperation(pkg *ir.Package, fn *ir.Func, e *effects, table string) {
@@ -193,7 +170,7 @@ func installFileOperation(pkg *ir.Package, fn *ir.Func, e *effects, table string
 		// The result uses the same text and identity pair as other checked
 		// errors. The runtime parks main before entering the kernel
 		// and passes only the base and length of the borrowed buffer.
-		saveSummary(pkg, fn, ir.OwnershipSummary{ErrorResult: true, ElementsOnly: true, Schedules: true})
+		saveSummary(pkg, fn, ir.OwnershipSummary{ErrorResult: true, ElementsOnly: true, Schedules: true, CountParam: 2})
 		replaceResults(fn, 1, types.TSTRING, types.TSTRING)
 	default:
 		reject(fn, "unknown file operation")
