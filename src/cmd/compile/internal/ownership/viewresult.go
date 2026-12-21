@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -197,7 +199,7 @@ func (o viewOrigins) parameter(fn *ir.Func) int {
 // lower bound on length. No call site can choose among multiple roots.
 func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 	sig := fn.Type()
-	if viewOutput(fn) == nil || pkg.OwnershipSummaries[fn].Result != 0 {
+	if viewOutput(fn) == nil || pkg.OwnershipSummaries[fn].Result != 0 || !explicitViewResults(fn) {
 		return
 	}
 	var origins viewOrigins
@@ -278,7 +280,7 @@ func viewTrim(v ir.Node, source *ir.Name) (int64, bool) {
 				return 0, false
 			}
 			total += bounds.MaxTrim
-			v = viewSource(n)
+			v = viewInput(n, viewResult)
 		default:
 			return 0, false
 		}
@@ -299,7 +301,11 @@ func (defs viewDefinitions) origin(fn *ir.Func, v ir.Node) (*ir.Name, bool) {
 		if v.Type().IsString() {
 			v = stringViewInput(n)
 		} else {
-			v = viewSource(n)
+			x, window := returnViewInput(n)
+			if window != nil && defs != nil && !window.Bounded() {
+				return nil, false
+			}
+			v = x
 		}
 	case *ir.SliceExpr:
 		if n.Op() != ir.OSLICE && n.Op() != ir.OSLICE3 && n.Op() != ir.OSLICESTR {
@@ -344,7 +350,11 @@ func (c *checker) returnView(ret *ir.ReturnStmt, v ir.Node) {
 		return
 	}
 	if call, ok := v.(*ir.CallExpr); ok {
-		c.bindView(call, ir.OwnershipViewCall{Source: viewSource(call), Return: ret})
+		x, window := returnViewInput(call)
+		c.bindView(call, ir.OwnershipViewCall{Source: x, Return: ret})
+		if window != nil && !window.Bounded() {
+			reject(window, "cannot return a slice borrow without proven bounds")
+		}
 		return
 	}
 	if c.borrow(v).root != source {
@@ -374,6 +384,27 @@ func viewSource(call *ir.CallExpr) *ir.Name {
 	return x
 }
 
+// A returned call may project its input again. Only a dynamic callee
+// proves its own bounds, independent of the incoming window size.
+// Keep the window as a call operand so evaluation order and the usual
+// argument overlap checks still apply.
+func returnViewInput(call *ir.CallExpr) (*ir.Name, *ir.SliceExpr) {
+	input := viewInput(call, viewResult)
+	if x, ok := input.(*ir.Name); ok {
+		return x, nil
+	}
+	window, ok := input.(*ir.SliceExpr)
+	if !ok || window.Op() != ir.OSLICE && window.Op() != ir.OSLICE3 || len(window.Init()) != 0 {
+		return nil, nil
+	}
+	fn := directTarget(call)
+	if fn.Type().NumResults() != 1 || !typecheck.Target.OwnershipSummaries[fn].View.Dynamic {
+		return nil, nil
+	}
+	x, _ := window.X.(*ir.Name)
+	return x, window
+}
+
 func (c *checker) bindView(call *ir.CallExpr, proof ir.OwnershipViewCall) ir.OwnershipView {
 	c.checkedCall(call, false)
 	return c.recordViewCall(call, proof)
@@ -393,7 +424,11 @@ func (c *checker) recordViewCall(call *ir.CallExpr, proof ir.OwnershipViewCall) 
 // With an omitted high index, low must be within len. Otherwise
 // cap is the bound, including when a full slice specifies a maximum.
 func (c *checker) checkViewCall(call *ir.CallExpr, v ir.OwnershipView) {
-	x := viewSource(call)
+	x, window := returnViewInput(call)
+	if window != nil && (x == nil || !returnedView(x)) {
+		reject(call, "returned slice window requires a stable borrowed parameter")
+		return
+	}
 	if x == nil || c.live[x] == 0 && c.borrowRoots[x] == nil {
 		reject(call, "returned slice view requires a named live source")
 		return
@@ -432,8 +467,12 @@ func projectView(l loan, e extent, v ir.OwnershipView) (loan, extent) {
 
 func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call *ir.CallExpr, parent ir.Node) bool {
 	if proof.Caller != fn || proof.Callee == nil || directTarget(call) != proof.Callee ||
-		proof.Source == nil || proof.Source.Curfn != fn || viewSource(call) != proof.Source ||
+		proof.Source == nil || proof.Source.Curfn != fn ||
 		typecheck.Target.OwnershipSummaries[proof.Callee].View != proof.Bounds {
+		return false
+	}
+	x, window := returnViewInput(call)
+	if x != proof.Source || window != nil && (proof.Return == nil || !window.Bounded()) {
 		return false
 	}
 	if proof.Callee.Type().HasShape() && !(&checker{fn: fn}).dictionaryArg(call, proof.Callee, call.Args[0]) {
@@ -452,8 +491,8 @@ func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call
 		return false
 	}
 	if ret := proof.Return; ret != nil {
-		return proof.Def == nil && proof.Destination == nil && parent == ret && len(ret.Results) == 1 &&
-			ret.Results[0] == call && typecheck.Target.OwnershipSummaries[fn].View.Dynamic &&
+		return proof.Def == nil && proof.Destination == nil && parent == ret && len(ret.Results) == fn.Type().NumResults() &&
+			slices.Contains(ret.Results, ir.Node(call)) && typecheck.Target.OwnershipSummaries[fn].View.Dynamic &&
 			viewParameter(fn) == stableViewSource(fn, proof.Source)
 	}
 	return proof.Def != nil && parent == proof.Def && proof.Def.Y == call && proof.Destination != nil &&
@@ -464,7 +503,7 @@ func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call
 // No call-site proof can rescue a projection of a different allocation
 // or a header that was replaced after entry.
 func validDynamicView(fn *ir.Func, v ir.OwnershipView) bool {
-	if !v.Dynamic || !validView(v) || !viewSignature(fn, v) || v.BoundedTrim && fn.Type().NumResults() != 1 {
+	if !v.Dynamic || !validView(v) || !viewSignature(fn, v) || !explicitViewResults(fn) || v.BoundedTrim && fn.Type().NumResults() != 1 {
 		return false
 	}
 	return validViewReturns(fn, v)

@@ -86,7 +86,7 @@ func TestDynamicViewSummary(t *testing.T) {
 		{"no source", nil, result, nil, false},
 		{"wrong source", []*types.Field{index, input}, result, []byte{0}, false},
 		{"read only", []*types.Field{input, other}, result, []byte{1}, false},
-		{"named result", []*types.Field{input}, other, []byte{0}, false},
+		{"named result", []*types.Field{input}, other, []byte{0}, true},
 		{"mismatched result", []*types.Field{input}, types.NewField(pos, nil, types.NewSlice(types.Types[types.TUINT8])), []byte{0}, false},
 		{"missing bitmap", []*types.Field{input}, result, nil, false},
 		{"trailing data", []*types.Field{input}, result, []byte{0, 0}, false},
@@ -157,7 +157,7 @@ func FuzzTupleViewSummary(f *testing.F) {
 	pkg := types.NewPkg("tuple.summary", "summary")
 	buf := types.NewSlice(types.Types[types.TINT])
 	choices := []*types.Type{buf, types.Types[types.TBOOL], types.Types[types.TINT], types.NewSlice(types.Types[types.TUINT8])}
-	for _, fields := range [][]byte{{0, 1}, {0, 0, 1}, {0, 0}, {0, 3, 1}, {0, 0, 0, 1}} {
+	for _, fields := range [][]byte{{0, 1}, {0, 0, 1}, {0, 0}, {0, 3, 1}, {0, 0, 0, 1}, {4, 5, 4}, {0, 4}} {
 		f.Add(fields, byte(0), byte(0))
 	}
 	f.Fuzz(func(t *testing.T, fields []byte, mask, tag byte) {
@@ -168,10 +168,10 @@ func FuzzTupleViewSummary(f *testing.F) {
 		typecheck.Target = ir.NewPackage(true)
 		defer func() { typecheck.Target = old }()
 		var results []*types.Field
-		for _, which := range fields {
+		for i, which := range fields {
 			var sym *types.Sym
 			if which&4 != 0 {
-				sym = pkg.Lookup("named")
+				sym = pkg.LookupNum("named", i)
 			}
 			results = append(results, types.NewField(pos, sym, choices[which%4]))
 		}
@@ -187,8 +187,8 @@ func FuzzTupleViewSummary(f *testing.F) {
 		fact, saved := typecheck.Target.OwnershipSummaries[fn]
 		var header, invalid bool
 		for _, f := range fields {
-			header = header || f%8 == 0
-			invalid = invalid || f%8 > 2
+			header = header || f%4 == 0
+			invalid = invalid || f%4 == 3 || f&4 != fields[0]&4
 		}
 		want := header && !invalid && mask == 0 && tag&1 == 0
 		if saved != want || (err == nil) != want || saved && fact.WritesView != (tag&2 != 0) {

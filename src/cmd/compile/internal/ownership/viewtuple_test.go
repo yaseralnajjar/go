@@ -443,3 +443,102 @@ func Choose(a,b []byte)([]byte,error){return `
 		"a:=make([]byte,1);b:=make([]byte,2);v,err:=leaf.Choose(a,b);leaf.Pair(a,v);if err==nil && b[0]==2",
 		"overlapping exclusive")
 }
+
+func TestNamedViewResults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+func Whole(data []byte)(token []byte){return data}
+func Split(data []byte)(a,b []byte,ok bool){
+	if len(data)==0{return nil,nil,false}
+	return data[:1],data[1:],true
+}
+func Next(data []byte)(advance int,token []byte,err error){
+	if len(data)==0{return 0,nil,io.EOF}
+	return 1,data[:1],nil
+}`)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/leaf"; "io")
+func main(){
+	p:=make([]byte,131073)
+	p[0]=42
+	w:=leaf.Whole(p)
+	a,b,ok:=leaf.Split(w)
+	if !ok||len(a)!=1||len(b)!=131072||a[0]!=42{return}
+	n,v,e:=leaf.Next(p)
+	if n!=1||e!=nil||len(v)!=1||v[0]!=42{return}
+	empty:=make([]byte,0)
+	m,q,err:=leaf.Next(empty)
+	if m==0&&len(q)==0&&err==io.EOF{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRejectNamedViewResults(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"assigned", "v=b;return a,true"},
+		{"bare", "v=b;return"},
+		{"address", "p:=&v;*p=b;return a,true"},
+		{"defer", "defer func(){v=b}();return a,true"},
+		{"two roots", "if len(a)==0{return b,false};return a,true"},
+		{"fresh", "return make([]byte,2),true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func choose(a,b []byte)(v []byte,ok bool){`+tc.body+`}
+func main(){a:=make([]byte,2);b:=make([]byte,3);v,ok:=choose(a,b);println(len(v),ok)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestReturnedViewCalls(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Tail(p []byte)[]byte{if len(p)>0{return p[1:]};return p}
+func Inner(p []byte)[]byte{if len(p)<2{return nil};return Tail(p[1:])}
+func Token(p []byte)(advance int,token []byte,err error){
+	if len(p)<3{return 0,nil,nil}
+	return 3,Tail(p[:3]),nil
+}
+func Split(p []byte)(a,b []byte,ok bool){
+	if len(p)<4{return nil,nil,false}
+	return Tail(p[:2:2]),Tail(p[2:]),true
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	p:=make([]byte,131073)
+	p[1]=10;p[2]=20;p[3]=12
+	n,t,e:=leaf.Token(p)
+	if n!=3||len(t)!=2||e!=nil||t[1]!=20{return}
+	q:=leaf.Inner(p)
+	if len(q)!=131071||q[0]!=20{return}
+	a,b,ok:=leaf.Split(p)
+	if !ok||len(a)!=1||len(b)!=131070||cap(a)!=1{return}
+	if int(a[0])+int(t[1])+int(b[0])==42{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRejectReturnedViewCalls(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"unchecked high", "return 1,tail(a[:2]),nil"},
+		{"unchecked low", "return 1,tail(a[1:]),nil"},
+		{"wrong argument", "if len(a)>0{return 0,tail(a[:1]),nil};return 1,tail(b),nil"},
+		{"local input", "p:=make([]byte,4);return 1,tail(p[1:]),nil"},
+		{"static precondition", "if len(a)>0{return 1,second(a[:1:1]),nil};return 0,nil,nil"},
+		{"stale header", "a=b;return 1,tail(a[:]),nil"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func tail(p []byte)[]byte{if len(p)>0{return p[1:]};return p}
+func second(p []byte)[]byte{return p[1:2]}
+func f(a,b []byte)(int,[]byte,error){`+tc.body+`}
+func main(){a:=make([]byte,1);b:=make([]byte,4);n,v,e:=f(a,b);println(n,len(v),e==nil)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

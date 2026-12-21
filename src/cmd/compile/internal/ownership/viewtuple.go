@@ -18,7 +18,9 @@ import (
 func sliceResultType(fields []*types.Field) *types.Type {
 	var result *types.Type
 	for _, f := range fields {
-		if f.Sym != nil {
+		// Names do not change a borrow. The body must prove that the
+		// result slots are only set by explicit return operands.
+		if (f.Sym != nil) != (fields[0].Sym != nil) {
 			return nil
 		}
 		if !f.Type.IsSlice() {
@@ -33,6 +35,40 @@ func sliceResultType(fields []*types.Field) *types.Type {
 		result = f.Type
 	}
 	return result
+}
+
+// A named slice result starts as nil and can otherwise acquire storage
+// from assignments or a deferred call. Only an explicit return can
+// establish a view. Check hidden operands as well as visible reads and
+// stores, both before lowering and again after escape analysis.
+func explicitViewResults(fn *ir.Func) bool {
+	named := false
+	for _, f := range fn.Type().Results() {
+		if f.Sym == nil || !f.Type.IsSlice() {
+			continue
+		}
+		named = true
+		x, ok := f.Nname.(*ir.Name)
+		if !ok || x.Class != ir.PPARAMOUT || x.Curfn != fn || x.Addrtaken() || x.Esc() == ir.EscHeap {
+			return false
+		}
+	}
+	if !named {
+		return true
+	}
+	var usesResult func(ir.Node) bool
+	usesResult = func(n ir.Node) bool {
+		if x, ok := n.(*ir.Name); ok {
+			return x.Class == ir.PPARAMOUT && x.Type().IsSlice()
+		}
+		return ir.DoChildrenWithHidden(n, usesResult)
+	}
+	for _, stmt := range fn.Body {
+		if usesResult(stmt) {
+			return false
+		}
+	}
+	return true
 }
 
 // A checked error contributes two static strings after lowering.
