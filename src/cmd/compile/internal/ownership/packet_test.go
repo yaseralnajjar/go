@@ -234,5 +234,44 @@ func FuzzPacketRoutes(f *testing.F) {
 		if conflict != (from[0]&from[1] != 0) {
 			t.Fatalf("graph %x: conflict %t, reachable %x", data[:n], conflict, from)
 		}
+
+		// The fixed representation is valid only if every channel in
+		// the undirected component has the same known dimensions.
+		component := reach
+		var variable ir.NameSet
+		var dynamic uint32
+		for i, b := range data[:n] {
+			if b&0xc0 == 0xc0 {
+				variable.Add(&names[i])
+				dynamic |= 1 << i
+			}
+			for j := range n {
+				if reach[i]&(1<<j) != 0 {
+					component[j] |= 1 << i
+				}
+			}
+		}
+		for k := range n {
+			for i := range n {
+				if component[i]&(1<<k) != 0 {
+					component[i] |= component[k]
+				}
+			}
+		}
+		filterSliceLayouts(next, layouts, variable)
+		for i, mask := range component[:n] {
+			var want *packetLayout
+			if mask&dynamic == 0 {
+				switch {
+				case mask&^from[0] == 0 && mask&from[1] == 0:
+					want = short
+				case mask&^from[1] == 0 && mask&from[0] == 0:
+					want = long
+				}
+			}
+			if layouts[&names[i]] != want {
+				t.Fatalf("graph %x: wrong representation for channel %d in component %x", data[:n], i, mask)
+			}
+		}
 	})
 }

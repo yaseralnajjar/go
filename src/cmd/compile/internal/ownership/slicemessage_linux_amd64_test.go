@@ -332,3 +332,191 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+// A worker can have multiple callers and an input with no producer.
+// The same representation must work throughout the connected pipeline.
+func TestSliceMessageLayouts(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func total(in <-chan []byte, result chan<- int){
+ n:=0
+ for b:=range in{
+  n=n*10+len(b)
+ }
+ result<-n
+}
+func main(){
+ in:=make(chan []byte,1)
+ other:=make(chan []byte,1)
+ empty:=make(chan []byte)
+ out:=make(chan int,3)
+ go total(empty,out)
+ go total(in,out)
+ go total(other,out)
+ a:=make([]byte,2,4)
+ in<-a
+ b:=make([]byte,3,4)
+ in<-b
+ c:=make([]byte,2,5)
+ in<-c
+ d:=make([]byte,2,4)
+ d=append(d,1)
+ in<-d
+ close(in)
+ e:=make([]byte,6,7)
+ other<-e
+ close(other)
+ close(empty)
+ sum:=0
+ for range 3{n:=<-out;sum+=n}
+ println(sum)
+}`)
+	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "2329\n", func(generation, uint64) {})
+		if err == nil && (stats.acquired != stats.released || stats.acquired < 10) {
+			return fmt.Errorf("mixed layout allocations %+v", stats)
+		}
+		return err
+	})
+}
+
+func TestNumber(t *testing.T) {
+	dir := streamProgram(t, "number")
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, data := range []string{"", "\n", "a\x00\xff\r\n\nend", strings.Repeat("x", 32767) + "\ny", strings.Repeat("x", 262145), strings.Repeat("a\nb\n\n", 20000)} {
+			var want strings.Builder
+			line := 1
+			for lenLeft := data; lenLeft != ""; {
+				text, rest, found := strings.Cut(lenLeft, "\n")
+				fmt.Fprintf(&want, "%d\t%s", line, text)
+				if found {
+					want.WriteByte('\n')
+				}
+				line++
+				lenLeft = rest
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			cmd := testenv.CommandContext(t, ctx, filepath.Join(dir, "app"))
+			cmd.Stdin = strings.NewReader(data)
+			out, err := cmd.CombinedOutput()
+			cancel()
+			if err != nil || string(out) != want.String() {
+				t.Fatalf("%v %d bytes: %v, output length %d, want %d", flags, len(data), err, len(out), want.Len())
+			}
+		}
+	}
+}
+
+func TestSliceMessagePrefix(t *testing.T) {
+	for _, send := range []string{"out<-b[:n]", "b=b[:n];out<-b"} {
+		dir := setup(t)
+		write(t, dir, "main.go", `package main
+import "syscall"
+func read(out chan<- []byte){
+ defer close(out)
+ for {
+  b:=make([]byte,4096)
+  n,err:=syscall.Read(syscall.Stdin,b)
+  if err!=nil||n==0{return}
+  `+send+`
+ }
+}
+func main(){
+ in:=make(chan []byte,2)
+ go read(in)
+ total:=0
+ for b:=range in {
+  for _,x:=range b{if x!=byte(total){return};total++}
+ }
+ println(total)
+}`)
+		for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+			if out, err := build(t, dir, flags...); err != nil {
+				t.Fatalf("%s %v: %v %s", send, flags, err, out)
+			}
+			input := make([]byte, 131073)
+			for i := range input {
+				input[i] = byte(i)
+			}
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = bytes.NewReader(input)
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != "131073\n" {
+				t.Fatalf("%s %v: %v %s", send, flags, err, out)
+			}
+		}
+	}
+}
+
+func TestSliceMessagePrefixReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"stale", "b=b[:0];out<-b[:n]"},
+		{"stale branch", "if n>1{b=b[:0]};out<-b[:n]"},
+		{"different header", "c:=make([]byte,1);out<-c[:n]"},
+		{"offset", "out<-b[1:n]"},
+		{"full slice", "out<-b[:n:n]"},
+		{"later use", "out<-b[:n];println(len(b))"},
+		{"live alias", "a:=b[:];out<-b[:n];println(len(a))"},
+		{"unchecked count", "n++;out<-b[:n]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "syscall"
+func read(out chan<- []byte){
+ b:=make([]byte,4096)
+ n,err:=syscall.Read(syscall.Stdin,b)
+ if err!=nil||n==0{return}
+ `+tc.body+`
+}
+func main(){in:=make(chan []byte,1);go read(in);v:=<-in;println(len(v))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// The reader can be ahead by the queue capacity and one blocked send.
+// Bound the live set over a long stream, then fail the very first read.
+func TestNumberRelease(t *testing.T) {
+	dir := streamProgram(t, "number")
+	input := filepath.Join(dir, "input")
+	const blocks = 64
+	line := strings.Repeat("x", blocks*32768) + "\n"
+	if err := os.WriteFile(input, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, tc := range []struct {
+			path, want string
+			messages   uint64
+		}{
+			{input, "1\t" + line, blocks + 1},
+			{dir, "number: read failed\n", 0},
+		} {
+			f, err := os.Open(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			var log, out bytes.Buffer
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = f, &out, &log
+			err = cmd.Run()
+			f.Close()
+			if err != nil {
+				t.Fatalf("%v: %v", flags, err)
+			}
+			stats, err := readLedger(io.MultiReader(&log, &out), tc.want, func(generation, uint64) {})
+			// Each sent message owns a descriptor and an array. The
+			// final read owns one more array even at EOF or on failure.
+			if err != nil || stats.acquired != stats.released || stats.acquired < 2*tc.messages+1 || stats.peakObjects > 12 {
+				t.Fatalf("%v %s: allocations %+v, %v", flags, tc.path, stats, err)
+			}
+		}
+	}
+}

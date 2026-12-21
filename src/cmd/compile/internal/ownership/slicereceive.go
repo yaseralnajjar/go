@@ -20,6 +20,17 @@ type sliceReceives map[*ir.UnaryExpr]*ir.Name
 func (r sliceReceives) statement(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	pos := stmt.Pos()
 	switch n := stmt.(type) {
+	case *ir.SendStmt:
+		// For a direct channel and a consumed local owner the updated
+		// header is unobservable after the send. Expose it to the same
+		// prefix and move checks as two separate statements.
+		if n.Chan.Op() == ir.ONAME && len(n.Init()) == 0 && n.Value.Op() == ir.OSLICE && fixedSlice(n.Value.Type()) {
+			if x := sliceSendOwner(n.Value); x != nil && x.Class == ir.PAUTO && x.Curfn == fn && !x.Addrtaken() && !x.IsClosureVar() {
+				set := ir.NewAssignStmt(pos, x, n.Value)
+				n.Value = x
+				return ir.Nodes{typecheck.Stmt(set), n}
+			}
+		}
 	case *ir.RangeStmt:
 		ch, ok := n.X.(*ir.Name)
 		if !ok || !ch.Type().IsChan() || !fixedSlice(ch.Type().Elem()) || n.Label != nil || n.Value != nil {

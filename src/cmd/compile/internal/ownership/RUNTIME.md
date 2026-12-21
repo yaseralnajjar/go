@@ -882,7 +882,7 @@ A [slice field](packet_linux_amd64_test.go) can move out of a local record. The 
 
 The [pipeline](testdata/bench/forwardpipe/main.go) launches this worker twice, connecting three queues. Its producer always makes slices with length two and capacity four. [Layout inference](packetroute.go) follows launches and transfers from a known allocation. Every send and every call site must independently match the proposed layout. Launch order does not affect the proof.
 
-A forwarder may modify the elements. Its slice header must still refer to the original array at transfer, and every borrow must end before that transfer. The final receiver can append and take responsibility for separate storage on growth. The same distinction applies to records. A failed loan check cannot grant final-receiver access. [Rejection tests](packetslice_linux_amd64_test.go) cover later reads and writes, competing sends, changed headers, closure and conflicting layouts. The [shutdown test](ledger_linux_amd64_test.go) varies both queue capacities from zero to two and checks which payloads reached the forwarder before cancellation.
+On the fixed-layout path a forwarder may modify the elements. Its slice header must still refer to the original array at transfer, and every borrow must end before that transfer. The final receiver can append and take responsibility for separate storage on growth. The same distinction applies to records. A failed loan check cannot grant final-receiver access. [Rejection tests](packetslice_linux_amd64_test.go) cover later reads and writes, competing sends, retained aliases and premature closure. The [shutdown test](ledger_linux_amd64_test.go) varies both queue capacities from zero to two and checks which payloads reached the forwarder before cancellation.
 
 ### Sending variable-length slices
 
@@ -900,7 +900,17 @@ the array without copying its elements. Each send allocates a 32-byte
 descriptor on linux/amd64. It holds the original base, length, capacity
 and allocation size, including any spare space reserved during growth.
 A nil slice has a descriptor too. A closed, empty channel has none.
-The existing fixed-layout packet path avoids this extra allocation.
+The fixed-layout packet path avoids this extra allocation when every
+sender agrees on both dimensions. A mismatch or a reassigned header
+requires descriptors for the entire connected pipeline. This includes
+other callers of a shared worker and every forwarding edge.
+
+The [number command](testdata/number/main.go) sends `chunks <- b[:n]`
+after a successful read. The compiler checks that the count belongs to
+this buffer on every incoming path. The prefix keeps the base and full
+capacity, so sending it transfers the whole allocation. An intervening
+truncation invalidates the count proof. Interior pointers and full slice
+expressions that change the capacity are unsupported for this transfer.
 
 Before parking, the sender clears its own cleanup record. A matched
 receiver installs the record before checking cancellation. An unmatched

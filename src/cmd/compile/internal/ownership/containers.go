@@ -121,7 +121,7 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 		if saved == nil && savedLength(fn, as) != nil {
 			saved = savedPrefixes(fn)
 		}
-		if selfReset(as, p) || saved[as] {
+		if selfReset(as, p) || saved[as] || selfPrefix(as, p) && as.Y.(*ir.SliceExpr).Bounded() {
 			return
 		}
 		// The slice optimizer can adjust capacity just before a header
@@ -211,6 +211,19 @@ func resetBase(n ir.Node) ir.Node {
 		return nil
 	}
 	return s.X
+}
+
+// A prefix changes only the length. The base and capacity still
+// describe the very same allocation. Bounds are checked separately.
+func slicePrefix(v *ir.SliceExpr) bool {
+	return v.Op() == ir.OSLICE && v.Max == nil && len(v.Init()) == 0 &&
+		(v.Low == nil || len(v.Low.Init()) == 0 && integerLiteral(v.Low, 0)) &&
+		v.High != nil && len(v.High.Init()) == 0 && types.Identical(v.Type(), v.X.Type())
+}
+
+func selfPrefix(as *ir.AssignStmt, p *ir.Name) bool {
+	v, ok := as.Y.(*ir.SliceExpr)
+	return ok && as.X == p && v.X == p && !as.Def && len(as.Init()) == 0 && slicePrefix(v)
 }
 
 // A reset changes only the length. The existing allocation record

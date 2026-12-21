@@ -26,6 +26,19 @@ func channelPayload(elem *types.Type) int64 {
 
 func frameElement(t *types.Type) bool { return wordValue(t) || fixedSlice(t) }
 
+// A two-index prefix keeps the allocation base and full capacity.
+// Sending it consumes the original owner, including the unused tail.
+func sliceSendOwner(value ir.Node) *ir.Name {
+	if v, ok := value.(*ir.SliceExpr); ok {
+		if !slicePrefix(v) {
+			return nil
+		}
+		value = v.X
+	}
+	p, _ := value.(*ir.Name)
+	return p
+}
+
 // The exchange consumes the backing record before parking. The record
 // remains in the cleanup order, empty after a successful transfer.
 func (c *checker) sendSlice(n *ir.SendStmt, direct bool) ir.Node {

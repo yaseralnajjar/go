@@ -223,7 +223,7 @@ func allowedFrameUse(p *ir.Name, parent, def ir.Node) bool {
 	case *ir.AssignListStmt:
 		return x == def && len(x.Lhs) > 0 && x.Lhs[0] == p
 	case *ir.AssignStmt:
-		return x.X == p && (x == def || p.Type().IsSlice() && selfAppend(x, p))
+		return x.X == p && (x == def || p.Type().IsSlice() && (selfAppend(x, p) || selfPrefix(x, p)))
 	case *ir.Decl:
 		return x.X == p
 	case *ir.CallExpr:
@@ -353,6 +353,9 @@ func frameViewRoot(n ir.Node) *ir.Name {
 
 func frameViewUse(n, parent ir.Node) bool {
 	switch x := parent.(type) {
+	case *ir.AssignStmt:
+		p, ok := x.X.(*ir.Name)
+		return ok && x.Y == n && selfPrefix(x, p)
 	case *ir.ReturnStmt:
 		return returnedView(n)
 	case *ir.SliceExpr:

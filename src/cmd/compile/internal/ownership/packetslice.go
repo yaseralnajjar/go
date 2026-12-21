@@ -67,6 +67,16 @@ func (views packetViews) workerBuffers(pkg *ir.Package) {
 		if !handoffWorker(fn) {
 			continue
 		}
+		// An array sent through a descriptor channel needs its own
+		// allocation record, even if its initial dimensions are fixed.
+		var sent ir.NameSet
+		ir.VisitList(fn.Body, func(n ir.Node) {
+			if send, ok := n.(*ir.SendStmt); ok && fixedSlice(send.Value.Type()) {
+				if p := sliceSendOwner(send.Value); p != nil {
+					sent.Add(p)
+				}
+			}
+		})
 		ir.WithFunc(fn, func() {
 			rewriteStatements(fn, func(n ir.Node) ir.Nodes {
 				as, ok := n.(*ir.AssignStmt)
@@ -81,7 +91,7 @@ func (views packetViews) workerBuffers(pkg *ir.Package) {
 					return nil
 				}
 				x := recordLocal(fn, as)
-				if x == nil || x.Defn != as || !recordDecl(as, x) || !types.Identical(x.Type(), m.Type()) {
+				if x == nil || sent.Has(x) || x.Defn != as || !recordDecl(as, x) || !types.Identical(x.Type(), m.Type()) {
 					return nil
 				}
 				layout := slicePacket(m)

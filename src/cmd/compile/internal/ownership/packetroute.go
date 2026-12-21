@@ -17,12 +17,14 @@ import (
 func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 	next := make(map[*ir.Name][]*ir.Name)
 	output := make(map[*ir.Name]bool)
+	var variable ir.NameSet
 	layouts := make(map[*ir.Name]*packetLayout)
 	var work []*ir.Name
 	for _, fn := range pkg.Funcs {
 		if fn != main && (!concreteBody(fn) || fn.Type().NumParams() == 0) {
 			continue
 		}
+		writes := indexOracle(fn)
 		ir.VisitList(fn.Body, func(n ir.Node) {
 			send, ok := n.(*ir.SendStmt)
 			if !ok {
@@ -39,13 +41,22 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 				return
 			}
 			output[ch] = true
+			if kind == types.TSLICE {
+				x, ok := send.Value.(*ir.Name)
+				if !ok || x.Curfn != fn || writes().Reassigned(x) {
+					variable.Add(ch)
+				}
+			}
 			if src := packetOrigin(send.Value); src != nil {
 				next[src] = append(next[src], ch)
-			} else if layouts[ch] == nil {
-				if _, layout := packetSource(pkg, send.Value); layout != nil {
-					layouts[ch] = layout
-					work = append(work, ch)
-				}
+				return
+			}
+			_, layout := packetSource(pkg, send.Value)
+			if layout != nil && layouts[ch] == nil {
+				layouts[ch] = layout
+				work = append(work, ch)
+			} else if kind == types.TSLICE && !layout.matches(layouts[ch]) {
+				variable.Add(ch)
 			}
 		})
 	}
@@ -83,12 +94,48 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 		}
 	})
 	propagatePackets(next, layouts, work)
+	if kind == types.TSLICE {
+		filterSliceLayouts(next, layouts, variable)
+	}
 	for ch, layout := range layouts {
 		if ch.Curfn == main {
 			plan.channels[ch] = layout
 		}
 	}
 	return plan
+}
+
+// A worker parameter and all its callers must agree on one channel
+// representation. Forwarding also links its input and output. A change
+// of dimensions anywhere in this component requires descriptors at
+// every endpoint, including upstream senders and sibling consumers.
+func filterSliceLayouts(next map[*ir.Name][]*ir.Name, layouts map[*ir.Name]*packetLayout, variable ir.NameSet) {
+	previous := make(map[*ir.Name][]*ir.Name)
+	for src, dsts := range next {
+		for _, dst := range dsts {
+			if layouts[src] == nil && layouts[dst] == nil {
+				continue
+			}
+			previous[dst] = append(previous[dst], src)
+			if !layouts[src].matches(layouts[dst]) {
+				variable.Add(src)
+				variable.Add(dst)
+			}
+		}
+	}
+	var work []*ir.Name
+	for ch := range variable {
+		work = append(work, ch)
+	}
+	for len(work) > 0 {
+		ch := work[0]
+		work = work[1:]
+		if layouts[ch] != nil {
+			delete(layouts, ch)
+			work = append(work, next[ch]...)
+			work = append(work, previous[ch]...)
+		}
+	}
 }
 
 // Keep the first candidate. A conflicting edge must be diagnosed at

@@ -102,15 +102,14 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	}
 	// A prefix keeps both the allocation base and the original capacity.
 	// Do not change the drop record, even when the new length is zero.
-	if v, ok := n.Y.(*ir.SliceExpr); ok && v.X == p && v.Op() == ir.OSLICE && v.Max == nil &&
-		len(v.Init()) == 0 && (v.Low == nil || len(v.Low.Init()) == 0 && ir.IsZero(v.Low)) &&
-		v.High != nil && len(v.High.Init()) == 0 && c.live[p] > 0 && c.frame[p] == nil && c.borrowRoots[p] == nil {
+	if selfPrefix(n, p) && c.live[p] > 0 && c.borrowRoots[p] == nil {
+		v := n.Y.(*ir.SliceExpr)
 		e := c.extents[p]
 		hi := bound(v.High, -1)
 		// A guarded endpoint can shorten a live owner. It must fit the
 		// current length even when the backing array has spare capacity.
 		low, high := c.integerBounds(v.High)
-		if c.savedLengths[n] || v.Bounded() && c.frame == nil && c.handlesFault() || low >= 0 && low <= high && high <= e.length || fromEnd(v.High, p, e.length) {
+		if c.savedLengths[n] || v.Bounded() && (c.lengthWindows[v] == p || c.frame == nil && c.handlesFault()) || low >= 0 && low <= high && high <= e.length || fromEnd(v.High, p, e.length) {
 			// The guard checks a dynamic upper bound before updating the
 			// header. The resulting length need not be known statically.
 			c.value(v.High)

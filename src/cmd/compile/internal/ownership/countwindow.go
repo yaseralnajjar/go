@@ -176,7 +176,7 @@ func windowCount(fn *ir.Func, s *ir.SliceExpr) (countBinding, bool) {
 		return b, false
 	}
 	b, ok := boundCountResult(fn, end)
-	return b, ok && b.buf == s.X && (b.buf.Class == ir.PPARAM || !ir.Reassigned(b.buf))
+	return b, ok && b.buf == s.X
 }
 
 // A copy of the count can outlive the input header. Keep the identity
@@ -281,20 +281,23 @@ func countWindows(fn *ir.Func) map[*ir.SliceExpr]bool {
 	if len(windows) == 0 || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE || n.Op() == ir.OGOTO }) {
 		return nil
 	}
-	g := newForwardGraph()
-	f := g.forward
-	f.events = make(map[ir.Node]*flowPoint, len(windows))
+	// A local header can change after the window is evaluated, even
+	// in the very assignment that contains it. Match the generation
+	// read by the call on every incoming path. Hidden writes without
+	// an independent evaluation point invalidate the proof.
+	events := make(map[ir.Node]*flowPoint, len(windows))
 	for s := range windows {
-		f.events[s] = nil
+		events[s] = nil
 	}
-	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
-	if !g.valid {
+	var values valueFlow
+	r := values.graph(fn, events)
+	if r == nil {
 		return nil
 	}
 	valid := make(map[*ir.SliceExpr]bool)
 	for s, b := range windows {
-		at := f.events[s]
-		if at != nil && f.preservesLength(entry, at, b.def, b.buf, nil) && b.inBounds(f, entry, at) {
+		at := events[s]
+		if at != nil && !r.blocked[b.buf] && r.flow.preservesLength(r.entry, at, b.def, b.buf, nil) && b.inBounds(r.flow, r.entry, at) {
 			valid[s] = true
 		}
 	}
