@@ -5,25 +5,30 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
-	"slices"
 )
 
 // A string view may change both words of a header. Unlike a relay it
 // conveys neither a minimum length nor the right to release storage.
-func stringViewType(sig *types.Type) bool {
-	return !sig.HasShape() && stringViewSignature(sig, 0)
+func stringViewType(sig *types.Type, source int) bool {
+	return !sig.HasShape() && stringViewSignature(sig, source)
 }
 
 // The dictionary of a locally checked shape precedes the first data
 // parameter. It is never part of the exported borrowing contract.
-func stringViewSignature(sig *types.Type, first int) bool {
-	if sig.Recv() != nil || sig.IsVariadic() || sig.NumParams() <= first || sig.NumResults() == 0 || sig.NumResults() > 3 {
+func stringViewSignature(sig *types.Type, index int) bool {
+	first := 0
+	if sig.HasShape() {
+		first++
+	}
+	if sig.Recv() != nil || sig.IsVariadic() || index < first || sig.NumParams() <= index || sig.NumResults() == 0 || sig.NumResults() > 3 {
 		return false
 	}
-	source := sig.Param(first)
+	source := sig.Param(index)
 	if !source.Type.IsString() || !borrowFormal(source) {
 		return false
 	}
@@ -38,7 +43,7 @@ func stringViewSignature(sig *types.Type, first int) bool {
 			return false
 		}
 	}
-	for _, p := range sig.Params()[first+1:] {
+	for _, p := range sig.Params()[first:] {
 		if !viewArgument(p.Type) {
 			return false
 		}
@@ -46,14 +51,14 @@ func stringViewSignature(sig *types.Type, first int) bool {
 	return true
 }
 
-// Every result must borrow the original first argument. Computing the
-// bounds can involve scalar locals, range loops and predicates. The
-// string effect pass checks that no other use retains the first argument.
-func returnsStringView(fn *ir.Func) bool {
-	first, ok := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
-	if !ok || first == nil || first.Class != ir.PPARAM || first.Curfn != fn || first.Addrtaken() || ir.Reassigned(first) {
-		return false
+// Record the common root of direct, sliced and forwarded returns.
+// Other uses must still pass the independent string retention check.
+func stringViewSource(fn *ir.Func) int {
+	sig := fn.Type()
+	if sig.NumResults() == 0 || sig.NumResults() > 3 || !sig.Result(0).Type.IsString() {
+		return -1
 	}
+	var origins viewOrigins
 	sliced := false
 	var invalid func(ir.Node) bool
 	invalid = func(n ir.Node) bool {
@@ -63,22 +68,22 @@ func returnsStringView(fn *ir.Func) bool {
 				return true
 			}
 			for i, v := range n.Results {
-				if !fn.Type().Result(i).Type.IsString() || v == first {
+				if !sig.Result(i).Type.IsString() {
 					continue
 				}
-				switch v := v.(type) {
+				base := v
+				switch e := v.(type) {
 				case *ir.SliceExpr:
-					if v.Op() != ir.OSLICESTR || v.X != first {
+					if e.Op() != ir.OSLICESTR {
 						return true
 					}
+					base, sliced = e.X, true
 				case *ir.CallExpr:
-					if stringViewInput(v) != first {
-						return true
-					}
-				default:
+					base, sliced = stringViewInput(e), true
+				}
+				if x, ok := base.(*ir.Name); !ok || !origins.add(x) {
 					return true
 				}
-				sliced = true
 			}
 		case *ir.Name:
 			if n.Class == ir.PFUNC || ir.IsBlank(n) {
@@ -118,10 +123,15 @@ func returnsStringView(fn *ir.Func) bool {
 	}
 	for _, stmt := range fn.Body {
 		if invalid(stmt) {
-			return false
+			return -1
 		}
 	}
-	return sliced
+	if sliced {
+		if i := origins.parameter(fn); stringViewSignature(sig, i) {
+			return i
+		}
+	}
+	return -1
 }
 
 // The result itself is the only allowed escape. All other uses remain
@@ -129,22 +139,16 @@ func returnsStringView(fn *ir.Func) bool {
 func stringViewReturn(x *ir.Name, result, parent ir.Node) bool {
 	ret, ok := parent.(*ir.ReturnStmt)
 	return ok && slices.Contains(ret.Results, result) && x.Class == ir.PPARAM &&
-		typecheck.Target.OwnershipSummaries[x.Curfn].Result == stringViewResult && x.Curfn.Type().Param(firstDataParam(x.Curfn)).Nname == x
+		typecheck.Target.OwnershipSummaries[x.Curfn].Result == stringViewResult && viewParameter(x.Curfn) == x
 }
 
 // stringViewInput returns the expression that supplies the storage for
 // all string results of a checked view call.
 func stringViewInput(call *ir.CallExpr) ir.Node {
-	fn := directTarget(call)
-	if fn == nil || len(call.Init()) != 0 || call.GoDefer || call.DeferAt != nil ||
-		typecheck.Target.OwnershipSummaries[fn].Result != stringViewResult {
+	if call.GoDefer || call.DeferAt != nil {
 		return nil
 	}
-	i := firstDataParam(fn)
-	if len(call.Args) <= i || len(call.Args) != fn.Type().NumParams() {
-		return nil
-	}
-	return call.Args[i]
+	return viewInput(call, stringViewResult)
 }
 
 func borrowedStringArg(call *ir.CallExpr) *ir.Name {

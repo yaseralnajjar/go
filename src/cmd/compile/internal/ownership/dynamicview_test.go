@@ -95,7 +95,7 @@ func TestDynamicViewReject(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body, want string }{
 		{"write through source", "func f(s []int) []int {if len(s)>0{s[0]=1};return s}", "v:=f(s);leaf.Pair(s,v)", "overlapping exclusive"},
 		{"forwarded write", "func set(s []int) {if len(s)>0{s[0]=1}};func f(s []int) []int {set(s);return s}", "v:=f(s);leaf.Pair(s,v)", "overlapping exclusive"},
-		{"forward second", "func f(s,t []int) []int {return leaf.Tail(t,0)}", "", "cannot return a slice borrow"},
+		{"forward second", "func f(s,t []int) []int {return leaf.Tail(t,0)}", "b:=leaf.Buffer();v:=f(s,b);leaf.Pair(b,v)", "overlapping exclusive"},
 		{"forward stack", "func f(s []int) []int {t:=make([]int,1);return leaf.Tail(t,0)}", "", "cannot return a slice borrow"},
 		{"forward cycle", "func f(s []int) []int {return g(s)};func g(s []int) []int {return f(s)}", "", "cannot return a slice borrow"},
 		{"forward bounds", "func f(s []int) []int {return leaf.Head(s)}", "", "cannot prove bounds"},
@@ -385,6 +385,140 @@ func sub(s,t []byte,n int) []byte {
 }
 func main(){s:=make([]byte,3);r:=sub(s,nil,2);println(len(r))}`)
 			rejectProfilesWith(t, dir, "without proven bounds")
+		})
+	}
+}
+
+// Every wrapper changes the position of the slice that supplies the
+// result. The other slice is borrowed only for the duration of the call.
+const reorderedViews = viewWindows + `
+//go:noinline
+func At(i int, scratch, data []int) []int {
+ if len(scratch)>0{scratch[0]++}
+ if i<0 || i>=len(data){return nil}
+ return data[i:]
+}
+//go:noinline
+func Split(i int, data []int) ([]int,[]int,bool) {
+ if i<0 || i>len(data){return nil,nil,false}
+ return data[:i],data[i:],true
+}
+//go:noinline
+func Second[T any](a,b []T) []T {return b}
+//go:noinline
+func Set(a,b []int) []int { if len(b)>0{b[0]=4};return b }
+`
+
+func TestReorderedView(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", reorderedViews)
+	write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+//go:noinline
+func Tail(work,data []int, i int) []int {return leaf.At(i,work,data)}
+//go:noinline
+func Parts(data []int,i int) ([]int,[]int,bool) {return leaf.Split(i,data)}
+//go:noinline
+func Pick[T any](x,y []T) []T{return leaf.Second(y,x)}
+`)
+	write(t, dir, "main.go", `package main
+import (
+ "example.org/check/leaf"
+ "example.org/check/mid"
+)
+func main(){
+ a:=leaf.Buffer()
+ b:=leaf.Buffer()
+ b[1]=11
+ v:=mid.Tail(a,b,1)
+ if a[0]!=1 || len(v)!=3 || v[0]!=11{return}
+ leaf.Pair(a,v)
+ if b[1]!=2{return}
+ same:=leaf.Second(a,a)
+ if len(same)!=4{return}
+ u:=leaf.Second(a,b)
+ u[2]=29
+ p:=mid.Pick(b,a)
+ if p[2]!=29{return}
+ x,y,ok:=mid.Parts(b,2)
+ if !ok || len(x)!=2 || len(y)!=2 || x[1]!=2 || y[0]!=29{return}
+ z:=leaf.At(-1,a,b)
+ if z!=nil{return}
+ println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
+}
+
+func TestReorderedViewReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"retained root", "v:=leaf.At(0,a,b);leaf.Pair(v,b)"},
+		{"generic overlap", "v:=leaf.Second(a,b);leaf.Pair(v,b)"},
+		{"source write", "v:=leaf.Set(b,b);_=len(v)"},
+		{"non-source write", "v:=leaf.At(0,b,b);_=len(v)"},
+		{"tuple", "_,v,_:=leaf.Split(1,b);leaf.Pair(v,b)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", reorderedViews)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){a:=leaf.Buffer();b:=leaf.Buffer();_=len(a);`+tc.body+"}")
+			rejectProfilesWith(t, dir, "overlapping exclusive")
+		})
+	}
+}
+
+func TestStaleViewSource(t *testing.T) {
+	const decl = `
+func Pair(a,b []int){ if len(a)>0 && len(b)>0 {a[0]=1;b[0]=2} }
+//go:noinline
+func View(a,b []int)[]int{return `
+	checkStaleEffect(t, decl+"b}", decl+"a}",
+		"a:=make([]int,2);b:=make([]int,3);v:=leaf.View(a,b);leaf.Pair(a,v);if b[0]==2",
+		"overlapping exclusive")
+}
+
+// Lifting the callback can insert zero, one or several parameters
+// before the source of the result.
+const callbackProjection = `package leaf
+
+func Trim(skip func(int) bool, s []int) []int {
+ if len(s)>0 && skip(s[0]){return s[1:]}
+ return s
+}
+func Pair(a,b []int){if len(a)>0 && len(b)>0{a[0]=1;b[0]=2}}
+`
+
+func TestCallbackViewSource(t *testing.T) {
+	for _, tc := range []struct{ name, fn string }{
+		{"direct", "positive"},
+		{"capture", "func(n int)bool{return n>lo}"},
+		{"two captures", "func(n int)bool{return lo<n && n<hi}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", callbackProjection)
+			const src = `package main
+import "example.org/check/leaf"
+func positive(n int)bool{return n>0}
+func run(lo,hi int){
+ s:=make([]int,3)
+ s[0]=5
+ v:=leaf.Trim(`
+			binding := src + tc.fn + `,s)
+`
+			write(t, dir, "main.go", binding+`
+ if len(v)!=2{return}
+ v[0]=9
+ if s[1]==9{println("pass")}
+}
+func main(){run(4,6)}`)
+			checkProfiles(t, dir, "pass\n")
+			write(t, dir, "main.go", binding+`
+ leaf.Pair(s,v)
+}
+func main(){run(4,6)}`)
+			rejectProfilesWith(t, dir, "overlapping exclusive")
 		})
 	}
 }

@@ -257,10 +257,11 @@ type OwnershipRange struct {
 	Low, High int64
 }
 
-// OwnershipView describes a borrow of the first parameter. Constant views
+// OwnershipView describes a borrow of one parameter. Constant views
 // use -1 for omitted bounds. A dynamic view can guarantee a minimum
 // length without identifying the first element of the result.
 type OwnershipView struct {
+	Source         int // formal index, including any leading dictionary
 	Low, High, Max int64
 	Dynamic        bool
 	BoundedTrim    bool

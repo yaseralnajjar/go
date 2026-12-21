@@ -624,7 +624,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		if !deferred && a.Type().IsPtr() && c.temporaryPointer(n, fn, i, a) {
 			continue
 		}
-		if (summary.Result != viewResult || i != firstDataParam(fn)) && c.temporarySlice(a, deferred) {
+		if (summary.Result != viewResult || i != summary.View.Source) && c.temporarySlice(a, deferred) {
 			continue
 		}
 		if method && i == 0 && !deferred {
@@ -686,7 +686,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		// A returned view keeps the source live. Its separate effect
 		// describes only the access during this call. Later writes
 		// through the result use the original root.
-		if !c.functions[fn] && (readsParam(summary.ReadOnly, i) || i == 0 && summary.Result == viewResult && !summary.WritesView) {
+		if !c.functions[fn] && (readsParam(summary.ReadOnly, i) || i == summary.View.Source && summary.Result == viewResult && !summary.WritesView) {
 			arg.readOnly = true
 			c.effects.bindBorrow(n, fn, i, arg, len(c.joined) != 0)
 			seen[l.root] = append(seen[l.root], arg)

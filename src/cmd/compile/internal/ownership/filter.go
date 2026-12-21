@@ -15,7 +15,7 @@ import (
 // Check both the induction and every write before publishing bounds.
 func proveFilter(fn *ir.Func) {
 	body := fn.Body
-	if len(body) < 3 || len(body) > 5 || !viewSignature(fn, true) {
+	if len(body) < 3 || len(body) > 5 || !viewSignature(fn, ir.OwnershipView{Dynamic: true, Source: firstDataParam(fn)}) {
 		return
 	}
 	s, _ := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)

@@ -248,13 +248,30 @@ func main(){
 	checkProfiles(t, dir, "5 6 4 2\n")
 }
 
+func TestSecondTupleSource(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func cut[T any](s []T)([]T,[]T,bool){return s,nil,false}
+func f(s,t []int) ([]int,[]int,bool){return cut(t)}
+func g[T any](s,t []T) ([]T,[]T,bool){return cut(t)}
+func main(){
+	s:=make([]int,2)
+	t:=make([]int,4)
+	a,b,ok:=f(s,t)
+	println(len(a),len(b),ok)
+	c,d,again:=g(t,s)
+	println(len(c),len(d),again)
+}`)
+	checkProfiles(t, dir, "4 0 false\n2 0 false\n")
+}
+
 func TestForwardTupleReject(t *testing.T) {
 	for _, tc := range []struct{ name, decl string }{
-		{"second parameter", "func f(s,t []int) ([]int,[]int,bool){return cut(t)}"},
+		{"second reassigned", "func f(s,t []int) ([]int,[]int,bool){t=s;return cut(t)}"},
 		{"reassigned input", "func f(s,t []int) ([]int,[]int,bool){s=t;return cut(s)}"},
 		{"one wrong branch", "func f(s,t []int) ([]int,[]int,bool){if len(t)>0{return cut(t)};return cut(s)}"},
 		{"fresh source", "func f(s,t []int) ([]int,[]int,bool){x:=make([]int,4);return cut(x)}"},
-		{"generic second", "func f[T any](s,t []T) ([]T,[]T,bool){return cut(t)}"},
+		{"generic mixed branches", "func f[T any](s,t []T) ([]T,[]T,bool){if len(t)>0{return cut(t)};return cut(s)}"},
 		{"generic mixed", "func f[T any](s,t []T) ([]T,[]T,bool){return s,t,true}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

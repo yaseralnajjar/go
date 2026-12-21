@@ -17,7 +17,7 @@ func InlineStringViews(pkg *ir.Package) {
 	leaves := make(map[*ir.Func]bool)
 	for _, fn := range pkg.Funcs {
 		if pkg.OwnershipSummaries[fn].Result != stringViewResult || fn.Pragma&^ir.Nosplit != 0 ||
-			fn.Wrapper() || fn.OClosure != nil || fn.Inl != nil || !pureViewLeaf(fn) || !returnsStringView(fn) {
+			fn.Wrapper() || fn.OClosure != nil || fn.Inl != nil || !pureViewLeaf(fn) || stringViewSource(fn) != pkg.OwnershipSummaries[fn].View.Source {
 			continue
 		}
 		inline.CanInline(fn, nil)

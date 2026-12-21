@@ -94,7 +94,7 @@ func TestDynamicViewSummary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sig := types.NewSignature(nil, tc.params, []*types.Field{tc.out})
 			fn := ir.NewFunc(pos, pos, pkg.Lookup("View"), sig)
-			wire := trailer(len(tc.params), dynamicViewResult, tc.mask)
+			wire := trailer(len(tc.params), dynamicViewResult, append([]byte{0}, tc.mask...))
 			err := ReadSummary(strings.NewReader(wire), fn)
 			fact, ok := typecheck.Target.OwnershipSummaries[fn]
 			if (err == nil) != tc.valid || ok != tc.valid || ok && (fact.Result != viewResult || fact.View != (ir.OwnershipView{Dynamic: true})) {
@@ -182,7 +182,7 @@ func FuzzTupleViewSummary(f *testing.F) {
 		if tag&1 != 0 {
 			data = []byte{tag >> 2, mask}
 		}
-		wire := trailer(1, kind, data)
+		wire := trailer(1, kind, append([]byte{0}, data...))
 		err := ReadSummary(strings.NewReader(wire), fn)
 		fact, saved := typecheck.Target.OwnershipSummaries[fn]
 		want := len(fields) <= 3 && fields[0]%8 == 0 && fields[len(fields)-1]%8 == 1 &&
@@ -258,7 +258,7 @@ func TestVerifiedResultTemps(t *testing.T) {
 func TestBoundedTrimWire(t *testing.T) {
 	for _, tag := range []uint64{lengthViewResult, writeLengthViewResult} {
 		for _, n := range []uint64{0, 1, 127, 128, maxOwnedBytes, maxOwnedBytes + 1, ^uint64(0)} {
-			payload := append(binary.AppendUvarint(nil, n), 0)
+			payload := append(binary.AppendUvarint([]byte{0}, n), 0)
 			v, err := readSummary(strings.NewReader(trailer(1, tag, payload)), 1)
 			if n > maxOwnedBytes {
 				if err == nil || v != nil {
@@ -271,7 +271,7 @@ func TestBoundedTrimWire(t *testing.T) {
 				t.Fatalf("tag %d trim %d: %+v, %v", tag, n, v, err)
 			}
 		}
-		for _, data := range [][]byte{nil, {0}, {128, 0, 0}, {1, 0, 0}} {
+		for _, data := range [][]byte{nil, {0}, {0, 0}, {0, 128, 0, 0}, {0, 1, 0, 0}, {1, 0, 0}} {
 			if v, err := readSummary(strings.NewReader(trailer(1, tag, data)), 1); err == nil || v != nil {
 				t.Errorf("accepted %x", data)
 			}
@@ -331,4 +331,69 @@ func FuzzBoundedTrim(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestViewSourceSummary(t *testing.T) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = ir.NewPackage(true)
+	defer func() { typecheck.Target = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("view.source", "source")
+	word := types.Types[types.TINT]
+	buf := types.NewSlice(word)
+	sig := types.NewSignature(nil, []*types.Field{
+		types.NewField(pos, pkg.Lookup("s"), buf),
+		types.NewField(pos, pkg.Lookup("n"), word),
+		types.NewField(pos, pkg.Lookup("t"), buf),
+	}, []*types.Field{types.NewField(pos, nil, buf)})
+	for _, tc := range []struct {
+		name  string
+		wire  []byte
+		valid bool
+	}{
+		{"last", []byte{2, 1}, true},
+		{"source marked nonretaining", []byte{2, 4}, false},
+		{"scalar", []byte{1, 0}, false},
+		{"out of range", []byte{3, 0}, false},
+		{"missing source", []byte{0}, false},
+		{"noncanonical", []byte{130, 0, 1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("View"), sig)
+			wire := trailer(3, writeViewResult, tc.wire)
+			err := ReadSummary(strings.NewReader(wire), fn)
+			fact, ok := typecheck.Target.OwnershipSummaries[fn]
+			if (err == nil) != tc.valid || ok != tc.valid || ok && (fact.View.Source != 2 || !fact.WritesView || !readsParam(fact.ReadOnly, 0)) {
+				t.Fatalf("saved=%t, fact=%+v: %v", ok, fact, err)
+			}
+		})
+	}
+}
+
+// A later transform must not retarget the loan to another parameter,
+// even when the headers have the same type and both remain live.
+func TestViewSourceAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("view.audit", "audit")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	a, b := types.NewField(pos, pkg.Lookup("a"), buf), types.NewField(pos, pkg.Lookup("b"), buf)
+	sig := types.NewSignature(nil, []*types.Field{a, b}, []*types.Field{types.NewField(pos, nil, buf)})
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("View"), sig)
+	for _, p := range sig.Params() {
+		x := ir.NewNameAt(pos, p.Sym, buf)
+		x.Class, x.Curfn, p.Nname = ir.PPARAM, fn, x
+	}
+	ret := ir.NewReturnStmt(pos, ir.Nodes{b.Nname.(*ir.Name)})
+	fn.Body = ir.Nodes{ret}
+	for _, source := range []int{-1, 0, 1, 2} {
+		if validDynamicView(fn, ir.OwnershipView{Source: source, Dynamic: true}) != (source == 1) {
+			t.Errorf("wrong verdict for parameter %d", source)
+		}
+	}
+	ret.Results[0] = a.Nname.(*ir.Name)
+	if validDynamicView(fn, ir.OwnershipView{Source: 1, Dynamic: true}) {
+		t.Fatal("accepted substitution of another backing store")
+	}
 }

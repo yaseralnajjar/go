@@ -3168,3 +3168,75 @@ sum+=int(s%[1]d[0])
 		return nil
 	})
 }
+
+// The short-lived scratch argument can be retired immediately after
+// the call. Its storage may be reused while the result still borrows
+// the second allocation.
+func TestViewSourceLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Buffer()[]byte{return make([]byte,1<<20)}
+//go:noinline
+func First(p []byte)byte{if len(p)>0{return p[0]};return 0}
+//go:noinline
+func Pick(work,data []byte)[]byte{
+ if len(work)>0 {work[0]=1}
+ return data
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+ a:=leaf.Buffer()
+ b:=leaf.Buffer()
+ b[0]=2
+ v:=leaf.Pick(a,b)
+ c:=leaf.Buffer()
+ c[0]=3
+ if leaf.First(v)==2 && leaf.First(c)==3 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var released []uint64
+		stats, err := readLedger(r, "ok\n", func(g generation, word uint64) {
+			if g.id != word {
+				t.Errorf("allocation %d held %d", g.id, word)
+			}
+			released = append(released, g.id)
+		})
+		if err != nil || len(released) != 3 || released[0] != 1 || stats.peakObjects != 2 {
+			return fmt.Errorf("released %v, stats %+v: %v", released, stats, err)
+		}
+		return nil
+	})
+}
+
+func TestStringViewSourceLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+//go:noinline
+func Tail(n int, skip, text string)string {
+ if n>=0 && n<=len(text) && len(skip)>0{return text[n:]}
+ return text
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func check(x string)bool{
+ a:=x+"a"
+ b:=x+"b"
+ v:=leaf.Tail(1,a,b)
+ c:=x+"c"
+ return v=="b" && c=="xc"
+}
+func main(){if check("x"){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var retired []uint64
+		stats, err := readLedger(r, "ok\n", func(g generation, _ uint64) {
+			retired = append(retired, g.id)
+		})
+		if err != nil || len(retired) != 3 || retired[0] != 1 || stats.peakObjects != 2 {
+			return fmt.Errorf("retired %v, stats %+v: %v", retired, stats, err)
+		}
+		return nil
+	})
+}

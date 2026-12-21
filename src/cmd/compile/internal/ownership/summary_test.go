@@ -200,12 +200,12 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(0), trailer(0, fixedRecordResult, []byte{1, 4, 8, 2}))
 	f.Add(uint16(0), trailer(0, fixedSliceResult, []byte{4, 8, 2}))
 	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0, 0}))
-	f.Add(uint16(1), trailer(1, lengthViewResult, []byte{0, 0}))
-	f.Add(uint16(1), trailer(1, writeLengthViewResult, []byte{2, 0}))
-	f.Add(uint16(2), trailer(2, writeViewResult, []byte{2}))
-	f.Add(uint16(2), trailer(2, dynamicViewResult, []byte{2}))
+	f.Add(uint16(1), trailer(1, lengthViewResult, []byte{0, 0, 0}))
+	f.Add(uint16(1), trailer(1, writeLengthViewResult, []byte{0, 2, 0}))
+	f.Add(uint16(2), trailer(2, writeViewResult, []byte{0, 2}))
+	f.Add(uint16(2), trailer(2, dynamicViewResult, []byte{0, 2}))
 	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
-	f.Add(uint16(2), trailer(2, stringViewResult, []byte{2}))
+	f.Add(uint16(2), trailer(2, stringViewResult, []byte{0, 2}))
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, comparisonResult, []byte{0}))
 	f.Add(uint16(0), summaryMagic)
@@ -257,6 +257,9 @@ func FuzzReadSummary(f *testing.F) {
 		}
 		if fact.View.BoundedTrim {
 			tail = append(binary.AppendUvarint(nil, uint64(fact.View.MaxTrim)), tail...)
+		}
+		if fact.View.Dynamic || fact.Result == stringViewResult {
+			tail = append(binary.AppendUvarint(nil, uint64(fact.View.Source)), tail...)
 		}
 		if fact.SliceField != 0 {
 			tag = fixedRecordResult
@@ -404,7 +407,11 @@ func TestStringResultSummaryReject(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, sym("F"), types.NewSignature(nil, tc.params, []*types.Field{tc.result}))
-			wire := trailer(len(tc.params), tc.tag, []byte{tc.mask})
+			payload := []byte{tc.mask}
+			if tc.tag == stringViewResult {
+				payload = append([]byte{0}, payload...)
+			}
+			wire := trailer(len(tc.params), tc.tag, payload)
 			if err := ReadSummary(strings.NewReader(wire), fn); err == nil {
 				t.Fatal("accepted inconsistent string result")
 			}
@@ -529,7 +536,7 @@ func TestSplitSummary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, sym("Split"), types.NewSignature(nil, params, tc.results))
-			wire := trailer(len(params), stringViewResult, []byte{tc.mask})
+			wire := trailer(len(params), stringViewResult, []byte{0, tc.mask})
 			if err := ReadSummary(strings.NewReader(wire), fn); (err == nil) != tc.valid {
 				t.Fatalf("valid=%t: %v", tc.valid, err)
 			}
@@ -576,7 +583,7 @@ func FuzzStringViewSummary(f *testing.F) {
 		}
 		sig := types.NewSignature(nil, []*types.Field{first, second}, []*types.Field{result})
 		fn := ir.NewFunc(pos, pos, pkg.Lookup("Trim"), sig)
-		wire := trailer(2, stringViewResult, []byte{mask})
+		wire := trailer(2, stringViewResult, []byte{0, mask})
 		err := ReadSummary(strings.NewReader(wire), fn)
 		fact, saved := typecheck.Target.OwnershipSummaries[fn]
 		want := flags&29 == 0 && kind&7 <= 3 && (mask == 0 || mask == 2 && flags&2 == 0 && kind&7 < 3)

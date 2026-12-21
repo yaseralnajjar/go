@@ -201,13 +201,17 @@ func (c *checker) stringArgs(source map[*ir.Name]*ir.Name, defs snapshotDefs, ca
 				continue
 			}
 		}
-		if i == firstDataParam(fn) && a == x && borrowedStringArg(call) == x && (relayBorrowUse(defs, call, parent) || stringViewReturn(x, call, parent) || split != nil && resultCallInit(split.Rhs[0]) == parent) {
+		fact := typecheck.Target.OwnershipSummaries[fn]
+		origin := firstDataParam(fn)
+		if fact.Result == stringViewResult {
+			origin = fact.View.Source
+		}
+		if i == origin && a == x && borrowedStringArg(call) == x && (relayBorrowUse(defs, call, parent) || stringViewReturn(x, call, parent) || split != nil && resultCallInit(split.Rhs[0]) == parent) {
 			continue
 		}
-		// A view returns the first argument even if the callee has no
-		// other retention effect. A result outside the tracked uses above
-		// can outlive its source, including for calls within this package.
-		if i == firstDataParam(fn) && (typecheck.Target.OwnershipSummaries[fn].Result == stringViewResult || returnsList(fn)) {
+		// A result outside the tracked uses above can outlive its
+		// source, including for calls within this package.
+		if i == origin && (fact.Result == stringViewResult || returnsList(fn)) {
 			c.effects.stringUse(root, nil)
 			continue
 		}

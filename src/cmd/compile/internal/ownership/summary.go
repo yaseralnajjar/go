@@ -25,7 +25,7 @@ const (
 	fixedSliceResult      = 2
 	viewResult            = 3
 	prefixResult          = 4  // scalar or void, with a slice length precondition
-	stringViewResult      = 5  // substring borrowed from the first string parameter
+	stringViewResult      = 5  // substring borrowed from one string parameter
 	messageResult         = 6  // fresh error carrying the input string
 	rangeStringResult     = 7  // fresh string with an integer argument contract
 	fallibleOwnerResult   = 8  // fresh owner on success, nil on failure
@@ -129,7 +129,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 			}
 		}
 		if fact.View.Dynamic {
-			p, _ := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
+			p, _ := fn.Type().Param(fact.View.Source).Nname.(*ir.Name)
 			if p == nil || p.Curfn != fn || p.Class != ir.PPARAM {
 				reject(fn, "returned slice view requires a known source")
 				continue
@@ -137,10 +137,14 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 			fact.WritesView = writes[p]
 		}
 		borrowsString := fact.Result == stringViewResult || fact.Result == freshResult && listResultType(fn.Type())
+		stringSource := firstDataParam(fn)
+		if fact.Result == stringViewResult {
+			stringSource = fact.View.Source
+		}
 		if borrowsString {
 			// Validate the source effect for every checked body, including
 			// instantiations that never export a summary.
-			p, _ := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
+			p, _ := fn.Type().Param(stringSource).Nname.(*ir.Name)
 			if p == nil || writes[p] {
 				reject(fn, "string view may retain its input beyond the returned borrow")
 			}
@@ -161,12 +165,12 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 			}
 			for i, f := range params {
 				p, ok := f.Nname.(*ir.Name)
-				if i == 0 && fact.View.Dynamic {
+				if i == fact.View.Source && fact.View.Dynamic {
 					// The result outlives the call. Record writes separately
 					// so a shared view cannot pass as a non-retaining read.
 					continue
 				}
-				if i == 0 && borrowsString {
+				if i == stringSource && borrowsString {
 					continue
 				}
 				if borrowFormal(f) && ok && p != nil && p.Curfn == fn && p.Class == ir.PPARAM && !writes[p] {
@@ -243,7 +247,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	if fact.Result == messageResult && (!messageSignature(fn.Type()) || readsParam(fact.ReadOnly, 0)) {
 		base.FatalfAt(fn.Pos(), "invalid error message summary for %v", fn)
 	}
-	if fact.Result == stringViewResult && (!stringViewType(fn.Type()) || readsParam(fact.ReadOnly, 0)) {
+	if fact.Result == stringViewResult && (!stringViewType(fn.Type(), fact.View.Source) || readsParam(fact.ReadOnly, fact.View.Source)) {
 		base.FatalfAt(fn.Pos(), "invalid string view summary for %v", fn)
 	}
 	if fact.Result == rowResult && !rowLookupSignature(fn) {
@@ -344,6 +348,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		data = binary.AppendUvarint(data, kind)
 		data = binary.AppendUvarint(data, fact.MinLength)
 		data = append(data, fact.WordOrder)
+	} else if fact.Result == stringViewResult {
+		data = binary.AppendUvarint(data, stringViewResult)
+		data = binary.AppendUvarint(data, uint64(fact.View.Source))
 	} else if fact.View.Dynamic {
 		kind := uint64(dynamicViewResult)
 		switch {
@@ -355,6 +362,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 			kind = lengthViewResult
 		}
 		data = binary.AppendUvarint(data, kind)
+		data = binary.AppendUvarint(data, uint64(fact.View.Source))
 		if fact.View.BoundedTrim {
 			data = binary.AppendUvarint(data, uint64(fact.View.MaxTrim))
 		}
@@ -369,7 +377,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		w.Write(binary.AppendUvarint(header[:0], fact.FieldOffset))
 	}
 	if fact.Result == viewResult {
-		if fn.Wrapper() || fn.Type().HasShape() || !viewSignature(fn, fact.View.Dynamic) || fact.View.BoundedTrim && fn.Type().NumResults() != 1 || !validView(fact.View) || readsParam(fact.ReadOnly, 0) {
+		if fn.Wrapper() || fn.Type().HasShape() || !viewSignature(fn, fact.View) || fact.View.BoundedTrim && fn.Type().NumResults() != 1 || !validView(fact.View) || readsParam(fact.ReadOnly, fact.View.Source) {
 			base.FatalfAt(fn.Pos(), "invalid slice view summary for %v", fn)
 		}
 		if !fact.View.Dynamic {
@@ -437,9 +445,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	} else if fact.Result == messageResult {
 		validResult = messageSignature(sig) && !readsParam(fact.ReadOnly, 0)
 	} else if fact.Result == viewResult {
-		validResult = !fn.Wrapper() && !sig.HasShape() && viewSignature(fn, fact.View.Dynamic) && (!fact.View.BoundedTrim || sig.NumResults() == 1) && !readsParam(fact.ReadOnly, 0)
+		validResult = !fn.Wrapper() && !sig.HasShape() && viewSignature(fn, fact.View) && (!fact.View.BoundedTrim || sig.NumResults() == 1) && !readsParam(fact.ReadOnly, fact.View.Source)
 	} else if fact.Result == stringViewResult {
-		validResult = stringViewType(sig) && !readsParam(fact.ReadOnly, 0)
+		validResult = stringViewType(sig, fact.View.Source) && !readsParam(fact.ReadOnly, fact.View.Source)
 	} else if fact.SliceField != 0 {
 		f := factoryField(fn, fact.SliceField)
 		validResult = f != nil && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" &&
@@ -651,9 +659,14 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		fact.WordOrder = order
 	}
 	switch result {
-	case dynamicViewResult, lengthViewResult, writeViewResult, writeLengthViewResult:
-		if arity == 0 {
-			return nil, errors.New("missing slice view source")
+	case stringViewResult, dynamicViewResult, lengthViewResult, writeViewResult, writeLengthViewResult:
+		source, ok := summaryUint(r)
+		if !ok || source >= uint64(arity) {
+			return nil, errors.New("invalid view source")
+		}
+		fact.View.Source = int(source)
+		if result == stringViewResult {
+			break
 		}
 		fact.Result = viewResult
 		fact.View.Dynamic = true

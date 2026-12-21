@@ -63,7 +63,7 @@ func main(){
 
 func TestGenericViewReject(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body string }{
-		{"wrong source", "func bad[T any](s,t []T) []T {return t}", "v:=bad(s,s);read(v)"},
+		{"mixed sources", "func bad[T any](s,t []T) []T {if len(s)>0{return t};return s}", "v:=bad(s,s);read(v)"},
 		{"reassigned", "func bad[T any](s,t []T) []T {s=t;return s}", "v:=bad(s,s);read(v)"},
 		{"without bounds", "func bad[T any](s []T,i int) []T{return s[i:]}", "v:=bad(s,2);read(v)"},
 		{"mutates source", "func bad[T any](s []T) []T {clear(s);return s}", "v:=bad(s);leaf.Pair(v,s)"},

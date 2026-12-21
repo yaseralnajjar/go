@@ -5,10 +5,11 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
-	"slices"
 )
 
 // A tuple contains one or two slice views followed by a boolean status.
@@ -33,31 +34,34 @@ func sliceTupleType(sig *types.Type) bool {
 
 // Source inference establishes provenance. The post-escape audit also
 // requires the checked bound on each direct projection.
-func viewResults(fn *ir.Func, ret *ir.ReturnStmt, first *ir.Name, lowered bool) bool {
+func viewResults(fn *ir.Func, ret *ir.ReturnStmt, lowered bool) (*ir.Name, bool) {
 	if len(ret.Results) != fn.Type().NumResults() {
-		return false
+		return nil, false
 	}
 	if call, _ := forwardTuple(fn, ret); call != nil {
-		return viewSource(call) == first
+		x := viewSource(call)
+		return x, x != nil
 	}
 	if len(ret.Init()) != 0 {
-		return false
+		return nil, false
 	}
+	var origins viewOrigins
 	for i, v := range ret.Results {
 		if !fn.Type().Result(i).Type.IsSlice() {
 			if !types.Identical(v.Type(), types.Types[types.TBOOL]) {
-				return false
+				return nil, false
 			}
 			continue
 		}
-		if !viewOf(v, first) {
-			return false
+		x, ok := viewOrigin(v)
+		if !ok || !origins.add(x) {
+			return nil, false
 		}
 		if s, ok := v.(*ir.SliceExpr); ok && lowered && !s.Bounded() {
-			return false
+			return nil, false
 		}
 	}
-	return true
+	return origins.root, true
 }
 
 // Reuse noder's single evaluation of the call. Each destination must be

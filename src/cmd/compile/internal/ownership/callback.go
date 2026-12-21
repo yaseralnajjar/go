@@ -39,7 +39,7 @@ func CallbackIndex(fn *ir.Func) int {
 	// A string signature permits specialization only. Infer the result's
 	// ownership and retention effects from the rewritten body, including
 	// all arguments introduced for captures.
-	if !plainResults(t) && !callbackView(t, index) && !freshStringType(t) {
+	if !plainResults(t) && !callbackView(t) && !freshStringType(t) {
 		return -1
 	}
 	for i, p := range t.Params() {
@@ -50,14 +50,19 @@ func CallbackIndex(fn *ir.Func) int {
 	return index
 }
 
-// A template may return a view on its first data argument. The
-// private copy still has to establish its origin on every return.
-func callbackView(sig *types.Type, index int) bool {
-	first := 0
-	if sig.HasShape() {
-		first++
+// A matching slice makes the template a candidate. Infer the actual
+// source on the specialized body after replacing the callback argument
+// with its captures, which can change the parameter positions.
+func callbackView(sig *types.Type) bool {
+	if sig.NumResults() != 1 || !view(sig.Result(0).Type) {
+		return false
 	}
-	return index > first && sig.NumResults() == 1 && view(sig.Param(first).Type) && types.Identical(sig.Param(first).Type, sig.Result(0).Type)
+	for _, p := range sig.Params() {
+		if types.Identical(p.Type, sig.Result(0).Type) {
+			return true
+		}
+	}
+	return false
 }
 
 // Shape bodies are available in the importing package. Never change

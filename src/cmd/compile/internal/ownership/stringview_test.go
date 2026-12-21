@@ -60,7 +60,7 @@ func TestStringViewReject(t *testing.T) {
 		{"replace", `func main(){x:="hi";s:=x+x;y:=leaf.Tail(s);y=x;println(y)}`},
 		{"length", `func main(){b:=make([]byte,8);s:=string(b);v:=leaf.Short(s);if v[0]==0{println("wrong")}}`},
 		{"other parameter", `func f(x,y string)string{if len(x)>1{return x[1:]};return y};func main(){x:="a";s:=x+x;v:=f("",s);println(leaf.Tail(v))}`},
-		{"forward other", `func f(x,y string)string{return leaf.Tail(y)};func main(){x:="a";s:=x+x;v:=f("",s);println(v)}`},
+		{"forward escapes", `func f(x,y string)string{return leaf.Tail(y)};func main(){x:="a";var v string;{s:=x+x;v=f("",s)};println(v)}`},
 		{"reassign", `func f(x,y string)string{x=y;return leaf.Tail(x)};func main(){x:="a";s:=x+x;v:=f("",s);println(v)}`},
 		{"temporary", `func f(x string)string{y:=x+x;return leaf.Tail(y)};func main(){println(f("ab"))}`},
 		{"borrow after scope", `func f(s string)string{return leaf.Tail(s)};func main(){var v string;{x:="a";s:=x+x;v=f(s)};println(v)}`},
@@ -379,4 +379,37 @@ func main(){println(bad("abc",""))}`)
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+func TestReorderedStringView(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", stringViews+`
+//go:noinline
+func After(prefix, text string)string{return Strip(text,prefix)}
+func Parts(i int, text string)(string,string,bool){
+ if i<0 || i>len(text){return text,text[:0],false}
+ return text[:i],text[i:],true
+}
+func Trim[T ~string](n int, text T)T{
+ if n>=0 && n<=len(text){return text[n:]}
+ return text
+}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func tail(x,y string)string{return leaf.Tail(y)}
+func check(x string)bool{
+ s:=x+x
+ v:=tail("",s)
+ p:=x+"a"
+ text:=p+s
+ q:=leaf.After(p,text)
+ a,b,ok:=leaf.Parts(3,q)
+ r:=leaf.Trim(1,b)
+ return v=="bcabc" && ok && a==x && b==x && r=="bc"
+}
+func main(){
+ if check("abc"){println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
 }
