@@ -36,6 +36,12 @@ func tupleCount(rhs ir.Nodes) (*ir.Name, bool) {
 // Keep the count, its error and its input together until the error ABI
 // is lowered. Only a checked call can introduce an origin.
 func assignedCount(stmt ir.Node, x *ir.Name) (*ir.Name, bool) {
+	if as, ok := stmt.(*ir.AssignStmt); ok && as.Op() == ir.OAS && as.X == x {
+		if call, ok := as.Y.(*ir.CallExpr); ok {
+			return lengthArgument(call, typecheck.Target), false
+		}
+		return nil, false
+	}
 	as, ok := stmt.(*ir.AssignListStmt)
 	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != x {
 		return nil, false
@@ -58,12 +64,18 @@ type countUse struct {
 func (c countProofs) recordUses(funcs []*ir.Func) {
 	for _, fn := range funcs {
 		if !ir.Any(fn, func(n ir.Node) bool {
-			as, ok := n.(*ir.AssignListStmt)
-			if !ok || as.Op() != ir.OAS2 {
-				return false
+			switch as := n.(type) {
+			case *ir.AssignListStmt:
+				if as.Op() == ir.OAS2 {
+					buf, _ := tupleCount(as.Rhs)
+					return buf != nil
+				}
+			case *ir.AssignStmt:
+				if call, ok := as.Y.(*ir.CallExpr); ok {
+					return lengthArgument(call, typecheck.Target) != nil
+				}
 			}
-			buf, _ := tupleCount(as.Rhs)
-			return buf != nil
+			return false
 		}) {
 			continue
 		}
@@ -119,7 +131,7 @@ func countOrigin(n ir.Node, x *ir.Name) *ir.Name {
 
 func (sites *countSites) resolve(r *reachingValues) {
 	r.positions = r.flow.writePositions(r.entry, func(x *ir.Name) bool {
-		return x.Type() != nil && (x.Type().IsInteger() || x.Type().IsSlice())
+		return x.Type() != nil && (x.Type().IsInteger() || x.Type().IsSlice() || x.Type().IsString())
 	})
 	r.parent = r.flow.predecessorTree(r.entry)
 	fn := r.fn

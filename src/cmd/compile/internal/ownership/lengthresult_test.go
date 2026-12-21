@@ -79,3 +79,47 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestLengthResultFlow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"guard before copy", "n:=size(p);if n<0{return 0};k:=n;n=-1;return len(p[:k])"},
+		{"guard after copy", "n:=size(p);k:=n;n=-1;if k<0{return 0};return len(p[:k])"},
+		{"join", "n:=size(p);if n<0{return 0};if odd{m:=other(p);if m<0{return 0};n=m};return len(p[:n])"},
+		{"backedge", "n:=size(p);if n<0{return 0};for range 2{if odd{n=other(p);if n<0{return 0}}};return len(p[:n])"},
+		{"tuple", "n:=size(p);if odd{n,_=read(p)};if n<0{return 0};return len(p)-len(p[n:])"},
+		{"index", "n:=size(p);k:=n;if k>=3{return int(p[2])};if n<0{return 0};return len(p[:n])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func size(p []byte)int{if len(p)==0{return -1};return len(p)}
+func other(p []byte)int{return len(p)}
+func read(p []byte)(int,error){return len(p),nil}
+func length(p []byte,odd bool)int{`+tc.body+`}
+func main(){p:=make([]byte,3);p[2]=3;for i:=range 4{if length(p[:i],true)!=i||length(p[:i],false)!=i{return}};println("ok")}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRejectLengthResultFlow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"unguarded join", "n:=size(p);if n<0{return 0};if odd{n=size(p)};return len(p[:n])"},
+		{"backedge", "n:=size(p);if n<0{return 0};for range 2{if odd{n=size(p)}};return len(p[:n])"},
+		{"sibling", "n:=size(p);k:=size(q);if k<0{return 0};return len(p[:n])"},
+		{"mixed header", "n:=size(p);if odd{n=size(q)};if n<0{return 0};return len(p[:n])"},
+		{"nonzero", "n:=size(p);if n!=0{return int(p[0])};return 0"},
+		{"inverted", "n:=size(p);if n<0{return len(p[:n])};return 0"},
+		{"overwrite", "n:=size(p);if n<0{return 0};n++;return len(p[:n])"},
+		{"generation", "n:=size(q);for i:=range 2{b:=make([]byte,2-i);if i==0{n=size(b);continue};if n>=2{return int(b[1])}};return 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func size(p []byte)int{if len(p)==0{return -1};return len(p)}
+func length(p,q []byte,odd bool)int{`+tc.body+`}
+func main(){p:=make([]byte,0);q:=make([]byte,3);println(length(p,q,true))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

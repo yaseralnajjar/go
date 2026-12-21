@@ -4,6 +4,10 @@
 
 ## Dependency compatibility
 
+At `00a7fe29`, the [v156 dependency run](testdata/compat/linux-amd64-v156-results.json) matched stock Go 1.27.5 byte for byte for all 185 ordinary executables. Ownership mode ran 184 examples. All previously accepted examples still passed. The new example exercises the original `bufio.ScanLines` on CRLF and incomplete input. General `bufio.Scanner` use and the `uuid.MustParse` dependency graph remain unsupported.
+
+On the same revision, [numstat](testdata/numstat/main.go) read 2,512 records from `git diff --numstat go1.27.5 00a7fe29`. It reported 1,362,196 insertions, 365 deletions and no binary files. [streamwc](testdata/streamwc/main.go) read 64 repetitions of this stream through a worker channel and agreed with `LC_ALL=C wc -l -w -c` on 160,768 lines, 482,304 words and 12,144,512 bytes. [csvstat](testdata/csvstat/main.go) read a quoted CSV header and 30 repetitions of the records, reporting 75,361 rows and three columns. The stock, optimized ownership and unoptimized ownership builds agreed in all three runs.
+
 At `2e8eecdc`, the [v154 dependency run](testdata/compat/linux-amd64-v154-results.json) accepted 183 of 184 programs. All ordinary binaries matched the official Go 1.27.5 binaries. The four additions cover mutable and cloned buffer views, snapshots across writes, `io.WriteString` with both a buffer and a builder, and `xxhash.Sum64` with two producer groups. The previous 180 outcomes were unchanged. The rejected `uuid.MustParse` program reaches dependencies with function-valued global variables whose lifetimes the compiler cannot establish.
 
 The [v142 dependency run](testdata/compat/linux-amd64-v142-results.json) accepted 179 of 180 programs. All 180 ordinary executables matched Go 1.27.5. The 179 entries from the [previous corpus](testdata/compat/linux-amd64-v139-results.json) were unchanged. The one rejection remains `uuid.MustParse`. These are individual programs, and passing one does not establish support for the rest of its dependency graph.

@@ -227,8 +227,21 @@ func (b countBinding) nonnegative(test *ir.BinaryExpr, yes bool) bool {
 		ir.IsConst(test.Y, constant.String) && ir.StringVal(test.Y) == "" {
 		return yes == (test.Op() == ir.OEQ)
 	}
+	return nonnegativeCount(test, yes, b.n)
+}
+
+// A branch can discharge the lower bound independently on each path.
+// The upper bound must still reach the same input header. A comparison
+// on a source before a copy can also constrain the copied value.
+func (f *forwardFlow) nonnegativeEdge(from, to *flowPoint, x *ir.Name) bool {
+	test, ok := f.predicate[from].(*ir.BinaryExpr)
+	next := f.next[from]
+	return ok && len(next) == 2 && next[0] != next[1] && nonnegativeCount(test, next[0] == to, x)
+}
+
+func nonnegativeCount(test *ir.BinaryExpr, yes bool, n *ir.Name) bool {
 	x, op, k := limitOperands(test)
-	if x != b.n || k < 0 {
+	if x != n || k < 0 {
 		return false
 	}
 	if yes {

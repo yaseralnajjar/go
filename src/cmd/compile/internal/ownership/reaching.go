@@ -256,13 +256,17 @@ func (r *reachingValues) solve() {
 			continue
 		}
 		for _, prev := range p.pred {
-			source, ok := q.goal.source(r.flow.stmt[prev], x)
+			goal := q.goal
+			if goal.nonnegative && r.flow.nonnegativeEdge(prev, p, x) {
+				goal.nonnegative = false
+			}
+			source, ok := goal.source(r.flow.stmt[prev], x)
 			if !ok {
 				fail(proof)
 				break
 			}
 			if source != nil {
-				parent := r.require(r.need(prev, source, q.goal))
+				parent := r.require(r.need(prev, source, goal))
 				parent.users = append(parent.users, proof)
 			}
 		}
