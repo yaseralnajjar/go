@@ -12,53 +12,133 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// countedLoop proves progress independently of the initial value. Every
-// backedge, including continue, executes the post statement. A strictly
-// monotone counter in a finite integer type must eventually exit.
-// This proves no bounds on accesses within the loop.
+// countedLoop proves that every reachable counter update is strictly
+// monotone in a finite integer type. Guards can appear on the loop
+// header, on separate branches, or before a continue. This proves no
+// bounds on accesses within the loop.
 func countedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
-	test, ok := loop.Cond.(*ir.BinaryExpr)
-	if !ok || len(test.Init()) != 0 || len(test.Y.Init()) != 0 || loop.Post == nil || len(loop.Post.Init()) != 0 {
+	if loop.Post == nil || len(loop.Post.Init()) != 0 {
 		return false
 	}
-	i, ok := test.X.(*ir.Name)
-	if !ok || i.Curfn != fn || i.Class != ir.PAUTO && i.Class != ir.PPARAM ||
-		i.Addrtaken() || i.IsClosureVar() || !i.Type().IsInteger() || !types.Identical(i.Type(), test.Y.Type()) {
-		return false
-	}
+	var dst, step ir.Node
 	var op ir.Op
-	var step ir.Node
 	switch post := loop.Post.(type) {
 	case *ir.AssignOpStmt:
-		if post.X != i {
-			return false
-		}
-		op, step = post.AsOp, post.Y
+		dst, op, step = post.X, post.AsOp, post.Y
 	case *ir.AssignStmt:
 		add, ok := post.Y.(*ir.BinaryExpr)
-		if !ok || post.X != i || add.X != i || len(add.Init()) != 0 {
+		if !ok || post.X != add.X || len(add.Init()) != 0 {
 			return false
 		}
-		op, step = add.Op(), add.Y
+		dst, op, step = post.X, add.Op(), add.Y
 	default:
 		return false
 	}
-	if len(step.Init()) != 0 || !ir.IsConst(step, constant.Int) || !types.Identical(i.Type(), step.Type()) {
+	i, ok := dst.(*ir.Name)
+	if !ok || i.Curfn != fn || i.Class != ir.PAUTO && i.Class != ir.PPARAM ||
+		i.Addrtaken() || i.IsClosureVar() || !i.Type().IsInteger() ||
+		op != ir.OADD && op != ir.OSUB || len(step.Init()) != 0 || !ir.IsConst(step, constant.Int) ||
+		!types.Identical(i.Type(), step.Type()) || constant.Sign(step.Val()) <= 0 {
 		return false
+	}
+	if writesIndices(loop.Body, i, nil) || ir.Any(loop.Cond, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE || writesIndex(n, i, nil) }) {
+		return false
+	}
+	proves := func(test *ir.BinaryExpr, yes bool) bool {
+		cmp, limit := counterBound(test, yes, i)
+		if cmp == ir.OXXX {
+			return false
+		}
+		return counterProgress(uint(i.Type().Size()*8), i.Type().IsSigned(), cmp, op, limit, step.Val())
+	}
+	// A simple header guard dominates every body path. Avoid building
+	// a second graph for the common counted loop.
+	if test, ok := loop.Cond.(*ir.BinaryExpr); ok && proves(test, true) {
+		return true
+	}
+
+	g := newForwardGraph()
+	post, exit := new(flowPoint), new(flowPoint)
+	body := g.list(loop.Body, post, flowTargets{}.enter(loop.Label, exit, post))
+	entry := g.condition(new(flowPoint), loop.Cond, body, exit)
+	if !g.valid {
+		return false
+	}
+	if g.forward.provesGuard(entry, post, i, proves) {
+		return true
+	}
+
+	// A unit step also cannot skip a fixed endpoint. The initial
+	// value must lie on the approaching side and no other assignment
+	// can move it past the endpoint, even between loop invocations.
+	def, ok := i.Defn.(*ir.AssignStmt)
+	if !ok || !def.Def || def.X != i || def.Y == nil || !ir.IsConst(def.Y, constant.Int) || !integerLiteral(step, 1) {
+		return false
+	}
+	var endpoint constant.Value
+	reaches := func(test *ir.BinaryExpr, yes bool) bool {
+		if len(test.Init()) != 0 || test.Op() != ir.OEQ && test.Op() != ir.ONE || yes != (test.Op() == ir.ONE) {
+			return false
+		}
+		x, y := test.X, test.Y
+		if y == i {
+			x, y = y, x
+		}
+		if x != i || len(y.Init()) != 0 || !ir.IsConst(y, constant.Int) || !types.Identical(i.Type(), y.Type()) {
+			return false
+		}
+		if endpoint == nil {
+			endpoint = y.Val()
+		}
+		return constant.Compare(y.Val(), token.EQL, endpoint)
+	}
+	if !g.forward.provesGuard(entry, post, i, reaches) || endpoint == nil {
+		return false
+	}
+	dir := token.LEQ
+	if op == ir.OSUB {
+		dir = token.GEQ
+	}
+	return constant.Compare(def.Y.Val(), dir, endpoint) && !ir.Any(fn, func(n ir.Node) bool {
+		return n != def && n != loop.Post && writesIndex(n, i, nil)
+	})
+}
+
+// Normalize a comparison on either branch to put the counter on
+// the left. A changing limit supplies only the range of its type.
+func counterBound(test *ir.BinaryExpr, yes bool, i *ir.Name) (ir.Op, constant.Value) {
+	switch test.Op() {
+	case ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+	default:
+		return ir.OXXX, nil
+	}
+	if len(test.Init()) != 0 || len(test.X.Init()) != 0 || len(test.Y.Init()) != 0 {
+		return ir.OXXX, nil
+	}
+	x, y := test.X, test.Y
+	less := yes == (test.Op() == ir.OLT || test.Op() == ir.OLE)
+	strict := yes == (test.Op() == ir.OLT || test.Op() == ir.OGT)
+	if y == i {
+		x, y = y, x
+		less = !less
+	}
+	if x != i || !types.Identical(i.Type(), y.Type()) {
+		return ir.OXXX, nil
 	}
 	var limit constant.Value
-	switch {
-	case ir.IsConst(test.Y, constant.Int):
-		limit = test.Y.Val()
-	case test.Y.Op() == ir.ONAME:
-	case test.Y.Op() == ir.OLEN || test.Y.Op() == ir.OCAP:
-		if test.Y.(*ir.UnaryExpr).X.Op() != ir.ONAME {
-			return false
-		}
-	default:
-		return false
+	if ir.IsConst(y, constant.Int) {
+		limit = y.Val()
 	}
-	return counterProgress(uint(i.Type().Size()*8), i.Type().IsSigned(), test.Op(), op, limit, step.Val()) && !writesIndices(loop.Body, i, nil)
+	switch {
+	case less && strict:
+		return ir.OLT, limit
+	case less:
+		return ir.OLE, limit
+	case strict:
+		return ir.OGT, limit
+	default:
+		return ir.OGE, limit
+	}
 }
 
 // Check the last possible step in mathematical integers, before

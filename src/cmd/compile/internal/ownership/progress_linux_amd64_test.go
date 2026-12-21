@@ -563,7 +563,7 @@ func TestMandelbrot(t *testing.T) {
 			want = out
 			continue
 		}
-		checkLoopPoll(t, dir, true)
+		checkLoopPoll(t, dir, false)
 		if !bytes.Equal(out, want) {
 			t.Fatalf("%v: pixel data differs from ordinary Go", flags)
 		}

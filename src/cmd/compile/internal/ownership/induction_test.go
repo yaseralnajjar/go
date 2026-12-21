@@ -227,9 +227,58 @@ func main(){
 	checkProfiles(t, dir, "397\n")
 }
 
+// Each edge into the post statement must rule out overflow. The
+// guards need not use the same bound, or even the same comparison.
+func TestWorkerCounterGuards(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Count(n uint8) int {
+ k:=0
+ for i:=uint8(0); ;i+=2 {
+  if i%4==0 {
+   if i>250 {break}
+   k++
+   continue
+  }
+  if !(253>=i) {break}
+  k++
+ }
+ for i:=int8(12); ;i-=3 {
+  if i < -125 || n==0 {break}
+  k++
+ }
+ for i:=uint8(0); n>i && n!=0; i++ {k++}
+ i:=10
+ for ;n!=0;i-- {
+  if 2==i {return k}
+  k++
+ }
+ return k
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func work(c chan int,n uint8){c<-leaf.Count(n)}
+func main(){c:=make(chan int);go work(c,19);println(<-c)}`)
+	const want = "199\n"
+	compareOutputs(t, dir, want)
+	checkLoopPoll(t, dir, false)
+	if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	checkLoopPoll(t, dir, false)
+}
+
 // These loops require a poll even though they resemble finite counters.
 func TestWorkerCounterPoll(t *testing.T) {
 	for _, tc := range []struct{ name, loop string }{
+		{"guard bypass", "for i:=uint8(0);;i++{if i==n{continue};if i>=255{return}}"},
+		{"short circuit", "for i:=uint8(0);i<n || n==255;i++{}"},
+		{"guard wrap", "for i:=uint8(0);;i+=2{if 254<i{return}}"},
+		{"sentinel skipped", "for i:=uint8(0);;i+=2{if i==5{return}}"},
+		{"sentinel behind", "for i:=9;;i++{if i==8{return}}"},
+		{"sentinel reset", "i:=1;i=12;for ;i!=10;i++{}"},
+		{"sentinel paths", "for i:=1;;i++{if i%2==0{if i==3{return};continue};if i==4{return}}"},
+		{"sentinel alias", "i:=1;p:=&i;for ;i!=10;i++{*p=0}"},
 		{"unsigned wrap", "for i:=uint8(0);i<=255;i++{}"},
 		{"signed wrap", "for i:=int8(0);i>=-128;i--{}"},
 		{"wide wrap", "for i:=uint64(0);i<1<<64-1;i+=2{}"},
