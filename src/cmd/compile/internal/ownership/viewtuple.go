@@ -294,6 +294,20 @@ func (a *fixedAudit) validViewTuple(proof ir.OwnershipViewCall, call *ir.CallExp
 // order. Instantiation wrappers put the call on the return itself.
 // An ordinary return uses the first operand's Init.
 func forwardTuple(fn *ir.Func, ret *ir.ReturnStmt) (*ir.CallExpr, *ir.AssignListStmt) {
+	call, inner := returnedCall(fn, ret)
+	if call == nil || viewSource(call) == nil {
+		return nil, nil
+	}
+	target := directTarget(call)
+	if !typecheck.Target.OwnershipSummaries[target].View.Dynamic || viewOutput(target) == nil {
+		return nil, nil
+	}
+	return call, inner
+}
+
+// The result-to-temporary correspondence is the same for a returned
+// view and a fresh owner. Their lifetime requirements are independent.
+func returnedCall(fn *ir.Func, ret *ir.ReturnStmt) (*ir.CallExpr, *ir.AssignListStmt) {
 	values := ret.Results
 	if len(values) < 2 || len(values) != fn.Type().NumResults() {
 		return nil, nil
@@ -309,12 +323,11 @@ func forwardTuple(fn *ir.Func, ret *ir.ReturnStmt) (*ir.CallExpr, *ir.AssignList
 		return nil, nil
 	}
 	call, ok := inner.Rhs[0].(*ir.CallExpr)
-	if !ok || call.GoDefer || call.IsDDD || viewSource(call) == nil {
+	if !ok || call.GoDefer || call.IsDDD {
 		return nil, nil
 	}
 	target := directTarget(call)
-	if !typecheck.Target.OwnershipSummaries[target].View.Dynamic || viewOutput(target) == nil ||
-		!verifiedResultTemps(fn, target.Type(), inner, values) {
+	if target == nil || !verifiedResultTemps(fn, target.Type(), inner, values) {
 		return nil, nil
 	}
 	for i, r := range fn.Type().Results() {

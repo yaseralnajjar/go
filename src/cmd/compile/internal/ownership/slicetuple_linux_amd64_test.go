@@ -156,3 +156,32 @@ func TestUnhex(t *testing.T) {
 		}
 	}
 }
+
+// Both conversions of an error must refer to the results of one call,
+// even when a wrapper owns other allocations that must be dropped.
+func TestForwardOwnedTuple(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/f.go", sliceTuples)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func forward(src []byte)([]byte,int,error){return decode(src)}
+func decode(src []byte)([]byte,int,error){
+	other:=make([]byte,len(src))
+	copy(other,src)
+	println("decode")
+	return leaf.Prefix(other)
+}
+func length()int{println("length");return 16385}
+func values()([]byte,int){return leaf.Grow(length())}
+func pair(s []byte)([]byte,int){return make([]byte,len(s)),len(s)}
+func main(){
+	src:=[]byte{1,2,0,4}
+	p,n,e:=forward(src)
+	if e==nil||e.Error()!="partial"||n!=2||len(p)!=2||p[1]!=2{return}
+	q,m:=values()
+	if m!=16385||len(q)!=m{return}
+	r,k:=pair(q)
+	if len(r)==k&&k==m{println("pass")}
+}`)
+	checkProfiles(t, dir, "decode\nlength\npass\n")
+}

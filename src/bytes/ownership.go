@@ -75,12 +75,10 @@ func Clone(b []byte) []byte {
 // of old replaced by new. A negative n replaces all matches. An empty old
 // matches the start of s and each following UTF-8 sequence boundary.
 func Replace(s, old, new []byte, n int) []byte {
-	b := byteview.Replace(string(s), string(old), string(new), n)
-	return b
+	return byteview.Replace(string(s), string(old), string(new), n)
 }
 
 // ReplaceAll replaces every non-overlapping instance of old.
 func ReplaceAll(s, old, new []byte) []byte {
-	b := Replace(s, old, new, -1)
-	return b
+	return Replace(s, old, new, -1)
 }

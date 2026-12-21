@@ -105,6 +105,25 @@ func main(){if run(false)&&run(true){println("pass")}}`)
 	checkProfiles(t, dir, "pass\n")
 }
 
+func TestDirectSliceReturns(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/factory.go", fixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func forward()[]leaf.Word {return leaf.New()}
+func empty()[]byte{return make([]byte,0)}
+func zeros(s []byte)[]byte {return allocate(s)}
+func allocate(s []byte)[]byte {println("allocate");return make([]byte,len(s))}
+func main(){
+	a:=forward()
+	b:=empty()
+	src:=[]byte{1,2,3}
+	c:=zeros(src)
+	if len(a)==7&&b!=nil&&len(b)==0&&len(c)==3&&c[2]==0{println("pass")}
+}`)
+	checkProfiles(t, dir, "allocate\npass\n")
+}
+
 func TestFixedSliceRejections(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/factory.go", fixedLeaf)
@@ -115,20 +134,17 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"indirect", "", "f:=leaf.New;fp:=&f;s:=(*fp)();_=len(s)", "unsupported local type"},
 		{"gotoHost", "", "s:=leaf.New();goto L;L:_=len(s)", "local declaration"},
 		{"method", "type V int;func (V) F()[]byte{return make([]byte,1)}", "", "unsupported function declaration"},
-		{"extraStatement", "func F()[]byte{println(1);return make([]byte,1)}", "", "cannot return a slice borrow"},
 		{"nonconstant", "func C()int{return 1};func F()[]byte{return make([]byte,C())}", "", "cannot return a slice borrow"},
 		{"pointerElement", "func F()[]*int{return make([]*int,1)}", "", "unsupported parameter or result type"},
 		{"barePost", "", "for i:=0;i<1;leaf.New(){i++}", "defining local assignment"},
 		{"deferred", "", "defer leaf.New()", "defining local assignment"},
 		{"blankPost", "", "for i:=0;i<1;_=leaf.New(){i++}", "expected a scalar"},
 		{"conditionalTemporary", "", "_=false && len(leaf.New()[1:])>0", "expected a borrow"},
-		{"forward", "func F()[]leaf.Word{return leaf.New()}", "", "cannot return a slice borrow"},
 		{"borrow", "func F(s []byte,i int)[]byte{return s[i:]}", "", "cannot return a slice borrow"},
 		{"shortCap", "func F()[]byte{s:=make([]byte,6);return s[:1:1]}", "", "cannot return a slice borrow"},
 		{"namedSlice", "type S []byte;func F()S{return make(S,1)}", "", "cannot return a slice borrow"},
 		{"namedResult", "func F()(s []byte){return make([]byte,1)}", "", "cannot return a slice borrow"},
 		{"parameter", "func F(n *int)[]byte{return make([]byte,1)}", "", "cannot return a slice borrow"},
-		{"zero", "func F()[]byte{return make([]byte,0)}", "", "cannot return a slice borrow"},
 		{"tooLarge", "func F()[]uint64{return make([]uint64,1<<46)}", "", "cannot return a slice borrow"},
 		{"element", "func F()[]struct{}{return make([]struct{},2)}", "", "cannot return a slice borrow"},
 		{"deferElement", "func note(p *leaf.Word){*p++}", "s:=leaf.New();defer note(&s[0])", "local declaration"},

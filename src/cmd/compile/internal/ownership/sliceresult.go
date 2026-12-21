@@ -119,14 +119,74 @@ func (c *checker) adoptSliceTuple(as, inner *ir.AssignListStmt, call *ir.CallExp
 	c.setExtent(p, extent{})
 }
 
+// Visit callees first so a direct return can rely on their result
+// contracts without depending on declaration order. The final audit
+// still requires an allocation proof at every actual acquisition.
+func recordSliceResults(pkg *ir.Package, checked []*ir.Func) {
+	ir.VisitFuncsBottomUp(checked, func(group []*ir.Func, recursive bool) {
+		for _, fn := range group {
+			fact := pkg.OwnershipSummaries[fn]
+			if fact.Result != 0 || requiresContract(fact) || !concreteBody(fn) || !ownedSliceSignature(fn) {
+				continue
+			}
+			if !recursive {
+				ir.WithFunc(fn, func() { bindReturnedSlices(fn) })
+			}
+			if ownedSliceCandidate(fn) {
+				fact.Result = ownedSliceResult
+				saveSummary(pkg, fn, fact)
+				fn.Pragma |= ir.Noinline
+			}
+		}
+	})
+}
+
+// Give a fresh return expression a local slot at the point where it
+// was evaluated. Preserve the original tuple assignment so neither the
+// call nor its arguments can be evaluated twice.
+func bindReturnedSlices(fn *ir.Func) {
+	temps := temporaryOwners{fn: fn}
+	rewriteStatements(fn, func(n ir.Node) ir.Nodes {
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok || len(ret.Init()) != 0 || len(ret.Results) != fn.Type().NumResults() {
+			return nil
+		}
+		v := ret.Results[0]
+		if call, _ := returnedCall(fn, ret); call != nil && ownedSliceCall(call) {
+			as := ir.NewAssignListStmt(ret.Pos(), ir.OAS2, nil, ret.Results)
+			as.Def = true
+			for _, result := range fn.Type().Results() {
+				as.Lhs.Append(declareOwnerSlot(fn, as, result.Type))
+			}
+			ret.Results = slices.Clone(as.Lhs)
+			return ir.Nodes{typecheck.Stmt(as), ret}
+		}
+		if !types.Identical(v.Type(), fn.Type().Result(0).Type) {
+			return nil
+		}
+		switch x := v.(type) {
+		case *ir.MakeExpr:
+			if !frameMake(x, true) {
+				return nil
+			}
+		case *ir.CallExpr:
+			if temporaryOwner(x) == nil || returnsList(directTarget(x)) {
+				return nil
+			}
+		default:
+			return nil
+		}
+		as := temps.bind(v)
+		ret.Results[0] = as.X
+		return ir.Nodes{as, ret}
+	})
+}
+
 // The frame analysis checks the acquisitions, growth and
 // exits. Only nominate direct returns of local declarations here.
 // Require a distinct allocation proof at every return, including
 // returns inside loops and branches.
 func ownedSliceCandidate(fn *ir.Func) bool {
-	if !concreteBody(fn) || !ownedSliceSignature(fn) {
-		return false
-	}
 	found := false
 	bad := ir.Any(fn, func(n ir.Node) bool {
 		switch n := n.(type) {

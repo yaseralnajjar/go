@@ -322,13 +322,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 			})
 		}
-		fact := pkg.OwnershipSummaries[fn]
-		if fact.Result == 0 && !requiresContract(fact) && ownedSliceCandidate(fn) {
-			fact.Result = ownedSliceResult
-			saveSummary(pkg, fn, fact)
-			fn.Pragma |= ir.Noinline
-		}
 	}
+	recordSliceResults(pkg, checked)
 	forwardPrefixes(pkg)
 	// Staging happens before local return summaries are available.
 	// Never treat a relay or a field borrow as a private allocation.
