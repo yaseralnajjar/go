@@ -236,3 +236,50 @@ func main(){c:=make(chan int);go read(c);println(<-c)}
 		})
 	}
 }
+
+// The reader and relay are compiled independently. A worker can use
+// the bytes delivered alongside EOF without reading any spare capacity.
+func writeCountWorkers(t *testing.T, dir string) {
+	t.Helper()
+	write(t, dir, "source/source.go", `package source
+import "io"
+type Text int
+func(Text)Read(p []byte)(int,error){return copy(p,"xyz"),io.EOF}
+`)
+	write(t, dir, "relay/read.go", `package relay
+import "io"
+func Read(r io.Reader,p []byte)([]byte,error){
+	n,e:=r.Read(p)
+	k:=n
+	return p[:k],e
+}`)
+	write(t, dir, "main.go", `package main
+import ("io";"example.org/check/source";"example.org/check/relay")
+func consume(p []byte)int {
+	data,err:=relay.Read(source.Text(0),p)
+	if err!=io.EOF{return -1}
+	sum:=0
+	for _,b:=range data{sum+=int(b)}
+	return sum
+}
+func worker(out chan int){
+	p:=make([]byte,131073)
+	sum:=consume(p)+consume(p[:1])+consume(p[:0])
+	out<-sum
+}
+func main(){
+	a:=make(chan int,1)
+	b:=make(chan int,1)
+	go worker(a)
+	go worker(b)
+	x:=<-a
+	y:=<-b
+	if x==483 && y==x{println("ok")}
+}`)
+}
+
+func TestCountWorkers(t *testing.T) {
+	dir := setup(t)
+	writeCountWorkers(t, dir)
+	checkProfiles(t, dir, "ok\n")
+}

@@ -18,6 +18,7 @@ type indexFlow struct {
 	points    map[*ir.IndexExpr]*flowPoint
 	endpoints map[*ir.SliceExpr]*flowPoint
 	blocked   map[*ir.Name]bool
+	counts    *countSites
 }
 
 // A shared node needs a proof at every occurrence. Drop it from the
@@ -33,6 +34,9 @@ func recordIndexPoint[T comparable](points map[T]*flowPoint, n T, p *flowPoint) 
 }
 
 func (f *indexFlow) record(n ir.Node, p *flowPoint, stmt ir.Node) {
+	if f.counts != nil {
+		recordIndexPoint(f.counts.points, n, p)
+	}
 	switch v := n.(type) {
 	case *ir.IndexExpr:
 		recordIndexPoint(f.points, v, p)
@@ -56,9 +60,14 @@ func (f *indexFlow) blockWrites(n ir.Node) {
 }
 
 func boundLocalIndices(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, endpoints map[*ir.SliceExpr]*flowPoint) {
+	indices := indexFlow{points: points, endpoints: endpoints}
+	indices.analyze(fn)
+}
+
+func (indices *indexFlow) analyze(fn *ir.Func) {
 	g := newForwardGraph()
 	f := g.forward
-	indices := &indexFlow{points: points, endpoints: endpoints, blocked: make(map[*ir.Name]bool)}
+	indices.blocked = make(map[*ir.Name]bool)
 	f.indices = indices
 	entry := g.list(fn.Body, nil, flowTargets{})
 	if !g.valid || entry == nil {
@@ -158,9 +167,13 @@ func (at writePositions) before(p *flowPoint, x *ir.Name, owners ...*ir.Name) *f
 
 // Array indices need only be in [0, length). A slice endpoint can
 // affect the resulting view, so replacing it requires an exact value.
+// A count keeps its runtime value. Prove it is at most len(header),
+// optionally excluding negative values on failure.
 type indexGoal struct {
-	length  int64
-	literal *ir.BasicLit
+	length      int64
+	literal     *ir.BasicLit
+	header      *ir.Name
+	nonnegative bool
 }
 
 // A literal at the declaration is a candidate, not a proof. Every
@@ -194,16 +207,21 @@ type indexProof struct {
 // Propagate failures to all dependent uses before marking any access.
 func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 	var positions writePositions
+	if f.counts != nil {
+		positions = flow.writePositions(entry, func(x *ir.Name) bool {
+			return x.Type() != nil && (x.Type().IsInteger() || x.Type().IsSlice())
+		})
+	}
 	need := func(p *flowPoint, x *ir.Name, goal indexGoal) indexNeed {
 		// Directly after a write or at a join there is no point to
 		// skip. Build the block index only for longer paths.
-		if p == entry || len(p.pred) != 1 || writesIndex(flow.stmt[p.pred[0]], x, nil) {
+		if p == entry || len(p.pred) != 1 || writesIndex(flow.stmt[p.pred[0]], x, goal.header) {
 			return indexNeed{p, x, goal}
 		}
 		if positions == nil {
 			positions = flow.indexPositions(entry)
 		}
-		return indexNeed{positions.before(p, x), x, goal}
+		return indexNeed{positions.before(p, x, goal.header), x, goal}
 	}
 	proofs := make(map[indexNeed]*indexProof)
 	var work []indexNeed
@@ -242,6 +260,11 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 			}
 		}
 	}
+	if f.counts != nil {
+		f.counts.require(fn, flow, entry, positions, func(p *flowPoint, x *ir.Name, goal indexGoal) *indexProof {
+			return require(need(p, x, goal))
+		})
+	}
 	var failed []*indexProof
 	fail := func(proof *indexProof) {
 		if !proof.failed {
@@ -278,6 +301,9 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 			fail(user)
 		}
 	}
+	if f.counts != nil {
+		f.counts.apply()
+	}
 	for at, p := range f.points {
 		if p != nil && !proofs[access(at, p)].failed {
 			at.SetBounded(true)
@@ -294,8 +320,19 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 // Return the name whose incoming bound suffices for x after n.
 // A nil name with ok means the assignment establishes the bound itself.
 func (g indexGoal) source(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+	if g.header != nil && writesIndex(n, g.header, nil) {
+		return nil, false
+	}
 	if !writesIndex(n, x, nil) {
 		return x, true
+	}
+	if g.header != nil {
+		buf, all := assignedCount(n, x)
+		if buf != nil {
+			return nil, buf == g.header && (all || !g.nonnegative)
+		}
+		name := countCopy(n, x)
+		return name, name != nil
 	}
 	if r, ok := n.(*ir.RangeStmt); ok {
 		// The graph puts this write on the edge into the body. It

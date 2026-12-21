@@ -73,7 +73,6 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 	}
 	changed := errorFunctions(pkg)
 	inferCountParams(pkg, changed)
-	counts.recordGuards(pkg.Funcs)
 	named := make(map[*ir.Func]*ir.Name)
 	for fn := range changed {
 		if fn.Sym().Pkg == types.LocalPkg {
@@ -89,6 +88,11 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 			fact.ProgressRead = fact.BoundedRead && progressReader(fn)
 			saveSummary(pkg, fn, fact)
 		}
+	}
+	// All method and function counts are now available. Inspect their
+	// original tuples before changing any signature or result temporary.
+	counts.recordUses(pkg.Funcs)
+	for fn := range changed {
 		replaceResults(fn, 1, types.TSTRING, types.TSTRING)
 		if named[fn] != nil && base.Errors() == 0 {
 			// Both slots belong to a named result. Recovery must read

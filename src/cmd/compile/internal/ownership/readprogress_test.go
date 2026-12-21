@@ -269,3 +269,55 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+// Reaching definitions may disagree on the actual count. They must
+// agree on the buffer, and every edge must prove the required bounds.
+func TestCountFlow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"copy", "n,_:=size(p);k:=n;n=-1;if k>=3{return int(p[2])};return len(p[:k])"},
+		{"join", "n,_:=size(p);if odd{n,_=fill(p)};if n>=3{return int(p[2])};return len(p[:n])"},
+		{"loop", "n,_:=size(p);for i:=0;i<3;i++{k:=n;if odd{k,_=fill(p)};n=k};if n>=3{return int(p[2])};return len(p[:n])"},
+		{"suffix", "n,_:=size(p);k:=n;if odd{k,_=fill(p)};return len(p)-len(p[k:])"},
+		{"short circuit", "n,_:=size(p);k:=n;if odd && k!=0 && p[0]==1{return k};return len(p[:k])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func size(p []byte)(int,error){return len(p),nil}
+func fill(p []byte)(int,error){return copy(p,"\x01\x02\x03"),nil}
+func check(p []byte,odd bool)int{`+tc.body+`}
+func main(){
+	p:=make([]byte,3);p[0]=1;p[2]=3
+	for i:=range 4{
+		if check(p[:i],true)!=i || check(p[:i],false)!=i{return}
+	}
+	println("ok")
+}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRejectCountFlow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"mixed join", "n,_:=size(p);if odd{n,_=size(q)};if n!=0{return int(p[0])}"},
+		{"copied join", "n,_:=size(p);k:=n;if odd{k,_=size(q)};return len(p[:k])"},
+		{"hidden overwrite", "n,_:=size(p);k:=n;if odd{k++};if k>=1{return int(p[0])}"},
+		{"loop exit", "n,_:=size(p);for i:=0;i<2;i++{if odd{n,_=size(q)}};return len(p[n:])"},
+		{"loop entry", "n,_:=size(q);for i:=0;i<2;i++{if n>0{return int(p[0])};n,_=size(p)}"},
+		{"range", "n,_:=size(p);for n=range 4{};return len(p[:n])"},
+		{"address", "n,_:=size(p);k:=n;inc(&k);return len(p[:k])"},
+		{"header change", "n,_:=size(p);k:=n;p=p[:0];if k>0{return int(p[0])}"},
+		{"new generation", "n,_:=size(q);for i:=0;i<2;i++{b:=make([]byte,2-i);if i==0{n,_=size(b);continue};if n>=2{return int(b[1])}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func size(p []byte)(int,error){return len(p),nil}
+func inc(n *int){*n++}
+func check(p,q []byte,odd bool)int{`+tc.body+`;return 0}
+func main(){p:=make([]byte,0);q:=make([]byte,3);println(check(p,q,true))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

@@ -3297,3 +3297,19 @@ func main(){if run(1,false)&&run(1<<21,true){println("ok")}}
 		return nil
 	})
 }
+
+func TestCountWorkerLifetime(t *testing.T) {
+	dir := setup(t)
+	writeCountWorkers(t, dir)
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		stats, err := readLedger(r, "ok\n", func(g generation, word uint64) {
+			if g.size != 131073 || word != 0x7a7978 {
+				t.Errorf("retired reader buffer %+v contains %#x", g, word)
+			}
+		})
+		if err != nil || stats.acquired != 2 || stats.released != 2 || stats.peakObjects > 2 {
+			return fmt.Errorf("reader buffers %+v: %v", stats, err)
+		}
+		return nil
+	})
+}

@@ -4,7 +4,11 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"slices"
+
+	"cmd/compile/internal/ir"
+)
 
 // A pointer or slice can select a borrow from several independent owners.
 // Each assignment starts a new loan. Ownership and cleanup stay with the
@@ -335,12 +339,27 @@ func joinedSlot(n ir.Node) ir.OwnershipSlotBorrow {
 	return ir.OwnershipSlotBorrow{}
 }
 
+// A temporary window can be used by one synchronous call whose
+// results carry no references. The graph records an exclusive access
+// to the full source. Keep the use visible to the stability check
+// because the bounds may depend on the current header.
+func windowArgument(x *ir.Name, s *ir.SliceExpr, parent ir.Node) bool {
+	call, ok := parent.(*ir.CallExpr)
+	if !ok || s.X != x || len(s.Init()) != 0 || !slices.Contains(call.Args, ir.Node(s)) || !localBorrowCall(s, call, nil) {
+		return false
+	}
+	fn := directTarget(call)
+	return fn != nil && !fn.Type().IsVariadic() && plainResults(fn.Type())
+}
+
 // A copied slice header could hide an overlapping write from the flow
 // graph. Account for every copy of the header. A checked synchronous
 // call returning only copies cannot retain its argument. Reallocation
 // via append kills the loan, even when the capacity might suffice.
 func directSliceUse(x *ir.Name, parent, grand ir.Node) bool {
 	switch n := parent.(type) {
+	case *ir.SliceExpr:
+		return windowArgument(x, n, grand)
 	case *ir.Decl:
 		return n.X == x
 	case *ir.AssignStmt:
@@ -398,6 +417,8 @@ func transientSliceUse(x *ir.Name, parent, grand ir.Node) bool {
 func joinedUse(x *ir.Name, decl *ir.AssignStmt, parent, grand ir.Node) bool {
 	if view(x.Type()) {
 		switch n := parent.(type) {
+		case *ir.SliceExpr:
+			return windowArgument(x, n, grand)
 		case *ir.IndexExpr:
 			return n.X == x && (grand == nil || grand.Op() != ir.OADDR)
 		case *ir.UnaryExpr:
