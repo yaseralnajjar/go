@@ -330,3 +330,21 @@ func main(){println(leaf.Hook())}`)
 		t.Fatalf("omitted global: %v %s", err, out)
 	}
 }
+
+// Template instances are created before root selection. Only instances
+// still reachable from the selected declarations have a body to verify.
+func TestDependencyMethodInstances(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "strings"
+func Value() int { return 42 }
+func Size() int {var b strings.Builder;b.WriteString("go");return b.Len()}
+func Other() int {var b strings.Builder;b.WriteByte('x');return b.Len()}
+`)
+	for _, expr := range []string{"leaf.Value()", "leaf.Size()+40", "leaf.Other()+41"} {
+		write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){if `+expr+`==42{println("ok")}}`)
+		checkProfiles(t, dir, "ok\n")
+	}
+}

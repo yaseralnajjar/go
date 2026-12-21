@@ -127,6 +127,9 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		}
 		// Preserve type information but emit neither code nor a summary.
 		// Importers must have a proof even for a direct scalar call.
+		// Discard the instance with its body. Later template checks
+		// use this index to find methods that still need lowering.
+		delete(pkg.OwnershipMethodOrigins, fn)
 		fn.Body = nil
 		return true
 	})
