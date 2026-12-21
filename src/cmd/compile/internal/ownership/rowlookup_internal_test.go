@@ -83,8 +83,9 @@ func TestRowLookupPresence(t *testing.T) {
 		ir.NewBinaryExpr(pos, ir.ONE, y, zero),
 		nil,
 	}
+	tuple := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{y, x}, ir.Nodes{zero, zero})
 	var points [4]flowPoint
-	f := forwardFlow{predicate: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
+	f := forwardFlow{stmt: make(map[*flowPoint]ir.Node), predicate: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
 	for graph := range 1 << 18 {
 		for i := range points {
 			p := &points[i]
@@ -128,6 +129,25 @@ func TestRowLookupPresence(t *testing.T) {
 		if got := f.provesPresent(&points[0], &points[3], x); got != want {
 			t.Fatalf("graph %#x: proved presence = %t, want %t", graph, got, want)
 		}
+		// Error receivers use the same proof with a different edge
+		// predicate and can be reassigned by a tuple. Replace every
+		// definition with a tuple store and ask the same oracle.
+		for i := range points {
+			p := &points[i]
+			p.seen = nil
+			if p.def == x {
+				p.def = nil
+				f.stmt[p] = tuple
+			}
+		}
+		got := f.provesGuard(&points[0], &points[3], x, func(test *ir.BinaryExpr, yes bool) bool {
+			name, _, nonNil := errorTest(test)
+			return name == x && nonNil == yes
+		})
+		if got != want {
+			t.Fatalf("graph %#x: proved tuple presence = %t, want %t", graph, got, want)
+		}
+		clear(f.stmt)
 	}
 }
 

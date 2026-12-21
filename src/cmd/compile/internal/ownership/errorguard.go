@@ -12,122 +12,56 @@ import (
 	"cmd/compile/internal/typecheck"
 )
 
-// Non-nil facts are local to their control-flow edge. A later write
-// invalidates a fact before the next read. A reference count lets
-// nested guards independently prove the same binding.
 type errorGuards struct {
 	matches errorMatches
 	fn      *ir.Func
-	mutable map[*ir.Name]bool
 	changed map[*ir.Func]bool
 	calls   map[*ir.CallExpr]bool
 	locals  map[*ir.Name]errorBinding
-	present map[*ir.Name]int
+	present map[ir.Node]bool
 }
 
-// Do not extend a presence proof through a write, including one
-// on a loop backedge. Inspect the original IR before lowering each
-// write to separate message and tag slots.
-func (g *errorGuards) stable(facts []*ir.Name, body ir.Nodes) []*ir.Name {
-	if len(g.mutable) == 0 {
-		return facts
+// Prove the receiver is non-nil before splitting errors into message
+// and tag slots. A nil comparison or a match against a non-nil error
+// can establish presence. Any assignment on a path to the call kills
+// that proof, including a tuple store on a loop backedge.
+func (g *errorGuards) proveReceivers() {
+	if len(g.locals) == 0 {
+		return
 	}
-	return slices.DeleteFunc(slices.Clone(facts), func(x *ir.Name) bool {
-		return g.mutable[x] && writesIndices(body, x, nil)
+	var reads presenceReads
+	ir.VisitList(g.fn.Body, func(n ir.Node) {
+		if call, ok := n.(*ir.CallExpr); ok {
+			if x := errorReceiver(call); g.locals[x].tag != nil {
+				reads = append(reads, presenceRead{call, x})
+			}
+		}
 	})
-}
-
-func (g *errorGuards) adjust(facts []*ir.Name, delta int) {
-	for _, x := range facts {
-		g.present[x] += delta
+	if len(reads) == 0 {
+		return
 	}
-}
-
-func (g *errorGuards) block(list ir.Nodes) {
-	g.scope(list, nil)
-}
-
-// Each scope owns its incoming facts and any it learns at a guard
-// whose other arm exits. Retire facts before rewriting the statement
-// that could invalidate them. An enclosing loop may reach that write
-// before the first read on a subsequent iteration.
-func (g *errorGuards) scope(list ir.Nodes, facts []*ir.Name) []*ir.Name {
-	g.adjust(facts, 1)
-	for i, n := range list {
-		if len(g.mutable) != 0 {
-			facts = slices.DeleteFunc(facts, func(x *ir.Name) bool {
-				if !g.mutable[x] || !writesIndices(ir.Nodes{n}, x, nil) {
-					return false
-				}
-				g.present[x]--
-				return true
-			})
+	graph, entry := reads.graph(g.fn)
+	if !graph.valid {
+		return
+	}
+	f := graph.forward
+	g.present = make(map[ir.Node]bool, len(reads))
+	for _, r := range reads {
+		points := f.presence.sites[r.site]
+		if len(points) == 0 {
+			continue
 		}
-		if stmt, ok := n.(*ir.IfStmt); ok {
-			extra := g.branch(stmt)
-			g.adjust(extra, 1)
-			facts = append(facts, extra...)
-		} else {
-			list[i] = g.edit(n)
+		g.present[r.site] = true
+		for _, p := range points {
+			if !f.provesGuard(entry, p, r.name, func(test *ir.BinaryExpr, yes bool) bool {
+				x, _, nonNil := errorTest(test)
+				return x == r.name && nonNil == yes
+			}) {
+				delete(g.present, r.site)
+				break
+			}
 		}
 	}
-	g.adjust(facts, -1)
-	return facts
-}
-
-// Compute presence and rewrite in one traversal. On the true
-// edge of a conjunction both operands held. On the false edge of
-// a disjunction neither held. Do not infer the converse.
-func (g *errorGuards) condition(n ir.Node) (ir.Node, []*ir.Name, []*ir.Name) {
-	if x, _, nonNil := errorTest(n); x != nil && g.locals[x].tag != nil {
-		known := []*ir.Name{x}
-		if nonNil {
-			return g.edit(n), known, nil
-		}
-		return g.edit(n), nil, known
-	}
-	switch v := n.(type) {
-	case *ir.UnaryExpr:
-		if v.Op() == ir.ONOT {
-			g.block(v.Init())
-			x, yes, no := g.condition(v.X)
-			v.X = x
-			return v, no, yes
-		}
-	case *ir.LogicalExpr:
-		g.block(v.Init())
-		x, yes, no := g.condition(v.X)
-		v.X = x
-		guard := yes
-		if v.Op() == ir.OOROR {
-			guard = no
-		}
-		guard = g.stable(guard, ir.Nodes{v.Y})
-		g.adjust(guard, 1)
-		y, yTrue, yFalse := g.condition(v.Y)
-		g.adjust(guard, -1)
-		v.Y = y
-		if v.Op() == ir.OANDAND {
-			return v, append(guard, yTrue...), nil
-		}
-		return v, nil, append(guard, yFalse...)
-	}
-	return g.edit(n), nil, nil
-}
-
-func (g *errorGuards) branch(v *ir.IfStmt) []*ir.Name {
-	g.block(v.Init())
-	cond, yes, no := g.condition(v.Cond)
-	v.Cond = cond
-	yes = g.scope(v.Body, yes)
-	no = g.scope(v.Else, no)
-	if exitsArm(v.Body) {
-		return no
-	}
-	if exitsArm(v.Else) {
-		return yes
-	}
-	return nil
 }
 
 func (g *errorGuards) edit(n ir.Node) ir.Node {
@@ -145,44 +79,9 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 				}
 			}
 		}
-	case *ir.BlockStmt:
-		g.block(v.Init())
-		g.block(v.List)
-		return v
-	case *ir.RangeStmt:
-		g.block(v.Init())
-		v.X = g.edit(v.X)
-		if v.Key != nil {
-			v.Key = g.edit(v.Key)
-		}
-		if v.Value != nil {
-			v.Value = g.edit(v.Value)
-		}
-		g.block(v.Body)
-		return v
-	case *ir.ForStmt:
-		g.block(v.Init())
-		var facts []*ir.Name
-		if v.Cond != nil {
-			v.Cond, facts, _ = g.condition(v.Cond)
-			facts = g.stable(facts, ir.Nodes{v})
-		}
-		g.adjust(facts, 1)
-		g.block(v.Body)
-		if v.Post != nil {
-			v.Post = g.edit(v.Post)
-		}
-		g.adjust(facts, -1)
-		return v
-	case *ir.IfStmt:
-		g.branch(v)
-		return v
-	case *ir.LogicalExpr:
-		expr, _, _ := g.condition(v)
-		return expr
 	case *ir.CallExpr:
 		x := errorReceiver(v)
-		if g.present[x] > 0 {
+		if g.present[v] {
 			return g.locals[x].text
 		}
 		if fact, ok := typecheck.Target.OwnershipSentinels[x]; ok {

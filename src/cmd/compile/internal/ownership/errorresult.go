@@ -181,11 +181,7 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name,
 
 	// A call used as a statement still evaluates all arguments. Use
 	// ordinary tuple checking for it and for explicit blank results.
-	mutable := make(map[*ir.Name]bool)
 	ir.Visit(fn, func(n ir.Node) {
-		if dst, _ := errorWrite(n); locals[dst].text != nil {
-			mutable[dst] = true
-		}
 		statementLists(n, func(list *ir.Nodes) {
 			for i, stmt := range *list {
 				if replacement, call := discardError(fn, stmt, changed, locals); replacement != nil {
@@ -198,8 +194,11 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name,
 		})
 	})
 	if len(locals) != 0 || changed[fn] || len(typecheck.Target.OwnershipSentinels) != 0 {
-		g := errorGuards{fn: fn, matches: matches, mutable: mutable, changed: changed, calls: calls, locals: locals, present: make(map[*ir.Name]int)}
-		g.block(fn.Body)
+		g := errorGuards{fn: fn, matches: matches, changed: changed, calls: calls, locals: locals}
+		g.proveReceivers()
+		for i, stmt := range fn.Body {
+			fn.Body[i] = g.edit(stmt)
+		}
 	}
 	var w nodeWalk
 	w.visit = func(n ir.Node) bool {

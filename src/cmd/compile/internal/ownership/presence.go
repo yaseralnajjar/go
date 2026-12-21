@@ -4,7 +4,11 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"slices"
+
+	"cmd/compile/internal/ir"
+)
 
 // A table borrow is immutable. A zero-initialized owner qualifies only
 // after nullableSlots excludes transfers, aliases and captures. Either
@@ -36,6 +40,19 @@ func (a *presenceFlow) record(n ir.Node, p *flowPoint) bool {
 	return false
 }
 
+// Build the graph only for functions containing a guarded read.
+// Keep every evaluation point, including short-circuit operands.
+func (reads presenceReads) graph(fn *ir.Func) (*flowGraph, *flowPoint) {
+	g := newForwardGraph()
+	a := &presenceFlow{sites: make(map[ir.Node][]*flowPoint, len(reads))}
+	for _, r := range reads {
+		a.sites[r.site] = nil
+	}
+	g.forward.presence = a
+	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	return g, entry
+}
+
 // Check every occurrence of a field, including hidden operands, before
 // rewriting and again on the body handed to walk. For a local slot the
 // statement checker can also establish presence from a fresh allocation
@@ -45,13 +62,8 @@ func (reads presenceReads) verify(fn *ir.Func, c *checker) {
 	if len(reads) == 0 {
 		return
 	}
-	g := newForwardGraph()
-	a := &presenceFlow{sites: make(map[ir.Node][]*flowPoint, len(reads))}
-	for _, r := range reads {
-		a.sites[r.site] = nil
-	}
-	g.forward.presence = a
-	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	g, entry := reads.graph(fn)
+	a := g.forward.presence
 	for _, r := range reads {
 		points := a.sites[r.site]
 		if access, ok := r.site.(*ir.StarExpr); ok {
@@ -95,8 +107,19 @@ func (f *forwardFlow) provesGuard(entry, read *flowPoint, x *ir.Name, proves fun
 		if p == entry || p.def == x || x.Defn != nil && f.stmt[p] == x.Defn {
 			return false
 		}
-		if as, ok := f.stmt[p].(*ir.AssignStmt); ok && as.X == x {
-			return false
+		switch as := f.stmt[p].(type) {
+		case *ir.AssignStmt:
+			if as.X == x {
+				return false
+			}
+		case *ir.AssignListStmt:
+			if slices.Contains(as.Lhs, ir.Node(x)) {
+				return false
+			}
+		case *ir.RangeStmt:
+			if as.Key == x || as.Value == x {
+				return false
+			}
 		}
 		for _, pred := range p.pred {
 			test, _ := f.predicate[pred].(*ir.BinaryExpr)
