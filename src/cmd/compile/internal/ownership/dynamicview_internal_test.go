@@ -397,3 +397,47 @@ func TestViewSourceAudit(t *testing.T) {
 		t.Fatal("accepted substitution of another backing store")
 	}
 }
+
+func TestReturnedViewAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("view.chain", "chain")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	arg := types.NewField(pos, pkg.Lookup("s"), buf)
+	sig := types.NewSignature(nil, []*types.Field{arg}, []*types.Field{types.NewField(pos, nil, buf)})
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("Tail"), sig)
+	x := ir.NewNameAt(pos, arg.Sym, buf)
+	x.Class, x.Curfn, arg.Nname = ir.PPARAM, fn, x
+	y := ir.NewNameAt(pos, pkg.Lookup("v"), buf)
+	y.Class, y.Curfn = ir.PAUTO, fn
+	fn.Dcl = []*ir.Name{x, y}
+	part := ir.NewSliceExpr(pos, ir.OSLICE, x, ir.NewInt(pos, 1), nil, nil)
+	part.SetType(buf)
+	part.SetBounded(true)
+	def := ir.NewAssignStmt(pos, y, part)
+	def.Def, y.Defn = true, def
+	ret := ir.NewReturnStmt(pos, ir.Nodes{y})
+	fn.Body = ir.Nodes{def, ret}
+	v := ir.OwnershipView{Dynamic: true, BoundedTrim: true, MaxTrim: 1}
+	if !validDynamicView(fn, v) {
+		t.Fatal("lost immutable projection")
+	}
+	v.MaxTrim = 0
+	if validDynamicView(fn, v) {
+		t.Fatal("accepted a stale length")
+	}
+	v.MaxTrim = 1
+	part.SetBounded(false)
+	if validDynamicView(fn, v) {
+		t.Fatal("accepted missing local bounds")
+	}
+	part.SetBounded(true)
+	fn.Body = ir.Nodes{ret}
+	if validDynamicView(fn, v) {
+		t.Fatal("accepted detached definition")
+	}
+	fn.Body = ir.Nodes{def, ir.NewAssignStmt(pos, y, x), ret}
+	if validDynamicView(fn, v) {
+		t.Fatal("accepted header replacement")
+	}
+}

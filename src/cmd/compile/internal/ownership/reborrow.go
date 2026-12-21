@@ -598,6 +598,8 @@ func (w *nodeWalk) reborrowUse(q *ir.Name) bool {
 			return true
 		}
 		switch n := parent.(type) {
+		case *ir.ReturnStmt:
+			return returnedView(q)
 		case *ir.ConvExpr:
 			if n.Op() == ir.OCONVNOP {
 				switch use := grand.(type) {

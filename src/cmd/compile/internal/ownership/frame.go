@@ -327,6 +327,8 @@ func frameViewRoot(n ir.Node) *ir.Name {
 
 func frameViewUse(n, parent ir.Node) bool {
 	switch x := parent.(type) {
+	case *ir.ReturnStmt:
+		return returnedView(n)
 	case *ir.SliceExpr:
 		return x.X == n
 	case *ir.ConvExpr:

@@ -3181,7 +3181,9 @@ func First(p []byte)byte{if len(p)>0{return p[0]};return 0}
 //go:noinline
 func Pick(work,data []byte)[]byte{
  if len(work)>0 {work[0]=1}
- return data
+ v:=data[:]
+ w:=v[:len(v):len(v)]
+ return w
 }`)
 	write(t, dir, "main.go", `package main
 import "example.org/check/leaf"

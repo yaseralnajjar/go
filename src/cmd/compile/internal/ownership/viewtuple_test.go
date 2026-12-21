@@ -267,6 +267,8 @@ func main(){
 
 func TestForwardTupleReject(t *testing.T) {
 	for _, tc := range []struct{ name, decl string }{
+		{"mixed aliases", "func f(s,t []int) ([]int,[]int,bool){x:=s[:];y:=t[:];return x,y,true}"},
+		{"replaced alias", "func f(s,t []int) ([]int,[]int,bool){v:=s[:];v=t;return cut(v)}"},
 		{"second reassigned", "func f(s,t []int) ([]int,[]int,bool){t=s;return cut(t)}"},
 		{"reassigned input", "func f(s,t []int) ([]int,[]int,bool){s=t;return cut(s)}"},
 		{"one wrong branch", "func f(s,t []int) ([]int,[]int,bool){if len(t)>0{return cut(t)};return cut(s)}"},

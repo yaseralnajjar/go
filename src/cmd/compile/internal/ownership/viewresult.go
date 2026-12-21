@@ -203,7 +203,7 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 		if ir.Any(stmt, func(n ir.Node) bool {
 			switch n := n.(type) {
 			case *ir.ReturnStmt:
-				x, ok := viewResults(fn, n, false)
+				x, ok := viewResults(fn, n, nil)
 				if !ok || !origins.add(x) {
 					return true
 				}
@@ -240,33 +240,48 @@ func viewTrim(v ir.Node, source *ir.Name) (int64, bool) {
 	if source == nil {
 		return 0, false
 	}
-	if v == source {
-		return 0, true
-	}
-	switch n := v.(type) {
-	case *ir.SliceExpr:
-		low := bound(n.Low, 0)
-		if n.X != source || low < 0 || low > maxOwnedBytes {
+	// viewResults has established a single, stable path. Sum the
+	// losses along that path. A tuple has no per-result length proof.
+	var total int64
+	for v != source {
+		switch n := v.(type) {
+		case *ir.Name:
+			def, ok := n.Defn.(*ir.AssignStmt)
+			if !ok {
+				return 0, false
+			}
+			v = def.Y
+		case *ir.SliceExpr:
+			x, ok := n.X.(*ir.Name)
+			low := bound(n.Low, 0)
+			if !ok || low < 0 || low > maxOwnedBytes-total {
+				return 0, false
+			}
+			total += low
+			if n.High != nil {
+				tail := endOffset(n.High, x)
+				if tail < 0 || tail > maxOwnedBytes-total {
+					return 0, false
+				}
+				total += tail
+			}
+			v = x
+		case *ir.CallExpr:
+			bounds := typecheck.Target.OwnershipSummaries[directTarget(n)].View
+			if !bounds.BoundedTrim || bounds.MaxTrim > maxOwnedBytes-total {
+				return 0, false
+			}
+			total += bounds.MaxTrim
+			v = viewSource(n)
+		default:
 			return 0, false
 		}
-		if n.High == nil {
-			return low, true
-		}
-		tail := endOffset(n.High, source)
-		if tail >= 0 && tail <= maxOwnedBytes-low {
-			return low + tail, true
-		}
-	case *ir.CallExpr:
-		if viewSource(n) == source {
-			bounds := typecheck.Target.OwnershipSummaries[directTarget(n)].View
-			return bounds.MaxTrim, bounds.BoundedTrim
-		}
 	}
-	return 0, false
+	return total, true
 }
 
 // A nil slice is the only valid projection with no backing source.
-func viewOrigin(v ir.Node) (*ir.Name, bool) {
+func (defs viewDefinitions) origin(fn *ir.Func, v ir.Node) (*ir.Name, bool) {
 	if len(v.Init()) != 0 {
 		return nil, false
 	}
@@ -275,16 +290,16 @@ func viewOrigin(v ir.Node) (*ir.Name, bool) {
 	}
 	switch n := v.(type) {
 	case *ir.CallExpr:
-		x := viewSource(n)
-		return x, x != nil
+		v = viewSource(n)
 	case *ir.SliceExpr:
 		if n.Op() != ir.OSLICE && n.Op() != ir.OSLICE3 {
 			return nil, false
 		}
 		v = n.X
 	}
-	x, ok := v.(*ir.Name)
-	return x, ok
+	x, _ := v.(*ir.Name)
+	root := defs.source(fn, x)
+	return root, root != nil
 }
 
 func viewParameter(fn *ir.Func) *ir.Name {
@@ -293,9 +308,25 @@ func viewParameter(fn *ir.Func) *ir.Name {
 	return x
 }
 
+// A returned header can extend a loan only into storage borrowed
+// from this caller. Check the immediate use independently of liveness.
+func returnedView(n ir.Node) bool {
+	x, ok := n.(*ir.Name)
+	if !ok {
+		x = frameViewRoot(n)
+	}
+	if x == nil || x.Curfn == nil {
+		return false
+	}
+	fn := x.Curfn
+	fact := typecheck.Target.OwnershipSummaries[fn]
+	return fact.Result == viewResult && fact.View.Dynamic &&
+		stableViewSource(fn, x) == viewParameter(fn)
+}
+
 func (c *checker) returnView(ret *ir.ReturnStmt, v ir.Node) {
 	source := viewParameter(c.fn)
-	if x, ok := viewOrigin(v); !ok || source == nil || x != nil && x != source {
+	if x, ok := viewDefinitions(nil).origin(c.fn, v); !ok || source == nil || x != nil && x != source {
 		reject(v, "returned view must borrow the inferred parameter")
 		return
 	}
@@ -303,7 +334,7 @@ func (c *checker) returnView(ret *ir.ReturnStmt, v ir.Node) {
 		return
 	}
 	if call, ok := v.(*ir.CallExpr); ok {
-		c.bindView(call, ir.OwnershipViewCall{Source: source, Return: ret})
+		c.bindView(call, ir.OwnershipViewCall{Source: viewSource(call), Return: ret})
 		return
 	}
 	if c.borrow(v).root != source {
@@ -403,7 +434,7 @@ func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call
 			forward, inner := forwardTuple(fn, ret)
 			return ret == a.returning && parent == inner && forward == call && proof.Tuple == nil &&
 				proof.Def == nil && proof.Destination == nil && proof.Outputs == [2]*ir.Name{} &&
-				typecheck.Target.OwnershipSummaries[fn].View.Dynamic && viewParameter(fn) == proof.Source
+				typecheck.Target.OwnershipSummaries[fn].View.Dynamic && viewParameter(fn) == stableViewSource(fn, proof.Source)
 		}
 		return a.validViewTuple(proof, call, parent)
 	}
@@ -413,7 +444,7 @@ func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call
 	if ret := proof.Return; ret != nil {
 		return proof.Def == nil && proof.Destination == nil && parent == ret && len(ret.Results) == 1 &&
 			ret.Results[0] == call && typecheck.Target.OwnershipSummaries[fn].View.Dynamic &&
-			viewParameter(fn) == proof.Source
+			viewParameter(fn) == stableViewSource(fn, proof.Source)
 	}
 	return proof.Def != nil && parent == proof.Def && proof.Def.Y == call && proof.Destination != nil &&
 		proof.Def.X == proof.Destination && proof.Destination.Defn == proof.Def && proof.Destination.Curfn == fn
@@ -430,13 +461,23 @@ func validDynamicView(fn *ir.Func, v ir.OwnershipView) bool {
 	if !ok || source == nil || source.Class != ir.PPARAM || source.Curfn != fn || source.Addrtaken() {
 		return false
 	}
+	defs := make(viewDefinitions)
 	seen := false
 	for _, stmt := range fn.Body {
 		if ir.Any(stmt, func(n ir.Node) bool {
 			switch n := n.(type) {
+			case *ir.AssignStmt:
+				if n.Def {
+					s, slice := n.Y.(*ir.SliceExpr)
+					defs[n] = !slice || s.Bounded()
+				}
+			case *ir.AssignListStmt:
+				if n.Def {
+					defs[n] = true
+				}
 			case *ir.ReturnStmt:
 				seen = true
-				if x, ok := viewResults(fn, n, true); !ok || x != nil && x != source {
+				if x, ok := viewResults(fn, n, defs); !ok || x != nil && x != source {
 					return true
 				}
 				if v.BoundedTrim {

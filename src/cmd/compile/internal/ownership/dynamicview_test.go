@@ -93,6 +93,10 @@ func main(){
 
 func TestDynamicViewReject(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body, want string }{
+		{"replaced alias", "func f(s,t []int) []int {v:=s[:];v=t;return v}", "", "cannot return a slice borrow"},
+		{"branch aliases", "func f(s,t []int) []int {v:=s[:];w:=t[:];if len(s)>0{return v};return w}", "", "cannot return a slice borrow"},
+		{"local projection", "func f(s []int) []int {v:=s[:0];return v}", "w:=f(s);u:=leaf.Head(w);read(u)", "cannot prove bounds"},
+		{"local forwarding", "func f(s []int) []int {v:=s[:];return leaf.Tail(v,1)}", "v:=f(s);leaf.Pair(v,s)", "overlapping exclusive"},
 		{"write through source", "func f(s []int) []int {if len(s)>0{s[0]=1};return s}", "v:=f(s);leaf.Pair(s,v)", "overlapping exclusive"},
 		{"forwarded write", "func set(s []int) {if len(s)>0{s[0]=1}};func f(s []int) []int {set(s);return s}", "v:=f(s);leaf.Pair(s,v)", "overlapping exclusive"},
 		{"forward second", "func f(s,t []int) []int {return leaf.Tail(t,0)}", "b:=leaf.Buffer();v:=f(s,b);leaf.Pair(b,v)", "overlapping exclusive"},
@@ -290,7 +294,11 @@ func TestBoundedTrim(t *testing.T) {
 	write(t, dir, "mid/mid.go", `package mid
 import "example.org/check/leaf"
 //go:noinline
-func Wrap(s []byte, left bool) []byte { return leaf.Crop(s, left) }
+func Wrap(s []byte, left bool) []byte {
+	v:=s[:]
+	cropped:=leaf.Crop(v, left)
+	return cropped
+}
 `)
 	write(t, dir, "main.go", `package main
 import (
@@ -319,11 +327,13 @@ func TestRejectBoundedTrim(t *testing.T) {
 		{"unknown origin", "v := leaf.Crop(s, true); a := v[:1:1]; leaf.Add(a,s[1:2:2])", "overlapping exclusive"},
 		{"nil return", "v := leaf.Maybe(s, true); println(leaf.Need(v))", "cannot prove required slice length"},
 		{"zero return", "v := leaf.Prefix(s, true); println(leaf.Need(v))", "cannot prove required slice length"},
+		{"composed trim", "v := leaf.Twice(s); println(leaf.Need(v))", "cannot prove required slice length"},
 		{"variable trim", "v := leaf.Tail(s, 1); println(leaf.Need(v))", "cannot prove required slice length"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "leaf/leaf.go", trimLibrary+`
+func Twice(s []byte) []byte {v:=Step(s);return Step(v)}
 func Maybe(s []byte, yes bool) []byte { if yes { return s }; return nil }
 func Prefix(s []byte, yes bool) []byte { if yes { return s }; return s[:0] }
 func Tail(s []byte, i int) []byte { if i >= 0 && i <= len(s) { return s[i:] }; return s }
@@ -521,4 +531,51 @@ func main(){run(4,6)}`)
 			rejectProfilesWith(t, dir, "overlapping exclusive")
 		})
 	}
+}
+
+func TestReturnedViewChain(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "bytes"
+
+func Value(sep, line []byte) []byte {
+	trimmed := bytes.TrimSpace(line)
+	_, value, ok := bytes.Cut(trimmed, sep)
+	if !ok { return nil }
+	return bytes.TrimSpace(value)
+}
+
+func Fields[T any](s []T) ([]T, []T, bool) {
+	if len(s)==0 { return nil, nil, false }
+	a := s[:1]
+	b := s[1:]
+	return a,b,true
+}
+
+func Tail[T any](s []T) []T {
+	_,rest,_ := Fields(s)
+	view := rest[:]
+	return view
+}
+
+func Next(s []byte) ([]byte, []byte, bool) {
+	value := Tail(s)
+	return Fields(value)
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main() {
+	line:=make([]byte,14)
+	copy(line,"  abc = def   ")
+	sep:=[]byte{'='}
+	v:=leaf.Value(sep,line)
+	if len(v)!=3 || v[0]!='d' || v[2]!='f' {return}
+	key,rest,ok:=leaf.Next(v)
+	if !ok || len(key)!=1 || key[0]!='e' || len(rest)!=1 {return}
+	rest[0]='g'
+	if line[10]!='g'{return}
+	no:=leaf.Value(sep,v)
+	if no==nil {println("pass")}
+}`)
+	checkProfiles(t, dir, "pass\n")
 }

@@ -34,12 +34,12 @@ func sliceTupleType(sig *types.Type) bool {
 
 // Source inference establishes provenance. The post-escape audit also
 // requires the checked bound on each direct projection.
-func viewResults(fn *ir.Func, ret *ir.ReturnStmt, lowered bool) (*ir.Name, bool) {
+func viewResults(fn *ir.Func, ret *ir.ReturnStmt, defs viewDefinitions) (*ir.Name, bool) {
 	if len(ret.Results) != fn.Type().NumResults() {
 		return nil, false
 	}
 	if call, _ := forwardTuple(fn, ret); call != nil {
-		x := viewSource(call)
+		x := defs.source(fn, viewSource(call))
 		return x, x != nil
 	}
 	if len(ret.Init()) != 0 {
@@ -53,11 +53,11 @@ func viewResults(fn *ir.Func, ret *ir.ReturnStmt, lowered bool) (*ir.Name, bool)
 			}
 			continue
 		}
-		x, ok := viewOrigin(v)
+		x, ok := defs.origin(fn, v)
 		if !ok || !origins.add(x) {
 			return nil, false
 		}
-		if s, ok := v.(*ir.SliceExpr); ok && lowered && !s.Bounded() {
+		if s, ok := v.(*ir.SliceExpr); ok && defs != nil && !s.Bounded() {
 			return nil, false
 		}
 	}
@@ -143,19 +143,38 @@ func viewParent(x *ir.Name) *ir.Name {
 	return nil
 }
 
-// Short declarations must lead to an earlier binding, never a cycle.
-func (a *fixedAudit) stableTupleSource(fn *ir.Func, x *ir.Name) bool {
-	for remaining := len(fn.Dcl); remaining > 0 && x != nil && x.Curfn == fn; remaining-- {
+// During the final audit only definitions already seen in the function
+// body can supply a returned view. Before lowering, the checker proves
+// each projection as it visits the body.
+type viewDefinitions map[ir.Node]bool
+
+func stableViewSource(fn *ir.Func, x *ir.Name) *ir.Name {
+	return viewDefinitions(nil).source(fn, x)
+}
+
+// source follows immutable headers back to their storage.
+// Callers decide which roots may outlive the use. Each short declaration
+// must lead to an earlier binding, so a cycle has no valid source.
+func (defs viewDefinitions) source(fn *ir.Func, x *ir.Name) *ir.Name {
+	var writes *ir.ReassignOracle
+	for remaining := len(fn.Dcl); remaining >= 0 && x != nil && x.Curfn == fn; remaining-- {
 		parent := viewParent(x)
 		if parent == nil {
-			return stableViewRoot(x, a.owners[x].def != nil && a.defined[x])
+			return x
 		}
-		if x.Esc() == ir.EscHeap || ir.Reassigned(x) {
-			return false
+		if defs != nil && !defs[x.Defn] {
+			return nil
+		}
+		if writes == nil {
+			writes = new(ir.ReassignOracle)
+			writes.Init(fn)
+		}
+		if x.Esc() == ir.EscHeap || writes.Reassigned(x) {
+			return nil
 		}
 		x = parent
 	}
-	return false
+	return nil
 }
 
 func stableViewRoot(x *ir.Name, owned bool) bool {
@@ -168,11 +187,15 @@ func stableViewRoot(x *ir.Name, owned bool) bool {
 func (a *fixedAudit) validViewTuple(proof ir.OwnershipViewCall, call *ir.CallExpr, parent ir.Node) bool {
 	as, x := proof.Tuple, proof.Source
 	if proof.Def != nil || proof.Destination != nil || proof.Return != nil || viewTuple(as) != call ||
-		a.tuple != as || !a.stableTupleSource(proof.Caller, x) {
+		a.tuple != as {
+		return false
+	}
+	root := stableViewSource(proof.Caller, x)
+	if root == nil || !stableViewRoot(root, a.owners[root].def != nil && a.defined[root]) {
 		return false
 	}
 	inner := resultCallInit(as.Rhs[0])
-	if parent != inner || !verifiedResultTemps(proof.Caller, proof.Callee.Type(), inner, as.Rhs) {
+	if parent != inner || !verifiedAssignmentTemps(proof.Caller, proof.Callee.Type(), inner, as) {
 		return false
 	}
 	var outputs [2]*ir.Name
