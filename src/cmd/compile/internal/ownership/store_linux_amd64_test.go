@@ -19,7 +19,7 @@ func TestStoreTrace(t *testing.T) {
 		// The handler saves a[0] at registration, before either RHS.
 		// The uncommitted RHS dies first, then the saved generation
 		// and finally the new value in p's original cleanup slot.
-		{"commit", "leaf.New(2),leaf.New(3)", "1 2 3 write -3 -1 -2", 2},
+		{"commit", "leaf.New(2),leaf.New(3)", "1 2 3 -3 write -1 -2", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -66,14 +66,14 @@ func main(){
 	})
 }
 
-// The first store always commits. On failure the pending values
-// for q and a[i] still occupy their newer temporary slots. Only on
+// The first store always commits. The handler observes a snapshot
+// of a, so the indexed RHS dies before the final operand. Only on
 // success does q transfer its old value into a saved argument slot.
 func TestStoreDynamicTrace(t *testing.T) {
 	for _, tc := range []struct{ name, index, events string }{
-		{"underflow", "-1", "1 2 3 4 5 write -5 -4 -1 -2 -3"},
-		{"success", "0", "1 2 3 4 5 write -4 -2 -1 -5 -3"},
-		{"overflow", "2", "1 2 3 4 5 write -5 -4 -1 -2 -3"},
+		{"underflow", "-1", "1 2 3 4 -4 5 write -5 -1 -2 -3"},
+		{"success", "0", "1 2 3 4 -4 5 write -2 -1 -5 -3"},
+		{"overflow", "2", "1 2 3 4 -4 5 write -5 -1 -2 -3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -100,10 +100,10 @@ func main(){commit(`+tc.index+`)}`)
 
 func TestStorePartialTrace(t *testing.T) {
 	for _, tc := range []struct{ name, index, middle, observe, events string }{
-		{"acquisition", "0", "acquire(true)", "slots[0]==nil && slots[1]==nil", "1 2 -2 write -1"},
-		{"first", "-1", "acquire(false)", "slots[0]==nil && slots[1]==nil", "1 2 3 write -3 -2 -1"},
-		{"last", "1", "acquire(false)", "slots[0]!=nil && slots[1]!=nil", "1 2 3 write -3 -2 -1"},
-		{"repeat", "0", "acquire(false)", "slots[0]!=nil && slots[1]==nil", "1 2 3 write -3 -2 -1"},
+		{"acquisition", "0", "acquire(true)", "slots[0]==nil && slots[1]==nil", "1 -1 2 -2 write"},
+		{"first", "-1", "acquire(false)", "slots[0]==nil && slots[1]==nil", "1 -1 2 3 -3 write -2"},
+		{"last", "1", "acquire(false)", "slots[0]!=nil && slots[1]!=nil", "1 -1 2 3 -3 write -2"},
+		{"repeat", "0", "acquire(false)", "slots[0]!=nil && slots[1]==nil", "1 -1 2 3 -3 write -2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

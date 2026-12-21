@@ -19,7 +19,7 @@ func run(i int){
 }
 func main(){run(0);run(1)}`)
 	checkProfiles(t, dir, "pass\npass\n")
-	checkUnwindTrace(t, dir, "1 write -1 2 write -2")
+	checkUnwindTrace(t, dir, "1 write -1 2 -2 write")
 }
 
 // A failed bound skips the call but must still release the live page.

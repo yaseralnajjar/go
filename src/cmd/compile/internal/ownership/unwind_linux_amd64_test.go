@@ -253,7 +253,7 @@ func main(){
  println("unreachable")
 }`)
 	compareOutputs(t, dir, "pass\n")
-	checkUnwindTrace(t, dir, "1 2 3 -3 -2 write -1")
+	checkUnwindTrace(t, dir, "1 -1 2 3 -3 -2 write")
 }
 
 // A helper invoked during unwinding must run its own defers and free
@@ -274,7 +274,7 @@ func main(){
 	panic(1)
 }`)
 	compareOutputs(t, dir, "pass\n")
-	checkUnwindTrace(t, dir, "1 -1 2 -2 3 -3 write")
+	checkUnwindTrace(t, dir, "1 2 -2 3 -3 write -1")
 }
 
 // The handler runs on both paths after the last deferred call drops

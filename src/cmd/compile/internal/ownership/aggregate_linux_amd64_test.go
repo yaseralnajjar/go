@@ -12,7 +12,7 @@ func TestAggregatePartialDrop(t *testing.T) {
 	for _, tc := range []struct{ name, items, events string }{
 		{"first", "3:fail(),0:leaf.New(1),leaf.New(2)", "1 -1 write"},
 		{"middle", "3:leaf.New(1),0:fail(),leaf.New(2)", "1 2 -2 -1 write"},
-		{"last", "3:leaf.New(1),0:leaf.New(2),fail()", "1 2 3 -3 -2 -1 write"},
+		{"last", "3:leaf.New(1),0:leaf.New(2),fail()", "1 2 -2 3 -3 -1 write"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -142,29 +142,30 @@ func main(){
 
 // A replacement sees all of the original fields until its last operand
 // succeeds. The retirements before the print identify the displaced tree.
-// A failed replacement unwinds new and old fields in reverse order.
+// A failed replacement unwinds the fields still live at that point.
+// Fields with no remaining readers can die between operands.
 func TestRecordReplacementTrace(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
-		{"inline taken leaf", `a:=[1]node{{a:leaf.New(3)}};q:=a[0].a;a[0]=node{b:leaf.New(4)};if q[0]==3 && a[0].b[0]==4{println("pass")}`, "1 2 3 4 write -4 -3 -2 -1"},
-		{"rotation", `a:=[3]node{{a:leaf.New(3)},{a:leaf.New(4)},{a:leaf.New(5)}};a[0],a[1],a[2]=a[2],a[0],a[1];a[0]=node{};if a[1].a[0]==3{println("pass")}`, "1 2 3 4 5 -5 write -4 -3 -2 -1"},
-		{"array move", `a:=[2]*leaf.Page{leaf.New(3),leaf.New(4)};b:=a;if b[1][0]==4{println("pass")}`, "1 2 3 4 write -4 -3 -2 -1"},
-		{"inline displacement", `a:=[2]node{{a:leaf.New(3)},{b:leaf.New(4)}};a[0]=a[1];if a[0].b[0]==4{println("pass")}`, "1 2 3 4 -3 write -4 -2 -1"},
-		{"inline refill", `a:=[2]node{{a:leaf.New(3)}};b:=a[0];a[0]=node{b:leaf.New(b.a[0]+1)};if a[0].b[0]==4{println("pass")}`, "1 2 3 4 write -4 -3 -2 -1"},
-		{"inline rollback", `a:=[2]node{{a:leaf.New(3)}};b:=a[0];b=node{a:leaf.New(b.a[0]+1),b:fail()};_=b.b[0]`, "1 2 3 4 5 -5 -4 -3 -2 -1 write"},
-		{"inline unwind", `a:=[2]node{{a:leaf.New(3)},{b:leaf.New(4)}};a[0]=a[1];if a[0].b[0]==4{panic(2)}`, "1 2 3 4 -3 -4 -2 -1 write"},
+		{"inline taken leaf", `a:=[1]node{{a:leaf.New(3)}};q:=a[0].a;a[0]=node{b:leaf.New(4)};if q[0]==3 && a[0].b[0]==4{println("pass")}`, "1 2 -2 -1 3 4 write -4 -3"},
+		{"rotation", `a:=[3]node{{a:leaf.New(3)},{a:leaf.New(4)},{a:leaf.New(5)}};a[0],a[1],a[2]=a[2],a[0],a[1];a[0]=node{};if a[1].a[0]==3{println("pass")}`, "1 2 -2 -1 3 4 -4 5 -5 write -3"},
+		{"array move", `a:=[2]*leaf.Page{leaf.New(3),leaf.New(4)};b:=a;if b[1][0]==4{println("pass")}`, "1 2 -2 -1 3 -3 4 write -4"},
+		{"inline displacement", `a:=[2]node{{a:leaf.New(3)},{b:leaf.New(4)}};a[0]=a[1];if a[0].b[0]==4{println("pass")}`, "1 2 -2 -1 3 4 -3 write -4"},
+		{"inline refill", `a:=[2]node{{a:leaf.New(3)}};b:=a[0];a[0]=node{b:leaf.New(b.a[0]+1)};if a[0].b[0]==4{println("pass")}`, "1 2 -2 -1 3 4 -3 write -4"},
+		{"inline rollback", `a:=[2]node{{a:leaf.New(3)}};b:=a[0];b=node{a:leaf.New(b.a[0]+1),b:fail()};_=b.b[0]`, "1 2 -2 -1 3 4 -4 5 -5 -3 write"},
+		{"inline unwind", `a:=[2]node{{a:leaf.New(3)},{b:leaf.New(4)}};a[0]=a[1];if a[0].b[0]==4{panic(2)}`, "1 2 -2 -1 3 4 -3 -4 write"},
 		{"root", `p=&node{a:leaf.New(p.b[0]+1)};if p.a[0]==3{println("pass")}`, "1 2 3 -2 -1 write -3"},
-		{"child", `p.left=&node{a:leaf.New(4)};p.left=&node{b:leaf.New(p.left.a[0]+1)};if p.left.b[0]==5{println("pass")}`, "1 2 3 4 -3 write -4 -2 -1"},
+		{"child", `p.left=&node{a:leaf.New(4)};p.left=&node{b:leaf.New(p.left.a[0]+1)};if p.left.b[0]==5{println("pass")}`, "1 2 -2 -1 3 4 -3 write -4"},
 		{"promote", `p.left=&node{a:leaf.New(3)};p=p.left;if p.a[0]==3{println("pass")}`, "1 2 3 -2 -1 write -3"},
-		{"sibling", `p.left=&node{a:leaf.New(3)};p.right=&node{b:leaf.New(4)};p.left=p.right;if p.left.b[0]==4{println("pass")}`, "1 2 3 4 -3 write -4 -2 -1"},
+		{"sibling", `p.left=&node{a:leaf.New(3)};p.right=&node{b:leaf.New(4)};p.left=p.right;if p.left.b[0]==4{println("pass")}`, "1 2 -2 -1 3 4 -3 write -4"},
 		{"first", `p=&node{a:fail(),b:leaf.New(4)};_=p.b[0]`, "1 2 3 -3 -2 -1 write"},
-		{"last", `p=&node{b:leaf.New(3),a:fail()};_=p.a[0]`, "1 2 3 4 -4 -3 -2 -1 write"},
+		{"last", `p=&node{b:leaf.New(3),a:fail()};_=p.a[0]`, "1 2 3 -3 4 -4 -2 -1 write"},
 		{"take leaf", `q:=p.a;p=new(node);if q[0]==1{println("pass")}`, "1 2 -2 write -1"},
 		{"rehome", `p=&node{a:p.b};if p.a[0]==2{println("pass")}`, "1 2 -1 write -2"},
 		{"partial move", `if !flag{q:=p.a;_=q[0]};p=new(node);println("pass")`, "1 2 -1 -2 write"},
 		{"skipped move", `if flag{q:=p.a;_=q[0]};p=new(node);println("pass")`, "1 2 -2 -1 write"},
 		{"detached", `q:=p.left;q.a=leaf.New(4);p=new(node);if q.a[0]==4{println("pass")}`, "1 2 3 -2 -1 write -3"},
 		{"partial", `if flag{p.left.a=leaf.New(5)};p=new(node);println("pass")`, "1 2 -2 -1 write"},
-		{"nested", `if !flag{q:=&node{b:leaf.New(3)};q=&node{b:leaf.New(4)};if q.b[0]==4{println("pass")}}`, "1 2 3 4 -3 write -4 -2 -1"},
+		{"nested", `if !flag{q:=&node{b:leaf.New(3)};q=&node{b:leaf.New(4)};if q.b[0]==4{println("pass")}}`, "1 2 -2 -1 3 4 -3 write -4"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -203,7 +204,7 @@ func TestRecordAssignmentTrace(t *testing.T) {
  old,p,p.left=p,q,r
  if p.data[0]==3 && p.left.data[0]==4 && old.data[0]==1 && old.left.data[0]==5{println("pass")}`, "1 2 3 4 5 6 -6 -2 write -5 -4 -3 -1"},
 		{"repeat", `p.left,p.left=q,r
- if p.left.data[0]==5 {println("pass")}`, "1 2 3 4 5 -2 -4 -3 write -5 -1"},
+ if p.left.data[0]==5 {println("pass")}`, "1 -1 2 3 4 5 -2 -4 -3 write -5"},
 		{"overwritten cycle", `p.left,q.left,p.left=q,p,r
  println("pass")`, "1 2 3 4 5 -2 -4 -5 -3 -1 write"},
 		{"split parent", `q,r=p,p.left
@@ -213,7 +214,7 @@ func TestRecordAssignmentTrace(t *testing.T) {
  q=new(node)
  if r.data[0]==2 {println("pass")}`, "1 2 3 4 5 -4 -3 -5 -1 write -2"},
 		{"extract", `p,r=q,p.left
- if p.left.data[0]==4 && r.data[0]==2{println("pass")}`, "1 2 3 4 5 -1 -5 write -4 -3 -2"},
+ if p.left.data[0]==4 && r.data[0]==2{println("pass")}`, "1 2 3 -3 4 5 -1 -5 write -4 -2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

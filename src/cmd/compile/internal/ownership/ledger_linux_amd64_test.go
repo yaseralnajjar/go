@@ -394,10 +394,10 @@ func TestOwnershipLedger(t *testing.T) {
 					return
 				}
 				if name == "recordparse" {
-					// Continue and fallthrough must retire both fields,
-					// even when the tail has moved into a new binding.
+					// The head dies after pair reads it. The tail survives
+					// until continue or the read through its new binding.
 					i := retired / 2
-					k := 1 - retired%2
+					k := retired % 2
 					if g.id != 2*i+k+1 || g.size != 8 || v != i+k {
 						t.Fatalf("drop %d: generation %+v with value %d", retired, g, v)
 					}
@@ -1330,8 +1330,9 @@ func checkLedgerOverlay(t *testing.T, dir, overlay string, check func(io.Reader)
 }
 
 // The first two generations in each frame are live before evaluation.
-// All four new values must exist before a bounds check can fail. At
-// return no generation, including a value that missed its store, survives.
+// Every RHS must execute before the bounds check. Only the presence
+// of an indexed value is observable, so its allocation can end before
+// the next RHS. Both new pointer values can overlap the original pair.
 func TestPartialStoreLedger(t *testing.T) {
 	benchmarkLedger(t, "partial", func(pipe io.Reader) error {
 		var retired uint64
@@ -1341,7 +1342,7 @@ func TestPartialStoreLedger(t *testing.T) {
 			}
 			retired++
 		})
-		if err != nil || stats.acquired != 6*65536 || stats.peakObjects != 6 || stats.peakBytes != 48 {
+		if err != nil || stats.acquired != 6*65536 || stats.peakObjects != 4 || stats.peakBytes != 32 {
 			return fmt.Errorf("ledger %+v: %v", stats, err)
 		}
 		return nil

@@ -88,7 +88,7 @@ func main(){if fill(8193)&&fill(8193){println("pass")}}`)
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v %s", flags, err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 2 -2 -1 3 4 -4 -3 write -A", 8193, 8193, 8193, 8193)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 2 -1 -2 3 4 -3 -4 write -A", 8193, 8193, 8193, 8193)
 	}
 }
 

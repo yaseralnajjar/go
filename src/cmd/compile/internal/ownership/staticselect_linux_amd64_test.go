@@ -8,8 +8,8 @@ import "testing"
 
 func TestPrivateSendTrace(t *testing.T) {
 	for _, tc := range []struct{ name, third, events string }{
-		{"all operands", "leaf.New(3)", "1 2 3 write -2 -3 -1"},
-		{"late panic", "fail()", "1 2 3 -3 write -2 -1"},
+		{"all operands", "leaf.New(3)", "1 -1 2 3 -3 write -2"},
+		{"late panic", "fail()", "1 -1 2 3 -3 write -2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

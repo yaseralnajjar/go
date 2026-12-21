@@ -5,7 +5,6 @@
 package ownership_test
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -94,14 +93,14 @@ func main(){c:=make(chan int);go work(c);println(<-c)}`)
 func TestStreamBackedge(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
-		valid      bool
+		progress   string
 	}{
-		{"terminal", "if err!=nil{return n}", true},
-		{"ignored", "if err!=nil{n++}", false},
-		{"cleared", "err=nil;if err!=nil{return n}", false},
-		{"opposite", "if err==nil{return n}", false},
-		{"bypass", "if n==1{continue};if err!=nil{return n}", false},
-		{"hidden alias", "x:=r;_,_=x.Read(p);if err!=nil{return n}", false},
+		{"terminal", "if err!=nil{return n}", "finite"},
+		{"ignored", "if err!=nil{n++}", "poll"},
+		{"cleared", "err=nil;if err!=nil{return n}", "poll"},
+		{"opposite", "if err==nil{return n}", "poll"},
+		{"bypass", "if n==1{continue};if err!=nil{return n}", "poll"},
+		{"hidden alias", "x:=r;_,_=x.Read(p);if err!=nil{return n}", "reject"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -112,15 +111,16 @@ func(source)Read(b []byte)(int,error){return 1,io.EOF}
 func drain(r io.Reader,p []byte)int{for{n,err:=r.Read(p);`+tc.body+`}}
 func work(out chan int){b:=make([]byte,3);n:=drain(source(1),b);out<-n}
 func main(){c:=make(chan int);go work(c);println(<-c)}`)
-			if tc.valid {
+			switch tc.progress {
+			case "finite":
 				checkProfiles(t, dir, "1\n")
-				return
-			}
-			if out, err := build(t, dir); err != nil {
-				t.Fatalf("baseline %v: %s", err, out)
-			}
-			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
-				t.Fatalf("invalid progress proof %v: %s", err, out)
+				checkLoopPoll(t, dir, false)
+			case "poll":
+				// An error test that misses a backedge cannot prove
+				// termination. The worker needs a cancellation point.
+				checkPolledHelper(t, dir)
+			case "reject":
+				rejectProfiles(t, dir)
 			}
 		})
 	}

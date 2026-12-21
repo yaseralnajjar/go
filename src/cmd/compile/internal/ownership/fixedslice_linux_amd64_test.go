@@ -222,7 +222,7 @@ func main(){
 			t.Fatalf("%v: %v, %q", flags, err, out)
 		}
 		if len(flags) != 0 {
-			checkOwnershipMappingTrace(t, app, "1 2 3 -3 -2 -1 4 5 6 -6 -5 -4 write",
+			checkOwnershipMappingTrace(t, app, "1 2 3 -3 -2 -1 4 5 6 -4 -6 -5 write",
 				16402, 12289, 12289, 16402, 12289, 12289)
 		}
 	}
@@ -393,7 +393,7 @@ func scan(n int) int {
 		p := leaf.NewPage()
 		p[0] = byte(i)
 		if i == 1 { return int(p[0]) + len(s) }
-		if i == 2 { return len(s) }
+		if i == 2 { return len(s) + int(p[0]) }
 	}
 	return -1
 }
