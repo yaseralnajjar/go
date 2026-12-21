@@ -29,21 +29,28 @@ func ownershipStackRetain(size, used uintptr, budget ownershipStackBudget) uintp
 	return (2*(used+spare) + page - 1) &^ (page - 1)
 }
 
+// If a runnable G quickly regrows a trimmed stack, keep the pages
+// through a burst of recursive work. Count only large-stack dispatches.
+// A blocking wait can last indefinitely and bypasses this delay.
+const ownershipTrimDelay = 1024
+
 // Only the scheduler can trim a detached continuation. The live suffix
 // stays at the same address, including any interior pointers. Protect
 // the unused pages before advising Linux that it can reclaim them.
 // Future recursion reopens pages through ownershipStackCheck.
+// Report an attempt even if protection fails. A persistent system
+// error should not cause another syscall at every runnable yield.
 //
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipShrinkStack(gp *g) {
+func ownershipShrinkStack(gp *g) bool {
 	budget := ownershipStackSizes.worker
 	if gp == &ownershipMainG {
 		budget = ownershipStackSizes.main
 	}
 	if budget.step == 0 {
-		return
+		return false
 	}
 	lo, hi, sp := gp.stack.lo, gp.stack.hi, gp.sched.sp
 	if getg() != getg().m.g0 || gp.m != nil || sp < lo || sp > hi || hi-lo > ownershipabi.MaxStackGrowth {
@@ -52,11 +59,15 @@ func ownershipShrinkStack(gp *g) {
 	size := hi - lo
 	keep := ownershipStackRetain(size, hi-sp, budget)
 	base := unsafe.Pointer(lo)
-	if keep == size || !ownershipProtectStack(base, size-keep) {
-		return
+	if keep == size {
+		return false
+	}
+	if !ownershipProtectStack(base, size-keep) {
+		return true
 	}
 	madvise(base, size-keep, _MADV_DONTNEED)
 	gp.stack.lo = hi - keep
 	gp.stackguard0 = gp.stack.lo + stackGuard
 	gp.stackguard1 = gp.stack.lo + budget.step
+	return true
 }

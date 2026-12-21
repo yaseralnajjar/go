@@ -24,6 +24,7 @@ type ownershipWorker struct {
 	entry     int
 	compute   bool
 	argc      uint8
+	trimDelay uint16    // scheduler only, reset before reuse
 	lastChild uint32    // last source ordinal launched by this worker
 	timer     uint32    // one cell in the scheduler's timer heap, independent of this worker
 	args      [2]uint64 // private scalar snapshots, immutable after launch

@@ -17,9 +17,7 @@ import (
 // The caller's address and value must survive both pauses.
 func TestStackRetain(t *testing.T) {
 	requireWorkerTrace(t)
-	const walk = `package main
-import "time"
-
+	const walk = `
 func descend(p *int,n int)int{
 	if n<2{return *p}
 	var frame [128]int
@@ -35,20 +33,31 @@ func descend(p *int,n int)int{
 	p:=&a[9]
 	for range 2 {
 		if descend(p,800)!=320842{return}
-		time.Sleep(1)
+		pause(131072,1)
 	}
 `
-	for _, tc := range []struct{ name, program string }{
-		{"main", `
+	const main = `
 func signal(c chan<-int) {c<-1}
-func main(){c:=make(chan int);go signal(c);` + twice + `if <-c==1&&*p==42{println("ok")}}`},
-		{"worker", `
+func main(){c:=make(chan int);go signal(c);` + twice + `if <-c==1&&*p==42{println("ok")}}`
+	const worker = `
 func compute(c chan<-int){` + twice + `c<-*p}
-func main(){c:=make(chan int);go compute(c);if <-c==42{println("ok")}}`},
+func main(){c:=make(chan int);go compute(c);if <-c==42{println("ok")}}`
+	const sleep = `import "time"
+func pause(n,step int){time.Sleep(1)}
+`
+	const yield = `func pause(n,step int){for n>0{n-=step}}
+`
+	for _, tc := range []struct{ name, program string }{
+		{"blocking/main", sleep + walk + main},
+		{"blocking/worker", sleep + walk + worker},
+		// Stay runnable long enough for a trimmed stack to become
+		// eligible again, without waiting on a channel or a timer.
+		{"runnable/main", yield + walk + main},
+		{"runnable/worker", yield + walk + worker},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "main.go", walk+tc.program)
+			write(t, dir, "main.go", "package main\n"+tc.program)
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("%v: %v %s", flags, err, out)
@@ -120,5 +129,51 @@ func main(){c:=make(chan int);go compute(c);if <-c==42{println("ok")}}`},
 				}
 			}
 		})
+	}
+}
+
+// Repeated shallow yields between deep descents should allow some
+// reclamation without faulting the same pages on every iteration.
+func TestStackBurst(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	src, err := os.ReadFile("testdata/bench/stackburst/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		trace := filepath.Join(dir, "trace")
+		run := func(extra ...string) string {
+			t.Helper()
+			args := []string{"-qq", "-e", "trace=mprotect,madvise", "-o", trace}
+			args = append(args, extra...)
+			out, err := testenv.Command(t, "strace", append(args, filepath.Join(dir, "app"))...).CombinedOutput()
+			if err != nil || string(out) != "ok\n" {
+				t.Fatalf("%v: %v %q", flags, err, out)
+			}
+			log, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(log)
+		}
+		// 1024 descents, each followed by two polling intervals.
+		// Check a broad bound independent of the exact dispatch phase.
+		log := run()
+		if n := strings.Count(log, "MADV_DONTNEED"); n < 1 || n > 8 {
+			t.Fatalf("%v: discarded stack pages %d times during 1024 descents", flags, n)
+		}
+		// Fail every protection attempt starting with the first trim.
+		// No more writable pages should be needed if all trims fail.
+		before, _, _ := strings.Cut(log, "madvise(")
+		first := strings.Count(before, "mprotect(")
+		log = run("-e", fmt.Sprintf("inject=mprotect:error=ENOMEM:when=%d+", first))
+		if n := strings.Count(log, "INJECTED"); n < 1 || n > 8 || strings.Contains(log, "MADV_DONTNEED") {
+			t.Fatalf("%v: unexpected stack reclaim attempts after protection failure: %d", flags, n)
+		}
 	}
 }

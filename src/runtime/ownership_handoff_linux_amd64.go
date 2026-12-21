@@ -657,6 +657,7 @@ func ownershipNext() *g {
 func ownershipSchedule() {
 	h := &ownershipHandoff
 	var launched, retired uint64
+	var mainDelay uint16
 	var deadlocked, overlap bool
 	// Keep dequeued launches in FIFO order. Only this M may dispatch
 	// a continuation or reclaim an exited worker's stack after joining.
@@ -753,6 +754,7 @@ func ownershipSchedule() {
 			ownershipFlushStacks(&ownershipIdleStacks.run, false)
 		}
 		own := &h.main
+		delay := &mainDelay
 		var first, parallel uint
 		if gp != &ownershipMainG {
 			worker := ownershipWorkerAt(gp.goid - 1)
@@ -760,6 +762,7 @@ func ownershipSchedule() {
 				ownershipFatal()
 			}
 			own = &worker.box
+			delay = &worker.trimDelay
 			compute := own.state == ownershipComputing
 			if gp.stack.lo == 0 {
 				// A queued launch owns no stack until its first dispatch.
@@ -830,7 +833,19 @@ func ownershipSchedule() {
 			}
 			parallel = 0
 		}
-		if atomic.Load(ownershipStatus(gp)) == _Gdead {
+		// The batch has joined and gp is detached. Trim before
+		// publishing a runnable continuation or parking a waiter.
+		// A loop can yield indefinitely without ever blocking.
+		dead := atomic.Load(ownershipStatus(gp)) == _Gdead
+		runnable := own.state == ownershipComputing || own.state == ownershipYielding
+		if !dead && gp.stack.hi-gp.stack.lo > 4*ownershipabi.StackSize {
+			if runnable && *delay != 0 {
+				*delay--
+			} else if ownershipShrinkStack(gp) {
+				*delay = ownershipTrimDelay
+			}
+		}
+		if dead {
 			if own.state != ownershipIdle || own.payload != nil {
 				ownershipFatal()
 			}
@@ -842,6 +857,7 @@ func ownershipSchedule() {
 			// its last dispatch. The scheduler has joined every auxiliary
 			// thread in this batch before it can count the worker dead.
 			worker := ownershipWorkerAt(gp.goid - 1)
+			worker.trimDelay = 0
 			node := &worker.wait.link
 			if !ownershipWaitNodeOK(node, nil) || node.next != nil || node.prev != nil {
 				ownershipFatal()
@@ -870,7 +886,7 @@ func ownershipSchedule() {
 				h.requested = 0
 				launched, retired = 0, 0
 			}
-		} else if own.state == ownershipComputing || own.state == ownershipYielding {
+		} else if runnable {
 			// Neither boundary has a wait node or an unmatched payload.
 			// Requeue once. Only compute boundaries can start a batch.
 			if gp == &ownershipMainG && own.state != ownershipYielding || own.payload != nil {
@@ -887,11 +903,6 @@ func ownershipSchedule() {
 				}
 			} else if own.state != ownershipSleeping && own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
 				ownershipFatal()
-			}
-			// All helper threads have returned and no peer can wake
-			// this goroutine before we publish its waiting state.
-			if gp.stack.hi-gp.stack.lo > 4*ownershipabi.StackSize {
-				ownershipShrinkStack(gp)
 			}
 			atomic.Store(ownershipStatus(gp), _Gwaiting)
 		}
