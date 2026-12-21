@@ -42,6 +42,25 @@ func templateKey(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type) 
 	return key
 }
 
+// concrete reports whether the key accounts for every interface
+// parameter of a free function. An unknown or wider signature stays
+// a template until a consumer can prove its calling convention.
+func (key templateInstance) concrete() bool {
+	if key.fn.Type().Recv() != nil {
+		return false
+	}
+	n := 0
+	for i, p := range key.fn.Type().Params() {
+		if p.Type.IsInterface() {
+			if n == len(key.receivers) || key.receivers[n].index != i || key.receivers[n].typ == nil {
+				return false
+			}
+			n++
+		}
+	}
+	return n != 0
+}
+
 // instantiateOwnershipTemplates materializes each referenced instance
 // once. Scanning the growing function list follows forwarding calls and
 // terminates even on recursive references. Do this before ownership
@@ -51,8 +70,8 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 	// forwarding independent of the source declaration order. Reuse
 	// the original body for the first receiver. Subsequent receivers
 	// need fresh names and declarations from the serialized IR.
-	// Operations on a concrete receiver can be checked at a library
-	// boundary. Interface specialization needs the complete program.
+	// A library can also close the set of callers of a private copy
+	// when it supplies all its concrete receiver types.
 	main := types.LocalPkg.Name == "main"
 	if !main && len(pkg.OwnershipTemplates) == 0 {
 		return
@@ -141,14 +160,22 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 			if name == nil || name.Class != ir.PFUNC {
 				return
 			}
-			if !main && !ownership.StandaloneMethodTemplate(name.Func) {
-				return
-			}
 			_, private := local[name.Func]
 			if !private && !pkg.OwnershipTemplates[name.Func] || ownership.CallbackIndex(name.Func) >= 0 {
 				return
 			}
-			if fn := instance(templateKey(name.Func, call.Args, bindings), call); fn != nil {
+			key := templateKey(name.Func, call.Args, bindings)
+			specialize := !main && !ownership.StandaloneMethodTemplate(name.Func)
+			if specialize && !key.concrete() {
+				return
+			}
+			if fn := instance(key, call); fn != nil {
+				if specialize {
+					if pkg.OwnershipInstances == nil {
+						pkg.OwnershipInstances = make(map[*ir.Func]bool)
+					}
+					pkg.OwnershipInstances[fn] = true
+				}
 				call.Fun = fn.Nname
 			}
 		})

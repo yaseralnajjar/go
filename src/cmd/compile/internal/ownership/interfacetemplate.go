@@ -117,7 +117,7 @@ func markTemplate(pkg *ir.Package, fn *ir.Func) {
 
 // A library can export a typed body in place of machine
 // code. No borrow facts are available for the original symbol. Only a
-// private copy in the executable can acquire a checked calling convention.
+// private copy in the consumer can acquire a checked calling convention.
 func exportInterfaceTemplates(pkg *ir.Package) {
 	for _, fn := range pkg.Funcs {
 		if fn.Type().Recv() != nil {
@@ -126,7 +126,7 @@ func exportInterfaceTemplates(pkg *ir.Package) {
 			}
 			continue
 		}
-		if types.LocalPkg.Name != "main" && concreteBody(fn) && interfaceTemplate(fn) &&
+		if types.LocalPkg.Name != "main" && !pkg.OwnershipInstances[fn] && concreteBody(fn) && interfaceTemplate(fn) &&
 			!ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
 			markTemplate(pkg, fn)
 		}
@@ -203,7 +203,7 @@ func verifyTemplates(pkg *ir.Package) {
 			}
 		}
 		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && pkg.OwnershipTemplates[x.Func] {
-			reject(x, "interface template requires a direct call in the executable")
+			reject(x, "interface template requires a direct call with known receivers")
 			return true
 		}
 		return ir.DoChildrenWithHidden(n, visit)

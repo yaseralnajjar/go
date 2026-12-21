@@ -130,6 +130,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		// Discard the instance with its body. Later template checks
 		// use this index to find methods that still need lowering.
 		delete(pkg.OwnershipMethodOrigins, fn)
+		delete(pkg.OwnershipInstances, fn)
 		fn.Body = nil
 		return true
 	})

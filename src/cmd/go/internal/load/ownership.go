@@ -89,6 +89,11 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 	// only packages where a previously unused body was requested. Each
 	// such scan makes at least one additional declaration live.
 	pending := make(map[*Package][]string)
+	// An archive needs the union of all its importers' references.
+	// Template dispatch, however, starts from the references of one
+	// importer. A call made by a sibling cannot select a method on
+	// a receiver supplied only by this importer.
+	calls := make(map[*Package][]templateFunc)
 	for first := true; ; first = false {
 		advanced := false
 		for _, p := range slices.Backward(all) {
@@ -100,9 +105,20 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 			if first {
 				record = templates
 			}
-			names, ok := ownershipPackageUses(p, explicit[p], checked, uses, record)
+			direct := make(map[*Package]map[string]bool)
+			names, ok := ownershipPackageUses(p, explicit[p], checked, uses[p], direct, record)
 			if !ok {
 				return
+			}
+			calls[p] = calls[p][:0]
+			for dep, refs := range direct {
+				if uses[dep] == nil {
+					uses[dep] = make(map[string]bool)
+				}
+				maps.Copy(uses[dep], refs)
+				for name := range refs {
+					calls[p] = append(calls[p], templateFunc{dep, name})
+				}
 			}
 			pending[p] = names
 			advanced = true
@@ -112,7 +128,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		}
 		for _, p := range all {
 			if checked[p] {
-				templates.retainMethods(p, uses)
+				templates.retainMethods(p, calls[p], uses)
 			}
 		}
 	}
@@ -130,7 +146,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 // ownershipPackageUses adds selectors from the current roots and
 // returns the exported declarations that could become live later.
 // Keep syntax for at most one package and discard it before returning.
-func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, uses map[*Package]map[string]bool, templates templateGraph) ([]string, bool) {
+func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, roots map[string]bool, uses map[*Package]map[string]bool, templates templateGraph) ([]string, bool) {
 	if len(p.CgoFiles)+len(p.SwigFiles)+len(p.SwigCXXFiles) != 0 {
 		return nil, false
 	}
@@ -172,7 +188,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	var files []*ast.File
 	var directives map[*ast.File]bool
 	var linked map[string]bool
-	prune := checked[p] && !explicit && uses[p] != nil && len(deps) != 0
+	prune := checked[p] && !explicit && roots != nil && len(deps) != 0
 	for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
 		var src []byte
 		if p.Internal.TestmainGo != nil {
@@ -208,7 +224,6 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	}
 	var unused map[*ast.BlockStmt]bool
 	if prune {
-		roots := uses[p]
 		if len(linked) != 0 {
 			roots = maps.Clone(roots)
 			maps.Copy(roots, linked)

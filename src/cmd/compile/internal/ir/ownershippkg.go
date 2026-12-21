@@ -107,6 +107,10 @@ type PackageOwnership struct {
 	// OwnershipTemplates identifies source bodies requiring specialization and a new ownership proof in the consuming package.
 	OwnershipTemplates map[*Func]bool
 
+	// OwnershipInstances contains private interface specializations in
+	// libraries. Only the original source template may be re-exported.
+	OwnershipInstances map[*Func]bool
+
 	// OwnershipClosureCalls records lifted calls to returned closures
 	// by enclosing function. Escape analysis may eliminate some sites.
 	OwnershipClosureCalls map[*Func]map[*CallExpr]*Func

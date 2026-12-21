@@ -12,7 +12,7 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A private function in main has a closed set of callers. A parameter
+// A private specialization has a closed set of callers. A parameter
 // can use one typed slot when all calls supply the same concrete type.
 // Forwarding adds an edge between slots. A cycle cannot establish a type.
 type interfaceParam struct {
@@ -36,18 +36,22 @@ type interfacePlan struct {
 }
 
 func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
-	if base.Ctxt.Pkgpath != "main" {
+	main := base.Ctxt.Pkgpath == "main"
+	if !main && len(pkg.OwnershipInstances) == 0 {
 		return nil
 	}
 	// An unreachable private helper has no concrete receiver to
 	// infer. Optional method instances can still be reached through
 	// guard metadata before their direct calls have been installed.
 	discardUnreferenced(pkg, func(fn *ir.Func) bool {
-		return pkg.OwnershipMethodOrigins[fn] == nil && LocalInterfaceTemplate(fn) &&
+		return (main || pkg.OwnershipInstances[fn]) && pkg.OwnershipMethodOrigins[fn] == nil && LocalInterfaceTemplate(fn) &&
 			!ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE })
 	})
 	plan := interfacePlan{entries: make(map[*ir.Func]*interfaceEntry), formals: make(map[*ir.Name]*interfaceParam)}
 	for _, fn := range pkg.Funcs {
+		if !main && !pkg.OwnershipInstances[fn] {
+			continue
+		}
 		sig := fn.Type()
 		if !concreteBody(fn) || sig.IsVariadic() || fn.Sym().Linkname != "" || types.IsExported(fn.Sym().Name) || ir.IsIntrinsicSym(fn.Sym()) || !copyResults(sig) && !errorSignature(sig) {
 			continue

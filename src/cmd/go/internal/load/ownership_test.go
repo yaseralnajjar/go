@@ -187,9 +187,10 @@ func TestOwnershipLibraryRoots(t *testing.T) {
 	}
 }
 
-func TestOwnershipIndirectReceiver(t *testing.T) {
+func ownershipTestFile(t *testing.T) func(string, string, ...*Package) *Package {
+	t.Helper()
 	dir := t.TempDir()
-	file := func(name, source string, imports ...*Package) *Package {
+	return func(name, source string, imports ...*Package) *Package {
 		t.Helper()
 		file := name + ".go"
 		if err := os.WriteFile(filepath.Join(dir, file), []byte("package "+name+"\n"+source), 0666); err != nil {
@@ -203,6 +204,35 @@ func TestOwnershipIndirectReceiver(t *testing.T) {
 		p.Internal.Imports = imports
 		return p
 	}
+}
+
+func TestOwnershipSiblingTemplates(t *testing.T) {
+	file := ownershipTestFile(t)
+	common := file("common", `func Read(r R){r.Read(nil)}
+func Write(w W){w.Write(nil)}`)
+	source := file("source", "var In R")
+	sink := file("sink", "var Out W")
+	left := file("left", `import("source";"common")
+func Run(){common.Read(source.In)}`, source, common)
+	right := file("right", `import("sink";"common")
+func Run(){common.Write(sink.Out)}`, sink, common)
+	app := file("main", `import("left";"right")
+func main(){left.Run();right.Run()}`, left, right)
+	checked := map[*Package]bool{common: true, source: true, sink: true, left: true, right: true, app: true}
+	ownershipRoots([]*Package{app}, checked)
+	for p, want := range map[*Package]string{
+		common: "ownershiproots .Read .Write Read Write\n",
+		source: "ownershiproots .Read In\n",
+		sink:   "ownershiproots .Write Out\n",
+	} {
+		if got := p.Internal.OwnershipRoots; got != want {
+			t.Errorf("%s roots = %q, want %q", p.Name, got, want)
+		}
+	}
+}
+
+func TestOwnershipIndirectReceiver(t *testing.T) {
+	file := ownershipTestFile(t)
 	sink := file("sink", "var Writer W = private{}")
 	helper := file("helper", `func Send(w W) {
  if sw,ok:=w.(StringWriter);ok {sw.WriteString("text");return}

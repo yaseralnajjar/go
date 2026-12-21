@@ -127,13 +127,8 @@ func optionalReceiver(stmt ast.Stmt, param func(ast.Expr) bool) string {
 	return v.Name
 }
 
-func (g templateGraph) retainMethods(caller *Package, uses map[*Package]map[string]bool) {
-	var work []templateFunc
-	for _, dep := range caller.Internal.Imports {
-		for name := range uses[dep] {
-			work = append(work, templateFunc{dep, name})
-		}
-	}
+func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses map[*Package]map[string]bool) {
+	work := slices.Clone(calls)
 	seen := make(map[templateFunc]bool)
 	methods := make(map[string]bool)
 	for len(work) > 0 {

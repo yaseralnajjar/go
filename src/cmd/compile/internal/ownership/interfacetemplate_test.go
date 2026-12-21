@@ -173,3 +173,102 @@ func Next(r io.Reader,b []byte)(int,error){saved=r;return r.Read(b)}`)
 		t.Fatalf("unchecked interface store: %v\n%s", err, out)
 	}
 }
+
+// Both clients import the same dispatch package. A method used only
+// by the second client must not retain the first client's unrelated
+// implementation. Switching clients must also invalidate the archive.
+func TestSiblingInterfaceTemplates(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "dispatch/dispatch.go", `package dispatch
+type Source interface{Get()int}
+type Sink interface{Put()int}
+func Read(x Source)int{return x.Get()}
+func Write(x Sink)int{return x.Put()}
+`)
+	write(t, dir, "source/source.go", `package source
+type N int
+func(n N)Get()int{return int(n)}
+func(n N)Put()int{m:=make(map[float64]int);m[0]=int(n);return m[0]}
+`)
+	write(t, dir, "right/right.go", `package right
+import "example.org/check/dispatch"
+type D int
+func(d D)Put()int{return int(d)}
+func Run()int{return dispatch.Write(D(2))}
+`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/left";"example.org/check/right")
+func main(){if left.Run()+right.Run()==42{println("ok")}}
+`)
+	selectCall := func(name string) {
+		write(t, dir, "left/left.go", `package left
+import("example.org/check/dispatch";"example.org/check/source")
+func Run()int{return dispatch.`+name+"(source.N(40))}")
+	}
+	selectCall("Read")
+	checkProfiles(t, dir, "ok\n")
+	selectCall("Write")
+	rejectProfilesWith(t, dir, "source/source.go:")
+	selectCall("Read")
+	checkProfiles(t, dir, "ok\n")
+}
+
+// The same library calls an imported template with a pointer and a
+// value, then forwards another receiver through its own exported body.
+// Reusing the checked copy as the exported signature would break one
+// of the callers or lose a write through the cursor.
+func TestLibraryInterfaceInstances(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "input/input.go", `package input
+import "io"
+func Fill(r io.Reader,p []byte)(int,error){return io.ReadFull(r,p)}
+`)
+	write(t, dir, "decoder/decoder.go", "package decoder\nimport \"example.org/check/input\"\n"+readerMethods+`
+func Decode()int{
+ r:=new(Cursor)
+ r.N=2
+ buf:=make([]byte,2)
+ n,err:=input.Fill(r,buf)
+ if n!=2||err!=nil||r.N!=0||buf[0]!=2||buf[1]!=1{return -1}
+ var s io.Reader=Source(9)
+ s=Source(0)
+ m,e:=input.Fill(s,buf)
+ if m!=0||e!=io.EOF{return -2}
+ return 42
+}
+func Forward(r io.Reader,p []byte)(int,error){return input.Fill(r,p)}
+`)
+	write(t, dir, "main.go", "package main\nimport \"example.org/check/decoder\"\n"+readerMethods+`
+func main(){
+ b:=make([]byte,1)
+ n,e:=decoder.Forward(Source(9),b)
+ if decoder.Decode()==42&&n==1&&e==nil&&b[0]==9{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestLibraryInterfaceInstancesReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"unknown", "var v dispatch.Value;return dispatch.Get(v)"},
+		{"call alias", "f:=dispatch.Get;return f(N(2))"},
+		{"different receivers", "var x dispatch.Value=N(1);if flag{x=other(2)};return dispatch.Get(x)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "dispatch/dispatch.go", `package dispatch
+type Value interface{Value()int}
+func Get(x Value)int{return x.Value()}`)
+			write(t, dir, "left/left.go", `package left
+import "example.org/check/dispatch"
+type N int
+func(n N)Value()int{return int(n)}
+type other int
+func(n other)Value()int{return int(n)+3}
+func Run(flag bool)int{`+tc.body+"}")
+			write(t, dir, "main.go", `package main
+import "example.org/check/left"
+func main(){println(left.Run(true))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
