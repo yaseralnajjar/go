@@ -56,11 +56,13 @@ type flowGraph struct {
 // A forward check needs the statement at each point and its successors.
 // Keep these out of the points used only for backward liveness.
 type forwardFlow struct {
-	events       map[ir.Node]*flowPoint // selected operations, including select communications
-	headers      map[*flowPoint]ir.Node // loop entries before the condition or range step
-	presence     *presenceFlow          // optional, for nullable operands
-	indices      *indexFlow             // optional, for array bounds at evaluation points
-	atomic       map[ir.Node]bool       // independently verified, indivisible statement sequences
+	operand      func(ir.Node, *flowPoint) // observe each occurrence, including shared names
+	entries      map[ir.Node]*flowPoint    // before a selected lexical statement, outside its initializers and backedges
+	events       map[ir.Node]*flowPoint    // selected operations, including select communications
+	headers      map[*flowPoint]ir.Node    // loop entries before the condition or range step
+	presence     *presenceFlow             // optional, for nullable operands
+	indices      *indexFlow                // optional, for array bounds at evaluation points
+	atomic       map[ir.Node]bool          // independently verified, indivisible statement sequences
 	stmt         map[*flowPoint]ir.Node
 	next         map[*flowPoint][]*flowPoint
 	predicate    map[*flowPoint]ir.Node // actual operand controlling the outgoing edges
@@ -225,6 +227,9 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 	if f := g.forward; f != nil {
 		if parent != nil && slices.Contains(parent.Init(), n) {
 			return false
+		}
+		if f.operand != nil {
+			f.operand(n, p)
 		}
 		if f.events != nil {
 			if prior, tracked := f.events[n]; tracked {
@@ -569,6 +574,14 @@ func (t flowTargets) enter(label *types.Sym, brk, cont *flowPoint) flowTargets {
 func (g *flowGraph) list(body ir.Nodes, next *flowPoint, targets flowTargets) *flowPoint {
 	for i := len(body) - 1; i >= 0; i-- {
 		next = g.stmt(body[i], next, targets)
+		if f := g.forward; f != nil && f.entries != nil {
+			if _, tracked := f.entries[body[i]]; tracked {
+				entry := new(flowPoint)
+				g.edge(entry, next)
+				f.entries[body[i]] = entry
+				next = entry
+			}
+		}
 	}
 	return next
 }

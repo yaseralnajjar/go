@@ -495,6 +495,8 @@ func main(){
     if sum==8*totalWork+28 {println("pass")}
 }`
 	for _, tc := range []struct{ name, source string }{
+		{"counted receive", strings.Replace(program, "for p:=range in {", "for range 2 {p,ok:=<-in;if !ok{return}", 1)},
+		{"conditional receive", strings.Replace(program, "for p:=range in {", "for i:=range 3 {if i==1{continue};p,ok:=<-in;if !ok{return}", 1)},
 		{"loop", program},
 		{"call", strings.Replace(program, "for i:=range iterations{n+=i}", "n=crunch(n)", 1) + computeHelper},
 	} {
@@ -542,6 +544,7 @@ func main(){
     if a==1&&b==2{println("pass")}
 }`
 	for _, tc := range []struct{ name, source string }{
+		{"counted receive", strings.Replace(program, "for p:=range in{", "for range 2{p,ok:=<-in;if !ok{return}", 1)},
 		{"loop", program},
 		{"call", strings.Replace(program, "for i:=range iterations{n+=i}", "n=crunch(n)", 1) + computeHelper},
 	} {

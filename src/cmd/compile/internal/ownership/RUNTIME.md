@@ -557,7 +557,9 @@ In the first two runs, ownership used less CPU and memory. The second run had hi
 
 #### Parallel computation and communication
 
-The [compiler](compute.go) estimates the work between channel operations in a worker and inside a channel range. It multiplies loop body costs by estimated trip counts for integer and array ranges and simple unit counters. Each iteration costs at least one unit. Arithmetic, comparisons and direct calls add to that estimate. Both the estimate and the dispatch threshold saturate at 1,048,576 units. Branches and early exits can make the estimate inaccurate.
+The [compiler](compute.go) estimates the work between channel operations in a worker. It multiplies loop body costs by estimated trip counts for integer and array ranges and simple unit counters. Each iteration costs at least one unit. Arithmetic, comparisons and direct calls add to that estimate. Both the estimate and the dispatch threshold saturate at 1,048,576 units. Branches and early exits can make the estimate inaccurate.
+
+The [control-flow graph](flow.go) identifies the first heavy computation on each path from worker entry and after each channel operation. A channel range has one receive per step. Explicit receives inside counted loops and conditional arms use the same rule. A dispatch precedes the statement and its initializers, so cancellation releases previously received owners and skips all new acquisitions. A [graph comparison](compute_test.go) checks the decision independently. [Native traces](parallel_linux_amd64_test.go) cover repeated dispatch, cancellation and thread creation failures.
 
 A bottom-up pass carries these estimates through helpers and across packages, stopping at recursive groups. Only functions with independently checked ownership summaries can export a scheduling hint. The hint cannot prove termination, establish an argument lifetime or authorize a launch. [Thread traces](parallel_linux_amd64_test.go) check the dispatch threshold across two imports and verify the same results when the kernel refuses every helper thread.
 

@@ -20,31 +20,92 @@ type computePhases struct {
 	resume map[ir.Node]bool  // batch before this statement
 }
 
-func usesChannel(stmt ir.Node) bool {
-	return ir.Any(stmt, func(n ir.Node) bool {
-		return n.Type() != nil && n.Type().IsChan()
-	})
+func channelOperand(n ir.Node) bool {
+	return n.Type() != nil && n.Type().IsChan()
 }
 
-// A channel operation may bring a worker back to the scheduler thread.
-// Request another dispatch only at the next large computation. A
-// channel range commits a receive on every entry to its body, so the
-// same site can be dispatched once per message.
-func (p computePhases) scan(entry *ir.Func, body ir.Nodes) {
-	eligible := true
-	for _, stmt := range body {
-		if usesChannel(stmt) {
-			if loop, ok := stmt.(*ir.RangeStmt); ok && loop.X.Type().IsChan() {
-				p.scan(nil, loop.Body)
+func usesChannel(stmt ir.Node) bool { return ir.Any(stmt, channelOperand) }
+
+// A communication can bring a worker back to the scheduler thread.
+// Find the first large computation on each path from entry or from a
+// communication. Use the same control flow as the lifetime checker so
+// a continue, break or early return cannot spill into a sibling arm.
+func (p computePhases) scan(fn *ir.Func) {
+	g := newForwardGraph()
+	f := g.forward
+	f.entries = make(map[ir.Node]*flowPoint)
+	new(lexicalScope).walk(fn.Body, func(stmt ir.Node, _ *lexicalScope) {
+		if p.work.estimate(stmt) >= parallelWork && !usesChannel(stmt) {
+			f.entries[stmt] = nil
+		}
+	})
+	if len(f.entries) == 0 {
+		return
+	}
+	// Queries and calls using a channel can also end a helper batch.
+	// Track occurrences instead of names. Two uses of the same channel
+	// can belong to different paths or phases.
+	comms := make(map[*flowPoint]bool)
+	f.operand = func(n ir.Node, at *flowPoint) {
+		if channelOperand(n) {
+			comms[at] = true
+		}
+	}
+	entry := g.list(fn.Body, nil, flowTargets{})
+	if !g.valid {
+		return
+	}
+	jobs := make(map[*flowPoint]ir.Node, len(f.entries))
+	for stmt, at := range f.entries {
+		jobs[at] = stmt
+	}
+	// The range expression is evaluated once. Each step is a new
+	// communication, even when the receive does not block.
+	for at, stmt := range f.stmt {
+		if loop, ok := stmt.(*ir.RangeStmt); ok && loop.X.Type().IsChan() {
+			comms[at] = true
+		}
+	}
+	p.dispatch(fn, f, entry, jobs, comms)
+}
+
+// A launch hint applies before the worker starts. A resume request
+// belongs to a source statement, before any new arguments or owners.
+// Keep walking after a job to discover the next communication, but
+// never request a second dispatch on a straight-line computation.
+func (p computePhases) dispatch(fn *ir.Func, f *forwardFlow, entry *flowPoint, jobs map[*flowPoint]ir.Node, comms map[*flowPoint]bool) {
+	const (
+		launch = iota
+		resume
+		running
+	)
+	type state struct {
+		at    *flowPoint
+		phase int
+	}
+	seen := make(map[state]bool)
+	work := []state{{entry, launch}}
+	for len(work) != 0 {
+		s := work[len(work)-1]
+		work = work[:len(work)-1]
+		if s.at == nil || seen[s] {
+			continue
+		}
+		seen[s] = true
+		if job := jobs[s.at]; job != nil {
+			switch s.phase {
+			case launch:
+				p.launch[fn] = true
+			case resume:
+				p.resume[job] = true
 			}
-			entry, eligible = nil, true
-		} else if eligible && p.work.estimate(stmt) >= parallelWork {
-			if entry != nil {
-				p.launch[entry] = true
-			} else {
-				p.resume[stmt] = true
-			}
-			eligible = false
+			s.phase = running
+		}
+		if comms[s.at] {
+			s.phase = resume
+		}
+		for _, next := range f.next[s.at] {
+			work = append(work, state{next, s.phase})
 		}
 	}
 }
@@ -81,7 +142,7 @@ func planCompute(funcs []*ir.Func, local map[*ir.Func]bool) computePhases {
 				phases.launch = make(map[*ir.Func]bool)
 				phases.resume = make(map[ir.Node]bool)
 			}
-			phases.scan(fn, fn.Body)
+			phases.scan(fn)
 		}
 	}
 	return phases
