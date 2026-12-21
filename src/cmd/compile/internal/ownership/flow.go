@@ -1040,6 +1040,10 @@ func overwritesHeader(stmt ir.Node, roots map[*ir.Name]*ir.Name, result *ir.Name
 // join, including a backedge, must agree exactly. No outstanding obligation
 // may reach a return, panic or fallthrough. The zero value denotes empty.
 func verifyObligations[S comparable](f *forwardFlow, entry *flowPoint, unfinished string, visit func(*flowPoint, *S) string) string {
+	return verifyObligationsFunc(f, entry, unfinished, func(x, y S) bool { return x == y }, visit)
+}
+
+func verifyObligationsFunc[S any](f *forwardFlow, entry *flowPoint, unfinished string, equal func(S, S) bool, visit func(*flowPoint, *S) string) string {
 	var zero S
 	in := map[*flowPoint]S{entry: zero}
 	work := []*flowPoint{entry}
@@ -1050,12 +1054,12 @@ func verifyObligations[S comparable](f *forwardFlow, entry *flowPoint, unfinishe
 		if problem := visit(p, &s); problem != "" {
 			return problem
 		}
-		if len(f.next[p]) == 0 && s != zero {
+		if len(f.next[p]) == 0 && !equal(s, zero) {
 			return unfinished
 		}
 		for _, next := range f.next[p] {
 			if old, seen := in[next]; seen {
-				if old != s {
+				if !equal(old, s) {
 					return "inconsistent obligations at join"
 				}
 				continue

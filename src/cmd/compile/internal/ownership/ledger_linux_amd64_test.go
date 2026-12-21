@@ -2879,3 +2879,61 @@ func main(){for i:=range 64{run(i&1==1)};println("ok")}`)
 		return nil
 	})
 }
+
+// Each concatenation needs its predecessor for one operation. The
+// growing result cannot keep earlier snapshots live through a chain.
+func TestSnapshotChainLedger(t *testing.T) {
+	const steps = 64
+	const rounds = 32
+	var src strings.Builder
+	src.WriteString("package main\nfunc check(s string) int {\n x0:=s+s\n")
+	for i := 1; i < steps; i++ {
+		fmt.Fprintf(&src, " x%d:=x%d+s\n", i, i-1)
+	}
+	fmt.Fprintf(&src, "return len(x%d)\n}\nfunc main(){ for range %d {if check(\"x\")!=%d{return}};println(\"ok\") }", steps-1, rounds, steps+1)
+	dir := setup(t)
+	write(t, dir, "main.go", src.String())
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var released uint64
+		stats, err := readLedger(r, "ok\n", func(g generation, _ uint64) {
+			released++
+			if g.id != released {
+				t.Errorf("release %d retired allocation %d", released, g.id)
+			}
+		})
+		if err != nil || stats.acquired != steps*rounds || stats.peakObjects != 2 || stats.peakBytes != steps+(steps+1) {
+			return fmt.Errorf("chain: %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
+// A subslice keeps the header array and its borrowed input alive.
+// Joining it creates independent storage. A second split still needs
+// its own array after both earlier resources have been retired.
+func TestSplitViewLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+func check(s string)bool{
+	input:=s+",end"
+	a:=strings.Split(input,",")
+	b:=strings.Split("left:right",":")
+	v:=a[:]
+	out:=strings.Join(v,"+")
+	if len(b)!=2||b[1]!="right"{return false}
+	return out=="first+end"
+}
+func main(){if check("first"){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var retired []uint64
+		stats, err := readLedger(r, "ok\n", func(g generation, _ uint64) {
+			retired = append(retired, g.id)
+		})
+		if err != nil || !slices.Equal(retired, []uint64{2, 1, 3, 4}) {
+			return fmt.Errorf("release order %v, stats %+v: %v", retired, stats, err)
+		}
+		return nil
+	})
+}

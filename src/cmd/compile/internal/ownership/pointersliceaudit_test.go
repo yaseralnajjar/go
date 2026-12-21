@@ -173,7 +173,7 @@ func TestPointerSliceAudit(t *testing.T) {
 			if tc.load != nil {
 				takes = pointerTakes{tc.load: tc.cut}
 			}
-			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{s: record}, takes)
+			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{s: record}, takes, nil)
 			if (problem == "") != tc.valid {
 				t.Fatalf("valid=%v, diagnostic %q", tc.valid, problem)
 			}
@@ -236,7 +236,7 @@ func TestPointerSliceAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn.Body = tc.body
-			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{s: record}, nil)
+			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{s: record}, nil, nil)
 			if (problem == "") != tc.valid {
 				t.Fatalf("valid=%v, diagnostic %q", tc.valid, problem)
 			}
@@ -272,7 +272,7 @@ func TestPointerSliceAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn.Body = tc.body
-			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{list: record}, nil)
+			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{list: record}, nil, nil)
 			if (problem == "") != tc.valid {
 				t.Fatalf("valid=%v, diagnostic %q", tc.valid, problem)
 			}

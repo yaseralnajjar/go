@@ -107,7 +107,7 @@ const input="`
             println("pass")
         }
         func main(){check(input)}`,
-			"1 2 -2 -1 write", []int{16386, 24579}},
+			"1 2 -1 -2 write", []int{16386, 24579}},
 		{"last-sequential", `func check(s string){
             a:=s+s
             if len(a)==0{return}
@@ -137,13 +137,31 @@ const input="`
 		}
 		func main(){check(input)}`,
 			"1 write -1", []int{57351}},
+		{"overlap-panic", `func fail(s string) {
+			a:=s+s
+			b:=s+s+s
+			if len(a)==0{return}
+			if len(b)>0{panic(1)}
+		}
+		func main(){
+			defer func(){if recover()!=nil{println("pass")}}()
+			fail(input)
+		}`, "1 2 -1 -2 write", []int{16386, 24579}},
+		{"overlap-frame", `func buf()[]byte{return make([]byte,8193)}
+		func main(){
+			s:=input
+			a:=s+s
+			b:=buf()
+			if copy(b,a)!=8193{return}
+			if b[8192]=='q'{println("pass")}
+		}`, "1 2 -1 write -2", []int{16386, 8193}},
 		{"return", `func size(s string)int{
 			a:=s+s
 			b:=a+s
 			return len(b)
 		}
 		func main(){if size(input)==24579{println("pass")}}`,
-			"1 2 -2 -1 write", []int{16386, 24579}},
+			"1 2 -1 -2 write", []int{16386, 24579}},
 		{"loop", `func check(s string){
 			for i:=range 4{
 				a:=s+s

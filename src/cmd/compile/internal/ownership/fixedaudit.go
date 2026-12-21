@@ -58,9 +58,12 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			continue
 		}
 		if defs := pkg.OwnershipLists[fn]; len(defs) != 0 || returnsList(fn) {
-			if reason := verifyListResults(fn, defs); reason != "" {
+			if reason := verifyListResults(fn, defs, pkg.OwnershipStringDrops[fn]); reason != "" {
 				report(fn, "list audit: "+reason)
 				continue
+			}
+			if len(pkg.OwnershipFrameCalls[fn]) == 0 {
+				delete(pkg.OwnershipStringDrops, fn)
 			}
 		}
 		if len(pkg.OwnershipSliceSaves[fn]) > 0 && !verifySliceSaves(pkg, fn) {
@@ -98,7 +101,13 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			report(fn, "frame audit: invalid allocation consumer")
 			continue
 		}
-		a := fixedAudit{viewCaller: fn, owners: make(map[*ir.Name]frameOwner), defined: make(map[*ir.Name]bool)}
+		a := fixedAudit{
+			viewCaller: fn,
+			owners:     make(map[*ir.Name]frameOwner),
+			defined:    make(map[*ir.Name]bool),
+			early:      pkg.OwnershipStringDrops[fn],
+		}
+		delete(pkg.OwnershipStringDrops, fn)
 		var oracle *ir.ReassignOracle
 		ir.VisitList(fn.Body, func(node ir.Node) {
 			as, ok := node.(*ir.AssignStmt)
@@ -231,6 +240,9 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 	}
 	for call := range pkg.OwnershipViews {
 		report(call, "frame audit: returned slice view disappeared during compilation")
+	}
+	for fn := range pkg.OwnershipStringDrops {
+		report(fn, "frame audit: missing snapshot consumer")
 	}
 	for fn := range pkg.OwnershipFrameCalls {
 		report(fn, "frame audit: allocation consumer disappeared during compilation")
@@ -393,7 +405,8 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 			// Only a local declaration can end within this statement list.
 			// The ordinary use checks now reject even hidden reads of
 			// the old owner or views derived from it after this point.
-			if p := a.early[stmt]; p != nil {
+			// The snapshot audit follows string headers and their aliases.
+			if p := a.early[stmt]; p != nil && !p.Type().IsString() {
 				if !a.defined[p] || a.statements[a.owners[p].def] != n || !a.free(stmt, p) {
 					a.fail(stmt, "invalid early release")
 					return false
@@ -882,7 +895,7 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 		if a.problem != "" {
 			return false
 		}
-		// Removing a displaced field can leave newer acquisitions
+		// Removing a displaced field or snapshot can leave newer owners
 		// live. Preserve their relative order and their move slots.
 		if p := a.early[n]; p != nil {
 			slot := slices.Index(live, p)

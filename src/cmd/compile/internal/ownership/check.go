@@ -471,7 +471,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		c.checkStringLists()
 		c.recordLoans()
 		c.strings = c.localStrings()
-		c.backingRoots = backingRoots(fn, c.stringRoots)
+		c.backingRoots = backingRoots(fn, c.stringRoots, c.listRoots)
 		c.checkRecordReceiver()
 		c.workers.phases = phases
 		c.workers.children = children
@@ -594,7 +594,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				if len(c.retainedSlices) != 0 && !verifySliceSaves(pkg, fn) {
 					reject(fn, "cannot verify retained slice storage")
 				}
-				if problem := verifyHeaderSlices(fn, c.growing, c.takes); problem != "" {
+				if problem := verifyHeaderSlices(fn, c.growing, c.takes, c.earlyStrings); problem != "" {
 					reject(fn, "slice lifetime verification failed: "+problem)
 				}
 			}
@@ -613,9 +613,15 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 			}
 			if len(c.strings) != 0 && base.Errors() == 0 {
-				if problem := verifySnapshots(fn, c.strings, ownsString(fn)); problem != "" {
+				if problem := verifySnapshots(fn, c.strings, c.earlyStrings, ownsString(fn)); problem != "" {
 					reject(fn, "string lifetime verification failed: "+problem)
 				}
+			}
+			if len(c.earlyStrings) != 0 && (len(pkg.OwnershipFrameCalls[fn]) != 0 || len(c.listStorage) != 0) && base.Errors() == 0 {
+				if pkg.OwnershipStringDrops == nil {
+					pkg.OwnershipStringDrops = make(map[*ir.Func]map[ir.Node]*ir.Name)
+				}
+				pkg.OwnershipStringDrops[fn] = c.earlyStrings
 			}
 			if plan != nil && base.Errors() == 0 {
 				a := releaseAudit{releasePlan: plan, lowered: true, cancellation: cancellation, signals: signals}
@@ -729,8 +735,10 @@ type checker struct {
 	promoted     promotedSlices
 	tables       frozenTables
 	tableLengths tableLengths
-	strings      snapshotDefs // snapshots and borrowed string results
+	strings      snapshotDefs         // snapshots and borrowed string results
+	earlyStrings map[ir.Node]*ir.Name // last uses beneath newer acquisitions
 	tableLoans   tableLoans
+	listRoots    map[*ir.Name]*ir.Name // backing array of each immutable list view
 	listStorage  map[*ir.Name]*ir.AssignStmt
 	backingRoots map[*ir.Name][]*ir.Name
 	buffers      bufferLoans

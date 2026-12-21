@@ -158,7 +158,7 @@ func pointerCut(fn *ir.Func, f *forwardFlow, p *flowPoint, next ir.Node) ir.Node
 // pointer array and its elements form a single obligation at every join.
 // String arrays own only their headers. verifySnapshots checks the bytes.
 // Verify each paired operation without relying on the emitter's heap list.
-func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointerTakes) string {
+func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointerTakes, early map[ir.Node]*ir.Name) string {
 	var records map[*ir.Name]*ir.Name
 	for x, record := range storage {
 		if !pointerSlice(x.Type()) && !stringList(x.Type()) {
@@ -209,7 +209,7 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 			return "replacement crosses a live element borrow"
 		}
 	}
-	parent := make(map[*ir.Name]*ir.Name)
+	order := make(dropOrder)
 	// Pairs must be adjacent and have no alternative way to enter their
 	// second operation. Each release drains elements before the array.
 	following := func(p *flowPoint) ir.Node {
@@ -218,7 +218,6 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 		}
 		return nil
 	}
-	type state struct{ top *ir.Name }
 	var cuts map[*ir.Name]map[*flowPoint]ir.Node
 	recordCut := func(root *ir.Name, p *flowPoint, split ir.Node) {
 		if cuts == nil {
@@ -229,7 +228,7 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 		}
 		cuts[root][p] = split
 	}
-	problem := verifyObligations(f, entry, "outstanding slice at exit", func(p *flowPoint, live *state) string {
+	problem := verifyObligationsFunc(f, entry, "outstanding slice at exit", dropState.equal, func(p *flowPoint, live *dropState) string {
 		node := f.stmt[p]
 		if as, ok := node.(*ir.AssignStmt); ok {
 			if borrowRuntimeCall(as.Y) == "ownershipTakePointer" && (takes[as] == nil || takes[as] != following(p)) {
@@ -243,11 +242,9 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 						return "invalid initial list storage"
 					}
 					next, _ := following(p).(*ir.AssignStmt)
-					if _, seen := parent[s]; seen || next == nil || next.X != record || next.Y != nil || len(next.Init()) != 0 {
+					if !live.push(order, s) || next == nil || next.X != record || next.Y != nil || len(next.Init()) != 0 {
 						return "invalid acquisition"
 					}
-					parent[s] = live.top
-					live.top = s
 				} else if list {
 					if !validListAppend(as, s, record) {
 						return "invalid string append"
@@ -284,10 +281,8 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 			if aliases[root] {
 				continue // checked at the source and by validElementUses
 			}
-			for s := live.top; s != root; s = parent[s] {
-				if s == nil {
-					return "use outside lifetime"
-				}
+			if !live.contains(order, root) {
+				return "use outside lifetime"
 			}
 		}
 		if node == nil {
@@ -311,7 +306,6 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 			}
 		case "ownershipDropPointers":
 			args := node.(*ir.CallExpr).Args
-			s := live.top
 			next := following(p)
 			if high := pointerCut(fn, f, p, next); high != nil {
 				root := next.(*ir.AssignStmt).X.(*ir.Name)
@@ -321,18 +315,20 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 				recordCut(root, p, high)
 				return ""
 			}
-			if s == nil || !pointerSlice(s.Type()) || len(args) != 2 || args[0] != s || bound(args[1], -1) != s.Type().Elem().Elem().Size() || len(node.Init()) != 0 ||
+			if len(args) != 2 {
+				return "invalid element release"
+			}
+			s, _ := args[0].(*ir.Name)
+			if s == nil || !pointerSlice(s.Type()) || !live.pop(s) || bound(args[1], -1) != s.Type().Elem().Elem().Size() || len(node.Init()) != 0 ||
 				next == nil || sliceRelease(next) != storage[s] {
 				return "invalid element release"
 			}
-			live.top = parent[s]
 		}
 		if owner := records[sliceRelease(node)]; owner != nil {
 			if stringList(owner.Type()) {
-				if live.top != owner {
+				if !live.release(order, owner, early[node]) {
 					return "unexpected string list release"
 				}
-				live.top = parent[owner]
 			} else if len(p.pred) != 1 || borrowRuntimeCall(f.stmt[p.pred[0]]) != "ownershipDropPointers" {
 				return "unpaired backing release"
 			}

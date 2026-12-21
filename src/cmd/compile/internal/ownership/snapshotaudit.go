@@ -71,7 +71,7 @@ func (defs snapshotDefs) origins() (map[*ir.Name]*ir.Name, string) {
 // verifySnapshots reads the lowered control flow, independently of the
 // checker's heap list. Require the same obligations on every incoming
 // edge. A loop must restore its entry state before the next iteration.
-func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
+func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name, returns bool) string {
 	g := newForwardGraph()
 	f := g.forward
 	// Views share storage for reads. A transfer still requires a chain
@@ -84,7 +84,7 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 		g.uses[x] = nil
 	}
 	// Rebuild the backing set from the declarations after lowering.
-	lists := backingRoots(fn, roots)
+	lists := backingRoots(fn, roots, nil)
 	for x := range lists {
 		g.uses[x] = nil
 	}
@@ -98,8 +98,8 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 	}
 	// No reference to the checker's declaration order is needed. Recover
 	// it from the order in which the generated program acquires storage.
-	parent := make(dropParents)
-	return verifyObligations(f, entry, "outstanding snapshot at exit", func(p *flowPoint, s *dropState) string {
+	order := make(dropOrder)
+	return verifyObligationsFunc(f, entry, "outstanding snapshot at exit", dropState.equal, func(p *flowPoint, s *dropState) string {
 		for _, use := range p.uses {
 			// A list of literals or caller-owned strings has an empty
 			// backing set. Only a scalar header needs its own root.
@@ -108,7 +108,7 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 				wants = []*ir.Name{roots[use.root]}
 			}
 			for _, want := range wants {
-				if !s.contains(parent, want) {
+				if !s.contains(order, want) {
 					return "use outside lifetime"
 				}
 			}
@@ -123,18 +123,18 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 				if defs[x] != n || p.def != x {
 					return "unexpected assignment"
 				}
-				if roots[x] == x && !s.push(parent, x) {
+				if roots[x] == x && !s.push(order, x) {
 					return "duplicate acquisition"
 				}
 			} else if src, ok := n.Y.(*ir.Name); ok && roots[src] != nil {
-				if !returns || s.result != nil || x == nil || !x.AutoTemp() && x.Class != ir.PPARAMOUT ||
+				if !returns || !s.contains(order, roots[src]) || s.result != nil || x == nil || !x.AutoTemp() && x.Class != ir.PPARAMOUT ||
 					stringOwner(fn, src) != roots[src] {
 					return "invalid transfer"
 				}
 				s.moved, s.result = roots[src], x
 			}
 		case *ir.CallExpr:
-			if borrowRuntimeCall(n) == "ownershipFreeString" && !s.pop(parent, releasedString(n)) {
+			if borrowRuntimeCall(n) == "ownershipFreeString" && !s.release(order, releasedString(n), early[n]) {
 				return "wrong release"
 			}
 		case *ir.ReturnStmt:
@@ -151,7 +151,7 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 					return "unverified result"
 				}
 			}
-			s.finish(parent)
+			s.finish()
 		}
 		return ""
 	})

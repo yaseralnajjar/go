@@ -24,8 +24,10 @@ func stringList(t *types.Type) bool {
 // any element up to its capacity, so keep the entire backing set live.
 // Follow the definition edges, independently of declaration order, and
 // share the result between views of the same immutable array.
-func backingRoots(fn *ir.Func, roots map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.Name {
-	if len(roots) == 0 {
+// When planning last uses, track the array itself separately from
+// the snapshots it borrows. The list verifier rediscovers those arrays.
+func backingRoots(fn *ir.Func, roots, arrays map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.Name {
+	if len(roots) == 0 && arrays == nil {
 		return nil
 	}
 	// A private list can append in branches and loops. Every borrowed
@@ -78,9 +80,10 @@ func backingRoots(fn *ir.Func, roots map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.N
 		}
 		path = path[:0]
 		var set []*ir.Name
+		var array *ir.Name
 		for x != nil && x.Class == ir.PAUTO && x.Curfn == fn {
 			if known, ok := lists[x]; ok {
-				set = known
+				set, array = known, arrays[x]
 				break
 			}
 			path = append(path, x)
@@ -90,7 +93,12 @@ func backingRoots(fn *ir.Func, roots map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.N
 			if !ok || !as.Def || as.X != x {
 				break
 			}
+			if as.Y != nil && as.Y.Op() == ir.OMAKESLICE {
+				array = x
+				break
+			}
 			if call := listCall(as.Y); call != nil && len(call.Args) > 0 {
+				array = x
 				name, _ := call.Args[0].(*ir.Name)
 				if root := roots[name]; root != nil {
 					set = append(set, root)
@@ -110,6 +118,9 @@ func backingRoots(fn *ir.Func, roots map[*ir.Name]*ir.Name) map[*ir.Name][]*ir.N
 		}
 		for _, name := range path {
 			lists[name] = set
+			if arrays != nil && array != nil {
+				arrays[name] = array
+			}
 		}
 	}
 	return lists
@@ -162,6 +173,9 @@ func (c *checker) checkStringLists() {
 			}
 			if !stringList(x.Type()) {
 				return false
+			}
+			if c.listRoots == nil {
+				c.listRoots = make(map[*ir.Name]*ir.Name)
 			}
 			if x.Curfn != fn || x.IsClosureVar() || x.Addrtaken() || !listUse(x, parent, grand, c.growing) {
 				reject(x, "string list requires a read-only local or parameter")

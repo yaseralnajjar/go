@@ -28,6 +28,15 @@ func dropPointer(pos src.XPos, slot *ir.Name, guarded bool) ir.Node {
 	return typecheck.Stmt(ir.NewIfStmt(pos, live, ir.Nodes{drop}, nil))
 }
 
+func dropList(pos src.XPos, p *ir.Name) ir.Node {
+	return typecheck.Call(pos, typecheck.LookupRuntime("ownershipFreeList"), ir.Nodes{p}, false)
+}
+
+func dropString(pos src.XPos, p *ir.Name) ir.Node {
+	return typecheck.Call(pos, typecheck.LookupRuntime("ownershipFreeString"),
+		ir.Nodes{typecheck.Conv(p, types.Types[types.TSTRING])}, false)
+}
+
 func dropFixedSlice(pos src.XPos, p *ir.Name, bytes int64) ir.Node {
 	addr := typecheck.Expr(ir.NewUnaryExpr(pos, ir.OSPTR, p))
 	return typecheck.Call(pos, typecheck.LookupRuntime("ownershipFree", p.Type().Elem()), []ir.Node{addr, ir.NewUintptr(pos, bytes)}, false)
@@ -62,11 +71,11 @@ func (c *checker) cleanup(pos src.XPos, exit cleanupExit) ir.Nodes {
 			continue
 		}
 		if p.Type().IsString() {
-			list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipFreeString"), ir.Nodes{typecheck.Conv(p, types.Types[types.TSTRING])}, false))
+			list = append(list, dropString(pos, p))
 			continue
 		}
 		if c.listStorage[p] != nil {
-			list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipFreeList"), ir.Nodes{p}, false))
+			list = append(list, dropList(pos, p))
 			continue
 		}
 		if p.Type().IsMap() {
@@ -111,23 +120,24 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 	return list
 }
 
-// lastUses finds the last statement that may read each local snapshot
-// or owned reader buffer. Attribute a view or cursor use to its backing
+// lastUses finds the last statement that may read a snapshot, a list of
+// string headers or a reader buffer. Attribute a view or cursor use to its backing
 // allocation. A branch or loop counts as one statement on its normal
 // edge. Exceptional exits within it still clean up the whole frame.
-func (c *checker) lastUses(list ir.Nodes) (last map[*ir.Name]int, buffers map[int][]*ir.Name) {
-	if len(list) < 2 || len(c.strings) == 0 && len(c.buffers.owned) == 0 {
-		return nil, nil
+func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
+	if len(list) < 2 || len(c.strings) == 0 && len(c.buffers.owned) == 0 && c.listRoots == nil {
+		return nil
 	}
+	var last map[*ir.Name]int
 	var order []*ir.Name
 	for i, n := range list {
 		if as, ok := n.(*ir.AssignStmt); ok {
 			x, _ := as.X.(*ir.Name)
 			buffer := x != nil && c.buffers.owned[x] == x && x.Defn == as
-			if buffer || c.strings[x] == as && c.stringRoots[x] == x {
-				if buffer {
-					order = append(order, x)
-				}
+			_, grows := c.growing[x]
+			array := x != nil && stringList(x.Type()) && listDefinition(as, x) && (grows || c.listRoots[x] == x)
+			if buffer || array || c.strings[x] == as && c.stringRoots[x] == x {
+				order = append(order, x)
 				if last == nil {
 					last = make(map[*ir.Name]int)
 				}
@@ -142,28 +152,68 @@ func (c *checker) lastUses(list ir.Nodes) (last map[*ir.Name]int, buffers map[in
 				last[root] = i
 			}
 		}
-		ir.Visit(n, func(v ir.Node) {
+		var visit func(ir.Node) bool
+		visit = func(v ir.Node) bool {
 			if x, ok := v.(*ir.Name); ok {
+				use(x)
+				use(c.listRoots[x])
 				use(c.stringRoots[x])
 				use(c.buffers.owned[x])
 				for _, root := range c.backingRoots[x] {
 					use(root)
 				}
 			}
-		})
+			return ir.DoChildrenWithHidden(v, visit)
+		}
+		visit(n)
 	}
-	// The frame audit permits individual buffer releases, including
-	// beneath a newer allocation. Snapshots retire in stack order.
+	// Break ties in reverse acquisition order. A final statement
+	// already has ordinary scope cleanup on its fallthrough edge.
+	var drops map[int][]*ir.Name
 	for _, p := range slices.Backward(order) {
 		if at := last[p]; at+1 < len(list) {
-			if buffers == nil {
-				buffers = make(map[int][]*ir.Name)
+			if drops == nil {
+				drops = make(map[int][]*ir.Name)
 			}
-			buffers[at] = append(buffers[at], p)
+			drops[at] = append(drops[at], p)
 		}
-		delete(last, p)
 	}
-	return last, buffers
+	return drops
+}
+
+// End only a local obligation. Exits inside the statement already
+// include cleanup for the entire live frame. Later exits must retain
+// the relative order of all surviving acquisitions.
+func (c *checker) retireLocal(at ir.Node, p *ir.Name, start int) ir.Node {
+	if !p.Type().IsString() && !stringList(p.Type()) {
+		return c.retireOwner(at, p)
+	}
+	i := slices.Index(c.heap, p)
+	if i < start || c.live[p] != c.depth {
+		reject(at, "release outside its declaring scope")
+		return ir.NewBlockStmt(at.Pos(), nil)
+	}
+	var drop ir.Node
+	switch {
+	case p.Type().IsString():
+		drop = dropString(at.Pos(), p)
+	case c.listStorage[p] != nil:
+		drop = dropList(at.Pos(), p)
+	case c.growing[p] != nil:
+		drop = dropSlice(at.Pos(), c.growing[p])
+	default:
+		reject(at, "missing list storage")
+		return ir.NewBlockStmt(at.Pos(), nil)
+	}
+	if i != len(c.heap)-1 {
+		if c.earlyStrings == nil {
+			c.earlyStrings = make(map[ir.Node]*ir.Name)
+		}
+		c.earlyStrings[drop] = p
+	}
+	c.heap = slices.Delete(c.heap, i, i+1)
+	delete(c.live, p)
+	return drop
 }
 
 func (c *checker) scope(list ir.Nodes) ir.Nodes {
@@ -173,7 +223,7 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 	firstBinding := len(c.bindings)
 	var expanded ir.Nodes
 	startList := 0
-	last, buffers := c.lastUses(list)
+	last := c.lastUses(list)
 	tests := c.bindingTests(list)
 	for i := 0; i < len(list); i++ {
 		n := list[i]
@@ -244,30 +294,12 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			c.heap = append(c.heap, c.deferredDrops...)
 			c.deferredDrops = nil
 		}
-		if drops := buffers[i]; len(drops) != 0 && !c.dead {
+		if drops := last[i]; len(drops) != 0 && !c.dead {
 			expanded = append(expanded, list[startList:i+1]...)
 			for _, p := range drops {
-				expanded = append(expanded, c.retireOwner(n, p))
+				expanded = append(expanded, c.retireLocal(n, p, start))
 			}
 			startList = i + 1
-		}
-		// Exits inside this statement already include cleanup. Release
-		// on its normal edge as soon as a suffix of the drop stack is
-		// dead. Never change the order of other pending releases.
-		if last != nil && !c.dead && i+1 < len(list) {
-			end := len(c.heap)
-			for end > start {
-				if at, ok := last[c.heap[end-1]]; !ok || at > i {
-					break
-				}
-				end--
-			}
-			if end < len(c.heap) {
-				expanded = append(expanded, list[startList:i+1]...)
-				expanded = append(expanded, c.cleanup(n.Pos(), scopeExit(end))...)
-				c.heap = c.heap[:end]
-				startList = i + 1
-			}
 		}
 		if len(c.fixed) == 0 || len(c.growing) == 0 {
 			continue

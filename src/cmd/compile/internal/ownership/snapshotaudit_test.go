@@ -144,6 +144,9 @@ func TestSnapshotAudit(t *testing.T) {
 		}
 		return stmt
 	}
+	early := drop(b)
+	mismatch := drop(a)
+	drops := map[ir.Node]*ir.Name{early: b, mismatch: b}
 	for _, tc := range []struct {
 		name           string
 		body           ir.Nodes
@@ -180,6 +183,15 @@ func TestSnapshotAudit(t *testing.T) {
 		{"branch", ir.Nodes{defs[a], branch(ir.Nodes{drop(a), end}, nil), drop(a)}, false, true},
 		{"backedge", ir.Nodes{loop(defs[a], drop(a))}, false, true},
 		{"transfer middle", ir.Nodes{defs[a], defs[b], defs[c], defs[alias], save, drop(c), drop(a), ret}, true, true},
+		{"retire middle", ir.Nodes{defs[a], defs[b], defs[c], early, drop(c), drop(a)}, false, true},
+		{"retire loop", ir.Nodes{defs[a], loop(defs[b], defs[c], early, drop(c)), drop(a)}, false, true},
+		{"retire one path", ir.Nodes{defs[a], defs[b], defs[c], branch(ir.Nodes{early}, nil), drop(c), drop(a)}, false, false},
+		{"retire then read alias", ir.Nodes{defs[b], defs[alias], defs[c], early, readAlias, drop(c)}, false, false},
+		{"retire then read field", ir.Nodes{defs[a], defs[b], bind, defs[c], early, readCursor, drop(c), drop(a)}, false, false},
+		{"retire then transfer", ir.Nodes{defs[b], defs[alias], defs[c], early, save, drop(c), ret}, true, false},
+		{"retire moved", ir.Nodes{defs[b], defs[alias], defs[c], save, early, drop(c), ret}, true, false},
+		{"retire wrong name", ir.Nodes{defs[a], defs[b], mismatch, drop(b)}, false, false},
+		{"retire twice", ir.Nodes{defs[b], defs[c], early, drop(c), drop(b)}, false, false},
 		{"wrong order", ir.Nodes{defs[a], defs[b], drop(a), drop(b)}, false, false},
 		{"forgotten", ir.Nodes{defs[a], end}, false, false},
 		{"duplicate", ir.Nodes{defs[a], drop(a), drop(a)}, false, false},
@@ -202,7 +214,7 @@ func TestSnapshotAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn.Body = tc.body
-			if problem := verifySnapshots(fn, defs, tc.returns); (problem == "") != tc.valid {
+			if problem := verifySnapshots(fn, defs, drops, tc.returns); (problem == "") != tc.valid {
 				t.Errorf("valid=%v, got %q", tc.valid, problem)
 			}
 		})
@@ -297,7 +309,7 @@ func FuzzTextRecordLifetimes(f *testing.F) {
 				fn.Body = append(fn.Body, ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{roots[i-1]}))
 			}
 		}
-		if problem := verifySnapshots(fn, defs, false); (problem == "") != (live >= required) {
+		if problem := verifySnapshots(fn, defs, nil, false); (problem == "") != (live >= required) {
 			t.Fatalf("live=%d, required=%d, verification=%q", live, required, problem)
 		}
 	})

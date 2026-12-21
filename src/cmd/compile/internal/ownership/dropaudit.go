@@ -4,55 +4,71 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"math"
 
-// Each declaration has a unique position on the stack of lexical
-// obligations. Recover the links from the lowered program independently
-// of the checker's cleanup list. A loop may execute a declaration many
-// times, but all incoming paths to that point must agree on its parent.
-type dropParents map[*ir.Name]*ir.Name
+	"cmd/compile/internal/abt"
+	"cmd/compile/internal/ir"
+)
+
+// Number acquisitions as the verifier discovers them. Each declaration
+// is visited once. All incoming paths, including backedges, must agree
+// on the live set before a declaration can run again. Thus larger keys
+// always denote younger obligations on the same path.
+type dropOrder map[*ir.Name]int32
 
 type dropState struct {
-	top    *ir.Name
+	live   abt.T    // persistent, shared by predecessor and sibling states
 	moved  *ir.Name // transferred to the saved result, still live during defers
 	result *ir.Name
 }
 
-func (s dropState) contains(parent dropParents, want *ir.Name) bool {
-	for x := s.top; x != nil; x = parent[x] {
-		if x == want {
-			return true
-		}
-	}
-	return false
+func (s dropState) equal(t dropState) bool {
+	return s.moved == t.moved && s.result == t.result && s.live.Equals(&t.live)
 }
 
-func (s *dropState) push(parent dropParents, x *ir.Name) bool {
-	if _, seen := parent[x]; seen || s.moved != nil {
+func (s dropState) contains(order dropOrder, x *ir.Name) bool {
+	return x != nil && s.live.Find(order[x]) == x
+}
+
+func (s *dropState) push(order dropOrder, x *ir.Name) bool {
+	if x == nil || order[x] != 0 || s.moved != nil || len(order) == math.MaxInt32 {
 		return false
 	}
-	parent[x] = s.top
-	s.top = x
+	key := int32(len(order) + 1)
+	order[x] = key
+	s.live.Insert(key, x)
 	return true
 }
 
-func (s *dropState) skipResult(parent dropParents) {
-	if s.moved != nil && s.top == s.moved {
-		s.top = parent[s.top]
+func (s *dropState) skipResult() {
+	if _, top := s.live.Max(); s.moved != nil && top == s.moved {
+		s.live.DeleteMax()
 	}
 }
 
-func (s *dropState) pop(parent dropParents, x *ir.Name) bool {
-	s.skipResult(parent)
-	if x == nil || x != s.top || x == s.moved {
+func (s *dropState) pop(x *ir.Name) bool {
+	s.skipResult()
+	_, top := s.live.Max()
+	if x == nil || x != top || x == s.moved {
 		return false
 	}
-	s.top = parent[x]
+	s.live.DeleteMax()
 	return true
 }
 
-func (s *dropState) finish(parent dropParents) {
-	s.skipResult(parent)
+// Only an explicitly scheduled last use can retire an older owner.
+// The order identifies the allocation independently of that schedule.
+// Every subsequent access or transfer must still find a live owner.
+func (s *dropState) release(order dropOrder, x, early *ir.Name) bool {
+	if early == nil {
+		return s.pop(x)
+	}
+	return s.moved == nil && early == x && s.live.Delete(order[x]) == x
+}
+
+func (s *dropState) finish() {
+	s.skipResult()
 	s.result, s.moved = nil, nil
 }
 
@@ -93,17 +109,17 @@ func (slots reservations) verify(body ir.Nodes) string {
 	if !g.valid {
 		return "unknown control flow"
 	}
-	parent := make(dropParents)
-	return verifyObligations(f, entry, "outstanding reservation at exit", func(p *flowPoint, s *dropState) string {
+	order := make(dropOrder)
+	return verifyObligationsFunc(f, entry, "outstanding reservation at exit", dropState.equal, func(p *flowPoint, s *dropState) string {
 		stmt := f.stmt[p]
 		if as, ok := stmt.(*ir.AssignStmt); ok {
 			x, _ := as.X.(*ir.Name)
-			if slots[x] == as && (as.Y != nil || !s.push(parent, x)) {
+			if slots[x] == as && (as.Y != nil || !s.push(order, x)) {
 				return "invalid slot declaration"
 			}
 		}
 		for _, use := range p.uses {
-			if !s.contains(parent, use.root) {
+			if !s.contains(order, use.root) {
 				return "use outside reserved slot lifetime"
 			}
 		}
@@ -112,7 +128,7 @@ func (slots reservations) verify(body ir.Nodes) string {
 		}
 		switch n := stmt.(type) {
 		case *ir.IfStmt:
-			if f.atomic[n] && !s.pop(parent, n.Cond.(*ir.BinaryExpr).X.(*ir.Name)) {
+			if f.atomic[n] && !s.pop(n.Cond.(*ir.BinaryExpr).X.(*ir.Name)) {
 				return "wrong slot release"
 			}
 		case *ir.CallExpr:
@@ -129,7 +145,7 @@ func (slots reservations) verify(body ir.Nodes) string {
 					v = source
 				}
 				if x, ok := v.(*ir.Name); ok && slots[x] != nil {
-					if s.result != nil || !s.contains(parent, x) {
+					if s.result != nil || !s.contains(order, x) {
 						return "invalid slot transfer"
 					}
 					s.moved, s.result = x, dst
@@ -139,7 +155,7 @@ func (slots reservations) verify(body ir.Nodes) string {
 			if s.result != nil && (len(n.Results) != 1 || n.Results[0] != s.result) {
 				return "wrong owner result"
 			}
-			s.finish(parent)
+			s.finish()
 		}
 		return ""
 	})

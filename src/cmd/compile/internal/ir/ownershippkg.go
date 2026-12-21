@@ -89,6 +89,10 @@ type PackageOwnership struct {
 	// Only verified concatenations may allocate an owned result.
 	OwnershipConcats map[*AddStringExpr]int
 
+	// OwnershipStringDrops records out-of-order snapshot releases
+	// for the post-escape audit of mixed allocation frames.
+	OwnershipStringDrops map[*Func]map[Node]*Name
+
 	// OwnershipFrameCalls identifies source acquisitions to recheck after escape analysis.
 	OwnershipFrameCalls map[*Func]map[*CallExpr]OwnershipFrameCall
 

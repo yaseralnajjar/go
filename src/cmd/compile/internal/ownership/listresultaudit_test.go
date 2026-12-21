@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"slices"
 	"testing"
 
 	"cmd/compile/internal/ir"
@@ -26,7 +27,8 @@ func FuzzListResultAudit(f *testing.F) {
 	alloc := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipMakeSlice"), sig)
 	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFreeList"), sig)
 	defs := make(map[*ir.Name]*ir.AssignStmt)
-	var ops [2][10]ir.Node
+	early := make(map[ir.Node]*ir.Name)
+	var ops [2][11]ir.Node
 	for i, name := range []string{"a", "b"} {
 		local := func(name string) *ir.Name {
 			x := ir.NewNameAt(pos, pkg.Lookup(name), list)
@@ -49,10 +51,12 @@ func FuzzListResultAudit(f *testing.F) {
 		drop := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{x})
 		optional := func(stmt ir.Node) ir.Node { return ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{stmt}, nil) }
 		replace := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{x, ir.BlankNode}, ir.Nodes{ir.NewNilExpr(pos, list), ir.NewInt(pos, 0)})
-		ops[i] = [10]ir.Node{
+		retire := ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{x})
+		early[retire] = x
+		ops[i] = [11]ir.Node{
 			ir.NewBlockStmt(pos, ir.Nodes{as, view}), read, alias, drop, optional(alias), optional(drop),
 			replace, optional(ir.NewAssignStmt(pos, y, ir.NewNilExpr(pos, list))),
-			as, ir.NewBlockStmt(pos, ir.Nodes{as, optional(view)}),
+			as, ir.NewBlockStmt(pos, ir.Nodes{as, optional(view)}), retire,
 		}
 	}
 	f.Add([]byte{0, 1, 4, 9, 6})
@@ -64,6 +68,9 @@ func FuzzListResultAudit(f *testing.F) {
 	f.Add([]byte{16, 4, 6})
 	f.Add([]byte{18, 8, 6})
 	f.Add([]byte{18, 2, 6})
+	f.Add([]byte{0, 1, 20, 5, 7})
+	f.Add([]byte{0, 1, 20, 4, 7})
+	f.Add([]byte{0, 1, 20, 6, 7})
 	f.Fuzz(func(t *testing.T, program []byte) {
 		fn.Body = nil
 		var live, seen, bound [2]bool
@@ -89,12 +96,20 @@ func FuzzListResultAudit(f *testing.F) {
 				}
 				stack = stack[:len(stack)-1]
 				live[i] = false
+			case 10:
+				j := slices.Index(stack, i)
+				if j < 0 {
+					ok = false
+					break
+				}
+				stack = slices.Delete(stack, j, j+1)
+				live[i] = false
 			case 5, 6, 7:
 				ok = false
 			}
 		}
 		ok = ok && len(stack) == 0
-		if reason := verifyListResults(fn, defs); (reason == "") != ok {
+		if reason := verifyListResults(fn, defs, early); (reason == "") != ok {
 			t.Fatalf("program %v: valid=%v, diagnostic %q", program, ok, reason)
 		}
 	})

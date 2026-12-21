@@ -428,9 +428,9 @@ func TestBulkReleasePaths(t *testing.T) {
 		name, decl, source, events string
 		sizes                      []int
 	}{
-		{"string first", "s:=x+x; a:=buf()", "s", "1 2 -2 -1 write", []int{16386, 8193}},
+		{"string first", "s:=x+x; a:=buf()", "s", "1 2 -1 -2 write", []int{16386, 8193}},
 		{"slice first", "a:=buf();s:=x+x", "s", "1 2 -2 -1 write", []int{8193, 16386}},
-		{"converted source", "s:=x+x; a:=buf()", "[]byte(s)", "1 2 -2 -1 write", []int{16386, 8193}},
+		{"converted source", "s:=x+x; a:=buf()", "[]byte(s)", "1 2 -1 -2 write", []int{16386, 8193}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
