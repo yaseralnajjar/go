@@ -320,6 +320,15 @@ func takeFrameGuards(n ir.Node) ir.Nodes {
 }
 
 func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
+	c.enterLoop(n, root)
+	if loop, ok := n.(*ir.ForStmt); ok {
+		// The condition can fail on a later trip with empty slots.
+		c.loopLengths(loop)
+		c.guardLoop(loop)
+		if loop.Cond != nil {
+			c.value(loop.Cond)
+		}
+	}
 	entry := c.ownerState.clone()
 	c.loops = append(c.loops, loopScope{depth: c.depth, firstOwner: len(c.heap), defers: defers, rangeRoot: root})
 	switch n := n.(type) {
@@ -826,11 +835,6 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 	case *ir.SwitchStmt:
 		c.switchStmt(n)
 	case *ir.ForStmt:
-		c.loopLengths(n)
-		c.guardLoop(n)
-		if n.Cond != nil {
-			c.value(n.Cond)
-		}
 		c.loop(n, nil, nil)
 	case *ir.RangeStmt:
 		if c.shared[n.X] {

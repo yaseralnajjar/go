@@ -467,6 +467,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 			}
 		}
+		c.optionalInputs = c.loopInputs()
 		c.checkStringLists()
 		c.recordLoans()
 		c.strings = c.localStrings()
@@ -784,6 +785,7 @@ type checker struct {
 	loops           []loopScope
 	switchScope     *switchScope
 	guarded         map[*ir.Name]bool // cleanup slots that may be empty
+	optionalInputs  map[ir.Node][]*ir.Name
 	reservations    reservations
 	slotDepth       map[*ir.Name]int // declaration depth of reusable cleanup slots
 	nullable        ir.NameSet

@@ -150,7 +150,7 @@ func TestReplacementRejections(t *testing.T) {
 		{"interrupted moved input", "p,q:=cell(1),cell(2);r:=p;n,i:=0,0;p,n,q=q,42/i,p;_=n+*r", "live heap owner"},
 		{"interrupted live loan", "p,q:=cell(1),cell(2);r:=p;n,i:=0,0;p,n,q=q,42/i,p;_=n+*r+*p", "borrow"},
 		{"duplicate source", "p,q:=cell(1),cell(2); p,q=q,q; _=*p", "same owner twice"},
-		{"defer then transfer in loop", "p,q:=cell(1),cell(2);defer use(p);for range 2{p=cell(2);q=p};use(q)", "loop backedge"},
+		{"read before transfer in loop", "p,q:=cell(1),cell(2);defer use(p);for range 2{p=cell(*p);q=p};use(q)", "loop backedge"},
 		{"conditional defer and transfer", "p,q:=cell(1),cell(2);if *p==1{defer use(p);q=p};use(q)", "borrowed by defer"},
 		{"new defer after replacement", "p,q:=cell(1),cell(2);defer use(p);if *p==1{p=cell(2);defer use(p);q=p};use(q)", "borrowed by defer"},
 		{"pinned swap", "p,q:=cell(1),cell(2);defer use(p);p,q=q,p;use(q)", "borrowed by defer"},

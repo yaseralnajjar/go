@@ -56,9 +56,10 @@ type flowGraph struct {
 // A forward check needs the statement at each point and its successors.
 // Keep these out of the points used only for backward liveness.
 type forwardFlow struct {
-	presence     *presenceFlow    // optional, for nullable operands
-	indices      *indexFlow       // optional, for array bounds at evaluation points
-	atomic       map[ir.Node]bool // independently verified, indivisible statement sequences
+	headers      map[*flowPoint]ir.Node // loop entries before the condition or range step
+	presence     *presenceFlow          // optional, for nullable operands
+	indices      *indexFlow             // optional, for array bounds at evaluation points
+	atomic       map[ir.Node]bool       // independently verified, indivisible statement sequences
 	stmt         map[*flowPoint]ir.Node
 	next         map[*flowPoint][]*flowPoint
 	predicate    map[*flowPoint]ir.Node // actual operand controlling the outgoing edges
@@ -711,6 +712,9 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 	case *ir.ForStmt:
 		// Backedges must enter before the first operand's initializers.
 		head := new(flowPoint)
+		if g.forward != nil && g.forward.headers != nil {
+			g.forward.headers[head] = n
+		}
 		post := head
 		if n.Post != nil {
 			post = g.stmt(n.Post, head, targets)
@@ -734,6 +738,9 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		}
 		g.edge(p, next)
 		head := g.evaluation(p)
+		if g.forward != nil && g.forward.headers != nil {
+			g.forward.headers[head] = n
+		}
 		step := p
 		if g.forward != nil && g.forward.indices != nil {
 			// Only a successful step writes the range variables. The
@@ -841,6 +848,16 @@ func (g *flowGraph) liveOut(x *ir.Name, visit func(*flowPoint)) {
 	for _, p := range g.uses[x] {
 		work = append(work, p.pred...)
 	}
+	walkLive(x, work, func(p *flowPoint) bool {
+		visit(p)
+		return true
+	})
+}
+
+// walkLive consumes a work list, visiting each point and its predecessors
+// up to a definition or a caller-supplied boundary. Include the use itself
+// for live-in queries, and only its predecessors for live-out queries.
+func walkLive(x *ir.Name, work []*flowPoint, follow func(*flowPoint) bool) {
 	for len(work) > 0 {
 		p := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -848,8 +865,7 @@ func (g *flowGraph) liveOut(x *ir.Name, visit func(*flowPoint)) {
 			continue
 		}
 		p.seen = x
-		visit(p)
-		if p.def != x {
+		if follow(p) && p.def != x {
 			work = append(work, p.pred...)
 		}
 	}

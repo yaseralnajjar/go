@@ -268,6 +268,14 @@ func TestDeferredOwnerJoins(t *testing.T) {
 			q:=cell(4)
 			q=p
 			*q+=20`, "run(0);run(1)", []uint64{11, 23, 4, 11, 22, 4}},
+		{"transfer after first store", `
+			p,q:=cell(1),cell(2)
+			defer bump(p)
+			for i:=range n {
+				p=cell(3+i)
+				q=p
+			}
+			*q+=20`, "run(0);run(2)", []uint64{11, 22, 11, 2, 3, 24}},
 		{"loop generations", `
 			p:=cell(1)
 			defer bump(p)

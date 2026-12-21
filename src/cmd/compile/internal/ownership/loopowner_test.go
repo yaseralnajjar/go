@@ -87,6 +87,12 @@ func TestCarriedOwnerReject(t *testing.T) {
 		{"conditional move", "for i:=range 3{if i==0{q:=p;c:=make(chan *int,1);c<-q};_=*p;p=makeCell(i)}"},
 		{"restore reads empty", "for range 2 {q:=p;p=makeCell(*p);_=*q}"},
 		{"stale alias", "a:=p;for range 2{q:=p;p=makeCell(*q)};_=*a"},
+		{"range destination", "q:=makeCell(2);for *p=range 3{p=makeCell(1);q=p};read(q)"},
+		{"condition input", "q:=makeCell(2);for i:=0;i<3&&*p>0;i++{p=makeCell(1);q=p};read(q)"},
+		{"bypass store", "q:=makeCell(2);for i:=range 3{if i>0{read(p);continue};p=makeCell(1);q=p};read(q)"},
+		{"zero trip exit", "q:=makeCell(2);for i:=range 3{p=makeCell(i);q=p};read(p);read(q)"},
+		{"labeled exit", "q:=makeCell(2);L:for{for i:=range 2{if i>0{break L};p=makeCell(1);q=p}};read(p);read(q)"},
+		{"parallel input", "q:=makeCell(2);for range 3{p,q=makeCell(1),makeCell(*p);q=p};read(q)"},
 		{"pending defer", "defer read(p);for range 2{q:=p;p=makeCell(*q)}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
