@@ -7,6 +7,7 @@ package ownership_test
 import (
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,8 @@ func TestSliceSelect(t *testing.T) {
 		{"first", values + send, `p:=<-a;n:=<-ack;println(len(p),n)`, "8000 9000\n", 2},
 		{"last", values + send, `q:=<-b;n:=<-ack;println(len(q),n)`, "9000 8000\n", 2},
 		{"both", values + send, `n:=0;select{case p:=<-a:n=len(p);case q,ok:=<-b:if ok{n=len(q)}};other:=<-ack;println(n+other)`, "17000\n", 2},
+		{"highest bit", values + "select{" + strings.Repeat("case a<-x:", 63) + "case b<-x:};ack<-len(y)", `p:=<-b;n:=<-ack;println(len(p),n)`, "8000 9000\n", 64},
+		{"all withdrawn", values + "select{" + strings.Repeat("case a<-x:case b<-y:", 32) + "}", `println("done")`, "done\n", 64},
 		{"duplicate", values + `select{case a<-x:ack<-len(y);case a<-y:ack<-len(x)}`, `p:=<-a;n:=<-ack;println(len(p)+n)`, "17000\n", 2},
 		{"same owner", values + `select{case a<-x:case b<-x:};ack<-len(y)`, `p:=<-a;n:=<-ack;println(len(p),n)`, "8000 9000\n", 2},
 		{"word", values + `select{case a<-x:case b<-y:case <-ack:ack<-len(x)+len(y)}`, `ack<-1;n:=<-ack;println(n)`, "17000\n", 2},

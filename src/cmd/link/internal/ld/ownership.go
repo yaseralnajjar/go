@@ -326,8 +326,8 @@ func (ctxt *Link) checkOwnershipText() {
 		// ChannelAt and FindChannel may inline. A caller holding a
 		// validated handle needs no direct access to the table.
 		clearOffers := ldr.Lookup("runtime.(*ownershipSelection).clearOffers", sym.SymVerABIInternal)
-		callers[clearOffers] = []loader.Sym{await}
-		callers[channelAt] = []loader.Sym{shared, releaseChannels, closeChan, core, ptrCore, waitMatch, waitCancel, await, selectPeer, indexSelect, clearOffers}
+		callers[clearOffers] = []loader.Sym{await, selectPeer}
+		callers[channelAt] = []loader.Sym{shared, releaseChannels, closeChan, core, ptrCore, waitMatch, waitCancel, await, selectPeer, indexSelect}
 		callers[bufferSlot] = []loader.Sym{lookup("BufferRelease"), waitMatch, transfer}
 		callers[waitMatch], callers[waitCancel] = []loader.Sym{core, ptrCore, closeChan}, []loader.Sym{schedule}
 		callers[waitPut], callers[waitTake], callers[waitRemove] = []loader.Sym{waitMatch}, []loader.Sym{waitMatch}, []loader.Sym{waitCancel}

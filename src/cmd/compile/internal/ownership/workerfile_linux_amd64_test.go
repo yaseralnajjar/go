@@ -5,9 +5,11 @@
 package ownership_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"internal/testenv"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -153,5 +155,92 @@ func main(){
 		} else if err != nil || string(out) != "32\n" {
 			t.Fatalf("worker: %v %q", err, out)
 		}
+	}
+}
+
+// Withhold input until the entire group has begun each round. A single
+// spare cannot service the next burst without creating new threads.
+func TestWorkerFileBursts(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func reader(start,ready,done chan int){
+ p:=make([]byte,1)
+ for range 6{
+  <-start
+  ready<-1
+  n,e:=syscall.Read(syscall.Stdin,p)
+  if e!=nil||n!=1{return}
+  done<-int(p[0])
+ }
+}
+func main(){
+ start:=make(chan int)
+ ready:=make(chan int,3)
+ done:=make(chan int)
+ for range 3{go reader(start,ready,done)}
+ total:=0
+ for range 6{
+  for range 3{start<-1}
+  for range 3{<-ready}
+  println("ready")
+  for range 3{n:=<-done;total+=n}
+ }
+ println(total)
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		trace := filepath.Join(dir, "trace")
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		cmd := testenv.CommandContext(t, ctx, "strace", "-qq", "-e", "trace=clone,mmap,munmap", "-o", trace, filepath.Join(dir, "app"))
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, err := cmd.StderrPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		stop := context.AfterFunc(ctx, func() { in.Close(); log.Close() })
+		defer stop()
+		r := bufio.NewReader(log)
+		for i := range 6 {
+			line, err := r.ReadString('\n')
+			if err != nil || line != "ready\n" {
+				t.Fatalf("round %d: %q, %v", i, line, err)
+			}
+			if _, err := io.WriteString(in, "123"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		in.Close()
+		tail, readErr := io.ReadAll(r)
+		if err := cmd.Wait(); err != nil || readErr != nil || string(tail) != "900\n" {
+			t.Fatalf("%v: %v, %v, %q", flags, err, readErr, tail)
+		}
+		data, err := os.ReadFile(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mappings strings.Builder
+		starts := 0
+		for line := range strings.Lines(string(data)) {
+			if strings.HasPrefix(line, "clone(") {
+				starts++
+			} else {
+				mappings.WriteString(line)
+			}
+		}
+		if starts != 3 {
+			t.Fatalf("%v: started %d helpers for three concurrent readers", flags, starts)
+		}
+		parseWorkerMappings(t, mappings.String())
 	}
 }

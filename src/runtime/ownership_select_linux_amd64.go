@@ -28,11 +28,12 @@ type ownershipSelection struct {
 	values     [ownershipabi.MaxSelectCases]uint64
 	// Offers borrow from suspended frames. Exactly one can move,
 	// and only after the scheduler removes the entire selection.
-	offers  [ownershipabi.MaxSelectCases]*notInHeap
-	offered uint64
-	winner  int
-	queued  bool
-	sending bool
+	offers   [ownershipabi.MaxSelectCases]*notInHeap
+	offered  uint64 // borrowed pointer slots, withdrawn at claim
+	messages uint64 // owned descriptors, retired by the waiting G
+	winner   int
+	queued   bool
+	sending  bool
 }
 
 // An intrusive FIFO contains only parked selectors. ID zero is the
@@ -156,7 +157,11 @@ func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value ui
 	if sending {
 		if payload != nil {
 			s.offers[index&ownershipCaseMask] = payload
-			s.offered |= bit
+			if slot.state.elemBytes >= ownershipabi.SliceMessage {
+				s.messages |= bit
+			} else {
+				s.offered |= bit
+			}
 		} else {
 			s.values[index&ownershipCaseMask] = value
 		}
@@ -182,16 +187,21 @@ func ownershipAwait() (int, bool) {
 	ownershipSelectPut(id, s)
 	own.state = ownershipSelecting
 	ownershipPark(_Grunnable)
-	if own.state == ownershipCancelled && s.queued {
+	withdraw := own.state == ownershipCancelled && s.queued
+	if withdraw {
 		ownershipUnselect(id, s)
 		s.clearOffers()
-		return 0, true
 	}
-	// The peer has removed the winner from the offer list. Retire
-	// the losing descriptors here on the resumed goroutine's stack.
-	s.clearOffers()
+	// Only the waiting G may free descriptors. A match removed
+	// the winner before the receiver could consume its array.
+	for s.messages != 0 {
+		i := uint(sys.TrailingZeros64(s.messages)) & ownershipCaseMask
+		ownershipFree(unsafe.Pointer(s.offers[i]), unsafe.Sizeof(ownershipSliceMessage{}))
+		s.offers[i] = nil
+		s.messages &= s.messages - 1
+	}
 	if own.state == ownershipCancelled {
-		if ownershipChannelAt(own.channel).state.elemBytes == 0 {
+		if withdraw || ownershipChannelAt(own.channel).state.elemBytes == 0 {
 			return 0, true
 		}
 		// A match has already transferred ownership. Run only the
@@ -214,10 +224,6 @@ func ownershipAwait() (int, bool) {
 func (s *ownershipSelection) clearOffers() {
 	for s.offered != 0 {
 		i := uint(sys.TrailingZeros64(s.offered)) & ownershipCaseMask
-		if ownershipChannelAt(s.channels[i]).state.elemBytes >= ownershipabi.SliceMessage {
-			// A losing offer never owned the array.
-			ownershipFree(unsafe.Pointer(s.offers[i]), unsafe.Sizeof(ownershipSliceMessage{}))
-		}
 		s.offers[i] = nil
 		s.offered &= s.offered - 1
 	}
@@ -273,7 +279,7 @@ func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox
 				if ownershipChannelAt(channel).state.elemBytes != 0 {
 					peer.payload = s.offers[winner]
 					s.offers[winner] = nil
-					s.offered &^= 1 << winner
+					s.messages &^= 1 << winner
 					if peer.payload == nil {
 						ownershipFatal()
 					}
@@ -281,6 +287,9 @@ func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox
 					peer.word = s.values[winner]
 				}
 			}
+			// No dangling pointer offers may remain after a peer
+			// takes ownership, including duplicates of the winner.
+			s.clearOffers()
 		}
 		return peer, waiter
 	}

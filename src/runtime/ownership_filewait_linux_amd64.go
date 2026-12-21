@@ -14,10 +14,11 @@ import (
 // A blocking descriptor must never occupy the last M that can run
 // another goroutine. Main can borrow a compute slot. Worker calls use
 // independent Ms since any number of them may be waiting for a writer
-// that has yet to run. Keep one idle M across sequential calls.
+// that has yet to run. Only the scheduler touches idle. Cache up to the
+// compute helper count across bursts, without limiting concurrent calls.
 type ownershipFilePool struct {
 	active uint64
-	spare  *ownershipThread
+	idle   [ownershipHelpers]*ownershipThread
 }
 
 //go:nosplit
@@ -28,11 +29,15 @@ func ownershipStartFile(w *ownershipWorker) {
 	if w.file != nil || w.goid == 0 || w.goid > ownershipHandoff.requested || w.box.state != ownershipIdle || w.box.payload != nil {
 		ownershipFatal()
 	}
-	t := p.spare
+	var t *ownershipThread
+	for i := range p.idle {
+		if p.idle[i] != nil {
+			t, p.idle[i] = p.idle[i], nil
+			break
+		}
+	}
 	if t == nil {
 		t = (*ownershipThread)(ownershipMap(unsafe.Sizeof(*t)))
-	} else {
-		p.spare = nil
 	}
 	w.file = t
 	w.box.state = ownershipInFile
@@ -103,9 +108,13 @@ func ownershipCollectFiles(id uint32) bool {
 		id = t.next
 		w.file, t.file = nil, 0
 		p.active--
-		if p.spare == nil {
-			p.spare = t
-		} else {
+		for i := range p.idle {
+			if p.idle[i] == nil {
+				p.idle[i], t = t, nil
+				break
+			}
+		}
+		if t != nil {
 			ownershipReleaseFile(t)
 		}
 		ownershipPublish(&w.g)

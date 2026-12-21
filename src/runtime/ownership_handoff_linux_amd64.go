@@ -876,7 +876,7 @@ func ownershipSchedule() {
 				ownershipFatal()
 			}
 			if sel := worker.selection; sel != nil {
-				if sel.queued || sel.offered != 0 || sel.send|sel.recv != 0 || sel.links != (ownershipSelectorQueue{}) {
+				if sel.queued || sel.offered|sel.messages != 0 || sel.send|sel.recv != 0 || sel.links != (ownershipSelectorQueue{}) {
 					ownershipFatal()
 				}
 				worker.selection = nil
@@ -945,9 +945,11 @@ func ownershipSchedule() {
 	}
 
 	ownershipStopThreads()
-	if t := h.files.spare; t != nil {
-		h.files.spare = nil
-		ownershipReleaseFile(t)
+	for i := range h.files.idle {
+		if t := h.files.idle[i]; t != nil {
+			h.files.idle[i] = nil
+			ownershipReleaseFile(t)
+		}
 	}
 
 	// Discard the timer heap before resuming the cancelled frames.

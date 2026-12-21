@@ -137,6 +137,11 @@ func workerMappingEvents(t *testing.T, trace string, payloadSizes ...int) []stri
 	if err != nil {
 		t.Fatal(err)
 	}
+	return parseWorkerMappings(t, string(data), payloadSizes...)
+}
+
+func parseWorkerMappings(t *testing.T, data string, payloadSizes ...int) []string {
+	t.Helper()
 	mapping := regexp.MustCompile(`^mmap\(NULL, ([1-9][0-9]*),.* = (0x[0-9a-f]+)$`)
 	release := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), ([1-9][0-9]*)\)\s+= 0$`)
 	type region struct {
@@ -146,7 +151,7 @@ func workerMappingEvents(t *testing.T, trace string, payloadSizes ...int) []stri
 	live := map[string]region{}
 	var events []string
 	var payloads, stacks int
-	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(data), "\n") {
 		switch {
 		case strings.HasPrefix(line, "mmap"):
 			m := mapping.FindStringSubmatch(line)
