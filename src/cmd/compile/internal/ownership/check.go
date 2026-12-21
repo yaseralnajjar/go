@@ -96,6 +96,24 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() != 0 {
 		return
 	}
+	// Expose error destinations before inferring the calling convention.
+	// Keep the same slice origins and retirements for sibling fields
+	// when the remaining records are split after factory lowering.
+	promoted := make(promotedSlices)
+	ownerSlots := make(map[*ir.Func]*ownerSlotPlan)
+	errorFields := make(errorRecordTypes)
+	for _, fn := range pkg.Funcs {
+		if roots := errorFields.selectRoots(fn); len(roots) != 0 {
+			plan := new(ownerSlotPlan)
+			ir.WithFunc(fn, func() { roots.lowerLocalRecords(fn, promoted, plan) })
+			if plan.drops != nil {
+				ownerSlots[fn] = plan
+			}
+		}
+	}
+	if base.Errors() != 0 {
+		return
+	}
 	// Resolve interfaces with error results before inferring the error
 	// convention. Include synthesized dispatchers in the same proof.
 	traps := make(map[*ir.Func]ir.Node)
@@ -149,7 +167,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		return
 	}
 	before := base.Errors()
-	promoted := make(promotedSlices)
 	lowerRecordFields(pkg)
 	if base.Errors() != before {
 		return
@@ -183,7 +200,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	// Enroll synthesized dispatchers before collecting the checked call graph.
 	reductions := recursionIndex{funcs: pkg.Funcs}
 	var factoryCalls []*ir.CallExpr
-	ownerSlots := make(map[*ir.Func]*ownerSlotPlan)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
 			if isClone(fn) {
@@ -194,11 +210,14 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			lowerChains(fn)
 			lowerReceiveValues(fn)
 			lowerPointerBatches(fn)
-			var plan ownerSlotPlan
-			factoryCalls = append(factoryCalls, lowerInitializers(fn, captures, &plan)...)
+			plan := ownerSlots[fn]
+			if plan == nil {
+				plan = new(ownerSlotPlan)
+			}
+			factoryCalls = append(factoryCalls, lowerInitializers(fn, captures, plan)...)
 			lowerLocalClones(fn, privateCaps)
 			lowerReduction(&reductions, fn)
-			lowerLocalRecords(fn, promoted, &plan)
+			recordSelection(nil).lowerLocalRecords(fn, promoted, plan)
 			// Splitting a record can expose a header copied into a
 			// field. Check those aliases before allocation lowering
 			// adds its own capacity queries for cleanup.
@@ -213,12 +232,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			foldMapAliases(fn)
 			lowerMapLiterals(fn)
 			guarded := plan.guards.collect(fn)
-			lowerOwnerMaps(fn, &plan)
+			lowerOwnerMaps(fn, plan)
 			if guarded {
 				foldEntryKeys(fn)
 			}
 			if plan.entries != nil || plan.drops != nil || plan.pending != nil || plan.guards != nil {
-				ownerSlots[fn] = &plan
+				ownerSlots[fn] = plan
 			}
 			lowerLocalInterfaces(fn, traps, false)
 		})

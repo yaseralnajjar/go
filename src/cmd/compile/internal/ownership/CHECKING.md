@@ -2155,6 +2155,8 @@ func read(b byte) (int, error) {
 
 After `n, err := read(b)`, callers can test `err != nil` and read `err.Error()` along the non-nil edge. The [guard check](errorguard.go) also follows short-circuit expressions and the surviving path after a return, break or continue. A second `n, err = read(c)` needs its own check. A write anywhere inside a loop can invalidate an outer proof on the next iteration. The [tests](errorflow_test.go) cover reused bindings and guards, shadowing, discarded results and forwarding across three packages.
 
+The [record splitter](aggregate.go) gives each direct field and constant array index its own binding before error inference. For example, after `r.n, r.err = read(b)`, a check on `r.err` permits a call to `r.err.Error()`. A write to a sibling leaves the proof intact. A new assignment to `r.err` invalidates it. Replacing the whole record creates fresh bindings and [retires displaced owners](errorflow_linux_amd64_test.go). This requires a local record with no observable identity. The proof does not cover dynamic indices, captured records or fields accessed through an arbitrary receiver.
+
 [Named results](erroroutput.go) start at zero. An interrupted assignment leaves the last complete pair available to the recovering frame. An explicit discard still executes the call and its argument effects once. The representation excludes dynamic error payloads, address-taking, aliases that expose identity, closure capture, indirect calls and unchecked access to the message.
 
 ## Package errors and I/O methods

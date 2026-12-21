@@ -263,3 +263,67 @@ func main(){
 		})
 	}
 }
+
+const errorRecord = readWithError + `
+type result struct { n int; err error }
+`
+
+func TestErrorRecord(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"nested tuple", `var r struct{ rows [3]result }
+r.rows[2].n,r.rows[2].err=read(-1)
+if r.rows[2].err==nil{return}
+r.rows[0].n,r.rows[0].err=read(3)
+if r.rows[0].err!=nil||r.rows[0].n!=3||r.rows[2].n!=2||r.rows[2].err.Error()!="negative"{return}`},
+		{"loop zero", `for i:=range 3 {
+ var r result
+ if r.err!=nil{return}
+ r.n,r.err=read(-i)
+ if r.err==nil{return}
+ if i==0&&r.err.Error()!=""{return}
+}`},
+		{"array", `var a [9]error
+a[7]=validate(-1)
+if a[7]==nil{return}
+a[3]=nil
+if a[7].Error()!="invalid"||a[3]!=nil{return}`},
+		{"heap", `r:=new(result)
+r.n,r.err=read(0)
+if r.err==nil||r.err.Error()!=""||r.n!=1{return}`},
+		{"owners", `type state struct{r result; p *int; b []byte}
+s:=state{r:result{n:3,err:errors.New("before")},p:new(int),b:make([]byte,4)}
+if s.r.err==nil||s.r.err.Error()!="before"{return}
+*s.p=s.r.n
+s.b[0]=9
+s.r.n,s.r.err=read(-1)
+if s.r.err==nil||s.r.err.Error()!="negative"||*s.p!=3||s.b[0]!=9{return}`},
+		{"move", `var r result
+r.n,r.err=read(-1)
+s:=r
+if s.err==nil||s.err.Error()!="negative"||s.n!=2{return}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", errorRecord+"func main(){"+tc.body+`
+println("pass")}`)
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestErrorRecordReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"other element", `if a[0].err!=nil{println(a[1].err.Error())}`},
+		{"tuple kill", `if a[0].err!=nil{a[0].n,a[0].err=read(1);println(a[0].err.Error())}`},
+		{"loop kill", `if a[0].err!=nil{for range 2{println(a[0].err.Error());a[0].err=nil}}`},
+		{"address", `p:=&a[0].err;if a[0].err!=nil{*p=nil;println(a[0].err.Error())}`},
+		{"index", `i:=calls%2;if a[0].err!=nil{a[i].err=nil;println(a[0].err.Error())}`},
+		{"capture", `f:=func(){a[0].err=nil};if a[0].err!=nil{f();println(a[0].err.Error())}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", errorRecord+"func main(){var a [2]result;a[0].n,a[0].err=read(-1);"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

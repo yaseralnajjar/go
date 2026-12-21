@@ -18,6 +18,14 @@ func parallelRecordStore(as *ir.AssignListStmt) bool {
 	return as.Op() == ir.OAS2 && !as.Def && len(as.Init()) == 0 && len(as.Lhs) > 1 && len(as.Lhs) == len(as.Rhs)
 }
 
+// A parallel record transfer must belong entirely to the current
+// forest. Do not stage unrelated literals while splitting another
+// group of roots in the same block.
+func (records localRecords) destination(x ir.Node) bool {
+	p := records.place(x)
+	return p.parent != nil || records[p.root] != nil
+}
+
 // stageRecords evaluates literals in order, each in a separate tree.
 // The new leaves enter the usual cleanup scope. If a later initializer
 // panics, no destination has changed yet.

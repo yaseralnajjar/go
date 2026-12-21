@@ -63,7 +63,7 @@ func recordType(t *types.Type) bool {
 			return false
 		}
 	}
-	return t.IsStruct() || t.IsPtr()
+	return t.IsStruct() || t.IsPtr() || t == types.ErrorType
 }
 
 func recordShape(t *types.Type) bool {
@@ -116,6 +116,18 @@ func recordAllocation(fn *ir.Func, x ir.Node) bool {
 }
 
 type localRecords map[*ir.Name]*localRecord
+
+// Materialize nil at the record's birth, even for a first use in a
+// nested block. The initializer of an error field is a write to this
+// binding, just like every later update to its message and tag.
+func (r *localRecord) nilField(fn *ir.Func, key recordKey, t *types.Type, promoted promotedSlices) *ir.Name {
+	pos := r.birth.Pos()
+	zero := ir.NewAssignStmt(pos, nil, ir.NewNilExpr(pos, t))
+	x := promoted.bind(fn, zero, t)
+	r.fields[key] = x
+	r.birth.List.Append(typecheck.Stmt(zero))
+	return x
+}
 
 func (records localRecords) receiver(x ir.Node) *localRecord {
 	if len(x.Init()) != 0 {
@@ -187,9 +199,13 @@ func recordDecl(as *ir.AssignStmt, x *ir.Name) bool {
 	return ok && d.X == x && len(d.Init()) == 0
 }
 
-func recordDefinition(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
+// A selection restricts splitting to roots needed by an earlier pass.
+// A nil selection admits all remaining roots.
+type recordSelection map[*ir.Name]bool
+
+func (sel recordSelection) definition(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
 	x := recordLocal(fn, as)
-	if x == nil {
+	if x == nil || sel != nil && !sel[x] {
 		return nil
 	}
 	if as.Def && x.Defn == as && recordAllocation(fn, as.Y) {
@@ -361,7 +377,7 @@ func (r *localRecord) retire(fn *ir.Func, body *ir.Nodes, plan *ownerSlotPlan, a
 				slots = make(map[*ir.Name]bool)
 			}
 			slots[p] = true
-		case !copyValue(p.Type()):
+		case !copyValue(p.Type()) && p.Type() != types.ErrorType:
 			reject(at, "cannot determine record leaf storage")
 			return
 		}
@@ -405,11 +421,11 @@ func (s promotedSlices) bind(fn *ir.Func, as *ir.AssignStmt, t *types.Type) *ir.
 // Initializer variables belong to the whole control statement. Give
 // the record splitter the same lexical block as stmt would create
 // later, so declarations dominate the condition and all exit edges.
-func recordInit(fn *ir.Func, n ir.Node) ir.Node {
+func (sel recordSelection) recordInit(fn *ir.Func, n ir.Node) ir.Node {
 	switch n.Op() {
 	case ir.OIF, ir.OSWITCH, ir.OFOR:
 		for _, v := range n.Init() {
-			if as, ok := v.(*ir.AssignStmt); ok && recordDefinition(fn, as) != nil {
+			if as, ok := v.(*ir.AssignStmt); ok && sel.definition(fn, as) != nil {
 				body := append(ir.TakeInit(n), n)
 				return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body))
 			}
@@ -418,7 +434,7 @@ func recordInit(fn *ir.Func, n ir.Node) ir.Node {
 	return n
 }
 
-func lowerLocalRecords(fn *ir.Func, promoted promotedSlices, plan *ownerSlotPlan) {
+func (sel recordSelection) lowerLocalRecords(fn *ir.Func, promoted promotedSlices, plan *ownerSlotPlan) {
 	if fn.IsClosure() || fn.Wrapper() || fn.Dupok() && !fn.Type().HasShape() {
 		return
 	}
@@ -432,8 +448,8 @@ func lowerLocalRecords(fn *ir.Func, promoted promotedSlices, plan *ownerSlotPlan
 		statementLists(n, func(list *ir.Nodes) {
 			containsRecord := false
 			for i, stmt := range *list {
-				(*list)[i] = recordInit(fn, stmt)
-				if as, ok := stmt.(*ir.AssignStmt); ok && recordDefinition(fn, as) != nil {
+				(*list)[i] = sel.recordInit(fn, stmt)
+				if as, ok := stmt.(*ir.AssignStmt); ok && sel.definition(fn, as) != nil {
 					containsRecord = true
 				}
 			}
@@ -443,18 +459,18 @@ func lowerLocalRecords(fn *ir.Func, promoted promotedSlices, plan *ownerSlotPlan
 		})
 	})
 	for _, list := range slices.Backward(scopes) {
-		lowerRecordScope(fn, list, promoted, plan)
+		sel.lowerRecordScope(fn, list, promoted, plan)
 	}
 }
 
-func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan *ownerSlotPlan) {
+func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan *ownerSlotPlan) {
 	var roots localRecords
 	for _, stmt := range *list {
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok {
 			continue
 		}
-		if x := recordDefinition(fn, as); x != nil {
+		if x := sel.definition(fn, as); x != nil {
 			if roots == nil {
 				roots = make(localRecords)
 			}
@@ -538,13 +554,8 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 					p.birth.List.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), slot, nil)))
 					p.fields[f] = slot
 				}
-				// An omitted slice field starts nil, including when
-				// the first operation is append in a nested block.
-				if p.fields[f] == nil && view(n.Type()) {
-					pos := p.birth.Pos()
-					zero := ir.NewAssignStmt(pos, nil, ir.NewNilExpr(pos, n.Type()))
-					p.fields[f] = promoted.bind(fn, zero, n.Type())
-					p.birth.List.Append(typecheck.Stmt(zero))
+				if p.fields[f] == nil && (view(n.Type()) || n.Type() == types.ErrorType) {
+					return p.nilField(fn, f, n.Type(), promoted)
 				}
 				if slot := p.fields[f]; slot != nil {
 					return slot
@@ -575,7 +586,7 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 		return r
 	}
 	for _, stmt := range *list {
-		if as, ok := stmt.(*ir.AssignListStmt); ok && parallelRecordStore(as) {
+		if as, ok := stmt.(*ir.AssignListStmt); ok && parallelRecordStore(as) && roots.destination(as.Lhs[0]) {
 			fresh := stageRecords(fn, as, initialize)
 			if displaced, ok := roots.assignRecords(as, fresh); ok {
 				for _, old := range displaced {
@@ -589,7 +600,7 @@ func lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan
 			}
 		}
 		if as, ok := stmt.(*ir.AssignStmt); ok {
-			if x := recordDefinition(fn, as); roots[x] != nil {
+			if x := sel.definition(fn, as); roots[x] != nil {
 				for _, init := range as.Init() {
 					if d, ok := init.(*ir.Decl); !ok || d.X != x || len(d.Init()) != 0 {
 						reject(init, "unsupported record initializer")
@@ -724,6 +735,9 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 			child := newRecord(p, p.birth)
 			p.children[key] = child
 			child.initialize(fn, elt, body, edit, promoted)
+		case elt.Type() == types.ErrorType:
+			slot := p.nilField(fn, key, elt.Type(), promoted)
+			body.Append(edit(typecheck.Stmt(ir.NewAssignStmt(elt.Pos(), slot, elt))))
 		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()):
 			as := ir.NewAssignStmt(elt.Pos(), nil, elt)
 			if pointer(elt.Type()) || view(elt.Type()) {
