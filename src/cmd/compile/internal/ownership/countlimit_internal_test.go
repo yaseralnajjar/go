@@ -55,3 +55,31 @@ func FuzzCountLimit(f *testing.F) {
 		}
 	})
 }
+
+// Every accepted edge must imply the requested minimum. Check strict
+// comparisons in both directions without overflowing at MaxInt64.
+func TestCountLowerBound(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT]
+	n := ir.NewNameAt(pos, types.NewPkg("ownership.countedge", "countedge").Lookup("n"), word)
+	points := []int64{math.MinInt64, -2, -1, 0, 1, 2, 3, 4, 5, math.MaxInt64 - 1, math.MaxInt64}
+	for _, k := range points {
+		lit := ir.NewBasicLit(pos, word, constant.MakeInt64(k))
+		for _, v := range points {
+			for _, test := range []struct {
+				op  ir.Op
+				yes bool
+			}{
+				{ir.OEQ, v == k}, {ir.ONE, v != k}, {ir.OLT, v < k}, {ir.OLE, v <= k}, {ir.OGT, v > k}, {ir.OGE, v >= k},
+			} {
+				cmp := ir.NewBinaryExpr(pos, test.op, n, lit)
+				for _, low := range points[3:] {
+					if countLowerBound(cmp, test.yes, n, low) && v < low {
+						t.Fatalf("(%d %v %d) == %t does not imply n >= %d", v, test.op, k, test.yes, low)
+					}
+				}
+			}
+		}
+	}
+}

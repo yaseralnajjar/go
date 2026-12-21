@@ -587,12 +587,19 @@ func main(){
 }
 
 // A successful read can still return zero. Only a second proof that
-// n is nonzero permits a consumer to strip the leading tag byte.
+// n covers the header permits stripping it from the message.
 func TestCountedProjection(t *testing.T) {
-	for _, tc := range []struct{ name, guard string }{
-		{"successful", "err!=nil"},
-		{"nonzero", "err!=nil||n==0"},
-		{"positive", "err!=nil||n<=0"},
+	for _, tc := range []struct {
+		name, guard string
+		size        int
+		reject      bool
+	}{
+		{"successful", "err!=nil", 1, true},
+		{"nonzero", "err!=nil||n==0", 1, false},
+		{"positive", "err!=nil||n<=0", 1, false},
+		{"short", "err!=nil||n<3", 4, true},
+		{"fixed header", "err!=nil||n<4", 4, false},
+		{"reverse", "err!=nil||3>=n", 4, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -603,7 +610,7 @@ func read(c chan<- []byte){
  b:=make([]byte,4096)
  n,err:=syscall.Read(syscall.Stdin,b)
  if `+tc.guard+`{return}
- c<-b[1:n:n]
+ c<-b[`+fmt.Sprint(tc.size)+`:n:n]
 }
 func main(){
  c:=make(chan []byte)
@@ -614,7 +621,7 @@ func main(){
   for _,b:=range p{println(b)}
  }
 }`)
-			if tc.name == "successful" {
+			if tc.reject {
 				rejectProfiles(t, dir)
 				return
 			}
@@ -622,7 +629,8 @@ func main(){
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("%v: %v %s", flags, err, out)
 				}
-				for input, want := range map[string]string{"": "", "A": "0\n", "B\x00\xff": "2\n0\n255\n"} {
+				header := strings.Repeat("B", tc.size)
+				for input, want := range map[string]string{header[1:]: "", header: "0\n", header + "\x00\xff": "2\n0\n255\n"} {
 					cmd := testenv.Command(t, filepath.Join(dir, "app"))
 					cmd.Stdin = strings.NewReader(input)
 					if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {

@@ -123,7 +123,7 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 			return
 		}
 		if cursor := beforeCursor(v.Index); cursor != nil {
-			goal.positive = true
+			goal.minimum = 1
 			return cursor, goal
 		}
 		x, _ = v.Index.(*ir.Name)
@@ -139,9 +139,9 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 		end := v.High
 		if end == nil {
 			end = v.Low
-		} else if v.Low != nil && integerLiteral(v.Low, 1) {
-			goal.positive = true
-		} else if v.Low != nil && !integerLiteral(v.Low, 0) {
+		} else if low := bound(v.Low, 0); low >= 0 {
+			goal.minimum = low
+		} else {
 			goal.endpoint, _ = v.Low.(*ir.Name)
 			if goal.endpoint == nil || goal.endpoint.Class != ir.PAUTO || !goal.endpoint.Type().IsInteger() {
 				return
@@ -242,8 +242,8 @@ func beforeCursor(v ir.Node) *ir.Name {
 }
 
 func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
-	if g.positive {
-		// The guard must apply to the value before this subtraction.
+	if g.minimum > 0 {
+		// The lower bound must apply to the same count or cursor.
 		// A previous iteration cannot establish it for a new value.
 		y := copiedName(n, x)
 		return y, y != nil
@@ -257,7 +257,7 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 		if from != nil {
 			// 0 < from <= len(header) implies both that subtraction
 			// cannot wrap and that from-1 is a valid index.
-			g.strict, g.nonnegative, g.positive = false, false, true
+			g.strict, g.nonnegative, g.minimum = false, false, 1
 			return from, true
 		}
 		if g.descending {

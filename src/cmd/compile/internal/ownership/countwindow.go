@@ -186,7 +186,7 @@ func windowCount(fn *ir.Func, s *ir.SliceExpr) (countBinding, bool) {
 	end := s.High
 	if end == nil {
 		end = s.Low
-	} else if s.Low != nil && !integerLiteral(s.Low, 0) && !integerLiteral(s.Low, 1) {
+	} else if bound(s.Low, 0) < 0 {
 		return b, false
 	}
 	b, ok := boundCountResult(fn, end)
@@ -254,28 +254,49 @@ func (b countBinding) nonnegative(test *ir.BinaryExpr, yes bool) bool {
 // A branch can discharge the lower bound independently on each path.
 // The upper bound must still reach the same input header. A comparison
 // on a source before a copy can also constrain the copied value.
-func (f *forwardFlow) countEdge(from, to *flowPoint, x *ir.Name, positive bool) bool {
+func (f *forwardFlow) countEdge(from, to *flowPoint, x *ir.Name, minimum int64) bool {
 	test, ok := f.predicate[from].(*ir.BinaryExpr)
 	next := f.next[from]
-	return ok && len(next) == 2 && next[0] != next[1] && countLowerBound(test, next[0] == to, x, positive)
+	return ok && len(next) == 2 && next[0] != next[1] && countLowerBound(test, next[0] == to, x, minimum)
 }
 
 func nonnegativeCount(test *ir.BinaryExpr, yes bool, n *ir.Name) bool {
-	return countLowerBound(test, yes, n, false)
+	return countLowerBound(test, yes, n, 0)
 }
 
-// A strict comparison against zero proves positivity as well as
-// nonnegativity. A closed bound needs a positive constant to do both.
-func countLowerBound(test *ir.BinaryExpr, yes bool, n *ir.Name, positive bool) bool {
+// Normalize strict comparisons without adding one to a possibly
+// maximal constant. All requested minima are nonnegative.
+func countLowerBound(test *ir.BinaryExpr, yes bool, n *ir.Name, minimum int64) bool {
 	x, op, k := limitOperands(test)
-	if x != n || k < 0 {
+	if x != n || k < 0 || minimum < 0 {
 		return false
 	}
-	closed := !positive || k > 0
 	if yes {
-		return op == ir.OGT || closed && (op == ir.OGE || op == ir.OEQ)
+		return op == ir.OGT && k >= minimum-1 || (op == ir.OGE || op == ir.OEQ) && k >= minimum
 	}
-	return op == ir.OLE || closed && (op == ir.OLT || op == ir.ONE)
+	return op == ir.OLE && k >= minimum-1 || (op == ir.OLT || op == ir.ONE) && k >= minimum
+}
+
+// The status establishes nonnegativity. A window starting at a positive
+// offset needs a second proof on every incoming path. Keep this query
+// separate from the cache of nonnegative count proofs.
+func (b countBinding) covers(f *forwardFlow, entry, at *flowPoint, s *ir.SliceExpr) bool {
+	if !b.inBounds(f, entry, at) {
+		return false
+	}
+	low := bound(s.Low, 0)
+	if s.High == nil || low == 0 {
+		return true
+	}
+	return f.checkGuard(entry, at, b.n, false, func(test *ir.BinaryExpr, yes bool) bool {
+		if low == 1 {
+			x, op, k := limitOperands(test)
+			if x == b.n && k == 0 && (yes && op == ir.ONE || !yes && op == ir.OEQ) {
+				return true
+			}
+		}
+		return countLowerBound(test, yes, b.n, low)
+	})
 }
 
 // Prefixes and suffixes require the same proof. Reconstruct it from
@@ -311,17 +332,7 @@ func countWindows(fn *ir.Func) map[*ir.SliceExpr]bool {
 	valid := make(map[*ir.SliceExpr]bool)
 	for s, b := range windows {
 		at := events[s]
-		if at != nil && !r.blocked[b.buf] && r.flow.preservesLength(r.entry, at, b.def, b.buf, nil) && b.inBounds(r.flow, r.entry, at) {
-			// Strict positivity is independent of the cached nonnegative
-			// count proof. A successful empty read can still return zero.
-			if s.High != nil && s.Low != nil && integerLiteral(s.Low, 1) && !r.flow.checkGuard(r.entry, at, b.n, false, func(test *ir.BinaryExpr, yes bool) bool {
-				// Nonnegativity is already known on all paths.
-				x, op, k := limitOperands(test)
-				return x == b.n && k == 0 && (yes && op == ir.ONE || !yes && op == ir.OEQ) ||
-					countLowerBound(test, yes, b.n, true)
-			}) {
-				continue
-			}
+		if at != nil && !r.blocked[b.buf] && r.flow.preservesLength(r.entry, at, b.def, b.buf, nil) && b.covers(r.flow, r.entry, at, s) {
 			valid[s] = true
 		}
 	}

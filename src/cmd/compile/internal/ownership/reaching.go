@@ -202,7 +202,7 @@ type valueGoal struct {
 	offset      *ir.Name // count measured on header[offset:]
 	descending  bool     // the cursor must not exceed endpoint
 	nonempty    bool     // a slice has an element or its allocation count is positive
-	positive    bool     // a decrement needs a strictly positive operand
+	minimum     int64    // lower endpoint or the operand required for a decrement
 	nonnegative bool
 	strict      bool
 	progress    bool
@@ -303,8 +303,8 @@ func (r *reachingValues) solve() {
 		}
 		for _, prev := range p.pred {
 			goal := q.goal
-			if (goal.nonnegative || goal.positive) && !goal.progress && r.flow.countEdge(prev, p, x, goal.positive) {
-				goal.nonnegative, goal.positive = false, false
+			if (goal.nonnegative || goal.minimum > 0) && !goal.progress && r.flow.countEdge(prev, p, x, goal.minimum) {
+				goal.nonnegative, goal.minimum = false, 0
 			}
 			if goal.strict && goal.header != nil && goal.offset == nil && r.flow.belowLength(prev, p, x, goal.header) {
 				goal.strict = false
@@ -323,7 +323,7 @@ func (r *reachingValues) solve() {
 				fail(proof)
 				break
 			}
-			if goal.header != nil && goal.offset == nil && !goal.descending && !goal.strict && !goal.positive {
+			if goal.header != nil && goal.offset == nil && !goal.descending && !goal.strict && goal.minimum == 0 {
 				if width := cursorStep(stmt, x); width != nil {
 					// Before committing the addition, prove both operands against
 					// the same header and the same generation of the cursor.
