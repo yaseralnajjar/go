@@ -192,6 +192,7 @@ func (ctxt *Link) checkOwnershipText() {
 	next, links := lookup("Next"), lookup("SelectorLinks")
 	state := ldr.Lookup("runtime.ownershipHandoff", 0)
 	batchActive := ldr.Lookup("runtime.ownershipBatchActive", 0)
+	pollBudget := ldr.Lookup("runtime.ownershipPollBudget", 0)
 	aux := ldr.Lookup("runtime.ownershipAux", 0)
 	parallel, fork, join := lookup("TryParallel"), lookup("Fork"), lookup("Join")
 	serve, stop := lookup("Serve"), lookup("StopThreads")
@@ -329,6 +330,7 @@ func (ctxt *Link) checkOwnershipText() {
 			blocks:       {workerAt, growWorkers, releaseWorkers, waitOwner, selectionAt},
 			selections:   {selectionAt},
 			overflow:     {publish, next},
+			pollBudget:   {schedule, publish, yield},
 			batchActive:  {schedule, lookupChannel, info, spawnChild, workerExchange, receive, ptrWorker, drainPointer, sleep, yield},
 			state:        {entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, parallel, spawn, spawnChild, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan, timerSlot, setTimer, wakeTimers, timerCell, popTimer, yield, fileReady},
 		}

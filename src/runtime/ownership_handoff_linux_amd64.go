@@ -601,6 +601,9 @@ var ownershipOverflow gQueue
 //go:noinline
 //go:nowritebarrierrec
 func ownershipPublish(gp *g) {
+	// A newly runnable peer gets a turn at the next poll, even if
+	// the operation that woke it did not itself block.
+	ownershipPollBudget = 0
 	head, tail := ownershipP.runqhead, ownershipP.runqtail
 	if gp == nil || gp.schedlink != 0 || atomic.Load(ownershipStatus(gp)) != _Grunnable ||
 		tail-head > ownershipQueueLimit || ownershipP.runnext != 0 {
@@ -780,6 +783,9 @@ func ownershipSchedule() {
 			}
 		}
 		for !completed {
+			// A poll allowance belongs to one dispatch. Never pass
+			// the unused part of a time slice to the next goroutine.
+			ownershipPollBudget = 0
 			ownershipDispatch(gp)
 			if parallel == 0 {
 				break

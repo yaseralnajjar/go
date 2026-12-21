@@ -136,6 +136,16 @@ func ownershipCompute() bool {
 	return false
 }
 
+// Charge every loop poll to the current dispatch, including polls
+// in nested loops and callees. This bounds progress in polls, not
+// wall time. The first poll always yields. After a successful resumption
+// amortize the stack switch over a bounded number of polls.
+const ownershipPollInterval = 64
+
+// Only the primary M writes this counter. It starts each dispatch
+// empty and is refilled only on return from a successful yield.
+var ownershipPollBudget uint8
+
 // A loop without a finite bound must give runnable peers a turn, even
 // if every channel operation succeeds immediately. First finish any
 // parallel batch, as for a channel wait. Only the scheduler M publishes
@@ -150,6 +160,12 @@ func ownershipYield() bool {
 		if ownershipBatchActive || ownershipOnHelper() {
 			ownershipFatal()
 		}
+	}
+	// Only the primary M can reach this point. A helper must
+	// first park and rejoin it, even during a short computation.
+	if ownershipPollBudget != 0 {
+		ownershipPollBudget--
+		return false
 	}
 	gp := getg()
 	own := &ownershipHandoff.main
@@ -171,6 +187,7 @@ func ownershipYield() bool {
 	if own.state != ownershipYielding {
 		ownershipFatal()
 	}
+	ownershipPollBudget = ownershipPollInterval - 1
 	own.state = ownershipIdle
 	return false
 }

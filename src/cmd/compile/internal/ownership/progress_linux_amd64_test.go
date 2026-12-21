@@ -494,3 +494,78 @@ func main(){ready:=make(chan int,1);go wait(ready);<-ready;println("ok")}`)
 		})
 	}
 }
+
+// The poll budget spans calls and belongs to a dispatch. The worker
+// first runs exactly 129 polls, wakes main with a send and polls once
+// more. The wake must interrupt its next allowance.
+func TestPollBudget(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func advance(n, step int) {
+	for n>0 {n-=step}
+}
+func work(c chan int) {
+	advance(2,1)
+	advance(3,1)
+	advance(124,1)
+	c<-1
+	advance(1,1)
+	c<-2
+}
+func main(){c:=make(chan int);go work(c);a:=<-c;b:=<-c;println(a,b)}`)
+	const marker = "own.state = ownershipYielding"
+	overlay := runtimeSourceOverlay(t, "ownership_parallel_linux_amd64.go", [2]string{marker, `ownershipWrite("y");` + marker})
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || string(out) != "yyyy1 2\n" {
+			t.Fatalf("%v: %v %q", flags, err, out)
+		}
+	}
+}
+
+func TestPollBudgetIsolation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func work(c chan int){c<-1;for{}}
+func main(){c:=make(chan int);go work(c);<-c}`)
+	const marker = "func ownershipReady(gp *g) {"
+	overlay := runtimeSourceOverlay(t, "ownership_handoff_linux_amd64.go", [2]string{marker, marker + "\n ownershipPollBudget = 1"})
+	if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "runtime.ownershipReady references private worker state runtime.ownershipPollBudget") {
+		t.Fatalf("expected poll budget rejection: %v %s", err, out)
+	}
+}
+
+func TestMandelbrot(t *testing.T) {
+	dir := setup(t)
+	for _, file := range []string{"go.mod", "main.go", "escape/escape.go"} {
+		data, err := os.ReadFile(filepath.Join("testdata/mandelbrot", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, file, string(data))
+	}
+	var want []byte
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		out, err := testenv.CommandContext(t, ctx, filepath.Join(dir, "app")).CombinedOutput()
+		cancel()
+		const header = "P5\n512 384\n255\n"
+		if err != nil || !bytes.HasPrefix(out, []byte(header)) || len(out) != len(header)+512*384 {
+			t.Fatalf("%v: %v, %d bytes, prefix %.40q", flags, err, len(out), out)
+		}
+		if flags == nil {
+			want = out
+			continue
+		}
+		checkLoopPoll(t, dir, true)
+		if !bytes.Equal(out, want) {
+			t.Fatalf("%v: pixel data differs from ordinary Go", flags)
+		}
+	}
+}
