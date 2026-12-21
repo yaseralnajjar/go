@@ -4,7 +4,11 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"maps"
+
+	"cmd/compile/internal/ir"
+)
 
 // Independently walk back from uses in the lowered body. Every path
 // must encounter a binding before the declaration. Check each possible
@@ -15,20 +19,56 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 		return false
 	}
 	bindings := make(map[*ir.AssignStmt]bool)
+	var children map[*ir.Name][]*ir.Name
 	for _, stmt := range g.forward.stmt {
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok {
 			continue
 		}
 		x, _ := as.X.(*ir.Name)
-		if plan := plans[x]; plan != nil {
-			if bindings[as] || as != plan.decl && plan.sources[as].root == nil {
+		plan := plans[x]
+		src, _ := as.Y.(*ir.Name)
+		if plan == nil {
+			if plans[src] != nil {
+				return false
+			} // untracked copy
+			continue
+		}
+		if bindings[as] || as != plan.decl && plan.sources[as].root == nil {
+			return false
+		}
+		bindings[as] = true
+		// Recover copy edges from the lowered assignments. Do not
+		// trust the numbering or the order used during inference.
+		if plans[src] == nil {
+			if plan.parent != nil {
 				return false
 			}
-			bindings[as] = true
+			continue
 		}
+		if src != plan.parent || as != plan.decl || !as.Def || x.Defn != as || plans[src].packet != nil ||
+			len(plan.sources) != 1 || plan.sources[as] != whole(src) || !maps.Equal(plan.roots, plans[src].roots) {
+			return false
+		}
+		if children == nil {
+			children = make(map[*ir.Name][]*ir.Name)
+		}
+		children[src] = append(children[src], x)
 	}
+	var descendants ir.NameSet
+	var work []*ir.Name
 	for x, plan := range plans {
+		clear(descendants)
+		work = append(work, children[x]...)
+		for len(work) > 0 {
+			child := work[len(work)-1]
+			work = work[:len(work)-1]
+			if child == x || descendants.Has(child) {
+				return false
+			}
+			descendants.Add(child)
+			work = append(work, children[child]...)
+		}
 		if !bindings[plan.decl] || view(x.Type()) && plan.packet == nil && !plan.stableAfterUse(g.forward, x) {
 			return false
 		}
@@ -45,10 +85,13 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 			} else if joinedSource(as.Y) != place {
 				return false
 			}
+			if plan.parent == nil && !plan.roots[place.root] {
+				return false
+			}
 			places[place] = true
 		}
 		for place := range places {
-			if !plan.verify(g, entry, x, place) {
+			if !plan.verify(g, entry, x, place, descendants) {
 				return false
 			}
 		}
@@ -56,17 +99,23 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 	return true
 }
 
-func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origin loan) bool {
+func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origin loan, descendants ir.NameSet) bool {
 	type demand struct {
 		point               *flowPoint
 		exclusive, conflict bool
 	}
 	var work []demand
-	for _, p := range g.uses[x] {
-		as, _ := g.forward.stmt[p].(*ir.AssignStmt)
-		if plan.sources[as].root == nil && as != plan.decl {
-			work = append(work, demand{point: p})
+	demandUses := func(name *ir.Name) {
+		for _, p := range g.uses[name] {
+			as, _ := g.forward.stmt[p].(*ir.AssignStmt)
+			if plan.sources[as].root == nil && as != plan.decl {
+				work = append(work, demand{point: p})
+			}
 		}
+	}
+	demandUses(x)
+	for child := range descendants {
+		demandUses(child)
 	}
 	seen := make(map[demand]bool)
 	for len(work) > 0 {
@@ -88,7 +137,7 @@ func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origi
 			return false
 		}
 		for _, use := range p.uses {
-			if use.root == x && !use.read {
+			if (use.root == x || descendants.Has(use.root)) && !use.read {
 				d.exclusive = true
 			}
 		}

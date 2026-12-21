@@ -14,6 +14,7 @@ import (
 // Each assignment starts a new loan. Ownership and cleanup stay with the
 // sources. Every selected origin must outlive the borrowing variable.
 type joinedLoan struct {
+	parent  *ir.Name // immediate source of a direct copy
 	scope   *lexicalScope
 	depth   int         // checker depth at the declaration
 	packet  *packetView // single binding to a record before transfer
@@ -133,6 +134,13 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 	// root exclusively, ending earlier loans of the same storage.
 	first := make(map[*ir.Name]*ir.Name)
 	var peers loanPeers
+	link := func(x, y *ir.Name) {
+		if peers == nil {
+			peers = make(loanPeers)
+		}
+		peers[x] = append(peers[x], y)
+		peers[y] = append(peers[y], x)
+	}
 	track := func(root *ir.Name, value, parent ir.Node) {
 		as, ok := parent.(*ir.AssignStmt)
 		var x *ir.Name
@@ -144,11 +152,7 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 		} else if prev := first[root]; prev == nil {
 			first[root] = x
 		} else if prev != x {
-			if peers == nil {
-				peers = make(loanPeers)
-			}
-			peers[prev] = append(peers[prev], x)
-			peers[x] = append(peers[x], prev)
+			link(prev, x)
 		}
 	}
 	addressed := make(map[*ir.Name]bool)
@@ -200,12 +204,22 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 					return false
 				}
 				origin := joinedSource(as.Y)
-				if !owners[origin.root].contains(plan.scope) || as != plan.decl && len(as.Init()) != 0 {
+				if src := candidates[origin.root]; src != nil && as == plan.decl && as.Y == origin.root && src.packet == nil && src.scope.contains(plan.scope) {
+					plan.parent = origin.root
+					plan.sources[as] = origin
+				} else if !owners[origin.root].contains(plan.scope) || as != plan.decl && len(as.Init()) != 0 {
 					delete(candidates, x)
 				} else {
 					plan.sources[as] = origin
 				}
 				return false
+			}
+			if as, ok := parent.(*ir.AssignStmt); ok && as.Y == x && as.Def {
+				dst, _ := as.X.(*ir.Name)
+				if child := candidates[dst]; child != nil && child.decl == as && plan.packet == nil {
+					link(x, dst)
+					return false
+				}
 			}
 			if !joinedUse(x, plan.decl, parent, grand) {
 				delete(candidates, x)
@@ -220,6 +234,12 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 	selected := peers.selectedSlots(candidates)
 	for x, plan := range candidates {
 		if plan.packet != nil {
+			continue
+		}
+		if plan.parent != nil {
+			if len(plan.sources) != 1 || candidates[plan.parent] == nil {
+				delete(candidates, x)
+			}
 			continue
 		}
 		// Even a single map lookup needs a proof. No subsequent access
@@ -239,7 +259,12 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 			}
 		}
 	}
+	peers.prune(candidates)
 	if len(candidates) == 0 {
+		return nil
+	}
+	tree, ok := buildLoanTree(candidates)
+	if !ok {
 		return nil
 	}
 	// Infer with provisional reads. The independent check of the
@@ -249,7 +274,7 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 		return nil
 	}
 	for x, plan := range candidates {
-		if !plan.safe(graph.forward, entry, x) {
+		if !plan.safe(graph.forward, entry, x, tree) {
 			delete(candidates, x)
 		}
 	}
@@ -476,7 +501,7 @@ func (p *flowPoint) loanAccess(place loan) (used, exclusive bool) {
 // uninitialized or invalidated by a conflicting access. Keep that path
 // at a join even when another predecessor has a live owner. A conflict
 // after the last use is harmless and rebinding starts a new lifetime.
-func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool {
+func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copies loanTree) bool {
 	type state struct {
 		point    *flowPoint
 		source   loan
@@ -513,7 +538,7 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name) bool 
 				}
 			}
 			for _, use := range p.uses {
-				if use.root != x {
+				if !copies.includes(x, use.root) {
 					continue
 				}
 				if origin.root == nil || s.shared && !use.read {
@@ -570,7 +595,7 @@ func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
 		reject(as, "selected owner leaves scope before the borrow")
 		return
 	}
-	if origin.root == nil || c.borrowRoots[x] != x || c.borrowRoots[origin.root] != nil {
+	if origin.root == nil || c.borrowRoots[x] != x || c.borrowRoots[origin.root] != plan.parent {
 		reject(as, "invalid source for joined borrow")
 		return
 	}

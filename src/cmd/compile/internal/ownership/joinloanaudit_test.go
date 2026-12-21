@@ -9,6 +9,7 @@ import (
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 // Cross-check forward provenance against backward demand on graphs with
@@ -83,10 +84,10 @@ func FuzzJoinedLoans(f *testing.F) {
 		}
 		entry := &points[0]
 		x.SetType(ptr)
-		inferred := plan.safe(&forward, entry, x)
+		inferred := plan.safe(&forward, entry, x, nil)
 		audited := true
 		for _, place := range places {
-			if !plan.verify(&g, entry, x, place) {
+			if !plan.verify(&g, entry, x, place, nil) {
 				audited = false
 				break
 			}
@@ -96,7 +97,7 @@ func FuzzJoinedLoans(f *testing.F) {
 			t.Fatalf("inferred=%t audited=%t want=%t graph=%x", inferred, audited, want, b[:2*n])
 		}
 		x.SetType(slice)
-		inferred = plan.safe(&forward, entry, x)
+		inferred = plan.safe(&forward, entry, x, nil)
 		audited = audited && plan.stableAfterUse(&forward, x)
 		want = want && stable
 		if inferred != want || audited != want {
@@ -228,4 +229,68 @@ func FuzzLoanPeers(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Keep the original plans while changing one lowered operation or
+// cleanup root. The backward audit must reconstruct the entire chain.
+func TestJoinedCopyAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.copy", "copy")
+	typ := types.NewSlice(types.Types[types.TINT])
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
+	slot := func(name string, source ir.Node) (*ir.Name, *ir.AssignStmt) {
+		v := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+		v.Curfn, v.Class = fn, ir.PAUTO
+		as := ir.NewAssignStmt(pos, v, source)
+		as.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, v)})
+		if source != nil {
+			as.Def = true
+			v.Defn = as
+		}
+		fn.Dcl = append(fn.Dcl, v)
+		return v, as
+	}
+	a, left := slot("a", nil)
+	b, right := slot("b", nil)
+	x, decl := slot("x", nil)
+	y, first := slot("y", x)
+	z, second := slot("z", y)
+	selectX := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{ir.NewAssignStmt(pos, x, a)}, ir.Nodes{ir.NewAssignStmt(pos, x, b)})
+	use := ir.NewUnaryExpr(pos, ir.OCLEAR, z)
+	fn.Body = ir.Nodes{left, right, decl, selectX, first, second, use}
+	plans := inferJoinedLoans(fn, nil, nil, map[*ir.Name]*ir.AssignStmt{a: left, b: right})
+	valid := func() bool { return verifyJoinedLoans(fn, plans, nil) }
+	if len(plans) != 3 || !valid() {
+		t.Fatal("valid copy chain rejected")
+	}
+	for _, v := range []*ir.Name{a, b, x, y} {
+		fn.Body[6] = ir.NewBlockStmt(pos, ir.Nodes{ir.NewUnaryExpr(pos, ir.OCLEAR, v), use})
+		if valid() {
+			t.Errorf("missed write through %v", v)
+		}
+	}
+	fn.Body[6] = use
+	second.Y = x
+	if valid() {
+		t.Error("accepted changed parent")
+	}
+	second.Y = y
+	plans[z].roots = map[*ir.Name]bool{a: true}
+	if valid() {
+		t.Error("accepted missing cleanup root")
+	}
+	plans[z].roots = plans[x].roots
+	plans[y].parent = nil
+	if valid() {
+		t.Error("accepted missing copy edge")
+	}
+	plans[y].parent = x
+	if !valid() {
+		t.Error("restored chain rejected")
+	}
+	delete(plans, z)
+	if valid() {
+		t.Error("accepted untracked copy")
+	}
 }

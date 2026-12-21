@@ -356,7 +356,11 @@ func TestJoinedSliceReject(t *testing.T) {
 		{"worker projection", "if flag{s=a}else{s=b};go touch(s[:])"},
 		{"lost capacity", "if flag{s=a}else{s=b};touch(s[:3])"},
 		{"address", "p:=&a[0];if flag{s=a}else{s=b};*p=32;touch(s)"},
-		{"nested", "if flag{s=a}else{s=b};t:=s;touch(t)"},
+		{"nested conflict", "if flag{s=a}else{s=b};t:=s;touch(a);touch(t)"},
+		{"nested sibling", "if flag{s=a}else{s=b};t:=s;u:=s;touch(t);touch(u)"},
+		{"nested growth", "if flag{s=a}else{s=b};t:=s;u:=t;a=append(a,4);touch(u)"},
+		{"nested escape", "if flag{s=a}else{s=b};t:=s;defer touch(t)"},
+		{"nested stale", "if flag{s=a}else{s=b};t:=s;if len(t)>1{s=b;touch(t)}"},
 		{"deferred", "if flag{s=a}else{s=b};defer touch(s)"},
 		{"capture", "if flag{s=a}else{s=b};f:=func(){touch(s)};f()"},
 		{"worker", "if flag{s=a}else{s=b};go touch(s)"},
@@ -648,6 +652,7 @@ func TestSuccessiveLoanOverlap(t *testing.T) {
 
 func TestFrameSelections(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"copies", "p:=a;if flag{p=b};q:=p;r:=q;touch(r);touch(q);touch(p)"},
 		{"short", "p:=a;if flag{p=b};touch(p);q:=a;if !flag{q=b};touch(q)"},
 		{"local", "for i:=range 2{p:=a;if i==0{p=b};touch(p)}"},
 		{"rebind", "p:=a;touch(p);if flag{p=b};touch(p)"},
@@ -694,5 +699,71 @@ func TestFrameSelectionReject(t *testing.T) {
 			write(t, dir, "main.go", frameSelection(tc.body))
 			rejectProfiles(t, dir)
 		})
+	}
+}
+
+func TestJoinedCopies(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"chain", "p:=a;if flag{p=b};q:=p;r:=q;add(r,2);*q++;*p++"},
+		{"loop", "p:=a;for i:=range 4{if i&1==0{p=b}else{p=a};q:=p;r:=q;*r++}"},
+		{"branch", "p:=a;if flag{p=b};q:=p;if flag{r:=q;*r++}else{s:=q;add(s,2)};*p++"},
+		{"disjoint", "var p *int;if flag{p=b;*a++}else{p=a;*b++};q:=p;r:=q;*r++"},
+		{"sibling", "p:=a;if flag{p=b};q:=p;*q++;r:=p;*r++"},
+		{"root reuse", "p:=a;if flag{p=b};q:=p;*q++;a=cell(4);p=b;add(p,1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", loanHelpers+"func run(flag bool)int{a:=cell(1);b:=cell(2);"+tc.body+";return *a*100+*b}\nfunc main(){println(run(true),run(false))}")
+			compareAppendOutput(t, dir)
+			compareAppendOutput(t, dir, "-gcflags=all=-N -l")
+		})
+	}
+}
+
+func TestJoinedCopyReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"replace", "a=cell(3);*r++"},
+		{"write", "add(b,2);add(r,3)"},
+		{"rebind", "p=b;*r++"},
+		{"parent", "*q++;*r++"},
+		{"backedge", "for range 2{*r++;*a++}"},
+		{"sibling", "s:=p;*s++;*r++"},
+		{"defer", "defer add(r,3)"},
+		{"capture", "f:=func(){*r++};f()"},
+		{"simultaneous", "*r+=*a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", loanHelpers+"func run(flag bool)int{a:=cell(1);b:=cell(2);p:=a;if flag{p=b};q:=p;r:=q;"+tc.body+";return *a+*b}\nfunc main(){println(run(true))}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestJoinedCopyEffects(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Add(a,b *int,flag bool){
+ p:=a;if flag{p=b};q:=p;r:=q;*r++
+}
+func Fill(a,b []int,flag bool){
+ p:=a;if flag{p=b};q:=p;r:=q;if len(r)>0{r[0]++}
+}
+func Read[T ~int](a,b *T,flag bool)T{
+ p:=a;if flag{p=b};q:=p;r:=q;return *r
+}`)
+	const src = `package main
+import "example.org/check/leaf"
+func main(){
+ x:=new(int);y:=new(int)
+ a:=[]int{2};b:=[]int{3}
+ leaf.Add(x,y,true);leaf.Fill(a,b,false)
+ if leaf.Read(y,y,false)!=1||a[0]!=3||b[0]!=3{return}
+ `
+	write(t, dir, "main.go", src+`println("pass")}`)
+	checkProfiles(t, dir, "pass\n")
+	for _, call := range []string{"leaf.Add(x,x,true)", "leaf.Fill(a,a,false)"} {
+		write(t, dir, "main.go", src+call+"}")
+		rejectJoined(t, dir, call, "overlapping exclusive borrows")
 	}
 }

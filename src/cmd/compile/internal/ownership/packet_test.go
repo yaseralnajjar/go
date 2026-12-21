@@ -159,8 +159,8 @@ func FuzzPacketLoan(f *testing.F) {
 				want = false
 			}
 		}
-		forward := plan.safe(g.forward, &points[0], x)
-		backward := plan.verify(g, &points[0], x, v.loan())
+		forward := plan.safe(g.forward, &points[0], x, nil)
+		backward := plan.verify(g, &points[0], x, v.loan(), nil)
 		if forward != want || backward != want {
 			t.Fatalf("graph %x: forward %t, backward %t, want %t", b[:2*n], forward, backward, want)
 		}

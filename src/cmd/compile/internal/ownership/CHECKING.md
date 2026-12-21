@@ -238,6 +238,24 @@ A direct checked [method](method.go) can borrow a local pointer or a saved view 
 
 A [selected slice](joinloan.go) can borrow different backing arrays on different paths. Each path to a use must establish a binding. The [second check](joinloanaudit.go) traces the possible sources back from each use. A synchronous call with plain results or a clear can finish before the next binding, even on a loop backedge. Once an operation can establish bounds or save the header for a range, the checker requires that binding to stay fixed.
 
+A direct copy of a selected pointer or slice borrows the selected binding. For example, both possible owners must survive the write through `r` below.
+
+```go
+func increment(a, b *int, right bool) {
+    p := a
+    if right {
+        p = b
+    }
+    q := p
+    r := q
+    *r++
+}
+```
+
+The [copy tree](loancopy.go) gives each binding a contiguous interval containing its descendants. A use through `r` keeps both `p` and `q` live on the paths reaching that use. Each edge also checks for a conflicting access through its immediate source. Writing through `q` before the increment would conflict. After the last use of `r`, the program can write through `q` again.
+
+The [backward audit](joinloanaudit.go) rebuilds the copy edges from the lowered assignments. It checks for missing bindings and traces every use back to a live origin. The [tests](joinloan_test.go) include write effects through imported functions and reads through generics. Each derived copy needs a single definition. The original selector can still have different definitions on different paths.
+
 Several local borrowers can take turns using the same scalar slot or slice. A new binding requires exclusive access to its source. If an earlier borrower can still access that source, the checker rejects the overlap. A name that might hide a later access invalidates the proof for every connected borrower. The [tests](joinloan_test.go) include paths that reuse one buffer, change buffers or exit before the next binding.
 
 For a [fixed allocation frame](frameview.go), every selected slice must have a certified acquisition and a stable header. The [last-use pass](stmt.go) keeps each possible origin live through the final statement that can use the selector. The [audit](fixedaudit.go) reconstructs the bindings after escape analysis, repeats the backward check with conservative call effects and rejects a selection after any of its backing arrays has been released. The [allocation ledger](ledger_linux_amd64_test.go) verifies the order, sizes and contents of the two allocations in the [repeated selection workload](testdata/bench/retarget/main.go).

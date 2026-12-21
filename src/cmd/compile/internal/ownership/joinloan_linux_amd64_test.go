@@ -17,6 +17,18 @@ func TestJoinedLoanRelease(t *testing.T) {
  func makePage(i int)*page{p:=new(page);p.value=i;return p}
 `
 	for _, tc := range []struct{ name, src, want string }{
+		{"copied panic", `func run(flag bool){
+ a:=makePage(1);b:=makePage(2)
+ p:=a;if flag{p=b};q:=p;r:=q
+ if r.value==2{panic(1)}
+ }
+ func main(){defer func(){if recover()!=nil{println("pass")}}();run(true)}`, "1 2 -2 -1 write"},
+		{"copied cancellation", `func wait(c chan int){
+ a:=makePage(1);b:=makePage(2)
+ p:=a;if b.value>0{p=b};q:=p;r:=q
+ c<-r.value;c<-r.value
+ }
+ func main(){c:=make(chan int);go wait(c);if <-c==2{println("pass")}}`, "A B 1 2 write -2 -1 -B -A"},
 		{"per iteration", `func main(){
  sum:=0
  for i:=range 2{

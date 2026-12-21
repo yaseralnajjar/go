@@ -216,14 +216,14 @@ func (b *bufferLoans) check(fn *ir.Func, lowered bool) bool {
 	}
 	for x, plan := range b.plans {
 		if !lowered {
-			if !plan.safe(g.forward, entry, x) {
+			if !plan.safe(g.forward, entry, x, nil) {
 				return false
 			}
 			continue
 		}
 		v, k, src := bufferBinding(plan.decl)
 		origin := plan.sources[plan.decl]
-		if v != x || src != origin.root || b.inputs[k] != src || !plan.verify(g, entry, x, origin) {
+		if v != x || src != origin.root || b.inputs[k] != src || !plan.verify(g, entry, x, origin, nil) {
 			return false
 		}
 	}
