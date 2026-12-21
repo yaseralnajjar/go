@@ -11,6 +11,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 // A private strings.Builder or bytes.Buffer owns exactly one byte slice.
@@ -68,6 +69,12 @@ func builderOperation(fn *ir.Func) ir.Op {
 			if result.Op() == ir.OLEN && buf(result.X) {
 				return ir.OLEN
 			}
+		}
+	}
+	if len(params) == 2 && params[1].Type == types.Types[types.TINT] && params[1].Nname != nil && sig.NumResults() == 0 &&
+		len(fn.Body) == 1 {
+		if m := sliceReservation(fn.Body[0], buf); m != nil && m.Len == params[1].Nname {
+			return ir.OMAKESLICE
 		}
 	}
 	if len(params) != 2 || params[1].Nname == nil || !errorSignature(sig) {
@@ -315,6 +322,15 @@ func (s *storePlanner) lowerBuilderLocals(plans map[*ir.Func]builderPlan, calls 
 		}
 		return s.builderResults(stmt, plans, slots)
 	})
+	// A view exposed anywhere in the function may observe changes
+	// to spare capacity, including on an earlier loop iteration.
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		if call, ok := n.(*ir.CallExpr); ok && plans[directTarget(call)].op == ir.ODOTPTR && len(call.Args) != 0 {
+			if b := slots.receiver(call.Args[0]); b != nil {
+				privateCaps[b] = true
+			}
+		}
+	})
 	var edit func(ir.Node, ir.Node) ir.Node
 	edit = func(n, parent ir.Node) ir.Node {
 		child := func(v ir.Node) ir.Node { return edit(v, n) }
@@ -364,7 +380,7 @@ func (s *storePlanner) lowerBuilderLocals(plans map[*ir.Func]builderPlan, calls 
 				return n
 			}
 			pos := v.Pos()
-			if !builderWrite(op) && len(v.Args) != 1 {
+			if !builderWrite(op) && op != ir.OMAKESLICE && len(v.Args) != 1 {
 				reject(n, "invalid builder argument count")
 				return n
 			}
@@ -374,6 +390,12 @@ func (s *storePlanner) lowerBuilderLocals(plans map[*ir.Func]builderPlan, calls 
 				return typecheck.Stmt(ir.NewBlockStmt(pos, nil))
 			}
 			switch op {
+			case ir.OMAKESLICE:
+				if len(v.Args) != 2 || statementSlot(parent, n) == nil {
+					reject(v, "builder reservation requires a standalone call")
+					return n
+				}
+				return reserveBuilder(fn, pos, b, child(v.Args[1]), !privateCaps[b])
 			case ir.OSLICE:
 				if statementSlot(parent, n) == nil {
 					reject(n, "builder reset requires a standalone statement")
@@ -386,7 +408,6 @@ func (s *storePlanner) lowerBuilderLocals(plans map[*ir.Func]builderPlan, calls 
 			case ir.ODOTPTR:
 				// Bytes copies the header. Borrow checking tracks the
 				// shared array, and aliases must hide spare capacity.
-				privateCaps[b] = true
 				return b
 			case ir.OBYTES2STR:
 				return typecheck.Conv(b, types.Types[types.TSTRING])
@@ -418,6 +439,32 @@ func (s *storePlanner) lowerBuilderLocals(plans map[*ir.Func]builderPlan, calls 
 	if base.Errors() == 0 {
 		fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return slots[x] != nil })
 	}
+}
+
+func reserveBuilder(fn *ir.Func, pos src.XPos, b *ir.Name, arg ir.Node, private bool) ir.Node {
+	var body ir.Nodes
+	if bound(arg, -1) < 0 {
+		save := ir.NewAssignStmt(pos, nil, arg)
+		arg = bindOwnerSlot(fn, save, types.Types[types.TINT])
+		body.Append(save)
+	}
+	zeros := ir.NewMakeExpr(pos, ir.OMAKESLICE, arg, nil)
+	zeros.SetType(b.Type())
+	zeros.SetTypecheck(1)
+	grow := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{b, zeros})
+	grow.IsDDD = true
+	cut := ir.NewSliceExpr(pos, ir.OSLICE, grow, nil, ir.NewUnaryExpr(pos, ir.OLEN, b), nil)
+	var reserve ir.Node = ir.NewAssignStmt(pos, b, cut)
+	if private {
+		// With no views, writes to unused bytes cannot be observed.
+		// Compare unsigned so a negative count reaches the size guard.
+		spare := typecheck.Expr(ir.NewBinaryExpr(pos, ir.OSUB, storageCap(b), ir.NewUnaryExpr(pos, ir.OLEN, b)))
+		word := types.Types[types.TUINT]
+		need := ir.NewBinaryExpr(pos, ir.OGT, typecheck.Conv(arg, word), typecheck.Conv(spare, word))
+		reserve = ir.NewIfStmt(pos, need, ir.Nodes{reserve}, nil)
+	}
+	body.Append(reserve)
+	return typecheck.Stmt(ir.NewBlockStmt(pos, body))
 }
 
 func builderWrite(op ir.Op) bool { return op == ir.OCALLFUNC || op == ir.OAPPEND }

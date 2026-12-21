@@ -110,7 +110,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		// A guarded endpoint can shorten a live owner. It must fit the
 		// current length even when the backing array has spare capacity.
 		low, high := c.integerBounds(v.High)
-		if v.Bounded() && c.frame == nil && c.handlesFault() || low >= 0 && low <= high && high <= e.length || fromEnd(v.High, p, e.length) {
+		if c.savedLengths[n] || v.Bounded() && c.frame == nil && c.handlesFault() || low >= 0 && low <= high && high <= e.length || fromEnd(v.High, p, e.length) {
 			// The guard checks a dynamic upper bound before updating the
 			// header. The resulting length need not be known statically.
 			c.value(v.High)

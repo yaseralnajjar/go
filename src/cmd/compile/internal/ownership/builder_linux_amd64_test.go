@@ -85,3 +85,20 @@ func main(){
 		})
 	}
 }
+
+func TestBuilderGrowBody(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+func main(){var b strings.Builder;b.Grow(4);println(b.Len())}`)
+	for _, change := range [][2]string{
+		{"make([]byte, n)", "make([]byte, n+1)"},
+		{")[:len(b.buf)]", ")[:cap(b.buf)]"},
+		{"b.buf = append(b.buf, make", "println(n);b.buf = append(b.buf, make"},
+	} {
+		overlay := packageSourceOverlay(t, "strings", "ownership_builder.go", change)
+		if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("expected rejection for %q, got %v %s", change, err, out)
+		}
+	}
+}

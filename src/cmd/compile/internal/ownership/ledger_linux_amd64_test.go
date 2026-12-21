@@ -3039,3 +3039,35 @@ func main(){if test()==5{println("ok")}}`)
 		return nil
 	})
 }
+
+// A reservation must not allocate an intermediate make result. The
+// failed reservation keeps the original generation until unwinding.
+func TestBuilderGrowLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+func run(n int){
+	defer func(){recover()}()
+	var b strings.Builder
+	b.Grow(64)
+	b.WriteString("ab")
+	b.Grow(n)
+	for range 8 { b.Grow(16); b.WriteByte('x') }
+	if b.Len()!=10 {println("bad")}
+}
+func main(){run(-1);run(1024);println("ok")}`)
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var sizes []uint64
+		stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+			sizes = append(sizes, g.size)
+			if v&0xffff != 0x6261 {
+				t.Errorf("reservation lost the original prefix at release of %+v", g)
+			}
+		})
+		if err != nil || len(sizes) != 3 || sizes[0] != 64 || sizes[1] != 64 || sizes[2] < 1026 ||
+			stats.acquired != 3 || stats.released != 3 || stats.peakObjects != 2 {
+			return fmt.Errorf("reservations %v, allocations %+v, error %v", sizes, stats, err)
+		}
+		return nil
+	})
+}

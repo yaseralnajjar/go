@@ -621,6 +621,9 @@ func (c *checker) indexFacts(fn *ir.Func) {
 				c.resliced = make(map[*ir.Name]bool)
 			}
 			c.resliced[x] = true
+			if c.savedLengths == nil && savedLength(fn, n.(*ir.AssignStmt)) != nil {
+				c.savedLengths = savedPrefixes(fn)
+			}
 			return
 		}
 		r, ok := n.(*ir.RangeStmt)

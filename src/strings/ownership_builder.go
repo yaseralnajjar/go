@@ -49,3 +49,10 @@ func (b *Builder) WriteRune(r rune) (int, error) {
 	b.buf = utf8.AppendRune(b.buf, r)
 	return len(b.buf) - n, nil
 }
+
+// Grow reserves space for another n bytes. The backing slice is private
+// and String returns a snapshot, so its unused capacity is unobservable.
+// A negative count panics before the buffer changes.
+func (b *Builder) Grow(n int) {
+	b.buf = append(b.buf, make([]byte, n)...)[:len(b.buf)]
+}

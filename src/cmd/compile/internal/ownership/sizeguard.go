@@ -36,6 +36,57 @@ func sizeOperands(m *ir.MakeExpr) []*ir.Node {
 	return append(append(order.early, order.late...), reads...)
 }
 
+// Match buf = append(buf, make([]byte, n)...)[:len(buf)]. All three
+// references must denote the same slice header. No other operation
+// can run between extending the buffer and restoring its length.
+func sliceReservation(stmt ir.Node, buf func(ir.Node) bool) *ir.MakeExpr {
+	as, ok := stmt.(*ir.AssignStmt)
+	if !ok || as.Def || len(as.Init()) != 0 || !buf(as.X) {
+		return nil
+	}
+	cut, ok := as.Y.(*ir.SliceExpr)
+	if !ok || cut.Op() != ir.OSLICE || len(cut.Init()) != 0 || cut.Low != nil || cut.Max != nil {
+		return nil
+	}
+	length, ok := cut.High.(*ir.UnaryExpr)
+	if !ok || length.Op() != ir.OLEN || len(length.Init()) != 0 || !buf(length.X) {
+		return nil
+	}
+	call, ok := cut.X.(*ir.CallExpr)
+	if !ok || call.Op() != ir.OAPPEND || !call.IsDDD || len(call.Init()) != 0 || call.GoDefer || len(call.Args) != 2 || !buf(call.Args[0]) {
+		return nil
+	}
+	m, ok := call.Args[1].(*ir.MakeExpr)
+	if !ok || m.Op() != ir.OMAKESLICE || m.Cap != nil || len(m.Init()) != 0 || !types.Identical(m.Type(), as.X.Type()) {
+		return nil
+	}
+	return m
+}
+
+// Split a reservation into an ordinary checked extension and a
+// restoration. The private header cannot be observed between them.
+// Evaluate a computed size once, before either store can take effect.
+func splitReservation(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
+	p, ok := as.X.(*ir.Name)
+	if !ok || p.Curfn != fn || p.Class != ir.PAUTO || p.Addrtaken() || p.IsClosureVar() || !view(p.Type()) {
+		return nil
+	}
+	m := sliceReservation(as, func(n ir.Node) bool { return n == p })
+	if m == nil {
+		return nil
+	}
+	cut := as.Y.(*ir.SliceExpr)
+	pos := as.Pos()
+	save := ir.NewAssignStmt(pos, nil, cut.High)
+	old := bindOwnerSlot(fn, save, types.Types[types.TINT])
+	grow := ir.NewAssignStmt(pos, p, cut.X)
+	cut.X, cut.High = p, old
+	cut.SetBounded(false)
+	body := stageSlots(fn, sizeOperands(m), nil)
+	body.Append(typecheck.Stmt(save), typecheck.Stmt(grow), as)
+	return body
+}
+
 // Both a separate allocation and append(s, make([]T, n)...) evaluate
 // the size before committing the destination. The latter never needs
 // an intermediate backing array.

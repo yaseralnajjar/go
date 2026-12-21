@@ -114,6 +114,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 	checked := make(capacityProofs)
 	stableFrame := SourcePragmas(fn)&ir.Noinline != 0 || entryFrame(fn)
 	var candidates []*ir.CallExpr
+	var saved map[*ir.AssignStmt]bool
 	prefix := make(map[*ir.SliceExpr]bool)
 	shortens := make(map[*ir.Name]bool)
 	var flow capacityFlow
@@ -145,7 +146,10 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 				// The early append-writer pass runs before bounds
 				// inference. A reset to s[:0] is valid even for nil.
 				v := x.Y.(*ir.SliceExpr)
-				if v.Op() == ir.OSLICE && (v.Bounded() || resetBase(v) == p) {
+				if saved == nil && privateCap != nil && savedLength(fn, x) != nil {
+					saved = savedPrefixes(fn)
+				}
+				if v.Op() == ir.OSLICE && (v.Bounded() || resetBase(v) == p || saved[x]) {
 					prefix[v] = true
 					shortens[p] = true
 				}

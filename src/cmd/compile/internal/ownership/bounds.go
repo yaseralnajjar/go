@@ -398,6 +398,11 @@ func (c *checker) guardFault(stmt ir.Node, direct bool) ir.Node {
 	if !c.canGuard(direct) {
 		return stmt
 	}
+	// A saved prefix only depends on length. A redundant guard
+	// against cap would make the allocation strategy observable.
+	if as, ok := stmt.(*ir.AssignStmt); ok && c.savedLengths[as] {
+		return stmt
+	}
 	sites := faultSites(stmt)
 	if len(sites) == 0 {
 		if c.frame != nil {

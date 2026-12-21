@@ -62,6 +62,11 @@ func lowerInitializers(fn *ir.Func, captures map[*ir.Name]bool, slots *ownerSlot
 				return body
 			}
 		}
+		if as, ok := stmt.(*ir.AssignStmt); ok {
+			if body := splitReservation(fn, as); len(body) != 0 {
+				return body
+			}
+		}
 		if init := stageOperands(fn, stmt); len(init) != 0 {
 			return init
 		}

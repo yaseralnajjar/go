@@ -600,6 +600,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 					reject(fn, "slice lifetime verification failed: "+problem)
 				}
 			}
+			if len(c.savedLengths) != 0 && base.Errors() == 0 {
+				c.verifySavedLengths()
+			}
 			if len(c.advances) != 0 && base.Errors() == 0 && !c.verifyAdvances() {
 				reject(fn, "cannot prove remaining length for slice advance")
 			}
@@ -753,6 +756,7 @@ type checker struct {
 	tableLengths tableLengths
 	strings      snapshotDefs // snapshots and borrowed string results
 	extensions   map[*ir.AssignStmt]*ir.IfStmt
+	savedLengths map[*ir.AssignStmt]bool
 	pointerLife  pointerLifetimes
 
 	earlyStrings map[ir.Node]*ir.Name // last uses beneath newer acquisitions

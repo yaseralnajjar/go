@@ -100,11 +100,12 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 	})
 }
 
-// A slice passed by value can change between reading a count and
-// applying it. Check the path up to the tuple assignment, excluding the
-// store at the use itself. A loop may execute that store more than once.
-func (f *forwardFlow) unchangedSince(entry, use *flowPoint, def ir.Node, p *ir.Name) bool {
-	if use == entry {
+// A count bounded by len(p) remains in bounds through a self-append,
+// even if growth replaces the backing array. Restoring the same saved
+// length also preserves the bound on a later loop iteration. A read
+// count, unlike a length snapshot, can be negative until guarded.
+func (f *forwardFlow) preservesLength(entry, use *flowPoint, def ir.Node, p, snapshot *ir.Name) bool {
+	if use == entry || len(use.pred) == 0 {
 		return false
 	}
 	seen := make(map[*flowPoint]bool)
@@ -115,8 +116,14 @@ func (f *forwardFlow) unchangedSince(entry, use *flowPoint, def ir.Node, p *ir.N
 		if seen[at] || f.stmt[at] == def {
 			continue
 		}
-		if at == entry || overwritesHeader(f.stmt[at], nil, p) {
+		if at == entry {
 			return false
+		}
+		if stmt := f.stmt[at]; overwritesHeader(stmt, nil, p) {
+			as, ok := stmt.(*ir.AssignStmt)
+			if !ok || !selfAppend(as, p) && (snapshot == nil || prefixTarget(as) != p || savedLength(p.Curfn, as) != snapshot) {
+				return false
+			}
 		}
 		seen[at] = true
 		work = append(work, at.pred...)
@@ -215,7 +222,7 @@ func countWindows(fn *ir.Func) map[*ir.SliceExpr]bool {
 	valid := make(map[*ir.SliceExpr]bool)
 	for s, b := range windows {
 		at := f.events[s]
-		if at != nil && f.unchangedSince(entry, at, b.def, b.buf) && f.provesGuard(entry, at, b.n, b.nonnegative) {
+		if at != nil && f.preservesLength(entry, at, b.def, b.buf, nil) && f.provesGuard(entry, at, b.n, b.nonnegative) {
 			valid[s] = true
 		}
 	}
