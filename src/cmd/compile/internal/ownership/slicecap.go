@@ -460,7 +460,7 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 			case *ir.RangeStmt:
 				return n.X != p
 			case *ir.UnaryExpr:
-				return n.Op() != ir.OLEN
+				return n.Op() != ir.OLEN && n.Op() != ir.OCLEAR
 			}
 			return true
 		})

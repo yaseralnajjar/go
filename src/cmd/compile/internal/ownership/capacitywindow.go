@@ -41,6 +41,11 @@ func readsBytes(v *ir.ConvExpr, src ir.Node) bool {
 }
 
 func (checked capacityProofs) forwards(call *ir.CallExpr, v ir.Node) bool {
+	// A spread copies the source's visible elements. The destination
+	// can observe its spare capacity through reuse of the array.
+	if call.Op() == ir.OAPPEND && call.IsDDD && len(call.Args) == 2 {
+		return call.Args[1] == v && call.Args[0] != v
+	}
 	if call.Op() != ir.OCALLFUNC || call.GoDefer {
 		return false
 	}
@@ -95,7 +100,7 @@ func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.Slice
 			return false
 		}
 	case *ir.UnaryExpr:
-		if use.Op() != ir.OLEN || use.X != v {
+		if use.Op() != ir.OLEN && use.Op() != ir.OCLEAR || use.X != v {
 			return false
 		}
 	case *ir.ConvExpr:

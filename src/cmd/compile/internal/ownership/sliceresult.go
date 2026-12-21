@@ -47,7 +47,7 @@ func validOwnedSliceSignature(fn *ir.Func, withError, lowered bool) bool {
 		}
 	}
 	for _, f := range sig.Params() {
-		if !scalar(f.Type) && !view(f.Type) {
+		if !copyValue(f.Type) && !view(f.Type) {
 			return false
 		}
 	}

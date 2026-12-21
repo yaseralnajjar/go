@@ -70,3 +70,17 @@ func Clone(b []byte) []byte {
 	}
 	return append([]byte{}, b...)
 }
+
+// Replace returns a copy of s with the first n non-overlapping instances
+// of old replaced by new. A negative n replaces all matches. An empty old
+// matches the start of s and each following UTF-8 sequence boundary.
+func Replace(s, old, new []byte, n int) []byte {
+	b := byteview.Replace(string(s), string(old), string(new), n)
+	return b
+}
+
+// ReplaceAll replaces every non-overlapping instance of old.
+func ReplaceAll(s, old, new []byte) []byte {
+	b := Replace(s, old, new, -1)
+	return b
+}
