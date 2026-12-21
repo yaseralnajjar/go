@@ -381,11 +381,11 @@ func (ctxt *Link) checkOwnershipText() {
 	} else if large {
 		root = run
 	}
-	var argTarget, envTarget loader.Sym
+	var args, env ownershipTable
 	argCalls := []loader.Sym{root}
 	if ctxt.LibraryByPkg["os"] != nil || initArgs != 0 && ldr.AttrReachable(initArgs) || releaseArgs != 0 && ldr.AttrReachable(releaseArgs) {
-		argTarget = ctxt.bindOwnershipTable("os.Args", "runtime.ownershipArgTarget")
-		envTarget = ctxt.bindOwnershipTable("os.environ", "runtime.ownershipEnvTarget")
+		args = ctxt.bindOwnershipTable("os.Args", "runtime.ownershipArgTarget")
+		env = ctxt.bindOwnershipTable("os.environ", "runtime.ownershipEnvTarget")
 		argCalls = []loader.Sym{initArgs, root, releaseArgs}
 	}
 	canPark := ctxt.ownershipCanPark()
@@ -398,7 +398,7 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 	var globals ownershipGlobals
 	if handoff {
-		globals = ctxt.ownershipGlobals()
+		globals = ctxt.ownershipGlobals(args, env)
 	}
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
@@ -466,7 +466,7 @@ func (ctxt *Link) checkOwnershipText() {
 				}
 				argCalls = argCalls[1:]
 			}
-			if (target == argTarget || target == envTarget) && s != initArgs && s != releaseArgs {
+			if (target == args.slot || target == env.slot) && s != initArgs && s != releaseArgs {
 				Exitf("ownership: %s references private argument storage", ldr.SymName(s))
 			}
 			if tables.private[target] && (!isText || !ctxt.ownershipCall(s, r) || !tables.consume(s, target)) {

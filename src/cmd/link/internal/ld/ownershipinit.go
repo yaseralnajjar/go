@@ -97,9 +97,16 @@ func (ctxt *Link) prepareOwnershipInits() {
 	sb.AddUint(ctxt.Arch, uint64(len(ctxt.ownershipInitTargets)))
 }
 
+// A process table has a private slot used by startup and a public
+// slice header that checked packages may only read. Either table
+// may be absent after dead-code elimination.
+type ownershipTable struct {
+	slot, header loader.Sym
+}
+
 // Bind after dead-code elimination. Only a reachable declaration needs
 // a table. Both ends of the new relocation must already be live.
-func (ctxt *Link) bindOwnershipTable(name, slot string) loader.Sym {
+func (ctxt *Link) bindOwnershipTable(name, slot string) ownershipTable {
 	ldr := ctxt.loader
 	target := ldr.Lookup(slot, 0)
 	args := ldr.Lookup(name, 0)
@@ -116,12 +123,12 @@ func (ctxt *Link) bindOwnershipTable(name, slot string) loader.Sym {
 	}
 	check(target, "runtime", 8)
 	if args == 0 || !ldr.AttrReachable(args) {
-		return target
+		return ownershipTable{slot: target}
 	}
 	check(args, "os", 24)
 	sb := ldr.MakeSymbolUpdater(target)
 	sb.SetSize(0)
 	sb.SetType(sym.SNOPTRDATA)
 	sb.AddAddr(ctxt.Arch, args)
-	return target
+	return ownershipTable{slot: target, header: args}
 }

@@ -173,3 +173,28 @@ func main(){println(len(os.Args))}`)
 		})
 	}
 }
+
+// Startup publishes the process table separately from ordinary package
+// variables. A read of the table cannot vouch for any other storage.
+func TestProcessPublishedValues(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+var Value = 41
+func Change(){Value++}
+`)
+	const program = `package main
+import ("example.org/check/leaf";"os";"syscall")
+func worker(c chan int){
+	if len(os.Args)==0 {c<-0;return}
+	c<-leaf.Value+syscall.Stdout
+}
+func main(){
+	c:=make(chan int)
+	go worker(c)
+	println(<-c)
+}`
+	write(t, dir, "main.go", program)
+	checkProfiles(t, dir, "42\n")
+	write(t, dir, "main.go", strings.Replace(program, "go worker(c)", "leaf.Change();go worker(c)", 1))
+	rejectProfilesWith(t, dir, "worker reaches package state")
+}

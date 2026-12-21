@@ -15,13 +15,16 @@ import (
 // startup have a read certificate for that same variable. An unmarked
 // reference anywhere excludes the storage, including from other readers.
 type ownershipGlobals struct {
-	init    map[loader.Sym]bool
-	reads   map[loader.Sym]map[loader.Sym]bool
-	mutable map[loader.Sym]bool
+	args, env loader.Sym
+	init      map[loader.Sym]bool
+	reads     map[loader.Sym]map[loader.Sym]bool
+	mutable   map[loader.Sym]bool
 }
 
-func (ctxt *Link) ownershipGlobals() ownershipGlobals {
+func (ctxt *Link) ownershipGlobals(args, env ownershipTable) ownershipGlobals {
 	g := ownershipGlobals{
+		args:    args.header,
+		env:     env.header,
 		init:    make(map[loader.Sym]bool),
 		reads:   make(map[loader.Sym]map[loader.Sym]bool),
 		mutable: make(map[loader.Sym]bool),
@@ -76,7 +79,12 @@ func (g ownershipGlobals) inspect(ldr *loader.Loader, from loader.Sym, rs loader
 		if g.init[from] || !ldr.SymType(x).IsData() {
 			continue
 		}
-		if !reads[x] || r.Type() != objabi.R_PCREL || r.Siz() != 4 || r.Weak() {
+		// The process headers are published and retired by the
+		// verified startup sequence. Their read-only uses can coexist
+		// with certified globals. They never certify another symbol
+		// or permit a reference to the private startup slots.
+		table := x == g.args || x == g.env
+		if !reads[x] && !table || r.Type() != objabi.R_PCREL || r.Siz() != 4 || r.Weak() {
 			g.mutable[x] = true
 			eligible = false
 		}

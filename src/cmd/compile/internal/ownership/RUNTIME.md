@@ -34,7 +34,7 @@ func main() {
 }
 ```
 
-The [driver](../../../go/internal/load/ownership.go) selects checked source for the standard package and includes process startup calls only in builds that need `os`. The [linker](../../../link/internal/ld/ownershipinit.go) binds each reachable table after dead-code elimination. The [entry checks](../../../link/internal/ld/ownership.go) verify the order of initialization, execution and shutdown. A command that only reads arguments never scans the environment.
+The [driver](../../../go/internal/load/ownership.go) selects checked source for the standard package and includes process startup calls only in builds that need `os`. The [linker](../../../link/internal/ld/ownershipinit.go) binds each reachable table after dead-code elimination. The [entry checks](../../../link/internal/ld/ownership.go) verify the order of initialization, execution and shutdown. A command that only reads arguments never scans the environment. A worker can read a process table alongside [published globals](../../../link/internal/ld/ownershipglobal.go). Only the bound slice headers qualify. Each other global still needs its own read certificate, including when another package writes it.
 
 Linux supplies both pointer vectors and immutable bytes above the initial stack pointer. The [runtime](../../../../runtime/ownership_args_linux_amd64.go) borrows those bytes in place. Each nonempty table owns one mapping for the Go string headers. The argument slice preserves the capacity of Go's copy via append, including rounding for pointer-bearing elements. Workers finish or are cancelled before shutdown unmaps the tables in reverse order.
 
