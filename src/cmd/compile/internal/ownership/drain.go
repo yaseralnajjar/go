@@ -21,11 +21,11 @@ type channelProtocol struct {
 	drains map[ir.Node]bool // closed handles in main and receive-only worker parameters
 }
 
-func planChannel(funcs []*ir.Func, tasks *taskChecks) channelProtocol {
+func planChannel(funcs []*ir.Func, tasks *taskChecks, children map[*ir.Func]childLaunch) channelProtocol {
 	if base.Ctxt.Pkgpath == "main" {
 		for _, fn := range funcs {
 			if fn.Sym().Name == "main" && concreteBody(fn) {
-				return mainProtocol(fn, tasks)
+				return mainProtocol(fn, tasks, children)
 			}
 		}
 	}
@@ -99,10 +99,14 @@ func (flows channelFlows) workerEndpoint(fn *ir.Func, param *types.Field) (chann
 	return end, true
 }
 
-func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
+func mainProtocol(main *ir.Func, tasks *taskChecks, children map[*ir.Func]childLaunch) channelProtocol {
 	joins := tasks.channelJoins(main)
 	flows := make(channelFlows)
 	plan := channelProtocol{drains: make(map[ir.Node]bool)}
+	required, ok := flows.childRequirements(children, plan.drains)
+	if !ok {
+		return channelProtocol{}
+	}
 
 	// Collect all send capabilities before certifying any close. A worker
 	// body can be reached by several launches with different bindings. If
@@ -156,7 +160,11 @@ func mainProtocol(main *ir.Func, tasks *taskChecks) channelProtocol {
 					}
 					u.closer = closeSite{end.closes, index}
 				}
-				if end.needsOpen {
+				if name, _ := param.Nname.(*ir.Name); required.Has(name) {
+					// A join of the immediate worker cannot end a child's
+					// lifetime. The child can still use the handle at exit.
+					u.required = append(u.required, joinPoint{at: len(main.Body)})
+				} else if end.needsOpen {
 					u.required = append(u.required, last)
 				}
 				if end.drain != nil {

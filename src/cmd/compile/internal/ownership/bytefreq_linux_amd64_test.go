@@ -10,6 +10,7 @@ import (
 	"internal/testenv"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -57,7 +58,32 @@ func TestBytefreq(t *testing.T) {
 // Opening the directory as input exercises cancellation via a read error.
 // Both exits join all four workers before the last histogram is released.
 func TestBytefreqRelease(t *testing.T) {
+	testBytefreqRelease(t, bytefreqProgram(t))
+}
+
+// Launch the same four counters through two intermediate workers.
+// No counter may require its input to remain open. Both the normal
+// end of input and a concurrent cancellation can race with startup.
+func TestNestedBytefreqRelease(t *testing.T) {
 	dir := bytefreqProgram(t)
+	src, err := os.ReadFile(filepath.Join(dir, "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const direct = "for range workers {\n\t\tgo count(in, stop, out)"
+	if strings.Count(string(src), direct) != 1 {
+		t.Fatal("missing counter launch")
+	}
+	nested := strings.Replace(string(src), direct, "for range workers/2 {\n\t\tgo start(in, stop, out)", 1)
+	write(t, dir, "main.go", nested+`
+func start(in <-chan *block,stop <-chan bool,out chan<- *histogram){
+ for range 2{go count(in,stop,out)}
+}`)
+	testBytefreqRelease(t, dir)
+}
+
+func testBytefreqRelease(t *testing.T, dir string) {
+	t.Helper()
 	const blocks = 256
 	input := filepath.Join(dir, "input")
 	if err := os.WriteFile(input, bytes.Repeat([]byte{'x'}, 8192*blocks), 0600); err != nil {

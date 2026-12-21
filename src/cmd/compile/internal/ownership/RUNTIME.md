@@ -381,13 +381,19 @@ When scalar arguments change, a child can receive up to two scalar values in add
 
 The [worker descriptor](../../../../runtime/ownership_workers_linux_amd64.go) reserves two words for the snapshot. This increases the size of every worker slot. The scheduler clears the argument count on each launch and publishes the new values before dispatch. The adapter checks the index against the current count. The [split workload](testdata/bench/splitwork/main.go) starts 128 parents. [Cancellation tests](ledger_linux_amd64_test.go) check each of the 256 payloads with receivers, senders and buffered values pending.
 
-Before shortening any chain the compiler counts every descendant, including repeated paths to the same target. The [runtime](../../../../runtime/ownership_workers_linux_amd64.go) publishes each new worker from the scheduler thread. A target tag selects a [verified dispatch arm](workeraudit.go) within the original capture range. An ordinal checks source order even for repeated launches. [Tests](child_test.go) cover siblings, repeated targets, shared descendants and overflow. Cycles, unbounded launch loops, WaitGroup tasks and channel closes in main's package remain excluded from this form.
+Before shortening any chain the compiler counts every descendant, including repeated paths to the same target. The [runtime](../../../../runtime/ownership_workers_linux_amd64.go) publishes each new worker from the scheduler thread. A target tag selects a [verified dispatch arm](workeraudit.go) within the original capture range. An ordinal checks source order even for repeated launches. [Tests](child_test.go) cover siblings, repeated targets, shared descendants and overflow. Cycles, unbounded launch loops and WaitGroup tasks remain excluded from this form.
 
 #### Bounded child launches
 
 A worker can launch children in nested integer, array and slice ranges with a proven iteration limit. The [compiler](childrange.go) assigns each loop a stride equal to the maximum number of launch positions in one iteration. Each site adds its enclosing indices times their strides to its initial position. The index must be fresh and unchanged. The compiler supplies a private index when the program omits it. Integer types, masks and clamps can bound a runtime count.
 
 A short range, `continue`, `break` or return can leave positions unused. Skipped launches consume no worker slots. Each actual launch takes its own argument snapshot when needed. The compiler checks the full descendant count against the worker ID limit, then checks the emitted arithmetic against the loop structure and the dispatch table against the count. [Cancellation tests](ledger_linux_amd64_test.go) trace each child's payload through blocked receives, queued sends and buffered channels.
+
+#### Closing a channel shared with descendants
+
+A child can outlive the worker that launched it. The [close analysis](closeflow.go) visits the launch graph from leaves to parents. It follows each handle through the same parameter position at every launch, including through conditional and repeated sites. A send or a receive that assumes a non-nil owner requires the channel to stay open. Joining the parent alone cannot discharge that requirement.
+
+Main or a single direct worker can close an input used by descendants that check for closure. The [tests](closeflow_test.go) cover a parent closing an input immediately after launch or in a defer, and reject an outstanding send through a grandchild. A nested launch cannot itself take the right to close. The [byte frequency test](bytefreq_linux_amd64_test.go) traces all input blocks and four result histograms through both end of input and a read error.
 
 The compiler assigns a distinct slot to each shared channel in main, including internal completion handles. The [dispatch verifier](workeraudit.go) checks that the constructors agree on the size and that a worker lookup cannot initialize a slot. The count must fit a signed 32-bit integer. Memory and other compiler and linker limits apply well before that maximum.
 

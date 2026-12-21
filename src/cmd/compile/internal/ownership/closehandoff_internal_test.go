@@ -110,7 +110,7 @@ func FuzzChannelCloseHandoff(f *testing.F) {
 			}
 			main.Body = append(main.Body, stmt)
 		}
-		closes := mainProtocol(main, &tasks).closes
+		closes := mainProtocol(main, &tasks, nil).closes
 		got := closes[end] || closes[finish]
 		if want := closed && !invalid; got != want {
 			t.Fatalf("sequence %q, pointers %t, deferred %t: close = %t, want %t", seq, pointers, deferred, got, want)

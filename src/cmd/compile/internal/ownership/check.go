@@ -287,7 +287,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	}
 	recordViews(pkg, checked)
 	recordStringResults(pkg, checked)
-	protocol := planChannel(checked, &tasks)
 	var joinedLoans map[*ir.Func]map[*ir.Name]*joinedLoan
 	effects := effects{tables: tables, encoders: encoders, callers: make(map[*ir.Name][]*ir.Name)}
 	contracts := make(contractCalls)
@@ -362,6 +361,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	writerPrefixes(pkg)
 	phases := planCompute(checked, functions)
 	children := planChildren(checked, functions, &tasks)
+	protocol := planChannel(checked, &tasks, children)
 	cancellation := make(cancellationProof)
 	for _, fn := range checked {
 		if fn == intrinsic {

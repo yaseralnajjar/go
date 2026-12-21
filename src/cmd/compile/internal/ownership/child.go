@@ -133,13 +133,6 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 			plans[fn] = plan
 		}
 	}
-	if len(plans) != 0 {
-		for _, fn := range funcs {
-			if ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSE }) {
-				return nil
-			}
-		}
-	}
 	propagateSnapshots(plans)
 	if !childCounts(plans) {
 		return nil

@@ -4,7 +4,14 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"cmp"
+	"maps"
+	"slices"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
 
 // A channel handle can occur at several launch sites. Analyze its
 // immutable uses once, before the checker rewrites any communications.
@@ -158,4 +165,48 @@ func checkClosePaths(fn *ir.Func, uses map[*ir.Name]*channelUse) {
 			}
 		})
 	}
+}
+
+// childRequirements finds parent parameters whose descendants may
+// send or consume an owner without testing for a closed channel.
+// childTarget verifies that every launch passes these same handles
+// in parameter order. A repeated launch has the same requirements.
+//
+// Visit leaves first. The checked descendant count strictly decreases
+// along every edge, even when several paths reach the same worker.
+// Do not grant a close right through a potentially repeated launch.
+func (flows channelFlows) childRequirements(children map[*ir.Func]childLaunch, drains map[ir.Node]bool) (ir.NameSet, bool) {
+	if len(children) == 0 {
+		return nil, true
+	}
+	order := slices.Collect(maps.Keys(children))
+	slices.SortFunc(order, func(a, b *ir.Func) int { return cmp.Compare(children[a].count, children[b].count) })
+	var required ir.NameSet
+	for _, fn := range order {
+		parent := children[fn]
+		for _, edge := range parent.sites {
+			target := edge.target.Func
+			if children[target].count >= parent.count || !types.Identical(fn.Type(), target.Type()) {
+				return nil, false
+			}
+			for i, param := range target.Type().Params() {
+				if !param.Type.IsChan() {
+					continue
+				}
+				src, _ := fn.Type().Param(i).Nname.(*ir.Name)
+				dst, _ := param.Nname.(*ir.Name)
+				end, ok := flows.workerEndpoint(target, param)
+				if !ok || src == nil || len(end.closes) != 0 {
+					return nil, false
+				}
+				if end.drain != nil {
+					drains[end.drain] = true
+				}
+				if end.needsOpen || required.Has(dst) {
+					required.Add(src)
+				}
+			}
+		}
+	}
+	return required, true
 }
