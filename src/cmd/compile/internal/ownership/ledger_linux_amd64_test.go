@@ -3215,16 +3215,21 @@ func main(){
 func TestStringViewSourceLifetime(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", `package leaf
+import "strings"
 //go:noinline
 func Tail(n int, skip, text string)string {
- if n>=0 && n<=len(text) && len(skip)>0{return text[n:]}
+ if n>=0 && n<=len(text) && len(skip)>0 {
+  suffix:=text[n:]
+  value,_,_:=strings.Cut(suffix,":")
+  return strings.TrimSpace(value)
+ }
  return text
 }`)
 	write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
 func check(x string)bool{
  a:=x+"a"
- b:=x+"b"
+ b:=x+" b:tail"
  v:=leaf.Tail(1,a,b)
  c:=x+"c"
  return v=="b" && c=="xc"

@@ -257,3 +257,42 @@ func main(){run(nil)}`)
 		})
 	}
 }
+
+func TestNumstat(t *testing.T) {
+	dir := setup(t)
+	src, err := os.ReadFile("testdata/numstat/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	const max = "18446744073709551615"
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for i, tc := range []struct{ input, want string }{
+			{"", "0 0 0\n"},
+			{"1\t2\ta\n-\t-\tb\n4\t5\tα β", "5 7 1\n"},
+			{"1\t2\t" + strings.Repeat("x", 8186) + "\n3\t4\tz\n", "4 6 0\n"},
+			{strings.Repeat("10\t22\tx\n", 8193), "81930 180246 0\n"},
+			{max + "\t" + max + "\tfile", max + " " + max + " 0\n"},
+			{"18446744073709551616\t1\toverflow", ""},
+			{max + "\t1\ta\n1\t0\tb", ""},
+			{"1\t" + max + "\ta\n0\t1\tb", ""},
+			{"1\t-\tx", ""}, {"\t2\tx", ""}, {"1\t2", ""}, {"1\t2\t", ""}, {"1\t2\tx\n\n", ""},
+		} {
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = strings.NewReader(tc.input)
+			var log bytes.Buffer
+			cmd.Stderr = &log
+			got, err := cmd.Output()
+			var diagnostic string
+			if tc.want == "" {
+				diagnostic = "numstat: invalid record or overflow\n"
+			}
+			if err != nil || string(got) != tc.want || log.String() != diagnostic {
+				t.Fatalf("%v case %d: got %q, %q, %v, want %q, %q", flags, i, got, &log, err, tc.want, diagnostic)
+			}
+		}
+	}
+}

@@ -47,11 +47,15 @@ func viewResults(fn *ir.Func, ret *ir.ReturnStmt, defs viewDefinitions) (*ir.Nam
 	}
 	var origins viewOrigins
 	for i, v := range ret.Results {
-		if !fn.Type().Result(i).Type.IsSlice() {
+		t := fn.Type().Result(i).Type
+		if !t.IsSlice() && !t.IsString() {
 			if !types.Identical(v.Type(), types.Types[types.TBOOL]) {
 				return nil, false
 			}
 			continue
+		}
+		if t.IsString() && (!types.Identical(t, v.Type()) || ir.IsNil(v)) {
+			return nil, false
 		}
 		x, ok := defs.origin(fn, v)
 		if !ok || !origins.add(x) {
@@ -130,6 +134,9 @@ func (c *checker) bindViewTuple(as *ir.AssignListStmt, call *ir.CallExpr) bool {
 // Reconstruct the immediate source without the checker's loan map.
 // Either a single projection or another tuple can supply a named view.
 func viewParent(x *ir.Name) *ir.Name {
+	if x.Type().IsString() {
+		return stringViewParent(x)
+	}
 	switch as := x.Defn.(type) {
 	case *ir.AssignStmt:
 		if dst, parent := frameViewBinding(as); dst == x {

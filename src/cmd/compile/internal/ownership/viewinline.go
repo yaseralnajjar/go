@@ -29,6 +29,11 @@ func InlineStringViews(pkg *ir.Package) {
 		return
 	}
 	for _, fn := range pkg.Funcs {
+		// Keep calls that supply a returned borrow visible until the
+		// post-escape audit has reconstructed its source.
+		if pkg.OwnershipSummaries[fn].Result == stringViewResult {
+			continue
+		}
 		ir.WithFunc(fn, func() {
 			big := inline.IsBigFunc(fn)
 			ir.VisitList(fn.Body, func(n ir.Node) {

@@ -235,6 +235,9 @@ func main(){
 
 func TestCutViewReject(t *testing.T) {
 	for _, tc := range []struct{ name, src string }{
+		{"mixed local roots", `func f(s,t string)(string,string,bool){a,_,ok:=strings.Cut(s,".");_,b,_:=strings.Cut(t,".");return a,b,ok};func main(){x:=".";s:=x+x;_,b,_:=f(x,s);println(b)}`},
+		{"rebound local", `func f(s,t string)string{a,_,_:=strings.Cut(s,".");a=t;return a};func main(){x:=".";s:=x+x;v:=f(x,s);println(v)}`},
+		{"borrow after scope", `func f(s string)string{_,b,_:=strings.Cut(s,".");return b};func main(){var v string;{x:=".";s:=x+x;v=f(s)};println(v)}`},
 		{"local result", `func f(x string)string{s:=x+x;l,_,_:=strings.Cut(s,".");return l};func main(){println(f("a."))}`},
 		{"escape suffix", `func main(){x:="a.";var v string;{s:=x+x;_,w,_:=strings.Cut(s,".");v=w};println(v)}`},
 		{"existing name", `func main(){x:="a.";var l string;{s:=x+x;var ok bool;l,_,ok=strings.Cut(s,".");println(ok)};println(l)}`},
@@ -412,4 +415,37 @@ func main(){
  if check("abc"){println("pass")}
 }`)
 	checkProfiles(t, dir, "pass\n")
+}
+
+func TestReturnedStringChain(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "strings"
+func Header(delimiter,line string)(string,string,bool) {
+	trimmed:=strings.TrimSpace(line)
+	key,value,ok:=strings.Cut(trimmed,delimiter)
+	return key,strings.TrimSpace(value),ok
+}
+func Field[T ~string](s T) T {
+	if len(s)==0{return s}
+	t:=s[1:]
+	u:=t
+	return u
+}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type Label string
+func main(){
+	prefix:="  Status"
+	line:=prefix+":  λπ  "
+	key,v,ok:=leaf.Header(":",line)
+	if !ok || key!="Status" || v!="λπ" {return}
+	n:=Label(key)
+	w:=leaf.Field(n)
+	if w!="tatus"{return}
+	k,b,found:=leaf.Header(".",v)
+	if k=="λπ" && b=="" && !found {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

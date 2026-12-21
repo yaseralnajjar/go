@@ -51,6 +51,25 @@ func stringViewSignature(sig *types.Type, index int) bool {
 	return true
 }
 
+// Each local header must name one earlier source. An allocation or a
+// string computed from multiple inputs ends the path at a local root.
+func stringViewParent(x *ir.Name) *ir.Name {
+	if x.Class != ir.PAUTO || x.AutoTemp() || x.IsClosureVar() || x.Addrtaken() {
+		return nil
+	}
+	switch as := x.Defn.(type) {
+	case *ir.AssignStmt:
+		if as.Def && as.X == x && as.Y != nil && len(as.Y.Init()) == 0 {
+			return stringSource(as.Y)
+		}
+	case *ir.AssignListStmt:
+		if call := splitSource(as); call != nil && slices.Contains(as.Lhs[:len(as.Lhs)-1], ir.Node(x)) {
+			return borrowedStringArg(call)
+		}
+	}
+	return nil
+}
+
 // Record the common root of direct, sliced and forwarded returns.
 // Other uses must still pass the independent string retention check.
 func stringViewSource(fn *ir.Func) int {
@@ -59,6 +78,7 @@ func stringViewSource(fn *ir.Func) int {
 		return -1
 	}
 	var origins viewOrigins
+	defs := make(viewDefinitions)
 	sliced := false
 	var invalid func(ir.Node) bool
 	invalid = func(n ir.Node) bool {
@@ -71,25 +91,50 @@ func stringViewSource(fn *ir.Func) int {
 				if !sig.Result(i).Type.IsString() {
 					continue
 				}
-				base := v
-				switch e := v.(type) {
-				case *ir.SliceExpr:
-					if e.Op() != ir.OSLICESTR {
-						return true
-					}
-					base, sliced = e.X, true
-				case *ir.CallExpr:
-					base, sliced = stringViewInput(e), true
-				}
-				if x, ok := base.(*ir.Name); !ok || !origins.add(x) {
+				root, ok := defs.origin(fn, v)
+				if !ok || root == nil || !origins.add(root) {
 					return true
 				}
+				sliced = sliced || root != v
+			}
+		case *ir.AssignStmt:
+			if n.Op() != ir.OAS {
+				return true
+			}
+			if n.Def {
+				defs[n] = true
+			}
+		case *ir.AssignListStmt:
+			if call := splitSource(n); call != nil {
+				inner := resultCallInit(n.Rhs[0])
+				if !verifiedResultTemps(fn, directTarget(call).Type(), inner, n.Rhs) {
+					return true
+				}
+				defs[n] = true
+				for _, dst := range n.Lhs {
+					if invalid(dst) {
+						return true
+					}
+				}
+				return invalid(call)
+			}
+			if n.Op() != ir.OAS2 {
+				return true
 			}
 		case *ir.Name:
 			if n.Class == ir.PFUNC || ir.IsBlank(n) {
 				return false
 			}
-			return n.Curfn != fn || n.Addrtaken() || n.Class != ir.PPARAM && (n.Class != ir.PAUTO || !scalar(n.Type()))
+			if n.Curfn != fn || n.Addrtaken() {
+				return true
+			}
+			if n.Class == ir.PPARAM {
+				return false
+			}
+			if n.Class != ir.PAUTO {
+				return true
+			}
+			return !scalar(n.Type()) && (!n.Type().IsString() || stringViewParent(n) == nil)
 		case *ir.CallExpr:
 			target := directTarget(n)
 			if target == nil || n.GoDefer || len(n.Init()) != 0 || stringViewInput(n) == nil && (n.Type() == nil || !scalar(n.Type())) {
@@ -114,7 +159,7 @@ func stringViewSource(fn *ir.Func) int {
 			switch n.Op() {
 			case ir.OIF, ir.OBLOCK, ir.OLITERAL, ir.OLEN, ir.OSLICESTR, ir.OINDEX,
 				ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE, ir.OANDAND, ir.OOROR, ir.ONOT, ir.OADD, ir.OSUB,
-				ir.ODCL, ir.OAS, ir.OAS2, ir.OASOP:
+				ir.ODCL, ir.OASOP:
 			default:
 				return true
 			}
@@ -138,8 +183,8 @@ func stringViewSource(fn *ir.Func) int {
 // subject to ordinary argument retention and snapshot checks.
 func stringViewReturn(x *ir.Name, result, parent ir.Node) bool {
 	ret, ok := parent.(*ir.ReturnStmt)
-	return ok && slices.Contains(ret.Results, result) && x.Class == ir.PPARAM &&
-		typecheck.Target.OwnershipSummaries[x.Curfn].Result == stringViewResult && viewParameter(x.Curfn) == x
+	return ok && slices.Contains(ret.Results, result) && x.Curfn != nil &&
+		typecheck.Target.OwnershipSummaries[x.Curfn].Result == stringViewResult && viewParameter(x.Curfn) == stableViewSource(x.Curfn, x)
 }
 
 // stringViewInput returns the expression that supplies the storage for

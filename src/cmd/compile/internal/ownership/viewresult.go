@@ -290,9 +290,13 @@ func (defs viewDefinitions) origin(fn *ir.Func, v ir.Node) (*ir.Name, bool) {
 	}
 	switch n := v.(type) {
 	case *ir.CallExpr:
-		v = viewSource(n)
+		if v.Type().IsString() {
+			v = stringViewInput(n)
+		} else {
+			v = viewSource(n)
+		}
 	case *ir.SliceExpr:
-		if n.Op() != ir.OSLICE && n.Op() != ir.OSLICE3 {
+		if n.Op() != ir.OSLICE && n.Op() != ir.OSLICE3 && n.Op() != ir.OSLICESTR {
 			return nil, false
 		}
 		v = n.X
@@ -457,6 +461,12 @@ func validDynamicView(fn *ir.Func, v ir.OwnershipView) bool {
 	if !v.Dynamic || !validView(v) || !viewSignature(fn, v) || v.BoundedTrim && fn.Type().NumResults() != 1 {
 		return false
 	}
+	return validViewReturns(fn, v)
+}
+
+// Check the lowered definitions of both slices and strings. A split
+// result can carry a borrow only in its original tuple position.
+func validViewReturns(fn *ir.Func, v ir.OwnershipView) bool {
 	source, ok := fn.Type().Param(v.Source).Nname.(*ir.Name)
 	if !ok || source == nil || source.Class != ir.PPARAM || source.Curfn != fn || source.Addrtaken() {
 		return false
@@ -472,7 +482,9 @@ func validDynamicView(fn *ir.Func, v ir.OwnershipView) bool {
 					defs[n] = !slice || s.Bounded()
 				}
 			case *ir.AssignListStmt:
-				if n.Def {
+				if call := splitSource(n); call != nil {
+					defs[n] = verifiedAssignmentTemps(fn, directTarget(call).Type(), resultCallInit(n.Rhs[0]), n)
+				} else if n.Def {
 					defs[n] = true
 				}
 			case *ir.ReturnStmt:
