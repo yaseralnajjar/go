@@ -400,7 +400,7 @@ func TestSleepHelperReject(t *testing.T) {
 		{"recursive base", "func f(n int)int{if n<=0{pause();return f(n-1)};return f(n-1)}", "n:=f(1);println(n)"},
 		{"deferred value", "func f()int{pause();return 1}", "defer f()"},
 		{"named value", "func f()(n int){pause();return 1}", "x:=f();println(x)"},
-		{"indexed tuple", "func f()(int,int){pause();return 1,2}", "var a [2]int;a[0],a[1]=f();println(a[0])"},
+		{"map tuple", "func f()(int,int){pause();return 1,2}", "m:=make(map[int]int);m[0],_=f()"},
 		{"partial tuple", "func f()int{pause();return 1}", "a,b:=f(),1;println(a,b)"},
 		{"guarded", "func f()bool{pause();return true}", "if len(c)>0 && f(){println(1)}"},
 		{"scalar alias", "func f(x,y *int)int{*x++;pause();return *y}", "x:=1;n:=f(&x,&x);println(n)"},
@@ -493,6 +493,8 @@ func TestSleepResults(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body string }{
 		{"indexed result", `func pause(){time.Sleep(1)}
 func f()int{pause();return 1}`, "a:=[1]int{};a[0]=f();c<-a[0]+41"},
+		{"indexed tuple", `func pause(){time.Sleep(1)}
+func f()(int,int){pause();return 1,2}`, "var a [2]int;a[0],a[1]=f();c<-40*a[0]+a[1]"},
 		{"indexed compound", `func f()int{time.Sleep(1);return 1}`, "a:=[1]int{41};a[0]+=f();c<-a[0]"},
 		{"indexed parallel", `func f()int{time.Sleep(1);return 2}`, "var a [2]int;a[0],a[1]=40,f();c<-a[0]+a[1]"},
 		{"send", `func f()int{time.Sleep(1);return 42}`, "c<-f()"},
@@ -533,6 +535,7 @@ func TestSleepIndexedShutdown(t *testing.T) {
 		{"single", "a[0]=pause()"},
 		{"compound", "a[0]*=pause()"},
 		{"parallel", "a[0],a[0]=7,pause()"},
+		{"tuple", "a[0],a[0]=pair()"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -541,6 +544,7 @@ import "time"
 //go:noinline
 func cell()*[1]int{a:=new([1]int);a[0]=12;return a}
 func pause()int{time.Sleep(1<<63-1);return 3}
+func pair()(int,int){v:=pause();return v,7}
 func work(c chan int){
  a:=cell()
  c<-1

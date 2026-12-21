@@ -207,12 +207,28 @@ func main(){
 	checkProfiles(t, dir, "store\nduplicate\ndivide\nok\n")
 }
 
+func TestUnwindTupleStore(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func pair()(int, int) { panic(1) }
+func report(s []int) { if len(s) != 0 { println(s[0]) } }
+func main() {
+	s := make([]int, 1)
+	s[0] = 7
+	defer report(s)
+	defer func(){ if recover() != nil { println("recovered") } }()
+	s[0], _ = pair()
+	println("unexpected return")
+}`)
+	checkProfiles(t, dir, "recovered\n7\n")
+}
+
 func TestUnwindTupleReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"after call", "_,_=pair();" + tupleHandler},
 		{"deferred", tupleHandler + "defer pair()"},
 		{"launch", tupleHandler + "go pair()"},
-		{"projected store", tupleHandler + "s:=make([]int,1);s[0],_=pair()"},
+		{"map store", tupleHandler + "m:=make(map[int]int);m[0],_=pair()"},
 		{"indirect", tupleHandler + "f:=pair;_,_=f()"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
