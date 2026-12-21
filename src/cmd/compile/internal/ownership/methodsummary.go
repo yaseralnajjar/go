@@ -31,6 +31,7 @@ const (
 	methodElementsOnly = 1 << 6
 	methodFiniteRead   = 1 << 5
 	methodProgressRead = 1 << 4
+	methodSchedules    = 1 << 2
 	methodAllLengths   = 1
 )
 
@@ -88,6 +89,9 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 			}
 			if fact.CountAllLengths {
 				kind |= methodAllLengths
+			}
+			if fact.Schedules {
+				kind |= methodSchedules
 			}
 			if fact.FiniteRead {
 				kind |= methodFiniteRead
@@ -164,6 +168,8 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		var fact ir.OwnershipSummary
 		if errorSignature(fn.Type()) {
 			kind, err := r.ReadByte()
+			fact.Schedules = kind&methodSchedules != 0
+			kind &^= methodSchedules
 			if kind&methodAllLengths != 0 && countSignature(fn.Type()) && (fn.Type().Param(0).Type.IsString() || kind&methodBoundedRead != 0) {
 				fact.CountAllLengths = true
 				kind &^= methodAllLengths

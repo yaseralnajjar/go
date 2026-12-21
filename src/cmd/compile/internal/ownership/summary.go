@@ -181,7 +181,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 				}
 			}
 		}
-		if fact.ErrorResult && concreteBody(fn) {
+		if fact.ErrorResult {
 			fact.Schedules = progress.schedules(fn)
 		}
 		if recv := sig.Recv(); recv != nil && bufferRecord(recv.Type) {

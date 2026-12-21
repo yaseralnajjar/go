@@ -297,9 +297,18 @@ func ReadAll(r Reader) ([]byte, error) {
 		var chunk []byte
 		chunk = append(chunk, make([]byte, size)...)
 		buf := chunk[:cap(chunk)]
-		n, err := readChunk(r, buf, len(buf)-len(buf)/16+1)
+		used := 0
+		var err error
+		for {
+			var n int
+			n, err = r.Read(buf[used:])
+			used += n
+			if err != nil || used == len(buf) || len(buf)-used < len(buf)/16 {
+				break
+			}
+		}
 		// Copy the prefix now so only one scratch array stays live.
-		data = append(data, buf[:n]...)
+		data = append(data, buf[:used]...)
 		if err != nil {
 			if err == EOF {
 				return data, nil
@@ -309,18 +318,4 @@ func ReadAll(r Reader) ([]byte, error) {
 		want = next
 		next += next / 2
 	}
-}
-
-// readChunk is like ReadAtLeast but preserves the final error even
-// when the last read filled the buffer.
-func readChunk(r Reader, buf []byte, min int) (n int, err error) {
-	if len(buf) < min {
-		return 0, ErrShortBuffer
-	}
-	for n < min && err == nil {
-		var nn int
-		nn, err = r.Read(buf[n:])
-		n += nn
-	}
-	return
 }

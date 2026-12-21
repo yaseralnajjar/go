@@ -215,3 +215,105 @@ func main(){
 		})
 	}
 }
+
+// A descriptor call inside an imported method must yield to other
+// goroutines while the reader, its scratch space and its result are live.
+// Do not supply input until a timer has fired on the same scheduler.
+func TestReadAllWorker(t *testing.T) {
+	dir := setup(t)
+	const leaf = `package leaf
+import ("io";"syscall")
+type Source int
+func (s Source) Read(p []byte)(int,error){
+	n,e:=syscall.Read(int(s),p)
+	if e!=nil{return 0,e}
+	if n==0{return 0,io.EOF}
+	return n,nil
+}`
+	write(t, dir, "leaf/source.go", leaf)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/leaf";"io";"time";"syscall")
+func read(done chan int){
+	b,e:=io.ReadAll(leaf.Source(syscall.Stdin))
+	if e!=nil||len(b)!=1{done<- -1;return}
+	done<-int(b[0])
+}
+func main(){
+	done:=make(chan int)
+	go read(done)
+	time.Sleep(2*time.Millisecond)
+	println("ready")
+	println(<-done)
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		out, tail := inputAfter(t, "ready\n", 42, filepath.Join(dir, "app"))
+		if out != "" || tail != "42\n" {
+			t.Fatalf("%v: stdout %q stderr %q", flags, out, tail)
+		}
+	}
+	// A method with a normal return before the syscall cannot
+	// certify the backedge, even when the caller ignores the count.
+	write(t, dir, "leaf/source.go", strings.Replace(leaf, "n,e:=", "if s<0{return 0,nil};n,e:=", 1))
+	rejectProfilesWith(t, dir, "potentially unbounded function")
+}
+
+func TestReadAllNonempty(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "io"
+type reader int
+func(reader)Read(p []byte)(int,error){return 1,io.EOF}
+func main(){b,e:=io.ReadAll(reader(0));println(len(b),e==nil)}`)
+	checkProfiles(t, dir, "1 true\n")
+}
+
+func TestReadSuffixBounds(t *testing.T) {
+	const size = "size:=min(max(n,1),256)"
+	const stop = "if used==len(buf){break}"
+	for _, tc := range []struct {
+		name, decl, before, after string
+		safe                      bool
+	}{
+		{"guarded", size, "", stop, true},
+		{"zero size", "size:=min(max(n,0),256)", "", stop, false},
+		{"stale size", size + ";size=0", "", stop, false},
+		{"shortened", size, "buf=buf[:0]", stop, false},
+		{"empty suffix", size, "used=len(buf)", stop, false},
+		{"other header", size, "used=len(q)", stop, false},
+		{"backedge", size, "", "if used>len(buf){break}", false},
+		{"bypass", size, "", "if n>0&&used==len(buf){break}", false},
+		{"reset", size, "", stop + ";used=len(buf)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "io"
+type reader int
+func(reader)Read(p []byte)(int,error){return 1,io.EOF}
+func read(n int,q []byte)int{
+	`+tc.decl+`
+	var chunk []byte
+	chunk=append(chunk,make([]byte,size)...)
+	buf:=chunk[:cap(chunk)]
+	used:=0
+	for {
+		`+tc.before+`
+		m,e:=reader(0).Read(buf[used:])
+		used+=m
+		if e!=nil{return len(buf[:used])}
+		`+tc.after+`
+	}
+	return 0
+}
+func main(){q:=make([]byte,1024);println(read(0,q))}`)
+			if tc.safe {
+				checkProfiles(t, dir, "1\n")
+			} else {
+				rejectProfiles(t, dir)
+			}
+		})
+	}
+}

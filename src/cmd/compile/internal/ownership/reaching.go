@@ -201,6 +201,7 @@ type valueGoal struct {
 	endpoint    *ir.Name // other endpoint of an ordered window
 	offset      *ir.Name // count measured on header[offset:]
 	descending  bool     // the cursor must not exceed endpoint
+	nonempty    bool     // a slice has an element or its allocation count is positive
 	positive    bool     // a decrement needs a strictly positive operand
 	nonnegative bool
 	strict      bool
@@ -305,6 +306,9 @@ func (r *reachingValues) solve() {
 			if (goal.nonnegative || goal.positive) && !goal.progress && r.flow.countEdge(prev, p, x, goal.positive) {
 				goal.nonnegative, goal.positive = false, false
 			}
+			if goal.strict && goal.header != nil && goal.offset == nil && r.flow.belowLength(prev, p, x, goal.header) {
+				goal.strict = false
+			}
 			stmt := r.flow.stmt[prev]
 			// A scan may save the other endpoint before moving x.
 			// Both copies must describe the same generation. A tuple
@@ -357,6 +361,9 @@ func (g *valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool
 	}
 	if !writesIndex(n, x, nil) {
 		return x, true
+	}
+	if g.nonempty {
+		return nonemptySource(n, x)
 	}
 	if g.limit != nil {
 		return g.lengthSource(n, x, at)

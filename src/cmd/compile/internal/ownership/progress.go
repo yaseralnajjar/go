@@ -37,7 +37,7 @@ func (proofs scheduleProofs) schedules(fn *ir.Func) bool {
 	if !fact.ErrorResult {
 		return false
 	}
-	if proofs == nil || !concreteBody(fn) || descriptorOperation(fn) {
+	if proofs == nil || !concreteDeclaration(fn) || descriptorOperation(fn) {
 		return fact.Schedules
 	}
 	if result, seen := proofs[fn]; seen {
@@ -100,5 +100,5 @@ func statementTarget(stmt ir.Node) *ir.Func {
 	if !ok || call.GoDefer || call.IsDDD {
 		return nil
 	}
-	return directTarget(call)
+	return errorTarget(call)
 }

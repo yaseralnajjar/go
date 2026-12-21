@@ -18,37 +18,39 @@ type countProofs struct {
 	windows lengthWindows
 }
 
-// Function summaries number explicit parameters. A checked method
-// instead has a receiver followed by a single buffer. Only the strong
-// method contract applies here, since the buffer could be empty.
-func tupleCount(rhs ir.Nodes) (*ir.Name, bool) {
+// A method may require a nonempty argument before its count is
+// meaningful. Keep that obligation with the original argument, even
+// through copies of the count and updates of a cursor.
+type countInput struct {
+	arg          ir.Node
+	length       ir.OwnershipLength
+	needsElement bool
+}
+
+func tupleCount(rhs ir.Nodes) countInput {
 	call := errorTuple(rhs)
 	if call == nil || directTarget(call) != nil {
-		return callCount(call)
+		arg, all := countArgument(call)
+		return countInput{arg: arg, length: ir.OwnershipLength{Nonnegative: all}}
 	}
 	fact := typecheck.Target.OwnershipSummaries[errorTarget(call)]
-	if !fact.ErrorResult || !fact.BoundedRead || !fact.CountAllLengths || len(call.Args) != 2 {
-		return nil, false
+	if !fact.ErrorResult || !fact.BoundedRead || len(call.Args) != 2 {
+		return countInput{}
 	}
-	buf, _ := call.Args[1].(*ir.Name)
-	return buf, true
+	return countInput{arg: call.Args[1], length: ir.OwnershipLength{Nonnegative: true}, needsElement: !fact.CountAllLengths}
 }
 
 // Keep the count, its error and its input together until the error ABI
 // is lowered. Only a checked call can introduce an origin.
-func assignedCount(stmt ir.Node, x *ir.Name) (ir.Node, ir.OwnershipLength) {
+func assignedCount(stmt ir.Node, x *ir.Name) countInput {
 	if arg, fact := lengthAssignment(stmt, x, typecheck.Target); fact != nil {
-		return arg, *fact
+		return countInput{arg: arg, length: *fact}
 	}
 	as, ok := stmt.(*ir.AssignListStmt)
 	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != x || as.Lhs[1] == x {
-		return nil, ir.OwnershipLength{}
+		return countInput{}
 	}
-	p, all := tupleCount(as.Rhs)
-	if p == nil {
-		return nil, ir.OwnershipLength{}
-	}
-	return p, ir.OwnershipLength{Nonnegative: all}
+	return tupleCount(as.Rhs)
 }
 
 type countSites struct {
@@ -70,8 +72,7 @@ func (c countProofs) recordUses(funcs []*ir.Func) {
 			switch as := n.(type) {
 			case *ir.AssignListStmt:
 				if as.Op() == ir.OAS2 {
-					buf, _ := tupleCount(as.Rhs)
-					return buf != nil || lengthTuple(fn, as.Rhs) != nil
+					return tupleCount(as.Rhs).arg != nil || lengthTuple(fn, as.Rhs) != nil
 				}
 			case *ir.AssignStmt:
 				if as.Y != nil && as.Y.Op() == ir.OLEN {
@@ -155,8 +156,7 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 }
 
 func countOrigin(n ir.Node, x *ir.Name) *ir.Name {
-	arg, _ := assignedCount(n, x)
-	buf, _ := arg.(*ir.Name)
+	buf, _ := assignedCount(n, x).arg.(*ir.Name)
 	return buf
 }
 
@@ -268,10 +268,13 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	}
 	// Recognize a call tuple before considering the temporary holding
 	// its second or subsequent result as a local copy.
-	input, fact := assignedCount(n, x)
-	if input == nil {
+	input := assignedCount(n, x)
+	if input.arg == nil {
 		if g.endpoint == nil {
 			if v := assignmentValue(n, x); v != nil && integerLiteral(v, 0) {
+				if g.strict && g.offset == nil && !g.progress {
+					return g.requireElement()
+				}
 				return nil, !g.strict && !g.progress
 			}
 		}
@@ -279,13 +282,19 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 		return name, name != nil
 	}
 	// Only copies and monotone advances preserve a lower endpoint.
-	if g.endpoint != nil || !g.satisfiedBy(fact) {
+	if g.endpoint != nil || !g.satisfiedBy(input.length) {
 		return nil, false
 	}
 	if g.offset == nil {
-		return nil, input == g.header
+		if input.arg != g.header {
+			return nil, false
+		}
+		if input.needsElement {
+			return g.requireElement()
+		}
+		return nil, true
 	}
-	s, ok := input.(*ir.SliceExpr)
+	s, ok := input.arg.(*ir.SliceExpr)
 	if !ok || s.Op() != ir.OSLICE && s.Op() != ir.OSLICESTR || len(s.Init()) != 0 || s.X != g.header || s.High != nil || s.Max != nil {
 		return nil, false
 	}
@@ -293,16 +302,94 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 		return nil, false
 	}
 	if s.Low == g.offset {
+		if input.needsElement {
+			cursor := g.offset
+			*g = valueGoal{header: g.header, strict: true, nonnegative: true}
+			return cursor, true
+		}
 		return nil, true
 	}
 	// Index analysis may have folded the endpoint to a literal before
 	// we saw the call. Prove the cursor had exactly that value at the
 	// call, including on paths that do not execute the loop body.
 	lit, ok := s.Low.(*ir.BasicLit)
-	if !ok || bound(lit, -1) < 0 || len(lit.Init()) != 0 {
+	if input.needsElement || !ok || bound(lit, -1) < 0 || len(lit.Init()) != 0 {
 		return nil, false
 	}
 	cursor := g.offset
 	*g = valueGoal{literal: lit}
 	return cursor, true
+}
+
+// Once the count is known to be at most len(p), excluding equality
+// suffices to prove the next read sees at least one element. The
+// independent closed bound must still hold on every incoming path.
+func (f *forwardFlow) belowLength(from, to *flowPoint, x, p *ir.Name) bool {
+	test, ok := f.predicate[from].(*ir.BinaryExpr)
+	next := f.next[from]
+	if !ok || len(next) != 2 || next[0] == next[1] || test.X != x || !currentLength(test.Y, p) {
+		return false
+	}
+	if next[0] == to {
+		return test.Op() == ir.OLT || test.Op() == ir.ONE
+	}
+	return test.Op() == ir.OGE || test.Op() == ir.OEQ
+}
+
+func (g *valueGoal) requireElement() (*ir.Name, bool) {
+	header := g.header
+	*g = valueGoal{nonempty: true}
+	return header, true
+}
+
+// Follow a nonempty requirement back to the allocation. Expanding
+// to the full capacity preserves a positive length. Appending a
+// nonempty slice establishes it even if the old slice was empty.
+func nonemptySource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+	v := assignmentValue(n, x)
+	if v == nil || len(v.Init()) != 0 {
+		return nil, false
+	}
+	if x.Type().IsSlice() {
+		switch a := v.(type) {
+		case *ir.SliceExpr:
+			src, ok := a.X.(*ir.Name)
+			if ok && a.Op() == ir.OSLICE && a.Low == nil && a.Max == nil && sliceCapacity(a.High, src) {
+				return src, true
+			}
+		case *ir.CallExpr:
+			if a.Op() != ir.OAPPEND || len(a.Args) < 2 {
+				return nil, false
+			}
+			if !a.IsDDD {
+				return nil, true
+			}
+			v = a.Args[1]
+		}
+		if m, ok := v.(*ir.MakeExpr); ok && m.Op() == ir.OMAKESLICE && len(m.Init()) == 0 {
+			v = m.Len
+		}
+	}
+	if y, ok := v.(*ir.Name); ok && (y.Type().IsSlice() || y.Type() == types.Types[types.TINT]) {
+		return y, true
+	}
+	return nil, positiveSize(v)
+}
+
+// min needs every operand to be positive. max needs only one.
+// Do not propagate through arithmetic that could wrap.
+func positiveSize(n ir.Node) bool {
+	if n == nil || len(n.Init()) != 0 || n.Type() != types.Types[types.TINT] {
+		return false
+	}
+	if n.Op() == ir.OMIN || n.Op() == ir.OMAX {
+		all := n.Op() == ir.OMIN
+		for _, arg := range n.(*ir.CallExpr).Args {
+			if positiveSize(arg) != all {
+				return !all
+			}
+		}
+		return all
+	}
+	return bound(n, -1) > 0
 }

@@ -181,7 +181,7 @@ func TestWordMethodDirectory(t *testing.T) {
 }
 
 // Each method can be omitted, mutating, or read-only. Only the second
-// method carries an error result. Enumerate the nine valid directories
+// method carries an error result. Enumerate the valid directories
 // independently of the encoder and check atomic publication on failure.
 func FuzzErrorMethodDirectory(f *testing.F) {
 	initReleaseTestTypes()
@@ -202,7 +202,7 @@ func FuzzErrorMethodDirectory(f *testing.F) {
 	header := methodMagic + string([]byte{objabi.OwnershipVersion})
 	valid := make(map[string][2]int)
 	for a := -1; a <= 1; a++ {
-		for b := -1; b <= 1; b++ {
+		for b := -1; b <= 3; b++ {
 			data := header + "\x01A"
 			if a < 0 {
 				data += "\x00"
@@ -213,7 +213,11 @@ func FuzzErrorMethodDirectory(f *testing.F) {
 			if b < 0 {
 				data += "\x00"
 			} else {
-				data += string([]byte{1, staticErrorResult, byte(b)})
+				kind := byte(staticErrorResult)
+				if b >= 2 {
+					kind |= methodSchedules
+				}
+				data += string([]byte{1, kind, byte(b & 1)})
 			}
 			valid[data] = [2]int{a, b}
 			f.Add(data)
@@ -236,7 +240,7 @@ func FuzzErrorMethodDirectory(f *testing.F) {
 		}
 		for i, m := range methods {
 			fact, installed := got[m.Nname.(*ir.Name).Func]
-			if installed != (want[i] >= 0) || installed && (fact.ErrorResult != (i == 1) || !bytes.Equal(fact.ReadOnly, []byte{byte(want[i])})) {
+			if installed != (want[i] >= 0) || installed && (fact.ErrorResult != (i == 1) || fact.Schedules != (want[i] >= 2) || !bytes.Equal(fact.ReadOnly, []byte{byte(want[i] & 1)})) {
 				t.Fatalf("method %d, wrong facts for %x", i, data)
 			}
 		}
@@ -271,7 +275,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 	wide := makeMethod(types.Types[types.TINT64], buf)
 	text := makeMethod(types.Types[types.TINT], types.Types[types.TSTRING])
 	header := methodMagic + string([]byte{objabi.OwnershipVersion, 4}) + "Read"
-	for _, kind := range []byte{staticErrorResult, staticErrorResult | 1, boundedReadResult | 1, boundedReadResult | 113, boundedReadResult, staticErrorResult | 64, boundedReadResult | 64, boundedReadResult | 32, boundedReadResult | 96, boundedReadResult | 16, boundedReadResult | 112, staticErrorResult | 16, staticErrorResult | 32} {
+	for _, kind := range []byte{staticErrorResult | methodSchedules, boundedReadResult | methodSchedules, staticErrorResult, staticErrorResult | 1, boundedReadResult | 1, boundedReadResult | 113, boundedReadResult, staticErrorResult | 64, boundedReadResult | 64, boundedReadResult | 32, boundedReadResult | 96, boundedReadResult | 16, boundedReadResult | 112, staticErrorResult | 16, staticErrorResult | 32} {
 		for bits := range byte(4) {
 			f.Add(header + string([]byte{2, kind, bits}))
 		}
@@ -284,7 +288,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 		for _, m := range []*types.Field{word, wide, text} {
 			typecheck.Target = ir.NewPackage(true)
 			omitted := body == "\x00"
-			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (m == text && body[1]&^1 == staticErrorResult || m != text && body[1]&^64 == staticErrorResult || m == word && body[1]&^113 == boundedReadResult) && body[2] < 4)
+			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (m == text && body[1]&^(1|methodSchedules) == staticErrorResult || m != text && body[1]&^(64|methodSchedules) == staticErrorResult || m == word && body[1]&^(113|methodSchedules) == boundedReadResult) && body[2] < 4)
 			methods := []*types.Field{m}
 			err := ReadMethodSummaries(strings.NewReader(data), methods)
 			fact, found := typecheck.Target.OwnershipSummaries[m.Nname.(*ir.Name).Func]
@@ -294,7 +298,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 			if !want {
 				continue
 			}
-			if found && (!fact.ErrorResult || fact.CountAllLengths != (body[1]&1 != 0) || fact.BoundedRead != (body[1]&128 != 0) || fact.FiniteRead != (body[1]&32 != 0) || fact.ProgressRead != (body[1]&16 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
+			if found && (!fact.ErrorResult || fact.Schedules != (body[1]&methodSchedules != 0) || fact.CountAllLengths != (body[1]&1 != 0) || fact.BoundedRead != (body[1]&128 != 0) || fact.FiniteRead != (body[1]&32 != 0) || fact.ProgressRead != (body[1]&16 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
 				t.Fatalf("wrong facts for %x", data)
 			}
 			var encoded bytes.Buffer

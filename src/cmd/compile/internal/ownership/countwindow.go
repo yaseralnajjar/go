@@ -23,6 +23,12 @@ func validCountParam(sig *types.Type, param, results int) bool {
 // the lower bound holds even on failure. Neither fact proves that
 // the caller still has the same header at a later use.
 func callCount(call *ir.CallExpr) (buf *ir.Name, nonnegative bool) {
+	arg, nonnegative := countArgument(call)
+	buf, _ = arg.(*ir.Name)
+	return buf, nonnegative
+}
+
+func countArgument(call *ir.CallExpr) (ir.Node, bool) {
 	if call == nil {
 		return nil, false
 	}
@@ -31,8 +37,7 @@ func callCount(call *ir.CallExpr) (buf *ir.Name, nonnegative bool) {
 	if i <= 0 || i > len(call.Args) {
 		return nil, false
 	}
-	buf, _ = call.Args[i-1].(*ir.Name)
-	return buf, fact.CountAllLengths
+	return call.Args[i-1], fact.CountAllLengths
 }
 
 // A count may be forwarded directly or as two unchanged local names.
