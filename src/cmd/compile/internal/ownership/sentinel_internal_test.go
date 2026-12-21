@@ -45,7 +45,7 @@ func FuzzReadSentinel(f *testing.F) {
 	f.Add("")
 	f.Add(summaryMagic + "\x00\x00")
 	f.Fuzz(func(t *testing.T, data string) {
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		for _, x := range []*ir.Name{wrong, alias} {
 			if ReadSentinel(strings.NewReader(data), x) == nil || len(typecheck.Target.OwnershipSentinels) > 0 {
 				t.Fatal("accepted invalid symbol")

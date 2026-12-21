@@ -29,7 +29,7 @@ func FuzzBufferParams(f *testing.F) {
 			return
 		}
 		plan := interfacePlan{entries: make(map[*ir.Func]*interfaceEntry)}
-		m := new(ir.Package)
+		m := ir.NewPackage(true)
 		names := make([]*ir.Name, n)
 		for i := range n {
 			field := types.NewField(pos, pkg.Lookup("b"), typ)

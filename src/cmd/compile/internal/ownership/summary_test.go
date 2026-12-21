@@ -37,7 +37,8 @@ func TestSummaryCheckedBodies(t *testing.T) {
 	}
 	reader, writer, drain := makeFunc("read"), makeFunc("write"), makeFunc(".ownershipDefer2")
 	checked := []*ir.Func{reader, writer}
-	pkg := &ir.Package{Funcs: append(checked, drain)}
+	pkg := ir.NewPackage(true)
+	pkg.Funcs = append(checked, drain)
 	recordSummaries(pkg, checked, map[*ir.Name]bool{writer.Dcl[0]: true})
 	if len(pkg.OwnershipSummaries) != 2 || !readsParam(pkg.OwnershipSummaries[reader].ReadOnly, 0) || readsParam(pkg.OwnershipSummaries[writer].ReadOnly, 0) {
 		t.Fatalf("want a read-only summary for the checked reader alone")
@@ -448,7 +449,7 @@ func TestRejectFailureValuesSummary(t *testing.T) {
 
 func TestSplitSummary(t *testing.T) {
 	old := typecheck.Target
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = ir.NewPackage(true)
 	defer func() { typecheck.Target = old }()
 	initReleaseTestTypes()
 	pos := src.NoXPos
@@ -499,7 +500,7 @@ func FuzzStringViewSummary(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, kind, mask, flags byte) {
 		old := typecheck.Target
-		typecheck.Target = new(ir.Package)
+		typecheck.Target = ir.NewPackage(true)
 		defer func() { typecheck.Target = old }()
 		first := types.NewField(pos, pkg.Lookup("s"), str)
 		second := types.NewField(pos, pkg.Lookup("capture"), kinds[kind&7])

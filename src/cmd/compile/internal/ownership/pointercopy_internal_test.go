@@ -151,7 +151,8 @@ func TestPointerCopyProjection(t *testing.T) {
 	old := typecheck.Target
 	t.Cleanup(func() { typecheck.Target = old })
 	facts := make(map[*ir.Func]ir.OwnershipSummary)
-	typecheck.Target = &ir.Package{OwnershipSummaries: facts}
+	typecheck.Target = ir.NewPackage(true)
+	typecheck.Target.OwnershipSummaries = facts
 	getter := func(name string, in *types.Type) *ir.Func {
 		p := types.NewField(pos, pkg.Lookup("input"), types.NewPtr(in))
 		result := types.NewField(pos, nil, types.NewPtr(in.Elem()))

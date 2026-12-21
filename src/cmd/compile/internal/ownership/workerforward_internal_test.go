@@ -46,7 +46,8 @@ func FuzzWorkerForward(f *testing.F) {
 	f.Fuzz(func(t *testing.T, count, which, extra uint8) {
 		main, target := function("main", 0), function("produce", 1)
 		target.Body = ir.Nodes{ir.NewSendStmt(pos, target.Dcl[0], ir.NewInt(pos, 1))}
-		unit := &ir.Package{Funcs: []*ir.Func{main, target}}
+		unit := ir.NewPackage(true)
+		unit.Funcs = []*ir.Func{main, target}
 		tasks := taskChecks{completion: make(map[*ir.Func]*ir.Name)}
 		var sites []workerForwarder
 		for i := 0; i <= int(count%5); i++ {

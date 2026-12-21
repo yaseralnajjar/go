@@ -64,7 +64,7 @@ func TestDynamicViewAudit(t *testing.T) {
 func TestDynamicViewSummary(t *testing.T) {
 	initReleaseTestTypes()
 	old := typecheck.Target
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = ir.NewPackage(true)
 	defer func() { typecheck.Target = old }()
 	pos := src.NoXPos
 	pkg := types.NewPkg("dynamic.summary", "summary")
@@ -165,7 +165,7 @@ func FuzzTupleViewSummary(f *testing.F) {
 			return
 		}
 		old := typecheck.Target
-		typecheck.Target = new(ir.Package)
+		typecheck.Target = ir.NewPackage(true)
 		defer func() { typecheck.Target = old }()
 		var results []*types.Field
 		for _, which := range fields {

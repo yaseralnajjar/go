@@ -128,7 +128,7 @@ func TestFunctionInitializer(t *testing.T) {
 	value := ir.NewNameAt(pos, pkg.Lookup("value"), types.Types[types.TINT])
 	for i, kind := range []string{"plain", "capture", "wrapper", "storage", "init", "detached"} {
 		t.Run(kind, func(t *testing.T) {
-			fn := ir.NewClosureFunc(pos, pos, ir.OCLOSURE, sig, parent, new(ir.Package), i+1)
+			fn := ir.NewClosureFunc(pos, pos, ir.OCLOSURE, sig, parent, ir.NewPackage(true), i+1)
 			lit := fn.OClosure
 			switch kind {
 			case "capture":

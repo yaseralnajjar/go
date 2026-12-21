@@ -38,7 +38,7 @@ func FuzzFieldResultSummary(f *testing.F) {
 	}
 	old := typecheck.Target
 	defer func() { typecheck.Target = old }()
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = ir.NewPackage(true)
 	var functions []*ir.Func
 	for _, typ := range []*types.Type{u8, u64, u32, pair, row, types.Types[types.TINT64], matrix, types.Types[types.TUINT16]} {
 		in := types.NewField(pos, pkg.Lookup("p"), types.NewPtr(matrix))
@@ -90,7 +90,8 @@ func FuzzFieldResultGraph(f *testing.F) {
 	for i, offset := range []uint64{0, 8, 1} {
 		facts[imported[i]] = ir.OwnershipSummary{Result: fieldResult, FieldOffset: offset}
 	}
-	pkg := &ir.Package{OwnershipSummaries: facts}
+	pkg := ir.NewPackage(true)
+	pkg.OwnershipSummaries = facts
 	f.Add([]byte{1, 2, 3, 4})
 	f.Add([]byte{1, 2, 0, 1})
 	f.Add([]byte{4, 5, 6, 7})
@@ -163,7 +164,8 @@ func TestFieldResultChain(t *testing.T) {
 	const n = 4096
 	local, imported := fieldGraph(t, n)
 	fact := ir.OwnershipSummary{Result: fieldResult, FieldOffset: 8}
-	pkg := &ir.Package{OwnershipSummaries: map[*ir.Func]ir.OwnershipSummary{imported[0]: fact}}
+	pkg := ir.NewPackage(true)
+	pkg.OwnershipSummaries = map[*ir.Func]ir.OwnershipSummary{imported[0]: fact}
 	for i := range n - 1 {
 		forwardField(local[i], local[i+1])
 	}
@@ -249,7 +251,9 @@ func FuzzFieldResultComposition(f *testing.F) {
 			addr.SetInit(hidden)
 		}
 		facts := map[*ir.Func]ir.OwnershipSummary{imported: {Result: fieldResult, FieldOffset: off}, caller: {Result: fieldResult, FieldOffset: 0}}
-		fields := fieldResults(&ir.Package{OwnershipSummaries: facts}, []*ir.Func{caller})
+		pkg := ir.NewPackage(true)
+		pkg.OwnershipSummaries = facts
+		fields := fieldResults(pkg, []*ir.Func{caller})
 		got, ok := fields[caller]
 		want := flags&63 == 0 && off%24 == 0 && off < 96 && i >= 0 && i < 3
 		if ok != want || ok && got != off+uint64(i)*8 {
@@ -345,7 +349,9 @@ func FuzzFieldResultChain(f *testing.F) {
 			col:    {Result: fieldResult, FieldOffset: b},
 			caller: {Result: fieldResult, FieldOffset: 0},
 		}
-		got, ok := fieldResults(&ir.Package{OwnershipSummaries: facts}, []*ir.Func{caller})[caller]
+		pkg := ir.NewPackage(true)
+		pkg.OwnershipSummaries = facts
+		got, ok := fieldResults(pkg, []*ir.Func{caller})[caller]
 		valid := locals&15 <= 1 && locals>>4 <= 1
 		want := valid && flags == 0 && a%24 == 0 && a < 96 && b%8 == 0 && b < 24
 		if ok != want || ok && got != a+b {

@@ -39,7 +39,7 @@ func TestMethodDirectory(t *testing.T) {
 	a, b := method("A"), method("B")
 	methods := []*types.Field{a, b}
 	fnA, fnB := a.Nname.(*ir.Name).Func, b.Nname.(*ir.Name).Func
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	saveSummary(typecheck.Target, fnA, ir.OwnershipSummary{ReadOnly: []byte{1}})
 	saveSummary(typecheck.Target, fnB, ir.OwnershipSummary{ReadOnly: []byte{2}})
 	var buf bytes.Buffer
@@ -51,7 +51,7 @@ func TestMethodDirectory(t *testing.T) {
 	}
 	reject := func(data string, methods []*types.Field) {
 		t.Helper()
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		if err := ReadMethodSummaries(strings.NewReader(data), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
 			t.Fatalf("accepted or partially published invalid method data %x: %v", data, err)
 		}
@@ -69,7 +69,7 @@ func TestMethodDirectory(t *testing.T) {
 	reject(data[:len(data)-2]+"\x80\x00", methods)
 	reject(data[:len(data)-2]+"\x00\x00", methods)
 	reject(data[:4]+"\x00"+data[5:], methods)
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
 		t.Fatal(err)
 	}
@@ -80,13 +80,13 @@ func TestMethodDirectory(t *testing.T) {
 
 	// An omitted body occupies its ordinal but contributes no facts.
 	for _, keepB := range []bool{false, true} {
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		if keepB {
 			saveSummary(typecheck.Target, fnB, got[fnB])
 		}
 		buf.Reset()
 		WriteMethodSummaries(&buf, methods)
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		if err := ReadMethodSummaries(strings.NewReader(buf.String()), methods); err != nil {
 			t.Fatal(err)
 		}
@@ -118,7 +118,7 @@ func TestReceiverDirectory(t *testing.T) {
 	method := types.NewField(pos, pkg.Lookup("M"), sig)
 	method.Nname = fn.Nname
 	methods := []*types.Field{method}
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{0}, ReceiverFields: []byte{1, 1}})
 	var buf bytes.Buffer
 	WriteMethodSummaries(&buf, methods)
@@ -127,12 +127,12 @@ func TestReceiverDirectory(t *testing.T) {
 		t.Fatalf("unexpected method record %x", data)
 	}
 	for _, tail := range []string{"", "\x01", "\x00\x00", "\x00\x02", "\x01\x01\x00"} {
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		if err := ReadMethodSummaries(strings.NewReader(data[:len(data)-2]+tail), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
 			t.Errorf("accepted malformed receiver mask %x", tail)
 		}
 	}
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestWordMethodDirectory(t *testing.T) {
 	method := types.NewField(pos, pkg.Lookup("Word"), sig)
 	method.Nname = fn.Nname
 	methods := []*types.Field{method}
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{2}, MinLength: 4, WordOrder: bigEndian})
 	var buf bytes.Buffer
 	WriteMethodSummaries(&buf, methods)
@@ -166,12 +166,12 @@ func TestWordMethodDirectory(t *testing.T) {
 		t.Fatalf("unexpected method record %x", data)
 	}
 	for _, tail := range []string{"", "\x04", "\x04\x02", "\x04\x02\x00", "\x04\x03\x02", "\x08\x01\x02", "\x00\x02\x02"} {
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		if err := ReadMethodSummaries(strings.NewReader(data[:len(data)-3]+tail), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
 			t.Errorf("accepted invalid length, order or effects %x", tail)
 		}
 	}
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func FuzzErrorMethodDirectory(f *testing.F) {
 	f.Add(header + "\x01A\x00\x01B\x01\x00\x01")
 	f.Add(header + "\x01A\x00\x01B\x81\x00" + string([]byte{staticErrorResult, 1}))
 	f.Fuzz(func(t *testing.T, data string) {
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		want, ok := valid[data]
 		err := ReadMethodSummaries(strings.NewReader(data), methods)
 		got := typecheck.Target.OwnershipSummaries
@@ -282,7 +282,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data string) {
 		body, ok := strings.CutPrefix(data, header)
 		for _, m := range []*types.Field{word, wide, text} {
-			typecheck.Target = &ir.Package{}
+			typecheck.Target = ir.NewPackage(true)
 			omitted := body == "\x00"
 			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (m == text && body[1]&^1 == staticErrorResult || m != text && body[1]&^64 == staticErrorResult || m == word && body[1]&^113 == boundedReadResult) && body[2] < 4)
 			methods := []*types.Field{m}
@@ -330,12 +330,12 @@ func TestSliceMethodDirectory(t *testing.T) {
 	methods := []*types.Field{m}
 	for _, only := range []bool{true, false} {
 		for _, read := range []byte{0, 1} {
-			typecheck.Target = &ir.Package{}
+			typecheck.Target = ir.NewPackage(true)
 			saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{read}, ElementsOnly: only})
 			var buf bytes.Buffer
 			WriteMethodSummaries(&buf, methods)
 			data := buf.String()
-			typecheck.Target = &ir.Package{}
+			typecheck.Target = ir.NewPackage(true)
 			if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
 				t.Fatal(err)
 			}
@@ -344,7 +344,7 @@ func TestSliceMethodDirectory(t *testing.T) {
 				t.Fatalf("receiver facts changed, got %+v, want elementsOnly=%v, readOnly=%d", fact, only, read)
 			}
 			for _, tail := range []string{"", "\x00", "\x02\x00", "\xff\x01", "\x01\x02", "\x00\x00\x00"} {
-				typecheck.Target = &ir.Package{}
+				typecheck.Target = ir.NewPackage(true)
 				if err := ReadMethodSummaries(strings.NewReader(data[:len(data)-2]+tail), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
 					t.Fatalf("accepted invalid receiver facts %x", tail)
 				}
@@ -368,7 +368,7 @@ func FuzzSliceMethodDirectory(f *testing.F) {
 		f.Add(header + suffix)
 	}
 	f.Fuzz(func(t *testing.T, data string) {
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		suffix, found := strings.CutPrefix(data, header)
 		omitted := suffix == "\x00"
 		valid := found && (omitted || len(suffix) == 3 && suffix[0] == 1 && suffix[1] <= 1 && suffix[2] <= 1)
@@ -427,7 +427,7 @@ func FuzzOptionalMethodDirectory(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data string) {
 		body, ok := strings.CutPrefix(data, header)
 		valid := ok && len(body) >= 4 && body[0] <= 1 && body[1:3] == "\x01B" && (body[3:] == "\x00" || body[3:] == "\x02\x00" || body[3:] == "\x02\x02")
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		err := ReadMethodSummaries(strings.NewReader(data), methods)
 		wantTemplate := valid && body[0] == 1
 		wantSummary := valid && body[3] == 2
@@ -465,7 +465,7 @@ func TestRecordResetDirectory(t *testing.T) {
 	method := types.NewField(pos, p.Lookup("Reset"), sig)
 	method.Nname = fn.Nname
 	methods := []*types.Field{method}
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	markTemplate(typecheck.Target, fn)
 	var buf bytes.Buffer
 	WriteMethodSummaries(&buf, methods)
@@ -474,12 +474,12 @@ func TestRecordResetDirectory(t *testing.T) {
 		t.Fatalf("invalid replacement record %x", buf.String())
 	}
 	for _, tail := range []string{"", "\x81\x00", "\x01\x00", "\x02", "\x03"} {
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		if err := ReadMethodSummaries(strings.NewReader(header+tail), methods); err == nil || len(typecheck.Target.OwnershipTemplates) != 0 || len(typecheck.Target.OwnershipSummaries) != 0 {
 			t.Fatalf("accepted invalid template record %x: %v", tail, err)
 		}
 	}
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	if err := ReadMethodSummaries(strings.NewReader(buf.String()), methods); err != nil || !typecheck.Target.OwnershipTemplates[fn] || len(typecheck.Target.OwnershipSummaries) != 0 {
 		t.Fatalf("template must request the body without publishing a callable method: %v", err)
 	}
@@ -507,7 +507,7 @@ func TestMarkerDirectory(t *testing.T) {
 	a, b := method("A"), method("B")
 	methods := []*types.Field{a, b}
 	fn := b.Nname.(*ir.Name).Func
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{0}})
 	var buf bytes.Buffer
 	WriteMethodSummaries(&buf, methods)
@@ -517,12 +517,12 @@ func TestMarkerDirectory(t *testing.T) {
 		t.Fatalf("got directory %x, want %x", data, want)
 	}
 	for i := range len(data) {
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		if err := ReadMethodSummaries(strings.NewReader(data[:i]), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
 			t.Fatalf("accepted or published a truncated directory at byte %d", i)
 		}
 	}
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
 		t.Fatal(err)
 	}

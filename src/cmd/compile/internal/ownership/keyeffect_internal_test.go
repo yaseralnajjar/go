@@ -38,7 +38,8 @@ func FuzzRetainedKeyGraph(f *testing.F) {
 			return
 		}
 		var funcs [size]*ir.Func
-		p := &ir.Package{OwnershipMapArgs: make(map[*ir.CallExpr][]ir.OwnershipMapArg)}
+		p := ir.NewPackage(true)
+		p.OwnershipMapArgs = make(map[*ir.CallExpr][]ir.OwnershipMapArg)
 		var stores []keyStore
 		writes := make(map[*ir.Name]bool)
 		for i := range funcs {
@@ -121,7 +122,7 @@ func FuzzRetainedKeySummary(f *testing.F) {
 	fn := ir.NewFunc(pos, pos, pkg.Lookup("Save"), types.NewSignature(nil, params, nil))
 	f.Fuzz(func(t *testing.T, tail string) {
 		old := typecheck.Target
-		typecheck.Target = new(ir.Package)
+		typecheck.Target = ir.NewPackage(true)
 		defer func() { typecheck.Target = old }()
 		wire := trailer(4, 0, []byte{13}) + tail
 		err := ReadSummary(strings.NewReader(wire), fn)
@@ -146,7 +147,7 @@ func FuzzRetainedKeySummary(f *testing.F) {
 func TestRetainedKeyOrdering(t *testing.T) {
 	initReleaseTestTypes()
 	old := typecheck.Target
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = ir.NewPackage(true)
 	defer func() { typecheck.Target = old }()
 	pos := src.NoXPos
 	pkg := types.NewPkg("map.order", "order")

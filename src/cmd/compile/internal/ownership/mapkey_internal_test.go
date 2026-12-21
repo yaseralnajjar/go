@@ -107,7 +107,7 @@ func FuzzBorrowedMapKeySummary(f *testing.F) {
 	table := types.NewMap(ptr, types.Types[types.TINT])
 	f.Fuzz(func(t *testing.T, mask byte) {
 		old := typecheck.Target
-		typecheck.Target = new(ir.Package)
+		typecheck.Target = ir.NewPackage(true)
 		defer func() { typecheck.Target = old }()
 		params := make([]*types.Field, 8)
 		for i := range params {

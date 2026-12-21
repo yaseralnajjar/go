@@ -406,7 +406,8 @@ func TestFrameReconstruction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("host"), types.NewSignature(nil, nil, nil))
-			pkg := &ir.Package{Funcs: []*ir.Func{fn}}
+			pkg := ir.NewPackage(true)
+			pkg.Funcs = []*ir.Func{fn}
 			typecheck.Target = pkg
 			acquire := func(name string, typ *types.Type, fact ir.OwnershipSummary) (*ir.Name, *ir.CallExpr) {
 				f := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("new"+name), types.NewSignature(nil, nil, []*types.Field{field(typ)}))
@@ -625,10 +626,9 @@ func TestSliceStorageAudit(t *testing.T) {
 			}
 			fn.Body = body
 			proof := map[*ir.Name]ir.OwnershipSliceSave{arg: {Owner: s, Record: record, Slot: other}}
-			target := &ir.Package{
-				OwnershipSliceSaves: map[*ir.Func]map[*ir.Name]ir.OwnershipSliceSave{fn: proof},
-				OwnershipFrameCalls: map[*ir.Func]map[*ir.CallExpr]ir.OwnershipFrameCall{fn: {read: {Owner: s}}},
-			}
+			target := ir.NewPackage(true)
+			target.OwnershipSliceSaves = map[*ir.Func]map[*ir.Name]ir.OwnershipSliceSave{fn: proof}
+			target.OwnershipFrameCalls = map[*ir.Func]map[*ir.CallExpr]ir.OwnershipFrameCall{fn: {read: {Owner: s}}}
 			a := fixedAudit{
 				owners:  map[*ir.Name]frameOwner{s: {def: birth, bytes: 17}},
 				storage: map[*ir.Name]*ir.Name{s: record},
@@ -711,7 +711,7 @@ func TestCloneAdoption(t *testing.T) {
 		t.Run(mutation, func(t *testing.T) {
 			saved := typecheck.Target
 			defer func() { typecheck.Target = saved }()
-			typecheck.Target = new(ir.Package)
+			typecheck.Target = ir.NewPackage(true)
 			n := adoptStorage(p, record, 0)
 			g := n.(*ir.IfStmt)
 			stores := g.Body[0].(*ir.AssignListStmt)

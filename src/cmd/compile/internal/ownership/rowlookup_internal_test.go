@@ -44,7 +44,7 @@ func TestRowLookupSummary(t *testing.T) {
 		{"field borrow", str, ptr, firstParamResult, 0, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			typecheck.Target = &ir.Package{}
+			typecheck.Target = ir.NewPackage(true)
 			key := types.NewField(pos, pkg.Lookup("key"), tt.arg)
 			result := types.NewField(pos, nil, tt.out)
 			sig := types.NewSignature(nil, []*types.Field{key}, []*types.Field{result})

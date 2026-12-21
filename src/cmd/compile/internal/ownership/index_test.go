@@ -108,7 +108,7 @@ func FuzzIndexSpan(f *testing.F) {
 func FuzzFrozenRange(f *testing.F) {
 	initReleaseTestTypes()
 	old := typecheck.Target
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	defer func() { typecheck.Target = old }()
 	pos := src.NoXPos
 	pkg := types.NewPkg("table.range", "tablerange")
@@ -158,7 +158,7 @@ func FuzzFrozenRange(f *testing.F) {
 func FuzzDifferenceRange(f *testing.F) {
 	initReleaseTestTypes()
 	old := typecheck.Target
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	defer func() { typecheck.Target = old }()
 	pos := src.NoXPos
 	pkg := types.NewPkg("ownership.difference", "difference")
@@ -211,7 +211,7 @@ func FuzzDifferenceRange(f *testing.F) {
 func FuzzPrefixEnd(f *testing.F) {
 	initReleaseTestTypes()
 	old := typecheck.Target
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	defer func() { typecheck.Target = old }()
 	pos := src.NoXPos
 	pkg := types.NewPkg("ownership.prefix", "prefix")

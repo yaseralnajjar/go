@@ -38,7 +38,8 @@ func FuzzErrorFlow(f *testing.F) {
 		if n == 0 {
 			return
 		}
-		pkg := &ir.Package{OwnershipSummaries: map[*ir.Func]ir.OwnershipSummary{trusted: {ErrorResult: true}}}
+		pkg := ir.NewPackage(true)
+		pkg.OwnershipSummaries = map[*ir.Func]ir.OwnershipSummary{trusted: {ErrorResult: true}}
 		typecheck.Target = pkg
 		for i := range n {
 			// Mix explicit returns and successive assignments before

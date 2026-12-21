@@ -108,7 +108,7 @@ func FuzzTextTableCall(f *testing.F) {
 	f.Fuzz(func(t *testing.T, provided, read uint16, flags uint8) {
 		old := typecheck.Target
 		defer func() { typecheck.Target = old }()
-		typecheck.Target = new(ir.Package)
+		typecheck.Target = ir.NewPackage(true)
 		if flags&1 == 0 {
 			saveSummary(typecheck.Target, target, ir.OwnershipSummary{ReadOnly: []byte{byte(read), byte(read >> 8)}})
 		}

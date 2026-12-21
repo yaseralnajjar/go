@@ -40,7 +40,9 @@ func FuzzPublishedValues(f *testing.F) {
 		}
 		initFn := ir.NewFunc(pos, pos, pkg.Lookup("init.0"), sig)
 		fn := ir.NewFunc(pos, pos, pkg.Lookup("work"), sig)
-		p := &ir.Package{Funcs: []*ir.Func{initFn, fn}, Inits: []*ir.Func{initFn}}
+		p := ir.NewPackage(true)
+		p.Funcs = []*ir.Func{initFn, fn}
+		p.Inits = []*ir.Func{initFn}
 		for i, key := range []string{"a", "b", "c", "D"} {
 			x := ir.NewNameAt(pos, pkg.Lookup(key), record)
 			x.Class = ir.PEXTERN

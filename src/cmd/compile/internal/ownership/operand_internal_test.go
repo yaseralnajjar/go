@@ -32,7 +32,8 @@ func FuzzOperandOrder(f *testing.F) {
 	predicate := function("test", types.Types[types.TBOOL])
 	prev := typecheck.Target
 	defer func() { typecheck.Target = prev }()
-	typecheck.Target = &ir.Package{OwnershipSummaries: map[*ir.Func]ir.OwnershipSummary{factory: {Result: freshResult}}}
+	typecheck.Target = ir.NewPackage(true)
+	typecheck.Target.OwnershipSummaries = map[*ir.Func]ir.OwnershipSummary{factory: {Result: freshResult}}
 	call := func(fn *ir.Func, args ...ir.Node) *ir.CallExpr {
 		v := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, args)
 		v.SetType(fn.Type().Result(0).Type)
@@ -119,7 +120,8 @@ func FuzzOperandIndex(f *testing.F) {
 	saved := typecheck.Target
 	defer func() { typecheck.Target = saved }()
 	facts := make(map[*ir.Func]ir.OwnershipSummary)
-	typecheck.Target = &ir.Package{OwnershipSummaries: facts}
+	typecheck.Target = ir.NewPackage(true)
+	typecheck.Target.OwnershipSummaries = facts
 	for _, i := range []int64{-1, 0, 3, 4, 7, 8, 1 << 62} {
 		f.Add(i, uint64(4), uint64(8), uint64(8), false)
 	}

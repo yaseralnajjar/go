@@ -30,7 +30,7 @@ func FuzzScalarTableCall(f *testing.F) {
 	f.Fuzz(func(t *testing.T, lo, hi, limit int8, flags uint16) {
 		old, p := typecheck.Target, types.LocalPkg
 		defer func() { typecheck.Target, types.LocalPkg = old, p }()
-		typecheck.Target, types.LocalPkg = new(ir.Package), pkg
+		typecheck.Target, types.LocalPkg = ir.NewPackage(true), pkg
 		saveSummary(typecheck.Target, target, ir.OwnershipSummary{ReadOnly: []byte{^byte(flags) & 3}})
 		x := ir.NewNameAt(pos, pkg.Lookup("table"), array)
 		x.Class = ir.PEXTERN

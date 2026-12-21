@@ -16,7 +16,7 @@ func TestAppendReturnProof(t *testing.T) {
 	initReleaseTestTypes()
 	pos := src.NoXPos
 	pkg := types.NewPkg("append.proof", "proof")
-	target := new(ir.Package)
+	target := ir.NewPackage(true)
 	p := ir.NewNameAt(pos, pkg.Lookup("p"), types.NewSlice(types.Types[types.TUINT8]))
 	q := ir.NewNameAt(pos, pkg.Lookup("q"), p.Type())
 	write := func(dst *ir.Name, i int64) ir.Node {
@@ -91,7 +91,7 @@ func TestAppendForwardProof(t *testing.T) {
 			case "extra write":
 				ret.SetInit(ir.Nodes{ir.NewAssignStmt(pos, p, q)})
 			}
-			target := new(ir.Package)
+			target := ir.NewPackage(true)
 			saveSummary(target, fn, fact)
 			if got := validAppendReturn(target, p, 2, ret); got != (change == "unchanged") {
 				t.Fatalf("valid = %v", got)

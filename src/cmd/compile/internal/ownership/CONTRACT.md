@@ -20,7 +20,7 @@ Use the [control-flow graph](flow.go) for forward initialization and backward li
 
 ## Packages, graphs and concurrency
 
-The [call summary](../ir/package.go) must describe every effect callers rely on. Extend the versioned representation before admitting a new exported effect. Check origins, field roles, retained loans, transfers, writes and exceptional exits against the body. Check interface conversions and concrete generic instantiations, including instantiations sharing machine code. If release behavior differs, it must be recoverable unambiguously from the selected implementation or dictionary. Reject stale and incompatible summaries.
+The [call summary](../ir/ownershippkg.go) must describe every effect callers rely on. Extend the versioned representation before admitting a new exported effect. Check origins, field roles, retained loans, transfers, writes and exceptional exits against the body. Check interface conversions and concrete generic instantiations, including instantiations sharing machine code. If release behavior differs, it must be recoverable unambiguously from the selected implementation or dictionary. Reject stale and incompatible summaries.
 
 For a shared graph, identify who owns each allocation and what bounds every non-owning link. Test cancellation trees, server connection tracking and pooled connections. A lock protects access but cannot by itself justify that a target remains live. Require both a lifetime proof and a synchronization proof. Reject an unresolved cycle, a reader that can outlive the value it observes, and a release racing a reader.
 

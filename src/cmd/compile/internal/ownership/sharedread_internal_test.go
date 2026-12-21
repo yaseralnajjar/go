@@ -56,7 +56,7 @@ func FuzzSharedRead(f *testing.F) {
 		if shared == 0 {
 			return
 		}
-		typecheck.Target = &ir.Package{}
+		typecheck.Target = ir.NewPackage(true)
 		args := make(ir.Nodes, len(params))
 		writes := map[*ir.Name]bool{nil: true}
 		for i, p := range params {

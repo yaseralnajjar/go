@@ -63,11 +63,10 @@ func FuzzSliceSave(f *testing.F) {
 	grow.SetType(owner.Type())
 	unsafeGrow := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{owner, ir.NewInt(pos, 2)})
 	unsafeGrow.SetType(owner.Type())
-	pkg := &ir.Package{
-		OwnershipAppends:         map[*ir.CallExpr]*ir.Name{grow: record, unsafeGrow: record},
-		OwnershipRetainedAppends: map[*ir.CallExpr]bool{grow: true},
-		OwnershipSliceSaves:      map[*ir.Func]map[*ir.Name]ir.OwnershipSliceSave{fn: nil},
-	}
+	pkg := ir.NewPackage(true)
+	pkg.OwnershipAppends = map[*ir.CallExpr]*ir.Name{grow: record, unsafeGrow: record}
+	pkg.OwnershipRetainedAppends = map[*ir.CallExpr]bool{grow: true}
+	pkg.OwnershipSliceSaves = map[*ir.Func]map[*ir.Name]ir.OwnershipSliceSave{fn: nil}
 	hidden := drop(slot)
 	hidden.Body[0].(*ir.CallExpr).KeepAlive = []*ir.Name{owner}
 	ops := map[byte]ir.Node{

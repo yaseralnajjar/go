@@ -17,7 +17,7 @@ func TestPacketViewProof(t *testing.T) {
 	initReleaseTestTypes()
 	old := typecheck.Target
 	defer func() { typecheck.Target = old }()
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	pos := src.NoXPos
 	pkg := types.NewPkg("packet.proof", "proof")
 	elem := types.Types[types.TUINT8]

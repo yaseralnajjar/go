@@ -96,7 +96,8 @@ func TestPointerSliceAudit(t *testing.T) {
 	exit := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{ret}, nil)
 	previous := typecheck.Target
 	defer func() { typecheck.Target = previous }()
-	typecheck.Target = &ir.Package{OwnershipAppends: map[*ir.CallExpr]*ir.Name{app: record}}
+	typecheck.Target = ir.NewPackage(true)
+	typecheck.Target.OwnershipAppends = map[*ir.CallExpr]*ir.Name{app: record}
 	temp := local("temp", ptr)
 	temp.SetAutoTemp(true)
 	acquire := func(size int64) ir.Node {

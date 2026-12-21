@@ -21,7 +21,7 @@ import (
 func FuzzArrayLoanRanges(f *testing.F) {
 	initReleaseTestTypes()
 	old := typecheck.Target
-	typecheck.Target = &ir.Package{}
+	typecheck.Target = ir.NewPackage(true)
 	defer func() { typecheck.Target = old }()
 	pos := src.NoXPos
 	pkg := types.NewPkg("array.loans", "loans")

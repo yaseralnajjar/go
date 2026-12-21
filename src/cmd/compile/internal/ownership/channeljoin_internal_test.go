@@ -200,7 +200,7 @@ func TestChannelWaiterAudit(t *testing.T) {
 func FuzzWaiterCount(f *testing.F) {
 	initReleaseTestTypes()
 	old := typecheck.Target
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = ir.NewPackage(true)
 	f.Cleanup(func() { typecheck.Target = old })
 	pos := src.NoXPos
 	pkg := types.NewPkg("channel.waitercount", "waitercount")
@@ -318,7 +318,7 @@ func FuzzWaiterGroups(f *testing.F) {
 func FuzzWorkerPrefix(f *testing.F) {
 	initReleaseTestTypes()
 	old := typecheck.Target
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = ir.NewPackage(true)
 	f.Cleanup(func() { typecheck.Target = old })
 	pos := src.NoXPos
 	pkg := types.NewPkg("channel.prefix", "prefix")

@@ -136,7 +136,7 @@ func FuzzEdgeLengths(f *testing.F) {
 // operand can never silently prove a bound.
 func FuzzIndexConditions(f *testing.F) {
 	old := typecheck.Target
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = ir.NewPackage(true)
 	f.Cleanup(func() { typecheck.Target = old })
 	initReleaseTestTypes()
 	pkg := types.NewPkg("index.condition", "condition")
@@ -329,7 +329,7 @@ func FuzzScopedLength(f *testing.F) {
 // wraparound. A non-singleton interval must cover the actual index.
 func FuzzIndexLimit(f *testing.F) {
 	old := typecheck.Target
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = ir.NewPackage(true)
 	f.Cleanup(func() { typecheck.Target = old })
 	initReleaseTestTypes()
 	pos := src.NoXPos

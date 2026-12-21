@@ -101,7 +101,8 @@ func FuzzMapKeyLifetime(f *testing.F) {
 			return
 		}
 		old := typecheck.Target
-		typecheck.Target = &ir.Package{OwnershipSummaries: map[*ir.Func]ir.OwnershipSummary{factory: {Result: freshResult}}}
+		typecheck.Target = ir.NewPackage(true)
+		typecheck.Target.OwnershipSummaries = map[*ir.Func]ir.OwnershipSummary{factory: {Result: freshResult}}
 		defer func() { typecheck.Target = old }()
 		branch := ir.NewIfStmt(pos, ir.NewBool(pos, true), body(left), body(right))
 		fn.Body = append(ir.Nodes{p.Defn, m.Defn, branch}, body(tail)...)
@@ -141,7 +142,7 @@ func TestLocalIdentityOrdering(t *testing.T) {
 		x.Defn = as
 	}
 	old := typecheck.Target
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = ir.NewPackage(true)
 	defer func() { typecheck.Target = old }()
 	if !recordLocalKey(typecheck.Target, m, p, false) {
 		t.Fatal("local key not recorded")
