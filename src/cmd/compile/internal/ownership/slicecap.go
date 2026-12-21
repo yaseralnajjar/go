@@ -238,7 +238,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) *capacityFlo
 				}
 				target := staticTarget(x)
 				clone := cloneCallee(x)
-				projects := !clone && target != nil && sliceResultType(target.Type()) != nil
+				projects := !clone && target != nil && (viewOutput(target) != nil || errorViewType(target.Type(), false) != nil)
 				for i, arg := range x.Args {
 					if !arg.Type().IsSlice() {
 						continue

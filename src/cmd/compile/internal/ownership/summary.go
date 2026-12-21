@@ -272,7 +272,11 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	w.WriteByte(objabi.OwnershipVersion)
 	data := binary.AppendUvarint(header[:0], uint64(fn.Type().NumParams()))
 	if fact.ErrorResult {
-		if fact.Result != 0 || fact.Unwinds || fact.MinLength != 0 || !checkedErrorSignature(fn.Type()) || !validCountParam(fn.Type(), fact.CountParam, 3) {
+		valid := fact.Result == 0 && checkedErrorSignature(fn.Type()) && validCountParam(fn.Type(), fact.CountParam, 3)
+		if fact.Result == viewResult {
+			valid = fact.View.Dynamic && !fact.ElementsOnly && fact.CountParam == 0 && errorViewType(fn.Type(), true) != nil
+		}
+		if !valid || fact.Unwinds || fact.MinLength != 0 {
 			base.FatalfAt(fn.Pos(), "invalid checked error signature for %v", fn)
 		}
 		if fact.ElementsOnly && !validElementsSignature(fn, fact) {
@@ -280,6 +284,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 		data = binary.AppendUvarint(data, staticErrorResult)
 		data = append(data, errorEffects(fact))
+		if fact.View.Dynamic {
+			data = appendViewSource(data, fact)
+		}
 		if fact.CountParam != 0 {
 			data = binary.AppendUvarint(data, uint64(fact.CountParam))
 		}
@@ -362,13 +369,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 			kind = lengthViewResult
 		}
 		data = binary.AppendUvarint(data, kind)
-		// A dynamic result names a parameter. The low bit records
-		// whether only the result can reveal its spare capacity.
-		source := uint64(fact.View.Source) << 1
-		if fact.ViewWithinLen {
-			source |= 1
-		}
-		data = binary.AppendUvarint(data, source)
+		data = appendViewSource(data, fact)
 		if fact.View.BoundedTrim {
 			data = binary.AppendUvarint(data, uint64(fact.View.MaxTrim))
 		}
@@ -441,7 +442,11 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	}
 	validResult := fact.Result == 0 && copyResults(sig)
 	if fact.ErrorResult {
-		validResult = types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" && errorSignature(sig) && validCountParam(sig, fact.CountParam, 2)
+		validResult = errorSignature(sig) && validCountParam(sig, fact.CountParam, 2)
+		if fact.View.Dynamic {
+			validResult = !fn.Wrapper() && viewSignatureFor(fn, fact.View, errorViewType(sig, false)) && !readsParam(fact.ReadOnly, fact.View.Source)
+		}
+		validResult = validResult && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == ""
 	} else if fact.Result == rowResult {
 		validResult = rowLookupSignature(fn)
 	} else if fact.Result == fieldResult {
@@ -511,12 +516,36 @@ func summaryUint(r *strings.Reader) (uint64, bool) {
 	return v, err == nil && binary.PutUvarint(buf[:], v) == before-r.Len()
 }
 
+// A dynamic result names a parameter. The low bit records
+// whether only the result can reveal its spare capacity.
+func appendViewSource(data []byte, fact ir.OwnershipSummary) []byte {
+	source := uint64(fact.View.Source) << 1
+	if fact.ViewWithinLen {
+		source |= 1
+	}
+	return binary.AppendUvarint(data, source)
+}
+
+func readViewSource(r *strings.Reader, arity int, fact *ir.OwnershipSummary) error {
+	source, ok := summaryUint(r)
+	if !ok || source>>1 >= uint64(arity) {
+		return errors.New("invalid view source")
+	}
+	fact.ViewWithinLen = source&1 != 0
+	fact.View.Source = int(source >> 1)
+	fact.View.Dynamic = true
+	fact.Result = viewResult
+	return nil
+}
+
 // Error results describe independent properties of the call. None
 // implies that the argument is read-only or that the stream ends.
 const (
 	errorElements byte = 1 << iota
 	errorSchedules
 	errorCount
+	errorView
+	errorViewWrite
 )
 
 func errorEffects(fact ir.OwnershipSummary) byte {
@@ -529,6 +558,12 @@ func errorEffects(fact ir.OwnershipSummary) byte {
 	}
 	if fact.CountParam != 0 {
 		flags |= errorCount
+	}
+	if fact.View.Dynamic {
+		flags |= errorView
+		if fact.WritesView {
+			flags |= errorViewWrite
+		}
 	}
 	return flags
 }
@@ -577,13 +612,24 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	}
 	if result == staticErrorResult {
 		flags, err := r.ReadByte()
-		if err != nil || flags&^(errorElements|errorSchedules|errorCount) != 0 || arity == 0 && flags&errorElements != 0 {
+		if err != nil || flags&^(errorElements|errorSchedules|errorCount|errorView|errorViewWrite) != 0 || arity == 0 && flags&errorElements != 0 {
 			return nil, errors.New("invalid error result effects")
 		}
 		fact.Result = 0
 		fact.ErrorResult = true
 		fact.ElementsOnly = flags&errorElements != 0
 		fact.Schedules = flags&errorSchedules != 0
+		if flags&errorView != 0 {
+			if flags&(errorElements|errorCount) != 0 {
+				return nil, errors.New("conflicting error result effects")
+			}
+			if err := readViewSource(r, arity, &fact); err != nil {
+				return nil, err
+			}
+			fact.WritesView = flags&errorViewWrite != 0
+		} else if flags&errorViewWrite != 0 {
+			return nil, errors.New("missing error view source")
+		}
 		if flags&errorCount != 0 {
 			param, ok := summaryUint(r)
 			if !ok || param == 0 || param > count {
@@ -665,21 +711,16 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		fact.WordOrder = order
 	}
 	switch result {
-	case stringViewResult, dynamicViewResult, lengthViewResult, writeViewResult, writeLengthViewResult:
+	case stringViewResult:
 		source, ok := summaryUint(r)
-		if result != stringViewResult {
-			fact.ViewWithinLen = source&1 != 0
-			source >>= 1
-		}
 		if !ok || source >= uint64(arity) {
 			return nil, errors.New("invalid view source")
 		}
 		fact.View.Source = int(source)
-		if result == stringViewResult {
-			break
+	case dynamicViewResult, lengthViewResult, writeViewResult, writeLengthViewResult:
+		if err := readViewSource(r, arity, &fact); err != nil {
+			return nil, err
 		}
-		fact.Result = viewResult
-		fact.View.Dynamic = true
 		fact.View.BoundedTrim = result == lengthViewResult || result == writeLengthViewResult
 		fact.WritesView = result == writeViewResult || result == writeLengthViewResult
 		if fact.View.BoundedTrim {

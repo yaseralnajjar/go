@@ -3251,3 +3251,49 @@ func main(){if check("x"){println("ok")}}`)
 		return nil
 	})
 }
+
+// A failed read can still return a nonempty slice. Neither inspecting
+// the error nor dropping an unrelated buffer can retire that slice.
+func TestErrorViewLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", errorViewLibrary+`
+func Buffer()[]byte{return make([]byte,1<<20)}
+//go:noinline
+func Read(p []byte)byte{if len(p)>0{return p[0]};return 0}
+`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/leaf";"io")
+func run(n int, fail bool)bool {
+	a:=leaf.Buffer()
+	a[0]=5
+	v,err:=leaf.Prefix(n,a)
+	if fail {
+		if err!=io.ErrUnexpectedEOF{return false}
+	} else if err!=nil{return false}
+	b:=leaf.Buffer()
+	b[0]=7
+	if len(v)==0 || v[0]!=5{return false}
+	v[0]=9
+	return leaf.Read(b)==7
+}
+func main(){if run(1,false)&&run(1<<21,true){println("ok")}}
+`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var source, scratch int
+		stats, err := readLedger(r, "ok\n", func(g generation, word uint64) {
+			switch word {
+			case 9:
+				source++
+			case 7:
+				scratch++
+			default:
+				t.Errorf("unexpected contents at release %d", word)
+			}
+		})
+		if err != nil || stats.acquired != 4 || stats.peakObjects != 2 || source != 2 || scratch != 2 {
+			return fmt.Errorf("source %d, scratch %d, ledger %+v: %v", source, scratch, stats, err)
+		}
+		return nil
+	})
+}

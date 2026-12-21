@@ -24,7 +24,7 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 		}
 	}
 	for _, fn := range pkg.Funcs {
-		if !concreteDeclaration(fn) || fn.Type().Recv() != nil && !supportedMethod(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !errorSignature(fn.Type()) {
+		if !concreteDeclaration(fn) || fn.Type().Recv() != nil && !supportedMethod(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !errorCallSignature(fn.Type()) {
 			continue
 		}
 		out := errorOutput(fn)
@@ -66,7 +66,7 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 				return true
 			}
 			target := errorTarget(call)
-			if !errorSignature(target.Type()) {
+			if !errorCallSignature(target.Type()) {
 				return true
 			}
 			sources = append(sources, target)

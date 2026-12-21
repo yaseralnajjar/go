@@ -7,6 +7,7 @@
 package main
 
 import (
+	"io"
 	"strconv"
 	"strings"
 	"syscall"
@@ -54,20 +55,38 @@ func (t *totals) count(line []byte) bool {
 	return true
 }
 
+type descriptor int
+
+func (fd descriptor) Read(p []byte) (int, error) {
+	n, err := syscall.Read(int(fd), p)
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 && len(p) > 0 {
+		return 0, io.EOF
+	}
+	return n, nil
+}
+
+func block(fd int, p []byte) ([]byte, error) {
+	n, err := io.ReadFull(descriptor(fd), p)
+	if n < 0 || n > len(p) {
+		return nil, io.ErrShortBuffer
+	}
+	return p[:n], err
+}
+
 func main() {
 	var t totals
 	buf := make([]byte, 8192)
 	var line []byte
 	for {
-		n, err := syscall.Read(syscall.Stdin, buf)
-		if err != nil {
+		data, err := block(syscall.Stdin, buf)
+		if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
 			println("numstat: read failed")
 			return
 		}
-		if n == 0 {
-			break
-		}
-		for _, b := range buf[:n] {
+		for _, b := range data {
 			if b != '\n' {
 				line = append(line, b)
 				continue
@@ -77,6 +96,9 @@ func main() {
 				return
 			}
 			line = line[:0]
+		}
+		if err != nil {
+			break
 		}
 	}
 	if len(line) > 0 && !t.count(line) {

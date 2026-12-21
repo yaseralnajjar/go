@@ -518,7 +518,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "frozen table lookup requires a guarded direct call")
 		return
 	}
-	if summary.ErrorResult && (!checkedErrorSignature(fn.Type()) || n.Type() != n.Fun.Type().ResultsTuple() ||
+	if summary.ErrorResult && (!loweredErrorCall(fn.Type()) || n.Type() != n.Fun.Type().ResultsTuple() ||
 		!slices.Equal(n.Fun.Type().Results(), fn.Type().Results())) {
 		reject(n, "missing error result conversion for "+fn.Sym().Name)
 		return

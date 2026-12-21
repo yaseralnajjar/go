@@ -56,6 +56,10 @@ func viewArgument(t *types.Type) bool {
 // A view never owns its backing storage. Constant projections impose
 // bounds on the caller. Dynamic projections must prove them in the body.
 func viewSignature(fn *ir.Func, v ir.OwnershipView) bool {
+	return viewSignatureFor(fn, v, viewOutput(fn))
+}
+
+func viewSignatureFor(fn *ir.Func, v ir.OwnershipView, result *types.Type) bool {
 	dynamic := v.Dynamic
 	sig := fn.Type()
 	i := firstDataParam(fn)
@@ -90,8 +94,8 @@ func viewSignature(fn *ir.Func, v ir.OwnershipView) bool {
 			return false
 		}
 	}
-	p, r := sig.Param(v.Source), sliceResultType(sig)
-	return borrowFormal(p) && view(p.Type) && scalar(p.Type.Elem()) && r != nil && types.Identical(p.Type, r)
+	p := sig.Param(v.Source)
+	return borrowFormal(p) && view(p.Type) && scalar(p.Type.Elem()) && result != nil && types.Identical(p.Type, result)
 }
 
 // A generated adapter supplies its static dictionary and forwards
@@ -193,7 +197,7 @@ func (o viewOrigins) parameter(fn *ir.Func) int {
 // lower bound on length. No call site can choose among multiple roots.
 func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 	sig := fn.Type()
-	if sliceResultType(sig) == nil || pkg.OwnershipSummaries[fn].Result != 0 {
+	if viewOutput(fn) == nil || pkg.OwnershipSummaries[fn].Result != 0 {
 		return
 	}
 	var origins viewOrigins
@@ -230,7 +234,9 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 	if !viewSignature(fn, v) {
 		return
 	}
-	saveSummary(pkg, fn, ir.OwnershipSummary{Result: viewResult, View: v})
+	fact := pkg.OwnershipSummaries[fn]
+	fact.Result, fact.View = viewResult, v
+	saveSummary(pkg, fn, fact)
 }
 
 // viewTrim bounds the total number of elements removed by a projection.

@@ -204,6 +204,8 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, writeLengthViewResult, []byte{0, 2, 0}))
 	f.Add(uint16(2), trailer(2, writeViewResult, []byte{0, 2}))
 	f.Add(uint16(2), trailer(2, dynamicViewResult, []byte{0, 2}))
+	f.Add(uint16(2), trailer(2, staticErrorResult, []byte{errorView | errorViewWrite | errorSchedules, 3, 0}))
+	f.Add(uint16(1), trailer(1, staticErrorResult, []byte{errorView, 0, 0}))
 	f.Add(uint16(1), trailer(1, viewResult, []byte{0, 1, 0, 0}))
 	f.Add(uint16(2), trailer(2, stringViewResult, []byte{0, 2}))
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
@@ -629,5 +631,30 @@ func TestWorkEstimate(t *testing.T) {
 	workEstimates{fn: parallelWork}.publish(pkg)
 	if _, ok := pkg.OwnershipSummaries[fn]; ok {
 		t.Fatal("work estimate created a borrow summary")
+	}
+}
+
+func TestErrorViewSummary(t *testing.T) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = ir.NewPackage(true)
+	defer func() { typecheck.Target = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("view.error", "leaf")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	params := []*types.Field{types.NewField(pos, pkg.Lookup("n"), types.Types[types.TINT]), types.NewField(pos, pkg.Lookup("s"), buf)}
+	for i := range 256 {
+		flags := byte(i)
+		for _, source := range []byte{0, 1, 2, 3, 4, 5} {
+			sig := types.NewSignature(nil, params, []*types.Field{types.NewField(pos, nil, buf), types.NewField(pos, nil, types.ErrorType)})
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("Prefix"), sig)
+			wire := trailer(2, staticErrorResult, []byte{flags, source, 0})
+			err := ReadSummary(strings.NewReader(wire), fn)
+			fact, ok := typecheck.Target.OwnershipSummaries[fn]
+			want := flags&errorView != 0 && flags & ^(errorView|errorViewWrite|errorSchedules) == 0 && source>>1 == 1
+			if (err == nil) != want || ok != want || ok && (!fact.ErrorResult || fact.Result != viewResult || fact.View.Source != 1 || !fact.View.Dynamic || fact.ViewWithinLen != (source == 3) || fact.WritesView != (flags&errorViewWrite != 0) || fact.Schedules != (flags&errorSchedules != 0)) {
+				t.Fatalf("flags=%x source=%d: got %+v, %v", flags, source, fact, err)
+			}
+		}
 	}
 }

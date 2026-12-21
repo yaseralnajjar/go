@@ -366,3 +366,80 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+const errorViewLibrary = `package leaf
+import "io"
+
+func Take(n int,s []byte)(int,[]byte,error) {
+	if n<0{return 0,nil,io.ErrShortBuffer}
+	if n>len(s){return len(s),s,io.ErrUnexpectedEOF}
+	return n,s[:n],nil
+}
+func Forward(n int,s []byte)(int,[]byte,error){return Take(n,s)}
+func Prefix(n int,s []byte)([]byte,error){
+	_,v,err:=Forward(n,s)
+	return v,err
+}
+`
+
+func TestErrorView(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", errorViewLibrary)
+	write(t, dir, "main.go", `package main
+import("example.org/check/leaf";"io")
+func take(n int,s []byte)(int,[]byte,error){return leaf.Forward(n,s)}
+func main(){
+	s:=[]byte("abc")
+	n,v,err:=take(5,s)
+	if err!=io.ErrUnexpectedEOF || n!=3 || len(v)!=3 || v[2]!='c'{return}
+	v[0]='x'
+	q,e:=leaf.Prefix(2,s)
+	if e!=nil || len(q)!=2 || q[0]!='x'{return}
+	x,fail:=leaf.Prefix(-1,s)
+	if x!=nil || fail!=io.ErrShortBuffer{return}
+	_,empty,_:=leaf.Take(0,s)
+	if empty!=nil && len(empty)==0{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestErrorViewReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl, body string }{
+		{"two inputs", "func f(a,b []byte)([]byte,error){if len(a)==0{return b,nil};return a,io.EOF}", "v,e:=f(a,b);println(len(v),e==nil)"},
+		{"local input", "func f(a []byte)([]byte,error){v:=make([]byte,3);return v,io.EOF}", "v,e:=f(a);println(len(v),e==nil)"},
+		{"error case overlap", "", "v,e:=leaf.Prefix(100,a);if e!=nil{pair(a,v)}"},
+		{"discard status", "", "v,_:=leaf.Prefix(3,a);pair(v,a)"},
+		{"spare capacity", "", `s:=[]byte("abc");v,_:=leaf.Prefix(1,s);println(cap(v))`},
+		{"unguarded length", "", "v,e:=leaf.Prefix(0,a);if e==nil{println(v[0])}"},
+		{"retained result", "", "v,e:=leaf.Prefix(2,a);a=append(a,1);println(len(v),e==nil)"},
+		{"borrowed message", "func f(s []byte)([]byte,error){return s,errors.New(string(s))}", "v,e:=f(a);println(len(v),e==nil)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", errorViewLibrary)
+			imports := "example.org/check/leaf"
+			if tc.decl != "" {
+				imports = "io"
+			}
+			if strings.Contains(tc.decl, "errors.") {
+				imports = "errors"
+			}
+			write(t, dir, "main.go", `package main
+import "`+imports+`"
+func pair(a,b []byte){if len(a)>0&&len(b)>0{a[0]=1;b[0]=2}}
+`+tc.decl+`
+func main(){a:=make([]byte,131073);b:=make([]byte,1);_=len(a);_=len(b);`+tc.body+"}")
+			rejectProfilesWith(t, dir, "ownership:")
+		})
+	}
+}
+
+func TestStaleErrorView(t *testing.T) {
+	const decl = `
+func Pair(a,b []byte){if len(a)>0 && len(b)>0{a[0]=1;b[0]=2}}
+//go:noinline
+func Choose(a,b []byte)([]byte,error){return `
+	checkStaleEffect(t, decl+"b,nil}", decl+"a,nil}",
+		"a:=make([]byte,1);b:=make([]byte,2);v,err:=leaf.Choose(a,b);leaf.Pair(a,v);if err==nil && b[0]==2",
+		"overlapping exclusive")
+}

@@ -15,9 +15,9 @@ import (
 // A dynamic slice contract covers every slice result. Plain values
 // can appear in any position because they carry no storage. All the
 // headers borrow the same root, without any promise of disjointness.
-func sliceResultType(sig *types.Type) *types.Type {
+func sliceResultType(fields []*types.Field) *types.Type {
 	var result *types.Type
-	for _, f := range sig.Results() {
+	for _, f := range fields {
 		if f.Sym != nil {
 			return nil
 		}
@@ -33,6 +33,15 @@ func sliceResultType(sig *types.Type) *types.Type {
 		result = f.Type
 	}
 	return result
+}
+
+// A checked error contributes two static strings after lowering.
+// They are never candidates for a borrow from a slice input.
+func viewOutput(fn *ir.Func) *types.Type {
+	if typecheck.Target != nil && typecheck.Target.OwnershipSummaries[fn].ErrorResult {
+		return errorViewType(fn.Type(), true)
+	}
+	return sliceResultType(fn.Type().Results())
 }
 
 // Source inference establishes provenance. The post-escape audit also
@@ -51,6 +60,13 @@ func viewResults(fn *ir.Func, ret *ir.ReturnStmt, defs viewDefinitions) (*ir.Nam
 	var origins viewOrigins
 	for i, v := range ret.Results {
 		t := fn.Type().Result(i).Type
+		if t.IsString() && i >= len(ret.Results)-2 && typecheck.Target != nil && typecheck.Target.OwnershipSummaries[fn].ErrorResult {
+			// Error lowering emits untyped literals for static tags.
+			if v.Type() != types.Types[types.TSTRING] && (v.Op() != ir.OLITERAL || v.Type() != types.UntypedString) {
+				return nil, false
+			}
+			continue
+		}
 		if !types.Identical(v.Type(), t) {
 			return nil, false
 		}
@@ -89,7 +105,7 @@ func viewTuple(as *ir.AssignListStmt) *ir.CallExpr {
 		return nil
 	}
 	fn := directTarget(call)
-	if fn.Type().NumResults() != len(as.Lhs) || sliceResultType(fn.Type()) == nil ||
+	if fn.Type().NumResults() != len(as.Lhs) || viewOutput(fn) == nil ||
 		!typecheck.Target.OwnershipSummaries[fn].View.Dynamic {
 		return nil
 	}
@@ -261,7 +277,7 @@ func forwardTuple(fn *ir.Func, ret *ir.ReturnStmt) (*ir.CallExpr, *ir.AssignList
 		return nil, nil
 	}
 	target := directTarget(call)
-	if !typecheck.Target.OwnershipSummaries[target].View.Dynamic || sliceResultType(target.Type()) == nil ||
+	if !typecheck.Target.OwnershipSummaries[target].View.Dynamic || viewOutput(target) == nil ||
 		!verifiedResultTemps(fn, target.Type(), inner, values) {
 		return nil, nil
 	}

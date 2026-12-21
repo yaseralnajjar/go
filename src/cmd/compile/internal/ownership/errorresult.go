@@ -29,6 +29,35 @@ func checkedErrorSignature(sig *types.Type) bool {
 		sig.Result(n-1).Type == types.Types[types.TSTRING] && plainPrefix(sig.Results()[:n-2])
 }
 
+// A slice preceding an error needs a separate view proof. Retain the
+// ordinary error convention for the suffix. In particular the presence
+// of an error never shortens the borrow of the leading results.
+func errorViewType(sig *types.Type, lowered bool) *types.Type {
+	if sig.IsVariadic() || sig.HasShape() || sig.Recv() != nil {
+		return nil
+	}
+	fields := sig.Results()
+	n := len(fields)
+	if lowered {
+		if n < 3 || !fields[n-2].Type.IsString() || !fields[n-1].Type.IsString() {
+			return nil
+		}
+		return sliceResultType(fields[:n-2])
+	}
+	if n < 2 || fields[n-1].Type != types.ErrorType {
+		return nil
+	}
+	return sliceResultType(fields[:n-1])
+}
+
+func errorCallSignature(sig *types.Type) bool {
+	return errorSignature(sig) || errorViewType(sig, false) != nil
+}
+
+func loweredErrorCall(sig *types.Type) bool {
+	return checkedErrorSignature(sig) || errorViewType(sig, true) != nil
+}
+
 func plainPrefix(fields []*types.Field) bool {
 	for _, field := range fields {
 		if !plainResult(field.Type) {
@@ -143,7 +172,7 @@ func trailingErrorCall(values ir.Nodes) *ir.CallExpr {
 	t := call.Type()
 	sig := call.Fun.Type()
 	if t == nil || !t.IsFuncArgStruct() || t.NumFields() != n || t.Field(n-1).Type != types.ErrorType ||
-		!(sig.NumResults() == n && errorSignature(sig) || sig.NumResults() == n+1 && checkedErrorSignature(sig)) {
+		!(sig.NumResults() == n && errorCallSignature(sig) || sig.NumResults() == n+1 && loweredErrorCall(sig)) {
 		return nil
 	}
 	for i := 0; i < n-1; i++ {

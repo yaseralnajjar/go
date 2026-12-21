@@ -274,6 +274,7 @@ func TestNumstat(t *testing.T) {
 			{"", "0 0 0\n"},
 			{"1\t2\ta\n-\t-\tb\n4\t5\tα β", "5 7 1\n"},
 			{"1\t2\t" + strings.Repeat("x", 8186) + "\n3\t4\tz\n", "4 6 0\n"},
+			{strings.Repeat("10\t22\tx\n", 1024), "10240 22528 0\n"},
 			{strings.Repeat("10\t22\tx\n", 8193), "81930 180246 0\n"},
 			{max + "\t" + max + "\tfile", max + " " + max + " 0\n"},
 			{"18446744073709551616\t1\toverflow", ""},
