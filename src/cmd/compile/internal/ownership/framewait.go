@@ -20,7 +20,7 @@ func frameWait(fn *ir.Func, parent ir.Node, list ir.Nodes) *ir.AssignListStmt {
 	branch, ok := parent.(*ir.IfStmt)
 	count := len(list) - 2
 	if !ok || count < 2 || count > ownershipabi.MaxSelectCases || !slices.Equal(branch.Body, list) ||
-		!handoffWorker(fn) {
+		!frameScheduler(fn) {
 		return nil
 	}
 	for i, n := range list[:count] {
@@ -66,7 +66,7 @@ func frameWait(fn *ir.Func, parent ir.Node, list ir.Nodes) *ir.AssignListStmt {
 // Readiness, selection among already-ready cases and close do not
 // publish user pointers. Check their handles and word operands too.
 func frameProbe(fn *ir.Func, call *ir.CallExpr, name string, parent ir.Node) bool {
-	if !handoffWorker(fn) || !frameOperation(call) {
+	if !frameScheduler(fn) || !frameOperation(call) {
 		return false
 	}
 	args := call.Args

@@ -201,10 +201,21 @@ func fixedHost(fn *ir.Func) bool {
 				}
 			}
 		case ir.OSELECT:
-			// Worker channels above carry words only. The final audit
-			// also checks registration and both cancellation exits.
-			return !handoffWorker(fn)
-		case ir.OGO, ir.OGOTO:
+			return !frameScheduler(fn)
+		case ir.OGO:
+			// The launch planner checks the target, arguments and
+			// captures. Only word channels and pointer-free snapshots
+			// can cross this boundary without retaining frame storage.
+			target := directTarget(n.(*ir.GoDeferStmt).Call)
+			if !frameScheduler(fn) || !handoffWorker(target) {
+				return true
+			}
+			for _, param := range WorkerParams(target) {
+				if param.Type.IsChan() && !wordValue(param.Type.Elem()) {
+					return true
+				}
+			}
+		case ir.OGOTO:
 			return true
 		}
 		return false

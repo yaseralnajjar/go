@@ -8,21 +8,56 @@ import (
 	"go/constant"
 	"slices"
 
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
+	"internal/abi/ownershipabi"
 )
 
-// A checked word call cannot retain a worker's frame or carry
-// an address across the exchange. Only declared channel parameters
-// identify a mailbox. The requested direction must be authorized.
+func frameMain(fn *ir.Func) bool {
+	return fn != nil && fn.Sym().Name == "main" && base.Ctxt.Pkgpath == "main" &&
+		fn.Type().Recv() == nil && fn.Type().NumParams() == 0 && fn.Type().NumResults() == 0
+}
+
+func frameScheduler(fn *ir.Func) bool {
+	return handoffWorker(fn) || frameMain(fn)
+}
+
+// A worker receives its handles as parameters. Main binds each handle
+// once from a channel table slot. Recheck the lowered handle here, in
+// addition to checking slot identity across launches in validChannels.
+func frameHandle(v ir.Node) bool {
+	conv, ok := v.(*ir.ConvExpr)
+	if !ok || !conv.Type().IsChan() || !wordValue(conv.Type().Elem()) {
+		return false
+	}
+	call, ok := conv.X.(*ir.CallExpr)
+	if !ok || !frameOperation(call) || len(call.Args) != 4 || !call.Args[2].Type().IsUintptr() || len(call.Args[2].Init()) != 0 {
+		return false
+	}
+	slot, count := bound(call.Args[0], -1), bound(call.Args[1], -1)
+	return slot >= 0 && slot < count && count <= ownershipabi.MaxChannels &&
+		sharedHandle(conv, int(slot), int(count)) == call && integerLiteral(call.Args[3], 0)
+}
+
 func frameChannel(fn *ir.Func, handle ir.Node) *ir.Name {
 	conv, ok := handle.(*ir.ConvExpr)
 	if !ok || conv.Op() != ir.OCONVNOP || conv.Type() != types.Types[types.TUNSAFEPTR] || len(conv.Init()) != 0 {
 		return nil
 	}
 	ch, ok := conv.X.(*ir.Name)
-	if !ok || ch.Class != ir.PPARAM || ch.Curfn != fn || !ch.Type().IsChan() || !wordValue(ch.Type().Elem()) ||
-		!slices.ContainsFunc(WorkerParams(fn), func(p *types.Field) bool { return p.Nname == ch && p.Type == ch.Type() }) {
+	if !ok || ch.Curfn != fn || !ch.Type().IsChan() || !wordValue(ch.Type().Elem()) {
+		return nil
+	}
+	if ch.Class == ir.PAUTO && frameMain(fn) {
+		as, ok := ch.Defn.(*ir.AssignStmt)
+		if !ok || !as.Def || as.X != ch || !frameHandle(as.Y) || !types.Identical(as.Y.Type(), ch.Type()) ||
+			ch.Addrtaken() || ch.IsClosureVar() || ir.Reassigned(ch) {
+			return nil
+		}
+		return ch
+	}
+	if ch.Class != ir.PPARAM || !slices.ContainsFunc(WorkerParams(fn), func(p *types.Field) bool { return p.Nname == ch && p.Type == ch.Type() }) {
 		return nil
 	}
 	return ch
@@ -44,11 +79,11 @@ func frameOperation(call *ir.CallExpr) bool {
 	return !call.GoDefer && !call.IsDDD && len(call.Init()) == 0 && call.DeferAt == nil && call.RType == nil && len(call.KeepAlive) == 0
 }
 
-// On cancellation the worker must return immediately after dropping
+// On cancellation the goroutine must return immediately after dropping
 // all live owners. fixedAudit.flow checks the identity and order of
 // those drops on the return edge.
 func frameExchange(fn *ir.Func, as *ir.AssignListStmt, next ir.Node) bool {
-	if as.Op() != ir.OAS2FUNC || len(as.Rhs) != 1 || len(as.Init()) != 0 || !handoffWorker(fn) {
+	if as.Op() != ir.OAS2FUNC || len(as.Rhs) != 1 || len(as.Init()) != 0 || !frameScheduler(fn) {
 		return false
 	}
 	call, ok := as.Rhs[0].(*ir.CallExpr)
@@ -56,8 +91,12 @@ func frameExchange(fn *ir.Func, as *ir.AssignListStmt, next ir.Node) bool {
 		return false
 	}
 	args := call.Args
-	switch borrowRuntimeCall(call) {
-	case "ownershipWorkerExchange":
+	name := borrowRuntimeCall(call)
+	switch name {
+	case "ownershipExchange", "ownershipWorkerExchange":
+		if (name == "ownershipExchange") != frameMain(fn) {
+			return false
+		}
 		if len(as.Lhs) != 2 || len(args) != 3 || !frameDirection(fn, args[0], args[2]) || args[1].Type() != types.Types[types.TUINT64] {
 			return false
 		}
@@ -84,7 +123,14 @@ func frameExchange(fn *ir.Func, as *ir.AssignListStmt, next ir.Node) bool {
 
 func frameCancellation(fn *ir.Func, cancelled, next ir.Node) bool {
 	guard, ok := next.(*ir.IfStmt)
-	if !ok || !exchangeTemp(fn, cancelled, types.TBOOL) || guard.Cond != cancelled || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) == 0 {
+	if !ok || !exchangeTemp(fn, cancelled, types.TBOOL) || guard.Cond != cancelled {
+		return false
+	}
+	return frameShutdown(guard)
+}
+
+func frameShutdown(guard *ir.IfStmt) bool {
+	if len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) == 0 {
 		return false
 	}
 	for _, drop := range guard.Body[:len(guard.Body)-1] {
@@ -106,7 +152,25 @@ func exchangeTemp(fn *ir.Func, v ir.Node, kind types.Kind) bool {
 // The caller visits every operand, including packing initializers.
 func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Node) bool {
 	switch name {
-	case "ownershipWorkerExchange", "ownershipReceive", "ownershipAwait":
+	case "ownershipSharedChan":
+		return frameMain(a.viewCaller) && frameHandle(parent)
+	case "ownershipSpawn":
+		return frameMain(a.viewCaller) && parent != nil && a.statements[call] == parent &&
+			frameOperation(call) && len(call.Args) == 3 && scalarArguments(call, call.Fun.Type())
+	case "ownershipYield", "ownershipSleep", "ownershipCompute", "ownershipSpawnChild":
+		guard, ok := parent.(*ir.IfStmt)
+		if !ok || guard.Cond != call || a.statements[guard] == nil || !frameScheduler(a.viewCaller) || !frameOperation(call) || !frameShutdown(guard) {
+			return false
+		}
+		switch name {
+		case "ownershipCompute":
+			return handoffWorker(a.viewCaller) && len(call.Args) == 0
+		case "ownershipSpawnChild":
+			return handoffWorker(a.viewCaller) && len(call.Args) == 6 && scalarArguments(call, call.Fun.Type())
+		default:
+			return (cancelEdge{call: call, target: directTarget(call)}).suspension()
+		}
+	case "ownershipExchange", "ownershipWorkerExchange", "ownershipReceive", "ownershipAwait":
 		if a.exchange == nil || a.exchange != parent || a.exchange.Rhs[0] != call {
 			return false
 		}

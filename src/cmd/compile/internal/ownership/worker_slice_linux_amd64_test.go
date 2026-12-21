@@ -7,6 +7,7 @@ package ownership_test
 import (
 	"fmt"
 	"internal/testenv"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -446,4 +447,54 @@ func main(){
 			}
 		})
 	}
+}
+
+// Keep independent backing arrays live in main, a parent worker and a
+// child. Main returns while the others can still be parked. A resumed
+// frame must run its drops without continuing the loop or timer body.
+func TestSchedulerFrameLifetimes(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+func makeBuffer(n int) []byte {
+	size:=min(max(n,0),16384)
+	b:=make([]byte,size)
+	return b
+}
+func child(c chan<- int,d chan int){
+	q:=makeBuffer(12345)
+	d<-len(q)
+	time.Sleep(time.Hour)
+	println(len(q))
+}
+func worker(c chan<- int,d chan int){
+	p:=makeBuffer(10001)
+	go child(c,d)
+	n:=<-d
+	c<-len(p)+n
+	for {if len(p)==0{return}}
+}
+func main(){
+	p:=makeBuffer(8193)
+	c:=make(chan int)
+	d:=make(chan int)
+	go worker(c,d)
+	select{
+	case x:=<-c:println(len(p)+x)
+	case y:=<-c:println(len(p)+y)
+	}
+}`)
+	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+		drops := make(map[uint64]int)
+		_, err := readLedger(pipe, "30539\n", func(g generation, _ uint64) { drops[g.size]++ })
+		if err != nil {
+			return err
+		}
+		for _, size := range []uint64{8193, 10001, 12345} {
+			if drops[size] != 1 {
+				return fmt.Errorf("releases of %d bytes: %v", size, drops)
+			}
+		}
+		return nil
+	})
 }

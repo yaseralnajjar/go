@@ -10,6 +10,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
+	"internal/abi/ownershipabi"
 )
 
 // Corrupt the assignment, channel, cancellation flag and successor
@@ -209,4 +210,39 @@ func FuzzFrameWait(f *testing.F) {
 			t.Fatalf("registrations %d, changed %d, mode %d: want %v", count, selected, mode%22, want)
 		}
 	})
+}
+
+func TestFrameHandle(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	makeChan := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSharedChan"), types.NewSignature(nil, nil, nil))
+	elem := types.Types[types.TUINT8]
+	for _, tc := range []struct {
+		name               string
+		slot, count, width int64
+		elem               *types.Type
+		valid              bool
+	}{
+		{"first", 0, 2, 0, elem, true},
+		{"last", 1, 2, 0, elem, true},
+		{"empty", 0, 0, 0, elem, false},
+		{"past end", 2, 2, 0, elem, false},
+		{"maximum", ownershipabi.MaxChannels - 1, ownershipabi.MaxChannels, 0, elem, true},
+		{"too large", 0, ownershipabi.MaxChannels + 1, 0, elem, false},
+		{"pointer data", 0, 2, 1, elem, false},
+		{"pointer channel", 0, 2, 0, types.NewPtr(elem), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := ir.Nodes{ir.NewUintptr(pos, tc.slot), ir.NewUintptr(pos, tc.count), ir.NewUintptr(pos, 7), ir.NewUintptr(pos, tc.width)}
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, makeChan.Nname, args)
+			v := ir.NewConvExpr(pos, ir.OCONVNOP, types.NewChan(tc.elem, types.Cboth), call)
+			if frameHandle(v) != tc.valid {
+				t.Fatal("unexpected channel handle verdict")
+			}
+			call.GoDefer = true
+			if frameHandle(v) {
+				t.Fatal("accepted deferred channel initializer")
+			}
+		})
+	}
 }
