@@ -633,6 +633,24 @@ func ownershipCheckSlice(s slice, storage *ownershipSliceStorage, width uintptr)
 	return size
 }
 
+// Move the allocation record with its header. Both slots remain in
+// lexical cleanup order. No user code can observe a partial exchange.
+//
+//go:nosplit
+func ownershipMoveSlice(s slice, from, to *ownershipSliceStorage, width uintptr) slice {
+	ownershipCheckSlice(s, from, width)
+	if from == to || from.base != nil && from.base == to.base {
+		ownershipFatal()
+	}
+	old := *to
+	*to = *from
+	*from = ownershipSliceStorage{}
+	if old.base != nil {
+		ownershipFree(unsafe.Pointer(old.base), old.bytes)
+	}
+	return s
+}
+
 // Return a pointer-free array through the ordinary slice ABI. The
 // caller reconstructs the release size from cap and element width.
 // Growth can reserve extra pages or leave part of a trailing element.

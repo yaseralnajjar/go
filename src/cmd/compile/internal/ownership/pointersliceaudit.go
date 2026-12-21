@@ -281,6 +281,10 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 						if !live.push(order, s) || !initialRecord(as, record, following(p)) {
 							return "invalid local backing acquisition"
 						}
+					} else if call := sliceMoveCall(as); call != nil {
+						if !validSliceMove(as, call, storage) {
+							return "invalid backing transfer"
+						}
 					} else if !preservesRecord(as, s, record) {
 						return "invalid local backing update"
 					}

@@ -367,6 +367,12 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 		delete(c.borrowRoots, p)
 	}
 	c.bindings = c.bindings[:firstBinding]
+	// A lexical block ends the lifetimes of its own locals. Facts
+	// established about outer headers on the continuing edge remain
+	// true until the enclosing straight-line region ends.
+	if c.depth > c.controlDepth {
+		mark.lengths = len(c.extentStack)
+	}
 	c.restoreBounds(mark)
 	c.depth--
 	return list

@@ -346,6 +346,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	for _, fn := range checked {
 		ir.WithFunc(fn, func() {
 			lowerPrivateSends(fn)
+			stageSliceStores(fn, ownerSlots[fn])
 			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn, receives)...)
 		})
 		// Include owners introduced for immediate arguments and discarded results.

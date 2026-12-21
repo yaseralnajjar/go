@@ -128,6 +128,9 @@ func (r *localRecord) zeroField(fn *ir.Func, key recordKey, t *types.Type, promo
 	zero := ir.NewAssignStmt(pos, nil, nil)
 	if copyValue(t) {
 		zero.X = typecheck.TempAt(pos, fn, t)
+	} else if fixedSlice(t) {
+		x := emptySliceSlot(fn, zero, t)
+		promoted[x] = recordFieldSlice
 	} else {
 		if !pointer(t) {
 			zero.Y = ir.NewNilExpr(pos, t)

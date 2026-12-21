@@ -2111,6 +2111,14 @@ The [source test](testdata/guards/guards_test.go) generates conditions on two he
 
 The [capacity check](capacitywindow.go) separately determines whether the borrower can distinguish spare capacity. A two-index slice can expose bytes past the length. A constant high bound must fit within the proved length, and the receiver of an unclipped window must itself ignore spare capacity. With a full slice ending in `:len(p)]`, the new capacity is independent of spare storage. All index expressions still need a bounds check or proof. [Multi-package cases](capacitywindow_test.go) · [Hash tails](testdata/compat/windowhash.go)
 
+## Replacing a slice across scopes
+
+A slice created in a nested scope can [move into an enclosing owner](slicestore.go). Both declarations need independent allocation records. A direct assignment from a checked factory, make or nil first stages the new value so that evaluation can still see the old one. Replacing the header transfers the backing allocation, clears the source record and releases the displaced allocation. The two records retain their lexical cleanup positions.
+
+The checker drops stale length and capacity facts, including those that could reach a loop header on the next iteration. The [post-escape check](frameview.go) follows source uses and destination views independently. It rejects a surviving view of the displaced allocation, retained storage, incompatible joined borrows and possible stack storage. An assignment within a single scope can still represent a loan. The compiler does not infer an arbitrary mutable alias.
+
+The [longest command](testdata/longest/main.go) reads a binary stream and writes the first longest line. Its input buffer, current line and best line have independent lifetimes. [Allocation tests](slicestore_linux_amd64_test.go) check repeated replacement, assignment of nil and non-nil empty slices, growth, record fields and receipt of an interior slice from another goroutine.
+
 ## Returning a growing slice
 
 A function can build a pointer-free slice and transfer the backing array through its ordinary Go result. The caller can grow it again or pass it to a second checked producer, including in a different package.

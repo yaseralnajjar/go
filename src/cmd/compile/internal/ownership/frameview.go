@@ -305,15 +305,27 @@ func (a *fixedAudit) verifyViews(fn *ir.Func) {
 // point. A selector can refer to several owners, so count each of its
 // uses against every possible origin.
 func (a *fixedAudit) verifyTransfers(g *flowGraph) {
-	var moved ir.NameSet
+	var moved, replaced ir.NameSet
 	for site, x := range a.transfers {
 		if a.stackGrowth.Has(x) {
 			a.fail(site, "transfer may expose stack storage")
 			return
 		}
 		moved.Add(x)
+		if as, ok := site.(*ir.AssignStmt); ok && sliceMoveCall(as) != nil {
+			dst := as.X.(*ir.Name)
+			if a.stackGrowth.Has(dst) {
+				a.fail(site, "replacement may expose stack storage")
+				return
+			}
+			replaced.Add(dst)
+		}
 	}
 	for _, b := range a.saves {
+		if replaced.Has(b.Owner) {
+			a.fail(b.Owner, "replacement of retained storage")
+			return
+		}
 		if moved.Has(b.Owner) {
 			a.fail(b.Owner, "transfer of a retained slice")
 			return
@@ -321,6 +333,10 @@ func (a *fixedAudit) verifyTransfers(g *flowGraph) {
 	}
 	for v, selection := range a.selections {
 		for root := range selection.roots {
+			if replaced.Has(root) {
+				a.fail(root, "replacement through a joined borrow")
+				return
+			}
 			if moved.Has(root) {
 				g.uses[root] = append(g.uses[root], g.uses[v]...)
 			}
@@ -370,6 +386,8 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 		// A zero-value declaration has no Def bit on its implicit store.
 		as, _ := f.stmt[p].(*ir.AssignStmt)
 		switch {
+		case as != nil && as.X == b.owner && sliceMoveCall(as) != nil:
+			s = state{dynamic: true}
 		case p.def == b.owner || as != nil && as.X == b.owner && as.Y == nil:
 			s = state{dynamic: startsDynamic}
 		case a.transfers[f.stmt[p]] == b.owner || a.free(f.stmt[p], b.owner):

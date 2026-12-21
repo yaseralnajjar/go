@@ -1117,3 +1117,55 @@ func TestSliceRecoveryAudit(t *testing.T) {
 		})
 	}
 }
+
+func TestSliceStoreAudit(t *testing.T) {
+	initReleaseTestTypes()
+	saved := typecheck.Target
+	defer func() { typecheck.Target = saved }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	pkg := types.NewPkg("slice.store", "store")
+	typ := types.NewSlice(types.Types[types.TINT16])
+	move := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipMoveSlice"), types.NewSignature(nil, nil, nil))
+	for _, mutation := range []string{"valid", "width", "swapped", "same owner", "missing record", "escaping", "hidden effect", "deferred", "wrong result", "wrong destination", "mismatched registration"} {
+		t.Run(mutation, func(t *testing.T) {
+			p := ir.NewNameAt(pos, pkg.Lookup("p"), typ)
+			q := ir.NewNameAt(pos, pkg.Lookup("q"), typ)
+			rec := types.NewStruct([]*types.Field{
+				types.NewField(pos, pkg.Lookup("base"), types.NewPtr(types.Types[types.TUINT8])),
+				types.NewField(pos, pkg.Lookup("bytes"), types.Types[types.TUINTPTR]),
+			})
+			from, to := ir.NewNameAt(pos, pkg.Lookup("from"), rec), ir.NewNameAt(pos, pkg.Lookup("to"), rec)
+			storage := map[*ir.Name]*ir.Name{p: from, q: to}
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, move.Nname, ir.Nodes{p, ir.NewAddrExpr(pos, from), ir.NewAddrExpr(pos, to), ir.NewUintptr(pos, 2)})
+			call.SetType(typ)
+			recordSliceStorage(call, to)
+			as := ir.NewAssignStmt(pos, q, call)
+			switch mutation {
+			case "width":
+				call.Args[3] = ir.NewUintptr(pos, 1)
+			case "swapped":
+				call.Args[1], call.Args[2] = call.Args[2], call.Args[1]
+			case "same owner":
+				call.Args[0] = q
+			case "missing record":
+				delete(storage, p)
+			case "escaping":
+				from.SetEsc(ir.EscHeap)
+			case "hidden effect":
+				call.Args[2].(ir.InitNode).SetInit(ir.Nodes{ir.NewBlockStmt(pos, nil)})
+			case "deferred":
+				call.GoDefer = true
+			case "wrong result":
+				call.SetType(types.NewSlice(types.Types[types.TINT8]))
+			case "wrong destination":
+				as.X = p
+			case "mismatched registration":
+				recordSliceStorage(call, from)
+			}
+			if got := validSliceMove(as, call, storage); got != (mutation == "valid") {
+				t.Fatalf("validSliceMove = %v", got)
+			}
+		})
+	}
+}

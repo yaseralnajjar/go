@@ -122,6 +122,16 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		var oracle *ir.ReassignOracle
 		var transferred ir.NameSet
 		ir.VisitList(fn.Body, func(as ir.Node) {
+			if store, ok := as.(*ir.AssignStmt); ok && sliceMoveCall(store) != nil {
+				if p, ok := store.X.(*ir.Name); ok {
+					transferred.Add(p)
+				}
+				if call := sliceMoveCall(store); len(call.Args) == 4 {
+					if src, ok := call.Args[0].(*ir.Name); ok {
+						transferred.Add(src)
+					}
+				}
+			}
 			if borrowRuntimeCall(as) == "ownershipSendSlice" {
 				call := as.(*ir.CallExpr)
 				if len(call.Args) == 4 {
@@ -499,6 +509,15 @@ func (a *fixedAudit) usesChildren(n ir.Node) bool {
 }
 
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
+	if as, ok := n.(*ir.AssignStmt); ok {
+		if call := sliceMoveCall(as); call != nil {
+			if !a.moveSlice(as, parent, call) {
+				a.fail(as, "invalid slice ownership replacement")
+				return false
+			}
+			return true
+		}
+	}
 	if ret, ok := n.(*ir.ReturnStmt); ok && returnsOwnedSlice(a.viewCaller) {
 		if p, ok := a.returnedSlice(ret); !ok || p != nil && !a.defined[p] || a.statements[ret] != parent {
 			a.fail(n, "unverified slice transfer")

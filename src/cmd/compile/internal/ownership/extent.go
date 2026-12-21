@@ -12,9 +12,9 @@ import (
 	"slices"
 )
 
-// Both values are lower bounds. Only an advancing borrowed header can reduce capacity. A slice may
-// shorten only by direct assignment to its own header. Calls cannot
-// change the caller's header.
+// Both values are lower bounds. Replacing an allocation or advancing
+// a borrowed header can reduce capacity. Calls cannot change the
+// caller's header.
 type extent struct{ length, capacity int64 }
 
 func (e extent) common(other extent) extent {
@@ -626,7 +626,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 	}
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		c.arrayIndices.recordDefinition(fn, n, oracle)
-		if x := prefixTarget(n); x != nil {
+		if x := shorterHeader(n); x != nil {
 			if c.resliced == nil {
 				c.resliced = make(map[*ir.Name]bool)
 			}
@@ -665,7 +665,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 	// while its freshly declared key is in scope.
 	for key, source := range c.rangeBounds {
 		if x, ok := source.(*ir.Name); ok && c.resliced[x] &&
-			ir.Any(key.Defn, func(n ir.Node) bool { return prefixTarget(n) == x }) {
+			ir.Any(key.Defn, func(n ir.Node) bool { return shorterHeader(n) == x }) {
 			delete(c.rangeBounds, key)
 		}
 	}
@@ -735,8 +735,17 @@ func endOffset(n ir.Node, x *ir.Name) int64 {
 	return bound(sub.Y, -1)
 }
 
-// prefixTarget recognizes the only assignment that may shorten an
-// existing slice. sliceAssign separately checks the bounds and owner.
+// A prefix can shorten the slice. Replacing its allocation can also
+// reduce capacity. Recognize both before and after rewriting a move.
+func shorterHeader(n ir.Node) *ir.Name {
+	if as, ok := n.(*ir.AssignStmt); ok && (sliceStoreSource(as) != nil || sliceMoveCall(as) != nil) {
+		x, _ := as.X.(*ir.Name)
+		return x
+	}
+	return prefixTarget(n)
+}
+
+// prefixTarget recognizes a slice of the same header.
 func prefixTarget(n ir.Node) *ir.Name {
 	a, ok := n.(*ir.AssignStmt)
 	if !ok {
@@ -750,15 +759,15 @@ func prefixTarget(n ir.Node) *ir.Name {
 }
 
 // A backedge can reach the loop test with a shorter slice. Keep the
-// capacity bound and relearn a length from the test on each iteration.
+// capacity bound only for a prefix of the same local allocation.
 // Never kill a fact for a different header, even one sharing storage.
 func (c *checker) loopLengths(loop ir.Node) {
 	if len(c.resliced) == 0 {
 		return
 	}
 	ir.Visit(loop, func(n ir.Node) {
-		if x := prefixTarget(n); x != nil {
-			if e := c.extents[x]; x.Class == ir.PPARAM {
+		if x := shorterHeader(n); x != nil {
+			if e := c.extents[x]; x.Class == ir.PPARAM || prefixTarget(n) == nil {
 				c.setExtent(x, extent{})
 			} else if e.length > 0 {
 				e.length = 0
@@ -776,7 +785,7 @@ func (c *checker) survivingLength(x *ir.Name, length int64, arm ir.Nodes) {
 	}
 	if c.resliced[x] {
 		for _, n := range arm {
-			if ir.Any(n, func(v ir.Node) bool { return prefixTarget(v) == x }) {
+			if ir.Any(n, func(v ir.Node) bool { return shorterHeader(v) == x }) {
 				return
 			}
 		}

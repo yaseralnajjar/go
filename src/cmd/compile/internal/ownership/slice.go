@@ -49,6 +49,9 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		reject(n, "slice assignment requires a local owner")
 		return n
 	}
+	if src := sliceStoreSource(n); src != nil && c.frame[p] != nil {
+		return c.moveSlice(n, p, src)
+	}
 	if receiver := c.buffers.fields[n]; receiver != nil {
 		if c.live[receiver] != -1 || c.live[p] != 0 || bufferProjection(n.Y) != receiver {
 			reject(n, "buffer projection requires an exclusive receiver")

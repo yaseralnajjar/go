@@ -233,7 +233,7 @@ func ownedSliceCandidate(fn *ir.Func, handlers recoverySites) bool {
 // Go. Keep capacity unobservable on both sides of the call, including
 // through copies and projected views.
 func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.NameSet) bool {
-	found := false
+	found, stores := false, false
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		var p *ir.Name
 		switch v := n.(type) {
@@ -252,6 +252,9 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 				}
 			}
 		case *ir.AssignStmt, *ir.AssignListStmt:
+			if as, ok := n.(*ir.AssignStmt); ok && sliceStoreSource(as) != nil {
+				stores = true
+			}
 			dst, rhs := frameBinding(v)
 			if rhs != nil && rhs.Op() == ir.ORECV && fixedSlice(rhs.Type()) {
 				p = dst
@@ -265,6 +268,9 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 			found = true
 		}
 	})
+	if stores && planSliceStores(fn, private, transferred) {
+		return true
+	}
 	return found
 }
 

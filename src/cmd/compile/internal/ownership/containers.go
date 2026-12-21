@@ -76,12 +76,36 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 	a.storage = make(map[*ir.Name]*ir.Name)
 	records := make(map[*ir.Name]*ir.Name)
 	a.records = make(map[*ir.Name]*ir.AssignStmt)
-	ir.VisitList(fn.Body, func(n ir.Node) {
-		call, ok := n.(*ir.CallExpr)
-		if !ok || call.Op() != ir.OAPPEND && !cloneCallee(call) && !ownedSliceCall(call) && pkg.OwnershipSliceMakes[call] == nil && pkg.OwnershipAppends[call] == nil {
+	register := func(n ir.Node, p, record *ir.Name) {
+		if p == nil || record == nil || record.Curfn != fn || !record.AutoTemp() ||
+			a.storage[p] != nil && a.storage[p] != record || records[record] != nil && records[record] != p {
+			a.fail(n, "inconsistent slice allocation record")
 			return
 		}
-		record := pkg.OwnershipAppends[call]
+		a.storage[p] = record
+		records[record] = p
+	}
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		if as, ok := n.(*ir.AssignStmt); ok {
+			if call := sliceMoveCall(as); call != nil {
+				dst, _ := as.X.(*ir.Name)
+				register(as, dst, pkg.OwnershipAppends[call])
+				// A zero declaration can have no other operation
+				// connecting the source to its allocation record.
+				if len(call.Args) == 4 {
+					src, _ := call.Args[0].(*ir.Name)
+					if ref, ok := call.Args[1].(*ir.AddrExpr); ok {
+						record, _ := ref.X.(*ir.Name)
+						register(as, src, record)
+					}
+				}
+			}
+			return
+		}
+		call, ok := n.(*ir.CallExpr)
+		if !ok || borrowRuntimeCall(call) == "ownershipMoveSlice" || call.Op() != ir.OAPPEND && !cloneCallee(call) && !ownedSliceCall(call) && pkg.OwnershipSliceMakes[call] == nil && pkg.OwnershipAppends[call] == nil {
+			return
+		}
 		p := calls[call].Owner
 		if borrowRuntimeCall(call) == "ownershipSendSlice" && len(call.Args) == 4 {
 			// A sent nil slice can have no acquiring or growing call.
@@ -93,13 +117,7 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 			}
 			p, _ = call.Args[0].(*ir.Name)
 		}
-		if p == nil || record == nil || record.Curfn != fn || !record.AutoTemp() ||
-			a.storage[p] != nil && a.storage[p] != record || records[record] != nil && records[record] != p {
-			a.fail(call, "inconsistent slice allocation record")
-			return
-		}
-		a.storage[p] = record
-		records[record] = p
+		register(call, p, pkg.OwnershipAppends[call])
 	})
 	var saved map[*ir.AssignStmt]bool
 	ir.VisitList(fn.Body, func(n ir.Node) {
@@ -116,7 +134,7 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 			return
 		}
 		p, ok := as.X.(*ir.Name)
-		if !ok || a.storage[p] == nil || as.Y != nil && as.Y.Op() == ir.OAPPEND {
+		if !ok || a.storage[p] == nil || sliceMoveCall(as) != nil || as.Y != nil && as.Y.Op() == ir.OAPPEND {
 			return
 		}
 		// Restoring a proved prefix preserves both the base and the
