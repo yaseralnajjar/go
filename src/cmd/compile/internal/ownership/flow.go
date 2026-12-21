@@ -893,6 +893,29 @@ func (g *flowGraph) liveOut(x *ir.Name, visit func(*flowPoint)) {
 	})
 }
 
+// liveTransfer finds a move with a path to another use of the same
+// generation. Start before each use so the move itself is legal, but a
+// second trip through it without an intervening acquisition is not.
+// Zero declarations and tuple bindings need an explicit boundary since
+// they do not set flowPoint.def.
+func (g *flowGraph) liveTransfer(x *ir.Name, acquisition ir.Node, moves map[ir.Node]*ir.Name) ir.Node {
+	var work []*flowPoint
+	for _, p := range g.uses[x] {
+		if g.forward.stmt[p] != acquisition {
+			work = append(work, p.pred...)
+		}
+	}
+	var conflict ir.Node
+	walkLive(x, work, func(p *flowPoint) bool {
+		stmt := g.forward.stmt[p]
+		if moves[stmt] == x {
+			conflict = stmt
+		}
+		return conflict == nil && stmt != acquisition
+	})
+	return conflict
+}
+
 // walkLive consumes a work list, visiting each point and its predecessors
 // up to a definition or a caller-supplied boundary. Include the use itself
 // for live-in queries, and only its predecessors for live-out queries.

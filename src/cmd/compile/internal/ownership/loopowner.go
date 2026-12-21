@@ -9,7 +9,11 @@ import "cmd/compile/internal/ir"
 // Each loop crossed by a move must keep the original cleanup slot
 // until the loop exits. A range also retains its backing array.
 func (c *checker) carry(p *ir.Name, depth, slot int) bool {
-	if slot < 0 || c.frame != nil || !c.independentSlot(p) {
+	// A slice allocation record remains in the cleanup order even
+	// after the backing array is moved. As with a pointer slot,
+	// loopExit requires every backedge to restore the entry state.
+	recorded := c.frame[p] != nil && c.growing[p] != nil && fixedSlice(p.Type())
+	if slot < 0 || !recorded && (c.frame != nil || !c.independentSlot(p)) {
 		return false
 	}
 	for i := len(c.loops) - 1; i >= 0; i-- {

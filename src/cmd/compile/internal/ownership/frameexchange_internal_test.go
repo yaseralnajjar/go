@@ -248,14 +248,14 @@ func TestFrameHandle(t *testing.T) {
 }
 
 // Corrupt the lowered transfer independently of the source checker.
-// Only a successful send retires the owner in the audit.
+// Only a valid send can introduce a transfer point in the audit.
 func TestSliceMessageAudit(t *testing.T) {
 	initReleaseTestTypes()
 	pos := src.NoXPos
 	pkg := types.NewPkg("audit.message", "message")
 	elem := types.NewSlice(types.Types[types.TUINT16])
 	target := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSendSlice"), types.NewSignature(nil, nil, nil))
-	for _, mutation := range []string{"valid", "wrong direction", "second send", "different record", "escaped record", "width", "stack", "outer scope", "hidden effect", "no return"} {
+	for _, mutation := range []string{"valid", "wrong direction", "second send", "different record", "escaped record", "width", "stack", "missing guard", "hidden effect", "no return"} {
 		t.Run(mutation, func(t *testing.T) {
 			dir := types.Csend
 			if mutation == "wrong direction" {
@@ -292,15 +292,15 @@ func TestSliceMessageAudit(t *testing.T) {
 				call.Args[3] = ir.NewUintptr(pos, 1)
 			case "stack":
 				a.stackGrowth.Add(p)
-			case "outer scope":
-				a.statements[guard] = ir.NewBlockStmt(pos, nil)
+			case "missing guard":
+				delete(a.statements, guard)
 			case "hidden effect":
 				call.SetInit(ir.Nodes{def})
 			case "no return":
 				guard.Body = nil
 			}
 			before := a.defined[p]
-			if ok := a.sliceMessage(call, guard, true); ok != (mutation == "valid") || a.defined[p] != (before && !ok) {
+			if ok := a.sliceMessage(call, guard, true); ok != (mutation == "valid") || a.defined[p] != before || (a.transfers[guard] == p) != ok {
 				t.Fatalf("transfer accepted = %t, owner live = %t", ok, a.defined[p])
 			}
 		})

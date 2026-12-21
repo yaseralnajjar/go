@@ -912,6 +912,13 @@ capacity, so sending it transfers the whole allocation. An intervening
 truncation invalidates the count proof. Interior pointers and full slice
 expressions that change the capacity are unsupported for this transfer.
 
+A sender can choose between channels in different arms of an `if` or
+`switch`. [Liveness analysis](flow.go) follows each use back to its
+acquisition and rejects a transfer on any intervening path, including
+a loop backedge. The [view audit](frameview.go) also invalidates loans
+on the path that sends the array. An arm that keeps the array retains
+its normal cleanup obligation.
+
 Before parking, the sender clears its own cleanup record. A matched
 receiver installs the record before checking cancellation. An unmatched
 sender recovers its record on cancellation. Queue destruction releases

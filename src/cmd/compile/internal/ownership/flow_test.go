@@ -561,3 +561,69 @@ func FuzzViewBindings(f *testing.F) {
 		}
 	})
 }
+
+// Compare the backward liveness proof with a forward search from
+// every move. A declaration, including a tuple or implicit zero store,
+// starts a fresh generation on each trip through a loop.
+func FuzzLiveTransfer(f *testing.F) {
+	f.Add([]byte{0, 1, 2}, false)
+	f.Add([]byte{0, 1, 4}, true)
+	f.Add([]byte{0, 1, 0}, true)
+	f.Fuzz(func(t *testing.T, code []byte, tuple bool) {
+		n := min(len(code), 64)
+		if n == 0 {
+			return
+		}
+		x := new(ir.Name)
+		var def ir.Node = ir.NewAssignStmt(src.NoXPos, x, nil)
+		if tuple {
+			def = ir.NewAssignListStmt(src.NoXPos, ir.OAS2, ir.Nodes{x}, nil)
+		}
+		g := newForwardGraph()
+		g.uses[x] = nil
+		moves := make(map[ir.Node]*ir.Name)
+		points := make([]flowPoint, n)
+		var work []*flowPoint
+		for i, b := range code[:n] {
+			p := &points[i]
+			stmt := ir.Node(ir.NewReturnStmt(src.NoXPos, nil))
+			switch b & 3 {
+			case 0:
+				stmt = def
+				g.access(p, flowAccess{loan: loan{root: x}})
+			case 1:
+				moves[stmt] = x
+				work = append(work, p)
+				fallthrough
+			case 2:
+				g.access(p, flowAccess{loan: loan{root: x}})
+			}
+			g.forward.stmt[p] = stmt
+			if i+1 < n {
+				g.edge(p, &points[i+1])
+			}
+			if j := int(b >> 2); j < n {
+				g.edge(p, &points[j])
+			}
+		}
+		seen := make(map[*flowPoint]bool)
+		conflict := false
+		for len(work) > 0 {
+			at := work[0]
+			work = work[1:]
+			for _, p := range g.forward.next[at] {
+				if seen[p] || g.forward.stmt[p] == def {
+					continue
+				}
+				seen[p] = true
+				if len(p.uses) > 0 {
+					conflict = true
+				}
+				work = append(work, p)
+			}
+		}
+		if got := g.liveTransfer(x, def, moves) != nil; got != conflict {
+			t.Fatalf("graph %x: conflict %t, want %t", code[:n], got, conflict)
+		}
+	})
+}

@@ -260,7 +260,7 @@ func (c *checker) verifyGrowingViews() {
 }
 
 func (a *fixedAudit) verifyViews(fn *ir.Func) {
-	if len(a.views) == 0 || a.problem != "" {
+	if len(a.views) == 0 && len(a.transfers) == 0 || a.problem != "" {
 		return
 	}
 	g := newForwardGraph()
@@ -268,10 +268,24 @@ func (a *fixedAudit) verifyViews(fn *ir.Func) {
 	for v := range a.views {
 		g.uses[v] = nil
 	}
+	if len(a.transfers) != 0 {
+		for _, x := range a.transfers {
+			g.uses[x] = nil
+		}
+		for v := range a.selections {
+			g.uses[v] = nil
+		}
+	}
 	entry := g.list(fn.Body, nil, flowTargets{})
 	if !g.valid {
 		a.fail(fn, "unknown control flow for slice view")
 		return
+	}
+	if len(a.transfers) != 0 {
+		a.verifyTransfers(g)
+		if a.problem != "" {
+			return
+		}
 	}
 	for v, b := range a.views {
 		if a.statements != nil && a.statements[v.Defn] == nil {
@@ -280,6 +294,41 @@ func (a *fixedAudit) verifyViews(fn *ir.Func) {
 		}
 		if !a.validViewFlow(f, entry, v, b) {
 			a.fail(v, "slice view used outside its backing allocation lifetime")
+			return
+		}
+	}
+}
+
+// A transfer invalidates the owner on both outcomes of the exchange.
+// A cancelled send can recover storage for cleanup, never for user code.
+// The forward view check below invalidates all projections at that same
+// point. A selector can refer to several owners, so count each of its
+// uses against every possible origin.
+func (a *fixedAudit) verifyTransfers(g *flowGraph) {
+	var moved ir.NameSet
+	for site, x := range a.transfers {
+		if a.stackGrowth.Has(x) {
+			a.fail(site, "transfer may expose stack storage")
+			return
+		}
+		moved.Add(x)
+	}
+	for _, b := range a.saves {
+		if moved.Has(b.Owner) {
+			a.fail(b.Owner, "transfer of a retained slice")
+			return
+		}
+	}
+	for v, selection := range a.selections {
+		for root := range selection.roots {
+			if moved.Has(root) {
+				g.uses[root] = append(g.uses[root], g.uses[v]...)
+			}
+		}
+	}
+	for x := range moved {
+		if site := g.liveTransfer(x, a.owners[x].def, a.transfers); site != nil {
+			a.fail(site, "owner remains live after transfer")
 			return
 		}
 	}
@@ -341,7 +390,7 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 		switch {
 		case p.def == b.owner || as != nil && as.X == b.owner && as.Y == nil:
 			s = state{dynamic: startsDynamic}
-		case a.free(f.stmt[p], b.owner):
+		case a.transfers[f.stmt[p]] == b.owner || a.free(f.stmt[p], b.owner):
 			s.live, s.released = false, true
 		case s.released && (binds(v) || binds(b.first)):
 			return false

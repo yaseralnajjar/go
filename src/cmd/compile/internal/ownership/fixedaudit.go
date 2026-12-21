@@ -44,6 +44,7 @@ type fixedAudit struct {
 	localSlices  map[*ir.Name]*ir.AssignStmt // local sources for returned or projected views
 	moves        map[*ir.Name]*ir.Name       // destination to previous binding
 	slots        map[*ir.Name]int            // cleanup position of a moved allocation
+	transfers    map[ir.Node]*ir.Name        // conditional moves of a recorded allocation
 	stackGrowth  ir.NameSet                  // append sites eligible for a stack buffer
 	defined      map[*ir.Name]bool
 	exits        int

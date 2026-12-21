@@ -158,6 +158,11 @@ func TestSliceMessageReject(t *testing.T) {
 		{"deferred read", "defer show(b);c<-b"},
 		{"active iteration", "for range b{c<-b}"},
 		{"unmatched branch", "if n>0{c<-b};println(len(b))"},
+		{"maybe moved", "if n>0{c<-b};c<-b"},
+		{"alias at join", "v:=b[:];if n>0{c<-b};println(len(v))"},
+		{"backedge", "for range n{c<-b}"},
+		{"continue edge", "for i:=range n{if i==0{c<-b;continue};println(len(b))}"},
+		{"break edge", "for {if n>0{c<-b};break};println(len(b))"},
 		{"select arm", "select{case c<-b: default:}"},
 		{"reslice", "b=b[1:];c<-b"},
 	} {
@@ -518,5 +523,55 @@ func TestNumberRelease(t *testing.T) {
 				t.Fatalf("%v %s: allocations %+v, %v", flags, tc.path, stats, err)
 			}
 		}
+	}
+}
+
+// After a move the cleanup record is empty on that edge alone.
+// A filtered message stays owned until the iteration ends.
+func TestSliceMessageRoute(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"branch", "if len(data)%2==0{a<-data}else{b<-data}", "90 100\n"},
+		{"continue", "if len(data)%2==0{a<-data;continue};b<-data", "90 100\n"},
+		{"break", "for {if len(data)%2==0{a<-data}else{b<-data};break}", "90 100\n"},
+		{"switch", "switch len(data)%2{case 0:a<-data;default:b<-data}", "90 100\n"},
+		{"filtered", "if len(data)%2==0{a<-data}", "90 0\n"},
+		{"view", "v:=data[:];if len(data)%2==0{a<-data}else{if len(v)==0{return};b<-data}", "90 100\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func route(in <-chan []byte, a,b chan<- []byte){
+ defer close(a)
+ defer close(b)
+ for data:=range in{
+  if len(data)==0{continue}
+  `+tc.body+`
+ }
+}
+func main(){
+ in:=make(chan []byte,3)
+ a:=make(chan []byte,10)
+ b:=make(chan []byte,10)
+ go route(in,a,b)
+ for i:=range 20{
+  var data []byte
+  for j:=range i {data=append(data,byte(j))}
+  in<-data
+ }
+ close(in)
+ x:=0
+ for data:=range a{x+=len(data)}
+ y:=0
+ for data:=range b{y+=len(data)}
+ println(x,y)
+}`)
+			checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+				stats, err := readLedger(pipe, tc.want, func(generation, uint64) {})
+				if err == nil && (stats.acquired != stats.released || stats.acquired < 48) {
+					return fmt.Errorf("route allocations %+v", stats)
+				}
+				return err
+			})
+		})
 	}
 }

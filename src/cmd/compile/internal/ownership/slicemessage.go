@@ -44,7 +44,7 @@ func sliceSendOwner(value ir.Node) *ir.Name {
 func (c *checker) sendSlice(n *ir.SendStmt, direct bool) ir.Node {
 	p, ok := n.Value.(*ir.Name)
 	if !direct || !ok || len(n.Init()) != 0 || !types.Identical(p.Type(), n.Chan.Type().Elem()) ||
-		!c.resultSlices.Has(p) || c.frame[p] == nil || c.live[p] != c.depth || c.growing[p] == nil ||
+		!c.resultSlices.Has(p) || c.frame[p] == nil || c.live[p] <= 0 || c.growing[p] == nil ||
 		c.retainedSlices[p] || p.Addrtaken() || p.IsClosureVar() || !slices.Contains(c.heap, p) {
 		reject(n, "slice send requires an exclusive local allocation")
 		return n
@@ -127,8 +127,8 @@ func receiveFlag(arg ir.Node) *ir.Name {
 
 // Match a transfer with its own storage, exact width and channel
 // direction. Neither a view nor an address of a different record can
-// supply the base. A sender must retire in the declaration's scope,
-// so a loop cannot repeat the transfer without a new acquisition.
+// supply the base. Track the exact statement that consumes the owner.
+// verifyViews checks all paths from it, including loop backedges.
 func (a *fixedAudit) sliceMessage(call *ir.CallExpr, parent ir.Node, send bool) bool {
 	name, nargs := "ownershipReceiveSlice", 5
 	if send {
@@ -149,7 +149,7 @@ func (a *fixedAudit) sliceMessage(call *ir.CallExpr, parent ir.Node, send bool) 
 		p, _ = call.Args[1].(*ir.Name)
 		if !ok || guard.Cond != call || !frameShutdown(guard) || !ch.Type().ChanDir().CanSend() ||
 			!a.defined[p] || a.stackGrowth.Has(p) || a.owners[p].def == nil ||
-			a.statements[guard] == nil || a.statements[a.owners[p].def] != a.statements[guard] {
+			a.statements[guard] == nil || a.statements[a.owners[p].def] == nil || a.transfers[guard] != nil {
 			return false
 		}
 		addr, width = call.Args[2], call.Args[3]
@@ -169,9 +169,12 @@ func (a *fixedAudit) sliceMessage(call *ir.CallExpr, parent ir.Node, send bool) 
 		return false
 	}
 	if send {
-		// All projections consult defined[owner]. Keep the empty record
-		// in the cleanup order for both normal and interrupted sends.
-		a.defined[p] = false
+		// The cleanup slot stays in lexical scope. Only the path
+		// executing this particular send loses the payload.
+		if a.transfers == nil {
+			a.transfers = make(map[ir.Node]*ir.Name)
+		}
+		a.transfers[parent] = p
 	}
 	return true
 }
