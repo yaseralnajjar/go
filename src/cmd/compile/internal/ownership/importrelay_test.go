@@ -82,12 +82,12 @@ func TestImportedResultRecord(t *testing.T) {
 		{"no pointer", summaryPrefix + "\x03\x00\x00", "result kind does not match signature"},
 		{"string capacity tag", summaryPrefix + string([]byte{3, 19, 0}), "invalid slice capacity signature"},
 		{"incomplete length product", summaryPrefix + string([]byte{3, 21, 0}), "invalid length product parameters"},
-		{"mutable projection", summaryPrefix + string([]byte{3, 22, 0}), "result kind does not match signature"},
-		// A bounded projection consumes the last byte as its trim count.
-		{"missing projection bitmap", summaryPrefix + string([]byte{3, 15, 0}), "invalid bitmap length"},
-		{"missing mutable projection bitmap", summaryPrefix + string([]byte{3, 23, 0}), "invalid bitmap length"},
-		{"truncated projection trim", summaryPrefix + string([]byte{3, 15, 128}), "invalid slice view trim"},
-		{"truncated mutable projection trim", summaryPrefix + string([]byte{3, 23, 128}), "invalid slice view trim"},
+		// The source ordinal precedes the optional trim count and bitmap.
+		{"missing mutable bitmap", summaryPrefix + string([]byte{3, 22, 0}), "invalid bitmap length"},
+		{"missing projection trim", summaryPrefix + string([]byte{3, 15, 0}), "invalid slice view trim"},
+		{"missing mutable trim", summaryPrefix + string([]byte{3, 23, 0}), "invalid slice view trim"},
+		{"truncated projection source", summaryPrefix + string([]byte{3, 15, 128}), "invalid view source"},
+		{"truncated mutable source", summaryPrefix + string([]byte{3, 23, 128}), "invalid view source"},
 		{"static row with pointer inputs", summaryPrefix + string([]byte{3, 25, 0}), "result kind does not match signature"},
 		{"previous formal numbering", "GoOB" + string([]byte{143, 3, 26, 0}), "missing ownership summary"},
 		{"scalar formal", formal(0, 0), "invalid returned formal"},

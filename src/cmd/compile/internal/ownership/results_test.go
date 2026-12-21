@@ -306,8 +306,8 @@ func TestScalarResultSummary(t *testing.T) {
 	for _, tag := range []byte{1, 4, 5, 6, 8, 10} {
 		want := "result kind does not match signature"
 		switch tag {
-		case 10:
-			// The effects byte consumes the only byte of the parameter bitmap.
+		case 5, 10:
+			// The view source or effects byte consumes the only bitmap byte.
 			want = "invalid bitmap length"
 		case 4:
 			// The next byte is a zero length in a prefix contract.

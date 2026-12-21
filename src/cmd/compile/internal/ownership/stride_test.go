@@ -138,10 +138,11 @@ func Read()int{a:=make([]int,6);return leaf.Expand(a,[]int{1,2})}`)
 		{"unit", summaryPrefix + "\x02\x12\x01\x02", "invalid writer stride"},
 		{"overlong", summaryPrefix + "\x02\x12\x83\x00", "invalid writer stride"},
 		{"overflow", summaryPrefix + "\x02\x12\x81\x01", "invalid writer stride"},
-		// A complete bounded projection has the same size as a stride
-		// record, but Expand returns an integer, not a slice.
-		{"bounded projection", summaryPrefix + string([]byte{2, 15, 1, 2}), "result kind does not match signature"},
-		{"bounded mutable projection", summaryPrefix + string([]byte{2, 23, 0, 2}), "result kind does not match signature"},
+		// With a source and bitmap there is no room for a trim count.
+		{"bounded projection", summaryPrefix + string([]byte{2, 15, 1, 2}), "invalid bitmap length"},
+		{"bounded mutable projection", summaryPrefix + string([]byte{2, 23, 0, 2}), "invalid bitmap length"},
+		{"projection", summaryPrefix + string([]byte{2, 14, 0, 2}), "result kind does not match signature"},
+		{"mutable projection", summaryPrefix + string([]byte{2, 22, 0, 2}), "result kind does not match signature"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "fixture.a", string(bytes.Replace(data, []byte(proof), []byte(tc.wire), 1)))
