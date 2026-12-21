@@ -85,7 +85,7 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 		p := calls[call].Owner
 		if borrowRuntimeCall(call) == "ownershipSendSlice" && len(call.Args) == 4 {
 			// A sent nil slice can have no acquiring or growing call.
-			p, _ = call.Args[1].(*ir.Name)
+			p = sliceTransferOwner(call.Args[1])
 		} else if call.Op() == ir.OAPPEND {
 			if len(call.Args) == 0 {
 				a.fail(call, "missing append owner")

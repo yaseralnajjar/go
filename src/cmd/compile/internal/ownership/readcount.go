@@ -129,7 +129,7 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 		x, _ = v.Index.(*ir.Name)
 		goal.nonnegative, goal.strict = true, true
 	case *ir.SliceExpr:
-		if v.Op() != ir.OSLICE && v.Op() != ir.OSLICESTR || v.Max != nil || len(v.Init()) != 0 {
+		if !countWindowShape(v) {
 			return
 		}
 		goal.header, _ = v.X.(*ir.Name)
@@ -139,6 +139,8 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 		end := v.High
 		if end == nil {
 			end = v.Low
+		} else if v.Low != nil && integerLiteral(v.Low, 1) {
+			goal.positive = true
 		} else if v.Low != nil && !integerLiteral(v.Low, 0) {
 			goal.endpoint, _ = v.Low.(*ir.Name)
 			if goal.endpoint == nil || goal.endpoint.Class != ir.PAUTO || !goal.endpoint.Type().IsInteger() {

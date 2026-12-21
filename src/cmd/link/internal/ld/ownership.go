@@ -136,6 +136,7 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 	varlen := ldr.Lookup("runtime.memequal_varlen", sym.SymVerABIInternal)
 	returnSlice := lookup("ReturnSlice")
+	checkSlice := lookup("CheckSlice")
 	makeSlice, sliceSize, sliceCount := lookup("MakeSlice"), lookup("SliceSize"), lookup("SliceCount")
 	nextCap := ldr.Lookup("runtime.nextslicecap", sym.SymVerABIInternal)
 	mainG := ldr.Lookup("runtime.ownershipMainG", 0)
@@ -185,7 +186,7 @@ func (ctxt *Link) checkOwnershipText() {
 	workerExchange, core := lookup("WorkerExchange"), lookup("ExchangeCore")
 	drainPointer := lookup("DrainPointer")
 	sendSlice, receiveSlice, offerSlice := lookup("SendSlice"), lookup("ReceiveSlice"), lookup("OfferSlice")
-	checkSlice, openMessage := lookup("CheckSliceChannel"), lookup("OpenMessage")
+	checkSliceChannel, openMessage := lookup("CheckSliceChannel"), lookup("OpenMessage")
 	ptrExchange, ptrWorker, ptrCore := lookup("ExchangePointer"), lookup("WorkerExchangePointer"), lookup("ExchangePointerCore")
 	adapter := ldr.Lookup("main.ownership.worker", sym.SymVerABIInternal)
 	main := ldr.Lookup("main.main", sym.SymVerABIInternal)
@@ -256,7 +257,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[closeChan] = callers[info]
 		callers[sendSlice], callers[receiveSlice] = callers[info], callers[info]
 		callers[offerSlice] = append(slices.Clone(callers[info]), sendSlice)
-		callers[checkSlice] = []loader.Sym{offerSlice, receiveSlice}
+		callers[checkSliceChannel] = []loader.Sym{offerSlice, receiveSlice}
 		callers[openMessage] = []loader.Sym{sendSlice, receiveSlice}
 		callers[drainPointer] = append(slices.Clone(callers[info]), receiveSlice)
 		callers[caller] = []loader.Sym{receive, drainPointer, closeChan, exchange, workerExchange, ptrExchange, ptrWorker, sendSlice}
@@ -319,7 +320,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[reserveChannels] = []loader.Sym{shared}
 		callers[releaseChannels] = []loader.Sym{schedule}
 		callers[lookup("BufferRelease")] = []loader.Sym{releaseChannels}
-		callers[findChannel] = []loader.Sym{lookupChannel, tryBuffer, info, checkSlice}
+		callers[findChannel] = []loader.Sym{lookupChannel, tryBuffer, info, checkSliceChannel}
 		callers[lookup("TryCount")] = []loader.Sym{info}
 		callers[tryBuffer] = []loader.Sym{workerExchange, receive, ptrWorker, drainPointer, sendSlice}
 		callers[transfer] = []loader.Sym{tryBuffer}
@@ -353,7 +354,7 @@ func (ctxt *Link) checkOwnershipText() {
 			fileDone:     {finishFile, fileReady},
 			queue:        {publish, take},
 			waitState:    {waitMatch, waitCancel, schedule},
-			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel, tryBuffer, info, checkSlice),
+			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel, tryBuffer, info, checkSliceChannel),
 			record:       {main, adapter},
 			workerG:      {workerAt, waitOwner},
 			blocks:       {workerAt, growWorkers, releaseWorkers, waitOwner, selectionAt},
@@ -612,7 +613,8 @@ func (ctxt *Link) checkOwnershipText() {
 				}
 			}
 			if target == round && (s != sliceBytes && s != grow && s != clone && s != initArgs || !ctxt.ownershipCall(s, r)) ||
-				target == sliceSize && (s != clone && s != grow && s != makeSlice && s != returnSlice && s != offerSlice || !ctxt.ownershipCall(s, r)) ||
+				target == sliceSize && (s != clone && s != grow && s != makeSlice && s != checkSlice || !ctxt.ownershipCall(s, r)) ||
+				target == checkSlice && (s != grow && s != returnSlice && s != offerSlice || !ctxt.ownershipCall(s, r)) ||
 				(target == sliceBytes || target == sliceCount) && (s != clone && s != grow || !ctxt.ownershipCall(s, r)) ||
 				(target == poolUpdate || target == poolLoad) && (!slices.Contains(bitmapUsers, s) || !ctxt.ownershipCall(s, r)) ||
 				target == claim && (s != alloc && s != claimCell || !ctxt.ownershipCall(s, r)) ||
@@ -1235,7 +1237,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		// these must be leaves with no references to code or data.
 		relocs := ldr.Relocs(s)
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
-	case "runtime.ownershipRunInits", "runtime.(*ownershipBitmap).load", "runtime.(*ownershipBitmap).update", "runtime.ownershipClaim", "runtime.ownershipClaimCell", "runtime.ownershipRetireCell", "runtime.ownershipClaimSpan", "runtime.ownershipReturnSlice", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.ownershipRoundSlice", "runtime.ownershipSliceBytes", "runtime.ownershipSliceCount", "runtime.ownershipSliceSize", "runtime.nextslicecap":
+	case "runtime.ownershipRunInits", "runtime.(*ownershipBitmap).load", "runtime.(*ownershipBitmap).update", "runtime.ownershipClaim", "runtime.ownershipClaimCell", "runtime.ownershipRetireCell", "runtime.ownershipClaimSpan", "runtime.ownershipReturnSlice", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.ownershipRoundSlice", "runtime.ownershipSliceBytes", "runtime.ownershipSliceCount", "runtime.ownershipCheckSlice", "runtime.ownershipSliceSize", "runtime.nextslicecap":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

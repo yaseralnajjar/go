@@ -532,7 +532,7 @@ func ownershipAppendSlice(dst slice, src unsafe.Pointer, n int, width uintptr, s
 	newLen := oldLen + n
 	var retired ownershipSliceStorage
 	if uint(newLen) > uint(dst.cap) {
-		if storage.base != nil && uintptr(src)-uintptr(dst.array) < uintptr(dst.cap)*width {
+		if storage.base != nil && uintptr(src)-uintptr(unsafe.Pointer(storage.base)) < storage.bytes {
 			retired = *storage
 			*storage = ownershipSliceStorage{}
 		}
@@ -608,6 +608,31 @@ func ownershipMakeSlice(length, capacity int, width uintptr) slice {
 	return slice{p, length, capacity}
 }
 
+// A transferred header may start inside an allocation or hide its tail.
+// Prove the entire accessible interval belongs to this record without
+// forming a pointer past the end. Empty, non-nil slices can have zero
+// capacity and still keep a backing allocation alive.
+//
+//go:nosplit
+//go:noinline
+func ownershipCheckSlice(s slice, storage *ownershipSliceStorage, width uintptr) uintptr {
+	size := ownershipSliceSize(s.cap, width)
+	if uint(s.len) > uint(s.cap) {
+		ownershipFatal()
+	}
+	if storage.base == nil {
+		if storage.bytes != 0 || size != 0 || s.array != nil && s.array != unsafe.Pointer(&zerobase) {
+			ownershipFatal()
+		}
+		return 0
+	}
+	offset := uintptr(s.array) - uintptr(unsafe.Pointer(storage.base))
+	if storage.bytes == 0 || offset > storage.bytes || size > storage.bytes-offset || width == 0 || offset%width != 0 {
+		ownershipFatal()
+	}
+	return size
+}
+
 // Return a pointer-free array through the ordinary slice ABI. The
 // caller reconstructs the release size from cap and element width.
 // Growth can reserve extra pages or leave part of a trailing element.
@@ -616,25 +641,15 @@ func ownershipMakeSlice(length, capacity int, width uintptr) slice {
 //
 //go:nosplit
 func ownershipReturnSlice(s slice, storage *ownershipSliceStorage, width uintptr) slice {
-	if uint(s.len) > uint(s.cap) || width == 0 {
-		ownershipFatal()
-	}
-	if s.cap == 0 {
-		if storage.base != nil || storage.bytes != 0 || s.array != nil && s.array != unsafe.Pointer(&zerobase) {
-			ownershipFatal()
-		}
-		return s
-	}
-	size := ownershipSliceSize(s.cap, width)
-	if storage.base == nil || unsafe.Pointer(storage.base) != s.array || storage.bytes < size {
-		ownershipFatal()
-	}
-	if storage.bytes == size {
+	size := ownershipCheckSlice(s, storage, width)
+	if storage.base == nil || unsafe.Pointer(storage.base) == s.array && storage.bytes == size {
 		return s
 	}
 	out := ownershipMakeSlice(s.len, s.cap, width)
-	memmove(out.array, s.array, size)
-	ownershipFree(s.array, storage.bytes)
+	if size != 0 {
+		memmove(out.array, s.array, size)
+	}
+	ownershipFree(unsafe.Pointer(storage.base), storage.bytes)
 	return out
 }
 
@@ -696,22 +711,26 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 	// element is not part of the capacity, but is part of the release.
 	count := ownershipSliceCount(size, width)
 	const pageBytes = unsafe.Sizeof(ownershipPage{})
-	pooled := uintptr(old)-uintptr(unsafe.Pointer(&ownershipPages)) < unsafe.Sizeof(ownershipPages)
-	inSpan := pooled && storage.bytes == ownershipGrowSpan
-	oldSize := uintptr(oldCap) * width
-	if size > maxAlloc || storage.base != nil && (unsafe.Pointer(storage.base) != old ||
-		oldSize > storage.bytes || !inSpan && storage.bytes-oldSize >= width) {
+	base := unsafe.Pointer(storage.base)
+	pooled := uintptr(base)-uintptr(unsafe.Pointer(&ownershipPages)) < unsafe.Sizeof(ownershipPages)
+	if storage.base != nil {
+		ownershipCheckSlice(slice{old, newLen - num, oldCap}, storage, width)
+	}
+	if size > maxAlloc {
 		ownershipFatal()
 	}
 
-	// The span is zeroed on acquisition. Only the Go capacity has
-	// been accessible to the program, including through earlier views.
-	if inSpan && size <= ownershipGrowSpan {
+	// Only an unshifted header can grow in place. A full slice
+	// expression may have hidden initialized elements past oldCap.
+	// Clear any newly exposed portion, including spare capacity.
+	oldSize := uintptr(oldCap) * width
+	if pooled && old == base && storage.bytes == ownershipGrowSpan && size <= ownershipGrowSpan {
+		memclrNoHeapPointers(add(old, oldSize), size-oldSize)
 		return slice{old, newLen, count}
 	}
 	// Resizing is valid only for a private mapping. On failure the
 	// old mapping is still valid.
-	if !pooled && storage.bytes > pageBytes {
+	if !pooled && old == base && storage.bytes > pageBytes && storage.bytes-oldSize < width {
 		if p := ownershipResize(old, storage.bytes, size); p != nil {
 			storage.base = (*notInHeap)(p)
 			storage.bytes = size

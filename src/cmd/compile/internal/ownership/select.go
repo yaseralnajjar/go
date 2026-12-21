@@ -89,7 +89,7 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 				var payload ir.Node = ir.NewNilExpr(cc.Pos(), types.Types[types.TUNSAFEPTR])
 				word := value
 				if value != nil && fixedSlice(value.Type()) {
-					payload = c.sliceSendCall(cc.Comm.(*ir.SendStmt), value.(*ir.Name), "ownershipOfferSlice")
+					payload = c.sliceSendCall(cc.Comm.(*ir.SendStmt), sliceTransferOwner(value), "ownershipOfferSlice")
 					word = nil
 				} else if value != nil && value.Type().IsPtr() {
 					payload = typecheck.ConvNop(value, types.Types[types.TUNSAFEPTR])
@@ -149,12 +149,12 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 			return nil, nil, nil
 		}
 		if fixedSlice(channel.Type().Elem()) {
-			p, ok := comm.Value.(*ir.Name)
-			if !ok || c.frame[p] == nil || c.growing[p] == nil || c.live[p] <= 0 || !types.Identical(channel.Type().Elem(), p.Type()) {
+			p := sliceTransferOwner(comm.Value)
+			if p == nil || !c.sliceHeader(comm.Value, p) || c.frame[p] == nil || c.growing[p] == nil || c.live[p] <= 0 || !types.Identical(channel.Type().Elem(), p.Type()) {
 				reject(comm, "select send requires a live slice owner")
 				return nil, nil, nil
 			}
-			return comm, channel, p
+			return comm, channel, comm.Value
 		}
 		if channel.Type().Elem().IsPtr() {
 			// The slot is stable throughout evaluation. The normal send

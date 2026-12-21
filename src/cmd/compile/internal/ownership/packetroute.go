@@ -18,6 +18,7 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 	next := make(map[*ir.Name][]*ir.Name)
 	output := make(map[*ir.Name]bool)
 	var variable ir.NameSet
+	destination := make(map[*ir.Name]*ir.Name)
 	layouts := make(map[*ir.Name]*packetLayout)
 	var work []*ir.Name
 	for _, fn := range pkg.Funcs {
@@ -43,6 +44,23 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 			output[ch] = true
 			if kind == types.TSLICE {
 				x, ok := send.Value.(*ir.Name)
+				// A fixed packet erases the slice header. If one move
+				// projects a window, every route from that allocation
+				// must keep its header, including a forwarded input.
+				if root := sliceTransferOwner(send.Value); root != nil {
+					if first := destination[root]; first == nil {
+						destination[root] = ch
+					} else if first != ch {
+						next[first] = append(next[first], ch)
+						next[ch] = append(next[ch], first)
+					}
+					if root != x {
+						if src := packetOrigin(root); src != nil {
+							variable.Add(src)
+						}
+						variable.Add(ch)
+					}
+				}
 				if !ok || x.Curfn != fn || writes().Reassigned(x) {
 					variable.Add(ch)
 				}

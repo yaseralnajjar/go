@@ -18,7 +18,7 @@ import (
 type ownershipSliceMessage struct {
 	array            *notInHeap
 	length, capacity int
-	bytes            uintptr
+	storage          ownershipSliceStorage
 }
 
 //go:nosplit
@@ -35,9 +35,7 @@ func ownershipCheckSliceChannel(channel unsafe.Pointer, width uintptr) {
 func ownershipOpenMessage(payload *notInHeap, storage *ownershipSliceStorage) slice {
 	msg := (*ownershipSliceMessage)(unsafe.Pointer(payload))
 	s := slice{unsafe.Pointer(msg.array), msg.length, msg.capacity}
-	if msg.bytes != 0 {
-		*storage = ownershipSliceStorage{msg.array, msg.bytes}
-	}
+	*storage = msg.storage
 	ownershipFree(unsafe.Pointer(msg), unsafe.Sizeof(*msg))
 	return s
 }
@@ -50,18 +48,9 @@ func ownershipOpenMessage(payload *notInHeap, storage *ownershipSliceStorage) sl
 //go:nowritebarrierrec
 func ownershipOfferSlice(channel unsafe.Pointer, s slice, storage *ownershipSliceStorage, width uintptr) *notInHeap {
 	ownershipCheckSliceChannel(channel, width)
-	if uint(s.len) > uint(s.cap) {
-		ownershipFatal()
-	}
-	if s.cap == 0 {
-		if storage.base != nil || storage.bytes != 0 || s.array != nil && s.array != unsafe.Pointer(&zerobase) {
-			ownershipFatal()
-		}
-	} else if storage.base == nil || unsafe.Pointer(storage.base) != s.array || storage.bytes < ownershipSliceSize(s.cap, width) {
-		ownershipFatal()
-	}
+	ownershipCheckSlice(s, storage, width)
 	msg := (*ownershipSliceMessage)(ownershipAlloc(unsafe.Sizeof(ownershipSliceMessage{})))
-	*msg = ownershipSliceMessage{(*notInHeap)(s.array), s.len, s.cap, storage.bytes}
+	*msg = ownershipSliceMessage{(*notInHeap)(s.array), s.len, s.cap, *storage}
 	return (*notInHeap)(unsafe.Pointer(msg))
 }
 

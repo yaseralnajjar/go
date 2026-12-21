@@ -26,24 +26,11 @@ func channelPayload(elem *types.Type) int64 {
 
 func frameElement(t *types.Type) bool { return wordValue(t) || fixedSlice(t) }
 
-// A two-index prefix keeps the allocation base and full capacity.
-// Sending it consumes the original owner, including the unused tail.
-func sliceSendOwner(value ir.Node) *ir.Name {
-	if v, ok := value.(*ir.SliceExpr); ok {
-		if !slicePrefix(v) {
-			return nil
-		}
-		value = v.X
-	}
-	p, _ := value.(*ir.Name)
-	return p
-}
-
 // The exchange consumes the backing record before parking. The record
 // remains in the cleanup order, empty after a successful transfer.
 func (c *checker) sendSlice(n *ir.SendStmt, direct bool) ir.Node {
-	p, ok := n.Value.(*ir.Name)
-	if !direct || !ok || len(n.Init()) != 0 || !types.Identical(p.Type(), n.Chan.Type().Elem()) ||
+	p := sliceTransferOwner(n.Value)
+	if !direct || p == nil || !c.sliceHeader(n.Value, p) || len(n.Init()) != 0 || !types.Identical(p.Type(), n.Chan.Type().Elem()) ||
 		!c.resultSlices.Has(p) || c.frame[p] == nil || c.live[p] <= 0 || c.growing[p] == nil ||
 		c.retainedSlices[p] || p.Addrtaken() || p.IsClosureVar() || !slices.Contains(c.heap, p) {
 		reject(n, "slice send requires an exclusive local allocation")
@@ -71,7 +58,7 @@ func (c *checker) sliceSendCall(n *ir.SendStmt, p *ir.Name, name string) *ir.Cal
 	pos := n.Pos()
 	channel := typecheck.ConvNop(n.Chan, types.Types[types.TUNSAFEPTR])
 	fn := typecheck.LookupRuntime(name, elem, storage.Type())
-	return typecheck.Call(pos, fn, ir.Nodes{channel, p, typecheck.NodAddr(storage), ir.NewUintptr(pos, elem.Size())}, false).(*ir.CallExpr)
+	return typecheck.Call(pos, fn, ir.Nodes{channel, n.Value, typecheck.NodAddr(storage), ir.NewUintptr(pos, elem.Size())}, false).(*ir.CallExpr)
 }
 
 // Install the record and the cancellation result in the same operation.
@@ -152,7 +139,7 @@ func (a *fixedAudit) sliceMessage(call *ir.CallExpr, parent ir.Node, send bool) 
 	addr, width := call.Args[1], call.Args[2]
 	if offer {
 		reg, ok := parent.(*ir.CallExpr)
-		p, _ = call.Args[1].(*ir.Name)
+		p = a.sliceHeader(call.Args[1])
 		if !ok || !plainRuntimeCall(reg, "ownershipRegister", 5) || reg.Args[4] != call ||
 			!selectAddress(reg.Args[0], ch) || !ch.Type().ChanDir().CanSend() || !a.defined[p] || a.owners[p].def == nil {
 			return false
@@ -160,7 +147,7 @@ func (a *fixedAudit) sliceMessage(call *ir.CallExpr, parent ir.Node, send bool) 
 		addr, width = call.Args[2], call.Args[3]
 	} else if send {
 		guard, ok := parent.(*ir.IfStmt)
-		p, _ = call.Args[1].(*ir.Name)
+		p = a.sliceHeader(call.Args[1])
 		if !ok || guard.Cond != call || !frameShutdown(guard) || !ch.Type().ChanDir().CanSend() ||
 			!a.defined[p] || a.stackGrowth.Has(p) || a.owners[p].def == nil ||
 			a.statements[guard] == nil || a.statements[a.owners[p].def] == nil || a.transfers[guard] != nil {

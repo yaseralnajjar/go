@@ -186,7 +186,11 @@ func (f *capacityFlow) checkWindows(fn *ir.Func, windows map[*ir.Name]*capacityW
 		def, ok := p.Defn.(*ir.AssignStmt)
 		if !ok || !def.Def || def.X != p || p.Class != ir.PAUTO || p.Curfn != fn || p.IsClosureVar() ||
 			writes.Reassigned(p) || !g.valid || !w.prove(g.forward, entry, p, def) {
-			f.mark(p, capacityUse{observed: true})
+			// Statement checking may prove a smaller length after a
+			// header change. Require that proof for every pending use.
+			for v := range w.reads {
+				f.pending = append(f.pending, v)
+			}
 		}
 	}
 }

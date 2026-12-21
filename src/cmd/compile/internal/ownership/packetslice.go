@@ -72,7 +72,7 @@ func (views packetViews) workerBuffers(pkg *ir.Package) {
 		var sent ir.NameSet
 		ir.VisitList(fn.Body, func(n ir.Node) {
 			if send, ok := n.(*ir.SendStmt); ok && fixedSlice(send.Value.Type()) {
-				if p := sliceSendOwner(send.Value); p != nil {
+				if p := sliceTransferOwner(send.Value); p != nil {
 					sent.Add(p)
 				}
 			}

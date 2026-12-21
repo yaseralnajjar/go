@@ -164,15 +164,29 @@ type countBinding struct {
 	alwaysNonnegative bool
 }
 
+// When both endpoints are the same local count, a full slice
+// has exactly the bounds obligations of the two-index slice.
+// Each proof below must also establish the reaching definition.
+func countWindowShape(s *ir.SliceExpr) bool {
+	if len(s.Init()) != 0 {
+		return false
+	}
+	if s.Op() == ir.OSLICE3 {
+		high, ok := s.High.(*ir.Name)
+		return ok && high == s.Max
+	}
+	return (s.Op() == ir.OSLICE || s.Op() == ir.OSLICESTR) && s.Max == nil
+}
+
 func windowCount(fn *ir.Func, s *ir.SliceExpr) (countBinding, bool) {
 	var b countBinding
-	if s.Op() != ir.OSLICE || s.Max != nil || len(s.Init()) != 0 {
+	if !countWindowShape(s) || s.Op() == ir.OSLICESTR {
 		return b, false
 	}
 	end := s.High
 	if end == nil {
 		end = s.Low
-	} else if s.Low != nil && !integerLiteral(s.Low, 0) {
+	} else if s.Low != nil && !integerLiteral(s.Low, 0) && !integerLiteral(s.Low, 1) {
 		return b, false
 	}
 	b, ok := boundCountResult(fn, end)
@@ -298,6 +312,16 @@ func countWindows(fn *ir.Func) map[*ir.SliceExpr]bool {
 	for s, b := range windows {
 		at := events[s]
 		if at != nil && !r.blocked[b.buf] && r.flow.preservesLength(r.entry, at, b.def, b.buf, nil) && b.inBounds(r.flow, r.entry, at) {
+			// Strict positivity is independent of the cached nonnegative
+			// count proof. A successful empty read can still return zero.
+			if s.High != nil && s.Low != nil && integerLiteral(s.Low, 1) && !r.flow.checkGuard(r.entry, at, b.n, false, func(test *ir.BinaryExpr, yes bool) bool {
+				// Nonnegativity is already known on all paths.
+				x, op, k := limitOperands(test)
+				return x == b.n && k == 0 && (yes && op == ir.ONE || !yes && op == ir.OEQ) ||
+					countLowerBound(test, yes, b.n, true)
+			}) {
+				continue
+			}
 			valid[s] = true
 		}
 	}

@@ -120,7 +120,8 @@ func Capacity(p []byte) []byte {
 		{"through call", "", "v:=leaf.Generate(4);w:=leaf.Capacity(v);println(len(w))"},
 		{"observe producer", "func bad()[]byte{a:=make([]byte,0);a=append(a,1);println(cap(a));return a}", ""},
 		{"borrowed branch", "func bad(x []byte)[]byte{a:=make([]byte,0);if len(x)==0{return x};return a}", ""},
-		{"interior", "func bad()[]byte{a:=make([]byte,5);b:=a[1:];return b}", ""},
+		{"stale interior", "func bad()[]byte{a:=make([]byte,5);b:=a[1:];a=append(a,1);return b}", ""},
+		{"spare interior", "func bad()[]byte{a:=make([]byte,5,8);return a[1:7]}", ""},
 		{"replace", "func bad(x []byte)[]byte{a:=make([]byte,1);a=x;return a}", ""},
 		{"escape", "var sink []byte", "v:=leaf.Generate(4);sink=v"},
 	} {

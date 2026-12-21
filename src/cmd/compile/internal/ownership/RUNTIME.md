@@ -898,15 +898,15 @@ A [select](sliceselect_linux_amd64_test.go) can send a named owner or
 a fresh value and receive into a new local, with an optional status. The same owner may
 appear in several cases. Only the winning send consumes it. A default
 case never parks. If a blocking select must wait, each slice send
-borrows its array through a separate 32-byte descriptor. A match moves
+borrows its array through a separate 40-byte descriptor. A match moves
 the winning descriptor to the receiver. On resumption or cancellation
 the scheduler frees the losing descriptors. The sender retains their
 arrays unless another case transferred the same owner.
 
 The [runtime](../../../../runtime/ownership_slicemsg_linux_amd64.go) moves
-the array without copying its elements. Each send allocates a 32-byte
-descriptor on linux/amd64. It holds the original base, length, capacity
-and allocation size, including any spare space reserved during growth.
+the array without copying its elements. Each send allocates a 40-byte
+descriptor on linux/amd64. It carries the visible header and the original
+allocation base and size, including any private growth reserve.
 A nil slice has a descriptor too. A closed, empty channel has none.
 The fixed-layout packet path avoids this extra allocation when every
 sender agrees on both dimensions. A mismatch or a reassigned header
@@ -931,8 +931,17 @@ The [number command](testdata/number/main.go) sends `chunks <- b[:n]`
 after a successful read. The compiler checks that the count belongs to
 this buffer on every incoming path. The prefix keeps the base and full
 capacity, so sending it transfers the whole allocation. An intervening
-truncation invalidates the count proof. Interior pointers and full slice
-expressions that change the capacity are unsupported for this transfer.
+truncation invalidates the count proof. The same count can supply
+both bounds in `b[:n:n]`.
+
+For a [slice window](sliceprojection.go) such as `b[1:4:4]`, each
+operand saves its own header before the select probes readiness.
+The winner consumes the whole allocation. A lost offer leaves the
+original header untouched. On receipt, growth uses the visible
+elements and releases the original base. Forwarding, cancellation
+and queue destruction preserve that distinction. The [tests](sliceprojection_linux_amd64_test.go)
+also cover a zero-capacity window and an overlapping append.
+Rebuild checked archives made before v167.
 
 A sender can choose between channels in different arms of an `if` or
 `switch`. [Liveness analysis](flow.go) follows each use back to its

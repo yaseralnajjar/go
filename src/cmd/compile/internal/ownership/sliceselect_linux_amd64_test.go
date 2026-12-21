@@ -29,6 +29,10 @@ func TestSliceSelect(t *testing.T) {
 		{"first", values + send, `p:=<-a;n:=<-ack;println(len(p),n)`, "8000 9000\n", 2},
 		{"last", values + send, `q:=<-b;n:=<-ack;println(len(q),n)`, "9000 8000\n", 2},
 		{"both", values + send, `n:=0;select{case p:=<-a:n=len(p);case q,ok:=<-b:if ok{n=len(q)}};other:=<-ack;println(n+other)`, "17000\n", 2},
+		{"different windows", values + `select{case a<-x[2:5:6]:case b<-x[60:] :};ack<-len(y)`, `p:=<-a;n:=<-ack;println(len(p),n)`, "3 9000\n", 2},
+		{"losing window", values + `select{case a<-x[2:5]:case b<-y[60:]:ack<-len(x)}`, `p:=<-b;n:=<-ack;println(len(p),n)`, "8940 8000\n", 2},
+		{"whole and part", `x:=make([]byte,8193);select{case a<-x:case b<-x[1:]:}`, `p:=<-a;println(len(p))`, "8193\n", 2},
+		{"withdraw windows", values + `select{case a<-x[:100]:case b<-y[200:]:}`, `println("done")`, "done\n", 2},
 		{"highest bit", values + "select{" + strings.Repeat("case a<-x:", 63) + "case b<-x:};ack<-len(y)", `p:=<-b;n:=<-ack;println(len(p),n)`, "8000 9000\n", 64},
 		{"all withdrawn", values + "select{" + strings.Repeat("case a<-x:case b<-y:", 32) + "}", `println("done")`, "done\n", 64},
 		{"duplicate", values + `select{case a<-x:ack<-len(y);case a<-y:ack<-len(x)}`, `p:=<-a;n:=<-ack;println(len(p)+n)`, "17000\n", 2},
@@ -66,7 +70,7 @@ func main(){
 			checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
 				count := 0
 				stats, err := readLedger(pipe, tc.want, func(g generation, _ uint64) {
-					if g.size == 32 {
+					if g.size == 40 {
 						count++
 					}
 				})
@@ -195,7 +199,7 @@ func TestSliceOperandReject(t *testing.T) {
 	for _, tc := range []struct{ name, worker, main string }{
 		{"borrowed result", "p:=make([]byte,9000);a<-view(p)", "println(len(<-a))"},
 		{"losing view", "p:=make([]byte,9000);select{case a<-view(p):case a<-make([]byte,32):}", "println(len(<-a))"},
-		{"interior", "p:=make([]byte,9000);a<-p[1:]", "println(len(<-a))"},
+		{"moved interior", "p:=make([]byte,9000);a<-p[1:];println(len(p))", "println(len(<-a))"},
 		{"capacity", "a<-data(1000)", "println(cap(<-a))"},
 		{"through call", "a<-data(1000)", "println(storage(<-a))"},
 	} {

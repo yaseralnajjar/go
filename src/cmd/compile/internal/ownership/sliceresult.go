@@ -165,6 +165,10 @@ func bindReturnedSlices(fn *ir.Func) {
 			return nil
 		}
 		switch x := v.(type) {
+		case *ir.SliceExpr:
+			if sliceProjection(x) == nil {
+				return nil
+			}
 		case *ir.MakeExpr:
 			if !frameMake(x, true) {
 				return nil
@@ -201,8 +205,8 @@ func ownedSliceCandidate(fn *ir.Func, handlers recoverySites) bool {
 			if nilSlice(n.Results[0]) {
 				return false // no owner crosses this edge
 			}
-			p, ok := n.Results[0].(*ir.Name)
-			if !ok || p.Curfn != fn || p.Class != ir.PAUTO || p.Addrtaken() || p.IsClosureVar() {
+			p := sliceTransferOwner(n.Results[0])
+			if p == nil || p.Curfn != fn || p.Class != ir.PAUTO || p.Addrtaken() || p.IsClosureVar() {
 				return true
 			}
 			if zeroSliceLocal(p) {
@@ -235,14 +239,14 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 		switch v := n.(type) {
 		case *ir.ReturnStmt:
 			if returnsOwnedSlice(fn) && len(v.Results) > 0 {
-				p, _ = v.Results[0].(*ir.Name)
+				p = sliceTransferOwner(v.Results[0])
 				if p != nil {
 					transferred.Add(p)
 				}
 			}
 		case *ir.SendStmt:
 			if fixedSlice(v.Value.Type()) {
-				p, _ = v.Value.(*ir.Name)
+				p = sliceTransferOwner(v.Value)
 				if p != nil {
 					transferred.Add(p)
 				}
@@ -269,9 +273,9 @@ func (c *checker) transferSlice(ret *ir.ReturnStmt) ir.Node {
 		reject(ret, "slice transfer requires a direct return")
 		return ret
 	}
-	p, ok := ret.Results[0].(*ir.Name)
+	p := sliceTransferOwner(ret.Results[0])
 	record := c.growing[p]
-	if !nilSlice(ret.Results[0]) && (!ok || !c.resultSlices.Has(p) || c.frame[p] == nil || c.live[p] <= 0 ||
+	if !nilSlice(ret.Results[0]) && (p == nil || !c.sliceHeader(ret.Results[0], p) || !c.resultSlices.Has(p) || c.frame[p] == nil || c.live[p] <= 0 ||
 		record == nil || !slices.Contains(c.heap, p) || c.retainedSlices[p] || c.pinned[p] && ir.Reassigned(p)) {
 		reject(ret, "cannot return a slice borrow or an unverified backing array")
 		return ret
@@ -291,7 +295,7 @@ func (c *checker) transferSlice(ret *ir.ReturnStmt) ir.Node {
 	if p != nil {
 		elem := p.Type().Elem()
 		fn := typecheck.LookupRuntime("ownershipReturnSlice", elem, record.Type(), elem)
-		ret.Results[0] = typecheck.Call(pos, fn, ir.Nodes{p, typecheck.NodAddr(record), ir.NewUintptr(pos, elem.Size())}, false)
+		ret.Results[0] = typecheck.Call(pos, fn, ir.Nodes{ret.Results[0], typecheck.NodAddr(record), ir.NewUintptr(pos, elem.Size())}, false)
 		exit = frameExit(p)
 	}
 	// Every operand has been evaluated. The owner is still live while
@@ -312,8 +316,7 @@ func sliceTransfer(ret *ir.ReturnStmt) (*ir.Name, *ir.CallExpr) {
 	if !ok || !plainRuntimeCall(call, "ownershipReturnSlice", 3) {
 		return nil, nil
 	}
-	p, _ := call.Args[0].(*ir.Name)
-	return p, call
+	return sliceTransferOwner(call.Args[0]), call
 }
 
 // Reconstruct the transfer from the final IR. The result must use
@@ -341,7 +344,7 @@ func (a *fixedAudit) returnedSlice(ret *ir.ReturnStmt) (*ir.Name, bool) {
 		return nil, types.Identical(ret.Results[0].Type(), a.viewCaller.Type().Result(0).Type)
 	}
 	p, call := sliceTransfer(ret)
-	if p == nil || a.stackGrowth.Has(p) || a.owners[p].def == nil || a.storage[p] == nil || !types.Identical(p.Type(), call.Type()) ||
+	if p == nil || a.sliceHeader(call.Args[0]) != p || a.stackGrowth.Has(p) || a.owners[p].def == nil || a.storage[p] == nil || !types.Identical(p.Type(), call.Type()) ||
 		!types.Identical(p.Type(), a.viewCaller.Type().Result(0).Type) {
 		return nil, false
 	}

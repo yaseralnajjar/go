@@ -125,7 +125,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			if borrowRuntimeCall(as) == "ownershipSendSlice" {
 				call := as.(*ir.CallExpr)
 				if len(call.Args) == 4 {
-					if p, ok := call.Args[1].(*ir.Name); ok {
+					if p := sliceTransferOwner(call.Args[1]); p != nil {
 						transferred.Add(p)
 					}
 				}

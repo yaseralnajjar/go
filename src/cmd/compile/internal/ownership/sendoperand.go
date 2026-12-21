@@ -60,12 +60,14 @@ func freshSend(fn *ir.Func, send *ir.SendStmt) bool {
 	if !fixedSlice(v.Type()) {
 		return freshPayload(fn, v)
 	}
-	// A received message, independent allocation or checked factory
-	// result can acquire its own storage record. A view cannot.
+	// Stage a projected header at its evaluation point as well.
+	// The transfer still names the original allocation record.
 	if !frameScheduler(fn) || len(v.Init()) != 0 {
 		return false
 	}
 	switch x := v.(type) {
+	case *ir.SliceExpr:
+		return sliceProjection(x) != nil
 	case *ir.MakeExpr:
 		return frameMake(x, true)
 	case *ir.UnaryExpr:

@@ -53,7 +53,7 @@ func main(){
 	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
 		var messages int
 		stats, err := readLedger(pipe, "ok\n", func(g generation, _ uint64) {
-			if g.size == 32 {
+			if g.size == 40 {
 				messages++
 			}
 		})
@@ -142,7 +142,7 @@ func main(){
 		if err != nil {
 			return err
 		}
-		if drops[32] != 3 || drops[8193] != 1 || drops[8194] != 1 || drops[8195] != 1 {
+		if drops[40] != 3 || drops[8193] != 1 || drops[8194] != 1 || drops[8195] != 1 {
 			return fmt.Errorf("shutdown releases: %v", drops)
 		}
 		return nil
@@ -154,7 +154,11 @@ func TestSliceMessageReject(t *testing.T) {
 		{"use after send", "c<-b;println(len(b))"},
 		{"repeat", "c<-b;c<-b"},
 		{"retained view", "v:=b[:];c<-b;println(len(v))"},
-		{"send borrowed view", "v:=b[:];c<-v"},
+		{"reuse projection", "v:=b[:];c<-v;c<-v"},
+		{"old generation", "v:=b[:];b=append(b,4);c<-v"},
+		{"replaced projection", "v:=b[:];v=nil;c<-v"},
+		{"owner after projection", "v:=b[:];c<-v;println(len(b))"},
+		{"other projection", "w:=b[:];v:=b[:];c<-v;println(len(w))"},
 		{"deferred read", "defer show(b);c<-b"},
 		{"active iteration", "for range b{c<-b}"},
 		{"unmatched branch", "if n>0{c<-b};println(len(b))"},
@@ -421,7 +425,7 @@ func TestNumber(t *testing.T) {
 }
 
 func TestSliceMessagePrefix(t *testing.T) {
-	for _, send := range []string{"out<-b[:n]", "b=b[:n];out<-b"} {
+	for _, send := range []string{"out<-b[:n]", "out<-b[:n:n]", "b=b[:n];out<-b"} {
 		dir := setup(t)
 		write(t, dir, "main.go", `package main
 import "syscall"
@@ -465,8 +469,9 @@ func TestSliceMessagePrefixReject(t *testing.T) {
 		{"stale", "b=b[:0];out<-b[:n]"},
 		{"stale branch", "if n>1{b=b[:0]};out<-b[:n]"},
 		{"different header", "c:=make([]byte,1);out<-c[:n]"},
-		{"offset", "out<-b[1:n]"},
-		{"full slice", "out<-b[:n:n]"},
+		{"offset past count", "out<-b[2:n]"},
+		{"wrong limit", "out<-b[:n:n+1]"},
+		{"stale limit", "b=b[:0];out<-b[:n:n]"},
 		{"later use", "out<-b[:n];println(len(b))"},
 		{"live alias", "a:=b[:];out<-b[:n];println(len(a))"},
 		{"unchecked count", "n++;out<-b[:n]"},
@@ -577,6 +582,54 @@ func main(){
 				}
 				return err
 			})
+		})
+	}
+}
+
+// A successful read can still return zero. Only a second proof that
+// n is nonzero permits a consumer to strip the leading tag byte.
+func TestCountedProjection(t *testing.T) {
+	for _, tc := range []struct{ name, guard string }{
+		{"successful", "err!=nil"},
+		{"nonzero", "err!=nil||n==0"},
+		{"positive", "err!=nil||n<=0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "syscall"
+func read(c chan<- []byte){
+ defer close(c)
+ b:=make([]byte,4096)
+ n,err:=syscall.Read(syscall.Stdin,b)
+ if `+tc.guard+`{return}
+ c<-b[1:n:n]
+}
+func main(){
+ c:=make(chan []byte)
+ go read(c)
+ for p:=range c{
+  if p==nil{return}
+  println(len(p))
+  for _,b:=range p{println(b)}
+ }
+}`)
+			if tc.name == "successful" {
+				rejectProfiles(t, dir)
+				return
+			}
+			for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				for input, want := range map[string]string{"": "", "A": "0\n", "B\x00\xff": "2\n0\n255\n"} {
+					cmd := testenv.Command(t, filepath.Join(dir, "app"))
+					cmd.Stdin = strings.NewReader(input)
+					if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+						t.Fatalf("%v input %q: %v %q, want %q", flags, input, err, out, want)
+					}
+				}
+			}
 		})
 	}
 }

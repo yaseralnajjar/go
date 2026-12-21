@@ -27,14 +27,14 @@ func SourcePragmas(fn *ir.Func) ir.PragmaFlag {
 // This proof concerns observable capacity, independently of which loans
 // the lifetime analysis can establish.
 type capacityFlow struct {
-	prefixes []*ir.SliceExpr
-	lengths  lengthWindows
-	private  []*ir.Name
-	results  map[*ir.CallExpr][]*ir.Name
-	calls    []capacityCall
-	sources  map[*ir.Name][]*ir.Name
-	uses     map[*ir.Name]capacityUse
-	work     []*ir.Name
+	pending []*ir.SliceExpr
+	lengths lengthWindows
+	private []*ir.Name
+	results map[*ir.CallExpr][]*ir.Name
+	calls   []capacityCall
+	sources map[*ir.Name][]*ir.Name
+	uses    map[*ir.Name]capacityUse
+	work    []*ir.Name
 }
 
 // Record the original operands before lowering replaces declarations
@@ -48,7 +48,7 @@ type capacityCall struct {
 }
 
 func (f *capacityFlow) resolve() {
-	for _, v := range f.prefixes {
+	for _, v := range f.pending {
 		if !f.lengths.withinLength(v) {
 			f.mark(capacitySource(v.X), capacityUse{observed: true})
 		}
@@ -170,7 +170,7 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 	var saved map[*ir.AssignStmt]bool
 	prefix := make(map[*ir.SliceExpr]bool)
 	shortens := make(map[*ir.Name]bool)
-	var flow capacityFlow
+	flow := capacityFlow{lengths: lengths}
 	windows := make(map[*ir.Name]*capacityWindows)
 	// Even without cap, a write after append can reveal whether
 	// the old and new headers still refer to the same array.
@@ -214,8 +214,7 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 					// bounds check, before accepting the shortened header.
 					prefix[v] = true
 					shortens[p] = true
-					flow.prefixes = append(flow.prefixes, v)
-					flow.lengths = lengths
+					flow.pending = append(flow.pending, v)
 				}
 			}
 		case *ir.ClosureExpr:
@@ -236,6 +235,10 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 				return
 			}
 			if p, ok := x.X.(*ir.Name); ok && privateCap[p] {
+				if x.Op() == ir.OSLICE3 && sliceProjection(x) == p {
+					flow.pending = append(flow.pending, x)
+					return
+				}
 				if windows[p] == nil {
 					windows[p] = new(capacityWindows)
 				}
@@ -292,7 +295,7 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 				flow.private = append(flow.private, p)
 			}
 		}
-		if len(flow.calls) != 0 || len(flow.prefixes) != 0 {
+		if len(flow.calls) != 0 || len(flow.pending) != 0 {
 			return &flow
 		}
 	}
