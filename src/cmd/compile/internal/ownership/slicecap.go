@@ -274,14 +274,15 @@ func entryFrame(fn *ir.Func) bool {
 	return true
 }
 
-// A single bit suffices when every slice in a scalar or fresh-string call is
-// read-only and no argument can transmit a slice header to the caller.
-// Any one unverified argument leaves the whole call conservative.
+// One bit covers every slice argument. An unverified argument leaves
+// the whole call conservative. Checked error results cannot transmit a
+// slice header and may also describe readers that fill a caller buffer.
 func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	sig := fn.Type()
 	scalarCall := fact.Result == 0 && scalarResults(sig)
 	stringCall := fact.Result == freshResult && freshStringType(sig)
-	if !scalarCall && !stringCall || requiresContract(fact) || fact.Unwinds || fact.Frozen || fact.ErrorResult || fact.AppendWriter ||
+	errorCall := fact.ErrorResult && fact.Result == 0 && (errorSignature(sig) || checkedErrorSignature(sig))
+	if !scalarCall && !stringCall && !errorCall || requiresContract(fact) || fact.Unwinds || fact.Frozen || fact.AppendWriter ||
 		sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() {
 		return false
 	}
@@ -290,7 +291,7 @@ func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 		if scalar(f.Type) || f.Type.IsString() {
 			continue
 		}
-		if !view(f.Type) && !stringList(f.Type) || !borrowFormal(f) || !readsParam(fact.ReadOnly, i) {
+		if !view(f.Type) && !stringList(f.Type) || !borrowFormal(f) || !errorCall && !readsParam(fact.ReadOnly, i) {
 			return false
 		}
 		found = true
@@ -340,7 +341,7 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 		// A certified endian decoder reads exactly the specified bytes.
 		return true
 	}
-	if len(fn.Body) == 0 {
+	if len(fn.Body) == 0 || descriptorOperation(fn) {
 		return typecheck.Target.OwnershipSummaries[fn].ElementsOnly && fn.Type().RecvParams()[i].Type.IsSlice()
 	}
 	p, ok := fn.Type().RecvParams()[i].Nname.(*ir.Name)

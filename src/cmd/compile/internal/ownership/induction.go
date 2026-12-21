@@ -10,9 +10,9 @@ import (
 	"slices"
 )
 
-// BoundedLoop rechecks the progress proof for a function reachable
-// from a worker. The linker separately checks all callees and loops.
-func BoundedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
+// LoopProgress checks each loop before walk. A goroutine must finish
+// or yield in finite time. The linker checks all reachable callees.
+func LoopProgress(fn *ir.Func, loop *ir.ForStmt) bool {
 	c := checker{fn: fn}
 	c.loopIndices(loop)
 	if len(c.indices) != 0 || c.scanCounter(loop) != nil || boundedAdvance(fn, loop) || countedLoop(fn, loop) || boundedTruncation(fn, loop) {
@@ -23,7 +23,7 @@ func BoundedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 		return true
 	}
 	lo, _, _ = c.parameterBisection(loop)
-	return lo != nil || boundedReadLoop(fn, loop) || c.forwardProgress(loop)
+	return lo != nil || boundedReadLoop(fn, loop) || c.forwardProgress(loop) || scheduledLoop(loop)
 }
 
 // Every backedge must consume a nonempty prefix of the same

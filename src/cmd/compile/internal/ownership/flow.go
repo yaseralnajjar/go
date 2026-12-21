@@ -201,6 +201,22 @@ func (g *flowGraph) record(p *flowPoint, n ir.Node) {
 	g.point = nil
 }
 
+// Every assignment input and return value runs before the statement completes.
+// In particular the first result of a multiple-result call carries
+// the call in its initializer. Only the immediate operand qualifies:
+// a short-circuit expression can skip its own descendants.
+func eagerInput(stmt, operand ir.Node) bool {
+	switch as := stmt.(type) {
+	case *ir.AssignStmt:
+		return as.Y == operand
+	case *ir.AssignListStmt:
+		return slices.Contains(as.Rhs, operand)
+	case *ir.ReturnStmt:
+		return slices.Contains(as.Results, operand)
+	}
+	return false
+}
+
 func (g *flowGraph) recordNode(n ir.Node) bool {
 	p := g.point
 	parent, grand := g.walk.parent, g.walk.grand
@@ -218,7 +234,8 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 			if f.initializers == nil {
 				f.initializers = make(map[*flowPoint][]flowInit)
 			}
-			f.initializers[p] = append(f.initializers[p], flowInit{init, n != f.stmt[p]})
+			optional := n != f.stmt[p] && (parent != f.stmt[p] || !eagerInput(parent, n))
+			f.initializers[p] = append(f.initializers[p], flowInit{init, optional})
 		}
 	}
 	if x, ok := n.(*ir.Name); ok {

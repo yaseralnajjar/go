@@ -50,6 +50,12 @@ A write to a closed pipe reports EPIPE on all descriptors, including stdout. The
 
 In a worker executable, main yields before entering the kernel. The scheduler finishes helper batches and runs workers until its queue is empty. Worker code has a separate bounded-execution check. A worker waiting for a channel operation cannot make independent progress at this point. Main can proceed even if every other goroutine is waiting. Its buffer stays in its own frame throughout. The [linker](../../../link/internal/ld/ownershipfile.go) checks the sequence of calls to the scheduler, kernel and result validator. It rejects worker access through the entire linked call graph. On a direct entry there is no scheduler to activate the wait.
 
+A loop in main can process an input of unknown size when every path back to its header reaches the scheduler. The [progress check](progress.go) follows the final control-flow graph through branches, continues and the loop post. A descriptor call qualifies even on error. A channel operation may finish immediately, so it cannot establish this guarantee. The linker still checks every reachable callee and the runtime path from each descriptor operation to the scheduler.
+
+Checked error-returning functions export two independent facts. The first says every normal return passes a scheduling point in a worker executable. The second says no slice argument exposes spare capacity. A reader can modify visible elements while preserving this second property. Neither fact implies termination, a full read or a full write. Old checked archives must be rebuilt for ownership object version 146.
+
+The [streamwc command](testdata/streamwc/main.go) reads standard input in blocks and sends ownership to a counting goroutine. It counts lines, words and bytes using the six ASCII whitespace bytes as separators. From this directory, run `go build -ownership -o /tmp/streamwc ./testdata/streamwc` with the fork toolchain. Compare its output with `LC_ALL=C POSIXLY_CORRECT=1 wc -lwc` on the same input.
+
 [Integration tests](fileio_linux_amd64_test.go) delay input until a worker has printed a readiness message, account for 65 live messages on cancellation and check release of the original copy buffer at EOF and at read and write failures. The tests also remove, replace and duplicate individual runtime calls to check the linker diagnostics.
 
 ## Lifetimes and code generation

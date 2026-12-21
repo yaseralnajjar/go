@@ -216,6 +216,7 @@ type OwnershipSummary struct {
 	Unwinds                       bool   // propagates failure, via nil for a fresh pointer
 	ElementsOnly                  bool   // slice inputs expose only elements and length
 	AppendWriter                  bool   // writes the suffix into caller scratch and returns its length
+	Schedules                     bool   // every normal return passes through the scheduler in a worker executable
 	ErrorResult                   bool   // static error text and identity tag
 	CountAllLengths               bool   // first result in [0,len(p)] even for empty strings or slices
 	BoundedRead                   bool   // first result in [0,len(p)] for a nonempty slice argument

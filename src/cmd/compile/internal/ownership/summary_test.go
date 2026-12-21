@@ -148,6 +148,37 @@ func TestFixedSliceSummaryResultType(t *testing.T) {
 	}
 }
 
+func TestErrorEffectsSummary(t *testing.T) {
+	for i := range 256 {
+		flags := byte(i)
+		wire := trailer(1, staticErrorResult, []byte{flags, 0})
+		fact, err := readSummary(strings.NewReader(wire), 1)
+		if i > 3 {
+			if err == nil || fact != nil {
+				t.Fatalf("accepted unknown effects %#x", flags)
+			}
+			continue
+		}
+		if err != nil || fact == nil || !fact.ErrorResult || fact.ElementsOnly != (flags&1 != 0) ||
+			fact.Schedules != (flags&2 != 0) || readsParam(fact.ReadOnly, 0) {
+			t.Fatalf("effects %#x: got %+v, %v", flags, fact, err)
+		}
+	}
+	for _, tc := range []struct {
+		arity int
+		data  []byte
+	}{
+		{1, nil},
+		{1, []byte{errorSchedules}},
+		{0, []byte{errorElements}},
+	} {
+		wire := trailer(tc.arity, staticErrorResult, tc.data)
+		if fact, err := readSummary(strings.NewReader(wire), tc.arity); err == nil || fact != nil {
+			t.Fatalf("accepted invalid effects %x", wire)
+		}
+	}
+}
+
 func FuzzReadSummary(f *testing.F) {
 	initReleaseTestTypes()
 	f.Add(uint16(1), trailer(1, 0, []byte{1}))
@@ -167,7 +198,9 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, comparisonResult, []byte{0}))
 	f.Add(uint16(0), summaryMagic)
-	f.Add(uint16(1), trailer(1, staticErrorResult, []byte{0}))
+	for flags := byte(0); flags <= errorElements|errorSchedules; flags++ {
+		f.Add(uint16(1), trailer(1, staticErrorResult, []byte{flags, 0}))
+	}
 	f.Add(uint16(0), trailer(0, fallibleValuesResult, nil))
 	f.Add(uint16(1), trailer(1, fallibleOwnerResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, productStringResult, []byte{1, 0, 0}))
@@ -218,6 +251,7 @@ func FuzzReadSummary(f *testing.F) {
 		}
 		if fact.ErrorResult {
 			tag = staticErrorResult
+			tail = append([]byte{errorEffects(*fact)}, tail...)
 		} else if fact.Unwinds && fact.Result == 0 {
 			tag = fallibleValuesResult
 		} else if fact.Unwinds {
@@ -234,7 +268,7 @@ func FuzzReadSummary(f *testing.F) {
 				tail = append(appendRange(nil, fact.IntRange), tail...)
 			}
 		}
-		if fact.ElementsOnly {
+		if fact.ElementsOnly && !fact.ErrorResult {
 			tag = elementsResult
 			if fact.Result == freshResult {
 				tag = elementsStringResult

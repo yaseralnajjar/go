@@ -117,6 +117,7 @@ func validFreshResult(sig *types.Type, readOnly []byte) bool {
 
 func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
 	capacities := make(capacityProofs)
+	progress := make(scheduleProofs)
 	fields := fieldResults(pkg, checked)
 	for _, fn := range checked {
 		fact := pkg.OwnershipSummaries[fn]
@@ -171,6 +172,9 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 					fact.ReadOnly[i/8] |= 1 << uint(i%8)
 				}
 			}
+		}
+		if fact.ErrorResult && concreteBody(fn) {
+			fact.Schedules = progress.schedules(fn)
 		}
 		if sliceReceiverOnly(fn) {
 			fact.ElementsOnly = capacities.elementsOnly(fn, 0)
@@ -262,7 +266,11 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		if fact.Result != 0 || fact.Unwinds || fact.MinLength != 0 || !checkedErrorSignature(fn.Type()) {
 			base.FatalfAt(fn.Pos(), "invalid checked error signature for %v", fn)
 		}
+		if fact.ElementsOnly && !validElementsSignature(fn, fact) {
+			base.FatalfAt(fn.Pos(), "invalid slice capacity summary for %v", fn)
+		}
 		data = binary.AppendUvarint(data, staticErrorResult)
+		data = append(data, errorEffects(fact))
 	} else if fact.SliceField != 0 {
 		if fact.Result != fixedSliceResult || fact.Unwinds || !types.IsExported(fn.Sym().Name) {
 			base.ErrorfAt(fn.Pos(), 0, "ownership: cannot export split record factory %v", fn.Sym())
@@ -481,6 +489,24 @@ func summaryUint(r *strings.Reader) (uint64, bool) {
 	return v, err == nil && binary.PutUvarint(buf[:], v) == before-r.Len()
 }
 
+// Error results describe independent properties of the call. Neither
+// one implies that the argument is read-only or that the stream ends.
+const (
+	errorElements byte = 1 << iota
+	errorSchedules
+)
+
+func errorEffects(fact ir.OwnershipSummary) byte {
+	var flags byte
+	if fact.ElementsOnly {
+		flags |= errorElements
+	}
+	if fact.Schedules {
+		flags |= errorSchedules
+	}
+	return flags
+}
+
 func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	var magic [len(summaryMagic)]byte
 	if _, err := io.ReadFull(r, magic[:]); err != nil || string(magic[:]) != summaryMagic {
@@ -510,8 +536,14 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		fact.FieldOffset = offset
 	}
 	if result == staticErrorResult {
+		flags, err := r.ReadByte()
+		if err != nil || flags&^(errorElements|errorSchedules) != 0 || arity == 0 && flags&errorElements != 0 {
+			return nil, errors.New("invalid error result effects")
+		}
 		fact.Result = 0
 		fact.ErrorResult = true
+		fact.ElementsOnly = flags&errorElements != 0
+		fact.Schedules = flags&errorSchedules != 0
 	}
 	if result == fallibleValuesResult {
 		fact.Result = 0

@@ -191,8 +191,9 @@ func installFileOperation(pkg *ir.Package, fn *ir.Func, e *effects, table string
 			e.pass(args[1].(*ir.Name), nil)
 		}
 		// The result uses the same text and identity pair as other checked
-		// errors. No result can retain the caller's buffer.
-		saveSummary(pkg, fn, ir.OwnershipSummary{ErrorResult: true})
+		// errors. The runtime parks main before entering the kernel
+		// and passes only the base and length of the borrowed buffer.
+		saveSummary(pkg, fn, ir.OwnershipSummary{ErrorResult: true, ElementsOnly: true, Schedules: true})
 		replaceResults(fn, 1, types.TSTRING, types.TSTRING)
 	default:
 		reject(fn, "unknown file operation")

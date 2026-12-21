@@ -128,9 +128,9 @@ func prepareFunc(fn *ir.Func) {
 			switch n.Op() {
 			case ir.OFOR, ir.OGOTO:
 				// A drain consumes one message or exits on each iteration.
-				// Recheck unit-stride scans and shrinking search intervals
-				// on the final IR before walk.
-				if loop, ok := n.(*ir.ForStmt); ok && (typecheck.Target.OwnershipDrains[loop] || ownership.BoundedLoop(fn, loop)) {
+				// Recheck termination or a guaranteed scheduling point
+				// on every other loop before walk.
+				if loop, ok := n.(*ir.ForStmt); ok && (typecheck.Target.OwnershipDrains[loop] || ownership.LoopProgress(fn, loop)) {
 					break
 				}
 				fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagUnbounded
