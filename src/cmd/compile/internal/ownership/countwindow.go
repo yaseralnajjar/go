@@ -187,12 +187,12 @@ func boundCountResult(fn *ir.Func, end ir.Node) (countBinding, bool) {
 		if !ok {
 			return b, false
 		}
-		buf := lengthArgument(call, typecheck.Target)
+		buf, fact := lengthArgument(call, typecheck.Target, 0)
 		if buf == nil || !buf.Type().IsSlice() || buf.Curfn != fn || buf.IsClosureVar() || buf.Addrtaken() ||
 			buf.Class != ir.PPARAM && buf.Class != ir.PAUTO || ir.Reassigned(buf) {
 			return b, false
 		}
-		return countBinding{def: as, n: n, buf: buf}, true
+		return countBinding{def: as, n: n, buf: buf, alwaysNonnegative: fact.Nonnegative}, true
 	}
 	as, ok := n.Defn.(*ir.AssignListStmt)
 	if !ok || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 3 || len(as.Rhs) != 3 || as.Lhs[0] != n || !stableCountLocal(fn, n) {

@@ -15,6 +15,7 @@ type sliceLengths struct {
 	cuts     map[*flowPoint]ir.Node
 	advances map[*flowPoint]int64
 	reads    map[*flowPoint]int64
+	after    map[*flowPoint]int64 // minimum established on normal completion
 }
 
 func (proof sliceLengths) minimum(f *forwardFlow, entry *flowPoint, s *ir.Name) map[*flowPoint]int64 {
@@ -81,6 +82,7 @@ func (proof sliceLengths) minimum(f *forwardFlow, entry *flowPoint, s *ir.Name) 
 				length = 0
 			}
 		}
+		length = max(length, proof.after[p])
 		var yes, no int64
 		if cmp, _ := f.predicate[p].(*ir.BinaryExpr); cmp != nil && len(f.next[p]) == 2 {
 			if x, onTrue, onFalse := lengthBounds(cmp); x == s {

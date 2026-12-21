@@ -969,6 +969,10 @@ The [search proof](bisection.go) checks an interval that starts at zero and ends
 
 This proof does not require a sorted input. Sortedness determines the search result. The [worker check](../gc/compile.go) verifies progress on the final loop before it is lowered. [Tests](bisection_test.go) cover generic helpers, duplicates, empty input, arithmetic variants, mixed declarations, captured indices and backedges that skip the update.
 
+A [result bound](component_test.go) records the input and result positions independently. A strict upper bound permits indexing or taking a suffix one past the match. A non-strict bound permits slicing only. Both operations require a nonnegative index. A caller can establish this with a guard, or the callee can prove it on every return.
+
+For example, the second result of `utf8.DecodeRune` can delimit a prefix even when the input is empty or malformed. A range step establishes a nonempty input only on entry to the body. A successful load establishes a minimum length only on its normal successor and only for an unchanged input. Neither rule removes the bounds check on the load itself. The v157 package summary carries these facts with the exact result ordinal. A change to either bound invalidates stale callers.
+
 ### Cloning and comparing slices
 
 [bytes.Clone](../../../../bytes/ownership.go) preserves the difference between a nil and a non-nil empty slice. [strings.Clone and strings.Repeat](../../../../strings/ownership.go) return independently owned nonempty results. A nonempty string clone fills a fresh buffer of exactly the requested length. The result can take the entire buffer, including a run of pooled pages. This preserves its independent lifetime without another copy. A repeat count must be provably nonnegative and the byte length times the count must fit in an int. The [checker](rangecontract.go) records the two argument positions, tracks them through direct wrappers and verifies them at the lowered call. A literal supplies its exact length. For an unknown length the checker uses the maximum size of a checked allocation. It can reject valid calls with an insufficiently bounded count.

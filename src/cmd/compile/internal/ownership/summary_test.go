@@ -211,8 +211,8 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, comparisonResult, []byte{0}))
 	f.Add(uint16(0), summaryMagic)
-	f.Add(uint16(1), lengthMagic+"\x01"+trailer(1, 0, []byte{1}))
-	f.Add(uint16(2), lengthMagic+"\x02"+workMagic+"\x40"+trailer(2, elementsResult, []byte{3}))
+	f.Add(uint16(1), lengthMagic+"\x01\x00"+trailer(1, 0, []byte{1}))
+	f.Add(uint16(2), lengthMagic+"\x02\x03"+workMagic+"\x40"+trailer(2, elementsResult, []byte{3}))
 	f.Add(uint16(1), workMagic+"\x40"+trailer(1, 0, []byte{1}))
 	for flags := byte(0); flags <= errorElements|errorSchedules; flags++ {
 		f.Add(uint16(1), trailer(1, staticErrorResult, []byte{flags, 0}))
@@ -326,8 +326,16 @@ func FuzzReadSummary(f *testing.F) {
 		if fact.Work != 0 {
 			want = workMagic + string(binary.AppendUvarint(nil, uint64(fact.Work))) + want
 		}
-		if fact.LengthParam != 0 {
-			want = lengthMagic + string(binary.AppendUvarint(nil, uint64(fact.LengthParam))) + want
+		if b := fact.Length; b != nil {
+			flags := uint64(b.Result) * 4
+			if b.Strict {
+				flags += 2
+			}
+			if b.Nonnegative {
+				flags++
+			}
+			n := binary.AppendUvarint(nil, uint64(b.Param+1))
+			want = lengthMagic + string(binary.AppendUvarint(n, flags)) + want
 		}
 		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || want != data {
 			t.Fatalf("noncanonical result for %d formals: %v, %v", count, fact, err)
@@ -681,15 +689,18 @@ func TestLengthResultSummary(t *testing.T) {
 		data     string
 		want     bool
 	}{
-		{"bytes", buf, word, "\x01" + wire, true},
-		{"string", types.Types[types.TSTRING], word, "\x01" + trailer(1, 0, []byte{0}), true},
-		{"scalar", word, word, "\x01" + trailer(1, 0, []byte{0}), false},
-		{"noninteger", buf, types.Types[types.TBOOL], "\x01" + wire, false},
+		{"bytes", buf, word, "\x01\x00" + wire, true},
+		{"string", types.Types[types.TSTRING], word, "\x01\x00" + trailer(1, 0, []byte{0}), true},
+		{"scalar", word, word, "\x01\x00" + trailer(1, 0, []byte{0}), false},
+		{"noninteger", buf, types.Types[types.TBOOL], "\x01\x00" + wire, false},
 		{"missing", buf, word, "", false},
+		{"wrong component", buf, word, "\x01\x04" + wire, false},
+		{"truncated", buf, word, "\x01", false},
+		{"overlong component", buf, word, "\x01\x80\x00" + wire, false},
 		{"zero", buf, word, "\x00" + wire, false},
 		{"out of range", buf, word, "\x02" + wire, false},
 		{"noncanonical", buf, word, "\x81\x00" + wire, false},
-		{"extra", buf, word, "\x01" + wire + "\x00", false},
+		{"extra", buf, word, "\x01\x00" + wire + "\x00", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			param := types.NewField(pos, pkg.Lookup("p"), tc.arg)
@@ -697,7 +708,7 @@ func TestLengthResultSummary(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, pkg.Lookup("Find"), sig)
 			err := ReadSummary(strings.NewReader(lengthMagic+tc.data), fn)
 			fact, ok := typecheck.Target.OwnershipSummaries[fn]
-			if (err == nil) != tc.want || ok != tc.want || ok && fact.LengthParam != 1 {
+			if (err == nil) != tc.want || ok != tc.want || ok && (fact.Length == nil || *fact.Length != (ir.OwnershipLength{})) {
 				t.Fatalf("want accepted=%t, got %+v, %v", tc.want, fact, err)
 			}
 		})

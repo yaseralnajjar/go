@@ -88,7 +88,9 @@ func (values *valueFlow) graph(fn *ir.Func, events map[ir.Node]*flowPoint) *reac
 	f.events = events
 	values.blocked = make(map[*ir.Name]bool)
 	f.values = values
-	entry := g.list(fn.Body, nil, flowTargets{})
+	// Preserve both edges of a final conditional, including the
+	// fallthrough that leaves the function without an explicit return.
+	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
 	if !g.valid || entry == nil {
 		return nil
 	}
@@ -194,6 +196,7 @@ type valueGoal struct {
 	literal     *ir.BasicLit
 	header      *ir.Name
 	nonnegative bool
+	strict      bool
 	target      *ir.Name
 	limit       *lengthLimitProof
 }
@@ -259,7 +262,7 @@ func (r *reachingValues) solve() {
 		r.work = r.work[:len(r.work)-1]
 		proof := r.proofs[q]
 		p, x := q.before, q.x
-		if p == r.entry || len(p.pred) == 0 || x.Curfn != r.fn || x.Class != ir.PAUTO ||
+		if p == r.entry || len(p.pred) == 0 || x.Curfn != r.fn || x.Class != ir.PAUTO && !(q.goal.limit != nil && x.Class == ir.PPARAMOUT) ||
 			x.IsClosureVar() || x.Addrtaken() || x.AutoTemp() || r.blocked[x] {
 			fail(proof)
 			continue
@@ -269,13 +272,17 @@ func (r *reachingValues) solve() {
 			if goal.nonnegative && r.flow.nonnegativeEdge(prev, p, x) {
 				goal.nonnegative = false
 			}
-			source, ok := goal.source(r.flow.stmt[prev], x)
+			source, ok := goal.source(r.flow.stmt[prev], x, prev)
 			if !ok {
 				fail(proof)
 				break
 			}
 			if source != nil {
 				parent := r.require(r.need(prev, source, goal))
+				if parent.failed {
+					fail(proof)
+					break
+				}
 				parent.users = append(parent.users, proof)
 			}
 		}
@@ -291,7 +298,7 @@ func (r *reachingValues) solve() {
 
 // Return the name whose incoming value suffices for x after n.
 // A nil name with ok means the assignment establishes the fact itself.
-func (g valueGoal) source(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+func (g valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool) {
 	if g.header != nil && writesIndex(n, g.header, nil) {
 		return nil, false
 	}
@@ -299,12 +306,12 @@ func (g valueGoal) source(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 		return x, true
 	}
 	if g.limit != nil {
-		return g.limit.assignment(n, x)
+		return g.lengthSource(n, x, at)
 	}
 	if g.header != nil {
-		buf, all := assignedCount(n, x)
+		buf, all, strict := assignedCount(n, x)
 		if buf != nil {
-			return nil, buf == g.header && (all || !g.nonnegative)
+			return nil, buf == g.header && (all || !g.nonnegative) && (strict || !g.strict)
 		}
 		name := copiedName(n, x)
 		return name, name != nil

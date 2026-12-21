@@ -11,34 +11,74 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A length bound is one-sided. In particular, a negative search result
-// is valid. A caller needs a separate lower bound before slicing.
-func lengthSignature(sig *types.Type, param int) bool {
-	if param <= 0 || param > sig.NumParams() || sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() ||
-		sig.NumResults() != 1 || sig.Result(0).Type != types.Types[types.TINT] {
+// An ordinary scalar tuple has the same component positions before
+// and after lowering. Other result conventions carry separate effects.
+func lengthSignature(sig *types.Type, b *ir.OwnershipLength) bool {
+	if b == nil || b.Param < 0 || b.Param >= sig.NumParams() || b.Result < 0 || b.Result >= sig.NumResults() ||
+		sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() ||
+		sig.Result(b.Result).Type != types.Types[types.TINT] || !scalarResults(sig) {
 		return false
 	}
-	t := sig.Param(param - 1).Type
+	t := sig.Param(b.Param).Type
 	return t.IsString() || view(t)
 }
 
-// A byte-string conversion preserves the byte count, including for
-// malformed UTF-8. Conversions involving runes need a different proof.
-func lengthArgument(call *ir.CallExpr, pkg *ir.Package) *ir.Name {
+// Converting bytes to a string or back preserves byte offsets even
+// for malformed UTF-8. A rune conversion changes the unit of measure.
+func lengthArgument(call *ir.CallExpr, pkg *ir.Package, result int) (*ir.Name, *ir.OwnershipLength) {
 	fn := directTarget(call)
 	if fn == nil || call.GoDefer || call.IsDDD || len(call.Init()) != 0 || len(call.Args) != fn.Type().NumParams() {
-		return nil
+		return nil, nil
 	}
-	i := pkg.OwnershipSummaries[fn].LengthParam
-	if !lengthSignature(fn.Type(), i) {
-		return nil
+	b := pkg.OwnershipSummaries[fn].Length
+	if !lengthSignature(fn.Type(), b) || b.Result != result {
+		return nil, nil
 	}
-	arg := call.Args[i-1]
+	arg := call.Args[b.Param]
 	if conv, ok := arg.(*ir.ConvExpr); ok && len(conv.Init()) == 0 && (conv.Op() == ir.OBYTES2STR || conv.Op() == ir.OSTR2BYTES) {
 		arg = conv.X
 	}
 	x, _ := arg.(*ir.Name)
-	return x
+	return x, b
+}
+
+// Follow a tuple only through the original noder temporaries. In
+// particular, a different int from the same call is not interchangeable.
+func lengthTuple(fn *ir.Func, values ir.Nodes) *ir.CallExpr {
+	if len(values) < 2 {
+		return nil
+	}
+	inner := resultCallInit(values[0])
+	if inner == nil || !inner.Def || len(inner.Rhs) != 1 {
+		return nil
+	}
+	call, ok := inner.Rhs[0].(*ir.CallExpr)
+	if !ok || directTarget(call) == nil || !verifiedResultTemps(fn, call.Fun.Type(), inner, values) {
+		return nil
+	}
+	return call
+}
+
+// All right-hand sides precede the stores. If x occurs twice, only
+// its last destination determines the outgoing value.
+func lengthAssignment(stmt ir.Node, x *ir.Name, pkg *ir.Package) (*ir.Name, *ir.OwnershipLength) {
+	switch as := stmt.(type) {
+	case *ir.AssignStmt:
+		if call, ok := as.Y.(*ir.CallExpr); ok && as.Op() == ir.OAS && as.X == x {
+			return lengthArgument(call, pkg, 0)
+		}
+	case *ir.AssignListStmt:
+		if as.Op() == ir.OAS2 && len(as.Lhs) == len(as.Rhs) {
+			if call := lengthTuple(x.Curfn, as.Rhs); call != nil {
+				for i := len(as.Lhs) - 1; i >= 0; i-- {
+					if as.Lhs[i] == x {
+						return lengthArgument(call, pkg, i)
+					}
+				}
+			}
+		}
+	}
+	return nil, nil
 }
 
 // The first statement can save the original length before a search
@@ -64,120 +104,208 @@ func initialLength(fn *ir.Func) (snapshot, input *ir.Name) {
 // bounded by the header evaluated at loop entry. If that header can
 // change, only the original length snapshot remains valid.
 type lengthLimitProof struct {
-	pkg      *ir.Package
-	input    *ir.Name
-	snapshot *ir.Name
-	stable   bool
+	pkg             *ir.Package
+	input, snapshot *ir.Name
+	stable          bool
+	minimum         map[*flowPoint]int64
 }
 
-func (b *lengthLimitProof) assignment(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+// The original index still needs its own bounds proof. On the normal
+// edge after the load, a stable input contains at least index+1 elements.
+// The range step is present only on the edge entering the loop body.
+func (r *reachingValues) inputLengths(p *ir.Name) map[*flowPoint]int64 {
+	after := make(map[*flowPoint]int64)
+	record := func(point *flowPoint, v ir.Node) {
+		if idx, ok := v.(*ir.IndexExpr); ok && idx.Op() == ir.OINDEX && idx.X == p {
+			if i := bound(idx.Index, -1); i >= 0 && i < maxOwnedBytes {
+				after[point] = max(after[point], i+1)
+			}
+		}
+	}
+	for point, stmt := range r.flow.stmt {
+		switch n := stmt.(type) {
+		case *ir.RangeStmt:
+			if n.X == p || currentLength(n.X, p) {
+				after[point] = 1
+			}
+		case *ir.AssignStmt:
+			record(point, n.Y)
+		}
+	}
+	// Only the controlling operand is known to run. In particular the
+	// right operand of a short circuit has its own evaluation point.
+	for point, cond := range r.flow.predicate {
+		if test, ok := cond.(*ir.BinaryExpr); ok {
+			record(point, test.X)
+			record(point, test.Y)
+		}
+	}
+	return (sliceLengths{after: after}).minimum(r.flow, r.entry, p)
+}
+
+func (g valueGoal) accepts(input *ir.Name, b *ir.OwnershipLength) bool {
+	return b != nil && g.limit.stable && input == g.limit.input && (!g.strict || b.Strict) && (!g.nonnegative || b.Nonnegative)
+}
+
+func (g valueGoal) lengthSource(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool) {
+	b := g.limit
 	if r, ok := n.(*ir.RangeStmt); ok {
 		return nil, b.stable && r.Key == x && r.Value != x && (r.X == b.input || currentLength(r.X, b.input))
 	}
 	if as, ok := n.(*ir.AssignStmt); ok && as.Y == nil && as.Op() == ir.OAS {
-		return nil, true // implicit zero
+		return nil, !g.strict || b.minimum[at] > 0
 	}
-	return b.operand(assignmentValue(n, x))
+	if input, fact := lengthAssignment(n, x, b.pkg); fact != nil {
+		return nil, g.accepts(input, fact)
+	}
+	return g.lengthOperand(assignmentValue(n, x), at)
 }
 
-// Return an incoming requirement for a copy, or discharge the upper
-// bound directly. Subtracting two lengths cannot overflow an int since
-// each ranges from zero to MaxInt. The same holds for a folded length.
-func (b *lengthLimitProof) operand(v ir.Node) (*ir.Name, bool) {
+// A lower bound and a strict upper bound are independent. In
+// particular, a failed search may return -1 even for empty input.
+func (g valueGoal) lengthOperand(v ir.Node, at *flowPoint) (*ir.Name, bool) {
+	b := g.limit
 	if v == nil || len(v.Init()) != 0 || v.Type() != types.Types[types.TINT] {
 		return nil, false
 	}
+	minLen := b.minimum[at]
 	if ir.IsConst(v, constant.Int) {
-		return nil, ir.Int64Val(v) <= 0
+		n := ir.Int64Val(v)
+		return nil, (!g.nonnegative || n >= 0) && (n < minLen || !g.strict && n == minLen)
 	}
 	if call, ok := v.(*ir.CallExpr); ok {
-		return nil, b.stable && lengthArgument(call, b.pkg) == b.input
+		return nil, g.accepts(lengthArgument(call, b.pkg, 0))
 	}
 	if x, ok := v.(*ir.Name); ok && x != b.snapshot {
-		return x, x.Class == ir.PAUTO
+		return x, x.Class == ir.PAUTO || x.Class == ir.PPARAMOUT
 	}
-	if sub, ok := v.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && len(sub.Y.Init()) == 0 &&
-		(sub.Y.Op() == ir.OLEN || ir.IsConst(sub.Y, constant.Int) && ir.Int64Val(sub.Y) >= 0) {
+	// Subtraction cannot overflow. Both operands lie in [0, MaxInt].
+	if sub, ok := v.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && len(sub.Y.Init()) == 0 {
+		if k := bound(sub.Y, -1); k >= 0 {
+			if g.strict && k == 0 || g.nonnegative && k > minLen {
+				return nil, false
+			}
+		} else if sub.Y.Op() != ir.OLEN || g.strict || g.nonnegative {
+			return nil, false
+		}
 		v = sub.X
+	} else if g.strict {
+		return nil, false
 	}
 	return nil, v == b.snapshot || b.stable && currentLength(v, b.input)
 }
 
-// The same length must bound all exits. Only build a graph if a
-// return depends on a local value. A loop can change that value any
-// number of times, including zero.
-func inferLengthResult(pkg *ir.Package, fn *ir.Func) {
-	sig := fn.Type()
-	if !concreteBody(fn) || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) || sig.NumParams() == 0 ||
-		sig.NumResults() != 1 || sig.Result(0).Type != types.Types[types.TINT] || sig.Result(0).Sym != nil {
-		return
+func (r *reachingValues) provesResult(returns []*ir.ReturnStmt, result int, goal valueGoal) bool {
+	var pending []*valueProof
+	for _, ret := range returns {
+		at := r.flow.events[ret]
+		if at == nil {
+			return false
+		}
+		var v ir.Node
+		if len(ret.Results) == 0 {
+			x, _ := r.fn.Type().Result(result).Nname.(*ir.Name)
+			if x == nil || x.Class != ir.PPARAMOUT {
+				return false
+			}
+			v = x
+		} else if call := lengthTuple(r.fn, ret.Results); call != nil {
+			if !goal.accepts(lengthArgument(call, goal.limit.pkg, result)) {
+				return false
+			}
+			continue
+		} else {
+			v = ret.Results[result]
+		}
+		x, ok := goal.lengthOperand(v, at)
+		if !ok {
+			return false
+		}
+		if x != nil {
+			pending = append(pending, r.require(r.need(at, x, goal)))
+		}
 	}
+	r.solve()
+	for _, q := range pending {
+		if q.failed {
+			return false
+		}
+	}
+	return true
+}
+
+// Build one graph for all result components and parameter candidates.
+// Only publish a relation that holds at every exit, including bare
+// returns and the path that executes a loop zero times.
+func lengthReturns(fn *ir.Func) ([]*ir.ReturnStmt, *reachingValues) {
 	var returns []*ir.ReturnStmt
+	events := make(map[ir.Node]*flowPoint)
 	if ir.Any(fn, func(n ir.Node) bool {
 		ret, ok := n.(*ir.ReturnStmt)
 		if !ok {
 			return n.Op() == ir.ODEFER || n.Op() == ir.OGO || n.Op() == ir.OCLOSURE || n.Op() == ir.OGOTO
 		}
-		if len(ret.Results) != 1 || len(ret.Init()) != 0 {
+		if len(ret.Results) != 0 && len(ret.Results) != fn.Type().NumResults() || len(ret.Init()) != 0 {
 			return true
 		}
 		returns = append(returns, ret)
+		events[ret] = nil
 		return false
 	}) || len(returns) == 0 {
+		return nil, nil
+	}
+	return returns, new(valueFlow).graph(fn, events)
+}
+
+func inferLengthResult(pkg *ir.Package, fn *ir.Func) {
+	sig := fn.Type()
+	if !concreteBody(fn) || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) || sig.NumParams() == 0 || !scalarResults(sig) {
 		return
 	}
-	snapshot, initial := initialLength(fn)
+	var results []int
+	for j, f := range sig.Results() {
+		if f.Type == types.Types[types.TINT] {
+			results = append(results, j)
+		}
+	}
+	if len(results) == 0 {
+		return
+	}
+	var returns []*ir.ReturnStmt
 	var graph *reachingValues
 	oracle := indexOracle(fn)
-params:
 	for i, field := range sig.Params() {
 		p, _ := field.Nname.(*ir.Name)
-		if p == nil || p.Class != ir.PPARAM || p.Curfn != fn || p.Addrtaken() || !lengthSignature(sig, i+1) {
+		if p == nil || p.Class != ir.PPARAM || p.Curfn != fn || p.Addrtaken() || !(field.Type.IsString() || view(field.Type)) {
 			continue
 		}
-		proof := &lengthLimitProof{pkg: pkg, input: p, stable: !oracle().Reassigned(p)}
-		if initial == p {
-			proof.snapshot = snapshot
-		}
-		if !proof.stable && proof.snapshot == nil {
-			continue
-		}
-		var pending []*valueProof
-		for _, ret := range returns {
-			x, ok := proof.operand(ret.Results[0])
-			if !ok {
-				continue params
-			}
-			if x == nil {
-				continue
-			}
+		if graph == nil {
+			returns, graph = lengthReturns(fn)
 			if graph == nil {
-				events := make(map[ir.Node]*flowPoint, len(returns))
-				for _, ret := range returns {
-					events[ret] = nil
-				}
-				graph = new(valueFlow).graph(fn, events)
-				if graph == nil {
-					return
-				}
-			}
-			at := graph.flow.events[ret]
-			if at == nil {
 				return
 			}
-			pending = append(pending, graph.require(graph.need(at, x, valueGoal{limit: proof})))
 		}
-		if len(pending) > 0 {
-			graph.solve()
-			for _, q := range pending {
-				if q.failed {
-					continue params
-				}
+		proof := &lengthLimitProof{pkg: pkg, input: p, stable: !oracle().Reassigned(p)}
+		if snapshot, initial := initialLength(fn); initial == p {
+			proof.snapshot = snapshot
+		}
+		if proof.stable {
+			proof.minimum = graph.inputLengths(p)
+		} else if proof.snapshot == nil {
+			continue
+		}
+		for _, j := range results {
+			if !graph.provesResult(returns, j, valueGoal{limit: proof}) {
+				continue
 			}
+			fact := pkg.OwnershipSummaries[fn]
+			fact.Length = &ir.OwnershipLength{
+				Param: i, Result: j,
+				Strict:      graph.provesResult(returns, j, valueGoal{limit: proof, strict: true}),
+				Nonnegative: graph.provesResult(returns, j, valueGoal{limit: proof, nonnegative: true}),
+			}
+			saveSummary(pkg, fn, fact)
+			return
 		}
-		fact := pkg.OwnershipSummaries[fn]
-		fact.LengthParam = i + 1
-		saveSummary(pkg, fn, fact)
-		return
 	}
 }

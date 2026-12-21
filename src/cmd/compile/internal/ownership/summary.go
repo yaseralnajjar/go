@@ -20,7 +20,7 @@ import (
 
 const (
 	summaryMagic          = "GoOB"
-	lengthMagic           = "GoOL" // optional upper bound on a single int result
+	lengthMagic           = "GoOL" // optional input length bound on a scalar result
 	workMagic             = "GoOW" // optional scheduling estimate before an ordinary summary
 	freshResult           = 1
 	fixedSliceResult      = 2
@@ -265,9 +265,17 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorExit()
 	}
 	var header [2 * binary.MaxVarintLen64]byte
-	if fact.LengthParam != 0 && !fact.Unwinds && !fact.ErrorResult && fact.Result == 0 && lengthSignature(fn.Type(), fact.LengthParam) {
+	if b := fact.Length; b != nil && !fact.Unwinds && !fact.ErrorResult && !fact.AppendWriter && fact.Result == 0 && lengthSignature(fn.Type(), b) {
 		w.WriteString(lengthMagic)
-		w.Write(binary.AppendUvarint(header[:0], uint64(fact.LengthParam)))
+		data := binary.AppendUvarint(header[:0], uint64(b.Param+1))
+		component := uint64(b.Result) << 2
+		if b.Nonnegative {
+			component |= 1
+		}
+		if b.Strict {
+			component |= 2
+		}
+		w.Write(binary.AppendUvarint(data, component))
 	}
 	if fact.Work != 0 {
 		w.WriteString(workMagic)
@@ -432,7 +440,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if err != nil || fact == nil {
 		return err
 	}
-	if fact.LengthParam != 0 && (fact.Unwinds || fact.ErrorResult || fact.Result != 0 || fact.AppendWriter || !lengthSignature(sig, fact.LengthParam)) {
+	if fact.Length != nil && (fact.Unwinds || fact.ErrorResult || fact.Result != 0 || fact.AppendWriter || !lengthSignature(sig, fact.Length)) {
 		return errors.New("invalid integer length bound")
 	}
 	if fact.AppendWriter {
@@ -585,13 +593,17 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
 		return nil, nil
 	}
-	var length int
+	var length *ir.OwnershipLength
 	if string(magic[:]) == lengthMagic {
 		n, ok := summaryUint(r)
 		if !ok || n == 0 || n > uint64(arity) {
 			return nil, errors.New("invalid length parameter")
 		}
-		length = int(n)
+		component, ok := summaryUint(r)
+		if !ok || component>>2 > uint64(^uint(0)>>1) {
+			return nil, errors.New("invalid length result")
+		}
+		length = &ir.OwnershipLength{Param: int(n) - 1, Result: int(component >> 2), Nonnegative: component&1 != 0, Strict: component&2 != 0}
 		if _, err := io.ReadFull(r, magic[:]); err != nil {
 			return nil, err
 		}
@@ -625,7 +637,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if !ok || result >= firstParamResult && result-firstParamResult >= count {
 		return nil, errors.New("invalid result ordinal")
 	}
-	fact := ir.OwnershipSummary{Result: result, Work: uint32(work), LengthParam: length}
+	fact := ir.OwnershipSummary{Result: result, Work: uint32(work), Length: length}
 	if result == fieldResult {
 		offset, ok := summaryUint(r)
 		if !ok || count != 1 || offset >= maxOwnedBytes {

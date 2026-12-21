@@ -35,18 +35,16 @@ func tupleCount(rhs ir.Nodes) (*ir.Name, bool) {
 
 // Keep the count, its error and its input together until the error ABI
 // is lowered. Only a checked call can introduce an origin.
-func assignedCount(stmt ir.Node, x *ir.Name) (*ir.Name, bool) {
-	if as, ok := stmt.(*ir.AssignStmt); ok && as.Op() == ir.OAS && as.X == x {
-		if call, ok := as.Y.(*ir.CallExpr); ok {
-			return lengthArgument(call, typecheck.Target), false
-		}
-		return nil, false
+func assignedCount(stmt ir.Node, x *ir.Name) (buf *ir.Name, nonnegative, strict bool) {
+	if p, fact := lengthAssignment(stmt, x, typecheck.Target); p != nil {
+		return p, fact.Nonnegative, fact.Strict
 	}
 	as, ok := stmt.(*ir.AssignListStmt)
-	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != x {
-		return nil, false
+	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != x || as.Lhs[1] == x {
+		return nil, false, false
 	}
-	return tupleCount(as.Rhs)
+	buf, nonnegative = tupleCount(as.Rhs)
+	return buf, nonnegative, false
 }
 
 type countSites struct {
@@ -68,11 +66,12 @@ func (c countProofs) recordUses(funcs []*ir.Func) {
 			case *ir.AssignListStmt:
 				if as.Op() == ir.OAS2 {
 					buf, _ := tupleCount(as.Rhs)
-					return buf != nil
+					return buf != nil || lengthTuple(fn, as.Rhs) != nil
 				}
 			case *ir.AssignStmt:
 				if call, ok := as.Y.(*ir.CallExpr); ok {
-					return lengthArgument(call, typecheck.Target) != nil
+					buf, _ := lengthArgument(call, typecheck.Target, 0)
+					return buf != nil
 				}
 			}
 			return false
@@ -81,7 +80,7 @@ func (c countProofs) recordUses(funcs []*ir.Func) {
 		}
 		sites := &countSites{countProofs: c, points: make(map[ir.Node]*flowPoint)}
 		ir.Visit(fn, func(n ir.Node) {
-			if x, _, _ := countOperand(n); x != nil && x.Class == ir.PAUTO {
+			if x, _ := countOperand(n); x != nil && x.Class == ir.PAUTO {
 				sites.points[n] = nil
 			}
 		})
@@ -92,10 +91,10 @@ func (c countProofs) recordUses(funcs []*ir.Func) {
 	}
 }
 
-// A comparison needs only the upper bound, except when excluding zero.
-// A negative failure result can be nonzero even for an empty buffer.
-// A slice always requires both bounds against its own input header.
-func countOperand(n ir.Node) (x, buf *ir.Name, nonnegative bool) {
+// An index needs a strict upper bound. A one-past endpoint needs
+// the same proof so adding one cannot overflow. In either case a
+// negative sentinel must be excluded on all paths to this use.
+func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 	switch v := n.(type) {
 	case *ir.BinaryExpr:
 		switch v.Op() {
@@ -103,29 +102,45 @@ func countOperand(n ir.Node) (x, buf *ir.Name, nonnegative bool) {
 			value, op, k := limitOperands(v)
 			if k >= 0 {
 				x, _ = value.(*ir.Name)
-				nonnegative = k == 0 && (op == ir.OEQ || op == ir.ONE)
+				goal.nonnegative = k == 0 && (op == ir.OEQ || op == ir.ONE)
 			}
 		}
+	case *ir.IndexExpr:
+		if v.Op() != ir.OINDEX || len(v.Init()) != 0 {
+			return
+		}
+		goal.header, _ = v.X.(*ir.Name)
+		if goal.header == nil || !(goal.header.Type().IsSlice() || goal.header.Type().IsString()) {
+			return
+		}
+		x, _ = v.Index.(*ir.Name)
+		goal.nonnegative, goal.strict = true, true
 	case *ir.SliceExpr:
-		if v.Op() != ir.OSLICE || v.Max != nil || len(v.Init()) != 0 {
+		if v.Op() != ir.OSLICE && v.Op() != ir.OSLICESTR || v.Max != nil || len(v.Init()) != 0 {
 			return
 		}
-		buf, _ = v.X.(*ir.Name)
-		if buf == nil {
+		goal.header, _ = v.X.(*ir.Name)
+		if goal.header == nil {
 			return
 		}
-		if v.High == nil {
-			x, _ = v.Low.(*ir.Name)
-		} else if v.Low == nil || integerLiteral(v.Low, 0) {
-			x, _ = v.High.(*ir.Name)
+		end := v.High
+		if end == nil {
+			end = v.Low
+		} else if v.Low != nil && !integerLiteral(v.Low, 0) {
+			return
 		}
-		nonnegative = true
+		if add, ok := end.(*ir.BinaryExpr); ok && add.Op() == ir.OADD && len(add.Init()) == 0 && integerLiteral(add.Y, 1) {
+			end = add.X
+			goal.strict = true
+		}
+		x, _ = end.(*ir.Name)
+		goal.nonnegative = true
 	}
 	return
 }
 
 func countOrigin(n ir.Node, x *ir.Name) *ir.Name {
-	buf, _ := assignedCount(n, x)
+	buf, _, _ := assignedCount(n, x)
 	return buf
 }
 
@@ -140,14 +155,15 @@ func (sites *countSites) resolve(r *reachingValues) {
 		if p == nil || r.parent[p] == nil {
 			continue
 		}
-		x, buf, both := countOperand(site)
+		x, goal := countOperand(site)
+		buf := goal.header
 		if buf == nil {
 			buf = r.candidate(p, x, countOrigin)
 		}
 		if buf == nil || buf.Curfn != fn || buf.IsClosureVar() || buf.Class != ir.PPARAM && buf.Class != ir.PAUTO || buf.Addrtaken() || oracle().Reassigned(buf) {
 			continue
 		}
-		goal := valueGoal{header: buf, nonnegative: both}
+		goal.header = buf
 		sites.uses = append(sites.uses, countUse{site, buf, r.require(r.need(p, x, goal))})
 	}
 	r.solve()
@@ -158,6 +174,8 @@ func (sites *countSites) resolve(r *reachingValues) {
 		switch s := use.site.(type) {
 		case *ir.BinaryExpr:
 			sites.guards[s] = use.buf
+		case *ir.IndexExpr:
+			s.SetBounded(true)
 		case *ir.SliceExpr:
 			sites.windows[s] = use.buf
 			s.SetBounded(true)

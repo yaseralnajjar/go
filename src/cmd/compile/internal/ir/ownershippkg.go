@@ -221,6 +221,15 @@ type OwnershipSentinel struct {
 	Tag, Text string
 }
 
+// OwnershipLength bounds an integer result by the incoming length of
+// one parameter. Both positions are zero based. A negative sentinel
+// is possible unless every return also proves a lower bound of zero.
+type OwnershipLength struct {
+	Param, Result int
+	Strict        bool // result < len(input), otherwise result <= len(input)
+	Nonnegative   bool
+}
+
 // OwnershipSummary describes a direct call. Result identifies the storage
 // returned by the callee. The ownership package defines its encoding.
 // Each ReadOnly bit certifies a call-duration borrow that is neither
@@ -235,12 +244,12 @@ type OwnershipSummary struct {
 	AppendWriter                  bool   // writes the suffix into caller scratch and returns its length
 	Schedules                     bool   // every normal return passes through the scheduler in a worker executable
 	ErrorResult                   bool   // static error text and identity tag
-	LengthParam                   int    // one-based parameter whose incoming length bounds a single int result above
-	CountParam                    int    // one-based slice parameter bounding an int result, nonnegative on success
-	CountAllLengths               bool   // first result in [0,len(p)] even for empty strings or slices
-	BoundedRead                   bool   // first result in [0,len(p)] for a nonempty slice argument
-	FiniteRead                    bool   // repeated calls on an exclusive receiver eventually return a non-nil error
-	ProgressRead                  bool   // a nonempty buffer receives a positive count or a non-nil error
+	Length                        *OwnershipLength
+	CountParam                    int  // one-based slice parameter bounding an int result, nonnegative on success
+	CountAllLengths               bool // first result in [0,len(p)] even for empty strings or slices
+	BoundedRead                   bool // first result in [0,len(p)] for a nonempty slice argument
+	FiniteRead                    bool // repeated calls on an exclusive receiver eventually return a non-nil error
+	ProgressRead                  bool // a nonempty buffer receives a positive count or a non-nil error
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
 	IntRange                      *OwnershipRange // required interval for one integer parameter
