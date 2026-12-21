@@ -307,12 +307,12 @@ func TestWorkerFrameMapping(t *testing.T) {
 		{"cancel wait", "select{case <-ch:case ch<-len(s):}", "", "A B 1 2 write -2 -1 -B -A"},
 		{"cancel pair", "if _,ok:= <-ch;!ok{return}", "", "A B 1 2 write -2 -1 -B -A"},
 		{"cancel selected pair", "select{case _,ok:= <-ch:if !ok{return};case <-ch:}", "", "A B 1 2 write -2 -1 -B -A"},
-		{"selected receive", "select{case <-ch:case <-ch:}", "ch<-7;if <-ch!=42{return}", "A B 1 2 -2 -1 -B write -A"},
-		{"selected send", "select{case ch<-len(s):case ch<-len(s):}", "if <-ch!=7{return};if <-ch!=42{return}", "A B 1 2 -2 -1 -B write -A"},
+		{"selected receive", "select{case <-ch:case <-ch:}", "ch<-7;if <-ch!=42{return}", "A B 1 2 -1 -2 -B write -A"},
+		{"selected send", "select{case ch<-len(s):case ch<-len(s):}", "if <-ch!=7{return};if <-ch!=42{return}", "A B 1 2 -1 -2 -B write -A"},
 		{"cancel send", "ch<-len(s)", "", "A B 1 2 write -2 -1 -B -A"},
 		{"cancel receive", "<-ch", "", "A B 1 2 write -2 -1 -B -A"},
-		{"complete send", "ch<-len(s)", "if <-ch!=7{return};if <-ch!=42{return}", "A B 1 2 -2 -1 -B write -A"},
-		{"complete receive", "<-ch", "ch<-7;if <-ch!=42{return}", "A B 1 2 -2 -1 -B write -A"},
+		{"complete send", "ch<-len(s)", "if <-ch!=7{return};if <-ch!=42{return}", "A B 1 2 -1 -2 -B write -A"},
+		{"complete receive", "<-ch", "ch<-7;if <-ch!=42{return}", "A B 1 2 -1 -2 -B write -A"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

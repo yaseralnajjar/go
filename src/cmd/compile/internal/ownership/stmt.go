@@ -120,12 +120,13 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 	return list
 }
 
-// lastUses finds the last statement that may read a snapshot, a list of
-// string headers or a reader buffer. Attribute a view or cursor use to its backing
-// allocation. A branch or loop counts as one statement on its normal
-// edge. Exceptional exits within it still clean up the whole frame.
+// lastUses finds the last statement that may read a local allocation.
+// Charge every borrow to each of its possible origins, including views
+// selected on distinct incoming edges. A branch or loop counts as one
+// statement on its normal edge. Exceptional exits within it still clean
+// up the whole frame.
 func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
-	if len(list) < 2 || len(c.strings) == 0 && len(c.buffers.owned) == 0 && c.listRoots == nil {
+	if len(list) < 2 || len(c.strings) == 0 && len(c.buffers.owned) == 0 && c.listRoots == nil && len(c.frame) == 0 {
 		return nil
 	}
 	var last map[*ir.Name]int
@@ -136,7 +137,8 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 			buffer := x != nil && c.buffers.owned[x] == x && x.Defn == as
 			_, grows := c.growing[x]
 			array := x != nil && stringList(x.Type()) && listDefinition(as, x) && (grows || c.listRoots[x] == x)
-			if buffer || array || c.strings[x] == as && c.stringRoots[x] == x {
+			frame := x != nil && c.frame[x] == as && view(x.Type()) && c.promoted[x] == localSlice
+			if frame || buffer || array || c.strings[x] == as && c.stringRoots[x] == x {
 				order = append(order, x)
 				if last == nil {
 					last = make(map[*ir.Name]int)
@@ -159,6 +161,12 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 				use(c.listRoots[x])
 				use(c.stringRoots[x])
 				use(c.buffers.owned[x])
+				use(c.reborrows[x].root)
+				if selected := c.joined[x]; selected != nil {
+					for root := range selected.roots {
+						use(root)
+					}
+				}
 				for _, root := range c.backingRoots[x] {
 					use(root)
 				}
@@ -294,22 +302,24 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			c.heap = append(c.heap, c.deferredDrops...)
 			c.deferredDrops = nil
 		}
-		if drops := last[i]; len(drops) != 0 && !c.dead {
-			expanded = append(expanded, list[startList:i+1]...)
-			for _, p := range drops {
-				expanded = append(expanded, c.retireLocal(n, p, start))
-			}
-			startList = i + 1
-		}
-		if len(c.fixed) == 0 || len(c.growing) == 0 {
-			continue
-		}
-		if as, ok := n.(*ir.AssignStmt); ok {
+		if as, ok := n.(*ir.AssignStmt); ok && len(c.fixed) != 0 {
 			if p, ok := as.X.(*ir.Name); ok && c.frame[p] == as && view(p.Type()) && c.growing[p] != nil {
 				expanded = append(expanded, list[startList:i+1]...)
 				expanded = append(expanded, adoptStorage(p, c.growing[p], c.fixed[p]))
 				startList = i + 1
 			}
+		}
+		if drops := last[i]; len(drops) != 0 && !c.dead {
+			expanded = append(expanded, list[startList:i+1]...)
+			for _, p := range drops {
+				// A saved header can remain observable during deferred calls
+				// or across growth. Its record belongs to frame cleanup.
+				if c.retainedSlices[p] || c.pinned[p] || c.observed[p] {
+					continue
+				}
+				expanded = append(expanded, c.retireLocal(n, p, start))
+			}
+			startList = i + 1
 		}
 	}
 	if expanded != nil {

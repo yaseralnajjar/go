@@ -19,7 +19,7 @@ func TestFixedSliceReleasePaths(t *testing.T) {
 		name, main, events string
 		sizes              []int
 	}{
-		{"normal", fixedMain, "1 -1 2 3 -3 -2 write", []int{16402, 16402, 8193}},
+		{"normal", fixedMain, "1 -1 2 -2 3 -3 write", []int{16402, 16402, 8193}},
 		{"bounds", `package main
 import "example.org/check/leaf"
 func read(i int)int{
@@ -403,10 +403,10 @@ func callback(n int) int {
 	p[0] = byte(n)
 	add := func(x int) int { return x+n }
 	if n == 0 { return add(len(s)) }
-	return add(int(p[0]))
+	return add(int(p[0])+len(s))
 }
 func main() {
-	if scan(2)==8 && callback(0)==7 && callback(4)==8 { println("pass") }
+	if scan(2)==8 && callback(0)==7 && callback(4)==15 { println("pass") }
 }`)
 	for _, flags := range []string{"-m=2", "-m=2 -d=ssa/check/on"} {
 		msg, err := build(t, dir, "-ownership", "-gcflags="+flags)
@@ -662,5 +662,42 @@ func pair(a,b []byte)int {
 				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
 			}
 		})
+	}
+}
+
+// The first two allocations must remain live across an intervening
+// acquisition until the selected view is dead. The third remains live
+// across both releases. A return from inside the last use bypasses
+// normal retirement and releases the entire active frame.
+func TestFrameLastUse(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func work(pick,early bool)int{
+ a:=make([]byte,131073)
+ b:=make([]byte,147457)
+ a[1],b[1]=3,4
+ var v []byte
+ if pick{v=a}else{v=b}
+ c:=make([]byte,155649)
+ c[0]=6
+ n:=0
+ if len(v)>1 {
+  if early{return int(v[1])}
+  n=int(v[1])
+ }
+ d:=make([]byte,163841)
+ d[0]=7
+ return n+int(c[0])+int(d[0])
+}
+func main(){
+ if work(true,false)==16 && work(false,false)==17 && work(true,true)==3{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"),
+			"1 2 3 -2 -1 4 -4 -3 5 6 7 -6 -5 8 -8 -7 9 10 11 -11 -10 -9 write",
+			131073, 147457, 155649, 163841, 131073, 147457, 155649, 163841, 131073, 147457, 155649)
 	}
 }

@@ -146,17 +146,15 @@ type viewBinding struct {
 }
 
 // Reconstruct selections from the certified acquisitions after escape
-// analysis. A release before block exit breaks lexical containment.
-// Require the backward proof without assuming that any call is read-only.
+// analysis. Require the backward proof without assuming that any call
+// is read-only. The use audit also checks for a release before the
+// selector's last use, which lexical containment alone cannot detect.
 func (a *fixedAudit) findSelections(fn *ir.Func) {
 	frame := make(map[*ir.Name]*ir.AssignStmt)
 	for p, owner := range a.owners {
 		if view(p.Type()) {
 			frame[p] = owner.def
 		}
-	}
-	for _, p := range a.early {
-		delete(frame, p)
 	}
 	if len(frame) == 0 {
 		return

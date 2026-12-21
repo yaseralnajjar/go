@@ -2937,3 +2937,38 @@ func main(){if check("first"){println("ok")}}`)
 		return nil
 	})
 }
+
+// Each clone owns distinct bytes. A read through a derived view must
+// retain its source until the copy finishes, then let it go before
+// the next acquisition. Count generations even if addresses are reused.
+func TestFrameCloneChainLedger(t *testing.T) {
+	const stages = 32
+	const size = 1 << 20
+	var source strings.Builder
+	source.WriteString(`package main
+func input()[]byte{return make([]byte,1<<20)}
+func duplicate(s []byte)[]byte{return append([]byte(nil),s...)}
+func main(){
+ x0:=input()
+ x0[0]=42
+`)
+	for i := 1; i < stages; i++ {
+		fmt.Fprintf(&source, " v%d:=x%d[:];x%d:=duplicate(v%d)\n", i, i-1, i, i)
+	}
+	fmt.Fprintf(&source, "if x%d[0]==42{println(\"ok\")}}", stages-1)
+	dir := setup(t)
+	write(t, dir, "main.go", source.String())
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var released uint64
+		stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+			released++
+			if g.id != released || g.size != size || v != 42 {
+				t.Errorf("release %d: %+v, contents %d", released, g, v)
+			}
+		})
+		if err != nil || stats.acquired != stages || released != stages || stats.peakObjects != 2 || stats.peakBytes != 2*size {
+			return fmt.Errorf("clone chain: %+v: %v", stats, err)
+		}
+		return nil
+	})
+}

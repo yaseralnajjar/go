@@ -30,6 +30,6 @@ func main(){
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("%v: %v %s", flags, err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 write -1", 1<<20)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 write", 1<<20)
 	}
 }

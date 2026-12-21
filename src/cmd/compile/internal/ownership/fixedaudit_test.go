@@ -926,7 +926,7 @@ func TestFrameSelectionAudit(t *testing.T) {
 	pos := src.NoXPos
 	pkg := types.NewPkg("audit.selection", "selection")
 	typ := types.NewSlice(types.Types[types.TINT])
-	for _, name := range []string{"valid", "early", "missing", "growth", "alias", "capture address", "stale length", "lost binding", "borrower escapes", "outlives"} {
+	for _, name := range []string{"valid", "early left", "early right", "missing", "growth", "alias", "capture address", "stale length", "lost binding", "borrower escapes", "outlives"} {
 		t.Run(name, func(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
 			slot := func(name string) (*ir.Name, *ir.AssignStmt) {
@@ -946,8 +946,8 @@ func TestFrameSelectionAudit(t *testing.T) {
 			fn.Body = ir.Nodes{left, right, decl, first, use, second, ir.NewUnaryExpr(pos, ir.OCLEAR, x)}
 			audit := fixedAudit{owners: map[*ir.Name]frameOwner{a: {def: left}, b: {def: right}}}
 			switch name {
-			case "early":
-				audit.early = map[ir.Node]*ir.Name{ir.NewBlockStmt(pos, nil): a}
+			case "early left", "early right":
+				audit.defined = map[*ir.Name]bool{a: name != "early left", b: name != "early right"}
 			case "missing":
 				delete(audit.owners, b)
 			case "growth":
@@ -967,7 +967,13 @@ func TestFrameSelectionAudit(t *testing.T) {
 				fn.Body = ir.Nodes{left, decl, first, ir.NewBlockStmt(pos, ir.Nodes{right, second}), use}
 			}
 			audit.findSelections(fn)
-			want := name == "valid"
+			// Reconstruct the origins independently of the release
+			// schedule, then check that both remain live at the read.
+			early := name == "early left" || name == "early right"
+			want := name == "valid" || early
+			if want && audit.uses(x, use) == early {
+				t.Fatalf("selection access after release=%t: %s", early, audit.problem)
+			}
 			if audit.viewSource(a, first) != want || audit.viewSource(b, second) != want || audit.viewSource(b, first) || audit.viewSource(a, second) {
 				t.Fatalf("reconstructed selections %v, want valid=%t", audit.selections, want)
 			}

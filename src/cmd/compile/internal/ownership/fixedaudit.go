@@ -604,6 +604,16 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		}
 		return true
 	}
+	if x, ok := n.(*ir.Name); ok && a.selections[x] != nil {
+		// An origin may be declared after the selector. Once that
+		// origin has been acquired, no use can follow its retirement.
+		for root := range a.selections[x].roots {
+			if live, seen := a.defined[root]; seen && !live && a.owners[root].def != nil {
+				a.fail(n, "selection outlives its backing allocation")
+				return false
+			}
+		}
+	}
 	if root := frameViewRoot(n); (a.owners[root].def != nil || a.views[root].source != nil) && !frameViewUse(n, parent) && !a.viewSource(n, parent) {
 		a.fail(n, "view of owned storage escapes")
 		return false

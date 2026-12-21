@@ -44,7 +44,7 @@ func main(){if check(){println("pass")}}`)
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v\n%s", flags, err, out)
 		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 -4 5 -5 -3 -2 -1 write", 65536, 65536, 65536, 65536, 65536)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 -1 -2 4 -4 5 -5 -3 write", 65536, 65536, 65536, 65536, 65536)
 	}
 }
 
@@ -106,13 +106,13 @@ func main(){if test(){println("pass")}}`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		// The middle allocation uses a span. The clone retains its
 		// rounded element capacity in a separate private mapping.
-		checkSliceReleases(t, dir, flags, []generation{{3, 65535}, {2, 65532}, {1, 65532}})
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 -1 write", 65532, 65535)
+		checkSliceReleases(t, dir, flags, []generation{{1, 65532}, {2, 65532}, {3, 65535}})
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -1 -2 write", 65532, 65535)
 	}
 }
 
 // A mapping trace alone cannot observe individual releases inside the
-// page pool. Check the reverse order and exact sizes of both kinds of
+// page pool. Check the release order and exact sizes of both kinds of
 // storage, then restore the uninstrumented executable for syscall tracing.
 func checkSliceReleases(t *testing.T, dir string, flags []string, want []generation) {
 	t.Helper()
