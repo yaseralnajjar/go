@@ -47,7 +47,9 @@ func channelUses(fn *ir.Func) map[*ir.Name]*channelUse {
 			case ir.OCLOSE:
 				handle = op.X
 			case ir.ORECV:
-				if op.Type().IsPtr() && !guarded[op] && !discardedReceive(op, parent) {
+				// A receive used as a statement can lack a result type.
+				// Ownership depends on the element sent over the channel.
+				if op.X.Type().Elem().IsPtr() && !guarded[op] && !discardedReceive(op, parent) {
 					handle = op.X
 				}
 			}

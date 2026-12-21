@@ -492,7 +492,9 @@ func TestOwnershipLedger(t *testing.T) {
 			if name == "indexrotate" && (retired != 65536 || stats.acquired != 65544 || stats.peakObjects != 9 || stats.peakBytes != 72 || stats.resizes != 0) {
 				t.Fatalf("indexed store coverage: %+v with %d replacements", stats, retired)
 			}
-			if name == "fieldsplit" && (stats.acquired != 4*32768 || stats.peakObjects != 4 || stats.peakBytes != 112 || stats.resizes != 0) {
+			// The split header array dies once payload has been copied
+			// out. Its backing bytes remain live for the field views.
+			if name == "fieldsplit" && (stats.acquired != 4*32768 || stats.peakObjects != 3 || stats.peakBytes != 80 || stats.resizes != 0) {
 				t.Fatalf("unexpected split and field storage: %+v", stats)
 			}
 			// The 387 direct launches cross 64, 128 and 256 slots.
