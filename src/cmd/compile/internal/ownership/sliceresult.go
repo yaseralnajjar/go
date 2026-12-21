@@ -122,7 +122,7 @@ func (c *checker) adoptSliceTuple(as, inner *ir.AssignListStmt, call *ir.CallExp
 // Visit callees first so a direct return can rely on their result
 // contracts without depending on declaration order. The final audit
 // still requires an allocation proof at every actual acquisition.
-func recordSliceResults(pkg *ir.Package, checked []*ir.Func) {
+func recordSliceResults(pkg *ir.Package, checked []*ir.Func, handlers recoverySites) {
 	ir.VisitFuncsBottomUp(checked, func(group []*ir.Func, recursive bool) {
 		for _, fn := range group {
 			fact := pkg.OwnershipSummaries[fn]
@@ -132,7 +132,7 @@ func recordSliceResults(pkg *ir.Package, checked []*ir.Func) {
 			if !recursive {
 				ir.WithFunc(fn, func() { bindReturnedSlices(fn) })
 			}
-			if ownedSliceCandidate(fn) {
+			if ownedSliceCandidate(fn, handlers) {
 				fact.Result = ownedSliceResult
 				saveSummary(pkg, fn, fact)
 				fn.Pragma |= ir.Noinline
@@ -186,12 +186,14 @@ func bindReturnedSlices(fn *ir.Func) {
 // exits. Only nominate direct returns of local declarations here.
 // Require a distinct allocation proof at every return, including
 // returns inside loops and branches.
-func ownedSliceCandidate(fn *ir.Func) bool {
+func ownedSliceCandidate(fn *ir.Func, handlers recoverySites) bool {
 	found := false
 	bad := ir.Any(fn, func(n ir.Node) bool {
 		switch n := n.(type) {
-		case *ir.GoDeferStmt, *ir.ClosureExpr:
-			return true
+		case *ir.GoDeferStmt:
+			return n.Op() != ir.ODEFER
+		case *ir.ClosureExpr:
+			return !handlers.source[n]
 		case *ir.ReturnStmt:
 			if len(n.Results) != fn.Type().NumResults() {
 				return true
@@ -253,14 +255,14 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 }
 
 func (c *checker) transferSlice(ret *ir.ReturnStmt) ir.Node {
-	if len(ret.Results) != c.fn.Type().NumResults() || len(ret.Init()) != 0 || len(c.defers) != 0 {
+	if len(ret.Results) != c.fn.Type().NumResults() || len(ret.Init()) != 0 {
 		reject(ret, "slice transfer requires a direct return")
 		return ret
 	}
 	p, ok := ret.Results[0].(*ir.Name)
 	record := c.growing[p]
 	if !nilSlice(ret.Results[0]) && (!ok || !c.resultSlices.Has(p) || c.frame[p] == nil || c.live[p] <= 0 ||
-		record == nil || !slices.Contains(c.heap, p) || c.retainedSlices[p] || c.pinned[p]) {
+		record == nil || !slices.Contains(c.heap, p) || c.retainedSlices[p] || c.pinned[p] && ir.Reassigned(p)) {
 		reject(ret, "cannot return a slice borrow or an unverified backing array")
 		return ret
 	}
@@ -282,6 +284,9 @@ func (c *checker) transferSlice(ret *ir.ReturnStmt) ir.Node {
 		ret.Results[0] = typecheck.Call(pos, fn, ir.Nodes{p, typecheck.NodAddr(record), ir.NewUintptr(pos, elem.Size())}, false)
 		exit = frameExit(p)
 	}
+	// Every operand has been evaluated. The owner is still live while
+	// deferred calls run, including when a later defer recovers.
+	body = append(body, c.deferredCalls()...)
 	body = append(body, c.cleanup(pos, exit)...)
 	if len(body) == 0 {
 		return ret
@@ -308,14 +313,21 @@ func (a *fixedAudit) returnedSlice(ret *ir.ReturnStmt) (*ir.Name, bool) {
 	if !returnsOwnedSlice(a.viewCaller) || len(ret.Init()) != 0 || len(ret.Results) != a.viewCaller.Type().NumResults() {
 		return nil, false
 	}
+	empty := nilSlice(ret.Results[0])
 	for i, v := range ret.Results[1:] {
+		// Recovering before a return produces the zero tuple. Only
+		// literal zeros can bypass the ordinary result temporaries.
+		if empty && v.Op() == ir.OLITERAL && len(v.Init()) == 0 &&
+			types.Identical(v.Type(), a.viewCaller.Type().Result(i+1).Type) && ir.IsZero(v) {
+			continue
+		}
 		tmp, ok := v.(*ir.Name)
 		if !ok || !tmp.AutoTemp() || tmp.Curfn != a.viewCaller || tmp.Class != ir.PAUTO || tmp.Addrtaken() ||
 			!types.Identical(tmp.Type(), a.viewCaller.Type().Result(i+1).Type) {
 			return nil, false
 		}
 	}
-	if nilSlice(ret.Results[0]) {
+	if empty {
 		return nil, types.Identical(ret.Results[0].Type(), a.viewCaller.Type().Result(0).Type)
 	}
 	p, call := sliceTransfer(ret)

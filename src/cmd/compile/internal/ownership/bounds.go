@@ -21,6 +21,12 @@ func (c *checker) handlesFault() bool {
 	if c.signals.owner(c.fn) {
 		return !c.canRecover
 	}
+	// An unnamed slice result may be nil on success. A local
+	// handler can therefore recover into the zero result, but nil
+	// cannot signal an unhandled failure to a caller.
+	if returnsOwnedSlice(c.fn) {
+		return c.canRecover && c.signals[c.fn] == nil
+	}
 	return (c.canRecover || c.signals[c.fn] != nil) && copyResults(c.fn.Type())
 }
 

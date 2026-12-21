@@ -1082,3 +1082,38 @@ func TestOwnedSliceTransferAudit(t *testing.T) {
 		})
 	}
 }
+
+// A recovery exit bypasses the result temporaries only for a literal
+// zero tuple. In particular, no initializer may read released storage.
+func TestSliceRecoveryAudit(t *testing.T) {
+	initReleaseTestTypes()
+	saved := typecheck.Target
+	defer func() { typecheck.Target = saved }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	pkg := types.NewPkg("slice.recovery", "recovery")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	word := types.Types[types.TINT]
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("produce"), types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, buf), types.NewField(pos, nil, word)}))
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{Result: ownedSliceResult})
+	a := fixedAudit{viewCaller: fn}
+	for _, mutation := range []string{"zero", "nonzero", "wrong type", "hidden effect", "ordinary local"} {
+		t.Run(mutation, func(t *testing.T) {
+			v := ir.NewZero(pos, word)
+			switch mutation {
+			case "nonzero":
+				v = ir.NewInt(pos, 1)
+			case "wrong type":
+				v = ir.NewZero(pos, types.Types[types.TUINT])
+			case "hidden effect":
+				v.(ir.InitNode).SetInit(ir.Nodes{ir.NewReturnStmt(pos, nil)})
+			case "ordinary local":
+				v = ir.NewNameAt(pos, pkg.Lookup("n"), word)
+			}
+			ret := ir.NewReturnStmt(pos, ir.Nodes{ir.NewNilExpr(pos, buf), v})
+			if p, ok := a.returnedSlice(ret); p != nil || ok != (mutation == "zero") {
+				t.Fatalf("transfer %v, approved %v", p, ok)
+			}
+		})
+	}
+}

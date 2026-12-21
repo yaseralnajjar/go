@@ -179,7 +179,7 @@ func fixedHost(fn *ir.Func) bool {
 			// may also borrow a scalar slot for the entire frame. Its
 			// address cannot designate any part of a slice allocation.
 			call, ok := n.(*ir.GoDeferStmt).Call.(*ir.CallExpr)
-			if !ok || call.Op() != ir.OCALLFUNC {
+			if !ok || call.Op() != ir.OCALLFUNC && call.Op() != ir.OPRINT && call.Op() != ir.OPRINTLN {
 				return true
 			}
 			for _, v := range call.Args {
@@ -188,7 +188,7 @@ func fixedHost(fn *ir.Func) bool {
 					// allocation and an exact saved header can register.
 					continue
 				}
-				if scalar(v.Type()) {
+				if scalar(v.Type()) || staticText(v) {
 					continue
 				}
 				a, ok := v.(*ir.AddrExpr)

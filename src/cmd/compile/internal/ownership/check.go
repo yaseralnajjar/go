@@ -323,7 +323,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			})
 		}
 	}
-	recordSliceResults(pkg, checked)
+	recordSliceResults(pkg, checked, handlers)
 	forwardPrefixes(pkg)
 	// Staging happens before local return summaries are available.
 	// Never treat a relay or a field borrow as a private allocation.

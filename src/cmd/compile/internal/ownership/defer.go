@@ -114,6 +114,17 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			if staticDeferArg(call, arg) {
 				continue
 			}
+			// A stable frame header is its own snapshot. Keep the
+			// allocation live for replay without detaching its record.
+			// After replay the frame may still return that array.
+			if root := c.sliceArgs[i]; root != nil && arg == root && c.frame[root] != nil && !ir.Reassigned(root) {
+				if c.pinned == nil {
+					c.pinned = make(map[*ir.Name]bool)
+				}
+				c.pinned[root] = true
+				delete(c.sliceArgs, i)
+				continue
+			}
 			// Map descriptors and stable pointer bindings have the same
 			// value at registration and replay. Preserve their names so
 			// each exit can verify which keys the table may retain.

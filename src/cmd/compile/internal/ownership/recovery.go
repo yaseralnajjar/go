@@ -284,7 +284,7 @@ func (c *checker) localPanic(n *ir.UnaryExpr) ir.Node {
 // modify named results. Only read those results after the last defer.
 func (c *checker) unwind(at ir.Node) ir.Nodes {
 	owner := c.signals.owner(c.fn) && !c.canRecover
-	if !owner && (!c.canRecover && c.signals[c.fn] == nil || !copyResults(c.fn.Type())) {
+	if !c.handlesFault() {
 		reject(at, "panic requires a recovery handler and copyable results")
 		return nil
 	}
