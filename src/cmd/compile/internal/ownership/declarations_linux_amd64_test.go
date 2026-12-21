@@ -78,3 +78,30 @@ func TestSharedCopiesRelease(t *testing.T) {
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 16384, 16384)
 	}
 }
+
+// Both headers have at least 131073 elements. The copied selector
+// keeps both possible allocations live, without creating a third one.
+func TestIndependentDeclsRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func run(fail bool) int {
+ a,b:=make([]byte,131073),make([]byte,147457)
+ p:=a
+ if fail{p=b}
+ q:=p
+ r:=q
+ r[131072]=42
+ if fail && r[131072]==42 {panic(1)}
+ return int(a[131072])+int(b[131072])
+}
+func main(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ if run(false)==42{run(true)}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 -1 3 4 -4 -3 write", 131073, 147457, 131073, 147457)
+	}
+}

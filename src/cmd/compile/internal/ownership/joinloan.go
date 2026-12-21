@@ -14,13 +14,15 @@ import (
 // Each assignment starts a new loan. Ownership and cleanup stay with the
 // sources. Every selected origin must outlive the borrowing variable.
 type joinedLoan struct {
-	parent  *ir.Name // immediate source of a direct copy
-	scope   *lexicalScope
-	depth   int         // checker depth at the declaration
-	packet  *packetView // single binding to a record before transfer
-	decl    *ir.AssignStmt
-	sources map[*ir.AssignStmt]loan
-	roots   map[*ir.Name]bool
+	window       *loanWindow // endpoints of a slice derived from a selector
+	fixedHeaders bool        // every possible slice source has an unchanged header
+	parent       *ir.Name    // immediate source of a direct copy
+	scope        *lexicalScope
+	depth        int         // checker depth at the declaration
+	packet       *packetView // single binding to a record before transfer
+	decl         *ir.AssignStmt
+	sources      map[*ir.AssignStmt]loan
+	roots        map[*ir.Name]bool
 }
 
 func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan, frame map[*ir.Name]*ir.AssignStmt) (map[*ir.Name]*joinedLoan, map[*ir.Name]*lexicalScope) {
@@ -81,11 +83,11 @@ func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan, frame map[*ir.Name]*i
 		}
 		// A default slice can be replaced before its first use.
 		// No header can be changed after an observation of len or cap.
-		selector := view(x.Type()) && scalar(x.Type().Elem()) && (as.Y == nil || as.Y.Op() == ir.ONAME)
+		selector := view(x.Type()) && scalar(x.Type().Elem()) && (as.Y == nil || copySource(as.Y) != nil)
 		if !pointer(x.Type()) && !selector {
 			return
 		}
-		if as.Y != nil && (x.Defn != as || as.Y.Op() != ir.ONAME && as.Y.Op() != ir.OADDR && as.Y.Op() != ir.OINDEX && fieldGetter(as.Y) == nil) {
+		if as.Y != nil && (x.Defn != as || copySource(as.Y) == nil && as.Y.Op() != ir.OADDR && as.Y.Op() != ir.OINDEX && fieldGetter(as.Y) == nil) {
 			return
 		}
 		if candidates == nil {
@@ -204,9 +206,14 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 					return false
 				}
 				origin := joinedSource(as.Y)
-				if src := candidates[origin.root]; src != nil && as == plan.decl && as.Y == origin.root && src.packet == nil && src.scope.contains(plan.scope) {
-					plan.parent = origin.root
-					plan.sources[as] = origin
+				from := copySource(as.Y)
+				if src := candidates[from]; src != nil && as == plan.decl && src.packet == nil && src.scope.contains(plan.scope) {
+					plan.parent = from
+					if s, ok := as.Y.(*ir.SliceExpr); ok {
+						window := savedWindow(s)
+						plan.window = &window
+					}
+					plan.sources[as] = whole(from)
 				} else if !owners[origin.root].contains(plan.scope) || as != plan.decl && len(as.Init()) != 0 {
 					delete(candidates, x)
 				} else {
@@ -214,7 +221,11 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 				}
 				return false
 			}
-			if as, ok := parent.(*ir.AssignStmt); ok && as.Y == x && as.Def {
+			binding := parent
+			if s, ok := parent.(*ir.SliceExpr); ok && s.X == x {
+				binding = grand
+			}
+			if as, ok := binding.(*ir.AssignStmt); ok && copySource(as.Y) == x && as.Def {
 				dst, _ := as.X.(*ir.Name)
 				if child := candidates[dst]; child != nil && child.decl == as && plan.packet == nil {
 					link(x, dst)
@@ -273,9 +284,12 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 	if !graph.valid {
 		return nil
 	}
+	writes := indexOracle(fn)
 	for x, plan := range candidates {
 		if !plan.safe(graph.forward, entry, x, tree) {
 			delete(candidates, x)
+		} else if plan.packet == nil && plan.parent == nil && view(x.Type()) {
+			plan.fixedHeaders = plan.stableSources(writes())
 		}
 	}
 	peers.prune(candidates)
@@ -556,9 +570,58 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copie
 	return true
 }
 
+// Only a direct selection of unchanged headers can inherit the
+// minimum length and capacity known at the selector's declaration.
+// The selected name itself can have multiple definitions.
+func (plan *joinedLoan) stableSources(writes *ir.ReassignOracle) bool {
+	for as, origin := range plan.sources {
+		x := origin.root
+		if x == nil || as.Y != x || !view(x.Type()) || x.Addrtaken() || writes.Reassigned(x) {
+			return false
+		}
+	}
+	return len(plan.sources) != 0
+}
+
+func (c *checker) selectedExtent(plan *joinedLoan) extent {
+	if plan.parent != nil {
+		if s, ok := plan.decl.Y.(*ir.SliceExpr); ok {
+			for _, v := range [...]ir.Node{s.Low, s.High, s.Max} {
+				if v != nil {
+					c.value(v)
+				}
+			}
+			e := c.viewExtent(s)
+			if !s.Bounded() {
+				reject(s, "cannot prove bounds of selected slice view")
+			}
+			return e
+		}
+		// A copy takes the current header. It cannot be rebound.
+		return c.extents[plan.parent]
+	}
+	if !plan.fixedHeaders {
+		return extent{}
+	}
+	var common extent
+	first := true
+	for root := range plan.roots {
+		if first {
+			common = c.extents[root]
+			first = false
+		} else {
+			common = common.common(c.extents[root])
+		}
+	}
+	return common
+}
+
 func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
 	if as == plan.decl {
 		plan.depth = c.depth
+		if view(x.Type()) && plan.packet == nil {
+			c.setExtent(x, c.selectedExtent(plan))
+		}
 		// The borrow has no independent storage. Calls and writes
 		// through it affect every parameter that it can designate.
 		for root := range plan.roots {
@@ -602,6 +665,12 @@ func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
 	if slot, ok := c.localBorrows[x].Slots[as]; ok {
 		if stackLoan(slot) != origin || !c.localProjection(as.Y, slot) {
 			reject(as, "invalid stack region for joined borrow")
+		}
+		return
+	}
+	if plan.parent != nil {
+		if copySource(as.Y) != plan.parent || c.borrow(plan.parent) != origin {
+			reject(as, "invalid copy of a joined borrow")
 		}
 		return
 	}

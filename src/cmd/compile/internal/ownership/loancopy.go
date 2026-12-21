@@ -41,7 +41,7 @@ func buildLoanTree(plans map[*ir.Name]*joinedLoan) (loanTree, bool) {
 			continue
 		}
 		as := plan.decl
-		if plans[parent] == nil || plans[parent].packet != nil || as == nil || as.X != x || as.Y != parent || x.Defn != as ||
+		if plans[parent] == nil || plans[parent].packet != nil || as == nil || as.X != x || copySource(as.Y) != parent || x.Defn != as ||
 			!as.Def || len(plan.sources) != 1 || plan.sources[as] != whole(parent) {
 			return nil, false
 		}
@@ -79,4 +79,42 @@ func buildLoanTree(plans map[*ir.Name]*joinedLoan) (loanTree, bool) {
 		}
 	}
 	return tree, pending == 0 // cycles have no root
+}
+
+// A saved slice is a copy of a header with new endpoints. Borrow the
+// entire parent conservatively. Its length proof is separate from the
+// lifetime proof and must use the resulting view's own coordinates.
+func copySource(v ir.Node) *ir.Name {
+	if s, ok := v.(*ir.SliceExpr); ok {
+		if s.Op() != ir.OSLICE && s.Op() != ir.OSLICE3 || len(s.Init()) != 0 {
+			return nil
+		}
+		for _, n := range [...]ir.Node{s.Low, s.High, s.Max} {
+			if n != nil && (len(n.Init()) != 0 || n.Op() != ir.OLITERAL && n.Op() != ir.ONAME) {
+				return nil
+			}
+		}
+		v = s.X
+	}
+	x, _ := v.(*ir.Name)
+	return x
+}
+
+// Remember the exact coordinates whose bounds the checker proved.
+// Copying a slice node itself would retain mutable endpoint fields.
+type loanWindow struct {
+	op             ir.Op
+	low, high, max ir.Node
+}
+
+func savedWindow(s *ir.SliceExpr) loanWindow {
+	return loanWindow{s.Op(), s.Low, s.High, s.Max}
+}
+
+func (plan *joinedLoan) validWindow(v ir.Node) bool {
+	s, ok := v.(*ir.SliceExpr)
+	if !ok {
+		return plan.window == nil
+	}
+	return plan.window != nil && *plan.window == savedWindow(s) && s.Bounded()
 }

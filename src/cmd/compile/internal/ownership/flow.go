@@ -274,6 +274,13 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 				}
 			} else if g.reads != nil {
 				use.transient = x.Type().IsSlice() && transientSliceUse(x, parent, grand)
+				// A length or capacity observation needs this generation
+				// of the header, but touches no element of its storage.
+				// Keep it visible to lifetime and header stability checks.
+				if q, ok := parent.(*ir.UnaryExpr); ok && (q.Op() == ir.OLEN || q.Op() == ir.OCAP) && view(x.Type()) {
+					use.hi = use.lo
+					use.read = true
+				}
 				if call := immediateCall(x, parent); call != nil {
 					use.read = g.reads(call, x)
 				}

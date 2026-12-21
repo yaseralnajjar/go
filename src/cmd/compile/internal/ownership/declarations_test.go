@@ -59,3 +59,53 @@ func TestBorrowDeclsReject(t *testing.T) {
 		})
 	}
 }
+
+// All the destinations are fresh. The general lifetime analysis must
+// see each binding, including when the source shadows an outer name.
+func TestIndependentDecls(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"literals", "a,b:=[]int{n,1},[]int{n+1,3};a[1]+=b[0];println(a[0],a[1],b[1])"},
+		{"lengths", "a:=[]int{n,2};b,c:=make([]int,len(a)),make([]int,0,len(a));println(len(b),len(c),cap(c))"},
+		{"maps", "a,b:=map[int]int{n:20},map[int]int{2:22};println(a[n]+b[2])"},
+		{"make", "a,b:=make(map[int]int),make(map[int]int);a[n]=20;b[2]=22;println(a[n]+b[2])"},
+		{"channels", "c,a:=make(chan int,1),[]int{42};c<-a[0];println(<-c)"},
+		{"mixed", "s,p,m:=[]int{42},new(int),make(map[int]int);*p=s[0];m[n]=*p;println(m[n])"},
+		{"shadow", "if n>0{s,n:=[]int{n},n+2;println(s[0],n)};println(n)"},
+		{"loop", "for i:=range 4{a,b:=[]int{n+i},[]int{n-i};println(a[0],b[0])}"},
+		{"selection", "a,b:=make([]byte,131073),make([]byte,147457);p:=a;if n>0{p=b};q:=p;r:=q;r[131072]=1;println(a[131072],b[131072])"},
+		{"capacity", "a,b:=make([]int,0,4),make([]int,1,7);p:=a;if n>0{p=b};q:=p;r:=q[:4];r[3]=n;println(len(q),len(r),r[3])"},
+		{"subslice", "a,b:=[]int{n,2,3,4},[]int{n,6,7,8,9};p:=a;if n>0{p=b};q:=p[1:4:4];r:=q[1:];r[0]++;println(len(p),len(q),cap(q),r[0],len(r))"},
+		{"shared header", "a,b:=[]int{1},[]int{2};p:=a;if n>0{p=b};q:=p[:];x:=len(p)+cap(a);q[0]=n;println(x,q[0])"},
+		{"guard", "a,b:=[]int{n},[]int{1,2};p:=a;if n>0{p=b};if len(p)>1{q:=p;println(q[1])}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc run(n int){"+tc.body+"}\nfunc main(){run(0);run(3)}")
+			compareAppendOutput(t, dir)
+			compareAppendOutput(t, dir, "-gcflags=all=-N -l")
+		})
+	}
+}
+
+func TestIndependentDeclsReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"length", "a,b:=[]int{1,2},[]int{3};p:=a;if flag{p=b};q:=p;r:=q;println(r[1])"},
+		{"spare", "a,b:=make([]int,1,2),make([]int,2,4);p:=a;if flag{p=b};q:=p;println(q[1])"},
+		{"capacity", "a,b:=make([]int,0,3),make([]int,1,4);p:=a;if flag{p=b};q:=p;println(len(q[:4]))"},
+		{"shortened", "a,b:=[]int{1,2},[]int{3,4};var p []int;if flag{a=a[:1];p=a}else{p=b};q:=p;println(q[1])"},
+		{"uninitialized", "a,b:=[]int{1},[]int{2};var p []int;if flag{p=a}else if a[0]==2{p=b};q:=p;println(q[0])"},
+		{"changed header", "a,b:=[]int{1,2},[]int{3};p:=a;if len(p)>1{p=b;q:=p;println(q[1])}"},
+		{"parent store", "a,b:=[]int{1},[]int{2};p:=a;if flag{p=b};r:=p[:1];p[0]=2;println(r[0])"},
+		{"sibling view", "a,b:=[]int{1},[]int{2};p:=a;if flag{p=b};r:=p[:1];s:=p[:1];s[0]=42;println(r[0])"},
+		{"clipped", "a,b:=[]int{1,2},[]int{1,2,3};p:=a;if flag{p=b};q:=p[:1:1];r:=q[:2];println(len(r))"},
+		{"offset", "a,b:=[]int{1,2},[]int{1,2,3};p:=a;if flag{p=b};q:=p[1:];println(q[1])"},
+		{"call", "a,b:=[]int{side()},[]int{1};println(a[0],b[0])"},
+		{"reuse", "a:=[]int{1};a,b:=[]int{2},[]int{3};println(a[0],b[0])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc side()int{println(0);return 1}\nfunc run(flag bool){"+tc.body+"}\nfunc main(){run(true)}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

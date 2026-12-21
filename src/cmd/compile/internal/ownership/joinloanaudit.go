@@ -27,7 +27,7 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 		}
 		x, _ := as.X.(*ir.Name)
 		plan := plans[x]
-		src, _ := as.Y.(*ir.Name)
+		src := copySource(as.Y)
 		if plan == nil {
 			if plans[src] != nil {
 				return false
@@ -55,9 +55,13 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 		}
 		children[src] = append(children[src], x)
 	}
+	writes := indexOracle(fn)
 	var descendants ir.NameSet
 	var work []*ir.Name
 	for x, plan := range plans {
+		if plan.fixedHeaders && !plan.stableSources(writes()) {
+			return false
+		}
 		clear(descendants)
 		work = append(work, children[x]...)
 		for len(work) > 0 {
@@ -77,7 +81,11 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 			if !bindings[as] || as.X != x || as.Y == nil {
 				return false
 			}
-			if v := plan.packet; v != nil {
+			if plan.parent != nil {
+				if !plan.validWindow(as.Y) {
+					return false
+				}
+			} else if v := plan.packet; v != nil {
 				s, ok := as.Y.(*ir.SliceExpr)
 				if as != plan.decl || !ok || !v.borrowed() || !v.valid(s) || v.loan() != place {
 					return false

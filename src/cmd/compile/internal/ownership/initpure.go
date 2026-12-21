@@ -70,6 +70,7 @@ type initializerScope struct {
 	proof  initializerProof
 	fn     *ir.Func
 	locals map[*ir.Name]bool
+	decl   *ir.AssignListStmt // local parallel declaration, before any store
 }
 
 func (s initializerScope) call(call *ir.CallExpr) bool {
@@ -128,6 +129,9 @@ func (s initializerScope) value(v ir.Node) bool {
 		return s.proof != nil && staticFunction(v)
 	case ir.ONAME:
 		x := v.(*ir.Name)
+		if s.decl != nil {
+			return (x.Class == ir.PAUTO || x.Class == ir.PPARAM) && x.Defn != s.decl && sourceName(s.fn, x) && plain(x.Type())
+		}
 		// A read of another package variable has no effects. Its own
 		// initializer is checked separately, even if this read is dropped.
 		return x.Class == ir.PFUNC || s.locals[x] || s.fn != nil && x.Class == ir.PPARAM && x.Curfn == s.fn ||
@@ -144,7 +148,7 @@ func (s initializerScope) value(v ir.Node) bool {
 		ir.OPLUS, ir.ONEG, ir.OBITNOT, ir.ONOT, ir.OANDAND, ir.OOROR:
 		// Integer overflow is defined. Leave division, shifts,
 		// indexing and all operations that can trap to the checker.
-		if s.proof == nil || !scalar(v.Type()) {
+		if s.proof == nil && s.decl == nil || !scalar(v.Type()) {
 			return false
 		}
 	case ir.OSTR2BYTES:

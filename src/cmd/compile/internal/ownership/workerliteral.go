@@ -25,7 +25,6 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 		if fn.Sym().Name != "main" || !concreteBody(fn) {
 			continue
 		}
-		splitChannelDecls(fn)
 		var writes *ir.ReassignOracle
 		var forwarders []workerForwarder
 		for _, stmt := range fn.Body {

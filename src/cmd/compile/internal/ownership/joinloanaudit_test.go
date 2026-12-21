@@ -289,6 +289,29 @@ func TestJoinedCopyAudit(t *testing.T) {
 	if !valid() {
 		t.Error("restored chain rejected")
 	}
+	window := ir.NewSliceExpr(pos, ir.OSLICE3, y, nil, ir.NewInt(pos, 1), ir.NewInt(pos, 2))
+	window.SetType(typ)
+	window.SetBounded(true)
+	second.Y = window
+	if valid() {
+		t.Error("accepted slice in place of a copy")
+	}
+	proof := savedWindow(window)
+	plans[z].window = &proof
+	if !valid() {
+		t.Fatal("rejected checked view")
+	}
+	window.Max = ir.NewInt(pos, 3)
+	if valid() {
+		t.Error("accepted changed capacity")
+	}
+	window.Max = proof.max
+	window.SetBounded(false)
+	if valid() {
+		t.Error("accepted lost bounds proof")
+	}
+	second.Y = y
+	plans[z].window = nil
 	delete(plans, z)
 	if valid() {
 		t.Error("accepted untracked copy")

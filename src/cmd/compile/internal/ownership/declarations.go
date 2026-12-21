@@ -29,22 +29,22 @@ func freshDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 			return false
 		}
 		d, ok := as.Init()[i].(*ir.Decl)
-		if !ok || d.Op() != ir.ODCL || d.X != x {
+		if !ok || d.Op() != ir.ODCL || d.X != x || len(d.Init()) != 0 {
 			return false
 		}
 	}
 	return true
 }
 
-// The new names are out of scope on the right. Restrict operands to
-// copies and non-failing local addresses so no operand can observe an
-// earlier binding or interrupt the declaration. Each resulting binding
-// still goes through ordinary move, borrow and escape analysis.
-func borrowDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
+// New names are out of scope on the right. Keep evaluation in source
+// order and expose the bindings one at a time only if no operand can
+// observe a store, invoke user code or trap. The ordinary analysis still
+// checks each allocation, move, loan and lifetime.
+func independentDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 	if !freshDecls(fn, as) {
 		return false
 	}
-	hasBorrow := false
+	split := false
 	for i, v := range as.Rhs {
 		if len(v.Init()) != 0 || !types.Identical(v.Type(), as.Lhs[i].Type()) {
 			return false
@@ -55,7 +55,7 @@ func borrowDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 				return false
 			}
 			if pointer(v.Type()) || view(v.Type()) {
-				hasBorrow = true
+				split = true
 			} else if !scalar(v.Type()) {
 				return false
 			}
@@ -64,7 +64,7 @@ func borrowDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 				return false
 			}
 			if arrayBorrowDecl(fn, as, v) {
-				hasBorrow = true
+				split = true
 				continue
 			}
 			slot := joinedSlot(v)
@@ -79,14 +79,38 @@ func borrowDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 			})) {
 				return false
 			}
-			hasBorrow = true
-		default:
-			if v.Op() != ir.OLITERAL || !scalar(v.Type()) {
+			split = true
+		case *ir.MakeExpr:
+			switch v.Op() {
+			case ir.OMAKESLICE:
+				if _, ok := constantMake(v); !ok && sizedSource(v) == nil {
+					return false
+				}
+			case ir.OMAKECHAN, ir.OMAKEMAP:
+				if v.Cap != nil || v.Len == nil || len(v.Len.Init()) != 0 || bound(v.Len, -1) < 0 {
+					return false
+				}
+			default:
 				return false
+			}
+			split = true
+		default:
+			scope := initializerScope{fn: fn, decl: as}
+			if !scope.value(v) {
+				return false
+			}
+			switch v.Op() {
+			case ir.OSLICELIT, ir.OMAPLIT:
+				split = true
+			case ir.ONEW, ir.OLITERAL, ir.OARRAYLIT, ir.OSTRUCTLIT:
+			default:
+				if !scalar(v.Type()) {
+					return false
+				}
 			}
 		}
 	}
-	return hasBorrow
+	return split
 }
 
 // An address through an array pointer can move past earlier bindings
