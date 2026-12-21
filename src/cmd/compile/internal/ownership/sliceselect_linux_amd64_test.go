@@ -104,3 +104,107 @@ func main(){
 		return err
 	})
 }
+
+// Calls and receives in a select send run on entry in source order.
+// The worker may suspend with several earlier values still live.
+func TestSliceOperands(t *testing.T) {
+	const helpers = `package main
+func data(n int) []byte {
+ var b []byte
+ for i:=range n {b=append(b,byte(i))}
+ return b
+}
+func size(a,b []byte)int{return len(a)+len(b)}
+func step(p *int,n int)int{*p=*p*10+n;return n}
+`
+	for _, tc := range []struct{ name, program, want string }{
+		{"pipeline", `
+func produce(a chan<- []byte){a<-make([]byte,1234);a<-data(10);a<-nil;a<-make([]byte,0)}
+func forward(a <-chan []byte,b chan<- []byte){for range 4{b<- <-a}}
+func main(){
+ a:=make(chan []byte)
+ b:=make(chan []byte)
+ go produce(a)
+ go forward(a,b)
+ n:=size(<-b,<-b)
+ p:=<-b
+ q:=<-b
+ println(n,p==nil,q==nil)
+}`, "1244 true false\n"},
+		{"order", `
+func worker(a chan<- []byte,c,done chan<- int){
+ i:=0;select{case a<-data(step(&i,1)):case c<-step(&i,2):case a<-data(step(&i,3)):default:done<-i}
+}
+func main(){
+ a:=make(chan []byte);c:=make(chan int);done:=make(chan int)
+ go worker(a,c,done)
+ println(<-done)
+}`, "123\n"},
+		{"factory", `
+func worker(a,b chan<- []byte,done chan<- int){
+ done<-0
+ select {case a<-make([]byte,12345):done<-1;case b<-data(9000):done<-2}
+}
+func main(){
+ a:=make(chan []byte);b:=make(chan []byte);ack:=make(chan int)
+ go worker(a,b,ack)
+ <-ack
+ println(len(<-b),<-ack)
+}`, "9000 2\n"},
+		{"receive order", `
+func worker(a <-chan []byte,b chan<- []byte,done chan<- int){
+ select {case b<- <-a:done<-1;case b<- <-a:done<-2}
+}
+func main(){
+ a:=make(chan []byte);b:=make(chan []byte);ack:=make(chan int)
+ go worker(a,b,ack)
+ a<-data(9000);a<-data(7000)
+ n:=len(<-b)
+ i:=<-ack
+ println(n+2000*i)
+}`, "11000\n"},
+		{"cancel during evaluation", `
+func worker(a,b chan []byte) {
+ select {case b<-make([]byte,8000):case b<- <-a:case b<- <-a:}
+}
+func main(){
+ a:=make(chan []byte);b:=make(chan []byte)
+ go worker(a,b)
+ a<-make([]byte,9000)
+ println("done")
+}`, "done\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", helpers+tc.program)
+			checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+				stats, err := readLedger(pipe, tc.want, func(generation, uint64) {})
+				if err == nil && (stats.acquired < 2 || stats.acquired != stats.released) {
+					return fmt.Errorf("allocations %+v", stats)
+				}
+				return err
+			})
+		})
+	}
+}
+
+func TestSliceOperandReject(t *testing.T) {
+	for _, tc := range []struct{ name, worker, main string }{
+		{"borrowed result", "p:=make([]byte,9000);a<-view(p)", "println(len(<-a))"},
+		{"losing view", "p:=make([]byte,9000);select{case a<-view(p):case a<-make([]byte,32):}", "println(len(<-a))"},
+		{"interior", "p:=make([]byte,9000);a<-p[1:]", "println(len(<-a))"},
+		{"capacity", "a<-data(1000)", "println(cap(<-a))"},
+		{"through call", "a<-data(1000)", "println(storage(<-a))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func view(b []byte)[]byte{return b[:]}
+func storage(b []byte)int{return cap(b)}
+func data(n int)[]byte{var b []byte;for i:=range n {b=append(b,byte(i))};return b}
+func worker(a chan<- []byte){`+tc.worker+`}
+func main(){a:=make(chan []byte);go worker(a);`+tc.main+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

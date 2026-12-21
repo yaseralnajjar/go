@@ -895,7 +895,7 @@ makes each iteration a separate scope. Breaking or continuing releases
 the current message. A discarded message is released at the receive.
 
 A [select](sliceselect_linux_amd64_test.go) can send a named owner or
-receive into a new local, with an optional status. The same owner may
+a fresh value and receive into a new local, with an optional status. The same owner may
 appear in several cases. Only the winning send consumes it. A default
 case never parks. If a blocking select must wait, each slice send
 borrows its array through a separate 32-byte descriptor. A match moves
@@ -912,6 +912,20 @@ The fixed-layout packet path avoids this extra allocation when every
 sender agrees on both dimensions. A mismatch or a reassigned header
 requires descriptors for the entire connected pipeline. This includes
 other callers of a shared worker and every forwarding edge.
+
+The [operand pass](sendoperand.go) gives each fresh array, checked
+factory result, nil slice or received message a private owner slot.
+For `case out <- <-in`, the input receive takes place on entry to the
+select, even if another arm wins. The compiler stages operands in
+source order. Cancellation during a later receive releases earlier
+values. An array borrowed from a caller cannot supply a fresh slot.
+
+The [stream multiplexer](testdata/streammux/main.go) reads standard
+input and descriptor 3 concurrently. The first available chunk can
+reach standard output while the other input is idle. After one input
+closes, a range loop drains the other. Its [integration test](streammux_linux_amd64_test.go)
+reconstructs both binary streams and checks peak live allocation
+size against the space for eight 32 KiB buffers.
 
 The [number command](testdata/number/main.go) sends `chunks <- b[:n]`
 after a successful read. The compiler checks that the count belongs to

@@ -251,11 +251,13 @@ func (p *receivePlan) operand(slot *ir.Node) bool {
 	case *ir.UnaryExpr:
 		switch n.Op() {
 		case ir.ORECV:
-			if !scalar(n.Type()) || n.X.Op() != ir.ONAME || n.X == p.sending {
+			if !scalar(n.Type()) && !fixedSlice(n.Type()) || n.X.Op() != ir.ONAME || n.X == p.sending {
 				return false
 			}
 			p.slots = append(p.slots, slot)
 			return true
+		case ir.OLEN, ir.OCAP:
+			return n.X.Op() == ir.ORECV && fixedSlice(n.X.Type()) && p.operand(&n.X)
 		case ir.ONOT, ir.ONEG, ir.OBITNOT:
 			return p.operand(&n.X)
 		}

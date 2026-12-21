@@ -22,10 +22,10 @@ func (t *temporaryOwners) selectSends(sel *ir.SelectStmt) ir.Nodes {
 		if !ok {
 			continue
 		}
-		if len(send.Init()) != 0 || send.Chan.Op() != ir.ONAME || !handoffElement(send.Value.Type()) {
+		if len(send.Init()) != 0 || send.Chan.Op() != ir.ONAME || !handoffElement(send.Value.Type()) && !fixedSlice(send.Value.Type()) {
 			return nil
 		}
-		if send.Value.Type().IsPtr() && send.Value.Op() != ir.ONAME {
+		if !wordValue(send.Value.Type()) && send.Value.Op() != ir.ONAME {
 			if !freshSend(t.fn, send) {
 				return nil
 			}
@@ -42,7 +42,7 @@ func (t *temporaryOwners) selectSends(sel *ir.SelectStmt) ir.Nodes {
 	var body ir.Nodes
 	for _, cc := range sel.Cases {
 		if send, ok := cc.Comm.(*ir.SendStmt); ok {
-			if !send.Value.Type().IsPtr() {
+			if wordValue(send.Value.Type()) {
 				body.Append(t.save(&send.Value))
 			} else if send.Value.Op() != ir.ONAME {
 				body = append(body, t.saveSend(send)...)
@@ -53,7 +53,25 @@ func (t *temporaryOwners) selectSends(sel *ir.SelectStmt) ir.Nodes {
 }
 
 func freshSend(fn *ir.Func, send *ir.SendStmt) bool {
-	return len(send.Init()) == 0 && send.Chan.Op() == ir.ONAME && freshPayload(fn, send.Value)
+	if len(send.Init()) != 0 || send.Chan.Op() != ir.ONAME {
+		return false
+	}
+	v := send.Value
+	if !fixedSlice(v.Type()) {
+		return freshPayload(fn, v)
+	}
+	// A received message, independent allocation or checked factory
+	// result can acquire its own storage record. A view cannot.
+	if !frameScheduler(fn) || len(v.Init()) != 0 {
+		return false
+	}
+	switch x := v.(type) {
+	case *ir.MakeExpr:
+		return frameMake(x, true)
+	case *ir.UnaryExpr:
+		return x.Op() == ir.ORECV && x.X.Op() == ir.ONAME && x.X != send.Chan
+	}
+	return nilSlice(v) || temporaryOwner(v) != nil
 }
 
 // A fresh payload can be placed in a new owner slot before transfer.
@@ -78,6 +96,13 @@ func freshPayload(fn *ir.Func, v ir.Node) bool {
 func (t *temporaryOwners) saveSend(send *ir.SendStmt) ir.Nodes {
 	as := t.bind(send.Value)
 	send.Value = as.X
+	if fixedSlice(as.X.Type()) {
+		if nilSlice(as.Y) {
+			// Use the same empty record as a zero-valued local.
+			as.Def, as.Y, as.X.(*ir.Name).Defn = false, nil, nil
+		}
+		return ir.Nodes{as}
+	}
 	if init := initializedNew(t.fn, as); init != nil {
 		return init
 	}
