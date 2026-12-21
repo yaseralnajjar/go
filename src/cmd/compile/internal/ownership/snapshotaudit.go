@@ -101,8 +101,10 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 	parent := make(dropParents)
 	return verifyObligations(f, entry, "outstanding snapshot at exit", func(p *flowPoint, s *dropState) string {
 		for _, use := range p.uses {
-			wants := lists[use.root]
-			if wants == nil {
+			// A list of literals or caller-owned strings has an empty
+			// backing set. Only a scalar header needs its own root.
+			wants, container := lists[use.root]
+			if !container {
 				wants = []*ir.Name{roots[use.root]}
 			}
 			for _, want := range wants {

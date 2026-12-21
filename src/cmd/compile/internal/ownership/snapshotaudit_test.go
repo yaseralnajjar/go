@@ -81,6 +81,9 @@ func TestSnapshotAudit(t *testing.T) {
 		v.Defn = as
 		return v
 	}
+	static := header("static", ir.NewCompLitExpr(pos, ir.OSLICELIT, list.Type(), ir.Nodes{ir.NewString(pos, "literal")}))
+	fn.Dcl = append(fn.Dcl, static)
+	readStatic := ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{static})
 	head := header("head", ir.NewSliceExpr(pos, ir.OSLICE, list, nil, ir.NewInt(pos, 1), nil))
 	copyHead := header("copyHead", head)
 	tail := header("tail", ir.NewSliceExpr(pos, ir.OSLICE, copyHead, ir.NewInt(pos, 1), ir.NewInt(pos, 2), nil))
@@ -146,6 +149,8 @@ func TestSnapshotAudit(t *testing.T) {
 		body           ir.Nodes
 		returns, valid bool
 	}{
+		{"static list after release", ir.Nodes{static.Defn, defs[a], drop(a), readStatic}, false, true},
+		{"released list element", ir.Nodes{defs[a], defs[b], defs[sub], pack, drop(b), readList, drop(a)}, false, false},
 		{"missing binding", ir.Nodes{defs[b], readAlias, drop(b)}, false, false},
 		{"early read", ir.Nodes{defs[b], readAlias, defs[alias], drop(b)}, false, false},
 		{"missing transfer source", ir.Nodes{defs[b], save, ret}, true, false},
